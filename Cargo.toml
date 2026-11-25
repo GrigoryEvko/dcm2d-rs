@@ -1,0 +1,26 @@
+[workspace]
+resolver = "3"
+members = ["crates/*", "xtask"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.85"
+publish = false
+
+[workspace.dependencies]
+dcm-types = { path = "crates/dcm-types" }
+d3u = { path = "crates/d3u" }
+dcm-matrix = { path = "crates/dcm-matrix" }
+dcm-curves = { path = "crates/dcm-curves" }
+dcm-frustum = { path = "crates/dcm-frustum" }
+dcm-core = { path = "crates/dcm-core" }
+dcm-io = { path = "crates/dcm-io" }
+dcm = { path = "crates/dcm" }
+
+[workspace.lints.rust]
+missing_docs = "warn"
+unsafe_op_in_unsafe_fn = "deny"
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }
