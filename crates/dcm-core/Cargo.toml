@@ -1,0 +1,17 @@
+[package]
+name = "dcm-core"
+description = "The solver core of the 2D DCM library"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+dcm-types.workspace = true
+d3u.workspace = true
+dcm-matrix.workspace = true
+dcm-curves.workspace = true
+dcm-frustum.workspace = true
+
+[lints]
+workspace = true

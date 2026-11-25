@@ -1,0 +1,17 @@
+[package]
+name = "dcm-capi"
+description = "The C interface of the 2D DCM library: the DCM_* functions with their original names and signatures"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+dcm-types.workspace = true
+dcm.workspace = true
+
+[lints]
+workspace = true

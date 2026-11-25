@@ -1,0 +1,13 @@
+[package]
+name = "dcm-matrix"
+description = "Dense and sparse matrices, linear solvers, and the maths frustum of the 2D DCM library"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+dcm-types.workspace = true
+
+[lints]
+workspace = true

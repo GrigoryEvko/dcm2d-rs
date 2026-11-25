@@ -1,0 +1,13 @@
+[package]
+name = "dcm-frustum"
+description = "The application interface of the 2D DCM library: the 122 callbacks of the frustum"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+dcm-types.workspace = true
+
+[lints]
+workspace = true

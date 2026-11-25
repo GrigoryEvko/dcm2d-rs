@@ -1,0 +1,10 @@
+[package]
+name = "dcm-types"
+description = "The types of the interface of the 2D DCM library: C ABI types, enums, and node handles"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true

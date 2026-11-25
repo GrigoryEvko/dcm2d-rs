@@ -1,0 +1,16 @@
+[package]
+name = "dcm"
+description = "The Rust interface of the 2D DCM library: the dimension system"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+dcm-types.workspace = true
+dcm-core.workspace = true
+dcm-io.workspace = true
+dcm-frustum.workspace = true
+
+[lints]
+workspace = true

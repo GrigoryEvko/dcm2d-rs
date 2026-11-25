@@ -1,0 +1,13 @@
+[package]
+name = "dcm-oracle"
+description = "Tests only: load the original libdcu2d.so and compare its results with this project"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+dcm-types.workspace = true
+
+[lints]
+workspace = true
