@@ -1,0 +1,4532 @@
+[
+ {
+  "name": "$BDF88968CAE1EA74E42809B9AE857E7C",
+  "public": false,
+  "size": 4,
+  "size_basis": "the C++ ABI default: int, because all known values fit in 32 bits",
+  "kind_basis": "the Linux script took the 4-byte value for an enum",
+  "members": [
+   {
+    "name": "_URC_NO_REASON",
+    "value": 0
+   },
+   {
+    "name": "_URC_FOREIGN_EXCEPTION_CAUGHT",
+    "value": 1
+   },
+   {
+    "name": "_URC_FATAL_PHASE2_ERROR",
+    "value": 2
+   },
+   {
+    "name": "_URC_FATAL_PHASE1_ERROR",
+    "value": 3
+   },
+   {
+    "name": "_URC_NORMAL_STOP",
+    "value": 4
+   },
+   {
+    "name": "_URC_END_OF_STACK",
+    "value": 5
+   },
+   {
+    "name": "_URC_HANDLER_FOUND",
+    "value": 6
+   },
+   {
+    "name": "_URC_INSTALL_CONTEXT",
+    "value": 7
+   },
+   {
+    "name": "_URC_CONTINUE_UNWIND",
+    "value": 8
+   }
+  ],
+  "members_basis": "the results of the library's enum_to_string function for this type. The list can be incomplete"
+ },
+ {
+  "name": "BS_NonRationalAction",
+  "public": false,
+  "size": 4,
+  "size_basis": "the C++ ABI default: int, because all known values fit in 32 bits",
+  "kind_basis": "the MSVC names of the DLL exports",
+  "members": [],
+  "members_basis": "no enum_to_string function: the values are not known"
+ },
+ {
+  "name": "D3U_Normalisation",
+  "public": false,
+  "size": 4,
+  "size_basis": "the C++ ABI default: int, because all known values fit in 32 bits",
+  "kind_basis": "the MSVC names of the DLL exports",
+  "members": [],
+  "members_basis": "no enum_to_string function: the values are not known"
+ },
+ {
+  "name": "D3U_experiment_module",
+  "public": false,
+  "size": 4,
+  "size_basis": "the C++ ABI default: int, because all known values fit in 32 bits",
+  "kind_basis": "the MSVC names of the DLL exports",
+  "members": [],
+  "members_basis": "no enum_to_string function: the values are not known"
+ },
+ {
+  "name": "D3U_set_option_return",
+  "public": false,
+  "size": 4,
+  "size_basis": "the C++ ABI default: int, because all known values fit in 32 bits",
+  "kind_basis": "the Linux script took the 4-byte value for an enum",
+  "members": [],
+  "members_basis": "no enum_to_string function: the values are not known"
+ },
+ {
+  "name": "D3U_xmit_in_jou",
+  "public": false,
+  "size": 4,
+  "size_basis": "the C++ ABI default: int, because all known values fit in 32 bits",
+  "kind_basis": "the MSVC names of the DLL exports",
+  "members": [],
+  "members_basis": "no enum_to_string function: the values are not known"
+ },
+ {
+  "name": "DCM2_PGM_at_status",
+  "public": false,
+  "size": 4,
+  "size_basis": "the C++ ABI default: int, because all known values fit in 32 bits",
+  "kind_basis": "the Linux script took the 4-byte value for an enum",
+  "members": [],
+  "members_basis": "no enum_to_string function: the values are not known"
+ },
+ {
+  "name": "DCM2_abort_test_type",
+  "public": false,
+  "size": 4,
+  "size_basis": "the C++ ABI default: int, because all known values fit in 32 bits",
+  "kind_basis": "the MSVC names of the DLL exports",
+  "members": [
+   {
+    "name": "ABORT_FROM_SPLITTING",
+    "value": 1
+   },
+   {
+    "name": "ABORT_FROM_SOLVE_CONSTRAINTS",
+    "value": 2
+   },
+   {
+    "name": "ABORT_FROM_CREATE_CANDIDATE_DIM",
+    "value": 3
+   },
+   {
+    "name": "ABORT_FROM_RESOLVABLE_1",
+    "value": 4
+   },
+   {
+    "name": "ABORT_FROM_RESOLVABLE_2",
+    "value": 5
+   },
+   {
+    "name": "ABORT_FROM_PRE_PROCESSING",
+    "value": 6
+   }
+  ],
+  "members_basis": "the results of the library's enum_to_string function for this type. The list can be incomplete"
+ },
+ {
+  "name": "DCM2_ad_model_status",
+  "public": false,
+  "size": 4,
+  "size_basis": "the C++ ABI default: int, because all known values fit in 32 bits",
+  "kind_basis": "the Linux script took the 4-byte value for an enum",
+  "members": [],
+  "members_basis": "no enum_to_string function: the values are not known"
+ },
+ {
+  "name": "DCM2_allowed_roots",
+  "public": false,
+  "size": 4,
+  "size_basis": "the C++ ABI default: int, because all known values fit in 32 bits",
+  "kind_basis": "the Linux script took the 4-byte value for an enum",
+  "members": [],
+  "members_basis": "no enum_to_string function: the values are not known"
+ },
+ {
+  "name": "DCM2_at_status",
+  "public": false,
+  "size": 4,
+  "size_basis": "the C++ ABI default: int, because all known values fit in 32 bits",
+  "kind_basis": "the Linux script took the 4-byte value for an enum",
+  "members": [],
+  "members_basis": "no enum_to_string function: the values are not known"
+ },
+ {
+  "name": "DCM2_autodim_mask_option",
+  "public": false,
+  "size": 4,
+  "size_basis": "the C++ ABI default: int, because all known values fit in 32 bits",
+  "kind_basis": "the Linux script took the 4-byte value for an enum",
+  "members": [],
+  "members_basis": "no enum_to_string function: the values are not known"
+ },
+ {
+  "name": "DCM2_bs2_parameter::Side",
+  "public": false,
+  "size": 4,
+  "size_basis": "the C++ ABI default: int, because all known values fit in 32 bits",
+  "kind_basis": "the Linux script took the 4-byte value for an enum",
+  "members": [],
+  "members_basis": "no enum_to_string function: the values are not known"
+ },
+ {
+  "name": "DCM2_c_pppa_calculation::internal_solve_result",
+  "public": false,
+  "size": 4,
+  "size_basis": "the C++ ABI default: int, because all known values fit in 32 bits",
+  "kind_basis": "the Linux script took the 4-byte value for an enum",
+  "members": [],
+  "members_basis": "no enum_to_string function: the values are not known"
+ },
+ {
+  "name": "DCM2_cache_status",
+  "public": false,
+  "size": 4,
+  "size_basis": "the C++ ABI default: int, because all known values fit in 32 bits",
+  "kind_basis": "the Linux script took the 4-byte value for an enum",
+  "members": [],
+  "members_basis": "no enum_to_string function: the values are not known"
+ },
+ {
+  "name": "DCM2_call_origin",
+  "public": false,
+  "size": 4,
+  "size_basis": "the C++ ABI default: int, because all known values fit in 32 bits",
+  "kind_basis": "the Linux script took the 4-byte value for an enum",
+  "members": [],
+  "members_basis": "no enum_to_string function: the values are not known"
+ },
+ {
+  "name": "DCM2_changed_type",
+  "public": false,
+  "size": 4,
+  "size_basis": "the C++ ABI default: int, because all known values fit in 32 bits",
+  "kind_basis": "the Linux script took the 4-byte value for an enum",
+  "members": [],
+  "members_basis": "no enum_to_string function: the values are not known"
+ },
+ {
+  "name": "DCM2_checker_type",
+  "public": false,
+  "size": 4,
+  "size_basis": "the C++ ABI default: int, because all known values fit in 32 bits",
+  "kind_basis": "the Linux script took the 4-byte value for an enum",
+  "members": [],
+  "members_basis": "no enum_to_string function: the values are not known"
+ },
+ {
+  "name": "DCM2_chirality",
+  "public": false,
+  "size": 4,
+  "size_basis": "the C++ ABI default: int, because all known values fit in 32 bits",
+  "kind_basis": "the Linux script took the 4-byte value for an enum",
+  "members": [],
+  "members_basis": "no enum_to_string function: the values are not known"
+ },
+ {
+  "name": "DCM2_cje_d_type",
+  "public": false,
+  "size": 4,
+  "size_basis": "the C++ ABI default: int, because all known values fit in 32 bits",
+  "kind_basis": "the Linux script took the 4-byte value for an enum",
+  "members": [],
+  "members_basis": "no enum_to_string function: the values are not known"
+ },
+ {
+  "name": "DCM2_cl_compute_status",
+  "public": false,
+  "size": 4,
+  "size_basis": "the C++ ABI default: int, because all known values fit in 32 bits",
+  "kind_basis": "the Linux script took the 4-byte value for an enum",
+  "members": [],
+  "members_basis": "no enum_to_string function: the values are not known"
+ },
+ {
+  "name": "DCM2_command_execution",
+  "public": false,
+  "size": 4,
+  "size_basis": "the C++ ABI default: int, because all known values fit in 32 bits",
+  "kind_basis": "the Linux script took the 4-byte value for an enum",
+  "members": [],
+  "members_basis": "no enum_to_string function: the values are not known"
+ },
+ {
+  "name": "DCM2_compute_result",
+  "public": false,
+  "size": 4,
+  "size_basis": "the C++ ABI default: int, because all known values fit in 32 bits",
+  "kind_basis": "the Linux script took the 4-byte value for an enum",
+  "members": [],
+  "members_basis": "no enum_to_string function: the values are not known"
+ },
+ {
+  "name": "DCM2_conic_update_reason",
+  "public": false,
+  "size": 4,
+  "size_basis": "the C++ ABI default: int, because all known values fit in 32 bits",
+  "kind_basis": "the Linux script took the 4-byte value for an enum",
+  "members": [],
+  "members_basis": "no enum_to_string function: the values are not known"
+ },
+ {
+  "name": "DCM2_cs_bond_members",
+  "public": false,
+  "size": 4,
+  "size_basis": "the C++ ABI default: int, because all known values fit in 32 bits",
+  "kind_basis": "the Linux script took the 4-byte value for an enum",
+  "members": [],
+  "members_basis": "no enum_to_string function: the values are not known"
+ },
+ {
+  "name": "DCM2_cs_graph",
+  "public": false,
+  "size": 4,
+  "size_basis": "the C++ ABI default: int, because all known values fit in 32 bits",
+  "kind_basis": "the Linux script took the 4-byte value for an enum",
+  "members": [],
+  "members_basis": "no enum_to_string function: the values are not known"
+ },
+ {
+  "name": "DCM2_cte_process_timing",
+  "public": false,
+  "size": 4,
+  "size_basis": "the C++ ABI default: int, because all known values fit in 32 bits",
+  "kind_basis": "the Linux script took the 4-byte value for an enum",
+  "members": [],
+  "members_basis": "no enum_to_string function: the values are not known"
+ },
+ {
+  "name": "DCM2_dd_end_option",
+  "public": false,
+  "size": 4,
+  "size_basis": "the C++ ABI default: int, because all known values fit in 32 bits",
+  "kind_basis": "the Linux script took the 4-byte value for an enum",
+  "members": [],
+  "members_basis": "no enum_to_string function: the values are not known"
+ },
+ {
+  "name": "DCM2_dimension_jiggle_type",
+  "public": false,
+  "size": 4,
+  "size_basis": "the C++ ABI default: int, because all known values fit in 32 bits",
+  "kind_basis": "the Linux script took the 4-byte value for an enum",
+  "members": [],
+  "members_basis": "no enum_to_string function: the values are not known"
+ },
+ {
+  "name": "DCM2_dimension_type",
+  "public": false,
+  "size": 4,
+  "size_basis": "the C++ ABI default: int, because all known values fit in 32 bits",
+  "kind_basis": "the Linux script took the 4-byte value for an enum",
+  "members": [
+   {
+    "name": "PGM_OFFSET",
+    "value": 23
+   },
+   {
+    "name": "PATT2D_EXT",
+    "value": 26
+   },
+   {
+    "name": "PATT2D_VALUE_1",
+    "value": 28
+   },
+   {
+    "name": "PATT2D_VALUE_2",
+    "value": 29
+   },
+   {
+    "name": "EQUAL_CURVATURE_DERIVATIVE",
+    "value": 36
+   },
+   {
+    "name": "EQUAL_CONSTRAINT",
+    "value": 38
+   },
+   {
+    "name": "AXIS_SYMMETRY",
+    "value": 41
+   },
+   {
+    "name": "DIRECTED_DISTANCE",
+    "value": 43
+   },
+   {
+    "name": "EQUAL_MAJOR_RADIUS",
+    "value": 44
+   },
+   {
+    "name": "EQUAL_MINOR_RADIUS",
+    "value": 45
+   },
+   {
+    "name": "PARAMETER_VALUE",
+    "value": 46
+   },
+   {
+    "name": "MIDSTAR_END",
+    "value": 47
+   },
+   {
+    "name": "MIDSTAR_CEN",
+    "value": 48
+   },
+   {
+    "name": "DERIV_CUR",
+    "value": 52
+   },
+   {
+    "name": "DERIVATIVE1",
+    "value": 53
+   },
+   {
+    "name": "DERIVATIVE2",
+    "value": 54
+   },
+   {
+    "name": "CP_DEPENDENCE",
+    "value": 55
+   },
+   {
+    "name": "DERIVATIVE1X",
+    "value": 56
+   },
+   {
+    "name": "DERIVATIVE1Y",
+    "value": 57
+   },
+   {
+    "name": "DERIVATIVE2X",
+    "value": 58
+   },
+   {
+    "name": "DERIVATIVE2Y",
+    "value": 59
+   },
+   {
+    "name": "PGM_LOOP_SPOKE",
+    "value": 60
+   },
+   {
+    "name": "SET_SCALE_FACTOR",
+    "value": 61
+   },
+   {
+    "name": "PATT2D_INT",
+    "value": 62
+   },
+   {
+    "name": "PATT2D_EQ_LINK",
+    "value": 63
+   },
+   {
+    "name": "EQUAL_RELATIVE_TRANSFORM_END",
+    "value": 64
+   },
+   {
+    "name": "EQUAL_RELATIVE_TRANSFORM_CEN",
+    "value": 65
+   },
+   {
+    "name": "RESOLVING_DEPENDENCE",
+    "value": 66
+   },
+   {
+    "name": "EQUAL_ANGLE",
+    "value": 67
+   },
+   {
+    "name": "PGM_LOOP_LENGTH",
+    "value": 68
+   },
+   {
+    "name": "PGM_LOOP_AREA",
+    "value": 69
+   },
+   {
+    "name": "PGM_LOOP_CENTROID",
+    "value": 70
+   },
+   {
+    "name": "T_VALUE",
+    "value": 71
+   },
+   {
+    "name": "EQUAL_T",
+    "value": 72
+   },
+   {
+    "name": "TANGENT_DIRECTION",
+    "value": 73
+   },
+   {
+    "name": "TANGENT_MAGNITUDE",
+    "value": 74
+   },
+   {
+    "name": "T_CURVATURE",
+    "value": 75
+   },
+   {
+    "name": "TANGENT_VEC",
+    "value": 76
+   },
+   {
+    "name": "TANGENT_VEC_DERIVATIVE",
+    "value": 77
+   },
+   {
+    "name": "CONIC_CONSTRAINT",
+    "value": 78
+   },
+   {
+    "name": "T_CURVATURE_DERIVATIVE",
+    "value": 80
+   },
+   {
+    "name": "PGM_CENTROID_SPOKE",
+    "value": 81
+   }
+  ],
+  "members_basis": "the results of the library's enum_to_string function for this type. The list can be incomplete"
+ },
+ {
+  "name": "DCM2_discontinuity_map::extension_context",
+  "public": false,
+  "size": 4,
+  "size_basis": "the C++ ABI default: int, because all known values fit in 32 bits",
+  "kind_basis": "the Linux script took the 4-byte value for an enum",
+  "members": [],
+  "members_basis": "no enum_to_string function: the values are not known"
+ },
+ {
+  "name": "DCM2_discontinuity_type",
+  "public": false,
+  "size": 4,
+  "size_basis": "the C++ ABI default: int, because all known values fit in 32 bits",
+  "kind_basis": "the Linux script took the 4-byte value for an enum",
+  "members": [],
+  "members_basis": "no enum_to_string function: the values are not known"
+ },
+ {
+  "name": "DCM2_dof_pairwise_search::DCM2_dof_pairwise_search_type",
+  "public": false,
+  "size": 4,
+  "size_basis": "the C++ ABI default: int, because all known values fit in 32 bits",
+  "kind_basis": "the Linux script took the 4-byte value for an enum",
+  "members": [],
+  "members_basis": "no enum_to_string function: the values are not known"
+ },
+ {
+  "name": "DCM2_dof_support_type",
+  "public": false,
+  "size": 4,
+  "size_basis": "the C++ ABI default: int, because all known values fit in 32 bits",
+  "kind_basis": "the Linux script took the 4-byte value for an enum",
+  "members": [],
+  "members_basis": "no enum_to_string function: the values are not known"
+ },
+ {
+  "name": "DCM2_drag_status",
+  "public": false,
+  "size": 4,
+  "size_basis": "the C++ ABI default: int, because all known values fit in 32 bits",
+  "kind_basis": "the Linux script took the 4-byte value for an enum",
+  "members": [],
+  "members_basis": "no enum_to_string function: the values are not known"
+ },
+ {
+  "name": "DCM2_drag_type",
+  "public": false,
+  "size": 4,
+  "size_basis": "the C++ ABI default: int, because all known values fit in 32 bits",
+  "kind_basis": "the Linux script took the 4-byte value for an enum",
+  "members": [],
+  "members_basis": "no enum_to_string function: the values are not known"
+ },
+ {
+  "name": "DCM2_drag_unfix",
+  "public": false,
+  "size": 4,
+  "size_basis": "the C++ ABI default: int, because all known values fit in 32 bits",
+  "kind_basis": "the Linux script took the 4-byte value for an enum",
+  "members": [],
+  "members_basis": "no enum_to_string function: the values are not known"
+ },
+ {
+  "name": "DCM2_ds_status",
+  "public": false,
+  "size": 4,
+  "size_basis": "the C++ ABI default: int, because all known values fit in 32 bits",
+  "kind_basis": "the Linux script took the 4-byte value for an enum",
+  "members": [],
+  "members_basis": "no enum_to_string function: the values are not known"
+ },
+ {
+  "name": "DCM2_e_node::equation_constant_data",
+  "public": false,
+  "size": 4,
+  "size_basis": "the C++ ABI default: int, because all known values fit in 32 bits",
+  "kind_basis": "the Linux script took the 4-byte value for an enum",
+  "members": [],
+  "members_basis": "no enum_to_string function: the values are not known"
+ },
+ {
+  "name": "DCM2_ell_po_sym_diamond_type",
+  "public": false,
+  "size": 4,
+  "size_basis": "the C++ ABI default: int, because all known values fit in 32 bits",
+  "kind_basis": "the Linux script took the 4-byte value for an enum",
+  "members": [],
+  "members_basis": "no enum_to_string function: the values are not known"
+ },
+ {
+  "name": "DCM2_evaluate_type",
+  "public": false,
+  "size": 4,
+  "size_basis": "the C++ ABI default: int, because all known values fit in 32 bits",
+  "kind_basis": "the Linux script took the 4-byte value for an enum",
+  "members": [],
+  "members_basis": "no enum_to_string function: the values are not known"
+ },
+ {
+  "name": "DCM2_events",
+  "public": false,
+  "size": 4,
+  "size_basis": "the C++ ABI default: int, because all known values fit in 32 bits",
+  "kind_basis": "the Linux script took the 4-byte value for an enum",
+  "members": [],
+  "members_basis": "no enum_to_string function: the values are not known"
+ },
+ {
+  "name": "DCM2_export_data::g_pass_two_priority",
+  "public": false,
+  "size": 4,
+  "size_basis": "the C++ ABI default: int, because all known values fit in 32 bits",
+  "kind_basis": "the Linux script took the 4-byte value for an enum",
+  "members": [],
+  "members_basis": "no enum_to_string function: the values are not known"
+ },
+ {
+  "name": "DCM2_fake_type",
+  "public": false,
+  "size": 4,
+  "size_basis": "the C++ ABI default: int, because all known values fit in 32 bits",
+  "kind_basis": "the Linux script took the 4-byte value for an enum",
+  "members": [],
+  "members_basis": "no enum_to_string function: the values are not known"
+ },
+ {
+  "name": "DCM2_fixed_component",
+  "public": false,
+  "size": 4,
+  "size_basis": "the C++ ABI default: int, because all known values fit in 32 bits",
+  "kind_basis": "the Linux script took the 4-byte value for an enum",
+  "members": [],
+  "members_basis": "no enum_to_string function: the values are not known"
+ },
+ {
+  "name": "DCM2_fixed_state",
+  "public": false,
+  "size": 4,
+  "size_basis": "the C++ ABI default: int, because all known values fit in 32 bits",
+  "kind_basis": "the Linux script took the 4-byte value for an enum",
+  "members": [],
+  "members_basis": "no enum_to_string function: the values are not known"
+ },
+ {
+  "name": "DCM2_foa_freedom_status",
+  "public": false,
+  "size": 4,
+  "size_basis": "the C++ ABI default: int, because all known values fit in 32 bits",
+  "kind_basis": "the Linux script took the 4-byte value for an enum",
+  "members": [],
+  "members_basis": "no enum_to_string function: the values are not known"
+ },
+ {
+  "name": "DCM2_foa_p_node_action",
+  "public": false,
+  "size": 4,
+  "size_basis": "the C++ ABI default: int, because all known values fit in 32 bits",
+  "kind_basis": "the Linux script took the 4-byte value for an enum",
+  "members": [],
+  "members_basis": "no enum_to_string function: the values are not known"
+ },
+ {
+  "name": "DCM2_freedom_comp_type",
+  "public": false,
+  "size": 4,
+  "size_basis": "the C++ ABI default: int, because all known values fit in 32 bits",
+  "kind_basis": "the Linux script took the 4-byte value for an enum",
+  "members": [],
+  "members_basis": "no enum_to_string function: the values are not known"
+ },
+ {
+  "name": "DCM2_freedom_comps_method",
+  "public": false,
+  "size": 4,
+  "size_basis": "the C++ ABI default: int, because all known values fit in 32 bits",
+  "kind_basis": "the Linux script took the 4-byte value for an enum",
+  "members": [],
+  "members_basis": "no enum_to_string function: the values are not known"
+ },
+ {
+  "name": "DCM2_freedom_constrained_state",
+  "public": false,
+  "size": 4,
+  "size_basis": "the C++ ABI default: int, because all known values fit in 32 bits",
+  "kind_basis": "the Linux script took the 4-byte value for an enum",
+  "members": [],
+  "members_basis": "no enum_to_string function: the values are not known"
+ },
+ {
+  "name": "DCM2_freedom_excitation_status",
+  "public": false,
+  "size": 4,
+  "size_basis": "the C++ ABI default: int, because all known values fit in 32 bits",
+  "kind_basis": "the Linux script took the 4-byte value for an enum",
+  "members": [
+   {
+    "name": "DCM2_FES_UNKNOWN",
+    "value": 0
+   },
+   {
+    "name": "DCM2_FES_MUST_CHANGE",
+    "value": 1
+   },
+   {
+    "name": "DCM2_FES_MAY_CHANGE",
+    "value": 2
+   }
+  ],
+  "members_basis": "the results of the library's enum_to_string function for this type. The list can be incomplete"
+ },
+ {
+  "name": "DCM2_frustum_decorator_type",
+  "public": false,
+  "size": 4,
+  "size_basis": "the C++ ABI default: int, because all known values fit in 32 bits",
+  "kind_basis": "the Linux script took the 4-byte value for an enum",
+  "members": [],
+  "members_basis": "no enum_to_string function: the values are not known"
+ },
+ {
+  "name": "DCM2_frustum_object_type",
+  "public": false,
+  "size": 4,
+  "size_basis": "the C++ ABI default: int, because all known values fit in 32 bits",
+  "kind_basis": "the Linux script took the 4-byte value for an enum",
+  "members": [],
+  "members_basis": "no enum_to_string function: the values are not known"
+ },
+ {
+  "name": "DCM2_frustum_op_blocker_mode",
+  "public": false,
+  "size": 4,
+  "size_basis": "the C++ ABI default: int, because all known values fit in 32 bits",
+  "kind_basis": "the Linux script took the 4-byte value for an enum",
+  "members": [],
+  "members_basis": "no enum_to_string function: the values are not known"
+ },
+ {
+  "name": "DCM2_frustum_output_call",
+  "public": false,
+  "size": 4,
+  "size_basis": "the C++ ABI default: int, because all known values fit in 32 bits",
+  "kind_basis": "the Linux script took the 4-byte value for an enum",
+  "members": [],
+  "members_basis": "no enum_to_string function: the values are not known"
+ },
+ {
+  "name": "DCM2_g_comp",
+  "public": false,
+  "size": 4,
+  "size_basis": "the C++ ABI default: int, because all known values fit in 32 bits",
+  "kind_basis": "the Linux script took the 4-byte value for an enum",
+  "members": [],
+  "members_basis": "no enum_to_string function: the values are not known"
+ },
+ {
+  "name": "DCM2_geometry::flag_index",
+  "public": false,
+  "size": 4,
+  "size_basis": "the C++ ABI default: int, because all known values fit in 32 bits",
+  "kind_basis": "the Linux script took the 4-byte value for an enum",
+  "members": [],
+  "members_basis": "no enum_to_string function: the values are not known"
+ },
+ {
+  "name": "DCM2_geometry::inversion_type",
+  "public": false,
+  "size": 4,
+  "size_basis": "the C++ ABI default: int, because all known values fit in 32 bits",
+  "kind_basis": "the Linux script took the 4-byte value for an enum",
+  "members": [],
+  "members_basis": "no enum_to_string function: the values are not known"
+ },
+ {
+  "name": "DCM2_geometry_type",
+  "public": false,
+  "size": 4,
+  "size_basis": "the C++ ABI default: int, because all known values fit in 32 bits",
+  "kind_basis": "the Linux script took the 4-byte value for an enum",
+  "members": [
+   {
+    "name": "FIXED_RADIUS_CIRCLE",
+    "value": 12
+   },
+   {
+    "name": "STAR_NODE",
+    "value": 15
+   },
+   {
+    "name": "OFFSET_PARAMETRIC",
+    "value": 18
+   },
+   {
+    "name": "OFFSET_ELLIPSE",
+    "value": 19
+   },
+   {
+    "name": "OFFSET_CONIC",
+    "value": 20
+   },
+   {
+    "name": "OFFSET_SPLINE",
+    "value": 21
+   },
+   {
+    "name": "CHAIN",
+    "value": 22
+   },
+   {
+    "name": "NOT_GEOMETRY",
+    "value": 23
+   },
+   {
+    "name": "PGM_LOOP_HUB_NODE",
+    "value": 24
+   },
+   {
+    "name": "T_NODE",
+    "value": 27
+   }
+  ],
+  "members_basis": "the results of the library's enum_to_string function for this type. The list can be incomplete"
+ },
+ {
+  "name": "DCM2_incremental_compute_status",
+  "public": false,
+  "size": 4,
+  "size_basis": "the C++ ABI default: int, because all known values fit in 32 bits",
+  "kind_basis": "the Linux script took the 4-byte value for an enum",
+  "members": [],
+  "members_basis": "no enum_to_string function: the values are not known"
+ },
+ {
+  "name": "DCM2_last_status",
+  "public": false,
+  "size": 4,
+  "size_basis": "the C++ ABI default: int, because all known values fit in 32 bits",
+  "kind_basis": "the Linux script took the 4-byte value for an enum",
+  "members": [],
+  "members_basis": "no enum_to_string function: the values are not known"
+ },
+ {
+  "name": "DCM2_line_integral_computer::line_integral_type",
+  "public": false,
+  "size": 4,
+  "size_basis": "the C++ ABI default: int, because all known values fit in 32 bits",
+  "kind_basis": "the Linux script took the 4-byte value for an enum",
+  "members": [],
+  "members_basis": "no enum_to_string function: the values are not known"
+ },
+ {
+  "name": "DCM2_list_type",
+  "public": false,
+  "size": 4,
+  "size_basis": "the C++ ABI default: int, because all known values fit in 32 bits",
+  "kind_basis": "the Linux script took the 4-byte value for an enum",
+  "members": [],
+  "members_basis": "no enum_to_string function: the values are not known"
+ },
+ {
+  "name": "DCM2_loop_side",
+  "public": false,
+  "size": 4,
+  "size_basis": "the C++ ABI default: int, because all known values fit in 32 bits",
+  "kind_basis": "the Linux script took the 4-byte value for an enum",
+  "members": [],
+  "members_basis": "no enum_to_string function: the values are not known"
+ },
+ {
+  "name": "DCM2_loop_status",
+  "public": false,
+  "size": 4,
+  "size_basis": "the C++ ABI default: int, because all known values fit in 32 bits",
+  "kind_basis": "the Linux script took the 4-byte value for an enum",
+  "members": [],
+  "members_basis": "no enum_to_string function: the values are not known"
+ },
+ {
+  "name": "DCM2_manager_call",
+  "public": false,
+  "size": 4,
+  "size_basis": "the C++ ABI default: int, because all known values fit in 32 bits",
+  "kind_basis": "the Linux script took the 4-byte value for an enum",
+  "members": [],
+  "members_basis": "no enum_to_string function: the values are not known"
+ },
+ {
+  "name": "DCM2_matrix_rank_strategy",
+  "public": false,
+  "size": 4,
+  "size_basis": "the C++ ABI default: int, because all known values fit in 32 bits",
+  "kind_basis": "the Linux script took the 4-byte value for an enum",
+  "members": [],
+  "members_basis": "no enum_to_string function: the values are not known"
+ },
+ {
+  "name": "DCM2_node_status",
+  "public": false,
+  "size": 4,
+  "size_basis": "the C++ ABI default: int, because all known values fit in 32 bits",
+  "kind_basis": "the Linux script took the 4-byte value for an enum",
+  "members": [
+   {
+    "name": "UNRESOLVED",
+    "value": 1
+   },
+   {
+    "name": "NOT_RESOLVABLE",
+    "value": 2
+   },
+   {
+    "name": "OVER_DEF",
+    "value": 3
+   },
+   {
+    "name": "BETWEEN_FIXD",
+    "value": 4
+   },
+   {
+    "name": "NOT_CONSISTENT_PENDING",
+    "value": 9
+   },
+   {
+    "name": "WELL_DEF",
+    "value": 12
+   },
+   {
+    "name": "UNDER_DEF",
+    "value": 13
+   },
+   {
+    "name": "PRUNED",
+    "value": 14
+   },
+   {
+    "name": "REDUNDANT",
+    "value": 15
+   }
+  ],
+  "members_basis": "the results of the library's enum_to_string function for this type. The list can be incomplete"
+ },
+ {
+  "name": "DCM2_normal_support",
+  "public": false,
+  "size": 4,
+  "size_basis": "the C++ ABI default: int, because all known values fit in 32 bits",
+  "kind_basis": "the Linux script took the 4-byte value for an enum",
+  "members": [],
+  "members_basis": "no enum_to_string function: the values are not known"
+ },
+ {
+  "name": "DCM2_nr_1D_pass",
+  "public": false,
+  "size": 4,
+  "size_basis": "the C++ ABI default: int, because all known values fit in 32 bits",
+  "kind_basis": "the Linux script took the 4-byte value for an enum",
+  "members": [],
+  "members_basis": "no enum_to_string function: the values are not known"
+ },
+ {
+  "name": "DCM2_nr_failure",
+  "public": false,
+  "size": 4,
+  "size_basis": "the C++ ABI default: int, because all known values fit in 32 bits",
+  "kind_basis": "the Linux script took the 4-byte value for an enum",
+  "members": [],
+  "members_basis": "no enum_to_string function: the values are not known"
+ },
+ {
+  "name": "DCM2_nr_solver",
+  "public": false,
+  "size": 4,
+  "size_basis": "the C++ ABI default: int, because all known values fit in 32 bits",
+  "kind_basis": "the Linux script took the 4-byte value for an enum",
+  "members": [],
+  "members_basis": "no enum_to_string function: the values are not known"
+ },
+ {
+  "name": "DCM2_nr_solving_mode",
+  "public": false,
+  "size": 4,
+  "size_basis": "the C++ ABI default: int, because all known values fit in 32 bits",
+  "kind_basis": "the Linux script took the 4-byte value for an enum",
+  "members": [],
+  "members_basis": "no enum_to_string function: the values are not known"
+ },
+ {
+  "name": "DCM2_num_par_fixed",
+  "public": false,
+  "size": 4,
+  "size_basis": "the C++ ABI default: int, because all known values fit in 32 bits",
+  "kind_basis": "the Linux script took the 4-byte value for an enum",
+  "members": [],
+  "members_basis": "no enum_to_string function: the values are not known"
+ },
+ {
+  "name": "DCM2_numeric_v_status",
+  "public": false,
+  "size": 4,
+  "size_basis": "the C++ ABI default: int, because all known values fit in 32 bits",
+  "kind_basis": "the Linux script took the 4-byte value for an enum",
+  "members": [],
+  "members_basis": "no enum_to_string function: the values are not known"
+ },
+ {
+  "name": "DCM2_parametric_end",
+  "public": false,
+  "size": 4,
+  "size_basis": "the C++ ABI default: int, because all known values fit in 32 bits",
+  "kind_basis": "the Linux script took the 4-byte value for an enum",
+  "members": [],
+  "members_basis": "no enum_to_string function: the values are not known"
+ },
+ {
+  "name": "DCM2_pattern_search::identical_behaviour",
+  "public": false,
+  "size": 4,
+  "size_basis": "the C++ ABI default: int, because all known values fit in 32 bits",
+  "kind_basis": "the Linux script took the 4-byte value for an enum",
+  "members": [],
+  "members_basis": "no enum_to_string function: the values are not known"
+ },
+ {
+  "name": "DCM2_pgm_edge_gnode_type",
+  "public": false,
+  "size": 4,
+  "size_basis": "the C++ ABI default: int, because all known values fit in 32 bits",
+  "kind_basis": "the Linux script took the 4-byte value for an enum",
+  "members": [],
+  "members_basis": "no enum_to_string function: the values are not known"
+ },
+ {
+  "name": "DCM2_position_reference",
+  "public": false,
+  "size": 4,
+  "size_basis": "the C++ ABI default: int, because all known values fit in 32 bits",
+  "kind_basis": "the Linux script took the 4-byte value for an enum",
+  "members": [],
+  "members_basis": "no enum_to_string function: the values are not known"
+ },
+ {
+  "name": "DCM2_pruned_t_star_reason",
+  "public": false,
+  "size": 4,
+  "size_basis": "the C++ ABI default: int, because all known values fit in 32 bits",
+  "kind_basis": "the Linux script took the 4-byte value for an enum",
+  "members": [],
+  "members_basis": "no enum_to_string function: the values are not known"
+ },
+ {
+  "name": "DCM2_res_bias",
+  "public": false,
+  "size": 4,
+  "size_basis": "the C++ ABI default: int, because all known values fit in 32 bits",
+  "kind_basis": "the Linux script took the 4-byte value for an enum",
+  "members": [],
+  "members_basis": "no enum_to_string function: the values are not known"
+ },
+ {
+  "name": "DCM2_reset_state",
+  "public": false,
+  "size": 4,
+  "size_basis": "the C++ ABI default: int, because all known values fit in 32 bits",
+  "kind_basis": "the Linux script took the 4-byte value for an enum",
+  "members": [],
+  "members_basis": "no enum_to_string function: the values are not known"
+ },
+ {
+  "name": "DCM2_resolvable_set_bond_type",
+  "public": false,
+  "size": 4,
+  "size_basis": "the C++ ABI default: int, because all known values fit in 32 bits",
+  "kind_basis": "the Linux script took the 4-byte value for an enum",
+  "members": [],
+  "members_basis": "no enum_to_string function: the values are not known"
+ },
+ {
+  "name": "DCM2_resolved_set_type",
+  "public": false,
+  "size": 4,
+  "size_basis": "the C++ ABI default: int, because all known values fit in 32 bits",
+  "kind_basis": "the Linux script took the 4-byte value for an enum",
+  "members": [],
+  "members_basis": "no enum_to_string function: the values are not known"
+ },
+ {
+  "name": "DCM2_rigid_geometry_type",
+  "public": false,
+  "size": 4,
+  "size_basis": "the C++ ABI default: int, because all known values fit in 32 bits",
+  "kind_basis": "the Linux script took the 4-byte value for an enum",
+  "members": [],
+  "members_basis": "no enum_to_string function: the values are not known"
+ },
+ {
+  "name": "DCM2_root_setting_type",
+  "public": false,
+  "size": 4,
+  "size_basis": "the C++ ABI default: int, because all known values fit in 32 bits",
+  "kind_basis": "the Linux script took the 4-byte value for an enum",
+  "members": [],
+  "members_basis": "no enum_to_string function: the values are not known"
+ },
+ {
+  "name": "DCM2_s_index_case",
+  "public": false,
+  "size": 4,
+  "size_basis": "the C++ ABI default: int, because all known values fit in 32 bits",
+  "kind_basis": "the Linux script took the 4-byte value for an enum",
+  "members": [],
+  "members_basis": "no enum_to_string function: the values are not known"
+ },
+ {
+  "name": "DCM2_satisfied_option",
+  "public": false,
+  "size": 4,
+  "size_basis": "the C++ ABI default: int, because all known values fit in 32 bits",
+  "kind_basis": "the Linux script took the 4-byte value for an enum",
+  "members": [],
+  "members_basis": "no enum_to_string function: the values are not known"
+ },
+ {
+  "name": "DCM2_scalability",
+  "public": false,
+  "size": 4,
+  "size_basis": "the C++ ABI default: int, because all known values fit in 32 bits",
+  "kind_basis": "the Linux script took the 4-byte value for an enum",
+  "members": [],
+  "members_basis": "no enum_to_string function: the values are not known"
+ },
+ {
+  "name": "DCM2_scalable_geometry_type",
+  "public": false,
+  "size": 4,
+  "size_basis": "the C++ ABI default: int, because all known values fit in 32 bits",
+  "kind_basis": "the Linux script took the 4-byte value for an enum",
+  "members": [],
+  "members_basis": "no enum_to_string function: the values are not known"
+ },
+ {
+  "name": "DCM2_scalar_type",
+  "public": false,
+  "size": 4,
+  "size_basis": "the C++ ABI default: int, because all known values fit in 32 bits",
+  "kind_basis": "the Linux script took the 4-byte value for an enum",
+  "members": [],
+  "members_basis": "no enum_to_string function: the values are not known"
+ },
+ {
+  "name": "DCM2_scale_trf_base::DCM2_scale_trf_type",
+  "public": false,
+  "size": 4,
+  "size_basis": "the C++ ABI default: int, because all known values fit in 32 bits",
+  "kind_basis": "the Linux script took the 4-byte value for an enum",
+  "members": [],
+  "members_basis": "no enum_to_string function: the values are not known"
+ },
+ {
+  "name": "DCM2_scaling_centre",
+  "public": false,
+  "size": 4,
+  "size_basis": "the C++ ABI default: int, because all known values fit in 32 bits",
+  "kind_basis": "the Linux script took the 4-byte value for an enum",
+  "members": [],
+  "members_basis": "no enum_to_string function: the values are not known"
+ },
+ {
+  "name": "DCM2_sh_dim_step_mode",
+  "public": false,
+  "size": 4,
+  "size_basis": "the C++ ABI default: int, because all known values fit in 32 bits",
+  "kind_basis": "the Linux script took the 4-byte value for an enum",
+  "members": [],
+  "members_basis": "no enum_to_string function: the values are not known"
+ },
+ {
+  "name": "DCM2_solve_stat_positions",
+  "public": false,
+  "size": 4,
+  "size_basis": "the C++ ABI default: int, because all known values fit in 32 bits",
+  "kind_basis": "the Linux script took the 4-byte value for an enum",
+  "members": [],
+  "members_basis": "no enum_to_string function: the values are not known"
+ },
+ {
+  "name": "DCM2_solving_mode",
+  "public": false,
+  "size": 4,
+  "size_basis": "the C++ ABI default: int, because all known values fit in 32 bits",
+  "kind_basis": "the Linux script took the 4-byte value for an enum",
+  "members": [],
+  "members_basis": "no enum_to_string function: the values are not known"
+ },
+ {
+  "name": "DCM2_spline_callout_fn",
+  "public": false,
+  "size": 4,
+  "size_basis": "the C++ ABI default: int, because all known values fit in 32 bits",
+  "kind_basis": "the Linux script took the 4-byte value for an enum",
+  "members": [],
+  "members_basis": "no enum_to_string function: the values are not known"
+ },
+ {
+  "name": "DCM2_spline_update_type",
+  "public": false,
+  "size": 4,
+  "size_basis": "the C++ ABI default: int, because all known values fit in 32 bits",
+  "kind_basis": "the Linux script took the 4-byte value for an enum",
+  "members": [],
+  "members_basis": "no enum_to_string function: the values are not known"
+ },
+ {
+  "name": "DCM2_splittable_state",
+  "public": false,
+  "size": 4,
+  "size_basis": "the C++ ABI default: int, because all known values fit in 32 bits",
+  "kind_basis": "the Linux script took the 4-byte value for an enum",
+  "members": [],
+  "members_basis": "no enum_to_string function: the values are not known"
+ },
+ {
+  "name": "DCM2_star_component",
+  "public": false,
+  "size": 4,
+  "size_basis": "the C++ ABI default: int, because all known values fit in 32 bits",
+  "kind_basis": "the Linux script took the 4-byte value for an enum",
+  "members": [],
+  "members_basis": "no enum_to_string function: the values are not known"
+ },
+ {
+  "name": "DCM2_step_function_call",
+  "public": false,
+  "size": 4,
+  "size_basis": "the C++ ABI default: int, because all known values fit in 32 bits",
+  "kind_basis": "the Linux script took the 4-byte value for an enum",
+  "members": [],
+  "members_basis": "no enum_to_string function: the values are not known"
+ },
+ {
+  "name": "DCM2_step_handler_stepping_type",
+  "public": false,
+  "size": 4,
+  "size_basis": "the C++ ABI default: int, because all known values fit in 32 bits",
+  "kind_basis": "the Linux script took the 4-byte value for an enum",
+  "members": [],
+  "members_basis": "no enum_to_string function: the values are not known"
+ },
+ {
+  "name": "DCM2_sub_fixed_type",
+  "public": false,
+  "size": 4,
+  "size_basis": "the C++ ABI default: int, because all known values fit in 32 bits",
+  "kind_basis": "the Linux script took the 4-byte value for an enum",
+  "members": [],
+  "members_basis": "no enum_to_string function: the values are not known"
+ },
+ {
+  "name": "DCM2_subdiagram_state_cache::restoration_detail",
+  "public": false,
+  "size": 4,
+  "size_basis": "the C++ ABI default: int, because all known values fit in 32 bits",
+  "kind_basis": "the Linux script took the 4-byte value for an enum",
+  "members": [],
+  "members_basis": "no enum_to_string function: the values are not known"
+ },
+ {
+  "name": "DCM2_t_status",
+  "public": false,
+  "size": 4,
+  "size_basis": "the C++ ABI default: int, because all known values fit in 32 bits",
+  "kind_basis": "the Linux script took the 4-byte value for an enum",
+  "members": [],
+  "members_basis": "no enum_to_string function: the values are not known"
+ },
+ {
+  "name": "DCM2_total_rigid_angle_calculator::DCM2_matching_ends_type",
+  "public": false,
+  "size": 4,
+  "size_basis": "the C++ ABI default: int, because all known values fit in 32 bits",
+  "kind_basis": "the Linux script took the 4-byte value for an enum",
+  "members": [],
+  "members_basis": "no enum_to_string function: the values are not known"
+ },
+ {
+  "name": "DCM2_transform_id",
+  "public": false,
+  "size": 4,
+  "size_basis": "the C++ ABI default: int, because all known values fit in 32 bits",
+  "kind_basis": "the Linux script took the 4-byte value for an enum",
+  "members": [],
+  "members_basis": "no enum_to_string function: the values are not known"
+ },
+ {
+  "name": "DCM2_tt_status",
+  "public": false,
+  "size": 4,
+  "size_basis": "the C++ ABI default: int, because all known values fit in 32 bits",
+  "kind_basis": "the Linux script took the 4-byte value for an enum",
+  "members": [],
+  "members_basis": "no enum_to_string function: the values are not known"
+ },
+ {
+  "name": "DCM2_tt_type",
+  "public": false,
+  "size": 4,
+  "size_basis": "the C++ ABI default: int, because all known values fit in 32 bits",
+  "kind_basis": "the Linux script took the 4-byte value for an enum",
+  "members": [],
+  "members_basis": "no enum_to_string function: the values are not known"
+ },
+ {
+  "name": "DCM2_undo_position",
+  "public": false,
+  "size": 4,
+  "size_basis": "the C++ ABI default: int, because all known values fit in 32 bits",
+  "kind_basis": "the Linux script took the 4-byte value for an enum",
+  "members": [],
+  "members_basis": "no enum_to_string function: the values are not known"
+ },
+ {
+  "name": "DCM2_update_spline_reason",
+  "public": false,
+  "size": 4,
+  "size_basis": "the C++ ABI default: int, because all known values fit in 32 bits",
+  "kind_basis": "the Linux script took the 4-byte value for an enum",
+  "members": [],
+  "members_basis": "no enum_to_string function: the values are not known"
+ },
+ {
+  "name": "DCM2_update_type",
+  "public": false,
+  "size": 4,
+  "size_basis": "the C++ ABI default: int, because all known values fit in 32 bits",
+  "kind_basis": "the Linux script took the 4-byte value for an enum",
+  "members": [],
+  "members_basis": "no enum_to_string function: the values are not known"
+ },
+ {
+  "name": "DCM2_view_model_mode",
+  "public": false,
+  "size": 4,
+  "size_basis": "the C++ ABI default: int, because all known values fit in 32 bits",
+  "kind_basis": "the Linux script took the 4-byte value for an enum",
+  "members": [],
+  "members_basis": "no enum_to_string function: the values are not known"
+ },
+ {
+  "name": "DCM_alignment",
+  "public": true,
+  "size": 4,
+  "size_basis": "the C++ ABI default: int, because all known values fit in 32 bits",
+  "kind_basis": "the Linux script took the 4-byte value for an enum",
+  "members": [
+   {
+    "name": "DCM_ALIGNMENT_NOT_SPECIFIED",
+    "value": 0
+   },
+   {
+    "name": "DCM_ALIGNMENT_CURRENT",
+    "value": 1
+   },
+   {
+    "name": "DCM_ALIGNMENT_ALIGN",
+    "value": 2
+   },
+   {
+    "name": "DCM_ALIGNMENT_ANTI_ALIGN",
+    "value": 3
+   },
+   {
+    "name": "DCM_ALIGNMENT_CLOCKWISE",
+    "value": 4
+   },
+   {
+    "name": "DCM_ALIGNMENT_ANTICLOCKWISE",
+    "value": 5
+   }
+  ],
+  "members_basis": "the results of the library's enum_to_string function for this type. The list can be incomplete"
+ },
+ {
+  "name": "DCM_allow_circle_inversion",
+  "public": true,
+  "size": 4,
+  "size_basis": "the C++ ABI default: int, because all known values fit in 32 bits",
+  "kind_basis": "the Linux script took the 4-byte value for an enum",
+  "members": [
+   {
+    "name": "DCM_ALLOW_CIRCLE_INVERSION_ON",
+    "value": 0
+   },
+   {
+    "name": "DCM_ALLOW_CIRCLE_INVERSION_OFF",
+    "value": 1
+   },
+   {
+    "name": "DCM_ALLOW_CIRCLE_INVERSION_OFF_STRICT",
+    "value": 2
+   },
+   {
+    "name": "DCM_ALLOW_CIRCLE_INVERSION_DEFAULT",
+    "value": 3
+   }
+  ],
+  "members_basis": "the results of the library's enum_to_string function for this type. The list can be incomplete"
+ },
+ {
+  "name": "DCM_allow_zero_radius",
+  "public": true,
+  "size": 4,
+  "size_basis": "the C++ ABI default: int, because all known values fit in 32 bits",
+  "kind_basis": "the Linux script took the 4-byte value for an enum",
+  "members": [
+   {
+    "name": "DCM_ALLOW_ZERO_RADIUS_ON",
+    "value": 0
+   },
+   {
+    "name": "DCM_ALLOW_ZERO_RADIUS_OFF",
+    "value": 1
+   },
+   {
+    "name": "DCM_ALLOW_ZERO_RADIUS_DEFAULT",
+    "value": 2
+   }
+  ],
+  "members_basis": "the results of the library's enum_to_string function for this type. The list can be incomplete"
+ },
+ {
+  "name": "DCM_autocon_check_movement",
+  "public": false,
+  "size": 4,
+  "size_basis": "the C++ ABI default: int, because all known values fit in 32 bits",
+  "kind_basis": "the Linux script took the 4-byte value for an enum",
+  "members": [
+   {
+    "name": "DCM_AUTOCON_CHECK_MOVEMENT_OFF",
+    "value": 0
+   },
+   {
+    "name": "DCM_AUTOCON_CHECK_MOVEMENT_LEVEL_1",
+    "value": 1
+   }
+  ],
+  "members_basis": "the results of the library's enum_to_string function for this type. The list can be incomplete"
+ },
+ {
+  "name": "DCM_autocon_result",
+  "public": true,
+  "size": 4,
+  "size_basis": "the C++ ABI default: int, because all known values fit in 32 bits",
+  "kind_basis": "the MSVC names of the DLL exports",
+  "members": [
+   {
+    "name": "DCM_AUTOCON_SUCCEEDED",
+    "value": 0
+   },
+   {
+    "name": "DCM_AUTOCON_FAILED_PGM",
+    "value": 1
+   },
+   {
+    "name": "DCM_AUTOCON_ABORTED",
+    "value": 2
+   }
+  ],
+  "members_basis": "the results of the library's enum_to_string function for this type. The list can be incomplete"
+ },
+ {
+  "name": "DCM_autocon_version",
+  "public": false,
+  "size": 4,
+  "size_basis": "the C++ ABI default: int, because all known values fit in 32 bits",
+  "kind_basis": "the Linux script took the 4-byte value for an enum",
+  "members": [
+   {
+    "name": "DCM_AUTOCON_VERSION_1",
+    "value": 0
+   },
+   {
+    "name": "DCM_AUTOCON_VERSION_2",
+    "value": 1
+   }
+  ],
+  "members_basis": "the results of the library's enum_to_string function for this type. The list can be incomplete"
+ },
+ {
+  "name": "DCM_autodim_block_singular",
+  "public": false,
+  "size": 4,
+  "size_basis": "the C++ ABI default: int, because all known values fit in 32 bits",
+  "kind_basis": "the Linux script took the 4-byte value for an enum",
+  "members": [
+   {
+    "name": "DCM_AUTODIM_BLOCK_SINGULAR_OFF",
+    "value": 0
+   },
+   {
+    "name": "DCM_AUTODIM_BLOCK_SINGULAR_LEVEL_1",
+    "value": 1
+   }
+  ],
+  "members_basis": "the results of the library's enum_to_string function for this type. The list can be incomplete"
+ },
+ {
+  "name": "DCM_autodim_d_type",
+  "public": true,
+  "size": 4,
+  "size_basis": "the C++ ABI default: int, because all known values fit in 32 bits",
+  "kind_basis": "the MSVC names of the DLL exports",
+  "members": [
+   {
+    "name": "DCM_ADD_DISTANCE",
+    "value": 0
+   },
+   {
+    "name": "DCM_ADD_ANGLE",
+    "value": 1
+   },
+   {
+    "name": "DCM_ADD_RADIUS",
+    "value": 2
+   },
+   {
+    "name": "DCM_ADD_MAJOR_RADIUS",
+    "value": 3
+   },
+   {
+    "name": "DCM_ADD_MINOR_RADIUS",
+    "value": 4
+   },
+   {
+    "name": "DCM_ADD_RADII",
+    "value": 5
+   },
+   {
+    "name": "DCM_ADD_DIRECTED_PARALLEL",
+    "value": 6
+   },
+   {
+    "name": "DCM_ADD_DIRECTED_PERPENDICULAR",
+    "value": 7
+   },
+   {
+    "name": "DCM_ADD_ALL",
+    "value": 8
+   }
+  ],
+  "members_basis": "the results of the library's enum_to_string function for this type. The list can be incomplete"
+ },
+ {
+  "name": "DCM_autodim_g_type",
+  "public": true,
+  "size": 4,
+  "size_basis": "the C++ ABI default: int, because all known values fit in 32 bits",
+  "kind_basis": "the MSVC names of the DLL exports",
+  "members": [
+   {
+    "name": "DCM_ADG_POINT",
+    "value": 0
+   },
+   {
+    "name": "DCM_ADG_LINE",
+    "value": 1
+   },
+   {
+    "name": "DCM_ADG_CIRCLE",
+    "value": 2
+   },
+   {
+    "name": "DCM_ADG_ELLIPSE",
+    "value": 3
+   },
+   {
+    "name": "DCM_ADG_PARAMETRIC",
+    "value": 4
+   },
+   {
+    "name": "DCM_ADG_ALL",
+    "value": 7
+   }
+  ],
+  "members_basis": "the results of the library's enum_to_string function for this type. The list can be incomplete"
+ },
+ {
+  "name": "DCM_autodim_mask_option",
+  "public": true,
+  "size": 4,
+  "size_basis": "the C++ ABI default: int, because all known values fit in 32 bits",
+  "kind_basis": "the MSVC names of the DLL exports",
+  "members": [
+   {
+    "name": "DCM_ADM_ALL",
+    "value": 0
+   },
+   {
+    "name": "DCM_ADM_SYMMETRIC_PAIRS",
+    "value": 1
+   },
+   {
+    "name": "DCM_ADM_FROM_G",
+    "value": 2
+   },
+   {
+    "name": "DCM_ADM_INTER_G",
+    "value": 3
+   },
+   {
+    "name": "DCM_ADM_FROM_SYMMETRY_AXES",
+    "value": 4
+   },
+   {
+    "name": "DCM_ADM_BETWEEN_PAIRS",
+    "value": 5
+   }
+  ],
+  "members_basis": "the results of the library's enum_to_string function for this type. The list can be incomplete"
+ },
+ {
+  "name": "DCM_autodim_status",
+  "public": true,
+  "size": 4,
+  "size_basis": "the C++ ABI default: int, because all known values fit in 32 bits",
+  "kind_basis": "the MSVC names of the DLL exports",
+  "members": [
+   {
+    "name": "DCM_AUTODIM_NOT_EVALUATED",
+    "value": 0
+   },
+   {
+    "name": "DCM_AUTODIM_ABORTED",
+    "value": 1
+   },
+   {
+    "name": "DCM_AUTODIM_COMPLETED",
+    "value": 2
+   }
+  ],
+  "members_basis": "the results of the library's enum_to_string function for this type. The list can be incomplete"
+ },
+ {
+  "name": "DCM_autodim_version",
+  "public": false,
+  "size": 4,
+  "size_basis": "the C++ ABI default: int, because all known values fit in 32 bits",
+  "kind_basis": "the Linux script took the 4-byte value for an enum",
+  "members": [
+   {
+    "name": "DCM_AUTODIM_VERSION_1",
+    "value": 0
+   }
+  ],
+  "members_basis": "the results of the library's enum_to_string function for this type. The list can be incomplete"
+ },
+ {
+  "name": "DCM_behaviour_version_result",
+  "public": true,
+  "size": 4,
+  "size_basis": "the C++ ABI default: int, because all known values fit in 32 bits",
+  "kind_basis": "the MSVC names of the DLL exports",
+  "members": [
+   {
+    "name": "DCM_BEHAVIOUR_VERSION_SET",
+    "value": 0
+   },
+   {
+    "name": "DCM_BEHAVIOUR_VERSION_NOT_SUPPORTED",
+    "value": 1
+   },
+   {
+    "name": "DCM_BEHAVIOUR_VERSION_INVALID_INPUT",
+    "value": 2
+   }
+  ],
+  "members_basis": "the results of the library's enum_to_string function for this type. The list can be incomplete"
+ },
+ {
+  "name": "DCM_bs_cp_freedom",
+  "public": false,
+  "size": 4,
+  "size_basis": "the C++ ABI default: int, because all known values fit in 32 bits",
+  "kind_basis": "the Linux script took the 4-byte value for an enum",
+  "members": [
+   {
+    "name": "DCM_BS_CP_FREEDOM_FREE",
+    "value": 0
+   },
+   {
+    "name": "DCM_BS_CP_FREEDOM_FIXED",
+    "value": 1
+   }
+  ],
+  "members_basis": "the results of the library's enum_to_string function for this type. The list can be incomplete"
+ },
+ {
+  "name": "DCM_bs_data_mask",
+  "public": false,
+  "size": 4,
+  "size_basis": "the C++ ABI default: int, because all known values fit in 32 bits",
+  "kind_basis": "the Linux script took the 4-byte value for an enum",
+  "members": [
+   {
+    "name": "unknown",
+    "value": 0
+   },
+   {
+    "name": "DCM_BS_RIGIDITY",
+    "value": 1
+   },
+   {
+    "name": "DCM_BS_PERIODICITY",
+    "value": 2
+   },
+   {
+    "name": "DCM_bs_data_mask_unknown",
+    "value": 3
+   },
+   {
+    "name": "DCM_BS_RATIONALITY",
+    "value": 4
+   },
+   {
+    "name": "DCM_bs_data_mask_5",
+    "value": 5
+   },
+   {
+    "name": "DCM_bs_data_mask_6",
+    "value": 6
+   },
+   {
+    "name": "DCM_bs_data_mask_7",
+    "value": 7
+   },
+   {
+    "name": "DCM_BS_DEPENDENCE",
+    "value": 8
+   },
+   {
+    "name": "DCM_bs_data_mask_9",
+    "value": 9
+   },
+   {
+    "name": "DCM_bs_data_mask_10",
+    "value": 10
+   },
+   {
+    "name": "DCM_bs_data_mask_11",
+    "value": 11
+   },
+   {
+    "name": "DCM_bs_data_mask_12",
+    "value": 12
+   },
+   {
+    "name": "DCM_bs_data_mask_13",
+    "value": 13
+   },
+   {
+    "name": "DCM_bs_data_mask_14",
+    "value": 14
+   },
+   {
+    "name": "DCM_bs_data_mask_15",
+    "value": 15
+   },
+   {
+    "name": "DCM_BS_SOLVING_MODE",
+    "value": 16
+   },
+   {
+    "name": "DCM_bs_data_mask_17",
+    "value": 17
+   },
+   {
+    "name": "DCM_bs_data_mask_18",
+    "value": 18
+   },
+   {
+    "name": "DCM_bs_data_mask_19",
+    "value": 19
+   },
+   {
+    "name": "DCM_bs_data_mask_20",
+    "value": 20
+   },
+   {
+    "name": "DCM_bs_data_mask_21",
+    "value": 21
+   },
+   {
+    "name": "DCM_bs_data_mask_22",
+    "value": 22
+   },
+   {
+    "name": "DCM_bs_data_mask_23",
+    "value": 23
+   },
+   {
+    "name": "DCM_bs_data_mask_24",
+    "value": 24
+   },
+   {
+    "name": "DCM_bs_data_mask_25",
+    "value": 25
+   },
+   {
+    "name": "DCM_bs_data_mask_26",
+    "value": 26
+   },
+   {
+    "name": "DCM_bs_data_mask_27",
+    "value": 27
+   },
+   {
+    "name": "DCM_bs_data_mask_28",
+    "value": 28
+   },
+   {
+    "name": "DCM_bs_data_mask_29",
+    "value": 29
+   },
+   {
+    "name": "DCM_bs_data_mask_30",
+    "value": 30
+   },
+   {
+    "name": "DCM_bs_data_mask_31",
+    "value": 31
+   },
+   {
+    "name": "DCM_BS_PARAMETERISATION",
+    "value": 32
+   },
+   {
+    "name": "DCM_bs_data_mask_33",
+    "value": 33
+   },
+   {
+    "name": "DCM_bs_data_mask_34",
+    "value": 34
+   },
+   {
+    "name": "DCM_bs_data_mask_35",
+    "value": 35
+   },
+   {
+    "name": "DCM_bs_data_mask_36",
+    "value": 36
+   },
+   {
+    "name": "DCM_bs_data_mask_37",
+    "value": 37
+   },
+   {
+    "name": "DCM_bs_data_mask_38",
+    "value": 38
+   },
+   {
+    "name": "DCM_bs_data_mask_39",
+    "value": 39
+   },
+   {
+    "name": "DCM_bs_data_mask_40",
+    "value": 40
+   },
+   {
+    "name": "DCM_bs_data_mask_41",
+    "value": 41
+   },
+   {
+    "name": "DCM_bs_data_mask_42",
+    "value": 42
+   },
+   {
+    "name": "DCM_bs_data_mask_43",
+    "value": 43
+   },
+   {
+    "name": "DCM_bs_data_mask_44",
+    "value": 44
+   },
+   {
+    "name": "DCM_bs_data_mask_45",
+    "value": 45
+   },
+   {
+    "name": "DCM_bs_data_mask_46",
+    "value": 46
+   },
+   {
+    "name": "DCM_bs_data_mask_47",
+    "value": 47
+   },
+   {
+    "name": "DCM_bs_data_mask_48",
+    "value": 48
+   },
+   {
+    "name": "DCM_bs_data_mask_49",
+    "value": 49
+   },
+   {
+    "name": "DCM_bs_data_mask_50",
+    "value": 50
+   },
+   {
+    "name": "DCM_bs_data_mask_51",
+    "value": 51
+   },
+   {
+    "name": "DCM_bs_data_mask_52",
+    "value": 52
+   },
+   {
+    "name": "DCM_bs_data_mask_53",
+    "value": 53
+   },
+   {
+    "name": "DCM_bs_data_mask_54",
+    "value": 54
+   },
+   {
+    "name": "DCM_bs_data_mask_55",
+    "value": 55
+   },
+   {
+    "name": "DCM_bs_data_mask_56",
+    "value": 56
+   },
+   {
+    "name": "DCM_bs_data_mask_57",
+    "value": 57
+   },
+   {
+    "name": "DCM_bs_data_mask_58",
+    "value": 58
+   },
+   {
+    "name": "DCM_bs_data_mask_59",
+    "value": 59
+   },
+   {
+    "name": "DCM_bs_data_mask_60",
+    "value": 60
+   },
+   {
+    "name": "DCM_bs_data_mask_61",
+    "value": 61
+   },
+   {
+    "name": "DCM_bs_data_mask_62",
+    "value": 62
+   },
+   {
+    "name": "DCM_bs_data_mask_63",
+    "value": 63
+   },
+   {
+    "name": "DCM_BS_DEGREE",
+    "value": 64
+   },
+   {
+    "name": "DCM_bs_data_mask_65",
+    "value": 65
+   },
+   {
+    "name": "DCM_bs_data_mask_127",
+    "value": 127
+   },
+   {
+    "name": "DCM_BS_KNOT_VECTOR",
+    "value": 128
+   },
+   {
+    "name": "DCM_bs_data_mask_129",
+    "value": 129
+   },
+   {
+    "name": "DCM_bs_data_mask_255",
+    "value": 255
+   },
+   {
+    "name": "DCM_BS_CP_N",
+    "value": 256
+   },
+   {
+    "name": "DCM_bs_data_mask_257",
+    "value": 257
+   },
+   {
+    "name": "DCM_bs_data_mask_511",
+    "value": 511
+   },
+   {
+    "name": "DCM_BS_CP_G_NODES",
+    "value": 512
+   },
+   {
+    "name": "DCM_bs_data_mask_513",
+    "value": 513
+   },
+   {
+    "name": "DCM_bs_data_mask_1023",
+    "value": 1023
+   },
+   {
+    "name": "DCM_BS_CP_VECTORS",
+    "value": 1024
+   },
+   {
+    "name": "DCM_bs_data_mask_1025",
+    "value": 1025
+   },
+   {
+    "name": "DCM_bs_data_mask_2047",
+    "value": 2047
+   },
+   {
+    "name": "DCM_BS_CP_WEIGHTS",
+    "value": 2048
+   },
+   {
+    "name": "DCM_bs_data_mask_2049",
+    "value": 2049
+   },
+   {
+    "name": "DCM_bs_data_mask_4095",
+    "value": 4095
+   },
+   {
+    "name": "DCM_BS_CP_FREEDOMS",
+    "value": 4096
+   },
+   {
+    "name": "DCM_BS_INTERP_WEIGHTS",
+    "value": 524288
+   }
+  ],
+  "members_basis": "the results of the library's enum_to_string function for this type. The list can be incomplete"
+ },
+ {
+  "name": "DCM_bs_dependence",
+  "public": false,
+  "size": 4,
+  "size_basis": "the C++ ABI default: int, because all known values fit in 32 bits",
+  "kind_basis": "the Linux script took the 4-byte value for an enum",
+  "members": [
+   {
+    "name": "DCM_BS_DEPENDENCE_CP",
+    "value": 0
+   },
+   {
+    "name": "DCM_BS_DEPENDENCE_INTERP",
+    "value": 1
+   }
+  ],
+  "members_basis": "the results of the library's enum_to_string function for this type. The list can be incomplete"
+ },
+ {
+  "name": "DCM_bs_iduration",
+  "public": false,
+  "size": 4,
+  "size_basis": "the C++ ABI default: int, because all known values fit in 32 bits",
+  "kind_basis": "the Linux script took the 4-byte value for an enum",
+  "members": [
+   {
+    "name": "DCM_BS_IDURATION_REFRESH_ONLY",
+    "value": 0
+   },
+   {
+    "name": "DCM_BS_IDURATION_ALWAYS",
+    "value": 1
+   },
+   {
+    "name": "DCM_BS_IDURATION_CREATION_ONLY",
+    "value": 2
+   },
+   {
+    "name": "DCM_BS_IDURATION_ALWAYS_NON_RIGID",
+    "value": 3
+   }
+  ],
+  "members_basis": "the results of the library's enum_to_string function for this type. The list can be incomplete"
+ },
+ {
+  "name": "DCM_bs_istatus",
+  "public": false,
+  "size": 4,
+  "size_basis": "the C++ ABI default: int, because all known values fit in 32 bits",
+  "kind_basis": "the Linux script took the 4-byte value for an enum",
+  "members": [
+   {
+    "name": "DCM_BS_ISTATUS_SOLVED",
+    "value": 0
+   },
+   {
+    "name": "DCM_BS_ISTATUS_REMOVED",
+    "value": 1
+   },
+   {
+    "name": "DCM_BS_ISTATUS_OVER_DEFINED",
+    "value": 2
+   },
+   {
+    "name": "DCM_BS_ISTATUS_NOT_SOLVED",
+    "value": 3
+   }
+  ],
+  "members_basis": "the results of the library's enum_to_string function for this type. The list can be incomplete"
+ },
+ {
+  "name": "DCM_bs_itype",
+  "public": false,
+  "size": 4,
+  "size_basis": "the C++ ABI default: int, because all known values fit in 32 bits",
+  "kind_basis": "the Linux script took the 4-byte value for an enum",
+  "members": [
+   {
+    "name": "DCM_BS_ITYPE_COI",
+    "value": 0
+   },
+   {
+    "name": "DCM_BS_ITYPE_G_COI",
+    "value": 1
+   },
+   {
+    "name": "DCM_BS_ITYPE_DERIV1",
+    "value": 2
+   },
+   {
+    "name": "DCM_BS_ITYPE_DERIV2",
+    "value": 3
+   },
+   {
+    "name": "DCM_BS_ITYPE_CURVATURE",
+    "value": 4
+   },
+   {
+    "name": "DCM_BS_ITYPE_DERIV1_DIR",
+    "value": 5
+   },
+   {
+    "name": "DCM_BS_ITYPE_DERIV1_LEN",
+    "value": 6
+   }
+  ],
+  "members_basis": "the results of the library's enum_to_string function for this type. The list can be incomplete"
+ },
+ {
+  "name": "DCM_bs_parameterisation",
+  "public": false,
+  "size": 4,
+  "size_basis": "the C++ ABI default: int, because all known values fit in 32 bits",
+  "kind_basis": "the Linux script took the 4-byte value for an enum",
+  "members": [
+   {
+    "name": "DCM_BS_PARAMETERISATION_FIXED",
+    "value": 0
+   },
+   {
+    "name": "DCM_BS_PARAMETERISATION_VARIABLE",
+    "value": 1
+   },
+   {
+    "name": "DCM_BS_PARAMETERISATION_CHORD_LENGTH",
+    "value": 2
+   },
+   {
+    "name": "DCM_BS_PARAMETERISATION_CENTRIPETAL",
+    "value": 3
+   },
+   {
+    "name": "DCM_BS_PARAMETERISATION_CHORD_LENGTH_69",
+    "value": 4
+   }
+  ],
+  "members_basis": "the results of the library's enum_to_string function for this type. The list can be incomplete"
+ },
+ {
+  "name": "DCM_bs_periodicity",
+  "public": false,
+  "size": 4,
+  "size_basis": "the C++ ABI default: int, because all known values fit in 32 bits",
+  "kind_basis": "the Linux script took the 4-byte value for an enum",
+  "members": [
+   {
+    "name": "DCM_BS_PERIODICITY_NON_PER",
+    "value": 0
+   },
+   {
+    "name": "DCM_BS_PERIODICITY_PER",
+    "value": 1
+   }
+  ],
+  "members_basis": "the results of the library's enum_to_string function for this type. The list can be incomplete"
+ },
+ {
+  "name": "DCM_bs_rationality",
+  "public": false,
+  "size": 4,
+  "size_basis": "the C++ ABI default: int, because all known values fit in 32 bits",
+  "kind_basis": "the Linux script took the 4-byte value for an enum",
+  "members": [
+   {
+    "name": "DCM_BS_RATIONALITY_NON_RAT",
+    "value": 0
+   },
+   {
+    "name": "DCM_BS_RATIONALITY_RAT",
+    "value": 1
+   }
+  ],
+  "members_basis": "the results of the library's enum_to_string function for this type. The list can be incomplete"
+ },
+ {
+  "name": "DCM_bs_rigidity",
+  "public": false,
+  "size": 4,
+  "size_basis": "the C++ ABI default: int, because all known values fit in 32 bits",
+  "kind_basis": "the Linux script took the 4-byte value for an enum",
+  "members": [
+   {
+    "name": "DCM_BS_RIGIDITY_RIGID",
+    "value": 0
+   },
+   {
+    "name": "DCM_BS_RIGIDITY_SCALABLE",
+    "value": 1
+   },
+   {
+    "name": "DCM_BS_RIGIDITY_UNI_SCALABLE",
+    "value": 2
+   },
+   {
+    "name": "DCM_BS_RIGIDITY_FLEXIBLE",
+    "value": 3
+   },
+   {
+    "name": "DCM_BS_RIGIDITY_BI_SCALABLE",
+    "value": 4
+   }
+  ],
+  "members_basis": "the results of the library's enum_to_string function for this type. The list can be incomplete"
+ },
+ {
+  "name": "DCM_bs_solving_mode",
+  "public": false,
+  "size": 4,
+  "size_basis": "the C++ ABI default: int, because all known values fit in 32 bits",
+  "kind_basis": "the Linux script took the 4-byte value for an enum",
+  "members": [
+   {
+    "name": "DCM_BS_SOLVING_MODE_STANDARD",
+    "value": 0
+   },
+   {
+    "name": "DCM_BS_SOLVING_MODE_LOCAL",
+    "value": 1
+   }
+  ],
+  "members_basis": "the results of the library's enum_to_string function for this type. The list can be incomplete"
+ },
+ {
+  "name": "DCM_bs_status",
+  "public": true,
+  "size": 4,
+  "size_basis": "the C++ ABI default: int, because all known values fit in 32 bits",
+  "kind_basis": "the MSVC names of the DLL exports",
+  "members": [
+   {
+    "name": "DCM_BS_STATUS_OK",
+    "value": 0
+   },
+   {
+    "name": "DCM_BS_STATUS_NOT_A_SPLINE",
+    "value": 1
+   },
+   {
+    "name": "DCM_BS_STATUS_BAD_DATA",
+    "value": 2
+   },
+   {
+    "name": "DCM_BS_STATUS_OVER_DEFINED",
+    "value": 3
+   },
+   {
+    "name": "DCM_BS_STATUS_NOT_SOLVED",
+    "value": 4
+   }
+  ],
+  "members_basis": "the results of the library's enum_to_string function for this type. The list can be incomplete"
+ },
+ {
+  "name": "DCM_changed_longevity",
+  "public": true,
+  "size": 4,
+  "size_basis": "the C++ ABI default: int, because all known values fit in 32 bits",
+  "kind_basis": "the MSVC names of the DLL exports",
+  "members": [
+   {
+    "name": "CHANGED_UNTIL_RE_EVALUATE",
+    "value": 0
+   },
+   {
+    "name": "CHANGED_UNTIL_EVALUATE",
+    "value": 1
+   }
+  ],
+  "members_basis": "the results of the library's enum_to_string function for this type. The list can be incomplete"
+ },
+ {
+  "name": "DCM_check_result",
+  "public": true,
+  "size": 4,
+  "size_basis": "the C++ ABI default: int, because all known values fit in 32 bits",
+  "kind_basis": "the MSVC names of the DLL exports",
+  "members": [
+   {
+    "name": "DCM_CHECK_POSSIBLE",
+    "value": 0
+   },
+   {
+    "name": "DCM_CHECK_UNKNOWN",
+    "value": 1
+   },
+   {
+    "name": "DCM_CHECK_NOT_POSSIBLE",
+    "value": 2
+   },
+   {
+    "name": "DCM_CHECK_NOT_EVALUATED",
+    "value": 3
+   }
+  ],
+  "members_basis": "the results of the library's enum_to_string function for this type. The list can be incomplete"
+ },
+ {
+  "name": "DCM_chirality_status",
+  "public": true,
+  "size": 4,
+  "size_basis": "the C++ ABI default: int, because all known values fit in 32 bits",
+  "kind_basis": "the MSVC names of the DLL exports",
+  "members": [
+   {
+    "name": "DCM_CHIRALITY_UNKNOWN",
+    "value": 0
+   },
+   {
+    "name": "DCM_CHIRALITY_NO_CHANGE",
+    "value": 1
+   },
+   {
+    "name": "DCM_CHIRALITY_CHANGE",
+    "value": 2
+   }
+  ],
+  "members_basis": "the results of the library's enum_to_string function for this type. The list can be incomplete"
+ },
+ {
+  "name": "DCM_circ_patt_alignment",
+  "public": true,
+  "size": 4,
+  "size_basis": "the C++ ABI default: int, because all known values fit in 32 bits",
+  "kind_basis": "the Linux script took the 4-byte value for an enum",
+  "members": [
+   {
+    "name": "DCM_CIRC_PATT_ALIGNMENT_NOT_SPECIFIED",
+    "value": 0
+   },
+   {
+    "name": "DCM_CIRC_PATT_ALIGNMENT_CURRENT",
+    "value": 1
+   },
+   {
+    "name": "DCM_CIRC_PATT_ALIGNMENT_ALIGN",
+    "value": 2
+   },
+   {
+    "name": "DCM_CIRC_PATT_ALIGNMENT_ANTI_ALIGN",
+    "value": 3
+   }
+  ],
+  "members_basis": "the results of the library's enum_to_string function for this type. The list can be incomplete"
+ },
+ {
+  "name": "DCM_conic_data_mask",
+  "public": false,
+  "size": 4,
+  "size_basis": "the C++ ABI default: int, because all known values fit in 32 bits",
+  "kind_basis": "the Linux script took the 4-byte value for an enum",
+  "members": [
+   {
+    "name": "DCM_CONIC_TYPE",
+    "value": 1
+   },
+   {
+    "name": "DCM_CONIC_SHAPE",
+    "value": 2
+   },
+   {
+    "name": "DCM_CONIC_RIGIDITY",
+    "value": 4
+   },
+   {
+    "name": "DCM_CONIC_BEZIER_RHO",
+    "value": 8
+   },
+   {
+    "name": "DCM_CONIC_CP_N",
+    "value": 16
+   },
+   {
+    "name": "DCM_CONIC_CP_G_NODES",
+    "value": 32
+   },
+   {
+    "name": "DCM_CONIC_CP_VECTORS",
+    "value": 64
+   },
+   {
+    "name": "DCM_CONIC_AXIS_DIRECTION",
+    "value": 128
+   },
+   {
+    "name": "DCM_CONIC_ECCENTRICITY",
+    "value": 256
+   },
+   {
+    "name": "DCM_CONIC_NEAR_VERTEX",
+    "value": 512
+   },
+   {
+    "name": "DCM_CONIC_NEAR_FOCUS",
+    "value": 1024
+   }
+  ],
+  "members_basis": "the results of the library's enum_to_string function for this type. The list can be incomplete"
+ },
+ {
+  "name": "DCM_conic_rigidity",
+  "public": false,
+  "size": 4,
+  "size_basis": "the C++ ABI default: int, because all known values fit in 32 bits",
+  "kind_basis": "the Linux script took the 4-byte value for an enum",
+  "members": [
+   {
+    "name": "DCM_CONIC_RIGIDITY_RIGID",
+    "value": 0
+   },
+   {
+    "name": "DCM_CONIC_RIGIDITY_SCALABLE",
+    "value": 1
+   },
+   {
+    "name": "DCM_CONIC_RIGIDITY_FLEXIBLE",
+    "value": 2
+   }
+  ],
+  "members_basis": "the results of the library's enum_to_string function for this type. The list can be incomplete"
+ },
+ {
+  "name": "DCM_conic_shape",
+  "public": false,
+  "size": 4,
+  "size_basis": "the C++ ABI default: int, because all known values fit in 32 bits",
+  "kind_basis": "the Linux script took the 4-byte value for an enum",
+  "members": [
+   {
+    "name": "DCM_CONIC_SHAPE_ELLIPSE",
+    "value": 0
+   },
+   {
+    "name": "DCM_CONIC_SHAPE_PARABOLA",
+    "value": 1
+   },
+   {
+    "name": "DCM_CONIC_SHAPE_HYPERBOLA",
+    "value": 2
+   }
+  ],
+  "members_basis": "the results of the library's enum_to_string function for this type. The list can be incomplete"
+ },
+ {
+  "name": "DCM_conic_status",
+  "public": true,
+  "size": 4,
+  "size_basis": "the C++ ABI default: int, because all known values fit in 32 bits",
+  "kind_basis": "the MSVC names of the DLL exports",
+  "members": [
+   {
+    "name": "DCM_CONIC_STATUS_OK",
+    "value": 0
+   },
+   {
+    "name": "DCM_CONIC_STATUS_NOT_A_CONIC",
+    "value": 1
+   },
+   {
+    "name": "DCM_CONIC_STATUS_WRONG_CONIC_TYPE",
+    "value": 2
+   },
+   {
+    "name": "DCM_CONIC_STATUS_BAD_DATA",
+    "value": 3
+   },
+   {
+    "name": "DCM_CONIC_STATUS_INCOMPATIBLE_DATA",
+    "value": 4
+   },
+   {
+    "name": "DCM_CONIC_STATUS_MISSING_DATA",
+    "value": 5
+   },
+   {
+    "name": "DCM_CONIC_STATUS_NOT_SOLVED",
+    "value": 6
+   }
+  ],
+  "members_basis": "the results of the library's enum_to_string function for this type. The list can be incomplete"
+ },
+ {
+  "name": "DCM_conic_type",
+  "public": false,
+  "size": 4,
+  "size_basis": "the C++ ABI default: int, because all known values fit in 32 bits",
+  "kind_basis": "the Linux script took the 4-byte value for an enum",
+  "members": [
+   {
+    "name": "DCM_CONIC_TYPE_BEZIER",
+    "value": 0
+   },
+   {
+    "name": "DCM_CONIC_TYPE_FIXED_SHAPE_BEZIER",
+    "value": 1
+   },
+   {
+    "name": "DCM_CONIC_TYPE_FIXED_RHO_BEZIER",
+    "value": 2
+   }
+  ],
+  "members_basis": "the results of the library's enum_to_string function for this type. The list can be incomplete"
+ },
+ {
+  "name": "DCM_constraint_balance_result",
+  "public": true,
+  "size": 4,
+  "size_basis": "the C++ ABI default: int, because all known values fit in 32 bits",
+  "kind_basis": "the MSVC names of the DLL exports",
+  "members": [
+   {
+    "name": "DCM_CONSBAL_SUCCEEDED",
+    "value": 0
+   },
+   {
+    "name": "DCM_CONSBAL_FAILED_PGM",
+    "value": 1
+   },
+   {
+    "name": "DCM_CONSBAL_ABORTED",
+    "value": 2
+   }
+  ],
+  "members_basis": "the results of the library's enum_to_string function for this type. The list can be incomplete"
+ },
+ {
+  "name": "DCM_constraint_end",
+  "public": true,
+  "size": 4,
+  "size_basis": "the C++ ABI default: int, because all known values fit in 32 bits",
+  "kind_basis": "the MSVC names of the DLL exports",
+  "members": [
+   {
+    "name": "DCM_CONSTRAINT_END_ONE",
+    "value": 0
+   },
+   {
+    "name": "DCM_CONSTRAINT_END_TWO",
+    "value": 1
+   }
+  ],
+  "members_basis": "the results of the library's enum_to_string function for this type. The list can be incomplete"
+ },
+ {
+  "name": "DCM_d_rigidity",
+  "public": true,
+  "size": 4,
+  "size_basis": "the C++ ABI default: int, because all known values fit in 32 bits",
+  "kind_basis": "the Linux script took the 4-byte value for an enum",
+  "members": [
+   {
+    "name": "DCM_DIMENSION_NON_RIGID",
+    "value": 0
+   },
+   {
+    "name": "DCM_DIMENSION_RIGID",
+    "value": 1
+   }
+  ],
+  "members_basis": "the results of the library's enum_to_string function for this type. The list can be incomplete"
+ },
+ {
+  "name": "DCM_d_type",
+  "public": true,
+  "size": 4,
+  "size_basis": "the C++ ABI default: int, because all known values fit in 32 bits",
+  "kind_basis": "the MSVC names of the DLL exports",
+  "members": [
+   {
+    "name": "DCM_DISTANCE",
+    "value": 0
+   },
+   {
+    "name": "DCM_CONCENTRIC",
+    "value": 2
+   },
+   {
+    "name": "DCM_RADIUS",
+    "value": 3
+   },
+   {
+    "name": "DCM_PARALLEL",
+    "value": 4
+   },
+   {
+    "name": "DCM_PERPENDICULAR",
+    "value": 5
+   },
+   {
+    "name": "DCM_COINCIDENT",
+    "value": 6
+   },
+   {
+    "name": "DCM_TANGENT",
+    "value": 7
+   },
+   {
+    "name": "DCM_IDENTICAL",
+    "value": 8
+   },
+   {
+    "name": "DCM_SYMMETRIC",
+    "value": 9
+   },
+   {
+    "name": "DCM_MAJOR_RADIUS",
+    "value": 10
+   },
+   {
+    "name": "DCM_MINOR_RADIUS",
+    "value": 11
+   },
+   {
+    "name": "DCM_EQUAL_RADIUS",
+    "value": 12
+   },
+   {
+    "name": "DCM_EQUAL_DISTANCE",
+    "value": 13
+   },
+   {
+    "name": "DCM_MIDPOINT",
+    "value": 14
+   },
+   {
+    "name": "DCM_DEPENDENCE",
+    "value": 15
+   },
+   {
+    "name": "DCM_PATTERNED",
+    "value": 16
+   },
+   {
+    "name": "DCM_EQUAL_PARAMETER",
+    "value": 17
+   },
+   {
+    "name": "DCM_NORMAL",
+    "value": 18
+   },
+   {
+    "name": "DCM_EQUAL_DIRECTION",
+    "value": 19
+   },
+   {
+    "name": "DCM_EQUAL_CURVATURE",
+    "value": 20
+   },
+   {
+    "name": "DCM_EQUAL_FIRST_DERIVATIVE",
+    "value": 21
+   },
+   {
+    "name": "DCM_EQUAL_SECOND_DERIVATIVE",
+    "value": 22
+   },
+   {
+    "name": "DCM_SIMPLE_DEPENDENCE",
+    "value": 24
+   },
+   {
+    "name": "DCM_CURVE_LENGTH",
+    "value": 25
+   },
+   {
+    "name": "DCM_PATTERNED_2D",
+    "value": 26
+   },
+   {
+    "name": "DCM_PATTERN_VALUE",
+    "value": 27
+   },
+   {
+    "name": "DCM_PATTERN_2D_VALUE_1",
+    "value": 28
+   },
+   {
+    "name": "DCM_PATTERN_2D_VALUE_2",
+    "value": 29
+   },
+   {
+    "name": "DCM_EQUAL_RELATIVE_TRANSFORM",
+    "value": 30
+   },
+   {
+    "name": "DCM_ARC_LENGTH",
+    "value": 31
+   },
+   {
+    "name": "DCM_LOCK_WHOLE",
+    "value": 32
+   },
+   {
+    "name": "DCM_LOCK_CENTRE",
+    "value": 33
+   },
+   {
+    "name": "DCM_LOCK_DIRECTION",
+    "value": 34
+   },
+   {
+    "name": "DCM_CONIC_RHO",
+    "value": 35
+   },
+   {
+    "name": "DCM_EQUAL_CURVATURE_DERIVATIVE",
+    "value": 36
+   },
+   {
+    "name": "DCM_CONIC_CIRCULAR",
+    "value": 37
+   },
+   {
+    "name": "DCM_EQUAL",
+    "value": 38
+   },
+   {
+    "name": "DCM_DISTANCE_SIZE_VALUE",
+    "value": 39
+   }
+  ],
+  "members_basis": "the results of the library's enum_to_string function for this type. The list can be incomplete"
+ },
+ {
+  "name": "DCM_debug_message_type",
+  "public": true,
+  "size": 4,
+  "size_basis": "the C++ ABI default: int, because all known values fit in 32 bits",
+  "kind_basis": "the Linux script took the 4-byte value for an enum",
+  "members": [
+   {
+    "name": "DCM_DEBUG_MESSAGE_UNREGISTERED_FRUSTUM_FUNCTION",
+    "value": 0
+   },
+   {
+    "name": "DCM_DEBUG_MESSAGE_HIDDEN_FUNCTION",
+    "value": 1
+   },
+   {
+    "name": "DCM_DEBUG_MESSAGE_INVALID_ARGUMENT",
+    "value": 2
+   },
+   {
+    "name": "DCM_DEBUG_MESSAGE_NEED_FULL_UPDATE_CACHE",
+    "value": 3
+   }
+  ],
+  "members_basis": "the results of the library's enum_to_string function for this type. The list can be incomplete"
+ },
+ {
+  "name": "DCM_diamond_type",
+  "public": true,
+  "size": 4,
+  "size_basis": "the C++ ABI default: int, because all known values fit in 32 bits",
+  "kind_basis": "the Linux script took the 4-byte value for an enum",
+  "members": [
+   {
+    "name": "DCM_ZD_DEFAULT",
+    "value": 0
+   },
+   {
+    "name": "DCM_ZD_LINES",
+    "value": 1
+   },
+   {
+    "name": "DCM_ZD_POINTS",
+    "value": 2
+   }
+  ],
+  "members_basis": "the results of the library's enum_to_string function for this type. The list can be incomplete"
+ },
+ {
+  "name": "DCM_directed_type",
+  "public": true,
+  "size": 4,
+  "size_basis": "the C++ ABI default: int, because all known values fit in 32 bits",
+  "kind_basis": "the Linux script took the 4-byte value for an enum",
+  "members": [
+   {
+    "name": "DCM_NOT_DIRECTED",
+    "value": 0
+   },
+   {
+    "name": "DCM_FIXED_DIRECTION",
+    "value": 1
+   },
+   {
+    "name": "DCM_PERPENDICULAR_TO_LINE",
+    "value": 2
+   },
+   {
+    "name": "DCM_PARALLEL_TO_LINE",
+    "value": 3
+   }
+  ],
+  "members_basis": "the results of the library's enum_to_string function for this type. The list can be incomplete"
+ },
+ {
+  "name": "DCM_discontinuity_side",
+  "public": true,
+  "size": 4,
+  "size_basis": "the C++ ABI default: int, because all known values fit in 32 bits",
+  "kind_basis": "the MSVC names of the DLL exports",
+  "members": [
+   {
+    "name": "DCM_DS_LOWER",
+    "value": 0
+   },
+   {
+    "name": "DCM_DS_UPPER",
+    "value": 1
+   }
+  ],
+  "members_basis": "the results of the library's enum_to_string function for this type. The list can be incomplete"
+ },
+ {
+  "name": "DCM_dof_info_type",
+  "public": true,
+  "size": 4,
+  "size_basis": "the C++ ABI default: int, because all known values fit in 32 bits",
+  "kind_basis": "the MSVC names of the DLL exports",
+  "members": [
+   {
+    "name": "DCM_DOF_NO_INFO",
+    "value": 0
+   },
+   {
+    "name": "DCM_DOF_ROT_CENTRE",
+    "value": 1
+   },
+   {
+    "name": "DCM_DOF_TRANS_DIRECTION",
+    "value": 2
+   },
+   {
+    "name": "DCM_DOF_TRANS_INST_DIRECTION",
+    "value": 3
+   },
+   {
+    "name": "DCM_DOF_TRANS_AROUND",
+    "value": 4
+   },
+   {
+    "name": "DCM_DOF_TRANS_FREE_DIRECTION",
+    "value": 5
+   },
+   {
+    "name": "DCM_DOF_ROT_FREE_CENTRE",
+    "value": 6
+   },
+   {
+    "name": "DCM_DOF_FREE_POSITION",
+    "value": 7
+   }
+  ],
+  "members_basis": "the results of the library's enum_to_string function for this type. The list can be incomplete"
+ },
+ {
+  "name": "DCM_dof_result_status",
+  "public": true,
+  "size": 4,
+  "size_basis": "the C++ ABI default: int, because all known values fit in 32 bits",
+  "kind_basis": "the MSVC names of the DLL exports",
+  "members": [
+   {
+    "name": "DCM_DOF_NOT_EVALUATED",
+    "value": 0
+   },
+   {
+    "name": "DCM_DOF_UNKNOWN",
+    "value": 1
+   },
+   {
+    "name": "DCM_DOF_SUCCESS",
+    "value": 2
+   }
+  ],
+  "members_basis": "the results of the library's enum_to_string function for this type. The list can be incomplete"
+ },
+ {
+  "name": "DCM_dos_status",
+  "public": true,
+  "size": 4,
+  "size_basis": "the C++ ABI default: int, because all known values fit in 32 bits",
+  "kind_basis": "the MSVC names of the DLL exports",
+  "members": [
+   {
+    "name": "DCM_DOS_SUCCEEDED",
+    "value": 0
+   },
+   {
+    "name": "DCM_DOS_MODEL_NOT_SATISFIED",
+    "value": 1
+   },
+   {
+    "name": "DCM_DOS_ABORTED",
+    "value": 2
+   },
+   {
+    "name": "DCM_DOS_FAILED",
+    "value": 3
+   },
+   {
+    "name": "DCM_DOS_UNKNOWN",
+    "value": 4
+   }
+  ],
+  "members_basis": "the results of the library's enum_to_string function for this type. The list can be incomplete"
+ },
+ {
+  "name": "DCM_dragging_option",
+  "public": true,
+  "size": 4,
+  "size_basis": "the C++ ABI default: int, because all known values fit in 32 bits",
+  "kind_basis": "the MSVC names of the DLL exports",
+  "members": [
+   {
+    "name": "DCM_DRAG_POSSIBLE",
+    "value": 0
+   },
+   {
+    "name": "DCM_DRAG_SPECIFIC",
+    "value": 1
+   }
+  ],
+  "members_basis": "the results of the library's enum_to_string function for this type. The list can be incomplete"
+ },
+ {
+  "name": "DCM_dragging_result",
+  "public": true,
+  "size": 4,
+  "size_basis": "the C++ ABI default: int, because all known values fit in 32 bits",
+  "kind_basis": "the MSVC names of the DLL exports",
+  "members": [
+   {
+    "name": "DCM_DRAG_SUCCEEDED",
+    "value": 0
+   },
+   {
+    "name": "DCM_DRAG_FAILED",
+    "value": 1
+   }
+  ],
+  "members_basis": "the results of the library's enum_to_string function for this type. The list can be incomplete"
+ },
+ {
+  "name": "DCM_dragging_transformation",
+  "public": true,
+  "size": 4,
+  "size_basis": "the C++ ABI default: int, because all known values fit in 32 bits",
+  "kind_basis": "the MSVC names of the DLL exports",
+  "members": [
+   {
+    "name": "DCM_DT_GENERAL",
+    "value": 0
+   },
+   {
+    "name": "DCM_DT_TRANSLATION",
+    "value": 1
+   },
+   {
+    "name": "DCM_DT_RADIUS",
+    "value": 2
+   },
+   {
+    "name": "DCM_DT_MAJOR_RADIUS",
+    "value": 3
+   },
+   {
+    "name": "DCM_DT_MINOR_RADIUS",
+    "value": 4
+   },
+   {
+    "name": "DCM_DT_OFFSET_DISTANCE",
+    "value": 5
+   },
+   {
+    "name": "DCM_DT_SCALE_FACTOR",
+    "value": 6
+   }
+  ],
+  "members_basis": "the results of the library's enum_to_string function for this type. The list can be incomplete"
+ },
+ {
+  "name": "DCM_e_type",
+  "public": true,
+  "size": 4,
+  "size_basis": "the C++ ABI default: int, because all known values fit in 32 bits",
+  "kind_basis": "the MSVC names of the DLL exports",
+  "members": [
+   {
+    "name": "DCM_LINEAR_EQUATION",
+    "value": 0
+   },
+   {
+    "name": "DCM_NON_LINEAR_EQUATION",
+    "value": 1
+   },
+   {
+    "name": "DCM_INEQUALITY",
+    "value": 2
+   },
+   {
+    "name": "DCM_RIGID_LINEAR_EQUATION",
+    "value": 3
+   },
+   {
+    "name": "DCM_RIGID_LINEAR_INEQUALITY",
+    "value": 4
+   }
+  ],
+  "members_basis": "the results of the library's enum_to_string function for this type. The list can be incomplete"
+ },
+ {
+  "name": "DCM_ed_alignment",
+  "public": true,
+  "size": 4,
+  "size_basis": "the C++ ABI default: int, because all known values fit in 32 bits",
+  "kind_basis": "the Linux script took the 4-byte value for an enum",
+  "members": [
+   {
+    "name": "DCM_ED_ALIGNMENT_EQUAL",
+    "value": 0
+   },
+   {
+    "name": "DCM_ED_ALIGNMENT_OPPOSITE",
+    "value": 1
+   },
+   {
+    "name": "DCM_ED_ALIGNMENT_CURRENT",
+    "value": 2
+   }
+  ],
+  "members_basis": "the results of the library's enum_to_string function for this type. The list can be incomplete"
+ },
+ {
+  "name": "DCM_ellipse_parameter",
+  "public": true,
+  "size": 4,
+  "size_basis": "the C++ ABI default: int, because all known values fit in 32 bits",
+  "kind_basis": "the Linux script took the 4-byte value for an enum",
+  "members": [
+   {
+    "name": "DCM_ELLIPSE_PARAMETER_PARAMETER",
+    "value": 0
+   },
+   {
+    "name": "DCM_ELLIPSE_PARAMETER_VECTOR",
+    "value": 1
+   }
+  ],
+  "members_basis": "the results of the library's enum_to_string function for this type. The list can be incomplete"
+ },
+ {
+  "name": "DCM_equal_distance_parameter",
+  "public": true,
+  "size": 4,
+  "size_basis": "the C++ ABI default: int, because all known values fit in 32 bits",
+  "kind_basis": "the Linux script took the 4-byte value for an enum",
+  "members": [
+   {
+    "name": "DCM_ED_PARAMETER_PARAMETER",
+    "value": 0
+   },
+   {
+    "name": "DCM_ED_PARAMETER_VECTOR",
+    "value": 1
+   }
+  ],
+  "members_basis": "the results of the library's enum_to_string function for this type. The list can be incomplete"
+ },
+ {
+  "name": "DCM_equation_status",
+  "public": true,
+  "size": 4,
+  "size_basis": "the C++ ABI default: int, because all known values fit in 32 bits",
+  "kind_basis": "the Linux script took the 4-byte value for an enum",
+  "members": [
+   {
+    "name": "DCM_EQUATION_OK",
+    "value": 0
+   },
+   {
+    "name": "DCM_EQUATION_FAIL",
+    "value": 1
+   }
+  ],
+  "members_basis": "the results of the library's enum_to_string function for this type. The list can be incomplete"
+ },
+ {
+  "name": "DCM_evaluated_outcome",
+  "public": true,
+  "size": 4,
+  "size_basis": "the C++ ABI default: int, because all known values fit in 32 bits",
+  "kind_basis": "the MSVC names of the DLL exports",
+  "members": [
+   {
+    "name": "DCM_EVALUATED_FULLY",
+    "value": 0
+   },
+   {
+    "name": "DCM_EVALUATED_PARTIALLY",
+    "value": 1
+   },
+   {
+    "name": "DCM_EVALUATED_NONE",
+    "value": 2
+   }
+  ],
+  "members_basis": "the results of the library's enum_to_string function for this type. The list can be incomplete"
+ },
+ {
+  "name": "DCM_evaluation_type",
+  "public": true,
+  "size": 4,
+  "size_basis": "the C++ ABI default: int, because all known values fit in 32 bits",
+  "kind_basis": "the MSVC names of the DLL exports",
+  "members": [
+   {
+    "name": "DCM_FULL_EVAL",
+    "value": 0
+   },
+   {
+    "name": "DCM_PARTIALLY_INCREMENTAL_EVAL",
+    "value": 1
+   },
+   {
+    "name": "DCM_FULLY_INCREMENTAL_EVAL",
+    "value": 2
+   },
+   {
+    "name": "DCM_EVAL_ABORTED",
+    "value": 3
+   },
+   {
+    "name": "DCM_NOT_EVAL",
+    "value": 4
+   }
+  ],
+  "members_basis": "the results of the library's enum_to_string function for this type. The list can be incomplete"
+ },
+ {
+  "name": "DCM_f_outcome",
+  "public": true,
+  "size": 4,
+  "size_basis": "the C++ ABI default: int, because all known values fit in 32 bits",
+  "kind_basis": "the Linux script took the 4-byte value for an enum",
+  "members": [
+   {
+    "name": "DCM_F_OUTCOME_OK",
+    "value": 0
+   },
+   {
+    "name": "DCM_F_OUTCOME_ERROR",
+    "value": 1
+   },
+   {
+    "name": "DCM_F_OUTCOME_NOT_IMPLEMENTED",
+    "value": 2
+   },
+   {
+    "name": "DCM_F_OUTCOME_NOT_REGISTERED",
+    "value": 3
+   }
+  ],
+  "members_basis": "the results of the library's enum_to_string function for this type. The list can be incomplete"
+ },
+ {
+  "name": "DCM_g_type",
+  "public": true,
+  "size": 4,
+  "size_basis": "the C++ ABI default: int, because all known values fit in 32 bits",
+  "kind_basis": "the MSVC names of the DLL exports",
+  "members": [
+   {
+    "name": "DCM_POINT",
+    "value": 0
+   },
+   {
+    "name": "DCM_LINE",
+    "value": 1
+   },
+   {
+    "name": "DCM_CIRCLE",
+    "value": 2
+   },
+   {
+    "name": "DCM_ELLIPSE",
+    "value": 3
+   },
+   {
+    "name": "DCM_PARAMETRIC",
+    "value": 4
+   },
+   {
+    "name": "DCM_SPLINE",
+    "value": 5
+   },
+   {
+    "name": "DCM_SCALABLE_SET",
+    "value": 7
+   },
+   {
+    "name": "DCM_UNI_SCALABLE_SET",
+    "value": 8
+   },
+   {
+    "name": "DCM_BI_SCALABLE_SET",
+    "value": 9
+   },
+   {
+    "name": "DCM_SET",
+    "value": 10
+   },
+   {
+    "name": "DCM_DISTANCE_SIZE",
+    "value": 11
+   }
+  ],
+  "members_basis": "the results of the library's enum_to_string function for this type. The list can be incomplete"
+ },
+ {
+  "name": "DCM_half_space",
+  "public": true,
+  "size": 4,
+  "size_basis": "the C++ ABI default: int, because all known values fit in 32 bits",
+  "kind_basis": "the Linux script took the 4-byte value for an enum",
+  "members": [
+   {
+    "name": "DCM_HALF_SPACE_NOT_SPECIFIED",
+    "value": 0
+   },
+   {
+    "name": "DCM_HALF_SPACE_LEFT",
+    "value": 1
+   },
+   {
+    "name": "DCM_HALF_SPACE_RIGHT",
+    "value": 2
+   }
+  ],
+  "members_basis": "the results of the library's enum_to_string function for this type. The list can be incomplete"
+ },
+ {
+  "name": "DCM_journal_options",
+  "public": false,
+  "size": 4,
+  "size_basis": "the C++ ABI default: int, because all known values fit in 32 bits",
+  "kind_basis": "the Linux script took the 4-byte value for an enum",
+  "members": [
+   {
+    "name": "DCM_JOU_OPT_OFF",
+    "value": 0
+   },
+   {
+    "name": "DCM_JOU_OPT_ON",
+    "value": 1
+   },
+   {
+    "name": "DCM_JOU_OPT_XMIT",
+    "value": 2
+   },
+   {
+    "name": "DCM_JOU_OPT_XMIT_INC",
+    "value": 4
+   },
+   {
+    "name": "DCM_JOU_OPT_XMIT_START",
+    "value": 8
+   },
+   {
+    "name": "DCM_JOU_OPT_FRU_OFF",
+    "value": 16
+   },
+   {
+    "name": "DCM_JOU_OPT_MATHS_FRU_ON",
+    "value": 32
+   },
+   {
+    "name": "DCM_JOU_OPT_FLUSH_OFF",
+    "value": 64
+   }
+  ],
+  "members_basis": "the results of the library's enum_to_string function for this type. The list can be incomplete"
+ },
+ {
+  "name": "DCM_m_and_e_outcome",
+  "public": true,
+  "size": 4,
+  "size_basis": "the C++ ABI default: int, because all known values fit in 32 bits",
+  "kind_basis": "the MSVC names of the DLL exports",
+  "members": [
+   {
+    "name": "DCM_M_AND_E_SOLVED",
+    "value": 0
+   },
+   {
+    "name": "DCM_M_AND_E_SOLVED_EXACTLY",
+    "value": 1
+   },
+   {
+    "name": "DCM_M_AND_E_FAILED",
+    "value": 2
+   },
+   {
+    "name": "DCM_M_AND_E_ABORTED",
+    "value": 3
+   }
+  ],
+  "members_basis": "the results of the library's enum_to_string function for this type. The list can be incomplete"
+ },
+ {
+  "name": "DCM_measured_status",
+  "public": true,
+  "size": 4,
+  "size_basis": "the C++ ABI default: int, because all known values fit in 32 bits",
+  "kind_basis": "the MSVC names of the DLL exports",
+  "members": [
+   {
+    "name": "DCM_MEASURED_STATUS_UNSUPPORTED_TYPE",
+    "value": 0
+   },
+   {
+    "name": "DCM_MEASURED_STATUS_CANNOT_MEASURE",
+    "value": 1
+   },
+   {
+    "name": "DCM_MEASURED_STATUS_MEASURED",
+    "value": 2
+   }
+  ],
+  "members_basis": "the results of the library's enum_to_string function for this type. The list can be incomplete"
+ },
+ {
+  "name": "DCM_node_type",
+  "public": true,
+  "size": 4,
+  "size_basis": "the C++ ABI default: int, because all known values fit in 32 bits",
+  "kind_basis": "the MSVC names of the DLL exports",
+  "members": [
+   {
+    "name": "DCM_G_NODE",
+    "value": 0
+   },
+   {
+    "name": "DCM_D_NODE",
+    "value": 1
+   },
+   {
+    "name": "DCM_R_NODE",
+    "value": 2
+   },
+   {
+    "name": "DCM_E_NODE",
+    "value": 3
+   },
+   {
+    "name": "DCM_V_NODE",
+    "value": 4
+   },
+   {
+    "name": "DCM_P_NODE",
+    "value": 5
+   }
+  ],
+  "members_basis": "the results of the library's enum_to_string function for this type. The list can be incomplete"
+ },
+ {
+  "name": "DCM_norm_alignment",
+  "public": true,
+  "size": 4,
+  "size_basis": "the C++ ABI default: int, because all known values fit in 32 bits",
+  "kind_basis": "the Linux script took the 4-byte value for an enum",
+  "members": [
+   {
+    "name": "DCM_NORM_ALIGNMENT_CLOCKWISE",
+    "value": 0
+   },
+   {
+    "name": "DCM_NORM_ALIGNMENT_ANTICLOCKWISE",
+    "value": 1
+   },
+   {
+    "name": "DCM_NORM_ALIGNMENT_CURRENT",
+    "value": 2
+   },
+   {
+    "name": "DCM_NORM_ALIGNMENT_FREE",
+    "value": 3
+   }
+  ],
+  "members_basis": "the results of the library's enum_to_string function for this type. The list can be incomplete"
+ },
+ {
+  "name": "DCM_offset_side",
+  "public": true,
+  "size": 4,
+  "size_basis": "the C++ ABI default: int, because all known values fit in 32 bits",
+  "kind_basis": "the MSVC names of the DLL exports",
+  "members": [
+   {
+    "name": "DCM_OFFSET_LEFT",
+    "value": 0
+   },
+   {
+    "name": "DCM_OFFSET_RIGHT",
+    "value": 1
+   },
+   {
+    "name": "DCM_OFFSET_INSIDE",
+    "value": 2
+   },
+   {
+    "name": "DCM_OFFSET_OUTSIDE",
+    "value": 3
+   }
+  ],
+  "members_basis": "the results of the library's enum_to_string function for this type. The list can be incomplete"
+ },
+ {
+  "name": "DCM_option",
+  "public": true,
+  "size": 4,
+  "size_basis": "the C++ ABI default: int, because all known values fit in 32 bits",
+  "kind_basis": "the MSVC names of the DLL exports",
+  "members": [
+   {
+    "name": "DCM_OP_CACHE_FRUSTUM_OFF",
+    "value": 0
+   },
+   {
+    "name": "DCM_OP_CACHE_FRUSTUM_ON",
+    "value": 1
+   },
+   {
+    "name": "DCM_OP_ANALYSE_UNSOLVED_OFF",
+    "value": 2
+   },
+   {
+    "name": "DCM_OP_ANALYSE_UNSOLVED_ON",
+    "value": 3
+   },
+   {
+    "name": "DCM_OP_ANALYSE_OVERDEFINED_OFF",
+    "value": 4
+   },
+   {
+    "name": "DCM_OP_ANALYSE_OVERDEFINED_ON",
+    "value": 5
+   },
+   {
+    "name": "DCM_OP_SOLVE_NON_ALGEBRAIC_OFF",
+    "value": 6
+   },
+   {
+    "name": "DCM_OP_SOLVE_NON_ALGEBRAIC_ON",
+    "value": 7
+   },
+   {
+    "name": "DCM_OP_ABORT_ON",
+    "value": 8
+   },
+   {
+    "name": "DCM_OP_ABORT_OFF",
+    "value": 9
+   },
+   {
+    "name": "DCM_OP_ALLOW_ZERO_RADIUS_OFF",
+    "value": 10
+   },
+   {
+    "name": "DCM_OP_ALLOW_ZERO_RADIUS_ON",
+    "value": 11
+   },
+   {
+    "name": "DCM_OP_STATUS_400",
+    "value": 12
+   },
+   {
+    "name": "DCM_OP_STATUS_410",
+    "value": 13
+   },
+   {
+    "name": "DCM_OP_STATUS_420",
+    "value": 14
+   },
+   {
+    "name": "DCM_OP_STATUS_CURRENT",
+    "value": 15
+   },
+   {
+    "name": "DCM_OP_EVAL_RESOLVE_NOT_CONSISTENT_OFF",
+    "value": 16
+   },
+   {
+    "name": "DCM_OP_EVAL_RESOLVE_NOT_CONSISTENT_ON",
+    "value": 17
+   },
+   {
+    "name": "DCM_OP_DRAG_RESOLVE_NOT_CONSISTENT_OFF",
+    "value": 18
+   },
+   {
+    "name": "DCM_OP_DRAG_RESOLVE_NOT_CONSISTENT_ON",
+    "value": 19
+   },
+   {
+    "name": "DCM_OP_AUTOCON_HELP_POINTS_OFF",
+    "value": 20
+   },
+   {
+    "name": "DCM_OP_AUTOCON_HELP_POINTS_ON",
+    "value": 21
+   },
+   {
+    "name": "DCM_OP_AUTOCON_MIN_CONSTRAINTS",
+    "value": 22
+   },
+   {
+    "name": "DCM_OP_AUTOCON_MAX_CONSTRAINTS",
+    "value": 23
+   },
+   {
+    "name": "DCM_OP_AUTOCON_V49_OFF",
+    "value": 24
+   },
+   {
+    "name": "DCM_OP_AUTOCON_V49_ON",
+    "value": 25
+   },
+   {
+    "name": "DCM_OP_MINIMIZE_HELP_PARAMETER_CHANGE_OFF",
+    "value": 26
+   },
+   {
+    "name": "DCM_OP_MINIMIZE_HELP_PARAMETER_CHANGE_ON",
+    "value": 27
+   },
+   {
+    "name": "DCM_OP_ALLOW_CIRCLE_INVERSION_OFF",
+    "value": 28
+   },
+   {
+    "name": "DCM_OP_ALLOW_CIRCLE_INVERSION_OFF_STRICT",
+    "value": 29
+   },
+   {
+    "name": "DCM_OP_ALLOW_CIRCLE_INVERSION_ON",
+    "value": 30
+   },
+   {
+    "name": "DCM_OP_INCREMENTAL_HELP_POINT_UPDATE_ON",
+    "value": 31
+   },
+   {
+    "name": "DCM_OP_INCREMENTAL_HELP_POINT_UPDATE_OFF",
+    "value": 32
+   },
+   {
+    "name": "DCM_OP_CHIRALITY_STRICT_ON",
+    "value": 33
+   },
+   {
+    "name": "DCM_OP_CHIRALITY_STRICT_OFF",
+    "value": 34
+   },
+   {
+    "name": "DCM_OP_DRAG_CONSISTENT_BEHAVIOUR_OFF",
+    "value": 35
+   },
+   {
+    "name": "DCM_OP_DRAG_CONSISTENT_BEHAVIOUR_ON",
+    "value": 36
+   },
+   {
+    "name": "DCM_OP_SOLVE_ALL_OVER_RIGID_OFF",
+    "value": 37
+   },
+   {
+    "name": "DCM_OP_SOLVE_ALL_OVER_RIGID_ON",
+    "value": 38
+   },
+   {
+    "name": "DCM_OP_CHAIN_SOLVING_OFF",
+    "value": 39
+   },
+   {
+    "name": "DCM_OP_CHAIN_SOLVING_ON",
+    "value": 40
+   },
+   {
+    "name": "DCM_OP_MANAGE_CHANGING_SOFT_REFERENCES_OFF",
+    "value": 41
+   },
+   {
+    "name": "DCM_OP_MANAGE_CHANGING_SOFT_REFERENCES_ON",
+    "value": 42
+   },
+   {
+    "name": "DCM_OP_USE_WORST_PARTIAL_STATUS_OFF",
+    "value": 43
+   },
+   {
+    "name": "DCM_OP_USE_WORST_PARTIAL_STATUS_ON",
+    "value": 44
+   },
+   {
+    "name": "DCM_OP_SCALING_CENTRE_ORIGIN",
+    "value": 45
+   },
+   {
+    "name": "DCM_OP_SCALING_CENTRE_ENQUIRE",
+    "value": 46
+   },
+   {
+    "name": "DCM_OP_USE_OPENMP_OFF",
+    "value": 47
+   },
+   {
+    "name": "DCM_OP_USE_OPENMP_ON",
+    "value": 48
+   },
+   {
+    "name": "DCM_OP_AUTODIM_ANGLES_ONE",
+    "value": 49
+   },
+   {
+    "name": "DCM_OP_AUTODIM_ANGLES_BOTH",
+    "value": 50
+   },
+   {
+    "name": "DCM_OP_AUTODIM_V56_OFF",
+    "value": 51
+   },
+   {
+    "name": "DCM_OP_AUTODIM_V56_ON",
+    "value": 52
+   },
+   {
+    "name": "DCM_OP_IDENTIFY_SINGULAR_UNDERDEFINED_OFF",
+    "value": 53
+   },
+   {
+    "name": "DCM_OP_IDENTIFY_SINGULAR_UNDERDEFINED_ON",
+    "value": 54
+   },
+   {
+    "name": "DCM_OP_LARGE_CHANGE_SOLVING_OFF",
+    "value": 55
+   },
+   {
+    "name": "DCM_OP_LARGE_CHANGE_SOLVING_ON",
+    "value": 56
+   },
+   {
+    "name": "DCM_OP_MODEL_SATISFIED_CHECK_HELP_POINTS_OFF",
+    "value": 57
+   },
+   {
+    "name": "DCM_OP_MODEL_SATISFIED_CHECK_HELP_POINTS_ON",
+    "value": 58
+   },
+   {
+    "name": "DCM_OP_PRE_RESOLVE_LEVEL_1",
+    "value": 59
+   },
+   {
+    "name": "DCM_OP_PRE_RESOLVE_LEVEL_2",
+    "value": 60
+   },
+   {
+    "name": "DCM_OP_PRE_RESOLVE_LEVEL_3",
+    "value": 61
+   },
+   {
+    "name": "DCM_OP_NORMAL_TRANSLATION",
+    "value": 62
+   },
+   {
+    "name": "DCM_OP_NORMAL_ROTATION",
+    "value": 63
+   },
+   {
+    "name": "DCM_OP_DEDUCE_CONSTRAINTS_LEVEL_1",
+    "value": 64
+   },
+   {
+    "name": "DCM_OP_DEDUCE_CONSTRAINTS_LEVEL_2",
+    "value": 65
+   },
+   {
+    "name": "DCM_OP_INFER_RIGID_EQUATIONS_ON",
+    "value": 66
+   },
+   {
+    "name": "DCM_OP_INFER_RIGID_EQUATIONS_OFF",
+    "value": 67
+   },
+   {
+    "name": "DCM_OP_VER_AUTOCON_EQUIV_CLASS_66",
+    "value": 68
+   },
+   {
+    "name": "DCM_OP_VER_AUTOCON_EQUIV_CLASS_67",
+    "value": 69
+   },
+   {
+    "name": "DCM_OP_VER_AUTOCON_EQUIV_CLASS_CURRENT",
+    "value": 70
+   }
+  ],
+  "members_basis": "the results of the library's enum_to_string function for this type. The list can be incomplete"
+ },
+ {
+  "name": "DCM_para_ext",
+  "public": true,
+  "size": 4,
+  "size_basis": "the C++ ABI default: int, because all known values fit in 32 bits",
+  "kind_basis": "the Linux script took the 4-byte value for an enum",
+  "members": [
+   {
+    "name": "DCM_PARA_EXT_NONE",
+    "value": 0
+   },
+   {
+    "name": "DCM_PARA_EXT_EXTENDED",
+    "value": 1
+   }
+  ],
+  "members_basis": "the results of the library's enum_to_string function for this type. The list can be incomplete"
+ },
+ {
+  "name": "DCM_para_ext_end",
+  "public": true,
+  "size": 4,
+  "size_basis": "the C++ ABI default: int, because all known values fit in 32 bits",
+  "kind_basis": "the Linux script took the 4-byte value for an enum",
+  "members": [
+   {
+    "name": "DCM_PARA_EXT_END_MIN",
+    "value": 0
+   },
+   {
+    "name": "DCM_PARA_EXT_END_MAX",
+    "value": 1
+   }
+  ],
+  "members_basis": "the results of the library's enum_to_string function for this type. The list can be incomplete"
+ },
+ {
+  "name": "DCM_para_ext_end_type",
+  "public": true,
+  "size": 4,
+  "size_basis": "the C++ ABI default: int, because all known values fit in 32 bits",
+  "kind_basis": "the Linux script took the 4-byte value for an enum",
+  "members": [
+   {
+    "name": "DCM_PARA_EXT_END_TYPE_FIXED",
+    "value": 0
+   },
+   {
+    "name": "DCM_PARA_EXT_END_TYPE_VARIABLE",
+    "value": 1
+   }
+  ],
+  "members_basis": "the results of the library's enum_to_string function for this type. The list can be incomplete"
+ },
+ {
+  "name": "DCM_para_ext_start_type",
+  "public": true,
+  "size": 4,
+  "size_basis": "the C++ ABI default: int, because all known values fit in 32 bits",
+  "kind_basis": "the Linux script took the 4-byte value for an enum",
+  "members": [
+   {
+    "name": "DCM_PARA_EXT_START_TYPE_END",
+    "value": 0
+   },
+   {
+    "name": "DCM_PARA_EXT_START_TYPE_FIXED",
+    "value": 1
+   },
+   {
+    "name": "DCM_PARA_EXT_START_TYPE_VARIABLE",
+    "value": 2
+   }
+  ],
+  "members_basis": "the results of the library's enum_to_string function for this type. The list can be incomplete"
+ },
+ {
+  "name": "DCM_para_ext_type",
+  "public": true,
+  "size": 4,
+  "size_basis": "the C++ ABI default: int, because all known values fit in 32 bits",
+  "kind_basis": "the Linux script took the 4-byte value for an enum",
+  "members": [
+   {
+    "name": "DCM_PARA_EXT_TYPE_CUSTOM",
+    "value": 0
+   },
+   {
+    "name": "DCM_PARA_EXT_TYPE_LINEAR",
+    "value": 1
+   },
+   {
+    "name": "DCM_PARA_EXT_TYPE_BS_POLYNOMIAL",
+    "value": 2
+   }
+  ],
+  "members_basis": "the results of the library's enum_to_string function for this type. The list can be incomplete"
+ },
+ {
+  "name": "DCM_para_ext_update",
+  "public": false,
+  "size": 4,
+  "size_basis": "the C++ ABI default: int, because all known values fit in 32 bits",
+  "kind_basis": "the Linux script took the 4-byte value for an enum",
+  "members": [
+   {
+    "name": "DCM_PARA_EXT_UPDATE_ERROR",
+    "value": 1
+   },
+   {
+    "name": "DCM_PARA_EXT_UPDATE_MIN_END_ERROR",
+    "value": 2
+   },
+   {
+    "name": "DCM_PARA_EXT_UPDATE_MIN_END_PARAMETERS_ERROR",
+    "value": 4
+   },
+   {
+    "name": "DCM_PARA_EXT_UPDATE_MIN_END_INCOMPATIBLE_START_TYPE",
+    "value": 8
+   },
+   {
+    "name": "DCM_PARA_EXT_UPDATE_MAX_END_ERROR",
+    "value": 16
+   },
+   {
+    "name": "DCM_PARA_EXT_UPDATE_MAX_END_PARAMETERS_ERROR",
+    "value": 32
+   },
+   {
+    "name": "DCM_PARA_EXT_UPDATE_MAX_END_INCOMPATIBLE_START_TYPE",
+    "value": 64
+   }
+  ],
+  "members_basis": "the results of the library's enum_to_string function for this type. The list can be incomplete"
+ },
+ {
+  "name": "DCM_pattern_start_value_return",
+  "public": true,
+  "size": 4,
+  "size_basis": "the C++ ABI default: int, because all known values fit in 32 bits",
+  "kind_basis": "the Linux script took the 4-byte value for an enum",
+  "members": [
+   {
+    "name": "DCM_PATTERN_START_VALUE_DEFAULT",
+    "value": 0
+   },
+   {
+    "name": "DCM_PATTERN_START_VALUE_SPECIFIED",
+    "value": 1
+   }
+  ],
+  "members_basis": "the results of the library's enum_to_string function for this type. The list can be incomplete"
+ },
+ {
+  "name": "DCM_pn_discon_side",
+  "public": true,
+  "size": 4,
+  "size_basis": "the C++ ABI default: int, because all known values fit in 32 bits",
+  "kind_basis": "the Linux script took the 4-byte value for an enum",
+  "members": [
+   {
+    "name": "DCM_PN_UPPER",
+    "value": 0
+   },
+   {
+    "name": "DCM_PN_LOWER",
+    "value": 1
+   },
+   {
+    "name": "DCM_PN_DEFAULT",
+    "value": 2
+   }
+  ],
+  "members_basis": "the results of the library's enum_to_string function for this type. The list can be incomplete"
+ },
+ {
+  "name": "DCM_relative_transform_transform_return",
+  "public": true,
+  "size": 4,
+  "size_basis": "the C++ ABI default: int, because all known values fit in 32 bits",
+  "kind_basis": "the Linux script took the 4-byte value for an enum",
+  "members": [
+   {
+    "name": "DCM_RELATIVE_TRANSFORM_SPECIFIED",
+    "value": 0
+   },
+   {
+    "name": "DCM_RELATIVE_TRANSFORM_IDENTITY",
+    "value": 1
+   }
+  ],
+  "members_basis": "the results of the library's enum_to_string function for this type. The list can be incomplete"
+ },
+ {
+  "name": "DCM_satisfied_status",
+  "public": true,
+  "size": 4,
+  "size_basis": "the C++ ABI default: int, because all known values fit in 32 bits",
+  "kind_basis": "the MSVC names of the DLL exports",
+  "members": [
+   {
+    "name": "DCM_SS_INVALID_RESOLUTION",
+    "value": 0
+   },
+   {
+    "name": "DCM_SS_NOT_SATISFIED",
+    "value": 1
+   },
+   {
+    "name": "DCM_SS_UNSUPPORTED_TYPE",
+    "value": 2
+   },
+   {
+    "name": "DCM_SS_SATISFIED",
+    "value": 3
+   },
+   {
+    "name": "DCM_SS_HELP_POINTS_NOT_SATISFIED",
+    "value": 4
+   },
+   {
+    "name": "DCM_SS_NOT_CHECKED",
+    "value": 5
+   }
+  ],
+  "members_basis": "the results of the library's enum_to_string function for this type. The list can be incomplete"
+ },
+ {
+  "name": "DCM_scaling_centre_return",
+  "public": false,
+  "size": 4,
+  "size_basis": "the C++ ABI default: int, because all known values fit in 32 bits",
+  "kind_basis": "the Linux script took the 4-byte value for an enum",
+  "members": [
+   {
+    "name": "DCM_SCALING_CENTRE_ORIGIN",
+    "value": 0
+   },
+   {
+    "name": "DCM_SCALING_CENTRE_DEFAULT",
+    "value": 1
+   },
+   {
+    "name": "DCM_SCALING_CENTRE_SPECIFIED",
+    "value": 2
+   }
+  ],
+  "members_basis": "the results of the library's enum_to_string function for this type. The list can be incomplete"
+ },
+ {
+  "name": "DCM_scaling_direction_return",
+  "public": true,
+  "size": 4,
+  "size_basis": "the C++ ABI default: int, because all known values fit in 32 bits",
+  "kind_basis": "the Linux script took the 4-byte value for an enum",
+  "members": [
+   {
+    "name": "DCM_SCALING_DIRECTION_SPECIFIED",
+    "value": 0
+   }
+  ],
+  "members_basis": "the results of the library's enum_to_string function for this type. The list can be incomplete"
+ },
+ {
+  "name": "DCM_set_option_return",
+  "public": true,
+  "size": 4,
+  "size_basis": "the C++ ABI default: int, because all known values fit in 32 bits",
+  "kind_basis": "the MSVC names of the DLL exports",
+  "members": [
+   {
+    "name": "DCM_SET_OPT_OK_CHANGE",
+    "value": 0
+   },
+   {
+    "name": "DCM_SET_OPT_OK_NO_CHANGE",
+    "value": 1
+   },
+   {
+    "name": "DCM_SET_OPT_INVALID_KEY",
+    "value": 2
+   },
+   {
+    "name": "DCM_SET_OPT_INVALID_VALUE",
+    "value": 3
+   },
+   {
+    "name": "DCM_SET_OPT_ERROR",
+    "value": 4
+   }
+  ],
+  "members_basis": "the results of the library's enum_to_string function for this type. The list can be incomplete"
+ },
+ {
+  "name": "DCM_solving_mode",
+  "public": true,
+  "size": 4,
+  "size_basis": "the C++ ABI default: int, because all known values fit in 32 bits",
+  "kind_basis": "the MSVC names of the DLL exports",
+  "members": [
+   {
+    "name": "DCM_MINIMUM_MOVE_SOLVE",
+    "value": 0
+   },
+   {
+    "name": "DCM_STANDARD_SOLVE",
+    "value": 1
+   },
+   {
+    "name": "DCM_RELAXATION_SOLVE",
+    "value": 2
+   },
+   {
+    "name": "DCM_WEIGHTED_STANDARD_SOLVE",
+    "value": 3
+   },
+   {
+    "name": "DCM_LOCALISED_SOLVE",
+    "value": 4
+   }
+  ],
+  "members_basis": "the results of the library's enum_to_string function for this type. The list can be incomplete"
+ },
+ {
+  "name": "DCM_sym_alignment",
+  "public": true,
+  "size": 4,
+  "size_basis": "the C++ ABI default: int, because all known values fit in 32 bits",
+  "kind_basis": "the Linux script took the 4-byte value for an enum",
+  "members": [
+   {
+    "name": "DCM_SYM_ALIGNMENT_NOT_SPECIFIED",
+    "value": 0
+   },
+   {
+    "name": "DCM_SYM_ALIGNMENT_CURRENT",
+    "value": 1
+   },
+   {
+    "name": "DCM_SYM_ALIGNMENT_ALIGN",
+    "value": 2
+   },
+   {
+    "name": "DCM_SYM_ALIGNMENT_ANTI_ALIGN",
+    "value": 3
+   }
+  ],
+  "members_basis": "the results of the library's enum_to_string function for this type. The list can be incomplete"
+ },
+ {
+  "name": "DCM_tan_alignment",
+  "public": true,
+  "size": 4,
+  "size_basis": "the C++ ABI default: int, because all known values fit in 32 bits",
+  "kind_basis": "the Linux script took the 4-byte value for an enum",
+  "members": [
+   {
+    "name": "DCM_TAN_ALIGNMENT_EQUAL",
+    "value": 0
+   },
+   {
+    "name": "DCM_TAN_ALIGNMENT_OPPOSITE",
+    "value": 1
+   },
+   {
+    "name": "DCM_TAN_ALIGNMENT_CURRENT",
+    "value": 2
+   },
+   {
+    "name": "DCM_TAN_ALIGNMENT_FREE",
+    "value": 3
+   }
+  ],
+  "members_basis": "the results of the library's enum_to_string function for this type. The list can be incomplete"
+ },
+ {
+  "name": "DCM_task_outcome",
+  "public": true,
+  "size": 4,
+  "size_basis": "the C++ ABI default: int, because all known values fit in 32 bits",
+  "kind_basis": "the MSVC names of the DLL exports",
+  "members": [
+   {
+    "name": "DCM_TASK_OUTCOME_OK",
+    "value": 0
+   },
+   {
+    "name": "DCM_TASK_OUTCOME_INVALID",
+    "value": 1
+   },
+   {
+    "name": "DCM_TASK_OUTCOME_ABORTED",
+    "value": 2
+   }
+  ],
+  "members_basis": "the results of the library's enum_to_string function for this type. The list can be incomplete"
+ },
+ {
+  "name": "DCM_transform_bias",
+  "public": true,
+  "size": 4,
+  "size_basis": "the C++ ABI default: int, because all known values fit in 32 bits",
+  "kind_basis": "the Linux script took the 4-byte value for an enum",
+  "members": [
+   {
+    "name": "DCM_TRANSFORM_BIAS_NONE",
+    "value": 0
+   },
+   {
+    "name": "DCM_TRANSFORM_BIAS_CHANGE",
+    "value": 1
+   },
+   {
+    "name": "DCM_TRANSFORM_BIAS_DONT_CHANGE",
+    "value": 2
+   }
+  ],
+  "members_basis": "the results of the library's enum_to_string function for this type. The list can be incomplete"
+ },
+ {
+  "name": "DCM_transform_status",
+  "public": false,
+  "size": 4,
+  "size_basis": "the C++ ABI default: int, because all known values fit in 32 bits",
+  "kind_basis": "the Linux script took the 4-byte value for an enum",
+  "members": [
+   {
+    "name": "DCM_NON_IDENTITY_TRANSFORM_MATRIX",
+    "value": 1
+   },
+   {
+    "name": "DCM_NON_ZERO_INTERNAL_FREEDOM_OFFSET1",
+    "value": 2
+   },
+   {
+    "name": "DCM_NON_ZERO_INTERNAL_FREEDOM_OFFSET2",
+    "value": 4
+   }
+  ],
+  "members_basis": "the results of the library's enum_to_string function for this type. The list can be incomplete"
+ },
+ {
+  "name": "DCM_underdefined_g_status",
+  "public": false,
+  "size": 4,
+  "size_basis": "the C++ ABI default: int, because all known values fit in 32 bits",
+  "kind_basis": "the Linux script took the 4-byte value for an enum",
+  "members": [
+   {
+    "name": "DCM_RADIUS_UNDERDEFINED",
+    "value": 1
+   },
+   {
+    "name": "DCM_MAJOR_RADIUS_UNDERDEFINED",
+    "value": 2
+   },
+   {
+    "name": "DCM_MINOR_RADIUS_UNDERDEFINED",
+    "value": 4
+   },
+   {
+    "name": "DCM_ANGLE_UNDERDEFINED",
+    "value": 8
+   },
+   {
+    "name": "DCM_POSITION_UNDERDEFINED",
+    "value": 16
+   },
+   {
+    "name": "DCM_ANGLE2_UNDERDEFINED",
+    "value": 32
+   },
+   {
+    "name": "DCM_SCALE_UNDERDEFINED",
+    "value": 64
+   },
+   {
+    "name": "DCM_SINGULAR_UNDERDEFINED",
+    "value": 128
+   },
+   {
+    "name": "DCM_SINGULAR_UNDERDEFINED_INDIRECT",
+    "value": 256
+   },
+   {
+    "name": "DCM_PATTERN_VALUE_UNDERDEFINED",
+    "value": 512
+   },
+   {
+    "name": "DCM_PATTERN_VALUE2_UNDERDEFINED",
+    "value": 1024
+   },
+   {
+    "name": "DCM_OFFSET_DISTANCE_UNDERDEFINED",
+    "value": 2048
+   },
+   {
+    "name": "DCM_RHO_UNDERDEFINED",
+    "value": 4096
+   },
+   {
+    "name": "DCM_G_SUPPORTS_UNDERDEFINED",
+    "value": 8192
+   },
+   {
+    "name": "DCM_V_SUPPORTS_UNDERDEFINED",
+    "value": 16384
+   },
+   {
+    "name": "DCM_G_SUPPORTS_RIGID_ANGLE_UNDERDEFINED",
+    "value": 32768
+   },
+   {
+    "name": "DCM_G_SUPPORTS_SCALABLE_SCALE_UNDERDEFINED",
+    "value": 131072
+   }
+  ],
+  "members_basis": "the results of the library's enum_to_string function for this type. The list can be incomplete"
+ },
+ {
+  "name": "DCM_undo_mode",
+  "public": true,
+  "size": 4,
+  "size_basis": "the C++ ABI default: int, because all known values fit in 32 bits",
+  "kind_basis": "the MSVC names of the DLL exports",
+  "members": [
+   {
+    "name": "DCM_UNDO_TO_INITIAL",
+    "value": 0
+   },
+   {
+    "name": "DCM_UNDO_TO_PREVIOUS",
+    "value": 1
+   }
+  ],
+  "members_basis": "the results of the library's enum_to_string function for this type. The list can be incomplete"
+ },
+ {
+  "name": "DCM_var_dist_sign",
+  "public": true,
+  "size": 4,
+  "size_basis": "the C++ ABI default: int, because all known values fit in 32 bits",
+  "kind_basis": "the Linux script took the 4-byte value for an enum",
+  "members": [
+   {
+    "name": "DCM_VDIST_POSITIVE",
+    "value": 0
+   },
+   {
+    "name": "DCM_VDIST_NEGATIVE",
+    "value": 1
+   },
+   {
+    "name": "DCM_VDIST_KEEP",
+    "value": 2
+   }
+  ],
+  "members_basis": "the results of the library's enum_to_string function for this type. The list can be incomplete"
+ },
+ {
+  "name": "DCM_variable_angle_return",
+  "public": true,
+  "size": 4,
+  "size_basis": "the C++ ABI default: int, because all known values fit in 32 bits",
+  "kind_basis": "the Linux script took the 4-byte value for an enum",
+  "members": [
+   {
+    "name": "DCM_VARIABLE_ANGLE_KEEP",
+    "value": 0
+   },
+   {
+    "name": "DCM_VARIABLE_ANGLE_VALUE",
+    "value": 1
+   }
+  ],
+  "members_basis": "the results of the library's enum_to_string function for this type. The list can be incomplete"
+ },
+ {
+  "name": "_Unwind_Reason_Code",
+  "public": false,
+  "size": 4,
+  "size_basis": "the C++ ABI default: int, because all known values fit in 32 bits",
+  "kind_basis": "the Linux script took the 4-byte value for an enum",
+  "members": [
+   {
+    "name": "_URC_NO_REASON",
+    "value": 0
+   },
+   {
+    "name": "_URC_FOREIGN_EXCEPTION_CAUGHT",
+    "value": 1
+   },
+   {
+    "name": "_URC_FATAL_PHASE2_ERROR",
+    "value": 2
+   },
+   {
+    "name": "_URC_FATAL_PHASE1_ERROR",
+    "value": 3
+   },
+   {
+    "name": "_URC_NORMAL_STOP",
+    "value": 4
+   },
+   {
+    "name": "_URC_END_OF_STACK",
+    "value": 5
+   },
+   {
+    "name": "_URC_HANDLER_FOUND",
+    "value": 6
+   },
+   {
+    "name": "_URC_INSTALL_CONTEXT",
+    "value": 7
+   },
+   {
+    "name": "_URC_CONTINUE_UNWIND",
+    "value": 8
+   }
+  ],
+  "members_basis": "the results of the library's enum_to_string function for this type. The list can be incomplete"
+ },
+ {
+  "name": "bond_type",
+  "public": false,
+  "size": 4,
+  "size_basis": "the C++ ABI default: int, because all known values fit in 32 bits",
+  "kind_basis": "the Linux script took the 4-byte value for an enum",
+  "members": [],
+  "members_basis": "no enum_to_string function: the values are not known"
+ },
+ {
+  "name": "changed_status",
+  "public": false,
+  "size": 4,
+  "size_basis": "the C++ ABI default: int, because all known values fit in 32 bits",
+  "kind_basis": "the Linux script took the 4-byte value for an enum",
+  "members": [],
+  "members_basis": "no enum_to_string function: the values are not known"
+ },
+ {
+  "name": "d_node_status",
+  "public": true,
+  "size": 4,
+  "size_basis": "the C++ ABI default: int, because all known values fit in 32 bits",
+  "kind_basis": "the MSVC names of the DLL exports",
+  "members": [
+   {
+    "name": "D_UNKNOWN",
+    "value": 0
+   },
+   {
+    "name": "D_BETWEEN_FIXED",
+    "value": 1
+   },
+   {
+    "name": "D_BETWEEN_SET_MEMBERS",
+    "value": 2
+   },
+   {
+    "name": "D_OVER_DEFINED",
+    "value": 3
+   },
+   {
+    "name": "D_NON_ALGEBRAIC",
+    "value": 4
+   },
+   {
+    "name": "D_NOT_CONSISTENT",
+    "value": 5
+   },
+   {
+    "name": "D_NOT_CONSISTENT_DIMENSIONS",
+    "value": 6
+   },
+   {
+    "name": "D_NOT_CONSISTENT_OTHER",
+    "value": 7
+   },
+   {
+    "name": "D_NOT_CONSISTENT_UNKNOWN",
+    "value": 8
+   },
+   {
+    "name": "D_NOT_SOLVED",
+    "value": 9
+   },
+   {
+    "name": "D_NOT_CHANGED",
+    "value": 10
+   },
+   {
+    "name": "D_SOLVED",
+    "value": 11
+   }
+  ],
+  "members_basis": "the results of the library's enum_to_string function for this type. The list can be incomplete"
+ },
+ {
+  "name": "g_node_status",
+  "public": true,
+  "size": 4,
+  "size_basis": "the C++ ABI default: int, because all known values fit in 32 bits",
+  "kind_basis": "the MSVC names of the DLL exports",
+  "members": [
+   {
+    "name": "G_UNKNOWN",
+    "value": 0
+   },
+   {
+    "name": "G_FIXED",
+    "value": 1
+   },
+   {
+    "name": "G_FROZEN",
+    "value": 2
+   },
+   {
+    "name": "G_OVER_DEFINED",
+    "value": 3
+   },
+   {
+    "name": "G_NON_ALGEBRAIC",
+    "value": 4
+   },
+   {
+    "name": "G_NOT_CONSISTENT",
+    "value": 5
+   },
+   {
+    "name": "G_NOT_CONSISTENT_DIMENSIONS",
+    "value": 6
+   },
+   {
+    "name": "G_NOT_CONSISTENT_OTHER",
+    "value": 7
+   },
+   {
+    "name": "G_NOT_CONSISTENT_UNKNOWN",
+    "value": 8
+   },
+   {
+    "name": "G_NOT_CHANGED",
+    "value": 9
+   },
+   {
+    "name": "G_WELL_DEFINED",
+    "value": 10
+   },
+   {
+    "name": "G_UNDER_DEFINED",
+    "value": 11
+   }
+  ],
+  "members_basis": "the results of the library's enum_to_string function for this type. The list can be incomplete"
+ },
+ {
+  "name": "resolvable_type",
+  "public": false,
+  "size": 4,
+  "size_basis": "the C++ ABI default: int, because all known values fit in 32 bits",
+  "kind_basis": "the Linux script took the 4-byte value for an enum",
+  "members": [],
+  "members_basis": "no enum_to_string function: the values are not known"
+ },
+ {
+  "name": "set_DOF_type",
+  "public": false,
+  "size": 4,
+  "size_basis": "the C++ ABI default: int, because all known values fit in 32 bits",
+  "kind_basis": "the Linux script took the 4-byte value for an enum",
+  "members": [],
+  "members_basis": "no enum_to_string function: the values are not known"
+ }
+]

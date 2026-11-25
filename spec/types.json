@@ -1,0 +1,197 @@
+[
+ {
+  "name": "DCM2_file",
+  "kind": "struct",
+  "kind_basis": "the MSVC names of the DLL exports",
+  "uses": 2,
+  "status": "opaque",
+  "basis": "the layout is not recovered"
+ },
+ {
+  "name": "DCM_LAPACK_version_info",
+  "kind": "struct",
+  "kind_basis": "the journal writer of the structure",
+  "uses": 1,
+  "status": "known",
+  "size": 48,
+  "basis": "the journal writer reads three 4-byte integers and four texts at 16 thru 40. The field names are ours",
+  "fields": [
+   {
+    "name": "major",
+    "offset": 0,
+    "type": "int"
+   },
+   {
+    "name": "minor",
+    "offset": 4,
+    "type": "int"
+   },
+   {
+    "name": "patch",
+    "offset": 8,
+    "type": "int"
+   },
+   {
+    "name": "text1",
+    "offset": 16,
+    "type": "const char *"
+   },
+   {
+    "name": "text2",
+    "offset": 24,
+    "type": "const char *"
+   },
+   {
+    "name": "text3",
+    "offset": 32,
+    "type": "const char *"
+   },
+   {
+    "name": "text4",
+    "offset": 40,
+    "type": "const char *"
+   }
+  ]
+ },
+ {
+  "name": "DCM_MEMORY_FUNCTIONS",
+  "kind": "struct",
+  "kind_basis": "the MSVC names of the DLL exports",
+  "uses": 7,
+  "status": "opaque",
+  "basis": "the two constructors of version 78.3.0 do not read it"
+ },
+ {
+  "name": "DCM_autocon_options",
+  "kind": "struct",
+  "kind_basis": "the MSVC names of the DLL exports",
+  "uses": 2,
+  "status": "opaque",
+  "basis": "the layout is not recovered"
+ },
+ {
+  "name": "DCM_autodim_options",
+  "kind": "struct",
+  "kind_basis": "the MSVC names of the DLL exports",
+  "uses": 2,
+  "status": "opaque",
+  "basis": "the layout is not recovered"
+ },
+ {
+  "name": "DCM_bs_data",
+  "kind": "struct",
+  "kind_basis": "the MSVC names of the DLL exports",
+  "uses": 8,
+  "status": "opaque",
+  "basis": "the layout is not recovered"
+ },
+ {
+  "name": "DCM_conic_data",
+  "kind": "struct",
+  "kind_basis": "the MSVC names of the DLL exports",
+  "uses": 6,
+  "status": "opaque",
+  "basis": "the layout is not recovered"
+ },
+ {
+  "name": "DCM_frustum_functions",
+  "kind": "struct",
+  "kind_basis": "the MSVC names of the DLL exports",
+  "uses": 4,
+  "status": "known",
+  "size": 976,
+  "basis": "frustum.json"
+ },
+ {
+  "name": "DCM_maths_frustum_functions",
+  "kind": "struct",
+  "kind_basis": "the MSVC names of the DLL exports",
+  "uses": 4,
+  "status": "fields known",
+  "size": 32,
+  "basis": "the journal writer reads four pointers at 0 thru 24. No copy gives the size"
+ },
+ {
+  "name": "DCM_version_info",
+  "kind": "struct",
+  "kind_basis": "the MSVC names of the DLL exports",
+  "uses": 8,
+  "status": "known",
+  "size": 12,
+  "basis": "the journal writer reads three 4-byte integers. The field names are ours",
+  "fields": [
+   {
+    "name": "major",
+    "offset": 0,
+    "type": "int"
+   },
+   {
+    "name": "minor",
+    "offset": 4,
+    "type": "int"
+   },
+   {
+    "name": "patch",
+    "offset": 8,
+    "type": "int"
+   }
+  ]
+ },
+ {
+  "name": "d_node",
+  "kind": "class",
+  "kind_basis": "the MSVC names of the DLL exports",
+  "uses": 67,
+  "status": "opaque",
+  "basis": "the layout is not recovered"
+ },
+ {
+  "name": "dimension_system",
+  "kind": "class",
+  "kind_basis": "the MSVC names of the DLL exports",
+  "uses": 209,
+  "status": "opaque",
+  "size": 8,
+  "basis": "the C wrappers allocate 8 bytes with operator new"
+ },
+ {
+  "name": "e_node",
+  "kind": "class",
+  "kind_basis": "the MSVC names of the DLL exports",
+  "uses": 48,
+  "status": "opaque",
+  "basis": "the layout is not recovered"
+ },
+ {
+  "name": "g_node",
+  "kind": "class",
+  "kind_basis": "the MSVC names of the DLL exports",
+  "uses": 252,
+  "status": "opaque",
+  "basis": "the layout is not recovered"
+ },
+ {
+  "name": "p_node",
+  "kind": "class",
+  "kind_basis": "the MSVC names of the DLL exports",
+  "uses": 40,
+  "status": "opaque",
+  "basis": "the layout is not recovered"
+ },
+ {
+  "name": "r_node",
+  "kind": "class",
+  "kind_basis": "the MSVC names of the DLL exports",
+  "uses": 34,
+  "status": "opaque",
+  "basis": "the layout is not recovered"
+ },
+ {
+  "name": "v_node",
+  "kind": "class",
+  "kind_basis": "the MSVC names of the DLL exports",
+  "uses": 46,
+  "status": "opaque",
+  "basis": "the layout is not recovered"
+ }
+]

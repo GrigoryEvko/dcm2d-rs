@@ -1,0 +1,18 @@
+[
+ {
+  "name": "DCM_application_pointer",
+  "size": 8,
+  "type": {
+   "source": "void *",
+   "base": "void",
+   "kind": "basic",
+   "ptr": 1,
+   "ref": false,
+   "const": false,
+   "array": null,
+   "kind_basis": "C basic type",
+   "weak": false
+  },
+  "basis": "an 8-byte object in .bss of the Linux build. The two constructors write the application pointer into it, or the object if the application pointer is null. The Windows DLL does not export it"
+ }
+]
