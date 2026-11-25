@@ -1,8 +1,9 @@
 //! The solver core of the 2D DCM library.
 //!
-//! In the original library, 312 units call each other in one cycle. With only the functions
-//! that a symbol of their own unit names, the cycle still has 161 units. Thus the core has no
-//! internal layers, and it is one crate. Its modules keep the unit families of the original.
+//! In the original library, the units of the core call each other in one cycle. The cycle has
+//! 161 to 312 units: the number changes with the method that gives each function its unit.
+//! The direct call graph gives no layers in the cycle, thus the core is one crate. Its modules
+//! keep the unit families of the original.
 //! A cycle between these modules is permitted. A cycle between crates is not permitted.
 //!
 //! Each module lists the unit families of the original library that it will hold.
