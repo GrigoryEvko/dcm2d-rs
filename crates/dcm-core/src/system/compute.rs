@@ -215,6 +215,13 @@ impl<F: Application> System<F> {
             },
         });
         let pattern = pattern.or_else(|| geometry.pattern_2d.map(|data| self.pattern_2d_value(&data)));
+        let pattern = pattern.or_else(|| {
+            geometry
+                .relative_transform
+                .map(|data| GeometryValue::RelativeTransform {
+                    transform: data.transform,
+                })
+        });
         BondGeometry {
             kind: geometry.kind,
             value: pattern.unwrap_or_else(|| {
@@ -326,6 +333,9 @@ impl<F: Application> System<F> {
         if self.pattern_2d_star_of_d(d).is_some() {
             return self.load_pattern_2d_star_into_bond(h, with_value);
         }
+        if self.ert_star_of_d(d).is_some() {
+            return self.load_ert_star_into_bond(h, with_value);
+        }
         self.stop_at_override(d, 326);
         let dn = &self.d_nodes[d];
         let globals = self.bond_globals();
@@ -396,6 +406,7 @@ impl<F: Application> System<F> {
             // Slot 298 of a pattern d node (0x7be140) gives the data of the PATTERNED d node.
             let d = self
                 .pattern_star_origin(x)
+                .or_else(|| self.ert_star_origin(x))
                 .unwrap_or_else(|| self.original_data_owner(x));
             self.d_nodes[d].data = data;
         }
@@ -456,6 +467,10 @@ impl<F: Application> System<F> {
         }
         if self.pattern_2d_star_of_d(d).is_some() {
             self.set_pattern_2d_star_root_number(d);
+            return;
+        }
+        if self.ert_star_of_d(d).is_some() {
+            self.set_ert_star_root_number(d);
             return;
         }
         if self.star_of_d(d).is_some() {

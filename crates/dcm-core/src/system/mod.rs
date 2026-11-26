@@ -34,6 +34,7 @@ pub mod equal_distance;
 pub mod equal_size;
 pub mod equations;
 pub mod erase;
+pub mod ert_star;
 pub mod failure;
 pub mod g2;
 pub mod help_parameters;
