@@ -1401,9 +1401,9 @@ impl Split {
     }
 
     /// The sequence of the walk of `split_connected_component` (0x9c2310, decompiled lines 130 thru 160) after
-    /// `merge_components`: the components from the tail of the component list, not the head. A component of the type
-    /// 0 gets `split_off_one_point`, and a component of the type 1 gets `split_off_two_point`
-    /// ([`System::split_off_components`]). O(c).
+    /// `merge_components` if no call changes the component list: the components from the tail of the list, not the
+    /// head. The tests use it. O(c).
+    #[cfg(test)]
     #[must_use]
     pub fn split_off_order(&self) -> Vec<ComponentId> {
         self.component_list.iter().skip(1).rev().copied().collect()

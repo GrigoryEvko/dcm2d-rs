@@ -361,7 +361,7 @@ mod tests {
         let &marker = split.markers.last().expect("a marker");
         let child = s.split_child(p[0]).expect("a split child");
         let main = s.main;
-        // The child is free with two distances to the free points 4 and 5, thus it resolves.
+        // The observed result of the bowtie: the verify with no list gives `true`.
         assert!(s.verify_marker(main, marker, None, None));
         // With a list, the class of the child, then the class of its parent, go to the head.
         let list = s.g_lists.insert(NodeList::new());

@@ -257,9 +257,9 @@ impl<F: Application> System<F> {
             self.split_reducible_calls += 1;
             // The success path (decompiled lines 252 to 260): the dword +2824 counts the successes, and only the
             // partial resolve reads it (`move_disconnected_nodes`, 0x79a070), thus the port does not keep it.
-            // `collection_of_partial_resolving_allowed` (0x798520) gives `false`, because `partial_resolving` (slot 18)
-            // of the manager gives `false`. Thus the depth manager does not get `re_initialise`, and the result is
-            // `true` with no abort.
+            // `collection_of_partial_resolving_allowed` (0x798520) gives `false`: the depth manager does not get
+            // `re_initialise` (0x35bdc0, measured in `c8_over_defined_rectangle`: no call). The result is `true` with
+            // no abort.
             if self.split_reducible(p, a1) {
                 return (true, false);
             }
