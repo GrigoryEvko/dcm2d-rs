@@ -235,13 +235,14 @@ impl<F: Application> System<F> {
     /// 4. LABEL_118: the state is 0, thus LABEL_119. Without the parameter byte 3, LABEL_120 and LABEL_121:
     ///    [`Self::check_derivatives`], then LABEL_122 and [`Self::resolvable_end`].
     ///
-    /// The calls 2 and 3 of `o4_tangent_circles` take this path with v = 0. In the call 2 the byte +375 is clear,
-    /// thus the row dependence decides nothing.
+    /// The calls 2 and 3 of `o4_tangent_circles` take this path with v = 0. The count k is 0 in the call 2 and 1
+    /// in the call 3 ([`Self::subdiagram_n_independent`], measured with `gdb`). In the call 3, `store_part_od_set`
+    /// runs and gives 0.
     ///
     /// # Panics
     ///
-    /// For the results 2 and 3 of the solve, for the abort, for the row dependence with the bytes +375 and +374
-    /// set, and for the parameter byte 3 (`start_point_singularity_analysis`).
+    /// For the results 2 and 3 of the solve, for the abort, for `store_part_od_set`, and for the parameter byte 3
+    /// (`start_point_singularity_analysis`).
     pub fn resolvable_after_solve(
         &mut self,
         s: &mut Subdiagram,
@@ -263,9 +264,10 @@ impl<F: Application> System<F> {
             solved == 0,
             "the result {solved} of solve_constraints (resolvable, 0xaca400) is not in the slice"
         );
+        let independent = self.subdiagram_n_independent(s);
         assert!(
-            !(s.params_375 && s.params_374),
-            "the row dependence and store_part_od_set (resolvable, 0xaca400) come with task N.3"
+            !(s.m > independent && independent > 0 && s.params_375 && s.params_374),
+            "store_part_od_set (0xaca180) of resolvable (0xaca400) comes with task N.3"
         );
         // LABEL_118: the state is 0, thus LABEL_119.
         assert!(
@@ -849,6 +851,9 @@ mod tests {
             assert_eq!(s.solve_constraints_with_rank(&mut sub, !anti_coi, rank, 0), 0);
             assert_eq!((sub.m, sub.side), (m, m.max(n)));
             assert!(!sub.flag_450);
+            // `n_independent` after the second `matrix_rank` (0xacad35): 0 in the call 2 (the tangent and the
+            // radius are dependent), 1 in the call 3 (only the x row of the concentric is independent).
+            assert_eq!(s.subdiagram_n_independent(&sub), if anti_coi { 0 } else { 1 });
         }
     }
 

@@ -79,25 +79,92 @@ pub fn matrix_rank(
     lapack: Option<&dyn Lapack>,
     cutoff: Option<usize>,
 ) -> MatrixRank {
+    rank_and_values(a, singular, strategy, angular, zero, lapack, cutoff, None).0
+}
+
+/// Return the rank of `a` and the row dependence: `DCM2_matrix_rank(globals, g2, a, dependence, null, null,
+/// singular, false, strategy, null, null)` (0x6812f0) with a `DCM2_row_dependence`. O(rows cols² + cols³) for the
+/// decomposition, and O(n²) for the dependence.
+///
+/// The rank is the rank of [`matrix_rank`]. `init` (0x948a30) gives the dependence n zero values. If the rank is
+/// not n, `DCM2_row_dependence::load(U, w, cutoff)` (0x948b80) uses the matrix U of the decomposition and the
+/// singular values w in the order of the decomposition: for each row i and each column j with `cutoff > w_j` and
+/// `|U_ij| > angular`, the value i becomes `|U_ij|` if the row is independent (`angular > d_i`) or if `|U_ij|` is
+/// more than `d_i`. A row i is independent if `angular > d_i` (0x948800).
+///
+/// The result has no dependence (`None`) if the function fails. The original then calls `zero_matrix` (0x948ab0).
+///
+/// # Panics
+///
+/// For a matrix that is not square, and for the panics of [`matrix_rank`].
+#[must_use]
+pub fn matrix_rank_with_dependence(
+    a: &Matrix,
+    singular: bool,
+    strategy: i32,
+    angular: f64,
+    zero: f64,
+    lapack: Option<&dyn Lapack>,
+    cutoff: Option<usize>,
+) -> (MatrixRank, Option<Vec<f64>>) {
+    assert_eq!(
+        a.rows(),
+        a.cols(),
+        "the row dependence of DCM2_matrix_rank (0x6812f0) needs the square Jacobian of the subdiagram"
+    );
+    let n = a.rows();
+    let mut u = Matrix::zeros(n, n);
+    let (rank, w) = rank_and_values(a, singular, strategy, angular, zero, lapack, cutoff, Some(&mut u));
+    let Some(w) = w else {
+        return (rank, None);
+    };
+    let mut d = vec![0.0; n];
+    if usize::try_from(rank.rank).ok() != Some(n) {
+        for (i, value) in d.iter_mut().enumerate() {
+            // `cutoff > w_j` is false for a NaN, thus a NaN singular value does not count.
+            for (j, _) in w.iter().enumerate().filter(|&(_, &x)| rank.cutoff > x) {
+                let x = u.get(i, j).expect("U is n × n").abs();
+                if x > angular && (angular > *value || x > *value) {
+                    *value = x;
+                }
+            }
+        }
+    }
+    (rank, Some(d))
+}
+
+/// The steps of [`matrix_rank`], with the matrix U of the decomposition in `u` if it is present. The second value
+/// is the vector of the singular values in the order of the decomposition, or `None` after a failure.
+#[expect(clippy::too_many_arguments, reason = "the arguments of DCM2_matrix_rank (0x6812f0)")]
+fn rank_and_values(
+    a: &Matrix,
+    singular: bool,
+    strategy: i32,
+    angular: f64,
+    zero: f64,
+    lapack: Option<&dyn Lapack>,
+    cutoff: Option<usize>,
+    u: Option<&mut Matrix>,
+) -> (MatrixRank, Option<Vec<f64>>) {
     let cols = a.cols();
     let n = a.rows().max(cols);
     let largest = a.max_absolute_value();
     if !jbe(zero, largest) {
-        return MatrixRank::FAILED;
+        return (MatrixRank::FAILED, None);
     }
     assert!(
         n > 0,
         "DCM2_matrix_rank (0x6812f0) of an empty matrix reads outside its vector"
     );
     let mut w = vec![0.0; n];
-    if !form_nr_svd(a, &mut w, None, None, lapack, cutoff).solved {
-        return MatrixRank::FAILED;
+    if !form_nr_svd(a, &mut w, u, None, lapack, cutoff).solved {
+        return (MatrixRank::FAILED, None);
     }
-    let mut sorted = w;
+    let mut sorted = w.clone();
     sort_descending(&mut sorted);
     let first = sorted[0];
     if !jbe(angular, first) {
-        return MatrixRank::FAILED;
+        return (MatrixRank::FAILED, None);
     }
     let (gap, step) = limits(strategy, largest, singular, cols);
     let mut index = i64::try_from(cols).unwrap_or(i64::MAX) - 1;
@@ -125,12 +192,13 @@ pub fn matrix_rank(
         }
     }
     let kept = sorted[usize::try_from(index).expect("the kept index is in the vector")];
-    MatrixRank {
+    let rank = MatrixRank {
         rank: i32::try_from(index + 1).unwrap_or(i32::MAX),
         count: i32::try_from(count).unwrap_or(i32::MAX),
         estimate: kept / first,
         cutoff: kept * 0.99,
-    }
+    };
+    (rank, Some(w))
 }
 
 /// The gap limit and the step limit of [`matrix_rank`] (0x6816a0 thru 0x6817f6). `largest` is `max |a_ij|`.
@@ -168,6 +236,33 @@ mod tests {
     }
 
     /// A regular diagonal matrix keeps each value. The estimate is the smallest value over the largest value.
+    /// Two equal rows are dependent: the left null vector (1, −1)/√2 gives each row the value 1/√2. A regular matrix
+    /// gives no dependence. The rank is the rank of `matrix_rank`.
+    #[test]
+    fn the_row_dependence_marks_the_rows_of_the_null_space() {
+        let equal = Matrix::from_row_major(3, 3, &[1.0, 2.0, 0.0, 1.0, 2.0, 0.0, 0.0, 0.0, 3.0]);
+        let (rank, d) = matrix_rank_with_dependence(&equal, false, STRATEGY_SCALED, ANGULAR, ZERO, None, None);
+        assert_eq!(
+            rank,
+            matrix_rank(&equal, false, STRATEGY_SCALED, ANGULAR, ZERO, None, None)
+        );
+        assert_eq!(rank.rank, 2);
+        let d = d.expect("a dependence");
+        assert!((d[0] - core::f64::consts::FRAC_1_SQRT_2).abs() < 1.0e-12, "{d:?}");
+        assert!((d[1] - core::f64::consts::FRAC_1_SQRT_2).abs() < 1.0e-12, "{d:?}");
+        assert!(ANGULAR > d[2], "{d:?}");
+        let (rank, d) = matrix_rank_with_dependence(
+            &diagonal(&[2.0, 0.5]),
+            false,
+            STRATEGY_SCALED,
+            ANGULAR,
+            ZERO,
+            None,
+            None,
+        );
+        assert_eq!((rank.rank, d), (2, Some(vec![0.0, 0.0])));
+    }
+
     #[test]
     fn a_regular_matrix_has_the_full_rank() {
         let r = matrix_rank(

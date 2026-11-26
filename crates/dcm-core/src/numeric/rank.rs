@@ -7,7 +7,7 @@
 //! values, one for each unknown.
 
 use dcm_frustum::app::Application;
-use dcm_matrix::{Matrix, MatrixRank, matrix_rank};
+use dcm_matrix::{Matrix, MatrixRank, matrix_rank, matrix_rank_with_dependence};
 
 use super::process::{MatrixRow, angle_component};
 use super::subdiagram::{NumericG, Subdiagram};
@@ -345,6 +345,32 @@ impl<F: Application> System<F> {
         self.subdiagram_derivatives(s, &mut j, &mut limits);
         let r = &self.globals.resolutions;
         matrix_rank(&j, singular, strategy, r.angular, r.relative, None, None)
+    }
+
+    /// The row dependence of the trial path of `resolvable` (0xaca400): `re_init` of the
+    /// `DCM2_subdiagram_row_dependence` at +200 (0x948950), `matrix_rank(+200, null, null, false, 0)` (0x765090), and
+    /// `n_independent` (0x948dc0). The result is the number of independent rows: the rows i in 0..s with
+    /// `A > d_i` (`DCM2_subdiagram_row_dependence::independent`, 0x948820, with no byte array after `re_init`).
+    /// O(s²) and the cost of the decomposition.
+    ///
+    /// # Panics
+    ///
+    /// If `DCM2_matrix_rank` fails: `zero_matrix` (0x948ab0) of the dependence is not in the slice.
+    #[must_use]
+    pub fn subdiagram_n_independent(&self, s: &Subdiagram) -> i32 {
+        assert!(
+            !s.linear_inequalities,
+            "the linear inequalities of matrix_rank (0x765090) are not in the slice"
+        );
+        let side = usize::try_from(s.side).expect("the side is not negative");
+        let n = usize::try_from(s.n).expect("n is not negative");
+        let mut j = Matrix::zeros(side, side);
+        let mut limits = vec![0.0; n];
+        self.subdiagram_derivatives(s, &mut j, &mut limits);
+        let r = &self.globals.resolutions;
+        let (_, dependence) = matrix_rank_with_dependence(&j, false, 0, r.angular, r.relative, None, None);
+        let d = dependence.expect("zero_matrix (0x948ab0) of a failed rank is not in the slice");
+        i32::try_from(d.iter().filter(|&&x| r.angular > x).count()).unwrap_or(i32::MAX)
     }
 }
 
