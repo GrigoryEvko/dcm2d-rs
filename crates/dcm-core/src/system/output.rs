@@ -76,21 +76,24 @@ impl<F: Application> System<F> {
     /// task B.3.
     fn apply_transform_output(&self, node: Id<GNode>) {
         let g = &self.g_nodes[node];
-        if g.geometry.is_not_geometry() || self.globals.options.flag(VTK_FRUSTUM_MODE) {
+        if self.geometries[g.geometry].is_not_geometry() || self.globals.options.flag(VTK_FRUSTUM_MODE) {
             return;
         }
         let r = &self.globals.resolutions;
-        let t = g.geometry.slots.read(self.globals.apply_state, r.angular, r.relative);
+        let t = self.geometries[g.geometry]
+            .slots
+            .read(self.globals.apply_state, r.angular, r.relative);
         let tol_l = self.globals.linear_accuracy;
         if !t.am_i_offset_and_scale_only(r.relative, tol_l) {
             let (matrix, ..) = t.output(r.relative, tol_l);
-            self.app.transform(g.geometry.app, &matrix);
+            self.app.transform(self.geometries[g.geometry].app, &matrix);
         }
-        let ellipse = g.geometry.kind == GeometryKind::ELLIPSE;
+        let ellipse = self.geometries[g.geometry].kind == GeometryKind::ELLIPSE;
         if !t.am_i_zero_offset_1(tol_l) {
-            if g.geometry.type_bit & CIRCLE_TYPES != 0 {
+            if self.geometries[g.geometry].type_bit & CIRCLE_TYPES != 0 {
                 // `DCM2_frustum_wrapper::set_radius` (0x55cf50) reads geometry slot 54 with `true`.
-                self.app.set_radius(g.geometry.app, self.circle_radius(node, true));
+                self.app
+                    .set_radius(self.geometries[g.geometry].app, self.circle_radius(node, true));
             } else {
                 assert!(!ellipse, "set_major_radius of an ellipse comes with task B.3");
             }
@@ -135,12 +138,12 @@ impl<F: Application> System<F> {
         for list in lists {
             for node in nodes_of(&self.g_nodes, &self.g_lists, list) {
                 let g = &self.g_nodes[node];
-                if g.geometry.internal {
+                if self.geometries[g.geometry].internal {
                     continue;
                 }
                 let k = if sel { 0 } else { 1 };
                 let (old, old_under) = (g.previous_status[k], g.previous_underdefined[k]);
-                let (status, under, ag) = (g.status, g.underdefined, g.geometry.app);
+                let (status, under, ag) = (g.status, g.underdefined, self.geometries[g.geometry].app);
                 if old != status {
                     self.change_status(old, status, ag);
                 }

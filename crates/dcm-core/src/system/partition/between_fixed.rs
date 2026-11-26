@@ -110,8 +110,7 @@ impl<F: Application> System<F> {
     ///
     /// If the geometry has no cached value: the cache refresh reads each geometry before `partition()`.
     fn value(&self, g: Id<GNode>) -> GeometryValue {
-        self.g_nodes[g]
-            .geometry
+        self.geometry(g)
             .cached
             .expect("a fixed geometry of partition() has a cached value")
     }
@@ -835,7 +834,7 @@ impl<F: Application> System<F> {
             };
             let o = self.bonds[pair].g_node;
             let node = &self.g_nodes[o];
-            if node.fixed == FixedState::FIXED && node.geometry.kind == GeometryKind::POINT {
+            if node.fixed == FixedState::FIXED && self.geometries[node.geometry].kind == GeometryKind::POINT {
                 points.insert(o);
             }
         }

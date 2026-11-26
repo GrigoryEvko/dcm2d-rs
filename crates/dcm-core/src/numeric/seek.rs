@@ -56,7 +56,7 @@ impl<F: Application> System<F> {
         self.unmovable(g)
             || status == 0
             || status == 11
-            || (node.geometry.type_bit & SET_TYPE_BITS == 0 && (node.geometry.kind == TYPE_15 || free))
+            || (self.geometry(g).type_bit & SET_TYPE_BITS == 0 && (self.geometry(g).kind == TYPE_15 || free))
     }
 
     /// `DCM2_idimension_system::seek_numerical(params, single, a3, a4, a5)` (0x648f90, notes section 36.3). The

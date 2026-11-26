@@ -1,9 +1,10 @@
 //! The nodes of a system: the geometry node, the dimension node, and the bond between them (notes sections
 //! 23, 93.5, and 103).
 //!
-//! The original keeps each geometry in its own object, and the g node points to it (+208). The port keeps the
-//! geometry inside its node, because no geometry of the slice lives without its node. Each field gives its
-//! offset in the original.
+//! The original keeps each geometry in its own object, and the g node points to it (+208). The port keeps each
+//! geometry in the arena `System::geometries`, and the g node holds its id. Thus two g nodes can share one geometry,
+//! as a `DCM2_radius_g_node` shares the geometry of its parent (0x35f530). Each field gives its offset in the
+//! original.
 
 use dcm_types::AppPtr;
 
@@ -32,7 +33,10 @@ impl FixedState {
 
 /// The geometry of a geometry node: `DCM2_geometry` (constructor 0x5b3b60) and its point, line, and circle
 /// subclasses.
-#[derive(Clone, Debug)]
+///
+/// Each geometry is an entry of the arena `System::geometries`. The type is not `Clone`: two g nodes share a geometry
+/// through its id, and a copy of the value would not see the changes of the other node.
+#[derive(Debug)]
 pub struct Geometry {
     /// The type (+24)
     pub kind: GeometryKind,
@@ -112,8 +116,15 @@ pub struct BondCounts(pub [i32; 2]);
 pub struct GNode {
     /// The list fields (+8, +16, +24)
     pub links: Links<GNode>,
-    /// The geometry (+208)
-    pub geometry: Geometry,
+    /// The geometry (+208): an id in the arena `System::geometries`.
+    ///
+    /// To read the geometry, use `System::geometry(g)`. To change it, use `System::geometry_mut(g)`. When a
+    /// function holds `&mut` of the node and of its geometry at the same time, copy this id first. Then use
+    /// `&mut self.g_nodes[g]` and `&mut self.geometries[id]`, which are two different fields of the system.
+    ///
+    /// No g node owns its geometry. The erase of an application g node frees the geometry, as
+    /// `DCM2_g_node::erase` (0x5fb5b0) does. A g node that shares the geometry of a different node does not free it.
+    pub geometry: Id<Geometry>,
     /// The freedoms (+136): `DCM2_gm_degrees_of_freedom` in `set_degrees_of_freedom` and `initialise`
     pub freedoms: u32,
     /// The fixed state (+140)
@@ -199,13 +210,16 @@ pub struct GNode {
 }
 
 impl GNode {
-    /// Make an application node: the full constructor 0x5e4ee0 with the arguments of `add_g`. The caller puts
-    /// the node at the head of its list and writes the creation number.
+    /// Make a node: the full constructor 0x5e4ee0 with the arguments of `add_g`. `geometry` is the id of the geometry
+    /// in the arena, and `kind` is its type. The caller puts the node at the head of its list and writes the creation
+    /// number.
+    ///
+    /// Use `System::insert_g_node` for a node with a new geometry.
     #[must_use]
-    pub fn new(geometry: Geometry, bonds: Id<NodeList<Bond>>) -> Self {
+    pub(crate) fn new(geometry: Id<Geometry>, kind: GeometryKind, bonds: Id<NodeList<Bond>>) -> Self {
         Self {
             links: Links::default(),
-            freedoms: geometry.kind.freedoms(),
+            freedoms: kind.freedoms(),
             geometry,
             fixed: FixedState::FREE,
             bonds,

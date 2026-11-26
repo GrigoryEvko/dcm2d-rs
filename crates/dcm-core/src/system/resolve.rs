@@ -279,7 +279,7 @@ impl<F: Application> System<F> {
     #[must_use]
     pub fn a_variable_circle(&self, g: Id<GNode>) -> bool {
         let node = &self.g_nodes[g];
-        if !is_circle(node.geometry.kind) || node.freedoms != 3 {
+        if !is_circle(self.geometries[node.geometry].kind) || node.freedoms != 3 {
             return false;
         }
         let mut c = self.n_internal_constraints(g);
@@ -319,7 +319,7 @@ impl<F: Application> System<F> {
     #[must_use]
     pub fn resolving_util(&self, g: Id<GNode>) -> ResolvingUtil {
         let node = &self.g_nodes[g];
-        let kind = node.geometry.kind;
+        let kind = self.geometries[node.geometry].kind;
         let dof = i32::try_from(node.freedoms).unwrap_or(i32::MAX);
         let (ang, int) = (angular_freedoms(kind), internal_freedoms(kind));
         let mut u = ResolvingUtil {
@@ -975,7 +975,7 @@ impl<F: Application> System<F> {
         let variable = |n: Id<GNode>| {
             let node = &self.g_nodes[n];
             let external = i32::try_from(node.freedoms).map_or(0, |f| f - self.n_internal_constraints(n));
-            node.geometry.kind.0 == 2 && external == 3
+            self.geometries[node.geometry].kind.0 == 2 && external == 3
         };
         let in_class = |n: Id<GNode>, g: Id<GNode>| {
             let class = self.g_nodes[n].identity_class;
@@ -1292,7 +1292,7 @@ impl<F: Application> System<F> {
             }
             _ => {}
         }
-        if node.geometry.is_not_geometry() {
+        if self.geometries[node.geometry].is_not_geometry() {
             return SIndex::new(SIndexCase::LARGE);
         }
         let active = self.get_active_bonds(g);
@@ -1396,7 +1396,7 @@ impl<F: Application> System<F> {
     fn two_bond_s_index(&self, g: Id<GNode>, h1: Id<Bond>, h2: Id<Bond>, radial: bool) -> SIndex {
         let _ = radial;
         let node = &self.g_nodes[g];
-        if is_circle(node.geometry.kind) {
+        if is_circle(self.geometries[node.geometry].kind) {
             not_in_slice(
                 "the circle node of load_into_bond (0x682450) and set_geometry in calculate_s_index",
                 0x90_fa80,
@@ -1432,7 +1432,7 @@ impl<F: Application> System<F> {
         let mut solver = GeometrySolver::from_two(b1, b2);
         solver.translate_only = code == 1;
         let coincident = |h: Id<Bond>| self.d_nodes[self.bonds[h].d_node].kind == ConstraintKind::COINCIDENT;
-        if node.geometry.kind == GeometryKind::POINT && coincident(h1) && coincident(h2) {
+        if self.geometries[node.geometry].kind == GeometryKind::POINT && coincident(h1) && coincident(h2) {
             let (k1, k2) = (
                 self.geometry(self.other_node(h1)).kind,
                 self.geometry(self.other_node(h2)).kind,

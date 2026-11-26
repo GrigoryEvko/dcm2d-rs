@@ -8,7 +8,7 @@ use d3u::geom::Vec2;
 use dcm_frustum::app::Application;
 
 use super::System;
-use super::nodes::{DNode, GNode};
+use super::nodes::{DNode, GNode, Geometry};
 use crate::manager::Resolutions;
 use crate::model::arena::{Arena, Id};
 use crate::model::geometry::GeometryValue;
@@ -17,18 +17,23 @@ use crate::model::list::{move_to_head, nodes_of};
 use crate::model::view::ApplyState;
 use crate::resolve::order::{OrderNodes, d_node_criterion, g_node_criterion, order_fn, sort_in_order_dcm};
 
-/// The facts of the g nodes for the order criterion, in the apply-transforms state 0.
-struct Facts<'a>(&'a Arena<GNode>);
+/// The facts of the g nodes for the order criterion, in the apply-transforms state 0: the g nodes and their
+/// geometries.
+struct Facts<'a>(&'a Arena<GNode>, &'a Arena<Geometry>);
 
 impl Facts<'_> {
+    /// Return the geometry of a node. O(1).
+    fn geometry(&self, n: Id<GNode>) -> &Geometry {
+        &self.1[self.0[n].geometry]
+    }
+
     /// Return the cached value of a node.
     ///
     /// # Panics
     ///
     /// If the node has no cache: the criterion reads a value only for a geometry with a position.
     fn cached(&self, n: Id<GNode>) -> GeometryValue {
-        self.0[n]
-            .geometry
+        self.geometry(n)
             .cached
             .expect("the order reads a value only for a geometry with a cache")
     }
@@ -39,10 +44,10 @@ impl OrderNodes<Id<GNode>> for Facts<'_> {
         self.0[*n].fixed.0
     }
     fn geometry_kind(&self, n: &Id<GNode>) -> GeometryKind {
-        self.0[*n].geometry.kind
+        self.geometry(*n).kind
     }
     fn type_bit(&self, n: &Id<GNode>) -> u32 {
-        self.0[*n].geometry.type_bit
+        self.geometry(*n).type_bit
     }
     fn bond_count(&self, n: &Id<GNode>) -> i32 {
         self.0[*n].bond_counts.0[1]
@@ -130,27 +135,29 @@ impl<F: Application> System<F> {
         for g in nodes_of(&self.g_nodes, &self.g_lists, unknown) {
             self.sort_lists_in_order_dcm(g, r, cn_only);
         }
+        let geometries = &self.geometries;
         sort_in_order_dcm(
             &mut self.g_nodes,
             &mut self.g_lists,
             unknown,
             |_, _| {},
             |nodes, a, b| {
+                let facts = Facts(nodes, geometries);
                 assert!(
-                    nodes[a].geometry.type_bit & 0x0400_0380 == 0,
+                    facts.geometry(a).type_bit & 0x0400_0380 == 0,
                     "the average value of a set comes with task B.5"
                 );
-                let crit = || g_node_criterion(&Facts(nodes), &a, &b, r.linear, r.angular);
+                let crit = || g_node_criterion(&facts, &a, &b, r.linear, r.angular);
                 order_fn(
                     cn_only,
                     crit,
-                    nodes[a].geometry.creation_number,
-                    nodes[b].geometry.creation_number,
+                    facts.geometry(a).creation_number,
+                    facts.geometry(b).creation_number,
                 )
             },
         );
         let dimensions = self.partitions[p].dimensions;
-        let (g_nodes, bonds) = (&self.g_nodes, &self.bonds);
+        let (g_nodes, geometries, bonds) = (&self.g_nodes, &self.geometries, &self.bonds);
         let ends = |d: &DNode| (bonds[d.bonds[0]].g_node, bonds[d.bonds[1]].g_node);
         sort_in_order_dcm(
             &mut self.d_nodes,
@@ -162,14 +169,14 @@ impl<F: Application> System<F> {
                 let crit = || {
                     let ((a1, a2), (b1, b2)) = (ends(da), ends(db));
                     d_node_criterion((da.kind.0, db.kind.0), (&a1, &b1), (&a2, &b2), |x, y| {
-                        g_node_criterion(&Facts(g_nodes), x, y, r.linear, r.angular)
+                        g_node_criterion(&Facts(g_nodes, geometries), x, y, r.linear, r.angular)
                     })
                 };
                 order_fn(cn_only, crit, da.creation_number, db.creation_number)
             },
         );
         if let Some(radii) = self.partitions[p].radii {
-            let g_nodes = &self.g_nodes;
+            let (g_nodes, geometries) = (&self.g_nodes, &self.geometries);
             sort_in_order_dcm(
                 &mut self.r_nodes,
                 &mut self.r_lists,
@@ -177,7 +184,8 @@ impl<F: Application> System<F> {
                 |_, _| {},
                 |nodes, a, b| {
                     let (ra, rb) = (&nodes[a], &nodes[b]);
-                    let crit = || g_node_criterion(&Facts(g_nodes), &ra.g_node, &rb.g_node, r.linear, r.angular);
+                    let crit =
+                        || g_node_criterion(&Facts(g_nodes, geometries), &ra.g_node, &rb.g_node, r.linear, r.angular);
                     order_fn(cn_only, crit, ra.creation_number, rb.creation_number)
                 },
             );
@@ -208,7 +216,7 @@ impl<F: Application> System<F> {
         );
         self.activate_all(g);
         let list = self.g_nodes[g].bonds;
-        let (g_nodes, d_nodes) = (&self.g_nodes, &self.d_nodes);
+        let (g_nodes, geometries, d_nodes) = (&self.g_nodes, &self.geometries, &self.d_nodes);
         sort_in_order_dcm(
             &mut self.bonds,
             &mut self.bond_lists,
@@ -220,14 +228,14 @@ impl<F: Application> System<F> {
                 let crit = || {
                     let ((a1, a2), (b1, b2)) = (ends(da), ends(db));
                     d_node_criterion((da.kind.0, db.kind.0), (&a1, &b1), (&a2, &b2), |x, y| {
-                        g_node_criterion(&Facts(g_nodes), x, y, r.linear, r.angular)
+                        g_node_criterion(&Facts(g_nodes, geometries), x, y, r.linear, r.angular)
                     })
                 };
                 order_fn(cn_only, crit, da.creation_number, db.creation_number)
             },
         );
         if let Some(list) = self.g_nodes[g].radius_bonds {
-            let (g_nodes, r_nodes) = (&self.g_nodes, &self.r_nodes);
+            let (g_nodes, geometries, r_nodes) = (&self.g_nodes, &self.geometries, &self.r_nodes);
             sort_in_order_dcm(
                 &mut self.radius_bonds,
                 &mut self.radius_bond_lists,
@@ -235,7 +243,8 @@ impl<F: Application> System<F> {
                 |_, _| {},
                 |bonds, a, b| {
                     let (ra, rb) = (&r_nodes[bonds[a].r_node], &r_nodes[bonds[b].r_node]);
-                    let crit = || g_node_criterion(&Facts(g_nodes), &ra.g_node, &rb.g_node, r.linear, r.angular);
+                    let crit =
+                        || g_node_criterion(&Facts(g_nodes, geometries), &ra.g_node, &rb.g_node, r.linear, r.angular);
                     order_fn(cn_only, crit, ra.creation_number, rb.creation_number)
                 },
             );

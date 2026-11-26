@@ -347,7 +347,7 @@ impl<F: Application> System<F> {
     pub fn mark_unresolvable_identities(&self, p: Id<Partition>) {
         for g in nodes_of(&self.g_nodes, &self.g_lists, self.partitions[p].unknown) {
             let node = &self.g_nodes[g];
-            if node.fixed == FixedState::FIXED && matches!(node.geometry.kind.0, 0 | 2 | 12) {
+            if node.fixed == FixedState::FIXED && matches!(self.geometries[node.geometry].kind.0, 0 | 2 | 12) {
                 self.walk_identities(g, &mut HashSet::new());
             }
         }

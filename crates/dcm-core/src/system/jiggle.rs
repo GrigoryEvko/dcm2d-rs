@@ -339,7 +339,7 @@ impl<F: Application> System<F> {
     /// one more. The result is `true` if the node moved.
     pub fn jiggle_g_node(&mut self, g: Id<GNode>, jiggler: &mut Jiggler, size: f64, rotate: bool) -> bool {
         let node = &self.g_nodes[g];
-        if node.geometry.type_bit & NOT_GEOMETRY != 0 || (node.fixed.0 as u32) <= 1 {
+        if self.geometries[node.geometry].type_bit & NOT_GEOMETRY != 0 || (node.fixed.0 as u32) <= 1 {
             return false;
         }
         let factor = jiggler.factor();
@@ -446,7 +446,10 @@ impl<F: Application> System<F> {
         let mut counts = vec![0_i32; usize::try_from(period).unwrap_or(0)];
         for &g in &nodes {
             let node = &self.g_nodes[g];
-            if node.geometry.kind != GeometryKind::CIRCLE || (node.fixed.0 as u32) <= 1 || node.number == 0 {
+            if self.geometries[node.geometry].kind != GeometryKind::CIRCLE
+                || (node.fixed.0 as u32) <= 1
+                || node.number == 0
+            {
                 continue;
             }
             let i = usize::try_from(node.number - 1).expect("the index of a jiggle is not negative");

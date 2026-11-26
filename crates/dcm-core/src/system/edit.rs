@@ -93,7 +93,7 @@ impl<F: Application> System<F> {
         let p = self.main;
         let caching = self.globals.options.flag(CACHEING);
         let bonds = self.bond_lists.insert(NodeList::new());
-        let node = self.g_nodes.insert(GNode::new(Geometry::new(kind, ag, caching), bonds));
+        let node = self.insert_g_node(Geometry::new(kind, ag, caching), bonds);
         let unknown = self.partitions[p].unknown;
         move_to_list(&mut self.g_nodes, &mut self.g_lists, node, Some(unknown), None);
         self.set_creation_number(node);
@@ -196,13 +196,13 @@ impl<F: Application> System<F> {
     fn update_resolving_bias(&mut self, node: Id<GNode>) {
         let g = &self.g_nodes[node];
         // `should_update_resolving_bias` for an application geometry of the slice: not fixed and not internal.
-        if g.fixed == FixedState::FIXED || g.geometry.internal {
+        if g.fixed == FixedState::FIXED || self.geometries[g.geometry].internal {
             if let Some(record) = &mut self.g_nodes[node].bias {
                 *record = (1, 0.0);
             }
             return;
         }
-        let ag = g.geometry.app;
+        let ag = self.geometries[g.geometry].app;
         let (kind, weight): (ffi::DCM_transform_bias, f64) = self.app.g_transform_bias(ag);
         let record = &mut self.g_nodes[node].bias;
         match kind.0 {
@@ -326,7 +326,7 @@ impl<F: Application> System<F> {
         g.status = after;
         let (old_status, new_status) = (g.previous_status[1], g.status);
         let (old_under, new_under) = (g.previous_underdefined[1], g.underdefined);
-        let ag = g.geometry.app;
+        let ag = self.geometries[g.geometry].app;
         self.change_status(old_status, new_status, ag);
         self.change_underdefined_status(old_under, new_under, ag);
         let g = &mut self.g_nodes[node];

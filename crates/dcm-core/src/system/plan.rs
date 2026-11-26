@@ -10,7 +10,7 @@ use std::collections::HashMap;
 
 use dcm_frustum::app::Application;
 
-use super::nodes::GNode;
+use super::nodes::{GNode, Geometry};
 use super::{Partition, System};
 use crate::model::arena::{Arena, Id};
 use crate::model::heap::Heap;
@@ -98,8 +98,8 @@ impl<F: Application> Level1Nodes<Id<GNode>> for Facts<'_, F> {
     }
     fn relative_rank(&self, node: &Id<GNode>, other: &Id<GNode>) -> i32 {
         let r = &self.system.globals.resolutions;
-        let a = RankFacts(&self.system.g_nodes[*node]);
-        let b = RankFacts(&self.system.g_nodes[*other]);
+        let a = RankFacts(self.system.geometry(*node));
+        let b = RankFacts(self.system.geometry(*other));
         relative_rank(&a, &b, r.linear, r.angular)
     }
 }
@@ -107,30 +107,30 @@ impl<F: Application> Level1Nodes<Id<GNode>> for Facts<'_, F> {
 /// The rank facts of one g node of the slice: a geometry node, not a variable, not an external equal distance,
 /// and not a t node. The values come from the cache. In the apply-transforms state of the resolve, the transform
 /// slots are the identity, thus the cache is the value.
-struct RankFacts<'a>(&'a GNode);
+struct RankFacts<'a>(&'a Geometry);
 
 impl RankGeometry for RankFacts<'_> {
     fn kind(&self) -> GeometryKind {
-        self.0.geometry.kind
+        self.0.kind
     }
     fn creation_number(&self) -> i32 {
-        self.0.geometry.creation_number
+        self.0.creation_number
     }
     fn line_base_point(&self) -> d3u::geom::Vec2 {
-        match self.0.geometry.cached {
+        match self.0.cached {
             Some(crate::model::geometry::GeometryValue::Line { point, .. }) => point,
             _ => d3u::geom::Vec2::ZERO,
         }
     }
     fn position(&self) -> d3u::geom::Vec2 {
-        match self.0.geometry.cached {
+        match self.0.cached {
             Some(crate::model::geometry::GeometryValue::Point { position }) => position,
             Some(crate::model::geometry::GeometryValue::Circle { centre, .. }) => centre,
             _ => d3u::geom::Vec2::ZERO,
         }
     }
     fn radius(&self) -> f64 {
-        match self.0.geometry.cached {
+        match self.0.cached {
             Some(crate::model::geometry::GeometryValue::Circle { radius, .. }) => radius,
             _ => 0.0,
         }
@@ -142,7 +142,7 @@ impl RankGeometry for RankFacts<'_> {
         0.0
     }
     fn direction(&self) -> d3u::geom::Vec2 {
-        match self.0.geometry.cached {
+        match self.0.cached {
             Some(crate::model::geometry::GeometryValue::Line { direction, .. }) => direction.normalised(),
             _ => d3u::geom::Vec2::ZERO,
         }

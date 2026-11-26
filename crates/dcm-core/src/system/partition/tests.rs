@@ -453,7 +453,7 @@ fn point_and_fixed_circle(point: [f64; 2], centre: [f64; 2]) -> System<TestApp> 
 /// The counts at +20 of the bond lists of the g nodes, in the order of the application pointers 1, 2, …
 fn bond_counts(s: &System<TestApp>) -> Vec<i32> {
     let mut nodes: Vec<_> = s.g_nodes.iter().collect();
-    nodes.sort_by_key(|(_, g)| g.geometry.app.addr());
+    nodes.sort_by_key(|(_, g)| s.geometries[g.geometry].app.addr());
     nodes.into_iter().map(|(_, g)| g.bond_counts.0[1]).collect()
 }
 
@@ -518,7 +518,7 @@ fn prune_overconstrained_keeps_a_concentric_active_and_the_reset_erases_it() {
     let class = |s: &System<TestApp>, a: usize| {
         s.g_nodes
             .iter()
-            .find(|(_, g)| g.geometry.app.addr() == a)
+            .find(|(_, g)| s.geometries[g.geometry].app.addr() == a)
             .map(|(_, g)| g.classes[1])
     };
     assert_eq!(class(&s, 1), class(&s, 2));
@@ -541,7 +541,7 @@ fn prune_overconstrained_makes_a_coincident_passive_and_counts_the_bonds() {
     );
     let active = |s: &System<TestApp>| -> Vec<i32> {
         let mut nodes: Vec<_> = s.g_nodes.iter().collect();
-        nodes.sort_by_key(|(_, g)| g.geometry.app.addr());
+        nodes.sort_by_key(|(_, g)| s.geometries[g.geometry].app.addr());
         nodes.into_iter().map(|(_, g)| g.bond_counts.0[0]).collect()
     };
     assert_eq!(active(&s), [1, 1, 1, 1]);

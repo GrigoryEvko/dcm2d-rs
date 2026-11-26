@@ -160,7 +160,9 @@ fn port_probe<R>(file: &str, steps: impl FnOnce(&mut System<PortApp>, &mut Subdi
             let seed = system
                 .g_nodes
                 .iter()
-                .find(|(_, g)| app_id(std::ptr::without_provenance(g.geometry.app.addr())) == Some(SEED))
+                .find(|(_, g)| {
+                    app_id(std::ptr::without_provenance(system.geometries[g.geometry].app.addr())) == Some(SEED)
+                })
                 .map(|(id, _)| id)
                 .expect("the seed node");
             let mut s = Subdiagram::new(seed, false);

@@ -993,7 +993,7 @@ impl<F: Application> System<F> {
     /// not have it, thus the dimension data does not change here.
     fn dynamic_root_update(&mut self, g: Id<GNode>) {
         let node = &self.g_nodes[g];
-        let _applies = node.geometry.type_bit & NOT_GEOMETRY_BITS == 0 && node.root_number >= 0;
+        let _applies = self.geometries[node.geometry].type_bit & NOT_GEOMETRY_BITS == 0 && node.root_number >= 0;
     }
 
     /// `DCM2_idimension_system::try_last_chance(node, normal, prop, incremental)` (0x64ab50, notes section 59.1).
@@ -1140,12 +1140,13 @@ impl<F: Application> System<F> {
         let r = self.globals.resolutions;
         let node = &mut self.g_nodes[g];
         node.t_status[k] = TStatus::Exact;
-        if node.geometry.type_bit & NOT_GEOMETRY_BITS != 0 {
+        let geometry = &mut self.geometries[node.geometry];
+        if geometry.type_bit & NOT_GEOMETRY_BITS != 0 {
             return;
         }
-        let held = node.geometry.flags_372 & 1 != 0;
-        let kind = node.geometry.kind;
-        node.geometry
+        let held = geometry.flags_372 & 1 != 0;
+        let kind = geometry.kind;
+        geometry
             .slots
             .reset_for_compute(state, kind, held, r.angular, r.relative);
     }

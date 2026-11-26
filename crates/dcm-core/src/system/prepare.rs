@@ -311,10 +311,10 @@ impl<F: Application> System<F> {
         let last_command = self.partitions[p].last_command;
         let iteration = self.solve_iteration;
         let node = &mut self.g_nodes[g];
-        if !node.geometry.is_not_geometry() {
+        if !self.geometries[node.geometry].is_not_geometry() {
             // Slot 25 (`delete_rigid`, 0x5b0ae0) deletes +336 and +344. Slot 200 (`update_bounds`, 0x274420) is empty.
-            node.geometry.slots.rigid = None;
-            node.geometry.slots.rigid_copy = None;
+            self.geometries[node.geometry].slots.rigid = None;
+            self.geometries[node.geometry].slots.rigid_copy = None;
         }
         node.t_status = [TStatus::Exact; 6];
         // `DCM2_s_node::set_status_slots_from_current` (0x9d6530): the slot of the state goes into each slot.
@@ -348,7 +348,7 @@ impl<F: Application> System<F> {
         if last_command != 4 {
             node.flags_492 &= !4;
         }
-        let (kind, fixed) = (node.geometry.kind, node.fixed);
+        let (kind, fixed) = (self.geometries[node.geometry].kind, node.fixed);
         let data = &mut self.partitions[p].global_data;
         data.count_geometry(kind);
         match fixed {
@@ -579,12 +579,12 @@ impl<F: Application> System<F> {
         for g in nodes_of(&self.g_nodes, &self.g_lists, unknown) {
             let node = &mut self.g_nodes[g];
             assert!(
-                !node.geometry.internal,
+                !self.geometries[node.geometry].internal,
                 "the erase of an internal g node in clean_up comes with the resolve stage"
             );
-            if !node.geometry.is_not_geometry() {
-                node.geometry.slots.rigid = None;
-                node.geometry.slots.rigid_copy = None;
+            if !self.geometries[node.geometry].is_not_geometry() {
+                self.geometries[node.geometry].slots.rigid = None;
+                self.geometries[node.geometry].slots.rigid_copy = None;
             }
         }
     }

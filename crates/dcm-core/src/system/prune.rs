@@ -606,7 +606,7 @@ impl<F: Application> System<F> {
             let radius = self.circle_radius(g, true);
             for v in self.other_nodes_of_list(g) {
                 let node = &self.g_nodes[v];
-                let circle = matches!(node.geometry.kind.0, 2 | 12);
+                let circle = matches!(self.geometries[node.geometry].kind.0, 2 | 12);
                 if node.classes[2] == 0
                     && node.fixed.0 == 0
                     && circle

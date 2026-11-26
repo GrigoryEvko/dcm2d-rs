@@ -232,7 +232,7 @@ impl<F: Application> System<F> {
         a5: bool,
     ) -> i32 {
         let node = &self.g_nodes[g];
-        if node.geometry.type_bit & NOT_GEOMETRY != 0 {
+        if self.geometries[node.geometry].type_bit & NOT_GEOMETRY != 0 {
             return 0;
         }
         let t0 = node.t_status[0];
