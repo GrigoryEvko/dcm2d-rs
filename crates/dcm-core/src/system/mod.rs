@@ -35,6 +35,7 @@ pub mod failure;
 pub mod g2;
 pub mod interface;
 pub mod jiggle;
+pub mod local_subdiagram;
 pub mod manager;
 pub mod midpoint;
 pub mod multi_add;
@@ -60,6 +61,7 @@ pub mod rigid_star;
 pub mod sets;
 pub mod split;
 pub mod split_line_set;
+pub mod split_off;
 pub mod star;
 pub mod statuses;
 pub mod symmetric;
@@ -451,6 +453,9 @@ pub struct System<F> {
     /// `true` for them. The port keeps the class here, thus the d node has no field for it. An erased node keeps its
     /// id here, but the generation of the arena gives no other node the same id. Refer to [`drag_circle`].
     pub minimum_d_nodes: std::collections::HashSet<Id<DNode>>,
+    /// The split children, the markers, and the renormalised d nodes of the split-off steps (task B.5, part g). The
+    /// port keeps them here, thus the nodes have no field for them. Refer to [`split_off`].
+    pub split_nodes: split_off::SplitNodes,
 }
 
 impl<F: Application> System<F> {
@@ -510,6 +515,7 @@ impl<F: Application> System<F> {
             patterned: std::collections::HashMap::new(),
             e_owner: std::collections::HashMap::new(),
             minimum_d_nodes: std::collections::HashSet::new(),
+            split_nodes: split_off::SplitNodes::default(),
         }
     }
 }
@@ -558,11 +564,12 @@ impl<F> System<F> {
     }
 
     /// Return the result of `system(false)` (g node slot 55): `true` for a split child, because
-    /// `DCM2_radius_g_node::system` (0x35c7b0) gives 1. `DCM2_g_node::system` (0x5e4610) gives slot 6 of the
-    /// geometry ([`Self::geometry_internal`]), because the split parent data (+112) of the slice gives no split child.
+    /// `DCM2_radius_g_node::system` (0x35c7b0) gives 1, and `DCM2_g_node::system` (0x5e4610) gives 1 for a node with a
+    /// split child data (+112) (the children of `split_off`). Else slot 6 of the geometry
+    /// ([`Self::geometry_internal`]).
     #[must_use]
     pub fn system_node(&self, g: Id<GNode>) -> bool {
-        self.g_nodes[g].original.is_some() || self.geometry_internal(g)
+        self.g_nodes[g].original.is_some() || self.split_nodes.parent.contains_key(&g) || self.geometry_internal(g)
     }
 
     /// Put a new geometry into the arena, and make a g node that holds it: the full g node constructor (0x5e4ee0)

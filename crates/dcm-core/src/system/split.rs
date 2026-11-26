@@ -248,6 +248,15 @@ pub struct Split {
     /// The list of the edges that are not in an adjacency list (+4376), the head first: the virtual edges of
     /// `make_virtual_pair` (0x9bc300) and the copies of the tree arcs
     pub extra_edges: Vec<EdgeId>,
+    /// The list "g_new" (+88): the split children of `make_split_child`, the head first. `DCM2_split_reducible`
+    /// (0x9c2ea0) makes the list, and moves its nodes to `unresolved_list` after the walks of the object.
+    pub g_new: Option<Id<crate::model::list::NodeList<GNode>>>,
+    /// The stack of the markers (+80, the stack v324 of `DCM2_split_reducible`): the last item is the top. The three
+    /// objects of `DCM2_split_reducible` use the same stack, thus the port moves it from one object to the next.
+    pub markers: Vec<Id<GNode>>,
+    /// The partition of the lists of the caller (+112 to +152): its unresolved, unknown, resolved, and unresolvable
+    /// lists, and its system dimension and system radius lists
+    pub partition: Option<Id<Partition>>,
 }
 
 impl Split {
@@ -276,6 +285,9 @@ impl Split {
             line_set_nodes: BTreeMap::new(),
             map_flags: SplitFlags { stack: Vec::new() },
             extra_edges: Vec::new(),
+            g_new: None,
+            markers: Vec::new(),
+            partition: None,
         }
     }
 
@@ -1259,22 +1271,13 @@ impl Split {
         false
     }
 
-    /// The walk of `split_connected_component` (0x9c2310, decompiled lines 130 thru 160) after `merge_components`:
-    /// from the tail of the component list, and not the head, a component of the type 0 gets `split_off_one_point`
-    /// and a component of the type 1 gets `split_off_two_point`. O(c).
-    ///
-    /// # Panics
-    ///
-    /// For a component of the type 0 or 1 that is not the head: `split_off_one_point` (0x9c16c0) and
-    /// `split_off_two_point` (0x9c1cf0) make the split nodes (task B.5).
-    pub fn split_off_components(&self) {
-        for &c in self.component_list.iter().skip(1).rev() {
-            match self.components[c].kind {
-                0 => not_ported("split_off_one_point", 0x9c_16c0),
-                1 => not_ported("split_off_two_point", 0x9c_1cf0),
-                _ => {}
-            }
-        }
+    /// The sequence of the walk of `split_connected_component` (0x9c2310, decompiled lines 130 thru 160) after
+    /// `merge_components`: the components from the tail of the component list, not the head. A component of the type
+    /// 0 gets `split_off_one_point`, and a component of the type 1 gets `split_off_two_point`
+    /// ([`System::split_off_components`]). O(c).
+    #[must_use]
+    pub fn split_off_order(&self) -> Vec<ComponentId> {
+        self.component_list.iter().skip(1).rev().copied().collect()
     }
 }
 
@@ -1297,7 +1300,7 @@ impl<F: Application> System<F> {
     }
 
     /// The active bonds of `g`: the first +16 bonds of the bond list (+168). O(n).
-    fn split_active_bonds(&self, g: Id<GNode>) -> Vec<Id<Bond>> {
+    pub(crate) fn split_active_bonds(&self, g: Id<GNode>) -> Vec<Id<Bond>> {
         let active = usize::try_from(self.g_nodes[g].bond_counts.0[0]).unwrap_or(0);
         let mut bonds = nodes_of(&self.bonds, &self.bond_lists, self.g_nodes[g].bonds);
         bonds.truncate(active);
@@ -1570,7 +1573,7 @@ impl<F: Application> System<F> {
     /// # Panics
     ///
     /// Where the functions of the split panic.
-    pub fn split_connected_component(&self, s: &mut Split, g: Id<GNode>, flags: &mut SplitFlags) {
+    pub fn split_connected_component(&mut self, s: &mut Split, g: Id<GNode>, flags: &mut SplitFlags) {
         let tree = if self.split_fixed(g) {
             self.split_create_fixed_tree(s, g, flags)
         } else if self.geometry(g).type_bit & NOT_GEOMETRY_BITS != 0 {
@@ -1590,7 +1593,7 @@ impl<F: Application> System<F> {
             s.edge_stack.clear();
             s.follow_copies();
             s.merge_components(|g| (self.geometry(g).kind.0 == 0).then(|| self.drag_status(g) != 0));
-            s.split_off_components();
+            self.split_off_components(s, flags);
         }
         s.reset();
     }
@@ -1598,50 +1601,91 @@ impl<F: Application> System<F> {
     /// The part of `DCM2_split_reducible` (0x9c2ea0) after its entry test: the three split objects. The result is
     /// `true` if the split changes the plan. O(n·(n + e)) in the nodes and the bonds.
     ///
-    /// 1. The objects 1 (`DCM2_split_with_angles`) and 2 (`DCM2_split_without_angles`): `split_connected_component`
-    ///    on each fixed node of `unresolved_list` with no flag, from the head. Then each node with no flag gets the
-    ///    inline split of the decompiled lines 493 to 976. Then `reset_flags` of the unresolved, unknown, and
-    ///    unresolvable lists.
-    /// 2. The test of the manager globals dword +132 writes the abort flag only for a forced abort, which the port
-    ///    does not have. Then the user abort test (option 10040): an abort gives `false`.
-    /// 3. The object 3 (`DCM2_split_line_set`): its `split_connected_component` on each fixed node with no flag,
-    ///    then on each node with no flag. Then `reset_flags` of the three lists, and all flags go.
-    /// 4. Each new split node gets slot 369 with the unknown list. A `true` result of a node makes the result `true`.
-    ///    The port makes no split node, thus the result is `false`.
+    /// The three objects use one marker stack (v324, the top last). Each object ends with
+    /// `end_split_object`: the split children of its list "g_new" go to `unresolved_list`, and the flags of
+    /// the three lists go. Measured with `gdb` in `c8_over_defined`, `c8_over_defined_rectangle`, `c8_rectangle`,
+    /// and `c8_polygon`.
     ///
-    /// The original keeps the new split nodes of each object on stacks (v324 to v335) and gives them to the next
-    /// object. The port makes no split node (`split_off_one_point` and `split_off_two_point` come with task B.5), thus
-    /// these stacks stay empty.
+    /// 1. The object 1 (`DCM2_split_with_angles`): `split_walk_fixed_and_free`. Each marker gives a seed
+    ///    (slot 372): a node and its renormalised d node. The first marker is the top of the seed stack (v328).
+    /// 2. The object 2 (`DCM2_split_without_angles`): each seed from the top, in the sequence of the markers. The first
+    ///    seed starts at the first fixed node of `unresolved_list` if there is one. The two bonds of the d node of
+    ///    the seed go to the heads of their lists first. Then `split_walk_fixed_and_free`.
+    /// 3. Slot 369 (`verify`) with no list on each marker of the object 2, from the top. A marker that fails gets
+    ///    slot 371 (`unsplit_and_erase`). The test of the manager globals dword +132 writes the abort flag only for a
+    ///    forced abort, which the port does not have. A user abort (option 10040) undoes all markers and gives
+    ///    `false`.
+    /// 4. Slot 370 (`verify_double_bond`) on each marker from the top: 1 adds a seed, 2 undoes the split.
+    /// 5. The object 3 (`DCM2_split_line_set`): each seed from the top of the seed stack (the new seeds, then the
+    ///    seeds of the object 1), with the bonds of its d node at the heads. Then its walks of the fixed nodes and the
+    ///    nodes with no flag. All flags go.
+    /// 6. Slot 369 with the unknown list on each marker from the top. A `true` result makes the result `true`. A
+    ///    marker that fails gets slot 371.
     ///
     /// # Panics
     ///
-    /// For a node with no flag after the first loop of the objects 1 and 2 (the inline split, task B.5), and where
-    /// the splits panic.
+    /// For a `true` result (the move of the resolved nodes, decompiled lines 2190 to 2259, task B.5), and where the
+    /// splits panic.
     pub fn split_reducible_run(&mut self, p: Id<Partition>) -> bool {
         let unresolved = self.partitions[p].unresolved;
         let mut flags = SplitFlags::default();
-        for kind in [SplitKind::WithAngles, SplitKind::WithoutAngles] {
-            let mut s = Split::new(kind);
-            for g in nodes_of(&self.g_nodes, &self.g_lists, unresolved) {
-                if !flags.contains(g) && self.split_fixed(g) {
-                    self.split_connected_component(&mut s, g, &mut flags);
-                }
-            }
-            let free = nodes_of(&self.g_nodes, &self.g_lists, unresolved)
+        // Object 1. Its seeds go on the stack v328 (the top last): the first marker is the top.
+        let mut s = self.new_split_object(p, SplitKind::WithAngles, Vec::new());
+        self.split_walk_fixed_and_free(&mut s, &mut flags);
+        let mut markers = self.end_split_object(&mut s, &mut flags);
+        let count = markers.len();
+        let mut seeds: Vec<(Id<GNode>, Option<Id<DNode>>)> =
+            markers.iter().rev().map(|&m| self.split_seed(m)).collect();
+        // Object 2: the seeds from the top, then the fixed nodes and the nodes with no flag.
+        let mut s = self.new_split_object(p, SplitKind::WithoutAngles, markers);
+        for (i, &(seed, d)) in seeds.iter().rev().enumerate() {
+            let fixed = nodes_of(&self.g_nodes, &self.g_lists, unresolved)
                 .into_iter()
-                .any(|g| !flags.contains(g));
-            if free {
-                not_ported(
-                    "the inline split of a node with no flag in DCM2_split_reducible (decompiled line 493)",
-                    0x9c_2ea0,
-                );
-            }
-            self.split_reset_flags(p, &mut flags);
+                .find(|&g| self.split_fixed(g));
+            let start = if i == 0 { fixed.unwrap_or(seed) } else { seed };
+            self.split_bonds_to_head(d);
+            self.split_connected_component(&mut s, start, &mut flags);
         }
+        self.split_walk_fixed_and_free(&mut s, &mut flags);
+        markers = self.end_split_object(&mut s, &mut flags);
+        // The test of the markers of the object 2, from the top. A marker that passes keeps its place.
+        let (mut set1, mut set2) = (Vec::new(), Vec::new());
+        let mut kept = Vec::new();
+        while markers.len() > count {
+            let m = markers.pop().expect("a marker of the object 2");
+            if self.verify_marker(p, m, None, Some((&mut set1, &mut set2))) {
+                kept.push(m);
+            } else {
+                self.unsplit_and_erase(m);
+            }
+        }
+        markers.extend(kept.into_iter().rev());
         if self.user_abort(false) {
+            while let Some(m) = markers.pop() {
+                self.unsplit_and_erase(m);
+            }
             return false;
         }
-        let mut s = Split::new(SplitKind::LineSet);
+        // Slot 370 (`verify_double_bond`) on each marker from the top: 1 keeps the marker and gives a seed to the
+        // object 3, 2 undoes the split, and 0 keeps the marker.
+        let mut kept = Vec::new();
+        while let Some(m) = markers.pop() {
+            match self.verify_double_bond(m) {
+                1 => {
+                    kept.push(m);
+                    seeds.push(self.split_seed(m));
+                }
+                2 => self.unsplit_and_erase(m),
+                _ => kept.push(m),
+            }
+        }
+        markers.extend(kept.into_iter().rev());
+        // Object 3: each seed from the top, then the fixed nodes and the nodes with no flag.
+        let mut s = self.new_split_object(p, SplitKind::LineSet, markers);
+        while let Some((seed, d)) = seeds.pop() {
+            self.split_bonds_to_head(d);
+            self.split_line_set_component(&mut s, seed, &mut flags);
+        }
         for g in nodes_of(&self.g_nodes, &self.g_lists, unresolved) {
             if !flags.contains(g) && self.split_fixed(g) {
                 self.split_line_set_component(&mut s, g, &mut flags);
@@ -1652,9 +1696,106 @@ impl<F: Application> System<F> {
                 self.split_line_set_component(&mut s, g, &mut flags);
             }
         }
-        self.split_reset_flags(p, &mut flags);
+        markers = self.end_split_object(&mut s, &mut flags);
         flags.stack.clear();
-        false
+        // The last test of each marker from the top, with the unknown list.
+        let unknown = self.partitions[p].unknown;
+        let mut result = false;
+        while let Some(m) = markers.pop() {
+            if self.verify_marker(p, m, Some(unknown), None) {
+                result = true;
+            } else {
+                self.unsplit_and_erase(m);
+            }
+        }
+        if result {
+            not_ported(
+                "the move of the resolved nodes after a split in DCM2_split_reducible (decompiled line 2190)",
+                0x9c_2ea0,
+            );
+        }
+        result
+    }
+
+    /// A split object of the kind `kind` for `DCM2_split_reducible` (0x9c2ea0) in the partition `p`: the constructor
+    /// (0x9ba110) with its list "g_new" (+88) and the marker stack of the caller (+80). O(1).
+    fn new_split_object(&mut self, p: Id<Partition>, kind: SplitKind, markers: Vec<Id<GNode>>) -> Split {
+        let mut s = Split::new(kind);
+        // `DCM2_ds_g_node_list(system, "g_new")`: the list belongs to the system of the partition.
+        let g_new = self.g_lists.insert(crate::model::list::NodeList::new());
+        self.owner.insert(g_new, p);
+        s.g_new = Some(g_new);
+        s.markers = markers;
+        s.partition = Some(p);
+        s
+    }
+
+    /// The loops of the objects 1 and 2 of `DCM2_split_reducible` (0x9c2ea0): `split_connected_component` on each
+    /// fixed node of `unresolved_list` with no flag, from the head, then on each node with no flag. The second loop
+    /// is the inline copy of `split_connected_component` at 0x9c3397 (object 1) and 0x9c3d4f (object 2), which has
+    /// the same steps. O(n·(n + e)).
+    fn split_walk_fixed_and_free(&mut self, s: &mut Split, flags: &mut SplitFlags) {
+        let p = s.partition.expect("the split object has its partition");
+        let unresolved = self.partitions[p].unresolved;
+        for g in nodes_of(&self.g_nodes, &self.g_lists, unresolved) {
+            if !flags.contains(g) && self.split_fixed(g) {
+                self.split_connected_component(s, g, flags);
+            }
+        }
+        for g in nodes_of(&self.g_nodes, &self.g_lists, unresolved) {
+            if !flags.contains(g) {
+                self.split_connected_component(s, g, flags);
+            }
+        }
+    }
+
+    /// The end of each object of `DCM2_split_reducible` (0x9c2ea0, decompiled lines 977 to 984): slot 20
+    /// (`move_to_list(unresolved, null)`) on the head of "g_new" until it is empty, then `reset_flags` of the three
+    /// lists. The result is the marker stack. O(n).
+    fn end_split_object(&mut self, s: &mut Split, flags: &mut SplitFlags) -> Vec<Id<GNode>> {
+        let p = s.partition.expect("the split object has its partition");
+        let unresolved = self.partitions[p].unresolved;
+        let g_new = s.g_new.take().expect("the split object has its list g_new");
+        while let Some(g) = self.g_lists[g_new].head() {
+            crate::model::list::move_to_list(&mut self.g_nodes, &mut self.g_lists, g, Some(unresolved), None);
+        }
+        self.owner.remove(&g_new);
+        self.g_lists.remove(g_new);
+        self.split_reset_flags(p, flags);
+        std::mem::take(&mut s.markers)
+    }
+
+    /// The seed of a marker for the next object: slot 372 (`get_split_g_node`) gives the node and the renormalised d
+    /// node. O(1).
+    ///
+    /// # Panics
+    ///
+    /// For a marker with no split node: the original then starts a walk at null.
+    fn split_seed(&self, marker: Id<GNode>) -> (Id<GNode>, Option<Id<DNode>>) {
+        let (g, d) = self.split_g_node(marker);
+        (
+            g.expect("a marker of DCM2_split_reducible has a split node (slot 372)"),
+            Some(d),
+        )
+    }
+
+    /// `DCM2_node::move_to_head` on the first bond (+120) of the seed d node, then on its other bond (+64), before the
+    /// walk from a seed (decompiled lines 1137 to 1139 and 2098 to 2100). O(1).
+    ///
+    /// # Panics
+    ///
+    /// If the d node is erased: the original then reads the memory of an erased node.
+    pub(crate) fn split_bonds_to_head(&mut self, d: Option<Id<DNode>>) {
+        let Some(d) = d else {
+            return;
+        };
+        assert!(
+            self.d_nodes.contains(d),
+            "the seed of an erased marker in DCM2_split_reducible (0x9c2ea0) comes with task B.5"
+        );
+        for h in self.d_nodes[d].bonds {
+            crate::model::list::move_to_head(&mut self.bonds, &mut self.bond_lists, h);
+        }
     }
 
     /// `DCM2_split_flagged_g_nodes::reset_flags(list)` (0x9b7d20) on the unresolved, unknown, and unresolvable
@@ -1692,7 +1833,7 @@ impl<F: Application> System<F> {
     /// # Panics
     ///
     /// Where the walks panic.
-    pub fn split_line_set_component(&self, s: &mut Split, g: Id<GNode>, flags: &mut SplitFlags) {
+    pub fn split_line_set_component(&mut self, s: &mut Split, g: Id<GNode>, flags: &mut SplitFlags) {
         let bonds = self.split_active_bonds(g);
         if bonds.is_empty() {
             flags.push(g);
@@ -1893,7 +2034,7 @@ mod tests {
 
     #[test]
     fn the_tree_of_the_tangent_circles_agrees_with_the_original() {
-        let (sys, [l1, c2, _, _]) = tangent_circles();
+        let (mut sys, [l1, c2, _, _]) = tangent_circles();
         let mut s = Split::new(SplitKind::WithAngles);
         let mut flags = SplitFlags::default();
         let root = sys.split_create_fixed_tree(&mut s, l1, &mut flags);
@@ -1973,7 +2114,8 @@ mod tests {
         assert!(s.vertices.iter().all(|v| v.degree == 0));
         assert!(s.tstack.is_empty() && s.edge_stack.is_empty());
         s.merge_components(|_| None);
-        s.split_off_components();
+        // The one component is the head, thus no split-off occurs.
+        assert!(s.split_off_order().is_empty());
         // The full split of the component gives the same result and removes the graph.
         let mut s = Split::new(SplitKind::WithoutAngles);
         let mut flags = SplitFlags::default();
@@ -2144,7 +2286,7 @@ mod tests {
         let mut s = split_of(&[1, 2, 3]);
         let tail = s.new_component(0);
         s.merge_components(no_drag);
-        s.split_off_components();
+        assert!(s.split_off_order().is_empty());
         let head = s.new_component(2);
         let (inner, father) = (s.new_edge(1, 2, None), s.new_edge(0, 1, None));
         s.add_edge_to_component(tail, inner);
@@ -2154,8 +2296,8 @@ mod tests {
         s.merge_components(no_drag);
         // A point at the end +72 of the top edge with no drag status does not merge.
         s.merge_components(|_| Some(false));
-        let stop = std::panic::catch_unwind(|| s.split_off_components()).expect_err("a panic");
-        assert!(stop_text(stop).contains("split_off_one_point (0x9c16c0)"));
+        // The tail of the type 0 gets `split_off_one_point`, and the head gets no split-off.
+        assert_eq!((s.split_off_order(), s.components[tail].kind), (vec![tail], 0));
         let stop = std::panic::catch_unwind(|| s.merge_components(|_| Some(true))).expect_err("a panic");
         assert!(stop_text(stop).contains("0x9bea30"));
         // An edge of a type that is not 0 makes the component invalid: the merge follows.

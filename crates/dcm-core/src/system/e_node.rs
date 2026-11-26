@@ -66,6 +66,9 @@ pub struct Term {
     /// The passive state of the cf node (`DCM2_ap_node::passify`): the resolve of a variable makes the cf nodes of
     /// the other variables of its e node passive
     pub passive: bool,
+    /// The component (+80) of a g node term (`DCM2_gcf_node`, 0x58 bytes): a geometry term has one cf node for each
+    /// freedom. `None` for the term of a variable (`DCM2_cf_node`).
+    pub component: Option<usize>,
 }
 
 /// An equation node: `DCM2_e_node` (0x128 bytes, constructor 0x459360, vtable 0xdbea40).
@@ -237,8 +240,8 @@ impl<F: Application> System<F> {
     /// 7. The manager: a result 0 pushes T and the partition of each part child of `g` on the repartition stack
     ///    (`set_requires_partitioning`, 0x6a6d70).
     ///
-    /// The g node term of a geometry is a `DCM2_gcf_node` in the original. The port keeps it as a [`Term`] of the
-    /// geometry. Its solve stops in `DCM_re_evaluate` (refer to `System::stop_at_equation_solve`).
+    /// The g node term of a geometry is a `DCM2_gcf_node` for each freedom in the original (`add_reference`, the
+    /// decompiled lines 284 thru 354). The port keeps one [`Term`] with its component for each cf node.
     pub fn add_term(&mut self, ac: AppPtr, e: Id<ENode>, g: Id<GNode>) -> i32 {
         let a = self.partition_of_e(e);
         let b = self.partition_of(g);
@@ -275,17 +278,30 @@ impl<F: Application> System<F> {
         if !accepted_type || (linear && !variable) {
             return 0;
         }
-        self.e_nodes[e].terms.insert(
-            0,
-            Term {
-                variable: g,
-                app: ac,
-                value: 0.0,
-                offset: 0.0,
-                fixed: false,
-                passive: false,
-            },
-        );
+        // A geometry gets one `DCM2_gcf_node` for each freedom (+136), from the last component to the component 0.
+        // Each new cf node goes to the start of the stack, thus the component 0 is the head.
+        let components: Vec<Option<usize>> = if variable {
+            vec![None]
+        } else {
+            (0..usize::try_from(self.g_nodes[g].freedoms).unwrap_or(0))
+                .rev()
+                .map(Some)
+                .collect()
+        };
+        for component in components {
+            self.e_nodes[e].terms.insert(
+                0,
+                Term {
+                    variable: g,
+                    app: ac,
+                    value: 0.0,
+                    offset: 0.0,
+                    fixed: false,
+                    passive: false,
+                    component,
+                },
+            );
+        }
         if variable {
             self.public_variable_mut(g).equations.insert(0, e);
         }
@@ -439,7 +455,10 @@ mod tests {
         let _ = s.app.take_log();
         assert_eq!(s.add_term(AppPtr::from_addr(5), e, c), 1);
         assert!(s.app.take_log().is_empty());
-        assert_eq!(s.e_nodes[e].terms[0].variable, c);
+        // One cf node for each of the three freedoms, with the component 0 at the head of the stack.
+        let components: Vec<Option<usize>> = s.e_nodes[e].terms.iter().map(|t| t.component).collect();
+        assert_eq!(components, [Some(0), Some(1), Some(2)]);
+        assert!(s.e_nodes[e].terms.iter().all(|t| t.variable == c));
         assert_eq!(s.e_nodes[e].changed, CHANGED_UNTIL_RE_EVALUATE);
         assert_eq!(s.add_term(AppPtr::from_addr(5), e, c), 0);
         assert!(s.e_nodes[e].terms.is_empty());

@@ -56,7 +56,7 @@ fn not_in_slice(function: &str, address: u32, task: &str) -> ! {
 
 /// The angular freedoms of a geometry type: `angular_freedoms` (slot 83). 1 for the types 1, 3 to 10, 16, and
 /// 26, 2 for 25, else 0.
-const fn angular_freedoms(kind: GeometryKind) -> i32 {
+pub(crate) const fn angular_freedoms(kind: GeometryKind) -> i32 {
     match kind.0 {
         1 | 3..=10 | 16 | 26 => 1,
         25 => 2,
@@ -66,7 +66,7 @@ const fn angular_freedoms(kind: GeometryKind) -> i32 {
 
 /// The internal freedoms of a geometry type: `internal_freedoms` (the table at 0xb97c60). 1 for the types 2, 7, 8,
 /// 16, and 17, 2 for 3, 9, and 25, else 0.
-const fn internal_freedoms(kind: GeometryKind) -> i32 {
+pub(crate) const fn internal_freedoms(kind: GeometryKind) -> i32 {
     match kind.0 {
         2 | 7 | 8 | 16 | 17 => 1,
         3 | 9 | 25 => 2,
@@ -519,8 +519,8 @@ impl<F: Application> System<F> {
     /// slice. `with_stack` tells if the caller gives a stack. The result is the code and the active bonds of the
     /// util. O(n) in the bonds.
     ///
-    /// The gates that the slice passes: no hub, no set, no s node at +248, no spline set, no active cf, no shaping
-    /// or curve-length constraint, no scaling bond, and no offset. The caller gives no alt. In a localised mode the
+    /// The gates that the slice passes: no hub, no set, no s node at +248, no spline set, no shaping or
+    /// curve-length constraint, no scaling bond, and no offset. The caller gives no alt. In a localised mode the
     /// codes 4 and 5 use `equally_local_pair_resolvable` (task K.5).
     ///
     /// For the code 6 (a set, `resolvable_within_set`, 0x9014c0), the stack holds the supports of the set
@@ -545,6 +545,10 @@ impl<F: Application> System<F> {
         if self.g_nodes[g].star.is_some() {
             return (self.star_resolvable(g), Vec::new(), g);
         }
+        if self.g_nodes[g].pattern.is_some() {
+            // Slot 165 of a pattern node (0x79eb20, 0x79e780) fills no stack.
+            return (self.pattern_resolvable(g), Vec::new(), g);
+        }
         if self.is_public_variable(g) {
             return (self.public_variable_resolvable(g), Vec::new(), g);
         }
@@ -557,6 +561,10 @@ impl<F: Application> System<F> {
         // The chains of +248 (decompiled lines 119 to 133): a chain that is not `RESOLVED` gives 0.
         if self.g_nodes[g].chains.iter().any(|&c| self.g_status(c) != RESOLVED) {
             return (0, Vec::new(), g);
+        }
+        // Step 8: an active cf node (`n_active_cf`) gives the code of the local subdiagram.
+        if self.n_active_cf(g) > 0 {
+            return (self.local_subdiagram_resolvable(g), Vec::new(), g);
         }
         if self.g_status(g) == STATUS_2 {
             return (0, Vec::new(), g);
@@ -729,6 +737,9 @@ impl<F: Application> System<F> {
         if self.g_nodes[g].equal_size.is_some() {
             return self.equal_size_mark_resolved(g);
         }
+        if self.g_nodes[g].pattern.is_some() {
+            return self.pattern_mark_resolved(g);
+        }
         if self.is_public_variable(g) {
             return self.public_variable_mark_resolved(g);
         }
@@ -758,7 +769,8 @@ impl<F: Application> System<F> {
     /// # Panics
     ///
     /// For the open paths of the circle rule of the code 2 (`circle_resolve_level`), the codes 7 to 14 (the
-    /// rearrangements, task B.4), and 22 and 23 (the local subdiagram, task N.3).
+    /// rearrangements, task B.4), and for the panics of the local subdiagram of the codes 22 and 23
+    /// ([`Self::local_subdiagram_level`]).
     pub fn determine_resolve_level(
         &mut self,
         p: Id<Partition>,
@@ -780,7 +792,7 @@ impl<F: Application> System<F> {
                 if want { level } else { i32::from(level != 0) }
             }
             7..=14 => not_in_slice("the rearrangement levels of determine_resolve_level", 0x90_8a00, "B.4"),
-            22 | 23 => not_in_slice("DCM2_local_subdiagram::mark_resolved", 0x90_8a00, "N.3"),
+            22 | 23 => self.local_subdiagram_level(g, code),
             _ => {
                 self.process_active_bond_stack(stack);
                 self.node_resolve_level(p, g, stack, want)

@@ -187,8 +187,9 @@ impl<F: Application> System<F> {
         // With +374 clear: `fix_translational_freedom(false)` (0xac6b40) returns at once if the subdiagram has fixed
         // neighbours and +376 (`use_t_nodes`) is clear. `solving_for_foa` is false, and +184 is null, thus
         // `fix_rotational_freedom` (0xab6a70, then 0xab6640) runs and returns 1 for the same cause.
+        // A local subdiagram returns at once too: its slot 104 gives 1 ([`Subdiagram::local`]).
         assert!(
-            s.params_374 || !s.fixed.is_empty(),
+            s.params_374 || !s.fixed.is_empty() || s.local,
             "fix_translational_freedom (process_for_resolve, 0xac7e40) without fixed neighbours is not in the slice"
         );
         let scaling_fixed = self.fix_scaling_freedom(s);
@@ -255,6 +256,7 @@ impl<F: Application> System<F> {
             }
         }
         self.make_rows(s, false);
+        self.make_nl_rows(s);
         for r in &mut s.g {
             let a = angle_component(self.geometry(r.node).kind);
             if let Some(c) = usize::try_from(a).ok().filter(|&c| c < r.columns.len())
@@ -660,7 +662,7 @@ impl<F: Application> System<F> {
             return true;
         }
         s.g.iter()
-            .any(|r| r.node == g && self.record_component_constrained(r.node, c))
+            .any(|r| r.node == g && (self.record_component_constrained(r.node, c) || self.active_term_component(g, c)))
     }
 
     /// `DCM2_subdiagram::component_constrained(record, c, flag)` (0xab5fc0) for a point and a line. O(b) in the bonds.

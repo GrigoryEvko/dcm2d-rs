@@ -202,6 +202,7 @@ impl<F: Application> System<F> {
                 VNode::R(n) => self.write_radius_derivative(s, row, n, j),
             }
         }
+        self.write_nl_derivatives(s, j);
         assert!(
             !s.linear_inequalities,
             "the inequality rows of derivatives (0xabd360) are not in the slice"
@@ -466,14 +467,29 @@ impl<F: Application> System<F> {
         self.subdiagram_derivatives(s, &mut j, &mut limits);
         let r = &self.globals.resolutions;
         let (_, dependence) = matrix_rank_with_dependence(&j, false, 0, r.angular, r.relative, None, None);
-        dependence.expect("zero_matrix (0x948ab0) of a failed rank is not in the slice")
+        dependence.unwrap_or_else(|| zero_matrix_values(side, side))
     }
+}
+
+/// `DCM2_row_dependence::zero_matrix(k)` (0x948ab0): the values of a dependence with `count` rows after a failed
+/// `DCM2_matrix_rank` (0x6812f0). The original calls it with k = max(rows, columns) of J (the decompiled line 114 of
+/// 0x6812f0). The rows 0 to k − 1 get 0.5, and the other rows 1.0. Thus no row is independent. O(count).
+#[must_use]
+pub fn zero_matrix_values(k: usize, count: usize) -> Vec<f64> {
+    (0..count).map(|i| if i < k { 0.5 } else { 1.0 }).collect()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::numeric::subdiagram::tests::free_angle_lines;
+
+    #[test]
+    fn a_zero_matrix_gives_no_independent_row() {
+        let values = zero_matrix_values(2, 3);
+        assert_eq!(values, [0.5, 0.5, 1.0]);
+        assert_eq!(RowDependence::of_values(1.0e-8, values).n_independent(), 0);
+    }
 
     /// The subdiagram of the line 2 after `process_for_resolve` and the jiggle of the trial path.
     fn jiggled() -> (System<crate::system::test_app::TestApp>, Subdiagram) {
