@@ -233,8 +233,11 @@ impl<F: Application> System<F> {
         for r in &s.g {
             self.reset_geometry_transform(r.node);
         }
+        // Slot 368 of a radius row (0xde9250) is an empty function.
         for row in s.rows.iter().rev() {
-            self.d_dynamic_root_update(row.d);
+            if let VNode::D(d) = row.d {
+                self.d_dynamic_root_update(d);
+            }
         }
         assert!(
             s.g.iter().all(|r| !(4..=6).contains(&self.geometry(r.node).kind.0)),

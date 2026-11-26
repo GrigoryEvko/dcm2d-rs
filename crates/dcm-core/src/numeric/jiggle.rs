@@ -14,6 +14,7 @@ use crate::branch;
 use crate::model::geometry::GeometryValue;
 use crate::model::kinds::GeometryKind;
 use crate::system::System;
+use crate::system::nodes::VNode;
 
 /// The key of option 1038100 (`FX2D_BEHAVIOUR`): with the option on, `jiggle_and_restart` does nothing.
 const X2D_BEHAVIOUR: i32 = 1_038_100;
@@ -167,8 +168,11 @@ impl<F: Application> System<F> {
             s.g.iter().all(|r| !(4..=6).contains(&self.geometry(r.node).kind.0)),
             "safe_regenerate in modify_geometries (0x761600) is not in the slice"
         );
+        // Slot 368 of a radius row (0xde9250) is an empty function.
         for row in s.rows.iter().rev() {
-            self.d_dynamic_root_update(row.d);
+            if let VNode::D(d) = row.d {
+                self.d_dynamic_root_update(d);
+            }
         }
     }
 

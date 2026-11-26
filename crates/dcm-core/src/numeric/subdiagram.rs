@@ -152,6 +152,14 @@ impl NumericV {
         }
     }
 
+    /// `DCM2_numeric_v::set_nrows(k)` (0x74e590): for `k` > 0 and a different count, the record gets `k` rows. The
+    /// new rows get the status 3, and the rows after `k` go. O(k).
+    pub fn set_nrows(&mut self, k: usize) {
+        if k > 0 && self.statuses.len() != k {
+            self.statuses.resize(k, Self::NEW_ROW);
+        }
+    }
+
     /// `DCM2_numeric_v::partially_occ()` (0x74e410): the largest row status is 3, and a row has the status 2 or less.
     /// With one row, the status must be 3, thus the result is `false`. O(r) in the rows.
     #[must_use]

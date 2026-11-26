@@ -28,6 +28,7 @@
 use d3u::geom::Vec2;
 use dcm_frustum::app::Application;
 
+use super::children::Record;
 use super::subdiagram::{NumericG, NumericV, Subdiagram};
 use crate::measure::residual::effective_type;
 use crate::model::arena::Id;
@@ -57,13 +58,14 @@ const NOT_GEOMETRY_BITS: u32 = 0x0A70_3800;
 const CONSTRAINING_TYPES: u32 = 0x8005;
 
 /// A matrix row of the row list at +304: in the slice, a `DCM2_dimension_row` (vtable 0xde8f90) that
-/// `DCM2_subdiagram::d_node_row` makes for a d node.
+/// `DCM2_subdiagram::d_node_row` makes for a d node, or a `DCM2_radius_row` (vtable 0xde9250, constructor 0x6da440)
+/// for an r node.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct MatrixRow {
     /// The index of the v record of the row
     pub v: usize,
-    /// The d node of the row
-    pub d: Id<DNode>,
+    /// The v node of the row: a d node for a dimension row, and an r node for a radius row
+    pub d: VNode,
     /// The row number of each row (+56, the count at +64). −1 for a row that is not active.
     pub numbers: Vec<i32>,
 }
@@ -88,8 +90,21 @@ impl MatrixRow {
             .collect();
         Self {
             v: index,
-            d: v.d_node("DCM2_matrix_row::DCM2_matrix_row (0x6da2b0)"),
+            d: v.node,
             numbers,
+        }
+    }
+
+    /// The d node of a dimension row. O(1).
+    ///
+    /// # Panics
+    ///
+    /// For a radius row. `reader` names the function of the original that reads the row, with its address.
+    #[must_use]
+    pub fn d_node(&self, reader: &str) -> Id<DNode> {
+        match self.d {
+            VNode::D(d) => d,
+            VNode::R(_) => panic!("{reader} of a radius row (vtable 0xde9250) comes with task N.3"),
         }
     }
 
@@ -693,31 +708,175 @@ impl<F: Application> System<F> {
     /// The rows of `process_for_resolve` (0xac7e40): each v record that is `required` gets a row. O(m).
     ///
     /// A d node record (slot 24) is not an e node (slot 32), and no record is a duplicate (+48). With +374 set,
-    /// `d_node_overdef_row` (0xac5090) makes the row. An r node record (slot 56) gets a radius row (vtable 0xde9250 in
-    /// `o4_tangent_circles`), which is not ported: [`NumericV::d_node`] stops the port at such a record. The steps after
-    /// the rows change nothing in the slice: `recalculate_scales` (0x75a400), the flags of the rows,
-    /// `verify_row_numbers` (0xaad650, the rows have the numbers 0 to m − 1 in their order), the dragged rows (type
-    /// 45), `assign_offset_freedoms` (+358 is clear), `assign_copy_freedoms` (no copy), and slot 272 of each row (no
+    /// `d_node_overdef_row` (0xac5090) makes the row, else `d_node_diag_row` (0xac4b50). The two give the number of
+    /// rows k of a `DCM2_dimension_row`, or no row. An r node record (slot 56) that is not a hub node gets a
+    /// `DCM2_radius_row` (0x6da440, vtable 0xde9250) with k = 1, unless its type (+236) is 61 (a scale factor row).
+    /// The constructor of the matrix row (0x6da2b0) calls `set_nrows(k)` of the record. The steps after the rows
+    /// change nothing in the slice: `recalculate_scales` (0x75a400), the flags of the rows, `verify_row_numbers`
+    /// (0xaad650, the rows have the numbers 0 to m − 1 in their order), the dragged rows (type 45),
+    /// `assign_offset_freedoms` (+358 is clear), `assign_copy_freedoms` (no copy), and slot 272 of each row (no
     /// unknown of a row).
     ///
     /// With `compute`, the rows are those of `process_for_compute` (0xac8e20): [`Self::d_node_compute_row`] makes
     /// each row.
+    ///
+    /// # Panics
+    ///
+    /// For a scale factor row, and for the panics of the row tests.
     fn make_rows(&self, s: &mut Subdiagram, compute: bool) {
         s.rows.clear();
-        for (j, v) in s.v.iter().enumerate() {
-            if !required(v) {
+        for j in 0..s.v.len() {
+            if !required(&s.v[j]) {
                 continue;
             }
-            let d = v.d_node("the rows of process_for_resolve (0xac7e40)");
-            if compute {
-                self.d_node_compute_row(d);
-            } else {
-                self.d_node_overdef_row(d);
-            }
-            let row = MatrixRow::of_record(j, v, s.m);
+            let k = match s.v[j].node {
+                VNode::R(r) => {
+                    assert!(
+                        self.r_nodes[r].kind.0 != 61,
+                        "DCM2_scale_factor_row (process_for_resolve, 0xac7e40) is not in the slice"
+                    );
+                    Some(1)
+                }
+                VNode::D(d) if compute => self.d_node_compute_row(s, d),
+                VNode::D(d) if s.params_374 => self.d_node_overdef_row(s, d),
+                VNode::D(d) => self.d_node_diag_row(s, d),
+            };
+            let Some(k) = k else { continue };
+            s.v[j].set_nrows(k);
+            let row = MatrixRow::of_record(j, &s.v[j], s.m);
             s.m += row.n_active_rows();
             s.rows.push(row);
         }
+    }
+
+    /// `DCM2_subdiagram::d_node_diag_row(d, first, flag, flag)` (0xac4b50) for the slice: the number of rows of the
+    /// row of `d`, or `None` for no row. O(b) in the bonds.
+    ///
+    /// - A concentric (case 2) that is not `confocal_not_concentric` (0x408500, an end of the type 6) goes to
+    ///   [`Self::allocate_equivalence_bond`].
+    /// - A tangent (case 7) with +376 clear and no set end: `angular_tangent_required` (0xaaad80) needs two
+    ///   regenerated parametric ends. Then [`Self::check_singular_tangent_row`] and `check_scalable_set_tangent_row`
+    ///   (0x97b860) give no row, and LABEL_4 goes to `d_node_row`.
+    /// - An equal radius (case 12) of two circles, and the types 44 and 45, give no row.
+    /// - The distance, the coincident, and the other types go through the tests of [`Self::d_node_overdef_row`].
+    ///
+    /// # Panics
+    ///
+    /// For PARALLEL and PERPENDICULAR (`make_angle_constraint_row`), for the set and parametric rows, and for the
+    /// panics of the steps.
+    fn d_node_diag_row(&self, s: &Subdiagram, d: Id<DNode>) -> Option<usize> {
+        let [g1, g2] = self.d_ends(d);
+        let kind = self.d_nodes[d].kind.0;
+        assert!(
+            !matches!(kind, 4 | 5),
+            "make_angle_constraint_row (d_node_diag_row, 0xac4b50) is not in the slice"
+        );
+        let circle = |g: Id<GNode>| matches!(self.geometry(g).kind.0, 2 | 12);
+        match kind {
+            2 => {
+                assert!(
+                    self.geometry(g1).kind.0 != 6 && self.geometry(g2).kind.0 != 6,
+                    "confocal_not_concentric (d_node_diag_row, 0xac4b50) is not in the slice"
+                );
+                self.allocate_equivalence_bond(s, d)
+            }
+            7 => {
+                self.tangent_row_tests(s, d);
+                assert!(
+                    !circle(g1) || self.geometry(s.record(self.use_numericg(s, g1)).node).kind.0 != 7,
+                    "check_scalable_set_tangent_row (0x97b860) of a scalable set is not in the slice"
+                );
+                Some(self.d_node_row(d))
+            }
+            12 if circle(g1) && circle(g2) => None,
+            44 | 45 => None,
+            _ => self.d_node_overdef_row(s, d),
+        }
+    }
+
+    /// The tests of a tangent in `d_node_diag_row` (0xac4b50) and `d_node_overdef_row` (0xac5090) before
+    /// `check_singular_tangent_row`: +376 is clear, the two ends are not sets, and `angular_tangent_required`
+    /// (0xaaad80) is false, because no end is a regenerated parametric (the types 4 to 6). Then
+    /// [`Self::check_singular_tangent_row`]. O(1).
+    fn tangent_row_tests(&self, s: &Subdiagram, d: Id<DNode>) {
+        let ends = self.d_ends(d);
+        assert!(
+            ends.iter()
+                .all(|&g| self.geometry(g).type_bit & SET_TYPE_BITS == 0 && !(4..=6).contains(&self.geometry(g).kind.0)),
+            "the set and parametric tangent rows (0xac4b50, 0xac5090) are not in the slice"
+        );
+        self.check_singular_tangent_row(s, d);
+    }
+
+    /// `DCM2_subdiagram::check_singular_tangent_row(h, first, flag, flag)` (0x97a920) for a tangent: the search of
+    /// `singular_tangent_row` (0x97ab40) gives no row. O(n) in the records.
+    ///
+    /// The port has no search. In `o4_tangent_circles` the original gives null for the tangent 10 between the member
+    /// circle 2 and the fixed line 1 in the three calls, and `make_singular_tangent_row` (0x976c60) does not run
+    /// (measured with `gdb`). The port accepts only that shape.
+    ///
+    /// # Panics
+    ///
+    /// For a tangent that is not between a member circle and a fixed line.
+    fn check_singular_tangent_row(&self, s: &Subdiagram, d: Id<DNode>) {
+        let ends = self.d_ends(d);
+        let member_circle = ends.iter().any(|&g| {
+            matches!(self.geometry(g).kind.0, 2 | 12) && matches!(self.use_numericg(s, g), Record::Member(_))
+        });
+        let fixed_line = ends
+            .iter()
+            .any(|&g| self.geometry(g).kind.0 == 1 && matches!(self.use_numericg(s, g), Record::Fixed(_)));
+        assert!(
+            member_circle && fixed_line,
+            "singular_tangent_row (check_singular_tangent_row, 0x97a920) is not in the slice"
+        );
+    }
+
+    /// `DCM2_subdiagram::d_node_row(d, first, flag, flag)` (0xab1720) for the slice: the number of rows of a
+    /// `DCM2_dimension_row`, that is `n_constraints` (+248). O(1).
+    ///
+    /// `is_a_minimum` (slot 976) is the base, and the bit 4 of +296 is clear. A distance (case 0) goes to
+    /// `pp_on_l_row` or to the internal equal distance test, and the two give no row. A tangent (case 7) without
+    /// `angular_tangent_required` and the default case (the angle, the concentric) make a dimension row.
+    ///
+    /// # Panics
+    ///
+    /// For a type other than a distance, an angle, a concentric, a coincident, and a tangent.
+    fn d_node_row(&self, d: Id<DNode>) -> usize {
+        let node = &self.d_nodes[d];
+        assert!(
+            matches!(node.kind.0, 0 | 1 | 2 | 6 | 7),
+            "d_node_row (0xab1720) of the type {} is not in the slice",
+            node.kind.0
+        );
+        usize::try_from(node.rows).unwrap_or(0)
+    }
+
+    /// `DCM2_subdiagram::allocate_equivalence_bond(d, first)` (0xab0950) for the slice. O(1).
+    ///
+    /// A set end makes a dimension row with `n_constraints` rows. The offset data (slot 96) and `equal_size` (slot
+    /// 2128) of a plain g node give false (the two slots are `xor eax, eax`). If the component 0 of the two records has the same column, the
+    /// concentric needs no row, unless the two ends are circles: then the coincident bit and the radii decide.
+    ///
+    /// # Panics
+    ///
+    /// For two circles with one column, and for two different columns (decompiled lines 119 to 182).
+    fn allocate_equivalence_bond(&self, s: &Subdiagram, d: Id<DNode>) -> Option<usize> {
+        let [g1, g2] = self.d_ends(d);
+        let [r1, r2] = [g1, g2].map(|g| s.record(self.use_numericg(s, g)));
+        if (self.geometry(r1.node).type_bit | self.geometry(r2.node).type_bit) & SET_TYPE_BITS != 0 {
+            return Some(self.d_node_row(d));
+        }
+        assert!(
+            r1.columns[0] == r2.columns[0],
+            "allocate_equivalence_bond (0xab0950) of two different columns is not in the slice"
+        );
+        let circle = |r: &NumericG| matches!(self.geometry(r.node).kind.0, 2 | 12);
+        assert!(
+            !(circle(r1) && circle(r2)),
+            "the equal radius row of allocate_equivalence_bond (0xab0950) is not in the slice"
+        );
+        None
     }
 
     /// The tests of `DCM2_subdiagram::d_node_compute_row(d, first, flag, flag)` (0xac5630) before `d_node_row`, for
@@ -730,23 +889,29 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For the panics of [`Self::d_node_overdef_row`].
-    fn d_node_compute_row(&self, d: Id<DNode>) {
-        self.d_node_overdef_row(d);
+    /// For a circle end (the compute rows of a circle are not in the slice), and for the panics of
+    /// [`Self::d_node_overdef_row`].
+    fn d_node_compute_row(&self, s: &Subdiagram, d: Id<DNode>) -> Option<usize> {
+        assert!(
+            self.d_ends(d).iter().all(|&g| self.geometry(g).kind.0 <= 1),
+            "d_node_compute_row (0xac5630) of a circle comes with task N.3"
+        );
+        self.d_node_overdef_row(s, d)
     }
 
-    /// The tests of `DCM2_subdiagram::d_node_overdef_row(d, first, flag, flag)` (0xac5090) before `d_node_row`, for
-    /// the slice. O(1).
+    /// `DCM2_subdiagram::d_node_overdef_row(d, first, flag, flag)` (0xac5090) for the slice: the number of rows of
+    /// the row of `d` (`d_node_row`), or `None` for no row. O(1).
     ///
-    /// A distance without the bit 4 of +296 and with a value that is not 0 goes to `d_node_row`. So does an angle.
-    /// A coincident between a point and a line goes to `check_singular_tangent_row`, which gives no row for a point.
-    /// No end is an alias parametric.
+    /// A distance without the bit 4 of +296 and with a value that is not 0 goes to `d_node_row`. So does an angle
+    /// and a concentric (LABEL_17). A coincident between a point and a line goes to `check_singular_tangent_row`,
+    /// which gives no row for a point. A tangent with no set end goes to LABEL_28: [`Self::tangent_row_tests`], then
+    /// `d_node_row`. No end is an alias parametric.
     ///
     /// # Panics
     ///
     /// For the other types, for the bits 1 and 4 of +296, for a zero distance (`check_zero_pp_dist_row`), and for a
     /// d node with one record at its two ends.
-    fn d_node_overdef_row(&self, d: Id<DNode>) {
+    fn d_node_overdef_row(&self, s: &Subdiagram, d: Id<DNode>) -> Option<usize> {
         let node = &self.d_nodes[d];
         let [g1, g2] = self.d_ends(d);
         assert!(
@@ -754,8 +919,12 @@ impl<F: Application> System<F> {
             "a d node with one record at its two ends (d_node_overdef_row, 0xac5090) is not in the slice"
         );
         let kind = node.kind;
+        if kind.0 == 7 {
+            self.tangent_row_tests(s, d);
+            return Some(self.d_node_row(d));
+        }
         assert!(
-            matches!(kind.0, 0 | 1 | 6),
+            matches!(kind.0, 0 | 1 | 2 | 6),
             "d_node_overdef_row (0xac5090) of the type {} is not in the slice",
             kind.0
         );
@@ -779,6 +948,7 @@ impl<F: Application> System<F> {
             !self.an_alias_parametric(g1) && !self.an_alias_parametric(g2),
             "the parametric rows (d_node_overdef_row, 0xac5090) are not in the slice"
         );
+        Some(self.d_node_row(d))
     }
 }
 
@@ -964,10 +1134,55 @@ mod tests {
     #[test]
     #[should_panic(expected = "check_zero_pp_dist_row")]
     fn a_zero_distance_is_not_in_the_slice() {
-        let (mut s, _, _, d) = prepared();
-        s.d_node_overdef_row(d[2]);
+        let (mut s, sub, _, d) = prepared();
+        assert_eq!(s.d_node_overdef_row(&sub, d[2]), Some(1));
         s.d_nodes[d[2]].data.value = 0.0;
-        s.d_node_overdef_row(d[2]);
+        let _ = s.d_node_overdef_row(&sub, d[2]);
+    }
+
+    /// The subdiagram of the circle 2 alone, as in the three calls of `seek_numerical` in `o4_tangent_circles`.
+    fn circle_2_alone() -> (System<crate::system::test_app::TestApp>, Subdiagram, Vec<Id<DNode>>) {
+        let (mut s, [_, c2, _, p4], d, [r11, _]) = crate::numeric::subdiagram::tests::tangent_circles();
+        let mut sub = Subdiagram::new(c2, true);
+        s.collect_members(&mut sub);
+        sub.g.retain(|r| r.node == c2);
+        sub.v
+            .retain(|r| matches!(r.node, VNode::D(x) if x == d[0] || x == d[3]) || r.node == VNode::R(r11));
+        sub.diagnostic = true;
+        s.estimate_size(&mut sub);
+        // `prune` gives the circle 2 and the point 4 one concentric class (+152).
+        s.g_nodes[c2].classes[1] = 5;
+        s.g_nodes[p4].classes[1] = 5;
+        (s, sub, d)
+    }
+
+    /// The records and the rows of the table in the module text. With `anti_coi` and +374 clear (the calls 1 and
+    /// 2), the centre of the circle takes the columns of the point 4, and the concentric 15 has no row. With +374 set
+    /// and `anti_coi` clear (the call 3), the concentric has two rows.
+    #[test]
+    fn process_for_resolve_of_the_circle_2_gives_the_measured_rows() {
+        let (mut s, mut sub, _) = circle_2_alone();
+        assert!(s.process_for_resolve(&mut sub, true));
+        let circle = &sub.g[0];
+        assert_eq!(
+            (circle.columns.clone(), circle.fixed.clone(), circle.owned.clone()),
+            (vec![-3, -4, 0], vec![1, 1, 0], vec![false, false, true])
+        );
+        let rows: Vec<Vec<i32>> = sub.rows.iter().rev().map(|r| r.numbers.clone()).collect();
+        assert_eq!(rows, [vec![1], vec![0]]);
+        assert!(matches!(sub.rows[1].d, VNode::R(_)));
+        assert_eq!((sub.n, sub.m, sub.side, sub.fixed_components), (1, 2, 2, 4));
+        let (mut s, mut sub, _) = circle_2_alone();
+        sub.params_374 = true;
+        assert!(s.process_for_resolve(&mut sub, false));
+        let circle = &sub.g[0];
+        assert_eq!(
+            (circle.columns.clone(), circle.fixed.clone(), circle.owned.clone()),
+            (vec![0, 1, 2], vec![0; 3], vec![false, false, true])
+        );
+        let rows: Vec<Vec<i32>> = sub.rows.iter().rev().map(|r| r.numbers.clone()).collect();
+        assert_eq!(rows, [vec![3], vec![1, 2], vec![0]]);
+        assert_eq!((sub.n, sub.m, sub.side, sub.fixed_components), (3, 4, 4, 4));
     }
 
     #[test]

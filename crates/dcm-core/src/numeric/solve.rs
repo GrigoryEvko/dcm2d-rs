@@ -21,6 +21,7 @@ use crate::measure::residual::{
 };
 use crate::measure::roots::CircleRoot;
 use crate::system::System;
+use crate::system::nodes::VNode;
 
 /// The parametric geometry types (the mask 0x340070: the types 4, 5, 6, 18, 20, and 21).
 const PARAMETRIC_TYPES: u64 = 0x34_0070;
@@ -192,7 +193,8 @@ impl<F: Application> System<F> {
     /// For a help-point root, the type 43 (`directed_vector`), the type 7 with the bit 0x40 (`fa_residual`), and
     /// a minimum.
     pub fn write_residual(&self, s: &Subdiagram, row: &MatrixRow, r: &mut [f64]) {
-        let d = &self.d_nodes[row.d];
+        let d_id = row.d_node("DCM2_dimension_row::write_residual (0x719da0)");
+        let d = &self.d_nodes[d_id];
         let root = CircleRoot(d.circle_roots[1]);
         assert!(
             root.is_minimum_distance(),
@@ -202,7 +204,7 @@ impl<F: Application> System<F> {
             d.kind.0 != 43 && !(d.data.kind.0 == 7 && d.data.flags & 0x40 != 0) && !s.minimum,
             "the directed, the fixed-angle, and the minimum residuals of write_residual (0x719da0) are not in the slice"
         );
-        let [g1, g2] = self.d_ends(row.d);
+        let [g1, g2] = self.d_ends(d_id);
         let record = |g| {
             s.g.iter()
                 .chain(&s.fixed)
@@ -249,13 +251,19 @@ impl<F: Application> System<F> {
             if row.n_active_rows() == 0 {
                 continue;
             }
-            let angle = d_node_angle(self.d_nodes[row.d].kind, false);
+            let angle = d_node_angle(
+                self.d_nodes[row.d_node("DCM2_dimension_row::solved (0x6cf3e0)")].kind,
+                false,
+            );
             if !dimension_row_solved(r, &row.numbers, tol1, tol2, angle) {
                 return false;
             }
         }
         assert!(
-            !strict || s.rows.iter().all(|row| self.d_nodes[row.d].kind.0 != 7),
+            !strict
+                || s.rows
+                    .iter()
+                    .all(|row| { !matches!(row.d, VNode::D(d) if self.d_nodes[d].kind.0 == 7) }),
             "circle_radius_pegged (check_convergence, 0x759e10) is not in the slice"
         );
         true
