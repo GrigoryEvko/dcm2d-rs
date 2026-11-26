@@ -136,22 +136,26 @@ impl<F: Application> System<F> {
     /// (the bits 1 to 4 of the v node flag word +228). The port keeps no such cache, and no reader of the port reads
     /// them.
     ///
+    /// With `a2` = `false` (the call of `add_minimum_constraint`, 0x433b70), the function stops after the step 3 and
+    /// gives `point_in_set`, which is null for a node with no set. The port gives the partner. A point gets a point
+    /// partner at its position (slot 169) only in this way (measured in `c8_over_defined`).
+    ///
     /// # Panics
     ///
-    /// For the other pairs of a geometry type and a partner type, for `a2` = `false`, and for a node with no drag data
-    /// (task K.5).
+    /// For the other pairs of a geometry type and a partner type, for the point partner of a point with `a2`
+    /// (`make_constraint` of the case 0), and for a node with no drag data (task K.5).
     pub fn make_drag_partner(&mut self, g: Id<GNode>, kind: GeometryKind, a2: bool) -> Id<GNode> {
         let own = self.geometry(g).kind;
         let line = kind == GeometryKind::LINE && own == GeometryKind::LINE;
         assert!(
-            line || (kind == GeometryKind::POINT && own == GeometryKind::CIRCLE),
+            line || (kind == GeometryKind::POINT && matches!(own, GeometryKind::CIRCLE | GeometryKind::POINT)),
             "make_drag_partner (0x432c20) of the geometry type {} with the partner type {} comes with task K.5",
             own.0,
             kind.0
         );
         assert!(
-            a2,
-            "make_drag_partner (0x432c20) with no constraints (a2 false) comes with task K.5"
+            !a2 || own != GeometryKind::POINT,
+            "the case 0 of make_drag_partner (0x432c20) with constraints (a2 true) comes with task K.5"
         );
         let drag_kind = self.g_nodes[g]
             .drag
@@ -184,6 +188,9 @@ impl<F: Application> System<F> {
         self.set_fixed_state(partner, FixedState::FIXED, 0);
         self.g_nodes[partner].depth = self.g_nodes[g].depth;
         self.g_nodes[partner].drag.get_or_insert(DragData::NEW).kind = drag_kind;
+        if !a2 {
+            return partner;
+        }
         if !line {
             self.concentric_drag_partner(g, partner, list);
             return partner;

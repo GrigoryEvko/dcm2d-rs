@@ -90,9 +90,25 @@ impl<F: Application> System<F> {
     /// the list at g node +176, which `verify_hr_list` (0x5e4450) makes on the first use. The dimension data has one
     /// end, thus no `CURVE_DISTANCE` bit. It gets `READ_RIGIDITY` unless the type cannot be rigid.
     fn new_r_node(&mut self, p: Id<Partition>, ar: AppPtr, g: Id<GNode>, kind: ConstraintKind) -> Id<RNode> {
+        let list = self.radius_list(p);
+        self.insert_r_node(list, ar, g, kind, None)
+    }
+
+    /// The r node constructor `DCM2_r_node(dimension, g, list, t, ar)` (0x9401d0) with its radius bond: the body of
+    /// [`Self::new_r_node`] for a list. `internal_source` is the value of the `DCM2_dimension` argument (`None` for a
+    /// null argument). The application pointer `ar` is null for an internal r node. O(1).
+    pub(super) fn insert_r_node(
+        &mut self,
+        list: Id<NodeList<RNode>>,
+        ar: AppPtr,
+        g: Id<GNode>,
+        kind: ConstraintKind,
+        internal_source: Option<f64>,
+    ) -> Id<RNode> {
         self.globals.node_counter = self.globals.node_counter.wrapping_add(1);
         let creation_number = self.globals.node_counter;
-        let mut data = DimensionData::new(kind, true, 0.0, 0, None, None);
+        let value = internal_source.unwrap_or(0.0);
+        let mut data = DimensionData::new(kind, !ar.is_null(), value, 0, internal_source, None);
         // `initialise(true, g2 globals byte +138)` (0x384ae0): no root lock, no help point, and no change of the
         // value bits.
         data.initialise_roots(true);
@@ -120,9 +136,9 @@ impl<F: Application> System<F> {
             number: 0,
             walk: false,
             stored_status: [16; 2],
+            drag_construction: false,
         });
         debug_assert_eq!(inserted, r, "the arena gave the announced id");
-        let list = self.radius_list(p);
         move_to_list(&mut self.r_nodes, &mut self.r_lists, r, Some(list), None);
         r
     }

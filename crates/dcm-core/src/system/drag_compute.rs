@@ -11,6 +11,7 @@ use dcm_frustum::app::Application;
 use dcm_types::enums::DraggingResult;
 
 use super::drag_plan::{DRAG_RESET, DRAG_TRANSFORMED};
+use super::drag_radius::{DRAG_RADIUS, drag_radius_type};
 use super::jiggle::PerturbationGenerator;
 use super::nodes::{DNode, GNode};
 use super::{Partition, System};
@@ -98,9 +99,14 @@ impl<F: Application> System<F> {
     /// thru 125). The port has no translation-only line and no rotating line. If the byte +2592 is clear, v becomes
     /// v + 1, and 1 after 10. At the end, the manager globals byte +27 becomes 1. The port has no reader of that byte.
     ///
+    /// The radius drag (type 2, measured in `c8_radius_drag`): the value is `r + o`, with r the radius in the present
+    /// view (geometry slot 54, `radius(true)`) and o the offset of `transform_for_jiggled_drag`. With `a1`,
+    /// [`Self::set_drag_transform`] gets T and that value. Without `a1`, the geometry gets `then_offset_1(value − r)`,
+    /// with r read again, and T has no effect.
+    ///
     /// # Panics
     ///
-    /// For a drag type other than 0, 1, and 9 (the radius, offset, and scale drags, task K.5).
+    /// For a drag type other than 0, 1, 2, and 9 (the ellipse radius, offset, and scale drags, task K.5).
     pub fn jiggle_dragged_geometries(&mut self, p: Id<Partition>, a1: bool, a2: bool) -> bool {
         let arrays = &self.partitions[p].drag_arrays;
         if arrays.nodes.is_empty() {
@@ -109,14 +115,16 @@ impl<F: Application> System<F> {
         let pairs: Vec<(Id<GNode>, i32)> = arrays.nodes.iter().copied().zip(arrays.types.iter().copied()).collect();
         let mut v = if a2 { 4 } else { 1 };
         for (g, kind) in pairs {
-            let Some((t, _offset)) = self.transform_for_jiggled_drag(p, g, kind, v) else {
+            let Some((t, offset)) = self.transform_for_jiggled_drag(p, g, kind, v) else {
                 continue;
             };
             assert!(
-                matches!(kind, 0 | 1 | 9),
+                matches!(kind, 0 | 1 | 2 | 9),
                 "jiggle_dragged_geometries (0x436eb0) of the drag type {kind} comes with task K.5"
             );
-            if a1 {
+            if kind == DRAG_RADIUS {
+                self.jiggle_radius(g, kind, &t, offset, a1);
+            } else if a1 {
                 self.set_drag_transform(g, kind, &t, None, true);
             } else {
                 let geometry_kind = self.geometry(g).kind.0;
@@ -137,6 +145,25 @@ impl<F: Application> System<F> {
             }
         }
         true
+    }
+
+    /// The case 2 of `jiggle_dragged_geometries` (0x436eb0, the decompiled cases 2 and LABEL_46): the jiggle of a
+    /// radius drag with the offset o. O(b), as [`Self::set_drag_transform`].
+    ///
+    /// The value is `r + o` (`addsd` of the offset to the radius r of geometry slot 54, `radius(true)`). With `a1`,
+    /// [`Self::set_drag_transform`] gets T, the value, and `a4` = `true`. Else geometry slot 54 is read again as r2,
+    /// and the slot of the state gets `then_offset_1(value − r2)` (`DCM2_geometry::then_offset_1`, 0x5bad50). The
+    /// port then changes the jiggle number as for the other types. With one drag, `c8_radius_drag` cannot show the
+    /// jiggle number after the `break` of the decompiled case 2 (not read in the disassembly).
+    pub fn jiggle_radius(&mut self, g: Id<GNode>, kind: i32, t: &Transform2d, offset: f64, a1: bool) {
+        let view = self.bond_globals().view;
+        let value = self.bond_geometry(g).radius(&view) + offset;
+        if a1 {
+            self.set_drag_transform(g, kind, t, Some(value), true);
+        } else {
+            let radius = self.bond_geometry(g).radius(&view);
+            self.then_offset_1(g, value - radius);
+        }
     }
 
     /// `DCM2_idimension_system::transform_for_jiggled_drag(node, type, v, &freedoms, &T, &offset, flagged, 0)`
@@ -279,13 +306,26 @@ impl<F: Application> System<F> {
     /// [`Self::set_drag_partner_transform`] gives `true`, the saved slot goes back (`dcm_set_transform_for_drag`,
     /// 0x5b5fc0), and the node becomes incremental. Then the step 3 (LABEL_11).
     ///
+    /// The types 2 thru 4 (`type & ~9` is not 0, LABEL_88) do not read T: with a value,
+    /// [`Self::set_drag_radius_value`]. Then the drag status 6. The step 3 has no effect on a node that is not a point.
+    ///
     /// # Panics
     ///
-    /// For the other drag types (the radius, offset, and scale drags), a set, and a point with a PATTERNED constraint
-    /// (task K.5). For a node that a chain computes (task K.6c).
+    /// For the offset, scale, and other drag types, a set, and a point with a PATTERNED constraint (task K.5). For a
+    /// node that a chain computes (task K.6c). Also where [`Self::set_drag_radius_value`] panics.
     pub fn set_drag_transform(&mut self, g: Id<GNode>, kind: i32, t: &Transform2d, value: Option<f64>, a4: bool) {
-        let _ = value;
         if self.fixing_by_lock(g) {
+            return;
+        }
+        if kind & !9 != 0 && matches!(kind, 2..=4) {
+            if let Some(v) = value {
+                self.set_drag_radius_value(g, kind, v);
+            }
+            self.set_drag_status(g, DRAG_TRANSFORMED);
+            assert!(
+                self.geometry(g).kind.0 != 0,
+                "the position of a point with a radius drag in set_drag_transform (0x430690) comes with task K.5"
+            );
             return;
         }
         assert!(
@@ -403,25 +443,18 @@ impl<F: Application> System<F> {
     ///    flag b acts only on the object at g node +336 and in slot 44 of the node data of a spline or a conic
     ///    (0x5e5700, 0x5dff60). The slice has none of them, thus the port does not compute b.
     /// 4. `DCM2_d_node_list::reset_for_compute(a1)` on the dimension list and the system dimension list: the reset of
-    ///    the d status (refer to [`Self::reset_d_status`]). The r lists and the e lists of the drag scenarios are
-    ///    empty.
+    ///    the d status (refer to [`Self::reset_d_status`]). Then `DCM2_r_node_list::reset_status` on the radius list
+    ///    (+160) and the system radius list (+152) ([`Self::reset_r_statuses`]). The e lists of the drag scenarios
+    ///    are empty.
     /// 5. `reset_drag_status` on each drag, then the abort test.
     /// 6. `process_unresolved` (no change), [`Self::process_chirality_changes`], `passify_transient_bonds` (the port
     ///    does not keep the activity of a transient bond), `reset_all_splines_and_conics`, and the snap position
     ///    (manager globals byte +28, 0).
-    /// 7. `reset_inversions_to_inter` acts only on a circle. Then [`Self::dynamic_root_update_lists`].
-    ///
-    /// # Panics
-    ///
-    /// For r nodes and for circles (task K.5).
+    /// 7. [`Self::reset_inversions_to_inter`], then [`Self::dynamic_root_update_lists`].
     pub fn reset_for_compute_for_drag(&mut self, p: Id<Partition>, a1: bool) -> bool {
         let _ = a1;
         let q = &self.partitions[p];
         let (resolved, unresolved, unknown) = (q.resolved, q.unresolved, q.unknown);
-        assert!(
-            q.radii.is_none_or(|r| self.r_lists[r].is_empty()) && q.global_data.circles == 0,
-            "the r nodes and the circles of reset_for_compute_for_drag (0x4379d0) come with task K.5"
-        );
         for g in nodes_of(&self.g_nodes, &self.g_lists, resolved) {
             self.set_g_status(g, RESOLVED);
         }
@@ -442,6 +475,7 @@ impl<F: Application> System<F> {
                 self.reset_d_status(d);
             }
         }
+        self.reset_r_statuses(p);
         let arrays = &self.partitions[p].drag_arrays;
         let pairs: Vec<(Id<GNode>, i32)> = arrays.nodes.iter().copied().zip(arrays.types.iter().copied()).collect();
         for (g, kind) in pairs {
@@ -453,8 +487,25 @@ impl<F: Application> System<F> {
         if !self.process_chirality_changes(p) {
             return false;
         }
+        self.reset_inversions_to_inter(p);
         self.dynamic_root_update_lists(p);
         true
+    }
+
+    /// `DCM2_idimension_system::reset_inversions_to_inter()` (0x63c8a0): `DCM2_geometry::reset_inversion_flag_to_inter`
+    /// (0x6637c0) on each geometry of the unknown, the resolved, and the unresolved list. For a circle (the type bits
+    /// 0x404), bit 2 of +376 becomes bit 1. O(n).
+    pub fn reset_inversions_to_inter(&mut self, p: Id<Partition>) {
+        let q = &self.partitions[p];
+        for list in [q.unknown, q.resolved, q.unresolved] {
+            for g in nodes_of(&self.g_nodes, &self.g_lists, list) {
+                let geometry = self.geometry_mut(g);
+                if geometry.type_bit & 0x404 != 0 {
+                    let flags = geometry.inversion_376;
+                    geometry.inversion_376 = if flags & 2 == 0 { flags & !4 } else { flags | 4 };
+                }
+            }
+        }
     }
 
     /// `DCM2_idimension_system::prepare_dragged_geometries_for_compute()` (0x435c80). O(n²) in the drags.
@@ -592,23 +643,16 @@ impl<F: Application> System<F> {
     /// `DCM2_idimension_system::dragged_geometry_result(option, null, null, null, false)` (0x438550). O(n) in the
     /// drags.
     ///
-    /// The first drag with `drag_failed` gives `DCM_DRAG_FAILED`. `DCM2_g_node::drag_failed` (0x431580, measured in
-    /// `c8_circle_tangent_lines`) is true for a node with a status of 10 or less and no parent. A point or a line has no
-    /// radius drag.
+    /// The first drag with [`Self::drag_failed`] gives `DCM_DRAG_FAILED`.
     ///
     /// # Panics
     ///
-    /// For `DCM_DRAG_SPECIFIC` (`drag_transform_satisfied`) and for the radius drags (task K.5).
+    /// For `DCM_DRAG_SPECIFIC` (`drag_transform_satisfied`, task K.5), and where [`Self::drag_failed`] panics.
     #[must_use]
     pub fn dragged_geometry_result(&self, p: Id<Partition>, option: i32) -> DraggingResult {
         let arrays = &self.partitions[p].drag_arrays;
-        for &g in &arrays.nodes {
-            let kind = self.geometry(g).kind.0;
-            assert!(
-                matches!(kind, 0 | 1),
-                "drag_radius in drag_failed (0x431580) of the geometry type {kind} comes with task K.5"
-            );
-            if self.s_status(g) <= 10 {
+        for (&g, &kind) in arrays.nodes.iter().zip(&arrays.types) {
+            if self.drag_failed(g, kind) {
                 return DraggingResult::Failed;
             }
             assert!(
@@ -618,6 +662,31 @@ impl<F: Application> System<F> {
             );
         }
         DraggingResult::Succeeded
+    }
+
+    /// `DCM2_g_node::drag_failed(type)` (0x431580) for a node with no parent and no split child. O(b), as
+    /// [`Self::drag_radius`].
+    ///
+    /// A node with a status of 10 or less (measured in `c8_circle_tangent_lines`) gives `true`. Else the r node of
+    /// `drag_radius(drag_radius_type(type))` (measured in `c8_radius_drag`): with no r node, or with an r node whose
+    /// radius bond is on the node itself, the result is `false`.
+    ///
+    /// # Panics
+    ///
+    /// For an r node whose radius bond is on a different node: the loop of the original on that node comes with task
+    /// K.5. Also where [`Self::drag_radius`] panics.
+    #[must_use]
+    pub fn drag_failed(&self, g: Id<GNode>, kind: i32) -> bool {
+        if self.s_status(g) <= 10 {
+            return true;
+        }
+        if let Some(r) = self.drag_radius(g, drag_radius_type(kind)) {
+            assert!(
+                self.radius_bonds[self.r_nodes[r].bond].g_node == g,
+                "the loop of drag_failed (0x431580) on a different node comes with task K.5"
+            );
+        }
+        false
     }
 
     /// `DCM2_idimension_system::reset_drag_and_move_arrays(a1)` (0x437ef0): the drag arrays go, and the count (+2552)
@@ -728,6 +797,73 @@ mod tests {
         let k = s.globals.apply_state.slot();
         assert_eq!(s.geometry(circle).slots.slots[k], t);
         assert_eq!(s.geometry(partner).slots.slots[k], t);
+    }
+
+    /// The circle 3 at (0.05, 0) with the radius 2.4 and a radius drag to 2.8, as in `c8_radius_drag`.
+    fn radius_drag() -> (System<TestApp>, Id<GNode>, Id<Partition>) {
+        let (mut s, _, _) = system();
+        s.app.shapes.insert(3, Shape::Circle([0.05, 0.0], 2.4));
+        let circle = s.add_g(AppPtr::from_addr(3)).expect("a circle");
+        let p = s.partition_of(circle);
+        let radius = Drag {
+            node: circle,
+            matrix: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
+            value: 2.8,
+            transformation: DRAG_RADIUS,
+        };
+        s.prepare_drag(p, &[radius], 5).expect("no abort");
+        (s, circle, p)
+    }
+
+    #[test]
+    fn the_jiggle_of_a_radius_drag_adds_the_offset_to_the_radius() {
+        let (mut s, circle, p) = radius_drag();
+        assert_eq!(s.partitions[p].drag_arrays.values, [2.8]);
+        let (t, offset) = s
+            .transform_for_jiggled_drag(p, circle, DRAG_RADIUS, 1)
+            .expect("a transform");
+        // Without a1, only the offset 1 of the slot of the state changes. T has no effect.
+        assert!(s.jiggle_dragged_geometries(p, false, false));
+        let k = s.globals.apply_state.slot();
+        let slot = s.geometry(circle).slots.slots[k];
+        assert_eq!((slot.tx, slot.ty), (0.0, 0.0));
+        assert_eq!(slot.offset_1, (2.4 + offset) - 2.4);
+        // With a1, the value goes into the r node of the drag.
+        s.apply_drag(circle, DRAG_RADIUS);
+        let r = s.drag_radius(circle, ConstraintKind::RADIUS).expect("the r node");
+        let view = s.bond_globals().view;
+        let expected = s.bond_geometry(circle).radius(&view) + offset;
+        s.jiggle_radius(circle, DRAG_RADIUS, &t, offset, true);
+        assert_eq!(s.r_nodes[r].data.value(), expected);
+        assert_eq!(s.drag_status(circle), DRAG_TRANSFORMED);
+        assert_eq!(s.g_nodes[circle].flags & G_INCREMENTAL, G_INCREMENTAL);
+    }
+
+    #[test]
+    fn a_radius_drag_with_its_r_node_does_not_fail_and_resets_its_status() {
+        let (mut s, circle, p) = radius_drag();
+        s.apply_drag(circle, DRAG_RADIUS);
+        s.set_g_status(circle, RESOLVED);
+        assert!(!s.drag_failed(circle, DRAG_RADIUS));
+        assert_eq!(s.dragged_geometry_result(p, 0), DraggingResult::Succeeded);
+        s.reset_drag_status(circle, DRAG_RADIUS);
+        assert_eq!(s.drag_status(circle), DRAG_RESET);
+        s.set_g_status(circle, 10);
+        assert!(s.drag_failed(circle, DRAG_RADIUS));
+        assert_eq!(s.dragged_geometry_result(p, 0), DraggingResult::Failed);
+    }
+
+    #[test]
+    fn reset_inversions_to_inter_copies_bit_1_into_bit_2_of_a_circle() {
+        let (mut s, circle, p) = radius_drag();
+        let point = s.partitions[p].drag_arrays.nodes[0];
+        assert_eq!(point, circle);
+        s.geometry_mut(circle).inversion_376 = 2;
+        s.reset_inversions_to_inter(p);
+        assert_eq!(s.geometry(circle).inversion_376, 6);
+        s.geometry_mut(circle).inversion_376 = 5;
+        s.reset_inversions_to_inter(p);
+        assert_eq!(s.geometry(circle).inversion_376, 1);
     }
 
     #[test]

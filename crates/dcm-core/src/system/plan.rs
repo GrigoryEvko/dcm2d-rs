@@ -790,8 +790,12 @@ impl<F: Application> System<F> {
             node.s_status = [node.s_status[k]; 3];
             node.stored_status = [node.s_status[k]; 2];
         }
-        // The radius list (+160) comes after `dimension_list` (0x637e30, task G.7).
-        if let Some(radii) = self.partitions[p].radii {
+        // The radius list (+160) comes after `dimension_list` (0x637e30, task G.7). Then the system radius list (+152)
+        // of a radius drag (task K.5).
+        for radii in [self.partitions[p].radii, self.partitions[p].system_radii]
+            .into_iter()
+            .flatten()
+        {
             for r in nodes_of(&self.r_nodes, &self.r_lists, radii) {
                 let node = &mut self.r_nodes[r];
                 node.s_status = [node.s_status[k]; 3];

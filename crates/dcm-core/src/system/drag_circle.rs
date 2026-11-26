@@ -181,15 +181,28 @@ impl<F: Application> System<F> {
     /// Measured in `c8_circle_tangent_lines`: the minimum d node has the flag word 0x110000, and the partner has the
     /// classes (7, 0, 4).
     ///
+    /// The case 0 of a point (measured in `c8_over_defined`): the point gets a point partner first
+    /// (`make_drag_partner(POINT, false)`), and the point itself is the first end of the DISTANCE. The original reads
+    /// no `point` argument in that case.
+    ///
     /// # Panics
     ///
-    /// For a node that is not a circle, and for a circle with no partner (`make_drag_partner(POINT, false)`, task K.5).
+    /// For a node that is not a point or a circle, and for a circle with no partner (task K.5).
     pub fn add_minimum_constraint(&mut self, g: Id<GNode>, point: Id<GNode>) -> Id<DNode> {
+        let kind = self.geometry(g).kind;
         assert!(
-            self.geometry(g).kind == GeometryKind::CIRCLE,
+            kind == GeometryKind::CIRCLE || kind == GeometryKind::POINT,
             "add_minimum_constraint (0x433b70) of the geometry type {} comes with task K.5",
-            self.geometry(g).kind.0
+            kind.0
         );
+        let point = if kind == GeometryKind::POINT {
+            if self.drag_partner(g).is_none() {
+                self.make_drag_partner(g, GeometryKind::POINT, false);
+            }
+            g
+        } else {
+            point
+        };
         let partner = self
             .drag_partner(g)
             .expect("add_minimum_constraint (0x433b70) of a circle with no partner comes with task K.5");
