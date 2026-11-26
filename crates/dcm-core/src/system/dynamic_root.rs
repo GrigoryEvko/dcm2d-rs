@@ -17,11 +17,10 @@
 //! - The blend flags of a d node (+300): only the profile code writes them, and `DCM2_directed_d_node::construct`
 //!   (0x413c20) and `construct_fixed_al_tan` (0x45fe70) copy them. The port has none of these, thus the word is 0,
 //!   and the code goes to 0x439f60.
-//! - `DCM2_geometry::inverted` (0x6637f0) reads bit 2 of geometry +376. Each writer of that bit acts only on the type
-//!   bits 0x404, thus the bit is 0 for a point and a line. The port keeps no inversion bit for a circle: the writers
-//!   that set it are circle constructions and circle position caches that the port does not have (an open item of
-//!   task G.7). With the two bits 0, the code goes to 0x439ce6, and the branch with `min_dist_bond`,
-//!   `replaced_by`, and `inverted_through_infinity` does not run.
+//! - `DCM2_geometry::inverted` (0x6637f0) reads bit 2 of geometry +376 ([`super::nodes::Geometry::inversion_376`]).
+//!   Each writer that sets the bit acts only on a circle, and the port has none of these writers. Thus the bit is 0,
+//!   the code goes to 0x439ce6, and the branch with `min_dist_bond`, `replaced_by`, and
+//!   `inverted_through_infinity` does not run. A set bit stops the update with a named panic.
 //! - The auto-dimension list (partition +2912): the port has no auto-dimensioning, thus the list is empty.
 
 use dcm_frustum::app::Application;
@@ -449,8 +448,8 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For the half spaces of a curve (task B.3), for the panics of [`dimension_root_changed`], and for the old flag
-    /// 0x200000 (a PGM loop parametric, which the port does not have).
+    /// For an end with the inversion bit (task G.7), for the panics of [`dimension_root_changed`], and for the old
+    /// flag 0x200000 (a PGM loop parametric, which the port does not have).
     pub fn d_dynamic_root_update(&mut self, d: Id<DNode>) {
         let (g1, g2) = self.ends(d);
         let (geometry1, geometry2) = (self.geometry(g1), self.geometry(g2));
@@ -458,6 +457,7 @@ impl<F: Application> System<F> {
             return;
         }
         let (t1, t2) = (geometry1.kind, geometry2.kind);
+        let inverted = geometry1.inverted() || geometry2.inverted();
         let apply = self.globals.root_writes;
         let node = &mut self.d_nodes[d];
         let locked = node.data.root_locked();
@@ -485,6 +485,13 @@ impl<F: Application> System<F> {
                 flip_second |= third;
             }
         }
+        // The blend flags are 0, thus 0x439ca0 goes to 0x439f60. There an inverted end (0x439c66 and 0x439c70) goes to
+        // 0x439f71 (`LABEL_40` of the decompiled text).
+        assert!(
+            !inverted,
+            "the inverted circle branch of DCM2_dynamic_root_update (0x439b20: min_dist_bond, replaced_by, and \
+             inverted_through_infinity) comes with task G.7"
+        );
         if flip_first {
             self.flip_circle_root(d, Some(g1));
         }

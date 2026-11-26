@@ -374,6 +374,16 @@ fn slot_317_runs_the_update_only_with_a_half_space_in_the_dimension_list() {
 }
 
 #[test]
+#[should_panic(expected = "the inverted circle branch")]
+fn an_inverted_circle_stops_the_update() {
+    let (mut s, d, [g1, _]) = constrained(CIRCLE, P0, DType::Distance);
+    assert!(!s.geometry(g1).inverted());
+    s.geometry_mut(g1).inversion_376 = 4;
+    assert!(s.geometry(g1).inverted());
+    s.d_dynamic_root_update(d);
+}
+
+#[test]
 fn the_root_function_of_the_changed_root_follows_the_masks() {
     use ChangedRoot as R;
     use GeometryKind as K;
