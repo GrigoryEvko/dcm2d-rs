@@ -1,4 +1,4 @@
-//! `DCM2_split` (constructor 0x9ba110, 0x1150 bytes and more): the triconnected split of the constraint graph that
+//! `DCM2_split` (constructor 0x9ba110): the triconnected split of the constraint graph that
 //! `DCM2_split_reducible` (0x9c2ea0) uses (task B.5, part c).
 //!
 //! # What the split computes
@@ -6,14 +6,14 @@
 //! A split object makes a graph from the geometry nodes of one connected component of the constraint graph:
 //!
 //! - A vertex (`DCM2_split_vertex`, 0x98 bytes) for each class of splitting-equivalent geometry nodes
-//!   (`DCM2_d_node::splitting_equivalence`, 0x406060). The geometry nodes of one class share the vertex (g +280).
+//!   (`DCM2_d_node::splitting_equivalence`, 0x406060). The geometry nodes of one class have the same vertex (g +280).
 //! - An edge (`DCM2_split_edge`, 0x78 bytes) for each permitted d node (slot 3, `d_allowed`) between two vertices.
 //! - Two virtual vertices for the fixed geometries (`create_fixed_tree`, 0x9bb8d0): a class with a fixed geometry
 //!   gets a frond to the first virtual vertex, and also to the second when the walk gets to it through a bond.
 //!
 //! `create_tree` (0x9ba830) makes the graph with a depth-first walk. It also writes the low points of
 //! Hopcroft–Tarjan. `order_adjacency_vectors` (0x9b58b0) sorts each adjacency list by the value φ of the algorithm.
-//! `explore_the_tree` (0x9b4c20) gives the new numbers and marks the start of each path. `split_the_tree`
+//! `explore_the_tree` (0x9b4c20) gives the new numbers and identifies the first edge of each path. `split_the_tree`
 //! (0x9be460) finds the cut vertices and the separation pairs, and puts the edges into components
 //! (`DCM2_split_component`). A component of the type 0 (one point) or 1 (two points) that is splittable becomes a
 //! split node (`split_off_one_point`, `split_off_two_point`). A component of the type 2 stays.
@@ -175,7 +175,7 @@ pub struct Triple {
 }
 
 /// The flagged nodes of `DCM2_split_reducible` (`DCM2_split_flagged_g_nodes`, the object at the stack +0x1180). The
-/// three split objects share it. `DCM2_flagged_nodes_base::push` (0x500660) puts a node with no flag on the stack
+/// three split objects use the same object. `DCM2_flagged_nodes_base::push` (0x500660) puts a node with no flag on the stack
 /// and gives it the flag.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct SplitFlags {
@@ -388,7 +388,7 @@ impl Split {
     }
 
     /// `DCM2_split::explore_the_tree(v)` (slot 8, 0x9b4c20): the walk that gives the new numbers in the reverse
-    /// sequence of the finish, and marks the first edge of each path. O(n + e) for the full walk.
+    /// sequence of the finish, and identifies the first edge of each path. O(n + e) for the full walk.
     ///
     /// The walk sets +96 to the target of the first edges, until an edge does not go back to the father vertex. A
     /// tree arc to a child that does not start a component writes the child at +104, then the walk goes into the
@@ -430,7 +430,7 @@ impl Split {
         self.count -= 1;
     }
 
-    /// The end of `DCM2_split::reset()` (0x9b9e70) for the vertices and edges: the split forgets its graph. O(n).
+    /// The end of `DCM2_split::reset()` (0x9b9e70) for the vertices and edges: the split removes its graph. O(n).
     ///
     /// The original clears g +280 of each geometry node of each vertex and of its equivalent nodes, and erases the
     /// vertices, the edges, the extra edges (+4376), and the components (+4344). Then the byte +4396 is 1, the count
@@ -648,7 +648,7 @@ impl Split {
     ///
     /// Each tree arc to a child that does not block goes down with slot 9, then into the child, then onto ESTACK.
     /// Then `split_at_articulation` or slot 14, then slot 10. Each frond goes down with slot 11 and onto ESTACK. A
-    /// sequence of edges to one vertex, and a frond to the father, can need a multiple bond.
+    /// sequence of edges to one vertex, and a frond to the father, can make a multiple bond necessary.
     ///
     /// # Panics
     ///
@@ -726,8 +726,8 @@ impl Split {
 }
 
 impl<F: Application> System<F> {
-    /// The test of `DCM2_split_reducible` (0x9c2ea0) and its split functions for a node that the split treats as
-    /// fixed: +140 is 1 or slot 94 gives `true`, and the type is not 27, and not 13 with slot 335 at 2 or 3. O(1).
+    /// The test of `DCM2_split_reducible` (0x9c2ea0) and its split functions for a node that the split uses as a
+    /// fixed node: +140 is 1 or slot 94 gives `true`, and the type is not 27, and not 13 with slot 335 at 2 or 3. O(1).
     ///
     /// # Panics
     ///
@@ -811,7 +811,7 @@ impl<F: Application> System<F> {
     /// `DCM2_split_without_angles::d_allowed` (0x9b6bb0) for the objects 2 and 3. O(1).
     ///
     /// With no t node and the byte +19 clear: a d node that is not a non-rigid bond is permitted. The objects 2 and 3
-    /// also refuse an angle (`DCM2_d_node::angle(false)`, slot 204).
+    /// do not permit an angle (`DCM2_d_node::angle(false)`, slot 204).
     ///
     /// # Panics
     ///
@@ -996,11 +996,11 @@ impl<F: Application> System<F> {
     /// `DCM2_split::split_connected_component(g, flags)` (slot 1, 0x9c2310) of the objects 1 and 2: the split of the
     /// connected component of `g`. O(n + e).
     ///
-    /// 1. A node that the split treats as fixed ([`Self::split_fixed`]) gets `create_fixed_tree`. A node with a type
+    /// 1. A node that the split uses as a fixed node ([`Self::split_fixed`]) gets `create_fixed_tree`. A node with a type
     ///    bit of 0xA703800 gives nothing. Each other node gets `create_tree`.
     /// 2. If the recursion budget did not stop the split: slot 7, slot 8 from the root, slot 4 on each vertex from
     ///    the tail of the vertex list (the objects 1 and 2 give `false`), and `split_the_tree` with an empty ESTACK.
-    /// 3. A component of the type 0 with a father edge follows the chain +104 of the virtual partners to its end. The
+    /// 3. A component of the type 0 with a father edge goes along the chain +104 of the virtual partners to its end. The
     ///    port has no virtual edge, thus the chain ends at once. Then `merge_components`, and `split_off_one_point`
     ///    (0x9c16c0) or `split_off_two_point` (0x9c1cf0) on each component from the tail that is not the head.
     /// 4. `reset`.
@@ -1160,8 +1160,8 @@ impl<F: Application> System<F> {
         let mut counts = vec![0; usize::try_from(2 * max + 1).expect("a class that is not negative")];
         let mut others = Vec::new();
         let mut fixed = Vec::new();
-        // The two walks share one `DCM2_flagged_nodes` (v68 of the original), thus the d flags that the first walk
-        // leaves stay for the second walk.
+        // The two walks use the same `DCM2_flagged_nodes` (v68 of the original), thus the d flags of the first walk
+        // stay for the second walk.
         self.split_record_line_sets(s, start, max, &mut counts, &mut others, &mut fixed, &mut walk);
         if others.is_empty() {
             return;
@@ -1264,7 +1264,7 @@ impl<F: Application> System<F> {
     }
 
     /// The test of `create_tree` (0x9ba830, decompiled lines 332 to 349) that puts the bond `h` on the stack of the
-    /// parametric dependees. The types 15 and 24 need the node of `h` to be the dependee. Else a shaping constraint,
+    /// parametric dependees. For the types 15 and 24, the node of `h` must be the dependee. Else a shaping constraint,
     /// or slot 223 (`ted_star_d_node`) with a partner of the types 4 to 6. O(1).
     ///
     /// # Panics
@@ -1291,8 +1291,8 @@ mod tests {
     use dcm_types::enums::DType;
 
     /// The model of `o4_tangent_circles` after `evaluate_prepare`: the fixed line 1, the circles 2 and 3 with radii,
-    /// and the fixed point 4 concentric with the circle 2. The bonds of the circle 3 are passive, as the resolve
-    /// stage leaves them before the split. The result has the nodes 1 to 4.
+    /// and the fixed point 4 concentric with the circle 2. The bonds of the circle 3 are passive, as they are
+    /// after the resolve stage, before the split. The result has the nodes 1 to 4.
     pub(crate) fn tangent_circles() -> (System<TestApp>, [Id<GNode>; 4]) {
         let mut app = TestApp::default();
         app.shapes.extend([
@@ -1323,7 +1323,8 @@ mod tests {
         s.fix(g[0]);
         s.fix(g[3]);
         let main = s.main;
-        assert!(s.evaluate_prepare(main, 1, &[]));
+        assert!(s.prepare(main, 6, false));
+        assert!(s.prepare_for_resolve(main, &[]));
         s.passify_all_active(g[2]);
         (s, [g[0], g[1], g[2], g[3]])
     }
@@ -1368,7 +1369,7 @@ mod tests {
                 .eq([(2, 3)])
         );
         assert_eq!(flags.stack.len(), 3);
-        // Measured at `split_the_tree`: the sorted lists, the numbers, and the marks of the paths.
+        // Measured at `split_the_tree`: the sorted lists, the numbers, and the first edges of the paths.
         s.order_adjacency_vectors();
         s.explore_the_tree(root);
         let ends = |e: usize| (s.edges[e].from, s.edges[e].to);
@@ -1410,12 +1411,109 @@ mod tests {
         assert!(s.vertices.iter().all(|v| v.degree == 0));
         assert!(s.tstack.is_empty() && s.edge_stack.is_empty());
         s.merge_components();
-        // The full split of the component gives the same result and forgets the graph.
+        // The full split of the component gives the same result and removes the graph.
         let mut s = Split::new(SplitKind::WithoutAngles);
         let mut flags = SplitFlags::default();
         sys.split_connected_component(&mut s, l1, &mut flags);
         assert!(s.vertices.is_empty() && s.vertex_of.is_empty() && s.component_list.is_empty());
         assert_eq!(flags.stack.len(), 3);
+    }
+
+    #[test]
+    fn a_frond_merges_the_triples_after_its_target_and_the_tree_arc_removes_them() {
+        let mut s = split_of(&[1, 2, 3, 4, 5]);
+        let end = super::Triple { h: 0, a: None, b: None };
+        s.tstack = vec![
+            end,
+            super::Triple {
+                h: 5,
+                a: Some(1),
+                b: Some(4),
+            },
+        ];
+        let e = s.new_edge(3, 0, None);
+        s.edges[e].starts_path = true;
+        s.pass_down_frond(e, 3, 0);
+        assert_eq!(
+            s.tstack,
+            [
+                end,
+                super::Triple {
+                    h: 5,
+                    a: Some(0),
+                    b: Some(4)
+                }
+            ]
+        );
+        s.back_over_tree_arc(e, 3, 0);
+        assert!(s.tstack.is_empty());
+        // A tree arc that does not start a path removes the triples (h, a, b) with a < v < b and h less than the
+        // first frond source of v.
+        s.tstack = vec![super::Triple {
+            h: 3,
+            a: Some(0),
+            b: Some(4),
+        }];
+        s.vertices[3].lowpt1 = 0;
+        s.vertices[2].frond_source = Some(4);
+        let arc = s.new_edge(2, 3, None);
+        s.back_over_tree_arc(arc, 2, 3);
+        assert!(s.tstack.is_empty());
+    }
+
+    #[test]
+    fn two_components_stop_the_merge() {
+        let mut s = split_of(&[1, 2]);
+        s.new_component(0);
+        s.merge_components();
+        s.new_component(2);
+        let stop = std::panic::catch_unwind(|| s.merge_components()).expect_err("a panic");
+        let text = stop.downcast_ref::<String>().cloned().unwrap_or_default();
+        assert!(text.contains("0x9bf850"), "{text}");
+    }
+
+    #[test]
+    fn the_second_object_refuses_an_angle_and_a_passive_pair_stops_the_walk() {
+        let mut app = TestApp::default();
+        app.shapes.extend([
+            (1, Shape::Line([0.0, 0.0], [1.0, 0.0])),
+            (2, Shape::Line([0.0, 0.0], [1.0, 1.0])),
+        ]);
+        app.dimensions.insert(10, (DType::Angle, 0.5));
+        let mut sys = System::new(app, 1.0e-8, 1000.0);
+        let l1 = sys.add_g(AppPtr::from_addr(1)).expect("a geometry");
+        let l2 = sys.add_g(AppPtr::from_addr(2)).expect("a geometry");
+        let d = sys.add_d(AppPtr::from_addr(10), l1, l2).expect("a dimension");
+        assert!(sys.split_d_allowed(SplitKind::WithAngles, d));
+        assert!(!sys.split_d_allowed(SplitKind::WithoutAngles, d));
+        assert!(!sys.split_d_allowed(SplitKind::LineSet, d));
+        // `passify_all_active` of the circle 3 of `o4_tangent_circles` makes the bonds of its neighbours passive. Thus
+        // the bond of the circle to the line has a passive pair.
+        let (sys, [l1, _, c3, _]) = tangent_circles();
+        let h = nodes_of(&sys.bonds, &sys.bond_lists, sys.g_nodes[c3].bonds)
+            .into_iter()
+            .find(|&h| sys.split_partner(h).1 == l1)
+            .expect("the tangent 12");
+        assert!(sys.bonds[sys.split_partner(h).0].passive);
+        assert!(!sys.split_propagate_down(h, false));
+        assert!(sys.split_propagate_down(h, true));
+    }
+
+    #[test]
+    fn the_reset_of_the_flags_keeps_the_other_nodes_in_the_reverse_sequence() {
+        let (mut sys, [l1, c2, c3, p4]) = tangent_circles();
+        let main = sys.main;
+        let unresolved = sys.partitions[main].unresolved;
+        let resolved = sys.partitions[main].resolved;
+        for (g, list) in [(l1, unresolved), (c2, unresolved), (c3, resolved), (p4, resolved)] {
+            move_to_list(&mut sys.g_nodes, &mut sys.g_lists, g, Some(list), None);
+        }
+        let mut flags = SplitFlags {
+            stack: vec![c3, l1, p4, c2],
+        };
+        sys.split_reset_flags(main, &mut flags);
+        // Three calls: the third call gives the reverse sequence.
+        assert_eq!(flags.stack, [p4, c3]);
     }
 
     #[test]
@@ -1436,6 +1534,20 @@ mod tests {
         assert_eq!(flags.stack.len(), 3);
         assert_eq!(flags.stack[0], c2);
         assert!(flags.contains(l1) && flags.contains(p4));
+        // The original calls `record_line_sets` (measured), thus the parallel class of the line is not 0.
+        let mut walk = super::LineSetWalk::default();
+        let max = sys.split_get_max_line_set(&s, c2, &mut walk, &mut super::SplitFlags::default(), 0);
+        assert!(max > 0, "the parallel class of the line is {max}");
+        let mut counts = vec![0; usize::try_from(2 * max + 1).expect("a size")];
+        let (mut others, mut fixed) = (Vec::new(), Vec::new());
+        sys.split_record_line_sets(&s, c2, max, &mut counts, &mut others, &mut fixed, &mut walk);
+        assert_eq!(counts.iter().sum::<i32>(), 1);
+        assert!(counts.iter().all(|&n| n <= 1));
+        assert_eq!(others.len(), 2);
+        assert!(others.contains(&c2) && others.contains(&p4));
+        assert_eq!(fixed.len(), 2);
+        assert!(fixed.contains(&l1) && fixed.contains(&p4));
+        assert!(walk.path.is_empty() && walk.visited.is_empty());
         assert!(!sys.split_reducible_run(main));
         assert_eq!(nodes_of(&sys.g_nodes, &sys.g_lists, unresolved), before);
         // The full function with its entry test: the circle is movable.
