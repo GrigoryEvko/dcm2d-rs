@@ -498,8 +498,21 @@ fn compare(
             (t_l_l_a(&ours, &mut port_t, centre) as i32, None)
         }
     }));
-    let Ok((port_result, port_flag)) = port else {
-        return Ok("only port: a panic with a task".to_owned());
+    let (port_result, port_flag) = match port {
+        Ok(result) => result,
+        Err(payload) => {
+            let text = payload
+                .downcast_ref::<&str>()
+                .map(|t| (*t).to_owned())
+                .or_else(|| payload.downcast_ref::<String>().cloned())
+                .unwrap_or_default();
+            // Only a panic that names a task is a known gap of the port. Each other panic is an error of the port.
+            return if text.contains("task") {
+                Ok("only port: a panic with a task".to_owned())
+            } else {
+                Err(format!("the port panicked: {text}"))
+            };
+        }
     };
     lab.set_resolutions(case.resolutions);
     lab.set_g2_f64(G2_ACCURACY, case.accuracy);
