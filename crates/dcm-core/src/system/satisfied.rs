@@ -10,8 +10,9 @@
 //! function. Slot 122 of the base vtable (0xdb7960) is `DCM2_v_node::is_a_minimum` (0x287540), thus the original does
 //! not call it. Only `DCM2_minimum_d_node` (0x6f2670) overrides it.
 //!
-//! [`SatisfiedMeasure`] tells which classes the port measures. The port gives `true` with no measure for the other
-//! classes that the scenarios reach: refer to [`System::d_satisfied_measure`].
+//! [`SatisfiedMeasure`] tells which classes the port measures. Only PATTERNED (16) and the PATTERN_VALUE r nodes
+//! (27) give `true` with no measure: the recorded pattern scenarios reach them, thus a panic changes their stop. Each
+//! other class that no scenario reaches stops with a named panic.
 
 use std::f64::consts::TAU;
 
