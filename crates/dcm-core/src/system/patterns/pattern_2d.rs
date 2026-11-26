@@ -15,26 +15,26 @@
 //!
 //! # The path of the solve (measured with `gdb` in `p4_pattern_2d`)
 //!
-//! The port does the steps 1 and 2. The other steps have no port: the solve stops at the body of
-//! `DCM2_pre_resolve_2d_patterns` with a panic that names it.
+//! The port does the steps 1 thru 4. The solve stops in step 5, at slot 107 of the internal links in
+//! `passify_unusable_dimensions`, with a panic that names it.
 //!
 //! 1. The cache update reads line 2 before line 1. Slot 194 makes the two internal links, slot 52 of the PATTERNED_2D
 //!    d node makes the star, and slot 197 gives the start values 2.25 and 0.875 in the apply-transforms state 1.
 //! 2. The two r nodes of the types 28 and 29 are plain `DCM2_r_node` objects: no `DCM2_int_patt_val_r_node` occurs.
-//! 3. `DCM2_pre_resolve_2d_patterns` (0x86a6e0, the first call of the solve) changes the model. The trace had
-//!    breakpoints only on the functions that change a list, a bond, or a status, and it named the caller by its first
-//!    frame. Three times, `DCM2_h_node::passify` of a bond (with `move_to_tail`): the bond is not identified. Then
-//!    `DCM2_do_pre_resolve(d)` (0x861690)
-//!    of the three star d nodes, each with `move_to_list`. Then `DCM2_do_pre_resolve(g, b)` (0x8615e0) of two g nodes,
-//!    `patt2d_preres_exts` (0x864eb0) moves the PATTERNED_2D d node to a different list, `DCM2_do_pre_resolve` of a
-//!    third g node, and `DCM2_do_pre_res_patt2d_g` (0x866140) writes the statuses of the two r nodes. The passes
-//!    `patt2d_preproc_spider` (two times), `eq_dis2`, `prune_mid1`, `spider_symmetries`, `reshuffle_lp_cois`,
-//!    `prune_line_patt2d_points`, `prune_dist_to_patt2d_value`, `patt2d_preres_LP_lines`, and
-//!    `prune_rigid_patt2d_vals` run, but none of the traced functions was called from them. A static pass that the
-//!    compiler put into 0x86a6e0 shows as 0x86a6e0, thus this is not a proof.
-//! 4. `replace_2d_patterns` (0x7aaf70) in `prepare_for_resolve`: two `DCM2_d_node::set_status` and two passify
-//!    operations with `move_to_tail`. `DCM2_simplify_2d_patterns` (0x7df3d0) changes nothing. The later calls of the
-//!    three functions in the same solve and in `constraint_balance` change nothing.
+//! 3. `DCM2_pre_resolve_2d_patterns` (0x86a6e0, the first call of the solve): refer to the module `pre_resolve_2d`.
+//!    The `gdb` trace of each call site of the function and of its passes gives the path. The passify of the bonds
+//!    comes first: the bond 1 of d1 (on the point 3), the bond 2 of d2 (on the star), and the bond 1 of d3 (on the 2D
+//!    pattern node). Then `DCM2_do_pre_resolve(d)` of d2, d1, and d3, `DCM2_do_pre_resolve(g)` of the point 4 and of
+//!    the star, `patt2d_preres_exts` of the PATTERNED_2D d node, and `DCM2_do_pre_res_patt2d_g` of the 2D pattern node.
+//!    The third `DCM2_do_pre_resolve(g)` comes from `DCM2_do_pre_res_patt2d_g`. The two calls of `patt2d_preres_exts`
+//!    are on the dimension list and on the system dimension list.
+//! 4. `replace_2d_patterns` (0x7aaf70) in `prepare_for_resolve`: the two internal links get the status 11, and their
+//!    bonds on the references become passive. `DCM2_simplify_2d_patterns` (0x7df3d0, in `prune_overconstrained`)
+//!    changes nothing. The later calls of the three functions in the same solve and in `constraint_balance` return
+//!    at their entry.
+//! 5. `post_process_bf_bonds` reads the two links (the star d nodes are in `pre_res_sys_dim_list` at that time):
+//!    slot 276 gives 4, slot 254 gives 0, slot 107 gives 1, and slot 276 gives 4 for the graphs (2, 1, 0) and
+//!    (0, 2, 0). Thus no change.
 //! 5. The compute (two times, the pre-jiggle mode): `DCM2_patt2d_g_node::compute` (0x7a9080) reads the two values,
 //!    `DCM2_patt2d_star::compute` (0x7a5bc0) is only slot 29 `set_status(13, 0)`, then the point 4 moves through
 //!    `DCM2_rigid_set_g_compute` with the base loader `DCM2_star_d_node::load_into_bond` (0x682c30), slot 156
@@ -46,6 +46,7 @@
 //!    `output_pattern_values` calls `pattern_2d_value_update` with the values 2 and 1.
 //! 7. The erase: slot 21 of the 2D pattern node (0x7a60a0), slot 21 of the PATTERNED_2D d node (0x7a5d00). The clean
 //!    up deletes the three star d nodes, calls slot 37 of the PATTERNED_2D d node (0x7a5c70), and deletes the star.
+//!    `gdb` shows slot 37 in the step of the erase, not at the end of the solve. Slot 284 (0x7ae670) does not occur.
 
 use dcm_frustum::app::Application;
 use dcm_types::AppPtr;
