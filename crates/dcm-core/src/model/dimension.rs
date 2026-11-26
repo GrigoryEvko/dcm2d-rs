@@ -16,6 +16,15 @@ pub mod flags {
     pub const MAGNITUDE: u32 = 0x2;
     /// A DISTANCE or EQUAL_CONSTRAINT between two geometries of the raw mask 0x3C107D.
     pub const CURVE_DISTANCE: u32 = 0x4;
+    /// The measured side: `set_alignment_on_dim_data` (0x2be020) writes it.
+    pub const MEASURED_SIDE: u32 = 0x10;
+    /// The application specified an alignment: `DCM2_bond_data::alignment_specified` (0x2be100) reads it.
+    pub const ALIGNMENT_SPECIFIED: u32 = 0x40;
+    /// The alignment is locked: `set_alignment_on_dim_data` keeps the measured side.
+    pub const ALIGNMENT_LOCKED: u32 = 0x80;
+    /// The alignment byte inverts when only one of the two geometries has a radius (interpretation: the
+    /// chirality bit of notes section 57).
+    pub const RADIUS_INVERTS_ALIGNMENT: u32 = 0x1000;
     /// The `bool` argument of the value wrapper `DCM2_frustum_wrapper::dimension_value` (0x55e390). `false`
     /// calls the application frustum (manager globals +208, slot 27). `true` calls the object at manager
     /// globals +344 (slot 69), and its result 0 sets the output `bool`.

@@ -20,22 +20,8 @@ use super::geometry::{BondGeometry, ViewContext};
 use crate::model::dimension::DimensionData;
 use crate::model::kinds::{ConstraintKind, GeometryKind};
 
-/// The bits of the flag word F of the dimension data (+120) that a bond reads and writes (notes sections 23
-/// and 57).
-///
-/// TODO(merge with main): the dimension data of main has more named flags. Move these four bits to
-/// `crate::model::dimension::flags` when the two branches merge.
-pub mod flags {
-    /// The measured side: `set_alignment_on_dim_data` writes it.
-    pub const MEASURED_SIDE: u32 = 0x10;
-    /// The application specified an alignment: `DCM2_bond_data::alignment_specified` (0x2be100) reads it.
-    pub const ALIGNMENT_SPECIFIED: u32 = 0x40;
-    /// The alignment is locked: `set_alignment_on_dim_data` keeps the measured side.
-    pub const ALIGNMENT_LOCKED: u32 = 0x80;
-    /// The alignment byte inverts when only one of the two geometries has a radius (interpretation: the
-    /// chirality bit of section 57).
-    pub const RADIUS_INVERTS_ALIGNMENT: u32 = 0x1000;
-}
+pub use crate::measure::residual::effective_type;
+pub use crate::model::dimension::flags;
 
 /// The type bits of the geometries with a radius: the circle (2) and the fixed-radius circle (12).
 pub const RADIUS_TYPE_BITS: u32 = 0x404;
@@ -137,22 +123,6 @@ pub struct BondData {
     pub kind_before_midpoint: ConstraintKind,
     /// The globals of the geometry at +32
     pub globals: BondGlobals,
-}
-
-/// The effective type of a constraint type: `DCM2_dm_effective_type` (0x38b0c0).
-///
-/// PARALLEL (4) and PERPENDICULAR (5) give ANGLE (1). COINCIDENT (6), TANGENT (7), and NORMAL (18) give DISTANCE
-/// (0). All other types do not change.
-///
-/// TODO(merge with main): main has the same function as `crate::measure::residual::effective_type` (task G.3).
-/// Use that function when the two branches merge.
-#[must_use]
-pub const fn effective_type(kind: ConstraintKind) -> ConstraintKind {
-    match kind.0 {
-        4 | 5 => ConstraintKind::ANGLE,
-        6 | 7 | 18 => ConstraintKind::DISTANCE,
-        _ => kind,
-    }
 }
 
 impl BondData {
