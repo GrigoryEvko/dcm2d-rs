@@ -118,6 +118,10 @@ pub struct Globals {
     /// The byte +239 of the manager globals: `subdiagram_decomposition` (0x649990) does the scalable, split, and
     /// reducible steps before the numeric step only if it is set. The defaults at 0xb98680 give 1.
     pub decompose_before_numeric: bool,
+    /// The byte +233 of the manager globals: `DCM2_allow_num_occ` (0x2ae320) writes it, and the defaults at 0xb98680
+    /// give the value 1. With +374 clear, `resolvable` (0xaca400) stops a subdiagram with more rows than unknowns only
+    /// if it is clear.
+    pub allow_num_occ: bool,
 }
 
 impl Globals {
@@ -148,6 +152,7 @@ impl Globals {
             prepare_undone: false,
             all_numerical: false,
             decompose_before_numeric: true,
+            allow_num_occ: true,
         }
     }
 }

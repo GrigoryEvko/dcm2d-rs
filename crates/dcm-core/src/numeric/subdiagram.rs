@@ -76,6 +76,16 @@ pub struct NumericG {
     /// The byte +120 of the numeric geometry (+136): `modify_geometries` changes the sign of the increment of the
     /// component 0
     pub reversed: bool,
+    /// The curvature scale of the numeric geometry (+136, its +56): `set_curvature_scale` (0xaad3f0) writes it for a
+    /// circle. The constructor of `DCM2_numeric_geometry` (0x74dca0) writes the pair at +40 and +48 into +56 and +64.
+    /// The port uses 1.0, the angle scale that the probes measure for a point.
+    pub curvature_scale: f64,
+    /// The owner of each component (`ng_comp`, +24), as the index (+64) of the owner record. `initialise` (0x74cfc0)
+    /// writes the index of the record itself. [`NumericG::owned`] is `true` where the two are equal.
+    pub owners: Vec<i32>,
+    /// The record +88: the record whose centre the centre of this record shares (`remove_equivalence_with`,
+    /// 0xac0da0), as its index (+64). 0 for the null pointer.
+    pub concentric_to: i32,
 }
 
 impl NumericG {
@@ -93,6 +103,9 @@ impl NumericG {
             angle_scale: 1.0,
             angle_reversed: false,
             reversed: false,
+            curvature_scale: 1.0,
+            owners: Vec::new(),
+            concentric_to: 0,
         }
     }
 }
@@ -137,6 +150,22 @@ impl NumericV {
             VNode::D(d) => d,
             VNode::R(_) => panic!("{reader} of an r node record comes with task N.3"),
         }
+    }
+
+    /// `DCM2_numeric_v::set_nrows(k)` (0x74e590): for `k` > 0 and a different count, the record gets `k` rows. The
+    /// new rows get the status 3, and the rows after `k` go. O(k).
+    pub fn set_nrows(&mut self, k: usize) {
+        if k > 0 && self.statuses.len() != k {
+            self.statuses.resize(k, Self::NEW_ROW);
+        }
+    }
+
+    /// `DCM2_numeric_v::partially_occ()` (0x74e410): the largest row status is 3, and a row has the status 2 or less.
+    /// With one row, the status must be 3, thus the result is `false`. O(r) in the rows.
+    #[must_use]
+    pub fn partially_occ(&self) -> bool {
+        let largest = self.statuses.iter().copied().max().unwrap_or(0);
+        self.statuses.len() > 1 && largest == 3 && self.statuses.iter().any(|&s| s <= 2)
     }
 
     /// `DCM2_numeric_v::any_nv_status_equal(status)` (0x74e3d0): `true` if a row has the status. O(r) in the rows.
@@ -859,6 +888,23 @@ pub(crate) mod tests {
 
     /// The system, the four g nodes, the d nodes, and the r nodes of [`tangent_circles`].
     pub(crate) type TangentCircles = (System<TestApp>, [Id<GNode>; 4], Vec<Id<DNode>>, [Id<RNode>; 2]);
+
+    /// The subdiagram of the circle 2 alone, as in the three calls of `seek_numerical` in `o4_tangent_circles`: the
+    /// member circle 2, the v records 10, 15, and 11, and the fixed neighbours 1 and 4. The circle 2 and the point 4
+    /// get one concentric class (+152), as `prune` gives them in a partition.
+    pub(crate) fn circle_2_alone() -> (System<TestApp>, Subdiagram, Vec<Id<DNode>>) {
+        let (mut s, [_, c2, _, p4], d, [r11, _]) = tangent_circles();
+        let mut sub = Subdiagram::new(c2, true);
+        s.collect_members(&mut sub);
+        sub.g.retain(|r| r.node == c2);
+        sub.v
+            .retain(|r| matches!(r.node, VNode::D(x) if x == d[0] || x == d[3]) || r.node == VNode::R(r11));
+        sub.diagnostic = true;
+        s.estimate_size(&mut sub);
+        s.g_nodes[c2].classes[1] = 5;
+        s.g_nodes[p4].classes[1] = 5;
+        (s, sub, d)
+    }
 
     /// The model of `o4_tangent_circles` after the preparation: the fixed line 1, the circles 2 and 3, and the fixed
     /// point 4. The tangents 10, 12, and 13, the radii 11 and 14, and the concentric 15. The result also gives the d

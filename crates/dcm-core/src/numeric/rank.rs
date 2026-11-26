@@ -190,8 +190,9 @@ impl<F: Application> System<F> {
     /// For the type 7 with the bit 0x40 of the data (`fa_derivative`), for a circle end, and for two lines with a
     /// distance or a coincident (`shared_line_angle_freedoms`).
     pub fn write_derivative(&self, s: &Subdiagram, row: &MatrixRow, j: &mut Matrix, limits: &mut [f64]) {
-        let d = &self.d_nodes[row.d];
-        let [g1, g2] = self.d_ends(row.d);
+        let d_id = row.d_node("DCM2_dimension_row::write_derivative (0x709c50)");
+        let d = &self.d_nodes[d_id];
+        let [g1, g2] = self.d_ends(d_id);
         let r1 = Self::numeric_record(s, g1).expect("each end of a row has a record");
         let r2 = Self::numeric_record(s, g2).expect("each end of a row has a record");
         let ng1 = self.numeric_geometry(r1);

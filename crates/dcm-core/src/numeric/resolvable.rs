@@ -136,17 +136,37 @@ impl<F: Application> System<F> {
             self.process_for_resolve(s, params.0[6]),
             "the end of resolvable (0xaca400, LABEL_26) after a failed process_for_resolve comes with task N.3"
         );
+        // `a_localised_solving_mode` is false in the slice, thus n above 3000 does not go to LABEL_96.
         assert!(
-            s.n != 0 && s.m != 0 && s.n <= 3000,
+            s.n == 0 || (s.m != 0 && s.n <= 3000),
             "the end of resolvable (0xaca400) with n = {} and m = {} comes with task N.3",
             s.n,
             s.m
         );
         let more_rows = !s.minimum && (!params.0[5] || s.side > 5000) && s.m > s.n;
+        if s.n == 0 || more_rows || (!always && !s.params_374 && s.m > s.n && !self.globals.allow_num_occ) {
+            // LABEL_55, then LABEL_56 with v21 = 1.
+            assert!(
+                !s.g.is_empty(),
+                "LABEL_87 of resolvable (0xaca400) without members is not in the slice"
+            );
+            return self.resolvable_end(s);
+        }
         assert!(
-            !more_rows && !always && s.params_374,
-            "the path of resolvable (0xaca400) before LABEL_75 comes with task N.3"
+            !always,
+            "the always_solve path of resolvable (0xaca400) comes with task N.3"
         );
+        if !s.params_374 {
+            assert!(
+                s.fixed_components != 0 || !s.flag_192 || s.m + 2 < s.n,
+                "globally_overconstrained (resolvable, 0xaca400) is not in the slice"
+            );
+            // LABEL_73: with +176, `renormalised_angle_loop` (0xab88b0) looks for a d record that is `directed`.
+            assert!(
+                !s.single || !self.renormalised_angle_loop(s),
+                "LABEL_96 of resolvable (0xaca400) after renormalised_angle_loop is not in the slice"
+            );
+        }
         // LABEL_75: with n < m, n above `get_large_system_n_dof_threshold` (0x75f950: 210, or 215 with option
         // 17803 and without "use best code") ends the test. A smaller n continues for the two values.
         assert!(
@@ -233,8 +253,11 @@ impl<F: Application> System<F> {
         for r in &s.g {
             self.reset_geometry_transform(r.node);
         }
+        // Slot 368 of a radius row (0xde9250) is an empty function.
         for row in s.rows.iter().rev() {
-            self.d_dynamic_root_update(row.d);
+            if let VNode::D(d) = row.d {
+                self.d_dynamic_root_update(d);
+            }
         }
         assert!(
             s.g.iter().all(|r| !(4..=6).contains(&self.geometry(r.node).kind.0)),
@@ -250,6 +273,15 @@ impl<F: Application> System<F> {
         self.regenerate_required_parametrics(s);
         s.diagnostic = false;
         s.state
+    }
+
+    /// `DCM2_subdiagram::renormalised_angle_loop()` (0xab88b0): the walk starts only at a d record whose slot 656
+    /// (`directed`) is true. Slot 656 of a plain `DCM2_d_node` returns 0, and the slice has no directed d node
+    /// (`DCM2_directed_d_node`, 0x3fe3a0). Thus the result is `false`. O(m) in the v records.
+    #[must_use]
+    pub fn renormalised_angle_loop(&self, s: &Subdiagram) -> bool {
+        let _ = s;
+        false
     }
 
     /// `DCM2_subdiagram::calculate_if_internally_well_defined()` (0xaa8810): +361 becomes 1 if n plus the member
@@ -671,6 +703,29 @@ mod tests {
             s.d_nodes[d[1]].kind = ConstraintKind(kind);
             assert_eq!(s.always_solve(&sub), expected, "{kind}");
         }
+    }
+
+    /// The call 1 of `o4_tangent_circles` (the parameters 00 01 00 00 01 00 01): n = 1 and m = 2 with the byte 5
+    /// clear go to LABEL_55. The state stays 0, the trial path does not run, and the end resets the transform of the
+    /// circle, which the concentric moved.
+    #[test]
+    fn more_rows_than_unknowns_go_to_label_55() {
+        let (mut s, mut sub, _) = crate::numeric::subdiagram::tests::circle_2_alone();
+        let mut params = SubResolvabilityParameters([false, true, false, false, true, false, true]);
+        assert_eq!(s.subdiagram_resolvable(&mut sub, &mut params, false, None), 0);
+        assert_eq!((sub.n, sub.m, sub.state, s.trial_rows), (1, 2, 0, 0));
+        assert!(sub.modified && !sub.diagnostic);
+        let k = s.globals.apply_state.slot();
+        let mut identity = s.geometry(sub.g[0].node).slots.slots[k];
+        identity.set_identity();
+        assert_eq!(s.geometry(sub.g[0].node).slots.slots[k], identity);
+        // Without "allow numerical occurrences" (+233), the byte 5 does not keep the subdiagram either.
+        let (mut s, mut sub, _) = crate::numeric::subdiagram::tests::circle_2_alone();
+        s.globals.allow_num_occ = false;
+        params.0[5] = true;
+        assert_eq!(s.subdiagram_resolvable(&mut sub, &mut params, false, None), 0);
+        assert_eq!(s.trial_rows, 0);
+        assert!(!s.renormalised_angle_loop(&sub));
     }
 
     /// A subdiagram with no member gives 0 and clears the diagnostic mode.

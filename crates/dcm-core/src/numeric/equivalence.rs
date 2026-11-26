@@ -1,0 +1,617 @@
+//! The equivalences of a subdiagram (`DCM2_subdiagram::remove_equivalences`, 0xac21a0): a component of a record that
+//! a concentric constraint makes equal to a component of a different record gets that record as its owner
+//! (`ng_comp`, +24).
+//!
+//! # The measured path of `o4_tangent_circles` (task N.3, with `gdb`)
+//!
+//! In each of the three calls of `process_for_resolve`, the original does these calls in this sequence:
+//!
+//! 1. `remove_equivalence_with(line 1, 0, a3, a4)` and `remove_equivalence_with(point 4, 0, a3, a4)`, each one with
+//!    `DCM2_equivalences_sorter::add(j, false, 0.0)`. `sort` does not sort.
+//! 2. `remove_fixed_equivalence_with(line 1, 1)`: `a_concentric_geometry(point 4)` and `concentric(point 4, line 1)`.
+//!    Then `remove_fixed_equivalence_with(point 4, 2)`.
+//! 3. `remove_equivalence_with(line 1, 0, null, null)`: `a_concentric_geometry(circle 2)` and `concentric(circle 2,
+//!    line 1)`.
+//! 4. `remove_equivalence_with(point 4, 0, null, null)`: `concentric(circle 2, point 4)` is true, then
+//!    `equivalence_path_between(point 4, circle 2, 1)` and `DCM2_gm_make_concentric(circle 2, point 4)`.
+//!
+//! `can_make_identical` and `concentric_set_solved` do not run.
+
+use d3u::geom::Vec2;
+use dcm_frustum::app::Application;
+
+use super::children::Record;
+use super::process::angle_component;
+use super::subdiagram::{NumericG, Subdiagram};
+use crate::model::arena::Id;
+use crate::model::geometry::GeometryValue;
+use crate::model::list::nodes_of;
+use crate::model::transform::Transform2d;
+use crate::system::System;
+use crate::system::nodes::{GNode, VNode};
+
+/// The type bits that are not a geometry (0xA703800).
+const NOT_GEOMETRY_BITS: u32 = 0x0A70_3800;
+
+/// The type bits of a set (0x4000380).
+const SET_TYPE_BITS: u32 = 0x0400_0380;
+
+/// The types of `DCM2_g_node::a_concentric_geometry` (0x5913b0): the bits of 0x2100D, that is 0, 2, 3, 12, and 17.
+const CONCENTRIC_TYPES: u32 = 0x2_100D;
+
+/// The bond type 1 of `equivalence_path_between`: a concentric bond.
+const CONCENTRIC_BOND: i32 = 1;
+
+impl Record {
+    /// The record with the index +64 of a record: `i + 1` for the member `i`, and `!j` for the fixed neighbour `j`.
+    /// `None` for 0. O(1).
+    #[must_use]
+    pub fn of_index(index: i32) -> Option<Self> {
+        match index {
+            0 => None,
+            i if i > 0 => usize::try_from(i - 1).ok().map(Self::Member),
+            i => usize::try_from(!i).ok().map(Self::Fixed),
+        }
+    }
+}
+
+impl Subdiagram {
+    /// The record of a reference. O(1).
+    ///
+    /// # Panics
+    ///
+    /// If the index is not in its array.
+    #[must_use]
+    pub fn record(&self, r: Record) -> &NumericG {
+        match r {
+            Record::Member(i) => &self.g[i],
+            Record::Fixed(j) => &self.fixed[j],
+        }
+    }
+
+    /// The record of a reference, to change. O(1).
+    ///
+    /// # Panics
+    ///
+    /// If the index is not in its array.
+    pub fn record_mut(&mut self, r: Record) -> &mut NumericG {
+        match r {
+            Record::Member(i) => &mut self.g[i],
+            Record::Fixed(j) => &mut self.fixed[j],
+        }
+    }
+
+    /// The record of a g node: the g node +296, which `init_numeric_g` (0xab7f00) writes. `None` for a node that is
+    /// not a member and not a fixed neighbour. O(n) in the records.
+    #[must_use]
+    pub fn record_of(&self, g: Id<GNode>) -> Option<Record> {
+        if let Some(i) = self.g.iter().position(|r| r.node == g) {
+            return Some(Record::Member(i));
+        }
+        self.fixed.iter().position(|r| r.node == g).map(Record::Fixed)
+    }
+
+    /// `*ng_comp(r, c) = owner`: the component `c` of the record `r` gets the owner with the index `owner` (+64).
+    /// O(1).
+    pub fn set_owner(&mut self, r: Record, c: usize, owner: i32) {
+        let record = self.record_mut(r);
+        record.owners[c] = owner;
+        record.owned[c] = owner == record.index;
+    }
+}
+
+/// `DCM2_g_node::a_concentric_geometry()` (0x5913b0) for a type: the types 0, 2, 3, 12, and 17. O(1).
+#[must_use]
+pub fn a_concentric_type(kind: i32) -> bool {
+    u32::try_from(kind).is_ok_and(|t| t <= 17 && (CONCENTRIC_TYPES >> t) & 1 != 0)
+}
+
+impl<F: Application> System<F> {
+    /// `DCM2_g_node::concentric(other)` (0x48d0f0): the concentric class (+152) of `a` is not 0, and `b` has the same
+    /// class. O(1).
+    fn concentric_classes(&self, a: Id<GNode>, b: Id<GNode>) -> bool {
+        let class = self.g_nodes[a].classes[1];
+        class != 0 && self.g_nodes[b].classes[1] == class
+    }
+
+    /// `DCM2_g_node::perpendicular(other)` (0x48d0d0): the parallel class (+148) of `a` is not 0, and the sum of the
+    /// two classes is 0. O(1).
+    fn perpendicular_classes(&self, a: Id<GNode>, b: Id<GNode>) -> bool {
+        let class = self.g_nodes[a].classes[0];
+        class != 0 && self.g_nodes[b].classes[0].wrapping_add(class) == 0
+    }
+
+    /// `DCM2_g_node::equal_radius(other, false)` (0x48d110): two circle types (2 or 12, or the same type), and the
+    /// equal radius class (+156) of `a` is not 0 and equal to the class of `b`. O(1).
+    fn equal_radius_classes(&self, a: Id<GNode>, b: Id<GNode>) -> bool {
+        let (ta, tb) = (self.geometry(a).kind.0, self.geometry(b).kind.0);
+        let circle = |t: i32| matches!(t, 2 | 12);
+        if !(ta == tb || (circle(ta) && circle(tb))) {
+            return false;
+        }
+        let class = self.g_nodes[a].classes[2];
+        class != 0 && self.g_nodes[b].classes[2] == class
+    }
+
+    /// The point or the centre of a geometry: geometry slot 169 (`value(true)`). O(1).
+    ///
+    /// # Panics
+    ///
+    /// For a line, and for the panics of [`Self::numeric_geometry`].
+    fn centre_value(&self, g: Id<GNode>) -> Vec2 {
+        match self.numeric_geometry(&NumericG::new(g)).value {
+            GeometryValue::Point { position } => position,
+            GeometryValue::Circle { centre, .. } => centre,
+            value => panic!("value(true) of {value:?} (DCM2_t_make_concentric, 0xb1f370) is not in the slice"),
+        }
+    }
+
+    /// `DCM2_gm_make_concentric(a1, a2)` (0x5c6d10) with `DCM2_t_make_concentric` (0xb1f370): `g` moves by
+    /// `c2 − c1`, with c1 and c2 the centres (slot 169) of `g` and `to`. Geometry slot 38 applies the transform. O(1).
+    pub fn make_concentric(&mut self, g: Id<GNode>, to: Id<GNode>) {
+        let c1 = self.centre_value(g);
+        let c2 = self.centre_value(to);
+        let mut t = Transform2d::IDENTITY;
+        t.then_translate(c2 - c1);
+        self.gm_transform(g, &t);
+    }
+
+    /// The sort of the equivalences in `process_for_resolve` (0xac7e40), before `remove_equivalences`. O(n²) in the
+    /// records.
+    ///
+    /// `DCM2_equivalences_sorter::re_initialise` (0x493eb0). For each fixed neighbour `j`,
+    /// `remove_equivalence_with(j, 0, a3, a4)` gives a flag and a value, and `add` (0x493ef0) stores them. A value
+    /// with an absolute value above manager globals +104 makes `sort` (0x493f40) sort the records. Without a sort,
+    /// `ordered_index` (0x493f70) gives the order of the array.
+    ///
+    /// # Panics
+    ///
+    /// For a value that makes the sorter sort (`D3U_heapsort`), and for the panics of
+    /// [`Self::remove_equivalence_with`].
+    pub fn sort_equivalences(&mut self, s: &mut Subdiagram) {
+        let relative = self.globals.resolutions.relative;
+        for j in 0..s.fixed.len() {
+            let (_, value) = self.remove_equivalence_with(s, Record::Fixed(j), 0, true);
+            assert!(
+                value.abs() <= relative,
+                "the sort of DCM2_equivalences_sorter (0x493f40) is not in the slice"
+            );
+        }
+    }
+
+    /// `DCM2_subdiagram::remove_equivalences()` (0xac21a0). O(n² + n·b) in the records and the bonds.
+    ///
+    /// 1. `remove_fixed_equivalence_with(j, j + 1)` for each fixed neighbour.
+    /// 2. `remove_equivalence_with(j, 0, null, null)` for each fixed neighbour, in the order of the sorter
+    ///    ([`Self::sort_equivalences`]).
+    /// 3. With two members or more: `remove_equivalence_with(i, i + 1, null, null)` for each member `i` (except the
+    ///    last) with no active dependees and with freedoms.
+    /// 4. `process_fixed_radius_circles` runs only with "use best code" (manager globals +19).
+    /// 5. Each bond of each member gets `DCM2_dynamic_root_update` (0x439b20, through `DCM2_h_node_list::apply`).
+    ///
+    /// # Panics
+    ///
+    /// For "use best code", and for the panics of the steps.
+    pub fn remove_equivalences(&mut self, s: &mut Subdiagram) {
+        for j in 0..s.fixed.len() {
+            self.remove_fixed_equivalence_with(s, j, j + 1);
+        }
+        for j in 0..s.fixed.len() {
+            let _ = self.remove_equivalence_with(s, Record::Fixed(j), 0, false);
+        }
+        if s.g.len() > 1 {
+            for i in 0..s.g.len() - 1 {
+                // `g_has_active_dependees` is false in the slice.
+                if self.n_freedoms(s.g[i].node) != 0 {
+                    let _ = self.remove_equivalence_with(s, Record::Member(i), i + 1, false);
+                }
+            }
+        }
+        assert!(
+            !self.globals.use_best_code,
+            "process_fixed_radius_circles (remove_equivalences, 0xac21a0) is not in the slice"
+        );
+        let members: Vec<Id<GNode>> = s.g.iter().map(|r| r.node).collect();
+        for g in members {
+            for h in nodes_of(&self.bonds, &self.bond_lists, self.g_nodes[g].bonds) {
+                self.d_dynamic_root_update(self.bonds[h].d_node);
+            }
+        }
+    }
+
+    /// `DCM2_subdiagram::set_anti_coi(record)` (0xaae7f0) for the member `i`. O(1).
+    ///
+    /// The function acts only for a line (type 1) whose component 0 has a member record (+64 ≥ 0) as its owner. Then
+    /// `DCM2_dm_lines_root` and `relative_alignment` set the byte +120 of the numeric geometry.
+    ///
+    /// # Panics
+    ///
+    /// For such a line: the step is not in the slice.
+    pub fn set_anti_coi(&self, s: &Subdiagram, i: usize) {
+        let r = &s.g[i];
+        assert!(
+            !(self.geometry(r.node).kind.0 == 1 && !r.owned[0] && r.owners[0] >= 0),
+            "set_anti_coi (0xaae7f0) of a line with a member owner is not in the slice"
+        );
+    }
+
+    /// `DCM2_subdiagram::find_dof(record, c)` (0xaa3b90): a component with a different owner gets the column (+16) and
+    /// the fixed type (+40) of the same component of the owner. O(1).
+    ///
+    /// The original takes the angle, scale, and offset components of the owner for those components of the record.
+    /// For a position component (0 and 1 of a point or a circle) the component of the owner has the same number.
+    ///
+    /// # Panics
+    ///
+    /// For a component that is not a position of a point or a circle.
+    pub fn find_dof(&self, s: &mut Subdiagram, i: usize, c: usize) {
+        let r = &s.g[i];
+        if r.owned[c] {
+            return;
+        }
+        assert!(
+            c < 2 && matches!(self.geometry(r.node).kind.0, 0 | 2 | 12),
+            "find_dof (0xaa3b90) of the component {c} of the type {} is not in the slice",
+            self.geometry(r.node).kind.0
+        );
+        let owner = Record::of_index(r.owners[c]).expect("an owner is a record");
+        let (column, fixed) = (s.record(owner).columns[c], s.record(owner).fixed[c]);
+        s.g[i].columns[c] = column;
+        s.g[i].fixed[c] = fixed;
+    }
+
+    /// `DCM2_subdiagram::remove_fixed_equivalence_with(record, start)` (0xabf460) for the slice: the fixed neighbour
+    /// `j` against each fixed neighbour from `start`. O(n) in the fixed neighbours.
+    ///
+    /// A fixed neighbour `k` with no owned component, or that is not a geometry, gives nothing. The other tests ask
+    /// `between_fixed_path_ok`, which the port does not have: the same identity class (+144), the parallel and the
+    /// perpendicular classes of two angular geometries, the concentric class, the equal radius class of two circles,
+    /// and the ellipses and the sets.
+    ///
+    /// # Panics
+    ///
+    /// If a test of `between_fixed_path_ok` (0xab0950 and the others) is necessary, and for a set or a geometry that
+    /// is not a geometry at `j`.
+    pub fn remove_fixed_equivalence_with(&self, s: &Subdiagram, j: usize, start: usize) {
+        let a = s.fixed[j].node;
+        let bits = self.geometry(a).type_bit;
+        assert!(
+            bits & (NOT_GEOMETRY_BITS | SET_TYPE_BITS) == 0,
+            "remove_fixed_equivalence_with (0xabf460) of a set or a geometry that is not a geometry is not in the slice"
+        );
+        for k in start..s.fixed.len() {
+            let r = &s.fixed[k];
+            let b = r.node;
+            if self.geometry(b).type_bit & NOT_GEOMETRY_BITS != 0 || !r.owned.iter().any(|&o| o) {
+                continue;
+            }
+            let class = self.g_nodes[a].identity_class;
+            assert!(
+                !(class > 0 && self.g_nodes[b].identity_class == class),
+                "between_fixed_path_ok of an identity (remove_fixed_equivalence_with, 0xabf460) is not in the slice"
+            );
+            let c = angle_component(self.geometry(b).kind);
+            let angle_owned = usize::try_from(c)
+                .ok()
+                .is_some_and(|c| r.owned.get(c).copied().unwrap_or(false));
+            assert!(
+                !(self.an_angular_geometry(b)
+                    && angle_owned
+                    && (self.same_parallel_class(b, a) || self.perpendicular_classes(b, a))),
+                "between_fixed_path_ok of an angle (remove_fixed_equivalence_with, 0xabf460) is not in the slice"
+            );
+            assert!(
+                !(a_concentric_type(self.geometry(b).kind.0) && r.owned[0] && self.concentric_classes(b, a)),
+                "between_fixed_path_ok of a centre (remove_fixed_equivalence_with, 0xabf460) is not in the slice"
+            );
+            let (ta, tb) = (self.geometry(a).kind.0, self.geometry(b).kind.0);
+            assert!(
+                !(ta == 2 && tb == 2 && self.equal_radius_classes(a, b)),
+                "between_fixed_path_ok of a radius (remove_fixed_equivalence_with, 0xabf460) is not in the slice"
+            );
+            assert!(
+                ta != 3 && self.geometry(b).type_bit & SET_TYPE_BITS == 0,
+                "remove_fixed_equivalence_with (0xabf460) of an ellipse or a set is not in the slice"
+            );
+        }
+    }
+
+    /// `DCM2_subdiagram::remove_equivalence_with(record, start, a3, a4)` (0xac0da0) for the slice: the record `a`
+    /// against each member from `start`. With `measure` (a3 and a4 not null), the result is the pair (a4, a3), and
+    /// nothing changes. O(n) in the members, plus the path search.
+    ///
+    /// For each member `i` that is a geometry and has an owned component:
+    ///
+    /// 1. Without `measure`, the same identity class (+144) asks `can_make_identical` (0xaadd20).
+    /// 2. Two angular geometries with the angle component of the member owned ask the parallel and the
+    ///    perpendicular classes (`sufficient_path`, then the a3 value or `make_geometries_parallel`).
+    /// 3. With `measure`, nothing more. Else (LABEL_73): a concentric geometry with the component 0 owned and the
+    ///    same concentric class (+152) asks `equivalence_path_between(a, member, 1)`. With one member, a path makes
+    ///    the member concentric ([`Self::make_concentric`]), sets +178, and gives the components 0 and 1 the owners
+    ///    of `a`. The member record +88 gets `a`.
+    /// 4. LABEL_74: two circles with the same equal radius class ask `path_enforcing_equivalence`. Ellipses and sets
+    ///    have their own steps.
+    ///
+    /// The g node +120 is the base `DCM2_g_node_data`: slot 96 (`offset_node`) gives false, and slot 104 gives the g
+    /// node (+8 of the data). The record +60 is 0 and the byte +368 is clear.
+    ///
+    /// # Panics
+    ///
+    /// For each step that asks a function that the port does not have: `remove_no_geometry_equivalence_with`,
+    /// `remove_set_equivalence_with`, `can_make_identical`, the parallel and the perpendicular steps,
+    /// `concentric_set_solved`, `path_enforcing_equivalence`, the ellipses, the sets, and "use best code".
+    pub fn remove_equivalence_with(
+        &mut self,
+        s: &mut Subdiagram,
+        a: Record,
+        start: usize,
+        measure: bool,
+    ) -> (bool, f64) {
+        let a_node = s.record(a).node;
+        let bits = self.geometry(a_node).type_bit;
+        if bits & NOT_GEOMETRY_BITS != 0 {
+            assert!(
+                measure,
+                "remove_no_geometry_equivalence_with (remove_equivalence_with, 0xac0da0) is not in the slice"
+            );
+            return (false, 0.0);
+        }
+        assert!(
+            bits & SET_TYPE_BITS == 0,
+            "remove_set_equivalence_with (remove_equivalence_with, 0xac0da0) is not in the slice"
+        );
+        assert!(
+            s.g.iter().chain(&s.fixed).all(|r| r.children == 0),
+            "the record +60 (remove_equivalence_with, 0xac0da0) is not in the slice"
+        );
+        for i in start..s.g.len() {
+            let member = s.g[i].node;
+            if self.geometry(member).type_bit & NOT_GEOMETRY_BITS != 0 || !s.g[i].owned.iter().any(|&o| o) {
+                continue;
+            }
+            let class = self.g_nodes[a_node].identity_class;
+            assert!(
+                measure || !(class > 0 && self.g_nodes[member].identity_class == class),
+                "can_make_identical (remove_equivalence_with, 0xac0da0) is not in the slice"
+            );
+            let c = angle_component(self.geometry(member).kind);
+            let angle_owned = usize::try_from(c)
+                .ok()
+                .is_some_and(|c| s.g[i].owned.get(c).copied().unwrap_or(false));
+            if self.an_angular_geometry(member) && self.an_angular_geometry(a_node) && angle_owned {
+                // Slot 104 of the two g node data gives the two different g nodes.
+                assert!(
+                    !(self.same_parallel_class(member, a_node) || self.perpendicular_classes(member, a_node)),
+                    "the parallel and the perpendicular steps of remove_equivalence_with (0xac0da0) are not in the slice"
+                );
+            }
+            if measure {
+                continue;
+            }
+            self.concentric_step(s, a, i);
+            self.equal_radius_step(s, a, i);
+        }
+        (false, 0.0)
+    }
+
+    /// LABEL_73 of `remove_equivalence_with` (0xac0da0): the member `i` gets the centre of the record `a`. O(b) in
+    /// the bonds of `a`.
+    fn concentric_step(&mut self, s: &mut Subdiagram, a: Record, i: usize) {
+        let (a_node, member) = (s.record(a).node, s.g[i].node);
+        if !(a_concentric_type(self.geometry(member).kind.0)
+            && s.g[i].owned[0]
+            && self.concentric_classes(member, a_node))
+        {
+            return;
+        }
+        let (ta, tm) = (self.geometry(a_node).kind.0, self.geometry(member).kind.0);
+        assert!(
+            !self.globals.use_best_code,
+            "the concentric step of remove_equivalence_with (0xac0da0) with \"use best code\" is not in the slice"
+        );
+        if (ta == 2 && tm == 12) || (ta == 12 && tm == 2) {
+            return;
+        }
+        if !self.equivalence_path_between(s, a_node, member, CONCENTRIC_BOND) {
+            return;
+        }
+        assert!(
+            s.g.len() == 1,
+            "concentric_set_solved (remove_equivalence_with, 0xac0da0) is not in the slice"
+        );
+        self.make_concentric(member, a_node);
+        s.modified = true;
+        let owners = [s.record(a).owners[0], s.record(a).owners[1]];
+        s.set_owner(Record::Member(i), 0, owners[0]);
+        s.set_owner(Record::Member(i), 1, owners[1]);
+        s.g[i].concentric_to = s.record(a).index;
+    }
+
+    /// LABEL_74 of `remove_equivalence_with` (0xac0da0): two circles with the same equal radius class. O(1).
+    fn equal_radius_step(&self, s: &Subdiagram, a: Record, i: usize) {
+        let (a_node, member) = (s.record(a).node, s.g[i].node);
+        let (ta, tm) = (self.geometry(a_node).kind.0, self.geometry(member).kind.0);
+        assert!(
+            !(ta == 2 && tm == 2 && s.g[i].owned[2] && self.equal_radius_classes(a_node, member)),
+            "path_enforcing_equivalence (remove_equivalence_with, 0xac0da0) is not in the slice"
+        );
+        assert!(
+            ta != 3 && self.geometry(member).type_bit & SET_TYPE_BITS == 0,
+            "the ellipse and set steps of remove_equivalence_with (0xac0da0) are not in the slice"
+        );
+    }
+
+    /// `DCM2_subdiagram::equivalence_path_between(from, to, bond_type, flag, null, false, true)` (0xab3560 and the part
+    /// 0xab2bc0) for a direct bond. O(b) in the bonds of `from`.
+    ///
+    /// Each bond of `from` (the list +168) whose d node has the bit `bond_type` in its property bits (+284) is a
+    /// candidate. The other end must have a record. For a member `from` (+64 > 0), a passive bond (+52) needs an
+    /// active pair, the coincident bit or the concentric type, and a member at the other end. The v record of the d
+    /// node (slot 824) must be `required` and not `partially_occ`. `directed` (slot 656) of a plain d node is false,
+    /// and the byte +368 is clear. A set at the other end does not count for the bond types 0 to 2 and 4 to 6. The
+    /// result is `true` if the other end is `to`.
+    ///
+    /// # Panics
+    ///
+    /// For a candidate bond to a different node (the recursion), for a d node with no v record (slot 2096), and if no
+    /// bond gives a result (LABEL_20, the walk of the children).
+    pub fn equivalence_path_between(&self, s: &Subdiagram, from: Id<GNode>, to: Id<GNode>, bond_type: i32) -> bool {
+        let from_record = s
+            .record_of(from)
+            .expect("the start of equivalence_path_between has a record");
+        let from_member = s.record(from_record).index > 0;
+        for h in nodes_of(&self.bonds, &self.bond_lists, self.g_nodes[from].bonds) {
+            let d = self.bonds[h].d_node;
+            if (self.d_nodes[d].properties >> bond_type) & 1 == 0 {
+                continue;
+            }
+            let pair = self.bonds[h].pair.expect("a bond of a d node has a pair");
+            let other = self.bonds[pair].g_node;
+            let other_record = s.record_of(other);
+            if from_member {
+                let node = &self.d_nodes[d];
+                let other_member = other_record.is_some_and(|r| s.record(r).index > 0);
+                if self.bonds[h].passive
+                    && (self.bonds[pair].passive || (node.flags & 1 == 0 && node.kind.0 != 2) || !other_member)
+                {
+                    continue;
+                }
+            } else if other_record.is_none() {
+                continue;
+            }
+            let v = s.v.iter().find(|r| r.node == VNode::D(d)).expect(
+                "a d node with no v record (slot 2096, equivalence_path_between, 0xab2bc0) is not in the slice",
+            );
+            if !super::process::required(v) || v.partially_occ() {
+                continue;
+            }
+            let set = other_record.is_some_and(|r| self.geometry(s.record(r).node).type_bit & SET_TYPE_BITS != 0);
+            if (bond_type & !4) <= 2 && set {
+                continue;
+            }
+            assert!(
+                other == to,
+                "the recursion of equivalence_path_between (0xab2bc0) is not in the slice"
+            );
+            return true;
+        }
+        panic!("the end of equivalence_path_between (0xab2bc0, LABEL_20) is not in the slice");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::numeric::subdiagram::tests::{free_angle_lines, tangent_circles};
+
+    #[test]
+    fn a_record_index_gives_the_member_or_the_fixed_neighbour() {
+        assert_eq!(Record::of_index(0), None);
+        assert_eq!(Record::of_index(1), Some(Record::Member(0)));
+        assert_eq!(Record::of_index(3), Some(Record::Member(2)));
+        assert_eq!(Record::of_index(-1), Some(Record::Fixed(0)));
+        assert_eq!(Record::of_index(-2), Some(Record::Fixed(1)));
+    }
+
+    #[test]
+    fn the_concentric_types_are_the_point_the_circles_the_ellipse_and_17() {
+        let types: Vec<i32> = (0..30).filter(|&t| a_concentric_type(t)).collect();
+        assert_eq!(types, [0, 2, 3, 12, 17]);
+    }
+
+    /// The subdiagram of the circle 2 alone, with the fixed line 1 and the fixed point 4, as in `seek_numerical` of
+    /// `o4_tangent_circles`: the concentric 15 moves the circle 2 onto the point 4, and the centre components of the
+    /// circle get the owner of the point 4.
+    #[test]
+    fn the_concentric_point_gives_the_centre_of_the_circle() {
+        let (mut s, [l1, c2, _, p4], d, [r11, _]) = tangent_circles();
+        let mut sub = Subdiagram::new(c2, true);
+        s.collect_members(&mut sub);
+        sub.g.retain(|r| r.node == c2);
+        sub.v
+            .retain(|r| matches!(r.node, VNode::D(x) if x == d[0] || x == d[3]) || r.node == VNode::R(r11));
+        s.estimate_size(&mut sub);
+        s.init_numerics(&mut sub);
+        assert_eq!(sub.fixed.iter().map(|r| r.node).collect::<Vec<_>>(), [l1, p4]);
+        s.geometry_mut(c2).cached = Some(GeometryValue::Circle {
+            centre: Vec2::new(0.0, 1.2),
+            radius: 1.0,
+        });
+        assert!(s.equivalence_path_between(&sub, p4, c2, CONCENTRIC_BOND));
+        // The fixture has no partition, thus no concentric class: nothing changes.
+        let before = sub.clone();
+        s.remove_equivalences(&mut sub);
+        assert_eq!(sub, before);
+        // `prune` gives the circle 2 and the point 4 one concentric class (+152).
+        s.g_nodes[c2].classes[1] = 5;
+        s.g_nodes[p4].classes[1] = 5;
+        s.remove_equivalences(&mut sub);
+        assert_eq!(sub.g[0].owners, [-2, -2, 1]);
+        assert_eq!(sub.g[0].owned, [false, false, true]);
+        assert_eq!(sub.g[0].concentric_to, -2);
+        assert!(sub.modified);
+        assert_eq!(s.centre_value(c2), Vec2::new(0.0, 1.0));
+        assert!(sub.fixed.iter().all(|r| r.owned.iter().all(|&o| o)));
+    }
+
+    /// The free angle lines have no equivalence: the records keep their owners.
+    #[test]
+    fn the_free_angle_lines_keep_their_owners() {
+        let (mut s, [_, l2, ..], _) = free_angle_lines();
+        let mut sub = Subdiagram::new(l2, false);
+        s.collect_members(&mut sub);
+        s.estimate_size(&mut sub);
+        s.init_numerics(&mut sub);
+        let before = sub.clone();
+        s.remove_equivalences(&mut sub);
+        assert_eq!(sub, before);
+    }
+
+    /// The class tests: the perpendicular classes have the sum 0, and the equal radius classes are equal.
+    #[test]
+    fn the_perpendicular_and_the_equal_radius_classes() {
+        let (mut s, [l1, c2, c3, p4], _, _) = tangent_circles();
+        assert!(!s.perpendicular_classes(l1, p4) && !s.equal_radius_classes(c2, c3));
+        s.g_nodes[l1].classes[0] = 4;
+        s.g_nodes[p4].classes[0] = -4;
+        s.g_nodes[c2].classes[2] = 6;
+        s.g_nodes[c3].classes[2] = 6;
+        s.g_nodes[p4].classes[2] = 6;
+        assert!(s.perpendicular_classes(l1, p4) && s.equal_radius_classes(c2, c3));
+        assert!(!s.equal_radius_classes(c2, p4));
+    }
+
+    /// `set_anti_coi` of a line whose component 0 has a member owner is not in the slice. `find_dof` copies the
+    /// column and the fixed type of the owner.
+    #[test]
+    fn set_anti_coi_of_a_line_and_find_dof() {
+        let (sub_s, [_, l2, p3, _], _) = free_angle_lines();
+        let mut sub = Subdiagram::new(l2, false);
+        sub_s.collect_members(&mut sub);
+        sub_s.estimate_size(&mut sub);
+        sub_s.init_numerics(&mut sub);
+        let line = sub.g.iter().position(|r| r.node == l2).expect("the line 2");
+        let point = sub.g.iter().position(|r| r.node == p3).expect("the point 3");
+        sub_s.set_anti_coi(&sub, line);
+        sub.g[point].columns = vec![7, 8];
+        sub.g[point].fixed = vec![2, 3];
+        let owner = sub.g[point].index;
+        let mut copy = sub.clone();
+        copy.g.push(copy.g[point].clone());
+        let last = copy.g.len() - 1;
+        copy.set_owner(Record::Member(last), 1, owner);
+        sub_s.find_dof(&mut copy, last, 1);
+        assert_eq!((copy.g[last].columns[1], copy.g[last].fixed[1]), (8, 3));
+        sub.set_owner(Record::Member(line), 0, owner);
+        let panic = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| sub_s.set_anti_coi(&sub, line)));
+        assert!(panic.is_err());
+    }
+
+    /// `make_concentric` moves the circle 3 onto the centre of the circle 2.
+    #[test]
+    fn make_concentric_moves_the_centre() {
+        let (mut s, [_, c2, c3, _], _, _) = tangent_circles();
+        s.make_concentric(c3, c2);
+        assert_eq!(s.centre_value(c3), s.centre_value(c2));
+    }
+}

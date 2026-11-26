@@ -70,6 +70,7 @@
 pub mod cache;
 pub mod children;
 pub mod compute;
+pub mod equivalence;
 pub mod jiggle;
 pub mod newton;
 pub mod node;
