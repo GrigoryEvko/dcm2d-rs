@@ -49,6 +49,10 @@ pub struct Geometry {
     /// +424 and direction +440, circle centre +424 and radius +440). `None` for a geometry with no cache
     /// (`DCM2_geometry_base`, or a plain `DCM2_geometry` when option 10000 is off).
     pub cached: Option<GeometryValue>,
+    /// The flag word +372. The constructor writes 0. The bits 1 to 3 hold the cached answer of
+    /// `circle_allow_inversion` (`cache_allow_circle_inversion`, 0x5bb9e0), and the circle refresh with `all`
+    /// clears them (0x5b88f0).
+    pub flags_372: u32,
 }
 
 impl Geometry {
@@ -81,6 +85,7 @@ impl Geometry {
             internal: false,
             slots: TransformSlots::default(),
             cached,
+            flags_372: 0,
         }
     }
 
@@ -148,6 +153,22 @@ pub struct GNode {
     pub array_index: i32,
     /// The value of the s index data (the 16-byte block at +256, its +0): `set_s_index_by_value`
     pub s_index: f64,
+    /// The list of the radius bonds (+176): `None` until `verify_hr_list` (0x5e4450) makes it for the first r node
+    pub radius_bonds: Option<Id<NodeList<RadiusBond>>>,
+    /// The counters of the list of the radius bonds (+176, its +16 and +20). They stay 0 while the list is null.
+    pub radius_bond_counts: BondCounts,
+    /// The r nodes of the application v list (`DCM2_g_node_origins` at +240), in the order of the adds. The original
+    /// keeps the d nodes and the r nodes in one vector (0x279380). The port keeps the r nodes here and the d nodes in
+    /// [`Self::app_d_nodes`]. Each add takes the next number of one counter (manager +40) before it adds the node.
+    /// Thus the order across the two kinds is the order of the creation numbers.
+    pub app_r_nodes: Vec<Id<RNode>>,
+    /// The integer of the node (`DCM2_node` +48) that `DCM2_global_data::reserve_ints` lends to one user at a time.
+    /// `partition()` writes the partition number of the group here, and `move_partitioned` writes 0 again.
+    /// `add_identicals` uses it as a counter and writes 0 at its end. `jiggle_resolved_list` writes the numerator of
+    /// the jiggler into it, and `DCM2_g_node_list::reset_int` writes 0.
+    pub number: i32,
+    /// The walk flag of `partition()` (a bit of +32 that a `DCM2_flag` reserves): the flood fill has found the node
+    pub walk: bool,
     /// The root number of the node: `DCM2_g_node::root_number` (0x5e4430), that is `DCM2_roots::current` of the
     /// roots at +128. The slice has no inequality, thus one combination of supports and one root. −1 means that
     /// the node has no root, and the compute does nothing.
@@ -183,6 +204,11 @@ impl GNode {
             resolvable_type: 0,
             array_index: -1,
             s_index: 0.0,
+            radius_bonds: None,
+            radius_bond_counts: BondCounts::default(),
+            app_r_nodes: Vec::new(),
+            number: 0,
+            walk: false,
             root_number: 0,
         }
     }
@@ -228,6 +254,10 @@ pub struct DNode {
     pub status: i32,
     /// The two previous public statuses (+220, +224)
     pub previous_status: [i32; 2],
+    /// The integer of the node (+48): the partition number that `partition()` writes, as for [`GNode::number`]
+    pub number: i32,
+    /// The walk flag of `partition()` (a bit of +32), as for [`GNode::walk`]
+    pub walk: bool,
     /// The circle roots of chirality 0 and 1 (+240, +244): `circle_root(0)` and `circle_root(1)`. The constructor
     /// writes 0.
     pub circle_roots: [i32; 2],
@@ -257,6 +287,82 @@ pub struct Bond {
 }
 
 impl Linked for Bond {
+    fn links(&self) -> &Links<Self> {
+        &self.links
+    }
+    fn links_mut(&mut self) -> &mut Links<Self> {
+        &mut self.links
+    }
+}
+
+/// A radius node: `DCM2_r_node` (0x100 bytes, constructor 0x9401d0, vtable 0xe0fa80). It holds a constraint on
+/// one geometry, for example `DCM_RADIUS`, and comes from `DCM_add_r`.
+#[derive(Debug)]
+pub struct RNode {
+    /// The list fields (+8, +16, +24): the list is the radius list of the partition (+160)
+    pub links: Links<RNode>,
+    /// The application pointer (the dimension data +24)
+    pub app: AppPtr,
+    /// The data of the constraint (+112). It has one end, thus no half space and no normal alignment.
+    pub data: DimensionData,
+    /// The radius bond (+120): the `DCM2_hr_node` in the list at g node +176
+    pub bond: Id<RadiusBond>,
+    /// The constraint type (+236)
+    pub kind: ConstraintKind,
+    /// The geometry node of the constraint (+240)
+    pub g_node: Id<GNode>,
+    /// The creation number (`DCM2_v_node` +148): the counter at manager globals +40 after its increment
+    pub creation_number: i32,
+    /// The internal statuses of the s node (+72, +76, +80). The constructor writes 16 (`UNKNOWN`).
+    pub s_status: [i32; 3],
+    /// The rigidity bit (v node +232 bit 0): `set_rigidity`
+    pub rigid: bool,
+    /// The public status (`DCM2_v_node` +216), a `d_node_status`. The constructor writes 0.
+    pub status: i32,
+    /// The two previous public statuses (+220, +224)
+    pub previous_status: [i32; 2],
+}
+
+impl RNode {
+    /// `DCM2_r_node::fixing()` (slot 155, 0x287ac0): `false` for a plain r node. Only a lock r node
+    /// (`DCM2_lock_r_node`, the types 32 to 34) can fix its geometry, and the slice has no lock r node.
+    #[must_use]
+    pub const fn fixing(&self) -> bool {
+        false
+    }
+}
+
+impl Linked for RNode {
+    fn links(&self) -> &Links<Self> {
+        &self.links
+    }
+    fn links_mut(&mut self) -> &mut Links<Self> {
+        &mut self.links
+    }
+}
+
+/// A node with dimension data: `DCM2_v_node`, the base class of the d node and the r node.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum VNode {
+    /// A dimension node from `add_d`
+    D(Id<DNode>),
+    /// A radius node from `add_r`
+    R(Id<RNode>),
+}
+
+/// A radius bond: `DCM2_hr_node` (0x40 bytes, constructor 0x61e050). Each r node has one, in the list at g node
+/// +176 of its geometry node.
+#[derive(Debug)]
+pub struct RadiusBond {
+    /// The list fields: the list is the list of the radius bonds of the geometry node (g node +176)
+    pub links: Links<RadiusBond>,
+    /// The geometry node of the list (the list +24 in the original)
+    pub g_node: Id<GNode>,
+    /// The r node (+56): `DCM2_hr_node::radius_node`
+    pub r_node: Id<RNode>,
+}
+
+impl Linked for RadiusBond {
     fn links(&self) -> &Links<Self> {
         &self.links
     }

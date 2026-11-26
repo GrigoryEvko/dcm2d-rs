@@ -61,8 +61,9 @@ impl<F: Application> System<F> {
     ///
     /// Bit 1 refreshes the geometry of the unknown list, the resolved list, and the unresolved list, in this
     /// order, each from its head. The cache optimiser updates each creation number once. Bit 2 refreshes the
-    /// dimension list from its head. Bits 4 and 8 change nothing for the nodes of the slice. If a bit of 15 is
-    /// set, the cache status becomes 1 at the end.
+    /// dimension list, then the radius list (+160), each from its head. The PGM d list (+2392) is empty. Bits 4 and
+    /// 8 change nothing for the nodes of the slice. If a bit of 15 is set, the cache status becomes 1 at the end.
+    /// O(n) nodes.
     pub fn refresh_partition(&mut self, p: Id<Partition>, call: ManagerCall, mask: u32) {
         let full = self.do_full_update(p, call);
         let opts = Self::update_options(call);
@@ -84,6 +85,11 @@ impl<F: Application> System<F> {
             let list = self.partitions[p].dimensions;
             for node in nodes_of(&self.d_nodes, &self.d_lists, list) {
                 self.update_d_cache(node, full);
+            }
+            if let Some(list) = self.partitions[p].radii {
+                for node in nodes_of(&self.r_nodes, &self.r_lists, list) {
+                    self.update_r_cache(node, full);
+                }
             }
         }
         if mask & 4 != 0 || mask & 8 != 0 {
@@ -131,6 +137,49 @@ mod tests {
             ]
         );
         assert_eq!(s.globals.cache_status, 1);
+    }
+
+    #[test]
+    fn the_radius_list_comes_after_the_dimension_list() {
+        let mut app = TestApp::default();
+        app.shapes.insert(1, Shape::Point([0.0, 0.0]));
+        app.shapes.insert(2, Shape::Circle([3.0, 0.0], 1.0));
+        app.dimensions.insert(9, (DType::Distance, 4.0));
+        app.dimensions.insert(10, (DType::Radius, 2.0));
+        let mut s = System::new(app, 1.0e-8, 1000.0);
+        let p = s.add_g(AppPtr::from_addr(1)).expect("a point");
+        let c = s.add_g(AppPtr::from_addr(2)).expect("a circle");
+        s.add_r(AppPtr::from_addr(10), c).expect("a radius");
+        s.add_d(AppPtr::from_addr(9), p, c).expect("a distance");
+        s.app.take_log();
+        let main = s.main;
+        s.refresh_partition(main, ManagerCall::EVALUATE, 15);
+        assert_eq!(
+            s.app.take_log(),
+            [
+                "circle_center(2)",
+                "circle_radius(2)",
+                "point_point(1)",
+                "directed_distance(9)",
+                "dimension_rigid(9)",
+                "dimension_value(9)",
+                "dimension_rigid(10)",
+                "dimension_value(10)"
+            ]
+        );
+        // The refresh that is not full reads only the geometry and the values.
+        s.partitions[main].last_command = 1;
+        s.refresh_partition(main, ManagerCall::RE_EVALUATE, 15);
+        assert_eq!(
+            s.app.take_log(),
+            [
+                "circle_center(2)",
+                "circle_radius(2)",
+                "point_point(1)",
+                "dimension_value(9)",
+                "dimension_value(10)"
+            ]
+        );
     }
 
     #[test]

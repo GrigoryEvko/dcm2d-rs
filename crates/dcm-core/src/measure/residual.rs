@@ -59,6 +59,17 @@ pub(crate) const fn centre(g: &GeometryValue) -> Option<Vec2> {
     }
 }
 
+/// The position of a geometry: slot 169, `value(true)` (`DCM2_geometry::value`, 0x5b0f50). A point gives its
+/// position, a circle its centre, and a line its base point (`line_base_point`, 0x5b7960).
+#[must_use]
+pub(crate) const fn position(g: &GeometryValue) -> Vec2 {
+    match *g {
+        GeometryValue::Point { position } => position,
+        GeometryValue::Circle { centre, .. } => centre,
+        GeometryValue::Line { point, .. } => point,
+    }
+}
+
 /// The radius of a circle (slot 54), or `None` for a geometry with no radius capability.
 ///
 /// The original tests the capability bits at +28 with the mask 0x404, which holds the types 2 and 12 (notes
@@ -303,11 +314,11 @@ pub fn dm_residual(g1: &GeometryValue, g2: &GeometryValue, kind: ConstraintKind,
 
 /// Return the measure of the minimum row of a subdiagram: `DCM2_derivatives::dm_minimum_residual` (0x3ed5b0).
 ///
-/// The measure is `(c1 − c2)·(c1 − c2)` with the centres (slot 169). A line gives the point (0, 0) here: the
-/// original calls slot 169 of the line, which this port does not read.
+/// The measure is `(c1 − c2)·(c1 − c2)` with the positions of slot 169. For a line, slot 169 gives its base
+/// point (the oracle measured this).
 #[must_use]
 pub fn dm_minimum_residual(g1: &GeometryValue, g2: &GeometryValue) -> f64 {
-    let d = centre(g1).unwrap_or_default() - centre(g2).unwrap_or_default();
+    let d = position(g1) - position(g2);
     d.dot(d)
 }
 

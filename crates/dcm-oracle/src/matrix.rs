@@ -173,6 +173,8 @@ mod names {
     pub const FROM_SVD: &str = "_ZN6DCubed4dcm26matrix2v132solve_general_linear_from_nr_svdERKNS2_6matrixERKNS0_7utility2v16vectorIdLi16EEES5_SB_RS9_";
     /// `DCM2_solve_degenerate_linear(matrix const&, vector const&, vector&, DCM2_manager_globals*, DCM2_g2_globals*)`
     pub const DEGENERATE: &str = "_Z28DCM2_solve_degenerate_linearRKN6DCubed4dcm26matrix2v16matrixERKNS0_7utility2v16vectorIdLi16EEERS9_P20DCM2_manager_globalsP15DCM2_g2_globals";
+    /// `d3_stl::sort<reverse_iterator<double *>, less<double>>(first, last)`, the clone with two iterator pointers
+    pub const SORT: &str = "_ZN6DCubed4dcm26d3_stl2v14sortISt16reverse_iteratorIPdESt4lessIdEEEvT_S9_T0_.isra.0";
 }
 
 /// The matrix functions of the original.
@@ -216,6 +218,8 @@ pub struct Matrices {
     from_svd: FromSvdFn,
     /// [`names::DEGENERATE`]
     degenerate: DegenerateFn,
+    /// [`names::SORT`]: the two arguments point to the base pointers of the two reverse iterators
+    sort: unsafe extern "C" fn(*const *mut f64, *const *mut f64),
 }
 
 /// A `matrix` of the original. The drop calls the destructor of the original.
@@ -475,6 +479,7 @@ impl Matrices {
                 svd: l.function(names::SVD)?,
                 from_svd: l.function(names::FROM_SVD)?,
                 degenerate: l.function(names::DEGENERATE)?,
+                sort: l.function(names::SORT)?,
             })
         }
     }
@@ -839,5 +844,18 @@ impl Matrices {
             cholesky_failed: false,
             x: x.values(),
         }
+    }
+
+    /// Sort the values with `d3_stl::sort` over the reverse iterators of the array, as the degenerate solve does.
+    ///
+    /// # Safety
+    ///
+    /// The same as [`Matrices::matrix`].
+    pub unsafe fn sort_descending(&self, values: &mut [f64]) {
+        let range = values.as_mut_ptr_range();
+        let (first, last) = (range.end, range.start);
+        // SAFETY: `first` is the base of `rbegin` (the end of the array) and `last` the base of `rend` (its start). The
+        // sort reads and writes only the values between them.
+        unsafe { (self.sort)(&raw const first, &raw const last) };
     }
 }

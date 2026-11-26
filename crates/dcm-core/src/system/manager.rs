@@ -11,6 +11,7 @@ use super::nodes::GNode;
 use super::refresh::ManagerCall;
 use super::{Partition, System};
 use crate::model::arena::Id;
+use crate::model::view::ApplyState;
 use crate::options::keys;
 
 /// The mask of `update_cache` in `evaluate_internal` and `re_evaluate_internal`: all four parts of the refresh.
@@ -247,27 +248,6 @@ impl<F: Application> System<F> {
         unimplemented!("the re-evaluation of a partition: the tasks S.4, K.4, L.3 to L.6, S.2, and S.3");
     }
 
-    /// `DCM2_idim_sys_manager::partition()` (0x6ac5a0): the division of the main partition into its components.
-    ///
-    /// With an empty repartition stack and an empty main partition, the original only calls
-    /// `update_partition_solve_sigs`, which gives no callback (notes section 110.3, step 1).
-    ///
-    /// # Panics
-    ///
-    /// In all other cases: the division moves the nodes into new partitions and changes the order of the lists.
-    /// Task K.3 ports it.
-    fn partition(&mut self) {
-        let main = &self.partitions[self.main];
-        let main_empty = [main.unknown, main.resolved, main.unresolved]
-            .iter()
-            .all(|&list| self.g_lists[list].is_empty())
-            && self.d_lists[main.dimensions].is_empty();
-        assert!(
-            self.repartition.is_empty() && main_empty,
-            "partition() with nodes in the main partition comes with task K.3"
-        );
-    }
-
     /// The solve of one partition: the `Evaluator` task and `DCM2_idimension_system::evaluate` (0x64f570, notes
     /// section 26.2).
     ///
@@ -275,10 +255,20 @@ impl<F: Application> System<F> {
     /// the compute branch of option 17703, then `check_constraints_satisfied(2)`, `set_solved_statuses`,
     /// `position_soft_references`, `tidy_up`, and `reset_changed_status`.
     ///
+    /// The compute branches and the status steps (0x64f570, the decompiled lines 68 thru 98) are
+    /// [`Self::compute_and_statuses`] with the flag, no second call of the step handlers, the pre-jiggle state 5,
+    /// and the last status 0 of the full path of `prepare`. Then the bytes +2805 = 0 and +2806 = 1,
+    /// `reset_changed_status(false, false)`, the user abort test without a reset, and the byte +2786 = 1. The
+    /// manager byte +1120 = 0 has no reader in the port.
+    ///
+    /// Differences from section 26.1 of the notes (`re_evaluate_compute`): `evaluate` does not call
+    /// `initialise_step_handlers` again in the branches, its pre-jiggle state is always 5, and it calls
+    /// `reset_changed_status(false, false)`.
+    ///
     /// # Panics
     ///
-    /// At `resolve_geometries`: the plan comes with the tasks L.3 to L.6, the compute with S.2 and K.1, and the
-    /// statuses and `tidy_up` with S.3.
+    /// At `resolve_geometries`: the plan comes with the tasks L.3 to L.6, and the compute with task S.2. A failed
+    /// step calls `clean_up_abort`, which comes with task K.2.
     pub fn evaluate_partition(&mut self, p: Id<Partition>, mode: SolvingMode) {
         if !self.evaluate_prepare(p, mode as i32, &[]) {
             return;
@@ -287,7 +277,22 @@ impl<F: Application> System<F> {
         if !self.evaluate_initialise(p, &[]) {
             return;
         }
-        unimplemented!("the compute of a partition and its statuses: the tasks S.2, K.1, and S.3");
+        let branches = super::statuses::ComputeBranches {
+            flag: true,
+            step_handlers: false,
+            pre_jiggle_state: ApplyState(5),
+            last: false,
+        };
+        assert!(
+            self.compute_and_statuses(p, branches),
+            "clean_up_abort comes with task K.2"
+        );
+        let partition = &mut self.partitions[p];
+        partition.stale = false;
+        partition.evaluated = true;
+        self.reset_changed_status(p, false, false);
+        self.user_abort(false);
+        self.partitions[p].jiggle_mode = true;
     }
 
     /// `DCM2_idimension_system::resolve_geometries(n, list, 0, 0, 0)` (0x64f210, notes section 29): the plan.

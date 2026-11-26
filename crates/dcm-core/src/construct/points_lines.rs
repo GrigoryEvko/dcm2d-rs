@@ -65,7 +65,7 @@ pub fn r_p_p(b: &mut BondData) -> i32 {
 ///
 /// With p the point, q the point of the line, and d its direction:
 ///
-/// 1. q moves by 1 % of the model size along d when p is nearer than L ([`moved_base`]).
+/// 1. q moves by 1 % of the model size along d when p is nearer than L (`moved_base`).
 /// 2. c = `normalise(p − q) × d`.
 /// 3. If `A > |c|` and the point has a radius: c = `(−(e − q)) × d`, with e the dimension point of the point.
 /// 4. `flag` gets `A > |c|`.
@@ -103,7 +103,7 @@ pub fn r_p_l(b: &mut BondData, flag: Option<&mut bool>) -> i32 {
 ///
 /// With p the point of the line, d its direction, and q the fixed point:
 ///
-/// 1. p moves by 1 % of the model size along d when q is nearer than L ([`moved_base`]).
+/// 1. p moves by 1 % of the model size along d when q is nearer than L (`moved_base`).
 /// 2. c = `normalise(q − p) × d`, and the threshold is A.
 /// 3. If `A > |c|` and the fixed point has a radius: c = `(−(e − p)) × d`, with e the dimension point of the
 ///    fixed point, and the threshold is L.

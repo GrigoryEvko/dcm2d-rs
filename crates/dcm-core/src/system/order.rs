@@ -45,9 +45,10 @@ impl OrderNodes<Id<GNode>> for Facts<'_> {
     fn bond_count(&self, n: &Id<GNode>) -> i32 {
         self.0[*n].bond_counts.0[1]
     }
-    fn second_bond_count(&self, _: &Id<GNode>) -> Option<i32> {
-        // The list at +176 holds the radius bonds of the r nodes (task B.1).
-        None
+    fn second_bond_count(&self, n: &Id<GNode>) -> Option<i32> {
+        // The list at +176 holds the radius bonds of the r nodes. `verify_hr_list` makes it at the first r node.
+        let g = &self.0[*n];
+        g.radius_bonds.map(|_| g.radius_bond_counts.0[1])
     }
     fn variable_value(&self, _: &Id<GNode>) -> Option<f64> {
         None
@@ -103,9 +104,12 @@ impl OrderNodes<Id<GNode>> for Facts<'_> {
 }
 
 impl<F: Application> System<F> {
-    /// `DCM2_idimension_system::order_dcm()` (0x635cc0) for the main partition: the unknown list, then the
-    /// dimension list, sorted by their criteria in the apply-transforms state 0. Manager globals byte +246 is 0,
+    /// `DCM2_idimension_system::order_dcm()` (0x635cc0) for a partition: the unknown list, the dimension list, then
+    /// the radius list, sorted by their criteria in the apply-transforms state 0. Manager globals byte +246 is 0,
     /// thus the criteria decide and the creation numbers break the ties. O(n log n) criteria.
+    ///
+    /// The criterion of two r nodes (`DCM2_r_node::dcm_order_criterion_calc`, 0x93de70) is the criterion of their
+    /// geometry nodes (the list +24 of the radius bond at +120).
     ///
     /// # Panics
     ///
@@ -153,6 +157,20 @@ impl<F: Application> System<F> {
                 order_fn(cn_only, crit, da.creation_number, db.creation_number)
             },
         );
+        if let Some(radii) = self.partitions[p].radii {
+            let g_nodes = &self.g_nodes;
+            sort_in_order_dcm(
+                &mut self.r_nodes,
+                &mut self.r_lists,
+                radii,
+                |_, _| {},
+                |nodes, a, b| {
+                    let (ra, rb) = (&nodes[a], &nodes[b]);
+                    let crit = || g_node_criterion(&Facts(g_nodes), &ra.g_node, &rb.g_node, r.linear, r.angular);
+                    order_fn(cn_only, crit, ra.creation_number, rb.creation_number)
+                },
+            );
+        }
         self.globals.apply_state = saved;
     }
 }
@@ -187,5 +205,56 @@ mod tests {
             .collect();
         assert_eq!(xs, [2.0, 1.0, 0.0]);
         assert_eq!(s.globals.apply_state, ApplyState(1));
+    }
+
+    /// A system with the circles 1, 2, and 3 and the radius dimensions 11 to 14.
+    fn circles(centres: [f64; 3]) -> System<TestApp> {
+        let mut app = TestApp::default();
+        for (a, x) in (1..=3).zip(centres) {
+            app.shapes.insert(a, Shape::Circle([x, 0.0], 1.0));
+        }
+        for a in 11..=14 {
+            app.dimensions.insert(a, (dcm_types::enums::DType::Radius, 1.0));
+        }
+        let mut s = System::new(app, 1.0e-8, 1000.0);
+        for a in 1..=3 {
+            s.add_g(AppPtr::from_addr(a)).expect("a circle");
+        }
+        s
+    }
+
+    /// Return the application pointers of the geometry nodes of a list, from the head.
+    fn pointers(s: &System<TestApp>, nodes: &[Id<GNode>]) -> Vec<usize> {
+        nodes.iter().map(|&g| s.g_nodes[g].geometry.app.addr()).collect()
+    }
+
+    #[test]
+    fn a_circle_with_fewer_radius_bonds_comes_first() {
+        let mut s = circles([0.0; 3]);
+        let main = s.main;
+        let unknown = s.partitions[main].unknown;
+        let ids = nodes_of(&s.g_nodes, &s.g_lists, unknown);
+        assert_eq!(pointers(&s, &ids), [3, 2, 1]);
+        let (c3, c2) = (ids[0], ids[1]);
+        s.add_r(AppPtr::from_addr(11), c3).expect("a radius");
+        s.add_r(AppPtr::from_addr(12), c3).expect("a radius");
+        s.add_r(AppPtr::from_addr(13), c2).expect("a radius");
+        s.order_dcm(main);
+        assert_eq!(pointers(&s, &nodes_of(&s.g_nodes, &s.g_lists, unknown)), [1, 2, 3]);
+    }
+
+    #[test]
+    fn the_radius_list_follows_the_order_of_its_circles() {
+        let mut s = circles([5.0, 0.0, 9.0]);
+        let main = s.main;
+        let ids = nodes_of(&s.g_nodes, &s.g_lists, s.partitions[main].unknown);
+        let (c2, c1) = (ids[1], ids[2]);
+        let r1 = s.add_r(AppPtr::from_addr(11), c1).expect("a radius");
+        let r2 = s.add_r(AppPtr::from_addr(12), c2).expect("a radius");
+        let radii = s.partitions[main].radii.expect("a radius list");
+        assert_eq!(nodes_of(&s.r_nodes, &s.r_lists, radii), [r2, r1]);
+        // The circle 1 at x = 5 has the larger x, thus its r node goes to the head, as the larger point does.
+        s.order_dcm(main);
+        assert_eq!(nodes_of(&s.r_nodes, &s.r_lists, radii), [r1, r2]);
     }
 }

@@ -12,6 +12,13 @@
 //!   `set_propagation_transform`, notes section 56) comes with task G.8. A fixed partner gives no transform.
 //! - The ellipses, the curves, and the offsets come with task B.3. The patterns and the stars come with task B.4.
 //! - The slice has no inequality. Thus each support is active, and `DCM2_computer` computes one time.
+//!
+//! These steps of the original have no stop, because each one would stop each compute. They are open items:
+//!
+//! - `DCM2_dynamic_root_update` (0x439b20) after each success and in `reset_for_compute` (task G.7). The root copy,
+//!   the flags 0x70000, and the half spaces of the dimension data do not change.
+//! - The solve statistic 8 of a failed node (`DCM2_solve_statuses::private_increment`, task K.2).
+//! - `reset_positioned` of `reset_for_compute`: the port does not keep the positioning data.
 
 use d3u::geom::Vec2;
 use dcm_frustum::app::Application;
@@ -896,6 +903,78 @@ impl<F: Application> System<F> {
         }
         self.partitions[p].walked = true;
         complete
+    }
+
+    /// Reset the geometry of a node for a compute: `DCM2_g_node::reset_geometry_for_compute` (0x5918a0).
+    ///
+    /// The t status of the state becomes 2. For a geometry with no type bit of 0xA703800, geometry slot 29
+    /// (`DCM2_geometry::reset_for_compute`, 0x5b4eb0) runs, then `apply_pgm_pre_transform`, which needs a PGM pre
+    /// transform that the slice does not have. The slice ports these states of slot 29:
+    ///
+    /// - 0 and 3: no change.
+    /// - 4: slot 1 becomes `set_inverse(slot 0, E)`. Thus the read of the state 4 (slot 0 ∘ slot 1) starts at the
+    ///   identity, and slot 0 keeps the transform of the last solve. With no rigid concatenation (+336), the
+    ///   function stops there. The manager globals byte +24, the byte +372 of the geometry, and the g2 byte +136
+    ///   are 0 in the slice.
+    ///
+    /// # Panics
+    ///
+    /// For the other states and for a rigid concatenation: they are open items of task S.2.
+    fn reset_geometry_for_compute(&mut self, g: Id<GNode>) {
+        let state = self.globals.apply_state;
+        let k = state.slot();
+        let epsilon = self.globals.resolutions.relative;
+        let node = &mut self.g_nodes[g];
+        node.t_status[k] = TStatus::Exact;
+        if node.geometry.type_bit & NOT_GEOMETRY_BITS != 0 {
+            return;
+        }
+        let slots = &mut node.geometry.slots;
+        match state.0 {
+            0 | 3 => {}
+            4 if slots.rigid.is_none() => slots.slots[1] = slots.slots[0].inverse(epsilon),
+            other => not_ported(
+                &format!("DCM2_geometry::reset_for_compute in the state {other} or with a rigid concatenation"),
+                0x5b_4eb0,
+                "S.2",
+            ),
+        }
+    }
+
+    /// Reset a partition before a compute pass: `DCM2_idimension_system::reset_for_compute(a1)` (0x638420). O(n)
+    /// nodes. The result is always `true`.
+    ///
+    /// The steps of the slice, in sequence:
+    ///
+    /// 1. `DCM2_g_node_list::reset_status` on `resolved_list`: each node gets the status `RESOLVED`.
+    ///    `set_member_statuses` (slot 96, 0x283430) of a plain node has no body.
+    /// 2. [`Self::reset_d_statuses`] on the dimension list. `DCM2_d_node::reset_for_compute(a1)` (0x3fe9c0) then
+    ///    writes the same d status again, and calls `initialise(false, a1)` and `reset_all_locked_help` of the
+    ///    dimension data. These two have no effect with no help point and with the roots kept.
+    /// 3. `reset_geometry_for_compute` and `reset_positioned` on `resolved_list`, then on `unresolved_list`. The
+    ///    PGM path needs the manager globals byte +33, which is 0 in the slice. `reset_positioned` changes data
+    ///    that the port does not keep.
+    /// 4. Outside the states 12 and 13: `DCM2_dynamic_root_update_non_regenerated` on the dimension lists.
+    ///    TODO(task G.7): it is `DCM2_dynamic_root_update` for a geometry that is not regenerated, and the port does
+    ///    not have it (refer to [`Self::dynamic_root_update`]).
+    /// 5. `process_unresolved` (slot 203) writes the status of each node of `unresolved_list` again, with no change.
+    ///
+    /// The conics, the splines, the parametric curves, the snapping, the r and e lists, and the transient bonds
+    /// have no node in the slice.
+    pub fn reset_for_compute(&mut self, p: Id<Partition>, a1: bool) -> bool {
+        let _ = a1;
+        let resolved = self.partitions[p].resolved;
+        let unresolved = self.partitions[p].unresolved;
+        for g in nodes_of(&self.g_nodes, &self.g_lists, resolved) {
+            self.set_g_status(g, RESOLVED);
+        }
+        self.reset_d_statuses(p);
+        for list in [resolved, unresolved] {
+            for g in nodes_of(&self.g_nodes, &self.g_lists, list) {
+                self.reset_geometry_for_compute(g);
+            }
+        }
+        true
     }
 
     /// Compute the plan of a partition: `DCM2_idimension_system::compute_resolved(jiggled, incremental, steps_off)`

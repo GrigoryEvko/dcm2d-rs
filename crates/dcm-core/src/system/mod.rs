@@ -11,12 +11,16 @@
 pub mod compute;
 pub mod dimension_edit;
 pub mod edit;
+pub mod jiggle;
 pub mod manager;
 pub mod nodes;
 pub mod order;
 pub mod output;
+pub mod partition;
 pub mod prepare;
+pub mod radius_edit;
 pub mod refresh;
+pub mod statuses;
 #[cfg(test)]
 pub(crate) mod test_app;
 
@@ -27,7 +31,7 @@ use crate::model::arena::{Arena, Id};
 use crate::model::list::NodeList;
 use crate::model::view::ApplyState;
 use crate::options::Options;
-use nodes::{Bond, DNode, GNode};
+use nodes::{Bond, DNode, GNode, RNode, RadiusBond};
 
 /// The values of the manager globals (`DCM2_manager_globals`, 0x5a6ba0) and of the g2 globals that the slice
 /// reads. Each field gives its offset.
@@ -65,6 +69,9 @@ pub struct Globals {
     pub correct_s_indices_required: bool,
     /// The byte +244 of the manager globals: the full path of `prepare` calls `order_dcm`. The default is 1.
     pub order_in_prepare: bool,
+    /// The size limit of a partition (+256): the g node count of the number rule of `partition()` from the
+    /// eleventh partition. The constructor writes 50, and `DCM2_set_max_partition_size` (0x2afeb0) changes it.
+    pub max_partition_size: i32,
     /// The byte g2 globals +138: it permits the root writes of `DCM2_dimension_data::set_root` and the root copy
     /// of `DCM2_dynamic_root_update`. The partition constructor writes the dword 0x10000 at g2 +136 (0x63f4b1),
     /// thus the byte +138 is 1.
@@ -94,6 +101,7 @@ impl Globals {
             use_best_code: false,
             correct_s_indices_required: false,
             order_in_prepare: true,
+            max_partition_size: 50,
             root_writes: true,
         }
     }
@@ -147,11 +155,46 @@ pub struct Partition {
     pub eqd_resolution_issues: bool,
     /// The byte +2786: the jiggle mode, `value != 1` of option 17703
     pub jiggle_mode: bool,
-    /// The byte +2813: the compute is complete. `compute_resolved` writes 1, and a failed node writes 0.
+    /// `radius_list` (+160). The original makes the list in the constructor. The port makes it at the first
+    /// `add_r` of the partition, thus `None` is an empty list.
+    pub radii: Option<Id<NodeList<RNode>>>,
+    /// The member jiggler (+3232): the constructor (0x63ed40) gives the period 10
+    pub jiggler: jiggle::Jiggler,
+    /// The second jiggler (+3248): `second_jiggler` (0x634bf0) makes it with the period 11 at its first use
+    pub second_jiggler: Option<jiggle::Jiggler>,
+    /// The byte +2812: the jiggle uses the second jiggler
+    pub second_jiggler_active: bool,
+    /// The byte +2813: "compute complete". `compute_resolved` writes it, and `check_constraints_satisfied` reads it.
     pub compute_complete: bool,
+    /// The byte +2785: `set_solved_statuses` (0xb4ca80) writes 1 at its end
+    pub solved_statuses_set: bool,
+    /// The byte +2805: the statuses are stale. The check functions then run `jiggle_and_recompute` first. `evaluate`
+    /// writes 0.
+    pub stale: bool,
+    /// The byte +2806: `evaluate` and `re_evaluate_compute` write 1 at the end of a solve. The reader is not known.
+    pub evaluated: bool,
+    /// The dword +2796: `tidy_up` writes 1. The reader is not known.
+    pub tidied: bool,
+    /// The byte +2804: `check_constraints_satisfied` copies the manager globals byte +232 into it (0 by default)
+    pub check_constraints: bool,
     /// The byte +2721: a compute walk ran. `do_the_compute` writes 1 at its end, also after an abort.
     /// `try_last_chance` runs only when it is set.
     pub walked: bool,
+}
+
+/// The counters of the specified alignments in the global data of a partition (`DCM2_global_data`, partition +2400).
+/// `set_alignment` (0x3ff6b0) and the alignable pairs add to them. `DCM2_global_data::zero` (0x5a6160) clears them
+/// in `initialise_nodes` (0x640540).
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub struct AlignmentCounts {
+    /// The pp alignments that the solver must keep (+172)
+    pub pp: i32,
+    /// The tangent alignments that the solver must keep (+176)
+    pub tangent: i32,
+    /// The symmetry alignments (+180)
+    pub symmetry: i32,
+    /// The alignments of the circular patterns (+184)
+    pub circular_pattern: i32,
 }
 
 impl Partition {
@@ -180,7 +223,16 @@ impl Partition {
             unambiguous_watermark: false,
             eqd_resolution_issues: false,
             jiggle_mode: false,
+            radii: None,
+            jiggler: jiggle::Jiggler::new(10),
+            second_jiggler: None,
+            second_jiggler_active: false,
             compute_complete: false,
+            solved_statuses_set: false,
+            stale: false,
+            evaluated: false,
+            tidied: false,
+            check_constraints: false,
             walked: false,
         }
     }
@@ -208,6 +260,10 @@ pub struct System<F> {
     /// The main partition (manager +16)
     pub main: Id<Partition>,
     /// The partition list of the manager (+24), from the head to the tail. The main partition is always in it.
+    ///
+    /// The original list is circular and doubly linked. A `Vec` is sufficient: the main partition is always the
+    /// last entry, `partition()` puts each new partition just before it (an O(1) insert), the walks go in the two
+    /// directions, and `main.prev` is the entry before the last. Only `safe_delete` is O(n), and it is rare.
     pub partition_list: Vec<Id<Partition>>,
     /// The application pointer of the dimension system: the argument of `abort_dcm`
     pub ds_app: dcm_types::AppPtr,
@@ -230,6 +286,20 @@ pub struct System<F> {
     /// The PGM solve iteration (manager +2224, `set_pgm_solve_iteration` 0x6937b0). The constructor writes 0, and
     /// `evaluate_partitions` and `re_evaluate_partitions` write 1 before each solve.
     pub solve_iteration: i32,
+    /// The radius nodes
+    pub r_nodes: Arena<RNode>,
+    /// The lists of radius nodes: the radius list of each partition
+    pub r_lists: Arena<NodeList<RNode>>,
+    /// The radius bonds
+    pub radius_bonds: Arena<RadiusBond>,
+    /// The lists of radius bonds, one for each geometry node with an r node
+    pub radius_bond_lists: Arena<NodeList<RadiusBond>>,
+    /// The partition of each d node list: the list +16 of the original, as for [`Self::owner`]
+    pub d_owner: std::collections::HashMap<Id<NodeList<DNode>>, Id<Partition>>,
+    /// Manager byte +32: the partitions are active. The constructor (0x6a01c0) writes 1. `partition()` writes 0
+    /// only when it merges all partitions (`configured()`, manager globals byte +242 is 0, or an active PGM),
+    /// which the port does not reach.
+    pub partitioned: bool,
 }
 
 impl<F: Application> System<F> {
@@ -245,6 +315,7 @@ impl<F: Application> System<F> {
             partitions[main].resolved,
             partitions[main].unresolved,
         );
+        let main_dimensions = partitions[main].dimensions;
         Self {
             globals: Globals::new(linear, size),
             g_nodes: Arena::new(),
@@ -268,6 +339,12 @@ impl<F: Application> System<F> {
             cache_optimiser: None,
             app,
             solve_iteration: 0,
+            r_nodes: Arena::new(),
+            r_lists: Arena::new(),
+            radius_bonds: Arena::new(),
+            radius_bond_lists: Arena::new(),
+            d_owner: std::iter::once((main_dimensions, main)).collect(),
+            partitioned: true,
         }
     }
 }

@@ -36,6 +36,10 @@ pub struct TestApp {
     pub log: RefCell<Vec<String>>,
     /// The answer of `abort_dcm`
     pub abort_answer: bool,
+    /// The answer of `dimension_alignment`, or `None` for the default 0 (`NOT_SPECIFIED`)
+    pub alignment_answer: Option<i32>,
+    /// The answer of `tangent_alignment`, or `None` for the default 3 (`FREE`)
+    pub tangent_answer: Option<i32>,
 }
 
 impl TestApp {
@@ -147,11 +151,11 @@ impl Resolution for TestApp {
     }
     fn dimension_alignment(&self, d: AppPtr) -> ffi::DCM_alignment {
         self.record(format!("dimension_alignment({})", d.addr()));
-        ffi::DCM_alignment(0)
+        ffi::DCM_alignment(self.alignment_answer.unwrap_or(0))
     }
     fn tangent_alignment(&self, d: AppPtr) -> ffi::DCM_tan_alignment {
         self.record(format!("tangent_alignment({})", d.addr()));
-        ffi::DCM_tan_alignment(3)
+        ffi::DCM_tan_alignment(self.tangent_answer.unwrap_or(3))
     }
     fn normal_alignment(&self, d: AppPtr, g1: AppPtr, g2: AppPtr) -> ffi::DCM_norm_alignment {
         self.record(format!("normal_alignment({}, {}, {})", d.addr(), g1.addr(), g2.addr()));

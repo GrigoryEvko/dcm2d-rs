@@ -8,8 +8,11 @@ use dcm_types::ffi;
 
 use dcm_frustum::app::Application;
 
+use super::nodes::GNode;
 use super::{Partition, System};
 use crate::model::arena::Id;
+use crate::model::geometry::GeometryValue;
+use crate::model::kinds::GeometryKind;
 use crate::model::list::nodes_of;
 use crate::model::status::convert_not_consistent;
 use crate::model::view::ApplyState;
@@ -17,6 +20,10 @@ use crate::options::keys;
 
 /// The key of option 1038200 (`FVTK_FRUSTUM_MODE`): it stops each output callback.
 const VTK_FRUSTUM_MODE: i32 = 1_038_200;
+
+/// The type bits of the geometries that get `set_radius` in `DCM2_gm_apply_transform` (0x5c1e40): the circle (bit
+/// 2) and the fixed-radius circle (bit 10).
+const CIRCLE_TYPES: u32 = 0x404;
 
 /// `DCM2_not_changed_conversion` (0x561160): for the versions 400 and 410 (400 + 10 · index ≤ 419), the d
 /// statuses 1, 2, and 9 become 10 (`D_NOT_CHANGED`).
@@ -60,12 +67,14 @@ impl<F: Application> System<F> {
 
     /// `DCM2_gm_apply_transform` (0x5c1e40) for a point, a line, or a circle: the callback `transform` unless the
     /// selected transform moves nothing to the tolerances (10ε for the rotation, the linear accuracy for the
-    /// translation).
+    /// translation). Then the callback `set_radius` with the transformed radius, if offset 1 is not zero to the
+    /// tolerance and the type bit has a bit of 0x404 (a circle or a fixed-radius circle).
     ///
     /// # Panics
     ///
-    /// For a nonzero offset 1 (`set_radius`, task B.1).
-    fn apply_transform_output(&self, node: Id<super::nodes::GNode>) {
+    /// For an ellipse (type 3) with an offset that is not zero: `set_major_radius` and `set_minor_radius` come with
+    /// task B.3.
+    fn apply_transform_output(&self, node: Id<GNode>) {
         let g = &self.g_nodes[node];
         if g.geometry.is_not_geometry() || self.globals.options.flag(VTK_FRUSTUM_MODE) {
             return;
@@ -77,10 +86,45 @@ impl<F: Application> System<F> {
             let (matrix, ..) = t.output(r.relative, tol_l);
             self.app.transform(g.geometry.app, &matrix);
         }
+        let ellipse = g.geometry.kind == GeometryKind::ELLIPSE;
+        if !t.am_i_zero_offset_1(tol_l) {
+            if g.geometry.type_bit & CIRCLE_TYPES != 0 {
+                // `DCM2_frustum_wrapper::set_radius` (0x55cf50) reads geometry slot 54 with `true`.
+                self.app.set_radius(g.geometry.app, self.circle_radius(node, true));
+            } else {
+                assert!(!ellipse, "set_major_radius of an ellipse comes with task B.3");
+            }
+        }
         assert!(
-            t.am_i_zero_offset_1(tol_l),
-            "set_radius after a solve comes with task B.1"
+            !ellipse || t.am_i_zero_offset_2(tol_l),
+            "set_minor_radius of an ellipse comes with task B.3"
         );
+    }
+
+    /// `DCM2_circle::circle_radius(transformed)` (slot 54, 0x5b8b40): the cached radius (+440). With `transformed`
+    /// and an apply-transforms state that is not 0, `apply_tr_offset_1_to` (0x5b86d0) adds offset 1 of the selected
+    /// transform if it is not 0.0 (`ucomisd` with `jp` and `jnz`: a NaN adds). The sum is `offset + radius`.
+    ///
+    /// Manager globals byte +146 is 0, thus the PGM path (`DCM2_geometry::circle_radius`) does not occur.
+    ///
+    /// # Panics
+    ///
+    /// If the node is not a circle with a cache: a fixed-radius circle (type 12) or a circle with option 10000 off.
+    /// A circle of the slice has its cache.
+    #[must_use]
+    pub fn circle_radius(&self, node: Id<GNode>, transformed: bool) -> f64 {
+        let geometry = &self.g_nodes[node].geometry;
+        let Some(GeometryValue::Circle { radius, .. }) = geometry.cached else {
+            panic!(
+                "the radius of a type {} geometry with no circle cache comes with the task of the fixed-radius circle",
+                geometry.kind.0
+            );
+        };
+        if transformed {
+            self.transformed_radius(node, radius)
+        } else {
+            radius
+        }
     }
 
     /// `output_all_g_statuses()` (0x634f20) and `DCM2_g_node_data::output_status(sel)` (0x5de910): the status
@@ -107,21 +151,32 @@ impl<F: Application> System<F> {
         }
     }
 
-    /// `DCM2_d_node_list::output_status(sel)` (0x72de40) and `DCM2_v_node::output_status` (0xb858b0): the callback
-    /// `d_status` of each d node with a change, from the head. The wrapper converts the two values for the status
-    /// version.
+    /// `DCM2_d_node_list::output_status(sel)` (0x72de40), then `DCM2_r_node_list::output_status(sel)` (0x72ece0),
+    /// each with `DCM2_v_node::output_status` (0xb858b0): the callback `d_status` of each d node, then of each r node,
+    /// with a change, from the head of each list. The wrapper converts the two values for the status version. O(n)
+    /// nodes.
     fn output_d_statuses(&self, p: Id<Partition>, sel: bool) {
         let version = self.globals.options.get(keys::VERSION_NUMBER);
         let convert = |v: i32| {
             let v = convert_not_changed(version, convert_not_consistent(version, v));
             DNodeStatus::try_from(ffi::d_node_status(v)).expect("the status maps give the values 0 to 11 only")
         };
+        // `DCM2_dimension_data::status` (0x3846d0) calls the wrapper only with an application pointer.
+        let output = |previous: [i32; 2], status: i32, app: dcm_types::AppPtr| {
+            let old = previous[usize::from(!sel)];
+            if old != status && !app.is_null() {
+                self.app.d_status(convert(old), convert(status), app);
+            }
+        };
         let list = self.partitions[p].dimensions;
         for node in nodes_of(&self.d_nodes, &self.d_lists, list) {
             let d = &self.d_nodes[node];
-            let old = d.previous_status[usize::from(!sel)];
-            if old != d.status && !d.app.is_null() {
-                self.app.d_status(convert(old), convert(d.status), d.app);
+            output(d.previous_status, d.status, d.app);
+        }
+        if let Some(list) = self.partitions[p].radii {
+            for node in nodes_of(&self.r_nodes, &self.r_lists, list) {
+                let r = &self.r_nodes[node];
+                output(r.previous_status, r.status, r.app);
             }
         }
     }
@@ -169,6 +224,63 @@ mod tests {
             (ApplyState(0), ApplyState(4))
         );
         assert_eq!(s.globals.cache_status, 4);
+    }
+
+    #[test]
+    fn a_radius_change_sends_set_radius_after_the_transform_and_the_r_status_after_the_d_statuses() {
+        let mut app = TestApp::default();
+        app.shapes.insert(1, Shape::Point([0.0, 0.0]));
+        app.shapes.insert(2, Shape::Circle([3.0, 0.0], 1.0));
+        app.dimensions.insert(9, (DType::Distance, 4.0));
+        app.dimensions.insert(10, (DType::Radius, 2.0));
+        let mut s = System::new(app, 1.0e-8, 1000.0);
+        let p = s.add_g(AppPtr::from_addr(1)).expect("a point");
+        let c = s.add_g(AppPtr::from_addr(2)).expect("a circle");
+        let r = s.add_r(AppPtr::from_addr(10), c).expect("a radius");
+        let d = s.add_d(AppPtr::from_addr(9), p, c).expect("a distance");
+        s.fix(p);
+        s.app.take_log();
+        // The state of a solve in the normal pass: slot 0 moves the circle by (1, 0) and adds 1.0 to its radius.
+        s.globals.apply_state = ApplyState(4);
+        let slot = &mut s.g_nodes[c].geometry.slots.slots[0];
+        slot.set_translation(Vec2::new(1.0, 0.0));
+        slot.offset_1 = 1.0;
+        assert_eq!(s.circle_radius(c, true), 2.0);
+        assert_eq!(s.circle_radius(c, false), 1.0);
+        s.d_nodes[d].status = 11;
+        s.r_nodes[r].status = 11;
+        let main = s.main;
+        s.output_partition(main, false);
+        assert_eq!(
+            s.app.take_log(),
+            [
+                "transform(2, [[1.0, 0.0, 1.0], [-0.0, 1.0, 0.0], [0.0, 0.0, 1.0]])",
+                "set_radius(2, 2)",
+                "d_status(0, 11, 9)",
+                "d_status(0, 11, 10)"
+            ]
+        );
+        // In the state 0, the radius has no transform.
+        assert_eq!(s.circle_radius(c, true), 1.0);
+    }
+
+    #[test]
+    fn an_offset_alone_sends_only_set_radius() {
+        let mut app = TestApp::default();
+        app.shapes.insert(2, Shape::Circle([3.0, 0.0], 2.0));
+        let mut s = System::new(app, 1.0e-8, 1000.0);
+        let c = s.add_g(AppPtr::from_addr(2)).expect("a circle");
+        s.app.take_log();
+        s.globals.apply_state = ApplyState(4);
+        s.g_nodes[c].geometry.slots.slots[0].offset_1 = -0.5;
+        let main = s.main;
+        s.output_partition(main, false);
+        assert_eq!(s.app.take_log(), ["set_radius(2, 1.5)"]);
+        // An offset of less than 0.2 times the linear accuracy is zero: no callback.
+        s.globals.apply_state = ApplyState(4);
+        s.g_nodes[c].geometry.slots.slots[0].offset_1 = 0.1 * s.globals.linear_accuracy;
+        s.output_partition(main, false);
+        assert!(s.app.take_log().is_empty());
     }
 
     #[test]

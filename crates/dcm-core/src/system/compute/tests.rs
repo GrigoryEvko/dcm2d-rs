@@ -14,7 +14,7 @@ use crate::model::geometry::GeometryValue;
 use crate::model::list::move_to_list;
 use crate::model::view::ApplyState;
 use crate::options::keys;
-use crate::system::nodes::FixedState;
+use crate::system::nodes::{DNode, FixedState};
 use crate::system::test_app::{Shape, TestApp};
 
 /// A system with the resolutions of `DCM_dimension_system1`, the state 4, and the root writes on.
@@ -47,10 +47,11 @@ fn add(s: &mut System<TestApp>, app: usize, shape: Shape) -> Id<GNode> {
 }
 
 /// Add a d node of one row between two nodes.
-fn constrain(s: &mut System<TestApp>, app: usize, g1: Id<GNode>, g2: Id<GNode>, kind: DType, v: f64) {
+fn constrain(s: &mut System<TestApp>, app: usize, g1: Id<GNode>, g2: Id<GNode>, kind: DType, v: f64) -> Id<DNode> {
     s.app.dimensions.insert(app, (kind, v));
     let d = s.add_d(AppPtr::from_addr(app), g1, g2).expect("add_d gives a node");
     s.d_nodes[d].rows = 1;
+    d
 }
 
 /// Fix a node as the plan sees it: the fixed state 0 and the status `FIXED`.
@@ -110,15 +111,17 @@ fn two_points_move_the_free_point_to_6_8() {
     fix(&mut s, a);
     resolve_roots(&mut s, b);
     let p = plan(&mut s, &[a, b]);
+    assert!(s.reset_for_compute(p, false));
     assert!(s.compute_resolved(p, false, false, false));
     // The record of `two_points`: [1, 0, 3, −0.0, 1, 4, 0, 0, 1].
     let (three, four) = (3.0_f64.to_bits(), 4.0_f64.to_bits());
     assert_eq!(matrix_bits(&s, b), rigid_bits(1.0_f64.to_bits(), 0, three, four));
     assert_eq!(s.t_status(b), TStatus::Exact);
     assert_eq!(s.s_status(b), UNDER_DEF);
-    // The fixed node does not move, and its status does not change.
+    // The fixed node does not move. `reset_for_compute` gives it `RESOLVED`, and the compute of a fixed node does
+    // not call `restore_graph`. The status pass writes its last status.
     assert_eq!(s.g_nodes[a].geometry.slots.slots[0], Transform2d::IDENTITY);
-    assert_eq!(s.s_status(a), FIXED);
+    assert_eq!(s.s_status(a), RESOLVED);
     assert!(s.partitions[p].compute_complete);
     assert!(s.partitions[p].walked);
     assert!(s.app.take_log().is_empty());
@@ -179,6 +182,33 @@ fn a_point_on_a_fixed_line() {
     let (zero, half) = (0.0_f64.to_bits(), (-0.5_f64).to_bits());
     assert_eq!(matrix_bits(&s, q), rigid_bits(1.0_f64.to_bits(), 0, zero, half));
     assert_eq!(s.t_status(q), TStatus::Exact);
+}
+
+#[test]
+fn a_point_at_a_distance_from_a_fixed_line_with_one_more_bond() {
+    // The first node of the record `o4_point_line_distance`: point 2 at (2, 3), the line on the x axis, and the
+    // distance 4. The bond to point 3 is not a support: the count +16 is 1, and the support is at the head.
+    let mut s = system();
+    let l = add(&mut s, 1, Shape::Line([0.0, 0.0], [1.0, 0.0]));
+    let q2 = add(&mut s, 2, Shape::Point([2.0, 3.0]));
+    let q3 = add(&mut s, 3, Shape::Point([5.0, 0.5]));
+    constrain(&mut s, 12, q2, q3, DType::Distance, 6.0);
+    let d10 = constrain(&mut s, 10, q2, l, DType::Distance, 4.0);
+    fix(&mut s, l);
+    s.g_nodes[q2].bond_counts.0[0] = 1;
+    let supports = s.support_h_nodes(q2);
+    assert_eq!(supports.len(), 1);
+    assert_eq!(
+        s.bonds[supports[0]].d_node, d10,
+        "the support is the head of the bond list"
+    );
+    resolve_roots(&mut s, q2);
+    let p = plan(&mut s, &[l, q2]);
+    assert!(s.reset_for_compute(p, false));
+    assert!(s.compute_resolved(p, false, false, false));
+    // The record: [1, 0, 0, −0.0, 1, 1, 0, 0, 1]. The wrong side gives the translation (0, −7).
+    let (zero, one) = (0.0_f64.to_bits(), 1.0_f64.to_bits());
+    assert_eq!(matrix_bits(&s, q2), rigid_bits(one, 0, zero, one));
 }
 
 #[test]
