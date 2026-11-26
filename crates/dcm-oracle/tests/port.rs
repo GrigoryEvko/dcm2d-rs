@@ -54,7 +54,9 @@ use dcm_oracle::known::KNOWN_DIFFERENCES;
 struct Compared {
     /// The name of the scenario variant
     name: String,
-    /// The number of compared entries: the length of the log of the port
+    /// The number of compared entries that agree: the length of the log of the port, or the index of the known
+    /// difference if the variant has one. The entries after a known difference do not agree, thus they do not count
+    /// for the floor.
     count: usize,
     /// Where the port stopped, in words
     stop: String,
@@ -102,6 +104,7 @@ fn compare(file: &str, queries: bool) -> Compared {
     expected.entries.truncate(run.log.entries.len());
     let difference = first_difference(&expected, &run.log);
     let known = KNOWN_DIFFERENCES.iter().find(|(name, ..)| *name == scenario.name);
+    let mut count = run.log.entries.len();
     match (difference, known) {
         (None, None) => {}
         (Some(difference), Some(&(_, index, task))) if difference.index == index => {
@@ -109,6 +112,7 @@ fn compare(file: &str, queries: bool) -> Compared {
                 "{}: the known difference at entry {index} remains ({task})",
                 scenario.name
             );
+            count = index;
         }
         (Some(difference), _) => panic!(
             "{}: the port is different from the original. {stop}\n{difference}",
@@ -121,7 +125,7 @@ fn compare(file: &str, queries: bool) -> Compared {
     }
     Compared {
         name: scenario.name,
-        count: run.log.entries.len(),
+        count,
         stop,
     }
 }

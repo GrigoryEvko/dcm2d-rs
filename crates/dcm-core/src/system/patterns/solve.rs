@@ -268,9 +268,9 @@ impl<F: Application> System<F> {
     /// The result is slot 96 of the r node (`DCM2_v_node::value_t_status`, 0xb856d0): 2 for an r node with no
     /// variable (+128).
     ///
-    /// Pitfall: the original sets the value first in `initialise_value` (slot 373, from slot 197), which the port does
-    /// not have. `gdb` measures the value 1.625 after it in the first solve of `p4_linear_pattern`, thus the original
-    /// computes `1.625 + (1.5 − 1.625)` and the port `0 + (1.5 − 0)`. The two sums are exact in that scenario.
+    /// Pitfall: `initialise_value` (slot 373, from slot 197) sets the value first. `gdb` measures the value 1.625
+    /// after it in the first solve of `p4_linear_pattern`, thus the sum is `1.625 + (1.5 − 1.625)`, not
+    /// `0 + (1.5 − 0)`. Refer to `linear_pattern_initialise_value`.
     pub(crate) fn apply_pattern_internal(&mut self, g: Id<GNode>) -> crate::model::status::TStatus {
         use crate::model::status::TStatus;
         let node = &self.g_nodes[g];

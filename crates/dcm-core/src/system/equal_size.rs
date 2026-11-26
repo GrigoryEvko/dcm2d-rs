@@ -624,7 +624,7 @@ impl<F: Application> System<F> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::{COMPUTED, RESOLVED};
     use crate::compute::ComputeArgs;
     use crate::model::arena::Id;
@@ -787,7 +787,7 @@ mod tests {
 
     /// The model after the resolve of the equal size: the array +536 holds the first internal distance, whose two
     /// bonds are passive. The hes list is [second, first], and the root of the equal size is 0.
-    fn resolved() -> (System<TestApp>, Id<GNode>, [Id<DNode>; 2]) {
+    pub(crate) fn resolved() -> (System<TestApp>, Id<GNode>, [Id<DNode>; 2]) {
         let (mut s, size, internal, _) = prepared();
         let main = s.main;
         s.equal_d_resolved(internal[1]);

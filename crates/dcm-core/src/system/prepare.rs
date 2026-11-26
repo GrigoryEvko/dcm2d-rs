@@ -537,8 +537,9 @@ impl<F: Application> System<F> {
     /// - `initialise_before_preprocess` (slot 196, 0x5e81e0): no node has a p-node list (+184).
     /// - `propagate_resolving_bias_data` (0x727680): only variable nodes (slot 310) propagate. A public variable
     ///   has no bias in the port (not read).
-    /// - `initialise_after_constraints` (slot 197) and `determine_resolution` (slot 265): the slots of
-    ///   `DCM2_g_node` are empty (0x5e8270).
+    /// - `determine_resolution` (slot 265): the slot of `DCM2_g_node` is empty (0x5e8270). Slot 197 of
+    ///   `DCM2_g_node` is also empty, but a pattern node has its own slot 197: refer to
+    ///   `initialise_after_constraints`, which runs after `count_resolving_bias_data`.
     /// - `mark_inequality_dependents` (0x72f430): the port has no inequality (the solve stops before it).
     /// - `impose_pre_snap_position`: the manager globals byte +28 is 0.
     ///
@@ -581,6 +582,7 @@ impl<F: Application> System<F> {
         data.biased = data
             .biased
             .wrapping_add(i32::try_from(biased).expect("a partition holds less than 2^31 nodes"));
+        self.initialise_after_constraints(p);
         let plan = &mut self.partitions[p].plan;
         plan.level_1_heap = crate::model::heap::Heap::new();
         plan.level_1_items = crate::model::arena::Arena::new();
