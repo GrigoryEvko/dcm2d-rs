@@ -252,6 +252,13 @@ impl Resolution for CApp {
             .map_or(ffi::DCM_alignment(0), |f| unsafe { f(d.as_raw()) })
     }
 
+    fn symmetry_alignment(&self, d: AppPtr) -> ffi::DCM_sym_alignment {
+        // SAFETY: the application registered the function with the C signature of the field.
+        self.table
+            .symmetry_alignment
+            .map_or(ffi::DCM_sym_alignment(0), |f| unsafe { f(d.as_raw()) })
+    }
+
     fn tangent_alignment(&self, d: AppPtr) -> ffi::DCM_tan_alignment {
         // SAFETY: the application registered the function with the C signature of the field.
         self.table
@@ -493,5 +500,26 @@ impl Control for CApp {
             // SAFETY: the application registered `f` with the C signature of the field. The texts are zero-terminated.
             unsafe { f(kind.into(), text1.as_ptr(), text2.as_ptr()) };
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A `symmetry_alignment` callback that gives 2 for each dimension.
+    unsafe extern "C" fn symmetry_two(_: *mut c_void) -> ffi::DCM_sym_alignment {
+        ffi::DCM_sym_alignment(2)
+    }
+
+    #[test]
+    fn a_registered_symmetry_alignment_gets_the_call() {
+        let mut app = CApp::default();
+        assert_eq!(app.symmetry_alignment(AppPtr::NULL), ffi::DCM_sym_alignment(0));
+        app.register(DCM_frustum_functions {
+            symmetry_alignment: Some(symmetry_two),
+            ..DCM_frustum_functions::default()
+        });
+        assert_eq!(app.symmetry_alignment(AppPtr::NULL), ffi::DCM_sym_alignment(2));
     }
 }

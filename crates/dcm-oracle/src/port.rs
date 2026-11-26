@@ -470,6 +470,10 @@ impl Resolution for PortApp {
         ffi::DCM_alignment(self.query("dimension_alignment", "DCM_alignment", 0, d))
     }
 
+    fn symmetry_alignment(&self, d: AppPtr) -> ffi::DCM_sym_alignment {
+        ffi::DCM_sym_alignment(self.query("symmetry_alignment", "DCM_sym_alignment", 0, d))
+    }
+
     fn tangent_alignment(&self, d: AppPtr) -> ffi::DCM_tan_alignment {
         let free = ffi::DCM_tan_alignment::DCM_TAN_ALIGNMENT_FREE.0;
         ffi::DCM_tan_alignment(self.query("tangent_alignment", "DCM_tan_alignment", free, d))
