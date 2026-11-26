@@ -75,6 +75,12 @@ pub struct Geometry {
     /// applies its own slots (`circle_centre` 0x5b7480, `circle_radius` 0x5b8a20, `value` 0x5b7520). Use
     /// `System::cached_value` for each read of the value.
     pub original: Option<Id<Geometry>>,
+    /// `true` for the geometry of a part child: a plain `DCM2_geometry` (vtable 0xDDA6F8, copy constructor 0x5b4110).
+    /// It has no cache: slot 175 (0x5b0630) and slot 176 (0x5b0620) do nothing, and each value read calls the
+    /// application (`line_base_point` 0x5b71c0, `line_direction` 0x5b99e0). The port keeps the value of the parent
+    /// in [`Self::cached`]: the refresh of the parent writes it. The read callbacks of the solve are an open item of
+    /// task K.3.
+    pub frustum_reads: bool,
 }
 
 impl Geometry {
@@ -110,6 +116,36 @@ impl Geometry {
             flags_372: 1,
             inversion_376: 0,
             original: None,
+            frustum_reads: false,
+        }
+    }
+
+    /// Make the geometry of a part child: the copy constructor `DCM2_geometry(const DCM2_geometry&)` (0x5b4110) of
+    /// the geometry `parent` (slot 19 of the geometry of the parent, 0x797058).
+    ///
+    /// The constructor writes the type 23 with its bit, the identity slots, and +384 = 0. Then `base_copy` (0x5b1800)
+    /// copies the type, the type bit, the frustum bits (+32), the application pointer (+40), the five transform
+    /// slots, the flag word +372, and the inversion word +376, and it clears the rigid concatenation (+336, +344).
+    /// Thus the copy is an application geometry with the frustum of the parent, and each value read calls the
+    /// application ([`Self::frustum_reads`]). The creation number is 0 until the g node constructor writes it.
+    #[must_use]
+    pub fn part_copy_of(parent: &Self) -> Self {
+        Self {
+            kind: parent.kind,
+            type_bit: parent.kind.type_bit(),
+            creation_number: 0,
+            app: parent.app,
+            internal: parent.internal,
+            slots: TransformSlots {
+                slots: parent.slots.slots,
+                rigid: None,
+                rigid_copy: None,
+            },
+            cached: parent.cached,
+            flags_372: parent.flags_372,
+            inversion_376: parent.inversion_376,
+            original: None,
+            frustum_reads: true,
         }
     }
 
@@ -138,6 +174,7 @@ impl Geometry {
             flags_372: parent.flags_372,
             inversion_376: parent.inversion_376,
             original: Some(id),
+            frustum_reads: false,
         }
     }
 
@@ -293,6 +330,13 @@ pub struct GNode {
     /// The data of a `DCM2_variable_g_node` (type 13, 0x238 bytes, +528 thru +567). `None` for each other node. The
     /// enum of TODO(task X.3) also replaces this field.
     pub variable: Option<Box<super::chain::VariableData>>,
+    /// The parent of a part child (`DCM2_part_g_node` +528, slot 316 `part_parent` 0x7974e0), or `None` for a node
+    /// that is not a part child. Slot 316 of each other node gives the node itself (0x277730). Refer to
+    /// [`super::partition`] for the part children.
+    pub part_parent: Option<Id<GNode>>,
+    /// The part children of a parent (`DCM2_part_child_data` at +352): `add` (0x797130) appends a child, and `remove`
+    /// (0x797220) takes the first child. Empty for a node with no part child.
+    pub part_children: Vec<Id<GNode>>,
 }
 
 impl GNode {
@@ -347,6 +391,8 @@ impl GNode {
             subdiagram: None,
             set: None,
             variable: None,
+            part_parent: None,
+            part_children: Vec::new(),
         }
     }
 }

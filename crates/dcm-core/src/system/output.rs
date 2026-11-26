@@ -130,14 +130,15 @@ impl<F: Application> System<F> {
     }
 
     /// `output_all_g_statuses()` (0x634f20) and `DCM2_g_node_data::output_status(sel)` (0x5de910): the status
-    /// callbacks of each application node of the three g lists, from the head.
+    /// callbacks of each application node of the three g lists, from the head. A node sends its statuses only if slot
+    /// 55 (`system(false)`) is false and slot 316 (`part_parent`) gives the node itself: thus a part child sends none.
     fn output_all_g_statuses(&mut self, p: Id<Partition>, sel: bool) {
         let partition = &self.partitions[p];
         let lists = [partition.unknown, partition.resolved, partition.unresolved];
         for list in lists {
             for node in nodes_of(&self.g_nodes, &self.g_lists, list) {
                 let g = &self.g_nodes[node];
-                if self.geometries[g.geometry].internal {
+                if self.geometries[g.geometry].internal || g.part_parent.is_some() {
                     continue;
                 }
                 let k = if sel { 0 } else { 1 };

@@ -5,9 +5,10 @@
 //! before each solve, and `merge` puts two partitions together when `add_d` connects them. The order of each list
 //! operation is the order of the original, because the lists give the order of the callbacks.
 //!
-//! The port has no part child, no set, no equation node, and no f node. The steps of the original for them
-//! (`undo_splits`, the set members, and the lists +184 thru +208) change nothing for the slice. The module
-//! `between_fixed` has the between-fixed steps, and the module `measures` has their geometry tests.
+//! The port has no set, no equation node, and no f node. The steps of the original for them (the set members and the
+//! lists +184 thru +208) change nothing for the slice. The module `between_fixed` has the between-fixed steps, the
+//! module `measures` has their geometry tests, and the module `part_child` has the copy of a fixed line that two
+//! groups share (`DCM2_part_g_node`) and `undo_splits`.
 
 use dcm_frustum::app::Application;
 
@@ -83,7 +84,8 @@ impl<F: Application> System<F> {
     /// 1. The enable test keeps manager byte +32 at 1: `configured()` is the base function, manager globals byte
     ///    +242 is 1, and there is no PGM.
     /// 2. With an empty repartition stack and an empty main partition, the function stops.
-    /// 3. The reset of main, then each partition of the repartition stack, from the top, goes back into main.
+    /// 3. The reset of main, then each partition of the repartition stack, from the top, goes back into main. Then
+    ///    `undo_splits(main)` (module `part_child`).
     /// 4. `prune_identity` (0x632cd0) changes no list of the slice. It writes the identity classes (g +144, module
     ///    `identity`). The port stops for a cycle of identity d nodes.
     /// 5. The between-fixed steps (module `between_fixed`): `add_identicals` puts the fixed geometries at the head
@@ -92,9 +94,11 @@ impl<F: Application> System<F> {
     ///    fixed circles first, then the lines, then the points. Step 10 erases a parallel between two fixed lines.
     /// 6. The abort test with option 10040 (a callback, if the option is on).
     /// 7. The seed loop and the fixed-node loop give the groups their numbers (notes 120.3 and 120.4). The fill
-    ///    follows the bonds of the between-fixed d nodes, thus they join groups.
+    ///    follows the bonds of the between-fixed d nodes, thus they join groups. A fixed line that two groups share
+    ///    gets a part child for each group but the last (module `part_child`).
     /// 8. The partitions of the numbers: number 1 uses `main.prev` if it is not main. Each other number gets a
-    ///    new partition just before main. Then `move_partitioned` moves the nodes (notes 120.5).
+    ///    new partition just before main. Then `move_partitioned` moves the nodes (notes 120.5), and `undo_splits`
+    ///    runs on each partition of the numbers, in their order.
     /// 9. Step 17: if `system_dimension_list` of main holds a node, `reset(main, false, true, true, false)`. Its
     ///    `clean_up_nodes` (0x640850) erases each between-fixed d node. Thus the list is empty after the call, and
     ///    the bond counters have their values from before the call. Only the creation numbers of the erased d
@@ -104,8 +108,8 @@ impl<F: Application> System<F> {
     ///
     /// For the cases that the port does not have, with the task that ports them: a set (task B.5), a symmetric
     /// constraint with a fixed line (task B.4), and the open items of
-    /// task K.3: two fixed geometries that can be identical, a cycle of identity d nodes, a fixed line that two
-    /// groups share (a part child), a bounded fixed line, and `add_between_all_fixed` of the localised modes.
+    /// task K.3: two fixed geometries that can be identical, a cycle of identity d nodes, a bounded fixed line, and
+    /// `add_between_all_fixed` of the localised modes.
     pub fn partition(&mut self) -> bool {
         self.partitioned = true;
         let main = self.main;
@@ -118,6 +122,7 @@ impl<F: Application> System<F> {
             self.move_nodes(p, main);
             self.safe_delete(p);
         }
+        self.undo_splits(main);
         self.assert_no_identity_cycle();
         self.write_identity_classes();
         let b = BetweenFixed {
@@ -150,6 +155,9 @@ impl<F: Application> System<F> {
                 array.push(self.new_partition());
             }
             self.move_partitioned(&array);
+            for &p in &array {
+                self.undo_splits(p);
+            }
         }
         if !self.d_lists[self.partitions[main].system_dimensions].is_empty() {
             // The reset lock (main +3275) stops the reset and thus its `clean_up_nodes`.
@@ -445,14 +453,11 @@ impl<F: Application> System<F> {
     }
 
     /// `DCM2_idim_sys_manager::partition_nodes(group, k, split)` (0x6ab700): each node of the group gets the number
-    /// `k` (+48). With `split`, a split node with a d node of a different number needs a part child. O(group).
+    /// `k` (+48). With `split`, the g output stack goes from the top (the last found node first), and each split node
+    /// with a relation to a node of a different number gets a part child (module `part_child`). O(group).
     ///
-    /// # Panics
-    ///
-    /// If a split node needs a part child (`DCM2_part_g_node`, lines 282 thru 591 of the decompiled text): a fixed
-    /// line that two groups share. This is an open item of task K.3. The scenario `k3b_shared_fixed_line` measures
-    /// it: the refresh of `re_evaluate` reads the line, the point 3, and dv(11) in P1, then only the point 2 and
-    /// dv(10) in P2. The solve then reads the line many times (`line_point` and `line_direction`).
+    /// The scenario `k3b_shared_fixed_line` measures the result: the refresh of `re_evaluate` reads the line, the point
+    /// 3, and dv(11) in P1, then only the point 2 and dv(10) in P2.
     fn partition_nodes(&mut self, group: &Group, k: i32, split: bool) {
         for &g in &group.g {
             self.g_nodes[g].number = k;
@@ -466,25 +471,10 @@ impl<F: Application> System<F> {
         if !split {
             return;
         }
-        for &g in group.g.iter().filter(|&&g| self.is_split_node(g)) {
-            // A between-fixed d node gets no number. Interpretation: its bond shares the line only if the g node at
-            // its other end is not in the group. The test uses the members, because `add_equivalents_to_sets` leaves
-            // its counter in the number of each node that no group has reached yet.
-            let shared = nodes_of(&self.bonds, &self.bond_lists, self.g_nodes[g].bonds)
-                .into_iter()
-                .any(|h| {
-                    let d = &self.d_nodes[self.bonds[h].d_node];
-                    if d.flags & 2 == 0 {
-                        return d.number != k;
-                    }
-                    self.bonds[h]
-                        .pair
-                        .is_some_and(|pair| !group.g.contains(&self.bonds[pair].g_node))
-                });
-            assert!(
-                !shared,
-                "a fixed line that two groups share needs a part child (partition_nodes, 0x6ab700): task K.3"
-            );
+        for &g in group.g.iter().rev() {
+            if self.is_split_node(g) {
+                self.split_shared_node(g, k);
+            }
         }
     }
 
@@ -632,7 +622,7 @@ impl<F: Application> System<F> {
         self.reset_partition(o, true);
         self.move_nodes(o, t);
         self.safe_delete(o);
-        // `undo_splits(T)`: the port has no part child.
+        self.undo_splits(t);
         self.set_requires_partitioning(t);
         t
     }
@@ -675,5 +665,6 @@ struct Numbers {
 mod between_fixed;
 mod identity;
 pub mod measures;
+pub mod part_child;
 #[cfg(test)]
 mod tests;

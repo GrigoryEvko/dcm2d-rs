@@ -135,6 +135,9 @@ port_tests!(
     k3b_radius_partitions,
     k3b_shared_fixed_line,
     k3b_tangent_circles,
+    k3c_between_fixed_line,
+    k3c_erase_shared_group,
+    k3c_join_shared_line,
     k5_comsol_drag_no_abort,
     k5_drag_line,
     k5_drag_line_comsol,
@@ -220,6 +223,47 @@ fn the_comparison_finds_a_changed_value_of_the_port() {
     point[1] = F64(point[1].0 + 1);
     let difference = first_difference(&expected, &changed).expect("the logs are different");
     assert_eq!(difference.index, index, "{difference}");
+}
+
+/// Return a copy of a log with no `line_point` and no `line_direction` callback.
+fn without_line_reads(log: &Log) -> Log {
+    let mut log = log.clone();
+    log.entries.retain(
+        |entry| !matches!(entry, Entry::Callback { name, .. } if name == "line_point" || name == "line_direction"),
+    );
+    log
+}
+
+/// The scenarios with a part child differ from the original only in the line reads. The known differences of these
+/// scenarios are the value reads of the part child in the solve (refer to `dcm_oracle::known`). With no line read in
+/// the two logs, the full logs agree: the output, the results, the refresh of `evaluate`, the erase, the merge, and
+/// the delete.
+#[test]
+fn the_scenarios_with_a_part_child_differ_only_in_the_line_reads() {
+    for file in [
+        "k3b_shared_fixed_line",
+        "k3c_join_shared_line",
+        "k3c_erase_shared_group",
+        "k3c_between_fixed_line",
+        "r5b_comsol_statuses_mode",
+    ] {
+        for queries in [false, true] {
+            let scenario = scenario(file, queries);
+            let run = PortRunner.run(&scenario).expect("run the scenario on the port");
+            assert!(run.stop.is_none(), "{}: the port stopped", scenario.name);
+            let expected = without_line_reads(&without_registration(&record(&scenario.name)));
+            let actual = without_line_reads(&run.log);
+            if let Some(difference) = first_difference(&expected, &actual) {
+                panic!("{}: {difference}", scenario.name);
+            }
+            assert_eq!(
+                expected.entries.len(),
+                actual.entries.len(),
+                "{}: the logs have different lengths",
+                scenario.name
+            );
+        }
+    }
 }
 
 /// Each scenario file has a test above.

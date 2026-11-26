@@ -119,13 +119,22 @@ impl<F: Application> System<F> {
     }
 
     /// The refresh of one g node: `DCM2_g_node::update_cache(true, true, all, opts)` (0x5e41e0) for an
-    /// application node with no split, offset, or copy.
+    /// application node with no offset or copy.
     ///
-    /// The cache status becomes 2, then the geometry read runs. With `all` and the bit 2 of `opts`, the resolving
-    /// bias of a free geometry asks the application (`g_transform_bias`). The node data refresh (slot 39) and
-    /// slot 320 have no effect.
+    /// A part child refreshes its parent in its place (slot 316, a tail call). The cache status becomes 2, then the
+    /// geometry read runs. With `all` and the bit 2 of `opts`, the resolving bias of a free geometry asks the
+    /// application (`g_transform_bias`). The node data refresh (slot 39) and slot 320 have no effect. Then slot 176
+    /// of the geometry of each part child gets the value of the parent: refer to [`Geometry::frustum_reads`].
+    ///
+    /// The port has one cache optimiser for the partition of the refresh. The original asks the optimiser of the
+    /// partition of the node, which is the default strategy for a parent in a different partition. Only a part child
+    /// has the creation number of a node in a different partition, and it does not ask the optimiser.
     pub(crate) fn update_g_cache(&mut self, node: Id<GNode>, all: bool, opts: u32) {
         if self.geometry(node).is_not_geometry() {
+            return;
+        }
+        if let Some(parent) = self.g_nodes[node].part_parent {
+            self.update_g_cache(parent, all, opts);
             return;
         }
         // `can_update` (0x63b2e0): the optimal strategy of the cache optimiser updates each creation number once.
@@ -139,6 +148,12 @@ impl<F: Application> System<F> {
         self.read_geometry(node, all);
         if all && opts & 2 == 2 {
             self.update_resolving_bias(node);
+        }
+        // Slot 176 of the geometry of each part child (0x5e41e0). It is empty for the plain geometry (0x5b0620).
+        let value = self.geometry(node).cached;
+        for i in 0..self.g_nodes[node].part_children.len() {
+            let child = self.g_nodes[node].part_children[i];
+            self.geometry_mut(child).cached = value;
         }
     }
 

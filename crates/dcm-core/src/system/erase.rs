@@ -47,13 +47,20 @@ impl<F: Application> System<F> {
     /// Erase a geometry node and each node that depends on it: `DCM2_idim_sys_manager::erase(DCM2_g_node *)`
     /// (0x691ca0).
     ///
-    /// The steps: `set_requires_partitioning` of the partition of `g`, then `erase_node` (0x642420, refer to
-    /// `erase_g_in`), then the delete of the two checkers. Slot 35 of the manager (`erasing`, 0x6a0700) is
-    /// empty. The loop of the part children finds no child, because `partition()` of the port makes no part child
-    /// (it panics first, task K.3). O(n) in the nodes of the partition.
+    /// The steps: for each part child c of `g`, from the first, `set_requires_partitioning` of the partition of c,
+    /// `erase_node` of c, and `remove_part_child`. Then `set_requires_partitioning` of the partition of `g`, then
+    /// `erase_node` (0x642420, refer to `erase_g_in`), then the delete of the two checkers. Slot 35 of the manager
+    /// (`erasing`, 0x6a0700) is empty. O(n) in the nodes of the partitions.
     ///
-    /// The callbacks: `erased_node` for each d node of the bonds of `g`, then for each r node of `g`, then for `g`.
+    /// The callbacks: for each part child, `erased_node` for each d node of its bonds. Then `erased_node` for each d
+    /// node of the bonds of `g`, then for each r node of `g`, then for `g`. A part child sends no `erased_node`.
     pub fn erase_g(&mut self, g: Id<GNode>) {
+        while let Some(&c) = self.g_nodes[g].part_children.first() {
+            let p = self.partition_of(c);
+            self.set_requires_partitioning(p);
+            self.erase_g_in(p, c);
+            self.g_nodes[g].part_children.remove(0);
+        }
         let p = self.partition_of(g);
         self.set_requires_partitioning(p);
         self.erase_g_in(p, g);
@@ -123,7 +130,7 @@ impl<F: Application> System<F> {
     /// (`DCM2_state_check::remove`, 0x9cd490), and clears the byte +2428. A node that is not isolated gets `reset(1, 0,
     /// 1, 0)`. Then slot 21 of the node ([`Self::erase_g_node`]), the deduce byte (+2712, its +64, no state in the port),
     /// and the changed status 4.
-    fn erase_g_in(&mut self, p: Id<Partition>, g: Id<GNode>) {
+    pub(crate) fn erase_g_in(&mut self, p: Id<Partition>, g: Id<GNode>) {
         if self.isolated(g) {
             let partition = &mut self.partitions[p];
             if let Some((_, nodes)) = &mut partition.state_check {
@@ -178,7 +185,7 @@ impl<F: Application> System<F> {
             }
             self.radius_bond_lists.remove(list);
         }
-        if !self.system_node(g) && !self.geometry(g).internal {
+        if !self.system_node(g) && self.g_nodes[g].part_parent.is_none() && !self.geometry(g).internal {
             let ag = self.geometry(g).app;
             self.app.erased_node(NodeType::GNode, g_handle(g), ag);
         }

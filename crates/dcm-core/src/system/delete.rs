@@ -78,8 +78,8 @@ impl<F: Application> System<F> {
     ///
     /// Before the first move, the main partition gets `reset(0, 0, 1, 0)`. Each other partition gets the same
     /// reset, then `move_nodes` into the main partition (each node to the tail of its list), and then
-    /// `safe_delete`. At the end, `undo_splits(main)` (0x6a64a0) has no effect, because the port has no split
-    /// child. O(n) in the nodes and the partitions.
+    /// `safe_delete`. At the end, `undo_splits(main)` (0x6a64a0) gives the references of each part child back to its
+    /// parent and erases the child with no callback. O(n) in the nodes and the partitions.
     ///
     /// The between-fixed d nodes (`system_dimension_list`, +144) do not move: `move_nodes` of the original does not
     /// move that list, and step 17 of `partition()` erases these nodes with no `erased_node` callback.
@@ -103,6 +103,7 @@ impl<F: Application> System<F> {
             self.move_nodes(p, main);
             self.safe_delete(p);
         }
+        self.undo_splits(main);
     }
 
     /// `DCM2_idimension_system::erase_all()` (0x630fb0) on the main partition: erase the head of each list until

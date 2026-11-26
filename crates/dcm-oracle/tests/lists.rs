@@ -263,6 +263,9 @@ const PRE_RESOLVE: [Step; 3] = [Step::Partition, Step::Prepare(6), Step::Prepare
 /// The first steps of the first solve of a new partition, through `pre_process_constraints`.
 const PRE_PROCESS: [Step; 3] = [Step::Partition, Step::Prepare(6), Step::PreProcessConstraints];
 
+/// Only `partition()` of the first solve.
+const PARTITION: [Step; 1] = [Step::Partition];
+
 /// Probe the solve that is the step `solve - 1` of a scenario on the two libraries with `steps`. If the last step is
 /// `resolve_geometries`, make sure that the last lists of each probe agree with the lists after the public call.
 /// Return the first points where the libraries are different.
@@ -307,6 +310,14 @@ fn probe(oracle: &Oracle, functions: &PartitionSteps, file: &str, solve: usize, 
 /// The three scenarios `k3b_*` of task K.3 b give a coincident of a point on a circle (passive), a concentric of a
 /// point and a circle (active), and a tangent of two circles (passive).
 ///
+/// In `k3b_shared_fixed_line`, `partition()` of the two libraries makes a part child (id 0) of the fixed line 1 for
+/// the group of the point 3. The lists and the bonds agree through `resolve_geometries`: P1 [0, 3] with the bond of
+/// the distance 11 on the child, and P2 [1, 2] with the bond of the distance 10 on the line. In `k3c_join_shared_line`,
+/// the distance 12 merges the two partitions, and `undo_splits` of the merge gives the bond of the child back to the
+/// line: the lists agree at the start of the second solve and after each step. A probe of the second solve of
+/// `k3c_erase_shared_group` stops the test process with a segmentation fault. The location and the cause of the fault
+/// are not known.
+///
 /// In `o4_angle_lines`, the lists agree ([2, 3, 4, 1]), and the two libraries make the passive coincident between
 /// the fixed line 1 and the fixed point 4. `passify_unusable_dimensions` (0x6305b0) of `pre_process_bf_bonds`
 /// (0x6327b0) in `pre_process_constraints` (0x644050) makes the application coincident 13 between them passive before
@@ -343,6 +354,9 @@ const CASES: &[Case] = &[
     ("k3b_point_at_fixed_centre", 4, &PRE_RESOLVE, [None, None]),
     ("k3b_point_at_fixed_centre", 4, &RE_EVALUATE, [None, None]),
     ("k3b_tangent_circles", 4, &PRE_RESOLVE, [None, None]),
+    ("k3b_shared_fixed_line", 3, &RE_EVALUATE, [None, None]),
+    ("k3c_join_shared_line", 9, &RE_EVALUATE, [None, None]),
+    ("k3c_between_fixed_line", 5, &PARTITION, [None, None]),
     ("o4_angle_lines", 4, &PRE_RESOLVE, [None, None]),
     ("o4_angle_lines", 4, &PRE_PROCESS, [None, None]),
     ("n3_angle_lines_numerical", 4, &PRE_RESOLVE, [None, None]),
