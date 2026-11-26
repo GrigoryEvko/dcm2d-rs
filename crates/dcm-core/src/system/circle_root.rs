@@ -110,8 +110,8 @@ impl<F: Application> System<F> {
     /// The root steps of `DCM2_d_node::activate(true)` (0x414b30, from 0x414bd5): the root lock goes, then
     /// `set_circle_root` and `reset_chirality`. O(1).
     ///
-    /// `set_root_number(0)` (0x4013c0) runs between the lock and `set_circle_root` in the original. It writes the
-    /// roots of the dimension data with `DCM2_g_g_root` and does not read or write +240 and +244. The port does not
+    /// `set_root_number(0)` (0x4013c0) runs between the lock and `set_circle_root` in the original. It calls
+    /// `DCM2_g_g_root` on the first bond and copies the root 1 of the dimension data to the root 0. The port does not
     /// call it (an open item of task G.5).
     pub(crate) fn activate_roots(&mut self, d: Id<DNode>) {
         self.d_nodes[d].data.flags &= !crate::model::dimension::flags::ROOT_LOCK;
