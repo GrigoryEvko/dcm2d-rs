@@ -346,6 +346,19 @@ mod tests {
     }
 
     #[test]
+    fn each_add_deletes_the_checker_also_for_a_null_result() {
+        let mut s = system();
+        s.re_evaluate_checker = Some(ReEvaluateChecker::new(&[], true, SolvingMode::StandardSolve));
+        assert_eq!(s.add_g(AppPtr::NULL).map(|_| ()), Some(()));
+        assert_eq!(s.re_evaluate_checker, None);
+        let (g1, g2) = (s.add_g(AppPtr::NULL), s.add_g(AppPtr::NULL));
+        s.re_evaluate_checker = Some(ReEvaluateChecker::new(&[], true, SolvingMode::StandardSolve));
+        let (g1, g2) = (g1.expect("a node"), g2.expect("a node"));
+        assert_eq!(s.add_d(AppPtr::NULL, g1, g2), None);
+        assert_eq!(s.re_evaluate_checker, None);
+    }
+
+    #[test]
     fn the_next_type_needs_the_saved_mode_and_a_solve_command() {
         let mut s = system();
         let main = s.main;

@@ -70,6 +70,14 @@ impl<F: Application> System<F> {
     /// For the set types 7 to 11, which come with task B.5, and for an `add_g` into a solved partition
     /// (`e_status` 1 or 2), which resolves the node at once and comes with task L.6.
     pub fn add_g(&mut self, ag: AppPtr) -> Option<Id<GNode>> {
+        let node = self.add_g_to_partition(ag);
+        // The manager deletes the two checkers after each add, also after a null result.
+        self.re_evaluate_checker = None;
+        node
+    }
+
+    /// The partition `add_g(ag, false)` (0x650250): the part of [`Self::add_g`] in the main partition.
+    fn add_g_to_partition(&mut self, ag: AppPtr) -> Option<Id<GNode>> {
         let kind = if ag.is_null() {
             GeometryKind::NOT_GEOMETRY
         } else {

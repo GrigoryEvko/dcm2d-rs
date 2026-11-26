@@ -8,8 +8,8 @@ use dcm_types::AppPtr;
 
 use dcm_frustum::app::Application;
 
-use super::System;
 use super::nodes::{Bond, DNode, GNode, Geometry};
+use super::{Partition, System};
 use crate::measure::allowed::{GeometryFacts, allowed_two, n_constraints};
 use crate::model::arena::Id;
 use crate::model::dimension::{DimensionData, DirectedRecord, flags};
@@ -82,6 +82,14 @@ impl<F: Application> System<F> {
         assert!(g1 != g2, "add_d with one geometry (0x631200) comes with task B.3");
         let (p1, p2) = (self.partition_of(g1), self.partition_of(g2));
         assert!(p1 == p2, "the merge of two partitions in add_d comes with task K.3");
+        let d = self.add_d_to_partition(p1, ad, g1, g2);
+        // The manager deletes the two checkers after each add, also after a null result.
+        self.re_evaluate_checker = None;
+        d
+    }
+
+    /// The partition `add_d` (0x6506a0): the part of [`Self::add_d`] in the partition `p` of the two nodes.
+    fn add_d_to_partition(&mut self, p: Id<Partition>, ad: AppPtr, g1: Id<GNode>, g2: Id<GNode>) -> Option<Id<DNode>> {
         if ad.is_null() {
             return None;
         }
@@ -100,7 +108,6 @@ impl<F: Application> System<F> {
         if !allowed {
             return None;
         }
-        let p = p1;
         assert!(
             !matches!(self.partitions[p].last_command, 8 | 9),
             "the replay path of add_d comes with task K.4"
