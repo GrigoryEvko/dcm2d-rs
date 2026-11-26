@@ -851,15 +851,17 @@ impl<F: Application> System<F> {
     ///
     /// `is_a_minimum` (slot 976) is the base, and the bit 4 of +296 is clear. A distance (case 0) goes to
     /// `pp_on_l_row` or to the internal equal distance test, and the two give no row. A tangent (case 7) without
-    /// `angular_tangent_required` and the default case (the angle, the concentric) make a dimension row.
+    /// `angular_tangent_required` and the default case (the angle, the concentric, the parallel, the perpendicular)
+    /// make a dimension row.
     ///
     /// # Panics
     ///
-    /// For a type other than a distance, an angle, a concentric, a coincident, and a tangent.
+    /// For a type other than a distance, an angle, a concentric, a parallel, a perpendicular, a coincident, and a
+    /// tangent.
     fn d_node_row(&self, d: Id<DNode>) -> usize {
         let node = &self.d_nodes[d];
         assert!(
-            matches!(node.kind.0, 0 | 1 | 2 | 6 | 7),
+            matches!(node.kind.0, 0 | 1 | 2 | 4 | 5 | 6 | 7),
             "d_node_row (0xab1720) of the type {} is not in the slice",
             node.kind.0
         );
@@ -917,8 +919,8 @@ impl<F: Application> System<F> {
     /// the row of `d` (`d_node_row`), or `None` for no row. O(1).
     ///
     /// A distance without the bit 4 of +296 goes to [`Self::check_zero_pp_dist_row`], then to `d_node_row` (the
-    /// diagonal row of `d_node_diag_row`, 0xac4b50, has the same steps for a distance). So does an angle and a
-    /// concentric (LABEL_17). A coincident between a point and a line goes to `check_singular_tangent_row`, which
+    /// diagonal row of `d_node_diag_row`, 0xac4b50, has the same steps for a distance). So do an angle, a concentric,
+    /// a parallel, and a perpendicular (LABEL_17). A coincident between a point and a line goes to `check_singular_tangent_row`, which
     /// gives no row for a point. A tangent with no set end goes to LABEL_28: [`Self::tangent_row_tests`], then
     /// `d_node_row`. No end is an alias parametric.
     ///
@@ -939,7 +941,7 @@ impl<F: Application> System<F> {
             return Some(self.d_node_row(d));
         }
         assert!(
-            matches!(kind.0, 0 | 1 | 2 | 6),
+            matches!(kind.0, 0 | 1 | 2 | 4 | 5 | 6),
             "d_node_overdef_row (0xac5090) of the type {} is not in the slice",
             kind.0
         );
