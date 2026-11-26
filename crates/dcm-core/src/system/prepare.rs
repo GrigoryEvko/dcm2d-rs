@@ -482,6 +482,10 @@ impl<F: Application> System<F> {
     pub fn initialise_for_resolve(&mut self, list: Id<crate::model::list::NodeList<GNode>>, a1: bool) {
         let _ = a1;
         for g in nodes_of(&self.g_nodes, &self.g_lists, list) {
+            if self.is_public_variable(g) {
+                self.reset_public_variable_for_compute(g);
+                continue;
+            }
             let geometry = self.geometry_mut(g);
             if geometry.is_not_geometry() {
                 continue;
@@ -521,15 +525,17 @@ impl<F: Application> System<F> {
     ///
     /// The calls of the original that do nothing for the slice, with their conditions:
     ///
-    /// - `DCM2_r_node_list::initialise` (+2920), `DCM2_e_node_list::initialise` (+184), and
-    ///   `DCM2_high_level_pgm_d_node_list::initialise` (+2392): the lists are empty. The second d list,
-    ///   `auto_dimension_list` (+2912), is also empty. The radius list (+160) gets `initialise_r_nodes`.
+    /// - `DCM2_r_node_list::initialise` (+2920) and `DCM2_high_level_pgm_d_node_list::initialise` (+2392): the lists
+    ///   are empty. The second d list, `auto_dimension_list` (+2912), is also empty. The radius list (+160) gets
+    ///   `initialise_r_nodes`. The e node list (+184) gets [`Self::initialise_equations`], and each public variable
+    ///   gets `initialise_value` after the base of the g node.
     /// - `consider_t_nodes` (0xaf7ba0): the partition +3280 is null and option 1038100 is off.
     /// - `initialise_before_preprocess` (slot 196, 0x5e81e0): no node has a p-node list (+184).
-    /// - `propagate_resolving_bias_data` (0x727680): only variable nodes (slot 310) propagate.
+    /// - `propagate_resolving_bias_data` (0x727680): only variable nodes (slot 310) propagate. A public variable
+    ///   has no bias in the port (not read).
     /// - `initialise_after_constraints` (slot 197) and `determine_resolution` (slot 265): the slots of
     ///   `DCM2_g_node` are empty (0x5e8270).
-    /// - `mark_inequality_dependents` (0x72f430): the e list is empty.
+    /// - `mark_inequality_dependents` (0x72f430): the port has no inequality (the solve stops before it).
     /// - `impose_pre_snap_position`: the manager globals byte +28 is 0.
     ///
     /// The new level-1 heap (+224) and the empty hash table of its objects (+2832): decompiled lines 44 to 70. The
@@ -548,12 +554,16 @@ impl<F: Application> System<F> {
         let nodes = nodes_of(&self.g_nodes, &self.g_lists, unknown);
         for &g in &nodes {
             self.initialise_g_node(p, g);
+            if self.is_public_variable(g) {
+                self.initialise_public_variable(g);
+            }
         }
         let dimensions = self.partitions[p].dimensions;
         for d in nodes_of(&self.d_nodes, &self.d_lists, dimensions) {
             self.initialise_d_node(d);
         }
         self.initialise_r_nodes(p);
+        self.initialise_equations(p);
         for &g in &nodes {
             self.initialise_resolving_bias(g);
         }
@@ -785,6 +795,7 @@ impl<F: Application> System<F> {
     /// The incremental path of `prepare` (0x6413f0, the decompiled lines 41 thru 106): the steps in the description
     /// of [`Self::prepare_with_last`]. The result is the last status. O(n) in the nodes.
     fn prepare_incremental(&mut self, p: Id<Partition>, command: i32) -> bool {
+        self.stop_at_incremental_equations(p);
         let e_status = self.partitions[p].e_status;
         let undone = (e_status & !2) == 1 && command == 2;
         if undone {

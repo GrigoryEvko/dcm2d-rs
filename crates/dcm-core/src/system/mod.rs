@@ -62,6 +62,8 @@ pub mod symmetry_rules;
 #[cfg(test)]
 pub(crate) mod test_app;
 pub mod undo;
+pub mod variable_output;
+pub mod variable_solve;
 pub mod variables;
 
 use dcm_frustum::app::Application;
@@ -432,6 +434,8 @@ pub struct System<F> {
     /// The data of each `DCM2_patterned_d_node` (PATTERNED, 16): the pattern node (+312) and the patterned dimension
     /// data. The port keeps the data here, thus the d node has no field for it. Refer to [`patterns`].
     pub patterned: std::collections::HashMap<Id<DNode>, patterns::PatternedD>,
+    /// The partition of each e node list: the list +16 of the original, as for [`Self::owner`]
+    pub e_owner: std::collections::HashMap<Id<NodeList<e_node::ENode>>, Id<Partition>>,
 }
 
 impl<F: Application> System<F> {
@@ -489,6 +493,7 @@ impl<F: Application> System<F> {
             e_lists: Arena::new(),
             dimension_variables: std::collections::HashMap::new(),
             patterned: std::collections::HashMap::new(),
+            e_owner: std::collections::HashMap::new(),
         }
     }
 }

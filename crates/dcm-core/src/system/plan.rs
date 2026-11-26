@@ -278,6 +278,7 @@ impl<F: Application> System<F> {
                 }
             }
         }
+        self.stop_at_unresolved_equations(p);
         self.end_of_resolve(p);
         true
     }

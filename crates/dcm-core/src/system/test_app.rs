@@ -210,6 +210,12 @@ impl StatusOutput for TestApp {
     fn g_status(&self, old: GNodeStatus, new: GNodeStatus, g: AppPtr) {
         self.record(format!("g_status({}, {}, {})", old as i32, new as i32, g.addr()));
     }
+    fn v_status(&self, old: GNodeStatus, new: GNodeStatus, v: AppPtr) {
+        self.record(format!("v_status({}, {}, {})", old as i32, new as i32, v.addr()));
+    }
+    fn e_status(&self, old: dcm_types::enums::DNodeStatus, new: dcm_types::enums::DNodeStatus, e: AppPtr) {
+        self.record(format!("e_status({}, {}, {})", old as i32, new as i32, e.addr()));
+    }
     fn new_underdefined_status(&self, old: i32, new: i32, g: AppPtr) {
         self.record(format!("new_underdefined_status({old}, {new}, {})", g.addr()));
     }

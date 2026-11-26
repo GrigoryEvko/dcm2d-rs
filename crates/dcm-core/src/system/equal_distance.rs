@@ -877,11 +877,9 @@ impl<F: Application> System<F> {
         (i32::from(self.equal_size(g).active > 0), 0)
     }
 
-    /// `true` if the d node has a variable (+128). O(n) in the g nodes.
+    /// `true` if the d node has a variable (+128): a public variable or the variable of a chain. O(n) in the g nodes.
     fn has_variable(&self, d: Id<DNode>) -> bool {
-        self.g_nodes
-            .iter()
-            .any(|(_, g)| g.variable.as_ref().is_some_and(|v| v.d_node == d))
+        self.dimension_has_variable(d)
     }
 }
 

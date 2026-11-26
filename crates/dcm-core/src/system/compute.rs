@@ -1115,6 +1115,9 @@ impl<F: Application> System<F> {
         if self.g_nodes[g].variable.is_some() {
             return self.variable_compute(g);
         }
+        if self.is_public_variable(g) {
+            return self.public_variable_compute(g, args);
+        }
         // Slot 185 of an equal size is `DCM2_equal_scalar::compute` (0x4826d0).
         if self.g_nodes[g].equal_size.is_some() {
             return self.equal_scalar_compute(g, args);
@@ -1400,6 +1403,10 @@ impl<F: Application> System<F> {
     ///
     /// For the scalable sets of the types 8 and 9 (task B.5).
     pub(crate) fn reset_geometry_for_compute(&mut self, g: Id<GNode>) {
+        if self.is_public_variable(g) {
+            self.reset_public_variable_for_compute(g);
+            return;
+        }
         let state = self.globals.apply_state;
         let k = state.slot();
         let r = self.globals.resolutions;
@@ -1452,6 +1459,7 @@ impl<F: Application> System<F> {
             }
         }
         self.reset_d_statuses(p);
+        self.reset_e_statuses(p);
         for list in [resolved, unresolved] {
             for g in nodes_of(&self.g_nodes, &self.g_lists, list) {
                 self.reset_geometry_for_compute(g);

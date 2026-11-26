@@ -345,6 +345,10 @@ impl<F: Application> System<F> {
             // Slot 244 of a pattern node is its own function (0x79f570).
             return self.jiggle_pattern_node(g, jiggler, size, rotate);
         }
+        // Slot 244 of a public variable is `DCM2_variable_g_node::jiggle` (0xb7eb30).
+        if self.is_public_variable(g) {
+            return self.public_variable_jiggle(g, jiggler, size, rotate);
+        }
         let node = &self.g_nodes[g];
         if self.geometries[node.geometry].type_bit & NOT_GEOMETRY != 0 || (node.fixed.0 as u32) <= 1 {
             return false;

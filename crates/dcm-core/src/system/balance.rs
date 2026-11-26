@@ -218,7 +218,6 @@ impl<F: Application> System<F> {
     /// [`Self::manager_constraint_balance`] and gives [`ConstraintBalanceResult::Succeeded`]. The original writes the
     /// counts with no null test. The journal and the timer of the function make no callback.
     pub fn constraint_balance(&mut self) -> (ConstraintBalanceResult, [i32; 3]) {
-        self.stop_at_equations("DCM_constraint_balance", 0x39_ade0);
         (ConstraintBalanceResult::Succeeded, self.manager_constraint_balance())
     }
 
@@ -415,7 +414,9 @@ impl<F: Application> System<F> {
     /// 2. The system dimension list (+144): each d node with no bit 2 in +296 counts if its first bond is active or
     ///    its internal status is 11. It adds its rows if `star_node` (slot 279) is 0, or if its first end is the third
     ///    node of its star (slot 281). Thus a midpoint star counts 3 d nodes and 1 row.
-    /// 3. The radius list (+160): only a lock r node (type 32) counts here. The e lists (+184, +200) are empty.
+    /// 3. The radius list (+160): only a lock r node (type 32) counts here. Then the e node list (+184): each e node
+    ///    that is not an inequality and is active adds 1 to the count and 1 to the rows
+    ///    ([`Self::active_equation_count`]). The list +200 is empty.
     /// 4. +2448 = 0, then `sum_constraints` (0x62f320) on the resolved list, the unresolved list, and the unknown list.
     /// 5. +2452 = `underdefined_system_nodes` + rows + internal constraints − `n_fixed_end_tangents`. The global data
     ///    counts +20 and +28 are 0 in the slice, thus the tangents are 0.
@@ -466,6 +467,9 @@ impl<F: Application> System<F> {
                 "the lock r nodes of count_constraints (0x64ce10) come with task K.2 c"
             );
         }
+        let equations = self.active_equation_count(p);
+        count += equations;
+        rows = rows.wrapping_add(equations);
         let mut sums = Sums {
             last: None,
             fixed_rigid: 0,
@@ -547,11 +551,12 @@ impl<F: Application> System<F> {
             let geometry = self.geometry(g);
             let star = self.g_nodes[g].star.is_some();
             let equal = self.g_nodes[g].equal_size.is_some();
+            let variable = self.is_public_variable(g);
             assert!(
-                geometry.type_bit & NOT_GEOMETRY == 0 || star || equal,
+                geometry.type_bit & NOT_GEOMETRY == 0 || star || equal || variable,
                 "a node that is not a geometry in sum_constraints (0x62f320) comes with task K.2 c"
             );
-            if !star && !equal {
+            if !star && !equal && !variable {
                 sums.no_geometry = false;
             }
             if geometry.kind.0 >= 2 {
@@ -564,6 +569,8 @@ impl<F: Application> System<F> {
             let node = &self.g_nodes[g];
             let (freedoms, rigid) = if equal {
                 self.equal_size_fixed_freedoms(g)
+            } else if variable {
+                self.public_variable_fixed_freedoms(g)
             } else if star {
                 assert!(
                     node.fixed == FixedState::FREE && node.freedoms == 0,
