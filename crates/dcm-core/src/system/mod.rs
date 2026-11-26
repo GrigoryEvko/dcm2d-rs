@@ -21,6 +21,7 @@ pub mod dynamic_root;
 pub mod edit;
 pub mod failure;
 pub mod g2;
+pub mod interface;
 pub mod jiggle;
 pub mod manager;
 pub mod nodes;

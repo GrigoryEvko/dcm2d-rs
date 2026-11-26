@@ -16,6 +16,8 @@ serde_json = { version = "1.0.154", features = ["float_roundtrip"] }
 
 [dev-dependencies]
 d3u.workspace = true
+# Only for the build of `libdcm_capi.so`, which `tests/capi.rs` opens with `dlopen`. No test links the crate.
+dcm-capi = { path = "../dcm-capi" }
 dcm-matrix.workspace = true
 proptest.workspace = true
 

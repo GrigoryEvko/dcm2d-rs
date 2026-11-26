@@ -528,15 +528,22 @@ impl<F: Application> System<F> {
     /// `DCM2_idimension_system::jiggle_unresolved_list(size)` (0x648b70) for the slice: the unresolved list is empty
     /// after a solve with no failure, and the function has no effect. The jiggler gets no reset.
     ///
+    /// With the backdoor `all_numerical`, the fixed neighbours of a numeric node stay in the unresolved list. The
+    /// first loop of the function gives each unmovable node (slot 94) the flag of a `DCM2_seek_fixed_data` through
+    /// `large_all_connected`, and the second loop moves only a node with no flag. Thus a list of unmovable nodes has
+    /// no change. A trace of the original under `gdb` measures no call of `make_transform3` (0xb2ab30) in the two
+    /// numeric scenarios, with the fixed line 1 and the fixed point 4 in the unresolved list.
+    ///
     /// # Panics
     ///
-    /// For a node in the unresolved list: the jiggle with [`PerturbationGenerator::make_transform3`] moves each
-    /// connected group (`DCM2_g_node_util::large_all_connected`), and only a failure makes such a node (task K.2).
+    /// For a movable node in the unresolved list: the jiggle with [`PerturbationGenerator::make_transform3`] moves
+    /// each connected group (`DCM2_g_node_util::large_all_connected`), and only a failure makes such a node (task K.2).
     pub fn jiggle_unresolved_list(&mut self, p: Id<Partition>, size: f64) {
         let _ = size;
         let unresolved = self.partitions[p].unresolved;
+        let nodes = nodes_of(&self.g_nodes, &self.g_lists, unresolved);
         assert!(
-            self.g_lists[unresolved].is_empty(),
+            nodes.iter().all(|&g| self.unmovable(g)),
             "the jiggle of the unresolved nodes comes with task K.2"
         );
     }

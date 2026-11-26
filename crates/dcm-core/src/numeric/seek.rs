@@ -8,6 +8,7 @@ use super::subdiagram::Subdiagram;
 use crate::model::arena::Id;
 use crate::model::kinds::GeometryKind;
 use crate::model::list::{NodeList, move_all, move_to_list};
+use crate::options::keys::SOLVE_NON_ALGEBRAIC;
 use crate::system::nodes::{FixedState, GNode, UNMOVABLE_IF_FIXED};
 use crate::system::{Partition, System};
 
@@ -76,11 +77,14 @@ impl<F: Application> System<F> {
     /// The steps that do nothing for the slice: `use_t_nodes` (0xaf7ca0) is false, because the slice has no t node and
     /// the manager globals byte +16 is 0. The seed has no variable node (slot 309).
     ///
+    /// After `resolvable` and its abort test, the state 1 makes a numeric node if option 10030
+    /// (`FSOLVE_NON_ALGEBRAIC`) is on, or `always_solve` is true, or the mode is 2. The node goes into the plan
+    /// ([`Self::new_numerical_g_node`] and [`Self::subdiagram_resolve`]), and the loop stops with the result `true`.
+    ///
     /// # Panics
     ///
     /// - If `a5` is set: the restore of the order of `unresolved_list` comes with task N.3.
-    /// - At the first seed that can be numeric: the subdiagram goes to `DCM2_subdiagram::resolvable` (0xaca400), which
-    ///   stops at a step that is not ported (task N.3).
+    /// - For a state of `resolvable` that is not 1, and for a state 1 with no numeric solve (task N.7).
     pub fn seek_numerical(
         &mut self,
         p: Id<Partition>,
@@ -129,7 +133,31 @@ impl<F: Application> System<F> {
             let mut subdiagram = Subdiagram::new(seed, single);
             let mut estimate = 0.0;
             let state = self.subdiagram_resolvable(&mut subdiagram, &mut params, true, Some(&mut estimate));
-            panic!("the result {state} of DCM2_subdiagram::resolvable (0xaca400) in seek_numerical comes with task N.3")
+            if self.user_abort(false) {
+                // The decompiled lines 285 to 289: the subdiagram is deleted, and the result is 0 (LABEL_60).
+                let (unresolvable, unknown) = (self.partitions[p].plan.unresolvable, self.partitions[p].unknown);
+                if let Some(unresolvable) = unresolvable {
+                    move_list(self, unresolvable, unknown);
+                }
+                result = false;
+                break;
+            }
+            assert!(
+                state == 1,
+                "the result {state} of DCM2_subdiagram::resolvable (0xaca400) in seek_numerical comes with task N.7"
+            );
+            let solve = self.globals.options.flag(SOLVE_NON_ALGEBRAIC) || self.always_solve(&subdiagram) || mode == 2;
+            assert!(
+                solve,
+                "set_non_algebraic and DCM2_subdiagram::move_to_list in seek_numerical (0x648f90) come with task N.7"
+            );
+            let node = self.new_numerical_g_node(p, subdiagram);
+            let (resolved, unknown) = (self.partitions[p].resolved, self.partitions[p].unknown);
+            self.subdiagram_resolve(p, node, resolved, unknown);
+            // The byte +2428 and `solving_for_foa`: `n_constraints_correction` gives 0 in the slice (the assert of
+            // `subdiagram_resolve`), thus no solve status changes (LABEL_43).
+            result = true;
+            break;
         }
         // LABEL_61, LABEL_46, and LABEL_94: the remaining seeds go to `unknown_list` if byte +236 or +237 is set,
         // else to `unresolved_list`.
@@ -211,7 +239,7 @@ mod tests {
     }
 
     #[test]
-    fn seek_numerical_gives_the_fixed_nodes_back_and_stops_at_the_first_seed() {
+    fn seek_numerical_gives_the_fixed_nodes_back_and_the_pre_solve_of_this_model_stops() {
         let (mut s, [l1, _, _, p4]) = angle_lines();
         let main = s.main;
         s.globals.all_numerical = true;
@@ -227,10 +255,12 @@ mod tests {
         assert_eq!(after.len(), 2);
         // Two reversals: the list keeps its order.
         assert_eq!(after, before);
-        // The free nodes reach `resolvable`, which stops at its trial path.
+        // The free nodes reach `resolvable`. In this model, `full_pre_solve` (0x871240) goes to the steps
+        // `presolve_without_dimensions` and `try_second_pre_solve`, which are not ported. The cause is open (task
+        // N.7): the model of the oracle scenario gives the state 1 with no such step.
         let stop = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| s.resolve_all_numerically(main, true)));
         let text = stop
-            .expect_err("the trial path is open")
+            .expect_err("the second pre-solve is not ported")
             .downcast_ref::<&str>()
             .map(ToString::to_string)
             .unwrap_or_default();

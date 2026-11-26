@@ -260,14 +260,15 @@ impl<F: Application> System<F> {
     }
 
     /// `DCM2_h_node::would_be_to_circle_centre(h, a1)` (0x61dd10): `a1` is a circle, and the node of `h` is an alias
-    /// point, or `DCM2_d_node::to_circle_centre` (slot 209, 0x400d40) of the d node gives `true`. That function
-    /// gives `true` for a CONCENTRIC bond to a circle. The types 40 to 64 use a table (task B.4).
+    /// point ([`Self::a_alias_point`]), or `DCM2_d_node::to_circle_centre` (slot 209, 0x400d40) of the d node gives
+    /// `true`. That function gives `true` for a CONCENTRIC bond to a circle. The types 40 to 64 use a table (task
+    /// B.4).
     fn would_be_to_circle_centre(&self, h: Id<Bond>, a1: Id<GNode>) -> bool {
         if !is_circle(self.geometry(a1).kind) {
             return false;
         }
         let own = self.bonds[h].g_node;
-        if self.geometry(own).kind.class_alias() == GeometryKind::POINT {
+        if self.a_alias_point(own) {
             return true;
         }
         let d = self.bonds[h].d_node;
@@ -276,6 +277,28 @@ impl<F: Application> System<F> {
             40..=64 => not_in_slice("DCM2_d_node::to_circle_centre of a star type", 0x40_0d40, "B.4"),
             _ => false,
         }
+    }
+
+    /// `DCM2_g_node::a_alias_point()` (0x5e6860): `true` for a point (type 0). A circle (type 2 or 12) is an alias
+    /// point if its freedoms (+136) are less than 0, if the freedoms minus `n_internal_constraints` (slot 200) are not
+    /// 3, or if its fixed state (+140, an unsigned compare) is 1 or less. The other types give `false`. O(1).
+    ///
+    /// Thus a circle with a fixed radius, or a fixed or frozen circle, is an alias point, but a variable circle is not.
+    #[must_use]
+    pub fn a_alias_point(&self, g: Id<GNode>) -> bool {
+        let kind = self.geometry(g).kind;
+        if kind == GeometryKind::POINT {
+            return true;
+        }
+        if !is_circle(kind) {
+            return false;
+        }
+        let node = &self.g_nodes[g];
+        // The original reads +136 as a signed dword: a value of more than `i32::MAX` is less than 0 there.
+        let freedoms = i32::try_from(node.freedoms).unwrap_or(-1);
+        freedoms < 0
+            || freedoms - self.n_internal_constraints(g) != 3
+            || u32::try_from(node.fixed.0).is_ok_and(|fixed| fixed <= 1)
     }
 
     /// `DCM2_g_node::a_variable_circle()` (0x5e67d0, notes section 115.3): a circle with 3 freedoms, no radius
@@ -353,7 +376,9 @@ impl<F: Application> System<F> {
                 (0 | 2 | 12, _) => {
                     let rows = self.d_rows(d);
                     u.d += rows;
-                    if self.would_be_to_circle_centre(h, g) {
+                    // `DCM2_h_node::to_circle_centre(h)` (0x61dce0), not `would_be_to_circle_centre`: decompiled
+                    // line 330 of 0x923070.
+                    if self.to_circle_centre(h) {
                         u.c += rows;
                     }
                 }
@@ -466,6 +491,11 @@ impl<F: Application> System<F> {
     ///
     /// For the slice, the result is 0 unless a bond is a set bond: CONCENTRIC, the mask 1 of d +296, the type 43,
     /// or the effective type 0 between two lines.
+    ///
+    /// With no alt, the original calls `check_set_resolvable` for a set bond type only if
+    /// `resolvable_as_set_member` (0x901050) gives `true` for that type. The port does not have that test. For circle
+    /// 2 of `o4_concentric_radius` and of `o4_tangent_circles`, directly after `prepare_for_resolve`, the oracle
+    /// measured `true` for the type 0. Thus the original also calls `check_set_resolvable` there.
     ///
     /// # Panics
     ///
@@ -1088,7 +1118,10 @@ impl<F: Application> System<F> {
                 self.split_radius(p, g, unknown);
             }
             3 => not_in_slice("DCM2_g_node::split_ellipse", 0x90_f230, "B.3"),
-            5..=15 | 22 | 23 | 25 | 26 | 30 | 31 => {
+            // `resolve_set(R, U, &stack)` makes a `DCM2_resolved_set` (geometry type 23, set type 1 for circle 2 of
+            // `o4_concentric_radius`, measured) at the head of R.
+            6 => not_in_slice("DCM2_g_node::resolve_set", 0x90_f160, "B.5"),
+            5 | 7..=15 | 22 | 23 | 25 | 26 | 30 | 31 => {
                 not_in_slice("the special resolves of DCM2_g_node::resolve", 0x90_f230, "B.4")
             }
             _ => {}

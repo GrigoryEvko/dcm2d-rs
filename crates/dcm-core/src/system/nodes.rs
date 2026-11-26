@@ -277,9 +277,13 @@ pub struct GNode {
     /// a null-terminated array. A search found no function that removes a chain from it: `initialise` (0x5fa9b0) and
     /// `clean_up` (0x5fb440) do not write +248, and `remove_from_chains` (0x2d9810) has no caller.
     pub chains: Vec<Id<GNode>>,
-    /// The computing object (+304): `DCM2_g_node::set_computing_object`. A member of a resolved chain holds its
-    /// chain. `None` for a plain node.
+    /// The computing object (+304): `DCM2_g_node::set_computing_object` (0x5e53a0). A member of a resolved chain
+    /// holds its chain. The constructor of a `DCM2_numerical_g_node` (0x360200) writes the numeric node into each
+    /// member of its subdiagram. `None` for a plain node.
     pub computing_object: Option<Id<GNode>>,
+    /// The subdiagram of a `DCM2_numerical_g_node` (+528), or `None` for a node of a different class. The node owns
+    /// the subdiagram. Refer to [`crate::numeric::node`].
+    pub subdiagram: Option<Box<crate::numeric::subdiagram::Subdiagram>>,
     /// The data of a `DCM2_variable_g_node` (type 13, 0x238 bytes). `None` for each other node.
     pub variable: Option<Box<super::chain::VariableData>>,
 }
@@ -333,6 +337,7 @@ impl GNode {
             chain: None,
             chains: Vec::new(),
             computing_object: None,
+            subdiagram: None,
             variable: None,
         }
     }

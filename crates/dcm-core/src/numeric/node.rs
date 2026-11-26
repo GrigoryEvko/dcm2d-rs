@@ -1,0 +1,318 @@
+//! The plan node of a numeric solve: `DCM2_numerical_g_node` (0x218 bytes, constructor 0x360200) and
+//! `DCM2_subdiagram::resolve(resolved, unknown)` (0x75ea10).
+//!
+//! `seek_numerical` (0x648f90) makes the node when `resolvable` gives the state 1. The node is a g node with no
+//! geometry (`NOT_GEOMETRY`) and with the subdiagram at +528. In the port, the node is a [`GNode`] with a geometry of
+//! the kind [`GeometryKind::NOT_GEOMETRY`] and a null application pointer. [`GNode::subdiagram`] holds the
+//! subdiagram, and [`GNode::computing_object`] of each member points to the node.
+
+use dcm_frustum::app::Application;
+use dcm_types::AppPtr;
+
+use super::subdiagram::Subdiagram;
+use crate::model::arena::Id;
+use crate::model::kinds::{ConstraintKind, GeometryKind};
+use crate::model::list::{NodeList, move_to_list};
+use crate::system::nodes::{Bond, DNode, GNode, Geometry};
+use crate::system::resolve::RESOLVED;
+use crate::system::{Partition, System};
+
+/// The bit 0x8000 of the d node flags (+296) that `DCM2_d_node::numerical_resolve` (0x413b50) sets.
+pub const D_NUMERICALLY_RESOLVED: u32 = 0x8000;
+
+/// The key of option 10000 (`FCACHEING`).
+const CACHEING: i32 = 10000;
+
+/// The d node type 46: `free_subgraph` (0x400cc0) reads its parameter node.
+const TYPE_46: ConstraintKind = ConstraintKind(46);
+
+impl<F: Application> System<F> {
+    /// `DCM2_numerical_g_node::DCM2_numerical_g_node(subdiagram, resolved)` (0x360200) and the two writes of
+    /// `seek_numerical` (0x648f90, the decompiled lines 358 to 363) after it. Return the new node. O(n) in the
+    /// members.
+    ///
+    /// 1. The g node constructor (0x5e4ee0) with no geometry and the list `resolved`: the node goes to the head of the
+    ///    list. A node that is not a geometry gets no creation number.
+    /// 2. Each member gets the node as its computing object (+304).
+    /// 3. The node gets the status 11. The decompiled text gives `NOT_CONSISTENT_PENDING|NOT_RESOLVABLE`, that is
+    ///    9 | 2 = 11 (`RESOLVED`).
+    /// 4. `set_undo_for_dynamic(false, false, true)` (slot 75, 0x5ee770) of each member and `set_undo_for_dynamic(false)`
+    ///    (slot 114, 0x416690) of each v node. The v node function changes only the undo data of the help points, and
+    ///    the slice has no help point and no split set. The g node function also calls slot 41 (+328) of the geometry
+    ///    with `false`. That slot has no name and is not read (an open item of task N.7).
+    /// 5. `seek_numerical` writes the plan counter of the partition (+2524) into +320 of the node, and adds 1 to the
+    ///    counter.
+    pub fn new_numerical_g_node(&mut self, p: Id<Partition>, subdiagram: Subdiagram) -> Id<GNode> {
+        let caching = self.globals.options.flag(CACHEING);
+        let bonds = self.bond_lists.insert(NodeList::<Bond>::new());
+        let node = self.insert_g_node(Geometry::new(GeometryKind::NOT_GEOMETRY, AppPtr::NULL, caching), bonds);
+        let resolved = self.partitions[p].resolved;
+        move_to_list(&mut self.g_nodes, &mut self.g_lists, node, Some(resolved), None);
+        self.set_creation_number(node);
+        for r in &subdiagram.g {
+            self.g_nodes[r.node].computing_object = Some(node);
+        }
+        self.set_g_status(node, RESOLVED);
+        self.g_nodes[node].subdiagram = Some(Box::new(subdiagram));
+        let partition = &mut self.partitions[p];
+        self.g_nodes[node].sequence = partition.plan_counter;
+        partition.plan_counter += 1;
+        node
+    }
+
+    /// `DCM2_subdiagram::resolve(resolved, unknown)` (0x75ea10): the members and their d nodes become a part of the
+    /// plan. `node` is the numeric node that holds the subdiagram. O(n + m) in the members and the v records.
+    ///
+    /// The steps, in sequence:
+    ///
+    /// 1. [`Self::resolve_numerically`] of each member.
+    /// 2. For each v record: `is_a_minimum` (slot 122) of a d node is the base function, thus `set_minimize` does not
+    ///    occur. Then [`Self::numerical_resolve`] and [`Self::numerical_passify_all_active`].
+    /// 3. Each member goes to the head of `resolved` (slot 20, `move_to_list`).
+    /// 4. For each v record: `numerical_move_dependent` (0x3fe820) does nothing without an equal size (d +288). Then
+    ///    [`Self::numerical_move_supports`].
+    /// 5. The renormalised d nodes (+96): the slice has none.
+    /// 6. A member with an offset node (`DCM2_g_node_data::offset_node`, 0x2813e0) or with offsets goes to
+    ///    `move_now_resolvable_tree_to_unknown_list`. The slice has no offsets.
+    /// 7. The function deletes the rows of the list +304. It subtracts the sum of their `constraint_decrement` (slot 72,
+    ///    0x6cf9d0, which gives 0 for each row) from +2452 of the partition, which the port does not keep. The list
+    ///    +344 has no item in the port.
+    /// 8. `estimate_size` and `re_order_nodes` again.
+    /// 9. The manager adds the degree of singularity (dword 652, +2608) and [`Self::n_constraints_correction`] to its
+    ///    +2376 and +2384. The port keeps no such fields. The test `resolve_more_with_the_numeric_node_agrees` measures
+    ///    the degree 0 and the corrections 0 in the two scenarios.
+    ///
+    /// # Panics
+    ///
+    /// If `node` has no subdiagram, for a renormalised d node, or for a member with offsets.
+    pub fn subdiagram_resolve(
+        &mut self,
+        p: Id<Partition>,
+        node: Id<GNode>,
+        resolved: Id<NodeList<GNode>>,
+        unknown: Id<NodeList<GNode>>,
+    ) {
+        let s = self.g_nodes[node]
+            .subdiagram
+            .take()
+            .expect("subdiagram_resolve (0x75ea10) needs the subdiagram of a numeric node");
+        let mut s = *s;
+        let members: Vec<Id<GNode>> = s.g.iter().map(|r| r.node).collect();
+        let records: Vec<Id<DNode>> = s.v.iter().map(|r| r.node).collect();
+        for &g in &members {
+            self.resolve_numerically(g);
+        }
+        for &d in &records {
+            self.numerical_resolve(d);
+            self.numerical_passify_all_active(&s, d);
+        }
+        for &g in &members {
+            move_to_list(&mut self.g_nodes, &mut self.g_lists, g, Some(resolved), None);
+        }
+        for &d in &records {
+            self.numerical_move_supports(p, &s, d, unknown);
+        }
+        assert!(
+            s.renormalised.is_empty(),
+            "the renormalised d nodes of DCM2_subdiagram::resolve (0x75ea10) come with task N.7"
+        );
+        s.rows.clear();
+        self.estimate_size(&mut s);
+        s.re_order_nodes();
+        assert_eq!(
+            self.n_constraints_correction(&s),
+            0,
+            "a constraint correction in DCM2_subdiagram::resolve (0x75ea10) comes with task N.7"
+        );
+        self.g_nodes[node].subdiagram = Some(Box::new(s));
+    }
+
+    /// `DCM2_g_node::resolve_numerically(subdiagram, unknown)` (slot 260, 0x5f3bd0) of a member. O(1).
+    ///
+    /// The node gets the status 11 (slot 29). `remove_depth` (0x35bf70) acts only on a node with a depth (+448) more
+    /// than 0: none in the slice. `DCM2_roots::override_values(-1)` (0x9480a0) writes −1 into each root value, thus
+    /// the root number becomes −1, and `DCM2_g_node::compute` skips the member.
+    ///
+    /// # Panics
+    ///
+    /// For the geometry types 4 to 6: the regenerated parametrics come with task N.7.
+    pub fn resolve_numerically(&mut self, g: Id<GNode>) {
+        self.set_g_status(g, RESOLVED);
+        self.g_nodes[g].root_number = -1;
+        let kind = self.geometry(g).kind.0;
+        assert!(
+            !(4..=6).contains(&kind),
+            "the regenerated parametric of the type {kind} in resolve_numerically (0x5f3bd0) comes with task N.7"
+        );
+    }
+
+    /// `DCM2_d_node::numerical_resolve(11, subdiagram)` (slot 99, 0x413b50). O(1).
+    ///
+    /// Without an equal size (d +288), the d node gets the status 11 and the bit 0x8000 of +296. Without a variable
+    /// (d +128), `free_subgraph` (slot 61, 0x400cc0) runs. That function passifies only the variable, thus it does
+    /// nothing in the slice.
+    ///
+    /// # Panics
+    ///
+    /// For the d node type 46: the parameter node of `free_subgraph` comes with task B.3.
+    pub fn numerical_resolve(&mut self, d: Id<DNode>) {
+        self.set_d_status(d, RESOLVED);
+        self.d_nodes[d].flags |= D_NUMERICALLY_RESOLVED;
+        assert!(
+            self.d_nodes[d].kind != TYPE_46,
+            "free_subgraph (0x400cc0) of the d node type 46 comes with task B.3"
+        );
+    }
+
+    /// `DCM2_d_node::numerical_passify_all_active(subdiagram)` (slot 100, 0x3ff510). O(n) in the members.
+    ///
+    /// The bond of each end that is not a member (`contains(g, false, true)`, 0xaafea0) becomes passive. Thus the bond
+    /// of a fixed neighbour becomes passive, and the bond of a member stays active. The slice has no variable g node.
+    pub fn numerical_passify_all_active(&mut self, s: &Subdiagram, d: Id<DNode>) {
+        let first = self.d_nodes[d].bonds[0];
+        let pair = self.bonds[first].pair.expect("a bond of a d node has a pair");
+        for h in [first, pair] {
+            if !contains_member(s, self.bonds[h].g_node) {
+                self.passify_bond(h);
+            }
+        }
+    }
+
+    /// `DCM2_d_node::numerical_move_supports(subdiagram, unknown)` (slot 102, 0x3ff5d0). O(n) in the members.
+    ///
+    /// Each end that is not a member goes to `move_now_resolvable_to_unknown_list` (slot 177, 0x909200). The slice has
+    /// no variable g node.
+    pub fn numerical_move_supports(
+        &mut self,
+        p: Id<Partition>,
+        s: &Subdiagram,
+        d: Id<DNode>,
+        unknown: Id<NodeList<GNode>>,
+    ) {
+        let first = self.d_nodes[d].bonds[0];
+        let pair = self.bonds[first].pair.expect("a bond of a d node has a pair");
+        for h in [first, pair] {
+            let g = self.bonds[h].g_node;
+            if !contains_member(s, g) {
+                self.move_now_resolvable_to_unknown_list(p, g, unknown);
+            }
+        }
+    }
+
+    /// `DCM2_numerical_g_node::compute(args)` (0x35ed80): the compute of a numeric node in the walk of
+    /// `do_the_compute`. A node with a status that is not 11 gives `true` with no change.
+    ///
+    /// # Panics
+    ///
+    /// For a node with the status 11: `DCM2_subdiagram::compute` (0x762f50) comes with task N.7.
+    pub fn numerical_g_node_compute(&mut self, g: Id<GNode>, args: &crate::compute::ComputeArgs) -> bool {
+        let _ = args;
+        if self.s_status(g) != RESOLVED {
+            return true;
+        }
+        panic!("DCM2_subdiagram::compute (0x762f50) of DCM2_numerical_g_node::compute (0x35ed80) comes with task N.7")
+    }
+
+    /// `DCM2_subdiagram::n_constraints_correction()` (0xac3720): the sum of the constraint corrections (+56) of the
+    /// v records. O(m) in the v records.
+    ///
+    /// A record with a row of the status 0 subtracts its correction again if its d node has the bit 0x4000 of +296
+    /// or if its node of slot 279 is already in the flagged set. The slice has no node of slot 279, and each
+    /// correction is 0.
+    ///
+    /// # Panics
+    ///
+    /// For a record with a row of the status 0 and a correction that is not 0 (task N.7).
+    #[must_use]
+    pub fn n_constraints_correction(&self, s: &Subdiagram) -> i32 {
+        let mut sum = 0;
+        for v in &s.v {
+            sum += v.constraint_correction;
+            assert!(
+                !(v.any_status_equal(0) && v.constraint_correction != 0),
+                "the correction of a row with the status 0 in n_constraints_correction (0xac3720) comes with task N.7"
+            );
+        }
+        sum
+    }
+}
+
+/// `DCM2_subdiagram::contains(g, false, true)` (0xaafea0): `true` if `g` is a member. `my_set` (0x5e5f20) of a node
+/// that is not in a set is null, and no member is null. O(n) in the members.
+fn contains_member(s: &Subdiagram, g: Id<GNode>) -> bool {
+    s.g.iter().any(|r| r.node == g)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::list::nodes_of;
+    use crate::numeric::params::SubResolvabilityParameters;
+    use crate::numeric::subdiagram::tests::free_angle_lines;
+
+    #[test]
+    fn the_numeric_node_takes_the_members_into_the_plan() {
+        let (mut s, [l1, l2, p3, p4], d) = free_angle_lines();
+        let main = s.main;
+        let mut sub = Subdiagram::new(l2, false);
+        let mut params = SubResolvabilityParameters::global(true, false, false);
+        assert_eq!(s.subdiagram_resolvable(&mut sub, &mut params, true, None), 1);
+        let counter = s.partitions[main].plan_counter;
+        let node = s.new_numerical_g_node(main, sub);
+        let (resolved, unknown) = (s.partitions[main].resolved, s.partitions[main].unknown);
+        s.subdiagram_resolve(main, node, resolved, unknown);
+        // The node is at the head first, and the members go before it.
+        let plan = nodes_of(&s.g_nodes, &s.g_lists, resolved);
+        assert_eq!(plan.len(), 3);
+        assert_eq!(plan[2], node);
+        assert!(plan.contains(&l2) && plan.contains(&p3));
+        assert_eq!(s.g_nodes[node].sequence, counter);
+        assert_eq!(s.partitions[main].plan_counter, counter + 1);
+        assert!(s.geometry(node).is_not_geometry());
+        for g in [node, l2, p3] {
+            assert_eq!(s.s_status(g), RESOLVED);
+        }
+        for g in [l2, p3] {
+            assert_eq!(s.g_nodes[g].computing_object, Some(node));
+            assert_eq!(s.g_nodes[g].root_number, -1);
+        }
+        for &x in &d {
+            assert_eq!(s.d_nodes[x].flags & D_NUMERICALLY_RESOLVED, D_NUMERICALLY_RESOLVED);
+        }
+        // The bonds of the fixed neighbours become passive, and the bonds of the members stay active.
+        for g in [l1, p4] {
+            let list = s.g_nodes[g].bonds;
+            assert!(
+                nodes_of(&s.bonds, &s.bond_lists, list)
+                    .iter()
+                    .all(|&h| s.bonds[h].passive)
+            );
+        }
+        let list = s.g_nodes[p3].bonds;
+        assert!(
+            nodes_of(&s.bonds, &s.bond_lists, list)
+                .iter()
+                .all(|&h| !s.bonds[h].passive)
+        );
+        let sub = s.g_nodes[node].subdiagram.as_ref().expect("the subdiagram");
+        assert!(sub.rows.is_empty());
+        assert_eq!(s.n_constraints_correction(sub), 0);
+        // A node with a different status has no compute.
+        let args = crate::compute::ComputeArgs {
+            normal_pass: true,
+            transform_propagation: true,
+            incremental: false,
+            status_only: false,
+        };
+        s.set_g_status(node, 13);
+        assert!(s.numerical_g_node_compute(node, &args));
+        s.set_g_status(node, RESOLVED);
+        let stop = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| s.numerical_g_node_compute(node, &args)));
+        let text = stop
+            .expect_err("the compute is not ported")
+            .downcast_ref::<&str>()
+            .map(ToString::to_string)
+            .unwrap_or_default();
+        assert!(text.contains("0x762f50"), "{text}");
+    }
+}
