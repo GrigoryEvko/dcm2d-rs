@@ -265,6 +265,9 @@ pub struct Subdiagram {
     /// The byte +450: `solve_constraints(check, rank, count)` (0x766e70) writes `check` there, or with `check` the
     /// test that option 10330 is 2
     pub flag_450: bool,
+    /// The row dependence (+200): `resolvable` (0xaca400) writes it after the outer solve, and `store_part_od_set`
+    /// (0xaca180) marks its dependent rows. The constructor gives A = 0.0, which the port does not read.
+    pub dependence: super::RowDependence,
 }
 
 impl Subdiagram {
@@ -313,6 +316,7 @@ impl Subdiagram {
             flag_363: false,
             flag_369: false,
             flag_450: false,
+            dependence: super::RowDependence::empty(0.0),
         }
     }
 

@@ -1,0 +1,445 @@
+//! The partly over-defined set of a subdiagram: `DCM2_subdiagram::store_part_od_set` (0xaca180) and its steps,
+//! `DCM2_subdiagram::set_status` (0xaaa2d0), slot 408 of a row (`set_overdefined`), `propagate_overdef` (0xac33a0),
+//! and `set_overdef_on_path` (0xaa99a0).
+//!
+//! The call 3 of `resolvable` in `o4_tangent_circles` runs `store_part_od_set` (measured with `gdb`). The status 3
+//! of the walks also goes to the fixed neighbours line 1 and point 4, and the last `set_status(1)` does not change
+//! them back. The marks of the row dependence are 1 for the four rows, and the result is 0.
+
+use std::collections::HashSet;
+
+use dcm_frustum::app::Application;
+
+use super::RowDependence;
+use super::process::MatrixRow;
+use super::subdiagram::{NumericG, Subdiagram};
+use crate::model::arena::Id;
+use crate::model::list::nodes_of;
+use crate::system::System;
+use crate::system::edit::status_slot;
+use crate::system::equal_distance::EqualLink;
+use crate::system::nodes::{Bond, DNode, FixedState, GNode, RNode, VNode};
+
+/// The internal status 1 (`UNRESOLVED`): the last `set_status` of `store_part_od_set`.
+const UNRESOLVED: i32 = 1;
+
+/// The internal status 3: an over-defined node.
+const OVER_DEFINED: i32 = 3;
+
+/// The internal status 10 (`NOT_CHANGED`): the first `set_status` of `store_part_od_set`.
+const NOT_CHANGED: i32 = 10;
+
+/// The largest status that `set_status` (0xaaa2d0) gives to a v record: `NOT_CONSISTENT_PENDING | NOT_RESOLVABLE`.
+const LARGEST_V_STATUS: i32 = 11;
+
+/// The bond type 1 of `propagate_overdef`: the concentric class (+152) and the property bit 1 (CONCENTRIC).
+pub const CONCENTRIC_BONDS: u32 = 1;
+
+/// The bond type 3 of `propagate_overdef`: the parallel class (+148) and the property bit 3 (the types 4 and 5).
+pub const PARALLEL_BONDS: u32 = 3;
+
+/// The geometry types of a set (7 thru 10): `DCM2_g_node::my_set` and slot 96 (`set_member_statuses`) need sets.
+const SET_TYPES: core::ops::RangeInclusive<i32> = 7..=10;
+
+impl<F: Application> System<F> {
+    /// The internal status of a node in the present state: `DCM2_s_node::status` (0x9d6f90). O(1).
+    fn node_status(&self, v: VNode) -> i32 {
+        let k = status_slot(self.globals.apply_state.0);
+        match v {
+            VNode::D(d) => self.d_nodes[d].s_status[k],
+            VNode::R(r) => self.r_nodes[r].s_status[k],
+        }
+    }
+
+    /// Slot 232 of a v node: `DCM2_d_node::set_status` (0x4132e0) and `DCM2_r_node::set_status` (0x942a30). The
+    /// two call `DCM2_s_node::set_status` (0x9d6660), which writes the status into the slot of the present state.
+    /// O(1).
+    fn set_v_node_status(&mut self, v: VNode, status: i32) {
+        let k = status_slot(self.globals.apply_state.0);
+        match v {
+            VNode::D(d) => self.d_nodes[d].s_status[k] = status,
+            VNode::R(r) => self.r_nodes[r].s_status[k] = status,
+        }
+    }
+
+    /// `DCM2_subdiagram::set_status(status, null)` (0xaaa2d0) for a status that is not a status of
+    /// `DCM2_not_consistent` (6 thru 9). O(n + m) and the radius bonds of the members.
+    ///
+    /// 1. Each member gets `set_g_node_status` (0xaa3540): slot 29 (`DCM2_g_node::set_status`, 0x930f20), which
+    ///    does not write the statuses 4, 5, 14, and 15. Then slot 96 (`set_member_statuses`), which has no body for
+    ///    a member that is not a set. Then slot 29 of the r node of each active radius bond (+176).
+    /// 2. The second walk of the radius bonds of the member writes only an r node whose slot 656 (`defining`,
+    ///    0x93dd40) is true, and that slot gives 0.
+    /// 3. Each v record gets slot 232 with `min(status, 11)`, then `set_p_node_compute_statuses` (0x8563d0), which
+    ///    changes nothing for a d node with no parameter node.
+    ///
+    /// Slot 120 of the subdiagram is the base `allowed_to_overwrite_status`, thus each node gets its status.
+    ///
+    /// # Panics
+    ///
+    /// For the statuses 6 thru 9, and for a member that is a set.
+    pub fn subdiagram_set_status(&mut self, s: &Subdiagram, status: i32) {
+        assert!(
+            !(6..=9).contains(&status),
+            "DCM2_subdiagram::set_status (0xaaa2d0) of a not consistent status is not in the slice"
+        );
+        for r in &s.g {
+            let g = r.node;
+            assert!(
+                !SET_TYPES.contains(&self.geometry(g).kind.0),
+                "set_member_statuses (slot 96) of a set in DCM2_subdiagram::set_status (0xaaa2d0) is not in the slice"
+            );
+            self.set_node_status(g, status);
+            for n in self.active_radius_nodes(g) {
+                self.set_v_node_status(VNode::R(n), status);
+            }
+        }
+        for v in &s.v {
+            self.set_v_node_status(v.node, status.min(LARGEST_V_STATUS));
+        }
+    }
+
+    /// The r nodes of the active radius bonds (+176, the count at its +16) of a g node, from the head. O(r).
+    fn active_radius_nodes(&self, g: Id<GNode>) -> Vec<Id<RNode>> {
+        let node = &self.g_nodes[g];
+        let Some(list) = node.radius_bonds else {
+            return Vec::new();
+        };
+        let active = usize::try_from(node.radius_bond_counts.0[0]).unwrap_or(0);
+        nodes_of(&self.radius_bonds, &self.radius_bond_lists, list)
+            .into_iter()
+            .take(active)
+            .map(|h| self.radius_bonds[h].r_node)
+            .collect()
+    }
+
+    /// Slot 408 of a row, `set_overdefined`. O(1).
+    ///
+    /// - `DCM2_dimension_row::set_overdefined` (0x6d60f0): slot 232 with the status 3 for the g node of the first
+    ///   bond (+120), for the g node of its pair (+64), and for the d node. An internal equal dimension (+288) also
+    ///   writes the status 3 into a node of its equal handler.
+    /// - `DCM2_radius_row::set_overdefined` (0x6cf860): slot 232 of the r node with the status 3.
+    ///
+    /// # Panics
+    ///
+    /// For an internal equal dimension (task B.4).
+    pub fn row_set_overdefined(&mut self, row: &MatrixRow) {
+        let VNode::D(d) = row.d else {
+            self.set_v_node_status(row.d, OVER_DEFINED);
+            return;
+        };
+        let [h1, h2] = self.d_nodes[d].bonds;
+        let (g1, g2) = (self.bonds[h1].g_node, self.bonds[h2].g_node);
+        self.set_node_status(g1, OVER_DEFINED);
+        self.set_node_status(g2, OVER_DEFINED);
+        self.set_v_node_status(row.d, OVER_DEFINED);
+        assert!(
+            !matches!(self.d_nodes[d].equal, Some(EqualLink::Handler { .. })),
+            "DCM2_dimension_row::set_overdefined (0x6d60f0) of an internal equal dimension comes with task B.4"
+        );
+    }
+
+    /// The record of a g node in a subdiagram (g node +296): a member record or a fixed record. O(n).
+    fn subdiagram_record(s: &Subdiagram, g: Id<GNode>) -> Option<&NumericG> {
+        s.g.iter().chain(&s.fixed).find(|r| r.node == g)
+    }
+
+    /// The node of the record that a record +60 gives: the member `p − 1` for `p > 0`, and the fixed record `!p`
+    /// for `p < 0`. O(1).
+    fn record_at(s: &Subdiagram, p: i32) -> Id<GNode> {
+        if p < 0 {
+            s.fixed[usize::try_from(!p).expect("a fixed index")].node
+        } else {
+            s.g[usize::try_from(p - 1).expect("a member index")].node
+        }
+    }
+
+    /// The node whose status `propagate_overdef` (0xac33a0) and `set_overdef_on_path` (0xaa99a0) read for a g node:
+    /// the node itself if it is unmovable (slot 94) or in a set (`my_set`), or if its record +60 is 0. Else the
+    /// node of the record that +60 gives. O(n).
+    ///
+    /// The port keeps +60 in [`NumericG::children`]. The original uses +60 as the index of a parent record, and no
+    /// step of the port writes it.
+    ///
+    /// # Panics
+    ///
+    /// For a movable node with no record in the subdiagram: the original reads the null pointer +296.
+    #[must_use]
+    pub fn overdef_representative(&self, s: &Subdiagram, g: Id<GNode>) -> Id<GNode> {
+        if self.unmovable(g) || SET_TYPES.contains(&self.geometry(g).kind.0) {
+            return g;
+        }
+        let record = Self::subdiagram_record(s, g).expect("a node of a v record has a record in the subdiagram");
+        if record.children == 0 {
+            g
+        } else {
+            Self::record_at(s, record.children)
+        }
+    }
+
+    /// `DCM2_g_node::equivalent_by_bond_type(g, g, t)` (0x48cdf0) of a node with itself: the class of the bond type
+    /// is not 0. The type 2 reads the identity class (+144, more than 0), 3 the parallel class (+148), and 1 the
+    /// concentric class (+152). O(1).
+    #[must_use]
+    pub fn equivalent_to_itself(&self, g: Id<GNode>, bond_type: u32) -> bool {
+        let node = &self.g_nodes[g];
+        match bond_type {
+            2 => node.identity_class > 0,
+            3 => node.classes[0] != 0,
+            1 => node.classes[1] != 0,
+            _ => false,
+        }
+    }
+
+    /// `DCM2_subdiagram::propagate_overdef(t)` (0xac33a0): from each member with the status 3, the walk of
+    /// [`Self::set_overdef_on_path`] through the bonds of the type t. The flags of the walk are common to all the
+    /// members. O(n · (n + b)) in the members and the bonds.
+    ///
+    /// A member starts a walk if the status of [`Self::overdef_representative`] is 3, the member has no flag, and
+    /// [`Self::equivalent_to_itself`] is true for t.
+    pub fn propagate_overdef(&mut self, s: &Subdiagram, bond_type: u32) {
+        let mut flagged = HashSet::new();
+        for r in &s.g {
+            let g = r.node;
+            let representative = self.overdef_representative(s, g);
+            if self.s_status(representative) == OVER_DEFINED
+                && !flagged.contains(&g)
+                && self.equivalent_to_itself(g, bond_type)
+            {
+                let mut stack = Vec::new();
+                self.set_overdef_on_path(s, g, &mut stack, bond_type, &mut flagged);
+            }
+        }
+    }
+
+    /// `DCM2_subdiagram::set_overdef_on_path(g, stack, t, flags)` (0xaa99a0): the walk through the bonds of the type
+    /// t. Each node gets a flag one time. O(n + b) in the nodes and the bonds of the walk, with the recursion.
+    ///
+    /// 1. A node that has a flag stops the walk. Else it gets the flag.
+    /// 2. The bonds from the head: a movable node (+140 not 0) uses each bond that is not passive (+52), and a fixed
+    ///    node each bond whose pair is not passive. A bond counts if its d node has the property bit t (+284) and a v
+    ///    record in the subdiagram (slot 824, `numeric_v`), and if the partner node has no flag.
+    /// 3. The d node goes onto the stack. If the status of the representative of the partner is 3 (the manager globals
+    ///    byte +29 is 0), each d node of the stack, the two ends of its first bond (with their representatives), and
+    ///    the owners of the two bond lists get the status 3. Then the walk continues at the partner, and the d node
+    ///    goes off the stack.
+    /// 4. A fixed node stops after its bonds. A movable node with no record stops. A record with the +60 value 0
+    ///    walks each later member whose +60 is the index (+64) of the record. A record with a value p continues at the
+    ///    record p, with a flag test for a member.
+    pub fn set_overdef_on_path(
+        &mut self,
+        s: &Subdiagram,
+        start: Id<GNode>,
+        stack: &mut Vec<Id<DNode>>,
+        bond_type: u32,
+        flagged: &mut HashSet<Id<GNode>>,
+    ) {
+        let mut g = start;
+        if !flagged.insert(g) {
+            return;
+        }
+        loop {
+            let movable = self.g_nodes[g].fixed != FixedState::FIXED;
+            for h in nodes_of(&self.bonds, &self.bond_lists, self.g_nodes[g].bonds) {
+                let pair = self.bonds[h].pair.expect("a bond has a pair");
+                let passive = if movable {
+                    self.bonds[h].passive
+                } else {
+                    self.bonds[pair].passive
+                };
+                if !passive {
+                    self.overdef_bond(s, h, stack, bond_type, flagged);
+                }
+            }
+            if !movable {
+                return;
+            }
+            let Some(record) = Self::subdiagram_record(s, g) else {
+                return;
+            };
+            let parent = record.children;
+            if parent == 0 {
+                let own = record.index;
+                let first = usize::try_from(own.max(0)).unwrap_or(0);
+                for i in first..s.g.len() {
+                    if s.g[i].children == own {
+                        let member = s.g[i].node;
+                        self.set_overdef_on_path(s, member, stack, bond_type, flagged);
+                    }
+                }
+                return;
+            }
+            g = Self::record_at(s, parent);
+            if !flagged.insert(g) {
+                return;
+            }
+        }
+    }
+
+    /// One bond of [`Self::set_overdef_on_path`] (0xaa99a0, LABEL_12): the test of the d node and the partner, the
+    /// status 3 of the stack, and the walk from the partner. O(k) in the stack, and the cost of the walk.
+    fn overdef_bond(
+        &mut self,
+        s: &Subdiagram,
+        h: Id<Bond>,
+        stack: &mut Vec<Id<DNode>>,
+        bond_type: u32,
+        flagged: &mut HashSet<Id<GNode>>,
+    ) {
+        let d = self.bonds[h].d_node;
+        let numeric_v = s.v.iter().any(|v| v.node == VNode::D(d));
+        if self.d_nodes[d].properties & (1 << bond_type) == 0 || !numeric_v {
+            return;
+        }
+        let pair = self.bonds[h].pair.expect("a bond has a pair");
+        let partner = self.bonds[pair].g_node;
+        if flagged.contains(&partner) {
+            return;
+        }
+        stack.push(d);
+        let representative = self.overdef_representative(s, partner);
+        if self.s_status(representative) == OVER_DEFINED {
+            for &x in stack.iter().rev() {
+                self.set_v_node_status(VNode::D(x), OVER_DEFINED);
+                for end in self.d_nodes[x].bonds {
+                    let g = self.bonds[end].g_node;
+                    let representative = self.overdef_representative(s, g);
+                    self.set_node_status(representative, OVER_DEFINED);
+                    self.set_node_status(g, OVER_DEFINED);
+                }
+            }
+        }
+        self.set_overdef_on_path(s, partner, stack, bond_type, flagged);
+        stack.pop();
+    }
+
+    /// `DCM2_subdiagram::store_part_od_set()` (0xaca180): the result is `true` if the over-defined rows do not
+    /// cover the subdiagram. O(n + m) and the cost of the jiggle, of the rank, and of the walks.
+    ///
+    /// 1. `jiggle_and_restart(0.1, false)`, and a local `DCM2_row_dependence` with
+    ///    `matrix_rank(local, null, null, false, 0)` (0x765090).
+    /// 2. [`Self::subdiagram_set_status`] with the status 10.
+    /// 3. Each row from the head of the list +304 (the reverse order of the construction): if a row number that is
+    ///    not negative is dependent in the dependence +200 (slot 3) or in the local dependence, slot 408
+    ///    ([`Self::row_set_overdefined`]).
+    /// 4. [`Self::propagate_overdef`] with the bond types 1 and 3.
+    /// 5. Each v record with the status 3 marks the row numbers of its row in the dependence +200
+    ///    (`DCM2_subdiagram_row_dependence::mark_dependent`, 0x948850). The record +52 of the port is −1 (no step
+    ///    writes it), thus the row is the row of the record itself.
+    /// 6. The result is `true` if a member or a v record has the status 10. Then `set_status(1)`.
+    ///
+    /// # Panics
+    ///
+    /// For the panics of the steps.
+    pub fn store_part_od_set(&mut self, s: &mut Subdiagram) -> bool {
+        let _ = self.jiggle_and_restart(s, 0.1, false);
+        let local = RowDependence::of_values(self.globals.resolutions.angular, self.subdiagram_row_dependence(s));
+        self.subdiagram_set_status(s, NOT_CHANGED);
+        for row in s.rows.iter().rev() {
+            let dependent = row
+                .numbers
+                .iter()
+                .filter_map(|&k| usize::try_from(k).ok())
+                .any(|k| !s.dependence.independent(k) || !local.base_independent(k));
+            if dependent {
+                self.row_set_overdefined(row);
+            }
+        }
+        self.propagate_overdef(s, CONCENTRIC_BONDS);
+        self.propagate_overdef(s, PARALLEL_BONDS);
+        for (i, v) in s.v.iter().enumerate() {
+            if self.node_status(v.node) != OVER_DEFINED {
+                continue;
+            }
+            if let Some(row) = s.rows.iter().find(|row| row.v == i) {
+                for k in row.numbers.iter().filter_map(|&k| usize::try_from(k).ok()) {
+                    s.dependence.mark_dependent(k);
+                }
+            }
+        }
+        let open = s.g.iter().any(|r| self.s_status(r.node) == NOT_CHANGED)
+            || s.v.iter().any(|v| self.node_status(v.node) == NOT_CHANGED);
+        self.subdiagram_set_status(s, UNRESOLVED);
+        open
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::numeric::params::SubResolvabilityParameters;
+    use crate::numeric::subdiagram::tests::circle_2_alone;
+
+    /// The counter +20 counts the values that are not 1.0. A mark makes the row dependent, and the first mark makes
+    /// the byte array.
+    #[test]
+    fn the_row_dependence_counts_and_marks_its_rows() {
+        let mut d = RowDependence::of_values(1.0e-3, vec![0.0, 1.0, 0.5, 1.0e-4]);
+        assert_eq!(d.counter, 3);
+        assert_eq!(d.n_independent(), 2);
+        assert!(d.independent(3) && d.base_independent(3));
+        d.mark_dependent(3);
+        assert_eq!(d.marks, Some(vec![false, false, false, true]));
+        assert!(!d.independent(3) && d.base_independent(3));
+        assert_eq!(d.n_independent(), 1);
+        assert_eq!(RowDependence::empty(1.0).n_independent(), 0);
+    }
+
+    /// `set_status(10)` gives 10 to the circle 2, to the r node of its radius bond, and to the v records, as in the
+    /// call 3 of `o4_tangent_circles`. The fixed neighbours do not change.
+    #[test]
+    fn set_status_writes_the_members_their_radius_nodes_and_the_v_records() {
+        let (mut s, sub, _) = circle_2_alone();
+        let fixed: Vec<i32> = sub.fixed.iter().map(|r| s.s_status(r.node)).collect();
+        s.subdiagram_set_status(&sub, NOT_CHANGED);
+        assert_eq!(s.s_status(sub.g[0].node), NOT_CHANGED);
+        assert!(sub.v.iter().all(|v| s.node_status(v.node) == NOT_CHANGED));
+        let radius = s.active_radius_nodes(sub.g[0].node);
+        assert_eq!(radius.len(), 1);
+        assert_eq!(s.node_status(VNode::R(radius[0])), NOT_CHANGED);
+        assert_eq!(sub.fixed.iter().map(|r| s.s_status(r.node)).collect::<Vec<_>>(), fixed);
+        s.subdiagram_set_status(&sub, 13);
+        assert!(sub.v.iter().all(|v| s.node_status(v.node) == LARGEST_V_STATUS));
+    }
+
+    /// The call 3 of `o4_tangent_circles` (the parameters 01 01 01 00 01 01 00) with the facts that `gdb` measures
+    /// in `store_part_od_set` (0xaca180): the three rows are over-defined, the walk of the bond type 1 goes from the
+    /// circle 2 through the concentric 15 to the point 4, the marks are 1 for the four rows, and the result is 0.
+    /// Thus the state stays 0. The circle and the v records get the status 1 again, but the fixed line 1 and point
+    /// 4 keep the status 3.
+    #[test]
+    fn the_call_3_of_the_tangent_circles_marks_the_four_rows() {
+        let (mut s, mut sub, d) = circle_2_alone();
+        let mut params = SubResolvabilityParameters([true, true, true, false, true, true, false]);
+        assert_eq!(s.subdiagram_resolvable(&mut sub, &mut params, false, None), 0);
+        assert_eq!((sub.n, sub.m, sub.state), (3, 4, 0));
+        assert_eq!(sub.dependence.marks, Some(vec![true; 4]));
+        assert_eq!(sub.dependence.counter, 4);
+        assert_eq!(s.s_status(sub.g[0].node), UNRESOLVED);
+        assert!(sub.v.iter().all(|v| s.node_status(v.node) == UNRESOLVED));
+        assert!(sub.fixed.iter().all(|r| s.s_status(r.node) == OVER_DEFINED));
+        // The concentric 15 has the property bit 1, and the tangent 10 has not.
+        assert_ne!(s.d_nodes[d[3]].properties & 1 << CONCENTRIC_BONDS, 0);
+        assert_eq!(s.d_nodes[d[0]].properties & 1 << CONCENTRIC_BONDS, 0);
+    }
+
+    /// The walk of the bond type 1 from the circle 2 with the status 3: the concentric 15 to the point 4 with the
+    /// status 3 gives the status 3 to the d node and its two ends. The tangent 10 has no bit 1, thus the line 1
+    /// keeps its status. The bond type 3 starts no walk, because the circle has no parallel class.
+    #[test]
+    fn propagate_overdef_follows_the_concentric() {
+        let (mut s, sub, d) = circle_2_alone();
+        let (c2, [l1, p4]) = (sub.g[0].node, [sub.fixed[0].node, sub.fixed[1].node]);
+        let other = if s.geometry(l1).kind.0 == 1 { [l1, p4] } else { [p4, l1] };
+        s.set_node_status(c2, OVER_DEFINED);
+        s.set_node_status(other[1], OVER_DEFINED);
+        s.set_node_status(other[0], UNRESOLVED);
+        s.propagate_overdef(&sub, PARALLEL_BONDS);
+        assert_eq!(s.node_status(VNode::D(d[3])), UNRESOLVED);
+        s.propagate_overdef(&sub, CONCENTRIC_BONDS);
+        assert_eq!(s.node_status(VNode::D(d[3])), OVER_DEFINED);
+        assert_eq!(s.node_status(VNode::D(d[0])), UNRESOLVED);
+        assert_eq!(s.s_status(other[0]), UNRESOLVED);
+        assert_eq!((s.s_status(c2), s.s_status(other[1])), (OVER_DEFINED, OVER_DEFINED));
+    }
+}
