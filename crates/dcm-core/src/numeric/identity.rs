@@ -366,27 +366,26 @@ impl<F: Application> System<F> {
         self.gm_transform(a, &t);
     }
 
-    /// `DCM2_subdiagram::make_angle_constraint_row(d, true)` (0xab38b0) for a PARALLEL of two points or lines: the
-    /// number of rows (`n_constraints`, +248), or `None` for no row. O(1).
+    /// `DCM2_subdiagram::make_angle_constraint_row(d, true)` (0xab38b0) for a PARALLEL of two points or lines: `true`
+    /// if the d node needs a row. Then `d_node_diag_row` goes to LABEL_4. O(1).
     ///
-    /// A record with no angle component gives a row. Two angle components with different columns give a row if one
-    /// has the fixed type 0 or the geometries are not parallel. Else (LABEL_6) a row occurs only if the geometries
-    /// are not parallel (`DCM2_geometries_parallel`, 0x5c00e0). The g2 globals byte +104 (`solving_for_foa`) is
-    /// clear, and a point or a line is not an anisotropically scalable set (slot 936). The geometries are the ends
-    /// of the first bond (+120) and of its pair.
+    /// A record with no angle component gives `true`. Two angle components with different columns give `true` if
+    /// one has the fixed type 0 or the geometries are not parallel. Else (LABEL_6) the result is `true` only if the
+    /// geometries are not parallel (`DCM2_geometries_parallel`, 0x5c00e0). The g2 globals byte +104
+    /// (`solving_for_foa`) is clear, and a point or a line is not an anisotropically scalable set (slot 936). The
+    /// geometries are the ends of the first bond (+120) and of its pair.
     ///
     /// # Panics
     ///
     /// For a type other than PARALLEL: `DCM2_geometries_perpendicular` is not in the slice.
     #[must_use]
-    pub fn make_angle_constraint_row(&self, s: &Subdiagram, d: Id<DNode>) -> Option<usize> {
+    pub fn make_angle_constraint_row(&self, s: &Subdiagram, d: Id<DNode>) -> bool {
         let node = &self.d_nodes[d];
         assert!(
             node.kind == ConstraintKind::PARALLEL,
             "make_angle_constraint_row (0xab38b0) of the type {} is not in the slice",
             node.kind.0
         );
-        let rows = Some(usize::try_from(node.rows).unwrap_or(0));
         let [first, second] = self.d_ends(d);
         let (x, y) = (
             s.record(self.use_numericg(s, first)),
@@ -397,15 +396,15 @@ impl<F: Application> System<F> {
             angle_component(self.geometry(y.node).kind),
         );
         let (Ok(a), Ok(b)) = (usize::try_from(a), usize::try_from(b)) else {
-            return rows;
+            return true;
         };
         let view = self.bond_globals().view;
         let angular = self.globals.resolutions.angular;
         let parallel = || geometries_parallel(&self.bond_geometry(first), &self.bond_geometry(second), angular, &view);
         if x.columns[a] != y.columns[b] && (x.fixed[a] == 0 || y.fixed[b] == 0 || !parallel()) {
-            return rows;
+            return true;
         }
-        (!parallel()).then_some(rows).flatten()
+        !parallel()
     }
 
     /// The step of `process_for_resolve` (0xac7e40, decompiled lines 324 to 339) with `anti_coi` for the component
@@ -556,16 +555,15 @@ mod tests {
             })
             .expect("a d node between the two lines");
         s.d_nodes[parallel].kind = ConstraintKind::PARALLEL;
-        let rows = Some(usize::try_from(s.d_nodes[parallel].rows).unwrap_or(0));
         // Two different columns with the fixed type 0 of the member: a row.
-        assert_eq!(s.make_angle_constraint_row(&sub, parallel), rows);
+        assert!(s.make_angle_constraint_row(&sub, parallel));
         // One column: a row only if the lines are not parallel.
         let (Some(Record::Fixed(j)), Some(Record::Member(i))) = (sub.record_of(l1), sub.record_of(l2)) else {
             panic!("l1 is a fixed neighbour and l2 is a member")
         };
         sub.g[i].columns[1] = sub.fixed[j].columns[1];
-        assert_eq!(s.make_angle_constraint_row(&sub, parallel), rows);
+        assert!(s.make_angle_constraint_row(&sub, parallel));
         s.gm_make_identical(l2, l1);
-        assert_eq!(s.make_angle_constraint_row(&sub, parallel), None);
+        assert!(!s.make_angle_constraint_row(&sub, parallel));
     }
 }

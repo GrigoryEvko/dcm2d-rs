@@ -773,7 +773,8 @@ impl<F: Application> System<F> {
         let kind = self.d_nodes[d].kind.0;
         let circle = |g: Id<GNode>| matches!(self.geometry(g).kind.0, 2 | 12);
         match kind {
-            4 | 5 => self.make_angle_constraint_row(s, d),
+            // LABEL_4 then goes to `d_node_row`, which is not in the slice for the type 4.
+            4 | 5 => self.make_angle_constraint_row(s, d).then(|| self.d_node_row(d)),
             6 if self.d_nodes[d].flags & 5 != 0 => self.allocate_equivalence_bond(s, d),
             2 => {
                 assert!(

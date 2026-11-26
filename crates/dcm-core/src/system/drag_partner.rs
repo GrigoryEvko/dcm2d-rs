@@ -548,6 +548,42 @@ mod tests {
         assert_eq!(numbers, [5, 4]);
     }
 
+    /// The subdiagram of the dragged line of `k5_drag_line` (measured with `gdb`): the member line, and the fixed
+    /// point 1 and the partner. The query of the partner gives the flag, and `remove_equivalences` gives the two
+    /// components of the line to the partner, +80 the partner, and +178 the value 1.
+    #[test]
+    fn the_dragged_line_becomes_identical_to_its_partner() {
+        let (mut s, [point, line, _]) = drag_line();
+        s.g_nodes[line].identity_class = 3;
+        s.g_nodes[line].classes[0] = 3;
+        let partner = s.make_drag_partner(line, GeometryKind::LINE, true);
+        let mut sub = crate::numeric::subdiagram::Subdiagram::new(line, false);
+        s.collect_members(&mut sub);
+        sub.g.retain(|r| r.node == line);
+        let ends = |s: &System<TestApp>, v: &crate::numeric::subdiagram::NumericV| match v.node {
+            super::super::nodes::VNode::D(d) => s.d_nodes[d].bonds.iter().any(|&h| s.bonds[h].g_node == line),
+            super::super::nodes::VNode::R(_) => false,
+        };
+        let v: Vec<_> = sub.v.iter().filter(|r| ends(&s, r)).cloned().collect();
+        sub.v = v;
+        sub.fixed.retain(|r| r.node == point || r.node == partner);
+        assert_eq!(sub.fixed.len(), 2);
+        s.estimate_size(&mut sub);
+        s.init_numerics(&mut sub);
+        let crate::numeric::children::Record::Fixed(j) = s.use_numericg(&sub, partner) else {
+            panic!("the partner is a fixed neighbour")
+        };
+        let index = sub.fixed[j].index;
+        let (flag, value) = s.remove_equivalence_with(&mut sub, crate::numeric::children::Record::Fixed(j), 0, true);
+        assert!(flag);
+        assert_eq!(value.abs(), 0.0);
+        s.remove_equivalences(&mut sub);
+        assert_eq!(sub.g[0].owners, [index, index]);
+        assert_eq!(sub.g[0].owned, [false, false]);
+        assert_eq!(sub.g[0].identical, index);
+        assert!(sub.modified);
+    }
+
     #[test]
     fn the_target_transform_of_a_line_moves_its_partner_onto_the_target() {
         let (mut s, [point, line, _]) = drag_line();
