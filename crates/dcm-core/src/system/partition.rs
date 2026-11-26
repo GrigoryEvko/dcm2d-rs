@@ -530,7 +530,7 @@ impl<F: Application> System<F> {
 
     /// A new partition (constructor 0x63ed40) in the manager list: an insert at the head if main is the head, else
     /// an insert before main. The two cases put the partition at the position of main. O(1) amortized.
-    fn new_partition(&mut self) -> Id<Partition> {
+    pub(super) fn new_partition(&mut self) -> Id<Partition> {
         let p = self
             .partitions
             .insert(Partition::new(&mut self.g_lists, &mut self.d_lists));

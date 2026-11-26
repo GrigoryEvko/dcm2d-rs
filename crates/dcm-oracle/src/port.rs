@@ -1102,7 +1102,8 @@ impl PortPlay {
         Ok(())
     }
 
-    /// Add the node `id`: `add_g` for a geometry, or `add_d` for a dimension on two geometries.
+    /// Add the node `id`: `add_g` for a geometry, `add_r` for a dimension on one geometry, or `add_d`, `add_d3`, or
+    /// `add_d4` for a dimension on two, three, or four geometries.
     fn add(&mut self, id: u32) -> StepOutcome {
         let node = self.system.app.state.borrow().model.node(id).cloned();
         match node {

@@ -132,6 +132,10 @@ impl<F: Application> System<F> {
     /// `update_cache(true)` (slot 50, 0x4080d0). SYMMETRIC also gets `set_root_number(1)` (slot 60, 0x401a30). At the
     /// end, g1 and g2 get the d node in their lists of application d nodes.
     ///
+    /// Different from the add on two geometries (0x6506a0), this function does not call `activate` (slot 52) and does
+    /// not clear the balance byte +2428. The two vtables of SYMMETRIC (0xdbb430) and MIDPOINT (0xdf3170) have the
+    /// plain functions in the slots 39 and 50 (measured in the relocations).
+    ///
     /// # Panics
     ///
     /// For the replay commands 8 and 9 (task K.4), for the types 16, 26, 30, and 31 (tasks B.5 and B.3), and for
@@ -183,12 +187,14 @@ impl<F: Application> System<F> {
     ///
     /// The reset of the partition (`reset(false, false, true, false)`) comes first, also for a null result. A null
     /// `ad`, g3 equal to g4, or g1 equal to g2 gives `None`. Then `dimension_type` and `DCM2_dm_allowed` (0x38bcb0).
-    /// The d node is a `DCM2_equal_dimension_d_node` (0x4628c0) of the type 13, with hx nodes on g3 and g4.
+    /// The constructor of the d node is `DCM2_equal_dimension_d_node(g1, g2, g3, g4, list, 13, ad, false)` (0x462720):
+    /// the plain d node on g1 and g2, then the internal dimension data of g3 and g4 (+328, `new_dd_from_hps` unless
+    /// the two share an offset tree), then the hx nodes of g3 (+304) and g4 (+360). Then `just_constructed` and
+    /// `update_cache(true)` (0x465220), which also refreshes the internal dimension data.
     ///
     /// # Panics
     ///
-    /// For the internal dimension data of the second pair (`new_dd_from_hps`) and the `update_cache` of the
-    /// EQUAL_DISTANCE d node (0x465220): task B.4.
+    /// At the internal dimension data of the constructor (0x462720, `new_dd_from_hps`): task B.4.
     fn add_d4_to_partition(&mut self, p: Id<Partition>, ad: AppPtr, g: [Id<GNode>; 4]) -> Option<Id<DNode>> {
         self.reset(p, true);
         let [g1, g2, g3, g4] = g;
@@ -203,12 +209,10 @@ impl<F: Application> System<F> {
         if !allowed_four(kind, &facts(g1), &facts(g2), &facts(g3), &facts(g4)) {
             return None;
         }
-        let d = self.new_d_node(p, ad, g1, g2, ConstraintKind::EQUAL_DISTANCE);
-        self.new_hx_node(d, g3, 0);
-        self.new_hx_node(d, g4, 1);
+        let _plain = self.new_d_node(p, ad, g1, g2, ConstraintKind::EQUAL_DISTANCE);
         panic!(
-            "the internal dimension data (new_dd_from_hps) and update_cache (0x465220) of EQUAL_DISTANCE come with \
-             task B.4"
+            "the internal dimension data of EQUAL_DISTANCE (new_dd_from_hps in 0x462720) comes with task B.4, for \
+             the geometries {g3:?} and {g4:?}"
         )
     }
 
@@ -260,7 +264,7 @@ mod tests {
     use crate::system::System;
     use crate::system::test_app::{Shape, TestApp};
 
-    /// A system with the points 1 and 2 and the line 3, each in its own partition.
+    /// A system with the shapes of the points 1 and 2 and the line 3. `add_g` puts each node in the main partition.
     fn system() -> System<TestApp> {
         let mut s = System::new(TestApp::default(), 1.0e-8, 1000.0);
         s.app.shapes.insert(1, Shape::Point([0.0, 1.0]));
@@ -270,7 +274,7 @@ mod tests {
     }
 
     #[test]
-    fn a_midpoint_merges_the_three_partitions_and_has_the_third_geometry() {
+    fn a_midpoint_has_the_third_geometry_and_one_row() {
         let mut s = system();
         s.app.shapes.insert(3, Shape::Point([1.0, 1.0]));
         let g: Vec<_> = (1..=3).map(|a| s.add_g(AppPtr::from_addr(a)).unwrap()).collect();
@@ -279,11 +283,72 @@ mod tests {
             .add_d3(AppPtr::from_addr(10), g[0], g[1], g[2])
             .expect("a midpoint of two points");
         assert_eq!(s.d_nodes[d].extra, [Some(g[2]), None]);
-        let p = s.partition_of(g[0]);
-        assert_eq!(s.partition_of(g[1]), p);
-        assert_eq!(s.partition_of(g[2]), p);
+        assert_eq!(s.partition_of_d(d), s.main);
+        // The hx node adds the d node to g3 first, then the add gives it to g1 and g2.
         assert_eq!(s.g_nodes[g[2]].app_d_nodes, vec![d]);
+        assert_eq!(s.g_nodes[g[0]].app_d_nodes, vec![d]);
         assert_eq!(s.d_nodes[d].rows, 1);
+    }
+
+    #[test]
+    #[should_panic(expected = "pre_process_constraints (0x644050) of a d node of type 14")]
+    fn the_stop_names_the_stage_of_a_midpoint() {
+        let mut s = system();
+        s.app.shapes.insert(3, Shape::Point([1.0, 1.0]));
+        let g: Vec<_> = (1..=3).map(|a| s.add_g(AppPtr::from_addr(a)).unwrap()).collect();
+        s.app.dimensions.insert(10, (DType::Midpoint, 0.0));
+        let _ = s.add_d3(AppPtr::from_addr(10), g[0], g[1], g[2]);
+        s.stop_at_multi_geometry_d_nodes(s.main, "pre_process_constraints", 0x64_4050);
+    }
+
+    #[test]
+    fn the_stop_does_nothing_with_no_third_geometry() {
+        let s = system();
+        s.stop_at_multi_geometry_d_nodes(s.main, "pre_process_constraints", 0x64_4050);
+    }
+
+    #[test]
+    fn the_merge_keeps_main_as_the_third_or_the_fourth_partition() {
+        let mut s = system();
+        let main = s.main;
+        let (a, b) = (s.new_partition(), s.new_partition());
+        assert_eq!(s.merge_many(a, b, Some(main), None), main);
+        assert!(!s.partitions.contains(a) && !s.partitions.contains(b));
+        let (a, b, c) = (s.new_partition(), s.new_partition(), s.new_partition());
+        assert_eq!(s.merge_many(a, b, Some(c), Some(main)), main);
+        assert!(![a, b, c].into_iter().any(|p| s.partitions.contains(p)));
+        assert!(s.repartition.is_empty(), "main does not go on the repartition stack");
+    }
+
+    #[test]
+    fn the_merge_of_one_partition_two_times_does_nothing() {
+        let mut s = system();
+        let a = s.new_partition();
+        assert_eq!(s.merge_many(a, a, Some(a), None), a);
+        assert!(s.partitions.contains(a));
+        assert!(s.repartition.is_empty(), "no merge, thus no push");
+    }
+
+    #[test]
+    fn equal_geometries_of_an_equal_distance_give_no_d_node() {
+        let mut s = system();
+        s.app.shapes.insert(3, Shape::Point([1.0, 1.0]));
+        s.app.shapes.insert(4, Shape::Point([2.0, 1.0]));
+        let g: Vec<_> = (1..=4).map(|a| s.add_g(AppPtr::from_addr(a)).unwrap()).collect();
+        s.app.dimensions.insert(10, (DType::EqualDistance, 0.0));
+        assert_eq!(s.add_d4(AppPtr::from_addr(10), g[0], g[1], g[2], g[2]), None);
+        assert_eq!(s.add_d4(AppPtr::from_addr(10), g[0], g[1], g[1], g[0]), None);
+    }
+
+    #[test]
+    #[should_panic(expected = "new_dd_from_hps in 0x462720")]
+    fn an_equal_distance_stops_at_its_internal_dimension_data() {
+        let mut s = system();
+        s.app.shapes.insert(3, Shape::Point([1.0, 1.0]));
+        s.app.shapes.insert(4, Shape::Point([2.0, 1.0]));
+        let g: Vec<_> = (1..=4).map(|a| s.add_g(AppPtr::from_addr(a)).unwrap()).collect();
+        s.app.dimensions.insert(10, (DType::EqualDistance, 0.0));
+        let _ = s.add_d4(AppPtr::from_addr(10), g[0], g[1], g[2], g[3]);
     }
 
     #[test]
