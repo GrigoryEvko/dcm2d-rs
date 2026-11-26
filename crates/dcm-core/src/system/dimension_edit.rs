@@ -91,6 +91,7 @@ impl<F: Application> System<F> {
         let d = self.add_d_to_partition(target, ad, g1, g2);
         // The manager deletes the two checkers after each add, also after a null result.
         self.re_evaluate_checker = None;
+        self.dynamic_checker = None;
         d
     }
 

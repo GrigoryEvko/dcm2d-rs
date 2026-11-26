@@ -46,6 +46,7 @@ impl<F: Application> System<F> {
         let p = self.partition_of(g);
         let r = self.add_r_to_partition(p, ar, g);
         self.re_evaluate_checker = None;
+        self.dynamic_checker = None;
         // Slot 31 (`new_v_node`) is the base function.
         r
     }

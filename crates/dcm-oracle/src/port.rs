@@ -6,9 +6,8 @@
 //! because the original calls its default function for a field with no function.
 //!
 //! [`PortRunner`] plays the steps of the C runner on [`dcm_core::system::System`]: `add`, `add_all`, `fix`,
-//! `set_option`, `set_option2`, `evaluate`, `re_evaluate`, `reset`, `status`, `set_value`, `set_shape`, and
-//! `snapshot`. The steps `erase`, `undo_evaluation`, and `dynamic_evaluate` stop the run with the name of the task
-//! that ports them. At the first step that the port cannot do, the runner stops and gives the step and the cause. A
+//! `set_option`, `set_option2`, `evaluate`, `re_evaluate`, `reset`, `undo_evaluation`, `dynamic_evaluate`, `status`,
+//! `set_value`, `set_shape`, and `snapshot`. The step `erase` stops the run with the name of the task that ports it. At the first step that the port cannot do, the runner stops and gives the step and the cause. A
 //! panic of the port with the text "comes with task" is such a cause.
 //!
 //! [`PortApp`] changes its model with each `transform` and `set_radius` callback, as the C callbacks do. Thus a
@@ -984,7 +983,7 @@ impl PortPlay {
             }
             Step::Erase { .. } => Err("DCM_erase_g, DCM_erase_d, and DCM_erase_r come with task S.5".to_owned()),
             Step::UndoEvaluation { mode } => self.undo_evaluation(mode.resolve_int("DCM_undo_mode")?),
-            Step::DynamicEvaluate { .. } => Err("DCM_dynamic_evaluateg comes with task K.5".to_owned()),
+            Step::DynamicEvaluate { drags, option, mode } => self.dynamic_evaluate(drags, option, mode)?,
         })
     }
 
@@ -1114,6 +1113,63 @@ impl PortPlay {
         let code = ffi::DCM_evaluation_type::from(result).0;
         self.finish_return("DCM_re_evaluate", Some(Value::Int(code.into())));
         Ok(())
+    }
+
+    /// `DCM_dynamic_evaluateg(ds, n, nodes, matrices, values, transformations, &result, option, mode)`, with the
+    /// entries of the C runner: the count, the node pointers, each matrix, the values, the transformations, the option,
+    /// and the mode. The return entry has the evaluation type and the dragging result as its output. The outer error
+    /// is an error of the scenario.
+    fn dynamic_evaluate(
+        &mut self,
+        drags: &[crate::scenario::Drag],
+        option: &crate::scenario::EnumValue,
+        mode: &crate::scenario::EnumValue,
+    ) -> Result<StepOutcome, Error> {
+        let option = option.resolve_int("DCM_dragging_option")?;
+        let mode = mode.resolve_int("DCM_solving_mode")?;
+        let mut input = Vec::with_capacity(drags.len());
+        for drag in drags {
+            let transformation = drag.transformation.resolve_int("DCM_dragging_transformation")?;
+            let Some(node) = self.g_node(drag.id, "dynamic_evaluate") else {
+                return Ok(Ok(()));
+            };
+            input.push(dcm_core::system::drag::Drag {
+                node,
+                matrix: drag.matrix,
+                value: drag.value,
+                transformation,
+            });
+        }
+        let Ok(solving_mode) = SolvingMode::try_from(ffi::DCM_solving_mode(mode)) else {
+            return Ok(Err(format!("the port has no solving mode {mode}")));
+        };
+        let count =
+            i32::try_from(input.len()).map_err(|_| Error::new("the number of drags is too large for a C int"))?;
+        let mut args = vec![Value::Int(count.into())];
+        args.extend(
+            input
+                .iter()
+                .map(|drag| self.system.app.number(PortPointer::G(drag.node))),
+        );
+        args.extend(input.iter().map(|drag| Value::doubles(drag.matrix.as_flattened())));
+        args.push(Value::doubles(&input.iter().map(|drag| drag.value).collect::<Vec<_>>()));
+        args.extend(input.iter().map(|drag| Value::Int(drag.transformation.into())));
+        args.push(Value::Int(option.into()));
+        args.push(Value::Int(mode.into()));
+        self.call("DCM_dynamic_evaluateg", args);
+        let solved = self.guarded(|system| system.dynamic_evaluate(&input, option, solving_mode));
+        let (result, outcome) = match solved {
+            Ok(solved) => solved,
+            Err(cause) => return Ok(Err(cause)),
+        };
+        let code = ffi::DCM_evaluation_type::from(result).0;
+        let outcome = ffi::DCM_dragging_result::from(outcome).0;
+        self.system.app.push(Entry::Return {
+            name: "DCM_dynamic_evaluateg".to_owned(),
+            out: vec![Value::Int(outcome.into())],
+            result: Some(Value::Int(code.into())),
+        });
+        Ok(Ok(()))
     }
 
     /// `DCM_undo_evaluation(ds, mode)`: `dimension_system::undo_evaluation` (0x3aabc0) calls the manager with the

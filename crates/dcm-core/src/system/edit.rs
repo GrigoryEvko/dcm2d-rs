@@ -73,6 +73,7 @@ impl<F: Application> System<F> {
         let node = self.add_g_to_partition(ag);
         // The manager deletes the two checkers after each add, also after a null result.
         self.re_evaluate_checker = None;
+        self.dynamic_checker = None;
         node
     }
 
@@ -297,6 +298,7 @@ impl<F: Application> System<F> {
         self.fix_node(node);
         // The manager fix (0x692e70) deletes the two checkers after the fix.
         self.re_evaluate_checker = None;
+        self.dynamic_checker = None;
     }
 
     /// `set_requires_partitioning(P)`: push P on the repartition stack, unless P is the main partition or is on

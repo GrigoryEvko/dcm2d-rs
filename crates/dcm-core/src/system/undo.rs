@@ -74,6 +74,7 @@ impl<F: Application> System<F> {
             self.output_data(&stack);
         }
         self.re_evaluate_checker = None;
+        self.dynamic_checker = None;
     }
 
     /// `DCM2_idimension_system::needs_undo(mode)` (0x636380): `true` for the undo to the initial state, and for the
