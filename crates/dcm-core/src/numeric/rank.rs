@@ -313,10 +313,6 @@ impl<F: Application> System<F> {
     /// For the type 7 with the bit 0x40 of the data (`fa_derivative`), and for an internal equal distance (+288, task
     /// B.4).
     pub fn write_derivative(&self, s: &Subdiagram, row: &MatrixRow, j: &mut Matrix, limits: &mut [f64]) {
-        if let Some(line) = row.line {
-            self.write_pp_on_l_derivative(s, row, line, j, limits);
-            return;
-        }
         let d_id = row.d_node("DCM2_dimension_row::write_derivative (0x709c50)");
         let d = &self.d_nodes[d_id];
         let [g1, g2] = self.d_ends(d_id);

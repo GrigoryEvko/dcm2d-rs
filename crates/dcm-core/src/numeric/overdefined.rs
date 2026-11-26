@@ -122,7 +122,7 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For an internal equal dimension (task B.4), and for a `DCM2_pp_on_l_row` (0x6d3ea0, task N.3).
+    /// For an internal equal dimension (task B.4).
     pub fn row_set_overdefined(&mut self, row: &MatrixRow) {
         if let Some(pp) = &row.pp_on_l {
             self.pp_on_l_set_overdefined(pp);

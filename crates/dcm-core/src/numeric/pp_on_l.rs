@@ -479,6 +479,62 @@ mod tests {
         assert_eq!((swapped.values[0], swapped.values[1]), (0.6, 0.8));
     }
 
+    /// The row of the distance 10 (the points 1 and 2 on the line 5) in the first Newton step of the first drag (step
+    /// 87) of `c8_polygon`: the inputs of the port, the root 2, no flag +122, and the angle scale of the line 5.
+    /// The original gives the same inputs (its outputs agree in bits).
+    fn c8_polygon_row() -> ([NumericGeometry; 3], [Vec2; 3]) {
+        let (p1, p2) = (Vec2::ZERO, bits(0x4018_0c49_ba5e_353f, 0x3f97_4ce7_cb67_0254));
+        let d = bits(0x3fef_ffd9_b247_1926, 0x3f78_c17f_4d07_c55c);
+        let ng = |value| NumericGeometry {
+            value,
+            fixed_radius: false,
+            reference: Vec2::ZERO,
+            angle_scale: f64::from_bits(0x3fee_8ec8_a4ae_acc4),
+            reversed: false,
+        };
+        let point = |position| ng(crate::model::geometry::GeometryValue::Point { position });
+        let line = ng(crate::model::geometry::GeometryValue::Line {
+            point: Vec2::ZERO,
+            direction: d,
+        });
+        ([point(p1), point(p2), line], [p1, p2, d])
+    }
+
+    /// The residual of the distance 10 of `c8_polygon`, measured with `gdb` at the store of
+    /// `DCM2_pp_on_l_row::write_residual` (0x71af4d), with the target `DCM2_dimension_data::value` of the port.
+    #[test]
+    fn the_residual_of_the_pp_row_of_c8_polygon() {
+        let (_, [p1, p2, d]) = c8_polygon_row();
+        let r = dm_ppd_on_l_residual(p1, p2, d, 2, false) - f64::from_bits(0x4018_0631_7f58_9b5a);
+        assert_eq!(r.to_bits(), 0x3f78_7dfc_a91b_1800);
+    }
+
+    /// The derivatives of the distance 10 of `c8_polygon`, measured with `gdb` at `write_derivative_terms`
+    /// (0x708cb0), with the resolutions L and A of the manager globals (+88, +96) measured at 0x70a091.
+    #[test]
+    fn the_derivatives_of_the_pp_row_of_c8_polygon() {
+        let (ng, vectors) = c8_polygon_row();
+        let (linear, angular) = (
+            f64::from_bits(0x3e45_798e_e230_8c3a),
+            f64::from_bits(0x3da5_fd7f_e179_6496),
+        );
+        let [a, b, l] = dm_ppd_on_l_derivatives([&ng[0], &ng[1], &ng[2]], vectors, 2, false, linear, angular);
+        let values = |v: &[f64]| v.iter().map(|x| x.to_bits()).collect::<Vec<_>>();
+        assert_eq!(
+            values(&a.values[..3]),
+            [0xbfef_ffd9_b247_1926, 0xbf78_c17f_4d07_c55c, 0]
+        );
+        assert_eq!(
+            values(&b.values[..3]),
+            [0x3fef_ffd9_b247_1926, 0x3f78_c17f_4d07_c55c, 0]
+        );
+        assert_eq!(values(&l.values[..3]), [0, 0xbf8d_2103_9282_2984, 0]);
+        assert_eq!(
+            values(&l.step_limits[..2]),
+            [0x408f_3fff_ffff_ffff, 0x3fd8_0000_0000_0000]
+        );
+    }
+
     /// The system, the subdiagram of the line 2, the nodes l1, l2, p3, and p4, and the d nodes.
     type Model = (System<TestApp>, Subdiagram, [Id<GNode>; 4], Vec<Id<DNode>>);
 

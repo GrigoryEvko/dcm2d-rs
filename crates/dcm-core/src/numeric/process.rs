@@ -800,7 +800,6 @@ impl<F: Application> System<F> {
             if let VNode::D(d) = s.v[j].node {
                 self.minimum_row_list(s, d);
             }
-            s.pp_choice.set(None);
             let k = match s.v[j].node {
                 VNode::R(r) => {
                     assert!(
@@ -858,7 +857,7 @@ impl<F: Application> System<F> {
         let circle = |g: Id<GNode>| matches!(self.geometry(g).kind.0, 2 | 12);
         match kind {
             // LABEL_4 then goes to `d_node_row`, which is not in the slice for the type 4.
-            4 | 5 => self.make_angle_constraint_row(s, d).then(|| self.d_node_row(s, d)),
+            4 | 5 => self.make_angle_constraint_row(s, d).then(|| self.d_node_row(d)),
             6 if self.d_nodes[d].flags & 5 != 0 => self.allocate_equivalence_bond(s, d),
             2 => {
                 assert!(
@@ -875,7 +874,7 @@ impl<F: Application> System<F> {
                     !circle(g1) || self.geometry(s.record(self.use_numericg(s, g1)).node).kind.0 != 7,
                     "check_scalable_set_tangent_row (0x97b860) of a scalable set is not in the slice"
                 );
-                Some(self.d_node_row(s, d))
+                Some(self.d_node_row(d))
             }
             12 if circle(g1) && circle(g2) => None,
             44 | 45 => None,
@@ -924,19 +923,14 @@ impl<F: Application> System<F> {
     /// # Panics
     ///
     /// For a type other than a distance, an angle, a concentric, a parallel, a perpendicular, a coincident, and a
-    /// tangent, and for the panics of [`Self::pp_on_l_choice`].
-    fn d_node_row(&self, s: &Subdiagram, d: Id<DNode>) -> usize {
+    /// tangent.
+    fn d_node_row(&self, d: Id<DNode>) -> usize {
         let node = &self.d_nodes[d];
         assert!(
             matches!(node.kind.0, 0 | 1 | 2 | 4 | 5 | 6 | 7),
             "d_node_row (0xab1720) of the type {} is not in the slice",
             node.kind.0
         );
-        let points = self.d_ends(d).map(|g| self.geometry(g).kind.0) == [0, 0];
-        let plain = !self.is_a_minimum(d) && node.flags & 4 == 0 && !self.an_internal_equal_distance(d);
-        if node.kind == ConstraintKind::DISTANCE && points && node.rows == 1 && plain {
-            s.pp_choice.set(self.pp_on_l_choice(s, d));
-        }
         usize::try_from(node.rows).unwrap_or(0)
     }
 
@@ -953,7 +947,7 @@ impl<F: Application> System<F> {
         let [g1, g2] = self.d_ends(d);
         let [r1, r2] = [g1, g2].map(|g| s.record(self.use_numericg(s, g)));
         if (self.geometry(r1.node).type_bit | self.geometry(r2.node).type_bit) & SET_TYPE_BITS != 0 {
-            return Some(self.d_node_row(s, d));
+            return Some(self.d_node_row(d));
         }
         assert!(
             r1.columns[0] == r2.columns[0],
@@ -1049,7 +1043,7 @@ impl<F: Application> System<F> {
             !self.an_alias_parametric(g1) && !self.an_alias_parametric(g2),
             "the parametric rows (d_node_overdef_row, 0xac5090) are not in the slice"
         );
-        Some(self.d_node_row(s, d))
+        Some(self.d_node_row(d))
     }
 
     /// `DCM2_d_node::system(false)` (slot 129, 0x3fe2b0): `true` if the list of the d node (+8) is not the dimension
