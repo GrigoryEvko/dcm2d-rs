@@ -23,6 +23,7 @@
 
 pub mod bias;
 pub mod level1;
+pub mod order;
 pub mod rank;
 pub mod s_index;
 
