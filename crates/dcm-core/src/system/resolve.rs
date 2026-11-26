@@ -850,9 +850,10 @@ impl<F: Application> System<F> {
             not_in_slice("level_0_tangent_supports", 0x91_4d58, "K.5");
         }
         let (r, b) = self.find_bonds_between_rigid_supports(g, g, g1, g2);
-        let first = b.first().copied();
-        if b.iter().any(|&d| self.d_nodes[d].kind.0 == 7) {
-            not_in_slice("the tangent tests of resolve_level", 0x91_4f00, "G.7");
+        // The loop reads B from the top (0x914f01), thus f is the last push.
+        let first = b.last().copied();
+        for &d in b.iter().rev() {
+            self.tangent_tests(g, d, e1, e2);
         }
         let fixed = |s: &Self, n: Id<GNode>| s.g_nodes[n].fixed == FixedState::FIXED;
         let f_ok = first.is_some_and(|d| {

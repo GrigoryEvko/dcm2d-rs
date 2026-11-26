@@ -60,6 +60,40 @@ impl<F: Application> System<F> {
             || (self.would_be_to_circle_centre(bond_of(e2), g) && help_point(e1))
     }
 
+    /// The body of the loop over the bonds B of `resolve_level` for one d node b with no variable (0x9167f7 thru
+    /// 0x916875 and 0x916d68 thru 0x916d90, notes section 114.3). O(1).
+    ///
+    /// `an_internal_equal_dimension` is false in the slice. With the manager globals byte +19 ("use best code")
+    /// clear, only a point with two `COINCIDENT` bonds and a `TANGENT` b goes on to `constrained_directly_to`. With
+    /// the byte set and the g2 globals byte +8 (correct s indices) clear, a `TANGENT` b goes to
+    /// `level_0_tangent_supports` (0x913c00). The other cases do nothing.
+    ///
+    /// # Panics
+    ///
+    /// For the two cases that go on: `constrained_directly_to` and `level_0_tangent_supports` can give the level 1
+    /// with `set_s_index(4)` (open items of task G.7).
+    pub(super) fn tangent_tests(
+        &self,
+        g: Id<GNode>,
+        b: Id<crate::system::nodes::DNode>,
+        e1: super::End,
+        e2: super::End,
+    ) {
+        if self.d_nodes[b].kind.0 != TANGENT {
+            return;
+        }
+        if !self.globals.use_best_code {
+            let coincident = |e: super::End| self.d_nodes[e.d].kind.0 == 6;
+            if self.g_nodes[g].geometry.kind == GeometryKind::POINT && coincident(e1) && coincident(e2) {
+                panic!("constrained_directly_to of the tangent tests of resolve_level (0x916dd2) comes with task G.7");
+            }
+            return;
+        }
+        if !self.globals.correct_s_indices_required {
+            panic!("level_0_tangent_supports of the tangent tests of resolve_level (0x916860) comes with task G.7");
+        }
+    }
+
     /// The circle branch of `DCM2_g_node_data::move_supports` (0x90e85e thru 0x90e8d0, notes section 115.8). The
     /// caller moved the partner `c` to U. O(n) in the nodes that `unresolved_concentric_point` walks.
     ///
