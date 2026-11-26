@@ -300,7 +300,7 @@ impl<F: Application> System<F> {
 
     /// `set_requires_partitioning(P)`: push P on the repartition stack, unless P is the main partition or is on
     /// the stack.
-    fn set_requires_partitioning(&mut self, p: Id<Partition>) {
+    pub(crate) fn set_requires_partitioning(&mut self, p: Id<Partition>) {
         if p != self.main && !self.repartition.contains(&p) {
             self.repartition.push(p);
         }

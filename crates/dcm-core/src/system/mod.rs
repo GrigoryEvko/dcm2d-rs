@@ -14,6 +14,7 @@ pub mod manager;
 pub mod nodes;
 pub mod order;
 pub mod output;
+pub mod partition;
 pub mod prepare;
 pub mod radius_edit;
 pub mod refresh;
@@ -65,6 +66,9 @@ pub struct Globals {
     pub correct_s_indices_required: bool,
     /// The byte +244 of the manager globals: the full path of `prepare` calls `order_dcm`. The default is 1.
     pub order_in_prepare: bool,
+    /// The size limit of a partition (+256): the g node count of the number rule of `partition()` from the
+    /// eleventh partition. The constructor writes 50, and `DCM2_set_max_partition_size` (0x2afeb0) changes it.
+    pub max_partition_size: i32,
 }
 
 impl Globals {
@@ -90,6 +94,7 @@ impl Globals {
             use_best_code: false,
             correct_s_indices_required: false,
             order_in_prepare: true,
+            max_partition_size: 50,
         }
     }
 }
@@ -215,6 +220,10 @@ pub struct System<F> {
     /// The main partition (manager +16)
     pub main: Id<Partition>,
     /// The partition list of the manager (+24), from the head to the tail. The main partition is always in it.
+    ///
+    /// The original list is circular and doubly linked. A `Vec` is sufficient: the main partition is always the
+    /// last entry, `partition()` puts each new partition just before it (an O(1) insert), the walks go in the two
+    /// directions, and `main.prev` is the entry before the last. Only `safe_delete` is O(n), and it is rare.
     pub partition_list: Vec<Id<Partition>>,
     /// The application pointer of the dimension system: the argument of `abort_dcm`
     pub ds_app: dcm_types::AppPtr,
@@ -245,6 +254,12 @@ pub struct System<F> {
     pub radius_bonds: Arena<RadiusBond>,
     /// The lists of radius bonds, one for each geometry node with an r node
     pub radius_bond_lists: Arena<NodeList<RadiusBond>>,
+    /// The partition of each d node list: the list +16 of the original, as for [`Self::owner`]
+    pub d_owner: std::collections::HashMap<Id<NodeList<DNode>>, Id<Partition>>,
+    /// Manager byte +32: the partitions are active. The constructor (0x6a01c0) writes 1. `partition()` writes 0
+    /// only when it merges all partitions (`configured()`, manager globals byte +242 is 0, or an active PGM),
+    /// which the port does not reach.
+    pub partitioned: bool,
 }
 
 impl<F: Application> System<F> {
@@ -260,6 +275,7 @@ impl<F: Application> System<F> {
             partitions[main].resolved,
             partitions[main].unresolved,
         );
+        let main_dimensions = partitions[main].dimensions;
         Self {
             globals: Globals::new(linear, size),
             g_nodes: Arena::new(),
@@ -287,6 +303,8 @@ impl<F: Application> System<F> {
             r_lists: Arena::new(),
             radius_bonds: Arena::new(),
             radius_bond_lists: Arena::new(),
+            d_owner: std::iter::once((main_dimensions, main)).collect(),
+            partitioned: true,
         }
     }
 }

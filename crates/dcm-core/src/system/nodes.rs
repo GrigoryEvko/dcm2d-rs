@@ -162,6 +162,11 @@ pub struct GNode {
     /// [`Self::app_d_nodes`]. Each add takes the next number of one counter (manager +40) before it adds the node.
     /// Thus the order across the two kinds is the order of the creation numbers.
     pub app_r_nodes: Vec<Id<RNode>>,
+    /// The integer of the node (+48). `partition()` writes the partition number of the group here, and
+    /// `move_partitioned` writes 0 again. `add_identicals` uses it as a counter and writes 0 at its end.
+    pub number: i32,
+    /// The walk flag of `partition()` (a bit of +32 that a `DCM2_flag` reserves): the flood fill has found the node
+    pub walk: bool,
 }
 
 impl GNode {
@@ -196,6 +201,8 @@ impl GNode {
             radius_bonds: None,
             radius_bond_counts: BondCounts::default(),
             app_r_nodes: Vec::new(),
+            number: 0,
+            walk: false,
         }
     }
 }
@@ -240,6 +247,10 @@ pub struct DNode {
     pub status: i32,
     /// The two previous public statuses (+220, +224)
     pub previous_status: [i32; 2],
+    /// The integer of the node (+48): the partition number that `partition()` writes, as for [`GNode::number`]
+    pub number: i32,
+    /// The walk flag of `partition()` (a bit of +32), as for [`GNode::walk`]
+    pub walk: bool,
 }
 
 impl Linked for DNode {
