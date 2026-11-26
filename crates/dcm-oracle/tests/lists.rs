@@ -368,6 +368,11 @@ fn probe(oracle: &Oracle, functions: &PartitionSteps, file: &str, solve: usize, 
 /// In `b4_symmetric_points`, the activate of the SYMMETRIC 11 in `prepare` calls its slot 89 (0x413700). The symmetry
 /// star g node (id 0) goes to the head of the unknown list, with the three bonds of its star d nodes. The bonds of the
 /// SYMMETRIC become passive.
+///
+/// In `b4e_comsol_shared_end`, the lists and the bonds agree after `prepare_for_resolve` (with the prune) and after
+/// `resolve_geometries`. The probe of `resolve_geometries` is not in `CASES`: the lists of the original after that step
+/// are different from its lists after the public call. The probe of `b4_comsol` after `prepare_for_resolve` stops in
+/// the port at `symmetric_pair_resolvable` (0x920ce0, task B.4).
 const CASES: &[Case] = &[
     ("b4_symmetric_points", 3, &PRE_PROCESS, [None, None]),
     ("b4_symmetric_points", 3, &PRE_RESOLVE, [None, None]),
@@ -409,6 +414,7 @@ const CASES: &[Case] = &[
     ("b4_midpoint_points", 3, &PRE_RESOLVE, [None, None]),
     ("b4_midpoint_points", 3, &RE_EVALUATE, [None, None]),
     ("b4_midpoint_lines", 3, &RE_EVALUATE, [None, None]),
+    ("b4e_comsol_shared_end", 9, &PRE_RESOLVE, [None, None]),
 ];
 
 /// One probe of [`CASES`]: the file, the number of steps, the probe steps, and the first points for the lists and
