@@ -279,21 +279,30 @@ fn probe(oracle: &Oracle, functions: &PartitionSteps, file: &str, solve: usize, 
 /// The probes: the scenario file, the number of steps through the probed solve, the steps of the probe, and the
 /// measured first points where the libraries are different: for the lists, and for the bond lists.
 ///
-/// The difference of `r5b_point_defined` in `prepare_for_resolve` (0x64eaf0):
+/// The between-fixed d nodes of `prune_overconstrained` (0x644410) in `prepare_for_resolve` (0x64eaf0): in
+/// `r5b_point_defined`, the fixed point 1 is on the fixed line 2, and the two libraries make a coincident between
+/// them with no scenario id (0). At the end of `prune_overconstrained` its two bonds become passive and go to the tail
+/// of their lists. The unknown list becomes [3, 1, 2] (the class buckets). After `resolve_geometries`, the resolved
+/// lists are [2, 1, 3], and the passive bonds stay.
 ///
-/// - The original makes one more bond at the tail of the fixed point 1 and of the fixed line 2, in the passive state.
-///   Its d node has no scenario id (0). Interpretation: the between-fixed constraint of the point on the line (the
-///   tests of `tests/between_fixed.rs`).
-/// - The unknown list of the two libraries becomes [3, 1, 2] (the class buckets of `prune_overconstrained`).
+/// The three scenarios `k3b_*` of task K.3 b give a coincident of a point on a circle (passive), a concentric of a
+/// point and a circle (active), and a tangent of two circles (passive).
 ///
-/// After `resolve_geometries`, the resolved lists agree ([2, 1, 3]), and only the extra bond stays. The pre-resolve
-/// stage of the port does not make that d node (the `add_equivalents` of `prune_overconstrained`, task L.3 part b).
+/// In `o4_angle_lines`, the lists agree ([2, 3, 4, 1]), and the two libraries make the passive coincident between
+/// the fixed line 1 and the fixed point 4. But the original also makes the application coincident 13 between them
+/// passive before that bond. The cause is `passify_unusable_dimensions` (0x6305b0) of `pre_process_bf_bonds`
+/// (0x6327b0) in `pre_process_constraints`: case 1 of slot 276 gives the status `BETWEEN_FIXD`, and
+/// `prune_with_t_nodes` makes the d node passive. The port does not have that step (open item of task L.3).
 const CASES: &[Case] = &[
     ("r5b_line_angle", 4, &EVALUATE, [None, None]),
     ("r5b_point_on_line", 5, &EVALUATE, [None, None]),
     ("k3b_fixed_order", 10, &EVALUATE, [None, None]),
-    ("r5b_point_defined", 4, &RE_EVALUATE, [None, Some("ResolveGeometries")]),
-    ("r5b_point_defined", 4, &PRE_RESOLVE, [None, Some("PrepareForResolve")]),
+    ("r5b_point_defined", 4, &RE_EVALUATE, [None, None]),
+    ("r5b_point_defined", 4, &PRE_RESOLVE, [None, None]),
+    ("k3b_point_on_fixed_circle", 4, &PRE_RESOLVE, [None, None]),
+    ("k3b_point_at_fixed_centre", 4, &PRE_RESOLVE, [None, None]),
+    ("k3b_tangent_circles", 4, &PRE_RESOLVE, [None, None]),
+    ("o4_angle_lines", 4, &PRE_RESOLVE, [None, Some("PrepareForResolve")]),
 ];
 
 /// One probe of [`CASES`]: the file, the number of steps, the probe steps, and the first points for the lists and

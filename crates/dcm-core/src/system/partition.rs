@@ -11,6 +11,7 @@
 
 use dcm_frustum::app::Application;
 
+pub(crate) use self::between_fixed::BetweenFixed;
 use super::nodes::{DNode, FixedState, GNode, RNode};
 use super::{Partition, System};
 use crate::model::arena::{Arena, Id};
@@ -119,11 +120,15 @@ impl<F: Application> System<F> {
         }
         self.assert_no_identity_cycle();
         self.write_identity_classes();
-        self.add_identicals();
-        self.erase_system_dimensions();
-        self.add_simple_constraints();
-        self.add_equivalents();
-        self.add_equivalents_to_sets();
+        let b = BetweenFixed {
+            system: main,
+            list: self.partitions[main].system_dimensions,
+            in_partition: true,
+        };
+        self.add_identicals(b);
+        self.add_simple_constraints(b);
+        self.add_equivalents(b);
+        self.add_equivalents_to_sets(b);
         self.assert_no_symmetric_block();
         self.erase_outside_bounded_lines();
         if self.user_abort(false) {
@@ -149,7 +154,7 @@ impl<F: Application> System<F> {
         if !self.d_lists[self.partitions[main].system_dimensions].is_empty() {
             // The reset lock (main +3275) stops the reset and thus its `clean_up_nodes`.
             if !self.partitions[main].reset_locked {
-                self.erase_system_dimensions();
+                self.erase_system_dimensions(main);
             }
             self.reset_with_clean_up(main);
         }
@@ -218,20 +223,22 @@ impl<F: Application> System<F> {
         list
     }
 
-    /// `DCM2_between_fixed::add_identicals(main +144)` (0x259530) for the slice: the erase of the between-fixed d
-    /// nodes of the last call (after an abort), then the fixed geometries go to the head of the unknown list of main,
-    /// and each group keeps its order (notes section 120.1). O(n) nodes, plus O(f²) pairs of fixed geometries.
+    /// `DCM2_between_fixed::add_identicals(D)` (0x259530) for the slice: the erase of the between-fixed d nodes of D
+    /// (in `partition()`, the d nodes of the last call after an abort), then the fixed geometries go to the head of
+    /// the unknown list of the system, and each group keeps its order (notes section 120.1). O(n) nodes, plus O(f²)
+    /// pairs of fixed geometries.
     ///
     /// `add_identicals(g_fixed)` (0x259230) keeps the order when no pair is identical: its pop (0x5009b0) is LIFO,
-    /// and each pop goes to the head of the list.
+    /// and each pop goes to the head of the list. With the byte +32 equal to 0, the loop of the sets (decompiled
+    /// line 334) finds no set.
     ///
     /// # Panics
     ///
     /// For a set (task B.5), for a fixed node that is not a geometry (slot 267 is not read), and for the fixed
     /// geometries of [`Self::assert_no_identical_pair`].
-    fn add_identicals(&mut self) {
-        self.erase_system_dimensions();
-        let unknown = self.partitions[self.main].unknown;
+    pub(super) fn add_identicals(&mut self, b: BetweenFixed) {
+        self.erase_d_list(b.list);
+        let unknown = self.partitions[b.system].unknown;
         if self.g_lists[unknown].is_empty() {
             return;
         }

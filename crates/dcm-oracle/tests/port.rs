@@ -46,6 +46,12 @@ const CREATION: usize = 2;
 /// index of the first different entry, and the task that removes the difference. The test fails if the difference
 /// moves or goes away, thus each fix also changes this list.
 const KNOWN_DIFFERENCES: &[(&str, usize, &str)] = &[
+    ("k3b_point_at_fixed_centre", 44, POINT_CIRCLE_ROOT),
+    ("k3b_point_at_fixed_centre_with_queries", 52, POINT_CIRCLE_ROOT),
+    ("k3b_point_on_fixed_circle", 44, POINT_CIRCLE_ROOT),
+    ("k3b_point_on_fixed_circle_with_queries", 52, POINT_CIRCLE_ROOT),
+    ("k3b_tangent_circles", 47, POINT_CIRCLE_ROOT),
+    ("k3b_tangent_circles_with_queries", 55, POINT_CIRCLE_ROOT),
     ("r5_star", 51, TRANSLATION_ULP),
     ("r5_star_with_queries", 59, TRANSLATION_ULP),
     ("r5_star_swapped", 51, TRANSLATION_ULP),
@@ -95,6 +101,12 @@ const KNOWN_DIFFERENCES: &[(&str, usize, &str)] = &[
 /// agrees. To find, probably in the incremental `re_evaluate` (path B, task K.4).
 const TRANSLATION_ULP: &str =
     "a translation of a transform after the second solve is 4 to 32 ULP different (to find, task K.4)";
+
+/// The cause of the difference of the three between-fixed scenarios of task K.3 b: the free point with a DISTANCE d
+/// to a fixed circle of radius r moves to the distance |r − d| from the centre, and the original moves it to r + d.
+/// The same class as `k3b_radius_partitions`.
+const POINT_CIRCLE_ROOT: &str = "the transform of the free point with a DISTANCE to a fixed circle takes the other \
+     root: probably the circle root 0 (set_circle_root, 0x407160, task G.7)";
 
 /// Play a scenario on the port, compare the log with the record, and panic with the first difference.
 ///

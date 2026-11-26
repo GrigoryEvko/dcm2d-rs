@@ -8,17 +8,21 @@
 //! `the_plan_of_the_star_and_of_the_chain_in_the_original` of `dcm-oracle` measures the classes and the resolve
 //! order that follows.
 
+use std::collections::HashSet;
+
 use dcm_frustum::app::Application;
 
 use super::nodes::{DNode, GNode};
+use super::partition::BetweenFixed;
 use super::{Partition, System};
 use crate::model::arena::Id;
 use crate::model::list::{NodeList, move_to_list, nodes_of};
 
 /// The bit of d node +296 for an identity: a COINCIDENT between two geometries of the same type.
 const D_IDENTITY: u32 = 1;
-/// The bit of d node +296 for a bond of a rigid set. The slice has none.
-const D_RIGID_SET: u32 = 2;
+/// The bit of d node +296 for a d node between two fixed geometries: `DCM2_between_fixed::make_bond` (0x258c20)
+/// sets it.
+const D_BETWEEN_FIXED: u32 = 2;
 /// The constraint type CONCENTRIC.
 const CONCENTRIC: i32 = 2;
 /// The constraint type PARALLEL.
@@ -53,88 +57,63 @@ impl<F: Application> System<F> {
     ///
     /// The steps of the slice, in the order of the original:
     ///
-    /// 1. `prune_equivalent(unknown_list, &c1, &c2, a1)` in the loop of the rules (decompiled line 648). The
-    ///    partition +2512 gets the class count plus c1, and +2516 gets c2 (lines 665 and 1581).
-    /// 2. If the class count is not 0 (line 1585): the class buckets of `class_buckets` (lines 1728 to
-    ///    1785).
+    /// 1. The temporary d node lists "d_fixed_eq" and "d_fixed_ne" (decompiled lines 393 and 394), and a
+    ///    `DCM2_between_fixed` object of the partition with the byte +32 equal to 0 (line 423).
+    /// 2. `add_identicals(d_fixed_eq)` (line 424).
+    /// 3. In the loop of the rules: `add_simple_constraints(d_fixed_ne)` and `mark_defined_t_nodes` (lines 598 and
+    ///    599), then `add_equivalents(d_fixed_eq, a1)` and `add_equivalents_to_sets(d_fixed_eq)` (lines 631 and
+    ///    632). The d nodes of the two lists stay active during the rules.
+    /// 4. `prune_equivalent(unknown_list, &c1, &c2, a1)` (line 648). The partition +2512 gets the class count plus
+    ///    c1, and +2516 gets c2 (lines 665 and 1581).
+    /// 5. If the class count is not 0 (line 1585): the class buckets of `class_buckets` (lines 1728 to 1785).
+    /// 6. "d_fixed_eq" goes to `system_dimension_list` (+144) with its bonds active. The d nodes of "d_fixed_ne"
+    ///    become passive and go to +144 after them (lines 2248 to 2251). `clean_up_nodes` erases them at the next
+    ///    reset of the partition.
     ///
-    /// The other rules are not read. The measured classes of the star, the chain, and the point with two distances
-    /// agree with the two steps alone. The measured classes of the models with a fixed line and a fixed point do
-    /// not agree: a step before line 648 puts the fixed line before the fixed point, and two fixed points keep the
-    /// order of `order_dcm` (refer to the ignored test `the_line_model_has_the_classes_of_the_original`).
+    /// The steps that do nothing for the slice: `mark_defined_t_nodes` (0x25cab0) and `process_bf_ted_constraints`
+    /// (0xb148c0) act only with t nodes (manager globals byte +16). "d_fixed_ert" stays empty, because
+    /// `DCM2_imply_constraints_from_fixed_rt_nodes` acts only on relative transform nodes. The loop of the rules
+    /// calls the between-fixed steps one time each, because the rules between them give `false` for the slice.
+    ///
+    /// The other rules are not read. The measured classes of the star, the chain, the point with two distances, and
+    /// the fixed line with the fixed point agree.
     ///
     /// Open item: the abort tests of the rules (option 10040, `DCM2_user_abort` between the rules, for example
     /// decompiled lines 528 to 533) are not ported. With the option off, each test gives `false` and calls
     /// nothing. With the option on, the original calls `abort_dcm` more times than the port, and an abort stops the
     /// rules (`LABEL_299`).
+    ///
+    /// # Panics
+    ///
+    /// For the stops of the between-fixed steps, for example a between-fixed PARALLEL or PERPENDICULAR (two fixed
+    /// lines, task L.3).
     pub fn prune_overconstrained(&mut self, p: Id<Partition>) -> bool {
-        self.between_fixed_order(p);
+        let fixed_eq = BetweenFixed {
+            system: p,
+            list: self.temporary_d_list(p),
+            in_partition: false,
+        };
+        let fixed_ne = BetweenFixed {
+            list: self.temporary_d_list(p),
+            ..fixed_eq
+        };
+        self.add_identicals(fixed_eq);
+        self.add_simple_constraints(fixed_ne);
+        self.add_equivalents(fixed_eq);
+        self.add_equivalents_to_sets(fixed_eq);
         let counts = self.prune_equivalent(p, false);
         let plan = &mut self.partitions[p].plan;
         plan.class_counts = (counts.classes + counts.sum, counts.radius_classes);
         if counts.classes != 0 {
             self.class_buckets(p, counts.classes);
         }
+        let system = self.partitions[p].system_dimensions;
+        self.bulk_d(fixed_eq.list, system);
+        self.make_passive_d_list(fixed_ne.list);
+        self.bulk_d(fixed_ne.list, system);
+        self.drop_d_list(fixed_eq.list);
+        self.drop_d_list(fixed_ne.list);
         true
-    }
-
-    /// The order of `unknown_list` after `DCM2_between_fixed::add_equivalents(d_fixed_eq, a1)` (0x25d930), which
-    /// `prune_overconstrained` calls at decompiled line 631, before `prune_equivalent`. O(n).
-    ///
-    /// The fixed nodes (+140 = 0) go to `g_fixed` and the free nodes to `g_temp`, each to the head. `g_temp` goes
-    /// back to `unknown_list` (0x730b20 reverses it again). Then `add_concentrics` (0x25d4a0) and
-    /// `add_angular_constraints` (0x259ec0) change the order of `g_fixed`, and `g_fixed` goes back to the head of
-    /// `unknown_list`. Each helper does nothing for less than two nodes. For fixed points and one fixed line, the
-    /// net order is the fixed line, then the fixed points in their order, then the free nodes in their order.
-    /// `order_dcm` puts the fixed nodes first, thus the port moves only a fixed line before the fixed points.
-    ///
-    /// `add_identicals` (0x259530) and `add_simple_constraints` (0x263370) also move the nodes, but they keep the
-    /// order for the slice. The measured classes of `r5_line_angle_distance` and `o4_angle_lines` agree.
-    ///
-    /// # Panics
-    ///
-    /// With two fixed nodes or more, for a fixed node that is not a point or a line (the concentric bonds and the
-    /// equal radii of `add_concentrics` and `add_set_equal_radii`), for two fixed lines or more (the PARALLEL and
-    /// PERPENDICULAR bonds of `add_angular_constraints`), and for a node of a set: task L.3. Identical fixed points
-    /// (the groups of 0x259230) are not tested: open item.
-    ///
-    /// Open item: `partition/between_fixed.rs` ports the full `add_equivalents` for `partition()`, on the list of
-    /// main and with the target list +144. Here the original calls it on the partition, with the temporary d list
-    /// `d_fixed_eq`. A port that gives that function a partition and a target list can replace this function.
-    fn between_fixed_order(&mut self, p: Id<Partition>) {
-        let unknown = self.partitions[p].unknown;
-        let nodes = nodes_of(&self.g_nodes, &self.g_lists, unknown);
-        assert!(
-            nodes
-                .iter()
-                .all(|&g| self.g_nodes[g].geometry.type_bit & 0x400_0380 == 0),
-            "the sets of DCM2_between_fixed::add_equivalents (0x25d930) come with task L.3"
-        );
-        let fixed: Vec<Id<GNode>> = nodes
-            .iter()
-            .copied()
-            .filter(|&g| self.g_nodes[g].fixed.0 == 0 && !self.g_nodes[g].geometry.is_not_geometry())
-            .collect();
-        if fixed.len() < 2 {
-            return;
-        }
-        let kinds: Vec<i32> = fixed.iter().map(|&g| self.g_nodes[g].geometry.kind.0).collect();
-        assert!(
-            kinds.iter().all(|&k| k == 0 || k == 1) && kinds.iter().filter(|&&k| k == 1).count() <= 1,
-            "add_concentrics and add_angular_constraints of DCM2_between_fixed (0x25d4a0, 0x259ec0) with these \
-             fixed nodes come with task L.3"
-        );
-        let Some(line) = fixed.iter().copied().find(|&g| self.g_nodes[g].geometry.kind.0 == 1) else {
-            return;
-        };
-        if nodes[0] == line {
-            return;
-        }
-        // Move the line to the head: the other nodes keep their order.
-        let temp = self.g_lists.insert(NodeList::new());
-        move_to_list(&mut self.g_nodes, &mut self.g_lists, line, Some(temp), None);
-        move_to_list(&mut self.g_nodes, &mut self.g_lists, line, Some(unknown), None);
-        self.g_lists.remove(temp);
     }
 
     /// `DCM2_idimension_system::prune_equivalent(list, &a2, &a3, a4)` (0x632f70 and its part 0x62eb20) on
@@ -142,8 +121,8 @@ impl<F: Application> System<F> {
     ///
     /// The classes of each node become 0. If the global data counts a fixed (+0) or a frozen (+4) node, a first
     /// pass runs `partition_geometry(n, c, &r, &s, true, a4)` on each fixed or frozen node (+140 ≤ 1) from the
-    /// head, and the classes become 0 again. Interpretation: this pass makes passive the redundant bonds of the
-    /// rigid sets, which the slice does not have. Then the second pass runs `partition_geometry(n, c, &r, &s,
+    /// head, and the classes become 0 again. This pass reads only the between-fixed d nodes (bit 2 of +296), and it
+    /// makes a redundant one passive (a stop of the port). Then the second pass runs `partition_geometry(n, c, &r, &s,
     /// false, a4)` on each node from the head, with c and r from 1, and adds s to the sum. The result is c − 1 and
     /// r − 1. `DCM2_baddata::zero` on global data +224 has no state in the port.
     pub fn prune_equivalent(&mut self, p: Id<Partition>, a4: bool) -> EquivalenceCounts {
@@ -229,11 +208,10 @@ impl<F: Application> System<F> {
     /// already. O(b) for b bonds, plus the recursion.
     ///
     /// In the second pass (`a2` false), a node with no class gets the mark a1 + 1, and
-    /// `concentric_unbreakable_class(partner, mark)` runs for each identity of its active bonds (decompiled lines
-    /// 55 to 83). A node with the mark continues with no flood, and a node with a different class stops. Then the
-    /// node gets a1. A fixed or frozen node (+140 ≤ 1) recurses into the partner of each identity of its bond list
-    /// (lines 84 to 108): a do-while from the head that always takes the head, also a passive head, and stops at
-    /// a passive bond or at the head again. `my_set` is null in the slice.
+    /// `concentric_unbreakable_class(partner, mark)` runs for each unbreakable bond of its active bonds (decompiled
+    /// lines 55 to 83, refer to [`Self::concentric_unbreakable`]). A node with the mark continues with no flood, and
+    /// a node with a different class stops. Then the node gets a1. A fixed or frozen node (+140 ≤ 1) then runs
+    /// [`Self::fixed_identities`] (lines 84 to 108). `my_set` is null in the slice.
     ///
     /// Then the loop over the active bonds from the head, without the bond of `from`, for the d nodes with the bit
     /// 2 of +296 equal to `a2`: a CONCENTRIC to a node of the class a1 or of the mark is redundant, and a
@@ -242,7 +220,8 @@ impl<F: Application> System<F> {
     /// count (+16), which it reads again after each recursion. A recursion of the slice changes no bond, thus the
     /// loop visits the first active bonds once each.
     ///
-    /// The bit 2 of +296 is clear in the slice, thus the first pass (`a2` true) only writes the class.
+    /// The first pass (`a2` true) reads only the between-fixed d nodes (bit 2 of +296): a between-fixed CONCENTRIC
+    /// gives its class to the partner.
     ///
     /// # Panics
     ///
@@ -263,7 +242,7 @@ impl<F: Application> System<F> {
             } else if a1 != -1 {
                 self.g_nodes[g].classes[1] = mark;
                 for h in self.active_bonds(g) {
-                    if self.d_nodes[self.bonds[h].d_node].flags & D_IDENTITY != 0 {
+                    if self.concentric_unbreakable(self.bonds[h].d_node) {
                         let other = self.other_node(h);
                         self.concentric_unbreakable_class(other, mark);
                     }
@@ -271,13 +250,13 @@ impl<F: Application> System<F> {
             }
             self.g_nodes[g].classes[1] = a1;
             if (0..=1).contains(&self.g_nodes[g].fixed.0) {
-                self.fixed_identities(g, a1);
+                self.fixed_identities(g, a1, mark);
             }
         }
         self.g_nodes[g].classes[1] = a1;
         for h in self.active_bonds(g) {
             let d = self.bonds[h].d_node;
-            if Some(d) == from || a2 != (self.d_nodes[d].flags & D_RIGID_SET != 0) {
+            if Some(d) == from || a2 != (self.d_nodes[d].flags & D_BETWEEN_FIXED != 0) {
                 continue;
             }
             let other = self.other_node(h);
@@ -296,17 +275,19 @@ impl<F: Application> System<F> {
 
     /// The loop of a fixed or frozen node of `partition_concentrics` (decompiled lines 88 to 106): a do-while over
     /// the bond list from the head. It takes the head, also a passive head, and then each next bond while the bond
-    /// is active and is not the head. It reads the head again after each recursion. The partner of an identity
-    /// gets `partition_concentrics(partner, a1, false, d)`. O(b) for b bonds, plus the recursion.
-    fn fixed_identities(&mut self, g: Id<GNode>, a1: i32) {
+    /// is active and is not the head. It reads the head again after each recursion. The partner of an identity, and
+    /// the partner with the class `mark` of a between-fixed CONCENTRIC (line 98), get `partition_concentrics(partner,
+    /// a1, false, d)`. O(b) for b bonds, plus the recursion.
+    fn fixed_identities(&mut self, g: Id<GNode>, a1: i32, mark: i32) {
         let list = self.g_nodes[g].bonds;
         let Some(mut h) = self.bond_lists[list].head() else {
             return;
         };
         loop {
             let d = self.bonds[h].d_node;
-            if self.d_nodes[d].flags & D_IDENTITY != 0 {
-                let other = self.other_node(h);
+            let other = self.other_node(h);
+            let identity = self.d_nodes[d].flags & D_IDENTITY != 0;
+            if identity || (self.concentric_unbreakable(d) && self.g_nodes[other].classes[1] == mark) {
                 self.partition_concentrics(other, a1, false, Some(d));
             }
             let next = self.bonds[h]
@@ -320,16 +301,25 @@ impl<F: Application> System<F> {
         }
     }
 
+    /// Return `true` for an unbreakable concentric bond of `partition_concentrics` and of
+    /// `concentric_unbreakable_class` (decompiled lines 76 to 80 of 0x48de50): an identity (bit 0 of +296), or a
+    /// between-fixed d node (bit 2 of +296) with bit 1 of the property bits (+284 of `just_constructed`, a CONCENTRIC).
+    /// O(1).
+    fn concentric_unbreakable(&self, d: Id<DNode>) -> bool {
+        let node = &self.d_nodes[d];
+        node.flags & D_IDENTITY != 0 || (node.flags & D_BETWEEN_FIXED != 0 && node.properties & 2 != 0)
+    }
+
     /// `DCM2_g_node::concentric_unbreakable_class(c)` (0x48d930): a flood of the class c (+152) over the active
-    /// identities. A node of the class c stops. The flood does not skip a bond and writes over a different class.
-    /// O(b) for b bonds of the flood.
+    /// unbreakable bonds ([`Self::concentric_unbreakable`]). A node of the class c stops. The flood does not skip a
+    /// bond and writes over a different class. O(b) for b bonds of the flood.
     fn concentric_unbreakable_class(&mut self, g: Id<GNode>, c: i32) {
         if self.g_nodes[g].classes[1] == c {
             return;
         }
         self.g_nodes[g].classes[1] = c;
         for h in self.active_bonds(g) {
-            if self.d_nodes[self.bonds[h].d_node].flags & D_IDENTITY != 0 {
+            if self.concentric_unbreakable(self.bonds[h].d_node) {
                 let other = self.other_node(h);
                 self.concentric_unbreakable_class(other, c);
             }
@@ -348,17 +338,16 @@ impl<F: Application> System<F> {
     /// call. A PARALLEL or a PERPENDICULAR to a line with no class recurses. ANGLE, DISTANCE, and the identities
     /// have no effect, because the identity test (0x4902db) acts only for a node that is not a line.
     ///
-    /// The steps that do nothing for the slice: the walk and the loop of a fixed node (0x4901dc thru 0x490270)
-    /// act only on a d node with the bit 2 of +296 or on a node that is not a line. The slice has no offset node
-    /// (lines 550 to 605) and no set. The loop of the original counts the visited bonds against the active count,
-    /// which it reads again after each call. A call of the slice changes no bond, thus the loop visits the active
-    /// bonds once each.
+    /// In the second pass, a fixed or frozen line then runs [`Self::fixed_parallels`] (decompiled lines 701 to 747).
+    /// The slice has no offset node (lines 550 to 605) and no set. The loop of the original counts the visited bonds
+    /// against the active count, which it reads again after each call. A call of the slice changes no bond, thus the
+    /// loop visits the active bonds once each.
     ///
     /// # Panics
     ///
-    /// For a node that is not a line, for a bond of a rigid set, for a redundant bond (`do_constraint_loop` and
-    /// `DCM2_d_node::prune(PRUNED)`, 0x4904a0), and for a conflict of two classes (`set_status(NOT_RESOLVABLE)` and
-    /// `set_conflicting_par_nos`): task L.3.
+    /// For a node that is not a line, for a redundant bond (`do_constraint_loop` and `DCM2_d_node::prune(PRUNED)`,
+    /// 0x4904a0), and for a conflict of two classes (`set_status(NOT_RESOLVABLE)` and `set_conflicting_par_nos`):
+    /// task L.3.
     fn partition_parallels(
         &mut self,
         g: Id<GNode>,
@@ -377,18 +366,19 @@ impl<F: Application> System<F> {
             if old != mark {
                 return false;
             }
-        } else if self.g_nodes[g].geometry.kind.0 != 1
-            || self
-                .active_bonds(g)
-                .iter()
-                .any(|&h| self.d_nodes[self.bonds[h].d_node].flags & D_RIGID_SET != 0)
-        {
-            not_in_slice("the walk of DCM2_g_node::parallel_unbreakable_class", 0x49_0130, "L.3");
+        } else {
+            if self.g_nodes[g].geometry.kind.0 != 1 {
+                not_in_slice("partition_parallels of a node that is not a line", 0x49_0130, "L.3");
+            }
+            self.parallel_unbreakable_class(g, mark, &mut HashSet::new());
         }
         self.g_nodes[g].classes[0] = cls;
+        if !first_pass && (0..=1).contains(&self.g_nodes[g].fixed.0) {
+            self.fixed_parallels(g, cls, perpendicular);
+        }
         for h in self.active_bonds(g) {
             let d = self.bonds[h].d_node;
-            if Some(d) == from || first_pass != (self.d_nodes[d].flags & D_RIGID_SET != 0) {
+            if Some(d) == from || first_pass != (self.d_nodes[d].flags & D_BETWEEN_FIXED != 0) {
                 continue;
             }
             let class = match self.d_nodes[d].kind.0 {
@@ -421,6 +411,79 @@ impl<F: Application> System<F> {
         true
     }
 
+    /// `DCM2_g_node::parallel_unbreakable_class(c, flag)` (0x48c890, and its inline copy in `partition_parallels`,
+    /// decompiled lines 520 to 2684): a flood of the parallel class c (+148). O(b) for b bonds of the flood.
+    ///
+    /// The node gets the flag and the class c. Then, for each active bond from the head: the partner of an identity
+    /// gets c if the node is not a line. The partner of a between-fixed PARALLEL gets c, and the partner of a
+    /// between-fixed PERPENDICULAR gets −c. A partner that has the class or the flag already does not change. At
+    /// the end the node loses the flag, thus the flag marks only the nodes of the path. The caller makes sure that
+    /// the node has no flag and not the class c.
+    fn parallel_unbreakable_class(&mut self, g: Id<GNode>, c: i32, flagged: &mut HashSet<Id<GNode>>) {
+        flagged.insert(g);
+        self.g_nodes[g].classes[0] = c;
+        let line = self.g_nodes[g].geometry.kind.0 == 1;
+        for h in self.active_bonds(g) {
+            let d = self.bonds[h].d_node;
+            let other = self.other_node(h);
+            let (flags, kind) = (self.d_nodes[d].flags, self.d_nodes[d].kind.0);
+            let free = |s: &Self, f: &HashSet<Id<GNode>>, class: i32| {
+                s.g_nodes[other].classes[0] != class && !f.contains(&other)
+            };
+            if flags & D_IDENTITY != 0 && !line && free(self, flagged, c) {
+                self.parallel_unbreakable_class(other, c, flagged);
+            }
+            if flags & D_BETWEEN_FIXED != 0 {
+                if kind == PARALLEL && free(self, flagged, c) {
+                    self.parallel_unbreakable_class(other, c, flagged);
+                } else if kind == PERPENDICULAR && free(self, flagged, -c) {
+                    self.parallel_unbreakable_class(other, -c, flagged);
+                }
+            }
+        }
+        flagged.remove(&g);
+    }
+
+    /// The loop of a fixed or frozen node of `partition_parallels` in the second pass (decompiled lines 701 to
+    /// 747): a walk of the bond list from the head that stops at a passive bond or at the head again. O(b) for b
+    /// bonds, plus the recursion.
+    ///
+    /// An identity of a node that is not a line, and a between-fixed PARALLEL or PERPENDICULAR, act on the partner.
+    /// A partner with the mark m of the class (cls + 1, or cls − 1 for a class that is not positive) gets
+    /// `partition_parallels(partner, cls, perpendicular, false, null)`. A partner with −m gets the class −cls. The
+    /// walk reads the head again after each call.
+    fn fixed_parallels(&mut self, g: Id<GNode>, cls: i32, perpendicular: &mut i32) {
+        let mark = if cls > 0 { cls + 1 } else { cls - 1 };
+        let list = self.g_nodes[g].bonds;
+        let line = self.g_nodes[g].geometry.kind.0 == 1;
+        let Some(mut h) = self.bond_lists[list].head() else {
+            return;
+        };
+        loop {
+            let d = self.bonds[h].d_node;
+            let (flags, kind) = (self.d_nodes[d].flags, self.d_nodes[d].kind.0);
+            let acts = (flags & D_IDENTITY != 0 && !line)
+                || (flags & D_BETWEEN_FIXED != 0 && (kind == PARALLEL || kind == PERPENDICULAR));
+            if acts {
+                let other = self.other_node(h);
+                let class = self.g_nodes[other].classes[0];
+                if class != 0 && class == mark {
+                    self.partition_parallels(other, cls, perpendicular, false, None);
+                } else if class != 0 && class == -mark {
+                    self.partition_parallels(other, -cls, perpendicular, false, None);
+                }
+            }
+            let next = self.bonds[h]
+                .links
+                .next()
+                .expect("a bond of a circular list has a next bond");
+            if self.bonds[next].passive || Some(next) == self.bond_lists[list].head() {
+                return;
+            }
+            h = next;
+        }
+    }
+
     /// `DCM2_g_node::partition_distances(dcls, from)` (0x48f070): the distance class (+160) of a line and of the
     /// lines that a line-line distance joins to it. The result is 1 if the line gets the class, else 0. O(b) for b
     /// bonds, plus the recursion.
@@ -430,7 +493,7 @@ impl<F: Application> System<F> {
     /// line of each bond that is not the bond of `from`, if `line_line_distance` (0x405f50) is true and the d node
     /// has no variable (+128), or if the d node is a PARALLEL with the bit 2 of +296. `line_line_distance` is true
     /// for the effective type DISTANCE (slot 155) between two lines: DISTANCE, COINCIDENT, and TANGENT in the slice.
-    /// The slice has no variable dimension and no rigid set.
+    /// The slice has no variable dimension.
     fn partition_distances(&mut self, g: Id<GNode>, dcls: i32, from: Option<Id<DNode>>) -> i32 {
         let old = self.g_nodes[g].classes[3];
         if (from.is_some() && old == dcls) || (from.is_none() && old != 0) {
@@ -445,7 +508,7 @@ impl<F: Application> System<F> {
             }
             let node = &self.d_nodes[d];
             let line_line_distance = matches!(node.kind.0, 0 | 6 | 7);
-            let rigid_parallel = node.flags & D_RIGID_SET != 0 && node.kind.0 == PARALLEL;
+            let rigid_parallel = node.flags & D_BETWEEN_FIXED != 0 && node.kind.0 == PARALLEL;
             if line_line_distance || rigid_parallel {
                 self.partition_distances(other, dcls, Some(d));
             }
@@ -466,7 +529,8 @@ impl<F: Application> System<F> {
     /// bonds, plus the recursion.
     ///
     /// The mark is a1 + 1 for a positive class, else a1 − 1. The first pass (`a2` true) writes the class if it is 0
-    /// and skips each bond, because the bit 2 of +296 is clear in the slice. In the second pass, a node of a
+    /// and reads only the between-fixed d nodes (bit 2 of +296): an identity among them recurses. In the second pass,
+    /// a node of a
     /// different class stops, a node with no class gets `equal_radius_unbreakable_class(mark)`, and then the node
     /// gets a1. A fixed node (+140 = 0, not a frozen node) runs the internal function on each other node of its
     /// list with the mark, from the next node. Then the loop over the active bonds from the head, without the bond
@@ -505,7 +569,7 @@ impl<F: Application> System<F> {
         self.g_nodes[g].classes[2] = a1;
         for h in self.active_bonds(g) {
             let d = self.bonds[h].d_node;
-            if Some(d) == from || (self.d_nodes[d].flags & D_RIGID_SET != 0) != a2 {
+            if Some(d) == from || (self.d_nodes[d].flags & D_BETWEEN_FIXED != 0) != a2 {
                 continue;
             }
             assert!(
@@ -639,5 +703,73 @@ impl<F: Application> System<F> {
             marked <= 1,
             "the parallel profiles of DCM2_prune_parallel_profiles (0xa30f00) come with task L.3"
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::system::test_app::{Shape, TestApp};
+    use dcm_types::AppPtr;
+    use dcm_types::enums::DType;
+
+    /// A system with the fixed geometries `shapes` (application pointers 1, 2, …) and the between-fixed d nodes of
+    /// `add_equivalents` in `system_dimension_list` of main. Return the system and the g nodes.
+    fn between_fixed(shapes: &[Shape]) -> (System<TestApp>, Vec<Id<GNode>>) {
+        let mut app = TestApp::default();
+        for (a, &shape) in (1..).zip(shapes) {
+            app.shapes.insert(a, shape);
+        }
+        let mut s = System::new(app, 1.0e-8, 1000.0);
+        let g: Vec<_> = (1..=shapes.len())
+            .map(|a| s.add_g(AppPtr::from_addr(a)).expect("a geometry"))
+            .collect();
+        for &x in &g {
+            s.fix(x);
+        }
+        let b = BetweenFixed {
+            system: s.main,
+            list: s.partitions[s.main].system_dimensions,
+            in_partition: true,
+        };
+        s.add_equivalents(b);
+        (s, g)
+    }
+
+    #[test]
+    fn the_parallel_flood_gives_the_negated_class_through_a_between_fixed_perpendicular() {
+        let (mut s, g) = between_fixed(&[Shape::Line([0.0, 0.0], [1.0, 0.0]), Shape::Line([0.0, 0.0], [0.0, 1.0])]);
+        let mut flagged = HashSet::new();
+        s.parallel_unbreakable_class(g[0], 5, &mut flagged);
+        assert_eq!((s.g_nodes[g[0]].classes[0], s.g_nodes[g[1]].classes[0]), (5, -5));
+        // The flag marks only the path, thus it is empty at the end.
+        assert!(flagged.is_empty());
+    }
+
+    #[test]
+    fn the_fixed_loop_gives_the_class_to_a_partner_with_the_negated_mark() {
+        let (mut s, g) = between_fixed(&[Shape::Line([0.0, 0.0], [1.0, 0.0]), Shape::Line([0.0, 0.0], [0.0, 1.0])]);
+        // The class 4 has the mark 5. The partner has the mark −5 of the flood, thus it gets the class −4.
+        s.g_nodes[g[1]].classes[0] = -5;
+        let mut perpendicular = 0;
+        s.fixed_parallels(g[0], 4, &mut perpendicular);
+        assert_eq!(s.g_nodes[g[1]].classes[0], -4);
+        // A partner with a different class does not change.
+        s.g_nodes[g[1]].classes[0] = 7;
+        s.fixed_parallels(g[0], 4, &mut perpendicular);
+        assert_eq!(s.g_nodes[g[1]].classes[0], 7);
+    }
+
+    #[test]
+    fn a_between_fixed_concentric_is_unbreakable_and_a_distance_is_not() {
+        let (mut s, g) = between_fixed(&[Shape::Circle([1.0, 1.0], 2.0), Shape::Point([1.0, 1.0])]);
+        let concentric = nodes_of(&s.d_nodes, &s.d_lists, s.partitions[s.main].system_dimensions)[0];
+        assert!(s.concentric_unbreakable(concentric));
+        s.app.dimensions.insert(10, (DType::Distance, 1.0));
+        let distance = s.add_d(AppPtr::from_addr(10), g[0], g[1]).expect("a distance");
+        assert!(!s.concentric_unbreakable(distance));
+        // The flood of the mark goes through the concentric.
+        s.concentric_unbreakable_class(g[0], 3);
+        assert_eq!(s.g_nodes[g[1]].classes[1], 3);
     }
 }

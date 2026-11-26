@@ -258,7 +258,7 @@ impl<F: Application> System<F> {
 
     /// `DCM2_d_node::just_constructed()` (slot 39, 0x412f50): CONCENTRIC between two points becomes COINCIDENT,
     /// the flag bits, the identity bit, the property bits, and the rows. No callback.
-    fn just_constructed(&mut self, d: Id<DNode>) {
+    pub(crate) fn just_constructed(&mut self, d: Id<DNode>) {
         let (k1, k2) = self.end_kinds(d);
         if self.d_nodes[d].kind == ConstraintKind::CONCENTRIC && k1 == GeometryKind::POINT && k2 == GeometryKind::POINT
         {

@@ -1,18 +1,25 @@
-//! The steps of `DCM2_between_fixed` after `add_identicals` in `partition()` (notes section 120.2, step 8):
-//! `add_simple_constraints` (0x263aa0), `add_equivalents` (0x25d930), and `add_equivalents_to_sets` (0x2585d0).
+//! The steps of `DCM2_between_fixed` after `add_identicals`: `add_simple_constraints` (0x263aa0), `add_equivalents`
+//! (0x25d930), and `add_equivalents_to_sets` (0x2585d0). Two callers use them, each with its own object
+//! ([`BetweenFixed`]):
 //!
-//! These steps make the between-fixed d nodes: a d node in `system_dimension_list` (+144) of main for each relation
-//! between two fixed geometries. Each d node has bit 2 at +296, and a bond at the head of the bond list of each of
-//! its two g nodes. The d nodes do not go into the origins of a g node, thus they get no partition number. But the
-//! flood fill of `partition()` follows their bonds, thus they join the groups of their g nodes.
+//! - `partition()` (notes section 120.2, step 8) on main, with the target list `system_dimension_list` (+144) of
+//!   main and the byte +32 equal to 1.
+//! - `prune_overconstrained` (0x644410) on the solved partition, with the temporary lists "d_fixed_eq" and
+//!   "d_fixed_ne" and the byte +32 equal to 0.
+//!
+//! These steps make the between-fixed d nodes: a d node in the target list for each relation between two fixed
+//! geometries. Each d node has bit 2 at +296, and a bond at the head of the bond list of each of its two g nodes. The
+//! d nodes do not go into the origins of a g node, thus they get no partition number. But the flood fill of
+//! `partition()` follows their bonds, thus they join the groups of their g nodes.
 //!
 //! The port does each list operation of the original: `ph` is slot 20 or 160 with no position (an insert at the
 //! head), and `bulk` is `DCM2_node_list::move_to_list` (0x730b20, the target becomes reverse(source) ++ target).
 //! With no relation, the result is the fixed circles, then the fixed lines, then the fixed points, each group in the
 //! order of main, then the other nodes (measured in `k3b_fixed_order`).
 //!
-//! The slice: points, lines, and circles of the application, no drag, no set, no t node (manager globals byte +16
-//! is 0), and the byte +32 of `DCM2_between_fixed` is 1 (`partition()` gives `true`).
+//! The slice: points, lines, and circles of the application, no drag, no set, and no t node (manager globals byte
+//! +16 is 0). With the byte +32 equal to 0, the original also reads the sets and the t nodes, and
+//! `add_point_curve_coincidents` and `add_symmetries` have more tests.
 
 use std::collections::HashSet;
 
@@ -26,8 +33,8 @@ use crate::model::dimension::DimensionData;
 use crate::model::geometry::GeometryValue;
 use crate::model::kinds::{ConstraintKind, GeometryKind};
 use crate::model::list::{Links, NodeList, move_all, move_to_list, move_to_tail, nodes_of};
-use crate::system::System;
 use crate::system::nodes::{DNode, FixedState, GNode};
+use crate::system::{Partition, System};
 
 /// The tangent types (`tangent_type`, the bits of the immediate 0x3C107E at 0x5c15d7): the types 1 to 6, 12, and 18
 /// to 21.
@@ -44,6 +51,22 @@ const LARGE_MODEL: usize = 10_000;
 /// Return `true` if the bit of the type `kind` is in `mask`.
 fn has_type(mask: u32, kind: GeometryKind) -> bool {
     u32::try_from(kind.0).is_ok_and(|t| t < 32 && (mask >> t) & 1 != 0)
+}
+
+/// The fields of a `DCM2_between_fixed` object (constructor 0x257570) that the slice reads.
+///
+/// The byte +33 (the second argument of `add_equivalents`) acts only on a node that is not fixed, in
+/// `add_concentrics`, `add_angular_constraints`, and `add_set_equal_radii`. Each list of these functions holds only
+/// fixed nodes, thus the port has no field for it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct BetweenFixed {
+    /// The dimension system (+24): main in `partition()`, the solved partition in `prune_overconstrained`
+    pub(crate) system: Id<Partition>,
+    /// The d node list (+40) of the new d nodes. Each add function writes it from its argument
+    pub(crate) list: Id<NodeList<DNode>>,
+    /// The byte +32: the second argument of the constructor. `partition()` gives 1, and `prune_overconstrained`
+    /// gives 0
+    pub(crate) in_partition: bool,
 }
 
 impl<F: Application> System<F> {
@@ -112,20 +135,26 @@ impl<F: Application> System<F> {
         }
     }
 
-    /// `DCM2_between_fixed::add_simple_constraints()` (0x263370): the coincidents and the tangents between the fixed
-    /// geometries. `add_symmetries` (0x25b6e0) returns at once, because the byte +32 is 1. The list moves give
-    /// main its order again. O(n) nodes, plus O(f²) pairs of fixed geometries.
+    /// `DCM2_between_fixed::add_simple_constraints(D)` (0x263aa0) and `add_simple_constraints()` (0x263370): slot 21
+    /// (erase) on the head of D until D is empty, then the coincidents and the tangents between the fixed geometries
+    /// of the system. The list moves give the unknown list its order again. O(n) nodes, plus O(f²) pairs of fixed
+    /// geometries.
+    ///
+    /// `add_symmetries` (0x25b6e0) returns at once if the byte +32 is 1, or if the count of the SYMMETRIC
+    /// constraints (global data +52) is 0. With the byte +32 equal to 0, the loop of the sets (decompiled lines 207
+    /// to 225) finds no set.
     ///
     /// # Panics
     ///
-    /// For `add_between_all_fixed` (0x262bc0, manager globals byte +19 "use best code" is set), and for a fixed
-    /// geometry that is not a point, a line, or a circle.
-    pub(super) fn add_simple_constraints(&mut self) {
+    /// For `add_between_all_fixed` (0x262bc0, manager globals byte +19 "use best code" is set), for a fixed
+    /// geometry that is not a point, a line, or a circle, and for the symmetries of `add_symmetries` (task B.4).
+    pub(crate) fn add_simple_constraints(&mut self, b: BetweenFixed) {
+        self.erase_d_list(b.list);
         assert!(
             !self.globals.use_best_code,
             "add_between_all_fixed (0x262bc0) of the localised modes is not ported: task K.3"
         );
-        let unknown = self.partitions[self.main].unknown;
+        let unknown = self.partitions[b.system].unknown;
         if self.g_lists[unknown].is_empty() {
             return;
         }
@@ -149,8 +178,12 @@ impl<F: Application> System<F> {
             );
         }
         if g_fixed.len() >= 2 {
-            self.add_coincidents(&g_fixed);
-            self.add_tangents(&g_fixed);
+            self.add_coincidents(b, &g_fixed);
+            self.add_tangents(b, &g_fixed);
+            assert!(
+                b.in_partition || self.partitions[b.system].global_data.symmetric == 0,
+                "the symmetries of add_symmetries (0x25b6e0) come with task B.4"
+            );
         }
         self.bulk(fixed, unknown);
         self.drop_list(fixed);
@@ -163,7 +196,7 @@ impl<F: Application> System<F> {
     /// # Panics
     ///
     /// For the large model (more than 10000 points and more than 10000 lines, `add_fast_point_line_coincidents`).
-    fn add_coincidents(&mut self, g_fixed: &[Id<GNode>]) {
+    fn add_coincidents(&mut self, b: BetweenFixed, g_fixed: &[Id<GNode>]) {
         let of = |kind: GeometryKind| -> Vec<Id<GNode>> {
             g_fixed
                 .iter()
@@ -183,8 +216,8 @@ impl<F: Application> System<F> {
             points.len() <= LARGE_MODEL || lines.len() <= LARGE_MODEL,
             "add_fast_point_line_coincidents (0x25af90) is not ported: task K.3"
         );
-        self.add_point_curve_coincidents(&points, &lines);
-        self.add_point_curve_coincidents(&points, &circles);
+        self.add_point_curve_coincidents(b, &points, &lines);
+        self.add_point_curve_coincidents(b, &points, &circles);
     }
 
     /// `DCM2_between_fixed::add_point_curve_coincidents(P, X)` (0x261c70): for each point p, then for each curve c,
@@ -194,11 +227,16 @@ impl<F: Application> System<F> {
     /// The flagged sets of the original skip the identicals of each point and of each curve with a coincident. The
     /// port stops for an identity d node at a fixed point, thus each set holds only its own node.
     ///
+    /// The gate of decompiled lines 132 to 147 and 261 to 277: with the byte +32 equal to 1, each pair gets the
+    /// test. Else the gate is open if p has a bond that is not between fixed (`no_really_active`), and a closed gate
+    /// skips each curve with only between-fixed bonds. A coincident opens the gate for the next curves of p (line
+    /// 301).
+    ///
     /// # Panics
     ///
     /// For a fixed point with an identity d node (`stack_identicals` 0x606310 and `push_identicals` 0x5ef0b0 are
     /// not ported).
-    fn add_point_curve_coincidents(&mut self, points: &[Id<GNode>], curves: &[Id<GNode>]) {
+    fn add_point_curve_coincidents(&mut self, b: BetweenFixed, points: &[Id<GNode>], curves: &[Id<GNode>]) {
         if curves.is_empty() {
             return;
         }
@@ -211,9 +249,14 @@ impl<F: Application> System<F> {
             let GeometryValue::Point { position } = self.value(p) else {
                 unreachable!("the list of the points holds a point")
             };
+            let mut open = b.in_partition || !self.no_really_active(p);
             for &c in curves {
+                if !open && self.no_really_active(c) {
+                    continue;
+                }
                 if point_on_curve(position, self.value(c), linear) && self.valid_intersection_point(p, position, c) {
-                    self.make_between_fixed(p, c, ConstraintKind::COINCIDENT);
+                    self.make_between_fixed(b, p, c, ConstraintKind::COINCIDENT);
+                    open = true;
                 }
             }
         }
@@ -271,7 +314,10 @@ impl<F: Application> System<F> {
     /// `DCM2_between_fixed::add_tangents` (0x261000): a tangent (type 7) for each pair (i, j) of fixed curves, j after
     /// i in "g_fixed", that `DCM2_geometries_tangent` (0x5cd530) accepts. Two lines are never a pair, and two curves
     /// that have only between-fixed bonds are not a pair (the flag FA). The last node is never i. O(f²).
-    fn add_tangents(&mut self, g_fixed: &[Id<GNode>]) {
+    ///
+    /// The byte +32 (decompiled line 209) acts only on a pair that `DCM2_can_be_simple_tangent` refuses, and the
+    /// lines and the circles of the slice are simple tangents.
+    fn add_tangents(&mut self, b: BetweenFixed, g_fixed: &[Id<GNode>]) {
         let kind = |s: &Self, g: Id<GNode>| s.g_nodes[g].geometry.kind;
         let (mut n, mut lines) = (0, 0);
         let mut run = false;
@@ -309,21 +355,22 @@ impl<F: Application> System<F> {
                     continue;
                 }
                 if tangent(self.value(i), self.value(j), linear) {
-                    self.make_between_fixed(i, j, ConstraintKind::TANGENT);
+                    self.make_between_fixed(b, i, j, ConstraintKind::TANGENT);
                     self.flag_identicals(j, &mut partners);
                 }
             }
         }
     }
 
-    /// `DCM2_between_fixed::add_equivalents(main +144, false)` (0x25d930): the concentrics and the parallels between
-    /// the fixed geometries, with the list moves that put the fixed circles first, then the lines, then the
-    /// points. O(n) nodes, plus O(f²) pairs.
+    /// `DCM2_between_fixed::add_equivalents(D, a2)` (0x25d930): the concentrics and the parallels between the fixed
+    /// geometries of the system, with the list moves that put the fixed circles first, then the lines, then the
+    /// points. The new d nodes go into D. O(n) nodes, plus O(f²) pairs.
     ///
     /// The nodes of an identity class after the first one ("gfil", the test at 0x25de1a) get no test. They come
-    /// after the other fixed nodes.
-    pub(super) fn add_equivalents(&mut self) {
-        let unknown = self.partitions[self.main].unknown;
+    /// after the other fixed nodes. `a2` goes into the byte +33, which acts only on nodes that are not fixed: refer
+    /// to [`BetweenFixed`].
+    pub(crate) fn add_equivalents(&mut self, b: BetweenFixed) {
+        let unknown = self.partitions[b.system].unknown;
         if self.g_lists[unknown].is_empty() {
             return;
         }
@@ -347,8 +394,8 @@ impl<F: Application> System<F> {
             self.flag_identicals(g, &mut flagged);
         }
         self.bulk(temp, fixed);
-        self.add_concentrics(fixed);
-        self.add_angular_constraints(fixed);
+        self.add_concentrics(b, fixed);
+        self.add_angular_constraints(b, fixed);
         self.bulk(gfil, fixed);
         self.bulk(fixed, unknown);
         for g in nodes_of(&self.g_nodes, &self.g_lists, unknown) {
@@ -362,7 +409,10 @@ impl<F: Application> System<F> {
     /// `DCM2_between_fixed::add_concentrics(L)` (0x25d4a0): the lines go to "g_done", the circles stay in L, and the
     /// points go to "g_points" in the order of L. Then the points with the circles, and the circles with the circles
     /// (0x25ce40). At the end L is [the lines] ++ [the points and the circles with their partners]. O(f²).
-    fn add_concentrics(&mut self, list: Id<NodeList<GNode>>) {
+    ///
+    /// The first test of the loop (decompiled lines 29 to 36) moves a node that is not fixed and has no active bond
+    /// to "g_done". L holds only fixed nodes, thus the test is always false.
+    fn add_concentrics(&mut self, b: BetweenFixed, list: Id<NodeList<GNode>>) {
         if nodes_of(&self.g_nodes, &self.g_lists, list).len() < 2 {
             return;
         }
@@ -379,8 +429,8 @@ impl<F: Application> System<F> {
             }
         }
         self.bulk(temp, list);
-        self.pair_concentrics(points, list, done);
-        self.pair_concentrics(list, list, done);
+        self.pair_concentrics(b, points, list, done);
+        self.pair_concentrics(b, list, list, done);
         self.bulk(done, list);
         for l in [done, temp, points] {
             self.drop_list(l);
@@ -393,7 +443,13 @@ impl<F: Application> System<F> {
     ///
     /// Two identical fixed geometries stop before this function (see `add_identicals`), thus the identity finder
     /// (`stack_identical`) and the test `identical` (0x5c35e0) find nothing.
-    fn pair_concentrics(&mut self, a1: Id<NodeList<GNode>>, a2: Id<NodeList<GNode>>, a3: Id<NodeList<GNode>>) {
+    fn pair_concentrics(
+        &mut self,
+        b: BetweenFixed,
+        a1: Id<NodeList<GNode>>,
+        a2: Id<NodeList<GNode>>,
+        a3: Id<NodeList<GNode>>,
+    ) {
         let linear = self.globals.resolutions.linear;
         let tmp = self.temporary_list();
         // `value()` (slot 169): the point, or the centre of a circle.
@@ -407,7 +463,7 @@ impl<F: Application> System<F> {
             let c = centre(self.value(g));
             while let Some(h) = self.g_lists[a2].head() {
                 if linear > (c - centre(self.value(h))).length() {
-                    self.make_between_fixed(g, h, ConstraintKind::CONCENTRIC);
+                    self.make_between_fixed(b, g, h, ConstraintKind::CONCENTRIC);
                     self.ph(h, a3);
                 } else {
                     self.ph(h, tmp);
@@ -422,7 +478,11 @@ impl<F: Application> System<F> {
     /// "g_done". For each line g, a parallel (type 4) with each parallel line h, and a perpendicular (type 5) with
     /// the first perpendicular line h, if g has no perpendicular yet. A parallel partner comes just after g. At the
     /// end L is [the other nodes] ++ [the lines]. O(f²).
-    fn add_angular_constraints(&mut self, list: Id<NodeList<GNode>>) {
+    ///
+    /// The tests that the port does not do, because L holds only fixed nodes and no set: the move of a node that is
+    /// not fixed and has no active bond (decompiled lines 128 to 158), the frozen state of `global_fixed_state`, and
+    /// the tests of `my_set` (lines 168 to 189 and 205 to 210).
+    fn add_angular_constraints(&mut self, b: BetweenFixed, list: Id<NodeList<GNode>>) {
         if nodes_of(&self.g_nodes, &self.g_lists, list).len() < 2 {
             return;
         }
@@ -449,10 +509,10 @@ impl<F: Application> System<F> {
             while let Some(h) = self.g_lists[list].head() {
                 let v = direction(self, h);
                 if angular > u.cross(v).abs() {
-                    self.make_between_fixed(g, h, ConstraintKind::PARALLEL);
+                    self.make_between_fixed(b, g, h, ConstraintKind::PARALLEL);
                     self.ph(h, done);
                 } else if ok && angular > u.dot(v).abs() {
-                    self.make_between_fixed(g, h, ConstraintKind::PERPENDICULAR);
+                    self.make_between_fixed(b, g, h, ConstraintKind::PERPENDICULAR);
                     perpendicular_done.insert(g);
                     perpendicular_done.insert(h);
                     self.ph(h, temp);
@@ -468,11 +528,12 @@ impl<F: Application> System<F> {
         self.drop_list(temp);
     }
 
-    /// `DCM2_between_fixed::add_equivalents_to_sets(main +144)` (0x2585d0) for the slice with no set: the list moves
-    /// of `add_set_equal_radii` (0x257fa0) put the fixed circles after the other fixed nodes of the reversed list,
-    /// thus the circles come first in main. No d node: the equal radii are only for the sets. O(n).
-    pub(super) fn add_equivalents_to_sets(&mut self) {
-        let unknown = self.partitions[self.main].unknown;
+    /// `DCM2_between_fixed::add_equivalents_to_sets(D)` (0x2585d0) for the slice with no set: the list moves of
+    /// `add_set_equal_radii` (0x257fa0) put the fixed circles after the other fixed nodes of the reversed list, thus
+    /// the circles come first in the unknown list of the system. No d node: the equal radii are only for the sets.
+    /// O(n).
+    pub(crate) fn add_equivalents_to_sets(&mut self, b: BetweenFixed) {
+        let unknown = self.partitions[b.system].unknown;
         let (fixed, temp) = (self.temporary_list(), self.temporary_list());
         let mut counter = 1;
         while let Some(g) = self.g_lists[unknown].head() {
@@ -531,18 +592,35 @@ impl<F: Application> System<F> {
     /// `DCM2_between_fixed::make_bond` (0x258c20) and `DCM2_g_node::make_constraint` (0x5f0ff0, or 0x6003f0 for the
     /// types 4 and 5): a d node of the type `kind` between the fixed geometries `g1` and `g2`. O(1).
     ///
-    /// The d node constructor (0x405980) puts the node at the head of `system_dimension_list` (+144) of main, and
-    /// takes the next creation number of the counter at manager +40, as an application d node does. Each bond goes to
-    /// the head of the bond list of its g node, and adds 1 to the two counters of the list. Then `initialise`
-    /// writes +296 = 0, and the caller sets bit 2 (the value 2) of +296.
+    /// The d node constructor (0x405980) puts the node at the head of the list D (+40 of the object), and takes the
+    /// next creation number of the counter at manager +40, as an application d node does. Each bond goes to the head
+    /// of the bond list of its g node, and adds 1 to the two counters of the list.
+    ///
+    /// `make_constraint` then calls slot 39 (`just_constructed`, 0x412f50), which writes the property bits (+284).
+    /// Bit 1 of them (a CONCENTRIC) joins the concentric classes of `prune_equivalent`. Then
+    /// `initialise(0, true, false)` (slot 51, 0x414740): the flag word +296 starts at 0 and gets the bits 0x1
+    /// and 0x100 of the rules of `set_identity` and of the types 0, 2, and 43. Slot 52 (`activate`) writes the rows
+    /// (+248), the status `UNRESOLVED`, and `count_dimension` on the global data of the partition of D. Then the
+    /// caller sets bit 2 (the value 2) of +296. Slot 258 (`set_alignment`) acts only on the types 4, 5, 7, and 9,
+    /// and a tangent with no application pointer does not change.
     ///
     /// No callback occurs: the application pointer is null, thus `DCM2_encode_help_points` asks nothing. The node
     /// does not go into the origins of the g nodes (`add_application_d_node`).
     ///
-    /// Not ported, because step 17 of `partition()` erases each between-fixed d node before a reader can see them:
-    /// the measured alignment of the types 4 and 5 (dd +72), the bits 0x1 and 0x100 of `initialise`, the rows
-    /// (+248), `count_dimension` on the global data of main, and `update_type_classes`.
-    fn make_between_fixed(&mut self, g1: Id<GNode>, g2: Id<GNode>, kind: ConstraintKind) -> Id<DNode> {
+    /// Not ported: the measured alignment of the types 4 and 5 (`DCM2_vec_2d::measured_alignment`, dd +72), its
+    /// `set_alignment`, the call of `DCM2_pp_alignment_handler::add_constraint` (manager +2544, which
+    /// `prune_overconstrained` writes), and `update_type_classes`. Step 17 of `partition()` erases each between-fixed
+    /// d node of main before a reader can see them.
+    ///
+    /// # Panics
+    ///
+    /// For the types 4 and 5 outside `partition()`: their d nodes stay in the partition (task L.3).
+    fn make_between_fixed(&mut self, b: BetweenFixed, g1: Id<GNode>, g2: Id<GNode>, kind: ConstraintKind) -> Id<DNode> {
+        assert!(
+            b.in_partition || !matches!(kind, ConstraintKind::PARALLEL | ConstraintKind::PERPENDICULAR),
+            "the measured alignment (0x6003f0) of a between-fixed PARALLEL or PERPENDICULAR in \
+             prune_overconstrained comes with task L.3"
+        );
         let kinds = (self.g_nodes[g1].geometry.kind, self.g_nodes[g2].geometry.kind);
         let data = DimensionData::new(kind, false, 0.0, 0, None, Some(kinds));
         self.globals.node_counter = self.globals.node_counter.wrapping_add(1);
@@ -573,23 +651,36 @@ impl<F: Application> System<F> {
             changed: super::super::changes::NO_CHANGE,
         });
         debug_assert_eq!(inserted, d, "the arena gave the announced id");
-        let list = self.partitions[self.main].system_dimensions;
-        move_to_list(&mut self.d_nodes, &mut self.d_lists, d, Some(list), None);
+        move_to_list(&mut self.d_nodes, &mut self.d_lists, d, Some(b.list), None);
+        self.just_constructed(d);
+        let class = |kind: GeometryKind| if kind.0 == 12 { 2 } else { kind.0 };
+        let lines = kinds.0 == GeometryKind::LINE && kinds.1 == GeometryKind::LINE;
+        self.d_nodes[d].flags = match kind.0 {
+            6 if class(kinds.0) == class(kinds.1) => 0x101,
+            2 | 43 => 0x100,
+            0 if lines => 0x100,
+            _ => 0,
+        };
+        self.activate(d);
+        self.d_nodes[d].flags |= BETWEEN_FIXED;
         d
     }
 
     /// `DCM2_d_node::erase` (slot 21, 0x414e70) of a between-fixed d node. O(bonds of the two g nodes).
     ///
     /// The node is a system node, thus no `erased_node` callback occurs. The bond of g2 goes first, then the bond of
-    /// g1 (`DCM2_h_node::erase`, 0x61e200): each one subtracts 1 from the two counters of its list (the bonds of the
-    /// port are never passive, thus h +52 is 0) and leaves the list. Then the d node leaves its list. The counter of
-    /// the creation numbers does not change.
+    /// g1 (`DCM2_h_node::erase`, 0x61e200): each one subtracts 1 from the count of all bonds (+20) of its list, and
+    /// an active bond (h +52 = 0, 0x61e253) also from the active count (+16). Then the bond leaves the list, and the
+    /// d node leaves its list. The counter of the creation numbers does not change.
     pub(crate) fn erase_between_fixed(&mut self, d: Id<DNode>) {
         let [h1, h2] = self.d_nodes[d].bonds;
         for h in [h2, h1] {
             let g = self.bonds[h].g_node;
+            let passive = self.bonds[h].passive;
             let counts = &mut self.g_nodes[g].bond_counts.0;
-            counts[0] -= 1;
+            if !passive {
+                counts[0] -= 1;
+            }
             counts[1] -= 1;
             move_to_list(&mut self.bonds, &mut self.bond_lists, h, None, None);
             self.bonds.remove(h);
@@ -598,13 +689,64 @@ impl<F: Application> System<F> {
         self.d_nodes.remove(d);
     }
 
-    /// Slot 21 on the head of `system_dimension_list` of main until the list is empty: the start of
-    /// `add_identicals(D)` (0x259530) and of `add_simple_constraints(D)` (0x263aa0), and the erase loop of
-    /// `clean_up_nodes` (0x640850) in step 17 of `partition()`. O(d).
-    pub(crate) fn erase_system_dimensions(&mut self) {
-        let list = self.partitions[self.main].system_dimensions;
+    /// Slot 21 on the head of a list of between-fixed d nodes until the list is empty: the start of
+    /// `add_identicals(D)` (0x259530) and of `add_simple_constraints(D)` (0x263aa0). O(d).
+    pub(crate) fn erase_d_list(&mut self, list: Id<NodeList<DNode>>) {
         while let Some(d) = self.d_lists[list].head() {
             self.erase_between_fixed(d);
+        }
+    }
+
+    /// [`Self::erase_d_list`] on `system_dimension_list` (+144) of a partition: the erase loop of `clean_up_nodes`
+    /// (0x640850, decompiled lines 53 to 61), also in step 17 of `partition()`. O(d).
+    pub(crate) fn erase_system_dimensions(&mut self, p: Id<Partition>) {
+        self.erase_d_list(self.partitions[p].system_dimensions);
+    }
+
+    /// A temporary d node list of a partition (`DCM2_temp_d_node_list`, for example "d_fixed_eq"). The owner of the
+    /// list is the partition, thus `count_dimension` of a new d node writes the global data of the partition. O(1).
+    pub(crate) fn temporary_d_list(&mut self, p: Id<Partition>) -> Id<NodeList<DNode>> {
+        let list = self.d_lists.insert(NodeList::new());
+        self.d_owner.insert(list, p);
+        list
+    }
+
+    /// The destructor of a temporary d node list. The lists of `prune_overconstrained` are empty at their
+    /// destructors.
+    ///
+    /// # Panics
+    ///
+    /// If the list holds a node.
+    pub(crate) fn drop_d_list(&mut self, list: Id<NodeList<DNode>>) {
+        assert!(
+            self.d_lists[list].is_empty(),
+            "a temporary d node list of prune_overconstrained is not empty"
+        );
+        self.d_owner.remove(&list);
+        self.d_lists.remove(list);
+    }
+
+    /// `DCM2_node_list::move_to_list(S, T)` (0x730b20) for two d node lists: T becomes reverse(S) ++ T. O(n).
+    pub(crate) fn bulk_d(&mut self, source: Id<NodeList<DNode>>, target: Id<NodeList<DNode>>) {
+        move_all(
+            &mut self.d_nodes,
+            &mut self.d_lists,
+            source,
+            Some(target),
+            |n, l, x, t| move_to_list(n, l, x, t, None),
+        );
+    }
+
+    /// `DCM2_d_node_list::make_passive()` (0x72e150): `DCM2_d_node::make_passive` (0x4077b0) on each d node from the
+    /// head, which passifies the bond +120 and then its pair bond (+64). O(d).
+    pub(crate) fn make_passive_d_list(&mut self, list: Id<NodeList<DNode>>) {
+        for d in nodes_of(&self.d_nodes, &self.d_lists, list) {
+            let h1 = self.d_nodes[d].bonds[0];
+            let h2 = self.bonds[h1]
+                .pair
+                .expect("a bond of a between-fixed d node has a pair");
+            self.passify_bond(h1);
+            self.passify_bond(h2);
         }
     }
 

@@ -542,8 +542,8 @@ impl<F: Application> System<F> {
     ///    constraint loops, and the internal freedom table have no state in the port.
     /// 2. The erase of the list at +2648, of the system dimension list (+144), of the system radius list (+152), of
     ///    the system equation list (+200), and of the soft references (+216). The port has only the system
-    ///    dimension list, and step 17 of `partition()` erases it before the reset. The pre-resolve lists (+120,
-    ///    +128) are empty.
+    ///    dimension list: slot 21 on its head until it is empty ([`Self::erase_system_dimensions`]). It holds the
+    ///    between-fixed d nodes of `prune_overconstrained`. The pre-resolve lists (+120, +128) are empty.
     /// 3. `DCM2_d_node_list::clean_up` on the dimension list: slot 37 of a d node (`DCM2_d_node::clean_up`,
     ///    0x414c90) moves a bond back to its initial g node. Only an identity or a split moves a bond, and the slice
     ///    has none. The other d and r lists are empty.
@@ -560,16 +560,11 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// If an internal g node is in a list: `DCM2_g_node::clean_up` erases it (slot 21). Also if the system
-    /// dimension list holds a node: the erase of a between-fixed d node of a partition that is not main is not in
-    /// the slice.
+    /// If an internal g node is in a list: `DCM2_g_node::clean_up` erases it (slot 21).
     fn clean_up_nodes(&mut self, p: Id<Partition>) {
         self.partitions[p].global_data.types_table = 0;
+        self.erase_system_dimensions(p);
         let partition = &self.partitions[p];
-        assert!(
-            self.d_lists[partition.system_dimensions].is_empty(),
-            "the erase of the system dimension list in clean_up_nodes is not in the slice: partition() erases it"
-        );
         let (unknown, resolved, unresolved) = (partition.unknown, partition.resolved, partition.unresolved);
         let sources = [Some(unresolved), Some(resolved), partition.plan.unresolvable];
         for source in sources.into_iter().flatten() {

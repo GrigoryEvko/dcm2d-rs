@@ -488,6 +488,118 @@ fn a_fixed_point_at_the_centre_of_a_fixed_circle_joins_the_two_groups() {
     check_one_partition_after_the_erase(s);
 }
 
+/// The between-fixed d nodes of the partition `p`: the type, the flag word, the property bits, and the passive state
+/// of the two bonds.
+fn system_dimensions(s: &System<TestApp>, p: Id<Partition>) -> Vec<(ConstraintKind, u32, i32, [bool; 2])> {
+    nodes_of(&s.d_nodes, &s.d_lists, s.partitions[p].system_dimensions)
+        .into_iter()
+        .map(|d| {
+            let n = &s.d_nodes[d];
+            (n.kind, n.flags, n.properties, n.bonds.map(|h| s.bonds[h].passive))
+        })
+        .collect()
+}
+
+#[test]
+fn prune_overconstrained_keeps_a_concentric_active_and_the_reset_erases_it() {
+    let mut s = point_and_fixed_circle([1.0, 1.0], [1.0, 1.0]);
+    s.partition();
+    let p = s.partition_list[0];
+    assert!(s.prune_overconstrained(p));
+    // "d_fixed_eq" goes to +144 with its bonds active: bit 2 of `make_bond`, 0x100 of `initialise`, and the
+    // property bit 1 (a CONCENTRIC) of `just_constructed`.
+    assert_eq!(
+        system_dimensions(&s, p),
+        [(ConstraintKind::CONCENTRIC, 0x102, 2, [false, false])]
+    );
+    assert_eq!(bond_counts(&s), [2, 2, 1, 1]);
+    // The concentric class (+152) joins the circle 1 and the point 2. Thus they come together in one bucket. The test
+    // has no `order_dcm`, thus the free points keep the order of `partition()`.
+    let class = |s: &System<TestApp>, a: usize| {
+        s.g_nodes
+            .iter()
+            .find(|(_, g)| g.geometry.app.addr() == a)
+            .map(|(_, g)| g.classes[1])
+    };
+    assert_eq!(class(&s, 1), class(&s, 2));
+    assert_ne!(class(&s, 1), class(&s, 3));
+    assert_eq!(unknown(&s, p), [3, 4, 1, 2]);
+    s.reset_with(p, false, true, false, false);
+    assert!(system_dimensions(&s, p).is_empty());
+    assert_eq!(bond_counts(&s), [1, 1, 1, 1]);
+}
+
+#[test]
+fn prune_overconstrained_makes_a_coincident_passive_and_counts_the_bonds() {
+    let mut s = point_and_fixed_circle([2.0, 0.0], [0.0, 0.0]);
+    s.partition();
+    let p = s.partition_list[0];
+    assert!(s.prune_overconstrained(p));
+    assert_eq!(
+        system_dimensions(&s, p),
+        [(ConstraintKind::COINCIDENT, 2, 0, [true, true])]
+    );
+    let active = |s: &System<TestApp>| -> Vec<i32> {
+        let mut nodes: Vec<_> = s.g_nodes.iter().collect();
+        nodes.sort_by_key(|(_, g)| g.geometry.app.addr());
+        nodes.into_iter().map(|(_, g)| g.bond_counts.0[0]).collect()
+    };
+    assert_eq!(active(&s), [1, 1, 1, 1]);
+    assert_eq!(bond_counts(&s), [2, 2, 1, 1]);
+    // `DCM2_h_node::erase` (0x61e200): a passive bond does not change the active count.
+    s.reset_with(p, false, true, false, false);
+    assert_eq!(active(&s), [1, 1, 1, 1]);
+    assert_eq!(bond_counts(&s), [1, 1, 1, 1]);
+}
+
+#[test]
+fn the_coincident_gate_of_byte_32_needs_a_bond_that_is_not_between_fixed() {
+    let mut app = TestApp::default();
+    app.shapes.insert(1, Shape::Line([0.0, 0.0], [1.0, 0.0]));
+    app.shapes.insert(2, Shape::Point([3.0, 0.0]));
+    let mut s = System::new(app, 1.0e-8, 1000.0);
+    for a in 1..=2 {
+        let g = s.add_g(AppPtr::from_addr(a)).expect("a geometry");
+        s.fix(g);
+    }
+    let main = s.main;
+    let list = s.temporary_d_list(main);
+    let mut b = BetweenFixed {
+        system: main,
+        list,
+        in_partition: false,
+    };
+    // Decompiled lines 132 to 147 and 261 to 277 of 0x261c70: no bond of the point and of the line.
+    s.add_simple_constraints(b);
+    assert!(s.d_lists[list].is_empty());
+    b.in_partition = true;
+    s.add_simple_constraints(b);
+    assert_eq!(nodes_of(&s.d_nodes, &s.d_lists, list).len(), 1);
+    // The next call erases the d node of the last call first.
+    s.add_simple_constraints(b);
+    assert_eq!(nodes_of(&s.d_nodes, &s.d_lists, list).len(), 1);
+    s.erase_d_list(list);
+    s.drop_d_list(list);
+    assert_eq!(bond_counts(&s), [0, 0]);
+}
+
+#[test]
+fn bulk_d_reverses_the_source_before_the_target() {
+    let mut s = point_and_fixed_circle([2.0, 0.0], [0.0, 0.0]);
+    let main = s.main;
+    let (a, b) = (s.temporary_d_list(main), s.temporary_d_list(main));
+    let ds: Vec<_> = s.d_nodes.iter().map(|(d, _)| d).collect();
+    for &d in &ds {
+        move_to_list(&mut s.d_nodes, &mut s.d_lists, d, Some(a), None);
+    }
+    let source = nodes_of(&s.d_nodes, &s.d_lists, a);
+    s.bulk_d(a, b);
+    let target = nodes_of(&s.d_nodes, &s.d_lists, b);
+    assert_eq!(target, source.into_iter().rev().collect::<Vec<_>>());
+    s.make_passive_d_list(b);
+    assert!(s.bonds.iter().all(|(_, h)| h.passive));
+}
+
 #[test]
 fn the_between_fixed_d_nodes_have_the_order_of_the_calls() {
     // The abort of step 11 keeps the between-fixed d nodes. The fixed point 3 is at the intersection of the fixed
