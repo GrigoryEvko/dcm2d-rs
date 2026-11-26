@@ -20,7 +20,7 @@ use d3u::geom::Vec2;
 use dcm_core::manager::Resolutions;
 use dcm_core::numeric::scales::{DerivativeScales, subdiagram_size};
 use dcm_core::system::prepare::Box2;
-use dcm_oracle::lists::original_partitions;
+use dcm_oracle::lists::{PartitionSteps, original_partitions};
 use dcm_oracle::{Runner, Scenario, acquire};
 
 /// The vtable of `DCM2_numerical_g_node` in a node: the symbol 0xdb3f80 and 16.
@@ -53,7 +53,25 @@ struct Facts {
     resolutions: [f64; 3],
     /// The linear accuracy (g2 globals +88)
     linear_accuracy: f64,
+    /// The bytes of [`FLAG_BYTES`]
+    flags: [u8; FLAG_BYTES.len()],
+    /// The dwords of [`FLAG_DWORDS`]
+    dwords: [i32; FLAG_DWORDS.len()],
+    /// The scenario id of each record of the third array (the count at +80, the array at +88, 144 bytes each, the g
+    /// node at +128)
+    third: Vec<Option<u32>>,
+    /// The counter at +2368 of the object at +2696 of the system: only the trial path of `resolvable` adds m to it
+    counter: i64,
 }
+
+/// The flag bytes of a subdiagram that `resolvable` (0xaca400) reads or writes: +144 (a numerically singular member),
+/// +176 (the constructor flag), +192, +356 (a minimum), +357, +364, +366 (`quick_resolvable` was true), +372 (linear
+/// inequalities), +374 and +375 (from the parameter bytes 2 and 0), and +377.
+const FLAG_BYTES: [usize; 11] = [144, 176, 192, 356, 357, 364, 366, 372, 374, 375, 377];
+
+/// The dwords of a subdiagram: the g count (+48), the d count (+64), the third count (+80), the h count (+96), +168,
+/// +172, and the degree of singularity (+2608).
+const FLAG_DWORDS: [usize; 7] = [48, 64, 80, 96, 168, 172, 2608];
 
 /// Return the facts of each numeric node in the resolved list of each partition, and the ids of the resolved list
 /// from the head (0 for a node with no id). O(n).
@@ -91,6 +109,10 @@ unsafe fn numeric_nodes(ds: *mut c_void, ids: &HashMap<usize, u32>, base: usize)
                         scales: [400, 408, 416, 424, 432].map(|o| read(s, o)),
                         resolutions: [88, 96, 104].map(|o| read(manager, o)),
                         linear_accuracy: read(g2, 88),
+                        flags: FLAG_BYTES.map(|o| read(s, o)),
+                        dwords: FLAG_DWORDS.map(|o| read(s, o)),
+                        third: records(80, 88, 144, 128),
+                        counter: read(read::<*const u8>(read::<*const u8>(s, 32), 2696), 2368),
                     });
                 }
                 node = read(node, 16);
@@ -151,4 +173,67 @@ fn the_subdiagram_of_the_angle_lines() {
     // `initialise_accuracies` (0x75cae0): a_lin = E·S_o, and a_ang = a_lin without "use best code".
     assert_eq!(f.sizes[2].to_bits(), (r.relative * size.size_origin).to_bits());
     assert_eq!(f.sizes[3].to_bits(), f.sizes[2].to_bits());
+}
+
+/// Play the steps of a numeric scenario before its first `re_evaluate` on the original. Then do the steps of the first
+/// solve through `resolve_geometries` (`partition`, `prepare(6)`, and `resolve_geometries`), which stops before the
+/// compute stage, and return the resolved ids and the facts of each numeric node.
+fn after_resolve(file: &str) -> Option<(Vec<u32>, Vec<Facts>)> {
+    let oracle = acquire().expect("open the original library")?;
+    let functions = PartitionSteps::load(&oracle).expect("find the partition steps of the original");
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("scenarios/{file}.json"));
+    let mut scenario = Scenario::read(&path).expect("read the scenario");
+    scenario.steps.truncate(3);
+    let base = oracle.base();
+    let (_, out) = Runner::original(&oracle)
+        .run_with(&scenario, |hook| {
+            let ids: HashMap<usize, u32> = scenario
+                .geometry
+                .iter()
+                .map(|g| g.id)
+                .chain(scenario.dimensions.iter().map(|d| d.id))
+                .filter_map(|id| hook.node(id).map(|node| (node.addr(), id)))
+                .collect();
+            let ds = hook.ds().cast::<c_void>();
+            // SAFETY: the system and its run are active during the hook.
+            unsafe {
+                assert!(functions.partition(ds));
+                for p in original_partitions(ds).into_iter().rev() {
+                    assert!(functions.prepare(p, 6, false));
+                    functions.resolve_geometries(p);
+                }
+                numeric_nodes(ds, &ids, base)
+            }
+        })
+        .expect("run the scenario on the original");
+    Some(out)
+}
+
+/// The subdiagram of each numeric scenario at the end of the resolve stage, before the compute stage.
+#[test]
+fn the_subdiagram_after_the_resolve_stage() {
+    for file in ["n3_angle_lines_numerical", "n3_angle_lines_numerical_free"] {
+        let Some((resolved, facts)) = after_resolve(file) else {
+            return;
+        };
+        eprintln!("{file}: resolved {resolved:?}\n{facts:?}");
+        assert_eq!(resolved, [2, 3, 0], "{file}");
+        let f = &facts[0];
+        assert_eq!(f.g, [Some(3), Some(2)], "{file}");
+        assert_eq!(f.d, [Some(11), Some(14), Some(12), Some(10)], "{file}");
+        assert_eq!(f.third, [Some(4), Some(1)], "{file}");
+        assert_eq!(f.counts, [4, 4, 4, 1], "{file}");
+        // +192 is 1, +366 is 0 (`quick_resolvable` was false), and +374 and +375 are 1 (the parameter bytes 2 and 0).
+        assert_eq!(f.flags, [0, 0, 1, 0, 0, 0, 0, 0, 1, 1, 0], "{file}");
+        // +168 is 4 (the dword 42 that the test before `globally_overconstrained` reads).
+        assert_eq!(f.dwords, [2, 4, 2, 0, 4, 0, 0], "{file}");
+        // The trial path of `resolvable` (after `quick_resolvable`) adds m = 4 to the counter.
+        assert_eq!(f.counter, 4, "{file}");
+        // `initialise_accuracies` runs in `resolvable`: a_lin = E·S_o.
+        assert_eq!(
+            f.sizes[2].to_bits(),
+            (f.resolutions[2] * f.sizes[1]).to_bits(),
+            "{file}"
+        );
+    }
 }

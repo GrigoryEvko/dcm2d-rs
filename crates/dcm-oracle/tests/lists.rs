@@ -298,8 +298,18 @@ const CASES: &[Case] = &[
     ("k3b_fixed_order", 10, &EVALUATE, [None, None]),
     ("r5b_point_defined", 4, &RE_EVALUATE, [None, Some("ResolveGeometries")]),
     ("r5b_point_defined", 4, &PRE_RESOLVE, [None, Some("PrepareForResolve")]),
-    ("n3_angle_lines_numerical", 4, &PRE_RESOLVE, [None, Some("PrepareForResolve")]),
-    ("n3_angle_lines_numerical_free", 4, &PRE_RESOLVE, [None, Some("PrepareForResolve")]),
+    (
+        "n3_angle_lines_numerical",
+        4,
+        &PRE_RESOLVE,
+        [None, Some("PrepareForResolve")],
+    ),
+    (
+        "n3_angle_lines_numerical_free",
+        4,
+        &PRE_RESOLVE,
+        [None, Some("PrepareForResolve")],
+    ),
 ];
 
 /// One probe of [`CASES`]: the file, the number of steps, the probe steps, and the first points for the lists and
