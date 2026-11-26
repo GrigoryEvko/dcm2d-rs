@@ -207,7 +207,8 @@ pub const DOUBLE_FORMAT: &str = "%.17g";
 /// The token of a null pointer (`operator<<(D3U_journal&, void const*)`, 0xb6c5d0).
 pub const NULL_TOKEN: &str = "NULL";
 
-/// Return the indent of an entry at a nesting depth (`D3U_journal::begin_entry`, 0xb6c670).
+/// Return the indent of an entry at a depth of nested calls (`D3U_journal::begin_entry`,
+/// 0xb6c670).
 ///
 /// An API call has depth 1. Each frustum method adds one level while it runs. The indent has a
 /// maximum of 16 spaces.
@@ -309,7 +310,9 @@ fn parse_xmit_start(rest: &str) -> Option<Line<'static>> {
 /// Return the address of a pointer token, or `None` for [`NULL_TOKEN`].
 ///
 /// The original writes a pointer with the format `%%%p`: a `%` and then the `%p` text of the
-/// C library. On Linux, `%p` gives `0x` and hexadecimal digits.
+/// C library. The `%p` text of glibc starts with `0x`. The `%p` text of the Microsoft C library
+/// has hexadecimal digits without `0x` (interpretation: this study did not read a Windows
+/// journal). The function accepts the two forms.
 ///
 /// # Errors
 ///
@@ -318,10 +321,14 @@ pub fn parse_pointer(token: &str) -> Result<Option<u64>, &str> {
     if token == NULL_TOKEN {
         return Ok(None);
     }
-    let digits = token
-        .strip_prefix("%0x")
-        .or_else(|| token.strip_prefix("%0X"))
-        .ok_or(token)?;
+    let body = token.strip_prefix('%').ok_or(token)?;
+    let digits = body
+        .strip_prefix("0x")
+        .or_else(|| body.strip_prefix("0X"))
+        .unwrap_or(body);
+    if digits.is_empty() {
+        return Err(token);
+    }
     u64::from_str_radix(digits, 16).map(Some).map_err(|_| token)
 }
 
@@ -375,7 +382,10 @@ mod tests {
     fn pointer_tokens() {
         assert_eq!(parse_pointer("NULL"), Ok(None));
         assert_eq!(parse_pointer("%0x55d0c0a0"), Ok(Some(0x55d0_c0a0)));
+        assert_eq!(parse_pointer("%00000255D0C0A0F0"), Ok(Some(0x0255_D0C0_A0F0)));
         assert_eq!(parse_pointer("1.5"), Err("1.5"));
+        assert_eq!(parse_pointer("%"), Err("%"));
+        assert_eq!(parse_pointer("%0x"), Err("%0x"));
     }
 
     #[test]

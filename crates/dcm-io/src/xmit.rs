@@ -13,15 +13,22 @@
 //! separator = "# \n"                               (write_separator, 0x337570)
 //! entry     = name value " \n"                      (write_entry, 0x337630 and others)
 //! value     = " %d" | " %.16g" | " %" pointer | " " text
-//! list      = name { " %d" } "\n"                   (write_list_head, write_list_entry)
+//! list      = name { " %d" }                        (write_list_head, write_list_entry)
 //! footer    = "# end of data \n"                    (write_footer, 0x3375d0)
 //! ```
+//!
+//! The `list` rule is not complete: `write_list_entry(int)` (0x33abc0) writes `" %d"` and a
+//! `"\n"`, but this study did not find the place of the `"\n"`.
 //!
 //! A name can hold spaces, for example `CLASS POINT` or `FCENTRE TAG`. A `TAG` entry refers to
 //! a node by its tag number, not by its address. The writer asks the frustum for some values
 //! (for example `circle_allow_inversion` and the alignments), thus the file holds the answers of
-//! the application. No reader of this format is in the library (interpretation: no function
-//! name has "read" or "parse" for this format).
+//! the application.
+//!
+//! No reader of this format is in the library (interpretation). The units `import.cpp` and
+//! `*_import.cpp` read a different format: only 2 of their 102 texts are in the 294 texts of
+//! `dcm_xmit.cpp`. That format has codes of five characters (for example `GRAD2`), values with
+//! `%.20g`, and the markers `2DCMXS` and `2DCMXE`.
 
 use crate::journal::ParseError;
 
@@ -31,7 +38,7 @@ use crate::journal::ParseError;
 /// place.
 pub const DOUBLE_FORMAT: &str = " %.16g";
 
-/// The text of the last line, without its trailing space.
+/// The text of the last line, without the space at its end.
 pub const FOOTER: &str = "# end of data";
 
 /// The data of the comment lines at the start of a transmit file

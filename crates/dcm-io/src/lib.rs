@@ -7,9 +7,12 @@
 //! evaluation. Thus one journal gives the model before a solve, the frustum calls, and the
 //! model after the solve: the input and the expected output of a test.
 //!
-//! Only the API can start a journal (measured on Linux 78.3.0 and Windows 78.4.9):
-//! `dimension_system::journal`, `journal_by_name`, and `journal_by_ptr` are the only callers of
-//! `DCM2_idim_sys_manager::open_journal_file`. No environment variable and no option starts it.
+//! Only the API can start a journal. On Linux 78.3.0, `dimension_system::journal`,
+//! `journal_by_name`, and `journal_by_ptr` are the only callers of
+//! `DCM2_idim_sys_manager::open_journal_file` (measured). The two builds read only the
+//! environment variables `X2D_TIME_DLL`, `DEB_BEHAVE_AS_PATCH_VER`, and (Linux)
+//! `DCM2_FIT_DETAILED_EXPERIMENT`. None of them starts a journal (measured on Linux: they set
+//! the timer, the behaviour version, and the frustum timer experiment).
 //!
 //! This crate has only the text formats. It uses no core type. Facts that decide its layer:
 //!
