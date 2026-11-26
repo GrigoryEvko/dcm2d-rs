@@ -48,8 +48,10 @@ const CREATION: usize = 2;
 ///
 /// The COMSOL scenarios: before the first `transform`, the original makes more abort tests (`abort_dcm`) than the port.
 /// In `k6_two_points`, the original has 269 abort tests between `dimension_value` and `transform`. The variants
-/// `g7_two_points_*` without `DCM_OP_ABORT_ON` agree with the original to the end. Thus the difference is only in the
-/// abort tests after the pre-jiggle compute. The function that makes them is not found yet.
+/// `g7_two_points_*` and `g7_triangle_no_abort` (the four other COMSOL options) have no `DCM_OP_ABORT_ON`, and they
+/// agree with the original to the end, with the transforms. Thus the difference is only in the abort tests. A play of
+/// the original with only `DCM_OP_ABORT_ON` gives the same 272 abort tests in the model of `k6_two_points`, thus the
+/// pre-jiggle mode does not make them. The function that makes them is not found yet.
 const KNOWN_DIFFERENCES: &[(&str, usize, &str)] = &[
     ("comsol_drag", 79, ABORT_TESTS),
     ("comsol_drag_with_queries", 87, ABORT_TESTS),
@@ -71,7 +73,7 @@ const KNOWN_DIFFERENCES: &[(&str, usize, &str)] = &[
 
 /// The task of the abort tests of the COMSOL options.
 const ABORT_TESTS: &str =
-    "the abort tests with DCM_OP_ABORT_ON after the pre-jiggle compute: an open item of task G.7, part d";
+    "the abort tests of DCM_OP_ABORT_ON before the first transform: an open item after task G.7, part d";
 
 /// Play a scenario on the port, compare the log with the record, and panic with the first difference.
 ///
@@ -152,6 +154,7 @@ port_tests!(
     g7_two_points_directed_mode,
     g7_two_points_statuses_mode,
     g7_two_points_worst_partial,
+    g7_triangle_no_abort,
     k3b_centre_order,
     k3b_fixed_order,
     k3b_point_at_fixed_centre,

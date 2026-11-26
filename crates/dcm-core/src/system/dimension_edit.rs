@@ -415,7 +415,7 @@ impl<F: Application> System<F> {
             self.set_alignment(d);
             assert!(
                 self.d_nodes[d].data.half_spaces == [0, 0],
-                "update_roots_from_half_space (DCM2_dynamic_root_update) comes with task G.7"
+                "update_roots_from_half_space (0x3fe890, slot 317) of a d node with half spaces is not wired: task G.7"
             );
         }
     }
