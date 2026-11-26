@@ -40,6 +40,7 @@ impl<F: Application> System<F> {
     /// The output of one partition: `App_outputter::execute` (0x634fe0) for the nodes of the slice. `sel` is the
     /// selector (partition +2820): it selects the previous status that the change tests read.
     pub fn output_partition(&mut self, p: Id<Partition>, sel: bool) {
+        self.output_help_points(p);
         self.output_all_transforms(p);
         self.output_all_g_statuses(p, sel);
         self.output_d_statuses(p, sel);

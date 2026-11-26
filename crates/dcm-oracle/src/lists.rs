@@ -405,6 +405,12 @@ pub fn port_geometry_state(system: &System<PortApp>, g: Id<GNode>) -> GeometrySt
         Some(GeometryValue::Line { point, direction }) => vec![point.x, point.y, direction.x, direction.y],
         Some(GeometryValue::Circle { centre, radius }) => vec![centre.x, centre.y, radius],
         Some(GeometryValue::Pattern { axis, value, .. }) => vec![axis.x, axis.y, value],
+        Some(GeometryValue::Ellipse {
+            centre,
+            direction,
+            major_radius,
+            minor_radius,
+        }) => vec![centre.x, centre.y, direction.x, direction.y, major_radius, minor_radius],
         None => Vec::new(),
     };
     GeometryState {

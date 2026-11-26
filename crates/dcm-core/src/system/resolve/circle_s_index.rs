@@ -110,6 +110,7 @@ mod tests {
                 centre: Vec2::new(c[0], c[1]),
                 radius: r,
             },
+            Shape::Ellipse(..) => unreachable!("the circle tests add no ellipse"),
         });
         g
     }

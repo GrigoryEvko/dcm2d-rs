@@ -41,6 +41,7 @@ fn add(s: &mut System<TestApp>, app: usize, shape: Shape) -> Id<GNode> {
             centre: Vec2::new(c[0], c[1]),
             radius: r,
         },
+        Shape::Ellipse(..) => unreachable!("the compute tests add no ellipse"),
     });
     s.g_nodes[g].s_status.copy_from_slice(&[RESOLVED; 3]);
     g

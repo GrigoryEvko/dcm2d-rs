@@ -8,8 +8,8 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 
 use dcm_frustum::app::{
-    AppPtr, Control, DimensionRead, DirectedDistance, Equations, GeometryOutput, GeometryProperty, GeometryRead,
-    Patterns, Resolution, StatusOutput,
+    AppPtr, Control, DimensionRead, DirectedDistance, Ellipses, Equations, GeometryOutput, GeometryProperty,
+    GeometryRead, HelpParameters, Patterns, Resolution, StatusOutput,
 };
 use dcm_types::enums::{DNodeStatus, DType, GNodeStatus, GType, NodeType};
 use dcm_types::ffi;
@@ -24,6 +24,8 @@ pub enum Shape {
     Line([f64; 2], [f64; 2]),
     /// A circle with a centre and a radius
     Circle([f64; 2], f64),
+    /// An ellipse with a centre, a major direction, a major radius, and a minor radius
+    Ellipse([f64; 2], [f64; 2], f64, f64),
 }
 
 /// The recording application.
@@ -52,6 +54,9 @@ pub struct TestApp {
     /// The terms (the handle of the variable and the coefficient) of each non-linear equation pointer: the residual is
     /// the constant of [`Self::equations`] plus c·x of each term, with x from `DCM_value` (the reader of the callback)
     pub residual_terms: HashMap<usize, Vec<(dcm_types::handles::VNode, f64)>>,
+    /// The help parameter of each (dimension pointer, geometry pointer): `ellipse_dimension_parameter` gives
+    /// `PARAMETER` and the value, and `VECTOR` for a pair with no value. `dimension_parameter_update` changes it.
+    pub help_parameters: RefCell<HashMap<(usize, usize), f64>>,
 }
 
 impl TestApp {
@@ -97,6 +102,7 @@ impl GeometryRead for TestApp {
             Shape::Point(_) => GType::Point,
             Shape::Line(..) => GType::Line,
             Shape::Circle(..) => GType::Circle,
+            Shape::Ellipse(..) => GType::Ellipse,
         }
     }
     fn point_point(&self, g: AppPtr) -> [f64; 2] {
@@ -152,6 +158,74 @@ impl DimensionRead for TestApp {
     fn directed_distance(&self, d: AppPtr) -> DirectedDistance {
         self.record(format!("directed_distance({})", d.addr()));
         DirectedDistance::NOT_DIRECTED
+    }
+    fn ellipse_dimension_parameter(&self, d: AppPtr, g: AppPtr) -> (ffi::DCM_ellipse_parameter, f64) {
+        self.record(format!("ellipse_dimension_parameter({}, {})", d.addr(), g.addr()));
+        self.help_parameters
+            .borrow()
+            .get(&(d.addr(), g.addr()))
+            .map_or((ffi::DCM_ellipse_parameter(1), 0.0), |&t| {
+                (ffi::DCM_ellipse_parameter(0), t)
+            })
+    }
+}
+
+impl Ellipses for TestApp {
+    fn ellipse_center(&self, g: AppPtr) -> [f64; 2] {
+        self.record(format!("ellipse_center({})", g.addr()));
+        match self.shape(g) {
+            Shape::Ellipse(c, ..) => c,
+            other => panic!("ellipse_center on {other:?}"),
+        }
+    }
+    fn ellipse_direction(&self, g: AppPtr) -> [f64; 2] {
+        self.record(format!("ellipse_direction({})", g.addr()));
+        match self.shape(g) {
+            Shape::Ellipse(_, d, ..) => d,
+            other => panic!("ellipse_direction on {other:?}"),
+        }
+    }
+    fn ellipse_major_radius(&self, g: AppPtr) -> f64 {
+        self.record(format!("ellipse_major_radius({})", g.addr()));
+        match self.shape(g) {
+            Shape::Ellipse(_, _, a, _) => a,
+            other => panic!("ellipse_major_radius on {other:?}"),
+        }
+    }
+    fn ellipse_minor_radius(&self, g: AppPtr) -> f64 {
+        self.record(format!("ellipse_minor_radius({})", g.addr()));
+        match self.shape(g) {
+            Shape::Ellipse(_, _, _, b) => b,
+            other => panic!("ellipse_minor_radius on {other:?}"),
+        }
+    }
+    fn set_major_radius(&self, g: AppPtr, radius: f64) {
+        self.record(format!("set_major_radius({}, {radius})", g.addr()));
+    }
+    fn set_minor_radius(&self, g: AppPtr, radius: f64) {
+        self.record(format!("set_minor_radius({}, {radius})", g.addr()));
+    }
+}
+
+impl HelpParameters for TestApp {
+    fn dimension_parameter(&self, d: AppPtr, g: AppPtr) -> f64 {
+        self.record(format!("dimension_parameter({}, {})", d.addr(), g.addr()));
+        self.help_parameters
+            .borrow()
+            .get(&(d.addr(), g.addr()))
+            .copied()
+            .unwrap_or_else(|| panic!("the test gave no help parameter for ({}, {})", d.addr(), g.addr()))
+    }
+    fn dimension_point_update(&self, d: AppPtr, g: AppPtr, point: [f64; 2]) {
+        self.record(format!("dimension_point_update({}, {}, {point:?})", d.addr(), g.addr()));
+    }
+    fn dimension_parameter_update(&self, value: f64, d: AppPtr, g: AppPtr) {
+        self.record(format!(
+            "dimension_parameter_update({value}, {}, {})",
+            d.addr(),
+            g.addr()
+        ));
+        self.help_parameters.borrow_mut().insert((d.addr(), g.addr()), value);
     }
 }
 
@@ -380,5 +454,28 @@ mod tests {
             ]
         );
         assert!(app.take_log().is_empty());
+    }
+
+    #[test]
+    fn an_ellipse_and_its_help_parameter_come_from_the_model() {
+        let mut app = TestApp::default();
+        app.shapes.insert(1, Shape::Ellipse([1.0, 2.0], [0.0, 1.0], 3.0, 2.0));
+        app.help_parameters.borrow_mut().insert((9, 1), 0.5);
+        let (e, d) = (AppPtr::from_addr(1), AppPtr::from_addr(9));
+        assert_eq!(app.g_identify(e), GType::Ellipse);
+        assert_eq!(app.ellipse_center(e), [1.0, 2.0]);
+        assert_eq!(app.ellipse_direction(e), [0.0, 1.0]);
+        assert_eq!((app.ellipse_major_radius(e), app.ellipse_minor_radius(e)), (3.0, 2.0));
+        assert_eq!(
+            app.ellipse_dimension_parameter(d, e),
+            (ffi::DCM_ellipse_parameter(0), 0.5)
+        );
+        app.dimension_parameter_update(0.25, d, e);
+        assert_eq!(app.dimension_parameter(d, e), 0.25);
+        assert_eq!(
+            app.ellipse_dimension_parameter(d, AppPtr::from_addr(2)),
+            (ffi::DCM_ellipse_parameter(1), 0.0)
+        );
+        assert_eq!(app.take_log().len(), 9);
     }
 }
