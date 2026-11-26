@@ -662,13 +662,14 @@ impl<F: Application> System<F> {
             if self.d_nodes[d].rows == 0 {
                 continue;
             }
+            // A record that is not scale invariant gives 1 after the two branches of the variable test.
+            if !self.scale_invariant(d) {
+                return true;
+            }
             assert!(
                 !self.dimension_has_variable(d),
                 "the variable of a v record in old_fix_scaling_freedom (0xaaea60) comes with task N.3 (part o)"
             );
-            if !self.scale_invariant(d) {
-                return true;
-            }
             assert!(
                 !self.an_internal_equal_distance(d),
                 "the internal equal distance of a v record in old_fix_scaling_freedom (0xaaea60) comes with task N.3 \

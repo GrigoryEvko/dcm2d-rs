@@ -2,8 +2,11 @@
 //! the slots that it reads (task N.3, part n).
 //!
 //! The loop runs when the v records do not fix the scaling freedom: each v record with rows is scale invariant, and
-//! one of them is not an angle. In `c8_angle_lines` (step 47) the result of `fix_scaling_freedom` is 0 (measured with
-//! `gdb` at 0xac7e86 and 0xac8ebd).
+//! one of them is not an angle. In `c8_angle_lines` (step 47) the result of `fix_scaling_freedom` is 0 (a measure of
+//! the task description at 0xac7e86 and 0xac8ebd, which this port did not measure again). The port gives 0 there.
+//!
+//! The panic addresses are call sites in the disassembly: slot 310 (`+0x9b0`) of the first member loop at 0xaaecb8,
+//! geometry slot 59 (`+0x1d8`) at 0xaaf0c3, and the first `set_fixed` at 0xaaf04f.
 
 use dcm_frustum::app::Application;
 
@@ -96,7 +99,7 @@ impl<F: Application> System<F> {
             if self.a_variable_g_node(g) {
                 not_ported(
                     "the variable node of a member in old_fix_scaling_freedom",
-                    0xaa_eb40,
+                    0xaa_ecb8,
                     "N.3 (part o)",
                 );
             }
@@ -165,7 +168,7 @@ impl<F: Application> System<F> {
             if v59 != 0 && kind == 2 {
                 not_ported(
                     "geometry slot 59 of a circle in old_fix_scaling_freedom",
-                    0xaa_ee18,
+                    0xaa_f0c3,
                     "N.3 (part o)",
                 );
             }
@@ -173,7 +176,7 @@ impl<F: Application> System<F> {
             if (circle && fixed_type(r, RADIUS) == 0) || kind == 3 {
                 not_ported(
                     "set_fixed of a member in old_fix_scaling_freedom",
-                    0xaa_ee50,
+                    0xaa_f04f,
                     "N.3 (part o)",
                 );
             }

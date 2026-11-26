@@ -106,8 +106,9 @@ impl<F: Application> System<F> {
     /// The function makes a new flag and calls `singular_tangent_row` (0x979c00), then clears the new flag of each
     /// d node on its stack. `singular_tangent_row` gives null if the d node has the new flag or the second flag of
     /// the caller. Else the d node gets the new flag, and `find_singular_tangent_row` (0x9798a0) runs. That function
-    /// gives null if the d node has the second flag of the caller. Only `make_singular_tangent_row` (0x976c60) can
-    /// set that flag, and the port stops before it. Thus the two flag tests give `false` in the port.
+    /// gives null if the d node has the second flag of the caller. The port does not test the flags. Interpretation,
+    /// not read: `make_singular_tangent_row` (0x976c60) sets the second flag, and the port stops before it. `gdb` on
+    /// `c8_fillet` measured the flags 0x2 and 0x4 of `d_node_diag_row`, and one call with no search after a row.
     ///
     /// Then [`Self::collect_coincident_nodes`] gives `false`, thus `find_singular_tangent_row` gives null. For a
     /// type other than 7 (a tangent), `singular_tangent_row` then examines the bonds of the types 40 (a symmetry
@@ -165,7 +166,7 @@ impl<F: Application> System<F> {
         if self.globals.use_best_code {
             not_ported(
                 "store_all_bonds_h_node_query of collect_nodes",
-                0x97_8506,
+                0x97_88f9,
                 "N.3 (part o)",
             );
         }
