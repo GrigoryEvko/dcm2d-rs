@@ -134,6 +134,73 @@ pub struct DimensionSpec {
     pub answers: BTreeMap<String, EnumValue>,
 }
 
+/// One variable (a v node) of the model.
+#[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct VariableSpec {
+    /// The id. The application pointer of the variable encodes it
+    pub id: u32,
+    /// The id of a dimension. Without it, the variable is free (`DCM_add_v`). A dimension on one geometry gives
+    /// `DCM_add_vr`, and a dimension on two or more geometries gives `DCM_add_vd`
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dimension: Option<u32>,
+    /// The value that `variable_start_value` gives. `variable_new_value` changes it
+    #[serde(default)]
+    pub value: f64,
+}
+
+/// One parameter node (a p node) of the model.
+#[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ParameterSpec {
+    /// The id. The application pointer of the p node encodes it
+    pub id: u32,
+    /// The id of the dimension of the p node
+    pub dimension: u32,
+    /// The id of a geometry of the dimension: `DCM_parameter_node(ds, app, g, d)`. Give this field or `end`
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub geometry: Option<u32>,
+    /// A `DCM_constraint_end` value: `DCM_parameter_node_at_end(ds, app, d, end)`. Give this field or `geometry`
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub end: Option<EnumValue>,
+}
+
+/// One term of an equation: a variable, a geometry, or a p node with a coefficient.
+#[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TermSpec {
+    /// The id of the term. The application pointer of the term is the pointer of the coefficient
+    pub id: u32,
+    /// The id of a variable, a geometry, or a p node
+    pub node: u32,
+    /// The coefficient c of the term in the residual r = k + Σ c·x. `equation_coefficient_value` and
+    /// `equation_derivative_value` give it
+    #[serde(default)]
+    pub coefficient: f64,
+}
+
+/// One equation (an e node) of the model, with the residual r = k + Σ c·x.
+#[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct EquationSpec {
+    /// The id. The application pointer of the equation encodes it
+    pub id: u32,
+    /// The `DCM_e_type` value that `equation_type` gives. The default is `DCM_LINEAR_EQUATION`
+    #[serde(rename = "type", default = "linear_equation")]
+    pub e_type: EnumValue,
+    /// The constant k that `equation_constant_value` gives
+    #[serde(default)]
+    pub constant: f64,
+    /// The terms. A step `add` with the id of a term adds it to the equation
+    #[serde(default)]
+    pub terms: Vec<TermSpec>,
+}
+
+/// The default of [`EquationSpec::e_type`].
+fn linear_equation() -> EnumValue {
+    EnumValue::Name("DCM_LINEAR_EQUATION".to_owned())
+}
+
 /// The data of one dragged geometry of a `dynamic_evaluate` step.
 #[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -175,19 +242,27 @@ const fn flag_on() -> i32 {
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Step {
     /// Add one node: `DCM_add_g` for a geometry, or `DCM_add_r`, `DCM_add_d`, `DCM_add_d3`, or `DCM_add_d4` for a
-    /// dimension.
+    /// dimension. For a variable: `DCM_add_v`, `DCM_add_vd`, or `DCM_add_vr`. For a p node: `DCM_parameter_node` or
+    /// `DCM_parameter_node_at_end`. For an equation: `DCM_add_e`. For a term: `DCM_add_v_to_e`,
+    /// `DCM_add_g_to_e`, or `DCM_add_p_to_e`, with the application pointer of the term.
     Add {
         /// The id of the node
         id: u32,
     },
-    /// Add all geometries, then all dimensions, in the sequence of the scenario.
+    /// Add all geometries, then all dimensions, variables, p nodes, equations, and terms, in the sequence of the
+    /// scenario.
     AddAll,
-    /// `DCM_fix` on a geometry.
+    /// `DCM_fix` on a geometry, or `DCM_fix_p` on a p node.
     Fix {
-        /// The id of the geometry
+        /// The id of the geometry or the p node
         id: u32,
     },
-    /// `DCM_erase_g`, `DCM_erase_d`, or `DCM_erase_r`.
+    /// `DCM_value` on a variable.
+    Value {
+        /// The id of the variable
+        id: u32,
+    },
+    /// `DCM_erase_g`, `DCM_erase_d`, `DCM_erase_r`, `DCM_erase_v`, `DCM_erase_e`, or `DCM_erase_p`.
     Erase {
         /// The id of the node
         id: u32,
@@ -234,7 +309,7 @@ pub enum Step {
         #[serde(default = "standard_solve")]
         mode: EnumValue,
     },
-    /// `DCM_status_g`, `DCM_status_d`, or `DCM_status_r`.
+    /// `DCM_status_g`, `DCM_status_d`, `DCM_status_r`, `DCM_status_v`, `DCM_status_e`, or `DCM_status_p`.
     Status {
         /// The id of the node
         id: u32,
@@ -280,6 +355,15 @@ pub struct Scenario {
     /// The dimensions and constraints
     #[serde(default)]
     pub dimensions: Vec<DimensionSpec>,
+    /// The variables (v nodes)
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub variables: Vec<VariableSpec>,
+    /// The p nodes
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub parameters: Vec<ParameterSpec>,
+    /// The equations (e nodes) and their terms
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub equations: Vec<EquationSpec>,
     /// The steps, in sequence
     pub steps: Vec<Step>,
     /// If `true`, the runner calls the backdoor `DCM2_set_all_numerical(ds, 1)` (0x2aeeb0) after the registration of

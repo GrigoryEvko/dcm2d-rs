@@ -10,10 +10,10 @@ use std::ffi::{c_int, c_void};
 use dcm_types::ffi;
 
 use crate::api::DcmApi;
-use crate::frustum::{self, ActiveSession, Session, with_session};
+use crate::frustum::{self, ActiveSession, Session, ValueReader, with_session};
 use crate::loader::{Error, Library, Oracle};
 use crate::log::{Entry, F64, Log, Value};
-use crate::model::{Model, Node, app_pointer};
+use crate::model::{Model, Node, Term, app_pointer};
 use crate::scenario::{Drag, EnumValue, Scenario, Step};
 
 /// A node of the library, by the kind of its pointer.
@@ -25,6 +25,26 @@ enum NodePtr {
     D(*mut ffi::d_node),
     /// A dimension node on one geometry from `DCM_add_r`
     R(*mut ffi::r_node),
+    /// A variable from `DCM_add_v`, `DCM_add_vd`, or `DCM_add_vr`
+    V(*mut ffi::v_node),
+    /// An equation from `DCM_add_e`
+    E(*mut ffi::e_node),
+    /// A p node from `DCM_parameter_node` or `DCM_parameter_node_at_end`
+    P(*mut ffi::p_node),
+}
+
+impl NodePtr {
+    /// Return the node pointer with no type.
+    fn raw(self) -> *mut c_void {
+        match self {
+            Self::G(node) => node.cast(),
+            Self::D(node) => node.cast(),
+            Self::R(node) => node.cast(),
+            Self::V(node) => node.cast(),
+            Self::E(node) => node.cast(),
+            Self::P(node) => node.cast(),
+        }
+    }
 }
 
 /// Plays scenarios on one library.
@@ -116,6 +136,14 @@ impl<'a> Runner<'a> {
         };
         play.create(scenario.resolutions)?;
         let ds = play.ds;
+        let value = self.api.value;
+        with_session(|session| {
+            session.values = Some(ValueReader {
+                value,
+                ds,
+                nodes: HashMap::new(),
+            });
+        });
         let register = self.api.register_frustum_functions;
         let result = play.call("DCM_register_frustum_functions", Vec::new(), || {
             // SAFETY: `ds` is an active system, and `table` is a table of 976 bytes. The library copies it.
@@ -140,18 +168,7 @@ impl<'a> Runner<'a> {
         }
         let answer = hook(&Hook {
             ds,
-            nodes: play
-                .nodes
-                .iter()
-                .map(|(&id, &node)| {
-                    let raw: *mut c_void = match node {
-                        NodePtr::G(g) => g.cast(),
-                        NodePtr::D(d) => d.cast(),
-                        NodePtr::R(r) => r.cast(),
-                    };
-                    (id, raw)
-                })
-                .collect(),
+            nodes: play.nodes.iter().map(|(&id, &node)| (id, node.raw())).collect(),
         });
         let delete = self.api.delete_dimension_system;
         play.call("DCM_delete_dimension_system", Vec::new(), || {
@@ -189,7 +206,7 @@ impl Hook {
     }
 
     /// Return the node of the library for a scenario id, or `None` if the run did not add the node. The pointer is
-    /// null if the library rejected the node.
+    /// null if the library rejected the node. A term has no node.
     #[must_use]
     pub fn node(&self, id: u32) -> Option<*mut c_void> {
         self.nodes.get(&id).copied()
@@ -198,25 +215,49 @@ impl Hook {
 
 /// Make sure that each step refers to a node of the model of the correct kind.
 pub(crate) fn validate_steps(scenario: &Scenario, model: &Model) -> Result<(), Error> {
-    let need = |id: u32, geometry_only: bool, op: &str| -> Result<(), Error> {
-        match model.node(id) {
-            Some(Node::Geometry(_)) => Ok(()),
-            Some(Node::Dimension(_)) if !geometry_only => Ok(()),
-            Some(Node::Dimension(_)) => Err(Error::new(format!(
-                "the step {op} is for a geometry, but {id} is a dimension. Give the id of a geometry"
-            ))),
-            None => Err(Error::new(format!(
+    /// The kinds of nodes that a step accepts.
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum Accept {
+        /// Each node
+        All,
+        /// Each node with a node of the library: not a term
+        Nodes,
+        /// A geometry or a p node
+        Fixable,
+        /// A geometry
+        Geometry,
+        /// A variable
+        Variable,
+    }
+    let need = |id: u32, accept: Accept, op: &str| -> Result<(), Error> {
+        let Some(node) = model.node(id) else {
+            return Err(Error::new(format!(
                 "the step {op} refers to {id}, but the scenario has no node {id}"
-            ))),
+            )));
+        };
+        let accepted = match node {
+            Node::Geometry(_) => accept != Accept::Variable,
+            Node::Dimension(_) | Node::Equation(_) => matches!(accept, Accept::All | Accept::Nodes),
+            Node::Variable(_) => matches!(accept, Accept::All | Accept::Nodes | Accept::Variable),
+            Node::Parameter(_) => matches!(accept, Accept::All | Accept::Nodes | Accept::Fixable),
+            Node::Term(_) => accept == Accept::All,
+        };
+        if accepted {
+            Ok(())
+        } else {
+            Err(Error::new(format!(
+                "the step {op} cannot use the node {id} of this kind. Give the id of a different node"
+            )))
         }
     };
     for step in &scenario.steps {
         match step {
-            Step::Add { id } => need(*id, false, "add")?,
-            Step::Erase { id } => need(*id, false, "erase")?,
-            Step::Status { id } => need(*id, false, "status")?,
-            Step::Fix { id } => need(*id, true, "fix")?,
-            Step::SetShape { id, .. } => need(*id, true, "set_shape")?,
+            Step::Add { id } => need(*id, Accept::All, "add")?,
+            Step::Erase { id } => need(*id, Accept::Nodes, "erase")?,
+            Step::Status { id } => need(*id, Accept::Nodes, "status")?,
+            Step::Fix { id } => need(*id, Accept::Fixable, "fix")?,
+            Step::Value { id } => need(*id, Accept::Variable, "value")?,
+            Step::SetShape { id, .. } => need(*id, Accept::Geometry, "set_shape")?,
             Step::SetValue { id, .. } => {
                 if !matches!(model.node(*id), Some(Node::Dimension(_))) {
                     return Err(Error::new(format!(
@@ -226,7 +267,7 @@ pub(crate) fn validate_steps(scenario: &Scenario, model: &Model) -> Result<(), E
             }
             Step::DynamicEvaluate { drags, .. } => {
                 for drag in drags {
-                    need(drag.id, true, "dynamic_evaluate")?;
+                    need(drag.id, Accept::Geometry, "dynamic_evaluate")?;
                 }
             }
             _ => {}
@@ -353,28 +394,38 @@ impl Play<'_> {
         match step {
             Step::Add { id } => self.add(*id),
             Step::AddAll => {
-                let ids: Vec<u32> = with_session(|session| {
-                    let model = &session.model;
-                    model
-                        .geometry_ids()
-                        .iter()
-                        .chain(model.dimension_ids())
-                        .copied()
-                        .collect()
-                })
-                .unwrap_or_default();
+                let ids: Vec<u32> = with_session(|session| session.model.add_order()).unwrap_or_default();
                 for id in ids {
                     self.add(id);
                 }
             }
-            Step::Fix { id } => {
-                if let Some(node) = self.g_node(*id, "fix") {
-                    self.void_call("DCM_fix", vec![pointer_value(node.cast())], || {
-                        // SAFETY: `ds` is active, and `node` is an active g node of it.
-                        unsafe { (api.fix)(ds, node) }
+            Step::Fix { id } => match self.nodes.get(id).copied() {
+                Some(NodePtr::P(node)) if !node.is_null() => {
+                    self.void_call("DCM_fix_p", vec![pointer_value(node.cast())], || {
+                        // SAFETY: `ds` is active, and `node` is an active p node of it.
+                        unsafe { (api.fix_p)(ds, node) }
                     });
                 }
-            }
+                Some(NodePtr::P(_)) => not_done("fix", format!("the library gave a null node for {id}")),
+                _ => {
+                    if let Some(node) = self.g_node(*id, "fix") {
+                        self.void_call("DCM_fix", vec![pointer_value(node.cast())], || {
+                            // SAFETY: `ds` is active, and `node` is an active g node of it.
+                            unsafe { (api.fix)(ds, node) }
+                        });
+                    }
+                }
+            },
+            Step::Value { id } => match self.nodes.get(id).copied() {
+                Some(NodePtr::V(node)) if !node.is_null() => {
+                    let value = self.call("DCM_value", vec![pointer_value(node.cast())], || {
+                        // SAFETY: `ds` is active, and `node` is an active v node of it.
+                        unsafe { (api.value)(ds, node) }
+                    });
+                    self.finish_return(Some(Value::F64(value.into())), Vec::new());
+                }
+                _ => not_done("value", format!("the variable {id} is not in the system")),
+            },
             Step::Erase { id } => self.erase(*id),
             Step::SetOption { option } => {
                 let value = option.resolve_int("DCM_option")?;
@@ -511,15 +562,111 @@ impl Play<'_> {
                     _ => return,
                 }
             }
+            Some(Node::Variable(variable)) => match variable.dimension.map(|d| self.live(d, "add")) {
+                None => NodePtr::V(self.call("DCM_add_v", vec![Value::App(id)], || {
+                    // SAFETY: `ds` is active, and the application pointer is opaque to the library.
+                    unsafe { (api.add_v)(ds, app) }
+                })),
+                Some(Some(NodePtr::D(d))) => {
+                    NodePtr::V(
+                        self.call("DCM_add_vd", vec![Value::App(id), pointer_value(d.cast())], || {
+                            // SAFETY: `ds` is active, and `d` is an active d node of it.
+                            unsafe { (api.add_vd)(ds, app, d) }
+                        }),
+                    )
+                }
+                Some(Some(NodePtr::R(r))) => {
+                    NodePtr::V(
+                        self.call("DCM_add_vr", vec![Value::App(id), pointer_value(r.cast())], || {
+                            // SAFETY: `ds` is active, and `r` is an active r node of it.
+                            unsafe { (api.add_vr)(ds, app, r) }
+                        }),
+                    )
+                }
+                Some(_) => return,
+            },
+            Some(Node::Parameter(parameter)) => {
+                let Some(NodePtr::D(d)) = self.live(parameter.dimension, "add") else {
+                    return;
+                };
+                if let Some(gid) = parameter.geometry {
+                    let Some(g) = self.g_node(gid, "add") else {
+                        return;
+                    };
+                    let args = vec![Value::App(id), pointer_value(g.cast()), pointer_value(d.cast())];
+                    NodePtr::P(self.call("DCM_parameter_node", args, || {
+                        // SAFETY: `ds` is active, and `g` and `d` are active nodes of it.
+                        unsafe { (api.parameter_node)(ds, app, g, d) }
+                    }))
+                } else {
+                    let end = parameter.end;
+                    let args = vec![Value::App(id), pointer_value(d.cast()), int(end)];
+                    NodePtr::P(self.call("DCM_parameter_node_at_end", args, || {
+                        // SAFETY: `ds` is active, and `d` is an active d node of it.
+                        unsafe { (api.parameter_node_at_end)(ds, app, d, ffi::DCM_constraint_end(end)) }
+                    }))
+                }
+            }
+            Some(Node::Equation(_)) => NodePtr::E(self.call("DCM_add_e", vec![Value::App(id)], || {
+                // SAFETY: `ds` is active, and the application pointer is opaque to the library.
+                unsafe { (api.add_e)(ds, app) }
+            })),
+            Some(Node::Term(term)) => {
+                self.add_term(id, &term);
+                return;
+            }
             None => return,
         };
-        let raw: *const c_void = match added {
-            NodePtr::G(node) => node.cast(),
-            NodePtr::D(node) => node.cast(),
-            NodePtr::R(node) => node.cast(),
-        };
-        self.finish_return(Some(pointer_value(raw)), Vec::new());
+        self.finish_return(Some(pointer_value(added.raw())), Vec::new());
         self.nodes.insert(id, added);
+        if let NodePtr::V(v) = added
+            && !v.is_null()
+        {
+            with_session(|session| session.values.as_mut().map(|reader| reader.nodes.insert(id, v)));
+        }
+    }
+
+    /// Return the active node of the library for the scenario id `id`, or record why the runner does not do the step.
+    fn live(&self, id: u32, op: &str) -> Option<NodePtr> {
+        match self.nodes.get(&id).copied() {
+            Some(node) if !node.raw().is_null() => Some(node),
+            Some(_) => {
+                not_done(op, format!("the library gave a null node for {id}"));
+                None
+            }
+            None => {
+                not_done(op, format!("the node {id} is not in the system"));
+                None
+            }
+        }
+    }
+
+    /// Add the term `id` to its equation: `DCM_add_v_to_e`, `DCM_add_g_to_e`, or `DCM_add_p_to_e` with the
+    /// application pointer of the term.
+    fn add_term(&self, id: u32, term: &Term) {
+        let api = self.api;
+        let ds = self.ds;
+        let app = app_pointer(id);
+        let Some(NodePtr::E(e)) = self.live(term.equation, "add") else {
+            return;
+        };
+        let args = |node: *mut c_void| vec![Value::App(id), pointer_value(e.cast()), pointer_value(node)];
+        let result = match self.live(term.node, "add") {
+            Some(NodePtr::V(v)) => self.call("DCM_add_v_to_e", args(v.cast()), || {
+                // SAFETY: `ds` is active, and `e` and `v` are active nodes of it.
+                unsafe { (api.add_v_to_e)(ds, app, e, v) }
+            }),
+            Some(NodePtr::G(g)) => self.call("DCM_add_g_to_e", args(g.cast()), || {
+                // SAFETY: `ds` is active, and `e` and `g` are active nodes of it.
+                unsafe { (api.add_g_to_e)(ds, app, e, g) }
+            }),
+            Some(NodePtr::P(p)) => self.call("DCM_add_p_to_e", args(p.cast()), || {
+                // SAFETY: `ds` is active, and `e` and `p` are active nodes of it.
+                unsafe { (api.add_p_to_e)(ds, app, e, p) }
+            }),
+            _ => return,
+        };
+        self.finish_return(Some(int(result)), Vec::new());
     }
 
     /// Erase the node `id`. Then forget each node that the library erased: the node and its dependent nodes.
@@ -544,6 +691,18 @@ impl Play<'_> {
                 // SAFETY: `ds` is active, and `r` is an active r node of it. The runner forgets it after the call.
                 unsafe { (api.erase_r)(ds, r) }
             }),
+            NodePtr::V(v) => self.void_call("DCM_erase_v", vec![pointer_value(v.cast())], || {
+                // SAFETY: `ds` is active, and `v` is an active v node of it. The runner forgets it after the call.
+                unsafe { (api.erase_v)(ds, v) }
+            }),
+            NodePtr::E(e) => self.void_call("DCM_erase_e", vec![pointer_value(e.cast())], || {
+                // SAFETY: `ds` is active, and `e` is an active e node of it. The runner forgets it after the call.
+                unsafe { (api.erase_e)(ds, e) }
+            }),
+            NodePtr::P(p) => self.void_call("DCM_erase_p", vec![pointer_value(p.cast())], || {
+                // SAFETY: `ds` is active, and `p` is an active p node of it. The runner forgets it after the call.
+                unsafe { (api.erase_p)(ds, p) }
+            }),
         }
         let erased: Vec<u32> = with_session(|session| {
             session.entries[start..]
@@ -559,9 +718,17 @@ impl Play<'_> {
         })
         .unwrap_or_default();
         self.nodes.remove(&id);
-        for erased in erased {
-            self.nodes.remove(&erased);
+        for erased in &erased {
+            self.nodes.remove(erased);
         }
+        with_session(|session| {
+            if let Some(reader) = session.values.as_mut() {
+                reader.nodes.remove(&id);
+                for erased in &erased {
+                    reader.nodes.remove(erased);
+                }
+            }
+        });
     }
 
     /// Ask the status of the node `id`.
@@ -581,6 +748,19 @@ impl Play<'_> {
                 // SAFETY: `ds` is active, and `r` is an active r node of it.
                 unsafe { (api.status_r)(ds, r).0 }
             }),
+            Some(NodePtr::V(v)) if !v.is_null() => self.int_call("DCM_status_v", vec![pointer_value(v.cast())], || {
+                // SAFETY: `ds` is active, and `v` is an active v node of it.
+                unsafe { (api.status_v)(ds, v).0 }
+            }),
+            Some(NodePtr::E(e)) if !e.is_null() => self.int_call("DCM_status_e", vec![pointer_value(e.cast())], || {
+                // SAFETY: `ds` is active, and `e` is an active e node of it.
+                unsafe { (api.status_e)(ds, e).0 }
+            }),
+            Some(NodePtr::P(p)) if !p.is_null() => self.int_call("DCM_status_p", vec![pointer_value(p.cast())], || {
+                // SAFETY: `ds` is active, and `p` is an active p node of it.
+                unsafe { (api.status_p)(ds, p).0 }
+            }),
+            Some(_) => not_done("status", format!("the library gave a null node for {id}")),
             None => not_done("status", format!("the node {id} is not in the system")),
         }
     }

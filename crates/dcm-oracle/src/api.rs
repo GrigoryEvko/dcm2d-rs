@@ -115,6 +115,49 @@ api_table! {
     status_d = c"DCM_status_d": fn(*mut ffi::dimension_system, *mut ffi::d_node) -> ffi::d_node_status;
     /// `DCM_status_r(ds, r)`
     status_r = c"DCM_status_r": fn(*mut ffi::dimension_system, *mut ffi::r_node) -> ffi::d_node_status;
+    /// `DCM_add_v(ds, app_ptr)`: a free variable
+    add_v = c"DCM_add_v": fn(*mut ffi::dimension_system, *mut c_void) -> *mut ffi::v_node;
+    /// `DCM_add_vd(ds, app_ptr, d)`: the variable of a dimension on two geometries
+    add_vd = c"DCM_add_vd": fn(*mut ffi::dimension_system, *mut c_void, *mut ffi::d_node) -> *mut ffi::v_node;
+    /// `DCM_add_vr(ds, app_ptr, r)`: the variable of a dimension on one geometry
+    add_vr = c"DCM_add_vr": fn(*mut ffi::dimension_system, *mut c_void, *mut ffi::r_node) -> *mut ffi::v_node;
+    /// `DCM_add_e(ds, app_ptr)`: an equation
+    add_e = c"DCM_add_e": fn(*mut ffi::dimension_system, *mut c_void) -> *mut ffi::e_node;
+    /// `DCM_add_v_to_e(ds, coefficient_ptr, e, v)`
+    add_v_to_e = c"DCM_add_v_to_e":
+        fn(*mut ffi::dimension_system, *mut c_void, *mut ffi::e_node, *mut ffi::v_node) -> c_int;
+    /// `DCM_add_g_to_e(ds, coefficient_ptr, e, g)`
+    add_g_to_e = c"DCM_add_g_to_e":
+        fn(*mut ffi::dimension_system, *mut c_void, *mut ffi::e_node, *mut ffi::g_node) -> c_int;
+    /// `DCM_add_p_to_e(ds, coefficient_ptr, e, p)`
+    add_p_to_e = c"DCM_add_p_to_e":
+        fn(*mut ffi::dimension_system, *mut c_void, *mut ffi::e_node, *mut ffi::p_node) -> c_int;
+    /// `DCM_parameter_node(ds, app_ptr, g, d)`
+    parameter_node = c"DCM_parameter_node":
+        fn(*mut ffi::dimension_system, *mut c_void, *mut ffi::g_node, *mut ffi::d_node) -> *mut ffi::p_node;
+    /// `DCM_parameter_node_at_end(ds, app_ptr, d, end)`
+    parameter_node_at_end = c"DCM_parameter_node_at_end": fn(
+        *mut ffi::dimension_system,
+        *mut c_void,
+        *mut ffi::d_node,
+        ffi::DCM_constraint_end
+    ) -> *mut ffi::p_node;
+    /// `DCM_fix_p(ds, p)`
+    fix_p = c"DCM_fix_p": fn(*mut ffi::dimension_system, *mut ffi::p_node);
+    /// `DCM_erase_v(ds, v)`
+    erase_v = c"DCM_erase_v": fn(*mut ffi::dimension_system, *mut ffi::v_node);
+    /// `DCM_erase_e(ds, e)`
+    erase_e = c"DCM_erase_e": fn(*mut ffi::dimension_system, *mut ffi::e_node);
+    /// `DCM_erase_p(ds, p)`
+    erase_p = c"DCM_erase_p": fn(*mut ffi::dimension_system, *mut ffi::p_node);
+    /// `DCM_status_v(ds, v)`
+    status_v = c"DCM_status_v": fn(*mut ffi::dimension_system, *mut ffi::v_node) -> ffi::g_node_status;
+    /// `DCM_status_e(ds, e)`
+    status_e = c"DCM_status_e": fn(*mut ffi::dimension_system, *mut ffi::e_node) -> ffi::d_node_status;
+    /// `DCM_status_p(ds, p)`
+    status_p = c"DCM_status_p": fn(*mut ffi::dimension_system, *mut ffi::p_node) -> ffi::g_node_status;
+    /// `DCM_value(ds, v)`: the value of a variable
+    value = c"DCM_value": fn(*mut ffi::dimension_system, *mut ffi::v_node) -> f64;
     /// `DCM_constraint_balance(ds, &n1, &n2, &n3)`: the freedoms, the constraints, and the rigid freedoms
     constraint_balance = c"DCM_constraint_balance": fn(
         *mut ffi::dimension_system,
