@@ -2,8 +2,8 @@
 //! its method to the standard error stream and stops the process. Thus no stub can give an incorrect result.
 //!
 //! The C wrapper of each of these methods is a stub of `dcm-capi` too. A test of this module makes sure of that fact.
-//! When `dcm-capi` implements a C wrapper, the test fails. Then move the method to [`crate::methods`] as a forward to
-//! the C function.
+//! When `dcm-capi` implements a C wrapper, the test fails. Then move the method to [`crate::methods`], where it calls
+//! the C function with the same arguments.
 
 use core::ffi::{c_int, c_void};
 
@@ -172,13 +172,13 @@ mod tests {
     const CAPI_STUBS: &str = include_str!("../../dcm-capi/src/generated/stubs.rs");
 
     /// The C wrapper of each C++ stub is a stub of `dcm-capi` too. If this test fails, `dcm-capi` implements the C
-    /// function: move the method to `methods.rs` as a forward.
+    /// function: move the method to `methods.rs`, where it calls the C function.
     #[test]
     fn each_wrapper_is_a_c_stub() {
         for stub in STUBS {
             assert!(
                 CAPI_STUBS.contains(&format!("fn {}(", stub.wrapper)),
-                "dcm-capi implements {}: make {} a forward in methods.rs",
+                "dcm-capi implements {}: move {} to methods.rs, where it calls the C function",
                 stub.wrapper,
                 stub.method
             );

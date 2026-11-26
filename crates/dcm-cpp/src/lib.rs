@@ -20,8 +20,9 @@
 //!
 //! The calling convention of a C++ method that is not virtual is the C convention with `this` as the first argument.
 //! Thus each method in [`methods`] is a C function with `export_name` set to the mangled name. A method with the same
-//! arguments as its C wrapper forwards `this` to that C function of `dcm-capi`. The constructors, the destructor,
-//! `evaluate`, and `re_evaluate` have their own path, because their C wrappers fix arguments or allocate the object.
+//! arguments as its C wrapper calls that C function of `dcm-capi` with `this` as the system. The constructors, the
+//! destructor, `evaluate`, and `re_evaluate` have their own path, because their C wrappers allocate the object or set
+//! arguments to constant values.
 //! [`stubs`] holds a stub for each method that the core does not support.
 //!
 //! A `cdylib` exports the `#[no_mangle]` functions of a dependency that it links. Thus this library also exports each

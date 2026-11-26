@@ -213,7 +213,7 @@ pub unsafe extern "C" fn re_evaluate(
     unsafe { system::with_system(this, METHOD, ABORTED, work) }
 }
 
-/// Define methods that forward `this` and their arguments to a C function of `dcm-capi` with the same arguments.
+/// Define methods that call a C function of `dcm-capi` with `this` as the system and with the same arguments.
 macro_rules! forward {
     ($(
         $(#[$doc:meta])*

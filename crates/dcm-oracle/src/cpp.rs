@@ -10,7 +10,8 @@
 //!   does, and calls the constructor C1. Then the adapter returns the object.
 //! - `DCM_delete_dimension_system`: the adapter calls the destructor D1 and frees the 8 bytes.
 //! - `DCM_evaluate(ds)` and `DCM_re_evaluate(ds, n)`: the adapter calls `evaluate(0, NULL, DCM_STANDARD_SOLVE)` and
-//!   `re_evaluate(0, NULL, n, DCM_STANDARD_SOLVE)`, the fixed arguments of the C wrappers (notes, section 4.4).
+//!   `re_evaluate(0, NULL, n, DCM_STANDARD_SOLVE)`. The C wrappers set these arguments to constant values (notes,
+//!   section 4.4).
 //!
 //! The adapters find the methods in a variable of the process. Thus one process can use the C++ table of one library
 //! only. A test that compares two libraries plays each library in a different process.
