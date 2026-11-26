@@ -1,0 +1,354 @@
+//! The scenario format: the model, the options, and the sequence of calls, as JSON.
+//!
+//! An example:
+//!
+//! ```json
+//! {
+//!   "name": "two_points",
+//!   "geometry": [
+//!     { "id": 1, "point": [0.0, 0.0] },
+//!     { "id": 2, "point": [3.0, 4.0] }
+//!   ],
+//!   "dimensions": [
+//!     { "id": 3, "type": "DCM_DISTANCE", "value": 10.0, "geometry": [1, 2] }
+//!   ],
+//!   "steps": [
+//!     { "op": "add_all" },
+//!     { "op": "fix", "id": 1 },
+//!     { "op": "re_evaluate" },
+//!     { "op": "snapshot" }
+//!   ]
+//! }
+//! ```
+//!
+//! Each id is a positive integer, and it is unique in the scenario. The id 0 is the dimension
+//! system. An enum value is an integer or a member name from `spec/enums.json`.
+
+use std::collections::BTreeMap;
+use std::path::Path;
+
+use serde::{Deserialize, Serialize};
+
+use crate::loader::Error;
+use crate::spec;
+
+/// An enum value: an integer, or the name of a member in `spec/enums.json`.
+#[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum EnumValue {
+    /// The integer value
+    Int(i64),
+    /// The member name, for example `"DCM_DISTANCE"`
+    Name(String),
+}
+
+impl EnumValue {
+    /// Return the integer value. For a name, find it in the enum `enum_name`.
+    ///
+    /// # Errors
+    ///
+    /// If the enum has no member with the name.
+    pub fn resolve(&self, enum_name: &str) -> Result<i64, Error> {
+        match self {
+            Self::Int(value) => Ok(*value),
+            Self::Name(name) => spec::value_of(enum_name, name),
+        }
+    }
+
+    /// Return the value as a C `int`.
+    ///
+    /// # Errors
+    ///
+    /// If the enum has no member with the name, or if the value is not in the range of a C `int`.
+    pub fn resolve_int(&self, enum_name: &str) -> Result<i32, Error> {
+        let value = self.resolve(enum_name)?;
+        i32::try_from(value).map_err(|_| Error::new(format!("the value {value} of {enum_name} is not a C int")))
+    }
+}
+
+/// The shape and the position of one geometry.
+#[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Shape {
+    /// A point (x, y)
+    Point([f64; 2]),
+    /// A line through a point, with a unit direction
+    Line {
+        /// A point on the line
+        point: [f64; 2],
+        /// The unit direction
+        direction: [f64; 2],
+    },
+    /// A circle
+    Circle {
+        /// The center
+        center: [f64; 2],
+        /// The radius
+        radius: f64,
+    },
+}
+
+impl Shape {
+    /// Return the values in a fixed sequence: a point (x, y), a line (point, direction), or a circle (center, radius).
+    #[must_use]
+    pub fn values(&self) -> Vec<f64> {
+        match self {
+            Self::Point(p) => p.to_vec(),
+            Self::Line { point, direction } => vec![point[0], point[1], direction[0], direction[1]],
+            Self::Circle { center, radius } => vec![center[0], center[1], *radius],
+        }
+    }
+}
+
+/// One geometry of the model.
+#[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
+pub struct GeometrySpec {
+    /// The id. The application pointer of the geometry encodes it
+    pub id: u32,
+    /// The shape and the position
+    #[serde(flatten)]
+    pub shape: Shape,
+    /// The answers of the optional query callbacks for this node, by callback name
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub answers: BTreeMap<String, EnumValue>,
+}
+
+/// One dimension or constraint of the model.
+#[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DimensionSpec {
+    /// The id. The application pointer of the dimension encodes it
+    pub id: u32,
+    /// The type: a `DCM_d_type` value
+    #[serde(rename = "type")]
+    pub d_type: EnumValue,
+    /// The value that `dimension_value` gives. An angle is in radians
+    #[serde(default)]
+    pub value: f64,
+    /// The ids of the geometries. One geometry gives `DCM_add_r`, two give `DCM_add_d`, and three give `DCM_add_d3`
+    pub geometry: Vec<u32>,
+    /// The answers of the optional query callbacks for this node, by callback name
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub answers: BTreeMap<String, EnumValue>,
+}
+
+/// The data of one dragged geometry of a `dynamic_evaluate` step.
+#[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Drag {
+    /// The id of the geometry
+    pub id: u32,
+    /// The `DCM_dragging_transformation` value. The default is `DCM_DT_GENERAL`
+    #[serde(default = "general_transformation")]
+    pub transformation: EnumValue,
+    /// The 3×3 transform in row order, as `DCM_transform` gives it
+    pub matrix: [[f64; 3]; 3],
+    /// The value of the drag, for example the radius of a radius drag
+    #[serde(default)]
+    pub value: f64,
+}
+
+/// The default of [`Drag::transformation`].
+fn general_transformation() -> EnumValue {
+    EnumValue::Name("DCM_DT_GENERAL".to_owned())
+}
+
+/// The default of the dragging option.
+fn drag_possible() -> EnumValue {
+    EnumValue::Name("DCM_DRAG_POSSIBLE".to_owned())
+}
+
+/// The default of the solving mode.
+fn standard_solve() -> EnumValue {
+    EnumValue::Name("DCM_STANDARD_SOLVE".to_owned())
+}
+
+/// The default of the `re_evaluate` flag: 1, the value of COMSOL.
+const fn flag_on() -> i32 {
+    1
+}
+
+/// One step of a scenario: a call of the library, or a change of the model.
+#[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
+#[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
+pub enum Step {
+    /// Add one node: `DCM_add_g` for a geometry, or `DCM_add_r`, `DCM_add_d`, or `DCM_add_d3` for a dimension.
+    Add {
+        /// The id of the node
+        id: u32,
+    },
+    /// Add all geometries, then all dimensions, in the sequence of the scenario.
+    AddAll,
+    /// `DCM_fix` on a geometry.
+    Fix {
+        /// The id of the geometry
+        id: u32,
+    },
+    /// `DCM_erase_g`, `DCM_erase_d`, or `DCM_erase_r`.
+    Erase {
+        /// The id of the node
+        id: u32,
+    },
+    /// `DCM_set_option` with a `DCM_option` value.
+    SetOption {
+        /// The option, for example `"DCM_OP_CHAIN_SOLVING_ON"`
+        option: EnumValue,
+    },
+    /// `DCM_set_option2` with a key and a value.
+    SetOption2 {
+        /// The key, for example 17703
+        key: i32,
+        /// The value
+        value: i32,
+    },
+    /// `DCM_evaluate`.
+    Evaluate,
+    /// `DCM_re_evaluate` with a flag. The default flag is 1.
+    ReEvaluate {
+        /// The flag: 1 computes the statuses
+        #[serde(default = "flag_on")]
+        flag: i32,
+    },
+    /// `DCM_reset` with an integer. The default is 0.
+    Reset {
+        /// The argument of `DCM_reset`
+        #[serde(default)]
+        n: i32,
+    },
+    /// `DCM_undo_evaluation` with a `DCM_undo_mode` value.
+    UndoEvaluation {
+        /// The mode, for example `"DCM_UNDO_TO_PREVIOUS"`
+        mode: EnumValue,
+    },
+    /// `DCM_dynamic_evaluateg`.
+    DynamicEvaluate {
+        /// The dragged geometries
+        drags: Vec<Drag>,
+        /// The `DCM_dragging_option`. The default is `DCM_DRAG_POSSIBLE`
+        #[serde(default = "drag_possible")]
+        option: EnumValue,
+        /// The `DCM_solving_mode`. The default is `DCM_STANDARD_SOLVE`
+        #[serde(default = "standard_solve")]
+        mode: EnumValue,
+    },
+    /// `DCM_status_g`, `DCM_status_d`, or `DCM_status_r`.
+    Status {
+        /// The id of the node
+        id: u32,
+    },
+    /// Change the value of a dimension in the model.
+    SetValue {
+        /// The id of the dimension
+        id: u32,
+        /// The new value
+        value: f64,
+    },
+    /// Change the shape or the position of a geometry in the model.
+    SetShape {
+        /// The id of the geometry
+        id: u32,
+        /// The new shape
+        shape: Shape,
+    },
+    /// Write the geometry of the model into the log.
+    Snapshot,
+}
+
+/// A scenario: the model, the callbacks, and the steps.
+#[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Scenario {
+    /// The name, for the log header
+    pub name: String,
+    /// What the scenario does
+    #[serde(default)]
+    pub description: String,
+    /// The two values of `DCM_dimension_system3`: the linear resolution and the size. Without them, the
+    /// runner calls `DCM_dimension_system1`, which uses the default resolutions
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resolutions: Option<[f64; 2]>,
+    /// The optional callbacks to register, by field name. Refer to [`crate::frustum::CALLBACKS`]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub callbacks: Vec<String>,
+    /// The geometries
+    pub geometry: Vec<GeometrySpec>,
+    /// The dimensions and constraints
+    #[serde(default)]
+    pub dimensions: Vec<DimensionSpec>,
+    /// The steps, in sequence
+    pub steps: Vec<Step>,
+}
+
+impl Scenario {
+    /// Read a scenario from JSON text.
+    ///
+    /// # Errors
+    ///
+    /// If the text is not a valid scenario.
+    pub fn from_json(text: &str) -> Result<Self, Error> {
+        serde_json::from_str(text).map_err(|error| Error::new(format!("the scenario is not valid: {error}")))
+    }
+
+    /// Read a scenario from a JSON file.
+    ///
+    /// # Errors
+    ///
+    /// If the file cannot be read, or if it is not a valid scenario.
+    pub fn read(path: &Path) -> Result<Self, Error> {
+        let text = std::fs::read_to_string(path)
+            .map_err(|error| Error::new(format!("cannot read the scenario {}: {error}", path.display())))?;
+        Self::from_json(&text).map_err(|error| Error::new(format!("{}: {error}", path.display())))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_example_of_the_module_is_valid() {
+        let text = r#"{
+          "name": "two_points",
+          "geometry": [
+            { "id": 1, "point": [0.0, 0.0] },
+            { "id": 2, "line": { "point": [0.0, 0.0], "direction": [1.0, 0.0] } },
+            { "id": 3, "circle": { "center": [0.0, 0.0], "radius": 2.0 }, "answers": { "circle_allow_inversion": 1 } }
+          ],
+          "dimensions": [ { "id": 4, "type": "DCM_DISTANCE", "value": 10.0, "geometry": [1, 2] } ],
+          "steps": [
+            { "op": "add_all" },
+            { "op": "set_option", "option": "DCM_OP_CHAIN_SOLVING_ON" },
+            { "op": "re_evaluate" },
+            { "op": "undo_evaluation", "mode": "DCM_UNDO_TO_PREVIOUS" },
+            { "op": "set_shape", "id": 1, "shape": { "point": [1.0, 2.0] } },
+            { "op": "dynamic_evaluate", "drags": [ { "id": 1, "matrix": [[1, 0, 1], [0, 1, 0], [0, 0, 1]] } ] }
+          ]
+        }"#;
+        let scenario = Scenario::from_json(text).unwrap();
+        assert_eq!(scenario.geometry[1].shape.values(), vec![0.0, 0.0, 1.0, 0.0]);
+        assert_eq!(
+            scenario.geometry[2].answers["circle_allow_inversion"],
+            EnumValue::Int(1)
+        );
+        assert_eq!(scenario.steps[2], Step::ReEvaluate { flag: 1 });
+        let Step::DynamicEvaluate { drags, option, mode } = &scenario.steps[5] else {
+            panic!("the step is not a drag: {:?}", scenario.steps[5]);
+        };
+        assert_eq!(
+            drags[0].transformation.resolve("DCM_dragging_transformation").unwrap(),
+            0
+        );
+        assert_eq!(option.resolve("DCM_dragging_option").unwrap(), 0);
+        assert_eq!(mode.resolve("DCM_solving_mode").unwrap(), 1);
+        let back = Scenario::from_json(&serde_json::to_string(&scenario).unwrap()).unwrap();
+        assert_eq!(back, scenario);
+    }
+
+    #[test]
+    fn unknown_fields_are_errors() {
+        let text = r#"{ "name": "x", "geometry": [], "steps": [ { "op": "fix", "id": 1, "extra": 2 } ] }"#;
+        assert!(Scenario::from_json(text).is_err());
+        let text = r#"{ "name": "x", "geometry": [], "steps": [], "unknown": 1 }"#;
+        assert!(Scenario::from_json(text).is_err());
+    }
+}
