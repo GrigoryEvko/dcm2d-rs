@@ -1,7 +1,7 @@
 //! The one list of the scenario names, for each test that plays all scenarios.
 //!
 //! `tests/port.rs`, `tests/capi.rs`, and `tests/cpp.rs` each make one test for each scenario with their own macro.
-//! Each of them gives the name of that macro to [`for_each_scenario`], thus the three tests use one list. Each test
+//! Each of them gives the name of that macro to [`crate::for_each_scenario`], thus the three tests use one list. Each test
 //! also makes sure that each file in the directory `scenarios` has a name in this list.
 //!
 //! To add a scenario, add its file to `scenarios`, its records to `records`, and its name here, in alphabetical order.
