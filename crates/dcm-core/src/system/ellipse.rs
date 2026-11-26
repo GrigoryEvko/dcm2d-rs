@@ -9,8 +9,14 @@ use d3u::geom::Vec2;
 use dcm_frustum::app::Application;
 use dcm_types::AppPtr;
 
-use super::System;
+use super::{Partition, System};
+use crate::model::arena::Id;
 use crate::model::geometry::GeometryValue;
+
+/// The key of option 1038100 (`FX2D_BEHAVIOUR`).
+const X2D_BEHAVIOUR: i32 = 1_038_100;
+/// The key of option 10510 (`FEQUIVALENCE_PROCESSING`, 1 by default).
+const EQUIVALENCE_PROCESSING: i32 = 10_510;
 
 /// The value that the constructor `DCM2_ellipse` (0x43e210) writes before the first read: the centre (0, 0), the
 /// direction (1, 0), and the radii 2.0 and 1.0 (the 16 bytes at 0xB90D10 at +568).
@@ -52,6 +58,43 @@ impl<F: Application> System<F> {
             minor_radius,
         };
         (answers, value)
+    }
+
+    /// `DCM2_idimension_system::use_t_nodes()` (0xaf7ca0) of the partition `p`: the manager globals byte +16, or a
+    /// sum of the two t node counts of the global data (+148 and +152) that is more than 0. O(1).
+    ///
+    /// Only the backdoor `DCM2_set_use_t_nodes` (0x2b2ea0) sets the byte +16. The port has no backdoor, thus the byte
+    /// is 0. The counts are [`super::prepare::GlobalData::t_nodes`].
+    #[must_use]
+    pub(crate) fn use_t_nodes(&self, p: Id<Partition>) -> bool {
+        self.partitions[p].global_data.t_nodes > 0
+    }
+
+    /// `DCM2_imply_ellipse_cardinal_points(system)` (0x455580) of the partition `p`, at the decompiled line 587 of
+    /// `prune_overconstrained` (0x644410). O(1) in the port.
+    ///
+    /// The original acts only if the manager globals byte +16 is set, if option 1038100 is on, or if option 10510 is
+    /// more than 0, and if [`Self::use_t_nodes`] is `true`. Then it walks the type classes, and makes a t node at a
+    /// cardinal point (the parameter 0, π/2, π, or 3π/2) for a t node on an ellipse. The result is `true` if it made
+    /// one. Else the result is `false`, and the prune continues with `DCM2_prune_reflexive`.
+    ///
+    /// The four ellipse scenarios (`b3_` and `e2_`) give `false` (measured with `gdb`): option 10510 is 1, but the
+    /// byte +16 and the t node counts are 0.
+    ///
+    /// # Panics
+    ///
+    /// If the original walks the type classes: the port has no type class and no t node (the t nodes, task B.2).
+    pub(crate) fn imply_ellipse_cardinal_points(&self, p: Id<Partition>) {
+        let options = &self.globals.options;
+        if !(options.flag(X2D_BEHAVIOUR) || options.get(EQUIVALENCE_PROCESSING) > 0) {
+            return;
+        }
+        if self.use_t_nodes(p) {
+            panic!(
+                "DCM2_imply_ellipse_cardinal_points (0x455580) with t nodes comes with task B.2 (the t nodes on \
+                 ellipses)"
+            );
+        }
     }
 }
 
@@ -115,6 +158,47 @@ mod tests {
         s.app.take_log();
         s.update_g_cache(e, true, 0);
         assert_eq!(s.app.take_log().len(), 4);
+    }
+
+    /// The system with the ellipse 1 in one partition, and the id of that partition.
+    fn system_with_partition() -> (System<TestApp>, Id<Partition>) {
+        let mut s = system();
+        let e = s.add_g(AppPtr::from_addr(1)).expect("an ellipse");
+        let p = s.partition_of(e);
+        (s, p)
+    }
+
+    #[test]
+    fn the_cardinal_points_do_nothing_with_no_t_node() {
+        let (s, p) = system_with_partition();
+        assert!(!s.use_t_nodes(p));
+        s.imply_ellipse_cardinal_points(p);
+    }
+
+    #[test]
+    fn a_t_node_count_gives_use_t_nodes() {
+        let (mut s, p) = system_with_partition();
+        s.partitions[p].global_data.t_nodes = 1;
+        assert!(s.use_t_nodes(p));
+    }
+
+    #[test]
+    #[should_panic(expected = "DCM2_imply_ellipse_cardinal_points (0x455580) with t nodes")]
+    fn the_cardinal_points_stop_with_a_t_node() {
+        let (mut s, p) = system_with_partition();
+        s.partitions[p].global_data.t_nodes = 1;
+        s.imply_ellipse_cardinal_points(p);
+    }
+
+    #[test]
+    fn the_cardinal_points_do_nothing_without_the_two_options() {
+        let (mut s, p) = system_with_partition();
+        s.partitions[p].global_data.t_nodes = 1;
+        let _ = s.globals.options.set_key(EQUIVALENCE_PROCESSING, 0, || false);
+        s.imply_ellipse_cardinal_points(p);
+        let _ = s.globals.options.set_key(X2D_BEHAVIOUR, 1, || false);
+        let stopped = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| s.imply_ellipse_cardinal_points(p)));
+        assert!(stopped.is_err(), "option 1038100 alone lets the function act");
     }
 
     #[test]

@@ -161,7 +161,13 @@ impl<F: Application> System<F> {
     /// - A rule that gives `true` starts the loop again, with its abort tests (task B.4 and the other rule tasks).
     fn prune_rules(&mut self, p: Id<Partition>, fixed_eq: BetweenFixed, fixed_ne: BetweenFixed) -> bool {
         let best = self.globals.use_best_code;
-        if self.abort_tests(8) {
+        // The 7 tests of the lines 532 to 576, `DCM2_imply_ellipse_cardinal_points` (line 587), and the test of the
+        // line 594.
+        if self.abort_tests(7) {
+            return false;
+        }
+        self.imply_ellipse_cardinal_points(p);
+        if self.abort_tests(1) {
             return false;
         }
         self.add_simple_constraints(fixed_ne);
