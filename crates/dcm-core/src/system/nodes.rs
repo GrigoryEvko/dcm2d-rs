@@ -106,6 +106,10 @@ impl Geometry {
     }
 }
 
+/// Bit 3 of the g node flag word +492 ([`GNode::flags_492`]). `DCM2_g_node::unmovable` (0x5e6530) reads it: with the
+/// bit, only a fixed node is unmovable.
+pub const UNMOVABLE_IF_FIXED: u32 = 8;
+
 /// The two counters of a bond list (+16 and +20). The h node constructor adds 1 to each (the qword at
 /// 0xb90200).
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]

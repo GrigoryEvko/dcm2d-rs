@@ -8,7 +8,7 @@ use super::subdiagram::Subdiagram;
 use crate::model::arena::Id;
 use crate::model::kinds::GeometryKind;
 use crate::model::list::{NodeList, move_all, move_to_list};
-use crate::system::nodes::{FixedState, GNode};
+use crate::system::nodes::{FixedState, GNode, UNMOVABLE_IF_FIXED};
 use crate::system::{Partition, System};
 
 /// The type bits of a set geometry (0x4000380).
@@ -36,13 +36,24 @@ impl<F: Application> System<F> {
         true
     }
 
-    /// `DCM2_idimension_system::unmovable` of a g node: `DCM2_g_node::unmovable(null)` (slot 94, 0x5e6530).
+    /// `DCM2_idimension_system::unmovable` of a g node: `DCM2_g_node::unmovable(null)` (slot 94, 0x5e6530) of a node
+    /// in a partition list. O(1).
     ///
-    /// For a node that is not in a set, the node is unmovable if its fixed state (+140) is not 2 (free), or if
-    /// `contains_fixed` (slot 87, 0x5e5a30) is true. The slice has no set, thus `contains_fixed` is false.
+    /// The slots 7 (`owning_set`) and 10 of a partition list give a null value, thus the set steps do not occur.
+    /// `contains_fixed` (slot 87, 0x5e5a30) is `+140 == 0`. With bit 3 of +492, the result is `contains_fixed`: the
+    /// node is fixed. Without that bit, the result is `true` if the fixed state (+140) is not 2 (free).
+    ///
+    /// The evidence is the disassembly of 0x5e6530. 0x5e6552 tests bit 3 of +492. Without the bit, 0x5e6570 returns 1
+    /// if +140 is not 2, and a free node gets the result of slot 87 (0x5e65cb). With the bit, the code goes to 0x5e65c4
+    /// and returns the result of slot 87.
     #[must_use]
     pub fn unmovable(&self, g: Id<GNode>) -> bool {
-        self.g_nodes[g].fixed != FixedState::FREE
+        let node = &self.g_nodes[g];
+        if node.flags_492 & UNMOVABLE_IF_FIXED != 0 {
+            node.fixed == FixedState::FIXED
+        } else {
+            node.fixed != FixedState::FREE
+        }
     }
 
     /// `true` if `seek_numerical` (0x648f90, lines 212 to 220 of the decompiled text) gives the seed back to
