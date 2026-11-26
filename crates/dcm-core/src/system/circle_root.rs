@@ -398,12 +398,15 @@ mod tests {
     }
 
     /// `add_d` runs `DCM2_dynamic_root_update` (through `reset_chirality`). For a tangent of a circle and a line, it
-    /// gets to `DCM2_dimension_root_changed`, which the port does not have.
+    /// gets to `DCM2_dimension_root_changed` and `DCM2_adjust_roots_for_swapped_centres`. A minimum-distance root does
+    /// not change there.
     #[test]
-    #[should_panic(expected = "DCM2_dimension_root_changed (0x38d540)")]
-    fn add_d_of_a_circle_and_a_line_stops_at_the_swapped_centres() {
+    fn add_d_of_a_circle_and_a_line_keeps_the_minimum_distance_root() {
         let line = Shape::Line([0.0, 0.0], [1.0, 0.0]);
-        let _ = constrained(Shape::Circle([0.0, 1.2], 1.0), line, DType::Tangent);
+        let (s, d) = constrained(Shape::Circle([0.0, 1.2], 1.0), line, DType::Tangent);
+        assert_eq!(s.d_nodes[d].circle_roots, [1, 1]);
+        let (s, d) = constrained(line, Shape::Circle([0.0, -1.2], 1.0), DType::Tangent);
+        assert_eq!(s.d_nodes[d].circle_roots, [1, 1]);
     }
 
     #[test]

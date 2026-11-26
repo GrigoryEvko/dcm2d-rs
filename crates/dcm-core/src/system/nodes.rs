@@ -63,6 +63,13 @@ pub struct Geometry {
     /// `circle_allow_inversion` (`cache_allow_circle_inversion`, 0x5bb9e0), and the circle refresh with `all`
     /// clears them (0x5b88f0).
     pub flags_372: u32,
+    /// The inversion flag word +376. `DCM2_geometry::inverted` (0x6637f0) reads bit 2, and
+    /// `inverted_through_infinity` (0x663910) reads bit 3. The constructors write 0 (the 16 bytes at 0xB99A00).
+    /// Each writer that sets a bit acts only on a circle: `DCM2_invert_circle` (0x4614b0), `DCM2_c_circle_circle`
+    /// (0x2ed6f0), `DCM2_t_cp_pl_l` (0x2e7320), the circle position cache, `make_equivalent`, the constrained to
+    /// excited solver, and `DCM2_gm_make_radii_equal`. The port has none of them, thus the word stays 0. The other
+    /// writers (`set_stored_inverted`, `restore_transform`, and the resets) only copy or clear the bits.
+    pub inversion_376: u32,
 }
 
 impl Geometry {
@@ -96,6 +103,7 @@ impl Geometry {
             slots: TransformSlots::default(),
             cached,
             flags_372: 1,
+            inversion_376: 0,
         }
     }
 
@@ -103,6 +111,13 @@ impl Geometry {
     #[must_use]
     pub const fn is_not_geometry(&self) -> bool {
         self.type_bit & 0x0A70_3800 != 0
+    }
+
+    /// Return `true` for an inverted circle: `DCM2_geometry::inverted` (0x6637f0), bit 2 of
+    /// [`Self::inversion_376`].
+    #[must_use]
+    pub const fn inverted(&self) -> bool {
+        self.inversion_376 & 4 != 0
     }
 }
 
