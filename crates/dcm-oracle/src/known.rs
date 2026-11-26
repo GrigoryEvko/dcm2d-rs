@@ -26,7 +26,24 @@
 /// part child is a plain `DCM2_geometry` with no cache, thus each value read in the solve of its partition calls
 /// `line_point` or `line_direction` (`line_base_point` 0x5b71c0, `line_direction` 0x5b99e0).
 /// `dcm_core::system::no_cache` sends these callbacks, and `tests/part_reads.rs` gives the call sites.
-pub const KNOWN_DIFFERENCES: &[(&str, usize, &str)] = &[];
+///
+/// Task B.2 part a added the two rows of `e2_linear_two_variables`. The refresh of `DCM_re_evaluate` reads the
+/// equations in the sequence of the e node list. In the original, `add_v` and `add_e` put each new node into a new
+/// partition (`next_idim_sys`, 0x6ac520), `add_v_to_e` merges the partitions (0x68fbd0), and `partition()` moves the
+/// e nodes in the sequence of the list (`DCM2_e_node_list::move_partitioned`, 0x72f570, measured with `gdb`). Thus the
+/// first equation is first. The port puts each new node into the main partition, thus the newest equation is first.
+pub const KNOWN_DIFFERENCES: &[(&str, usize, &str)] = &[
+    (
+        "e2_linear_two_variables",
+        50,
+        "B.2: the partitions of add_v, add_e, and add_v_to_e, and the e nodes in partition()",
+    ),
+    (
+        "e2_linear_two_variables_with_queries",
+        53,
+        "B.2: the partitions of add_v, add_e, and add_v_to_e, and the e nodes in partition()",
+    ),
+];
 
 /// The number of registration entries in a log of the C library: the call `DCM_register_frustum_functions` and its
 /// return. The log of the core does not have them.

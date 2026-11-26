@@ -1,4 +1,5 @@
-//! The C pointers of the nodes: one stable address for each live g node, d node, and r node of a system.
+//! The C pointers of the nodes: one stable address for each live g node, d node, r node, e node, and variable of a
+//! system.
 //!
 //! The original gives the address of its internal node object as the public `g_node *`, `d_node *`, or `r_node *`
 //! (refer to [`dcm_types::handles`]). The application cannot read a node, but it compares node pointers with each
@@ -150,5 +151,20 @@ mod tests {
         assert_eq!(handles.find(pointers[2]), Some(nodes[2]));
         assert!(handles.take(nodes[1].handle()).is_none());
         assert_eq!(handles.find(core::ptr::null()), None);
+    }
+
+    #[test]
+    fn a_g_node_and_a_variable_of_one_slot_get_two_pointers() {
+        let slot = Arena::<GNode>::new().next_id();
+        let e = Arena::<ENode>::new().next_id();
+        let mut handles = Handles::default();
+        let g = handles.pointer(NodeId::G(slot));
+        let v = handles.pointer(NodeId::V(slot));
+        let equation = handles.pointer(NodeId::E(e));
+        assert_ne!(g, v);
+        assert_eq!(handles.find(v), Some(NodeId::V(slot)));
+        assert_eq!(handles.find(equation), Some(NodeId::E(e)));
+        assert!(handles.take(NodeId::V(slot).handle()).is_some());
+        assert_eq!(handles.find(g), Some(NodeId::G(slot)));
     }
 }

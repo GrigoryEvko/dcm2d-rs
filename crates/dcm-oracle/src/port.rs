@@ -1,6 +1,6 @@
 //! Play a scenario on the Rust port, and record the log in the form of the runner of the original.
 //!
-//! [`PortApp`] implements the seven callback traits of `dcm-frustum`. Each callback writes the entry that the C
+//! [`PortApp`] implements the eight callback traits of `dcm-frustum`. Each callback writes the entry that the C
 //! callback of [`crate::frustum`] writes, with the same answers from the scenario model and the same pointer
 //! numbers. A callback that the scenario does not register writes no entry and gives the default of the library,
 //! because the original calls its default function for a field with no function.
@@ -11,8 +11,9 @@
 //! cannot do, the runner stops and gives the step and the cause. A panic of the port with the text "comes with task" is
 //! such a cause.
 //!
-//! The port has no variables, p nodes, or equations (task B.2). The add of each of them records the call of the C
-//! runner and calls the stop function of the core, thus the port stops at that step.
+//! The port adds the variables, the equations, and their terms with `DCM_add_v`, `DCM_add_vd`, `DCM_add_vr`,
+//! `DCM_add_e`, `DCM_add_v_to_e`, and `DCM_add_g_to_e`, as the C runner does. The port has no p nodes (task B.2): the
+//! add of a p node records the call of the C runner and calls the stop function of the core.
 //!
 //! [`PortApp`] changes its model with each `transform` and `set_radius` callback, as the C callbacks do. Thus a
 //! `snapshot` gives the geometry of the application after the solves of the port.

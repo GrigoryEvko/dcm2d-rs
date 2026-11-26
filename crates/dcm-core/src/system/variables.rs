@@ -68,8 +68,11 @@ impl<F: Application> System<F> {
             .expect("the node is a public variable")
     }
 
-    /// `DCM2_idim_sys_manager::add_v(av)` (0x68f6c0) and the partition `add_v(av)` (0x62cb10): a free variable in the
-    /// main partition (`next_idim_sys`). O(n) in the nodes of the partition reset.
+    /// `DCM2_idim_sys_manager::add_v(av)` (0x68f6c0) and the partition `add_v(av)` (0x62cb10): a free variable. O(n) in
+    /// the nodes of the partition reset.
+    ///
+    /// The original adds the variable to the partition of `next_idim_sys` (0x6ac520): a new partition while the
+    /// partitions are active (manager byte +32). The port adds it to the main partition (task B.2, partitions).
     ///
     /// 1. `reset(0, 0, 1, 0)` of the partition.
     /// 2. The constructor 0xb7da80 with `a6 = 1`: the g node of the type 13 at the head of the unknown list (+56),
@@ -190,6 +193,17 @@ impl<F: Application> System<F> {
         self.status_g(v)
     }
 
+    /// Return `true` if the d node `d` has a variable: `DCM2_v_node::variable_g` (the cf node at d node +128) is not
+    /// null. The variable is a public variable or the variable of a chain. O(n) in the g nodes.
+    #[must_use]
+    pub fn dimension_has_variable(&self, d: Id<DNode>) -> bool {
+        self.dimension_variables.contains_key(&d)
+            || self
+                .g_nodes
+                .iter()
+                .any(|(_, g)| g.variable.as_ref().is_some_and(|data| data.d_node == d))
+    }
+
     /// Return `true` if `g` is a public variable: a v node of the application. O(1).
     #[must_use]
     pub fn is_public_variable(&self, g: Id<GNode>) -> bool {
@@ -239,5 +253,39 @@ mod tests {
         assert_eq!(data.dimension, Some(VNode::D(d)));
         assert_eq!(s.add_dimension_variable(AppPtr::from_addr(6), d), v);
         assert_eq!(s.d_nodes[d].data.rigidity, 0);
+        assert!(s.dimension_has_variable(d));
+        // The variable makes the dimension internal, thus `can_be_rigid_dimension` (0x400de0) is false.
+        assert_eq!(
+            s.d_nodes[d].data.flags & crate::model::dimension::flags::READ_RIGIDITY,
+            0
+        );
+    }
+
+    #[test]
+    fn the_value_and_the_status_of_a_variable_before_a_solve() {
+        let mut s = system();
+        let v = s.add_free_variable(AppPtr::from_addr(4));
+        assert_eq!(s.variable_value(v), 1.5);
+        assert_eq!(s.public_variable_status(v), 0);
+        assert_eq!(s.status_v(v), 0);
+    }
+
+    #[test]
+    #[should_panic(expected = "DCM_re_evaluate (0x39ac10) of the equations and variables comes with task B.2")]
+    fn a_system_with_a_variable_stops_at_a_named_entry() {
+        let mut s = system();
+        s.stop_at_equations("DCM_re_evaluate", 0x39_ac10);
+        let _ = s.add_free_variable(AppPtr::from_addr(4));
+        s.stop_at_equations("DCM_re_evaluate", 0x39_ac10);
+    }
+
+    #[test]
+    fn the_handles_of_an_e_node_and_a_variable_have_their_node_types() {
+        use crate::system::delete::{e_handle, v_handle};
+        let mut s = system();
+        let v = s.add_free_variable(AppPtr::from_addr(4));
+        assert_eq!(v_handle(v).node_type().0, 4);
+        let e = s.e_nodes.next_id();
+        assert_eq!(e_handle(e).node_type().0, 3);
     }
 }

@@ -451,4 +451,26 @@ mod tests {
         assert_eq!(q.run_multiple_tasks(AppPtr::NULL, &NoTasks), FOutcome::NotRegistered);
         q.g_status(GNodeStatus::Unknown, GNodeStatus::WellDefined, AppPtr::NULL);
     }
+
+    #[test]
+    fn equation_defaults_agree_with_the_original() {
+        struct Linear;
+        impl Equations for Linear {
+            fn variable_start_value(&self, _: AppPtr) -> f64 {
+                0.0
+            }
+            fn variable_new_value(&self, _: f64, _: AppPtr) {}
+            fn equation_constant_value(&self, _: AppPtr) -> f64 {
+                0.0
+            }
+            fn equation_coefficient_value(&self, _: AppPtr, _: AppPtr, _: AppPtr) -> f64 {
+                0.0
+            }
+        }
+        assert_eq!(Linear.equation_type(AppPtr::NULL), ffi::DCM_e_type::DCM_LINEAR_EQUATION);
+        assert_eq!(
+            Linear.variable_dist_start_sign(AppPtr::NULL),
+            ffi::DCM_var_dist_sign::DCM_VDIST_KEEP
+        );
+    }
 }

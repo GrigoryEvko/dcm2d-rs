@@ -124,7 +124,11 @@ const TERM_TYPES: u64 = 0x0800_287F;
 
 impl<F: Application> System<F> {
     /// `DCM2_idim_sys_manager::add_e(ae, false)` (0x68f8c0) and the partition `add_e(ae, false)` (0x62cc90): a new
-    /// equation in the main partition (`next_idim_sys`). O(t) in the terms (none).
+    /// equation. O(t) in the terms (none).
+    ///
+    /// The original adds the e node to the partition of `next_idim_sys` (0x6ac520): a new partition while the
+    /// partitions are active (manager byte +32). The port adds it to the main partition. Refer to the known difference
+    /// of `e2_linear_two_variables` (task B.2, partitions).
     ///
     /// 1. `DCM2_frustum_wrapper::equation_type`: the callback `equation_type`.
     /// 2. The constructor `DCM2_e_node(list, ae, false, mg, gd, type)` (0x459360) at the head of the e node list

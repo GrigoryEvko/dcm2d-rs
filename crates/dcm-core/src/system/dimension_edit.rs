@@ -360,11 +360,13 @@ impl<F: Application> System<F> {
             _ => false,
         };
         let pp = matches!(t, 4 | 5) || (lin && t == 9) || implies_pp;
-        let rigid = match t {
-            25 => self.globals.options.get(10330) != 0,
-            0 | 1 | 31 => self.globals.options.get(10340) != 0,
-            _ => false,
-        };
+        // Slot 123, `DCM2_d_node::can_be_rigid_dimension` (0x400de0): false for a d node with a variable.
+        let rigid = !self.dimension_has_variable(d)
+            && match t {
+                25 => self.globals.options.get(10330) != 0,
+                0 | 1 | 31 => self.globals.options.get(10340) != 0,
+                _ => false,
+            };
         let f = &mut self.d_nodes[d].data.flags;
         for (bit, on) in [
             (flags::READ_PP_ALIGNMENT, pp),
