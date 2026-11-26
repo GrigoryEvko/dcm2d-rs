@@ -726,42 +726,63 @@ impl<F: Application> System<F> {
     ///
     /// For the graph 2 (`effective_fixed_state`, 0x5e63a0): task L.3. For a d node with a third geometry and no free
     /// end among g1 and g2: the computer also holds the third node (task B.4).
+    ///
+    /// A star d node uses slot 276 of its class (0x9cb1e0): refer to [`Self::star_solvability_state`].
     #[must_use]
     pub fn constraint_solvability_state(&self, d: Id<DNode>, graph: i32) -> i32 {
+        if self.star_of_d(d).is_some() {
+            return self.star_solvability_state(d, graph);
+        }
+        let [h1, h2] = self.d_nodes[d].bonds;
+        let ends = [self.bonds[h2].g_node, self.bonds[h1].g_node];
+        let states = ends.map(|g| self.solvability_global_state(g, graph));
+        if !states.contains(&3) && self.d_nodes[d].extra[0].is_some() {
+            // The hx nodes at +304 and +360: the computer also holds the third and the fourth node.
+            panic!(
+                "the third node (+304) of the computer of constraint_solvability_state (0x540420) comes with task B.4"
+            )
+        }
+        Self::solvability_of_states(&states)
+    }
+
+    /// `DCM2_constraint_solvability_computer::global_state(g)` (0x540d00) with no drag: 3 for bit 27 of +488 or a free
+    /// node, 2 for a frozen node, and for a fixed node 1 if a lock fixes it (only with the graph 0), else 0. O(1).
+    ///
+    /// # Panics
+    ///
+    /// For the graph 2 (`effective_fixed_state`, 0x5e63a0): task L.3.
+    #[must_use]
+    pub fn solvability_global_state(&self, g: Id<GNode>, graph: i32) -> i32 {
         /// Bit 27 of the g node flag word +488 (bit 3 of byte +491).
         const UNSOLVABLE: u32 = 0x800_0000;
         assert!(
             graph != 2,
             "the effective fixed state (0x5e63a0) of the graph 2 comes with task L.3"
         );
-        let [h1, h2] = self.d_nodes[d].bonds;
-        let ends = [self.bonds[h2].g_node, self.bonds[h1].g_node];
-        // `global_state(g)` (0x540d00) with no drag.
-        let state = |g: Id<GNode>| {
-            let node = &self.g_nodes[g];
-            if node.flags & UNSOLVABLE != 0 {
-                return 3;
-            }
-            let fixed = if node.flags_492 & 8 != 0 {
-                FixedState::FREE
-            } else {
-                node.fixed
-            };
-            match fixed {
-                FixedState::FROZEN => 2,
-                FixedState::FIXED if graph == 0 => i32::from(self.fixing_by_lock(g)),
-                FixedState::FIXED => 0,
-                _ => 3,
-            }
+        let node = &self.g_nodes[g];
+        if node.flags & UNSOLVABLE != 0 {
+            return 3;
+        }
+        let fixed = if node.flags_492 & 8 != 0 {
+            FixedState::FREE
+        } else {
+            node.fixed
         };
-        let states = ends.map(state);
+        match fixed {
+            FixedState::FROZEN => 2,
+            FixedState::FIXED if graph == 0 => i32::from(self.fixing_by_lock(g)),
+            FixedState::FIXED => 0,
+            _ => 3,
+        }
+    }
+
+    /// The result of `DCM2_constraint_solvability_computer::constraint_solvability_state` (0x540b90) from the global
+    /// states of the nodes of the computer: 4 if a node is free, else 2 if a node is frozen, else 3 if a lock fixes a
+    /// node, else 1. O(n) in the nodes.
+    #[must_use]
+    pub fn solvability_of_states(states: &[i32]) -> i32 {
         if states.contains(&3) {
             4
-        } else if self.d_nodes[d].extra[0].is_some() {
-            // The hx nodes at +304 and +360: the computer also holds the third and the fourth node.
-            panic!(
-                "the third node (+304) of the computer of constraint_solvability_state (0x540420) comes with task B.4"
-            )
         } else if states.contains(&2) {
             2
         } else if states.contains(&1) {

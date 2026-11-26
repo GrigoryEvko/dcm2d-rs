@@ -22,17 +22,15 @@ impl<F: Application> System<F> {
     ///
     /// The function does not call the base `activate` (0x414b30). It counts the dimension in the global data of the
     /// partition (`count_dimension`), and then calls slot 89 (`prepare_for_resolve(a1, 0, 0)`, 0x413700) if the
-    /// symmetry star (+320) is null.
-    ///
-    /// # Panics
-    ///
-    /// At slot 89: the port has no symmetry star, thus `prepare_for_resolve` (0x413700) runs for each d node. It
-    /// comes with task B.4.
+    /// symmetry star (+320) is null. The port calls it as `activate(true)`: refer to
+    /// [`Self::prepare_symmetric_for_resolve`].
     pub(crate) fn activate_symmetric(&mut self, d: Id<DNode>) {
         let p = self.partition_of_d(d);
         let kind = self.d_nodes[d].kind.0;
         self.partitions[p].global_data.count_dimension(kind);
-        self.stop_at_override(d, 89);
+        if self.d_nodes[d].star.is_none() {
+            self.prepare_symmetric_for_resolve(d, true);
+        }
     }
 
     /// `DCM2_symmetric_d_node::set_root_number(ref)` (slot 60, 0x401a30). O(1).
@@ -130,18 +128,16 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "DCM2_symmetric_d_node::prepare_for_resolve (0x413700, slot 89 of the type 9)")]
-    fn the_activate_of_a_symmetric_d_node_counts_it_and_stops_at_its_star() {
+    fn the_activate_of_a_symmetric_d_node_counts_it_and_makes_its_star_one_time() {
         let (mut s, _, d) = symmetric_points();
         let p = s.partition_of_d(d);
         let before = s.partitions[p].global_data.symmetric;
-        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| s.activate(d)));
-        assert_eq!(
-            s.partitions[p].global_data.symmetric,
-            before + 1,
-            "count_dimension runs first"
-        );
-        std::panic::resume_unwind(result.expect_err("the star stops the activate"));
+        s.activate(d);
+        assert_eq!(s.partitions[p].global_data.symmetric, before + 1);
+        let star = s.d_nodes[d].star.expect("the activate makes the star");
+        s.activate(d);
+        assert_eq!(s.d_nodes[d].star, Some(star), "a second activate keeps the star");
+        assert_eq!(s.partitions[p].global_data.symmetric, before + 2);
     }
 
     #[test]

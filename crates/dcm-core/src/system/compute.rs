@@ -295,6 +295,9 @@ impl<F: Application> System<F> {
         if self.d_nodes[d].kind == ConstraintKind::MIDPOINT {
             return self.load_midpoint_into_bond(h);
         }
+        if self.symmetry_star_of_d(d).is_some() {
+            return self.load_symmetry_star_into_bond(h, with_value);
+        }
         self.stop_at_override(d, 326);
         let dn = &self.d_nodes[d];
         let globals = self.bond_globals();
@@ -357,10 +360,11 @@ impl<F: Application> System<F> {
     }
 
     /// Write the dimension data of a bond back to its d node, after a root function wrote the roots and the
-    /// flags of the copy.
+    /// flags of the copy. The data of a star d node of a symmetry star is the data of the SYMMETRIC d node
+    /// ([`Self::original_data_owner`]).
     pub fn store_bond_roots(&mut self, h: Id<Bond>, b: &BondData) {
         if let Some(data) = b.dimension {
-            let d = self.bonds[h].d_node;
+            let d = self.original_data_owner(self.bonds[h].d_node);
             self.d_nodes[d].data = data;
         }
     }
@@ -407,19 +411,14 @@ impl<F: Application> System<F> {
     ///
     /// Slot 60 of SYMMETRIC is `DCM2_symmetric_d_node::set_root_number` (0x401a30): the port calls it with the
     /// reference 0. Slot 60 of a star d node of a midpoint (`DCM2_midstar_d_node::set_root_number`, 0x6f0650) does
-    /// nothing.
-    ///
-    /// # Panics
-    ///
-    /// For a star d node of a different class (task B.4).
+    /// nothing. A star d node of a symmetry star uses this function with its star branch
+    /// ([`Self::set_star_root_number`]).
     pub fn set_root_number(&mut self, d: Id<DNode>) {
-        if let Some(star) = self.star_of_d(d) {
-            let kind = self.g_nodes[star].star.as_ref().map(|s| s.kind);
-            assert_eq!(
-                kind,
-                Some(super::star::StarKind::Midpoint),
-                "slot 60 of a star d node that is not a midstar d node comes with task B.4"
-            );
+        if self.symmetry_star_of_d(d).is_some() {
+            self.set_star_root_number(d);
+            return;
+        }
+        if self.star_of_d(d).is_some() {
             return;
         }
         if self.d_nodes[d].kind == ConstraintKind::SYMMETRIC {

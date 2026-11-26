@@ -350,6 +350,9 @@ pub struct GNode {
     /// The data of a star g node (`DCM2_star_node`, type 15, +528 thru +559), or `None` for each other node. Refer to
     /// [`super::star`].
     pub star: Option<Box<super::star::StarData>>,
+    /// The data of a rigid star g node (`DCM2_rigid_star_node`, +552), or `None` for each other node. Refer to
+    /// [`super::rigid_star`].
+    pub rigid_star: Option<super::rigid_star::RigidStarData>,
 }
 
 impl GNode {
@@ -407,6 +410,7 @@ impl GNode {
             part_parent: None,
             part_children: Vec::new(),
             star: None,
+            rigid_star: None,
         }
     }
 }
