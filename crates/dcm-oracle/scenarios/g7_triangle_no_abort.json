@@ -1,0 +1,26 @@
+{
+  "name": "g7_triangle_no_abort",
+  "description": "G.7: the model of k6_triangle with the COMSOL options except DCM_OP_ABORT_ON. It compares the transforms of the dynamic root update with options 10200, 10180, 17703 = 0, and 10440 = 0, without the abort tests.",
+  "callbacks": ["abort_dcm"],
+  "geometry": [
+    { "id": 1, "point": [0.0, 0.0] },
+    { "id": 2, "point": [3.0, 0.2] },
+    { "id": 3, "point": [1.2, 2.5] }
+  ],
+  "dimensions": [
+    { "id": 10, "type": "DCM_DISTANCE", "value": 3.0, "geometry": [1, 2] },
+    { "id": 11, "type": "DCM_DISTANCE", "value": 3.0, "geometry": [2, 3] },
+    { "id": 12, "type": "DCM_DISTANCE", "value": 3.0, "geometry": [3, 1] }
+  ],
+  "steps": [
+    { "op": "set_option", "option": "DCM_OP_USE_WORST_PARTIAL_STATUS_ON" },
+    { "op": "set_option", "option": "DCM_OP_CHAIN_SOLVING_ON" },
+    { "op": "set_option2", "key": 17703, "value": 0 },
+    { "op": "set_option2", "key": 10440, "value": 0 },
+    { "op": "add_all" },
+    { "op": "fix", "id": 1 },
+    { "op": "reset", "n": 0 },
+    { "op": "re_evaluate" },
+    { "op": "snapshot" }
+  ]
+}

@@ -14,6 +14,7 @@ pub mod circle_root;
 pub mod compute;
 pub mod delete;
 pub mod dimension_edit;
+pub mod dynamic_root;
 pub mod edit;
 pub mod failure;
 pub mod g2;

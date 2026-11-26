@@ -45,7 +45,35 @@ const CREATION: usize = 2;
 /// The known differences between the port and the original: the scenario name (with the suffix of the variant), the
 /// index of the first different entry, and the task that removes the difference. The test fails if the difference
 /// moves or goes away, thus each fix also changes this list.
-const KNOWN_DIFFERENCES: &[(&str, usize, &str)] = &[];
+///
+/// The COMSOL scenarios: before the first `transform`, the original makes more abort tests (`abort_dcm`) than the port.
+/// In `k6_two_points`, the original has 269 abort tests between `dimension_value` and `transform`. The variants
+/// `g7_two_points_*` and `g7_triangle_no_abort` (the four other COMSOL options) have no `DCM_OP_ABORT_ON`, and they
+/// agree with the original to the end, with the transforms. Thus the difference is only in the abort tests. A play of
+/// the original with only `DCM_OP_ABORT_ON` gives the same 272 abort tests in the model of `k6_two_points`, thus the
+/// pre-jiggle mode does not make them. The function that makes them is not found yet.
+const KNOWN_DIFFERENCES: &[(&str, usize, &str)] = &[
+    ("comsol_drag", 81, ABORT_TESTS),
+    ("comsol_drag_with_queries", 89, ABORT_TESTS),
+    ("k6_components_and_free", 131, ABORT_TESTS),
+    ("k6_components_and_free_with_queries", 139, ABORT_TESTS),
+    ("k6_point_line_distance", 87, ABORT_TESTS),
+    ("k6_point_line_distance_with_queries", 95, ABORT_TESTS),
+    ("k6_point_on_line", 103, ABORT_TESTS),
+    ("k6_point_on_line_with_queries", 107, ABORT_TESTS),
+    ("k6_r5_chain", 81, ABORT_TESTS),
+    ("k6_r5_chain_with_queries", 89, ABORT_TESTS),
+    ("k6_r5_star", 79, ABORT_TESTS),
+    ("k6_r5_star_with_queries", 87, ABORT_TESTS),
+    ("k6_triangle", 87, ABORT_TESTS),
+    ("k6_triangle_with_queries", 99, ABORT_TESTS),
+    ("k6_two_points", 63, ABORT_TESTS),
+    ("k6_two_points_with_queries", 67, ABORT_TESTS),
+];
+
+/// The task of the abort tests of the COMSOL options.
+const ABORT_TESTS: &str =
+    "the abort tests of DCM_OP_ABORT_ON before the first transform: an open item after task G.7, part d";
 
 /// Play a scenario on the port, compare the log with the record, and panic with the first difference.
 ///
@@ -123,6 +151,10 @@ macro_rules! port_tests {
 
 port_tests!(
     comsol_drag,
+    g7_two_points_directed_mode,
+    g7_two_points_statuses_mode,
+    g7_two_points_worst_partial,
+    g7_triangle_no_abort,
     k2_not_consistent,
     k2_not_consistent_pre_jiggle,
     k2_not_consistent_single,

@@ -15,8 +15,6 @@
 //!
 //! These steps of the original have no stop, because each one would stop each compute. They are open items:
 //!
-//! - `DCM2_dynamic_root_update` (0x439b20) after each success and in `reset_for_compute` (task G.7). The root copy,
-//!   the flags 0x70000, and the half spaces of the dimension data do not change.
 //! - The solve statistic 8 of a failed node (`DCM2_solve_statuses::private_increment`, task K.2).
 //! - `reset_positioned` of `reset_for_compute`: the port does not keep the positioning data.
 
@@ -49,7 +47,7 @@ const RESOLVED: i32 = 11;
 const UNDER_DEF: i32 = 13;
 
 /// The type bits that are not a geometry (`DCM2_g_node::transform_geometry` and `dynamic_root_update` test them).
-const NOT_GEOMETRY_BITS: u32 = 0x0A70_3800;
+pub(super) const NOT_GEOMETRY_BITS: u32 = 0x0A70_3800;
 /// The type bits of `support_propagation_transform` that permit a propagation transform.
 const PROPAGATION_TYPE_BITS: u32 = 0x000F_047F;
 /// The mask of the positioning types over `type − 15` in `compute_root` (0x8fe870): the types 15
@@ -669,8 +667,7 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For the patterns (type 81, task B.4), for a partner that is not a geometry (the midpoint form, task B.4), and
-    /// for the flag 0x1000 of the dimension data (`DCM2_dynamic_root_update`, task G.7).
+    /// For the patterns (type 81, task B.4) and for a partner that is not a geometry (the midpoint form, task B.4).
     pub fn rigid_set_g_compute(
         &mut self,
         h: Id<Bond>,
@@ -720,9 +717,7 @@ impl<F: Application> System<F> {
         }
         let mut solver = GeometrySolver::new(vec![b]);
         let r = solver.compute(t);
-        if self.d_nodes[d].data.flags & 0x1000 != 0 {
-            not_ported("DCM2_dynamic_root_update after the flag 0x1000", 0x43_9b20, "G.7");
-        }
+        self.root_update_after_flag_0x1000(d);
         r.worse(st)
     }
 
@@ -735,8 +730,8 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For "use best code" (the copy constructor with two arguments is not read), for two circle partners (task
-    /// G.7), and for the flag 0x1000 (task G.7).
+    /// For "use best code" (the copy constructor with two arguments is not read) and for two circle partners (task
+    /// G.7).
     pub fn rigid_set_g_g_compute(
         &mut self,
         h1: Id<Bond>,
@@ -791,9 +786,7 @@ impl<F: Application> System<F> {
         solver.translate_only = tr;
         let r = solver.compute(t);
         for d in [d1, d2] {
-            if self.d_nodes[d].data.flags & 0x1000 != 0 {
-                not_ported("DCM2_dynamic_root_update after the flag 0x1000", 0x43_9b20, "G.7");
-            }
+            self.root_update_after_flag_0x1000(d);
         }
         r.worse(st)
     }
@@ -985,17 +978,6 @@ impl<F: Application> System<F> {
         propagate && self.g_nodes[g].flags & 0x20 == 0
     }
 
-    /// `DCM2_g_node::dynamic_root_update` (slot 80, 0x5f6330): after a success, for a geometry with no type bit of
-    /// 0xA703800 and a root of 0 or more, `DCM2_dynamic_root_update` runs for each bond of +168.
-    ///
-    /// TODO(task G.7): `DCM2_dynamic_root_update` (0x439b20) copies the root 0 to the root 1, clears the flags
-    /// 0x70000, and calculates the half spaces of a distance again (`compute_half_space`, 0x40e970). The port does
-    /// not have it, thus the dimension data does not change here.
-    fn dynamic_root_update(&mut self, g: Id<GNode>) {
-        let node = &self.g_nodes[g];
-        let _applies = self.geometries[node.geometry].type_bit & NOT_GEOMETRY_BITS == 0 && node.root_number >= 0;
-    }
-
     /// `DCM2_idimension_system::try_last_chance(node, normal, prop, incremental)` (0x64ab50, notes section 59.1).
     ///
     /// The gates, from the disassembly (0x64ab61 thru 0x64ac79). Each gate that fails gives `false`:
@@ -1081,7 +1063,7 @@ impl<F: Application> System<F> {
             success = self.try_last_chance(p, g, normal);
         }
         if success {
-            self.dynamic_root_update(g);
+            self.g_dynamic_root_update(g);
             return !self.user_abort(false);
         }
         if status_only {
@@ -1164,9 +1146,9 @@ impl<F: Application> System<F> {
     /// 3. `reset_geometry_for_compute` and `reset_positioned` on `resolved_list`, then on `unresolved_list`. The
     ///    PGM path needs the manager globals byte +33, which is 0 in the slice. `reset_positioned` changes data
     ///    that the port does not keep.
-    /// 4. Outside the states 12 and 13: `DCM2_dynamic_root_update_non_regenerated` on the dimension lists.
-    ///    TODO(task G.7): it is `DCM2_dynamic_root_update` for a geometry that is not regenerated, and the port does
-    ///    not have it (refer to `dynamic_root_update`).
+    /// 4. Outside the states 12 and 13 (0x638466): [`Self::dynamic_root_update_lists`]. Before it,
+    ///    `reset_inversion_flag_to_inter` runs on the three g lists. It changes only a circle, and the port keeps no
+    ///    inversion bit (refer to the module doc of `dynamic_root`).
     /// 5. `process_unresolved` (slot 203) writes the status of each node of `unresolved_list` again, with no change.
     ///
     /// The conics, the splines, the parametric curves, the snapping, the r and e lists, and the transient bonds
@@ -1183,6 +1165,9 @@ impl<F: Application> System<F> {
             for g in nodes_of(&self.g_nodes, &self.g_lists, list) {
                 self.reset_geometry_for_compute(g);
             }
+        }
+        if !matches!(self.globals.apply_state.0, 12 | 13) {
+            self.dynamic_root_update_lists(p);
         }
         true
     }

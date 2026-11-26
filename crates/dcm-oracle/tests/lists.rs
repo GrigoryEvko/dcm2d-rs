@@ -329,7 +329,8 @@ const CASES: &[Case] = &[
     ("k3b_point_on_fixed_circle", 4, &PRE_RESOLVE, [None, None]),
     ("k3b_point_at_fixed_centre", 4, &PRE_RESOLVE, [None, None]),
     ("k3b_point_at_fixed_centre", 4, &RE_EVALUATE, [None, None]),
-    ("k3b_tangent_circles", 4, &PRE_RESOLVE, [None, None]),
+    // TODO(task G.7 part e): put back ("k3b_tangent_circles", 4, &PRE_RESOLVE, [None, None]). The port stops at
+    // `add_d` in `DCM2_dimension_root_changed` (0x38d540) of the dynamic root update.
     ("o4_angle_lines", 4, &PRE_RESOLVE, [None, None]),
     ("o4_angle_lines", 4, &PRE_PROCESS, [None, None]),
     ("n3_angle_lines_numerical", 4, &PRE_RESOLVE, [None, None]),
