@@ -9,8 +9,8 @@
 //! 2. In the same condition: the angular geometry with the smallest angle goes to the record 1.
 //! 3. With one fixed neighbour or less: the circle with the smallest radius goes to the record 2.
 //!
-//! Each move exchanges only the node pointers (+128) of the two records. The other fields of the 144-byte records
-//! stay. With two or more fixed neighbours, no loop runs. Last, `re_order_for_foa` (0x53ce70) runs if the g2 globals
+//! To move a member, the function interchanges only the node pointers (+128) of the two records. The other fields of
+//! the 144-byte records stay. With two or more fixed neighbours, no loop runs. Last, `re_order_for_foa` (0x53ce70) runs if the g2 globals
 //! byte +104 (first-order analysis) is set. The port has no first-order analysis, thus that byte is 0 (measured 0
 //! in `k2_over_defined_point`).
 //!
@@ -18,7 +18,7 @@
 //!
 //! - `resolvable` and `DCM2_subdiagram::resolve` (0x75ea10, the return address 0x75ede1) call the function on the
 //!   subdiagram of the points 6 and 5, with no fixed neighbour. The two points are at the distance 0.5 from the centre
-//!   (10.5, 0). The tie keeps the record 0, and the order stays 6, 5.
+//!   (10.5, 0). The first of two equal distances stays the best, thus the order stays 6, 5.
 //! - `resolvable` calls the function on the subdiagram of the point 4, with the three fixed neighbours 1, 3, and 2.
 //!   No loop runs.
 
@@ -37,8 +37,8 @@ const SET_TYPE_BITS: u32 = 0x0400_0380;
 /// The geometry types that the circle loop of `re_order_nodes` reads: a circle (2), an ellipse (3), and the type 12.
 const CIRCLE_LOOP_TYPES: [i32; 3] = [2, 3, 12];
 
-/// Exchange the node pointers (+128) of the g records `a` and `b`, as each move of `re_order_nodes` (0xaa94b0) does.
-/// The other fields of the two records stay. O(1).
+/// Interchange the node pointers (+128) of the g records `a` and `b`, as `re_order_nodes` (0xaa94b0) does to move a
+/// member. The other fields of the two records stay. O(1).
 fn swap_nodes(s: &mut Subdiagram, a: usize, b: usize) {
     let node = s.g[a].node;
     s.g[a].node = s.g[b].node;
@@ -248,9 +248,10 @@ pub(crate) mod tests {
     }
 
     /// The two free points of `k2_over_defined_point`: (10, 0) and (11, 0) are at the same distance 0.5 from the
-    /// centre (10.5, 0). The tie keeps the record 0, and no loop moves a node.
+    /// centre (10.5, 0). The first of two equal distances stays the best, thus the record 0 stays and no loop moves a
+    /// node.
     #[test]
-    fn a_tie_of_the_distances_keeps_the_order() {
+    fn two_equal_distances_keep_the_order() {
         let (s, g) = points(&[[10.0, 0.0], [11.0, 0.0]], &[]);
         let mut sub = subdiagram(&s, g[0]);
         assert_eq!((sub.g.len(), sub.fixed.len()), (2, 0));
