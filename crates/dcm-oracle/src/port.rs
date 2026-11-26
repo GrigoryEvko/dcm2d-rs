@@ -783,6 +783,19 @@ impl PortRunner {
             out: Vec::new(),
             result: Some(result),
         });
+        if scenario.all_numerical {
+            let name = crate::runner::SET_ALL_NUMERICAL.0.to_owned();
+            system.app.push(Entry::Call {
+                name: name.clone(),
+                args: vec![Value::Int(1)],
+            });
+            system.globals.all_numerical = true;
+            system.app.push(Entry::Return {
+                name,
+                out: Vec::new(),
+                result: None,
+            });
+        }
         let mut play = PortPlay {
             system,
             nodes: HashMap::new(),

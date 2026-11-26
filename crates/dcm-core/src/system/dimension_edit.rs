@@ -369,9 +369,8 @@ impl<F: Application> System<F> {
         }
     }
 
-    /// `DCM2_d_node::activate(true)` (slot 52, 0x414b30): the rows, the two bonds, the status `UNRESOLVED`, and the
-    /// help point class. No callback. The root steps (`set_root_number`, `set_circle_root`, and
-    /// `DCM2_dynamic_root_update`) come with tasks G.5 and G.7.
+    /// `DCM2_d_node::activate(true)` (slot 52, 0x414b30): the rows, the two bonds, the status `UNRESOLVED`, the root
+    /// steps of [`Self::activate_roots`], and the help point class. No callback.
     ///
     /// `add_d` calls it for a new d node, and `DCM2_d_node::initialise` (0x414740) calls it in each full solve.
     /// `DCM2_h_node::activate` (0x61dbf0) runs on the bond +120 and then on its pair bond (+64), thus a bond that
@@ -390,9 +389,8 @@ impl<F: Application> System<F> {
         let kind = node.kind.0;
         let p = self.partition_of_d(d);
         self.partitions[p].global_data.count_dimension(kind);
+        self.activate_roots(d);
         let node = &mut self.d_nodes[d];
-        node.data.flags &= !flags::ROOT_LOCK;
-        node.data.flags &= !0xE000;
         node.flags &= !2;
         // `classify_help_point_type` (0x40b020): 0 with no help point.
         node.help_point_class = match node.data.help_points {
