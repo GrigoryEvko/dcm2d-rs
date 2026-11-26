@@ -1,0 +1,81 @@
+{
+  "name": "comsol_drag_long_move",
+  "description": "K.5: the model of comsol_drag_minimum_move with one move of four drags (notes, section 6.7): DCM_DT_TRANSLATION for a point, DCM_MINIMUM_MOVE_SOLVE, a reset only before the first drag of the move, and no undo, because each drag gives DCM_DRAG_SUCCEEDED. From the third drag with the same configuration, the solve uses only the partitions of DCM2_partition_dragged. Then a new value, CGHandler::solve, and the undo to the initial state.",
+  "callbacks": ["abort_dcm"],
+  "geometry": [
+    { "id": 1, "point": [0.0, 0.0] },
+    { "id": 2, "point": [4.0, 0.5] },
+    { "id": 3, "point": [1.0, 3.0] }
+  ],
+  "dimensions": [
+    { "id": 4, "type": "DCM_DISTANCE", "value": 4.0, "geometry": [1, 2] },
+    { "id": 5, "type": "DCM_DISTANCE", "value": 3.5, "geometry": [2, 3] }
+  ],
+  "steps": [
+    { "op": "set_option", "option": "DCM_OP_USE_WORST_PARTIAL_STATUS_ON" },
+    { "op": "set_option", "option": "DCM_OP_CHAIN_SOLVING_ON" },
+    { "op": "set_option", "option": "DCM_OP_ABORT_ON" },
+    { "op": "set_option2", "key": 17703, "value": 0 },
+    { "op": "set_option2", "key": 10440, "value": 0 },
+    { "op": "add_all" },
+    { "op": "fix", "id": 1 },
+    { "op": "reset", "n": 0 },
+    { "op": "re_evaluate" },
+    { "op": "snapshot" },
+    { "op": "reset", "n": 0 },
+    {
+      "op": "dynamic_evaluate",
+      "drags": [
+        {
+          "id": 3,
+          "transformation": "DCM_DT_TRANSLATION",
+          "matrix": [[1.0, 0.0, 1.0], [0.0, 1.0, 0.5], [0.0, 0.0, 1.0]]
+        }
+      ],
+      "mode": "DCM_MINIMUM_MOVE_SOLVE"
+    },
+    { "op": "snapshot" },
+    {
+      "op": "dynamic_evaluate",
+      "drags": [
+        {
+          "id": 3,
+          "transformation": "DCM_DT_TRANSLATION",
+          "matrix": [[1.0, 0.0, 0.5], [0.0, 1.0, -0.25], [0.0, 0.0, 1.0]]
+        }
+      ],
+      "mode": "DCM_MINIMUM_MOVE_SOLVE"
+    },
+    { "op": "snapshot" },
+    {
+      "op": "dynamic_evaluate",
+      "drags": [
+        {
+          "id": 3,
+          "transformation": "DCM_DT_TRANSLATION",
+          "matrix": [[1.0, 0.0, 0.25], [0.0, 1.0, 0.25], [0.0, 0.0, 1.0]]
+        }
+      ],
+      "mode": "DCM_MINIMUM_MOVE_SOLVE"
+    },
+    { "op": "snapshot" },
+    {
+      "op": "dynamic_evaluate",
+      "drags": [
+        {
+          "id": 3,
+          "transformation": "DCM_DT_TRANSLATION",
+          "matrix": [[1.0, 0.0, -0.5], [0.0, 1.0, 0.25], [0.0, 0.0, 1.0]]
+        }
+      ],
+      "mode": "DCM_MINIMUM_MOVE_SOLVE"
+    },
+    { "op": "snapshot" },
+    { "op": "set_value", "id": 5, "value": 3.0 },
+    { "op": "reset", "n": 0 },
+    { "op": "re_evaluate" },
+    { "op": "snapshot" },
+    { "op": "undo_evaluation", "mode": "DCM_UNDO_TO_INITIAL" },
+    { "op": "snapshot" }
+  ]
+}
