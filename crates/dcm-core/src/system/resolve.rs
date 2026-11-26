@@ -1,0 +1,1292 @@
+//! The node functions of the resolve stage: the bond state, the resolvable test, the resolve level, the node
+//! resolve, and the s index (notes sections 33, 35, 104, 108, 114, and 115).
+//!
+//! The slice has points, lines, and circles with the constraints of one or two geometries. A path of the original
+//! that the slice cannot reach stops with a panic that names the task that ports it. The comments give the
+//! condition that makes a call of the original a no-op for the slice.
+//!
+//! A bond stack of the original is a `Vec` here: the bottom is the item 0, and the top is the last item.
+//! `DCM2_resolving_util::stack_active` (0x922ab0) pushes the active bonds from the head of the bond list. Thus
+//! the top of the stack is the last active bond of the list.
+
+use std::collections::HashSet;
+
+use dcm_frustum::app::Application;
+
+use super::edit::status_slot;
+use super::nodes::{Bond, DNode, FixedState, GNode};
+use super::{Partition, System};
+use crate::model::arena::Id;
+use crate::model::kinds::{ConstraintKind, GeometryKind};
+use crate::model::list::{NodeList, move_to_head, move_to_list, nodes_of};
+use crate::model::view::ApplyState;
+use crate::resolve::s_index::{SIndex, SIndexCase};
+
+/// The internal status `RESOLVED` (`DCM2_node_status` 11).
+pub const RESOLVED: i32 = 11;
+/// The internal status 2 that `resolvable` and `not_resolvable` reject.
+const STATUS_2: i32 = 2;
+/// The mask of +488 that tells that the node has an s index for this pass.
+pub const S_INDEX_SET: u32 = 0x2000_0000;
+/// The mask of +488 that `resolvable` clears first (the dangling resolve, byte +491 bit 0).
+const DANGLING: u32 = 0x0100_0000;
+/// The mask of +488 that the equal parameter pruner sets.
+const PRUNED: u32 = 2;
+/// The bit of +296 of a d node that `n_constraints(true)` and `move_supports` skip.
+const D_FLAG_2: u32 = 2;
+/// The bit of +296 of a d node for a bond between two identical classes (`set_identity`).
+const D_IDENTITY: u32 = 1;
+/// The bit of +296 of a d node for a rigid bond.
+const D_RIGID: u32 = 0x100;
+
+/// Panic for a path of the original that the slice does not reach.
+fn not_in_slice(function: &str, address: u32, task: &str) -> ! {
+    panic!("{function} ({address:#x}) comes with task {task}")
+}
+
+/// The angular freedoms of a geometry type: `angular_freedoms` (slot 83). 1 for the types 1, 3 to 10, 16, and
+/// 26, 2 for 25, else 0.
+const fn angular_freedoms(kind: GeometryKind) -> i32 {
+    match kind.0 {
+        1 | 3..=10 | 16 | 26 => 1,
+        25 => 2,
+        _ => 0,
+    }
+}
+
+/// The internal freedoms of a geometry type: `internal_freedoms` (the table at 0xb97c60). 1 for the types 2, 7, 8,
+/// 16, and 17, 2 for 3, 9, and 25, else 0.
+const fn internal_freedoms(kind: GeometryKind) -> i32 {
+    match kind.0 {
+        2 | 7 | 8 | 16 | 17 => 1,
+        3 | 9 | 25 => 2,
+        _ => 0,
+    }
+}
+
+/// Return `true` for a circle: the types 2 (`CIRCLE`) and 12 (`FIXED_RADIUS_CIRCLE`).
+const fn is_circle(kind: GeometryKind) -> bool {
+    kind.0 == 2 || kind.0 == 12
+}
+
+/// The counts of `DCM2_resolving_util` (constructor 0x9226d0, `count_active` 0x923070). Each field gives its
+/// offset and the name of notes section 108.2.
+#[derive(Clone, Default, Debug)]
+pub struct ResolvingUtil {
+    /// The bonds of the util stack (+1040 and +1048). The top is the last item.
+    pub bonds: Vec<Id<Bond>>,
+    /// c75, the type 75 (`T_CURVATURE`) (+1068)
+    pub c75: i32,
+    /// c80, the type 80 (+1072)
+    pub c80: i32,
+    /// c7x, the curve types 73 to 80 (+1076)
+    pub c7x: i32,
+    /// dof, the freedoms (+1080)
+    pub dof: i32,
+    /// pos, the position freedoms (+1084)
+    pub pos: i32,
+    /// ang, the angular freedoms (+1088)
+    pub ang: i32,
+    /// int, the internal freedoms (+1092)
+    pub int: i32,
+    /// D, the constraints that set the position (+1096)
+    pub d: i32,
+    /// Ac, the angle bonds (+1100)
+    pub ac: i32,
+    /// C, the constraints of the bonds to a circle centre (+1104)
+    pub c: i32,
+    /// V, the bonds with a variable (+1108)
+    pub v: i32,
+    /// Er, the types 12 (`EQUAL_RADIUS`) and 75 (+1112)
+    pub er: i32,
+    /// Dep, the types 15, 24, and 55 (+1116)
+    pub dep: i32,
+    /// p1, the type 46 where the node is the first end (+1132)
+    pub p1: i32,
+    /// p2, the type 46 where the node is the other end, and the type 71 (+1136)
+    pub p2: i32,
+    /// e2, the internal equal parameter values of p2 (+1144)
+    pub e2: i32,
+    /// Ic, the internal constraints (+1148)
+    pub ic: i32,
+    /// St, the star bonds (+1152)
+    pub st: i32,
+}
+
+/// One end of a bond for the level rules of section 114: the bond, its d node, and the partner node.
+#[derive(Clone, Copy, Debug)]
+struct End {
+    /// The d node of the bond (h +56)
+    d: Id<DNode>,
+    /// The node at the other end: `graph_node(h +64)`. For the slice, it is also g (the geometry node of the end).
+    other: Id<GNode>,
+}
+
+impl<F: Application> System<F> {
+    /// Return the active bonds of a g node: the first (active count, +16) bonds of the list +168 from the head.
+    /// O(n).
+    #[must_use]
+    pub fn active_bonds(&self, g: Id<GNode>) -> Vec<Id<Bond>> {
+        let count = usize::try_from(self.g_nodes[g].bond_counts.0[0]).unwrap_or(0);
+        let list = self.g_nodes[g].bonds;
+        nodes_of(&self.bonds, &self.bond_lists, list)
+            .into_iter()
+            .take(count)
+            .collect()
+    }
+
+    /// Return the node at the other end of a bond: `DCM2_h_node::graph_node(h +64)`.
+    ///
+    /// # Panics
+    ///
+    /// If the bond has no pair. Each bond of a d node of two geometries has one.
+    #[must_use]
+    pub fn other_node(&self, h: Id<Bond>) -> Id<GNode> {
+        let pair = self.bonds[h].pair.expect("a bond of a d node has a pair");
+        self.bonds[pair].g_node
+    }
+
+    /// `DCM2_h_node::passify()` (0x61db80): the bond goes to the tail of its list, gets the passive state (+52 = 1),
+    /// and the active count (+16) of the list decreases by 1. A passive bond does not change. O(1).
+    ///
+    /// The t-node twin (`tc_h_node`) is null in the slice: the partition has no type classes.
+    pub fn passify_bond(&mut self, h: Id<Bond>) {
+        if self.bonds[h].passive {
+            return;
+        }
+        let g = self.bonds[h].g_node;
+        let list = self.g_nodes[g].bonds;
+        let head = self.bond_lists[list].head();
+        // `DCM2_node::move_to_tail` (0x7307d0): put the node before the head. If the node is the head, the next
+        // node becomes the head.
+        let after = if head == Some(h) {
+            self.bonds[h].links.next().filter(|&n| n != h)
+        } else {
+            head
+        };
+        if let Some(after) = after {
+            move_to_list(&mut self.bonds, &mut self.bond_lists, h, Some(list), Some(after));
+        }
+        self.bonds[h].passive = true;
+        self.g_nodes[g].bond_counts.0[0] -= 1;
+    }
+
+    /// `DCM2_h_node::activate()` (0x61dbf0): a passive bond goes to the head of its list, gets the active state,
+    /// and the active count (+16) increases by 1. O(1).
+    pub fn activate_bond(&mut self, h: Id<Bond>) {
+        if !self.bonds[h].passive {
+            return;
+        }
+        move_to_head(&mut self.bonds, &mut self.bond_lists, h);
+        self.bonds[h].passive = false;
+        let g = self.bonds[h].g_node;
+        self.g_nodes[g].bond_counts.0[0] += 1;
+    }
+
+    /// The internal status of a node in the slot of the apply-transforms state: `DCM2_s_node::status` (0x9d6f90).
+    fn g_status(&self, g: Id<GNode>) -> i32 {
+        self.g_nodes[g].s_status[status_slot(self.globals.apply_state.0)]
+    }
+
+    /// The internal status of a d node: `DCM2_s_node::status` (0x9d6f90).
+    fn d_status(&self, d: Id<DNode>) -> i32 {
+        self.d_nodes[d].s_status[status_slot(self.globals.apply_state.0)]
+    }
+
+    /// `DCM2_g_node::set_status(st, false)` (slot 29, 0x930f20): the statuses 4, 5, 14, and 15 do not change the
+    /// node. The others go into the slot of the apply-transforms state.
+    pub fn set_node_status(&mut self, g: Id<GNode>, status: i32) {
+        if matches!(status, 4 | 5 | 14 | 15) {
+            return;
+        }
+        let k = status_slot(self.globals.apply_state.0);
+        self.g_nodes[g].s_status[k] = status;
+    }
+
+    /// `DCM2_d_node::set_status(st, false)` (slot 29, 0x4132e0): `DCM2_s_node::set_status` (0x9d6660). The status
+    /// `NOT_RESOLVABLE` also notifies the partition, which the slice does not reach.
+    fn set_d_status(&mut self, d: Id<DNode>, status: i32) {
+        let k = status_slot(self.globals.apply_state.0);
+        self.d_nodes[d].s_status[k] = status;
+    }
+
+    /// `n_internal_constraints()` (slot 200, 0x5e74d0): the constraints of the radius nodes of +176.
+    ///
+    /// The port has no radius nodes at this time, thus the result is 0. The task of the r nodes
+    /// (`system/dimension_edit.rs`) must replace this function.
+    #[must_use]
+    pub fn n_internal_constraints(&self, g: Id<GNode>) -> i32 {
+        let _ = g;
+        0
+    }
+
+    /// The rows of a d node: `DCM2_d_node::n_constraints` (slot 64), the dword +248.
+    fn d_rows(&self, d: Id<DNode>) -> i32 {
+        self.d_nodes[d].rows
+    }
+
+    /// `DCM2_d_node::angle(false)` (slot 204, 0x3fe120): the types 1, 4, 5, and 63.
+    fn d_angle(&self, d: Id<DNode>) -> bool {
+        matches!(self.d_nodes[d].kind.0, 1 | 4 | 5 | 63)
+    }
+
+    /// `DCM2_d_node::effective_type()` (slot 155, 0x3ff0d0): `DCM2_dm_effective_type` of the dimension data.
+    fn d_effective_type(&self, d: Id<DNode>) -> ConstraintKind {
+        crate::measure::residual::effective_type(self.d_nodes[d].kind)
+    }
+
+    /// `DCM2_g_node::n_constraints(active)` (0x5e73f0): `n_internal_constraints` plus the rows of the first (active
+    /// count) bonds of +168. With `active`, a bond whose d node has the bit 2 at +296 does not count. O(n).
+    #[must_use]
+    pub fn n_constraints(&self, g: Id<GNode>, active: bool) -> i32 {
+        let mut sum = self.n_internal_constraints(g);
+        for h in self.active_bonds(g) {
+            let d = self.bonds[h].d_node;
+            if active && self.d_nodes[d].flags & D_FLAG_2 != 0 {
+                continue;
+            }
+            sum += self.d_rows(d);
+        }
+        sum
+    }
+
+    /// `DCM2_h_node::would_be_to_circle_centre(h, a1)` (0x61dd10): `a1` is a circle, and the node of `h` is an alias
+    /// point, or `DCM2_d_node::to_circle_centre` (slot 209, 0x400d40) of the d node gives `true`. That function
+    /// gives `true` for a CONCENTRIC bond to a circle. The types 40 to 64 use a table (task B.4).
+    fn would_be_to_circle_centre(&self, h: Id<Bond>, a1: Id<GNode>) -> bool {
+        if !is_circle(self.g_nodes[a1].geometry.kind) {
+            return false;
+        }
+        let own = self.bonds[h].g_node;
+        if self.g_nodes[own].geometry.kind.class_alias() == GeometryKind::POINT {
+            return true;
+        }
+        let d = self.bonds[h].d_node;
+        match self.d_nodes[d].kind.0 {
+            2 => is_circle(self.g_nodes[own].geometry.kind),
+            40..=64 => not_in_slice("DCM2_d_node::to_circle_centre of a star type", 0x40_0d40, "B.4"),
+            _ => false,
+        }
+    }
+
+    /// `DCM2_g_node::a_variable_circle()` (0x5e67d0, notes section 115.3): a circle with 3 freedoms, no radius
+    /// constraint, and no `EQUAL_RADIUS` (12) or type 75 bond. Slot 115 is false for the slice. O(n).
+    #[must_use]
+    pub fn a_variable_circle(&self, g: Id<GNode>) -> bool {
+        let node = &self.g_nodes[g];
+        if !is_circle(node.geometry.kind) || node.freedoms != 3 {
+            return false;
+        }
+        let mut c = self.n_internal_constraints(g);
+        let radial = self
+            .active_bonds(g)
+            .into_iter()
+            .any(|h| matches!(self.d_nodes[self.bonds[h].d_node].kind.0, 12 | 75));
+        if radial {
+            c += 1;
+        }
+        c == 0
+    }
+
+    /// `DCM2_g_node::equivalent(a, b)` (0x48cd40, notes section 115.3).
+    ///
+    /// The ids of the groups of coincident positions (+152) and lines (+148) are 0 in the slice: no writer runs.
+    /// Thus two nodes of the types 0, 2, 12, 17, 1, and 16 are equivalent only if they are the same node. The
+    /// other types are never equivalent, also to themselves.
+    #[must_use]
+    pub fn equivalent(&self, a: Id<GNode>, b: Id<GNode>) -> bool {
+        let (ka, kb) = (self.g_nodes[a].geometry.kind, self.g_nodes[b].geometry.kind);
+        if ka.class_alias() != kb.class_alias() || ka.0 > 17 {
+            return false;
+        }
+        match ka.0 {
+            0 | 1 | 2 | 12 | 16 | 17 => a == b,
+            _ => false,
+        }
+    }
+
+    /// The constructor of `DCM2_resolving_util` (0x9226d0), then `stack_active` (0x922ab0) and `count_active`
+    /// (0x923070) for the types of the slice. O(n).
+    ///
+    /// # Panics
+    ///
+    /// For the types 3 to 11 and 13 to 21 (tasks B.3 to B.5), and for the bond types 46 and 71 (tasks B.3 and K.5).
+    #[must_use]
+    pub fn resolving_util(&self, g: Id<GNode>) -> ResolvingUtil {
+        let node = &self.g_nodes[g];
+        let kind = node.geometry.kind;
+        let dof = i32::try_from(node.freedoms).unwrap_or(i32::MAX);
+        let (ang, int) = (angular_freedoms(kind), internal_freedoms(kind));
+        let mut u = ResolvingUtil {
+            bonds: self.active_bonds(g),
+            dof,
+            pos: dof - ang - int,
+            ang,
+            int,
+            ic: self.n_internal_constraints(g),
+            ..ResolvingUtil::default()
+        };
+        if kind.0 > 21 {
+            return u;
+        }
+        // V counts first: the bonds with a variable (d +128) or an internal equal dimension (d +288), and the radius
+        // nodes with a variable. The slice has none.
+        for &h in &u.bonds.clone() {
+            let d = self.bonds[h].d_node;
+            let t = self.d_nodes[d].kind.0;
+            match (kind.0, t) {
+                (_, 46) => not_in_slice("the type 46 of count_active", 0x92_3070, "B.3"),
+                (_, 71) => not_in_slice("the type 71 of count_active", 0x92_3070, "K.5"),
+                (0 | 2 | 12, 12 | 75) => u.er += 1,
+                (0 | 2 | 12, 15 | 24 | 55) | (1, 15 | 24) => u.dep += 1,
+                (0 | 1 | 2 | 12, 80) => u.c80 += 1,
+                (0 | 2 | 12, _) => {
+                    let rows = self.d_rows(d);
+                    u.d += rows;
+                    if self.would_be_to_circle_centre(h, g) {
+                        u.c += rows;
+                    }
+                }
+                (1, 75) => u.c75 += 1,
+                (1, 73) => u.ac += 1,
+                (1, _) => {
+                    // Slot 303 (`prune_angle_component`, 0x3fe240) gives 0 for a d node.
+                    if self.d_angle(d) {
+                        u.ac += 1;
+                    } else {
+                        u.d += self.d_rows(d);
+                    }
+                    if u.d > 2 || (u.d == 2 && u.ac > 0) {
+                        break;
+                    }
+                }
+                _ => not_in_slice("count_active of a curve, an ellipse, or a set", 0x92_3070, "B.3"),
+            }
+        }
+        u
+    }
+
+    /// `DCM2_resolving_util::not_resolvable()` (0x922f90): `true` if a bond has a d node with the status 2. The
+    /// dependency types 15 and 24 to 66 and the type 71 test more (not in the slice).
+    fn util_not_resolvable(&self, u: &ResolvingUtil) -> bool {
+        u.bonds.iter().any(|&h| {
+            let d = self.bonds[h].d_node;
+            if matches!(self.d_nodes[d].kind.0, 15 | 24 | 35 | 66 | 71) {
+                not_in_slice("not_resolvable of a dependency or a t bond", 0x92_2f90, "K.5");
+            }
+            self.d_status(d) == STATUS_2
+        })
+    }
+
+    /// `DCM2_g_node::internally_resolvable(u)` (slot 164, 0x8fee40, notes section 108.2). The port has no radius
+    /// nodes, thus the circle tests read only Ic and Er.
+    fn internally_resolvable(&self, g: Id<GNode>, u: &ResolvingUtil) -> bool {
+        match self.g_nodes[g].geometry.kind.0 {
+            12 => u.ic + u.er == 0,
+            2 => u.ic + u.er <= 1,
+            3 => not_in_slice("DCM2_g_node::internally_resolvable of an ellipse", 0x8f_ee40, "B.3"),
+            _ => true,
+        }
+    }
+
+    /// `DCM2_resolving_util::coupled_constraints()` (0x9237e0): `false` for the slice, because no bond has an
+    /// internal equal dimension (d +288) or a variable (d +128).
+    const fn coupled_constraints(_u: &ResolvingUtil) -> bool {
+        false
+    }
+
+    /// `DCM2_resolving_util::equivalent_supports(4, 5)` (0x924960, notes section 115.7) for the slice. O(1).
+    fn equivalent_supports(&self, g: Id<GNode>, u: &ResolvingUtil) -> bool {
+        let [.., h1, h0] = u.bonds[..] else {
+            return false;
+        };
+        if u.bonds.len() != 2 {
+            return false;
+        }
+        let kind = self.g_nodes[g].geometry.kind;
+        if kind.0 > 1 && (!is_circle(kind) || self.a_variable_circle(g)) {
+            return false;
+        }
+        let (s0, s1) = (self.other_node(h0), self.other_node(h1));
+        let (e0, e1) = (
+            self.d_effective_type(self.bonds[h0].d_node).0,
+            self.d_effective_type(self.bonds[h1].d_node).0,
+        );
+        if e0 | e1 != 0 {
+            if e0 == 48 || e1 == 48 {
+                not_in_slice("equivalent_supports of a midpoint star", 0x92_4960, "B.4");
+            }
+            return false;
+        }
+        // Slot 325 gives no node for the slice. `shares_offset_tree` gives false with no offset tree.
+        self.equivalent(s0, s1)
+    }
+
+    /// `DCM2_resolving_util::circle_resolvable_type()` (0x901340, notes section 115.6) for the slice: no partner is
+    /// an alias parametric. O(n).
+    fn circle_resolvable_type(&self, g: Id<GNode>, u: &ResolvingUtil) -> i32 {
+        if u.er + self.n_internal_constraints(g) != 0 {
+            return 4;
+        }
+        let k = u.bonds.len();
+        if k == 0 {
+            return 4;
+        }
+        let (mut q, mut w) = (0, 0);
+        for &h in &u.bonds {
+            let d = self.bonds[h].d_node;
+            match self.d_nodes[d].kind.0 {
+                46 => {}
+                71 => w += 1,
+                t => {
+                    let partner = self.other_node(h);
+                    if self.g_nodes[partner].geometry.kind == GeometryKind::POINT && (t == 6 || t == 0) {
+                        q += 1;
+                    }
+                }
+            }
+        }
+        if q == 2 && k == 3 {
+            return 4;
+        }
+        if w == 2 && k == 2 { 23 } else { 4 }
+    }
+
+    /// `DCM2_g_node::resolvable_within_set(alt, stack, u)` (0x9014c0, notes section 115.9): 0 or 6.
+    ///
+    /// For the slice, the result is 0 unless a bond is a set bond: CONCENTRIC, the mask 1 of d +296, the type 43,
+    /// or the effective type 0 between two lines.
+    ///
+    /// # Panics
+    ///
+    /// For a set bond: `check_set_resolvable` (0x900300) is not ported (task B.5).
+    fn resolvable_within_set(&self, g: Id<GNode>, u: &ResolvingUtil) -> i32 {
+        let kind = self.g_nodes[g].geometry.kind;
+        let set_bond = u.bonds.iter().any(|&h| {
+            let d = self.bonds[h].d_node;
+            let partner = self.g_nodes[self.other_node(h)].geometry.kind;
+            let node = &self.d_nodes[d];
+            node.kind.0 == 2
+                || node.kind.0 == 43
+                || node.flags & D_IDENTITY != 0
+                || (kind == GeometryKind::LINE
+                    && partner == GeometryKind::LINE
+                    && self.d_effective_type(d) == ConstraintKind::DISTANCE)
+        });
+        if set_bond {
+            not_in_slice("DCM2_g_node::check_set_resolvable", 0x90_0300, "B.5");
+        }
+        0
+    }
+
+    /// `DCM2_g_node::locally_resolvable(alt, V)` (0x9095e0, notes section 115.9): 0 for the slice with V = 0.
+    fn locally_resolvable(u: &ResolvingUtil) -> i32 {
+        if u.v != 0 {
+            not_in_slice("DCM2_g_node::locally_numerical_resolvable", 0x90_91a0, "N.3");
+        }
+        0
+    }
+
+    /// `DCM2_g_node_data::resolvable(alt, stack, want, null)` (0x90a110, notes sections 104.3 and 108.3) for the
+    /// slice. `with_stack` tells if the caller gives a stack. The result is the code and the active bonds of the
+    /// util. O(n) in the bonds.
+    ///
+    /// The gates that the slice passes: no hub, no set, no s node at +248, no spline set, no active cf, no shaping
+    /// or curve-length constraint, no scaling bond, and no offset. `alt` gets the node itself. In a localised mode
+    /// the codes 4 and 5 use `equally_local_pair_resolvable` (task K.5).
+    pub fn resolvable(&mut self, g: Id<GNode>, want: bool, with_stack: bool) -> (i32, Vec<Id<Bond>>) {
+        self.g_nodes[g].flags &= !DANGLING;
+        self.g_nodes[g].set_bond_type = 5;
+        if self.g_status(g) == STATUS_2 {
+            return (0, Vec::new());
+        }
+        if self.g_nodes[g].fixed.0 <= FixedState::FROZEN.0 {
+            // Step 13: `n_constraints(true)` (slot 199) ≤ 0 gives 4, because `curve_length_defining` and the
+            // unresolved offsets are false.
+            let code = if self.n_constraints(g, true) <= 0 { 4 } else { 0 };
+            return (code, Vec::new());
+        }
+        let mut u = self.resolving_util(g);
+        let bonds = u.bonds.clone();
+        let code = self.resolvable_tree(g, &mut u, want, with_stack);
+        (code, bonds)
+    }
+
+    /// The tree of step 14 of `resolvable` (decompiled lines 225 to 437 of 0x90a110, notes section 108.3).
+    fn resolvable_tree(&self, g: Id<GNode>, u: &mut ResolvingUtil, want: bool, with_stack: bool) -> i32 {
+        let kind = self.g_nodes[g].geometry.kind;
+        let t = kind.0;
+        if self.util_not_resolvable(u) {
+            return 0;
+        }
+        if (t == 1 && u.c75 > 0) || (is_circle(kind) && u.c80 > 0) || (u.c7x > 0 && t != 3) {
+            return 0;
+        }
+        // `point_on_t_tangency` (0x9250e0) is false without t nodes. The byte +489 mask 0x40 is clear in the slice.
+        if self.g_nodes[g].flags & 0x4000 != 0 {
+            return 4;
+        }
+        if u.dep > 0 && t == 0 {
+            let one = u.dep == 1 && self.g_nodes[g].bond_counts.0[0] == 1;
+            return if one { 4 } else { 0 };
+        }
+        let ir = self.internally_resolvable(g, u);
+        u.ic += u.er;
+        // `any_inequalities` is false for the slice. p2 and e2 are 0.
+        if u.p2 > u.e2 && u.e2 > 0 {
+            return 0;
+        }
+        if t == 3 || (4..=6).contains(&t) {
+            not_in_slice("ellipse_resolvable and parametric_resolvable", 0x90_a110, "B.3");
+        }
+        if u.p1 > 0 {
+            return 0;
+        }
+        if !ir {
+            if t == 2 && u.ic > 0 && u.d > 0 && u.d <= u.pos {
+                return if Self::coupled_constraints(u) {
+                    Self::locally_resolvable(u)
+                } else {
+                    1
+                };
+            }
+            return self.within(g, u);
+        }
+        // `pos_only_allowed` (0x42dde0) is true: +328 is null in the slice.
+        if u.ac > u.ang && u.pos == u.d {
+            return if Self::coupled_constraints(u) {
+                Self::locally_resolvable(u)
+            } else {
+                1
+            };
+        }
+        let s = u.ic + u.ac + u.d;
+        if !is_circle(kind) {
+            if s > u.dof || u.ang < u.ac || u.int < u.ic {
+                return self.point(g, u);
+            }
+            if !with_stack {
+                return 4;
+            }
+            if Self::coupled_constraints(u) {
+                return Self::locally_resolvable(u);
+            }
+            if self.equivalent_supports(g, u) {
+                return self.point(g, u);
+            }
+            return 4;
+        }
+        if s > u.dof || u.ang < u.ac || u.int < u.ic || u.pos < u.c {
+            return self.two(g, u, u.d, want);
+        }
+        if Self::coupled_constraints(u) {
+            return Self::locally_resolvable(u);
+        }
+        if self.equivalent_supports(g, u) {
+            return self.two(g, u, u.d, want);
+        }
+        let r = self.circle_resolvable_type(g, u);
+        if u.st > 0 && self.a_variable_circle(g) && u.d == 3 {
+            return self.two(g, u, 3, want);
+        }
+        if r == 0 {
+            return self.two(g, u, u.d, want);
+        }
+        r
+    }
+
+    /// The label TWO(x) of the tree (`LABEL_114`): the code 2 for a free circle, else POINT.
+    fn two(&self, g: Id<GNode>, u: &ResolvingUtil, x: i32, want: bool) -> i32 {
+        if x - u.c == u.int - u.ic && self.g_nodes[g].freedoms == 3 && want {
+            return 2;
+        }
+        self.point(g, u)
+    }
+
+    /// The label POINT of the tree (`LABEL_116`): the codes 4 and 27 of a point, else WITHIN.
+    ///
+    /// # Panics
+    ///
+    /// For the point tests `point_4ed_supports_ok` and `two_equal_d_plus_one_resolvable`, which need four or three
+    /// position constraints (task K.5).
+    fn point(&self, g: Id<GNode>, u: &ResolvingUtil) -> i32 {
+        if self.g_nodes[g].geometry.kind == GeometryKind::POINT && ((u.d == 4 && u.v == 4) || (u.d == 3 && u.v == 2)) {
+            not_in_slice(
+                "point_4ed_supports_ok and two_equal_d_plus_one_resolvable",
+                0x90_a110,
+                "K.5",
+            );
+        }
+        self.within(g, u)
+    }
+
+    /// The label WITHIN of the tree (`LABEL_120`): `resolvable_within_set`, then `resolvable_dangling` (0 for the
+    /// modes other than 4 and 5), then `locally_resolvable`.
+    fn within(&self, g: Id<GNode>, u: &ResolvingUtil) -> i32 {
+        let r = self.resolvable_within_set(g, u);
+        if r != 0 {
+            return r;
+        }
+        Self::locally_resolvable(u)
+    }
+
+    /// R(x) of the notes: slot 165, `resolvable(null, null, true, null)`. O(n).
+    pub fn resolvable_code(&mut self, g: Id<GNode>) -> i32 {
+        self.resolvable(g, true, false).0
+    }
+
+    /// `DCM2_g_node::mark_resolved(alt, want, prune)` (slot 178, 0x908ee0, notes section 104.2). The result is the
+    /// level, and the stack of the bonds. O(n).
+    ///
+    /// The equal parameter pruner (`DCM2_equal_para_pruner::run`) has no equal parameter constraint to prune in
+    /// the slice, thus it gives `false`.
+    pub fn mark_resolved(&mut self, p: Id<Partition>, g: Id<GNode>, want: bool, prune: bool) -> i32 {
+        let _ = prune;
+        self.g_nodes[g].flags &= !S_INDEX_SET;
+        if self.g_status(g) == STATUS_2 {
+            return 0;
+        }
+        let (code, stack) = self.resolvable(g, want, true);
+        self.g_nodes[g].flags &= !PRUNED;
+        self.g_nodes[g].resolvable_type = code;
+        if code != 0 {
+            return self.determine_resolve_level(p, g, &stack, want);
+        }
+        0
+    }
+
+    /// `DCM2_g_node::determine_resolve_level(alt, stack, want, prune)` (0x908a00, notes section 104.1). O(n).
+    ///
+    /// # Panics
+    ///
+    /// For the codes 2 (the circle rule, task G.7), 7 to 14 (the rearrangements, task B.4), and 22 and 23 (the
+    /// local subdiagram, task N.3).
+    pub fn determine_resolve_level(&mut self, p: Id<Partition>, g: Id<GNode>, stack: &[Id<Bond>], want: bool) -> i32 {
+        let code = self.g_nodes[g].resolvable_type;
+        let kind = self.g_nodes[g].geometry.kind.0;
+        match code {
+            0 => 0,
+            1 if (4..=6).contains(&kind) => 1,
+            3 | 15 | 24 | 25 | 26 => 1,
+            5 | 30 => 2,
+            31 => 5,
+            2 => not_in_slice("the circle rule of determine_resolve_level", 0x90_8a00, "G.7"),
+            7..=14 => not_in_slice("the rearrangement levels of determine_resolve_level", 0x90_8a00, "B.4"),
+            22 | 23 => not_in_slice("DCM2_local_subdiagram::mark_resolved", 0x90_8a00, "N.3"),
+            _ => self.node_resolve_level(p, g, stack, want),
+        }
+    }
+
+    /// `DCM2_g_node::support_resolvable(this, p)` (0x914070): for a plain partner, R(p) ≠ 0. A star of type 48 and
+    /// a set change p (not in the slice).
+    fn support_resolvable(&mut self, partner: Id<GNode>) -> bool {
+        self.resolvable_code(partner) != 0
+    }
+
+    /// `DCM2_g_node::resolve_level(stack, want)` (0x9141f0, notes sections 112.2 and 114) for the slice. O(n).
+    ///
+    /// # Panics
+    ///
+    /// For the paths of the star types 40 to 42, 48, 64, and 65 (task B.4), the tangent and circle-centre tests of
+    /// a circle (task G.7), and k ≥ 3 for a point or a circle (task K.5).
+    fn node_resolve_level(&mut self, p: Id<Partition>, g: Id<GNode>, stack: &[Id<Bond>], want: bool) -> i32 {
+        // The filter: the types 66 (with this node as `dependent`) and 71 leave the stack. Slots 78 and 79 are the
+        // base functions, and no bond has an internal equal parameter value. Thus e = v = 0.
+        let ends: Vec<End> = stack
+            .iter()
+            .rev()
+            .map(|&h| End {
+                d: self.bonds[h].d_node,
+                other: self.other_node(h),
+            })
+            .filter(|e| !matches!(self.d_nodes[e.d].kind.0, 66 | 71))
+            .collect();
+        let t = self.g_nodes[g].geometry.kind;
+        match ends[..] {
+            [] => 1,
+            [e1] => self.level_one_bond(p, g, e1, want),
+            [e1, e2] => self.level_two_bonds(p, g, e1, e2, want),
+            _ if t == GeometryKind::LINE => self.level_line_many(g, &ends, want),
+            [_, _, _, _] if t.0 != 3 && !is_circle(t) && t != GeometryKind::POINT => {
+                let any = ends.iter().any(|e| self.resolvable_code(e.other) != 0);
+                if any { 2 } else { 1 }
+            }
+            [_, _, _] if t == GeometryKind::POINT || is_circle(t) || t.0 == 3 => not_in_slice(
+                "resolve_level with k = 3 for a point, a circle, or an ellipse",
+                0x91_489b,
+                "K.5",
+            ),
+            [_, _, _] => 0,
+            [_, _, _, _] => {
+                let any = ends.iter().any(|e| self.resolvable_code(e.other) != 0);
+                if any || t.0 == 3 { 2 } else { 1 }
+            }
+            _ => 0,
+        }
+    }
+
+    /// The path k = 1 of `resolve_level` (0x914a70 thru 0x915f33, notes section 114.2).
+    fn level_one_bond(&mut self, p: Id<Partition>, g: Id<GNode>, e1: End, want: bool) -> i32 {
+        let d1 = &self.d_nodes[e1.d];
+        let (t1, flags1) = (d1.kind.0, d1.flags);
+        if t1 == 55 {
+            return 1;
+        }
+        let line = GeometryKind::LINE;
+        if self.g_nodes[g].geometry.kind == line && self.g_nodes[e1.other].geometry.kind == line && !self.d_angle(e1.d)
+        {
+            return 0;
+        }
+        if !want {
+            return 1;
+        }
+        // h1 +80 and (h1 +64) +80 are null for the slice.
+        let dof = i32::try_from(self.g_nodes[g].freedoms).unwrap_or(i32::MAX);
+        if t1 == 78 && self.d_rows(e1.d) == dof {
+            return 4;
+        }
+        let mode = self.partitions[p].mode;
+        let gate = flags1 & D_IDENTITY == 0 || mode != 0 || self.g_nodes[g].flags & 0x20 != 0;
+        if gate && self.support_resolvable(e1.other) {
+            return 3;
+        }
+        if t1 == 64 {
+            return 2;
+        }
+        // The node is not an offset node. With e = v = 0, the offset and equal-size tests give 1.
+        if self.d_rows(e1.d) != dof {
+            return 1;
+        }
+        match t1 {
+            40..=42 | 64 | 65 => not_in_slice("the star partners of resolve_level", 0x91_5f33, "B.4"),
+            _ => 4,
+        }
+    }
+
+    /// The path k ≥ 3 of a line (0x915180, notes section 114.5).
+    fn level_line_many(&mut self, g: Id<GNode>, ends: &[End], want: bool) -> i32 {
+        let angles = ends
+            .iter()
+            .filter(|e| self.d_angle(e.d) || self.d_nodes[e.d].kind.0 == 73)
+            .count();
+        let rows: i32 = ends.iter().map(|e| self.d_rows(e.d)).sum();
+        if rows - i32::try_from(angles).unwrap_or(i32::MAX) > 1 {
+            return 0;
+        }
+        if !want {
+            return 1;
+        }
+        let tol = self.globals.resolutions.linear;
+        for e in ends.iter().filter(|e| !self.d_angle(e.d)) {
+            let own = self.bias_of(g);
+            let other = self.bias_of(e.other);
+            if own.compare(&other, tol) < 0 {
+                return 2;
+            }
+        }
+        1
+    }
+
+    /// The resolving bias of a node from its working record (+520, its +16): `resolving_bias(n, null)` (0x5f60d0).
+    #[must_use]
+    pub fn bias_of(&self, g: Id<GNode>) -> crate::resolve::bias::ResolveBias {
+        use crate::resolve::bias::{BiasKind, ResolveBias};
+        self.g_nodes[g]
+            .active_bias
+            .map_or_else(ResolveBias::default, |(kind, weight)| ResolveBias {
+                kind: BiasKind(kind),
+                weight,
+            })
+    }
+
+    /// The path k = 2 of `resolve_level` (0x914d2c and later, notes section 114.3).
+    fn level_two_bonds(&mut self, p: Id<Partition>, g: Id<GNode>, e1: End, e2: End, want: bool) -> i32 {
+        let t = self.g_nodes[g].geometry.kind;
+        let (g1, g2) = (e1.other, e2.other);
+        if t == GeometryKind::LINE {
+            if self.g_nodes[g].resolvable_type == 1 {
+                return 1;
+            }
+            if self.equivalent(g1, g2) && self.d_angle(e1.d) == self.d_angle(e2.d) {
+                return 0;
+            }
+            let (et1, et2) = (self.d_effective_type(e1.d).0, self.d_effective_type(e2.d).0);
+            if matches!(et1, 40 | 41) || matches!(et2, 40 | 41) || (et1 == 42 && et2 == 0) || (et2 == 42 && et1 == 0) {
+                not_in_slice("the star tests of resolve_level for a line", 0x91_58c8, "B.4");
+            }
+        } else if t == GeometryKind::POINT || is_circle(t) {
+            let code = self.g_nodes[g].resolvable_type;
+            if is_circle(t) && self.a_variable_circle(g) && code != 1 {
+                not_in_slice("the circle path of resolve_level", 0x91_4d46, "G.7");
+            }
+            if self.d_nodes[e1.d].kind.0 == 40 || self.d_nodes[e2.d].kind.0 == 40 {
+                not_in_slice("the star tests of resolve_level", 0x91_4d37, "B.4");
+            }
+            if self.equivalent(g1, g2) {
+                return 0;
+            }
+        }
+        // GEN (0x914d58). No variable dimension, no internal equal dimension, and e = v = 0 in the slice.
+        if !want {
+            return 1;
+        }
+        let mode = self.partitions[p].mode;
+        if self.g_nodes[g].resolvable_type == 6 || (mode == 0 && self.g_nodes[g].set_bond_type == 1) {
+            not_in_slice("the set path of resolve_level", 0x91_4d58, "B.5");
+        }
+        if is_circle(t) {
+            not_in_slice("the centre test of resolve_level", 0x91_618b, "G.7");
+        }
+        let (et1, et2) = (self.d_effective_type(e1.d).0, self.d_effective_type(e2.d).0);
+        if et1 | et2 != 0 {
+            return self.level_divide(g, e1, e2, (et1, et2));
+        }
+        // The tangent test needs g2 globals byte +8 (correct s indices), which is false outside the modes 4 and 5.
+        if self.globals.correct_s_indices_required {
+            not_in_slice("level_0_tangent_supports", 0x91_4d58, "K.5");
+        }
+        let (r, b) = self.find_bonds_between_rigid_supports(g, g, g1, g2);
+        let first = b.first().copied();
+        if b.iter().any(|&d| self.d_nodes[d].kind.0 == 7) {
+            not_in_slice("the tangent tests of resolve_level", 0x91_4f00, "G.7");
+        }
+        let fixed = |s: &Self, n: Id<GNode>| s.g_nodes[n].fixed == FixedState::FIXED;
+        let f_ok = first.is_some_and(|d| {
+            let [h1, h2] = self.d_nodes[d].bonds;
+            !self.a_variable_circle(self.bonds[h1].g_node) && !self.a_variable_circle(self.bonds[h2].g_node)
+        });
+        let r_ok = r && !self.a_variable_circle(g1) && !self.a_variable_circle(g2);
+        if (fixed(self, g1) && fixed(self, g2)) || f_ok || r_ok {
+            let ellipses = t == GeometryKind::POINT
+                && self.g_nodes[g1].geometry.kind.0 == 3
+                && self.g_nodes[g2].geometry.kind.0 == 3;
+            if ellipses || self.resolvable_code(e1.other) != 0 || self.resolvable_code(e2.other) != 0 {
+                return 2;
+            }
+            return 1;
+        }
+        self.level_l443(g, e1, e2, !b.is_empty())
+    }
+
+    /// DIV of `resolve_level` (0x9164ab, notes section 114.3): the supports with an effective type that is not 0.
+    fn level_divide(&mut self, g: Id<GNode>, e1: End, e2: End, et: (i32, i32)) -> i32 {
+        if self.d_nodes[e1.d].kind.0 == 71 || self.d_nodes[e2.d].kind.0 == 71 {
+            not_in_slice("get_resolve_level_supports", 0x91_64ab, "K.5");
+        }
+        // `divide_support` (0x913b10) gives (p, null) for a partner with no star (slot 130 is null).
+        let (a1, a2) = (e1.other, e2.other);
+        // The test of a CONCENTRIC and COINCIDENT pair (0x916c46) returns only for a dragged partner: no drag here.
+        if self.resolvable_code(a1) != 0 || (a2 != a1 && self.resolvable_code(a2) != 0) {
+            // X keeps the value of want, which is true here.
+            return self.level_l443(g, e1, e2, true);
+        }
+        if !((et.0 == 0 && et.1 == 48) || (et.1 == 0 && et.0 == 48)) {
+            return 1;
+        }
+        not_in_slice("the type-48 test of resolve_level", 0x91_64ab, "B.4")
+    }
+
+    /// L443 of `resolve_level` (0x91671b, notes section 114.3).
+    fn level_l443(&self, g: Id<GNode>, e1: End, e2: End, x: bool) -> i32 {
+        let line = GeometryKind::LINE;
+        let t = self.g_nodes[g].geometry.kind;
+        let (g1, g2) = (e1.other, e2.other);
+        if self.g_nodes[g1].geometry.kind == line && self.g_nodes[g2].geometry.kind == line {
+            if t != GeometryKind::POINT || x {
+                return 3;
+            }
+            // With `DCM2_apply_transforms(state 0, flag 1)`: the cross product of the two directions (slot 52 with
+            // (1, 1)). The state 0 reads the cached directions.
+            let (u1, u2) = (self.cached_line_direction(g1), self.cached_line_direction(g2));
+            let c = u1.x * u2.y - u1.y * u2.x;
+            let angular = self.globals.resolutions.angular;
+            // `comisd A, |c|` with `jbe` at 0x916bf2: A <= |c|, or a NaN, gives 3.
+            if crate::branch::jbe(angular, c.abs()) {
+                return 3;
+            }
+            // `being_dragged_directly` is false without a drag.
+            return 2;
+        }
+        // The test of two COINCIDENT bonds to the same parametric needs +144 > 0: 0 in the slice.
+        if self.d_angle(e1.d) {
+            return 3;
+        }
+        2 + i32::from(self.d_angle(e2.d))
+    }
+
+    /// The normalised direction of a line from its cache: slot 52 `line_direction(true, true)` in the
+    /// apply-transforms state 0.
+    ///
+    /// # Panics
+    ///
+    /// If the geometry is not a line with a cache.
+    fn cached_line_direction(&self, g: Id<GNode>) -> d3u::geom::Vec2 {
+        match self.g_nodes[g].geometry.cached {
+            Some(crate::model::geometry::GeometryValue::Line { direction, .. }) => direction.normalised(),
+            _ => panic!("the cross test of resolve_level needs two lines with a cache"),
+        }
+    }
+
+    /// `stack_rigid_supports(g, F, S)` (0x922510, notes section 115.7): a depth-first walk over the rigid bonds.
+    /// O(n) nodes.
+    fn stack_rigid_supports(&self, g: Id<GNode>, flagged: &mut HashSet<Id<GNode>>, out: &mut Vec<Id<GNode>>) {
+        if !flagged.insert(g) {
+            return;
+        }
+        out.push(g);
+        if self.g_nodes[g].fixed == FixedState::FIXED {
+            return;
+        }
+        let ellipse = self.g_nodes[g].geometry.kind.0 == 3;
+        for h in self.active_bonds(g) {
+            let f = self.d_nodes[self.bonds[h].d_node].flags;
+            let rigid = if ellipse {
+                f & D_IDENTITY != 0 && f & D_RIGID != 0
+            } else {
+                f & D_RIGID != 0
+            };
+            if rigid {
+                self.stack_rigid_supports(self.other_node(h), flagged, out);
+            }
+        }
+    }
+
+    /// `DCM2_find_bonds_between_rigid_supports(e1, e2, g1, g2, &B)` (0x923db0, notes section 115.4). The result is r
+    /// and the d nodes B. O(n²) in the supports.
+    fn find_bonds_between_rigid_supports(
+        &self,
+        e1: Id<GNode>,
+        e2: Id<GNode>,
+        g1: Id<GNode>,
+        g2: Id<GNode>,
+    ) -> (bool, Vec<Id<DNode>>) {
+        let (mut f1, mut f2) = (HashSet::from([e1]), HashSet::from([e2]));
+        let (mut s1, mut s2) = (Vec::new(), Vec::new());
+        self.stack_rigid_supports(g1, &mut f1, &mut s1);
+        self.stack_rigid_supports(g2, &mut f2, &mut s2);
+        f1.remove(&e1);
+        f2.remove(&e2);
+        let variable = |n: Id<GNode>| {
+            let node = &self.g_nodes[n];
+            node.geometry.kind.0 == 2 && node.freedoms == 3
+        };
+        let (c1, c2) = (variable(g1), variable(g2));
+        if c1 || c2 {
+            not_in_slice(
+                "the circle groups of find_bonds_between_rigid_supports",
+                0x92_3db0,
+                "G.7",
+            );
+        }
+        assert!(
+            !self.globals.correct_s_indices_required,
+            "find_bonds_between_rigid_supports with correct s indices comes with task K.5"
+        );
+        let mut any1 = false;
+        let mut b = Vec::new();
+        for &n in s1.iter().rev() {
+            if self.g_nodes[n].fixed == FixedState::FIXED {
+                any1 = true;
+            }
+            for h in self.active_bonds(n) {
+                let d = self.bonds[h].d_node;
+                // `non_rigid_bond` is false: the slice has no non-rigid set.
+                if !self.d_angle(d) && f2.contains(&self.other_node(h)) {
+                    b.push(d);
+                }
+            }
+        }
+        let any2 = s2.iter().any(|&n| self.g_nodes[n].fixed == FixedState::FIXED);
+        (any1 && any2, b)
+    }
+
+    /// `DCM2_idimension_system::resolve_level(n, flag)` (0x637bb0, notes section 32): `mark_resolved(null, true,
+    /// true)` and the corrections. In the modes 1, 2, and 3, with globals byte 251 clear, no x2d behaviour, and no
+    /// first-order analysis, no correction applies. O(n).
+    ///
+    /// # Panics
+    ///
+    /// In the modes 4 and 5 (task K.5).
+    pub fn partition_resolve_level(&mut self, p: Id<Partition>, g: Id<GNode>) -> i32 {
+        let level = self.mark_resolved(p, g, true, true);
+        if level == 0 {
+            return 0;
+        }
+        if matches!(self.partitions[p].mode, 4 | 5) {
+            not_in_slice("the localised corrections of the resolve level", 0x63_7bb0, "K.5");
+        }
+        level
+    }
+}
+
+/// The node resolve and the s index.
+impl<F: Application> System<F> {
+    /// `DCM2_g_node::resolve(R, U, D)` (slot 174, 0x90f230, notes section 108.1). The result is `true` if the node
+    /// resolves. O(n) in the bonds of the node and of its partners.
+    ///
+    /// # Panics
+    ///
+    /// For the codes other than 4 and the codes of the plain path that the slice does not reach: the splits of a
+    /// circle and of a line (`split_position`, `split_radius`, `split_angular`, task G.7), and the rearrangements
+    /// (task B.4).
+    pub fn resolve_node(&mut self, p: Id<Partition>, g: Id<GNode>, unknown: Id<NodeList<GNode>>) -> bool {
+        if self.g_nodes[g].flags & PRUNED != 0 {
+            not_in_slice("DCM2_equal_para_pruner::run(0)", 0x90_f230, "K.5");
+        }
+        let old = self.g_nodes[g].resolvable_type;
+        let (code, _stack) = self.resolvable(g, true, true);
+        self.g_nodes[g].resolvable_type = code;
+        if code == 0 {
+            return false;
+        }
+        if code != old {
+            let stack = self.resolvable(g, true, true).1;
+            if self.determine_resolve_level(p, g, &stack, true) == 0 {
+                self.g_nodes[g].resolvable_type = old;
+                if self.determine_resolve_level(p, g, &stack, true) == 0 {
+                    return false;
+                }
+            }
+        }
+        if self.g_nodes[g].flags & DANGLING != 0 {
+            not_in_slice("DCM2_g_node::dangling_resolve", 0x90_f230, "K.5");
+        }
+        match self.g_nodes[g].resolvable_type {
+            1 => not_in_slice("split_angular and split_position", 0x90_f230, "G.7"),
+            2 => not_in_slice("DCM2_g_node::split_radius", 0x90_f230, "G.7"),
+            3 => not_in_slice("DCM2_g_node::split_ellipse", 0x90_f230, "B.3"),
+            5..=15 | 22 | 23 | 25 | 26 | 30 | 31 => {
+                not_in_slice("the special resolves of DCM2_g_node::resolve", 0x90_f230, "B.4")
+            }
+            _ => {}
+        }
+        self.plain_resolve(p, g, unknown)
+    }
+
+    /// The plain path of `resolve` (notes section 108.1). O(n) in the bonds.
+    fn plain_resolve(&mut self, p: Id<Partition>, g: Id<GNode>, unknown: Id<NodeList<GNode>>) -> bool {
+        let saved = self.globals.apply_state;
+        self.globals.apply_state = ApplyState(0);
+        let ok = self.calculate_roots(g);
+        self.globals.apply_state = saved;
+        if !ok {
+            return false;
+        }
+        // `keep` stays true: `calculate` writes false only for the combinations of inequalities.
+        // `resolve_coupled_equal_distances` has no equal distance in the slice.
+        let resolved = self.partitions[p].resolved;
+        move_to_list(&mut self.g_nodes, &mut self.g_lists, g, Some(resolved), None);
+        let partition = &mut self.partitions[p];
+        self.g_nodes[g].sequence = partition.plan_counter;
+        partition.plan_counter += 1;
+        self.set_node_status(g, RESOLVED);
+        // `remove_depth` (0x35bf70) acts only on a node with a depth (+448) more than 0: none in the slice.
+        self.passify_all_active(g);
+        // `resolve_internal` (slot 173, 0x8fed20): slot 157 of each radius node of +176. The port has no radius
+        // nodes.
+        for h in self.active_bonds(g) {
+            let d = self.bonds[h].d_node;
+            if self.d_nodes[d].flags & D_FLAG_2 != 0 {
+                self.set_d_status(d, RESOLVED);
+            }
+        }
+        self.move_supports(p, g, unknown);
+        true
+    }
+
+    /// `DCM2_g_node::passify_all_active()` (slot 181, 0x904990). O(n) in the bonds.
+    ///
+    /// Each active bond of the node, from the head: its d node gets the status 11. `valid_within_scalable_set`
+    /// (slot 264) is false in the slice, thus the pair bond (h +64) in the list of the partner becomes passive.
+    /// `free_subgraph` (slot 61, 0x400cc0) does nothing without a variable (d +128). The bonds of the node keep
+    /// their state.
+    ///
+    /// # Panics
+    ///
+    /// For a fixed or frozen node with more than one active bond: `rearrange_between_fixed` is not ported.
+    pub fn passify_all_active(&mut self, g: Id<GNode>) {
+        if self.g_nodes[g].fixed.0 <= 1 && self.g_nodes[g].bond_counts.0[0] > 1 {
+            not_in_slice("DCM2_g_node::rearrange_between_fixed", 0x90_4a73, "K.5");
+        }
+        for h in self.active_bonds(g) {
+            let d = self.bonds[h].d_node;
+            self.set_d_status(d, RESOLVED);
+            if let Some(pair) = self.bonds[h].pair {
+                self.passify_bond(pair);
+            }
+        }
+    }
+
+    /// `DCM2_g_node_data::move_supports(U)` (slot 6 of the node data, 0x90e690, notes section 115.8). O(n) in the
+    /// bonds, with a `resolvable` call for each.
+    ///
+    /// The radius nodes (part A) are not in the port. For each active bond of the node (the count is read again
+    /// after each bond): a bond with the bit 2 at d +296 counts but does nothing. `move_dependent` does nothing
+    /// without a variable. Then the partner moves to U if it is resolvable now.
+    fn move_supports(&mut self, p: Id<Partition>, g: Id<GNode>, unknown: Id<NodeList<GNode>>) {
+        let list = self.g_nodes[g].bonds;
+        let mut h = self.bond_lists[list].head();
+        let mut i = 0;
+        let mut n = self.g_nodes[g].bond_counts.0[0];
+        while i < n {
+            let Some(cur) = h else { break };
+            h = self.bonds[cur].links.next();
+            let d = self.bonds[cur].d_node;
+            if self.d_nodes[d].flags & D_FLAG_2 != 0 {
+                i += 1;
+                continue;
+            }
+            if self.d_nodes[d].kind.0 == 46 {
+                not_in_slice("move_supports of the type 46", 0x90_e690, "B.3");
+            }
+            let partner = self.other_node(cur);
+            let moved = self.move_now_resolvable_to_unknown_list(p, partner, unknown);
+            if moved.is_some() && is_circle(self.g_nodes[partner].geometry.kind) {
+                not_in_slice("unresolved_concentric_point of move_supports", 0x90_e690, "G.7");
+            }
+            n = self.g_nodes[g].bond_counts.0[0];
+            i += 1;
+        }
+    }
+
+    /// `DCM2_g_node::move_now_resolvable_to_unknown_list(p, U)` (slot 177, 0x909200, notes section 115.8). O(n).
+    pub fn move_now_resolvable_to_unknown_list(
+        &mut self,
+        p: Id<Partition>,
+        node: Id<GNode>,
+        unknown: Id<NodeList<GNode>>,
+    ) -> Option<Id<GNode>> {
+        if self.g_status(node) == RESOLVED {
+            return None;
+        }
+        let code = self.resolvable(node, true, false).0;
+        if code == 0 {
+            // The s nodes of +248: none in the slice.
+            return None;
+        }
+        self.move_to_unknown_list(p, node, unknown);
+        self.g_nodes[node].flags &= !S_INDEX_SET;
+        Some(node)
+    }
+
+    /// `DCM2_g_node::move_to_unknown_list(U, b)` (slot 202, 0x5fae90): no move for a node of `resolved_list`. Else
+    /// the node goes to the head of U.
+    pub fn move_to_unknown_list(&mut self, p: Id<Partition>, node: Id<GNode>, unknown: Id<NodeList<GNode>>) {
+        if self.g_nodes[node].links.list() == Some(self.partitions[p].resolved) {
+            return;
+        }
+        move_to_list(&mut self.g_nodes, &mut self.g_lists, node, Some(unknown), None);
+    }
+
+    /// `DCM2_roots::calculate(+128, &keep, view mode 0, allowed roots 0)` (0x948440) with `support_h_nodes` (slot
+    /// 38, 0x9081f0) and `find_root_number` (slot 39, 0x907f40). The result is `false` for a negative root. O(n).
+    ///
+    /// No bond of the slice has an associated inequality, thus the path of the combinations does not run. The
+    /// support bonds are the active bonds, if `n_constraints(true)` is not 0. `find_root_number` drops the types 12,
+    /// 15, and the types of the mask 0x308071F7E700843 from 24, and gives:
+    ///
+    /// - No bond: the root 0.
+    /// - More than 2 bonds with the code 31, or more than 4 bonds: −1.
+    /// - 1 to 4 bonds: `DCM2_g_g_root`, `DCM2_g_g_g_root`, `DCM2_g_g_g_g_root`, or `DCM2_5g_root`.
+    ///
+    /// Open: these root functions load each bond with `DCM2_d_node::load_into_bond` (slot 326, 0x682450) and call
+    /// `DCM2_geometry_solver::root`. The port has no `load_into_bond` at this time, thus the root of a node with a
+    /// support bond stays `None`, and the resolve continues. The compute task must port `load_into_bond` and write
+    /// the root here.
+    pub fn calculate_roots(&mut self, g: Id<GNode>) -> bool {
+        let supports = if self.n_constraints(g, true) == 0 {
+            Vec::new()
+        } else {
+            self.active_bonds(g)
+        };
+        let kept: Vec<Id<Bond>> = supports
+            .into_iter()
+            .filter(|&h| {
+                let t = self.d_nodes[self.bonds[h].d_node].kind.0;
+                match t {
+                    12 | 15 => false,
+                    24..=81 => 0x0308_071F_7E70_0843_u64 & (1 << (t - 24)) == 0,
+                    _ => true,
+                }
+            })
+            .collect();
+        let root = match kept.len() {
+            0 => Some(0),
+            n if n > 4 || (n > 2 && self.g_nodes[g].resolvable_type == 31) => Some(-1),
+            _ => None,
+        };
+        self.g_nodes[g].root = root;
+        root.is_none_or(|r| r >= 0)
+    }
+
+    /// `DCM2_g_node::set_s_index(case)` (0x901f10): `set_case_and_value` on the s index data, then the mask
+    /// 0x20000000 of +488.
+    pub fn set_s_index_case(&mut self, g: Id<GNode>, case: SIndexCase) {
+        let node = &mut self.g_nodes[g];
+        let mut s = SIndex {
+            value: node.s_index,
+            case: node.s_index_case,
+        };
+        s.set_case_and_value(case);
+        (node.s_index, node.s_index_case) = (s.value, s.case);
+        node.flags |= S_INDEX_SET;
+    }
+
+    /// `DCM2_g_node::set_s_index()` (0x904b30): in the apply-transforms state 11, slot 182 (`calculate_s_index`)
+    /// gives the s index data, which goes to the node. Then the mask 0x20000000 of +488.
+    pub fn set_s_index(&mut self, g: Id<GNode>) {
+        let saved = self.globals.apply_state;
+        self.globals.apply_state = ApplyState(11);
+        let s = self.calculate_s_index(g);
+        self.globals.apply_state = saved;
+        let node = &mut self.g_nodes[g];
+        (node.s_index, node.s_index_case) = (s.value, s.case);
+        node.flags |= S_INDEX_SET;
+    }
+
+    /// `DCM2_g_node::calculate_s_index()` (slot 182, 0x90fa80) for the code 4 and the other codes of the default
+    /// path. O(n) in the bonds.
+    ///
+    /// A node that is not a geometry gives the case 4 (2.0). `get_active_bonds` collects the active bonds, without
+    /// the types 12, 46, 71, and the type 75 of a circle. Then:
+    ///
+    /// - No bond: the case 4 (2.0).
+    /// - One bond, with g2 globals byte +8 (correct s indices) clear: the case 4 (2.0). This is the case of the
+    ///   modes 1, 2, and 3.
+    ///
+    /// # Panics
+    ///
+    /// For one bond with correct s indices, and for two or more bonds: the solver needs `load_into_bond` (slot 326,
+    /// 0x682450), `s_index_from_one`, and `s_index_from_two` (open item of task L.6). Also for the codes with their
+    /// own s index (1, 5, 7 to 15, 22 to 31).
+    #[must_use]
+    pub fn calculate_s_index(&self, g: Id<GNode>) -> SIndex {
+        let node = &self.g_nodes[g];
+        match node.resolvable_type {
+            1 | 2 | 3 | 5 | 7..=15 | 22..=31 => {
+                not_in_slice("the s index of a special resolve", 0x90_fa80, "B.4");
+            }
+            _ => {}
+        }
+        if node.geometry.is_not_geometry() {
+            return SIndex::new(SIndexCase::LARGE);
+        }
+        let circle = is_circle(node.geometry.kind);
+        let bonds: Vec<Id<Bond>> = self
+            .active_bonds(g)
+            .into_iter()
+            .filter(|&h| match self.d_nodes[self.bonds[h].d_node].kind.0 {
+                12 | 46 | 71 => false,
+                75 => !circle,
+                _ => true,
+            })
+            .collect();
+        match bonds.len() {
+            0 => SIndex::new(SIndexCase::LARGE),
+            1 if !self.globals.correct_s_indices_required => SIndex::new(SIndexCase::LARGE),
+            1 => not_in_slice("DCM2_geometry_solver::s_index_from_one", 0x90_fa80, "L.6"),
+            2 => not_in_slice("DCM2_geometry_solver::s_index_from_two", 0x90_fa80, "L.6"),
+            _ => not_in_slice("DCM2_geometry_solver::s_index_from_three", 0x90_fa80, "L.6"),
+        }
+    }
+}

@@ -14,6 +14,7 @@ use crate::model::kinds::{ConstraintKind, GeometryKind};
 use crate::model::list::{Linked, Links, NodeList};
 use crate::model::status::TStatus;
 use crate::model::view::TransformSlots;
+use crate::resolve::s_index::SIndexCase;
 
 /// The fixed state of a geometry node (g node +140): 0 fixed, 1 frozen, 2 free.
 #[repr(transparent)]
@@ -148,6 +149,15 @@ pub struct GNode {
     pub array_index: i32,
     /// The value of the s index data (the 16-byte block at +256, its +0): `set_s_index_by_value`
     pub s_index: f64,
+    /// The resolvable type of the set bonds (+292): `DCM2_g_node_data::resolvable` (0x90a110) writes 5
+    pub set_bond_type: i32,
+    /// The case of the s index data (the 16-byte block at +256, its +8). `DCM2_g_node::construct` (0x5e38d0)
+    /// writes 2.
+    pub s_index_case: SIndexCase,
+    /// The root of the node: the first item of the roots vector of the `DCM2_roots` object at +128.
+    /// `DCM2_roots::calculate` (0x948440) writes it. `None` until the port computes the root (refer to
+    /// `System::calculate_roots`).
+    pub root: Option<i32>,
 }
 
 impl GNode {
@@ -179,6 +189,9 @@ impl GNode {
             resolvable_type: 0,
             array_index: -1,
             s_index: 0.0,
+            set_bond_type: 0,
+            s_index_case: SIndexCase::ZERO,
+            root: None,
         }
     }
 }
@@ -246,6 +259,9 @@ pub struct Bond {
     pub d_node: Id<DNode>,
     /// The other bond of the same dimension node (+64)
     pub pair: Option<Id<Bond>>,
+    /// The passive state (+52): `DCM2_h_node::passify` (0x61db80) writes 1, and `activate` (0x61dbf0) writes 0.
+    /// A passive bond is after the active bonds of its list, and the active count (+16) does not count it.
+    pub passive: bool,
 }
 
 impl Linked for Bond {

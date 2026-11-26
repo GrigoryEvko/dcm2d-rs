@@ -14,8 +14,10 @@ pub mod manager;
 pub mod nodes;
 pub mod order;
 pub mod output;
+pub mod plan;
 pub mod prepare;
 pub mod refresh;
+pub mod resolve;
 #[cfg(test)]
 pub(crate) mod test_app;
 
@@ -141,6 +143,9 @@ pub struct Partition {
     pub eqd_resolution_issues: bool,
     /// The byte +2786: the jiggle mode, `value != 1` of option 17703
     pub jiggle_mode: bool,
+    /// The state of the resolve stage: the level-1 list (+64), the unresolvable list (+88), the level-1 heap
+    /// (+224) and its hash table (+2832), and the counters of the plan
+    pub plan: plan::PlanState,
 }
 
 impl Partition {
@@ -169,6 +174,7 @@ impl Partition {
             unambiguous_watermark: false,
             eqd_resolution_issues: false,
             jiggle_mode: false,
+            plan: plan::PlanState::default(),
         }
     }
 }
