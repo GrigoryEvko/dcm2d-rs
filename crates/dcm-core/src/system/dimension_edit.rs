@@ -166,6 +166,11 @@ impl<F: Application> System<F> {
         let kinds = (self.geometry(g1).kind, self.geometry(g2).kind);
         let mut data = DimensionData::new(kind, true, 0.0, 0, None, Some(kinds));
         data.help_points = [code & 1 != 0, code & 2 != 0];
+        for (i, g) in [g1, g2].into_iter().enumerate() {
+            if data.help_points[i] {
+                data.parameters[i] = self.new_parameter_end(kind, g);
+            }
+        }
         self.globals.node_counter = self.globals.node_counter.wrapping_add(1);
         let creation_number = self.globals.node_counter;
         // The d node needs its bond ids, and each bond needs the d node id: the arena gives the next ids in order.
@@ -253,9 +258,13 @@ impl<F: Application> System<F> {
             let geometry = self.geometry(g);
             let t = u32::try_from(geometry.kind.0).unwrap_or(u32::MAX);
             assert!(
-                !(t <= 21 && PARAMETER_TYPES & (1 << t) != 0) && (geometry.kind.0 & !16) != 3,
-                "the help parameters of curves and ellipses come with task B.3"
+                !(t <= 21 && PARAMETER_TYPES & (1 << t) != 0),
+                "the help parameters of curves come with task B.3"
             );
+            // An ellipse with no PGM asks `ellipse_dimension_parameter` first (0x383750 thru 0x383a9e).
+            if (geometry.kind.0 & !16) == 3 && self.ellipse_end_has_parameter(ad, geometry.app) {
+                return 1;
+            }
             u8::from(self.app.dimension_point(ad, geometry.app).is_some())
         };
         let mut code = 0;
@@ -319,7 +328,9 @@ impl<F: Application> System<F> {
             _ => {}
         }
         self.set_n_constraints(d);
+        // `DCM2_dimension_data::initialise(g2 byte +138, false)` (0x4131df).
         self.d_nodes[d].data.initialise_roots(false);
+        self.initialise_dimension_ends(VNode::D(d), false);
     }
 
     /// `set_n_constraints()` (slot 158, 0x4028c0): the rows of `DCM2_dm_n_constraints`.
@@ -417,10 +428,10 @@ impl<F: Application> System<F> {
         let node = &mut self.d_nodes[d];
         node.flags &= !2;
         // `classify_help_point_type` (0x40b020): 0 with no help point.
-        node.help_point_class = match node.data.help_points {
-            [false, false] => 0,
-            _ => panic!("the help point class of a d node with a help point comes with task G.7"),
-        };
+        match node.data.help_points {
+            [false, false] => node.help_point_class = 0,
+            _ => self.classify_help_point_type(d),
+        }
     }
 
     /// `DCM2_d_node::update_cache(full)` (slot 50, 0x4080d0): the dimension refresh of a d node with its callbacks
@@ -492,10 +503,8 @@ impl<F: Application> System<F> {
             VNode::D(d) => (self.d_nodes[d].app, self.d_nodes[d].kind.0),
             VNode::R(r) => (self.r_nodes[r].app, self.r_nodes[r].kind.0),
         };
-        assert!(
-            self.data(v).help_points == [false, false],
-            "the refresh of a help point (update_hp_cache) comes with task G.7"
-        );
+        // Slot 19 (`update_cached_help_points`, 0x385782) if option 10140 is on.
+        self.update_cached_help_points(v);
         if full {
             self.read_directed_distance(v, ad);
             let f = self.data(v).flags;

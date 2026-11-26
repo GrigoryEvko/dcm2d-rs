@@ -104,6 +104,9 @@ pub struct DimensionData {
     /// The help point of each end (the end +24 is not null): the bits 0 and 1 of the code of
     /// `DCM2_encode_help_points`
     pub help_points: [bool; 2],
+    /// The end (+32, +40) of each help point that is a help parameter (`DCM2_new_help_point` with a type of the mask
+    /// 0x3C0078), or `None`
+    pub parameters: [Option<super::help_parameter::ParameterEnd>; 2],
 }
 
 impl DimensionData {
@@ -135,6 +138,7 @@ impl DimensionData {
             flags: 0,
             internal_source,
             help_points: [false, false],
+            parameters: [None, None],
         };
         let distance_like = kind == ConstraintKind::DISTANCE || kind == ConstraintKind::EQUAL;
         let curve = |g: GeometryKind| u32::try_from(g.0).is_ok_and(|t| t < 32 && CURVE_DISTANCE_TYPES & (1 << t) != 0);
