@@ -181,10 +181,12 @@ impl<F: Application> System<F> {
                 return (self.last_result, DraggingResult::Failed);
             }
             let (incremental, result) = solved.expect("the partition solve gives a result when there is no abort");
-            // The manager byte +32 is 0 for the slice: each partition of the stack counts.
-            counted += 1;
-            if incremental {
-                reused += 1;
+            // With the manager byte +32 (`partitioned`), the main partition does not count (0x69d8db thru 0x69d8f2).
+            if !self.partitioned || p != self.main {
+                counted += 1;
+                if incremental {
+                    reused += 1;
+                }
             }
             failed |= result == DraggingResult::Failed;
         }

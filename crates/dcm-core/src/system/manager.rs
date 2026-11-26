@@ -153,7 +153,8 @@ impl<F: Application> System<F> {
     ///
     /// The result is [`EvaluationType::FullEval`] if no partition used its plan again,
     /// [`EvaluationType::FullyIncrementalEval`] if all did, [`EvaluationType::PartiallyIncrementalEval`] if some
-    /// did, and [`EvaluationType::EvalAborted`] if the application aborts.
+    /// did, and [`EvaluationType::EvalAborted`] if the application aborts. While the partitions are active (manager
+    /// byte +32), the main partition does not count.
     pub fn re_evaluate(&mut self, flag: bool, mode: SolvingMode) -> EvaluationType {
         self.solve_iteration = 1;
         self.re_evaluate_internal(flag, mode)
@@ -214,9 +215,16 @@ impl<F: Application> System<F> {
                 return EvaluationType::EvalAborted;
             }
         }
-        // Manager byte +32 is 0 for the slice: each partition of the stack counts.
-        let total = skipped + stack.len();
-        let reused = skipped + incremental.iter().filter(|&&b| b).count();
+        // With the manager byte +32 (`partitioned`), the main partition of the stack does not count (0x69fbf9 thru
+        // 0x69fc36: the compare of +32, then of each entry with main at +16). A skipped partition always counts.
+        let counted: Vec<bool> = stack
+            .iter()
+            .zip(&incremental)
+            .filter(|&(&p, _)| !self.partitioned || p != self.main)
+            .map(|(_, &reused)| reused)
+            .collect();
+        let total = skipped + counted.len();
+        let reused = skipped + counted.iter().filter(|&&b| b).count();
         self.output_data(&stack);
         self.last_result = match reused {
             0 => EvaluationType::FullEval,

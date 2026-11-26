@@ -1240,18 +1240,6 @@ pub unsafe extern "C" fn DCM_equal_distance_help_point(
 pub unsafe extern "C" fn DCM_erase_all(ds: *mut ffi::dimension_system) {
     crate::not_implemented("DCM_erase_all")
 }
-/// `DCM_erase_d` calls `dimension_system::erase(d_node *)`.
-///
-/// - Return type: the wrapper returns no value
-/// - Argument order: single class: the System V order is the position order
-///
-/// # Safety
-///
-/// Each pointer argument must be valid in the contract of the original library.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn DCM_erase_d(ds: *mut ffi::dimension_system, dn: *mut ffi::d_node) {
-    crate::not_implemented("DCM_erase_d")
-}
 /// `DCM_erase_e` calls `dimension_system::erase(e_node *)`.
 ///
 /// - Return type: the wrapper returns no value
@@ -1264,18 +1252,6 @@ pub unsafe extern "C" fn DCM_erase_d(ds: *mut ffi::dimension_system, dn: *mut ff
 pub unsafe extern "C" fn DCM_erase_e(ds: *mut ffi::dimension_system, en: *mut ffi::e_node) {
     crate::not_implemented("DCM_erase_e")
 }
-/// `DCM_erase_g` calls `dimension_system::erase(g_node *)`.
-///
-/// - Return type: the wrapper returns no value
-/// - Argument order: single class: the System V order is the position order
-///
-/// # Safety
-///
-/// Each pointer argument must be valid in the contract of the original library.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn DCM_erase_g(ds: *mut ffi::dimension_system, gn: *mut ffi::g_node) {
-    crate::not_implemented("DCM_erase_g")
-}
 /// `DCM_erase_p` calls `dimension_system::erase(p_node *)`.
 ///
 /// - Return type: the wrapper returns no value
@@ -1287,18 +1263,6 @@ pub unsafe extern "C" fn DCM_erase_g(ds: *mut ffi::dimension_system, gn: *mut ff
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn DCM_erase_p(ds: *mut ffi::dimension_system, pn: *mut ffi::p_node) {
     crate::not_implemented("DCM_erase_p")
-}
-/// `DCM_erase_r` calls `dimension_system::erase(r_node *)`.
-///
-/// - Return type: the wrapper returns no value
-/// - Argument order: single class: the System V order is the position order
-///
-/// # Safety
-///
-/// Each pointer argument must be valid in the contract of the original library.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn DCM_erase_r(ds: *mut ffi::dimension_system, rn: *mut ffi::r_node) {
-    crate::not_implemented("DCM_erase_r")
 }
 /// `DCM_erase_v` calls `dimension_system::erase(v_node *)`.
 ///

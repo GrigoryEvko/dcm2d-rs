@@ -13,8 +13,8 @@ use crate::handles::NodeId;
 use crate::system::with_system;
 
 /// Return the core node of a C pointer, or stop the process if the pointer is not a live node of the system. The
-/// status functions of the manager read the node with no check, also a null node. O(1).
-fn node(system: &System<CApp>, name: &str, pointer: *mut core::ffi::c_void) -> NodeId {
+/// status functions of the manager read the node with no check, also a null node. The erase functions also use it. O(1).
+pub(crate) fn node(system: &System<CApp>, name: &str, pointer: *mut core::ffi::c_void) -> NodeId {
     let found = system.app.handles().find(pointer);
     let live = match found {
         Some(NodeId::G(g)) => system.g_nodes.contains(g),

@@ -326,6 +326,13 @@ capi_tests!(
     r5c_release_fixed,
     r5c_shared_fixed,
     r5c_size_limit,
+    s5_add_d3_stub,
+    s5_erase_comsol,
+    s5_erase_dimension,
+    s5_erase_fixed_point,
+    s5_erase_free_point,
+    s5_erase_line_with_dimensions,
+    s5_erase_radius,
     two_points,
 );
 
@@ -347,8 +354,8 @@ fn each_scenario_file_has_a_test() {
 /// A stub of the C library stops the child process, and the parent gets the cause from the standard error stream.
 #[test]
 fn a_stub_stops_only_the_child_process() {
-    // `lines_and_circle` erases a node at step 17, and `DCM_erase_g`, `DCM_erase_d`, and `DCM_erase_r` are stubs.
-    let all = scenario("lines_and_circle", false).steps.len();
-    let cause = run_child("lines_and_circle", false, all).expect_err("the stub of the erase stops the child process");
+    // `s5_add_d3_stub` adds a constraint on three geometries at step 4, and `DCM_add_d3` is a stub.
+    let all = scenario("s5_add_d3_stub", false).steps.len();
+    let cause = run_child("s5_add_d3_stub", false, all).expect_err("the stub of DCM_add_d3 stops the child process");
     assert!(cause.contains("has no implementation yet"), "{cause}");
 }

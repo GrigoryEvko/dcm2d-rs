@@ -11,7 +11,7 @@ use std::ffi::{CStr, c_char, c_int, c_longlong, c_void};
 use std::sync::Mutex;
 use std::sync::atomic::Ordering;
 
-use dcm_capi::edit::{DCM_add_d, DCM_add_g, DCM_fix};
+use dcm_capi::edit::{DCM_add_d, DCM_add_g, DCM_erase_d, DCM_erase_g, DCM_fix};
 use dcm_capi::globals::DCM_application_pointer;
 use dcm_capi::query::DCM_set_option;
 use dcm_capi::solve::DCM_re_evaluate;
@@ -196,6 +196,32 @@ fn the_callbacks_get_the_pointers_of_the_application() {
             format!("erased 0 {:#x} 1", g1.addr()),
         ]
     );
+}
+
+#[test]
+fn the_erase_gives_the_pointers_of_the_add_and_a_null_node_does_nothing() {
+    let _serial = SERIAL.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let ds = DCM_dimension_system1(app(0));
+    let mut table = base_table();
+    // SAFETY: `ds` is live, the table has 976 bytes, and each function has the signature of its field. Each node
+    // pointer comes from this system, and the test does not use a pointer after its erase.
+    let [g1, g2, d] = unsafe {
+        assert_eq!(DCM_register_frustum_functions(ds, &raw mut table), 1);
+        let nodes = two_points(ds);
+        take_log();
+        DCM_erase_g(ds, core::ptr::null_mut());
+        DCM_erase_d(ds, core::ptr::null_mut());
+        assert!(take_log().is_empty());
+        DCM_erase_d(ds, nodes[2].cast());
+        nodes
+    };
+    assert_eq!(take_log(), [format!("erased 1 {:#x} 3", d.addr())]);
+    // SAFETY: `g2` is a live g node of `ds`, and the test does not use it after the erase.
+    unsafe { DCM_erase_g(ds, g2.cast()) };
+    assert_eq!(take_log(), [format!("erased 0 {:#x} 2", g2.addr())]);
+    // SAFETY: `ds` is live, and the test does not use it after the call.
+    unsafe { DCM_delete_dimension_system(ds) };
+    assert_eq!(take_log(), [format!("erased 0 {:#x} 1", g1.addr())]);
 }
 
 #[test]

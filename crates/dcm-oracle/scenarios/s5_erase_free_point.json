@@ -1,0 +1,26 @@
+{
+  "name": "s5_erase_free_point",
+  "description": "S.5: a fixed point, a point at a distance, and a free point with no constraint. The application erases the free point between two solves. The free point is isolated, thus the erase does not reset its partition. Then the application changes the distance and solves again.",
+  "geometry": [
+    { "id": 1, "point": [0.0, 0.0] },
+    { "id": 2, "point": [3.0, 4.0] },
+    { "id": 3, "point": [-2.0, 1.0] }
+  ],
+  "dimensions": [
+    { "id": 10, "type": "DCM_DISTANCE", "value": 6.0, "geometry": [1, 2] }
+  ],
+  "steps": [
+    { "op": "add_all" },
+    { "op": "fix", "id": 1 },
+    { "op": "re_evaluate" },
+    { "op": "snapshot" },
+    { "op": "status", "id": 3 },
+    { "op": "erase", "id": 3 },
+    { "op": "re_evaluate" },
+    { "op": "snapshot" },
+    { "op": "status", "id": 2 },
+    { "op": "set_value", "id": 10, "value": 7.0 },
+    { "op": "re_evaluate" },
+    { "op": "snapshot" }
+  ]
+}

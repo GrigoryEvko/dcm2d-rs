@@ -1256,3 +1256,18 @@ fn the_resolve_of_the_concentric_circle() {
     print_probe("resolve", &original, &port);
     assert_eq!((original.0, original.2), port);
 }
+
+/// The lists and the bond lists of `lines_and_circle` agree after each step around its two erases (task S.5): the
+/// erase of the distance 14 (step 17), the solve after it, the add of the distance again and its solve, and the erase
+/// of the point 4 with its two d nodes (step 25) and its solve.
+#[test]
+fn the_lists_around_the_erases() {
+    let Some(oracle) = acquire().expect("open the original library") else {
+        return;
+    };
+    for n in [18, 19, 22, 23, 26, 27] {
+        let s = cut(&scenario("lines_and_circle"), n);
+        let (original, port) = (original_end(&oracle, &s), port_end(&s));
+        assert_eq!(original, port, "the lists after {n} steps of lines_and_circle");
+    }
+}
