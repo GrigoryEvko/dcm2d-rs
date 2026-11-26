@@ -1091,8 +1091,8 @@ impl<F: Application> System<F> {
     ///
     /// The steps of the slice:
     ///
-    /// 1. `restore_subgraphs` (slot 187) calls `restore_subgraph` for each support. A d node with no helper object
-    ///    (+288) does nothing.
+    /// 1. If the byte +3 of the arguments (`status_only`) is 0: `restore_subgraphs` (slot 187,
+    ///    [`Self::restore_subgraphs`]). Only an internal equal distance can change a bond there.
     /// 2. A node that is not `RESOLVED`, or with the root −1, gives `true`.
     /// 3. A fixed or frozen node (+140 ≤ 1) does not move. With "use best code", `restore_graph` runs first.
     /// 4. The test of two parallel lines needs `position_only_partner` (slot 59) of the partner to be this node.
@@ -1133,6 +1133,9 @@ impl<F: Application> System<F> {
         // Slot 185 of a `DCM2_symmetric_pair` is its own compute (0xae4080).
         if self.g_nodes[g].symmetric_pair.is_some() {
             return self.symmetric_pair_compute(g, args);
+        }
+        if !args.status_only {
+            self.restore_subgraphs(g);
         }
         if self.s_status(g) != RESOLVED || self.g_nodes[g].root_number == -1 {
             return true;

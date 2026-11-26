@@ -734,9 +734,10 @@ impl<F: Application> System<F> {
     /// 1. Slot 53 (`reset_positioned`) of each node of the resolved list: the split parent data (slot 6, 0x9b0620)
     ///    clears its "positioned" flag, which the port does not keep.
     /// 2. `passify_transient_bonds` on the resolved list ([`Self::passify_transient_bonds_of_list`]), then slot 214
-    ///    (`activate_transient_bonds`) on each node. The slot of a plain node (0x5f0f80) acts only on a d node with an
-    ///    equal size (+288). A resolved set activates its supports ([`Self::set_activate_transient_bonds`]). The nodes
-    ///    of the slice have no member list.
+    ///    (`activate_transient_bonds`) on each node. A resolved set activates its supports
+    ///    ([`Self::set_activate_transient_bonds`]). A variable g node has its own slot (0xb7d5d0), which the port does
+    ///    not have. The slot of each other node ([`Self::g_activate_transient_bonds`]) changes only an internal equal
+    ///    distance. The nodes of the slice have no member list.
     /// 3. In the same walk, a node with the internal status 9 (`NOT_CONSISTENT_PENDING`) gets slot 71
     ///    ([`Self::set_uncomputed_statuses`] with `true`) and slot 105 (`rigid_scalable_conic_status_correction`,
     ///    no body for a plain node). Only a failure of the normal compute in the post mode gives the status 9.
@@ -746,9 +747,10 @@ impl<F: Application> System<F> {
         for g in nodes_of(&self.g_nodes, &self.g_lists, resolved) {
             if self.g_nodes[g].set.is_some() {
                 self.set_activate_transient_bonds(g);
-            }
-            if self.g_nodes[g].symmetric_pair.is_some() {
+            } else if self.g_nodes[g].symmetric_pair.is_some() {
                 self.pair_activate_transient_bonds(g);
+            } else if self.g_nodes[g].variable.is_none() && !self.is_public_variable(g) {
+                self.g_activate_transient_bonds(g);
             }
             if self.s_status(g) == super::failure::NOT_CONSISTENT_PENDING {
                 self.set_uncomputed_statuses(g, true);
