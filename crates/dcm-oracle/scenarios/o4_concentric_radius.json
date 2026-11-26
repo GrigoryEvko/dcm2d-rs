@@ -1,0 +1,23 @@
+{
+  "name": "o4_concentric_radius",
+  "description": "O.4: two concentric circles with radii, and a fixed point at a distance from the outer circle (3 geometries).",
+  "geometry": [
+    { "id": 1, "circle": { "center": [0.0, 0.0], "radius": 2.0 } },
+    { "id": 2, "circle": { "center": [0.3, 0.2], "radius": 3.5 } },
+    { "id": 3, "point": [6.0, 0.0] }
+  ],
+  "dimensions": [
+    { "id": 10, "type": "DCM_CONCENTRIC", "geometry": [1, 2] },
+    { "id": 11, "type": "DCM_RADIUS", "value": 2.5, "geometry": [1] },
+    { "id": 12, "type": "DCM_RADIUS", "value": 4.0, "geometry": [2] },
+    { "id": 13, "type": "DCM_DISTANCE", "value": 1.0, "geometry": [3, 2] }
+  ],
+  "steps": [
+    { "op": "add_all" },
+    { "op": "fix", "id": 3 },
+    { "op": "re_evaluate" },
+    { "op": "snapshot" },
+    { "op": "evaluate" },
+    { "op": "snapshot" }
+  ]
+}

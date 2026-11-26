@@ -1,0 +1,27 @@
+{
+  "name": "o4_angle_lines",
+  "description": "O.4: a fixed line and a fixed point on it, a second line at an angle, and a point on the second line at distances from the first line and the fixed point (4 geometries).",
+  "geometry": [
+    { "id": 1, "line": { "point": [0.0, 0.0], "direction": [1.0, 0.0] } },
+    { "id": 2, "line": { "point": [1.0, 1.0], "direction": [0.8, 0.6] } },
+    { "id": 3, "point": [1.0, 1.0] },
+    { "id": 4, "point": [0.0, 0.0] }
+  ],
+  "dimensions": [
+    { "id": 10, "type": "DCM_ANGLE", "value": 0.5, "geometry": [1, 2] },
+    { "id": 11, "type": "DCM_COINCIDENT", "geometry": [3, 2] },
+    { "id": 12, "type": "DCM_DISTANCE", "value": 2.0, "geometry": [3, 1] },
+    { "id": 13, "type": "DCM_COINCIDENT", "geometry": [4, 1] },
+    { "id": 14, "type": "DCM_DISTANCE", "value": 3.0, "geometry": [4, 3] }
+  ],
+  "steps": [
+    { "op": "add_all" },
+    { "op": "fix", "id": 1 },
+    { "op": "fix", "id": 4 },
+    { "op": "re_evaluate" },
+    { "op": "snapshot" },
+    { "op": "set_value", "id": 10, "value": 1.0 },
+    { "op": "re_evaluate" },
+    { "op": "snapshot" }
+  ]
+}
