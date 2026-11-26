@@ -199,6 +199,26 @@ impl DcmApi {
             status_g: method!(library, c"_ZN16dimension_system6statusEP6g_node"),
             status_d: method!(library, c"_ZN16dimension_system6statusEP6d_node"),
             status_r: method!(library, c"_ZN16dimension_system6statusEP6r_node"),
+            add_v: method!(library, c"_ZN16dimension_system5add_vEPv"),
+            add_vd: method!(library, c"_ZN16dimension_system5add_vEPvP6d_node"),
+            add_vr: method!(library, c"_ZN16dimension_system5add_vEPvP6r_node"),
+            add_e: method!(library, c"_ZN16dimension_system5add_eEPv"),
+            add_v_to_e: method!(library, c"_ZN16dimension_system10add_v_to_eEPvP6e_nodeP6v_node"),
+            add_g_to_e: method!(library, c"_ZN16dimension_system10add_g_to_eEPvP6e_nodeP6g_node"),
+            add_p_to_e: method!(library, c"_ZN16dimension_system10add_p_to_eEPvP6e_nodeP6p_node"),
+            parameter_node: method!(library, c"_ZN16dimension_system14parameter_nodeEPvP6g_nodeP6d_node"),
+            parameter_node_at_end: method!(
+                library,
+                c"_ZN16dimension_system14parameter_nodeEPvP6d_node18DCM_constraint_end"
+            ),
+            fix_p: method!(library, c"_ZN16dimension_system3fixEP6p_node"),
+            erase_v: method!(library, c"_ZN16dimension_system5eraseEP6v_node"),
+            erase_e: method!(library, c"_ZN16dimension_system5eraseEP6e_node"),
+            erase_p: method!(library, c"_ZN16dimension_system5eraseEP6p_node"),
+            status_v: method!(library, c"_ZN16dimension_system6statusEP6v_node"),
+            status_e: method!(library, c"_ZN16dimension_system6statusEP6e_node"),
+            status_p: method!(library, c"_ZN16dimension_system6statusEP6p_node"),
+            value: method!(library, c"_ZN16dimension_system5valueEP6v_node"),
             constraint_balance: method!(library, c"_ZN16dimension_system18constraint_balanceEPiS0_S0_"),
         })
     }

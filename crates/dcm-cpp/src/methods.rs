@@ -1,4 +1,4 @@
-//! The C++ methods of `dimension_system` that call the core: the 23 of the 50 COMSOL imports that the core supports,
+//! The C++ methods of `dimension_system` that call the core: the 29 of the 50 COMSOL imports that the core supports,
 //! and 5 more symbols of the original for the test oracle (the second names of the constructors and the destructor,
 //! the constructors with two resolution values, and `evaluate`).
 //!
@@ -8,7 +8,7 @@
 use core::ffi::{c_int, c_void};
 
 use dcm_capi::frustum::CApp;
-use dcm_capi::{balance, edit, query, solve, system};
+use dcm_capi::{balance, edit, equations, query, solve, system};
 use dcm_core::manager::Resolutions;
 use dcm_core::system::System;
 use dcm_types::enums::{EvaluationType, SolvingMode};
@@ -317,4 +317,24 @@ forward! {
     constraint_balance = "_ZN16dimension_system18constraint_balanceEPiS0_S0_"
         => balance::DCM_constraint_balance:
             fn(counts1: *mut c_int, counts2: *mut c_int, counts3: *mut c_int) -> ffi::DCM_constraint_balance_result;
+    /// `dimension_system::add_v(void *)` (0x3a0020). Refer to `DCM_add_v` (0x39a800).
+    add_v = "_ZN16dimension_system5add_vEPv" => equations::DCM_add_v: fn(app_ptr: *mut c_void) -> *mut ffi::v_node;
+    /// `dimension_system::add_v(void *, d_node *)` (0x3a01c0). Refer to `DCM_add_vd` (0x39a810).
+    add_vd = "_ZN16dimension_system5add_vEPvP6d_node"
+        => equations::DCM_add_vd: fn(app_ptr: *mut c_void, dn: *mut ffi::d_node) -> *mut ffi::v_node;
+    /// `dimension_system::add_v(void *, r_node *)` (0x3a0380). Refer to `DCM_add_vr` (0x39a820).
+    add_vr = "_ZN16dimension_system5add_vEPvP6r_node"
+        => equations::DCM_add_vr: fn(app_ptr: *mut c_void, rn: *mut ffi::r_node) -> *mut ffi::v_node;
+    /// `dimension_system::add_e(void *)` (0x3a0540). Refer to `DCM_add_e` (0x39a830).
+    add_e = "_ZN16dimension_system5add_eEPv" => equations::DCM_add_e: fn(app_ptr: *mut c_void) -> *mut ffi::e_node;
+    /// `dimension_system::parameter_node(void *, g_node *, d_node *)` (0x3a5ba0). Refer to `DCM_parameter_node`
+    /// (0x39ab40).
+    parameter_node = "_ZN16dimension_system14parameter_nodeEPvP6g_nodeP6d_node"
+        => equations::DCM_parameter_node:
+            fn(app_ptr: *mut c_void, gn: *mut ffi::g_node, dn: *mut ffi::d_node) -> *mut ffi::p_node;
+    /// `dimension_system::parameter_node(void *, d_node *, DCM_constraint_end)` (0x3a5db0). Refer to
+    /// `DCM_parameter_node_at_end` (0x39ab50).
+    parameter_node_at_end = "_ZN16dimension_system14parameter_nodeEPvP6d_node18DCM_constraint_end"
+        => equations::DCM_parameter_node_at_end:
+            fn(app_ptr: *mut c_void, dn: *mut ffi::d_node, constraint_end: ffi::DCM_constraint_end) -> *mut ffi::p_node;
 }

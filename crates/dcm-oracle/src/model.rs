@@ -42,6 +42,48 @@ pub struct Dimension {
     pub geometry: Vec<u32>,
 }
 
+/// One variable (v node) of the model.
+#[derive(Clone, PartialEq, Debug)]
+pub struct Variable {
+    /// The id of the dimension of the variable, or `None` for a free variable
+    pub dimension: Option<u32>,
+    /// The value: the answer of `variable_start_value`, or the last value of `variable_new_value`
+    pub value: f64,
+}
+
+/// One p node of the model.
+#[derive(Clone, PartialEq, Debug)]
+pub struct Parameter {
+    /// The id of the dimension
+    pub dimension: u32,
+    /// The id of the geometry of `DCM_parameter_node`, or `None` for `DCM_parameter_node_at_end`
+    pub geometry: Option<u32>,
+    /// The `DCM_constraint_end` value of `DCM_parameter_node_at_end`
+    pub end: i32,
+}
+
+/// One equation (e node) of the model, with the residual r = k + Σ c·x.
+#[derive(Clone, PartialEq, Debug)]
+pub struct Equation {
+    /// The `DCM_e_type` value
+    pub e_type: i32,
+    /// The constant k
+    pub constant: f64,
+    /// The ids of the terms, in the sequence of the scenario
+    pub terms: Vec<u32>,
+}
+
+/// One term of an equation.
+#[derive(Clone, PartialEq, Debug)]
+pub struct Term {
+    /// The id of the equation
+    pub equation: u32,
+    /// The id of the variable, the geometry, or the p node
+    pub node: u32,
+    /// The coefficient c
+    pub coefficient: f64,
+}
+
 /// One node of the model.
 #[derive(Clone, PartialEq, Debug)]
 pub enum Node {
@@ -49,6 +91,14 @@ pub enum Node {
     Geometry(Shape),
     /// A dimension or a constraint
     Dimension(Dimension),
+    /// A variable
+    Variable(Variable),
+    /// A p node
+    Parameter(Parameter),
+    /// An equation
+    Equation(Equation),
+    /// A term of an equation
+    Term(Term),
 }
 
 /// The data of the application, by id.
@@ -62,6 +112,9 @@ pub struct Model {
     geometry_order: Vec<u32>,
     /// The ids of the dimensions, in the sequence of the scenario
     dimension_order: Vec<u32>,
+    /// The ids of the variables, the p nodes, the equations, and the terms, in this sequence. In each group, the
+    /// sequence of the scenario
+    equation_order: Vec<u32>,
 }
 
 impl Model {
@@ -109,7 +162,82 @@ impl Model {
                 model.answers.insert((spec.id, name.clone()), answer.clone());
             }
         }
+        model.add_equations(scenario)?;
         Ok(model)
+    }
+
+    /// Add the variables, the p nodes, the equations, and the terms of a scenario. O(n) in these nodes.
+    fn add_equations(&mut self, scenario: &Scenario) -> Result<(), Error> {
+        let dimension = |model: &Self, id: u32, owner: u32| -> Result<(), Error> {
+            if matches!(model.nodes.get(&id), Some(Node::Dimension(_))) {
+                Ok(())
+            } else {
+                Err(Error::new(format!(
+                    "the node {owner} refers to {id}, which is not a dimension of the scenario"
+                )))
+            }
+        };
+        for spec in &scenario.variables {
+            if let Some(d) = spec.dimension {
+                dimension(self, d, spec.id)?;
+            }
+            let variable = Variable {
+                dimension: spec.dimension,
+                value: spec.value,
+            };
+            self.insert(spec.id, Node::Variable(variable))?;
+            self.equation_order.push(spec.id);
+        }
+        for spec in &scenario.parameters {
+            dimension(self, spec.dimension, spec.id)?;
+            let end = match (&spec.geometry, &spec.end) {
+                (Some(g), None) if matches!(self.nodes.get(g), Some(Node::Geometry(_))) => 0,
+                (None, Some(end)) => end.resolve_int("DCM_constraint_end")?,
+                _ => {
+                    return Err(Error::new(format!(
+                        "the p node {} must have a geometry of the scenario or an end, not the two",
+                        spec.id
+                    )));
+                }
+            };
+            let parameter = Parameter {
+                dimension: spec.dimension,
+                geometry: spec.geometry,
+                end,
+            };
+            self.insert(spec.id, Node::Parameter(parameter))?;
+            self.equation_order.push(spec.id);
+        }
+        let mut terms = Vec::new();
+        for spec in &scenario.equations {
+            let equation = Equation {
+                e_type: spec.e_type.resolve_int("DCM_e_type")?,
+                constant: spec.constant,
+                terms: spec.terms.iter().map(|term| term.id).collect(),
+            };
+            self.insert(spec.id, Node::Equation(equation))?;
+            self.equation_order.push(spec.id);
+            terms.extend(spec.terms.iter().map(|term| (spec.id, term)));
+        }
+        for (equation, spec) in terms {
+            if !matches!(
+                self.nodes.get(&spec.node),
+                Some(Node::Variable(_) | Node::Geometry(_) | Node::Parameter(_))
+            ) {
+                return Err(Error::new(format!(
+                    "the term {} refers to {}. Give a variable, a geometry, or a p node",
+                    spec.id, spec.node
+                )));
+            }
+            let term = Term {
+                equation,
+                node: spec.node,
+                coefficient: spec.coefficient,
+            };
+            self.insert(spec.id, Node::Term(term))?;
+            self.equation_order.push(spec.id);
+        }
+        Ok(())
     }
 
     /// Add a node with a new id.
@@ -193,6 +321,83 @@ impl Model {
         }
     }
 
+    /// Return the ids of the step `add_all`: the geometries, the dimensions, the variables, the p nodes, the
+    /// equations, and the terms. O(n) in the nodes.
+    #[must_use]
+    pub fn add_order(&self) -> Vec<u32> {
+        self.geometry_order
+            .iter()
+            .chain(&self.dimension_order)
+            .chain(&self.equation_order)
+            .copied()
+            .collect()
+    }
+
+    /// Return the mutable variable `id`.
+    ///
+    /// # Errors
+    ///
+    /// If `id` is not a variable.
+    pub fn variable_mut(&mut self, id: u32) -> Result<&mut Variable, String> {
+        match self.nodes.get_mut(&id) {
+            Some(Node::Variable(variable)) => Ok(variable),
+            _ => Err(format!("app#{id} is not a variable of the model")),
+        }
+    }
+
+    /// Return the equation `id`.
+    ///
+    /// # Errors
+    ///
+    /// If `id` is not an equation.
+    pub fn equation(&self, id: u32) -> Result<&Equation, String> {
+        match self.nodes.get(&id) {
+            Some(Node::Equation(equation)) => Ok(equation),
+            _ => Err(format!("app#{id} is not an equation of the model")),
+        }
+    }
+
+    /// Return the term `id`.
+    ///
+    /// # Errors
+    ///
+    /// If `id` is not a term.
+    pub fn term(&self, id: u32) -> Result<&Term, String> {
+        match self.nodes.get(&id) {
+            Some(Node::Term(term)) => Ok(term),
+            _ => Err(format!("app#{id} is not a term of the model")),
+        }
+    }
+
+    /// Return the residual r = k + Σ c·x of the equation `id`. O(n) in the terms.
+    ///
+    /// The value x of a variable is the value that `read` gives for its id, or else its value in the model. The value
+    /// x of a geometry is the radius of a circle, or the x coordinate of a point or of the point of a line, in the
+    /// model.
+    ///
+    /// # Errors
+    ///
+    /// If `id` is not an equation, or if a term is a p node, because the model gives no value x for a p node.
+    pub fn residual(&self, id: u32, read: impl Fn(u32) -> Option<f64>) -> Result<f64, String> {
+        let equation = self.equation(id)?;
+        let mut sum = equation.constant;
+        for &term_id in &equation.terms {
+            let term = self.term(term_id)?;
+            let x = match self.nodes.get(&term.node) {
+                Some(Node::Variable(variable)) => read(term.node).unwrap_or(variable.value),
+                Some(Node::Geometry(Shape::Circle { radius, .. })) => *radius,
+                Some(Node::Geometry(Shape::Point(point) | Shape::Line { point, .. })) => point[0],
+                _ => {
+                    return Err(format!(
+                        "the term {term_id} of the equation {id} is a p node, and the model gives no value for it"
+                    ));
+                }
+            };
+            sum += term.coefficient * x;
+        }
+        Ok(sum)
+    }
+
     /// Return the answer of the scenario for the callback `callback` on the node `id`.
     #[must_use]
     pub fn answer(&self, id: u32, callback: &str) -> Option<&EnumValue> {
@@ -252,6 +457,47 @@ mod tests {
         assert_eq!(model.shape(1).unwrap(), &Shape::Point([10.0, -1.0]));
         assert_eq!(model.shape(2).unwrap().values(), vec![11.0, 0.0, 0.0, -1.0]);
         assert!(model.apply_transform(3, &m).is_err());
+    }
+
+    #[test]
+    fn a_model_with_equations_gives_its_add_order_and_residual() {
+        let scenario = Scenario::from_json(
+            r#"{ "name": "t",
+                "geometry": [ { "id": 1, "point": [2, 0] }, { "id": 2, "circle": { "center": [0, 0], "radius": 3 } } ],
+                "dimensions": [ { "id": 3, "type": "DCM_DISTANCE", "geometry": [1, 2] } ],
+                "variables": [ { "id": 4, "value": 5 }, { "id": 5, "dimension": 3 } ],
+                "parameters": [ { "id": 6, "dimension": 3, "geometry": 1 }, { "id": 7, "dimension": 3, "end": 1 } ],
+                "equations": [ { "id": 8, "type": "DCM_NON_LINEAR_EQUATION", "constant": 1,
+                    "terms": [ { "id": 9, "node": 4, "coefficient": 2 }, { "id": 10, "node": 2, "coefficient": -1 } ] } ],
+                "steps": [] }"#,
+        )
+        .unwrap();
+        let model = Model::from_scenario(&scenario).unwrap();
+        assert_eq!(model.add_order(), vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
+        assert_eq!(model.equation(8).unwrap().e_type, 1);
+        // r = 1 + 2·5 − 1·3 with the model value, and r = 1 + 2·4 − 3 with the value that `read` gives.
+        assert_eq!(model.residual(8, |_| None), Ok(8.0));
+        assert_eq!(model.residual(8, |id| (id == 4).then_some(4.0)), Ok(6.0));
+        assert!(model.residual(9, |_| None).is_err());
+    }
+
+    #[test]
+    fn bad_equation_models_are_errors() {
+        let bad = [
+            r#"{ "name": "t", "geometry": [ { "id": 1, "point": [0, 0] } ],
+                "variables": [ { "id": 2, "dimension": 1 } ], "steps": [] }"#,
+            r#"{ "name": "t", "geometry": [ { "id": 1, "point": [0, 0] }, { "id": 2, "point": [1, 0] } ],
+                "dimensions": [ { "id": 3, "type": "DCM_DISTANCE", "geometry": [1, 2] } ],
+                "parameters": [ { "id": 4, "dimension": 3, "geometry": 1, "end": 1 } ], "steps": [] }"#,
+            r#"{ "name": "t", "geometry": [ { "id": 1, "point": [0, 0] } ],
+                "equations": [ { "id": 2, "terms": [ { "id": 3, "node": 7 } ] } ], "steps": [] }"#,
+        ];
+        for text in bad {
+            assert!(
+                Model::from_scenario(&Scenario::from_json(text).unwrap()).is_err(),
+                "{text}"
+            );
+        }
     }
 
     #[test]

@@ -116,15 +116,15 @@ unsafe fn original_members(s: *const u8, ids: &HashMap<usize, u32>) -> Members {
 }
 
 /// Make the subdiagram of the original after the pre-resolve stage of `file`, call `steps` with it, and return the
-/// result. `None` if the original is not available.
+/// result. `None` if the original is not available. The seed is the line 2.
 fn original_probe<R>(file: &str, steps: impl FnOnce(&Locator, *mut u8, &HashMap<usize, u32>) -> R) -> Option<R> {
-    original_probe_at(file, SEED, steps)
+    original_probe_of(file, SEED, steps)
 }
 
 /// [`original_probe`] with the seed of the scenario id `seed`.
-fn original_probe_at<R>(
+fn original_probe_of<R>(
     file: &str,
-    seed: u32,
+    seed_id: u32,
     steps: impl FnOnce(&Locator, *mut u8, &HashMap<usize, u32>) -> R,
 ) -> Option<R> {
     let oracle = acquire().expect("open the original library")?;
@@ -141,7 +141,7 @@ fn original_probe_at<R>(
                 .filter_map(|id| hook.node(id).map(|node| (node.addr(), id)))
                 .collect();
             let ds = hook.ds().cast::<c_void>();
-            let seed_node = hook.node(seed).expect("the seed node");
+            let seed = hook.node(seed_id).expect("the seed node");
             // SAFETY: the system and its run are active during the hook. The signatures come from the decompiled
             // text. The subdiagram has the size and the alignment of the `operator new` of `seek_numerical`.
             unsafe {
@@ -156,12 +156,12 @@ fn original_probe_at<R>(
                 let p = partitions
                     .iter()
                     .copied()
-                    .find(|&p| original_lists(p, id_of).unknown.contains(&seed))
+                    .find(|&p| original_lists(p, id_of).unknown.contains(&seed_id))
                     .expect("a partition holds the seed");
                 let s = alloc_zeroed(Layout::from_size_align(SUBDIAGRAM_SIZE, 16).expect("a layout"));
                 let constructor: unsafe extern "C" fn(*mut u8, *mut c_void, *mut c_void, bool) =
                     locator.function(CONSTRUCTOR).expect("the constructor");
-                constructor(s, p, seed_node, false);
+                constructor(s, p, seed, false);
                 let out = steps(locator, s, &ids);
                 // `clean_up_nodes` erases the internal d nodes before the delete (refer to the module text).
                 functions.prepare_for_delete(ds);
@@ -172,13 +172,14 @@ fn original_probe_at<R>(
     Some(out)
 }
 
-/// Make the subdiagram of the port after the pre-resolve stage of `file`, and call `steps` with it.
+/// Make the subdiagram of the port after the pre-resolve stage of `file`, and call `steps` with it. The seed is the
+/// line 2.
 fn port_probe<R>(file: &str, steps: impl FnOnce(&mut System<PortApp>, &mut Subdiagram) -> R) -> R {
-    port_probe_at(file, SEED, steps)
+    port_probe_of(file, SEED, steps)
 }
 
-/// [`port_probe`] with the seed of the scenario id `seed`.
-fn port_probe_at<R>(file: &str, seed: u32, steps: impl FnOnce(&mut System<PortApp>, &mut Subdiagram) -> R) -> R {
+/// [`port_probe`] with the seed of the scenario id `seed_id`.
+fn port_probe_of<R>(file: &str, seed_id: u32, steps: impl FnOnce(&mut System<PortApp>, &mut Subdiagram) -> R) -> R {
     let scenario = scenario(file);
     let (run, out) = PortRunner
         .run_with(&scenario, |system| {
@@ -188,15 +189,15 @@ fn port_probe_at<R>(file: &str, seed: u32, steps: impl FnOnce(&mut System<PortAp
                 assert!(system.prepare(p, 6, false));
                 assert!(system.prepare_for_resolve(p, &[]));
             }
-            let seed_node = system
+            let seed = system
                 .g_nodes
                 .iter()
                 .find(|(_, g)| {
-                    app_id(std::ptr::without_provenance(system.geometries[g.geometry].app.addr())) == Some(seed)
+                    app_id(std::ptr::without_provenance(system.geometries[g.geometry].app.addr())) == Some(seed_id)
                 })
                 .map(|(id, _)| id)
                 .expect("the seed node");
-            let mut s = Subdiagram::new(seed_node, false);
+            let mut s = Subdiagram::new(seed, false);
             steps(system, &mut s)
         })
         .expect("run the scenario on the port");
@@ -468,7 +469,7 @@ fn the_steps_before_process_for_resolve_agree() {
             assert!(!system.not_resolvable(s));
             system.regenerate_required_parametrics(s);
             system.estimate_size(s);
-            s.re_order_nodes();
+            system.re_order_nodes(s);
             system.store_transform_substitutions(s);
             let any_singular = s.g.iter().any(|r| system.numerically_singular(r.node, s));
             let moved = system.move_help_points(s, true);
@@ -660,7 +661,7 @@ fn port_steps_to_process(system: &mut System<PortApp>, s: &mut Subdiagram) -> bo
     assert!(!system.not_resolvable(s));
     system.regenerate_required_parametrics(s);
     system.estimate_size(s);
-    s.re_order_nodes();
+    system.re_order_nodes(s);
     system.store_transform_substitutions(s);
     s.state = 0;
     system.process_for_resolve(s, PARAMETERS[6] != 0)
@@ -1064,7 +1065,7 @@ const OVER_DEFINED_RANK: (i32, i32, u64) = (2, 0, 0x3fe1_8eca_ee8c_49c4);
 fn the_trial_path_of_the_over_defined_point_agrees() {
     const FILE: &str = "k2c_over_defined";
     const POINT: u32 = 4;
-    let Some(facts) = original_probe_at(FILE, POINT, |locator, s, _| {
+    let Some(facts) = original_probe_of(FILE, POINT, |locator, s, _| {
         // SAFETY: the subdiagram is constructed.
         unsafe {
             assert_eq!(original_steps_to_process(locator, s), 1);
@@ -1073,7 +1074,7 @@ fn the_trial_path_of_the_over_defined_point_agrees() {
     }) else {
         return;
     };
-    let port = port_probe_at(FILE, POINT, |system, s| {
+    let port = port_probe_of(FILE, POINT, |system, s| {
         assert!(port_steps_to_process(system, s));
         assert_eq!((s.n, s.m), (2, 3));
         port_trial_path(system, s)
@@ -1831,4 +1832,57 @@ fn the_numeric_compute_steps_agree() {
         }
         assert_eq!(port, original, "{file}: the numeric compute steps");
     }
+}
+
+/// The scenario with a subdiagram that has no fixed neighbour, and the scenario id of its seed. `seek_numerical` gives
+/// the point 5 to the constructor (0xabd7d0) with the flag 0 (measured with `gdb`).
+const NO_FIXED_NEIGHBOUR: (&str, u32) = ("k2_over_defined_point", 5);
+
+/// The facts of a subdiagram after `re_order_nodes` and `process_for_resolve`: the members, the bits of the centre
+/// (+288, +296), the result of `process_for_resolve`, the dwords of [`COUNTS`], and the records and the rows.
+type NoFixedFacts = (Members, [u64; 2], bool, [i32; 5], Records);
+
+/// `re_order_nodes` (0xaa94b0) and `process_for_resolve(false)` (0xac7e40) of the port give the facts of the original
+/// for the subdiagram of the points 6 and 5, which has no fixed neighbour. Only the concentric loop and the circle
+/// loop of `re_order_nodes` run. The two points are at the same distance 0.5 from the centre (10.5, 0), thus the order
+/// 6, 5 stays: the probe cannot show a move of a node.
+#[test]
+fn re_order_nodes_with_no_fixed_neighbour_agrees() {
+    let (file, seed) = NO_FIXED_NEIGHBOUR;
+    let Some(original) = original_probe_of(file, seed, |locator, s, ids| {
+        // SAFETY: the subdiagram is constructed. The record arrays and their counts come from it.
+        unsafe {
+            let result = original_steps_to_process(locator, s) != 0;
+            let facts: NoFixedFacts = (
+                original_members(s, ids),
+                [read::<u64>(s, 288), read::<u64>(s, 296)],
+                result,
+                COUNTS.map(|o| read::<i32>(s, o)),
+                original_records(s, ids, locator.at(0)),
+            );
+            facts
+        }
+    }) else {
+        return;
+    };
+    let port: NoFixedFacts = port_probe_of(file, seed, |system, s| {
+        let result = port_steps_to_process(system, s);
+        let centre = s.size.map(|size| size.centre).expect("the sizes");
+        let counts = [s.n, s.m, s.side, s.fixed_components, s.non_rigid];
+        let members = port_members(system, s);
+        (
+            members,
+            [centre.x.to_bits(), centre.y.to_bits()],
+            result,
+            counts,
+            port_records(system, s),
+        )
+    });
+    eprintln!("{file}: original {original:?}\n{file}: port     {port:?}");
+    assert_eq!(port, original, "{file}: the steps with no fixed neighbour");
+    assert_eq!(
+        (original.0.g.as_slice(), original.0.fixed.len()),
+        ([6, 5].as_slice(), 0)
+    );
+    assert_eq!(original.3, [4, 1, 4, 0, 0]);
 }

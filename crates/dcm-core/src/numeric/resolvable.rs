@@ -110,7 +110,7 @@ impl<F: Application> System<F> {
         }
         self.regenerate_required_parametrics(s);
         self.estimate_size(s);
-        s.re_order_nodes();
+        self.re_order_nodes(s);
         self.store_transform_substitutions(s);
         // Slot 1808 (`set_set_status`) of each member of the types 7 to 9.
         assert!(
