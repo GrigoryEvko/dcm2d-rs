@@ -10,7 +10,6 @@ use std::collections::HashSet;
 
 use dcm_frustum::app::Application;
 
-use super::params::SubResolvabilityParameters;
 use super::scales::{DerivativeScales, SubdiagramSize, subdiagram_size};
 use crate::model::arena::Id;
 use crate::model::kinds::GeometryKind;
@@ -54,10 +53,33 @@ pub struct NumericG {
 
 /// `DCM2_numeric_v` (88 bytes): a v record of a subdiagram, in the array at +72. `DCM2_numeric_v::set_v_node` writes
 /// the v node. In the slice each v node is a d node.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, PartialEq, Eq, Debug)]
 pub struct NumericV {
     /// The v node (+0)
     pub node: Id<DNode>,
+    /// The status of each row (`DCM2_numeric_v_status`, the count at +16 and the vector at +24)
+    pub statuses: Vec<i32>,
+}
+
+impl NumericV {
+    /// The status that `set_v_node` and `set_nrows` (0x74e590) give to each new row.
+    pub const NEW_ROW: i32 = 3;
+
+    /// `DCM2_numeric_v::set_v_node(node)` (0x74e1e0) on a new record: the record gets the node and one row with the
+    /// status 3.
+    #[must_use]
+    pub fn new(node: Id<DNode>) -> Self {
+        Self {
+            node,
+            statuses: vec![Self::NEW_ROW],
+        }
+    }
+
+    /// `DCM2_numeric_v::any_nv_status_equal(status)` (0x74e3d0): `true` if a row has the status. O(r) in the rows.
+    #[must_use]
+    pub fn any_status_equal(&self, status: i32) -> bool {
+        self.statuses.contains(&status)
+    }
 }
 
 /// `DCM2_subdiagram` (0xE58 bytes). The fields are in the order of their offsets.
@@ -92,6 +114,12 @@ pub struct Subdiagram {
     pub params_374: bool,
     /// The byte +375: the byte 0 of the parameters of `resolvable`
     pub params_375: bool,
+    /// The byte +356: `not_resolvable` sets it for a v record with a minimum (slot 976, `is_a_minimum`)
+    pub minimum: bool,
+    /// The byte +144: `resolvable` sets it if a member is numerically singular (`DCM2_g_node::numerically_singular`)
+    pub numerically_singular: bool,
+    /// The state (+196): `resolvable` writes 0 before `move_help_points`, and gives the last value as its result
+    pub state: i32,
 }
 
 impl Subdiagram {
@@ -117,6 +145,9 @@ impl Subdiagram {
             linear_inequalities: false,
             params_374: false,
             params_375: false,
+            minimum: false,
+            numerically_singular: false,
+            state: 0,
         }
     }
 
@@ -181,7 +212,7 @@ impl<F: Application> System<F> {
         let mut walk = MemberWalk::default();
         self.member_next(&mut walk, s.seed, None);
         s.g = walk.members.iter().rev().map(|&node| NumericG { node }).collect();
-        s.v = walk.v.iter().rev().map(|&node| NumericV { node }).collect();
+        s.v = walk.v.iter().rev().map(|&node| NumericV::new(node)).collect();
         s.fixed = walk.fixed.iter().rev().map(|&node| NumericG { node }).collect();
         // The flagged nodes at +3248 get the d nodes for which slot 656 is true. The slice has no such d node.
         s.renormalised = Vec::new();
@@ -343,36 +374,6 @@ impl<F: Application> System<F> {
         s.size = Some(size);
     }
 
-    /// The first steps of `DCM2_subdiagram::resolvable(&estimate, params, collect)` (0xaca400) through
-    /// `not_resolvable`.
-    ///
-    /// 1. Set the diagnostic mode (+177), and copy the parameter bytes 2 and 0 to +374 and +375.
-    /// 2. If `collect` is set: `collect_members` (slot 96) and `process_members`.
-    /// 3. Clear +357. Set +372 if a v record is a linear inequality (`contains_linear_inequalities_in_v_array`). The
-    ///    slice has no inequality.
-    ///
-    /// The measured path of the two numeric scenarios continues: `not_resolvable` is false, then `estimate_size`,
-    /// `re_order_nodes`, `process_for_resolve`, and with n = m = 4 and +374 set, `quick_resolvable` is false. Then the
-    /// trial path (a state cache, `jiggle_and_restart(1.0)`, the pre-solve, and `matrix_rank`) adds m to the counter at
-    /// +2368 of the object at +2696 of the system (`tests/subdiagram.rs` of `dcm-oracle`).
-    ///
-    /// # Panics
-    ///
-    /// At `DCM2_subdiagram::not_resolvable` (0xab9bb0), which comes with task N.3, and for the panics of
-    /// `collect_members` and `process_members`.
-    pub fn subdiagram_resolvable(&self, s: &mut Subdiagram, params: &SubResolvabilityParameters, collect: bool) -> i32 {
-        s.diagnostic = true;
-        s.params_374 = params.0[2];
-        s.params_375 = params.0[0];
-        if collect {
-            self.collect_members(s);
-            s.flag_357 = self.process_members(s);
-        }
-        s.flag_357 = false;
-        s.linear_inequalities = false;
-        panic!("DCM2_subdiagram::not_resolvable (0xab9bb0) comes with task N.3")
-    }
-
     /// `DCM2_subdiagram::process_members(null)` (0xaa7a30) for the slice. The result is the byte +357.
     ///
     /// The function sets +357. With the constructor flag (+176), a v node with slot 7 and a renormalised node (slot
@@ -431,7 +432,7 @@ impl<F: Application> System<F> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::system::test_app::{Shape, TestApp};
     use dcm_types::AppPtr;
@@ -439,7 +440,7 @@ mod tests {
 
     /// The model of `n3_angle_lines_numerical_free` after the preparation, with the backdoor `all_numerical`: the fixed
     /// line 1, the line 2, the point 3, and the fixed point 4.
-    fn free_angle_lines() -> (System<TestApp>, [Id<GNode>; 4], Vec<Id<DNode>>) {
+    pub(crate) fn free_angle_lines() -> (System<TestApp>, [Id<GNode>; 4], Vec<Id<DNode>>) {
         let (mut s, g, d) = free_angle_lines_without_backdoor();
         s.globals.all_numerical = true;
         (s, g, d)
@@ -524,25 +525,6 @@ mod tests {
         sub.re_order_nodes();
         assert_eq!(sub, before);
         assert!(s.process_members(&sub));
-    }
-
-    #[test]
-    fn resolvable_collects_the_members_and_stops_at_not_resolvable() {
-        let (s, [_, l2, ..], _) = free_angle_lines();
-        let mut sub = Subdiagram::new(l2, false);
-        let params = SubResolvabilityParameters::global(true, false, false);
-        let stop = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            s.subdiagram_resolvable(&mut sub, &params, true)
-        }));
-        let text = stop
-            .expect_err("not_resolvable is open")
-            .downcast_ref::<&str>()
-            .map(ToString::to_string)
-            .unwrap_or_default();
-        assert!(text.contains("0xab9bb0"), "{text}");
-        assert!(sub.diagnostic && !sub.flag_357);
-        assert_eq!((sub.params_374, sub.params_375), (params.0[2], params.0[0]));
-        assert_eq!((sub.g.len(), sub.v.len(), sub.fixed.len()), (2, 4, 2));
     }
 
     /// Without the backdoor, `g_hit` of a fixed node is false: the walk stops at the fixed seed.
