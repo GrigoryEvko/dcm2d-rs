@@ -1,4 +1,4 @@
-//! The C++ methods of `dimension_system` that call the core: the 29 of the 50 COMSOL imports that the core supports,
+//! The C++ methods of `dimension_system` that call the core: the 33 of the 50 COMSOL imports that the core supports,
 //! and 5 more symbols of the original for the test oracle (the second names of the constructors and the destructor,
 //! the constructors with two resolution values, and `evaluate`).
 //!
@@ -8,7 +8,7 @@
 use core::ffi::{c_int, c_void};
 
 use dcm_capi::frustum::CApp;
-use dcm_capi::{balance, edit, equations, query, solve, system};
+use dcm_capi::{balance, edit, equations, patterns, query, solve, system};
 use dcm_core::manager::Resolutions;
 use dcm_core::system::System;
 use dcm_types::enums::{EvaluationType, SolvingMode};
@@ -276,6 +276,21 @@ forward! {
     /// `dimension_system::add_r(void *, g_node *)` (0x39fe60). Refer to `DCM_add_r` (0x39a7f0).
     add_r = "_ZN16dimension_system5add_rEPvP6g_node"
         => edit::DCM_add_r: fn(app_ptr: *mut c_void, gn: *mut ffi::g_node) -> *mut ffi::r_node;
+    /// `dimension_system::add_pattern(void *, g_node *)` (0x3a1230). Refer to `DCM_add_pattern` (0x39a8a0).
+    add_pattern = "_ZN16dimension_system11add_patternEPvP6g_node"
+        => patterns::DCM_add_pattern: fn(app_ptr: *mut c_void, gn: *mut ffi::g_node) -> *mut ffi::g_node;
+    /// `dimension_system::add_pattern_2d(void *, g_node *, g_node *)` (0x3a13f0). Refer to `DCM_add_pattern_2d`
+    /// (0x39a8b0).
+    add_pattern_2d = "_ZN16dimension_system14add_pattern_2dEPvP6g_nodeS2_"
+        => patterns::DCM_add_pattern_2d:
+            fn(app_ptr: *mut c_void, gn1: *mut ffi::g_node, gn2: *mut ffi::g_node) -> *mut ffi::g_node;
+    /// `dimension_system::add_relative_transform(void *)` (0x39d210). Refer to `DCM_add_relative_transform`
+    /// (0x39a6d0).
+    add_relative_transform = "_ZN16dimension_system22add_relative_transformEPv"
+        => patterns::DCM_add_relative_transform: fn(app_ptr: *mut c_void) -> *mut ffi::g_node;
+    /// `dimension_system::add_copy_g(void *, g_node *)` (0x39cdd0). Refer to `DCM_add_copy_g` (0x39a6b0).
+    add_copy_g = "_ZN16dimension_system10add_copy_gEPvP6g_node"
+        => patterns::DCM_add_copy_g: fn(app_ptr: *mut c_void, gn: *mut ffi::g_node) -> *mut ffi::g_node;
     /// `dimension_system::fix(g_node *)` (0x3a5fc0). Refer to `DCM_fix` (0x39ab60).
     fix = "_ZN16dimension_system3fixEP6g_node" => edit::DCM_fix: fn(gn: *mut ffi::g_node);
     /// `dimension_system::erase(g_node *)` (0x3a1fb0). Refer to `DCM_erase_g` (0x39a910).

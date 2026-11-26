@@ -1,4 +1,4 @@
-//! A stub for each of the 21 methods of the 50 COMSOL imports that the core does not support. A stub writes the name of
+//! A stub for each of the 17 methods of the 50 COMSOL imports that the core does not support. A stub writes the name of
 //! its method to the standard error stream and stops the process. Thus no stub can give an incorrect result.
 //!
 //! The C wrapper of each of these methods is a stub of `dcm-capi` too. A test of this module makes sure of that fact.
@@ -41,10 +41,6 @@ macro_rules! stubs {
 }
 
 stubs! {
-    /// `dimension_system::add_copy_g(void *, g_node *)` (0x39cdd0).
-    add_copy_g = "_ZN16dimension_system10add_copy_gEPvP6g_node",
-        "dimension_system::add_copy_g(void *, g_node *)", "DCM_add_copy_g":
-        fn(app_ptr: *mut c_void, gn: *mut ffi::g_node) -> *mut ffi::g_node;
     /// `dimension_system::add_d(void *, p_node *, p_node *)` (0x39fc50).
     add_dp = "_ZN16dimension_system5add_dEPvP6p_nodeS2_",
         "dimension_system::add_d(void *, p_node *, p_node *)", "DCM_add_dp":
@@ -61,22 +57,10 @@ stubs! {
     add_v_to_e = "_ZN16dimension_system10add_v_to_eEPvP6e_nodeP6v_node",
         "dimension_system::add_v_to_e(void *, e_node *, v_node *)", "DCM_add_v_to_e":
         fn(app_ptr: *mut c_void, en: *mut ffi::e_node, vn: *mut ffi::v_node) -> c_int;
-    /// `dimension_system::add_pattern(void *, g_node *)` (0x3a1230).
-    add_pattern = "_ZN16dimension_system11add_patternEPvP6g_node",
-        "dimension_system::add_pattern(void *, g_node *)", "DCM_add_pattern":
-        fn(app_ptr: *mut c_void, gn: *mut ffi::g_node) -> *mut ffi::g_node;
-    /// `dimension_system::add_pattern_2d(void *, g_node *, g_node *)` (0x3a13f0).
-    add_pattern_2d = "_ZN16dimension_system14add_pattern_2dEPvP6g_nodeS2_",
-        "dimension_system::add_pattern_2d(void *, g_node *, g_node *)", "DCM_add_pattern_2d":
-        fn(app_ptr: *mut c_void, gn1: *mut ffi::g_node, gn2: *mut ffi::g_node) -> *mut ffi::g_node;
     /// `dimension_system::add_spline_g(void *, DCM_bs_data *, DCM_bs_status *)` (0x39cf90).
     add_spline_g = "_ZN16dimension_system12add_spline_gEPvP11DCM_bs_dataP13DCM_bs_status",
         "dimension_system::add_spline_g(void *, DCM_bs_data *, DCM_bs_status *)", "DCM_add_spline_g":
         fn(app_ptr: *mut c_void, bs_data: *mut ffi::DCM_bs_data, bs_status: *mut ffi::DCM_bs_status) -> *mut ffi::g_node;
-    /// `dimension_system::add_relative_transform(void *)` (0x39d210).
-    add_relative_transform = "_ZN16dimension_system22add_relative_transformEPv",
-        "dimension_system::add_relative_transform(void *)", "DCM_add_relative_transform":
-        fn(app_ptr: *mut c_void) -> *mut ffi::g_node;
     /// `dimension_system::erase(e_node *)` (0x3a25b0).
     erase_e = "_ZN16dimension_system5eraseEP6e_node", "dimension_system::erase(e_node *)", "DCM_erase_e":
         fn(en: *mut ffi::e_node);
@@ -149,10 +133,10 @@ mod tests {
 
     /// Each stub has its own symbol, and the count agrees with the module documentation.
     #[test]
-    fn twenty_one_different_symbols() {
+    fn seventeen_different_symbols() {
         let mut symbols: Vec<&str> = STUBS.iter().map(|stub| stub.symbol).collect();
         symbols.sort_unstable();
         symbols.dedup();
-        assert_eq!(symbols.len(), 21);
+        assert_eq!(symbols.len(), 17);
     }
 }

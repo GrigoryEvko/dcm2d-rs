@@ -43,22 +43,6 @@ pub unsafe extern "C" fn DCM_add_conic_g(
 ) -> *mut ffi::g_node {
     crate::not_implemented("DCM_add_conic_g")
 }
-/// `DCM_add_copy_g` calls `dimension_system::add_copy_g(void *, g_node *)`.
-///
-/// - Return type: the wrapped method: the MSVC name of the same method in the DLL
-/// - Argument order: single class: the System V order is the position order
-///
-/// # Safety
-///
-/// Each pointer argument must be valid in the contract of the original library.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn DCM_add_copy_g(
-    ds: *mut ffi::dimension_system,
-    app_ptr: *mut core::ffi::c_void,
-    gn: *mut ffi::g_node,
-) -> *mut ffi::g_node {
-    crate::not_implemented("DCM_add_copy_g")
-}
 /// `DCM_add_dp` calls `dimension_system::add_d(void *, p_node *, p_node *)`.
 ///
 /// - Return type: the wrapped method: the MSVC name of the same method in the DLL
@@ -170,54 +154,6 @@ pub unsafe extern "C" fn DCM_add_p_to_e(
     pn: *mut ffi::p_node,
 ) -> core::ffi::c_int {
     crate::not_implemented("DCM_add_p_to_e")
-}
-/// `DCM_add_pattern` calls `dimension_system::add_pattern(void *, g_node *)`.
-///
-/// - Return type: the wrapped method: the MSVC name of the same method in the DLL
-/// - Argument order: single class: the System V order is the position order
-///
-/// # Safety
-///
-/// Each pointer argument must be valid in the contract of the original library.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn DCM_add_pattern(
-    ds: *mut ffi::dimension_system,
-    app_ptr: *mut core::ffi::c_void,
-    gn: *mut ffi::g_node,
-) -> *mut ffi::g_node {
-    crate::not_implemented("DCM_add_pattern")
-}
-/// `DCM_add_pattern_2d` calls `dimension_system::add_pattern_2d(void *, g_node *, g_node *)`.
-///
-/// - Return type: the wrapped method: the MSVC name of the same method in the DLL
-/// - Argument order: single class: the System V order is the position order
-///
-/// # Safety
-///
-/// Each pointer argument must be valid in the contract of the original library.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn DCM_add_pattern_2d(
-    ds: *mut ffi::dimension_system,
-    app_ptr: *mut core::ffi::c_void,
-    gn1: *mut ffi::g_node,
-    gn2: *mut ffi::g_node,
-) -> *mut ffi::g_node {
-    crate::not_implemented("DCM_add_pattern_2d")
-}
-/// `DCM_add_relative_transform` calls `dimension_system::add_relative_transform(void *)`.
-///
-/// - Return type: the wrapped method: the MSVC name of the same method in the DLL
-/// - Argument order: single class: the System V order is the position order
-///
-/// # Safety
-///
-/// Each pointer argument must be valid in the contract of the original library.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn DCM_add_relative_transform(
-    ds: *mut ffi::dimension_system,
-    app_ptr: *mut core::ffi::c_void,
-) -> *mut ffi::g_node {
-    crate::not_implemented("DCM_add_relative_transform")
 }
 /// `DCM_add_spline_g` calls `dimension_system::add_spline_g(void *, DCM_bs_data *, DCM_bs_status *)`.
 ///
