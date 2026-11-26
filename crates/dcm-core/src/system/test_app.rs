@@ -34,6 +34,8 @@ pub struct TestApp {
     pub dimensions: HashMap<usize, (DType, f64)>,
     /// The recorded callbacks
     pub log: RefCell<Vec<String>>,
+    /// The answer of `abort_dcm`
+    pub abort_answer: bool,
 }
 
 impl TestApp {
@@ -199,7 +201,12 @@ impl StatusOutput for TestApp {
     }
 }
 
-impl Control for TestApp {}
+impl Control for TestApp {
+    fn abort_dcm(&self, ds: AppPtr) -> bool {
+        self.record(format!("abort_dcm({})", ds.addr()));
+        self.abort_answer
+    }
+}
 
 #[cfg(test)]
 mod tests {

@@ -10,6 +10,7 @@
 
 pub mod dimension_edit;
 pub mod edit;
+pub mod manager;
 pub mod nodes;
 pub mod order;
 pub mod output;
@@ -49,6 +50,8 @@ pub struct Globals {
     pub linear_accuracy: f64,
     /// The last apply-transforms state of the output (`set_last_apply_transforms`)
     pub last_apply_state: ApplyState,
+    /// The sticky abort flag (+264): `DCM2_user_abort` writes the last answer of `abort_dcm`
+    pub abort_flag: bool,
 }
 
 impl Globals {
@@ -68,6 +71,7 @@ impl Globals {
             cache_status: 0,
             linear_accuracy,
             last_apply_state: ApplyState(0),
+            abort_flag: false,
         }
     }
 }
@@ -95,6 +99,8 @@ pub struct Partition {
     pub reset_locked: bool,
     /// The byte +2888: the last refresh was full (`set_full_cache_update_done`)
     pub full_update_done: bool,
+    /// The last-status selector (+2820): `tidy_up` writes it, and the output reads it
+    pub selector: bool,
 }
 
 impl Partition {
@@ -111,6 +117,7 @@ impl Partition {
             changed_status: 0,
             reset_locked: false,
             full_update_done: false,
+            selector: false,
         }
     }
 }
@@ -136,6 +143,15 @@ pub struct System<F> {
     pub partitions: Arena<Partition>,
     /// The main partition (manager +16)
     pub main: Id<Partition>,
+    /// The partition list of the manager (+24), from the head to the tail. The main partition is always in it.
+    pub partition_list: Vec<Id<Partition>>,
+    /// The application pointer of the dimension system: the argument of `abort_dcm`
+    pub ds_app: dcm_types::AppPtr,
+    /// The iteration count of a PGM solve (manager +2224). The constructor writes 0, and each `evaluate` and
+    /// `re_evaluate` writes 1. `DCM2_g_node::initialise` copies the statuses into the older slots only for 1.
+    pub pgm_solve_iteration: i32,
+    /// The result of the last evaluation (manager +1124)
+    pub last_result: dcm_types::enums::EvaluationType,
     /// The repartition stack (manager +2152): the partitions that `partition()` must divide again. The original
     /// pushes at the top and searches from the top. Never the main partition.
     pub repartition: Vec<Id<Partition>>,
@@ -175,6 +191,10 @@ impl<F: Application> System<F> {
                 .collect(),
             partitions,
             main,
+            partition_list: vec![main],
+            ds_app: dcm_types::AppPtr::NULL,
+            pgm_solve_iteration: 0,
+            last_result: dcm_types::enums::EvaluationType::NotEval,
             repartition: Vec::new(),
             cache_optimiser: None,
             app,
