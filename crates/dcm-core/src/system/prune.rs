@@ -233,8 +233,10 @@ impl<F: Application> System<F> {
     ///
     /// Interpretation: `any_found` is true if a COINCIDENT d node of `dimension_list` or `system_dimension_list`
     /// connects a point and a line. Its search `do_search` (0x419030) uses the type classes, which the port does not
-    /// have. The measured models with points, lines, and no circle (`k6_point_line_distance` and `k6_point_on_line`)
-    /// have such a d node, and the original does the test in them.
+    /// have. Measured with `abort_dcm`: the models with points, lines, no circle, and such a d node
+    /// (`k6_point_line_distance` and `k6_point_on_line`) get the test. A model with a fixed line and two points with
+    /// three distances, and no COINCIDENT, does not get it. A model with a line, a fixed circle, a point, and no
+    /// COINCIDENT gets it (the circle branch). The last two models were temporary probes, not scenario files.
     ///
     /// Not ported: the abort tests of `order_stacks` (decompiled line 415). They occur only with stacks of zero
     /// diamonds, which the measured models do not have. A node with a sub-list (slot 26, a set) adds its middles

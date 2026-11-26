@@ -319,6 +319,9 @@ fn probe(oracle: &Oracle, functions: &PartitionSteps, file: &str, solve: usize, 
 ///
 /// The first solve of `k2_not_consistent` has a node that fails. The lists agree after `resolve_geometries` and after
 /// the public call.
+///
+/// In `k7_lines_and_circle_abort`, the lists agree through `resolve_geometries`. Thus the different rotation of line 2
+/// in its first solve (`tests/port.rs`) comes from the compute.
 const CASES: &[Case] = &[
     ("r5b_line_angle", 4, &EVALUATE, [None, None]),
     ("r5b_point_on_line", 5, &EVALUATE, [None, None]),
@@ -343,6 +346,8 @@ const CASES: &[Case] = &[
     ("k6_r5_star", 9, &PRE_RESOLVE, [None, None]),
     ("k6_two_points", 9, &PRE_RESOLVE, [None, None]),
     ("k6_components_and_free", 8, &PRE_RESOLVE, [None, None]),
+    ("k7_lines_and_circle_abort", 5, &PRE_RESOLVE, [None, None]),
+    ("k7_lines_and_circle_abort", 5, &RE_EVALUATE, [None, None]),
 ];
 
 /// One probe of [`CASES`]: the file, the number of steps, the probe steps, and the first points for the lists and

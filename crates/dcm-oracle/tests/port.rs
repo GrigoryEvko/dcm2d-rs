@@ -52,16 +52,16 @@ const CREATION: usize = 2;
 /// solve.
 ///
 /// `k7_lines_and_circle_abort`: the abort tests of the first solve agree. Then the `transform` of line 2 has a
-/// different rotation. The same difference occurs in a play of the model without `DCM_OP_ABORT_ON`, thus it is not
-/// an abort test.
+/// different rotation. The same difference occurs in a play of the model without `DCM_OP_ABORT_ON`. The lists of the
+/// plan agree through `resolve_geometries` (`tests/lists.rs`), thus the cause is in the compute of the first solve.
 const KNOWN_DIFFERENCES: &[(&str, usize, &str)] = &[
     ("k7_lines_and_circle_abort", 366, LINE_ROTATION),
     ("k7_lines_and_circle_abort_with_queries", 376, LINE_ROTATION),
 ];
 
 /// The cause of the difference of `k7_lines_and_circle_abort`.
-const LINE_ROTATION: &str = "the rotation of the free line 2 in the first solve, with a point-circle distance to a \
-    fixed circle: not found yet (an open item after task K.7)";
+const LINE_ROTATION: &str = "the compute of the first solve gives a different rotation to the free line 2, after \
+    the point 4 with a distance to the fixed circle 3: an open item after task K.7";
 
 /// Play a scenario on the port, compare the log with the record, and panic with the first difference.
 ///
