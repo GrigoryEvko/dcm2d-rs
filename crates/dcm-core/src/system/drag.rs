@@ -6,8 +6,10 @@
 //! calls `reset(0)` before each drag, thus each partition starts with `e_status` 0 and takes the first-call path of
 //! `drag`: a new plan with the dragged geometries, a full compute, and an incremental compute.
 //!
-//! The port has the manager frame, the checkers, and the partition entry. The solve of a partition
-//! (`prepare_drag` and the steps after it) stops with the name of task K.5.
+//! The port has the manager frame, the checkers, the partition entry, and the first-call path of `drag` for points
+//! and lines with the drag type 0. The plan steps are in `drag_plan`, and the compute steps in `drag_compute`. The
+//! second call with one configuration (`e_status` 1, 2, or 3) and the other drag types stop with the name of task
+//! K.5.
 
 use dcm_frustum::app::Application;
 use dcm_types::enums::{DraggingResult, EvaluationType, SolvingMode};

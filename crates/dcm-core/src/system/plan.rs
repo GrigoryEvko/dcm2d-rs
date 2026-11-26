@@ -252,7 +252,8 @@ impl<F: Application> System<F> {
     /// The calls that do nothing for the slice, with the condition:
     ///
     /// - `process_simple_dependence_constraints`: no dependence constraint. The manager globals byte +247 is 0.
-    /// - `prepare_drag`, `apply_drag`, and the drag analyser: no drag (the last command is not 3 or 5).
+    /// - `prepare_drag`, `apply_drag`, and the drag analyser: only with a drag command (refer to
+    ///   [`Self::prepare_for_resolve_with`]).
     /// - Slot 3 of +3280: the pointer is null.
     /// - [`Self::pre_process_constraints`] (0x644050): ported, with the gates of its calls in its doc.
     ///   `replace_2d_patterns`: not read.
