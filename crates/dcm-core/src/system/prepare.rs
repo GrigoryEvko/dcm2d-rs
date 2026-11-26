@@ -19,6 +19,7 @@ use crate::model::list::{move_all, move_to_list, nodes_of};
 use crate::model::status::TStatus;
 use crate::model::transform::Transform2d;
 use crate::model::view::ApplyState;
+use crate::resolve::s_index::SIndex;
 
 /// The factor 0.2 of the linear accuracy of the partition constructor (the double at 0xb89f20).
 const ACCURACY_FACTOR: f64 = 0.2;
@@ -272,9 +273,13 @@ impl<F: Application> System<F> {
     /// `DCM2_g_node::initialise()` (slot 194, 0x5fa9b0) for a geometry node of the slice (notes sections 93.5,
     /// 110.2, and 113.2).
     ///
+    /// `DCM2_roots::reset` (0x948130, decompiled line 74) makes the roots vector [0], writes +40 = 0 and the byte
+    /// +48 = 1. The port writes `None` into the root: the plan of this solve did not compute it.
+    /// `set_s_index_by_value(0.0)` (0x901ee0, line 84) writes the value 0.0 and the case of `set_case_from_value`,
+    /// which is 2 for 0.0.
+    ///
     /// The fields that the port does not keep: geometry +372 bit 4 (`set_being_moved(false)`), +276, +296 to
-    /// +311, +328, +336, +360, +368, +376, +448 (−1), +456 (−1.0), +464, the roots (`DCM2_roots::reset`), and the
-    /// case of the s index data. The node data (slot 45, 0x5de470) writes its +16 = 0 and its +24 = `my_set`,
+    /// +311, +328, +336, +360, +368, +376, +448 (−1), +456 (−1.0), and +464. The node data (slot 45, 0x5de470) writes its +16 = 0 and its +24 = `my_set`,
     /// which is null for a partition list. A node of the slice has no p nodes. `modify_type_classes` (0xb32240)
     /// is true only if the types table has the status 1. Interpretation, not read: no writer of 1 runs before
     /// `initialise_nodes`, thus `create_new_type_classes` does not run.
@@ -302,11 +307,17 @@ impl<F: Application> System<F> {
         // Slot 29 (`set_status(1, false)`, 0x930f20), then slot 33 (`copy_status_to_computing_slots`, 0x9d6590).
         node.s_status[k] = UNRESOLVED;
         node.s_status = [node.s_status[k]; 3];
+        node.root = None;
         node.resolvable_type = 0;
         node.depth = -1;
         node.array_index = -1;
         // `set_s_index_by_value(0.0)` (0x901ee0) also sets bit 29 of +488. The mask of +488 that follows clears it.
-        node.s_index = 0.0;
+        let mut s = SIndex {
+            value: 0.0,
+            case: node.s_index_case,
+        };
+        s.set_case_from_value();
+        (node.s_index, node.s_index_case) = (s.value, s.case);
         node.heap_key = 0.0;
         node.sequence = -1;
         node.flags &= 0x8_0000;
@@ -330,9 +341,12 @@ impl<F: Application> System<F> {
     /// previous statuses get the current status. The flag word starts at 0 (no offset tree in the slice), and the
     /// rules of `set_identity` (0x400e90) and of the types 0, 2, and 43 set bit 0 and bit 8 again.
     ///
-    /// Open (not ported): `DCM2_dimension_data::initialise(g2 byte +138, a1)`, the flag word +228, slot 38
-    /// (`set_rigidity`), slot 52 (`activate(true)`), and slot 258 (`set_alignment(null)`). Slot 210
-    /// (`update_type_classes`, 0x2802a0) returns at once, because `modify_type_classes` is false.
+    /// Then slot 52 (`activate(true)`, 0x414b30), which activates the two bonds again, and slot 258
+    /// (`set_alignment(null)`, decompiled lines 68 and 69).
+    ///
+    /// Open (not ported): `DCM2_dimension_data::initialise(g2 byte +138, a1)`, the flag word +228, and slot 38
+    /// (`set_rigidity`). Slot 210 (`update_type_classes`, 0x2802a0) returns at once, because `modify_type_classes`
+    /// is false.
     fn initialise_d_node(&mut self, d: Id<DNode>) {
         let k = super::edit::status_slot(self.globals.apply_state.0);
         let iteration = self.solve_iteration;
@@ -355,6 +369,8 @@ impl<F: Application> System<F> {
             0 if k1 == GeometryKind::LINE && k2 == GeometryKind::LINE => node.flags |= 0x100,
             _ => {}
         }
+        self.activate(d);
+        self.set_alignment(d);
     }
 
     /// `DCM2_g_node::initialise_resolving_bias()` (0x5f5f80) and `DCM2_resolving_bias::initialise()` (0x8fc530): the
@@ -428,10 +444,11 @@ impl<F: Application> System<F> {
     /// - `mark_inequality_dependents` (0x72f430): the e list is empty.
     /// - `impose_pre_snap_position`: the manager globals byte +28 is 0.
     ///
-    /// The objects that the port does not keep: the level-1 heap (+224) and the undesirable heap (+232) with
-    /// their hash tables (+2832, +2848), the types tables, the direction alignment table, the internal freedom
-    /// list, the bytes +2534 and +2661, the dword +2824, and the manager globals byte +27. The resolve stage
-    /// makes its own heaps.
+    /// The new level-1 heap (+224) and the empty hash table of its objects (+2832): decompiled lines 44 to 70. The
+    /// port has no undesirable heap (+232) and no hash table +2848 (task K.5).
+    ///
+    /// The objects that the port does not keep: the types tables, the direction alignment table, the internal
+    /// freedom list, the bytes +2534 and +2661, the dword +2824, and the manager globals byte +27.
     pub fn initialise_nodes(&mut self, p: Id<Partition>, a1: bool) {
         let _ = a1;
         self.partitions[p].global_data.zero();
@@ -461,6 +478,10 @@ impl<F: Application> System<F> {
         data.biased = data
             .biased
             .wrapping_add(i32::try_from(biased).expect("a partition holds less than 2^31 nodes"));
+        let plan = &mut self.partitions[p].plan;
+        plan.level_1_heap = crate::model::heap::Heap::new();
+        plan.level_1_items = crate::model::arena::Arena::new();
+        plan.level_1_table.clear();
         self.partitions[p].plan_counter = 1;
         self.initialise_accuracies(p);
         self.partitions[p].global_data.types_table = 0;

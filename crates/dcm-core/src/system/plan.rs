@@ -815,6 +815,48 @@ mod tests {
         assert_eq!(m.s.g_nodes[m.ids[&2]].root, None);
     }
 
+    /// Two solves of the star. `tidy_up` (task S.3) writes `e_status` 1 after the compute (task S.2), and the test
+    /// writes it after the plan. The second `prepare` then moves the nodes back into `unknown_list`, and
+    /// `initialise_nodes` activates the passive bonds and resets the plan facts of each node.
+    #[test]
+    fn a_second_solve_activates_the_bonds_and_resets_the_plan_facts() {
+        let mut m = star(false);
+        assert!(m.plan());
+        let first = m.resolve_order();
+        let main = m.s.main;
+        let (f, p1) = (m.ids[&1], m.ids[&2]);
+        assert_eq!(m.s.g_nodes[f].bond_counts.0, [0, 2]);
+        assert_eq!(m.s.g_nodes[f].root, Some(0));
+        // A heap object of P1 and an s index of the case 4, as a node of the level-1 heap has them.
+        m.s.set_s_index_case(p1, SIndexCase::LARGE);
+        m.s.add_to_level_1(main, p1);
+        let resolved = m.s.partitions[main].resolved;
+        move_to_list(&mut m.s.g_nodes, &mut m.s.g_lists, p1, Some(resolved), None);
+        m.s.partitions[main].e_status = 1;
+        assert!(m.s.evaluate_prepare(main, 1, &[]));
+        let unknown = m.s.partitions[main].unknown;
+        assert_eq!(m.names(unknown), [1, 2, 3]);
+        for a in [1, 2, 3] {
+            let node = &m.s.g_nodes[m.ids[&a]];
+            let [active, total] = node.bond_counts.0;
+            assert_eq!(active, total, "the bonds of node {a} are active again");
+            let facts = (
+                node.root,
+                node.s_index,
+                node.s_index_case,
+                node.sequence,
+                node.resolvable_type,
+            );
+            assert_eq!(facts, (None, 0.0, SIndexCase(2), -1, 0), "node {a}");
+        }
+        let plan = &m.s.partitions[main].plan;
+        assert!(plan.level_1_table.is_empty());
+        assert!(plan.level_1_heap.is_empty());
+        assert!(m.plan());
+        assert_eq!(m.resolve_order(), first);
+        assert_eq!(m.s.g_nodes[f].bond_counts.0, [0, 2]);
+    }
+
     #[test]
     fn the_levels_of_the_star_and_of_the_fixed_node() {
         let mut m = star(false);

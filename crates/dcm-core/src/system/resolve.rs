@@ -1251,6 +1251,14 @@ impl<F: Application> System<F> {
     /// - One bond, with g2 globals byte +8 (correct s indices) clear: the case 4 (2.0). This is the case of the
     ///   modes 1, 2, and 3.
     ///
+    /// The two cases go through `LABEL_39` (the s index data of the case 4) and `LABEL_40` (decompiled lines 656
+    /// to 664). `LABEL_40` writes the case (+8) and the value (+0) of the result and releases the two bond stacks.
+    /// It does not change the result. The stack of the bonds grows to the front: `src[1]` points to the last bond
+    /// of `get_active_bonds`.
+    ///
+    /// Measured in the original (`the_plan_of_the_star_and_of_the_chain_in_the_original` of `dcm-oracle`): in the
+    /// chain F–P1–P2, P1 with two bonds gets the value 0.042108213082245690 with the case 3.
+    ///
     /// # Panics
     ///
     /// For one bond with correct s indices, and for two or more bonds: the solver needs `load_into_bond` (slot 326,

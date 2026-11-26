@@ -367,11 +367,19 @@ impl<F: Application> System<F> {
         }
     }
 
-    /// `DCM2_d_node::activate(true)` (slot 52, 0x414b30) for a new d node: the rows, the status `UNRESOLVED`, and
-    /// the help point class. No callback. The root steps (`set_root_number`, `set_circle_root`, and
+    /// `DCM2_d_node::activate(true)` (slot 52, 0x414b30): the rows, the two bonds, the status `UNRESOLVED`, and the
+    /// help point class. No callback. The root steps (`set_root_number`, `set_circle_root`, and
     /// `DCM2_dynamic_root_update`) come with tasks G.5 and G.7.
-    fn activate(&mut self, d: Id<DNode>) {
+    ///
+    /// `add_d` calls it for a new d node, and `DCM2_d_node::initialise` (0x414740) calls it in each full solve.
+    /// `DCM2_h_node::activate` (0x61dbf0) runs on the bond +120 and then on its pair bond (+64), thus a bond that
+    /// the last plan made passive goes to the head of its list again. `count_dimension` (0x5a62e0) writes counters
+    /// of the global data that the port does not keep for the types of the slice.
+    pub(crate) fn activate(&mut self, d: Id<DNode>) {
         self.set_n_constraints(d);
+        let [h1, h2] = self.d_nodes[d].bonds;
+        self.activate_bond(h1);
+        self.activate_bond(h2);
         let k = super::edit::status_slot(self.globals.apply_state.0);
         let node = &mut self.d_nodes[d];
         node.s_status[k] = UNRESOLVED;
