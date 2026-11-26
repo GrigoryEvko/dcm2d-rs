@@ -34,6 +34,7 @@ pub mod failure;
 pub mod g2;
 pub mod interface;
 pub mod jiggle;
+pub mod local_subdiagram;
 pub mod manager;
 pub mod midpoint;
 pub mod multi_add;

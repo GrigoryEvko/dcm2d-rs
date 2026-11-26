@@ -158,8 +158,8 @@ impl<F: Application> System<F> {
         );
         if !s.params_374 {
             assert!(
-                s.fixed_components != 0 || !s.flag_192 || s.m + 2 < s.n,
-                "globally_overconstrained (resolvable, 0xaca400) is not in the slice"
+                s.fixed_components != 0 || !s.flag_192 || s.m + 2 < s.n || !self.globally_overconstrained(s),
+                "LABEL_96 of resolvable (0xaca400) after globally_overconstrained is not in the slice"
             );
             // LABEL_73: with +176, `renormalised_angle_loop` (0xab88b0) looks for a d record that is `directed`.
             assert!(
@@ -190,7 +190,9 @@ impl<F: Application> System<F> {
         let mut pre = self.pre_solve(s, params.0[4]);
         let executed = self.execute_pre_solve(&mut pre, s, &trial_cache);
         self.relax_dimensions(s);
+        self.prepare_nl_derivatives(s);
         let rank = self.subdiagram_matrix_rank(s, s.numerically_singular, i32::from(executed));
+        s.nl_derivatives = None;
         if executed {
             self.restore_pre_solve(&mut pre, s);
         }
@@ -272,7 +274,9 @@ impl<F: Application> System<F> {
             solved == 0,
             "the result {solved} of solve_constraints (resolvable, 0xaca400) is not in the slice"
         );
+        self.prepare_nl_derivatives(s);
         let independent = self.subdiagram_n_independent(s);
+        s.nl_derivatives = None;
         if s.m > independent && independent > 0 && s.params_375 && s.params_374 && self.store_part_od_set(s) {
             s.state = 2;
             assert!(
