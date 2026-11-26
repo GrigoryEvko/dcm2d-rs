@@ -1913,8 +1913,7 @@ impl PortPlay {
     }
 
     /// Add the pattern, relative transform, or copy node `id` as the C runner records it: `DCM_add_pattern`,
-    /// `DCM_add_pattern_2d`, `DCM_add_relative_transform`, or `DCM_add_copy_g`. A pattern and a 2D pattern get their
-    /// return and their node. The other two stop in the core (task B.4).
+    /// `DCM_add_pattern_2d`, `DCM_add_relative_transform`, or `DCM_add_copy_g`. Each kind gets its return and its node.
     fn add_pattern(&mut self, id: u32, pattern: &Pattern) -> StepOutcome {
         let ap = app_ptr(id);
         let mut g = Vec::with_capacity(pattern.geometry.len());
@@ -1943,11 +1942,17 @@ impl PortPlay {
             }
             (PatternKind::RelativeTransform, &[]) => {
                 self.call("DCM_add_relative_transform", args);
-                self.guarded(|system| system.add_relative_transform(ap))?;
+                let added = self.guarded(|system| system.add_relative_transform(ap))?;
+                let result = added.map_or(Value::Null, |g| self.system.app.number(PortPointer::G(g)));
+                self.finish_return("DCM_add_relative_transform", Some(result));
+                self.nodes.insert(id, PortNode::G(added));
             }
             (PatternKind::Copy, &[g1]) => {
                 self.call("DCM_add_copy_g", args);
-                self.guarded(|system| system.add_copy_g(ap, g1))?;
+                let added = self.guarded(|system| system.add_copy_g(ap, g1))?;
+                let result = added.map_or(Value::Null, |g| self.system.app.number(PortPointer::G(g)));
+                self.finish_return("DCM_add_copy_g", Some(result));
+                self.nodes.insert(id, PortNode::G(added));
             }
             _ => return Err(format!("the node {id} has {} geometries", g.len())),
         }

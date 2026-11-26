@@ -1,9 +1,9 @@
 //! The C functions that add a pattern, a 2D pattern, a relative transform, or a copy of a geometry.
 //!
-//! The core has the linear, the circular, and the 2D patterns. The relative transforms and the copies are not ported
-//! (task B.4): each of these core entries panics. [`with_system`] catches the panic, the system becomes failed,
-//! and the function gives null. Thus a scenario of the oracle with such a node stops in the same step on the port and
-//! on this library.
+//! The core has the linear, the circular, and the 2D patterns, the relative transforms, and the copy of a point, a
+//! line, a circle, or an ellipse, which is null. A core function that stops with a panic (task B.4) goes to
+//! [`with_system`]: it catches the panic, the system becomes failed, and the function gives null. Thus a scenario of
+//! the oracle stops in the same step on the port and on this library.
 
 use core::ffi::c_void;
 use core::ptr::null_mut;
@@ -87,7 +87,11 @@ pub unsafe extern "C" fn DCM_add_relative_transform(
     app_ptr: *mut c_void,
 ) -> *mut ffi::g_node {
     const NAME: &str = "DCM_add_relative_transform";
-    let work = |system: &mut System<CApp>| system.add_relative_transform(AppPtr::from_raw(app_ptr));
+    let work = |system: &mut System<CApp>| {
+        system
+            .add_relative_transform(AppPtr::from_raw(app_ptr))
+            .map_or(null_mut(), |node| system.app.pointer(NodeId::G(node)).cast())
+    };
     // SAFETY: the caller guarantees that `ds` is a live system of this library.
     unsafe { with_system(ds, NAME, null_mut(), work) }
 }
@@ -95,9 +99,11 @@ pub unsafe extern "C" fn DCM_add_relative_transform(
 /// `DCM_add_copy_g(ds, app_ptr, gn)` (0x39a6b0): a copy of the geometry `gn`. Refer to `System::add_copy_g` of the
 /// core.
 ///
+/// The manager function (0x68c6b0) returns null with no other step if `gn` is null.
+///
 /// # Safety
 ///
-/// `ds` must be a live system of this library. `gn` must be a live g node of the system.
+/// `ds` must be a live system of this library. `gn` must be null or a live g node of the system.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn DCM_add_copy_g(
     ds: *mut ffi::dimension_system,
@@ -106,8 +112,13 @@ pub unsafe extern "C" fn DCM_add_copy_g(
 ) -> *mut ffi::g_node {
     const NAME: &str = "DCM_add_copy_g";
     let work = |system: &mut System<CApp>| {
+        if gn.is_null() {
+            return null_mut();
+        }
         let g = g_node(system, NAME, gn);
-        system.add_copy_g(AppPtr::from_raw(app_ptr), g)
+        system
+            .add_copy_g(AppPtr::from_raw(app_ptr), g)
+            .map_or(null_mut(), |node| system.app.pointer(NodeId::G(node)).cast())
     };
     // SAFETY: the caller guarantees that `ds` is a live system of this library.
     unsafe { with_system(ds, NAME, null_mut(), work) }

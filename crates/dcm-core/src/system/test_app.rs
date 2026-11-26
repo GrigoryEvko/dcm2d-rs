@@ -59,6 +59,12 @@ pub struct TestApp {
     pub help_parameters: RefCell<HashMap<(usize, usize), f64>>,
     /// The answer of `pattern_2d_multipliers` for each 2D patterned dimension pointer
     pub multipliers_2d: HashMap<usize, (i32, i32)>,
+    /// The matrix of `relative_transform_transform` for each relative transform pointer. A pointer with no matrix
+    /// gets the identity.
+    pub relative_transforms: HashMap<usize, [[f64; 3]; 3]>,
+    /// The code of `relative_transform_transform` for each relative transform pointer. A pointer with no code gets 0
+    /// (specified).
+    pub relative_transform_codes: HashMap<usize, i32>,
 }
 
 impl TestApp {
@@ -274,7 +280,15 @@ impl Resolution for TestApp {
     }
 }
 
-impl GeometryProperty for TestApp {}
+impl GeometryProperty for TestApp {
+    fn relative_transform_transform(&self, r: AppPtr) -> (ffi::DCM_relative_transform_transform_return, [[f64; 3]; 3]) {
+        let code = self.relative_transform_codes.get(&r.addr()).copied().unwrap_or(0);
+        let identity = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+        let matrix = self.relative_transforms.get(&r.addr()).copied().unwrap_or(identity);
+        self.record(format!("relative_transform_transform({}) = {code}", r.addr()));
+        (ffi::DCM_relative_transform_transform_return(code), matrix)
+    }
+}
 
 impl GeometryOutput for TestApp {
     fn transform(&self, g: AppPtr, matrix: &[[f64; 3]; 3]) {

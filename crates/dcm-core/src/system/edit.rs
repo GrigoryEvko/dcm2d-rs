@@ -204,6 +204,11 @@ impl<F: Application> System<F> {
         if geometry.internal {
             return;
         }
+        if geometry.relative_transform.is_some() {
+            // Slot 175 of a relative transform is its own function (0x94a2b0).
+            self.read_relative_transform(node);
+            return;
+        }
         let ag = geometry.app;
         let (answers, value) = match geometry.cached {
             Some(GeometryValue::Point { .. }) => {
