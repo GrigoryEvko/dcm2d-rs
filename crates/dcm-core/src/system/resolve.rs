@@ -1166,6 +1166,7 @@ impl<F: Application> System<F> {
             }
             _ => {}
         }
+        self.resolve_coupled_equal_distances(&stack);
         self.plain_resolve(p, g, unknown)
     }
 
@@ -1179,7 +1180,7 @@ impl<F: Application> System<F> {
             return false;
         }
         // `keep` stays true: `calculate` writes false only for the combinations of inequalities.
-        // `resolve_coupled_equal_distances` has no equal distance in the slice.
+        // `resolve_coupled_equal_distances` runs in `resolve_node`, which has the stack.
         let resolved = self.partitions[p].resolved;
         move_to_list(&mut self.g_nodes, &mut self.g_lists, g, Some(resolved), None);
         let partition = &mut self.partitions[p];

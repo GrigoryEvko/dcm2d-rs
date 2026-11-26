@@ -532,8 +532,8 @@ impl<F: Application> System<F> {
     }
 
     /// `DCM2_v_node::set_output_status(s, flagged)` (slot 43, 0xb854d0) with slot 42 (`compute_output_status`,
-    /// 0xb85600): +216 becomes `DCM2_worse_d_node_status(+216, s)`. O(1). The types 9 and 13 have their own slot 42
-    /// (task B.4).
+    /// 0xb85600): +216 becomes `DCM2_worse_d_node_status(+216, s)`. O(1). The type 9 has its own slot 42 (task B.4).
+    /// The type 13 uses [`Self::set_equal_distance_output_status`].
     ///
     /// Slot 42 of MIDPOINT (`DCM2_midpoint_d_node::compute_output_status`, 0x6e36b0) also takes the worse status of
     /// the d nodes at +328 and +336, if +328 is not null. Only `DCM2_midpoint_d_node::replace_star` (0x6e6610) writes
@@ -786,7 +786,8 @@ impl<F: Application> System<F> {
     /// # Panics
     ///
     /// For a d node with the public status 3 (`D_OVER_DEFINED`): the failure statuses come with task K.2. For a d node
-    /// of a type with its own slot 107 (SYMMETRIC and EQUAL_DISTANCE, task B.4).
+    /// of SYMMETRIC with its own slot 107 (task B.4), and for an EQUAL_DISTANCE d node that
+    /// [`Self::equal_distance_satisfied`] does not find satisfied (task K.2).
     pub fn post_solve_satisfied(&mut self, p: Id<Partition>) -> bool {
         let dimensions = self.partitions[p].dimensions;
         for d in nodes_of(&self.d_nodes, &self.d_lists, dimensions) {

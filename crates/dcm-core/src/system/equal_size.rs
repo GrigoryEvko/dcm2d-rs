@@ -132,8 +132,9 @@ impl<F: Application> System<F> {
     /// 3. If no end is an ellipse (the type 3): `resolve_common(R)` (0x902ef0) of the equal size, then slot 177
     ///    (`move_now_resolvable_to_unknown_list`) of g1 and then of g2 of the d node.
     ///
-    /// With more than one active hes node, and the resolvable type 0: each active hes node whose two ends are not
-    /// resolved gets slot 177 of g1 and then of g2.
+    /// Not ported: the other counts of the util (a reading of 0x489450 gives, for the resolvable type 0, slot 177
+    /// of the two ends of each active hes node whose two ends are not resolved). The constructor of
+    /// `DCM2_equal_size_util` is not read, and no record reaches this path.
     ///
     /// # Panics
     ///
@@ -172,19 +173,10 @@ impl<F: Application> System<F> {
             }
             return;
         }
-        assert!(
-            self.equal_size_resolvable(g) != 4,
-            "slot 20 of the equal size in move_equal_v_dependent (0x489450) comes with task B.4"
+        panic!(
+            "move_equal_v_dependent (0x489450) of an equal size with {active} active hes nodes or a bond comes with \
+             task B.4 (the counts of DCM2_equal_size_util are not read)"
         );
-        for k in 0..active {
-            let x = self.equal_size(g).hes[k];
-            let ends = self.equal_ends_of(x);
-            if ends.iter().all(|&e| self.s_status(e) != RESOLVED) {
-                for e in ends {
-                    self.move_now_resolvable_to_unknown_list(p, e, unknown);
-                }
-            }
-        }
     }
 
     /// `DCM2_equal_scalar::compute(args)` (slot 185, 0x4826d0) of an equal size. The result is the success of the
@@ -393,6 +385,47 @@ impl<F: Application> System<F> {
         );
     }
 
+    /// Slot 2 of the equal distance handler of an internal distance `d` (`DCM2_equal_distance_handler::size`,
+    /// 0x46ed70): slot 377 of the equal size (`DCM2_equal_scalar::size`, 0x480350, +552 with the byte +560 clear).
+    /// The byte +48 of the handler is 1, thus the sign does not change. `DCM2_d_node::size` (0x409e20) and
+    /// `solved_value` (0x400f60) give this value. O(1).
+    ///
+    /// # Panics
+    ///
+    /// For the byte +560 (task K.5), and if `d` has no equal size.
+    #[must_use]
+    pub fn equal_distance_handler_size(&self, d: Id<DNode>) -> f64 {
+        let g = self
+            .equal_size_of_d(d)
+            .expect("an internal distance has its equal size");
+        let es = self.equal_size(g);
+        assert!(
+            !es.scalar_size,
+            "slot 377 (0x480350) of an equal size with the byte +560 comes with task K.5"
+        );
+        es.size
+    }
+
+    /// `DCM2_g_node::resolve_coupled_equal_distances(stack, R, U)` (0x902fd0) in the full resolve of a node: the
+    /// bonds of `stack` whose d nodes are internal equal distances. With one such bond or none, the function does
+    /// nothing. With more, an equal size whose hes nodes are all in the stack resolves (`i_am_resolved` 0x482bc0 and
+    /// slot 174). O(s) in the stack.
+    ///
+    /// # Panics
+    ///
+    /// For more than one internal equal distance in the stack (task B.4).
+    pub fn resolve_coupled_equal_distances(&self, stack: &[Id<super::nodes::Bond>]) {
+        let coupled = stack
+            .iter()
+            .filter(|&&h| self.an_internal_equal_distance(self.bonds[h].d_node))
+            .count();
+        assert!(
+            coupled <= 1,
+            "resolve_coupled_equal_distances (0x902fd0) with two or more internal equal distances in the stack comes \
+             with task B.4"
+        );
+    }
+
     /// The two g nodes of the bonds of `d`: g1 (`graph_node(d +120)`) and g2 (its pair bond). O(1).
     fn equal_ends_of(&self, d: Id<DNode>) -> [Id<GNode>; 2] {
         self.d_nodes[d].bonds.map(|h| self.bonds[h].g_node)
@@ -511,6 +544,46 @@ mod tests {
         assert!(!s.g_nodes[g3].app_d_nodes.contains(&d) && !s.g_nodes[g4].app_d_nodes.contains(&d));
         s.clean_up_d_node(d);
         assert_eq!(s.d_nodes[d].equal, None, "slot 37 (0x465510) clears +336 thru +352");
+    }
+
+    #[test]
+    fn the_solve_resolves_the_free_end_of_the_second_pair_first() {
+        let (mut s, g, _, _) = model(B4, &[0, 2]);
+        s.re_evaluate(true, dcm_types::enums::SolvingMode::StandardSolve);
+        let p = s.partition_list[0];
+        let resolved = nodes_of(&s.g_nodes, &s.g_lists, s.partitions[p].resolved);
+        let size = resolved
+            .iter()
+            .copied()
+            .find(|&x| s.g_nodes[x].equal_size.is_some())
+            .expect("the equal size is resolved");
+        // The measured resolve sequence of the original: 4, the equal size, 2, 3, 1. Each goes to the head.
+        assert_eq!(resolved, vec![g[0], g[2], g[1], size, g[3]]);
+        let es = s.equal_size(size);
+        assert_eq!(es.size, 4.0, "the measured size of the original after the compute");
+        let Some(&first) = es.defining.as_ref().and_then(|v| v.first()) else {
+            panic!("the equal size has its defining hes node");
+        };
+        assert_eq!(s.equal_distance_handler_size(first), 4.0);
+        assert_eq!(s.solved_value(first), 4.0, "solved_value reads the handler");
+    }
+
+    #[test]
+    #[should_panic(expected = "resolve_coupled_equal_distances (0x902fd0) with two or more")]
+    fn the_coupled_equal_distances_stop_at_two_in_the_stack() {
+        let (s, _, internal, _) = prepared();
+        let stack = [s.d_nodes[internal[0]].bonds[0], s.d_nodes[internal[1]].bonds[0]];
+        s.resolve_coupled_equal_distances(&stack[..1]);
+        s.resolve_coupled_equal_distances(&stack);
+    }
+
+    #[test]
+    #[should_panic(expected = "a configuration that is not measured")]
+    fn the_prune_stops_at_a_pair_with_no_fixed_end() {
+        let (mut s, _, _, _) = model(B4, &[0]);
+        let main = s.main;
+        s.process_equal_distance_constraints(main);
+        s.equal_sizes_at_prune_start(main);
     }
 
     #[test]

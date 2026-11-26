@@ -109,7 +109,7 @@ impl<F: Application> System<F> {
     /// node `g` with the code 6, and resolve it. The result is `true` if the set resolves. O(n) in the supports, with a
     /// `resolvable` call for each partner.
     ///
-    /// `resolve_coupled_equal_distances` has no equal distance in the port. The set gets the kind of the set bond
+    /// `resolve_coupled_equal_distances` is [`Self::resolve_coupled_equal_distances`]. The set gets the kind of the set bond
     /// type of `g` (+292). If the set resolves, it gets the next sequence number of the plan. Else slot 21 erases the
     /// set ([`Self::erase_resolved_set`]). With an empty stack, the original does not resolve the set and does not
     /// erase it: the set stays at the head of the resolved list.
@@ -120,6 +120,7 @@ impl<F: Application> System<F> {
         stack: &[Id<Bond>],
         unknown: Id<NodeList<GNode>>,
     ) -> bool {
+        self.resolve_coupled_equal_distances(stack);
         let kind = self.g_nodes[g].set_bond_type;
         let set = self.make_resolved_set(p, stack, kind);
         if stack.is_empty() {

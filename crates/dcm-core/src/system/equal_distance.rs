@@ -765,9 +765,10 @@ impl<F: Application> System<F> {
     }
 
     /// The guard of the equal size rules of `prune_overconstrained` that the port does not read. The measured
-    /// configuration: two hes nodes, each a DISTANCE of two points, four different points, a maximum of one fixed or
-    /// frozen end in each pair, and no bond of the type COINCIDENT (6) or CONCENTRIC (2) on an end, thus no merged
-    /// type class. O(h·b) in the hes nodes and the bonds of their ends.
+    /// configuration of `b4_equal_distance` and `b4e_comsol_equal_lengths`: two hes nodes, each a DISTANCE of two
+    /// points, four different points, exactly one fixed or frozen end in each pair, and no bond of the type
+    /// COINCIDENT (6) or CONCENTRIC (2) on an end, thus no merged type class. O(h·b) in the hes nodes and the bonds of
+    /// their ends.
     ///
     /// # Panics
     ///
@@ -777,9 +778,10 @@ impl<F: Application> System<F> {
         let mut ends: Vec<Id<GNode>> = hes.iter().flat_map(|&d| self.equal_ends(d)).collect();
         let points = ends.iter().all(|&x| self.geometry(x).kind == GeometryKind::POINT);
         let distances = hes.iter().all(|&d| self.d_nodes[d].kind == ConstraintKind::DISTANCE);
-        let fixed_pair = hes
-            .iter()
-            .any(|&d| self.equal_ends(d).iter().all(|&x| self.unmovable(x)));
+        let fixed_pair = hes.iter().any(|&d| {
+            let [a, b] = self.equal_ends(d);
+            self.unmovable(a) == self.unmovable(b)
+        });
         let identity = ends.iter().any(|&x| {
             nodes_of(&self.bonds, &self.bond_lists, self.g_nodes[x].bonds)
                 .into_iter()
@@ -791,7 +793,7 @@ impl<F: Application> System<F> {
         assert!(
             hes.len() == 2 && points && distances && ends.len() == count && !fixed_pair && !identity,
             "the equal size rules of prune_overconstrained (0x644410) for a configuration that is not measured (two \
-             pairs of four different points, with a maximum of one fixed end in each pair) come with task B.4"
+             pairs of four different points, with exactly one fixed end in each pair) come with task B.4"
         );
     }
 

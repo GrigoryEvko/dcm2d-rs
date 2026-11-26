@@ -153,8 +153,7 @@ impl<F: Application> System<F> {
     ///
     /// No state in the port: `DCM2_dimension_data::replace_ref` (0x384a40) writes the geometry of the initial node
     /// into the help point object of the dimension data, which the port does not keep. The d node of the slice has no
-    /// p node (h +88) and no object at h +80. The type 13 has its own slot 37 (task B.4). The type 9 is in the code
-    /// below.
+    /// p node (h +88) and no object at h +80. The types 9 and 13 have their own slot 37: refer to the code below.
     ///
     /// Slot 37 of MIDPOINT (`DCM2_midpoint_d_node::clean_up`, 0x6e3640) writes null into the star (+312) and into the
     /// 16 bytes at +328, and then runs this function. The erase of the star d nodes (step 2 of `clean_up_nodes`) and of
