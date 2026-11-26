@@ -1,19 +1,133 @@
 //! The walks over the connected nodes of the failure statuses: `DCM2_g_node_util::large_all_connected` (0x60cde0)
 //! with the data `DCM2_not_changed_data`, `DCM2_reset_transforms_data`, and `DCM2_not_consistent_data`.
+//!
+//! # The walk
+//!
+//! `large_all_connected(start, data, stack, release, null)` keeps a stack of nodes and a stack of caller bonds (the
+//! `DCM2_ap_node` of each node). It removes the node at the top of the stack and puts it on its visit list the first
+//! time. Then it calls slot 36 (`all_connected`) of the node with a `DCM2_next_depth_search`. Slot 36 gives the next
+//! nodes with `next(g, bond)`. `collect_nodes` (0x2708e0) pushes them in the opposite sequence. Thus the walk removes
+//! the first next node first.
+//!
+//! - The slot 36 of a g node (0x2834a0) calls `DCM2_g_node_data::all_connected` (0x5df9b0). A node with the flag of
+//!   the data stops there. If the node has no flag, it gets the flag and slot 3 (`g_hit`) of the data. If `g_hit`
+//!   gives `true`, `all_con_hn` (0x5df770) and `all_con_hr` (0x5df600) do the bonds and the radius bonds of the node.
+//! - The slot 36 of a d node (0x3fe1c0) gives the g nodes of its two bonds, with the caller bond of the d node.
+//!
+//! # The fields that are null in the port
+//!
+//! A g node of the port has no split data (+112), no computing object (+304), no set list, no offset list (+192),
+//! and no list +344. A d node or an r node has no variable (+128) and no equal size (+288). Slot 82 of a plain d node
+//! (`prune_angle_component`, 0x3fe240) and slot 159 of a plain r node (`renormalise_r_node`, 0x287ae0) give 0. Thus
+//! the walk of the port has only the steps above. A g node with a type bit of 0xA703800 (a set or a different node
+//! that is not a geometry) stops the port.
+//!
+//! # The sequence of the visits
+//!
+//! The port keeps the two stacks of the original. Thus the visits and the writes occur in the sequence of the
+//! original. The results do not depend on that sequence. Each write is `set_worse_status` with a constant value, the
+//! value 0, a node that goes into a flag, or a transform that gets a value from the slots of its own node. And each
+//! hit makes its decision from data that no hit writes: the fixed state, the passive states, the types, and the flag
+//! of `not_changed`.
+
+use std::collections::BTreeSet;
 
 use dcm_frustum::app::Application;
 
 use super::FlaggedNodes;
 use crate::model::arena::Id;
+use crate::model::list::nodes_of;
 use crate::system::System;
-use crate::system::nodes::GNode;
+use crate::system::nodes::{Bond, DNode, FixedState, GNode};
+
+/// The internal status `NOT_CHANGED` (10).
+const NOT_CHANGED: i32 = 10;
+/// The constraint types that `d_hit` of `DCM2_not_changed_data` and of `DCM2_reset_transforms_data` always accepts:
+/// 72 (`EQUAL_T`), 13 (`EQUAL_DISTANCE`), and 17 (`EQUAL_PARAMETER`).
+const ALWAYS_HIT_TYPES: [i32; 3] = [72, 13, 17];
+/// Bit 13 of the d node flag word +296 (the byte +297, bit 5): `d_hit` always accepts the d node.
+const ALWAYS_HIT_FLAG: u32 = 0x2000;
+/// Bit 0 of the d node flag word +296: a bond of the resolvable set type 1 (`resolvable_set_bond`, 0x406ac0).
+const RESOLVABLE_SET_BOND: u32 = 1;
+/// The type bits of the sets (types 7 thru 10) in `DCM2_d_node::internal_to_set` (0x404ad0).
+const SET_TYPE_BITS: u32 = 0x0400_0380;
+/// Bit 3 of the g node flag word +492, which `unmovable` (0x5e6530) reads.
+const UNMOVABLE_IF_FIXED: u32 = 8;
+/// The constraint type 25 (`CURVE_LENGTH`): a d node of this type with its two ends on one g node has a solve object.
+const CURVE_LENGTH: i32 = 25;
+
+/// A node on the stack of `large_all_connected`: a `DCM2_s_node` of the slice.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
+enum WalkNode {
+    /// A geometry node
+    G(Id<GNode>),
+    /// A dimension node
+    D(Id<DNode>),
+}
+
+/// The hits of the subclass of `DCM2_all_connected_data`: slot 3 (`g_hit`), slot 4 (`d_hit`), and slot 5 (`r_hit`).
+#[derive(Debug)]
+enum Hits<'a> {
+    /// `DCM2_not_changed_data` (constructor 0x26e3f0)
+    NotChanged {
+        /// The byte +32: write 0 into each under-defined bit set (+508) that is not −1
+        underdefined: bool,
+        /// The byte +33: accept each d node
+        all_dimensions: bool,
+        /// The flag +40, or `None` for null
+        flag: Option<&'a mut FlaggedNodes>,
+    },
+    /// `DCM2_reset_transforms_data` (vtable 0xd8ad28), with the flag of `not_changed` at +32
+    ResetTransforms(&'a FlaggedNodes),
+    /// `DCM2_not_consistent_data` (constructor 0x26e510), with the status at +32
+    NotConsistent(i32),
+}
+
+/// The data of one walk: the hits and the flag of the data.
+#[derive(Debug)]
+struct Walk<'a> {
+    /// The hits
+    hits: Hits<'a>,
+    /// The g nodes with the flag of the data (+8). `DCM2_g_node_data::all_connected` stops at such a node.
+    marked: FlaggedNodes,
+}
+
+impl Walk<'_> {
+    /// Remove the flag of the data from each g node of a visit list. O(v log n).
+    fn unmark(&mut self, visits: &[WalkNode]) {
+        for v in visits {
+            if let WalkNode::G(g) = v {
+                self.marked.remove(g);
+            }
+        }
+    }
+}
+
+/// The next nodes of one call of slot 36, in the sequence of the `next` calls, each with its caller bond.
+type NextNodes = Vec<(WalkNode, Option<Id<Bond>>)>;
 
 impl<F: Application> System<F> {
-    /// `DCM2_g_node::not_changed(a1, other, a3, flag)` (slot 72, 0x931530).
+    /// `DCM2_g_node::not_changed(a1, other, a3, flag)` (slot 72, 0x931530). O((n + b) log n) in the nodes and the
+    /// bonds that the walk goes to.
+    ///
+    /// The function makes a `DCM2_not_changed_data` with `a1` (+32), `a3` (+33), and `flag` (+40). Then it calls
+    /// `large_all_connected` from `g`, and from `other` if it is not null, with the same data. The flag of the data
+    /// stays on the nodes between the two walks. Thus the second walk does not give `g_hit` to a node again. Last, the
+    /// function removes the flag of the data from each node of the two visit lists.
+    ///
+    /// - Each g node of the walk gets slot 69 (`set_not_changed`). The node gets the status 10 (`NOT_CHANGED`) if its
+    ///   status is more than 10. The r nodes of its active radius bonds get the same status. Without `flag`, a movable
+    ///   node also gets slot 241 (`reset_geometry_transform`). With `flag`, the node goes into `flag`.
+    /// - With `a1`, the under-defined bit set (+508) of each g node of the walk becomes 0, unless it is −1.
+    /// - The walk goes through the free g nodes only (+140 is 2). A fixed or a frozen node gets `g_hit`, but the walk
+    ///   stops there.
+    /// - A d node gets the status 10 and takes the walk to its partner if one of its two bonds is active. The byte
+    ///   +33, the types 72, 13, and 17, and bit 13 of the flag word +296 give the same result.
     ///
     /// # Panics
     ///
-    /// The port of this function is open (task K.2).
+    /// For a node that is not a geometry, or a d node in a set (task B.5). For slot 241 on a transform with a scale
+    /// that is not the identity (task B.5).
     pub fn not_changed(
         &mut self,
         g: Id<GNode>,
@@ -22,27 +136,1124 @@ impl<F: Application> System<F> {
         a3: bool,
         flag: Option<&mut FlaggedNodes>,
     ) {
-        let _ = (g, a1, other, a3, flag);
-        panic!("DCM2_g_node::not_changed (0x931530) comes with task K.2")
+        let mut walk = Walk {
+            hits: Hits::NotChanged {
+                underdefined: a1,
+                all_dimensions: a3,
+                flag,
+            },
+            marked: FlaggedNodes::new(),
+        };
+        let mut visits = self.large_all_connected(WalkNode::G(g), &mut walk);
+        if let Some(other) = other {
+            visits.extend(self.large_all_connected(WalkNode::G(other), &mut walk));
+        }
+        walk.unmark(&visits);
     }
 
-    /// `DCM2_g_node::reset_not_changed_transforms(flag)` (slot 73, 0x930db0).
+    /// `DCM2_g_node::reset_not_changed_transforms(flag)` (slot 73, 0x930db0). O((n + b) log n) in the nodes and the
+    /// bonds that the walk goes to.
+    ///
+    /// The function calls `large_all_connected` from `g` with a `DCM2_reset_transforms_data` and `release`. The walk
+    /// goes through the free g nodes and the d nodes with an active bond, as the walk of `not_changed` does. Each node
+    /// of the walk that is in `flag` gets slot 241 (`reset_geometry_transform(true)`, 0x591810), if slot 94
+    /// (`unmovable`) gives `false`.
+    ///
+    /// Slot 241 puts the transform of the state back to its value before the compute. In the state 4, slot 0 becomes
+    /// the inverse of slot 1. Thus the read of the state (slot 0 ∘ slot 1) is the identity, and the output gives no
+    /// `transform` callback for the node. In the other states, the slot of the state becomes the identity, or the
+    /// inverse of slot 1 for the states 5, 8, and 13.
+    ///
+    /// The original also removes each node of slot 241 from `flag`. Each node gets `g_hit` one time, and the caller
+    /// does not read `flag` again. Thus the port does not change `flag`.
     ///
     /// # Panics
     ///
-    /// The port of this function is open (task K.2).
+    /// For a node that is not a geometry, or a d node in a set (task B.5). For a transform with a scale that is not
+    /// the identity, and for the identity of the types 8 and 9 (task B.5).
     pub fn reset_not_changed_transforms(&mut self, g: Id<GNode>, flag: &FlaggedNodes) {
-        let _ = (g, flag);
-        panic!("DCM2_g_node::reset_not_changed_transforms (0x930db0) comes with task K.2")
+        let mut walk = Walk {
+            hits: Hits::ResetTransforms(flag),
+            marked: FlaggedNodes::new(),
+        };
+        let visits = self.large_all_connected(WalkNode::G(g), &mut walk);
+        walk.unmark(&visits);
     }
 
-    /// `DCM2_g_node::not_consistent(s)` (slot 74, 0x9301f0).
+    /// `DCM2_g_node::not_consistent(s)` (slot 74, 0x9301f0). O(k (n + b) log n), with k the active bonds of `g`, and
+    /// n and b the nodes and the bonds that one walk goes to, plus the tests of the chain ends.
+    ///
+    /// If the active count n (+16 of the bond list +168) is not 0, the function pushes the first n bonds of the list
+    /// on a stack and calls `not_consistent_propagation` (0x5fcce0) with the status `s`. Refer to that function for
+    /// the steps. Each d node with an active bond on a node of the walk gets the status `s` (slot 30,
+    /// `set_worse_status`). The walk does not go through the ends of a rigid support.
     ///
     /// # Panics
     ///
-    /// The port of this function is open (task K.2).
+    /// For a node that is not a geometry, or a d node in a set (task B.5). For the partner of one active bond, the
+    /// panics of [`Self::set_not_consistent`].
     pub fn not_consistent(&mut self, g: Id<GNode>, s: i32) {
-        let _ = (g, s);
-        panic!("DCM2_g_node::not_consistent (0x9301f0) comes with task K.2")
+        let n = usize::try_from(self.g_nodes[g].bond_counts.0[0]).unwrap_or(0);
+        if n == 0 {
+            return;
+        }
+        let mut stack = self.active_bonds(g);
+        stack.truncate(n);
+        // The stack from the top: the last push first.
+        stack.reverse();
+        self.not_consistent_propagation(&stack, s);
+    }
+
+    /// `DCM2_g_node::not_consistent_propagation(stack, s)` (0x5fcce0). `stack` holds the bonds from the top. O(k (n +
+    /// b) log n) with k the bonds of the stack.
+    ///
+    /// The function makes a `DCM2_not_consistent_data` with `s`. Then, for the count k of the stack:
+    ///
+    /// - 1: the partner of the bond gets slot 70 (`set_not_consistent(s)`).
+    /// - 2: `chain_ends` of the top bond and the second bond gives e1 and e2. If `rigid_support(e1, e2)` gives `true`,
+    ///   e1 and e2 get the flag of the data. If the support has a d node, that d node gets the status `s` (slot 30),
+    ///   and a walk starts from it. Last, e1 and e2 go on the blocked stack.
+    /// - 3: the bonds h0, h1, and h2 from the top give `chain_ends(h2, h0)`, `chain_ends(h1, h2)`, and `chain_ends(h0,
+    ///   h1)`. The last call gives a and b, and the second call gives c. Then `rigid_support` must give `true` for (a,
+    ///   b), (b, c), and (c, a). If it does, each of the three d nodes gets the step of the count 2. Before each step,
+    ///   a, b, and c get the flag of the data. Last, a, b, and c go on the blocked stack.
+    /// - 4 or more: no step.
+    ///
+    /// Then, for each bond of the stack, the blocked nodes get the flag of the data, and a walk starts from the g node
+    /// of the bond. After each walk, the function removes the flag of the data from each visit. Each bond of the stack
+    /// is on the same g node, thus the k walks are equal.
+    ///
+    /// In each walk, a g node gets slot 310 (0x60e5f0), which gives a null value for a plain node. Thus
+    /// the walk writes no status into a g node. The walk goes through each g node, also a fixed one. An active bond
+    /// gives its d node the status `s` and takes the walk to the partner. An active radius bond gives its r node the
+    /// status `s`.
+    ///
+    /// # Panics
+    ///
+    /// For a node that is not a geometry, or a d node in a set (task B.5).
+    fn not_consistent_propagation(&mut self, stack: &[Id<Bond>], s: i32) {
+        let Some(&top) = stack.first() else {
+            return;
+        };
+        let mut walk = Walk {
+            hits: Hits::NotConsistent(s),
+            marked: FlaggedNodes::new(),
+        };
+        let mut blocked: Vec<Id<GNode>> = Vec::new();
+        match *stack {
+            [_] => {
+                let partner = self.bond_partner(top);
+                self.set_not_consistent(partner, s);
+            }
+            [h0, h1] => {
+                let (e1, e2) = self.chain_ends(h0, h1);
+                let (rigid, d) = self.rigid_support(e1, e2);
+                if rigid {
+                    walk.marked.extend([e1, e2]);
+                    if let Some(d) = d {
+                        self.not_consistent_from(d, s, &mut walk);
+                    }
+                    blocked.extend([e1, e2]);
+                }
+            }
+            [h0, h1, h2] => {
+                // The first call gives c and a, but the two calls after it write over them.
+                let _ = self.chain_ends(h2, h0);
+                let (_, c) = self.chain_ends(h1, h2);
+                let (a, b) = self.chain_ends(h0, h1);
+                let (rigid_ab, d_ab) = self.rigid_support(a, b);
+                if rigid_ab {
+                    let (rigid_bc, d_bc) = self.rigid_support(b, c);
+                    if rigid_bc {
+                        let (rigid_ca, d_ca) = self.rigid_support(c, a);
+                        if rigid_ca {
+                            for d in [d_ab, d_bc, d_ca] {
+                                walk.marked.extend([a, b, c]);
+                                if let Some(d) = d {
+                                    self.not_consistent_from(d, s, &mut walk);
+                                }
+                            }
+                            blocked.extend([a, b, c]);
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+        for &h in stack {
+            walk.marked.extend(blocked.iter().copied());
+            let start = self.bonds[h].g_node;
+            let visits = self.large_all_connected(WalkNode::G(start), &mut walk);
+            walk.unmark(&visits);
+        }
+    }
+
+    /// One step of `not_consistent_propagation` for the d node of a rigid support: slot 30 (`set_worse_status`) with
+    /// the status `s`, a walk from the d node, and the removal of the flag of the data from each visit. O((n + b) log
+    /// n).
+    fn not_consistent_from(&mut self, d: Id<DNode>, s: i32, walk: &mut Walk<'_>) {
+        self.set_worse_d_status(d, s);
+        let visits = self.large_all_connected(WalkNode::D(d), walk);
+        walk.unmark(&visits);
+    }
+
+    /// `DCM2_g_node_util::large_all_connected(start, data, stack, release, null)` (0x60cde0). The result is the visit
+    /// list: each node the first time that the walk removes it from the stack, in that sequence. O((n + b) log n) in
+    /// the nodes and the bonds that the walk goes to.
+    ///
+    /// The original keeps a local flag for the visit list. A node with that flag goes into the list one time. But slot
+    /// 36 of the node runs each time that the walk removes the node from the stack. At the end, the original pushes
+    /// the visit list on `stack`, from the last visit to the first. With `release`, it removes the flag of the data.
+    /// The callers of the port do these steps on the result.
+    fn large_all_connected(&mut self, start: WalkNode, walk: &mut Walk<'_>) -> Vec<WalkNode> {
+        let mut stack: NextNodes = vec![(start, None)];
+        let mut seen = BTreeSet::new();
+        let mut visits = Vec::new();
+        while let Some((node, caller)) = stack.pop() {
+            if seen.insert(node) {
+                visits.push(node);
+            }
+            let mut next = NextNodes::new();
+            match node {
+                WalkNode::G(g) => self.g_all_connected(g, caller, walk, &mut next),
+                // `DCM2_d_node::all_connected` (slot 36, 0x3fe1c0): the g nodes of the two bonds, with the caller
+                // bond of the d node.
+                WalkNode::D(d) => {
+                    for h in self.d_nodes[d].bonds {
+                        next.push((WalkNode::G(self.bonds[h].g_node), caller));
+                    }
+                }
+            }
+            // `collect_nodes` moves the stack of the search onto the stack, top first. Thus the first next node goes on
+            // the top.
+            stack.extend(next.into_iter().rev());
+        }
+        visits
+    }
+
+    /// `DCM2_g_node::all_connected(search, caller)` (slot 36, 0x2834a0) and `DCM2_g_node_data::all_connected`
+    /// (0x5df9b0). The next nodes go into `next`. O(b + r) in the bonds and the radius bonds of `g`.
+    ///
+    /// Slot 21 (`abort`) gives `false`, and slot 20 (`exit_function`) is empty. Thus a node with the flag of the data
+    /// gives nothing. A node with no flag gets the flag and `g_hit`. If `g_hit` gives `false`, slot 2
+    /// (`extraordinary_propagation`) runs, which is the empty base function of the three data classes. If `g_hit`
+    /// gives `true`, `all_con_hn` and `all_con_hr` run. The other steps of the original read fields that are null in
+    /// the port (refer to the module documentation).
+    ///
+    /// # Panics
+    ///
+    /// For a node with a type bit of 0xA703800 (task B.5): the port has no node data of a set and no set list.
+    fn g_all_connected(&mut self, g: Id<GNode>, caller: Option<Id<Bond>>, walk: &mut Walk<'_>, next: &mut NextNodes) {
+        if walk.marked.contains(&g) {
+            return;
+        }
+        assert!(
+            !self.g_nodes[g].geometry.is_not_geometry(),
+            "DCM2_g_node_data::all_connected (0x5df9b0) of a node that is not a geometry comes with task B.5"
+        );
+        walk.marked.insert(g);
+        if !self.walk_g_hit(g, walk) {
+            return;
+        }
+        self.all_con_hn(g, caller, walk, next);
+        self.all_con_hr(g, walk);
+    }
+
+    /// `DCM2_g_node_data::all_con_hn(search, caller)` (0x5df770): the bonds of `g`. O(b).
+    ///
+    /// The loop goes through all the bonds of the list (+168), also the passive bonds, and skips the caller bond.
+    /// `in_scalable_set` gives `false`, and the d node has no variable (+128) and no equal size (+288). Thus slot 262
+    /// (`internal_to_set`, 0x404ad0) is the first test, and it gives `false` for a d node of the slice. Then `d_hit`
+    /// makes the decision. With `true`, the partner goes into `next` with the other bond of the d node as its caller
+    /// bond. A d node with its two ends on `g` gives no next node.
+    ///
+    /// # Panics
+    ///
+    /// For a d node with its two ends on one set (task B.5). For a d node of the type 25 with its two ends on `g`
+    /// (task B.3): the original reads its solve object.
+    fn all_con_hn(&mut self, g: Id<GNode>, caller: Option<Id<Bond>>, walk: &mut Walk<'_>, next: &mut NextNodes) {
+        for h in nodes_of(&self.bonds, &self.bond_lists, self.g_nodes[g].bonds) {
+            if Some(h) == caller {
+                continue;
+            }
+            let d = self.bonds[h].d_node;
+            assert!(
+                !self.internal_to_set(d),
+                "DCM2_d_node::internal_to_set (0x404ad0) of a d node in a set comes with task B.5"
+            );
+            if !self.walk_d_hit(h, walk) {
+                continue;
+            }
+            let pair = self.other_bond(h);
+            let partner = self.bonds[pair].g_node;
+            if partner != g {
+                next.push((WalkNode::G(partner), Some(pair)));
+            } else {
+                assert!(
+                    self.d_nodes[d].kind.0 != CURVE_LENGTH,
+                    "DCM2_g_node_data::all_con_hn (0x5df770) of a curve length on one node comes with task B.3"
+                );
+            }
+        }
+    }
+
+    /// `DCM2_d_node::internal_to_set()` (slot 262, 0x404ad0) without the recursion of the type 46: the two bonds of
+    /// `d` are on one node with a type bit of 0x4000380 (a set). O(1).
+    fn internal_to_set(&self, d: Id<DNode>) -> bool {
+        let [h1, h2] = self.d_nodes[d].bonds;
+        let g = self.bonds[h1].g_node;
+        self.g_nodes[g].geometry.type_bit & SET_TYPE_BITS != 0 && g == self.bonds[h2].g_node
+    }
+
+    /// `DCM2_g_node_data::all_con_hr(search)` (0x5df600): the radius bonds of `g`. O(r).
+    ///
+    /// The loop goes through all the radius bonds of the list (+176), and slot 5 (`r_hit`) of the data gets the r
+    /// node of each. A plain r node has no variable (+128), and its slot 77 (`equal_size`) is the base function. Thus
+    /// no r node gives a next node.
+    ///
+    /// - `DCM2_all_connected_data::r_hit` (0x269af0), the `r_hit` of the two other data classes, only reads.
+    /// - `DCM2_not_consistent_data::r_hit` (0x269c10): an active radius bond gives its r node the status of the data
+    ///   (slot 30).
+    ///
+    /// The port keeps no passive state of a radius bond (+52). `DCM2_hr_node::passify` (0x61e0d0) moves the bond to
+    /// the tail and decreases the active count (+16). Thus a radius bond is passive if its position in the list is
+    /// not less than the active count.
+    fn all_con_hr(&mut self, g: Id<GNode>, walk: &Walk<'_>) {
+        let Hits::NotConsistent(s) = walk.hits else {
+            return;
+        };
+        let Some(list) = self.g_nodes[g].radius_bonds else {
+            return;
+        };
+        let active = usize::try_from(self.g_nodes[g].radius_bond_counts.0[0]).unwrap_or(0);
+        let radius_bonds = nodes_of(&self.radius_bonds, &self.radius_bond_lists, list);
+        for h in radius_bonds.into_iter().take(active) {
+            let r = self.radius_bonds[h].r_node;
+            self.set_worse_r_status(r, s);
+        }
+    }
+
+    /// Slot 3 (`g_hit`) of the data. The result `true` lets the walk go through the bonds of `g`. O(r) in the
+    /// radius bonds of `g`.
+    ///
+    /// - `DCM2_not_changed_data::g_hit` (0x26cda0): without a flag, slot 69 (`set_not_changed(true)`). With a flag,
+    ///   `set_not_changed(false)`, and the node goes into the flag. With the byte +32, an under-defined bit set (+508)
+    ///   that is not −1 becomes 0. The result is `true` for a free node: +140 as an unsigned value is more than 1.
+    /// - `DCM2_reset_transforms_data::g_hit` (0x26c3f0): a node in the flag of `not_changed` gets slot 241
+    ///   (`reset_geometry_transform(true)`) if slot 94 (`unmovable(null)`) gives `false`. The result is the same as
+    ///   above.
+    /// - `DCM2_not_consistent_data::g_hit` (0x269bd0): slot 310 (0x60e5f0) gives a null value for a plain node. Thus
+    ///   the function writes nothing into the node. The result is always `true`. The class data gives the name
+    ///   `variable_g` to the slots 309 and 310 at 0x60e5f0. Thus one of the two names is possibly an alias.
+    fn walk_g_hit(&mut self, g: Id<GNode>, walk: &mut Walk<'_>) -> bool {
+        match &mut walk.hits {
+            Hits::NotChanged { underdefined, flag, .. } => {
+                match flag {
+                    Some(flag) => {
+                        self.set_not_changed(g, false);
+                        flag.insert(g);
+                    }
+                    None => self.set_not_changed(g, true),
+                }
+                let node = &mut self.g_nodes[g];
+                if *underdefined && node.underdefined != -1 {
+                    node.underdefined = 0;
+                }
+            }
+            Hits::ResetTransforms(flag) => {
+                if flag.contains(&g) && !self.unmovable(g) {
+                    self.reset_geometry_transform(g);
+                }
+            }
+            Hits::NotConsistent(_) => return true,
+        }
+        !matches!(self.g_nodes[g].fixed, FixedState::FIXED | FixedState::FROZEN)
+    }
+
+    /// Slot 4 (`d_hit`) of the data, with the bond `h` of the present g node. The result `true` lets the walk go to
+    /// the partner. O(1).
+    ///
+    /// - `DCM2_not_changed_data::d_hit` (0x26bf40): with the byte +33, or for a d node that `always_hit` accepts, or
+    ///   if one of the two bonds is active (+52 is 0), `DCM2_v_node::set_not_changed` (0xb86470: slot 30 with 10) and
+    ///   `true`. With two passive bonds, the original reads the computing objects (+304) of the two g nodes. They are
+    ///   null, thus the result is `false`.
+    /// - `DCM2_reset_transforms_data::d_hit` (0x26e310): the same tests without the byte +33, and with no status.
+    /// - `DCM2_not_consistent_data::d_hit` (0x26b8c0): for an active `h`, slot 30 (`set_worse_status`) with the
+    ///   status of the data and `true`. For a passive `h`, slot 82 (`prune_angle_component`) gives 0, thus `false`.
+    fn walk_d_hit(&mut self, h: Id<Bond>, walk: &Walk<'_>) -> bool {
+        let d = self.bonds[h].d_node;
+        let one_active = !self.bonds[h].passive || !self.bonds[self.other_bond(h)].passive;
+        match walk.hits {
+            Hits::NotChanged { all_dimensions, .. } => {
+                let hit = all_dimensions || self.always_hit(d) || one_active;
+                if hit {
+                    self.set_worse_d_status(d, NOT_CHANGED);
+                }
+                hit
+            }
+            Hits::ResetTransforms(_) => self.always_hit(d) || one_active,
+            Hits::NotConsistent(s) => {
+                if self.bonds[h].passive {
+                    return false;
+                }
+                self.set_worse_d_status(d, s);
+                true
+            }
+        }
+    }
+
+    /// The d nodes that `d_hit` of `DCM2_not_changed_data` and of `DCM2_reset_transforms_data` always accepts: the
+    /// types 72, 13, and 17, and the d nodes with bit 13 of the flag word +296. The equal size (+288) is null. O(1).
+    fn always_hit(&self, d: Id<DNode>) -> bool {
+        let node = &self.d_nodes[d];
+        ALWAYS_HIT_TYPES.contains(&node.kind.0) || node.flags & ALWAYS_HIT_FLAG != 0
+    }
+
+    /// `DCM2_g_node::set_not_changed(reset)` (slot 69, 0x5e6fa0). O(r) in the active radius bonds.
+    ///
+    /// 1. With `reset`: slot 241 (`reset_geometry_transform(true)`) if slot 94 (`unmovable(null)`) gives `false`.
+    /// 2. Slot 30 (`set_worse_status`) with 10 (`NOT_CHANGED`).
+    /// 3. `DCM2_v_node::set_not_changed` (0xb86470: slot 30 with 10) on the r node of each of the first n radius
+    ///    bonds (+176), with n the active count (+16).
+    fn set_not_changed(&mut self, g: Id<GNode>, reset: bool) {
+        if reset && !self.unmovable(g) {
+            self.reset_geometry_transform(g);
+        }
+        self.set_worse_g_status(g, NOT_CHANGED);
+        let node = &self.g_nodes[g];
+        let Some(list) = node.radius_bonds else {
+            return;
+        };
+        let count = usize::try_from(node.radius_bond_counts.0[0]).unwrap_or(0);
+        for h in nodes_of(&self.radius_bonds, &self.radius_bond_lists, list)
+            .into_iter()
+            .take(count)
+        {
+            let r = self.radius_bonds[h].r_node;
+            self.set_worse_r_status(r, NOT_CHANGED);
+        }
+    }
+
+    /// `DCM2_g_node::unmovable(null)` (slot 94, 0x5e6530) of a node in a partition list. O(1).
+    ///
+    /// The slots 7 (`owning_set`) and 10 of a partition list give a null value, thus the set steps do not occur. With
+    /// bit 3 of +492, the result is slot 87 (`contains_fixed`, 0x5e5a30): the node is fixed. Without that bit, the
+    /// result is `true` for a node that is not free (+140 is not 2).
+    fn unmovable(&self, g: Id<GNode>) -> bool {
+        let node = &self.g_nodes[g];
+        if node.flags_492 & UNMOVABLE_IF_FIXED != 0 {
+            node.fixed == FixedState::FIXED
+        } else {
+            node.fixed != FixedState::FREE
+        }
+    }
+
+    /// `DCM2_g_node::reset_geometry_transform(true)` (slot 241, 0x591810) and `DCM2_geometry::reset_transform(true)`
+    /// (slot 27, 0x5b3300). O(1).
+    ///
+    /// A node with a type bit of 0xA703800 does not change. For a different node, v is the slot S(state) of the
+    /// apply-transforms state. In the states 4, 5, 8, and 13 (the bit set 0x2130), if the g2 byte +136 is 0, slot v
+    /// becomes the inverse of slot 1 (`set_inverse` with E, 0xb17a40). In each other case, slot v becomes the identity.
+    /// With the argument `true`, the original does not read bit 0 of the geometry byte +372.
+    ///
+    /// `set_inverse` and `inverse` (0xb17120) give the same bits for two scales of the kind 0. The port has
+    /// `set_inverse` only for these scales.
+    ///
+    /// # Panics
+    ///
+    /// For a slot with a scale that is not the identity, and for the identity of the types 8 and 9 (task B.5).
+    fn reset_geometry_transform(&mut self, g: Id<GNode>) {
+        let state = self.globals.apply_state;
+        let epsilon = self.globals.resolutions.relative;
+        let undone = self.globals.prepare_undone;
+        let geometry = &mut self.g_nodes[g].geometry;
+        if geometry.is_not_geometry() {
+            return;
+        }
+        let v = state.slot();
+        let slots = &mut geometry.slots.slots;
+        if state.composes_with_slot_1() && !undone {
+            assert!(
+                slots[1].scale.kind() == 0 && slots[v].scale.kind() == 0,
+                "DCM2_transform_2d::set_inverse (0xb17a40) of a scale comes with task B.5"
+            );
+            slots[v] = slots[1].inverse(epsilon);
+        } else {
+            assert!(
+                !matches!(geometry.kind.0, 8 | 9),
+                "the directed identity in DCM2_geometry::reset_transform (0x5b3300) comes with task B.5"
+            );
+            slots[v].set_identity();
+        }
+    }
+
+    /// The other bond of the d node of `h` (+64). O(1).
+    fn other_bond(&self, h: Id<Bond>) -> Id<Bond> {
+        self.bonds[h]
+            .pair
+            .expect("a bond of a d node has the other bond of the d node (+64)")
+    }
+
+    /// The g node at the other end of `h`: h +64, then +8, then +24. O(1).
+    fn bond_partner(&self, h: Id<Bond>) -> Id<GNode> {
+        self.bonds[self.other_bond(h)].g_node
+    }
+
+    /// The partner of the first bond of the list of `g`: one step along a chain in `chain_ends` (g +168, then +8,
+    /// +64, +8, and +24). O(1).
+    fn chain_next(&self, g: Id<GNode>) -> Id<GNode> {
+        let head = self.bond_lists[self.g_nodes[g].bonds]
+            .head()
+            .expect("a node of a chain has a bond");
+        self.bond_partner(head)
+    }
+
+    /// `DCM2_h_node::resolved_chain_end()` (0x61e5c0): the bond at the far end of the chain of `h`. O(c log c) in
+    /// the length of the chain.
+    ///
+    /// The search starts at the other bond of `h`. At each bond, f is the first bond of the same list. The search goes
+    /// to the other bond of f if these three conditions are true:
+    ///
+    /// - The g node of the list has one active bond (+16 is 1).
+    /// - The other bond of f is passive (+52 is 1).
+    /// - The g node is not fixed (+140 is not 0).
+    ///
+    /// A `DCM2_flagged_nodes` of the bonds stops the search at a bond that it found before.
+    fn resolved_chain_end(&self, h: Id<Bond>) -> Id<Bond> {
+        let mut end = self.other_bond(h);
+        let mut found = BTreeSet::from([end]);
+        loop {
+            let node = &self.g_nodes[self.bonds[end].g_node];
+            if node.bond_counts.0[0] != 1 {
+                break;
+            }
+            let head = self.bond_lists[node.bonds]
+                .head()
+                .expect("a list with one active bond has a head");
+            let far = self.other_bond(head);
+            if !self.bonds[far].passive || node.fixed == FixedState::FIXED {
+                break;
+            }
+            end = far;
+            if !found.insert(far) {
+                break;
+            }
+        }
+        end
+    }
+
+    /// `DCM2_g_node::chain_ends(h1, h2, &e1, &e2)` (0x5e8310): the two ends of the chains of the bonds `h1` and `h2`.
+    /// O(c (n + b)) in the length of the chains and the resolvable sets of `constrained_to`.
+    ///
+    /// e1 and e2 start as the g nodes of `resolved_chain_end` of `h1` and `h2`. p1 and p2 are the partners of `h1`
+    /// and `h2`. A step goes from a node to the partner of the first bond of its list.
+    ///
+    /// - If e1 = e2 (one closed chain) and p1 is not e1: refer to `closed_chain_ends`.
+    /// - If e1 and e2 are different, and p1 is not e1: the steps go from p1 until e1. The first node that
+    ///   `constrained_to(node, e2)` gives a d node for becomes e1, and the function stops.
+    /// - Then, if p2 is not e2: the steps go from p2 until e2. The first node that `constrained_to(node, e1)` gives
+    ///   a d node for becomes e2.
+    fn chain_ends(&self, h1: Id<Bond>, h2: Id<Bond>) -> (Id<GNode>, Id<GNode>) {
+        let e1 = self.bonds[self.resolved_chain_end(h1)].g_node;
+        let mut e2 = self.bonds[self.resolved_chain_end(h2)].g_node;
+        let (p1, p2) = (self.bond_partner(h1), self.bond_partner(h2));
+        if e1 == e2 {
+            if e1 != p1 {
+                return self.closed_chain_ends(e1, p1, p2);
+            }
+            return (e1, e2);
+        }
+        if e1 != p1 {
+            let mut node = p1;
+            loop {
+                if self.constrained_to(node, e2).is_some() {
+                    return (node, e2);
+                }
+                node = self.chain_next(node);
+                if node == e1 {
+                    break;
+                }
+            }
+        }
+        if p2 != e2 {
+            let mut node = p2;
+            loop {
+                if self.constrained_to(node, e1).is_some() {
+                    e2 = node;
+                    break;
+                }
+                node = self.chain_next(node);
+                if node == e2 {
+                    break;
+                }
+            }
+        }
+        (e1, e2)
+    }
+
+    /// The case of `chain_ends` with one end e of the two chains (0x5e8343 thru 0x5e83d6). p1 and p2 are the partners
+    /// of the two bonds. O(c²) in the length of the chain.
+    ///
+    /// A cursor starts at p1. If p2 is e, the cursor moves one step at a time until it is at e, and the result is (e,
+    /// e). If p2 is not e, a second cursor moves from p2 until it is at the node of the first cursor. Then the result
+    /// is that node two times. If the second cursor is at e first, the first cursor moves one step, and the search
+    /// starts again. If the first cursor is at e, the result is (e, e).
+    fn closed_chain_ends(&self, e: Id<GNode>, p1: Id<GNode>, p2: Id<GNode>) -> (Id<GNode>, Id<GNode>) {
+        let mut cursor = p1;
+        'search: loop {
+            if p2 != e {
+                let mut second = p2;
+                loop {
+                    if second == cursor {
+                        return (second, second);
+                    }
+                    second = self.chain_next(second);
+                    if second == e {
+                        break;
+                    }
+                }
+            }
+            cursor = self.chain_next(cursor);
+            if cursor == e {
+                break 'search;
+            }
+        }
+        (e, e)
+    }
+
+    /// `DCM2_g_node::get_possibly_resolvable_set(stack, flag, 1, false, 0, null)` (0x8ffb10 and 0x8ff560) for a node
+    /// of the slice. The result is the stack in the push sequence. O((n + b) log n) in the set.
+    ///
+    /// The node goes on the stack with the flag. Then the search goes through the first n bonds (n is the active
+    /// count +16). A d node that is not the d node of the caller, with bit 0 of +296 (`resolvable_set_bond(1)`), takes
+    /// the search to its partner. A node with the flag stops the search. `my_set` and slot 12 of the node data
+    /// (`offset_node`, 0x2813e0) give a null value for a node of the slice. With these arguments, the result of the
+    /// original is always `true`, and `constrained_to` does not read it.
+    fn resolvable_set(&self, g: Id<GNode>) -> Vec<Id<GNode>> {
+        let mut set = Vec::new();
+        let mut flagged = FlaggedNodes::new();
+        self.resolvable_set_from(g, None, &mut flagged, &mut set);
+        set
+    }
+
+    /// The recursion of `resolvable_set`, with `caller` the argument a8.
+    fn resolvable_set_from(
+        &self,
+        g: Id<GNode>,
+        caller: Option<Id<DNode>>,
+        flagged: &mut FlaggedNodes,
+        set: &mut Vec<Id<GNode>>,
+    ) {
+        if !flagged.insert(g) {
+            return;
+        }
+        set.push(g);
+        for h in self.active_bonds(g) {
+            let d = self.bonds[h].d_node;
+            if Some(d) != caller && self.d_nodes[d].flags & RESOLVABLE_SET_BOND != 0 {
+                self.resolvable_set_from(self.bond_partner(h), Some(d), flagged, set);
+            }
+        }
+    }
+
+    /// `DCM2_g_node::constrained_to(other, true)` (0x5e7860): a d node of an active bond between the resolvable sets
+    /// of `a` and `b`, or `None`. O((n + b) log n) in the two sets.
+    ///
+    /// The search goes through the set of `a` from the top of its stack, and through the first n bonds of each node
+    /// (n is the active count +16). The first bond with its partner in the set of `b` gives its d node. If no bond
+    /// agrees, the search goes through the set of `b` in the same sequence, with the set of `a` as the target.
+    fn constrained_to(&self, a: Id<GNode>, b: Id<GNode>) -> Option<Id<DNode>> {
+        let set_a = self.resolvable_set(a);
+        let set_b = self.resolvable_set(b);
+        let in_a: FlaggedNodes = set_a.iter().copied().collect();
+        let in_b: FlaggedNodes = set_b.iter().copied().collect();
+        self.bond_into(&set_a, &in_b).or_else(|| self.bond_into(&set_b, &in_a))
+    }
+
+    /// The scan of `constrained_to`: the d node of the first active bond from a node of `from` (from the top) to a
+    /// node of `target`. O(b log n).
+    fn bond_into(&self, from: &[Id<GNode>], target: &FlaggedNodes) -> Option<Id<DNode>> {
+        from.iter().rev().find_map(|&g| {
+            self.active_bonds(g)
+                .into_iter()
+                .find(|&h| target.contains(&self.bond_partner(h)))
+                .map(|h| self.bonds[h].d_node)
+        })
+    }
+
+    /// `DCM2_g_node::rigid_support(&d, a, b)` (0x5e8040): `true` if the chain ends `a` and `b` are a rigid support,
+    /// and the d node between them. O((n + b) log n) in the two resolvable sets.
+    ///
+    /// 1. If `a` is `b`: `true`, with no d node.
+    /// 2. d = `constrained_to(a, b, true)`. With a d node: `true` if `a_variable_circle` gives `false` for `a` and for
+    ///    `b`. The original has the test of `a` in the function, with the steps of `a_variable_circle`.
+    /// 3. With no d node: `true` if slot 94 (`unmovable`) gives `true` for `a` and for `b`.
+    fn rigid_support(&self, a: Id<GNode>, b: Id<GNode>) -> (bool, Option<Id<DNode>>) {
+        if a == b {
+            return (true, None);
+        }
+        match self.constrained_to(a, b) {
+            Some(d) => (!self.a_variable_circle(a) && !self.a_variable_circle(b), Some(d)),
+            None => (self.unmovable(a) && self.unmovable(b), None),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use d3u::geom::Vec2;
+    use dcm_types::AppPtr;
+    use dcm_types::enums::DType;
+
+    use super::*;
+    use crate::model::transform::Transform2d;
+    use crate::model::view::ApplyState;
+    use crate::system::test_app::{Shape, TestApp};
+
+    /// The model of `k2_not_consistent` in the state 4: the fixed points 1 (0, 0) and 2 (3, 4), the free point 3 with a
+    /// distance to each (d nodes 10 and 11), and the free point 4 with a distance to point 1 (d node 12). Each bond is
+    /// active. The g statuses are 16, 16, 6, and 13, and the d statuses are 16. The result is the system, the four g
+    /// nodes, and the three d nodes.
+    fn model() -> (System<TestApp>, [Id<GNode>; 4], [Id<DNode>; 3]) {
+        let mut s = System::new(TestApp::default(), 1.0e-8, 1000.0);
+        s.globals.apply_state = ApplyState(4);
+        let add = |s: &mut System<TestApp>, app: usize, p: [f64; 2]| {
+            s.app.shapes.insert(app, Shape::Point(p));
+            s.add_g(AppPtr::from_addr(app)).expect("add_g gives a node")
+        };
+        let g = [
+            add(&mut s, 1, [0.0, 0.0]),
+            add(&mut s, 2, [3.0, 4.0]),
+            add(&mut s, 3, [1.0, 1.0]),
+            add(&mut s, 4, [1.0, 0.0]),
+        ];
+        let mut d = Vec::new();
+        for (app, a, b, value) in [(10, g[0], g[2], 2.0), (11, g[1], g[2], 2.0), (12, g[0], g[3], 1.5)] {
+            s.app.dimensions.insert(app, (DType::Distance, value));
+            d.push(s.add_d(AppPtr::from_addr(app), a, b).expect("add_d gives a node"));
+        }
+        for (&n, status) in g.iter().zip([16, 16, 6, 13]) {
+            s.g_nodes[n].s_status = [status; 3];
+        }
+        unknown_statuses(&mut s);
+        s.g_nodes[g[0]].fixed = FixedState::FIXED;
+        s.g_nodes[g[1]].fixed = FixedState::FIXED;
+        (s, g, [d[0], d[1], d[2]])
+    }
+
+    /// Write the status 16 (`UNKNOWN`) into each d node and each r node. `add_d` writes 1 (`UNRESOLVED`).
+    fn unknown_statuses(s: &mut System<TestApp>) {
+        let d: Vec<Id<DNode>> = s.d_nodes.iter().map(|(id, _)| id).collect();
+        for n in d {
+            s.d_nodes[n].s_status = [16; 3];
+        }
+        let r: Vec<Id<crate::system::nodes::RNode>> = s.r_nodes.iter().map(|(id, _)| id).collect();
+        for n in r {
+            s.r_nodes[n].s_status = [16; 3];
+        }
+    }
+
+    /// The internal statuses of the d nodes in the state of the system.
+    fn d_statuses(s: &System<TestApp>, d: &[Id<DNode>]) -> Vec<i32> {
+        d.iter().map(|&n| s.d_nodes[n].s_status[0]).collect()
+    }
+
+    /// The bond of the d node `d` on the g node `g`.
+    fn bond_of(s: &System<TestApp>, d: Id<DNode>, g: Id<GNode>) -> Id<Bond> {
+        *s.d_nodes[d]
+            .bonds
+            .iter()
+            .find(|&&h| s.bonds[h].g_node == g)
+            .expect("the d node has a bond on the g node")
+    }
+
+    /// A transform with a translation and the identity scale.
+    fn translation(x: f64, y: f64) -> Transform2d {
+        let mut t = Transform2d::IDENTITY;
+        t.set_translation(Vec2::new(x, y));
+        t
+    }
+
+    #[test]
+    fn the_model_has_the_bonds_of_the_scenario() {
+        let (s, [p1, p2, p3, p4], _) = model();
+        let counts: Vec<i32> = [p1, p2, p3, p4]
+            .iter()
+            .map(|&g| s.g_nodes[g].bond_counts.0[0])
+            .collect();
+        assert_eq!(counts, vec![2, 1, 2, 1]);
+    }
+
+    #[test]
+    fn the_walk_pops_the_first_next_node_first() {
+        let (mut s, [p1, p2, p3, _], _) = model();
+        // The list of point 3 holds the bond of d node 11 first: a new bond goes to the head.
+        let first = s.bond_lists[s.g_nodes[p3].bonds].head().expect("a head");
+        assert_eq!(s.bond_partner(first), p2);
+        let mut flag = FlaggedNodes::new();
+        let mut walk = Walk {
+            hits: Hits::NotChanged {
+                underdefined: false,
+                all_dimensions: false,
+                flag: Some(&mut flag),
+            },
+            marked: FlaggedNodes::new(),
+        };
+        let visits = s.large_all_connected(WalkNode::G(p3), &mut walk);
+        assert_eq!(visits, vec![WalkNode::G(p3), WalkNode::G(p2), WalkNode::G(p1)]);
+        // A walk from a d node visits the d node, then the g nodes of its two bonds.
+        let (mut s, [p1, _, p3, _], [d10, ..]) = model();
+        let mut walk = Walk {
+            hits: Hits::NotConsistent(6),
+            marked: FlaggedNodes::from([p1, p3]),
+        };
+        let visits = s.large_all_connected(WalkNode::D(d10), &mut walk);
+        let [h1, h2] = s.d_nodes[d10].bonds;
+        let ends = [s.bonds[h1].g_node, s.bonds[h2].g_node];
+        assert_eq!(
+            visits,
+            vec![WalkNode::D(d10), WalkNode::G(ends[0]), WalkNode::G(ends[1])]
+        );
+        walk.unmark(&visits);
+        assert!(walk.marked.is_empty());
+    }
+
+    #[test]
+    fn not_changed_marks_the_free_group_and_stops_at_the_fixed_nodes() {
+        let (mut s, [p1, p2, p3, p4], d) = model();
+        s.g_nodes[p3].underdefined = 5;
+        let mut flag = FlaggedNodes::new();
+        s.not_changed(p3, true, None, false, Some(&mut flag));
+        assert_eq!(flag, FlaggedNodes::from([p1, p2, p3]));
+        // The status 10 replaces only a status that is more than 10.
+        assert_eq!([p1, p2, p3, p4].map(|g| s.s_status(g)), [10, 10, 6, 13]);
+        // The fixed point 1 stops the walk: d node 12 and point 4 do not change.
+        assert_eq!(d_statuses(&s, &d), vec![10, 10, 16]);
+        assert_eq!(s.g_nodes[p3].underdefined, 0);
+        assert_eq!(s.g_nodes[p1].underdefined, -1);
+        // The walk from the second start goes to point 4 and d node 12.
+        let (mut s, [p1, p2, p3, p4], d) = model();
+        let mut flag = FlaggedNodes::new();
+        s.not_changed(p3, false, Some(p4), false, Some(&mut flag));
+        assert_eq!(flag, FlaggedNodes::from([p1, p2, p3, p4]));
+        assert_eq!(s.s_status(p4), 10);
+        assert_eq!(d_statuses(&s, &d), vec![10, 10, 10]);
+    }
+
+    #[test]
+    fn not_changed_does_not_go_through_two_passive_bonds() {
+        let (mut s, [p1, p2, p3, _], [d10, d11, d12]) = model();
+        for g in [p1, p3] {
+            let h = bond_of(&s, d10, g);
+            s.passify_bond(h);
+        }
+        let mut flag = FlaggedNodes::new();
+        s.not_changed(p3, false, None, false, Some(&mut flag));
+        assert_eq!(flag, FlaggedNodes::from([p2, p3]));
+        assert_eq!(d_statuses(&s, &[d10, d11, d12]), vec![16, 10, 16]);
+        // With a3, each d node of the walk gets the status 10.
+        let (mut s, [p1, p2, p3, _], [d10, d11, d12]) = model();
+        for g in [p1, p3] {
+            let h = bond_of(&s, d10, g);
+            s.passify_bond(h);
+        }
+        let mut flag = FlaggedNodes::new();
+        s.not_changed(p3, false, None, true, Some(&mut flag));
+        assert_eq!(flag, FlaggedNodes::from([p1, p2, p3]));
+        assert_eq!(d_statuses(&s, &[d10, d11, d12]), vec![10, 10, 16]);
+        // Bit 13 of the flag word +296 makes `always_hit` accept the d node.
+        assert!(!s.always_hit(d10));
+        s.d_nodes[d10].flags |= ALWAYS_HIT_FLAG;
+        assert!(s.always_hit(d10));
+    }
+
+    #[test]
+    fn set_not_changed_writes_the_radius_nodes_and_resets_a_movable_node() {
+        let (mut s, [_, _, p3, _], _) = model();
+        s.app.shapes.insert(5, Shape::Circle([5.0, 5.0], 1.0));
+        let c = s.add_g(AppPtr::from_addr(5)).expect("a circle");
+        s.app.dimensions.insert(20, (DType::Radius, 1.0));
+        let r = s.add_r(AppPtr::from_addr(20), c).expect("a radius");
+        unknown_statuses(&mut s);
+        s.g_nodes[c].geometry.slots.slots[0] = translation(1.0, 1.0);
+        s.set_not_changed(c, true);
+        assert_eq!((s.s_status(c), s.r_nodes[r].s_status[0]), (10, 10));
+        // The state 4 with an identity slot 1: slot 0 becomes the inverse of the identity.
+        assert_eq!(s.g_nodes[c].geometry.slots.slots[0], Transform2d::IDENTITY);
+        // Without `reset`, the transform does not change.
+        s.g_nodes[p3].geometry.slots.slots[0] = translation(1.0, 1.0);
+        s.set_not_changed(p3, false);
+        assert_eq!(s.g_nodes[p3].geometry.slots.slots[0], translation(1.0, 1.0));
+    }
+
+    #[test]
+    fn unmovable_reads_the_fixed_state_and_bit_3_of_the_flag_word_492() {
+        let (mut s, [p1, _, p3, _], _) = model();
+        assert!(s.unmovable(p1));
+        assert!(!s.unmovable(p3));
+        s.g_nodes[p3].fixed = FixedState::FROZEN;
+        assert!(s.unmovable(p3));
+        s.g_nodes[p3].flags_492 |= UNMOVABLE_IF_FIXED;
+        assert!(!s.unmovable(p3));
+        s.g_nodes[p1].flags_492 |= UNMOVABLE_IF_FIXED;
+        assert!(s.unmovable(p1));
+    }
+
+    #[test]
+    fn the_reset_of_a_transform_inverts_slot_1_or_writes_the_identity() {
+        let (mut s, [_, _, p3, _], _) = model();
+        let e = s.globals.resolutions.relative;
+        let (a, b) = (translation(1.0, 2.0), translation(7.0, 7.0));
+        for (state, slot) in [(4, 0), (5, 2), (8, 3), (13, 2)] {
+            s.globals.apply_state = ApplyState(state);
+            s.g_nodes[p3].geometry.slots.slots = [b, a, b, b, b];
+            s.reset_geometry_transform(p3);
+            let slots = s.g_nodes[p3].geometry.slots.slots;
+            assert_eq!(slots[slot], a.inverse(e), "state {state}");
+            assert_eq!(slots[slot].translation(), Vec2::new(-1.0, -2.0), "state {state}");
+        }
+        for (state, slot) in [(0, 0), (1, 0), (2, 2), (3, 1), (7, 3), (10, 3), (11, 4), (14, 0)] {
+            s.globals.apply_state = ApplyState(state);
+            s.g_nodes[p3].geometry.slots.slots = [b, a, b, b, b];
+            s.reset_geometry_transform(p3);
+            assert_eq!(
+                s.g_nodes[p3].geometry.slots.slots[slot],
+                Transform2d::IDENTITY,
+                "state {state}"
+            );
+        }
+        // The g2 byte +136 gives the identity also in the state 4.
+        s.globals.apply_state = ApplyState(4);
+        s.globals.prepare_undone = true;
+        s.g_nodes[p3].geometry.slots.slots = [b, a, b, b, b];
+        s.reset_geometry_transform(p3);
+        assert_eq!(s.g_nodes[p3].geometry.slots.slots[0], Transform2d::IDENTITY);
+    }
+
+    #[test]
+    fn reset_not_changed_transforms_resets_the_flagged_movable_nodes() {
+        let (mut s, [p1, p2, p3, p4], _) = model();
+        s.g_nodes[p2].fixed = FixedState::FREE;
+        let (a, b) = (translation(1.0, 2.0), translation(7.0, 7.0));
+        for g in [p1, p2, p3, p4] {
+            s.g_nodes[g].geometry.slots.slots = [b, a, b, b, b];
+        }
+        s.g_nodes[p4].fixed = FixedState::FREE;
+        let flag = FlaggedNodes::from([p1, p3, p4]);
+        s.reset_not_changed_transforms(p3, &flag);
+        let e = s.globals.resolutions.relative;
+        let slot_0 = |s: &System<TestApp>, g: Id<GNode>| s.g_nodes[g].geometry.slots.slots[0];
+        // Point 3: in the flag and movable.
+        assert_eq!(slot_0(&s, p3), a.inverse(e));
+        // Point 1: in the flag, but fixed. Point 2: in the walk, but not in the flag. Point 4: in the flag, but the
+        // fixed point 1 stops the walk before it.
+        assert_eq!([p1, p2, p4].map(|g| slot_0(&s, g)), [b, b, b]);
+        // The read of the state 4 (slot 0 ∘ slot 1) of point 3 is the identity.
+        let read = s.g_nodes[p3]
+            .geometry
+            .slots
+            .read(ApplyState(4), s.globals.resolutions.angular, e);
+        assert_eq!(read.translation(), Vec2::new(0.0, 0.0));
+    }
+
+    #[test]
+    fn the_chain_end_of_a_direct_bond_is_the_partner() {
+        let (s, [p1, p2, p3, _], [d10, d11, _]) = model();
+        let (h10, h11) = (bond_of(&s, d10, p3), bond_of(&s, d11, p3));
+        assert_eq!(s.resolved_chain_end(h10), bond_of(&s, d10, p1));
+        assert_eq!(s.chain_ends(h11, h10), (p2, p1));
+    }
+
+    #[test]
+    fn the_chain_end_goes_through_a_node_with_one_active_bond() {
+        let (mut s, [p1, p2, p3, p4], [_, d11, d12]) = model();
+        // d node 13 between point 3 and point 4. Point 4 keeps only the bond of d node 12 active, and the far bond of
+        // d node 12 on point 1 is passive. Thus point 4 is a node of the chain from point 3 to point 1.
+        s.app.dimensions.insert(13, (DType::Distance, 1.0));
+        let d13 = s.add_d(AppPtr::from_addr(13), p3, p4).expect("a d node");
+        let h = bond_of(&s, d13, p4);
+        s.passify_bond(h);
+        let h = bond_of(&s, d12, p1);
+        s.passify_bond(h);
+        let h13 = bond_of(&s, d13, p3);
+        assert_eq!(s.resolved_chain_end(h13), bond_of(&s, d12, p1));
+        // For no node of the chain, `constrained_to` gives a d node to point 2. Thus the ends do not change.
+        let h11 = bond_of(&s, d11, p3);
+        assert_eq!(s.chain_ends(h13, h11), (p1, p2));
+        // d node 14 has an active bond on point 2 and a passive bond on point 4. Thus `constrained_to(point 4, point
+        // 2)` gives d node 14, and point 4 becomes the first end.
+        s.app.dimensions.insert(14, (DType::Distance, 1.0));
+        let d14 = s.add_d(AppPtr::from_addr(14), p2, p4).expect("a d node");
+        let h = bond_of(&s, d14, p4);
+        s.passify_bond(h);
+        assert_eq!(s.constrained_to(p4, p2), Some(d14));
+        assert_eq!(s.chain_ends(h13, h11), (p4, p2));
+    }
+
+    /// Add `n` free points at (0, 0) with the application pointers from `first`.
+    fn points(s: &mut System<TestApp>, first: usize, n: usize) -> Vec<Id<GNode>> {
+        (first..first + n)
+            .map(|app| {
+                s.app.shapes.insert(app, Shape::Point([0.0, 0.0]));
+                s.add_g(AppPtr::from_addr(app)).expect("a node")
+            })
+            .collect()
+    }
+
+    /// Add a distance between `from` and `to` with the application pointer `app`, and make its bond on `to`
+    /// passive. The result is the d node.
+    fn passive_at(s: &mut System<TestApp>, app: usize, from: Id<GNode>, to: Id<GNode>) -> Id<DNode> {
+        s.app.dimensions.insert(app, (DType::Distance, 1.0));
+        let d = s.add_d(AppPtr::from_addr(app), from, to).expect("a d node");
+        let h = bond_of(s, d, to);
+        s.passify_bond(h);
+        d
+    }
+
+    #[test]
+    fn the_chain_search_stops_at_a_bond_that_it_found_before() {
+        // A ring of four free points a, b, c, and e. Each has one active bond, to the next point. The steps go a, b,
+        // c, e, a. The point x has a bond to a and a bond to c, and their bonds on a and c are passive.
+        let mut s = System::new(TestApp::default(), 1.0e-8, 1000.0);
+        let g = points(&mut s, 1, 5);
+        let ring = [g[0], g[1], g[2], g[3]];
+        for (i, app) in (10..14).enumerate() {
+            passive_at(&mut s, app, ring[i], ring[(i + 1) % 4]);
+        }
+        let da = passive_at(&mut s, 20, g[4], g[0]);
+        let dc = passive_at(&mut s, 21, g[4], g[2]);
+        assert_eq!(ring.map(|n| s.chain_next(n)), [g[1], g[2], g[3], g[0]]);
+        // From a, the search goes around the ring, and stops when it finds the bond on b again.
+        let (ha, hc) = (bond_of(&s, da, g[4]), bond_of(&s, dc, g[4]));
+        let end_a = s.bonds[s.resolved_chain_end(ha)].g_node;
+        let end_c = s.bonds[s.resolved_chain_end(hc)].g_node;
+        assert_eq!((end_a, end_c), (g[1], g[3]));
+        // e1 = e and e2 = b. From p1 = c, the first node that `constrained_to` gives a d node to b for is c (the d
+        // node from b to c).
+        assert_eq!(s.chain_ends(hc, ha), (g[2], g[1]));
+        // The closed case, directly. p1 = c and p2 = c: the second cursor is at the first cursor immediately.
+        assert_eq!(s.closed_chain_ends(g[0], g[2], g[2]), (g[2], g[2]));
+        // p1 = b and p2 = c: the second cursor moves to c, e, and a = e. Then the first cursor moves to c, and the
+        // second cursor is at c immediately.
+        assert_eq!(s.closed_chain_ends(g[0], g[1], g[2]), (g[2], g[2]));
+        // p2 = e: the first cursor moves until it is at e.
+        assert_eq!(s.closed_chain_ends(g[0], g[1], g[0]), (g[0], g[0]));
+    }
+
+    #[test]
+    fn two_chains_to_one_end_give_that_end() {
+        // The fixed point e, the free points a and c with one active bond each to e, and the point x with a bond to a
+        // and a bond to c. Each bond on e, a, and c that is not the active one is passive.
+        let mut s = System::new(TestApp::default(), 1.0e-8, 1000.0);
+        let [e, a, c, x] = <[Id<GNode>; 4]>::try_from(points(&mut s, 1, 4)).expect("four points");
+        s.g_nodes[e].fixed = FixedState::FIXED;
+        passive_at(&mut s, 10, a, e);
+        passive_at(&mut s, 11, c, e);
+        let da = passive_at(&mut s, 12, x, a);
+        let dc = passive_at(&mut s, 13, x, c);
+        let (ha, hc) = (bond_of(&s, da, x), bond_of(&s, dc, x));
+        assert_eq!(s.bonds[s.resolved_chain_end(ha)].g_node, e);
+        // e1 = e2 = e, p1 = a, and p2 = c. The second cursor moves from c to e. Then the first cursor moves from a to
+        // e.
+        assert_eq!(s.chain_ends(ha, hc), (e, e));
+        // Two bonds to a: the two cursors start at a.
+        assert_eq!(s.closed_chain_ends(e, a, a), (a, a));
+    }
+
+    #[test]
+    fn the_resolvable_set_follows_the_bonds_with_bit_0() {
+        let (mut s, [p1, p2, p3, p4], [d10, d11, d12]) = model();
+        assert_eq!(s.resolvable_set(p1), vec![p1]);
+        s.d_nodes[d12].flags |= RESOLVABLE_SET_BOND;
+        assert_eq!(s.resolvable_set(p1), vec![p1, p4]);
+        assert_eq!(s.resolvable_set(p4), vec![p4, p1]);
+        assert_eq!(s.constrained_to(p2, p4), None);
+        // A bond with bit 0 from point 1 to point 3 puts point 3 into the set of point 4. Thus `constrained_to` gives
+        // d node 11 for point 2 and point 4.
+        s.d_nodes[d10].flags |= RESOLVABLE_SET_BOND;
+        assert_eq!(s.resolvable_set(p4), vec![p4, p1, p3]);
+        assert_eq!(s.constrained_to(p2, p4), Some(d11));
+    }
+
+    #[test]
+    fn the_rigid_support_of_two_nodes() {
+        let (mut s, [p1, p2, p3, _], _) = model();
+        assert_eq!(s.rigid_support(p3, p3), (true, None));
+        // Two fixed nodes with no d node between them.
+        assert_eq!(s.constrained_to(p1, p2), None);
+        assert_eq!(s.rigid_support(p1, p2), (true, None));
+        assert_eq!(s.rigid_support(p1, p3), (true, s.constrained_to(p1, p3)));
+        s.g_nodes[p2].fixed = FixedState::FREE;
+        assert_eq!(s.rigid_support(p1, p2), (false, None));
+        // A d node between a fixed node and a variable circle.
+        s.app.shapes.insert(5, Shape::Circle([5.0, 5.0], 1.0));
+        let c = s.add_g(AppPtr::from_addr(5)).expect("a circle");
+        s.app.dimensions.insert(20, (DType::Distance, 1.0));
+        let d = s.add_d(AppPtr::from_addr(20), p1, c).expect("a d node");
+        assert!(s.a_variable_circle(c));
+        assert_eq!(s.rigid_support(p1, c), (false, Some(d)));
+        assert_eq!(s.rigid_support(c, p1), (false, Some(d)));
+    }
+
+    #[test]
+    fn not_consistent_stops_at_the_ends_of_the_rigid_support() {
+        let (mut s, [p1, p2, p3, p4], d) = model();
+        s.not_consistent(p3, 6);
+        // The statuses of the scenario: d nodes 10 and 11 get 6, and d node 12 keeps its status.
+        assert_eq!(d_statuses(&s, &d), vec![6, 6, 16]);
+        // The walk writes no status into a g node.
+        assert_eq!([p1, p2, p3, p4].map(|g| s.s_status(g)), [16, 16, 6, 13]);
+        // With a free point 2, the support is not rigid: the walk goes through point 1 to d node 12.
+        let (mut s, [_, p2, p3, _], d) = model();
+        s.g_nodes[p2].fixed = FixedState::FREE;
+        s.not_consistent(p3, 7);
+        assert_eq!(d_statuses(&s, &d), vec![7, 7, 7]);
+    }
+
+    #[test]
+    fn not_consistent_with_one_active_bond_writes_the_partner() {
+        let (mut s, [p1, p2, p3, _], [d10, d11, d12]) = model();
+        let h = bond_of(&s, d11, p3);
+        s.passify_bond(h);
+        s.not_consistent(p3, 7);
+        // `set_not_consistent(7)` on point 1, the partner of the active bond.
+        assert_eq!((s.s_status(p1), s.s_status(p2)), (7, 16));
+        // No block: the walk goes through point 1 to d node 12. The passive bond of d node 11 stops the walk.
+        assert_eq!(d_statuses(&s, &[d10, d11, d12]), vec![7, 16, 7]);
+        // With no active bond, the function writes no status.
+        let (mut s, [_, _, p3, _], d) = model();
+        s.g_nodes[p3].bond_counts.0[0] = 0;
+        s.not_consistent(p3, 7);
+        assert_eq!(d_statuses(&s, &d), vec![16, 16, 16]);
+    }
+
+    #[test]
+    fn not_consistent_with_three_rigid_ends_writes_only_their_d_nodes() {
+        let (mut s, [_, _, p3, p4], [d10, d11, d12]) = model();
+        // The fixed point 5 with a distance to point 3 (d node 13) and to point 4 (d node 14).
+        s.app.shapes.insert(5, Shape::Point([0.0, 4.0]));
+        let p5 = s.add_g(AppPtr::from_addr(5)).expect("a node");
+        s.g_nodes[p5].fixed = FixedState::FIXED;
+        s.g_nodes[p5].s_status = [16; 3];
+        let mut d = vec![d10, d11, d12];
+        for (app, other) in [(13, p3), (14, p4)] {
+            s.app.dimensions.insert(app, (DType::Distance, 2.0));
+            d.push(s.add_d(AppPtr::from_addr(app), p5, other).expect("a d node"));
+        }
+        assert_eq!(s.g_nodes[p3].bond_counts.0[0], 3);
+        unknown_statuses(&mut s);
+        s.not_consistent(p3, 6);
+        assert_eq!(d_statuses(&s, &d), vec![6, 6, 16, 6, 16]);
+        // An r node on a circle of the walk gets the status through its active radius bond.
+        let (mut s, [p1, ..], _) = model();
+        s.app.shapes.insert(5, Shape::Circle([5.0, 5.0], 1.0));
+        let c = s.add_g(AppPtr::from_addr(5)).expect("a circle");
+        s.app.dimensions.insert(20, (DType::Radius, 1.0));
+        let r = s.add_r(AppPtr::from_addr(20), c).expect("a radius");
+        s.app.dimensions.insert(21, (DType::Distance, 1.0));
+        let dc = s.add_d(AppPtr::from_addr(21), p1, c).expect("a d node");
+        unknown_statuses(&mut s);
+        s.not_consistent(c, 8);
+        assert_eq!((s.d_nodes[dc].s_status[0], s.r_nodes[r].s_status[0]), (8, 8));
     }
 }
