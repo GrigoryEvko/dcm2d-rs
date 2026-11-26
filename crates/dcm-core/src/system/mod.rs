@@ -11,6 +11,7 @@
 pub mod dimension_edit;
 pub mod edit;
 pub mod nodes;
+pub mod order;
 pub mod output;
 pub mod refresh;
 #[cfg(test)]
