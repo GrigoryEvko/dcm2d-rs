@@ -73,9 +73,11 @@ fn function_at(all: &[(u64, u64, String)], at: u64) -> String {
     }
 }
 
-/// Print the call chains of the geometry reads of the solve after the first `steps` steps of `file`: `re_evaluate`
-/// if `re` is true, else `evaluate`. Each chain stops at the first function of `DCM2_idimension_system`.
-fn print_chains(oracle: &dcm_oracle::Oracle, file: &str, steps: usize, re: bool) {
+/// Print the call chains of the line reads of the solve after the first `steps` steps of `file`: `re_evaluate` if `re`
+/// is true, else `evaluate`. Each chain stops at the first function of `DCM2_idimension_system`. The reads of the
+/// refresh are not in the result. Return one entry for each read: the callback and the last function of its chain.
+/// O(r · f) in the reads and the frames.
+fn read_sites(oracle: &dcm_oracle::Oracle, file: &str, steps: usize, re: bool) -> Vec<String> {
     let all = functions(&oracle.paths().library);
     let base = oracle.base();
     let mut s = scenario(file);
@@ -111,6 +113,7 @@ fn print_chains(oracle: &dcm_oracle::Oracle, file: &str, steps: usize, re: bool)
         })
         .expect("run the scenario on the original");
     eprintln!("== {file} after {steps} steps, re_evaluate {re}");
+    let mut sites = Vec::new();
     for (i, (name, frames)) in chains.iter().enumerate() {
         let mut chain = Vec::new();
         for &f in frames.iter().skip(1).take(24) {
@@ -121,29 +124,52 @@ fn print_chains(oracle: &dcm_oracle::Oracle, file: &str, steps: usize, re: bool)
                 break;
             }
         }
-        if chain.iter().any(|c| c.contains("update_cached_value")) {
-            eprintln!("{i} {name}: refresh");
+        if !name.starts_with("line_") || chain.iter().any(|c| c.contains("update_cached_value")) {
             continue;
         }
         eprintln!("{i} {name}: {}", chain.join(" < "));
+        let step = chain.last().map_or("", |c| c.split('@').next().unwrap_or(""));
+        sites.push(format!(
+            "{name} {}",
+            step.trim_start_matches("DCM2_idimension_system::")
+        ));
     }
+    sites
 }
 
-/// Print the call chains of the line reads of the solves of the scenarios of task K.3.
+/// The line reads of the part child in the first `re_evaluate` of `k3b_shared_fixed_line`, with the first function of
+/// `DCM2_idimension_system` in the call chain of each read. Set `PART_READS` to `r5b`, `between`, `erase`, `join`, or
+/// `evaluate` to see the chains of the other scenarios of task K.3.
 #[test]
 fn the_call_chains_of_the_line_reads_of_the_part_child() {
     let Some(oracle) = acquire().expect("open the original library") else {
         return;
     };
-    let cases: &[(&str, usize, bool)] = match std::env::var("PART_READS").as_deref() {
+    let other: &[(&str, usize, bool)] = match std::env::var("PART_READS").as_deref() {
         Ok("r5b") => &[("r5b_comsol_statuses_mode", 3, true)],
         Ok("between") => &[("k3c_between_fixed_line", 4, true)],
         Ok("erase") => &[("k3c_erase_shared_group", 4, true)],
         Ok("join") => &[("k3c_join_shared_line", 8, true)],
         Ok("evaluate") => &[("k3b_shared_fixed_line", 3, false)],
-        _ => &[("k3b_shared_fixed_line", 2, true)],
+        _ => &[],
     };
-    for &(file, steps, re) in cases {
-        print_chains(&oracle, file, steps, re);
+    for &(file, steps, re) in other {
+        let _ = read_sites(&oracle, file, steps, re);
     }
+    let (p, d) = ("line_point", "line_direction");
+    let runs: &[(&str, &[&str])] = &[
+        ("initialise_nodes", &[d, p]),
+        ("initialise_accuracies", &[p]),
+        ("update_type_classes_from_constraints", &[d, d, d, p, d, p, d, p, d]),
+        ("prune_overconstrained", &[p, d, d, p, d, d, d, p, d, d]),
+        ("resolve_more", &[d, p]),
+        ("compute_node", &[d, p, d, p]),
+        ("set_solved_statuses", &[p, d, p, d, p]),
+        ("post_solve_satisfied", &[d, p, p, d, d, p]),
+    ];
+    let expected: Vec<String> = runs
+        .iter()
+        .flat_map(|(step, names)| names.iter().map(move |name| format!("{name} {step}")))
+        .collect();
+    assert_eq!(read_sites(&oracle, "k3b_shared_fixed_line", 2, true), expected);
 }
