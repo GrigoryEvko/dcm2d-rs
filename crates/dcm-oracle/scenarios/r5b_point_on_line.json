@@ -1,0 +1,21 @@
+{
+  "name": "r5b_point_on_line",
+  "description": "R5B: a fixed line, and a free point on it with a coincidence. A separate fixed point 3 and a free point 4 with a distance give the query callbacks (task S.3, the under-defined bits).",
+  "geometry": [
+    { "id": 1, "line": { "point": [0.0, 0.0], "direction": [1.0, 0.0] } },
+    { "id": 2, "point": [2.0, 1.0] },
+    { "id": 3, "point": [5.0, 5.0] },
+    { "id": 4, "point": [7.0, 5.0] }
+  ],
+  "dimensions": [
+    { "id": 10, "type": "DCM_COINCIDENT", "geometry": [1, 2] },
+    { "id": 11, "type": "DCM_DISTANCE", "value": 1.0, "geometry": [3, 4] }
+  ],
+  "steps": [
+    { "op": "add_all" },
+    { "op": "fix", "id": 1 },
+    { "op": "fix", "id": 3 },
+    { "op": "re_evaluate" },
+    { "op": "evaluate" }
+  ]
+}

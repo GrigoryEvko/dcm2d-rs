@@ -1,0 +1,21 @@
+{
+  "name": "r5b_concentric_free_radius",
+  "description": "R5B: a fixed circle, and a free circle concentric with it that has no radius. A separate fixed point 3 and a free point 4 with a distance give the query callbacks (task S.3, the under-defined bits).",
+  "geometry": [
+    { "id": 1, "circle": { "center": [0.0, 0.0], "radius": 2.0 } },
+    { "id": 2, "circle": { "center": [0.3, 0.2], "radius": 3.5 } },
+    { "id": 3, "point": [9.0, 9.0] },
+    { "id": 4, "point": [11.0, 9.0] }
+  ],
+  "dimensions": [
+    { "id": 10, "type": "DCM_CONCENTRIC", "geometry": [1, 2] },
+    { "id": 11, "type": "DCM_DISTANCE", "value": 1.0, "geometry": [3, 4] }
+  ],
+  "steps": [
+    { "op": "add_all" },
+    { "op": "fix", "id": 1 },
+    { "op": "fix", "id": 3 },
+    { "op": "re_evaluate" },
+    { "op": "evaluate" }
+  ]
+}
