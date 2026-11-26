@@ -687,7 +687,13 @@ fn the_state_at_the_output_of_the_incremental_re_evaluate() {
     assert_eq!(*output, port);
 }
 
-/// The transform states of the free nodes of `k7_lines_and_circle_abort` after its first solve.
+/// The transform states of the free nodes of `k7_lines_and_circle_abort` after its first solve, and the compute of
+/// line 2 from the state of the solve.
+///
+/// Point 4 agrees. Line 2 gets the other tangent of the two lines through point 4 at the distance 3 from point 1, and
+/// line 5 follows line 2. The cause is the root 1 of the dimension data of DISTANCE 10: `t_ll_pp` (0xb22580) reads it
+/// through the side value. With the call of `set_root_number` in `activate_roots`, all slots of the three nodes and
+/// the T of line 2 agree (measured). Without that call the lines are different, thus the test prints them.
 #[test]
 fn the_states_after_the_first_solve_of_k7() {
     let Some(oracle) = acquire().expect("open the original library") else {
@@ -696,6 +702,9 @@ fn the_states_after_the_first_solve_of_k7() {
     for id in [2, 4, 5] {
         let (original, port) = geometry_states(&oracle, "k7_lines_and_circle_abort", 5, id);
         eprintln!("node {id}: original\n{original}\n  port\n{port}");
+        if id == 4 {
+            assert_eq!(original, port, "the transform state of point 4");
+        }
     }
     let [original, port] = line_computes(
         &oracle,
@@ -714,7 +723,7 @@ type DimensionRoots = ([i32; 2], [i32; 2]);
 const SLOT_DIMENSION_DATA: usize = 40;
 
 /// Return the roots of the d node `id` of the original after the first `steps` steps of `file`, and the same for
-/// the port.
+/// the port after [`System::set_root_number`] on that node.
 fn dimension_roots(oracle: &Oracle, file: &str, steps: usize, id: u32) -> [DimensionRoots; 2] {
     let s = cut(&scenario(file), steps);
     let (_, original) = Runner::original(oracle)
@@ -738,11 +747,14 @@ fn dimension_roots(oracle: &Oracle, file: &str, steps: usize, id: u32) -> [Dimen
         .expect("run the scenario on the original");
     let (run, port) = PortRunner
         .run_with(&s, |system| {
-            let (_, node) = system
+            let d = system
                 .d_nodes
                 .iter()
                 .find(|(_, node)| app_id(std::ptr::without_provenance(node.app.addr())) == Some(id))
+                .map(|(d, _)| d)
                 .expect("the d node of the port");
+            system.set_root_number(d);
+            let node = &system.d_nodes[d];
             (node.data.roots, node.circle_roots)
         })
         .expect("run the scenario on the port");
@@ -750,17 +762,19 @@ fn dimension_roots(oracle: &Oracle, file: &str, steps: usize, id: u32) -> [Dimen
     [original, port]
 }
 
-/// The roots of the d nodes of `k7_lines_and_circle_abort` after each step through the first solve.
+/// After `add_all` of `k7_lines_and_circle_abort`, the original holds the roots [1, 1] for the d nodes 10 and 13, and
+/// [2, 2] for the d node 16. `DCM2_d_node::activate(true)` (0x414b30) writes them with `set_root_number(0)`
+/// (0x4013c0). The port gives the same roots with [`System::set_root_number`]. The first solve does not change them
+/// in the original (measured through step 5).
 #[test]
 fn the_dimension_roots_of_k7() {
     let Some(oracle) = acquire().expect("open the original library") else {
         return;
     };
-    for steps in 2..=5 {
-        for id in [10, 12, 13, 15, 16] {
-            let [original, port] = dimension_roots(&oracle, "k7_lines_and_circle_abort", steps, id);
-            eprintln!("after {steps} steps, d node {id}: original {original:?} port {port:?}");
-        }
+    for id in [10, 12, 13, 15, 16] {
+        let [original, port] = dimension_roots(&oracle, "k7_lines_and_circle_abort", 2, id);
+        eprintln!("after add_all, d node {id}: original {original:?} port {port:?}");
+        assert_eq!(original, port, "the roots of the d node {id}");
     }
 }
 
