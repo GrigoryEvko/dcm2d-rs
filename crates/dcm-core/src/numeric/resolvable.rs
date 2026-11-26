@@ -429,7 +429,7 @@ mod tests {
             .downcast_ref::<&str>()
             .map(ToString::to_string)
             .unwrap_or_default();
-        assert!(text.contains("0x871240"), "{text}");
+        assert!(text.contains("0x765090"), "{text}");
         assert!(sub.modified && !params.0[3]);
         assert_eq!(s.trial_rows, 4);
         assert!(sub.diagnostic && !sub.flag_357);

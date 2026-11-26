@@ -114,7 +114,8 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// At `solve_constraints` (0x765850), which comes with task N.3, and for the panics of the cases.
+    /// If `solve_constraints` gives 0: `presolve_without_dimensions` (0x86e400) and `try_second_pre_solve` are not
+    /// in the slice. Also for the panics of the cases and of `solve_constraints`.
     pub fn full_pre_solve(&mut self, pre: &mut PreSolve, s: &mut Subdiagram) -> bool {
         let _ = pre;
         self.jiggle_dimension_values(s);
@@ -125,7 +126,14 @@ impl<F: Application> System<F> {
         if !case {
             let _ = self.pre_solve_case_5(s);
         }
-        panic!("solve_constraints (0x765850) of full_pre_solve (0x871240) comes with task N.3")
+        s.flag_373 = true;
+        let solved = self.solve_constraints(s, 0, true);
+        s.flag_373 = false;
+        assert!(
+            solved,
+            "presolve_without_dimensions and try_second_pre_solve of full_pre_solve (0x871240) are not in the slice"
+        );
+        true
     }
 
     /// `DCM2_subdiagram_pre_solve::jiggle_dimension_values()` (0x86dc80): add a small value to each dimension value
@@ -326,15 +334,28 @@ mod tests {
         assert!(!s.pre_solve_case_4(&sub) && !s.pre_solve_case_5(&sub));
     }
 
+    /// After the jiggle of the trial path, the full pre-solve solves the free angle lines with the resolutions,
+    /// moves the members, and clears +373 again.
     #[test]
-    #[should_panic(expected = "0x871240")]
-    fn the_full_pre_solve_is_open() {
+    fn the_full_pre_solve_solves_the_free_angle_lines() {
         let (mut s, [_, l2, ..], _) = free_angle_lines();
         let mut sub = Subdiagram::new(l2, false);
+        sub.params_374 = true;
         s.collect_members(&mut sub);
         s.estimate_size(&mut sub);
-        let mut pre = s.pre_solve(&sub, true);
+        assert!(s.process_for_resolve(&mut sub, false));
         let main = s.state_cache(&sub, false);
-        let _ = s.execute_pre_solve(&mut pre, &mut sub, &main);
+        assert!(s.jiggle_and_restart(&mut sub, 1.0, false));
+        let k = s.globals.apply_state.slot();
+        let jiggled = s.geometry(l2).slots.slots[k];
+        let mut pre = s.pre_solve(&sub, true);
+        assert!(s.execute_pre_solve(&mut pre, &mut sub, &main));
+        assert_ne!(s.geometry(l2).slots.slots[k], jiggled);
+        let mut r = vec![0.0; 4];
+        let _ = s.residuals(&sub, &mut r);
+        assert!(s.check_convergence(&sub, &r, true));
+        assert!(!sub.flag_373);
+        s.restore_pre_solve(&mut pre, &sub);
+        assert_eq!(s.geometry(l2).slots.slots[k], jiggled);
     }
 }

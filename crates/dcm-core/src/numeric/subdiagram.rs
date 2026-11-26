@@ -190,6 +190,8 @@ pub struct Subdiagram {
     /// The double +256: `derivatives` (0xabd360) uses `maxsd(S_o, +256)` for the step limit. The tail of
     /// `estimate_size` writes 0.0 there.
     pub size_256: f64,
+    /// The byte +373: `full_pre_solve` (0x871240) sets it during `solve_constraints`
+    pub flag_373: bool,
 }
 
 impl Subdiagram {
@@ -230,6 +232,7 @@ impl Subdiagram {
             quick: false,
             modified: false,
             size_256: 0.0,
+            flag_373: false,
         }
     }
 

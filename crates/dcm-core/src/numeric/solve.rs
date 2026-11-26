@@ -1,18 +1,346 @@
-//! The start of `DCM2_subdiagram::solve_constraints(i, flag)` (0x765850): the tolerances of the subdiagram.
+//! `DCM2_subdiagram::solve_constraints(i, flag)` (0x765850): the tolerances of the subdiagram and its own Newton
+//! loop.
 //!
 //! `solve_constraints` runs one time in the two numeric scenarios, from `full_pre_solve` (0x871240) in
 //! `DCM2_subdiagram_pre_solve::execute` (0x871360). Its start (0x76587b) is an inline copy of
-//! `initialise_accuracies` (0x75cae0). The Newton solve after it comes with task N.3.
+//! `initialise_accuracies` (0x75cae0).
+//!
+//! The Newton loop is not `solve_numerically` (0x75fe60) of notes section 63.2. It has its own steps: the
+//! convergence test with the resolutions, the Jacobian of `derivatives`, the solve of the m × n part of J, a
+//! uniform scale of the step with the start factor 1.1, `check_step`, and up to 20 halvings of the step. A run of
+//! the original under `gdb` gives three iterations in the two scenarios, each with the first trial step.
 
 use dcm_frustum::app::Application;
+use dcm_matrix::{Matrix, maths_frustum_solve_general_linear};
 
+use super::process::MatrixRow;
 use super::subdiagram::Subdiagram;
+use crate::branch;
+use crate::measure::residual::{
+    RowTarget, d_node_angle, d_node_effective_value, dimension_row_solved, dm_residual, row_residual,
+};
+use crate::measure::roots::CircleRoot;
 use crate::system::System;
 
 /// The parametric geometry types (the mask 0x340070: the types 4, 5, 6, 18, 20, and 21).
 const PARAMETRIC_TYPES: u64 = 0x34_0070;
 
+/// The limit of the Newton iterations of `solve_constraints` (the counter at `rsp+0x40` against 40).
+const MAX_ITERATIONS: i32 = 40;
+
+/// The start factor of the uniform scale of the step (0xba0bf8).
+const SCALE_START: f64 = 1.1;
+
+/// A scale factor below this value causes one jiggle (0xb91470).
+const SCALE_JIGGLE: f64 = 1.0e-4;
+
+/// A trial step is accepted if the new sum of squares is not more than this factor times the old sum (0xb9a0c0).
+const ACCEPT_FACTOR: f64 = 0.99;
+
+/// The step limit of each row: `DCM2_matrix_row::check_step` (slot 344, 0x6cf2d0) gives 2.0.
+const ROW_STEP_LIMIT: f64 = 2.0;
+
+/// The minimum of two values as `minsd a, b` gives it: `a` if `a < b`, else `b`.
+fn minsd(a: f64, b: f64) -> f64 {
+    if a < b { a } else { b }
+}
+
 impl<F: Application> System<F> {
+    /// `DCM2_subdiagram::solve_constraints(mode, check_occs)` (0x765850) for the mode 0. The result is 1 if the
+    /// loop converged with the resolutions. O(iterations · (m·k + n³)).
+    ///
+    /// 1. A subdiagram with no row gives 1. Else [`Self::initialise_accuracies_inline`]. Slot 2072 of each member is
+    ///    empty.
+    /// 2. With the mode 0, the loop runs one time. The rows of a mode 1 come with the occurrences of task N.4.
+    /// 3. s = max(m, n). The residuals r of s values, and the sum of squares q ([`Self::residuals`]).
+    /// 4. Each iteration: if the strict test ([`Self::check_convergence`] with the resolutions) passes, and
+    ///    [`Self::numerical_occs_solved`] or the test with (a_lin, a_ang) passes, the loop stops with success.
+    ///    Else the Jacobian ([`Self::subdiagram_derivatives`]), the solve of `J_mn δ = −r` through the maths
+    ///    adapter, the scale `f = min(1.1, limit_i / |δ_i|)` over each `|δ_i| > limit_i`, and `δ ← f·δ` if
+    ///    `f < 1`. Then [`Self::check_step`], and the trial step: [`Self::modify_geometries`] and the new sum of
+    ///    squares. The step is accepted if the new sum is not more than `0.99·q`. Then
+    ///    [`Self::post_iteration_check`], and q becomes the new sum.
+    /// 5. A failed solve or a failed `check_step` stops the loop, as do 40 iterations. Then the strict test
+    ///    decides.
+    /// 6. On success with `check_occs`, [`Self::numerical_occs_solved`] decides. Last,
+    ///    [`Self::unfix_parameters`].
+    ///
+    /// The slots of the rows that the loop calls (520, 488, 528, 496, 544, 320, 336, 552, and 560) are empty for
+    /// a `DCM2_dimension_row`, or give 0. The step data of `modify_geometries` goes only to slot 2000 of a node,
+    /// which is the base `corrected_increment_on_freedom`.
+    ///
+    /// # Panics
+    ///
+    /// For the mode 1, for a member of the type 4 (`a_regenerated_parametric`), for the jiggle after a small scale,
+    /// for a rejected trial step (`apply_inverse_step`, 0x761960), and for the panics of the steps.
+    pub fn solve_constraints(&mut self, s: &mut Subdiagram, mode: i32, check_occs: bool) -> bool {
+        if s.rows.is_empty() {
+            return true;
+        }
+        self.initialise_accuracies_inline(s);
+        assert!(
+            mode == 0,
+            "solve_constraints (0x765850) with the mode {mode} comes with task N.4"
+        );
+        assert!(
+            s.g.iter().all(|r| self.geometry(r.node).kind.0 != 4),
+            "the regenerated parametrics of solve_constraints (0x765850) are not in the slice"
+        );
+        s.side = s.m.max(s.n);
+        let side = usize::try_from(s.side).expect("the side is not negative");
+        let (m, n) = (
+            usize::try_from(s.m).expect("m is not negative"),
+            usize::try_from(s.n).expect("n is not negative"),
+        );
+        let mut j = Matrix::zeros(side, side);
+        let mut r = vec![0.0; side];
+        let mut delta = vec![0.0; n];
+        let mut limits = vec![0.0; n];
+        let mut sum = self.residuals(s, &mut r);
+        let mut small_scales = 0;
+        let mut iterations = 0;
+        let converged = loop {
+            if self.check_convergence(s, &r, true)
+                && (self.numerical_occs_solved(s) || self.check_convergence(s, &r, false))
+            {
+                break true;
+            }
+            self.subdiagram_derivatives(s, &mut j, &mut limits);
+            let mut jmn = Matrix::zeros(m, n);
+            for row in 0..m {
+                for column in 0..n {
+                    *jmn.get_mut(row, column).expect("in J_mn") = j.get(row, column).expect("in J");
+                }
+            }
+            if !maths_frustum_solve_general_linear(&jmn, &r[..m], &mut delta, None, None).solved {
+                break self.check_convergence(s, &r, true);
+            }
+            let mut scale = SCALE_START;
+            for (d, &limit) in delta.iter().zip(&limits) {
+                // `andpd`, then `comisd` with `jbe` (0x7662c2), then `divsd` and `minsd`.
+                let size = d.abs();
+                if !branch::jbe(size, limit) {
+                    scale = minsd(limit / size, scale);
+                }
+            }
+            if !branch::jbe(SCALE_JIGGLE, scale) {
+                small_scales += 1;
+                assert!(
+                    small_scales > 1,
+                    "the jiggle of solve_constraints (0x765850) after a small scale is not in the slice"
+                );
+            }
+            if 1.0 > scale {
+                for d in &mut delta {
+                    *d *= scale;
+                }
+            }
+            if !self.check_step(s, &mut delta, true) {
+                break self.check_convergence(s, &r, true);
+            }
+            self.modify_geometries(s, &delta);
+            let trial = self.residuals(s, &mut r);
+            // `comisd` with `jbe` (0x766754): a NaN accepts the step.
+            assert!(
+                branch::jbe(trial, ACCEPT_FACTOR * sum),
+                "apply_inverse_step (0x761960) of a rejected step of solve_constraints is not in the slice"
+            );
+            assert!(
+                !self.post_iteration_check(s, &delta, true, true),
+                "the residuals after post_iteration_check (solve_constraints, 0x765850) are not in the slice"
+            );
+            sum = trial;
+            iterations += 1;
+            if iterations == MAX_ITERATIONS {
+                break self.check_convergence(s, &r, true);
+            }
+        };
+        let result = converged && (!check_occs || self.numerical_occs_solved(s));
+        let _ = self.unfix_parameters(s);
+        result
+    }
+
+    /// `DCM2_subdiagram::residuals(r)` (0x75e3e0): write the residual of each row and return the sum of squares.
+    /// O(s + m·k).
+    ///
+    /// The vector becomes zero. Each row from the head of the list +304 with an active row number writes its
+    /// residuals ([`Self::write_residual`]). The slice has no inequality row. The sum adds `r_i · r_i` to 0.0 in
+    /// the order of the index.
+    pub fn residuals(&self, s: &Subdiagram, r: &mut [f64]) -> f64 {
+        r.fill(0.0);
+        for row in s.rows.iter().rev() {
+            if row.n_active_rows() > 0 {
+                self.write_residual(s, row, r);
+            }
+        }
+        assert!(
+            !s.linear_inequalities,
+            "the inequality rows of residuals (0x75e3e0) are not in the slice"
+        );
+        r.iter().fold(0.0, |sum, x| sum + x * x)
+    }
+
+    /// `DCM2_dimension_row::write_residual(r)` (slot 304, 0x719da0) for the slice. O(k) in the components.
+    ///
+    /// For each component k with a row number of 0 or more: the target is the effective value of the d node (slot
+    /// 156, with the circle root at +244), because the circle root is a minimum-distance root. The measure is
+    /// `dm_residual(g1, g2, data, k)`. The residual is `m − t`, and an angle (the effective type 1) wraps into
+    /// `[−π, π]` and multiplies by S/(2π) (+400). Refer to [`row_residual`].
+    ///
+    /// # Panics
+    ///
+    /// For a help-point root, the type 43 (`directed_vector`), the type 7 with the bit 0x40 (`fa_residual`), and
+    /// a minimum.
+    pub fn write_residual(&self, s: &Subdiagram, row: &MatrixRow, r: &mut [f64]) {
+        let d = &self.d_nodes[row.d];
+        let root = CircleRoot(d.circle_roots[1]);
+        assert!(
+            root.is_minimum_distance(),
+            "the help-point residual of write_residual (0x719da0) is not in the slice"
+        );
+        assert!(
+            d.kind.0 != 43 && !(d.data.kind.0 == 7 && d.data.flags & 0x40 != 0) && !s.minimum,
+            "the directed, the fixed-angle, and the minimum residuals of write_residual (0x719da0) are not in the slice"
+        );
+        let [g1, g2] = self.d_ends(row.d);
+        let record = |g| {
+            s.g.iter()
+                .chain(&s.fixed)
+                .find(|x| x.node == g)
+                .expect("each end of a row has a record")
+        };
+        let v1 = self.numeric_geometry(record(g1)).value;
+        let v2 = self.numeric_geometry(record(g2)).value;
+        let res = &self.globals.resolutions;
+        for (k, &number) in row.numbers.iter().enumerate() {
+            let Ok(number) = usize::try_from(number) else {
+                continue;
+            };
+            let target = d_node_effective_value(&d.data, root, &v1, &v2, res.linear);
+            let k = i32::try_from(k).unwrap_or(i32::MAX);
+            let measure = dm_residual(&v1, &v2, d.data.kind, d.data.roots[1], k, res.relative);
+            r[number] = row_residual(measure, RowTarget::Effective(target), s.scales.scales[0]);
+        }
+    }
+
+    /// `DCM2_subdiagram::check_convergence(r, strict, flag)` (0x759e10). O(m·k).
+    ///
+    /// The tolerances are the resolutions (L, A·S/(2π)) with `strict`, and (a_lin, a_ang) without it. Each row
+    /// with an active row number must be solved (slot 384, [`dimension_row_solved`] with the angle test of
+    /// `angle(false)`). The slice has no inequality row, slot 480 (`check_parameters`, 0x6cf260) gives 1, and no
+    /// d node has the type 7, which has a test of `circle_radius_pegged`.
+    ///
+    /// # Panics
+    ///
+    /// For a minimum (+356), whose dependence rows select the resolutions.
+    #[must_use]
+    pub fn check_convergence(&self, s: &Subdiagram, r: &[f64], strict: bool) -> bool {
+        assert!(
+            !s.minimum,
+            "the minimum of check_convergence (0x759e10) is not in the slice"
+        );
+        let res = &self.globals.resolutions;
+        let (tol1, tol2) = if strict {
+            (res.linear, res.angular * s.scales.scales[0])
+        } else {
+            (s.a_lin, s.a_ang)
+        };
+        for row in s.rows.iter().rev() {
+            if row.n_active_rows() == 0 {
+                continue;
+            }
+            let angle = d_node_angle(self.d_nodes[row.d].kind, false);
+            if !dimension_row_solved(r, &row.numbers, tol1, tol2, angle) {
+                return false;
+            }
+        }
+        assert!(
+            !strict || s.rows.iter().all(|row| self.d_nodes[row.d].kind.0 != 7),
+            "circle_radius_pegged (check_convergence, 0x759e10) is not in the slice"
+        );
+        true
+    }
+
+    /// `DCM2_subdiagram::check_step(δ, flag)` (0x75deb0): the bounds of the variables and the limits of the rows.
+    /// The result is `false` if the factor is less than 10ε. O(n + m).
+    ///
+    /// The factor starts at 2.0. A member with no children and no t parametric (slot 2352) can give a factor at a
+    /// bound of a variable (`variable_has_minimum`, `variable_has_maximum`). A point and a line have no bound. Each
+    /// row gives its limit 2.0 (slot 344). If the factor is less than 1, δ gets the factor.
+    ///
+    /// # Panics
+    ///
+    /// For a member of a type other than a point or a line.
+    pub fn check_step(&self, s: &Subdiagram, delta: &mut [f64], flag: bool) -> bool {
+        let _ = flag;
+        let mut scale = 2.0;
+        assert!(
+            s.g.iter().all(|r| matches!(self.geometry(r.node).kind.0, 0 | 1)),
+            "the variable bounds of check_step (0x75deb0) are not in the slice"
+        );
+        for _ in &s.rows {
+            scale = minsd(ROW_STEP_LIMIT, scale);
+        }
+        if branch::jb(scale, self.globals.resolutions.relative) {
+            return false;
+        }
+        if 1.0 > scale {
+            for d in delta.iter_mut() {
+                *d *= scale;
+            }
+        }
+        true
+    }
+
+    /// `DCM2_subdiagram::post_iteration_check(δ, skip, flag)` (0x75d8a0). The result is `true` if a row or a
+    /// circle asks for new residuals. O(n + m).
+    ///
+    /// With `skip`, the function only calls slot 328 of each row, which gives 0 for a `DCM2_dimension_row`
+    /// (0x6cf250).
+    ///
+    /// # Panics
+    ///
+    /// Without `skip`: the test of the bounds comes with task N.4.
+    #[must_use]
+    pub fn post_iteration_check(&self, s: &Subdiagram, delta: &[f64], skip: bool, flag: bool) -> bool {
+        let _ = (s, delta, flag);
+        assert!(skip, "the bounds of post_iteration_check (0x75d8a0) come with task N.4");
+        false
+    }
+
+    /// `DCM2_subdiagram::numerical_occs_solved(null, null, false)` (0x760670): `true` if each overconstrained
+    /// row is satisfied. O(m).
+    ///
+    /// The subdiagram has no occurrence row (+312), thus the part 0x75fbe0 runs. In the diagnostic mode (+177), a
+    /// v record with a row number below −1 (`contains_occ`) asks its d node. Else a v record with the status 0
+    /// asks it. The slice has neither.
+    ///
+    /// # Panics
+    ///
+    /// For a row with an occurrence, and for a v record with the status 0 out of the diagnostic mode.
+    #[must_use]
+    pub fn numerical_occs_solved(&self, s: &Subdiagram) -> bool {
+        let occurrences = if s.diagnostic {
+            s.rows.iter().any(|row| row.numbers.iter().any(|&x| x < -1))
+        } else {
+            s.v.iter().any(|v| v.any_status_equal(0))
+        };
+        assert!(
+            !occurrences,
+            "the occurrences of numerical_occs_solved (0x75fbe0) are not in the slice"
+        );
+        true
+    }
+
+    /// `DCM2_subdiagram::unfix_parameters()` (0x75e760). The result is `true` if a component became free. O(m + n).
+    ///
+    /// Slot 512 of each row (`new_parameter_equation`, 0x6cf240) gives 0. The members change only with t nodes
+    /// (`use_t_nodes`), which the port does not have.
+    #[must_use]
+    pub fn unfix_parameters(&self, s: &Subdiagram) -> bool {
+        let _ = s;
+        false
+    }
     /// The inline accuracies at the start of `solve_constraints` (0x76587b). O(n) in the members.
     ///
     /// 1. a_lin (+272) = 10ε × S_o (+248). If `parameter_size` is more than S_o (`comisd` and `ja`), a_lin =
@@ -74,6 +402,50 @@ impl<F: Application> System<F> {
 mod tests {
     use super::*;
     use crate::numeric::subdiagram::tests::free_angle_lines;
+
+    /// The subdiagram of the line 2 after `process_for_resolve`.
+    fn processed() -> (System<crate::system::test_app::TestApp>, Subdiagram) {
+        let (s, [_, l2, ..], _) = free_angle_lines();
+        let mut sub = Subdiagram::new(l2, false);
+        sub.params_374 = true;
+        s.collect_members(&mut sub);
+        s.estimate_size(&mut sub);
+        assert!(s.process_for_resolve(&mut sub, false));
+        (s, sub)
+    }
+
+    /// The model of the test does not satisfy its dimensions. After the jiggle, the Newton loop solves the rows
+    /// with the resolutions.
+    #[test]
+    fn solve_constraints_solves_the_jiggled_rows() {
+        let (mut s, mut sub) = processed();
+        let mut r = vec![0.0; 4];
+        assert!(s.jiggle_and_restart(&mut sub, 1.0, false));
+        let jiggled = s.residuals(&sub, &mut r);
+        assert!(!s.check_convergence(&sub, &r, true));
+        assert!(s.solve_constraints(&mut sub, 0, true));
+        let solved = s.residuals(&sub, &mut r);
+        assert!(solved < jiggled && s.check_convergence(&sub, &r, true));
+        assert_eq!(r.iter().fold(0.0, |q, x| q + x * x), solved);
+    }
+
+    /// The steps of the loop: the row limit 2.0 does not scale the step, a row with an occurrence is not in the
+    /// slice, and the slots of the rows give no change.
+    #[test]
+    fn the_steps_of_the_newton_loop() {
+        let (s, mut sub) = processed();
+        let mut delta = vec![0.5, -0.25, 0.0, 3.0];
+        assert!(s.check_step(&sub, &mut delta, true));
+        assert_eq!(delta, [0.5, -0.25, 0.0, 3.0]);
+        assert!(!s.post_iteration_check(&sub, &delta, true, true));
+        assert!(!s.unfix_parameters(&sub));
+        assert!(s.numerical_occs_solved(&sub));
+        sub.diagnostic = true;
+        assert!(s.numerical_occs_solved(&sub));
+        sub.rows[0].numbers[0] = -4;
+        let occurrence = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| s.numerical_occs_solved(&sub)));
+        assert!(occurrence.is_err());
+    }
 
     /// With S = S_o = 1, a_lin = a_ang = 10ε (the measured values of the two scenarios). A large S_o gives the
     /// linear resolution and A × S/(2π).

@@ -758,6 +758,8 @@ struct TrialFacts {
     rank: (i32, i32, u64),
     /// The member states after `restore_from_cache`
     restored: Vec<GeometryState>,
+    /// The dimension values of the v records after `restore_from_cache`, as bits
+    values: Vec<Option<u64>>,
 }
 
 /// Return the geometry states of the members of a subdiagram of the original. O(n).
@@ -846,40 +848,76 @@ unsafe fn original_trial_path(locator: &Locator, s: *mut u8) -> TrialFacts {
             solved,
             rank: (rank, count, estimate.to_bits()),
             restored: original_member_states(s),
+            values: original_dimension_values(s),
         }
     }
 }
 
-/// The facts of the trial path of the port, as far as the port goes: the counter, the member states after the state
-/// cache, the result of the jiggle, the member states after the jiggle, and the mode and the cache of the pre-solve.
-type PortTrialFacts = ([u64; 2], Vec<GeometryState>, bool, Vec<GeometryState>, (i32, bool));
+/// The facts of the trial path of the port, with the fields of [`TrialFacts`] that the port has.
+struct PortTrialFacts {
+    /// The counter before and after the add of m
+    counter: [u64; 2],
+    /// The member states after the state cache
+    cached: Vec<GeometryState>,
+    /// The result of `jiggle_and_restart(1.0, false)`
+    jiggle: bool,
+    /// The member states after the jiggle
+    jiggled: Vec<GeometryState>,
+    /// The mode and the cache of the pre-solve after its constructor
+    pre_solve: (i32, bool),
+    /// The result of `execute`
+    execute: bool,
+    /// The member states after `execute`
+    solved: Vec<GeometryState>,
+    /// The rank, the count, and the estimate bits of `matrix_rank`
+    rank: (i32, i32, u64),
+    /// The member states after `restore_from_cache`
+    restored: Vec<GeometryState>,
+    /// The dimension values of the v records after `restore_from_cache`, as bits
+    values: Vec<Option<u64>>,
+}
 
-/// Do the trial path of `resolvable` on the port, as far as the port goes. O(n + m).
+/// Do the trial path of `resolvable` on the port, as [`original_trial_path`] does on the original. O(n + m) and the
+/// cost of the solve.
 fn port_trial_path(system: &mut System<PortApp>, s: &mut Subdiagram) -> PortTrialFacts {
     let states = |system: &System<PortApp>, s: &Subdiagram| -> Vec<GeometryState> {
         s.g.iter().map(|r| port_geometry_state(system, r.node)).collect()
     };
-    let _cache = system.state_cache(s, false);
+    let main = system.state_cache(s, false);
     let cached = states(system, s);
     let before = system.trial_rows;
     system.trial_rows = before.wrapping_add_signed(i64::from(s.m));
     let jiggle = system.jiggle_and_restart(s, 1.0, false);
     let jiggled = states(system, s);
-    let pre = system.pre_solve(s, PARAMETERS[4] != 0);
-    (
-        [before, system.trial_rows],
+    let mut pre = system.pre_solve(s, PARAMETERS[4] != 0);
+    let pre_solve = (pre.mode, pre.cache.is_some());
+    let execute = system.execute_pre_solve(&mut pre, s, &main);
+    let solved = states(system, s);
+    system.relax_dimensions(s);
+    let rank = system.subdiagram_matrix_rank(s, s.numerically_singular, i32::from(execute));
+    if execute {
+        system.restore_pre_solve(&mut pre, s);
+    }
+    PortTrialFacts {
+        counter: [before, system.trial_rows],
         cached,
         jiggle,
         jiggled,
-        (pre.mode, pre.cache.is_some()),
-    )
+        pre_solve,
+        execute,
+        solved,
+        rank: (rank.rank, rank.count, rank.estimate.to_bits()),
+        restored: states(system, s),
+        values: port_dimension_values(system, s),
+    }
 }
 
 /// The replay of the trial path on the original gives the estimate of the full `resolvable`. Thus the replay has the
-/// facts of each step of that path. The port agrees with the replay as far as the port goes: the counter, the
-/// member states after the state cache, the jiggle, the member states after the jiggle (bit for bit), and the mode
-/// and the cache of the pre-solve constructor. The records of the two scenarios have no byte +52 and no byte +120 of
-/// the numeric geometry.
+/// facts of each step of that path. The port agrees with the replay bit for bit: the counter, the member states after
+/// the state cache, the jiggle, the member states after the jiggle, the mode and the cache of the pre-solve
+/// constructor, the result of `execute` and the member states after it (the Newton loop of `solve_constraints`), the
+/// rank, the count, and the estimate of `matrix_rank`, and the member states after the restore. The records of the
+/// two scenarios have no byte +52 and no byte +120 of the numeric geometry.
 #[test]
 fn the_trial_path_agrees() {
     for file in SCENARIOS {
@@ -897,13 +935,21 @@ fn the_trial_path_agrees() {
             port_trial_path(system, s)
         });
         assert_eq!(facts.record_bytes, vec![(0, 0); 2], "{file}: the record bytes");
-        assert_eq!(port.0, facts.counter, "{file}: the counter");
-        assert_eq!(port.1, facts.cached, "{file}: the states after the state cache");
-        assert_eq!(port.2, facts.jiggle != 0, "{file}: the result of the jiggle");
-        assert_eq!(port.3, facts.jiggled, "{file}: the states after the jiggle");
+        assert_eq!(port.counter, facts.counter, "{file}: the counter");
+        assert_eq!(port.cached, facts.cached, "{file}: the states after the state cache");
+        assert_eq!(port.jiggle, facts.jiggle != 0, "{file}: the result of the jiggle");
+        assert_eq!(port.jiggled, facts.jiggled, "{file}: the states after the jiggle");
         assert_eq!(
-            port.4, facts.pre_solve,
+            port.pre_solve, facts.pre_solve,
             "{file}: the mode and the cache of the pre-solve"
+        );
+        assert_eq!(port.execute, facts.execute != 0, "{file}: the result of execute");
+        assert_eq!(port.solved, facts.solved, "{file}: the states after execute");
+        assert_eq!(port.rank, facts.rank, "{file}: the rank, the count, and the estimate");
+        assert_eq!(port.restored, facts.restored, "{file}: the states after the restore");
+        assert_eq!(
+            port.values, facts.values,
+            "{file}: the dimension values after the restore"
         );
         let show = |name: &str, states: &[GeometryState]| {
             for (i, state) in states.iter().enumerate() {
