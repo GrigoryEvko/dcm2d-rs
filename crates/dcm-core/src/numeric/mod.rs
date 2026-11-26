@@ -76,6 +76,7 @@ pub mod equivalence;
 mod freedoms;
 pub mod identity;
 pub mod jiggle;
+pub mod jiggled_collection;
 pub mod last_chance;
 pub mod newton;
 pub mod node;
