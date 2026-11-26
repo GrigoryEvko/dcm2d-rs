@@ -61,7 +61,10 @@ pub(crate) const fn centre(g: &GeometryValue) -> Option<Vec2> {
     }
 }
 
-/// The radius of a circle (slot 54), or `None` for a geometry with no radius bit (0x404).
+/// The radius of a circle (slot 54), or `None` for a geometry with no radius capability.
+///
+/// The original tests the capability bits at +28 with the mask 0x404, which holds the types 2 and 12 (notes
+/// section 38). Thus a fixed-radius circle also gives its radius.
 pub(crate) const fn radius(g: &GeometryValue) -> Option<f64> {
     match *g {
         GeometryValue::Circle { radius, .. } => Some(radius),
@@ -393,10 +396,13 @@ pub enum RowTarget {
 
 impl RowTarget {
     /// Return the target and `true` for an angle row.
+    ///
+    /// For [`RowTarget::Effective`], the function applies [`effective_type`] to the kind. Thus the raw result of
+    /// [`dm_effective_value`] for PARALLEL or PERPENDICULAR also makes an angle row.
     #[must_use]
     pub fn resolve(self) -> (f64, bool) {
         match self {
-            Self::Effective(e) if e.kind == ConstraintKind::ANGLE => (angle_in_range(e.value), true),
+            Self::Effective(e) if effective_type(e.kind) == ConstraintKind::ANGLE => (angle_in_range(e.value), true),
             Self::Effective(e) => (e.value, false),
             Self::DirectedVector(t) | Self::DataValue(t) | Self::EqualDistance(t) => (t, false),
             Self::EqualAngle(t) => (t, true),
@@ -463,8 +469,8 @@ pub fn wrap_angle_residual(mut r: f64, angle_scale: f64) -> f64 {
     r * angle_scale
 }
 
-/// Return the residual of one component of a dimension row: `r = m − t`, wrapped and scaled for an angle row
-/// (`DCM2_dimension_row::write_residual`, 0x719da0).
+/// Return the residual of one component of a dimension row: `r = m − t` (`DCM2_dimension_row::write_residual`,
+/// 0x719da0). For an angle row, the function also applies [`wrap_angle_residual`].
 #[must_use]
 pub fn row_residual(measure: f64, target: RowTarget, angle_scale: f64) -> f64 {
     let (t, angle) = target.resolve();
@@ -499,8 +505,8 @@ pub const fn r_node_an_angle(kind: ConstraintKind, circular_pattern: bool) -> bo
 ///   0.0, as in the original.
 /// - For the other types, `measure` is the measure of the type, and `None` keeps the start value −1000000.0.
 /// - `target` is slot 158, `DCM2_r_node::effective_value` (0x93e070), which gives `data.value()`.
-/// - `r = m − t`. An r node has no angle wrap. If `angle` ([`r_node_an_angle`]) is `true`, the result is
-///   multiplied by the angle scale S/(2π).
+/// - `r = m − t`. An r node has no angle wrap. If `angle` ([`r_node_an_angle`]) is `true`, the function
+///   multiplies the result by the angle scale S/(2π).
 #[must_use]
 pub fn r_node_residual(kind: ConstraintKind, measure: Option<f64>, target: f64, angle: bool, angle_scale: f64) -> f64 {
     let m = match (kind.0, measure) {
@@ -776,6 +782,11 @@ mod tests {
             ..e
         };
         assert_eq!(RowTarget::Effective(d).resolve(), (-FRAC_PI_2, false));
+        let raw = EffectiveValue {
+            kind: ConstraintKind::PERPENDICULAR,
+            ..e
+        };
+        assert_eq!(RowTarget::Effective(raw).resolve(), (angle_in_range(-FRAC_PI_2), true));
         assert_eq!(RowTarget::EqualAngle(-1.0).resolve(), (-1.0, true));
         assert_eq!(RowTarget::DirectedVector(2.0).resolve(), (2.0, false));
         // An angle row multiplies by the angle scale.

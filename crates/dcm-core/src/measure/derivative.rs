@@ -10,7 +10,8 @@
 //! - A line: 0 is the offset along the left normal, 1 is the rotation. With `n = (d.y, −d.x)`, a change u0
 //!   moves the line by `−u0·n` (`DCM2_gm_canonical_modify`, 0x5c5d90). A change u1 turns the line
 //!   counterclockwise by u1 / L radians around the reference point, with the angle scale L = S/(2π) (+40).
-//!   The original gives the angle −u1/L to a transform that turns clockwise for a positive angle.
+//!   The original calls `sincos(−u1/L)` and `DCM2_geometry::then_rotate` (0x5ba9b0). The translation of
+//!   `DCM2_transform_2d::then_rotate` (0xb199c0) agrees with a clockwise turn for a positive angle.
 //!
 //! The functions take [`GeometryValue`] as [`crate::measure::residual`] does: the centre of slot 169, the line
 //! point of slot 51, the normalised direction of slot 52, and the radius of slot 54.
@@ -599,6 +600,9 @@ mod tests {
             check(&c1, &l1, C::TANGENT, 0.0, root);
             check(&l1, &c2, C::TANGENT, 0.0, root);
             check(&p1, &c2, C::COINCIDENT, 0.0, root);
+            check(&p1, &p2, C::COINCIDENT, 0.0, root);
+            check(&c1, &p2, C::CONCENTRIC, 0.0, root);
+            check(&c1, &c2, C::EQUAL_RADIUS, 0.0, root);
             check(&l1, &l2, C::ANGLE, 0.7, root);
             check(&l1, &l2, C::PARALLEL, 0.0, root);
         }
@@ -719,6 +723,15 @@ mod tests {
         assert_eq!(d2.values[..2], [-1.0, 0.0]);
         // (ref2 − ref1) is zero here, thus the rotation derivative is zero.
         assert_eq!(d1.values[1], 0.0);
+        // With ref2 − ref1 = (1, 3): ((1, 3)·σ)·(1, 0) / L1, with σ = 1 for the root 1 and −1 for the root 2.
+        let moved = NumericGeometry {
+            reference: Vec2::new(1.25, 2.5),
+            ..l2
+        };
+        let [d1, _] = dm_derivatives(&l1, &moved, &row(C::DISTANCE, 1), &context, None);
+        assert_eq!(d1.values[1], 1.0 / scale());
+        let [d1, d2] = dm_derivatives(&l1, &moved, &row(C::DISTANCE, 2), &context, None);
+        assert_eq!((d1.values[0], d1.values[1], d2.values[0]), (-1.0, -1.0 / scale(), -1.0));
         let mut shared = row(C::DISTANCE, 2);
         shared.shared_line_angle_freedoms = true;
         shared.circle_root = CircleRoot(2);
