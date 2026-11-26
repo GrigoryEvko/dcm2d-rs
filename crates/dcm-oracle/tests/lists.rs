@@ -345,7 +345,9 @@ fn probe(oracle: &Oracle, functions: &PartitionSteps, file: &str, solve: usize, 
 ///
 /// In `b4_midpoint_points` and `b4_midpoint_lines`, slot 89 of the MIDPOINT 11 (0x6e4560) in `pre_process_constraints`
 /// puts the star g node (id 0) at the head of the unknown list, with the three bonds of its star d nodes. Each end
-/// gets the active bond of its star d node at the head, and the bonds of the MIDPOINT become passive.
+/// gets the active bond of its star d node at the head, and the bonds of the MIDPOINT become passive. After
+/// `resolve_geometries`, the resolved list is [1, 2, 0, 3] in the two scenarios: the resolve of the centre 3 puts the
+/// star at the head first. Only the bond of the centre on itself and the distance bond of the end 2 stay active.
 const CASES: &[Case] = &[
     ("k6_chain_four", 9, &PRE_RESOLVE, [None, None]),
     ("r5b_line_angle", 4, &EVALUATE, [None, None]),
@@ -383,6 +385,8 @@ const CASES: &[Case] = &[
     ("b4_midpoint_points", 3, &PRE_PROCESS, [None, None]),
     ("b4_midpoint_lines", 3, &PRE_PROCESS, [None, None]),
     ("b4_midpoint_points", 3, &PRE_RESOLVE, [None, None]),
+    ("b4_midpoint_points", 3, &RE_EVALUATE, [None, None]),
+    ("b4_midpoint_lines", 3, &RE_EVALUATE, [None, None]),
 ];
 
 /// One probe of [`CASES`]: the file, the number of steps, the probe steps, and the first points for the lists and
