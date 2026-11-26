@@ -214,7 +214,7 @@ impl<F: Application> System<F> {
     }
 
     /// The g node at the other end of a bond: h +64, then +8, then +24.
-    fn partner(&self, h: Id<Bond>) -> Id<GNode> {
+    pub(super) fn partner(&self, h: Id<Bond>) -> Id<GNode> {
         let pair = self.bonds[h]
             .pair
             .expect("a bond of a d node has the other bond of the d node (+64)");
@@ -292,6 +292,9 @@ impl<F: Application> System<F> {
         let g = self.bonds[h].g_node;
         let f = self.partner(h);
         let d = self.bonds[h].d_node;
+        if self.d_nodes[d].kind == ConstraintKind::MIDPOINT {
+            return self.load_midpoint_into_bond(h);
+        }
         self.stop_at_override(d, 326);
         let dn = &self.d_nodes[d];
         let globals = self.bond_globals();

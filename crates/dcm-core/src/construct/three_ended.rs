@@ -1,12 +1,13 @@
 //! The roots of one bond with a third end: `DCM2_geometry_solver::root_from_one_three_ended` (0x58bf00), task B.4.
 //!
 //! A bond has a third end (+48) when a d node with three geometries loads it: the axis of SYMMETRIC, or the third
-//! point of a midpoint star. The type of the bond (+92) selects the root family. This module has the symmetry roots
-//! of the type 40. The midpoint root, the symmetry roots of the type 41, the patterns (42), and the relative
+//! point of a midpoint star. The type of the bond (+92) selects the root family. This module has the midpoint root
+//! and the symmetry roots of the type 40. The symmetry roots of the type 41, the patterns (42), and the relative
 //! transforms (64, 65) give a named panic with their task.
 
 use super::bond::BondData;
 use super::dispatch::GeometrySolver;
+use super::points_lines::r_l_p;
 
 /// Panic for a root function that this port does not have yet.
 fn not_ported(function: &str, address: u32, task: &str) -> ! {
@@ -18,7 +19,7 @@ impl GeometrySolver {
     ///
     /// | Type (+92) | Root |
     /// |---|---|
-    /// | 14 | `DCM2_r_p_midpoint` (task B.4) |
+    /// | 14 | [`r_p_midpoint`] |
     /// | 40 | the type of the geometry that moves (+140): 0, 2, and 12 give [`r_p_p_symmetry`], 1 gives [`r_l_l_symmetry`], 3 gives `DCM2_r_e_e_symmetry` (task B.3), 4 to 6 and 18 to 21 give [`r_pa_pa_symmetry`] |
     /// | 41 | the type of the partner: 0, 2, and 12 give `DCM2_r_l_pp_symmetry`, 1 gives `DCM2_r_l_ll_symmetry` (task B.4), 3 gives 0 |
     /// | 42, 64, 65 | the patterns and the relative transforms (task B.4) |
@@ -32,7 +33,7 @@ impl GeometrySolver {
     pub fn root_from_one_three_ended(&mut self) -> i32 {
         let b = &mut self.bonds[0];
         match b.kind.0 {
-            14 => not_ported("DCM2_r_p_midpoint", 0x72_1d20, "B.4"),
+            14 => r_p_midpoint(b),
             40 => match b.moving_kind.0 {
                 0 | 2 | 12 => r_p_p_symmetry(b),
                 1 => r_l_l_symmetry(b),
@@ -55,6 +56,43 @@ impl GeometrySolver {
             _ => -1,
         }
     }
+}
+
+/// `DCM2_r_p_midpoint(bond)` (0x721d20): the root of a midpoint of g1 and g2, with the third point g3 at +48. The
+/// result is 0. O(1).
+///
+/// If the partner g2 has the alias 0 (a point), the root is 1. Else (two lines) the function makes two copies of the
+/// bond: g1 with the partner g3, and g2 with the partner g3. `DCM2_r_l_p` measures the side of g3 for each copy, and
+/// each side is the root 1 of the dimension data (or the local root +56 with no data). The root is 1 if the two
+/// sides are equal, else 2.
+///
+/// The copies keep the pointer of the original to the dimension data. Thus each root write goes to the same data:
+/// the port carries the data from one copy to the next.
+///
+/// # Panics
+///
+/// If the bond has no third end, or for a dimension point of `DCM2_r_l_p` (task G.7).
+pub fn r_p_midpoint(b: &mut BondData) -> i32 {
+    if b.gm_alias_f().0 == 0 {
+        b.set_root(1);
+        return 0;
+    }
+    let third = b.third.expect("the midpoint root needs the third point (+48)");
+    let fixed = b.fixed.expect("the midpoint root needs g2 (+8)");
+    let side = |copy: &BondData| copy.dimension.map_or(copy.local_root, |d| d.root(1));
+    let mut first = *b;
+    first.load_geom_f(third);
+    r_l_p(&mut first);
+    let v1 = side(&first);
+    let mut second = *b;
+    second.dimension = first.dimension;
+    second.load_geom(fixed, false);
+    second.load_geom_f(third);
+    r_l_p(&mut second);
+    let v2 = side(&second);
+    b.dimension = second.dimension;
+    b.set_root(i32::from(v1 != v2) + 1);
+    0
 }
 
 /// `DCM2_r_p_p_symmetry(bond)` (0xada650): the root of two symmetric points or circles. The function gives 0 and
@@ -159,11 +197,33 @@ mod tests {
         assert_eq!(GeometrySolver::new(vec![b]).root_from_one_three_ended(), -1);
     }
 
-    #[test]
-    #[should_panic(expected = "DCM2_r_p_midpoint (0x721d20)")]
-    fn the_midpoint_root_names_its_task() {
-        let mut b = bond(point(0.0, 1.0), point(0.0, -1.0));
+    /// A MIDPOINT bond of g1 and g2 with the third point `third`.
+    fn midpoint(moving: BondGeometry, fixed: BondGeometry, third: BondGeometry) -> GeometrySolver {
+        let mut b = bond(moving, fixed);
         b.kind = ConstraintKind::MIDPOINT;
-        let _ = GeometrySolver::new(vec![b]).root_from_one_three_ended();
+        b.third = Some(third);
+        GeometrySolver::new(vec![b])
+    }
+
+    #[test]
+    fn the_midpoint_root_of_two_points_is_one() {
+        let mut s = midpoint(point(0.0, 0.0), point(4.0, 1.0), point(1.0, 2.0));
+        assert_eq!(s.root_from_one_three_ended(), 0);
+        assert_eq!(s.bonds[0].kept_root(), 1);
+    }
+
+    #[test]
+    fn the_midpoint_root_of_two_lines_compares_the_sides_of_the_third_point() {
+        let (g1, g2) = (line((0.0, 0.0), (1.0, 0.0)), line((0.0, 0.0), (0.6, 0.8)));
+        let mut between = midpoint(g1, g2, point(2.0, 0.5));
+        assert_eq!(between.root_from_one_three_ended(), 0);
+        assert_eq!(between.bonds[0].kept_root(), 2, "the point is between the two lines");
+        let mut outside = midpoint(g1, g2, point(1.0, 2.0));
+        assert_eq!(outside.root_from_one_three_ended(), 0);
+        assert_eq!(
+            outside.bonds[0].kept_root(),
+            1,
+            "the point is on the same side of the two lines"
+        );
     }
 }

@@ -28,6 +28,7 @@ pub mod g2;
 pub mod interface;
 pub mod jiggle;
 pub mod manager;
+pub mod midpoint;
 pub mod multi_add;
 pub mod no_cache;
 pub mod nodes;
