@@ -5,9 +5,14 @@
 //! numbers. A callback that the scenario does not register writes no entry and gives the default of the library,
 //! because the original calls its default function for a field with no function.
 //!
-//! [`PortRunner`] plays the steps `add`, `add_all`, `fix`, `set_option`, and `set_option2` on
-//! [`dcm_core::system::System`]. At the first step that the port cannot do, it stops and gives the step and the
-//! cause. A panic of the port with the text "comes with task" is such a cause.
+//! [`PortRunner`] plays the steps of the C runner on [`dcm_core::system::System`]: `add`, `add_all`, `fix`,
+//! `set_option`, `set_option2`, `evaluate`, `re_evaluate`, `reset`, `status`, `set_value`, `set_shape`, and
+//! `snapshot`. The steps `erase`, `undo_evaluation`, and `dynamic_evaluate` stop the run with the name of the task
+//! that ports them. At the first step that the port cannot do, the runner stops and gives the step and the cause. A
+//! panic of the port with the text "comes with task" is such a cause.
+//!
+//! [`PortApp`] changes its model with each `transform` and `set_radius` callback, as the C callbacks do. Thus a
+//! `snapshot` gives the geometry of the application after the solves of the port.
 //!
 //! The port has no frustum table, because `System::new` gets the application. Thus the log of the port has no
 //! `DCM_register_frustum_functions` call. [`without_registration`] removes that call and its return from a log of
@@ -36,7 +41,7 @@ use dcm_types::handles::AnyNode;
 
 use crate::frustum;
 use crate::loader::Error;
-use crate::log::{Entry, Log, Value};
+use crate::log::{Entry, F64, Log, Value};
 use crate::model::{Model, Node, app_id, app_pointer};
 use crate::scenario::{Scenario, Shape, Step};
 
@@ -779,10 +784,10 @@ impl PortRunner {
 enum PortNode {
     /// A geometry node from `add_g`
     G(Option<Id<GNode>>),
-    /// A dimension node from `add_d`. The steps of the port runner do not use its id.
-    D,
-    /// A radius node from `add_r`. The steps of the port runner do not use its id.
-    R,
+    /// A dimension node from `add_d`
+    D(Option<Id<DNode>>),
+    /// A radius node from `add_r`
+    R(Option<Id<RNode>>),
 }
 
 /// The state of one run on the port.
@@ -880,12 +885,92 @@ impl PortPlay {
             Step::Evaluate => self.evaluate(),
             Step::ReEvaluate { flag } => self.re_evaluate(*flag),
             Step::Reset { n } => self.reset(*n),
-            other => Err(format!(
-                "the port runner plays only add, add_all, fix, set_option, set_option2, evaluate, re_evaluate, and \
-                 reset, and the step is {}",
-                op_name(other)
-            )),
+            Step::Status { id } => self.status(*id),
+            Step::SetValue { id, value } => {
+                self.edit(|model| {
+                    model.dimension_mut(*id)?.value = *value;
+                    Ok(Entry::Edit {
+                        id: *id,
+                        values: vec![F64::new(*value)],
+                    })
+                })?;
+                Ok(())
+            }
+            Step::SetShape { id, shape } => {
+                self.edit(|model| {
+                    *model.shape_mut(*id)? = shape.clone();
+                    Ok(Entry::Edit {
+                        id: *id,
+                        values: shape.values().into_iter().map(F64::new).collect(),
+                    })
+                })?;
+                Ok(())
+            }
+            Step::Snapshot => {
+                self.snapshot();
+                Ok(())
+            }
+            Step::Erase { .. } => Err("DCM_erase_g, DCM_erase_d, and DCM_erase_r come with task S.5".to_owned()),
+            Step::UndoEvaluation { .. } => Err("DCM_undo_evaluation comes with task K.4".to_owned()),
+            Step::DynamicEvaluate { .. } => Err("DCM_dynamic_evaluateg comes with task K.5".to_owned()),
         })
+    }
+
+    /// Change the model as the step `set_value` or `set_shape` of the C runner does, and record the edit entry that
+    /// `change` gives.
+    fn edit(&self, change: impl FnOnce(&mut Model) -> Result<Entry, String>) -> Result<(), Error> {
+        let mut state = self.system.app.state.borrow_mut();
+        let entry = change(&mut state.model).map_err(Error::new)?;
+        state.entries.push(entry);
+        Ok(())
+    }
+
+    /// The step `snapshot`: one geometry entry for each geometry of the model, in the sequence of the scenario. The
+    /// model holds each transform and radius that the port sent. O(n) in the geometries.
+    fn snapshot(&self) {
+        let mut state = self.system.app.state.borrow_mut();
+        let entries: Vec<Entry> = state
+            .model
+            .geometry_ids()
+            .iter()
+            .filter_map(|id| {
+                let shape = state.model.shape(*id).ok()?;
+                Some(Entry::Geometry {
+                    id: *id,
+                    values: shape.values().into_iter().map(F64::new).collect(),
+                })
+            })
+            .collect();
+        state.entries.extend(entries);
+    }
+
+    /// The step `status` on the node `id`: `DCM_status_g`, `DCM_status_d`, or `DCM_status_r`, as the C runner records
+    /// them.
+    fn status(&mut self, id: u32) -> StepOutcome {
+        let (name, object) = match self.nodes.get(&id).copied() {
+            Some(PortNode::G(Some(g))) => ("DCM_status_g", PortPointer::G(g)),
+            Some(PortNode::D(Some(d))) => ("DCM_status_d", PortPointer::D(d)),
+            Some(PortNode::R(Some(r))) => ("DCM_status_r", PortPointer::R(r)),
+            Some(_) => {
+                return Err(format!(
+                    "the C runner gives the null node of {id} to the status function, and the port has no null node"
+                ));
+            }
+            None => {
+                self.not_done("status", format!("the node {id} is not in the system"));
+                return Ok(());
+            }
+        };
+        let args = vec![self.system.app.number(object)];
+        self.call(name, args);
+        let status = self.guarded(|system| match object {
+            PortPointer::G(g) => system.status_g(g),
+            PortPointer::D(d) => system.status_d(d),
+            PortPointer::R(r) => system.status_r(r),
+            other => unreachable!("the status step gives a node, not {other:?}"),
+        })?;
+        self.finish_return(name, Some(Value::Int(status.into())));
+        Ok(())
     }
 
     /// Add the node `id`: `add_g` for a geometry, or `add_d` for a dimension on two geometries.
@@ -922,7 +1007,7 @@ impl PortPlay {
                 let added = self.guarded(|system| system.add_d(app_ptr(id), g1, g2))?;
                 let result = added.map_or(Value::Null, |d| self.system.app.number(PortPointer::D(d)));
                 self.finish_return("DCM_add_d", Some(result));
-                self.nodes.insert(id, PortNode::D);
+                self.nodes.insert(id, PortNode::D(added));
             }
             None => {}
         }
@@ -936,7 +1021,7 @@ impl PortPlay {
         let added = self.guarded(|system| system.add_r(app_ptr(id), g))?;
         let result = added.map_or(Value::Null, |r| self.system.app.number(PortPointer::R(r)));
         self.finish_return("DCM_add_r", Some(result));
-        self.nodes.insert(id, PortNode::R);
+        self.nodes.insert(id, PortNode::R(added));
         Ok(())
     }
 

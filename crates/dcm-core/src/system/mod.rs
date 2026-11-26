@@ -20,6 +20,7 @@ pub mod output;
 pub mod partition;
 pub mod plan;
 pub mod prepare;
+pub mod query;
 pub mod radius_edit;
 pub mod re_evaluate;
 pub mod refresh;
