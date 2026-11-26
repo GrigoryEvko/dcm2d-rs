@@ -7,8 +7,8 @@
 //! subdiagram with that seed (`DCM2_subdiagram(system, seed, false)`, 0xabd7d0) and does the steps.
 //!
 //! The probe of the original does not call the destructor of the subdiagram. The memory of the subdiagram stays
-//! allocated until the process stops. After the steps, the probe calls `reset(false, true, false, false)` (0x641bd0)
-//! on each partition. Thus `clean_up_nodes` (0x640850) calls slot 168 of each d node of the list +144 of the
+//! allocated until the process stops. After the steps, the probe calls `PartitionSteps::prepare_for_delete`, which
+//! calls `reset(false, true, false, false)` (0x641bd0) on each partition. Thus `clean_up_nodes` (0x640850) calls slot 168 of each d node of the list +144 of the
 //! partition. In the two scenarios, that list holds one coincident d node (type 6) with no scenario id and no v record
 //! (+136 is null) in each partition. Without this step, the delete of the system stops with SIGSEGV in
 //! `DCM2_d_node::erase` (0x414e70): `merge_all` deletes the partition and its list +144, and `erase_all` then reads
@@ -154,9 +154,7 @@ fn original_probe<R>(file: &str, steps: impl FnOnce(&Locator, *mut u8, &HashMap<
                 constructor(s, p, seed, false);
                 let out = steps(locator, s, &ids);
                 // `clean_up_nodes` erases the internal d nodes before the delete (refer to the module text).
-                for &p in &partitions {
-                    functions.reset(p, false, true, false, false);
-                }
+                functions.prepare_for_delete(ds);
                 out
             }
         })
