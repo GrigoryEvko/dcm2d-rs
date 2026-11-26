@@ -302,7 +302,9 @@ impl<F: Application> System<F> {
     /// false in the port. The pointer +184 is null (measured).
     ///
     /// 1. `init_numerics` (slot 0), and n and m become 0. `remove_children` and the equivalence steps change nothing
-    ///    (refer to [`Self::process_children`]).
+    ///    (refer to [`Self::process_children`]), except for a linear pattern member: then `remove_equivalences` gives
+    ///    the angle component of the pattern the owner of its reference line (measured with `gdb`), and the function
+    ///    stops with a named panic.
     /// 2. [`Self::fix_translational_freedom`] and [`Self::fix_rotational_freedom`] change nothing if the subdiagram
     ///    has fixed neighbours. Else they fix the rigid motions with the fixed type 2. [`Self::fix_scaling_freedom`]
     ///    gives the flag of the scale row.
@@ -507,14 +509,16 @@ impl<F: Application> System<F> {
     /// (0x74cfc0). `centre` is the centre of the box (+288), and `angle_scale` is S/(2π) (+400). O(k).
     ///
     /// A record with the index `i` ≥ 0 gets +64 = `i + 1` and the fixed type 0. A negative index stays, with the
-    /// fixed type 1. Each component gets +64 as its column, and the record owns it. A line (types 1 and 16) gets the
-    /// centre as the reference point, and the angle scale. A point keeps the angle scale 1.0 of the constructor of
-    /// `DCM2_numeric_geometry` (measured). A circle (the types 2 and 12) also keeps it, and gets
-    /// [`set_curvature_scale`]. The byte +382 (`fix_components`) is clear in the slice.
+    /// fixed type 1. Each component gets +64 as its column, and the record owns it. A line and a linear pattern (types
+    /// 1 and 16) get the centre as the reference point, and the angle scale. A point keeps the angle scale 1.0 of the
+    /// constructor of `DCM2_numeric_geometry` (measured). A circle (the types 2 and 12) also keeps it, and gets
+    /// [`set_curvature_scale`]. A pattern star (type 15) goes to the default of the switch: it keeps (0, 0) and 1.0
+    /// (measured with `gdb` in `p4_linear_pattern_numeric`, refer to `numeric/pattern_rows.rs`). The byte +382
+    /// (`fix_components`) is clear in the slice.
     ///
     /// # Panics
     ///
-    /// For a geometry other than a point, a line, or a circle.
+    /// For a geometry other than a point, a line, a circle, a pattern star, or a linear pattern.
     fn init_numeric_g(&self, r: &mut NumericG, k: usize, index: i32, centre: Vec2, angle_scale: f64) {
         let (index, fixed) = if index >= 0 {
             (index + 1, 0)
@@ -635,8 +639,9 @@ impl<F: Application> System<F> {
     /// `DCM2_geometries_coincident` (0x5c4ab0, decompiled lines 79 to 101) with L and A (manager globals +88 and +96)
     /// before it reads the v records. If they are not coincident, the result is 1: a point first returns at once, and
     /// a line first goes to LABEL_47 with a type that is not 1. Each other pair of types gives 1. Else the v records
-    /// decide (LABEL_6, decompiled lines 118 to 185). Each v record with constraints (slot 64, +248) is not an r node (slot
-    /// 7), thus it goes into the tests: a record that is not `scale_invariant` (0x401b60) gives 1. v57 starts at 1 and
+    /// decide (LABEL_6, decompiled lines 118 to 185). An r node record goes to [`Self::r_node_scaling_record`]. Each d
+    /// node record with constraints (slot 64, +248) goes into the tests: a record that is not `scale_invariant`
+    /// (0x401b60) gives 1. v57 starts at 1 and
     /// becomes slot 105 (`an_angle`, [`Self::d_an_angle`]) of each record while it is 1. If v57 is 1, or with no
     /// member, the result is 1. Else the result is [`Self::old_fix_scaling_members`]. Three fixed neighbours or more
     /// (+80) give 1 at once. With no fixed neighbour, the original goes to LABEL_6 at once (measured in
@@ -1176,6 +1181,31 @@ impl<F: Application> System<F> {
 mod tests {
     use super::*;
     use crate::numeric::subdiagram::tests::free_angle_lines;
+
+    /// The records of the linear pattern and of its star get the reference and the angle scale of the measured
+    /// `process_for_resolve` of `p4_linear_pattern_numeric`: the centre of the box (1.625, 0.25) and S/(2π) for the
+    /// pattern (as a line), and (0, 0) and 1.0 for the star (the default of the switch of 0xab7f00).
+    #[test]
+    fn init_numeric_g_gives_a_linear_pattern_the_centre_and_the_angle_scale() {
+        let (mut s, g, d, _) = crate::numeric::pattern_rows::tests::linear_pattern();
+        s.prepare_patterned_for_resolve(d, true);
+        let star = s.d_nodes[d].star.expect("the star");
+        let centre = Vec2::new(1.625, 0.25);
+        let scale = f64::from_bits(0x3fe0_8d57_5933_f2ea);
+        let mut pattern = NumericG::new(g[3]);
+        s.init_numeric_g(&mut pattern, 2, 0, centre, scale);
+        assert_eq!(
+            (pattern.index, pattern.reference, pattern.angle_scale.to_bits()),
+            (1, centre, scale.to_bits())
+        );
+        assert_eq!(angle_component(s.geometry(g[3]).kind), 1);
+        let mut record = NumericG::new(star);
+        s.init_numeric_g(&mut record, 0, 1, centre, scale);
+        assert_eq!(
+            (record.index, record.reference, record.angle_scale, record.columns.len()),
+            (2, Vec2::new(0.0, 0.0), 1.0, 0)
+        );
+    }
 
     /// The fixed horizontal line 1, the fixed vertical line 2, and the free point 3 with a distance to each line.
     /// The subdiagram of the point 3 has the two lines as fixed neighbours, and its sizes and its order are ready.

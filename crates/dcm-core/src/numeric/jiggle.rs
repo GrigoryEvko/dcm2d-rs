@@ -141,7 +141,7 @@ impl<F: Application> System<F> {
     /// # Panics
     ///
     /// For `step_data` (the step data of `is_last_chance`, task N.4), for linear inequalities, and for a member with
-    /// bounds of a type other than a point, a line, or a circle.
+    /// bounds of a type other than a point, a line, a circle, a pattern star, or a linear pattern.
     pub fn jiggle_and_restart(&mut self, s: &mut Subdiagram, factor: f64, step_data: bool) -> bool {
         if self.globals.options.get(X2D_BEHAVIOUR) != 0 {
             return false;

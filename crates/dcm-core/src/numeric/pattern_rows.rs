@@ -412,7 +412,8 @@ impl<F: Application> System<F> {
     /// (0x6d1140) read, in the present view. O(1).
     ///
     /// The ends are `gact_node` (0x9cd040), `goth_node` (0x9cd070), and the end of the star d node +544. Slot 93 of
-    /// the pattern geometry is not 2, thus no end goes to `find_first_identical`. The dimension data is the data of
+    /// the pattern geometry gives 0 (measured with `gdb` at 0x71aa81), not 2, thus no end goes to
+    /// `find_first_identical`. The dimension data is the data of
     /// the PATTERNED d node (+560 of the star): slot 40 in `write_residual` and slot 170 in `write_derivative`. Its
     /// multiplier is the cached value (+144), because the flag +146 of the globals is clear.
     ///
@@ -904,7 +905,7 @@ impl<F: Application> System<F> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use d3u::geom::Vec2;
     use dcm_types::AppPtr;
     use dcm_types::enums::DType;

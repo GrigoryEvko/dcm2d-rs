@@ -620,7 +620,7 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For a member of a type other than a point, a line, or a circle.
+    /// For a member of a type other than a point, a line, a circle, a pattern star, or a linear pattern.
     pub fn check_step(&self, s: &Subdiagram, delta: &mut [f64], flag: bool) -> bool {
         let mut scale = 2.0;
         for r in &s.g {
