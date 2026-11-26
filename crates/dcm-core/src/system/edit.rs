@@ -156,9 +156,13 @@ impl<F: Application> System<F> {
     /// - A point (0x5b8040): `point_point`.
     /// - A line (0x5bd690): `line_point`, then `line_direction`, normalised with [`Vec2::normalised`] because
     ///   manager globals byte +26 is 0.
-    /// - A circle (0x5b88f0): `circle_center`, then `circle_radius`. With `all`, the bits 1 to 3 of +372 clear.
+    /// - A circle (0x5b88f0): `circle_center`, then `circle_radius`. With `all`, the bits 1 to 3 of +372 clear
+    ///   first, also for an internal circle.
     pub(crate) fn read_geometry(&mut self, node: Id<GNode>, all: bool) {
-        let geometry = &self.g_nodes[node].geometry;
+        let geometry = &mut self.g_nodes[node].geometry;
+        if all && matches!(geometry.cached, Some(GeometryValue::Circle { .. })) {
+            geometry.flags_372 &= 0xFFFF_FFF1;
+        }
         if geometry.internal {
             return;
         }
@@ -173,8 +177,6 @@ impl<F: Application> System<F> {
                 GeometryValue::Line { point, direction }
             }
             Some(GeometryValue::Circle { .. }) => {
-                // The +372 flags of a circle come with the circle constraints (task B.1); `all` clears them.
-                let _ = all;
                 let centre = vec(self.app.circle_center(ag));
                 let radius = self.app.circle_radius(ag);
                 GeometryValue::Circle { centre, radius }
@@ -419,6 +421,28 @@ mod tests {
             [ids[2], ids[1], ids[0]]
         );
         assert_eq!(s.globals.cache_status, 2);
+    }
+
+    #[test]
+    fn the_full_circle_refresh_clears_the_cached_inversion_answer() {
+        let mut s = system(&[(3, Shape::Circle([5.0, 5.0], 1.5))]);
+        let c = s.add_g(AppPtr::from_addr(3)).expect("a circle");
+        s.g_nodes[c].geometry.flags_372 = 0x1F;
+        s.update_g_cache(c, false, 0);
+        assert_eq!(s.g_nodes[c].geometry.flags_372, 0x1F);
+        s.update_g_cache(c, true, 0);
+        assert_eq!(s.g_nodes[c].geometry.flags_372, 0x11);
+    }
+
+    #[test]
+    fn a_fixed_node_with_a_plain_radius_node_stays_fixed() {
+        let mut s = system(&[(3, Shape::Circle([5.0, 5.0], 1.5))]);
+        s.app.dimensions.insert(10, (DType::Radius, 2.0));
+        let c = s.add_g(AppPtr::from_addr(3)).expect("a circle");
+        s.add_r(AppPtr::from_addr(10), c).expect("a radius");
+        s.fix(c);
+        assert!(!s.fixing_by_lock(c));
+        assert_eq!(s.dcm_status(c), 1);
     }
 
     #[test]

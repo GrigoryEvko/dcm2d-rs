@@ -49,6 +49,10 @@ pub struct Geometry {
     /// +424 and direction +440, circle centre +424 and radius +440). `None` for a geometry with no cache
     /// (`DCM2_geometry_base`, or a plain `DCM2_geometry` when option 10000 is off).
     pub cached: Option<GeometryValue>,
+    /// The flag word +372. The constructor writes 0. The bits 1 to 3 hold the cached answer of
+    /// `circle_allow_inversion` (`cache_allow_circle_inversion`, 0x5bb9e0), and the circle refresh with `all`
+    /// clears them (0x5b88f0).
+    pub flags_372: u32,
 }
 
 impl Geometry {
@@ -81,6 +85,7 @@ impl Geometry {
             internal: false,
             slots: TransformSlots::default(),
             cached,
+            flags_372: 0,
         }
     }
 
