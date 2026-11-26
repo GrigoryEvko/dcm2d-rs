@@ -161,3 +161,22 @@ impl SplineArrays {
         })
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_poison_writes_nan_into_each_value_and_null_into_each_node() {
+        let mut arrays = SplineArrays {
+            knots: vec![0.0, 1.0],
+            vectors: vec![1.0, 2.0],
+            nodes: vec![ptr::NonNull::dangling().as_ptr(); 2],
+            weights: vec![1.0],
+        };
+        arrays.poison();
+        let values = arrays.knots.iter().chain(&arrays.vectors).chain(&arrays.weights);
+        assert!(values.into_iter().all(|v| v.is_nan()));
+        assert!(arrays.nodes.iter().all(|node| node.is_null()));
+    }
+}

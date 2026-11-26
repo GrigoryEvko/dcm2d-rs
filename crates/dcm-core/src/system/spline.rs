@@ -1337,6 +1337,45 @@ mod tests {
     }
 
     #[test]
+    fn the_points_of_the_cubic_spline_agree_with_the_measured_box() {
+        // The cubic of `b3_comsol_spline`: gdb measured these points in the two boxes of the first `re_evaluate`.
+        let knots = [0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0];
+        let data = SplineInput {
+            degree: 3,
+            knots: &knots,
+            ..vectors()
+        };
+        let mut s = system();
+        let g = s.add_spline_g(AppPtr::from_addr(5), &data).node.expect("a spline");
+        let point = |s: &System<TestApp>, t: f64| {
+            let p = s.spline_point(g, t);
+            [p.x.to_bits(), p.y.to_bits()]
+        };
+        let bits = |x: f64, y: f64| [x.to_bits(), y.to_bits()];
+        assert_eq!(point(&s, 0.25), bits(0.906_25, 1.125));
+        assert_eq!(point(&s, 0.5), bits(2.0, 1.5));
+        assert_eq!(point(&s, 0.75), bits(3.093_75, 1.125));
+        s.spline_update_control_point(g, 2, [3.5, 2.0]);
+        assert_eq!(point(&s, 0.25), bits(0.976_562_5, 1.125));
+        assert_eq!(point(&s, 0.5), bits(2.1875, 1.5));
+        assert_eq!(point(&s, 0.75), bits(3.304_687_5, 1.125));
+    }
+
+    #[test]
+    fn a_fixed_or_rigid_spline_has_a_rigid_shape() {
+        let (mut s, g, _) = comsol();
+        assert!(!s.spline_shape_is_rigid(g));
+        s.fix(g);
+        assert!(s.spline_shape_is_rigid(g));
+        let (mut s, g, _) = comsol();
+        s.geometry_mut(g).spline.as_deref_mut().expect("a spline").rigidity = 0;
+        assert!(s.spline_shape_is_rigid(g));
+        // A spline that is not FLEXIBLE and not RIGID gives false.
+        s.geometry_mut(g).spline.as_deref_mut().expect("a spline").rigidity = 1;
+        assert!(!s.spline_shape_is_rigid(g));
+    }
+
+    #[test]
     fn the_initialise_copies_the_curve_into_previous_and_inter() {
         let (mut s, g, _) = comsol();
         assert!(s.spline(g).previous.points.is_empty());
