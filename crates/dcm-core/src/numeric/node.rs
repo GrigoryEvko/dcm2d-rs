@@ -311,8 +311,9 @@ impl<F: Application> System<F> {
     ///
     /// Slot 62 (`call [rax+1F0h]` at 0x35cb72) of the v node (+0) of each v record, in the sequence of the array +72.
     /// The loop reads the count +64 again after each record, and slot 62 does not change the subdiagram. Slot 62 of
-    /// each d node class (other than `DCM2_sd_node`) is [`Self::restore_subgraph`] (0x402820). Slot 62 of an r node is
-    /// the empty function 0xb853f0 of `DCM2_v_node`.
+    /// each of the 22 vtables of the d node classes is [`Self::restore_subgraph`] (0x402820, measured in the
+    /// relocations of the library). Slot 62 of an r node and of a lock r node is the empty function 0xb853f0 of
+    /// `DCM2_v_node`.
     ///
     /// # Panics
     ///

@@ -39,10 +39,10 @@ use std::collections::BTreeSet;
 
 use dcm_frustum::app::Application;
 
-use super::nodes::{DNode, FixedState, GNode};
+use super::nodes::{DNode, FixedState, GNode, RNode, VNode};
 use super::{Partition, System};
 use crate::branch::jbe;
-use crate::measure::residual::dm_measured_value;
+use crate::measure::residual::{dm_measured_value, r_node_an_angle};
 use crate::model::arena::Id;
 use crate::model::geometry::GeometryValue;
 use crate::model::kinds::{ConstraintKind, GeometryKind};
@@ -140,6 +140,8 @@ struct Search {
     affine_records: [Option<Id<DNode>>; 3],
     /// The qwords +112 and +120 of the affine search: the first two angle d nodes
     affine_angles: [Option<Id<DNode>>; 2],
+    /// The qword +104 of the scalable search: the last r node with rows that the search counted
+    last_r: Option<Id<RNode>>,
 }
 
 impl Search {
@@ -155,6 +157,7 @@ impl Search {
             last_d: None,
             affine_records: [None; 3],
             affine_angles: [None; 2],
+            last_r: None,
         }
     }
 
@@ -420,11 +423,12 @@ impl<F: Application> System<F> {
             }
             if let Some(list) = self.g_nodes[g].radius_bonds {
                 let active = usize::try_from(self.g_nodes[g].radius_bond_counts.0[0]).unwrap_or(0);
-                for (i, _) in nodes_of(&self.radius_bonds, &self.radius_bond_lists, list)
+                for (i, h) in nodes_of(&self.radius_bonds, &self.radius_bond_lists, list)
                     .into_iter()
                     .enumerate()
                 {
-                    Self::search_r_hit(i >= active, search);
+                    // A plain r node has no variable (+128), thus `all_con_hr` (0x5df600) gets no next node.
+                    self.search_r_hit(self.radius_bonds[h].r_node, i >= active, search);
                 }
             }
             stack.extend(next.into_iter().rev());
@@ -728,20 +732,89 @@ impl<F: Application> System<F> {
         let kind = self.d_nodes[d].kind.0;
         matches!(kind, 1 | 4 | 5 | 63) || ((34..=81).contains(&kind) && (SCALE_BLOCKING_TYPES >> (kind - 34)) & 1 != 0)
     }
-    /// `DCM2_scalable_search::r_hit` (0x26be10) for a radius bond. The affine search has the base `r_hit`
-    /// (0x269af0), which only reads. An r node gives no next node. O(1).
+    /// `r_hit` of the two searches for the radius bond of the r node `r`: `DCM2_scalable_search::r_hit` (0x26be10),
+    /// and the base `DCM2_all_connected_data::r_hit` (0x269af0) of the affine search. The result `true` lets the walk
+    /// go to the variable (+128) of the r node, which a plain r node does not have. O(1).
     ///
     /// The port keeps no passive state of a radius bond (+52): a bond at a position that is not less than the
-    /// active count (+16) is passive.
+    /// active count (+16) is passive. The base function gives `true` for an active bond. The scalable search:
+    ///
+    /// 1. A passive bond gives `false`. A search that is not valid gives `true`.
+    /// 2. An r node that is scale invariant (slot 108, [`Self::r_scale_invariant`]) gives `true`.
+    /// 3. The count +116 increases by the rows of the r node (slot 64, [`Self::r_n_constraints`]). An r node with
+    ///    rows becomes the last r node (+104).
+    /// 4. The measured value v (slot 92, `DCM2_r_node::measured_value`). The resolution is A (manager globals +96)
+    ///    for an angle (slot 105), else L (+88). A resolution more than |v| (`comisd` with `ja` at 0x26beef) makes
+    ///    the search not valid, and the count stays.
+    /// 5. A valid search with rows and the byte +40 adds the rows to the dword +76. The result is `true`.
+    ///
+    /// Measured in `c8_arc` (the drag of step 47): the scalable search from the circle 2 counts its radius 11 (2.5).
+    /// The search stays valid, and the fixed centre point 1 then makes it not valid.
     ///
     /// # Panics
     ///
-    /// For an active radius bond of a valid scalable search: the scale invariance and the measured value of the r
-    /// node come with task N.3.
-    fn search_r_hit(passive: bool, search: &Search) {
-        if search.kind == SearchKind::Scalable && !passive && search.valid {
-            not_in_slice("r_hit of a valid DCM2_scalable_search", 0x26_be10, "N.3");
+    /// For the byte +40 with rows (the localised modes, task K.5), and where
+    /// [`Self::r_n_constraints`] and [`Self::removed_measured_value`] panic.
+    fn search_r_hit(&self, r: Id<RNode>, passive: bool, search: &mut Search) -> bool {
+        if passive {
+            return false;
         }
+        if search.kind == SearchKind::Affine || !search.valid || self.r_scale_invariant(r) {
+            return true;
+        }
+        let rows = self.r_n_constraints(r);
+        search.r_count += rows;
+        if rows > 0 {
+            search.last_r = Some(r);
+        }
+        if let Some(v) = self.removed_measured_value(VNode::R(r)) {
+            let resolutions = &self.globals.resolutions;
+            let resolution = if self.r_an_angle(r) {
+                resolutions.angular
+            } else {
+                resolutions.linear
+            };
+            if resolution > v.abs() {
+                search.valid = false;
+                return true;
+            }
+        }
+        assert!(
+            !(rows > 0 && search.valid && search.count),
+            "the rows of DCM2_scalable_search::r_hit (0x26be10) in a localised mode come with task K.5"
+        );
+        true
+    }
+
+    /// `DCM2_r_node::an_angle()` (slot 105, 0x93e9f0): the types 34 and 73, and the type 27 on a geometry of the type
+    /// 17. Refer to [`r_node_an_angle`]. O(1).
+    #[must_use]
+    pub fn r_an_angle(&self, r: Id<RNode>) -> bool {
+        let node = &self.r_nodes[r];
+        r_node_an_angle(node.kind, self.geometry(node.g_node).kind.0 == 17)
+    }
+
+    /// `DCM2_r_node::scale_invariant()` (slot 108, 0x93f610): an r node with a variable (+128) or an angle (slot 105,
+    /// [`Self::r_an_angle`]). The port makes no variable of an r node. O(1).
+    #[must_use]
+    pub fn r_scale_invariant(&self, r: Id<RNode>) -> bool {
+        self.r_an_angle(r)
+    }
+
+    /// The rows of an r node: `DCM2_r_node::n_constraints()` (slot 64, 0x93dd30) gives 1. O(1).
+    ///
+    /// # Panics
+    ///
+    /// For a lock r node (the types 32 to 34): `DCM2_lock_r_node::n_constraints` (0x93eb00) comes with the task of the
+    /// locks. The port does not make such a node.
+    #[must_use]
+    pub fn r_n_constraints(&self, r: Id<RNode>) -> i32 {
+        let kind = self.r_nodes[r].kind.0;
+        assert!(
+            !(32..=34).contains(&kind),
+            "DCM2_lock_r_node::n_constraints (0x93eb00) of the type {kind} comes with the task of the locks"
+        );
+        1
     }
 
     /// `DCM2_split_reducible(D, R, unresolved, unknown, resolved, unresolvable, a1, globals)` (0x9c2ea0, notes section
@@ -783,7 +856,7 @@ mod tests {
     use crate::model::geometry::GeometryValue;
     use crate::model::list::{move_to_list, nodes_of};
     use crate::system::System;
-    use crate::system::nodes::{DNode, GNode};
+    use crate::system::nodes::{DNode, GNode, RNode};
     use crate::system::test_app::{Shape, TestApp};
     use dcm_types::AppPtr;
     use dcm_types::enums::DType;
@@ -966,6 +1039,89 @@ mod tests {
         s.search_walk(l2, &mut search, &mut BTreeSet::new());
         assert!(!search.valid);
         assert_eq!(search.d_count, 2);
+    }
+
+    /// The model of `c8_arc` after the preparation of `evaluate`: the fixed centre point 1, the circle 2 concentric to
+    /// it with the radius 11 (2.5), and the points 3 and 4 on the circle with the distance 14. The result has the
+    /// system, the centre, the circle, and the radius.
+    fn arc() -> (System<TestApp>, Id<GNode>, Id<GNode>, Id<RNode>) {
+        let mut app = TestApp::default();
+        app.shapes.extend([
+            (1, Shape::Point([0.0, 0.0])),
+            (2, Shape::Circle([0.0, 0.0], 2.5)),
+            (3, Shape::Point([2.5, 0.0])),
+            (4, Shape::Point([0.0, 2.5])),
+        ]);
+        let dims = [
+            (10, DType::Concentric, 0.0, 1, 2),
+            (12, DType::Coincident, 0.0, 3, 2),
+            (13, DType::Coincident, 0.0, 4, 2),
+            (14, DType::Distance, 3.0, 3, 4),
+        ];
+        app.dimensions.extend(dims.iter().map(|&(a, t, v, _, _)| (a, (t, v))));
+        app.dimensions.insert(11, (DType::Radius, 2.5));
+        let mut s = System::new(app, 1.0e-8, 1000.0);
+        let g: Vec<Id<GNode>> = (1..=4)
+            .map(|a| s.add_g(AppPtr::from_addr(a)).expect("a geometry"))
+            .collect();
+        for &(a, _, _, g1, g2) in &dims {
+            s.add_d(AppPtr::from_addr(a), g[g1 - 1], g[g2 - 1])
+                .expect("a dimension");
+        }
+        let r = s.add_r(AppPtr::from_addr(11), g[1]).expect("a radius");
+        s.fix(g[0]);
+        let main = s.main;
+        assert!(s.evaluate_prepare(main, 1, &[]));
+        (s, g[0], g[1], r)
+    }
+
+    #[test]
+    fn the_scalable_search_counts_an_active_radius_and_records_it() {
+        let (mut s, _, circle, r) = arc();
+        assert!(!s.r_scale_invariant(r));
+        assert_eq!(s.r_n_constraints(r), 1);
+        let mut search = Search::new(SearchKind::Scalable, false);
+        assert!(s.search_r_hit(r, false, &mut search));
+        assert_eq!((search.valid, search.r_count, search.last_r), (true, 1, Some(r)));
+        // A passive radius bond gives false and changes nothing.
+        let mut search = Search::new(SearchKind::Scalable, false);
+        assert!(!s.search_r_hit(r, true, &mut search));
+        assert_eq!((search.valid, search.r_count, search.last_r), (true, 0, None));
+        // A search that is not valid and the affine search do not change.
+        search.valid = false;
+        assert!(s.search_r_hit(r, false, &mut search));
+        assert_eq!((search.r_count, search.last_r), (0, None));
+        let mut affine = Search::new(SearchKind::Affine, false);
+        assert!(s.search_r_hit(r, false, &mut affine));
+        assert_eq!((affine.valid, affine.r_count, affine.last_r), (true, 0, None));
+        // A radius less than L makes the search not valid, and the count stays.
+        s.geometry_mut(circle).cached = Some(GeometryValue::Circle {
+            centre: d3u::geom::Vec2::new(0.0, 0.0),
+            radius: 1.0e-9,
+        });
+        let mut search = Search::new(SearchKind::Scalable, false);
+        assert!(s.search_r_hit(r, false, &mut search));
+        assert_eq!((search.valid, search.r_count, search.last_r), (false, 1, Some(r)));
+    }
+
+    #[test]
+    fn the_walk_from_the_circle_counts_the_radius_and_stops_at_the_fixed_centre() {
+        let (s, centre, circle, r) = arc();
+        let mut search = Search::new(SearchKind::Scalable, false);
+        let mut marked = BTreeSet::new();
+        s.search_walk(circle, &mut search, &mut marked);
+        // The measured search of `c8_arc`: the radius 11 counts, and the fixed centre 1 makes the search not valid.
+        assert_eq!((search.valid, search.r_count, search.last_r), (false, 1, Some(r)));
+        assert!(marked.contains(&centre));
+        assert!(!search.progress());
+    }
+
+    #[test]
+    #[should_panic(expected = "DCM2_scalable_search::r_hit (0x26be10) in a localised mode come with task K.5")]
+    fn the_rows_of_a_radius_in_a_localised_mode_stop() {
+        let (s, _, _, r) = arc();
+        let mut search = Search::new(SearchKind::Scalable, true);
+        s.search_r_hit(r, false, &mut search);
     }
 
     #[test]
