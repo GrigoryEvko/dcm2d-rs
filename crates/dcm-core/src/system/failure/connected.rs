@@ -968,7 +968,7 @@ mod tests {
         // Without `reset`, the transform does not change.
         s.geometry_mut(p3).slots.slots[0] = translation(1.0, 1.0);
         s.set_not_changed(p3, false);
-        assert_eq!(s.geometry_mut(p3).slots.slots[0], translation(1.0, 1.0));
+        assert_eq!(s.geometry(p3).slots.slots[0], translation(1.0, 1.0));
     }
 
     #[test]
@@ -1001,18 +1001,14 @@ mod tests {
             s.globals.apply_state = ApplyState(state);
             s.geometry_mut(p3).slots.slots = [b, a, b, b, b];
             s.reset_geometry_transform(p3);
-            assert_eq!(
-                s.geometry_mut(p3).slots.slots[slot],
-                Transform2d::IDENTITY,
-                "state {state}"
-            );
+            assert_eq!(s.geometry(p3).slots.slots[slot], Transform2d::IDENTITY, "state {state}");
         }
         // The g2 byte +136 gives the identity also in the state 4.
         s.globals.apply_state = ApplyState(4);
         s.globals.prepare_undone = true;
         s.geometry_mut(p3).slots.slots = [b, a, b, b, b];
         s.reset_geometry_transform(p3);
-        assert_eq!(s.geometry_mut(p3).slots.slots[0], Transform2d::IDENTITY);
+        assert_eq!(s.geometry(p3).slots.slots[0], Transform2d::IDENTITY);
     }
 
     #[test]

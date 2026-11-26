@@ -1151,7 +1151,7 @@ mod tests {
         // unknown = reverse(unresolvable) ++ reverse(resolved) ++ reverse(unresolved) ++ the old unknown list.
         assert_eq!(unknown(&s), [ids[5], ids[1], ids[0], ids[3], ids[2], ids[4]]);
         // Slot 37 (`DCM2_g_node::clean_up`) deletes the rigid transforms.
-        assert_eq!(s.geometry_mut(ids[0]).slots.rigid, None);
+        assert_eq!(s.geometry(ids[0]).slots.rigid, None);
         let p = &s.partitions[main];
         assert_eq!((p.e_status, p.last_command, p.changed_status), (0, 1, 4));
         assert_eq!(p.state_check, Some((3, ids.clone())));
