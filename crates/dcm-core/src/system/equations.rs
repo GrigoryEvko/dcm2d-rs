@@ -6,10 +6,17 @@
 use dcm_frustum::app::Application;
 use dcm_types::AppPtr;
 
+use dcm_types::enums::NodeType;
+
 use super::System;
+use super::delete::{e_handle, v_handle};
 use super::e_node::ENode;
 use super::nodes::{DNode, GNode, RNode};
 use crate::model::arena::Id;
+use crate::model::list::move_to_list;
+
+/// The changed status 4 (not known) of a partition (+2776), which an erase writes.
+const CHANGED_NOT_KNOWN: i32 = 4;
 
 /// Stop at an entry of the equation subsystem that has no port.
 #[cold]
@@ -131,24 +138,77 @@ impl<F: Application> System<F> {
         self.add_term(ac, e, g)
     }
 
-    /// `DCM_erase_e(ds, e)` (0x39a950): `DCM2_idim_sys_manager::erase(DCM2_e_node *)` (0x6920c0).
+    /// `DCM_erase_e(ds, e)` (0x39a950): `DCM2_idim_sys_manager::erase(DCM2_e_node *)` (0x6920c0). O(n) in the nodes of
+    /// the partition.
     ///
-    /// # Panics
+    /// The tests of the manager (slot 5 `allowed_to_erase`, which gives 1, and the globals byte +25, which is 0) let the
+    /// erase occur. Slot 36 (`erasing`) is the base function, which does nothing. Then:
     ///
-    /// Always: the port has no equations yet (task B.2).
+    /// 1. `DCM2_idimension_system::erase_node(e)` (0x6412e0): `check_recursion` is false (the port has no call into
+    ///    the system during a callback), `reset(1)` of the partition, slot 21 of the e node (`DCM2_e_node::erase`,
+    ///    0x45ba60), and the changed status 4. The erase stack of the manager (`erasing` and `clean_erase_stack`) has
+    ///    no state in the port.
+    /// 2. `set_requires_partitioning` of the partition, and the delete of the two checkers.
+    ///
+    /// `DCM2_e_node::erase`: slot 21 (`DCM2_cf_node::erase`) of each term of the stack, the newest first, and of each p
+    /// node term (the port has none). Then `erased_node(3, e, ae)` for an e node of the e node list (+184), and the e
+    /// node leaves its list. O(t) in the terms.
     pub fn erase_e(&mut self, e: Id<ENode>) {
-        let _ = e;
-        not_ported("DCM_erase_e", 0x39_a950, EQUATIONS)
+        let p = self.partition_of_e(e);
+        self.reset(p, true);
+        move_to_list(&mut self.e_nodes, &mut self.e_lists, e, None, None);
+        let node = self.e_nodes.remove(e).expect("a live e node");
+        for term in &node.terms {
+            if let Some(data) = self.g_nodes[term.variable].public_variable.as_mut() {
+                data.equations.retain(|&other| other != e);
+            }
+        }
+        self.app.erased_node(NodeType::ENode, e_handle(e), node.app());
+        self.partitions[p].changed_status = CHANGED_NOT_KNOWN;
+        self.set_requires_partitioning(p);
+        self.re_evaluate_checker = None;
+        self.dynamic_checker = None;
     }
 
-    /// `DCM_erase_v(ds, v)` (0x39a940): `DCM2_idim_sys_manager::erase(DCM2_g_node *)` (0x691ca0) of a variable.
+    /// `DCM_erase_v(ds, v)` (0x39a940): `DCM2_idim_sys_manager::erase(DCM2_g_node *)` (0x691ca0) of a free variable
+    /// with no term. O(n) in the nodes of the partition.
+    ///
+    /// The manager: a variable has no part child. `set_requires_partitioning` of the partition, then `erase_node`
+    /// (0x642420): the variable has no d node, no r node, and no bond, thus it is isolated. It leaves the state check
+    /// of the partition, and the balance becomes not valid. Then slot 21 (`DCM2_variable_g_node::erase`, 0xb7f840):
+    /// with no cf node of a d node (+528) and no ic node (+536), `DCM2_g_node::erase` (0x5fb5b0), whose slot 43
+    /// (`DCM2_variable_g_node::erased_node`, 0xb7c600) sends `erased_node(4, v, av)`. Then the changed status 4 and the
+    /// delete of the two checkers.
     ///
     /// # Panics
     ///
-    /// Always: the port has no variables yet (task B.2).
+    /// For a dimension variable (`make_external` of the dimension data and slot 41 of the d node) and for a variable
+    /// with a term of an e node (the cf list +344): task B.2 (the erase of the variables).
     pub fn erase_v(&mut self, v: Id<GNode>) {
-        let _ = v;
-        not_ported("DCM_erase_v", 0x39_a940, EQUATIONS)
+        let data = self.public_variable(v);
+        assert!(
+            data.dimension.is_none() && data.equations.is_empty(),
+            "the erase of a dimension variable or of a variable with a term (DCM2_variable_g_node::erase, 0xb7f840) \
+             comes with task B.2 (the erase of the variables)"
+        );
+        let p = self.partition_of(v);
+        self.set_requires_partitioning(p);
+        let partition = &mut self.partitions[p];
+        if let Some((_, nodes)) = &mut partition.state_check {
+            nodes.retain(|&node| node != v);
+        }
+        partition.balance_valid = false;
+        let av = self.geometry(v).app;
+        self.app.erased_node(NodeType::VNode, v_handle(v), av);
+        move_to_list(&mut self.g_nodes, &mut self.g_lists, v, None, None);
+        let node = self.g_nodes.remove(v).expect("a live variable");
+        self.bond_lists.remove(node.bonds);
+        self.geometries
+            .remove(node.geometry)
+            .expect("the geometry of a variable");
+        self.partitions[p].changed_status = CHANGED_NOT_KNOWN;
+        self.re_evaluate_checker = None;
+        self.dynamic_checker = None;
     }
 
     /// `DCM_status_e(ds, e)` (0x39aa60): the status +216 of the e node (0x692840, then 0x6314b0). Refer to

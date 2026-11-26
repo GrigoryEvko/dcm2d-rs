@@ -377,5 +377,22 @@ mod tests {
         let log = s.app.take_log();
         assert!(log.contains(&"variable_new_value(4, 5)".to_owned()), "{log:?}");
         assert_eq!((s.variable_value(v), s.status_v(v), s.status_e(e)), (4.0, 10, 11));
+        // The erase of the e node takes its term from the variable. Then the variable has no term, and its erase sends
+        // the node type 4.
+        let p = s.partition_of_e(e);
+        s.erase_e(e);
+        assert_eq!(s.app.take_log(), vec!["erased_node(3, 9)"]);
+        assert!(s.public_variable(v).equations.is_empty() && !s.e_nodes.contains(e));
+        assert_eq!(s.partitions[p].changed_status, 4);
+        s.erase_v(v);
+        assert_eq!(s.app.take_log(), vec!["erased_node(4, 5)"]);
+        assert!(!s.g_nodes.contains(v));
+    }
+
+    #[test]
+    #[should_panic(expected = "the erase of a dimension variable or of a variable with a term")]
+    fn the_erase_of_a_variable_with_a_term_stops() {
+        let (mut s, v, _) = system();
+        s.erase_v(v);
     }
 }
