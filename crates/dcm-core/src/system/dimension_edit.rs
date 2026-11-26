@@ -489,13 +489,16 @@ impl<F: Application> System<F> {
             self.read_directed_distance(v, ad);
             let f = self.data(v).flags;
             if f & flags::READ_PP_ALIGNMENT != 0 {
-                let a = self.app.dimension_alignment(ad).0;
-                assert!(t != 9, "the symmetry alignment comes with task B.4");
-                let filtered = match t {
-                    5 if matches!(a, 2 | 3) => 0,
-                    5 => a,
-                    _ if matches!(a, 4 | 5) => 0,
-                    _ => a,
+                let filtered = if t == 9 {
+                    self.symmetry_alignment_of(ad, f)
+                } else {
+                    let a = self.app.dimension_alignment(ad).0;
+                    match t {
+                        5 if matches!(a, 2 | 3) => 0,
+                        5 => a,
+                        _ if matches!(a, 4 | 5) => 0,
+                        _ => a,
+                    }
                 };
                 self.data_mut(v).alignments[0] = filtered;
             }

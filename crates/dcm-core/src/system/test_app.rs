@@ -154,6 +154,10 @@ impl Resolution for TestApp {
         self.record(format!("dimension_alignment({})", d.addr()));
         ffi::DCM_alignment(self.alignment_answer.unwrap_or(0))
     }
+    fn symmetry_alignment(&self, d: AppPtr) -> ffi::DCM_sym_alignment {
+        self.record(format!("symmetry_alignment({})", d.addr()));
+        ffi::DCM_sym_alignment(self.alignment_answer.unwrap_or(0))
+    }
     fn tangent_alignment(&self, d: AppPtr) -> ffi::DCM_tan_alignment {
         self.record(format!("tangent_alignment({})", d.addr()));
         ffi::DCM_tan_alignment(self.tangent_answer.unwrap_or(3))

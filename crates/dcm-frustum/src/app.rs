@@ -135,6 +135,13 @@ pub trait Resolution {
         let _ = d;
         ffi::DCM_alignment(0)
     }
+    /// The alignment of a SYMMETRIC dimension. Field `symmetry_alignment` (37), default 0x5412d0 (0).
+    /// `DCM2_frustum_wrapper::dimension_alignment` (0x55d590) calls it in place of `dimension_alignment`
+    /// for the type 9, and keeps the answers 1 to 3. It gives 0 for the other answers.
+    fn symmetry_alignment(&self, d: AppPtr) -> ffi::DCM_sym_alignment {
+        let _ = d;
+        ffi::DCM_sym_alignment(0)
+    }
     /// The alignment of a tangency. Field `tangent_alignment` (34), default 0x5411b0 (3, `FREE`).
     fn tangent_alignment(&self, d: AppPtr) -> ffi::DCM_tan_alignment {
         let _ = d;

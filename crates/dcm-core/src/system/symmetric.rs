@@ -147,6 +147,28 @@ impl<F: Application> System<F> {
         true
     }
 
+    /// The alignment of a SYMMETRIC d node in `DCM2_frustum_wrapper::dimension_alignment` (0x55d590): the type 9
+    /// asks `DCM_symmetry_alignment` (application frustum slot +752, 0x548740) in place of `dimension_alignment`. The
+    /// result is the answer if it is 1, 2, or 3, else 0. O(1).
+    ///
+    /// The base `set_dimension_properties` (0x406850) sets the flag 0x2000000 for a SYMMETRIC with a line or an
+    /// ellipse as its first end. Thus a SYMMETRIC of two lines asks this function in each full cache refresh.
+    ///
+    /// The wrapper asks a different object (the manager globals +344, slot +688) if bit 0x20 of the dimension flags
+    /// (+120) is set. The port does not have that object.
+    ///
+    /// # Panics
+    ///
+    /// For bit 0x20 of the dimension flags: task B.4.
+    pub(crate) fn symmetry_alignment_of(&self, ad: dcm_types::AppPtr, flags: u32) -> i32 {
+        assert!(
+            flags & 0x20 == 0,
+            "the symmetry alignment of the manager globals +344 in dimension_alignment (0x55d590) comes with task B.4"
+        );
+        let a = self.app.symmetry_alignment(ad).0;
+        if (1..=3).contains(&a) { a } else { 0 }
+    }
+
     /// `DCM2_g_node::store_all_bonds_h_node_query(query, stack, skip)` (0x5ea6c0). The function pushes the bonds onto
     /// `stack`: the original reads the stack from the top, thus the caller reads `stack` from its end. O(b) in the
     /// bonds of `g` and of its identical nodes.
@@ -454,14 +476,35 @@ mod tests {
         );
     }
 
-    #[test]
-    #[should_panic(expected = "the symmetry alignment comes with task B.4")]
-    fn two_symmetric_lines_stop_at_the_symmetry_alignment() {
+    /// Add a SYMMETRIC of two lines about the line 3, with `answer` from the alignment callbacks.
+    fn symmetric_lines(answer: i32) -> (System<TestApp>, Id<DNode>) {
         let mut s = system(
             Shape::Line([0.0, 1.0], [0.6, 0.8]),
             Shape::Line([0.0, -1.0], [0.6, -0.8]),
         );
+        s.app.alignment_answer = Some(answer);
         let g: Vec<_> = (1..=3).map(|a| s.add_g(AppPtr::from_addr(a)).unwrap()).collect();
-        let _ = s.add_d3(AppPtr::from_addr(10), g[0], g[1], g[2]);
+        s.app.take_log();
+        let d = s
+            .add_d3(AppPtr::from_addr(10), g[0], g[1], g[2])
+            .expect("two lines and an axis");
+        (s, d)
+    }
+
+    #[test]
+    fn two_symmetric_lines_ask_the_symmetry_alignment_and_keep_only_one_to_three() {
+        for answer in [0, 4, -1] {
+            let (s, d) = symmetric_lines(answer);
+            let log = s.app.take_log();
+            assert!(log.iter().any(|x| x == "symmetry_alignment(10)"), "{log:?}");
+            assert!(!log.iter().any(|x| x.starts_with("dimension_alignment")));
+            assert_eq!(s.d_nodes[d].data.alignments[0], 0, "the answer {answer} gives 0");
+        }
+    }
+
+    #[test]
+    #[should_panic(expected = "the symmetry alignment and the counter +180 (0x85bd40) come with task B.4")]
+    fn a_kept_symmetry_alignment_stops_at_the_counter_of_set_alignment() {
+        let _ = symmetric_lines(2);
     }
 }
