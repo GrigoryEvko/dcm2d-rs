@@ -4,8 +4,9 @@
 //!
 //! The rule engine calls more than 200 rules. The port has the two steps of the slice that change the plan: the
 //! equivalence classes of each node and the move of `unknown_list` into the buckets of the classes and back. The
-//! move reverses the order of the classes in `unknown_list`. The test `the_plan_of_the_star_and_of_the_chain_in_the_
-//! original` of `dcm-oracle` measures the classes and the resolve order that follows.
+//! move reverses the order of the classes in `unknown_list`. The test
+//! `the_plan_of_the_star_and_of_the_chain_in_the_original` of `dcm-oracle` measures the classes and the resolve
+//! order that follows.
 
 use dcm_frustum::app::Application;
 
@@ -55,12 +56,15 @@ impl<F: Application> System<F> {
     ///
     /// 1. `prune_equivalent(unknown_list, &c1, &c2, a1)` in the loop of the rules (decompiled line 648). The
     ///    partition +2512 gets the class count plus c1, and +2516 gets c2 (lines 665 and 1581).
-    /// 2. If the class count is not 0 (line 1585): the class buckets of [`Self::class_buckets`] (lines 1728 to
+    /// 2. If the class count is not 0 (line 1585): the class buckets of `class_buckets` (lines 1728 to
     ///    1785).
     ///
-    /// The other rules are not read. Interpretation: they do nothing for the slice. The measured resolve orders of
-    /// the slice models agree with the two steps alone. The abort tests of option 10040 are not ported: with the
-    /// option off, `DCM2_user_abort` gives `false` and calls nothing.
+    /// The other rules are not read. The measured classes of the star, the chain, and the point with two distances
+    /// agree with the two steps alone. The measured classes of the models with a fixed line and a fixed point do
+    /// not agree: a step before line 648 puts the fixed line before the fixed point, and two fixed points keep the
+    /// order of `order_dcm` (refer to the ignored test `the_line_model_has_the_classes_of_the_original`). The abort
+    /// tests of option 10040 are not ported: with the option off, `DCM2_user_abort` gives `false` and calls
+    /// nothing.
     ///
     /// # Panics
     ///

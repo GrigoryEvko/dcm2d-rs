@@ -921,8 +921,10 @@ mod tests {
         let main = m.s.main;
         assert_eq!(m.s.partition_resolve_level(main, m.ids[&3]), 1);
         assert!(m.plan());
-        assert_eq!(m.resolve_order()[0], 3);
-        assert_eq!(m.resolve_order().len(), 3);
+        // Measured in the original: the classes F2 1, F1 2, P 3, and the resolve order P, F2, F1.
+        let classes: Vec<i32> = [1, 2, 3].iter().map(|a| m.s.g_nodes[m.ids[a]].classes[1]).collect();
+        assert_eq!(classes, [2, 1, 3]);
+        assert_eq!(m.resolve_order(), [3, 2, 1]);
     }
 
     #[test]
@@ -974,9 +976,12 @@ mod tests {
 
     /// The classes of `r5_line_angle_distance` that the original gives (measured at +148 to +163 after the solve):
     /// L0 1, F 2, L 3. The criterion of the original puts F before L0 (measured), thus `order_dcm` gives F, L0, L.
-    /// A step between `order_dcm` and `prune_equivalent` reverses the fixed nodes. The port gives F 1, L0 2.
+    /// A step between `order_dcm` and `prune_equivalent` puts the fixed line before the fixed point. It is not a
+    /// reversal of the fixed nodes: the two fixed points of `r5_point_two_distances` keep the order of the sort
+    /// (measured). The port gives F 1, L0 2. The order of F and L0 shows in the refresh of a second
+    /// `re_evaluate`, which walks `resolved_list`.
     #[test]
-    #[ignore = "the reversal of the fixed nodes before prune_equivalent is not found"]
+    #[ignore = "the step that puts a fixed line before a fixed point before prune_equivalent is not found"]
     fn the_line_model_has_the_classes_of_the_original() {
         let geometry = [
             (1, Shape::Line([0.0, 0.0], [1.0, 0.0])),

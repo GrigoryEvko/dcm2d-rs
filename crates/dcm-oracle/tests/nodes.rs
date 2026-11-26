@@ -791,3 +791,86 @@ fn the_plan_of_the_star_and_of_the_chain_in_the_original() {
         assert_eq!(facts, expected, "{name}");
     }
 }
+
+/// The equivalence classes (+148, +152, +156, +160) and the sequence of the resolve (+320) of each geometry of
+/// more slice models in the original, in the order of the scenario ids. The models with a fixed line and a fixed
+/// point show that a step before `prune_equivalent` puts the fixed line first.
+#[test]
+fn the_classes_of_the_slice_models_in_the_original() {
+    let Some((oracle, _)) = functions() else {
+        return;
+    };
+    type Row = ([i32; 4], i32);
+    let models: [(&str, &[Row]); 6] = [
+        (
+            "r5_point_two_distances",
+            &[([0, 2, 0, 0], 3), ([0, 1, 0, 0], 2), ([0, 3, 0, 0], 1)],
+        ),
+        (
+            "r5_line_angle_distance",
+            &[([1, 0, 0, 1], 3), ([0, 2, 0, 0], 2), ([3, 0, 0, 2], 1)],
+        ),
+        ("r5_circle_radius_tangent", &[([0, 1, 1, 0], 2), ([0, 2, 2, 0], 1)]),
+        (
+            "o4_angle_lines",
+            &[
+                ([1, 0, 0, 1], 4),
+                ([4, 0, 0, 2], 1),
+                ([0, 3, 0, 0], 2),
+                ([0, 2, 0, 0], 3),
+            ],
+        ),
+        (
+            "o4_rectangle",
+            &[
+                ([1, 0, 0, 1], 8),
+                ([1, 0, 0, 1], 5),
+                ([-1, 0, 0, 2], 6),
+                ([-1, 0, 0, 2], 3),
+                ([0, 5, 0, 0], 7),
+                ([0, 3, 0, 0], 2),
+                ([0, 2, 0, 0], 1),
+                ([0, 4, 0, 0], 4),
+            ],
+        ),
+        (
+            "o4_twelve_geometries",
+            &[
+                ([0, 2, 0, 0], 13),
+                ([0, 5, 0, 0], 9),
+                ([0, 4, 0, 0], 5),
+                ([0, 6, 0, 0], 8),
+                ([1, 0, 0, 1], 12),
+                ([-1, 0, 0, 3], 7),
+                ([1, 0, 0, 2], 6),
+                ([-1, 0, 0, 4], 11),
+                ([0, 8, 7, 0], 10),
+                ([0, 3, 5, 0], 4),
+                ([0, 7, 6, 0], 2),
+                ([0, 3, 0, 0], 3),
+            ],
+        ),
+    ];
+    for (name, expected) in models {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("scenarios")
+            .join(format!("{name}.json"));
+        let s = Scenario::read(&path).expect("read the scenario");
+        let ids: Vec<u32> = s.geometry.iter().map(|g| g.id).collect();
+        let (_, rows) = Runner::original(&oracle)
+            .run_with(&s, |hook| {
+                ids.iter()
+                    .map(|&id| {
+                        let g = hook.node(id).expect("a node of the scenario").cast::<u8>();
+                        // SAFETY: the node is an active g node of the run, and +148 to +163 and +320 are dwords.
+                        unsafe {
+                            let at = |offset: usize| g.add(offset).cast::<i32>().read();
+                            ([at(148), at(152), at(156), at(160)], at(320))
+                        }
+                    })
+                    .collect::<Vec<Row>>()
+            })
+            .expect("run the scenario");
+        assert_eq!(rows, expected, "{name}");
+    }
+}
