@@ -7,8 +7,12 @@
 //!
 //! [`PortRunner`] plays the steps of the C runner on [`dcm_core::system::System`]: `add`, `add_all`, `fix`,
 //! `set_option`, `set_option2`, `evaluate`, `re_evaluate`, `reset`, `undo_evaluation`, `dynamic_evaluate`, `status`,
-//! `set_value`, `set_shape`, `snapshot`, `erase`, and `constraint_balance`. At the first step that the port cannot do, the runner stops and
-//! gives the step and the cause. A panic of the port with the text "comes with task" is such a cause.
+//! `set_value`, `set_shape`, `snapshot`, `erase`, `value`, and `constraint_balance`. At the first step that the port
+//! cannot do, the runner stops and gives the step and the cause. A panic of the port with the text "comes with task" is
+//! such a cause.
+//!
+//! The port has no variables, p nodes, or equations (task B.2). The add of each of them records the call of the C
+//! runner and calls the stop function of the core, thus the port stops at that step.
 //!
 //! [`PortApp`] changes its model with each `transform` and `set_radius` callback, as the C callbacks do. Thus a
 //! `snapshot` gives the geometry of the application after the solves of the port.
