@@ -698,7 +698,7 @@ impl<F: Application> System<F> {
     /// # Panics
     ///
     /// For a geometry that is not a point or a line (task N.3).
-    fn view_value(&self, g: Id<GNode>) -> GeometryValue {
+    pub(crate) fn view_value(&self, g: Id<GNode>) -> GeometryValue {
         let view = self.bond_globals().view;
         let geometry = self.bond_geometry(g);
         match geometry.kind {

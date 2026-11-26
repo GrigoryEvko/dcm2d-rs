@@ -60,6 +60,12 @@ pub struct PlanState {
     pub identity_count: i32,
     /// The depth manager (+2608): `subdiagram_decomposition` (0x649990) resets it before its numeric step.
     pub depth_manager: super::decomposition::DepthManager,
+    /// The dword +2528: `new_equal_size_class` (0x634ad0) adds 1 and gives the result as the class of a new equal
+    /// size
+    pub equal_size_classes: i32,
+    /// The `DCM2_constraint_loop` objects that slot 89 of an EQUAL_DISTANCE d node (0x4664b0) puts into the loop
+    /// list of the partition (+256): the two internal distances of each loop
+    pub equal_distance_loops: Vec<[Id<super::nodes::DNode>; 2]>,
 }
 
 /// The four temporary lists of `resolve_more`: I, Z, P, and U.
@@ -607,8 +613,24 @@ impl<F: Application> System<F> {
             angular: r.angular,
             relative: r.relative,
             bias_count: self.partitions[p].global_data.biased,
-            midstar_count: 0,
+            midstar_count: self.partitions[p].global_data.midstar_centres,
         }
+    }
+
+    /// The midstar counts of a heap object of level 1 (`DCM2_level_1_heap_object`, 0x618390, +80 and +84): the
+    /// active bonds of the node with the types `MIDSTAR_CEN` (48) and `MIDSTAR_END` (47), from
+    /// `store_all_active(48, 47)`. Only when the count at +92 of the global data is more than 0. O(n) in the bonds.
+    pub(super) fn level_1_midstar_counts(&self, p: Id<Partition>, n: Id<GNode>) -> (i32, i32) {
+        if self.partitions[p].global_data.midstar_centres <= 0 {
+            return (0, 0);
+        }
+        self.active_bonds(n).iter().fold((0, 0), |(cen, end), &h| {
+            match self.d_nodes[self.bonds[h].d_node].kind.0 {
+                48 => (cen + 1, end),
+                47 => (cen, end + 1),
+                _ => (cen, end),
+            }
+        })
     }
 
     /// `DCM2_idimension_system::resolve_best_level_1(P)` (0x63fcf0, notes section 107.3). O(n log n).
@@ -643,8 +665,7 @@ impl<F: Application> System<F> {
     /// insert it, and move the node to the head of the level-1 list (+64). O(log n).
     ///
     /// The key is the s value in the modes 1 to 3, or for a node with no depth. Else it is the double at +264. The
-    /// bias comes from the working record (+520, its +16). The midstar counts are 0, because the count at +92 of
-    /// the global data is 0.
+    /// bias comes from the working record (+520, its +16). The midstar counts come from `level_1_midstar_counts`.
     ///
     /// # Panics
     ///
@@ -652,6 +673,7 @@ impl<F: Application> System<F> {
     pub fn add_to_level_1(&mut self, p: Id<Partition>, n: Id<GNode>) {
         let mode = self.partitions[p].mode;
         assert!(!matches!(mode, 4 | 5), "effective_depth comes with task K.5");
+        let midstar = self.level_1_midstar_counts(p, n);
         let node = &self.g_nodes[n];
         let key = if (mode != 0) || node.depth == -1 {
             node.s_index
@@ -667,7 +689,7 @@ impl<F: Application> System<F> {
             node.depth,
             node.s_index,
             key,
-            (0, 0),
+            midstar,
         );
         let ctx = self.level_1_context(p);
         let mut heap = std::mem::take(&mut self.partitions[p].plan.level_1_heap);

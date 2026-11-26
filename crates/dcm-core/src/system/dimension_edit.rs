@@ -199,6 +199,7 @@ impl<F: Application> System<F> {
             extra: [None, None],
             internal: None,
             star: None,
+            equal: None,
         });
         debug_assert_eq!(inserted, d, "the arena gave the announced id");
         let list = self.partitions[p].dimensions;

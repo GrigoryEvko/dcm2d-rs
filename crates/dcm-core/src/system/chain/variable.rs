@@ -183,7 +183,7 @@ impl<F: Application> System<F> {
     /// `DCM2_g_node::resolve_common(R)` (0x902ef0) as the chain functions call it: the node goes to the head of the
     /// resolved list (no move for a node of that list), it gets the next sequence number (+2524), and the status 11.
     /// O(1).
-    pub(super) fn chain_resolve_common(&mut self, p: Id<Partition>, g: Id<GNode>) {
+    pub(crate) fn chain_resolve_common(&mut self, p: Id<Partition>, g: Id<GNode>) {
         let resolved = self.partitions[p].resolved;
         move_to_list(&mut self.g_nodes, &mut self.g_lists, g, Some(resolved), None);
         let partition = &mut self.partitions[p];

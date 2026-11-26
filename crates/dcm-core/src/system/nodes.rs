@@ -350,6 +350,9 @@ pub struct GNode {
     /// The data of a star g node (`DCM2_star_node`, type 15, +528 thru +559), or `None` for each other node. Refer to
     /// [`super::star`].
     pub star: Option<Box<super::star::StarData>>,
+    /// The data of an equal size g node (`DCM2_equal_size`, +528 thru +561), or `None` for each other node. Refer to
+    /// [`super::equal_distance`].
+    pub equal_size: Option<Box<super::equal_distance::EqualSize>>,
     /// The data of a rigid star g node (`DCM2_rigid_star_node`, +552), or `None` for each other node. Refer to
     /// [`super::rigid_star`].
     pub rigid_star: Option<super::rigid_star::RigidStarData>,
@@ -410,6 +413,7 @@ impl GNode {
             part_parent: None,
             part_children: Vec::new(),
             star: None,
+            equal_size: None,
             rigid_star: None,
         }
     }
@@ -490,6 +494,10 @@ pub struct DNode {
     /// SYMMETRIC (9) d node (+320, slot 288 `symmetry_star`). Slot 89 (`prepare_for_resolve`) makes the star. Each
     /// other d node has `None`. A star d node finds its star through the g node of its second bond.
     pub star: Option<Id<GNode>>,
+    /// The equal link: the equal size and the internal distances of an EQUAL_DISTANCE (13) d node after slot 89
+    /// (+336, +344, +352), or the equal distance handler (+288) of an internal distance. Each other d node has
+    /// `None`. Refer to [`super::equal_distance`].
+    pub equal: Option<super::equal_distance::EqualLink>,
 }
 
 impl Linked for DNode {

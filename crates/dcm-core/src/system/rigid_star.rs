@@ -157,14 +157,6 @@ impl<F: Application> System<F> {
             .map(|x| x.expect("a star g node has three star d nodes"))
     }
 
-    /// The g nodes of the first bonds of the three star d nodes: `gact_node` (0x9cce00), `goth_node` (0x9cce10), and
-    /// the third node (the axis of a symmetry star). O(1).
-    #[must_use]
-    pub fn star_ends(&self, star: Id<GNode>) -> [Id<GNode>; 3] {
-        self.star_d_nodes(star)
-            .map(|x| self.bonds[self.d_nodes[x].bonds[0]].g_node)
-    }
-
     /// The d node that holds the data that the loader of `d` uses: the SYMMETRIC d node for a star d node of a
     /// symmetry star (slot 298, `original_dimension_data`, 0xaddf10), and `d` for each other d node. O(1).
     #[must_use]
@@ -351,7 +343,7 @@ impl<F: Application> System<F> {
         let star = self
             .symmetry_star_of_d(d)
             .expect("the star loader (0x682c30) needs a symmetry star");
-        let [first, second, third] = self.star_ends(star);
+        let (first, second, third) = (self.gact_node(star), self.goth_node(star), self.star_third_node(star));
         let mine = self.bonds[node.bonds[0]].g_node;
         let data = self.d_nodes[self.original_data_owner(d)].data;
         let globals = self.bond_globals();
@@ -367,7 +359,9 @@ impl<F: Application> System<F> {
                 globals,
             )
         } else {
-            let partner = if mine == first { second } else { first };
+            let partner = self
+                .star_partner_of(star, mine)
+                .expect("an end of a symmetry star has a partner (slot 277)");
             let mut b = BondData::new(
                 geometry(mine),
                 geometry(partner),
@@ -401,7 +395,8 @@ impl<F: Application> System<F> {
         let star = self
             .star_of_d(d)
             .expect("slot 276 of a star d node (0x9cb1e0) needs a star");
-        let states = self.star_ends(star).map(|g| self.solvability_global_state(g, graph));
+        let nodes = [self.gact_node(star), self.goth_node(star), self.star_third_node(star)];
+        let states = nodes.map(|g| self.solvability_global_state(g, graph));
         Self::solvability_of_states(&states)
     }
 }
@@ -445,7 +440,7 @@ mod tests {
                 ConstraintKind::AXIS_SYMMETRY
             ]
         );
-        assert_eq!(s.star_ends(star).to_vec(), g);
+        assert_eq!(vec![s.gact_node(star), s.goth_node(star), s.star_third_node(star)], g);
         assert!(ds.iter().all(|&x| s.symmetry_star_of_d(x) == Some(star)));
         assert_eq!(ds.map(|x| s.d_nodes[x].rows), [2, 2, 2], "d3 takes the rows of d1");
         let system = nodes_of(&s.d_nodes, &s.d_lists, s.partitions[p].system_dimensions);
