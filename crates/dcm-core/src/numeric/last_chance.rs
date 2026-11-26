@@ -599,12 +599,15 @@ impl<F: Application> System<F> {
     ///
     /// `ok_for_last_chance_subdiag` (slot 119, 0x66d390) gives `true`. A d node with no flag that is not directed
     /// goes onto the stack +5800 with the flag, and the byte `added` becomes `true`. Then the part 0x66d580 reads slot
-    /// 122 (`is_a_minimum`). For a minimum d node, the dword at the argument +88 becomes 1 if it is 0.
+    /// 122 (`is_a_minimum`). For a minimum d node, the dword at the pointer of the argument +88 becomes 1 if it is 0.
+    /// Interpretation, not measured: `execute` (0x67c830, decompiled line 127) puts the address of the drag mode
+    /// (+26056, [`LastChance::drag_mode`]) into the collect argument, and the argument +88 holds that address.
     ///
     /// # Panics
     ///
     /// For a d node with a variable, a d node with an equal link (`equal_para_pnode`, `equal_size`), and a directed d
-    /// node (task N.6, part b). For a minimum d node: the port keeps no dword +88 of the argument (task N.6, part b).
+    /// node (task N.6, part b). For a minimum d node, because the target of the pointer +88 is not verified (task
+    /// N.6, part b).
     fn lc_d_stack_as_support(&self, p: Id<Partition>, d: Id<DNode>, lc: &mut LastChance) -> bool {
         let _ = p;
         let node = &self.d_nodes[d];
