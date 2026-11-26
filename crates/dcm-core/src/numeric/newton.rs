@@ -655,7 +655,7 @@ mod tests {
         let largest = sub
             .v
             .iter()
-            .map(|v| s.d_nodes[v.node].data.value().abs())
+            .map(|v| s.d_nodes[v.d_node("the test")].data.value().abs())
             .fold(0.0, f64::max);
         assert_eq!(s.largest_dimension_value(&sub).to_bits(), largest.to_bits());
         assert_eq!(sub.size_256.to_bits(), largest.to_bits());

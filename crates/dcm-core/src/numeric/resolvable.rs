@@ -9,7 +9,7 @@ use crate::model::arena::Id;
 use crate::model::kinds::{ConstraintKind, GeometryKind};
 use crate::system::System;
 use crate::system::edit::status_slot;
-use crate::system::nodes::{DNode, FixedState, GNode};
+use crate::system::nodes::{DNode, FixedState, GNode, VNode};
 
 /// The internal status 2 of a node (`DCM2_s_node::status`): `not_resolvable` stops at a member or a v record with it.
 const STATUS_2: i32 = 2;
@@ -69,6 +69,20 @@ impl<F: Application> System<F> {
     ///
     /// After `matrix_rank`, the restore of the own cache of the pre-solve, and the abort test, the rank and the count
     /// give m. Thus the state becomes 1 (LABEL_147 and LABEL_149), and [`Self::resolvable_end`] gives the result.
+    ///
+    /// The measured path of `o4_tangent_circles` (task N.3, with `gdb`). The manager globals byte +233 is 1. The
+    /// three calls of `seek_numerical` give the parameters 00 01 00 00 01 00 01, 00 01 00 00 01 01 01, and
+    /// 01 01 01 00 01 01 00. Each call gives the state 0 (refer to the table of `numeric/process.rs` for n and m):
+    ///
+    /// 1. Call 1 (n = 1, m = 2, byte 5 clear): the test of more rows than unknowns goes to LABEL_55, then LABEL_26
+    ///    with v21 = 1. Thus `reset_geometry_transform` of each member and `reset_flags` run.
+    /// 2. Call 2 (n = 1, m = 2): byte +233 is set, thus the test goes to LABEL_73 and LABEL_75. Then
+    ///    `get_large_system_n_dof_threshold`, `quick_resolvable`, the state cache, `jiggle_and_restart` (0xacacda),
+    ///    the pre-solve (0xacaad1), `matrix_rank` (0xacab1a), `restore_from_cache` (0xacad04), `solve_constraints`
+    ///    (0xacabe6), `re_init` and the second `matrix_rank` (0xacad2d), `check_derivatives`, and LABEL_26 with
+    ///    `reset_flags`.
+    /// 3. Call 3 (n = 3, m = 4): the steps of the call 2, and `store_part_od_set` (0xacad6b) after the second
+    ///    `matrix_rank`.
     ///
     /// # Panics
     ///
@@ -229,7 +243,7 @@ impl<F: Application> System<F> {
         if s.state & !2 == 1 {
             for v in &s.v {
                 if v.statuses.iter().copied().max().unwrap_or(0) == 0 {
-                    self.d_nodes[v.node].no_status = true;
+                    self.d_nodes[v.d_node("the end of resolvable (0xaca400)")].no_status = true;
                 }
             }
         }
@@ -360,12 +374,15 @@ impl<F: Application> System<F> {
     #[must_use]
     pub fn always_solve(&self, s: &Subdiagram) -> bool {
         for r in &s.v {
-            let kind = self.d_nodes[r.node].kind.0;
-            if kind == 48 || (40..=42).contains(&kind) {
-                return true;
-            }
-            if self.d_ends(r.node).iter().any(|&g| self.an_alias_parametric(g)) {
-                return true;
+            // An r node record is not an e node and not a d node (refer to `not_resolvable`): only its rows count.
+            if let VNode::D(d) = r.node {
+                let kind = self.d_nodes[d].kind.0;
+                if kind == 48 || (40..=42).contains(&kind) {
+                    return true;
+                }
+                if self.d_ends(d).iter().any(|&g| self.an_alias_parametric(g)) {
+                    return true;
+                }
             }
             if r.any_status_equal(0) {
                 return true;
@@ -381,7 +398,9 @@ impl<F: Application> System<F> {
     /// 2. For each v record: a d node with the status 2 makes the result `true`. The dependences (the types 15 and
     ///    24), the rigid copies (66), a coincident (6) with an end of the type 12, and an internal equal curvature (51)
     ///    have their own tests. Slot 976 of each d node of the slice is the base `is_a_minimum` (0x287540), thus +356
-    ///    stays clear.
+    ///    stays clear. The loop skips an r node record: its vtable offset 24 is the base `DCM2_node::a_d_node`
+    ///    (0x277030), which is false. The later loop of the e nodes (vtable offset 32, `an_e_node`, 0xb85870) is false
+    ///    for an r node too, because its vtable offset 560 is the base `actual_d_node` (0xb85430).
     /// 3. One member that is a set, with no v record, is not resolvable.
     /// 4. For each fixed neighbour: a node that the application drags directly starts the test of the minimum
     ///    nodes. Else `resolvable_in_subdiagram` (slot 1440) must be true. For a plain g node it is 1 (0x8fed10).
@@ -405,8 +424,11 @@ impl<F: Application> System<F> {
             return true;
         }
         for r in &s.v {
-            // Slot 24 (`a_d_node`) is true, and slot 520 (`actual_d_node`, 0x287640) returns the d node itself.
-            let d = r.node;
+            // Slot 24 (`a_d_node`) is true for a d node, and slot 520 (`actual_d_node`, 0x287640) returns the d node
+            // itself.
+            let VNode::D(d) = r.node else {
+                continue;
+            };
             if self.v_status(d) == STATUS_2 {
                 return true;
             }
@@ -477,7 +499,7 @@ impl<F: Application> System<F> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::numeric::subdiagram::tests::free_angle_lines;
+    use crate::numeric::subdiagram::tests::{free_angle_lines, tangent_circles};
 
     #[test]
     fn the_free_angle_lines_are_resolvable() {
@@ -486,6 +508,26 @@ mod tests {
         s.collect_members(&mut sub);
         assert!(!s.not_resolvable(&mut sub));
         assert!(!sub.minimum);
+    }
+
+    /// An r node record with the status 2 does not stop the test: the loop of `not_resolvable` skips it. Its rows
+    /// count only in `always_solve`.
+    #[test]
+    fn not_resolvable_and_always_solve_read_only_the_rows_of_an_r_record() {
+        let (mut s, [_, c2, ..], _, [r11, _]) = tangent_circles();
+        let mut sub = Subdiagram::new(c2, true);
+        s.collect_members(&mut sub);
+        let k = status_slot(s.globals.apply_state.0);
+        s.r_nodes[r11].s_status[k] = STATUS_2;
+        assert!(!s.not_resolvable(&mut sub));
+        assert!(!s.always_solve(&sub));
+        let i = sub
+            .v
+            .iter()
+            .position(|r| r.node == VNode::R(r11))
+            .expect("the r record");
+        sub.v[i].statuses = vec![0];
+        assert!(s.always_solve(&sub));
     }
 
     #[test]
@@ -569,7 +611,7 @@ mod tests {
         sub.state = 3;
         sub.diagnostic = true;
         assert_eq!(s.resolvable_end(&mut sub), 3);
-        assert!(!sub.diagnostic && s.d_nodes[sub.v[0].node].no_status);
+        assert!(!sub.diagnostic && s.d_nodes[sub.v[0].d_node("the test")].no_status);
         assert_eq!(d.iter().filter(|&&x| s.d_nodes[x].no_status).count(), 1);
         sub.m = 5;
         sub.g[0].fixed[0] = 3;

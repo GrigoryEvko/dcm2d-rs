@@ -15,9 +15,9 @@ use super::scales::{DerivativeScales, SubdiagramSize, subdiagram_size};
 use crate::model::arena::Id;
 use crate::model::geometry::GeometryValue;
 use crate::model::kinds::GeometryKind;
-use crate::model::list::nodes_of;
+use crate::model::list::{NodeList, move_to_list, nodes_of};
 use crate::system::System;
-use crate::system::nodes::{Bond, DNode, GNode};
+use crate::system::nodes::{Bond, DNode, GNode, VNode};
 use crate::system::partition::measures::lines_intersect;
 use crate::system::prepare::Box2;
 
@@ -98,11 +98,11 @@ impl NumericG {
 }
 
 /// `DCM2_numeric_v` (88 bytes): a v record of a subdiagram, in the array at +72. `DCM2_numeric_v::set_v_node` writes
-/// the v node. In the slice each v node is a d node.
+/// the v node, which is a d node or an r node.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct NumericV {
     /// The v node (+0)
-    pub node: Id<DNode>,
+    pub node: VNode,
     /// The status of each row (`DCM2_numeric_v_status`, the count at +16 and the vector at +24)
     pub statuses: Vec<i32>,
     /// The constraint correction (+56) that `DCM2_numeric_v::constraint_correction` (0x74e500) reads. The probes of
@@ -118,11 +118,24 @@ impl NumericV {
     /// `DCM2_numeric_v::set_v_node(node)` (0x74e1e0) on a new record: the record gets the node and one row with the
     /// status 3.
     #[must_use]
-    pub fn new(node: Id<DNode>) -> Self {
+    pub fn new(node: VNode) -> Self {
         Self {
             node,
             statuses: vec![Self::NEW_ROW],
             constraint_correction: 0,
+        }
+    }
+
+    /// The d node of the record. O(1).
+    ///
+    /// # Panics
+    ///
+    /// For an r node record. `reader` names the function of the original that reads the record, with its address.
+    #[must_use]
+    pub fn d_node(&self, reader: &str) -> Id<DNode> {
+        match self.node {
+            VNode::D(d) => d,
+            VNode::R(_) => panic!("{reader} of an r node record comes with task N.3"),
         }
     }
 
@@ -319,9 +332,9 @@ struct MemberWalk {
     /// The members (the stack at +40 of the visitor)
     members: Vec<Id<GNode>>,
     /// The v nodes (the flagged nodes at +1096)
-    v: Vec<Id<DNode>>,
+    v: Vec<VNode>,
     /// The flag of the flagged nodes at +1096
-    v_flagged: HashSet<Id<DNode>>,
+    v_flagged: HashSet<VNode>,
     /// The unmovable neighbours (the stack at +2192)
     fixed: Vec<Id<GNode>>,
 }
@@ -329,9 +342,9 @@ struct MemberWalk {
 impl MemberWalk {
     /// `DCM2_flagged_nodes_base::push(node)` (0x500660) on the flagged nodes at +1096: push the node only if it has
     /// no flag, then set the flag. O(1).
-    fn push_v(&mut self, d: Id<DNode>) {
-        if self.v_flagged.insert(d) {
-            self.v.push(d);
+    fn push_v(&mut self, v: VNode) {
+        if self.v_flagged.insert(v) {
+            self.v.push(v);
         }
     }
 }
@@ -347,7 +360,7 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// At a node or a bond that is not in the slice: a radius bond, or a bond of a node to itself.
+    /// At a node or a bond that is not in the slice: a lock r node, or a bond of a node to itself.
     pub fn collect_members(&self, s: &mut Subdiagram) {
         let mut walk = MemberWalk::default();
         self.member_next(&mut walk, s.seed, None);
@@ -364,6 +377,9 @@ impl<F: Application> System<F> {
     /// A node with the flag of the walk stops at once (`exit_function`). Else the node gets the flag, and `g_hit`
     /// decides if the walk continues through its bonds. If not, `extraordinary_propagation` (0x26c550) applies only to
     /// an alias parametric node, which the slice does not have.
+    ///
+    /// After `all_con_hn`, `all_connected` calls [`Self::member_radius_bonds`] (`all_con_hr`). The other steps of
+    /// `all_connected` read the children, the sets, and the renormalised nodes, which are null in the slice.
     fn member_next(&self, walk: &mut MemberWalk, g: Id<GNode>, arriving: Option<Id<Bond>>) {
         if !walk.visited.insert(g) {
             return;
@@ -371,22 +387,21 @@ impl<F: Application> System<F> {
         if !self.member_g_hit(walk, g) {
             return;
         }
-        assert!(
-            self.g_nodes[g].radius_bonds.is_none(),
-            "the radius bonds of a subdiagram member (all_con_hr, 0x5df600) are not in the slice"
-        );
         self.member_bonds(walk, g, arriving);
+        self.member_radius_bonds(g);
     }
 
     /// `DCM2_subdiagram_data::g_hit(g)` (0x26dd50). The result is `true` if the walk continues through the bonds of
-    /// the node.
+    /// the node. O(r) in the radius bonds of the node.
     ///
     /// - A node with the status 0 or 11: `true`, and no push.
     /// - An unmovable node (slot 94): push it onto the stack of the fixed neighbours. The result is the byte +237 of
     ///   the object at +64 of the node. That object is the manager globals, thus the byte is the backdoor
     ///   `all_numerical` (`tests/subdiagram_steps.rs` of `dcm-oracle`). With the backdoor, the walk continues through
     ///   the fixed nodes.
-    /// - Another node (no variable g node and no set in the slice): push it onto the stack of the members.
+    /// - Another node (no variable g node and no set in the slice): push it onto the stack of the members. Then
+    ///   push the r node of each active radius bond (the active count +16 of the list +176), from the head, onto
+    ///   the flagged nodes at +1096. The result is `true`.
     fn member_g_hit(&self, walk: &mut MemberWalk, g: Id<GNode>) -> bool {
         let status = self.s_status(g);
         if status == STATUS_11 || status == STATUS_NONE {
@@ -397,7 +412,41 @@ impl<F: Application> System<F> {
             return self.globals.all_numerical;
         }
         walk.members.push(g);
+        let node = &self.g_nodes[g];
+        if let Some(list) = node.radius_bonds {
+            let active = usize::try_from(node.radius_bond_counts.0[0]).unwrap_or(0);
+            for h in nodes_of(&self.radius_bonds, &self.radius_bond_lists, list)
+                .into_iter()
+                .take(active)
+            {
+                walk.push_v(VNode::R(self.radius_bonds[h].r_node));
+            }
+        }
         true
+    }
+
+    /// `DCM2_g_node_data::all_con_hr(search)` (0x5df600) with `DCM2_subdiagram_data`: the radius bonds of a member.
+    /// The walk gets no next node and no push. O(r) in the radius bonds of the node.
+    ///
+    /// The loop goes through all the radius bonds of the list (+176), and slot 5 of the data gets each r node. That
+    /// slot is the base `r_hit` (0x269af0), which only reads the status of the r node. A plain `DCM2_r_node` has no
+    /// variable (+128), and its slot 77 is the base `equal_size` (0x287490). Thus no r node gives a next node. Each r
+    /// node of the port is a plain `DCM2_r_node` (vtable 0xe0fa80).
+    ///
+    /// # Panics
+    ///
+    /// For a lock r node (the types 32 to 34), which is a different class.
+    fn member_radius_bonds(&self, g: Id<GNode>) {
+        let Some(list) = self.g_nodes[g].radius_bonds else {
+            return;
+        };
+        for h in nodes_of(&self.radius_bonds, &self.radius_bond_lists, list) {
+            let kind = self.r_nodes[self.radius_bonds[h].r_node].kind.0;
+            assert!(
+                !(32..=34).contains(&kind),
+                "all_con_hr (0x5df600) of a lock r node comes with task N.3"
+            );
+        }
     }
 
     /// `DCM2_g_node_data::all_con_hn(search, arriving)` (0x5df770): for each bond of the node from the head, except
@@ -449,7 +498,7 @@ impl<F: Application> System<F> {
         if self.unmovable(other) || !walk.visited.contains(&other) || h == self.d_nodes[d].bonds[0] {
             // Slot 82 (+656) is false for each d node of the slice, and the v node +128 is null. Thus the d node
             // goes to the flagged nodes at +1096.
-            walk.push_v(d);
+            walk.push_v(VNode::D(d));
         }
         true
     }
@@ -549,18 +598,24 @@ impl<F: Application> System<F> {
         }
     }
 
-    /// `DCM2_subdiagram::process_members(null)` (0xaa7a30) for the slice. The result is the byte +357.
+    /// `DCM2_subdiagram::process_members(null)` (0xaa7a30) for the slice. The result is the byte +357. O(n + m) in
+    /// the records.
     ///
-    /// The function sets +357. With the constructor flag (+176), a v record that is an r node (slot 7, `an_r_node`
-    /// 0xb85550) and whose actual d node (slot 67) has `prune_angle_component` (slot 82) clears it. Each v record of
-    /// the port is a d node, thus the single subdiagram of the line drags (task K.5) does not change +357. A member of
-    /// type 24 (a loop hub of a pattern) can set +365. An equal-size member (slot 267) that is not fully in the
-    /// subdiagram leaves the g records and clears +357. The renormalised d nodes get a second walk. The slice has none
-    /// of these nodes, thus the function only sets +357. O(n).
+    /// 1. The function sets +357. With the constructor flag (+176), the loop of the v records stops at the first
+    ///    record with slot 7 (`an_r_node`, 0xb85550) true and slot 82 of its r node (slot 67, `actual_r_node`) true.
+    ///    That record clears +357. Slot 7 of a d node is false: `actual_r_node` of a d node (0xb85430) is null. Slot
+    ///    82 of a plain `DCM2_r_node` (0x93dd40) gives 0, and each r node of the port is a plain r node. Thus no
+    ///    record clears +357 (measured in `o4_tangent_circles`: the v records 10, 15, and 11 give +357 = 1).
+    /// 2. A member of type 24 (a loop hub of a pattern) can set +365. An equal-size member (slot 267, the base
+    ///    `equal_size` 0x277500 gives 0) that is not fully in the subdiagram leaves the g records and clears +357.
+    /// 3. The renormalised d nodes (+96) get a second walk, which clears +357.
+    /// 4. Without the constructor flag, +357 becomes 1 again.
+    ///
+    /// The slice has none of the nodes of the steps 2 and 3, thus the result is `true`.
     ///
     /// # Panics
     ///
-    /// For a member of type 24, and for renormalised d nodes (task N.3).
+    /// For a member of type 24 and for renormalised d nodes (task N.3).
     #[must_use]
     pub fn process_members(&self, s: &Subdiagram) -> bool {
         assert!(
@@ -572,6 +627,24 @@ impl<F: Application> System<F> {
             "process_members (0xaa7a30) with renormalised d nodes comes with task N.3"
         );
         true
+    }
+
+    /// `DCM2_subdiagram::move_to_list(list)` (0xaaa000): each member, from the record 0, goes to the head of `list`
+    /// (slot 160, `move_to_list(list, null)`). Then each fixed neighbour that is not unmovable (slot 94) goes to the
+    /// head of `list`. The result is `true` if a node moved. O(n) in the records.
+    pub fn subdiagram_move_to_list(&mut self, s: &Subdiagram, list: Id<NodeList<GNode>>) -> bool {
+        let mut moved = false;
+        for r in &s.g {
+            move_to_list(&mut self.g_nodes, &mut self.g_lists, r.node, Some(list), None);
+            moved = true;
+        }
+        for r in &s.fixed {
+            if !self.unmovable(r.node) {
+                move_to_list(&mut self.g_nodes, &mut self.g_lists, r.node, Some(list), None);
+                moved = true;
+            }
+        }
+        moved
     }
 
     /// `DCM2_subdiagram::box_geometry_except_lines(g, flagged, box, count, null)` (0xabcff0): a geometry of the types
@@ -607,6 +680,7 @@ impl<F: Application> System<F> {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+    use crate::system::nodes::RNode;
     use crate::system::test_app::{Shape, TestApp};
     use dcm_types::AppPtr;
     use dcm_types::enums::DType;
@@ -660,7 +734,7 @@ pub(crate) mod tests {
         s.collect_members(&mut sub);
         let g: Vec<Id<GNode>> = sub.g.iter().map(|r| r.node).collect();
         let fixed: Vec<Id<GNode>> = sub.fixed.iter().map(|r| r.node).collect();
-        let v: Vec<Id<DNode>> = sub.v.iter().map(|r| r.node).collect();
+        let v: Vec<VNode> = sub.v.iter().map(|r| r.node).collect();
         // The free nodes are the members, and the fixed nodes are the neighbours. Each of the four d nodes occurs one
         // time.
         assert_eq!(g.len(), 2);
@@ -668,7 +742,7 @@ pub(crate) mod tests {
         assert_eq!(fixed.len(), 2);
         assert!(fixed.contains(&l1) && fixed.contains(&p4));
         assert_eq!(v.len(), 4);
-        assert!(d.iter().all(|x| v.contains(x)));
+        assert!(d.iter().all(|&x| v.contains(&VNode::D(x))));
         // The seed is the first visit, thus it is the last member.
         assert_eq!(g[1], l2);
         assert!(sub.renormalised.is_empty());
@@ -763,9 +837,9 @@ pub(crate) mod tests {
         let (s, [_, l2, p3, _], d) = free_angle_lines_without_backdoor();
         let mut sub = Subdiagram::new(l2, false);
         s.collect_members(&mut sub);
-        let v: Vec<Id<DNode>> = sub.v.iter().map(|r| r.node).collect();
+        let v: Vec<VNode> = sub.v.iter().map(|r| r.node).collect();
         // The pushes are 10, 11 (to the point 3), then 14 and 12 from the point 3.
-        assert_eq!(v, [d[2], d[3], d[1], d[0]]);
+        assert_eq!(v, [d[2], d[3], d[1], d[0]].map(VNode::D));
         assert_eq!(sub.g, [NumericG::new(p3), NumericG::new(l2)]);
     }
 
@@ -781,6 +855,134 @@ pub(crate) mod tests {
         let g: Vec<Id<GNode>> = sub.g.iter().map(|r| r.node).collect();
         assert!(g.len() == 2 && g.contains(&l2) && g.contains(&p3));
         assert_eq!(sub.v.len(), 4);
+    }
+
+    /// The system, the four g nodes, the d nodes, and the r nodes of [`tangent_circles`].
+    pub(crate) type TangentCircles = (System<TestApp>, [Id<GNode>; 4], Vec<Id<DNode>>, [Id<RNode>; 2]);
+
+    /// The model of `o4_tangent_circles` after the preparation: the fixed line 1, the circles 2 and 3, and the fixed
+    /// point 4. The tangents 10, 12, and 13, the radii 11 and 14, and the concentric 15. The result also gives the d
+    /// nodes in the order 10, 12, 13, 15 and the r nodes 11 and 14.
+    pub(crate) fn tangent_circles() -> TangentCircles {
+        let mut app = TestApp::default();
+        app.shapes.extend([
+            (1, Shape::Line([0.0, 0.0], [1.0, 0.0])),
+            (2, Shape::Circle([0.0, 1.2], 1.0)),
+            (3, Shape::Circle([3.0, 2.5], 2.0)),
+            (4, Shape::Point([0.0, 1.0])),
+        ]);
+        let dims = [
+            (10, DType::Tangent, 0.0, 2, 1),
+            (12, DType::Tangent, 0.0, 3, 1),
+            (13, DType::Tangent, 0.0, 2, 3),
+            (15, DType::Concentric, 0.0, 4, 2),
+        ];
+        app.dimensions.extend(dims.iter().map(|&(a, t, v, _, _)| (a, (t, v))));
+        app.dimensions
+            .extend([(11, (DType::Radius, 1.0)), (14, (DType::Radius, 2.0))]);
+        let mut s = System::new(app, 1.0e-8, 1000.0);
+        let g: Vec<Id<GNode>> = (1..=4)
+            .map(|a| s.add_g(AppPtr::from_addr(a)).expect("a geometry"))
+            .collect();
+        let d = dims
+            .iter()
+            .map(|&(a, _, _, g1, g2)| {
+                s.add_d(AppPtr::from_addr(a), g[g1 - 1], g[g2 - 1])
+                    .expect("a dimension")
+            })
+            .collect();
+        let r = [(11, 1), (14, 2)].map(|(a, i)| s.add_r(AppPtr::from_addr(a), g[i]).expect("a radius"));
+        s.fix(g[0]);
+        s.fix(g[3]);
+        let main = s.main;
+        assert!(s.evaluate_prepare(main, 1, &[]));
+        (s, [g[0], g[1], g[2], g[3]], d, r)
+    }
+
+    /// `g_hit` of the seed pushes its radius 11 first, thus the radius is the last v record. After the preparation the
+    /// circle 3 is also a member: it pushes its radius 14 before its bonds. The pushes are 11, 15, 10, 13, 14, and 12.
+    #[test]
+    fn a_member_pushes_the_r_nodes_of_its_active_radius_bonds() {
+        let (s, [l1, c2, c3, p4], d, [r11, r14]) = tangent_circles();
+        let mut sub = Subdiagram::new(c2, true);
+        s.collect_members(&mut sub);
+        let g: Vec<Id<GNode>> = sub.g.iter().map(|r| r.node).collect();
+        let v: Vec<VNode> = sub.v.iter().map(|r| r.node).collect();
+        let fixed: Vec<Id<GNode>> = sub.fixed.iter().map(|r| r.node).collect();
+        assert_eq!(g, [c3, c2]);
+        let [d10, d12, d13, d15] = [d[0], d[1], d[2], d[3]].map(VNode::D);
+        assert_eq!(v, [d12, VNode::R(r14), d13, d10, d15, VNode::R(r11)]);
+        assert_eq!(fixed, [l1, p4]);
+    }
+
+    /// The members go to the head of the list from the record 0, thus the last member is the head. The unmovable
+    /// fixed neighbours stay.
+    #[test]
+    fn move_to_list_moves_the_members_and_the_movable_neighbours() {
+        let (mut s, [l1, l2, p3, p4], _) = free_angle_lines();
+        let mut sub = Subdiagram::new(l2, false);
+        s.collect_members(&mut sub);
+        let list = s.g_lists.insert(NodeList::new());
+        assert!(s.subdiagram_move_to_list(&sub, list));
+        let last = sub.g[1].node;
+        let nodes = nodes_of(&s.g_nodes, &s.g_lists, list);
+        assert_eq!(nodes[0], last);
+        assert_eq!(nodes.len(), 2);
+        assert!(nodes.contains(&l2) && nodes.contains(&p3));
+        assert!(!nodes.contains(&l1) && !nodes.contains(&p4));
+    }
+
+    /// A subdiagram with only unmovable neighbours moves no node, and the result is `false`.
+    #[test]
+    fn move_to_list_of_only_fixed_neighbours_gives_false() {
+        let (mut s, [l1, ..], _) = free_angle_lines_without_backdoor();
+        let mut sub = Subdiagram::new(l1, false);
+        s.collect_members(&mut sub);
+        let list = s.g_lists.insert(NodeList::new());
+        assert!(!s.subdiagram_move_to_list(&sub, list));
+        assert!(s.g_lists[list].is_empty());
+    }
+
+    /// With the constructor flag, a plain r node record does not clear +357.
+    #[test]
+    fn process_members_of_a_single_subdiagram_with_an_r_record_sets_357() {
+        let (s, [_, c2, ..], _, _) = tangent_circles();
+        let mut sub = Subdiagram::new(c2, true);
+        s.collect_members(&mut sub);
+        assert!(sub.v.iter().any(|r| matches!(r.node, VNode::R(_))));
+        assert!(s.process_members(&sub));
+    }
+
+    /// A passive radius bond is after the active count, and `g_hit` does not push its r node.
+    #[test]
+    fn a_passive_radius_bond_gives_no_v_record() {
+        let (mut s, [_, c2, ..], _, [r11, _]) = tangent_circles();
+        s.g_nodes[c2].radius_bond_counts.0[0] = 0;
+        let mut sub = Subdiagram::new(c2, true);
+        s.collect_members(&mut sub);
+        assert!(!sub.v.iter().any(|r| r.node == VNode::R(r11)));
+        assert_eq!(sub.v.len(), 5);
+    }
+
+    #[test]
+    #[should_panic(expected = "all_con_hr (0x5df600) of a lock r node comes with task N.3")]
+    fn the_walk_stops_at_a_lock_r_node() {
+        let (mut s, [_, c2, ..], _, [r11, _]) = tangent_circles();
+        s.r_nodes[r11].kind = crate::model::kinds::ConstraintKind(32);
+        s.collect_members(&mut Subdiagram::new(c2, true));
+    }
+
+    #[test]
+    fn d_node_gives_the_d_node_of_a_d_record() {
+        let (_, _, d) = free_angle_lines();
+        assert_eq!(NumericV::new(VNode::D(d[1])).d_node("the test"), d[1]);
+    }
+
+    #[test]
+    #[should_panic(expected = "the reader of an r node record comes with task N.3")]
+    fn d_node_stops_at_an_r_record() {
+        let (_, _, _, r) = tangent_circles();
+        let _ = NumericV::new(VNode::R(r[0])).d_node("the reader");
     }
 
     #[test]
