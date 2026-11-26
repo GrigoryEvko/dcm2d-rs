@@ -66,7 +66,7 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// At the trial path after the jiggle (the pre-solve, 0x86d7c0), which comes with task N.3. Also for "use best
+    /// At `full_pre_solve` (0x871240) in the pre-solve of the trial path, which comes with task N.3. Also for "use best
     /// code" (`use_large_system_diagnostics`). Also for
     /// each other path after `process_for_resolve` that the two scenarios do not take, and for the panics of the
     /// steps.
@@ -140,7 +140,7 @@ impl<F: Application> System<F> {
             !self.quick_resolvable(s),
             "the end of resolvable (0xaca400) after quick_resolvable comes with task N.3"
         );
-        let _trial_cache = self.state_cache(s, false);
+        let trial_cache = self.state_cache(s, false);
         self.trial_rows = self.trial_rows.wrapping_add_signed(i64::from(s.m));
         // `use_large_system_diagnostics` runs only with "use best code" (manager globals +19).
         assert!(
@@ -150,7 +150,13 @@ impl<F: Application> System<F> {
         if !self.jiggle_and_restart(s, 1.0, false) {
             params.0[3] = true;
         }
-        panic!("the trial path of resolvable (0xaca400): DCM2_subdiagram_pre_solve (0x86d7c0) comes with task N.3")
+        let mut pre = self.pre_solve(s, params.0[4]);
+        let strategy = self.execute_pre_solve(&mut pre, s, &trial_cache);
+        let _ = strategy;
+        panic!(
+            "the trial path of resolvable (0xaca400): relax_dimensions (0x75f6a0) and matrix_rank (0x765090) come \
+             with task N.3"
+        )
     }
 
     /// `DCM2_subdiagram::quick_resolvable()` (0x769230): `quick_resolvable_parametric_offset_tree` (0x764070), else
@@ -423,7 +429,7 @@ mod tests {
             .downcast_ref::<&str>()
             .map(ToString::to_string)
             .unwrap_or_default();
-        assert!(text.contains("0x86d7c0"), "{text}");
+        assert!(text.contains("0x871240"), "{text}");
         assert!(sub.modified && !params.0[3]);
         assert_eq!(s.trial_rows, 4);
         assert!(sub.diagnostic && !sub.flag_357);

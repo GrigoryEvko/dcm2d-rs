@@ -67,6 +67,7 @@
 pub mod cache;
 pub mod jiggle;
 pub mod params;
+pub mod pre_solve;
 pub mod process;
 mod resolvable;
 pub mod scales;

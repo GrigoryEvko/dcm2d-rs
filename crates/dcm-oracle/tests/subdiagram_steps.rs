@@ -849,8 +849,8 @@ unsafe fn original_trial_path(locator: &Locator, s: *mut u8) -> TrialFacts {
 }
 
 /// The facts of the trial path of the port, as far as the port goes: the counter, the member states after the state
-/// cache, the result of the jiggle, and the member states after the jiggle.
-type PortTrialFacts = ([u64; 2], Vec<GeometryState>, bool, Vec<GeometryState>);
+/// cache, the result of the jiggle, the member states after the jiggle, and the mode and the cache of the pre-solve.
+type PortTrialFacts = ([u64; 2], Vec<GeometryState>, bool, Vec<GeometryState>, (i32, bool));
 
 /// Do the trial path of `resolvable` on the port, as far as the port goes. O(n + m).
 fn port_trial_path(system: &mut System<PortApp>, s: &mut Subdiagram) -> PortTrialFacts {
@@ -862,13 +862,22 @@ fn port_trial_path(system: &mut System<PortApp>, s: &mut Subdiagram) -> PortTria
     let before = system.trial_rows;
     system.trial_rows = before.wrapping_add_signed(i64::from(s.m));
     let jiggle = system.jiggle_and_restart(s, 1.0, false);
-    ([before, system.trial_rows], cached, jiggle, states(system, s))
+    let jiggled = states(system, s);
+    let pre = system.pre_solve(s, PARAMETERS[4] != 0);
+    (
+        [before, system.trial_rows],
+        cached,
+        jiggle,
+        jiggled,
+        (pre.mode, pre.cache.is_some()),
+    )
 }
 
 /// The replay of the trial path on the original gives the estimate of the full `resolvable`. Thus the replay has the
 /// facts of each step of that path. The port agrees with the replay as far as the port goes: the counter, the
-/// member states after the state cache, the jiggle, and the member states after the jiggle (bit for bit). The
-/// records of the two scenarios have no byte +52 and no byte +120 of the numeric geometry.
+/// member states after the state cache, the jiggle, the member states after the jiggle (bit for bit), and the mode
+/// and the cache of the pre-solve constructor. The records of the two scenarios have no byte +52 and no byte +120 of
+/// the numeric geometry.
 #[test]
 fn the_trial_path_agrees() {
     for file in SCENARIOS {
@@ -890,6 +899,10 @@ fn the_trial_path_agrees() {
         assert_eq!(port.1, facts.cached, "{file}: the states after the state cache");
         assert_eq!(port.2, facts.jiggle != 0, "{file}: the result of the jiggle");
         assert_eq!(port.3, facts.jiggled, "{file}: the states after the jiggle");
+        assert_eq!(
+            port.4, facts.pre_solve,
+            "{file}: the mode and the cache of the pre-solve"
+        );
         let show = |name: &str, states: &[GeometryState]| {
             for (i, state) in states.iter().enumerate() {
                 eprintln!("{file}: {name} member {i}\n{state}");
@@ -904,5 +917,148 @@ fn the_trial_path_agrees() {
         show("solved", &facts.solved);
         show("restored", &facts.restored);
         assert_eq!(facts.rank.2, ESTIMATE, "{file}: the estimate is different");
+    }
+}
+
+/// The steps of `full_pre_solve` (0x871240) as mangled names, in their order.
+const PRE_SOLVE_STEPS: [&str; 7] = [
+    "_ZN25DCM2_subdiagram_pre_solve26solve_external_equal_distsEv",
+    "_ZN25DCM2_subdiagram_pre_solve23jiggle_dimension_valuesEv",
+    "_ZN25DCM2_subdiagram_pre_solve16pre_solve_case_1Ev",
+    "_ZN25DCM2_subdiagram_pre_solve16pre_solve_case_2Ev",
+    "_ZN25DCM2_subdiagram_pre_solve16pre_solve_case_3Ev",
+    "_ZN25DCM2_subdiagram_pre_solve16pre_solve_case_4Ev",
+    "_ZN25DCM2_subdiagram_pre_solve16pre_solve_case_5Ev",
+];
+
+/// `DCM2_subdiagram::solve_constraints(int, bool)`
+const SOLVE_CONSTRAINTS: &str = "_ZN15DCM2_subdiagram17solve_constraintsEib";
+
+/// Return the value (+48 of the dimension data at +112) of each v record of a subdiagram of the original, or `None`
+/// for a d node with no dimension data. O(m).
+///
+/// # Safety
+///
+/// `s` must be a subdiagram of the original after `collect_members`.
+unsafe fn original_dimension_values(s: *const u8) -> Vec<Option<u64>> {
+    // SAFETY: the caller guarantees the subdiagram. Each v record holds an active d node at +0.
+    unsafe {
+        let records: *const u8 = read(s, 72);
+        (0..usize::try_from(read::<i32>(s, 64)).unwrap_or(0))
+            .map(|i| {
+                let data: *const u8 = read(read::<*const u8>(records, 88 * i), 112);
+                (!data.is_null()).then(|| read::<u64>(data, 48))
+            })
+            .collect()
+    }
+}
+
+/// Measure the steps of the pre-solve of the original one at a time, after the state cache and the jiggle: the
+/// constructor, `solve_external_equal_dists`, `jiggle_dimension_values`, the pre-solve cases 1 to 5 until one gives
+/// a value that is not 0, and `solve_constraints(0, true)` with +373 set, as `full_pre_solve` (0x871240) does.
+/// The test prints the dimension values and the member states after each step, and asserts the facts that the port
+/// uses: the mode 0 and a cache in the constructor, a result that is not 0 from `solve_constraints`, and the estimate
+/// of `matrix_rank` after it.
+///
+/// A second target for the port of `matrix_rank` without the Newton loop: `matrix_rank(null, &e, &c, +144, 1)` after
+/// `relax_dimensions` at the state after the jiggle.
+#[test]
+fn the_original_pre_solve_steps() {
+    for file in SCENARIOS {
+        original_probe(file, |locator, s, _| {
+            // SAFETY: the subdiagram is constructed, and the signatures come from the decompiled text. The cache and
+            // the pre-solve are zeroed buffers of their sizes, which stay allocated until the process stops.
+            unsafe {
+                assert_eq!(original_steps_to_process(locator, s), 1);
+                let cache = alloc_zeroed(Layout::from_size_align(STATE_CACHE_SIZE, 16).expect("a layout"));
+                let state_cache: unsafe extern "C" fn(*mut u8, *mut u8, bool) =
+                    locator.function(STATE_CACHE).expect("the state cache");
+                state_cache(cache, s, false);
+                let jiggle_and_restart: unsafe extern "C" fn(*mut u8, f64, bool) -> u8 =
+                    locator.function(JIGGLE_AND_RESTART).expect("jiggle_and_restart");
+                assert_eq!(jiggle_and_restart(s, 1.0, false), 1);
+                let show = |name: &str| {
+                    eprintln!("{file}: {name}: dimension values {:x?}", original_dimension_values(s));
+                    for (i, state) in original_member_states(s).iter().enumerate() {
+                        eprintln!("{file}: {name} member {i}\n{state}");
+                    }
+                };
+                show("jiggled");
+                let pre_solve = alloc_zeroed(Layout::from_size_align(64, 16).expect("a layout"));
+                let constructor: unsafe extern "C" fn(*mut u8, *mut u8, *mut u8, bool) =
+                    locator.function(PRE_SOLVE).expect("the pre-solve");
+                constructor(pre_solve, s, cache, PARAMETERS[4] != 0);
+                assert_eq!(read::<i32>(pre_solve, 40), 0, "{file}: the mode of the pre-solve");
+                assert!(
+                    !read::<*const u8>(pre_solve, 32).is_null(),
+                    "{file}: the cache of the pre-solve"
+                );
+                // `solve_external_equal_dists` and `jiggle_dimension_values` return no value.
+                for name in &PRE_SOLVE_STEPS[..2] {
+                    let step: unsafe extern "C" fn(*mut u8) = locator.function(name).expect(name);
+                    step(pre_solve);
+                    show(name);
+                }
+                let jiggled = (original_dimension_values(s), original_member_states(s));
+                for name in &PRE_SOLVE_STEPS[2..] {
+                    let case: unsafe extern "C" fn(*mut u8) -> u8 = locator.function(name).expect(name);
+                    assert_eq!(case(pre_solve), 0, "{file}: {name}");
+                }
+                let after_cases = (original_dimension_values(s), original_member_states(s));
+                assert_eq!(after_cases, jiggled, "{file}: the pre-solve cases change the state");
+                s.add(373).write(1);
+                let solve: unsafe extern "C" fn(*mut u8, i32, bool) -> u8 =
+                    locator.function(SOLVE_CONSTRAINTS).expect("solve_constraints");
+                let solved = solve(s, 0, true);
+                s.add(373).write(0);
+                show(&format!("solve_constraints gives {solved}"));
+                assert_ne!(solved, 0, "{file}: solve_constraints");
+                let relax: unsafe extern "C" fn(*mut u8) = locator.function(RELAX_DIMENSIONS).expect("relax");
+                relax(s);
+                let matrix_rank: unsafe extern "C" fn(*mut u8, *mut u8, *mut f64, *mut i32, bool, i32) -> i32 =
+                    locator.function(MATRIX_RANK).expect("matrix_rank");
+                let (mut estimate, mut count) = (f64::NAN, -7);
+                let rank = matrix_rank(
+                    s,
+                    std::ptr::null_mut(),
+                    &raw mut estimate,
+                    &raw mut count,
+                    read::<u8>(s, 144) != 0,
+                    1,
+                );
+                eprintln!(
+                    "{file}: matrix_rank after the solve: {rank}, {count}, {:#x}",
+                    estimate.to_bits()
+                );
+                assert_eq!(estimate.to_bits(), ESTIMATE, "{file}: the estimate after the solve");
+            }
+        });
+        original_probe(file, |locator, s, _| {
+            // SAFETY: as above.
+            unsafe {
+                assert_eq!(original_steps_to_process(locator, s), 1);
+                let jiggle_and_restart: unsafe extern "C" fn(*mut u8, f64, bool) -> u8 =
+                    locator.function(JIGGLE_AND_RESTART).expect("jiggle_and_restart");
+                assert_eq!(jiggle_and_restart(s, 1.0, false), 1);
+                let relax: unsafe extern "C" fn(*mut u8) = locator.function(RELAX_DIMENSIONS).expect("relax");
+                relax(s);
+                let matrix_rank: unsafe extern "C" fn(*mut u8, *mut u8, *mut f64, *mut i32, bool, i32) -> i32 =
+                    locator.function(MATRIX_RANK).expect("matrix_rank");
+                let (mut estimate, mut count) = (f64::NAN, -7);
+                let rank = matrix_rank(
+                    s,
+                    std::ptr::null_mut(),
+                    &raw mut estimate,
+                    &raw mut count,
+                    read::<u8>(s, 144) != 0,
+                    1,
+                );
+                eprintln!(
+                    "{file}: matrix_rank after the jiggle: {rank}, {count}, {:e} [{:#x}]",
+                    estimate,
+                    estimate.to_bits()
+                );
+            }
+        });
     }
 }
