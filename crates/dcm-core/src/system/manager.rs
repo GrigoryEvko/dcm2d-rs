@@ -106,7 +106,7 @@ impl<F: Application> System<F> {
     /// The result is [`EvaluationType::FullEval`], or [`EvaluationType::EvalAborted`] if the application aborts.
     /// The solve signatures and the timer of `evaluate_partitions` give no callbacks.
     pub fn evaluate(&mut self, mode: SolvingMode) -> EvaluationType {
-        self.pgm_solve_iteration = 1;
+        self.solve_iteration = 1;
         self.evaluate_internal(mode)
     }
 
@@ -149,7 +149,7 @@ impl<F: Application> System<F> {
     /// [`EvaluationType::FullyIncrementalEval`] if all did, [`EvaluationType::PartiallyIncrementalEval`] if some
     /// did, and [`EvaluationType::EvalAborted`] if the application aborts.
     pub fn re_evaluate(&mut self, flag: bool, mode: SolvingMode) -> EvaluationType {
-        self.pgm_solve_iteration = 1;
+        self.solve_iteration = 1;
         self.re_evaluate_internal(flag, mode)
     }
 
@@ -226,12 +226,13 @@ impl<F: Application> System<F> {
         q.e_status == 1 && q.last_e_status == 1 && q.changed_status == 0 && q.changed_status_copy == 0
     }
 
-    /// `DCM2_idimension_system::next_re_evaluate_type(mode)` (0x635ea0): `true` if the mode is the saved mode and
-    /// the last command is 1, 2, or 6.
+    /// `DCM2_idimension_system::next_re_evaluate_type(mode)` (0x635ea0): `true` if the mode is the mode of the state
+    /// check (+2440) and the last command is 1, 2, or 6. A reset state check has no mode.
     #[must_use]
     pub fn next_re_evaluate_type(&self, p: Id<Partition>, mode: SolvingMode) -> bool {
         let q = &self.partitions[p];
-        mode as i32 == q.saved_mode && matches!(q.last_command, 1 | 2 | 6)
+        let saved = q.state_check.as_ref().is_some_and(|(m, _)| *m == mode as i32);
+        saved && matches!(q.last_command, 1 | 2 | 6)
     }
 
     /// The solve of one partition in `re_evaluate`: the `Re_evaluator` task and `re_evaluate_compute` (0x64f940,
@@ -337,7 +338,7 @@ mod tests {
         s.app.abort_answer = true;
         assert_eq!(s.evaluate(SolvingMode::StandardSolve), EvaluationType::EvalAborted);
         assert_eq!(s.last_result, EvaluationType::EvalAborted);
-        assert_eq!(s.pgm_solve_iteration, 1);
+        assert_eq!(s.solve_iteration, 1);
         assert_eq!(s.app.take_log(), ["abort_dcm(77)"]);
     }
 
@@ -377,7 +378,7 @@ mod tests {
         let mut s = system();
         let main = s.main;
         assert!(!s.next_re_evaluate_type(main, SolvingMode::StandardSolve));
-        s.partitions[main].saved_mode = 1;
+        s.partitions[main].state_check = Some((1, Vec::new()));
         for (command, reuse) in [(0, false), (1, true), (2, true), (3, false), (6, true), (7, false)] {
             s.partitions[main].last_command = command;
             assert_eq!(s.next_re_evaluate_type(main, SolvingMode::StandardSolve), reuse);

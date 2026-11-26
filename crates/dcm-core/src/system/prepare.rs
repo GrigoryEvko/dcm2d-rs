@@ -1,0 +1,1103 @@
+//! The preparation stage of a partition solve (notes sections 26, 27.6, 31, 94.3, 110.2, 110.7, and 113).
+//!
+//! `DCM2_idimension_system::evaluate` (0x64f570) calls `prepare(1)` (0x6413f0), and the full path of `prepare`
+//! calls `initialise_nodes` (0x640540). This module ports these functions for the slice: points, lines, and
+//! circles, fixed and free nodes, one partition, and the options that the application does not change.
+//!
+//! The comments give the condition that makes each call of the original a no-op for the slice.
+
+use d3u::geom::Vec2;
+
+use dcm_frustum::app::Application;
+
+use super::nodes::{DNode, FixedState, GNode};
+use super::{Partition, System};
+use crate::model::arena::Id;
+use crate::model::geometry::GeometryValue;
+use crate::model::kinds::GeometryKind;
+use crate::model::list::{move_all, move_to_list, nodes_of};
+use crate::model::status::TStatus;
+use crate::model::transform::Transform2d;
+use crate::model::view::ApplyState;
+
+/// The factor 0.2 of the linear accuracy of the partition constructor (the double at 0xb89f20).
+const ACCURACY_FACTOR: f64 = 0.2;
+/// The factor 5.0 of `initialise_accuracies` (the double at 0xb8fa10).
+const BOX_FACTOR: f64 = 5.0;
+/// The key of option 10040 (`FCALL_ABORT`): the user abort test.
+const CALL_ABORT: i32 = 10040;
+/// The key of option 1038100 (`FX2D_BEHAVIOUR`).
+const X2D_BEHAVIOUR: i32 = 1_038_100;
+/// The key of option 17703 (`FDCM_OPKEY_STATUSES_MODE`).
+const STATUSES_MODE: i32 = 17703;
+/// The internal status `UNRESOLVED`, which `initialise` writes with `set_status(1, false)`.
+const UNRESOLVED: i32 = 1;
+
+/// The counters of the global data that the slice writes: `DCM2_global_data` (0x138 bytes at partition +2400).
+///
+/// `DCM2_global_data::zero` (0x5a6160) writes 0 into all of them. The other counters of the original count
+/// geometry types and node kinds that the slice does not have.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub struct GlobalData {
+    /// The count of the fixed g nodes (+0)
+    pub fixed: i32,
+    /// The count of the frozen g nodes (+4)
+    pub frozen: i32,
+    /// The count of the circles (+12): `count_geometry` (0x5a6230) for the type 2
+    pub circles: i32,
+    /// The count of the nodes with a resolving bias that is not kind 1 (+160)
+    pub biased: i32,
+    /// The index of the active types table (+216)
+    pub types_table: i32,
+}
+
+impl GlobalData {
+    /// `DCM2_global_data::zero()` (0x5a6160).
+    pub fn zero(&mut self) {
+        *self = Self::default();
+    }
+
+    /// `DCM2_global_data::count_geometry(type)` (0x5a6230) for the slice: a circle adds 1 to +12. A point and a
+    /// line count nothing.
+    ///
+    /// # Panics
+    ///
+    /// For the other types, which have their own counters (tasks B.3, B.4, and B.5).
+    pub fn count_geometry(&mut self, kind: GeometryKind) {
+        match kind.0 {
+            2 => self.circles += 1,
+            other @ (3..=11 | 16..=21 | 24..=26) => {
+                panic!("the geometry count of the type {other} comes with tasks B.3, B.4, and B.5")
+            }
+            _ => {}
+        }
+    }
+}
+
+/// `minsd a, b`: `a` if `a < b`, else `b`. A NaN operand gives `b`.
+#[must_use]
+fn minsd(a: f64, b: f64) -> f64 {
+    if a < b { a } else { b }
+}
+
+/// `maxsd a, b`: `a` if `a > b`, else `b`. A NaN operand gives `b`.
+#[must_use]
+fn maxsd(a: f64, b: f64) -> f64 {
+    if a > b { a } else { b }
+}
+
+/// An axis-aligned box: `D3U_box2` (xmin +0, xmax +8, ymin +16, ymax +24, the set byte +32).
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Box2 {
+    /// The minimum x (+0)
+    pub xmin: f64,
+    /// The maximum x (+8)
+    pub xmax: f64,
+    /// The minimum y (+16)
+    pub ymin: f64,
+    /// The maximum y (+24)
+    pub ymax: f64,
+    /// The set byte (+32): `add` sets it
+    pub set: bool,
+}
+
+impl Box2 {
+    /// The box of `unset_box` (0xb5a1e0): the 32 bytes at 0xbaad70 give (1e6, −1e6, 1e6, −1e6).
+    pub const UNSET: Self = Self {
+        xmin: 1.0e6,
+        xmax: -1.0e6,
+        ymin: 1.0e6,
+        ymax: -1.0e6,
+        set: false,
+    };
+
+    /// `D3U_box2::unset_box()` (0xb5a1e0).
+    pub fn unset(&mut self) {
+        *self = Self::UNSET;
+    }
+
+    /// `D3U_box2::add(const D3U_vec2 &)` (0xb5a360): the set byte, then `minsd` and `maxsd` with the point as the
+    /// second operand. Thus a NaN coordinate of the box becomes the coordinate of the next point.
+    pub fn add(&mut self, p: Vec2) {
+        self.set = true;
+        self.xmin = minsd(self.xmin, p.x);
+        self.ymin = minsd(self.ymin, p.y);
+        self.xmax = maxsd(self.xmax, p.x);
+        self.ymax = maxsd(self.ymax, p.y);
+    }
+
+    /// `D3U_box2::max_side()` (0xb5a610): `maxsd(xmax − xmin, ymax − ymin)`.
+    #[must_use]
+    pub fn max_side(&self) -> f64 {
+        maxsd(self.xmax - self.xmin, self.ymax - self.ymin)
+    }
+}
+
+impl<F: Application> System<F> {
+    /// Apply the transform of the apply-transforms state to a position: the `value(true)` reads of the point
+    /// (0x5b7620), the line base point (0x5b76c0), and the circle centre (0x5b7750), through
+    /// `DCM2_geometry::apply_transform_to` (0x5b6f50).
+    ///
+    /// The state 0 gives the cached position. Else the read of `DCM2_geometry::transform` applies with the
+    /// tolerance E (manager globals +104), unless it is exactly the identity. The "no cache" switch (manager
+    /// globals byte +146) is 0, thus the frustum path does not occur.
+    ///
+    /// # Panics
+    ///
+    /// For an exact identity rotation and translation with a scale that is not the identity (slot 15 of the
+    /// scale object, task B.5).
+    fn transformed_position(&self, g: Id<GNode>, p: Vec2) -> Vec2 {
+        let state = self.globals.apply_state;
+        if state.0 == 0 {
+            return p;
+        }
+        let r = &self.globals.resolutions;
+        let t = self.g_nodes[g].geometry.slots.read(state, r.angular, r.relative);
+        let exact = t.c == 1.0 && t.s == 0.0 && t.offset_1 == 0.0 && t.offset_2 == 0.0 && t.tx == 0.0 && t.ty == 0.0;
+        if exact {
+            assert!(
+                t.scale.kind() == 0,
+                "the identity test of a scale (slot 15) comes with task B.5"
+            );
+            return p;
+        }
+        t.apply_with_tolerance(p, r.relative)
+    }
+
+    /// Apply the offset 1 of the transform of the apply-transforms state to a radius: `DCM2_circle::circle_radius(true)`
+    /// (0x5b8b40) and `DCM2_geometry::apply_tr_offset_1_to` (0x5b86d0). A nonzero offset adds to the radius.
+    fn transformed_radius(&self, g: Id<GNode>, radius: f64) -> f64 {
+        let state = self.globals.apply_state;
+        if state.0 == 0 {
+            return radius;
+        }
+        let r = &self.globals.resolutions;
+        let t = self.g_nodes[g].geometry.slots.read(state, r.angular, r.relative);
+        if t.offset_1 != 0.0 { t.offset_1 + radius } else { radius }
+    }
+
+    /// Add the geometry of one node to a box: `DCM2_g_node::box_geometry(box, true)` (slot 251, 0x591a40) and
+    /// `DCM2_gm_box` (0x5bf330).
+    ///
+    /// A point adds slot 50 (`point_value(true)`). A line adds slot 51 (`line_base_point(true)`). A circle adds
+    /// centre + (r, r), then centre − (r, r), with slot 53 and slot 54. A node that is not a geometry adds nothing.
+    ///
+    /// # Panics
+    ///
+    /// For a geometry that is not a point, a line, or a circle (tasks B.3, B.4, and B.5).
+    fn box_node(&self, g: Id<GNode>, b: &mut Box2) {
+        let geometry = &self.g_nodes[g].geometry;
+        if geometry.is_not_geometry() {
+            return;
+        }
+        match geometry.cached {
+            Some(GeometryValue::Point { position }) => b.add(self.transformed_position(g, position)),
+            Some(GeometryValue::Line { point, .. }) => b.add(self.transformed_position(g, point)),
+            Some(GeometryValue::Circle { centre, radius }) => {
+                let c = self.transformed_position(g, centre);
+                let r = self.transformed_radius(g, radius);
+                b.add(Vec2::new(c.x + r, c.y + r));
+                b.add(Vec2::new(c.x - r, c.y - r));
+            }
+            None => panic!(
+                "the box of the geometry type {} comes with tasks B.3, B.4, and B.5",
+                geometry.kind.0
+            ),
+        }
+    }
+
+    /// `DCM2_g_node_list::box_geometry(box, true)` (0x72c080) on the unknown list of a partition, from the head.
+    /// O(n).
+    ///
+    /// A node for which slot 55 (`system(false)`) is true adds nothing: for the slice, an internal geometry. A
+    /// geometry node of the slice has no member list (slot 26 `glist` gives null), thus no recursion occurs.
+    fn box_geometry(&self, p: Id<super::Partition>, b: &mut Box2) {
+        let unknown = self.partitions[p].unknown;
+        for g in nodes_of(&self.g_nodes, &self.g_lists, unknown) {
+            if !self.g_nodes[g].geometry.internal {
+                self.box_node(g, b);
+            }
+        }
+    }
+
+    /// `DCM2_idimension_system::initialise_accuracies(bool)` (0x63bce0): the linear accuracy (g2 globals +88) and
+    /// the incremental accuracy (g2 globals +96) from the model box. The argument has no effect. O(n).
+    ///
+    /// The box gets the origin, then the geometry of the unknown list. With L, A, and E of the manager globals:
+    ///
+    /// - An empty box: +88 = ((E·L)·0.2)/A and +96 = +88.
+    /// - Else, with m = `max_side`: if m > L, +88 = (m·E)·5.0. Then +96 = +88 if (L/A) > m·5.0, else (L/A)·E.
+    /// - If m ≤ L or m is NaN, the two values do not change. They keep the values of the previous solve.
+    ///
+    /// The decompiled text loses the result of `max_side`. This port follows the disassembly (0x63bd90 thru
+    /// 0x63be07).
+    pub fn initialise_accuracies(&mut self, p: Id<super::Partition>) {
+        let mut b = self.globals.model_box;
+        b.unset();
+        b.add(Vec2::ZERO);
+        self.box_geometry(p, &mut b);
+        self.globals.model_box = b;
+        let r = self.globals.resolutions;
+        if !b.set {
+            self.globals.linear_accuracy = ((r.relative * r.linear) * ACCURACY_FACTOR) / r.angular;
+            self.globals.incremental_accuracy = self.globals.linear_accuracy;
+            return;
+        }
+        let m = b.max_side();
+        if m > r.linear {
+            self.globals.linear_accuracy = (m * r.relative) * BOX_FACTOR;
+            let ratio = r.linear / r.angular;
+            self.globals.incremental_accuracy = if crate::branch::jbe(ratio, m * BOX_FACTOR) {
+                ratio * r.relative
+            } else {
+                self.globals.linear_accuracy
+            };
+        }
+    }
+}
+
+impl<F: Application> System<F> {
+    /// `DCM2_g_node::initialise()` (slot 194, 0x5fa9b0) for a geometry node of the slice (notes sections 93.5,
+    /// 110.2, and 113.2).
+    ///
+    /// The fields that the port does not keep: geometry +372 bit 4 (`set_being_moved(false)`), +276, +296 to
+    /// +311, +328, +336, +360, +368, +376, +448 (−1), +456 (−1.0), +464, the roots (`DCM2_roots::reset`), and the
+    /// case of the s index data. The node data (slot 45, 0x5de470) writes its +16 = 0 and its +24 = `my_set`,
+    /// which is null for a partition list. A node of the slice has no p nodes. `modify_type_classes` (0xb32240)
+    /// is true only if the types table has the status 1. Interpretation, not read: no writer of 1 runs before
+    /// `initialise_nodes`, thus `create_new_type_classes` does not run.
+    fn initialise_g_node(&mut self, p: Id<Partition>, g: Id<GNode>) {
+        let k = super::edit::status_slot(self.globals.apply_state.0);
+        let last_command = self.partitions[p].last_command;
+        let iteration = self.solve_iteration;
+        let node = &mut self.g_nodes[g];
+        if !node.geometry.is_not_geometry() {
+            // Slot 25 (`delete_rigid`, 0x5b0ae0) deletes +336 and +344. Slot 200 (`update_bounds`, 0x274420) is empty.
+            node.geometry.slots.rigid = None;
+        }
+        node.t_status = [TStatus::Exact; 6];
+        // `DCM2_s_node::set_status_slots_from_current` (0x9d6530): the slot of the state goes into each slot.
+        node.s_status = [node.s_status[k]; 3];
+        if iteration == 1 {
+            node.previous_status = [node.status; 2];
+            node.previous_underdefined = [node.underdefined; 2];
+        }
+        (node.status, node.underdefined) = match node.fixed {
+            FixedState::FIXED => (1, 0),
+            FixedState::FROZEN => (2, 0),
+            _ => (0, -1),
+        };
+        // Slot 29 (`set_status(1, false)`, 0x930f20), then slot 33 (`copy_status_to_computing_slots`, 0x9d6590).
+        node.s_status[k] = UNRESOLVED;
+        node.s_status = [node.s_status[k]; 3];
+        node.resolvable_type = 0;
+        node.depth = -1;
+        node.array_index = -1;
+        // `set_s_index_by_value(0.0)` (0x901ee0) also sets bit 29 of +488. The mask of +488 that follows clears it.
+        node.s_index = 0.0;
+        node.heap_key = 0.0;
+        node.sequence = -1;
+        node.flags &= 0x8_0000;
+        if last_command != 4 {
+            node.flags_492 &= !4;
+        }
+        let (kind, fixed) = (node.geometry.kind, node.fixed);
+        let data = &mut self.partitions[p].global_data;
+        data.count_geometry(kind);
+        match fixed {
+            FixedState::FIXED => data.fixed += 1,
+            FixedState::FROZEN => data.frozen += 1,
+            _ => {}
+        }
+    }
+
+    /// `DCM2_d_node::initialise(a1, true, false)` (slot 51, 0x414740) with `DCM2_v_node::initialise` (0xb85c00): the
+    /// statuses and the flag word +296 of a dimension node.
+    ///
+    /// The status 1 goes into the slot of the state and then into each slot. With manager +2224 = 1, the two
+    /// previous statuses get the current status. The flag word starts at 0 (no offset tree in the slice), and the
+    /// rules of `set_identity` (0x400e90) and of the types 0, 2, and 43 set bit 0 and bit 8 again.
+    ///
+    /// Open (not ported): `DCM2_dimension_data::initialise(g2 byte +138, a1)`, the flag word +228, slot 38
+    /// (`set_rigidity`), slot 52 (`activate(true)`), and slot 258 (`set_alignment(null)`). Slot 210
+    /// (`update_type_classes`, 0x2802a0) returns at once, because `modify_type_classes` is false.
+    fn initialise_d_node(&mut self, d: Id<DNode>) {
+        let k = super::edit::status_slot(self.globals.apply_state.0);
+        let iteration = self.solve_iteration;
+        let [h1, h2] = self.d_nodes[d].bonds;
+        let (k1, k2) = (
+            self.g_nodes[self.bonds[h1].g_node].geometry.kind,
+            self.g_nodes[self.bonds[h2].g_node].geometry.kind,
+        );
+        let node = &mut self.d_nodes[d];
+        node.s_status[k] = UNRESOLVED;
+        node.s_status = [node.s_status[k]; 3];
+        if iteration == 1 {
+            node.previous_status = [node.status; 2];
+        }
+        node.flags = 0;
+        let class = |kind: GeometryKind| if kind.0 == 12 { 2 } else { kind.0 };
+        match node.kind.0 {
+            6 if class(k1) == class(k2) => node.flags |= 0x101,
+            2 | 43 => node.flags |= 0x100,
+            0 if k1 == GeometryKind::LINE && k2 == GeometryKind::LINE => node.flags |= 0x100,
+            _ => {}
+        }
+    }
+
+    /// `DCM2_g_node::initialise_resolving_bias()` (0x5f5f80) and `DCM2_resolving_bias::initialise()` (0x8fc530): the
+    /// working record (+16) gets the cached record (+8).
+    ///
+    /// The copy occurs if the kinds differ or `|w8 − w16| > E` (`comisd` with `jbe`, thus a NaN does not copy). A
+    /// fixed node gets {1, 0.0}. No cached record deletes the working record. The PGM step that follows needs a
+    /// PGM frustum pointer at geometry +48, which is null in the slice.
+    fn initialise_resolving_bias(&mut self, g: Id<GNode>) {
+        let e = self.globals.resolutions.relative;
+        let node = &mut self.g_nodes[g];
+        let Some((kind, weight)) = node.bias else {
+            node.active_bias = None;
+            return;
+        };
+        let copy = node
+            .active_bias
+            .is_none_or(|(k16, w16)| kind != k16 || (weight - w16).abs() > e);
+        if copy {
+            node.active_bias = Some((kind, weight));
+        }
+        if node.fixed == FixedState::FIXED {
+            node.active_bias = Some((1, 0.0));
+        }
+    }
+
+    /// `DCM2_g_node::resolving_bias(null)` (0x5f60d0): the kind of the working record, or 1 with no record. The "no
+    /// cache" switch (manager globals byte +146) is 0, thus no frustum call occurs.
+    #[must_use]
+    pub fn resolving_bias_kind(&self, g: Id<GNode>) -> i32 {
+        self.g_nodes[g].active_bias.map_or(1, |(kind, _)| kind)
+    }
+
+    /// `DCM2_g_node_list::initialise_for_resolve(a1)` (0x727f20) on one list, from the head. O(n).
+    ///
+    /// Slot 239 (0x591740) of each geometry calls `DCM2_geometry::initialise_for_resolve` (0x5b1bb0): the five
+    /// transform slots become the identity. The port takes the g2 globals byte +23 as 0. With that byte set, slot 3
+    /// keeps its value. Then, with `a1` false, slot 36 (`apply_pgm_pre_transform`, 0x845610) needs g2 byte +24 and a
+    /// PGM pre-transform at geometry +352: a no-op in the slice. No node of the slice has a member list.
+    ///
+    /// # Panics
+    ///
+    /// For the types 8 and 9, which get a directed identity (task B.5).
+    pub fn initialise_for_resolve(&mut self, list: Id<crate::model::list::NodeList<GNode>>, a1: bool) {
+        let _ = a1;
+        for g in nodes_of(&self.g_nodes, &self.g_lists, list) {
+            let geometry = &mut self.g_nodes[g].geometry;
+            if geometry.is_not_geometry() {
+                continue;
+            }
+            assert!(
+                !matches!(geometry.kind.0, 8 | 9),
+                "the directed identity of the types 8 and 9 comes with task B.5"
+            );
+            geometry.slots.slots = [Transform2d::IDENTITY; 5];
+        }
+    }
+
+    /// `DCM2_idimension_system::initialise_nodes(a1)` (0x640540) for the slice. O(n) in the nodes.
+    ///
+    /// The calls of the original that do nothing for the slice, with their conditions:
+    ///
+    /// - `DCM2_r_node_list::initialise` (+160, +2920), `DCM2_e_node_list::initialise` (+184), and
+    ///   `DCM2_high_level_pgm_d_node_list::initialise` (+2392): the lists are empty. The second d list,
+    ///   `auto_dimension_list` (+2912), is also empty.
+    /// - `consider_t_nodes` (0xaf7ba0): the partition +3280 is null and option 1038100 is off.
+    /// - `initialise_before_preprocess` (slot 196, 0x5e81e0): no node has a p-node list (+184).
+    /// - `propagate_resolving_bias_data` (0x727680): only variable nodes (slot 310) propagate.
+    /// - `initialise_after_constraints` (slot 197) and `determine_resolution` (slot 265): the slots of
+    ///   `DCM2_g_node` are empty (0x5e8270).
+    /// - `mark_inequality_dependents` (0x72f430): the e list is empty.
+    /// - `impose_pre_snap_position`: the manager globals byte +28 is 0.
+    ///
+    /// The objects that the port does not keep: the level-1 heap (+224) and the undesirable heap (+232) with
+    /// their hash tables (+2832, +2848), the types tables, the direction alignment table, the internal freedom
+    /// list, the bytes +2534 and +2661, the dword +2824, and the manager globals byte +27. The resolve stage
+    /// makes its own heaps.
+    pub fn initialise_nodes(&mut self, p: Id<Partition>, a1: bool) {
+        let _ = a1;
+        self.partitions[p].global_data.zero();
+        let unknown = self.partitions[p].unknown;
+        self.initialise_for_resolve(unknown, false);
+        let partition = &mut self.partitions[p];
+        partition.unambiguous_watermark = false;
+        partition.eqd_resolution_issues = false;
+        let nodes = nodes_of(&self.g_nodes, &self.g_lists, unknown);
+        for &g in &nodes {
+            self.initialise_g_node(p, g);
+        }
+        let dimensions = self.partitions[p].dimensions;
+        for d in nodes_of(&self.d_nodes, &self.d_lists, dimensions) {
+            self.initialise_d_node(d);
+        }
+        for &g in &nodes {
+            self.initialise_resolving_bias(g);
+        }
+        let partition = &mut self.partitions[p];
+        if !matches!(partition.last_command, 8 | 9) || !partition.bias_propagated {
+            partition.bias_propagated = true;
+        }
+        // `count_resolving_bias_data` (0x7276e0).
+        let biased = nodes.iter().filter(|&&g| self.resolving_bias_kind(g) != 1).count();
+        let data = &mut self.partitions[p].global_data;
+        data.biased = data
+            .biased
+            .wrapping_add(i32::try_from(biased).expect("a partition holds less than 2^31 nodes"));
+        self.partitions[p].plan_counter = 1;
+        self.initialise_accuracies(p);
+        self.partitions[p].global_data.types_table = 0;
+    }
+
+    /// `DCM2_idimension_system::clean_up_nodes()` (0x640850) for the slice: the lists of a solved partition go back
+    /// into the unknown list. O(n).
+    ///
+    /// The unresolved list, then the resolved list, move into the unknown list, each node to the head. Thus the
+    /// unknown list becomes reverse(resolved) ++ reverse(unresolved) ++ the old unknown list. The temporary lists
+    /// "gtemp" and "gtemp2" keep this order. Slot 255 of a g node is empty.
+    ///
+    /// Open (not ported): the erase of the system dimension, radius, and equation lists and of the soft references,
+    /// `DCM2_d_node_list::clean_up`, slot 315 (`null_system_pointers`), `restore_cf_list`, `restore_offset_tree`,
+    /// slot 37 (`DCM2_g_node::clean_up`, 0x5fb440), `set_undo_for_dynamic`, and `initialise_step_handlers(false)`.
+    ///
+    /// # Panics
+    ///
+    /// If an internal g node is in a list: `DCM2_g_node::clean_up` erases it (slot 21).
+    fn clean_up_nodes(&mut self, p: Id<Partition>) {
+        let partition = &self.partitions[p];
+        let (unknown, resolved, unresolved) = (partition.unknown, partition.resolved, partition.unresolved);
+        for source in [unresolved, resolved] {
+            move_all(
+                &mut self.g_nodes,
+                &mut self.g_lists,
+                source,
+                Some(unknown),
+                |nodes, lists, node, target| move_to_list(nodes, lists, node, target, None),
+            );
+        }
+        assert!(
+            nodes_of(&self.g_nodes, &self.g_lists, unknown)
+                .into_iter()
+                .all(|g| !self.g_nodes[g].geometry.internal),
+            "the erase of an internal g node in clean_up comes with the resolve stage"
+        );
+        self.partitions[p].global_data.types_table = 0;
+    }
+
+    /// `DCM2_idimension_system::reset(P, b)`: the clone 0x640e30 of `reset(a1, a2, a3, a4)` (0x641bd0) with a1 =
+    /// false, a2 = false, a3 = b, and a4 = false (notes sections 27.6 and 110.7).
+    ///
+    /// A locked partition does not change. A solved partition (`e_status` not 0) gets `clean_up_nodes`, `e_status`
+    /// 0, and the byte +2428 = 0. With `b`, the state check goes. The tail is the reset of the edit functions: the
+    /// last command 0 (with `b`), the byte +2428 = 0, and the changed status 4. The twelve `DCM2_dof_cache`
+    /// objects, `unset_all_singular`, and the event observers have no state in the port.
+    ///
+    /// O(n) in the nodes of the g lists.
+    pub fn reset(&mut self, p: Id<Partition>, b: bool) {
+        if self.partitions[p].reset_locked {
+            return;
+        }
+        if self.partitions[p].e_status != 0 {
+            self.clean_up_nodes(p);
+            let partition = &mut self.partitions[p];
+            partition.e_status = 0;
+            partition.balance_valid = false;
+        }
+        if b {
+            self.partitions[p].state_check = None;
+        }
+        self.reset_partition(p, b);
+    }
+
+    /// `DCM2_idimension_system::prepare(command, last, a3)` (0x6413f0): the full path (notes section 26.1, step 4).
+    ///
+    /// `reset(P, false)`, the last command 1, the apply-transforms state 1, `reset_inversion_flag_cache` (0x663690)
+    /// on the unknown, the resolved, and the unresolved list, `order_dcm` if the manager globals byte +244 is set,
+    /// and `initialise_nodes(a3)`. The result is `true`. The inversion flag cache is the bits 0 to 2 of geometry
+    /// +376 of a circle (the type bits 0x404), which the port does not keep.
+    ///
+    /// # Panics
+    ///
+    /// For the incremental path (the last command 1, 2, or 6, and the command 2 or 6), which comes with the
+    /// `re_evaluate` task, and for option 10040 on: the user abort test comes with the manager layer. Interpretation,
+    /// not read: with option 10040 off, `DCM2_user_abort` gives `false`.
+    ///
+    /// The out-parameter `DCM2_last_status` of the original is not ported: the full path writes 0 into it. O(n log
+    /// n) criteria through `order_dcm`, and O(n) for the other steps.
+    pub fn prepare(&mut self, p: Id<Partition>, command: i32, a3: bool) -> bool {
+        assert!(
+            !self.globals.options.flag(CALL_ABORT),
+            "the user abort test of prepare comes with the manager layer"
+        );
+        let last = self.partitions[p].last_command;
+        let incremental = matches!(last, 1 | 2 | 6) && (command & !4) == 2;
+        assert!(
+            !incremental,
+            "the incremental path of prepare comes with the re_evaluate task"
+        );
+        self.reset(p, false);
+        self.partitions[p].last_command = 1;
+        self.globals.apply_state = ApplyState(1);
+        if self.globals.order_in_prepare {
+            self.order_dcm(p);
+        }
+        self.initialise_nodes(p, a3);
+        true
+    }
+}
+
+/// The initialise steps of `DCM2_idimension_system::evaluate` (0x64f570, notes section 26.2) before and after
+/// `resolve_geometries`.
+impl<F: Application> System<F> {
+    /// `DCM2_idimension_system::set_solving_mode(mode)` (0x635b40).
+    ///
+    /// The mode m goes to +2432. `DCM_evaluate` gives `DCM_STANDARD_SOLVE` (1), and the manager casts the C enum
+    /// to `DCM2_solving_mode` with no change. The g2 globals byte +8 becomes `true` for the localised modes 4 and
+    /// 5 (interpretation, not read: `solving_for_foa`, g2 byte +104, is 0; partition +3280 is null). The modes 4 and 5 set "use best
+    /// code". The other modes clear it, unless option 1038100 is on. The manager globals byte +20 is 0, thus its
+    /// byte +21 has no effect. The mode 4 becomes 5 with option 1038100 on.
+    pub fn set_solving_mode(&mut self, p: Id<Partition>, mode: i32) {
+        self.partitions[p].mode = mode;
+        let localised = matches!(mode, 4 | 5);
+        self.globals.correct_s_indices_required = localised;
+        let x2d = self.globals.options.flag(X2D_BEHAVIOUR);
+        if localised {
+            self.globals.use_best_code = true;
+        } else if !x2d {
+            self.globals.use_best_code = false;
+        }
+        if mode == 4 && x2d {
+            self.partitions[p].mode = 5;
+        }
+    }
+
+    /// `DCM2_state_check::save_state(mode, n, list)` (0x9cd430) on the state check at +2440: the mode and a copy of
+    /// the listed nodes. O(n).
+    pub fn save_state(&mut self, p: Id<Partition>, mode: i32, list: &[Id<GNode>]) {
+        self.partitions[p].state_check = Some((mode, list.to_vec()));
+    }
+
+    /// `DCM2_g_node_list::enable_cacheing()` (0x72c540) on one list. `DCM2_g_node::enable_cacheing` acts only on a
+    /// geometry of the type 4 (a spline), thus the call is a no-op for the slice. O(n).
+    ///
+    /// # Panics
+    ///
+    /// For a spline (task B.3).
+    pub fn enable_cacheing(&self, list: Id<crate::model::list::NodeList<GNode>>) {
+        for g in nodes_of(&self.g_nodes, &self.g_lists, list) {
+            assert!(
+                self.g_nodes[g].geometry.kind.0 != 4,
+                "the cache of a spline comes with task B.3"
+            );
+        }
+    }
+
+    /// `DCM2_g_node_list::set_array_index(a)` (0x72b7c0): the array index (+312) of each node of a list becomes `a`.
+    /// No node of the slice has a member list. O(n).
+    fn set_array_index(&mut self, list: Id<crate::model::list::NodeList<GNode>>, a: i32) {
+        for g in nodes_of(&self.g_nodes, &self.g_lists, list) {
+            self.g_nodes[g].array_index = a;
+        }
+    }
+
+    /// `DCM2_idimension_system::process_soft_references(n, list)` (0x980600) with no listed node (COMSOL gives n =
+    /// 0) or a localised mode: the array index of each node of the resolved, the unresolved, and the unknown list
+    /// becomes −1. The result is `true`. O(n).
+    ///
+    /// # Panics
+    ///
+    /// For option 10040 on (the user abort test comes with the manager layer), and for listed nodes in a mode
+    /// that is not localised: `process_soft_reference` comes with the manager layer.
+    pub fn process_soft_references(&mut self, p: Id<Partition>, list: &[Id<GNode>]) -> bool {
+        assert!(
+            !self.globals.options.flag(CALL_ABORT),
+            "the user abort test comes with the manager layer"
+        );
+        // `solving_mode_localising` is read as the modes 4 and 5 (interpretation from the name).
+        let localising = matches!(self.partitions[p].mode, 4 | 5);
+        assert!(
+            localising || list.is_empty(),
+            "process_soft_reference with listed nodes comes with the manager layer"
+        );
+        let partition = &self.partitions[p];
+        for l in [partition.resolved, partition.unresolved, partition.unknown] {
+            self.set_array_index(l, -1);
+        }
+        true
+    }
+
+    /// `DCM2_idimension_system::process_chirality_changes()` (0x637f90). The result is `true`. O(n).
+    ///
+    /// For each d node of the dimension list, from the head: bit 19 of the flag word F (+120) of its dimension data
+    /// follows bit 17, and bit 20 follows bit 18. `process_flips` (0x81dbc0) and the erase of the list at +208 act
+    /// on the list at +208. Interpretation, not read in full: that list is empty in the slice, thus they do nothing.
+    ///
+    /// Open (not ported): `DCM2_g_node_list::activate_computing_bonds` (0x72b0a0, g slot 216) on the resolved
+    /// list.
+    pub fn process_chirality_changes(&mut self, p: Id<Partition>) -> bool {
+        let dimensions = self.partitions[p].dimensions;
+        for d in nodes_of(&self.d_nodes, &self.d_lists, dimensions) {
+            let f = &mut self.d_nodes[d].data.flags;
+            if (*f & 0x2_0000 != 0) != (*f & 0x8_0000 != 0) {
+                *f ^= 0x8_0000;
+            }
+            if (*f & 0x4_0000 != 0) != (*f & 0x10_0000 != 0) {
+                *f ^= 0x10_0000;
+            }
+        }
+        true
+    }
+
+    /// `DCM2_d_node_list::initialise_help_point_transforms()` (0x72e1d0) on the dimension list: slot 115
+    /// (0xb859e0) of each d node calls `DCM2_dimension_data::initialise_help_point_transforms`.
+    ///
+    /// Interpretation: a no-op for the slice, because no d node of the slice has a help point (`update_d_cache`
+    /// panics for one). The body of `DCM2_dimension_data::initialise_help_point_transforms` is not read. O(n).
+    pub fn initialise_help_point_transforms(&mut self, p: Id<Partition>) {
+        let dimensions = self.partitions[p].dimensions;
+        for d in nodes_of(&self.d_nodes, &self.d_lists, dimensions) {
+            assert!(
+                self.d_nodes[d].data.help_points == [false, false],
+                "the help point transforms come with task G.7"
+            );
+        }
+    }
+
+    /// `DCM2_idimension_system::initialise_step_handlers(a1)` (0x635df0): the distance handler (+2760) and the
+    /// angle handler (+2768) go. With `a1`, `make_distance_handler` and `make_angle_handler` make new handlers in
+    /// the apply-transforms state 0. The result is `true`.
+    ///
+    /// Open (not ported): the two handlers, which the compute stage owns.
+    pub fn initialise_step_handlers(&mut self, p: Id<Partition>, a1: bool) -> bool {
+        let _ = (p, a1);
+        true
+    }
+
+    /// The steps of `evaluate` (0x64f570) before `resolve_geometries`: `set_solving_mode`, the byte +2436 = 1,
+    /// `save_state` with the new mode, `enable_cacheing` on the unknown, the resolved, and the unresolved list, and
+    /// `prepare(1, &last, false)`. The bytes +3272 = 0 and +64 of the object at +2712 = 1 have no reader in the
+    /// port. The result is the result of `prepare`. O(n log n), as `prepare`.
+    pub fn evaluate_prepare(&mut self, p: Id<Partition>, mode: i32, list: &[Id<GNode>]) -> bool {
+        self.set_solving_mode(p, mode);
+        self.partitions[p].compute_statuses = true;
+        let mode = self.partitions[p].mode;
+        self.save_state(p, mode, list);
+        let partition = &self.partitions[p];
+        for l in [partition.unknown, partition.resolved, partition.unresolved] {
+            self.enable_cacheing(l);
+        }
+        self.prepare(p, 1, false)
+    }
+
+    /// The steps of `evaluate` (0x64f570) after `resolve_geometries`: `process_soft_references`,
+    /// `process_chirality_changes`, `initialise_for_resolve(false)` on the resolved, the unknown, and the unresolved
+    /// list (in this order), `initialise_help_point_transforms` on the dimension list and on the system dimension
+    /// list (empty in the port), `initialise_step_handlers(true)`, and the read of option 17703 into the byte
+    /// +2786. The result is `false` if a step fails. O(n).
+    pub fn evaluate_initialise(&mut self, p: Id<Partition>, list: &[Id<GNode>]) -> bool {
+        if !self.process_soft_references(p, list) || !self.process_chirality_changes(p) {
+            return false;
+        }
+        let partition = &self.partitions[p];
+        for l in [partition.resolved, partition.unknown, partition.unresolved] {
+            self.initialise_for_resolve(l, false);
+        }
+        self.initialise_help_point_transforms(p);
+        if !self.initialise_step_handlers(p, true) {
+            return false;
+        }
+        self.partitions[p].jiggle_mode = self.globals.options.get(STATUSES_MODE) != 1;
+        true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::system::test_app::{Shape, TestApp};
+    use dcm_types::AppPtr;
+
+    fn system(shapes: &[(usize, Shape)]) -> System<TestApp> {
+        let mut app = TestApp::default();
+        app.shapes.extend(shapes.iter().copied());
+        let mut s = System::new(app, 1.0e-8, 1000.0);
+        for &(a, _) in shapes {
+            s.add_g(AppPtr::from_addr(a)).expect("a geometry");
+        }
+        s.app.take_log();
+        s
+    }
+
+    #[test]
+    fn the_box_uses_minsd_and_maxsd() {
+        let mut b = Box2::UNSET;
+        assert_eq!(b.max_side(), -2.0e6);
+        b.add(Vec2::new(f64::NAN, 1.0));
+        assert!(b.set && b.xmin.is_nan() && b.xmax.is_nan());
+        // The next point replaces the NaN, because minsd and maxsd give the second operand.
+        b.add(Vec2::new(5.0, -2.0));
+        assert_eq!((b.xmin, b.xmax, b.ymin, b.ymax), (5.0, 5.0, -2.0, 1.0));
+        assert_eq!(b.max_side(), 3.0);
+        // max_side gives the second operand for a NaN extent.
+        b.xmax = f64::NAN;
+        assert_eq!(b.max_side(), 3.0);
+        b.unset();
+        assert_eq!(b, Box2::UNSET);
+    }
+
+    #[test]
+    fn a_box_of_100_gives_the_test_vector_of_the_notes() {
+        let mut s = system(&[(1, Shape::Point([0.0, 0.0])), (2, Shape::Point([100.0, 50.0]))]);
+        let main = s.main;
+        s.globals.apply_state = ApplyState(1);
+        s.initialise_accuracies(main);
+        assert_eq!(s.globals.model_box.max_side(), 100.0);
+        assert_eq!(s.globals.linear_accuracy.to_bits(), 0x3D73_8800_0000_0000);
+        assert_eq!(s.globals.linear_accuracy, 1.110_223_024_625_156_5e-12);
+        // L/A is approximately 1000, more than 500: +96 = +88.
+        assert_eq!(s.globals.incremental_accuracy, s.globals.linear_accuracy);
+        assert!(s.app.take_log().is_empty());
+    }
+
+    #[test]
+    fn a_large_box_gives_the_incremental_accuracy_of_l_over_a() {
+        let mut s = system(&[
+            (1, Shape::Circle([1000.0, 0.0], 10.0)),
+            (2, Shape::Line([-5.0, 3.0], [1.0, 0.0])),
+        ]);
+        let main = s.main;
+        s.initialise_accuracies(main);
+        let b = s.globals.model_box;
+        assert_eq!((b.xmin, b.xmax, b.ymin, b.ymax), (-5.0, 1010.0, -10.0, 10.0));
+        let r = s.globals.resolutions;
+        assert_eq!(s.globals.linear_accuracy, (1015.0 * r.relative) * 5.0);
+        assert_eq!(s.globals.incremental_accuracy, (r.linear / r.angular) * r.relative);
+    }
+
+    #[test]
+    fn a_small_box_keeps_the_previous_accuracies() {
+        let mut s = system(&[(1, Shape::Point([1.0e-9, 0.0]))]);
+        let main = s.main;
+        s.globals.linear_accuracy = 3.0;
+        s.globals.incremental_accuracy = 4.0;
+        s.initialise_accuracies(main);
+        assert_eq!((s.globals.linear_accuracy, s.globals.incremental_accuracy), (3.0, 4.0));
+        // A NaN side also keeps them: the point (0, NaN) gives a NaN y side, and maxsd gives that NaN.
+        let g = nodes_of(&s.g_nodes, &s.g_lists, s.partitions[main].unknown)[0];
+        s.g_nodes[g].geometry.cached = Some(GeometryValue::Point {
+            position: Vec2::new(0.0, f64::NAN),
+        });
+        s.initialise_accuracies(main);
+        assert!(s.globals.model_box.max_side().is_nan());
+        assert_eq!((s.globals.linear_accuracy, s.globals.incremental_accuracy), (3.0, 4.0));
+    }
+
+    #[test]
+    fn the_state_1_reads_slot_0_and_an_internal_geometry_adds_nothing() {
+        let mut s = system(&[(1, Shape::Point([10.0, 0.0])), (2, Shape::Point([300.0, 0.0]))]);
+        let main = s.main;
+        let ids = nodes_of(&s.g_nodes, &s.g_lists, s.partitions[main].unknown);
+        s.globals.apply_state = ApplyState(1);
+        s.g_nodes[ids[1]].geometry.slots.slots[0].set_translation(Vec2::new(0.0, 20.0));
+        s.g_nodes[ids[0]].geometry.internal = true;
+        s.initialise_accuracies(main);
+        let b = s.globals.model_box;
+        assert_eq!((b.xmin, b.xmax, b.ymin, b.ymax), (0.0, 10.0, 0.0, 20.0));
+        // The state 0 reads the cached position.
+        s.globals.apply_state = ApplyState(0);
+        s.initialise_accuracies(main);
+        assert_eq!(s.globals.model_box.ymax, 0.0);
+    }
+
+    /// Return the nodes of the unknown list of the main partition, from the head.
+    fn unknown(s: &System<TestApp>) -> Vec<Id<GNode>> {
+        nodes_of(&s.g_nodes, &s.g_lists, s.partitions[s.main].unknown)
+    }
+
+    #[test]
+    fn initialise_gives_the_first_statuses_and_counts_the_nodes() {
+        let mut s = system(&[
+            (1, Shape::Point([0.0, 0.0])),
+            (2, Shape::Circle([1.0, 1.0], 1.0)),
+            (3, Shape::Line([0.0, 0.0], [1.0, 0.0])),
+        ]);
+        let [line, circle, point] = unknown(&s)[..] else {
+            panic!("three nodes")
+        };
+        s.fix(point);
+        s.app.take_log();
+        s.g_nodes[circle].fixed = FixedState::FROZEN;
+        s.g_nodes[line].flags = 0x8_0001 | 0x2000_0000;
+        s.g_nodes[line].flags_492 = 0x7;
+        s.g_nodes[line].sequence = 5;
+        s.g_nodes[line].status = 9;
+        s.g_nodes[line].underdefined = 16;
+        s.globals.apply_state = ApplyState(1);
+        let main = s.main;
+        s.initialise_nodes(main, false);
+        assert_eq!(
+            [point, circle, line].map(|g| (s.g_nodes[g].status, s.g_nodes[g].underdefined)),
+            [(1, 0), (2, 0), (0, -1)]
+        );
+        let l = &s.g_nodes[line];
+        assert_eq!((l.flags, l.flags_492, l.sequence, l.depth), (0x8_0000, 0x3, -1, -1));
+        assert_eq!((l.s_status, l.t_status), ([UNRESOLVED; 3], [TStatus::Exact; 6]));
+        // Manager +2224 is 0: the previous statuses keep their values.
+        assert_eq!((l.previous_status, l.previous_underdefined), ([0, 0], [-1, -1]));
+        let data = s.partitions[main].global_data;
+        assert_eq!((data.fixed, data.frozen, data.circles, data.biased), (1, 1, 1, 0));
+        assert_eq!(s.partitions[main].plan_counter, 1);
+        assert!(s.app.take_log().is_empty());
+        // With manager +2224 = 1, the previous statuses get the current ones.
+        s.solve_iteration = 1;
+        s.g_nodes[line].status = 11;
+        s.initialise_nodes(main, false);
+        let l = &s.g_nodes[line];
+        assert_eq!((l.previous_status, l.previous_underdefined), ([11, 11], [-1, -1]));
+        assert_eq!(s.partitions[main].global_data.fixed, 1);
+    }
+
+    #[test]
+    fn the_working_bias_copies_the_cached_bias_and_counts_it() {
+        let mut s = system(&[(1, Shape::Point([0.0, 0.0])), (2, Shape::Point([1.0, 0.0]))]);
+        let [a, b] = unknown(&s)[..] else { panic!("two nodes") };
+        let e = s.globals.resolutions.relative;
+        s.g_nodes[a].bias = Some((0, 2.0));
+        s.g_nodes[b].bias = Some((2, 1.0));
+        let main = s.main;
+        s.initialise_nodes(main, false);
+        assert_eq!(s.g_nodes[a].active_bias, Some((0, 2.0)));
+        assert_eq!(s.partitions[main].global_data.biased, 2);
+        // A change of E or less keeps the old weight. A larger change copies.
+        s.g_nodes[a].bias = Some((0, 2.0 + e));
+        s.g_nodes[b].bias = Some((2, 1.0 + 4.0 * e));
+        s.initialise_nodes(main, false);
+        assert_eq!(s.g_nodes[a].active_bias, Some((0, 2.0)));
+        assert_eq!(s.g_nodes[b].active_bias, Some((2, 1.0 + 4.0 * e)));
+        // A NaN weight does not copy (jbe). A fixed node gets {1, 0.0}, and no record deletes the working record.
+        s.g_nodes[a].bias = Some((0, f64::NAN));
+        s.g_nodes[b].fixed = FixedState::FIXED;
+        s.initialise_nodes(main, false);
+        assert_eq!(s.g_nodes[a].active_bias, Some((0, 2.0)));
+        assert_eq!(s.g_nodes[b].active_bias, Some((1, 0.0)));
+        assert_eq!(s.partitions[main].global_data.biased, 1);
+        s.g_nodes[a].bias = None;
+        s.initialise_nodes(main, false);
+        assert_eq!(s.g_nodes[a].active_bias, None);
+        assert_eq!(s.resolving_bias_kind(a), 1);
+    }
+
+    #[test]
+    fn initialise_for_resolve_writes_the_identity_into_the_five_slots() {
+        let mut s = system(&[(1, Shape::Point([0.0, 0.0]))]);
+        let g = unknown(&s)[0];
+        for t in &mut s.g_nodes[g].geometry.slots.slots {
+            t.set_translation(Vec2::new(1.0, 2.0));
+        }
+        s.g_nodes[g].geometry.slots.rigid = Some(Transform2d::IDENTITY);
+        let main = s.main;
+        s.initialise_nodes(main, false);
+        let slots = s.g_nodes[g].geometry.slots;
+        assert_eq!((slots.slots, slots.rigid), ([Transform2d::IDENTITY; 5], None));
+    }
+
+    #[test]
+    fn the_d_node_initialise_writes_the_statuses_and_the_flags() {
+        let mut app = TestApp::default();
+        app.shapes.insert(1, Shape::Line([0.0, 0.0], [1.0, 0.0]));
+        app.shapes.insert(2, Shape::Line([0.0, 1.0], [1.0, 0.0]));
+        app.dimensions.insert(9, (dcm_types::enums::DType::Distance, 1.0));
+        let mut s = System::new(app, 1.0e-8, 1000.0);
+        let g1 = s.add_g(AppPtr::from_addr(1)).expect("a line");
+        let g2 = s.add_g(AppPtr::from_addr(2)).expect("a line");
+        let d = s.add_d(AppPtr::from_addr(9), g1, g2).expect("a distance");
+        s.d_nodes[d].flags |= 0x6;
+        s.d_nodes[d].s_status = [7; 3];
+        s.d_nodes[d].status = 11;
+        s.solve_iteration = 1;
+        let main = s.main;
+        s.initialise_nodes(main, false);
+        let node = &s.d_nodes[d];
+        assert_eq!(
+            (node.flags, node.s_status, node.previous_status),
+            (0x100, [UNRESOLVED; 3], [11, 11])
+        );
+    }
+
+    #[test]
+    fn prepare_takes_the_full_path_with_no_callback() {
+        let mut s = system(&[
+            (1, Shape::Point([2.0, 0.0])),
+            (2, Shape::Point([0.0, 0.0])),
+            (3, Shape::Point([1.0, 0.0])),
+        ]);
+        let main = s.main;
+        assert!(s.prepare(main, 1, false));
+        assert!(s.app.take_log().is_empty());
+        let p = &s.partitions[main];
+        assert_eq!((p.last_command, p.changed_status, p.plan_counter), (1, 4, 1));
+        assert_eq!(s.globals.apply_state, ApplyState(1));
+        // `order_dcm` puts the larger x first.
+        let xs: Vec<f64> = unknown(&s)
+            .into_iter()
+            .map(|g| match s.g_nodes[g].geometry.cached {
+                Some(GeometryValue::Point { position }) => position.x,
+                _ => f64::NAN,
+            })
+            .collect();
+        assert_eq!(xs, [2.0, 1.0, 0.0]);
+    }
+
+    #[test]
+    fn the_reset_of_a_solved_partition_moves_the_lists_back() {
+        let mut s = system(&[
+            (1, Shape::Point([0.0, 0.0])),
+            (2, Shape::Point([1.0, 0.0])),
+            (3, Shape::Point([2.0, 0.0])),
+            (4, Shape::Point([3.0, 0.0])),
+            (5, Shape::Point([4.0, 0.0])),
+        ]);
+        let main = s.main;
+        let ids = unknown(&s);
+        let (resolved, unresolved) = (s.partitions[main].resolved, s.partitions[main].unresolved);
+        // resolved = [n0, n1] and unresolved = [n2, n3] from the head. n4 stays in the unknown list.
+        for (g, list) in [
+            (ids[1], resolved),
+            (ids[0], resolved),
+            (ids[3], unresolved),
+            (ids[2], unresolved),
+        ] {
+            move_to_list(&mut s.g_nodes, &mut s.g_lists, g, Some(list), None);
+        }
+        s.partitions[main].e_status = 1;
+        s.partitions[main].last_command = 1;
+        s.partitions[main].state_check = Some((1, Vec::new()));
+        s.reset(main, false);
+        // unknown = reverse(resolved) ++ reverse(unresolved) ++ the old unknown list.
+        assert_eq!(unknown(&s), [ids[1], ids[0], ids[3], ids[2], ids[4]]);
+        let p = &s.partitions[main];
+        assert_eq!((p.e_status, p.last_command, p.changed_status), (0, 1, 4));
+        assert!(p.state_check.is_some());
+        s.reset(main, true);
+        assert_eq!(
+            (s.partitions[main].last_command, s.partitions[main].state_check.clone()),
+            (0, None)
+        );
+    }
+
+    #[test]
+    fn set_solving_mode_keeps_the_mode_and_sets_the_bytes() {
+        let mut s = system(&[]);
+        let main = s.main;
+        s.set_solving_mode(main, 1);
+        assert_eq!(s.partitions[main].mode, 1);
+        assert!(!s.globals.use_best_code && !s.globals.correct_s_indices_required);
+        s.set_solving_mode(main, 4);
+        assert_eq!(s.partitions[main].mode, 4);
+        assert!(s.globals.use_best_code && s.globals.correct_s_indices_required);
+        // With option 1038100 on, the mode 4 becomes 5, and the mode 1 keeps "use best code".
+        s.globals.options.set_key(X2D_BEHAVIOUR, 1, || false);
+        s.set_solving_mode(main, 4);
+        assert_eq!(s.partitions[main].mode, 5);
+        s.set_solving_mode(main, 1);
+        assert!(s.globals.use_best_code && !s.globals.correct_s_indices_required);
+    }
+
+    #[test]
+    fn the_evaluate_steps_save_the_state_and_read_option_17703() {
+        let mut s = system(&[(1, Shape::Point([0.0, 0.0])), (2, Shape::Point([1.0, 0.0]))]);
+        let main = s.main;
+        assert!(s.evaluate_prepare(main, 1, &[]));
+        let p = &s.partitions[main];
+        assert_eq!(
+            (p.mode, p.compute_statuses, p.state_check.clone()),
+            (1, true, Some((1, Vec::new())))
+        );
+        let g = unknown(&s)[0];
+        s.g_nodes[g].array_index = 3;
+        s.g_nodes[g].geometry.slots.slots[0].set_translation(Vec2::new(1.0, 0.0));
+        assert!(s.evaluate_initialise(main, &[]));
+        assert_eq!(s.g_nodes[g].array_index, -1);
+        assert_eq!(s.g_nodes[g].geometry.slots.slots[0], Transform2d::IDENTITY);
+        assert!(!s.partitions[main].jiggle_mode);
+        s.globals.options.set_key(STATUSES_MODE, 0, || false);
+        assert!(s.evaluate_initialise(main, &[]));
+        assert!(s.partitions[main].jiggle_mode);
+        assert!(s.app.take_log().is_empty());
+    }
+
+    #[test]
+    fn the_state_1_adds_the_offset_1_to_the_radius() {
+        let mut s = system(&[(1, Shape::Circle([10.0, 0.0], 1.0))]);
+        let main = s.main;
+        let g = unknown(&s)[0];
+        s.g_nodes[g].geometry.slots.slots[0].offset_1 = 2.0;
+        s.globals.apply_state = ApplyState(1);
+        s.initialise_accuracies(main);
+        let b = s.globals.model_box;
+        assert_eq!((b.xmin, b.xmax, b.ymin, b.ymax), (0.0, 13.0, -3.0, 3.0));
+    }
+
+    #[test]
+    fn a_second_prepare_resets_a_solved_partition_and_orders_it_again() {
+        let mut s = system(&[
+            (1, Shape::Point([0.0, 0.0])),
+            (2, Shape::Point([2.0, 0.0])),
+            (3, Shape::Point([1.0, 0.0])),
+        ]);
+        let main = s.main;
+        assert!(s.prepare(main, 1, false));
+        // A solve that put two nodes into the resolved list and gave them the status 11.
+        let resolved = s.partitions[main].resolved;
+        for g in unknown(&s).into_iter().take(2) {
+            move_to_list(&mut s.g_nodes, &mut s.g_lists, g, Some(resolved), None);
+            s.g_nodes[g].status = 11;
+        }
+        s.partitions[main].e_status = 1;
+        s.solve_iteration = 1;
+        assert!(s.prepare(main, 1, false));
+        assert!(s.g_lists[resolved].is_empty());
+        let nodes = unknown(&s);
+        let xs: Vec<f64> = nodes
+            .iter()
+            .map(|&g| match s.g_nodes[g].geometry.cached {
+                Some(GeometryValue::Point { position }) => position.x,
+                _ => f64::NAN,
+            })
+            .collect();
+        assert_eq!(xs, [2.0, 1.0, 0.0]);
+        let previous: Vec<[i32; 2]> = nodes.iter().map(|&g| s.g_nodes[g].previous_status).collect();
+        assert_eq!(previous, [[11, 11], [11, 11], [0, 0]]);
+        let p = &s.partitions[main];
+        assert_eq!((p.e_status, p.last_command, p.plan_counter), (0, 1, 1));
+        assert!(s.app.take_log().is_empty());
+    }
+
+    #[test]
+    fn the_chirality_changes_copy_bits_17_and_18() {
+        let mut app = TestApp::default();
+        app.shapes.insert(1, Shape::Point([0.0, 0.0]));
+        app.shapes.insert(2, Shape::Point([1.0, 0.0]));
+        app.dimensions.insert(9, (dcm_types::enums::DType::Distance, 1.0));
+        let mut s = System::new(app, 1.0e-8, 1000.0);
+        let g1 = s.add_g(AppPtr::from_addr(1)).expect("a point");
+        let g2 = s.add_g(AppPtr::from_addr(2)).expect("a point");
+        let d = s.add_d(AppPtr::from_addr(9), g1, g2).expect("a distance");
+        let base = s.d_nodes[d].data.flags & !0x1E_0000;
+        for (before, after) in [
+            (0x2_0000, 0xA_0000),
+            (0x8_0000, 0),
+            (0x4_0000, 0x14_0000),
+            (0x1E_0000, 0x1E_0000),
+        ] {
+            s.d_nodes[d].data.flags = base | before;
+            assert!(s.process_chirality_changes(s.main));
+            assert_eq!(s.d_nodes[d].data.flags, base | after, "{before:#x}");
+        }
+    }
+}

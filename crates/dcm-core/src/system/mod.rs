@@ -14,6 +14,7 @@ pub mod manager;
 pub mod nodes;
 pub mod order;
 pub mod output;
+pub mod prepare;
 pub mod refresh;
 #[cfg(test)]
 pub(crate) mod test_app;
@@ -52,6 +53,17 @@ pub struct Globals {
     pub last_apply_state: ApplyState,
     /// The sticky abort flag (+264): `DCM2_user_abort` writes the last answer of `abort_dcm`
     pub abort_flag: bool,
+    /// The incremental accuracy (g2 globals +96, `set_incremental_accuracy` 0x5a65b0). The partition constructor
+    /// writes the linear accuracy, and `initialise_accuracies` writes `(L/A)·E` or the linear accuracy.
+    pub incremental_accuracy: f64,
+    /// The model box (the `D3U_box2` at g2 globals +16): `initialise_accuracies` fills it.
+    pub model_box: prepare::Box2,
+    /// The byte "use best code" (manager globals +19, `set_use_best_code` 0x5a67f0)
+    pub use_best_code: bool,
+    /// The byte "correct s indices required" (g2 globals +8, `set_correct_s_indices_required` 0x5a6590)
+    pub correct_s_indices_required: bool,
+    /// The byte +244 of the manager globals: the full path of `prepare` calls `order_dcm`. The default is 1.
+    pub order_in_prepare: bool,
 }
 
 impl Globals {
@@ -72,6 +84,11 @@ impl Globals {
             linear_accuracy,
             last_apply_state: ApplyState(0),
             abort_flag: false,
+            incremental_accuracy: linear_accuracy,
+            model_box: prepare::Box2::UNSET,
+            use_best_code: false,
+            correct_s_indices_required: false,
+            order_in_prepare: true,
         }
     }
 }
@@ -105,9 +122,25 @@ pub struct Partition {
     pub last_e_status: i32,
     /// The copy of the changed status (+2780)
     pub changed_status_copy: i32,
-    /// The solving mode of the saved state (the first dword of the state check object at +2440). `save_state`
-    /// writes it. `next_re_evaluate_type` reads it only after a solve, thus its start value has no effect.
-    pub saved_mode: i32,
+    /// The global data (`DCM2_global_data` at +2400): the counters of `initialise_nodes`
+    pub global_data: prepare::GlobalData,
+    /// The solving mode m (+2432): `set_solving_mode` writes it. The constructor writes 1.
+    pub mode: i32,
+    /// The byte +2436: compute the statuses (the `re_evaluate` flag). `evaluate` writes 1.
+    pub compute_statuses: bool,
+    /// The state check (`DCM2_state_check` at +2440): the mode and the nodes of the last call, or `None` after a
+    /// reset
+    pub state_check: Option<(i32, Vec<Id<GNode>>)>,
+    /// The plan sequence counter (+2524): `initialise_nodes` writes 1
+    pub plan_counter: i32,
+    /// The byte +2532: `propagate_resolving_bias_data` ran
+    pub bias_propagated: bool,
+    /// The byte +2535: the unambiguous decision watermark (`set_unambiguous_decision_watermark` 0x27e310)
+    pub unambiguous_watermark: bool,
+    /// The byte +2539: `set_eqd_resolution_issues` (0x27e320)
+    pub eqd_resolution_issues: bool,
+    /// The byte +2786: the jiggle mode, `value != 1` of option 17703
+    pub jiggle_mode: bool,
 }
 
 impl Partition {
@@ -127,7 +160,15 @@ impl Partition {
             selector: false,
             last_e_status: 0,
             changed_status_copy: 0,
-            saved_mode: -1,
+            global_data: prepare::GlobalData::default(),
+            mode: 1,
+            compute_statuses: false,
+            state_check: None,
+            plan_counter: 0,
+            bias_propagated: false,
+            unambiguous_watermark: false,
+            eqd_resolution_issues: false,
+            jiggle_mode: false,
         }
     }
 }
@@ -157,9 +198,6 @@ pub struct System<F> {
     pub partition_list: Vec<Id<Partition>>,
     /// The application pointer of the dimension system: the argument of `abort_dcm`
     pub ds_app: dcm_types::AppPtr,
-    /// The iteration count of a PGM solve (manager +2224). The constructor writes 0, and each `evaluate` and
-    /// `re_evaluate` writes 1. `DCM2_g_node::initialise` copies the statuses into the older slots only for 1.
-    pub pgm_solve_iteration: i32,
     /// The result of the last evaluation (manager +1124)
     pub last_result: dcm_types::enums::EvaluationType,
     /// The re-evaluate checker (manager +2184)
@@ -176,6 +214,9 @@ pub struct System<F> {
     pub owner: std::collections::HashMap<Id<NodeList<GNode>>, Id<Partition>>,
     /// The application
     pub app: F,
+    /// The PGM solve iteration (manager +2224, `set_pgm_solve_iteration` 0x6937b0). The constructor writes 0, and
+    /// `evaluate_partitions` and `re_evaluate_partitions` write 1 before each solve.
+    pub solve_iteration: i32,
 }
 
 impl<F: Application> System<F> {
@@ -207,13 +248,13 @@ impl<F: Application> System<F> {
             main,
             partition_list: vec![main],
             ds_app: dcm_types::AppPtr::NULL,
-            pgm_solve_iteration: 0,
             last_result: dcm_types::enums::EvaluationType::NotEval,
             re_evaluate_checker: None,
             changes_marked: false,
             repartition: Vec::new(),
             cache_optimiser: None,
             app,
+            solve_iteration: 0,
         }
     }
 }
