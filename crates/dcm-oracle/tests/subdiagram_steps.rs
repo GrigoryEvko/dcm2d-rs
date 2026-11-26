@@ -454,7 +454,7 @@ fn the_steps_before_process_for_resolve_agree() {
             assert!(!system.not_resolvable(s));
             system.regenerate_required_parametrics(s);
             system.estimate_size(s);
-            s.re_order_nodes();
+            system.re_order_nodes(s);
             system.store_transform_substitutions(s);
             let any_singular = s.g.iter().any(|r| system.numerically_singular(r.node, s));
             let moved = system.move_help_points(s, true);
@@ -646,7 +646,7 @@ fn port_steps_to_process(system: &mut System<PortApp>, s: &mut Subdiagram) -> bo
     assert!(!system.not_resolvable(s));
     system.regenerate_required_parametrics(s);
     system.estimate_size(s);
-    s.re_order_nodes();
+    system.re_order_nodes(s);
     system.store_transform_substitutions(s);
     s.state = 0;
     system.process_for_resolve(s, PARAMETERS[6] != 0)

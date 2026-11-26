@@ -312,24 +312,6 @@ impl Subdiagram {
         }
     }
 
-    /// `DCM2_subdiagram::re_order_nodes()` (0xaa94b0): move one member to the front of the g records. O(n).
-    ///
-    /// With two or more fixed neighbours, the function changes nothing, except a call of `re_order_for_foa` if the g2
-    /// globals byte +104 (first-order analysis) is set. The slice has no first-order analysis. With one fixed
-    /// neighbour, the circle with the smallest size goes to the record 2. With no fixed neighbour, the concentric
-    /// geometry nearest to the centre of the box goes to the record 0, and the angular geometry with the smallest
-    /// angle goes to the record 1.
-    ///
-    /// # Panics
-    ///
-    /// With fewer than two fixed neighbours: these orders come with task N.3.
-    pub fn re_order_nodes(&mut self) {
-        assert!(
-            self.fixed.len() > 1,
-            "re_order_nodes (0xaa94b0) with fewer than two fixed neighbours comes with task N.3"
-        );
-    }
-
     /// `DCM2_subdiagram::restore_num_occ_statuses()` (0x761570): each row status 2 of each v record becomes 0. The
     /// result is `true` if a row changed. O(m) in the rows of the v records.
     ///
@@ -850,7 +832,7 @@ pub(crate) mod tests {
         let mut sub = Subdiagram::new(l2, false);
         s.collect_members(&mut sub);
         let before = sub.clone();
-        sub.re_order_nodes();
+        s.re_order_nodes(&mut sub);
         assert_eq!(sub, before);
         assert!(s.process_members(&sub));
     }

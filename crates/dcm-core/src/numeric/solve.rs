@@ -471,7 +471,7 @@ mod tests {
         sub.params_374 = true;
         s.collect_members(&mut sub);
         s.estimate_size(&mut sub);
-        sub.re_order_nodes();
+        s.re_order_nodes(&mut sub);
         s.initialise_accuracies_inline(&mut sub);
         assert_eq!((sub.a_lin, sub.a_ang), (0.0, 0.0), "no row: no change");
         assert!(s.process_for_resolve(&mut sub, false));

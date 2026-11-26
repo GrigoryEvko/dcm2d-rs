@@ -75,6 +75,7 @@ pub mod identity;
 pub mod jiggle;
 pub mod newton;
 pub mod node;
+mod order;
 pub mod params;
 pub mod pre_solve;
 pub mod process;

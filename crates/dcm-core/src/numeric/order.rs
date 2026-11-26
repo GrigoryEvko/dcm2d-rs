@@ -1,0 +1,314 @@
+//! `DCM2_subdiagram::re_order_nodes()` (0xaa94b0): the order of the g records of a subdiagram before the numeric
+//! solve.
+//!
+//! The function has three loops on the members. Each loop starts with the model size (manager globals +88 divided by
+//! +96, that is linear / angular) as its best value, and moves one member to a fixed record:
+//!
+//! 1. With no fixed neighbour and two or more members: the concentric geometry nearest to the centre of the box (+288)
+//!    goes to the record 0.
+//! 2. In the same condition: the angular geometry with the smallest angle goes to the record 1.
+//! 3. With one fixed neighbour or less: the circle with the smallest radius goes to the record 2.
+//!
+//! Each move exchanges only the node pointers (+128) of the two records. The other fields of the 144-byte records
+//! stay. With two or more fixed neighbours, no loop runs. Last, `re_order_for_foa` (0x53ce70) runs if the g2 globals
+//! byte +104 (first-order analysis) is set. The port has no first-order analysis, thus that byte is 0 (measured 0
+//! in `k2_over_defined_point`).
+//!
+//! The scenario `k2_over_defined_point` gives three calls (measured with `gdb`):
+//!
+//! - `resolvable` and `DCM2_subdiagram::resolve` (0x75ea10, the return address 0x75ede1) call the function on the
+//!   subdiagram of the points 6 and 5, with no fixed neighbour. The two points are at the distance 0.5 from the centre
+//!   (10.5, 0). The tie keeps the record 0, and the order stays 6, 5.
+//! - `resolvable` calls the function on the subdiagram of the point 4, with the three fixed neighbours 1, 3, and 2.
+//!   No loop runs.
+
+use dcm_frustum::app::Application;
+
+use super::equivalence::a_concentric_type;
+use super::subdiagram::Subdiagram;
+use crate::model::kinds::GeometryKind;
+use crate::system::System;
+use crate::system::prepare::minsd;
+use crate::system::star::gm_distance_to_point;
+
+/// The type bits of a set (0x4000380): the loops of `re_order_nodes` walk the members of a set (slot 26).
+const SET_TYPE_BITS: u32 = 0x0400_0380;
+
+/// The geometry types that the circle loop of `re_order_nodes` reads: a circle (2), an ellipse (3), and the type 12.
+const CIRCLE_LOOP_TYPES: [i32; 3] = [2, 3, 12];
+
+/// Exchange the node pointers (+128) of the g records `a` and `b`, as each move of `re_order_nodes` (0xaa94b0) does.
+/// The other fields of the two records stay. O(1).
+fn swap_nodes(s: &mut Subdiagram, a: usize, b: usize) {
+    let node = s.g[a].node;
+    s.g[a].node = s.g[b].node;
+    s.g[b].node = node;
+}
+
+impl<F: Application> System<F> {
+    /// `DCM2_subdiagram::re_order_nodes()` (0xaa94b0): move members to the records 0, 1, and 2 (refer to the module
+    /// text). O(n) in the members.
+    ///
+    /// # Panics
+    ///
+    /// For each branch that the scenarios do not reach (task N.3): a set member, a concentric member that is not a
+    /// point, an angular member, a member of the circle loop, and a call before `estimate_size`.
+    pub fn re_order_nodes(&self, s: &mut Subdiagram) {
+        let fixed = s.fixed.len();
+        if fixed == 0 && s.g.len() > 1 {
+            self.re_order_concentric(s);
+            self.re_order_angular(s);
+        }
+        if fixed <= 1 {
+            self.re_order_circles(s);
+        }
+    }
+
+    /// The model size of `re_order_nodes` (0xaa94b0): the manager globals +88 divided by +96. It is
+    /// 999.99999999999989 with the default resolutions. O(1).
+    fn re_order_start(&self) -> f64 {
+        let r = &self.globals.resolutions;
+        r.linear / r.angular
+    }
+
+    /// The first loop of `re_order_nodes` (0xaa94b0, 0xaa94e6 to 0xaa95cc): the concentric member nearest to the
+    /// centre of the box (+288) goes to the record 0. O(n) in the members.
+    ///
+    /// The best value starts at the model size, and the index at −1. For each member with
+    /// `a_concentric_geometry` (0x5913b0), `DCM2_gm_distance_to_point(centre, geometry)` (0x5c2ec0) gives d. If the
+    /// best value is more than d (`cmova`), the index becomes the member. The best value becomes `minsd(d, best)`.
+    /// Thus the first of two equal distances stays. If the index is more than 0, the node pointers of the record 0 and
+    /// the record of the index change places.
+    ///
+    /// # Panics
+    ///
+    /// For a set member (the loop on the members of the set, 0xaa9730), for a concentric member that is not a point,
+    /// and if the subdiagram has no size.
+    fn re_order_concentric(&self, s: &mut Subdiagram) {
+        let centre = s
+            .size
+            .map(|size| size.centre)
+            .expect("re_order_nodes (0xaa94b0) reads the centre (+288) that estimate_size (0xac2a30) writes");
+        let view = self.bond_globals().view;
+        let mut best = self.re_order_start();
+        let mut index: Option<usize> = None;
+        for (i, r) in s.g.iter().enumerate() {
+            let geometry = self.geometry(r.node);
+            if !a_concentric_type(geometry.kind.0) {
+                assert!(
+                    geometry.type_bit & SET_TYPE_BITS == 0,
+                    "the members of a set in re_order_nodes (0xaa94b0) come with task N.3"
+                );
+                continue;
+            }
+            assert!(
+                geometry.kind == GeometryKind::POINT,
+                "DCM2_gm_distance_to_point (0x5c2ec0) of the type {} in re_order_nodes (0xaa94b0) comes with task N.3",
+                geometry.kind.0
+            );
+            let d = gm_distance_to_point(centre, &self.bond_geometry(r.node), &view);
+            if best > d {
+                index = Some(i);
+            }
+            best = minsd(d, best);
+        }
+        if let Some(i) = index.filter(|&i| i > 0) {
+            swap_nodes(s, 0, i);
+        }
+    }
+
+    /// The second loop of `re_order_nodes` (0xaa95cc to 0xaa970d): the angular member with the smallest angle goes to
+    /// the record 1. O(n) in the members.
+    ///
+    /// The best value starts again at the model size, and the index at 1. For each member with
+    /// `an_angular_geometry(false)` (0x5913e0), the angle is `|atan2(y, x)|` of the direction (slot 172 with
+    /// `(true, true)`). If the best value is more than the angle (`jbe` skips), the index becomes the member, and the
+    /// best value becomes the angle minus the relative tolerance (manager globals +104). If the index is more than 1,
+    /// the node pointers of the record 1 and the record of the index change places. Thus a subdiagram with no angular
+    /// member keeps its order.
+    ///
+    /// # Panics
+    ///
+    /// For a set member and for an angular member: the angle comes with task N.3.
+    fn re_order_angular(&self, s: &Subdiagram) {
+        for r in &s.g {
+            assert!(
+                self.geometry(r.node).type_bit & SET_TYPE_BITS == 0,
+                "the members of a set in re_order_nodes (0xaa94b0) come with task N.3"
+            );
+            assert!(
+                !self.an_angular_geometry(r.node),
+                "the angle of an angular member in re_order_nodes (0xaa94b0) comes with task N.3"
+            );
+        }
+    }
+
+    /// The third loop of `re_order_nodes` (0xaa9780 to 0xaa98b6): the circle with the smallest radius goes to the
+    /// record 2. O(n) in the members.
+    ///
+    /// The best value starts at the model size, and the index at 0. A member of the type 2 or 12 gives slot 54 (the
+    /// radius) if one of its bonds (the list +168, with the count +16) is not `to_circle_centre` (0x61dce0). A member
+    /// of the type 3 gives slot 57. If the best value is more than the value (`cmovbe` keeps the index), the index
+    /// becomes the member, and the best value becomes `minsd(value, best)`. If the index is more than 2, the node
+    /// pointers of the record 2 and the record of the index change places. Thus a subdiagram with no member of these
+    /// types keeps its order.
+    ///
+    /// # Panics
+    ///
+    /// For a member of the types 2, 3, and 12: the value comes with task N.3.
+    fn re_order_circles(&self, s: &Subdiagram) {
+        for r in &s.g {
+            let kind = self.geometry(r.node).kind.0;
+            assert!(
+                !CIRCLE_LOOP_TYPES.contains(&kind),
+                "the circle loop of re_order_nodes (0xaa94b0) with a member of the type {kind} comes with task N.3"
+            );
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::arena::Id;
+    use crate::numeric::subdiagram::tests::{free_angle_lines, tangent_circles};
+    use crate::system::nodes::GNode;
+    use crate::system::test_app::{Shape, TestApp};
+    use d3u::geom::Vec2;
+    use dcm_types::AppPtr;
+    use dcm_types::enums::DType;
+
+    /// Free points with the distances between the neighbours in `points`, with the backdoor `all_numerical`. The
+    /// points in `fixed` are fixed.
+    fn points(points: &[[f64; 2]], fixed: &[usize]) -> (System<TestApp>, Vec<Id<GNode>>) {
+        let mut app = TestApp::default();
+        app.shapes
+            .extend(points.iter().zip(1..).map(|(&p, a)| (a, Shape::Point(p))));
+        let dims: Vec<(usize, usize, usize)> = (1..points.len()).map(|i| (100 + i, i, i + 1)).collect();
+        app.dimensions
+            .extend(dims.iter().map(|&(a, ..)| (a, (DType::Distance, 1.0))));
+        let mut s = System::new(app, 1.0e-8, 1000.0);
+        s.globals.all_numerical = true;
+        let g: Vec<Id<GNode>> = (1..=points.len())
+            .map(|a| s.add_g(AppPtr::from_addr(a)).expect("a geometry"))
+            .collect();
+        for &(a, g1, g2) in &dims {
+            s.add_d(AppPtr::from_addr(a), g[g1 - 1], g[g2 - 1])
+                .expect("a dimension");
+        }
+        for &i in fixed {
+            s.fix(g[i]);
+        }
+        let main = s.main;
+        assert!(s.evaluate_prepare(main, 1, &[]));
+        (s, g)
+    }
+
+    /// The subdiagram of a seed after `collect_members` and `estimate_size`.
+    fn subdiagram(s: &System<TestApp>, seed: Id<GNode>) -> Subdiagram {
+        let mut sub = Subdiagram::new(seed, false);
+        sub.diagnostic = true;
+        s.collect_members(&mut sub);
+        s.estimate_size(&mut sub);
+        sub
+    }
+
+    /// The two free points of `k2_over_defined_point`: (10, 0) and (11, 0) are at the same distance 0.5 from the
+    /// centre (10.5, 0). The tie keeps the record 0, and no loop moves a node.
+    #[test]
+    fn a_tie_of_the_distances_keeps_the_order() {
+        let (s, g) = points(&[[10.0, 0.0], [11.0, 0.0]], &[]);
+        let mut sub = subdiagram(&s, g[0]);
+        assert_eq!((sub.g.len(), sub.fixed.len()), (2, 0));
+        assert_eq!(sub.size.map(|size| size.centre), Some(Vec2::new(10.5, 0.0)));
+        let before = sub.clone();
+        s.re_order_nodes(&mut sub);
+        assert_eq!(sub, before);
+        assert_eq!(s.re_order_start(), 1.0e-8 / (1.0e-8 / 1000.0));
+    }
+
+    /// Three free points on a line: the box is [0, 4], and the point (1, 0) is nearest to the centre (2, 0). It goes to
+    /// the record 0. Only the node pointers change places: the index (+64) of each record stays.
+    #[test]
+    fn the_point_nearest_to_the_centre_goes_to_the_record_0() {
+        let (s, g) = points(&[[0.0, 0.0], [4.0, 0.0], [1.0, 0.0]], &[]);
+        // The seed is the first visit of the walk, thus it is the last record.
+        let mut sub = subdiagram(&s, g[2]);
+        assert_eq!((sub.g.len(), sub.fixed.len()), (3, 0));
+        let k = sub
+            .g
+            .iter()
+            .position(|r| r.node == g[2])
+            .expect("the point 3 is a member");
+        assert!(k > 0, "the walk puts the point 3 after the record 0");
+        for (i, r) in sub.g.iter_mut().enumerate() {
+            r.index = i32::try_from(i).expect("a small index") + 10;
+        }
+        let first = sub.g[0].node;
+        s.re_order_nodes(&mut sub);
+        assert_eq!((sub.g[0].node, sub.g[k].node), (g[2], first));
+        let indices: Vec<i32> = sub.g.iter().map(|r| r.index).collect();
+        assert_eq!(indices, [10, 11, 12]);
+    }
+
+    /// With one fixed neighbour, only the circle loop runs. Points are not in it, thus the order stays.
+    #[test]
+    fn one_fixed_neighbour_keeps_the_order_of_points() {
+        let (s, g) = points(&[[0.0, 0.0], [4.0, 0.0], [1.0, 0.0]], &[0]);
+        let mut sub = subdiagram(&s, g[1]);
+        assert_eq!((sub.g.len(), sub.fixed.len()), (2, 1));
+        let before = sub.clone();
+        s.re_order_nodes(&mut sub);
+        assert_eq!(sub, before);
+    }
+
+    /// With two or more fixed neighbours, no loop runs: the line 2 of the free angle lines is an angular member, but
+    /// the order stays.
+    #[test]
+    fn two_fixed_neighbours_keep_the_order() {
+        let (s, [_, l2, ..], _) = free_angle_lines();
+        let mut sub = subdiagram(&s, l2);
+        assert_eq!(sub.fixed.len(), 2);
+        let before = sub.clone();
+        s.re_order_nodes(&mut sub);
+        assert_eq!(sub, before);
+    }
+
+    #[test]
+    #[should_panic(expected = "the angle of an angular member in re_order_nodes (0xaa94b0) comes with task N.3")]
+    fn an_angular_member_with_no_fixed_neighbour_stops() {
+        let (s, [_, l2, ..], _) = free_angle_lines();
+        let mut sub = subdiagram(&s, l2);
+        sub.fixed.clear();
+        s.re_order_nodes(&mut sub);
+    }
+
+    #[test]
+    #[should_panic(
+        expected = "the circle loop of re_order_nodes (0xaa94b0) with a member of the type 2 comes with task N.3"
+    )]
+    fn a_circle_with_one_fixed_neighbour_stops() {
+        let (s, [_, c2, ..], _, _) = tangent_circles();
+        let mut sub = subdiagram(&s, c2);
+        sub.fixed.truncate(1);
+        s.re_order_nodes(&mut sub);
+    }
+
+    #[test]
+    #[should_panic(expected = "DCM2_gm_distance_to_point (0x5c2ec0) of the type 2 in re_order_nodes (0xaa94b0)")]
+    fn a_concentric_circle_with_no_fixed_neighbour_stops() {
+        let (s, [_, c2, ..], _, _) = tangent_circles();
+        let mut sub = subdiagram(&s, c2);
+        sub.fixed.clear();
+        s.re_order_nodes(&mut sub);
+    }
+
+    #[test]
+    #[should_panic(expected = "re_order_nodes (0xaa94b0) reads the centre (+288)")]
+    fn a_subdiagram_with_no_size_stops() {
+        let (s, g) = points(&[[10.0, 0.0], [11.0, 0.0]], &[]);
+        let mut sub = Subdiagram::new(g[0], false);
+        s.collect_members(&mut sub);
+        s.re_order_nodes(&mut sub);
+    }
+}

@@ -1061,7 +1061,7 @@ mod tests {
         sub.params_374 = true;
         s.collect_members(&mut sub);
         s.estimate_size(&mut sub);
-        sub.re_order_nodes();
+        s.re_order_nodes(&mut sub);
         (s, sub, g, d)
     }
 
