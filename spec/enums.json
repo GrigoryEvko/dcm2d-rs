@@ -1165,6 +1165,10 @@
   "kind_basis": "the Linux script took the 4-byte value for an enum",
   "members": [
    {
+    "name": "NON_ALGEBRAIC",
+    "value": 0
+   },
+   {
     "name": "UNRESOLVED",
     "value": 1
    },
@@ -1177,12 +1181,36 @@
     "value": 3
    },
    {
-    "name": "BETWEEN_FIXD",
+    "name": "BETWEEN_FIXED",
     "value": 4
+   },
+   {
+    "name": "BETWEEN_SET_MEMBERS",
+    "value": 5
+   },
+   {
+    "name": "NOT_CONSISTENT_DIMENSIONS",
+    "value": 6
+   },
+   {
+    "name": "NOT_CONSISTENT_OTHER",
+    "value": 7
+   },
+   {
+    "name": "NOT_CONSISTENT_UNKNOWN",
+    "value": 8
    },
    {
     "name": "NOT_CONSISTENT_PENDING",
     "value": 9
+   },
+   {
+    "name": "NOT_CHANGED",
+    "value": 10
+   },
+   {
+    "name": "RESOLVED",
+    "value": 11
    },
    {
     "name": "WELL_DEF",
@@ -1199,9 +1227,22 @@
    {
     "name": "REDUNDANT",
     "value": 15
+   },
+   {
+    "name": "UNKNOWN",
+    "value": 16
    }
   ],
-  "added_from_code": [],
+  "added_from_code": [
+   0,
+   5,
+   6,
+   7,
+   8,
+   10,
+   11,
+   16
+  ],
   "members_basis": "the results of the library's enum_to_string function for this type. The list can be incomplete"
  },
  {
