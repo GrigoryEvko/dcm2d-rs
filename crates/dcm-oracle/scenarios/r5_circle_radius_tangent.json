@@ -1,0 +1,21 @@
+{
+  "name": "r5_circle_radius_tangent",
+  "description": "R.5: a free circle C with a radius and a tangency to a fixed circle C0 (notes section 112.3, the open row).",
+  "geometry": [
+    { "id": 1, "circle": { "center": [0.0, 0.0], "radius": 2.0 } },
+    { "id": 2, "circle": { "center": [3.5, 0.4], "radius": 1.2 } }
+  ],
+  "dimensions": [
+    { "id": 10, "type": "DCM_RADIUS", "value": 1.0, "geometry": [2] },
+    { "id": 11, "type": "DCM_TANGENT", "geometry": [2, 1] }
+  ],
+  "steps": [
+    { "op": "add_all" },
+    { "op": "fix", "id": 1 },
+    { "op": "re_evaluate" },
+    { "op": "snapshot" },
+    { "op": "set_value", "id": 10, "value": 1.5 },
+    { "op": "re_evaluate" },
+    { "op": "snapshot" }
+  ]
+}
