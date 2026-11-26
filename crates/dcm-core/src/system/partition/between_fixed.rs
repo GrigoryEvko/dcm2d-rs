@@ -1029,6 +1029,13 @@ mod tests {
         s.make_passive(d);
         assert!(s.no_really_active(p), "a passive bond has no effect");
         assert!(s.no_really_active(l));
+        s.activate(d);
+        s.d_nodes[d].flags |= BETWEEN_FIXED;
+        let active = s.active_bonds(p).len();
+        assert!(
+            s.no_really_active(p),
+            "an active bond between fixed (active bonds: {active})"
+        );
     }
 
     #[test]
