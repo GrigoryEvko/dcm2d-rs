@@ -47,7 +47,10 @@ pub(crate) const fn geometry_type(g: &GeometryValue) -> i32 {
         GeometryValue::Point { .. } => 0,
         GeometryValue::Line { .. } => 1,
         GeometryValue::Circle { .. } => 2,
-        GeometryValue::Pattern { .. } => panic!("the residual of a pattern geometry comes with task B.4"),
+        GeometryValue::Pattern { .. } | GeometryValue::Pattern2d { .. } => {
+            panic!("the residual of a pattern geometry comes with task B.4")
+        }
+        GeometryValue::Ellipse { .. } => panic!("the residual of an ellipse comes with task B.3"),
     }
 }
 
@@ -57,7 +60,10 @@ pub(crate) const fn centre(g: &GeometryValue) -> Option<Vec2> {
         GeometryValue::Point { position } => Some(position),
         GeometryValue::Circle { centre, .. } => Some(centre),
         GeometryValue::Line { .. } => None,
-        GeometryValue::Pattern { .. } => panic!("the residual of a pattern geometry comes with task B.4"),
+        GeometryValue::Pattern { .. } | GeometryValue::Pattern2d { .. } => {
+            panic!("the residual of a pattern geometry comes with task B.4")
+        }
+        GeometryValue::Ellipse { .. } => panic!("the residual of an ellipse comes with task B.3"),
     }
 }
 
@@ -69,7 +75,10 @@ pub(crate) const fn position(g: &GeometryValue) -> Vec2 {
         GeometryValue::Point { position } => position,
         GeometryValue::Circle { centre, .. } => centre,
         GeometryValue::Line { point, .. } => point,
-        GeometryValue::Pattern { .. } => panic!("the residual of a pattern geometry comes with task B.4"),
+        GeometryValue::Pattern { .. } | GeometryValue::Pattern2d { .. } => {
+            panic!("the residual of a pattern geometry comes with task B.4")
+        }
+        GeometryValue::Ellipse { .. } => panic!("the position (slot 169) of an ellipse comes with task B.3"),
     }
 }
 

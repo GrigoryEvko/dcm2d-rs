@@ -178,6 +178,58 @@ impl BondGeometry {
         if o1 != 0.0 { o1 + r } else { r }
     }
 
+    /// Apply offset 2 of the present state to a value: `DCM2_geometry::apply_tr_offset_2_to` (0x5b9560).
+    ///
+    /// The result is `o2 + v` if o2 ≠ 0.0 (thus also for a NaN o2), and `v` if not.
+    #[must_use]
+    pub fn apply_offset_2_to(&self, v: f64, ctx: &ViewContext) -> f64 {
+        let o2 = self.transform(ctx).offset_2;
+        if o2 != 0.0 { o2 + v } else { v }
+    }
+
+    /// The two values of a 2D pattern: slot 87, `DCM2_patt2d::patt2d_values(&v1, &v2, transformed)` (0x5b9720).
+    ///
+    /// The values (+392, +400). With `transformed` and a state other than 0, offset 1 of the present state goes into
+    /// the first value and offset 2 into the second value.
+    ///
+    /// # Panics
+    ///
+    /// If the geometry is not a 2D pattern.
+    #[must_use]
+    pub fn patt2d_values(&self, ctx: &ViewContext, transformed: bool) -> [f64; 2] {
+        let GeometryValue::Pattern2d { values, .. } = self.value else {
+            panic!(
+                "patt2d_values (slot 87) of a geometry that is not a 2D pattern: {:?}",
+                self.value
+            );
+        };
+        if transformed && ctx.state.0 != 0 {
+            [
+                self.apply_offset_1_to(values[0], ctx),
+                self.apply_offset_2_to(values[1], ctx),
+            ]
+        } else {
+            values
+        }
+    }
+
+    /// The two directions of a 2D pattern: slot 91, `DCM2_patt2d::patt2d_directions(&u1, &u2, true)` (0x5b07e0), that
+    /// is slot 172 (`direction(true, true)`) of the two reference geometries in the present view.
+    ///
+    /// # Panics
+    ///
+    /// If the geometry is not a 2D pattern.
+    #[must_use]
+    pub fn patt2d_directions(&self) -> [Vec2; 2] {
+        let GeometryValue::Pattern2d { directions, .. } = self.value else {
+            panic!(
+                "patt2d_directions (slot 91) of a geometry that is not a 2D pattern: {:?}",
+                self.value
+            );
+        };
+        directions
+    }
+
     /// The position in the present view: slot 169, `value(true)` (`DCM2_geometry::value`, 0x5b0f50).
     ///
     /// A point gives `point_value(true)` (0x5b7a20), a line gives `line_base_point(true)` (slot 51), and a circle

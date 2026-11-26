@@ -69,10 +69,15 @@ impl<F: Application> System<F> {
     /// (`check_for_bad_user_value`). The two slots of the linear pattern node are
     /// [`Self::linear_pattern_initialise_value`] and the empty `DCM2_pattern_node::check_for_bad_user_value`
     /// (0x7a5520). The two slots of the circular pattern node are `circular_pattern_initialise_value` (0x7a3fe0) and
-    /// `circular_check_for_bad_user_value` (0x79e5e0).
+    /// `circular_check_for_bad_user_value` (0x79e5e0). Slot 197 of a 2D pattern node is
+    /// `pattern_2d_initialise_after_constraints` (0x7a7810).
     pub(crate) fn initialise_after_constraints(&mut self, p: Id<Partition>) {
         let unknown = self.partitions[p].unknown;
         for g in nodes_of(&self.g_nodes, &self.g_lists, unknown) {
+            if self.g_nodes[g].pattern_2d.is_some() {
+                self.pattern_2d_initialise_after_constraints(g);
+                continue;
+            }
             if self.g_nodes[g].pattern.is_none() {
                 continue;
             }

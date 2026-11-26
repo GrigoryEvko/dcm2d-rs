@@ -302,8 +302,7 @@ pub trait GeometryOutput {
 /// [`crate::groups::Group::GeometryRead`] and [`crate::groups::Group::GeometryOutput`].
 ///
 /// The original has no default for these fields. An adapter sends "unregistered frustum function" for a null field,
-/// as [`GeometryRead`] does. The core has no ellipse yet. Thus [`Application`] does not include this trait, and the
-/// task that ports the ellipse adds it.
+/// as [`GeometryRead`] does. [`Application`] includes this trait (task B.3).
 pub trait Ellipses {
     /// Return the center of an ellipse. Field `ellipse_center` (6).
     fn ellipse_center(&self, g: AppPtr) -> [f64; 2];
@@ -327,8 +326,7 @@ pub trait Ellipses {
 /// The library reads or changes the help point or the help parameter of a dimension: the members of the groups
 /// [`crate::groups::Group::DimensionRead`] and [`crate::groups::Group::ValueOutput`] with no default.
 ///
-/// An adapter sends "unregistered frustum function" for a null field. The core calls no method of this trait yet.
-/// Thus [`Application`] does not include it, and the task that ports the first caller adds it.
+/// An adapter sends "unregistered frustum function" for a null field. [`Application`] includes this trait (task B.3).
 pub trait HelpParameters {
     /// Return the parameter of the help point of a dimension on a parametric geometry. Field `dimension_parameter`
     /// (74).
@@ -662,7 +660,7 @@ pub trait Patterns {
     }
 }
 
-/// All callback groups that the solver core calls. Each type that implements the nine traits implements this
+/// All callback groups that the solver core calls. Each type that implements the eleven traits implements this
 /// trait.
 pub trait Application:
     GeometryRead
@@ -674,6 +672,8 @@ pub trait Application:
     + Control
     + Equations
     + Patterns
+    + Ellipses
+    + HelpParameters
 {
 }
 
@@ -687,6 +687,8 @@ impl<T> Application for T where
         + Control
         + Equations
         + Patterns
+        + Ellipses
+        + HelpParameters
         + ?Sized
 {
 }

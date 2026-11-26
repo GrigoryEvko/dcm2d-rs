@@ -28,12 +28,14 @@ pub mod drag_radius;
 pub mod dynamic_root;
 pub mod e_node;
 pub mod edit;
+pub mod ellipse;
 pub mod equal_distance;
 pub mod equal_size;
 pub mod equations;
 pub mod erase;
 pub mod failure;
 pub mod g2;
+pub mod help_parameters;
 pub mod interface;
 pub mod jiggle;
 pub mod local_subdiagram;
@@ -465,6 +467,10 @@ pub struct System<F> {
     /// The split children, the markers, and the renormalised d nodes of the split-off steps (task B.5, part g). The
     /// port keeps them here, thus the nodes have no field for them. Refer to [`split_off`].
     pub split_nodes: split_off::SplitNodes,
+    /// The data of each `DCM2_patt2d_ext_d_node` (PATTERNED_2D, 26): the 2D pattern node (+312), the star (+320), and
+    /// the multipliers of the dimension data. The port keeps the data here, thus the d node has no field for it. Refer
+    /// to [`patterns::pattern_2d`].
+    pub patterned_2d: std::collections::HashMap<Id<DNode>, patterns::Patterned2dD>,
 }
 
 impl<F: Application> System<F> {
@@ -525,6 +531,7 @@ impl<F: Application> System<F> {
             e_owner: std::collections::HashMap::new(),
             minimum_d_nodes: std::collections::HashSet::new(),
             split_nodes: split_off::SplitNodes::default(),
+            patterned_2d: std::collections::HashMap::new(),
         }
     }
 }

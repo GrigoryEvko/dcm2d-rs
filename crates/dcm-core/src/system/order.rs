@@ -92,7 +92,12 @@ impl OrderNodes<Id<GNode>> for Facts<'_> {
             GeometryValue::Point { position } => position,
             GeometryValue::Line { point, .. } => point,
             GeometryValue::Circle { centre, .. } => centre,
-            GeometryValue::Pattern { .. } => unreachable!("a cached pattern value (task B.4)"),
+            GeometryValue::Pattern { .. } | GeometryValue::Pattern2d { .. } => {
+                unreachable!("a cached pattern value (task B.4)")
+            }
+            GeometryValue::Ellipse { .. } => {
+                panic!("the position of an ellipse in the order of a set comes with task B.3")
+            }
         }
     }
     fn relative_translation(&self, _: &Id<GNode>) -> Vec2 {

@@ -156,6 +156,7 @@ impl<F: Application> System<F> {
     ///
     /// If `g` is a pattern node and its class overrides `slot` with a function that has no port: task B.4.
     pub fn stop_at_pattern_node_slot(&self, g: Id<GNode>, slot: u16) {
+        self.stop_at_pattern_2d_slot(g, slot);
         if self.g_nodes[g].pattern.is_none() {
             return;
         }

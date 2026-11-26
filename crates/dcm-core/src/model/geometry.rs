@@ -8,8 +8,8 @@ use d3u::geom::Vec2;
 
 /// The values of one geometry, as the application gives them.
 ///
-/// This type covers the geometry of the first solves. The other geometry types (ellipses, curves, sets)
-/// come with task B.3.
+/// This type covers the points, the lines, the circles, the patterns, and the ellipses. The curves and the sets come
+/// with tasks B.3 and B.5.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum GeometryValue {
     /// A point: `DCM_point_point`.
@@ -45,5 +45,25 @@ pub enum GeometryValue {
         value: f64,
         /// The sense (slot 96, `pattern_sense`): +424 of a circular pattern, and 1 for a linear pattern
         sense: i32,
+    },
+    /// An ellipse (`DCM2_ellipse`, type 3): `DCM_ellipse_center`, `DCM_ellipse_direction`,
+    /// `DCM_ellipse_major_radius`, and `DCM_ellipse_minor_radius` (notes section 123.2).
+    Ellipse {
+        /// The centre (+536)
+        centre: Vec2,
+        /// The major direction (+552), normalised
+        direction: Vec2,
+        /// The major radius (+568)
+        major_radius: f64,
+        /// The minor radius (+576)
+        minor_radius: f64,
+    },
+    /// A 2D pattern (the type 25): the internal fields of `DCM2_patt2d`. The application gives no value.
+    Pattern2d {
+        /// The two values (+392, +400) with no transform
+        values: [f64; 2],
+        /// The directions of the two references in the present view: slot 172 (`direction(true, true)`) of the
+        /// geometries +416 and +424. The original reads them at each call of `patt2d_directions` (slot 91, 0x5b07e0).
+        directions: [Vec2; 2],
     },
 }

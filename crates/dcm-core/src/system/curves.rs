@@ -1,9 +1,9 @@
 //! The entries of the splines and of the help parameters: `DCM_add_spline_g`, `DCM_help_parameter`,
 //! `DCM_help_parameters`, and `DCM_spline_evaluator`.
 //!
-//! The port has no splines and no help parameters yet (task B.3). Each entry stops with a panic that names the C
-//! function and its address. The notes give the subsystem in section 123. An ellipse enters through `add_g`, and the
-//! port stops later, at its first use of an ellipse.
+//! The port has no splines yet (task B.3). Each spline entry stops with a panic that names the C function and its
+//! address. The notes give the subsystem in section 123. An ellipse enters through `add_g` (refer to
+//! [`super::ellipse`]).
 
 use dcm_frustum::app::Application;
 use dcm_types::AppPtr;
@@ -30,19 +30,6 @@ fn not_ported(function: &str, address: u32) -> ! {
 }
 
 impl<F: Application> System<F> {
-    /// `DCM_add_g(ds, ap)` of an ellipse (`dimension_system::add_g`, 0x39ca60), after `g_identify` gives 3: the
-    /// `DCM2_ellipse` (constructor
-    /// 0x43e210) reads `ellipse_center`, `ellipse_direction`, `ellipse_major_radius`, and `ellipse_minor_radius`
-    /// (`update_system_geometry`, 0x43f320).
-    ///
-    /// # Panics
-    ///
-    /// Always: the port has no ellipses yet (task B.3).
-    pub(crate) fn add_ellipse_g(&mut self, ap: AppPtr) -> ! {
-        let _ = ap;
-        not_ported("DCM_add_g of an ellipse", 0x39_ca60)
-    }
-
     /// `DCM_add_spline_g(ds, ap, data, status)` (0x39a6c0): a B-spline from a `DCM_bs_data`,
     /// `DCM2_idim_sys_manager::add_spline_g` (0x68c7b0) and `DCM2_idimension_system::add_spline_g` (0x99f8d0).
     ///
@@ -54,15 +41,19 @@ impl<F: Application> System<F> {
         not_ported("DCM_add_spline_g", 0x39_a6c0)
     }
 
-    /// `DCM_help_parameter(ds, g, d)` (0x39ab00): the help parameter of `d` on `g`, slot 197 of the d node
-    /// (`DCM2_d_node::enquire_help_parameter`, 0x3fefd0).
+    /// `DCM_help_parameter(ds, g, d)` (0x39ab00): the help parameter of `d` on `g`. The manager (0x692b30) calls slot
+    /// 197 of the d node (`DCM2_d_node::enquire_help_parameter`, refer to [`Self::enquire_help_parameter`]). Then the
+    /// C++ method converts the value with `DCM2_internal_to_external_parameter_conversion` (0x6992e0), which changes
+    /// it only with a PGM: the port has no PGM. O(1).
     ///
     /// # Panics
     ///
-    /// Always: the port has no help parameters yet (task B.3).
-    pub fn help_parameter(&mut self, g: Id<GNode>, d: HelpDimension) -> ! {
-        let _ = (g, d);
-        not_ported("DCM_help_parameter", 0x39_ab00)
+    /// For an r node (a CURVE_LENGTH, task B.3), and for an end with no help parameter.
+    pub fn help_parameter(&mut self, g: Id<GNode>, d: HelpDimension) -> f64 {
+        match d {
+            HelpDimension::D(d) => self.enquire_help_parameter(d, g),
+            HelpDimension::R(_) => not_ported("DCM_help_parameter of an r node", 0x39_ab00),
+        }
     }
 
     /// `DCM_help_parameters(ds, d, values)` (0x39ab10): the two help parameters of `d`,

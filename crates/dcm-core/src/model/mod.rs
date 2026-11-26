@@ -25,6 +25,7 @@ pub mod arena;
 pub mod dimension;
 pub mod geometry;
 pub mod heap;
+pub mod help_parameter;
 pub mod kinds;
 pub mod list;
 pub mod status;

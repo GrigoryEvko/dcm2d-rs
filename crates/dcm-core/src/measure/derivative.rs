@@ -61,7 +61,10 @@ impl NumericGeometry {
                     2
                 }
             }
-            GeometryValue::Pattern { .. } => panic!("a numeric pattern geometry comes with task B.4"),
+            GeometryValue::Pattern { .. } | GeometryValue::Pattern2d { .. } => {
+                panic!("a numeric pattern geometry comes with task B.4")
+            }
+            GeometryValue::Ellipse { .. } => panic!("a numeric ellipse geometry comes with task B.3"),
         }
     }
 }
@@ -546,7 +549,10 @@ mod tests {
                     }
                 }
             }
-            GeometryValue::Pattern { .. } => panic!("a numeric pattern geometry comes with task B.4"),
+            GeometryValue::Pattern { .. } | GeometryValue::Pattern2d { .. } => {
+                panic!("a numeric pattern geometry comes with task B.4")
+            }
+            GeometryValue::Ellipse { .. } => panic!("a numeric ellipse geometry comes with task B.3"),
         };
         out
     }

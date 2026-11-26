@@ -1,9 +1,10 @@
 //! The C functions of the splines and of the help parameters: `DCM_add_spline_g`, `DCM_help_parameter`,
 //! `DCM_help_parameters`, and `DCM_spline_evaluator`.
 //!
-//! The core has no splines and no help parameters (task B.3): each of these core entries panics. [`with_system`]
-//! catches the panic, the system becomes failed, and the function gives its failure value. Thus a scenario of the
-//! oracle with such a call stops in the same step on the port and on this library.
+//! `DCM_help_parameter` gives the help parameter of a d node on an ellipse. The core has no splines and no
+//! `help_parameters` (task B.3): each of these core entries panics. [`with_system`] catches the panic, the system
+//! becomes failed, and the function gives its failure value. Thus a scenario of the oracle with such a call stops in
+//! the same step on the port and on this library.
 
 use core::ffi::{c_int, c_void};
 use core::ptr::null_mut;
