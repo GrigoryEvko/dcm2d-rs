@@ -13,7 +13,7 @@
 //!   `run_multiple_tasks` (refer to [`Control::run_multiple_tasks`]). Thus an application keeps
 //!   its changed state behind a lock.
 //!
-//! The library does not read the C result of 72 callbacks (measured on Linux and Windows:
+//! The library does not read the C result of 62 callbacks (measured on Linux and Windows:
 //! no read of `eax`, `rax`, or `xmm0` after the call). These methods return `()`.
 
 use core::ffi::{CStr, c_void};
