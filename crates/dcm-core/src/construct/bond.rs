@@ -47,6 +47,8 @@ pub struct BondGlobals {
     pub root_writes: bool,
     /// The state of the reads and writes of the geometry
     pub view: ViewContext,
+    /// The byte "correct s indices required" at g2 globals +8: the s index functions read it
+    pub correct_s_indices: bool,
 }
 
 /// The data of one bond: `DCM2_bond_data`. Each field gives its offset.
@@ -675,6 +677,30 @@ impl BondData {
             }
         }
     }
+
+    /// Load a new partner: `DCM2_bond_data::load_geom_f(DCM2_geometry *f)` (0x2be8d0).
+    ///
+    /// The geometry goes to +8. A geometry with no position (no bit of 0xF847F) sets the stored value of the
+    /// partner (+192) to (0, 0).
+    pub fn load_geom_f(&mut self, f: BondGeometry) {
+        self.fixed = Some(f);
+        if f.type_bit() & POSITION_TYPE_BITS == 0 {
+            self.stored_value_f = Vec2::ZERO;
+        }
+    }
+
+    /// Return `true` if the list of the support relationships of this bond has an entry for `other` with the type
+    /// `kind`: `DCM2_bond_data::support_relationship(other, kind, null)` (0x2beff0).
+    ///
+    /// The original keeps the list at +304 (the entries) and +312 (the count). Only `add_support_relationship`
+    /// (0x2bed50, 0x2bee90) adds an entry. In the s index of a node, `DCM2_g_node::add_support_relationships`
+    /// (0x904cf0) calls it, and only with the g2 globals byte +8 (correct s indices). The port stops at that call
+    /// (task K.5), thus the list is empty and the result is `false`.
+    #[must_use]
+    pub fn support_relationship(&self, other: &Self, kind: ConstraintKind) -> bool {
+        let _ = (other, kind);
+        false
+    }
 }
 
 #[cfg(test)]
@@ -698,6 +724,7 @@ pub(crate) mod tests {
                 epsilon: 10.0 * f64::EPSILON,
                 renorm: false,
             },
+            correct_s_indices: false,
         }
     }
 
