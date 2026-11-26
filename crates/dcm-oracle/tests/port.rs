@@ -123,6 +123,9 @@ macro_rules! port_tests {
 
 port_tests!(
     comsol_drag,
+    g7_two_points_directed_mode,
+    g7_two_points_statuses_mode,
+    g7_two_points_worst_partial,
     k3b_centre_order,
     k3b_fixed_order,
     k3b_point_at_fixed_centre,
