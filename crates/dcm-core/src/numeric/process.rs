@@ -326,7 +326,9 @@ impl<F: Application> System<F> {
     ///    an angle unknown comes from the angle array. Slot 432 of each row gives 1, and slot 272 gives 0 unknowns.
     /// 8. The scale row is not necessary if the scaling freedom is fixed, if m ≥ n, or if
     ///    [`Self::scale_row_allowed`] gives `false`. Last, s = max(m, n), and
-    ///    `initialise_variables` (0x75ee70) calls slot 2072 of each member, which is empty.
+    ///    `initialise_variables` (0x75ee70) calls the vtable offset 2072 of each member, which is empty: 0x5e8270 for
+    ///    the base `DCM2_g_node` and a pattern star, and `DCM2_pattern_node::initialise_variable` (0x79d990, one `ret`) for
+    ///    a linear pattern (measured with `gdb` in the vtables of the loaded library).
     ///
     /// # Panics
     ///
