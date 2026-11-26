@@ -960,13 +960,18 @@ impl<F: Application> System<F> {
     ///
     /// `adjust_compute` (0x266750) moves a node to a pattern centre. A plain node has no pattern.
     ///
+    /// An EQUAL_RADIUS (12) support is not a positioning support: `equal_radius_support` sets the radius,
+    /// and its status goes into the worse status of the radii (v9).
+    ///
     /// # Panics
     ///
-    /// For the radius types 12, 44, 45, and 75 (tasks G.7 and B.3), the type 71 (task B.3), and for three or four
-    /// positioning bonds (tasks G.7 and B.3).
+    /// For the radius types 44, 45, and 75 (task B.3), the type 71 (task B.3), and for three or four positioning
+    /// bonds (tasks G.7 and B.3).
     pub fn compute_root(&mut self, g: Id<GNode>, supports: &[Id<Bond>], prop: bool) -> TStatus {
         let not_variable_circle = !self.a_variable_circle(g);
         let mut partners = TStatus::Exact;
+        // v9 of the decompiled text: the worse status of the radius supports.
+        let mut radii = TStatus::Exact;
         let mut positioning: Vec<Id<Bond>> = Vec::with_capacity(4);
         for &h in supports {
             let d = &self.d_nodes[self.bonds[h].d_node];
@@ -975,7 +980,13 @@ impl<F: Application> System<F> {
             }
             let kind = d.kind.0;
             match kind {
-                12 | 44 | 45 | 75 => not_ported("the radius types of compute_root", 0x8f_e870, "G.7"),
+                12 => {
+                    let partner = self.partner(h);
+                    radii = self.equal_radius_support(g, partner).worse(radii);
+                    partners = partners.worse(self.t_status(partner));
+                    continue;
+                }
+                44 | 45 | 75 => not_ported("the radius types of compute_root", 0x8f_e870, "B.3"),
                 71 => not_ported("compute_from_t_value of compute_root", 0x8f_e870, "B.3"),
                 _ => {}
             }
@@ -990,7 +1001,7 @@ impl<F: Application> System<F> {
             }
             partners = partners.worse(self.t_status(self.partner(h)));
         }
-        let supports_status = partners.worse(TStatus::Exact);
+        let supports_status = partners.worse(radii);
         if positioning.len() > 2 && self.g_nodes[g].resolvable_type == 31 {
             return TStatus::Failed;
         }
@@ -1370,5 +1381,6 @@ impl<F: Application> System<F> {
 }
 
 mod circles;
+mod equal_radius;
 #[cfg(test)]
 mod tests;
