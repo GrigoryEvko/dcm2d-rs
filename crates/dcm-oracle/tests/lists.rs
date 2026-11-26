@@ -382,6 +382,7 @@ const CASES: &[Case] = &[
     ("b4_equal_radius", 3, &RE_EVALUATE, [None, None]),
     ("b4_midpoint_points", 3, &PRE_PROCESS, [None, None]),
     ("b4_midpoint_lines", 3, &PRE_PROCESS, [None, None]),
+    ("b4_midpoint_points", 3, &PRE_RESOLVE, [None, None]),
 ];
 
 /// One probe of [`CASES`]: the file, the number of steps, the probe steps, and the first points for the lists and
