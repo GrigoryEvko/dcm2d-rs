@@ -65,6 +65,8 @@ name = "dcm-capi"
 version = "0.1.0"
 dependencies = [
  "dcm",
+ "dcm-core",
+ "dcm-frustum",
  "dcm-types",
 ]
 
@@ -116,6 +118,7 @@ name = "dcm-oracle"
 version = "0.1.0"
 dependencies = [
  "d3u",
+ "dcm-capi",
  "dcm-core",
  "dcm-frustum",
  "dcm-matrix",

@@ -1,0 +1,275 @@
+//! The callback path of the C interface: the application pointers in the callbacks, the node pointers of
+//! `DCM_erased_node`, `DCM_application_pointer`, the messages of the registration, and the fallback of `DCM_abort_dcm`
+//! to the deprecated `DCM_abort`.
+//!
+//! The scenarios of the oracle (`crates/dcm-oracle/tests/capi.rs`) compare the full logs of the C interface with the
+//! original. They do not read `DCM_application_pointer`, and they register neither `abort` nor `debug_message`. These
+//! tests do.
+
+use std::cell::RefCell;
+use std::ffi::{CStr, c_char, c_int, c_longlong, c_void};
+use std::sync::Mutex;
+use std::sync::atomic::Ordering;
+
+use dcm_capi::edit::{DCM_add_d, DCM_add_g, DCM_fix};
+use dcm_capi::globals::DCM_application_pointer;
+use dcm_capi::query::DCM_set_option;
+use dcm_capi::solve::DCM_re_evaluate;
+use dcm_capi::system::{
+    DCM_delete_dimension_system, DCM_dimension_system1, DCM_dimension_system3, DCM_register_frustum_functions,
+};
+use dcm_types::enums::Option as DcmOption;
+use dcm_types::ffi;
+
+/// The tests change the process-wide `DCM_application_pointer`, thus they run one at a time.
+static SERIAL: Mutex<()> = Mutex::new(());
+
+/// The first application pointer of the tests.
+const APP_BASE: usize = 0x7a00_0000;
+
+thread_local! {
+    /// The callbacks of the current test, in sequence
+    static LOG: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+}
+
+/// Add a line to the log of this thread.
+fn record(line: String) {
+    LOG.with(|log| log.borrow_mut().push(line));
+}
+
+/// Return the log of this thread and clear it.
+fn take_log() -> Vec<String> {
+    LOG.with(|log| std::mem::take(&mut *log.borrow_mut()))
+}
+
+/// Return the application pointer with the number `id`.
+fn app(id: usize) -> *mut c_void {
+    std::ptr::without_provenance_mut(APP_BASE + id * 16)
+}
+
+/// Return the number of an application pointer, or `usize::MAX` for a different pointer.
+fn id(pointer: *mut c_void) -> usize {
+    pointer
+        .addr()
+        .checked_sub(APP_BASE)
+        .map_or(usize::MAX, |offset| offset / 16)
+}
+
+/// Return the text of a C string of the library.
+///
+/// # Safety
+///
+/// `text` must point to a zero-terminated text.
+unsafe fn text(text: *const c_char) -> String {
+    // SAFETY: the caller guarantees a zero-terminated text.
+    unsafe { CStr::from_ptr(text) }.to_string_lossy().into_owned()
+}
+
+/// `DCM_g_identify`: each geometry is a point.
+unsafe extern "C" fn g_identify(_: *mut c_void) -> ffi::DCM_g_type {
+    ffi::DCM_g_type::DCM_POINT
+}
+
+/// `DCM_point_point`: the point 1 is at (0, 0), and each other point is at (3, 4).
+unsafe extern "C" fn point_point(values: *mut f64, g: *mut c_void) {
+    let point = if id(g) == 1 { [0.0, 0.0] } else { [3.0, 4.0] };
+    // SAFETY: the library gives room for two values.
+    unsafe { values.copy_from_nonoverlapping(point.as_ptr(), 2) };
+}
+
+/// `DCM_dimension_type`: each dimension is a distance.
+unsafe extern "C" fn dimension_type(_: *mut c_void) -> ffi::DCM_d_type {
+    ffi::DCM_d_type::DCM_DISTANCE
+}
+
+/// `DCM_dimension_value`: each distance is 10.
+unsafe extern "C" fn dimension_value(_: *mut c_void) -> f64 {
+    10.0
+}
+
+/// `DCM_dimension_point`: no help point.
+unsafe extern "C" fn dimension_point(_: *mut f64, _: *mut c_void, _: *mut c_void) -> c_longlong {
+    0
+}
+
+/// `DCM_transform`: record the geometry and the value of `DCM_application_pointer` during the call.
+unsafe extern "C" fn transform(_: *mut f64, g: *mut c_void) {
+    let global = DCM_application_pointer.load(Ordering::Relaxed);
+    record(format!("transform {} global {}", id(g), id(global)));
+}
+
+/// `DCM_erased_node`: record the node type, the node pointer, and the application pointer.
+unsafe extern "C" fn erased_node(kind: ffi::DCM_node_type, node: *mut c_void, pointer: *mut c_void) {
+    record(format!("erased {} {:#x} {}", kind.0, node.addr(), id(pointer)));
+}
+
+/// `DCM_integration_debug_message`: record the system pointer, the type, and the two texts.
+unsafe extern "C" fn integration_debug_message(
+    ds: *mut c_void,
+    kind: ffi::DCM_debug_message_type,
+    text1: *const c_char,
+    text2: *const c_char,
+) {
+    // SAFETY: the library gives zero-terminated texts.
+    let (text1, text2) = unsafe { (text(text1), text(text2)) };
+    record(format!("message {} {} {text1} / {text2}", id(ds), kind.0));
+}
+
+/// `DCM_debug_message`: record the type and the two texts.
+unsafe extern "C" fn debug_message(kind: ffi::DCM_debug_message_type, text1: *const c_char, text2: *const c_char) {
+    // SAFETY: the library gives zero-terminated texts.
+    let (text1, text2) = unsafe { (text(text1), text(text2)) };
+    record(format!("debug {} {text1} / {text2}", kind.0));
+}
+
+/// `DCM_abort_dcm`: record the system pointer, and do not stop.
+unsafe extern "C" fn abort_dcm(ds: *mut c_void) -> c_longlong {
+    record(format!("abort_dcm {:#x}", ds.addr()));
+    0
+}
+
+/// `DCM_abort`: record the call, and do not stop.
+unsafe extern "C" fn abort() -> c_int {
+    record("abort".to_owned());
+    0
+}
+
+/// Return the table of the geometry and dimension callbacks, the transform, and the erase.
+fn base_table() -> ffi::DCM_frustum_functions {
+    ffi::DCM_frustum_functions {
+        g_identify: Some(g_identify),
+        point_point: Some(point_point),
+        dimension_type: Some(dimension_type),
+        dimension_value: Some(dimension_value),
+        dimension_point: Some(dimension_point),
+        transform: Some(transform),
+        erased_node: Some(erased_node),
+        ..ffi::DCM_frustum_functions::default()
+    }
+}
+
+/// Add the points 1 and 2 and the distance 3 to `ds`, fix the point 1, and solve. Return the three node pointers.
+///
+/// # Safety
+///
+/// `ds` must be a live system of the C interface with the callbacks of [`base_table`].
+unsafe fn two_points(ds: *mut ffi::dimension_system) -> [*mut c_void; 3] {
+    // SAFETY: the caller guarantees a live system. Each node pointer comes from this system.
+    unsafe {
+        let g1 = DCM_add_g(ds, app(1));
+        let g2 = DCM_add_g(ds, app(2));
+        let d = DCM_add_d(ds, app(3), g1, g2);
+        assert!(!g1.is_null() && !g2.is_null() && !d.is_null());
+        DCM_fix(ds, g1);
+        DCM_re_evaluate(ds, 1);
+        [g1.cast(), g2.cast(), d.cast()]
+    }
+}
+
+#[test]
+fn the_callbacks_get_the_pointers_of_the_application() {
+    let _serial = SERIAL.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    take_log();
+    let ds = DCM_dimension_system1(app(0));
+    // The constructor writes the application pointer, and it does not write the previous value again.
+    assert_eq!(DCM_application_pointer.load(Ordering::Relaxed), app(0));
+    let before = app(99);
+    DCM_application_pointer.store(before, Ordering::Relaxed);
+    let mut table = base_table();
+    // SAFETY: `ds` is live, the table has 976 bytes, and each function has the signature of its field.
+    let [g1, g2, d] = unsafe {
+        assert_eq!(DCM_register_frustum_functions(ds, &raw mut table), 1);
+        two_points(ds)
+    };
+    // Each call writes the previous value again at its end.
+    assert_eq!(DCM_application_pointer.load(Ordering::Relaxed), before);
+    assert_eq!(take_log(), ["transform 2 global 0"]);
+    // SAFETY: `ds` is live, and the test does not use it after the call.
+    unsafe { DCM_delete_dimension_system(ds) };
+    assert_eq!(DCM_application_pointer.load(Ordering::Relaxed), before);
+    // The delete erases the d node, then the points in the reverse order of the add, with the pointers of the add.
+    assert_eq!(
+        take_log(),
+        [
+            format!("erased 1 {:#x} 3", d.addr()),
+            format!("erased 0 {:#x} 2", g2.addr()),
+            format!("erased 0 {:#x} 1", g1.addr()),
+        ]
+    );
+}
+
+#[test]
+fn a_null_application_pointer_gives_the_address_of_the_system() {
+    let _serial = SERIAL.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    take_log();
+    let ds = DCM_dimension_system1(std::ptr::null_mut());
+    assert_eq!(DCM_application_pointer.load(Ordering::Relaxed), ds.cast::<c_void>());
+    let mut table = ffi::DCM_frustum_functions {
+        abort_dcm: Some(abort_dcm),
+        ..base_table()
+    };
+    // SAFETY: `ds` is live, the table has 976 bytes, and each function has the signature of its field.
+    unsafe {
+        DCM_register_frustum_functions(ds, &raw mut table);
+        DCM_set_option(ds, DcmOption::AbortOn.into());
+        two_points(ds);
+        DCM_delete_dimension_system(ds);
+    }
+    let log = take_log();
+    let expected = format!("abort_dcm {:#x}", ds.addr());
+    assert!(log.contains(&expected), "{log:?}");
+}
+
+#[test]
+fn the_registration_sends_the_messages_of_the_original() {
+    let _serial = SERIAL.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    take_log();
+    // A NaN resolution gives the fallback resolutions, and the registration tells the application.
+    let ds = DCM_dimension_system3(f64::NAN, 1.0, app(0));
+    let mut table = ffi::DCM_frustum_functions {
+        abort_dcm: Some(abort_dcm),
+        abort: Some(abort),
+        integration_debug_message: Some(integration_debug_message),
+        debug_message: Some(debug_message),
+        ..base_table()
+    };
+    // SAFETY: `ds` is live, the table has 976 bytes, and each function has the signature of its field.
+    unsafe {
+        assert_eq!(DCM_register_frustum_functions(ds, &raw mut table), 1);
+        DCM_delete_dimension_system(ds);
+    }
+    let log = take_log();
+    assert_eq!(
+        log[..3],
+        [
+            "message 0 1 equivalent functions registered / abort_dcm hides deprecated function abort",
+            "message 0 1 equivalent functions registered / integration_debug_message hides deprecated function \
+             debug_message",
+            "message 0 2 invalid resolutions / Using default resolutions res_linear = 1e-08, size = 1000",
+        ]
+    );
+}
+
+#[test]
+fn abort_dcm_with_no_function_calls_the_deprecated_abort() {
+    let _serial = SERIAL.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    take_log();
+    let ds = DCM_dimension_system1(app(0));
+    let mut table = ffi::DCM_frustum_functions {
+        abort: Some(abort),
+        debug_message: Some(debug_message),
+        ..base_table()
+    };
+    // SAFETY: `ds` is live, the table has 976 bytes, and each function has the signature of its field.
+    unsafe {
+        DCM_register_frustum_functions(ds, &raw mut table);
+        DCM_set_option(ds, DcmOption::AbortOn.into());
+        two_points(ds);
+        DCM_delete_dimension_system(ds);
+    }
+    let log = take_log();
+    assert!(log.iter().any(|line| line == "abort"), "{log:?}");
+    assert!(!log.iter().any(|line| line.starts_with("abort_dcm")), "{log:?}");
+    // With only `debug_message`, no registration message goes to the application.
+    assert!(!log.iter().any(|line| line.starts_with("debug")), "{log:?}");
+}
