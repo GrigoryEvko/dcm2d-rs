@@ -386,8 +386,8 @@ fn probe(oracle: &Oracle, functions: &PartitionSteps, file: &str, solve: usize, 
 ///
 /// In `s5_add_d3_stub`, the axis 3 of the SYMMETRIC 10 is free. After `resolve_geometries`, the resolved list is
 /// [1, 2, 0, 3]: the two points, the star, and the axis. No symmetric pair occurs. The point 1 keeps no active bond,
-/// the point 2 keeps the bond of the distance 11, the star keeps the bonds of the two ends, and the axis keeps its star
-/// bond. The compute of the point 2 then uses the symmetric axis of `support_propagation_transform` (0x2f8f10).
+/// the point 2 keeps the bond of the distance 11, the star keeps two of its three bonds active, and the axis keeps its
+/// star bond. The compute of the point 2 then uses the symmetric axis of `support_propagation_transform` (0x2f8f10).
 const CASES: &[Case] = &[
     ("b4_symmetric_points", 3, &PRE_PROCESS, [None, None]),
     ("b4_symmetric_points", 3, &PRE_RESOLVE, [None, None]),

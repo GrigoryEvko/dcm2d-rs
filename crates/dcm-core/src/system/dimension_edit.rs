@@ -475,7 +475,8 @@ impl<F: Application> System<F> {
     /// The full refresh asks, in this order and only with their flag bits: `directed_distance`, `dd_alignment`,
     /// `dimension_alignment`, `tangent_alignment`, `dimension_rigid`, `dimension_half_space`, `normal_alignment`, and
     /// `dimension_value`. The refresh that is not full asks only `dimension_value`. The half spaces need two ends,
-    /// thus an r node never asks for them.
+    /// thus an r node never asks for them. A SYMMETRIC (the type 9) asks `symmetry_alignment` in place of
+    /// `dimension_alignment` (refer to [`Self::symmetry_alignment_of`]).
     pub(crate) fn update_data_cache(&mut self, v: VNode, full: bool) {
         let (ad, t) = match v {
             VNode::D(d) => (self.d_nodes[d].app, self.d_nodes[d].kind.0),
