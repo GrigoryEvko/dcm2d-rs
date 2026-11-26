@@ -19,7 +19,7 @@ impl GeometrySolver {
     /// The type of the geometry of the solver (+1672), or `None` for a null pointer.
     ///
     /// [`SolverGeometry::Moving`] reads the type of the geometry that moves in bond 0.
-    fn geometry_kind(&self) -> Option<GeometryKind> {
+    pub(super) fn geometry_kind(&self) -> Option<GeometryKind> {
         match &self.geometry {
             SolverGeometry::None => None,
             SolverGeometry::Moving => self.bonds.first().and_then(|b| b.moving).map(|g| g.kind),

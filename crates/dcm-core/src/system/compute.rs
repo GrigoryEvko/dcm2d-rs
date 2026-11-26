@@ -168,7 +168,8 @@ impl<F: Application> System<F> {
     /// The globals of a bond: the manager globals and the g2 globals of the geometry (`globals_seed`, 0x2beb30).
     ///
     /// The byte g2 +9 (`renorm`) is 0 after the constructor of the g2 globals (0x5a63d0). The byte g2 +138 permits
-    /// the root writes. The slice keeps it in [`super::Globals::root_writes`].
+    /// the root writes. The slice keeps it in [`super::Globals::root_writes`]. The byte g2 +8 is
+    /// [`super::Globals::correct_s_indices_required`].
     #[must_use]
     pub fn bond_globals(&self) -> BondGlobals {
         let r = &self.globals.resolutions;
@@ -185,6 +186,7 @@ impl<F: Application> System<F> {
                 epsilon: r.relative,
                 renorm: false,
             },
+            correct_s_indices: self.globals.correct_s_indices_required,
         }
     }
 
@@ -193,7 +195,7 @@ impl<F: Application> System<F> {
     /// # Panics
     ///
     /// If the geometry has no cached value.
-    fn bond_geometry(&self, g: Id<GNode>) -> BondGeometry {
+    pub(super) fn bond_geometry(&self, g: Id<GNode>) -> BondGeometry {
         let geometry = &self.g_nodes[g].geometry;
         BondGeometry {
             kind: geometry.kind,
