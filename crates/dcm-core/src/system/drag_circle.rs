@@ -307,6 +307,37 @@ mod tests {
     }
 
     #[test]
+    fn the_result_2_gives_the_depths_and_the_reset_erases_the_temporary_nodes() {
+        let (mut s, circle, partner) = dragged_circle();
+        let p = s.partition_of(circle);
+        let (unknown, unresolved) = (s.partitions[p].unknown, s.partitions[p].unresolved);
+        assert_eq!(s.unfix_circle_position(circle, true, unknown), 1);
+        let point = nodes_of(&s.g_nodes, &s.g_lists, unknown)
+            .into_iter()
+            .find(|&g| s.g_nodes[g].concentric_circle == Some(circle))
+            .expect("the concentric point");
+        // As after the second `resolve_more`: each node is in the unresolved list.
+        for g in nodes_of(&s.g_nodes, &s.g_lists, unknown) {
+            move_to_list(&mut s.g_nodes, &mut s.g_lists, g, Some(unresolved), None);
+        }
+        assert_eq!(s.unfix_circle_position(circle, true, unknown), 2);
+        // The measured depth 3: the count 2 of the unknown list plus 1.
+        s.last_unfix_depths(p, &[]);
+        assert_eq!((s.g_nodes[partner].depth, s.g_nodes[point].depth), (3, 3));
+        // An earlier drag gets `set_depth(1)`, which goes through the CONCENTRIC to the concentric point.
+        s.g_nodes[circle].depth = -1;
+        s.last_unfix_depths(p, &[circle]);
+        let depths = |s: &System<TestApp>| [circle, point, partner].map(|g| s.g_nodes[g].depth);
+        assert_eq!(depths(&s), [1, 1, 3]);
+        // The reset erases the CONCENTRIC of the concentric point, the concentric point, and the partner, as the
+        // original does.
+        s.reset_with(p, false, true, true, false);
+        assert!(!s.g_nodes.contains(point) && !s.g_nodes.contains(partner));
+        assert!(s.d_lists[s.partitions[p].system_dimensions].is_empty());
+        assert_eq!(s.drag_partner_bond(circle, ConstraintKind::CONCENTRIC), None);
+    }
+
+    #[test]
     fn unfix_circle_position_without_last_releases_the_partner_at_once() {
         let (mut s, circle, partner) = dragged_circle();
         let unknown = s.partitions[s.partition_of(circle)].unknown;

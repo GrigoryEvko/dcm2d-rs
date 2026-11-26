@@ -592,8 +592,9 @@ impl<F: Application> System<F> {
     /// `DCM2_idimension_system::dragged_geometry_result(option, null, null, null, false)` (0x438550). O(n) in the
     /// drags.
     ///
-    /// The first drag with `drag_failed` gives `DCM_DRAG_FAILED`. `drag_failed` (0x42f8f0) is true for a node with a
-    /// status of 10 or less and no parent. A point or a line has no radius drag.
+    /// The first drag with `drag_failed` gives `DCM_DRAG_FAILED`. `DCM2_g_node::drag_failed` (0x431580, measured in
+    /// `c8_circle_tangent_lines`) is true for a node with a status of 10 or less and no parent. A point or a line has no
+    /// radius drag.
     ///
     /// # Panics
     ///
@@ -605,7 +606,7 @@ impl<F: Application> System<F> {
             let kind = self.geometry(g).kind.0;
             assert!(
                 matches!(kind, 0 | 1),
-                "drag_radius in drag_failed (0x42f8f0) of the geometry type {kind} comes with task K.5"
+                "drag_radius in drag_failed (0x431580) of the geometry type {kind} comes with task K.5"
             );
             if self.s_status(g) <= 10 {
                 return DraggingResult::Failed;
