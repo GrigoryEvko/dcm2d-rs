@@ -15,6 +15,19 @@
 //!
 //! COMSOL calls `status(p_node *)` on each new p node with no null test (`CGParameter::addRemoveDcmEntities`, BCH
 //! 0x7fdc0), and the manager (0x692990) reads the node. Thus COMSOL makes p nodes only on curves.
+//!
+//! The records `e2_equal_parameter` and `e2_p_node_term` give these facts on an ellipse (measured):
+//!
+//! - `DCM_parameter_node` gives a p node with no callback, and `DCM_status_p` gives 0.
+//! - `DCM_add_dp` gives a d node with no callback for two p nodes on one ellipse, and null for two ellipses.
+//! - After the solve, the d node has the status 11 (`D_SOLVED`), and the two p nodes have the status 11
+//!   (`G_UNDER_DEFINED`): the two points can move together along the ellipse. `DCM_constraint_balance` counts the d
+//!   node as one constraint.
+//! - `DCM_fix_p` makes the status of the p node 1 (`G_FIXED`). After the next solve, the other p node has the status
+//!   10 (`G_WELL_DEFINED`).
+//! - `DCM_erase_p` sends `erased_node(5, p, ap)`. The delete of the system sends it first for each remaining p node.
+//! - `DCM_add_p_to_e` gives 1 for a non-linear equation with no callback, and also 1 for a linear equation, with one
+//!   `equation_constant_value`. A second add removes the term and gives 0.
 
 use dcm_frustum::app::Application;
 use dcm_types::AppPtr;
