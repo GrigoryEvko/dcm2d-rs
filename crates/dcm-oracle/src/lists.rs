@@ -223,10 +223,12 @@ pub unsafe fn original_system_lists(
         .collect()
 }
 
-/// Return the scenario id of a g node of the port, or [`NO_ID`]. A split child gives [`NO_ID`], as in the original:
-/// its copy geometry has the application pointer of its parent, but the child is not a node of the scenario.
+/// Return the scenario id of a g node of the port, or [`NO_ID`]. A split child and a part child give [`NO_ID`], as in
+/// the original: the geometry of the child has the application pointer of its parent, but the child is not a node of
+/// the scenario.
 fn port_g_id(system: &System<PortApp>, g: Id<GNode>) -> u32 {
-    if system.g_nodes[g].original.is_some() {
+    let node = &system.g_nodes[g];
+    if node.original.is_some() || node.part_parent.is_some() {
         return NO_ID;
     }
     let app = system.geometry(g).app;
