@@ -276,7 +276,8 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For the modes 4 and 5 (the geometry tests), and for two lines (task B.5).
+    /// For the modes 4 and 5 (the geometry tests), and for two lines that are not parallel without `translation`
+    /// (`fixed_direction`, task B.5).
     #[must_use]
     pub fn split_splittable_with(&self, a: Id<GNode>, b: Id<GNode>, translation: bool, a3: bool) -> bool {
         if self.split_splitting_equivalent(a, b) || self.split_never_splittable(a) || self.split_never_splittable(b) {
@@ -292,8 +293,10 @@ impl<F: Application> System<F> {
         let other_ok = |t: i32| t <= 2 || t == 12;
         match ta {
             1 if tb == 1 => {
-                let _ = translation;
-                not_ported("splittable_with of two lines (parallel, fixed_direction)", 0x9b_3420)
+                if translation || self.g_parallel(a, b) {
+                    return false;
+                }
+                not_ported("fixed_direction of two lines in splittable_with", 0x9b_3420)
             }
             1 | 0 | 2 | 12 if other_ok(tb) => label_13(),
             _ => false,
@@ -1219,6 +1222,12 @@ mod tests {
         s.geometry_mut(p[1]).kind = GeometryKind::LINE;
         assert!(!s.split_splittable_geometry(p[1], true) && s.split_splittable_geometry(p[1], false));
         assert!(s.split_splittable_with(p[0], p[3], false, false));
+        // Two lines with `translation`, or two parallel lines, are not splittable.
+        s.geometry_mut(p[2]).kind = GeometryKind::LINE;
+        assert!(!s.split_splittable_with(p[1], p[2], true, false));
+        s.g_nodes[p[1]].classes[0] = 3;
+        s.g_nodes[p[2]].classes[0] = 3;
+        assert!(s.g_parallel(p[1], p[2]) && !s.split_splittable_with(p[1], p[2], false, false));
     }
 
     #[test]
