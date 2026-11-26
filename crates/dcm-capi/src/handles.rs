@@ -6,7 +6,7 @@
 //! returned. Thus each live node gets the address of a small allocation of its own:
 //!
 //! - The address is not null, and no other live object of the process has it.
-//! - The address stays the same until the node is erased.
+//! - The address stays the same until the erase of the node.
 //! - After the erase, the allocator can give the address to a new node, as the original does.
 //!
 //! The core gives the node of `erased_node` as an [`AnyNode`]: the arena index without the generation. One arena
