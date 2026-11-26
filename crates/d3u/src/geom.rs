@@ -79,6 +79,70 @@ impl Vec2 {
             self.y.atan2(self.x)
         }
     }
+
+    /// Return `true` if the vector is shorter than the linear resolution.
+    ///
+    /// `D3U_vec2::zero_length` (0xb5f350) compares the squares: `linear^2 > x^2 + y^2`.
+    #[must_use]
+    pub fn is_zero_length(self, res: &Resolution) -> bool {
+        res.linear_squared > self.length_squared()
+    }
+
+    /// Return `true` if the unit direction `self` is parallel to the unit direction `other`.
+    ///
+    /// `D3U_dir2::is_parallel` (0xb5b7a0) compares the square of the cross product with the square of
+    /// the angular resolution. If `strict` is true, it uses `1e-16` in place of the resolution.
+    /// Opposite directions are parallel.
+    #[must_use]
+    pub fn is_parallel(self, other: Self, res: &Resolution, strict: bool) -> bool {
+        let cross = self.cross(other);
+        let squared = cross * cross;
+        if strict {
+            squared <= 1.0e-16
+        } else {
+            res.angular_squared >= squared
+        }
+    }
+
+    /// Return `true` if the unit direction `self` is normal to the unit direction `other`.
+    ///
+    /// `D3U_dir2::is_normal` (0xb5b720) compares the square of the scalar product with the square of
+    /// the angular resolution.
+    #[must_use]
+    pub fn is_normal(self, other: Self, res: &Resolution) -> bool {
+        let dot = self.dot(other);
+        res.angular_squared >= dot * dot
+    }
+}
+
+/// The two resolutions of the utility layer: `D3U_resolution` in the original library (32 bytes).
+///
+/// The constructor `D3U_resolution(double, double)` (0xb72070) stores the two values and their squares.
+/// The tests of this module use the squares. The names are an interpretation: `DCM2_cc_curve::set_accuracies`
+/// takes the arguments `resabs` and `resnor`.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Resolution {
+    /// The linear resolution (byte offset 0)
+    pub linear: f64,
+    /// The angular resolution, in radians (byte offset 8)
+    pub angular: f64,
+    /// The square of the linear resolution (byte offset 16)
+    pub linear_squared: f64,
+    /// The square of the angular resolution (byte offset 24)
+    pub angular_squared: f64,
+}
+
+impl Resolution {
+    /// Make the resolutions and their squares.
+    #[must_use]
+    pub fn new(linear: f64, angular: f64) -> Self {
+        Self {
+            linear,
+            angular,
+            linear_squared: linear * linear,
+            angular_squared: angular * angular,
+        }
+    }
 }
 
 impl Add for Vec2 {
@@ -323,6 +387,20 @@ mod tests {
         assert_eq!(Vec2::new(-0.0, -0.0).argument().to_bits(), 0.0_f64.to_bits());
         assert_eq!(Vec2::new(-1.0, 0.0).argument(), std::f64::consts::PI);
         assert_eq!(Vec2::new(0.0, 1.0).argument(), std::f64::consts::FRAC_PI_2);
+    }
+
+    #[test]
+    fn resolution_tests_compare_the_squares() {
+        let res = Resolution::new(1.0e-8, 1.0e-6);
+        assert!(Vec2::new(0.5e-8, 0.5e-8).is_zero_length(&res));
+        assert!(!Vec2::new(1.0e-8, 0.0).is_zero_length(&res));
+        let x = Vec2::new(1.0, 0.0);
+        let near_x = Vec2::new(1.0, 0.5e-6);
+        assert!(x.is_parallel(near_x, &res, false));
+        assert!(x.is_parallel(-x, &res, true));
+        assert!(!x.is_parallel(near_x, &res, true));
+        assert!(x.is_normal(Vec2::new(0.5e-6, 1.0), &res));
+        assert!(!x.is_normal(near_x, &res));
     }
 
     #[test]
