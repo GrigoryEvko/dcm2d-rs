@@ -10,8 +10,9 @@
 //!   times, or for a `DCM_CURVE_LENGTH` with one geometry.
 //!
 //! The oracle measured that `DCM_parameter_node` and `DCM_parameter_node_at_end` give null, with no callback, on a
-//! circle, on a line, and at the ends of a d node between two geometries. The scenario format has no curve. Thus the
-//! port makes no p node: each path that makes one stops with a panic that names the original and the task.
+//! circle, on a line, and at the ends of a d node between two geometries. The core stops at the add of an ellipse
+//! (task B.3). Thus the port makes no p node: each path that makes one stops with a panic that names the original and
+//! the task.
 //!
 //! COMSOL calls `status(p_node *)` on each new p node with no null test (`CGParameter::addRemoveDcmEntities`, BCH
 //! 0x7fdc0), and the manager (0x692990) reads the node. Thus COMSOL makes p nodes only on curves.
@@ -38,7 +39,7 @@ use crate::model::arena::Id;
 use crate::model::kinds::GeometryKind;
 
 /// The task that makes the p nodes on curves: the help points and the parameters of ellipses and splines.
-const CURVES: &str = "B.2 (the p nodes on curves, after the ellipses and the splines of the oracle)";
+const CURVES: &str = "B.2 (the p nodes on curves, after the ellipses of the core, task B.3)";
 
 /// Stop at a path of the p nodes that has no port.
 #[cold]

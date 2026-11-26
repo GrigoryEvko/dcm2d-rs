@@ -56,9 +56,12 @@ fn p_node(system: &System<CApp>, name: &str, pointer: *mut ffi::p_node) -> Id<PN
 ///
 /// # Panics
 ///
-/// Always: the core makes no p node, thus the C library has no handle of a p node (task B.2, the p nodes on curves).
+/// Always: the core makes no p node, thus the C library has no handle of a p node (task B.2, the p nodes on curves,
+/// after the ellipses of the core, task B.3).
 fn p_pointer(p: Id<PNode>) -> *mut ffi::p_node {
-    panic!("the C handle of the p node {p:?} comes with task B.2 (the p nodes on curves)")
+    panic!(
+        "the C handle of the p node {p:?} comes with task B.2 (the p nodes on curves, after the ellipses of the core, task B.3)"
+    )
 }
 
 /// `DCM_add_v(ds, app_ptr)` (0x39a800): a free variable. Refer to `System::add_v` of the core.

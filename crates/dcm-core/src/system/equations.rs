@@ -27,7 +27,7 @@ fn not_ported(function: &str, address: u32, task: &str) -> ! {
 }
 
 /// The task of the p nodes: the parameter of the help point of a dimension on a curve (notes section 47).
-const P_NODES: &str = "B.2 (the p nodes on curves, after the ellipses and the splines of the oracle)";
+const P_NODES: &str = "B.2 (the p nodes on curves, after the ellipses of the core, task B.3)";
 /// The task of the variables and of the linear equations.
 const EQUATIONS: &str = "B.2 (part a)";
 
