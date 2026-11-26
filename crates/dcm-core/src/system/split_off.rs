@@ -904,9 +904,16 @@ impl<F: Application> System<F> {
     /// `DCM2_two_point_marker::verify_double_bond()` (0x9b1570) gives 0 if R2 (+544) does not have 2 constraints
     /// (`n_constraints`, slot 64, reads +248). O(1).
     ///
+    /// Measured: each call in `c8_polygon`, `c8_rectangle`, and `c8_over_defined_rectangle` has an R2 of the type 0
+    /// with 1 row, or a one-point marker, and gives 0. The double bond branch, from the decompiled text only: c1 and
+    /// c2 are the ends of R2, and p1 and p2 are the ends of R1. After `try_to_free_radius(c1)`, two active bonds of c1
+    /// of the type 43 to c2 give 2 (R2 is one of them). Else the same count for p1 and p2. Else
+    /// `resolvable_if_split(c1)` or `resolvable_if_split(p1)` gives 1, and else the result is 2 minus
+    /// `DCM2_scale_or_affine(c1, p1)`. Then `reset_freed_radius(c1)`.
+    ///
     /// # Panics
     ///
-    /// For 2 constraints (the double bond test, task B.5).
+    /// For 2 constraints (the double bond branch, task B.5).
     #[must_use]
     pub fn verify_double_bond(&self, marker: Id<GNode>) -> i32 {
         if self.split_nodes.one_point_markers.contains_key(&marker) {
