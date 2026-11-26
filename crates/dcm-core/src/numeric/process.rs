@@ -16,8 +16,8 @@ use crate::measure::residual::effective_type;
 use crate::model::arena::Id;
 use crate::model::kinds::{ConstraintKind, GeometryKind};
 use crate::model::list::nodes_of;
-use crate::system::System;
 use crate::system::nodes::{DNode, GNode};
+use crate::system::{Partition, System};
 
 /// The fixed type 1 (`DCM2_sub_fixed_type`): `initialise` (0x74cfc0) gives it to each component of a fixed neighbour.
 pub const FIXED_NEIGHBOUR: i32 = 1;
@@ -196,7 +196,7 @@ impl<F: Application> System<F> {
                 s.g[i].columns[c] = column;
             }
         }
-        self.make_rows(s);
+        self.make_rows(s, false);
         for r in &mut s.g {
             let a = angle_component(self.geometry(r.node).kind);
             if let Some(c) = usize::try_from(a).ok().filter(|&c| c < r.columns.len())
@@ -213,6 +213,157 @@ impl<F: Application> System<F> {
         s.side = s.m.max(s.n);
         s.fixed_components = !next_fixed;
         true
+    }
+
+    /// `DCM2_subdiagram::process_for_compute(limited, out, pruned, translations)` (0xac8e20): the unknowns and the
+    /// rows of a pass of `DCM2_subdiagram::compute`. The result is the pair (result, out flag). The out flag is the
+    /// third `bool` of `solve_numerically`. O(n + m) in the records and the rows.
+    ///
+    /// The constructor of the subdiagram (0xabd7d0) writes 0 into the byte +381 and −1 into the dword +384, and the
+    /// port has no writer of them. Thus the path with the byte +381 clear runs, and `restrict_pair_freedoms`
+    /// (0x455fe0) and `constrain_pair_freedoms` (0x456250) return at once. The byte +376 is `use_t_nodes`, which is
+    /// false in the port. The pointer +184 is null (measured).
+    ///
+    /// 1. `init_numerics` (slot 0), and n and m become 0. `remove_children` and the equivalence steps change nothing
+    ///    (refer to [`Self::process_children`]).
+    /// 2. `fix_translational_freedom(translations)` (0xac6b40) returns at once: `translations` is clear, and the
+    ///    subdiagram has fixed neighbours. `fix_rotational_freedom` (0xab6640) returns 1 for the same cause.
+    ///    [`Self::fix_scaling_freedom`] gives the flag of the scale row.
+    /// 3. Each component of a fixed neighbour (`fixed_freedoms`, 0xab7e50) gets the next negative column.
+    /// 4. Each member component gets a column, as in [`Self::process_for_resolve`]. The angle array starts with 1.0
+    ///    in each of its 6 × (number of members) entries.
+    /// 5. Each required v record gets a row (`d_node_compute_row`, 0xac5630). `recalculate_scales` (slot 680,
+    ///    0x456710) of a `DCM2_dimension_row` does nothing. The rows have the numbers 0 to m − 1
+    ///    (`verify_row_numbers`). +156 gets m and +160 gets 0. No row has the type 45 (slot 416 gives 0).
+    /// 6. +256 gets the largest absolute value of the dimensions ([`Self::largest_dimension_value`]).
+    /// 7. `update_number_size` (0xabd160) acts only for the last commands 4 and 7. The angle scale of each member with
+    ///    an angle unknown comes from the angle array. Slot 432 of each row gives 1, and slot 272 gives 0 unknowns.
+    /// 8. The scale row is not necessary if the scaling freedom is fixed or if m ≥ n. Last, s = max(m, n), and
+    ///    `initialise_variables` (0x75ee70) calls slot 2072 of each member, which is empty.
+    ///
+    /// # Panics
+    ///
+    /// For `limited` (`limit_dofs`), `fixed_hp` (`prune_subdiagram_for_fixed_hp_pass`), `translations`, a subdiagram
+    /// with no fixed neighbour, a component of a different record (`find_dof`), the last commands 4 and 7, a
+    /// dimension with the bit 4 of +296, a scale row, and the panics of the steps.
+    pub fn process_for_compute(
+        &self,
+        p: Id<Partition>,
+        s: &mut Subdiagram,
+        limited: bool,
+        fixed_hp: bool,
+        translations: bool,
+    ) -> (bool, bool) {
+        self.init_numerics(s);
+        s.n = 0;
+        s.m = 0;
+        assert!(
+            !fixed_hp,
+            "prune_subdiagram_for_fixed_hp_pass (process_for_compute, 0xac8e20) is not in the slice"
+        );
+        self.process_children(s);
+        assert!(
+            !translations && !s.fixed.is_empty(),
+            "fix_translational_freedom (process_for_compute, 0xac8e20) without fixed neighbours is not in the slice"
+        );
+        let scaling_fixed = self.fix_scaling_freedom(s);
+        assert!(
+            !limited,
+            "limit_dofs (process_for_compute, 0xac8e20) is not in the slice"
+        );
+        let mut angle_scales = vec![1.0_f64; 6 * s.g.len()];
+        let mut next_fixed = -1_i32;
+        for r in &mut s.fixed {
+            let k = self.geometry(r.node).kind.freedoms();
+            for c in 0..usize::try_from(k).unwrap_or(0) {
+                assert!(
+                    r.owned[c],
+                    "find_dof (process_for_compute, 0xac8e20) is not in the slice"
+                );
+                r.columns[c] = next_fixed;
+                next_fixed -= 1;
+            }
+        }
+        for i in 0..s.g.len() {
+            let g = s.g[i].node;
+            for c in 0..self.n_freedoms(g) {
+                let r = &mut s.g[i];
+                if r.fixed[c] != 0 {
+                    r.columns[c] = next_fixed;
+                    next_fixed -= 1;
+                    continue;
+                }
+                assert!(
+                    r.owned[c],
+                    "find_dof (process_for_compute, 0xac8e20) is not in the slice"
+                );
+                let component = i32::try_from(c).unwrap_or(i32::MAX);
+                if !self.component_constrained(s, g, component) {
+                    let r = &mut s.g[i];
+                    r.columns[c] = next_fixed;
+                    next_fixed -= 1;
+                    r.fixed[c] = UNCONSTRAINED;
+                    continue;
+                }
+                let column = s.n;
+                if angle_component(self.geometry(g).kind) == component {
+                    angle_scales[usize::try_from(column).unwrap_or(0)] = s.g[i].angle_scale;
+                }
+                s.n = column + 1;
+                s.g[i].columns[c] = column;
+            }
+        }
+        self.make_rows(s, true);
+        s.m_156 = s.m;
+        s.m_160 = 0;
+        s.size_256 = self.largest_dimension_value(s);
+        assert!(
+            !matches!(self.partitions[p].last_command, 4 | 7),
+            "update_number_size (process_for_compute, 0xac8e20) is not in the slice"
+        );
+        for r in &mut s.g {
+            let a = angle_component(self.geometry(r.node).kind);
+            if let Some(c) = usize::try_from(a).ok().filter(|&c| c < r.columns.len())
+                && let Ok(column) = usize::try_from(r.columns[c])
+            {
+                r.angle_scale = angle_scales[column];
+            }
+        }
+        assert!(
+            scaling_fixed || s.m >= s.n,
+            "the scale row (scale_row_allowed, 0xab79d0) of process_for_compute (0xac8e20) is not in the slice"
+        );
+        s.side = s.m.max(s.n);
+        (true, false)
+    }
+
+    /// The loop of `process_for_compute` (0xac8e20) that writes +256: the largest absolute value of the dimensions
+    /// of the v records. O(m).
+    ///
+    /// A v record counts if it is a d node (slot 24), a dimension (`a_dimension`), has no variable g node, and its
+    /// dimension data (slot 320) has a value (bit 0 of +120). The value is `DCM2_d_node::value` (slot 760,
+    /// `solved_value`, 0x400f60). With no equal size, no variable, and no interpolation, that value is the value of
+    /// the dimension data. The fold is `maxsd(|v|, sum)` from 0.0 (0xac98c3). The loop of the e nodes adds nothing,
+    /// because no v record is an e node.
+    ///
+    /// # Panics
+    ///
+    /// For a d node with the bit 4 of +296, whose value can change its sign.
+    #[must_use]
+    pub fn largest_dimension_value(&self, s: &Subdiagram) -> f64 {
+        let mut largest = 0.0;
+        for v in &s.v {
+            let d = &self.d_nodes[v.node];
+            if !super::cache::a_dimension(d.kind) || !d.data.has_value() {
+                continue;
+            }
+            assert!(
+                d.flags & 4 == 0,
+                "the root sign of solved_value (0x400f60) is not in the slice"
+            );
+            largest = crate::system::prepare::maxsd(d.data.value().abs(), largest);
+        }
+        largest
     }
 
     /// `DCM2_subdiagram::init_numerics()` (slot 0, 0xacc330) for the slice: initialise each record. O(n).
@@ -485,17 +636,39 @@ impl<F: Application> System<F> {
     /// `verify_row_numbers` (0xaad650, the rows have the numbers 0 to m − 1 in their order), the dragged rows (type
     /// 45), `assign_offset_freedoms` (+358 is clear), `assign_copy_freedoms` (no copy), and slot 272 of each row (no
     /// unknown of a row).
-    fn make_rows(&self, s: &mut Subdiagram) {
+    ///
+    /// With `compute`, the rows are those of `process_for_compute` (0xac8e20): [`Self::d_node_compute_row`] makes
+    /// each row.
+    fn make_rows(&self, s: &mut Subdiagram, compute: bool) {
         s.rows.clear();
         for (j, v) in s.v.iter().enumerate() {
             if !required(v) {
                 continue;
             }
-            self.d_node_overdef_row(v.node);
+            if compute {
+                self.d_node_compute_row(v.node);
+            } else {
+                self.d_node_overdef_row(v.node);
+            }
             let row = MatrixRow::of_record(j, v, s.m);
             s.m += row.n_active_rows();
             s.rows.push(row);
         }
+    }
+
+    /// The tests of `DCM2_subdiagram::d_node_compute_row(d, first, flag, flag)` (0xac5630) before `d_node_row`, for
+    /// the slice. O(1).
+    ///
+    /// For the three types of the slice, the tests are those of [`Self::d_node_overdef_row`]. A distance (case 0)
+    /// with the bit 4 of +296 makes an offset row, else it goes to `check_zero_pp_dist_row`. A coincident (case 6)
+    /// with the bit 1 or 4 of +296 makes an equivalence bond, else it goes to `check_singular_tangent_row`. An angle
+    /// (the default case) goes to the test of the alias parametrics, then to `d_node_row`.
+    ///
+    /// # Panics
+    ///
+    /// For the panics of [`Self::d_node_overdef_row`].
+    fn d_node_compute_row(&self, d: Id<DNode>) {
+        self.d_node_overdef_row(d);
     }
 
     /// The tests of `DCM2_subdiagram::d_node_overdef_row(d, first, flag, flag)` (0xac5090) before `d_node_row`, for

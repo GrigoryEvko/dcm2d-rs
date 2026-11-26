@@ -297,15 +297,20 @@ impl<F: Application> System<F> {
     /// circle asks for new residuals. O(n + m).
     ///
     /// With `skip`, the function only calls slot 328 of each row, which gives 0 for a `DCM2_dimension_row`
-    /// (0x6cf250).
+    /// (0x6cf250). Without `skip`, each free component of each member with no children goes to the bound tests
+    /// (`variable_has_minimum` and `variable_has_maximum`). A point and a line have no bound, thus these tests change
+    /// nothing.
     ///
     /// # Panics
     ///
-    /// Without `skip`: the test of the bounds comes with task N.4.
+    /// Without `skip`, for a member of a type other than a point or a line.
     #[must_use]
     pub fn post_iteration_check(&self, s: &Subdiagram, delta: &[f64], skip: bool, flag: bool) -> bool {
-        let _ = (s, delta, flag);
-        assert!(skip, "the bounds of post_iteration_check (0x75d8a0) come with task N.4");
+        let _ = (delta, flag);
+        assert!(
+            skip || s.g.iter().all(|r| matches!(self.geometry(r.node).kind.0, 0 | 1)),
+            "the variable bounds of post_iteration_check (0x75d8a0) are not in the slice"
+        );
         false
     }
 

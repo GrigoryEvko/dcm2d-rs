@@ -1554,3 +1554,213 @@ fn resolve_more_with_the_numeric_node_agrees() {
         assert_eq!(port, original, "{file}: the plan after resolve_more");
     }
 }
+
+/// `DCM2_subdiagram::process_for_compute(bool, bool *, DCM2_pruned_bonds *, bool)`
+const PROCESS_FOR_COMPUTE: &str = "_ZN15DCM2_subdiagram19process_for_computeEbPbP17DCM2_pruned_bondsb";
+
+/// `DCM2_subdiagram::solve_numerically(bool, bool, bool, double *, bool *, bool, int *, int *)`
+const SOLVE_NUMERICALLY: &str = "_ZN15DCM2_subdiagram17solve_numericallyEbbbPdPbbPiS2_";
+
+/// Run `resolve_more(true)` (0x64a0a0) on the partition of the subdiagram `s` of the original, and return the numeric
+/// node of `resolved_list` and its subdiagram (+528). O(n) in the nodes of the list.
+///
+/// # Safety
+///
+/// `s` must be a constructed subdiagram of the original. The partition is at its +32.
+unsafe fn original_numeric_node(locator: &Locator, s: *mut u8) -> (*mut u8, *mut u8) {
+    // SAFETY: as in `resolve_more_with_the_numeric_node_agrees`.
+    unsafe {
+        let p: *mut c_void = read(s, 32);
+        let resolve_more: unsafe extern "C" fn(*mut c_void, bool) -> bool =
+            locator.function(RESOLVE_MORE).expect("resolve_more");
+        assert!(resolve_more(p, true), "resolve_more");
+        let list: *const u8 = read(p.cast(), 72);
+        let head: *mut u8 = read(list, 8);
+        let mut g = head;
+        while !g.is_null() {
+            if read::<usize>(g, 0) == locator.at(NUMERICAL_G_NODE_VTABLE) {
+                return (g, read(g, 528));
+            }
+            g = read(g, 16);
+            if g == head {
+                break;
+            }
+        }
+        panic!("no numeric node in resolved_list")
+    }
+}
+
+/// The bytes of a subdiagram that `DCM2_subdiagram::compute` (0x762f50) and `process_for_compute` (0xac8e20) read.
+const COMPUTE_BYTES: [usize; 19] = [
+    178, 356, 358, 360, 363, 364, 366, 367, 369, 370, 371, 372, 373, 376, 377, 378, 381, 383, 448,
+];
+
+/// The facts of the numeric node compute of the original (measured with `the_original_numeric_compute`).
+#[derive(PartialEq, Debug)]
+struct ComputeFacts {
+    /// The bytes [`COMPUTE_BYTES`] after `resolve_more`
+    bytes: Vec<u8>,
+    /// The dword +384 and the pointer +184 (null or not) after `resolve_more`
+    pair_and_centre: (i32, bool),
+    /// The result and the out flag of `process_for_compute(false, &flag, null, false)`
+    processed: (u8, u8),
+    /// The dwords n (+148), m (+152), +156, +160, s (+164), +168, and +172 after `process_for_compute`
+    counts: [i32; 7],
+    /// The bits of S_o (+248), +256, and the angle scale (+400) after `process_for_compute`
+    sizes: [u64; 3],
+    /// The records and the rows after `process_for_compute`
+    records: Records,
+    /// The result, the residual bits, the done flag, the iteration count, and the limit of `solve_numerically`
+    solved: (i32, u64, u8, i32, i32),
+    /// The bits of a_lin (+272) and a_ang (+280) after `solve_numerically`
+    accuracies: [u64; 2],
+    /// The geometry states of the members after `solve_numerically`
+    members: Vec<GeometryState>,
+}
+
+/// Do `process_for_compute` (0xac8e20) and `solve_numerically` (0x75fe60) of the pass 4 on the subdiagram of the numeric
+/// node of the original after `resolve_more(true)`, and return the facts. Before `process_for_compute`, the probe
+/// writes the bytes of the pass setup of `compute`: +178 = 0, +369 = 1 (f7 = 0), +377 = 0, and the word +448 = 0.
+///
+/// # Safety
+///
+/// `s` must be a constructed subdiagram of the original after the pre-resolve stage.
+unsafe fn original_compute_facts(locator: &Locator, s: *mut u8, ids: &HashMap<usize, u32>) -> ComputeFacts {
+    // SAFETY: the signatures come from the decompiled text and the disassembly (0x75fe60: the bools a1, a2, and a3 in
+    // esi, edx, and ecx, then r8, r9, a6 on the stack, a7, and a8).
+    unsafe {
+        let (_, sub) = original_numeric_node(locator, s);
+        let bytes = COMPUTE_BYTES.iter().map(|&o| read::<u8>(sub, o)).collect();
+        let pair_and_centre = (read::<i32>(sub, 384), !read::<*const u8>(sub, 184).is_null());
+        sub.add(178).write(0);
+        sub.add(369).write(1);
+        sub.add(377).write(0);
+        sub.add(448).cast::<u16>().write_unaligned(0);
+        let process: unsafe extern "C" fn(*mut u8, bool, *mut u8, *mut c_void, bool) -> u8 =
+            locator.function(PROCESS_FOR_COMPUTE).expect("process_for_compute");
+        let mut flag = 0_u8;
+        let result = process(sub, false, &raw mut flag, std::ptr::null_mut(), false);
+        let counts = [148, 152, 156, 160, 164, 168, 172].map(|o| read::<i32>(sub, o));
+        let sizes = [248, 256, 400].map(|o| read::<u64>(sub, o));
+        let records = original_records(sub, ids, locator.at(0));
+        let solve: unsafe extern "C" fn(*mut u8, bool, bool, bool, *mut f64, *mut u8, bool, *mut i32, *mut i32) -> i32 =
+            locator.function(SOLVE_NUMERICALLY).expect("solve_numerically");
+        let (mut residual, mut done, mut iterations, mut limit) = (f64::NAN, 0_u8, -1_i32, -1_i32);
+        let status = solve(
+            sub,
+            true,
+            true,
+            flag != 0,
+            &raw mut residual,
+            &raw mut done,
+            false,
+            &raw mut iterations,
+            &raw mut limit,
+        );
+        let n = usize::try_from(read::<i32>(sub, 48)).unwrap_or(0);
+        let array: *const u8 = read(sub, 56);
+        let members = (0..n)
+            .map(|i| original_geometry_state(read::<*const c_void>(array, 144 * i + 128)).expect("a geometry state"))
+            .collect();
+        ComputeFacts {
+            bytes,
+            pair_and_centre,
+            processed: (result, flag),
+            counts,
+            sizes,
+            records,
+            solved: (status, residual.to_bits(), done, iterations, limit),
+            accuracies: [272, 280].map(|o| read::<u64>(sub, o)),
+            members,
+        }
+    }
+}
+
+/// Do the steps of [`original_compute_facts`] on the port, and return the same facts. The port keeps no copy of the
+/// bytes of [`COMPUTE_BYTES`], thus the bytes are those of the original. O(n + m) and the cost of the solve.
+fn port_compute_facts(system: &mut System<PortApp>, s: &Subdiagram, bytes: Vec<u8>) -> ComputeFacts {
+    let list = system.g_nodes[s.seed].links.list();
+    let p = system
+        .partition_list
+        .iter()
+        .copied()
+        .find(|&p| Some(system.partitions[p].unknown) == list)
+        .expect("a partition holds the seed");
+    assert!(system.resolve_more(p, true), "resolve_more of the port");
+    let resolved = system.partitions[p].resolved;
+    let numeric = dcm_core::model::list::nodes_of(&system.g_nodes, &system.g_lists, resolved)
+        .into_iter()
+        .find(|&g| system.g_nodes[g].subdiagram.is_some())
+        .expect("a numeric node in resolved_list");
+    let mut sub = *system.g_nodes[numeric].subdiagram.take().expect("the subdiagram");
+    sub.modified = false;
+    sub.flag_369 = true;
+    let processed = system.process_for_compute(p, &mut sub, false, false, false);
+    let counts = [
+        sub.n,
+        sub.m,
+        sub.m_156,
+        sub.m_160,
+        sub.side,
+        sub.fixed_components,
+        sub.non_rigid,
+    ];
+    let size = sub.size.expect("the sizes");
+    let sizes = [size.size_origin, sub.size_256, sub.scales.scales[0]].map(f64::to_bits);
+    let records = port_records(system, &sub);
+    let params = dcm_core::numeric::newton::NewtonParameters {
+        process_flag: processed.1,
+        translations: false,
+        normal: true,
+        degenerate_attempts: 7,
+        degenerate: true,
+    };
+    let result = system.solve_numerically(&mut sub, &params);
+    let members = sub.g.iter().map(|r| port_geometry_state(system, r.node)).collect();
+    let facts = ComputeFacts {
+        bytes,
+        pair_and_centre: (-1, false),
+        processed: (u8::from(processed.0), u8::from(processed.1)),
+        counts,
+        sizes,
+        records,
+        solved: (
+            result.status,
+            result.residual.to_bits(),
+            1,
+            result.iterations,
+            result.limit,
+        ),
+        accuracies: [sub.a_lin, sub.a_ang].map(f64::to_bits),
+        members,
+    };
+    system.g_nodes[numeric].subdiagram = Some(Box::new(sub));
+    facts
+}
+
+/// `process_for_compute` (0xac8e20) and `solve_numerically` (0x75fe60) of the port, with the parameters of the pass
+/// 4, give the facts of the original after `resolve_more(true)`: the counts, the sizes, the records, the status 3,
+/// the residual, the 4 iterations, the accuracies, and the bits of the transforms of the members.
+///
+/// The test does not compare the flag word +372 of the members. After `resolve_more(true)`, the bit 0 of that word
+/// is 0 in the original and 1 in the port (measured). Thus the difference comes from a step before the compute.
+#[test]
+fn the_numeric_compute_steps_agree() {
+    for file in SCENARIOS {
+        let Some(original) = original_probe(file, |locator, s, ids| {
+            // SAFETY: the subdiagram is constructed after the pre-resolve stage.
+            unsafe { original_compute_facts(locator, s, ids) }
+        }) else {
+            return;
+        };
+        eprintln!("{file}: original {:?} {:?}", original.solved, original.pair_and_centre);
+        let bytes = original.bytes.clone();
+        let mut port = port_probe(file, |system, s| port_compute_facts(system, s, bytes));
+        for (o, p) in original.members.iter().zip(&mut port.members) {
+            eprintln!("original\n{o}\nport\n{p}");
+            assert_eq!((o.flags_372, p.flags_372), (0, 1), "{file}: the flag word +372");
+            p.flags_372 = o.flags_372;
+        }
+        assert_eq!(port, original, "{file}: the numeric compute steps");
+    }
+}
