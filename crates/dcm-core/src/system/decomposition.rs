@@ -7,9 +7,12 @@
 //! `o4_tangent_circles`, `k5_drag_line`, and `k5_drag_line_comsol` use the mode 1 and the manager globals byte +239
 //! set. Each call gives `false` and makes no plan node:
 //!
-//! 1. `DCM2_scalable` (0x95b740) does one scalable search and one affine search. The head of `unresolved_list` is a
-//!    fixed node, thus the two searches become not valid at their first g node. `progress` gives `false`, and the
-//!    affine search does not call `possible`.
+//! 1. `DCM2_scalable` (0x95b740) does one scalable search and one affine search, and each search gets to all nodes of
+//!    `unresolved_list`. `progress` gives `false`, and the affine search does not call `possible`. In
+//!    `o4_tangent_circles` ([1, 2, 4]) and in the first call of each drag ([1, 2]), the head of `unresolved_list` is a
+//!    fixed node. Thus the two searches become not valid at their first g node, and the port does them. In the second
+//!    call of each drag ([2, partner, 1]), the head is the free dragged line. Thus the scalable search stays valid
+//!    at its first bond, and `d_hit` (0x26c070) stops the port (`scale_invariant` and `measured_value`).
 //! 2. No set node: the slots 257 and 258 do not run.
 //! 3. `DCM2_split_reducible` (0x9c2ea0). In the first call of each drag, `unresolved_list` has only fixed nodes, and
 //!    the entry test gives `false`. In `o4_tangent_circles` and in the second call of each drag, the free node starts
@@ -54,6 +57,8 @@ const NOT_GEOMETRY_BITS: u32 = 0x0A70_3800;
 const LOCAL_SUBDIAGRAM: GeometryKind = GeometryKind(22);
 /// The constraint type 42 (a pattern): `DCM2_scalable_search::d_hit` (0x26c070) reads its pattern node.
 const PATTERN: i32 = 42;
+/// The constraint type 25 (`CURVE_LENGTH`): `all_con_hn` reads the solve object of such a d node on one node.
+const CURVE_LENGTH: i32 = 25;
 /// The constraint type 43: an unresolved system dimension of this type stops `DCM2_split_reducible`.
 const TYPE_43: i32 = 43;
 /// The key of option 1000510 (`FNUMERICAL_RESOLVE_METHOD`). The default is 2.
@@ -361,8 +366,8 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For a node that is not a geometry or a set (task B.5), and for a d node with its two ends on one node (task
-    /// B.3).
+    /// For a node that is not a geometry or a set (task B.5), and for a curve length d node with its two ends on one
+    /// node (task B.3). An other d node with its two ends on one node gives no next node.
     fn search_walk(&self, start: Id<GNode>, search: &mut Search, marked: &mut BTreeSet<Id<GNode>>) {
         let mut stack = vec![(start, None)];
         while let Some((g, caller)) = stack.pop() {
@@ -384,11 +389,14 @@ impl<F: Application> System<F> {
                     .pair
                     .expect("a bond of a d node has the other bond of the d node (+64)");
                 let partner = self.bonds[pair].g_node;
-                assert!(
-                    partner != g,
-                    "DCM2_g_node_data::all_con_hn (0x5df770) of a d node on one node comes with task B.3"
-                );
-                next.push((partner, Some(pair)));
+                if partner != g {
+                    next.push((partner, Some(pair)));
+                } else {
+                    assert!(
+                        self.d_nodes[self.bonds[h].d_node].kind.0 != CURVE_LENGTH,
+                        "DCM2_g_node_data::all_con_hn (0x5df770) of a curve length on one node comes with task B.3"
+                    );
+                }
             }
             if let Some(list) = self.g_nodes[g].radius_bonds {
                 let active = usize::try_from(self.g_nodes[g].radius_bond_counts.0[0]).unwrap_or(0);
@@ -451,7 +459,9 @@ impl<F: Application> System<F> {
     /// The first three tests of the two validity tests: the node is free (+140 as an unsigned value is more than 1),
     /// its status is not 2, and `my_set` gives no set. O(1).
     fn valid_subdiagram_node(&self, g: Id<GNode>) -> bool {
-        self.g_nodes[g].fixed == FixedState::FREE && self.s_status(g) != 2 && self.my_set(g).is_none()
+        u32::from_ne_bytes(self.g_nodes[g].fixed.0.to_ne_bytes()) > 1
+            && self.s_status(g) != 2
+            && self.my_set(g).is_none()
     }
 
     /// `d_hit` of the two searches: `DCM2_scalable_search::d_hit` (0x26c070) and `DCM2_affine_search::d_hit`
@@ -639,6 +649,22 @@ mod tests {
             s.scalable(main);
         });
         assert!(text.contains("0x26c070"), "{text}");
+    }
+
+    #[test]
+    fn an_angle_blocks_a_scale_and_a_distance_does_not() {
+        let (s, _) = angle_lines(&[]);
+        let kinds: Vec<(i32, bool)> = s
+            .d_nodes
+            .iter()
+            .map(|(d, node)| (node.kind.0, s.scale_blocking(d)))
+            .collect();
+        // The angle 10 (type 1) blocks a scale. The coincident 11 and the distances 12 and 14 do not.
+        assert!(kinds.contains(&(1, true)), "{kinds:?}");
+        assert!(
+            kinds.iter().filter(|&&(kind, _)| kind != 1).all(|&(_, blocks)| !blocks),
+            "{kinds:?}"
+        );
     }
 
     #[test]
