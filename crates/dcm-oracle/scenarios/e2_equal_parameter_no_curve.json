@@ -57,6 +57,7 @@
     {"op": "snapshot"},
     {"op": "constraint_balance"},
     {"op": "erase", "id": 13},
+    {"op": "erase", "id": 14},
     {"op": "erase", "id": 20},
     {"op": "erase", "id": 10},
     {"op": "reset"},

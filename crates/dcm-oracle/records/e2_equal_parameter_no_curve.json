@@ -589,6 +589,8 @@
     {"kind":"return","name":"DCM_constraint_balance","out":[{"int":6},{"int":4},{"int":0}],"result":{"int":0}},
     {"kind":"call","name":"DCM_erase_d","args":["null"]},
     {"kind":"return","name":"DCM_erase_d"},
+    {"kind":"call","name":"DCM_erase_d","args":["null"]},
+    {"kind":"return","name":"DCM_erase_d"},
     {"kind":"call","name":"DCM_erase_p","args":["null"]},
     {"kind":"return","name":"DCM_erase_p"},
     {"kind":"call","name":"DCM_erase_d","args":[{"ptr":6}]},
