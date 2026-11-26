@@ -13,7 +13,7 @@
 use d3u::geom::Vec2;
 
 use super::bond::BondData;
-use super::dispatch::GeometrySolver;
+use super::dispatch::{GeometrySolver, SolverGeometry};
 use crate::branch;
 use crate::model::kinds::{ConstraintKind, GeometryKind};
 use crate::resolve::s_index::{SIndex, SIndexCase};
@@ -325,6 +325,16 @@ fn line_to_two_points(a1: &BondData, a2: &BondData) -> SIndex {
 }
 
 impl GeometrySolver {
+    /// Give the solver a geometry: `DCM2_geometry_solver::set_geometry(DCM2_geometry *g)` (0x58aa70). O(1).
+    ///
+    /// The geometry goes to +1672, the internal freedoms (+1660) become 3, and the byte +1656 becomes 0. Thus the
+    /// solver does not apply a transform, and `s_index_from_two` and `root()` select the paths of the geometry.
+    pub fn set_geometry(&mut self, geometry: SolverGeometry) {
+        self.geometry = geometry;
+        self.internal_freedoms = 3;
+        self.apply = false;
+    }
+
     /// The s index of the solver: `DCM2_geometry_solver::s_index(bool view)` (0x58ddb0).
     ///
     /// A solver with no bond gives `define_from_single_double(2.0)`: the case 4 with 2.0. Else the code makes a
@@ -608,6 +618,23 @@ mod tests {
         a.minimum = true;
         assert_eq!(GeometrySolver::from_two(a, b).s_index(true), LARGE);
         assert_eq!(GeometrySolver::new(Vec::new()).s_index(true), LARGE);
+    }
+
+    #[test]
+    fn set_geometry_clears_the_apply_byte_and_writes_three_freedoms() {
+        let p = point(0.0, 0.0);
+        let a = bond(p, point(1.0, 0.0), ConstraintKind::DISTANCE, 1.0);
+        let b = bond(p, point(0.0, 1.0), ConstraintKind::DISTANCE, 1.0);
+        let mut solver = GeometrySolver::from_two(a, b);
+        assert!(solver.apply);
+        assert_eq!(solver.internal_freedoms, 0);
+        assert_eq!(solver.geometry, SolverGeometry::None);
+        solver.set_geometry(SolverGeometry::Moving);
+        assert!(!solver.apply);
+        assert_eq!(solver.internal_freedoms, 3);
+        assert_eq!(solver.geometry, SolverGeometry::Moving);
+        // The geometry that moves is a point, thus `s_index_from_two` continues with the rigid path.
+        assert_eq!(solver.s_index(true).case, SIndexCase::VALUE);
     }
 
     #[test]

@@ -16,13 +16,14 @@ use dcm_frustum::app::Application;
 use super::edit::status_slot;
 use super::nodes::{Bond, DNode, FixedState, GNode};
 use super::{Partition, System};
-use crate::construct::dispatch::GeometrySolver;
+use crate::construct::dispatch::{GeometrySolver, SolverGeometry};
 use crate::model::arena::Id;
 use crate::model::kinds::{ConstraintKind, GeometryKind};
 use crate::model::list::{NodeList, move_to_head, move_to_list, nodes_of};
 use crate::model::view::ApplyState;
 use crate::resolve::s_index::{SIndex, SIndexCase};
 
+mod circle_s_index;
 mod circles;
 mod split;
 
@@ -1376,9 +1377,9 @@ impl<F: Application> System<F> {
     ///
     /// For one bond with correct s indices (`s_index_from_one`, task L.6), for three or more bonds
     /// (`s_index_from_three` and `point_4ed_case`, task L.6), and for the codes with their own s index (1, 5, 7 to
-    /// 15, 22 to 31, task B.4). For two bonds: a circle node (task G.7), a star d node (task B.4), the correct s
-    /// indices (task K.5), a point with COINCIDENT bonds to a circle and a line (task G.7), and the panics of
-    /// [`GeometrySolver::s_index`].
+    /// 15, 22 to 31, task B.4). For two bonds: a star d node (task B.4), the correct s indices (task K.5), a point
+    /// with COINCIDENT bonds to a circle and a line (task G.7), and the panics of [`GeometrySolver::s_index`], for
+    /// example a variable circle (`s_index_from_two_non_rigid`, task G.7).
     #[must_use]
     pub fn calculate_s_index(&self, g: Id<GNode>) -> SIndex {
         let node = &self.g_nodes[g];
@@ -1470,8 +1471,8 @@ impl<F: Application> System<F> {
     ///
     /// The steps of the original:
     ///
-    /// 1. `load_into_bond(b, h, node, true)` (d node slot 326, 0x682450) for h1, then for h2. The node argument
-    ///    changes the bond only for a circle node (decompiled lines 199 to 226 of 0x682450).
+    /// 1. `load_into_bond(b, h, node, true)` (d node slot 326, 0x682450) for h1, then for h2
+    ///    ([`Self::load_into_bond_of_node`]). The node argument changes the bond only for a circle node.
     /// 2. If the d node is not a star node (slot 279, `star_node` 0x269300, `false` for a plain d node) and does not
     ///    have the type 73: `load_geom(geometry, false)` and `load_geom_f(partner)`, with the geometries of
     ///    `offset_base` (slot 13 of the node data +120), which is the node itself. The port loads the same
@@ -1486,26 +1487,20 @@ impl<F: Application> System<F> {
     ///    circle and to a line, gives the case 4 if the line holds the concentric point of the circle.
     /// 7. The byte +1688 is `+144 > 0` of the node (the two bonds have the same node). Measured: each node of the
     ///    slice has an identity class more than 0 (`the_identity_classes_of_the_slice_models_in_the_original` of
-    ///    `dcm-oracle`). Thus the byte is 1.
-    /// 8. A variable circle with no flag uses the geometry of the node in the solver (task G.7).
+    ///    `dcm-oracle`). Thus the byte is 1 in the slice.
+    /// 8. A variable circle (`a_variable_circle`) with no bond of the types 12 and 75 (`radial`) gets
+    ///    [`GeometrySolver::set_geometry`] with the geometry of the node, and the byte +1656 becomes 0. With the code
+    ///    6, `variable_radius_set` is also necessary, but the code 6 stops in `get_active_bonds` (task B.5).
     /// 9. [`GeometrySolver::s_index`] with `true`. In a localised mode, a result that is not the case 4 can change
     ///    with `disconnector_s_index` (task K.5).
     ///
     /// # Panics
     ///
-    /// For a circle node (the circle form of `load_into_bond` and `set_geometry`, task G.7), for the star d nodes
-    /// (task B.4), for the correct s indices (task K.5), for a point with COINCIDENT bonds to a circle and a line
-    /// (`concentric_point` and `all_coincident_to`, task G.7), and for the panics of [`GeometrySolver::s_index`].
+    /// For the star d nodes (task B.4), for the correct s indices (task K.5), for a point with COINCIDENT bonds to a
+    /// circle and a line (`concentric_point` and `all_coincident_to`, task G.7), and for the panics of
+    /// [`Self::load_into_bond_of_node`] and [`GeometrySolver::s_index`].
     fn two_bond_s_index(&self, g: Id<GNode>, h1: Id<Bond>, h2: Id<Bond>, radial: bool) -> SIndex {
-        let _ = radial;
         let node = &self.g_nodes[g];
-        if is_circle(self.geometries[node.geometry].kind) {
-            not_in_slice(
-                "the circle node of load_into_bond (0x682450) and set_geometry in calculate_s_index",
-                0x90_fa80,
-                "G.7",
-            );
-        }
         if self.globals.correct_s_indices_required {
             // `DCM2_idimension_system::correct_s_indices_required` (0x635ab0) is also true for the manager globals
             // byte +251, a partition +3280, the modes 4 and 5, and `solving_for_foa`. The slice has none of them.
@@ -1515,7 +1510,7 @@ impl<F: Application> System<F> {
                 "K.5",
             );
         }
-        let mut bonds = [h1, h2].map(|h| self.load_into_bond(h, true).0);
+        let mut bonds = [h1, h2].map(|h| self.load_into_bond_of_node(h, true).0);
         for (b, h) in bonds.iter_mut().zip([h1, h2]) {
             let kind = self.d_nodes[self.bonds[h].d_node].kind.0;
             if matches!(kind, 40..=42 | 47 | 48 | 64 | 65) {
@@ -1549,7 +1544,12 @@ impl<F: Application> System<F> {
                 );
             }
         }
-        solver.same_identity_class = true;
+        solver.same_identity_class = node.identity_class > 0;
+        // For the code 6, `variable_radius_set` is also necessary, but `get_active_bonds` stops for it (task B.5).
+        if self.a_variable_circle(g) && !radial {
+            // The geometry of the node is the geometry that moves in bond 0 (`load_geom` of the node itself).
+            solver.set_geometry(SolverGeometry::Moving);
+        }
         solver.s_index(true)
     }
 }
