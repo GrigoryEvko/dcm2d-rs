@@ -400,6 +400,32 @@ impl<F: Application> System<F> {
         Self::solvability_of_states(&states)
     }
 
+    /// The stop of `DCM2_g_node::locally_resolvable(alt, V)` (0x9095e0) at its first call,
+    /// `star_set_resolvable` (0x921840): that function returns 0 at once for a node of a type other than 0, 1, 2, and
+    /// 12, and else calls `symmetric_pair_resolvable` (0x920ce0). That function walks the active bonds of the node
+    /// (+168). A bond with a d node of the type 40 (a star d node of a symmetry star) starts the symmetric pair test.
+    /// O(b) in the active bonds.
+    ///
+    /// # Panics
+    ///
+    /// If an active bond of `g` has a d node of the type 40: `symmetric_pair_resolvable` (0x920ce0), its level
+    /// (`symmetric_pair_resolve_level`, 0x91c260), and its resolve (`symmetric_pair_resolve`, 0x918b10, with the
+    /// class `DCM2_symmetric_pair`) come with task B.4.
+    pub fn stop_at_symmetric_pair_resolvable(&self, g: Id<GNode>) {
+        let kind = self.geometry(g).kind.0;
+        if kind > 2 && kind != 12 {
+            return;
+        }
+        let pair = self
+            .active_bonds(g)
+            .into_iter()
+            .any(|h| self.d_nodes[self.bonds[h].d_node].kind == ConstraintKind::SYMMETRY);
+        assert!(
+            !pair,
+            "DCM2_g_node::symmetric_pair_resolvable (0x920ce0) in star_set_resolvable comes with task B.4"
+        );
+    }
+
     /// `DCM2_d_node::satisfied(1, 0, 0)` (slot 107, 0x40f150) of a star d node: the midpoint test of
     /// [`Self::midstar_satisfied`] for the types 47 and 48, and [`Self::symmetry_star_satisfied`] for the types 40
     /// and 41. O(1).
@@ -589,6 +615,15 @@ mod tests {
         let view = globals().view;
         let r = gm_reflect(d3u::geom::Vec2::new(2.0, 3.0), &line((0.0, 1.0), (1.0, 0.0)), &view);
         assert_eq!((r.x, r.y), (2.0, -1.0));
+    }
+
+    #[test]
+    #[should_panic(expected = "DCM2_g_node::symmetric_pair_resolvable (0x920ce0)")]
+    fn an_end_of_the_symmetry_star_stops_at_the_symmetric_pair_test() {
+        let (mut s, g, d) = symmetric_points();
+        s.prepare_symmetric_for_resolve(d, true);
+        s.stop_at_symmetric_pair_resolvable(g[2]);
+        s.stop_at_symmetric_pair_resolvable(g[0]);
     }
 
     #[test]

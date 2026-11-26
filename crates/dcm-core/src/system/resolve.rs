@@ -687,6 +687,7 @@ impl<F: Application> System<F> {
         if r != 0 {
             return r;
         }
+        self.stop_at_symmetric_pair_resolvable(g);
         Self::locally_resolvable(u)
     }
 
