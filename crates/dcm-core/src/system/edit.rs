@@ -248,6 +248,9 @@ impl<F: Application> System<F> {
             Some(GeometryValue::Ellipse { .. }) => self.read_ellipse(ag),
             // `DCM2_spline::update_cached_value` (0x5dbde0) calls no callback (refer to `super::spline`).
             Some(GeometryValue::Spline) | None => return,
+            Some(GeometryValue::RelativeTransform { .. }) => {
+                panic!("a cached value of a relative transform (0x94a2b0) comes with task B.4")
+            }
         };
         let geometry = self.geometry_mut(node);
         geometry.cached = Some(value);

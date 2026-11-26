@@ -70,4 +70,10 @@ pub enum GeometryValue {
     /// in `Geometry::spline` of the system, because they do not have a fixed size. Slot 175 of a spline
     /// (`DCM2_spline::update_cached_value`, 0x5dbde0) calls no callback.
     Spline,
+    /// A relative transform (`DCM2_relative_transform`, type 26): the transform +392 of the geometry. Slot 175
+    /// (`update_cached_value`, 0x94a2b0) writes it from `relative_transform_transform`.
+    RelativeTransform {
+        /// The transform (+392 thru +447)
+        transform: crate::model::transform::Transform2d,
+    },
 }

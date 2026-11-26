@@ -281,6 +281,9 @@ impl<F: Application> System<F> {
                 b.add(Vec2::new(c.x - r, c.y - r));
             }
             Some(GeometryValue::Spline) => self.box_spline(g, b),
+            Some(GeometryValue::RelativeTransform { .. }) => {
+                panic!("DCM2_gm_box (0x5bf330) of a relative transform comes with task B.4")
+            }
             // The case 3 of `DCM2_gm_box`: the centre (slot 55), then r = (a, a), or (b, b) if b > a (slots 57 and 58
             // with `true`). Then c + r and c − r.
             Some(GeometryValue::Ellipse { .. }) if geometry.kind == GeometryKind::ELLIPSE => {

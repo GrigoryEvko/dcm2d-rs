@@ -99,6 +99,9 @@ impl OrderNodes<Id<GNode>> for Facts<'_> {
                 panic!("the position of an ellipse in the order of a set comes with task B.3")
             }
             GeometryValue::Spline => panic!("the position of a spline in the order of a set comes with task B.3"),
+            GeometryValue::RelativeTransform { .. } => {
+                panic!("the position of a relative transform in the order of a set comes with task B.4")
+            }
         }
     }
     fn relative_translation(&self, _: &Id<GNode>) -> Vec2 {

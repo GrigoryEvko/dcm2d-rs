@@ -414,6 +414,9 @@ pub fn port_geometry_state(system: &System<PortApp>, g: Id<GNode>) -> GeometrySt
         Some(GeometryValue::Pattern2d { values, .. }) => values.to_vec(),
         // The reader of the original gives no cached values for the type 5.
         Some(GeometryValue::Spline) | None => Vec::new(),
+        Some(GeometryValue::RelativeTransform { .. }) => {
+            panic!("a cached value of a relative transform (0x94a2b0) comes with task B.4")
+        }
     };
     GeometryState {
         slots: geometry.slots.slots.each_ref().map(TransformValue::from_core),
