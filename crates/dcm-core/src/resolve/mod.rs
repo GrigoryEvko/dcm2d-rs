@@ -18,10 +18,12 @@
 //!
 //! - [`s_index`]: the s index of a construction
 //! - [`bias`]: the resolve bias of a geometry
-//! - [`level1`]: the heap object and the order of the level-1 nodes.
+//! - [`level1`]: the heap object and the order of the level-1 nodes
+//! - [`rank`]: the last tie break of that order.
 
 pub mod bias;
 pub mod level1;
+pub mod rank;
 pub mod s_index;
 
 pub use bias::{BiasKind, ResolveBias};
