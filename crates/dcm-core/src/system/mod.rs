@@ -58,6 +58,7 @@ pub mod re_evaluate;
 pub mod refresh;
 pub mod resolve;
 pub mod rigid_star;
+pub mod satisfied;
 pub mod sets;
 pub mod split;
 pub mod split_line_set;
@@ -141,6 +142,10 @@ pub struct Globals {
     /// give the value 1. With +374 clear, `resolvable` (0xaca400) stops a subdiagram with more rows than unknowns only
     /// if it is clear.
     pub allow_num_occ: bool,
+    /// The byte +232 of the manager globals: the backdoor `DCM2_please_check_constraints` (0x2adff0) writes it, and
+    /// the defaults at 0xb98680 give 0. `check_constraints_satisfied` (0x6389b0) tests the constraints only if it is
+    /// set.
+    pub please_check_constraints: bool,
 }
 
 impl Globals {
@@ -172,6 +177,7 @@ impl Globals {
             all_numerical: false,
             decompose_before_numeric: true,
             allow_num_occ: true,
+            please_check_constraints: false,
         }
     }
 }

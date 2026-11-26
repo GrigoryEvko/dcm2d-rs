@@ -163,22 +163,54 @@ impl<F: Application> System<F> {
 
     /// `DCubed_dcm2_num_solv_helpers::DCM2_jiggled_collection(subdiagram)` (0x760f30) for the slice. O(n + m).
     ///
-    /// The collection jiggles the drag partner of each member (`jiggle_drag_partner`), each frozen fixed neighbour
-    /// (+140 = 1) that is a geometry, and the ends of each directed d node (slot 656) in a rigid set. Its destructor
-    /// (0x760b50) resets these nodes. The slice has no drag, no frozen neighbour, and no directed d node, thus the
-    /// collection is empty.
+    /// The collection jiggles the drag partner of each member ([`Self::jiggle_drag_partner`]), each frozen fixed
+    /// neighbour (+140 = 1) that is a geometry, and the ends of each directed d node (slot 656) in a rigid set. Its
+    /// destructor (0x760b50) resets these nodes. The slice has no frozen neighbour and no directed d node. Slot 26 of
+    /// a member that is not a set gives no list of set members.
     ///
     /// # Panics
     ///
-    /// For a member with a drag partner and for a frozen fixed neighbour.
+    /// For a set member, for a frozen fixed neighbour, and for the panics of [`Self::jiggle_drag_partner`].
     pub fn jiggled_collection(&self, s: &Subdiagram) {
-        assert!(
-            s.g.iter().all(|r| self.drag_partner(r.node).is_none()),
-            "jiggle_drag_partner (0x760f30) of a member with a drag partner is not in the slice"
-        );
+        for r in &s.g {
+            assert!(
+                self.geometry(r.node).type_bit & 0x0400_0380 == 0,
+                "the set members of DCM2_jiggled_collection (0x760f30) are not in the slice"
+            );
+            self.jiggle_drag_partner(s, r.node);
+        }
         assert!(
             s.fixed.iter().all(|r| self.g_nodes[r.node].fixed != FixedState::FROZEN),
             "the jiggle of a frozen neighbour (DCM2_jiggled_collection, 0x760f30) is not in the slice"
+        );
+    }
+
+    /// `DCM2_jiggled_collection::jiggle_drag_partner(g)` (0x760db0). O(n) in the fixed neighbours.
+    ///
+    /// The collection jiggles the drag partner of `g` only if the partner is a point with the fixed state 0, its
+    /// transform in the present state (`DCM2_geometry::transform`) is the identity (`am_i_identity` with 10ε and the
+    /// linear accuracy), and it is a fixed neighbour of the subdiagram (`contains(partner, true, false)`).
+    ///
+    /// # Panics
+    ///
+    /// If the collection jiggles the partner: `jiggle` (0x760c40, `DCM2_perturbation_generator::make_transform3` and
+    /// `solve_equivalences`) is not in the slice.
+    pub fn jiggle_drag_partner(&self, s: &Subdiagram, g: Id<GNode>) {
+        let Some(partner) = self.drag_partner(g) else {
+            return;
+        };
+        if self.geometry(partner).kind.0 != 0 || self.g_nodes[partner].fixed != FixedState::FIXED {
+            return;
+        }
+        let r = &self.globals.resolutions;
+        let t = self
+            .geometry(partner)
+            .slots
+            .read(self.globals.apply_state, r.angular, r.relative);
+        let identity = t.am_i_identity(r.relative, self.globals.linear_accuracy);
+        assert!(
+            !(identity && s.fixed.iter().any(|x| x.node == partner)),
+            "jiggle (0x760c40) of the drag partner of a member (DCM2_jiggled_collection) is not in the slice"
         );
     }
 
@@ -349,8 +381,7 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For a help-point root, the type 43 (`directed_vector`), the type 7 with the bit 0x40 (`fa_residual`), and
-    /// a minimum.
+    /// For a help-point root, the type 43 (`directed_vector`), and the type 7 with the bit 0x40 (`fa_residual`).
     pub fn write_residual(&self, s: &Subdiagram, row: &MatrixRow, r: &mut [f64]) {
         if let VNode::R(n) = row.d {
             self.write_radius_residual(s, row, n, r);
@@ -363,9 +394,11 @@ impl<F: Application> System<F> {
             root.is_minimum_distance(),
             "the help-point residual of write_residual (0x719da0) is not in the slice"
         );
+        // The minimum residual (`dm_minimum_residual`) is only for the row that is `min_row()` (0x6f2ef0), the head of
+        // the list +336. `make_rows` stops before a row goes into that list, thus no row of the port is `min_row()`.
         assert!(
-            d.kind.0 != 43 && !(d.data.kind.0 == 7 && d.data.flags & 0x40 != 0) && !s.minimum,
-            "the directed, the fixed-angle, and the minimum residuals of write_residual (0x719da0) are not in the slice"
+            d.kind.0 != 43 && !(d.data.kind.0 == 7 && d.data.flags & 0x40 != 0),
+            "the directed and the fixed-angle residuals of write_residual (0x719da0) are not in the slice"
         );
         let [g1, g2] = self.d_ends(d_id);
         let record = |g| {
@@ -429,15 +462,11 @@ impl<F: Application> System<F> {
     /// and slot 480 (`check_parameters`, 0x6cf260) of the two row classes gives 1. With `strict`, each row of a
     /// tangent (type 7) with an end that is [`Self::circle_radius_pegged`] must also be solved with (a_lin, a_ang).
     ///
-    /// # Panics
-    ///
-    /// For a minimum (+356), whose dependence rows select the resolutions.
+    /// A minimum (+356) also selects the resolutions, but only with a row in the list +344 of the dependence rows
+    /// (`make_dependence_row`, the type 15 of `d_node_row`). `d_node_row` of the port stops at the type 15, thus that
+    /// list is empty, and a minimum does not change the tolerances.
     #[must_use]
     pub fn check_convergence(&self, s: &Subdiagram, r: &[f64], strict: bool) -> bool {
-        assert!(
-            !s.minimum,
-            "the minimum of check_convergence (0x759e10) is not in the slice"
-        );
         let res = &self.globals.resolutions;
         let (tol1, tol2) = if strict {
             (res.linear, res.angular * s.scales.scales[0])
@@ -498,28 +527,19 @@ impl<F: Application> System<F> {
     }
 
     /// `DCM2_subdiagram::circle_radius_pegged(g)` (0x759a40): a circle (type 2) that does not allow a zero radius
-    /// (slot 472), with a record of 3 components, the fixed type 4 for the radius, and a radius less than
-    /// `(L + L) · 1.1`. O(n) in the records.
-    ///
-    /// # Panics
-    ///
-    /// If each other condition is true: `allow_zero_radius` (0x5b16d0) can ask the frustum function
-    /// `circle_allow_zero_radius`, which the port does not have.
+    /// (slot 472, [`Self::allow_zero_radius`]), with a record (g node +296) of 3 components, the fixed type 4 for the
+    /// radius, and a radius less than `(L + L) · 1.1`. The tests are in this order, thus each circle asks
+    /// `allow_zero_radius`. O(n) in the records.
     #[must_use]
     pub fn circle_radius_pegged(&self, s: &Subdiagram, g: Id<GNode>) -> bool {
-        if self.geometry(g).kind.0 != 2 {
+        if self.geometry(g).kind.0 != 2 || self.allow_zero_radius(g) {
             return false;
         }
         let Some(record) = s.g.iter().chain(&s.fixed).find(|x| x.node == g) else {
             return false;
         };
         let l = self.globals.resolutions.linear;
-        let others = record.fixed.len() == 3 && record.fixed[2] == 4 && (l + l) * 1.1 > self.circle_radius(g, true);
-        assert!(
-            !others,
-            "allow_zero_radius (0x5b16d0) of circle_radius_pegged (0x759a40) is not in the slice"
-        );
-        false
+        record.fixed.len() == 3 && record.fixed[2] == 4 && (l + l) * 1.1 > self.circle_radius(g, true)
     }
 
     /// `DCM2_subdiagram::check_step(δ, flag)` (0x75deb0): the bounds of the variables and the limits of the rows.

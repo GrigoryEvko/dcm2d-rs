@@ -1,0 +1,23 @@
+{
+  "name": "s3_not_satisfied",
+  "description": "S.3: a fixed point far from the origin and a free point at a distance of 0.3 from it. Near 1e9 the spacing of the doubles is more than the linear resolution, thus the solved distance is not satisfied. A second partition near the origin moves a point.",
+  "geometry": [
+    {"id": 1, "point": [1000000000.0, 0.0]},
+    {"id": 2, "point": [1000000001.0, 0.0]},
+    {"id": 3, "point": [0.0, 0.0]},
+    {"id": 4, "point": [1.0, 1.0]}
+  ],
+  "dimensions": [
+    {"id": 10, "type": "DCM_DISTANCE", "value": 0.3, "geometry": [1, 2]},
+    {"id": 11, "type": "DCM_DISTANCE", "value": 2.0, "geometry": [3, 4]}
+  ],
+  "steps": [
+    {"op": "add_all"},
+    {"op": "fix", "id": 1},
+    {"op": "fix", "id": 3},
+    {"op": "re_evaluate"},
+    {"op": "snapshot"},
+    {"op": "status", "id": 2},
+    {"op": "status", "id": 4}
+  ]
+}

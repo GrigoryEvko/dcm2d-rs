@@ -1,0 +1,134 @@
+use std::f64::consts::FRAC_PI_2;
+
+use dcm_types::AppPtr;
+use dcm_types::enums::DType;
+
+use super::SatisfiedMeasure;
+use crate::model::view::ApplyState;
+use crate::system::System;
+use crate::system::test_app::{Shape, TestApp};
+
+/// Make a system with two geometries (1 and 2) and one constraint (9) of the type and the value. The first geometry
+/// is fixed. The result is the system and the d node.
+fn model(a: Shape, b: Shape, kind: DType, value: f64) -> (System<TestApp>, super::Id<super::DNode>) {
+    let mut app = TestApp::default();
+    app.shapes.insert(1, a);
+    app.shapes.insert(2, b);
+    app.dimensions.insert(9, (kind, value));
+    let mut s = System::new(app, 1.0e-8, 1000.0);
+    let g1 = s.add_g(AppPtr::from_addr(1)).expect("the first geometry");
+    let g2 = s.add_g(AppPtr::from_addr(2)).expect("the second geometry");
+    s.fix(g1);
+    let d = s.add_d(AppPtr::from_addr(9), g1, g2).expect("a constraint");
+    s.globals.apply_state = ApplyState(4);
+    s.app.take_log();
+    (s, d)
+}
+
+/// The result of slot 107 for a model of [`model`].
+fn satisfied(a: Shape, b: Shape, kind: DType, value: f64) -> bool {
+    let (s, d) = model(a, b, kind, value);
+    assert_eq!(s.d_satisfied_measure(d), SatisfiedMeasure::Measured);
+    s.d_node_satisfied(d)
+}
+
+#[test]
+fn a_distance_of_two_points_compares_the_magnitudes_with_l() {
+    let (p, q) = (Shape::Point([0.0, 0.0]), Shape::Point([3.0, 4.0]));
+    assert!(satisfied(p, q, DType::Distance, 5.0));
+    assert!(satisfied(p, q, DType::Distance, -5.0));
+    assert!(!satisfied(p, q, DType::Distance, 5.1));
+}
+
+#[test]
+#[should_panic(expected = "the exact measure of DCM2_m_1d near the linear resolution")]
+fn a_distance_near_the_linear_resolution_stops() {
+    let _ = satisfied(
+        Shape::Point([0.0, 0.0]),
+        Shape::Point([3.0, 4.0]),
+        DType::Distance,
+        5.0 + 1.0e-8,
+    );
+}
+
+#[test]
+fn a_coincident_point_on_a_line_is_satisfied() {
+    let line = Shape::Line([0.0, 0.0], [1.0, 0.0]);
+    assert!(satisfied(line, Shape::Point([7.0, 0.0]), DType::Coincident, 0.0));
+    assert!(!satisfied(line, Shape::Point([7.0, 0.5]), DType::Coincident, 0.0));
+}
+
+#[test]
+fn an_angle_wraps_the_difference_by_two_pi() {
+    let (a, b) = (Shape::Line([0.0, 0.0], [1.0, 0.0]), Shape::Line([0.0, 0.0], [0.0, 1.0]));
+    assert!(satisfied(a, b, DType::Angle, FRAC_PI_2));
+    assert!(satisfied(a, b, DType::Angle, FRAC_PI_2 + std::f64::consts::TAU));
+    assert!(!satisfied(a, b, DType::Angle, 1.0));
+}
+
+#[test]
+fn parallel_and_perpendicular_compare_with_the_angular_resolution() {
+    let x = Shape::Line([0.0, 0.0], [1.0, 0.0]);
+    let y = Shape::Line([0.0, 1.0], [0.0, 1.0]);
+    let slope = Shape::Line([0.0, 1.0], [0.6, 0.8]);
+    assert!(satisfied(x, Shape::Line([0.0, 2.0], [-1.0, 0.0]), DType::Parallel, 0.0));
+    assert!(!satisfied(x, slope, DType::Parallel, 0.0));
+    assert!(satisfied(x, y, DType::Perpendicular, 0.0));
+    assert!(!satisfied(x, slope, DType::Perpendicular, 0.0));
+}
+
+#[test]
+fn concentric_and_equal_radius_compare_with_the_linear_resolution() {
+    let c = Shape::Circle([1.0, 2.0], 2.0);
+    assert!(satisfied(Shape::Point([1.0, 2.0]), c, DType::Concentric, 0.0));
+    assert!(!satisfied(Shape::Point([1.0, 2.1]), c, DType::Concentric, 0.0));
+    assert!(satisfied(c, Shape::Circle([5.0, 5.0], 2.0), DType::EqualRadius, 0.0));
+    assert!(!satisfied(c, Shape::Circle([5.0, 5.0], 3.0), DType::EqualRadius, 0.0));
+}
+
+#[test]
+fn a_distance_of_a_point_and_a_circle_uses_the_dimension_points_of_the_root() {
+    for (value, expected) in [(3.0, true), (3.5, false)] {
+        let (mut s, d) = model(
+            Shape::Point([5.0, 0.0]),
+            Shape::Circle([0.0, 0.0], 2.0),
+            DType::Distance,
+            value,
+        );
+        s.d_nodes[d].circle_roots[1] = 1;
+        if expected {
+            assert!(s.d_node_satisfied(d));
+        } else {
+            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| s.d_node_satisfied(d)));
+            assert!(result.is_err(), "find_help_points is not in the port");
+        }
+    }
+}
+
+#[test]
+fn a_tangent_is_not_measured() {
+    let (s, d) = model(
+        Shape::Line([0.0, 0.0], [1.0, 0.0]),
+        Shape::Circle([0.0, 5.0], 2.0),
+        DType::Tangent,
+        0.0,
+    );
+    assert_eq!(s.d_satisfied_measure(d), SatisfiedMeasure::NotMeasured);
+    assert!(s.d_node_satisfied(d));
+    assert!(s.split_satisfied(d));
+}
+
+#[test]
+fn a_radius_compares_the_value_with_the_radius() {
+    for (value, expected) in [(2.0, true), (2.5, false)] {
+        let mut app = TestApp::default();
+        app.shapes.insert(2, Shape::Circle([0.0, 0.0], 2.0));
+        app.dimensions.insert(10, (DType::Radius, value));
+        let mut s = System::new(app, 1.0e-8, 1000.0);
+        let c = s.add_g(AppPtr::from_addr(2)).expect("a circle");
+        let r = s.add_r(AppPtr::from_addr(10), c).expect("a radius");
+        s.globals.apply_state = ApplyState(4);
+        assert_eq!(s.r_satisfied_measure(r), SatisfiedMeasure::Measured);
+        assert_eq!(s.r_node_satisfied(r), expected);
+    }
+}
