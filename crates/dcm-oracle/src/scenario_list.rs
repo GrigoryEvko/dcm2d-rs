@@ -36,6 +36,7 @@ macro_rules! for_each_scenario {
             comsol_drag_long_move,
             comsol_drag_minimum_move,
             e2_comsol,
+            e2_equal_parameter_no_curve,
             e2_equation_g_node,
             e2_linear_two_variables,
             e2_variable_distance,
