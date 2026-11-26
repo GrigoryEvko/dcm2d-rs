@@ -26,6 +26,10 @@ const ACCURACY_FACTOR: f64 = 0.2;
 const BOX_FACTOR: f64 = 5.0;
 /// The key of option 10040 (`FCALL_ABORT`): the user abort test.
 const CALL_ABORT: i32 = 10040;
+/// The key of option 1038100 (`FX2D_BEHAVIOUR`).
+const X2D_BEHAVIOUR: i32 = 1_038_100;
+/// The key of option 17703 (`FDCM_OPKEY_STATUSES_MODE`).
+const STATUSES_MODE: i32 = 17703;
 /// The internal status `UNRESOLVED`, which `initialise` writes with `set_status(1, false)`.
 const UNRESOLVED: i32 = 1;
 
@@ -540,6 +544,171 @@ impl<F: Application> System<F> {
     }
 }
 
+/// The initialise steps of `DCM2_idimension_system::evaluate` (0x64f570, notes section 26.2) before and after
+/// `resolve_geometries`.
+impl<F: Application> System<F> {
+    /// `DCM2_idimension_system::set_solving_mode(mode)` (0x635b40).
+    ///
+    /// The mode m goes to +2432. `DCM_evaluate` gives `DCM_STANDARD_SOLVE` (1), and the manager casts the C enum
+    /// to `DCM2_solving_mode` with no change. The g2 globals byte +8 becomes `true` for the localised modes 4 and
+    /// 5 (`solving_for_foa`, g2 byte +104, is 0, and partition +3280 is null). The modes 4 and 5 set "use best
+    /// code". The other modes clear it, unless option 1038100 is on. The manager globals byte +20 is 0, thus its
+    /// byte +21 has no effect. The mode 4 becomes 5 with option 1038100 on.
+    pub fn set_solving_mode(&mut self, p: Id<Partition>, mode: i32) {
+        self.partitions[p].mode = mode;
+        let localised = matches!(mode, 4 | 5);
+        self.globals.correct_s_indices_required = localised;
+        let x2d = self.globals.options.flag(X2D_BEHAVIOUR);
+        if localised {
+            self.globals.use_best_code = true;
+        } else if !x2d {
+            self.globals.use_best_code = false;
+        }
+        if mode == 4 && x2d {
+            self.partitions[p].mode = 5;
+        }
+    }
+
+    /// `DCM2_state_check::save_state(mode, n, list)` (0x9cd430) on the state check at +2440: the mode and a copy of
+    /// the listed nodes. O(n).
+    pub fn save_state(&mut self, p: Id<Partition>, mode: i32, list: &[Id<GNode>]) {
+        self.partitions[p].state_check = Some((mode, list.to_vec()));
+    }
+
+    /// `DCM2_g_node_list::enable_cacheing()` (0x72c540) on one list. `DCM2_g_node::enable_cacheing` acts only on a
+    /// geometry of the type 4 (a spline), thus the call is a no-op for the slice. O(n).
+    ///
+    /// # Panics
+    ///
+    /// For a spline (task B.3).
+    pub fn enable_cacheing(&self, list: Id<crate::model::list::NodeList<GNode>>) {
+        for g in nodes_of(&self.g_nodes, &self.g_lists, list) {
+            assert!(
+                self.g_nodes[g].geometry.kind.0 != 4,
+                "the cache of a spline comes with task B.3"
+            );
+        }
+    }
+
+    /// `DCM2_g_node_list::set_array_index(a)` (0x72b7c0): the array index (+312) of each node of a list becomes `a`.
+    /// No node of the slice has a member list. O(n).
+    fn set_array_index(&mut self, list: Id<crate::model::list::NodeList<GNode>>, a: i32) {
+        for g in nodes_of(&self.g_nodes, &self.g_lists, list) {
+            self.g_nodes[g].array_index = a;
+        }
+    }
+
+    /// `DCM2_idimension_system::process_soft_references(n, list)` (0x980600) with no listed node (COMSOL gives n =
+    /// 0) or a localised mode: the array index of each node of the resolved, the unresolved, and the unknown list
+    /// becomes −1. The result is `true`.
+    ///
+    /// # Panics
+    ///
+    /// For option 10040 on (the user abort test comes with the manager layer), and for listed nodes in a mode
+    /// that is not localised: `process_soft_reference` comes with the manager layer.
+    pub fn process_soft_references(&mut self, p: Id<Partition>, list: &[Id<GNode>]) -> bool {
+        assert!(
+            !self.globals.options.flag(CALL_ABORT),
+            "the user abort test comes with the manager layer"
+        );
+        // `solving_mode_localising` is read as the modes 4 and 5 (interpretation from the name).
+        let localising = matches!(self.partitions[p].mode, 4 | 5);
+        assert!(
+            localising || list.is_empty(),
+            "process_soft_reference with listed nodes comes with the manager layer"
+        );
+        let partition = &self.partitions[p];
+        for l in [partition.resolved, partition.unresolved, partition.unknown] {
+            self.set_array_index(l, -1);
+        }
+        true
+    }
+
+    /// `DCM2_idimension_system::process_chirality_changes()` (0x637f90). The result is `true`. O(n).
+    ///
+    /// For each d node of the dimension list, from the head: bit 19 of the flag word F (+120) of its dimension data
+    /// follows bit 17, and bit 20 follows bit 18. `process_flips` (0x81dbc0) and the erase of the list at +208 act
+    /// on the list at +208, which is empty in the slice.
+    ///
+    /// Open (not ported): `DCM2_g_node_list::activate_computing_bonds` (0x72b0a0, g slot 216) on the resolved
+    /// list.
+    pub fn process_chirality_changes(&mut self, p: Id<Partition>) -> bool {
+        let dimensions = self.partitions[p].dimensions;
+        for d in nodes_of(&self.d_nodes, &self.d_lists, dimensions) {
+            let f = &mut self.d_nodes[d].data.flags;
+            if (*f & 0x2_0000 != 0) != (*f & 0x8_0000 != 0) {
+                *f ^= 0x8_0000;
+            }
+            if (*f & 0x4_0000 != 0) != (*f & 0x10_0000 != 0) {
+                *f ^= 0x10_0000;
+            }
+        }
+        true
+    }
+
+    /// `DCM2_d_node_list::initialise_help_point_transforms()` (0x72e1d0) on the dimension list: slot 115
+    /// (0xb859e0) of each d node calls `DCM2_dimension_data::initialise_help_point_transforms`.
+    ///
+    /// Interpretation: a no-op for the slice, because no d node of the slice has a help point (`update_d_cache`
+    /// panics for one). The body of `DCM2_dimension_data::initialise_help_point_transforms` is not read.
+    pub fn initialise_help_point_transforms(&mut self, p: Id<Partition>) {
+        let dimensions = self.partitions[p].dimensions;
+        for d in nodes_of(&self.d_nodes, &self.d_lists, dimensions) {
+            assert!(
+                self.d_nodes[d].data.help_points == [false, false],
+                "the help point transforms come with task G.7"
+            );
+        }
+    }
+
+    /// `DCM2_idimension_system::initialise_step_handlers(a1)` (0x635df0): the distance handler (+2760) and the
+    /// angle handler (+2768) go. With `a1`, `make_distance_handler` and `make_angle_handler` make new handlers in
+    /// the apply-transforms state 0. The result is `true`.
+    ///
+    /// Open (not ported): the two handlers, which the compute stage owns.
+    pub fn initialise_step_handlers(&mut self, p: Id<Partition>, a1: bool) -> bool {
+        let _ = (p, a1);
+        true
+    }
+
+    /// The steps of `evaluate` (0x64f570) before `resolve_geometries`: `set_solving_mode`, the byte +2436 = 1,
+    /// `save_state` with the new mode, `enable_cacheing` on the unknown, the resolved, and the unresolved list, and
+    /// `prepare(1, &last, false)`. The bytes +3272 = 0 and +64 of the object at +2712 = 1 have no reader in the
+    /// port. The result is the result of `prepare`.
+    pub fn evaluate_prepare(&mut self, p: Id<Partition>, mode: i32, list: &[Id<GNode>]) -> bool {
+        self.set_solving_mode(p, mode);
+        self.partitions[p].compute_statuses = true;
+        let mode = self.partitions[p].mode;
+        self.save_state(p, mode, list);
+        let partition = &self.partitions[p];
+        for l in [partition.unknown, partition.resolved, partition.unresolved] {
+            self.enable_cacheing(l);
+        }
+        self.prepare(p, 1, false)
+    }
+
+    /// The steps of `evaluate` (0x64f570) after `resolve_geometries`: `process_soft_references`,
+    /// `process_chirality_changes`, `initialise_for_resolve(false)` on the resolved, the unknown, and the unresolved
+    /// list (in this order), `initialise_help_point_transforms` on the dimension list and on the system dimension
+    /// list (empty in the port), `initialise_step_handlers(true)`, and the read of option 17703 into the byte
+    /// +2786. The result is `false` if a step fails.
+    pub fn evaluate_initialise(&mut self, p: Id<Partition>, list: &[Id<GNode>]) -> bool {
+        if !self.process_soft_references(p, list) || !self.process_chirality_changes(p) {
+            return false;
+        }
+        let partition = &self.partitions[p];
+        for l in [partition.resolved, partition.unknown, partition.unresolved] {
+            self.initialise_for_resolve(l, false);
+        }
+        self.initialise_help_point_transforms(p);
+        if !self.initialise_step_handlers(p, true) {
+            return false;
+        }
+        self.partitions[p].jiggle_mode = self.globals.options.get(STATUSES_MODE) != 1;
+        true
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -812,5 +981,69 @@ mod tests {
             (s.partitions[main].last_command, s.partitions[main].state_check.clone()),
             (0, None)
         );
+    }
+
+    #[test]
+    fn set_solving_mode_keeps_the_mode_and_sets_the_bytes() {
+        let mut s = system(&[]);
+        let main = s.main;
+        s.set_solving_mode(main, 1);
+        assert_eq!(s.partitions[main].mode, 1);
+        assert!(!s.globals.use_best_code && !s.globals.correct_s_indices_required);
+        s.set_solving_mode(main, 4);
+        assert_eq!(s.partitions[main].mode, 4);
+        assert!(s.globals.use_best_code && s.globals.correct_s_indices_required);
+        // With option 1038100 on, the mode 4 becomes 5, and the mode 1 keeps "use best code".
+        s.globals.options.set_key(X2D_BEHAVIOUR, 1, || false);
+        s.set_solving_mode(main, 4);
+        assert_eq!(s.partitions[main].mode, 5);
+        s.set_solving_mode(main, 1);
+        assert!(s.globals.use_best_code && !s.globals.correct_s_indices_required);
+    }
+
+    #[test]
+    fn the_evaluate_steps_save_the_state_and_read_option_17703() {
+        let mut s = system(&[(1, Shape::Point([0.0, 0.0])), (2, Shape::Point([1.0, 0.0]))]);
+        let main = s.main;
+        assert!(s.evaluate_prepare(main, 1, &[]));
+        let p = &s.partitions[main];
+        assert_eq!(
+            (p.mode, p.compute_statuses, p.state_check.clone()),
+            (1, true, Some((1, Vec::new())))
+        );
+        let g = unknown(&s)[0];
+        s.g_nodes[g].array_index = 3;
+        s.g_nodes[g].geometry.slots.slots[0].set_translation(Vec2::new(1.0, 0.0));
+        assert!(s.evaluate_initialise(main, &[]));
+        assert_eq!(s.g_nodes[g].array_index, -1);
+        assert_eq!(s.g_nodes[g].geometry.slots.slots[0], Transform2d::IDENTITY);
+        assert!(!s.partitions[main].jiggle_mode);
+        s.globals.options.set_key(STATUSES_MODE, 0, || false);
+        assert!(s.evaluate_initialise(main, &[]));
+        assert!(s.partitions[main].jiggle_mode);
+        assert!(s.app.take_log().is_empty());
+    }
+
+    #[test]
+    fn the_chirality_changes_copy_bits_17_and_18() {
+        let mut app = TestApp::default();
+        app.shapes.insert(1, Shape::Point([0.0, 0.0]));
+        app.shapes.insert(2, Shape::Point([1.0, 0.0]));
+        app.dimensions.insert(9, (dcm_types::enums::DType::Distance, 1.0));
+        let mut s = System::new(app, 1.0e-8, 1000.0);
+        let g1 = s.add_g(AppPtr::from_addr(1)).expect("a point");
+        let g2 = s.add_g(AppPtr::from_addr(2)).expect("a point");
+        let d = s.add_d(AppPtr::from_addr(9), g1, g2).expect("a distance");
+        let base = s.d_nodes[d].data.flags & !0x1E_0000;
+        for (before, after) in [
+            (0x2_0000, 0xA_0000),
+            (0x8_0000, 0),
+            (0x4_0000, 0x14_0000),
+            (0x1E_0000, 0x1E_0000),
+        ] {
+            s.d_nodes[d].data.flags = base | before;
+            assert!(s.process_chirality_changes(s.main));
+            assert_eq!(s.d_nodes[d].data.flags, base | after, "{before:#x}");
+        }
     }
 }
