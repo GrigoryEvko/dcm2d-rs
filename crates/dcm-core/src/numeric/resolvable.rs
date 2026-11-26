@@ -471,12 +471,20 @@ impl<F: Application> System<F> {
     /// makes it `true`. So does an end of the d node that is an alias parametric, or a dragged first end with the
     /// second end as its drag partner. Last, a row with the status 0 makes the result `true`.
     ///
-    /// The slice has no e node, no equal dimension (+288 is null), no drag, and slot 976 is the base `is_a_minimum`.
+    /// The slice has no e node, no drag, and slot 976 is the base `is_a_minimum`.
+    ///
+    /// # Panics
+    ///
+    /// For a v record that is an internal equal distance (+288, an equal distance handler): task B.4.
     #[must_use]
     pub fn always_solve(&self, s: &Subdiagram) -> bool {
         for r in &s.v {
             // An r node record is not an e node and not a d node (refer to `not_resolvable`): only its rows count.
             if let VNode::D(d) = r.node {
+                assert!(
+                    !self.an_internal_equal_distance(d),
+                    "always_solve (0xab83a0) of an internal equal distance comes with task B.4"
+                );
                 let kind = self.d_nodes[d].kind.0;
                 if kind == 48 || (40..=42).contains(&kind) {
                     return true;

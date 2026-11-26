@@ -21,6 +21,7 @@ use crate::model::arena::Id;
 use crate::model::geometry::GeometryValue;
 use crate::model::kinds::{ConstraintKind, GeometryKind};
 use crate::system::System;
+use crate::system::equal_distance::EqualLink;
 use crate::system::nodes::{GNode, RNode, VNode};
 
 /// The geometry types of a circle: `write_derivative` clears dr of a circle end that goes to the centre.
@@ -302,8 +303,8 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For the type 7 with the bit 0x40 of the data (`fa_derivative`), and for two lines with a distance or a
-    /// coincident (`shared_line_angle_freedoms`).
+    /// For the type 7 with the bit 0x40 of the data (`fa_derivative`), for two lines with a distance or a
+    /// coincident (`shared_line_angle_freedoms`), and for an internal equal distance (+288, task B.4).
     pub fn write_derivative(&self, s: &Subdiagram, row: &MatrixRow, j: &mut Matrix, limits: &mut [f64]) {
         let d_id = row.d_node("DCM2_dimension_row::write_derivative (0x709c50)");
         let d = &self.d_nodes[d_id];
@@ -315,6 +316,11 @@ impl<F: Application> System<F> {
         assert!(
             !(d.kind.0 == 7 && d.data.flags & 0x40 != 0),
             "fa_derivative (write_derivative, 0x709c50) is not in the slice"
+        );
+        assert!(
+            !matches!(d.equal, Some(EqualLink::Handler { .. })),
+            "write_equal_dist_and_angle_derivative (0x7099b0) of an internal equal distance (write_derivative, \
+             0x709c50) comes with task B.4"
         );
         // Slot 1240 (`effective_type`, 0x3ff0d0) of the d node: a row that is not an angle gives dr = 0 to each
         // circle end whose bond goes to the centre (`DCM2_h_node::to_circle_centre`, 0x61dce0).
