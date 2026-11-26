@@ -31,9 +31,11 @@ use dcm_frustum::app::Application;
 use super::subdiagram::{NumericG, NumericV, Subdiagram};
 use crate::measure::residual::effective_type;
 use crate::model::arena::Id;
+use crate::model::geometry::GeometryValue;
 use crate::model::kinds::{ConstraintKind, GeometryKind};
 use crate::model::list::nodes_of;
 use crate::system::nodes::{DNode, GNode, VNode};
+use crate::system::partition::measures::point_on_curve;
 use crate::system::{Partition, System};
 
 /// The fixed type 1 (`DCM2_sub_fixed_type`): `initialise` (0x74cfc0) gives it to each component of a fixed neighbour.
@@ -161,9 +163,12 @@ impl<F: Application> System<F> {
         s.n = 0;
         s.m = 0;
         self.process_children(s);
+        // With +374 clear: `fix_translational_freedom(false)` (0xac6b40) returns at once if the subdiagram has fixed
+        // neighbours and +376 (`use_t_nodes`) is clear. `solving_for_foa` is false, and +184 is null, thus
+        // `fix_rotational_freedom` (0xab6a70, then 0xab6640) runs and returns 1 for the same cause.
         assert!(
-            s.params_374,
-            "fix_translational_freedom (process_for_resolve, 0xac7e40) is not in the slice"
+            s.params_374 || !s.fixed.is_empty(),
+            "fix_translational_freedom (process_for_resolve, 0xac7e40) without fixed neighbours is not in the slice"
         );
         let scaling_fixed = self.fix_scaling_freedom(s);
         let mut angle_scales = vec![-1.0_f64; 6 * s.g.len()];
@@ -517,10 +522,29 @@ impl<F: Application> System<F> {
                 .all(|r| self.geometry(r.node).type_bit & SET_TYPE_BITS == 0),
             "remove_children (0xac7520) of a set is not in the slice"
         );
+        // Slot 520 (`actual_d_node`) of an r node gives null, thus the loop of the d nodes skips the r records. The
+        // loop of the r records (slot 536, `actual_r_node`) marks a second r node of one circle record as a duplicate
+        // if the two are `renormalised` (slot 656).
+        let circles: Vec<Id<GNode>> =
+            s.v.iter()
+                .filter_map(|r| match r.node {
+                    VNode::R(x) => Some(self.r_nodes[x].g_node),
+                    VNode::D(_) => None,
+                })
+                .collect();
+        for (i, g) in circles.iter().enumerate() {
+            assert!(
+                !circles[i + 1..].contains(g),
+                "the duplicate r records of remove_children (0xac7520) are not in the slice"
+            );
+        }
         let pairs: Vec<[Id<GNode>; 2]> =
             s.v.iter()
-                .map(|r| {
-                    let mut ends = self.d_ends(r.d_node("remove_children (0xac7520)"));
+                .filter_map(|r| match r.node {
+                    VNode::D(d) => Some(self.d_ends(d)),
+                    VNode::R(_) => None,
+                })
+                .map(|mut ends| {
                     ends.sort_unstable();
                     ends
                 })
@@ -579,6 +603,10 @@ impl<F: Application> System<F> {
     /// the v records first. If they give 1, the two paths agree, and the port does not need the coincidence. A point
     /// and then a type above 1 give 1. Three fixed neighbours or more (+80) give 1 at once.
     ///
+    /// For a point and a line, the port asks the coincidence first ([`point_on_curve`], the `DCM2_geometries_coincident`
+    /// of 0x5c4ab0 with L at manager globals +88). If they are not coincident, the original goes to LABEL_47 with a
+    /// type that is not 1, and the result is 1.
+    ///
     /// # Panics
     ///
     /// For each other shape of the fixed neighbours, and if the v records do not give 1.
@@ -591,6 +619,20 @@ impl<F: Application> System<F> {
             matches!(kinds[..], [0, 0] | [0, 1] | [1, 0]),
             "old_fix_scaling_freedom (0xaaea60) with the fixed types {kinds:?} is not in the slice"
         );
+        if let [0, 1] | [1, 0] = kinds[..] {
+            let (point, line) = if kinds[0] == 0 {
+                (&s.fixed[0], &s.fixed[1])
+            } else {
+                (&s.fixed[1], &s.fixed[0])
+            };
+            let GeometryValue::Point { position } = self.numeric_geometry(point).value else {
+                unreachable!("a geometry of the type 0 is a point");
+            };
+            let line = self.numeric_geometry(line).value;
+            if !point_on_curve(position, line, self.globals.resolutions.linear) {
+                return true;
+            }
+        }
         let fixed_by_rows = s.v.iter().any(|r| {
             let d = r.d_node("old_fix_scaling_freedom (0xaaea60)");
             self.d_nodes[d].rows != 0 && !self.scale_invariant(d)
@@ -782,6 +824,29 @@ mod tests {
         assert_eq!(members, [(c3, 1, vec![1; 3], [1.0; 2]), (c2, 2, vec![2; 3], [1.0; 2])]);
         let fixed: Vec<(Id<GNode>, i32)> = sub.fixed.iter().map(|r| (r.node, r.index)).collect();
         assert_eq!(fixed, [(l1, -1), (p4, -2)]);
+    }
+
+    /// The fixed line 1 and the fixed point 4 are not coincident, thus the scaling freedom is fixed without a test of
+    /// the tangents. `remove_children` skips the r records 11 and 14, which are on two different circles.
+    #[test]
+    fn a_point_off_a_fixed_line_fixes_the_scaling_freedom() {
+        let (mut s, [_, c2, c3, p4], _, [_, r14]) = crate::numeric::subdiagram::tests::tangent_circles();
+        let mut sub = Subdiagram::new(c2, true);
+        s.collect_members(&mut sub);
+        s.estimate_size(&mut sub);
+        s.init_numerics(&mut sub);
+        s.process_children(&sub);
+        assert!(s.old_fix_scaling_freedom(&sub));
+        s.r_nodes[r14].g_node = c2;
+        let duplicate = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| s.process_children(&sub)));
+        assert!(duplicate.is_err());
+        s.r_nodes[r14].g_node = c3;
+        // The point 4 on the line 1 goes to the v records, and the tangents are not in the slice.
+        s.geometry_mut(p4).cached = Some(GeometryValue::Point {
+            position: Vec2 { x: 2.0, y: 0.0 },
+        });
+        let coincident = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| s.old_fix_scaling_freedom(&sub)));
+        assert!(coincident.is_err());
     }
 
     /// A plain g node gets the curvature scale 1.0, also after a different value.
