@@ -29,13 +29,13 @@ impl Resolution {
 
     /// Return the resolutions that the manager keeps for these values.
     ///
-    /// The calculation is in the core: `DCM2_manager_globals::calculate_resolutions` (0x5a6910),
-    /// which the constructor of `DCM2_manager_globals` (0x5a6ba0) calls.
+    /// The calculation is in the core ([`Resolutions::calculate`]). The constructor of
+    /// `DCM2_manager_globals` (0x5a6ba0) has the same rules in its body. A NaN value gives the fallback.
     ///
-    /// The original imports `atan` and `sin` without a symbol version. Its `NEEDED` list has
-    /// `libimf.so` before `libm.so.6`, and the `libimf.so` of COMSOL exports these names.
-    /// Interpretation: in COMSOL, the sine of the arc tangent uses the Intel maths library. Thus
-    /// the last bit of a coarse angular resolution can be different from this function.
+    /// The original imports `atan` and `sin` without a symbol version. The oracle showed that the
+    /// program that loads the library selects the file: `libm.so.6` or `libimf.so`. It is not known
+    /// which file COMSOL uses. Thus the last bit of a coarse angular resolution can be different
+    /// from this function, unless `d3u::maths` gets the same functions.
     #[must_use]
     pub fn resolutions(self) -> Resolutions {
         Resolutions::calculate(self.linear, self.size)
@@ -62,11 +62,11 @@ mod tests {
     }
 
     #[test]
-    fn nan_value_gives_a_nan_angle() {
+    fn nan_value_gives_the_fallback() {
         let nan = Resolution {
             linear: f64::NAN,
             size: 1.0,
         };
-        assert!(nan.resolutions().angular.is_nan());
+        assert_eq!(nan.resolutions(), Resolutions::FALLBACK);
     }
 }

@@ -109,20 +109,22 @@ impl Resolutions {
         relative: 10.0 * f64::EPSILON,
     };
 
-    /// Return `true` if `calculate_resolutions` accepts the two values.
+    /// Return `true` if the constructor of the globals accepts the two values.
     ///
     /// The linear resolution must be more than 1e-20 and less than 1e20. The size must be more
-    /// than 1e-10 and less than 1e10. A NaN value passes these tests, as in the original.
+    /// than 1e-10 and less than 1e10. Each test is `comisd` with `jbe` to the fallback, and an
+    /// unordered compare takes `jbe`. Thus a NaN value gives `false` (porting notes section 95.5).
     #[must_use]
     pub fn accepts(linear: f64, size: f64) -> bool {
-        !(linear <= 1.0e-20 || linear >= 1.0e20 || size <= 1.0e-10 || size >= 1.0e10)
+        linear > 1.0e-20 && linear < 1.0e20 && size > 1.0e-10 && size < 1.0e10
     }
 
-    /// Calculate the resolutions with the procedure of `DCM2_manager_globals::calculate_resolutions` (0x5a6910).
+    /// Calculate the resolutions as the constructor `DCM2_manager_globals(app, lin, size)` (0x5a6ba0) does.
+    /// The constructor has the calculation in its body. `calculate_resolutions` (0x5a6910) has the same rules.
     ///
-    /// If [`Self::accepts`] gives `false`, the result is [`Self::FALLBACK`]. If not, the angular
-    /// resolution is `linear / size`. If that ratio is more than 0.1, the angular resolution is
-    /// `sin(atan(ratio))`.
+    /// If [`Self::accepts`] gives `false`, the result is [`Self::FALLBACK`]. The globals then keep the
+    /// requested pair at +112 (refer to [`Self::requested`]). If not, the angular resolution is
+    /// `linear / size`. If that ratio is more than 0.1, the angular resolution is `sin(atan(ratio))`.
     #[must_use]
     pub fn calculate(linear: f64, size: f64) -> Self {
         if !Self::accepts(linear, size) {
@@ -139,6 +141,13 @@ impl Resolutions {
             angular,
             relative: 10.0 * f64::EPSILON,
         }
+    }
+
+    /// Return the pair that the globals keep at +112: the requested values if the constructor used the
+    /// fallback, or `None` (a null pointer) if it accepted them.
+    #[must_use]
+    pub fn requested(linear: f64, size: f64) -> Option<(f64, f64)> {
+        (!Self::accepts(linear, size)).then_some((linear, size))
     }
 }
 
@@ -170,8 +179,22 @@ mod tests {
     fn resolutions_outside_the_ranges_give_the_fallback() {
         assert_eq!(Resolutions::calculate(1.0e-20, 1000.0), Resolutions::FALLBACK);
         assert_eq!(Resolutions::calculate(1.0e-8, 1.0e10), Resolutions::FALLBACK);
-        assert!(Resolutions::accepts(f64::NAN, 1.0));
+        assert!(!Resolutions::accepts(f64::NAN, 1.0));
+        assert!(!Resolutions::accepts(1.0e-8, f64::NAN));
+        assert_eq!(Resolutions::calculate(f64::NAN, 1.0), Resolutions::FALLBACK);
+        assert_eq!(
+            Resolutions::calculate(1.0e-20, 1000.0).angular.to_bits(),
+            0x3DA5_FD7F_E179_6495
+        );
+        assert_eq!(Resolutions::requested(1.0e-20, 1000.0), Some((1.0e-20, 1000.0)));
+        assert_eq!(Resolutions::requested(1.0e-8, 1000.0), None);
         let large = Resolutions::calculate(1.0, 2.0);
         assert_eq!(large.angular, maths::sin(maths::atan(0.5)));
+    }
+
+    #[test]
+    fn the_default_angular_resolution_has_the_bits_of_the_notes() {
+        let res = Resolutions::calculate(Resolutions::DEFAULT_LINEAR, Resolutions::DEFAULT_SIZE);
+        assert_eq!(res.angular.to_bits(), 0x3DA5_FD7F_E179_6496);
     }
 }
