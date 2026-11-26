@@ -143,6 +143,7 @@ impl<F: Application> System<F> {
         }
         self.stop_at_symmetry_star_override(d, slot);
         self.stop_at_patterned_override(d, slot);
+        self.stop_at_pattern_star_override(d, slot);
     }
 
     /// The stop of [`Self::stop_at_override`] for a star d node of a symmetry star (the types 40 and 41), with the

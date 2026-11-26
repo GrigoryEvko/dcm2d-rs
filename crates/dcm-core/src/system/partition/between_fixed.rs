@@ -457,6 +457,7 @@ impl<F: Application> System<F> {
             GeometryValue::Point { position } => position,
             GeometryValue::Circle { centre, .. } => centre,
             GeometryValue::Line { .. } => unreachable!("add_concentrics keeps the lines in g_done"),
+            GeometryValue::Pattern { .. } => unreachable!("a cached pattern value (task B.4)"),
         };
         while let Some(g) = self.g_lists[a1].head() {
             self.ph(g, a3);

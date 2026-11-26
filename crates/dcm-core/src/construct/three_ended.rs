@@ -26,7 +26,8 @@ impl GeometrySolver {
     /// | 14 | [`r_p_midpoint`] |
     /// | 40 | the type of the geometry that moves (+140): 0, 2, and 12 give [`r_p_p_symmetry`], 1 gives [`r_l_l_symmetry`], 3 gives `DCM2_r_e_e_symmetry` (task B.3), 4 to 6 and 18 to 21 give [`r_pa_pa_symmetry`] |
     /// | 41 | the type of the partner: 0, 2, and 12 give [`r_l_pp_symmetry`], 1 gives `DCM2_r_l_ll_symmetry` (task B.4), 3 gives 0 |
-    /// | 42, 64, 65 | the patterns and the relative transforms (task B.4) |
+    /// | 42 | [`root_of_pattern_star`] |
+    /// | 64, 65 | the relative transforms (task B.4) |
     /// | other | −1 |
     ///
     /// The types and the partner types that the table does not give also return −1.
@@ -51,7 +52,7 @@ impl GeometrySolver {
                 3 => 0,
                 _ => -1,
             },
-            42 => not_ported("the pattern roots of root_from_one_three_ended", 0x58_bf00, "B.4"),
+            42 => root_of_pattern_star(b),
             64 | 65 => not_ported(
                 "the relative transform roots of root_from_one_three_ended",
                 0x58_bf00,
@@ -190,6 +191,38 @@ pub fn r_p_midpoint(b: &mut BondData) -> i32 {
     b.dimension = second.dimension;
     b.set_root(i32::from(v1 != v2) + 1);
     0
+}
+
+/// The case 42 (a bond of a pattern star) of `root_from_one_three_ended` (0x58bf00). O(1).
+///
+/// - The geometry that moves (+140) is a linear pattern (16): the type of the partner selects `DCM2_r_t_pp`
+///   (0x7b5eb0, the types 0, 2, and 12), `DCM2_r_t_ll` (1), or `DCM2_r_t_ee` (3). `DCM2_r_t_pp` writes the root 1 and
+///   gives 0. Other partners give −1.
+/// - A circular pattern (17): with bit 0 of +132 (the constructor writes 3), `DCM2_r_o_pp` (0x7b6c40) gives 0 for
+///   the types 0, 2, and 12. The other functions of the two families (`DCM2_r_o_ll`, `DCM2_r_o_ee`, `DCM2_r_o_papa`,
+///   and the `DCM2_r_oc_*` family without the bit) are not ported.
+/// - Each other geometry that moves (an end of the star) gives 0 and writes no root.
+///
+/// # Panics
+///
+/// For the functions that are not ported (task B.4).
+pub fn root_of_pattern_star(b: &mut BondData) -> i32 {
+    match (b.moving_kind.0, b.gm_type_f().0) {
+        (16, 0 | 2 | 12) => {
+            b.set_root(1);
+            0
+        }
+        (16, 1) => not_ported("DCM2_r_t_ll", 0x7b_60f0, "B.4"),
+        (16, 3) => not_ported("DCM2_r_t_ee", 0x7b_6110, "B.4"),
+        (16, _) => -1,
+        (17, 0 | 2 | 12) => 0,
+        (17, _) => not_ported(
+            "the circular pattern roots of root_from_one_three_ended",
+            0x58_bf00,
+            "B.4",
+        ),
+        _ => 0,
+    }
 }
 
 /// `DCM2_r_p_p_symmetry(bond)` (0xada650): the root of two symmetric points or circles. The function gives 0 and
