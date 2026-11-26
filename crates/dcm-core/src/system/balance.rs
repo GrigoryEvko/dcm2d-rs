@@ -369,6 +369,11 @@ impl<F: Application> System<F> {
     /// count of the fixed (+0) or frozen (+4) nodes, and bit 15 of +488 cleared. A node of the slice has no member
     /// list (slot 26), thus `DCM2_g_node_list::activate` (0x725e00) does not go deeper. O(1).
     fn activate_g_node(&mut self, p: Id<Partition>, g: Id<GNode>) {
+        assert!(
+            self.g_nodes[g].pattern.is_none(),
+            "the activate of a pattern node (slot 195, 0x79e400 and 0x79e4e0) and its internal constraint come with \
+             task B.4"
+        );
         let (kind, fixed) = (self.geometry(g).kind, self.g_nodes[g].fixed);
         let data = &mut self.partitions[p].global_data;
         data.count_geometry(kind);

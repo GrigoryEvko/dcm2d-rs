@@ -396,6 +396,10 @@ impl<F: Application> System<F> {
             self.activate_symmetric(d);
             return;
         }
+        if self.patterned.contains_key(&d) {
+            self.activate_patterned_d_node(d);
+            return;
+        }
         self.d_nodes[d].unusable = false;
         self.set_n_constraints(d);
         let [h1, h2] = self.d_nodes[d].bonds;

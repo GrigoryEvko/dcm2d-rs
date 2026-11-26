@@ -434,7 +434,9 @@ impl<F: Application> System<F> {
                 *a2 += self.partition_equal_radii(g, *a2, a4);
                 class
             }
-            t @ (3..=10 | 16) => not_in_slice(
+            // The linear pattern (16) shares the case of the types 4 to 6.
+            16 => a1 + i32::from(self.partition_parallels(g, a1, a3, a4, None)),
+            t @ 3..=10 => not_in_slice(
                 &format!("DCM2_g_node::partition_geometry of the type {t}"),
                 0x49_3ac0,
                 "B.3 to B.5",

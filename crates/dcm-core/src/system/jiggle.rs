@@ -327,7 +327,8 @@ impl<F: Application> System<F> {
                 let delta = sum - self.circle_radius(g, true);
                 self.then_offset_1(g, delta);
             }
-            3 | 16..=21 | 25 => panic!(
+            16 | 17 => self.jiggle_pattern_offset(g, offset_1),
+            3 | 18..=21 | 25 => panic!(
                 "the jiggle of the geometry type {} comes with tasks B.3 and B.4",
                 kind.0
             ),
@@ -339,6 +340,10 @@ impl<F: Application> System<F> {
     /// (+140 more than 1, unsigned) gets [`Self::gm_jiggle`] with the factor of the jiggler. Then the jiggler counts
     /// one more. The result is `true` if the node moved.
     pub fn jiggle_g_node(&mut self, g: Id<GNode>, jiggler: &mut Jiggler, size: f64, rotate: bool) -> bool {
+        if self.g_nodes[g].pattern.is_some() {
+            // Slot 244 of a pattern node is its own function (0x79f570).
+            return self.jiggle_pattern_node(g, jiggler, size, rotate);
+        }
         let node = &self.g_nodes[g];
         if self.geometries[node.geometry].type_bit & NOT_GEOMETRY != 0 || (node.fixed.0 as u32) <= 1 {
             return false;

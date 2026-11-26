@@ -11,6 +11,8 @@
 //! The 2D patterns, the relative transforms, and the copies are not ported (task B.4). Their entries stop with a panic
 //! that names the C function and its address.
 
+mod solve;
+
 use d3u::geom::Vec2;
 use dcm_frustum::app::Application;
 use dcm_types::AppPtr;

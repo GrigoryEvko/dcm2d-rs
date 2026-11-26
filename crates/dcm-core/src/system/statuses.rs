@@ -197,6 +197,9 @@ impl<F: Application> System<F> {
     #[must_use]
     pub fn underdefined_calculate(&mut self, g: Id<GNode>, d: f64, a: f64, at: ApplyState, a5: bool) -> i32 {
         assert!(!a5, "the opposite direction bit of calculate is not in a solve");
+        if self.geometry(g).pattern.is_some() {
+            return self.pattern_underdefined_calculate(g, d, a, at);
+        }
         let s0 = self.globals.apply_state;
         self.globals.apply_state = at;
         let jiggled = self.underdefined_reads(g);
