@@ -318,7 +318,8 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For the byte +368 clear with a set member, which `collapse_children` can change.
+    /// For a set record, which `collapse_children` can change, and for two v records with the same two ends, which
+    /// `remove_children` marks as duplicates (`set_duplicate`, the byte +48 of the record). O(m²) in the v records.
     pub fn process_children(&self, s: &Subdiagram) {
         assert!(
             s.g.iter()
@@ -326,6 +327,36 @@ impl<F: Application> System<F> {
                 .all(|r| self.geometry(r.node).type_bit & SET_TYPE_BITS == 0),
             "remove_children (0xac7520) of a set is not in the slice"
         );
+        let pairs: Vec<[Id<GNode>; 2]> =
+            s.v.iter()
+                .map(|r| {
+                    let mut ends = self.d_ends(r.node);
+                    ends.sort_unstable();
+                    ends
+                })
+                .collect();
+        for (i, a) in pairs.iter().enumerate() {
+            assert!(
+                !pairs[i + 1..].contains(a),
+                "the duplicate v records of remove_children (0xac7520) are not in the slice"
+            );
+        }
+        // `solve_rigid_distances_with` (0xab5420): in the diagnostic mode, a distance from a fixed line to a line
+        // (with slot 824 and the bit 1 of +232) moves the other line (`DCM2_t_l_l_d` and `update_components`).
+        for r in &s.fixed {
+            if !s.diagnostic || self.geometry(r.node).kind.0 != 1 {
+                continue;
+            }
+            for h in nodes_of(&self.bonds, &self.bond_lists, self.g_nodes[r.node].bonds) {
+                let pair = self.bonds[h].pair.expect("a bond of a d node has a pair");
+                let other = self.bonds[pair].g_node;
+                assert!(
+                    self.d_nodes[self.bonds[h].d_node].kind != ConstraintKind::DISTANCE
+                        || self.geometry(other).kind.0 != 1,
+                    "solve_rigid_distances_with (0xab5420) of two lines is not in the slice"
+                );
+            }
+        }
     }
 
     /// `DCM2_subdiagram::fix_scaling_freedom()` (0xab1670). The result is `true` if the scaling freedom is fixed,
@@ -384,8 +415,17 @@ impl<F: Application> System<F> {
     /// `DCM2_d_node::scale_invariant()` (0x401b60) for the slice: a constraint that is not a dimension, or an angle,
     /// is invariant. A distance is invariant only if it has no constraints (+248). The d node has no variable (+128)
     /// and is not an equal dimension (+288). O(1).
+    ///
+    /// # Panics
+    ///
+    /// For a type other than a distance, an angle, and a coincident.
     fn scale_invariant(&self, d: Id<DNode>) -> bool {
         let d = &self.d_nodes[d];
+        assert!(
+            matches!(d.kind.0, 0 | 1 | 6),
+            "scale_invariant (0x401b60) of the type {} is not in the slice",
+            d.kind.0
+        );
         if d.kind != ConstraintKind::DISTANCE {
             return true;
         }
@@ -604,6 +644,30 @@ mod tests {
         assert!(!s.component_constrained(&sub, l2, 0));
         assert!(s.component_constrained(&sub, l2, 1));
         assert_eq!(s.n_freedoms(p3), 2);
+    }
+
+    /// Two d nodes on the line 1 and the line 2 are duplicates in `remove_children`.
+    #[test]
+    #[should_panic(expected = "duplicate v records")]
+    fn two_d_nodes_on_one_pair_are_not_in_the_slice() {
+        let (mut s, mut sub, [l1, l2, ..], d) = prepared();
+        s.init_numerics(&mut sub);
+        s.process_children(&sub);
+        // The coincident 11 (the point 3 and the line 2) moves to the line 1 and the line 2, as the angle 10.
+        let [first, second] = s.d_nodes[d[1]].bonds;
+        s.bonds[first].g_node = l1;
+        s.bonds[second].g_node = l2;
+        s.process_children(&sub);
+    }
+
+    /// A distance with the value 0 goes to `check_zero_pp_dist_row`.
+    #[test]
+    #[should_panic(expected = "check_zero_pp_dist_row")]
+    fn a_zero_distance_is_not_in_the_slice() {
+        let (mut s, _, _, d) = prepared();
+        s.d_node_overdef_row(d[2]);
+        s.d_nodes[d[2]].data.value = 0.0;
+        s.d_node_overdef_row(d[2]);
     }
 
     #[test]

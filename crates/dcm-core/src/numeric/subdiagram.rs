@@ -119,7 +119,7 @@ impl NumericV {
     }
 }
 
-/// `DCM2_subdiagram` (0xE58 bytes). The fields are in the order of their offsets.
+/// `DCM2_subdiagram` (0xE58 bytes). Each field gives its offset. The fields are not in the order of their offsets.
 #[derive(Clone, PartialEq, Debug)]
 pub struct Subdiagram {
     /// The seed g node (+40)
