@@ -469,6 +469,11 @@ impl<F: Application> System<F> {
     /// For the slice, the result is 0 unless a bond is a set bond: CONCENTRIC, the mask 1 of d +296, the type 43,
     /// or the effective type 0 between two lines.
     ///
+    /// With no alt, the original calls `check_set_resolvable` for a set bond type only if
+    /// `resolvable_as_set_member` (0x901050) gives `true` for that type. The port does not have that test. For circle
+    /// 2 of `o4_concentric_radius` and of `o4_tangent_circles`, the oracle measured `true` for the type 0. Thus the
+    /// original also calls `check_set_resolvable` there.
+    ///
     /// # Panics
     ///
     /// For a set bond: `check_set_resolvable` (0x900300) is not ported (task B.5).

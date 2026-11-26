@@ -645,6 +645,8 @@ mod names {
     pub const SPLIT_RADIUS: &str = "_ZN11DCM2_g_node12split_radiusEP16DCM2_g_node_listP16DCM2_d_node_list";
     /// The vtable of `DCM2_radius_g_node`. The vptr of an object is the vtable + 16.
     pub const RADIUS_VTABLE: &str = "_ZTV18DCM2_radius_g_node";
+    /// The vtable of `DCM2_resolved_set`. The vptr of an object is the vtable + 16.
+    pub const RESOLVED_SET_VTABLE: &str = "_ZTV17DCM2_resolved_set";
 }
 
 /// The facts of a node resolve of the original that the split probe reads.
@@ -657,6 +659,9 @@ pub struct SplitFacts {
     /// For the head of the resolved list: `None` if the list is empty, `Some(None)` if the node is not a
     /// `DCM2_radius_g_node`, and `Some(Some(b))` for a split child, with `b` true if its parent (+528) is the node
     pub resolved_head: Option<Option<bool>>,
+    /// For the head of the resolved list: `true` if it is a `DCM2_resolved_set` (the class that `resolve_set`,
+    /// 0x90f160, makes), with the geometry type (geometry +24) and the set type (+544)
+    pub resolved_set_head: Option<(bool, i32, i32)>,
 }
 
 /// The byte offsets of the lists of a partition that `DCM2_g_node::resolve` takes: R (`resolved_list`), U
@@ -696,6 +701,8 @@ pub struct PartitionSteps {
     split_radius: unsafe extern "C" fn(*mut c_void, *mut c_void, *mut c_void) -> *mut c_void,
     /// The vptr of a `DCM2_radius_g_node`: [`names::RADIUS_VTABLE`] + 16
     radius_vptr: usize,
+    /// The vptr of a `DCM2_resolved_set`: [`names::RESOLVED_SET_VTABLE`] + 16
+    resolved_set_vptr: usize,
 }
 
 impl PartitionSteps {
@@ -723,6 +730,7 @@ impl PartitionSteps {
                 resolve_node: l.function(names::RESOLVE_NODE)?,
                 split_radius: l.function(names::SPLIT_RADIUS)?,
                 radius_vptr: l.address(names::RADIUS_VTABLE)? + 16,
+                resolved_set_vptr: l.address(names::RESOLVED_SET_VTABLE)? + 16,
             })
         }
     }
@@ -759,10 +767,23 @@ impl PartitionSteps {
                 let vptr = head.cast::<usize>().read();
                 (vptr == self.radius_vptr).then(|| field(head, 528) == g.cast_const().cast())
             });
+            // A g node holds its geometry at +208, and a geometry holds its type at +24. A `DCM2_resolved_set` (0x230
+            // bytes) holds its set type at +544.
+            let resolved_set_head = (!head.is_null()).then(|| {
+                let set = head.cast::<usize>().read() == self.resolved_set_vptr;
+                let kind = field(head, 208).cast::<u8>().add(24).cast::<i32>().read();
+                let set_type = if set {
+                    head.cast::<u8>().add(544).cast::<i32>().read()
+                } else {
+                    -1
+                };
+                (set, kind, set_type)
+            });
             SplitFacts {
                 code,
                 system_dimensions,
                 resolved_head,
+                resolved_set_head,
             }
         }
     }
@@ -942,6 +963,11 @@ mod util_names {
         "_ZN19DCM2_resolving_util12stack_activeEPN6DCubed4dcm26d3_stl2v12X15stackIP11DCM2_h_nodeLm128EEE";
     /// `DCM2_resolving_util::count_active()` (0x923070)
     pub const COUNT_ACTIVE: &str = "_ZN19DCM2_resolving_util12count_activeEv";
+    /// `DCM2_g_node::resolvable(DCM2_g_node**, stack*, bool, stack*)` (0x283490): slot 4 of the node data (+120)
+    pub const RESOLVABLE: &str =
+        "_ZN11DCM2_g_node10resolvableEPPS_PN6DCubed4dcm26d3_stl2v12X15stackIP11DCM2_h_nodeLm128EEEbSB_";
+    /// `DCM2_g_node::resolvable_as_set_member(DCM2_resolvable_set_bond_type, DCM2_g_node**)` (0x901050)
+    pub const AS_SET_MEMBER: &str = "_ZN11DCM2_g_node24resolvable_as_set_memberE29DCM2_resolvable_set_bond_typePPS_";
 }
 
 /// Typed pointers to the functions of `DCM2_resolving_util` of the original, which step 14 of `resolvable`
@@ -954,6 +980,10 @@ pub struct UtilCalls {
     stack_active: unsafe extern "C" fn(*mut c_void, *mut c_void) -> i64,
     /// [`util_names::COUNT_ACTIVE`]
     count_active: unsafe extern "C" fn(*mut c_void) -> i64,
+    /// [`util_names::RESOLVABLE`]: the g node, alt, the stack, want, and the bonds
+    resolvable: unsafe extern "C" fn(*mut c_void, *mut c_void, *mut c_void, bool, *mut c_void) -> i32,
+    /// [`util_names::AS_SET_MEMBER`]: the g node, the set bond type, and alt
+    as_set_member: unsafe extern "C" fn(*mut c_void, i32, *mut c_void) -> bool,
 }
 
 impl UtilCalls {
@@ -970,7 +1000,37 @@ impl UtilCalls {
                 new: l.function(util_names::NEW)?,
                 stack_active: l.function(util_names::STACK_ACTIVE)?,
                 count_active: l.function(util_names::COUNT_ACTIVE)?,
+                resolvable: l.function(util_names::RESOLVABLE)?,
+                as_set_member: l.function(util_names::AS_SET_MEMBER)?,
             })
+        }
+    }
+
+    /// `resolvable_as_set_member(kind, null)` of the g node `g` for the set bond types 0 to 3. With no alt,
+    /// `resolvable_within_set` (0x9014c0) calls `check_set_resolvable` for a type only if this result is `true`.
+    ///
+    /// # Safety
+    ///
+    /// `g` must be an active g node of the original, in an active run.
+    #[must_use]
+    pub unsafe fn as_set_member(&self, g: *mut c_void) -> [bool; 4] {
+        // SAFETY: the caller guarantees the node and the run.
+        [0, 1, 2, 3].map(|kind| unsafe { (self.as_set_member)(g, kind, std::ptr::null_mut()) })
+    }
+
+    /// R(x) of the notes: `resolvable(null, null, true, null)` of the g node `g`. The result is the code and the set
+    /// bond type (+292) after the call. The call clears the mask 0x1000000 of +488 and writes +292.
+    ///
+    /// # Safety
+    ///
+    /// `g` must be an active g node of the original, in an active run.
+    #[must_use]
+    pub unsafe fn resolvable_code(&self, g: *mut c_void) -> (i32, i32) {
+        let null = std::ptr::null_mut();
+        // SAFETY: the caller guarantees the node and the run. The node holds the set bond type at +292.
+        unsafe {
+            let code = (self.resolvable)(g, null, null, true, null);
+            (code, g.cast::<u8>().add(292).cast::<i32>().read())
         }
     }
 
