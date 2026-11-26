@@ -5,7 +5,7 @@
 //! sub-case by the index `alias(geometry that moves) + 4·alias(partner of A) + 16·alias(partner of B)`, with 0 for
 //! a point and 1 for a line:
 //!
-//! | Index | Moving / partner of A / partner of B | Root | Construction |
+//! | Index | Geometry that moves / partner of A / partner of B | Root | Construction |
 //! |---|---|---|---|
 //! | 0 | P / P / P | `r_pp_pp_translate` | `t_pp_pp` |
 //! | 1 | L / P / P | inline | `t_ll_pp` |

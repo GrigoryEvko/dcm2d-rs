@@ -270,8 +270,8 @@ pub fn t_l_p(b: &BondData, t: &mut Transform2d) -> TStatus {
 /// 3. The centre of the turn is `centre` (the preferred centre of the solver, +1680) if it is given. Else it is
 ///    the intersection q = `pm + k·dm`, with k = `((pf − pm) × df) / x`, if `|x| > A` and the target is not
 ///    parallel: for ANGLE (1) and PERPENDICULAR (5) the test `|x| > A` is sufficient, but PARALLEL (4) and the
-///    bonds that are not angles also need `|sθ| > A`. If `|q| > L / A`, the centre is pm. In the other cases the
-///    centre is pm, the point of the line that moves.
+///    bonds that are not angles also use the test `|sθ| > A`. If `|q| > L / A`, the centre is pm. In the other
+///    cases the centre is pm, the point of the line that moves.
 /// 4. The turn is `then_rotate(C, s', c', L, A, E)` (0xb199c0) with s' = `(sθ·y) − (cθ·x)` and c' =
 ///    `(cθ·y) + (sθ·x)`.
 ///

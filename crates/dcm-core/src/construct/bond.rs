@@ -654,8 +654,8 @@ impl BondData {
     /// Write the measured side to the dimension data and to the alignment byte:
     /// `DCM2_bond_data::set_alignment_on_dim_data(bool measured, bool force)` (0x2be020).
     ///
-    /// Nothing changes with no dimension data. Without `force`, nothing changes when the alignment is not
-    /// specified (0x40). When the alignment is locked (0x80) and `force` is clear, the flag 0x10 does not change,
+    /// A bond with no dimension data does not change. Without `force`, the values do not change when the alignment
+    /// is not specified (0x40). When the alignment is locked (0x80) and `force` is clear, the flag 0x10 does not change,
     /// but the byte +240 gets its value. In the other cases the flag 0x10 and the byte +240 get `measured`. Then,
     /// with the flag 0x1000, the byte +240 gets the opposite value when only one of the two geometries has a
     /// radius.
