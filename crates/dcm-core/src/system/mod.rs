@@ -66,8 +66,8 @@ pub struct Globals {
     /// The byte +244 of the manager globals: the full path of `prepare` calls `order_dcm`. The default is 1.
     pub order_in_prepare: bool,
     /// The byte g2 globals +138: it permits the root writes of `DCM2_dimension_data::set_root` and the root copy
-    /// of `DCM2_dynamic_root_update`. The constructor of the g2 globals (0x5a63d0) does not write it, and the
-    /// writer is not known. The port starts with `false`.
+    /// of `DCM2_dynamic_root_update`. The partition constructor writes the dword 0x10000 at g2 +136 (0x63f4b1),
+    /// thus the byte +138 is 1.
     pub root_writes: bool,
 }
 
@@ -94,7 +94,7 @@ impl Globals {
             use_best_code: false,
             correct_s_indices_required: false,
             order_in_prepare: true,
-            root_writes: false,
+            root_writes: true,
         }
     }
 }
