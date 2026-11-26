@@ -183,25 +183,19 @@ impl<F: Application> System<F> {
     ///    the fixed type of the owner ([`Self::find_dof`]).
     /// 5. Each required v record gets a matrix row (`d_node_overdef_row` with +374 set, else `d_node_diag_row`).
     /// 6. The angle scale of each member with an angle unknown comes from the angle array of step 4.
-    /// 7. +156 gets m, +164 gets max(m, n), and +168 gets the number of negative columns.
+    /// 7. A free scaling freedom asks [`Self::scale_row_allowed`]. Then +156 gets m, +164 gets max(m, n), and +168
+    ///    gets the number of negative columns.
     ///
     /// # Panics
     ///
-    /// For each path that the slice does not have: +374 clear with no fixed neighbour (`fix_translational_freedom`),
-    /// the children of a record, the scale row, and the panics of the steps.
+    /// For each path that the slice does not have: the children of a record, the scale row, and the panics of the
+    /// steps.
     pub fn process_for_resolve(&mut self, s: &mut Subdiagram, anti_coi: bool) -> bool {
         self.init_numerics(s);
         s.n = 0;
         s.m = 0;
         self.process_children(s);
-        // With +374 clear: `fix_translational_freedom(false)` (0xac6b40) returns at once if the subdiagram has fixed
-        // neighbours and +376 (`use_t_nodes`) is clear. `solving_for_foa` is false, and +184 is null, thus
-        // `fix_rotational_freedom` (0xab6a70, then 0xab6640) runs and returns 1 for the same cause.
-        // A local subdiagram returns at once too: its slot 104 gives 1 ([`Subdiagram::local`]).
-        assert!(
-            s.params_374 || !s.fixed.is_empty() || s.local,
-            "fix_translational_freedom (process_for_resolve, 0xac7e40) without fixed neighbours is not in the slice"
-        );
+        self.fix_rigid_motions_for_resolve(s);
         let scaling_fixed = self.fix_scaling_freedom(s);
         self.sort_equivalences(s);
         self.remove_equivalences(s);
@@ -277,10 +271,9 @@ impl<F: Application> System<F> {
                 r.angle_scale = angle_scales[column];
             }
         }
-        assert!(
-            scaling_fixed,
-            "the scale row (scale_row_allowed, 0xab79d0) of process_for_resolve (0xac7e40) is not in the slice"
-        );
+        if !scaling_fixed && self.scale_row_allowed(s) {
+            self.make_scale_row(s, "process_for_resolve", 0xac_8c8b);
+        }
         s.m_156 = s.m;
         s.side = s.m.max(s.n);
         s.fixed_components = !next_fixed;
@@ -310,7 +303,8 @@ impl<F: Application> System<F> {
     /// 6. +256 gets the largest absolute value of the dimensions ([`Self::largest_dimension_value`]).
     /// 7. `update_number_size` (0xabd160) acts only for the last commands 4 and 7. The angle scale of each member with
     ///    an angle unknown comes from the angle array. Slot 432 of each row gives 1, and slot 272 gives 0 unknowns.
-    /// 8. The scale row is not necessary if the scaling freedom is fixed or if m ≥ n. Last, s = max(m, n), and
+    /// 8. The scale row is not necessary if the scaling freedom is fixed, if m ≥ n, or if
+    ///    [`Self::scale_row_allowed`] gives `false`. Last, s = max(m, n), and
     ///    `initialise_variables` (0x75ee70) calls slot 2072 of each member, which is empty.
     ///
     /// # Panics
@@ -399,10 +393,9 @@ impl<F: Application> System<F> {
                 r.angle_scale = angle_scales[column];
             }
         }
-        assert!(
-            scaling_fixed || s.m >= s.n,
-            "the scale row (scale_row_allowed, 0xab79d0) of process_for_compute (0xac8e20) is not in the slice"
-        );
+        if !scaling_fixed && s.m < s.n && self.scale_row_allowed(s) {
+            self.make_scale_row(s, "process_for_compute", 0xac_9f37);
+        }
         s.side = s.m.max(s.n);
         (true, false)
     }
@@ -516,6 +509,7 @@ impl<F: Application> System<F> {
         r.owners = vec![index; k];
         r.concentric_to = 0;
         r.identical = 0;
+        (r.parallel_to, r.perpendicular_to) = (0, 0);
         r.fixed = vec![fixed; k];
         let kind = self.geometry(r.node).kind.0;
         assert!(
@@ -906,15 +900,17 @@ impl<F: Application> System<F> {
     /// with `n_constraints` rows (decompiled lines 110 to 128), thus the count is the same. Else the bit 4 of +296 is
     /// clear. A distance (case 0) goes to
     /// `pp_on_l_row` or to the internal equal distance test, and the two give no row. A tangent (case 7) without
-    /// `angular_tangent_required` and the default case (the angle, the concentric) make a dimension row.
+    /// `angular_tangent_required` and the default case (the angle, the concentric, the parallel, the perpendicular)
+    /// make a dimension row.
     ///
     /// # Panics
     ///
-    /// For a type other than a distance, an angle, a concentric, a coincident, and a tangent.
+    /// For a type other than a distance, an angle, a concentric, a parallel, a perpendicular, a coincident, and a
+    /// tangent.
     fn d_node_row(&self, d: Id<DNode>) -> usize {
         let node = &self.d_nodes[d];
         assert!(
-            matches!(node.kind.0, 0 | 1 | 2 | 6 | 7),
+            matches!(node.kind.0, 0 | 1 | 2 | 4 | 5 | 6 | 7),
             "d_node_row (0xab1720) of the type {} is not in the slice",
             node.kind.0
         );
@@ -972,10 +968,11 @@ impl<F: Application> System<F> {
     /// the row of `d` (`d_node_row`), or `None` for no row. O(1).
     ///
     /// A distance without the bit 4 of +296 goes to [`Self::check_zero_pp_dist_row`], then to `d_node_row` (the
-    /// diagonal row of `d_node_diag_row`, 0xac4b50, has the same steps for a distance). So does an angle and a
-    /// concentric (LABEL_17). A coincident with a point end goes to [`Self::singular_tangent_check`] with the
-    /// bond of the point (the first bond if the first end is a point). `d_node_diag_row` (0xac4b50, decompiled lines
-    /// 63 to 98) has the same steps. A tangent with no set end goes to LABEL_28: [`Self::tangent_row_tests`], then
+    /// diagonal row of `d_node_diag_row`, 0xac4b50, has the same steps for a distance). So do an angle, a concentric,
+    /// a parallel, and a perpendicular (LABEL_17). A coincident with a point end goes to
+    /// [`Self::singular_tangent_check`] with the bond of the point (the first bond if the first end is a point).
+    /// `d_node_diag_row` (0xac4b50, decompiled lines 63 to 98) has the same steps. A tangent with no set end goes to
+    /// LABEL_28: [`Self::tangent_row_tests`], then
     /// `d_node_row`. No end is an alias parametric.
     ///
     /// # Panics
@@ -997,7 +994,7 @@ impl<F: Application> System<F> {
             return Some(self.d_node_row(d));
         }
         assert!(
-            matches!(kind.0, 0 | 1 | 2 | 6),
+            matches!(kind.0, 0 | 1 | 2 | 4 | 5 | 6),
             "d_node_overdef_row (0xac5090) of the type {} is not in the slice",
             kind.0
         );

@@ -13,6 +13,7 @@
 use dcm_frustum::app::Application;
 use dcm_matrix::{Matrix, maths_frustum_solve_general_linear};
 
+use super::jiggled_collection::JiggledCollection;
 use super::process::MatrixRow;
 use super::subdiagram::Subdiagram;
 use crate::branch;
@@ -45,7 +46,7 @@ const SCALE_START: f64 = 1.1;
 const SCALE_JIGGLE: f64 = 1.0e-4;
 
 /// A trial step is accepted if the new sum of squares is not more than this factor times the old sum (0xb9a0c0).
-const ACCEPT_FACTOR: f64 = 0.99;
+pub(super) const ACCEPT_FACTOR: f64 = 0.99;
 
 /// The step limit of each row: `DCM2_matrix_row::check_step` (slot 344, 0x6cf2d0) gives 2.0.
 const ROW_STEP_LIMIT: f64 = 2.0;
@@ -102,7 +103,8 @@ impl<F: Application> System<F> {
     ///    `relax_dimensions`. With no removed row, the result is 2. Else `matrix_rank` of all the rows gives (r, c)
     ///    again. If `r + c = m`,
     ///    the result is 2. If the last `remove_dimensions` gave `false` and `r ≠ m`, the result is 0.
-    /// 6. The destructor of the jiggled collection resets the jiggled nodes. The collection of the slice is empty.
+    /// 6. The destructor of the jiggled collection ([`Self::reset_jiggled_collection`], 0x767029) resets the jiggled
+    ///    nodes on each path, before the one `retn` of the function.
     ///
     /// # Panics
     ///
@@ -115,7 +117,15 @@ impl<F: Application> System<F> {
         );
         // The rank and the count of the arguments go only into the paths that the asserts stop.
         let _ = (rank, count);
-        self.jiggled_collection(s);
+        let mut collection = self.jiggled_collection(s);
+        let result = self.solve_constraints_jiggled(s, check);
+        self.reset_jiggled_collection(s, &mut collection);
+        result
+    }
+
+    /// The steps 2 thru 5 of [`Self::solve_constraints_with_rank`] after the construction of the jiggled
+    /// collection. O(m) and the cost of the solves and the ranks.
+    fn solve_constraints_jiggled(&mut self, s: &mut Subdiagram, check: bool) -> i32 {
         s.flag_450 = check && self.globals.options.get(OPTION_10330) == 2;
         let (more, removed) = self.remove_dimensions(s, 0);
         if s.m == 0 {
@@ -161,41 +171,43 @@ impl<F: Application> System<F> {
         2
     }
 
-    /// `DCubed_dcm2_num_solv_helpers::DCM2_jiggled_collection(subdiagram)` (0x760f30) for the slice. O(n + m).
+    /// `DCubed_dcm2_num_solv_helpers::DCM2_jiggled_collection(subdiagram)` (0x760f30) for the slice. O(n + m) and
+    /// the cost of the jiggles.
     ///
-    /// The collection jiggles the drag partner of each member ([`Self::jiggle_drag_partner`]), each frozen fixed
-    /// neighbour (+140 = 1) that is a geometry, and the ends of each directed d node (slot 656) in a rigid set. Its
-    /// destructor (0x760b50) resets these nodes. The slice has no frozen neighbour and no directed d node. Slot 26 of
-    /// a member that is not a set gives no list of set members.
+    /// The collection jiggles ([`Self::jiggle`]) the drag partner of each member ([`Self::jiggle_drag_partner`]), then
+    /// each frozen fixed neighbour (+140 = 1) that is a geometry, and the ends of each directed d node (slot 656) in a
+    /// rigid set. Its destructor (0x760b50, [`Self::reset_jiggled_collection`]) resets these nodes. The slice has no
+    /// directed d node. Slot 26 of a member that is not a set gives no list of set members. The jiggle of a frozen
+    /// neighbour is from reading only: no scenario of the oracle has one.
     ///
     /// # Panics
     ///
-    /// For a set member, for a frozen fixed neighbour, and for the panics of [`Self::jiggle_drag_partner`].
-    pub fn jiggled_collection(&self, s: &Subdiagram) {
+    /// For a set member, and for the panics of [`Self::jiggle`].
+    pub fn jiggled_collection(&mut self, s: &Subdiagram) -> JiggledCollection {
+        let mut collection = JiggledCollection::new();
         for r in &s.g {
             assert!(
                 self.geometry(r.node).type_bit & 0x0400_0380 == 0,
                 "the set members of DCM2_jiggled_collection (0x760f30) are not in the slice"
             );
-            self.jiggle_drag_partner(s, r.node);
+            self.jiggle_drag_partner(s, &mut collection, r.node);
         }
-        assert!(
-            s.fixed.iter().all(|r| self.g_nodes[r.node].fixed != FixedState::FROZEN),
-            "the jiggle of a frozen neighbour (DCM2_jiggled_collection, 0x760f30) is not in the slice"
-        );
+        for r in &s.fixed {
+            if !self.geometry(r.node).is_not_geometry() && self.g_nodes[r.node].fixed == FixedState::FROZEN {
+                self.jiggle(s, &mut collection, r.node);
+            }
+        }
+        collection
     }
 
-    /// `DCM2_jiggled_collection::jiggle_drag_partner(g)` (0x760db0). O(n) in the fixed neighbours.
+    /// `DCM2_jiggled_collection::jiggle_drag_partner(g)` (0x760db0). O(n) in the fixed neighbours and the cost of
+    /// the jiggle.
     ///
-    /// The collection jiggles the drag partner of `g` only if the partner is a point with the fixed state 0, its
-    /// transform in the present state (`DCM2_geometry::transform`) is the identity (`am_i_identity` with 10ε and the
-    /// linear accuracy), and it is a fixed neighbour of the subdiagram (`contains(partner, true, false)`).
-    ///
-    /// # Panics
-    ///
-    /// If the collection jiggles the partner: `jiggle` (0x760c40, `DCM2_perturbation_generator::make_transform3` and
-    /// `solve_equivalences`) is not in the slice.
-    pub fn jiggle_drag_partner(&self, s: &Subdiagram, g: Id<GNode>) {
+    /// The collection jiggles ([`Self::jiggle`]) the drag partner of `g` only if the partner is a point with the
+    /// fixed state 0, its transform in the present state (`DCM2_geometry::transform`) is the identity
+    /// (`am_i_identity` with 10ε and the linear accuracy), and it is a fixed neighbour of the subdiagram
+    /// (`contains(partner, true, false)`).
+    pub fn jiggle_drag_partner(&mut self, s: &Subdiagram, collection: &mut JiggledCollection, g: Id<GNode>) {
         let Some(partner) = self.drag_partner(g) else {
             return;
         };
@@ -208,10 +220,9 @@ impl<F: Application> System<F> {
             .slots
             .read(self.globals.apply_state, r.angular, r.relative);
         let identity = t.am_i_identity(r.relative, self.globals.linear_accuracy);
-        assert!(
-            !(identity && s.fixed.iter().any(|x| x.node == partner)),
-            "jiggle (0x760c40) of the drag partner of a member (DCM2_jiggled_collection) is not in the slice"
-        );
+        if identity && s.fixed.iter().any(|x| x.node == partner) {
+            self.jiggle(s, collection, partner);
+        }
     }
 
     /// `DCM2_subdiagram::remove_dimensions(level, &count)` (0x75f870): m becomes 0. Each row of the list +304, in
@@ -249,11 +260,10 @@ impl<F: Application> System<F> {
     ///    [`Self::numerical_occs_solved`] or the test with (a_lin, a_ang) passes, the loop stops with success.
     ///    Else the Jacobian ([`Self::subdiagram_derivatives`]), the solve of `J_mn δ = −r` through the maths
     ///    adapter, the scale `f = min(1.1, limit_i / |δ_i|)` over each `|δ_i| > limit_i`, and `δ ← f·δ` if
-    ///    `f < 1`. Then [`Self::check_step`], and the trial step: [`Self::modify_geometries`] and the new sum of
-    ///    squares. The step is accepted if the new sum is not more than `0.99·q`. Then
+    ///    `f < 1`. Then [`Self::check_step`], and the trial steps ([`Self::trial_steps`]). Then
     ///    [`Self::post_iteration_check`], and q becomes the new sum.
-    /// 5. A failed solve or a failed `check_step` stops the loop, as do 40 iterations. Then the strict test
-    ///    decides.
+    /// 5. A failed solve, a failed `check_step`, or 20 rejected trial steps stop the loop, as do 40 iterations. Then
+    ///    the strict test decides.
     /// 6. On success with `check_occs`, [`Self::numerical_occs_solved`] decides. Last,
     ///    [`Self::unfix_parameters`].
     ///
@@ -264,7 +274,7 @@ impl<F: Application> System<F> {
     /// # Panics
     ///
     /// For the mode 1, for a member of the type 4 (`a_regenerated_parametric`), for the jiggle after a small scale,
-    /// for a rejected trial step (`apply_inverse_step`, 0x761960), and for the panics of the steps.
+    /// and for the panics of the steps.
     pub fn solve_constraints(&mut self, s: &mut Subdiagram, mode: i32, check_occs: bool) -> bool {
         if s.rows.is_empty() {
             return true;
@@ -347,13 +357,9 @@ impl<F: Application> System<F> {
             if !self.check_step(s, &mut delta, true) {
                 break self.check_convergence(s, &r, true);
             }
-            self.modify_geometries(s, &delta);
-            let trial = self.residuals(s, &mut r);
-            // `comisd` with `jbe` (0x766754): a NaN accepts the step.
-            assert!(
-                branch::jbe(trial, ACCEPT_FACTOR * sum),
-                "apply_inverse_step (0x761960) of a rejected step of solve_constraints is not in the slice"
-            );
+            let Some(trial) = self.trial_steps(s, &mut delta, &mut r, sum) else {
+                break self.check_convergence(s, &r, true);
+            };
             assert!(
                 !self.post_iteration_check(s, &delta, true, true),
                 "the residuals after post_iteration_check (solve_constraints, 0x765850) are not in the slice"

@@ -10,6 +10,7 @@
 use dcm_frustum::app::Application;
 
 use super::equivalence::a_concentric_type;
+use super::process::angle_component;
 use super::subdiagram::{NumericG, Subdiagram};
 use crate::system::System;
 use crate::system::nodes::VNode;
@@ -52,8 +53,8 @@ impl<F: Application> System<F> {
     ///
     /// With fixed neighbours (+80) and `translations` clear, the function returns at once, because +376
     /// (`use_t_nodes`) is clear in the port. Else it returns if `contains_pp_symmetry` (slot 13) is true, if the
-    /// record 0 has no node, or with `solving_for_foa`. The base `contains_pp_symmetry` (0xaa34b0) gives 0, and the port
-    /// has no first-order analysis.
+    /// record 0 has no node, or with `solving_for_foa`. The base `contains_pp_symmetry` (0xaa34b0) gives 0, slot 104
+    /// of a local subdiagram gives 1, and the port has no first-order analysis.
     ///
     /// With `translations` clear, the loop of the v records (LABEL_15) looks for an e node (slot 4) that is dragged.
     /// No v record of the port is an e node. Thus the first member that is a concentric geometry
@@ -68,7 +69,7 @@ impl<F: Application> System<F> {
             !translations,
             "fix_translational_freedom (0xac6b40) with translations comes with task N.3"
         );
-        if !s.fixed.is_empty() || s.g.is_empty() {
+        if !s.fixed.is_empty() || s.local || s.g.is_empty() {
             return;
         }
         let found = s.g.iter().position(|r| {
@@ -87,21 +88,26 @@ impl<F: Application> System<F> {
     }
 
     /// `DCM2_subdiagram::fix_rotational_freedom()` (0xab6a70): with no first-order analysis and a null +184, the part
-    /// 0xab6640. The result is `true` if the rotation is fixed. `process_for_compute` ignores it. O(n + m).
+    /// 0xab6640. The result is `true` if the rotation is fixed. The callers ignore it. O(n + m).
     ///
     /// 1. With fixed neighbours and +376 (`use_t_nodes`) clear, the result is `true`.
-    /// 2. `contains_pp_symmetry` (slot 13) is the base (0xaa34b0), which gives 0.
+    /// 2. Slot 104 of a local subdiagram (`local_subdiagram`, 0x683300) gives 1, thus the result is `true`. Slot 104
+    ///    of the other subdiagrams is the base `contains_pp_symmetry` (0xaa34b0), which the code does not call.
     /// 3. With +376 clear, a member of the type 5 reads its ic nodes.
-    /// 4. Each v record with a d node for which `DCM2_d_node::angle(true)` (slot 204) is true reads slot 279.
+    /// 4. For each v record with a d node for which `DCM2_d_node::angle(true)` (slot 204) is true, slot 279
+    ///    (`star_node`) gives null for a d node that is not a star d node (measured in `c8_over_defined_rectangle`).
+    ///    Then the star step does not run.
     /// 5. The first member with angular freedoms (slot 83, `angular_freedoms`) that is not of the types 13 and 14 and
-    ///    has no active dependees gets the fixed type 2 in its angle component. The result is then `false`. A
-    ///    subdiagram with no such member gives `false` and stays as it is.
+    ///    has no active dependees gets the fixed type 2 in its angle component. `g_has_active_dependees` (0xab3420)
+    ///    gives `false` for the types other than 4 to 6. The result is `false`, also for a subdiagram with no such
+    ///    member.
     ///
     /// # Panics
     ///
-    /// For a member of the type 5, for an angle d record, and for a member with angular freedoms (task N.3).
-    pub fn fix_rotational_freedom(&self, s: &Subdiagram) -> bool {
-        if !s.fixed.is_empty() {
+    /// For a member of the type 5, for an angle d record of a star, and for a member of the types 4 to 6 with
+    /// angular freedoms (task N.3).
+    pub fn fix_rotational_freedom(&self, s: &mut Subdiagram) -> bool {
+        if !s.fixed.is_empty() || s.local {
             return true;
         }
         assert!(
@@ -111,16 +117,36 @@ impl<F: Application> System<F> {
         for r in &s.v {
             if let VNode::D(d) = r.node {
                 assert!(
-                    !ANGLE_TYPES.contains(&self.d_nodes[d].kind.0),
-                    "an angle d record in fix_rotational_freedom (0xab6640) comes with task N.3"
+                    !ANGLE_TYPES.contains(&self.d_nodes[d].kind.0) || self.star_of_d(d).is_none(),
+                    "the star step of fix_rotational_freedom (0xab6640) comes with task N.3"
                 );
             }
         }
-        assert!(
-            s.g.iter().all(|r| angular_freedoms(self.geometry(r.node).kind.0) <= 0),
-            "the angle component of a member in fix_rotational_freedom (0xab6640) comes with task N.3"
-        );
+        let found = s.g.iter().position(|r| {
+            let kind = self.geometry(r.node).kind.0;
+            angular_freedoms(kind) > 0 && kind != 13 && kind != 14
+        });
+        if let Some(i) = found {
+            let kind = self.geometry(s.g[i].node).kind;
+            assert!(
+                !(4..=6).contains(&kind.0),
+                "g_has_active_dependees (fix_rotational_freedom, 0xab6640) of the type {} comes with task N.3",
+                kind.0
+            );
+            set_fixed(&mut s.g[i], angle_component(kind), RIGID_MOTION);
+        }
         false
+    }
+
+    /// The step of `process_for_resolve` (0xac7e40, decompiled lines 115 to 147): with +374 clear,
+    /// [`Self::fix_translational_freedom`] with `false`, then [`Self::fix_rotational_freedom`]. `solving_for_foa` is
+    /// false, and +184 is null. O(n + m).
+    pub fn fix_rigid_motions_for_resolve(&self, s: &mut Subdiagram) {
+        if s.params_374 {
+            return;
+        }
+        self.fix_translational_freedom(s, false);
+        let _ = self.fix_rotational_freedom(s);
     }
 }
 
@@ -171,7 +197,7 @@ mod tests {
         s.fix_translational_freedom(&mut sub, false);
         assert_eq!(sub.g[0].fixed, [2, 2]);
         assert_eq!(sub.g[1].fixed, [0, 0]);
-        assert!(!s.fix_rotational_freedom(&sub));
+        assert!(!s.fix_rotational_freedom(&mut sub));
     }
 
     /// `process_for_compute(false)` of the subdiagram of the points 6 and 5 gives the values that `gdb` measures in
@@ -204,8 +230,8 @@ mod tests {
         s.collect_members(&mut sub);
         let before = sub.clone();
         s.fix_translational_freedom(&mut sub, false);
+        assert!(s.fix_rotational_freedom(&mut sub));
         assert_eq!(sub, before);
-        assert!(s.fix_rotational_freedom(&sub));
     }
 
     /// A subdiagram with no concentric member keeps its fixed types.
@@ -220,21 +246,46 @@ mod tests {
         assert_eq!(sub, before);
     }
 
+    /// An angle d record that is not a star changes nothing. The first member with angular freedoms (the record 1 as
+    /// a line) gets the fixed type 2 in its angle component, as the line 5 of `c8_over_defined_rectangle`. A local
+    /// subdiagram changes nothing.
     #[test]
-    #[should_panic(expected = "an angle d record in fix_rotational_freedom (0xab6640) comes with task N.3")]
-    fn an_angle_record_stops_the_rotation() {
-        let (mut s, sub) = initialised(&[[10.0, 0.0], [11.0, 0.0]]);
+    fn the_first_member_with_angular_freedoms_fixes_the_rotation() {
+        let (mut s, mut sub) = initialised(&[[10.0, 0.0], [11.0, 0.0]]);
         let d = sub.v[0].d_node("the test");
         s.d_nodes[d].kind = ConstraintKind::ANGLE;
-        let _ = s.fix_rotational_freedom(&sub);
+        assert!(!s.fix_rotational_freedom(&mut sub));
+        assert!(sub.g.iter().all(|r| r.fixed == [0, 0]));
+        let line = sub.g[1].node;
+        s.geometry_mut(line).kind = GeometryKind::LINE;
+        sub.g[1].fixed = vec![0; 2];
+        let before = sub.clone();
+        sub.local = true;
+        assert!(s.fix_rotational_freedom(&mut sub));
+        sub.local = false;
+        assert_eq!(sub, before);
+        assert!(!s.fix_rotational_freedom(&mut sub));
+        assert_eq!(
+            (sub.g[0].fixed.clone(), sub.g[1].fixed.clone()),
+            (vec![0, 0], vec![0, 2])
+        );
     }
 
+    /// With +374 clear and no fixed neighbour, the step of `process_for_resolve` fixes the translation of the record
+    /// 0. With +374 set, nothing changes.
     #[test]
-    #[should_panic(expected = "the angle component of a member in fix_rotational_freedom (0xab6640)")]
-    fn a_line_member_stops_the_rotation() {
-        let (mut s, sub) = initialised(&[[10.0, 0.0], [11.0, 0.0]]);
-        s.geometry_mut(sub.g[1].node).kind = GeometryKind::LINE;
-        let _ = s.fix_rotational_freedom(&sub);
+    fn the_resolve_step_needs_the_byte_374_clear() {
+        let (s, mut sub) = initialised(&[[10.0, 0.0], [11.0, 0.0]]);
+        sub.params_374 = true;
+        let before = sub.clone();
+        s.fix_rigid_motions_for_resolve(&mut sub);
+        assert_eq!(sub, before);
+        sub.params_374 = false;
+        s.fix_rigid_motions_for_resolve(&mut sub);
+        assert_eq!(
+            (sub.g[0].fixed.clone(), sub.g[1].fixed.clone()),
+            (vec![2, 2], vec![0, 0])
+        );
     }
 
     #[test]

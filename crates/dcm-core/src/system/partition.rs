@@ -647,7 +647,12 @@ impl<F: Application> System<F> {
         for list in [q.unknown, q.resolved, q.unresolved] {
             self.owner.insert(list, p);
         }
-        for list in [q.dimensions, q.system_dimensions] {
+        for list in [
+            q.dimensions,
+            q.system_dimensions,
+            q.pre_res_dimensions,
+            q.pre_res_system_dimensions,
+        ] {
             self.d_owner.insert(list, p);
         }
         let at = self

@@ -144,6 +144,7 @@ impl<F: Application> System<F> {
                 break;
             }
             let mut subdiagram = Subdiagram::new(seed, single);
+            subdiagram.partition = Some(p);
             let mut estimate = 0.0;
             let state = self.subdiagram_resolvable(&mut subdiagram, &mut params, true, Some(&mut estimate));
             if self.user_abort(false) {

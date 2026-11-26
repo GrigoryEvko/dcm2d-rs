@@ -159,9 +159,14 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// If the system has a pattern node: the walk over the spokes of a pattern loop comes with task B.5.
+    /// If the system has a pattern node or a 2D pattern node: the walk over the spokes of a pattern loop comes with
+    /// task B.5.
     fn split_pgm_loop_rim_node(&self, _g: Id<GNode>) -> bool {
-        if self.g_nodes.iter().any(|(_, node)| node.pattern.is_some()) {
+        if self
+            .g_nodes
+            .iter()
+            .any(|(_, node)| node.pattern.is_some() || node.pattern_2d.is_some())
+        {
             not_ported("a_pgm_loop_rim_node with a pattern", 0x5f_56f0);
         }
         false

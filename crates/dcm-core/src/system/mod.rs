@@ -37,6 +37,7 @@ pub mod failure;
 pub mod g2;
 pub mod help_parameters;
 pub mod interface;
+pub mod internal_geometry;
 pub mod jiggle;
 pub mod local_subdiagram;
 pub mod manager;
@@ -297,6 +298,12 @@ pub struct Partition {
     /// `clean_up_nodes` (0x640850) erases them. The original makes the list in the constructor. The port makes it at
     /// the first radius drag of the partition, thus `None` is an empty list.
     pub system_radii: Option<Id<NodeList<RNode>>>,
+    /// `pre_res_dim_list` (+120): `DCM2_do_pre_resolve(d)` (0x861690) moves a d node of the dimension list (+104)
+    /// here. `prepare_for_resolve` (0x64eaf0) and `clean_up_nodes` (0x640850) move each node back to +104.
+    pub pre_res_dimensions: Id<NodeList<DNode>>,
+    /// `pre_res_sys_dim_list` (+128): `DCM2_do_pre_resolve(d)` moves a d node of the system dimension list (+144)
+    /// here. `prepare_for_resolve` and `clean_up_nodes` move each node back to +144.
+    pub pre_res_system_dimensions: Id<NodeList<DNode>>,
 }
 
 /// The counters of the specified alignments in the global data of a partition (`DCM2_global_data`, partition +2400).
@@ -363,6 +370,8 @@ impl Partition {
             balance_info: balance::BalanceInfo::default(),
             equations: None,
             system_radii: None,
+            pre_res_dimensions: d_lists.insert(NodeList::new()),
+            pre_res_system_dimensions: d_lists.insert(NodeList::new()),
         }
     }
 }

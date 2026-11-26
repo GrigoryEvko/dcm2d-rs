@@ -93,6 +93,12 @@ pub struct NumericG {
     /// The dword +56: the state of the concentric set of the record that `concentric_set_solved` (0xaadad0) writes.
     /// 0 is not known, 1 is solved, and 2 is not solved. `initialise` (0x74cfc0) writes 0 (the qword +56).
     pub concentric_set: i32,
+    /// The record +96: the record that this record is parallel to (the angle step of `remove_equivalence_with`,
+    /// 0xac0da0), as its index (+64). 0 for the null pointer, which `initialise` (0x74cfc0) writes.
+    pub parallel_to: i32,
+    /// The record +104: the record that this record is perpendicular to (the angle step of
+    /// `remove_equivalence_with`, 0xac0da0), as its index (+64). 0 for the null pointer, which `initialise` writes.
+    pub perpendicular_to: i32,
 }
 
 impl NumericG {
@@ -115,6 +121,8 @@ impl NumericG {
             concentric_to: 0,
             identical: 0,
             concentric_set: 0,
+            parallel_to: 0,
+            perpendicular_to: 0,
         }
     }
 }
@@ -292,6 +300,10 @@ pub struct Subdiagram {
     /// with `gdb`), and not `contains_pp_symmetry` (0xaa34b0). Thus `fix_translational_freedom` (0xac6b40) returns at
     /// once.
     pub local: bool,
+    /// The dimension system (+32), the first argument of the constructor. `seek_numerical` (0x648f90) gives its
+    /// partition. `None` for a subdiagram of a different constructor: then the partition is the owner of the list of
+    /// the seed (refer to [`crate::system::System::subdiagram_partition`]).
+    pub partition: Option<Id<crate::system::Partition>>,
 }
 
 impl Subdiagram {
@@ -346,6 +358,7 @@ impl Subdiagram {
             nl_rows: Vec::new(),
             nl_derivatives: None,
             local: false,
+            partition: None,
         }
     }
 

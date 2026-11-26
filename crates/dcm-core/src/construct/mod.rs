@@ -13,6 +13,7 @@
 //! - [`s_index`]: the s index of the geometry solver and its singular vectors
 //! - [`three_ended`]: the roots of one bond with a third end (the symmetries and the midpoint stars)
 //! - [`circle_centre`]: the construction of a circle from a centre and one bond (`DCM2_t_c_cp_1d`)
+//! - [`minimum`]: the construction of a point with a distance and a minimum distance (`DCM2_t_1d_1mind`)
 
 pub mod bond;
 pub mod circle_centre;
@@ -20,6 +21,7 @@ pub mod dispatch;
 pub mod driver;
 pub mod geometry;
 pub mod midstar;
+pub mod minimum;
 pub mod non_rigid;
 pub mod points_lines;
 pub mod s_index;

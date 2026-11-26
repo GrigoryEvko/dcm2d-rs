@@ -113,6 +113,14 @@ pub(crate) fn geometries_parallel(g1: &BondGeometry, g2: &BondGeometry, angular:
     !branch::jbe(angular, d1.cross(d2).abs())
 }
 
+/// `DCM2_geometries_perpendicular(g1, g2, L, A)` (0x5c0160): A > |d1 · d2|, with d the direction of each geometry in
+/// the view (slot 172 with `(true, true)`, g2 first). The original does not read L. `comisd` with `setnbe`: a NaN
+/// gives `false`. O(1).
+pub(crate) fn geometries_perpendicular(g1: &BondGeometry, g2: &BondGeometry, angular: f64, ctx: &ViewContext) -> bool {
+    let (d2, d1) = (g2.direction(ctx), g1.direction(ctx));
+    !branch::jbe(angular, d1.dot(d2).abs())
+}
+
 /// The distance of a point from a line: `DCM2_gm_distance_to_point(p, line)` (0x5c2ec0, case 1). The result is
 /// |(p − b) × d|, with b the base point (slot 51 with `true`) and d the direction (slot 52 with `(true, true)`) of the
 /// line in the view. O(1).
@@ -755,6 +763,11 @@ mod tests {
         let r = s.globals.resolutions;
         let g = |n| s.rig_geometry(n);
         assert!(geometries_parallel(&g(l1), &g(l2), r.angular, &ctx));
+        assert!(!geometries_perpendicular(&g(l1), &g(l2), r.angular, &ctx));
+        let l5 = add(&mut s, 5, Shape::Line([1.0, 1.0], [0.0, -1.0]));
+        let (ctx, g) = (s.rig_view(ApplyState(1)), |n| s.rig_geometry(n));
+        assert!(geometries_perpendicular(&g(l1), &g(l5), r.angular, &ctx));
+        assert!(!geometries_parallel(&g(l5), &g(l2), r.angular, &ctx));
         assert_eq!(distance_to_line(Vec2::new(1.0, -4.0), &g(l1), &ctx), 4.0);
         assert!(!identical(&g(l1), &g(l2), r.linear, r.angular, &ctx));
         assert!(!identical(&g(l1), &g(p), r.linear, r.angular, &ctx));
