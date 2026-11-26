@@ -311,6 +311,63 @@ mod tests {
         assert!(!s.process_statuses(main, 1));
     }
 
+    /// The solve of `n3_angle_lines_numerical` gives the state that `gdb` measured in the original at the call of
+    /// `process_overdefined_angle_loops`: the fixed line 1 and the fixed point 4 in the unresolved list, one
+    /// coincident with the internal status 1 and the public status 3 in the system dimension list, the public status 1
+    /// (`D_BETWEEN_FIXED`) for the coincident 13, and 11 for the other d nodes.
+    #[test]
+    fn the_solve_of_the_numeric_model_reaches_the_angle_loops() {
+        use dcm_types::enums::{DType, SolvingMode};
+        let mut app = TestApp::default();
+        app.shapes.extend([
+            (1, Shape::Line([0.0, 0.0], [1.0, 0.0])),
+            (2, Shape::Line([1.0, 1.0], [0.8, 0.6])),
+            (3, Shape::Point([1.0, 1.0])),
+            (4, Shape::Point([0.0, 0.0])),
+        ]);
+        let dims = [
+            (10, DType::Angle, 0.5, 1, 2),
+            (11, DType::Coincident, 0.0, 3, 2),
+            (12, DType::Distance, 2.0, 3, 1),
+            (13, DType::Coincident, 0.0, 4, 1),
+            (14, DType::Distance, 3.0, 4, 3),
+        ];
+        app.dimensions.extend(dims.iter().map(|&(a, t, v, _, _)| (a, (t, v))));
+        let mut s = System::new(app, 1.0e-8, 1000.0);
+        s.globals.all_numerical = true;
+        let g: Vec<_> = (1..=4)
+            .map(|a| s.add_g(AppPtr::from_addr(a)).expect("a geometry"))
+            .collect();
+        let d: Vec<_> = dims
+            .iter()
+            .map(|&(a, _, _, g1, g2)| {
+                s.add_d(AppPtr::from_addr(a), g[g1 - 1], g[g2 - 1])
+                    .expect("a dimension")
+            })
+            .collect();
+        s.fix(g[0]);
+        s.fix(g[3]);
+        s.re_evaluate(true, SolvingMode::StandardSolve);
+        let p = s
+            .partition_list
+            .iter()
+            .copied()
+            .find(|&p| !s.g_lists[s.partitions[p].unresolved].is_empty())
+            .expect("a partition with unresolved nodes");
+        let unresolved = nodes_of(&s.g_nodes, &s.g_lists, s.partitions[p].unresolved);
+        assert_eq!(unresolved.len(), 2);
+        assert!(unresolved.contains(&g[0]) && unresolved.contains(&g[3]));
+        let system = nodes_of(&s.d_nodes, &s.d_lists, s.partitions[p].system_dimensions);
+        assert_eq!(system.len(), 1);
+        assert_eq!(
+            (s.d_nodes[system[0]].s_status[0], s.d_nodes[system[0]].status),
+            (1, D_OVER_DEFINED)
+        );
+        let statuses: Vec<i32> = d.iter().map(|&x| s.d_nodes[x].status).collect();
+        assert_eq!(statuses, [11, 11, 11, 1, 11]);
+        assert!(s.any_overdefined_d(s.partitions[p].system_dimensions));
+    }
+
     #[test]
     #[should_panic(expected = "DCM2_subdiagram::well_defined (0xaae150) in set_solved_statuses (0xb4ca80)")]
     fn an_under_defined_numeric_member_stops_set_solved_statuses() {
