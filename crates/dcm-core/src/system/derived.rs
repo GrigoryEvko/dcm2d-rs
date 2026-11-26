@@ -127,10 +127,19 @@ impl<F: Application> System<F> {
     /// # Panics
     ///
     /// If the type of `d` overrides `slot`. The message gives the function of the override and its address.
+    ///
+    /// A star d node of a midpoint (`DCM2_midstar_d_node`, the types 47 and 48) uses the table
+    /// [`super::star::MIDSTAR_D_OVERRIDES`].
     pub(crate) fn stop_at_override(&self, d: Id<DNode>, slot: u16) {
         let kind = self.d_nodes[d].kind.0;
         if let Some(&(_, _, name, address)) = override_of(slot, kind) {
             panic!("{name} ({address:#x}, slot {slot} of the type {kind}) comes with task B.4");
+        }
+        if matches!(kind, 47 | 48) && self.star_of_d(d).is_some() {
+            let row = super::star::MIDSTAR_D_OVERRIDES.iter().find(|o| o.0 == slot);
+            if let Some(&(_, name, address)) = row {
+                panic!("{name} ({address:#x}, slot {slot} of a star d node of the type {kind}) comes with task B.4");
+            }
         }
     }
 }

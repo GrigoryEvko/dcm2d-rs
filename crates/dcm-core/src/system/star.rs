@@ -453,6 +453,19 @@ mod tests {
     }
 
     #[test]
+    #[should_panic(
+        expected = "DCM2_midstar_d_node::load_into_bond (0x682ed0, slot 326 of a star d node of the type 47)"
+    )]
+    fn the_loader_of_a_star_d_node_stops_at_its_override() {
+        let (mut s, _, d) = midpoint();
+        s.prepare_midpoint_for_resolve(d, true);
+        let star = s.d_nodes[d].star.expect("the midpoint has its star");
+        let d1 = s.g_nodes[star].star.as_ref().expect("the star has its data").d_nodes[0];
+        let h = s.d_nodes[d1.expect("three star d nodes")].bonds[0];
+        let _ = s.load_into_bond(h, false);
+    }
+
+    #[test]
     fn the_table_of_the_midstar_d_node_has_the_loader_and_no_activate() {
         assert!(
             MIDSTAR_D_OVERRIDES
