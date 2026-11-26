@@ -469,6 +469,11 @@ pub struct DNode {
     /// Bit 1 (0x2) of the v node flag word +228: the end of `DCM2_subdiagram::resolvable` (0xaca400) sets it for a
     /// v record with the representative status 0, in the states 1 and 3
     pub no_status: bool,
+    /// The third and the fourth geometry of a d node with three or four geometries. Each one has a
+    /// `DCM2_hx_node` (0x61f070) in the list +432 of its g node, not a bond. SYMMETRIC (9) keeps g3 at +312 and its
+    /// hx node at +304. MIDPOINT (14) keeps g3 at +320. EQUAL_DISTANCE (13) keeps g3 and g4 at +312 and +320, and
+    /// their hx nodes at +304 and +360. A d node with two geometries has `[None, None]`
+    pub extra: [Option<Id<GNode>>; 2],
 }
 
 impl Linked for DNode {

@@ -173,7 +173,19 @@ impl<F: Application> System<F> {
     /// The other objects of the original (the node data +120, the split data +112, the freedom +480, the list +400, the
     /// depth +448, the set of the origins, the type nodes, the lists +192 and +432, the p list, the split children,
     /// the drag data +328, and the rigidity analyser) are null or empty for an application node of the slice.
+    ///
+    /// # Panics
+    ///
+    /// If a d node with three or four geometries has the node (its list +432 of hx nodes, or a bond): task B.4.
     fn erase_g_node(&mut self, g: Id<GNode>) {
+        assert!(
+            self.g_nodes[g]
+                .app_d_nodes
+                .iter()
+                .all(|&d| self.d_nodes[d].extra[0].is_none()),
+            "the erase of a geometry of a d node with three or four geometries (0x5fb5b0, the hx list +432) comes \
+             with task B.4"
+        );
         let bonds = self.g_nodes[g].bonds;
         while let Some(h) = self.bond_lists[bonds].head() {
             self.erase_d_node(self.bonds[h].d_node);
@@ -210,7 +222,15 @@ impl<F: Application> System<F> {
     /// The helper +288, the object +304, the cf node +128, and the internal data of the dimension data are null in the
     /// slice. The third `on_erase` of the types 0 and 38 needs a directed distance with a line (the kinds 2 and 3),
     /// which `add_d` of the port refuses (task B.4). The p nodes of the type 46 are not in the slice.
+    ///
+    /// # Panics
+    ///
+    /// For a d node with three or four geometries (the hx nodes, 0x61f070): task B.4.
     fn erase_d_node(&mut self, d: Id<DNode>) {
+        assert!(
+            self.d_nodes[d].extra[0].is_none(),
+            "the erase of a d node with three or four geometries (the hx nodes, 0x61f070) comes with task B.4"
+        );
         let [first, second] = self.d_nodes[d].bonds;
         for h in [first, second] {
             let g = self.bonds[h].g_node;

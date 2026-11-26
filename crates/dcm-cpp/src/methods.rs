@@ -1,4 +1,4 @@
-//! The C++ methods of `dimension_system` that call the core: the 21 of the 50 COMSOL imports that the core supports,
+//! The C++ methods of `dimension_system` that call the core: the 23 of the 50 COMSOL imports that the core supports,
 //! and 5 more symbols of the original for the test oracle (the second names of the constructors and the destructor,
 //! the constructors with two resolution values, and `evaluate`).
 //!
@@ -255,6 +255,24 @@ forward! {
     /// `dimension_system::add_d(void *, g_node *, g_node *)` (0x39f400). Refer to `DCM_add_d` (0x39a7a0).
     add_d = "_ZN16dimension_system5add_dEPvP6g_nodeS2_"
         => edit::DCM_add_d: fn(app_ptr: *mut c_void, gn1: *mut ffi::g_node, gn2: *mut ffi::g_node) -> *mut ffi::d_node;
+    /// `dimension_system::add_d(void *, g_node *, g_node *, g_node *)` (0x39f7e0). Refer to `DCM_add_d3` (0x39a7c0).
+    add_d3 = "_ZN16dimension_system5add_dEPvP6g_nodeS2_S2_"
+        => edit::DCM_add_d3: fn(
+            app_ptr: *mut c_void,
+            gn1: *mut ffi::g_node,
+            gn2: *mut ffi::g_node,
+            gn3: *mut ffi::g_node
+        ) -> *mut ffi::d_node;
+    /// `dimension_system::add_d(void *, g_node *, g_node *, g_node *, g_node *)` (0x39f9f0). Refer to `DCM_add_d4`
+    /// (0x39a7d0).
+    add_d4 = "_ZN16dimension_system5add_dEPvP6g_nodeS2_S2_S2_"
+        => edit::DCM_add_d4: fn(
+            app_ptr: *mut c_void,
+            gn1: *mut ffi::g_node,
+            gn2: *mut ffi::g_node,
+            gn3: *mut ffi::g_node,
+            gn4: *mut ffi::g_node
+        ) -> *mut ffi::d_node;
     /// `dimension_system::add_r(void *, g_node *)` (0x39fe60). Refer to `DCM_add_r` (0x39a7f0).
     add_r = "_ZN16dimension_system5add_rEPvP6g_node"
         => edit::DCM_add_r: fn(app_ptr: *mut c_void, gn: *mut ffi::g_node) -> *mut ffi::r_node;

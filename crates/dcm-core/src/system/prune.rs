@@ -715,10 +715,14 @@ impl<F: Application> System<F> {
     /// The recursion budget (+2672, 124 for each level) is not ported: the slice stays far below its 3225 levels.
     /// `internal_freedom(g, 3)` has no side effect.
     ///
+    /// An EQUAL_RADIUS bond (decompiled lines 177 and 218 to 300) recurses into the other node with the bond as `from`
+    /// if the other node has a class that is not a1 and not the mark. The slice has no rigid set, thus
+    /// `in_rigid_set` (0x5f3d20) is false.
+    ///
     /// # Panics
     ///
-    /// For an EQUAL_RADIUS bond (decompiled lines 177 and 218 to 300) and for a node of a set type in the list
-    /// (lines 107 to 123): task B.4.
+    /// For an EQUAL_RADIUS bond to a node of the class a1 or the mark (LABEL_74, task B.1), and for a node of a set
+    /// type in the list (lines 107 to 123, task B.4).
     fn partition_equal_radii_internal(&mut self, g: Id<GNode>, a1: i32, a2: bool, from: Option<Id<DNode>>) -> bool {
         let mark = if a1 > 0 { a1 + 1 } else { a1 - 1 };
         let class = self.g_nodes[g].classes[2];
@@ -748,10 +752,18 @@ impl<F: Application> System<F> {
             if Some(d) == from || (self.d_nodes[d].flags & D_BETWEEN_FIXED != 0) != a2 {
                 continue;
             }
-            assert!(
-                self.d_nodes[d].kind.0 != EQUAL_RADIUS,
-                "the EQUAL_RADIUS bonds of partition_equal_radii (0x48f6e0) come with task B.4"
-            );
+            if self.d_nodes[d].kind.0 == EQUAL_RADIUS {
+                // Decompiled lines 218 to 300. The first two tests use `in_rigid_set` (0x5f3d20), which is false with
+                // no set list. Then the free and the fixed `g` give one rule: recurse if `other` has a different class.
+                let other = self.other_node(h);
+                let class = self.g_nodes[other].classes[2];
+                assert!(
+                    class != a1 && class != mark,
+                    "an EQUAL_RADIUS bond in one class (0x48f6e0, LABEL_74) comes with task B.1"
+                );
+                self.partition_equal_radii_internal(other, a1, a2, Some(d));
+                continue;
+            }
             if self.d_nodes[d].flags & D_IDENTITY != 0 {
                 let other = self.other_node(h);
                 self.partition_equal_radii_internal(other, a1, a2, Some(d));

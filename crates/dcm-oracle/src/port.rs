@@ -1102,7 +1102,8 @@ impl PortPlay {
         Ok(())
     }
 
-    /// Add the node `id`: `add_g` for a geometry, or `add_d` for a dimension on two geometries.
+    /// Add the node `id`: `add_g` for a geometry, `add_r` for a dimension on one geometry, or `add_d`, `add_d3`, or
+    /// `add_d4` for a dimension on two, three, or four geometries.
     fn add(&mut self, id: u32) -> StepOutcome {
         let node = self.system.app.state.borrow().model.node(id).cloned();
         match node {
@@ -1124,18 +1125,24 @@ impl PortPlay {
                 if let &[g1] = g.as_slice() {
                     return self.add_r(id, g1);
                 }
-                let &[g1, g2] = g.as_slice() else {
-                    return Err(format!("the port has no DCM_add_d3, which the dimension {id} uses"));
+                let name = match g.len() {
+                    2 => "DCM_add_d",
+                    3 => "DCM_add_d3",
+                    4 => "DCM_add_d4",
+                    n => return Err(format!("the dimension {id} has {n} geometries")),
                 };
-                let args = vec![
-                    Value::App(id),
-                    self.system.app.number(PortPointer::G(g1)),
-                    self.system.app.number(PortPointer::G(g2)),
-                ];
-                self.call("DCM_add_d", args);
-                let added = self.guarded(|system| system.add_d(app_ptr(id), g1, g2))?;
+                let mut args = vec![Value::App(id)];
+                args.extend(g.iter().map(|&node| self.system.app.number(PortPointer::G(node))));
+                self.call(name, args);
+                let ad = app_ptr(id);
+                let added = self.guarded(|system| match *g.as_slice() {
+                    [g1, g2] => system.add_d(ad, g1, g2),
+                    [g1, g2, g3] => system.add_d3(ad, g1, g2, g3),
+                    [g1, g2, g3, g4] => system.add_d4(ad, g1, g2, g3, g4),
+                    _ => unreachable!("the count of the geometries is 2, 3, or 4"),
+                })?;
                 let result = added.map_or(Value::Null, |d| self.system.app.number(PortPointer::D(d)));
-                self.finish_return("DCM_add_d", Some(result));
+                self.finish_return(name, Some(result));
                 self.nodes.insert(id, PortNode::D(added));
             }
             None => {}

@@ -107,7 +107,8 @@ impl<F: Application> System<F> {
     /// # Panics
     ///
     /// For the cases that the port does not have, with the task that ports them: a set (task B.5), a symmetric
-    /// constraint with a fixed line (task B.4), and the open items of
+    /// constraint with a fixed line (task B.4), a d node with three or four geometries before `number_groups` (task
+    /// B.4), and the open items of
     /// task K.3: two fixed geometries that can be identical, a cycle of identity d nodes, a bounded fixed line, and
     /// `add_between_all_fixed` of the localised modes.
     pub fn partition(&mut self) -> bool {
@@ -139,6 +140,7 @@ impl<F: Application> System<F> {
         if self.user_abort(false) {
             return true;
         }
+        self.stop_at_multi_geometry_d_nodes(main, "the group numbers of partition() with the hx nodes", 0x6a_c5a0);
         let numbers = self.number_groups();
         if numbers.count > 0 {
             let mut array = Vec::with_capacity(usize::try_from(numbers.count).unwrap_or(0));
@@ -528,7 +530,7 @@ impl<F: Application> System<F> {
 
     /// A new partition (constructor 0x63ed40) in the manager list: an insert at the head if main is the head, else
     /// an insert before main. The two cases put the partition at the position of main. O(1) amortized.
-    fn new_partition(&mut self) -> Id<Partition> {
+    pub(super) fn new_partition(&mut self) -> Id<Partition> {
         let p = self
             .partitions
             .insert(Partition::new(&mut self.g_lists, &mut self.d_lists));

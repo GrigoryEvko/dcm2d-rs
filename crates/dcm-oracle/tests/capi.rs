@@ -90,8 +90,35 @@ fn library_path() -> PathBuf {
         .join("libdcm_capi.so")
 }
 
+/// The file name of the request that calls a stub of the C library, not a scenario.
+const STUB_REQUEST: &str = "stub";
+
+/// The name of a function that is a stub of the C library: `DCM_add_dp(ds, app_ptr, pn1, pn2)` (0x39a7e0).
+const STUB_FUNCTION: &std::ffi::CStr = c"DCM_add_dp";
+
+/// Call [`STUB_FUNCTION`] of the C library with null arguments. The stub reads no argument and stops the process.
+fn call_stub() -> ! {
+    use std::ffi::c_void;
+    let path = library_path();
+    let library =
+        Library::open(&path).unwrap_or_else(|error| panic!("cannot open the C library {}: {error}", path.display()));
+    let address = library.symbol(STUB_FUNCTION).expect("the C library exports the stub");
+    // SAFETY: the symbol is a C function with a system, an application pointer, and two node pointers. The stub reads
+    // no argument.
+    let stub = unsafe {
+        std::mem::transmute::<*mut c_void, unsafe extern "C" fn(*mut c_void, *mut c_void, *mut c_void, *mut c_void)>(
+            address.as_ptr(),
+        )
+    };
+    let null = std::ptr::null_mut();
+    // SAFETY: refer to the transmute. The stub does not return.
+    unsafe { stub(null, null, null, null) };
+    panic!("the stub {} returned", STUB_FUNCTION.to_string_lossy())
+}
+
 /// The work of the child process: play the first steps of one scenario through the C library, and write the log as
-/// JSON between [`BEGIN`] and [`END`]. Without the variable [`CHILD_VARIABLE`], the test does nothing.
+/// JSON between [`BEGIN`] and [`END`]. Without the variable [`CHILD_VARIABLE`], the test does nothing. The file name
+/// [`STUB_REQUEST`] calls a stub of the C library.
 #[test]
 #[ignore = "a test of the scenarios starts this test in a child process"]
 fn child_process() {
@@ -102,6 +129,9 @@ fn child_process() {
     let &[file, queries, steps] = parts.as_slice() else {
         panic!("{CHILD_VARIABLE} must be file:queries:steps, not {request}");
     };
+    if file == STUB_REQUEST {
+        call_stub();
+    }
     let mut scenario = scenario(file, queries == "1");
     let steps: usize = steps
         .parse()
@@ -279,8 +309,7 @@ fn each_scenario_file_has_a_test() {
 /// A stub of the C library stops the child process, and the parent gets the cause from the standard error stream.
 #[test]
 fn a_stub_stops_only_the_child_process() {
-    // `s5_add_d3_stub` adds a constraint on three geometries at step 4, and `DCM_add_d3` is a stub.
-    let all = scenario("s5_add_d3_stub", false).steps.len();
-    let cause = run_child("s5_add_d3_stub", false, all).expect_err("the stub of DCM_add_d3 stops the child process");
-    assert!(cause.contains("has no implementation yet"), "{cause}");
+    // The child calls `DCM_add_dp`, which is a stub of the C library.
+    let cause = run_child(STUB_REQUEST, false, 0).expect_err("the stub of DCM_add_dp stops the child process");
+    assert!(cause.contains("DCM_add_dp has no implementation yet"), "{cause}");
 }

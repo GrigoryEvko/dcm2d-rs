@@ -13,6 +13,12 @@
 macro_rules! for_each_scenario {
     ($callback:ident) => {
         $callback!(
+            b4_comsol,
+            b4_equal_distance,
+            b4_equal_radius,
+            b4_midpoint_lines,
+            b4_midpoint_points,
+            b4_symmetric_points,
             comsol_drag,
             g7_two_points_directed_mode,
             g7_two_points_statuses_mode,

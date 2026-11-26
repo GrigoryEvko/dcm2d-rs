@@ -1,0 +1,22 @@
+{
+  "name": "b4_midpoint_lines",
+  "description": "B.4: the fixed line 1, the free line 2 with an angle to the line 1, and the free point 3 at the midpoint of the two lines (on a bisector). Then a new angle and a second solve.",
+  "geometry": [
+    { "id": 1, "line": { "point": [0.0, 0.0], "direction": [1.0, 0.0] } },
+    { "id": 2, "line": { "point": [0.0, 0.0], "direction": [0.6, 0.8] } },
+    { "id": 3, "point": [2.0, 0.5] }
+  ],
+  "dimensions": [
+    { "id": 10, "type": "DCM_ANGLE", "value": 1.0, "geometry": [1, 2] },
+    { "id": 11, "type": "DCM_MIDPOINT", "geometry": [1, 2, 3] }
+  ],
+  "steps": [
+    { "op": "add_all" },
+    { "op": "fix", "id": 1 },
+    { "op": "re_evaluate" },
+    { "op": "snapshot" },
+    { "op": "set_value", "id": 10, "value": 0.8 },
+    { "op": "re_evaluate" },
+    { "op": "snapshot" }
+  ]
+}

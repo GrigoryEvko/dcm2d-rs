@@ -126,7 +126,8 @@ pub struct DimensionSpec {
     /// The value that `dimension_value` gives. An angle is in radians
     #[serde(default)]
     pub value: f64,
-    /// The ids of the geometries. One geometry gives `DCM_add_r`, two give `DCM_add_d`, and three give `DCM_add_d3`
+    /// The ids of the geometries. One geometry gives `DCM_add_r`, two give `DCM_add_d`, three give `DCM_add_d3`, and
+    /// four give `DCM_add_d4`
     pub geometry: Vec<u32>,
     /// The answers of the optional query callbacks for this node, by callback name
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -173,7 +174,8 @@ const fn flag_on() -> i32 {
 #[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Step {
-    /// Add one node: `DCM_add_g` for a geometry, or `DCM_add_r`, `DCM_add_d`, or `DCM_add_d3` for a dimension.
+    /// Add one node: `DCM_add_g` for a geometry, or `DCM_add_r`, `DCM_add_d`, `DCM_add_d3`, or `DCM_add_d4` for a
+    /// dimension.
     Add {
         /// The id of the node
         id: u32,

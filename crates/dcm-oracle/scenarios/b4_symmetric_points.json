@@ -1,0 +1,22 @@
+{
+  "name": "b4_symmetric_points",
+  "description": "B.4: the fixed line 3, the free points 1 and 2 with a distance, and a symmetric constraint of the points 1 and 2 about the line 3. Then a new distance and a second solve.",
+  "geometry": [
+    { "id": 1, "point": [0.5, 1.0] },
+    { "id": 2, "point": [1.0, -1.5] },
+    { "id": 3, "line": { "point": [0.0, 0.0], "direction": [1.0, 0.0] } }
+  ],
+  "dimensions": [
+    { "id": 10, "type": "DCM_DISTANCE", "value": 4.0, "geometry": [1, 2] },
+    { "id": 11, "type": "DCM_SYMMETRIC", "geometry": [1, 2, 3] }
+  ],
+  "steps": [
+    { "op": "add_all" },
+    { "op": "fix", "id": 3 },
+    { "op": "re_evaluate" },
+    { "op": "snapshot" },
+    { "op": "set_value", "id": 10, "value": 6.0 },
+    { "op": "re_evaluate" },
+    { "op": "snapshot" }
+  ]
+}

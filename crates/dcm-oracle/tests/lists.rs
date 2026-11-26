@@ -374,6 +374,8 @@ const CASES: &[Case] = &[
     ("o4_concentric_radius", 3, &PRE_RESOLVE, [None, None]),
     ("o4_rectangle", 3, &RE_EVALUATE, [None, None]),
     ("o4_tangent_circles", 4, &PRE_RESOLVE, [None, None]),
+    ("b4_equal_radius", 3, &PRE_RESOLVE, [None, None]),
+    ("b4_equal_radius", 3, &RE_EVALUATE, [None, None]),
 ];
 
 /// One probe of [`CASES`]: the file, the number of steps, the probe steps, and the first points for the lists and

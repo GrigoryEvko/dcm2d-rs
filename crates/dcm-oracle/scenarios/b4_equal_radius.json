@@ -1,0 +1,24 @@
+{
+  "name": "b4_equal_radius",
+  "description": "B.4: the free circle 1 with a radius, and the free circle 2 with an equal radius to the circle 1 (task B.1). The fixed point 3 and the free point 4 with a distance give a second group. Then a new radius and a second solve.",
+  "geometry": [
+    { "id": 1, "circle": { "center": [0.0, 0.0], "radius": 1.5 } },
+    { "id": 2, "circle": { "center": [5.0, 1.0], "radius": 1.0 } },
+    { "id": 3, "point": [9.0, 0.0] },
+    { "id": 4, "point": [11.0, 0.5] }
+  ],
+  "dimensions": [
+    { "id": 10, "type": "DCM_RADIUS", "value": 2.0, "geometry": [1] },
+    { "id": 11, "type": "DCM_EQUAL_RADIUS", "geometry": [1, 2] },
+    { "id": 12, "type": "DCM_DISTANCE", "value": 3.0, "geometry": [3, 4] }
+  ],
+  "steps": [
+    { "op": "add_all" },
+    { "op": "fix", "id": 3 },
+    { "op": "re_evaluate" },
+    { "op": "snapshot" },
+    { "op": "set_value", "id": 10, "value": 3.0 },
+    { "op": "re_evaluate" },
+    { "op": "snapshot" }
+  ]
+}
