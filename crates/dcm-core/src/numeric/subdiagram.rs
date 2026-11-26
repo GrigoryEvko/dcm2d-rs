@@ -80,6 +80,12 @@ pub struct NumericG {
     /// circle. The constructor of `DCM2_numeric_geometry` (0x74dca0) writes the pair at +40 and +48 into +56 and +64.
     /// The port uses 1.0, the angle scale that the probes measure for a point.
     pub curvature_scale: f64,
+    /// The owner of each component (`ng_comp`, +24), as the index (+64) of the owner record. `initialise` (0x74cfc0)
+    /// writes the index of the record itself. [`NumericG::owned`] is `true` where the two are equal.
+    pub owners: Vec<i32>,
+    /// The record +88: the record whose centre the centre of this record shares (`remove_equivalence_with`,
+    /// 0xac0da0), as its index (+64). 0 for the null pointer.
+    pub concentric_to: i32,
 }
 
 impl NumericG {
@@ -98,6 +104,8 @@ impl NumericG {
             angle_reversed: false,
             reversed: false,
             curvature_scale: 1.0,
+            owners: Vec::new(),
+            concentric_to: 0,
         }
     }
 }
@@ -142,6 +150,14 @@ impl NumericV {
             VNode::D(d) => d,
             VNode::R(_) => panic!("{reader} of an r node record comes with task N.3"),
         }
+    }
+
+    /// `DCM2_numeric_v::partially_occ()` (0x74e410): the largest row status is 3, and a row has the status 2 or less.
+    /// With one row, the status must be 3, thus the result is `false`. O(r) in the rows.
+    #[must_use]
+    pub fn partially_occ(&self) -> bool {
+        let largest = self.statuses.iter().copied().max().unwrap_or(0);
+        self.statuses.len() > 1 && largest == 3 && self.statuses.iter().any(|&s| s <= 2)
     }
 
     /// `DCM2_numeric_v::any_nv_status_equal(status)` (0x74e3d0): `true` if a row has the status. O(r) in the rows.

@@ -158,7 +158,7 @@ impl<F: Application> System<F> {
     ///
     /// For each path that the slice does not have: +374 clear (`fix_translational_freedom`), `anti_coi`
     /// (`set_anti_coi`), the children of a record, the scale row, and the panics of the steps.
-    pub fn process_for_resolve(&self, s: &mut Subdiagram, anti_coi: bool) -> bool {
+    pub fn process_for_resolve(&mut self, s: &mut Subdiagram, anti_coi: bool) -> bool {
         self.init_numerics(s);
         s.n = 0;
         s.m = 0;
@@ -171,6 +171,8 @@ impl<F: Application> System<F> {
             "fix_translational_freedom (process_for_resolve, 0xac7e40) without fixed neighbours is not in the slice"
         );
         let scaling_fixed = self.fix_scaling_freedom(s);
+        self.sort_equivalences(s);
+        self.remove_equivalences(s);
         let mut angle_scales = vec![-1.0_f64; 6 * s.g.len()];
         let mut next_fixed = -1_i32;
         s.non_rigid = 0;
@@ -190,11 +192,10 @@ impl<F: Application> System<F> {
                 // `non_rigid_component` (0x74d830) is false for a point and a line.
             }
         }
-        assert!(
-            !anti_coi,
-            "set_anti_coi (process_for_resolve, 0xac7e40) is not in the slice"
-        );
         for i in 0..s.g.len() {
+            if anti_coi {
+                self.set_anti_coi(s, i);
+            }
             let g = s.g[i].node;
             let k = self.n_freedoms(g);
             for c in 0..k {
@@ -213,6 +214,15 @@ impl<F: Application> System<F> {
                     continue;
                 }
                 let component = i32::try_from(c).unwrap_or(i32::MAX);
+                if anti_coi && !r.owned[c] {
+                    // The angle array keeps the larger angle scale for an angle component of the fixed type 0.
+                    assert!(
+                        angle_component(self.geometry(g).kind) != component,
+                        "find_dof of an angle component (process_for_resolve, 0xac7e40) is not in the slice"
+                    );
+                    self.find_dof(s, i, c);
+                    continue;
+                }
                 if !self.component_constrained(s, g, component) {
                     let r = &mut s.g[i];
                     r.columns[c] = next_fixed;
@@ -467,6 +477,8 @@ impl<F: Application> System<F> {
         r.children = 0;
         r.columns = vec![index; k];
         r.owned = vec![true; k];
+        r.owners = vec![index; k];
+        r.concentric_to = 0;
         r.fixed = vec![fixed; k];
         let kind = self.geometry(r.node).kind.0;
         assert!(
@@ -915,7 +927,7 @@ mod tests {
     /// 0 to 3 (`tests/subdiagram_steps.rs` of `dcm-oracle` compares them with the original).
     #[test]
     fn process_for_resolve_numbers_the_free_angle_lines() {
-        let (s, mut sub, [l1, l2, p3, p4], _) = prepared();
+        let (mut s, mut sub, [l1, l2, p3, p4], _) = prepared();
         assert!(s.process_for_resolve(&mut sub, false));
         let columns = |records: &[NumericG]| -> Vec<(Id<GNode>, Vec<i32>, i32)> {
             records.iter().map(|r| (r.node, r.columns.clone(), r.index)).collect()

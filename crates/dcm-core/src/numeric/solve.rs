@@ -411,7 +411,7 @@ mod tests {
 
     /// The subdiagram of the line 2 after `process_for_resolve`.
     fn processed() -> (System<crate::system::test_app::TestApp>, Subdiagram) {
-        let (s, [_, l2, ..], _) = free_angle_lines();
+        let (mut s, [_, l2, ..], _) = free_angle_lines();
         let mut sub = Subdiagram::new(l2, false);
         sub.params_374 = true;
         s.collect_members(&mut sub);
@@ -457,7 +457,7 @@ mod tests {
     /// linear resolution and A × S/(2π).
     #[test]
     fn the_accuracies_of_the_free_angle_lines() {
-        let (s, [_, l2, ..], _) = free_angle_lines();
+        let (mut s, [_, l2, ..], _) = free_angle_lines();
         let mut sub = Subdiagram::new(l2, false);
         sub.diagnostic = true;
         sub.params_374 = true;
