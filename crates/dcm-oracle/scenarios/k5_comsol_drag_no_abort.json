@@ -1,0 +1,35 @@
+{
+  "name": "k5_comsol_drag_no_abort",
+  "description": "K.5: the steps of comsol_drag with the four COMSOL options other than DCM_OP_ABORT_ON. Thus the log has no abort test.",
+  "geometry": [
+    { "id": 1, "point": [0.0, 0.0] },
+    { "id": 2, "point": [4.0, 0.5] },
+    { "id": 3, "point": [1.0, 3.0] }
+  ],
+  "dimensions": [
+    { "id": 4, "type": "DCM_DISTANCE", "value": 4.0, "geometry": [1, 2] },
+    { "id": 5, "type": "DCM_DISTANCE", "value": 3.5, "geometry": [2, 3] }
+  ],
+  "steps": [
+    { "op": "set_option", "option": "DCM_OP_USE_WORST_PARTIAL_STATUS_ON" },
+    { "op": "set_option", "option": "DCM_OP_CHAIN_SOLVING_ON" },
+    { "op": "set_option2", "key": 17703, "value": 0 },
+    { "op": "set_option2", "key": 10440, "value": 0 },
+    { "op": "add_all" },
+    { "op": "fix", "id": 1 },
+    { "op": "reset", "n": 0 },
+    { "op": "re_evaluate" },
+    { "op": "snapshot" },
+    { "op": "reset", "n": 0 },
+    { "op": "dynamic_evaluate", "drags": [ { "id": 3, "matrix": [[1.0, 0.0, 1.0], [0.0, 1.0, 0.5], [0.0, 0.0, 1.0]] } ] },
+    { "op": "snapshot" },
+    { "op": "undo_evaluation", "mode": "DCM_UNDO_TO_PREVIOUS" },
+    { "op": "snapshot" },
+    { "op": "set_value", "id": 5, "value": 3.0 },
+    { "op": "reset", "n": 0 },
+    { "op": "re_evaluate" },
+    { "op": "snapshot" },
+    { "op": "undo_evaluation", "mode": "DCM_UNDO_TO_INITIAL" },
+    { "op": "snapshot" }
+  ]
+}

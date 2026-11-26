@@ -1,0 +1,25 @@
+{
+  "name": "k5_undo_initial",
+  "description": "K.4: the triangle of comsol_drag with the default options. A re_evaluate, then two undo_evaluation calls to the initial state. The second undo does the swap of the statuses again.",
+  "geometry": [
+    { "id": 1, "point": [0.0, 0.0] },
+    { "id": 2, "point": [4.0, 0.5] },
+    { "id": 3, "point": [1.0, 3.0] }
+  ],
+  "dimensions": [
+    { "id": 4, "type": "DCM_DISTANCE", "value": 4.0, "geometry": [1, 2] },
+    { "id": 5, "type": "DCM_DISTANCE", "value": 3.5, "geometry": [2, 3] }
+  ],
+  "steps": [
+    { "op": "add_all" },
+    { "op": "fix", "id": 1 },
+    { "op": "re_evaluate" },
+    { "op": "snapshot" },
+    { "op": "undo_evaluation", "mode": "DCM_UNDO_TO_INITIAL" },
+    { "op": "snapshot" },
+    { "op": "undo_evaluation", "mode": "DCM_UNDO_TO_INITIAL" },
+    { "op": "snapshot" },
+    { "op": "re_evaluate" },
+    { "op": "snapshot" }
+  ]
+}
