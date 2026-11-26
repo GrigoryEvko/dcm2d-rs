@@ -27,7 +27,7 @@ const HALF: f64 = 0.5;
 ///
 /// # Panics
 ///
-/// For two lines: `DCM2_lines_intersect` is not ported for this path (task B.4, part d, the lines step).
+/// For a geometry that is not a point or a line.
 #[must_use]
 pub fn make_midstar_axis(a1: &BondGeometry, a2: &BondGeometry, root: i32, ctx: &ViewContext) -> BondGeometry {
     let (direction, point) = if a1.kind == GeometryKind::POINT {
@@ -48,10 +48,31 @@ pub fn make_midstar_axis(a1: &BondGeometry, a2: &BondGeometry, root: i32, ctx: &
         } else {
             u1
         };
-        let _ = direction;
-        panic!("DCM2_lines_intersect (0x5caa30) of make_midstar_axis comes with task B.4, part d (the lines step)");
+        let point = lines_intersect(a1, a2, ctx).unwrap_or_else(|| {
+            let sum = a1.line_base_point(ctx) + a2.line_base_point(ctx);
+            Vec2::new(HALF * sum.x, HALF * sum.y)
+        });
+        (direction, point)
     };
     BondGeometry::new(GeometryKind::LINE, GeometryValue::Line { point, direction })
+}
+
+/// `DCM2_lines_intersect(a1, a2, &x, &far)` (0x5caa30) with `DCM2_ray_2d::intersects` (0x567160): the intersection
+/// of two lines, or `None` for parallel lines. O(1).
+///
+/// The constructor of each ray (0x567000) reads the point with slot 169 `value(true)` (the base point of a line)
+/// and the direction with slot 172 `direction(true, true)` (slot 52, normalised one time). With `k = d1 × d2`, the
+/// lines are parallel if `|k| <= A`. Else `x = q1 + ((q2 − q1) × (d2 / k))·d1`. The flag of a far intersection
+/// (`k < 0.02` and `|x| > 1000·L/A`) has no reader in `DCM2_make_midstar_axis`.
+fn lines_intersect(a1: &BondGeometry, a2: &BondGeometry, ctx: &ViewContext) -> Option<Vec2> {
+    let (q1, d1) = (a1.value(ctx), a1.direction(ctx));
+    let (q2, d2) = (a2.value(ctx), a2.direction(ctx));
+    let k = d1.cross(d2);
+    if k.abs() <= ctx.angular {
+        return None;
+    }
+    let t = (q2 - q1).cross(Vec2::new(d2.x / k, d2.y / k));
+    Some(q1 + Vec2::new(t * d1.x, t * d1.y))
 }
 
 #[cfg(test)]
@@ -75,6 +96,43 @@ mod tests {
                 position: Vec2::new(x, y),
             },
         )
+    }
+
+    fn line(px: f64, py: f64, dx: f64, dy: f64) -> BondGeometry {
+        BondGeometry::new(
+            GeometryKind::LINE,
+            GeometryValue::Line {
+                point: Vec2::new(px, py),
+                direction: Vec2::new(dx, dy),
+            },
+        )
+    }
+
+    #[test]
+    fn the_axis_of_two_lines_is_a_bisector_through_the_intersection() {
+        let (a, b) = (line(0.0, 0.0, 1.0, 0.0), line(2.0, 2.0, 0.0, 1.0));
+        let GeometryValue::Line { point, direction } = make_midstar_axis(&a, &b, 1, &ctx()).value else {
+            panic!("the axis is a line");
+        };
+        assert_eq!(point, Vec2::new(2.0, 0.0));
+        assert_eq!(direction, Vec2::new(-1.0, 1.0).normalised());
+        let GeometryValue::Line { direction, .. } = make_midstar_axis(&a, &b, 2, &ctx()).value else {
+            panic!("the axis is a line");
+        };
+        assert_eq!(direction, Vec2::new(1.0, 1.0).normalised());
+    }
+
+    #[test]
+    fn the_axis_of_two_parallel_lines_is_the_mid_line() {
+        let (a, b) = (line(0.0, 0.0, 1.0, 0.0), line(4.0, 2.0, 1.0, 0.0));
+        let axis = make_midstar_axis(&a, &b, 1, &ctx());
+        assert_eq!(
+            axis.value,
+            GeometryValue::Line {
+                point: Vec2::new(2.0, 1.0),
+                direction: Vec2::new(1.0, 0.0),
+            }
+        );
     }
 
     #[test]
