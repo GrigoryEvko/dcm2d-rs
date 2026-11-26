@@ -88,6 +88,7 @@ mod rank;
 mod resolvable;
 pub mod scales;
 mod seek;
+pub mod singular_tangent;
 mod solve;
 pub mod subdiagram;
 mod well_defined;

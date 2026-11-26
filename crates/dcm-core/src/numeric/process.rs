@@ -926,8 +926,9 @@ impl<F: Application> System<F> {
     ///
     /// A distance without the bit 4 of +296 goes to [`Self::check_zero_pp_dist_row`], then to `d_node_row` (the
     /// diagonal row of `d_node_diag_row`, 0xac4b50, has the same steps for a distance). So does an angle and a
-    /// concentric (LABEL_17). A coincident between a point and a line goes to `check_singular_tangent_row`, which
-    /// gives no row for a point. A tangent with no set end goes to LABEL_28: [`Self::tangent_row_tests`], then
+    /// concentric (LABEL_17). A coincident with a point end goes to [`Self::coincident_singular_tangent_row`] with the
+    /// bond of the point (the first bond if the first end is a point). `d_node_diag_row` (0xac4b50, decompiled lines
+    /// 63 to 98) has the same steps. A tangent with no set end goes to LABEL_28: [`Self::tangent_row_tests`], then
     /// `d_node_row`. No end is an alias parametric.
     ///
     /// # Panics
@@ -961,10 +962,17 @@ impl<F: Application> System<F> {
             return Some(k);
         }
         if kind == ConstraintKind::COINCIDENT {
-            assert!(
-                [g1, g2].iter().all(|&g| self.geometry(g).kind.0 <= 1),
-                "check_singular_tangent_row (d_node_overdef_row, 0xac5090) is not in the slice"
-            );
+            let first = node.bonds[0];
+            let h = if self.geometry(g1).kind == GeometryKind::POINT {
+                Some(first)
+            } else if self.geometry(g2).kind == GeometryKind::POINT {
+                self.bonds[first].pair
+            } else {
+                None
+            };
+            if let Some(h) = h {
+                self.coincident_singular_tangent_row(h);
+            }
         }
         assert!(
             !self.an_alias_parametric(g1) && !self.an_alias_parametric(g2),
