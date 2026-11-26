@@ -281,6 +281,64 @@ impl<F: Application> System<F> {
         }
     }
 
+    /// `DCM2_dimension_data::jiggle_help_points(jiggler, size)` (0x387320) of the d node `d`, from slot 116
+    /// (`DCM2_d_node::jiggle_help_points`, 0x416d00) in `jiggle_resolved_list`. O(1).
+    ///
+    /// For end 0, then end 1 (`DCM2_dim_end::jiggle_help_points`, 0x389bf0): a help parameter that is not locked gets
+    /// `DCM2_help_parameter::jiggle(factor, size)` (0x61b850) with the factor of the jiggler, and then the jiggler
+    /// increments its factor. The jiggle of an ellipse parameter t (`mapped_parameter` and `unmapped_parameter` have no
+    /// effect with no discontinuity):
+    ///
+    /// 1. v = |P′(t)| (slot 61 with `true`). If Lg > v, v = (2π − 0) × 0.01.
+    /// 2. s = ((factor + 1) × 1.97865342) × (size / v). If s > π/2, s = `map_into_range(s, 0, π/4)`.
+    /// 3. s is negated if 0.5 < factor. Then `set_value(map_to_parametric_limits(s + t))`.
+    ///
+    /// # Panics
+    ///
+    /// For an end with a help vector (task G.7), and for a help parameter on a geometry that is not an ellipse (task
+    /// B.3).
+    pub(crate) fn jiggle_help_points(&mut self, d: Id<DNode>, jiggler: &mut super::jiggle::Jiggler, size: f64) {
+        let v = VNode::D(d);
+        for i in 0..2 {
+            let Some(end) = self.data(v).parameters[i] else {
+                assert!(
+                    !self.data(v).help_points[i],
+                    "the jiggle of a help vector (DCM2_help_vector::jiggle) comes with task G.7"
+                );
+                continue;
+            };
+            if end.help.locked() {
+                continue;
+            }
+            let g = self.bond_geometry(self.end_g_node(v, i));
+            assert!(
+                g.kind == GeometryKind::ELLIPSE,
+                "DCM2_help_parameter::jiggle (0x61b850) of the geometry type {} comes with task B.3",
+                g.kind.0
+            );
+            let globals = self.bond_globals();
+            let (ctx, state) = (globals.view, globals.view.state);
+            let factor = jiggler.factor();
+            let limits = ParametricLimits::ELLIPSE;
+            let t = end.help.parameter(state, true);
+            let mut len = g.ellipse_evaluator(&ctx, t, true).first.length();
+            if globals.accuracy > len {
+                len = (limits.hi - limits.lo) * f64::from_bits(0x3F84_7AE1_47AE_147B);
+            }
+            let mut s = ((factor + 1.0) * f64::from_bits(0x3FFF_A890_7D10_4BFE)) * (size / len);
+            if s > core::f64::consts::FRAC_PI_2 {
+                s = super::patterns::map_into_range(s, 0.0, core::f64::consts::FRAC_PI_4);
+            }
+            let s = if 0.5 < factor { -s } else { s };
+            let tol = self.globals.resolutions.relative;
+            if let Some(end) = self.data_mut(v).parameters[i].as_mut() {
+                let mapped = end.help.map_to_parametric_limits(s + t, limits, tol);
+                end.help.set_value(state, mapped);
+            }
+            jiggler.inc_jiggle_factor();
+        }
+    }
+
     /// `DCM2_d_node::enquire_help_parameter(g)` (slot 197, 0x3fefd0): the help parameter of the d node `d` on `g`.
     /// O(1).
     ///
@@ -497,6 +555,26 @@ mod tests {
         let mut counts = crate::system::prepare::GlobalData::default();
         counts.count_geometry(s.geometry(e).kind);
         assert_eq!(counts.ellipses, 1);
+    }
+
+    #[test]
+    fn the_jiggle_moves_the_parameter_along_the_tangent_and_increments_the_factor() {
+        let (mut s, p, e) = system();
+        let d = s.new_d_node(s.main, AppPtr::from_addr(10), p, e, ConstraintKind::COINCIDENT);
+        s.initialise_dimension_ends(VNode::D(d), false);
+        let mut jiggler = crate::system::jiggle::Jiggler::new(11);
+        let size = 0.01;
+        s.jiggle_help_points(d, &mut jiggler, size);
+        // At t = 0.5: |P′| = |(−3 sin t, 2 cos t)|, and the factor 1/11 is not more than 0.5, thus a positive step.
+        let len = d3u::geom::Vec2::new(-3.0 * d3u::maths::sin(0.5), 2.0 * d3u::maths::cos(0.5)).length();
+        let step = ((1.0 / 11.0 + 1.0) * 1.978_653_42) * (size / len);
+        let end = s.d_nodes[d].data.parameters[1].expect("an end");
+        assert!((end.help.slots[0] - step).abs() < 1.0e-15);
+        assert_eq!((end.help.reset_state, jiggler.numerator), (2, 2));
+        // A locked parameter does not move, and the factor stays.
+        s.d_nodes[d].data.parameters[1].as_mut().expect("an end").help.dword_28 = 1;
+        s.jiggle_help_points(d, &mut jiggler, size);
+        assert_eq!(jiggler.numerator, 2);
     }
 
     #[test]

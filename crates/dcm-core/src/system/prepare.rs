@@ -968,20 +968,29 @@ impl<F: Application> System<F> {
     /// `DCM2_d_node_list::initialise_help_point_transforms()` (0x72e1d0) on the dimension list: slot 115
     /// (0xb859e0) of each d node calls `DCM2_dimension_data::initialise_help_point_transforms`.
     ///
-    /// Interpretation: a no-op for the slice, because no d node of the slice has a help point (`update_d_cache`
-    /// panics for one). The body of `DCM2_dimension_data::initialise_help_point_transforms` is not read. O(n).
+    /// `DCM2_dimension_data::initialise_help_point_transforms` (0x387250) calls
+    /// `DCM2_dim_end::initialise_help_point_transforms` (0x389340) on the two ends: slot 22 of the help object. For a
+    /// help parameter, that is `initialise` (0x619c20, [`crate::model::help_parameter::HelpParameter::initialise`]).
+    /// An end with no help object does nothing. O(n).
     ///
     /// Slot 115 of EQUAL_DISTANCE (0x465740) does the same step on the internal dimension data (+328) after the base
     /// step.
+    ///
+    /// # Panics
+    ///
+    /// For an end with a help vector (task G.7).
     pub fn initialise_help_point_transforms(&mut self, p: Id<Partition>) {
         let dimensions = self.partitions[p].dimensions;
         for d in nodes_of(&self.d_nodes, &self.d_lists, dimensions) {
-            let node = &self.d_nodes[d];
-            let internal = node.internal.as_ref().map_or([false; 2], |data| data.help_points);
-            assert!(
-                node.data.help_points == [false, false] && internal == [false, false],
-                "the help point transforms come with task G.7"
-            );
+            let node = &mut self.d_nodes[d];
+            for data in core::iter::once(&mut node.data).chain(node.internal.as_deref_mut()) {
+                for i in 0..2 {
+                    match data.parameters[i].as_mut() {
+                        Some(end) => end.help.initialise(),
+                        None => assert!(!data.help_points[i], "the help point transforms come with task G.7"),
+                    }
+                }
+            }
         }
     }
 
