@@ -310,6 +310,8 @@ impl BondGeometry {
         match self.kind {
             GeometryKind::LINE => self.line_direction(ctx, true, true),
             GeometryKind::LINEAR_PATTERN => self.pattern_direction(ctx, true, true),
+            // `DCM2_ellipse::direction` (0x43ed80) is slot 56 with `(true, true)`.
+            GeometryKind::ELLIPSE => self.ellipse_direction(ctx, true, true),
             GeometryKind::POINT | GeometryKind::CIRCLE | GeometryKind::FIXED_RADIUS_CIRCLE => Vec2::ZERO,
             kind => panic!("the direction (slot 172) of a geometry of type {kind} comes with task B.3"),
         }

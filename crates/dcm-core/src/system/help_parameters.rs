@@ -481,6 +481,25 @@ mod tests {
     }
 
     #[test]
+    fn the_initialise_of_initialise_nodes_refreshes_the_help_parameter_and_the_box_holds_the_major_radius() {
+        let (mut s, p, e) = system();
+        let d = s.new_d_node(s.main, AppPtr::from_addr(10), p, e, ConstraintKind::COINCIDENT);
+        s.app.take_log();
+        s.initialise_d_node_with(d, Some(false));
+        assert_eq!(s.app.take_log(), ["ellipse_dimension_parameter(10, 1)"]);
+        // With a2 = true, the parameter is not read.
+        s.initialise_d_node_with(d, Some(true));
+        assert!(s.app.take_log().is_empty());
+        // The box of the ellipse (0, 0), a = 3, b = 2: (−3, −3) to (3, 3). The count of the ellipses is +16.
+        let mut b = crate::system::prepare::Box2::UNSET;
+        s.box_node(e, &mut b);
+        assert_eq!((b.xmin, b.xmax, b.ymin, b.ymax, b.set), (-3.0, 3.0, -3.0, 3.0, true));
+        let mut counts = crate::system::prepare::GlobalData::default();
+        counts.count_geometry(s.geometry(e).kind);
+        assert_eq!(counts.ellipses, 1);
+    }
+
+    #[test]
     fn the_accuracy_of_an_ellipse_is_the_relative_tolerance_of_its_period() {
         let tau = core::f64::consts::TAU;
         assert_eq!(ParametricLimits::ELLIPSE.accuracy(2.0), 2.0 * tau);
