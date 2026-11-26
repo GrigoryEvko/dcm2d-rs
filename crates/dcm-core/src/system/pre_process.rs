@@ -158,7 +158,9 @@ impl<F: Application> System<F> {
     /// # Panics
     ///
     /// For the results 0 (sets), 2 (a frozen end), and 3 (a lock), for a lock in the result 1, for the result 4 with
-    /// `a3`, and for the modes 4 and 5: these paths need `satisfied` (slot 107) or `make_constraint` (task L.3).
+    /// `a3` of a satisfied d node that is not a star d node, and for the modes 4 and 5: these paths need `satisfied`
+    /// (slot 107) or `make_constraint` (task L.3). For a satisfied star d node, refer to
+    /// [`Self::satisfied_star_states`].
     pub fn passify_unusable_dimensions(
         &mut self,
         p: Id<Partition>,
@@ -239,8 +241,9 @@ impl<F: Application> System<F> {
     /// - Else, a second state that is not 1 gives no change. The second state 1 gives more tests.
     ///
     /// A star with a free node (no bit 27 of +488 and no bit 3 of +492) gives 4 for the two calls, as for an internal
-    /// equal distance. The measure of the second solve of `b4e_comsol_shared_end` with `gdb` sees 4 and 4 for each of
-    /// the three satisfied star d nodes of its midpoint.
+    /// equal distance. The measure of the second solve with `gdb` sees 4 and 4 for each satisfied star d node: the
+    /// three of the midpoint in `b4e_comsol_shared_end`, and the three of the midpoint and the three of the SYMMETRIC
+    /// in `b4_comsol`.
     ///
     /// # Panics
     ///

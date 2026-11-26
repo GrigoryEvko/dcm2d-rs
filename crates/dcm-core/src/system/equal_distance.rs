@@ -780,7 +780,8 @@ impl<F: Application> System<F> {
     /// new with respect to `b4_equal_distance`:
     ///
     /// - `DCM2_g_node::any_equal_distances(g)` (0x4649b0) in `create_lines_between_equal_dist_ends` (0x4785a0)
-    /// - `imply_ed_case_4` (0x8beb60) in `imply_ed_constraints_case_2` (0x8ce850)
+    /// - `imply_ed_case_4` (0x8beb60) in `imply_ed_constraints_case_2` (0x8ce850). Its gate is an active COINCIDENT
+    ///   bond on the node (decompiled line 51), and the guard requires no such bond on an end.
     /// - `DCM2_prune_equal_distance_case_6` (0x874570) and `_case_16` (0x877e80), for the line 8
     /// - `imply_equal_distance_symmetries` (0xa6b2d0) and `equal_distance_coincident_points_` (0xa59750), for the
     ///   SYMMETRIC.

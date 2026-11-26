@@ -142,8 +142,12 @@ impl<F: Application> System<F> {
     ///     the test are not read.
     ///
     /// Measured with `abort_dcm` (`tests/abort.rs` of `dcm-oracle`): 76 tests in a partition with no class, and 164
-    /// tests in a different partition, in the eight COMSOL models and in `k7_lines_and_circle_abort`. The tests of
-    /// the byte +19 are not measured, because the COMSOL options do not set it.
+    /// tests in a different partition, in the eight COMSOL models and in `k7_lines_and_circle_abort`. To these, the
+    /// rules add the tests of each d node of the walks of `strip_zero_triangles`, three tests for each d node of
+    /// `system_dimension_list` ([`Self::self_symmetry_triangles`]), and the tests of [`Self::symmetry_diamond_tests`].
+    /// The measure of `b4e_comsol_shared_end` (with `tests/abort.rs`) and of `b4_comsol` (209 tests in its main
+    /// partition, with `gdb`) agrees. The tests of the byte +19 are not measured, because the COMSOL options do not
+    /// set it.
     ///
     /// Not ported:
     ///

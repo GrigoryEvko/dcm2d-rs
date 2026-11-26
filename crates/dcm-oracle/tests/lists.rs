@@ -371,7 +371,8 @@ fn probe(oracle: &Oracle, functions: &PartitionSteps, file: &str, solve: usize, 
 ///
 /// In `b4e_comsol_shared_end`, the lists and the bonds agree after `prepare_for_resolve` (with the prune) and after
 /// `resolve_geometries`. The probe of `resolve_geometries` is not in `CASES`: the lists of the original after that step
-/// are different from its lists after the public call. The probe of `b4_comsol` after `prepare_for_resolve` stops in
+/// are different from its lists after the public call. The cause of that difference is not examined. The probe of
+/// `b4_comsol` after `prepare_for_resolve` stops in
 /// the port at `symmetric_pair_resolvable` (0x920ce0, task B.4).
 const CASES: &[Case] = &[
     ("b4_symmetric_points", 3, &PRE_PROCESS, [None, None]),

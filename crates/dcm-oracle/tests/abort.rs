@@ -148,9 +148,11 @@ fn port_counts(before: &Scenario) -> Vec<usize> {
     counts.unwrap_or_else(|| panic!("the port stopped: {:?}", run.stop))
 }
 
-/// The scenarios of the probe: each has option 10040 on. The ten COMSOL models, and `k7_lines_and_circle_abort` with
-/// only option 10040 and a partition with lines and a circle.
+/// The scenarios of the probe: each has option 10040 on. The ten COMSOL models, `k7_lines_and_circle_abort` with
+/// only option 10040 and a partition with lines and a circle, and `b4e_comsol_shared_end` with 5 d nodes in
+/// `system_dimension_list` (the tests of `self_symmetry_triangles`).
 const CASES: &[&str] = &[
+    "b4e_comsol_shared_end",
     "comsol_drag",
     "k6_components_and_free",
     "k6_point_line_distance",
