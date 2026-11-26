@@ -284,8 +284,10 @@ impl<F: Application> System<F> {
     ///    11 (slot 232 of the d node). `allowed_to_overwrite_status` (slot 120) is the base function. The members have
     ///    no radius node (+176), and the d nodes have no parameter node (`set_p_node_compute_statuses`).
     ///
-    /// Interpretation: `set_g_node_status` calls slot 232 (`set_status(13, true)`) and slot 768 with `true`. The port
-    /// writes the status with `set_g_status`. The effect of the argument `true` and of slot 768 is not read.
+    /// `set_g_node_status` calls slot 29 (`DCM2_g_node::set_status(13, true)`, 0x930f20), which ignores its bool and
+    /// skips only the statuses 4, 5, 14, and 15. Then slot 96 (`set_member_statuses(13, true)`, 0x283430), which has
+    /// no body for a member that is not a set. Then slot 29 of the r node of each radius bond (+176): the members of
+    /// the slice have none. Thus `set_g_status` of the port gives the same status.
     /// 2. The node gets the status 13 (slot 232, `DCM2_g_node::set_status(13, false)`).
     /// 3. `restore_subgraphs` (slot 187, 0x35cb40): `restore_subgraph` (slot 62, 0x402820) of each d node acts only
     ///    with an equal size (+288), which the slice does not have.

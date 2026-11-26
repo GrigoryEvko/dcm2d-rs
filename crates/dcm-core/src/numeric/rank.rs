@@ -50,17 +50,17 @@ impl<F: Application> System<F> {
     ///
     /// S′ starts as `maxsd(S_o, +256)`. The fixed neighbours go to `box_geometry_except_lines`. If one of them has
     /// none of the type bits 0xA703800, the box holds two geometries or more, and the box is set, the origin goes
-    /// into the box, and S′ becomes `maxsd(max_side, S′)`. L/A is the model size of the manager globals.
+    /// into the box, and S′ becomes `maxsd(max_side, S′)` (0xabd788). L/A is the model size of the manager globals.
     ///
     /// # Panics
     ///
-    /// Before `estimate_size`, for the box step (not in the slice), and for the panics of the box.
+    /// Before `estimate_size`, and for the panics of the box.
     #[must_use]
     pub fn derivative_step_limit(&self, s: &Subdiagram) -> f64 {
         let r = &self.globals.resolutions;
         let model_size = r.linear / r.angular;
         let size = s.size.expect("estimate_size runs before derivatives");
-        let side = maxsd(size.size_origin, s.size_256);
+        let mut side = maxsd(size.size_origin, s.size_256);
         let mut bbox = crate::system::prepare::Box2::UNSET;
         let mut boxed = 0;
         let mut geometry = false;
@@ -70,10 +70,10 @@ impl<F: Application> System<F> {
                 geometry = true;
             }
         }
-        assert!(
-            !(geometry && boxed > 1),
-            "the box of the fixed neighbours (derivatives, 0xabd360) is not in the slice"
-        );
+        if geometry && boxed > 1 && bbox.set {
+            bbox.add(d3u::geom::Vec2::ZERO);
+            side = maxsd(bbox.max_side(), side);
+        }
         minsd(side + side, model_size)
     }
 
@@ -349,5 +349,33 @@ mod tests {
         sub.size_256 = 1.0e9;
         let r = &s.globals.resolutions;
         assert_eq!(s.derivative_step_limit(&sub), r.linear / r.angular);
+    }
+
+    /// Two fixed points give the box step (0xabd76b thru 0xabd78e): S′ becomes the side of their box with the
+    /// origin, thus the point at (10, 1) gives the limit 2 · 10.
+    #[test]
+    fn two_fixed_points_give_the_box_step() {
+        let (mut s, mut sub) = jiggled();
+        let point = |records: &[crate::numeric::subdiagram::NumericG]| {
+            records
+                .iter()
+                .map(|r| r.node)
+                .find(|&g| s.geometry(g).kind.0 == 0)
+                .expect("a point")
+        };
+        let (member, fixed) = (point(&sub.g), point(&sub.fixed));
+        sub.fixed = vec![
+            crate::numeric::subdiagram::NumericG::new(fixed),
+            crate::numeric::subdiagram::NumericG::new(member),
+        ];
+        // The jiggle moved the member point a little out of (1, 1), thus its box side is a little more than S′ = 1.
+        let limit = s.derivative_step_limit(&sub);
+        assert!(limit > 2.0 && limit < 2.1, "{limit}");
+        let mut moved = crate::model::transform::Transform2d::IDENTITY;
+        moved.set_translation(d3u::geom::Vec2::new(9.0, 0.0));
+        for t in &mut s.geometry_mut(member).slots.slots {
+            *t = moved;
+        }
+        assert_eq!(s.derivative_step_limit(&sub), 20.0);
     }
 }
