@@ -589,11 +589,12 @@ const COUNTS: [usize; 5] = [148, 152, 164, 168, 172];
 /// The estimate of `resolvable` in the two scenarios: the bits of 4.943646008441448e-3
 const ESTIMATE: u64 = 0x3f74_3fc9_dede_3c8c;
 
-/// Measure `process_for_resolve` (0xac7e40) and the full `resolvable` (0xaca400) of the original. The port stops at
-/// `process_for_resolve` (task N.3), thus this test compares nothing with the port. It records the facts that the
-/// next steps of the port must give.
+/// Measure `process_for_resolve` (0xac7e40) and the full `resolvable` (0xaca400) of the original. The test
+/// [`process_for_resolve_agrees`] compares the port with the same facts. The port stops at the trial path of
+/// `resolvable` (task N.3), thus the facts of the full `resolvable` are for the next steps of the port.
 ///
-/// - `process_for_resolve(false)` after the steps before it: the result 1, and n = m = s = +168 = 4, +172 = 0.
+/// - `process_for_resolve(false)` after the steps before it: the result 1, n = m = s = +168 = 4, +172 = 0, and the
+///   records and the rows of [`expected_records`].
 /// - The full `resolvable`: the state 1, the estimate 4.943646008441448e-3, a_lin = a_ang = 10ε·S_o, the counts of
 ///   `process_for_resolve`, and no change of the parameters. The estimate comes from `matrix_rank` (LABEL_147).
 ///
