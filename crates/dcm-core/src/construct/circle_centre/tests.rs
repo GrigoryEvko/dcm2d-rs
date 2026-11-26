@@ -100,6 +100,71 @@ fn the_circle_moves_to_the_centre_and_the_point() {
     assert!(measures_ok(&moved, true));
 }
 
+/// A transform of kind 0 from the bits of its offset 1, c, s, tx, and ty.
+fn transform(o1: u64, c: u64, s: u64, tx: u64, ty: u64) -> Transform2d {
+    Transform2d {
+        offset_1: f64::from_bits(o1),
+        c: f64::from_bits(c),
+        s: f64::from_bits(s),
+        tx: f64::from_bits(tx),
+        ty: f64::from_bits(ty),
+        ..Transform2d::IDENTITY
+    }
+}
+
+#[test]
+fn the_jiggled_pass_moves_the_circle_to_the_jiggled_point() {
+    // The measured first compute of `c8_radius_drag` in the state 5, which reads slot 2 after slot 1. Slot 1 of each
+    // geometry holds negative zeros.
+    let negative_zeros = transform(1 << 63, 0x3FF0_0000_0000_0000, 1 << 63, 0, 1 << 63);
+    let mut b = bond();
+    b.globals.view.state = crate::model::view::ApplyState(5);
+    let view = *b.view();
+    if let Some(circle) = b.moving.as_mut() {
+        circle.slots = Default::default();
+        circle.slots.slots[1] = negative_zeros;
+        circle.slots.slots[2] = transform(
+            0x3F53_B34B_BD89_C000,
+            0x3FEF_FFFF_FBCF_5164,
+            0x3F20_603B_D285_CD2D,
+            0x3F58_2CED_B4BE_5B8C,
+            0xBFB9_20B4_210F_AD3E,
+        );
+    }
+    let mut q = point(1.5, 2.1);
+    q.slots.slots[1] = negative_zeros;
+    q.slots.slots[2] = transform(
+        0,
+        0x3FEF_FFFF_FF0A_A448,
+        0x3F0F_53EC_E1B4_E80D,
+        0x3F47_1F6C_876A_2DFD,
+        0xBFB9_93B9_CD15_42E5,
+    );
+    b.load_geom_f(q);
+    let mut centre = point(0.0, 0.0);
+    centre.slots.slots[1] = negative_zeros;
+    // The help point of the partner is the jiggled point, and the radius is its distance to (0, 0).
+    let (mut on_circle, mut on_partner) = (HelpVector::default(), HelpVector::default());
+    let mut copy = b;
+    let mut moved = *b.moving();
+    let mut shift = Transform2d::IDENTITY;
+    shift.then_translate(centre.value(&view) - moved.value(&view));
+    moved.apply_transform(&shift, &view);
+    copy.load_geom(BondGeometry { copy: true, ..moved }, false);
+    assert!(get_help_points(&copy, &mut on_circle, &mut on_partner));
+    let p = on_partner.vector(view.state, true);
+    assert_eq!(
+        (p.x.to_bits(), p.y.to_bits()),
+        (0x3FF8_0367_8088_9C74, 0x4000_0000_0000_0000)
+    );
+    assert_eq!(p.length().to_bits(), 0x4004_0105_7F39_A415);
+    let mut t = Transform2d::IDENTITY;
+    assert_eq!(t_c_cp_1d(&centre, false, &b, &mut t), TStatus::Exact);
+    assert_eq!(t.offset_1.to_bits(), 0x3FB9_6B7C_51D7_F540);
+    assert_eq!(t.tx.to_bits(), 0xBFAA_5B01_03E5_672C);
+    assert_eq!(t.ty.to_bits(), 0x3FB9_211C_EF5B_56FD);
+}
+
 #[test]
 fn a_bond_with_no_dimension_data_measures_ok() {
     let b = BondData {
