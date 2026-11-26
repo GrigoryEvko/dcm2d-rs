@@ -20,8 +20,8 @@ use super::drag_radius::{DRAG_RADIUS, G_DRAG_VALUE, drag_radius_type, dragging_r
 use super::nodes::{FixedState, GNode};
 use super::{Partition, System};
 use crate::model::arena::Id;
-use crate::model::kinds::GeometryKind;
-use crate::model::list::{NodeList, nodes_of};
+use crate::model::kinds::{ConstraintKind, GeometryKind};
+use crate::model::list::{NodeList, move_to_list, nodes_of};
 use crate::model::transform::Transform2d;
 use crate::model::view::ApplyState;
 use crate::numeric::angular_freedoms;
@@ -453,7 +453,7 @@ impl<F: Application> System<F> {
             return 0;
         }
         match (self.geometry(g).kind.0, kind) {
-            (0, _) => self.unfix_point_position(g),
+            (0, _) => self.unfix_point_position(g, last, unknown),
             (1, k) if k != DRAG_TRANSLATION && k != 9 => self.unfix_line_rotate(g, unknown),
             (2 | 12, DRAG_RADIUS) => self.unfix_radius_freedom(g, kind, last, unknown),
             (2 | 12, k) if k != 8 => self.unfix_circle_position(g, last, unknown),
@@ -464,24 +464,79 @@ impl<F: Application> System<F> {
         }
     }
 
-    /// `DCM2_g_node::unfix_point_position(last, U)` (0xb40e30) for a fixed point with no scaling bond: the point
-    /// becomes free (`set_fixed_state(2, 0)`). A resolved point gives 0. O(1).
+    /// `DCM2_g_node::unfix_point_position(last, U)` (0xb40e30). The result is 0, 1, or 2. O(b) in the bonds, plus
+    /// [`Self::add_minimum_constraint`].
+    ///
+    /// Slot 183 (`get_scaling_bonds`, 0x911a40) gives `false` at once, because the counts of the non-rigid sets
+    /// (global data +104, +108, and +112) are 0 in the port. Then (measured in `c8_over_defined`):
+    ///
+    /// - A fixed point (+140 is 0): the point becomes free (`set_fixed_state(2, 0)`). A resolved point gives 0. Else
+    ///   the point goes to the head of `U` (slot 20), and each chain of +248 gets slot 202. With `last`,
+    ///   [`Self::add_minimum_constraint`] gives the point a point partner and a minimum DISTANCE, and the result is 1.
+    ///   Else 2.
+    /// - A point that is not fixed: [`Self::unfix_point_partner`].
     ///
     /// # Panics
     ///
-    /// For a point that is not fixed (the drag partners), and for a point that is not resolved (task K.5).
-    fn unfix_point_position(&mut self, g: Id<GNode>) -> i32 {
-        assert!(
-            self.g_nodes[g].fixed == FixedState::FIXED,
-            "unfix_point_position (0xb40e30) of a point with a drag partner comes with task K.5"
-        );
+    /// For a point with chains (slot 202, task K.6), and where [`Self::unfix_point_partner`] panics.
+    fn unfix_point_position(&mut self, g: Id<GNode>, last: bool, unknown: Id<NodeList<GNode>>) -> i32 {
+        if self.g_nodes[g].fixed != FixedState::FIXED {
+            return self.unfix_point_partner(g, unknown);
+        }
         self.set_fixed_state(g, FixedState::FREE, 0);
         // `DCM2_s_node::resolved` (0x9d6ff0): the status of the state is 6 thru 15.
+        if (6..=15).contains(&self.s_status(g)) {
+            return 0;
+        }
+        move_to_list(&mut self.g_nodes, &mut self.g_lists, g, Some(unknown), None);
         assert!(
-            (6..=15).contains(&self.s_status(g)),
-            "unfix_point_position (0xb40e30) of a dragged point that is not resolved comes with task K.5"
+            self.g_nodes[g].chains.is_empty(),
+            "slot 202 of the chains of a dragged point in unfix_point_position (0xb40e30) comes with task K.6"
         );
-        0
+        if last {
+            self.add_minimum_constraint(g, g);
+            return 1;
+        }
+        2
+    }
+
+    /// The path of `unfix_point_position` (0xb40e30) for a point that is not fixed: the release of its drag partner.
+    /// The result is 0 or 2. O(b) in the bonds of the partner.
+    ///
+    /// 1. A COINCIDENT of the partner ([`Self::drag_partner_bond`]) that is not resolved: the original erases it.
+    /// 2. Else the DISTANCE of the partner (the minimum d node of [`Self::add_minimum_constraint`]) that is not
+    ///    renormalised (slot 82, `false` in the port) and not resolved goes (slot 21). Then slot 177
+    ///    ([`Self::move_now_resolvable_to_unknown_list`]) of the g node of its first bond, slot 20 of the partner (the
+    ///    head of `U`), `set_partner(null)`, and the result 2. Measured in `c8_over_defined`: the first bond is on the
+    ///    dragged point, and slot 177 moves the point.
+    /// 3. Else 0.
+    ///
+    /// # Panics
+    ///
+    /// For the step 1 (task K.5), and where [`Self::move_now_resolvable_to_unknown_list`] panics.
+    pub fn unfix_point_partner(&mut self, g: Id<GNode>, unknown: Id<NodeList<GNode>>) -> i32 {
+        if let Some(d) = self.drag_partner_bond(g, ConstraintKind::COINCIDENT) {
+            assert!(
+                self.d_resolved(d),
+                "the COINCIDENT of the partner of a point in unfix_point_position (0xb40e30) comes with task K.5"
+            );
+        }
+        let Some(d) = self.drag_partner_bond(g, ConstraintKind::DISTANCE) else {
+            return 0;
+        };
+        if self.d_resolved(d) {
+            return 0;
+        }
+        let first = self.bonds[self.d_nodes[d].bonds[0]].g_node;
+        self.erase_between_fixed(d);
+        let p = self.partition_of(g);
+        self.move_now_resolvable_to_unknown_list(p, first, unknown);
+        let partner = self
+            .drag_partner(g)
+            .expect("unfix_point_position (0xb40e30) needs the drag partner of the point");
+        move_to_list(&mut self.g_nodes, &mut self.g_lists, partner, Some(unknown), None);
+        self.set_partner(g, None);
+        2
     }
 
     /// The drag part of `DCM2_idimension_system::unfix_and_resolve(n, spline_freedoms, false)` (0xb42550) for a mode
@@ -793,6 +848,47 @@ mod tests {
         let line = s.add_g(AppPtr::from_addr(3)).expect("a line");
         s.init_drag(line, DRAG_TRANSLATION);
         s.apply_drag(line, DRAG_TRANSLATION);
+    }
+
+    #[test]
+    fn the_last_unfix_of_an_unresolved_point_adds_a_partner_and_a_minimum_distance() {
+        let (mut s, [g1, _]) = system();
+        let p = s.partition_of(g1);
+        let unknown = s.partitions[p].unknown;
+        s.init_drag(g1, DRAG_TRANSLATION);
+        s.apply_drag(g1, DRAG_TRANSLATION);
+        assert_eq!(s.g_nodes[g1].fixed, FixedState::FIXED);
+        assert_eq!(s.unfix_drag_freedom(g1, DRAG_TRANSLATION, true, unknown), 1);
+        assert_eq!(s.g_nodes[g1].fixed, FixedState::FREE);
+        let partner = s.drag_partner(g1).expect("a point partner");
+        assert_eq!(s.g_nodes[partner].fixed, FixedState::FIXED);
+        assert_eq!(s.geometry(partner).kind, GeometryKind::POINT);
+        let view = s.bond_globals().view;
+        assert_eq!(s.bond_geometry(partner).value(&view), Vec2::new(0.0, 0.0));
+        let d = s
+            .drag_partner_bond(g1, ConstraintKind::DISTANCE)
+            .expect("the minimum DISTANCE");
+        assert!(s.is_a_minimum(d));
+        assert_eq!(s.bonds[s.d_nodes[d].bonds[0]].g_node, g1);
+        // The second unfix: the point is free, and the DISTANCE is not resolved. A resolved point stays.
+        s.set_g_status(g1, 11);
+        assert_eq!(s.unfix_drag_freedom(g1, DRAG_TRANSLATION, true, unknown), 2);
+        assert_eq!(s.drag_partner(g1), None);
+        assert!(!s.d_nodes.contains(d));
+        assert_eq!(s.g_lists[unknown].head(), Some(partner));
+        // With no partner bond, the result is 0.
+        assert_eq!(s.unfix_point_partner(g1, unknown), 0);
+    }
+
+    #[test]
+    fn the_unfix_of_a_resolved_point_gives_0_and_releases_it() {
+        let (mut s, [g1, _]) = system();
+        let unknown = s.partitions[s.partition_of(g1)].unknown;
+        s.init_drag(g1, DRAG_GENERAL);
+        s.apply_drag(g1, DRAG_GENERAL);
+        s.set_g_status(g1, 11);
+        assert_eq!(s.unfix_drag_freedom(g1, DRAG_GENERAL, false, unknown), 0);
+        assert_eq!((s.g_nodes[g1].fixed, s.drag_partner(g1)), (FixedState::FREE, None));
     }
 
     #[test]
