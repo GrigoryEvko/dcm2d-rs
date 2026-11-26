@@ -37,6 +37,7 @@ impl<F: Application> System<F> {
     /// class is true, thus the manager calls [`Self::undo_evaluation_internal`] with the output. The timer gives no
     /// callback. O(n) in the partitions and the nodes.
     pub fn undo_evaluation(&mut self, mode: UndoMode) {
+        self.stop_at_equations("DCM_undo_evaluation", 0x39_adc0);
         self.assert_no_frustum_reads();
         self.undo_evaluation_internal(mode, true);
         self.send_frustum_reads();

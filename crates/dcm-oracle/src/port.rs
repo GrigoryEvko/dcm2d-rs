@@ -31,11 +31,12 @@ use std::rc::Rc;
 use dcm_core::manager::Resolutions;
 use dcm_core::model::arena::Id;
 use dcm_core::system::System;
-use dcm_core::system::delete::{d_handle, g_handle, r_handle};
+use dcm_core::system::delete::{d_handle, e_handle, g_handle, r_handle, v_handle};
+use dcm_core::system::e_node::ENode;
 use dcm_core::system::nodes::{DNode, GNode, RNode};
 use dcm_frustum::app::{
-    AppPtr, Control, DimensionRead, DirectedDistance, GeometryOutput, GeometryProperty, GeometryRead, Resolution,
-    StatusOutput, TaskSet,
+    AppPtr, Control, DimensionRead, DirectedDistance, Equations, GeometryOutput, GeometryProperty, GeometryRead,
+    Resolution, StatusOutput, TaskSet,
 };
 use dcm_types::enums::{
     DNodeStatus, DType, DebugMessageType, FOutcome, GNodeStatus, GType, NodeType, Option as DcmOption, SatisfiedStatus,
@@ -67,6 +68,10 @@ enum PortPointer {
     D(Id<DNode>),
     /// A radius node
     R(Id<RNode>),
+    /// An equation node
+    E(Id<ENode>),
+    /// A variable (a g node of the core with the public type v node)
+    V(Id<GNode>),
     /// A node handle of the callback `erased_node`
     Handle(AnyNode),
     /// An application pointer that is not a pointer of the model
@@ -95,6 +100,8 @@ impl PortState {
             PortPointer::G(g) => Some(g_handle(g)),
             PortPointer::D(d) => Some(d_handle(d)),
             PortPointer::R(r) => Some(r_handle(r)),
+            PortPointer::E(e) => Some(e_handle(e)),
+            PortPointer::V(v) => Some(v_handle(v)),
             _ => None,
         };
         if let Some(handle) = handle {
@@ -606,6 +613,104 @@ impl StatusOutput for PortApp {
     }
 }
 
+/// Return the coefficient of a term among the three pointers of `equation_coefficient_value`, as the function
+/// `coefficient` of [`frustum`] does: the first term of the model among the pointers, or the first term of an equation
+/// among the pointers whose node is among the pointers. O(n) in the terms of the equation.
+fn coefficient(model: &Model, pointers: [AppPtr; 3]) -> Result<f64, String> {
+    let ids: Vec<u32> = pointers.iter().filter_map(|pointer| app_id(pointer.as_raw())).collect();
+    if let Some(term) = ids.iter().find_map(|&id| model.term(id).ok()) {
+        return Ok(term.coefficient);
+    }
+    for &id in &ids {
+        if let Ok(equation) = model.equation(id) {
+            for &term_id in &equation.terms {
+                let term = model.term(term_id)?;
+                if ids.contains(&term.node) {
+                    return Ok(term.coefficient);
+                }
+            }
+        }
+    }
+    Err(format!("the pointers {ids:?} give no term of the model"))
+}
+
+impl Equations for PortApp {
+    fn variable_start_value(&self, v: AppPtr) -> f64 {
+        self.callback(
+            "variable_start_value",
+            || 0.0,
+            0.0,
+            |state| {
+                let id = app(v)?;
+                let value = state.model.variable_mut(id)?.value;
+                Ok((
+                    (vec![Value::App(id)], Vec::new(), Some(Value::F64(value.into()))),
+                    value,
+                ))
+            },
+        )
+    }
+
+    fn variable_new_value(&self, value: f64, v: AppPtr) {
+        self.callback(
+            "variable_new_value",
+            || (),
+            (),
+            |state| {
+                let id = app(v)?;
+                state.model.variable_mut(id)?.value = value;
+                Ok(((vec![Value::F64(value.into()), Value::App(id)], Vec::new(), None), ()))
+            },
+        );
+    }
+
+    fn equation_type(&self, e: AppPtr) -> ffi::DCM_e_type {
+        let linear = ffi::DCM_e_type::DCM_LINEAR_EQUATION;
+        self.callback(
+            "equation_type",
+            || linear,
+            linear,
+            |state| {
+                let id = app(e)?;
+                let kind = state.model.equation(id)?.e_type;
+                Ok((
+                    (vec![Value::App(id)], Vec::new(), Some(Value::Int(kind.into()))),
+                    ffi::DCM_e_type(kind),
+                ))
+            },
+        )
+    }
+
+    fn equation_constant_value(&self, e: AppPtr) -> f64 {
+        self.callback(
+            "equation_constant_value",
+            || 0.0,
+            0.0,
+            |state| {
+                let id = app(e)?;
+                let constant = state.model.equation(id)?.constant;
+                Ok((
+                    (vec![Value::App(id)], Vec::new(), Some(Value::F64(constant.into()))),
+                    constant,
+                ))
+            },
+        )
+    }
+
+    fn equation_coefficient_value(&self, e: AppPtr, v: AppPtr, c: AppPtr) -> f64 {
+        self.callback(
+            "equation_coefficient_value",
+            || 0.0,
+            0.0,
+            |state| {
+                let args = vec![state.pointer(e), state.pointer(v), state.pointer(c)];
+                let value = coefficient(&state.model, [e, v, c])?;
+                Ok(((args, Vec::new(), Some(Value::F64(value.into()))), value))
+            },
+        )
+    }
+}
+
 impl Control for PortApp {
     fn abort_dcm(&self, ds: AppPtr) -> bool {
         self.callback(
@@ -877,6 +982,10 @@ enum PortNode {
     D(Option<Id<DNode>>),
     /// A radius node from `add_r`
     R(Option<Id<RNode>>),
+    /// An equation node from `add_e`
+    E(Option<Id<ENode>>),
+    /// A variable from `add_v`, `add_vd`, or `add_vr`
+    V(Id<GNode>),
 }
 
 /// The state of one run on the port.
@@ -960,11 +1069,7 @@ impl PortPlay {
                 ids.into_iter().try_for_each(|id| self.add(id))
             }
             Step::Fix { id } => self.fix(*id),
-            Step::Value { id } => {
-                // The port has no variables (task B.2), thus no variable is in the system.
-                self.not_done("value", format!("the variable {id} is not in the system"));
-                Ok(())
-            }
+            Step::Value { id } => self.value(*id),
             Step::SetOption { option } => self.set_option(option.resolve_int("DCM_option")?),
             Step::SetOption2 { key, value } => self.set_option2(*key, *value),
             Step::Evaluate => self.evaluate(),
@@ -1037,6 +1142,8 @@ impl PortPlay {
             Some(PortNode::G(Some(g))) => ("DCM_status_g", PortPointer::G(g)),
             Some(PortNode::D(Some(d))) => ("DCM_status_d", PortPointer::D(d)),
             Some(PortNode::R(Some(r))) => ("DCM_status_r", PortPointer::R(r)),
+            Some(PortNode::V(v)) => ("DCM_status_v", PortPointer::V(v)),
+            Some(PortNode::E(Some(e))) => ("DCM_status_e", PortPointer::E(e)),
             Some(_) => {
                 return Err(format!(
                     "the C runner gives the null node of {id} to the status function, and the port has no null node"
@@ -1053,9 +1160,24 @@ impl PortPlay {
             PortPointer::G(g) => system.status_g(g),
             PortPointer::D(d) => system.status_d(d),
             PortPointer::R(r) => system.status_r(r),
+            PortPointer::V(v) => system.status_v(v),
+            PortPointer::E(e) => system.status_e(e),
             other => unreachable!("the status step gives a node, not {other:?}"),
         })?;
         self.finish_return(name, Some(Value::Int(status.into())));
+        Ok(())
+    }
+
+    /// The step `value` on the variable `id`: `DCM_value`, as the C runner records it.
+    fn value(&mut self, id: u32) -> StepOutcome {
+        let Some(PortNode::V(v)) = self.nodes.get(&id).copied() else {
+            self.not_done("value", format!("the variable {id} is not in the system"));
+            return Ok(());
+        };
+        let args = vec![self.system.app.number(PortPointer::V(v))];
+        self.call("DCM_value", args);
+        let value = self.guarded(|system| system.variable_value(v))?;
+        self.finish_return("DCM_value", Some(Value::F64(value.into())));
         Ok(())
     }
 
@@ -1073,6 +1195,8 @@ impl PortPlay {
             PortNode::G(g) => ("DCM_erase_g", g.map(PortPointer::G)),
             PortNode::D(d) => ("DCM_erase_d", d.map(PortPointer::D)),
             PortNode::R(r) => ("DCM_erase_r", r.map(PortPointer::R)),
+            PortNode::E(e) => ("DCM_erase_e", e.map(PortPointer::E)),
+            PortNode::V(v) => ("DCM_erase_v", Some(PortPointer::V(v))),
         };
         let argument = object.map_or(Value::Null, |object| self.system.app.number(object));
         self.call(name, vec![argument]);
@@ -1082,6 +1206,8 @@ impl PortPlay {
                 PortPointer::G(g) => system.erase_g(g),
                 PortPointer::D(d) => system.erase_d(d),
                 PortPointer::R(r) => system.erase_r(r),
+                PortPointer::E(e) => system.erase_e(e),
+                PortPointer::V(v) => system.erase_v(v),
                 other => unreachable!("the erase step gives a node, not {other:?}"),
             })?;
         }
@@ -1150,40 +1276,79 @@ impl PortPlay {
             Some(Node::Parameter(parameter)) => return self.add_p(id, &parameter),
             Some(Node::Equation(_)) => {
                 self.call("DCM_add_e", vec![Value::App(id)]);
-                self.guarded(|system| system.add_e(app_ptr(id)))?;
+                let added = self.guarded(|system| system.add_e(app_ptr(id)))?;
+                let result = added.map_or(Value::Null, |e| self.system.app.number(PortPointer::E(e)));
+                self.finish_return("DCM_add_e", Some(result));
+                self.nodes.insert(id, PortNode::E(added));
             }
-            Some(Node::Term(term)) => {
-                // An add of an equation stops the port (task B.2), thus no equation is in the system.
-                self.not_done("add", format!("the node {} is not in the system", term.equation));
-            }
+            Some(Node::Term(term)) => return self.add_term(id, term.equation, term.node),
             None => {}
         }
         Ok(())
     }
 
-    /// Add the variable `id`: `DCM_add_v`, or `DCM_add_vd` or `DCM_add_vr` for the variable of a dimension, as the C
-    /// runner records them. The port stops in the core (task B.2).
-    fn add_v(&mut self, id: u32, dimension: Option<u32>) -> StepOutcome {
-        let av = app_ptr(id);
-        let Some(dimension) = dimension else {
-            self.call("DCM_add_v", vec![Value::App(id)]);
-            self.guarded(|system| system.add_v(av))?;
+    /// Add the term `id` to the equation `equation`: `DCM_add_v_to_e` for a variable, or `DCM_add_g_to_e` for a
+    /// geometry, as the C runner records them. A p node is not in the port.
+    fn add_term(&mut self, id: u32, equation: u32, node: u32) -> StepOutcome {
+        let Some(PortNode::E(Some(e))) = self.nodes.get(&equation).copied() else {
+            self.not_done("add", format!("the node {equation} is not in the system"));
             return Ok(());
         };
-        match self.nodes.get(&dimension).copied() {
-            Some(PortNode::D(Some(d))) => {
+        let (name, object) = match self.nodes.get(&node).copied() {
+            Some(PortNode::V(v)) => ("DCM_add_v_to_e", PortPointer::V(v)),
+            Some(PortNode::G(Some(g))) => ("DCM_add_g_to_e", PortPointer::G(g)),
+            _ => {
+                self.not_done("add", format!("the node {node} is not in the system"));
+                return Ok(());
+            }
+        };
+        let args = vec![
+            Value::App(id),
+            self.system.app.number(PortPointer::E(e)),
+            self.system.app.number(object),
+        ];
+        self.call(name, args);
+        let ac = app_ptr(id);
+        let result = self.guarded(|system| match object {
+            PortPointer::V(v) => system.add_v_to_e(ac, e, v),
+            PortPointer::G(g) => system.add_g_to_e(ac, e, g),
+            other => unreachable!("a term is a variable or a geometry, not {other:?}"),
+        })?;
+        self.finish_return(name, Some(Value::Int(result.into())));
+        Ok(())
+    }
+
+    /// Add the variable `id`: `DCM_add_v`, or `DCM_add_vd` or `DCM_add_vr` for the variable of a dimension, as the C
+    /// runner records them.
+    fn add_v(&mut self, id: u32, dimension: Option<u32>) -> StepOutcome {
+        let av = app_ptr(id);
+        let (name, v) = match dimension.map(|dimension| (dimension, self.nodes.get(&dimension).copied())) {
+            None => {
+                self.call("DCM_add_v", vec![Value::App(id)]);
+                ("DCM_add_v", self.guarded(|system| system.add_v(av))?)
+            }
+            Some((_, Some(PortNode::D(Some(d))))) => {
                 let args = vec![Value::App(id), self.system.app.number(PortPointer::D(d))];
                 self.call("DCM_add_vd", args);
-                self.guarded(|system| system.add_vd(av, d))?;
+                ("DCM_add_vd", self.guarded(|system| system.add_vd(av, d))?)
             }
-            Some(PortNode::R(Some(r))) => {
+            Some((_, Some(PortNode::R(Some(r))))) => {
                 let args = vec![Value::App(id), self.system.app.number(PortPointer::R(r))];
                 self.call("DCM_add_vr", args);
-                self.guarded(|system| system.add_vr(av, r))?;
+                ("DCM_add_vr", self.guarded(|system| system.add_vr(av, r))?)
             }
-            Some(_) => self.not_done("add", format!("the library gave a null node for {dimension}")),
-            None => self.not_done("add", format!("the node {dimension} is not in the system")),
-        }
+            Some((dimension, Some(_))) => {
+                self.not_done("add", format!("the library gave a null node for {dimension}"));
+                return Ok(());
+            }
+            Some((dimension, None)) => {
+                self.not_done("add", format!("the node {dimension} is not in the system"));
+                return Ok(());
+            }
+        };
+        let result = self.system.app.number(PortPointer::V(v));
+        self.finish_return(name, Some(result));
+        self.nodes.insert(id, PortNode::V(v));
         Ok(())
     }
 

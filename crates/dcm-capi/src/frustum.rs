@@ -23,8 +23,8 @@ use core::cell::{RefCell, RefMut};
 use core::ffi::{CStr, c_void};
 
 use dcm_frustum::app::{
-    AppPtr, Control, DimensionRead, DirectedDistance, GeometryOutput, GeometryProperty, GeometryRead, Resolution,
-    StatusOutput, TaskSet,
+    AppPtr, Control, DimensionRead, DirectedDistance, Equations, GeometryOutput, GeometryProperty, GeometryRead,
+    Resolution, StatusOutput, TaskSet,
 };
 use dcm_types::enums::{DNodeStatus, DType, DebugMessageType, FOutcome, GNodeStatus, GType, NodeType, SatisfiedStatus};
 use dcm_types::ffi::{self, DCM_frustum_functions};
@@ -396,6 +396,46 @@ impl StatusOutput for CApp {
             // SAFETY: the application registered `f` with the C signature of the field.
             unsafe { f(g.as_raw()) };
         }
+    }
+}
+
+impl Equations for CApp {
+    fn variable_start_value(&self, v: AppPtr) -> f64 {
+        let f = self.required(self.table.variable_start_value, c"DCM_variable_start_value");
+        // SAFETY: the application registered `f` with the C signature of the field.
+        unsafe { f(v.as_raw()) }
+    }
+
+    fn variable_dist_start_sign(&self, v: AppPtr) -> ffi::DCM_var_dist_sign {
+        // SAFETY: the application registered the function with the C signature of the field.
+        self.table
+            .variable_dist_start_sign
+            .map_or(ffi::DCM_var_dist_sign::DCM_VDIST_KEEP, |f| unsafe { f(v.as_raw()) })
+    }
+
+    fn variable_new_value(&self, value: f64, v: AppPtr) {
+        let f = self.required(self.table.variable_new_value, c"DCM_variable_new_value");
+        // SAFETY: the application registered `f` with the C signature of the field.
+        unsafe { f(value, v.as_raw()) };
+    }
+
+    fn equation_type(&self, e: AppPtr) -> ffi::DCM_e_type {
+        // SAFETY: the application registered the function with the C signature of the field.
+        self.table
+            .equation_type
+            .map_or(ffi::DCM_e_type::DCM_LINEAR_EQUATION, |f| unsafe { f(e.as_raw()) })
+    }
+
+    fn equation_constant_value(&self, e: AppPtr) -> f64 {
+        let f = self.required(self.table.equation_constant_value, c"DCM_equation_constant_value");
+        // SAFETY: the application registered `f` with the C signature of the field.
+        unsafe { f(e.as_raw()) }
+    }
+
+    fn equation_coefficient_value(&self, e: AppPtr, v: AppPtr, c: AppPtr) -> f64 {
+        let f = self.required(self.table.equation_coefficient_value, c"DCM_equation_coefficient_value");
+        // SAFETY: the application registered `f` with the C signature of the field.
+        unsafe { f(e.as_raw(), v.as_raw(), c.as_raw()) }
     }
 }
 

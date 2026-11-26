@@ -356,6 +356,10 @@ pub struct GNode {
     /// The data of a rigid star g node (`DCM2_rigid_star_node`, +552), or `None` for each other node. Refer to
     /// [`super::rigid_star`].
     pub rigid_star: Option<super::rigid_star::RigidStarData>,
+    /// The data of a public variable (a v node of `DCM_add_v`, `DCM_add_vd`, or `DCM_add_vr`): a
+    /// `DCM2_variable_g_node` with an application pointer. `None` for each other node, also for the variable of a
+    /// chain ([`Self::variable`]). Refer to [`super::variables`].
+    pub public_variable: Option<Box<super::variables::PublicVariable>>,
 }
 
 impl GNode {
@@ -415,6 +419,7 @@ impl GNode {
             star: None,
             equal_size: None,
             rigid_star: None,
+            public_variable: None,
         }
     }
 }

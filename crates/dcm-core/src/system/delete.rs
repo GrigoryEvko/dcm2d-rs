@@ -78,6 +78,7 @@ impl<F: Application> System<F> {
     ///
     /// If the reset of a solved partition finds an internal application g node (refer to `clean_up_nodes`).
     pub fn delete(mut self) -> F {
+        self.stop_at_equations("DCM_delete_dimension_system", 0x39_a650);
         self.merge_all();
         let main = self.main;
         self.repartition.retain(|&p| p != main);

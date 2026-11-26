@@ -24,25 +24,36 @@ const P_NODES: &str = "B.2 (p nodes)";
 const EQUATIONS: &str = "B.2 (part a)";
 
 impl<F: Application> System<F> {
-    /// `DCM_add_v(ds, av)` (0x39a800): a free variable, `DCM2_idimension_system::add_v(void *)` (0x62cb10).
+    /// Stop at an entry whose path with variables and equations has no port. The entry `function` (with its
+    /// address) continues only if the system has no e node and no public variable. O(n) in the g nodes.
     ///
     /// # Panics
     ///
-    /// Always: the port has no variables yet (task B.2).
+    /// If the system has an e node or a public variable.
+    #[track_caller]
+    pub(crate) fn stop_at_equations(&self, function: &str, address: u32) {
+        let equations = self.e_nodes.iter().next().is_some();
+        let variables = self.g_nodes.iter().any(|(_, g)| g.public_variable.is_some());
+        if equations || variables {
+            not_ported(function, address, "B.2 (the solve of the variables and the equations)");
+        }
+    }
+
+    /// `DCM_add_v(ds, av)` (0x39a800): a free variable, `DCM2_idimension_system::add_v(void *)` (0x62cb10). Refer to
+    /// [`Self::add_free_variable`].
     pub fn add_v(&mut self, av: AppPtr) -> Id<GNode> {
-        let _ = av;
-        not_ported("DCM_add_v", 0x39_a800, EQUATIONS)
+        self.add_free_variable(av)
     }
 
     /// `DCM_add_vd(ds, av, d)` (0x39a810): the variable of the dimension `d`,
-    /// `DCM2_idimension_system::add_v(void *, DCM2_v_node *, bool *)` (0x62cb90).
+    /// `DCM2_idimension_system::add_v(void *, DCM2_v_node *, bool *)` (0x62cb90). Refer to
+    /// [`Self::add_dimension_variable`].
     ///
     /// # Panics
     ///
-    /// Always: the port has no variables yet (task B.2).
+    /// If an end of `d` is not a point (task K.6c).
     pub fn add_vd(&mut self, av: AppPtr, d: Id<DNode>) -> Id<GNode> {
-        let _ = (av, d);
-        not_ported("DCM_add_vd", 0x39_a810, EQUATIONS)
+        self.add_dimension_variable(av, d)
     }
 
     /// `DCM_add_vr(ds, av, r)` (0x39a820): the variable of the dimension `r` on one geometry,
@@ -56,36 +67,35 @@ impl<F: Application> System<F> {
         not_ported("DCM_add_vr", 0x39_a820, EQUATIONS)
     }
 
-    /// `DCM_add_e(ds, ae)` (0x39a830): an equation, `DCM2_idimension_system::add_e(void *, bool)` (0x62cc90).
+    /// `DCM_add_e(ds, ae)` (0x39a830): an equation, `DCM2_idimension_system::add_e(void *, bool)` (0x62cc90). Refer to
+    /// [`Self::add_equation`].
     ///
     /// # Panics
     ///
-    /// Always: the port has no equations yet (task B.2).
+    /// For an inequality and a rigid linear equation (task B.2).
     pub fn add_e(&mut self, ae: AppPtr) -> Option<Id<ENode>> {
-        let _ = ae;
-        not_ported("DCM_add_e", 0x39_a830, EQUATIONS)
+        self.add_equation(ae)
     }
 
     /// `DCM_add_v_to_e(ds, ac, e, v)` (0x39a860): add the variable `v` to the equation `e` with the coefficient
-    /// pointer `ac`, `DCM2_idimension_system::add_g_to_e` (0x62cf30).
+    /// pointer `ac`, `DCM2_idimension_system::add_g_to_e` (0x62cf30). Refer to [`Self::add_term`].
     ///
     /// # Panics
     ///
-    /// Always: the port has no equations yet (task B.2).
+    /// As [`Self::add_term`].
     pub fn add_v_to_e(&mut self, ac: AppPtr, e: Id<ENode>, v: Id<GNode>) -> i32 {
-        let _ = (ac, e, v);
-        not_ported("DCM_add_v_to_e", 0x39_a860, EQUATIONS)
+        self.add_term(ac, e, v)
     }
 
     /// `DCM_add_g_to_e(ds, ac, e, g)` (0x39a880): add the geometry `g` to the equation `e`,
-    /// `DCM2_idimension_system::add_g_to_e` (0x62cf30).
+    /// `DCM2_idimension_system::add_g_to_e` (0x62cf30). The C function calls the same manager function as
+    /// `DCM_add_v_to_e`. Refer to [`Self::add_term`].
     ///
     /// # Panics
     ///
-    /// Always: the port has no equations yet (task B.2).
+    /// As [`Self::add_term`].
     pub fn add_g_to_e(&mut self, ac: AppPtr, e: Id<ENode>, g: Id<GNode>) -> i32 {
-        let _ = (ac, e, g);
-        not_ported("DCM_add_g_to_e", 0x39_a880, EQUATIONS)
+        self.add_term(ac, e, g)
     }
 
     /// `DCM_erase_e(ds, e)` (0x39a950): `DCM2_idim_sys_manager::erase(DCM2_e_node *)` (0x6920c0).
@@ -108,34 +118,33 @@ impl<F: Application> System<F> {
         not_ported("DCM_erase_v", 0x39_a940, EQUATIONS)
     }
 
-    /// `DCM_status_e(ds, e)` (0x39aa60): the status +216 of the e node (0x692840, then 0x6314b0).
-    ///
-    /// # Panics
-    ///
-    /// Always: the port has no equations yet (task B.2).
-    pub fn status_e(&mut self, e: Id<ENode>) -> i32 {
-        let _ = e;
-        not_ported("DCM_status_e", 0x39_aa60, EQUATIONS)
+    /// `DCM_status_e(ds, e)` (0x39aa60): the status +216 of the e node (0x692840, then 0x6314b0). Refer to
+    /// [`Self::equation_status`].
+    #[must_use]
+    pub fn status_e(&self, e: Id<ENode>) -> i32 {
+        self.equation_status(e)
     }
 
-    /// `DCM_status_v(ds, v)` (0x39aa50): the status +496 of the variable (0x692910, then 0x6314c0).
-    ///
-    /// # Panics
-    ///
-    /// Always: the port has no variables yet (task B.2).
-    pub fn status_v(&mut self, v: Id<GNode>) -> i32 {
-        let _ = v;
-        not_ported("DCM_status_v", 0x39_aa50, EQUATIONS)
+    /// `DCM_status_v(ds, v)` (0x39aa50): the status +496 of the variable (0x692910, then 0x6314c0). Refer to
+    /// [`Self::public_variable_status`].
+    #[must_use]
+    pub fn status_v(&self, v: Id<GNode>) -> i32 {
+        self.public_variable_status(v)
     }
 
-    /// `DCM_value(ds, v)` (0x39aae0): the value of a variable (0x692ae0, 0x632380, `enquire_value` 0xb7dca0).
+    /// `DCM_value(ds, v)` (0x39aae0): the value of a variable, `DCM2_idim_sys_manager::value` (0x692ae0),
+    /// `DCM2_idimension_system::value` (0x632380), and `DCM2_variable_g_node::enquire_value` (0xb7dca0). O(1).
+    ///
+    /// `enquire_value` reads `DCM2_variable::value(var, 1)` (0xb7baa0) in the apply state of `DCM2_switch_to`. The
+    /// scalar freedom keeps one value for each apply state. The port keeps one value: the start value, or the last
+    /// value of the compute.
     ///
     /// # Panics
     ///
-    /// Always: the port has no variables yet (task B.2).
-    pub fn variable_value(&mut self, v: Id<GNode>) -> f64 {
-        let _ = v;
-        not_ported("DCM_value", 0x39_aae0, EQUATIONS)
+    /// If `v` is not a public variable.
+    #[must_use]
+    pub fn variable_value(&self, v: Id<GNode>) -> f64 {
+        self.public_variable(v).value
     }
 
     /// `DCM_add_p_to_e(ds, ac, e, p)` (0x39a890): add a p node to the equation `e`,

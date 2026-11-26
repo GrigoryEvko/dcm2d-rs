@@ -59,6 +59,7 @@ pub mod symmetric;
 #[cfg(test)]
 pub(crate) mod test_app;
 pub mod undo;
+pub mod variables;
 
 use dcm_frustum::app::Application;
 
@@ -422,6 +423,9 @@ pub struct System<F> {
     pub e_nodes: Arena<e_node::ENode>,
     /// The lists of equation nodes: the e node list of each partition (+184)
     pub e_lists: Arena<NodeList<e_node::ENode>>,
+    /// The public variable of each d node that has one: the cf node at d node +128 (`DCM2_v_node::variable_g`). The
+    /// port keeps the link here, thus the d node has no field for it.
+    pub dimension_variables: std::collections::HashMap<Id<DNode>, Id<GNode>>,
 }
 
 impl<F: Application> System<F> {
@@ -477,6 +481,7 @@ impl<F: Application> System<F> {
             split_reducible_calls: 0,
             e_nodes: Arena::new(),
             e_lists: Arena::new(),
+            dimension_variables: std::collections::HashMap::new(),
         }
     }
 }
