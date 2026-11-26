@@ -7,7 +7,7 @@
 //!
 //! [`PortRunner`] plays the steps of the C runner on [`dcm_core::system::System`]: `add`, `add_all`, `fix`,
 //! `set_option`, `set_option2`, `evaluate`, `re_evaluate`, `reset`, `undo_evaluation`, `dynamic_evaluate`, `status`,
-//! `set_value`, `set_shape`, `snapshot`, and `erase`. At the first step that the port cannot do, the runner stops and
+//! `set_value`, `set_shape`, `snapshot`, `erase`, and `constraint_balance`. At the first step that the port cannot do, the runner stops and
 //! gives the step and the cause. A panic of the port with the text "comes with task" is such a cause.
 //!
 //! [`PortApp`] changes its model with each `transform` and `set_radius` callback, as the C callbacks do. Thus a
