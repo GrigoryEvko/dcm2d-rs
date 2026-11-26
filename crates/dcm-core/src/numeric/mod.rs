@@ -91,6 +91,7 @@ mod seek;
 mod solve;
 pub mod subdiagram;
 pub mod sufficient_path;
+pub mod trial_step;
 mod well_defined;
 
 pub use rank::RowDependence;

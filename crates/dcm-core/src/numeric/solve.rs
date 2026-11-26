@@ -45,7 +45,7 @@ const SCALE_START: f64 = 1.1;
 const SCALE_JIGGLE: f64 = 1.0e-4;
 
 /// A trial step is accepted if the new sum of squares is not more than this factor times the old sum (0xb9a0c0).
-const ACCEPT_FACTOR: f64 = 0.99;
+pub(super) const ACCEPT_FACTOR: f64 = 0.99;
 
 /// The step limit of each row: `DCM2_matrix_row::check_step` (slot 344, 0x6cf2d0) gives 2.0.
 const ROW_STEP_LIMIT: f64 = 2.0;
@@ -249,11 +249,10 @@ impl<F: Application> System<F> {
     ///    [`Self::numerical_occs_solved`] or the test with (a_lin, a_ang) passes, the loop stops with success.
     ///    Else the Jacobian ([`Self::subdiagram_derivatives`]), the solve of `J_mn δ = −r` through the maths
     ///    adapter, the scale `f = min(1.1, limit_i / |δ_i|)` over each `|δ_i| > limit_i`, and `δ ← f·δ` if
-    ///    `f < 1`. Then [`Self::check_step`], and the trial step: [`Self::modify_geometries`] and the new sum of
-    ///    squares. The step is accepted if the new sum is not more than `0.99·q`. Then
+    ///    `f < 1`. Then [`Self::check_step`], and the trial steps ([`Self::trial_steps`]). Then
     ///    [`Self::post_iteration_check`], and q becomes the new sum.
-    /// 5. A failed solve or a failed `check_step` stops the loop, as do 40 iterations. Then the strict test
-    ///    decides.
+    /// 5. A failed solve, a failed `check_step`, or 20 rejected trial steps stop the loop, as do 40 iterations. Then
+    ///    the strict test decides.
     /// 6. On success with `check_occs`, [`Self::numerical_occs_solved`] decides. Last,
     ///    [`Self::unfix_parameters`].
     ///
@@ -264,7 +263,7 @@ impl<F: Application> System<F> {
     /// # Panics
     ///
     /// For the mode 1, for a member of the type 4 (`a_regenerated_parametric`), for the jiggle after a small scale,
-    /// for a rejected trial step (`apply_inverse_step`, 0x761960), and for the panics of the steps.
+    /// and for the panics of the steps.
     pub fn solve_constraints(&mut self, s: &mut Subdiagram, mode: i32, check_occs: bool) -> bool {
         if s.rows.is_empty() {
             return true;
@@ -330,13 +329,9 @@ impl<F: Application> System<F> {
             if !self.check_step(s, &mut delta, true) {
                 break self.check_convergence(s, &r, true);
             }
-            self.modify_geometries(s, &delta);
-            let trial = self.residuals(s, &mut r);
-            // `comisd` with `jbe` (0x766754): a NaN accepts the step.
-            assert!(
-                branch::jbe(trial, ACCEPT_FACTOR * sum),
-                "apply_inverse_step (0x761960) of a rejected step of solve_constraints is not in the slice"
-            );
+            let Some(trial) = self.trial_steps(s, &mut delta, &mut r, sum) else {
+                break self.check_convergence(s, &r, true);
+            };
             assert!(
                 !self.post_iteration_check(s, &delta, true, true),
                 "the residuals after post_iteration_check (solve_constraints, 0x765850) are not in the slice"
