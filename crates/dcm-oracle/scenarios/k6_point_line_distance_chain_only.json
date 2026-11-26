@@ -1,0 +1,26 @@
+{
+  "name": "k6_point_line_distance_chain_only",
+  "description": "K.6: the model of o4_point_line_distance with only option 10180 (chain solving) on. The tree tests of the chain finder change the order of the bond lists before the resolve, and the full solve shows the effect.",
+  "geometry": [
+    { "id": 1, "line": { "point": [0.0, 0.0], "direction": [1.0, 0.0] } },
+    { "id": 2, "point": [2.0, 3.0] },
+    { "id": 3, "point": [5.0, 0.5] }
+  ],
+  "dimensions": [
+    { "id": 10, "type": "DCM_DISTANCE", "value": 4.0, "geometry": [2, 1] },
+    { "id": 11, "type": "DCM_COINCIDENT", "geometry": [3, 1] },
+    { "id": 12, "type": "DCM_DISTANCE", "value": 6.0, "geometry": [2, 3] }
+  ],
+  "steps": [
+    { "op": "set_option", "option": "DCM_OP_CHAIN_SOLVING_ON" },
+    { "op": "add_all" },
+    { "op": "fix", "id": 1 },
+    { "op": "re_evaluate" },
+    { "op": "snapshot" },
+    { "op": "set_value", "id": 10, "value": 2.0 },
+    { "op": "re_evaluate" },
+    { "op": "snapshot" },
+    { "op": "evaluate" },
+    { "op": "snapshot" }
+  ]
+}
