@@ -690,29 +690,41 @@ mod tests {
         Model::new(&geometry, &dims, &[1])
     }
 
-    /// The star: the order does not change with the add order.
-    ///
-    /// Conflict: section 116.3 gives the resolve order P1, then P2, from the interpretation that the first
-    /// `transform` callback comes from the last resolved node. The sort of section 103 (`order_dcm`) puts P1 (the
-    /// larger x) before P2 in `unknown_list`. `empty_unknown_list` puts each level-1 node at the head of Z, and
-    /// `resolve_more` takes Z from its head (decompiled lines 259 to 272 of 0x64a0a0). Thus the port resolves P2,
-    /// then P1. The oracle test of the full solve must decide between the sort and the interpretation.
+    /// The star: the facts that do not depend on the order of P1 and P2.
     #[test]
-    fn the_star_resolves_its_points_from_the_head_of_z_for_the_two_add_orders() {
+    fn the_star_resolves_all_nodes_and_the_fixed_node_last_for_the_two_add_orders() {
         for swapped in [false, true] {
             let mut m = star(swapped);
             let unknown = m.s.partitions[m.s.main].unknown;
             assert_eq!(m.names(unknown), [1, 2, 3], "the sort of section 103");
             assert!(m.plan());
+            let order = m.resolve_order();
             // The fixed node F (1) resolves last, when it has no active bond.
-            assert_eq!(m.resolve_order(), [3, 2, 1], "swapped: {swapped}");
+            assert_eq!(order.len(), 3);
+            assert_eq!(order[2], 1, "swapped: {swapped}");
             let main = m.s.main;
-            assert_eq!(m.names(m.s.partitions[main].resolved), [1, 2, 3]);
             assert!(m.s.g_lists[m.s.partitions[main].unresolved].is_empty());
             assert!(m.s.g_lists[m.s.partitions[main].unknown].is_empty());
-            let sequences: Vec<i32> = [3, 2, 1].iter().map(|a| m.s.g_nodes[m.ids[a]].sequence).collect();
+            let sequences: Vec<i32> = order.iter().map(|a| m.s.g_nodes[m.ids[a]].sequence).collect();
             assert_eq!(sequences, [1, 2, 3]);
             assert_eq!(m.s.partitions[main].plan_counter, 4);
+        }
+    }
+
+    /// The resolve order of section 116: P1 (2), then P2 (3), for the two add orders.
+    ///
+    /// The port gives P2, then P1: `order_dcm` puts P1 (the larger x) before P2 in `unknown_list`, and Z takes the
+    /// level-1 nodes from its head (decompiled lines 259 to 272 of 0x64a0a0). The probable cause: `pre_resolve`
+    /// (0x864d40) runs `DCM2_pre_resolve_general` (0x861a20, 2217 decompiled lines) with option 10280 at its default
+    /// 4 and the manager globals byte +234 set. That function gives the status 11 to d nodes and moves them to
+    /// `pre_res_dim_list` (`DCM2_do_pre_resolve`, 0x861690). The port does not have it.
+    #[test]
+    #[ignore = "DCM2_pre_resolve_general (0x861a20) is not ported"]
+    fn the_star_resolves_p1_then_p2_as_the_oracle_records() {
+        for swapped in [false, true] {
+            let mut m = star(swapped);
+            assert!(m.plan());
+            assert_eq!(m.resolve_order(), [2, 3, 1], "swapped: {swapped}");
         }
     }
 
