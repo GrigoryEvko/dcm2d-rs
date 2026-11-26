@@ -125,6 +125,10 @@ pub struct BondData {
     pub kind_before_midpoint: ConstraintKind,
     /// The globals of the geometry at +32
     pub globals: BondGlobals,
+    /// The partner before `convert_from_midpoint` of a `MIDSTAR_END` bond (+248)
+    pub partner_before_midpoint: Option<BondGeometry>,
+    /// The dimension data of the MIDPOINT d node of a star bond (+264): `midstar_dimension_data` (slot 298)
+    pub midstar_dimension: Option<DimensionData>,
 }
 
 impl BondData {
@@ -167,6 +171,8 @@ impl BondData {
             byte_242: false,
             kind_before_midpoint: ConstraintKind(0),
             globals,
+            partner_before_midpoint: None,
+            midstar_dimension: None,
         }
     }
 
@@ -344,19 +350,37 @@ impl BondData {
 
     /// Convert a midpoint bond: `DCM2_bond_data::convert_from_midpoint` (0x2be910).
     ///
-    /// The type goes to +256 first, for all types. Other types do not change.
+    /// The type goes to +256 first, for all types. Then:
+    ///
+    /// - `MIDSTAR_END` (47): the type becomes 0 (DISTANCE), the partner goes to +248, and the third end (+48), which
+    ///   is the centre g3, becomes the partner. +48 becomes null.
+    /// - `MIDSTAR_CEN` (48): [`super::midstar::make_midstar_axis`] makes the axis of the partner (+8) and the third
+    ///   end, with root 1 of the dimension data at +264. The axis becomes the partner (and +232, which owns it), the
+    ///   type becomes 6 (COINCIDENT), the value (+64) becomes 0.0, and +48 becomes null.
+    /// - Other types do not change.
     ///
     /// # Panics
     ///
-    /// For MIDSTAR_END (47) and MIDSTAR_CEN (48). Their conversion uses the third end and
-    /// `DCM2_make_midstar_axis`, and comes with task B.4.
+    /// For `MIDSTAR_CEN`, if the bond has no partner, no third end, or no data at +264, and for the panics of
+    /// [`super::midstar::make_midstar_axis`].
     pub fn convert_from_midpoint(&mut self) {
         self.kind_before_midpoint = self.kind;
-        assert!(
-            !matches!(self.kind.0, 47 | 48),
-            "convert_from_midpoint (0x2be910) of the type {} comes with task B.4",
-            self.kind
-        );
+        match self.kind.0 {
+            47 => {
+                self.kind = ConstraintKind(0);
+                self.partner_before_midpoint = self.fixed;
+                self.fixed = self.third.take();
+            }
+            48 => {
+                let data = self.midstar_dimension.expect("a MIDSTAR_CEN bond has the data at +264");
+                let third = self.third.take().expect("a MIDSTAR_CEN bond has the third end at +48");
+                let axis = super::midstar::make_midstar_axis(self.fixed(), &third, data.root(1), &self.globals.view);
+                self.fixed = Some(axis);
+                self.kind = ConstraintKind::COINCIDENT;
+                self.value = 0.0;
+            }
+            _ => {}
+        }
     }
 
     /// The class of the bond in the two-bond tables: `DCM2_bond_data::classify_type` (0x2be3c0).
@@ -965,11 +989,35 @@ pub(crate) mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "task B.4")]
-    fn convert_from_midpoint_of_a_midstar_end_panics() {
-        let mut b = BondData::new(Some(point(0.0, 0.0)), None, None, true, 0.0, None, globals());
-        b.kind = ConstraintKind::MIDSTAR_END;
-        b.convert_from_midpoint();
+    fn convert_from_midpoint_makes_a_distance_to_the_centre_and_a_coincidence_with_the_axis() {
+        let (g1, g2, g3) = (point(0.0, 0.0), point(4.0, 0.0), point(2.0, 3.0));
+        let mut end = BondData::new(Some(g1), Some(g2), None, true, 2.5, Some(g3), globals());
+        end.kind = ConstraintKind::MIDSTAR_END;
+        end.convert_from_midpoint();
+        assert_eq!(
+            (end.kind, end.kind_before_midpoint),
+            (ConstraintKind::DISTANCE, ConstraintKind::MIDSTAR_END)
+        );
+        assert_eq!(
+            (end.fixed, end.third, end.partner_before_midpoint),
+            (Some(g3), None, Some(g2))
+        );
+        let mut centre = BondData::new(Some(g3), Some(g1), None, true, 2.5, Some(g2), globals());
+        centre.kind = ConstraintKind::MIDSTAR_CEN;
+        centre.midstar_dimension = Some(data(ConstraintKind::MIDPOINT, 0.0));
+        centre.convert_from_midpoint();
+        assert_eq!(
+            (centre.kind, centre.value, centre.third),
+            (ConstraintKind::COINCIDENT, 0.0, None)
+        );
+        let axis = centre.fixed.expect("the axis is the partner");
+        assert_eq!(
+            axis.value,
+            crate::model::geometry::GeometryValue::Line {
+                point: Vec2::new(2.0, 0.0),
+                direction: Vec2::new(0.0, -1.0),
+            }
+        );
     }
 
     #[test]
