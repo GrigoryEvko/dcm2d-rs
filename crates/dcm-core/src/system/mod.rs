@@ -55,6 +55,7 @@ pub mod rigid_star;
 pub mod sets;
 pub mod split;
 pub mod split_line_set;
+pub mod split_off;
 pub mod star;
 pub mod statuses;
 pub mod symmetric;
@@ -437,6 +438,9 @@ pub struct System<F> {
     pub patterned: std::collections::HashMap<Id<DNode>, patterns::PatternedD>,
     /// The partition of each e node list: the list +16 of the original, as for [`Self::owner`]
     pub e_owner: std::collections::HashMap<Id<NodeList<e_node::ENode>>, Id<Partition>>,
+    /// The split children, the markers, and the renormalised d nodes of the split-off steps (task B.5, part g). The
+    /// port keeps them here, thus the nodes have no field for them. Refer to [`split_off`].
+    pub split_nodes: split_off::SplitNodes,
 }
 
 impl<F: Application> System<F> {
@@ -495,6 +499,7 @@ impl<F: Application> System<F> {
             dimension_variables: std::collections::HashMap::new(),
             patterned: std::collections::HashMap::new(),
             e_owner: std::collections::HashMap::new(),
+            split_nodes: split_off::SplitNodes::default(),
         }
     }
 }

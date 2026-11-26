@@ -287,7 +287,7 @@ impl<F: Application> System<F> {
     /// no flag of the class object and is not a line of the class k gets [`Self::split_connected_component`] with
     /// the class object. Then the class object clears its flags.
     pub fn split_line_set_classes(
-        &self,
+        &mut self,
         s: &mut Split,
         starts: &[Id<GNode>],
         counts: &[i32],
