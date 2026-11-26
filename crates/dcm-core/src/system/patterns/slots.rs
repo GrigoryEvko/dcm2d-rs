@@ -59,6 +59,10 @@ const fn row(slot: u16, name: &'static str, linear: u32, circular: u32, ported: 
 /// [`System::pattern_mark_resolved`] (178), `pattern_node_compute` (185), `apply_pattern_internal` (188),
 /// `initialise_pattern_node` (194), `update_pattern_internal_geometry` (204), and `jiggle_pattern_node` (244).
 ///
+/// The rows 197, 371, and 373 are ported only for the linear class: `initialise_after_constraints` runs them for a
+/// linear pattern node, and it does not run them for a circular pattern node (the known difference of
+/// `p4_circular_pattern`).
+///
 /// The rows that are not ported: the base `activate_g_node` stops at slot 195, and `erase_g` stops at slot 44. The
 /// port has no base function for the other rows (the export slots 357 thru 363, `get_g`, `pin_hub`, `replace_ref`,
 /// and the centre slots 142 and 143).

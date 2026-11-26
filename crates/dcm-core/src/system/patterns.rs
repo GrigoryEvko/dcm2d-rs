@@ -13,8 +13,10 @@
 
 mod slots;
 mod solve;
+mod value;
 
 pub use slots::{PATTERN_NODE_G_SLOTS, PatternNodeSlot};
+pub use value::{best_pattern_init, lpattern_value};
 
 use d3u::geom::Vec2;
 use dcm_frustum::app::Application;
