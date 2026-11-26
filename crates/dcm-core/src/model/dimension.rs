@@ -3,6 +3,9 @@
 //! The value reaches the solver as a magnitude with a separate sign. The sign counts only for a directed
 //! dimension or a dimension with a half space. A constraint keeps two roots and a lock across solves.
 
+use d3u::geom::Vec2;
+use dcm_types::AppPtr;
+
 use super::kinds::{ConstraintKind, GeometryKind};
 
 /// The bits of the flag word `F` at +120.
@@ -13,7 +16,9 @@ pub mod flags {
     pub const MAGNITUDE: u32 = 0x2;
     /// A DISTANCE or EQUAL_CONSTRAINT between two geometries of the raw mask 0x3C107D.
     pub const CURVE_DISTANCE: u32 = 0x4;
-    /// The `bool` argument of `DCM_dimension_value`.
+    /// The `bool` argument of the value wrapper `DCM2_frustum_wrapper::dimension_value` (0x55e390). `false`
+    /// calls the application frustum (manager globals +208, slot 27). `true` calls the object at manager
+    /// globals +344 (slot 69), and its result 0 sets the output `bool`.
     pub const VALUE_ARGUMENT: u32 = 0x20;
     /// A geometry is a PGM loop parametric.
     pub const PGM_LOOP: u32 = 0x0020_0000;
@@ -40,6 +45,19 @@ const VALUE_TYPES_ABOVE_24: u64 = 0x001F_0017_8020_405D;
 /// the line).
 const CURVE_DISTANCE_TYPES: u32 = 0x003C_107D;
 
+/// The directed record at +64 (32 bytes): the cached answer of `DCM_directed_distance(ad, dir, line)`
+/// (`update_cached_dir_dist_data`, 0x385520). Type 0 deletes the record.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct DirectedRecord {
+    /// The `DCM_directed_type`: 1 keeps the direction, 2 and 3 keep the line
+    pub kind: i32,
+    /// The direction for type 1, and (0, 0) for the types 2 and 3
+    pub direction: Vec2,
+    /// The application pointer of the line for the types 2 and 3 (interpretation: the record keeps the
+    /// pointer that the callback gives)
+    pub line: Option<AppPtr>,
+}
+
 /// The data of one constraint.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct DimensionData {
@@ -49,8 +67,12 @@ pub struct DimensionData {
     pub has_app: bool,
     /// V: the value (+48). With [`flags::MAGNITUDE`], the magnitude.
     pub value: f64,
-    /// The directed type (+56)
-    pub directed: i32,
+    /// The state of the dd alignment (+56): f(`DCM_dd_alignment`) of notes section 97.4, with f(2) = 1,
+    /// f(3) = 2, f(other values from 0 to 5) = 0, and f(values more than 5 or negative) = 2. The measured
+    /// directed distance reads it: 0 gives |m|, 1 gives m, and 2 gives −m. It is 0 with no directed record.
+    pub dd_alignment_state: i32,
+    /// The directed record (+64), or `None` (a null pointer)
+    pub directed: Option<DirectedRecord>,
     /// The cached alignments (+72 to +84): pp, ed, tan, norm
     pub alignments: [i32; 4],
     /// The cached rigidity (+88)
@@ -87,7 +109,8 @@ impl DimensionData {
             kind,
             has_app,
             value,
-            directed: 0,
+            dd_alignment_state: 0,
+            directed: None,
             alignments: [0, 2, 3, 3],
             rigidity,
             half_spaces: [0, 0],
@@ -170,11 +193,11 @@ impl DimensionData {
         if with_offset { r + self.offset } else { r }
     }
 
-    /// Return `true` if the sign of the value counts: `allowed_to_be_negative` (0x384970). The dimension needs a
-    /// directed type or a half space.
+    /// Return `true` if the sign of the value counts: `allowed_to_be_negative` (0x384970). The test is +56, +92,
+    /// or +96 not 0: a dd alignment state or a half space.
     #[must_use]
     pub const fn allowed_to_be_negative(&self) -> bool {
-        self.directed != 0 || self.half_spaces[0] != 0 || self.half_spaces[1] != 0
+        self.dd_alignment_state != 0 || self.half_spaces[0] != 0 || self.half_spaces[1] != 0
     }
 
     /// Store the sign of `v`: positive unless `v < 0` (thus NaN and −0.0 are positive, as the `cmovbe` of the
@@ -330,7 +353,7 @@ mod tests {
         d.set_value(-3.0);
         // No direction and no half space: the sign does not count.
         assert_eq!((d.value(), d.signed_value(false)), (3.0, 3.0));
-        d.directed = 1;
+        d.dd_alignment_state = 1;
         d.set_value(-3.0);
         assert_eq!(d.signed_value(false), -3.0);
         d.offset = 1.0;
@@ -344,7 +367,7 @@ mod tests {
     #[test]
     fn nan_and_negative_zero_are_positive() {
         let mut d = distance(0.0);
-        d.directed = 1;
+        d.dd_alignment_state = 1;
         d.set_value(-0.0);
         assert!(d.flags & flags::NOT_NEGATIVE != 0);
         d.set_value(f64::NAN);
