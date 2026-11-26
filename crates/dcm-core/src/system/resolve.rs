@@ -900,13 +900,23 @@ impl<F: Application> System<F> {
         } else if t == GeometryKind::POINT || is_circle(t) {
             let code = self.g_nodes[g].resolvable_type;
             if is_circle(t) && self.a_variable_circle(g) && code != 1 {
-                not_in_slice("the circle path of resolve_level", 0x91_4d46, "G.7");
-            }
-            if self.d_nodes[e1.d].kind.0 == 40 || self.d_nodes[e2.d].kind.0 == 40 {
-                not_in_slice("the star tests of resolve_level", 0x91_4d37, "B.4");
-            }
-            if self.equivalent(g1, g2) {
-                return 0;
+                if code == 6 {
+                    not_in_slice(
+                        "variable_radius_set of the circle path of resolve_level",
+                        0x91_5a45,
+                        "B.5",
+                    );
+                }
+                if let Some(level) = self.circle_level(g, e1, e2) {
+                    return level;
+                }
+            } else {
+                if self.d_nodes[e1.d].kind.0 == 40 || self.d_nodes[e2.d].kind.0 == 40 {
+                    not_in_slice("the star tests of resolve_level", 0x91_4d37, "B.4");
+                }
+                if self.equivalent(g1, g2) {
+                    return 0;
+                }
             }
         }
         // GEN (0x914d58). No variable dimension, no internal equal dimension, and e = v = 0 in the slice.
