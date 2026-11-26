@@ -557,8 +557,8 @@ impl<F: Application> System<F> {
     /// `DCM2_idimension_system::end_of_resolve()` (0x637e30). O(n).
     ///
     /// The unresolvable list (+88) moves into `unresolved_list`. With +3280 null, slot 35
-    /// (`set_statuses_from_current(true)`, 0x9d6ae0) runs on the d nodes of `dimension_list`, then on the nodes of
-    /// `resolved_list` and of `unresolved_list`: the status of the slot of the apply-transforms state goes into each
+    /// (`set_statuses_from_current(true)`, 0x9d6ae0) runs on the d nodes of `dimension_list`, on the r nodes of the
+    /// radius list (+160), then on the nodes of `resolved_list` and of `unresolved_list`: the status of the slot of the apply-transforms state goes into each
     /// slot. The status record at s node +104 is null in the slice. The other lists of the original are empty in
     /// the port. Then `end_of_resolving` on `unknown_list`, `resolved_list`, and `unresolved_list`: the five
     /// transform slots of each geometry become the identity.
@@ -588,6 +588,13 @@ impl<F: Application> System<F> {
         for d in nodes_of(&self.d_nodes, &self.d_lists, dimensions) {
             let node = &mut self.d_nodes[d];
             node.s_status = [node.s_status[k]; 3];
+        }
+        // The radius list (+160) comes after `dimension_list` (0x637e30, task G.7).
+        if let Some(radii) = self.partitions[p].radii {
+            for r in nodes_of(&self.r_nodes, &self.r_lists, radii) {
+                let node = &mut self.r_nodes[r];
+                node.s_status = [node.s_status[k]; 3];
+            }
         }
         for list in [resolved, unresolved] {
             for g in nodes_of(&self.g_nodes, &self.g_lists, list) {

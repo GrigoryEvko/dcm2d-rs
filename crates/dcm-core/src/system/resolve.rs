@@ -22,6 +22,8 @@ use crate::model::list::{NodeList, move_to_head, move_to_list, nodes_of};
 use crate::model::view::ApplyState;
 use crate::resolve::s_index::{SIndex, SIndexCase};
 
+mod circles;
+
 /// The internal status `RESOLVED` (`DCM2_node_status` 11).
 pub const RESOLVED: i32 = 11;
 /// The internal status 2 that `resolvable` and `not_resolvable` reject.
@@ -210,14 +212,16 @@ impl<F: Application> System<F> {
         self.d_nodes[d].s_status[k] = status;
     }
 
-    /// `n_internal_constraints()` (slot 200, 0x5e74d0): the constraints of the radius nodes of +176.
-    ///
-    /// The port has no radius nodes at this time, thus the result is 0. The task of the r nodes
-    /// (`system/dimension_edit.rs`) must replace this function.
+    /// `n_internal_constraints()` (slot 200, 0x5e74d0): the sum of `n_constraints` (slot 64) of the r nodes of the
+    /// first (active count) radius bonds of +176. `DCM2_r_node::n_constraints` (0x93dd30) gives 1. Thus the result
+    /// is the active count of the list, or 0 without a list. O(1).
     #[must_use]
     pub fn n_internal_constraints(&self, g: Id<GNode>) -> i32 {
-        let _ = g;
-        0
+        let node = &self.g_nodes[g];
+        if node.radius_bonds.is_none() {
+            return 0;
+        }
+        node.radius_bond_counts.0[0].max(0)
     }
 
     /// The rows of a d node: `DCM2_d_node::n_constraints` (slot 64), the dword +248.
@@ -659,8 +663,8 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For the codes 2 (the circle rule, task G.7), 7 to 14 (the rearrangements, task B.4), and 22 and 23 (the
-    /// local subdiagram, task N.3).
+    /// For the open paths of the circle rule of the code 2 (`circle_resolve_level`), the codes 7 to 14 (the
+    /// rearrangements, task B.4), and 22 and 23 (the local subdiagram, task N.3).
     pub fn determine_resolve_level(&mut self, p: Id<Partition>, g: Id<GNode>, stack: &[Id<Bond>], want: bool) -> i32 {
         let code = self.g_nodes[g].resolvable_type;
         let kind = self.g_nodes[g].geometry.kind.0;
@@ -670,7 +674,7 @@ impl<F: Application> System<F> {
             3 | 15 | 24 | 25 | 26 => 1,
             5 | 30 => 2,
             31 => 5,
-            2 => not_in_slice("the circle rule of determine_resolve_level", 0x90_8a00, "G.7"),
+            2 => self.circle_resolve_level(g),
             7..=14 => not_in_slice("the rearrangement levels of determine_resolve_level", 0x90_8a00, "B.4"),
             22 | 23 => not_in_slice("DCM2_local_subdiagram::mark_resolved", 0x90_8a00, "N.3"),
             _ => self.node_resolve_level(p, g, stack, want),
@@ -834,8 +838,8 @@ impl<F: Application> System<F> {
         if self.g_nodes[g].resolvable_type == 6 || (mode == 0 && self.g_nodes[g].set_bond_type == 1) {
             not_in_slice("the set path of resolve_level", 0x91_4d58, "B.5");
         }
-        if is_circle(t) {
-            not_in_slice("the centre test of resolve_level", 0x91_618b, "G.7");
+        if is_circle(t) && self.centre_test_reached(g, e1, e2) {
+            not_in_slice("the centre test of resolve_level with a help point", 0x91_618b, "G.7");
         }
         let (et1, et2) = (self.d_effective_type(e1.d).0, self.d_effective_type(e2.d).0);
         if et1 | et2 != 0 {
@@ -846,9 +850,10 @@ impl<F: Application> System<F> {
             not_in_slice("level_0_tangent_supports", 0x91_4d58, "K.5");
         }
         let (r, b) = self.find_bonds_between_rigid_supports(g, g, g1, g2);
-        let first = b.first().copied();
-        if b.iter().any(|&d| self.d_nodes[d].kind.0 == 7) {
-            not_in_slice("the tangent tests of resolve_level", 0x91_4f00, "G.7");
+        // The loop reads B from the top (0x914f01), thus f is the last push.
+        let first = b.last().copied();
+        for &d in b.iter().rev() {
+            self.tangent_tests(g, d, e1, e2);
         }
         let fixed = |s: &Self, n: Id<GNode>| s.g_nodes[n].fixed == FixedState::FIXED;
         let f_ok = first.is_some_and(|d| {
@@ -966,18 +971,18 @@ impl<F: Application> System<F> {
         self.stack_rigid_supports(g2, &mut f2, &mut s2);
         f1.remove(&e1);
         f2.remove(&e2);
+        // A circle with no internal constraint (`external_freedoms` 3, 0x5e68d0) keeps only the nodes of its identity
+        // class (g +144).
         let variable = |n: Id<GNode>| {
             let node = &self.g_nodes[n];
-            node.geometry.kind.0 == 2 && node.freedoms == 3
+            let external = i32::try_from(node.freedoms).map_or(0, |f| f - self.n_internal_constraints(n));
+            node.geometry.kind.0 == 2 && external == 3
+        };
+        let in_class = |n: Id<GNode>, g: Id<GNode>| {
+            let class = self.g_nodes[n].identity_class;
+            class > 0 && class == self.g_nodes[g].identity_class
         };
         let (c1, c2) = (variable(g1), variable(g2));
-        if c1 || c2 {
-            not_in_slice(
-                "the circle groups of find_bonds_between_rigid_supports",
-                0x92_3db0,
-                "G.7",
-            );
-        }
         assert!(
             !self.globals.correct_s_indices_required,
             "find_bonds_between_rigid_supports with correct s indices comes with task K.5"
@@ -985,13 +990,17 @@ impl<F: Application> System<F> {
         let mut any1 = false;
         let mut b = Vec::new();
         for &n in s1.iter().rev() {
+            if c1 && !in_class(n, g1) {
+                continue;
+            }
             if self.g_nodes[n].fixed == FixedState::FIXED {
                 any1 = true;
             }
             for h in self.active_bonds(n) {
                 let d = self.bonds[h].d_node;
+                let m = self.other_node(h);
                 // `non_rigid_bond` is false: the slice has no non-rigid set.
-                if !self.d_angle(d) && f2.contains(&self.other_node(h)) {
+                if !self.d_angle(d) && (!c2 || in_class(m, g2)) && f2.contains(&m) {
                     b.push(d);
                 }
             }
@@ -1079,8 +1088,7 @@ impl<F: Application> System<F> {
         self.set_node_status(g, RESOLVED);
         // `remove_depth` (0x35bf70) acts only on a node with a depth (+448) more than 0: none in the slice.
         self.passify_all_active(g);
-        // `resolve_internal` (slot 173, 0x8fed20): slot 157 of each radius node of +176. The port has no radius
-        // nodes.
+        self.resolve_internal(g);
         for h in self.active_bonds(g) {
             let d = self.bonds[h].d_node;
             if self.d_nodes[d].flags & D_FLAG_2 != 0 {
@@ -1117,9 +1125,10 @@ impl<F: Application> System<F> {
     /// `DCM2_g_node_data::move_supports(U)` (slot 6 of the node data, 0x90e690, notes section 115.8). O(n) in the
     /// bonds, with a `resolvable` call for each.
     ///
-    /// The radius nodes (part A) are not in the port. For each active bond of the node (the count is read again
-    /// after each bond): a bond with the bit 2 at d +296 counts but does nothing. `move_dependent` does nothing
-    /// without a variable. Then the partner moves to U if it is resolvable now.
+    /// Part A: `DCM2_r_node::move_dependent` of each radius node does nothing without a variable (r +128). For each
+    /// active bond of the node (the count is read again after each bond): a bond with the bit 2 at d +296 counts but
+    /// does nothing. `move_dependent` does nothing without a variable. Then the partner moves to U if it is
+    /// resolvable now, and a concentric point of a circle partner can follow it (`move_concentric_point`).
     fn move_supports(&mut self, p: Id<Partition>, g: Id<GNode>, unknown: Id<NodeList<GNode>>) {
         let list = self.g_nodes[g].bonds;
         let mut h = self.bond_lists[list].head();
@@ -1137,9 +1146,8 @@ impl<F: Application> System<F> {
                 not_in_slice("move_supports of the type 46", 0x90_e690, "B.3");
             }
             let partner = self.other_node(cur);
-            let moved = self.move_now_resolvable_to_unknown_list(p, partner, unknown);
-            if moved.is_some() && is_circle(self.g_nodes[partner].geometry.kind) {
-                not_in_slice("unresolved_concentric_point of move_supports", 0x90_e690, "G.7");
+            if self.move_now_resolvable_to_unknown_list(p, partner, unknown).is_some() {
+                self.move_concentric_point(p, partner, unknown);
             }
             n = self.g_nodes[g].bond_counts.0[0];
             i += 1;

@@ -404,13 +404,35 @@ impl<F: Application> System<F> {
         }
     }
 
+    /// `DCM2_r_node_list::initialise(false)` (0x72e8c0) on the radius list (+160), with `DCM2_r_node::initialise`
+    /// (0x943780) and `DCM2_v_node::initialise` (0xb85c00) for each r node from the head (task G.7). O(n).
+    ///
+    /// The status 1 goes into the slot of the state and then into each slot. With manager +2224 = 1, the two
+    /// previous statuses get the current status. The fields that the port does not keep: +84, +88, +228, +136, +248,
+    /// and the activity (slot 52).
+    fn initialise_r_nodes(&mut self, p: Id<Partition>) {
+        let Some(radii) = self.partitions[p].radii else {
+            return;
+        };
+        let k = super::edit::status_slot(self.globals.apply_state.0);
+        let iteration = self.solve_iteration;
+        for r in nodes_of(&self.r_nodes, &self.r_lists, radii) {
+            let node = &mut self.r_nodes[r];
+            node.s_status[k] = UNRESOLVED;
+            node.s_status = [node.s_status[k]; 3];
+            if iteration == 1 {
+                node.previous_status = [node.status; 2];
+            }
+        }
+    }
+
     /// `DCM2_idimension_system::initialise_nodes(a1)` (0x640540) for the slice. O(n) in the nodes.
     ///
     /// The calls of the original that do nothing for the slice, with their conditions:
     ///
-    /// - `DCM2_r_node_list::initialise` (+160, +2920), `DCM2_e_node_list::initialise` (+184), and
+    /// - `DCM2_r_node_list::initialise` (+2920), `DCM2_e_node_list::initialise` (+184), and
     ///   `DCM2_high_level_pgm_d_node_list::initialise` (+2392): the lists are empty. The second d list,
-    ///   `auto_dimension_list` (+2912), is also empty.
+    ///   `auto_dimension_list` (+2912), is also empty. The radius list (+160) gets `initialise_r_nodes`.
     /// - `consider_t_nodes` (0xaf7ba0): the partition +3280 is null and option 1038100 is off.
     /// - `initialise_before_preprocess` (slot 196, 0x5e81e0): no node has a p-node list (+184).
     /// - `propagate_resolving_bias_data` (0x727680): only variable nodes (slot 310) propagate.
@@ -439,6 +461,7 @@ impl<F: Application> System<F> {
         for d in nodes_of(&self.d_nodes, &self.d_lists, dimensions) {
             self.initialise_d_node(d);
         }
+        self.initialise_r_nodes(p);
         for &g in &nodes {
             self.initialise_resolving_bias(g);
         }

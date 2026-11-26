@@ -184,6 +184,9 @@ pub struct GNode {
     /// constructor writes 2 (the qword at +312), and `initialise` does not write it. Only `changed()` (task K.4)
     /// writes 0 or 1. Refer to [`super::changes`].
     pub changed: i32,
+    /// The identity class (+144): `prune_identity` (0x632cd0) gives each point, line, and circle of main a class
+    /// number from 1. The nodes that identity bonds connect have the same class. The constructor writes 0.
+    pub identity_class: i32,
 }
 
 impl GNode {
@@ -224,6 +227,7 @@ impl GNode {
             s_index_case: SIndexCase::ZERO,
             root_number: 0,
             changed: super::changes::NO_CHANGE,
+            identity_class: 0,
         }
     }
 }

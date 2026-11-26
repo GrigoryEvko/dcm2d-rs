@@ -87,6 +87,36 @@ const KNOWN_DIFFERENCES: &[(&str, usize, &str)] = &[
         "the node that resolves last moves: the original moves the line (probably DCM2_pre_resolve_general, task L.3 part b)",
     ),
     (
+        "k3b_point_on_fixed_circle",
+        44,
+        "the resolve order of two level-1 points, as in a star (probably DCM2_pre_resolve_general, task L.3 part b), and the distance to a circle with the circle root 0 (set_circle_root, 0x407160, task G.7)",
+    ),
+    (
+        "k3b_point_on_fixed_circle_with_queries",
+        52,
+        "the resolve order of two level-1 points, as in a star (probably DCM2_pre_resolve_general, task L.3 part b), and the distance to a circle with the circle root 0 (set_circle_root, 0x407160, task G.7)",
+    ),
+    (
+        "k3b_point_at_fixed_centre",
+        44,
+        "the resolve order of two level-1 points, as in a star (probably DCM2_pre_resolve_general, task L.3 part b), and the distance to a circle with the circle root 0 (set_circle_root, 0x407160, task G.7)",
+    ),
+    (
+        "k3b_point_at_fixed_centre_with_queries",
+        52,
+        "the resolve order of two level-1 points, as in a star (probably DCM2_pre_resolve_general, task L.3 part b), and the distance to a circle with the circle root 0 (set_circle_root, 0x407160, task G.7)",
+    ),
+    (
+        "k3b_tangent_circles",
+        47,
+        "the resolve order of two level-1 points, as in a star (probably DCM2_pre_resolve_general, task L.3 part b), and the distance to a circle with the circle root 0 (set_circle_root, 0x407160, task G.7)",
+    ),
+    (
+        "k3b_tangent_circles_with_queries",
+        55,
+        "the resolve order of two level-1 points, as in a star (probably DCM2_pre_resolve_general, task L.3 part b), and the distance to a circle with the circle root 0 (set_circle_root, 0x407160, task G.7)",
+    ),
+    (
         "r5b_point_defined",
         45,
         "the list order after a first solve: the original reads the line first in the second solve (to find, task K.3 part b or L.3 part b)",
@@ -102,6 +132,30 @@ const KNOWN_DIFFERENCES: &[(&str, usize, &str)] = &[
     ("k3b_fixed_order_with_queries", 112, LIST_ORDER_AFTER_EVALUATE),
     ("r5b_point_on_line", 61, LIST_ORDER_AFTER_EVALUATE),
     ("r5b_point_on_line_with_queries", 67, LIST_ORDER_AFTER_EVALUATE),
+    (
+        "r5_circle_radius_tangent",
+        31,
+        "the circle root of a TANGENT is 0: DCM2_d_node::set_circle_root (0x407160) of activate is not ported (task G.7)",
+    ),
+    (
+        "r5_circle_radius_tangent_with_queries",
+        35,
+        "the circle root of a TANGENT is 0: DCM2_d_node::set_circle_root (0x407160) of activate is not ported (task G.7)",
+    ),
+    (
+        "lines_and_circle",
+        67,
+        "the circle moves first in the original (probably the circle root of the TANGENT, set_circle_root, task G.7)",
+    ),
+    (
+        "lines_and_circle_with_queries",
+        81,
+        "the circle moves first in the original (probably the circle root of the TANGENT, set_circle_root, task G.7)",
+    ),
+    ("r5b_circle_radius", 54, LIST_ORDER_AFTER_EVALUATE),
+    ("r5b_circle_radius_with_queries", 63, LIST_ORDER_AFTER_EVALUATE),
+    ("r5b_free_circle", 45, LIST_ORDER_AFTER_EVALUATE),
+    ("r5b_free_circle_with_queries", 51, LIST_ORDER_AFTER_EVALUATE),
 ];
 
 /// The cause of the differences in the g node order of `DCM_delete_dimension_system` after the steps `re_evaluate`

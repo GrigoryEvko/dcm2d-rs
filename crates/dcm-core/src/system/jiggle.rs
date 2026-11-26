@@ -290,7 +290,7 @@ impl<F: Application> System<F> {
     /// # Panics
     ///
     /// For a slot with a scale object that is not kind 0 (slot 19 of the scale object, task B.5).
-    fn then_offset_1(&mut self, g: Id<GNode>, delta: f64) {
+    pub(crate) fn then_offset_1(&mut self, g: Id<GNode>, delta: f64) {
         let k = self.globals.apply_state.slot();
         let slot = &mut self.g_nodes[g].geometry.slots.slots[k];
         assert!(
