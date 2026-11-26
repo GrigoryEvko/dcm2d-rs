@@ -32,8 +32,8 @@ use dcm_core::model::view::ApplyState;
 use dcm_core::system::{Partition, System};
 use dcm_oracle::frustum::observe_callbacks;
 use dcm_oracle::lists::{
-    GeometryCalls, GeometryState, NO_ID, PartitionLists, PartitionSteps, original_geometry_state, original_partitions,
-    original_system_lists, port_g_node, port_geometry_state,
+    GeometryCalls, GeometryState, NO_ID, PartitionLists, PartitionSteps, SplitFacts, original_geometry_state,
+    original_partitions, original_system_lists, port_g_node, port_geometry_state,
 };
 use dcm_oracle::model::app_id;
 use dcm_oracle::port::{PortApp, PortRunner};
@@ -322,10 +322,11 @@ fn probe(oracle: &Oracle, functions: &PartitionSteps, file: &str, solve: usize, 
 ///
 /// In `k7_lines_and_circle_abort`, the lists agree through `resolve_geometries`.
 ///
-/// The two scenarios of `split_radius` (task G.7) agree through `prepare_for_resolve`, before the split. After
-/// `resolve_geometries`, the original gives these lists. In `o4_concentric_radius`: resolved [1, 2, 3, 0], with the
-/// split child (0) at the tail and an empty bond list, and the bonds 2:[1, 2][10, 13]. In `o4_tangent_circles`:
-/// resolved [3] and unresolved [1, 2, 4]. The port stops in that step (refer to `tests/port.rs`).
+/// The two scenarios that stop after `split_radius` in the port (task G.7) agree through `prepare_for_resolve`. After
+/// `resolve_geometries`, the original gives these lists. In `o4_concentric_radius`: resolved [1, 2, 3, 0], with a node
+/// with no scenario id (0) at the tail and an empty bond list, and the bonds 2:[1, 2][10, 13]. In
+/// `o4_tangent_circles`: resolved [3] and unresolved [1, 2, 4], with no node with no scenario id. The port stops in
+/// that step (refer to `tests/port.rs` and `the_resolve_of_the_concentric_circle`).
 const CASES: &[Case] = &[
     ("r5b_line_angle", 4, &EVALUATE, [None, None]),
     ("r5b_point_on_line", 5, &EVALUATE, [None, None]),
@@ -902,22 +903,24 @@ fn the_lists_inside_the_last_solve() {
     }
 }
 
-/// Resolve the node `id` with `DCM2_g_node::resolve(R, U, D)` (0x90f230) after `prepare_for_resolve` of the first
-/// solve of `file` (the step `solve - 1`), on the two libraries. Return the result and the lists after the resolve of
-/// the original, then of the port.
-fn resolve_one(
+/// The original side of a node probe: the result, the facts, and the lists.
+type OriginalProbe = (bool, SplitFacts, Vec<PartitionLists>);
+
+/// After `prepare_for_resolve` of the first solve of `file` (the step `solve - 1`), do one step on the g node `id` of
+/// the first partition, on the two libraries: `DCM2_g_node::resolve(R, U, D)` (0x90f230), or only `split_radius(U,
+/// D)` (0x902ac0) with `split_only`. Return the original side, then the result and the lists of the port.
+fn node_probe(
     oracle: &Oracle,
     functions: &PartitionSteps,
-    file: &str,
-    solve: usize,
-    id: u32,
-) -> ((bool, Vec<PartitionLists>), (bool, Vec<PartitionLists>)) {
+    (file, solve, id): (&str, usize, u32),
+    split_only: bool,
+) -> (OriginalProbe, (bool, Vec<PartitionLists>)) {
     let before = cut(&scenario(file), solve - 1);
     let (_, original) = Runner::original(oracle)
         .run_with(&before, |hook| {
             let ids = id_map(hook, &before);
             let ds = hook.ds().cast::<c_void>();
-            let g = hook.node(id).expect("the g node of the original").addr();
+            let g = std::ptr::with_exposed_provenance_mut(hook.node(id).expect("the g node of the original").addr());
             // SAFETY: the system, its partitions, and the node are active during the hook.
             unsafe {
                 functions.partition(ds);
@@ -926,8 +929,18 @@ fn resolve_one(
                     assert!(functions.prepare_for_resolve(p));
                 }
                 let p = original_partitions(ds)[0];
-                let ok = functions.resolve_node(p, std::ptr::with_exposed_provenance_mut(g));
-                (ok, original_system_lists(ds, |node| ids.get(&node.addr()).copied()))
+                let ok = if split_only {
+                    functions.split_radius(p, g);
+                    true
+                } else {
+                    functions.resolve_node(p, g)
+                };
+                let facts = functions.split_facts(p, g);
+                (
+                    ok,
+                    facts,
+                    original_system_lists(ds, |node| ids.get(&node.addr()).copied()),
+                )
             }
         })
         .expect("run the scenario on the original");
@@ -941,7 +954,12 @@ fn resolve_one(
             let p = system.partition_list[0];
             let g = port_g_node(system, id).expect("the g node of the port");
             let unknown = system.partitions[p].unknown;
-            let ok = system.resolve_node(p, g, unknown);
+            let ok = if split_only {
+                system.split_radius(p, g, unknown);
+                true
+            } else {
+                system.resolve_node(p, g, unknown)
+            };
             (ok, port_read(system))
         })
         .expect("run the scenario on the port");
@@ -951,25 +969,48 @@ fn resolve_one(
     )
 }
 
-/// The split of the circle 2 of `o4_concentric_radius` (`split_radius`, 0x902ac0): the two libraries resolve the
-/// circle 2 directly after `prepare_for_resolve`.
-///
-/// Measured on the original: the result is `true`. The resolved list holds one node with no scenario id (the split
-/// child), with an empty bond list. The circle 2 stays in the unknown list with the bonds [10, 13] and the counts
-/// [1, 2], thus the bond 10 is back on the circle, and the bond 13 is passive. No bond of the CONCENTRIC of the split
-/// stays. The port gives `false`: `DCM2_roots::calculate` of the circle 2 fails, and the child stays in the unknown
-/// list with [CONCENTRIC, 10]. Interpretation, not read: the original resolves the child in the place of its parent
-/// (`resolve_partner`, slot 61, 0x35c880, gives the parent for the component 512).
+/// Print a node probe of the two libraries.
+fn print_probe(name: &str, (ok, facts, original): &OriginalProbe, (port_ok, port): &(bool, Vec<PartitionLists>)) {
+    eprintln!("{name}: original {ok} {facts:?}, port {port_ok}");
+    for (index, (x, y)) in original.iter().zip(port).enumerate() {
+        eprintln!("  P{index} original {x}\n  P{index} port     {y}");
+    }
+}
+
+/// `split_radius` (0x902ac0) alone on the circle 2 of `o4_concentric_radius`, directly after `prepare_for_resolve`:
+/// the lists and the bonds of the two libraries agree. The split child (no scenario id) is at the head of the unknown
+/// list with the bonds [CONCENTRIC, 10], and the circle keeps [CONCENTRIC, 13]. The new CONCENTRIC is the one node of
+/// the system dimension list.
 #[test]
-#[ignore = "the node resolve after split_radius is different: the original resolves the split child (task G.7)"]
-fn the_split_radius_of_the_concentric_circle() {
+fn split_radius_alone_agrees_with_the_original() {
     let Some(oracle) = acquire().expect("open the original library") else {
         return;
     };
     let functions = PartitionSteps::load(&oracle).expect("find the partition steps of the original");
-    let ((ok, original), (port_ok, port)) = resolve_one(&oracle, &functions, "o4_concentric_radius", 3, 2);
-    for (index, (x, y)) in original.iter().zip(&port).enumerate() {
-        eprintln!("P{index} original {ok} {x}\nP{index} port     {port_ok} {y}");
-    }
-    assert_eq!((ok, original), (port_ok, port));
+    let (original, port) = node_probe(&oracle, &functions, ("o4_concentric_radius", 3, 2), true);
+    print_probe("split_radius", &original, &port);
+    assert_eq!(original.1.system_dimensions, 1);
+    assert_eq!(original.2, port.1);
+}
+
+/// `DCM2_g_node::resolve` (0x90f230) of the circle 2 of `o4_concentric_radius`, directly after `prepare_for_resolve`.
+///
+/// Measured on the original: `resolvable` gives the code 6 (+288), thus `resolve_set` runs and no split occurs. The
+/// result is `true`. The resolved list holds one node with no scenario id that is not a `DCM2_radius_g_node`, with an
+/// empty bond list. The circle 2 stays in the unknown list with the bonds [10, 13] and the counts [1, 2]. The system
+/// dimension list is empty.
+///
+/// The port gives the code 2 (the label TWO of the tree of `resolvable`), thus it splits. Then `DCM2_roots::calculate`
+/// of the circle 2 fails, the result is `false`, and the split child stays in the unknown list with [CONCENTRIC, 10].
+/// The difference is in `resolvable` (0x90a110) before the split, not in `split_radius`.
+#[test]
+#[ignore = "resolvable of the circle 2 gives 2 in the port and 6 in the original (task G.7)"]
+fn the_resolve_of_the_concentric_circle() {
+    let Some(oracle) = acquire().expect("open the original library") else {
+        return;
+    };
+    let functions = PartitionSteps::load(&oracle).expect("find the partition steps of the original");
+    let (original, port) = node_probe(&oracle, &functions, ("o4_concentric_radius", 3, 2), false);
+    print_probe("resolve", &original, &port);
+    assert_eq!((original.0, original.2), port);
 }
