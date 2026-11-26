@@ -808,8 +808,9 @@ impl<F: Application> System<F> {
     ///
     /// Nothing changes if the changed status (+2776) is 0. With `a1`, the status 2 becomes 0 and 3 becomes 1. Else,
     /// with `a2`, it becomes 4. Else each node of the resolved list loses the bit 0 of +488, and the status becomes
-    /// 0. Each path except "no change" also calls `reset_changed`, which clears the change marks (g node +316). The
-    /// port keeps no change marks (`changed()` is not in the slice), and the dword +2816 has no field in the port.
+    /// 0. Each path except "no change" also calls [`Self::reset_changed`]: `reset_changed(true)` for the statuses 2 and
+    /// 3 with `a1`, else `reset_changed(false)`. With `a1`, the other statuses do not call it. The dword +2816 has no
+    /// field in the port.
     pub fn reset_changed_status(&mut self, p: Id<Partition>, a1: bool, a2: bool) {
         let status = self.partitions[p].changed_status;
         if status == 0 {
@@ -817,17 +818,21 @@ impl<F: Application> System<F> {
         }
         let new = if a1 {
             match status {
-                2 => 0,
-                3 => 1,
+                2 | 3 => {
+                    self.reset_changed(p, true);
+                    status - 2
+                }
                 other => other,
             }
         } else if a2 {
+            self.reset_changed(p, false);
             4
         } else {
             let resolved = self.partitions[p].resolved;
             for g in nodes_of(&self.g_nodes, &self.g_lists, resolved) {
                 self.g_nodes[g].flags &= !1;
             }
+            self.reset_changed(p, false);
             0
         };
         self.partitions[p].changed_status = new;

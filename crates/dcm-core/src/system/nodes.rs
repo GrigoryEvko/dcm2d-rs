@@ -169,6 +169,10 @@ pub struct GNode {
     pub number: i32,
     /// The walk flag of `partition()` (a bit of +32 that a `DCM2_flag` reserves): the flood fill has found the node
     pub walk: bool,
+    /// The change mark (+316): 0 "changed until `re_evaluate`", 1 "changed until `evaluate`", or 2 "no change". The
+    /// constructor writes 2 (the qword at +312), and `initialise` does not write it. Only `changed()` (task K.4)
+    /// writes 0 or 1. Refer to [`super::changes`].
+    pub changed: i32,
 }
 
 impl GNode {
@@ -205,6 +209,7 @@ impl GNode {
             app_r_nodes: Vec::new(),
             number: 0,
             walk: false,
+            changed: super::changes::NO_CHANGE,
         }
     }
 }
@@ -253,6 +258,9 @@ pub struct DNode {
     pub number: i32,
     /// The walk flag of `partition()` (a bit of +32), as for [`GNode::walk`]
     pub walk: bool,
+    /// The change mark (`DCM2_v_node` +144), with the values of [`GNode::changed`]. The v node constructor (0xb85ef0)
+    /// writes 2 (the qword at +144), and `initialise` does not write it.
+    pub changed: i32,
 }
 
 impl Linked for DNode {
@@ -313,6 +321,8 @@ pub struct RNode {
     pub status: i32,
     /// The two previous public statuses (+220, +224)
     pub previous_status: [i32; 2],
+    /// The change mark (`DCM2_v_node` +144), as for [`DNode::changed`]. The v node constructor writes 2.
+    pub changed: i32,
 }
 
 impl RNode {

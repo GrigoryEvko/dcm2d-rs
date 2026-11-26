@@ -8,6 +8,7 @@
 //! it. The core keeps ids, and not references into an arena, across each callback. The C layer handles a call
 //! of the application into the system during a callback.
 
+pub mod changes;
 pub mod dimension_edit;
 pub mod edit;
 pub mod jiggle;
