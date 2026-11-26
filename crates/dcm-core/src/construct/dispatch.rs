@@ -58,7 +58,9 @@ pub struct GeometrySolver {
     /// write 0. `DCM2_g_node::calculate_s_index` (0x90fa80) writes it, and `s_index_from_two` reads it.
     pub same_identity_class: bool,
     /// The dword +1660: the internal freedoms of the geometry. The constructor `(int, DCM2_geometry *)` and
-    /// [`Self::set_geometry`] (0x58aa70) write 3. The constructors with bonds write 0. The ellipse functions read it.
+    /// [`Self::set_geometry`] (0x58aa70) write 3. The constructors with bonds and the constructor `(int, bool *)`
+    /// (0x58a880) write 0. Only the ellipse functions and `single_axis_possible` (0x58f670) read it, and the port does
+    /// not have them. Thus [`Self::new`] writes 3 also where it is the constructor `(int, bool *)`.
     pub internal_freedoms: i32,
 }
 

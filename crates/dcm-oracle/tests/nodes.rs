@@ -975,6 +975,12 @@ fn the_s_index_of_line_partners_in_the_original() {
 ///
 /// - `o4_twelve_geometries` (the steps 0 to 3): the circle 9 (two TANGENT bonds to the fixed line 5 and the line 8, and
 ///   a RADIUS) gets 1.0 with the case 3 at the sequence 10. The circle 10 gets 2.0 with the case 4.
+/// - `g7g_circle_level_1_tangents` (the steps 0 to 3): the circle 3 (a TANGENT bond to the fixed line 1, a TANGENT
+///   bond to the line 2 with the direction (0.6, 0.8), and a RADIUS) gets 0.8 with the case 3. The line 2 has a
+///   fixed point and an angle to the line 1.
+///
+/// Pitfall (measured): a circle with two TANGENT bonds to two lines that are fixed at the start keeps the s index of
+/// `construct` (0.0, the case 2). It does not go through the level-1 heap, thus `calculate_s_index` does not run.
 #[test]
 fn the_s_index_of_the_circle_scenarios_agrees() {
     let Some((oracle, _)) = functions() else {
@@ -996,6 +1002,13 @@ fn the_s_index_of_the_circle_scenarios_agrees() {
         (3, 4, (two, 4)),
     ];
     assert_eq!(s_index_facts(&oracle, "o4_twelve_geometries", 4), o4);
+    let tangents: [SIndexFacts; 4] = [
+        (3, 4, (0, 2)),
+        (2, 4, (0, 2)),
+        (1, 4, (0.8_f64.to_bits(), 3)),
+        (4, 4, (0, 2)),
+    ];
+    assert_eq!(s_index_facts(&oracle, "g7g_circle_level_1_tangents", 4), tangents);
 }
 
 /// The plan facts of a g node: the sequence, the resolvable type, and the bits and the case of the s index.

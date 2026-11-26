@@ -85,6 +85,7 @@ mod tests {
     use crate::construct::bond::BondData;
     use crate::model::arena::Id;
     use crate::model::geometry::GeometryValue;
+    use crate::resolve::s_index::SIndexCase;
     use crate::system::System;
     use crate::system::nodes::{Bond, GNode};
     use crate::system::test_app::{Shape, TestApp};
@@ -164,6 +165,44 @@ mod tests {
         let (plain, _) = s.load_into_bond(tangent, false);
         assert!(!b.to_centre && plain.to_centre);
         assert_eq!(BondData { to_centre: true, ..b }, plain);
+    }
+
+    /// The circle of [`circle`] with its two bonds active, the CONCENTRIC bond with two rows, and the partners at
+    /// (1, 0.5) and on a line with the direction (0.6, 0.8).
+    fn circle_in_the_heap() -> (System<TestApp>, Id<GNode>) {
+        let (mut s, c, [concentric, tangent]) = circle();
+        let d = s.bonds[concentric].d_node;
+        s.d_nodes[d].rows = 2;
+        let (p, l) = (s.other_node(concentric), s.other_node(tangent));
+        s.geometry_mut(p).cached = Some(GeometryValue::Point {
+            position: Vec2::new(1.0, 0.5),
+        });
+        s.geometry_mut(l).cached = Some(GeometryValue::Line {
+            point: Vec2::new(0.0, 0.0),
+            direction: Vec2::new(0.6, 0.8),
+        });
+        s.g_nodes[c].bond_counts.0[0] = 2;
+        s.g_nodes[c].identity_class = 1;
+        (s, c)
+    }
+
+    #[test]
+    #[should_panic(expected = "DCM2_geometry_solver::s_index_from_two_non_rigid (0x58b4b0) comes with task G.7")]
+    fn a_variable_circle_gives_its_geometry_to_the_solver() {
+        let (s, c) = circle_in_the_heap();
+        assert!(s.a_variable_circle(c));
+        let _ = s.calculate_s_index(c);
+    }
+
+    #[test]
+    fn a_circle_that_is_not_variable_keeps_the_rigid_solver() {
+        let (mut s, c) = circle_in_the_heap();
+        s.g_nodes[c].freedoms = 2;
+        assert!(!s.a_variable_circle(c));
+        // The singular vectors are (0, 1) from the point to the centre, and (0.8, −0.6) normal to the line.
+        let index = s.calculate_s_index(c);
+        assert_eq!(index.case, SIndexCase::VALUE);
+        assert_eq!(index.value.to_bits(), 0.8_f64.to_bits());
     }
 
     #[test]
