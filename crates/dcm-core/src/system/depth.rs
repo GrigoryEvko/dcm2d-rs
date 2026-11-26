@@ -26,8 +26,9 @@ use crate::model::view::{ViewModelMode, view_state};
 const BUDGET_LEVELS: u32 = 3334;
 
 /// The manager byte +56. The manager constructor (0x6a01c0) writes 1. Only `evaluate_internal` (0x69e5a0) and
-/// `re_evaluate_internal` (0x69f3e0) write 0, and only with a list of nodes (0x69e80d). The calls of the port give no
-/// list, thus the byte is always 1 (measured 1 in the drag of `c8_point_line_distance`).
+/// `re_evaluate_internal` (0x69f3e0) write 0, and only with a list of nodes (0x69e80d). The manager functions
+/// `evaluate` and `re_evaluate` of the port give no list, thus the byte is always 1 (measured 1 in the drags of
+/// `c8_point_line_distance`, `c8_rectangle`, `c8_polygon`, and `c8_angle_lines`).
 const MANAGER_BYTE_56: bool = true;
 
 /// The drag status of a node that is not dragged (`DCM2_g_node::drag_status` gives 0).
@@ -482,6 +483,41 @@ mod tests {
         assert_eq!(rc.lines, [g[1]]);
         assert_eq!(s.best_depth_index(&rc, g[2], 5.0).to_bits(), 0.0_f64.to_bits());
         assert!(s.rigid_collection(g[1]).lines.is_empty());
+    }
+
+    #[test]
+    fn the_drag_gives_the_dragged_node_the_depth_1_and_keeps_the_state() {
+        let (mut s, g) = point_line_distance();
+        let p = s.partition_of(g[1]);
+        s.partitions[p].mode = 0;
+        s.partitions[p].last_command = 5;
+        let state = s.globals.apply_state;
+        assert!(s.set_depths(p, &[g[3]]));
+        let depths: Vec<i32> = g.iter().map(|&x| s.g_nodes[x].depth).collect();
+        assert_eq!(depths, [-1, 3, 2, 1]);
+        assert_eq!(
+            s.g_nodes[g[1]].heap_key.to_bits(),
+            2.828_427_124_746_190_3_f64.to_bits()
+        );
+        // The temporary view model mode of the drag ends with the old state.
+        assert_eq!(s.globals.apply_state, state);
+    }
+
+    #[test]
+    fn set_depth_numbers_from_driving_gives_no_seed_in_a_partition_with_no_constraint() {
+        let (mut s, g) = model(&[Shape::Point([1.0, 2.0])], &[], &[]);
+        let p = s.partition_of(g[0]);
+        s.set_depth_numbers_from_driving(p);
+        assert_eq!(s.g_nodes[g[0]].depth, -1);
+    }
+
+    #[test]
+    fn partition_has_equal_distance_finds_the_equal_distance() {
+        let (s, g) = point_line_distance();
+        assert!(!s.partition_has_equal_distance(s.partition_of(g[0])));
+        let (s, g, _, _) =
+            crate::system::equal_distance::tests::model([[0.0, 0.0], [4.0, 0.0], [0.0, 1.0], [4.0, 1.0]], &[0]);
+        assert!(s.partition_has_equal_distance(s.partition_of(g[0])));
     }
 
     #[test]

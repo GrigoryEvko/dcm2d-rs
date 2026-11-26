@@ -2,14 +2,15 @@
 //! `dynamic_evaluate_internal` (0x69d330), and the partition entry `DCM2_idimension_system::dynamic_evaluate`
 //! (0x4394e0) with `drag` (0x438850) (notes section 72).
 //!
-//! The manager splits the drags by partition, refreshes the caches with the call 4, and solves each partition. COMSOL
-//! calls `reset(0)` before each drag, thus each partition starts with `e_status` 0 and takes the first-call path of
-//! `drag`: a new plan with the dragged geometries, a full compute, and an incremental compute.
+//! The manager splits the drags by partition, refreshes the caches with the call 4, and solves each partition. A
+//! partition with `e_status` 0 takes the first-call path of `drag`: a new plan with the dragged geometries, a full
+//! compute, and an incremental compute. In a move, COMSOL calls `reset(0)` only before the first drag (notes section
+//! 6.7). Thus the next drags of the move find `e_status` 1, and `drag` uses the plan of the last drag again.
 //!
-//! The port has the manager frame, the checkers, the partition entry, and the first-call path of `drag` for points
-//! and lines with the drag type 0. The plan steps are in `drag_plan`, and the compute steps in `drag_compute`. The
-//! second call with one configuration (`e_status` 1, 2, or 3) and the other drag types stop with the name of task
-//! K.5.
+//! The port has the manager frame, the checkers, the partition entry, and the two paths of `drag` for points and
+//! lines with the drag type 0, and for points with the drag type 1. The plan steps are in `drag_plan`, and the compute
+//! steps in `drag_compute`. The third call with one configuration, the drag after an undo with no reset (`e_status`
+//! 2), and the other drag types stop with the name of task K.5.
 
 use dcm_frustum::app::Application;
 use dcm_types::enums::{DraggingResult, EvaluationType, SolvingMode};
