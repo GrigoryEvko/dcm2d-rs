@@ -224,6 +224,7 @@ impl DcmApi {
             add_relative_transform: method!(library, c"_ZN16dimension_system22add_relative_transformEPv"),
             add_copy_g: method!(library, c"_ZN16dimension_system10add_copy_gEPvP6g_node"),
             constraint_balance: method!(library, c"_ZN16dimension_system18constraint_balanceEPiS0_S0_"),
+            add_dp: method!(library, c"_ZN16dimension_system5add_dEPvP6p_nodeS2_"),
         })
     }
 }

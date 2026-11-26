@@ -31,6 +31,15 @@ pub fn app_id(pointer: *const c_void) -> Option<u32> {
     u32::try_from(offset / APP_STRIDE).ok()
 }
 
+/// Return `true` if the ids `geometry` of a dimension are two p nodes of the scenario: a dimension of `DCM_add_dp`.
+/// O(n) in the p nodes.
+fn on_two_parameters(scenario: &Scenario, geometry: &[u32]) -> bool {
+    geometry.len() == 2
+        && geometry
+            .iter()
+            .all(|&id| scenario.parameters.iter().any(|spec| spec.id == id))
+}
+
 /// One dimension of the model.
 #[derive(Clone, PartialEq, Debug)]
 pub struct Dimension {
@@ -131,8 +140,8 @@ pub struct Model {
     pattern_order: Vec<u32>,
     /// The ids of the dimensions, in the sequence of the scenario
     dimension_order: Vec<u32>,
-    /// The ids of the variables, the p nodes, the equations, and the terms, in this sequence. In each group, the
-    /// sequence of the scenario
+    /// The ids of the variables, the p nodes, the dimensions between two p nodes, the equations, and the terms, in this
+    /// sequence. In each group, the sequence of the scenario
     equation_order: Vec<u32>,
     /// The profile of the scenario
     profile: Profile,
@@ -158,6 +167,7 @@ impl Model {
             }
         }
         model.add_patterns(scenario)?;
+        let mut on_parameters = Vec::new();
         for spec in &scenario.dimensions {
             if spec.geometry.is_empty() || spec.geometry.len() > 4 {
                 return Err(Error::new(format!(
@@ -166,10 +176,14 @@ impl Model {
                     spec.geometry.len()
                 )));
             }
+            let pair = on_two_parameters(scenario, &spec.geometry);
+            if pair {
+                on_parameters.push(spec.id);
+            }
             if let Some(unknown) = spec
                 .geometry
                 .iter()
-                .find(|g| !matches!(model.nodes.get(g), Some(Node::Geometry(_) | Node::Pattern(_))))
+                .find(|g| !pair && !matches!(model.nodes.get(g), Some(Node::Geometry(_) | Node::Pattern(_))))
             {
                 return Err(Error::new(format!(
                     "the dimension {} refers to {unknown}, which is not a geometry or a pattern node of the scenario",
@@ -197,13 +211,33 @@ impl Model {
                 )));
             }
             model.insert(spec.id, Node::Dimension(dimension))?;
-            model.dimension_order.push(spec.id);
+            if !pair {
+                model.dimension_order.push(spec.id);
+            }
             for (name, answer) in &spec.answers {
                 model.answers.insert((spec.id, name.clone()), answer.clone());
             }
         }
         model.add_equations(scenario)?;
+        let after_parameters = scenario.variables.len() + scenario.parameters.len();
+        model
+            .equation_order
+            .splice(after_parameters..after_parameters, on_parameters);
         Ok(model)
+    }
+
+    /// Return the ids of the two p nodes of the dimension `id`, if it is a dimension between two p nodes
+    /// (`DCM_add_dp`). O(log n) in the nodes.
+    #[must_use]
+    pub fn parameter_pair(&self, id: u32) -> Option<[u32; 2]> {
+        let Some(Node::Dimension(dimension)) = self.nodes.get(&id) else {
+            return None;
+        };
+        let &[p1, p2] = dimension.geometry.as_slice() else {
+            return None;
+        };
+        let parameter = |p| matches!(self.nodes.get(&p), Some(Node::Parameter(_)));
+        (parameter(p1) && parameter(p2)).then_some([p1, p2])
     }
 
     /// Add the pattern, relative transform, and copy nodes of a scenario. O(n) in these nodes.
@@ -590,6 +624,33 @@ mod tests {
         assert_eq!(model.residual(8, |_| None), Ok(8.0));
         assert_eq!(model.residual(8, |id| (id == 4).then_some(4.0)), Ok(6.0));
         assert!(model.residual(9, |_| None).is_err());
+    }
+
+    #[test]
+    fn a_dimension_between_two_p_nodes_comes_after_the_p_nodes() {
+        let scenario = Scenario::from_json(
+            r#"{ "name": "t",
+                "geometry": [ { "id": 1, "point": [2, 0] }, { "id": 2, "circle": { "center": [0, 0], "radius": 2 } } ],
+                "dimensions": [ { "id": 11, "type": "DCM_EQUAL_PARAMETER", "geometry": [6, 7] },
+                    { "id": 3, "type": "DCM_COINCIDENT", "geometry": [1, 2] } ],
+                "variables": [ { "id": 4, "value": 5 } ],
+                "parameters": [ { "id": 6, "dimension": 3, "geometry": 2 }, { "id": 7, "dimension": 3, "geometry": 1 } ],
+                "equations": [ { "id": 8, "type": "DCM_NON_LINEAR_EQUATION", "terms": [ { "id": 9, "node": 6 } ] } ],
+                "steps": [] }"#,
+        )
+        .unwrap();
+        let model = Model::from_scenario(&scenario).unwrap();
+        assert_eq!(model.add_order(), vec![1, 2, 3, 4, 6, 7, 11, 8, 9]);
+        assert_eq!(model.parameter_pair(11), Some([6, 7]));
+        assert_eq!(model.parameter_pair(3), None);
+        assert_eq!(model.parameter_pair(6), None);
+        assert_eq!(model.dimension(11).unwrap().d_type, 17);
+        // A pair of one p node and one geometry is not correct.
+        let text = r#"{ "name": "t", "geometry": [ { "id": 1, "point": [2, 0] }, { "id": 2, "point": [0, 0] } ],
+            "dimensions": [ { "id": 3, "type": "DCM_DISTANCE", "geometry": [1, 2] },
+                { "id": 11, "type": "DCM_EQUAL_PARAMETER", "geometry": [6, 1] } ],
+            "parameters": [ { "id": 6, "dimension": 3, "geometry": 2 } ], "steps": [] }"#;
+        assert!(Model::from_scenario(&Scenario::from_json(text).unwrap()).is_err());
     }
 
     #[test]

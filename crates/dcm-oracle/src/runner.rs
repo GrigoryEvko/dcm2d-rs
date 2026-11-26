@@ -527,6 +527,13 @@ impl Play<'_> {
         let api = self.api;
         let ds = self.ds;
         let app = app_pointer(id);
+        if let Some(pair) = with_session(|session| session.model.parameter_pair(id)).flatten() {
+            if let Some(added) = self.add_dp(id, pair) {
+                self.finish_return(Some(pointer_value(added.cast())), Vec::new());
+                self.nodes.insert(id, NodePtr::D(added));
+            }
+            return;
+        }
         let node = with_session(|session| session.model.node(id).cloned()).flatten();
         let added = match node {
             Some(Node::Geometry(_)) => NodePtr::G(self.call("DCM_add_g", vec![Value::App(id)], || {
@@ -663,6 +670,29 @@ impl Play<'_> {
             _ => return None,
         };
         Some(node)
+    }
+
+    /// Call `DCM_add_dp(ds, app, p1, p2)` for the dimension `id` between the p nodes `pair`, and return the d node.
+    /// A null p node also goes to the library: the manager (0x68ef00) gives null for it, with no other step. Return
+    /// `None`, and record the cause, if a p node is not in the system.
+    fn add_dp(&self, id: u32, pair: [u32; 2]) -> Option<*mut ffi::d_node> {
+        let api = self.api;
+        let ds = self.ds;
+        let app = app_pointer(id);
+        let mut p = [std::ptr::null_mut::<ffi::p_node>(); 2];
+        for (slot, pid) in p.iter_mut().zip(pair) {
+            let Some(NodePtr::P(node)) = self.nodes.get(&pid).copied() else {
+                not_done("add", format!("the node {pid} is not in the system"));
+                return None;
+            };
+            *slot = node;
+        }
+        let [p1, p2] = p;
+        let args = vec![Value::App(id), pointer_value(p1.cast()), pointer_value(p2.cast())];
+        Some(self.call("DCM_add_dp", args, || {
+            // SAFETY: `ds` is active, and `p1` and `p2` are null or active p nodes of it.
+            unsafe { (api.add_dp)(ds, app, p1, p2) }
+        }))
     }
 
     /// Return the active node of the library for the scenario id `id`, or record why the runner does not do the step.
