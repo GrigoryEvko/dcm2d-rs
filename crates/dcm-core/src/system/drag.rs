@@ -2,14 +2,15 @@
 //! `dynamic_evaluate_internal` (0x69d330), and the partition entry `DCM2_idimension_system::dynamic_evaluate`
 //! (0x4394e0) with `drag` (0x438850) (notes section 72).
 //!
-//! The manager splits the drags by partition, refreshes the caches with the call 4, and solves each partition. COMSOL
-//! calls `reset(0)` before each drag, thus each partition starts with `e_status` 0 and takes the first-call path of
-//! `drag`: a new plan with the dragged geometries, a full compute, and an incremental compute.
+//! The manager splits the drags by partition, refreshes the caches with the call 4, and solves each partition. A
+//! partition with `e_status` 0 takes the first-call path of `drag`: a new plan with the dragged geometries, a full
+//! compute, and an incremental compute. In a move, COMSOL calls `reset(0)` only before the first drag (notes section
+//! 6.7). Thus the next drags of the move find `e_status` 1, and `drag` uses the plan of the last drag again.
 //!
-//! The port has the manager frame, the checkers, the partition entry, and the first-call path of `drag` for points
-//! and lines with the drag type 0. The plan steps are in `drag_plan`, and the compute steps in `drag_compute`. The
-//! second call with one configuration (`e_status` 1, 2, or 3) and the other drag types stop with the name of task
-//! K.5.
+//! The port has the manager frame, the checkers, the partition entry, and the two paths of `drag` for points and
+//! lines with the drag type 0, and for points with the drag type 1. The plan steps are in `drag_plan`, and the compute
+//! steps in `drag_compute`. The third call with one configuration, the drag after an undo with no reset (`e_status`
+//! 2), and the other drag types stop with the name of task K.5.
 
 use dcm_frustum::app::Application;
 use dcm_types::enums::{DraggingResult, EvaluationType, SolvingMode};
@@ -318,8 +319,8 @@ impl<F: Application> System<F> {
     }
 
     /// `DCM2_idimension_system::drag(n, nodes, matrices, values, transformations, option, &result, false,
-    /// undo_previous, true)` (0x438850, notes section 72) for a partition with `e_status` 0. The result is `true` if
-    /// the partition used its plan again, and the dragging result. O(n²) in the nodes, as the plan, plus the computes.
+    /// undo_previous, true)` (0x438850, notes section 72). The result is `true` if the partition used its plan again,
+    /// and the dragging result. O(n²) in the nodes, as the plan, plus the computes.
     ///
     /// 1. The byte +2436 (compute the statuses) becomes 0, and the byte +2592 becomes the argument a8 (`false`). Then
     ///    the validation: slot 270 (`equal_dist`) of a g node of the slice is the base function, which the original
@@ -327,8 +328,10 @@ impl<F: Application> System<F> {
     ///    sends a debug message and gives `DCM_DRAG_FAILED`. The slice has none of these types. The result starts
     ///    as `DCM_DRAG_FAILED`, and `enable_parametric_cacheing` acts only on a spline.
     /// 2. [`Self::prepare_drag`] with the command 5 (`undo_previous`) or 3. An abort gives `false`.
-    /// 3. [`Self::resolve_geometries_with`] with the dragged nodes and the jiggle. The code does not read its result.
-    ///    Then the abort test: an abort gives `reset_drag` on each drag and [`Self::clean_up_abort`].
+    /// 3. With `e_status` 0: [`Self::resolve_geometries_with`] with the dragged nodes and the jiggle. The code does not
+    ///    read its result. Then the abort test: an abort gives `reset_drag` on each drag and [`Self::clean_up_abort`].
+    ///    With `e_status` (the drag after a drag with no reset): `update_solve_sigs` (0x63c8e0) and the plan of the
+    ///    last drag, with no step 4.
     /// 4. `initialise_for_resolve(false)` on the resolved, the unknown, and the unresolved list, the help point
     ///    transforms, and `initialise_step_handlers(false)`.
     /// 5. The full compute, if the incremental status (+2816) is 0: the apply-transforms state 2 (`mov esi, 2` at
@@ -350,12 +353,12 @@ impl<F: Application> System<F> {
     ///    The last abort test has no effect on the result.
     ///
     /// The first call of a partition returns the result of its abort test, thus `false`, with no
-    /// `set_fully_incremental`. Each failed step gives `false` and `DCM_DRAG_FAILED`.
+    /// `set_fully_incremental`. A partition that uses its plan again returns the result of `prepare_drag` (`true`),
+    /// after `set_fully_incremental`. Each failed step gives `false` and `DCM_DRAG_FAILED`.
     ///
     /// # Panics
     ///
-    /// For a refused geometry type, and for a partition with `e_status` that is not 0 (the drag after a drag with no
-    /// reset, task K.5).
+    /// For a refused geometry type, and where [`Self::prepare_drag`] panics.
     pub fn drag(
         &mut self,
         p: Id<Partition>,
@@ -381,27 +384,28 @@ impl<F: Application> System<F> {
         let Some(last) = self.prepare_drag(p, drags, command) else {
             return FAILED;
         };
-        assert!(
-            self.partitions[p].e_status == 0,
-            "the drag of a partition with e_status {} (update_solve_sigs in drag, 0x438850) comes with task K.5",
-            self.partitions[p].e_status
-        );
-        let nodes = self.partitions[p].drag_arrays.nodes.clone();
-        self.resolve_geometries_with(p, &nodes, true);
-        if self.user_abort(false) {
-            let arrays = self.partitions[p].drag_arrays.clone();
-            for (&g, &kind) in arrays.nodes.iter().zip(&arrays.types) {
-                self.reset_drag(g, kind);
+        // The decompiled lines 170 thru 175: a partition with `e_status` (the drag after a drag with no reset) uses
+        // its plan again. `update_solve_sigs` (0x63c8e0) gives slot 81 to each node of the resolved list, which only
+        // counts the solve statuses that the port does not keep.
+        let reused = self.partitions[p].e_status != 0;
+        if !reused {
+            let nodes = self.partitions[p].drag_arrays.nodes.clone();
+            self.resolve_geometries_with(p, &nodes, true);
+            if self.user_abort(false) {
+                let arrays = self.partitions[p].drag_arrays.clone();
+                for (&g, &kind) in arrays.nodes.iter().zip(&arrays.types) {
+                    self.reset_drag(g, kind);
+                }
+                self.clean_up_abort(p);
+                return FAILED;
             }
-            self.clean_up_abort(p);
-            return FAILED;
+            let q = &self.partitions[p];
+            for l in [q.resolved, q.unknown, q.unresolved] {
+                self.initialise_for_resolve(l, false);
+            }
+            self.initialise_help_point_transforms(p);
+            self.initialise_step_handlers(p, false);
         }
-        let q = &self.partitions[p];
-        for l in [q.resolved, q.unknown, q.unresolved] {
-            self.initialise_for_resolve(l, false);
-        }
-        self.initialise_help_point_transforms(p);
-        self.initialise_step_handlers(p, false);
         if self.partitions[p].incremental_status == super::drag_compute::incremental::NONE && !self.drag_full_compute(p)
         {
             self.clean_up_abort(p);
@@ -410,7 +414,7 @@ impl<F: Application> System<F> {
         // The full compute leaves the status 1 or 3. Thus `set_incrementals(true)` for the status 0 (line 251) and for
         // the status 2 with the manager +2240 (line 293) does not run: the port keeps +2240 at 0.
         self.update_ambiguous_roots_of_partition(p);
-        self.drag_incremental_compute(p, option, last, undo_previous)
+        self.drag_incremental_compute(p, option, last, undo_previous, reused)
     }
 
     /// The full compute of `drag` (0x438850, the decompiled lines 212 thru 241): step 5 of [`Self::drag`]. The result
@@ -453,6 +457,7 @@ impl<F: Application> System<F> {
         option: i32,
         last: bool,
         undo_previous: bool,
+        reused: bool,
     ) -> (bool, DraggingResult) {
         use super::drag_compute::incremental;
         self.globals.apply_state = ApplyState(if undo_previous { 4 } else { 1 });
@@ -474,7 +479,12 @@ impl<F: Application> System<F> {
             result = DraggingResult::Failed;
         }
         self.user_abort(false);
-        (false, result)
+        // The decompiled lines 279 thru 282: a partition that used its plan again (the result of `prepare_drag` is
+        // still in v29) gets `set_fully_incremental`.
+        if reused {
+            self.set_fully_incremental(p);
+        }
+        (reused, result)
     }
 }
 
@@ -598,11 +608,21 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "task K.5")]
-    fn the_drag_of_a_partition_that_is_not_reset_stops() {
+    fn the_second_drag_with_no_reset_uses_the_plan_again() {
         let (mut s, [g1, _]) = system();
         let p = s.partition_of(g1);
-        s.partitions[p].last_command = 5;
-        s.drag(p, &[translation(g1)], 0, true);
+        assert_eq!(s.drag(p, &[], 0, true), (false, DraggingResult::Succeeded));
+        assert_eq!(s.partitions[p].e_status, 1);
+        // The partition is not reset: `prepare_drag` keeps the plan, and the result is `true`.
+        assert_eq!(s.drag(p, &[], 0, true), (true, DraggingResult::Succeeded));
+        assert_eq!((s.partitions[p].last_command, s.partitions[p].e_status), (5, 1));
+        // `set_fully_incremental` gives each node of the three lists the bit 3 of +488.
+        let q = &s.partitions[p];
+        let nodes: Vec<Id<GNode>> = [q.unknown, q.resolved, q.unresolved]
+            .into_iter()
+            .flat_map(|l| crate::model::list::nodes_of(&s.g_nodes, &s.g_lists, l))
+            .collect();
+        assert_eq!(nodes.len(), 2);
+        assert!(nodes.iter().all(|&g| s.g_nodes[g].flags & 0x8 != 0));
     }
 }

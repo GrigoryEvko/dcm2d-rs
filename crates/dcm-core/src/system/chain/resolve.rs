@@ -302,7 +302,7 @@ impl<F: Application> System<F> {
 
     /// `DCM2_g_node::coincident_to(g, null, null)` (0x5f2150): `true` if an active COINCIDENT bond of `a`
     /// (`store_all_active`) goes to a node with an identity class (+144) more than 0 that is the class of `g`. O(b).
-    fn coincident_to(&self, a: Id<GNode>, g: Id<GNode>) -> bool {
+    pub(crate) fn coincident_to(&self, a: Id<GNode>, g: Id<GNode>) -> bool {
         let mut bonds = Vec::new();
         self.store_active_bonds_of_kind(a, ConstraintKind::COINCIDENT, None, &mut bonds);
         let class = self.g_nodes[g].identity_class;

@@ -616,6 +616,25 @@ impl<F: Application> System<F> {
         if e_status == 2 {
             self.toggle_status(p);
         }
+        self.inter_eq_current(p);
+        let partition = &self.partitions[p];
+        let (unknown, resolved, unresolved) = (partition.unknown, partition.resolved, partition.unresolved);
+        let state = self.globals.apply_state;
+        self.globals.apply_state = ApplyState(0);
+        for list in [resolved, unknown, unresolved] {
+            for g in nodes_of(&self.g_nodes, &self.g_lists, list) {
+                self.re_initialise(g);
+            }
+        }
+        self.globals.apply_state = state;
+        e_status == 1 || (e_status == 3 && command == 2)
+    }
+
+    /// `DCM2_idimension_system::inter_eq_current()` (0x638240): `inter_eq_current` on the unresolved, the resolved, and
+    /// the unknown list, on the dimension list, and on the radius list. O(n).
+    ///
+    /// The e node list (+184) and the high-level PGM list (+2392) are empty in the slice.
+    pub fn inter_eq_current(&mut self, p: Id<Partition>) {
         let partition = &self.partitions[p];
         let (unknown, resolved, unresolved) = (partition.unknown, partition.resolved, partition.unresolved);
         for list in [unresolved, resolved, unknown] {
@@ -636,15 +655,6 @@ impl<F: Application> System<F> {
                 node.previous_status[0] = node.status;
             }
         }
-        let state = self.globals.apply_state;
-        self.globals.apply_state = ApplyState(0);
-        for list in [resolved, unknown, unresolved] {
-            for g in nodes_of(&self.g_nodes, &self.g_lists, list) {
-                self.re_initialise(g);
-            }
-        }
-        self.globals.apply_state = state;
-        e_status == 1 || (e_status == 3 && command == 2)
     }
 
     /// `DCM2_idimension_system::process_statuses(a1, a1 == 0, 1, 1)` (0x6480f0), as `tidy_up` calls it (notes

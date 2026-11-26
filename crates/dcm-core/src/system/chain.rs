@@ -540,7 +540,7 @@ impl<F: Application> System<F> {
     /// type `kind`, in the order of the list. An identity bond (bit 0 of d +296) with an active pair is not pushed:
     /// the function continues on the other node, without the d node of that bond. A bond to a node of the same
     /// identity class (+144, more than 0) is not pushed. O(n + b) in the identicals.
-    fn store_active_bonds_of_kind(
+    pub(crate) fn store_active_bonds_of_kind(
         &self,
         g: Id<GNode>,
         kind: ConstraintKind,
