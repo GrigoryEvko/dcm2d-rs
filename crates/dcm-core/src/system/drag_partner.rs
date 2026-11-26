@@ -164,7 +164,7 @@ impl<F: Application> System<F> {
         self.set_fixed_state(partner, FixedState::FIXED, 0);
         self.g_nodes[partner].depth = self.g_nodes[g].depth;
         self.g_nodes[partner].drag.get_or_insert(DragData::NEW).kind = drag_kind;
-        let coincident = self.make_constraint(g, partner, ConstraintKind::COINCIDENT, list);
+        let coincident = self.make_unpruned_constraint(g, partner, ConstraintKind::COINCIDENT, list);
         if let Some(parallel) = self.add_implied_parallel(coincident, list) {
             self.set_drag_construction(parallel);
         }

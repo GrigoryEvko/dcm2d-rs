@@ -924,7 +924,7 @@ impl<F: Application> System<F> {
                 if self.d_nodes[e1.d].kind.0 == 40 || self.d_nodes[e2.d].kind.0 == 40 {
                     not_in_slice("the star tests of resolve_level", 0x91_4d37, "B.4");
                 }
-                if self.equivalent(g1, g2) {
+                if self.equivalent(g1, g2) || self.identical_partners_level(g1, g2) {
                     return 0;
                 }
             }

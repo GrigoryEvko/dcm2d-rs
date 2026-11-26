@@ -191,11 +191,14 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "DCM2_geometry_solver::s_index_from_two_non_rigid (0x58b4b0) comes with task G.7")]
     fn a_variable_circle_gives_its_geometry_to_the_solver() {
+        // The CONCENTRIC is to the centre and the two bonds have 3 rows: `s_index_from_two_non_rigid` gives the case
+        // 3 with 1.0, as measured in `c8_radius_drag`.
         let (s, c) = circle_in_the_heap();
         assert!(s.a_variable_circle(c));
-        let _ = s.calculate_s_index(c);
+        let index = s.calculate_s_index(c);
+        assert_eq!(index.case, SIndexCase::VALUE);
+        assert_eq!(index.value.to_bits(), 1.0_f64.to_bits());
     }
 
     #[test]
