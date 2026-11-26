@@ -755,6 +755,23 @@ impl Transform2d {
             && (self.scale.kind() == 0 || self.scale.is_identity(tol_r))
     }
 
+    /// Return `true` if the transform is the identity to the tolerances: `am_i_identity(const double &tolR, const
+    /// double &tolL)` (0xb1a0c0).
+    ///
+    /// The three compares are `comisd` with `jbe` to the result `false` (0xb1a0d9, 0xb1a0f0, 0xb1a114). Thus a NaN
+    /// gives `false`. The offsets have no effect. A scale of kind 0 gives `true`. Else the scale test (slot 17) gets
+    /// `tol_r`.
+    #[must_use]
+    pub fn am_i_identity(&self, tol_r: f64, tol_l: f64) -> bool {
+        if crate::branch::jbe(tol_r, self.s.abs()) || crate::branch::jbe(tol_r, (self.c - 1.0).abs()) {
+            return false;
+        }
+        if crate::branch::jbe(tol_l * tol_l, (self.tx * self.tx) + (self.ty * self.ty)) {
+            return false;
+        }
+        self.scale.kind() == 0 || self.scale.is_identity(tol_r)
+    }
+
     /// Return `true` if offset 1 is zero to the tolerance: `am_i_zero_offset_1` (0xb1a140): `0.2·tolL > |o1|`.
     #[must_use]
     pub fn am_i_zero_offset_1(&self, tol_l: f64) -> bool {

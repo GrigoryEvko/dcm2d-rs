@@ -1,0 +1,265 @@
+//! The drivers of the geometry solver: `DCM2_geometry_solver::compute()` (0x590e60), `compute(T)` (0x590cc0), and
+//! `root()` (0x58def0) (notes sections 54, 102, and 105).
+//!
+//! A driver selects the table of the count of bonds (+1640). The tables of one bond and of two rigid bonds are in
+//! [`super::dispatch`]. The circle, ellipse, and variable-circle tables of other tasks stop with the name of their
+//! function.
+
+use super::dispatch::{GeometrySolver, SolverGeometry};
+use crate::model::kinds::GeometryKind;
+use crate::model::status::TStatus;
+use crate::model::transform::Transform2d;
+
+/// Stop for a table of the solver that this port does not have yet.
+fn not_ported(function: &str, address: u32, task: &str) -> ! {
+    panic!("{function} ({address:#x}) comes with task {task}")
+}
+
+impl GeometrySolver {
+    /// The type of the geometry of the solver (+1672), or `None` for a null pointer.
+    ///
+    /// [`SolverGeometry::Moving`] reads the type of the geometry that moves in bond 0.
+    fn geometry_kind(&self) -> Option<GeometryKind> {
+        match &self.geometry {
+            SolverGeometry::None => None,
+            SolverGeometry::Moving => self.bonds.first().and_then(|b| b.moving).map(|g| g.kind),
+            SolverGeometry::Other(g) => Some(g.kind),
+        }
+    }
+
+    /// Construct into a new identity transform and apply it to the geometry of the solver:
+    /// `DCM2_geometry_solver::compute()` (0x590e60).
+    ///
+    /// The code clears the byte +1692 (the port does not keep it), and selects the table by the count of bonds:
+    ///
+    /// | Count | Table |
+    /// |---|---|
+    /// | 1 | `compute_from_one(T)` |
+    /// | 2 | `compute_from_two(T)` (0x58ff30), not the rigid table |
+    /// | 3 | a variable circle (type 2): `variable_circle_compute_from_three`, 0 if the three bytes +129 are set. An ellipse (type 3): `ellipse_compute_from_three`. Else 0 |
+    /// | 4 | an ellipse: `ellipse_compute_from_four`. Else 0 |
+    /// | other | 0 |
+    ///
+    /// If the byte +1656 is set and the result is not 0, the code applies T to the geometry (geometry slot 38 with
+    /// `false`). At the end, it deletes the preferred centre (+1680). The constructor `(int, DCM2_geometry *)`
+    /// writes +1656 = 0. Thus T goes to the geometry only through the constructions that write the geometry
+    /// themselves, for example two coincident points.
+    ///
+    /// # Panics
+    ///
+    /// For the tables of other tasks, and if +1656 is set and the solver has no geometry.
+    pub fn compute_geometry(&mut self) -> TStatus {
+        let mut t = Transform2d::IDENTITY;
+        let status = match self.bonds.len() {
+            1 => self.compute_from_one(&mut t),
+            2 => not_ported("DCM2_geometry_solver::compute_from_two", 0x58_ff30, "G.7"),
+            3 => match self.geometry_kind() {
+                Some(GeometryKind::CIRCLE) => {
+                    if self.bonds[..3].iter().all(|b| b.to_centre) {
+                        TStatus::Failed
+                    } else {
+                        not_ported("variable_circle_compute_from_three", 0x59_02a0, "G.7")
+                    }
+                }
+                Some(GeometryKind::ELLIPSE) => not_ported("ellipse_compute_from_three", 0x58_f690, "B.3"),
+                _ => TStatus::Failed,
+            },
+            4 if self.geometry_kind() == Some(GeometryKind::ELLIPSE) => {
+                not_ported("ellipse_compute_from_four", 0x58_f970, "B.3")
+            }
+            _ => TStatus::Failed,
+        };
+        if self.apply && status != TStatus::Failed {
+            self.apply_to_geometry(&t);
+        }
+        self.preferred_centre = None;
+        status
+    }
+
+    /// Apply a transform to the geometry of the solver: geometry slot 38 with `false`.
+    fn apply_to_geometry(&mut self, t: &Transform2d) {
+        let view = *self.bonds[0].view();
+        match &mut self.geometry {
+            SolverGeometry::None => panic!("the solver applies a transform, but it has no geometry (+1672 is null)"),
+            SolverGeometry::Moving => self.bonds[0]
+                .moving
+                .as_mut()
+                .expect("the solver geometry is the geometry that moves, thus bond 0 has one")
+                .apply_transform(t, &view),
+            SolverGeometry::Other(g) => g.apply_transform(t, &view),
+        }
+    }
+
+    /// Construct into the transform T: `DCM2_geometry_solver::compute(DCM2_transform_2d *T)` (0x590cc0).
+    ///
+    /// | Count | Table |
+    /// |---|---|
+    /// | 1 | `compute_from_one(T)` |
+    /// | 2, no geometry | `compute_from_two_rigid(T, 0, 1)` |
+    /// | 2, an ellipse | `ellipse_compute_from_two` |
+    /// | 2, a circle | `variable_circle_compute_from_two`, unless +1656 is set, or the two bytes +129 are set, or a partner is a curve (alias 3) and the two counts +124 do not add to 3 |
+    /// | 2, other geometries, and the circle cases that the last row excludes | if the byte +88 of bond 0 is set: bond 0 +64 := +72. Then, if the byte +88 of bond 1 is set: bond 1 +64 := +72 and `compute_from_two_rigid(T, 0, 1)`. Else 0 |
+    /// | 3, 4 | as [`Self::compute_geometry`], into T |
+    /// | other | 0 |
+    ///
+    /// # Panics
+    ///
+    /// For the tables of other tasks.
+    pub fn compute(&mut self, t: &mut Transform2d) -> TStatus {
+        match self.bonds.len() {
+            1 => self.compute_from_one(t),
+            2 => match self.geometry_kind() {
+                None => self.compute_from_two_rigid(t, 0, 1),
+                Some(GeometryKind::ELLIPSE) => not_ported("ellipse_compute_from_two", 0x58_f350, "B.3"),
+                Some(kind) => {
+                    let (a, b) = (&self.bonds[0], &self.bonds[1]);
+                    let curve = GeometryKind(3);
+                    let excluded = self.apply
+                        || (a.to_centre && b.to_centre)
+                        || ((a.gm_alias_f() == curve || b.gm_alias_f() == curve)
+                            && a.n_constraints.wrapping_add(b.n_constraints) != 3);
+                    if kind == GeometryKind::CIRCLE && !excluded {
+                        not_ported("variable_circle_compute_from_two", 0x58_fab0, "G.7");
+                    }
+                    self.compute_values_then_two_rigid(t)
+                }
+            },
+            3 => match self.geometry_kind() {
+                Some(GeometryKind::CIRCLE) => {
+                    if self.bonds[..3].iter().all(|b| b.to_centre) {
+                        TStatus::Failed
+                    } else {
+                        not_ported("variable_circle_compute_from_three", 0x59_02a0, "G.7")
+                    }
+                }
+                Some(GeometryKind::ELLIPSE) => not_ported("ellipse_compute_from_three", 0x58_f690, "B.3"),
+                _ => TStatus::Failed,
+            },
+            4 if self.geometry_kind() == Some(GeometryKind::ELLIPSE) => {
+                not_ported("ellipse_compute_from_four", 0x58_f970, "B.3")
+            }
+            _ => TStatus::Failed,
+        }
+    }
+
+    /// The tail of `compute(T)` for two bonds and a geometry (`LABEL_19` of 0x590cc0): the values of
+    /// `effective_value` (+72) go to +64 of each bond, and only a bond with a valid value (+88) continues.
+    fn compute_values_then_two_rigid(&mut self, t: &mut Transform2d) -> TStatus {
+        if !self.bonds[0].value_valid {
+            return TStatus::Failed;
+        }
+        self.bonds[0].value = self.bonds[0].effective_value;
+        if !self.bonds[1].value_valid {
+            return TStatus::Failed;
+        }
+        self.bonds[1].value = self.bonds[1].effective_value;
+        self.compute_from_two_rigid(t, 0, 1)
+    }
+
+    /// The root of the bonds: `DCM2_geometry_solver::root()` (0x58def0).
+    ///
+    /// | Count | Root |
+    /// |---|---|
+    /// | 0 | 0 |
+    /// | 1 | `root_from_one()` |
+    /// | 2, +1656 set | no geometry: `root_from_two_rigid(0, 1)`. An ellipse: `ellipse_root_from_two`. Else `root_from_two_rigid(0, 1)` |
+    /// | 2, +1656 clear | a circle: `variable_circle_root_from_two_non_rigid`. An ellipse: `ellipse_root_from_two`. Else `root_from_two_rigid(0, 1)` |
+    /// | 3 | a circle: `variable_circle_root_from_three`. An ellipse: `ellipse_root_from_three`. Else −1 |
+    /// | other | −1 |
+    ///
+    /// The root functions write the roots into the copy of the dimension data in each bond. The caller writes
+    /// the copies back to the d nodes.
+    ///
+    /// # Panics
+    ///
+    /// For two bonds with +1656 clear and no geometry: the original reads the type through a null pointer. Also
+    /// for the root functions of other tasks.
+    pub fn root(&mut self) -> i32 {
+        match self.bonds.len() {
+            0 => 0,
+            1 => self.root_from_one(),
+            2 => {
+                let kind = self.geometry_kind();
+                if !self.apply {
+                    match kind {
+                        None => panic!("root() of two bonds with +1656 clear reads the type of a null geometry"),
+                        Some(GeometryKind::CIRCLE) => {
+                            not_ported("variable_circle_root_from_two_non_rigid", 0x58_cc10, "G.7")
+                        }
+                        _ => {}
+                    }
+                }
+                if kind == Some(GeometryKind::ELLIPSE) {
+                    not_ported("ellipse_root_from_two", 0x58_ca90, "B.3");
+                }
+                self.root_from_two_rigid(0, 1)
+            }
+            3 => match self.geometry_kind() {
+                Some(GeometryKind::CIRCLE) => not_ported("variable_circle_root_from_three", 0x58_d010, "G.7"),
+                Some(GeometryKind::ELLIPSE) => not_ported("ellipse_root_from_three", 0x58_daf0, "B.3"),
+                _ => -1,
+            },
+            _ => -1,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use d3u::geom::Vec2;
+
+    use super::*;
+    use crate::construct::bond::BondData;
+    use crate::construct::bond::tests::globals;
+    use crate::construct::geometry::BondGeometry;
+    use crate::model::geometry::GeometryValue;
+
+    fn point(x: f64, y: f64) -> BondGeometry {
+        BondGeometry::new(
+            GeometryKind::POINT,
+            GeometryValue::Point {
+                position: Vec2::new(x, y),
+            },
+        )
+    }
+
+    fn distance(moving: BondGeometry, fixed: BondGeometry, v: f64) -> BondData {
+        BondData::new(Some(moving), Some(fixed), None, true, v, None, globals())
+    }
+
+    #[test]
+    fn compute_with_one_bond_writes_t_and_not_the_geometry() {
+        let mut s = GeometrySolver::new(vec![distance(point(3.0, 0.0), point(0.0, 0.0), 1.0)]);
+        s.geometry = SolverGeometry::Moving;
+        let mut t = Transform2d::IDENTITY;
+        assert_eq!(s.compute(&mut t), TStatus::Exact);
+        assert_eq!(t.translation(), Vec2::new(-2.0, 0.0));
+        // +1656 is clear: compute() does not apply T, and the geometry keeps identity slots.
+        assert_eq!(s.compute_geometry(), TStatus::Exact);
+        assert_eq!(s.bonds[0].moving.map(|g| g.slots.slots[0]), Some(Transform2d::IDENTITY));
+        // With +1656 set, the geometry gets T.
+        s.apply = true;
+        assert_eq!(s.compute_geometry(), TStatus::Exact);
+        let slot = s.bonds[0].moving.map(|g| g.slots.slots[0].translation());
+        assert_eq!(slot, Some(Vec2::new(-2.0, 0.0)));
+    }
+
+    #[test]
+    fn the_counts_with_no_table_give_a_failure_or_the_root_minus_one() {
+        let mut s = GeometrySolver::new(Vec::new());
+        assert_eq!(s.root(), 0);
+        let mut t = Transform2d::IDENTITY;
+        assert_eq!(s.compute(&mut t), TStatus::Failed);
+        assert_eq!(s.compute_geometry(), TStatus::Failed);
+        let b = distance(point(3.0, 0.0), point(0.0, 0.0), 1.0);
+        let mut s = GeometrySolver::new(vec![b, b, b]);
+        assert_eq!(s.root(), -1);
+        assert_eq!(s.compute(&mut t), TStatus::Failed);
+    }
+
+    #[test]
+    fn the_root_of_one_bond_is_the_root_of_the_table() {
+        let mut s = GeometrySolver::new(vec![distance(point(3.0, 0.0), point(0.0, 0.0), 1.0)]);
+        assert_eq!(s.root(), s.clone().root_from_one());
+    }
+}

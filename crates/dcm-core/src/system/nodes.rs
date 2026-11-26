@@ -175,10 +175,11 @@ pub struct GNode {
     /// The case of the s index data (the 16-byte block at +256, its +8). `DCM2_g_node::construct` (0x5e38d0)
     /// writes 2.
     pub s_index_case: SIndexCase,
-    /// The root of the node: the first item of the roots vector of the `DCM2_roots` object at +128.
-    /// `DCM2_roots::calculate` (0x948440) writes it. `None` until the port computes the root (refer to
-    /// `System::calculate_roots`).
-    pub root: Option<i32>,
+    /// The root number of the node: `DCM2_g_node::root_number` (0x5e4430), that is `DCM2_roots::current` of the
+    /// roots at +128. `DCM2_roots::calculate` (0x948440) writes it in the node resolve, and the compute reads it.
+    /// The slice has no inequality, thus one combination of supports and one root. −1 means that the node has no
+    /// root, and the compute does nothing.
+    pub root_number: i32,
 }
 
 impl GNode {
@@ -217,7 +218,7 @@ impl GNode {
             walk: false,
             set_bond_type: 0,
             s_index_case: SIndexCase::ZERO,
-            root: None,
+            root_number: 0,
         }
     }
 }
@@ -266,6 +267,9 @@ pub struct DNode {
     pub number: i32,
     /// The walk flag of `partition()` (a bit of +32), as for [`GNode::walk`]
     pub walk: bool,
+    /// The circle roots of chirality 0 and 1 (+240, +244): `circle_root(0)` and `circle_root(1)`. The constructor
+    /// writes 0.
+    pub circle_roots: [i32; 2],
 }
 
 impl Linked for DNode {

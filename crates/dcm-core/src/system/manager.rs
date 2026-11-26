@@ -295,28 +295,6 @@ impl<F: Application> System<F> {
         self.partitions[p].jiggle_mode = true;
     }
 
-    /// `DCM2_idimension_system::compute_resolved(jiggled, incremental, steps_off)` (0x64c890, notes section 49): the
-    /// compute walk of the plan. The result is `false` after a failure or a user abort.
-    ///
-    /// # Panics
-    ///
-    /// Always at this time: the compute walk comes with task S.2.
-    pub fn compute_resolved(&mut self, p: Id<Partition>, jiggled: bool, incremental: bool, steps_off: bool) -> bool {
-        let _ = (p, jiggled, incremental, steps_off);
-        unimplemented!("compute_resolved comes with task S.2");
-    }
-
-    /// `DCM2_idimension_system::reset_for_compute(a1)` (0x638420): the reset of the statuses, of the geometry of
-    /// the state, and of the roots before a compute. [`Self::reset_d_statuses`] is its d node part.
-    ///
-    /// # Panics
-    ///
-    /// Always at this time: the reset of the compute comes with task S.2.
-    pub fn reset_for_compute(&mut self, p: Id<Partition>, a1: bool) -> bool {
-        let _ = (p, a1);
-        unimplemented!("reset_for_compute comes with task S.2");
-    }
-
     /// Make sure that the partitions run in series.
     ///
     /// # Panics

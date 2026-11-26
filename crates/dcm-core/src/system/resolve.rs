@@ -1186,10 +1186,9 @@ impl<F: Application> System<F> {
     /// - More than 2 bonds with the code 31, or more than 4 bonds: −1.
     /// - 1 to 4 bonds: `DCM2_g_g_root`, `DCM2_g_g_g_root`, `DCM2_g_g_g_g_root`, or `DCM2_5g_root`.
     ///
-    /// Open: these root functions load each bond with `DCM2_d_node::load_into_bond` (slot 326, 0x682450) and call
-    /// `DCM2_geometry_solver::root`. The port has no `load_into_bond` at this time, thus the root of a node with a
-    /// support bond stays `None`, and the resolve continues. The compute task must port `load_into_bond` and write
-    /// the root here.
+    /// # Panics
+    ///
+    /// For 3 or 4 support bonds: `DCM2_g_g_g_g_root` and `DCM2_5g_root` come with tasks G.6 and G.7.
     pub fn calculate_roots(&mut self, g: Id<GNode>) -> bool {
         let supports = if self.n_constraints(g, true) == 0 {
             Vec::new()
@@ -1207,13 +1206,18 @@ impl<F: Application> System<F> {
                 }
             })
             .collect();
-        let root = match kept.len() {
-            0 => Some(0),
-            n if n > 4 || (n > 2 && self.g_nodes[g].resolvable_type == 31) => Some(-1),
-            _ => None,
+        let root = match *kept.as_slice() {
+            [] => 0,
+            _ if kept.len() > 4 || (kept.len() > 2 && self.g_nodes[g].resolvable_type == 31) => -1,
+            [h] => self.g_g_root(h),
+            [h1, h2] => self.g_g_g_root(h1, h2),
+            _ => panic!(
+                "the root of a node with {} support bonds (DCM2_g_g_g_g_root, DCM2_5g_root) comes with tasks G.6 and G.7",
+                kept.len()
+            ),
         };
-        self.g_nodes[g].root = root;
-        root.is_none_or(|r| r >= 0)
+        self.g_nodes[g].root_number = root;
+        root >= 0
     }
 
     /// `DCM2_g_node::set_s_index(case)` (0x901f10): `set_case_and_value` on the s index data, then the mask

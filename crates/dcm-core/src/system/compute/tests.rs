@@ -1,0 +1,298 @@
+//! The tests of the walk and of the node compute with hand-made plans.
+//!
+//! Each test makes the nodes with `add_g` and `add_d`, then writes the state that the plan stage leaves: the
+//! fixed state, the status `RESOLVED`, the roots of the bonds (from the root driver), the root of the node, and
+//! `resolved_list` in the order of the resolve. Then the walk runs in the apply-transforms state 4. The expected
+//! values come from the records of the original (`cargo run -p dcm-oracle --example play`).
+
+use d3u::geom::Vec2;
+use dcm_types::AppPtr;
+use dcm_types::enums::DType;
+
+use super::*;
+use crate::model::geometry::GeometryValue;
+use crate::model::list::move_to_list;
+use crate::model::view::ApplyState;
+use crate::options::keys;
+use crate::system::nodes::{DNode, FixedState};
+use crate::system::test_app::{Shape, TestApp};
+
+/// A system with the resolutions of `DCM_dimension_system1`, the state 4, and the root writes on.
+fn system() -> System<TestApp> {
+    let mut s = System::new(TestApp::default(), 1.0e-8, 1000.0);
+    s.globals.apply_state = ApplyState(4);
+    s.globals.root_writes = true;
+    s
+}
+
+/// Add a geometry node with its cached value.
+fn add(s: &mut System<TestApp>, app: usize, shape: Shape) -> Id<GNode> {
+    s.app.shapes.insert(app, shape);
+    let g = s.add_g(AppPtr::from_addr(app)).expect("add_g gives a node");
+    s.g_nodes[g].geometry.cached = Some(match shape {
+        Shape::Point(p) => GeometryValue::Point {
+            position: Vec2::new(p[0], p[1]),
+        },
+        Shape::Line(p, d) => GeometryValue::Line {
+            point: Vec2::new(p[0], p[1]),
+            direction: Vec2::new(d[0], d[1]),
+        },
+        Shape::Circle(c, r) => GeometryValue::Circle {
+            centre: Vec2::new(c[0], c[1]),
+            radius: r,
+        },
+    });
+    s.g_nodes[g].s_status.copy_from_slice(&[RESOLVED; 3]);
+    g
+}
+
+/// Add a d node of one row between two nodes.
+fn constrain(s: &mut System<TestApp>, app: usize, g1: Id<GNode>, g2: Id<GNode>, kind: DType, v: f64) -> Id<DNode> {
+    s.app.dimensions.insert(app, (kind, v));
+    let d = s.add_d(AppPtr::from_addr(app), g1, g2).expect("add_d gives a node");
+    s.d_nodes[d].rows = 1;
+    d
+}
+
+/// Fix a node as the plan sees it: the fixed state 0 and the status `FIXED`.
+fn fix(s: &mut System<TestApp>, g: Id<GNode>) {
+    s.g_nodes[g].fixed = FixedState::FIXED;
+    s.g_nodes[g].s_status = [FIXED; 3];
+}
+
+/// Write the roots of the supports of a free node, as the resolve does: the root driver on the loaded bonds,
+/// then the copies of the dimension data go back to the d nodes. The root of the driver is the root of the node.
+fn resolve_roots(s: &mut System<TestApp>, g: Id<GNode>) {
+    let supports = s.support_h_nodes(g);
+    let bonds: Vec<BondData> = supports.iter().map(|&h| s.load_into_bond(h, true).0).collect();
+    let mut solver = GeometrySolver::new(bonds);
+    solver.geometry = SolverGeometry::Moving;
+    let root = solver.root();
+    for (&h, b) in supports.iter().zip(&solver.bonds) {
+        s.store_bond_roots(h, b);
+    }
+    s.g_nodes[g].root_number = root;
+}
+
+/// Put the nodes into `resolved_list` in the order of the resolve: each node goes to the head.
+fn plan(s: &mut System<TestApp>, resolve_order: &[Id<GNode>]) -> Id<Partition> {
+    let p = s.main;
+    let list = s.partitions[p].resolved;
+    for &g in resolve_order {
+        move_to_list(&mut s.g_nodes, &mut s.g_lists, g, Some(list), None);
+    }
+    s.app.take_log();
+    p
+}
+
+/// The bits of the matrix of the `transform` callback of slot 0.
+fn matrix_bits(s: &System<TestApp>, g: Id<GNode>) -> [u64; 9] {
+    let r = &s.globals.resolutions;
+    let (m, ..) = s.g_nodes[g].geometry.slots.slots[0].output(r.angular, r.linear);
+    let mut bits = [0; 9];
+    for (i, v) in m.iter().flatten().enumerate() {
+        bits[i] = v.to_bits();
+    }
+    bits
+}
+
+/// The bits of a rigid matrix with the rotation (c, s) and the translation (tx, ty).
+fn rigid_bits(c: u64, s: u64, tx: u64, ty: u64) -> [u64; 9] {
+    let one = 1.0_f64.to_bits();
+    [c, s, tx, s ^ (1 << 63), c, ty, 0, 0, one]
+}
+
+#[test]
+fn two_points_move_the_free_point_to_6_8() {
+    let mut s = system();
+    let a = add(&mut s, 1, Shape::Point([0.0, 0.0]));
+    let b = add(&mut s, 2, Shape::Point([3.0, 4.0]));
+    constrain(&mut s, 3, a, b, DType::Distance, 10.0);
+    fix(&mut s, a);
+    resolve_roots(&mut s, b);
+    let p = plan(&mut s, &[a, b]);
+    assert!(s.reset_for_compute(p, false));
+    assert!(s.compute_resolved(p, false, false, false));
+    // The record of `two_points`: [1, 0, 3, −0.0, 1, 4, 0, 0, 1].
+    let (three, four) = (3.0_f64.to_bits(), 4.0_f64.to_bits());
+    assert_eq!(matrix_bits(&s, b), rigid_bits(1.0_f64.to_bits(), 0, three, four));
+    assert_eq!(s.t_status(b), TStatus::Exact);
+    assert_eq!(s.s_status(b), UNDER_DEF);
+    // The fixed node does not move. `reset_for_compute` gives it `RESOLVED`, and the compute of a fixed node does
+    // not call `restore_graph`. The status pass writes its last status.
+    assert_eq!(s.g_nodes[a].geometry.slots.slots[0], Transform2d::IDENTITY);
+    assert_eq!(s.s_status(a), RESOLVED);
+    assert!(s.partitions[p].compute_complete);
+    assert!(s.partitions[p].walked);
+    assert!(s.app.take_log().is_empty());
+}
+
+#[test]
+fn a_point_with_two_distances_to_two_fixed_points() {
+    let mut s = system();
+    let a = add(&mut s, 1, Shape::Point([0.0, 0.0]));
+    let b = add(&mut s, 2, Shape::Point([4.0, 0.0]));
+    let c = add(&mut s, 3, Shape::Point([1.8, 1.2]));
+    constrain(&mut s, 10, c, a, DType::Distance, 2.5);
+    constrain(&mut s, 11, c, b, DType::Distance, 2.5);
+    fix(&mut s, a);
+    fix(&mut s, b);
+    resolve_roots(&mut s, c);
+    let p = plan(&mut s, &[a, b, c]);
+    assert!(s.compute_resolved(p, false, false, false));
+    // The record of `r5_point_two_distances`: the point goes from (1.8, 1.2) to (2.0, 1.5).
+    let expected = rigid_bits(1.0_f64.to_bits(), 0, 0x3fc9_9999_9999_9998, 0x3fd3_3333_3333_3334);
+    assert_eq!(matrix_bits(&s, c), expected);
+    assert_eq!(s.t_status(c), TStatus::Exact);
+}
+
+#[test]
+fn a_line_with_an_angle_to_a_fixed_line() {
+    let mut s = system();
+    let l1 = add(&mut s, 1, Shape::Line([0.0, 0.0], [1.0, 0.0]));
+    let l2 = add(&mut s, 2, Shape::Line([1.0, 1.0], [0.8, 0.6]));
+    constrain(&mut s, 10, l1, l2, DType::Angle, 0.5);
+    fix(&mut s, l1);
+    resolve_roots(&mut s, l2);
+    let p = plan(&mut s, &[l1, l2]);
+    assert!(s.compute_resolved(p, false, false, false));
+    // The rotation of line 2 in the record of `o4_angle_lines` (a node with one more bond to a point that moved,
+    // thus a different centre): c = 0.9897213726748201 and the matrix entry s = 0.14300910625086102.
+    let m = matrix_bits(&s, l2);
+    assert_eq!(m[0], 0x3fef_abcc_27f9_4c6f);
+    assert_eq!(m[1], 0x3fc2_4e1f_5530_566b);
+    // The centre of the rotation is the intersection (−0.3333…, 0) of the two lines, thus that point stays.
+    let t = s.g_nodes[l2].geometry.slots.slots[0];
+    let centre = t.apply(Vec2::new(-1.0 / 3.0, 0.0));
+    assert!((centre.x + 1.0 / 3.0).abs() < 1.0e-12 && centre.y.abs() < 1.0e-12);
+    assert_eq!(s.t_status(l2), TStatus::Exact);
+}
+
+#[test]
+fn a_point_on_a_fixed_line() {
+    let mut s = system();
+    let l = add(&mut s, 1, Shape::Line([0.0, 0.0], [1.0, 0.0]));
+    let q = add(&mut s, 2, Shape::Point([5.0, 0.5]));
+    constrain(&mut s, 10, q, l, DType::Coincident, 0.0);
+    fix(&mut s, l);
+    resolve_roots(&mut s, q);
+    let p = plan(&mut s, &[l, q]);
+    assert!(s.compute_resolved(p, false, false, false));
+    // `DCM2_t_p_l` with v = 0: the translation (0, −0.5) puts the point on the line.
+    let (zero, half) = (0.0_f64.to_bits(), (-0.5_f64).to_bits());
+    assert_eq!(matrix_bits(&s, q), rigid_bits(1.0_f64.to_bits(), 0, zero, half));
+    assert_eq!(s.t_status(q), TStatus::Exact);
+}
+
+#[test]
+fn a_point_at_a_distance_from_a_fixed_line_with_one_more_bond() {
+    // The first node of the record `o4_point_line_distance`: point 2 at (2, 3), the line on the x axis, and the
+    // distance 4. The bond to point 3 is not a support: the count +16 is 1, and the support is at the head.
+    let mut s = system();
+    let l = add(&mut s, 1, Shape::Line([0.0, 0.0], [1.0, 0.0]));
+    let q2 = add(&mut s, 2, Shape::Point([2.0, 3.0]));
+    let q3 = add(&mut s, 3, Shape::Point([5.0, 0.5]));
+    constrain(&mut s, 12, q2, q3, DType::Distance, 6.0);
+    let d10 = constrain(&mut s, 10, q2, l, DType::Distance, 4.0);
+    fix(&mut s, l);
+    s.g_nodes[q2].bond_counts.0[0] = 1;
+    let supports = s.support_h_nodes(q2);
+    assert_eq!(supports.len(), 1);
+    assert_eq!(
+        s.bonds[supports[0]].d_node, d10,
+        "the support is the head of the bond list"
+    );
+    resolve_roots(&mut s, q2);
+    let p = plan(&mut s, &[l, q2]);
+    assert!(s.reset_for_compute(p, false));
+    assert!(s.compute_resolved(p, false, false, false));
+    // The record: [1, 0, 0, −0.0, 1, 1, 0, 0, 1]. The wrong side gives the translation (0, −7).
+    let (zero, one) = (0.0_f64.to_bits(), 1.0_f64.to_bits());
+    assert_eq!(matrix_bits(&s, q2), rigid_bits(one, 0, zero, one));
+}
+
+#[test]
+fn a_line_with_an_angle_and_a_distance_to_two_fixed_partners() {
+    // The record `r5_line_angle_distance`: line 3 at (1, 0.5) with an angle 0.5 to the fixed line 1 and the
+    // distance 1 to the fixed point 2 at (0, 3).
+    let mut s = system();
+    let l1 = add(&mut s, 1, Shape::Line([0.0, 0.0], [1.0, 0.0]));
+    let q2 = add(&mut s, 2, Shape::Point([0.0, 3.0]));
+    let direction = f64::from_bits(0x3fdb_e59e_ba3a_165b);
+    let l3 = add(&mut s, 3, Shape::Line([1.0, 0.5], [0.9, direction]));
+    constrain(&mut s, 10, l1, l3, DType::Angle, 0.5);
+    constrain(&mut s, 11, l3, q2, DType::Distance, 1.0);
+    fix(&mut s, l1);
+    fix(&mut s, q2);
+    resolve_roots(&mut s, l3);
+    let p = plan(&mut s, &[l1, q2, l3]);
+    assert!(s.reset_for_compute(p, false));
+    assert!(s.compute_resolved(p, false, false, false));
+    let expected = rigid_bits(
+        0x3fef_f62d_a045_3e9b,
+        0xbfa9_1072_bb10_7db0,
+        0xbfe5_2a2b_c68e_b395,
+        0x3ff7_bacb_b17c_e106,
+    );
+    assert_eq!(matrix_bits(&s, l3), expected);
+    assert_eq!(s.t_status(l3), TStatus::Exact);
+}
+
+#[test]
+fn the_abort_tests_of_the_walk() {
+    let mut s = system();
+    let a = add(&mut s, 1, Shape::Point([0.0, 0.0]));
+    let b = add(&mut s, 2, Shape::Point([3.0, 4.0]));
+    constrain(&mut s, 3, a, b, DType::Distance, 10.0);
+    fix(&mut s, a);
+    resolve_roots(&mut s, b);
+    let p = plan(&mut s, &[a, b]);
+    s.ds_app = AppPtr::from_addr(77);
+    s.globals.options.set_key(keys::CALL_ABORT, 1, || false);
+    assert!(s.compute_resolved(p, false, false, false));
+    // Two nodes: one test before each node, one after each success, and one at the end.
+    assert_eq!(s.app.take_log().len(), 5);
+    // An abort before the first node stops the walk. +2721 is set also then.
+    s.partitions[p].walked = false;
+    s.app.abort_answer = true;
+    assert!(!s.compute_resolved(p, false, false, false));
+    assert!(s.partitions[p].walked);
+    assert_eq!(s.app.take_log().len(), 1);
+}
+
+#[test]
+fn an_empty_plan_gives_true_with_no_abort_test() {
+    let mut s = system();
+    s.globals.options.set_key(keys::CALL_ABORT, 1, || false);
+    let p = s.main;
+    assert!(s.compute_resolved(p, false, false, false));
+    assert!(s.partitions[p].compute_complete);
+    assert!(!s.partitions[p].walked);
+    assert!(s.app.take_log().is_empty());
+}
+
+#[test]
+fn the_half_spaces_of_two_lines_follow_the_table_of_the_notes() {
+    let (a, l) = (1.0e-11, 1.0e-8);
+    // The test vector of notes section 102.5: d1 = d2 = (1, 0), w = (0, 1). dot = 1 and c = 1 give (RIGHT, LEFT).
+    assert_eq!(line_distance_half_spaces(1.0, 1.0, a, l, [0, 0]), [2, 1]);
+    assert_eq!(line_distance_half_spaces(-1.0, -1.0, a, l, [0, 0]), [2, 2]);
+    assert_eq!(line_distance_half_spaces(-1.0, 1.0, a, l, [0, 0]), [1, 1]);
+    assert_eq!(line_distance_half_spaces(1.0, -1.0, a, l, [0, 0]), [1, 2]);
+    // A dot product that is less than A counts as 1.0, and a cross product that is less than L counts as 1.0.
+    assert_eq!(line_distance_half_spaces(1.0e-12, -1.0, a, l, [0, 0]), [1, 2]);
+    assert_eq!(line_distance_half_spaces(-1.0, 1.0e-9, a, l, [0, 0]), [1, 1]);
+}
+
+#[test]
+fn the_supports_are_the_counted_bonds_with_rows() {
+    let mut s = system();
+    let a = add(&mut s, 1, Shape::Point([0.0, 0.0]));
+    let b = add(&mut s, 2, Shape::Point([3.0, 4.0]));
+    constrain(&mut s, 3, a, b, DType::Distance, 10.0);
+    assert_eq!(s.support_h_nodes(b).len(), 1);
+    // With no rows, the supports are empty.
+    let d = s.bonds[s.support_h_nodes(b)[0]].d_node;
+    s.d_nodes[d].rows = 0;
+    assert!(s.support_h_nodes(b).is_empty());
+}

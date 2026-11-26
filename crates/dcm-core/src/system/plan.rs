@@ -743,9 +743,10 @@ mod tests {
         for d in nodes_of(&m.s.d_nodes, &m.s.d_lists, m.s.partitions[main].dimensions) {
             assert_eq!(m.s.d_nodes[d].s_status, [11; 3]);
         }
-        // A node with one bond gets the root of `DCM2_g_g_root`, which is open. F has no support bond: the root 0.
-        assert_eq!(m.s.g_nodes[f].root, Some(0));
-        assert_eq!(m.s.g_nodes[m.ids[&2]].root, None);
+        // F has no support bond: the root 0. A point with one distance gets the root of `DCM2_r_p_p`, which
+        // always gives 0.
+        assert_eq!(m.s.g_nodes[f].root_number, 0);
+        assert_eq!(m.s.g_nodes[m.ids[&2]].root_number, 0);
     }
 
     #[test]

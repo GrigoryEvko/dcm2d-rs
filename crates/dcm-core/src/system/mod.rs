@@ -8,6 +8,7 @@
 //! it. The core keeps ids, and not references into an arena, across each callback. The C layer handles a call
 //! of the application into the system during a callback.
 
+pub mod compute;
 pub mod dimension_edit;
 pub mod edit;
 pub mod jiggle;
@@ -73,6 +74,10 @@ pub struct Globals {
     /// The size limit of a partition (+256): the g node count of the number rule of `partition()` from the
     /// eleventh partition. The constructor writes 50, and `DCM2_set_max_partition_size` (0x2afeb0) changes it.
     pub max_partition_size: i32,
+    /// The byte g2 globals +138: it permits the root writes of `DCM2_dimension_data::set_root` and the root copy
+    /// of `DCM2_dynamic_root_update`. The partition constructor writes the dword 0x10000 at g2 +136 (0x63f4b1),
+    /// thus the byte +138 is 1.
+    pub root_writes: bool,
 }
 
 impl Globals {
@@ -99,6 +104,7 @@ impl Globals {
             correct_s_indices_required: false,
             order_in_prepare: true,
             max_partition_size: 50,
+            root_writes: true,
         }
     }
 }
@@ -176,6 +182,9 @@ pub struct Partition {
     /// The state of the resolve stage: the level-1 list (+64), the unresolvable list (+88), the level-1 heap
     /// (+224) and its hash table (+2832), and the counters of the plan
     pub plan: plan::PlanState,
+    /// The byte +2721: a compute walk ran. `do_the_compute` writes 1 at its end, also after an abort.
+    /// `try_last_chance` runs only when it is set.
+    pub walked: bool,
 }
 
 /// The counters of the specified alignments in the global data of a partition (`DCM2_global_data`, partition +2400).
@@ -230,6 +239,7 @@ impl Partition {
             tidied: false,
             check_constraints: false,
             plan: plan::PlanState::default(),
+            walked: false,
         }
     }
 }
