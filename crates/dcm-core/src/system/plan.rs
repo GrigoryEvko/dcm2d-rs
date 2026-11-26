@@ -685,18 +685,21 @@ impl<F: Application> System<F> {
         for d in nodes_of(&self.d_nodes, &self.d_lists, dimensions) {
             let node = &mut self.d_nodes[d];
             node.s_status = [node.s_status[k]; 3];
+            node.stored_status = [node.s_status[k]; 2];
         }
         // The radius list (+160) comes after `dimension_list` (0x637e30, task G.7).
         if let Some(radii) = self.partitions[p].radii {
             for r in nodes_of(&self.r_nodes, &self.r_lists, radii) {
                 let node = &mut self.r_nodes[r];
                 node.s_status = [node.s_status[k]; 3];
+                node.stored_status = [node.s_status[k]; 2];
             }
         }
         for list in [resolved, unresolved] {
             for g in nodes_of(&self.g_nodes, &self.g_lists, list) {
                 let node = &mut self.g_nodes[g];
                 node.s_status = [node.s_status[k]; 3];
+                node.stored_status = [node.s_status[k]; 2];
             }
         }
         for list in [unknown, resolved, unresolved] {

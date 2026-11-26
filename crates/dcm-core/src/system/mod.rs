@@ -36,6 +36,7 @@ pub mod resolve;
 pub mod statuses;
 #[cfg(test)]
 pub(crate) mod test_app;
+pub mod undo;
 
 use dcm_frustum::app::Application;
 
@@ -214,6 +215,10 @@ pub struct Partition {
     /// The g2 globals of the partition (global data +256) while a different partition is active. `None` for the
     /// active partition (refer to [`System::use_g2`]) and for a new partition, which gets the constructor values.
     pub g2: Option<g2::G2Globals>,
+    /// The undo position (the dword +2796, `set_undo_position` 0x63b630). `tidy_up` writes 1 (also kept as
+    /// [`Self::tidied`]). The undo to the previous state changes 1 to 2, and 0 or 2 to 1. The undo to the initial
+    /// state changes 0 to 1, and 1 or 2 to 0. The reader is not known.
+    pub undo_position: i32,
 }
 
 /// The counters of the specified alignments in the global data of a partition (`DCM2_global_data`, partition +2400).
@@ -271,6 +276,7 @@ impl Partition {
             walked: true,
             system_dimensions: d_lists.insert(NodeList::new()),
             g2: None,
+            undo_position: 0,
         }
     }
 }

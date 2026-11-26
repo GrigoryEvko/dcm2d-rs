@@ -650,6 +650,7 @@ impl<F: Application> System<F> {
             circle_roots: [0, 0],
             changed: super::super::changes::NO_CHANGE,
             unusable: false,
+            stored_status: [16; 2],
         });
         debug_assert_eq!(inserted, d, "the arena gave the announced id");
         move_to_list(&mut self.d_nodes, &mut self.d_lists, d, Some(b.list), None);

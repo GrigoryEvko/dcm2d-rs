@@ -36,7 +36,7 @@ use dcm_frustum::app::{
 };
 use dcm_types::enums::{
     DNodeStatus, DType, DebugMessageType, FOutcome, GNodeStatus, GType, NodeType, Option as DcmOption, SatisfiedStatus,
-    SolvingMode,
+    SolvingMode, UndoMode,
 };
 use dcm_types::ffi;
 use dcm_types::handles::AnyNode;
@@ -983,7 +983,7 @@ impl PortPlay {
                 Ok(())
             }
             Step::Erase { .. } => Err("DCM_erase_g, DCM_erase_d, and DCM_erase_r come with task S.5".to_owned()),
-            Step::UndoEvaluation { .. } => Err("DCM_undo_evaluation comes with task K.4".to_owned()),
+            Step::UndoEvaluation { mode } => self.undo_evaluation(mode.resolve_int("DCM_undo_mode")?),
             Step::DynamicEvaluate { .. } => Err("DCM_dynamic_evaluateg comes with task K.5".to_owned()),
         })
     }
@@ -1113,6 +1113,17 @@ impl PortPlay {
         let result = self.guarded(|system| system.re_evaluate(flag != 0, SolvingMode::StandardSolve))?;
         let code = ffi::DCM_evaluation_type::from(result).0;
         self.finish_return("DCM_re_evaluate", Some(Value::Int(code.into())));
+        Ok(())
+    }
+
+    /// `DCM_undo_evaluation(ds, mode)`: `dimension_system::undo_evaluation` (0x3aabc0) calls the manager with the
+    /// output. The port takes only the two values of `DCM_undo_mode`.
+    fn undo_evaluation(&mut self, mode: i32) -> StepOutcome {
+        let undo = UndoMode::try_from(ffi::DCM_undo_mode(mode))
+            .map_err(|_| format!("the port has no undo for the DCM_undo_mode value {mode}"))?;
+        self.call("DCM_undo_evaluation", vec![Value::Int(mode.into())]);
+        self.guarded(|system| system.undo_evaluation(undo))?;
+        self.finish_return("DCM_undo_evaluation", None);
         Ok(())
     }
 

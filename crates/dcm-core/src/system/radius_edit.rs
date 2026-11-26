@@ -118,6 +118,7 @@ impl<F: Application> System<F> {
             changed: super::changes::NO_CHANGE,
             number: 0,
             walk: false,
+            stored_status: [16; 2],
         });
         debug_assert_eq!(inserted, r, "the arena gave the announced id");
         let list = self.radius_list(p);
