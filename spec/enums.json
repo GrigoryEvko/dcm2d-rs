@@ -43,6 +43,7 @@
     "value": 8
    }
   ],
+  "added_from_code": [],
   "members_basis": "the results of the library's enum_to_string function for this type. The list can be incomplete"
  },
  {
@@ -52,6 +53,7 @@
   "size_basis": "the C++ ABI default: int, because all known values fit in 32 bits",
   "kind_basis": "the MSVC names of the DLL exports",
   "members": [],
+  "added_from_code": [],
   "members_basis": "no enum_to_string function: the values are not known"
  },
  {
@@ -61,6 +63,7 @@
   "size_basis": "the C++ ABI default: int, because all known values fit in 32 bits",
   "kind_basis": "the MSVC names of the DLL exports",
   "members": [],
+  "added_from_code": [],
   "members_basis": "no enum_to_string function: the values are not known"
  },
  {
@@ -70,6 +73,7 @@
   "size_basis": "the C++ ABI default: int, because all known values fit in 32 bits",
   "kind_basis": "the MSVC names of the DLL exports",
   "members": [],
+  "added_from_code": [],
   "members_basis": "no enum_to_string function: the values are not known"
  },
  {
@@ -79,6 +83,7 @@
   "size_basis": "the C++ ABI default: int, because all known values fit in 32 bits",
   "kind_basis": "the Linux script took the 4-byte value for an enum",
   "members": [],
+  "added_from_code": [],
   "members_basis": "no enum_to_string function: the values are not known"
  },
  {
@@ -88,6 +93,7 @@
   "size_basis": "the C++ ABI default: int, because all known values fit in 32 bits",
   "kind_basis": "the MSVC names of the DLL exports",
   "members": [],
+  "added_from_code": [],
   "members_basis": "no enum_to_string function: the values are not known"
  },
  {
@@ -97,6 +103,7 @@
   "size_basis": "the C++ ABI default: int, because all known values fit in 32 bits",
   "kind_basis": "the Linux script took the 4-byte value for an enum",
   "members": [],
+  "added_from_code": [],
   "members_basis": "no enum_to_string function: the values are not known"
  },
  {
@@ -106,6 +113,10 @@
   "size_basis": "the C++ ABI default: int, because all known values fit in 32 bits",
   "kind_basis": "the MSVC names of the DLL exports",
   "members": [
+   {
+    "name": "ABORT_OFF",
+    "value": 0
+   },
    {
     "name": "ABORT_FROM_SPLITTING",
     "value": 1
@@ -131,6 +142,9 @@
     "value": 6
    }
   ],
+  "added_from_code": [
+   0
+  ],
   "members_basis": "the results of the library's enum_to_string function for this type. The list can be incomplete"
  },
  {
@@ -140,6 +154,7 @@
   "size_basis": "the C++ ABI default: int, because all known values fit in 32 bits",
   "kind_basis": "the Linux script took the 4-byte value for an enum",
   "members": [],
+  "added_from_code": [],
   "members_basis": "no enum_to_string function: the values are not known"
  },
  {
@@ -149,6 +164,7 @@
   "size_basis": "the C++ ABI default: int, because all known values fit in 32 bits",
   "kind_basis": "the Linux script took the 4-byte value for an enum",
   "members": [],
+  "added_from_code": [],
   "members_basis": "no enum_to_string function: the values are not known"
  },
  {
@@ -158,6 +174,7 @@
   "size_basis": "the C++ ABI default: int, because all known values fit in 32 bits",
   "kind_basis": "the Linux script took the 4-byte value for an enum",
   "members": [],
+  "added_from_code": [],
   "members_basis": "no enum_to_string function: the values are not known"
  },
  {
@@ -167,6 +184,7 @@
   "size_basis": "the C++ ABI default: int, because all known values fit in 32 bits",
   "kind_basis": "the Linux script took the 4-byte value for an enum",
   "members": [],
+  "added_from_code": [],
   "members_basis": "no enum_to_string function: the values are not known"
  },
  {
@@ -176,6 +194,7 @@
   "size_basis": "the C++ ABI default: int, because all known values fit in 32 bits",
   "kind_basis": "the Linux script took the 4-byte value for an enum",
   "members": [],
+  "added_from_code": [],
   "members_basis": "no enum_to_string function: the values are not known"
  },
  {
@@ -185,6 +204,7 @@
   "size_basis": "the C++ ABI default: int, because all known values fit in 32 bits",
   "kind_basis": "the Linux script took the 4-byte value for an enum",
   "members": [],
+  "added_from_code": [],
   "members_basis": "no enum_to_string function: the values are not known"
  },
  {
@@ -194,6 +214,7 @@
   "size_basis": "the C++ ABI default: int, because all known values fit in 32 bits",
   "kind_basis": "the Linux script took the 4-byte value for an enum",
   "members": [],
+  "added_from_code": [],
   "members_basis": "no enum_to_string function: the values are not known"
  },
  {
@@ -203,6 +224,7 @@
   "size_basis": "the C++ ABI default: int, because all known values fit in 32 bits",
   "kind_basis": "the Linux script took the 4-byte value for an enum",
   "members": [],
+  "added_from_code": [],
   "members_basis": "no enum_to_string function: the values are not known"
  },
  {
@@ -212,6 +234,7 @@
   "size_basis": "the C++ ABI default: int, because all known values fit in 32 bits",
   "kind_basis": "the Linux script took the 4-byte value for an enum",
   "members": [],
+  "added_from_code": [],
   "members_basis": "no enum_to_string function: the values are not known"
  },
  {
@@ -221,6 +244,7 @@
   "size_basis": "the C++ ABI default: int, because all known values fit in 32 bits",
   "kind_basis": "the Linux script took the 4-byte value for an enum",
   "members": [],
+  "added_from_code": [],
   "members_basis": "no enum_to_string function: the values are not known"
  },
  {
@@ -230,6 +254,7 @@
   "size_basis": "the C++ ABI default: int, because all known values fit in 32 bits",
   "kind_basis": "the Linux script took the 4-byte value for an enum",
   "members": [],
+  "added_from_code": [],
   "members_basis": "no enum_to_string function: the values are not known"
  },
  {
@@ -239,6 +264,7 @@
   "size_basis": "the C++ ABI default: int, because all known values fit in 32 bits",
   "kind_basis": "the Linux script took the 4-byte value for an enum",
   "members": [],
+  "added_from_code": [],
   "members_basis": "no enum_to_string function: the values are not known"
  },
  {
@@ -248,6 +274,7 @@
   "size_basis": "the C++ ABI default: int, because all known values fit in 32 bits",
   "kind_basis": "the Linux script took the 4-byte value for an enum",
   "members": [],
+  "added_from_code": [],
   "members_basis": "no enum_to_string function: the values are not known"
  },
  {
@@ -257,6 +284,7 @@
   "size_basis": "the C++ ABI default: int, because all known values fit in 32 bits",
   "kind_basis": "the Linux script took the 4-byte value for an enum",
   "members": [],
+  "added_from_code": [],
   "members_basis": "no enum_to_string function: the values are not known"
  },
  {
@@ -266,6 +294,7 @@
   "size_basis": "the C++ ABI default: int, because all known values fit in 32 bits",
   "kind_basis": "the Linux script took the 4-byte value for an enum",
   "members": [],
+  "added_from_code": [],
   "members_basis": "no enum_to_string function: the values are not known"
  },
  {
@@ -275,6 +304,7 @@
   "size_basis": "the C++ ABI default: int, because all known values fit in 32 bits",
   "kind_basis": "the Linux script took the 4-byte value for an enum",
   "members": [],
+  "added_from_code": [],
   "members_basis": "no enum_to_string function: the values are not known"
  },
  {
@@ -284,6 +314,7 @@
   "size_basis": "the C++ ABI default: int, because all known values fit in 32 bits",
   "kind_basis": "the Linux script took the 4-byte value for an enum",
   "members": [],
+  "added_from_code": [],
   "members_basis": "no enum_to_string function: the values are not known"
  },
  {
@@ -293,6 +324,7 @@
   "size_basis": "the C++ ABI default: int, because all known values fit in 32 bits",
   "kind_basis": "the Linux script took the 4-byte value for an enum",
   "members": [],
+  "added_from_code": [],
   "members_basis": "no enum_to_string function: the values are not known"
  },
  {
@@ -302,6 +334,7 @@
   "size_basis": "the C++ ABI default: int, because all known values fit in 32 bits",
   "kind_basis": "the Linux script took the 4-byte value for an enum",
   "members": [],
+  "added_from_code": [],
   "members_basis": "no enum_to_string function: the values are not known"
  },
  {
@@ -311,6 +344,7 @@
   "size_basis": "the C++ ABI default: int, because all known values fit in 32 bits",
   "kind_basis": "the Linux script took the 4-byte value for an enum",
   "members": [],
+  "added_from_code": [],
   "members_basis": "no enum_to_string function: the values are not known"
  },
  {
@@ -320,6 +354,7 @@
   "size_basis": "the C++ ABI default: int, because all known values fit in 32 bits",
   "kind_basis": "the Linux script took the 4-byte value for an enum",
   "members": [],
+  "added_from_code": [],
   "members_basis": "no enum_to_string function: the values are not known"
  },
  {
@@ -330,12 +365,96 @@
   "kind_basis": "the Linux script took the 4-byte value for an enum",
   "members": [
    {
+    "name": "DISTANCE",
+    "value": 0
+   },
+   {
+    "name": "ANGLE",
+    "value": 1
+   },
+   {
+    "name": "CONCENTRIC",
+    "value": 2
+   },
+   {
+    "name": "PARALLEL",
+    "value": 4
+   },
+   {
+    "name": "PERPENDICULAR",
+    "value": 5
+   },
+   {
+    "name": "IDENTICAL",
+    "value": 8
+   },
+   {
+    "name": "SYMMETRIC",
+    "value": 9
+   },
+   {
+    "name": "EQUAL_RADIUS",
+    "value": 12
+   },
+   {
+    "name": "EQUAL_DISTANCE",
+    "value": 13
+   },
+   {
+    "name": "MIDPOINT",
+    "value": 14
+   },
+   {
+    "name": "DEPENDENCE",
+    "value": 15
+   },
+   {
+    "name": "PATTERNED",
+    "value": 16
+   },
+   {
+    "name": "EQUAL_PARAMETER",
+    "value": 17
+   },
+   {
+    "name": "NORMAL",
+    "value": 18
+   },
+   {
+    "name": "EQUAL_DIRECTION",
+    "value": 19
+   },
+   {
+    "name": "EQUAL_CURVATURE",
+    "value": 20
+   },
+   {
+    "name": "EQUAL_FIRST_DERIVATIVE",
+    "value": 21
+   },
+   {
+    "name": "EQUAL_SECOND_DERIVATIVE",
+    "value": 22
+   },
+   {
     "name": "PGM_OFFSET",
     "value": 23
    },
    {
+    "name": "SIMPLE_DEPENDENCE",
+    "value": 24
+   },
+   {
+    "name": "CURVE_LENGTH",
+    "value": 25
+   },
+   {
     "name": "PATT2D_EXT",
     "value": 26
+   },
+   {
+    "name": "PATTERN_VALUE",
+    "value": 27
    },
    {
     "name": "PATT2D_VALUE_1",
@@ -346,12 +465,48 @@
     "value": 29
    },
    {
+    "name": "EQUAL_RELATIVE_TRANSFORM",
+    "value": 30
+   },
+   {
+    "name": "ARC_LENGTH",
+    "value": 31
+   },
+   {
+    "name": "LOCK_WHOLE",
+    "value": 32
+   },
+   {
+    "name": "LOCK_CENTRE",
+    "value": 33
+   },
+   {
+    "name": "LOCK_DIRECTION",
+    "value": 34
+   },
+   {
+    "name": "CONIC_RHO",
+    "value": 35
+   },
+   {
     "name": "EQUAL_CURVATURE_DERIVATIVE",
     "value": 36
    },
    {
+    "name": "CONIC_CIRCULAR",
+    "value": 37
+   },
+   {
     "name": "EQUAL_CONSTRAINT",
     "value": 38
+   },
+   {
+    "name": "DISTANCE_SIZE_VALUE",
+    "value": 39
+   },
+   {
+    "name": "SYMMETRY",
+    "value": 40
    },
    {
     "name": "AXIS_SYMMETRY",
@@ -380,6 +535,14 @@
    {
     "name": "MIDSTAR_CEN",
     "value": 48
+   },
+   {
+    "name": "DERIV1_DIR",
+    "value": 49
+   },
+   {
+    "name": "DERIV1_LEN",
+    "value": 50
    },
    {
     "name": "DERIV_CUR",
@@ -498,6 +661,40 @@
     "value": 81
    }
   ],
+  "added_from_code": [
+   0,
+   1,
+   2,
+   4,
+   5,
+   8,
+   9,
+   12,
+   13,
+   14,
+   15,
+   16,
+   17,
+   18,
+   19,
+   20,
+   21,
+   22,
+   24,
+   25,
+   27,
+   30,
+   31,
+   32,
+   33,
+   34,
+   35,
+   37,
+   39,
+   40,
+   49,
+   50
+  ],
   "members_basis": "the results of the library's enum_to_string function for this type. The list can be incomplete"
  },
  {
@@ -507,6 +704,7 @@
   "size_basis": "the C++ ABI default: int, because all known values fit in 32 bits",
   "kind_basis": "the Linux script took the 4-byte value for an enum",
   "members": [],
+  "added_from_code": [],
   "members_basis": "no enum_to_string function: the values are not known"
  },
  {
@@ -516,6 +714,7 @@
   "size_basis": "the C++ ABI default: int, because all known values fit in 32 bits",
   "kind_basis": "the Linux script took the 4-byte value for an enum",
   "members": [],
+  "added_from_code": [],
   "members_basis": "no enum_to_string function: the values are not known"
  },
  {
@@ -525,6 +724,7 @@
   "size_basis": "the C++ ABI default: int, because all known values fit in 32 bits",
   "kind_basis": "the Linux script took the 4-byte value for an enum",
   "members": [],
+  "added_from_code": [],
   "members_basis": "no enum_to_string function: the values are not known"
  },
  {
@@ -534,6 +734,7 @@
   "size_basis": "the C++ ABI default: int, because all known values fit in 32 bits",
   "kind_basis": "the Linux script took the 4-byte value for an enum",
   "members": [],
+  "added_from_code": [],
   "members_basis": "no enum_to_string function: the values are not known"
  },
  {
@@ -543,6 +744,7 @@
   "size_basis": "the C++ ABI default: int, because all known values fit in 32 bits",
   "kind_basis": "the Linux script took the 4-byte value for an enum",
   "members": [],
+  "added_from_code": [],
   "members_basis": "no enum_to_string function: the values are not known"
  },
  {
@@ -552,6 +754,7 @@
   "size_basis": "the C++ ABI default: int, because all known values fit in 32 bits",
   "kind_basis": "the Linux script took the 4-byte value for an enum",
   "members": [],
+  "added_from_code": [],
   "members_basis": "no enum_to_string function: the values are not known"
  },
  {
@@ -561,6 +764,7 @@
   "size_basis": "the C++ ABI default: int, because all known values fit in 32 bits",
   "kind_basis": "the Linux script took the 4-byte value for an enum",
   "members": [],
+  "added_from_code": [],
   "members_basis": "no enum_to_string function: the values are not known"
  },
  {
@@ -570,6 +774,7 @@
   "size_basis": "the C++ ABI default: int, because all known values fit in 32 bits",
   "kind_basis": "the Linux script took the 4-byte value for an enum",
   "members": [],
+  "added_from_code": [],
   "members_basis": "no enum_to_string function: the values are not known"
  },
  {
@@ -579,6 +784,7 @@
   "size_basis": "the C++ ABI default: int, because all known values fit in 32 bits",
   "kind_basis": "the Linux script took the 4-byte value for an enum",
   "members": [],
+  "added_from_code": [],
   "members_basis": "no enum_to_string function: the values are not known"
  },
  {
@@ -588,6 +794,7 @@
   "size_basis": "the C++ ABI default: int, because all known values fit in 32 bits",
   "kind_basis": "the Linux script took the 4-byte value for an enum",
   "members": [],
+  "added_from_code": [],
   "members_basis": "no enum_to_string function: the values are not known"
  },
  {
@@ -597,6 +804,7 @@
   "size_basis": "the C++ ABI default: int, because all known values fit in 32 bits",
   "kind_basis": "the Linux script took the 4-byte value for an enum",
   "members": [],
+  "added_from_code": [],
   "members_basis": "no enum_to_string function: the values are not known"
  },
  {
@@ -606,6 +814,7 @@
   "size_basis": "the C++ ABI default: int, because all known values fit in 32 bits",
   "kind_basis": "the Linux script took the 4-byte value for an enum",
   "members": [],
+  "added_from_code": [],
   "members_basis": "no enum_to_string function: the values are not known"
  },
  {
@@ -615,6 +824,7 @@
   "size_basis": "the C++ ABI default: int, because all known values fit in 32 bits",
   "kind_basis": "the Linux script took the 4-byte value for an enum",
   "members": [],
+  "added_from_code": [],
   "members_basis": "no enum_to_string function: the values are not known"
  },
  {
@@ -624,6 +834,7 @@
   "size_basis": "the C++ ABI default: int, because all known values fit in 32 bits",
   "kind_basis": "the Linux script took the 4-byte value for an enum",
   "members": [],
+  "added_from_code": [],
   "members_basis": "no enum_to_string function: the values are not known"
  },
  {
@@ -633,6 +844,7 @@
   "size_basis": "the C++ ABI default: int, because all known values fit in 32 bits",
   "kind_basis": "the Linux script took the 4-byte value for an enum",
   "members": [],
+  "added_from_code": [],
   "members_basis": "no enum_to_string function: the values are not known"
  },
  {
@@ -642,6 +854,7 @@
   "size_basis": "the C++ ABI default: int, because all known values fit in 32 bits",
   "kind_basis": "the Linux script took the 4-byte value for an enum",
   "members": [],
+  "added_from_code": [],
   "members_basis": "no enum_to_string function: the values are not known"
  },
  {
@@ -651,6 +864,7 @@
   "size_basis": "the C++ ABI default: int, because all known values fit in 32 bits",
   "kind_basis": "the Linux script took the 4-byte value for an enum",
   "members": [],
+  "added_from_code": [],
   "members_basis": "no enum_to_string function: the values are not known"
  },
  {
@@ -660,6 +874,7 @@
   "size_basis": "the C++ ABI default: int, because all known values fit in 32 bits",
   "kind_basis": "the Linux script took the 4-byte value for an enum",
   "members": [],
+  "added_from_code": [],
   "members_basis": "no enum_to_string function: the values are not known"
  },
  {
@@ -669,6 +884,7 @@
   "size_basis": "the C++ ABI default: int, because all known values fit in 32 bits",
   "kind_basis": "the Linux script took the 4-byte value for an enum",
   "members": [],
+  "added_from_code": [],
   "members_basis": "no enum_to_string function: the values are not known"
  },
  {
@@ -678,6 +894,7 @@
   "size_basis": "the C++ ABI default: int, because all known values fit in 32 bits",
   "kind_basis": "the Linux script took the 4-byte value for an enum",
   "members": [],
+  "added_from_code": [],
   "members_basis": "no enum_to_string function: the values are not known"
  },
  {
@@ -687,6 +904,7 @@
   "size_basis": "the C++ ABI default: int, because all known values fit in 32 bits",
   "kind_basis": "the Linux script took the 4-byte value for an enum",
   "members": [],
+  "added_from_code": [],
   "members_basis": "no enum_to_string function: the values are not known"
  },
  {
@@ -709,6 +927,7 @@
     "value": 2
    }
   ],
+  "added_from_code": [],
   "members_basis": "the results of the library's enum_to_string function for this type. The list can be incomplete"
  },
  {
@@ -718,6 +937,7 @@
   "size_basis": "the C++ ABI default: int, because all known values fit in 32 bits",
   "kind_basis": "the Linux script took the 4-byte value for an enum",
   "members": [],
+  "added_from_code": [],
   "members_basis": "no enum_to_string function: the values are not known"
  },
  {
@@ -727,6 +947,7 @@
   "size_basis": "the C++ ABI default: int, because all known values fit in 32 bits",
   "kind_basis": "the Linux script took the 4-byte value for an enum",
   "members": [],
+  "added_from_code": [],
   "members_basis": "no enum_to_string function: the values are not known"
  },
  {
@@ -736,6 +957,7 @@
   "size_basis": "the C++ ABI default: int, because all known values fit in 32 bits",
   "kind_basis": "the Linux script took the 4-byte value for an enum",
   "members": [],
+  "added_from_code": [],
   "members_basis": "no enum_to_string function: the values are not known"
  },
  {
@@ -745,6 +967,7 @@
   "size_basis": "the C++ ABI default: int, because all known values fit in 32 bits",
   "kind_basis": "the Linux script took the 4-byte value for an enum",
   "members": [],
+  "added_from_code": [],
   "members_basis": "no enum_to_string function: the values are not known"
  },
  {
@@ -754,6 +977,7 @@
   "size_basis": "the C++ ABI default: int, because all known values fit in 32 bits",
   "kind_basis": "the Linux script took the 4-byte value for an enum",
   "members": [],
+  "added_from_code": [],
   "members_basis": "no enum_to_string function: the values are not known"
  },
  {
@@ -763,6 +987,7 @@
   "size_basis": "the C++ ABI default: int, because all known values fit in 32 bits",
   "kind_basis": "the Linux script took the 4-byte value for an enum",
   "members": [],
+  "added_from_code": [],
   "members_basis": "no enum_to_string function: the values are not known"
  },
  {
@@ -772,6 +997,7 @@
   "size_basis": "the C++ ABI default: int, because all known values fit in 32 bits",
   "kind_basis": "the Linux script took the 4-byte value for an enum",
   "members": [],
+  "added_from_code": [],
   "members_basis": "no enum_to_string function: the values are not known"
  },
  {
@@ -782,8 +1008,28 @@
   "kind_basis": "the Linux script took the 4-byte value for an enum",
   "members": [
    {
+    "name": "PARAMETRIC",
+    "value": 4
+   },
+   {
+    "name": "SPLINE",
+    "value": 5
+   },
+   {
+    "name": "DISTANCE_SIZE",
+    "value": 11
+   },
+   {
     "name": "FIXED_RADIUS_CIRCLE",
     "value": 12
+   },
+   {
+    "name": "NUMBER",
+    "value": 13
+   },
+   {
+    "name": "VECTOR",
+    "value": 14
    },
    {
     "name": "STAR_NODE",
@@ -822,6 +1068,13 @@
     "value": 27
    }
   ],
+  "added_from_code": [
+   4,
+   5,
+   11,
+   13,
+   14
+  ],
   "members_basis": "the results of the library's enum_to_string function for this type. The list can be incomplete"
  },
  {
@@ -831,6 +1084,7 @@
   "size_basis": "the C++ ABI default: int, because all known values fit in 32 bits",
   "kind_basis": "the Linux script took the 4-byte value for an enum",
   "members": [],
+  "added_from_code": [],
   "members_basis": "no enum_to_string function: the values are not known"
  },
  {
@@ -840,6 +1094,7 @@
   "size_basis": "the C++ ABI default: int, because all known values fit in 32 bits",
   "kind_basis": "the Linux script took the 4-byte value for an enum",
   "members": [],
+  "added_from_code": [],
   "members_basis": "no enum_to_string function: the values are not known"
  },
  {
@@ -849,6 +1104,7 @@
   "size_basis": "the C++ ABI default: int, because all known values fit in 32 bits",
   "kind_basis": "the Linux script took the 4-byte value for an enum",
   "members": [],
+  "added_from_code": [],
   "members_basis": "no enum_to_string function: the values are not known"
  },
  {
@@ -858,6 +1114,7 @@
   "size_basis": "the C++ ABI default: int, because all known values fit in 32 bits",
   "kind_basis": "the Linux script took the 4-byte value for an enum",
   "members": [],
+  "added_from_code": [],
   "members_basis": "no enum_to_string function: the values are not known"
  },
  {
@@ -867,6 +1124,7 @@
   "size_basis": "the C++ ABI default: int, because all known values fit in 32 bits",
   "kind_basis": "the Linux script took the 4-byte value for an enum",
   "members": [],
+  "added_from_code": [],
   "members_basis": "no enum_to_string function: the values are not known"
  },
  {
@@ -876,6 +1134,7 @@
   "size_basis": "the C++ ABI default: int, because all known values fit in 32 bits",
   "kind_basis": "the Linux script took the 4-byte value for an enum",
   "members": [],
+  "added_from_code": [],
   "members_basis": "no enum_to_string function: the values are not known"
  },
  {
@@ -885,6 +1144,7 @@
   "size_basis": "the C++ ABI default: int, because all known values fit in 32 bits",
   "kind_basis": "the Linux script took the 4-byte value for an enum",
   "members": [],
+  "added_from_code": [],
   "members_basis": "no enum_to_string function: the values are not known"
  },
  {
@@ -894,6 +1154,7 @@
   "size_basis": "the C++ ABI default: int, because all known values fit in 32 bits",
   "kind_basis": "the Linux script took the 4-byte value for an enum",
   "members": [],
+  "added_from_code": [],
   "members_basis": "no enum_to_string function: the values are not known"
  },
  {
@@ -940,6 +1201,7 @@
     "value": 15
    }
   ],
+  "added_from_code": [],
   "members_basis": "the results of the library's enum_to_string function for this type. The list can be incomplete"
  },
  {
@@ -949,6 +1211,7 @@
   "size_basis": "the C++ ABI default: int, because all known values fit in 32 bits",
   "kind_basis": "the Linux script took the 4-byte value for an enum",
   "members": [],
+  "added_from_code": [],
   "members_basis": "no enum_to_string function: the values are not known"
  },
  {
@@ -958,6 +1221,7 @@
   "size_basis": "the C++ ABI default: int, because all known values fit in 32 bits",
   "kind_basis": "the Linux script took the 4-byte value for an enum",
   "members": [],
+  "added_from_code": [],
   "members_basis": "no enum_to_string function: the values are not known"
  },
  {
@@ -967,6 +1231,7 @@
   "size_basis": "the C++ ABI default: int, because all known values fit in 32 bits",
   "kind_basis": "the Linux script took the 4-byte value for an enum",
   "members": [],
+  "added_from_code": [],
   "members_basis": "no enum_to_string function: the values are not known"
  },
  {
@@ -976,6 +1241,7 @@
   "size_basis": "the C++ ABI default: int, because all known values fit in 32 bits",
   "kind_basis": "the Linux script took the 4-byte value for an enum",
   "members": [],
+  "added_from_code": [],
   "members_basis": "no enum_to_string function: the values are not known"
  },
  {
@@ -985,6 +1251,7 @@
   "size_basis": "the C++ ABI default: int, because all known values fit in 32 bits",
   "kind_basis": "the Linux script took the 4-byte value for an enum",
   "members": [],
+  "added_from_code": [],
   "members_basis": "no enum_to_string function: the values are not known"
  },
  {
@@ -994,6 +1261,7 @@
   "size_basis": "the C++ ABI default: int, because all known values fit in 32 bits",
   "kind_basis": "the Linux script took the 4-byte value for an enum",
   "members": [],
+  "added_from_code": [],
   "members_basis": "no enum_to_string function: the values are not known"
  },
  {
@@ -1003,6 +1271,7 @@
   "size_basis": "the C++ ABI default: int, because all known values fit in 32 bits",
   "kind_basis": "the Linux script took the 4-byte value for an enum",
   "members": [],
+  "added_from_code": [],
   "members_basis": "no enum_to_string function: the values are not known"
  },
  {
@@ -1012,6 +1281,7 @@
   "size_basis": "the C++ ABI default: int, because all known values fit in 32 bits",
   "kind_basis": "the Linux script took the 4-byte value for an enum",
   "members": [],
+  "added_from_code": [],
   "members_basis": "no enum_to_string function: the values are not known"
  },
  {
@@ -1021,6 +1291,7 @@
   "size_basis": "the C++ ABI default: int, because all known values fit in 32 bits",
   "kind_basis": "the Linux script took the 4-byte value for an enum",
   "members": [],
+  "added_from_code": [],
   "members_basis": "no enum_to_string function: the values are not known"
  },
  {
@@ -1030,6 +1301,7 @@
   "size_basis": "the C++ ABI default: int, because all known values fit in 32 bits",
   "kind_basis": "the Linux script took the 4-byte value for an enum",
   "members": [],
+  "added_from_code": [],
   "members_basis": "no enum_to_string function: the values are not known"
  },
  {
@@ -1039,6 +1311,7 @@
   "size_basis": "the C++ ABI default: int, because all known values fit in 32 bits",
   "kind_basis": "the Linux script took the 4-byte value for an enum",
   "members": [],
+  "added_from_code": [],
   "members_basis": "no enum_to_string function: the values are not known"
  },
  {
@@ -1048,6 +1321,7 @@
   "size_basis": "the C++ ABI default: int, because all known values fit in 32 bits",
   "kind_basis": "the Linux script took the 4-byte value for an enum",
   "members": [],
+  "added_from_code": [],
   "members_basis": "no enum_to_string function: the values are not known"
  },
  {
@@ -1057,6 +1331,7 @@
   "size_basis": "the C++ ABI default: int, because all known values fit in 32 bits",
   "kind_basis": "the Linux script took the 4-byte value for an enum",
   "members": [],
+  "added_from_code": [],
   "members_basis": "no enum_to_string function: the values are not known"
  },
  {
@@ -1066,6 +1341,7 @@
   "size_basis": "the C++ ABI default: int, because all known values fit in 32 bits",
   "kind_basis": "the Linux script took the 4-byte value for an enum",
   "members": [],
+  "added_from_code": [],
   "members_basis": "no enum_to_string function: the values are not known"
  },
  {
@@ -1075,6 +1351,7 @@
   "size_basis": "the C++ ABI default: int, because all known values fit in 32 bits",
   "kind_basis": "the Linux script took the 4-byte value for an enum",
   "members": [],
+  "added_from_code": [],
   "members_basis": "no enum_to_string function: the values are not known"
  },
  {
@@ -1084,6 +1361,7 @@
   "size_basis": "the C++ ABI default: int, because all known values fit in 32 bits",
   "kind_basis": "the Linux script took the 4-byte value for an enum",
   "members": [],
+  "added_from_code": [],
   "members_basis": "no enum_to_string function: the values are not known"
  },
  {
@@ -1093,6 +1371,7 @@
   "size_basis": "the C++ ABI default: int, because all known values fit in 32 bits",
   "kind_basis": "the Linux script took the 4-byte value for an enum",
   "members": [],
+  "added_from_code": [],
   "members_basis": "no enum_to_string function: the values are not known"
  },
  {
@@ -1102,6 +1381,7 @@
   "size_basis": "the C++ ABI default: int, because all known values fit in 32 bits",
   "kind_basis": "the Linux script took the 4-byte value for an enum",
   "members": [],
+  "added_from_code": [],
   "members_basis": "no enum_to_string function: the values are not known"
  },
  {
@@ -1111,6 +1391,7 @@
   "size_basis": "the C++ ABI default: int, because all known values fit in 32 bits",
   "kind_basis": "the Linux script took the 4-byte value for an enum",
   "members": [],
+  "added_from_code": [],
   "members_basis": "no enum_to_string function: the values are not known"
  },
  {
@@ -1120,6 +1401,7 @@
   "size_basis": "the C++ ABI default: int, because all known values fit in 32 bits",
   "kind_basis": "the Linux script took the 4-byte value for an enum",
   "members": [],
+  "added_from_code": [],
   "members_basis": "no enum_to_string function: the values are not known"
  },
  {
@@ -1129,6 +1411,7 @@
   "size_basis": "the C++ ABI default: int, because all known values fit in 32 bits",
   "kind_basis": "the Linux script took the 4-byte value for an enum",
   "members": [],
+  "added_from_code": [],
   "members_basis": "no enum_to_string function: the values are not known"
  },
  {
@@ -1138,6 +1421,7 @@
   "size_basis": "the C++ ABI default: int, because all known values fit in 32 bits",
   "kind_basis": "the Linux script took the 4-byte value for an enum",
   "members": [],
+  "added_from_code": [],
   "members_basis": "no enum_to_string function: the values are not known"
  },
  {
@@ -1147,6 +1431,7 @@
   "size_basis": "the C++ ABI default: int, because all known values fit in 32 bits",
   "kind_basis": "the Linux script took the 4-byte value for an enum",
   "members": [],
+  "added_from_code": [],
   "members_basis": "no enum_to_string function: the values are not known"
  },
  {
@@ -1156,6 +1441,7 @@
   "size_basis": "the C++ ABI default: int, because all known values fit in 32 bits",
   "kind_basis": "the Linux script took the 4-byte value for an enum",
   "members": [],
+  "added_from_code": [],
   "members_basis": "no enum_to_string function: the values are not known"
  },
  {
@@ -1165,6 +1451,7 @@
   "size_basis": "the C++ ABI default: int, because all known values fit in 32 bits",
   "kind_basis": "the Linux script took the 4-byte value for an enum",
   "members": [],
+  "added_from_code": [],
   "members_basis": "no enum_to_string function: the values are not known"
  },
  {
@@ -1174,6 +1461,7 @@
   "size_basis": "the C++ ABI default: int, because all known values fit in 32 bits",
   "kind_basis": "the Linux script took the 4-byte value for an enum",
   "members": [],
+  "added_from_code": [],
   "members_basis": "no enum_to_string function: the values are not known"
  },
  {
@@ -1183,6 +1471,7 @@
   "size_basis": "the C++ ABI default: int, because all known values fit in 32 bits",
   "kind_basis": "the Linux script took the 4-byte value for an enum",
   "members": [],
+  "added_from_code": [],
   "members_basis": "no enum_to_string function: the values are not known"
  },
  {
@@ -1192,6 +1481,7 @@
   "size_basis": "the C++ ABI default: int, because all known values fit in 32 bits",
   "kind_basis": "the Linux script took the 4-byte value for an enum",
   "members": [],
+  "added_from_code": [],
   "members_basis": "no enum_to_string function: the values are not known"
  },
  {
@@ -1201,6 +1491,7 @@
   "size_basis": "the C++ ABI default: int, because all known values fit in 32 bits",
   "kind_basis": "the Linux script took the 4-byte value for an enum",
   "members": [],
+  "added_from_code": [],
   "members_basis": "no enum_to_string function: the values are not known"
  },
  {
@@ -1210,6 +1501,7 @@
   "size_basis": "the C++ ABI default: int, because all known values fit in 32 bits",
   "kind_basis": "the Linux script took the 4-byte value for an enum",
   "members": [],
+  "added_from_code": [],
   "members_basis": "no enum_to_string function: the values are not known"
  },
  {
@@ -1219,6 +1511,7 @@
   "size_basis": "the C++ ABI default: int, because all known values fit in 32 bits",
   "kind_basis": "the Linux script took the 4-byte value for an enum",
   "members": [],
+  "added_from_code": [],
   "members_basis": "no enum_to_string function: the values are not known"
  },
  {
@@ -1228,6 +1521,7 @@
   "size_basis": "the C++ ABI default: int, because all known values fit in 32 bits",
   "kind_basis": "the Linux script took the 4-byte value for an enum",
   "members": [],
+  "added_from_code": [],
   "members_basis": "no enum_to_string function: the values are not known"
  },
  {
@@ -1237,6 +1531,7 @@
   "size_basis": "the C++ ABI default: int, because all known values fit in 32 bits",
   "kind_basis": "the Linux script took the 4-byte value for an enum",
   "members": [],
+  "added_from_code": [],
   "members_basis": "no enum_to_string function: the values are not known"
  },
  {
@@ -1246,6 +1541,7 @@
   "size_basis": "the C++ ABI default: int, because all known values fit in 32 bits",
   "kind_basis": "the Linux script took the 4-byte value for an enum",
   "members": [],
+  "added_from_code": [],
   "members_basis": "no enum_to_string function: the values are not known"
  },
  {
@@ -1255,6 +1551,7 @@
   "size_basis": "the C++ ABI default: int, because all known values fit in 32 bits",
   "kind_basis": "the Linux script took the 4-byte value for an enum",
   "members": [],
+  "added_from_code": [],
   "members_basis": "no enum_to_string function: the values are not known"
  },
  {
@@ -1264,6 +1561,7 @@
   "size_basis": "the C++ ABI default: int, because all known values fit in 32 bits",
   "kind_basis": "the Linux script took the 4-byte value for an enum",
   "members": [],
+  "added_from_code": [],
   "members_basis": "no enum_to_string function: the values are not known"
  },
  {
@@ -1273,6 +1571,7 @@
   "size_basis": "the C++ ABI default: int, because all known values fit in 32 bits",
   "kind_basis": "the Linux script took the 4-byte value for an enum",
   "members": [],
+  "added_from_code": [],
   "members_basis": "no enum_to_string function: the values are not known"
  },
  {
@@ -1282,6 +1581,7 @@
   "size_basis": "the C++ ABI default: int, because all known values fit in 32 bits",
   "kind_basis": "the Linux script took the 4-byte value for an enum",
   "members": [],
+  "added_from_code": [],
   "members_basis": "no enum_to_string function: the values are not known"
  },
  {
@@ -1291,6 +1591,7 @@
   "size_basis": "the C++ ABI default: int, because all known values fit in 32 bits",
   "kind_basis": "the Linux script took the 4-byte value for an enum",
   "members": [],
+  "added_from_code": [],
   "members_basis": "no enum_to_string function: the values are not known"
  },
  {
@@ -1300,6 +1601,7 @@
   "size_basis": "the C++ ABI default: int, because all known values fit in 32 bits",
   "kind_basis": "the Linux script took the 4-byte value for an enum",
   "members": [],
+  "added_from_code": [],
   "members_basis": "no enum_to_string function: the values are not known"
  },
  {
@@ -1309,6 +1611,7 @@
   "size_basis": "the C++ ABI default: int, because all known values fit in 32 bits",
   "kind_basis": "the Linux script took the 4-byte value for an enum",
   "members": [],
+  "added_from_code": [],
   "members_basis": "no enum_to_string function: the values are not known"
  },
  {
@@ -1318,6 +1621,7 @@
   "size_basis": "the C++ ABI default: int, because all known values fit in 32 bits",
   "kind_basis": "the Linux script took the 4-byte value for an enum",
   "members": [],
+  "added_from_code": [],
   "members_basis": "no enum_to_string function: the values are not known"
  },
  {
@@ -1327,6 +1631,7 @@
   "size_basis": "the C++ ABI default: int, because all known values fit in 32 bits",
   "kind_basis": "the Linux script took the 4-byte value for an enum",
   "members": [],
+  "added_from_code": [],
   "members_basis": "no enum_to_string function: the values are not known"
  },
  {
@@ -1336,6 +1641,7 @@
   "size_basis": "the C++ ABI default: int, because all known values fit in 32 bits",
   "kind_basis": "the Linux script took the 4-byte value for an enum",
   "members": [],
+  "added_from_code": [],
   "members_basis": "no enum_to_string function: the values are not known"
  },
  {
@@ -1345,6 +1651,7 @@
   "size_basis": "the C++ ABI default: int, because all known values fit in 32 bits",
   "kind_basis": "the Linux script took the 4-byte value for an enum",
   "members": [],
+  "added_from_code": [],
   "members_basis": "no enum_to_string function: the values are not known"
  },
  {
@@ -1379,6 +1686,7 @@
     "value": 5
    }
   ],
+  "added_from_code": [],
   "members_basis": "the results of the library's enum_to_string function for this type. The list can be incomplete"
  },
  {
@@ -1405,6 +1713,7 @@
     "value": 3
    }
   ],
+  "added_from_code": [],
   "members_basis": "the results of the library's enum_to_string function for this type. The list can be incomplete"
  },
  {
@@ -1427,6 +1736,7 @@
     "value": 2
    }
   ],
+  "added_from_code": [],
   "members_basis": "the results of the library's enum_to_string function for this type. The list can be incomplete"
  },
  {
@@ -1445,6 +1755,7 @@
     "value": 1
    }
   ],
+  "added_from_code": [],
   "members_basis": "the results of the library's enum_to_string function for this type. The list can be incomplete"
  },
  {
@@ -1467,6 +1778,7 @@
     "value": 2
    }
   ],
+  "added_from_code": [],
   "members_basis": "the results of the library's enum_to_string function for this type. The list can be incomplete"
  },
  {
@@ -1485,6 +1797,7 @@
     "value": 1
    }
   ],
+  "added_from_code": [],
   "members_basis": "the results of the library's enum_to_string function for this type. The list can be incomplete"
  },
  {
@@ -1503,6 +1816,7 @@
     "value": 1
    }
   ],
+  "added_from_code": [],
   "members_basis": "the results of the library's enum_to_string function for this type. The list can be incomplete"
  },
  {
@@ -1549,6 +1863,7 @@
     "value": 8
    }
   ],
+  "added_from_code": [],
   "members_basis": "the results of the library's enum_to_string function for this type. The list can be incomplete"
  },
  {
@@ -1583,6 +1898,7 @@
     "value": 7
    }
   ],
+  "added_from_code": [],
   "members_basis": "the results of the library's enum_to_string function for this type. The list can be incomplete"
  },
  {
@@ -1617,6 +1933,7 @@
     "value": 5
    }
   ],
+  "added_from_code": [],
   "members_basis": "the results of the library's enum_to_string function for this type. The list can be incomplete"
  },
  {
@@ -1639,6 +1956,7 @@
     "value": 2
    }
   ],
+  "added_from_code": [],
   "members_basis": "the results of the library's enum_to_string function for this type. The list can be incomplete"
  },
  {
@@ -1653,6 +1971,7 @@
     "value": 0
    }
   ],
+  "added_from_code": [],
   "members_basis": "the results of the library's enum_to_string function for this type. The list can be incomplete"
  },
  {
@@ -1675,6 +1994,7 @@
     "value": 2
    }
   ],
+  "added_from_code": [],
   "members_basis": "the results of the library's enum_to_string function for this type. The list can be incomplete"
  },
  {
@@ -1693,6 +2013,7 @@
     "value": 1
    }
   ],
+  "added_from_code": [],
   "members_basis": "the results of the library's enum_to_string function for this type. The list can be incomplete"
  },
  {
@@ -2035,9 +2356,66 @@
     "value": 4096
    },
    {
+    "name": "DCM_BS_INTERP_N",
+    "value": 8192
+   },
+   {
+    "name": "DCM_BS_INTERP_G_NODES",
+    "value": 16384
+   },
+   {
+    "name": "DCM_BS_INTERP_V_NODES",
+    "value": 32768
+   },
+   {
+    "name": "DCM_BS_INTERP_VECTORS",
+    "value": 65536
+   },
+   {
+    "name": "DCM_BS_INTERP_PARAMETERS",
+    "value": 131072
+   },
+   {
+    "name": "DCM_BS_INTERP_TYPES",
+    "value": 262144
+   },
+   {
     "name": "DCM_BS_INTERP_WEIGHTS",
     "value": 524288
+   },
+   {
+    "name": "DCM_BS_INTERP_DURATIONS",
+    "value": 1048576
+   },
+   {
+    "name": "DCM_BS_INTERP_STATUSES",
+    "value": 2097152
+   },
+   {
+    "name": "DCM_BS_INTERP_CON_BAL",
+    "value": 4194304
+   },
+   {
+    "name": "DCM_BS_INTERP_D_STATUSES",
+    "value": 8388608
+   },
+   {
+    "name": "DCM_BS_SCALE_DIRECTION",
+    "value": 16777216
    }
+  ],
+  "added_from_code": [
+   8192,
+   16384,
+   32768,
+   65536,
+   131072,
+   262144,
+   1048576,
+   2097152,
+   4194304,
+   8388608,
+   16777216
   ],
   "members_basis": "the results of the library's enum_to_string function for this type. The list can be incomplete"
  },
@@ -2057,6 +2435,7 @@
     "value": 1
    }
   ],
+  "added_from_code": [],
   "members_basis": "the results of the library's enum_to_string function for this type. The list can be incomplete"
  },
  {
@@ -2083,6 +2462,7 @@
     "value": 3
    }
   ],
+  "added_from_code": [],
   "members_basis": "the results of the library's enum_to_string function for this type. The list can be incomplete"
  },
  {
@@ -2109,6 +2489,7 @@
     "value": 3
    }
   ],
+  "added_from_code": [],
   "members_basis": "the results of the library's enum_to_string function for this type. The list can be incomplete"
  },
  {
@@ -2147,6 +2528,7 @@
     "value": 6
    }
   ],
+  "added_from_code": [],
   "members_basis": "the results of the library's enum_to_string function for this type. The list can be incomplete"
  },
  {
@@ -2177,6 +2559,7 @@
     "value": 4
    }
   ],
+  "added_from_code": [],
   "members_basis": "the results of the library's enum_to_string function for this type. The list can be incomplete"
  },
  {
@@ -2195,6 +2578,7 @@
     "value": 1
    }
   ],
+  "added_from_code": [],
   "members_basis": "the results of the library's enum_to_string function for this type. The list can be incomplete"
  },
  {
@@ -2213,6 +2597,7 @@
     "value": 1
    }
   ],
+  "added_from_code": [],
   "members_basis": "the results of the library's enum_to_string function for this type. The list can be incomplete"
  },
  {
@@ -2243,6 +2628,7 @@
     "value": 4
    }
   ],
+  "added_from_code": [],
   "members_basis": "the results of the library's enum_to_string function for this type. The list can be incomplete"
  },
  {
@@ -2261,6 +2647,7 @@
     "value": 1
    }
   ],
+  "added_from_code": [],
   "members_basis": "the results of the library's enum_to_string function for this type. The list can be incomplete"
  },
  {
@@ -2291,6 +2678,7 @@
     "value": 4
    }
   ],
+  "added_from_code": [],
   "members_basis": "the results of the library's enum_to_string function for this type. The list can be incomplete"
  },
  {
@@ -2309,6 +2697,7 @@
     "value": 1
    }
   ],
+  "added_from_code": [],
   "members_basis": "the results of the library's enum_to_string function for this type. The list can be incomplete"
  },
  {
@@ -2335,6 +2724,7 @@
     "value": 3
    }
   ],
+  "added_from_code": [],
   "members_basis": "the results of the library's enum_to_string function for this type. The list can be incomplete"
  },
  {
@@ -2357,6 +2747,7 @@
     "value": 2
    }
   ],
+  "added_from_code": [],
   "members_basis": "the results of the library's enum_to_string function for this type. The list can be incomplete"
  },
  {
@@ -2383,6 +2774,7 @@
     "value": 3
    }
   ],
+  "added_from_code": [],
   "members_basis": "the results of the library's enum_to_string function for this type. The list can be incomplete"
  },
  {
@@ -2437,6 +2829,7 @@
     "value": 1024
    }
   ],
+  "added_from_code": [],
   "members_basis": "the results of the library's enum_to_string function for this type. The list can be incomplete"
  },
  {
@@ -2459,6 +2852,7 @@
     "value": 2
    }
   ],
+  "added_from_code": [],
   "members_basis": "the results of the library's enum_to_string function for this type. The list can be incomplete"
  },
  {
@@ -2481,6 +2875,7 @@
     "value": 2
    }
   ],
+  "added_from_code": [],
   "members_basis": "the results of the library's enum_to_string function for this type. The list can be incomplete"
  },
  {
@@ -2519,6 +2914,7 @@
     "value": 6
    }
   ],
+  "added_from_code": [],
   "members_basis": "the results of the library's enum_to_string function for this type. The list can be incomplete"
  },
  {
@@ -2541,6 +2937,7 @@
     "value": 2
    }
   ],
+  "added_from_code": [],
   "members_basis": "the results of the library's enum_to_string function for this type. The list can be incomplete"
  },
  {
@@ -2563,6 +2960,7 @@
     "value": 2
    }
   ],
+  "added_from_code": [],
   "members_basis": "the results of the library's enum_to_string function for this type. The list can be incomplete"
  },
  {
@@ -2581,6 +2979,7 @@
     "value": 1
    }
   ],
+  "added_from_code": [],
   "members_basis": "the results of the library's enum_to_string function for this type. The list can be incomplete"
  },
  {
@@ -2599,6 +2998,7 @@
     "value": 1
    }
   ],
+  "added_from_code": [],
   "members_basis": "the results of the library's enum_to_string function for this type. The list can be incomplete"
  },
  {
@@ -2611,6 +3011,10 @@
    {
     "name": "DCM_DISTANCE",
     "value": 0
+   },
+   {
+    "name": "DCM_ANGLE",
+    "value": 1
    },
    {
     "name": "DCM_CONCENTRIC",
@@ -2761,6 +3165,9 @@
     "value": 39
    }
   ],
+  "added_from_code": [
+   1
+  ],
   "members_basis": "the results of the library's enum_to_string function for this type. The list can be incomplete"
  },
  {
@@ -2787,6 +3194,7 @@
     "value": 3
    }
   ],
+  "added_from_code": [],
   "members_basis": "the results of the library's enum_to_string function for this type. The list can be incomplete"
  },
  {
@@ -2809,6 +3217,7 @@
     "value": 2
    }
   ],
+  "added_from_code": [],
   "members_basis": "the results of the library's enum_to_string function for this type. The list can be incomplete"
  },
  {
@@ -2835,6 +3244,7 @@
     "value": 3
    }
   ],
+  "added_from_code": [],
   "members_basis": "the results of the library's enum_to_string function for this type. The list can be incomplete"
  },
  {
@@ -2853,6 +3263,7 @@
     "value": 1
    }
   ],
+  "added_from_code": [],
   "members_basis": "the results of the library's enum_to_string function for this type. The list can be incomplete"
  },
  {
@@ -2895,6 +3306,7 @@
     "value": 7
    }
   ],
+  "added_from_code": [],
   "members_basis": "the results of the library's enum_to_string function for this type. The list can be incomplete"
  },
  {
@@ -2917,6 +3329,7 @@
     "value": 2
    }
   ],
+  "added_from_code": [],
   "members_basis": "the results of the library's enum_to_string function for this type. The list can be incomplete"
  },
  {
@@ -2947,6 +3360,7 @@
     "value": 4
    }
   ],
+  "added_from_code": [],
   "members_basis": "the results of the library's enum_to_string function for this type. The list can be incomplete"
  },
  {
@@ -2965,6 +3379,7 @@
     "value": 1
    }
   ],
+  "added_from_code": [],
   "members_basis": "the results of the library's enum_to_string function for this type. The list can be incomplete"
  },
  {
@@ -2983,6 +3398,7 @@
     "value": 1
    }
   ],
+  "added_from_code": [],
   "members_basis": "the results of the library's enum_to_string function for this type. The list can be incomplete"
  },
  {
@@ -3021,6 +3437,7 @@
     "value": 6
    }
   ],
+  "added_from_code": [],
   "members_basis": "the results of the library's enum_to_string function for this type. The list can be incomplete"
  },
  {
@@ -3051,6 +3468,7 @@
     "value": 4
    }
   ],
+  "added_from_code": [],
   "members_basis": "the results of the library's enum_to_string function for this type. The list can be incomplete"
  },
  {
@@ -3073,6 +3491,7 @@
     "value": 2
    }
   ],
+  "added_from_code": [],
   "members_basis": "the results of the library's enum_to_string function for this type. The list can be incomplete"
  },
  {
@@ -3091,6 +3510,7 @@
     "value": 1
    }
   ],
+  "added_from_code": [],
   "members_basis": "the results of the library's enum_to_string function for this type. The list can be incomplete"
  },
  {
@@ -3109,6 +3529,7 @@
     "value": 1
    }
   ],
+  "added_from_code": [],
   "members_basis": "the results of the library's enum_to_string function for this type. The list can be incomplete"
  },
  {
@@ -3127,6 +3548,7 @@
     "value": 1
    }
   ],
+  "added_from_code": [],
   "members_basis": "the results of the library's enum_to_string function for this type. The list can be incomplete"
  },
  {
@@ -3149,6 +3571,7 @@
     "value": 2
    }
   ],
+  "added_from_code": [],
   "members_basis": "the results of the library's enum_to_string function for this type. The list can be incomplete"
  },
  {
@@ -3179,6 +3602,7 @@
     "value": 4
    }
   ],
+  "added_from_code": [],
   "members_basis": "the results of the library's enum_to_string function for this type. The list can be incomplete"
  },
  {
@@ -3205,6 +3629,7 @@
     "value": 3
    }
   ],
+  "added_from_code": [],
   "members_basis": "the results of the library's enum_to_string function for this type. The list can be incomplete"
  },
  {
@@ -3259,6 +3684,7 @@
     "value": 11
    }
   ],
+  "added_from_code": [],
   "members_basis": "the results of the library's enum_to_string function for this type. The list can be incomplete"
  },
  {
@@ -3281,6 +3707,7 @@
     "value": 2
    }
   ],
+  "added_from_code": [],
   "members_basis": "the results of the library's enum_to_string function for this type. The list can be incomplete"
  },
  {
@@ -3323,6 +3750,7 @@
     "value": 64
    }
   ],
+  "added_from_code": [],
   "members_basis": "the results of the library's enum_to_string function for this type. The list can be incomplete"
  },
  {
@@ -3349,6 +3777,7 @@
     "value": 3
    }
   ],
+  "added_from_code": [],
   "members_basis": "the results of the library's enum_to_string function for this type. The list can be incomplete"
  },
  {
@@ -3371,6 +3800,7 @@
     "value": 2
    }
   ],
+  "added_from_code": [],
   "members_basis": "the results of the library's enum_to_string function for this type. The list can be incomplete"
  },
  {
@@ -3405,6 +3835,7 @@
     "value": 5
    }
   ],
+  "added_from_code": [],
   "members_basis": "the results of the library's enum_to_string function for this type. The list can be incomplete"
  },
  {
@@ -3431,6 +3862,7 @@
     "value": 3
    }
   ],
+  "added_from_code": [],
   "members_basis": "the results of the library's enum_to_string function for this type. The list can be incomplete"
  },
  {
@@ -3457,6 +3889,7 @@
     "value": 3
    }
   ],
+  "added_from_code": [],
   "members_basis": "the results of the library's enum_to_string function for this type. The list can be incomplete"
  },
  {
@@ -3751,6 +4184,7 @@
     "value": 70
    }
   ],
+  "added_from_code": [],
   "members_basis": "the results of the library's enum_to_string function for this type. The list can be incomplete"
  },
  {
@@ -3769,6 +4203,7 @@
     "value": 1
    }
   ],
+  "added_from_code": [],
   "members_basis": "the results of the library's enum_to_string function for this type. The list can be incomplete"
  },
  {
@@ -3787,6 +4222,7 @@
     "value": 1
    }
   ],
+  "added_from_code": [],
   "members_basis": "the results of the library's enum_to_string function for this type. The list can be incomplete"
  },
  {
@@ -3805,6 +4241,7 @@
     "value": 1
    }
   ],
+  "added_from_code": [],
   "members_basis": "the results of the library's enum_to_string function for this type. The list can be incomplete"
  },
  {
@@ -3827,6 +4264,7 @@
     "value": 2
    }
   ],
+  "added_from_code": [],
   "members_basis": "the results of the library's enum_to_string function for this type. The list can be incomplete"
  },
  {
@@ -3849,6 +4287,7 @@
     "value": 2
    }
   ],
+  "added_from_code": [],
   "members_basis": "the results of the library's enum_to_string function for this type. The list can be incomplete"
  },
  {
@@ -3887,6 +4326,7 @@
     "value": 64
    }
   ],
+  "added_from_code": [],
   "members_basis": "the results of the library's enum_to_string function for this type. The list can be incomplete"
  },
  {
@@ -3905,6 +4345,7 @@
     "value": 1
    }
   ],
+  "added_from_code": [],
   "members_basis": "the results of the library's enum_to_string function for this type. The list can be incomplete"
  },
  {
@@ -3927,6 +4368,7 @@
     "value": 2
    }
   ],
+  "added_from_code": [],
   "members_basis": "the results of the library's enum_to_string function for this type. The list can be incomplete"
  },
  {
@@ -3945,6 +4387,7 @@
     "value": 1
    }
   ],
+  "added_from_code": [],
   "members_basis": "the results of the library's enum_to_string function for this type. The list can be incomplete"
  },
  {
@@ -3979,11 +4422,12 @@
     "value": 5
    }
   ],
+  "added_from_code": [],
   "members_basis": "the results of the library's enum_to_string function for this type. The list can be incomplete"
  },
  {
   "name": "DCM_scaling_centre_return",
-  "public": false,
+  "public": true,
   "size": 4,
   "size_basis": "the C++ ABI default: int, because all known values fit in 32 bits",
   "kind_basis": "the Linux script took the 4-byte value for an enum",
@@ -4001,6 +4445,7 @@
     "value": 2
    }
   ],
+  "added_from_code": [],
   "members_basis": "the results of the library's enum_to_string function for this type. The list can be incomplete"
  },
  {
@@ -4015,6 +4460,7 @@
     "value": 0
    }
   ],
+  "added_from_code": [],
   "members_basis": "the results of the library's enum_to_string function for this type. The list can be incomplete"
  },
  {
@@ -4045,6 +4491,7 @@
     "value": 4
    }
   ],
+  "added_from_code": [],
   "members_basis": "the results of the library's enum_to_string function for this type. The list can be incomplete"
  },
  {
@@ -4075,6 +4522,7 @@
     "value": 4
    }
   ],
+  "added_from_code": [],
   "members_basis": "the results of the library's enum_to_string function for this type. The list can be incomplete"
  },
  {
@@ -4101,6 +4549,7 @@
     "value": 3
    }
   ],
+  "added_from_code": [],
   "members_basis": "the results of the library's enum_to_string function for this type. The list can be incomplete"
  },
  {
@@ -4127,6 +4576,7 @@
     "value": 3
    }
   ],
+  "added_from_code": [],
   "members_basis": "the results of the library's enum_to_string function for this type. The list can be incomplete"
  },
  {
@@ -4149,6 +4599,7 @@
     "value": 2
    }
   ],
+  "added_from_code": [],
   "members_basis": "the results of the library's enum_to_string function for this type. The list can be incomplete"
  },
  {
@@ -4171,6 +4622,7 @@
     "value": 2
    }
   ],
+  "added_from_code": [],
   "members_basis": "the results of the library's enum_to_string function for this type. The list can be incomplete"
  },
  {
@@ -4193,6 +4645,7 @@
     "value": 4
    }
   ],
+  "added_from_code": [],
   "members_basis": "the results of the library's enum_to_string function for this type. The list can be incomplete"
  },
  {
@@ -4267,9 +4720,41 @@
     "value": 32768
    },
    {
+    "name": "DCM_G_SUPPORTS_RIGID_POSITION_UNDERDEFINED",
+    "value": 65536
+   },
+   {
     "name": "DCM_G_SUPPORTS_SCALABLE_SCALE_UNDERDEFINED",
     "value": 131072
+   },
+   {
+    "name": "DCM_G_SUPPORTS_SCALABLE_ANGLE_UNDERDEFINED",
+    "value": 262144
+   },
+   {
+    "name": "DCM_G_SUPPORTS_SCALABLE_POSITION_UNDERDEFINED",
+    "value": 524288
+   },
+   {
+    "name": "DCM_SCALE2_UNDERDEFINED",
+    "value": 1048576
+   },
+   {
+    "name": "DCM_G_SUPPORTS_SCALABLE_SCALE2_UNDERDEFINED",
+    "value": 2097152
+   },
+   {
+    "name": "DCM_VALUE_UNDERDEFINED",
+    "value": 4194304
    }
+  ],
+  "added_from_code": [
+   65536,
+   262144,
+   524288,
+   1048576,
+   2097152,
+   4194304
   ],
   "members_basis": "the results of the library's enum_to_string function for this type. The list can be incomplete"
  },
@@ -4289,6 +4774,7 @@
     "value": 1
    }
   ],
+  "added_from_code": [],
   "members_basis": "the results of the library's enum_to_string function for this type. The list can be incomplete"
  },
  {
@@ -4311,6 +4797,7 @@
     "value": 2
    }
   ],
+  "added_from_code": [],
   "members_basis": "the results of the library's enum_to_string function for this type. The list can be incomplete"
  },
  {
@@ -4329,6 +4816,7 @@
     "value": 1
    }
   ],
+  "added_from_code": [],
   "members_basis": "the results of the library's enum_to_string function for this type. The list can be incomplete"
  },
  {
@@ -4375,6 +4863,7 @@
     "value": 8
    }
   ],
+  "added_from_code": [],
   "members_basis": "the results of the library's enum_to_string function for this type. The list can be incomplete"
  },
  {
@@ -4384,6 +4873,7 @@
   "size_basis": "the C++ ABI default: int, because all known values fit in 32 bits",
   "kind_basis": "the Linux script took the 4-byte value for an enum",
   "members": [],
+  "added_from_code": [],
   "members_basis": "no enum_to_string function: the values are not known"
  },
  {
@@ -4393,6 +4883,7 @@
   "size_basis": "the C++ ABI default: int, because all known values fit in 32 bits",
   "kind_basis": "the Linux script took the 4-byte value for an enum",
   "members": [],
+  "added_from_code": [],
   "members_basis": "no enum_to_string function: the values are not known"
  },
  {
@@ -4451,6 +4942,7 @@
     "value": 11
    }
   ],
+  "added_from_code": [],
   "members_basis": "the results of the library's enum_to_string function for this type. The list can be incomplete"
  },
  {
@@ -4509,6 +5001,7 @@
     "value": 11
    }
   ],
+  "added_from_code": [],
   "members_basis": "the results of the library's enum_to_string function for this type. The list can be incomplete"
  },
  {
@@ -4518,6 +5011,7 @@
   "size_basis": "the C++ ABI default: int, because all known values fit in 32 bits",
   "kind_basis": "the Linux script took the 4-byte value for an enum",
   "members": [],
+  "added_from_code": [],
   "members_basis": "no enum_to_string function: the values are not known"
  },
  {
@@ -4527,6 +5021,7 @@
   "size_basis": "the C++ ABI default: int, because all known values fit in 32 bits",
   "kind_basis": "the Linux script took the 4-byte value for an enum",
   "members": [],
+  "added_from_code": [],
   "members_basis": "no enum_to_string function: the values are not known"
  }
 ]

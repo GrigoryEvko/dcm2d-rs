@@ -633,6 +633,8 @@ impl From<DRigidity> for ffi::DCM_d_rigidity {
 pub enum DType {
     /// `DCM_DISTANCE`
     Distance = 0,
+    /// `DCM_ANGLE`
+    Angle = 1,
     /// `DCM_CONCENTRIC`
     Concentric = 2,
     /// `DCM_RADIUS`
@@ -713,6 +715,7 @@ impl TryFrom<ffi::DCM_d_type> for DType {
     fn try_from(value: ffi::DCM_d_type) -> Result<Self, UnknownValue> {
         match value.0 {
             0 => Ok(Self::Distance),
+            1 => Ok(Self::Angle),
             2 => Ok(Self::Concentric),
             3 => Ok(Self::Radius),
             4 => Ok(Self::Parallel),
@@ -2120,6 +2123,37 @@ impl TryFrom<ffi::DCM_satisfied_status> for SatisfiedStatus {
 }
 impl From<SatisfiedStatus> for ffi::DCM_satisfied_status {
     fn from(value: SatisfiedStatus) -> Self {
+        Self(value as i32)
+    }
+}
+/// The values of the C enum `DCM_scaling_centre_return`.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+#[repr(i32)]
+#[non_exhaustive]
+pub enum ScalingCentreReturn {
+    /// `DCM_SCALING_CENTRE_ORIGIN`
+    Origin = 0,
+    /// `DCM_SCALING_CENTRE_DEFAULT`
+    Default = 1,
+    /// `DCM_SCALING_CENTRE_SPECIFIED`
+    Specified = 2,
+}
+impl TryFrom<ffi::DCM_scaling_centre_return> for ScalingCentreReturn {
+    type Error = UnknownValue;
+    fn try_from(value: ffi::DCM_scaling_centre_return) -> Result<Self, UnknownValue> {
+        match value.0 {
+            0 => Ok(Self::Origin),
+            1 => Ok(Self::Default),
+            2 => Ok(Self::Specified),
+            other => Err(UnknownValue {
+                type_name: "DCM_scaling_centre_return",
+                value: other,
+            }),
+        }
+    }
+}
+impl From<ScalingCentreReturn> for ffi::DCM_scaling_centre_return {
+    fn from(value: ScalingCentreReturn) -> Self {
         Self(value as i32)
     }
 }

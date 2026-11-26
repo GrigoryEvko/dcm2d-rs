@@ -158,6 +158,7 @@ typedef enum DCM_d_rigidity {
 
 typedef enum DCM_d_type {
     DCM_DISTANCE = 0,
+    DCM_ANGLE = 1,
     DCM_CONCENTRIC = 2,
     DCM_RADIUS = 3,
     DCM_PARALLEL = 4,
@@ -499,6 +500,12 @@ typedef enum DCM_satisfied_status {
     DCM_SS_NOT_CHECKED = 5,
 } DCM_satisfied_status;
 
+typedef enum DCM_scaling_centre_return {
+    DCM_SCALING_CENTRE_ORIGIN = 0,
+    DCM_SCALING_CENTRE_DEFAULT = 1,
+    DCM_SCALING_CENTRE_SPECIFIED = 2,
+} DCM_scaling_centre_return;
+
 typedef enum DCM_scaling_direction_return {
     DCM_SCALING_DIRECTION_SPECIFIED = 0,
 } DCM_scaling_direction_return;
@@ -611,20 +618,20 @@ typedef struct DCM_version_info {
 
 typedef struct DCM_frustum_functions {
     DCM_g_type (*g_identify)(void *app_ptr);
-    int (*point_point)(double *values, void *app_ptr);
-    int (*line_point)(double *values, void *app_ptr);
-    int (*line_direction)(double *values, void *app_ptr);
-    int (*circle_center)(double *values, void *app_ptr);
+    void (*point_point)(double *values, void *app_ptr);
+    void (*line_point)(double *values, void *app_ptr);
+    void (*line_direction)(double *values, void *app_ptr);
+    void (*circle_center)(double *values, void *app_ptr);
     double (*circle_radius)(void *app_ptr);
-    int (*ellipse_center)(double *values, void *app_ptr);
-    int (*ellipse_direction)(double *values, void *app_ptr);
+    void (*ellipse_center)(double *values, void *app_ptr);
+    void (*ellipse_direction)(double *values, void *app_ptr);
     double (*ellipse_major_radius)(void *app_ptr);
     double (*ellipse_minor_radius)(void *app_ptr);
     DCM_allow_zero_radius (*circle_allow_zero_radius)(void *app_ptr);
     DCM_allow_circle_inversion (*circle_allow_inversion)(void *app_ptr);
     DCM_transform_bias (*g_transform_bias)(void *app_ptr, double *values);
     DCM_transform_bias (*v_transform_bias)(void *app_ptr, double *values);
-    long long (*scaling_centre)(void *app_ptr, void **app_ptrs);
+    DCM_scaling_centre_return (*scaling_centre)(void *app_ptr, void **app_ptrs);
     DCM_scaling_direction_return (*scale_direction)(void *app_ptr, double *values);
     DCM_relative_transform_transform_return (*relative_transform_transform)(double (*mat)[3], void *app_ptr);
     int (*copy_transform)(void *app_ptr1, void *app_ptr2, double (*mat)[3]);
@@ -641,7 +648,7 @@ typedef struct DCM_frustum_functions {
     DCM_directed_type (*directed_distance)(void *app_ptr, double *values, void **app_ptrs);
     DCM_alignment (*dd_alignment)(void *app_ptr);
     int (*pattern_multiplier)(void *app_ptr1, void *app_ptr2, void *app_ptr3);
-    int (*pattern_2d_multipliers)(void *app_ptr1, void *app_ptr2, void *app_ptr3, int *counts1, int *counts2);
+    void (*pattern_2d_multipliers)(void *app_ptr1, void *app_ptr2, void *app_ptr3, int *counts1, int *counts2);
     DCM_diamond_type (*resolve_zero_diamond)(void *app_ptr1, void *app_ptr2, void *app_ptr3, void *app_ptr4, DCM_diamond_type diamond_type);
     DCM_ed_alignment (*equal_derivative_alignment)(void *app_ptr);
     DCM_tan_alignment (*tangent_alignment)(void *app_ptr);
@@ -654,12 +661,12 @@ typedef struct DCM_frustum_functions {
     void (*equal_distance_half_space)(void *app_ptr1, void *app_ptr2, void *app_ptr3, DCM_half_space *half_space1, DCM_half_space *half_space2);
     int (*winding_angle_start_value)(double *values, void *app_ptr);
     void (*winding_angle_new_value)(double value, void *app_ptr);
-    int (*transform)(double *values, void *app_ptr);
+    void (*transform)(double *values, void *app_ptr);
     void (*scale_transform)(double value, void *app_ptr);
     void (*bi_scale_transform)(double value1, double value2, void *app_ptr);
-    int (*set_radius)(double value, void *app_ptr);
-    int (*set_major_radius)(double value, void *app_ptr);
-    int (*set_minor_radius)(double value, void *app_ptr);
+    void (*set_radius)(double value, void *app_ptr);
+    void (*set_major_radius)(double value, void *app_ptr);
+    void (*set_minor_radius)(double value, void *app_ptr);
     void (*g_status)(g_node_status g_node_status1, g_node_status g_node_status2, void *app_ptr);
     void (*new_underdefined_status)(int n1, int n2, void *app_ptr);
     void (*d_status)(d_node_status d_node_status1, d_node_status d_node_status2, void *app_ptr);
@@ -667,27 +674,27 @@ typedef struct DCM_frustum_functions {
     void (*circle_just_inverted)(void *app_ptr);
     void (*pattern_value_update)(void *app_ptr, double value);
     void (*pattern_2d_value_update)(void *app_ptr, double value1, double value2);
-    int (*size_transform)(void *app_ptr, double value);
+    void (*size_transform)(void *app_ptr, double value);
     void (*update_copy_transform)(void *app_ptr1, void *app_ptr2, double (*mat)[3]);
     void (*d_satisfied_status)(DCM_satisfied_status satisfied_status, void *app_ptr);
     void (*r_satisfied_status)(DCM_satisfied_status satisfied_status, void *app_ptr);
     void (*e_satisfied_status)(DCM_satisfied_status satisfied_status, void *app_ptr);
     int (*parametric_limits)(double *values1, double *values2, void *app_ptr);
     double (*parametric_period)(void *app_ptr);
-    int (*parametric_direction)(double *values, void *app_ptr);
-    int (*parametric_evaluator)(double *values1, double *values2, double *values3, void *app_ptr, double value);
+    void (*parametric_direction)(double *values, void *app_ptr);
+    void (*parametric_evaluator)(double *values1, double *values2, double *values3, void *app_ptr, double value);
     int (*parametric_n_discons)(void *app_ptr);
     void (*parametric_discon_data)(double *values1, double *values2, double *values3, double *values4, void *app_ptr, int n, DCM_discontinuity_side discontinuity_side);
     DCM_pn_discon_side (*p_node_discon_side)(void *app_ptr);
     DCM_para_ext (*parametric_extension_data)(DCM_para_ext_type *para_ext_type, DCM_para_ext_start_type *para_ext_start_type, DCM_para_ext_end_type *para_ext_end_type, void *app_ptr, DCM_para_ext_end para_ext_end);
-    int (*parametric_extension_parameters)(double *values1, double *values2, void *app_ptr, DCM_para_ext_end para_ext_end);
-    int (*parametric_extension_evaluator)(double *values1, double *values2, double *values3, void *app_ptr, double value, DCM_para_ext_end para_ext_end);
-    int (*parametric_regenerate)(void *app_ptr);
+    void (*parametric_extension_parameters)(double *values1, double *values2, void *app_ptr, DCM_para_ext_end para_ext_end);
+    void (*parametric_extension_evaluator)(double *values1, double *values2, double *values3, void *app_ptr, double value, DCM_para_ext_end para_ext_end);
+    void (*parametric_regenerate)(void *app_ptr);
     int (*parametric_undo_regenerate)(void *app_ptr);
     double (*dimension_parameter)(void *app_ptr1, void *app_ptr2);
     void (*dimension_parameters)(void *app_ptr, double *values);
     DCM_equal_distance_parameter (*equal_distance_dimension_parameter)(void *app_ptr1, void *app_ptr2, void *app_ptr3, double *values);
-    int (*dimension_parameter_update)(double value, void *app_ptr1, void *app_ptr2);
+    void (*dimension_parameter_update)(double value, void *app_ptr1, void *app_ptr2);
     void (*dimension_parameters_update)(void *app_ptr, double *values);
     void (*equal_distance_dimension_parameter_update)(double value, void *app_ptr1, void *app_ptr2, void *app_ptr3);
     DCM_ellipse_parameter (*ellipse_dimension_parameter)(void *app_ptr1, void *app_ptr2, double *values);
@@ -699,11 +706,11 @@ typedef struct DCM_frustum_functions {
     void (*conic_changed)(void *app_ptr);
     DCM_offset_side (*offset_orientation)(void *app_ptr1, void *app_ptr2);
     double (*offset_distance)(void *app_ptr1, void *app_ptr2);
-    int (*update_offset_data)(void *app_ptr1, void *app_ptr2, DCM_offset_side offset_side, double value, int n);
+    void (*update_offset_data)(void *app_ptr1, void *app_ptr2, DCM_offset_side offset_side, double value, int n);
     double (*variable_start_value)(void *app_ptr);
     DCM_var_dist_sign (*variable_dist_start_sign)(void *app_ptr);
     DCM_variable_angle_return (*variable_angle_value)(void *app_ptr, double *values);
-    int (*variable_new_value)(double value, void *app_ptr);
+    void (*variable_new_value)(double value, void *app_ptr);
     DCM_e_type (*equation_type)(void *app_ptr);
     double (*equation_constant_value)(void *app_ptr);
     double (*equation_coefficient_value)(void *app_ptr1, void *app_ptr2, void *app_ptr3);
@@ -717,15 +724,15 @@ typedef struct DCM_frustum_functions {
     double (*autodim_weight)(DCM_d_type d_type, double value1, void *app_ptr1, void *app_ptr2, double *values1, double *values2, double value2, double value3);
     double (*autodim_dir_weight)(DCM_directed_type directed_type, double value1, void *app_ptr1, void *app_ptr2, double *values1, void *app_ptr3, double *values2, double *values3, double value2, double value3);
     void (*automatic_dimension)(DCM_d_type d_type, double value1, void *app_ptr1, void *app_ptr2, void *app_ptr3, void *app_ptr4, double *values1, double *values2, double value2, double value3);
-    int (*automatic_dir_dimension)(DCM_directed_type directed_type, double value1, void *app_ptr1, void *app_ptr2, void *app_ptr3, void *app_ptr4, double *values1, void *app_ptr5, void *app_ptr6, double *values2, double *values3, double value2, double value3);
+    void (*automatic_dir_dimension)(DCM_directed_type directed_type, double value1, void *app_ptr1, void *app_ptr2, void *app_ptr3, void *app_ptr4, double *values1, void *app_ptr5, void *app_ptr6, double *values2, double *values3, double value2, double value3);
     double (*autocon_weight)(DCM_d_type d_type, void *app_ptr1, void *app_ptr2, void *app_ptr3, void *app_ptr4, double *values1, double *values2, double value1, double value2);
     double (*autocon_weight3)(DCM_d_type d_type, void *app_ptr1, void *app_ptr2, void *app_ptr3, void *app_ptr4, void *app_ptr5, void *app_ptr6);
-    int (*automatic_class)(DCM_d_type d_type, int n, void **app_ptrs1, void **app_ptrs2);
+    void (*automatic_class)(DCM_d_type d_type, int n, void **app_ptrs1, void **app_ptrs2);
     void (*automatic_constraint)(DCM_d_type d_type, void *app_ptr1, void *app_ptr2, void *app_ptr3, void *app_ptr4, double *values1, double *values2, double value1, double value2);
     void (*automatic_constraint3)(DCM_d_type d_type, void *app_ptr1, void *app_ptr2, void *app_ptr3, void *app_ptr4, void *app_ptr5, void *app_ptr6);
-    int (*deduced_class)(DCM_d_type d_type, int n, void **app_ptrs1, void **app_ptrs2);
-    int (*deduced_constraint)(DCM_d_type d_type, void *app_ptr1, void *app_ptr2, void *app_ptr3, void *app_ptr4, void *app_ptr5, void *app_ptr6, double *values1, double *values2, double value1, double value2);
-    int (*deduced_constraint4)(DCM_d_type d_type, void *app_ptr1, void *app_ptr2, void *app_ptr3, void *app_ptr4, void *app_ptr5, void *app_ptr6, void *app_ptr7, void *app_ptr8);
+    void (*deduced_class)(DCM_d_type d_type, int n, void **app_ptrs1, void **app_ptrs2);
+    void (*deduced_constraint)(DCM_d_type d_type, void *app_ptr1, void *app_ptr2, void *app_ptr3, void *app_ptr4, void *app_ptr5, void *app_ptr6, double *values1, double *values2, double value1, double value2);
+    void (*deduced_constraint4)(DCM_d_type d_type, void *app_ptr1, void *app_ptr2, void *app_ptr3, void *app_ptr4, void *app_ptr5, void *app_ptr6, void *app_ptr7, void *app_ptr8);
     long long (*abort_dcm)(void *app_ptr);
     int (*abort)(void);
     void (*erased_node)(DCM_node_type node_type, void *app_ptr1, void *app_ptr2);

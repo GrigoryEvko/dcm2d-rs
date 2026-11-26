@@ -82,16 +82,222 @@
   "kind": "struct",
   "kind_basis": "the MSVC names of the DLL exports",
   "uses": 8,
-  "status": "opaque",
-  "basis": "the layout is not recovered"
+  "status": "partial",
+  "size_at_least": 184,
+  "basis": "the journal writer operator<<(D3U_journal&, DCM_bs_data const&) at 0x669930 reads these offsets. The names follow the order of the bits of DCM_bs_data_mask (interpretation). The size is 184 bytes or more",
+  "fields": [
+   {
+    "name": "mask",
+    "offset": 0,
+    "type": "unknown"
+   },
+   {
+    "name": "mask2",
+    "offset": 4,
+    "type": "unknown"
+   },
+   {
+    "name": "rigidity",
+    "offset": 8,
+    "type": "unknown"
+   },
+   {
+    "name": "periodicity",
+    "offset": 12,
+    "type": "unknown"
+   },
+   {
+    "name": "rationality",
+    "offset": 16,
+    "type": "unknown"
+   },
+   {
+    "name": "dependence",
+    "offset": 20,
+    "type": "unknown"
+   },
+   {
+    "name": "solving_mode",
+    "offset": 24,
+    "type": "unknown"
+   },
+   {
+    "name": "parameterisation",
+    "offset": 28,
+    "type": "unknown"
+   },
+   {
+    "name": "degree",
+    "offset": 32,
+    "type": "unknown"
+   },
+   {
+    "name": "knots",
+    "offset": 40,
+    "type": "unknown"
+   },
+   {
+    "name": "cp_n",
+    "offset": 48,
+    "type": "unknown"
+   },
+   {
+    "name": "cp_g_nodes",
+    "offset": 56,
+    "type": "unknown"
+   },
+   {
+    "name": "cp_vectors",
+    "offset": 64,
+    "type": "unknown"
+   },
+   {
+    "name": "cp_weights",
+    "offset": 72,
+    "type": "unknown"
+   },
+   {
+    "name": "cp_freedoms",
+    "offset": 80,
+    "type": "unknown"
+   },
+   {
+    "name": "interp_n",
+    "offset": 88,
+    "type": "unknown"
+   },
+   {
+    "name": "interp_g_nodes",
+    "offset": 96,
+    "type": "unknown"
+   },
+   {
+    "name": "interp_v_nodes",
+    "offset": 104,
+    "type": "unknown"
+   },
+   {
+    "name": "interp_vectors",
+    "offset": 112,
+    "type": "unknown"
+   },
+   {
+    "name": "interp_parameters",
+    "offset": 120,
+    "type": "unknown"
+   },
+   {
+    "name": "interp_types",
+    "offset": 128,
+    "type": "unknown"
+   },
+   {
+    "name": "interp_weights",
+    "offset": 136,
+    "type": "unknown"
+   },
+   {
+    "name": "interp_durations",
+    "offset": 144,
+    "type": "unknown"
+   },
+   {
+    "name": "interp_statuses",
+    "offset": 152,
+    "type": "unknown"
+   },
+   {
+    "name": "con_bal",
+    "offset": 160,
+    "type": "unknown"
+   },
+   {
+    "name": "d_statuses",
+    "offset": 168,
+    "type": "unknown"
+   },
+   {
+    "name": "scale_direction",
+    "offset": 176,
+    "type": "unknown"
+   }
+  ]
  },
  {
   "name": "DCM_conic_data",
   "kind": "struct",
   "kind_basis": "the MSVC names of the DLL exports",
   "uses": 6,
-  "status": "opaque",
-  "basis": "the layout is not recovered"
+  "status": "partial",
+  "size_at_least": 112,
+  "basis": "the journal writer operator<<(D3U_journal&, DCM_conic_data const&) at 0x66a7b0 reads these offsets. The names are an interpretation. The size is 112 bytes or more",
+  "fields": [
+   {
+    "name": "mask",
+    "offset": 0,
+    "type": "unknown"
+   },
+   {
+    "name": "mask2",
+    "offset": 4,
+    "type": "unknown"
+   },
+   {
+    "name": "type",
+    "offset": 8,
+    "type": "unknown"
+   },
+   {
+    "name": "shape",
+    "offset": 12,
+    "type": "unknown"
+   },
+   {
+    "name": "rigidity",
+    "offset": 16,
+    "type": "unknown"
+   },
+   {
+    "name": "rho",
+    "offset": 24,
+    "type": "unknown"
+   },
+   {
+    "name": "cp_n",
+    "offset": 32,
+    "type": "unknown"
+   },
+   {
+    "name": "cp_g_nodes",
+    "offset": 40,
+    "type": "unknown"
+   },
+   {
+    "name": "cp_vectors",
+    "offset": 48,
+    "type": "unknown"
+   },
+   {
+    "name": "axis_direction",
+    "offset": 56,
+    "type": "unknown"
+   },
+   {
+    "name": "eccentricity",
+    "offset": 72,
+    "type": "unknown"
+   },
+   {
+    "name": "near_vertex",
+    "offset": 80,
+    "type": "unknown"
+   },
+   {
+    "name": "near_focus",
+    "offset": 96,
+    "type": "unknown"
+   }
+  ]
  },
  {
   "name": "DCM_frustum_functions",

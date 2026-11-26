@@ -28,6 +28,10 @@
      "weak": false
     },
     "return_basis": "the type of the variable that holds the result",
+    "result_use": {
+     "linux": "int",
+     "windows": "int"
+    },
     "params": [
      {
       "name": "app_ptr",
@@ -61,8 +65,8 @@
    "type": {
     "method": "DCM2_application_frustum::point_point(double *, void *)",
     "return": {
-     "source": "int",
-     "base": "int",
+     "source": "void",
+     "base": "void",
      "kind": "basic",
      "ptr": 0,
      "ref": false,
@@ -71,7 +75,11 @@
      "kind_basis": "C basic type",
      "weak": false
     },
-    "return_basis": "the type of the variable that holds the result",
+    "return_basis": "the library does not read the result (Linux and Windows machine code)",
+    "result_use": {
+     "linux": "unused",
+     "windows": "unused"
+    },
     "params": [
      {
       "name": "values",
@@ -117,8 +125,8 @@
    "type": {
     "method": "DCM2_application_frustum::line_point(double *, void *)",
     "return": {
-     "source": "int",
-     "base": "int",
+     "source": "void",
+     "base": "void",
      "kind": "basic",
      "ptr": 0,
      "ref": false,
@@ -127,7 +135,11 @@
      "kind_basis": "C basic type",
      "weak": false
     },
-    "return_basis": "the type of the variable that holds the result",
+    "return_basis": "the library does not read the result (Linux and Windows machine code)",
+    "result_use": {
+     "linux": "unused",
+     "windows": "unused"
+    },
     "params": [
      {
       "name": "values",
@@ -173,8 +185,8 @@
    "type": {
     "method": "DCM2_application_frustum::line_direction(double *, void *)",
     "return": {
-     "source": "int",
-     "base": "int",
+     "source": "void",
+     "base": "void",
      "kind": "basic",
      "ptr": 0,
      "ref": false,
@@ -183,7 +195,11 @@
      "kind_basis": "C basic type",
      "weak": false
     },
-    "return_basis": "the type of the variable that holds the result",
+    "return_basis": "the library does not read the result (Linux and Windows machine code)",
+    "result_use": {
+     "linux": "unused",
+     "windows": "unused"
+    },
     "params": [
      {
       "name": "values",
@@ -229,8 +245,8 @@
    "type": {
     "method": "DCM2_application_frustum::circle_center(double *, void *)",
     "return": {
-     "source": "int",
-     "base": "int",
+     "source": "void",
+     "base": "void",
      "kind": "basic",
      "ptr": 0,
      "ref": false,
@@ -239,7 +255,11 @@
      "kind_basis": "C basic type",
      "weak": false
     },
-    "return_basis": "the type of the variable that holds the result",
+    "return_basis": "the library does not read the result (Linux and Windows machine code)",
+    "result_use": {
+     "linux": "unused",
+     "windows": "unused"
+    },
     "params": [
      {
       "name": "values",
@@ -296,6 +316,10 @@
      "weak": false
     },
     "return_basis": "the type of the variable that holds the result",
+    "result_use": {
+     "linux": "double",
+     "windows": "double"
+    },
     "params": [
      {
       "name": "app_ptr",
@@ -329,8 +353,8 @@
    "type": {
     "method": "DCM2_application_frustum::ellipse_center(double *, void *)",
     "return": {
-     "source": "int",
-     "base": "int",
+     "source": "void",
+     "base": "void",
      "kind": "basic",
      "ptr": 0,
      "ref": false,
@@ -339,7 +363,11 @@
      "kind_basis": "C basic type",
      "weak": false
     },
-    "return_basis": "the type of the variable that holds the result",
+    "return_basis": "the library does not read the result (Linux and Windows machine code)",
+    "result_use": {
+     "linux": "unused",
+     "windows": "unused"
+    },
     "params": [
      {
       "name": "values",
@@ -385,8 +413,8 @@
    "type": {
     "method": "DCM2_application_frustum::ellipse_direction(double *, void *)",
     "return": {
-     "source": "int",
-     "base": "int",
+     "source": "void",
+     "base": "void",
      "kind": "basic",
      "ptr": 0,
      "ref": false,
@@ -395,7 +423,11 @@
      "kind_basis": "C basic type",
      "weak": false
     },
-    "return_basis": "the type of the variable that holds the result",
+    "return_basis": "the library does not read the result (Linux and Windows machine code)",
+    "result_use": {
+     "linux": "unused",
+     "windows": "unused"
+    },
     "params": [
      {
       "name": "values",
@@ -452,6 +484,10 @@
      "weak": false
     },
     "return_basis": "the type of the variable that holds the result",
+    "result_use": {
+     "linux": "double",
+     "windows": "double"
+    },
     "params": [
      {
       "name": "app_ptr",
@@ -496,6 +532,10 @@
      "weak": false
     },
     "return_basis": "the type of the variable that holds the result",
+    "result_use": {
+     "linux": "double",
+     "windows": "double"
+    },
     "params": [
      {
       "name": "app_ptr",
@@ -540,6 +580,10 @@
      "weak": false
     },
     "return_basis": "the type of the variable that holds the result",
+    "result_use": {
+     "linux": "int",
+     "windows": "int"
+    },
     "params": [
      {
       "name": "app_ptr",
@@ -584,6 +628,10 @@
      "weak": false
     },
     "return_basis": "the type of the variable that holds the result",
+    "result_use": {
+     "linux": "int",
+     "windows": "int"
+    },
     "params": [
      {
       "name": "app_ptr",
@@ -628,6 +676,10 @@
      "weak": false
     },
     "return_basis": "the type of the variable that holds the result",
+    "result_use": {
+     "linux": "int",
+     "windows": "int"
+    },
     "params": [
      {
       "name": "app_ptr",
@@ -684,6 +736,10 @@
      "weak": false
     },
     "return_basis": "the type of the variable that holds the result",
+    "result_use": {
+     "linux": "int",
+     "windows": "int"
+    },
     "params": [
      {
       "name": "app_ptr",
@@ -728,17 +784,21 @@
    "type": {
     "method": null,
     "return": {
-     "source": "__int64",
-     "base": "long long",
-     "kind": "basic",
+     "source": "DCM_scaling_centre_return",
+     "base": "DCM_scaling_centre_return",
+     "kind": "enum",
      "ptr": 0,
      "ref": false,
      "const": false,
      "array": null,
-     "kind_basis": "generic decompiler type",
-     "weak": true
+     "kind_basis": "the Linux script took the 4-byte value for an enum",
+     "weak": false
     },
-    "return_basis": "the decompiler prototype of the default function (weak)",
+    "return_basis": "get_scaling_centre (0x550940) writes the result to the journal as DCM_SCALING_CENTRE_DEFAULT or DCM_SCALING_CENTRE_SPECIFIED",
+    "result_use": {
+     "linux": null,
+     "windows": null
+    },
     "params": [
      {
       "name": "app_ptr",
@@ -795,6 +855,10 @@
      "weak": false
     },
     "return_basis": "the type of the variable that holds the result",
+    "result_use": {
+     "linux": "int",
+     "windows": "int"
+    },
     "params": [
      {
       "name": "app_ptr",
@@ -851,6 +915,10 @@
      "weak": false
     },
     "return_basis": "the type of the variable that holds the result",
+    "result_use": {
+     "linux": "int",
+     "windows": "int"
+    },
     "params": [
      {
       "name": "mat",
@@ -907,6 +975,10 @@
      "weak": false
     },
     "return_basis": "the type of the variable that holds the result",
+    "result_use": {
+     "linux": null,
+     "windows": null
+    },
     "params": [
      {
       "name": "app_ptr1",
@@ -975,6 +1047,10 @@
      "weak": false
     },
     "return_basis": "the type of the variable that holds the result",
+    "result_use": {
+     "linux": null,
+     "windows": null
+    },
     "params": [
      {
       "name": "values",
@@ -1031,6 +1107,10 @@
      "weak": false
     },
     "return_basis": "the type of the variable that holds the result",
+    "result_use": {
+     "linux": null,
+     "windows": null
+    },
     "params": [
      {
       "name": "values1",
@@ -1099,6 +1179,10 @@
      "weak": false
     },
     "return_basis": "the type of the variable that holds the result",
+    "result_use": {
+     "linux": null,
+     "windows": null
+    },
     "params": [
      {
       "name": "app_ptr",
@@ -1143,6 +1227,10 @@
      "weak": false
     },
     "return_basis": "the type of the variable that holds the result",
+    "result_use": {
+     "linux": null,
+     "windows": null
+    },
     "params": [
      {
       "name": "app_ptr",
@@ -1187,6 +1275,10 @@
      "weak": false
     },
     "return_basis": "the type of the variable that holds the result",
+    "result_use": {
+     "linux": null,
+     "windows": null
+    },
     "params": [
      {
       "name": "app_ptr",
@@ -1231,6 +1323,10 @@
      "weak": false
     },
     "return_basis": "the type of the variable that holds the result",
+    "result_use": {
+     "linux": null,
+     "windows": null
+    },
     "params": [
      {
       "name": "app_ptr",
@@ -1275,6 +1371,10 @@
      "weak": true
     },
     "return_basis": "the decompiler cast (weak)",
+    "result_use": {
+     "linux": null,
+     "windows": null
+    },
     "params": [
      {
       "name": "values",
@@ -1343,6 +1443,10 @@
      "weak": false
     },
     "return_basis": "the type of the variable that holds the result",
+    "result_use": {
+     "linux": null,
+     "windows": null
+    },
     "params": [
      {
       "name": "values",
@@ -1411,6 +1515,10 @@
      "weak": true
     },
     "return_basis": "the decompiler cast (weak)",
+    "result_use": {
+     "linux": null,
+     "windows": null
+    },
     "params": [
      {
       "name": "values",
@@ -1491,6 +1599,10 @@
      "weak": false
     },
     "return_basis": "the decompiler cast (weak)",
+    "result_use": {
+     "linux": null,
+     "windows": null
+    },
     "params": [
      {
       "name": "values",
@@ -1571,6 +1683,10 @@
      "weak": false
     },
     "return_basis": "the type of the variable that holds the result",
+    "result_use": {
+     "linux": null,
+     "windows": null
+    },
     "params": [
      {
       "name": "app_ptr",
@@ -1639,6 +1755,10 @@
      "weak": false
     },
     "return_basis": "the type of the variable that holds the result",
+    "result_use": {
+     "linux": "int",
+     "windows": "int"
+    },
     "params": [
      {
       "name": "app_ptr",
@@ -1682,7 +1802,11 @@
      "kind_basis": "C basic type",
      "weak": false
     },
-    "return_basis": "the Windows x64 machine code reads the result as int",
+    "return_basis": "the Linux machine code reads the result as int",
+    "result_use": {
+     "linux": "int",
+     "windows": "int"
+    },
     "params": [
      {
       "name": "app_ptr1",
@@ -1740,8 +1864,8 @@
    "type": {
     "method": "DCM2_application_frustum::pattern_2d_multipliers(void *, void *, void *, int *, int *)",
     "return": {
-     "source": "int",
-     "base": "int",
+     "source": "void",
+     "base": "void",
      "kind": "basic",
      "ptr": 0,
      "ref": false,
@@ -1750,7 +1874,11 @@
      "kind_basis": "C basic type",
      "weak": false
     },
-    "return_basis": "the type of the variable that holds the result",
+    "return_basis": "the library does not read the result (Linux and Windows machine code)",
+    "result_use": {
+     "linux": "unused",
+     "windows": "unused"
+    },
     "params": [
      {
       "name": "app_ptr1",
@@ -1843,6 +1971,10 @@
      "weak": false
     },
     "return_basis": "the type of the variable that holds the result",
+    "result_use": {
+     "linux": "int",
+     "windows": "int"
+    },
     "params": [
      {
       "name": "app_ptr1",
@@ -1935,6 +2067,10 @@
      "weak": false
     },
     "return_basis": "the type of the variable that holds the result",
+    "result_use": {
+     "linux": "int",
+     "windows": "int"
+    },
     "params": [
      {
       "name": "app_ptr",
@@ -1979,6 +2115,10 @@
      "weak": false
     },
     "return_basis": "the type of the variable that holds the result",
+    "result_use": {
+     "linux": "int",
+     "windows": "int"
+    },
     "params": [
      {
       "name": "app_ptr",
@@ -2023,6 +2163,10 @@
      "weak": false
     },
     "return_basis": "the type of the variable that holds the result",
+    "result_use": {
+     "linux": "int",
+     "windows": "int"
+    },
     "params": [
      {
       "name": "app_ptr1",
@@ -2091,6 +2235,10 @@
      "weak": false
     },
     "return_basis": "the type of the variable that holds the result",
+    "result_use": {
+     "linux": "int",
+     "windows": "int"
+    },
     "params": [
      {
       "name": "app_ptr",
@@ -2135,6 +2283,10 @@
      "weak": false
     },
     "return_basis": "the type of the variable that holds the result",
+    "result_use": {
+     "linux": "int",
+     "windows": "int"
+    },
     "params": [
      {
       "name": "app_ptr",
@@ -2179,6 +2331,10 @@
      "weak": false
     },
     "return_basis": "the type of the variable that holds the result",
+    "result_use": {
+     "linux": "int",
+     "windows": "int"
+    },
     "params": [
      {
       "name": "app_ptr",
@@ -2223,6 +2379,10 @@
      "weak": false
     },
     "return_basis": "the type of the variable that holds the result",
+    "result_use": {
+     "linux": "int",
+     "windows": "int"
+    },
     "params": [
      {
       "name": "app_ptr",
@@ -2266,7 +2426,11 @@
      "kind_basis": "C basic type",
      "weak": false
     },
-    "return_basis": "the decompiler cast (weak)",
+    "return_basis": "the library does not read the result (Linux and Windows machine code)",
+    "result_use": {
+     "linux": "unused",
+     "windows": "unused"
+    },
     "params": [
      {
       "name": "app_ptr1",
@@ -2358,7 +2522,11 @@
      "kind_basis": "C basic type",
      "weak": false
     },
-    "return_basis": "the decompiler cast (weak)",
+    "return_basis": "the library does not read the result (Linux and Windows machine code)",
+    "result_use": {
+     "linux": "unused",
+     "windows": "unused"
+    },
     "params": [
      {
       "name": "app_ptr1",
@@ -2450,7 +2618,11 @@
      "kind_basis": "C basic type",
      "weak": false
     },
-    "return_basis": "the Windows x64 machine code reads the result as int",
+    "return_basis": "the Linux machine code reads the result as int",
+    "result_use": {
+     "linux": "int",
+     "windows": "int"
+    },
     "params": [
      {
       "name": "values",
@@ -2506,7 +2678,11 @@
      "kind_basis": "C basic type",
      "weak": false
     },
-    "return_basis": "the decompiler cast (weak)",
+    "return_basis": "the library does not read the result (Linux and Windows machine code)",
+    "result_use": {
+     "linux": "unused",
+     "windows": "unused"
+    },
     "params": [
      {
       "name": "value",
@@ -2552,8 +2728,8 @@
    "type": {
     "method": "DCM2_application_frustum::transform(DCM2_geometry const*, DCM2_transform_2d const&)",
     "return": {
-     "source": "int",
-     "base": "int",
+     "source": "void",
+     "base": "void",
      "kind": "basic",
      "ptr": 0,
      "ref": false,
@@ -2562,7 +2738,11 @@
      "kind_basis": "C basic type",
      "weak": false
     },
-    "return_basis": "the type of the variable that holds the result",
+    "return_basis": "the library does not read the result (Linux and Windows machine code)",
+    "result_use": {
+     "linux": "unused",
+     "windows": "unused"
+    },
     "params": [
      {
       "name": "values",
@@ -2618,7 +2798,11 @@
      "kind_basis": "C basic type",
      "weak": false
     },
-    "return_basis": "the decompiler cast (weak)",
+    "return_basis": "the library does not read the result (Linux and Windows machine code)",
+    "result_use": {
+     "linux": "unused",
+     "windows": "unused"
+    },
     "params": [
      {
       "name": "value",
@@ -2674,7 +2858,11 @@
      "kind_basis": "C basic type",
      "weak": false
     },
-    "return_basis": "the decompiler cast (weak)",
+    "return_basis": "the library does not read the result (Linux and Windows machine code)",
+    "result_use": {
+     "linux": "unused",
+     "windows": "unused"
+    },
     "params": [
      {
       "name": "value1",
@@ -2732,8 +2920,8 @@
    "type": {
     "method": "DCM2_application_frustum::set_radius(double, void *)",
     "return": {
-     "source": "int",
-     "base": "int",
+     "source": "void",
+     "base": "void",
      "kind": "basic",
      "ptr": 0,
      "ref": false,
@@ -2742,7 +2930,11 @@
      "kind_basis": "C basic type",
      "weak": false
     },
-    "return_basis": "the type of the variable that holds the result",
+    "return_basis": "the library does not read the result (Linux and Windows machine code)",
+    "result_use": {
+     "linux": "unused",
+     "windows": "unused"
+    },
     "params": [
      {
       "name": "value",
@@ -2788,8 +2980,8 @@
    "type": {
     "method": "DCM2_application_frustum::set_major_radius(double, void *)",
     "return": {
-     "source": "int",
-     "base": "int",
+     "source": "void",
+     "base": "void",
      "kind": "basic",
      "ptr": 0,
      "ref": false,
@@ -2798,7 +2990,11 @@
      "kind_basis": "C basic type",
      "weak": false
     },
-    "return_basis": "the type of the variable that holds the result",
+    "return_basis": "the library does not read the result (Linux and Windows machine code)",
+    "result_use": {
+     "linux": "unused",
+     "windows": "unused"
+    },
     "params": [
      {
       "name": "value",
@@ -2844,8 +3040,8 @@
    "type": {
     "method": "DCM2_application_frustum::set_minor_radius(double, void *)",
     "return": {
-     "source": "int",
-     "base": "int",
+     "source": "void",
+     "base": "void",
      "kind": "basic",
      "ptr": 0,
      "ref": false,
@@ -2854,7 +3050,11 @@
      "kind_basis": "C basic type",
      "weak": false
     },
-    "return_basis": "the type of the variable that holds the result",
+    "return_basis": "the library does not read the result (Linux and Windows machine code)",
+    "result_use": {
+     "linux": "unused",
+     "windows": "unused"
+    },
     "params": [
      {
       "name": "value",
@@ -2910,7 +3110,11 @@
      "kind_basis": "C basic type",
      "weak": false
     },
-    "return_basis": "the decompiler cast (weak)",
+    "return_basis": "the library does not read the result (Linux and Windows machine code)",
+    "result_use": {
+     "linux": "unused",
+     "windows": "unused"
+    },
     "params": [
      {
       "name": "g_node_status1",
@@ -2978,7 +3182,11 @@
      "kind_basis": "C basic type",
      "weak": false
     },
-    "return_basis": "the decompiler cast (weak)",
+    "return_basis": "the library does not read the result (Linux and Windows machine code)",
+    "result_use": {
+     "linux": "unused",
+     "windows": "unused"
+    },
     "params": [
      {
       "name": "n1",
@@ -3046,7 +3254,11 @@
      "kind_basis": "C basic type",
      "weak": false
     },
-    "return_basis": "the decompiler cast (weak)",
+    "return_basis": "the library does not read the result (Linux and Windows machine code)",
+    "result_use": {
+     "linux": "unused",
+     "windows": "unused"
+    },
     "params": [
      {
       "name": "d_node_status1",
@@ -3114,7 +3326,11 @@
      "kind_basis": "C basic type",
      "weak": false
     },
-    "return_basis": "the decompiler cast (weak)",
+    "return_basis": "the library does not read the result (Linux and Windows machine code)",
+    "result_use": {
+     "linux": "unused",
+     "windows": "unused"
+    },
     "params": [
      {
       "name": "app_ptr",
@@ -3158,7 +3374,11 @@
      "kind_basis": "C basic type",
      "weak": false
     },
-    "return_basis": "the decompiler cast (weak)",
+    "return_basis": "the library does not read the result (Linux and Windows machine code)",
+    "result_use": {
+     "linux": "unused",
+     "windows": "unused"
+    },
     "params": [
      {
       "name": "app_ptr",
@@ -3202,7 +3422,11 @@
      "kind_basis": "C basic type",
      "weak": false
     },
-    "return_basis": "the decompiler cast (weak)",
+    "return_basis": "the library does not read the result (Linux and Windows machine code)",
+    "result_use": {
+     "linux": "unused",
+     "windows": "unused"
+    },
     "params": [
      {
       "name": "app_ptr",
@@ -3258,7 +3482,11 @@
      "kind_basis": "C basic type",
      "weak": false
     },
-    "return_basis": "the decompiler cast (weak)",
+    "return_basis": "the library does not read the result (Linux and Windows machine code)",
+    "result_use": {
+     "linux": "unused",
+     "windows": "unused"
+    },
     "params": [
      {
       "name": "app_ptr",
@@ -3316,8 +3544,8 @@
    "type": {
     "method": "DCM2_application_frustum::size_transform(void *, double)",
     "return": {
-     "source": "int",
-     "base": "int",
+     "source": "void",
+     "base": "void",
      "kind": "basic",
      "ptr": 0,
      "ref": false,
@@ -3326,7 +3554,11 @@
      "kind_basis": "C basic type",
      "weak": false
     },
-    "return_basis": "the type of the variable that holds the result",
+    "return_basis": "the library does not read the result (Linux and Windows machine code)",
+    "result_use": {
+     "linux": "unused",
+     "windows": "unused"
+    },
     "params": [
      {
       "name": "app_ptr",
@@ -3382,7 +3614,11 @@
      "kind_basis": "C basic type",
      "weak": false
     },
-    "return_basis": "the decompiler cast (weak)",
+    "return_basis": "the library does not read the result (Linux and Windows machine code)",
+    "result_use": {
+     "linux": "unused",
+     "windows": "unused"
+    },
     "params": [
      {
       "name": "app_ptr1",
@@ -3450,7 +3686,11 @@
      "kind_basis": "C basic type",
      "weak": false
     },
-    "return_basis": "the decompiler cast (weak)",
+    "return_basis": "the library does not read the result (Linux and Windows machine code)",
+    "result_use": {
+     "linux": "unused",
+     "windows": "unused"
+    },
     "params": [
      {
       "name": "satisfied_status",
@@ -3506,7 +3746,11 @@
      "kind_basis": "C basic type",
      "weak": false
     },
-    "return_basis": "the decompiler cast (weak)",
+    "return_basis": "the library does not read the result (Linux and Windows machine code)",
+    "result_use": {
+     "linux": "unused",
+     "windows": "unused"
+    },
     "params": [
      {
       "name": "satisfied_status",
@@ -3562,7 +3806,11 @@
      "kind_basis": "C basic type",
      "weak": false
     },
-    "return_basis": "the decompiler cast (weak)",
+    "return_basis": "the library does not read the result (Linux and Windows machine code)",
+    "result_use": {
+     "linux": "unused",
+     "windows": "unused"
+    },
     "params": [
      {
       "name": "satisfied_status",
@@ -3618,7 +3866,11 @@
      "kind_basis": "C basic type",
      "weak": false
     },
-    "return_basis": "the Windows x64 machine code reads the result as int",
+    "return_basis": "the Linux machine code reads the result as int",
+    "result_use": {
+     "linux": "int",
+     "windows": "int"
+    },
     "params": [
      {
       "name": "values1",
@@ -3687,6 +3939,10 @@
      "weak": false
     },
     "return_basis": "the type of the variable that holds the result",
+    "result_use": {
+     "linux": "double",
+     "windows": "double"
+    },
     "params": [
      {
       "name": "app_ptr",
@@ -3720,8 +3976,8 @@
    "type": {
     "method": "DCM2_application_frustum::parametric_direction(double *, void *)",
     "return": {
-     "source": "int",
-     "base": "int",
+     "source": "void",
+     "base": "void",
      "kind": "basic",
      "ptr": 0,
      "ref": false,
@@ -3730,7 +3986,11 @@
      "kind_basis": "C basic type",
      "weak": false
     },
-    "return_basis": "the type of the variable that holds the result",
+    "return_basis": "the library does not read the result (Linux and Windows machine code)",
+    "result_use": {
+     "linux": "unused",
+     "windows": "unused"
+    },
     "params": [
      {
       "name": "values",
@@ -3775,8 +4035,8 @@
    "type": {
     "method": "DCM2_application_frustum::parametric_evaluator(double *, double *, double *, void *, double)",
     "return": {
-     "source": "int",
-     "base": "int",
+     "source": "void",
+     "base": "void",
      "kind": "basic",
      "ptr": 0,
      "ref": false,
@@ -3785,7 +4045,11 @@
      "kind_basis": "C basic type",
      "weak": false
     },
-    "return_basis": "the type of the variable that holds the result",
+    "return_basis": "the library does not read the result (Linux and Windows machine code)",
+    "result_use": {
+     "linux": "unused",
+     "windows": "unused"
+    },
     "params": [
      {
       "name": "values1",
@@ -3877,7 +4141,11 @@
      "kind_basis": "C basic type",
      "weak": false
     },
-    "return_basis": "the Windows x64 machine code reads the result as int",
+    "return_basis": "the Linux machine code reads the result as int",
+    "result_use": {
+     "linux": "int",
+     "windows": "int"
+    },
     "params": [
      {
       "name": "app_ptr",
@@ -3921,7 +4189,11 @@
      "kind_basis": "C basic type",
      "weak": false
     },
-    "return_basis": "the decompiler cast (weak)",
+    "return_basis": "the library does not read the result (Linux and Windows machine code)",
+    "result_use": {
+     "linux": "unused",
+     "windows": "unused"
+    },
     "params": [
      {
       "name": "values1",
@@ -4038,6 +4310,10 @@
      "weak": false
     },
     "return_basis": "the type of the variable that holds the result",
+    "result_use": {
+     "linux": "int",
+     "windows": "int"
+    },
     "params": [
      {
       "name": "app_ptr",
@@ -4082,6 +4358,10 @@
      "weak": false
     },
     "return_basis": "the type of the variable that holds the result",
+    "result_use": {
+     "linux": "int",
+     "windows": "int"
+    },
     "params": [
      {
       "name": "para_ext_type",
@@ -4163,8 +4443,8 @@
    "type": {
     "method": "DCM2_application_frustum::parametric_extension_parameters(double *, double *, void *, DCM_para_ext_end)",
     "return": {
-     "source": "int",
-     "base": "int",
+     "source": "void",
+     "base": "void",
      "kind": "basic",
      "ptr": 0,
      "ref": false,
@@ -4173,7 +4453,11 @@
      "kind_basis": "C basic type",
      "weak": false
     },
-    "return_basis": "the type of the variable that holds the result",
+    "return_basis": "the library does not read the result (Linux and Windows machine code)",
+    "result_use": {
+     "linux": "unused",
+     "windows": "unused"
+    },
     "params": [
      {
       "name": "values1",
@@ -4243,8 +4527,8 @@
    "type": {
     "method": "DCM2_application_frustum::parametric_extension_evaluator(double *, double *, double *, void *, double, DCM_para_ext_end)",
     "return": {
-     "source": "int",
-     "base": "int",
+     "source": "void",
+     "base": "void",
      "kind": "basic",
      "ptr": 0,
      "ref": false,
@@ -4253,7 +4537,11 @@
      "kind_basis": "C basic type",
      "weak": false
     },
-    "return_basis": "the type of the variable that holds the result",
+    "return_basis": "the library does not read the result (Linux and Windows machine code)",
+    "result_use": {
+     "linux": "unused",
+     "windows": "unused"
+    },
     "params": [
      {
       "name": "values1",
@@ -4347,8 +4635,8 @@
    "type": {
     "method": "DCM2_application_frustum::parametric_regenerate(void *)",
     "return": {
-     "source": "int",
-     "base": "int",
+     "source": "void",
+     "base": "void",
      "kind": "basic",
      "ptr": 0,
      "ref": false,
@@ -4357,7 +4645,11 @@
      "kind_basis": "C basic type",
      "weak": false
     },
-    "return_basis": "the type of the variable that holds the result",
+    "return_basis": "the library does not read the result (Linux and Windows machine code)",
+    "result_use": {
+     "linux": "unused",
+     "windows": "unused"
+    },
     "params": [
      {
       "name": "app_ptr",
@@ -4401,7 +4693,11 @@
      "kind_basis": "C basic type",
      "weak": false
     },
-    "return_basis": "the Windows x64 machine code reads the result as int",
+    "return_basis": "the Linux machine code reads the result as int",
+    "result_use": {
+     "linux": "int",
+     "windows": "int"
+    },
     "params": [
      {
       "name": "app_ptr",
@@ -4446,6 +4742,10 @@
      "weak": false
     },
     "return_basis": "the type of the variable that holds the result",
+    "result_use": {
+     "linux": "double",
+     "windows": "double"
+    },
     "params": [
      {
       "name": "app_ptr1",
@@ -4501,7 +4801,11 @@
      "kind_basis": "C basic type",
      "weak": false
     },
-    "return_basis": "the decompiler cast (weak)",
+    "return_basis": "the library does not read the result (Linux and Windows machine code)",
+    "result_use": {
+     "linux": "unused",
+     "windows": "unused"
+    },
     "params": [
      {
       "name": "app_ptr",
@@ -4558,6 +4862,10 @@
      "weak": false
     },
     "return_basis": "the type of the variable that holds the result",
+    "result_use": {
+     "linux": "int",
+     "windows": "int"
+    },
     "params": [
      {
       "name": "app_ptr1",
@@ -4627,8 +4935,8 @@
    "type": {
     "method": "DCM2_application_frustum::dimension_parameter_update(double, void *, void *)",
     "return": {
-     "source": "int",
-     "base": "int",
+     "source": "void",
+     "base": "void",
      "kind": "basic",
      "ptr": 0,
      "ref": false,
@@ -4637,7 +4945,11 @@
      "kind_basis": "C basic type",
      "weak": false
     },
-    "return_basis": "the type of the variable that holds the result",
+    "return_basis": "the library does not read the result (Linux and Windows machine code)",
+    "result_use": {
+     "linux": "unused",
+     "windows": "unused"
+    },
     "params": [
      {
       "name": "value",
@@ -4705,7 +5017,11 @@
      "kind_basis": "C basic type",
      "weak": false
     },
-    "return_basis": "the decompiler cast (weak)",
+    "return_basis": "the library does not read the result (Linux and Windows machine code)",
+    "result_use": {
+     "linux": "unused",
+     "windows": "unused"
+    },
     "params": [
      {
       "name": "app_ptr",
@@ -4761,7 +5077,11 @@
      "kind_basis": "C basic type",
      "weak": false
     },
-    "return_basis": "the decompiler cast (weak)",
+    "return_basis": "the library does not read the result (Linux and Windows machine code)",
+    "result_use": {
+     "linux": "unused",
+     "windows": "unused"
+    },
     "params": [
      {
       "name": "value",
@@ -4842,6 +5162,10 @@
      "weak": false
     },
     "return_basis": "the type of the variable that holds the result",
+    "result_use": {
+     "linux": "int",
+     "windows": "int"
+    },
     "params": [
      {
       "name": "app_ptr1",
@@ -4909,7 +5233,11 @@
      "kind_basis": "C basic type",
      "weak": false
     },
-    "return_basis": "the decompiler cast (weak)",
+    "return_basis": "the library does not read the result (Linux and Windows machine code)",
+    "result_use": {
+     "linux": "unused",
+     "windows": "unused"
+    },
     "params": [
      {
       "name": "g_node_status1",
@@ -4977,7 +5305,11 @@
      "kind_basis": "C basic type",
      "weak": false
     },
-    "return_basis": "the decompiler cast (weak)",
+    "return_basis": "the library does not read the result (Linux and Windows machine code)",
+    "result_use": {
+     "linux": "unused",
+     "windows": "unused"
+    },
     "params": [
      {
       "name": "app_ptr",
@@ -5033,7 +5365,11 @@
      "kind_basis": "C basic type",
      "weak": false
     },
-    "return_basis": "the decompiler cast (weak)",
+    "return_basis": "the library does not read the result (Linux and Windows machine code)",
+    "result_use": {
+     "linux": "unused",
+     "windows": "unused"
+    },
     "params": [
      {
       "name": "app_ptr",
@@ -5077,7 +5413,11 @@
      "kind_basis": "C basic type",
      "weak": false
     },
-    "return_basis": "the decompiler cast (weak)",
+    "return_basis": "the library does not read the result (Linux and Windows machine code)",
+    "result_use": {
+     "linux": "unused",
+     "windows": "unused"
+    },
     "params": [
      {
       "name": "app_ptr",
@@ -5121,7 +5461,11 @@
      "kind_basis": "C basic type",
      "weak": false
     },
-    "return_basis": "the decompiler cast (weak)",
+    "return_basis": "the library does not read the result (Linux and Windows machine code)",
+    "result_use": {
+     "linux": "unused",
+     "windows": "unused"
+    },
     "params": [
      {
       "name": "app_ptr",
@@ -5177,7 +5521,11 @@
      "kind_basis": "C basic type",
      "weak": false
     },
-    "return_basis": "the decompiler cast (weak)",
+    "return_basis": "the library does not read the result (Linux and Windows machine code)",
+    "result_use": {
+     "linux": "unused",
+     "windows": "unused"
+    },
     "params": [
      {
       "name": "app_ptr",
@@ -5222,6 +5570,10 @@
      "weak": false
     },
     "return_basis": "the type of the variable that holds the result",
+    "result_use": {
+     "linux": "int",
+     "windows": "int"
+    },
     "params": [
      {
       "name": "app_ptr1",
@@ -5278,6 +5630,10 @@
      "weak": false
     },
     "return_basis": "the type of the variable that holds the result",
+    "result_use": {
+     "linux": "double",
+     "windows": "double"
+    },
     "params": [
      {
       "name": "app_ptr1",
@@ -5323,8 +5679,8 @@
    "type": {
     "method": "DCM2_application_frustum::update_offset_data(void *, void *, DCM_offset_side, double, int)",
     "return": {
-     "source": "int",
-     "base": "int",
+     "source": "void",
+     "base": "void",
      "kind": "basic",
      "ptr": 0,
      "ref": false,
@@ -5333,7 +5689,11 @@
      "kind_basis": "C basic type",
      "weak": false
     },
-    "return_basis": "the type of the variable that holds the result",
+    "return_basis": "the library does not read the result (Linux and Windows machine code)",
+    "result_use": {
+     "linux": "unused",
+     "windows": "unused"
+    },
     "params": [
      {
       "name": "app_ptr1",
@@ -5426,6 +5786,10 @@
      "weak": false
     },
     "return_basis": "the type of the variable that holds the result",
+    "result_use": {
+     "linux": "double",
+     "windows": "double"
+    },
     "params": [
      {
       "name": "app_ptr",
@@ -5470,6 +5834,10 @@
      "weak": false
     },
     "return_basis": "the type of the variable that holds the result",
+    "result_use": {
+     "linux": "int",
+     "windows": "int"
+    },
     "params": [
      {
       "name": "app_ptr",
@@ -5514,6 +5882,10 @@
      "weak": false
     },
     "return_basis": "the type of the variable that holds the result",
+    "result_use": {
+     "linux": "int",
+     "windows": "int"
+    },
     "params": [
      {
       "name": "app_ptr",
@@ -5559,8 +5931,8 @@
    "type": {
     "method": "DCM2_application_frustum::variable_new_value(double, void *)",
     "return": {
-     "source": "int",
-     "base": "int",
+     "source": "void",
+     "base": "void",
      "kind": "basic",
      "ptr": 0,
      "ref": false,
@@ -5569,7 +5941,11 @@
      "kind_basis": "C basic type",
      "weak": false
     },
-    "return_basis": "the type of the variable that holds the result",
+    "return_basis": "the library does not read the result (Linux and Windows machine code)",
+    "result_use": {
+     "linux": "unused",
+     "windows": "unused"
+    },
     "params": [
      {
       "name": "value",
@@ -5626,6 +6002,10 @@
      "weak": false
     },
     "return_basis": "the type of the variable that holds the result",
+    "result_use": {
+     "linux": "int",
+     "windows": "int"
+    },
     "params": [
      {
       "name": "app_ptr",
@@ -5670,6 +6050,10 @@
      "weak": false
     },
     "return_basis": "the type of the variable that holds the result",
+    "result_use": {
+     "linux": "double",
+     "windows": "double"
+    },
     "params": [
      {
       "name": "app_ptr",
@@ -5714,6 +6098,10 @@
      "weak": false
     },
     "return_basis": "the type of the variable that holds the result",
+    "result_use": {
+     "linux": "double",
+     "windows": "double"
+    },
     "params": [
      {
       "name": "app_ptr1",
@@ -5782,6 +6170,10 @@
      "weak": false
     },
     "return_basis": "the type of the variable that holds the result",
+    "result_use": {
+     "linux": "int",
+     "windows": "int"
+    },
     "params": [
      {
       "name": "app_ptr",
@@ -5838,6 +6230,10 @@
      "weak": false
     },
     "return_basis": "the type of the variable that holds the result",
+    "result_use": {
+     "linux": "int",
+     "windows": "int"
+    },
     "params": [
      {
       "name": "app_ptr1",
@@ -5918,6 +6314,10 @@
      "weak": false
     },
     "return_basis": "the type of the variable that holds the result",
+    "result_use": {
+     "linux": "int",
+     "windows": "int"
+    },
     "params": [
      {
       "name": "app_ptr1",
@@ -5997,7 +6397,11 @@
      "kind_basis": "C basic type",
      "weak": false
     },
-    "return_basis": "the Windows x64 machine code reads the result as int",
+    "return_basis": "the Linux machine code reads the result as int",
+    "result_use": {
+     "linux": "int",
+     "windows": "int"
+    },
     "params": [
      {
       "name": "values",
@@ -6053,7 +6457,11 @@
      "kind_basis": "C basic type",
      "weak": false
     },
-    "return_basis": "the Windows x64 machine code reads the result as int",
+    "return_basis": "the Linux machine code reads the result as int",
+    "result_use": {
+     "linux": "int",
+     "windows": "int"
+    },
     "params": [
      {
       "name": "values",
@@ -6109,7 +6517,11 @@
      "kind_basis": "C basic type",
      "weak": false
     },
-    "return_basis": "the decompiler cast (weak)",
+    "return_basis": "the library does not read the result (Linux and Windows machine code)",
+    "result_use": {
+     "linux": "unused",
+     "windows": "unused"
+    },
     "params": [
      {
       "name": "g_node_status1",
@@ -6177,7 +6589,11 @@
      "kind_basis": "C basic type",
      "weak": false
     },
-    "return_basis": "the decompiler cast (weak)",
+    "return_basis": "the library does not read the result (Linux and Windows machine code)",
+    "result_use": {
+     "linux": "unused",
+     "windows": "unused"
+    },
     "params": [
      {
       "name": "d_node_status1",
@@ -6245,7 +6661,11 @@
      "kind_basis": "C basic type",
      "weak": false
     },
-    "return_basis": "the Windows x64 machine code reads the result as double",
+    "return_basis": "the Linux machine code reads the result as double",
+    "result_use": {
+     "linux": "double",
+     "windows": "double"
+    },
     "params": [
      {
       "name": "d_type",
@@ -6373,7 +6793,11 @@
      "kind_basis": "C basic type",
      "weak": false
     },
-    "return_basis": "the Windows x64 machine code reads the result as double",
+    "return_basis": "the Linux machine code reads the result as double",
+    "result_use": {
+     "linux": "double",
+     "windows": "double"
+    },
     "params": [
      {
       "name": "directed_type",
@@ -6525,7 +6949,11 @@
      "kind_basis": "C basic type",
      "weak": false
     },
-    "return_basis": "the decompiler cast (weak)",
+    "return_basis": "the library does not read the result (Linux and Windows machine code)",
+    "result_use": {
+     "linux": "unused",
+     "windows": "unused"
+    },
     "params": [
      {
       "name": "d_type",
@@ -6667,8 +7095,8 @@
    "type": {
     "method": "DCM2_application_frustum::automatic_dir_dimension(DCM_directed_type, double, void *, void *, void *, void *, double *, void *, void *, double *, double *, double, double)",
     "return": {
-     "source": "int",
-     "base": "int",
+     "source": "void",
+     "base": "void",
      "kind": "basic",
      "ptr": 0,
      "ref": false,
@@ -6677,7 +7105,11 @@
      "kind_basis": "C basic type",
      "weak": false
     },
-    "return_basis": "the type of the variable that holds the result",
+    "return_basis": "the library does not read the result (Linux and Windows machine code)",
+    "result_use": {
+     "linux": "unused",
+     "windows": "unused"
+    },
     "params": [
      {
       "name": "directed_type",
@@ -6865,7 +7297,11 @@
      "kind_basis": "C basic type",
      "weak": false
     },
-    "return_basis": "the Windows x64 machine code reads the result as double",
+    "return_basis": "the Linux machine code reads the result as double",
+    "result_use": {
+     "linux": "double",
+     "windows": "double"
+    },
     "params": [
      {
       "name": "d_type",
@@ -7006,6 +7442,10 @@
      "weak": false
     },
     "return_basis": "the type of the variable that holds the result",
+    "result_use": {
+     "linux": "double",
+     "windows": "double"
+    },
     "params": [
      {
       "name": "d_type",
@@ -7111,8 +7551,8 @@
    "type": {
     "method": "DCM2_application_frustum::automatic_class(DCM_d_type, int, void **, void **)",
     "return": {
-     "source": "int",
-     "base": "int",
+     "source": "void",
+     "base": "void",
      "kind": "basic",
      "ptr": 0,
      "ref": false,
@@ -7121,7 +7561,11 @@
      "kind_basis": "C basic type",
      "weak": false
     },
-    "return_basis": "the type of the variable that holds the result",
+    "return_basis": "the library does not read the result (Linux and Windows machine code)",
+    "result_use": {
+     "linux": "unused",
+     "windows": "unused"
+    },
     "params": [
      {
       "name": "d_type",
@@ -7201,7 +7645,11 @@
      "kind_basis": "C basic type",
      "weak": false
     },
-    "return_basis": "the decompiler cast (weak)",
+    "return_basis": "the library does not read the result (Linux and Windows machine code)",
+    "result_use": {
+     "linux": "unused",
+     "windows": "unused"
+    },
     "params": [
      {
       "name": "d_type",
@@ -7341,7 +7789,11 @@
      "kind_basis": "C basic type",
      "weak": false
     },
-    "return_basis": "the decompiler cast (weak)",
+    "return_basis": "the library does not read the result (Linux and Windows machine code)",
+    "result_use": {
+     "linux": "unused",
+     "windows": "unused"
+    },
     "params": [
      {
       "name": "d_type",
@@ -7447,8 +7899,8 @@
    "type": {
     "method": "DCM2_application_frustum::deduced_class(DCM_d_type, int, void **, void **)",
     "return": {
-     "source": "int",
-     "base": "int",
+     "source": "void",
+     "base": "void",
      "kind": "basic",
      "ptr": 0,
      "ref": false,
@@ -7457,7 +7909,11 @@
      "kind_basis": "C basic type",
      "weak": false
     },
-    "return_basis": "the type of the variable that holds the result",
+    "return_basis": "the library does not read the result (Linux and Windows machine code)",
+    "result_use": {
+     "linux": "unused",
+     "windows": "unused"
+    },
     "params": [
      {
       "name": "d_type",
@@ -7527,8 +7983,8 @@
    "type": {
     "method": "DCM2_application_frustum::deduced_constraint(DCM_d_type, void *, void *, void *, void *, void *, void *, double *, double *, double, double)",
     "return": {
-     "source": "int",
-     "base": "int",
+     "source": "void",
+     "base": "void",
      "kind": "basic",
      "ptr": 0,
      "ref": false,
@@ -7537,7 +7993,11 @@
      "kind_basis": "C basic type",
      "weak": false
     },
-    "return_basis": "the type of the variable that holds the result",
+    "return_basis": "the library does not read the result (Linux and Windows machine code)",
+    "result_use": {
+     "linux": "unused",
+     "windows": "unused"
+    },
     "params": [
      {
       "name": "d_type",
@@ -7691,8 +8151,8 @@
    "type": {
     "method": "DCM2_application_frustum::deduced_constraint4(DCM_d_type, void *, void *, void *, void *, void *, void *, void *, void *)",
     "return": {
-     "source": "int",
-     "base": "int",
+     "source": "void",
+     "base": "void",
      "kind": "basic",
      "ptr": 0,
      "ref": false,
@@ -7701,7 +8161,11 @@
      "kind_basis": "C basic type",
      "weak": false
     },
-    "return_basis": "the type of the variable that holds the result",
+    "return_basis": "the library does not read the result (Linux and Windows machine code)",
+    "result_use": {
+     "linux": "unused",
+     "windows": "unused"
+    },
     "params": [
      {
       "name": "d_type",
@@ -7841,6 +8305,10 @@
      "weak": true
     },
     "return_basis": "the decompiler prototype of the default function (weak)",
+    "result_use": {
+     "linux": null,
+     "windows": null
+    },
     "params": [
      {
       "name": "app_ptr",
@@ -7884,7 +8352,11 @@
      "kind_basis": "C basic type",
      "weak": false
     },
-    "return_basis": "the Windows x64 machine code reads the result as int",
+    "return_basis": "the Linux machine code reads the result as int",
+    "result_use": {
+     "linux": "int",
+     "windows": "int"
+    },
     "params": [],
     "params_basis": "the mangled name of the default function default_abort",
     "order_basis": "the mangled name gives the position order"
@@ -7915,7 +8387,11 @@
      "kind_basis": "C basic type",
      "weak": false
     },
-    "return_basis": "the decompiler cast (weak)",
+    "return_basis": "the library does not read the result (Linux and Windows machine code)",
+    "result_use": {
+     "linux": "unused",
+     "windows": "unused"
+    },
     "params": [
      {
       "name": "node_type",
@@ -7969,7 +8445,7 @@
     "journal writer": "run_multiple_tasks",
     "method text": "run_multiple_tasks"
    },
-   "default": null,
+   "default": "singlethread_run_multiple_tasks",
    "type": {
     "method": "DCM2_application_frustum::run_multiple_tasks(int, void *)",
     "return": {
@@ -7984,6 +8460,10 @@
      "weak": false
     },
     "return_basis": "the type of the variable that holds the result",
+    "result_use": {
+     "linux": "int",
+     "windows": "int"
+    },
     "params": [
      {
       "name": "app_ptr1",
@@ -7999,15 +8479,15 @@
      },
      {
       "name": "n",
-      "source": "signed __int32",
+      "source": "int",
       "base": "int",
       "kind": "basic",
       "ptr": 0,
       "ref": false,
       "const": false,
       "array": null,
-      "kind_basis": "generic decompiler type",
-      "weak": true
+      "kind_basis": "C basic type",
+      "weak": false
      },
      {
       "name": "app_ptr2",
@@ -8022,8 +8502,8 @@
       "weak": false
      }
     ],
-    "params_basis": "the decompiler cast of the callback (weak)",
-    "order_basis": "single class: the System V order is the position order"
+    "params_basis": "the mangled name of the default function singlethread_run_multiple_tasks",
+    "order_basis": "the mangled name gives the position order"
    },
    "notes": []
   },
@@ -8051,6 +8531,10 @@
      "weak": false
     },
     "return_basis": "the decompiler prototype of the default function (weak)",
+    "result_use": {
+     "linux": null,
+     "windows": null
+    },
     "params": [
      {
       "name": "app_ptr",
@@ -8130,7 +8614,11 @@
      "kind_basis": "C basic type",
      "weak": false
     },
-    "return_basis": "the decompiler cast (weak)",
+    "return_basis": "the library does not read the result (Linux and Windows machine code)",
+    "result_use": {
+     "linux": "unused",
+     "windows": "unused"
+    },
     "params": [
      {
       "name": "debug_message_type",

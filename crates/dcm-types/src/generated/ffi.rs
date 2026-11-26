@@ -329,6 +329,8 @@ pub struct DCM_d_type(pub core::ffi::c_int);
 impl DCM_d_type {
     /// `DCM_DISTANCE` = 0
     pub const DCM_DISTANCE: Self = Self(0);
+    /// `DCM_ANGLE` = 1
+    pub const DCM_ANGLE: Self = Self(1);
     /// `DCM_CONCENTRIC` = 2
     pub const DCM_CONCENTRIC: Self = Self(2);
     /// `DCM_RADIUS` = 3
@@ -1113,6 +1115,21 @@ impl DCM_satisfied_status {
     /// `DCM_SS_NOT_CHECKED` = 5
     pub const DCM_SS_NOT_CHECKED: Self = Self(5);
 }
+/// The C enum `DCM_scaling_centre_return`: a 4-byte integer.
+///
+/// - Kind: the Linux script took the 4-byte value for an enum
+/// - Members: the results of the library's enum_to_string function for this type. The list can be incomplete
+#[repr(transparent)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
+pub struct DCM_scaling_centre_return(pub core::ffi::c_int);
+impl DCM_scaling_centre_return {
+    /// `DCM_SCALING_CENTRE_ORIGIN` = 0
+    pub const DCM_SCALING_CENTRE_ORIGIN: Self = Self(0);
+    /// `DCM_SCALING_CENTRE_DEFAULT` = 1
+    pub const DCM_SCALING_CENTRE_DEFAULT: Self = Self(1);
+    /// `DCM_SCALING_CENTRE_SPECIFIED` = 2
+    pub const DCM_SCALING_CENTRE_SPECIFIED: Self = Self(2);
+}
 /// The C enum `DCM_scaling_direction_return`: a 4-byte integer.
 ///
 /// - Kind: the Linux script took the 4-byte value for an enum
@@ -1396,7 +1413,37 @@ pub struct DCM_autodim_options {
 }
 /// The C struct `DCM_bs_data`. Only pointers to it go through the interface.
 ///
-/// Layout: the layout is not recovered.
+/// Layout: the journal writer operator<<(D3U_journal&, DCM_bs_data const&) at 0x669930 reads these offsets. The names follow the order of the bits of DCM_bs_data_mask (interpretation). The size is 184 bytes or more.
+///
+/// The known byte offsets of the fields (the types are not known):
+///
+/// - 0: `mask`
+/// - 4: `mask2`
+/// - 8: `rigidity`
+/// - 12: `periodicity`
+/// - 16: `rationality`
+/// - 20: `dependence`
+/// - 24: `solving_mode`
+/// - 28: `parameterisation`
+/// - 32: `degree`
+/// - 40: `knots`
+/// - 48: `cp_n`
+/// - 56: `cp_g_nodes`
+/// - 64: `cp_vectors`
+/// - 72: `cp_weights`
+/// - 80: `cp_freedoms`
+/// - 88: `interp_n`
+/// - 96: `interp_g_nodes`
+/// - 104: `interp_v_nodes`
+/// - 112: `interp_vectors`
+/// - 120: `interp_parameters`
+/// - 128: `interp_types`
+/// - 136: `interp_weights`
+/// - 144: `interp_durations`
+/// - 152: `interp_statuses`
+/// - 160: `con_bal`
+/// - 168: `d_statuses`
+/// - 176: `scale_direction`
 #[repr(C)]
 pub struct DCM_bs_data {
     _data: [u8; 0],
@@ -1404,7 +1451,23 @@ pub struct DCM_bs_data {
 }
 /// The C struct `DCM_conic_data`. Only pointers to it go through the interface.
 ///
-/// Layout: the layout is not recovered.
+/// Layout: the journal writer operator<<(D3U_journal&, DCM_conic_data const&) at 0x66a7b0 reads these offsets. The names are an interpretation. The size is 112 bytes or more.
+///
+/// The known byte offsets of the fields (the types are not known):
+///
+/// - 0: `mask`
+/// - 4: `mask2`
+/// - 8: `type`
+/// - 12: `shape`
+/// - 16: `rigidity`
+/// - 24: `rho`
+/// - 32: `cp_n`
+/// - 40: `cp_g_nodes`
+/// - 48: `cp_vectors`
+/// - 56: `axis_direction`
+/// - 72: `eccentricity`
+/// - 80: `near_vertex`
+/// - 96: `near_focus`
 #[repr(C)]
 pub struct DCM_conic_data {
     _data: [u8; 0],
@@ -1500,29 +1563,26 @@ pub struct DCM_frustum_functions {
     ///
     /// - Arguments: the mangled name of the frustum method, which has the same argument classes
     /// - Order: single class: the System V order is the position order
-    /// - Return: the type of the variable that holds the result
-    pub point_point:
-        Option<unsafe extern "C" fn(values: *mut f64, app_ptr: *mut core::ffi::c_void) -> core::ffi::c_int>,
+    /// - Return: the library does not read the result (Linux and Windows machine code)
+    pub point_point: Option<unsafe extern "C" fn(values: *mut f64, app_ptr: *mut core::ffi::c_void)>,
     /// `DCM_line_point`: offset 16.
     ///
     /// - Arguments: the mangled name of the frustum method, which has the same argument classes
     /// - Order: single class: the System V order is the position order
-    /// - Return: the type of the variable that holds the result
-    pub line_point: Option<unsafe extern "C" fn(values: *mut f64, app_ptr: *mut core::ffi::c_void) -> core::ffi::c_int>,
+    /// - Return: the library does not read the result (Linux and Windows machine code)
+    pub line_point: Option<unsafe extern "C" fn(values: *mut f64, app_ptr: *mut core::ffi::c_void)>,
     /// `DCM_line_direction`: offset 24.
     ///
     /// - Arguments: the mangled name of the frustum method, which has the same argument classes
     /// - Order: single class: the System V order is the position order
-    /// - Return: the type of the variable that holds the result
-    pub line_direction:
-        Option<unsafe extern "C" fn(values: *mut f64, app_ptr: *mut core::ffi::c_void) -> core::ffi::c_int>,
+    /// - Return: the library does not read the result (Linux and Windows machine code)
+    pub line_direction: Option<unsafe extern "C" fn(values: *mut f64, app_ptr: *mut core::ffi::c_void)>,
     /// `DCM_circle_center`: offset 32.
     ///
     /// - Arguments: the mangled name of the frustum method, which has the same argument classes
     /// - Order: single class: the System V order is the position order
-    /// - Return: the type of the variable that holds the result
-    pub circle_center:
-        Option<unsafe extern "C" fn(values: *mut f64, app_ptr: *mut core::ffi::c_void) -> core::ffi::c_int>,
+    /// - Return: the library does not read the result (Linux and Windows machine code)
+    pub circle_center: Option<unsafe extern "C" fn(values: *mut f64, app_ptr: *mut core::ffi::c_void)>,
     /// `DCM_circle_radius`: offset 40.
     ///
     /// - Arguments: the mangled name of the frustum method, which has the same argument classes
@@ -1533,16 +1593,14 @@ pub struct DCM_frustum_functions {
     ///
     /// - Arguments: the mangled name of the frustum method, which has the same argument classes
     /// - Order: single class: the System V order is the position order
-    /// - Return: the type of the variable that holds the result
-    pub ellipse_center:
-        Option<unsafe extern "C" fn(values: *mut f64, app_ptr: *mut core::ffi::c_void) -> core::ffi::c_int>,
+    /// - Return: the library does not read the result (Linux and Windows machine code)
+    pub ellipse_center: Option<unsafe extern "C" fn(values: *mut f64, app_ptr: *mut core::ffi::c_void)>,
     /// `DCM_ellipse_direction`: offset 56.
     ///
     /// - Arguments: the mangled name of the frustum method, which has the same argument classes
     /// - Order: single class: the System V order is the position order
-    /// - Return: the type of the variable that holds the result
-    pub ellipse_direction:
-        Option<unsafe extern "C" fn(values: *mut f64, app_ptr: *mut core::ffi::c_void) -> core::ffi::c_int>,
+    /// - Return: the library does not read the result (Linux and Windows machine code)
+    pub ellipse_direction: Option<unsafe extern "C" fn(values: *mut f64, app_ptr: *mut core::ffi::c_void)>,
     /// `DCM_ellipse_major_radius`: offset 64.
     ///
     /// - Arguments: the mangled name of the frustum method, which has the same argument classes
@@ -1591,13 +1649,13 @@ pub struct DCM_frustum_functions {
     ///
     /// - Arguments: the mangled name of the default function default_scaling_centre
     /// - Order: the mangled name gives the position order
-    /// - Return: the decompiler prototype of the default function (weak)
+    /// - Return: get_scaling_centre (0x550940) writes the result to the journal as DCM_SCALING_CENTRE_DEFAULT or DCM_SCALING_CENTRE_SPECIFIED
     /// - Default of the library: `default_scaling_centre`
     pub scaling_centre: Option<
         unsafe extern "C" fn(
             app_ptr: *mut core::ffi::c_void,
             app_ptrs: *mut *mut core::ffi::c_void,
-        ) -> core::ffi::c_longlong,
+        ) -> DCM_scaling_centre_return,
     >,
     /// `DCM_scale_direction`: offset 120.
     ///
@@ -1754,7 +1812,7 @@ pub struct DCM_frustum_functions {
     ///
     /// - Arguments: the mangled name of the frustum method, which has the same argument classes
     /// - Order: single class: the System V order is the position order
-    /// - Return: the Windows x64 machine code reads the result as int
+    /// - Return: the Linux machine code reads the result as int
     pub pattern_multiplier: Option<
         unsafe extern "C" fn(
             app_ptr1: *mut core::ffi::c_void,
@@ -1766,7 +1824,7 @@ pub struct DCM_frustum_functions {
     ///
     /// - Arguments: the mangled name of the frustum method, which has the same argument classes
     /// - Order: single class: the System V order is the position order
-    /// - Return: the type of the variable that holds the result
+    /// - Return: the library does not read the result (Linux and Windows machine code)
     pub pattern_2d_multipliers: Option<
         unsafe extern "C" fn(
             app_ptr1: *mut core::ffi::c_void,
@@ -1774,7 +1832,7 @@ pub struct DCM_frustum_functions {
             app_ptr3: *mut core::ffi::c_void,
             counts1: *mut core::ffi::c_int,
             counts2: *mut core::ffi::c_int,
-        ) -> core::ffi::c_int,
+        ),
     >,
     /// `DCM_resolve_zero_diamond`: offset 256.
     ///
@@ -1851,7 +1909,7 @@ pub struct DCM_frustum_functions {
     ///
     /// - Arguments: the mangled name of the default function default_half_space
     /// - Order: the mangled name gives the position order
-    /// - Return: the decompiler cast (weak)
+    /// - Return: the library does not read the result (Linux and Windows machine code)
     /// - Default of the library: `default_half_space`
     pub dimension_half_space: Option<
         unsafe extern "C" fn(
@@ -1866,7 +1924,7 @@ pub struct DCM_frustum_functions {
     ///
     /// - Arguments: the mangled name of the default function default_half_space
     /// - Order: the mangled name gives the position order
-    /// - Return: the decompiler cast (weak)
+    /// - Return: the library does not read the result (Linux and Windows machine code)
     /// - Default of the library: `default_half_space`
     pub equal_distance_half_space: Option<
         unsafe extern "C" fn(
@@ -1881,7 +1939,7 @@ pub struct DCM_frustum_functions {
     ///
     /// - Arguments: the mangled name of the default function default_winding_angle_start_value
     /// - Order: the mangled name gives the position order
-    /// - Return: the Windows x64 machine code reads the result as int
+    /// - Return: the Linux machine code reads the result as int
     /// - Default of the library: `default_winding_angle_start_value`
     pub winding_angle_start_value:
         Option<unsafe extern "C" fn(values: *mut f64, app_ptr: *mut core::ffi::c_void) -> core::ffi::c_int>,
@@ -1889,52 +1947,52 @@ pub struct DCM_frustum_functions {
     ///
     /// - Arguments: the mangled name of the default function default_winding_angle_new_value
     /// - Order: the mangled name gives the position order
-    /// - Return: the decompiler cast (weak)
+    /// - Return: the library does not read the result (Linux and Windows machine code)
     /// - Default of the library: `default_winding_angle_new_value`
     pub winding_angle_new_value: Option<unsafe extern "C" fn(value: f64, app_ptr: *mut core::ffi::c_void)>,
     /// `DCM_transform`: offset 352.
     ///
     /// - Arguments: the decompiler cast of the callback (weak)
     /// - Order: single class: the System V order is the position order
-    /// - Return: the type of the variable that holds the result
-    pub transform: Option<unsafe extern "C" fn(values: *mut f64, app_ptr: *mut core::ffi::c_void) -> core::ffi::c_int>,
+    /// - Return: the library does not read the result (Linux and Windows machine code)
+    pub transform: Option<unsafe extern "C" fn(values: *mut f64, app_ptr: *mut core::ffi::c_void)>,
     /// `DCM_scale_transform`: offset 360.
     ///
     /// - Arguments: the mangled name of the default function default_scale_transform
     /// - Order: the mangled name gives the position order
-    /// - Return: the decompiler cast (weak)
+    /// - Return: the library does not read the result (Linux and Windows machine code)
     /// - Default of the library: `default_scale_transform`
     pub scale_transform: Option<unsafe extern "C" fn(value: f64, app_ptr: *mut core::ffi::c_void)>,
     /// `DCM_bi_scale_transform`: offset 368.
     ///
     /// - Arguments: the mangled name of the default function default_bi_scale_transform
     /// - Order: the mangled name gives the position order
-    /// - Return: the decompiler cast (weak)
+    /// - Return: the library does not read the result (Linux and Windows machine code)
     /// - Default of the library: `default_bi_scale_transform`
     pub bi_scale_transform: Option<unsafe extern "C" fn(value1: f64, value2: f64, app_ptr: *mut core::ffi::c_void)>,
     /// `DCM_set_radius`: offset 376.
     ///
     /// - Arguments: the mangled name of the frustum method, which has the same argument classes
     /// - Order: the Windows x64 machine code at the call, because Windows uses the position order
-    /// - Return: the type of the variable that holds the result
-    pub set_radius: Option<unsafe extern "C" fn(value: f64, app_ptr: *mut core::ffi::c_void) -> core::ffi::c_int>,
+    /// - Return: the library does not read the result (Linux and Windows machine code)
+    pub set_radius: Option<unsafe extern "C" fn(value: f64, app_ptr: *mut core::ffi::c_void)>,
     /// `DCM_set_major_radius`: offset 384.
     ///
     /// - Arguments: the mangled name of the frustum method, which has the same argument classes
     /// - Order: the Windows x64 machine code at the call, because Windows uses the position order
-    /// - Return: the type of the variable that holds the result
-    pub set_major_radius: Option<unsafe extern "C" fn(value: f64, app_ptr: *mut core::ffi::c_void) -> core::ffi::c_int>,
+    /// - Return: the library does not read the result (Linux and Windows machine code)
+    pub set_major_radius: Option<unsafe extern "C" fn(value: f64, app_ptr: *mut core::ffi::c_void)>,
     /// `DCM_set_minor_radius`: offset 392.
     ///
     /// - Arguments: the mangled name of the frustum method, which has the same argument classes
     /// - Order: the Windows x64 machine code at the call, because Windows uses the position order
-    /// - Return: the type of the variable that holds the result
-    pub set_minor_radius: Option<unsafe extern "C" fn(value: f64, app_ptr: *mut core::ffi::c_void) -> core::ffi::c_int>,
+    /// - Return: the library does not read the result (Linux and Windows machine code)
+    pub set_minor_radius: Option<unsafe extern "C" fn(value: f64, app_ptr: *mut core::ffi::c_void)>,
     /// `DCM_g_status`: offset 400.
     ///
     /// - Arguments: the mangled name of the default function default_g_status
     /// - Order: the mangled name gives the position order
-    /// - Return: the decompiler cast (weak)
+    /// - Return: the library does not read the result (Linux and Windows machine code)
     /// - Default of the library: `default_g_status`
     pub g_status: Option<
         unsafe extern "C" fn(
@@ -1947,7 +2005,7 @@ pub struct DCM_frustum_functions {
     ///
     /// - Arguments: the mangled name of the default function default_new_underdefined_status
     /// - Order: the mangled name gives the position order
-    /// - Return: the decompiler cast (weak)
+    /// - Return: the library does not read the result (Linux and Windows machine code)
     /// - Default of the library: `default_new_underdefined_status`
     pub new_underdefined_status:
         Option<unsafe extern "C" fn(n1: core::ffi::c_int, n2: core::ffi::c_int, app_ptr: *mut core::ffi::c_void)>,
@@ -1955,7 +2013,7 @@ pub struct DCM_frustum_functions {
     ///
     /// - Arguments: the mangled name of the default function default_d_status
     /// - Order: the mangled name gives the position order
-    /// - Return: the decompiler cast (weak)
+    /// - Return: the library does not read the result (Linux and Windows machine code)
     /// - Default of the library: `default_d_status`
     pub d_status: Option<
         unsafe extern "C" fn(
@@ -1968,28 +2026,28 @@ pub struct DCM_frustum_functions {
     ///
     /// - Arguments: the mangled name of the default function default_circle_inverted
     /// - Order: the mangled name gives the position order
-    /// - Return: the decompiler cast (weak)
+    /// - Return: the library does not read the result (Linux and Windows machine code)
     /// - Default of the library: `default_circle_inverted`
     pub circle_inverted: Option<unsafe extern "C" fn(app_ptr: *mut core::ffi::c_void)>,
     /// `DCM_circle_just_inverted`: offset 432.
     ///
     /// - Arguments: the mangled name of the default function default_circle_just_inverted
     /// - Order: the mangled name gives the position order
-    /// - Return: the decompiler cast (weak)
+    /// - Return: the library does not read the result (Linux and Windows machine code)
     /// - Default of the library: `default_circle_just_inverted`
     pub circle_just_inverted: Option<unsafe extern "C" fn(app_ptr: *mut core::ffi::c_void)>,
     /// `DCM_pattern_value_update`: offset 440.
     ///
     /// - Arguments: the mangled name of the default function default_pattern_value_update
     /// - Order: the mangled name gives the position order
-    /// - Return: the decompiler cast (weak)
+    /// - Return: the library does not read the result (Linux and Windows machine code)
     /// - Default of the library: `default_pattern_value_update`
     pub pattern_value_update: Option<unsafe extern "C" fn(app_ptr: *mut core::ffi::c_void, value: f64)>,
     /// `DCM_pattern_2d_value_update`: offset 448.
     ///
     /// - Arguments: the mangled name of the default function default_pattern_2d_value_update
     /// - Order: the mangled name gives the position order
-    /// - Return: the decompiler cast (weak)
+    /// - Return: the library does not read the result (Linux and Windows machine code)
     /// - Default of the library: `default_pattern_2d_value_update`
     pub pattern_2d_value_update:
         Option<unsafe extern "C" fn(app_ptr: *mut core::ffi::c_void, value1: f64, value2: f64)>,
@@ -1997,13 +2055,13 @@ pub struct DCM_frustum_functions {
     ///
     /// - Arguments: the mangled name of the frustum method, which has the same argument classes
     /// - Order: the Windows x64 machine code at the call, because Windows uses the position order
-    /// - Return: the type of the variable that holds the result
-    pub size_transform: Option<unsafe extern "C" fn(app_ptr: *mut core::ffi::c_void, value: f64) -> core::ffi::c_int>,
+    /// - Return: the library does not read the result (Linux and Windows machine code)
+    pub size_transform: Option<unsafe extern "C" fn(app_ptr: *mut core::ffi::c_void, value: f64)>,
     /// `DCM_update_copy_transform`: offset 464.
     ///
     /// - Arguments: the mangled name of the default function default_update_copy_transform
     /// - Order: the mangled name gives the position order
-    /// - Return: the decompiler cast (weak)
+    /// - Return: the library does not read the result (Linux and Windows machine code)
     /// - Default of the library: `default_update_copy_transform`
     pub update_copy_transform: Option<
         unsafe extern "C" fn(app_ptr1: *mut core::ffi::c_void, app_ptr2: *mut core::ffi::c_void, mat: *mut [f64; 3]),
@@ -2012,7 +2070,7 @@ pub struct DCM_frustum_functions {
     ///
     /// - Arguments: the mangled name of the default function default_d_satisfied_status
     /// - Order: the mangled name gives the position order
-    /// - Return: the decompiler cast (weak)
+    /// - Return: the library does not read the result (Linux and Windows machine code)
     /// - Default of the library: `default_d_satisfied_status`
     pub d_satisfied_status:
         Option<unsafe extern "C" fn(satisfied_status: DCM_satisfied_status, app_ptr: *mut core::ffi::c_void)>,
@@ -2020,7 +2078,7 @@ pub struct DCM_frustum_functions {
     ///
     /// - Arguments: the mangled name of the default function default_r_satisfied_status
     /// - Order: the mangled name gives the position order
-    /// - Return: the decompiler cast (weak)
+    /// - Return: the library does not read the result (Linux and Windows machine code)
     /// - Default of the library: `default_r_satisfied_status`
     pub r_satisfied_status:
         Option<unsafe extern "C" fn(satisfied_status: DCM_satisfied_status, app_ptr: *mut core::ffi::c_void)>,
@@ -2028,7 +2086,7 @@ pub struct DCM_frustum_functions {
     ///
     /// - Arguments: the mangled name of the default function default_e_satisfied_status
     /// - Order: the mangled name gives the position order
-    /// - Return: the decompiler cast (weak)
+    /// - Return: the library does not read the result (Linux and Windows machine code)
     /// - Default of the library: `default_e_satisfied_status`
     pub e_satisfied_status:
         Option<unsafe extern "C" fn(satisfied_status: DCM_satisfied_status, app_ptr: *mut core::ffi::c_void)>,
@@ -2036,7 +2094,7 @@ pub struct DCM_frustum_functions {
     ///
     /// - Arguments: the mangled name of the frustum method, which has the same argument classes
     /// - Order: single class: the System V order is the position order
-    /// - Return: the Windows x64 machine code reads the result as int
+    /// - Return: the Linux machine code reads the result as int
     pub parametric_limits: Option<
         unsafe extern "C" fn(values1: *mut f64, values2: *mut f64, app_ptr: *mut core::ffi::c_void) -> core::ffi::c_int,
     >,
@@ -2050,14 +2108,13 @@ pub struct DCM_frustum_functions {
     ///
     /// - Arguments: the mangled name of the frustum method, which has the same argument classes
     /// - Order: single class: the System V order is the position order
-    /// - Return: the type of the variable that holds the result
-    pub parametric_direction:
-        Option<unsafe extern "C" fn(values: *mut f64, app_ptr: *mut core::ffi::c_void) -> core::ffi::c_int>,
+    /// - Return: the library does not read the result (Linux and Windows machine code)
+    pub parametric_direction: Option<unsafe extern "C" fn(values: *mut f64, app_ptr: *mut core::ffi::c_void)>,
     /// `DCM_parametric_evaluator`: offset 520.
     ///
     /// - Arguments: the mangled name of the frustum method, which has the same argument classes
     /// - Order: the Windows x64 machine code at the call, because Windows uses the position order
-    /// - Return: the type of the variable that holds the result
+    /// - Return: the library does not read the result (Linux and Windows machine code)
     pub parametric_evaluator: Option<
         unsafe extern "C" fn(
             values1: *mut f64,
@@ -2065,20 +2122,20 @@ pub struct DCM_frustum_functions {
             values3: *mut f64,
             app_ptr: *mut core::ffi::c_void,
             value: f64,
-        ) -> core::ffi::c_int,
+        ),
     >,
     /// `DCM_parametric_n_discons`: offset 528.
     ///
     /// - Arguments: the mangled name of the default function default_parametric_n_discons
     /// - Order: the mangled name gives the position order
-    /// - Return: the Windows x64 machine code reads the result as int
+    /// - Return: the Linux machine code reads the result as int
     /// - Default of the library: `default_parametric_n_discons`
     pub parametric_n_discons: Option<unsafe extern "C" fn(app_ptr: *mut core::ffi::c_void) -> core::ffi::c_int>,
     /// `DCM_parametric_discon_data`: offset 536.
     ///
     /// - Arguments: the mangled name of the frustum method, which has the same argument classes
     /// - Order: single class: the System V order is the position order
-    /// - Return: the decompiler cast (weak)
+    /// - Return: the library does not read the result (Linux and Windows machine code)
     pub parametric_discon_data: Option<
         unsafe extern "C" fn(
             values1: *mut f64,
@@ -2116,20 +2173,20 @@ pub struct DCM_frustum_functions {
     ///
     /// - Arguments: the mangled name of the frustum method, which has the same argument classes
     /// - Order: single class: the System V order is the position order
-    /// - Return: the type of the variable that holds the result
+    /// - Return: the library does not read the result (Linux and Windows machine code)
     pub parametric_extension_parameters: Option<
         unsafe extern "C" fn(
             values1: *mut f64,
             values2: *mut f64,
             app_ptr: *mut core::ffi::c_void,
             para_ext_end: DCM_para_ext_end,
-        ) -> core::ffi::c_int,
+        ),
     >,
     /// `DCM_parametric_extension_evaluator`: offset 568.
     ///
     /// - Arguments: the mangled name of the frustum method, which has the same argument classes
     /// - Order: the Windows x64 machine code at the call, because Windows uses the position order
-    /// - Return: the type of the variable that holds the result
+    /// - Return: the library does not read the result (Linux and Windows machine code)
     pub parametric_extension_evaluator: Option<
         unsafe extern "C" fn(
             values1: *mut f64,
@@ -2138,19 +2195,19 @@ pub struct DCM_frustum_functions {
             app_ptr: *mut core::ffi::c_void,
             value: f64,
             para_ext_end: DCM_para_ext_end,
-        ) -> core::ffi::c_int,
+        ),
     >,
     /// `DCM_parametric_regenerate`: offset 576.
     ///
     /// - Arguments: the mangled name of the frustum method, which has the same argument classes
     /// - Order: single class: the System V order is the position order
-    /// - Return: the type of the variable that holds the result
-    pub parametric_regenerate: Option<unsafe extern "C" fn(app_ptr: *mut core::ffi::c_void) -> core::ffi::c_int>,
+    /// - Return: the library does not read the result (Linux and Windows machine code)
+    pub parametric_regenerate: Option<unsafe extern "C" fn(app_ptr: *mut core::ffi::c_void)>,
     /// `DCM_parametric_undo_regenerate`: offset 584.
     ///
     /// - Arguments: the mangled name of the default function default_parametric_undo_regenerate
     /// - Order: the mangled name gives the position order
-    /// - Return: the Windows x64 machine code reads the result as int
+    /// - Return: the Linux machine code reads the result as int
     /// - Default of the library: `default_parametric_undo_regenerate`
     pub parametric_undo_regenerate: Option<unsafe extern "C" fn(app_ptr: *mut core::ffi::c_void) -> core::ffi::c_int>,
     /// `DCM_dimension_parameter`: offset 592.
@@ -2164,7 +2221,7 @@ pub struct DCM_frustum_functions {
     ///
     /// - Arguments: the mangled name of the default function default_dimension_parameters
     /// - Order: the mangled name gives the position order
-    /// - Return: the decompiler cast (weak)
+    /// - Return: the library does not read the result (Linux and Windows machine code)
     /// - Default of the library: `default_dimension_parameters`
     pub dimension_parameters: Option<unsafe extern "C" fn(app_ptr: *mut core::ffi::c_void, values: *mut f64)>,
     /// `DCM_equal_distance_dimension_parameter`: offset 608.
@@ -2185,26 +2242,21 @@ pub struct DCM_frustum_functions {
     ///
     /// - Arguments: the mangled name of the frustum method, which has the same argument classes
     /// - Order: the Windows x64 machine code at the call, because Windows uses the position order
-    /// - Return: the type of the variable that holds the result
-    pub dimension_parameter_update: Option<
-        unsafe extern "C" fn(
-            value: f64,
-            app_ptr1: *mut core::ffi::c_void,
-            app_ptr2: *mut core::ffi::c_void,
-        ) -> core::ffi::c_int,
-    >,
+    /// - Return: the library does not read the result (Linux and Windows machine code)
+    pub dimension_parameter_update:
+        Option<unsafe extern "C" fn(value: f64, app_ptr1: *mut core::ffi::c_void, app_ptr2: *mut core::ffi::c_void)>,
     /// `DCM_dimension_parameters_update`: offset 624.
     ///
     /// - Arguments: the mangled name of the default function default_dimension_parameters_update
     /// - Order: the mangled name gives the position order
-    /// - Return: the decompiler cast (weak)
+    /// - Return: the library does not read the result (Linux and Windows machine code)
     /// - Default of the library: `default_dimension_parameters_update`
     pub dimension_parameters_update: Option<unsafe extern "C" fn(app_ptr: *mut core::ffi::c_void, values: *mut f64)>,
     /// `DCM_equal_distance_dimension_parameter_update`: offset 632.
     ///
     /// - Arguments: the mangled name of the default function default_equal_distance_dimension_parameter_update
     /// - Order: the mangled name gives the position order
-    /// - Return: the decompiler cast (weak)
+    /// - Return: the library does not read the result (Linux and Windows machine code)
     /// - Default of the library: `default_equal_distance_dimension_parameter_update`
     pub equal_distance_dimension_parameter_update: Option<
         unsafe extern "C" fn(
@@ -2231,7 +2283,7 @@ pub struct DCM_frustum_functions {
     ///
     /// - Arguments: the mangled name of the default function default_p_status
     /// - Order: the mangled name gives the position order
-    /// - Return: the decompiler cast (weak)
+    /// - Return: the library does not read the result (Linux and Windows machine code)
     /// - Default of the library: `default_p_status`
     pub p_status: Option<
         unsafe extern "C" fn(
@@ -2244,35 +2296,35 @@ pub struct DCM_frustum_functions {
     ///
     /// - Arguments: the mangled name of the default function default_spline_update
     /// - Order: the mangled name gives the position order
-    /// - Return: the decompiler cast (weak)
+    /// - Return: the library does not read the result (Linux and Windows machine code)
     /// - Default of the library: `default_spline_update`
     pub spline_update: Option<unsafe extern "C" fn(app_ptr: *mut core::ffi::c_void, n: core::ffi::c_uint)>,
     /// `DCM_spline_changed`: offset 664.
     ///
     /// - Arguments: the mangled name of the default function default_spline_changed
     /// - Order: the mangled name gives the position order
-    /// - Return: the decompiler cast (weak)
+    /// - Return: the library does not read the result (Linux and Windows machine code)
     /// - Default of the library: `default_spline_changed`
     pub spline_changed: Option<unsafe extern "C" fn(app_ptr: *mut core::ffi::c_void)>,
     /// `DCM_spline_status`: offset 672.
     ///
     /// - Arguments: the mangled name of the default function default_spline_status
     /// - Order: the mangled name gives the position order
-    /// - Return: the decompiler cast (weak)
+    /// - Return: the library does not read the result (Linux and Windows machine code)
     /// - Default of the library: `default_spline_status`
     pub spline_status: Option<unsafe extern "C" fn(app_ptr: *mut core::ffi::c_void)>,
     /// `DCM_conic_update`: offset 680.
     ///
     /// - Arguments: the mangled name of the default function default_conic_update
     /// - Order: the mangled name gives the position order
-    /// - Return: the decompiler cast (weak)
+    /// - Return: the library does not read the result (Linux and Windows machine code)
     /// - Default of the library: `default_conic_update`
     pub conic_update: Option<unsafe extern "C" fn(app_ptr: *mut core::ffi::c_void, n: core::ffi::c_uint)>,
     /// `DCM_conic_changed`: offset 688.
     ///
     /// - Arguments: the mangled name of the default function default_conic_changed
     /// - Order: the mangled name gives the position order
-    /// - Return: the decompiler cast (weak)
+    /// - Return: the library does not read the result (Linux and Windows machine code)
     /// - Default of the library: `default_conic_changed`
     pub conic_changed: Option<unsafe extern "C" fn(app_ptr: *mut core::ffi::c_void)>,
     /// `DCM_offset_orientation`: offset 696.
@@ -2294,7 +2346,7 @@ pub struct DCM_frustum_functions {
     ///
     /// - Arguments: the mangled name of the frustum method, which has the same argument classes
     /// - Order: the Windows x64 machine code at the call, because Windows uses the position order
-    /// - Return: the type of the variable that holds the result
+    /// - Return: the library does not read the result (Linux and Windows machine code)
     pub update_offset_data: Option<
         unsafe extern "C" fn(
             app_ptr1: *mut core::ffi::c_void,
@@ -2302,7 +2354,7 @@ pub struct DCM_frustum_functions {
             offset_side: DCM_offset_side,
             value: f64,
             n: core::ffi::c_int,
-        ) -> core::ffi::c_int,
+        ),
     >,
     /// `DCM_variable_start_value`: offset 720.
     ///
@@ -2329,9 +2381,8 @@ pub struct DCM_frustum_functions {
     ///
     /// - Arguments: the mangled name of the frustum method, which has the same argument classes
     /// - Order: the Windows x64 machine code at the call, because Windows uses the position order
-    /// - Return: the type of the variable that holds the result
-    pub variable_new_value:
-        Option<unsafe extern "C" fn(value: f64, app_ptr: *mut core::ffi::c_void) -> core::ffi::c_int>,
+    /// - Return: the library does not read the result (Linux and Windows machine code)
+    pub variable_new_value: Option<unsafe extern "C" fn(value: f64, app_ptr: *mut core::ffi::c_void)>,
     /// `DCM_equation_type`: offset 752.
     ///
     /// - Arguments: the mangled name of the default function default_equation_type
@@ -2396,21 +2447,21 @@ pub struct DCM_frustum_functions {
     ///
     /// - Arguments: the mangled name of the frustum method, which has the same argument classes
     /// - Order: single class: the System V order is the position order
-    /// - Return: the Windows x64 machine code reads the result as int
+    /// - Return: the Linux machine code reads the result as int
     pub inequality_minimum:
         Option<unsafe extern "C" fn(values: *mut f64, app_ptr: *mut core::ffi::c_void) -> core::ffi::c_int>,
     /// `DCM_inequality_maximum`: offset 808.
     ///
     /// - Arguments: the mangled name of the frustum method, which has the same argument classes
     /// - Order: single class: the System V order is the position order
-    /// - Return: the Windows x64 machine code reads the result as int
+    /// - Return: the Linux machine code reads the result as int
     pub inequality_maximum:
         Option<unsafe extern "C" fn(values: *mut f64, app_ptr: *mut core::ffi::c_void) -> core::ffi::c_int>,
     /// `DCM_v_status`: offset 816.
     ///
     /// - Arguments: the mangled name of the default function default_v_status
     /// - Order: the mangled name gives the position order
-    /// - Return: the decompiler cast (weak)
+    /// - Return: the library does not read the result (Linux and Windows machine code)
     /// - Default of the library: `default_v_status`
     pub v_status: Option<
         unsafe extern "C" fn(
@@ -2423,7 +2474,7 @@ pub struct DCM_frustum_functions {
     ///
     /// - Arguments: the mangled name of the default function default_e_status
     /// - Order: the mangled name gives the position order
-    /// - Return: the decompiler cast (weak)
+    /// - Return: the library does not read the result (Linux and Windows machine code)
     /// - Default of the library: `default_e_status`
     pub e_status: Option<
         unsafe extern "C" fn(
@@ -2436,7 +2487,7 @@ pub struct DCM_frustum_functions {
     ///
     /// - Arguments: the mangled name of the default function default_autodim_weight
     /// - Order: the mangled name gives the position order
-    /// - Return: the Windows x64 machine code reads the result as double
+    /// - Return: the Linux machine code reads the result as double
     /// - Default of the library: `default_autodim_weight`
     pub autodim_weight: Option<
         unsafe extern "C" fn(
@@ -2454,7 +2505,7 @@ pub struct DCM_frustum_functions {
     ///
     /// - Arguments: the mangled name of the default function default_autodim_dir_weight
     /// - Order: the mangled name gives the position order
-    /// - Return: the Windows x64 machine code reads the result as double
+    /// - Return: the Linux machine code reads the result as double
     /// - Default of the library: `default_autodim_dir_weight`
     pub autodim_dir_weight: Option<
         unsafe extern "C" fn(
@@ -2474,7 +2525,7 @@ pub struct DCM_frustum_functions {
     ///
     /// - Arguments: the mangled name of the frustum method, which has the same argument classes
     /// - Order: the Windows x64 machine code at the call, because Windows uses the position order
-    /// - Return: the decompiler cast (weak)
+    /// - Return: the library does not read the result (Linux and Windows machine code)
     pub automatic_dimension: Option<
         unsafe extern "C" fn(
             d_type: DCM_d_type,
@@ -2493,7 +2544,7 @@ pub struct DCM_frustum_functions {
     ///
     /// - Arguments: the mangled name of the frustum method, which has the same argument classes
     /// - Order: the Windows x64 machine code at the call, because Windows uses the position order
-    /// - Return: the type of the variable that holds the result
+    /// - Return: the library does not read the result (Linux and Windows machine code)
     pub automatic_dir_dimension: Option<
         unsafe extern "C" fn(
             directed_type: DCM_directed_type,
@@ -2509,13 +2560,13 @@ pub struct DCM_frustum_functions {
             values3: *mut f64,
             value2: f64,
             value3: f64,
-        ) -> core::ffi::c_int,
+        ),
     >,
     /// `DCM_autocon_weight`: offset 864.
     ///
     /// - Arguments: the mangled name of the default function default_autocon_weight
     /// - Order: the mangled name gives the position order
-    /// - Return: the Windows x64 machine code reads the result as double
+    /// - Return: the Linux machine code reads the result as double
     /// - Default of the library: `default_autocon_weight`
     pub autocon_weight: Option<
         unsafe extern "C" fn(
@@ -2551,20 +2602,20 @@ pub struct DCM_frustum_functions {
     ///
     /// - Arguments: the mangled name of the frustum method, which has the same argument classes
     /// - Order: single class: the System V order is the position order
-    /// - Return: the type of the variable that holds the result
+    /// - Return: the library does not read the result (Linux and Windows machine code)
     pub automatic_class: Option<
         unsafe extern "C" fn(
             d_type: DCM_d_type,
             n: core::ffi::c_int,
             app_ptrs1: *mut *mut core::ffi::c_void,
             app_ptrs2: *mut *mut core::ffi::c_void,
-        ) -> core::ffi::c_int,
+        ),
     >,
     /// `DCM_automatic_constraint`: offset 888.
     ///
     /// - Arguments: the mangled name of the frustum method, which has the same argument classes
     /// - Order: the Windows x64 machine code at the call, because Windows uses the position order
-    /// - Return: the decompiler cast (weak)
+    /// - Return: the library does not read the result (Linux and Windows machine code)
     pub automatic_constraint: Option<
         unsafe extern "C" fn(
             d_type: DCM_d_type,
@@ -2582,7 +2633,7 @@ pub struct DCM_frustum_functions {
     ///
     /// - Arguments: the mangled name of the frustum method, which has the same argument classes
     /// - Order: single class: the System V order is the position order
-    /// - Return: the decompiler cast (weak)
+    /// - Return: the library does not read the result (Linux and Windows machine code)
     pub automatic_constraint3: Option<
         unsafe extern "C" fn(
             d_type: DCM_d_type,
@@ -2598,20 +2649,20 @@ pub struct DCM_frustum_functions {
     ///
     /// - Arguments: the mangled name of the frustum method, which has the same argument classes
     /// - Order: single class: the System V order is the position order
-    /// - Return: the type of the variable that holds the result
+    /// - Return: the library does not read the result (Linux and Windows machine code)
     pub deduced_class: Option<
         unsafe extern "C" fn(
             d_type: DCM_d_type,
             n: core::ffi::c_int,
             app_ptrs1: *mut *mut core::ffi::c_void,
             app_ptrs2: *mut *mut core::ffi::c_void,
-        ) -> core::ffi::c_int,
+        ),
     >,
     /// `DCM_deduced_constraint`: offset 912.
     ///
     /// - Arguments: the mangled name of the frustum method, which has the same argument classes
     /// - Order: the Windows x64 machine code at the call, because Windows uses the position order
-    /// - Return: the type of the variable that holds the result
+    /// - Return: the library does not read the result (Linux and Windows machine code)
     pub deduced_constraint: Option<
         unsafe extern "C" fn(
             d_type: DCM_d_type,
@@ -2625,13 +2676,13 @@ pub struct DCM_frustum_functions {
             values2: *mut f64,
             value1: f64,
             value2: f64,
-        ) -> core::ffi::c_int,
+        ),
     >,
     /// `DCM_deduced_constraint4`: offset 920.
     ///
     /// - Arguments: the mangled name of the frustum method, which has the same argument classes
     /// - Order: single class: the System V order is the position order
-    /// - Return: the type of the variable that holds the result
+    /// - Return: the library does not read the result (Linux and Windows machine code)
     pub deduced_constraint4: Option<
         unsafe extern "C" fn(
             d_type: DCM_d_type,
@@ -2643,7 +2694,7 @@ pub struct DCM_frustum_functions {
             app_ptr6: *mut core::ffi::c_void,
             app_ptr7: *mut core::ffi::c_void,
             app_ptr8: *mut core::ffi::c_void,
-        ) -> core::ffi::c_int,
+        ),
     >,
     /// `DCM_abort_dcm`: offset 928.
     ///
@@ -2656,14 +2707,14 @@ pub struct DCM_frustum_functions {
     ///
     /// - Arguments: the mangled name of the default function default_abort
     /// - Order: the mangled name gives the position order
-    /// - Return: the Windows x64 machine code reads the result as int
+    /// - Return: the Linux machine code reads the result as int
     /// - Default of the library: `default_abort`
     pub abort: Option<unsafe extern "C" fn() -> core::ffi::c_int>,
     /// `DCM_erased_node`: offset 944.
     ///
     /// - Arguments: the mangled name of the default function default_erased_node
     /// - Order: the mangled name gives the position order
-    /// - Return: the decompiler cast (weak)
+    /// - Return: the library does not read the result (Linux and Windows machine code)
     /// - Default of the library: `default_erased_node`
     pub erased_node: Option<
         unsafe extern "C" fn(
@@ -2674,9 +2725,10 @@ pub struct DCM_frustum_functions {
     >,
     /// `DCM_run_multiple_tasks`: offset 952.
     ///
-    /// - Arguments: the decompiler cast of the callback (weak)
-    /// - Order: single class: the System V order is the position order
+    /// - Arguments: the mangled name of the default function singlethread_run_multiple_tasks
+    /// - Order: the mangled name gives the position order
     /// - Return: the type of the variable that holds the result
+    /// - Default of the library: `singlethread_run_multiple_tasks`
     pub run_multiple_tasks: Option<
         unsafe extern "C" fn(
             app_ptr1: *mut core::ffi::c_void,
@@ -2702,7 +2754,7 @@ pub struct DCM_frustum_functions {
     ///
     /// - Arguments: the mangled name of the default function default_debug_message
     /// - Order: the mangled name gives the position order
-    /// - Return: the decompiler cast (weak)
+    /// - Return: the library does not read the result (Linux and Windows machine code)
     /// - Default of the library: `default_debug_message`
     pub debug_message: Option<
         unsafe extern "C" fn(
