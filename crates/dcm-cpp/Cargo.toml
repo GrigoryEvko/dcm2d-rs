@@ -1,0 +1,24 @@
+[package]
+name = "dcm-cpp"
+description = "The drop-in libdcu2d.so: the C++ methods of dimension_system that COMSOL uses, and the DCM_* functions"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lib]
+# The file name of the cdylib is `libdcu2d.so`, the name that COMSOL loads.
+name = "dcu2d"
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+dcm-types.workspace = true
+dcm-core.workspace = true
+dcm-capi = { path = "../dcm-capi" }
+
+[dev-dependencies]
+# The same version and features as in dcm-oracle: the test of the exports reads the ELF files.
+object = { version = "0.41.0", default-features = false, features = ["read_core", "elf", "std"] }
+
+[lints]
+workspace = true
