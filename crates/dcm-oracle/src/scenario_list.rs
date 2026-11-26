@@ -128,6 +128,7 @@ macro_rules! for_each_scenario {
             r5c_release_fixed,
             r5c_shared_fixed,
             r5c_size_limit,
+            s3_not_satisfied,
             s5_add_d3_stub,
             s5_erase_comsol,
             s5_erase_dimension,
