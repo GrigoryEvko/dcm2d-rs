@@ -5,10 +5,20 @@
 //! no such geometry (task B.3), thus each add of the port gives null, as the original does for a point, a line, a
 //! circle, and an ellipse.
 //!
-//! # The path of the add (measured with `gdb` in `p4_copy`)
+//! # The path of the add (measured)
 //!
-//! `DCM_add_copy_g` of the point 1 and of the circle 3 gave null and made no callback. The manager function
-//! (0x68c6b0) deletes the re-evaluate checker and the dynamic checker also for a null result.
+//! - In the record of `p4_copy`, `DCM_add_copy_g` of the point 1 and of the circle 3 gave null and made no callback.
+//! - A probe on the original (not a scenario) with `gdb` on 0x68c6b0 and 0x31d970: the copy of an ellipse (type 3) and
+//!   the copy of a line (type 1) went to the partition function, gave null, and made no callback.
+//! - A probe on the original with a spline (type 5) and the profile of COMSOL: the add calls
+//!   `copy_transform(copy, original)` one time, with the application pointers of the copy and of the original. Each
+//!   solve calls it again in the cache update. A fixed spline, its copy, and a fixed point coincident with the copy
+//!   gave `update_copy_transform(copy, original, M)` with M the full new transform from the original to the copy
+//!   (the translation (2.259921049894873, -0.20629947401590054) after the start (2, 0)). Then `transform` of the copy
+//!   came with the change only (the translation (0.25992104989487297, -0.20629947401590054)).
+//!
+//! The manager function (0x68c6b0) deletes the re-evaluate checker and the dynamic checker also for a null result
+//! (reading).
 
 use dcm_frustum::app::Application;
 use dcm_types::AppPtr;
