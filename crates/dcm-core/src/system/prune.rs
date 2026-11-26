@@ -86,7 +86,7 @@ impl<F: Application> System<F> {
     /// lines, task L.3).
     pub fn prune_overconstrained(&mut self, p: Id<Partition>) -> bool {
         self.type_class_reads(p);
-        self.stop_at_equal_sizes_in_prune(p);
+        self.equal_sizes_at_prune_start(p);
         let fixed_eq = BetweenFixed {
             system: p,
             list: self.temporary_d_list(p),
@@ -132,7 +132,8 @@ impl<F: Application> System<F> {
     /// 9. [`Self::post_process_bf_bonds`] (line 2246). "d_fixed_eq" goes to `system_dimension_list` (+144) with its
     ///    bonds active. The d nodes of "d_fixed_ne" become passive and go to +144 after them (lines 2248 to 2251).
     ///    `clean_up_nodes` erases them at the next reset of the partition.
-    /// 10. 1 test (line 2271). The rules after it are not read.
+    /// 10. 1 test (line 2271). Then [`Self::equal_sizes_at_prune_end`] (lines 2276 thru 2308). The other rules after
+    ///     the test are not read.
     ///
     /// Measured with `abort_dcm` (`tests/abort.rs` of `dcm-oracle`): 76 tests in a partition with no class, and 164
     /// tests in a different partition, in the eight COMSOL models and in `k7_lines_and_circle_abort`. The tests of
@@ -204,7 +205,11 @@ impl<F: Application> System<F> {
         self.bulk_d(fixed_eq.list, system);
         self.make_passive_d_list(fixed_ne.list);
         self.bulk_d(fixed_ne.list, system);
-        !self.user_abort(false)
+        if self.user_abort(false) {
+            return false;
+        }
+        self.equal_sizes_at_prune_end(p);
+        true
     }
 
     /// Do `n` abort tests ([`Self::user_abort`]) one after the other, as the chain of the rules of
