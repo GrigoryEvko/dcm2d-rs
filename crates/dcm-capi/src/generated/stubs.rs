@@ -59,23 +59,6 @@ pub unsafe extern "C" fn DCM_add_copy_g(
 ) -> *mut ffi::g_node {
     crate::not_implemented("DCM_add_copy_g")
 }
-/// `DCM_add_dp` calls `dimension_system::add_d(void *, p_node *, p_node *)`.
-///
-/// - Return type: the wrapped method: the MSVC name of the same method in the DLL
-/// - Argument order: single class: the System V order is the position order
-///
-/// # Safety
-///
-/// Each pointer argument must be valid in the contract of the original library.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn DCM_add_dp(
-    ds: *mut ffi::dimension_system,
-    app_ptr: *mut core::ffi::c_void,
-    pn1: *mut ffi::p_node,
-    pn2: *mut ffi::p_node,
-) -> *mut ffi::d_node {
-    crate::not_implemented("DCM_add_dp")
-}
 /// `DCM_add_dv` calls `dimension_system::add_d(void *, g_node *, v_node *)`.
 ///
 /// - Return type: the wrapped method: the MSVC name of the same method in the DLL
@@ -121,23 +104,6 @@ pub unsafe extern "C" fn DCM_add_e_pointer_value(
 pub unsafe extern "C" fn DCM_add_e_value(ds: *mut ffi::dimension_system, value: f64) -> *mut ffi::e_node {
     crate::not_implemented("DCM_add_e_value")
 }
-/// `DCM_add_g_to_e` calls `dimension_system::add_g_to_e(void *, e_node *, g_node *)`.
-///
-/// - Return type: the wrapped method: the MSVC name of the same method in the DLL
-/// - Argument order: single class: the System V order is the position order
-///
-/// # Safety
-///
-/// Each pointer argument must be valid in the contract of the original library.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn DCM_add_g_to_e(
-    ds: *mut ffi::dimension_system,
-    app_ptr: *mut core::ffi::c_void,
-    en: *mut ffi::e_node,
-    gn: *mut ffi::g_node,
-) -> core::ffi::c_int {
-    crate::not_implemented("DCM_add_g_to_e")
-}
 /// `DCM_add_offset_g` calls `dimension_system::add_offset_g(void *, g_node *)`.
 ///
 /// - Return type: the wrapped method: the MSVC name of the same method in the DLL
@@ -153,23 +119,6 @@ pub unsafe extern "C" fn DCM_add_offset_g(
     gn: *mut ffi::g_node,
 ) -> *mut ffi::g_node {
     crate::not_implemented("DCM_add_offset_g")
-}
-/// `DCM_add_p_to_e` calls `dimension_system::add_p_to_e(void *, e_node *, p_node *)`.
-///
-/// - Return type: the wrapped method: the MSVC name of the same method in the DLL
-/// - Argument order: single class: the System V order is the position order
-///
-/// # Safety
-///
-/// Each pointer argument must be valid in the contract of the original library.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn DCM_add_p_to_e(
-    ds: *mut ffi::dimension_system,
-    app_ptr: *mut core::ffi::c_void,
-    en: *mut ffi::e_node,
-    pn: *mut ffi::p_node,
-) -> core::ffi::c_int {
-    crate::not_implemented("DCM_add_p_to_e")
 }
 /// `DCM_add_pattern` calls `dimension_system::add_pattern(void *, g_node *)`.
 ///
@@ -235,23 +184,6 @@ pub unsafe extern "C" fn DCM_add_spline_g(
     bs_status: *mut ffi::DCM_bs_status,
 ) -> *mut ffi::g_node {
     crate::not_implemented("DCM_add_spline_g")
-}
-/// `DCM_add_v_to_e` calls `dimension_system::add_v_to_e(void *, e_node *, v_node *)`.
-///
-/// - Return type: the wrapped method: the MSVC name of the same method in the DLL
-/// - Argument order: single class: the System V order is the position order
-///
-/// # Safety
-///
-/// Each pointer argument must be valid in the contract of the original library.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn DCM_add_v_to_e(
-    ds: *mut ffi::dimension_system,
-    app_ptr: *mut core::ffi::c_void,
-    en: *mut ffi::e_node,
-    vn: *mut ffi::v_node,
-) -> core::ffi::c_int {
-    crate::not_implemented("DCM_add_v_to_e")
 }
 /// `DCM_add_v_to_e_value` calls `dimension_system::add_v_to_e(double, e_node *, v_node *)`.
 ///
@@ -1109,42 +1041,6 @@ pub unsafe extern "C" fn DCM_equal_distance_help_point(
 pub unsafe extern "C" fn DCM_erase_all(ds: *mut ffi::dimension_system) {
     crate::not_implemented("DCM_erase_all")
 }
-/// `DCM_erase_e` calls `dimension_system::erase(e_node *)`.
-///
-/// - Return type: the wrapper returns no value
-/// - Argument order: single class: the System V order is the position order
-///
-/// # Safety
-///
-/// Each pointer argument must be valid in the contract of the original library.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn DCM_erase_e(ds: *mut ffi::dimension_system, en: *mut ffi::e_node) {
-    crate::not_implemented("DCM_erase_e")
-}
-/// `DCM_erase_p` calls `dimension_system::erase(p_node *)`.
-///
-/// - Return type: the wrapper returns no value
-/// - Argument order: single class: the System V order is the position order
-///
-/// # Safety
-///
-/// Each pointer argument must be valid in the contract of the original library.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn DCM_erase_p(ds: *mut ffi::dimension_system, pn: *mut ffi::p_node) {
-    crate::not_implemented("DCM_erase_p")
-}
-/// `DCM_erase_v` calls `dimension_system::erase(v_node *)`.
-///
-/// - Return type: the wrapper returns no value
-/// - Argument order: single class: the System V order is the position order
-///
-/// # Safety
-///
-/// Each pointer argument must be valid in the contract of the original library.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn DCM_erase_v(ds: *mut ffi::dimension_system, vn: *mut ffi::v_node) {
-    crate::not_implemented("DCM_erase_v")
-}
 /// `DCM_evaluate_mode` calls `dimension_system::evaluate(int, g_node **, DCM_solving_mode)`.
 ///
 /// - Return type: the wrapped method: the MSVC name of the same method in the DLL
@@ -1198,18 +1094,6 @@ pub unsafe extern "C" fn DCM_evaluate_sr(
     gns: *mut *mut ffi::g_node,
 ) -> ffi::DCM_evaluation_type {
     crate::not_implemented("DCM_evaluate_sr")
-}
-/// `DCM_fix_p` calls `dimension_system::fix(p_node *)`.
-///
-/// - Return type: the wrapper returns no value
-/// - Argument order: single class: the System V order is the position order
-///
-/// # Safety
-///
-/// Each pointer argument must be valid in the contract of the original library.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn DCM_fix_p(ds: *mut ffi::dimension_system, pn: *mut ffi::p_node) {
-    crate::not_implemented("DCM_fix_p")
 }
 /// `DCM_freeze` calls `dimension_system::freeze(g_node *)`.
 ///
@@ -2724,42 +2608,6 @@ pub unsafe extern "C" fn DCM_spline_parameter_limits(
 ) -> ffi::DCM_bs_status {
     crate::not_implemented("DCM_spline_parameter_limits")
 }
-/// `DCM_status_e` calls `dimension_system::status(e_node *)`.
-///
-/// - Return type: the wrapped method: the MSVC name of the same method in the DLL
-/// - Argument order: single class: the System V order is the position order
-///
-/// # Safety
-///
-/// Each pointer argument must be valid in the contract of the original library.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn DCM_status_e(ds: *mut ffi::dimension_system, en: *mut ffi::e_node) -> ffi::d_node_status {
-    crate::not_implemented("DCM_status_e")
-}
-/// `DCM_status_p` calls `dimension_system::status(p_node *)`.
-///
-/// - Return type: the wrapped method: the MSVC name of the same method in the DLL
-/// - Argument order: single class: the System V order is the position order
-///
-/// # Safety
-///
-/// Each pointer argument must be valid in the contract of the original library.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn DCM_status_p(ds: *mut ffi::dimension_system, pn: *mut ffi::p_node) -> ffi::g_node_status {
-    crate::not_implemented("DCM_status_p")
-}
-/// `DCM_status_v` calls `dimension_system::status(v_node *)`.
-///
-/// - Return type: the wrapped method: the MSVC name of the same method in the DLL
-/// - Argument order: single class: the System V order is the position order
-///
-/// # Safety
-///
-/// Each pointer argument must be valid in the contract of the original library.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn DCM_status_v(ds: *mut ffi::dimension_system, vn: *mut ffi::v_node) -> ffi::g_node_status {
-    crate::not_implemented("DCM_status_v")
-}
 /// `DCM_transform_conic` calls `dimension_system::transform_conic(g_node *, double (*)[3])`.
 ///
 /// - Return type: the wrapped method: the MSVC name of the same method in the DLL
@@ -2905,16 +2753,4 @@ pub unsafe extern "C" fn DCM_update_spline(
     bs_data: *mut ffi::DCM_bs_data,
 ) -> ffi::DCM_bs_status {
     crate::not_implemented("DCM_update_spline")
-}
-/// `DCM_value` calls `dimension_system::value(v_node *)`.
-///
-/// - Return type: the wrapped method: the MSVC name of the same method in the DLL
-/// - Argument order: single class: the System V order is the position order
-///
-/// # Safety
-///
-/// Each pointer argument must be valid in the contract of the original library.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn DCM_value(ds: *mut ffi::dimension_system, vn: *mut ffi::v_node) -> f64 {
-    crate::not_implemented("DCM_value")
 }

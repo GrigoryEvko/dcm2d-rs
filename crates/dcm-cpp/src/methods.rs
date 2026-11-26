@@ -1,4 +1,4 @@
-//! The C++ methods of `dimension_system` that call the core: the 29 of the 50 COMSOL imports that the core supports,
+//! The C++ methods of `dimension_system` that call the core: the 41 of the 50 COMSOL imports that the core supports,
 //! and 5 more symbols of the original for the test oracle (the second names of the constructors and the destructor,
 //! the constructors with two resolution values, and `evaluate`).
 //!
@@ -337,4 +337,36 @@ forward! {
     parameter_node_at_end = "_ZN16dimension_system14parameter_nodeEPvP6d_node18DCM_constraint_end"
         => equations::DCM_parameter_node_at_end:
             fn(app_ptr: *mut c_void, dn: *mut ffi::d_node, constraint_end: ffi::DCM_constraint_end) -> *mut ffi::p_node;
+    /// `dimension_system::add_d(void *, p_node *, p_node *)` (0x39fc50). Refer to `DCM_add_dp` (0x39a7e0).
+    add_dp = "_ZN16dimension_system5add_dEPvP6p_nodeS2_"
+        => equations::DCM_add_dp:
+            fn(app_ptr: *mut c_void, pn1: *mut ffi::p_node, pn2: *mut ffi::p_node) -> *mut ffi::d_node;
+    /// `dimension_system::add_g_to_e(void *, e_node *, g_node *)` (0x3a0e30). Refer to `DCM_add_g_to_e` (0x39a880).
+    add_g_to_e = "_ZN16dimension_system10add_g_to_eEPvP6e_nodeP6g_node"
+        => equations::DCM_add_g_to_e: fn(app_ptr: *mut c_void, en: *mut ffi::e_node, gn: *mut ffi::g_node) -> c_int;
+    /// `dimension_system::add_p_to_e(void *, e_node *, p_node *)` (0x3a1010). Refer to `DCM_add_p_to_e` (0x39a890).
+    add_p_to_e = "_ZN16dimension_system10add_p_to_eEPvP6e_nodeP6p_node"
+        => equations::DCM_add_p_to_e: fn(app_ptr: *mut c_void, en: *mut ffi::e_node, pn: *mut ffi::p_node) -> c_int;
+    /// `dimension_system::add_v_to_e(void *, e_node *, v_node *)` (0x3a0a60). Refer to `DCM_add_v_to_e` (0x39a860).
+    add_v_to_e = "_ZN16dimension_system10add_v_to_eEPvP6e_nodeP6v_node"
+        => equations::DCM_add_v_to_e: fn(app_ptr: *mut c_void, en: *mut ffi::e_node, vn: *mut ffi::v_node) -> c_int;
+    /// `dimension_system::erase(e_node *)` (0x3a25b0). Refer to `DCM_erase_e` (0x39a950).
+    erase_e = "_ZN16dimension_system5eraseEP6e_node" => equations::DCM_erase_e: fn(en: *mut ffi::e_node);
+    /// `dimension_system::erase(p_node *)` (0x3a2730). Refer to `DCM_erase_p` (0x39a960).
+    erase_p = "_ZN16dimension_system5eraseEP6p_node" => equations::DCM_erase_p: fn(pn: *mut ffi::p_node);
+    /// `dimension_system::erase(v_node *)` (0x3a2430). Refer to `DCM_erase_v` (0x39a940).
+    erase_v = "_ZN16dimension_system5eraseEP6v_node" => equations::DCM_erase_v: fn(vn: *mut ffi::v_node);
+    /// `dimension_system::fix(p_node *)` (0x3a6140). Refer to `DCM_fix_p` (0x39ab70).
+    fix_p = "_ZN16dimension_system3fixEP6p_node" => equations::DCM_fix_p: fn(pn: *mut ffi::p_node);
+    /// `dimension_system::status(e_node *)` (0x3a4000). Refer to `DCM_status_e` (0x39aa60).
+    status_e = "_ZN16dimension_system6statusEP6e_node"
+        => equations::DCM_status_e: fn(en: *mut ffi::e_node) -> ffi::d_node_status;
+    /// `dimension_system::status(p_node *)` (0x3a4340). Refer to `DCM_status_p` (0x39aa70).
+    status_p = "_ZN16dimension_system6statusEP6p_node"
+        => equations::DCM_status_p: fn(pn: *mut ffi::p_node) -> ffi::g_node_status;
+    /// `dimension_system::status(v_node *)` (0x3a41a0). Refer to `DCM_status_v` (0x39aa50).
+    status_v = "_ZN16dimension_system6statusEP6v_node"
+        => equations::DCM_status_v: fn(vn: *mut ffi::v_node) -> ffi::g_node_status;
+    /// `dimension_system::value(v_node *)` (0x3a4fb0). Refer to `DCM_value` (0x39aae0).
+    value = "_ZN16dimension_system5valueEP6v_node" => equations::DCM_value: fn(vn: *mut ffi::v_node) -> f64;
 }

@@ -49,6 +49,19 @@ pub fn r_handle(r: Id<RNode>) -> AnyNode {
     AnyNode::R(handles::RNode::new(handle_index(r)).expect("an arena index is not 0"))
 }
 
+/// Return the public handle of an e node: the node argument of `erased_node` for the node type 3. O(1).
+#[must_use]
+pub fn e_handle(e: Id<super::e_node::ENode>) -> AnyNode {
+    AnyNode::E(handles::ENode::new(handle_index(e)).expect("an arena index is not 0"))
+}
+
+/// Return the public handle of a variable (a v node): the node argument of `erased_node` for the node type 4. The
+/// variable is a g node of the arena of the g nodes. O(1).
+#[must_use]
+pub fn v_handle(v: Id<GNode>) -> AnyNode {
+    AnyNode::V(handles::VNode::new(handle_index(v)).expect("an arena index is not 0"))
+}
+
 impl<F: Application> System<F> {
     /// `DCM_delete_dimension_system(ds)` (0x39a650): erase each node with its `erased_node` callback, delete the
     /// system, and give the application back.

@@ -93,8 +93,8 @@ fn library_path() -> PathBuf {
 /// The file name of the request that calls a stub of the C library, not a scenario.
 const STUB_REQUEST: &str = "stub";
 
-/// The name of a function that is a stub of the C library: `DCM_add_dp(ds, app_ptr, pn1, pn2)` (0x39a7e0).
-const STUB_FUNCTION: &std::ffi::CStr = c"DCM_add_dp";
+/// The name of a function that is a stub of the C library: `DCM_add_dv(ds, app_ptr, gn, vn)` (0x39a7b0).
+const STUB_FUNCTION: &std::ffi::CStr = c"DCM_add_dv";
 
 /// Call [`STUB_FUNCTION`] of the C library with null arguments. The stub reads no argument and stops the process.
 fn call_stub() -> ! {
@@ -309,7 +309,7 @@ fn each_scenario_file_has_a_test() {
 /// A stub of the C library stops the child process, and the parent gets the cause from the standard error stream.
 #[test]
 fn a_stub_stops_only_the_child_process() {
-    // The child calls `DCM_add_dp`, which is a stub of the C library.
-    let cause = run_child(STUB_REQUEST, false, 0).expect_err("the stub of DCM_add_dp stops the child process");
-    assert!(cause.contains("DCM_add_dp has no implementation yet"), "{cause}");
+    // The child calls `DCM_add_dv`, which is a stub of the C library.
+    let cause = run_child(STUB_REQUEST, false, 0).expect_err("the stub of DCM_add_dv stops the child process");
+    assert!(cause.contains("DCM_add_dv has no implementation yet"), "{cause}");
 }

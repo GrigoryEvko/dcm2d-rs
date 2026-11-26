@@ -139,9 +139,9 @@ fn play(which: Which, scenario: &Scenario) -> Log {
 /// The file name of the request that calls a stub of the drop-in library, not a scenario.
 const STUB_REQUEST: &str = "stub";
 
-/// The mangled name of a method that is a stub of the drop-in library: `dimension_system::add_d(void *, p_node *,
-/// p_node *)` (0x39fc50).
-const STUB_METHOD: &CStr = c"_ZN16dimension_system5add_dEPvP6p_nodeS2_";
+/// The mangled name of a method that is a stub of the drop-in library: `dimension_system::add_pattern_2d(void *,
+/// g_node *, g_node *)` (0x3a13f0).
+const STUB_METHOD: &CStr = c"_ZN16dimension_system14add_pattern_2dEPvP6g_nodeS2_";
 
 /// Call [`STUB_METHOD`] of the drop-in library with null arguments. The stub reads no argument and stops the process.
 fn call_stub() -> ! {
@@ -548,11 +548,11 @@ fn enquire_agrees() {
 /// standard error stream.
 #[test]
 fn a_stub_stops_only_the_child_process() {
-    // The child calls the C++ method `add_d` with two p nodes, which is a stub of the drop-in library.
-    let cause =
-        run_child(Which::DropIn, STUB_REQUEST, false, 0).expect_err("the stub of add_d stops the child process");
+    // The child calls the C++ method `add_pattern_2d`, which is a stub of the drop-in library.
+    let cause = run_child(Which::DropIn, STUB_REQUEST, false, 0)
+        .expect_err("the stub of add_pattern_2d stops the child process");
     assert!(
-        cause.contains("dimension_system::add_d(void *, p_node *, p_node *) has no implementation yet"),
+        cause.contains("dimension_system::add_pattern_2d(void *, g_node *, g_node *) has no implementation yet"),
         "{cause}"
     );
 }

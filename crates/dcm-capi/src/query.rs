@@ -20,6 +20,8 @@ pub(crate) fn node(system: &System<CApp>, name: &str, pointer: *mut core::ffi::c
         Some(NodeId::G(g)) => system.g_nodes.contains(g),
         Some(NodeId::D(d)) => system.d_nodes.contains(d),
         Some(NodeId::R(r)) => system.r_nodes.contains(r),
+        Some(NodeId::E(e)) => system.e_nodes.contains(e),
+        Some(NodeId::V(v)) => system.g_nodes.contains(v),
         None => false,
     };
     match found {

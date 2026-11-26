@@ -16,11 +16,12 @@ use core::ffi::c_void;
 use std::collections::HashMap;
 
 use dcm_core::model::arena::Id;
-use dcm_core::system::delete::{d_handle, g_handle, r_handle};
+use dcm_core::system::delete::{d_handle, e_handle, g_handle, r_handle, v_handle};
+use dcm_core::system::e_node::ENode;
 use dcm_core::system::nodes::{DNode, GNode, RNode};
 use dcm_types::handles::AnyNode;
 
-/// A node of the core that has a C pointer: a g node, a d node, or an r node.
+/// A node of the core that has a C pointer: a g node, a d node, an r node, an e node, or a variable.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum NodeId {
     /// A geometry node from `DCM_add_g`
@@ -29,6 +30,10 @@ pub enum NodeId {
     D(Id<DNode>),
     /// A dimension node on one geometry from `DCM_add_r`
     R(Id<RNode>),
+    /// An equation node from `DCM_add_e`
+    E(Id<ENode>),
+    /// A variable from `DCM_add_v`, `DCM_add_vd`, or `DCM_add_vr`: a g node of the core with the public type v node
+    V(Id<GNode>),
 }
 
 impl NodeId {
@@ -38,6 +43,8 @@ impl NodeId {
             Self::G(g) => g_handle(g),
             Self::D(d) => d_handle(d),
             Self::R(r) => r_handle(r),
+            Self::E(e) => e_handle(e),
+            Self::V(v) => v_handle(v),
         }
     }
 }

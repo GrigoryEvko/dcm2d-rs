@@ -1,4 +1,4 @@
-//! A stub for each of the 21 methods of the 50 COMSOL imports that the core does not support. A stub writes the name of
+//! A stub for each of the 9 methods of the 50 COMSOL imports that the core does not support. A stub writes the name of
 //! its method to the standard error stream and stops the process. Thus no stub can give an incorrect result.
 //!
 //! The C wrapper of each of these methods is a stub of `dcm-capi` too. A test of this module makes sure of that fact.
@@ -45,22 +45,6 @@ stubs! {
     add_copy_g = "_ZN16dimension_system10add_copy_gEPvP6g_node",
         "dimension_system::add_copy_g(void *, g_node *)", "DCM_add_copy_g":
         fn(app_ptr: *mut c_void, gn: *mut ffi::g_node) -> *mut ffi::g_node;
-    /// `dimension_system::add_d(void *, p_node *, p_node *)` (0x39fc50).
-    add_dp = "_ZN16dimension_system5add_dEPvP6p_nodeS2_",
-        "dimension_system::add_d(void *, p_node *, p_node *)", "DCM_add_dp":
-        fn(app_ptr: *mut c_void, pn1: *mut ffi::p_node, pn2: *mut ffi::p_node) -> *mut ffi::d_node;
-    /// `dimension_system::add_g_to_e(void *, e_node *, g_node *)` (0x3a0e30).
-    add_g_to_e = "_ZN16dimension_system10add_g_to_eEPvP6e_nodeP6g_node",
-        "dimension_system::add_g_to_e(void *, e_node *, g_node *)", "DCM_add_g_to_e":
-        fn(app_ptr: *mut c_void, en: *mut ffi::e_node, gn: *mut ffi::g_node) -> c_int;
-    /// `dimension_system::add_p_to_e(void *, e_node *, p_node *)` (0x3a1010).
-    add_p_to_e = "_ZN16dimension_system10add_p_to_eEPvP6e_nodeP6p_node",
-        "dimension_system::add_p_to_e(void *, e_node *, p_node *)", "DCM_add_p_to_e":
-        fn(app_ptr: *mut c_void, en: *mut ffi::e_node, pn: *mut ffi::p_node) -> c_int;
-    /// `dimension_system::add_v_to_e(void *, e_node *, v_node *)` (0x3a0a60).
-    add_v_to_e = "_ZN16dimension_system10add_v_to_eEPvP6e_nodeP6v_node",
-        "dimension_system::add_v_to_e(void *, e_node *, v_node *)", "DCM_add_v_to_e":
-        fn(app_ptr: *mut c_void, en: *mut ffi::e_node, vn: *mut ffi::v_node) -> c_int;
     /// `dimension_system::add_pattern(void *, g_node *)` (0x3a1230).
     add_pattern = "_ZN16dimension_system11add_patternEPvP6g_node",
         "dimension_system::add_pattern(void *, g_node *)", "DCM_add_pattern":
@@ -77,18 +61,6 @@ stubs! {
     add_relative_transform = "_ZN16dimension_system22add_relative_transformEPv",
         "dimension_system::add_relative_transform(void *)", "DCM_add_relative_transform":
         fn(app_ptr: *mut c_void) -> *mut ffi::g_node;
-    /// `dimension_system::erase(e_node *)` (0x3a25b0).
-    erase_e = "_ZN16dimension_system5eraseEP6e_node", "dimension_system::erase(e_node *)", "DCM_erase_e":
-        fn(en: *mut ffi::e_node);
-    /// `dimension_system::erase(p_node *)` (0x3a2730).
-    erase_p = "_ZN16dimension_system5eraseEP6p_node", "dimension_system::erase(p_node *)", "DCM_erase_p":
-        fn(pn: *mut ffi::p_node);
-    /// `dimension_system::erase(v_node *)` (0x3a2430).
-    erase_v = "_ZN16dimension_system5eraseEP6v_node", "dimension_system::erase(v_node *)", "DCM_erase_v":
-        fn(vn: *mut ffi::v_node);
-    /// `dimension_system::fix(p_node *)` (0x3a6140).
-    fix_p = "_ZN16dimension_system3fixEP6p_node", "dimension_system::fix(p_node *)", "DCM_fix_p":
-        fn(pn: *mut ffi::p_node);
     /// `dimension_system::help_parameter(g_node *, d_node *)` (0x3a5320).
     help_parameter = "_ZN16dimension_system14help_parameterEP6g_nodeP6d_node",
         "dimension_system::help_parameter(g_node *, d_node *)", "DCM_help_parameter":
@@ -112,18 +84,6 @@ stubs! {
             discontinuity_side: ffi::DCM_discontinuity_side,
             values: *mut f64
         ) -> ffi::DCM_bs_status;
-    /// `dimension_system::status(e_node *)` (0x3a4000).
-    status_e = "_ZN16dimension_system6statusEP6e_node", "dimension_system::status(e_node *)", "DCM_status_e":
-        fn(en: *mut ffi::e_node) -> ffi::d_node_status;
-    /// `dimension_system::status(p_node *)` (0x3a4340).
-    status_p = "_ZN16dimension_system6statusEP6p_node", "dimension_system::status(p_node *)", "DCM_status_p":
-        fn(pn: *mut ffi::p_node) -> ffi::g_node_status;
-    /// `dimension_system::status(v_node *)` (0x3a41a0).
-    status_v = "_ZN16dimension_system6statusEP6v_node", "dimension_system::status(v_node *)", "DCM_status_v":
-        fn(vn: *mut ffi::v_node) -> ffi::g_node_status;
-    /// `dimension_system::value(v_node *)` (0x3a4fb0).
-    value = "_ZN16dimension_system5valueEP6v_node", "dimension_system::value(v_node *)", "DCM_value":
-        fn(vn: *mut ffi::v_node) -> f64;
 }
 
 #[cfg(test)]
@@ -149,10 +109,10 @@ mod tests {
 
     /// Each stub has its own symbol, and the count agrees with the module documentation.
     #[test]
-    fn twenty_one_different_symbols() {
+    fn nine_different_symbols() {
         let mut symbols: Vec<&str> = STUBS.iter().map(|stub| stub.symbol).collect();
         symbols.sort_unstable();
         symbols.dedup();
-        assert_eq!(symbols.len(), 21);
+        assert_eq!(symbols.len(), 9);
     }
 }
