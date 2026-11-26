@@ -556,7 +556,7 @@ impl<F: Application> System<F> {
     /// # Panics
     ///
     /// If P is main or if a list of P holds a node: the callers move all nodes first.
-    fn safe_delete(&mut self, p: Id<Partition>) {
+    pub(crate) fn safe_delete(&mut self, p: Id<Partition>) {
         assert!(p != self.main, "safe_delete of the main partition");
         self.repartition.retain(|&q| q != p);
         self.partition_list.retain(|&q| q != p);
@@ -581,7 +581,7 @@ impl<F: Application> System<F> {
     /// (`DCM2_ds_g_node_list::move_nodes`, 0x724c10), then the d node list (`DCM2_node_list::move_nodes`,
     /// 0x730160), then the radius list (+160, the same list function). Each node goes to the tail of the list of T,
     /// in the order of P. The resolved and the unresolved lists do not move. O(n).
-    fn move_nodes(&mut self, from: Id<Partition>, to: Id<Partition>) {
+    pub(crate) fn move_nodes(&mut self, from: Id<Partition>, to: Id<Partition>) {
         if from == to {
             return;
         }

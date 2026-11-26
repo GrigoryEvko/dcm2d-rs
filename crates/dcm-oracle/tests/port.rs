@@ -96,37 +96,21 @@ const KNOWN_DIFFERENCES: &[(&str, usize, &str)] = &[
         53,
         "the list order after a first solve: the original reads the line first in the second solve (to find, task K.3 part b or L.3 part b)",
     ),
-    (
-        "r5b_line_angle",
-        39,
-        "the erased_node callbacks of DCM_delete_dimension_system (task S.5)",
-    ),
-    (
-        "r5b_line_angle_with_queries",
-        42,
-        "the erased_node callbacks of DCM_delete_dimension_system (task S.5)",
-    ),
-    (
-        "k3b_fixed_order",
-        105,
-        "the erased_node callbacks of DCM_delete_dimension_system (task S.5)",
-    ),
-    (
-        "k3b_fixed_order_with_queries",
-        111,
-        "the erased_node callbacks of DCM_delete_dimension_system (task S.5)",
-    ),
-    (
-        "r5b_point_on_line",
-        59,
-        "the erased_node callbacks of DCM_delete_dimension_system (task S.5)",
-    ),
-    (
-        "r5b_point_on_line_with_queries",
-        65,
-        "the erased_node callbacks of DCM_delete_dimension_system (task S.5)",
-    ),
+    ("r5b_line_angle", 40, LIST_ORDER_AFTER_EVALUATE),
+    ("r5b_line_angle_with_queries", 43, LIST_ORDER_AFTER_EVALUATE),
+    ("k3b_fixed_order", 106, LIST_ORDER_AFTER_EVALUATE),
+    ("k3b_fixed_order_with_queries", 112, LIST_ORDER_AFTER_EVALUATE),
+    ("r5b_point_on_line", 61, LIST_ORDER_AFTER_EVALUATE),
+    ("r5b_point_on_line_with_queries", 67, LIST_ORDER_AFTER_EVALUATE),
 ];
+
+/// The cause of the differences in the g node order of `DCM_delete_dimension_system` after the steps `re_evaluate`
+/// and `evaluate`. A read of the lists of the original before the delete gives the resolved list [1, 2] of the first
+/// solve in each partition with two g nodes. The port gives the reverse order after `evaluate`. The delete of the
+/// port gives the order of the record from the lists of the original.
+const LIST_ORDER_AFTER_EVALUATE: &str = "the g node order of the delete: after the second solve (evaluate), the original \
+     keeps the order of the resolved list of the first solve, and the port reverses it (to find, task K.3 part b or L.3 \
+     part b)";
 
 /// Play a scenario on the port, compare the log with the record, and panic with the first difference.
 ///

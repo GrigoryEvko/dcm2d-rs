@@ -5,9 +5,14 @@
 //! numbers. A callback that the scenario does not register writes no entry and gives the default of the library,
 //! because the original calls its default function for a field with no function.
 //!
-//! [`PortRunner`] plays the steps `add`, `add_all`, `fix`, `set_option`, and `set_option2` on
-//! [`dcm_core::system::System`]. At the first step that the port cannot do, it stops and gives the step and the
-//! cause. A panic of the port with the text "comes with task" is such a cause.
+//! [`PortRunner`] plays the steps of the C runner on [`dcm_core::system::System`]: `add`, `add_all`, `fix`,
+//! `set_option`, `set_option2`, `evaluate`, `re_evaluate`, `reset`, `status`, `set_value`, `set_shape`, and
+//! `snapshot`. The steps `erase`, `undo_evaluation`, and `dynamic_evaluate` stop the run with the name of the task
+//! that ports them. At the first step that the port cannot do, the runner stops and gives the step and the cause. A
+//! panic of the port with the text "comes with task" is such a cause.
+//!
+//! [`PortApp`] changes its model with each `transform` and `set_radius` callback, as the C callbacks do. Thus a
+//! `snapshot` gives the geometry of the application after the solves of the port.
 //!
 //! The port has no frustum table, because `System::new` gets the application. Thus the log of the port has no
 //! `DCM_register_frustum_functions` call. [`without_registration`] removes that call and its return from a log of
@@ -18,10 +23,12 @@ use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::ffi::CStr;
 use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::rc::Rc;
 
 use dcm_core::manager::Resolutions;
 use dcm_core::model::arena::Id;
 use dcm_core::system::System;
+use dcm_core::system::delete::{d_handle, g_handle, r_handle};
 use dcm_core::system::nodes::{DNode, GNode, RNode};
 use dcm_frustum::app::{
     AppPtr, Control, DimensionRead, DirectedDistance, GeometryOutput, GeometryProperty, GeometryRead, Resolution,
@@ -36,7 +43,7 @@ use dcm_types::handles::AnyNode;
 
 use crate::frustum;
 use crate::loader::Error;
-use crate::log::{Entry, Log, Value};
+use crate::log::{Entry, F64, Log, Value};
 use crate::model::{Model, Node, app_id, app_pointer};
 use crate::scenario::{Scenario, Shape, Step};
 
@@ -74,11 +81,22 @@ struct PortState {
     pointers: HashMap<PortPointer, u32>,
     /// The number of the next new object
     next_pointer: u32,
+    /// The node of each public handle that `erased_node` can give: each g, d, and r node with a number
+    nodes: HashMap<AnyNode, PortPointer>,
 }
 
 impl PortState {
-    /// Return the log value of an object. A new object gets the next number, as in [`frustum`].
+    /// Return the log value of an object. A new object gets the next number, as in [`frustum`]. O(1).
     fn number(&mut self, object: PortPointer) -> Value {
+        let handle = match object {
+            PortPointer::G(g) => Some(g_handle(g)),
+            PortPointer::D(d) => Some(d_handle(d)),
+            PortPointer::R(r) => Some(r_handle(r)),
+            _ => None,
+        };
+        if let Some(handle) = handle {
+            self.nodes.insert(handle, object);
+        }
         let next = &mut self.next_pointer;
         let number = *self.pointers.entry(object).or_insert_with(|| {
             let number = *next;
@@ -86,6 +104,23 @@ impl PortState {
             number
         });
         Value::Ptr(number)
+    }
+
+    /// Return the log value of the node of an `erased_node` callback, and forget its number, as the C callback does.
+    ///
+    /// The handle gives the node that has this number: the C runner records the same library pointer in the add and
+    /// in `erased_node`. A handle of a node with no number gets a new number. O(1).
+    fn erased(&mut self, node: AnyNode) -> Value {
+        let object = self.nodes.remove(&node).unwrap_or(PortPointer::Handle(node));
+        let value = self.number(object);
+        self.nodes.remove(&node);
+        self.pointers.remove(&object);
+        value
+    }
+
+    /// Return the entries of the log and clear them.
+    fn take_entries(&mut self) -> Vec<Entry> {
+        std::mem::take(&mut self.entries)
     }
 
     /// Return the log value of an application pointer: null, the id of the model, or a number.
@@ -116,8 +151,9 @@ type Record = (Vec<Value>, Vec<Value>, Option<Value>);
 /// The application of the port: the callbacks of the C runner on the scenario model.
 #[derive(Debug)]
 pub struct PortApp {
-    /// The changed state. The core calls the callbacks on one thread, thus a `RefCell` is sufficient.
-    state: RefCell<PortState>,
+    /// The changed state. The core calls the callbacks on one thread, thus a `RefCell` is sufficient. The runner
+    /// keeps a second reference, thus the log stays available when the delete of the system panics.
+    state: Rc<RefCell<PortState>>,
     /// The names of the registered callbacks
     registered: HashSet<String>,
 }
@@ -126,12 +162,13 @@ impl PortApp {
     /// Make an application with the model of a scenario and the names of the registered callbacks.
     fn new(model: Model, registered: &[String]) -> Self {
         Self {
-            state: RefCell::new(PortState {
+            state: Rc::new(RefCell::new(PortState {
                 model,
                 entries: Vec::new(),
                 pointers: HashMap::new(),
                 next_pointer: 0,
-            }),
+                nodes: HashMap::new(),
+            })),
             registered: registered.iter().cloned().collect(),
         }
     }
@@ -144,11 +181,6 @@ impl PortApp {
     /// Return the log value of an object of the port.
     fn number(&self, object: PortPointer) -> Value {
         self.state.borrow_mut().number(object)
-    }
-
-    /// Return the entries of the log and clear them.
-    fn take_entries(&self) -> Vec<Entry> {
-        std::mem::take(&mut self.state.borrow_mut().entries)
     }
 
     /// Run the body of the callback `name` and record it, as the function `callback` of [`frustum`] does.
@@ -587,7 +619,7 @@ impl Control for PortApp {
             || (),
             (),
             |state| {
-                let first = state.number(PortPointer::Handle(node));
+                let first = state.erased(node);
                 let second = state.pointer(app);
                 Ok((
                     (vec![Value::Int((kind as i32).into()), first, second], Vec::new(), None),
@@ -708,6 +740,7 @@ impl PortRunner {
         crate::runner::validate_steps(scenario, &model)?;
         let (_, registered) = frustum::table(&scenario.callbacks)?;
         let app = PortApp::new(model, &registered);
+        let state = Rc::clone(&app.state);
         let (name, args, linear, size) = match scenario.resolutions {
             Some([linear, size]) => (
                 "DCM_dimension_system3",
@@ -751,27 +784,40 @@ impl PortRunner {
             }
         }
         if stop.is_none() {
-            let name = "DCM_delete_dimension_system";
-            play.system.app.push(Entry::Call {
-                name: name.to_owned(),
-                args: Vec::new(),
-            });
-            play.system.app.push(Entry::Return {
-                name: name.to_owned(),
-                out: Vec::new(),
-                result: None,
-            });
+            stop = delete(play.system, scenario.steps.len()).err();
         }
+        let entries = state.borrow_mut().take_entries();
         Ok(PortRun {
             log: Log {
                 scenario: scenario.name.clone(),
                 library: PORT_LABEL.to_owned(),
                 callbacks: registered,
-                entries: play.system.app.take_entries(),
+                entries,
             },
             stop,
         })
     }
+}
+
+/// `DCM_delete_dimension_system` after the last step, as the C runner records it: [`System::delete`] between the
+/// call and the return. A panic of the port is a stop at the index `index`, one after the last step.
+fn delete(system: System<PortApp>, index: usize) -> Result<(), Stop> {
+    const NAME: &str = "DCM_delete_dimension_system";
+    system.app.push(Entry::Call {
+        name: NAME.to_owned(),
+        args: Vec::new(),
+    });
+    let app = catch_unwind(AssertUnwindSafe(move || system.delete())).map_err(|payload| Stop {
+        index,
+        op: "delete_dimension_system",
+        cause: format!("the port panicked: {}", panic_text(payload.as_ref())),
+    })?;
+    app.push(Entry::Return {
+        name: NAME.to_owned(),
+        out: Vec::new(),
+        result: None,
+    });
+    Ok(())
 }
 
 /// A node of the port, by the scenario id. `None` is the null node of a rejected add.
@@ -779,10 +825,10 @@ impl PortRunner {
 enum PortNode {
     /// A geometry node from `add_g`
     G(Option<Id<GNode>>),
-    /// A dimension node from `add_d`. The steps of the port runner do not use its id.
-    D,
-    /// A radius node from `add_r`. The steps of the port runner do not use its id.
-    R,
+    /// A dimension node from `add_d`
+    D(Option<Id<DNode>>),
+    /// A radius node from `add_r`
+    R(Option<Id<RNode>>),
 }
 
 /// The state of one run on the port.
@@ -880,12 +926,92 @@ impl PortPlay {
             Step::Evaluate => self.evaluate(),
             Step::ReEvaluate { flag } => self.re_evaluate(*flag),
             Step::Reset { n } => self.reset(*n),
-            other => Err(format!(
-                "the port runner plays only add, add_all, fix, set_option, set_option2, evaluate, re_evaluate, and \
-                 reset, and the step is {}",
-                op_name(other)
-            )),
+            Step::Status { id } => self.status(*id),
+            Step::SetValue { id, value } => {
+                self.edit(|model| {
+                    model.dimension_mut(*id)?.value = *value;
+                    Ok(Entry::Edit {
+                        id: *id,
+                        values: vec![F64::new(*value)],
+                    })
+                })?;
+                Ok(())
+            }
+            Step::SetShape { id, shape } => {
+                self.edit(|model| {
+                    *model.shape_mut(*id)? = shape.clone();
+                    Ok(Entry::Edit {
+                        id: *id,
+                        values: shape.values().into_iter().map(F64::new).collect(),
+                    })
+                })?;
+                Ok(())
+            }
+            Step::Snapshot => {
+                self.snapshot();
+                Ok(())
+            }
+            Step::Erase { .. } => Err("DCM_erase_g, DCM_erase_d, and DCM_erase_r come with task S.5".to_owned()),
+            Step::UndoEvaluation { .. } => Err("DCM_undo_evaluation comes with task K.4".to_owned()),
+            Step::DynamicEvaluate { .. } => Err("DCM_dynamic_evaluateg comes with task K.5".to_owned()),
         })
+    }
+
+    /// Change the model as the step `set_value` or `set_shape` of the C runner does, and record the edit entry that
+    /// `change` gives.
+    fn edit(&self, change: impl FnOnce(&mut Model) -> Result<Entry, String>) -> Result<(), Error> {
+        let mut state = self.system.app.state.borrow_mut();
+        let entry = change(&mut state.model).map_err(Error::new)?;
+        state.entries.push(entry);
+        Ok(())
+    }
+
+    /// The step `snapshot`: one geometry entry for each geometry of the model, in the sequence of the scenario. The
+    /// model holds each transform and radius that the port sent. O(n) in the geometries.
+    fn snapshot(&self) {
+        let mut state = self.system.app.state.borrow_mut();
+        let entries: Vec<Entry> = state
+            .model
+            .geometry_ids()
+            .iter()
+            .filter_map(|id| {
+                let shape = state.model.shape(*id).ok()?;
+                Some(Entry::Geometry {
+                    id: *id,
+                    values: shape.values().into_iter().map(F64::new).collect(),
+                })
+            })
+            .collect();
+        state.entries.extend(entries);
+    }
+
+    /// The step `status` on the node `id`: `DCM_status_g`, `DCM_status_d`, or `DCM_status_r`, as the C runner records
+    /// them.
+    fn status(&mut self, id: u32) -> StepOutcome {
+        let (name, object) = match self.nodes.get(&id).copied() {
+            Some(PortNode::G(Some(g))) => ("DCM_status_g", PortPointer::G(g)),
+            Some(PortNode::D(Some(d))) => ("DCM_status_d", PortPointer::D(d)),
+            Some(PortNode::R(Some(r))) => ("DCM_status_r", PortPointer::R(r)),
+            Some(_) => {
+                return Err(format!(
+                    "the C runner gives the null node of {id} to the status function, and the port has no null node"
+                ));
+            }
+            None => {
+                self.not_done("status", format!("the node {id} is not in the system"));
+                return Ok(());
+            }
+        };
+        let args = vec![self.system.app.number(object)];
+        self.call(name, args);
+        let status = self.guarded(|system| match object {
+            PortPointer::G(g) => system.status_g(g),
+            PortPointer::D(d) => system.status_d(d),
+            PortPointer::R(r) => system.status_r(r),
+            other => unreachable!("the status step gives a node, not {other:?}"),
+        })?;
+        self.finish_return(name, Some(Value::Int(status.into())));
+        Ok(())
     }
 
     /// Add the node `id`: `add_g` for a geometry, or `add_d` for a dimension on two geometries.
@@ -922,7 +1048,7 @@ impl PortPlay {
                 let added = self.guarded(|system| system.add_d(app_ptr(id), g1, g2))?;
                 let result = added.map_or(Value::Null, |d| self.system.app.number(PortPointer::D(d)));
                 self.finish_return("DCM_add_d", Some(result));
-                self.nodes.insert(id, PortNode::D);
+                self.nodes.insert(id, PortNode::D(added));
             }
             None => {}
         }
@@ -936,7 +1062,7 @@ impl PortPlay {
         let added = self.guarded(|system| system.add_r(app_ptr(id), g))?;
         let result = added.map_or(Value::Null, |r| self.system.app.number(PortPointer::R(r)));
         self.finish_return("DCM_add_r", Some(result));
-        self.nodes.insert(id, PortNode::R);
+        self.nodes.insert(id, PortNode::R(added));
         Ok(())
     }
 
@@ -1054,9 +1180,9 @@ mod tests {
     fn an_unregistered_query_writes_no_entry() {
         let app = PortApp::new(Model::default(), &["dimension_value".to_owned()]);
         assert_eq!(app.dimension_rigid(app_ptr(4)), ffi::DCM_d_rigidity(0));
-        assert!(app.take_entries().is_empty());
+        assert!(app.state.borrow_mut().take_entries().is_empty());
         let app = PortApp::new(Model::default(), &["dimension_rigid".to_owned()]);
         assert_eq!(app.dimension_rigid(app_ptr(4)), ffi::DCM_d_rigidity(0));
-        assert_eq!(app.take_entries().len(), 1);
+        assert_eq!(app.state.borrow_mut().take_entries().len(), 1);
     }
 }
