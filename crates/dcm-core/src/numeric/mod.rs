@@ -86,6 +86,7 @@ pub mod pre_solve;
 pub mod process;
 mod rank;
 mod resolvable;
+pub mod scale_row;
 pub mod scales;
 pub mod scaling;
 mod seek;

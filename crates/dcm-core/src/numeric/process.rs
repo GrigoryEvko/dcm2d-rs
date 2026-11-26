@@ -173,7 +173,8 @@ impl<F: Application> System<F> {
     ///    the fixed type of the owner ([`Self::find_dof`]).
     /// 5. Each required v record gets a matrix row (`d_node_overdef_row` with +374 set, else `d_node_diag_row`).
     /// 6. The angle scale of each member with an angle unknown comes from the angle array of step 4.
-    /// 7. +156 gets m, +164 gets max(m, n), and +168 gets the number of negative columns.
+    /// 7. A free scaling freedom asks [`Self::scale_row_allowed`]. Then +156 gets m, +164 gets max(m, n), and +168
+    ///    gets the number of negative columns.
     ///
     /// # Panics
     ///
@@ -267,10 +268,9 @@ impl<F: Application> System<F> {
                 r.angle_scale = angle_scales[column];
             }
         }
-        assert!(
-            scaling_fixed,
-            "the scale row (scale_row_allowed, 0xab79d0) of process_for_resolve (0xac7e40) is not in the slice"
-        );
+        if !scaling_fixed && self.scale_row_allowed(s) {
+            self.make_scale_row(s, "process_for_resolve (0xac7e40)");
+        }
         s.m_156 = s.m;
         s.side = s.m.max(s.n);
         s.fixed_components = !next_fixed;
@@ -300,7 +300,8 @@ impl<F: Application> System<F> {
     /// 6. +256 gets the largest absolute value of the dimensions ([`Self::largest_dimension_value`]).
     /// 7. `update_number_size` (0xabd160) acts only for the last commands 4 and 7. The angle scale of each member with
     ///    an angle unknown comes from the angle array. Slot 432 of each row gives 1, and slot 272 gives 0 unknowns.
-    /// 8. The scale row is not necessary if the scaling freedom is fixed or if m ≥ n. Last, s = max(m, n), and
+    /// 8. The scale row is not necessary if the scaling freedom is fixed, if m ≥ n, or if
+    ///    [`Self::scale_row_allowed`] gives `false`. Last, s = max(m, n), and
     ///    `initialise_variables` (0x75ee70) calls slot 2072 of each member, which is empty.
     ///
     /// # Panics
@@ -389,10 +390,9 @@ impl<F: Application> System<F> {
                 r.angle_scale = angle_scales[column];
             }
         }
-        assert!(
-            scaling_fixed || s.m >= s.n,
-            "the scale row (scale_row_allowed, 0xab79d0) of process_for_compute (0xac8e20) is not in the slice"
-        );
+        if !scaling_fixed && s.m < s.n && self.scale_row_allowed(s) {
+            self.make_scale_row(s, "process_for_compute (0xac8e20)");
+        }
         s.side = s.m.max(s.n);
         (true, false)
     }

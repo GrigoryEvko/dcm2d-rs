@@ -288,6 +288,10 @@ pub struct Subdiagram {
     /// with `gdb`), and not `contains_pp_symmetry` (0xaa34b0). Thus `fix_translational_freedom` (0xac6b40) returns at
     /// once.
     pub local: bool,
+    /// The dimension system (+32), the first argument of the constructor. `seek_numerical` (0x648f90) gives its
+    /// partition. `None` for a subdiagram of a different constructor: then the partition is the owner of the list of
+    /// the seed (refer to [`crate::system::System::subdiagram_partition`]).
+    pub partition: Option<Id<crate::system::Partition>>,
 }
 
 impl Subdiagram {
@@ -342,6 +346,7 @@ impl Subdiagram {
             nl_rows: Vec::new(),
             nl_derivatives: None,
             local: false,
+            partition: None,
         }
     }
 
