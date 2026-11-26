@@ -13,6 +13,10 @@
 macro_rules! for_each_scenario {
     ($callback:ident) => {
         $callback!(
+            b3_comsol_spline,
+            b3_ellipse_point_radii,
+            b3_point_ellipse_distance,
+            b3_spline_point,
             b4_comsol,
             b4_equal_distance,
             b4_equal_radius,

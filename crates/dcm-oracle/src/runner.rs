@@ -10,11 +10,12 @@ use std::ffi::{c_int, c_void};
 use dcm_types::ffi;
 
 use crate::api::DcmApi;
+use crate::curves::{SplineArrays, add_spline_args, spline_values};
 use crate::frustum::{self, ActiveSession, Session, ValueReader, with_session};
 use crate::loader::{Error, Library, Oracle};
 use crate::log::{Entry, F64, Log, Value};
 use crate::model::{Model, Node, Pattern, Term, app_pointer};
-use crate::scenario::{Drag, EnumValue, PatternKind, Scenario, Step};
+use crate::scenario::{Drag, EnumValue, PatternKind, Scenario, Shape, SplineSpec, Step};
 
 /// A node of the library, by the kind of its pointer.
 #[derive(Clone, Copy, Debug)]
@@ -251,6 +252,15 @@ pub(crate) fn validate_steps(scenario: &Scenario, model: &Model) -> Result<(), E
             )))
         }
     };
+    let need_dimension = |id: u32, op: &str| -> Result<(), Error> {
+        if matches!(model.node(id), Some(Node::Dimension(_))) {
+            Ok(())
+        } else {
+            Err(Error::new(format!(
+                "the step {op} needs a dimension, but {id} is not a dimension"
+            )))
+        }
+    };
     for step in &scenario.steps {
         match step {
             Step::Add { id } => need(*id, Accept::All, "add")?,
@@ -269,6 +279,22 @@ pub(crate) fn validate_steps(scenario: &Scenario, model: &Model) -> Result<(), E
             Step::DynamicEvaluate { drags, .. } => {
                 for drag in drags {
                     need(drag.id, Accept::Geometry, "dynamic_evaluate")?;
+                }
+            }
+            Step::HelpParameter { geometry, dimension } => {
+                need(*geometry, Accept::Geometry, "help_parameter")?;
+                need_dimension(*dimension, "help_parameter")?;
+            }
+            Step::HelpParameters { dimension } => need_dimension(*dimension, "help_parameters")?,
+            Step::SplineEvaluator {
+                geometry, derivatives, ..
+            } => {
+                need(*geometry, Accept::Geometry, "spline_evaluator")?;
+                if !(0..=2).contains(derivatives) {
+                    return Err(Error::new(format!(
+                        "the step spline_evaluator has {derivatives} derivatives. Give 0, 1, or 2: the buffer has room \
+                         for 2 (n + 1) values"
+                    )));
                 }
             }
             _ => {}
@@ -388,6 +414,19 @@ impl Play<'_> {
         }
     }
 
+    /// Return the node of the dimension `id` as a `d_node`, or record why the runner does not do the step. An r node
+    /// passes as a `d_node`, as COMSOL passes it (`CGParameter::getParVal`, BCH 0x803e0).
+    fn d_node(&self, id: u32) -> Option<*mut ffi::d_node> {
+        match self.nodes.get(&id) {
+            Some(NodePtr::D(node)) if !node.is_null() => Some(*node),
+            Some(NodePtr::R(node)) if !node.is_null() => Some(node.cast()),
+            _ => {
+                not_done("help_parameter", format!("the dimension {id} has no live node"));
+                None
+            }
+        }
+    }
+
     /// Play one step.
     fn step(&mut self, step: &Step) -> Result<(), Error> {
         let api = self.api;
@@ -501,6 +540,52 @@ impl Play<'_> {
                 });
                 self.finish_return(Some(int(result.0)), counts.map(int).to_vec());
             }
+            Step::HelpParameter { geometry, dimension } => {
+                let (Some(g), Some(d)) = (self.g_node(*geometry, "help_parameter"), self.d_node(*dimension)) else {
+                    return Ok(());
+                };
+                let args = vec![pointer_value(g.cast()), pointer_value(d.cast())];
+                let value = self.call("DCM_help_parameter", args, || {
+                    // SAFETY: `ds` is active, and `g` and `d` are active nodes of it.
+                    unsafe { (api.help_parameter)(ds, g, d) }
+                });
+                self.finish_return(Some(Value::F64(value.into())), Vec::new());
+            }
+            Step::HelpParameters { dimension } => {
+                let Some(d) = self.d_node(*dimension) else {
+                    return Ok(());
+                };
+                let mut values = [f64::NAN; 2];
+                let result = self.call("DCM_help_parameters", vec![pointer_value(d.cast())], || {
+                    // SAFETY: `ds` is active, `d` is an active node of it, and `values` has room for two values.
+                    unsafe { (api.help_parameters)(ds, d, values.as_mut_ptr()) }
+                });
+                self.finish_return(Some(int(result)), vec![Value::doubles(&values)]);
+            }
+            Step::SplineEvaluator {
+                geometry,
+                parameter,
+                derivatives,
+                side,
+            } => {
+                let Some(g) = self.g_node(*geometry, "spline_evaluator") else {
+                    return Ok(());
+                };
+                let side = ffi::DCM_discontinuity_side(side.resolve_int("DCM_discontinuity_side")?);
+                let count = spline_values(*derivatives);
+                let mut values = vec![0.0; count];
+                let args = vec![
+                    pointer_value(g.cast()),
+                    Value::F64((*parameter).into()),
+                    int(*derivatives),
+                    int(side.0),
+                ];
+                let result = self.call("DCM_spline_evaluator", args, || {
+                    // SAFETY: `ds` is active, `g` is an active node of it, and `values` has room for 2 (n + 1) values.
+                    unsafe { (api.spline_evaluator)(ds, g, *parameter, *derivatives, side, values.as_mut_ptr()) }
+                });
+                self.finish_return(Some(int(result.0)), vec![Value::doubles(&values)]);
+            }
             Step::Snapshot => {
                 with_session(|session| {
                     let entries: Vec<Entry> = session
@@ -529,6 +614,12 @@ impl Play<'_> {
         let app = app_pointer(id);
         let node = with_session(|session| session.model.node(id).cloned()).flatten();
         let added = match node {
+            Some(Node::Geometry(Shape::Spline(spline))) => {
+                if let Some(node) = self.add_spline(id, &spline) {
+                    self.nodes.insert(id, NodePtr::G(node));
+                }
+                return;
+            }
             Some(Node::Geometry(_)) => NodePtr::G(self.call("DCM_add_g", vec![Value::App(id)], || {
                 // SAFETY: `ds` is active, and the application pointer is opaque to the library.
                 unsafe { (api.add_g)(ds, app) }
@@ -629,6 +720,47 @@ impl Play<'_> {
         {
             with_session(|session| session.values.as_mut().map(|reader| reader.nodes.insert(id, v)));
         }
+    }
+
+    /// Call `DCM_add_spline_g` with the `DCM_bs_data` of the spline `id`, record the call and its return, and return
+    /// the g node. The return gives the status and the mask of the bad fields (offset 4) as out values. Return `None`,
+    /// and record the cause, if a control node is not in the system. O(n) in the control points.
+    fn add_spline(&self, id: u32, spline: &SplineSpec) -> Option<*mut ffi::g_node> {
+        let api = self.api;
+        let ds = self.ds;
+        let mut nodes = Vec::with_capacity(spline.control_nodes.len());
+        for g in &spline.control_nodes {
+            nodes.push(self.g_node(*g, "add")?);
+        }
+        let values = nodes.iter().map(|node| pointer_value(node.cast())).collect();
+        let args = match add_spline_args(id, spline, values) {
+            Ok(args) => args,
+            Err(error) => {
+                not_done("add", error.to_string());
+                return None;
+            }
+        };
+        let mut arrays = SplineArrays::new(spline, nodes);
+        let mut data = match arrays.data(spline) {
+            Ok(data) => data,
+            Err(error) => {
+                not_done("add", error.to_string());
+                return None;
+            }
+        };
+        // The library writes no status on some paths. -1 shows that case in the log.
+        let mut status = ffi::DCM_bs_status(-1);
+        let app = app_pointer(id);
+        let node = self.call("DCM_add_spline_g", args, || {
+            // SAFETY: `ds` is active, `data` is a 184-byte `DCM_bs_data` whose arrays live in `arrays` during the
+            // call, and `status` is one writable `DCM_bs_status`.
+            unsafe { (api.add_spline_g)(ds, app, (&raw mut data).cast(), &raw mut status) }
+        });
+        self.finish_return(
+            Some(pointer_value(node.cast())),
+            vec![int(status.0), Value::Int(data.bad_mask.into())],
+        );
+        Some(node)
     }
 
     /// Call the add function of a pattern, relative transform, or copy node, and return its g node. Return `None`, and

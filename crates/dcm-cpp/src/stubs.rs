@@ -1,11 +1,9 @@
-//! A stub for each of the 5 methods of the 50 COMSOL imports that the core does not support. A stub writes the name of
+//! A stub for each method of the 50 COMSOL imports that the core does not support (1 method). A stub writes the name of
 //! its method to the standard error stream and stops the process. Thus no stub can give an incorrect result.
 //!
 //! The C wrapper of each of these methods is a stub of `dcm-capi` too. A test of this module makes sure of that fact.
 //! When `dcm-capi` implements a C wrapper, the test fails. Then move the method to [`crate::methods`], where it calls
 //! the C function with the same arguments.
-
-use core::ffi::{c_int, c_void};
 
 use dcm_types::ffi;
 
@@ -41,33 +39,10 @@ macro_rules! stubs {
 }
 
 stubs! {
-    /// `dimension_system::add_spline_g(void *, DCM_bs_data *, DCM_bs_status *)` (0x39cf90).
-    add_spline_g = "_ZN16dimension_system12add_spline_gEPvP11DCM_bs_dataP13DCM_bs_status",
-        "dimension_system::add_spline_g(void *, DCM_bs_data *, DCM_bs_status *)", "DCM_add_spline_g":
-        fn(app_ptr: *mut c_void, bs_data: *mut ffi::DCM_bs_data, bs_status: *mut ffi::DCM_bs_status) -> *mut ffi::g_node;
-    /// `dimension_system::help_parameter(g_node *, d_node *)` (0x3a5320).
-    help_parameter = "_ZN16dimension_system14help_parameterEP6g_nodeP6d_node",
-        "dimension_system::help_parameter(g_node *, d_node *)", "DCM_help_parameter":
-        fn(gn: *mut ffi::g_node, dn: *mut ffi::d_node) -> f64;
-    /// `dimension_system::help_parameters(d_node *, double *)` (0x3a5500).
-    help_parameters = "_ZN16dimension_system15help_parametersEP6d_nodePd",
-        "dimension_system::help_parameters(d_node *, double *)", "DCM_help_parameters":
-        fn(dn: *mut ffi::d_node, values: *mut f64) -> c_int;
     /// `dimension_system::replace_spline(g_node *, DCM_bs_data *)` (0x39d950).
     replace_spline = "_ZN16dimension_system14replace_splineEP6g_nodeP11DCM_bs_data",
         "dimension_system::replace_spline(g_node *, DCM_bs_data *)", "DCM_replace_spline":
         fn(gn: *mut ffi::g_node, bs_data: *mut ffi::DCM_bs_data) -> ffi::DCM_bs_status;
-    /// `dimension_system::spline_evaluator(g_node *, double, int, DCM_discontinuity_side, double *)` (0x39e530).
-    spline_evaluator = "_ZN16dimension_system16spline_evaluatorEP6g_nodedi22DCM_discontinuity_sidePd",
-        "dimension_system::spline_evaluator(g_node *, double, int, DCM_discontinuity_side, double *)",
-        "DCM_spline_evaluator":
-        fn(
-            gn: *mut ffi::g_node,
-            value: f64,
-            n: c_int,
-            discontinuity_side: ffi::DCM_discontinuity_side,
-            values: *mut f64
-        ) -> ffi::DCM_bs_status;
 }
 
 #[cfg(test)]
@@ -93,10 +68,10 @@ mod tests {
 
     /// Each stub has its own symbol, and the count agrees with the module documentation.
     #[test]
-    fn five_different_symbols() {
+    fn one_different_symbol() {
         let mut symbols: Vec<&str> = STUBS.iter().map(|stub| stub.symbol).collect();
         symbols.sort_unstable();
         symbols.dedup();
-        assert_eq!(symbols.len(), 5);
+        assert_eq!(symbols.len(), 1);
     }
 }
