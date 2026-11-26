@@ -198,6 +198,7 @@ impl DcmApi {
             status_g: method!(library, c"_ZN16dimension_system6statusEP6g_node"),
             status_d: method!(library, c"_ZN16dimension_system6statusEP6d_node"),
             status_r: method!(library, c"_ZN16dimension_system6statusEP6r_node"),
+            constraint_balance: method!(library, c"_ZN16dimension_system18constraint_balanceEPiS0_S0_"),
         })
     }
 }

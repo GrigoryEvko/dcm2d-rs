@@ -27,7 +27,20 @@
 /// reads a copy of the value of the parent, and it sends no callback. `r5b_comsol_statuses_mode` has the same
 /// difference: the point 3 on the fixed line 1 and the angle of the line 2 to the line 1 are two groups. The two
 /// scenarios `k3c_*` have the model of `k3b_shared_fixed_line`, thus the same first solve.
+///
+/// `k2c_shared_fixed_line` has the model of `r5b_comsol_statuses_mode`, and `k2c_between_fixed` has the model of
+/// `k3c_between_fixed_line`, thus the same first solve. In the two `_before` scenarios, the constraint balance before
+/// the first solve prepares the partition of the part child, and its reads give the same difference. The counts of
+/// each balance agree with the original.
 pub const KNOWN_DIFFERENCES: &[(&str, usize, &str)] = &[
+    ("k2c_between_fixed", 64, "K.3"),
+    ("k2c_between_fixed_with_queries", 72, "K.3"),
+    ("k2c_between_fixed_before", 59, "K.3"),
+    ("k2c_between_fixed_before_with_queries", 65, "K.3"),
+    ("k2c_shared_fixed_line", 58, "K.3"),
+    ("k2c_shared_fixed_line_with_queries", 64, "K.3"),
+    ("k2c_shared_fixed_line_before", 55, "K.3"),
+    ("k2c_shared_fixed_line_before_with_queries", 60, "K.3"),
     ("k3b_shared_fixed_line", 34, "K.3"),
     ("k3b_shared_fixed_line_with_queries", 42, "K.3"),
     ("r5b_comsol_statuses_mode", 58, "K.3"),

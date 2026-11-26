@@ -440,6 +440,15 @@ impl Play<'_> {
                 .transpose()
                 .map_err(Error::new)?;
             }
+            Step::ConstraintBalance => {
+                let mut counts: [c_int; 3] = [-1; 3];
+                let [n1, n2, n3] = counts.each_mut().map(std::ptr::from_mut);
+                let result = self.call("DCM_constraint_balance", Vec::new(), || {
+                    // SAFETY: `ds` is active, and each pointer points to one writable `int` of `counts`.
+                    unsafe { (api.constraint_balance)(ds, n1, n2, n3) }
+                });
+                self.finish_return(Some(int(result.0)), counts.map(int).to_vec());
+            }
             Step::Snapshot => {
                 with_session(|session| {
                     let entries: Vec<Entry> = session

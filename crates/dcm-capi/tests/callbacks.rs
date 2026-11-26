@@ -1,6 +1,6 @@
 //! The callback path of the C interface: the application pointers in the callbacks, the node pointers of
 //! `DCM_erased_node`, `DCM_application_pointer`, the messages of the registration, and the fallback of `DCM_abort_dcm`
-//! to the deprecated `DCM_abort`.
+//! to the deprecated `DCM_abort`. One test also reads the counts of `DCM_constraint_balance` after a solve.
 //!
 //! The scenarios of the oracle (`crates/dcm-oracle/tests/capi.rs`) compare the full logs of the C interface with the
 //! original. They do not read `DCM_application_pointer`, and they register neither `abort` nor `debug_message`. These
@@ -11,6 +11,7 @@ use std::ffi::{CStr, c_char, c_int, c_longlong, c_void};
 use std::sync::Mutex;
 use std::sync::atomic::Ordering;
 
+use dcm_capi::balance::DCM_constraint_balance;
 use dcm_capi::edit::{DCM_add_d, DCM_add_g, DCM_erase_d, DCM_erase_g, DCM_fix};
 use dcm_capi::globals::DCM_application_pointer;
 use dcm_capi::query::DCM_set_option;
@@ -18,7 +19,7 @@ use dcm_capi::solve::DCM_re_evaluate;
 use dcm_capi::system::{
     DCM_delete_dimension_system, DCM_dimension_system1, DCM_dimension_system3, DCM_register_frustum_functions,
 };
-use dcm_types::enums::Option as DcmOption;
+use dcm_types::enums::{ConstraintBalanceResult, Option as DcmOption};
 use dcm_types::ffi;
 
 /// The tests change the process-wide `DCM_application_pointer`, thus they run one at a time.
@@ -298,4 +299,28 @@ fn abort_dcm_with_no_function_calls_the_deprecated_abort() {
     assert!(!log.iter().any(|line| line.starts_with("abort_dcm")), "{log:?}");
     // With only `debug_message`, no registration message goes to the application.
     assert!(!log.iter().any(|line| line.starts_with("debug")), "{log:?}");
+}
+
+#[test]
+fn the_balance_after_a_solve_gives_the_counts_with_no_callback() {
+    let _serial = SERIAL.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let ds = DCM_dimension_system1(app(0));
+    let mut table = base_table();
+    let mut counts: [c_int; 3] = [-1; 3];
+    let [n1, n2, n3] = counts.each_mut().map(std::ptr::from_mut);
+    // SAFETY: `ds` is live, the table has 976 bytes, and each function has the signature of its field. Each count
+    // pointer points to one writable `int`.
+    let result = unsafe {
+        DCM_register_frustum_functions(ds, &raw mut table);
+        two_points(ds);
+        take_log();
+        DCM_constraint_balance(ds, n1, n2, n3)
+    };
+    assert_eq!(result, ConstraintBalanceResult::Succeeded.into());
+    // The free point has 2 freedoms, and the distance has 1 row. The fixed point counts no freedom.
+    assert_eq!(&counts[..2], &[2, 1]);
+    assert!(take_log().is_empty());
+    // SAFETY: `ds` is live, and the test does not use it after the call.
+    unsafe { DCM_delete_dimension_system(ds) };
+    take_log();
 }

@@ -16,7 +16,8 @@
 //!     { "op": "add_all" },
 //!     { "op": "fix", "id": 1 },
 //!     { "op": "re_evaluate" },
-//!     { "op": "snapshot" }
+//!     { "op": "snapshot" },
+//!     { "op": "constraint_balance" }
 //!   ]
 //! }
 //! ```
@@ -252,6 +253,8 @@ pub enum Step {
     },
     /// Write the geometry of the model into the log.
     Snapshot,
+    /// `DCM_constraint_balance(ds, &n1, &n2, &n3)`. The log gives the result and the three counts.
+    ConstraintBalance,
 }
 
 /// A scenario: the model, the callbacks, and the steps.
@@ -339,7 +342,8 @@ mod tests {
             { "op": "re_evaluate" },
             { "op": "undo_evaluation", "mode": "DCM_UNDO_TO_PREVIOUS" },
             { "op": "set_shape", "id": 1, "shape": { "point": [1.0, 2.0] } },
-            { "op": "dynamic_evaluate", "drags": [ { "id": 1, "matrix": [[1, 0, 1], [0, 1, 0], [0, 0, 1]] } ] }
+            { "op": "dynamic_evaluate", "drags": [ { "id": 1, "matrix": [[1, 0, 1], [0, 1, 0], [0, 0, 1]] } ] },
+            { "op": "constraint_balance" }
           ]
         }"#;
         let scenario = Scenario::from_json(text).unwrap();
@@ -349,6 +353,7 @@ mod tests {
             EnumValue::Int(1)
         );
         assert_eq!(scenario.steps[2], Step::ReEvaluate { flag: 1 });
+        assert_eq!(scenario.steps[6], Step::ConstraintBalance);
         let Step::DynamicEvaluate { drags, option, mode } = &scenario.steps[5] else {
             panic!("the step is not a drag: {:?}", scenario.steps[5]);
         };

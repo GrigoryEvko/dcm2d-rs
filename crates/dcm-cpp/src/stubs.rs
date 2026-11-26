@@ -1,4 +1,4 @@
-//! A stub for each of the 30 methods of the 50 COMSOL imports that the core does not support. A stub writes the name of
+//! A stub for each of the 29 methods of the 50 COMSOL imports that the core does not support. A stub writes the name of
 //! its method to the standard error stream and stops the process. Thus no stub can give an incorrect result.
 //!
 //! The C wrapper of each of these methods is a stub of `dcm-capi` too. A test of this module makes sure of that fact.
@@ -103,10 +103,6 @@ stubs! {
     /// `dimension_system::add_v(void *, r_node *)` (0x3a0380).
     add_vr = "_ZN16dimension_system5add_vEPvP6r_node", "dimension_system::add_v(void *, r_node *)", "DCM_add_vr":
         fn(app_ptr: *mut c_void, rn: *mut ffi::r_node) -> *mut ffi::v_node;
-    /// `dimension_system::constraint_balance(int *, int *, int *)` (0x3aafc0).
-    constraint_balance = "_ZN16dimension_system18constraint_balanceEPiS0_S0_",
-        "dimension_system::constraint_balance(int *, int *, int *)", "DCM_constraint_balance":
-        fn(counts1: *mut c_int, counts2: *mut c_int, counts3: *mut c_int) -> ffi::DCM_constraint_balance_result;
     /// `dimension_system::erase(e_node *)` (0x3a25b0).
     erase_e = "_ZN16dimension_system5eraseEP6e_node", "dimension_system::erase(e_node *)", "DCM_erase_e":
         fn(en: *mut ffi::e_node);
@@ -187,10 +183,10 @@ mod tests {
 
     /// Each stub has its own symbol, and the count agrees with the module documentation.
     #[test]
-    fn thirty_different_symbols() {
+    fn twenty_nine_different_symbols() {
         let mut symbols: Vec<&str> = STUBS.iter().map(|stub| stub.symbol).collect();
         symbols.sort_unstable();
         symbols.dedup();
-        assert_eq!(symbols.len(), 30);
+        assert_eq!(symbols.len(), 29);
     }
 }

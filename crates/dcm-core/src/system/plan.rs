@@ -276,8 +276,8 @@ impl<F: Application> System<F> {
     /// - [`Self::prune_overconstrained`] has the two steps of the slice: the equivalence classes and their buckets.
     /// - The non-rigid sets: the counts of the global data +104, +108, and +112 are 0.
     /// - `pre_res_dim_list` and `pre_res_sys_dim_list`: empty.
-    /// - `count_constraints` (0x64ce10): it writes +2448 and +2452, which the resolve does not read (notes
-    ///   section 119.6). Not ported.
+    /// - [`Self::count_constraints`] (0x64ce10) runs after `set_depths` without a drag. It writes the balance of the
+    ///   partition (+2428, +2448, +2452, and +2456), which the resolve does not read (notes section 119.6).
     /// - `process_help_parameters`: no `equal_para` node. The partial resolve is not permitted.
     ///
     /// With option 10180 (`FCHAIN_SOLVING`) on, [`Self::chain_finder_find`] runs after the second abort test. The
@@ -294,8 +294,8 @@ impl<F: Application> System<F> {
     /// `DCM2_idimension_system::prepare_for_resolve(n, list, false, jiggle)` (0x64eaf0) with the drag steps (notes
     /// section 103.4): with a drag command (3 or 5), [`Self::prepare_drag_nodes`] before `pre_process_constraints`
     /// and [`Self::apply_drags`] after the status of the types table. With `jiggle`,
-    /// `jiggle_dragged_geometries(false, false)` runs after `pre_resolve`. A drag skips `count_constraints`, which the
-    /// port does not have. O(n), as [`Self::prepare_for_resolve`].
+    /// `jiggle_dragged_geometries(false, false)` runs after `pre_resolve`. A drag skips [`Self::count_constraints`]. O(n),
+    /// as [`Self::prepare_for_resolve`].
     pub fn prepare_for_resolve_with(&mut self, p: Id<Partition>, list: &[Id<GNode>], jiggle: bool) -> bool {
         let drag = self.is_dragging(p);
         if drag {
@@ -318,6 +318,10 @@ impl<F: Application> System<F> {
         );
         if !self.set_depths(p, list) {
             return false;
+        }
+        // 0x64ee75 thru 0x64ee81 and 0x64f0a3: without a drag, `count_constraints`.
+        if !drag {
+            self.count_constraints(p);
         }
         self.partitions[p].plan.types_table_status = 2;
         if drag {

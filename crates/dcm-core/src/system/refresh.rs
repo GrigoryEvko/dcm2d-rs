@@ -68,6 +68,13 @@ impl<F: Application> System<F> {
     pub fn refresh_partition(&mut self, p: Id<Partition>, call: ManagerCall, mask: u32) {
         let full = self.do_full_update(p, call);
         let opts = Self::update_options(call);
+        self.refresh_partition_with(p, full, opts, mask);
+    }
+
+    /// `Cache_updater::update_cache(null)` (0x63aae0) with the full byte (+16), the update options (+20), the type 0
+    /// (+24), and the mask (+28): the steps of [`Self::refresh_partition`]. `Cache_updater::execute` (0x6512d0) has the
+    /// same steps. The constraint balance (0x64d670) gives the values directly. O(n) nodes.
+    pub fn refresh_partition_with(&mut self, p: Id<Partition>, full: bool, opts: u32, mask: u32) {
         if mask & 1 != 0 {
             self.cache_optimiser = Some(HashSet::new());
             if !matches!(self.globals.cache_status, 1 | 2) {

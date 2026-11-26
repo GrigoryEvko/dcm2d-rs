@@ -798,23 +798,6 @@ pub unsafe extern "C" fn DCM_conic_evaluator(
 ) -> ffi::DCM_conic_status {
     crate::not_implemented("DCM_conic_evaluator")
 }
-/// `DCM_constraint_balance` calls `dimension_system::constraint_balance(int *, int *, int *)`.
-///
-/// - Return type: the wrapped method: the MSVC name of the same method in the DLL
-/// - Argument order: single class: the System V order is the position order
-///
-/// # Safety
-///
-/// Each pointer argument must be valid in the contract of the original library.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn DCM_constraint_balance(
-    ds: *mut ffi::dimension_system,
-    counts1: *mut core::ffi::c_int,
-    counts2: *mut core::ffi::c_int,
-    counts3: *mut core::ffi::c_int,
-) -> ffi::DCM_constraint_balance_result {
-    crate::not_implemented("DCM_constraint_balance")
-}
 /// `DCM_d_satisfied` calls `dimension_system::satisfied(d_node *, double, double)`.
 ///
 /// - Return type: the wrapped method: the MSVC name of the same method in the DLL

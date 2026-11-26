@@ -7,7 +7,7 @@
 //!
 //! [`PortRunner`] plays the steps of the C runner on [`dcm_core::system::System`]: `add`, `add_all`, `fix`,
 //! `set_option`, `set_option2`, `evaluate`, `re_evaluate`, `reset`, `undo_evaluation`, `dynamic_evaluate`, `status`,
-//! `set_value`, `set_shape`, `snapshot`, and `erase`. At the first step that the port cannot do, the runner stops and
+//! `set_value`, `set_shape`, `snapshot`, `erase`, and `constraint_balance`. At the first step that the port cannot do, the runner stops and
 //! gives the step and the cause. A panic of the port with the text "comes with task" is such a cause.
 //!
 //! [`PortApp`] changes its model with each `transform` and `set_radius` callback, as the C callbacks do. Thus a
@@ -723,6 +723,7 @@ pub const fn op_name(step: &Step) -> &'static str {
         Step::SetValue { .. } => "set_value",
         Step::SetShape { .. } => "set_shape",
         Step::Snapshot => "snapshot",
+        Step::ConstraintBalance => "constraint_balance",
     }
 }
 
@@ -996,6 +997,7 @@ impl PortPlay {
             Step::Erase { id } => self.erase(*id),
             Step::UndoEvaluation { mode } => self.undo_evaluation(mode.resolve_int("DCM_undo_mode")?),
             Step::DynamicEvaluate { drags, option, mode } => self.dynamic_evaluate(drags, option, mode)?,
+            Step::ConstraintBalance => self.constraint_balance(),
         })
     }
 
@@ -1248,6 +1250,21 @@ impl PortPlay {
         self.call("DCM_fix", args);
         self.guarded(|system| system.fix(node))?;
         self.finish_return("DCM_fix", None);
+        Ok(())
+    }
+
+    /// `DCM_constraint_balance(ds, &n1, &n2, &n3)` (0x39ade0), with the entries of the C runner: the return entry has
+    /// the result and the three counts as its output.
+    fn constraint_balance(&mut self) -> StepOutcome {
+        const NAME: &str = "DCM_constraint_balance";
+        self.call(NAME, Vec::new());
+        let (result, counts) = self.guarded(System::constraint_balance)?;
+        let code = ffi::DCM_constraint_balance_result::from(result).0;
+        self.system.app.push(Entry::Return {
+            name: NAME.to_owned(),
+            out: counts.map(|n| Value::Int(n.into())).to_vec(),
+            result: Some(Value::Int(code.into())),
+        });
         Ok(())
     }
 

@@ -1,0 +1,110 @@
+{
+  "name": "k2c_between_fixed",
+  "description": "K.2 c: the model of k3c_between_fixed_line with a constraint balance after the solve. The fixed point 2 is on the fixed line 1, thus partition() makes a between-fixed d node in the system dimension list.",
+  "geometry": [
+    {
+      "id": 1,
+      "line": {
+        "point": [
+          0.0,
+          0.0
+        ],
+        "direction": [
+          1.0,
+          0.0
+        ]
+      }
+    },
+    {
+      "id": 2,
+      "point": [
+        3.0,
+        0.0
+      ]
+    },
+    {
+      "id": 3,
+      "circle": {
+        "center": [
+          0.0,
+          10.0
+        ],
+        "radius": 1.0
+      }
+    },
+    {
+      "id": 4,
+      "point": [
+        4.0,
+        5.0
+      ]
+    },
+    {
+      "id": 5,
+      "point": [
+        5.0,
+        5.0
+      ]
+    },
+    {
+      "id": 6,
+      "point": [
+        6.0,
+        5.0
+      ]
+    },
+    {
+      "id": 7,
+      "point": [
+        7.0,
+        5.0
+      ]
+    }
+  ],
+  "dimensions": [
+    {
+      "id": 8,
+      "type": "DCM_DISTANCE",
+      "value": 1.0,
+      "geometry": [
+        4,
+        2
+      ]
+    },
+    {
+      "id": 9,
+      "type": "DCM_DISTANCE",
+      "value": 1.0,
+      "geometry": [
+        5,
+        1
+      ]
+    }
+  ],
+  "steps": [
+    {
+      "op": "add_all"
+    },
+    {
+      "op": "fix",
+      "id": 1
+    },
+    {
+      "op": "fix",
+      "id": 2
+    },
+    {
+      "op": "fix",
+      "id": 3
+    },
+    {
+      "op": "re_evaluate"
+    },
+    {
+      "op": "snapshot"
+    },
+    {
+      "op": "constraint_balance"
+    }
+  ]
+}
