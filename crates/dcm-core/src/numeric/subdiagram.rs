@@ -889,6 +889,23 @@ pub(crate) mod tests {
     /// The system, the four g nodes, the d nodes, and the r nodes of [`tangent_circles`].
     pub(crate) type TangentCircles = (System<TestApp>, [Id<GNode>; 4], Vec<Id<DNode>>, [Id<RNode>; 2]);
 
+    /// The subdiagram of the circle 2 alone, as in the three calls of `seek_numerical` in `o4_tangent_circles`: the
+    /// member circle 2, the v records 10, 15, and 11, and the fixed neighbours 1 and 4. The circle 2 and the point 4
+    /// get one concentric class (+152), as `prune` gives them in a partition.
+    pub(crate) fn circle_2_alone() -> (System<TestApp>, Subdiagram, Vec<Id<DNode>>) {
+        let (mut s, [_, c2, _, p4], d, [r11, _]) = tangent_circles();
+        let mut sub = Subdiagram::new(c2, true);
+        s.collect_members(&mut sub);
+        sub.g.retain(|r| r.node == c2);
+        sub.v
+            .retain(|r| matches!(r.node, VNode::D(x) if x == d[0] || x == d[3]) || r.node == VNode::R(r11));
+        sub.diagnostic = true;
+        s.estimate_size(&mut sub);
+        s.g_nodes[c2].classes[1] = 5;
+        s.g_nodes[p4].classes[1] = 5;
+        (s, sub, d)
+    }
+
     /// The model of `o4_tangent_circles` after the preparation: the fixed line 1, the circles 2 and 3, and the fixed
     /// point 4. The tangents 10, 12, and 13, the radii 11 and 14, and the concentric 15. The result also gives the d
     /// nodes in the order 10, 12, 13, 15 and the r nodes 11 and 14.

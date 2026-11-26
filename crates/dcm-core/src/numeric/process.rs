@@ -1140,21 +1140,7 @@ mod tests {
         let _ = s.d_node_overdef_row(&sub, d[2]);
     }
 
-    /// The subdiagram of the circle 2 alone, as in the three calls of `seek_numerical` in `o4_tangent_circles`.
-    fn circle_2_alone() -> (System<crate::system::test_app::TestApp>, Subdiagram, Vec<Id<DNode>>) {
-        let (mut s, [_, c2, _, p4], d, [r11, _]) = crate::numeric::subdiagram::tests::tangent_circles();
-        let mut sub = Subdiagram::new(c2, true);
-        s.collect_members(&mut sub);
-        sub.g.retain(|r| r.node == c2);
-        sub.v
-            .retain(|r| matches!(r.node, VNode::D(x) if x == d[0] || x == d[3]) || r.node == VNode::R(r11));
-        sub.diagnostic = true;
-        s.estimate_size(&mut sub);
-        // `prune` gives the circle 2 and the point 4 one concentric class (+152).
-        s.g_nodes[c2].classes[1] = 5;
-        s.g_nodes[p4].classes[1] = 5;
-        (s, sub, d)
-    }
+    use crate::numeric::subdiagram::tests::circle_2_alone;
 
     /// The records and the rows of the table in the module text. With `anti_coi` and +374 clear (the calls 1 and
     /// 2), the centre of the circle takes the columns of the point 4, and the concentric 15 has no row. With +374 set
