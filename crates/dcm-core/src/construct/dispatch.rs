@@ -17,6 +17,7 @@ use d3u::geom::Vec2;
 
 use super::bond::BondData;
 use super::geometry::BondGeometry;
+use super::minimum::t_1d_1mind;
 use super::points_lines::two_bonds::{r_1d_1a, r_2d, t_1d_1a, t_2d};
 use super::points_lines::{r_l_l_a, r_l_l_d, r_l_p, r_p_l, r_p_p, t_l_l_a, t_l_p, t_p_l, t_p_p, t_p_p_dd};
 use crate::model::kinds::{ConstraintKind, GeometryKind};
@@ -466,7 +467,8 @@ impl GeometrySolver {
     /// | 3, 39 | 0 if the class-3 bond is not an angle, else `DCM2_t_1ax_1d` (task B.4) |
     /// | 18, 19, 66, 79 | 0 if the class-1 bond is an angle, else the construction of task B.4 |
     /// | 70 | 0 unless the angle and distance bytes pair, else `DCM2_t_1ap_1cp` (task B.4) |
-    /// | 2, 26, 5, 65, 6, 78, 7, 91, 9, 117, 15, 27, 16, 40, 20, 92, 58, 82, 84, 112 | the constructions of task B.4 |
+    /// | 9, 117 | `DCM2_t_1d_1mind` (0xb245a0) with the distance first ([`t_1d_1mind`]) |
+    /// | 2, 26, 5, 65, 6, 78, 7, 91, 15, 27, 16, 40, 20, 92, 58, 82, 84, 112 | the constructions of task B.4 |
     /// | other | 0 |
     ///
     /// Pitfall: the root table and this table are different. For example, the rows 9 and 117 construct with
@@ -501,7 +503,8 @@ impl GeometrySolver {
             5 | 65 => not_ported("DCM2_t_1gp_1d", 0x7b_c800, "B.4"),
             6 | 78 => not_ported("DCM2_t_1np_1d", 0x7b_d290, "B.4"),
             7 | 91 => not_ported("DCM2_t_1rte_1d", 0x94_9ac0, "B.4"),
-            9 | 117 => not_ported("DCM2_t_1d_1mind", 0xb2_45a0, "B.4"),
+            9 => t_1d_1mind(ba, bb, t),
+            117 => t_1d_1mind(bb, ba, t),
             15 | 27 => not_ported("DCM2_t_1s_1a", 0xb2_be00, "B.4"),
             16 | 40 => not_ported("DCM2_t_1x_1a", 0xb2_ce70, "B.4"),
             18 | 19 if bb.angle() => TStatus::Failed,
