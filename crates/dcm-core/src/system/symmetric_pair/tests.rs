@@ -58,14 +58,16 @@ fn the_pair_test_gives_8_for_two_points_with_one_distance() {
     let (s, g, _, _) = pair_system();
     assert_eq!(s.symmetric_pair_resolvable(g[1]), 8);
     assert_eq!(s.symmetric_pair_resolvable(g[0]), 8);
-    assert_eq!(s.star_set_resolvable(g[1]), 8);
+    assert_eq!(s.star_set_resolvable(g[1], None), 8);
+    let mut alt = g[0];
+    assert_eq!(s.star_set_resolvable(g[1], Some(&mut alt)), 8);
+    assert_eq!(alt, g[1], "the code of the pair writes the node into the alt");
     assert_eq!(s.symmetric_pair_resolvable(g[2]), 0, "the axis has no type 40 bond");
-    assert_eq!(s.star_set_resolvable(g[2]), 0, "the fixed axis is unmovable");
+    assert_eq!(s.star_set_resolvable(g[2], None), 0, "the fixed axis is unmovable");
 }
 
-#[test]
-#[should_panic(expected = "star_set_resolvable (0x921840) after symmetric_pair_resolvable")]
-fn too_many_rows_stop_at_the_remaining_tests_of_star_set_resolvable() {
+/// The system of [`pair_system`] with a DISTANCE from each point to the axis.
+fn three_row_system() -> (System<TestApp>, Vec<Id<GNode>>) {
     let (mut s, g, _, _) = pair_system();
     s.app.dimensions.insert(12, (DType::Distance, 1.0));
     s.app.dimensions.insert(13, (DType::Distance, 1.0));
@@ -73,12 +75,28 @@ fn too_many_rows_stop_at_the_remaining_tests_of_star_set_resolvable() {
         .expect("a distance to the axis");
     s.add_d(AppPtr::from_addr(13), g[1], g[2])
         .expect("a distance to the axis");
+    (s, g)
+}
+
+#[test]
+fn too_many_rows_give_no_ladder_and_no_rearrangement() {
+    let (s, g) = three_row_system();
     assert_eq!(
         s.symmetric_pair_resolvable(g[1]),
         0,
         "three rows are more than two freedoms"
     );
-    let _ = s.star_set_resolvable(g[1]);
+    // Four external bonds: the two DISTANCE bonds of each point.
+    assert_eq!(s.star_set_resolvable(g[1], None), 0);
+}
+
+#[test]
+fn the_alt_walk_gives_the_point_as_the_end_of_its_chain() {
+    let (s, g) = three_row_system();
+    let mut alt = g[0];
+    // Two external bonds and one ladder bond: the point 2 is the end, and its ladder has four external bonds.
+    assert_eq!(s.star_set_resolvable(g[1], Some(&mut alt)), 0);
+    assert_eq!(alt, g[1]);
 }
 
 #[test]

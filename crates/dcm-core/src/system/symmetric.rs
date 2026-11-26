@@ -107,9 +107,15 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For a component other than 3, and for two geometries that are not points: task B.4.
+    /// For two lines, `DCM2_geometries_symmetric` gives [`geometries_symmetric_lines`] with L and the angular
+    /// resolution A (manager globals +96).
+    ///
+    /// # Panics
+    ///
+    /// For a component other than 3, and for two geometries that are not two points or two lines: task B.4.
     #[must_use]
     pub fn symmetric_satisfied(&self, d: Id<DNode>) -> bool {
+        use crate::model::kinds::GeometryKind;
         let [h1, h2] = self.d_nodes[d].bonds;
         let (g1, g2) = (self.bonds[h1].g_node, self.bonds[h2].g_node);
         let axis = self.d_nodes[d].extra[0].expect("a SYMMETRIC d node has its axis at +312");
@@ -117,18 +123,29 @@ impl<F: Application> System<F> {
             return true;
         }
         let (k1, k2) = (self.geometry(g1).kind, self.geometry(g2).kind);
-        assert!(
-            k1 == crate::model::kinds::GeometryKind::POINT && k1 == k2,
-            "DCM2_geometries_symmetric (0x5c9eb0) of the types {} and {} comes with task B.4",
-            k1.0,
-            k2.0
-        );
         let view = self.bond_globals().view;
-        let p1 = self.bond_geometry(g1).value(&view);
-        let reflected = super::rigid_star::gm_reflect(p1, &self.bond_geometry(axis), &view);
-        let r = reflected - self.bond_geometry(g2).value(&view);
         let linear = self.globals.resolutions.linear;
-        linear + linear > r.length() && self.symmetric_pp_alignment_satisfied(d)
+        let symmetric = match (k1, k2) {
+            (GeometryKind::POINT, GeometryKind::POINT) => {
+                let p1 = self.bond_geometry(g1).value(&view);
+                let reflected = super::rigid_star::gm_reflect(p1, &self.bond_geometry(axis), &view);
+                let r = reflected - self.bond_geometry(g2).value(&view);
+                linear + linear > r.length()
+            }
+            (GeometryKind::LINE, GeometryKind::LINE) => geometries_symmetric_lines(
+                &self.bond_geometry(g1),
+                &self.bond_geometry(g2),
+                &self.bond_geometry(axis),
+                linear,
+                self.globals.resolutions.angular,
+                &view,
+            ),
+            _ => panic!(
+                "DCM2_geometries_symmetric (0x5c9eb0) of the types {} and {} comes with task B.4",
+                k1.0, k2.0
+            ),
+        };
+        symmetric && self.symmetric_pp_alignment_satisfied(d)
     }
 
     /// `DCM2_symmetric_d_node::pp_alignment_satisfied()` (slot 183, 0x85bd40): `true` if the flag 0x40 (the
@@ -248,6 +265,32 @@ impl<F: Application> System<F> {
             }
         }
     }
+}
+
+/// `DCM2_geometries_symmetric(a, b, axis, L, A)` (0x5c9eb0) for two lines (case 1). O(1).
+///
+/// The constructor `DCM2_line(b, axis, g2, MG)` (0x5c9ce0) makes the reflection R of `b`: the base point is
+/// `DCM2_gm_reflect(q, axis)` with q the base point of `b` (slot 51), and the direction (+440) is
+/// `DCM2_gm_reflect_dir(w, u)` with w and u the directions of `b` and of the axis (slot 52 with `(true, true)`). The
+/// result is `DCM2_geometry::identical(a, R, L, A, false)` (0x5c35e0).
+#[must_use]
+pub fn geometries_symmetric_lines(
+    a: &crate::construct::geometry::BondGeometry,
+    b: &crate::construct::geometry::BondGeometry,
+    axis: &crate::construct::geometry::BondGeometry,
+    linear: f64,
+    angular: f64,
+    view: &crate::construct::geometry::ViewContext,
+) -> bool {
+    let point = super::rigid_star::gm_reflect(b.line_base_point(view), axis, view);
+    let w = b.line_direction(view, true, true);
+    let u = axis.line_direction(view, true, true);
+    let direction = crate::construct::three_ended::reflect_dir(w, u);
+    let reflected = crate::construct::geometry::BondGeometry::new(
+        crate::model::kinds::GeometryKind::LINE,
+        crate::model::geometry::GeometryValue::Line { point, direction },
+    );
+    super::failure::rig::identical(a, &reflected, linear, angular, view)
 }
 
 /// The projection of the translation of `p` onto the unit direction `u`, from `support_propagation_transform`
@@ -392,6 +435,27 @@ mod tests {
     fn the_solvability_state_with_a_free_end_is_four() {
         let (s, _, d) = symmetric_points();
         assert_eq!(s.constraint_solvability_state(d, 0), 4);
+    }
+
+    #[test]
+    fn two_lines_are_symmetric_if_the_reflection_of_the_second_is_the_first() {
+        use crate::construct::bond::tests::{globals, line};
+        let view = globals().view;
+        let axis = line((0.0, 0.0), (1.0, 0.0));
+        let a = line((0.0, 1.0), (0.6, 0.8));
+        let mirror = line((-0.75, 0.0), (0.6, -0.8));
+        assert!(super::geometries_symmetric_lines(
+            &a, &mirror, &axis, 1.0e-8, 1.0e-8, &view
+        ));
+        let inverted = line((-0.75, 0.0), (-0.6, 0.8));
+        assert!(
+            super::geometries_symmetric_lines(&a, &inverted, &axis, 1.0e-8, 1.0e-8, &view),
+            "identical (0x5c35e0) ignores the direction sign of a line"
+        );
+        let shifted = line((-0.5, 0.0), (0.6, -0.8));
+        assert!(!super::geometries_symmetric_lines(
+            &a, &shifted, &axis, 1.0e-8, 1.0e-8, &view
+        ));
     }
 
     #[test]

@@ -1,0 +1,431 @@
+//! The ladder resolved set: `DCM2_g_node::ladder_resolved_set_resolvable` (0x91fc90) and the end of a chain of
+//! symmetric pairs (`DCM2_end_of_chain::find_end_and_update_n_external_bonds`, 0x918240), task B.4.
+//!
+//! A ladder bond (`ladder_bond`, 0x917390) is a bond of a symmetry star d node (the type 40). A ladder is a chain of
+//! nodes that ladder bonds connect through their star partners. The walks of this module follow the "along" bonds of
+//! a bond type: a d node whose property bits (+284) have the bit of the bond type. The bond type 1 follows the
+//! CONCENTRIC bonds of points and circles, and the bond type 0 follows the DISTANCE bonds of two lines.
+//!
+//! Each `DCM2_flag` of the original is a local set of the port: the flags reset when the walk stops.
+//!
+//! The stacks of the original (`d3_stl::stack`) give the item 0 at the top. The port keeps each stack as a vector in
+//! the order of the pushes, thus the original reads the vector from its end.
+
+use std::collections::HashSet;
+
+use dcm_frustum::app::Application;
+
+use crate::model::arena::Id;
+use crate::model::kinds::GeometryKind;
+use crate::system::System;
+use crate::system::nodes::{Bond, DNode, GNode};
+
+/// The limit of the external bonds of an end of chain (+3208 of `DCM2_end_of_chain`): `star_set_resolvable`
+/// (0x921840) writes 2.
+const END_OF_CHAIN_LIMIT: i32 = 2;
+
+/// Panic for a path of the original that no scenario reaches.
+fn not_ported(function: &str, address: u32, task: &str) -> ! {
+    panic!("{function} ({address:#x}) comes with task {task}")
+}
+
+impl<F: Application> System<F> {
+    /// `ladder_bond(d)` (0x917390): `true` for a d node of the type 40 (`SYMMETRY`). O(1).
+    ///
+    /// # Panics
+    ///
+    /// For the type 42 (the star of a pattern) and the type 64 (`a_localised_solving_mode`): task B.4.
+    #[must_use]
+    pub fn ladder_bond(&self, d: Id<DNode>) -> bool {
+        match self.d_nodes[d].kind.0 {
+            40 => true,
+            42 => not_ported("ladder_bond of the type 42", 0x91_7390, "B.4"),
+            64 => not_ported("ladder_bond of the type 64", 0x91_7390, "B.4"),
+            _ => false,
+        }
+    }
+
+    /// `true` if the d node is an along bond of the bond type: bit `along` of the property bits (+284). O(1).
+    fn along_bond(&self, d: Id<DNode>, along: u32) -> bool {
+        (self.d_nodes[d].properties >> along) & 1 != 0
+    }
+
+    /// `DCM2_g_node::store_active_along(along, stack)` (0x5eb570, `store_active_along1` 0x5e1420) and, with
+    /// `ladder_only`, `store_active_along(along, ladder_bond, stack)` (0x5eb860, `store_active_along3` 0x5e1990). The
+    /// result is the stack in the order of the pushes. O(n + b) in the nodes of the walk and their active bonds.
+    ///
+    /// The walk flags `g`. Each active bond of `g` to a node that is not flagged, whose d node is not an along bond
+    /// (and, with `ladder_only`, is a ladder bond), goes on the stack. Then the walk continues on the other node of
+    /// each along bond, in the order of the active bonds.
+    #[must_use]
+    pub fn store_active_along(&self, g: Id<GNode>, along: u32, ladder_only: bool) -> Vec<Id<Bond>> {
+        let mut flagged = HashSet::new();
+        let mut stack = Vec::new();
+        self.store_active_along_walk(g, along, ladder_only, &mut flagged, &mut stack);
+        stack
+    }
+
+    /// One node of [`Self::store_active_along`].
+    fn store_active_along_walk(
+        &self,
+        g: Id<GNode>,
+        along: u32,
+        ladder_only: bool,
+        flagged: &mut HashSet<Id<GNode>>,
+        stack: &mut Vec<Id<Bond>>,
+    ) {
+        if !flagged.insert(g) {
+            return;
+        }
+        let bonds = self.active_bonds(g);
+        for &h in &bonds {
+            let d = self.bonds[h].d_node;
+            if flagged.contains(&self.other_node(h)) || (ladder_only && !self.ladder_bond(d)) {
+                continue;
+            }
+            if !self.along_bond(d, along) {
+                stack.push(h);
+            }
+        }
+        for &h in &bonds {
+            if self.along_bond(self.bonds[h].d_node, along) {
+                self.store_active_along_walk(self.other_node(h), along, ladder_only, flagged, stack);
+            }
+        }
+    }
+
+    /// `DCM2_g_node::fixed_set(along, false)` (0x5fffe0): the node itself if it is fixed (+140 is 0), else the first
+    /// fixed node through the active along bonds (`fixed_in_set`, 0x5ff2b0). O(n + b) in the nodes of the walk.
+    ///
+    /// The original also has a form with `true` that follows the identity bonds (bit 0 of d +296). No caller of the
+    /// port uses it.
+    #[must_use]
+    pub fn fixed_set_along(&self, g: Id<GNode>, along: u32) -> Option<Id<GNode>> {
+        if self.g_nodes[g].fixed == crate::system::nodes::FixedState::FIXED {
+            return Some(g);
+        }
+        let mut flagged = HashSet::from([g]);
+        self.active_bonds(g).into_iter().find_map(|h| {
+            let pair = self.bonds[h].pair.expect("a bond of a d node has a pair");
+            self.along_bond(self.bonds[h].d_node, along)
+                .then(|| self.fixed_in_set(self.bonds[pair].g_node, along, &mut flagged, pair))
+                .flatten()
+        })
+    }
+
+    /// `fixed_in_set(g, along, flag, false, from)` (0x5ff2b0): `g` if it is fixed, else the first fixed node through
+    /// the active along bonds of `g` other than `from`. A flagged node gives `None`. O(n + b) in the nodes of the walk.
+    fn fixed_in_set(
+        &self,
+        g: Id<GNode>,
+        along: u32,
+        flagged: &mut HashSet<Id<GNode>>,
+        from: Id<Bond>,
+    ) -> Option<Id<GNode>> {
+        if flagged.contains(&g) {
+            return None;
+        }
+        if self.g_nodes[g].fixed == crate::system::nodes::FixedState::FIXED {
+            return Some(g);
+        }
+        flagged.insert(g);
+        for h in self.active_bonds(g) {
+            if h == from || !self.along_bond(self.bonds[h].d_node, along) {
+                continue;
+            }
+            let pair = self.bonds[h].pair.expect("a bond of a d node has a pair");
+            if let Some(fixed) = self.fixed_in_set(self.bonds[pair].g_node, along, flagged, pair) {
+                return Some(fixed);
+            }
+        }
+        None
+    }
+
+    /// The star of a ladder bond: d node slot 279 (`star_node`). O(1).
+    fn ladder_star(&self, h: Id<Bond>) -> Id<GNode> {
+        self.star_of_d(self.bonds[h].d_node)
+            .expect("a ladder bond has its star (slot 279)")
+    }
+
+    /// The star of a ladder bond and the star partner of the bond (`DCM2_h_node::star_partner`). O(1).
+    fn ladder_star_and_partner(&self, h: Id<Bond>) -> (Id<GNode>, Id<GNode>) {
+        let star = self.ladder_star(h);
+        let partner = self
+            .star_partner_of(star, self.bonds[h].g_node)
+            .expect("a ladder bond has a star partner");
+        (star, partner)
+    }
+
+    /// `DCM2_g_node::get_ladder_resolved_set_nodes(stack, flag, max, along)` (0x91e360) with a new flag. The result is
+    /// the nodes of the ladder in the order of the pushes, or `None`. O(n · (n + b)) in the nodes of the ladder.
+    ///
+    /// A walk from `g` with a stack of nodes. For each node from the stack:
+    ///
+    /// 1. A node with the flag, with a fixed set ([`Self::fixed_set_along`]), or with a set (`my_set`) gives `None`.
+    /// 2. The node goes on the result and gets the flag.
+    /// 3. The ladder bonds of [`Self::store_active_along`], from the top: a bond whose star has no star flag gives its
+    ///    star the star flag. The count of such bonds must stay less than `max`, else the result is `None`. The star
+    ///    partner of each such bond goes on the stack of the walk, in the opposite sequence.
+    #[must_use]
+    pub fn get_ladder_resolved_set_nodes(&self, g: Id<GNode>, max: i32, along: u32) -> Option<Vec<Id<GNode>>> {
+        let mut flagged = HashSet::new();
+        let mut stars = HashSet::new();
+        let mut nodes = Vec::new();
+        let mut work = vec![g];
+        while let Some(n) = work.pop() {
+            if flagged.contains(&n) || self.fixed_set_along(n, along).is_some() || self.my_set(n).is_some() {
+                return None;
+            }
+            nodes.push(n);
+            flagged.insert(n);
+            let mut partners = Vec::new();
+            let mut count = 0;
+            for &h in self.store_active_along(n, along, true).iter().rev() {
+                let (star, partner) = self.ladder_star_and_partner(h);
+                if !stars.insert(star) {
+                    continue;
+                }
+                count += 1;
+                if count >= max {
+                    return None;
+                }
+                partners.push(partner);
+            }
+            while let Some(partner) = partners.pop() {
+                work.push(partner);
+            }
+        }
+        Some(nodes)
+    }
+
+    /// `set_flag_on_res_set(g, flag, kind, skip)` (0x91db30): flag `g` and the nodes that the set bonds of the kind
+    /// connect to it. The result is `false` for a node that already has the flag, an unmovable node (slot 94), or a
+    /// node in a set. O(n + b) in the nodes of the set.
+    ///
+    /// For each active bond of `g` whose d node is not `skip` and is a set bond of the kind
+    /// (`resolvable_set_bond(kind, false)`), the function continues on the other node with the d node as `skip`. A
+    /// result `false` there stops the function with `false`.
+    pub fn set_flag_on_res_set(
+        &self,
+        g: Id<GNode>,
+        flagged: &mut HashSet<Id<GNode>>,
+        kind: i32,
+        skip: Option<Id<DNode>>,
+    ) -> bool {
+        // `n_active_cf` is 0 in the port.
+        if flagged.contains(&g) || self.unmovable(g) || self.my_set(g).is_some() {
+            return false;
+        }
+        flagged.insert(g);
+        for h in self.active_bonds(g) {
+            let d = self.bonds[h].d_node;
+            if Some(d) == skip || !self.resolvable_set_bond(d, kind, false) {
+                continue;
+            }
+            if !self.set_flag_on_res_set(self.other_node(h), flagged, kind, Some(d)) {
+                return false;
+            }
+        }
+        true
+    }
+
+    /// `DCM2_g_node::get_ladder_resolved_set_bonds(externals, ladders, along, kind)` (0x91e9c0). The result is the
+    /// two stacks in the order of the pushes: the external bonds and the ladder bonds. O(n · (n + b)) in the nodes of
+    /// the ladder.
+    ///
+    /// A walk from `g` with a stack of nodes. For each node from the stack, the bonds B of
+    /// [`Self::store_active_along`] with no query, from the top:
+    ///
+    /// 1. A ladder bond goes on a local stack. If its star has no star flag, it also goes on the ladder bonds.
+    /// 2. A bond of a type other than 12 (`EQUAL_RADIUS`) that is not internal to a set of the kind
+    ///    (`internal_to_resolvable_set`) and is not a ladder bond goes on the external bonds.
+    /// 3. A ladder bond whose star has no star flag gives its star the star flag. Its star partner goes on the stack of
+    ///    the walk, in the opposite sequence.
+    ///
+    /// # Panics
+    ///
+    /// For a PARALLEL (4) bond and a ladder bond on the local stack: the test of the pattern stars (decompiled lines
+    /// 137 to 186) comes with task B.4.
+    #[must_use]
+    pub fn get_ladder_resolved_set_bonds(&self, g: Id<GNode>, along: u32, kind: i32) -> (Vec<Id<Bond>>, Vec<Id<Bond>>) {
+        let mut stars = HashSet::new();
+        let (mut externals, mut ladders) = (Vec::new(), Vec::new());
+        let mut work = vec![g];
+        while let Some(n) = work.pop() {
+            let bonds = self.store_active_along(n, along, false);
+            let mut local = Vec::new();
+            for &h in bonds.iter().rev() {
+                if self.ladder_bond(self.bonds[h].d_node) {
+                    local.push(h);
+                    if !stars.contains(&self.ladder_star(h)) {
+                        ladders.push(h);
+                    }
+                }
+            }
+            for &h in bonds.iter().rev() {
+                let d = self.bonds[h].d_node;
+                let t = self.d_nodes[d].kind.0;
+                if t == 12 {
+                    continue;
+                }
+                if t == 4 && !local.is_empty() {
+                    not_ported(
+                        "the pattern stars of a PARALLEL bond in get_ladder_resolved_set_bonds",
+                        0x91_e9c0,
+                        "B.4",
+                    );
+                }
+                if self.internal_to_resolvable_set(d, kind) == 0 && !self.ladder_bond(d) {
+                    externals.push(h);
+                }
+            }
+            let mut partners = Vec::new();
+            for &h in bonds.iter().rev() {
+                if !self.ladder_bond(self.bonds[h].d_node) {
+                    continue;
+                }
+                let (star, partner) = self.ladder_star_and_partner(h);
+                if stars.insert(star) {
+                    partners.push(partner);
+                }
+            }
+            while let Some(partner) = partners.pop() {
+                work.push(partner);
+            }
+        }
+        (externals, ladders)
+    }
+
+    /// `DCM2_g_node::ladder_resolved_set_resolvable(kind, along)` (0x91fc90). The result is a resolvable code, or 0.
+    /// O(n · (n + b)) in the nodes of the ladder.
+    ///
+    /// 1. `g` must have exactly one ladder bond ([`Self::store_active_along`] with `ladder_bond`).
+    /// 2. [`Self::get_ladder_resolved_set_nodes`] with the maximum 2 must give one node or more.
+    /// 3. [`Self::set_flag_on_res_set`] with one new flag must give `true` for each node, from the top.
+    /// 4. [`Self::get_ladder_resolved_set_bonds`] must give one ladder bond or more and exactly two external bonds.
+    ///
+    /// # Panics
+    ///
+    /// For two external bonds and a ladder bond: the tests of the resolving util, the coupled angles, the pattern
+    /// stars, and the count of the supports (decompiled lines 150 to 371) come with task B.4.
+    #[must_use]
+    pub fn ladder_resolved_set_resolvable(&self, g: Id<GNode>, kind: i32, along: u32) -> i32 {
+        if self.store_active_along(g, along, true).len() != 1 {
+            return 0;
+        }
+        let Some(nodes) = self.get_ladder_resolved_set_nodes(g, 2, along) else {
+            return 0;
+        };
+        let mut flagged = HashSet::new();
+        if nodes.is_empty()
+            || !nodes
+                .iter()
+                .rev()
+                .all(|&n| self.set_flag_on_res_set(n, &mut flagged, kind, None))
+        {
+            return 0;
+        }
+        let (externals, ladders) = self.get_ladder_resolved_set_bonds(g, along, kind);
+        if ladders.is_empty() || externals.len() != 2 {
+            return 0;
+        }
+        not_ported(
+            "ladder_resolved_set_resolvable with two external bonds",
+            0x91_fc90,
+            "B.4",
+        )
+    }
+
+    /// `DCM2_end_of_chain::find_end_and_update_n_external_bonds(g, count, end, bonds)` (0x918240) with the limit 2
+    /// (+3208). The result is the found flag, the end, and the bonds (`DCM2_hn_vector`). O(n + b) in the nodes of the
+    /// walk.
+    ///
+    /// 1. The bonds of [`Self::store_active_along`] of `g` with no query, from the top: a bond of a type other than 12
+    ///    and other than PARALLEL (4) with the kind 3, that is not internal to a set of the kind and is not a ladder
+    ///    bond, adds 1 to `count`. A count of more than the limit gives `(true, None)` at once, with no bonds.
+    /// 2. The bonds are the ladder bonds of [`Self::store_active_along`] of `g`, from the top (0x91830f).
+    /// 3. With one ladder bond, the result is `true` and the end is `g`. Else the result is `false` with no end.
+    ///
+    /// # Panics
+    ///
+    /// For a line with a ladder bond: the count of the different axes of the type 40 bonds, with the flags on the
+    /// identical nodes (0x918450), comes with task B.4.
+    pub fn find_end_and_update_n_external_bonds(
+        &self,
+        g: Id<GNode>,
+        along: u32,
+        kind: i32,
+        count: &mut i32,
+    ) -> (bool, Option<Id<GNode>>, Vec<Id<Bond>>) {
+        for &h in self.store_active_along(g, along, false).iter().rev() {
+            let d = self.bonds[h].d_node;
+            let t = self.d_nodes[d].kind.0;
+            if t == 12 || (t == 4 && kind == 3) {
+                continue;
+            }
+            if self.internal_to_resolvable_set(d, kind) == 0 && !self.ladder_bond(d) {
+                *count += 1;
+                if *count > END_OF_CHAIN_LIMIT {
+                    return (true, None, Vec::new());
+                }
+            }
+        }
+        let mut bonds = self.store_active_along(g, along, true);
+        bonds.reverse();
+        if self.geometry(g).kind == GeometryKind::LINE && !bonds.is_empty() {
+            not_ported(
+                "the axes of a line in find_end_and_update_n_external_bonds",
+                0x91_8240,
+                "B.4",
+            );
+        }
+        let found = bonds.len() == 1;
+        (found, found.then_some(g), bonds)
+    }
+
+    /// `DCM2_g_node::rigid_star_rearrangement_resolvable(alt)` (0x91a500). O(1).
+    ///
+    /// The result is 0 if the manager globals byte +19 ("use best code") is 0.
+    ///
+    /// # Panics
+    ///
+    /// With the byte +19: `internal_freedoms`, `find_rigid_star_rearrangement_configuration`, and the s index come with
+    /// task B.4.
+    #[must_use]
+    pub fn rigid_star_rearrangement_resolvable(&self, g: Id<GNode>) -> i32 {
+        let _ = g;
+        if !self.globals.use_best_code {
+            return 0;
+        }
+        not_ported("rigid_star_rearrangement_resolvable", 0x91_a500, "B.4")
+    }
+
+    /// `DCM2_g_node::partial_star_resolvable(alt)` (0x919740), the second call of `locally_resolvable` (0x9095e0). O(1).
+    ///
+    /// The result is 0 if the manager globals byte +19 ("use best code") is 0, or if `g` is not a line.
+    ///
+    /// # Panics
+    ///
+    /// For a line with the byte +19: `find_partial_star_configuration` and the code 7 come with task B.4.
+    #[must_use]
+    pub fn partial_star_resolvable(&self, g: Id<GNode>) -> i32 {
+        if !self.globals.use_best_code || self.geometry(g).kind != GeometryKind::LINE {
+            return 0;
+        }
+        not_ported("partial_star_resolvable", 0x91_9740, "B.4")
+    }
+
+    /// The bond type and the set kind of the ladder test of a node (0x921840): a line follows the bond type 0 with
+    /// the set kind 3, and the other types follow the bond type 1 with the set kind 0. O(1).
+    #[must_use]
+    pub fn ladder_types(&self, g: Id<GNode>) -> (u32, i32) {
+        if self.geometry(g).kind == GeometryKind::LINE {
+            (0, 3)
+        } else {
+            (1, 0)
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests;

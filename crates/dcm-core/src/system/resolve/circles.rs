@@ -1,5 +1,5 @@
-//! The circle paths of the node resolve (task G.7): CIRC and the tangent tests of `resolve_level` (notes section
-//! 114.3), and the concentric point of `move_supports` (notes section 115.8).
+//! The circle paths of the node resolve (task G.7): CIRC, the identity class test, and the tangent tests of
+//! `resolve_level` (notes section 114.3), and the concentric point of `move_supports` (notes section 115.8).
 
 use dcm_frustum::app::Application;
 
@@ -67,10 +67,8 @@ impl<F: Application> System<F> {
         if self.equivalent(g1, g2) && same && (c1 || !self.circle_resolvable_to_2_equivalent(e1.d, e2.d)) {
             return Some(0);
         }
-        let class = self.g_nodes[g1].identity_class;
         if !self.equivalent(g1, g2)
-            && class > 0
-            && self.g_nodes[g2].identity_class == class
+            && self.same_identity_class(g1, g2)
             && same
             && !self.point_resolvable_to_2_identical(g1, g2)
         {
@@ -81,6 +79,26 @@ impl<F: Application> System<F> {
             return Some(0);
         }
         self.undesirable_circle_resolve(e1, e2).then_some(5)
+    }
+
+    /// The identity class test of `resolve_level` for a point or a circle that is not variable (`LABEL_289`, 0x915abb
+    /// thru 0x915ae3, notes section 114.3). It follows the test of `equivalent` partners. O(1).
+    ///
+    /// The result is `true` (the level 0) if the partners `g1` and `g2` have the same identity class (+144) more than
+    /// 0, and `point_resolvable_to_2_identical` gives `false`. Else the code goes to GEN (0x914d58).
+    ///
+    /// # Panics
+    ///
+    /// As [`Self::point_resolvable_to_2_identical`] (task B.3).
+    pub(super) fn identical_partners_level(&self, g1: Id<GNode>, g2: Id<GNode>) -> bool {
+        self.same_identity_class(g1, g2) && !self.point_resolvable_to_2_identical(g1, g2)
+    }
+
+    /// The compare of the identity classes (+144) in `resolve_level` (0x915abb and 0x915ac9): the class of `g1` is
+    /// more than 0 and is the class of `g2`. O(1).
+    fn same_identity_class(&self, g1: Id<GNode>, g2: Id<GNode>) -> bool {
+        let class = self.g_nodes[g1].identity_class;
+        class > 0 && self.g_nodes[g2].identity_class == class
     }
 
     /// The bond of the d node `d` at the g node `g`: the bond of the stack of `resolve_level`. O(1).
@@ -559,6 +577,32 @@ mod tests {
         s.d_nodes[tangent].rows = 2;
         assert!(!s.undesirable_circle_resolve(end(tangent, l), end(concentric, o)));
         assert!(!s.point_resolvable_to_2_identical(o, q));
+    }
+
+    #[test]
+    fn two_partners_in_one_identity_class_give_the_level_0() {
+        // A point with a DISTANCE to each of two points.
+        let mut s = System::new(TestApp::default(), 1.0e-8, 1000.0);
+        s.app.shapes.insert(1, Shape::Point([0.0, 0.0]));
+        s.app.shapes.insert(2, Shape::Point([1.0, 0.0]));
+        s.app.shapes.insert(3, Shape::Point([0.0, 1.0]));
+        let [p, a, b] = [1, 2, 3].map(|i| s.add_g(AppPtr::from_addr(i)).expect("add_g gives a node"));
+        s.app.dimensions.insert(10, (DType::Distance, 1.0));
+        s.app.dimensions.insert(11, (DType::Distance, 1.0));
+        let d1 = s.add_d(AppPtr::from_addr(10), p, a).expect("add_d gives a node");
+        let d2 = s.add_d(AppPtr::from_addr(11), p, b).expect("add_d gives a node");
+        assert!(!s.identical_partners_level(a, b), "the class 0 is not a class");
+        s.g_nodes[a].identity_class = 2;
+        assert!(!s.identical_partners_level(a, b));
+        s.g_nodes[b].identity_class = 2;
+        assert!(s.identical_partners_level(a, b));
+        assert!(s.identical_partners_level(b, a));
+        let end = |d, other| super::super::End { d, other };
+        let main = s.main;
+        assert_eq!(s.level_two_bonds(main, p, end(d1, a), end(d2, b), true), 0);
+        s.g_nodes[a].identity_class = -2;
+        s.g_nodes[b].identity_class = -2;
+        assert!(!s.identical_partners_level(a, b), "a negative class is not a class");
     }
 
     #[test]

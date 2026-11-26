@@ -188,7 +188,7 @@ impl<F: Application> System<F> {
             self.concentric_drag_partner(g, partner, list);
             return partner;
         }
-        let coincident = self.make_constraint(g, partner, ConstraintKind::COINCIDENT, list);
+        let coincident = self.make_unpruned_constraint(g, partner, ConstraintKind::COINCIDENT, list);
         if let Some(parallel) = self.add_implied_parallel(coincident, list) {
             self.set_drag_construction(parallel);
         }
@@ -218,7 +218,7 @@ impl<F: Application> System<F> {
             None
         } else {
             self.set_splittable_state(partner, SPLITTABLE_2);
-            Some(self.make_constraint(g, partner, ConstraintKind::CONCENTRIC, list))
+            Some(self.make_unpruned_constraint(g, partner, ConstraintKind::CONCENTRIC, list))
         };
         self.partitions[p].plan.identity_count += 1;
         self.g_nodes[partner].identity_class = self.partitions[p].plan.identity_count;

@@ -135,7 +135,7 @@ fn distance_to_line(p: Vec2, line: &BondGeometry, ctx: &ViewContext) -> f64 {
 ///
 /// For the other cases of the switch (0x5c3688). `consistency_check` calls this function only if one geometry is a
 /// line. Thus the cases of a point or a circle do not occur.
-fn identical(g1: &BondGeometry, g2: &BondGeometry, linear: f64, angular: f64, ctx: &ViewContext) -> bool {
+pub(crate) fn identical(g1: &BondGeometry, g2: &BondGeometry, linear: f64, angular: f64, ctx: &ViewContext) -> bool {
     let circles = g1.type_bit() & CIRCLE_TYPE_BITS != 0 && g2.type_bit() & CIRCLE_TYPE_BITS != 0;
     if g1.kind != g2.kind && !circles {
         return false;

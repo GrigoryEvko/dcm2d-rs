@@ -476,10 +476,15 @@ impl<F: Application> System<F> {
     /// DCM2_gm_reflect(A, axis) − B` (`comisd` with `seta`, thus a NaN gives `false`) and L the linear resolution
     /// (manager globals +88).
     ///
+    /// With the two components, A a line, and the manager globals byte +19 clear, the function calls
+    /// [`geometries_centre_symmetric_lines`] with L, then [`geometries_angle_symmetric_lines`] with the angular
+    /// resolution (manager globals +96). The original calls the second function also when the first gives `false`
+    /// (decompiled lines 1504 to 1559). The result is the AND of the two.
+    ///
     /// # Panics
     ///
-    /// If `d` is not a star d node of a symmetry star, for a star with one component, and for an end that is not a
-    /// point (`DCM2_geometries_centre_symmetric` and `DCM2_geometries_angle_symmetric`): task B.4.
+    /// If `d` is not a star d node of a symmetry star, for a star with one component, for a line with the byte +19,
+    /// and for an end that is not a point or a line: task B.4.
     #[must_use]
     pub fn symmetry_star_satisfied(&self, d: Id<DNode>) -> bool {
         let star = self
@@ -502,15 +507,73 @@ impl<F: Application> System<F> {
             rigid.active_centre() && rigid.active_angle(),
             "satisfied (0x40f150) of a symmetry star with one component comes with task B.4"
         );
-        assert!(
-            self.geometry(a).kind == GeometryKind::POINT,
-            "satisfied (0x40f150) of a symmetry star of two geometries that are not points comes with task B.4"
-        );
         let view = self.bond_globals().view;
-        let reflected = gm_reflect(self.bond_geometry(a).value(&view), &self.bond_geometry(axis), &view);
-        let r = reflected - self.bond_geometry(b).value(&view);
-        self.globals.resolutions.linear > r.length().abs()
+        let (ga, gb, gx) = (self.bond_geometry(a), self.bond_geometry(b), self.bond_geometry(axis));
+        let resolutions = self.globals.resolutions;
+        match self.geometry(a).kind {
+            GeometryKind::POINT => {
+                let reflected = gm_reflect(ga.value(&view), &gx, &view);
+                let r = reflected - gb.value(&view);
+                resolutions.linear > r.length().abs()
+            }
+            GeometryKind::LINE => {
+                assert!(
+                    !self.globals.use_best_code,
+                    "satisfied (0x40f150) of a symmetry star of two lines with the manager globals byte +19 comes \
+                     with task B.4"
+                );
+                let centre = geometries_centre_symmetric_lines(&ga, &gb, &gx, resolutions.linear, &view);
+                let angle = geometries_angle_symmetric_lines(&ga, &gb, &gx, resolutions.angular, &view);
+                centre & angle
+            }
+            kind => panic!(
+                "satisfied (0x40f150) of a symmetry star of two geometries of the type {} comes with task B.4",
+                kind.0
+            ),
+        }
     }
+}
+
+/// `DCM2_geometries_centre_symmetric(a, b, axis, L, A)` (0x5c84b0) for a line `a` (the type 1). O(1).
+///
+/// With v the direction of `b` (slot 172 with `(1, 1)`), q the base point of `b` (slot 51), and p the base point of
+/// `a`: the result is `L > |(DCM2_gm_reflect(p, axis) − q) * v|` (the cross product, `comisd` with `seta`, thus a NaN
+/// gives `false`). The function reads in this sequence: v, q, p.
+#[must_use]
+pub fn geometries_centre_symmetric_lines(
+    a: &crate::construct::geometry::BondGeometry,
+    b: &crate::construct::geometry::BondGeometry,
+    axis: &crate::construct::geometry::BondGeometry,
+    linear: f64,
+    view: &crate::construct::geometry::ViewContext,
+) -> bool {
+    let v = b.direction(view);
+    let q = b.line_base_point(view);
+    let p = a.line_base_point(view);
+    let r = gm_reflect(p, axis, view) - q;
+    linear > r.cross(v).abs()
+}
+
+/// `DCM2_geometries_angle_symmetric(a, b, axis, A)` (0x5c17a0) for a line `a` (the types 1 and 3 of the mask 0xA).
+/// O(1).
+///
+/// With u the direction of the axis, w the direction of `b`, and v the direction of `a` (slot 172 with `(1, 1)`, read
+/// in this sequence): the result is `A > |DCM2_gm_reflect_dir(v, u) * w|` (the cross product, `comisd` with `seta`).
+/// The reflection is `(v % u)·u − (v * u)·n` with `n = (u.y, −u.x)`: refer to
+/// [`crate::construct::three_ended::reflect_dir`].
+#[must_use]
+pub fn geometries_angle_symmetric_lines(
+    a: &crate::construct::geometry::BondGeometry,
+    b: &crate::construct::geometry::BondGeometry,
+    axis: &crate::construct::geometry::BondGeometry,
+    angular: f64,
+    view: &crate::construct::geometry::ViewContext,
+) -> bool {
+    let u = axis.direction(view);
+    let w = b.direction(view);
+    let v = a.direction(view);
+    let reflected = crate::construct::three_ended::reflect_dir(v, u);
+    angular > reflected.cross(w).abs()
 }
 
 /// `DCM2_gm_reflect(p, axis)` (0x5c83e0): the reflection of the point `p` in the line `axis`. O(1).
@@ -630,6 +693,46 @@ mod tests {
             position: d3u::geom::Vec2::new(1.0, 1.5),
         });
         assert!(ds.iter().all(|&x| s.star_d_node_satisfied(x)));
+    }
+
+    #[test]
+    fn two_mirror_lines_are_centre_and_angle_symmetric() {
+        use crate::construct::bond::tests::{globals, line};
+        let view = globals().view;
+        let axis = line((0.0, 0.0), (1.0, 0.0));
+        let a = line((0.0, 1.0), (0.6, 0.8));
+        // The line a meets the axis at (−0.75, 0).
+        let mirror = line((-0.75, 0.0), (0.6, -0.8));
+        assert!(geometries_centre_symmetric_lines(&a, &mirror, &axis, 1.0e-8, &view));
+        assert!(geometries_angle_symmetric_lines(&a, &mirror, &axis, 1.0e-8, &view));
+        let shifted = line((-0.75, 0.5), (0.6, -0.8));
+        assert!(!geometries_centre_symmetric_lines(&a, &shifted, &axis, 1.0e-8, &view));
+        assert!(geometries_angle_symmetric_lines(&a, &shifted, &axis, 1.0e-8, &view));
+        let turned = line((0.0, -1.0), (0.8, -0.6));
+        assert!(!geometries_angle_symmetric_lines(&a, &turned, &axis, 1.0e-8, &view));
+    }
+
+    #[test]
+    fn the_star_d_nodes_of_two_lines_are_satisfied_only_for_two_mirror_lines() {
+        let mut s = System::new(TestApp::default(), 1.0e-8, 1000.0);
+        s.app.shapes.insert(1, Shape::Line([0.0, 1.0], [0.6, 0.8]));
+        s.app.shapes.insert(2, Shape::Line([0.0, -1.0], [0.8, -0.6]));
+        s.app.shapes.insert(3, Shape::Line([0.0, 0.0], [1.0, 0.0]));
+        s.app.dimensions.insert(10, (DType::Symmetric, 0.0));
+        let g: Vec<_> = (1..=3).map(|a| s.add_g(AppPtr::from_addr(a)).unwrap()).collect();
+        let d = s
+            .add_d3(AppPtr::from_addr(10), g[0], g[1], g[2])
+            .expect("two lines and an axis");
+        s.prepare_symmetric_for_resolve(d, true);
+        let ds = s.star_d_nodes(s.d_nodes[d].star.expect("the star"));
+        assert!(ds.iter().all(|&x| !s.star_d_node_satisfied(x)));
+        assert!(!s.symmetric_satisfied(d));
+        s.geometry_mut(g[1]).cached = Some(crate::model::geometry::GeometryValue::Line {
+            point: d3u::geom::Vec2::new(-0.75, 0.0),
+            direction: d3u::geom::Vec2::new(0.6, -0.8),
+        });
+        assert!(ds.iter().all(|&x| s.star_d_node_satisfied(x)));
+        assert!(s.symmetric_satisfied(d));
     }
 
     #[test]
