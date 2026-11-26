@@ -932,7 +932,10 @@ impl<F: Application> System<F> {
         // The loop reads B from the top (0x914f01), thus f is the last push.
         let first = b.last().copied();
         for &d in b.iter().rev() {
-            self.tangent_tests(g, d, e1, e2);
+            if self.tangent_tests(g, d, e1, e2) {
+                self.set_s_index_case(g, SIndexCase(4));
+                return 1;
+            }
         }
         let fixed = |s: &Self, n: Id<GNode>| s.g_nodes[n].fixed == FixedState::FIXED;
         let f_ok = first.is_some_and(|d| {

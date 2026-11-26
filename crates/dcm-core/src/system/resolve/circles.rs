@@ -4,7 +4,7 @@ use dcm_frustum::app::Application;
 
 use super::{AMBIGUOUS_ROOT, RESOLVED, is_circle};
 use crate::model::arena::Id;
-use crate::model::kinds::GeometryKind;
+use crate::model::kinds::{ConstraintKind, GeometryKind};
 use crate::model::list::{NodeList, nodes_of};
 use crate::system::edit::status_slot;
 use crate::system::nodes::GNode;
@@ -145,37 +145,69 @@ impl<F: Application> System<F> {
     }
 
     /// The body of the loop over the bonds B of `resolve_level` for one d node b with no variable (0x9167f7 thru
-    /// 0x916875 and 0x916d68 thru 0x916d90, notes section 114.3). O(1).
+    /// 0x916875 and 0x916d68 thru 0x916d90, notes section 114.3). O(b) in the bonds of the two ends of b.
     ///
     /// `an_internal_equal_dimension` is false in the slice. With the manager globals byte +19 ("use best code")
-    /// clear, only a point with two `COINCIDENT` bonds and a `TANGENT` b goes on to `constrained_directly_to`. With
-    /// the byte set and the g2 globals byte +8 (correct s indices) clear, a `TANGENT` b goes to
-    /// `level_0_tangent_supports` (0x913c00). The other cases do nothing.
+    /// clear, only a point with two `COINCIDENT` bonds and a `TANGENT` b goes on (0x916d68 thru 0x916dfa). Let b1
+    /// and b2 be the g nodes of the two bonds of b, and p1 and p2 the partners of the two bonds of the point. If no
+    /// call `constrained_directly_to(x, DISTANCE, y, false)` with x in (b1, b2) and y in (p1, p2) finds a d node, in
+    /// this order, the result is `true`. The caller then does `set_s_index(4)` and gives the level 1 (`LABEL_533`).
+    /// The other cases give `false`.
+    ///
+    /// Measured in `c8_fillet`: the end point 4 on the line 1 and on the circle 3, with the TANGENT of the line 1
+    /// and the circle 3, gives `true`.
     ///
     /// # Panics
     ///
-    /// For the two cases that go on: `constrained_directly_to` and `level_0_tangent_supports` can give the level 1
-    /// with `set_s_index(4)` (open items of task G.7).
+    /// With the byte +19 set and the g2 globals byte +8 (correct s indices) clear, a `TANGENT` b goes to
+    /// `level_0_tangent_supports` (0x913c00): an open item of task G.7.
     pub(super) fn tangent_tests(
         &self,
         g: Id<GNode>,
         b: Id<crate::system::nodes::DNode>,
         e1: super::End,
         e2: super::End,
-    ) {
+    ) -> bool {
         if self.d_nodes[b].kind.0 != TANGENT {
-            return;
+            return false;
         }
         if !self.globals.use_best_code {
-            let coincident = |e: super::End| self.d_nodes[e.d].kind.0 == 6;
-            if self.geometry(g).kind == GeometryKind::POINT && coincident(e1) && coincident(e2) {
-                panic!("constrained_directly_to of the tangent tests of resolve_level (0x916dd2) comes with task G.7");
+            let coincident = |e: super::End| self.d_nodes[e.d].kind.0 == COINCIDENT;
+            if self.geometry(g).kind != GeometryKind::POINT || !coincident(e1) || !coincident(e2) {
+                return false;
             }
-            return;
+            let [h1, h2] = self.d_nodes[b].bonds;
+            let (b1, b2) = (self.bonds[h1].g_node, self.bonds[h2].g_node);
+            let distance = ConstraintKind::DISTANCE;
+            return [(b1, e1.other), (b1, e2.other), (b2, e1.other), (b2, e2.other)]
+                .into_iter()
+                .all(|(x, y)| self.constrained_directly_to(x, distance, y, false).is_none());
         }
         if !self.globals.correct_s_indices_required {
             panic!("level_0_tangent_supports of the tangent tests of resolve_level (0x916860) comes with task G.7");
         }
+        false
+    }
+
+    /// `DCM2_g_node::constrained_directly_to(kind, other, active)` (0x5e75f0) on `g`: the d node of the first bond
+    /// of the bond list of `g` (+168, from the head) with the partner `other` and the type `kind` (d +236). With
+    /// `active`, the walk skips each passive bond (h +52 = 1). O(b) in the bonds of `g`.
+    ///
+    /// A bond with no pair has no partner, thus it does not agree. The original reads the partner of each bond
+    /// (h +64), and each bond of the bond list of a g node has one.
+    pub(crate) fn constrained_directly_to(
+        &self,
+        g: Id<GNode>,
+        kind: ConstraintKind,
+        other: Id<GNode>,
+        active: bool,
+    ) -> Option<Id<crate::system::nodes::DNode>> {
+        nodes_of(&self.bonds, &self.bond_lists, self.g_nodes[g].bonds)
+            .into_iter()
+            .filter(|&h| !active || !self.bonds[h].passive)
+            .filter(|&h| self.bonds[h].pair.is_some_and(|pair| self.bonds[pair].g_node == other))
+            .map(|h| self.bonds[h].d_node)
+            .find(|&d| self.d_nodes[d].kind == kind)
     }
 
     /// The circle branch of `DCM2_g_node_data::move_supports` (0x90e85e thru 0x90e8d0, notes section 115.8). The
@@ -250,6 +282,7 @@ mod tests {
     use dcm_types::enums::DType;
 
     use crate::model::arena::Id;
+    use crate::model::kinds::ConstraintKind;
     use crate::system::System;
     use crate::system::nodes::GNode;
     use crate::system::test_app::{Shape, TestApp};
@@ -328,6 +361,43 @@ mod tests {
         let (mut s, c) = circle_with_bonds(3);
         s.g_nodes[c].root_number = 0x201;
         s.update_ambiguous_roots(c);
+    }
+
+    #[test]
+    fn the_tangent_test_of_a_fillet_end_point_needs_no_distance_between_the_ends() {
+        // The end point 4 of `c8_fillet`: COINCIDENT with the line 1 and with the circle 3, and the TANGENT of the
+        // line and the circle.
+        let mut s = System::new(TestApp::default(), 1.0e-8, 1000.0);
+        s.app.shapes.insert(1, Shape::Line([0.0, 0.0], [1.0, 0.0]));
+        s.app.shapes.insert(3, Shape::Circle([3.4, 0.6], 0.45));
+        s.app.shapes.insert(4, Shape::Point([3.5, 0.05]));
+        let [l, c, p] = [1, 3, 4].map(|a| s.add_g(AppPtr::from_addr(a)).expect("add_g gives a node"));
+        s.app.dimensions.insert(10, (DType::Tangent, 0.0));
+        s.app.dimensions.insert(12, (DType::Coincident, 0.0));
+        s.app.dimensions.insert(13, (DType::Coincident, 0.0));
+        let t = s.add_d(AppPtr::from_addr(10), l, c).expect("add_d gives a node");
+        let d1 = s.add_d(AppPtr::from_addr(12), p, l).expect("add_d gives a node");
+        let d2 = s.add_d(AppPtr::from_addr(13), p, c).expect("add_d gives a node");
+        let e1 = super::super::End { d: d1, other: l };
+        let e2 = super::super::End { d: d2, other: c };
+        assert!(s.tangent_tests(p, t, e1, e2));
+        assert!(!s.tangent_tests(p, d1, e1, e2), "the d node b is not a TANGENT");
+        assert!(!s.tangent_tests(c, t, e1, e2), "the node is not a point");
+        assert_eq!(
+            s.constrained_directly_to(p, ConstraintKind::COINCIDENT, c, false),
+            Some(d2)
+        );
+        assert_eq!(s.constrained_directly_to(l, ConstraintKind::DISTANCE, c, false), None);
+        s.app.dimensions.insert(14, (DType::Distance, 1.0));
+        let d = s.add_d(AppPtr::from_addr(14), c, l).expect("add_d gives a node");
+        assert_eq!(
+            s.constrained_directly_to(l, ConstraintKind::DISTANCE, c, false),
+            Some(d)
+        );
+        assert!(!s.tangent_tests(p, t, e1, e2));
+        let h = s.d_nodes[d].bonds[1];
+        s.passify_bond(h);
+        assert_eq!(s.constrained_directly_to(l, ConstraintKind::DISTANCE, c, true), None);
     }
 
     #[test]
