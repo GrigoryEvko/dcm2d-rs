@@ -13,8 +13,9 @@
 //!
 //! The port adds the variables, the equations, and their terms with `DCM_add_v`, `DCM_add_vd`, `DCM_add_vr`,
 //! `DCM_add_e`, `DCM_add_v_to_e`, and `DCM_add_g_to_e`, as the C runner does. The port has no p nodes (task B.2): the
-//! add of a p node records the call of the C runner and calls the stop function of the core. The port also has no
-//! patterns, relative transforms, or copies (task B.4), and the add of each of them stops in the same way.
+//! add of a p node records the call of the C runner and calls the stop function of the core. The port adds a linear or
+//! a circular pattern with `DCM_add_pattern`. The port has no 2D patterns, relative transforms, or copies (task B.4),
+//! and the add of each of them stops in the same way as the add of a p node.
 //!
 //! [`PortApp`] changes its model with each `transform` and `set_radius` callback, as the C callbacks do. Thus a
 //! `snapshot` gives the geometry of the application after the solves of the port.
@@ -38,7 +39,7 @@ use dcm_core::system::e_node::ENode;
 use dcm_core::system::nodes::{DNode, GNode, RNode};
 use dcm_frustum::app::{
     AppPtr, Control, DimensionRead, DirectedDistance, Equations, GeometryOutput, GeometryProperty, GeometryRead,
-    Resolution, StatusOutput, TaskSet,
+    Patterns, Resolution, StatusOutput, TaskSet,
 };
 use dcm_types::enums::{
     DNodeStatus, DType, DebugMessageType, FOutcome, GNodeStatus, GType, NodeType, Option as DcmOption, SatisfiedStatus,
@@ -713,6 +714,126 @@ impl Equations for PortApp {
     }
 }
 
+/// Return the `N` multipliers of the patterned dimension `d` between `g1` and `g2`, as `multipliers` of [`frustum`]
+/// does: the values of the scenario for the sequence of the first two geometries, and their negative values for the
+/// opposite sequence. O(1).
+fn multipliers<const N: usize>(model: &Model, d: u32, g1: u32, g2: u32) -> Result<[i32; N], String> {
+    let dimension = model.dimension(d)?;
+    let values: [i32; N] = dimension.multipliers.as_slice().try_into().map_err(|_| {
+        format!(
+            "app#{d} has {} multipliers, and the callback needs {N}. Give them in the field multipliers",
+            dimension.multipliers.len()
+        )
+    })?;
+    match dimension.geometry.as_slice() {
+        [first, second, ..] if (*first, *second) == (g1, g2) => Ok(values),
+        [first, second, ..] if (*first, *second) == (g2, g1) => Ok(values.map(|m| -m)),
+        _ => Err(format!("app#{d} is not a dimension between app#{g1} and app#{g2}")),
+    }
+}
+
+/// The body of `pattern_start_value` and `pattern_2d_start_value`, as `start_values` of [`frustum`]: the `N` start
+/// values of the scenario and the code 1, or the values 0.0 and the code 0 for a pattern with no start value. O(1).
+fn start_values<const N: usize>(model: &Model, name: &str, pattern: AppPtr) -> Result<(Record, i32, [f64; N]), String> {
+    let id = app(pattern)?;
+    let start = &model.pattern(id)?.start;
+    let args = vec![Value::App(id)];
+    if start.is_empty() {
+        return Ok(((args, Vec::new(), Some(Value::Int(0))), 0, [0.0; N]));
+    }
+    let start: [f64; N] = start
+        .as_slice()
+        .try_into()
+        .map_err(|_| format!("app#{id} has {} start values, and {name} needs {N}", start.len()))?;
+    Ok(((args, vec![Value::doubles(&start)], Some(Value::Int(1))), 1, start))
+}
+
+impl Patterns for PortApp {
+    fn pattern_multiplier(&self, d: AppPtr, g1: AppPtr, g2: AppPtr) -> i32 {
+        self.callback(
+            "pattern_multiplier",
+            || 0,
+            0,
+            |state| {
+                let (d, g1, g2) = (app(d)?, app(g1)?, app(g2)?);
+                let [m] = multipliers::<1>(&state.model, d, g1, g2)?;
+                let args = vec![Value::App(d), Value::App(g1), Value::App(g2)];
+                Ok(((args, Vec::new(), Some(Value::Int(m.into()))), m))
+            },
+        )
+    }
+
+    fn pattern_2d_multipliers(&self, d: AppPtr, g1: AppPtr, g2: AppPtr) -> (i32, i32) {
+        self.callback(
+            "pattern_2d_multipliers",
+            || (0, 0),
+            (0, 0),
+            |state| {
+                let (d, g1, g2) = (app(d)?, app(g1)?, app(g2)?);
+                let [first, second] = multipliers::<2>(&state.model, d, g1, g2)?;
+                let args = vec![Value::App(d), Value::App(g1), Value::App(g2)];
+                let out = vec![Value::Int(first.into()), Value::Int(second.into())];
+                Ok(((args, out, None), (first, second)))
+            },
+        )
+    }
+
+    fn pattern_start_value(&self, pattern: AppPtr) -> (ffi::DCM_pattern_start_value_return, f64) {
+        let default = (ffi::DCM_pattern_start_value_return(0), 0.0);
+        self.callback(
+            "pattern_start_value",
+            || default,
+            default,
+            |state| {
+                let (record, code, [value]) = start_values::<1>(&state.model, "pattern_start_value", pattern)?;
+                Ok((record, (ffi::DCM_pattern_start_value_return(code), value)))
+            },
+        )
+    }
+
+    fn pattern_2d_start_value(&self, pattern: AppPtr) -> (ffi::DCM_pattern_start_value_return, f64, f64) {
+        let default = (ffi::DCM_pattern_start_value_return(0), 0.0, 0.0);
+        self.callback(
+            "pattern_2d_start_value",
+            || default,
+            default,
+            |state| {
+                let (record, code, [v1, v2]) = start_values::<2>(&state.model, "pattern_2d_start_value", pattern)?;
+                Ok((record, (ffi::DCM_pattern_start_value_return(code), v1, v2)))
+            },
+        )
+    }
+
+    fn pattern_value_update(&self, pattern: AppPtr, value: f64) {
+        self.callback(
+            "pattern_value_update",
+            || (),
+            (),
+            |state| {
+                let node = state.pointer(pattern);
+                Ok(((vec![node, Value::F64(value.into())], Vec::new(), None), ()))
+            },
+        );
+    }
+
+    fn pattern_2d_value_update(&self, pattern: AppPtr, value1: f64, value2: f64) {
+        self.callback(
+            "pattern_2d_value_update",
+            || (),
+            (),
+            |state| {
+                let node = state.pointer(pattern);
+                let args = vec![node, Value::F64(value1.into()), Value::F64(value2.into())];
+                Ok(((args, Vec::new(), None), ()))
+            },
+        );
+    }
+
+    fn circular_pattern_alignment(&self, pattern: AppPtr) -> ffi::DCM_circ_patt_alignment {
+        ffi::DCM_circ_patt_alignment(self.query("circular_pattern_alignment", "DCM_circ_patt_alignment", 0, pattern))
+    }
+}
+
 impl Control for PortApp {
     fn abort_dcm(&self, ds: AppPtr) -> bool {
         self.callback(
@@ -1356,7 +1477,8 @@ impl PortPlay {
     }
 
     /// Add the pattern, relative transform, or copy node `id` as the C runner records it: `DCM_add_pattern`,
-    /// `DCM_add_pattern_2d`, `DCM_add_relative_transform`, or `DCM_add_copy_g`. The port stops in the core (task B.4).
+    /// `DCM_add_pattern_2d`, `DCM_add_relative_transform`, or `DCM_add_copy_g`. A pattern gets its return and its
+    /// node. The other three stop in the core (task B.4).
     fn add_pattern(&mut self, id: u32, pattern: &Pattern) -> StepOutcome {
         let ap = app_ptr(id);
         let mut g = Vec::with_capacity(pattern.geometry.len());
@@ -1371,7 +1493,10 @@ impl PortPlay {
         match (pattern.kind, g.as_slice()) {
             (PatternKind::Pattern, &[g1]) => {
                 self.call("DCM_add_pattern", args);
-                self.guarded(|system| system.add_pattern(ap, g1))?;
+                let added = self.guarded(|system| system.add_pattern(ap, g1))?;
+                let result = added.map_or(Value::Null, |g| self.system.app.number(PortPointer::G(g)));
+                self.finish_return("DCM_add_pattern", Some(result));
+                self.nodes.insert(id, PortNode::G(added));
             }
             (PatternKind::Pattern2d, &[g1, g2]) => {
                 self.call("DCM_add_pattern_2d", args);
@@ -1645,5 +1770,50 @@ mod tests {
         let app = PortApp::new(Model::default(), &["dimension_rigid".to_owned()]);
         assert_eq!(app.dimension_rigid(app_ptr(4)), ffi::DCM_d_rigidity(0));
         assert_eq!(app.state.borrow_mut().take_entries().len(), 1);
+    }
+
+    /// The model of a linear pattern 10 of the line 1 with the start value 0.5, and a patterned dimension 20 of the
+    /// points 2 and 3 with the multiplier 2.
+    fn pattern_model() -> Model {
+        let scenario = Scenario::from_json(
+            r#"{ "name": "t", "callbacks": [ "pattern_multiplier" ],
+                 "geometry": [ { "id": 1, "line": { "point": [0.0, 0.0], "direction": [1.0, 0.0] } },
+                               { "id": 2, "point": [0.0, 0.0] }, { "id": 3, "point": [1.0, 0.0] } ],
+                 "patterns": [ { "id": 10, "type": "pattern", "geometry": [1], "start": [0.5] } ],
+                 "dimensions": [ { "id": 20, "type": "DCM_PATTERNED", "geometry": [2, 3, 10], "multipliers": [2] } ],
+                 "steps": [] }"#,
+        )
+        .expect("read the scenario");
+        Model::from_scenario(&scenario).expect("make the model")
+    }
+
+    #[test]
+    fn the_multiplier_changes_its_sign_for_the_opposite_sequence() {
+        let model = pattern_model();
+        assert_eq!(multipliers::<1>(&model, 20, 2, 3), Ok([2]));
+        assert_eq!(multipliers::<1>(&model, 20, 3, 2), Ok([-2]));
+        assert!(multipliers::<1>(&model, 20, 1, 2).is_err());
+        assert!(
+            multipliers::<2>(&model, 20, 2, 3).is_err(),
+            "the dimension has one multiplier"
+        );
+        let app = PortApp::new(model, &["pattern_multiplier".to_owned()]);
+        assert_eq!(app.pattern_multiplier(app_ptr(20), app_ptr(3), app_ptr(2)), -2);
+        assert_eq!(app.state.borrow_mut().take_entries().len(), 1);
+    }
+
+    #[test]
+    fn the_start_value_of_the_scenario_gives_the_code_1() {
+        let model = pattern_model();
+        let (record, code, [value]) = start_values::<1>(&model, "pattern_start_value", app_ptr(10)).expect("a start");
+        assert_eq!((code, value), (1, 0.5));
+        assert_eq!(record.2, Some(Value::Int(1)));
+        assert!(start_values::<2>(&model, "pattern_2d_start_value", app_ptr(10)).is_err());
+        let unregistered = PortApp::new(pattern_model(), &[]);
+        assert_eq!(
+            unregistered.pattern_start_value(app_ptr(10)),
+            (ffi::DCM_pattern_start_value_return(0), 0.0)
+        );
+        assert!(unregistered.state.borrow_mut().take_entries().is_empty());
     }
 }

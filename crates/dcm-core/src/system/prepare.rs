@@ -73,6 +73,10 @@ pub struct GlobalData {
     /// The count of the active star d nodes of the type 48 (`MIDSTAR_CEN`, +92): `count_dimension` for the type 48.
     /// The activate of each star d node of a midpoint star counts it.
     pub midstar_centres: i32,
+    /// The count of the linear pattern geometries (+188): `count_geometry` for the type 16
+    pub linear_patterns: i32,
+    /// The count of the circular pattern geometries (+192): `count_geometry` for the type 17
+    pub circular_patterns: i32,
 }
 
 impl GlobalData {
@@ -81,8 +85,8 @@ impl GlobalData {
         *self = Self::default();
     }
 
-    /// `DCM2_global_data::count_geometry(type)` (0x5a6230) for the slice: a circle adds 1 to +12. A point and a
-    /// line count nothing.
+    /// `DCM2_global_data::count_geometry(type)` (0x5a6230) for the slice: a circle adds 1 to +12, a linear pattern 1
+    /// to +188, and a circular pattern 1 to +192. A point and a line count nothing.
     ///
     /// # Panics
     ///
@@ -90,7 +94,9 @@ impl GlobalData {
     pub fn count_geometry(&mut self, kind: GeometryKind) {
         match kind.0 {
             2 => self.circles += 1,
-            other @ (3..=11 | 16..=21 | 24..=26) => {
+            16 => self.linear_patterns += 1,
+            17 => self.circular_patterns += 1,
+            other @ (3..=11 | 18..=21 | 24..=26) => {
                 panic!("the geometry count of the type {other} comes with tasks B.3, B.4, and B.5")
             }
             _ => {}
@@ -232,6 +238,13 @@ impl<F: Application> System<F> {
         if geometry.is_not_geometry() {
             return;
         }
+        if let Some(data) = geometry.pattern {
+            // The type 16 adds nothing. The type 17 adds slot 95, `pattern_centre(true)` (0x5b77e0).
+            if geometry.kind == GeometryKind::CIRCULAR_PATTERN {
+                b.add(self.transformed_position(g, data.axis));
+            }
+            return;
+        }
         match self.read_value(g) {
             Some(GeometryValue::Point { position }) => b.add(self.transformed_position(g, position)),
             Some(GeometryValue::Line { point, .. }) => {
@@ -316,6 +329,17 @@ impl<F: Application> System<F> {
     /// is true only if the types table has the status 1. Interpretation, not read: no writer of 1 runs before
     /// `initialise_nodes`, thus `create_new_type_classes` does not run.
     pub(crate) fn initialise_g_node(&mut self, p: Id<Partition>, g: Id<GNode>) {
+        if self.g_nodes[g].pattern.is_some() {
+            // Slot 194 of a pattern node is its own function (0x79f7b0, 0x79f910).
+            self.initialise_pattern_node(p, g);
+            return;
+        }
+        self.initialise_base_g_node(p, g);
+    }
+
+    /// The body of `DCM2_g_node::initialise()` (slot 194, 0x5fa9b0): refer to [`Self::initialise_g_node`]. The
+    /// initialise of a pattern node calls it first. O(1).
+    pub(crate) fn initialise_base_g_node(&mut self, p: Id<Partition>, g: Id<GNode>) {
         let k = super::edit::status_slot(self.globals.apply_state.0);
         let last_command = self.partitions[p].last_command;
         let iteration = self.solve_iteration;

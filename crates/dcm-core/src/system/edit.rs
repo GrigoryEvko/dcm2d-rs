@@ -136,6 +136,11 @@ impl<F: Application> System<F> {
     /// child of a parent in each partition. Interpretation, not measured: the cache status of each partition is 1 at
     /// the end of the manager refresh in the two libraries, thus the status of the parent has no effect.
     pub(crate) fn update_g_cache(&mut self, node: Id<GNode>, all: bool, opts: u32) {
+        if self.g_nodes[node].pattern.is_some() {
+            // Slot 45 of a pattern node is its own function (0x79dc60, 0x79f130).
+            self.update_pattern_cache(node, all);
+            return;
+        }
         if self.geometry(node).is_not_geometry() {
             return;
         }
