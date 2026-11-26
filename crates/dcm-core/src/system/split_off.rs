@@ -1264,6 +1264,10 @@ mod tests {
             super::TRANSLATION_BOND
         );
         assert!(s.split_two_point_splittable(&split, 0, false));
+        // The corners have no splitting equivalence. The fixed corners are their own fixed sets, and the component
+        // has no line, thus the test of the fixed sets permits the split.
+        assert_eq!(s.fixed_node_in_set(p[1], None), None);
+        assert!(s.split_fixed_sets_permit(&split, 0, p[0], p[3]));
     }
 
     #[test]
@@ -1280,12 +1284,20 @@ mod tests {
         let mut flags = SplitFlags::default();
         flags.push(p[0]);
         let (partner, _) = split.pair_partner(0);
+        // A dragged corner 1 with the drag status 4 and the drag type 1.
+        let mut drag = super::super::drag_plan::DragData::NEW;
+        (drag.status, drag.kind) = (4, 1);
+        s.g_nodes[p[0]].drag = Some(drag);
         s.split_off_components(&mut split, &mut flags);
         // The two children have the next creation numbers, and the child of the corner 1 gets its flag.
         let [c1, c4] = [p[0], p[3]].map(|g| s.split_child(g).expect("a split child"));
         assert_eq!(nodes_of(&s.g_nodes, &s.g_lists, g_new), [c4, c1]);
         assert_eq!(s.globals.geometry_counter, geometries + 2);
         assert!(flags.contains(c1) && !flags.contains(c4));
+        // The child is a system node of the original corner. The drag status 4 of the parent becomes 3.
+        assert!(s.split_original(c1) == p[0] && s.system_node(c1) && !s.system_node(p[0]));
+        let child_drag = s.g_nodes[c1].drag.expect("the drag data of the child");
+        assert_eq!((child_drag.status, child_drag.kind, s.g_nodes[c4].drag), (3, 1, None));
         // The edges 1–2 and 2–4 move their bonds at the pair to the children. R1 and R2 join the pairs.
         assert_eq!(bond_apps(&s, c1), [0, 10]);
         assert_eq!(bond_apps(&s, c4), [0, 11]);
