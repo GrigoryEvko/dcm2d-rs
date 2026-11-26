@@ -320,8 +320,7 @@ fn probe(oracle: &Oracle, functions: &PartitionSteps, file: &str, solve: usize, 
 /// The first solve of `k2_not_consistent` has a node that fails. The lists agree after `resolve_geometries` and after
 /// the public call.
 ///
-/// In `k7_lines_and_circle_abort`, the lists agree through `resolve_geometries`. Thus the different rotation of line 2
-/// in its first solve (`tests/port.rs`) comes from the compute.
+/// In `k7_lines_and_circle_abort`, the lists agree through `resolve_geometries`.
 const CASES: &[Case] = &[
     ("r5b_line_angle", 4, &EVALUATE, [None, None]),
     ("r5b_point_on_line", 5, &EVALUATE, [None, None]),
@@ -693,7 +692,7 @@ fn the_state_at_the_output_of_the_incremental_re_evaluate() {
 /// Point 4 agrees. Line 2 gets the other tangent of the two lines through point 4 at the distance 3 from point 1, and
 /// line 5 follows line 2. The cause is the root 1 of the dimension data of DISTANCE 10: `t_ll_pp` (0xb22580) reads it
 /// through the side value. With the call of `set_root_number` in `activate_roots`, all slots of the three nodes and
-/// the T of line 2 agree (measured). Without that call the lines are different, thus the test prints them.
+/// the T of line 2 agree.
 #[test]
 fn the_states_after_the_first_solve_of_k7() {
     let Some(oracle) = acquire().expect("open the original library") else {
@@ -702,9 +701,7 @@ fn the_states_after_the_first_solve_of_k7() {
     for id in [2, 4, 5] {
         let (original, port) = geometry_states(&oracle, "k7_lines_and_circle_abort", 5, id);
         eprintln!("node {id}: original\n{original}\n  port\n{port}");
-        if id == 4 {
-            assert_eq!(original, port, "the transform state of point 4");
-        }
+        assert_eq!(original, port, "the transform state of node {id}");
     }
     let [original, port] = line_computes(
         &oracle,
@@ -714,6 +711,7 @@ fn the_states_after_the_first_solve_of_k7() {
         &[(0, TransformValue::IDENTITY)],
     );
     eprintln!("the compute of line 2: original {original:#?}\nport {port:#?}");
+    assert_eq!(original, port, "the compute of line 2");
 }
 
 /// The roots of a d node: the two roots of the dimension data (+100, +104) and the two circle roots (+240, +244).
