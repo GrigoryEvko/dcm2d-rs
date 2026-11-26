@@ -334,6 +334,8 @@ impl<F: Application> System<F> {
         if self.user_abort(false) {
             return false;
         }
+        // 0x64edd8 and 0x64edeb: the pre-resolve lists go back to the dimension lists.
+        self.move_pre_res_lists_back(p);
         assert!(
             !self.globals.options.flag(X2D_BEHAVIOUR),
             "the model box of option 1038100 comes with task K.5"
@@ -409,19 +411,15 @@ impl<F: Application> System<F> {
         );
     }
 
-    /// The entry test of `DCM2_pre_resolve_2d_patterns` (0x86a6e0, decompiled lines 402 to 408): the function
-    /// returns if the global data count +84 (the type 25) is 0 or `unknown_list` is empty. O(1).
-    ///
-    /// # Panics
-    ///
-    /// If the function does not return at its entry: the 2D patterns come with task B.4.
-    fn pre_resolve_2d_patterns(&self, p: Id<Partition>) {
+    /// `DCM2_pre_resolve_2d_patterns(sys)` (0x86a6e0): the function returns if the global data count +84 (the type
+    /// 25) is 0 or `unknown_list` is empty (decompiled lines 402 to 408). Else the body follows
+    /// (`pre_resolve_2d_patterns_body`). O(n·b).
+    fn pre_resolve_2d_patterns(&mut self, p: Id<Partition>) {
         let partition = &self.partitions[p];
-        let returns = partition.global_data.patterns == 0 || self.g_lists[partition.unknown].is_empty();
-        assert!(
-            returns,
-            "the body of DCM2_pre_resolve_2d_patterns (0x86a6e0) comes with task B.4"
-        );
+        if partition.global_data.patterns == 0 || self.g_lists[partition.unknown].is_empty() {
+            return;
+        }
+        self.pre_resolve_2d_patterns_body(p);
     }
 
     /// `DCM2_idimension_system::set_depths(n, list)` (0x63a110, notes sections 103.5 and 119.4). O(n).
