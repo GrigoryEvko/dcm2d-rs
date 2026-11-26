@@ -105,6 +105,7 @@ macro_rules! for_each_scenario {
             p4_circular_pattern,
             p4_copy,
             p4_linear_pattern,
+            p4_linear_pattern_numeric,
             p4_pattern_2d,
             p4_relative_transform,
             r5_chain,
