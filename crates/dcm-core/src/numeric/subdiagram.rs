@@ -308,6 +308,14 @@ pub struct Subdiagram {
     /// partition. `None` for a subdiagram of a different constructor: then the partition is the owner of the list of
     /// the seed (refer to [`crate::system::System::subdiagram_partition`]).
     pub partition: Option<Id<crate::system::Partition>>,
+    /// The rows of the list +336 of the minimum rows, in the order of their construction. `d_node_row` (0xab1720)
+    /// puts the `DCM2_dimension_row` of a minimum d node into this list out of the diagnostic mode. The list puts
+    /// each new row at its head, thus `min_row` (0x6f2ef0) is the last row. These rows add nothing to m.
+    pub min_rows: Vec<super::process::MatrixRow>,
+    /// The byte +359: `minimise` (0x6f3730) writes the byte +245 of the manager globals there (the soft drag of
+    /// `DCM2_set_force_min_dist_drag`, 0 in the port), or slot 64 of a subdiagram class with a different function.
+    /// With it, `second_derivatives` (0x6f2fb0) adds the second derivatives of the rows.
+    pub flag_359: bool,
 }
 
 impl Subdiagram {
@@ -363,6 +371,8 @@ impl Subdiagram {
             nl_derivatives: None,
             local: false,
             partition: None,
+            min_rows: Vec::new(),
+            flag_359: false,
         }
     }
 
