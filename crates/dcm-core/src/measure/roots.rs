@@ -15,6 +15,7 @@ use d3u::geom::Vec2;
 use dcm_types::enums::HalfSpace;
 
 use crate::branch;
+use crate::model::kinds::GeometryKind;
 
 /// The bit of a circle root that is not a minimum-distance root.
 pub const NON_MINIMUM: i32 = 0x40;
@@ -267,6 +268,137 @@ pub fn lines_relation(d1: Vec2, d2: Vec2, angular: f64) -> i32 {
     0
 }
 
+/// The class of a geometry type in [`pair_half_spaces`].
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum HalfSpaceClass {
+    /// The point (0)
+    Point,
+    /// The line (1)
+    Line,
+    /// The circles (2, 12): the mask 0x1004
+    Circle,
+    /// The curves that use the line root (4, 5, 6, 18, 20, 21): the mask 0x340070
+    Curve,
+    /// The ellipses (3, 19): the mask 0x80008. They use x' with a circle.
+    Ellipse,
+}
+
+impl HalfSpaceClass {
+    /// Return the class of a type, or `None` for a type that the function refuses.
+    fn of(kind: GeometryKind) -> Option<Self> {
+        match u32::try_from(kind.0).ok()? {
+            0 => Some(Self::Point),
+            1 => Some(Self::Line),
+            t if t <= 21 && 0x1004 & (1 << t) != 0 => Some(Self::Circle),
+            t if t <= 21 && 0x0034_0070 & (1 << t) != 0 => Some(Self::Curve),
+            t if t <= 21 && 0x0008_0008 & (1 << t) != 0 => Some(Self::Ellipse),
+            _ => None,
+        }
+    }
+
+    /// Return `true` for the two curve classes (the mask 0x3C0078).
+    fn is_curve(self) -> bool {
+        matches!(self, Self::Curve | Self::Ellipse)
+    }
+}
+
+/// The half space of a line root: `Right` for 1, `Left` for 2, and `current` for other values.
+fn from_line_root(root: i32, current: HalfSpace) -> HalfSpace {
+    match root {
+        1 => HalfSpace::Right,
+        2 => HalfSpace::Left,
+        _ => current,
+    }
+}
+
+/// Exchange `Left` and `Right`: `DCM2_toggle_half_space` (0x3886d0). Other values do not change.
+fn toggle(h: HalfSpace) -> HalfSpace {
+    match h {
+        HalfSpace::Left => HalfSpace::Right,
+        HalfSpace::Right => HalfSpace::Left,
+        other => other,
+    }
+}
+
+/// Return the half spaces of a pair of geometries: `DCM2_dm_half_spaces(r1, r2, t1, t2, h1, h2, fixed_pair)`
+/// (0x2b61f0, notes section 100.3).
+///
+/// `r1` is a line root, and `r2` a circle root (or a second line root for two lines). `want` tells which of the
+/// two outputs has a pointer. The result is `None` (the original returns `false` and writes nothing) when no
+/// output has a pointer, or when the pair of types is not in the table. Else the caller writes each output that
+/// has a pointer. O(1).
+///
+/// The rule x' = `r1` if `r2 & 4 != 0`, else `3 − r1`, tests a bit of the root number, also for the table roots
+/// 1 to 8. The disassembly keeps `r2` in `r11` for this test.
+#[must_use]
+pub fn pair_half_spaces(
+    r1: i32,
+    r2: i32,
+    t1: GeometryKind,
+    t2: GeometryKind,
+    want: (bool, bool),
+    fixed_pair: bool,
+) -> Option<(HalfSpace, HalfSpace)> {
+    use HalfSpaceClass as K;
+    if !want.0 && !want.1 {
+        return None;
+    }
+    let (c1, c2) = (K::of(t1)?, K::of(t2)?);
+    let x_prime = if r2 & 4 != 0 { r1 } else { 3i32.wrapping_sub(r1) };
+    let circle = || CircleRoot(r2).half_spaces();
+    let none = HalfSpace::NotSpecified;
+    let (mut h1, mut h2) = (none, none);
+    match (c1, c2) {
+        (K::Point, c) if c == K::Line || c.is_curve() => h2 = from_line_root(r1, none),
+        (K::Point, K::Circle) => h2 = circle().1,
+        (K::Line | K::Curve | K::Ellipse, K::Point) => h1 = from_line_root(r1, none),
+        (K::Line, K::Line) => {
+            if matches!(r1, 1 | 2) {
+                h1 = from_line_root(r1, none);
+                let sum = r1.wrapping_add(r2);
+                if sum & 1 == 0 {
+                    h2 = HalfSpace::Left;
+                } else if sum % 2 == 1 {
+                    h2 = HalfSpace::Right;
+                }
+                if r2 == 0 {
+                    (h1, h2) = (none, none);
+                }
+            }
+        }
+        (K::Line, c) if c.is_curve() => h1 = toggle(from_line_root(r1, none)),
+        (K::Line | K::Ellipse, K::Circle) => {
+            h2 = circle().1;
+            h1 = from_line_root(x_prime, none);
+        }
+        (K::Curve | K::Ellipse, K::Line) => h2 = toggle(from_line_root(r1, none)),
+        (K::Curve, K::Circle) => {
+            h2 = circle().1;
+            h1 = from_line_root(r1, none);
+        }
+        (K::Curve | K::Ellipse, K::Curve | K::Ellipse) => {}
+        (K::Circle, K::Point) => h1 = circle().0,
+        (K::Circle, K::Line) => {
+            h1 = circle().0;
+            h2 = from_line_root(x_prime, none);
+        }
+        (K::Circle, c) if c.is_curve() => {
+            h1 = circle().0;
+            h2 = from_line_root(x_prime, none);
+        }
+        (K::Circle, K::Circle) => (h1, h2) = circle(),
+        _ => return None,
+    }
+    if fixed_pair {
+        match r1 {
+            1 => (h1, h2) = (HalfSpace::Right, HalfSpace::Left),
+            2 => (h1, h2) = (HalfSpace::Left, HalfSpace::Right),
+            _ => {}
+        }
+    }
+    Some((h1, h2))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -398,5 +530,61 @@ mod tests {
         assert_eq!(LineRoot(1).half_space(), HalfSpace::Right);
         assert_eq!(LineRoot(2).half_space(), HalfSpace::Left);
         assert_eq!(LineRoot(3).half_space(), HalfSpace::NotSpecified);
+    }
+
+    #[test]
+    fn the_pair_half_spaces_of_the_notes() {
+        use GeometryKind as G;
+        use HalfSpace::{Left, NotSpecified as N, Right};
+        let both = (true, true);
+        assert_eq!(pair_half_spaces(1, 0, G::LINE, G::POINT, both, false), Some((Right, N)));
+        assert_eq!(
+            pair_half_spaces(1, 3, G::LINE, G::LINE, both, false),
+            Some((Right, Left))
+        );
+        assert_eq!(
+            pair_half_spaces(2, 1, G::LINE, G::LINE, both, false),
+            Some((Left, Right))
+        );
+        assert_eq!(
+            pair_half_spaces(1, 1, G::CIRCLE, G::LINE, both, false),
+            Some((Right, Left))
+        );
+        assert_eq!(
+            pair_half_spaces(1, 4, G::POINT, G::LINE, both, true),
+            Some((Right, Left))
+        );
+    }
+
+    #[test]
+    fn the_pair_half_spaces_refuse_and_override() {
+        use GeometryKind as G;
+        use HalfSpace::{Left, NotSpecified as N, Right};
+        assert_eq!(pair_half_spaces(1, 0, G::LINE, G::POINT, (false, false), false), None);
+        assert_eq!(pair_half_spaces(1, 0, G::POINT, G::POINT, (true, true), false), None);
+        assert_eq!(
+            pair_half_spaces(1, 0, G::LINE, GeometryKind(22), (true, true), false),
+            None
+        );
+        // A negative odd sum gives no change: −3 % 2 is −1 in C.
+        assert_eq!(
+            pair_half_spaces(1, -4, G::LINE, G::LINE, (true, true), false),
+            Some((Right, N))
+        );
+        // Two lines with the second root 0 give no half space.
+        assert_eq!(
+            pair_half_spaces(1, 0, G::LINE, G::LINE, (true, true), false),
+            Some((N, N))
+        );
+        // The fixed pair replaces the table values.
+        assert_eq!(
+            pair_half_spaces(2, 7, G::CIRCLE, G::CIRCLE, (true, true), true),
+            Some((Left, Right))
+        );
+        // Two curves give `true` and no half space.
+        assert_eq!(
+            pair_half_spaces(1, 0, G::ELLIPSE, G::PARAMETRIC, (true, false), false),
+            Some((N, N))
+        );
     }
 }
