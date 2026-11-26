@@ -399,6 +399,86 @@ impl<F: Application> System<F> {
         let states = nodes.map(|g| self.solvability_global_state(g, graph));
         Self::solvability_of_states(&states)
     }
+
+    /// `DCM2_d_node::satisfied(1, 0, 0)` (slot 107, 0x40f150) of a star d node: the midpoint test of
+    /// [`Self::midstar_satisfied`] for the types 47 and 48, and [`Self::symmetry_star_satisfied`] for the types 40
+    /// and 41. O(1).
+    ///
+    /// # Panics
+    ///
+    /// For a star d node of a different type.
+    #[must_use]
+    pub fn star_d_node_satisfied(&self, d: Id<DNode>) -> bool {
+        match self.d_nodes[d].kind.0 {
+            40 | 41 => self.symmetry_star_satisfied(d),
+            _ => self.midstar_satisfied(d),
+        }
+    }
+
+    /// `DCM2_d_node::satisfied(1, 0, 0)` (slot 107, 0x40f150) of a star d node of a symmetry star (decompiled lines
+    /// 1466 to 1564). O(1).
+    ///
+    /// The three geometries: for the type 40, the end of the d node (A), its star partner (B, slot 277), and the axis
+    /// (slot 287, `symmetry_axis`, which gives slot 281 for a star d node). For the type 41, `star_orig_gact` (A,
+    /// slot 282), `star_orig_goth` (B, slot 283), and the axis of the d node. A of the type 4 gives `true`. The read of
+    /// slot 95 (`solved_value`) has no side effect.
+    ///
+    /// With the two components (slots 304 and 303) and A a point, the result is `L > |r|` with `r =
+    /// DCM2_gm_reflect(A, axis) − B` (`comisd` with `seta`, thus a NaN gives `false`) and L the linear resolution
+    /// (manager globals +88).
+    ///
+    /// # Panics
+    ///
+    /// If `d` is not a star d node of a symmetry star, for a star with one component, and for an end that is not a
+    /// point (`DCM2_geometries_centre_symmetric` and `DCM2_geometries_angle_symmetric`): task B.4.
+    #[must_use]
+    pub fn symmetry_star_satisfied(&self, d: Id<DNode>) -> bool {
+        let star = self
+            .symmetry_star_of_d(d)
+            .expect("satisfied (0x40f150) of a star d node of a symmetry star needs the star");
+        let mine = self.bonds[self.d_nodes[d].bonds[0]].g_node;
+        let (a, b, axis) = if self.d_nodes[d].kind == ConstraintKind::SYMMETRY {
+            let partner = self
+                .star_partner_of(star, mine)
+                .expect("an end of a symmetry star has a partner (slot 277)");
+            (mine, partner, self.star_third_node(star))
+        } else {
+            (self.gact_node(star), self.goth_node(star), mine)
+        };
+        if self.geometry(a).kind.0 == 4 {
+            return true;
+        }
+        let rigid = self.g_nodes[star].rigid_star.expect("a symmetry star is a rigid star");
+        assert!(
+            rigid.active_centre() && rigid.active_angle(),
+            "satisfied (0x40f150) of a symmetry star with one component comes with task B.4"
+        );
+        assert!(
+            self.geometry(a).kind == GeometryKind::POINT,
+            "satisfied (0x40f150) of a symmetry star of two geometries that are not points comes with task B.4"
+        );
+        let view = self.bond_globals().view;
+        let reflected = gm_reflect(self.bond_geometry(a).value(&view), &self.bond_geometry(axis), &view);
+        let r = reflected - self.bond_geometry(b).value(&view);
+        self.globals.resolutions.linear > r.length().abs()
+    }
+}
+
+/// `DCM2_gm_reflect(p, axis)` (0x5c83e0): the reflection of the point `p` in the line `axis`. O(1).
+///
+/// With `u` the direction of the axis (slot 52 with `(true, true)`), `n = (u.y, −u.x)`, and `b` the base point (slot
+/// 51): `p + (s + s)·n` with `s = (b − p) % n`.
+#[must_use]
+pub fn gm_reflect(
+    p: d3u::geom::Vec2,
+    axis: &crate::construct::geometry::BondGeometry,
+    view: &crate::construct::geometry::ViewContext,
+) -> d3u::geom::Vec2 {
+    let u = axis.line_direction(view, true, true);
+    let n = d3u::geom::Vec2::new(u.y, -u.x);
+    let s = (axis.line_base_point(view) - p).dot(n);
+    let k = s + s;
+    p + d3u::geom::Vec2::new(k * n.x, k * n.y)
 }
 
 #[cfg(test)]
@@ -489,6 +569,26 @@ mod tests {
         }
         assert_eq!(s.star_solvability_state(ds[0], 1), 1, "three fixed nodes with no lock");
         assert_eq!(s.constraint_solvability_state(ds[0], 1), 1);
+    }
+
+    #[test]
+    fn the_star_d_nodes_are_satisfied_only_for_two_mirror_points() {
+        let (mut s, g, d) = symmetric_points();
+        s.prepare_symmetric_for_resolve(d, true);
+        let ds = s.star_d_nodes(s.d_nodes[d].star.expect("the star"));
+        assert!(ds.iter().all(|&x| !s.star_d_node_satisfied(x)));
+        s.geometry_mut(g[0]).cached = Some(crate::model::geometry::GeometryValue::Point {
+            position: d3u::geom::Vec2::new(1.0, 1.5),
+        });
+        assert!(ds.iter().all(|&x| s.star_d_node_satisfied(x)));
+    }
+
+    #[test]
+    fn the_reflection_of_a_point_in_a_line_through_the_origin() {
+        use crate::construct::bond::tests::{globals, line};
+        let view = globals().view;
+        let r = gm_reflect(d3u::geom::Vec2::new(2.0, 3.0), &line((0.0, 1.0), (1.0, 0.0)), &view);
+        assert_eq!((r.x, r.y), (2.0, -1.0));
     }
 
     #[test]
