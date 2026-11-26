@@ -1,0 +1,31 @@
+{
+  "name": "b4e_comsol_equal_lengths",
+  "description": "B.4 part g: two line segments as point pairs (1, 2) and (3, 4) with an equal distance of their lengths, with the five COMSOL options of comsol_drag. The fixed points 1 and 3, a distance 10 of the first segment, and lengths that do not agree at the start. Then a new value of the distance and a second solve.",
+  "geometry": [
+    { "id": 1, "point": [0.0, 0.0] },
+    { "id": 2, "point": [2.5, 1.5] },
+    { "id": 3, "point": [-1.0, 4.0] },
+    { "id": 4, "point": [1.5, 6.0] }
+  ],
+  "dimensions": [
+    { "id": 10, "type": "DCM_DISTANCE", "value": 3.0, "geometry": [1, 2] },
+    { "id": 11, "type": "DCM_EQUAL_DISTANCE", "geometry": [1, 2, 3, 4] }
+  ],
+  "steps": [
+    { "op": "set_option", "option": "DCM_OP_USE_WORST_PARTIAL_STATUS_ON" },
+    { "op": "set_option", "option": "DCM_OP_CHAIN_SOLVING_ON" },
+    { "op": "set_option", "option": "DCM_OP_ABORT_ON" },
+    { "op": "set_option2", "key": 17703, "value": 0 },
+    { "op": "set_option2", "key": 10440, "value": 0 },
+    { "op": "add_all" },
+    { "op": "fix", "id": 1 },
+    { "op": "fix", "id": 3 },
+    { "op": "reset", "n": 0 },
+    { "op": "re_evaluate" },
+    { "op": "snapshot" },
+    { "op": "set_value", "id": 10, "value": 2.0 },
+    { "op": "reset", "n": 0 },
+    { "op": "re_evaluate" },
+    { "op": "snapshot" }
+  ]
+}

@@ -123,13 +123,15 @@ impl<F: Application> System<F> {
     ///   (geometry +32 bit 0, that is not internal).
     ///
     /// The PGM paths of the three wrappers do not occur: the slice has no PGM. The types 9, 13, and 14 have their
-    /// own slot 21 (task B.4).
+    /// own slot 21: the type 9 stops (task B.4), and the types 13 and 14 take their links first.
     fn erase_all(&mut self) {
         let main = self.main;
         let dimensions = self.partitions[main].dimensions;
         while let Some(d) = self.d_lists[dimensions].head() {
             if self.d_nodes[d].kind == crate::model::kinds::ConstraintKind::MIDPOINT {
                 self.erase_midpoint_links(d);
+            } else if self.d_nodes[d].kind == crate::model::kinds::ConstraintKind::EQUAL_DISTANCE {
+                self.erase_equal_distance_links(d);
             } else {
                 self.stop_at_override(d, 21);
             }

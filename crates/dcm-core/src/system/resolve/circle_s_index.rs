@@ -29,6 +29,10 @@ impl<F: Application> System<F> {
     /// chirality 1 of the dimension data (`DCM2_dimension_data::root(1)`) is not 1.
     #[must_use]
     pub fn solved_value(&self, d: Id<DNode>) -> f64 {
+        // An internal distance has its handler at +288: slot 2 of the handler (0x46ed70) gives the size.
+        if self.an_internal_equal_distance(d) {
+            return self.equal_distance_handler_size(d);
+        }
         let node = &self.d_nodes[d];
         let value = node.data.value();
         if node.flags & ROOT_SIGN == 0 || node.data.root(1) == 1 {

@@ -444,7 +444,10 @@ impl<F: Application> System<F> {
                         continue;
                     }
                 }
-                // `an_internal_equal_distance` (v73) is false: d +288 is null in the port.
+                assert!(
+                    !self.an_internal_equal_distance(d),
+                    "an internal equal distance (v73) in check_set_resolvable (0x900300) comes with task B.4"
+                );
                 supports.push(h);
                 let r = self.d_rows(d);
                 own_rows += r;

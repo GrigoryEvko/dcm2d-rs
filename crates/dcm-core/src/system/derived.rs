@@ -141,6 +141,25 @@ impl<F: Application> System<F> {
                 panic!("{name} ({address:#x}, slot {slot} of a star d node of the type {kind}) comes with task B.4");
             }
         }
+        self.stop_at_symmetry_star_override(d, slot);
+    }
+
+    /// The stop of [`Self::stop_at_override`] for a star d node of a symmetry star (the types 40 and 41), with the
+    /// table [`super::rigid_star::SYMMETRY_D_OVERRIDES`]. O(k) in the rows of the table.
+    ///
+    /// # Panics
+    ///
+    /// If the class `DCM2_symmetry_d_node` overrides `slot`.
+    fn stop_at_symmetry_star_override(&self, d: Id<DNode>, slot: u16) {
+        let kind = self.d_nodes[d].kind.0;
+        if matches!(kind, 40 | 41) && self.symmetry_star_of_d(d).is_some() {
+            let row = super::rigid_star::SYMMETRY_D_OVERRIDES.iter().find(|o| o.0 == slot);
+            if let Some(&(_, name, address)) = row {
+                panic!(
+                    "{name} ({address:#x}, slot {slot} of a symmetry star d node of the type {kind}) comes with task B.4"
+                );
+            }
+        }
     }
 }
 

@@ -1,9 +1,9 @@
 //! The roots of one bond with a third end: `DCM2_geometry_solver::root_from_one_three_ended` (0x58bf00), task B.4.
 //!
 //! A bond has a third end (+48) when a d node with three geometries loads it: the axis of SYMMETRIC, or the third
-//! point of a midpoint star. The type of the bond (+92) selects the root family. This module has the midpoint root
-//! and the symmetry roots of the type 40. The symmetry roots of the type 41, the patterns (42), and the relative
-//! transforms (64, 65) give a named panic with their task.
+//! point of a midpoint star. The type of the bond (+92) selects the root family. This module has the midpoint root,
+//! the symmetry roots of the type 40, and the root of the type 41 for two points or circles. The root of the type 41
+//! for two lines, the patterns (42), and the relative transforms (64, 65) give a named panic with their task.
 
 use super::bond::BondData;
 use super::dispatch::GeometrySolver;
@@ -21,7 +21,7 @@ impl GeometrySolver {
     /// |---|---|
     /// | 14 | [`r_p_midpoint`] |
     /// | 40 | the type of the geometry that moves (+140): 0, 2, and 12 give [`r_p_p_symmetry`], 1 gives [`r_l_l_symmetry`], 3 gives `DCM2_r_e_e_symmetry` (task B.3), 4 to 6 and 18 to 21 give [`r_pa_pa_symmetry`] |
-    /// | 41 | the type of the partner: 0, 2, and 12 give `DCM2_r_l_pp_symmetry`, 1 gives `DCM2_r_l_ll_symmetry` (task B.4), 3 gives 0 |
+    /// | 41 | the type of the partner: 0, 2, and 12 give [`r_l_pp_symmetry`], 1 gives `DCM2_r_l_ll_symmetry` (task B.4), 3 gives 0 |
     /// | 42, 64, 65 | the patterns and the relative transforms (task B.4) |
     /// | other | −1 |
     ///
@@ -42,7 +42,7 @@ impl GeometrySolver {
                 _ => -1,
             },
             41 => match b.gm_type_f().0 {
-                0 | 2 | 12 => not_ported("DCM2_r_l_pp_symmetry", 0xad_a7b0, "B.4"),
+                0 | 2 | 12 => r_l_pp_symmetry(b),
                 1 => not_ported("DCM2_r_l_ll_symmetry", 0xad_a8c0, "B.4"),
                 3 => 0,
                 _ => -1,
@@ -120,6 +120,41 @@ pub fn r_l_l_symmetry(b: &mut BondData) -> i32 {
     0
 }
 
+/// `DCM2_r_l_pp_symmetry(bond)` (0xada7b0): the root of the axis of two symmetric points or circles. The line that
+/// moves is the axis, the partner (+8) is one end, and the third end (+48) is the other end. The result is 0. O(1).
+///
+/// 1. `u = !(F − T)`, with `F` and `T` the positions (slot 169, `value(true)`) of the partner and of the third end.
+///    `D3U_vec2::operator!` gives `(y, −x)`.
+/// 2. If the linear accuracy (g2 globals +88) is more than `|u|` (`comisd` with `ja`), the root is 0.
+/// 3. Else `u /= |u|`, and the root is 2 if `−E` (manager globals +104) is more than the scalar product of the axis
+///    direction (slot 172) and `u` (`setnbe`, thus 1 for a NaN). Else the root is 1.
+///
+/// The function writes the root directly into the dword +108 of the dimension data, not through `set_root`.
+///
+/// # Panics
+///
+/// If the bond has no partner, no third end, or no dimension data.
+pub fn r_l_pp_symmetry(b: &mut BondData) -> i32 {
+    let third = b
+        .third
+        .expect("the symmetry root of the axis needs the third end (+48)");
+    let partner = b.fixed.expect("the symmetry root of the axis needs the partner (+8)");
+    let v = partner.value(b.view()) - third.value(b.view());
+    let normal = d3u::geom::Vec2::new(v.y, -v.x);
+    let length = normal.length();
+    let mut root = 0;
+    if crate::branch::jbe(b.globals.accuracy, length) {
+        let u = d3u::geom::Vec2::new(normal.x / length, normal.y / length);
+        let dot = b.moving().direction(b.view()).dot(u);
+        root = i32::from(-b.globals.epsilon > dot) + 1;
+    }
+    b.dimension
+        .as_mut()
+        .expect("the symmetry root of the axis writes the dimension data (+16)")
+        .dword_108 = root;
+    0
+}
+
 /// `DCM2_r_pa_pa_symmetry(bond)` (0xada750): the root of two symmetric curves. `set_root(1)`, and the result is 0.
 /// O(1).
 pub fn r_pa_pa_symmetry(b: &mut BondData) -> i32 {
@@ -188,6 +223,30 @@ mod tests {
         let mut same = GeometrySolver::new(vec![bond(line((0.0, 1.0), (0.6, 0.8)), line((0.0, -1.0), (-0.6, 0.8)))]);
         assert_eq!(same.root_from_one_three_ended(), 0);
         assert_eq!(same.bonds[0].kept_root(), 2);
+    }
+
+    #[test]
+    fn the_root_of_the_axis_gives_the_side_of_the_two_points_in_the_dword_108() {
+        let axis = |dx: f64| line((0.0, 0.0), (dx, 0.0));
+        let root = |moving: BondGeometry, f: (f64, f64), t: (f64, f64)| {
+            let mut b = BondData::new(
+                Some(moving),
+                Some(point(f.0, f.1)),
+                Some(data(ConstraintKind::SYMMETRIC, 0.0)),
+                true,
+                0.0,
+                Some(point(t.0, t.1)),
+                globals(),
+            );
+            b.kind = ConstraintKind(41);
+            let mut solver = GeometrySolver::new(vec![b]);
+            assert_eq!(solver.root_from_one_three_ended(), 0);
+            solver.bonds[0].dimension.expect("the data").dword_108
+        };
+        // u = !(F − T) = !((0, 2)) = (2, 0): the scalar product with (1, 0) is 2, thus the root 1.
+        assert_eq!(root(axis(1.0), (1.0, 1.0), (1.0, -1.0)), 1);
+        assert_eq!(root(axis(-1.0), (1.0, 1.0), (1.0, -1.0)), 2);
+        assert_eq!(root(axis(1.0), (1.0, 1.0), (1.0, 1.0)), 0, "two equal points");
     }
 
     #[test]

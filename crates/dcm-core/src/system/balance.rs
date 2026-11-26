@@ -379,13 +379,19 @@ impl<F: Application> System<F> {
         self.g_nodes[g].flags &= !0x8000;
     }
 
-    /// `DCM2_d_node::within_set()` (slot 263, 0x400a40) for the slice: the object at d node +288 is null, and the first
-    /// end is not a set geometry, thus the result is `false`. O(1).
+    /// `DCM2_d_node::within_set()` (slot 263, 0x400a40) for the slice: the result is `false`. O(1).
+    ///
+    /// The object at d node +288 of an internal distance is its equal distance handler: its slot 3
+    /// (`DCM2_equal_dimension_handler::within_set`, 0x46e890) calls `my_set` of the two ends and gives 0. For each
+    /// other d node, +288 is null, and the first end is not a set geometry.
     ///
     /// # Panics
     ///
     /// If the first end is a set geometry (type bits 0x4000380): the sets come with task B.4.
     fn within_set(&self, d: Id<DNode>) -> bool {
+        if self.an_internal_equal_distance(d) {
+            return false;
+        }
         let g = self.bonds[self.d_nodes[d].bonds[0]].g_node;
         assert!(
             self.geometry(g).type_bit & SET_BITS == 0,
@@ -534,11 +540,12 @@ impl<F: Application> System<F> {
             sums.last = Some(g);
             let geometry = self.geometry(g);
             let star = self.g_nodes[g].star.is_some();
+            let equal = self.g_nodes[g].equal_size.is_some();
             assert!(
-                geometry.type_bit & NOT_GEOMETRY == 0 || star,
+                geometry.type_bit & NOT_GEOMETRY == 0 || star || equal,
                 "a node that is not a geometry in sum_constraints (0x62f320) comes with task K.2 c"
             );
-            if !star {
+            if !star && !equal {
                 sums.no_geometry = false;
             }
             if geometry.kind.0 >= 2 {
@@ -547,9 +554,11 @@ impl<F: Application> System<F> {
             sums.g_nodes += 1;
             // `fixed_freedoms(&f, false)` and `fixed_freedoms(null, true)`: the lock fix (`fixing_by_lock`) needs a
             // lock r node, which the slice does not have. A node that is not a geometry gets the rigid freedoms 0 and
-            // `fixed_freedoms(&f, true)`: a star g node is free with 0 freedoms.
+            // `fixed_freedoms(&f, true)`: a star g node is free with 0 freedoms, and an equal size has its own slot 88.
             let node = &self.g_nodes[g];
-            let (freedoms, rigid) = if star {
+            let (freedoms, rigid) = if equal {
+                self.equal_size_fixed_freedoms(g)
+            } else if star {
                 assert!(
                     node.fixed == FixedState::FREE && node.freedoms == 0,
                     "a star g node with freedoms in sum_constraints (0x62f320) comes with task B.4"

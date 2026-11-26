@@ -707,6 +707,10 @@ impl<F: Application> System<F> {
             self.set_dynamic_root_update(g);
             return;
         }
+        if self.g_nodes[g].equal_size.is_some() {
+            self.equal_dist_dynamic_root_update(g);
+            return;
+        }
         let node = &self.g_nodes[g];
         if self.geometries[node.geometry].type_bit & NOT_GEOMETRY_BITS != 0 || node.root_number < 0 {
             return;
