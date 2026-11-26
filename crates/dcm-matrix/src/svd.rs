@@ -47,7 +47,10 @@ fn householder_sign(root: f64, f: f64) -> f64 {
 ///
 /// On success, `a` holds `U` if `want_u` is set, `w` holds the singular values, and `v` holds `V` in
 /// column order. Return `false` after 29 QR sweeps without convergence, or if `anorm` is 0 or NaN.
-/// With such an `anorm`, the original reads before its arrays. O(m n² + n³).
+///
+/// With such an `anorm`, the convergence test of the original reads `w[-1]` at `l = 0`. Then its cancellation
+/// loop starts at `l = -1` and writes `rv1[-1]`, before its heap array (the oracle saw "double free or
+/// corruption"). This port returns `false` at `l = 0` and changes no output. O(m n² + n³).
 fn svdcmp(a: &mut [f64], m: usize, n: usize, w: &mut [f64], mut v: Option<&mut [f64]>, want_u: bool) -> bool {
     let at = |row: usize, col: usize| row + col * m;
     let vt = |row: usize, col: usize| row + col * n;
@@ -214,6 +217,7 @@ fn svdcmp(a: &mut [f64], m: usize, n: usize, w: &mut [f64], mut v: Option<&mut [
                     break false;
                 }
                 if l == 0 {
+                    // Only `anorm` 0 or NaN gets here. The original reads `w[-1]` and then writes `rv1[-1]`.
                     return false;
                 }
                 if w[l - 1].abs() / anorm < ZERO_TOLERANCE {
@@ -458,6 +462,124 @@ pub fn truncation_index(sorted: &[f64], rows: usize, largest: f64, angular_resol
     index.filter(|&i| i < sorted.len())
 }
 
+/// The number of values that the sort of the original sorts by insertion: 0x118 bytes.
+const INSERTION_LIMIT: usize = 35;
+/// The start value of the pivot generator of the sort. Each call starts with it.
+const PIVOT_SEED: i64 = 1234;
+/// The modulus of the pivot generator: 2^31 − 1.
+const PIVOT_MODULUS: i64 = 2_147_483_647;
+
+/// Sort the values from the largest to the smallest: `d3_stl::sort<reverse_iterator<double *>, less<double>>`
+/// (0x6809d0), which `DCM2_solve_degenerate_linear` calls.
+///
+/// The original sorts the reversed sequence `s` in the order of `<`. This function reverses the values, sorts `s`
+/// with the same compares in the same order, and reverses the values again. Thus a NaN goes where the original puts
+/// it. Each compare is `a > b` with `comisd` and `ja`, which is false for a NaN.
+///
+/// - A part with 35 values or fewer gets an insertion sort: a value moves down while the value before it is more.
+/// - A larger part gets a partition step. The pivot is a median of three: the middle value and two values at
+///   random positions. The generator is `41358 x mod (2^31 − 1)` with the method of Schrage, from the seed 1234.
+///   A stack holds the parts, and the right part is the next one.
+///
+/// O(n²) in the worst case, O(n log n) usually.
+pub fn sort_descending(values: &mut [f64]) {
+    values.reverse();
+    sort_ascending(values);
+    values.reverse();
+}
+
+/// Sort `s` as the original sorts its reversed sequence (refer to [`sort_descending`]).
+fn sort_ascending(s: &mut [f64]) {
+    let mut seed = PIVOT_SEED;
+    let mut parts = vec![(0, s.len())];
+    while let Some((first, last)) = parts.pop() {
+        let length = last - first;
+        if length <= 1 {
+            continue;
+        }
+        if length <= INSERTION_LIMIT {
+            insertion_sort(&mut s[first..last]);
+            continue;
+        }
+        let middle = first + length / 2;
+        seed = next_pivot_seed(seed);
+        let one = first + pivot_offset(seed, length);
+        seed = next_pivot_seed(seed);
+        let two = first + pivot_offset(seed, length);
+        // The median of three of 0x680c08 thru 0x680e07. The value and the position always agree.
+        let (m, a, b) = (s[middle], s[one], s[two]);
+        let slot = if a > m {
+            if m > b {
+                middle
+            } else if a > b {
+                two
+            } else {
+                one
+            }
+        } else if a > b {
+            one
+        } else if m > b {
+            two
+        } else {
+            middle
+        };
+        let pivot = s[slot];
+        let end = last - 1;
+        s[slot] = s[end];
+        s[end] = pivot;
+        let mut store = first;
+        for k in first..end {
+            let value = s[k];
+            if pivot > value {
+                s[k] = s[store];
+                s[store] = value;
+                store += 1;
+            }
+        }
+        s[end] = s[store];
+        s[store] = pivot;
+        if store != first {
+            // The left part ends after the last value, from the pivot down, that is less than the pivot.
+            let left_end = (first + 1..store)
+                .rev()
+                .find(|&j| pivot > s[j])
+                .map_or(first + 1, |j| j + 1);
+            parts.push((first, left_end));
+        }
+        if store + 1 != last {
+            // The right part starts at the first value after the pivot that is more than the pivot.
+            let right_start = (store + 1..last).find(|&i| s[i] > pivot).unwrap_or(last);
+            parts.push((right_start, last));
+        }
+    }
+}
+
+/// The insertion sort of the original: a value moves down while the value before it is more (`ja` at 0x680a39).
+fn insertion_sort(s: &mut [f64]) {
+    for k in 1..s.len() {
+        let value = s[k];
+        let mut m = k;
+        while m > 0 && s[m - 1] > value {
+            s[m] = s[m - 1];
+            m -= 1;
+        }
+        s[m] = value;
+    }
+}
+
+/// The next value of the pivot generator: `41358 x mod (2^31 − 1)` with the method of Schrage.
+const fn next_pivot_seed(x: i64) -> i64 {
+    let next = 41_358 * (x % 51_924) - 10_855 * (x / 51_924);
+    if next < 0 { next + PIVOT_MODULUS } else { next }
+}
+
+/// The offset of a random position in a part of `length` values: `(int)(x / (2^31 − 1) · length)`.
+fn pivot_offset(x: i64, length: usize) -> usize {
+    // The original converts the two integers to `double` (`cvtsi2sd`) and truncates to a 32-bit `int`.
+    let offset = (x as f64 / PIVOT_MODULUS as f64 * length as f64) as i32;
+    usize::try_from(offset).unwrap_or_default()
+}
+
 /// Solve the degenerate system `J x = -b` with a truncated SVD: `DCM2_solve_degenerate_linear` (0x681e60).
 ///
 /// - `angular_resolution` is the value at byte 96 of `DCM2_manager_globals`, and `zero_tolerance` is the
@@ -465,8 +587,8 @@ pub fn truncation_index(sorted: &[f64], rows: usize, largest: f64, angular_resol
 /// - The function fails if `zero_tolerance` is more than `max |J_ij|`, or if the decomposition fails.
 ///   A NaN tolerance does not cause a failure (`jbe` at 0x681edb).
 /// - It makes `J` a `max(rows, cols) x cols` matrix with zero rows, and calls [`form_nr_svd`].
-/// - It sorts a copy of the singular values from the largest to the smallest. It fails if the largest
-///   value is less than the angular resolution.
+/// - It sorts a copy of the singular values from the largest to the smallest with [`sort_descending`]. It
+///   fails if the first value is less than the angular resolution.
 /// - It sets each singular value less than `0.99 * sorted[c]` to 0.0, with `c` from [`truncation_index`].
 ///   Then it calls [`solve_general_linear_from_nr_svd`].
 ///
@@ -520,7 +642,7 @@ pub fn solve_degenerate_linear(
         return failed;
     }
     let mut sorted = w.clone();
-    sorted.sort_by(|p, q| q.total_cmp(p));
+    sort_descending(&mut sorted);
     if angular_resolution > sorted[0] {
         return failed;
     }
@@ -651,6 +773,25 @@ mod tests {
         assert_eq!(out, [-2.0, -2.0, 0.0]);
         mat_mul_mt_v(&a, &[1.0, -1.0], &mut out);
         assert_eq!(out, [-3.0, -3.0, -3.0]);
+    }
+
+    #[test]
+    fn the_sort_of_the_original_gives_the_descending_order_of_finite_values() {
+        // 8 and 200 values: the insertion sort, and the partition steps with the pivot generator.
+        for count in [8_usize, 200] {
+            let mut values: Vec<f64> = (0..count).map(|k| ((k * 7919 % 1009) as f64) - 500.0).collect();
+            let mut expected = values.clone();
+            expected.sort_by(|p, q| q.total_cmp(p));
+            sort_descending(&mut values);
+            assert_eq!(values, expected);
+        }
+    }
+
+    #[test]
+    fn the_pivot_generator_is_the_minimal_standard_with_41358() {
+        // 41358 · 1234 = 51035772 is less than 2^31 − 1.
+        assert_eq!(next_pivot_seed(1234), 51_035_772);
+        assert_eq!(next_pivot_seed(PIVOT_MODULUS - 1), PIVOT_MODULUS - 41_358);
     }
 
     #[test]
