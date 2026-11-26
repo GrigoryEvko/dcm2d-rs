@@ -1,0 +1,824 @@
+//! The set path of the node resolve (task B.5): the set bond tests, `resolvable_as_set_member` (0x8fefd0),
+//! `get_possibly_resolvable_set` (0x8ff560), `check_set_resolvable` (0x900300), and `resolvable_within_set`
+//! (0x9014c0).
+//!
+//! # The set search
+//!
+//! A set bond of the kind k (`DCM2_resolvable_set_bond_type`) connects two geometries that the resolve can treat as
+//! one rigid body: for the kind 0, a CONCENTRIC or a bond with the bit 0 of d +296. The search starts at a node and
+//! follows the set bonds (`get_possibly_resolvable_set`). The members go on a g node stack in the order of the walk.
+//! The search fails if a member has more constraint rows to the outside than its freedoms.
+//!
+//! `check_set_resolvable` then examines each member in the order of the walk. Each bond of a member to a node that is
+//! not a member is a support of the set: it goes on a bond stack, and its rows count. A fixed or frozen member stops
+//! the test with no set. The result is the first member with a support (the head of the set), or no node.
+//!
+//! The kinds: 0 concentric geometries, 1 identical geometries (bit 0 of d +296), 2 the kind 0 and the type 43, 3
+//! parallel lines at a distance, 4 the offsets (bit 2 of d +296), and 5 none.
+
+pub mod resolved;
+
+use std::collections::HashSet;
+
+use dcm_frustum::app::Application;
+
+use super::System;
+use super::nodes::{Bond, DNode, GNode};
+use super::resolve::ResolvingUtil;
+use crate::model::arena::Id;
+use crate::model::kinds::{ConstraintKind, GeometryKind};
+
+/// The type bits of a geometry that `applies_to_resolvable_set` (0x407040) and `internal_to_resolvable_set`
+/// (0x406e50) reject at an end of a bond.
+const NOT_SET_GEOMETRY: u32 = 0x0400_0380;
+/// The type bits of a geometry that is not a geometry (`DCM2_geometry` +28).
+const NOT_GEOMETRY: u32 = 0x0A70_3800;
+/// The bit of d +296 for the set kind 1 (an identity bond).
+const D_IDENTITY: u32 = 1;
+/// The bit of d +296 for the set kind 4 (an offset bond).
+const D_OFFSET: u32 = 4;
+/// The constraint types that make `get_possibly_resolvable_set` fail: the bits of 0x30001008000 (15, 24, 40, and 41).
+const NOT_SET_TYPES: u64 = 0x0300_0100_8000;
+
+/// Panic for a path of the original that the slice does not reach.
+fn not_in_slice(function: &str, address: u32, task: &str) -> ! {
+    panic!("{function} ({address:#x}) comes with task {task}")
+}
+
+/// Return `true` for a circle: the types 2 and 12.
+const fn is_circle(kind: GeometryKind) -> bool {
+    kind.0 == 2 || kind.0 == 12
+}
+
+/// The set search of `check_set_resolvable`: the members in the order of the walk, and the flag of the walk.
+#[derive(Default, Debug)]
+struct SetWalk {
+    /// The g node stack of the members: the bottom is the item 0 (the first member)
+    members: Vec<Id<GNode>>,
+    /// The members with the flag of the walk (`DCM2_flag` on +32)
+    flagged: HashSet<Id<GNode>>,
+    /// `true` if the walk found a set bond that `required_resolvable_set_bond` accepts
+    required: bool,
+}
+
+impl<F: Application> System<F> {
+    /// The g nodes of the two ends of a d node: `graph_node(d +120)` and `graph_node(+120 +64)`.
+    fn set_bond_ends(&self, d: Id<DNode>) -> (Id<GNode>, Id<GNode>) {
+        let [a, b] = self.d_nodes[d].bonds;
+        (self.bonds[a].g_node, self.bonds[b].g_node)
+    }
+
+    /// `true` if an end of the d node has a type bit of [`NOT_SET_GEOMETRY`].
+    fn d_rejects_set(&self, d: Id<DNode>) -> bool {
+        let (a, b) = self.set_bond_ends(d);
+        (self.geometry(a).type_bit | self.geometry(b).type_bit) & NOT_SET_GEOMETRY != 0
+    }
+
+    /// `DCM2_g_node::equivalent_by_bond_type(a, b, kind)` (0x48ce60): the kinds 0 and 2 compare the concentric class
+    /// (+152), the kind 1 the identity class (+144), and the kind 3 the distance class (+160). A class of 0 (or less
+    /// for +144) gives `false`.
+    ///
+    /// # Panics
+    ///
+    /// For the kind 4, which also reads `shares_offset_tree` (task B.3).
+    #[must_use]
+    pub fn equivalent_by_bond_type(&self, a: Id<GNode>, b: Id<GNode>, kind: i32) -> bool {
+        let (x, y) = (&self.g_nodes[a], &self.g_nodes[b]);
+        match kind {
+            0 | 2 => x.classes[1] != 0 && y.classes[1] == x.classes[1],
+            1 => x.identity_class > 0 && y.identity_class == x.identity_class,
+            3 => x.classes[3] != 0 && y.classes[3] == x.classes[3],
+            4 => not_in_slice("equivalent_by_bond_type of the kind 4", 0x48_ce60, "B.3"),
+            _ => false,
+        }
+    }
+
+    /// `DCM2_d_node::resolvable_set_bond(kind, any)` (0x406ac0): `true` if the d node is a set bond of the kind.
+    ///
+    /// - 0: a CONCENTRIC, or a bond with the bit 0 of +296 and no ellipse at an end. A CONCENTRIC with an ellipse
+    ///   needs a centre-defined ellipse (task B.3).
+    /// - 1: the bit 0 of +296.
+    /// - 2: a CONCENTRIC, the type 43, or the bit 0 of +296, and no ellipse at an end.
+    /// - 3: the effective type 0 (DISTANCE) between two lines, and `any` or no variable (d +128).
+    /// - 4: the bit 2 of +296, and `any` or no variable.
+    ///
+    /// The port has no variable at d +128.
+    #[must_use]
+    pub fn resolvable_set_bond(&self, d: Id<DNode>, kind: i32, any: bool) -> bool {
+        let node = &self.d_nodes[d];
+        let (a, b) = self.set_bond_ends(d);
+        let (ta, tb) = (self.geometry(a).kind.0, self.geometry(b).kind.0);
+        // `any`, or no variable at d +128. The port has no variable, thus the result does not depend on `any`.
+        let _ = any;
+        let no_variable = true;
+        match kind {
+            0 if node.kind.0 == 2 => {
+                if ta == 3 || tb == 3 {
+                    not_in_slice("DCM2_g_node::a_centre_defined_ellipse", 0x40_6ac0, "B.3");
+                }
+                true
+            }
+            0 => node.flags & D_IDENTITY != 0 && ta != 3 && tb != 3,
+            1 => node.flags & D_IDENTITY != 0,
+            2 => (matches!(node.kind.0, 2 | 43) || node.flags & D_IDENTITY != 0) && ta != 3 && tb != 3,
+            3 => self.d_effective_type(d) == ConstraintKind::DISTANCE && ta == 1 && tb == 1 && no_variable,
+            4 => node.flags & D_OFFSET != 0 && no_variable,
+            _ => false,
+        }
+    }
+
+    /// `DCM2_d_node::required_resolvable_set_bond(kind)` (0x406d50): a set bond that makes a set possible.
+    ///
+    /// - 0: a CONCENTRIC, or the bit 0 of +296 with a point at the first end.
+    /// - 1: the bit 0 of +296.
+    /// - 2: the type 43.
+    /// - 3: the effective type 0 between two lines.
+    /// - 4: the bit 2 of +296.
+    #[must_use]
+    pub fn required_resolvable_set_bond(&self, d: Id<DNode>, kind: i32) -> bool {
+        let node = &self.d_nodes[d];
+        let (a, b) = self.set_bond_ends(d);
+        match kind {
+            0 => node.kind.0 == 2 || (node.flags & D_IDENTITY != 0 && self.geometry(a).kind == GeometryKind::POINT),
+            1 => node.flags & D_IDENTITY != 0,
+            2 => node.kind.0 == 43,
+            3 => {
+                self.d_effective_type(d) == ConstraintKind::DISTANCE
+                    && self.geometry(a).kind == GeometryKind::LINE
+                    && self.geometry(b).kind == GeometryKind::LINE
+            }
+            4 => node.flags & D_OFFSET != 0,
+            _ => false,
+        }
+    }
+
+    /// `DCM2_d_node::applies_to_resolvable_set(kind)` (0x407040): `false` if an end has a type bit of
+    /// 0x4000380. Else the kinds 0 and 2 reject the type 12 (`EQUAL_RADIUS`), and the kind 5 rejects all.
+    #[must_use]
+    pub fn applies_to_resolvable_set(&self, d: Id<DNode>, kind: i32) -> bool {
+        if self.d_rejects_set(d) {
+            return false;
+        }
+        match kind {
+            0 | 2 => self.d_nodes[d].kind.0 != 12,
+            5 => false,
+            _ => true,
+        }
+    }
+
+    /// `DCM2_d_node::internal_to_resolvable_set(kind)` (0x406e50): 1 if the bond is inside a set of the kind, else 0.
+    /// The kind 2 gives 2 for two ends that are not concentric.
+    ///
+    /// - 0: the two ends are concentric (`DCM2_g_node::concentric`, 0x48d0f0: the same concentric class +152, not 0).
+    /// - 1: the two ends have the same identity class (+144), which is more than 0.
+    /// - 2: the two ends are concentric and no end is an ellipse (1), or they are not concentric (2).
+    /// - 3: `DCM2_g_node::distanced` (0x48d2f0): the same distance class (+160), not 0.
+    /// - 4: the bit 2 of +296.
+    ///
+    /// # Panics
+    ///
+    /// For an ellipse at an end of the kind 0 (task B.3).
+    #[must_use]
+    pub fn internal_to_resolvable_set(&self, d: Id<DNode>, kind: i32) -> i32 {
+        if self.d_rejects_set(d) {
+            return 0;
+        }
+        let (a, b) = self.set_bond_ends(d);
+        let (ta, tb) = (self.geometry(a).kind.0, self.geometry(b).kind.0);
+        match kind {
+            0 => {
+                if !self.concentric(a, b) {
+                    return 0;
+                }
+                if ta == 3 || tb == 3 {
+                    not_in_slice("DCM2_g_node::a_centre_defined_ellipse", 0x40_6e50, "B.3");
+                }
+                1
+            }
+            1 => {
+                let class = self.g_nodes[a].identity_class;
+                i32::from(class > 0 && self.g_nodes[b].identity_class == class)
+            }
+            2 if self.concentric(a, b) => i32::from(ta != 3 && tb != 3),
+            2 => 2,
+            // `DCM2_g_node::distanced(a, b)` (0x48d2f0): the distance class (+160) of `a` is not 0, and `b` has it.
+            3 => i32::from(self.equivalent_by_bond_type(a, b, 3)),
+            4 => i32::from(self.d_nodes[d].flags & D_OFFSET != 0),
+            _ => 0,
+        }
+    }
+
+    /// `DCM2_g_node::my_set(false)` (0x5f3c90): the set of the list of the node (slots 10 and 7 of the list). Only the
+    /// list of a `DCM2_set_g_node` has a set. The port has no such list, thus the result is `None`.
+    #[must_use]
+    pub const fn my_set(&self, _g: Id<GNode>) -> Option<Id<GNode>> {
+        None
+    }
+
+    /// `DCM2_g_node::resolvable_as_set_member(kind, null)` (0x901050 and its part 0x8fefd0): `true` if the node can be
+    /// a member of a set of the kind. O(n) in the active bonds.
+    ///
+    /// Let L be the freedoms (+136) minus `n_internal_constraints`. Each active bond, from the head, is a set bond of
+    /// the kind (`resolvable_set_bond(kind, false)`), or a bond to a partner that is not equivalent by the kind. The
+    /// result is `false` if a partner is constrained by a hub, if the second set bond comes to a node that is not a
+    /// circle or an alias parametric (not in a localised mode), or if the count of the other bonds becomes more than
+    /// L. A circle also needs one other bond or more. A node with no active bond gives `true`, except a circle.
+    ///
+    /// In the localised modes 4 and 5, the result at the end is `true` only with a set bond.
+    ///
+    /// # Panics
+    ///
+    /// For a hub (`actively_constrained_by_hub_node`) and for an alias parametric (task B.3). The slice has neither.
+    #[must_use]
+    pub fn resolvable_as_set_member(&self, g: Id<GNode>, kind: i32) -> bool {
+        let node = &self.g_nodes[g];
+        let freedoms = i32::try_from(node.freedoms).unwrap_or(-1);
+        let limit = freedoms - self.n_internal_constraints(g);
+        let circle = is_circle(self.geometry(g).kind);
+        let localised = matches!(self.partitions[self.partition_of(g)].mode, 4 | 5);
+        let bonds = self.active_bonds(g);
+        let mut set_bonds = 0;
+        if bonds.is_empty() && circle {
+            return false;
+        }
+        let mut others = 0;
+        for &h in &bonds {
+            let partner = self.other_node(h);
+            // `actively_constrained_by_hub_node` (0x60adb0) reads the hub count of the global data (+120). It is 0 in
+            // the port: no hub exists.
+            let d = self.bonds[h].d_node;
+            if self.resolvable_set_bond(d, kind, false) {
+                set_bonds += 1;
+                if !localised && set_bonds != 1 && !circle {
+                    // `an_alias_parametric` (0x591380) is false for a point and a line.
+                    if !matches!(self.geometry(g).kind, GeometryKind::POINT | GeometryKind::LINE) {
+                        not_in_slice("DCM2_g_node::an_alias_parametric", 0x59_1380, "B.3");
+                    }
+                    return false;
+                }
+            } else if !self.equivalent_by_bond_type(g, partner, kind) {
+                others += 1;
+                if limit < others {
+                    return false;
+                }
+            }
+        }
+        if !bonds.is_empty() && circle && others == 0 {
+            return false;
+        }
+        if localised { set_bonds > 0 } else { true }
+    }
+
+    /// `DCM2_g_node::get_possibly_resolvable_set(stack, flag, kind, count, &required, rows, null, from)` (0x8ff560)
+    /// with the arguments of `check_set_resolvable`: a walk along the set bonds of the kind from `g`. The result is
+    /// `false` if the walk finds an obstacle. O(n·b) in the members and their bonds.
+    ///
+    /// A node that has the flag gives `true` at once. With `count`, the rows of each active bond that is not inside
+    /// the set (`internal_to_resolvable_set` gives 0) add to `rows`. The walk fails if the sum becomes more than the
+    /// freedoms of the node (3 for a point, else +136), if a d node has the status 2, or if a d node has a type of
+    /// [`NOT_SET_TYPES`]. Then the node gets the flag and goes on the stack. Each active set bond that is not the bond
+    /// `from` continues the walk with the sum of this node.
+    ///
+    /// # Panics
+    ///
+    /// For the type 66 (`DCM2_d_node::dependent`, task K.5), for a node in a set (`my_set`), and for the kind 4 (the
+    /// offsets, task B.3).
+    fn get_possibly_resolvable_set(
+        &self,
+        g: Id<GNode>,
+        walk: &mut SetWalk,
+        kind: i32,
+        count: bool,
+        rows: i32,
+        from: Option<Id<DNode>>,
+    ) -> bool {
+        if walk.flagged.contains(&g) {
+            return true;
+        }
+        if self.my_set(g).is_some() {
+            return false;
+        }
+        if kind == 4 {
+            not_in_slice("get_possibly_resolvable_set of the kind 4", 0x8f_f560, "B.3");
+        }
+        // `offset_node` (slot 12 of the node data at +120) is null for a plain node.
+        let mut rows = rows;
+        if count {
+            let freedoms = if self.geometry(g).kind == GeometryKind::POINT {
+                3
+            } else {
+                i32::try_from(self.g_nodes[g].freedoms).unwrap_or(-1)
+            };
+            for h in self.active_bonds(g) {
+                let d = self.bonds[h].d_node;
+                if self.d_status(d) == 2 {
+                    return false;
+                }
+                let t = self.d_nodes[d].kind.0;
+                if t == 66 {
+                    not_in_slice(
+                        "DCM2_d_node::dependent of get_possibly_resolvable_set",
+                        0x8f_f560,
+                        "K.5",
+                    );
+                }
+                if u32::try_from(t).is_ok_and(|t| t <= 41 && NOT_SET_TYPES >> t & 1 != 0) {
+                    return false;
+                }
+                // d +128 (a variable) and d +288 (an internal equal dimension) are null in the port.
+                if self.applies_to_resolvable_set(d, kind) && self.internal_to_resolvable_set(d, kind) == 0 {
+                    rows += self.d_rows(d);
+                    if freedoms < rows {
+                        return false;
+                    }
+                }
+            }
+        }
+        walk.flagged.insert(g);
+        walk.members.push(g);
+        for h in self.active_bonds(g) {
+            let d = self.bonds[h].d_node;
+            if Some(d) == from || !self.resolvable_set_bond(d, kind, false) {
+                continue;
+            }
+            if !walk.required {
+                walk.required = self.required_resolvable_set_bond(d, kind);
+            }
+            if !self.get_possibly_resolvable_set(self.other_node(h), walk, kind, count, rows, Some(d)) {
+                return false;
+            }
+        }
+        true
+    }
+
+    /// `DCM2_g_node::check_set_resolvable(kind, u, write_v)` (0x900300): the head of a set of the kind that contains
+    /// `g`, or `None`. O(n·b) in the members and their bonds.
+    ///
+    /// If the walk (`get_possibly_resolvable_set`, 0x8ff560) succeeds with a required set bond, the util loses its
+    /// bonds and gets the supports of the set (`load_bonds`), also when the member test fails. With `write_v`, V of the
+    /// util gets the count of the bonds with a variable (0 in the port).
+    ///
+    /// Each member, in the order of the walk: a fixed or frozen member stops the test with no set. Each active bond to
+    /// a node that is not a member is a support: its rows count, and it goes on the bond stack. A type 12 bond, and
+    /// a type 75 bond of a circle, are not supports: they only clear the variable circle state. The head is the first
+    /// member with a support. A member with more than two support rows in sum, or with more than one angle support,
+    /// needs a variable radius member (task B.5, second part).
+    ///
+    /// # Panics
+    ///
+    /// For the kind 4 (task B.3), for a member with an active cf (`n_active_cf`, task K.5), for a partner that is not a
+    /// geometry, and for a variable radius member (`variable_radius_set`, task B.5, second part).
+    pub fn check_set_resolvable(
+        &self,
+        g: Id<GNode>,
+        kind: i32,
+        u: &mut ResolvingUtil,
+        write_v: bool,
+    ) -> Option<Id<GNode>> {
+        let mut walk = SetWalk::default();
+        if !self.get_possibly_resolvable_set(g, &mut walk, kind, true, 0, None) || !walk.required {
+            return None;
+        }
+        let t = self.geometry(g).kind;
+        // v57: the freedoms of g, 3 for a point.
+        let limit = if t == GeometryKind::POINT {
+            3
+        } else {
+            i32::try_from(self.g_nodes[g].freedoms).unwrap_or(-1)
+        };
+        // v82, v84, and v55 of the original.
+        let (offset_kind, mut variable_ok, equal_distances) = match kind {
+            0 => (false, false, true),
+            1 => (false, !is_circle(t), false),
+            2 | 3 => (false, true, false),
+            4 => (true, true, false),
+            5 => return None,
+            _ => (false, false, false),
+        };
+        u.bonds.clear();
+        let mut supports: Vec<Id<Bond>> = Vec::new();
+        let mut head: Option<Id<GNode>> = None;
+        let mut variable: Option<Id<GNode>> = None;
+        // The sums of the original: the support rows v78, the angle supports v65, the internal bonds that are not set
+        // bonds v58, the concentric COINCIDENT bonds v59, the support rows of a variable circle that do not go to its
+        // centre v67, and the bonds of the types 46 and 71 v63. The sums v64 (the partners that are not geometries),
+        // v66 (the star partners), and v60 (the internal equal distances) stay 0 in the port.
+        let (mut rows, mut angles, mut internal, mut coincident) = (0, 0, 0, 0);
+        let (mut radial_rows, mut parametric) = (0, 0);
+        for &m in &walk.members {
+            if u32::try_from(self.g_nodes[m].fixed.0).is_ok_and(|f| f <= 1) {
+                variable = None;
+                head = None;
+                break;
+            }
+            // `n_active_cf` (+344) is null, and `unresolved_offsets` (+192) has no offset in the port.
+            let mut circle_variable = self.a_variable_circle(m);
+            let mut own_rows = 0;
+            let mut own_radial_rows = 0;
+            for h in self.active_bonds(m) {
+                let d = self.bonds[h].d_node;
+                let dt = self.d_nodes[d].kind.0;
+                if dt == 46 || dt == 71 {
+                    parametric += 1;
+                }
+                if dt == 66 {
+                    continue;
+                }
+                let partner = self.other_node(h);
+                if dt == 6 && self.geometry(m).kind == GeometryKind::POINT && is_circle(self.geometry(partner).kind) {
+                    coincident += i32::from(self.concentric(m, partner));
+                }
+                // `star_d_node` (slot 324, 0x9cad10) is null for a plain d node, thus no star partner.
+                if walk.flagged.contains(&partner) {
+                    if !self.resolvable_set_bond(d, kind, false) {
+                        internal += 1;
+                    }
+                    continue;
+                }
+                if dt != 71 {
+                    if self.geometry(partner).type_bit & NOT_GEOMETRY != 0 {
+                        not_in_slice("a_midstar_node of check_set_resolvable", 0x90_0300, "B.4");
+                    }
+                    if dt == 12 || (dt == 75 && is_circle(self.geometry(m).kind)) {
+                        circle_variable = false;
+                        continue;
+                    }
+                }
+                // `an_internal_equal_distance` (v73) is false: d +288 is null in the port.
+                supports.push(h);
+                let r = self.d_rows(d);
+                own_rows += r;
+                if circle_variable && !self.to_circle_centre(h) {
+                    own_radial_rows += r;
+                }
+                angles += i32::from(self.d_angle(d));
+            }
+            rows += own_rows;
+            radial_rows += own_radial_rows;
+            if kind == 3 && own_rows == 0 && self.resolving_bias_kind(m) == 2 {
+                variable = None;
+                head = None;
+                break;
+            }
+            if head.is_none() && own_rows > 0 {
+                head = Some(m);
+            }
+            if own_radial_rows > 0 && circle_variable {
+                not_in_slice("DCM2_g_node::variable_radius_set", 0x90_0170, "B.5");
+            }
+            // With v64 = v66 = 0, v38 is true before the third test.
+            let checked = if rows > 2 || angles > 1 || (offset_kind && rows - angles == 2) {
+                Some(true)
+            } else if !circle_variable && coincident != 0 {
+                Some(rows <= 2 && angles <= 1)
+            } else {
+                None
+            };
+            let Some(ok) = checked else { continue };
+            // `LABEL_77`: v60 (the internal equal distances) is 0, thus `two_equal_d_plus_one_set_resolvable` does
+            // not run.
+            let _ = equal_distances;
+            if variable_ok || variable.is_none() {
+                variable = None;
+                head = None;
+                break;
+            }
+            if internal == 0 && limit >= rows && ok {
+                head = None;
+                continue;
+            }
+            variable_ok = false;
+            variable = None;
+            head = None;
+            break;
+        }
+        // `load_bonds`: each support from the top of the bond stack goes on the util stack.
+        u.bonds.extend(supports.iter().rev());
+        if radial_rows == 3 && rows == 3 && parametric != 0 {
+            variable = None;
+        }
+        if variable.is_some() && variable_ok {
+            head = None;
+        } else if head.is_none() && !variable_ok {
+            head = variable;
+        }
+        if write_v {
+            u.v = 0;
+        }
+        head
+    }
+
+    /// `DCM2_g_node::resolvable_within_set(alt, stack, u)` (0x9014c0, notes section 115.9): 6 if `g` resolves as a
+    /// member of a set, else 0. O(n·b), as [`Self::check_set_resolvable`].
+    ///
+    /// The type of `g` selects the set kinds, in this sequence:
+    ///
+    /// - A point: 0, then 2 (with no write of V).
+    /// - A line: 3.
+    /// - A circle (2 or 12): 0, then 1, then 2 (with no write of V).
+    /// - The types 11 and 13: 0 at once, with no write of the set bond type (+292).
+    ///
+    /// With no alt ([`ResolvingUtil::alt`]), each kind needs `resolvable_as_set_member` first, and the head of the set
+    /// must be `g`. With alt, the head goes into the alt. For the code 6, the head and `g` get the kind at +292. Else
+    /// `g` gets +292 = 5. The caller makes the stack from the bonds of the util (`enquire_bonds`).
+    ///
+    /// # Panics
+    ///
+    /// For the kind 4 (the types 3 to 6 and 18 to 21, task B.3), and for the two supports of an equivalent pair with a
+    /// variable radius (task B.5, second part).
+    pub(super) fn resolvable_within_set(&mut self, g: Id<GNode>, u: &mut ResolvingUtil, with_stack: bool) -> i32 {
+        let alt = u.alt.is_some();
+        let t = self.geometry(g).kind.0;
+        let member = |s: &Self, kind: i32| alt || s.resolvable_as_set_member(g, kind);
+        let found = match t {
+            0 | 2 | 12 => {
+                let mut found = None;
+                if member(self, 0) {
+                    found = self.check_set_resolvable(g, 0, u, true).map(|s| (0, s));
+                }
+                if found.is_none() && t != 0 && member(self, 1) {
+                    found = self.check_set_resolvable(g, 1, u, true).map(|s| (1, s));
+                }
+                if found.is_none() {
+                    if !member(self, 2) {
+                        self.g_nodes[g].set_bond_type = 5;
+                        return 0;
+                    }
+                    found = self.check_set_resolvable(g, 2, u, false).map(|s| (2, s));
+                }
+                found
+            }
+            1 => {
+                if !member(self, 3) {
+                    self.g_nodes[g].set_bond_type = 5;
+                    return 0;
+                }
+                self.check_set_resolvable(g, 3, u, true).map(|s| (3, s))
+            }
+            3..=6 | 18..=21 => not_in_slice("resolvable_within_set of the set kind 4", 0x90_14c0, "B.3"),
+            11 | 13 => return 0,
+            _ => None,
+        };
+        self.g_nodes[g].set_bond_type = 5;
+        let Some((kind, set)) = found else { return 0 };
+        if with_stack && u.bonds.len() == 2 {
+            // `equivalent_supports(u, 6, kind)` (0x924960). `any_inequalities` is false in the port.
+            if kind <= 1 && self.a_variable_circle(g) {
+                not_in_slice("variable_radius_set of equivalent_supports", 0x92_4960, "B.5");
+            }
+            if self.equivalent_support_pair(u) {
+                return 0;
+            }
+        }
+        // `a_minimum` (0x923b90) is false: slot 122 of a plain d node is `DCM2_v_node::is_a_minimum`.
+        // `coupled_constraints` is false in the port.
+        if set != g && !alt {
+            return 0;
+        }
+        if alt {
+            u.alt = Some(set);
+        }
+        self.g_nodes[set].set_bond_type = kind;
+        self.g_nodes[g].set_bond_type = kind;
+        6
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::HashMap;
+
+    use dcm_types::AppPtr;
+    use dcm_types::enums::DType;
+
+    use crate::model::arena::Id;
+    use crate::system::System;
+    use crate::system::nodes::{Bond, GNode};
+    use crate::system::test_app::{Shape, TestApp};
+
+    /// A model with its g nodes and d nodes by application id.
+    pub(super) struct Model {
+        /// The system
+        pub s: System<TestApp>,
+        /// The g node of each application id
+        pub g: HashMap<usize, Id<GNode>>,
+        /// The bond of each application id of a d node at its g node of the given id
+        pub h: HashMap<(usize, usize), Id<Bond>>,
+    }
+
+    /// Add the geometry, the d nodes (id, type, value, end, end), and the radii (id, value, circle). Fix the fixed
+    /// ids, then run `prepare(6)` and `prepare_for_resolve`, as `the_util_counts_of_the_circles` of `dcm-oracle`.
+    pub(super) fn model(
+        geometry: &[(usize, Shape)],
+        dims: &[(usize, DType, f64, usize, usize)],
+        radii: &[(usize, f64, usize)],
+        fixed: &[usize],
+    ) -> Model {
+        let mut app = TestApp::default();
+        app.shapes.extend(geometry.iter().copied());
+        app.dimensions.extend(dims.iter().map(|&(a, t, v, _, _)| (a, (t, v))));
+        app.dimensions
+            .extend(radii.iter().map(|&(a, v, _)| (a, (DType::Radius, v))));
+        let mut s = System::new(app, 1.0e-8, 1000.0);
+        let g: HashMap<usize, Id<GNode>> = geometry
+            .iter()
+            .map(|&(a, _)| (a, s.add_g(AppPtr::from_addr(a)).expect("a geometry")))
+            .collect();
+        let mut h = HashMap::new();
+        for &(a, _, _, g1, g2) in dims {
+            let d = s.add_d(AppPtr::from_addr(a), g[&g1], g[&g2]).expect("a dimension");
+            for b in s.d_nodes[d].bonds {
+                let own = s.bonds[b].g_node;
+                let id = *g.iter().find(|&(_, &n)| n == own).expect("an end").0;
+                h.insert((a, id), b);
+            }
+        }
+        for &(a, _, c) in radii {
+            s.add_r(AppPtr::from_addr(a), g[&c]).expect("a radius");
+        }
+        for f in fixed {
+            s.fix(g[f]);
+        }
+        let main = s.main;
+        assert!(s.prepare(main, 6, false));
+        assert!(s.prepare_for_resolve(main, &[]));
+        Model { s, g, h }
+    }
+
+    /// `o4_concentric_radius`: the circles 1 and 2 (CONCENTRIC 10, radii 11 and 12), and the fixed point 3 at the
+    /// distance 13 from the circle 2.
+    pub(super) fn concentric_radius() -> Model {
+        model(
+            &[
+                (1, Shape::Circle([0.0, 0.0], 2.0)),
+                (2, Shape::Circle([0.3, 0.2], 3.5)),
+                (3, Shape::Point([6.0, 0.0])),
+            ],
+            &[(10, DType::Concentric, 0.0, 1, 2), (13, DType::Distance, 1.0, 3, 2)],
+            &[(11, 2.5, 1), (12, 4.0, 2)],
+            &[3],
+        )
+    }
+
+    /// `o4_tangent_circles`: the fixed line 1, the circles 2 and 3 with radii, and the fixed point 4 concentric with
+    /// the circle 2. TANGENT 10 (2, 1), 12 (3, 1), and 13 (2, 3).
+    fn tangent_circles() -> Model {
+        model(
+            &[
+                (1, Shape::Line([0.0, 0.0], [1.0, 0.0])),
+                (2, Shape::Circle([0.0, 1.2], 1.0)),
+                (3, Shape::Circle([3.0, 2.5], 2.0)),
+                (4, Shape::Point([0.0, 1.0])),
+            ],
+            &[
+                (10, DType::Tangent, 0.0, 2, 1),
+                (12, DType::Tangent, 0.0, 3, 1),
+                (13, DType::Tangent, 0.0, 2, 3),
+                (15, DType::Concentric, 0.0, 4, 2),
+            ],
+            &[(11, 1.0, 2), (14, 2.0, 3)],
+            &[1, 4],
+        )
+    }
+
+    /// The set bond tests of a CONCENTRIC and of a DISTANCE.
+    #[test]
+    fn a_concentric_is_a_required_set_bond_of_the_kinds_0_and_2() {
+        let m = concentric_radius();
+        let s = &m.s;
+        let concentric = s.bonds[m.h[&(10, 2)]].d_node;
+        let distance = s.bonds[m.h[&(13, 2)]].d_node;
+        let kinds = |d| [0, 1, 2, 3, 4].map(|k| s.resolvable_set_bond(d, k, false));
+        assert_eq!(kinds(concentric), [true, false, true, false, false]);
+        assert_eq!(kinds(distance), [false; 5]);
+        let required = |d| [0, 1, 2, 3, 4].map(|k| s.required_resolvable_set_bond(d, k));
+        assert_eq!(required(concentric), [true, false, false, false, false]);
+        assert_eq!(required(distance), [false; 5]);
+        assert!(s.applies_to_resolvable_set(distance, 0));
+        assert!(!s.applies_to_resolvable_set(distance, 5));
+        // `prune_overconstrained` gives the two circles one concentric class.
+        assert_eq!(s.internal_to_resolvable_set(concentric, 0), 1);
+        assert_eq!(s.internal_to_resolvable_set(distance, 0), 0);
+        assert_eq!(s.internal_to_resolvable_set(distance, 2), 2);
+        assert!(s.equivalent_by_bond_type(m.g[&1], m.g[&2], 0));
+        assert!(!s.equivalent_by_bond_type(m.g[&2], m.g[&3], 0));
+    }
+
+    /// The kind 3 reads the distance class (+160): `DCM2_g_node::distanced` (0x48d2f0).
+    #[test]
+    fn the_kind_3_reads_the_distance_class() {
+        let mut m = concentric_radius();
+        let distance = m.s.bonds[m.h[&(13, 2)]].d_node;
+        m.s.g_nodes[m.g[&2]].classes[3] = 0;
+        assert_eq!(m.s.internal_to_resolvable_set(distance, 3), 0);
+        m.s.g_nodes[m.g[&2]].classes[3] = 7;
+        m.s.g_nodes[m.g[&3]].classes[3] = 7;
+        assert_eq!(m.s.internal_to_resolvable_set(distance, 3), 1);
+        assert!(m.s.equivalent_by_bond_type(m.g[&3], m.g[&2], 3));
+    }
+
+    /// `resolvable_as_set_member` agrees with the values that `the_util_counts_of_the_circles` of `dcm-oracle`
+    /// measured on the original.
+    #[test]
+    fn the_gate_agrees_with_the_oracle() {
+        let all = [true; 4];
+        let m = concentric_radius();
+        let members = |m: &Model, id| [0, 1, 2, 3].map(|k| m.s.resolvable_as_set_member(m.g[&id], k));
+        assert_eq!(members(&m, 1), [false, true, false, true]);
+        assert_eq!(members(&m, 2), all);
+        assert_eq!(members(&m, 3), all);
+        let m = tangent_circles();
+        assert_eq!(members(&m, 2), [true, false, true, false]);
+        assert_eq!(members(&m, 3), all);
+        assert_eq!(members(&m, 4), all);
+    }
+
+    /// The set of the circle 2 of `o4_concentric_radius` is {2, 1}, with the head 2 and the one support 13. R(2)
+    /// gives the code 6 with the set bond type 0, and the stack of the resolve holds the support.
+    #[test]
+    fn the_concentric_circles_are_a_set_with_one_support() {
+        let mut m = concentric_radius();
+        let c2 = m.g[&2];
+        let mut u = m.s.resolving_util(c2);
+        assert_eq!(m.s.check_set_resolvable(c2, 0, &mut u, true), Some(c2));
+        assert_eq!(u.bonds, [m.h[&(13, 2)]]);
+        assert_eq!(m.s.check_set_resolvable(m.g[&1], 0, &mut u, true), Some(c2));
+        assert_eq!(m.s.resolvable_code(c2), 6);
+        assert_eq!(m.s.g_nodes[c2].set_bond_type, 0);
+        let (code, stack) = m.s.resolvable(c2, true, true);
+        assert_eq!((code, stack), (6, vec![m.h[&(13, 2)]]));
+        // The circle 1 is not the head. With an alt, the head goes into the alt.
+        assert_eq!(m.s.resolvable_code(m.g[&1]), 4);
+        let (code, _, alt) = m.s.resolvable_with(m.g[&1], true, false, true);
+        assert_eq!((code, alt), (4, m.g[&1]));
+    }
+
+    /// The node resolve of the circle 2 of `o4_concentric_radius` makes a resolved set at the head of R, as the oracle
+    /// measured (`the_resolve_of_the_concentric_circle` of `dcm-oracle`). The support 13 becomes passive at the two
+    /// ends, its d node gets the status 11, and the circle 2 gets the set as its computing object. U does not change.
+    #[test]
+    fn the_resolve_of_the_circle_2_makes_a_rigid_set() {
+        let mut m = concentric_radius();
+        let (c2, main) = (m.g[&2], m.s.main);
+        let unknown = m.s.partitions[main].unknown;
+        let before = crate::model::list::nodes_of(&m.s.g_nodes, &m.s.g_lists, unknown);
+        let counter = m.s.partitions[main].plan_counter;
+        assert!(m.s.resolve_node(main, c2, unknown));
+        let set = m.s.g_lists[m.s.partitions[main].resolved].head().expect("the set");
+        let data = m.s.set_data(set);
+        assert_eq!((data.set_type, data.kind, data.kind_2), (1, 0, false));
+        assert_eq!(data.supports, [m.h[&(13, 2)]]);
+        assert_eq!(m.s.geometry(set).kind, crate::model::kinds::GeometryKind::NOT_GEOMETRY);
+        assert_eq!(m.s.g_nodes[set].sequence, counter);
+        assert_eq!(m.s.partitions[main].plan_counter, counter + 1);
+        assert_eq!(m.s.g_status(set), crate::system::resolve::RESOLVED);
+        assert!(m.s.bonds[m.h[&(13, 2)]].passive && m.s.bonds[m.h[&(13, 3)]].passive);
+        assert!(!m.s.bonds[m.h[&(10, 2)]].passive);
+        let d13 = m.s.bonds[m.h[&(13, 2)]].d_node;
+        assert_eq!(m.s.d_status(d13), crate::system::resolve::RESOLVED);
+        assert_eq!(m.s.g_nodes[c2].computing_object, Some(set));
+        assert_eq!(m.s.g_nodes[m.g[&1]].computing_object, None);
+        assert_eq!(
+            crate::model::list::nodes_of(&m.s.g_nodes, &m.s.g_lists, unknown),
+            before
+        );
+    }
+
+    /// The supports of the set without the types 46 and 71 give the root of `DCM2_rigid_set_g_root`. The compute of
+    /// the set is not ported: it stops with a named panic.
+    #[test]
+    #[should_panic(expected = "DCM2_resolved_set::compute (0x913370) comes with task B.5")]
+    fn the_compute_of_a_set_stops_with_a_named_panic() {
+        let mut m = concentric_radius();
+        let (c2, main) = (m.g[&2], m.s.main);
+        let unknown = m.s.partitions[main].unknown;
+        assert!(m.s.resolve_node(main, c2, unknown));
+        let set = m.s.g_lists[m.s.partitions[main].resolved].head().expect("the set");
+        assert_eq!(m.s.set_support_h_nodes(set), [m.h[&(13, 2)]]);
+        let supports = m.s.set_support_h_nodes(set);
+        let root = m.s.set_find_root_number(set, &supports);
+        assert_eq!(root, m.s.g_nodes[set].root_number);
+        assert!(m.s.set_find_root_number(set, &[]) < 0);
+        let args = crate::compute::ComputeArgs {
+            normal_pass: true,
+            transform_propagation: true,
+            incremental: false,
+            status_only: false,
+        };
+        m.s.resolved_set_compute(set, &args);
+    }
+
+    /// The set of the circle 2 of `o4_tangent_circles` holds the fixed point 4, thus no set. The util gets the two
+    /// supports 10 and 13 in the reverse order of the walk (`load_bonds`).
+    #[test]
+    fn a_fixed_member_gives_no_set() {
+        let mut m = tangent_circles();
+        let c2 = m.g[&2];
+        let mut u = m.s.resolving_util(c2);
+        assert_eq!(m.s.check_set_resolvable(c2, 0, &mut u, true), None);
+        assert_eq!(u.bonds, [m.h[&(13, 2)], m.h[&(10, 2)]]);
+        assert_eq!(m.s.check_set_resolvable(c2, 2, &mut u, false), None);
+        assert_eq!(m.s.resolvable_code(c2), 0);
+        assert_eq!(m.s.g_nodes[c2].set_bond_type, 5);
+    }
+}

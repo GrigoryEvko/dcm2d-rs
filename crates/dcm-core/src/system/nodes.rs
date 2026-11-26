@@ -284,6 +284,11 @@ pub struct GNode {
     /// The subdiagram of a `DCM2_numerical_g_node` (+528), or `None` for a node of a different class. The node owns
     /// the subdiagram. Refer to [`crate::numeric::node`].
     pub subdiagram: Option<Box<crate::numeric::subdiagram::Subdiagram>>,
+    /// The data of a `DCM2_resolved_set` (type 23, +528 thru +559). `None` for each other node.
+    ///
+    /// TODO(task X.3): `chain`, `subdiagram`, and `set` hold the data of three subclasses at the same offset +528, and
+    /// a node has a maximum of one of them. Replace the three fields with one enum of the class data.
+    pub set: Option<Box<super::sets::resolved::SetData>>,
 }
 
 impl GNode {
@@ -336,6 +341,7 @@ impl GNode {
             chains: Vec::new(),
             computing_object: None,
             subdiagram: None,
+            set: None,
         }
     }
 }

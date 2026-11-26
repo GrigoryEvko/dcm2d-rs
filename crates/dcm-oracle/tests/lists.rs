@@ -358,6 +358,7 @@ const CASES: &[Case] = &[
     ("k7_lines_and_circle_abort", 5, &PRE_RESOLVE, [None, None]),
     ("k7_lines_and_circle_abort", 5, &RE_EVALUATE, [None, None]),
     ("o4_concentric_radius", 3, &PRE_RESOLVE, [None, None]),
+    ("o4_rectangle", 3, &RE_EVALUATE, [None, None]),
     ("o4_tangent_circles", 4, &PRE_RESOLVE, [None, None]),
 ];
 
@@ -1084,6 +1085,15 @@ fn node_probe(
             } else {
                 system.resolve_node(p, g, unknown)
             };
+            // The head of the resolved list as `SplitFacts::resolved_set_head`: a set, the geometry type, the set type.
+            let head = system.g_lists[system.partitions[p].resolved].head().map(|h| {
+                let set = system.g_nodes[h].set.as_deref();
+                (set.is_some(), system.geometry(h).kind.0, set.map_or(-1, |s| s.set_type))
+            });
+            assert!(
+                split_only || head == original.1.resolved_set_head,
+                "the head of the resolved list: port {head:?}"
+            );
             (ok, port_read(system))
         })
         .expect("run the scenario on the port");
@@ -1125,14 +1135,21 @@ fn util_probe(oracle: &Oracle, (file, solve, id): (&str, usize, u32)) -> UtilPro
                 assert!(system.prepare(p, 6, false));
                 assert!(system.prepare_for_resolve(p, &[]));
             }
-            port_util_counts(system, port_g_node(system, id).expect("the g node of the port"))
+            let g = port_g_node(system, id).expect("the g node of the port");
+            let counts = port_util_counts(system, g);
+            let members = [0, 1, 2, 3].map(|kind| system.resolvable_as_set_member(g, kind));
+            let code = system.resolvable_code(g);
+            (counts, members, (code, system.g_nodes[g].set_bond_type))
         })
         .expect("run the scenario on the port");
+    let (port, port_members, port_code) = port.unwrap_or_else(|| panic!("the port stopped: {:?}", run.stop));
     UtilProbe {
         original,
-        port: port.unwrap_or_else(|| panic!("the port stopped: {:?}", run.stop)),
+        port,
         code,
         members,
+        port_code,
+        port_members,
     }
 }
 
@@ -1146,15 +1163,19 @@ struct UtilProbe {
     code: (i32, i32),
     /// `resolvable_as_set_member(kind, null)` of the original for the kinds 0 to 3
     members: [bool; 4],
+    /// R(x) of the port and its set bond type
+    port_code: (i32, i32),
+    /// `resolvable_as_set_member` of the port for the kinds 0 to 3
+    port_members: [bool; 4],
 }
 
 /// The counts of `DCM2_resolving_util` (notes section 108.2) of the nodes of `o4_concentric_radius` and
 /// `o4_tangent_circles` agree directly after `prepare_for_resolve`.
 ///
-/// The test also records R(x) and `resolvable_as_set_member` of the original. For circle 2 of the two files, the
-/// type 0 gives `true`. Thus `resolvable_within_set` (0x9014c0) of the original calls `check_set_resolvable`
-/// (0x900300) for circle 2, also with no alt: there the port stops (task B.5). That function finds a set for circle 2
-/// of `o4_concentric_radius` (the code 6 and the set bond type 0), and no set for circle 2 of `o4_tangent_circles`.
+/// The test also compares R(x) and `resolvable_as_set_member` of the two libraries. For circle 2 of the two files, the
+/// type 0 gives `true`. Thus `resolvable_within_set` (0x9014c0) calls `check_set_resolvable` (0x900300) for circle 2,
+/// also with no alt. That function finds a set for circle 2 of `o4_concentric_radius` (the code 6 and the set bond
+/// type 0), and no set for circle 2 of `o4_tangent_circles` (the member point 4 is fixed).
 #[test]
 fn the_util_counts_of_the_circles() {
     let Some(oracle) = acquire().expect("open the original library") else {
@@ -1179,6 +1200,11 @@ fn the_util_counts_of_the_circles() {
             (p.code, p.members),
             (code, members),
             "R(x) of the original for {probe:?}"
+        );
+        assert_eq!(
+            (p.port_code, p.port_members),
+            (p.code, p.members),
+            "R(x) of the port for {probe:?}"
         );
     }
 }
@@ -1218,9 +1244,9 @@ fn split_radius_alone_agrees_with_the_original() {
 /// geometry) and the set type 1 (+544, a rigid set). `DCM2_g_node::resolve_set` (0x90f160) makes it.
 ///
 /// The counts of the util agree (`the_util_counts_of_the_circles`): C is 2, thus the label TWO of the tree of
-/// `resolvable` goes to POINT and WITHIN. There the port stops at `check_set_resolvable` (0x900300, task B.5).
+/// `resolvable` goes to POINT and WITHIN, where `check_set_resolvable` (0x900300) finds the set {2, 1}. The port makes
+/// the same resolved set: the test also compares the head of the resolved list.
 #[test]
-#[ignore = "the port stops at check_set_resolvable of the circle 2 (task B.5)"]
 fn the_resolve_of_the_concentric_circle() {
     let Some(oracle) = acquire().expect("open the original library") else {
         return;

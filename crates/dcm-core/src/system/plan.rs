@@ -435,6 +435,10 @@ impl<F: Application> System<F> {
             pending: self.g_lists.insert(NodeList::new()),
             undesirable: self.g_lists.insert(NodeList::new()),
         };
+        // The four lists belong to the partition (list +16): `idim_sys` (slot 28) of a node in them gives `p`.
+        for l in [lists.immediate, lists.level_0, lists.pending, lists.undesirable] {
+            self.owner.insert(l, p);
+        }
         // The manager globals byte +237 (`DCM2_set_all_numerical`): no construction (task N.3).
         let result = if self.globals.all_numerical {
             self.resolve_all_numerically(p, global)
@@ -446,6 +450,7 @@ impl<F: Application> System<F> {
                 self.g_lists[l].is_empty(),
                 "a temporary list of resolve_more is not empty"
             );
+            self.owner.remove(&l);
             self.g_lists.remove(l);
         }
         result
