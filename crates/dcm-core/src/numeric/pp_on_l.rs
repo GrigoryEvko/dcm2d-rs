@@ -557,4 +557,77 @@ mod tests {
         assert!(s.find_repeated_coincident(p3, l2));
         assert!(!s.find_repeated_coincident(p4, l2));
     }
+
+    /// The distance 14 of the points 4 and 3 with the line 2 at +80 of its v record, after `process_for_resolve`:
+    /// `pp_on_l_row` gives the row with no root step. On its row, the residual is the distance along the line 2
+    /// minus 3.0, and the point 3 gets the direction of the line in J (the root 2 gives the signs (−1, 1)). The
+    /// coincident 11 is a coincident onto the point 3.
+    #[test]
+    fn a_row_with_a_common_line_writes_the_residual_and_the_derivatives_along_the_line() {
+        let (mut s, [_, l2, p3, p4], d) = free_angle_lines();
+        let mut sub = Subdiagram::new(l2, false);
+        sub.params_374 = true;
+        s.collect_members(&mut sub);
+        s.estimate_size(&mut sub);
+        assert!(s.process_for_resolve(&mut sub, false));
+        let j = sub
+            .v
+            .iter()
+            .position(|v| v.node == crate::system::nodes::VNode::D(d[3]))
+            .expect("the distance 14 has a v record");
+        s.r_p_pl(d[3], p4, p3, l2);
+        sub.v[j].common_line = Some(l2);
+        let pp = s.pp_on_l_row(&mut sub, j).expect("the line at +80 gives the row");
+        assert_eq!(
+            (pp.p1, pp.p2, pp.line, pp.last_chance, pp.root),
+            (p4, p3, l2, false, -1)
+        );
+        assert_eq!(s.d_nodes[d[3]].data.roots, [2, 2]);
+        let k = sub
+            .rows
+            .iter()
+            .position(|row| row.v == j)
+            .expect("the distance 14 has a row");
+        sub.rows[k].pp_on_l = Some(pp);
+        let number = usize::try_from(sub.rows[k].numbers[0]).expect("an active row");
+        let side = usize::try_from(sub.side).expect("the side is not negative");
+        let mut r = vec![0.0; side];
+        let _ = s.residuals(&sub, &mut r);
+        // (p4 − p3) · d = (−1, −1) · (0.8, 0.6) = −1.4, and the root 2 changes the sign.
+        assert!((r[number] - (1.4 - 3.0)).abs() < 1.0e-12, "{}", r[number]);
+        let mut jacobian = dcm_matrix::Matrix::zeros(side, side);
+        let mut limits = vec![0.0; usize::try_from(sub.n).expect("n is not negative")];
+        s.subdiagram_derivatives(&sub, &mut jacobian, &mut limits);
+        let record = sub.g.iter().find(|x| x.node == p3).expect("the point 3 is a member");
+        let entry = |c: usize| {
+            let column = usize::try_from(record.columns[c]).expect("a free component");
+            jacobian.get(number, column).expect("in J")
+        };
+        assert!((entry(0) - 0.8).abs() < 1.0e-12 && (entry(1) - 0.6).abs() < 1.0e-12);
+        s.g_nodes[p3].classes[1] = 9;
+        let onto = s.collect_coincidents_onto(&sub, p3);
+        assert!(
+            onto.iter()
+                .any(|&h| s.bonds[h].d_node == d[1] && s.bonds[h].g_node == p3)
+        );
+        assert!(
+            onto.iter()
+                .all(|&h| s.d_nodes[s.bonds[h].d_node].kind == ConstraintKind::COINCIDENT)
+        );
+    }
+
+    /// `set_overdefined` of the row is not in the slice.
+    #[test]
+    #[should_panic(expected = "DCM2_pp_on_l_row::set_overdefined (0x6d3ea0)")]
+    fn set_overdefined_of_the_row_panics() {
+        let (mut s, _, [_, l2, p3, p4], _) = model();
+        let pp = PpOnL {
+            p1: p4,
+            p2: p3,
+            line: l2,
+            last_chance: false,
+            root: -1,
+        };
+        s.pp_on_l_set_overdefined(&pp);
+    }
 }
