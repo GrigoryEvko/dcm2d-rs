@@ -1060,8 +1060,10 @@ impl<F: Application> System<F> {
             not_in_slice("DCM2_g_node::dangling_resolve", 0x90_f230, "K.5");
         }
         match self.g_nodes[g].resolvable_type {
-            1 => not_in_slice("split_angular and split_position", 0x90_f230, "G.7"),
-            2 => not_in_slice("DCM2_g_node::split_radius", 0x90_f230, "G.7"),
+            1 => not_in_slice("split_angular (0x902220) and split_position", 0x90_29b0, "G.7"),
+            // The radius node of `split_radius` has its own `DCM2_copy_geometry` (0x5e4750 with a4 = 1, measured at
+            // 0x35f578 and 0x5e4f89). The copy reads the value of the parent geometry and applies its own slots.
+            2 => not_in_slice("DCM2_g_node::split_radius and its DCM2_copy_geometry", 0x90_2ac0, "G.7"),
             3 => not_in_slice("DCM2_g_node::split_ellipse", 0x90_f230, "B.3"),
             5..=15 | 22 | 23 | 25 | 26 | 30 | 31 => {
                 not_in_slice("the special resolves of DCM2_g_node::resolve", 0x90_f230, "B.4")
