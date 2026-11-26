@@ -10,7 +10,7 @@ use d3u::geom::Vec2;
 use dcm_frustum::app::Application;
 
 use super::no_cache::LineRead;
-use super::nodes::GNode;
+use super::nodes::{FixedState, GNode};
 use super::prepare::{Box2, maxsd, minsd};
 use super::{Partition, System};
 use crate::model::arena::Id;
@@ -52,6 +52,12 @@ const D_RANK: [i32; 12] = [8, 0, 0, 1, 2, 4, 3, 3, 3, 5, 6, 7];
 const G_FIXED: i32 = 1;
 /// `G_FROZEN`
 const G_FROZEN: i32 = 2;
+/// `G_OVER_DEFINED`
+const G_OVER_DEFINED: i32 = 3;
+/// The public d status `D_OVER_DEFINED`
+const D_OVER_DEFINED: i32 = 3;
+/// The public d status `D_SOLVED`
+const D_SOLVED: i32 = 11;
 
 /// Return the rank of a status in a table, or `None` for a value more than 11 (an unsigned compare).
 fn rank(table: &[i32; 12], status: i32) -> Option<i32> {
@@ -745,27 +751,45 @@ impl<F: Application> System<F> {
         true
     }
 
-    /// `DCM2_idimension_system::post_solve_satisfied(null)` (0x63b640) for a solve of the slice with no failure. The
-    /// result is `true`. O(n).
+    /// `DCM2_idimension_system::post_solve_satisfied(null)` (0x63b640). The result is `true`. O(n).
     ///
-    /// The function asks slot 107 (`satisfied(0, 0, 0)`) of each d node with the status 11 (or with the
-    /// solvability state 2) and of each r node with the status 11. Only an unsatisfied node writes something: the
-    /// result 0, `not_changed` on the two ends, and the internal status 8. The port assumes that a solve with no
-    /// failure leaves each constraint satisfied, thus it does not measure the constraints. A part child has no cache,
-    /// thus the measure of its d node calls the application: [`Self::satisfied_reads`].
+    /// The first loop asks slot 107 (`satisfied(0, 0, 0)`) of each d node with an active bond, the second loop asks it
+    /// of each d node with two passive bonds, and the third loop asks it of each r node. Slot 276
+    /// (`constraint_solvability_state(0, 0, 0)`) gives 2 only for a frozen end. Thus, without a frozen end and with no
+    /// t node (`use_t_nodes` is false), a node gets the test only if its public status (+216) is 11 (`D_SOLVED`). A
+    /// node with a different status, for example 3 (`D_OVER_DEFINED`) or a not-consistent status, gets no test.
+    ///
+    /// Only an unsatisfied node writes something: the result 0, `not_changed` on the two ends, and the internal
+    /// status 8. The port assumes that each node with the status 11 is satisfied, thus it does not measure the
+    /// constraints. A trace of the original under `gdb` measures `satisfied` = 1 for each such node of
+    /// `k2c_over_defined`, `o4_tangent_circles`, and `k2_over_defined_point`. A part child has no cache, thus the
+    /// measure of its d node calls the application: [`Self::satisfied_reads`].
     ///
     /// # Panics
     ///
-    /// For a d node with the public status 3 (`D_OVER_DEFINED`): the failure statuses come with task K.2. For a d node
-    /// of SYMMETRIC with its own slot 107 (task B.4), and for an EQUAL_DISTANCE d node that
-    /// [`Self::equal_distance_satisfied`] does not find satisfied (task K.2).
+    /// For a d node with a frozen end and a status that is not 11: the original tests it (task K.2). For a SYMMETRIC d
+    /// node with the status 11 that did not solve (the internal status is not 11), or that `symmetric_satisfied` does
+    /// not find satisfied, and for an EQUAL_DISTANCE d node that [`Self::equal_distance_satisfied`] does not find
+    /// satisfied (task K.2).
     pub fn post_solve_satisfied(&mut self, p: Id<Partition>) -> bool {
         let dimensions = self.partitions[p].dimensions;
         for d in nodes_of(&self.d_nodes, &self.d_lists, dimensions) {
-            assert!(
-                self.d_nodes[d].status != 3,
-                "the failure statuses of post_solve_satisfied come with task K.2"
-            );
+            if self.d_nodes[d].status != D_SOLVED {
+                let node = &self.d_nodes[d];
+                let frozen = node
+                    .bonds
+                    .iter()
+                    .map(|&h| self.bonds[h].g_node)
+                    .chain(node.extra.iter().flatten().copied())
+                    .any(|g| self.g_nodes[g].fixed == FixedState::FROZEN);
+                assert!(
+                    !frozen || self.constraint_solvability_state(d, 0) != 2,
+                    "the test of a d node with a frozen end and the status {} in post_solve_satisfied (0x63b640) \
+                     comes with task K.2",
+                    self.d_nodes[d].status
+                );
+                continue;
+            }
             match self.d_nodes[d].kind {
                 crate::model::kinds::ConstraintKind::EQUAL_DISTANCE => assert!(
                     self.equal_distance_satisfied(d),
@@ -790,21 +814,75 @@ impl<F: Application> System<F> {
         true
     }
 
-    /// `DCM2_d_node_list::verify_support_statuses()` (0x72e5d0) on the dimension list: the d node function (0x412cd0)
-    /// acts only on a d node with the public status 3 (`D_OVER_DEFINED`). The result is `true` for the slice. O(n).
+    /// `DCM2_d_node_list::verify_support_statuses()` (0x72e5d0) on the dimension list: [`Self::verify_d_support`] on
+    /// each d node from the head. The result is `false` if one call gives `false`, and the walk does not stop there.
+    /// O(n).
     ///
     /// # Panics
     ///
-    /// For a d node with the status 3 (task K.2).
+    /// For the panics of [`Self::reset_transform_if_overdefined`].
     pub fn verify_support_statuses(&mut self, p: Id<Partition>) -> bool {
         let dimensions = self.partitions[p].dimensions;
+        let mut result = true;
         for d in nodes_of(&self.d_nodes, &self.d_lists, dimensions) {
-            assert!(
-                self.d_nodes[d].status != 3,
-                "verify_support_statuses of an over-defined d node comes with task K.2"
-            );
+            if !self.verify_d_support(d) {
+                result = false;
+            }
         }
-        true
+        result
+    }
+
+    /// `DCM2_d_node::verify_support_statuses()` (0x412cd0). O(1).
+    ///
+    /// A d node with the public status 3 (`D_OVER_DEFINED`) reads the public statuses (+496) of its two ends g1 (+256)
+    /// and g2 (+264). Then each end gets [`Self::keep_worse_g_node_status`] with `G_OVER_DEFINED`, also a fixed end.
+    /// An end with an old status that is not 3 then gets [`Self::reset_transform_if_overdefined`]. A `true` result of
+    /// g1 makes the result `false`. A `true` result of g2 returns `false` at once.
+    ///
+    /// The constructors write the g nodes of the two bonds into +256 and +264, and only `replace_ref` (0x403150)
+    /// changes them. A trace of the original under `gdb` measures the g node of the first bond at +256 in
+    /// `k2c_over_defined` and `o4_tangent_circles`.
+    pub fn verify_d_support(&mut self, d: Id<super::nodes::DNode>) -> bool {
+        if self.d_nodes[d].status != D_OVER_DEFINED {
+            return true;
+        }
+        let [g1, g2] = self.d_nodes[d].bonds.map(|h| self.bonds[h].g_node);
+        let (old1, old2) = (self.g_nodes[g1].status, self.g_nodes[g2].status);
+        self.keep_worse_g_node_status(g1, G_OVER_DEFINED);
+        self.keep_worse_g_node_status(g2, G_OVER_DEFINED);
+        let mut result = true;
+        if old1 != G_OVER_DEFINED {
+            result = !self.reset_transform_if_overdefined(g1);
+        }
+        if old2 != G_OVER_DEFINED && self.reset_transform_if_overdefined(g2) {
+            return false;
+        }
+        result
+    }
+
+    /// `reset_transform_if_overdefined(g)` (0x400290). The result is `true` if the function resets the transform.
+    /// O(1).
+    ///
+    /// The result is `false` for a geometry type that is not 0, 1, 2, or 12 (an unsigned compare with 2), for a fixed
+    /// node (+140 is 0), and for a public status (+496) that is not 3 (`G_OVER_DEFINED`). A trace of the original
+    /// under `gdb` measures each call of `k2c_over_defined`, `o4_tangent_circles`, and `k2_over_defined_point` on a
+    /// fixed end.
+    ///
+    /// # Panics
+    ///
+    /// For a different node: the original compares slot 0 of the geometry (+56) with the identity
+    /// (`am_i_identity`) and calls slot 27 (`DCM2_geometry::reset_transform(false)`). No scenario gets there (task
+    /// K.2).
+    pub fn reset_transform_if_overdefined(&mut self, g: Id<GNode>) -> bool {
+        let kind = self.geometry(g).kind.0;
+        let node = &self.g_nodes[g];
+        if !(kind == 12 || (kind as u32) <= 2) || node.fixed == FixedState::FIXED || node.status != G_OVER_DEFINED {
+            return false;
+        }
+        panic!(
+            "the transform reset of an over-defined node in reset_transform_if_overdefined (0x400290) comes with task \
+             K.2"
+        )
     }
 
     /// `DCM2_d_node_list::fix_inverted_roots()` (0x72ddc0) on the dimension list and the system dimension list. O(1)
@@ -835,8 +913,8 @@ impl<F: Application> System<F> {
             && bonds.len() == 1
     }
 
-    /// `DCM2_idimension_system::tidy_up(null, last, null)` (0x6486b0) for a solve of the slice with no failure (notes
-    /// sections 26.3 and 118). The result is `true`. O(n).
+    /// `DCM2_idimension_system::tidy_up(null, last, null)` (0x6486b0) (notes sections 26.3 and 118). The result is
+    /// `true`. O(n).
     ///
     /// 1. The selector (+2820) gets `last`. The globals byte +248 is 1 (the default), thus the transforms of the
     ///    nodes that fail stay.
@@ -846,7 +924,8 @@ impl<F: Application> System<F> {
     ///    gives its subdiagram to [`crate::numeric::subdiagram::Subdiagram::restore_num_occ_statuses`].
     /// 3. `process_statuses(1)` and `process_statuses(2)` while the result is `true` or `post_solve_satisfied` is
     ///    `false`. Option 17201 with `verify_support_statuses` and `post_solve_satisfied` false gives
-    ///    `process_statuses(3)`.
+    ///    `process_statuses(3)`. In the port, [`Self::post_solve_satisfied`] always gives `true`, thus these steps
+    ///    do not run. A trace of the original under `gdb` measures the same results in the over-defined scenarios.
     /// 4. `process_excitation_comps` and `update_help_points` have no effect in the slice. A line of the resolved list
     ///    for which `angle_underconstrained_line` is true gets the bit 0x10000 at +488.
     /// 5. `e_status` (+2788) becomes 1 and the last `e_status` (+2792) its old value. The cache status becomes 3.
@@ -1244,6 +1323,77 @@ mod tests {
                 "d_status(0, 11, 9)"
             ]
         );
+    }
+
+    /// The fixed point 1 and the free point 2 with a distance d in the dimension list of the main partition, in the
+    /// state 4. The result is the system, the two g nodes, and the d node.
+    fn one_distance() -> (System<TestApp>, [Id<GNode>; 2], Id<super::super::nodes::DNode>) {
+        let mut app = TestApp::default();
+        app.shapes.insert(1, Shape::Point([0.0, 0.0]));
+        app.shapes.insert(2, Shape::Point([3.0, 4.0]));
+        app.dimensions.insert(9, (dcm_types::enums::DType::Distance, 5.0));
+        let mut s = System::new(app, 1.0e-8, 1000.0);
+        let g1 = s.add_g(AppPtr::from_addr(1)).expect("a point");
+        let g2 = s.add_g(AppPtr::from_addr(2)).expect("a point");
+        s.fix(g1);
+        let d = s.add_d(AppPtr::from_addr(9), g1, g2).expect("a distance");
+        s.globals.apply_state = ApplyState(4);
+        s.g_nodes[g1].status = G_FIXED;
+        s.app.take_log();
+        (s, [g1, g2], d)
+    }
+
+    #[test]
+    fn an_over_defined_d_node_makes_its_free_end_over_defined() {
+        let (mut s, [g1, g2], d) = one_distance();
+        let main = s.main;
+        // A d node with a different status has no effect.
+        s.d_nodes[d].status = D_SOLVED;
+        assert!(s.verify_support_statuses(main));
+        assert_eq!((s.g_nodes[g1].status, s.g_nodes[g2].status), (G_FIXED, 0));
+        // The free end with the status 3 gets no reset, and the fixed end keeps G_FIXED.
+        s.d_nodes[d].status = D_OVER_DEFINED;
+        s.g_nodes[g2].status = G_OVER_DEFINED;
+        assert!(s.verify_support_statuses(main));
+        assert_eq!((s.g_nodes[g1].status, s.g_nodes[g2].status), (G_FIXED, G_OVER_DEFINED));
+        // An end of a type more than 2 (unsigned) and not 12 gets no reset.
+        s.g_nodes[g2].status = 0;
+        s.geometries[s.g_nodes[g2].geometry].kind = crate::model::kinds::GeometryKind(-1);
+        assert!(s.verify_support_statuses(main));
+        assert_eq!(s.g_nodes[g2].status, G_OVER_DEFINED);
+        assert!(s.app.take_log().is_empty());
+    }
+
+    #[test]
+    #[should_panic(expected = "reset_transform_if_overdefined (0x400290) comes with task K.2")]
+    fn a_free_end_that_becomes_over_defined_stops_at_the_reset() {
+        let (mut s, [_, g2], d) = one_distance();
+        let main = s.main;
+        s.d_nodes[d].status = D_OVER_DEFINED;
+        s.g_nodes[g2].status = 11;
+        s.verify_support_statuses(main);
+    }
+
+    #[test]
+    fn post_solve_satisfied_tests_only_the_solved_d_nodes() {
+        let (mut s, _, d) = one_distance();
+        let main = s.main;
+        for status in [D_OVER_DEFINED, 8, D_SOLVED] {
+            s.d_nodes[d].status = status;
+            assert!(s.post_solve_satisfied(main));
+            assert_eq!(s.d_nodes[d].status, status);
+        }
+        assert!(s.app.take_log().is_empty());
+    }
+
+    #[test]
+    #[should_panic(expected = "a frozen end and the status 3 in post_solve_satisfied (0x63b640)")]
+    fn a_failed_d_node_between_a_fixed_and_a_frozen_end_stops_post_solve_satisfied() {
+        let (mut s, [_, g2], d) = one_distance();
+        let main = s.main;
+        s.g_nodes[g2].fixed = FixedState::FROZEN;
+        s.d_nodes[d].status = D_OVER_DEFINED;
+        s.post_solve_satisfied(main);
     }
 
     #[test]

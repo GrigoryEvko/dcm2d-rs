@@ -27,6 +27,8 @@ use crate::model::list::nodes_of;
 mod connected;
 pub(crate) mod rig;
 
+pub use connected::SeekFixed;
+
 /// The internal status `UNRESOLVED` (1).
 const UNRESOLVED: i32 = 1;
 /// The internal status `NOT_CONSISTENT_DIMENSIONS` (6).
