@@ -255,12 +255,13 @@ impl<F: Application> System<F> {
             .any(|&d| !(6..=15).contains(&self.d_status(d)) && self.d_nodes[d].kind.0 == TYPE_43);
         if !type_43 {
             self.split_reducible_calls += 1;
+            // The success path (decompiled lines 252 to 260): the dword +2824 counts the successes, and only the
+            // partial resolve reads it (`move_disconnected_nodes`, 0x79a070), thus the port does not keep it.
+            // `collection_of_partial_resolving_allowed` (0x798520) gives `false`, because `partial_resolving` (slot 18)
+            // of the manager gives `false`. Thus the depth manager does not get `re_initialise`, and the result is
+            // `true` with no abort.
             if self.split_reducible(p, a1) {
-                not_in_slice(
-                    "the success path of DCM2_split_reducible in subdiagram_decomposition",
-                    0x64_9bb3,
-                    "N.3",
-                );
+                return (true, false);
             }
         }
         if late_scalable && self.scalable(p) {

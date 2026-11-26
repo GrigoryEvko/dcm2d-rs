@@ -61,6 +61,7 @@ pub mod sets;
 pub mod split;
 pub mod split_line_set;
 pub mod split_off;
+pub mod split_one_point;
 pub mod star;
 pub mod statuses;
 pub mod symmetric;

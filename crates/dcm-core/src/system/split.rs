@@ -1383,7 +1383,11 @@ impl Split {
     /// # Panics
     ///
     /// For a dragged point: `DCM2_g_node::a_regenerated_parametric` (task B.5).
-    fn dragged_parametric_point(&self, c: ComponentId, point_drag: impl Fn(Id<GNode>) -> Option<bool>) -> bool {
+    pub(crate) fn dragged_parametric_point(
+        &self,
+        c: ComponentId,
+        point_drag: impl Fn(Id<GNode>) -> Option<bool>,
+    ) -> bool {
         let Some(&top) = self.components[c].edges.last() else {
             return false;
         };
@@ -1746,11 +1750,12 @@ impl<F: Application> System<F> {
     ///    nodes with no flag. All flags go.
     /// 6. Slot 369 with the unknown list on each marker from the top. A `true` result makes the result `true`. A
     ///    marker that fails gets slot 371.
+    /// 7. With a `true` result, the nodes of `unresolved_list` that `mark_resolved` resolves go to the unknown list
+    ///    ([`Self::split_move_resolved`]).
     ///
     /// # Panics
     ///
-    /// For a `true` result (the move of the resolved nodes, decompiled lines 2190 to 2259, task B.5), and where the
-    /// splits panic.
+    /// Where the splits and the tests of the markers panic.
     pub fn split_reducible_run(&mut self, p: Id<Partition>) -> bool {
         let unresolved = self.partitions[p].unresolved;
         let mut flags = SplitFlags::default();
@@ -1834,10 +1839,7 @@ impl<F: Application> System<F> {
             }
         }
         if result {
-            not_ported(
-                "the move of the resolved nodes after a split in DCM2_split_reducible (decompiled line 2190)",
-                0x9c_2ea0,
-            );
+            self.split_move_resolved(p);
         }
         result
     }
@@ -1891,7 +1893,7 @@ impl<F: Application> System<F> {
     }
 
     /// The seed of a marker for the next object: slot 372 (`get_split_g_node`) gives the node and the renormalised d
-    /// node. O(1).
+    /// node. A one-point marker gives no d node (measured in `c8_over_defined_rectangle`: the child). O(1).
     ///
     /// # Panics
     ///
@@ -1900,7 +1902,7 @@ impl<F: Application> System<F> {
         let (g, d) = self.split_g_node(marker);
         (
             g.expect("a marker of DCM2_split_reducible has a split node (slot 372)"),
-            Some(d),
+            d,
         )
     }
 
