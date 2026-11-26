@@ -302,10 +302,7 @@ impl<F: Application> System<F> {
     /// false in the port. The pointer +184 is null (measured).
     ///
     /// 1. `init_numerics` (slot 0), and n and m become 0. `remove_children` changes nothing (refer to
-    ///    [`Self::process_children`]). A subdiagram with a linear pattern member stops with a named panic: in the
-    ///    original, `remove_equivalences` gives the angle component of the pattern the owner of its reference line,
-    ///    and `find_dof` gives it the column of that line (measured with `gdb`: n = 3). The equivalence steps of step
-    ///    2 do not have a measure for a pattern yet.
+    ///    [`Self::process_children`]).
     /// 2. [`Self::fix_translational_freedom`] and [`Self::fix_rotational_freedom`] change nothing if the subdiagram
     ///    has fixed neighbours. Else they fix the rigid motions with the fixed type 2. [`Self::fix_scaling_freedom`]
     ///    gives the flag of the scale row. Then [`Self::remove_equivalences`] (with no new sort of the
@@ -316,7 +313,11 @@ impl<F: Application> System<F> {
     ///    [`Self::process_for_resolve`]. A free component of a different owner gets `find_dof`, and with a member
     ///    owner also the angle scale ([`Self::find_dof_with_angle_scale`]). The angle array starts with 1.0 in each
     ///    of its 6 × (number of members) entries. In `c8_rectangle`, the angle of a line gets the column of the angle
-    ///    of the parallel line (measured with `gdb`: n = 7).
+    ///    of the parallel line (measured with `gdb`: n = 7). In `p4_linear_pattern_numeric`, the angle step of
+    ///    `remove_equivalence_with` gives the angle component 1 of the linear pattern the owner line 1 (a fixed
+    ///    neighbour), and `find_dof` gives it the column −4 and the fixed type 1 of the line. The offset component 0
+    ///    of the pattern gets the unknown 0, and the point 3 gets the unknowns 1 and 2 (measured with `gdb`: n = 3,
+    ///    m = 3, in the four calls of the two solves).
     /// 5. Each required v record gets a row (`d_node_compute_row`, 0xac5630). `recalculate_scales` (slot 680,
     ///    0x456710) of a `DCM2_dimension_row` does nothing. The rows have the numbers 0 to m − 1
     ///    (`verify_row_numbers`). +156 gets m and +160 gets 0. No row has the type 45 (slot 416 gives 0).
@@ -342,14 +343,6 @@ impl<F: Application> System<F> {
         self.init_numerics(s);
         s.n = 0;
         s.m = 0;
-        // Measured with `gdb` in `p4_linear_pattern_numeric`: `remove_equivalences` gives the angle component of the
-        // pattern node the owner line 1, and `find_dof` gives it the column −4 and the fixed type 1.
-        assert!(
-            s.g.iter()
-                .all(|r| self.geometry(r.node).kind != GeometryKind::LINEAR_PATTERN),
-            "remove_equivalences, prune_equivalences, and find_dof of process_for_compute (0xac8e20) for a linear \
-             pattern come with task B.4 (part u)"
-        );
         assert!(
             !fixed_hp,
             "prune_subdiagram_for_fixed_hp_pass (process_for_compute, 0xac8e20) is not in the slice"
@@ -443,7 +436,8 @@ impl<F: Application> System<F> {
     /// dimension data (slot 320) has a value (bit 0 of +120). The value is `DCM2_d_node::value` (slot 760,
     /// `solved_value`, 0x400f60). With no equal size, no variable, and no interpolation, that value is the value of
     /// the dimension data. The fold is `maxsd(|v|, sum)` from 0.0 (0xac98c3). The loop of the e nodes adds nothing,
-    /// because no v record is an e node.
+    /// because no v record is an e node. An r node record does not count: slot 24 and slot 32 of an r node are the
+    /// base functions `DCM2_node::a_d_node` (0x277030) and `an_e_node`, which give false.
     ///
     /// # Panics
     ///
@@ -452,7 +446,8 @@ impl<F: Application> System<F> {
     pub fn largest_dimension_value(&self, s: &Subdiagram) -> f64 {
         let mut largest = 0.0;
         for v in &s.v {
-            let d = &self.d_nodes[v.d_node("largest_dimension_value (0xac98c3)")];
+            let VNode::D(d) = v.node else { continue };
+            let d = &self.d_nodes[d];
             if !super::cache::a_dimension(d.kind) || !d.data.has_value() {
                 continue;
             }

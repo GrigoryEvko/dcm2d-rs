@@ -22,6 +22,7 @@ use d3u::maths;
 use dcm_frustum::app::Application;
 
 use super::children::Record;
+use super::components::owner_component;
 use super::process::angle_component;
 use super::subdiagram::{NumericG, Subdiagram};
 use crate::branch;
@@ -300,17 +301,16 @@ impl<F: Application> System<F> {
     }
 
     /// `DCM2_subdiagram::find_dof(record, c)` (0xaa3b90): a component with a different owner gets the column (+16) and
-    /// the fixed type (+40) of the same component of the owner. O(1).
+    /// the fixed type (+40) of the related component of the owner. O(1).
     ///
-    /// The original takes the angle, scale, and offset components of the owner for those components of the record.
-    /// For a position component (0 and 1 of a point or a circle) the component of the owner has the same number. For
-    /// a line with a line owner (the identity branch), the two components of the two lines agree: the angle
-    /// component 1 of the owner is the angle component of the line, thus the byte +52 does not change.
+    /// [`owner_component`] gives the related component: the angle, scale, and offset components of the owner for
+    /// those components of the record, else the same number. `comp` (0x74d390) of a number that is not a component
+    /// gives the component 0, and `fixed_type` (0x74d3d0) gives 0. In `p4_linear_pattern_numeric` (measured with
+    /// `gdb`), the angle component 1 of the linear pattern gets the column −4 and the fixed type 1 of its line.
     ///
     /// # Panics
     ///
-    /// For a component that is not a position of a point or a circle, or a component of a line with an owner of a
-    /// different type.
+    /// For the panics of [`owner_component`].
     pub fn find_dof(&self, s: &mut Subdiagram, i: usize, c: usize) {
         self.find_dof_of(s, Record::Member(i), c);
     }
@@ -328,12 +328,15 @@ impl<F: Application> System<F> {
             return;
         }
         let owner = Record::of_index(r.owners[c]).expect("an owner is a record");
-        let (kind, other) = (self.geometry(r.node).kind.0, self.geometry(s.record(owner).node).kind.0);
+        let (kind, other) = (self.geometry(r.node).kind, self.geometry(s.record(owner).node).kind);
+        let v = owner_component(kind, other, i32::try_from(c).unwrap_or(i32::MAX));
+        let o = s.record(owner);
         assert!(
-            c < 2 && (matches!(kind, 0 | 2 | 12) || (kind == 1 && other == 1)),
-            "find_dof (0xaa3b90) of the component {c} of the type {kind} is not in the slice"
+            !o.columns.is_empty(),
+            "find_dof (0xaa3b90) with an owner that has no component reads the array +16 of the owner"
         );
-        let (column, fixed) = (s.record(owner).columns[c], s.record(owner).fixed[c]);
+        let k = usize::try_from(v).ok().filter(|&k| k < o.columns.len());
+        let (column, fixed) = (o.columns[k.unwrap_or(0)], k.map_or(0, |k| o.fixed[k]));
         let r = s.record_mut(record);
         r.columns[c] = column;
         r.fixed[c] = fixed;
