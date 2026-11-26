@@ -79,7 +79,7 @@ fn half_space(raw: i32) -> HalfSpace {
 ///
 /// With b the base point (slot 51 with `true`) and d the direction (slot 52 with `(true, true)`) of the line, and
 /// n = (d.y, −d.x), the result is `p − ((p − b)·n)·n`. The products and the sums are in the order of the original.
-fn ln_projected_point(p: Vec2, line: &BondGeometry, ctx: &ViewContext) -> Vec2 {
+pub(crate) fn ln_projected_point(p: Vec2, line: &BondGeometry, ctx: &ViewContext) -> Vec2 {
     let b = line.line_base_point(ctx);
     let d = line.line_direction(ctx, true, true);
     let n = Vec2::new(d.y, -d.x);
@@ -193,7 +193,7 @@ impl<F: Application> System<F> {
     /// # Panics
     ///
     /// If the geometry has no cached value.
-    fn bond_geometry(&self, g: Id<GNode>) -> BondGeometry {
+    pub(crate) fn bond_geometry(&self, g: Id<GNode>) -> BondGeometry {
         let geometry = &self.g_nodes[g].geometry;
         BondGeometry {
             kind: geometry.kind,
@@ -284,17 +284,11 @@ impl<F: Application> System<F> {
         let (mut ok, mut v) = (true, 0.0);
         if with_value {
             // Slot 156 takes the two geometries in the order of the ends of the d node.
-            let value = |n: Id<GNode>| {
-                self.g_nodes[n]
-                    .geometry
-                    .cached
-                    .expect("a geometry of the compute has a cached value (option 10000)")
-            };
             let ev = d_node_effective_value(
                 &dn.data,
                 CircleRoot(dn.circle_roots[1]),
-                &value(e1),
-                &value(e2),
+                &self.value_in_view(e1),
+                &self.value_in_view(e2),
                 globals.linear,
             );
             (ok, v) = (ev.valid, ev.value);

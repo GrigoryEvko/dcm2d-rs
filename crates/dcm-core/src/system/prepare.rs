@@ -346,6 +346,8 @@ impl<F: Application> System<F> {
             0 if k1 == GeometryKind::LINE && k2 == GeometryKind::LINE => node.flags |= 0x100,
             _ => {}
         }
+        // Slot 52, `activate(true)` (0x4147f6): the root steps.
+        self.activate_roots(d);
     }
 
     /// `DCM2_g_node::initialise_resolving_bias()` (0x5f5f80) and `DCM2_resolving_bias::initialise()` (0x8fc530): the

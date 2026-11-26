@@ -288,7 +288,17 @@ fn probe(oracle: &Oracle, functions: &PartitionSteps, file: &str, solve: usize, 
 ///
 /// After `resolve_geometries`, the resolved lists agree ([2, 1, 3]), and only the extra bond stays. The pre-resolve
 /// stage of the port does not make that d node (task L.3 part b).
+///
+/// The difference of `k3b_centre_order` in `resolve_geometries` has the same cause: the original makes a between-fixed d
+/// node of the fixed point 1 at the centre of the fixed circle 3. Its resolved list is [2, 1, 4, 3], and the port has
+/// [2, 1, 3, 4].
 const CASES: &[Case] = &[
+    (
+        "k3b_centre_order",
+        5,
+        &RE_EVALUATE,
+        [Some("ResolveGeometries"), Some("ResolveGeometries")],
+    ),
     ("r5b_line_angle", 4, &EVALUATE, [None, None]),
     ("r5b_point_on_line", 5, &EVALUATE, [None, None]),
     ("k3b_fixed_order", 10, &EVALUATE, [None, None]),

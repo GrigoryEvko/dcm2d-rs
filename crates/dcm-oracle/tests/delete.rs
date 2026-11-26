@@ -22,8 +22,12 @@ const DELETE: &str = "DCM_delete_dimension_system";
 
 /// The cuts whose delete is different because the lists of the port are different after the solve: the scenario
 /// name, the number of steps, and the cause. The probe of `tests/lists.rs` reads the lists of the two libraries. The
-/// test fails if such a difference goes away. No cut has such a difference at this time.
-const LIST_DIFFERENCES: &[(&str, usize, &str)] = &[];
+/// test fails if such a difference goes away.
+const LIST_DIFFERENCES: &[(&str, usize, &str)] = &[(
+    "k3b_centre_order",
+    5,
+    "the pre-resolve stage of the original makes a between-fixed d node of the fixed point 1 at the centre of the fixed circle 3 (task L.3 part b): the resolved list of the original is [2, 1, 4, 3], and the port has [2, 1, 3, 4]",
+)];
 
 /// Return a copy of a log with only the entries from the delete call to the end.
 fn delete_part(log: &Log) -> Log {

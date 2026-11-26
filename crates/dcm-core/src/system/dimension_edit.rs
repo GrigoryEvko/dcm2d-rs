@@ -369,9 +369,8 @@ impl<F: Application> System<F> {
         }
     }
 
-    /// `DCM2_d_node::activate(true)` (slot 52, 0x414b30) for a new d node: the rows, the status `UNRESOLVED`, and
-    /// the help point class. No callback. The root steps (`set_root_number`, `set_circle_root`, and
-    /// `DCM2_dynamic_root_update`) come with tasks G.5 and G.7.
+    /// `DCM2_d_node::activate(true)` (slot 52, 0x414b30) for a new d node: the rows, the status `UNRESOLVED`, the
+    /// root steps of [`Self::activate_roots`], and the help point class. No callback.
     fn activate(&mut self, d: Id<DNode>) {
         self.set_n_constraints(d);
         let k = super::edit::status_slot(self.globals.apply_state.0);
@@ -379,8 +378,8 @@ impl<F: Application> System<F> {
         node.s_status[k] = UNRESOLVED;
         let status = node.s_status[k];
         node.s_status = [status; 3];
-        node.data.flags &= !flags::ROOT_LOCK;
-        node.data.flags &= !0xE000;
+        self.activate_roots(d);
+        let node = &mut self.d_nodes[d];
         node.flags &= !2;
         // `classify_help_point_type` (0x40b020): 0 with no help point.
         node.help_point_class = match node.data.help_points {
