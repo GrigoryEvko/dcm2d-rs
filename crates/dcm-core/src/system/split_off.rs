@@ -526,21 +526,30 @@ impl<F: Application> System<F> {
 
 impl<F: Application> System<F> {
     /// The walk of `split_connected_component` (0x9c2310, decompiled lines 130 thru 160) after `merge_components`:
-    /// in the sequence of [`Split::split_off_order`], a component of the type 0 gets `split_off_one_point` and a
-    /// component of the type 1 gets [`Self::split_off_two_point`]. The type is read when the walk gets to the
-    /// component. O(c·(e + b)).
+    /// from the tail of the component list to the head, not the head, a component of the type 0 gets
+    /// `split_off_one_point` and a component of the type 1 gets [`Self::split_off_two_point`]. The type is read when
+    /// the walk gets to the component. The walk keeps the next component before each call, and reads the head again
+    /// after the call, as the original does. O(c·(c + e + b)).
     ///
     /// # Panics
     ///
     /// For a component of the type 0 (`split_off_one_point`, 0x9c16c0, task B.5), and where
     /// [`Self::split_off_two_point`] panics.
     pub fn split_off_components(&mut self, s: &mut Split, flags: &mut SplitFlags) {
-        for c in s.split_off_order() {
+        let Some(&head) = s.component_list.first() else {
+            return;
+        };
+        let mut head = head;
+        let mut next = s.previous_component(head);
+        while next != head {
+            let c = next;
+            next = s.previous_component(c);
             match s.components[c].kind {
                 0 => not_ported("split_off_one_point", 0x9c_16c0),
                 1 => {
                     let p = s.partition.expect("the split object has its partition (+112 to +152)");
                     self.split_off_two_point(p, s, c, flags);
+                    head = s.component_list[0];
                 }
                 _ => {}
             }
@@ -747,7 +756,8 @@ impl<F: Application> System<F> {
     /// the edges of the component and the bonds of the two nodes.
     ///
     /// 1. [`Self::split_two_point_splittable`] with the result of slot 2 (`translation_only`: `false` for the object
-    ///    1, `true` for the objects 2 and 3). A `false` result merges the component (task B.5).
+    ///    1, `true` for the objects 2 and 3). A `false` result merges the component ([`Split::merge`]), and nothing
+    ///    more occurs.
     /// 2. The top edge of `c` goes off the stack. Its virtual partner gives the two nodes a (+72) and b (+80) of the
     ///    pair. The other component is the component of the partner.
     /// 3. A node that [`Self::split_splittable_geometry`] permits gets its split child
@@ -762,12 +772,12 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For a merge (`DCM2_split_component::merge`, 0x9b9770), for `fixed_node_in_set` (0x9b7250), and where the
-    /// called functions panic.
+    /// Where the called functions panic.
     pub fn split_off_two_point(&mut self, p: Id<Partition>, s: &mut Split, c: ComponentId, flags: &mut SplitFlags) {
         let translation = s.kind != SplitKind::WithAngles;
         if !self.split_two_point_splittable(s, c, translation) {
-            not_ported("DCM2_split_component::merge in split_off_two_point", 0x9b_9770);
+            s.merge(c);
+            return;
         }
         let top = s.components[c]
             .edges

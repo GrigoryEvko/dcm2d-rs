@@ -257,6 +257,9 @@ pub struct Split {
     /// The partition of the lists of the caller (+112 to +152): its unresolved, unknown, resolved, and unresolvable
     /// lists, and its system dimension and system radius lists
     pub partition: Option<Id<Partition>>,
+    /// The edges that `DCM2_split_component::merge` (0x9b9770) erased. The port keeps their index, and a read of an
+    /// erased edge stops the port.
+    pub erased_edges: BTreeSet<EdgeId>,
 }
 
 impl Split {
@@ -288,6 +291,7 @@ impl Split {
             g_new: None,
             markers: Vec::new(),
             partition: None,
+            erased_edges: BTreeSet::new(),
         }
     }
 
@@ -530,6 +534,7 @@ impl Split {
         self.vertex_list.clear();
         self.edges.clear();
         self.extra_edges.clear();
+        self.erased_edges.clear();
         self.components.clear();
         self.component_list.clear();
         self.path_start = true;
@@ -1135,13 +1140,21 @@ impl Split {
     /// thus the port uses `false`. Measured in step 62 of `c8_over_defined_rectangle`: the head of the type 2 and the
     /// tail of the type 0 with its father edge in the head. `invalid_component` of the tail is 0, and no merge occurs.
     ///
+    /// Each walk keeps the next component before a merge, and reads the head again after the merge, as the original
+    /// does. A merge erases only the component that the walk is on.
+    ///
     /// # Panics
     ///
-    /// For a merge (`DCM2_split_component::merge`, 0x9b9770), and for a dragged point (`a_regenerated_parametric`):
-    /// task B.5.
-    pub fn merge_components(&self, point_drag: impl Fn(Id<GNode>) -> Option<bool>) {
-        let merge = || not_ported("DCM2_split_component::merge in merge_components", 0x9b_9770);
-        for &c in self.component_list.iter().skip(1).rev() {
+    /// For a dragged point (`a_regenerated_parametric`, task B.5), and where [`Self::merge`] panics.
+    pub fn merge_components(&mut self, point_drag: impl Fn(Id<GNode>) -> Option<bool>) {
+        let Some(&head) = self.component_list.first() else {
+            return;
+        };
+        let mut head = head;
+        let mut next = self.previous_component(head);
+        while next != head {
+            let c = next;
+            next = self.previous_component(c);
             if self.components[c].kind != 1 {
                 continue;
             }
@@ -1150,10 +1163,14 @@ impl Split {
             };
             let pair = (self.components[c].split_off, self.components[other].split_off);
             if pair == (0, 0) || pair == (1, 1) {
-                merge();
+                self.merge(c);
+                head = self.component_list[0];
             }
         }
-        for &c in self.component_list.iter().skip(1).rev() {
+        let mut next = self.previous_component(head);
+        while next != head {
+            let c = next;
+            next = self.previous_component(c);
             let kind = self.components[c].kind;
             let other = if kind == 1 {
                 let Some(other) = self.partner_component(c) else {
@@ -1161,7 +1178,9 @@ impl Split {
                 };
                 let weak_bond = |x: ComponentId| self.components[x].split_off == 0 && !self.two_of_a_kind(x);
                 if weak_bond(c) || weak_bond(other) {
-                    merge();
+                    self.merge(c);
+                    head = self.component_list[0];
+                    continue;
                 }
                 other
             } else {
@@ -1173,13 +1192,119 @@ impl Split {
                 }
                 father
             };
-            let invalid = self.invalid_component(c) || self.invalid_component(other);
-            let dragged = kind == 0
-                && (self.dragged_parametric_point(c, &point_drag) || self.dragged_parametric_point(other, &point_drag));
-            if invalid || dragged {
-                merge();
+            let merge = self.invalid_component(c)
+                || self.invalid_component(other)
+                || (kind == 0
+                    && (self.dragged_parametric_point(c, &point_drag)
+                        || self.dragged_parametric_point(other, &point_drag)));
+            if merge {
+                self.merge(c);
+                head = self.component_list[0];
             }
         }
+    }
+
+    /// The component before `c` in the component list (+24 of the component): the next component of a walk from the
+    /// tail to the head. The list is a ring, thus the head gives the tail. O(c) in the components of the list.
+    ///
+    /// # Panics
+    ///
+    /// If `c` is not in the list: the original then reads an erased component.
+    #[must_use]
+    pub fn previous_component(&self, c: ComponentId) -> ComponentId {
+        let i = self
+            .component_list
+            .iter()
+            .position(|&x| x == c)
+            .expect("the walk reads a component that the merge erased (DCM2_split_component, 0x9b9770)");
+        let before = i.checked_sub(1).unwrap_or(self.component_list.len() - 1);
+        self.component_list[before]
+    }
+
+    /// `DCM2_split_component::merge()` (0x9b9770) of the component `c`: its edges go into its other component, and the
+    /// erase (slot 21) removes `c` from the component list. O(e) in the edges of the two components.
+    ///
+    /// 1. A component of the type 1 with edges has its top edge as the virtual edge v6, and the other component is
+    ///    the component (+96) of the partner v7 (+88) of v6. Each other type has no virtual edge, and the other
+    ///    component is the component of the father edge (+1128). With no other component, nothing occurs.
+    /// 2. The edges of the other component go off its stack until v7, which goes off the stack and does not come
+    ///    back. Then each edge of `c` from the top, but not v6, goes on the stack of the other component and gets it
+    ///    as its component. Then the held edges go back on the top in their initial sequence.
+    /// 3. The count +1112 of the other component adds the count of `c`. With v6, the erase of v7 and v6 (slot 21 of
+    ///    an edge, `DCM2_node::erase`) removes them from their lists, and the count decreases by 2.
+    /// 4. If the split-off types (+1116) of the two components are different, the other component gets the type 2.
+    ///
+    /// Measured in step 87 of `c8_polygon`: a bond of three edges goes into the polygon of the partner, in the place
+    /// of the partner.
+    ///
+    /// # Panics
+    ///
+    /// For a top edge of the type 1 with no partner (the original reads the address 96), and for an erased edge or
+    /// component as the other component.
+    pub fn merge(&mut self, c: ComponentId) {
+        let (top, partner, other) = if self.components[c].kind == 1 {
+            let Some(&top) = self.components[c].edges.last() else {
+                return;
+            };
+            let partner = self.edges[top]
+                .partner
+                .expect("the top edge of a component of the type 1 is virtual (merge, 0x9b9770)");
+            let Some(other) = self.edges[partner].component else {
+                return;
+            };
+            (Some(top), Some(partner), other)
+        } else {
+            let Some(father) = self.components[c].father else {
+                return;
+            };
+            assert!(
+                !self.erased_edges.contains(&father),
+                "the father edge of the merge is an erased edge (merge, 0x9b9770)"
+            );
+            let Some(other) = self.edges[father].component else {
+                return;
+            };
+            (None, None, other)
+        };
+        assert!(
+            self.component_list.contains(&other),
+            "the merge goes into an erased component (merge, 0x9b9770)"
+        );
+        let mut held = Vec::new();
+        while let Some(e) = self.components[other].edges.pop() {
+            if Some(e) == partner {
+                break;
+            }
+            held.push(e);
+        }
+        while let Some(e) = self.components[c].edges.pop() {
+            if Some(e) != top {
+                self.components[other].edges.push(e);
+                self.edges[e].component = Some(other);
+            }
+        }
+        while let Some(e) = held.pop() {
+            self.components[other].edges.push(e);
+        }
+        self.components[other].added += self.components[c].added;
+        if let (Some(top), Some(partner)) = (top, partner) {
+            self.erase_edge(partner);
+            self.erase_edge(top);
+            self.components[other].added -= 2;
+        }
+        if self.components[other].split_off != self.components[c].split_off {
+            self.components[other].split_off = 2;
+        }
+        self.component_list.retain(|&x| x != c);
+    }
+
+    /// `DCM2_node::erase` of an edge: the edge leaves its list (the list +4376 or the adjacency list of its start),
+    /// and the port keeps its index in [`Self::erased_edges`]. O(n) in the lists.
+    fn erase_edge(&mut self, e: EdgeId) {
+        self.extra_edges.retain(|&x| x != e);
+        let from = self.edges[e].from;
+        self.vertices[from].adjacency.retain(|&x| x != e);
+        self.erased_edges.insert(e);
     }
 
     /// The component (+96) of the virtual partner (+88) of the top edge of the component `c` of the type 1, or
@@ -1984,7 +2109,7 @@ impl<F: Application> System<F> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Edge, Split, SplitFlags, SplitKind};
+    use super::{ComponentId, Edge, Split, SplitFlags, SplitKind};
     use crate::model::arena::{Arena, Id};
     use crate::model::list::{move_to_list, nodes_of};
     use crate::system::System;
@@ -2298,13 +2423,24 @@ mod tests {
         s.merge_components(|_| Some(false));
         // The tail of the type 0 gets `split_off_one_point`, and the head gets no split-off.
         assert_eq!((s.split_off_order(), s.components[tail].kind), (vec![tail], 0));
-        let stop = std::panic::catch_unwind(|| s.merge_components(|_| Some(true))).expect_err("a panic");
+        let mut copy = s.clone();
+        let stop = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            copy.merge_components(|_| Some(true));
+        }))
+        .expect_err("a panic");
         assert!(stop_text(stop).contains("0x9bea30"));
-        // An edge of a type that is not 0 makes the component invalid: the merge follows.
+        // An edge of a type that is not 0 makes the component invalid: the tail merges into the component of its
+        // father edge. The edge of the tail goes below the edges of the head.
         s.edges[inner].kind = 1;
         assert!(s.invalid_component(tail));
-        let stop = std::panic::catch_unwind(|| s.merge_components(no_drag)).expect_err("a panic");
-        assert!(stop_text(stop).contains("0x9b9770"));
+        s.merge_components(no_drag);
+        assert_eq!(s.component_list, [head]);
+        let c = &s.components[head];
+        assert_eq!(
+            (c.edges.as_slice(), c.added, c.split_off),
+            ([inner, father].as_slice(), 2, 1)
+        );
+        assert_eq!(s.edges[inner].component, Some(head));
     }
 
     #[test]
@@ -2662,8 +2798,6 @@ mod tests {
 
     #[test]
     fn a_bond_with_one_real_and_one_virtual_edge_merges() {
-        let stop_text =
-            |stop: Box<dyn std::any::Any + Send>| stop.downcast_ref::<String>().cloned().unwrap_or_default();
         let mut s = split_of(&[1, 2]);
         // The walks do not include the head of the list: the last new component.
         let bond = s.new_pair_component(0);
@@ -2673,13 +2807,87 @@ mod tests {
         s.add_edge(bond, e1);
         assert!(!s.two_of_a_kind(bond));
         assert_eq!(s.partner_component(bond), Some(head));
-        let stop = std::panic::catch_unwind(|| s.merge_components(|_| None)).expect_err("a panic");
-        assert!(stop_text(stop).contains("0x9b9770"));
-        let (e3, _) = s.make_virtual_pair(1, 0, true);
-        s.add_edge(bond, e3);
-        assert!(s.two_of_a_kind(bond));
+        let mut two = s.clone();
+        // The bond merges into the head: the virtual pair goes, and the head has no edge.
+        s.merge_components(|_| None);
+        assert_eq!(s.component_list, [head]);
+        let c = &s.components[head];
+        assert!(c.edges.is_empty() && c.added == 0 && c.split_off == 2);
+        assert!(s.extra_edges.is_empty() && s.erased_edges.contains(&e1) && s.erased_edges.contains(&e2));
+        let (e3, _) = two.make_virtual_pair(1, 0, true);
+        two.add_edge(bond, e3);
+        assert!(two.two_of_a_kind(bond));
         // The bond has no real edge: it is invalid, and it merges.
-        assert!(s.invalid_component(bond));
+        assert!(two.invalid_component(bond));
+    }
+
+    #[test]
+    fn the_bond_of_the_polygon_merges_in_the_place_of_its_partner() {
+        // Step 87 of `c8_polygon`: the bond C of three edges merges into the polygon B of the partner of its top
+        // edge. The pairs are the vertex numbers, the bottom first.
+        let mut s = split_of(&[1, 2, 3, 4, 5, 6, 7, 8, 9]);
+        let polygon = s.new_pair_component(1);
+        let bond = s.new_pair_component(0);
+        let edge = |s: &mut Split, (a, b): (usize, usize)| s.new_edge(a - 1, b - 1, None);
+        for pair in [(3, 4), (4, 5), (5, 6), (6, 4), (6, 3)] {
+            let e = edge(&mut s, pair);
+            s.add_edge(polygon, e);
+        }
+        let (arc, virtual_edge) = s.make_virtual_pair(5, 6, true);
+        s.add_edge(polygon, arc);
+        for pair in [(7, 8), (8, 5), (8, 9), (9, 7)] {
+            let e = edge(&mut s, pair);
+            s.add_edge(polygon, e);
+        }
+        let (top, _) = s.make_virtual_pair(8, 2, true);
+        s.add_edge(polygon, top);
+        for pair in [(7, 6), (6, 7)] {
+            let e = edge(&mut s, pair);
+            s.add_edge(bond, e);
+        }
+        s.add_edge(bond, virtual_edge);
+        assert_eq!((s.components[polygon].added, s.components[polygon].split_off), (11, 2));
+        s.merge(bond);
+        let numbers = |s: &Split, c: ComponentId| -> Vec<(i32, i32)> {
+            s.components[c]
+                .edges
+                .iter()
+                .rev()
+                .map(|&e| (s.number(s.edges[e].from), s.number(s.edges[e].to)))
+                .collect()
+        };
+        assert_eq!(
+            numbers(&s, polygon),
+            [
+                (9, 3),
+                (9, 7),
+                (8, 9),
+                (8, 5),
+                (7, 8),
+                (7, 6),
+                (6, 7),
+                (6, 3),
+                (6, 4),
+                (5, 6),
+                (4, 5),
+                (3, 4)
+            ]
+        );
+        let c = &s.components[polygon];
+        assert_eq!(
+            (c.added, c.split_off, s.component_list.as_slice()),
+            (12, 2, [polygon].as_slice())
+        );
+        assert!(s.erased_edges.contains(&arc) && s.erased_edges.contains(&virtual_edge));
+        assert!(s.components[bond].edges.is_empty());
+        // A walk from the tail cannot read the erased bond.
+        let stop = std::panic::catch_unwind(|| s.previous_component(bond)).expect_err("a panic");
+        let text = stop
+            .downcast_ref::<String>()
+            .cloned()
+            .or_else(|| stop.downcast_ref::<&str>().map(|t| (*t).to_owned()))
+            .unwrap_or_default();
+        assert!(text.contains("0x9b9770"), "{text}");
     }
 
     /// A split with the vertices of the numbers `numbers`, each with itself as its two low points.
