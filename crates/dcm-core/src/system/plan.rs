@@ -50,8 +50,13 @@ pub struct PlanState {
     /// The status of the active types table (global data +272 + 8·(+216)): `prepare_for_resolve` writes 2
     pub types_table_status: i32,
     /// The dwords +2512 and +2516: `prune_overconstrained` writes the class count plus the sum of
-    /// `prune_equivalent`, and the count of the distance and equal radius classes. No reader is known.
+    /// `prune_equivalent`, and the count of the distance and equal radius classes. The constructor of a split child
+    /// (0x35f530) adds 1 to +2512 and writes the result into the equal radius class (+156) of the child.
     pub class_counts: (i32, i32),
+    /// The dword +2508: `pre_process_constraints` writes the result of `prune_identity` (the count of the identity
+    /// classes). The constructor of a split child adds 1 and writes the result into the identity class (+144) of the
+    /// child.
+    pub identity_count: i32,
 }
 
 /// The four temporary lists of `resolve_more`: I, Z, P, and U.

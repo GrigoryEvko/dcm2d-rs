@@ -110,7 +110,7 @@ impl<F: Application> System<F> {
 
     /// `DCM2_g_node::set_creation_number` (0x5e46c0): a geometry node gets the next number of manager +36. A
     /// node that is not a geometry gets no number (a variable node comes with task B.2).
-    fn set_creation_number(&mut self, node: Id<GNode>) {
+    pub(crate) fn set_creation_number(&mut self, node: Id<GNode>) {
         if self.geometry(node).is_not_geometry() {
             return;
         }

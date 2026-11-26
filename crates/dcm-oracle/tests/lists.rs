@@ -321,6 +321,11 @@ fn probe(oracle: &Oracle, functions: &PartitionSteps, file: &str, solve: usize, 
 /// the public call.
 ///
 /// In `k7_lines_and_circle_abort`, the lists agree through `resolve_geometries`.
+///
+/// The two scenarios of `split_radius` (task G.7) agree through `prepare_for_resolve`, before the split. After
+/// `resolve_geometries`, the original gives these lists. In `o4_concentric_radius`: resolved [1, 2, 3, 0], with the
+/// split child (0) at the tail and an empty bond list, and the bonds 2:[1, 2][10, 13]. In `o4_tangent_circles`:
+/// resolved [3] and unresolved [1, 2, 4]. The port stops in that step (refer to `tests/port.rs`).
 const CASES: &[Case] = &[
     ("r5b_line_angle", 4, &EVALUATE, [None, None]),
     ("r5b_point_on_line", 5, &EVALUATE, [None, None]),
@@ -346,6 +351,8 @@ const CASES: &[Case] = &[
     ("k6_components_and_free", 8, &PRE_RESOLVE, [None, None]),
     ("k7_lines_and_circle_abort", 5, &PRE_RESOLVE, [None, None]),
     ("k7_lines_and_circle_abort", 5, &RE_EVALUATE, [None, None]),
+    ("o4_concentric_radius", 3, &PRE_RESOLVE, [None, None]),
+    ("o4_tangent_circles", 4, &PRE_RESOLVE, [None, None]),
 ];
 
 /// One probe of [`CASES`]: the file, the number of steps, the probe steps, and the first points for the lists and
