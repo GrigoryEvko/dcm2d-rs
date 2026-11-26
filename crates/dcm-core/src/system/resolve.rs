@@ -508,6 +508,10 @@ impl<F: Application> System<F> {
         if self.g_nodes[g].chain.is_some() {
             return (self.chain_resolvable(g), Vec::new());
         }
+        assert!(
+            self.g_nodes[g].variable.is_none(),
+            "DCM2_variable_g_node::resolvable (0xb7c6c0) comes with task K.6c"
+        );
         self.g_nodes[g].flags &= !DANGLING;
         self.g_nodes[g].set_bond_type = 5;
         if self.g_status(g) == STATUS_2 {
@@ -659,6 +663,10 @@ impl<F: Application> System<F> {
         if self.g_nodes[g].chain.is_some() {
             return self.chain_mark_resolved(g);
         }
+        assert!(
+            self.g_nodes[g].variable.is_none(),
+            "DCM2_variable_g_node::mark_resolved (0xb7c840) comes with task K.6c"
+        );
         self.g_nodes[g].flags &= !S_INDEX_SET;
         if self.g_status(g) == STATUS_2 {
             return 0;
@@ -1053,6 +1061,9 @@ impl<F: Application> System<F> {
         if self.g_nodes[g].chain.is_some() {
             return self.chain_resolve(p, g, unknown);
         }
+        if self.g_nodes[g].variable.is_some() {
+            return self.variable_resolve(p, g, unknown);
+        }
         if self.g_nodes[g].flags & PRUNED != 0 {
             not_in_slice("DCM2_equal_para_pruner::run(0)", 0x90_f230, "K.5");
         }
@@ -1145,7 +1156,7 @@ impl<F: Application> System<F> {
     /// active bond of the node (the count is read again after each bond): a bond with the bit 2 at d +296 counts but
     /// does nothing. `move_dependent` does nothing without a variable. Then the partner moves to U if it is
     /// resolvable now, and a concentric point of a circle partner can follow it (`move_concentric_point`).
-    fn move_supports(&mut self, p: Id<Partition>, g: Id<GNode>, unknown: Id<NodeList<GNode>>) {
+    pub(crate) fn move_supports(&mut self, p: Id<Partition>, g: Id<GNode>, unknown: Id<NodeList<GNode>>) {
         let list = self.g_nodes[g].bonds;
         let mut h = self.bond_lists[list].head();
         let mut i = 0;
@@ -1324,6 +1335,10 @@ impl<F: Application> System<F> {
         if node.chain.is_some() {
             return self.chain_s_index(g);
         }
+        assert!(
+            node.variable.is_none(),
+            "DCM2_variable_g_node::calculate_s_index (0xb7e3f0) comes with task K.6c"
+        );
         match node.resolvable_type {
             1 | 2 | 3 | 5 | 7..=15 | 22..=31 => {
                 not_in_slice("the s index of a special resolve", 0x90_fa80, "B.4");

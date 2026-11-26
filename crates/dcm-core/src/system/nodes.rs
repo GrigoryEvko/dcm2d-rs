@@ -280,6 +280,8 @@ pub struct GNode {
     /// The computing object (+304): `DCM2_g_node::set_computing_object`. A member of a resolved chain holds its
     /// chain. `None` for a plain node.
     pub computing_object: Option<Id<GNode>>,
+    /// The data of a `DCM2_variable_g_node` (type 13, 0x238 bytes). `None` for each other node.
+    pub variable: Option<Box<super::chain::VariableData>>,
 }
 
 impl GNode {
@@ -331,6 +333,7 @@ impl GNode {
             chain: None,
             chains: Vec::new(),
             computing_object: None,
+            variable: None,
         }
     }
 }

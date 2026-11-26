@@ -995,6 +995,9 @@ impl<F: Application> System<F> {
     /// The compute of a plain node: `DCM2_g_node::compute(DCM2_compute_args *)` (slot 185, 0x8fdd60, notes section
     /// 105.1). The result is `true` for a success.
     ///
+    /// Slot 185 of a chain g node is `DCM2_chain_g_node::compute` (0x2d7810, `chain_compute`), and of a variable g
+    /// node `DCM2_variable_g_node::compute` (0xb7ea90, `variable_compute`).
+    ///
     /// The steps of the slice:
     ///
     /// 1. `restore_subgraphs` (slot 187) calls `restore_subgraph` for each support. A d node with no helper object
@@ -1015,6 +1018,12 @@ impl<F: Application> System<F> {
     /// For the open paths of a circle (task G.7), an ellipse (task B.3), and for the incremental marks of the types 4
     /// to 6 (task K.5).
     pub fn g_node_compute(&mut self, g: Id<GNode>, args: &ComputeArgs) -> bool {
+        if self.g_nodes[g].chain.is_some() {
+            return self.chain_compute(g, args);
+        }
+        if self.g_nodes[g].variable.is_some() {
+            return self.variable_compute(g);
+        }
         if self.s_status(g) != RESOLVED || self.g_nodes[g].root_number == -1 {
             return true;
         }

@@ -1,0 +1,251 @@
+//! The `DCM2_variable_g_node` (type 13, `NUMBER`, 0x238 bytes) of a chain: the constructor (0xb7db30),
+//! `initialise_value` (0xb7d8d0), `resolve` (slot 174, 0xb7cbf0), `compute` (slot 185, 0xb7ea90), and `set_value`
+//! (slot 369, 0xb7d820).
+//!
+//! A variable g node holds one freedom: the value of a d node (its v node). The chain resolve (0x2d9940) makes one
+//! for the internal d node of the chain. The original connects the two through a `DCM2_cf_node` (0x50 bytes) in the
+//! cf list (+344) of the variable: d node +128 and variable +528 hold the cf node, and the cf node +56 holds the d
+//! node. The port keeps the d node in [`VariableData`], and the d node has no field for its variable.
+//!
+//! The geometry of the node is a `DCM2_variable` (0x98 bytes, constructor 0xb7b740): a `DCM2_scalar_freedom` of the
+//! type 13 with no application pointer. The constructor of `DCM2_geometry_freedom` (0x5b38e0) writes +32 = 0, thus
+//! the geometry is internal (`DCM2_geometry_freedom::internal`, 0x2741b0).
+//!
+//! The scalar freedom keeps one value for each apply-transforms state (`DCM2_scalar_freedom::set_value`, 0x59a410).
+//! No code of the slice reads the value of the variable after the chain compute, thus the port keeps one value.
+
+use dcm_frustum::app::Application;
+use dcm_types::AppPtr;
+
+use crate::model::arena::Id;
+use crate::model::kinds::GeometryKind;
+use crate::model::list::{NodeList, move_to_list};
+use crate::model::status::NodeStatus;
+use crate::model::view::{ViewModelMode, view_state};
+use crate::system::nodes::{DNode, GNode, Geometry};
+use crate::system::{Partition, System};
+
+/// The status 11 (`RESOLVED`) of a node.
+const RESOLVED: i32 = 11;
+/// The bit of the flag word of the dimension data (+120) that `DCM2_d_node::make_readout` (0x413620) sets.
+const READOUT: u32 = 0x0040_0000;
+/// The result of `default_variable_dist_start_sign` (0x5412f0). The application interface of the port has no
+/// `variable_dist_start_sign`, thus the frustum of the library calls the default.
+const DEFAULT_START_SIGN: i32 = 2;
+
+/// The data of a `DCM2_variable_g_node` (+528 thru +567) and of its `DCM2_variable` (+208).
+#[derive(Clone, Debug, PartialEq)]
+pub struct VariableData {
+    /// The v node: the d node at +56 of the cf node (+528)
+    pub d_node: Id<DNode>,
+    /// The value of the `DCM2_variable` (+56): `set_start_value` (in `initialise_value`) and `set_value` write it
+    pub value: f64,
+    /// The start sign of the `DCM2_variable` (+140): `initialise_start_sign` (0xb7b960) writes it. 1 negates the
+    /// value of the d node.
+    pub start_sign: i32,
+}
+
+impl<F: Application> System<F> {
+    /// The variable data of a variable g node.
+    ///
+    /// # Panics
+    ///
+    /// If `v` is not a variable g node.
+    #[must_use]
+    pub fn variable_data(&self, v: Id<GNode>) -> &VariableData {
+        self.g_nodes[v]
+            .variable
+            .as_deref()
+            .expect("a variable g node has variable data")
+    }
+
+    /// `DCM2_variable_g_node(variable, list, v, gd, mg, true)` (0xb7db30) for the d node `d`: a new node at the head
+    /// of `list`. Return the node. O(1).
+    ///
+    /// 1. The g node constructor (0x5e4ee0) with the type 13. `make_geometry_data` (0x5e4750) uses the
+    ///    `DCM2_variable` as the geometry, because the argument a3 is true. The node gets no `initialise`.
+    /// 2. The freedoms (+136) become 1. `make_internal` (0x3848f0) of the dimension data of `d`. The cf node.
+    /// 3. `an_angle` (slot 105) of a d node of the type 0 is false, and the node has no ic node (+536). Thus +556
+    ///    becomes 2·(type == 46), which is 0. The port does not keep +556.
+    /// 4. [`Self::variable_initialise_value`], `set_creation_number`, and slot 41 of `d`
+    ///    (`set_dimension_properties`, 0x406850).
+    pub fn new_variable_g_node(&mut self, d: Id<DNode>, list: Id<NodeList<GNode>>) -> Id<GNode> {
+        let mut geometry = Geometry::new(GeometryKind::NUMBER, AppPtr::NULL, false);
+        geometry.internal = true;
+        let bonds = self.bond_lists.insert(NodeList::new());
+        let v = self.insert_g_node(geometry, bonds);
+        move_to_list(&mut self.g_nodes, &mut self.g_lists, v, Some(list), None);
+        self.g_nodes[v].freedoms = 1;
+        self.d_nodes[d].data.make_internal();
+        self.g_nodes[v].variable = Some(Box::new(VariableData {
+            d_node: d,
+            value: 0.0,
+            start_sign: 0,
+        }));
+        self.variable_initialise_value(v);
+        self.set_creation_number(v);
+        self.set_dimension_properties(d);
+        v
+    }
+
+    /// `DCM2_variable_g_node::initialise_value()` (0xb7d8d0) for a variable with a cf node. O(1).
+    ///
+    /// 1. Slot 60 of the d node (`DCM2_d_node::set_root_number(0)`, 0x4013c0).
+    /// 2. The measured value m of the d node (slot 92, 0x409f90) in the view model mode 0
+    ///    ([`Self::variable_measured_value`]).
+    /// 3. `distance_variable` (0xb7c3e0) is true for a d node of the type 0. With no half space and no dd alignment
+    ///    (`half_space_set`, 0x40e730, and `dd_alignment`, 0x40e8d0), `initialise_start_sign` (0xb7b960) runs.
+    ///    The default of the frustum gives 2, thus the start sign is 1 if the value of the variable is less than 0.0.
+    /// 4. `DCM2_variable::initialise_value` (0xb7b850): the bytes +131 and +132 are 0, thus `set_start_value` writes
+    ///    m, or −m with the start sign 1, into the variable.
+    /// 5. The dimension data of the d node gets m with no sign change (`DCM2_dimension_data::set_value`).
+    pub fn variable_initialise_value(&mut self, v: Id<GNode>) {
+        let d = self.variable_data(v).d_node;
+        self.set_root_number(d);
+        let measured = self.variable_measured_value(d);
+        let data = &self.d_nodes[d].data;
+        let mut start = measured;
+        if !data.allowed_to_be_negative() {
+            let variable = self.g_nodes[v]
+                .variable
+                .as_mut()
+                .expect("a variable g node has variable data");
+            variable.start_sign = start_sign(DEFAULT_START_SIGN, variable.value);
+            if variable.start_sign == 1 {
+                start = -start;
+            }
+        }
+        self.g_nodes[v]
+            .variable
+            .as_mut()
+            .expect("a variable g node has variable data")
+            .value = start;
+        self.d_nodes[d].data.set_value(measured);
+    }
+
+    /// The measured value of the internal d node of a chain: `DCM2_d_node::measured_value(&m, null, null)` (slot 92,
+    /// 0x409f90) in a `DCM2_temp_view_model_mode` with the mode 0, which sets the state 11. The two ends are points,
+    /// thus m is the length of the difference of the two positions. O(1).
+    ///
+    /// # Panics
+    ///
+    /// If an end of `d` is not a point: the other measures come with task K.6c.
+    pub fn variable_measured_value(&mut self, d: Id<DNode>) -> f64 {
+        let [h1, h2] = self.d_nodes[d].bonds;
+        let (g1, g2) = (self.bonds[h1].g_node, self.bonds[h2].g_node);
+        assert!(
+            self.geometry(g1).kind == GeometryKind::POINT && self.geometry(g2).kind == GeometryKind::POINT,
+            "measured_value (0x409f90) of a variable d node that is not between two points comes with task K.6c"
+        );
+        let old = self.globals.apply_state;
+        self.globals.apply_state = view_state(ViewModelMode(0), old, false, 0);
+        let view = self.bond_globals().view;
+        let a = self.bond_geometry(g1).value(&view);
+        let b = self.bond_geometry(g2).value(&view);
+        self.globals.apply_state = old;
+        (a - b).length()
+    }
+
+    /// `DCM2_variable_g_node::resolve(R, U, D)` (slot 174, 0xb7cbf0). The result is `true`. O(b) in the bonds of the
+    /// two ends of the d node.
+    ///
+    /// 1. `resolve_common` (0x902ef0): the head of R (no move for a node of R), the next sequence number, and the
+    ///    status 11.
+    /// 2. The cf node of the d node: slot 4 (`an_e_node`) of a d node is false. Thus slot 56 (`make_readout`,
+    ///    0x413620): with no t node, `prune(11)` (slot 58, 0x4145f0) is `prune_without_t_nodes(11)`. It writes the
+    ///    status 11 and makes the two bonds passive. Then the dimension data gets the readout bit 0x400000.
+    /// 3. Slot 85 of the d node (`DCM2_d_node::move_supports`, 0x3fe8d0): slot 177
+    ///    (`move_now_resolvable_to_unknown_list`) of the end of the first bond, then of the second.
+    /// 4. `an_angle` is false and the type is not 46, thus `set_undo_for_dynamic` does not run.
+    /// 5. Slot 176 is `DCM2_g_node::move_supports`, thus slot 6 of the node data (0x90e690) runs on U.
+    ///
+    /// # Panics
+    ///
+    /// For a variable with one active bond: `resolvable_within_spline_set` and `resolve_spline_set` come with task
+    /// B.3.
+    pub fn variable_resolve(&mut self, p: Id<Partition>, v: Id<GNode>, unknown: Id<NodeList<GNode>>) -> bool {
+        assert!(
+            self.g_nodes[v].bond_counts.0[0] != 1,
+            "resolve_spline_set of a variable g node (0xb7cbf0) comes with task B.3"
+        );
+        self.chain_resolve_common(p, v);
+        let d = self.variable_data(v).d_node;
+        self.prune_without_t_nodes(d, NodeStatus::Resolved);
+        self.d_nodes[d].data.flags |= READOUT;
+        for h in self.d_nodes[d].bonds {
+            let end = self.bonds[h].g_node;
+            self.move_now_resolvable_to_unknown_list(p, end, unknown);
+        }
+        self.move_supports(p, v, unknown);
+        true
+    }
+
+    /// `DCM2_g_node::resolve_common(R)` (0x902ef0) as the chain functions call it: the node goes to the head of the
+    /// resolved list (no move for a node of that list), it gets the next sequence number (+2524), and the status 11.
+    /// O(1).
+    pub(super) fn chain_resolve_common(&mut self, p: Id<Partition>, g: Id<GNode>) {
+        let resolved = self.partitions[p].resolved;
+        move_to_list(&mut self.g_nodes, &mut self.g_lists, g, Some(resolved), None);
+        let partition = &mut self.partitions[p];
+        self.g_nodes[g].sequence = partition.plan_counter;
+        partition.plan_counter += 1;
+        self.set_node_status(g, RESOLVED);
+    }
+
+    /// `DCM2_variable_g_node::compute(args)` (slot 185, 0xb7ea90): a node that is not `RESOLVED`, or with the root
+    /// −1, gives `true`. The variable of a chain has the root −1. O(1).
+    ///
+    /// # Panics
+    ///
+    /// For a resolved variable with a root that is not −1: `compute_without_inequalities` (0xb7d2a0) and
+    /// `compute_with_inequalities` (0xb7e910) come with task K.6c.
+    pub fn variable_compute(&mut self, v: Id<GNode>) -> bool {
+        if self.s_status(v) != RESOLVED || self.g_nodes[v].root_number == -1 {
+            return true;
+        }
+        panic!("DCM2_variable_g_node::compute_without_inequalities (0xb7d2a0) comes with task K.6c")
+    }
+
+    /// `DCM2_variable_g_node::set_value(value, false, false)` (slot 369, 0xb7d820). O(1).
+    ///
+    /// The variable gets the value (`DCM2_scalar_freedom::set_value`). Then the d node gets the value, or its
+    /// negative with the start sign 1, through slot 117 of `variable_v` and slot 117 of the d node of the cf node.
+    /// Each of the two is the same d node, and slot 117 writes the value of its dimension data two times.
+    pub fn variable_set_value(&mut self, v: Id<GNode>, value: f64) {
+        let variable = self.g_nodes[v]
+            .variable
+            .as_mut()
+            .expect("a variable g node has variable data");
+        variable.value = value;
+        let d = variable.d_node;
+        let signed = if variable.start_sign == 1 { -value } else { value };
+        self.d_nodes[d].data.set_value(signed);
+        self.d_nodes[d].data.set_value(signed);
+    }
+}
+
+/// The start sign of `DCM2_variable::initialise_start_sign` (0xb7b960) for the result `frustum` of
+/// `variable_dist_start_sign`: the result itself, or for 2, 1 if `value` (+56) is less than 0.0 (`ucomisd` with
+/// `setb` at 0xb7b9b5, thus a NaN gives 1).
+fn start_sign(frustum: i32, value: f64) -> i32 {
+    if frustum == 2 {
+        i32::from(crate::branch::jb(value, 0.0))
+    } else {
+        frustum
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The default of the frustum gives 2: the start sign is 1 only for a negative value.
+    #[test]
+    fn the_start_sign_of_the_default_frustum() {
+        assert_eq!(start_sign(2, 0.0), 0);
+        assert_eq!(start_sign(2, -1.0), 1);
+        assert_eq!(start_sign(2, f64::NAN), 1);
+        assert_eq!(start_sign(0, -1.0), 0);
+        assert_eq!(start_sign(1, 1.0), 1);
+    }
+}

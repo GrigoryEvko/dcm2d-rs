@@ -29,7 +29,11 @@ use crate::model::arena::Id;
 use crate::model::kinds::{ConstraintKind, GeometryKind};
 use crate::model::list::{NodeList, move_to_list};
 
+mod compute;
 mod resolve;
+mod variable;
+
+pub use variable::VariableData;
 
 /// The bit of +296 of a d node for a bond between two identical classes (`set_identity`).
 const D_IDENTITY: u32 = 1;
@@ -822,14 +826,42 @@ mod tests {
         m.s.chain_finder_find(p);
     }
 
-    /// The resolve of the chain stops at the variable g node (task K.6b).
+    /// The resolve of the chain of `k6_chain_four`. The original measures the resolved list [1, 4, v, 2, 3, chain]
+    /// from the head (`the_chains_of_the_original` of `dcm-oracle`). Here only the chain resolves: the free end P3 and
+    /// the variable g node are at the head of the resolved list, and the fixed end F is at the head of the unknown
+    /// list. The internal d node is passive, with the status 11, the readout bit, and an internal source.
     #[test]
-    #[should_panic(expected = "DCM2_variable_g_node (0xb7cbf0)")]
-    fn the_resolve_of_the_chain_stops_at_the_variable_g_node() {
+    fn the_resolve_of_the_chain_makes_the_variable_and_resolves_the_free_end() {
         let (mut m, chain) = chain_four();
         let p = m.partition();
         let unknown = m.s.partitions[p].unknown;
-        m.s.resolve_node(p, chain, unknown);
+        let counter = m.s.partitions[p].plan.identity_count;
+        assert!(m.s.resolve_node(p, chain, unknown));
+        let data = m.s.chain_data(chain).clone();
+        let (free, fixed) = (m.g[&4], m.g[&1]);
+        assert_eq!(data.members[0], free, "the walk starts at the free end");
+        let v = data.variable.expect("the chain has a variable g node");
+        let resolved = nodes_of(&m.s.g_nodes, &m.s.g_lists, m.s.partitions[p].resolved);
+        assert_eq!(resolved, [free, v, data.members[2], data.members[1], chain]);
+        assert_eq!(m.s.g_lists[unknown].head(), Some(fixed));
+        assert_eq!(data.end_roots, [0, -1]);
+        let node = &m.s.g_nodes[v];
+        assert_eq!(m.s.geometry(v).kind, GeometryKind::NUMBER);
+        assert_eq!((node.root_number, node.computing_object), (-1, Some(chain)));
+        assert_eq!(node.flags & (CHAIN_END | CHAIN_INNER), CHAIN_END | CHAIN_INNER);
+        assert_eq!(node.identity_class, counter + 1);
+        let node = &m.s.g_nodes[free];
+        assert_eq!((node.root_number, node.computing_object), (-1, Some(chain)));
+        let d = data.d_node.expect("the internal d node");
+        assert_eq!(m.s.variable_data(v).d_node, d);
+        assert!(m.s.d_nodes[d].bonds.iter().all(|&h| m.s.bonds[h].passive));
+        assert_eq!(m.s.d_nodes[d].s_status[0], 11);
+        let dimension = &m.s.d_nodes[d].data;
+        assert_eq!(dimension.flags & 0x0040_0000, 0x0040_0000);
+        assert_eq!(dimension.internal_source, Some(dimension.value));
+        assert_eq!(dimension.value, d3u::geom::Vec2::new(4.5, 1.5).length());
+        assert_eq!(m.s.computed_end_on_line_root(free, fixed), 0);
+        assert!(m.s.variable_compute(v));
     }
 
     /// The chain F-P1-H-P3-P4 with a leaf A that has a distance only to H. H has three DISTANCE bonds to points, but
