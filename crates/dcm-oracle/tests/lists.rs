@@ -1,9 +1,9 @@
-//! Read the node lists of each partition at points inside a solve, on the original and on the port, and print the
-//! first point where they are different (the differences `LIST_ORDER_AFTER_EVALUATE` and the list order of
-//! `r5b_point_defined` in `tests/port.rs`).
+//! Read the node lists of each partition at points inside a solve, on the original and on the port, and find the
+//! first point where they are different. The probes found the cause of two list orders: a second solve with a
+//! passive bond, and a bond list with no sort (the slot 25 of `order_dcm`, refer to `System::order_dcm`).
 //!
-//! Each probe plays the steps of a scenario before its last solve on the two libraries. Then a hook does the steps
-//! of the partition solve one at a time, and reads the lists after each step:
+//! Each probe plays the steps of a scenario before the probed solve on the two libraries. Then a hook does the
+//! steps of the partition solve one at a time, and reads the lists after each step:
 //!
 //! - The second solve (`evaluate`, 0x64f570): for each partition in the stack order, `reset(false, false, false,
 //!   false)`, `order_dcm`, `prepare(1)`, and `resolve_geometries`.
@@ -11,8 +11,13 @@
 //!   `prepare(6)` and `resolve_geometries`.
 //!
 //! The probe does not refresh the caches (`update_cache`) and does not call `set_solving_mode` and `save_state`.
-//! These steps do not move a node. The last lists of each probe agree with the lists after the full public call.
+//! These steps do not move a node. The last lists of each probe agree with the lists after the public call.
+//!
+//! The comparison gives two first points: one for the g and d lists, and one for the bond lists of the g nodes.
 //! Run with `cargo test -p dcm-oracle --test lists -- --nocapture` to see the lists.
+//!
+//! The port can panic with "safe_delete of a partition with g nodes" in the delete after a probe. The cause is the
+//! state that the probe steps leave in the port. The run of the port catches the panic, and the test ignores it.
 
 use std::collections::HashMap;
 use std::ffi::c_void;
@@ -175,20 +180,52 @@ fn port_end(scenario: &Scenario) -> Vec<PartitionLists> {
         .1
 }
 
-/// Print the points of the two libraries side by side, and return the name of the first point where they are
-/// different, or `None`.
-fn first_different(name: &str, original: &[Point], port: &[Point]) -> Option<String> {
-    let mut first = None;
+/// The first points where the two libraries are different: for the g and d lists, and for the bond lists. `None`
+/// means that the libraries agree at each point.
+#[derive(Clone, PartialEq, Eq, Debug)]
+struct FirstDifferent {
+    /// The first point where a g list or the dimension list is different
+    lists: Option<String>,
+    /// The first point where a bond list is different
+    bonds: Option<String>,
+}
+
+/// Return a copy of the lists of each partition with no bond lists.
+fn without_bonds(lists: &[PartitionLists]) -> Vec<PartitionLists> {
+    lists
+        .iter()
+        .map(|l| PartitionLists {
+            bonds: Vec::new(),
+            ..l.clone()
+        })
+        .collect()
+}
+
+/// Print the points of the two libraries side by side, and return the first points where they are different.
+fn first_different(name: &str, original: &[Point], port: &[Point]) -> FirstDifferent {
+    let mut first = FirstDifferent {
+        lists: None,
+        bonds: None,
+    };
     for ((point, a), (_, b)) in original.iter().zip(port) {
-        let mark = if a == b { "same" } else { "DIFFERENT" };
+        let lists_same = without_bonds(a) == without_bonds(b);
+        let mark = match (lists_same, a == b) {
+            (true, true) => "same",
+            (true, false) => "DIFFERENT bonds",
+            (false, _) => "DIFFERENT lists",
+        };
         eprintln!("{name} {point}: {mark}");
         for (index, (x, y)) in a.iter().zip(b).enumerate() {
             if !x.is_empty() || !y.is_empty() {
                 eprintln!("  P{index} original {x}\n  P{index} port     {y}");
             }
         }
-        if a != b && first.is_none() {
-            first = Some(point.clone());
+        if !lists_same && first.lists.is_none() {
+            first.lists = Some(point.clone());
+        }
+        let bonds_same = a.iter().map(|l| &l.bonds).eq(b.iter().map(|l| &l.bonds));
+        if !bonds_same && first.bonds.is_none() {
+            first.bonds = Some(point.clone());
         }
     }
     first
@@ -201,9 +238,9 @@ const EVALUATE: [Step; 4] = [Step::Reset, Step::OrderDcm, Step::Prepare(1), Step
 const RE_EVALUATE: [Step; 3] = [Step::Partition, Step::Prepare(6), Step::ResolveGeometries];
 
 /// Probe the solve that is the step `solve - 1` of a scenario on the two libraries with `steps`. Make sure that the
-/// last lists of each probe agree with the lists after the public call. Return the name of the first point where the
-/// libraries are different.
-fn probe(oracle: &Oracle, functions: &PartitionSteps, file: &str, solve: usize, steps: &[Step]) -> Option<String> {
+/// last lists of each probe agree with the lists after the public call. Return the first points where the libraries
+/// are different.
+fn probe(oracle: &Oracle, functions: &PartitionSteps, file: &str, solve: usize, steps: &[Step]) -> FirstDifferent {
     let full = cut(&scenario(file), solve);
     let before = cut(&full, solve - 1);
     let original = original_steps(oracle, functions, &before, steps);
@@ -230,25 +267,37 @@ fn probe(oracle: &Oracle, functions: &PartitionSteps, file: &str, solve: usize, 
 }
 
 /// The probes: the scenario file, the number of steps through the probed solve, the steps of the probe, and the
-/// measured first point where the libraries are different (`None` if they agree at each point).
-const CASES: &[(&str, usize, &[Step], Option<&str>)] = &[
-    ("r5b_line_angle", 4, &EVALUATE, Some("OrderDcm")),
-    ("r5b_point_on_line", 5, &EVALUATE, Some("OrderDcm")),
-    ("k3b_fixed_order", 10, &EVALUATE, Some("OrderDcm")),
-    ("r5b_point_defined", 4, &RE_EVALUATE, Some("Prepare(6)")),
+/// measured first points where the libraries are different: for the lists, and for the bond lists.
+///
+/// The bond difference of `r5b_point_defined`: after the resolve, the original has one more bond at the head of the
+/// fixed point 1 and of the fixed line 2. Its d node has no scenario id (0). Interpretation: the between-fixed
+/// constraint of the point on the line, which the resolve stage makes (the tests of `tests/between_fixed.rs`).
+const CASES: &[Case] = &[
+    ("r5b_line_angle", 4, &EVALUATE, [None, None]),
+    ("r5b_point_on_line", 5, &EVALUATE, [None, None]),
+    ("k3b_fixed_order", 10, &EVALUATE, [None, None]),
+    ("r5b_point_defined", 4, &RE_EVALUATE, [None, Some("ResolveGeometries")]),
 ];
 
+/// One probe of [`CASES`]: the file, the number of steps, the probe steps, and the first points for the lists and
+/// for the bond lists.
+type Case = (&'static str, usize, &'static [Step], [Option<&'static str>; 2]);
+
 /// The probe of the second solve of each scenario of `LIST_ORDER_AFTER_EVALUATE`, and of the first solve of
-/// `r5b_point_defined`, gives the measured first difference of [`CASES`].
+/// `r5b_point_defined`, gives the measured first differences of [`CASES`].
 #[test]
 fn the_lists_inside_the_last_solve() {
     let Some(oracle) = acquire().expect("open the original library") else {
         return;
     };
     let functions = PartitionSteps::load(&oracle).expect("find the partition steps of the original");
-    for &(file, solve, steps, expected) in CASES {
+    for &(file, solve, steps, [lists, bonds]) in CASES {
         let first = probe(&oracle, &functions, file, solve, steps);
-        eprintln!("{file}: the first different point is {first:?}\n");
-        assert_eq!(first.as_deref(), expected, "{file}: the first different point moved");
+        eprintln!("{file}: the first different points are {first:?}\n");
+        let expected = FirstDifferent {
+            lists: lists.map(str::to_owned),
+            bonds: bonds.map(str::to_owned),
+        };
+        assert_eq!(first, expected, "{file}: the first different points moved");
     }
 }
