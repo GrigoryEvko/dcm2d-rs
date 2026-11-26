@@ -323,6 +323,9 @@ impl<F: Application> System<F> {
         if self.pattern_star_of_d(d).is_some() {
             return self.load_pattern_star_into_bond(h, with_value);
         }
+        if self.pattern_2d_star_of_d(d).is_some() {
+            return self.load_pattern_2d_star_into_bond(h, with_value);
+        }
         self.stop_at_override(d, 326);
         let dn = &self.d_nodes[d];
         let globals = self.bond_globals();
@@ -1159,9 +1162,10 @@ impl<F: Application> System<F> {
         if self.g_nodes[g].set.is_some() {
             return self.resolved_set_compute(g, args);
         }
-        // Slot 185 of a 2D pattern node (0x7a9080) and of a 2D pattern star (0x7a5bc0) have no port.
-        self.stop_at_pattern_2d_slot(g, 185);
-        self.stop_at_pattern_2d_star_slot(g, 185);
+        // Slot 185 of a 2D pattern node (0x7a9080) and of a 2D pattern star (0x7a5bc0).
+        if let Some(done) = self.pattern_2d_compute(g, args) {
+            return done;
+        }
         // Slot 185 of a relative transform node (0x94b8c0) has no port.
         self.stop_at_relative_transform_slot(g, 185);
         // Slot 185 of a star g node is `DCM2_star_node::compute` (0x9ccd40).

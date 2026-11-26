@@ -422,6 +422,26 @@ mod tests {
         (s, node)
     }
 
+    /// Slot 107 (0x93fc50) of the PATTERN_VALUE r node of a linear pattern compares its value with
+    /// `pattern_value(true)` to the linear resolution. The r node of a circular pattern is not measured.
+    #[test]
+    fn the_step_of_a_linear_pattern_is_satisfied_at_the_value_of_the_pattern() {
+        use crate::system::satisfied::SatisfiedMeasure;
+        for (linear, measure) in [
+            (true, SatisfiedMeasure::Measured),
+            (false, SatisfiedMeasure::NotMeasured),
+        ] {
+            let (mut s, node) = pattern(linear);
+            s.app.dimensions.insert(21, (DType::PatternValue, 1.5));
+            let r = s.add_r(AppPtr::from_addr(21), node).expect("a step");
+            assert_eq!(s.r_satisfied_measure(r), measure);
+            assert!(s.r_node_satisfied(r));
+            s.globals.apply_state = JIGGLED;
+            s.then_offset_1(node, 0.25);
+            assert_eq!(s.r_node_satisfied(r), !linear, "1.75 is not the value 1.5");
+        }
+    }
+
     #[test]
     fn the_value_of_a_state_adds_the_offset_of_its_transform() {
         let (mut s, node) = pattern(true);

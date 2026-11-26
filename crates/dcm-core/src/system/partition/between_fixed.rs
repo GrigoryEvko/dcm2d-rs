@@ -323,10 +323,11 @@ impl<F: Application> System<F> {
         true
     }
 
-    /// `DCM2_g_node::no_really_active(g, false)` (0x5e44b0): `true` if g has no bond, or if each bond has a
-    /// between-fixed d node. O(bonds).
+    /// `DCM2_g_node::no_really_active(g, false)` (0x5e44b0): `true` if g has no active bond, or if each active bond
+    /// has a between-fixed d node. The function reads only the first c bonds from the head, with c the active count
+    /// (+16 of the bond list, decompiled lines 16 to 19 and 36 to 43). Thus a passive bond has no effect. O(bonds).
     fn no_really_active(&self, g: Id<GNode>) -> bool {
-        nodes_of(&self.bonds, &self.bond_lists, self.g_nodes[g].bonds)
+        self.active_bonds(g)
             .into_iter()
             .all(|h| self.d_nodes[self.bonds[h].d_node].flags & BETWEEN_FIXED != 0)
     }
@@ -1008,6 +1009,34 @@ mod tests {
         // A NaN fails the two `comisd` tests and gives 0. A NaN resolution also gives 0.
         assert_eq!(measured_alignment(x, a, Vec2::new(f64::NAN, 1.0)), 0);
         assert_eq!(measured_alignment(x, f64::NAN, y), 0);
+    }
+
+    /// `no_really_active` (0x5e44b0) reads only the active bonds: a passive bond of a d node that is not between fixed
+    /// has no effect. The measure of `p4_pattern_2d` with `gdb` sees an empty "d_fixed_ne" for the fixed point and
+    /// the two fixed lines, which have only passive bonds after the pre-resolve of the 2D pattern.
+    #[test]
+    fn no_really_active_reads_only_the_active_bonds() {
+        let mut app = TestApp::default();
+        app.shapes.insert(1, Shape::Point([0.0, 0.0]));
+        app.shapes.insert(2, Shape::Line([0.0, 0.0], [1.0, 0.0]));
+        let mut s = System::new(app, 1.0e-8, 1000.0);
+        let p = s.add_g(AppPtr::from_addr(1)).expect("a point");
+        let l = s.add_g(AppPtr::from_addr(2)).expect("a line");
+        assert!(s.no_really_active(p), "no bond");
+        let list = s.partitions[s.main].system_dimensions;
+        let d = s.make_constraint(p, l, ConstraintKind::COINCIDENT, list);
+        s.activate(d);
+        assert!(!s.no_really_active(p), "an active bond that is not between fixed");
+        s.make_passive(d);
+        assert!(s.no_really_active(p), "a passive bond has no effect");
+        assert!(s.no_really_active(l));
+        s.activate(d);
+        s.d_nodes[d].flags |= BETWEEN_FIXED;
+        let active = s.active_bonds(p).len();
+        assert!(
+            s.no_really_active(p),
+            "an active bond between fixed (active bonds: {active})"
+        );
     }
 
     #[test]

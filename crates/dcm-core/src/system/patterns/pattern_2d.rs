@@ -15,8 +15,8 @@
 //!
 //! # The path of the solve (measured with `gdb` in `p4_pattern_2d`)
 //!
-//! The port does the steps 1 thru 4. The solve stops in step 5, at slot 107 of the internal links in
-//! `passify_unusable_dimensions`, with a panic that names it.
+//! The port does all the steps. The module `pattern_2d_solve` has the jiggle, the computes, the loader, the
+//! construction, and the outputs, and `construct::pattern_2d` has `DCM2_t_p_p_patt2d`.
 //!
 //! 1. The cache update reads line 2 before line 1. Slot 194 makes the two internal links, slot 52 of the PATTERNED_2D
 //!    d node makes the star, and slot 197 gives the start values 2.25 and 0.875 in the apply-transforms state 1.
@@ -128,11 +128,11 @@ pub const PATTERN_2D_G_SLOTS: &[Pattern2dSlot] = &[
     row(21, "DCM2_patt2d_g_node::erase", 0x7a_60a0, true),
     row(44, "DCM2_patt2d_g_node::on_erase", 0x7a_6720, false),
     row(45, "DCM2_patt2d_g_node::update_cache", 0x7a_6060, true),
-    row(68, "DCM2_patt2d_g_node::set_output_status", 0x7a_6110, false),
+    row(68, "DCM2_patt2d_g_node::set_output_status", 0x7a_6110, true),
     row(136, "DCM2_patt2d_g_node::patt2d_g_node", 0x7a_e650, true),
     row(156, "DCM2_patt2d_g_node::get_g", 0x7a_7370, false),
     row(163, "DCM2_patt2d_g_node::associated", 0x7a_5ae0, true),
-    row(185, "DCM2_patt2d_g_node::compute", 0x7a_9080, false),
+    row(185, "DCM2_patt2d_g_node::compute", 0x7a_9080, true),
     row(194, "DCM2_patt2d_g_node::initialise", 0x7a_5fd0, true),
     row(195, "DCM2_patt2d_g_node::activate", 0x7a_5ad0, false),
     row(197, "DCM2_patt2d_g_node::initialise_after_constraints", 0x7a_7810, true),
@@ -170,7 +170,7 @@ pub const PATTERNED_2D_D_SLOTS: &[Pattern2dSlot] = &[
 /// The port functions of the ported rows: `pattern_2d_star_of_d` (144) and the field `StarData::origin` (368).
 pub const PATTERN_2D_STAR_SLOTS: &[Pattern2dSlot] = &[
     row(144, "DCM2_patt2d_star::patt2d_star", 0x7a_e6b0, true),
-    row(185, "DCM2_patt2d_star::compute", 0x7a_5bc0, false),
+    row(185, "DCM2_patt2d_star::compute", 0x7a_5bc0, true),
     row(362, "DCM2_patt2d_star::export_class_pass_two", 0x59_8170, false),
     row(363, "DCM2_patt2d_star::export_name", 0x7a_e6e0, false),
     row(368, "DCM2_patt2d_star::originating", 0x7a_e6d0, true),
@@ -181,7 +181,8 @@ pub const PATTERN_2D_STAR_SLOTS: &[Pattern2dSlot] = &[
 /// class differs from `DCM2_rigid_star_d_node` (0xe1b6d8) only in the slots 132, 151, 156, 215, 298, and 332.
 ///
 /// The port functions of the ported rows: `initialise_pattern_2d_d_node` (51), the field `GNode::rigid_star` (280,
-/// 303, and 304), and the star functions of the port for each star d node (277 thru 279, 281 thru 283, 324, and 325).
+/// 303, and 304), the star functions of the port for each star d node (277 thru 279, 281 thru 283, 324, and 325), and
+/// `load_pattern_2d_star_into_bond` (326). The loader has its own copies of the slots 156 and 298.
 pub const PATTERN_2D_STAR_D_SLOTS: &[Pattern2dSlot] = &[
     row(51, "DCM2_rigid_star_d_node::initialise", 0x9c_cbf0, true),
     row(58, "DCM2_star_d_node::prune", 0x9c_af90, false),
@@ -239,7 +240,7 @@ pub const PATTERN_2D_STAR_D_SLOTS: &[Pattern2dSlot] = &[
     row(304, "DCM2_rigid_star_d_node::active_centre_component", 0x9c_b590, true),
     row(324, "DCM2_star_d_node::star_d_node", 0x9c_ad00, true),
     row(325, "DCM2_star_d_node::star_d_node", 0x9c_ad00, true),
-    row(326, "DCM2_star_d_node::load_into_bond", 0x68_2c30, false),
+    row(326, "DCM2_star_d_node::load_into_bond", 0x68_2c30, true),
     row(328, "DCM2_rigid_star_d_node::n_angular_constraints", 0x9c_c8f0, false),
     row(
         329,
@@ -748,14 +749,15 @@ pub(crate) mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "DCM2_patt2d_star::compute (0x7a5bc0, slot 185 of a 2D pattern star)")]
-    fn the_guard_stops_at_the_compute_of_the_2d_pattern_star() {
+    #[should_panic(expected = "DCM2_patt2d_star::ext (0x7ae6c0, slot 369 of a 2D pattern star)")]
+    fn the_guard_stops_at_a_slot_of_the_2d_pattern_star_with_no_port() {
         let (mut s, g, d) = patterned();
         s.activate(d);
         let star = s.patterned_2d_d(d).and_then(|data| data.star).expect("the star");
-        s.stop_at_pattern_2d_star_slot(g[4], 185);
+        s.stop_at_pattern_2d_star_slot(g[4], 369);
         s.stop_at_pattern_2d_star_slot(star, 144);
         s.stop_at_pattern_2d_star_slot(star, 185);
+        s.stop_at_pattern_2d_star_slot(star, 369);
     }
 
     #[test]
