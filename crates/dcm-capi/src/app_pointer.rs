@@ -15,7 +15,7 @@
 //! its system.
 //!
 //! The original writes the variable without a lock. Thus two threads that use two systems at the
-//! same time see the value of the other system. This module keeps that behaviour.
+//! same time can read the value of the other system. This module keeps that behaviour.
 
 use core::ffi::c_void;
 use core::sync::atomic::Ordering;

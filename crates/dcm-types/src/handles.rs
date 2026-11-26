@@ -9,7 +9,7 @@
 //!
 //! - A public `g_node *` is the address of the internal `DCM2_g_node` object. The wrappers do
 //!   not adjust or convert it. For example, `dimension_system::add_d` at 0x39f400 gives the two
-//!   pointers unchanged to `DCM2_idim_sys_manager::add_d` at 0x68e830.
+//!   pointers without a change to `DCM2_idim_sys_manager::add_d` at 0x68e830.
 //! - The public classes `g_node`, `d_node`, `r_node`, `e_node`, `v_node`, and `p_node` have no
 //!   methods and no type information. The application cannot read a node. Thus the C interface
 //!   can give a different non-null value for each live node.
@@ -17,13 +17,18 @@
 //!   node pointer (`DCM2_high_frustum_wrapper::erased_node` at 0x61d530 thru 0x61d940).
 //!   `DCM_automatic_dimension` gets two g node pointers (`DCM2_dimension::output_auto_dimension`
 //!   at 0x380ba0).
-//! - The application gives node pointers back through callbacks. The `void **` result of
-//!   `DCM_directed_distance` is a g node pointer: `DCM2_d_node::directed_distance` at 0x401660
-//!   does virtual calls on it.
-//! - `erase` frees the node immediately. `DCM2_node::erase` at 0x72ff80 removes the node from its
+//! - The application gives node pointers back through callbacks. `DCM2_dimension_data::
+//!   directed_distance` at 0x3845d0 gives the `void **` result of `DCM_directed_distance`
+//!   without a change to `DCM2_d_node::directed_distance` at 0x401660. That function reads the
+//!   value as a `DCM2_g_node *` and does virtual calls on it.
+//! - `erase` deletes the node immediately. `DCM2_node::erase` at 0x72ff80 removes the node from its
 //!   list and calls the deleting destructor. The original has no check for an erased pointer.
-//! - The erase of a g node also erases the nodes that depend on it. `DCM2_g_node::erase` at
-//!   0x5fb5b0 erases the dependent nodes, and the library calls `DCM_erased_node` for each node.
+//! - Each node class calls `DCM_erased_node` for its node in its `erase` method, for example
+//!   `DCM2_d_node::erase` at 0x414e70. `DCM2_g_node::erase` at 0x5fb5b0 calls the virtual `erase`
+//!   of other objects first. Interpretation: these objects are the dependent nodes.
+//! - The manager keeps a stack of the nodes in erase (`DCM2_idim_sys_manager::erasing` at
+//!   0x68a700). `DCM2_idimension_system::erase_node` at 0x642420 does nothing for a node on this
+//!   stack (`check_recursion` at 0x68a7f0). Thus an `erase` call from a callback is permitted.
 //!
 //! Thus the C interface must keep one stable pointer value for each live handle. It must also
 //! find the handle from a pointer, because the application gives pointers back.
@@ -67,8 +72,8 @@ handle!(PNode, "DCM_P_NODE");
 impl VNode {
     /// Return the same node as a g node handle.
     ///
-    /// A public v node is the internal class `DCM2_variable_g_node`, and this class derives from
-    /// `DCM2_g_node`: its typeinfo at 0xde1200 has the base typeinfo 0xe0caf0. The wrapper
+    /// A public v node is the internal class `DCM2_variable_g_node`, and the base class of this
+    /// class is `DCM2_g_node`: its typeinfo at 0xde1200 has the base typeinfo 0xe0caf0. The wrapper
     /// `dimension_system::erase(v_node *)` at 0x3a2430 calls `DCM2_idim_sys_manager::erase`
     /// for a `DCM2_g_node`. Thus the g nodes and the v nodes share one arena.
     ///
@@ -97,7 +102,8 @@ pub enum AnyNode {
     G(GNode),
     /// A dimension or constraint node
     D(DNode),
-    /// A rigid set node
+    /// A node that constrains one geometry node. `DCM2_idim_sys_manager::add_r` at 0x68f5c0
+    /// takes one g node and returns a `DCM2_lock_r_node`
     R(RNode),
     /// An equation node
     E(ENode),
