@@ -383,6 +383,11 @@ fn probe(oracle: &Oracle, functions: &PartitionSteps, file: &str, solve: usize, 
 /// In `b4e_comsol_shared_end`, the lists and the bonds agree after `prepare_for_resolve` (with the prune) and after
 /// `resolve_geometries`. The probe of `resolve_geometries` is not in `CASES`: the lists of the original after that step
 /// are different from its lists after the public call. The cause of that difference is not examined.
+///
+/// In `s5_add_d3_stub`, the axis 3 of the SYMMETRIC 10 is free. After `resolve_geometries`, the resolved list is
+/// [1, 2, 0, 3]: the two points, the star, and the axis. No symmetric pair occurs. The point 1 keeps no active bond,
+/// the point 2 keeps the bond of the distance 11, the star keeps the bonds of the two ends, and the axis keeps its star
+/// bond. The compute of the point 2 then uses the symmetric axis of `support_propagation_transform` (0x2f8f10).
 const CASES: &[Case] = &[
     ("b4_symmetric_points", 3, &PRE_PROCESS, [None, None]),
     ("b4_symmetric_points", 3, &PRE_RESOLVE, [None, None]),
@@ -426,6 +431,7 @@ const CASES: &[Case] = &[
     ("b4_midpoint_points", 3, &RE_EVALUATE, [None, None]),
     ("b4_midpoint_lines", 3, &RE_EVALUATE, [None, None]),
     ("b4e_comsol_shared_end", 9, &PRE_RESOLVE, [None, None]),
+    ("s5_add_d3_stub", 6, &RE_EVALUATE, [None, None]),
 ];
 
 /// One probe of [`CASES`]: the file, the number of steps, the probe steps, and the first points for the lists and
