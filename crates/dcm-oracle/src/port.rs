@@ -1020,7 +1020,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_port_plays_two_points_until_the_first_solve() {
+    fn the_port_plays_two_points_through_a_full_evaluate() {
         let scenario = Scenario::from_json(
             r#"{ "name": "t",
                  "geometry": [ { "id": 1, "point": [0.0, 0.0] }, { "id": 2, "point": [3.0, 4.0] } ],
@@ -1029,10 +1029,13 @@ mod tests {
         )
         .expect("read the scenario");
         let run = PortRunner.run(&scenario).expect("run the scenario");
-        let stop = run.stop.expect("the port stops at evaluate");
-        assert_eq!((stop.index, stop.op), (2, "evaluate"));
         let names: Vec<String> = run.log.entries.iter().map(|entry| entry.to_string()).collect();
+        assert!(run.stop.is_none(), "{:?} {names:?}", run.stop);
         assert!(names[0].contains("DCM_dimension_system1"), "{names:?}");
+        assert!(
+            names.last().is_some_and(|n| n.contains("DCM_delete_dimension_system")),
+            "{names:?}"
+        );
         assert!(
             run.log
                 .entries

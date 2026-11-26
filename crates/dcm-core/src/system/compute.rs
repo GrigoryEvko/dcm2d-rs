@@ -1001,15 +1001,23 @@ impl<F: Application> System<F> {
     /// (`DCM2_geometry::reset_for_compute`, 0x5b4eb0) runs, then `apply_pgm_pre_transform`, which needs a PGM pre
     /// transform that the slice does not have. The slice ports these states of slot 29:
     ///
+    /// The slot of slot 29 is slot 2 for the states 2, 5, 6, 12, and 13 (`CSWTCH_846` at 0xb99828: 01 00 00 01 01 00
+    /// 00 00 00 00 01 01), slot 3 for the states 7 to 10, slot 4 for the state 11, and slot 0 for the other states.
+    ///
     /// - 0 and 3: no change.
     /// - 4: slot 1 becomes `set_inverse(slot 0, E)`. Thus the read of the state 4 (slot 0 ∘ slot 1) starts at the
     ///   identity, and slot 0 keeps the transform of the last solve. With no rigid concatenation (+336), the
     ///   function stops there. The manager globals byte +24, the byte +372 of the geometry, and the g2 byte +136
     ///   are 0 in the slice.
+    /// - 6, 9, 12, and 13 (mask 0x3240): the slot of the state becomes a copy of slot 0. Thus the jiggled pass
+    ///   (state 12) starts from the solved transform.
+    /// - 5 and 8 (mask 0x120): the slot of the state becomes a copy of slot 0, then slot 1 becomes its inverse.
+    ///   The states 5 and 8 are in the mask 0x2130, thus with no rigid concatenation the function stops there.
     ///
     /// # Panics
     ///
-    /// For the other states and for a rigid concatenation: they are open items of task S.2.
+    /// For the states 1, 2, 7, 10, and 11 (`set_trf_to_identity` and the directed identities), and for a rigid
+    /// concatenation: they are open items of task S.2.
     fn reset_geometry_for_compute(&mut self, g: Id<GNode>) {
         let state = self.globals.apply_state;
         let k = state.slot();
@@ -1020,9 +1028,20 @@ impl<F: Application> System<F> {
             return;
         }
         let slots = &mut node.geometry.slots;
+        let selected = match state.0 {
+            2 | 5 | 6 | 12 | 13 => 2,
+            7..=10 => 3,
+            11 => 4,
+            _ => 0,
+        };
         match state.0 {
             0 | 3 => {}
             4 if slots.rigid.is_none() => slots.slots[1] = slots.slots[0].inverse(epsilon),
+            6 | 9 | 12 | 13 => slots.slots[selected] = slots.slots[0],
+            5 | 8 if slots.rigid.is_none() => {
+                slots.slots[selected] = slots.slots[0];
+                slots.slots[1] = slots.slots[selected].inverse(epsilon);
+            }
             other => not_ported(
                 &format!("DCM2_geometry::reset_for_compute in the state {other} or with a rigid concatenation"),
                 0x5b_4eb0,

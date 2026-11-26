@@ -1030,11 +1030,12 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "task S.2")]
-    fn the_jiggled_compute_stops_at_the_compute_of_task_s2() {
+    fn the_jiggled_compute_of_one_point_completes_and_restores_the_state() {
         let (mut s, _) = solved(&[(1, Shape::Point([0.0, 0.0]))]);
         let main = s.main;
-        s.compute_jiggled_from_solved(main, false);
+        let old = s.globals.apply_state;
+        assert!(s.compute_jiggled_from_solved(main, false));
+        assert_eq!(s.globals.apply_state, old);
     }
 
     #[test]
