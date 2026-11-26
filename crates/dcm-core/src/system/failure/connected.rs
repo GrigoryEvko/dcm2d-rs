@@ -546,7 +546,7 @@ impl<F: Application> System<F> {
     /// # Panics
     ///
     /// For a slot with a scale that is not the identity, and for the identity of the types 8 and 9 (task B.5).
-    fn reset_geometry_transform(&mut self, g: Id<GNode>) {
+    pub(crate) fn reset_geometry_transform(&mut self, g: Id<GNode>) {
         let state = self.globals.apply_state;
         let epsilon = self.globals.resolutions.relative;
         let undone = self.globals.prepare_undone;

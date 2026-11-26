@@ -708,6 +708,66 @@ fn the_original_resolvable() {
     }
 }
 
+/// The facts of a full `resolvable`: the state, the estimate bits, the parameters, the counts, the bits of a_lin and
+/// a_ang, the byte +361, the member states, and the dimension values.
+type ResolvableFacts = (
+    i32,
+    u64,
+    [u8; 7],
+    [i32; 5],
+    [u64; 2],
+    bool,
+    Vec<GeometryState>,
+    Vec<Option<u64>>,
+);
+
+/// The full `resolvable` (0xaca400) of the port gives the facts of the original bit for bit: the state 1, the
+/// estimate, the parameters, the counts, a_lin and a_ang, the byte +361, the member states after the end
+/// (`reset_geometry_transform(false)` of each member), and the dimension values after the restore.
+#[test]
+fn resolvable_agrees() {
+    for file in SCENARIOS {
+        let Some(original) = original_probe(file, |locator, s, _| {
+            // SAFETY: as in `the_original_resolvable`.
+            unsafe {
+                let resolvable: unsafe extern "C" fn(*mut u8, *mut f64, *mut u8, bool) -> i32 =
+                    locator.function(RESOLVABLE).expect("resolvable");
+                let mut estimate = f64::NAN;
+                let mut params = PARAMETERS;
+                let state = resolvable(s, &raw mut estimate, params.as_mut_ptr(), true);
+                (
+                    state,
+                    estimate.to_bits(),
+                    params,
+                    COUNTS.map(|o| read::<i32>(s, o)),
+                    [read::<u64>(s, 272), read::<u64>(s, 280)],
+                    read::<u8>(s, 361) != 0,
+                    original_member_states(s),
+                    original_dimension_values(s),
+                )
+            }
+        }) else {
+            return;
+        };
+        let port: ResolvableFacts = port_probe(file, |system, s| {
+            let mut params = dcm_core::numeric::params::SubResolvabilityParameters(PARAMETERS.map(|b| b != 0));
+            let mut estimate = f64::NAN;
+            let state = system.subdiagram_resolvable(s, &mut params, true, Some(&mut estimate));
+            (
+                state,
+                estimate.to_bits(),
+                params.0.map(u8::from),
+                [s.n, s.m, s.side, s.fixed_components, s.non_rigid],
+                [s.a_lin.to_bits(), s.a_ang.to_bits()],
+                s.well_defined,
+                s.g.iter().map(|r| port_geometry_state(system, r.node)).collect(),
+                port_dimension_values(system, s),
+            )
+        });
+        assert_eq!(port, original, "{file}: the full resolvable");
+    }
+}
+
 /// `DCM2_subdiagram_state_cache::DCM2_subdiagram_state_cache(DCM2_subdiagram *, bool)`
 const STATE_CACHE: &str = "_ZN27DCM2_subdiagram_state_cacheC1EP15DCM2_subdiagramb";
 

@@ -192,6 +192,9 @@ pub struct Subdiagram {
     pub size_256: f64,
     /// The byte +373: `full_pre_solve` (0x871240) sets it during `solve_constraints`
     pub flag_373: bool,
+    /// The byte +361: `calculate_if_internally_well_defined` (0xaa8810) sets it if the unknowns and the free
+    /// components agree with the rows
+    pub well_defined: bool,
 }
 
 impl Subdiagram {
@@ -233,6 +236,7 @@ impl Subdiagram {
             modified: false,
             size_256: 0.0,
             flag_373: false,
+            well_defined: false,
         }
     }
 

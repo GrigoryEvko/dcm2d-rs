@@ -29,6 +29,9 @@ const NUMERICALLY_SINGULAR_FLAG: u32 = 0x10;
 /// The geometry type 3 (an ellipse): `numerically_singular` compares its radii.
 const ELLIPSE: GeometryKind = GeometryKind(3);
 
+/// The key of option 1000530: `check_derivatives` (0x2d9f80) compares the derivatives with finite differences.
+const CHECK_DERIVATIVES: i32 = 1_000_530;
+
 /// The geometry type 12: `not_resolvable` asks `has_non_rigid_rnode` (0xab3f80) for a coincident with an end of this
 /// type.
 const TYPE_12: GeometryKind = GeometryKind(12);
@@ -64,12 +67,13 @@ impl<F: Application> System<F> {
     /// does not run. The trial branch of `resolvable` does not call `solve_constraints`, because the rank and the
     /// count of `matrix_rank` add to m. The estimate is the estimate of `matrix_rank`, 4.943646008441448e-3.
     ///
+    /// After `matrix_rank`, the restore of the own cache of the pre-solve, and the abort test, the rank and the count
+    /// give m. Thus the state becomes 1 (LABEL_147 and LABEL_149), and [`Self::resolvable_end`] gives the result.
+    ///
     /// # Panics
     ///
-    /// At `full_pre_solve` (0x871240) in the pre-solve of the trial path, which comes with task N.3. Also for "use best
-    /// code" (`use_large_system_diagnostics`). Also for
-    /// each other path after `process_for_resolve` that the two scenarios do not take, and for the panics of the
-    /// steps.
+    /// For "use best code" (`use_large_system_diagnostics`), for each other path after `process_for_resolve` that
+    /// the two scenarios do not take, and for the panics of the steps.
     pub fn subdiagram_resolvable(
         &mut self,
         s: &mut Subdiagram,
@@ -77,7 +81,6 @@ impl<F: Application> System<F> {
         collect: bool,
         estimate: Option<&mut f64>,
     ) -> i32 {
-        let _ = estimate;
         s.diagnostic = true;
         s.params_374 = params.0[2];
         s.params_375 = params.0[0];
@@ -151,12 +154,114 @@ impl<F: Application> System<F> {
             params.0[3] = true;
         }
         let mut pre = self.pre_solve(s, params.0[4]);
-        let strategy = self.execute_pre_solve(&mut pre, s, &trial_cache);
-        let _ = strategy;
-        panic!(
-            "the trial path of resolvable (0xaca400): relax_dimensions (0x75f6a0) and matrix_rank (0x765090) come \
-             with task N.3"
-        )
+        let executed = self.execute_pre_solve(&mut pre, s, &trial_cache);
+        self.relax_dimensions(s);
+        let rank = self.subdiagram_matrix_rank(s, s.numerically_singular, i32::from(executed));
+        if executed {
+            self.restore_pre_solve(&mut pre, s);
+        }
+        // The modes 4 and 5 (manager globals +132) write 1 at +264, the sticky abort flag. These modes set "use
+        // best code", which stops the port above.
+        assert!(
+            !self.user_abort(false),
+            "tidy_up_for_abort (resolvable, 0xaca400) is not in the slice"
+        );
+        assert!(
+            rank.rank + rank.count == s.m,
+            "solve_constraints with the rank (resolvable, 0xaca400) comes with task N.4"
+        );
+        assert!(
+            !(s.fixed_components == 0 && s.flag_192 && rank.rank + rank.count + 2 >= s.n),
+            "globally_overconstrained (resolvable, 0xaca400) is not in the slice"
+        );
+        // LABEL_147 and LABEL_149.
+        if let Some(estimate) = estimate {
+            *estimate = rank.estimate;
+        }
+        s.state = 1;
+        self.calculate_if_internally_well_defined(s);
+        assert!(
+            !params.0[3],
+            "start_point_singularity_analysis (resolvable, 0xaca400) is not in the slice"
+        );
+        self.check_derivatives(s);
+        // LABEL_122, then LABEL_56 with a member.
+        self.resolvable_end(s)
+    }
+
+    /// The end of `resolvable` (0xaca400) from LABEL_26 to LABEL_52, with v21 = 1. The result is the state (+196).
+    /// O(n + m).
+    ///
+    /// 1. Each member gets slot 1928 (`reset_geometry_transform(false)`, 0x591810). A geometry also gets
+    ///    `apply_pgm_pre_transform` (0x845640), which needs the pre-transform at +352 of the geometry. The port has no
+    ///    such pre-transform.
+    /// 2. Each row from the head of the list +304 calls slot 400 (empty) and slot 368 (`update_bonds`, the dynamic
+    ///    root update of its d node).
+    /// 3. `reset_flags` (0xabb690) clears the record pointers of the nodes (g node +296, v node +136). The port keeps
+    ///    the records only in the subdiagram.
+    /// 4. `clear_transform_substitutions` (0xab97e0): `store_transform_substitutions` stored none.
+    /// 5. Each frozen fixed neighbour (+140 = 1) gets slot 1968, `unjiggle_for_subdiagram` (0x5919b0), which is empty.
+    /// 6. Each member with active dependees gets `safe_regenerate`. The slice has no dependee.
+    /// 7. In the states 1 and 3, each v record with the representative status 0 (the largest row status) gets bit 1
+    ///    of +228 ([`DNode::no_status`]). The other records call `partially_occ`, which changes nothing.
+    /// 8. `regenerate_required_parametrics` in the state 0 of `DCM2_apply_transforms`, and +177 becomes 0.
+    ///
+    /// # Panics
+    ///
+    /// For a member that reads the byte +372 in `reset_transform(false)` (a state of the bit set 0x2130 with the
+    /// g2 byte +136 clear), and for a member with active dependees.
+    pub fn resolvable_end(&mut self, s: &mut Subdiagram) -> i32 {
+        let state = self.globals.apply_state;
+        assert!(
+            !state.composes_with_slot_1() || self.globals.prepare_undone,
+            "the byte +372 of reset_transform(false) (0x5b3300) is not in the slice"
+        );
+        for r in &s.g {
+            self.reset_geometry_transform(r.node);
+        }
+        for row in s.rows.iter().rev() {
+            self.d_dynamic_root_update(row.d);
+        }
+        assert!(
+            s.g.iter().all(|r| !(4..=6).contains(&self.geometry(r.node).kind.0)),
+            "safe_regenerate (resolvable, 0xaca400) is not in the slice"
+        );
+        if s.state & !2 == 1 {
+            for v in &s.v {
+                if v.statuses.iter().copied().max().unwrap_or(0) == 0 {
+                    self.d_nodes[v.node].no_status = true;
+                }
+            }
+        }
+        self.regenerate_required_parametrics(s);
+        s.diagnostic = false;
+        s.state
+    }
+
+    /// `DCM2_subdiagram::calculate_if_internally_well_defined()` (0xaa8810): +361 becomes 1 if n plus the member
+    /// components of the fixed types 2 and 3 is m minus the rows of the type 22. O(n + m).
+    ///
+    /// `DCM2_dimension_row::type` (0x6cedb0) gives 1. The function does not clear +361.
+    pub fn calculate_if_internally_well_defined(&self, s: &mut Subdiagram) {
+        let free = s.g.iter().flat_map(|r| &r.fixed).filter(|&&t| t == 3 || t == 2).count();
+        let free = i32::try_from(free).unwrap_or(i32::MAX);
+        if s.n + free == s.m {
+            s.well_defined = true;
+        }
+    }
+
+    /// `DCM2_subdiagram::check_derivatives()` (0x2d9f80): the test of the derivatives with finite differences. O(1)
+    /// without option 1000530.
+    ///
+    /// # Panics
+    ///
+    /// With option 1000530 on: the test is not in the slice.
+    pub fn check_derivatives(&self, s: &Subdiagram) {
+        let _ = s;
+        assert!(
+            self.globals.options.get(CHECK_DERIVATIVES) == 0,
+            "check_derivatives (0x2d9f80) with option 1000530 is not in the slice"
+        );
     }
 
     /// `DCM2_subdiagram::quick_resolvable()` (0x769230): `quick_resolvable_parametric_offset_tree` (0x764070), else
@@ -413,33 +518,64 @@ mod tests {
         assert!(s.an_alias_parametric(l2));
     }
 
-    /// After `not_resolvable` and the abort test, `resolvable` estimates the size, does the steps and
-    /// `process_for_resolve`, and stops at the trial path.
+    /// After `not_resolvable` and the abort test, `resolvable` estimates the size, does the steps,
+    /// `process_for_resolve`, and the trial path. The rank of the solved state is 4 = m, thus the state is 1. The
+    /// end resets the transforms of the members, and the restore gives back the dimension values.
     #[test]
-    fn resolvable_does_the_steps_and_stops_at_the_trial_path() {
-        let (mut s, [_, l2, ..], _) = free_angle_lines();
+    fn resolvable_does_the_trial_path_and_gives_the_state_1() {
+        let (mut s, [_, l2, ..], d) = free_angle_lines();
+        let values: Vec<f64> = d.iter().map(|&x| s.d_nodes[x].data.value).collect();
         let mut sub = Subdiagram::new(l2, false);
         sub.state = 7;
         let mut params = SubResolvabilityParameters::global(true, false, false);
-        let stop = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            s.subdiagram_resolvable(&mut sub, &mut params, true, None)
-        }));
-        let text = stop
-            .expect_err("the trial path is open")
-            .downcast_ref::<&str>()
-            .map(ToString::to_string)
-            .unwrap_or_default();
-        assert!(text.contains("0x765090"), "{text}");
+        let mut estimate = f64::NAN;
+        assert_eq!(
+            s.subdiagram_resolvable(&mut sub, &mut params, true, Some(&mut estimate)),
+            1
+        );
+        assert!(estimate > 0.0 && estimate < 1.0, "{estimate}");
         assert!(sub.modified && !params.0[3]);
         assert_eq!(s.trial_rows, 4);
-        assert!(sub.diagnostic && !sub.flag_357);
+        assert!(!sub.diagnostic && !sub.flag_357 && sub.well_defined);
         assert_eq!((sub.n, sub.m, sub.side, sub.fixed_components), (4, 4, 4, 4));
         assert!(!s.quick_resolvable(&sub));
         assert_eq!((sub.params_374, sub.params_375), (params.0[2], params.0[0]));
         assert_eq!((sub.g.len(), sub.v.len(), sub.fixed.len()), (2, 4, 2));
         assert_eq!(sub.size.map(|size| size.size), Some(1.0));
         assert!(!sub.numerically_singular);
-        assert_eq!(sub.state, 0);
+        assert_eq!(sub.state, 1);
+        let k = s.globals.apply_state.slot();
+        for r in &sub.g {
+            let mut identity = s.geometry(r.node).slots.slots[k];
+            identity.set_identity();
+            assert_eq!(s.geometry(r.node).slots.slots[k], identity);
+        }
+        let after: Vec<f64> = d.iter().map(|&x| s.d_nodes[x].data.value).collect();
+        assert_eq!(after, values);
+        assert!(d.iter().all(|&x| !s.d_nodes[x].no_status));
+    }
+
+    /// In the states 1 and 3, the end of `resolvable` sets bit 1 of +228 for a v record with the representative
+    /// status 0. The well-defined test counts the components of the fixed types 2 and 3.
+    #[test]
+    fn the_end_of_resolvable_marks_the_records_with_the_status_0() {
+        let (mut s, [_, l2, ..], d) = free_angle_lines();
+        let mut sub = Subdiagram::new(l2, false);
+        sub.params_374 = true;
+        s.collect_members(&mut sub);
+        s.estimate_size(&mut sub);
+        assert!(s.process_for_resolve(&mut sub, false));
+        sub.v[0].statuses = vec![0];
+        sub.state = 3;
+        sub.diagnostic = true;
+        assert_eq!(s.resolvable_end(&mut sub), 3);
+        assert!(!sub.diagnostic && s.d_nodes[sub.v[0].node].no_status);
+        assert_eq!(d.iter().filter(|&&x| s.d_nodes[x].no_status).count(), 1);
+        sub.m = 5;
+        sub.g[0].fixed[0] = 3;
+        s.calculate_if_internally_well_defined(&mut sub);
+        assert!(sub.well_defined);
+        s.check_derivatives(&sub);
     }
 
     #[test]
