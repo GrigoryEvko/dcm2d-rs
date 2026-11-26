@@ -284,8 +284,9 @@ impl<F: Application> System<F> {
     /// `DCM2_d_node::satisfied(1, 0, 0)` (slot 107, 0x40f150) of a star d node of a midpoint (the types 47 and 48).
     /// O(1).
     ///
-    /// The equal derivative handler (+288) is null, and slot 122 (`is_a_minimum`) is the base. For the types 47 and
-    /// 48 the three geometries are slot 282 (`star_orig_gact`, 0x9cadf0), slot 283 (`star_orig_goth`, 0x9cae40), and
+    /// The equal derivative handler (+288) is null. If slot 122 (`is_a_minimum`) is not the base function and gives
+    /// `true`, the result is `true` at once (decompiled line 324). For the types 47 and 48 the three geometries are
+    /// slot 282 (`star_orig_gact`, 0x9cadf0), slot 283 (`star_orig_goth`, 0x9cae40), and
     /// slot 281 (`star_third_node`, 0x9cae90): the g nodes of the first bonds of the three star d nodes. Then
     /// [`geometries_midpoint`] with the linear resolution (manager globals +88). The result is the same for the three
     /// star d nodes of one star.
@@ -303,6 +304,9 @@ impl<F: Application> System<F> {
             matches!(self.d_nodes[d].kind.0, 47 | 48),
             "satisfied (0x40f150) of a star d node that is not of the types 47 and 48 comes with task B.4"
         );
+        if self.is_a_minimum(d) {
+            return true;
+        }
         let star = self
             .star_of_d(d)
             .expect("a star d node has its star at its second bond");
@@ -474,6 +478,10 @@ mod tests {
         let star = s.d_nodes[d].star.expect("the midpoint has its star");
         let ds = s.g_nodes[star].star.as_ref().expect("the star has its data").d_nodes;
         assert!(ds.iter().all(|x| !s.midstar_satisfied(x.expect("three star d nodes"))));
+        // Slot 122 (`is_a_minimum`, decompiled line 324) gives `true` at once.
+        let first = ds[0].expect("three star d nodes");
+        s.minimum_d_nodes.insert(first);
+        assert!(s.midstar_satisfied(first));
     }
 
     #[test]

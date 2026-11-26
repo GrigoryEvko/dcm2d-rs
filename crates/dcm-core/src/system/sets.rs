@@ -574,7 +574,10 @@ impl<F: Application> System<F> {
                 return 0;
             }
         }
-        // `a_minimum` (0x923b90) is false: slot 122 of a plain d node is `DCM2_v_node::is_a_minimum`.
+        // `a_minimum` (0x923b90): slot 122 of the d node of a bond of the util. The head of the set is not a point.
+        if self.util_a_minimum(u) && self.geometry(set).kind != GeometryKind::POINT {
+            return 0;
+        }
         // `coupled_constraints` is false in the port.
         if set != g && !alt {
             return 0;
@@ -585,6 +588,13 @@ impl<F: Application> System<F> {
         self.g_nodes[set].set_bond_type = kind;
         self.g_nodes[g].set_bond_type = kind;
         6
+    }
+
+    /// `DCM2_resolving_util::a_minimum()` (0x923b90): `true` if slot 122 (`is_a_minimum`) of the d node of a bond of
+    /// the util stack gives `true`. O(b) in the bonds of the util.
+    #[must_use]
+    pub(super) fn util_a_minimum(&self, u: &ResolvingUtil) -> bool {
+        u.bonds.iter().any(|&h| self.is_a_minimum(self.bonds[h].d_node))
     }
 }
 
@@ -755,6 +765,25 @@ mod tests {
         assert_eq!(m.s.resolvable_code(m.g[&1]), 4);
         let (code, _, alt) = m.s.resolvable_with(m.g[&1], true, false, true);
         assert_eq!((code, alt), (4, m.g[&1]));
+    }
+
+    /// `a_minimum` (0x923b90) of `resolvable_within_set` (0x9014c0): a minimum support of a set with a circle head
+    /// gives the code 0.
+    #[test]
+    fn a_minimum_support_stops_the_set_of_a_circle() {
+        let mut m = concentric_radius();
+        let c2 = m.g[&2];
+        let support = m.s.bonds[m.h[&(13, 2)]].d_node;
+        let mut u = m.s.resolving_util(c2);
+        assert_eq!(m.s.check_set_resolvable(c2, 0, &mut u, true), Some(c2));
+        assert!(!m.s.util_a_minimum(&u));
+        let mut fresh = m.s.resolving_util(c2);
+        assert_eq!(m.s.resolvable_within_set(c2, &mut fresh, true), 6);
+        m.s.minimum_d_nodes.insert(support);
+        assert!(m.s.util_a_minimum(&u));
+        let mut u = m.s.resolving_util(c2);
+        assert_eq!(m.s.resolvable_within_set(c2, &mut u, true), 0);
+        assert_eq!(m.s.g_nodes[c2].set_bond_type, 5);
     }
 
     /// The node resolve of the circle 2 of `o4_concentric_radius` makes a resolved set at the head of R, as the oracle

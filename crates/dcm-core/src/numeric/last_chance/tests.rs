@@ -75,6 +75,15 @@ fn the_first_collect_of_o4_stacks_the_root_and_its_fixed_supports_and_stops() {
 }
 
 #[test]
+#[should_panic(expected = "lc_stack_as_support of a minimum d node (the dword +88 of the argument) (0x66d580)")]
+fn the_collect_of_a_minimum_d_node_stops_with_a_named_panic() {
+    let (mut s, [.., c], [d1, _]) = o4();
+    s.minimum_d_nodes.insert(d1);
+    let mut lc = LastChance::new(c);
+    s.lc_collect(s.main, &mut lc);
+}
+
+#[test]
 fn execute_on_o4_gives_the_code_3_with_no_callback() {
     let (mut s, [.., c], _) = o4();
     let mut result = LcReturn {

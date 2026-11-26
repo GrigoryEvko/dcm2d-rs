@@ -855,7 +855,9 @@ impl<F: Application> System<F> {
     /// `DCM2_subdiagram::d_node_row(d, first, flag, flag)` (0xab1720) for the slice: the number of rows of a
     /// `DCM2_dimension_row`, that is `n_constraints` (+248). O(1).
     ///
-    /// `is_a_minimum` (slot 976) is the base, and the bit 4 of +296 is clear. A distance (case 0) goes to
+    /// If slot 976 (`is_a_minimum`) gives `true` and the d node has a row list, the row is a `DCM2_dimension_row`
+    /// with `n_constraints` rows (decompiled lines 110 to 128), thus the count is the same. Else the bit 4 of +296 is
+    /// clear. A distance (case 0) goes to
     /// `pp_on_l_row` or to the internal equal distance test, and the two give no row. A tangent (case 7) without
     /// `angular_tangent_required` and the default case (the angle, the concentric) make a dimension row.
     ///
