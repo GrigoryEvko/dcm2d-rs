@@ -52,7 +52,8 @@ pub struct Equation {
 /// `DCM2_equation_coefficient` at +72. Each field gives its offset in the coefficient object.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct Term {
-    /// The variable g node (the g node of the cf list +344 that holds the cf node)
+    /// The g node of the cf list (+344) that holds the cf node: a variable, or a geometry of a non-linear equation (a
+    /// g node term)
     pub variable: Id<GNode>,
     /// The application pointer of the coefficient (+8), the third argument of `equation_coefficient_value`
     pub app: AppPtr,
@@ -228,16 +229,16 @@ impl<F: Application> System<F> {
     /// 4. If the cf list (+344) of `g` has a cf node of `e`: `remove_reference` (slot 456, 0x458e00) and the erase of
     ///    the cf node (slot 168). The result is 0.
     /// 5. Else `DCM2_g_node::add_reference(e, ac, true)` (0x60e680): a type in the mask 0x800287F, and
-    ///    `can_i_add(g)` (slot 776, 0x458ac0) of `e`. A linear equation accepts only a variable. The new cf node goes
-    ///    to the head of the cf list of `g` and to the start of the stack of `e`, and its coefficient reads
-    ///    `equation_coefficient_value`.
+    ///    `can_i_add(g)` (slot 776, 0x458ac0) of `e`. A linear equation accepts only a variable, and a non-linear
+    ///    equation accepts each type of the mask. The new cf node goes to the head of the cf list of `g` and to the
+    ///    start of the stack of `e`, and the coefficient of a linear equation reads `equation_coefficient_value`. A
+    ///    non-linear equation makes no callback (measured in `e2_equation_g_node`).
     /// 6. `changed(e, CHANGED_UNTIL_RE_EVALUATE)` and slot 50 of `e` (`update_cache(true)`).
     /// 7. The manager: a result 0 pushes T and the partition of each part child of `g` on the repartition stack
     ///    (`set_requires_partitioning`, 0x6a6d70).
     ///
-    /// # Panics
-    ///
-    /// For a g node term of a non-linear equation (task B.2, non-linear equations).
+    /// The g node term of a geometry is a `DCM2_gcf_node` in the original. The port keeps it as a [`Term`] of the
+    /// geometry. Its solve stops in `DCM_re_evaluate` (refer to `System::stop_at_equation_solve`).
     pub fn add_term(&mut self, ac: AppPtr, e: Id<ENode>, g: Id<GNode>) -> i32 {
         let a = self.partition_of_e(e);
         let b = self.partition_of(g);
@@ -257,10 +258,12 @@ impl<F: Application> System<F> {
     /// [`Self::add_term`]. O(t) in the terms of `g` and `e`.
     fn partition_add_g_to_e(&mut self, p: Id<Partition>, ac: AppPtr, e: Id<ENode>, g: Id<GNode>) -> i32 {
         self.reset(p, true);
-        let old = self.g_nodes[g]
-            .public_variable
-            .as_ref()
-            .is_some_and(|data| data.equations.contains(&e));
+        // The cf list (+344) of a geometry that is not a variable holds the g node terms of the non-linear equations.
+        // The port finds them in the stack of `e`.
+        let old = match self.g_nodes[g].public_variable.as_ref() {
+            Some(data) => data.equations.contains(&e),
+            None => self.e_nodes[e].terms.iter().any(|term| term.variable == g),
+        };
         if old {
             self.remove_term(e, g);
             return 0;
@@ -272,10 +275,6 @@ impl<F: Application> System<F> {
         if !accepted_type || (linear && !variable) {
             return 0;
         }
-        assert!(
-            variable,
-            "a g node term of a non-linear equation (0x60e680) comes with task B.2 (non-linear equations)"
-        );
         self.e_nodes[e].terms.insert(
             0,
             Term {
@@ -287,7 +286,9 @@ impl<F: Application> System<F> {
                 passive: false,
             },
         );
-        self.public_variable_mut(g).equations.insert(0, e);
+        if variable {
+            self.public_variable_mut(g).equations.insert(0, e);
+        }
         self.update_term_cache(e, 0, true);
         self.changed_e(p, e, CHANGED_UNTIL_RE_EVALUATE);
         self.update_e_cache(e, true);
@@ -298,7 +299,9 @@ impl<F: Application> System<F> {
     /// node of `e` in the cf list of `v`. The other terms keep their sequence. O(t) in the terms.
     fn remove_term(&mut self, e: Id<ENode>, v: Id<GNode>) {
         self.e_nodes[e].terms.retain(|term| term.variable != v);
-        self.public_variable_mut(v).equations.retain(|&other| other != e);
+        if let Some(data) = self.g_nodes[v].public_variable.as_mut() {
+            data.equations.retain(|&other| other != e);
+        }
     }
 
     /// `DCM2_idimension_system::changed(e, longevity)` (0x65a7e0). O(1).
@@ -422,6 +425,24 @@ mod tests {
         let _ = s.app.take_log();
         assert_eq!(s.add_term(AppPtr::from_addr(5), e, g), 0);
         assert!(s.app.take_log().is_empty() && s.e_nodes[e].terms.is_empty());
+    }
+
+    #[test]
+    fn a_non_linear_equation_accepts_a_circle_with_no_callback_and_a_second_add_removes_it() {
+        let mut s = system();
+        s.app
+            .shapes
+            .insert(1, crate::system::test_app::Shape::Circle([0.0, 0.0], 1.0));
+        s.app.equations.insert(9, (1, 3.0));
+        let c = s.add_g(AppPtr::from_addr(1)).expect("a circle");
+        let e = s.add_equation(AppPtr::from_addr(9)).expect("a non-linear equation");
+        let _ = s.app.take_log();
+        assert_eq!(s.add_term(AppPtr::from_addr(5), e, c), 1);
+        assert!(s.app.take_log().is_empty());
+        assert_eq!(s.e_nodes[e].terms[0].variable, c);
+        assert_eq!(s.e_nodes[e].changed, CHANGED_UNTIL_RE_EVALUATE);
+        assert_eq!(s.add_term(AppPtr::from_addr(5), e, c), 0);
+        assert!(s.e_nodes[e].terms.is_empty());
     }
 
     #[test]

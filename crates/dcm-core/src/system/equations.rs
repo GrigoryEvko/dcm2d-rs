@@ -41,8 +41,14 @@ impl<F: Application> System<F> {
 
     /// Stop at the solve of `DCM_re_evaluate` (0x39ac10) for the paths of the equations that have no port: an
     /// inequality, and an equation with a g node term. A linear equation and a non-linear equation with variable terms
-    /// continue: the non-linear paths stop at their first use (for example the derivative of `calculate_s_index`,
-    /// 0x2d4eb0, or `DCM2_e_node::nl_required_value`, 0x45b7d0). O(e) in the e nodes.
+    /// continue: the paths of the non-linear solve that are not ported stop at their first use (for example the
+    /// finite difference of `DCM2_cf_node::derivative_value`, 0x2d4eb0). O(e) in the e nodes.
+    ///
+    /// The resolve stage of the geometry of a g node term is a rank test in a local subdiagram (measured with `gdb` in
+    /// `e2_equation_g_node`): `DCM2_g_node::mark_resolved`, `determine_resolve_level` (0x908a00),
+    /// `DCM2_local_subdiagram::mark_resolved`, `matrix_rank`, `DCM2_nl_equation_row::write_derivative` (0x70a700), and
+    /// the finite difference of the residual in `DCM2_cf_node::derivative_value` (two residual callbacks for each of
+    /// the six derivatives).
     ///
     /// # Panics
     ///
@@ -57,7 +63,11 @@ impl<F: Application> System<F> {
                 not_ported("the solve of an inequality", 0x45_b7d0, "B.2 (inequalities)");
             }
             if e.terms.iter().any(|t| !self.is_public_variable(t.variable)) {
-                not_ported("a g node term in the solve", 0x60_e680, "B.2 (non-linear equations)");
+                not_ported(
+                    "the rank test of a g node term in a local subdiagram (determine_resolve_level)",
+                    0x90_8a00,
+                    "N.3 (local subdiagrams) and B.2 (the finite difference of a non-linear term)",
+                );
             }
         }
     }
