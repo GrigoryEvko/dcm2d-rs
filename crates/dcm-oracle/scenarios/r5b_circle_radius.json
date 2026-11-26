@@ -1,0 +1,19 @@
+{
+  "name": "r5b_circle_radius",
+  "description": "R5B: a free circle with a radius only. A separate fixed point 2 and a free point 3 with a distance give a move (task S.3, the under-defined bits).",
+  "geometry": [
+    { "id": 1, "circle": { "center": [1.0, 2.0], "radius": 3.0 } },
+    { "id": 2, "point": [5.0, 0.0] },
+    { "id": 3, "point": [7.0, 0.0] }
+  ],
+  "dimensions": [
+    { "id": 10, "type": "DCM_RADIUS", "value": 2.5, "geometry": [1] },
+    { "id": 11, "type": "DCM_DISTANCE", "value": 1.0, "geometry": [2, 3] }
+  ],
+  "steps": [
+    { "op": "add_all" },
+    { "op": "fix", "id": 2 },
+    { "op": "re_evaluate" },
+    { "op": "evaluate" }
+  ]
+}
