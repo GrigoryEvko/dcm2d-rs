@@ -919,8 +919,6 @@ mod tests {
             incremental: false,
             status_only: false,
         };
-        // The compute of a solve runs in the state 4.
-        m.s.globals.apply_state = crate::model::view::ApplyState(4);
         assert!(m.s.resolved_set_compute(set, &args));
         assert_eq!(m.s.geometry(c1).slots.slots, m.s.geometry(c2).slots.slots);
         let GeometryValue::Circle { centre, .. } = m.s.value_in_view(c2) else {
@@ -936,6 +934,37 @@ mod tests {
             let d = (moved - d3u::geom::Vec2::new(point[0], point[1])).length();
             assert!((d - 4.5).abs() < 1.0e-9, "the distance of the centre is {d}");
         }
+    }
+
+    /// A compute with the incremental argument marks the set, because T is not the identity. A stack of four bonds
+    /// gives the set type 0: the resolve of the set fails, and `resolve_set` erases the set.
+    #[test]
+    fn the_incremental_compute_marks_the_set_and_a_failed_resolve_erases_it() {
+        let incremental = crate::system::drag_compute::G_INCREMENTAL;
+        let mut m = concentric_radius();
+        let (c2, main) = (m.g[&2], m.s.main);
+        let unknown = m.s.partitions[main].unknown;
+        assert!(m.s.resolve_node(main, c2, unknown));
+        let resolved = m.s.partitions[main].resolved;
+        let set = m.s.g_lists[resolved].head().expect("the set");
+        let args = crate::compute::ComputeArgs {
+            normal_pass: true,
+            transform_propagation: false,
+            incremental: true,
+            status_only: false,
+        };
+        assert!(m.s.resolved_set_compute(set, &args));
+        assert_eq!(m.s.g_nodes[set].flags & incremental, incremental);
+        let mut m = concentric_radius();
+        let before = crate::model::list::nodes_of(&m.s.g_nodes, &m.s.g_lists, resolved);
+        let count = m.s.g_nodes.iter().count();
+        let stack = [m.h[&(13, 2)], m.h[&(10, 2)], m.h[&(10, 1)], m.h[&(13, 3)]];
+        assert!(!m.s.resolve_set(main, c2, &stack, unknown));
+        assert_eq!(
+            crate::model::list::nodes_of(&m.s.g_nodes, &m.s.g_lists, resolved),
+            before
+        );
+        assert_eq!(m.s.g_nodes.iter().count(), count);
     }
 
     /// The failure statuses of a set: slot 70 with a status that is not 16 does not change the set. Slot 71 with the

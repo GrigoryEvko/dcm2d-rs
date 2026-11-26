@@ -605,6 +605,13 @@ impl<F: Application> System<F> {
     /// 3. If L > |a − b| (`comisd` with `jbe` at 0x2f9464): `p.then_translate((10.0·L)·d)`, with d the direction of
     ///    the line (slot 52 with `(true, true)`).
     fn point_on_line_correction(&self, h: Id<Bond>, p: &mut Transform2d) {
+        // Slot 58 of a resolved set (0x9136c0) gives 5. Then the test at 0x2f94e8 runs.
+        if let Some(o) = self.g_nodes[self.partner(h)].computing_object {
+            assert!(
+                self.g_nodes[o].set.is_none(),
+                "the computing object type 5 of a set in support_propagation_transform (0x2f94e8) comes with task B.5"
+            );
+        }
         let state = self.globals.apply_state;
         let me = self.bonds[h].g_node;
         let coincident = self.d_nodes[self.bonds[h].d_node].kind == ConstraintKind::COINCIDENT;

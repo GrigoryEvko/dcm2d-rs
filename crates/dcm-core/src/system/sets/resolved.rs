@@ -535,9 +535,11 @@ impl<F: Application> System<F> {
     /// `DCM2_resolved_set::mark_internal_incremental()` (0x913140). O(n b) in the supports and the bonds of their
     /// members.
     ///
-    /// The member of each support gets `mark_incremental` if it is a geometry with bit 0 of +372 (`flag(0)`), and one
-    /// of its active bonds (the first n of the list +168) is a set bond of the kind with a partner that is a geometry
-    /// and has no bit 0 of +372.
+    /// The member of each support gets `mark_incremental` if these conditions are true:
+    ///
+    /// - The member is a geometry with bit 0 of +372 (`flag(0)`).
+    /// - One of its active bonds (the first n of the list +168) is a set bond of the kind.
+    /// - The partner of that bond is a geometry with no bit 0 of +372.
     ///
     /// # Panics
     ///
@@ -665,8 +667,20 @@ impl<F: Application> System<F> {
     /// The member of each support, in the array +528, gets slot 70 (`set_not_consistent(s)`), and the support goes on
     /// a stack. Then `not_consistent_propagation(stack, s)` (0x5fcce0) runs with the set as `this`. The stack from the
     /// top holds the supports in the opposite sequence.
+    ///
+    /// # Panics
+    ///
+    /// For two or three supports: `not_consistent_propagation` gives the set to `chain_ends` and `rigid_support` as
+    /// `this`, and the port of these functions does not read `this` (task B.5).
     pub fn set_not_consistent_supports(&mut self, set: Id<GNode>, s: i32) {
         let supports = self.set_data(set).supports.clone();
+        if matches!(supports.len(), 2 | 3) {
+            not_in_slice(
+                "not_consistent_propagation of a set with two or three supports",
+                0x5f_cce0,
+                "B.5",
+            );
+        }
         for &h in &supports {
             let member = self.bonds[h].g_node;
             self.set_not_consistent(member, s);
