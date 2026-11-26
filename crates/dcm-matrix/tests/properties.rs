@@ -1,8 +1,10 @@
 //! Property tests of the solvers on random well-conditioned systems.
 //!
-//! The tests do not compare bits with the original. They make sure that each solver gives a small
-//! residual, that the three paths of a wide system give the same minimum-norm solution, and that the
-//! two products `A A^T` agree bit for bit on finite values.
+//! The tests do not compare bits with the original. They make sure of these properties:
+//!
+//! - Each solver gives a small residual.
+//! - The three paths of a wide system give the same minimum-norm solution.
+//! - The two products `A A^T` agree bit for bit on finite values.
 
 use dcm_matrix::sparse::{CholeskyStatus, SparseCholeskyFactor, SparseCol, solve_sparse_linear_system};
 use dcm_matrix::svd::{form_nr_svd, solve_degenerate_linear};

@@ -82,7 +82,9 @@ pub const DEFAULT_LAPACK_CUTOFF: usize = 100;
 pub enum SolverPath {
     /// The internal dense solvers: LU, or the minimum-norm normal equations.
     InternalDense,
-    /// The internal sparse solver: the Cholesky factorisation of `A A^T`, then a dense LU if it fails.
+    /// The internal sparse solver. A square matrix goes to the dense LU. Another matrix goes to the
+    /// Cholesky factorisation of `A A^T`. If a pivot is negative, a dense LU of `A A^T` follows. If a
+    /// pivot is too small, the solve fails.
     InternalSparse,
     /// The LAPACK routines of the application.
     Lapack,

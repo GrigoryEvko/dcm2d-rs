@@ -348,8 +348,8 @@ fn elimination_tree(a: &SparseCol) -> Vec<Option<usize>> {
     parent
 }
 
-/// Return the postorder of a forest: a depth-first search from each root, with the roots and the
-/// children of each node in sequence from the smallest to the largest. O(n).
+/// Return the postorder of a forest, from a depth-first search. The search starts at each root and
+/// goes to the children of each node, from the smallest index to the largest. O(n).
 fn postorder(parent: &[Option<usize>]) -> Vec<usize> {
     let n = parent.len();
     let mut head = vec![None; n];
@@ -751,7 +751,8 @@ pub struct SparseOutcome {
 /// - A square matrix goes to [`solve_nxn`] with the matrix in row order.
 /// - Another matrix goes to [`solve_sparse_linear_system_using_cholesky`] without column scales. If
 ///   that solve fails with a negative pivot, the function makes the dense symmetric matrix from the
-///   upper triangle of `A A^T`, solves it with [`solve_nxn`], and writes `x = A^T y`.
+///   upper triangle of `A A^T`. Then it solves that matrix with [`solve_nxn`], and writes `x = A^T y`.
+///   If the solve fails with a small pivot, the function fails.
 ///
 /// The function reads `b[..rows]` and writes `x[..cols]`. If the solve fails, it does not change `x`.
 ///
@@ -1008,8 +1009,8 @@ mod tests {
 
     #[test]
     fn a_rank_deficient_system_fails() {
-        // Two equal rows: A A^T is singular. The last pivot is a rounding error, thus the Cholesky
-        // solve fails with a small or a negative pivot, and the LU of A A^T then fails too.
+        // Two equal rows: A A^T is singular, and the last pivot is a rounding error. Thus the Cholesky
+        // solve fails with a small or a negative pivot. The LU of A A^T also fails.
         let a = Matrix::from_row_major(2, 3, &[1.0, 2.0, 3.0, 1.0, 2.0, 3.0]);
         let mut x = [9.0; 3];
         let outcome = solve_sparse_linear_system(&a, &[1.0, 1.0], &mut x, None, None);

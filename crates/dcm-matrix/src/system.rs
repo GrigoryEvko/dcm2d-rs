@@ -134,7 +134,8 @@ impl PluFactors {
 /// 2. At step `k`, the search for the pivot compares `|a_rk| / scale_r` with the best value. **The
 ///    original stores `|a_rk|` as the best value, not the ratio.** This port keeps that behaviour.
 /// 3. The matrix is singular if the scale of the pivot row is less than 10ε, or if 10ε times that
-///    scale is not less than `|pivot|`, or if no row is more than -1.0 (only possible with a NaN).
+///    scale is not less than `|pivot|`. It is also singular if no ratio is more than -1.0, which
+///    occurs only with a NaN.
 /// 4. For the last pivot `d` with the row scale `s`, the matrix is singular if `s < 10ε`, or if
 ///    `-10ε s <= d <= 10ε s`. A NaN in `d` does not cause a singular matrix.
 ///
@@ -286,9 +287,9 @@ impl LuSolver {
 
     /// Factorise the matrix in place: `lu_solver::initialise` (0x6bc4c0). O(n³).
     ///
-    /// The function fails if the largest absolute value of a row is less than [`TINY`], or if the
-    /// absolute value of a pivot is less than [`TINY`]. Numerical Recipes replaces a zero pivot. The
-    /// original fails. If the pivot test has a tie, the last row wins. A matrix with no rows gives success.
+    /// The function fails if the largest absolute value of a row, or the absolute value of a pivot, is
+    /// less than [`TINY`]. Numerical Recipes replaces a zero pivot, but the original fails. If the
+    /// pivot test has a tie, the last row wins. A matrix with no rows gives success.
     #[must_use]
     pub fn initialise(&mut self) -> bool {
         let n = self.lu.rows();
@@ -443,6 +444,9 @@ mod tests {
         assert_eq!(x, [9.0, 9.0]);
         // A determinant of exactly 10ε passes: det(S) * s with s = 1.
         assert!(solve_2x2(&[1.0, 0.0, 0.0, EPS10], &[1.0, 1.0], &mut x));
+        // A scale of exactly 10ε passes too. Then S = I, and the determinant is 1 * 10ε.
+        assert!(solve_2x2(&[EPS10, 0.0, 0.0, EPS10], &[1.0, -2.0], &mut x));
+        assert_eq!(x, [-1.0 / EPS10, 2.0 / EPS10]);
         // A NaN in the matrix is ignored by the scale, and the NaN determinant passes the test.
         assert!(solve_2x2(&[f64::NAN, 0.0, 0.0, 1.0], &[1.0, 1.0], &mut x));
         assert!(x[0].is_nan());
@@ -504,6 +508,18 @@ mod tests {
         assert_eq!(factors.lu()[3], 2.0 * EPS10);
         // A NaN fails the test of the largest scale, because the scale ignores it.
         assert!(plu_factorise(1, &[f64::NAN]).is_none());
+    }
+
+    #[test]
+    fn plu_pivot_tests_apply_at_each_step() {
+        // A = [[1, 1, 0], [1, 1 + δ, 0], [0, 0, 1]]. Step 0 leaves the pivot δ at step 1, with the
+        // row scale 1 + δ. The matrix is singular if 10ε (1 + δ) >= δ.
+        let at_limit = [1.0, 1.0, 0.0, 1.0, 1.0 + EPS10, 0.0, 0.0, 0.0, 1.0];
+        assert!(plu_factorise(3, &at_limit).is_none());
+        let above = [1.0, 1.0, 0.0, 1.0, 1.0 + 2.0 * EPS10, 0.0, 0.0, 0.0, 1.0];
+        let factors = plu_factorise(3, &above).unwrap();
+        assert_eq!(factors.pivots(), &[0, 1, 2]);
+        assert_eq!(factors.lu()[4], 2.0 * EPS10);
     }
 
     #[test]

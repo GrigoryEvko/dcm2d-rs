@@ -429,8 +429,9 @@ pub fn solve_general_linear_from_nr_svd(u: &Matrix, w: &[f64], v: &Matrix, b: &[
 /// 1. The gap limit is `largest * 500`, then `* 100` if `rows <= 4`.
 /// 2. The index starts at `rows - 1`. The scan goes from the smallest value up. At index `i`, `previous`
 ///    is `sorted[i + 1]`, or 0.0 for the last index.
-/// 3. If `previous` is less than the angular resolution, the index becomes `i`. If not, the index
-///    becomes `i` if `sorted[i] / previous` is more than the gap limit and `previous < 1`.
+/// 3. If the angular resolution is more than `previous`, the index becomes `i`. If not, the index
+///    becomes `i` if `sorted[i] / previous` is more than the gap limit and `previous < 1`. A NaN goes
+///    to the gap test (`comisd` and `jbe` at 0x6820f9).
 /// 4. The scan stops after the test at an index with `previous > 1`.
 ///
 /// Because `previous` starts at 0.0, the first test always sets the index to `cols - 1` for a positive
@@ -446,11 +447,7 @@ pub fn truncation_index(sorted: &[f64], rows: usize, largest: f64, angular_resol
     let mut index = rows.checked_sub(1);
     let mut previous = 0.0;
     for i in (0..sorted.len()).rev() {
-        if angular_resolution <= previous {
-            if sorted[i] / previous > gap_limit && previous < 1.0 {
-                index = Some(i);
-            }
-        } else {
+        if angular_resolution > previous || (sorted[i] / previous > gap_limit && previous < 1.0) {
             index = Some(i);
         }
         if previous > 1.0 {
@@ -465,15 +462,16 @@ pub fn truncation_index(sorted: &[f64], rows: usize, largest: f64, angular_resol
 ///
 /// - `angular_resolution` is the value at byte 96 of `DCM2_manager_globals`, and `zero_tolerance` is the
 ///   value at byte 104 (10ε).
-/// - The function fails if `max |J_ij|` is less than `zero_tolerance`, or if the decomposition fails.
+/// - The function fails if `zero_tolerance` is more than `max |J_ij|`, or if the decomposition fails.
+///   A NaN tolerance does not cause a failure (`jbe` at 0x681edb).
 /// - It makes `J` a `max(rows, cols) x cols` matrix with zero rows, and calls [`form_nr_svd`].
 /// - It sorts a copy of the singular values from the largest to the smallest. It fails if the largest
 ///   value is less than the angular resolution.
 /// - It sets each singular value less than `0.99 * sorted[c]` to 0.0, with `c` from [`truncation_index`].
 ///   Then it calls [`solve_general_linear_from_nr_svd`].
 ///
-/// If `J` has fewer rows than columns, `U` has `cols` rows, and the original reads `b` up to `cols`
-/// values, past the end of a vector of `rows` values. This function reads the values of `b` that are
+/// If `J` has fewer rows than columns, `U` has `cols` rows. Then the original reads `cols` values of
+/// `b`, past the end of a vector of `rows` values. This function reads the values of `b` that are
 /// present, and uses 0.0 for the others. If the function fails, it does not change `x`.
 ///
 /// The result tells if the decomposition used LAPACK. The maths adapter of the original then sets the
@@ -507,9 +505,7 @@ pub fn solve_degenerate_linear(
         }
     }
     let largest = j.max_absolute_value();
-    // A NaN tolerance fails, as in the original.
-    let large_enough = zero_tolerance <= largest;
-    if !large_enough || n == 0 {
+    if zero_tolerance > largest || n == 0 {
         return SolveOutcome::default();
     }
     let mut w = vec![0.0; n];
@@ -626,6 +622,16 @@ mod tests {
     }
 
     #[test]
+    fn a_householder_step_needs_a_scale_more_than_tiny() {
+        // For [1, s], the row step of i = 0 has the scale |s| after the column step. With s = 1e-30,
+        // the original skips the row step, thus V stays I before the sign change of column 0.
+        let (_, _, skipped) = decompose(&Matrix::from_row_major(1, 2, &[1.0, TINY]));
+        assert_eq!(skipped.get(1, 1), Some(1.0));
+        let (_, _, applied) = decompose(&Matrix::from_row_major(1, 2, &[1.0, 2.0 * TINY]));
+        assert!(applied.get(1, 1).unwrap() < 0.0, "{applied:?}");
+    }
+
+    #[test]
     fn the_svd_solve_inverts_a_full_rank_matrix() {
         let a = Matrix::from_row_major(3, 3, &[2.0, 1.0, 1.0, 4.0, -6.0, 0.0, -2.0, 7.0, 2.0]);
         let (u, w, v) = decompose(&a);
@@ -672,6 +678,41 @@ mod tests {
         assert_eq!(truncation_index(&[100.0, 2.0, 1e-9], 5, 100.0, 1e-10), Some(1));
         // The scan stops at index 1 (previous = 1.2), thus it does no test of the gap 1e12 / 1.5 at index 0.
         assert_eq!(truncation_index(&[1e12, 1.5, 1.2], 5, 1.0, 1e-10), Some(2));
+    }
+
+    #[test]
+    fn the_rank_rule_boundaries_are_strict() {
+        // previous = 1.0 does not stop the scan, but the next value up does.
+        assert_eq!(truncation_index(&[3.0, 1.5, 1.0, 0.5], 5, 1.0, 2.0), Some(0));
+        let above_one = 1.0 + f64::EPSILON;
+        assert_eq!(truncation_index(&[3.0, 1.5, above_one, 0.5], 5, 1.0, 2.0), Some(1));
+        // A ratio equal to the gap limit 500 is not a cut.
+        assert_eq!(truncation_index(&[250.0, 0.5], 5, 1.0, 1e-10), Some(1));
+        assert_eq!(truncation_index(&[251.0, 0.5], 5, 1.0, 1e-10), Some(0));
+        // A resolution equal to previous goes to the gap test (here no cut), not to the cut below it.
+        assert_eq!(truncation_index(&[1.0, 1e-8], 5, 1e6, 1e-8), Some(1));
+        assert_eq!(truncation_index(&[1.0, 1e-8], 5, 1e6, 2e-8), Some(0));
+        // A NaN resolution goes to the gap test: 1 / 0.5 is not a gap.
+        assert_eq!(truncation_index(&[1.0, 0.5], 5, 1.0, f64::NAN), Some(1));
+    }
+
+    #[test]
+    fn a_value_equal_to_the_limit_stays() {
+        // J = diag(1, w). With the resolution 0.995, the cut index is 0 and the limit is 0.99 * 1.
+        let mut x = [0.0; 2];
+        let equal = Matrix::from_row_major(2, 2, &[1.0, 0.0, 0.0, 0.99]);
+        assert!(solve_degenerate_linear(&equal, &[-1.0, -1.0], &mut x, 0.995, ZERO_TOLERANCE, None, None).solved);
+        assert!((x[0] - 1.0).abs() < 1e-15 && (x[1] - 1.0 / 0.99).abs() < 1e-15, "{x:?}");
+        let below = Matrix::from_row_major(2, 2, &[1.0, 0.0, 0.0, f64::from_bits(0.99_f64.to_bits() - 1)]);
+        assert!(solve_degenerate_linear(&below, &[-1.0, -1.0], &mut x, 0.995, ZERO_TOLERANCE, None, None).solved);
+        assert!((x[0] - 1.0).abs() < 1e-15 && x[1] == 0.0, "{x:?}");
+    }
+
+    #[test]
+    fn a_nan_tolerance_does_not_stop_the_degenerate_solve() {
+        let mut x = [0.0; 2];
+        let j = Matrix::from_row_major(2, 2, &[1.0, 0.0, 0.0, 1.0]);
+        assert!(solve_degenerate_linear(&j, &[-1.0, -1.0], &mut x, 1e-10, f64::NAN, None, None).solved);
     }
 
     #[test]
