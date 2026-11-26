@@ -17,6 +17,7 @@ pub fn distance_to_point(p: Vec2, g: GeometryValue) -> Option<f64> {
         GeometryValue::Line { point, direction } => Some((p - point).cross(direction.normalised()).abs()),
         GeometryValue::Circle { centre, radius } => Some(((p - centre).length() - radius).abs()),
         GeometryValue::Point { .. } => None,
+        GeometryValue::Pattern { .. } => panic!("the distance to a pattern geometry comes with task B.4"),
     }
 }
 

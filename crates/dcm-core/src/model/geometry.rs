@@ -35,4 +35,15 @@ pub enum GeometryValue {
         /// The radius
         radius: f64,
     },
+    /// A linear pattern (the type 16) or a circular pattern (the type 17): the internal fields of `DCM2_pattern`.
+    /// The application gives no value: the start value comes from `pattern_start_value`, and the axis from the
+    /// reference.
+    Pattern {
+        /// The axis (+408): the direction of a linear pattern, or the centre of a circular pattern
+        axis: Vec2,
+        /// The value of the pattern (+392): the step
+        value: f64,
+        /// The sense (slot 96, `pattern_sense`): +424 of a circular pattern, and 1 for a linear pattern
+        sense: i32,
+    },
 }
