@@ -216,13 +216,13 @@ mod tests {
         assert_eq!(after.len(), 2);
         // Two reversals: the list keeps its order.
         assert_eq!(after, before);
-        // The free nodes reach `resolvable`, which stops at `regenerate_required_parametrics`.
+        // The free nodes reach `resolvable`, which stops at `process_for_resolve`.
         let stop = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| s.resolve_all_numerically(main, true)));
         let text = stop
-            .expect_err("regenerate_required_parametrics is open")
+            .expect_err("process_for_resolve is open")
             .downcast_ref::<&str>()
             .map(ToString::to_string)
             .unwrap_or_default();
-        assert!(text.contains("0xab8ec0"), "{text}");
+        assert!(text.contains("0xac7e40"), "{text}");
     }
 }

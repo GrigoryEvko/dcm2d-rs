@@ -9,7 +9,7 @@ use crate::model::arena::Id;
 use crate::model::kinds::{ConstraintKind, GeometryKind};
 use crate::system::System;
 use crate::system::edit::status_slot;
-use crate::system::nodes::{DNode, GNode};
+use crate::system::nodes::{DNode, FixedState, GNode};
 
 /// The internal status 2 of a node (`DCM2_s_node::status`): `not_resolvable` stops at a member or a v record with it.
 const STATUS_2: i32 = 2;
@@ -19,6 +19,12 @@ const NOT_GEOMETRY_BITS: u32 = 0x0A70_3800;
 
 /// The type bits of a set (0x4000380).
 const SET_TYPE_BITS: u32 = 0x0400_0380;
+
+/// The bit 4 of the flag word +488 of a g node: `numerically_singular` (0x5e69d0) is true.
+const NUMERICALLY_SINGULAR_FLAG: u32 = 0x10;
+
+/// The geometry type 3 (an ellipse): `numerically_singular` compares its radii.
+const ELLIPSE: GeometryKind = GeometryKind(3);
 
 /// The geometry type 12: `not_resolvable` asks `has_non_rigid_rnode` (0xab3f80) for a coincident with an end of this
 /// type.
@@ -38,19 +44,23 @@ impl<F: Application> System<F> {
     /// 3. Clear +357. Set +372 if a v record is a linear inequality (`contains_linear_inequalities_in_v_array`). The
     ///    slice has no inequality.
     /// 4. If `not_resolvable` is true, or the abort test of the application (option 10040) is true, the result is 0.
+    /// 5. `regenerate_required_parametrics`, `estimate_size`, `re_order_nodes`, and `store_transform_substitutions`.
+    /// 6. Set +144 if a member is `numerically_singular`. Write 0 into the state (+196). `move_help_points(true)` and
+    ///    `always_solve`.
     ///
     /// The function writes `estimate` and the parameter byte 3 on the trial path. The caller `seek_numerical` gives a
     /// local double as `estimate`. `None` is the null pointer of the original.
     ///
-    /// The measured path of the two numeric scenarios continues: `estimate_size`, `re_order_nodes`,
-    /// `process_for_resolve`, and with n = m = 4 and +374 set, `quick_resolvable` is false. Then the trial path (a state
-    /// cache, `jiggle_and_restart(1.0)`, the pre-solve, and `matrix_rank`) adds m to the counter at +2368 of the object
-    /// at +2696 of the system (`tests/subdiagram.rs` of `dcm-oracle`).
+    /// The measured path of the two numeric scenarios continues: `process_for_resolve`, and with n = m = 4 and +374
+    /// set, `quick_resolvable` is false. Then the trial path (a state cache, `jiggle_and_restart(1.0)`, the pre-solve,
+    /// and `matrix_rank`) adds m to the counter at +2368 of the object at +2696 of the system (`tests/subdiagram.rs`
+    /// of `dcm-oracle`). The pre-solve (`DCM2_subdiagram_pre_solve::execute`, 0x871360) can call `solve_constraints`,
+    /// and only the Newton classes call `initialise_accuracies` (0x75cae0).
     ///
     /// # Panics
     ///
-    /// At `DCM2_subdiagram::regenerate_required_parametrics` (0xab8ec0), which comes with task N.3, and for the panics
-    /// of `collect_members`, `process_members`, and `not_resolvable`.
+    /// At `DCM2_subdiagram::process_for_resolve` (0xac7e40), which comes with task N.3, if `always_solve` is false and
+    /// the parameter byte 1 is clear, and for the panics of the steps.
     pub fn subdiagram_resolvable(
         &mut self,
         s: &mut Subdiagram,
@@ -72,7 +82,124 @@ impl<F: Application> System<F> {
             s.diagnostic = false;
             return 0;
         }
-        panic!("DCM2_subdiagram::regenerate_required_parametrics (0xab8ec0) comes with task N.3")
+        self.regenerate_required_parametrics(s);
+        self.estimate_size(s);
+        s.re_order_nodes();
+        self.store_transform_substitutions(s);
+        // Slot 1808 (`set_set_status`) of each member of the types 7 to 9.
+        assert!(
+            s.g.iter()
+                .all(|r| !(7..=9).contains(&self.g_nodes[r.node].geometry.kind.0)),
+            "set_set_status of a member (resolvable, 0xaca400) is not in the slice"
+        );
+        if s.g.iter().any(|r| self.numerically_singular(r.node, s)) {
+            s.numerically_singular = true;
+        }
+        // Slot 1960 (`jiggle_for_subdiagram(i)`, 0x5919a0) of each frozen fixed neighbour.
+        assert!(
+            s.fixed.iter().all(|r| self.g_nodes[r.node].fixed != FixedState::FROZEN),
+            "jiggle_for_subdiagram of a frozen neighbour (resolvable, 0xaca400) is not in the slice"
+        );
+        s.state = 0;
+        self.move_help_points(s, true);
+        let always = self.always_solve(s);
+        assert!(
+            always || params.0[1],
+            "the path of resolvable (0xaca400) without process_for_resolve comes with task N.3"
+        );
+        panic!("DCM2_subdiagram::process_for_resolve (0xac7e40) comes with task N.3")
+    }
+
+    /// `DCM2_subdiagram::regenerate_required_parametrics()` (0xab8ec0): each fixed neighbour that is a regenerated
+    /// parametric (`a_regenerated_parametric`, the types 4 to 6) regenerates if a node of its dependees is dragged
+    /// directly. O(n) in the fixed neighbours.
+    ///
+    /// # Panics
+    ///
+    /// For a fixed neighbour of the types 4 to 6, which the slice does not have.
+    pub fn regenerate_required_parametrics(&self, s: &Subdiagram) {
+        assert!(
+            s.fixed
+                .iter()
+                .all(|r| !(4..=6).contains(&self.g_nodes[r.node].geometry.kind.0)),
+            "regenerate_required_parametrics (0xab8ec0) of a regenerated parametric is not in the slice"
+        );
+    }
+
+    /// `DCM2_subdiagram::store_transform_substitutions()` (0xab9630). O(n) in the records.
+    ///
+    /// 1. A member with an active constraint frame (`n_active_cf` > 0) that is not its own original (slot 496) goes to
+    ///    `add_transform_substitution`. The slice has no constraint frame.
+    /// 2. Each v record that is an e node (slot 32) gets `verify_transform_substitutions`.
+    /// 3. `create_pcf_nodes` (0xab8ff0) makes the pcf nodes of the e nodes.
+    ///
+    /// Slot 32 of each d node of the slice is `DCM2_v_node::an_e_node` (0xb85870). It is false, because slot 560 of
+    /// the d node is the base `actual_d_node` (0xb85430). Thus the steps 2 and 3 do nothing.
+    pub fn store_transform_substitutions(&self, s: &Subdiagram) {
+        let _ = s;
+    }
+
+    /// `DCM2_g_node::numerically_singular(subdiagram)` (0x5e69d0): the bit 4 of the flag word +488 is set, or the
+    /// node is an ellipse (type 3) with near-equal radii or a radius below 0.004 S. O(1).
+    ///
+    /// # Panics
+    ///
+    /// For an ellipse, which the slice does not have.
+    #[must_use]
+    pub fn numerically_singular(&self, g: Id<GNode>, s: &Subdiagram) -> bool {
+        let _ = s;
+        if self.g_nodes[g].flags & NUMERICALLY_SINGULAR_FLAG != 0 {
+            return true;
+        }
+        assert!(
+            self.g_nodes[g].geometry.kind != ELLIPSE,
+            "numerically_singular (0x5e69d0) of an ellipse is not in the slice"
+        );
+        false
+    }
+
+    /// `DCM2_subdiagram::move_help_points(flag)` (0x75bca0): each member and each fixed neighbour of the type 4 goes
+    /// to `move_help_points(g, flag)` (0x75bbc0). The result is the result of the last such call that is true, else
+    /// `false`. O(n) in the records.
+    ///
+    /// # Panics
+    ///
+    /// For a record of the type 4, which the slice does not have.
+    pub fn move_help_points(&self, s: &Subdiagram, flag: bool) -> bool {
+        let _ = flag;
+        assert!(
+            s.g.iter()
+                .chain(&s.fixed)
+                .all(|r| self.g_nodes[r.node].geometry.kind.0 != 4),
+            "move_help_points (0x75bbc0) of a geometry of the type 4 is not in the slice"
+        );
+        false
+    }
+
+    /// `DCM2_subdiagram::always_solve()` (0xab83a0): `true` if the subdiagram must go to the solver. O(n) in the v
+    /// records.
+    ///
+    /// For each v record: an e node (slot 32) makes the result `true`. For a d node (slot 24), the types 40 to 42 and
+    /// 48 make the result `true`. A distance (type 0) that is an internal equal dimension (+288) or a minimum also
+    /// makes it `true`. So does an end of the d node that is an alias parametric, or a dragged first end with the
+    /// second end as its drag partner. Last, a row with the status 0 makes the result `true`.
+    ///
+    /// The slice has no e node, no equal dimension (+288 is null), no drag, and slot 976 is the base `is_a_minimum`.
+    #[must_use]
+    pub fn always_solve(&self, s: &Subdiagram) -> bool {
+        for r in &s.v {
+            let kind = self.d_nodes[r.node].kind.0;
+            if kind == 48 || (40..=42).contains(&kind) {
+                return true;
+            }
+            if self.d_ends(r.node).iter().any(|&g| self.an_alias_parametric(g)) {
+                return true;
+            }
+            if r.any_status_equal(0) {
+                return true;
+            }
+        }
+        false
     }
 
     /// `DCM2_subdiagram::not_resolvable()` (0xab9bb0): `true` if the subdiagram cannot go to the numeric solver. O(n)
@@ -220,24 +347,61 @@ mod tests {
         assert!(s.an_alias_parametric(l2));
     }
 
-    /// The abort test runs after `not_resolvable`. Then `resolvable` stops at `regenerate_required_parametrics`.
+    /// After `not_resolvable` and the abort test, `resolvable` estimates the size, does the steps before
+    /// `process_for_resolve`, and stops there.
     #[test]
-    fn resolvable_collects_the_members_and_stops_at_regenerate_required_parametrics() {
+    fn resolvable_does_the_steps_and_stops_at_process_for_resolve() {
         let (mut s, [_, l2, ..], _) = free_angle_lines();
         let mut sub = Subdiagram::new(l2, false);
+        sub.state = 7;
         let mut params = SubResolvabilityParameters::global(true, false, false);
         let stop = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             s.subdiagram_resolvable(&mut sub, &mut params, true, None)
         }));
         let text = stop
-            .expect_err("regenerate_required_parametrics is open")
+            .expect_err("process_for_resolve is open")
             .downcast_ref::<&str>()
             .map(ToString::to_string)
             .unwrap_or_default();
-        assert!(text.contains("0xab8ec0"), "{text}");
+        assert!(text.contains("0xac7e40"), "{text}");
         assert!(sub.diagnostic && !sub.flag_357);
         assert_eq!((sub.params_374, sub.params_375), (params.0[2], params.0[0]));
         assert_eq!((sub.g.len(), sub.v.len(), sub.fixed.len()), (2, 4, 2));
+        assert_eq!(sub.size.map(|size| size.size), Some(1.0));
+        assert!(!sub.numerically_singular);
+        assert_eq!(sub.state, 0);
+    }
+
+    #[test]
+    fn the_flag_0x10_makes_a_node_numerically_singular() {
+        let (mut s, [_, l2, p3, _], _) = free_angle_lines();
+        let sub = Subdiagram::new(l2, false);
+        assert!(!s.numerically_singular(p3, &sub));
+        s.g_nodes[p3].flags |= NUMERICALLY_SINGULAR_FLAG;
+        assert!(s.numerically_singular(p3, &sub));
+    }
+
+    #[test]
+    fn the_free_angle_lines_do_not_always_solve() {
+        let (s, [_, l2, ..], _) = free_angle_lines();
+        let mut sub = Subdiagram::new(l2, false);
+        s.collect_members(&mut sub);
+        assert!(!s.move_help_points(&sub, true));
+        assert!(!s.always_solve(&sub));
+        // A row with the status 0 makes the subdiagram always solve.
+        sub.v[2].statuses.push(0);
+        assert!(s.always_solve(&sub));
+    }
+
+    #[test]
+    fn the_types_40_to_42_and_48_always_solve() {
+        let (mut s, [_, l2, ..], d) = free_angle_lines();
+        let mut sub = Subdiagram::new(l2, false);
+        s.collect_members(&mut sub);
+        for (kind, expected) in [(39, false), (40, true), (42, true), (43, false), (48, true)] {
+            s.d_nodes[d[1]].kind = ConstraintKind(kind);
+            assert_eq!(s.always_solve(&sub), expected, "{kind}");
+        }
     }
 
     /// A subdiagram with no member gives 0 and clears the diagnostic mode.

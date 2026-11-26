@@ -53,10 +53,33 @@ pub struct NumericG {
 
 /// `DCM2_numeric_v` (88 bytes): a v record of a subdiagram, in the array at +72. `DCM2_numeric_v::set_v_node` writes
 /// the v node. In the slice each v node is a d node.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, PartialEq, Eq, Debug)]
 pub struct NumericV {
     /// The v node (+0)
     pub node: Id<DNode>,
+    /// The status of each row (`DCM2_numeric_v_status`, the count at +16 and the vector at +24)
+    pub statuses: Vec<i32>,
+}
+
+impl NumericV {
+    /// The status that `set_v_node` and `set_nrows` (0x74e590) give to each new row.
+    pub const NEW_ROW: i32 = 3;
+
+    /// `DCM2_numeric_v::set_v_node(node)` (0x74e1e0) on a new record: the record gets the node and one row with the
+    /// status 3.
+    #[must_use]
+    pub fn new(node: Id<DNode>) -> Self {
+        Self {
+            node,
+            statuses: vec![Self::NEW_ROW],
+        }
+    }
+
+    /// `DCM2_numeric_v::any_nv_status_equal(status)` (0x74e3d0): `true` if a row has the status. O(r) in the rows.
+    #[must_use]
+    pub fn any_status_equal(&self, status: i32) -> bool {
+        self.statuses.contains(&status)
+    }
 }
 
 /// `DCM2_subdiagram` (0xE58 bytes). The fields are in the order of their offsets.
@@ -93,6 +116,10 @@ pub struct Subdiagram {
     pub params_375: bool,
     /// The byte +356: `not_resolvable` sets it for a v record with a minimum (slot 976, `is_a_minimum`)
     pub minimum: bool,
+    /// The byte +144: `resolvable` sets it if a member is numerically singular (`DCM2_g_node::numerically_singular`)
+    pub numerically_singular: bool,
+    /// The state (+196): `resolvable` writes 0 before `move_help_points`, and gives the last value as its result
+    pub state: i32,
 }
 
 impl Subdiagram {
@@ -119,6 +146,8 @@ impl Subdiagram {
             params_374: false,
             params_375: false,
             minimum: false,
+            numerically_singular: false,
+            state: 0,
         }
     }
 
@@ -183,7 +212,7 @@ impl<F: Application> System<F> {
         let mut walk = MemberWalk::default();
         self.member_next(&mut walk, s.seed, None);
         s.g = walk.members.iter().rev().map(|&node| NumericG { node }).collect();
-        s.v = walk.v.iter().rev().map(|&node| NumericV { node }).collect();
+        s.v = walk.v.iter().rev().map(|&node| NumericV::new(node)).collect();
         s.fixed = walk.fixed.iter().rev().map(|&node| NumericG { node }).collect();
         // The flagged nodes at +3248 get the d nodes for which slot 656 is true. The slice has no such d node.
         s.renormalised = Vec::new();

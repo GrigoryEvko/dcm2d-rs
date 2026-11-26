@@ -349,6 +349,108 @@ fn not_resolvable_agrees() {
     }
 }
 
+/// `DCM2_subdiagram::regenerate_required_parametrics()`
+const REGENERATE_REQUIRED_PARAMETRICS: &str = "_ZN15DCM2_subdiagram31regenerate_required_parametricsEv";
+
+/// `DCM2_subdiagram::re_order_nodes()`
+const RE_ORDER_NODES: &str = "_ZN15DCM2_subdiagram14re_order_nodesEv";
+
+/// `DCM2_subdiagram::store_transform_substitutions()`
+const STORE_TRANSFORM_SUBSTITUTIONS: &str = "_ZN15DCM2_subdiagram29store_transform_substitutionsEv";
+
+/// `DCM2_g_node::numerically_singular(DCM2_subdiagram const *)`
+const NUMERICALLY_SINGULAR: &str = "_ZN11DCM2_g_node20numerically_singularEPK15DCM2_subdiagram";
+
+/// `DCM2_subdiagram::move_help_points(bool)`
+const MOVE_HELP_POINTS: &str = "_ZN15DCM2_subdiagram16move_help_pointsEb";
+
+/// `DCM2_subdiagram::always_solve() const`
+const ALWAYS_SOLVE: &str = "_ZNK15DCM2_subdiagram12always_solveEv";
+
+/// The facts after the steps of `resolvable` before `process_for_resolve`: the members, +144, the result of
+/// `move_help_points(true)`, the result of `always_solve`, and the row statuses of each v record.
+type BeforeProcess = (Members, bool, bool, bool, Vec<Vec<i32>>);
+
+/// The steps of `resolvable` (0xaca400) from `regenerate_required_parametrics` to `always_solve` give the facts of
+/// the original. In the original, the row statuses of each record come from `set_v_node` (0x74e1e0).
+#[test]
+fn the_steps_before_process_for_resolve_agree() {
+    for file in SCENARIOS {
+        let Some(original) = original_probe(file, |locator, s, ids| {
+            // SAFETY: the subdiagram is constructed, and the signatures come from the decompiled text.
+            unsafe {
+                original_first_steps(locator, s);
+                let step = |name: &str| {
+                    let f: unsafe extern "C" fn(*mut u8) = locator.function(name).expect(name);
+                    f(s);
+                };
+                let not_resolvable: unsafe extern "C" fn(*mut u8) -> u8 =
+                    locator.function(NOT_RESOLVABLE).expect("not_resolvable");
+                assert_eq!(not_resolvable(s), 0);
+                step(REGENERATE_REQUIRED_PARAMETRICS);
+                step(ESTIMATE_SIZE);
+                step(RE_ORDER_NODES);
+                step(STORE_TRANSFORM_SUBSTITUTIONS);
+                let singular: unsafe extern "C" fn(*const u8, *const u8) -> u8 =
+                    locator.function(NUMERICALLY_SINGULAR).expect("numerically_singular");
+                let n = usize::try_from(read::<i32>(s, 48)).unwrap_or(0);
+                let members: *const u8 = read(s, 56);
+                let any_singular = (0..n).any(|i| singular(read(members, 144 * i + 128), s) != 0);
+                s.add(196).cast::<i32>().write_unaligned(0);
+                let move_help_points: unsafe extern "C" fn(*mut u8, bool) -> u8 =
+                    locator.function(MOVE_HELP_POINTS).expect("move_help_points");
+                let moved = move_help_points(s, true) != 0;
+                let always_solve: unsafe extern "C" fn(*const u8) -> u8 =
+                    locator.function(ALWAYS_SOLVE).expect("always_solve");
+                let always = always_solve(s) != 0;
+                let rows = usize::try_from(read::<i32>(s, 64)).unwrap_or(0);
+                let records: *const u8 = read(s, 72);
+                let statuses = (0..rows)
+                    .map(|i| {
+                        let record = records.add(88 * i);
+                        let count = usize::try_from(read::<i32>(record, 16)).unwrap_or(0);
+                        let array: *const i32 = read(record, 24);
+                        (0..count).map(|k| array.add(k).read_unaligned()).collect()
+                    })
+                    .collect();
+                let facts: BeforeProcess = (original_members(s, ids), any_singular, moved, always, statuses);
+                facts
+            }
+        }) else {
+            return;
+        };
+        let port: BeforeProcess = port_probe(file, |system, s| {
+            port_first_steps(system, s);
+            assert!(!system.not_resolvable(s));
+            system.regenerate_required_parametrics(s);
+            system.estimate_size(s);
+            s.re_order_nodes();
+            system.store_transform_substitutions(s);
+            let any_singular = s.g.iter().any(|r| system.numerically_singular(r.node, s));
+            let moved = system.move_help_points(s, true);
+            let always = system.always_solve(s);
+            let statuses = s.v.iter().map(|r| r.statuses.clone()).collect();
+            (port_members(system, s), any_singular, moved, always, statuses)
+        });
+        eprintln!("{file}: original {original:?}\n{file}: port     {port:?}");
+        let (members, ..) = &original;
+        let expected = (
+            expected_port(file, members.clone()),
+            original.1,
+            original.2,
+            original.3,
+            original.4.clone(),
+        );
+        if file == "n3_angle_lines_numerical" {
+            // The port has one more v record (the constraint 13, refer to `expected_port`).
+            assert_eq!(port.0, expected.0, "{file}: the members are different");
+            assert_eq!((port.1, port.2, port.3), (expected.1, expected.2, expected.3), "{file}");
+        } else {
+            assert_eq!(port, expected, "{file}: the steps are different");
+        }
+    }
+}
+
 /// The constraint 13 between the fixed line 1 and the fixed point 4.
 const BETWEEN_FIXED: u32 = 13;
 
