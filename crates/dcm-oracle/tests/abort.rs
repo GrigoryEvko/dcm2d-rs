@@ -145,7 +145,8 @@ fn port_counts(before: &Scenario) -> Vec<usize> {
     counts.unwrap_or_else(|| panic!("the port stopped: {:?}", run.stop))
 }
 
-/// The scenarios of the probe: each has option 10040 on.
+/// The scenarios of the probe: each has option 10040 on. The eight COMSOL models, and `k7_lines_and_circle_abort` with
+/// only option 10040 and a partition with lines and a circle.
 const CASES: &[&str] = &[
     "comsol_drag",
     "k6_components_and_free",
@@ -155,6 +156,7 @@ const CASES: &[&str] = &[
     "k6_r5_star",
     "k6_triangle",
     "k6_two_points",
+    "k7_lines_and_circle_abort",
 ];
 
 /// The abort tests of each internal step of the first solve are the same on the two libraries.
