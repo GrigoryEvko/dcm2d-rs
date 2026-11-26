@@ -146,6 +146,7 @@ impl<F: Application> System<F> {
             value: geometry.cached.expect("a geometry of a subdiagram has a cached value"),
             slots: geometry.slots,
             copy: false,
+            frustum: None,
         };
         let view = self.bond_globals().view;
         let value = match bond.kind {

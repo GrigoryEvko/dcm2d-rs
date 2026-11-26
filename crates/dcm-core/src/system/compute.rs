@@ -193,20 +193,23 @@ impl<F: Application> System<F> {
     }
 
     /// The geometry of a g node as a bond geometry: the type, the cached value, and the five slots. The geometry of a
-    /// split child is a `DCM2_copy_geometry`: the value of its original and its own slots.
+    /// split child is a `DCM2_copy_geometry`: the value of its original and its own slots. The geometry of a part
+    /// child has no cache: the value is the last answers of the application ([`Self::read_value`]), and each read
+    /// goes into the read log.
     ///
     /// # Panics
     ///
-    /// If the geometry has no cached value.
+    /// If the geometry has no cached value and no answers of the application.
     pub(super) fn bond_geometry(&self, g: Id<GNode>) -> BondGeometry {
         let geometry = self.geometry(g);
         BondGeometry {
             kind: geometry.kind,
             value: self
-                .cached_value(g)
+                .read_value(g)
                 .expect("a geometry of the compute has a cached value (option 10000)"),
             slots: geometry.slots,
             copy: geometry.original.is_some(),
+            frustum: geometry.frustum_reads.then_some(geometry.app),
         }
     }
 

@@ -25,6 +25,7 @@ pub mod g2;
 pub mod interface;
 pub mod jiggle;
 pub mod manager;
+pub mod no_cache;
 pub mod nodes;
 pub mod order;
 pub mod output;
@@ -395,6 +396,8 @@ impl<F: Application> System<F> {
             partitions[main].unresolved,
         );
         let main_dimensions = [partitions[main].dimensions, partitions[main].system_dimensions];
+        // A system of this thread that stopped with a panic can leave reads in the log of a geometry with no cache.
+        let _ = crate::construct::geometry::take_frustum_reads();
         Self {
             globals: Globals::new(linear, size),
             g_nodes: Arena::new(),

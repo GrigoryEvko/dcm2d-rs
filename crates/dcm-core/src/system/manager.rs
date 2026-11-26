@@ -57,6 +57,8 @@ impl<F: Application> System<F> {
     /// with no callback. Then, only if option 10040 (`FCALL_ABORT`) is on, the callback `abort_dcm` gives the new
     /// value of the flag.
     pub fn user_abort(&mut self, reset: bool) -> bool {
+        // The reads of a geometry with no cache before this test come before its callback.
+        self.send_frustum_reads();
         if reset {
             self.globals.abort_flag = false;
         } else if self.globals.abort_flag {
@@ -87,6 +89,7 @@ impl<F: Application> System<F> {
     /// If option 10400 (`FMULTITHREAD_PARTS_MODE`) is not 0: the parallel path comes with task B.8.
     pub fn update_cache(&mut self, stack: &[Id<Partition>], call: ManagerCall, mask: u32) {
         self.assert_serial();
+        self.send_frustum_reads();
         // `execute_in_serial` (0x796ea0) makes one `DCM2_flagged_nodes` for all the partitions, because the global
         // data of the first updater (0x796eb8) is not null. Its destructor clears the flags.
         self.flagged_parents = Some(Vec::new());
@@ -104,6 +107,7 @@ impl<F: Application> System<F> {
     /// The geometry positioning object (globals +400) and the rigidity analyser are not set for the slice. The
     /// output is always serial.
     pub fn output_data(&mut self, stack: &[Id<Partition>]) {
+        self.send_frustum_reads();
         for &p in stack {
             self.use_g2(p);
             let selector = self.partitions[p].selector;
@@ -116,8 +120,11 @@ impl<F: Application> System<F> {
     /// The result is [`EvaluationType::FullEval`], or [`EvaluationType::EvalAborted`] if the application aborts.
     /// The solve signatures and the timer of `evaluate_partitions` give no callbacks.
     pub fn evaluate(&mut self, mode: SolvingMode) -> EvaluationType {
+        self.assert_no_frustum_reads();
         self.solve_iteration = 1;
-        self.evaluate_internal(mode)
+        let result = self.evaluate_internal(mode);
+        self.send_frustum_reads();
+        result
     }
 
     /// `evaluate_internal(0, null, 0, null, mode, true)` (0x69e5a0).
@@ -160,8 +167,11 @@ impl<F: Application> System<F> {
     /// did, and [`EvaluationType::EvalAborted`] if the application aborts. While the partitions are active (manager
     /// byte +32), the main partition does not count.
     pub fn re_evaluate(&mut self, flag: bool, mode: SolvingMode) -> EvaluationType {
+        self.assert_no_frustum_reads();
         self.solve_iteration = 1;
-        self.re_evaluate_internal(flag, mode)
+        let result = self.re_evaluate_internal(flag, mode);
+        self.send_frustum_reads();
+        result
     }
 
     /// `re_evaluate_internal(0, null, 0, null, flag, mode, true)` (0x69f3e0). O(n) partitions plus the solves.
