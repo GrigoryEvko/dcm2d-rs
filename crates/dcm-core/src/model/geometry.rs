@@ -46,4 +46,12 @@ pub enum GeometryValue {
         /// The sense (slot 96, `pattern_sense`): +424 of a circular pattern, and 1 for a linear pattern
         sense: i32,
     },
+    /// A 2D pattern (the type 25): the internal fields of `DCM2_patt2d`. The application gives no value.
+    Pattern2d {
+        /// The two values (+392, +400) with no transform
+        values: [f64; 2],
+        /// The directions of the two references in the present view: slot 172 (`direction(true, true)`) of the
+        /// geometries +416 and +424. The original reads them at each call of `patt2d_directions` (slot 91, 0x5b07e0).
+        directions: [Vec2; 2],
+    },
 }

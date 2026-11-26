@@ -213,6 +213,7 @@ impl<F: Application> System<F> {
                 1
             },
         });
+        let pattern = pattern.or_else(|| geometry.pattern_2d.map(|data| self.pattern_2d_value(&data)));
         BondGeometry {
             kind: geometry.kind,
             value: pattern.unwrap_or_else(|| {
@@ -447,6 +448,10 @@ impl<F: Application> System<F> {
         }
         if self.pattern_star_of_d(d).is_some() {
             self.set_pattern_star_root_number(d);
+            return;
+        }
+        if self.pattern_2d_star_of_d(d).is_some() {
+            self.set_pattern_2d_star_root_number(d);
             return;
         }
         if self.star_of_d(d).is_some() {

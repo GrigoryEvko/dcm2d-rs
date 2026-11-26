@@ -13,12 +13,15 @@
 
 mod circular;
 pub mod pattern_2d;
+mod pattern_2d_star;
+mod pattern_2d_value;
 mod slots;
 mod solve;
 mod value;
 
 pub use circular::{CircularValueArgs, cpattern_value_from_p, map_into_range};
 pub use pattern_2d::{Pattern2dData, Pattern2dGeometry, Patterned2dD};
+pub use pattern_2d_star::PATTERN_2D_STAR_D;
 pub use slots::{PATTERN_NODE_G_SLOTS, PatternNodeSlot};
 pub use value::{best_pattern_init, lpattern_value};
 
@@ -277,12 +280,17 @@ impl<F: Application> System<F> {
     ///   `DCM2_g_node_origins::gnode`): the pattern nodes of a reference ([`GNode::app_g_nodes`]).
     /// - `DCM2_pattern_node::associated` (slot 163, 0x6a9120) runs the function of the node data, then adds the
     ///   reference (+528).
+    /// - `DCM2_patt2d_g_node::associated` (slot 163, 0x7a5ae0) runs the function of the node data, then adds the two
+    ///   references (+528, +536).
     #[must_use]
     pub(crate) fn pattern_associated(&self, g: Id<GNode>) -> Vec<Id<GNode>> {
         let node = &self.g_nodes[g];
         let mut list = node.app_g_nodes.clone();
         if let Some(data) = &node.pattern {
             list.push(data.reference);
+        }
+        if let Some(data) = &node.pattern_2d {
+            list.extend(data.references);
         }
         list
     }

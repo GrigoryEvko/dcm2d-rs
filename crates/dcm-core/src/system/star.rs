@@ -34,6 +34,9 @@ pub enum StarKind {
     Symmetry,
     /// `DCM2_pattern_star` (vtable 0xdffba0): the star of a PATTERNED d node. Refer to [`super::pattern_star`].
     Pattern,
+    /// `DCM2_patt2d_star` (vtable 0xe01e18): the star of a PATTERNED_2D d node. Refer to
+    /// [`super::patterns::pattern_2d`].
+    Pattern2d,
 }
 
 /// The data of a star g node: `DCM2_star_node` (0x230 bytes, constructor 0x9cce20) +528 thru +559.

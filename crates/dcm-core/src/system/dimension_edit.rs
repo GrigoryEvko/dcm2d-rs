@@ -400,7 +400,10 @@ impl<F: Application> System<F> {
             self.activate_patterned_d_node(d);
             return;
         }
-        self.stop_at_patterned_2d_override(d, 52);
+        if self.patterned_2d.contains_key(&d) {
+            self.activate_patterned_2d_d_node(d);
+            return;
+        }
         self.d_nodes[d].unusable = false;
         self.set_n_constraints(d);
         let [h1, h2] = self.d_nodes[d].bonds;
