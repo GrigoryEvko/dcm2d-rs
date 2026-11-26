@@ -26,6 +26,7 @@
 //! - [`edit`]: `DCM_add_g`, `DCM_add_d`, `DCM_add_r`, and `DCM_fix`
 //! - [`solve`]: `DCM_evaluate`, `DCM_re_evaluate`, `DCM_reset`, `DCM_undo_evaluation`, and `DCM_dynamic_evaluateg`
 //! - [`query`]: `DCM_status_g`, `DCM_status_d`, `DCM_status_r`, `DCM_set_option`, and `DCM_set_option2`.
+//! - [`balance`]: the constraint balance, `DCM_constraint_balance`.
 //!
 //! [`frustum`] calls the callbacks of the application, and [`handles`] gives the C pointers of the nodes.
 //!
@@ -43,6 +44,7 @@
 //! - The library must call a callback that has no function and no default.
 
 pub mod app_pointer;
+pub mod balance;
 pub mod edit;
 pub mod frustum;
 #[path = "generated/globals.rs"]

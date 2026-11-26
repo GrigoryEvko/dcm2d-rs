@@ -1,4 +1,4 @@
-//! The C++ methods of `dimension_system` that call the core: the 20 of the 50 COMSOL imports that the core supports,
+//! The C++ methods of `dimension_system` that call the core: the 21 of the 50 COMSOL imports that the core supports,
 //! and 5 more symbols of the original for the test oracle (the second names of the constructors and the destructor,
 //! the constructors with two resolution values, and `evaluate`).
 //!
@@ -8,7 +8,7 @@
 use core::ffi::{c_int, c_void};
 
 use dcm_capi::frustum::CApp;
-use dcm_capi::{edit, query, solve, system};
+use dcm_capi::{balance, edit, query, solve, system};
 use dcm_core::manager::Resolutions;
 use dcm_core::system::System;
 use dcm_types::enums::{EvaluationType, SolvingMode};
@@ -294,4 +294,9 @@ forward! {
     /// `dimension_system::status(r_node *)` (0x3a3e60). Refer to `DCM_status_r` (0x39aa40).
     status_r = "_ZN16dimension_system6statusEP6r_node"
         => query::DCM_status_r: fn(rn: *mut ffi::r_node) -> ffi::d_node_status;
+    /// `dimension_system::constraint_balance(int *, int *, int *)` (0x3aafc0). Refer to `DCM_constraint_balance`
+    /// (0x39ade0).
+    constraint_balance = "_ZN16dimension_system18constraint_balanceEPiS0_S0_"
+        => balance::DCM_constraint_balance:
+            fn(counts1: *mut c_int, counts2: *mut c_int, counts3: *mut c_int) -> ffi::DCM_constraint_balance_result;
 }
