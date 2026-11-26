@@ -52,6 +52,8 @@ pub struct TestApp {
     /// The terms (the handle of the variable and the coefficient) of each non-linear equation pointer: the residual is
     /// the constant of [`Self::equations`] plus c·x of each term, with x from `DCM_value` (the reader of the callback)
     pub residual_terms: HashMap<usize, Vec<(dcm_types::handles::VNode, f64)>>,
+    /// The answer of `pattern_2d_multipliers` for each 2D patterned dimension pointer
+    pub multipliers_2d: HashMap<usize, (i32, i32)>,
 }
 
 impl TestApp {
@@ -334,16 +336,28 @@ impl Patterns for TestApp {
     }
 
     fn pattern_2d_multipliers(&self, d: AppPtr, g1: AppPtr, g2: AppPtr) -> (i32, i32) {
-        panic!(
-            "the test application has no 2D pattern ({}, {}, {})",
+        let (m1, m2) = *self
+            .multipliers_2d
+            .get(&d.addr())
+            .unwrap_or_else(|| panic!("the test gave no 2D multipliers for {}", d.addr()));
+        self.record(format!(
+            "pattern_2d_multipliers({}, {}, {}) = ({m1}, {m2})",
             d.addr(),
             g1.addr(),
             g2.addr()
-        )
+        ));
+        (m1, m2)
     }
 
     fn pattern_value_update(&self, pattern: AppPtr, value: f64) {
         self.record(format!("pattern_value_update({}, {value})", pattern.addr()));
+    }
+
+    fn pattern_2d_value_update(&self, pattern: AppPtr, value1: f64, value2: f64) {
+        self.record(format!(
+            "pattern_2d_value_update({}, {value1}, {value2})",
+            pattern.addr()
+        ));
     }
 }
 

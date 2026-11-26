@@ -400,6 +400,7 @@ impl<F: Application> System<F> {
             self.activate_patterned_d_node(d);
             return;
         }
+        self.stop_at_patterned_2d_override(d, 52);
         self.d_nodes[d].unusable = false;
         self.set_n_constraints(d);
         let [h1, h2] = self.d_nodes[d].bonds;
@@ -438,6 +439,10 @@ impl<F: Application> System<F> {
         if full && self.patterned.contains_key(&d) {
             // Slot 12 of a `DCM2_patterned_dimension_data` (0x385c00) reads the multiplier first.
             self.update_pattern_multiplier(d);
+        }
+        if full && self.patterned_2d.contains_key(&d) {
+            // Slot 12 of a `DCM2_patt2d_dimension_data` (0x385af0) reads the two multipliers first.
+            self.update_pattern_2d_multipliers(d);
         }
         self.update_data_cache(VNode::D(d), full);
         if full {

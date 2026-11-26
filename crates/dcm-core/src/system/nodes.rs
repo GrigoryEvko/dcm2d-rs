@@ -90,6 +90,9 @@ pub struct Geometry {
     /// The data of a `DCM2_linear_pattern` (type 16) or a `DCM2_circular_pattern` (type 17), +392 thru +439. `None`
     /// for each other geometry. Refer to [`super::patterns`].
     pub pattern: Option<super::patterns::PatternGeometry>,
+    /// The data of a `DCM2_patt2d` (type 25), +392 thru +431. `None` for each other geometry. Refer to
+    /// [`super::patterns::pattern_2d`].
+    pub pattern_2d: Option<super::patterns::Pattern2dGeometry>,
 }
 
 impl Geometry {
@@ -128,6 +131,7 @@ impl Geometry {
             frustum_reads: false,
             answers: None,
             pattern: None,
+            pattern_2d: None,
         }
     }
 
@@ -160,6 +164,7 @@ impl Geometry {
             frustum_reads: true,
             answers: None,
             pattern: None,
+            pattern_2d: None,
         }
     }
 
@@ -191,6 +196,7 @@ impl Geometry {
             frustum_reads: false,
             answers: None,
             pattern: None,
+            pattern_2d: None,
         }
     }
 
@@ -379,6 +385,9 @@ pub struct GNode {
     /// The circle of a concentric point: the object `DCM2_ig_concentric_point` at +336 and its +8, which
     /// `DCM2_new_internal_point` (0x662d10) writes. `None` for each other node. Refer to [`super::drag_circle`].
     pub concentric_circle: Option<Id<GNode>>,
+    /// The data of a 2D pattern node (`DCM2_patt2d_g_node`, +528 thru +559), or `None` for each other node. Refer to
+    /// [`super::patterns::pattern_2d`].
+    pub pattern_2d: Option<Box<super::patterns::Pattern2dData>>,
 }
 
 impl GNode {
@@ -443,6 +452,7 @@ impl GNode {
             pattern: None,
             app_g_nodes: Vec::new(),
             concentric_circle: None,
+            pattern_2d: None,
         }
     }
 }

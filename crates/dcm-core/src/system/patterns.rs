@@ -8,15 +8,17 @@
 //! (`DCM2_patterned_d_node`) has the pattern node as its third geometry. The port keeps its data in
 //! `System::patterned`.
 //!
-//! The 2D patterns, the relative transforms, and the copies are not ported (task B.4). Their entries stop with a panic
-//! that names the C function and its address.
+//! The 2D patterns are in [`pattern_2d`]. The relative transforms and the copies are not ported (task B.4). Their
+//! entries stop with a panic that names the C function and its address.
 
 mod circular;
+pub mod pattern_2d;
 mod slots;
 mod solve;
 mod value;
 
 pub use circular::{CircularValueArgs, cpattern_value_from_p, map_into_range};
+pub use pattern_2d::{Pattern2dData, Pattern2dGeometry, Patterned2dD};
 pub use slots::{PATTERN_NODE_G_SLOTS, PatternNodeSlot};
 pub use value::{best_pattern_init, lpattern_value};
 
@@ -352,17 +354,6 @@ impl<F: Application> System<F> {
         if let Some(data) = self.patterned.get_mut(&d) {
             data.multiplier = multiplier;
         }
-    }
-
-    /// `DCM_add_pattern_2d(ds, ap, g1, g2)` (0x39a8b0): a 2D pattern of the references `g1` and `g2`,
-    /// `DCM2_idimension_system::add_patt2d` (0x641030).
-    ///
-    /// # Panics
-    ///
-    /// Always: the port has no 2D patterns yet (task B.4).
-    pub fn add_pattern_2d(&mut self, ap: AppPtr, g1: Id<GNode>, g2: Id<GNode>) -> ! {
-        let _ = (ap, g1, g2);
-        not_ported("DCM_add_pattern_2d", 0x39_a8b0)
     }
 
     /// `DCM_add_relative_transform(ds, ap)` (0x39a6d0): a relative transform node,

@@ -144,6 +144,11 @@ impl<F: Application> System<F> {
             self.update_pattern_cache(node, all);
             return;
         }
+        if self.g_nodes[node].pattern_2d.is_some() {
+            // Slot 45 of a 2D pattern node is its own function (0x7a6060).
+            self.update_pattern_2d_cache(node, all);
+            return;
+        }
         if self.geometry(node).is_not_geometry() {
             return;
         }

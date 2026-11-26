@@ -1,7 +1,7 @@
 //! The C functions that add a pattern, a 2D pattern, a relative transform, or a copy of a geometry.
 //!
-//! The core has the linear and the circular patterns. The 2D patterns, the relative transforms, and the copies are not
-//! ported (task B.4): each of these core entries panics. [`with_system`] catches the panic, the system becomes failed,
+//! The core has the linear, the circular, and the 2D patterns. The relative transforms and the copies are not ported
+//! (task B.4): each of these core entries panics. [`with_system`] catches the panic, the system becomes failed,
 //! and the function gives null. Thus a scenario of the oracle with such a node stops in the same step on the port and
 //! on this library.
 
@@ -48,9 +48,11 @@ pub unsafe extern "C" fn DCM_add_pattern(
 /// `DCM_add_pattern_2d(ds, app_ptr, gn1, gn2)` (0x39a8b0): a 2D pattern of the references `gn1` and `gn2`. Refer to
 /// `System::add_pattern_2d` of the core.
 ///
+/// The manager function (0x690120) returns null with no other step if `gn1` or `gn2` is null.
+///
 /// # Safety
 ///
-/// `ds` must be a live system of this library. `gn1` and `gn2` must be live g nodes of the system.
+/// `ds` must be a live system of this library. `gn1` and `gn2` must be null or live g nodes of the system.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn DCM_add_pattern_2d(
     ds: *mut ffi::dimension_system,
@@ -60,9 +62,14 @@ pub unsafe extern "C" fn DCM_add_pattern_2d(
 ) -> *mut ffi::g_node {
     const NAME: &str = "DCM_add_pattern_2d";
     let work = |system: &mut System<CApp>| {
+        if gn1.is_null() || gn2.is_null() {
+            return null_mut();
+        }
         let g1 = g_node(system, NAME, gn1);
         let g2 = g_node(system, NAME, gn2);
-        system.add_pattern_2d(AppPtr::from_raw(app_ptr), g1, g2)
+        system
+            .add_pattern_2d(AppPtr::from_raw(app_ptr), g1, g2)
+            .map_or(null_mut(), |node| system.app.pointer(NodeId::G(node)).cast())
     };
     // SAFETY: the caller guarantees that `ds` is a live system of this library.
     unsafe { with_system(ds, NAME, null_mut(), work) }

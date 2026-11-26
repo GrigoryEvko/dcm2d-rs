@@ -14,8 +14,8 @@
 //! The port adds the variables, the equations, and their terms with `DCM_add_v`, `DCM_add_vd`, `DCM_add_vr`,
 //! `DCM_add_e`, `DCM_add_v_to_e`, and `DCM_add_g_to_e`, as the C runner does. The port has no p nodes (task B.2): the
 //! add of a p node records the call of the C runner and calls the stop function of the core. The port adds a linear or
-//! a circular pattern with `DCM_add_pattern`. The port has no 2D patterns, relative transforms, or copies (task B.4),
-//! and the add of each of them stops in the same way as the add of a p node.
+//! a circular pattern with `DCM_add_pattern`, and a 2D pattern with `DCM_add_pattern_2d`. The port has no relative
+//! transforms or copies (task B.4), and the add of each of them stops in the same way as the add of a p node.
 //!
 //! [`PortApp`] changes its model with each `transform` and `set_radius` callback, as the C callbacks do. Thus a
 //! `snapshot` gives the geometry of the application after the solves of the port.
@@ -1890,8 +1890,8 @@ impl PortPlay {
     }
 
     /// Add the pattern, relative transform, or copy node `id` as the C runner records it: `DCM_add_pattern`,
-    /// `DCM_add_pattern_2d`, `DCM_add_relative_transform`, or `DCM_add_copy_g`. A pattern gets its return and its
-    /// node. The other three stop in the core (task B.4).
+    /// `DCM_add_pattern_2d`, `DCM_add_relative_transform`, or `DCM_add_copy_g`. A pattern and a 2D pattern get their
+    /// return and their node. The other two stop in the core (task B.4).
     fn add_pattern(&mut self, id: u32, pattern: &Pattern) -> StepOutcome {
         let ap = app_ptr(id);
         let mut g = Vec::with_capacity(pattern.geometry.len());
@@ -1913,7 +1913,10 @@ impl PortPlay {
             }
             (PatternKind::Pattern2d, &[g1, g2]) => {
                 self.call("DCM_add_pattern_2d", args);
-                self.guarded(|system| system.add_pattern_2d(ap, g1, g2))?;
+                let added = self.guarded(|system| system.add_pattern_2d(ap, g1, g2))?;
+                let result = added.map_or(Value::Null, |g| self.system.app.number(PortPointer::G(g)));
+                self.finish_return("DCM_add_pattern_2d", Some(result));
+                self.nodes.insert(id, PortNode::G(added));
             }
             (PatternKind::RelativeTransform, &[]) => {
                 self.call("DCM_add_relative_transform", args);
