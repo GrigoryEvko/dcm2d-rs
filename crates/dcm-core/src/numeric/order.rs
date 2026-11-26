@@ -168,7 +168,7 @@ impl<F: Application> System<F> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::model::arena::Id;
     use crate::numeric::subdiagram::tests::{free_angle_lines, tangent_circles};
@@ -179,8 +179,8 @@ mod tests {
     use dcm_types::enums::DType;
 
     /// Free points with the distances between the neighbours in `points`, with the backdoor `all_numerical`. The
-    /// points in `fixed` are fixed.
-    fn points(points: &[[f64; 2]], fixed: &[usize]) -> (System<TestApp>, Vec<Id<GNode>>) {
+    /// points in `fixed` are fixed. Each distance has the value 1.0.
+    pub(crate) fn points(points: &[[f64; 2]], fixed: &[usize]) -> (System<TestApp>, Vec<Id<GNode>>) {
         let mut app = TestApp::default();
         app.shapes
             .extend(points.iter().zip(1..).map(|(&p, a)| (a, Shape::Point(p))));
