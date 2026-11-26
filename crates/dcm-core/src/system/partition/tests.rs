@@ -51,6 +51,51 @@ fn layout(s: &System<TestApp>) -> Vec<Vec<usize>> {
 }
 
 #[test]
+fn an_abort_after_the_fixed_order_makes_no_partition() {
+    let (mut s, ids) = points(2, &[(3, 1, 2)]);
+    s.fix(ids[0]);
+    s.globals.options.set_key(crate::options::keys::CALL_ABORT, 1, || false);
+    s.app.abort_answer = true;
+    s.app.take_log();
+    assert!(s.partition());
+    assert_eq!(s.app.take_log(), ["abort_dcm(0)"]);
+    // Main has the fixed point first, but no group got a number.
+    assert_eq!(s.partition_list, [s.main]);
+    assert_eq!(unknown(&s, s.main), [1, 2]);
+}
+
+#[test]
+fn the_last_push_of_the_repartition_stack_comes_first_in_main() {
+    for first_push_is_p1 in [true, false] {
+        let (mut s, _) = points(4, &[(101, 1, 2), (102, 3, 4)]);
+        s.partition();
+        let (p1, p2) = (s.partition_list[0], s.partition_list[1]);
+        let pushes = if first_push_is_p1 { [p1, p2] } else { [p2, p1] };
+        for p in pushes {
+            s.set_requires_partitioning(p);
+        }
+        s.partition();
+        let expected = if first_push_is_p1 {
+            [vec![2, 1], vec![4, 3]]
+        } else {
+            [vec![4, 3], vec![2, 1]]
+        };
+        assert_eq!(layout(&s), expected);
+    }
+}
+
+#[test]
+fn a_merge_removes_the_deleted_partition_from_the_repartition_stack() {
+    let (mut s, ids) = points(4, &[(101, 1, 2), (102, 3, 4)]);
+    s.app.dimensions.insert(103, (DType::Distance, 4.0));
+    s.partition();
+    let (p1, p2) = (s.partition_list[0], s.partition_list[1]);
+    s.set_requires_partitioning(p1);
+    s.add_d(AppPtr::from_addr(103), ids[1], ids[2]).expect("a distance");
+    assert_eq!(s.repartition, [p2]);
+}
+
+#[test]
 fn the_number_rule_gives_the_limit_from_the_eleventh_partition() {
     // C = 1: the limit is 1 up to k = 9, thus each group opens a number.
     assert_eq!(next_number(0, 1, 2, 1, 50), (1, 2));
