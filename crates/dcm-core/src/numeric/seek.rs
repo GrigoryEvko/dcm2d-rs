@@ -7,7 +7,7 @@ use super::params::{ANALYSE_OVERDEFINED, ANALYSE_UNSOLVED, SubResolvabilityParam
 use super::subdiagram::Subdiagram;
 use crate::model::arena::Id;
 use crate::model::kinds::GeometryKind;
-use crate::model::list::{NodeList, move_all, move_to_list};
+use crate::model::list::{NodeList, move_all, move_to_head, move_to_list, nodes_of};
 use crate::options::keys::SOLVE_NON_ALGEBRAIC;
 use crate::system::nodes::{FixedState, GNode, UNMOVABLE_IF_FIXED};
 use crate::system::{Partition, System};
@@ -81,9 +81,10 @@ impl<F: Application> System<F> {
     /// (`FSOLVE_NON_ALGEBRAIC`) is on, or `always_solve` is true, or the mode is 2. The node goes into the plan
     /// ([`Self::new_numerical_g_node`] and [`Self::subdiagram_resolve`]), and the loop stops with the result `true`.
     ///
+    /// With `a5` and no plan node, the nodes of `unresolved_list` get their order of the start again (O(n)).
+    ///
     /// # Panics
     ///
-    /// - If `a5` is set: the restore of the order of `unresolved_list` comes with task N.3.
     /// - For a state of `resolvable` that is not 1, and for a state 1 with no numeric solve (task N.7).
     pub fn seek_numerical(
         &mut self,
@@ -107,10 +108,12 @@ impl<F: Application> System<F> {
         if self.g_lists[unresolved].head().is_none() {
             return false;
         }
-        assert!(
-            !a5,
-            "the restore of the order of unresolved_list (seek_numerical, 0x648f90) comes with task N.3"
-        );
+        // With `a5`, a stack keeps `unresolved_list` from the head to the tail (decompiled lines 112 to 190).
+        let order = if a5 {
+            nodes_of(&self.g_nodes, &self.g_lists, unresolved)
+        } else {
+            Vec::new()
+        };
         let temp = self.g_lists.insert(NodeList::new());
         move_list(self, unresolved, temp);
         // `inserted` of the decompiled text: a numeric solve of a result 3. Byte +251 is 0, +3280 is null, and
@@ -168,6 +171,13 @@ impl<F: Application> System<F> {
         };
         move_list(self, temp, target);
         self.g_lists.remove(temp);
+        // LABEL_47: with no plan node and `a5`, each node of the stack goes to the head of its list, from the top of
+        // the stack (the old tail). Thus the old order comes back.
+        if !result {
+            for &g in order.iter().rev() {
+                move_to_head(&mut self.g_nodes, &mut self.g_lists, g);
+            }
+        }
         result
     }
 }
@@ -236,6 +246,20 @@ mod tests {
         assert!(!s.unmovable(l2) && !s.unmovable(p3));
         assert!(s.not_a_numeric_seed(l1) && s.not_a_numeric_seed(p4));
         assert!(!s.not_a_numeric_seed(l2) && !s.not_a_numeric_seed(p3));
+    }
+
+    #[test]
+    fn with_a5_seek_numerical_gives_the_order_of_the_start_again() {
+        let (mut s, [l1, _, _, p4]) = angle_lines();
+        let main = s.main;
+        let unresolved = s.partitions[main].unresolved;
+        for g in [p4, l1] {
+            super::move_to_list(&mut s.g_nodes, &mut s.g_lists, g, Some(unresolved), None);
+        }
+        assert_eq!(nodes_of(&s.g_nodes, &s.g_lists, unresolved), [l1, p4]);
+        let params = super::SubResolvabilityParameters::global(true, true, true);
+        assert!(!s.seek_numerical(main, params, false, false, true, true));
+        assert_eq!(nodes_of(&s.g_nodes, &s.g_lists, unresolved), [l1, p4]);
     }
 
     #[test]

@@ -17,7 +17,7 @@ use super::drag::Drag;
 use super::nodes::{FixedState, GNode};
 use super::{Partition, System};
 use crate::model::arena::Id;
-use crate::model::list::nodes_of;
+use crate::model::list::{NodeList, move_to_list, nodes_of};
 use crate::model::transform::Transform2d;
 use crate::model::view::ApplyState;
 
@@ -324,13 +324,14 @@ impl<F: Application> System<F> {
     ///
     /// A node with the drag status 4 gives 0. A fixed node with no scaling bond becomes free (`set_fixed_state(2,
     /// 0)`). If the node is resolved, the result is 0. Slot 92 (`update_unmovable_status`) changes nothing for a node
-    /// of a partition list.
+    /// of a partition list. A line that is not resolved goes to the head of `unknown`.
     ///
     /// # Panics
     ///
-    /// For a node that is not resolved after the release, for a node that is not fixed (the drag partners), for a
-    /// point with scaling bonds, and for the other geometry types (task K.5).
-    pub fn unfix_drag_freedom(&mut self, g: Id<GNode>, kind: i32) -> i32 {
+    /// After that move: `make_drag_partner` (0x432c20) and `angle_to_fixed` (task K.5). For a point that is not
+    /// resolved, for a node that is not fixed (the drag partners), for a point with scaling bonds, and for the other
+    /// geometry types (task K.5).
+    pub fn unfix_drag_freedom(&mut self, g: Id<GNode>, kind: i32, unknown: Id<NodeList<GNode>>) -> i32 {
         if self.drag_status(g) == DRAG_NOT_APPLIED {
             return 0;
         }
@@ -346,11 +347,17 @@ impl<F: Application> System<F> {
         );
         self.set_fixed_state(g, FixedState::FREE, 0);
         // `DCM2_s_node::resolved` (0x9d6ff0): the status of the state is 6 thru 15.
+        if (6..=15).contains(&self.s_status(g)) {
+            return 0;
+        }
         assert!(
-            (6..=15).contains(&self.s_status(g)),
-            "unfix_drag_freedom (0xb41f00) of a dragged node that is not resolved comes with task K.5"
+            geometry_kind == 1,
+            "unfix_point_position (0xb40e30) of a dragged point that is not resolved comes with task K.5"
         );
-        0
+        // `unfix_line_rotate` (0xb41140, decompiled lines 56 thru 58): the node (its own graph node) goes to the head
+        // of the unknown list, then `make_drag_partner(line, true)` makes the partner of the rotation.
+        move_to_list(&mut self.g_nodes, &mut self.g_lists, g, Some(unknown), None);
+        panic!("make_drag_partner (0x432c20) of a line in unfix_line_rotate (0xb41140) comes with task K.5")
     }
 
     /// The drag part of `DCM2_idimension_system::unfix_and_resolve(n, spline_freedoms, false)` (0xb42550) for a mode
@@ -378,7 +385,7 @@ impl<F: Application> System<F> {
                 if self.drag_status(g) != DRAG_NOT_APPLIED {
                     self.reset_transform(g, false);
                 }
-                match self.unfix_drag_freedom(g, kind) {
+                match self.unfix_drag_freedom(g, kind, self.partitions[p].unknown) {
                     1 => {
                         if !self.resolve_more(p, false) {
                             return false;

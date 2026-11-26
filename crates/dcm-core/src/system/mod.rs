@@ -12,6 +12,7 @@ pub mod chain;
 pub mod changes;
 pub mod circle_root;
 pub mod compute;
+pub mod decomposition;
 pub mod delete;
 pub mod dimension_edit;
 pub mod drag;
@@ -104,6 +105,9 @@ pub struct Globals {
     /// The byte +237 of the manager globals: the backdoor `DCM2_set_all_numerical` (0x2aeeb0) writes it. When it is
     /// set, `resolve_more` (0x64a0a0) skips all constructions and gives each unknown node to `seek_numerical`.
     pub all_numerical: bool,
+    /// The byte +239 of the manager globals: `subdiagram_decomposition` (0x649990) does the scalable, split, and
+    /// reducible steps before the numeric step only if it is set. The defaults at 0xb98680 give 1.
+    pub decompose_before_numeric: bool,
 }
 
 impl Globals {
@@ -133,6 +137,7 @@ impl Globals {
             root_writes: true,
             prepare_undone: false,
             all_numerical: false,
+            decompose_before_numeric: true,
         }
     }
 }
@@ -379,6 +384,9 @@ pub struct System<F> {
     /// parents with part children that the geometry refresh of the current manager call updated. One object serves
     /// all partitions of the call, thus each parent gets one refresh in a call. `None` outside the manager refresh.
     pub flagged_parents: Option<Vec<Id<GNode>>>,
+    /// The qword +2360 of the manager: `subdiagram_decomposition` (0x649990) adds 1 before each call of
+    /// `DCM2_split_reducible` (0x9c2ea0).
+    pub split_reducible_calls: u64,
 }
 
 impl<F: Application> System<F> {
@@ -429,6 +437,7 @@ impl<F: Application> System<F> {
             dynamic_checker: None,
             trial_rows: 0,
             flagged_parents: None,
+            split_reducible_calls: 0,
         }
     }
 }
