@@ -11,6 +11,7 @@
 //! - [`dispatch`]: the geometry solver for one and two bonds, and its tables
 //! - [`driver`]: the drivers `compute()`, `compute(T)`, and `root()` of the geometry solver.
 //! - [`s_index`]: the s index of the geometry solver and its singular vectors
+//! - [`three_ended`]: the roots of one bond with a third end (the symmetries and the midpoint stars)
 
 pub mod bond;
 pub mod dispatch;
@@ -18,3 +19,4 @@ pub mod driver;
 pub mod geometry;
 pub mod points_lines;
 pub mod s_index;
+pub mod three_ended;

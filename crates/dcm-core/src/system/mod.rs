@@ -44,6 +44,7 @@ pub mod refresh;
 pub mod resolve;
 pub mod sets;
 pub mod statuses;
+pub mod symmetric;
 #[cfg(test)]
 pub(crate) mod test_app;
 pub mod undo;

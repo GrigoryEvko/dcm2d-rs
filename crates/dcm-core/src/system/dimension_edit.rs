@@ -197,6 +197,7 @@ impl<F: Application> System<F> {
             stored_status: [16; 2],
             no_status: false,
             extra: [None, None],
+            internal: None,
         });
         debug_assert_eq!(inserted, d, "the arena gave the announced id");
         let list = self.partitions[p].dimensions;
@@ -230,7 +231,7 @@ impl<F: Application> System<F> {
     ///
     /// For an end that needs a parameter (task B.3), and for a curve end of the types 13, 19 to 22, 36, 49 to 59,
     /// and 25 (tasks B.3 and B.4).
-    fn encode_help_points(&mut self, ad: AppPtr, kind: ConstraintKind, g1: Id<GNode>, g2: Id<GNode>) -> u8 {
+    pub(super) fn encode_help_points(&mut self, ad: AppPtr, kind: ConstraintKind, g1: Id<GNode>, g2: Id<GNode>) -> u8 {
         let (k1, k2) = (self.geometry(g1).kind, self.geometry(g2).kind);
         if !is_curve(k1) && !is_curve(k2) {
             return 0;
@@ -415,7 +416,8 @@ impl<F: Application> System<F> {
     ///
     /// The full refresh sets the properties first, then runs the refresh of the dimension data, then
     /// `set_rigidity`, `set_alignment`, and the last step of [`Self::refresh_roots_from_half_space`]. The refresh
-    /// that is not full runs only the refresh of the data.
+    /// that is not full runs only the refresh of the data. Slot 50 of EQUAL_DISTANCE (0x465220) then refreshes the
+    /// internal dimension data ([`Self::update_internal_data_cache`]).
     pub(crate) fn update_d_cache(&mut self, d: Id<DNode>, full: bool) {
         self.update_cache_status(2);
         if full {
@@ -426,6 +428,9 @@ impl<F: Application> System<F> {
             self.set_rigidity(VNode::D(d));
             self.set_alignment(d);
             self.refresh_roots_from_half_space(d);
+        }
+        if self.d_nodes[d].internal.is_some() {
+            self.update_internal_data_cache(d, full);
         }
     }
 
@@ -557,28 +562,29 @@ impl<F: Application> System<F> {
         self.data_mut(v).dd_alignment_state = state;
     }
 
-    /// `update_cached_half_spaces` (0x3850e0) for the types 0, 38, and 43: both half spaces become 0, then one
+    /// `update_cached_half_spaces` (0x3850e0) for the types 0, 13, 38, and 43: both half spaces become 0, then one
     /// `dimension_half_space` call asks for the permitted ones.
+    ///
+    /// # Panics
+    ///
+    /// For the type 13 with a permitted half space: the callback `equal_distance_half_space` (task B.4).
     fn read_half_spaces(&mut self, d: Id<DNode>, ad: AppPtr) {
         self.d_nodes[d].data.half_spaces = [0, 0];
         let t = self.d_nodes[d].kind.0;
-        assert!(t != 13, "the half spaces of an equal distance come with task B.4");
-        if !matches!(t, 0 | 38 | 43) {
+        if !matches!(t, 0 | 13 | 38 | 43) {
             return;
         }
         let [h1, h2] = self.d_nodes[d].bonds;
         let (g1, g2) = (self.bonds[h1].g_node, self.bonds[h2].g_node);
-        let (k1, k2) = (self.geometry(g1).kind, self.geometry(g2).kind);
-        let options = &self.globals.options;
-        let circle = options.flag(1_038_100) || options.flag(1_000_560);
         let help = self.d_nodes[d].data.help_points;
-        let want = (
-            can_have_half_space(k1, k2, circle || help[0]),
-            can_have_half_space(k2, k1, circle || help[1]),
-        );
+        let want = self.half_space_rule(g1, g2, help);
         if !want.0 && !want.1 {
             return;
         }
+        assert!(
+            t != 13,
+            "the callback equal_distance_half_space of the wrapper 0x560f50 comes with task B.4"
+        );
         let (a1, a2) = (self.geometry(g1).app, self.geometry(g2).app);
         let (r1, r2) = self.app.dimension_half_space(ad, a1, a2, want);
         let data = &mut self.d_nodes[d].data;
@@ -588,6 +594,19 @@ impl<F: Application> System<F> {
         if want.1 {
             data.half_spaces[1] = r2.0;
         }
+    }
+
+    /// The two half-space rules of `update_cached_half_spaces` (0x3850e0) for the geometries G1 and G2 of a
+    /// dimension data: `g_can_have_half_space(G1, G2)` and the rule of G2. `help` gives the help point of each end.
+    /// No callback.
+    pub(super) fn half_space_rule(&self, g1: Id<GNode>, g2: Id<GNode>, help: [bool; 2]) -> (bool, bool) {
+        let (k1, k2) = (self.geometry(g1).kind, self.geometry(g2).kind);
+        let options = &self.globals.options;
+        let circle = options.flag(1_038_100) || options.flag(1_000_560);
+        (
+            can_have_half_space(k1, k2, circle || help[0]),
+            can_have_half_space(k2, k1, circle || help[1]),
+        )
     }
 
     /// `DCM2_v_node::set_rigidity()` (slot 38, 0xb85df0) of a d node or an r node: the rigidity bit is the answer
