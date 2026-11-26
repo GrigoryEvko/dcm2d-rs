@@ -11,7 +11,10 @@
 //! The 2D patterns, the relative transforms, and the copies are not ported (task B.4). Their entries stop with a panic
 //! that names the C function and its address.
 
+mod slots;
 mod solve;
+
+pub use slots::{PATTERN_NODE_G_SLOTS, PatternNodeSlot};
 
 use d3u::geom::Vec2;
 use dcm_frustum::app::Application;
