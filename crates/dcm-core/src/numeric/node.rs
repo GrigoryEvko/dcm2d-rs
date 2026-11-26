@@ -13,6 +13,7 @@ use super::subdiagram::Subdiagram;
 use crate::model::arena::Id;
 use crate::model::kinds::{ConstraintKind, GeometryKind};
 use crate::model::list::{NodeList, move_to_list};
+use crate::system::drag_compute::G_INCREMENTAL;
 use crate::system::nodes::{Bond, DNode, GNode, Geometry};
 use crate::system::resolve::RESOLVED;
 use crate::system::{Partition, System};
@@ -22,6 +23,12 @@ pub const D_NUMERICALLY_RESOLVED: u32 = 0x8000;
 
 /// The key of option 10000 (`FCACHEING`).
 const CACHEING: i32 = 10000;
+
+/// The type bits that are not a geometry (0xA703800).
+const NOT_GEOMETRY_BITS: u32 = 0x0A70_3800;
+
+/// The status 13 (`UNDER_DEF`) that `restore_graph` (0x35e180) writes.
+const UNDER_DEF: i32 = 13;
 
 /// The d node type 46: `free_subgraph` (0x400cc0) reads its parameter node.
 const TYPE_46: ConstraintKind = ConstraintKind(46);
@@ -38,8 +45,9 @@ impl<F: Application> System<F> {
     ///    9 | 2 = 11 (`RESOLVED`).
     /// 4. `set_undo_for_dynamic(false, false, true)` (slot 75, 0x5ee770) of each member and `set_undo_for_dynamic(false)`
     ///    (slot 114, 0x416690) of each v node. The v node function changes only the undo data of the help points, and
-    ///    the slice has no help point and no split set. The g node function also calls slot 41 (+328) of the geometry
-    ///    with `false`. That slot has no name and is not read (an open item of task N.7).
+    ///    the slice has no help point and no split set. For a geometry with none of the type bits 0xA703800, the g
+    ///    node function also calls slot 41 of the geometry with `false`: `DCM2_copy_geometry::set_undo_for_dynamic`
+    ///    (0x5b0440) clears the bit 0 of the flag word +372.
     /// 5. `seek_numerical` writes the plan counter of the partition (+2524) into +320 of the node, and adds 1 to the
     ///    counter.
     pub fn new_numerical_g_node(&mut self, p: Id<Partition>, subdiagram: Subdiagram) -> Id<GNode> {
@@ -53,6 +61,12 @@ impl<F: Application> System<F> {
             self.g_nodes[r.node].computing_object = Some(node);
         }
         self.set_g_status(node, RESOLVED);
+        for r in &subdiagram.g {
+            let geometry = self.geometry_mut(r.node);
+            if geometry.type_bit & NOT_GEOMETRY_BITS == 0 {
+                geometry.flags_372 &= !1;
+            }
+        }
         self.g_nodes[node].subdiagram = Some(Box::new(subdiagram));
         let partition = &mut self.partitions[p];
         self.g_nodes[node].sequence = partition.plan_counter;
@@ -200,17 +214,83 @@ impl<F: Application> System<F> {
     }
 
     /// `DCM2_numerical_g_node::compute(args)` (0x35ed80): the compute of a numeric node in the walk of
-    /// `do_the_compute`. A node with a status that is not 11 gives `true` with no change.
+    /// `do_the_compute`. A node with a status that is not 11 gives `true` with no change. O(n + m) and the cost of
+    /// [`Self::subdiagram_compute`].
+    ///
+    /// The node calls `DCM2_subdiagram::compute(normal, propagation, false, true)`. Then:
+    ///
+    /// - For the results 2 and 3: [`Self::numerical_restore_graph`] (slot 186). With `incremental`, the node gets
+    ///   the incremental mark ([`Self::mark_incremental`]) if the solve modified the members (+178), if a member has
+    ///   the mark, or if a member is dragged (`being_dragged_directly(false)`). No v record of the slice is an e node,
+    ///   thus `invalidate_incremental` does not occur. The result is `true`.
+    /// - For the result 1: with `incremental`, `invalidate_incremental`. The byte +2813 of the partition becomes 0, and
+    ///   `restore_subgraphs` (slot 187, 0x35cb40) runs. The result is `true`.
+    /// - For the result 0: the worst t status 0 and the solve statistic 8 for some states, then slot 186. The result
+    ///   is `false`.
     ///
     /// # Panics
     ///
-    /// For a node with the status 11: `DCM2_subdiagram::compute` (0x762f50) comes with task N.7.
-    pub fn numerical_g_node_compute(&mut self, g: Id<GNode>, args: &crate::compute::ComputeArgs) -> bool {
-        let _ = args;
+    /// For the results 0 and 1, for a regenerated parametric member, and for the panics of the compute.
+    pub fn numerical_g_node_compute(
+        &mut self,
+        p: Id<Partition>,
+        g: Id<GNode>,
+        args: &crate::compute::ComputeArgs,
+    ) -> bool {
         if self.s_status(g) != RESOLVED {
             return true;
         }
-        panic!("DCM2_subdiagram::compute (0x762f50) of DCM2_numerical_g_node::compute (0x35ed80) comes with task N.7")
+        let mut s = *self.g_nodes[g]
+            .subdiagram
+            .take()
+            .expect("a numeric node holds its subdiagram");
+        let result = self.subdiagram_compute(p, &mut s, args.normal_pass, args.transform_propagation, true);
+        assert!(
+            matches!(result, 2 | 3),
+            "the result {result} of DCM2_numerical_g_node::compute (0x35ed80) is not in the slice"
+        );
+        self.numerical_restore_graph(g, &s);
+        if args.incremental {
+            if s.modified {
+                self.mark_incremental(g);
+            }
+            for r in &s.g {
+                if self.g_nodes[g].flags & G_INCREMENTAL != 0 {
+                    break;
+                }
+                if self.g_nodes[r.node].flags & G_INCREMENTAL != 0 || self.drag_status(r.node) != 0 {
+                    self.mark_incremental(g);
+                }
+            }
+            assert!(
+                s.g.iter().all(|r| !(4..=6).contains(&self.geometry(r.node).kind.0)),
+                "the regenerated parametrics of DCM2_numerical_g_node::compute (0x35ed80) are not in the slice"
+            );
+        }
+        self.g_nodes[g].subdiagram = Some(Box::new(s));
+        true
+    }
+
+    /// `DCM2_numerical_g_node::restore_graph()` (slot 186, 0x35e180). O(n + m).
+    ///
+    /// 1. `DCM2_subdiagram::set_status(UNDER_DEF, null)` (0xaaa2d0): 13 is not a status of `DCM2_not_consistent`.
+    ///    Thus each member gets the status 13 (`set_g_node_status`, 0xaa3540), and each v record gets min(13, 11) =
+    ///    11 (slot 232 of the d node). `allowed_to_overwrite_status` (slot 120) is the base function. The members have
+    ///    no radius node (+176), and the d nodes have no parameter node (`set_p_node_compute_statuses`).
+    ///
+    /// Interpretation: `set_g_node_status` calls slot 232 (`set_status(13, true)`) and slot 768 with `true`. The port
+    /// writes the status with `set_g_status`. The effect of the argument `true` and of slot 768 is not read.
+    /// 2. The node gets the status 13 (slot 232, `DCM2_g_node::set_status(13, false)`).
+    /// 3. `restore_subgraphs` (slot 187, 0x35cb40): `restore_subgraph` (slot 62, 0x402820) of each d node acts only
+    ///    with an equal size (+288), which the slice does not have.
+    pub fn numerical_restore_graph(&mut self, g: Id<GNode>, s: &Subdiagram) {
+        for r in &s.g {
+            self.set_g_status(r.node, UNDER_DEF);
+        }
+        for v in &s.v {
+            self.set_d_status(v.node, UNDER_DEF.min(RESOLVED));
+        }
+        self.set_g_status(g, UNDER_DEF);
     }
 
     /// `DCM2_subdiagram::n_constraints_correction()` (0xac3720): the sum of the constraint corrections (+56) of the
@@ -275,6 +355,7 @@ mod tests {
         for g in [l2, p3] {
             assert_eq!(s.g_nodes[g].computing_object, Some(node));
             assert_eq!(s.g_nodes[g].root_number, -1);
+            assert_eq!(s.geometry(g).flags_372 & 1, 0, "set_undo_for_dynamic (0x5b0440)");
         }
         for &x in &d {
             assert_eq!(s.d_nodes[x].flags & D_NUMERICALLY_RESOLVED, D_NUMERICALLY_RESOLVED);
@@ -300,19 +381,28 @@ mod tests {
         // A node with a different status has no compute.
         let args = crate::compute::ComputeArgs {
             normal_pass: true,
-            transform_propagation: true,
+            transform_propagation: false,
             incremental: false,
             status_only: false,
         };
         s.set_g_status(node, 13);
-        assert!(s.numerical_g_node_compute(node, &args));
+        assert!(s.numerical_g_node_compute(main, node, &args));
+        // The compute of the node: the members, the d nodes, and the node get the statuses of `restore_graph`.
         s.set_g_status(node, RESOLVED);
-        let stop = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| s.numerical_g_node_compute(node, &args)));
-        let text = stop
-            .expect_err("the compute is not ported")
-            .downcast_ref::<&str>()
-            .map(ToString::to_string)
-            .unwrap_or_default();
-        assert!(text.contains("0x762f50"), "{text}");
+        assert!(s.numerical_g_node_compute(main, node, &args));
+        for g in [node, l2, p3] {
+            assert_eq!(s.s_status(g), UNDER_DEF);
+        }
+        for &x in &d {
+            assert_eq!(s.d_nodes[x].s_status[0], RESOLVED);
+        }
+        assert!(s.g_nodes[node].subdiagram.is_some());
+        assert_eq!(s.g_nodes[node].flags & G_INCREMENTAL, 0);
+        // `DCM2_numerical_g_node::re_initialise` (0x35d700) clears the byte +370 of the subdiagram.
+        if let Some(sub) = s.g_nodes[node].subdiagram.as_mut() {
+            sub.flag_370 = true;
+        }
+        s.re_initialise(node);
+        assert!(!s.g_nodes[node].subdiagram.as_ref().is_some_and(|sub| sub.flag_370));
     }
 }

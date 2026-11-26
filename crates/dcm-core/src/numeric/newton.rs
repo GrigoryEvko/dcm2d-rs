@@ -17,9 +17,96 @@
 //! 3.0 (`process_for_compute` writes it), and the angle scale is 1/(2π).
 
 use dcm_frustum::app::Application;
+use dcm_matrix::{Matrix, maths_frustum_solve_general_linear};
 
 use super::subdiagram::Subdiagram;
+use crate::branch;
 use crate::system::System;
+
+/// The start factor of the uniform scale of `take_valid_step` (0xad2d20): 1.1.
+const SCALE_START: f64 = 1.1;
+
+/// The number of trials at the iteration 5 if `consider_minimum_row` gives 0 (`take_step_that_improves_solution`).
+const TRIALS_AT_5: i32 = 5;
+
+/// The status 3 of the state: converged with the tight tolerances.
+pub const SOLVED_TIGHT: i32 = 3;
+
+/// The status 2 of the state: converged after a degenerate step, or with the resolutions.
+pub const SOLVED_LOOSE: i32 = 2;
+
+/// The parameters of `solve_numerically` (`DCM2_subdiagram_nr_parameters`, the 12 bytes at `rsp+0x14` of 0x75fe60).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct NewtonParameters {
+    /// The byte +0: the argument a3, the out flag of `process_for_compute`
+    pub process_flag: bool,
+    /// The byte +1: the argument a6 (f6 == 0 of the pass)
+    pub translations: bool,
+    /// The byte +2: the argument a1 (the normal pass)
+    pub normal: bool,
+    /// The dword +4: the limit of the degenerate attempts, 7
+    pub degenerate_attempts: i32,
+    /// The byte +8: the argument a2 (f2 == 1 of the pass): the degenerate solver is permitted
+    pub degenerate: bool,
+}
+
+/// A `DCM2_subdiagram_nr` during `solve_numerically` (0x75fe60): the internal data, the arrays (+24), and the
+/// fields of the state (+32) that [`NewtonState`] does not hold.
+#[derive(Clone, PartialEq, Debug)]
+pub struct NewtonLoop {
+    /// The data of `initialise_internal_data` (0xad66c0)
+    pub data: NewtonData,
+    /// The status (+0 of the state)
+    pub status: i32,
+    /// The residual Σr² (+8 of the state)
+    pub residual: f64,
+    /// The last residual (+16 of the state)
+    pub last_residual: f64,
+    /// The byte +32 of the state: a set byte stops `start_next_step`
+    pub stopped: bool,
+    /// The dword +40 of the state
+    pub dword_40: i32,
+    /// The byte +44 of the state
+    pub byte_44: bool,
+    /// The last norm of the step (+56 of the state)
+    pub last_step_norm: f64,
+    /// The norm of the step (+64 of the state)
+    pub step_norm: f64,
+    /// The byte +72 of the state: an abort or a failed step sets it
+    pub ended: bool,
+    /// The Jacobian J, s × s (+0 of the arrays)
+    pub j: Matrix,
+    /// The step limits, n values (+224 of the arrays)
+    pub limits: Vec<f64>,
+    /// The residuals, s values (+368 of the arrays)
+    pub r: Vec<f64>,
+    /// The step δ, n values (+512 of the arrays)
+    pub delta: Vec<f64>,
+}
+
+/// The outputs of `solve_numerically` (0x75fe60): the status, `fmin(residual, last residual)` (a4), the iteration
+/// count (a7), and the limit (a8).
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct NewtonResult {
+    /// The status: 3, 2, 1, or 0
+    pub status: i32,
+    /// `fmin` of the residual and the last residual
+    pub residual: f64,
+    /// The iteration count (+24 of the state)
+    pub iterations: i32,
+    /// The iteration limit (+28 of the state)
+    pub limit: i32,
+}
+
+/// `fmin(a, b)` of the C library: the smaller value, and the other value if one is a NaN.
+fn fmin(a: f64, b: f64) -> f64 {
+    a.min(b)
+}
+
+/// The minimum of two values as `minsd a, b` gives it: `a` if `a < b`, else `b`.
+fn minsd(a: f64, b: f64) -> f64 {
+    if a < b { a } else { b }
+}
 
 /// The iteration limit (+28 of the state) that `initialise_internal_data` (0xad66c0) writes: 40.
 pub const ITERATION_LIMIT: i32 = 40;
@@ -129,6 +216,320 @@ impl<F: Application> System<F> {
             n: s.n,
         }
     }
+
+    /// `DCM2_subdiagram::solve_numerically(a1, a2, a3, residual, done, a6, iterations, limit)` (0x75fe60, notes
+    /// section 63.2): the Newton loop of the numeric node compute. O(iterations · (m·k + n³)).
+    ///
+    /// 1. `DCM2_subdiagram_pre_solve(subdiagram)` and `pre_solve_geometries`: the pre-solve cases 1 to 4 until one
+    ///    gives a value that is not 0, else the case 5.
+    /// 2. The parameters (refer to [`NewtonParameters`]), then [`Self::newton_build`] and
+    ///    [`Self::initialise_settings`].
+    /// 3. Each iteration, while the count is less than the limit: the abort test (option 10040),
+    ///    [`Self::update_equations`], and the convergence test with (a_lin, a_ang). A pass gives the status 3 minus
+    ///    the degenerate byte and stops the loop. Else [`Self::pre_step`], [`Self::solve_linear_system`],
+    ///    [`Self::take_valid_step`], `move_parameters_over_discontinuities` (slot 552 of each row, empty),
+    ///    `solve_inequalities_to_boundary` (no inequality row: 1), and `post_iteration_check(δ, false, true)`.
+    ///    Slot 560 of each row is empty. Then `start_next_step` (0xad1710).
+    /// 4. The solve statistics 28, 6, and 29 (`DCM2_solve_statuses`) are not kept by the port.
+    /// 5. [`Self::post_process_result`], then `compute_succeeded` for the statuses 2 and 3.
+    /// 6. The byte +371 gets the byte +44 of the state if its dword +40 is 0.
+    ///
+    /// # Panics
+    ///
+    /// For an inequality row, for the occurrence rows (+312), for a failed linear solve (`process_failure`), for a
+    /// failed step, for the statuses 0 and 1, and for the panics of the steps.
+    pub fn solve_numerically(&mut self, s: &mut Subdiagram, params: &NewtonParameters) -> NewtonResult {
+        let case = self.pre_solve_case_1(s)
+            || self.pre_solve_case_2(s)
+            || self.pre_solve_case_3(s)
+            || self.pre_solve_case_4(s);
+        if !case {
+            let _ = self.pre_solve_case_5(s);
+        }
+        let mut nr = self.newton_build(s);
+        self.initialise_settings(s, &mut nr, params);
+        while nr.data.state.limit > nr.data.state.iteration {
+            if self.user_abort(false) {
+                nr.ended = true;
+                break;
+            }
+            if !self.update_equations(s, &mut nr) {
+                if self.check_convergence(s, &nr.r, false) {
+                    nr.status = SOLVED_TIGHT - i32::from(nr.data.state.degenerate);
+                    break;
+                }
+                self.pre_step(s, &mut nr);
+                assert!(
+                    self.solve_linear_system(s, &mut nr),
+                    "process_failure (0xad2a20) of solve_numerically (0x75fe60) is not in the slice"
+                );
+                if self.take_valid_step(s, &mut nr) {
+                    // `move_parameters_over_discontinuities` and `solve_inequalities_to_boundary` do nothing.
+                    if self.post_iteration_check(s, &nr.delta, false, true) {
+                        nr.residual = self.residuals(s, &mut nr.r);
+                        nr.last_residual = nr.residual;
+                    }
+                }
+            }
+            if !start_next_step(&mut nr) {
+                break;
+            }
+        }
+        self.post_process_result(s, &mut nr);
+        match nr.status {
+            SOLVED_LOOSE => self.compute_succeeded(s, true),
+            SOLVED_TIGHT => self.compute_succeeded(s, false),
+            status => panic!(
+                "the status {status} of solve_numerically (0x75fe60): reset_geometry_transform is not in the slice"
+            ),
+        }
+        s.flag_371 = nr.dword_40 == 0 && nr.byte_44;
+        NewtonResult {
+            status: nr.status,
+            residual: fmin(nr.residual, nr.last_residual),
+            iterations: nr.data.state.iteration,
+            limit: nr.data.state.limit,
+        }
+    }
+
+    /// `DCM2_subdiagram_nr::build(subdiagram)` (0xad74a0, notes section 63.1) and `initialise_internal_data` (slot 0,
+    /// [`Self::initialise_internal_data`]). O(n) and the arrays.
+    ///
+    /// With no inequality row (the list +328), the class is `DCM2_subdiagram_nr` (vtable 0xd99e78). The arrays are J
+    /// (s × s), the limits (n), the residuals (s), and the step (n), all 0.
+    ///
+    /// # Panics
+    ///
+    /// For a linear inequality (the classes `DCM2_subdiagram_nr_old_inequalities` and `DCM2_subdiagram_nr_simplex`).
+    pub fn newton_build(&self, s: &mut Subdiagram) -> NewtonLoop {
+        assert!(
+            !s.linear_inequalities,
+            "the inequality classes of DCM2_subdiagram_nr::build (0xad74a0) are not in the slice"
+        );
+        let data = self.initialise_internal_data(s);
+        let side = usize::try_from(data.side).expect("the side is not negative");
+        let n = usize::try_from(data.n).expect("n is not negative");
+        NewtonLoop {
+            data,
+            status: 0,
+            residual: 0.0,
+            last_residual: 0.0,
+            stopped: false,
+            dword_40: 0,
+            byte_44: false,
+            last_step_norm: 0.0,
+            step_norm: 0.0,
+            ended: false,
+            j: Matrix::zeros(side, side),
+            limits: vec![0.0; n],
+            r: vec![0.0; side],
+            delta: vec![0.0; n],
+        }
+    }
+
+    /// `DCM2_subdiagram_nr::initialise_settings(parameters)` (0xad2180). O(m·k).
+    ///
+    /// `set_up_initial_rows` (slot 112, 0xad0b10): `lock_parameters` and `process_zero_curvature_parameters` call the
+    /// slots 488 and 536 of each row, which are empty for a `DCM2_dimension_row`. Then `skip_numerical_solve`
+    /// (0xad1750). If it does not skip, `update_residual` (slot 32). Last, the solve statistic 29 (not kept) and
+    /// `update_last_residual` (slot 40).
+    ///
+    /// `skip_numerical_solve`: `skip_if_no_constraints` (slot 8, 0xad09c0) gives the status 3 and the limit −1 for
+    /// m = 0. Else, with m equal to +156 and m > n, the out flag (+0) sets the limit 0, or the byte +448 or the
+    /// normal byte +1 gives the status 0 and the limit 0. Else, with m not equal to +156,
+    /// `skip_if_active_inequalities` (slot 16, 0xad09f0) gives 0.
+    ///
+    /// # Panics
+    ///
+    /// For m equal to +156 and m > n (`set_too_many_constraints`).
+    pub fn initialise_settings(&self, s: &Subdiagram, nr: &mut NewtonLoop, params: &NewtonParameters) {
+        let _ = params;
+        let skip = if s.m == 0 {
+            nr.status = SOLVED_TIGHT;
+            nr.data.state.limit = -1;
+            true
+        } else {
+            assert!(
+                !(s.m == s.m_156 && s.m > s.n),
+                "skip_numerical_solve (0xad1750) with more rows than unknowns is not in the slice"
+            );
+            false
+        };
+        if !skip {
+            nr.residual = self.residuals(s, &mut nr.r);
+        }
+        nr.last_residual = nr.residual;
+    }
+
+    /// `DCM2_subdiagram_nr::update_equations(parameters)` (0xad1880). The result is `true` if the loop must skip the
+    /// convergence test and the step. O(m).
+    ///
+    /// The slot 504 of each row (`apply(505)`), `unlock_parameters` (slot 496 of each row), and
+    /// `new_parameter_equation` (slot 544 of each row, 0) do nothing for a `DCM2_dimension_row`.
+    /// `skip_if_active_inequalities` (slot 24 of the class, 0xad09f0) gives 0.
+    pub fn update_equations(&self, s: &Subdiagram, nr: &mut NewtonLoop) -> bool {
+        let _ = (s, nr);
+        false
+    }
+
+    /// `DCM2_subdiagram_nr::pre_step()` (0xad21e0): the byte +47 of the state becomes 0. `pre_iteration_check`
+    /// (0x75a310) calls slot 320 of each row, which gives 0 (`new_parameter_equation`, 0x6cf240). Then
+    /// `derivatives` (0xabd360) writes J and the step limits ([`Self::subdiagram_derivatives`]). O(m·k).
+    pub fn pre_step(&self, s: &Subdiagram, nr: &mut NewtonLoop) {
+        nr.data.state.degenerate = false;
+        self.subdiagram_derivatives(s, &mut nr.j, &mut nr.limits);
+    }
+
+    /// `DCM2_subdiagram_nr::solve_linear_system()` (slot 48, 0xad6910): copy the m × n part of J and the first m
+    /// residuals, and solve `J_mn δ = r` with `DCM2_internal_maths_frustum::solve_general_linear` (0x55b6a0). The
+    /// result is `true` if the solve succeeds. O(n³) for the dense solve.
+    pub fn solve_linear_system(&self, s: &Subdiagram, nr: &mut NewtonLoop) -> bool {
+        let (m, n) = (
+            usize::try_from(s.m).expect("m is not negative"),
+            usize::try_from(s.n).expect("n is not negative"),
+        );
+        let mut jmn = Matrix::zeros(m, n);
+        for row in 0..m {
+            for column in 0..n {
+                *jmn.get_mut(row, column).expect("in J_mn") = nr.j.get(row, column).expect("in J");
+            }
+        }
+        maths_frustum_solve_general_linear(&jmn, &nr.r[..m], &mut nr.delta, None, None).solved
+    }
+
+    /// `DCM2_subdiagram_nr::take_valid_step()` (0xad2d20, notes section 65). The result is `true` if a step that
+    /// improves the residual occurs. O(n) and the trials.
+    ///
+    /// 1. f = 1.1. For each |δᵢ| more than its limit (`comisd` and `jbe`), f = `minsd(limitᵢ / |δᵢ|, f)`. If 1.0 > f,
+    ///    δ ← f·δ.
+    /// 2. The byte +365 (`contains_offset_loop_constraints`) is clear.
+    /// 3. [`Self::check_step`] with the flag 0. Then [`Self::take_step_that_improves_solution`] (slot 72), and after
+    ///    a success `update_last_residual` (slot 40).
+    ///
+    /// # Panics
+    ///
+    /// For a step that `check_step` rejects, and for the panics of the steps.
+    pub fn take_valid_step(&mut self, s: &mut Subdiagram, nr: &mut NewtonLoop) -> bool {
+        scale_to_limits(&mut nr.delta, &nr.limits);
+        assert!(
+            self.check_step(s, &mut nr.delta, false),
+            "post_iteration_check after a rejected step (take_valid_step, 0xad2d20) is not in the slice"
+        );
+        if self.take_step_that_improves_solution(s, nr) {
+            nr.last_residual = nr.residual;
+            return true;
+        }
+        false
+    }
+
+    /// `DCM2_subdiagram_nr::take_step_that_improves_solution()` (slot 72, 0xad24b0, notes section 65). The result is
+    /// `true` if a trial step decreases the residual or keeps it. O(trials · (n + m·k)).
+    ///
+    /// `new_parameter_equation` gives 0. At the iteration 5, `consider_minimum_row` (slot 64, 0xad7b00) gives 0, thus
+    /// the number of trials becomes 5. Each trial: [`Self::modify_geometries`] with δ, the slot 504 of each row
+    /// (empty), the last norm of the step (+56) gets the norm (+64), and the norm becomes `sqrt(Σ δᵢ²)` in the index
+    /// order. Then `update_residual` (slot 32), and `solution_has_improved` (slot 88, 0xad0ad0): last ≥ new gives
+    /// `true`. Else δ ← −0.5·δ the first time and 0.5·δ after that. `process_scalable_sets` (0x75cd10) acts only for
+    /// a seed with scalable sets.
+    ///
+    /// # Panics
+    ///
+    /// After the last trial: the undo by 2δ and `change_conditions_and_try_again_if_possible` (0xad2320) are not in
+    /// the slice.
+    pub fn take_step_that_improves_solution(&mut self, s: &mut Subdiagram, nr: &mut NewtonLoop) -> bool {
+        if nr.data.state.iteration == TRIALS_AT_5 {
+            nr.data.state.trials = TRIALS_AT_5;
+        }
+        let mut trial = 0;
+        while trial < nr.data.state.trials {
+            self.modify_geometries(s, &nr.delta);
+            nr.last_step_norm = nr.step_norm;
+            let sum = nr.delta.iter().fold(0.0, |sum, d| sum + d * d);
+            nr.step_norm = d3u::maths::sqrt(sum);
+            nr.residual = self.residuals(s, &mut nr.r);
+            if nr.last_residual >= nr.residual {
+                return true;
+            }
+            let factor = if trial == 0 { -0.5 } else { 0.5 };
+            for d in &mut nr.delta {
+                *d *= factor;
+            }
+            trial += 1;
+        }
+        panic!(
+            "the undo by 2δ and change_conditions_and_try_again_if_possible (take_step_that_improves_solution, \
+             0xad24b0) are not in the slice"
+        )
+    }
+
+    /// `DCM2_subdiagram_nr::post_process_result()` (0xad7260). O(m·k).
+    ///
+    /// If the loop stopped at the limit or with the byte +72, `update_inequalities` and the strict convergence test
+    /// give the status 2 or 0. The polish of `polish_singular_roots` runs only with the manager globals byte +240
+    /// (`DCM2_set_compute_singular`), which is 0 in the port.
+    ///
+    /// # Panics
+    ///
+    /// For a loop that stopped at the limit or with the byte +72.
+    pub fn post_process_result(&self, s: &Subdiagram, nr: &mut NewtonLoop) {
+        let _ = s;
+        assert!(
+            !(nr.data.state.iteration == nr.data.state.limit || nr.ended),
+            "post_process_result (0xad7260) after the limit or a stop is not in the slice"
+        );
+    }
+
+    /// `DCM2_subdiagram::compute_succeeded(loose)` (0x75e170). O(n + m).
+    ///
+    /// Slot 392 of each row is empty (0x6cf370), and the subdiagram has no row in the list +320 and no inequality
+    /// row. With `loose`, the byte +360, or the state 3 (+196), each member gets the worst t status 1. The port keeps
+    /// no byte +360: the probe `the_numeric_compute_steps_agree` measures 0 there after `resolve_more`. A point and
+    /// a line have none of the types 7 to 9, 11, 13, and 27, which have more steps.
+    ///
+    /// # Panics
+    ///
+    /// For a member of the types 7 to 9, 11, 13, or 27.
+    pub fn compute_succeeded(&mut self, s: &Subdiagram, loose: bool) {
+        if loose || s.state == 3 {
+            for r in &s.g {
+                self.set_worst_t_status(r.node, crate::model::status::TStatus::Resolution);
+            }
+        }
+        assert!(
+            s.g.iter()
+                .all(|r| !matches!(self.geometry(r.node).kind.0, 7..=9 | 11 | 13 | 27)),
+            "compute_succeeded (0x75e170) of the types 7 to 9, 11, 13, or 27 is not in the slice"
+        );
+    }
+}
+
+/// The uniform scale of `take_valid_step` (0xad2d20, the code from 0xad2d60 to 0xad2e59). O(n).
+///
+/// f = 1.1. For each |δᵢ| more than its limit (`comisd` and `jbe`), f = `minsd(limitᵢ / |δᵢ|, f)`. If 1.0 > f
+/// (`comisd` and `ja`), δ ← f·δ.
+fn scale_to_limits(delta: &mut [f64], limits: &[f64]) {
+    let mut scale = SCALE_START;
+    for (d, &limit) in delta.iter().zip(limits) {
+        let size = d.abs();
+        if !branch::jbe(size, limit) {
+            scale = minsd(limit / size, scale);
+        }
+    }
+    if 1.0 > scale {
+        for d in delta {
+            *d *= scale;
+        }
+    }
+}
+
+/// `DCM2_subdiagram_nr_state::start_next_step()` (0xad1710): if the byte +32 is clear, the counter increments, and the
+/// result is `true` if the limit is more than the counter.
+fn start_next_step(nr: &mut NewtonLoop) -> bool {
+    if nr.stopped {
+        return false;
+    }
+    nr.data.state.iteration += 1;
+    nr.data.state.limit > nr.data.state.iteration
 }
 
 #[cfg(test)]
@@ -173,6 +574,91 @@ mod tests {
         s.subdiagram_initialise_accuracies(&mut sub);
         assert_eq!(sub.a_ang.to_bits(), r.relative.to_bits());
         assert_eq!(sub.scales.scales[0].to_bits(), 1.0_f64.to_bits());
+    }
+
+    /// The parameters of the pass 4 with the out flag 0.
+    const PASS_4: NewtonParameters = NewtonParameters {
+        process_flag: false,
+        translations: false,
+        normal: true,
+        degenerate_attempts: 7,
+        degenerate: true,
+    };
+
+    #[test]
+    fn solve_numerically_converges_with_the_tight_tolerances() {
+        let (mut s, mut sub) = resolved();
+        let main = s.main;
+        assert_eq!(
+            s.process_for_compute(main, &mut sub, false, false, false),
+            (true, false)
+        );
+        assert_eq!((sub.n, sub.m, sub.m_156, sub.m_160, sub.side), (4, 4, 4, 0, 4));
+        let result = s.solve_numerically(&mut sub, &PASS_4);
+        assert_eq!((result.status, result.limit), (SOLVED_TIGHT, 40));
+        assert!(result.iterations < 40);
+        let mut r = vec![0.0; 4];
+        let sum = s.residuals(&sub, &mut r);
+        assert!(s.check_convergence(&sub, &r, false));
+        assert_eq!(result.residual.to_bits(), sum.to_bits());
+        assert!(!sub.flag_371);
+    }
+
+    #[test]
+    fn the_steps_of_the_loop() {
+        let (s, mut sub) = resolved();
+        let main = s.main;
+        let _ = s.process_for_compute(main, &mut sub, false, false, false);
+        let mut nr = s.newton_build(&mut sub);
+        assert_eq!((nr.j.rows(), nr.r.len(), nr.delta.len(), nr.limits.len()), (4, 4, 4, 4));
+        s.initialise_settings(&sub, &mut nr, &PASS_4);
+        assert_eq!(nr.residual.to_bits(), nr.last_residual.to_bits());
+        assert!(!s.update_equations(&sub, &mut nr));
+        nr.data.state.degenerate = true;
+        s.pre_step(&sub, &mut nr);
+        assert!(!nr.data.state.degenerate);
+        assert!(nr.limits.iter().all(|&l| l > 0.0));
+        assert!(s.solve_linear_system(&sub, &mut nr));
+        // `start_next_step` stops at the limit, and the byte +32 stops it at once.
+        nr.data.state.iteration = 38;
+        assert!(start_next_step(&mut nr));
+        assert!(!start_next_step(&mut nr));
+        nr.stopped = true;
+        assert!(!start_next_step(&mut nr));
+        assert_eq!(nr.data.state.iteration, 40);
+        assert_eq!(fmin(f64::NAN, 1.0), 1.0);
+        assert_eq!(minsd(f64::NAN, 1.0), 1.0);
+        assert!(minsd(1.0, f64::NAN).is_nan());
+    }
+
+    #[test]
+    fn a_large_step_gets_a_uniform_scale() {
+        let limits = [1.0, 2.0, 3.0];
+        let mut delta = [4.0, -1.0, 0.5];
+        scale_to_limits(&mut delta, &limits);
+        assert_eq!(delta, [1.0, -0.25, 0.125]);
+        // A step in the limits keeps its values: the factor 1.1 is not less than 1.
+        let mut delta = [1.0, -2.0, 0.0];
+        scale_to_limits(&mut delta, &limits);
+        assert_eq!(delta, [1.0, -2.0, 0.0]);
+        // A NaN component does not change the factor (`jbe` is taken for an unordered compare).
+        let mut delta = [f64::NAN, 4.0, 0.0];
+        scale_to_limits(&mut delta, &limits);
+        assert_eq!(delta[1], 2.0);
+    }
+
+    #[test]
+    fn the_largest_dimension_value_of_the_rows() {
+        let (s, mut sub) = resolved();
+        let main = s.main;
+        let _ = s.process_for_compute(main, &mut sub, false, false, false);
+        let largest = sub
+            .v
+            .iter()
+            .map(|v| s.d_nodes[v.node].data.value().abs())
+            .fold(0.0, f64::max);
+        assert_eq!(s.largest_dimension_value(&sub).to_bits(), largest.to_bits());
+        assert_eq!(sub.size_256.to_bits(), largest.to_bits());
     }
 
     #[test]

@@ -200,6 +200,19 @@ pub struct Subdiagram {
     /// The byte +361: `calculate_if_internally_well_defined` (0xaa8810) sets it if the unknowns and the free
     /// components agree with the rows
     pub well_defined: bool,
+    /// The dword +160: `process_for_compute` (0xac8e20) writes 0 there after the rows. Interpretation: the number of
+    /// the linear inequality rows.
+    pub m_160: i32,
+    /// The byte +370: `DCM2_subdiagram::compute` (0x762f50) sets it after a result 2 if the byte +371 is clear.
+    /// `DCM2_numerical_g_node::re_initialise` (0x35d700) clears it.
+    pub flag_370: bool,
+    /// The byte +371: `solve_numerically` (0x75fe60) writes the byte +44 of the state there if the dword +40 of the
+    /// state is 0
+    pub flag_371: bool,
+    /// The byte +363: the pass setup of `compute` writes `f5 == 1` there
+    pub flag_363: bool,
+    /// The byte +369: the pass setup of `compute` writes `f7 == 0` there
+    pub flag_369: bool,
 }
 
 impl Subdiagram {
@@ -242,6 +255,11 @@ impl Subdiagram {
             size_256: 0.0,
             flag_373: false,
             well_defined: false,
+            m_160: 0,
+            flag_370: false,
+            flag_371: false,
+            flag_363: false,
+            flag_369: false,
         }
     }
 

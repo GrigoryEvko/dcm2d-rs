@@ -548,8 +548,14 @@ impl<F: Application> System<F> {
     ///
     /// The object at g node +336 is null in the slice, the slice has no lock, and slot 44 of the node data
     /// (`re_initialise`) has no state in the port.
+    ///
+    /// A numeric node first clears the byte +370 of its subdiagram (`DCM2_numerical_g_node::re_initialise`, slot
+    /// 0x35d700).
     pub fn re_initialise(&mut self, g: Id<GNode>) {
         let node = &mut self.g_nodes[g];
+        if let Some(s) = node.subdiagram.as_mut() {
+            s.flag_370 = false;
+        }
         (node.status, node.underdefined) = match node.fixed.0 {
             0 => (G_FIXED, 0),
             1 => (G_FROZEN, 0),

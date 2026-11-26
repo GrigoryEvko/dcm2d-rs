@@ -648,7 +648,7 @@ impl<F: Application> System<F> {
     ///
     /// For the ellipse test of `apply_rigid_transform` (task B.3), and for the directed identity of a partner of the
     /// type 8 or 9 (task B.5).
-    fn transform_for_propagation_onto(&self, partner: Id<GNode>, me: Id<GNode>, p: &mut Transform2d) {
+    pub(crate) fn transform_for_propagation_onto(&self, partner: Id<GNode>, me: Id<GNode>, p: &mut Transform2d) {
         let state = self.globals.apply_state;
         let pg = self.geometry(partner);
         let mg = self.geometry(me);
@@ -1207,7 +1207,7 @@ impl<F: Application> System<F> {
         let before = self.s_status(g);
         // Slot 1 of the node: `DCM2_numerical_g_node::compute` (0x35ed80) for a numeric node.
         let ok = if self.g_nodes[g].subdiagram.is_some() {
-            self.numerical_g_node_compute(g, &args)
+            self.numerical_g_node_compute(p, g, &args)
         } else {
             self.g_node_compute(g, &args)
         };
