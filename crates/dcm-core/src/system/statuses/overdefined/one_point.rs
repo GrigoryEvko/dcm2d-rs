@@ -1,0 +1,294 @@
+//! `DCM2_find_one_point_components` (0x76be10) and its recursion `find_one_point_splits` (0x76b550): the components
+//! of the graph of the bonds of one bond type that a cut vertex (one point) divides (task K.2, part b).
+//!
+//! The walk is a depth-first search on the families of g nodes. Each level gets a `DCM2_node_list` (0x50 bytes,
+//! vtable 0xdfa0f8) of components in the list of lists (`DCM2_component_list_list`, vtable 0xda7d90). Each tree edge
+//! gets a `DCM2_component` (0x880 bytes, vtable 0xdfa008) at the head of the list of its level. The int +48 of each g
+//! node (`DCM2_global_data::reserve_ints`) holds the level of the node, and the walk writes 0 again at its end.
+//!
+//! Measured with `gdb` in step 62 of `c8_over_defined_rectangle`: four families (lines 5, 7, 6, and 8), no bond to a
+//! node that the walk found before, and no call of `DCM2_component::include` (0x76b2d0). Thus each component has one
+//! d node and its low level is its depth.
+
+use std::collections::BTreeSet;
+
+use dcm_frustum::app::Application;
+
+use crate::model::arena::Id;
+use crate::model::list::nodes_of;
+use crate::system::System;
+use crate::system::nodes::{Bond, DNode, GNode};
+
+/// A `DCM2_component` (0x880 bytes, vtable 0xdfa008) of `find_one_point_splits` (0x76b550).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Component {
+    /// The level of the g node at the start of the tree edge (+52)
+    pub depth: i32,
+    /// The lowest level that a bond of the component reaches (+56). The constructor writes the depth.
+    pub low: i32,
+    /// The stack of the d nodes (+64 thru +1087, the top at +1096, the count at +1104). The last entry is the top,
+    /// thus the index 0 of the original is the last entry. The constructor pushes the d node of the tree edge.
+    pub d_nodes: Vec<Id<DNode>>,
+    /// The stack of the g nodes (+1120 thru +2143, the top at +2152, the count at +2160). The last entry is the top.
+    pub g_nodes: Vec<Id<GNode>>,
+}
+
+/// The list of the components of one level (`DCM2_node_list`, 0x50 bytes, vtable 0xdfa0f8). Its node (+16) is in the
+/// list of lists.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ComponentList {
+    /// The g node of the level (+72)
+    pub g: Id<GNode>,
+    /// The components, the head first. The `DCM2_node` constructor (0x730330) puts a new node at the head.
+    pub components: Vec<Component>,
+}
+
+/// The state of one walk of `DCM2_find_one_point_components` (0x76be10).
+struct OnePointWalk {
+    /// The bond type: a bit of the property bits (+284) of a d node
+    bond_type: u32,
+    /// The stack `stack<DCM2_g_node *, 128>` of the walk: each g node that got a level
+    leveled: Vec<Id<GNode>>,
+    /// The components. A list holds the indices.
+    components: Vec<Component>,
+    /// The lists in the order of the list of lists: each level puts its list at the tail (`move_to_tail`). `None` is
+    /// a list that `DCM2_node::erase` (slot 21, 0x72ff80) removed.
+    lists: Vec<Option<(Id<GNode>, Vec<usize>)>>,
+}
+
+impl<F: Application> System<F> {
+    /// `DCM2_find_one_point_components(g, bond_type, lists, null)` (0x76be10): the lists of the components of the
+    /// graph of the bonds of `bond_type` from `g`, in the order of the list of lists. O(n + b) in the g nodes and the
+    /// bonds of the connected part of the graph.
+    ///
+    /// 1. `find_one_point_splits(g, bond_type, lists, stack, h_stack, g_stack, 1, null, null, null)` (0x76b550): refer
+    ///    to `find_one_point_splits` in the source code.
+    /// 2. Each g node of the stack gets 0 in its int +48 ([`GNode::number`]).
+    ///
+    /// The other caller, `DCM2_pp_alignment_handler::flag_OD_loops` (0x85cea0), gives a d node condition. The port
+    /// has no condition argument.
+    pub fn find_one_point_components(&mut self, g: Id<GNode>, bond_type: u32) -> Vec<ComponentList> {
+        let mut walk = OnePointWalk {
+            bond_type,
+            leveled: Vec::new(),
+            components: Vec::new(),
+            lists: Vec::new(),
+        };
+        self.find_one_point_splits(&mut walk, g, 1, None, None);
+        for &x in walk.leveled.iter().rev() {
+            self.g_nodes[x].number = 0;
+        }
+        let mut components: Vec<Option<Component>> = walk.components.into_iter().map(Some).collect();
+        walk.lists
+            .into_iter()
+            .flatten()
+            .map(|(g, members)| ComponentList {
+                g,
+                components: members
+                    .into_iter()
+                    .map(|c| components[c].take().expect("a component is in one list"))
+                    .collect(),
+            })
+            .collect()
+    }
+
+    /// `find_one_point_splits(g, bond_type, lists, stack, h_stack, g_stack, level, parent, tree, null)` (0x76b550):
+    /// one level of [`Self::find_one_point_components`]. O(n + b) in the part of the graph from `g`.
+    ///
+    /// 1. A new list for the level at the tail of the list of lists, with `g` at +72.
+    /// 2. [`Self::store_bonds_on_family`] with a new flag. Each node of the family, from the top of the g stack, loses
+    ///    the flag and gets `level` in its int +48. It also goes on the stack of the walk.
+    /// 3. For each bond from the top of the h stack: the d node of the tree edge (`tree`) and a directed d node (slot
+    ///    82, [`Self::d_directed`]) go to the next bond. A partner g node with the level 0 gets a new component (the
+    ///    depth and the low level `level`, and the d node) at the head of the list. Then the recursion with the
+    ///    partner, `level + 1`, the component, and the d node.
+    /// 4. Each component of the list with a low level that is not its depth goes into `parent`
+    ///    (`DCM2_component::include`, 0x76b2d0). An empty list goes (slot 21, `DCM2_node::erase`).
+    /// 5. With a parent component: each node of the family, from the top of the g stack, goes on its g stack.
+    ///
+    /// # Panics
+    ///
+    /// For a bond to a g node with a level (the back edge of a loop), and for `DCM2_component::include`: task K.2.
+    fn find_one_point_splits(
+        &mut self,
+        walk: &mut OnePointWalk,
+        g: Id<GNode>,
+        level: i32,
+        parent: Option<usize>,
+        tree: Option<Id<DNode>>,
+    ) {
+        let list = walk.lists.len();
+        walk.lists.push(Some((g, Vec::new())));
+        let mut family = Vec::new();
+        let mut bonds = Vec::new();
+        self.store_bonds_on_family(g, walk.bond_type, &mut BTreeSet::new(), &mut family, &mut bonds);
+        for &x in family.iter().rev() {
+            self.g_nodes[x].number = level;
+            walk.leveled.push(x);
+        }
+        while let Some(h) = bonds.pop() {
+            let d = self.bonds[h].d_node;
+            if Some(d) == tree || self.d_directed(d) {
+                continue;
+            }
+            let pair = self.bonds[h]
+                .pair
+                .expect("a bond of a d node has the other bond of the d node (+64)");
+            let partner = self.bonds[pair].g_node;
+            let partner_level = self.g_nodes[partner].number;
+            assert!(
+                partner_level == 0,
+                "a bond to a g node of the level {partner_level} in find_one_point_splits (0x76b550) comes with task K.2"
+            );
+            let c = walk.components.len();
+            walk.components.push(Component {
+                depth: level,
+                low: level,
+                d_nodes: vec![d],
+                g_nodes: Vec::new(),
+            });
+            if let Some((_, members)) = walk.lists[list].as_mut() {
+                members.insert(0, c);
+            }
+            self.find_one_point_splits(walk, partner, level + 1, Some(c), Some(d));
+        }
+        let members = walk.lists[list].as_ref().map_or_else(Vec::new, |(_, m)| m.clone());
+        for &c in &members {
+            let component = &walk.components[c];
+            assert!(
+                component.low == component.depth,
+                "DCM2_component::include (0x76b2d0) in find_one_point_splits (0x76b550) comes with task K.2"
+            );
+        }
+        if members.is_empty() {
+            walk.lists[list] = None;
+        }
+        if let Some(p) = parent {
+            walk.components[p].g_nodes.extend(family.iter().rev());
+        }
+    }
+
+    /// `store_bonds_on_family(g, bond_type, h_stack, g_stack, flag, null)` (0x76afb0): if `g` has no flag, it gets the
+    /// flag and goes on the g stack (`family`). Each bond of its list from the head with the bit `bond_type` in the
+    /// property bits (+284) of its d node goes on the h stack (`bonds`). Then the parent (slot 48) and each split
+    /// child (`DCM2_g_node::child`, 0x9b2eb0) get the same walk. O(b) in the bonds of `g`.
+    ///
+    /// Slot 48 of a g node calls slot 3 (`parent`) of its split data (+112). The parent data
+    /// (`DCM2_split_parent_data::parent`, 0x9b05f0) gives null, and the child data (0x5991b0) gives its +24. The port
+    /// keeps them in [`crate::system::split_off::SplitNodes`]. The radius child of [`GNode::original`] has
+    /// parent data, thus no parent. The port makes no `DCM2_clone_g_node`, whose slot 48 (0x2f5fc0) gives +528.
+    ///
+    /// # Panics
+    ///
+    /// For a node with a split parent or with split children: task K.2.
+    fn store_bonds_on_family(
+        &self,
+        g: Id<GNode>,
+        bond_type: u32,
+        flagged: &mut BTreeSet<Id<GNode>>,
+        family: &mut Vec<Id<GNode>>,
+        bonds: &mut Vec<Id<Bond>>,
+    ) {
+        if !flagged.insert(g) {
+            return;
+        }
+        family.push(g);
+        for h in nodes_of(&self.bonds, &self.bond_lists, self.g_nodes[g].bonds) {
+            let properties = self.d_nodes[self.bonds[h].d_node].properties;
+            if (properties >> bond_type) & 1 != 0 {
+                bonds.push(h);
+            }
+        }
+        let split = &self.split_nodes;
+        assert!(
+            !split.parent.contains_key(&g) && split.children.get(&g).is_none_or(Vec::is_empty),
+            "the family of a split node in store_bonds_on_family (0x76afb0) comes with task K.2"
+        );
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use super::*;
+    use crate::system::test_app::{Shape, TestApp};
+    use dcm_types::AppPtr;
+    use dcm_types::enums::DType;
+
+    /// The property bits of the angle d nodes in the tests: only the bit 3.
+    const ANGLE_ONLY: i32 = 8;
+
+    /// The four lines of `c8_over_defined_rectangle` (5 to 8) with the PARALLEL 20 (5, 7), the PARALLEL 21 (6, 8),
+    /// and the PERPENDICULAR 22 (5, 6), in the order of the scenario. Each d node has only the property bit 3. The
+    /// result is (s, [l5, l6, l7, l8], [d20, d21, d22]).
+    pub(crate) fn angle_lines() -> (System<TestApp>, [Id<GNode>; 4], [Id<DNode>; 3]) {
+        let mut app = TestApp::default();
+        app.shapes.extend([
+            (5, Shape::Line([0.0, 0.05], [1.0, 0.0])),
+            (6, Shape::Line([4.15, 0.0], [0.0, 1.0])),
+            (7, Shape::Line([0.0, 2.05], [1.0, 0.0])),
+            (8, Shape::Line([-0.05, 0.0], [0.0, 1.0])),
+        ]);
+        let dims = [
+            (20, DType::Parallel, 0, 2),
+            (21, DType::Parallel, 1, 3),
+            (22, DType::Perpendicular, 0, 1),
+        ];
+        app.dimensions.extend(dims.iter().map(|&(a, t, _, _)| (a, (t, 0.0))));
+        let mut s = System::new(app, 1.0e-8, 1000.0);
+        let g = [5, 6, 7, 8].map(|a| s.add_g(AppPtr::from_addr(a)).expect("a line"));
+        let d = dims.map(|(a, _, g1, g2)| s.add_d(AppPtr::from_addr(a), g[g1], g[g2]).expect("an angle"));
+        for x in d {
+            s.d_nodes[x].properties = ANGLE_ONLY;
+        }
+        (s, g, d)
+    }
+
+    #[test]
+    fn the_angle_tree_of_the_rectangle_gives_the_measured_components() {
+        let (mut s, [l5, l6, l7, l8], [d20, d21, d22]) = angle_lines();
+        let lists = s.find_one_point_components(l5, 3);
+        let component = |depth, d, g| Component {
+            depth,
+            low: depth,
+            d_nodes: vec![d],
+            g_nodes: vec![g],
+        };
+        // The order that gdb measured in step 62 of c8_over_defined_rectangle.
+        let expected = vec![
+            ComponentList {
+                g: l5,
+                components: vec![component(1, d22, l6), component(1, d20, l7)],
+            },
+            ComponentList {
+                g: l6,
+                components: vec![component(2, d21, l8)],
+            },
+        ];
+        assert_eq!(lists, expected);
+        // The walk writes 0 again into the int +48.
+        assert!([l5, l6, l7, l8].iter().all(|&g| s.g_nodes[g].number == 0));
+        // The bond type 2 finds no bond: one empty list goes, and no list stays.
+        assert!(s.find_one_point_components(l5, 2).is_empty());
+    }
+
+    #[test]
+    #[should_panic(
+        expected = "a bond to a g node of the level 1 in find_one_point_splits (0x76b550) comes with task K.2"
+    )]
+    fn a_loop_of_angles_stops_at_the_back_edge() {
+        let (mut s, [l5, _, l7, l8], _) = angle_lines();
+        let app = AppPtr::from_addr(23);
+        s.app.dimensions.insert(23, (DType::Perpendicular, 0.0));
+        let d = s.add_d(app, l7, l8).expect("an angle");
+        s.d_nodes[d].properties = ANGLE_ONLY;
+        s.find_one_point_components(l5, 3);
+    }
+
+    #[test]
+    #[should_panic(expected = "the family of a split node in store_bonds_on_family (0x76afb0) comes with task K.2")]
+    fn a_split_child_in_the_family_stops_the_walk() {
+        let (mut s, [l5, l6, ..], _) = angle_lines();
+        s.split_nodes.parent.insert(l6, l5);
+        s.find_one_point_components(l5, 3);
+    }
+}
