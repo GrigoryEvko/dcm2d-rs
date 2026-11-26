@@ -423,6 +423,50 @@ mod tests {
         assert_eq!(s.d_nodes[d[0]].properties & 1 << CONCENTRIC_BONDS, 0);
     }
 
+    /// A record +60 (the port field `children`) that is not 0 gives the node of the member `p − 1` or of the fixed
+    /// record `!p`. An unmovable node is its own representative.
+    #[test]
+    fn the_record_60_selects_the_representative() {
+        let (s, mut sub, _) = circle_2_alone();
+        let c2 = sub.g[0].node;
+        assert_eq!(s.overdef_representative(&sub, c2), c2);
+        sub.g[0].children = -2;
+        assert_eq!(s.overdef_representative(&sub, c2), sub.fixed[1].node);
+        sub.g[0].children = -1;
+        assert_eq!(s.overdef_representative(&sub, c2), sub.fixed[0].node);
+        sub.g[0].children = 1;
+        assert_eq!(s.overdef_representative(&sub, c2), c2);
+        let p4 = sub.fixed[1].node;
+        sub.fixed[1].children = 1;
+        assert_eq!(s.overdef_representative(&sub, p4), p4);
+    }
+
+    /// A member whose record +60 is the index of the record of the start continues the walk from the start, and a
+    /// start whose +60 gives a fixed record goes to that record.
+    #[test]
+    fn the_walk_continues_at_the_records_of_the_record_60() {
+        let (mut s, [_, c2, ..], _, _) = crate::numeric::subdiagram::tests::tangent_circles();
+        let mut sub = Subdiagram::new(c2, true);
+        s.collect_members(&mut sub);
+        for (i, r) in sub.g.iter_mut().enumerate() {
+            r.index = i32::try_from(i).expect("a small index") + 1;
+        }
+        for (j, r) in sub.fixed.iter_mut().enumerate() {
+            r.index = !i32::try_from(j).expect("a small index");
+        }
+        let (first, second) = (sub.g[0].node, sub.g[1].node);
+        sub.g[0].children = 0;
+        sub.g[1].children = sub.g[0].index;
+        let mut flagged = HashSet::new();
+        s.set_overdef_on_path(&sub, first, &mut Vec::new(), CONCENTRIC_BONDS, &mut flagged);
+        assert!(flagged.contains(&first) && flagged.contains(&second));
+        sub.g[1].children = !1;
+        let mut flagged = HashSet::new();
+        s.set_overdef_on_path(&sub, second, &mut Vec::new(), PARALLEL_BONDS, &mut flagged);
+        assert!(flagged.contains(&sub.fixed[1].node));
+        assert!(!flagged.contains(&first));
+    }
+
     /// The walk of the bond type 1 from the circle 2 with the status 3: the concentric 15 to the point 4 with the
     /// status 3 gives the status 3 to the d node and its two ends. The tangent 10 has no bit 1, thus the line 1
     /// keeps its status. The bond type 3 starts no walk, because the circle has no parallel class.

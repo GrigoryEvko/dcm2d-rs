@@ -340,7 +340,8 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For a dimension d node with a variable: `rigid_equation_variable` (task K.6c).
+    /// For a dimension d node with a variable: `rigid_equation_variable` (task K.6c). For an internal equal
+    /// dimension, which gives true in the original (task B.4).
     #[must_use]
     pub fn solve_constraints_row(&self, row: &MatrixRow) -> bool {
         match row.d {
@@ -355,7 +356,12 @@ impl<F: Application> System<F> {
                     "rigid_equation_variable of DCM2_dimension_row::solve_constraints_row (0x6d3330) comes with task \
                      K.6c"
                 );
-                matches!(node.equal, Some(EqualLink::Handler { .. })) || node.rigid
+                assert!(
+                    !matches!(node.equal, Some(EqualLink::Handler { .. })),
+                    "DCM2_dimension_row::solve_constraints_row (0x6d3330) of an internal equal dimension comes with \
+                     task B.4"
+                );
+                node.rigid
             }
         }
     }
