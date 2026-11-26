@@ -90,6 +90,7 @@ pub mod scales;
 mod seek;
 mod solve;
 pub mod subdiagram;
+pub mod sufficient_path;
 mod well_defined;
 
 pub use rank::RowDependence;

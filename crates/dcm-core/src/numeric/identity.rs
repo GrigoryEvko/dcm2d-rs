@@ -140,8 +140,8 @@ impl<F: Application> System<F> {
     ///
     /// The two geometries are angular, the member owns its angle component, and the two nodes are different (slot
     /// 104 of the base g node data gives the node itself). The member is parallel or perpendicular to `a` (the
-    /// classes +148), and `sufficient_path` gives `true`. The directions are slot 172 of `a` (a2), then of the member
-    /// (a1). The value is `a1 × a2` or `a1 · a2`.
+    /// classes +148), and `sufficient_path(a, member, 3, a, c)` gives `true`, with `c` the angle component of `a`. The
+    /// directions are slot 172 of `a` (a2), then of the member (a1). The value is `a1 × a2` or `a1 · a2`.
     #[must_use]
     pub fn angle_equivalence(&self, s: &Subdiagram, a: Record, i: usize) -> Option<f64> {
         let (a_node, member) = (s.record(a).node, s.g[i].node);
@@ -154,30 +154,14 @@ impl<F: Application> System<F> {
         if !parallel && !self.perpendicular_classes(member, a_node) {
             return None;
         }
-        if !self.sufficient_path(s, a) {
+        let a_angle = usize::try_from(angle_component(self.geometry(a_node).kind)).ok()?;
+        if !self.sufficient_path(s, a_node, member, DIRECTION_BOND, a, a_angle) {
             return None;
         }
         let view = self.bond_globals().view;
         let a2 = self.bond_geometry(a_node).direction(&view);
         let a1 = self.bond_geometry(member).direction(&view);
         Some(if parallel { a1.cross(a2) } else { a1.dot(a2) })
-    }
-
-    /// `DCM2_subdiagram::sufficient_path(a, member, 3, record, c)` (0xac0020) without "use best code", with `c` the
-    /// angle component of `record`: `true` if the owner of that component has an index (+64) less than 0. O(1).
-    ///
-    /// # Panics
-    ///
-    /// With "use best code", for a record with no angle component, or for an owner with an index of 0 or more:
-    /// `path_enforcing_equivalence` (0xabfe50) is not in the slice.
-    fn sufficient_path(&self, s: &Subdiagram, record: Record) -> bool {
-        let c = angle_component(self.geometry(s.record(record).node).kind);
-        let c = usize::try_from(c).expect("sufficient_path (0xac0020) of a record with an angle component");
-        assert!(
-            !self.globals.use_best_code && s.record(record).owners[c] < 0,
-            "path_enforcing_equivalence (sufficient_path, 0xac0020) is not in the slice"
-        );
-        true
     }
 
     /// The update of the query of `remove_equivalence_with` (LABEL_70): the flag becomes `true`, and the value
@@ -191,7 +175,7 @@ impl<F: Application> System<F> {
 
     /// `DCM2_subdiagram::make_geometries_parallel(a1, a2)` (0xac03b0): `transform_for_make_parallel` gives T, and
     /// slot 38 (`apply_transform(T, false)`) moves the geometry of `a1`. O(b) in the bonds of the walk.
-    fn make_geometries_parallel(&mut self, s: &mut Subdiagram, a1: Id<GNode>, a2: Id<GNode>) {
+    pub fn make_geometries_parallel(&mut self, s: &mut Subdiagram, a1: Id<GNode>, a2: Id<GNode>) {
         let t = self.transform_for_make_parallel(s, a1, a2);
         self.gm_transform(a1, &t);
     }
@@ -220,7 +204,7 @@ impl<F: Application> System<F> {
     /// `DCM2_subdiagram::alignment_root(a1, a2, &root)` (0xac0090): the root of the alignment walk from `a2` to
     /// `a1`, or `None` if no walk exists. The offset base (slot 104) of each node is the node itself. O(b) in the
     /// bonds of the walk.
-    fn alignment_root(&self, a1: Id<GNode>, a2: Id<GNode>) -> Option<i32> {
+    pub(super) fn alignment_root(&self, a1: Id<GNode>, a2: Id<GNode>) -> Option<i32> {
         if a1 == a2 {
             return Some(1);
         }
