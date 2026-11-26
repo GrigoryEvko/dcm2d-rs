@@ -14,6 +14,7 @@ use super::{Partition, System};
 use crate::construct::bond::BondData;
 use crate::model::arena::Id;
 use crate::model::geometry::GeometryValue;
+use crate::model::list::nodes_of;
 
 /// The key of option 1038100 (`FX2D_BEHAVIOUR`).
 const X2D_BEHAVIOUR: i32 = 1_038_100;
@@ -77,6 +78,30 @@ impl<F: Application> System<F> {
         let node = &mut self.d_nodes[d].data;
         if node.parameters.iter().any(Option::is_some) {
             node.parameters = data.parameters;
+        }
+    }
+
+    /// `DCM2_d_node_list::update_help_points()` (0x72de00) of `tidy_up` (0x6486b0, decompiled lines 119 and 120) on
+    /// `dimension_list` (+104), then on `system_dimension_list` (+144) of the partition `p`. O(d).
+    ///
+    /// Each d node gets slot 194. The base `DCM2_d_node::update_help_points` (0x404b30) does nothing if
+    /// `DCM2_dimension_data::n_help_points` is 0, which is the case of each d node with no help object.
+    ///
+    /// # Panics
+    ///
+    /// For a d node with a help object: `update_help_data` (0x3fece0) and `DCM2_dm_update_help_points` (0x395280)
+    /// write the help points of the data again after the solve (task B.3).
+    pub(crate) fn update_help_points(&self, p: Id<Partition>) {
+        let q = &self.partitions[p];
+        for list in [q.dimensions, q.system_dimensions] {
+            for d in nodes_of(&self.d_nodes, &self.d_lists, list) {
+                let data = &self.d_nodes[d].data;
+                if data.parameters.iter().any(Option::is_some) || data.help_points.contains(&true) {
+                    panic!(
+                        "DCM2_d_node::update_help_points (0x404b30) of a d node with help points comes with task B.3"
+                    );
+                }
+            }
         }
     }
 
@@ -189,7 +214,6 @@ const fn vec(v: [f64; 2]) -> Vec2 {
 mod tests {
     use super::*;
     use crate::model::kinds::GeometryKind;
-    use crate::model::list::nodes_of;
     use crate::system::test_app::{Shape, TestApp};
 
     fn system() -> System<TestApp> {

@@ -238,7 +238,9 @@ impl<F: Application> System<F> {
         let ends = self.satisfied_ends(d);
         let kinds = ends.map(|g| self.geometry(g).kind);
         let root = node.circle_roots[1];
-        let m = if is_circle(kinds[0]) || is_circle(kinds[1]) {
+        // An ellipse end has a help parameter, thus `DCM2_dm_distance` does not go to `DCM2_m_1d`.
+        let ellipse = kinds.contains(&GeometryKind::ELLIPSE);
+        let m = if is_circle(kinds[0]) || is_circle(kinds[1]) || ellipse {
             let [g1, g2] = ends.map(|g| self.quiet_geometry(g));
             let tol = PointTolerances {
                 linear,
@@ -249,7 +251,8 @@ impl<F: Application> System<F> {
             if !measured {
                 return false;
             }
-            if distance && CircleRoot(root).is_minimum_distance() {
+            // `verify_min_dist_satisfied` (0x40a650) acts only with a circle end.
+            if distance && !ellipse && CircleRoot(root).is_minimum_distance() {
                 let measured = dm_measured_distance(root, &g1, &g2, true, &node.data, &view, (linear, angular));
                 // `comisd L, |…|` with `seta` (0x40a6f0): a NaN gives `false`, as `jbe`.
                 if jbe(linear, (m.abs() - measured.abs()).abs()) {

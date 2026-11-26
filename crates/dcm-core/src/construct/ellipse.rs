@@ -27,6 +27,8 @@ use crate::system::newton_1d::{ANGLE_MAX_STEP, Newton1d, Nr1Geometry, Nr1Interfa
 const PARAMETRIC_RELAX_BITS: u32 = 0x000D_0070;
 /// The flag of the dimension data (+123 bit 0) that keeps the help vector of an end with no help object at (0, 0).
 const NO_END_VALUE: u32 = 0x0100_0000;
+/// The flag of the dimension data (+122 bit 0x40) for the help points of the data.
+const DATA_HELP_POINTS: u32 = 0x40_0000;
 
 /// Panic for a function that this port does not have yet.
 fn not_ported(function: &str, address: u32, task: &str) -> ! {
@@ -667,6 +669,91 @@ pub fn t_p_pa(b: &mut BondData, t: &mut Transform2d) -> TStatus {
     TStatus::Exact
 }
 
+/// `DCM2_get_dimension_points(g1, g2, data, root, h1, h2)` (0x38dea0) for a point g1 and an ellipse g2 with a help
+/// parameter at the end of the ellipse (end 1), with stack help points h1 and h2 (`unmapped` 0) and the manager globals
+/// byte +19 clear. The result is 3, the point of h1, and the point of h2. O(1).
+///
+/// `help_point_available` is `false` for the point and `true` for the ellipse. The help point of the ellipse gets
+/// `new_parameter(dimension_parameter(false))`, that is `parameter(true)` of the help object of end 1. The two sides
+/// (slot 11 of the data) are 2. Then h2 gets the help point of the ellipse, and h1 gets `DCM2_gm_projected_point` of
+/// P(t) onto the point, which is the point (slot 169) and does not fail. The type bits of the point have the mask
+/// 0x405, thus the tangent test does not run.
+///
+/// # Panics
+///
+/// If g1 is not a point or g2 is not an ellipse, and if end 1 has no help parameter (task G.7).
+#[must_use]
+pub fn point_ellipse_dimension_points(
+    g1: &BondGeometry,
+    g2: &BondGeometry,
+    data: &DimensionData,
+    ctx: &ViewContext,
+) -> (i32, Vec2, Vec2) {
+    assert!(
+        g1.kind == GeometryKind::POINT && g2.kind == GeometryKind::ELLIPSE,
+        "DCM2_get_dimension_points (0x38dea0) of the types {} and {} comes with task B.3",
+        g1.kind.0,
+        g2.kind.0
+    );
+    let end = data.parameters[1]
+        .expect("DCM2_get_dimension_points (0x38dea0) of an ellipse end with no help parameter comes with task G.7");
+    let mut help = HelpParameter::new(false);
+    help.new_parameter(
+        end.help.parameter(ctx.state, true),
+        ParametricLimits::ELLIPSE,
+        ctx.epsilon,
+    );
+    (3, g1.value(ctx), help_parameter_point(g2, &help, ctx))
+}
+
+/// `DCM2_dm_distance(&m, g1, g2, data, root, correct, target, h1, h2, null, false)` (0x395570) for a point g1 and an
+/// ellipse g2 with a help parameter at the end of the ellipse. The result is the flag and m. O(1).
+///
+/// The data has a help point (`n_help_points` is not 0), thus the root 0 does not go to `DCM2_m_1d`. The dimension
+/// points w1 and w2 come from [`point_ellipse_dimension_points`], and e = |w1 − w2|:
+///
+/// 1. With `correct`, `DCM2_correct_dimension_points` (0x38f3c0) gives m = target if L > |e − target| or L > |−e −
+///    target| (`comisd` with `ja`, thus a NaN does not agree).
+/// 2. Else a DISTANCE gives `DCM2_get_improved_dimension_points` (0x38ed50), which is
+///    [`point_ellipse_dimension_points`] for ends with no radius. A COINCIDENT and a TANGENT give
+///    [`point_ellipse_dimension_points`]. The result 3 gives m = |w2 − w1|.
+///
+/// # Panics
+///
+/// - For the help points of the data (the flag 0x40 of +122, task G.7).
+/// - For the near points and the ends of a curve in `DCM2_correct_dimension_points` (L > |target| with no agreement,
+///   task B.3).
+/// - For the panics of [`point_ellipse_dimension_points`].
+#[allow(clippy::too_many_arguments)]
+#[must_use]
+pub fn point_ellipse_dm_distance(
+    g1: &BondGeometry,
+    g2: &BondGeometry,
+    data: &DimensionData,
+    correct: bool,
+    target: f64,
+    ctx: &ViewContext,
+    linear: f64,
+) -> (bool, f64) {
+    assert!(
+        data.flags & DATA_HELP_POINTS == 0,
+        "the help points of the data in DCM2_dm_distance (0x395570) of an ellipse come with task G.7"
+    );
+    let (points, w1, w2) = point_ellipse_dimension_points(g1, g2, data, ctx);
+    if correct {
+        let agrees = |e: f64| !crate::branch::jbe(linear, (e - target).abs());
+        let e = (w1 - w2).length() * f64::from(if points == 2 { -1 } else { 1 });
+        if agrees(e) || agrees(-e) {
+            return (true, target);
+        }
+        assert!(
+            crate::branch::jbe(linear, target.abs()),
+            "the near points of DCM2_correct_dimension_points (0x38f3c0) of an ellipse come with task B.3"
+        );
+    }
+    (true, (w2 - w1).length())
+}
+
 /// `DCM2_ellipse_parameter(g, v)` (0x4402e0) of an ellipse with no extension: the parameter of the direction v from
 /// the centre. 0.0 if L is more than |v| (`comisd` with `ja`, thus a NaN length continues). Else, with (A, B) of
 /// [`BondGeometry::ellipse_vectors`], t = `atan2(A × v, (−B) × v)`, plus 2π if 0 is more than t. O(1).
@@ -921,6 +1008,44 @@ mod tests {
         // A point has no help point: no change.
         dm_set_help_parameter(&mut data, false, GeometryKind::POINT, 3.0, globals().view.state);
         assert_eq!(data.parameters[1], Some(before));
+    }
+
+    #[test]
+    fn the_distance_of_a_point_and_an_ellipse_uses_the_help_parameter() {
+        let data = bond(ConstraintKind::DISTANCE).dimension.expect("dimension data");
+        let ctx = globals().view;
+        let (points, w1, w2) = point_ellipse_dimension_points(&point(0.0, 3.0), &ellipse(), &data, &ctx);
+        assert_eq!((points, w1), (3, Vec2::new(0.0, 3.0)));
+        assert_eq!(w2, ellipse().ellipse_evaluator(&ctx, 1.2, true).point);
+        let e = (w2 - w1).length();
+        let linear = globals().linear;
+        // A target far from e gives m = |w2 − w1|, also with `correct`.
+        assert_eq!(
+            point_ellipse_dm_distance(&point(0.0, 3.0), &ellipse(), &data, true, 5.0, &ctx, linear),
+            (true, e)
+        );
+        // A target near e, or near −e, gives the target.
+        let near = e + 0.25 * linear;
+        assert_eq!(
+            point_ellipse_dm_distance(&point(0.0, 3.0), &ellipse(), &data, true, near, &ctx, linear),
+            (true, near)
+        );
+        assert_eq!(
+            point_ellipse_dm_distance(&point(0.0, 3.0), &ellipse(), &data, true, -near, &ctx, linear),
+            (true, -near)
+        );
+        assert_eq!(
+            point_ellipse_dm_distance(&point(0.0, 3.0), &ellipse(), &data, false, near, &ctx, linear),
+            (true, e)
+        );
+    }
+
+    #[test]
+    #[should_panic(expected = "the near points of DCM2_correct_dimension_points (0x38f3c0) of an ellipse")]
+    fn a_small_target_far_from_the_distance_stops_at_the_near_points() {
+        let data = bond(ConstraintKind::COINCIDENT).dimension.expect("dimension data");
+        let ctx = globals().view;
+        let _ = point_ellipse_dm_distance(&point(0.0, 3.0), &ellipse(), &data, true, 0.0, &ctx, globals().linear);
     }
 
     #[test]

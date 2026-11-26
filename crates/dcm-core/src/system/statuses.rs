@@ -1061,6 +1061,7 @@ impl<F: Application> System<F> {
             failed = true;
             self.process_statuses(p, 3);
         }
+        self.update_help_points(p);
         let resolved = self.partitions[p].resolved;
         for g in nodes_of(&self.g_nodes, &self.g_lists, resolved) {
             if self.geometry(g).kind.0 == 1 && self.angle_underconstrained_line(g) {
