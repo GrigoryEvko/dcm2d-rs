@@ -139,6 +139,9 @@ pub struct NumericV {
     /// `tests/subdiagram_steps.rs` measure 0 after `resolve_more` in the numeric scenarios, and no step of the port
     /// writes it.
     pub constraint_correction: i32,
+    /// The common line (+80) that `DCM2_subdiagram::pp_on_l_row` (0x85e260) writes for a `DCM2_pp_on_l_row`, or
+    /// `None`. A new record has no line.
+    pub common_line: Option<Id<GNode>>,
 }
 
 impl NumericV {
@@ -153,6 +156,7 @@ impl NumericV {
             node,
             statuses: vec![Self::NEW_ROW],
             constraint_correction: 0,
+            common_line: None,
         }
     }
 

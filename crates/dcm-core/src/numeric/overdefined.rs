@@ -124,6 +124,10 @@ impl<F: Application> System<F> {
     ///
     /// For an internal equal dimension (task B.4).
     pub fn row_set_overdefined(&mut self, row: &MatrixRow) {
+        if let Some(pp) = &row.pp_on_l {
+            self.pp_on_l_set_overdefined(pp);
+            return;
+        }
         let VNode::D(d) = row.d else {
             self.set_v_node_status(row.d, OVER_DEFINED);
             return;
