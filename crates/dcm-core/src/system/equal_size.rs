@@ -478,7 +478,8 @@ impl<F: Application> System<F> {
     }
 
     /// The d node of the hes node before the hes node of `x` in the circular hes list (+528) of the equal size `g`:
-    /// the hes node +24 (the previous node of `DCM2_node`). For the head, it is the tail. O(h) in the hes nodes.
+    /// the hes node +24. `DCM2_node::move_to_tail` (0x7307d0) uses +16 as the next node and +24 as the previous node.
+    /// For the head, the previous node is the tail. O(h) in the hes nodes.
     ///
     /// # Panics
     ///
@@ -873,6 +874,24 @@ mod tests {
             [true, true],
             "a passive bond is not in the walk"
         );
+    }
+
+    #[test]
+    fn the_compute_of_a_node_restores_first_if_it_writes() {
+        let (mut s, _, internal) = resolved();
+        let end = s.bonds[s.d_nodes[internal[1]].bonds[1]].g_node;
+        assert_ne!(s.s_status(end), RESOLVED, "the compute stops after the restore");
+        let mut args = ComputeArgs {
+            normal_pass: true,
+            transform_propagation: true,
+            incremental: false,
+            status_only: true,
+        };
+        assert!(s.g_node_compute(end, &args));
+        assert_eq!(passive(&s, internal[0]), [true, true], "the byte +3 skips the restore");
+        args.status_only = false;
+        assert!(s.g_node_compute(end, &args));
+        assert_eq!(passive(&s, internal[0]), [false, false]);
     }
 
     #[test]
