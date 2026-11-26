@@ -299,10 +299,162 @@ fn own_depth_keys<N, S: Level1Nodes<N> + ?Sized>(
     rank()
 }
 
+/// Return the worst depth: `worst_depth` (0x62d7d0). O(n).
+///
+/// The result is the largest of the own depth of the node (+272) and the own depths of the nodes that
+/// `get_what_will_be_resolved` (slot 172) gives. The original compares them as signed integers, thus a depth
+/// beats -1.
+#[must_use]
+pub fn worst_depth(own_depth: i32, resolved_with: impl IntoIterator<Item = i32>) -> i32 {
+    resolved_with.into_iter().fold(own_depth, i32::max)
+}
+
+/// One of the first three bonds that `draggable_index` reads.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum DragBond {
+    /// A bond of the dimension type 48, `MIDSTAR_CEN`
+    MidstarCentre,
+    /// A bond of the dimension type 47, `MIDSTAR_END`
+    MidstarEnd,
+    /// A bond to another geometry
+    Partner {
+        /// The type of the partner geometry has a bit of [`crate::resolve::rank::NOT_RANKED_MASK`]
+        not_ranked: bool,
+        /// The alias of the partner geometry (slot 3)
+        alias: GeometryKind,
+        /// `DCM2_h_node::would_be_to_circle_centre(bond, node)`
+        to_circle_centre: bool,
+    },
+}
+
+/// The draggable index of a node from its first three bonds: `DCM2_g_node::draggable_index` (0x5eec70). O(1).
+///
+/// The original reads these bonds only for the resolvable types 8 and 9 (the bonds of a symmetric pair) and
+/// 6 (the active bonds of a set with a variable radius). For all other nodes, give an empty slice: the result
+/// is 1. With 2 bonds or fewer, the result is also 1.
+///
+/// The original makes a 6-bit pattern from the three bonds `k = 0, 1, 2`:
+///
+/// - bit `2 - k`: the alias of the partner (0 for a point, 1 for a line). A MIDSTAR_CEN bond sets it to 1.
+/// - bit `3 + k`: a bond to the centre of a circle. Midstar bonds set it when the node is a circle.
+///
+/// A partner of a type that ranks after all others, or with an alias above 1, gives 1. The pattern then
+/// selects -5, 0, -3, or 1 with three masks.
+#[must_use]
+pub fn draggable_index(node_kind: GeometryKind, bonds: &[DragBond]) -> i32 {
+    let Some(first_three) = bonds.get(..3) else {
+        return 1;
+    };
+    let circle = node_kind == GeometryKind::CIRCLE || node_kind == GeometryKind::FIXED_RADIUS_CIRCLE;
+    let mut pattern: u32 = 0;
+    for (k, bond) in (0_u32..).zip(first_three) {
+        let centre_bit = 8_u32 << k;
+        match *bond {
+            DragBond::MidstarCentre => {
+                pattern += 1 << (2 - k);
+                if circle {
+                    pattern += centre_bit;
+                }
+            }
+            DragBond::MidstarEnd => {
+                if circle {
+                    pattern += centre_bit;
+                }
+            }
+            DragBond::Partner {
+                not_ranked,
+                alias,
+                to_circle_centre,
+            } => {
+                let Ok(alias) = u32::try_from(alias.0) else {
+                    return 1;
+                };
+                if not_ranked || alias > 1 {
+                    return 1;
+                }
+                pattern += alias << (2 - k);
+                if to_circle_centre {
+                    pattern += centre_bit;
+                }
+            }
+        }
+    }
+    if pattern > 39 {
+        return 1;
+    }
+    let bit = 1_u64 << pattern;
+    if bit & 0x14_0012_0600 != 0 {
+        -5
+    } else if bit & 0x2_0004_1000 != 0 {
+        0
+    } else if bit & 0x80_0080_8000 != 0 {
+        -3
+    } else {
+        1
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::resolve::bias::BiasKind;
+
+    #[test]
+    fn worst_depth_is_the_signed_maximum() {
+        assert_eq!(worst_depth(-1, []), -1);
+        assert_eq!(worst_depth(-1, [3, -1, 2]), 3);
+        assert_eq!(worst_depth(5, [3]), 5);
+    }
+
+    #[test]
+    fn draggable_index_follows_the_masks() {
+        let point = DragBond::Partner {
+            not_ranked: false,
+            alias: GeometryKind::POINT,
+            to_circle_centre: false,
+        };
+        let line = DragBond::Partner {
+            not_ranked: false,
+            alias: GeometryKind::LINE,
+            to_circle_centre: false,
+        };
+        let centre = DragBond::Partner {
+            not_ranked: false,
+            alias: GeometryKind::POINT,
+            to_circle_centre: true,
+        };
+        // Fewer than three bonds, or no bonds: 1.
+        assert_eq!(draggable_index(GeometryKind::POINT, &[point, point]), 1);
+        assert_eq!(draggable_index(GeometryKind::POINT, &[]), 1);
+        // Pattern 0 (three points): bit 0 is in no mask.
+        assert_eq!(draggable_index(GeometryKind::POINT, &[point, point, point]), 1);
+        // Pattern 9 = 8 (centre of bond 0) + 1 (line at bond 2): -5.
+        assert_eq!(draggable_index(GeometryKind::POINT, &[centre, point, line]), -5);
+        // Pattern 12 = 8 + 4: a centre bond 0 that is also a line: 0.
+        let line_centre = DragBond::Partner {
+            not_ranked: false,
+            alias: GeometryKind::LINE,
+            to_circle_centre: true,
+        };
+        assert_eq!(draggable_index(GeometryKind::POINT, &[line_centre, point, point]), 0);
+        // Pattern 15 = 8 + 4 + 2 + 1: -3.
+        assert_eq!(draggable_index(GeometryKind::POINT, &[line_centre, line, line]), -3);
+        // A partner with an alias above 1, or of a type that ranks last: 1.
+        let circle = DragBond::Partner {
+            not_ranked: false,
+            alias: GeometryKind::ELLIPSE,
+            to_circle_centre: false,
+        };
+        assert_eq!(draggable_index(GeometryKind::POINT, &[centre, point, circle]), 1);
+        // Midstar bonds on a circle set the centre bits:
+        // 8 (centre bit of bond 0) + 2 (MIDSTAR_CEN at bond 1) + 16 (centre bit of bond 1) = 26, in no mask.
+        let midstar_bonds = [DragBond::MidstarEnd, DragBond::MidstarCentre, point];
+        assert_eq!(draggable_index(GeometryKind::CIRCLE, &midstar_bonds), 1);
+        // On a point, only the MIDSTAR_CEN bit stays: pattern 2, in no mask.
+        assert_eq!(draggable_index(GeometryKind::POINT, &midstar_bonds), 1);
+        // Pattern 10 = 8 + 2: the centre bit of bond 0 and a line at bond 1: -5.
+        assert_eq!(draggable_index(GeometryKind::POINT, &[centre, line, point]), -5);
+    }
 
     /// A test node: the values that the comparison reads.
     #[derive(Clone, Copy, Debug, PartialEq)]
