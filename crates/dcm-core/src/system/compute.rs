@@ -607,6 +607,14 @@ impl<F: Application> System<F> {
         if !(coincident && one_bond && in_states) {
             return;
         }
+        let partner = self.partner(h);
+        assert!(
+            self.g_nodes[partner]
+                .computing_object
+                .is_none_or(|c| self.g_nodes[c].chain.is_none()),
+            "the translation test of a partner that a chain computes (computing_object_type 10, 0x2f94e8) comes \
+             with task K.6c"
+        );
         let view = self.bond_globals().view;
         let zero = ViewContext {
             state: crate::model::view::ApplyState(0),
