@@ -178,15 +178,24 @@ pub(crate) mod tests {
     use dcm_types::AppPtr;
     use dcm_types::enums::DType;
 
-    /// Free points with the distances between the neighbours in `points`, with the backdoor `all_numerical`. The
-    /// points in `fixed` are fixed. Each distance has the value 1.0.
+    /// Free points with the distances between the neighbours in `points`, with the backdoor `all_numerical`, after
+    /// the preparation. The points in `fixed` are fixed. Each distance has the value 2.0, as the distance 13 of
+    /// `k2_over_defined_point`.
     pub(crate) fn points(points: &[[f64; 2]], fixed: &[usize]) -> (System<TestApp>, Vec<Id<GNode>>) {
+        let (mut s, g) = model(points, fixed);
+        let main = s.main;
+        assert!(s.evaluate_prepare(main, 1, &[]));
+        (s, g)
+    }
+
+    /// The model of [`points`] before the preparation.
+    fn model(points: &[[f64; 2]], fixed: &[usize]) -> (System<TestApp>, Vec<Id<GNode>>) {
         let mut app = TestApp::default();
         app.shapes
             .extend(points.iter().zip(1..).map(|(&p, a)| (a, Shape::Point(p))));
         let dims: Vec<(usize, usize, usize)> = (1..points.len()).map(|i| (100 + i, i, i + 1)).collect();
         app.dimensions
-            .extend(dims.iter().map(|&(a, ..)| (a, (DType::Distance, 1.0))));
+            .extend(dims.iter().map(|&(a, ..)| (a, (DType::Distance, 2.0))));
         let mut s = System::new(app, 1.0e-8, 1000.0);
         s.globals.all_numerical = true;
         let g: Vec<Id<GNode>> = (1..=points.len())
@@ -199,9 +208,34 @@ pub(crate) mod tests {
         for &i in fixed {
             s.fix(g[i]);
         }
-        let main = s.main;
-        assert!(s.evaluate_prepare(main, 1, &[]));
         (s, g)
+    }
+
+    /// The full solve of the two free points of `k2_over_defined_point`: `fix_translational_freedom` fixes the
+    /// record 0, the point (11, 0). Thus the point (10, 0) moves to (9, 0), and the point (11, 0) stays. The record of
+    /// the original gives this transform of the point 5 at its entry 69, with the same bits.
+    #[test]
+    fn the_free_points_solve_as_in_the_record() {
+        let (mut s, _) = model(&[[10.0, 0.0], [11.0, 0.0]], &[]);
+        s.app.take_log();
+        s.re_evaluate(true, dcm_types::enums::SolvingMode::StandardSolve);
+        let log = s.app.take_log();
+        let start = log
+            .iter()
+            .position(|line| line.starts_with("transform"))
+            .expect("a transform");
+        // The entries 69 thru 74 of the record, with the scenario ids 5, 6, and 13 as the addresses 1, 2, and 101.
+        assert_eq!(
+            log[start..],
+            [
+                "transform(1, [[1.0, 0.0, -1.0], [-0.0, 1.0, 0.0], [0.0, 0.0, 1.0]])",
+                "g_status(0, 11, 1)",
+                "new_underdefined_status(0, 16, 1)",
+                "g_status(0, 11, 2)",
+                "new_underdefined_status(0, 16, 2)",
+                "d_status(0, 11, 101)",
+            ]
+        );
     }
 
     /// The subdiagram of a seed after `collect_members` and `estimate_size`.

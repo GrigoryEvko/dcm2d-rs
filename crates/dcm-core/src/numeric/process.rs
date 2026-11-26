@@ -629,6 +629,10 @@ impl<F: Application> System<F> {
                 return true;
             }
         }
+        // LABEL_6: a subdiagram with no v record (+64) gives 1.
+        if s.v.is_empty() {
+            return true;
+        }
         let fixed_by_rows = s.v.iter().any(|r| {
             let d = r.d_node("old_fix_scaling_freedom (0xaaea60)");
             self.d_nodes[d].rows != 0 && !self.scale_invariant(d)
@@ -1219,6 +1223,9 @@ mod tests {
         s.d_nodes[d].rows = 0;
         let members = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| s.old_fix_scaling_freedom(&sub)));
         assert!(members.is_err());
+        // With no v record, LABEL_6 gives 1 at once.
+        sub.v.clear();
+        assert!(s.old_fix_scaling_freedom(&sub));
     }
 
     /// The subdiagram of the points 6 and 5 of `k2_over_defined_point` after `process_for_resolve(false)`, with +374

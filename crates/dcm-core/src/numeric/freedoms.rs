@@ -174,6 +174,28 @@ mod tests {
         assert!(!s.fix_rotational_freedom(&sub));
     }
 
+    /// `process_for_compute(false)` of the subdiagram of the points 6 and 5 gives the values that `gdb` measures in
+    /// `k2_over_defined_point`: n = 2, m = 1, +156 = 1, +160 = 0, s = 2, and +256 = 2. The point 6 (record 0) gets
+    /// the columns −1 and −2 with the fixed type 2, and the point 5 gets the unknowns 0 and 1.
+    #[test]
+    fn process_for_compute_with_no_fixed_neighbour() {
+        let (s, g) = points(&[[11.0, 0.0], [10.0, 0.0]], &[]);
+        let mut sub = Subdiagram::new(g[1], false);
+        sub.diagnostic = true;
+        s.collect_members(&mut sub);
+        assert_eq!(sub.g[0].node, g[0]);
+        s.estimate_size(&mut sub);
+        let main = s.main;
+        assert_eq!(
+            s.process_for_compute(main, &mut sub, false, false, false),
+            (true, false)
+        );
+        let counts = [sub.n, sub.m, sub.m_156, sub.m_160, sub.side];
+        assert_eq!((counts, sub.size_256), ([2, 1, 1, 0, 2], 2.0));
+        let records: Vec<(&[i32], &[i32])> = sub.g.iter().map(|r| (&r.columns[..], &r.fixed[..])).collect();
+        assert_eq!(records, [(&[-1, -2][..], &[2, 2][..]), (&[0, 1][..], &[0, 0][..])]);
+    }
+
     /// With fixed neighbours, the two steps change nothing, and the rotation is fixed.
     #[test]
     fn fixed_neighbours_fix_the_rigid_motions() {
