@@ -700,18 +700,22 @@ impl<F: Application> System<F> {
     ///
     /// With `skip`, the function only calls slot 328 of each row, which gives 0 for a `DCM2_dimension_row`
     /// (0x6cf250). Without `skip`, each free component of each member with no children goes to the bound tests
-    /// (`variable_has_minimum` and `variable_has_maximum`). A point and a line have no bound, thus these tests change
-    /// nothing. Then, in the two modes, slot 328 of each row runs: a singular tangent row gives
-    /// `singular_post_iteration_check` (0x6e30a0).
+    /// (`variable_has_minimum` and `variable_has_maximum`). Only the types 2, 3, 7, 8, 9, 11, 13, and 27 have a bound
+    /// (`variable_has_minimum`, 0x75cf20, and `variable_has_maximum`, 0x75d750, give 0 for the other types). Thus for
+    /// a point, a line, a pattern star, and a linear pattern, these tests change nothing. Then, in the two modes, slot
+    /// 328 of each row runs: a singular tangent row gives `singular_post_iteration_check` (0x6e30a0).
     ///
     /// # Panics
     ///
-    /// Without `skip`, for a member of a type other than a point or a line.
+    /// Without `skip`, for a member of a type with a bound.
     #[must_use]
     pub fn post_iteration_check(&self, s: &Subdiagram, delta: &[f64], skip: bool, flag: bool) -> bool {
         let _ = (delta, flag);
         assert!(
-            skip || s.g.iter().all(|r| matches!(self.geometry(r.node).kind.0, 0 | 1)),
+            skip || s
+                .g
+                .iter()
+                .all(|r| !matches!(self.geometry(r.node).kind.0, 2 | 3 | 7 | 8 | 9 | 11 | 13 | 27)),
             "the variable bounds of post_iteration_check (0x75d8a0) are not in the slice"
         );
         // Slot 328 of each row, from the head (LABEL_26): a singular tangent row can ask for new residuals.

@@ -26,5 +26,6 @@ pub mod minimum;
 pub mod non_rigid;
 pub mod pattern_2d;
 pub mod points_lines;
+pub mod relative_transform;
 pub mod s_index;
 pub mod three_ended;

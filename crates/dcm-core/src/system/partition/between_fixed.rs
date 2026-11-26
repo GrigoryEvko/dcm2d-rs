@@ -483,6 +483,9 @@ impl<F: Application> System<F> {
             }
             GeometryValue::Ellipse { .. } => panic!("the centre of an ellipse in add_concentrics comes with task B.3"),
             GeometryValue::Spline => panic!("the centre of a spline in add_concentrics comes with task B.3"),
+            GeometryValue::RelativeTransform { .. } => {
+                panic!("the centre of a relative transform in add_concentrics comes with task B.4")
+            }
         };
         while let Some(g) = self.g_lists[a1].head() {
             self.ph(g, a3);

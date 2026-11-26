@@ -4,8 +4,12 @@
 //! The C++ method of `add_spline_g` (0x39cf90) makes a `DCM2_spline_data` on the stack, which keeps the pointer to the
 //! `DCM_bs_data` of the application. The manager (0x68c7b0) and the partition (0x99f8d0) read the data through it.
 //! The constructor of the node data (`DCM2_spline_g_node_data`, 0x99f730) copies the values with `update_spline`
-//! (0x99c9f0). Thus the library keeps no pointer of the caller after the call. The port gives the data as
-//! [`SplineInput`], a view of borrowed slices that lives only during the call.
+//! (0x99c9f0). Thus the library keeps no pointer of the caller after the call. `gdb` measured this in
+//! `b3_comsol_spline`: the node data (0x228 bytes) and the `DCM2_spline` hold no pointer to the data, the knots, or
+//! the control g nodes of the caller. Only the `DCM2_spline_data` on the stack keeps the pointer during the call. The
+//! read watchpoints on the freed arrays fire only where new objects use the same memory again. The oracle runner
+//! writes NaN into the arrays after the add (`SplineArrays::poison`), and the logs agree with the records. The port
+//! gives the data as [`SplineInput`], a view of borrowed slices that lives only during the call.
 //!
 //! The port has the control point forms of the data (the mask bit `CP_N`), with control vectors or control g nodes.
 //! The interpolation form, a periodic spline, `cp_freedoms`, and a scalable spline stop with a named panic.
@@ -14,7 +18,7 @@ use dcm_frustum::app::Application;
 use dcm_types::AppPtr;
 use dcm_types::enums::BsStatus;
 
-use super::nodes::{GNode, Geometry, VNode};
+use super::nodes::{FixedState, GNode, Geometry, VNode};
 use super::{Partition, System};
 use crate::model::arena::Id;
 use crate::model::geometry::GeometryValue;
@@ -99,6 +103,10 @@ const NEEDS_SCALE_DIRECTION: [i32; 2] = [2, 4];
 
 /// The key of option 10000 (`FCACHEING`).
 const CACHEING: i32 = 10000;
+
+/// The key of option 17701 (`FV77_CP_VECTORS`, 1 by default): the refresh of a spline makes the update mask of
+/// `spline_update_int`.
+const CP_VECTOR_RULES: i32 = 17701;
 
 /// The data of a `DCM_bs_data` during one call: the scalar fields, and borrowed views of the arrays.
 ///
@@ -201,6 +209,11 @@ pub struct SplineGeometry {
     /// control vector. `update_spline` also links each node and the spline with slot 154 (+1232) of the two g nodes:
     /// the solve of a spline with control g nodes reads this list (task B.3).
     pub control_nodes: Vec<Option<Id<GNode>>>,
+    /// The curve of the `DCM2_spl_2d` "previous" (+2816): `previous_eq_current` (0x5dd2f0) copies the current curve
+    /// into it
+    pub previous: BsCurve,
+    /// The curve of the `DCM2_spl_2d` "inter" (+2104): `inter_eq_current` (0x5dd300) copies the current curve into it
+    pub inter: BsCurve,
 }
 
 impl SplineGeometry {
@@ -223,6 +236,8 @@ impl SplineGeometry {
             parameterisation: 1,
             scalability: 0,
             control_nodes: Vec::new(),
+            previous: BsCurve::new(0, Vec::new(), Vec::new()),
+            inter: BsCurve::new(0, Vec::new(), Vec::new()),
         }
     }
 }
@@ -507,8 +522,10 @@ impl<F: Application> System<F> {
     /// 3. The weights are 1.0, or the weights of the data. The freedom of each control point is 0 (`FREE`).
     /// 4. The knots of the data.
     /// 5. The control points: the control vectors, or for each control g node in the sequence of the array, slot 45
-    ///    (`update_cache(0, 1, 1, 0)`, which calls `point_point`), the two links (slot 154), and the cached position
-    ///    (slot 50 of the geometry). `get_control_point_vectors` (0x98b260) makes no change: the new spline has no
+    ///    (`update_cache(0, 1, 1, 0)`, which calls `point_point`), the two links (slot 154,
+    ///    [`Self::add_application_g_node`]: the spline gets the control point, then the control point gets the spline),
+    ///    and the cached position (slot 50 of the geometry). The links keep the spline and its control points in one
+    ///    group of `partition()`. `get_control_point_vectors` (0x98b260) makes no change: the new spline has no
     ///    control point, and no control g node is null (interpretation).
     /// 6. The mask goes into the node data, `solve_interp_conditions` with no condition gives `OK`, and
     ///    `update_spline_geometry` (0x5dbd20, `DCM2_spl_2d::define_from` 0x984de0 and `update_dcm_spline_geometry`
@@ -568,6 +585,8 @@ impl<F: Application> System<F> {
                 .map(|node| {
                     let cp = node.expect("update_spline (0x99c9f0) of a null control g node comes with task B.3");
                     self.update_g_cache(cp, true, 0);
+                    self.add_application_g_node(g, cp);
+                    self.add_application_g_node(cp, g);
                     self.control_point_position(cp)
                 })
                 .collect()
@@ -638,30 +657,249 @@ impl<F: Application> System<F> {
         }
     }
 
-    /// Stop the partition (`DCM2_idim_sys_manager::partition`, 0x6ac5a0) of a system with a spline that has control g
-    /// nodes. O(n) in the geometries.
+    /// `DCM2_spline_g_node_data::initialise()` (slot 45 of the node data, 0x999790) in `DCM2_g_node::initialise` of
+    /// the spline `g`. O(n) in the control points.
     ///
-    /// Measured in `b3_comsol_spline` (the g nodes of `DCM2_g_node::update_cache`, 0x5e41e0, in the first refresh of
-    /// `re_evaluate`): 4, 1, the spline, 1, 2, 3, 4, 3, and 2. The callbacks are `point_point` of 4 and 1, then
-    /// `point_point` and `g_transform_bias` of 2 and of 3, then `g_transform_bias` of the spline. The port refreshes the spline, 3, 2, 4, and 1. Interpretation, not measured:
-    /// the links of slot 154 (+1232) keep the spline and its control points in one partition, and the refresh of the
-    /// spline refreshes its control points in the sequence of its array.
+    /// 1. If option 17701 (`FV77_CP_VECTORS`) is off, `will_call_application_spline_update(0)` can call the
+    ///    application (`spline_update_int`).
+    /// 2. A spline that is not a split child (slot 62, `original`) copies its current curve into "previous" and
+    ///    "inter" (`previous_eq_current`, `inter_eq_current`). `DCM2_spl_2d::reload` (0x985b40) calls `init(spline,
+    ///    1)` (0x9856d0), which reads the curve through the getters of the spline. The port copies the curve.
+    /// 3. `DCM2_ic_node::initialise` of each interpolation condition: the port has none.
+    /// 4. The base `DCM2_g_node_data::initialise` (0x5de470) writes the node data +16 and +24, which the port does not
+    ///    keep.
     ///
     /// # Panics
     ///
-    /// If a spline has a control g node: the partition and the refresh of the links come with task B.3.
-    pub(crate) fn stop_at_spline_links(&self) {
-        let linked = self.geometries.iter().any(|(_, geometry)| {
-            geometry
-                .spline
-                .as_ref()
-                .is_some_and(|spline| spline.control_nodes.iter().any(Option::is_some))
-        });
+    /// If option 17701 is off, or if the spline is a split child (task B.3).
+    pub(crate) fn initialise_spline(&mut self, g: Id<GNode>) {
         assert!(
-            !linked,
-            "the partition (0x6ac5a0) and the refresh of a spline with control g nodes (the links of slot 154) come \
+            self.globals.options.flag(CP_VECTOR_RULES),
+            "DCM2_spline_g_node_data::initialise (0x999790) with the option FV77_CP_VECTORS off comes with task B.3"
+        );
+        assert!(
+            !self.split_nodes.parent.contains_key(&g),
+            "DCM2_spline_g_node_data::initialise (0x999790) of a split spline comes with task B.3"
+        );
+        let spline = self
+            .geometry_mut(g)
+            .spline
+            .as_deref_mut()
+            .expect("the g node is a spline");
+        spline.previous = spline.curve.clone();
+        spline.inter = spline.curve.clone();
+    }
+
+    /// The case 5 of `DCM2_gm_box(geometry, box, true)` (0x5bf330): add five points of the spline `g` to the box. O(p²)
+    /// in the degree.
+    ///
+    /// The limits come from slot 66 (`parametric_limits`, the first output is hi). The slot 67 of a geometry that is
+    /// not a loop (`loop_gnode_exterior_parametric_limits`, 0x76f230) changes nothing. The step d is (`mapped_parameter`
+    /// of hi − lo) × 0.25. The loop starts at lo and adds d after each point (`addsd`). Each point is
+    /// `unmapped_parameter` of t, then [`Self::spline_point`]. The discontinuity map (+448) of a spline holds no
+    /// discontinuity (its `refresh`, 0x3c07b0, writes the count 0 for the type 5), thus the two maps give their
+    /// parameter. Measured in `b3_comsol_spline`: the parameters 0, 0.25, 0.5, 0.75, and 1 with the points of the curve.
+    ///
+    /// # Panics
+    ///
+    /// For a periodic spline, and for the stops of [`Self::spline_point`].
+    pub(crate) fn box_spline(&self, g: Id<GNode>, b: &mut super::prepare::Box2) {
+        let limits = self.spline(g).limits;
+        assert!(
+            limits.limited,
+            "DCM2_gm_box (0x5bf330) of a periodic spline (map_to_period) comes with task B.3"
+        );
+        let d = (limits.hi - limits.lo) * 0.25;
+        let mut t = limits.lo;
+        for _ in 0..5 {
+            b.add(self.spline_point(g, t));
+            t += d;
+        }
+    }
+
+    /// The point of the spline `g` at `t` in the apply state: `DCM2_spline::parametric_evaluator(t, P, null, null,
+    /// null, true, DCM_PN_DEFAULT, false)` (0x5dc540) and `smooth_evaluator` (slot 62, 0x5dc1f0). O(p²) in the degree.
+    ///
+    /// The extensions (+472, +480) are null for an application spline. The limits clamp t: t > hi gives hi
+    /// (`comisd` with `ja`), else `maxsd(lo, t)`. `DCM_PN_DEFAULT` calls the smooth evaluator with the span −1, thus
+    /// the span comes from `span_index` with [`Side::Lower`]. The curve is the curve of the "app-spl" (+520): the
+    /// pointer +1384 to a different `DCM2_spl_2d` is null in the measured boxes of `b3_comsol_spline`, and the port does
+    /// not keep it. In an apply state that is not 0, the transform of the geometry applies if
+    /// `DCM2_transform_2d::am_i_identity` is false.
+    ///
+    /// # Panics
+    ///
+    /// For a periodic spline, for a transform that is not exactly the identity (the tolerances of `am_i_identity` and
+    /// `apply`, task B.3), and for the stops of [`BsCurve::evaluate`].
+    pub(crate) fn spline_point(&self, g: Id<GNode>, t: f64) -> d3u::geom::Vec2 {
+        let spline = self.spline(g);
+        let limits = spline.limits;
+        assert!(
+            limits.limited,
+            "DCM2_spline::parametric_evaluator (0x5dc540) of a periodic spline (map_to_period) comes with task B.3"
+        );
+        let t = if t > limits.hi {
+            limits.hi
+        } else if limits.lo > t {
+            limits.lo
+        } else {
+            t
+        };
+        let curve = &spline.curve;
+        let s = curve.span_index(t, Side::Lower);
+        let [x, y] = curve.evaluate(s, t, 0)[0];
+        let state = self.globals.apply_state;
+        if state.0 != 0 {
+            let r = &self.globals.resolutions;
+            let tr = self.geometry(g).slots.read(state, r.angular, r.relative);
+            let identity = tr.c == 1.0
+                && tr.s == 0.0
+                && tr.offset_1 == 0.0
+                && tr.offset_2 == 0.0
+                && tr.tx == 0.0
+                && tr.ty == 0.0
+                && tr.scale.kind() == 0;
+            assert!(
+                identity,
+                "the transform of a spline point in DCM2_spline::smooth_evaluator (0x5dc1f0) comes with task B.3"
+            );
+        }
+        d3u::geom::Vec2::new(x, y)
+    }
+
+    /// `DCM2_g_node::add_application_g_node(b)` (slot 154, 0x5e7270) and `DCM2_g_node_origins::add_application_g_node`
+    /// (0x279150): put `b` at the end of the application g list of `a` (the origins at +240), unless the list holds
+    /// it. O(n) in the list.
+    ///
+    /// The flood fill of `partition()` follows this list (`DCM2_g_node_data::associated`, 0x6a8cc0, the base slot 8 of
+    /// the spline node data). Thus a spline and its control g nodes are in one group.
+    pub(crate) fn add_application_g_node(&mut self, a: Id<GNode>, b: Id<GNode>) {
+        let list = &mut self.g_nodes[a].app_g_nodes;
+        if !list.contains(&b) {
+            list.push(b);
+        }
+    }
+
+    /// `DCM2_spline_g_node_data::update_cache(all, opts)` (slot 39 of the node data, 0x999e80): the refresh of the
+    /// spline `g` after the read of its geometry, before its resolving bias. O(n) in the control points.
+    ///
+    /// 1. Without the bit 1 of `opts`, nothing occurs. The add gives the options 0, and the manager refresh gives 3.
+    /// 2. The flag 0x20 of g node +488 (`move_and_evaluate`) asks `will_call_application_spline_update` (0x999410).
+    /// 3. With option 17701 (`FV77_CP_VECTORS`, 1 by default), the geometry +32 not 8 (the port writes only 0 and 1),
+    ///    and a spline that is not a system node, the function makes the update mask of `spline_update_int`
+    ///    (0x997ff0). `interppolation_conditions_update` (0x9995c0) adds nothing, because the port has no
+    ///    interpolation condition. A rational spline that is not rigid adds 0x800 (slot 139, `spline_rational`).
+    ///    `cp_vectors_update` (0x999950) adds 0x400 if the mask has `CP_VECTORS` and a control point is null or a
+    ///    system node. A mask of 0 makes `spline_update_int` give 0 with no other step.
+    /// 4. [`Self::synchronise_control_points`].
+    ///
+    /// Measured in `b3_comsol_spline`: the refresh of `re_evaluate` gives the options 3, the flag +488 is 0, and the
+    /// mask is 0.
+    ///
+    /// # Panics
+    ///
+    /// For the flag 0x20 of g node +488, and for a mask that is not 0: the application callout of `spline_update_int`
+    /// comes with task B.3. The partition object +3280 is not read: the port assumes that it is null.
+    pub(crate) fn update_spline_cache(&mut self, g: Id<GNode>, all: bool, opts: u32) {
+        if opts & 1 == 0 {
+            return;
+        }
+        assert!(
+            self.g_nodes[g].flags & 0x20 == 0,
+            "will_call_application_spline_update (0x999410) in DCM2_spline_g_node_data::update_cache (0x999e80) comes \
              with task B.3"
         );
+        if self.globals.options.flag(CP_VECTOR_RULES) && !self.system_node(g) {
+            let mut update = 0;
+            if !self.spline_shape_is_rigid(g) && self.spline(g).curve.rational {
+                update |= 0x800;
+            }
+            let spline = self.spline(g);
+            if spline.mask & CP_VECTORS != 0
+                && spline
+                    .control_nodes
+                    .iter()
+                    .any(|cp| cp.is_none_or(|cp| self.system_node(cp)))
+            {
+                update |= 0x400;
+            }
+            assert!(
+                update == 0,
+                "the application callout of spline_update_int (0x997ff0) with the mask {update:#x} comes with task B.3"
+            );
+        }
+        self.synchronise_control_points(g, all, opts);
+    }
+
+    /// `DCM2_spline_update_rules::shape_is_rigid` (0x999340) for the spline `g`: `true` for a fixed spline, a `RIGID`
+    /// spline, and a `FLEXIBLE` spline in a rigid set or with a part child. O(1).
+    ///
+    /// # Panics
+    ///
+    /// For a spline with an r node: `DCM2_g_node::has_lock_whole_rnode` comes with task B.3.
+    fn spline_shape_is_rigid(&self, g: Id<GNode>) -> bool {
+        let node = &self.g_nodes[g];
+        let rigidity = self.spline(g).rigidity;
+        if node.fixed == FixedState::FIXED || rigidity == 0 {
+            return true;
+        }
+        assert!(
+            node.app_r_nodes.is_empty(),
+            "has_lock_whole_rnode in shape_is_rigid (0x999340) comes with task B.3"
+        );
+        // The port has no rigid set (task B.5): `in_rigid_set` is false.
+        rigidity == 3 && !node.part_children.is_empty()
+    }
+
+    /// `DCM2_spline_g_node_data::synchronise_control_point_data(all, opts)` (0x997a50): refresh each control g node of
+    /// the spline `g` in the sequence of the array, and copy its position into the curve. O(n) in the control points.
+    ///
+    /// A spline that is a system node, and a spline with the dependence `INTERP` (slot 52), change nothing. In the
+    /// apply state 0 (`DCM2_apply_transforms`), each control g node that is not null and not a system node gets slot
+    /// 45 (`update_cache(1, 1, all, opts)`), then its cached point (slot 50, `value(false)`) goes into the curve
+    /// ([`Self::spline_update_control_point`]). The cache optimiser of the manager refresh reads each control point
+    /// only one time: `b3_comsol_spline` gives `point_point` of 2 and 3 in the refresh of the spline.
+    ///
+    /// # Panics
+    ///
+    /// For a control g node that is a split child: `DCM2_g_node::original` (slot 62, 0x5eef90) comes with task B.3.
+    fn synchronise_control_points(&mut self, g: Id<GNode>, all: bool, opts: u32) {
+        if self.system_node(g) || self.spline(g).dependence == 1 {
+            return;
+        }
+        let state = std::mem::take(&mut self.globals.apply_state);
+        let nodes = self.spline(g).control_nodes.clone();
+        for (i, cp) in nodes.into_iter().enumerate() {
+            let Some(cp) = cp else { continue };
+            assert!(
+                !self.split_nodes.parent.contains_key(&cp),
+                "DCM2_g_node::original (0x5eef90) of a split control point comes with task B.3"
+            );
+            if self.system_node(cp) {
+                continue;
+            }
+            self.update_g_cache(cp, all, opts);
+            let position = self.control_point_position(cp);
+            self.spline_update_control_point(g, i, position);
+        }
+        self.globals.apply_state = state;
+    }
+
+    /// `DCM2_spline::spline_update_control_point(i, v)` (slot 145, 0x5db0f0) and `DCM2_spl_2d::update_control_point`
+    /// (0x985eb0) on the "app-spl" (+520): the control point `i` of the curve becomes (w x, w y, w), with the weight w
+    /// of the point. O(1).
+    ///
+    /// The original also writes v into the list of the plain control points (+224) and clears the byte +218. The port
+    /// does not have these two fields.
+    pub(crate) fn spline_update_control_point(&mut self, g: Id<GNode>, i: usize, [x, y]: [f64; 2]) {
+        let spline = self
+            .geometry_mut(g)
+            .spline
+            .as_deref_mut()
+            .expect("the g node is a spline");
+        let point = &mut spline.curve.points[i];
+        let w = point[2];
+        *point = [w * x, w * y, w];
     }
 
     /// Stop at a step of the original that acts on the splines of the system: the step returns at once only if the
@@ -1014,10 +1252,153 @@ mod tests {
         (s, g, first)
     }
 
+    /// The model of `b3_comsol_spline`: the points 1 thru 4 with 1 and 4 fixed, and a spline with the control g nodes
+    /// 1 thru 4. Return the system, the spline, and the four points.
+    fn comsol() -> (System<TestApp>, Id<GNode>, Vec<Id<GNode>>) {
+        let mut s = system();
+        let points: Vec<_> = (1..=4)
+            .map(|i| s.add_g(AppPtr::from_addr(i)).expect("a point"))
+            .collect();
+        s.fix(points[0]);
+        s.fix(points[3]);
+        let cp: Vec<_> = points.iter().copied().map(Some).collect();
+        let data = SplineInput {
+            mask: 0x3c7,
+            given: KNOT_VECTOR | CP_G_NODES,
+            rigidity: 3,
+            degree: 2,
+            cp_n: 4,
+            knots: &KNOTS,
+            cp_g_nodes: &cp,
+            ..SplineInput::default()
+        };
+        let g = s.add_spline_g(AppPtr::from_addr(5), &data).node.expect("a spline");
+        s.app.take_log();
+        (s, g, points)
+    }
+
     #[test]
-    #[should_panic(expected = "the partition (0x6ac5a0) and the refresh of a spline with control g nodes")]
-    fn the_partition_of_a_linked_spline_stops() {
-        linked().0.stop_at_spline_links();
+    fn the_links_keep_a_spline_and_its_control_points_in_one_partition() {
+        use crate::model::list::nodes_of;
+        let (mut s, g, p) = comsol();
+        assert_eq!(s.g_nodes[g].app_g_nodes, p);
+        assert!(p.iter().all(|&cp| s.g_nodes[cp].app_g_nodes == [g]));
+        // A second link of the same pair adds nothing.
+        s.add_application_g_node(g, p[0]);
+        assert_eq!(s.g_nodes[g].app_g_nodes.len(), 4);
+        assert!(s.partition());
+        let q = s.partition_of(g);
+        assert_ne!(q, s.main);
+        // `add_identicals` puts the fixed points first: the order of the refresh in `b3_comsol_spline`.
+        let unknown = nodes_of(&s.g_nodes, &s.g_lists, s.partitions[q].unknown);
+        assert_eq!(unknown, [p[3], p[0], g, p[2], p[1]]);
+    }
+
+    #[test]
+    fn the_refresh_of_a_spline_reads_its_control_points_and_moves_the_curve() {
+        use crate::system::refresh::ManagerCall;
+        let (mut s, g, _) = comsol();
+        assert!(s.partition());
+        let q = s.partition_of(g);
+        s.app.shapes.insert(3, Shape::Point([3.5, 2.0]));
+        s.refresh_partition(q, ManagerCall::RE_EVALUATE, 1);
+        // The spline reads the free points 2 and 3. The fixed points come first in the list.
+        assert_eq!(
+            s.app.take_log(),
+            ["point_point(4)", "point_point(1)", "point_point(2)", "point_point(3)"]
+        );
+        assert_eq!(s.spline(g).curve.points[2], [3.5, 2.0, 1.0]);
+        let (_, values) = s.spline_evaluator(g, 0.5, 0, 0);
+        // At the knot 0.5, the quadratic curve gives (P1 + P2) / 2.
+        assert_eq!(values, [[2.25, 2.0]]);
+        // The add gives the options 0: no refresh of the control points.
+        s.app.shapes.insert(2, Shape::Point([1.0, 3.0]));
+        s.update_spline_cache(g, true, 0);
+        assert!(s.app.take_log().is_empty());
+        assert_eq!(s.spline(g).curve.points[1], [1.0, 2.0, 1.0]);
+    }
+
+    #[test]
+    fn the_box_of_a_spline_holds_five_points_of_the_curve() {
+        use crate::system::prepare::Box2;
+        let (s, g, _) = comsol();
+        // The limits clamp the parameter.
+        let point = |t: f64| {
+            let p = s.spline_point(g, t);
+            [p.x, p.y]
+        };
+        assert_eq!(point(-1.0), [0.0, 0.0]);
+        assert_eq!(point(0.5), [2.0, 2.0]);
+        assert_eq!(point(2.0), [4.0, 0.0]);
+        // The points at 0.25 and 0.75 have y = 1.75, thus the box is (0, 4) by (0, 2).
+        let mut b = Box2::UNSET;
+        s.box_spline(g, &mut b);
+        assert_eq!([b.xmin, b.xmax, b.ymin, b.ymax], [0.0, 4.0, 0.0, 2.0]);
+    }
+
+    #[test]
+    fn the_points_of_the_cubic_spline_agree_with_the_measured_box() {
+        // The cubic of `b3_comsol_spline`: gdb measured these points in the two boxes of the first `re_evaluate`.
+        let knots = [0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0];
+        let data = SplineInput {
+            degree: 3,
+            knots: &knots,
+            ..vectors()
+        };
+        let mut s = system();
+        let g = s.add_spline_g(AppPtr::from_addr(5), &data).node.expect("a spline");
+        let point = |s: &System<TestApp>, t: f64| {
+            let p = s.spline_point(g, t);
+            [p.x.to_bits(), p.y.to_bits()]
+        };
+        let bits = |x: f64, y: f64| [x.to_bits(), y.to_bits()];
+        assert_eq!(point(&s, 0.25), bits(0.906_25, 1.125));
+        assert_eq!(point(&s, 0.5), bits(2.0, 1.5));
+        assert_eq!(point(&s, 0.75), bits(3.093_75, 1.125));
+        s.spline_update_control_point(g, 2, [3.5, 2.0]);
+        assert_eq!(point(&s, 0.25), bits(0.976_562_5, 1.125));
+        assert_eq!(point(&s, 0.5), bits(2.1875, 1.5));
+        assert_eq!(point(&s, 0.75), bits(3.304_687_5, 1.125));
+    }
+
+    #[test]
+    fn a_fixed_or_rigid_spline_has_a_rigid_shape() {
+        let (mut s, g, _) = comsol();
+        assert!(!s.spline_shape_is_rigid(g));
+        s.fix(g);
+        assert!(s.spline_shape_is_rigid(g));
+        let (mut s, g, _) = comsol();
+        s.geometry_mut(g).spline.as_deref_mut().expect("a spline").rigidity = 0;
+        assert!(s.spline_shape_is_rigid(g));
+        // A spline that is not FLEXIBLE and not RIGID gives false.
+        s.geometry_mut(g).spline.as_deref_mut().expect("a spline").rigidity = 1;
+        assert!(!s.spline_shape_is_rigid(g));
+    }
+
+    #[test]
+    fn the_initialise_copies_the_curve_into_previous_and_inter() {
+        let (mut s, g, _) = comsol();
+        assert!(s.spline(g).previous.points.is_empty());
+        s.initialise_spline(g);
+        let spline = s.spline(g);
+        assert_eq!((&spline.previous, &spline.inter), (&spline.curve, &spline.curve));
+    }
+
+    #[test]
+    fn the_weight_multiplies_the_new_control_point() {
+        let (mut s, g, _) = comsol();
+        let spline = s.geometry_mut(g).spline.as_deref_mut().expect("a spline");
+        spline.curve.points[1][2] = 2.0;
+        s.spline_update_control_point(g, 1, [0.5, -1.5]);
+        assert_eq!(s.spline(g).curve.points[1], [1.0, -3.0, 2.0]);
+    }
+
+    #[test]
+    #[should_panic(expected = "will_call_application_spline_update (0x999410)")]
+    fn the_flag_of_move_and_evaluate_stops_the_refresh() {
+        let (mut s, g, _) = comsol();
+        s.g_nodes[g].flags |= 0x20;
+        s.update_spline_cache(g, true, 3);
     }
 
     #[test]

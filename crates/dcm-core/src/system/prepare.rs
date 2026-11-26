@@ -84,6 +84,9 @@ pub struct GlobalData {
     /// `DCM2_t_node::initialise` (0xb02580), and `DCM2_t_node::erase` (0xb02470) change them. The port makes no t
     /// node, thus the sum stays 0.
     pub t_nodes: i32,
+    /// The count of the splines (+28): `count_geometry` for the type 5. The steps of the splines in `prepare` and in
+    /// the pre-process return at once if it is 0.
+    pub splines: i32,
 }
 
 impl GlobalData {
@@ -93,7 +96,7 @@ impl GlobalData {
     }
 
     /// `DCM2_global_data::count_geometry(type)` (0x5a6230) for the slice: a circle adds 1 to +12, an ellipse 1 to +16,
-    /// a linear pattern 1 to +188, a circular pattern 1 to +192, a 2D pattern 1 to +84, and a relative transform 1 to
+    /// a spline 1 to +28, a linear pattern 1 to +188, a circular pattern 1 to +192, a 2D pattern 1 to +84, and a relative transform 1 to
     /// +164. A point and a line count nothing.
     ///
     /// # Panics
@@ -103,11 +106,12 @@ impl GlobalData {
         match kind.0 {
             2 => self.circles += 1,
             3 => self.ellipses += 1,
+            5 => self.splines += 1,
             16 => self.linear_patterns += 1,
             17 => self.circular_patterns += 1,
             25 => self.patterns += 1,
             26 => self.relative_transforms += 1,
-            other @ (4..=11 | 18..=21 | 24) => {
+            other @ (4 | 6..=11 | 18..=21 | 24) => {
                 panic!("the geometry count of the type {other} comes with tasks B.3, B.4, and B.5")
             }
             _ => {}
@@ -276,7 +280,10 @@ impl<F: Application> System<F> {
                 b.add(Vec2::new(c.x + r, c.y + r));
                 b.add(Vec2::new(c.x - r, c.y - r));
             }
-            Some(GeometryValue::Spline) => panic!("DCM2_gm_box (0x5bf330) of a spline comes with task B.3"),
+            Some(GeometryValue::Spline) => self.box_spline(g, b),
+            Some(GeometryValue::RelativeTransform { .. }) => {
+                panic!("DCM2_gm_box (0x5bf330) of a relative transform comes with task B.4")
+            }
             // The case 3 of `DCM2_gm_box`: the centre (slot 55), then r = (a, a), or (b, b) if b > a (slots 57 and 58
             // with `true`). Then c + r and c − r.
             Some(GeometryValue::Ellipse { .. }) if geometry.kind == GeometryKind::ELLIPSE => {
@@ -433,6 +440,10 @@ impl<F: Application> System<F> {
             FixedState::FIXED => data.fixed += 1,
             FixedState::FROZEN => data.frozen += 1,
             _ => {}
+        }
+        // The node data initialise (slot 45): only the spline node data has its own function in the port.
+        if self.geometry(g).spline.is_some() {
+            self.initialise_spline(g);
         }
     }
 
@@ -842,7 +853,8 @@ impl<F: Application> System<F> {
     ///    and `re_initialise(command != 2)` on the g lists in the state 0. The result is the last status: `true` if
     ///    `e_status` is 1, or if it is 3 and the command is 2.
     /// 3. `splines_and_conics_undo_control_points` and `splines_and_conics_inter_eq_current` need the conic and
-    ///    spline counts of the global data (+28, +32), which are 0 in the slice. `update_inversion_flag_inter_cache`
+    ///    spline counts of the global data (+28, +32). The port stops for a system with a spline (task B.3), and
+    ///    the full path has no spline step. `update_inversion_flag_inter_cache`
     ///    (0x6636b0) on the unknown, the resolved, and the unresolved list changes bit 1 of geometry +376 of a
     ///    circle, which the port does not keep.
     /// 4. The write of step 1, then the last command becomes the command, and `e_status` becomes 2 for the command
@@ -855,7 +867,6 @@ impl<F: Application> System<F> {
     ///
     /// O(n log n) criteria through `order_dcm`, and O(n) for the other steps.
     pub fn prepare_with_last(&mut self, p: Id<Partition>, command: i32, a3: bool) -> Option<bool> {
-        self.stop_at_splines("splines_and_conics_undo_control_points (step 3 of prepare, 0x6413f0)");
         self.partitions[p].solved_statuses_set = false;
         if self.user_abort(false) {
             return None;
@@ -877,6 +888,10 @@ impl<F: Application> System<F> {
     /// The incremental path of `prepare` (0x6413f0, the decompiled lines 41 thru 106): the steps in the description
     /// of [`Self::prepare_with_last`]. The result is the last status. O(n) in the nodes.
     fn prepare_incremental(&mut self, p: Id<Partition>, command: i32) -> bool {
+        self.stop_at_splines(
+            "splines_and_conics_undo_control_points and splines_and_conics_inter_eq_current (step 3 of the \
+             incremental prepare, 0x6413f0)",
+        );
         self.stop_at_incremental_equations(p);
         let e_status = self.partitions[p].e_status;
         let undone = (e_status & !2) == 1 && command == 2;

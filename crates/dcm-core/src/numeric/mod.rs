@@ -71,6 +71,7 @@
 
 pub mod cache;
 pub mod children;
+pub mod components;
 pub mod compute;
 pub mod equivalence;
 mod freedoms;

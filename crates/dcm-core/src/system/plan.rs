@@ -404,13 +404,12 @@ impl<F: Application> System<F> {
     ///
     /// For a converted level that is not 1 to 3, the function returns if the global data count +168 (the type 30)
     /// is 0. For the levels 1 to 3, it returns if the sum of the counts +52 (SYMMETRIC), +80 (PATTERNED), and +168 is
-    /// 2 or less. The slice has none of these constraints, thus the function always returns here.
+    /// 2 or less. Else the body follows: refer to `pre_resolve_general_body` (`pre_resolve_general.rs`).
     ///
     /// # Panics
     ///
-    /// If the function does not return at its entry: the pre-resolve of the symmetric, patterned, and type 30
-    /// constraints comes with task B.4.
-    fn pre_resolve_general(&self, p: Id<Partition>, level: i32) {
+    /// Where the body panics.
+    fn pre_resolve_general(&mut self, p: Id<Partition>, level: i32) {
         let data = &self.partitions[p].global_data;
         // The unsigned test `level − 1 > 2` (`ja` at 0x861a83).
         let returns = if !(1..=3).contains(&level) {
@@ -418,10 +417,9 @@ impl<F: Application> System<F> {
         } else {
             data.symmetric + data.patterned + data.type_30 <= 2
         };
-        assert!(
-            returns,
-            "the body of DCM2_pre_resolve_general (0x861a20) comes with task B.4"
-        );
+        if !returns {
+            self.pre_resolve_general_body(p, level);
+        }
     }
 
     /// `DCM2_pre_resolve_2d_patterns(sys)` (0x86a6e0): the function returns if the global data count +84 (the type

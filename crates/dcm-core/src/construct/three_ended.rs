@@ -3,8 +3,8 @@
 //! A bond has a third end (+48) when a d node with three geometries loads it: the axis of SYMMETRIC, or the third
 //! point of a midpoint star. The type of the bond (+92) selects the root family. This module has the midpoint root,
 //! the symmetry roots of the type 40, the roots of the type 41 for two points, circles, or lines, and the
-//! constructions of two symmetric lines and of the axis of two points. The patterns (42) and the relative transforms
-//! (64, 65) give a named panic with their task.
+//! constructions of two symmetric lines and of the axis of two points. The roots of the relative transforms (64, 65)
+//! are in [`super::relative_transform`].
 
 use d3u::geom::Vec2;
 
@@ -28,7 +28,7 @@ impl GeometrySolver {
     /// | 40 | the type of the geometry that moves (+140): 0, 2, and 12 give [`r_p_p_symmetry`], 1 gives [`r_l_l_symmetry`], 3 gives `DCM2_r_e_e_symmetry` (task B.3), 4 to 6 and 18 to 21 give [`r_pa_pa_symmetry`] |
     /// | 41 | the type of the partner: 0, 2, and 12 give [`r_l_pp_symmetry`], 1 gives [`r_l_ll_symmetry`], 3 gives 0 |
     /// | 42 | [`root_of_pattern_star`] |
-    /// | 64, 65 | the relative transforms (task B.4) |
+    /// | 64, 65 | [`super::relative_transform::root_of_ert_star`] |
     /// | other | −1 |
     ///
     /// The types and the partner types that the table does not give also return −1.
@@ -54,11 +54,7 @@ impl GeometrySolver {
                 _ => -1,
             },
             42 => root_of_pattern_star(b),
-            64 | 65 => not_ported(
-                "the relative transform roots of root_from_one_three_ended",
-                0x58_bf00,
-                "B.4",
-            ),
+            64 | 65 => super::relative_transform::root_of_ert_star(b),
             _ => -1,
         }
     }

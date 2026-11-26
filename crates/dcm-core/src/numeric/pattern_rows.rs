@@ -15,6 +15,9 @@
 //!
 //! The pattern node gets the centre of the box as its reference point and the angle scale S/(2π) (for S = 3.25,
 //! 0x3fe08d575933f2ea), as a line. The pattern star keeps the reference (0, 0) and the angle scale 1.0.
+//!
+//! The two solves of the scenario (steps 14 and 22) agree with the original in bits: the 17 increments at the entry
+//! of `modify_geometries` (0x761600), the value +256 of each `process_for_compute`, and the full log of the oracle.
 
 use core::f64::consts::{FRAC_PI_8, TAU};
 
@@ -1160,6 +1163,113 @@ pub(crate) mod tests {
         // line (the jiggle of `p4_linear_pattern_numeric` agrees with the original with this rotation).
         let d = s.bond_geometry(pattern).pattern_direction(&view(&s), true, true);
         assert!(d.x.abs() < 1.0e-15 && d.y == -1.0, "{d:?}");
+    }
+
+    /// The model of [`linear_pattern`] with the backdoor `all_numerical` and the fixed line 1 and point 2, after one
+    /// solve. The result also has the subdiagram of the numeric g node after its last `process_for_compute`.
+    fn computed() -> (
+        System<TestApp>,
+        Vec<crate::model::arena::Id<crate::system::nodes::GNode>>,
+        crate::model::arena::Id<crate::system::nodes::RNode>,
+        super::Subdiagram,
+    ) {
+        let (mut s, g, _, r) = linear_pattern();
+        s.globals.all_numerical = true;
+        s.fix(g[0]);
+        s.fix(g[1]);
+        s.re_evaluate(true, dcm_types::enums::SolvingMode::StandardSolve);
+        let sub = s
+            .g_nodes
+            .iter()
+            .find_map(|(_, node)| node.subdiagram.as_deref().cloned())
+            .expect("the numeric g node keeps its subdiagram");
+        (s, g, r, sub)
+    }
+
+    /// The values that `gdb` measures after each `process_for_compute` (0xac8e20) of `p4_linear_pattern_numeric`:
+    /// n = 3 and m = 3. The angle component of the pattern gets the owner line 1, the column −4, and the fixed type 1
+    /// (`find_dof`, 0xaa3b90). The offset component gets the unknown 0, and the point 3 gets the unknowns 1 and 2.
+    #[test]
+    fn the_angle_of_the_pattern_gets_the_column_of_its_line() {
+        let (s, g, r, sub) = computed();
+        assert_eq!((sub.n, sub.m, sub.side), (3, 3, 3));
+        let record = |node| {
+            sub.g
+                .iter()
+                .chain(&sub.fixed)
+                .find(|x| x.node == node)
+                .expect("a record of the node")
+        };
+        let (pattern, line) = (record(g[3]), record(g[0]));
+        assert_eq!(
+            (pattern.columns.as_slice(), pattern.fixed.as_slice()),
+            (&[0, -4][..], &[0, 1][..])
+        );
+        assert_eq!(pattern.owners, [pattern.index, line.index]);
+        assert_eq!(pattern.parallel_to, line.index);
+        assert_eq!(line.columns[1], -4);
+        assert_eq!(record(g[2]).columns, [1, 2]);
+        assert_eq!(record(g[1]).columns, [-1, -2]);
+        // The step r node has a v record, and its radius row adds one row to the two rows of the pattern row.
+        assert!(sub.v.iter().any(|v| v.node == VNode::R(r)));
+        // An r node record does not count for +256 (slot 24 of an r node is false), and the star d nodes have no value.
+        assert_eq!(s.largest_dimension_value(&sub).to_bits(), 0);
+    }
+
+    /// `post_iteration_check` (0x75d8a0) without `skip`: a linear pattern and a pattern star have no bound, thus
+    /// nothing changes. A circle (type 2) has a bound, which is not in the slice.
+    #[test]
+    fn the_members_of_a_pattern_have_no_bound() {
+        let (mut s, g, _, sub) = computed();
+        assert!(!s.post_iteration_check(&sub, &[0.0; 3], false, false));
+        s.geometry_mut(g[2]).kind = crate::model::kinds::GeometryKind(2);
+        let stop = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            s.post_iteration_check(&sub, &[0.0; 3], false, false)
+        }));
+        assert!(stop.is_err());
+    }
+
+    /// `restore_graph` (0x35e180) with the record of the step r node: the members and the node get 13, the step r
+    /// node gets 13 through the radius bond of the pattern and then 11 through its v record, and each star d node
+    /// gets 11.
+    #[test]
+    fn the_restore_of_the_pattern_node_gives_the_step_its_status() {
+        let (mut s, g, r, sub) = computed();
+        let k = crate::system::edit::status_slot(s.globals.apply_state.0);
+        s.r_nodes[r].s_status[k] = 2;
+        for x in &sub.g {
+            s.g_nodes[x.node].s_status[k] = 2;
+        }
+        for v in &sub.v {
+            if let VNode::D(d) = v.node {
+                s.d_nodes[d].s_status[k] = 2;
+            }
+        }
+        s.numerical_restore_graph(g[0], &sub);
+        assert_eq!(s.r_nodes[r].s_status[k], crate::system::resolve::RESOLVED);
+        for x in &sub.g {
+            assert_eq!(s.g_nodes[x.node].s_status[k], 13);
+        }
+        for v in &sub.v {
+            if let VNode::D(d) = v.node {
+                assert_eq!(s.d_nodes[d].s_status[k], crate::system::resolve::RESOLVED);
+            }
+        }
+        assert_eq!(s.g_nodes[g[0]].s_status[k], 13);
+    }
+
+    /// `find_dof` (0xaa3b90) with an owner component −1 (`owner_component`): `comp` gives the component 0 of the
+    /// owner, and `fixed_type` gives 0.
+    #[test]
+    fn find_dof_of_a_component_that_the_owner_does_not_have() {
+        let (s, g, _, mut sub) = computed();
+        let i = sub.g.iter().position(|x| x.node == g[3]).expect("the pattern");
+        let j = sub.fixed.iter().position(|x| x.node == g[0]).expect("the line 1");
+        // The offset component 0 of a linear pattern with a line owner: the line has no offset component.
+        let owner = sub.fixed[j].index;
+        sub.set_owner(super::super::children::Record::Member(i), 0, owner);
+        s.find_dof(&mut sub, i, 0);
+        assert_eq!((sub.g[i].columns[0], sub.g[i].fixed[0]), (sub.fixed[j].columns[0], 0));
     }
 
     #[test]

@@ -107,6 +107,21 @@ impl SplineArrays {
         }
     }
 
+    /// Write NaN into each value and null into each g node of the arrays. O(n) in the control points.
+    ///
+    /// The runner calls this function after `DCM_add_spline_g` returns. Thus a library that keeps the pointers of the
+    /// caller reads these values after the add, and its log does not agree with the records. The original copies the
+    /// arrays during the add: `gdb` finds no pointer of the caller in the node data (`DCM2_spline_g_node_data`, 0x228
+    /// bytes) or in the `DCM2_spline` of `b3_comsol_spline`. Only the `DCM2_spline_data` on the stack of the call keeps
+    /// the pointer. After the add, the read watchpoints on the freed arrays fire only in the allocator and in the
+    /// constructors of new library objects that use the same memory again.
+    pub fn poison(&mut self) {
+        for value in self.knots.iter_mut().chain(&mut self.vectors).chain(&mut self.weights) {
+            *value = f64::NAN;
+        }
+        self.nodes.fill(ptr::null_mut());
+    }
+
     /// Return the `DCM_bs_data` of the spline. The pointers of the result point into `self`.
     ///
     /// # Errors
@@ -144,5 +159,24 @@ impl SplineArrays {
             cp_freedoms: ptr::null_mut(),
             interpolation: [ptr::null_mut(); 12],
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_poison_writes_nan_into_each_value_and_null_into_each_node() {
+        let mut arrays = SplineArrays {
+            knots: vec![0.0, 1.0],
+            vectors: vec![1.0, 2.0],
+            nodes: vec![ptr::NonNull::dangling().as_ptr(); 2],
+            weights: vec![1.0],
+        };
+        arrays.poison();
+        let values = arrays.knots.iter().chain(&arrays.vectors).chain(&arrays.weights);
+        assert!(values.into_iter().all(|v| v.is_nan()));
+        assert!(arrays.nodes.iter().all(|node| node.is_null()));
     }
 }

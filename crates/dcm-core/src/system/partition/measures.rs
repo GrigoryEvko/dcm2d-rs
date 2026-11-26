@@ -24,6 +24,9 @@ pub fn distance_to_point(p: Vec2, g: GeometryValue) -> Option<f64> {
             panic!("DCM2_gm_distance_to_point (0x5c2ec0) of an ellipse comes with task B.3")
         }
         GeometryValue::Spline => panic!("DCM2_gm_distance_to_point (0x5c2ec0) of a spline comes with task B.3"),
+        GeometryValue::RelativeTransform { .. } => {
+            panic!("DCM2_gm_distance_to_point (0x5c2ec0) of a relative transform comes with task B.4")
+        }
     }
 }
 

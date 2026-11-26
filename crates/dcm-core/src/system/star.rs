@@ -37,6 +37,9 @@ pub enum StarKind {
     /// `DCM2_patt2d_star` (vtable 0xe01e18): the star of a PATTERNED_2D d node. Refer to
     /// [`super::patterns::pattern_2d`].
     Pattern2d,
+    /// `DCM2_equal_relative_transform_star` (vtable 0xe13f70): the star of an EQUAL_RELATIVE_TRANSFORM d node. Refer
+    /// to [`super::ert_star`].
+    EqualRelativeTransform,
 }
 
 /// The data of a star g node: `DCM2_star_node` (0x230 bytes, constructor 0x9cce20) +528 thru +559.

@@ -122,8 +122,10 @@ impl<F: Application> System<F> {
     /// application node with no offset or copy.
     ///
     /// A part child refreshes its parent in its place (slot 316, a tail call). The cache status becomes 2, then the
-    /// geometry read runs. With `all` and the bit 2 of `opts`, the resolving bias of a free geometry asks the
-    /// application (`g_transform_bias`). The node data refresh (slot 39) and slot 320 have no effect. Then slot 176
+    /// geometry read runs. Then the node data refresh (slot 39): a spline refreshes its control points
+    /// ([`Self::update_spline_cache`]), and the other node data of the port have no refresh. With `all` and the bit 2
+    /// of `opts`, the resolving bias of a free geometry asks the application (`g_transform_bias`). Slot 320 has no
+    /// effect. Then slot 176
     /// of the geometry of each part child runs, which is empty for the plain geometry (0x5b0620): refer to
     /// [`Geometry::frustum_reads`].
     ///
@@ -162,6 +164,10 @@ impl<F: Application> System<F> {
         }
         self.update_cache_status(2);
         self.read_geometry(node, all);
+        // The node data refresh (slot 39): only the spline node data has one in the port.
+        if self.geometry(node).spline.is_some() {
+            self.update_spline_cache(node, all, opts);
+        }
         if all && opts & 2 == 2 {
             self.update_resolving_bias(node);
         }
@@ -242,6 +248,9 @@ impl<F: Application> System<F> {
             Some(GeometryValue::Ellipse { .. }) => self.read_ellipse(ag),
             // `DCM2_spline::update_cached_value` (0x5dbde0) calls no callback (refer to `super::spline`).
             Some(GeometryValue::Spline) | None => return,
+            Some(GeometryValue::RelativeTransform { .. }) => {
+                panic!("a cached value of a relative transform (0x94a2b0) comes with task B.4")
+            }
         };
         let geometry = self.geometry_mut(node);
         geometry.cached = Some(value);

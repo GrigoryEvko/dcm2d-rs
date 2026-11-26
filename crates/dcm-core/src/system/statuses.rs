@@ -175,6 +175,9 @@ impl<F: Application> System<F> {
             }
             Some(GeometryValue::Ellipse { .. }) => Reads::Ellipse(self.ellipse_reads(g)),
             Some(GeometryValue::Spline) => panic!("the under-defined bits of a spline come with task B.3"),
+            Some(GeometryValue::RelativeTransform { .. }) => {
+                panic!("the under-defined bits of a relative transform come with task B.4")
+            }
             Some(GeometryValue::Pattern { .. } | GeometryValue::Pattern2d { .. }) | None => panic!(
                 "the under-defined bits of the geometry type {} come with tasks B.3, B.4, and B.5",
                 self.geometry(g).kind.0
