@@ -97,8 +97,11 @@ impl<F: Application> System<F> {
         option: i32,
         mode: SolvingMode,
     ) -> (EvaluationType, DraggingResult) {
+        self.assert_no_frustum_reads();
         self.solve_iteration = 1;
-        self.dynamic_evaluate_internal(drags, option, mode as i32)
+        let result = self.dynamic_evaluate_internal(drags, option, mode as i32);
+        self.send_frustum_reads();
+        result
     }
 
     /// `dynamic_evaluate_internal(0, null, n, nodes, matrices, values, transformations, &result, option, mode, false)`

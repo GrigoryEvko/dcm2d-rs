@@ -736,10 +736,14 @@ impl<F: Application> System<F> {
 
     /// The copy of the geometry that moves in a rigid compute: `DCM2_copy_geometry::reset_original` (0x5bc390)
     /// sets identity slots, and `copy_transforms_from` copies the slots of the geometry when the manager globals
-    /// byte +19 ("use best code") is 0. The result is a copy ([`BondGeometry::copy`]).
+    /// byte +19 ("use best code") is 0. The result is a copy ([`BondGeometry::copy`]). The copy of a part child reads
+    /// the child, thus it keeps [`BondGeometry::frustum`].
     fn rigid_copy(&self, g: BondGeometry) -> BondGeometry {
         let g = if self.globals.use_best_code {
-            BondGeometry::new(g.kind, g.value)
+            BondGeometry {
+                frustum: g.frustum,
+                ..BondGeometry::new(g.kind, g.value)
+            }
         } else {
             g
         };

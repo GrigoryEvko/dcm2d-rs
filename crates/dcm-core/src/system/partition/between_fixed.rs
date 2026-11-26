@@ -108,10 +108,12 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// If the geometry has no cached value: the cache refresh reads each geometry before `partition()`.
+    /// If the geometry has no cached value: the cache refresh reads each geometry before `partition()`. A part child
+    /// has no cache, and its reads call the application (0x5b4110): they are not ported here (task K.3).
     fn value(&self, g: Id<GNode>) -> GeometryValue {
-        self.cached_value(g)
-            .expect("a fixed geometry of partition() has a cached value")
+        self.cached_value(g).unwrap_or_else(|| {
+            panic!("a read of a fixed geometry with no cache (0x5b4110) in the between-fixed steps of partition(): task K.3")
+        })
     }
 
     /// `DCM2_g_node::set_flag_on_identicals` (0x5efc50): flag `g`, and through each identity d node (bit 0 at d +296)

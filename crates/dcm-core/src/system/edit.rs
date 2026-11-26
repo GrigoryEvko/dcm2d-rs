@@ -133,8 +133,8 @@ impl<F: Application> System<F> {
     /// partition updates it at each call. The port gives the same callbacks: in the manager refresh, the flagged
     /// parents (`DCM2_flagged_nodes`) give each parent one refresh in a call. Without them, a second node with the
     /// creation number of the parent in the same partition is necessary, but `undo_splits` keeps a maximum of one
-    /// child of a parent in each partition. The cache status of each partition is 1 at the end of the refresh in the
-    /// two libraries.
+    /// child of a parent in each partition. Interpretation, not measured: the cache status of each partition is 1 at
+    /// the end of the manager refresh in the two libraries, thus the status of the parent has no effect.
     pub(crate) fn update_g_cache(&mut self, node: Id<GNode>, all: bool, opts: u32) {
         if self.geometry(node).is_not_geometry() {
             return;

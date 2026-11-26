@@ -182,7 +182,7 @@ impl<F: Application> System<F> {
     ///
     /// The first loop walks the unknown list from the head. Each fixed line reads `direction(true, true)` (slot 172,
     /// 0x9dce5f), and the loop stops at the first direction that is parallel to (0, 1) (`DCM2_vec_2d::parallel`,
-    /// 0xb7fe90: `A > |d × (0, 1)|`). The port supposes that the rule gives `false`.
+    /// 0xb7fe90: `A > |d × (0, 1)|`). As for the other rules, the port uses the result `false` for the rule.
     ///
     /// # Panics
     ///
@@ -226,7 +226,8 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For a d node of a different type with a part child at one end (task K.3).
+    /// For a d node of a different type with a part child at one end, or with a geometry that is not a point at the
+    /// other end (task K.3).
     pub fn satisfied_reads(&self, p: Id<Partition>) {
         const DISTANCE: i32 = 0;
         const COINCIDENT: i32 = 6;
@@ -243,10 +244,16 @@ impl<F: Application> System<F> {
             if node.status != 11 {
                 continue;
             }
-            for g in node.bonds.map(|h| self.bonds[h].g_node) {
+            let ends = node.bonds.map(|h| self.bonds[h].g_node);
+            for (i, g) in ends.into_iter().enumerate() {
                 if !self.geometry(g).frustum_reads {
                     continue;
                 }
+                assert!(
+                    self.geometry(ends[1 - i]).kind == GeometryKind::POINT,
+                    "the reads of satisfied (0x40f150) of a part child and a geometry that is not a point are not \
+                     measured: task K.3"
+                );
                 match node.kind.0 {
                     DISTANCE => {
                         self.record_line_reads(g, &measure);
