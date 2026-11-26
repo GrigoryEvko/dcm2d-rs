@@ -670,14 +670,14 @@ impl<F: Application> System<F> {
         slot.compose_onto(p, a, e, false);
     }
 
-    /// `DCM2_g_node::perpendicular(a, b)` (0x48d0d0): `true` if the dword +148 of `a` is not 0 and the sum of the two
-    /// dwords +148 is 0.
+    /// `DCM2_g_node::perpendicular(a, b)` (0x48d0d0): `true` if the parallel class (+148) of `a` is not 0 and the sum
+    /// of the two parallel classes is 0. O(1).
     ///
-    /// The ids of the groups of coincident lines (+148) are 0 in the slice: no writer runs. Thus the result is
-    /// `false`.
+    /// `partition_parallels` (0x490130) in `prune_equivalent` writes the parallel classes. A line that is
+    /// perpendicular to a line of the class c gets the class −c.
     fn perpendicular(&self, a: Id<GNode>, b: Id<GNode>) -> bool {
-        let _ = (&self.g_nodes[a], &self.g_nodes[b]);
-        false
+        let c = self.g_nodes[a].classes[0];
+        c != 0 && self.g_nodes[b].classes[0].wrapping_add(c) == 0
     }
 
     /// The propagation transform of two bonds: `set_propagation_transform(P, h1, h2)` (0x2f9580). The function

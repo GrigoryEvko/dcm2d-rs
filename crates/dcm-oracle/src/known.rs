@@ -16,13 +16,11 @@
 /// `prepare_for_resolve` (0x64eaf0). The test `tests/abort.rs` compares the abort tests of each step of the first
 /// solve.
 ///
-/// `o4_rectangle`: the lists and the bonds after the plan of the first solve agree (`the_lists_inside_the_last_solve`
-/// of `tests/lists.rs`). The first output transform of the point 5 (COINCIDENT to the lines 1 and 3) has the same
-/// translation, but the port also gives it a rotation. The original gives a pure translation. The cause is not
-/// measured: the codes (+288, +292), the roots, and the propagation argument of the compute were not compared. A
-/// possible cause is the propagation transform of `rigid_set_g_g_compute` (0x2fd1f0), thus the task G.7.
-pub const KNOWN_DIFFERENCES: &[(&str, usize, &str)] =
-    &[("o4_rectangle", 101, "G.7"), ("o4_rectangle_with_queries", 119, "G.7")];
+/// Task B.5 removed the two rows of `o4_rectangle`. `DCM2_g_node::perpendicular` (0x48d0d0) of the port gave
+/// `false`, but it reads the parallel classes (+148) of `partition_parallels`. The lines 1 and 3 have the classes c and
+/// −c. Thus `set_propagation_transform` (0x2f9580) gives the point 5 the propagation transform of the fixed line 1,
+/// and the transform of the point is a pure translation.
+pub const KNOWN_DIFFERENCES: &[(&str, usize, &str)] = &[];
 
 /// The number of registration entries in a log of the C library: the call `DCM_register_frustum_functions` and its
 /// return. The log of the core does not have them.
@@ -50,7 +48,7 @@ mod tests {
 
     #[test]
     fn a_known_difference_has_its_index_in_the_two_logs() {
-        assert_eq!(known_difference("o4_rectangle"), Some((101, "G.7")));
+        assert_eq!(known_difference("o4_rectangle"), None);
         assert_eq!(capi_index(101), 103);
         assert_eq!(known_difference("two_points"), None);
     }

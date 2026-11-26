@@ -415,6 +415,36 @@ fn two_partners_that_moved_give_the_average() {
 }
 
 #[test]
+fn two_perpendicular_line_partners_give_the_transform_of_the_first() {
+    let mut s = system();
+    let a = add(&mut s, 1, Shape::Line([0.0, 0.0], [1.0, 0.0]));
+    let b = add(&mut s, 2, Shape::Line([0.0, 0.0], [0.0, 1.0]));
+    let c = add(&mut s, 3, Shape::Point([1.0, 1.0]));
+    constrain(&mut s, 4, c, a, DType::Coincident, 0.0);
+    constrain(&mut s, 5, c, b, DType::Coincident, 0.0);
+    let bonds = nodes_of(&s.bonds, &s.bond_lists, s.g_nodes[c].bonds);
+    let (h1, h2) = (bonds[0], bonds[1]);
+    let (q1, q2) = (s.partner(h1), s.partner(h2));
+    s.geometry_mut(q2).slots.slots[0] = shift(2.0, 0.0);
+    // With no parallel classes, only the second partner moved.
+    assert!(!s.perpendicular(q1, q2));
+    let mut p = Transform2d::IDENTITY;
+    s.set_propagation_transform(&mut p, h1, h2);
+    assert_eq!(p, shift(2.0, 0.0));
+    // The classes c and −c make the lines perpendicular. Then the transform of the first partner wins.
+    s.g_nodes[q1].classes[0] = 3;
+    s.g_nodes[q2].classes[0] = -3;
+    assert!(s.perpendicular(q1, q2) && s.perpendicular(q2, q1));
+    let mut p = shift(5.0, 5.0);
+    s.set_propagation_transform(&mut p, h1, h2);
+    assert_eq!(p.translation(), Vec2::ZERO);
+    // The class 0 of the first node gives `false`, also if the sum is 0.
+    s.g_nodes[q1].classes[0] = 0;
+    s.g_nodes[q2].classes[0] = 0;
+    assert!(!s.perpendicular(q1, q2));
+}
+
+#[test]
 fn a_line_that_turns_around_the_projection_moves_a_coincident_point_along_it() {
     let mut s = system();
     let l = add(&mut s, 1, Shape::Line([0.0, 0.0], [1.0, 0.0]));
