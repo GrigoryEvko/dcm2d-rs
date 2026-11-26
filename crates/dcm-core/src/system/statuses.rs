@@ -334,7 +334,8 @@ pub struct ComputeBranches {
     /// Call `initialise_step_handlers(true)` after each `reset_for_compute`: `re_evaluate_compute` does, and
     /// `evaluate` does not
     pub step_handlers: bool,
-    /// The state of the jiggled compute in the pre-jiggle mode: 5 in `evaluate`
+    /// The state of the jiggled compute in the pre-jiggle mode: 5 in `evaluate` and in path A of
+    /// `re_evaluate_compute`
     pub pre_jiggle_state: ApplyState,
     /// The last status of `prepare`: the selector that `tidy_up` writes into +2820
     pub last: bool,
@@ -362,9 +363,11 @@ impl<F: Application> System<F> {
     /// the three g lists, and `initialise_step_handlers(true)`, and write +2786 from option 17703 (`evaluate`:
     /// `value != 1`). The apply-transforms state can be any value: the steps write 4 or `pre_jiggle_state`.
     ///
-    /// Open: for `re_evaluate_compute` without the flag, section 26.1 gives "the real compute only". This function
-    /// then also runs `check_constraints_satisfied(2)` (no effect for the slice), `position_soft_references`, and
-    /// `tidy_up`. The decompiled text of 0x64f940 decides.
+    /// Path A of `re_evaluate_compute` (0x64f940, the decompiled lines 89 thru 175) has the same steps. Without the
+    /// flag, it also runs `check_constraints_satisfied(2)`, `position_soft_references`, and `tidy_up` (LABEL_48). It
+    /// writes the state after `prepare` between the pre-jiggle state 5 and the state 4, thus that write has no effect.
+    /// One difference: path A stops when one of the two calls of `check_constraints_satisfied` gives `false`, and
+    /// `evaluate` ignores the result. This function ignores it, because the function always gives `true` in the slice.
     pub fn compute_and_statuses(&mut self, p: Id<Partition>, branches: ComputeBranches) -> bool {
         let jiggle_mode = self.partitions[p].jiggle_mode;
         if branches.flag && jiggle_mode {
@@ -808,8 +811,9 @@ impl<F: Application> System<F> {
     ///
     /// Nothing changes if the changed status (+2776) is 0. With `a1`, the status 2 becomes 0 and 3 becomes 1. Else,
     /// with `a2`, it becomes 4. Else each node of the resolved list loses the bit 0 of +488, and the status becomes
-    /// 0. Each path except "no change" also calls `reset_changed`, which clears the change marks (g node +316). The
-    /// port keeps no change marks (`changed()` is not in the slice), and the dword +2816 has no field in the port.
+    /// 0. Each path except "no change" also calls [`Self::reset_changed`]: `reset_changed(true)` for the statuses 2 and
+    /// 3 with `a1`, else `reset_changed(false)`. With `a1`, the other statuses do not call it. The dword +2816 has no
+    /// field in the port.
     pub fn reset_changed_status(&mut self, p: Id<Partition>, a1: bool, a2: bool) {
         let status = self.partitions[p].changed_status;
         if status == 0 {
@@ -817,17 +821,21 @@ impl<F: Application> System<F> {
         }
         let new = if a1 {
             match status {
-                2 => 0,
-                3 => 1,
+                2 | 3 => {
+                    self.reset_changed(p, true);
+                    status - 2
+                }
                 other => other,
             }
         } else if a2 {
+            self.reset_changed(p, false);
             4
         } else {
             let resolved = self.partitions[p].resolved;
             for g in nodes_of(&self.g_nodes, &self.g_lists, resolved) {
                 self.g_nodes[g].flags &= !1;
             }
+            self.reset_changed(p, false);
             0
         };
         self.partitions[p].changed_status = new;
@@ -1030,11 +1038,12 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "task S.2")]
-    fn the_jiggled_compute_stops_at_the_compute_of_task_s2() {
+    fn the_jiggled_compute_of_one_point_completes_and_restores_the_state() {
         let (mut s, _) = solved(&[(1, Shape::Point([0.0, 0.0]))]);
         let main = s.main;
-        s.compute_jiggled_from_solved(main, false);
+        let old = s.globals.apply_state;
+        assert!(s.compute_jiggled_from_solved(main, false));
+        assert_eq!(s.globals.apply_state, old);
     }
 
     #[test]

@@ -4,6 +4,7 @@
 //! slot a read gives and which slot a construction writes. The view model modes set that state for a
 //! measurement and put the old state back after it.
 
+use super::kinds::GeometryKind;
 use super::transform::Transform2d;
 
 /// The apply-transforms state: the dword at g2 globals +0 (`set_apply_transforms`, 0x5a6570).
@@ -50,13 +51,56 @@ impl ApplyState {
     }
 }
 
-/// The five transform slots of a geometry (+56, +112, +168, +224, +280) and the rigid concatenation at +336.
+/// The five transform slots of a geometry (+56, +112, +168, +224, +280), the rigid concatenation at +336, and its
+/// copy at +344.
 #[derive(Clone, Copy, PartialEq, Debug, Default)]
 pub struct TransformSlots {
     /// The five slots
     pub slots: [Transform2d; 5],
     /// The rigid concatenation of the state 4 (+336). The original makes it at the first use.
     pub rigid: Option<Transform2d>,
+    /// The copy of the rigid concatenation (+344): `reset_for_compute` in the state 4 makes it at the first use and
+    /// writes a copy of +336 into it. `transform_for_propagation_onto` (0x5bca70) reads it.
+    pub rigid_copy: Option<Transform2d>,
+}
+
+/// Set a transform of a geometry to the identity: `DCM2_geometry::set_trf_to_identity(T, ref)` (0x5b4de0).
+///
+/// The types other than 8 and 9 call `set_identity`, which keeps the kind of the scale. They do not read `ref`.
+///
+/// TODO(task B.5): the types 8 (`UNI_SCALABLE_SET`) and 9 (`BI_SCALABLE_SET`) call `set_directed_identity(e)`, with
+/// e = ((s·dy) + (c·dx), (c·dy) + ((−s)·dx)). (c, s) is the rotation of `ref`, and (dx, dy) is the result of the
+/// geometry slot 77 (+0x268, type 8) or 78 (+0x270, type 9) with the arguments (0, 1). The port does not have these
+/// slots.
+///
+/// # Panics
+///
+/// For the types 8 and 9 (task B.5).
+fn set_trf_to_identity(kind: GeometryKind, t: &mut Transform2d) {
+    if matches!(kind.0, 8 | 9) {
+        panic!(
+            "the directed identity of a scalable set in DCM2_geometry::set_trf_to_identity (0x5b4de0) comes with task B.5"
+        );
+    }
+    t.set_identity();
+}
+
+/// Set slot 0 in the state 1 (0x5b4fde thru 0x5b5018), or the rigid concatenation in the state 4 (0x5b50d4 thru
+/// 0x5b5116), to the identity, in `DCM2_geometry::reset_for_compute` (0x5b4eb0).
+///
+/// The types other than 8 and 9 call `set_identity`. TODO(task B.5): the types 8 and 9 call `set_directed_identity`
+/// with the result of the geometry slot 77 or 78 directly, with no rotation.
+///
+/// # Panics
+///
+/// For the types 8 and 9 (task B.5).
+fn set_identity_or_directed(kind: GeometryKind, t: &mut Transform2d) {
+    if matches!(kind.0, 8 | 9) {
+        panic!(
+            "the directed identity of a scalable set in DCM2_geometry::reset_for_compute (0x5b4eb0) comes with task B.5"
+        );
+    }
+    t.set_identity();
 }
 
 impl TransformSlots {
@@ -88,16 +132,85 @@ impl TransformSlots {
 
     /// Apply a transform to the geometry: `DCM2_geometry::apply_transform(T, rigid)` (0x5b1990).
     ///
-    /// In the state 4 with `rigid`, the rigid concatenation first becomes `T ∘ rigid` (`concatenate_rigid`,
-    /// 0x5b1f80; interpretation: it starts as the identity). Then slot S(state) becomes `T ∘ slot`, with
-    /// `renorm` from the byte at g2 globals +9.
+    /// In the state 4 with `rigid`, the rigid concatenation first becomes `T ∘ rigid` (slot 40,
+    /// `concatenate_rigid`, 0x5b1f80). That function makes +336 at the first use as a new identity (the shared kind-0
+    /// scale, c = 1.0, the other values 0), and composes with `renorm` = false (0x5b1fab). Then slot S(state) becomes
+    /// `T ∘ slot`, with `renorm` from the byte at g2 globals +9.
     pub fn apply(&mut self, state: ApplyState, t: &Transform2d, rigid: bool, angular: f64, epsilon: f64, renorm: bool) {
         if state.0 == 4 && rigid {
             let concatenation = self.rigid.get_or_insert(Transform2d::IDENTITY);
-            t.compose_onto(concatenation, angular, epsilon, renorm);
+            t.compose_onto(concatenation, angular, epsilon, false);
         }
         let k = state.slot();
         t.compose_onto(&mut self.slots[k], angular, epsilon, renorm);
+    }
+
+    /// Reset the slots before a compute pass: `DCM2_geometry::reset_for_compute` (slot 29, 0x5b4eb0). O(1).
+    ///
+    /// v is the slot S(state). `held` is bit 0 of the geometry byte +372. The manager globals byte +24 and the g2
+    /// byte +136 are 0 in the slice, thus the function has no parameter for them. "Inverse" is `inverse(E)`, and
+    /// "A ∘ B" is `A.apply(B, A, E, false)`. The steps, from the disassembly:
+    ///
+    /// - 0, 3, and the states that are more than 13 (an unsigned compare): no change.
+    /// - 1: slot 1 becomes a copy of slot 0, and slot 0 becomes the identity.
+    /// - 2, 7, 10, and 11: slot v becomes the identity (`set_trf_to_identity`).
+    /// - 6, 9, 12, and 13: slot v becomes a copy of slot 0.
+    /// - 5 and 8: slot v becomes a copy of slot 0, and slot 1 the inverse of slot v. Then, with `held`, slot v becomes
+    ///   the identity. Else, with a rigid concatenation R (+336), slot v becomes `inverse(R) ∘ slot v`. These states
+    ///   do not change +336 or +344.
+    /// - 4: slot 1 becomes the inverse of slot 0. Then, with `held`, slot 0 becomes the identity. Else, with no R,
+    ///   the function stops, and with R, slot 0 becomes `inverse(R) ∘ slot 0`. Last, with R: +344 becomes a copy of
+    ///   R (a new identity at the first use), and R becomes the identity.
+    ///
+    /// With `held`, the original also clears bit 2 of the geometry dword +376, which the port does not keep.
+    ///
+    /// # Panics
+    ///
+    /// For the types 8 and 9 (task B.5), and for a copy into a kind-2 scale (task B.5, [`Transform2d::copy_from`]).
+    pub fn reset_for_compute(&mut self, state: ApplyState, kind: GeometryKind, held: bool, angular: f64, epsilon: f64) {
+        let v = state.slot();
+        match state.0 {
+            1 => {
+                // The g2 byte +136 is 0: a copy, not the inverse.
+                let slot_0 = self.slots[0];
+                self.slots[1].copy_from(&slot_0);
+                set_identity_or_directed(kind, &mut self.slots[0]);
+            }
+            2 | 7 | 10 | 11 => set_trf_to_identity(kind, &mut self.slots[v]),
+            6 | 9 | 12 | 13 => {
+                let slot_0 = self.slots[0];
+                self.slots[v].copy_from(&slot_0);
+            }
+            5 | 8 => {
+                let slot_0 = self.slots[0];
+                self.slots[v].copy_from(&slot_0);
+                self.slots[1] = self.slots[v].inverse(epsilon);
+                if held {
+                    set_trf_to_identity(kind, &mut self.slots[v]);
+                } else if let Some(r) = self.rigid {
+                    r.inverse(epsilon)
+                        .compose_onto(&mut self.slots[v], angular, epsilon, false);
+                }
+            }
+            4 => {
+                self.slots[1] = self.slots[0].inverse(epsilon);
+                if held {
+                    set_trf_to_identity(kind, &mut self.slots[0]);
+                } else if let Some(r) = self.rigid {
+                    r.inverse(epsilon)
+                        .compose_onto(&mut self.slots[0], angular, epsilon, false);
+                } else {
+                    return;
+                }
+                if let Some(r) = self.rigid.as_mut() {
+                    let mut copy = self.rigid_copy.unwrap_or(Transform2d::IDENTITY);
+                    copy.copy_from(r);
+                    self.rigid_copy = Some(copy);
+                    set_identity_or_directed(kind, r);
+                }
+            }
+            _ => {}
+        }
     }
 }
 
@@ -188,5 +301,97 @@ mod tests {
         slots.apply(ApplyState(4), &shift, true, 1.0e-11, 2.2e-15, false);
         assert_eq!(slots.rigid.map(|t| t.translation()), Some(Vec2::new(1.0, 0.0)));
         assert_eq!(slots.slots[0].translation(), Vec2::new(1.0, 2.0));
+    }
+
+    /// A translation transform with the identity scale.
+    fn translation(x: f64, y: f64) -> Transform2d {
+        let mut t = Transform2d::IDENTITY;
+        t.set_translation(Vec2::new(x, y));
+        t
+    }
+
+    #[test]
+    fn the_reset_of_the_states_without_a_rigid_concatenation() {
+        let (a, e) = (1.0e-11, 2.2e-15);
+        let point = GeometryKind::POINT;
+        let base = TransformSlots {
+            slots: [
+                translation(1.0, 2.0),
+                translation(3.0, 0.0),
+                translation(0.0, 4.0),
+                translation(5.0, 5.0),
+                translation(6.0, 6.0),
+            ],
+            ..TransformSlots::default()
+        };
+        let reset = |state: i32| {
+            let mut s = base;
+            s.reset_for_compute(ApplyState(state), point, false, a, e);
+            s
+        };
+        for state in [0, 3, 14, -1] {
+            assert_eq!(reset(state), base, "state {state}");
+        }
+        let s = reset(1);
+        assert_eq!((s.slots[0], s.slots[1]), (Transform2d::IDENTITY, base.slots[0]));
+        for (state, v) in [(2, 2), (7, 3), (10, 3), (11, 4)] {
+            let s = reset(state);
+            assert_eq!(s.slots[v], Transform2d::IDENTITY, "state {state}");
+        }
+        for (state, v) in [(6, 2), (9, 3), (12, 2), (13, 2)] {
+            assert_eq!(reset(state).slots[v], base.slots[0], "state {state}");
+        }
+        for (state, v) in [(5, 2), (8, 3)] {
+            let s = reset(state);
+            assert_eq!(s.slots[v], base.slots[0], "state {state}");
+            assert_eq!(s.slots[1].translation(), Vec2::new(-1.0, -2.0), "state {state}");
+        }
+        let s = reset(4);
+        assert_eq!(
+            (s.slots[0], s.slots[1].translation()),
+            (base.slots[0], Vec2::new(-1.0, -2.0))
+        );
+        assert_eq!((s.rigid, s.rigid_copy), (None, None));
+    }
+
+    #[test]
+    fn the_reset_of_the_state_4_moves_the_rigid_concatenation_to_its_copy() {
+        let (a, e) = (1.0e-11, 2.2e-15);
+        let mut s = TransformSlots {
+            slots: [translation(1.0, 2.0); 5],
+            rigid: Some(translation(1.0, 0.0)),
+            rigid_copy: None,
+        };
+        s.reset_for_compute(ApplyState(4), GeometryKind::LINE, false, a, e);
+        assert_eq!(s.slots[1].translation(), Vec2::new(-1.0, -2.0));
+        assert_eq!(s.slots[0].translation(), Vec2::new(0.0, 2.0));
+        assert_eq!(s.rigid_copy, Some(translation(1.0, 0.0)));
+        assert_eq!(s.rigid, Some(Transform2d::IDENTITY));
+        // The states 5 and 8 use the concatenation, but do not change +336 or +344.
+        let mut t = TransformSlots {
+            slots: [translation(1.0, 2.0); 5],
+            rigid: Some(translation(1.0, 0.0)),
+            rigid_copy: None,
+        };
+        t.reset_for_compute(ApplyState(5), GeometryKind::POINT, false, a, e);
+        assert_eq!(t.slots[2].translation(), Vec2::new(0.0, 2.0));
+        assert_eq!(t.slots[1].translation(), Vec2::new(-1.0, -2.0));
+        assert_eq!((t.rigid, t.rigid_copy), (Some(translation(1.0, 0.0)), None));
+        // Bit 0 of +372 sets the slot to the identity in place of the concatenation.
+        let mut h = TransformSlots {
+            slots: [translation(1.0, 2.0); 5],
+            rigid: Some(translation(1.0, 0.0)),
+            rigid_copy: None,
+        };
+        h.reset_for_compute(ApplyState(4), GeometryKind::POINT, true, a, e);
+        assert_eq!(h.slots[0], Transform2d::IDENTITY);
+        assert_eq!(h.rigid_copy, Some(translation(1.0, 0.0)));
+    }
+
+    #[test]
+    #[should_panic(expected = "task B.5")]
+    fn the_reset_of_a_scalable_set_stops() {
+        let mut s = TransformSlots::default();
+        s.reset_for_compute(ApplyState(2), GeometryKind::UNI_SCALABLE_SET, false, 1.0e-11, 2.2e-15);
     }
 }

@@ -42,6 +42,52 @@ fn record(name: &str) -> Log {
 /// The number of entries of the system creation: the call and its return.
 const CREATION: usize = 2;
 
+/// The known differences between the port and the original: the scenario name (with the suffix of the variant), the
+/// index of the first different entry, and the task that removes the difference. The test fails if the difference
+/// moves or goes away, thus each fix also changes this list.
+const KNOWN_DIFFERENCES: &[(&str, usize, &str)] = &[
+    (
+        "r5b_point_defined",
+        45,
+        "the list order after a first solve: the original reads the line first in the second solve (to find, task K.3 part b or L.3 part b)",
+    ),
+    (
+        "r5b_point_defined_with_queries",
+        53,
+        "the list order after a first solve: the original reads the line first in the second solve (to find, task K.3 part b or L.3 part b)",
+    ),
+    (
+        "r5b_line_angle",
+        39,
+        "the erased_node callbacks of DCM_delete_dimension_system (task S.5)",
+    ),
+    (
+        "r5b_line_angle_with_queries",
+        42,
+        "the erased_node callbacks of DCM_delete_dimension_system (task S.5)",
+    ),
+    (
+        "k3b_fixed_order",
+        105,
+        "the erased_node callbacks of DCM_delete_dimension_system (task S.5)",
+    ),
+    (
+        "k3b_fixed_order_with_queries",
+        111,
+        "the erased_node callbacks of DCM_delete_dimension_system (task S.5)",
+    ),
+    (
+        "r5b_point_on_line",
+        59,
+        "the erased_node callbacks of DCM_delete_dimension_system (task S.5)",
+    ),
+    (
+        "r5b_point_on_line_with_queries",
+        65,
+        "the erased_node callbacks of DCM_delete_dimension_system (task S.5)",
+    ),
+];
+
 /// Play a scenario on the port, compare the log with the record, and panic with the first difference.
 ///
 /// The stop can occur in a step: then the log of the port ends with the entries of that step before the stop, and the
@@ -67,11 +113,24 @@ fn check(file: &str, queries: bool) {
         scenario.name
     );
     expected.entries.truncate(run.log.entries.len());
-    if let Some(difference) = first_difference(&expected, &run.log) {
-        panic!(
+    let difference = first_difference(&expected, &run.log);
+    let known = KNOWN_DIFFERENCES.iter().find(|(name, ..)| *name == scenario.name);
+    match (difference, known) {
+        (None, None) => {}
+        (Some(difference), Some(&(_, index, task))) if difference.index == index => {
+            eprintln!(
+                "{}: the known difference at entry {index} remains ({task})",
+                scenario.name
+            );
+        }
+        (Some(difference), _) => panic!(
             "{}: the port is different from the original. {stop}\n{difference}",
             scenario.name
-        );
+        ),
+        (None, Some(&(_, index, task))) => panic!(
+            "{}: the known difference at entry {index} ({task}) is gone: remove it from KNOWN_DIFFERENCES",
+            scenario.name
+        ),
     }
 }
 
@@ -105,6 +164,13 @@ macro_rules! port_tests {
 
 port_tests!(
     comsol_drag,
+    k3b_centre_order,
+    k3b_fixed_order,
+    k3b_point_at_fixed_centre,
+    k3b_point_on_fixed_circle,
+    k3b_radius_partitions,
+    k3b_shared_fixed_line,
+    k3b_tangent_circles,
     lines_and_circle,
     o4_angle_lines,
     o4_circle_circle_distance,

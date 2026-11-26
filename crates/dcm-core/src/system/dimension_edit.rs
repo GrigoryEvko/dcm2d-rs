@@ -190,6 +190,8 @@ impl<F: Application> System<F> {
             previous_status: [0, 0],
             number: 0,
             walk: false,
+            circle_roots: [0, 0],
+            changed: super::changes::NO_CHANGE,
         });
         debug_assert_eq!(inserted, d, "the arena gave the announced id");
         let list = self.partitions[p].dimensions;
@@ -199,7 +201,7 @@ impl<F: Application> System<F> {
 
     /// `DCM2_h_node::DCM2_h_node(d, g)` (0x61dae0): a bond at the head of the bond list of `g`. Each of the two
     /// counters of the list increases by 1.
-    fn new_bond(&mut self, d: Id<DNode>, g: Id<GNode>) -> Id<Bond> {
+    pub(crate) fn new_bond(&mut self, d: Id<DNode>, g: Id<GNode>) -> Id<Bond> {
         let list = self.g_nodes[g].bonds;
         let bond = self.bonds.insert(Bond {
             links: crate::model::list::Links::default(),

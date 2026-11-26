@@ -14,7 +14,6 @@ use super::nodes::{DNode, GNode};
 use super::{Partition, System};
 use crate::model::arena::Id;
 use crate::model::list::{NodeList, move_to_list, nodes_of};
-use crate::options::keys;
 
 /// The bit of d node +296 for an identity: a COINCIDENT between two geometries of the same type.
 const D_IDENTITY: u32 = 1;
@@ -62,18 +61,13 @@ impl<F: Application> System<F> {
     /// The other rules are not read. The measured classes of the star, the chain, and the point with two distances
     /// agree with the two steps alone. The measured classes of the models with a fixed line and a fixed point do
     /// not agree: a step before line 648 puts the fixed line before the fixed point, and two fixed points keep the
-    /// order of `order_dcm` (refer to the ignored test `the_line_model_has_the_classes_of_the_original`). The abort
-    /// tests of option 10040 are not ported: with the option off, `DCM2_user_abort` gives `false` and calls
-    /// nothing.
+    /// order of `order_dcm` (refer to the ignored test `the_line_model_has_the_classes_of_the_original`).
     ///
-    /// # Panics
-    ///
-    /// With option 10040 on: the abort tests come with the manager layer.
+    /// Open item: the abort tests of the rules (option 10040, `DCM2_user_abort` between the rules, for example
+    /// decompiled lines 528 to 533) are not ported. With the option off, each test gives `false` and calls
+    /// nothing. With the option on, the original calls `abort_dcm` more times than the port, and an abort stops the
+    /// rules (`LABEL_299`).
     pub fn prune_overconstrained(&mut self, p: Id<Partition>) -> bool {
-        assert!(
-            !self.globals.options.flag(keys::CALL_ABORT),
-            "the abort tests of prune_overconstrained come with the manager layer"
-        );
         let counts = self.prune_equivalent(p, false);
         let plan = &mut self.partitions[p].plan;
         plan.class_counts = (counts.classes + counts.sum, counts.radius_classes);

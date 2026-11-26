@@ -826,9 +826,10 @@ mod tests {
         for d in nodes_of(&m.s.d_nodes, &m.s.d_lists, m.s.partitions[main].dimensions) {
             assert_eq!(m.s.d_nodes[d].s_status, [11; 3]);
         }
-        // A node with one bond gets the root of `DCM2_g_g_root`, which is open. F has no support bond: the root 0.
-        assert_eq!(m.s.g_nodes[f].root, Some(0));
-        assert_eq!(m.s.g_nodes[m.ids[&2]].root, None);
+        // F has no support bond: the root 0. A point with one distance gets the root of `DCM2_r_p_p`, which
+        // always gives 0.
+        assert_eq!(m.s.g_nodes[f].root_number, 0);
+        assert_eq!(m.s.g_nodes[m.ids[&2]].root_number, 0);
     }
 
     /// Two solves of the star. `tidy_up` (task S.3) writes `e_status` 1 after the compute (task S.2), and the test
@@ -842,8 +843,8 @@ mod tests {
         let main = m.s.main;
         let (f, p1) = (m.ids[&1], m.ids[&2]);
         assert_eq!(m.s.g_nodes[f].bond_counts.0, [0, 2]);
-        assert_eq!(m.s.g_nodes[f].root, Some(0));
-        // A heap object of P1 and an s index of the case 4, as a node of the level-1 heap has them.
+        // A heap object of P1, an s index of the case 4, and a root number that is not 0.
+        m.s.g_nodes[p1].root_number = 1;
         m.s.set_s_index_case(p1, SIndexCase::LARGE);
         m.s.add_to_level_1(main, p1);
         let resolved = m.s.partitions[main].resolved;
@@ -857,13 +858,13 @@ mod tests {
             let [active, total] = node.bond_counts.0;
             assert_eq!(active, total, "the bonds of node {a} are active again");
             let facts = (
-                node.root,
+                node.root_number,
                 node.s_index,
                 node.s_index_case,
                 node.sequence,
                 node.resolvable_type,
             );
-            assert_eq!(facts, (None, 0.0, SIndexCase(2), -1, 0), "node {a}");
+            assert_eq!(facts, (0, 0.0, SIndexCase(2), -1, 0), "node {a}");
         }
         let plan = &m.s.partitions[main].plan;
         assert!(plan.level_1_table.is_empty());

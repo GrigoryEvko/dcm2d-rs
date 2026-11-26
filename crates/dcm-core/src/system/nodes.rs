@@ -175,10 +175,15 @@ pub struct GNode {
     /// The case of the s index data (the 16-byte block at +256, its +8). `DCM2_g_node::construct` (0x5e38d0)
     /// writes 2.
     pub s_index_case: SIndexCase,
-    /// The root of the node: the first item of the roots vector of the `DCM2_roots` object at +128.
-    /// `DCM2_roots::calculate` (0x948440) writes it. `None` until the port computes the root (refer to
-    /// `System::calculate_roots`).
-    pub root: Option<i32>,
+    /// The root number of the node: `DCM2_g_node::root_number` (0x5e4430), that is `DCM2_roots::current` of the
+    /// roots at +128. `DCM2_roots::calculate` (0x948440) writes it in the node resolve, and the compute reads it.
+    /// The slice has no inequality, thus one combination of supports and one root. −1 means that the node has no
+    /// root, and the compute does nothing.
+    pub root_number: i32,
+    /// The change mark (+316): 0 "changed until `re_evaluate`", 1 "changed until `evaluate`", or 2 "no change". The
+    /// constructor writes 2 (the qword at +312), and `initialise` does not write it. Only `changed()` (task K.4)
+    /// writes 0 or 1. Refer to [`super::changes`].
+    pub changed: i32,
     /// The equivalence classes (+148 to +163): the parallel class (+148), the concentric class (+152), the equal
     /// radius class (+156), and the distance class (+160). `reset_equivalence_classes` (0x5e82e0) writes 0 into
     /// the four, and `partition_geometry` (0x493ac0) writes them.
@@ -221,7 +226,8 @@ impl GNode {
             walk: false,
             set_bond_type: 0,
             s_index_case: SIndexCase::ZERO,
-            root: None,
+            root_number: 0,
+            changed: super::changes::NO_CHANGE,
             classes: [0; 4],
         }
     }
@@ -271,6 +277,12 @@ pub struct DNode {
     pub number: i32,
     /// The walk flag of `partition()` (a bit of +32), as for [`GNode::walk`]
     pub walk: bool,
+    /// The circle roots of chirality 0 and 1 (+240, +244): `circle_root(0)` and `circle_root(1)`. The constructor
+    /// writes 0.
+    pub circle_roots: [i32; 2],
+    /// The change mark (`DCM2_v_node` +144), with the values of [`GNode::changed`]. The v node constructor (0xb85ef0)
+    /// writes 2 (the qword at +144), and `initialise` does not write it.
+    pub changed: i32,
 }
 
 impl Linked for DNode {
@@ -334,6 +346,12 @@ pub struct RNode {
     pub status: i32,
     /// The two previous public statuses (+220, +224)
     pub previous_status: [i32; 2],
+    /// The change mark (`DCM2_v_node` +144), as for [`DNode::changed`]. The v node constructor writes 2.
+    pub changed: i32,
+    /// The integer of the node (+48): the partition number that `partition()` writes, as for [`GNode::number`]
+    pub number: i32,
+    /// The walk flag of `partition()` (a bit of +32), as for [`GNode::walk`]
+    pub walk: bool,
 }
 
 impl RNode {
