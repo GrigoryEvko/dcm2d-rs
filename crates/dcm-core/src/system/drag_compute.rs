@@ -527,20 +527,6 @@ impl<F: Application> System<F> {
     pub fn reset_drag_and_move_arrays(&mut self, p: Id<Partition>) {
         self.partitions[p].drag_arrays = super::drag_plan::DragArrays::default();
     }
-
-    /// `DCM2_idimension_system::update_ambiguous_roots()` (0x63c930): if the global data has circles (+12) or a count
-    /// at +208, `DCM2_g_node::update_ambiguous_roots` (0x5f62b0) on each node of the resolved list. The global data
-    /// +208 has no known writer. O(1) for a partition with no circle.
-    ///
-    /// # Panics
-    ///
-    /// For a partition with circles: `calculate_roots` comes with task G.7.
-    pub fn update_ambiguous_roots(&self, p: Id<Partition>) {
-        assert!(
-            self.partitions[p].global_data.circles == 0,
-            "update_ambiguous_roots (0x63c930) of a drag needs calculate_roots (task G.7)"
-        );
-    }
 }
 
 #[cfg(test)]

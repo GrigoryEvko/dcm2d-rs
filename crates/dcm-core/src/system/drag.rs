@@ -332,7 +332,7 @@ impl<F: Application> System<F> {
     ///    for the status 4, 1 if the compute is complete (+2813), else 3 with `set_incrementals(true)`. Then the
     ///    abort test.
     /// 6. With `undo_previous` and the incremental status 0: `set_incrementals(true)`. With the status 2 and the
-    ///    manager +2240: the same. Then [`Self::update_ambiguous_roots`].
+    ///    manager +2240: the same. Then [`Self::update_ambiguous_roots_of_partition`].
     /// 7. The incremental compute: the apply-transforms state 4 with `undo_previous`, else 1 (refer to
     ///    `drag_incremental_compute`),
     ///    [`Self::reset_for_compute_for_drag`], [`Self::prepare_dragged_geometries_for_compute`], the dynamic root
@@ -403,7 +403,7 @@ impl<F: Application> System<F> {
         }
         // The full compute leaves the status 1 or 3. Thus `set_incrementals(true)` for the status 0 (line 251) and for
         // the status 2 with the manager +2240 (line 293) does not run: the port keeps +2240 at 0.
-        self.update_ambiguous_roots(p);
+        self.update_ambiguous_roots_of_partition(p);
         self.drag_incremental_compute(p, option, last, undo_previous)
     }
 
