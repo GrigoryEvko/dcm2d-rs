@@ -1,0 +1,31 @@
+{
+  "name": "k5_drag_line",
+  "description": "K.5: a line at a distance from a fixed point, with a coincident point, and the default options. Each drag of the line (a rotation and a translation) comes after reset(0), as in COMSOL. The first drag has an undo to the previous state, and the second drag has an undo to the initial state.",
+  "geometry": [
+    { "id": 1, "point": [0.0, 0.0] },
+    { "id": 2, "line": { "point": [0.0, 2.0], "direction": [1.0, 0.0] } },
+    { "id": 3, "point": [1.5, 2.0] }
+  ],
+  "dimensions": [
+    { "id": 4, "type": "DCM_DISTANCE", "value": 2.5, "geometry": [1, 2] },
+    { "id": 5, "type": "DCM_COINCIDENT", "geometry": [3, 2] },
+    { "id": 6, "type": "DCM_DISTANCE", "value": 3.0, "geometry": [1, 3] }
+  ],
+  "steps": [
+    { "op": "add_all" },
+    { "op": "fix", "id": 1 },
+    { "op": "reset", "n": 0 },
+    { "op": "re_evaluate" },
+    { "op": "snapshot" },
+    { "op": "reset", "n": 0 },
+    { "op": "dynamic_evaluate", "drags": [ { "id": 2, "matrix": [[0.9950041652780258, -0.09983341664682815, 0.2], [0.09983341664682815, 0.9950041652780258, 0.3], [0.0, 0.0, 1.0]] } ] },
+    { "op": "snapshot" },
+    { "op": "undo_evaluation", "mode": "DCM_UNDO_TO_PREVIOUS" },
+    { "op": "snapshot" },
+    { "op": "reset", "n": 0 },
+    { "op": "dynamic_evaluate", "drags": [ { "id": 2, "matrix": [[1.0, 0.0, 0.0], [0.0, 1.0, -0.4], [0.0, 0.0, 1.0]] } ] },
+    { "op": "snapshot" },
+    { "op": "undo_evaluation", "mode": "DCM_UNDO_TO_INITIAL" },
+    { "op": "snapshot" }
+  ]
+}

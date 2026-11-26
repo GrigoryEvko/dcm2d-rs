@@ -319,6 +319,7 @@ impl<F: Application> System<F> {
         node.t_status = [TStatus::Exact; 6];
         // `DCM2_s_node::set_status_slots_from_current` (0x9d6530): the slot of the state goes into each slot.
         node.s_status = [node.s_status[k]; 3];
+        node.stored_status = [node.s_status[k]; 2];
         if iteration == 1 {
             node.previous_status = [node.status; 2];
             node.previous_underdefined = [node.underdefined; 2];
@@ -381,6 +382,7 @@ impl<F: Application> System<F> {
             self.geometry(self.bonds[h2].g_node).kind,
         );
         let node = &mut self.d_nodes[d];
+        node.stored_status = [node.s_status[k]; 2];
         node.s_status[k] = UNRESOLVED;
         node.s_status = [node.s_status[k]; 3];
         if iteration == 1 {
@@ -468,6 +470,7 @@ impl<F: Application> System<F> {
         let iteration = self.solve_iteration;
         for r in nodes_of(&self.r_nodes, &self.r_lists, radii) {
             let node = &mut self.r_nodes[r];
+            node.stored_status = [node.s_status[k]; 2];
             node.s_status[k] = UNRESOLVED;
             node.s_status = [node.s_status[k]; 3];
             if iteration == 1 {

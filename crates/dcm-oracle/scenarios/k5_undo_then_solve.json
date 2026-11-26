@@ -1,0 +1,29 @@
+{
+  "name": "k5_undo_then_solve",
+  "description": "K.4: the triangle of comsol_drag with the default options. A re_evaluate directly after each undo mode, and status queries after each undo. They show the stored internal statuses (+84 and +88) and the undo path of prepare (e_status 2).",
+  "geometry": [
+    { "id": 1, "point": [0.0, 0.0] },
+    { "id": 2, "point": [4.0, 0.5] },
+    { "id": 3, "point": [1.0, 3.0] }
+  ],
+  "dimensions": [
+    { "id": 4, "type": "DCM_DISTANCE", "value": 4.0, "geometry": [1, 2] },
+    { "id": 5, "type": "DCM_DISTANCE", "value": 3.5, "geometry": [2, 3] }
+  ],
+  "steps": [
+    { "op": "add_all" },
+    { "op": "fix", "id": 1 },
+    { "op": "re_evaluate" },
+    { "op": "undo_evaluation", "mode": "DCM_UNDO_TO_INITIAL" },
+    { "op": "status", "id": 2 },
+    { "op": "status", "id": 4 },
+    { "op": "re_evaluate" },
+    { "op": "snapshot" },
+    { "op": "status", "id": 2 },
+    { "op": "undo_evaluation", "mode": "DCM_UNDO_TO_PREVIOUS" },
+    { "op": "status", "id": 2 },
+    { "op": "status", "id": 5 },
+    { "op": "re_evaluate" },
+    { "op": "snapshot" }
+  ]
+}

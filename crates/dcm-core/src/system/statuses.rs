@@ -518,18 +518,21 @@ impl<F: Application> System<F> {
         }
     }
 
-    /// `DCM2_g_node_data::inter_eq_current()` (slot 49 of the node data, 0x5de6c0): +500 = +496 and +512 = +508. The
-    /// copy of the current internal status into s node +88 is not kept in the port, and the slice has no p nodes.
+    /// `DCM2_g_node_data::inter_eq_current()` (slot 49 of the node data, 0x5de6c0): the s node +88 gets the current
+    /// internal status (`current_status`, 0x9d6fe0, the slot +72), +500 = +496, and +512 = +508. The slice has no p
+    /// nodes.
     pub fn g_inter_eq_current(&mut self, g: Id<GNode>) {
         let node = &mut self.g_nodes[g];
+        node.stored_status[1] = node.s_status[0];
         node.previous_status[0] = node.status;
         node.previous_underdefined[0] = node.underdefined;
     }
 
-    /// `DCM2_v_node::inter_eq_current()` (0xb86220): +220 = +216. The copy of the current internal status into +88
-    /// and `DCM2_dimension_data::inter_eq_current` have no state in the port.
+    /// `DCM2_v_node::inter_eq_current()` (0xb86220): +88 gets the current internal status (the slot +72), and +220 =
+    /// +216. `DCM2_dimension_data::inter_eq_current` has no state in the port.
     pub fn d_inter_eq_current(&mut self, d: Id<super::nodes::DNode>) {
         let node = &mut self.d_nodes[d];
+        node.stored_status[1] = node.s_status[0];
         node.previous_status[0] = node.status;
     }
 
@@ -550,19 +553,18 @@ impl<F: Application> System<F> {
     }
 
     /// The status part of the incremental path of `prepare` (0x6413f0, the decompiled lines 41 thru 106; notes
-    /// section 118.3): `inter_eq_current` on the unresolved, the resolved, and the unknown list, on the dimension
-    /// list, and on the radius list, then `re_initialise` on the resolved, the unknown, and the unresolved list in the
-    /// state 0. The e lists and the high-level PGM list are empty in the slice. The result is
-    /// the selector (+2820) that `tidy_up` writes: `true` if `e_status` is 1, or if it is 3 and the command is 2.
-    /// O(n).
-    ///
-    /// # Panics
-    ///
-    /// For `e_status` 2: the undo path (`toggle_status`) comes with task K.4.
+    /// section 118.3): for an undone partition (`e_status` 2), [`Self::toggle_status`] first (the decompiled lines 53
+    /// thru 62). `splines_and_conics_undo_control_points` acts only on splines and conics. Then `inter_eq_current` on
+    /// the unresolved, the resolved, and the unknown list, on the dimension list, and on the radius list, and
+    /// `re_initialise` on the resolved, the unknown, and the unresolved list in the state 0. The e lists and the
+    /// high-level PGM list are empty in the slice. The result is the selector (+2820) that `tidy_up` writes: `true` if
+    /// `e_status` is 1, or if it is 3 and the command is 2. O(n).
     pub fn incremental_statuses(&mut self, p: Id<Partition>, command: i32) -> bool {
+        let e_status = self.partitions[p].e_status;
+        if e_status == 2 {
+            self.toggle_status(p);
+        }
         let partition = &self.partitions[p];
-        let e_status = partition.e_status;
-        assert!(e_status != 2, "the undo path of prepare comes with task K.4");
         let (unknown, resolved, unresolved) = (partition.unknown, partition.resolved, partition.unresolved);
         for list in [unresolved, resolved, unknown] {
             for g in nodes_of(&self.g_nodes, &self.g_lists, list) {
@@ -573,10 +575,12 @@ impl<F: Application> System<F> {
         for d in nodes_of(&self.d_nodes, &self.d_lists, dimensions) {
             self.d_inter_eq_current(d);
         }
-        // `DCM2_r_node_list::inter_eq_current` (0x72ee20) on the radius list (+160): +220 = +216, as for a d node.
+        // `DCM2_r_node_list::inter_eq_current` (0x72ee20) on the radius list (+160): +88 = +72 and +220 = +216, as
+        // for a d node.
         if let Some(radii) = self.partitions[p].radii {
             for r in nodes_of(&self.r_nodes, &self.r_lists, radii) {
                 let node = &mut self.r_nodes[r];
+                node.stored_status[1] = node.s_status[0];
                 node.previous_status[0] = node.status;
             }
         }
@@ -813,6 +817,7 @@ impl<F: Application> System<F> {
         partition.unambiguous_watermark = false;
         partition.eqd_resolution_issues = false;
         partition.tidied = true;
+        partition.undo_position = 1;
         true
     }
 

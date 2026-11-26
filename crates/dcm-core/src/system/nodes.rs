@@ -211,6 +211,12 @@ pub struct GNode {
     /// radius class (+156), and the distance class (+160). `reset_equivalence_classes` (0x5e82e0) writes 0 into
     /// the four, and `partition_geometry` (0x493ac0) writes them.
     pub classes: [i32; 4],
+    /// The two stored internal statuses of the s node: the initial status (+84) and the intermediate status (+88).
+    /// The s node constructor writes 16. `set_status_slots_from_current` (0x9d6530) and `set_statuses_from_current`
+    /// (0x9d6ae0) write the status of the state into the two, and `inter_eq_current` (0x5de6c0) writes +72 into +88.
+    /// `toggle_status` (0x5de5a0) exchanges +84 with the status of the state, and `toggle_to_inter_status`
+    /// (0x5de640) exchanges +88 with it.
+    pub stored_status: [i32; 2],
 }
 
 impl GNode {
@@ -256,6 +262,7 @@ impl GNode {
             changed: super::changes::NO_CHANGE,
             identity_class: 0,
             classes: [0; 4],
+            stored_status: [16; 2],
         }
     }
 }
@@ -314,6 +321,11 @@ pub struct DNode {
     /// `DCM2_v_node::activate` (0xb85610) and `DCM2_v_node::initialise` (0xb85c00) clear it. A d node with the bit
     /// gets no second test in `passify_unusable_dimensions` (0x6305b0).
     pub unusable: bool,
+    /// The two stored internal statuses (+84, +88), as for [`GNode::stored_status`]. The v node constructor
+    /// (0xb85ef0) writes 16, and `DCM2_v_node::initialise` (0xb85c00) writes the status of the state before it
+    /// writes the status 1. `DCM2_v_node::toggle_status` (0xb860b0) and `toggle_to_inter_status` (0xb86100) exchange
+    /// them with the status of the state.
+    pub stored_status: [i32; 2],
 }
 
 impl Linked for DNode {
@@ -383,6 +395,8 @@ pub struct RNode {
     pub number: i32,
     /// The walk flag of `partition()` (a bit of +32), as for [`GNode::walk`]
     pub walk: bool,
+    /// The two stored internal statuses (+84, +88), as for [`DNode::stored_status`]
+    pub stored_status: [i32; 2],
 }
 
 impl RNode {

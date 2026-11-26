@@ -118,11 +118,11 @@ impl<F: Application> System<F> {
 
     /// `evaluate_internal(0, null, 0, null, mode, true)` (0x69e5a0).
     ///
-    /// The steps that give no callback and that the slice does not read are not here: the check of the flags,
-    /// the unlock and the reset of the solve statuses (task K.2), and the delete of the dynamic evaluate checker
-    /// (task K.5).
+    /// The two checkers go first. The steps that give no callback and that the slice does not read are not here: the
+    /// check of the flags, and the unlock and the reset of the solve statuses (task K.2).
     fn evaluate_internal(&mut self, mode: SolvingMode) -> EvaluationType {
         self.re_evaluate_checker = None;
+        self.dynamic_checker = None;
         self.last_result = EvaluationType::EvalAborted;
         if self.user_abort(true) {
             return self.last_result;
@@ -162,9 +162,11 @@ impl<F: Application> System<F> {
     /// `re_evaluate_internal(0, null, 0, null, flag, mode, true)` (0x69f3e0). O(n) partitions plus the solves.
     ///
     /// The steps that give no callback and that the slice does not read are not here: the check of the flags,
-    /// the solve statuses (task K.2), the delete of the dynamic evaluate checker (task K.5), the journal (task
-    /// B.7), and the flags of the partitions.
+    /// the solve statuses (task K.2), the journal (task B.7), and the flags of the partitions. The dynamic evaluate
+    /// checker goes first (`reset_checkers_excluding(0)`).
     fn re_evaluate_internal(&mut self, flag: bool, mode: SolvingMode) -> EvaluationType {
+        // `reset_checkers_excluding(0)`: the dynamic evaluate checker goes.
+        self.dynamic_checker = None;
         self.last_result = EvaluationType::EvalAborted;
         if self.user_abort(true) {
             return self.last_result;
@@ -315,8 +317,7 @@ impl<F: Application> System<F> {
     /// `DCM2_idim_sys_manager::reset(a1, a2)` (0x689710, slot 13): the reset of the system (notes section 27.6).
     /// O(n) in the partitions and the nodes.
     ///
-    /// The re-evaluate checker (+2184) goes. The dynamic evaluate checker (+2192) has no state in the port (task
-    /// K.5). Then each partition, from the head of the partition list, gets [`Self::reset_with`] with (a1, false,
+    /// The re-evaluate checker (+2184) and the dynamic evaluate checker (+2192) go. Then each partition, from the head of the partition list, gets [`Self::reset_with`] with (a1, false,
     /// true, a2). Thus each partition loses its plan and its state check nodes, and gets the last command 0 and the
     /// changed status 4.
     ///
@@ -324,6 +325,7 @@ impl<F: Application> System<F> {
     /// `DCM2_options_utilities::post_change_reset` (0x3363a0) gives (false, false) after the change of an option.
     pub fn reset_manager(&mut self, a1: bool, a2: bool) {
         self.re_evaluate_checker = None;
+        self.dynamic_checker = None;
         for p in self.partition_list.clone() {
             self.reset_with(p, a1, false, true, a2);
         }

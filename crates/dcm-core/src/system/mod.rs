@@ -14,6 +14,7 @@ pub mod circle_root;
 pub mod compute;
 pub mod delete;
 pub mod dimension_edit;
+pub mod drag;
 pub mod dynamic_root;
 pub mod edit;
 pub mod failure;
@@ -36,6 +37,7 @@ pub mod resolve;
 pub mod statuses;
 #[cfg(test)]
 pub(crate) mod test_app;
+pub mod undo;
 
 use dcm_frustum::app::Application;
 
@@ -214,6 +216,12 @@ pub struct Partition {
     /// The g2 globals of the partition (global data +256) while a different partition is active. `None` for the
     /// active partition (refer to [`System::use_g2`]) and for a new partition, which gets the constructor values.
     pub g2: Option<g2::G2Globals>,
+    /// The undo position (the dword +2796, `set_undo_position` 0x63b630). `tidy_up` writes 1 (also kept as
+    /// [`Self::tidied`]). The undo to the previous state changes 1 to 2, and 0 or 2 to 1. The undo to the initial
+    /// state changes 0 to 1, and 1 or 2 to 0. The reader is not known.
+    pub undo_position: i32,
+    /// The drag state check (+2600): the configuration of the last drag of the partition
+    pub drag_state: drag::DragStateCheck,
 }
 
 /// The counters of the specified alignments in the global data of a partition (`DCM2_global_data`, partition +2400).
@@ -271,6 +279,8 @@ impl Partition {
             walked: true,
             system_dimensions: d_lists.insert(NodeList::new()),
             g2: None,
+            undo_position: 0,
+            drag_state: drag::DragStateCheck::default(),
         }
     }
 }
@@ -343,6 +353,9 @@ pub struct System<F> {
     /// The partition whose g2 globals are the g2 values of [`Self::globals`] (refer to [`Self::use_g2`]). The
     /// constructor gives the main partition.
     pub g2_owner: Id<Partition>,
+    /// The dynamic evaluate checker (manager +2192): the configuration and the count of the last drag. The same calls
+    /// as for [`Self::re_evaluate_checker`] delete it, and `re_evaluate` deletes it too.
+    pub dynamic_checker: Option<drag::DynamicEvaluateChecker>,
 }
 
 impl<F: Application> System<F> {
@@ -390,6 +403,7 @@ impl<F: Application> System<F> {
             d_owner: main_dimensions.into_iter().map(|l| (l, main)).collect(),
             partitioned: true,
             g2_owner: main,
+            dynamic_checker: None,
         }
     }
 }

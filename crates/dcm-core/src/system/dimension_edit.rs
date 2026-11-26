@@ -91,6 +91,7 @@ impl<F: Application> System<F> {
         let d = self.add_d_to_partition(target, ad, g1, g2);
         // The manager deletes the two checkers after each add, also after a null result.
         self.re_evaluate_checker = None;
+        self.dynamic_checker = None;
         d
     }
 
@@ -193,6 +194,7 @@ impl<F: Application> System<F> {
             circle_roots: [0, 0],
             changed: super::changes::NO_CHANGE,
             unusable: false,
+            stored_status: [16; 2],
         });
         debug_assert_eq!(inserted, d, "the arena gave the announced id");
         let list = self.partitions[p].dimensions;
