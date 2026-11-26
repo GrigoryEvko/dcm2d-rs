@@ -397,7 +397,7 @@ impl<F: Application> System<F> {
     /// nodes that the pattern stars connect.
     ///
     /// For a node `x` with no flag: `set_flag_on_identicals` flags it, the stack gets it, and its integer +48 becomes
-    /// the offset, reduced into (−n, n] for +540 = n not 0. Then each bond of the type 42 of
+    /// the offset, reduced into [−n, n] for +540 = n not 0. Then each bond of the type 42 of
     /// [`Self::collect_pattern_bonds`], from the last to the first (the order of `DCM2_shared_h_node_stack::examine`),
     /// whose pattern node (slot 290) is `g` gives the same function on the star partner with the offset plus the
     /// multiplier (slot 293) from `x` to the partner.
@@ -903,8 +903,24 @@ mod tests {
             (0, 2),
             "the offsets 0 and 2, measured"
         );
+        s.patterned.get_mut(&d).expect("the PATTERNED data").winding_root = 3;
         s.reset_winding_root_numbers(g[3]);
         assert_eq!(s.patterned_d(d).map(|data| data.winding_root), Some(0));
+    }
+
+    #[test]
+    fn test_unit_counts_the_values_that_agree_with_the_multiplier() {
+        let (s, g, d) = model([0.0, 2.0], 2, false);
+        let star = s.d_nodes[d].star.expect("the pattern star");
+        let stack = [s.star_d_nodes(star)[0]];
+        let quarter = std::f64::consts::FRAC_PI_4;
+        assert_eq!(s.test_unit(quarter, &stack, g[3]), (1, 1), "sin 0 and cos 1");
+        let turned = quarter + std::f64::consts::FRAC_PI_2;
+        assert_eq!(s.test_unit(turned, &stack, g[3]), (0, 1), "a negative cosine");
+        let (s, g, d) = model([0.0, 0.0], 2, false);
+        let star = s.d_nodes[d].star.expect("the pattern star");
+        let stack = [s.star_d_nodes(star)[0]];
+        assert_eq!(s.test_unit(quarter, &stack, g[3]), (0, 0), "a point at the centre");
     }
 
     #[test]
