@@ -236,6 +236,7 @@ port_tests!(
     comsol_drag,
     k2_not_consistent,
     k2_not_consistent_pre_jiggle,
+    k2_not_consistent_single,
     k3b_centre_order,
     k3b_fixed_order,
     k3b_point_at_fixed_centre,
