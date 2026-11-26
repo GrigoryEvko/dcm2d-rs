@@ -14,6 +14,7 @@ pub mod manager;
 pub mod nodes;
 pub mod order;
 pub mod output;
+pub mod radius_edit;
 pub mod refresh;
 #[cfg(test)]
 pub(crate) mod test_app;

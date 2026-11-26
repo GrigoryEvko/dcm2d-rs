@@ -32,9 +32,11 @@ const FIXED_TANGENT_TYPES: u32 = 0x000F_047E;
 
 /// The facts of one geometry of a g node for the permitted-pair rules. A geometry of the slice is no copy and no
 /// offset, thus it is its own base and parent.
-struct Facts<'a> {
-    geometry: &'a Geometry,
-    node: Id<GNode>,
+pub(super) struct Facts<'a> {
+    /// The geometry of the node
+    pub(super) geometry: &'a Geometry,
+    /// The node
+    pub(super) node: Id<GNode>,
 }
 
 impl GeometryFacts for Facts<'_> {

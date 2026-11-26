@@ -22,7 +22,7 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use dcm_core::manager::Resolutions;
 use dcm_core::model::arena::Id;
 use dcm_core::system::System;
-use dcm_core::system::nodes::{DNode, GNode};
+use dcm_core::system::nodes::{DNode, GNode, RNode};
 use dcm_frustum::app::{
     AppPtr, Control, DimensionRead, DirectedDistance, GeometryOutput, GeometryProperty, GeometryRead, Resolution,
     StatusOutput, TaskSet,
@@ -55,6 +55,8 @@ enum PortPointer {
     G(Id<GNode>),
     /// A dimension node
     D(Id<DNode>),
+    /// A radius node
+    R(Id<RNode>),
     /// A node handle of the callback `erased_node`
     Handle(AnyNode),
     /// An application pointer that is not a pointer of the model
@@ -779,6 +781,8 @@ enum PortNode {
     G(Option<Id<GNode>>),
     /// A dimension node from `add_d`. The steps of the port runner do not use its id.
     D,
+    /// A radius node from `add_r`. The steps of the port runner do not use its id.
+    R,
 }
 
 /// The state of one run on the port.
@@ -902,9 +906,11 @@ impl PortPlay {
                         None => return Ok(()),
                     }
                 }
+                if let &[g1] = g.as_slice() {
+                    return self.add_r(id, g1);
+                }
                 let &[g1, g2] = g.as_slice() else {
-                    let name = if g.len() == 1 { "DCM_add_r" } else { "DCM_add_d3" };
-                    return Err(format!("the port has no {name}, which the dimension {id} uses"));
+                    return Err(format!("the port has no DCM_add_d3, which the dimension {id} uses"));
                 };
                 let args = vec![
                     Value::App(id),
@@ -919,6 +925,17 @@ impl PortPlay {
             }
             None => {}
         }
+        Ok(())
+    }
+
+    /// `DCM_add_r(ds, ar, g)` for the dimension `id` on the geometry node `g`, as the C runner records it.
+    fn add_r(&mut self, id: u32, g: Id<GNode>) -> StepOutcome {
+        let args = vec![Value::App(id), self.system.app.number(PortPointer::G(g))];
+        self.call("DCM_add_r", args);
+        let added = self.guarded(|system| system.add_r(app_ptr(id), g))?;
+        let result = added.map_or(Value::Null, |r| self.system.app.number(PortPointer::R(r)));
+        self.finish_return("DCM_add_r", Some(result));
+        self.nodes.insert(id, PortNode::R);
         Ok(())
     }
 
