@@ -350,7 +350,7 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For the types 3 to 11 and 13 to 21 (tasks B.3 to B.5), and for the bond types 46 and 71 (tasks B.3 and K.5).
+    /// For the types 4 to 11 and 13 to 21 (tasks B.3 to B.5), and for the bond types 46 and 71 (tasks B.3 and K.5).
     #[must_use]
     pub fn resolving_util(&self, g: Id<GNode>) -> ResolvingUtil {
         let node = &self.g_nodes[g];
@@ -366,9 +366,10 @@ impl<F: Application> System<F> {
             ic: self.n_internal_constraints(g),
             ..ResolvingUtil::default()
         };
-        // A pattern node (the types 16 and 17) is not in the masks 0x3C0070 and 0x1005, and it is not a line:
-        // `count_active` returns after the V counts (decompiled lines 203 to 207).
-        if kind.0 > 21 || matches!(kind.0, 16 | 17) {
+        // An ellipse: `count_active` returns at once (decompiled lines 41 and 42). A pattern node (the types 16 and 17)
+        // is not in the masks 0x3C0070 and 0x1005, and it is not a line: `count_active` returns after the V counts
+        // (decompiled lines 203 to 207).
+        if kind.0 > 21 || matches!(kind.0, 3 | 16 | 17) {
             return u;
         }
         // V counts first: the bonds with a variable (d +128) or an internal equal dimension (d +288), and the radius
@@ -433,8 +434,40 @@ impl<F: Application> System<F> {
         match self.geometry(g).kind.0 {
             12 => u.ic + u.er == 0,
             2 => u.ic + u.er <= 1,
-            3 => not_in_slice("DCM2_g_node::internally_resolvable of an ellipse", 0x8f_ee40, "B.3"),
+            3 => self.ellipse_internally_resolvable(g, u),
             _ => true,
+        }
+    }
+
+    /// The case of an ellipse of `DCM2_g_node::internally_resolvable` (0x8fee40). O(r) for r radius nodes.
+    ///
+    /// Er (+1112) gives `false`. Ic (+1148) = 1 gives `true`, and Ic = 2 gives `true` if the radius nodes (g node +176)
+    /// are one MAJOR_RADIUS (10) and one MINOR_RADIUS (11). Other values of Ic give `Ic == 0`.
+    ///
+    /// The original also gives `false` for a radius node with the bit 0 of its flag word +228. The port keeps no such
+    /// word for an r node. `DCM2_v_node::initialise` clears that bit, and no step of the port sets it (an
+    /// interpretation).
+    fn ellipse_internally_resolvable(&self, g: Id<GNode>, u: &ResolvingUtil) -> bool {
+        if u.er != 0 {
+            return false;
+        }
+        match u.ic {
+            1 => true,
+            2 => {
+                let list = self.g_nodes[g]
+                    .radius_bonds
+                    .expect("an ellipse with two internal constraints has radius nodes (+176)");
+                let (mut major, mut minor) = (0, 0);
+                for h in nodes_of(&self.radius_bonds, &self.radius_bond_lists, list) {
+                    match self.r_nodes[self.radius_bonds[h].r_node].kind.0 {
+                        10 => major += 1,
+                        11 => minor += 1,
+                        _ => {}
+                    }
+                }
+                minor == 1 && major == 1
+            }
+            ic => ic == 0,
         }
     }
 
