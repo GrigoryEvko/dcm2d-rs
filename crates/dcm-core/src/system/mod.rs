@@ -383,6 +383,10 @@ pub struct System<F> {
     /// The qword +2368 of the manager (the object at +2696 of a partition). The trial path of
     /// `DCM2_subdiagram::resolvable` (0xaca400) adds the number of rows m of the subdiagram to it.
     pub trial_rows: u64,
+    /// The `DCM2_flagged_nodes` object of `Task_distributor<Cache_updater>::execute_in_serial` (0x796ea0): the
+    /// parents with part children that the geometry refresh of the current manager call updated. One object serves
+    /// all partitions of the call, thus each parent gets one refresh in a call. `None` outside the manager refresh.
+    pub flagged_parents: Option<Vec<Id<GNode>>>,
 }
 
 impl<F: Application> System<F> {
@@ -432,6 +436,7 @@ impl<F: Application> System<F> {
             g2_owner: main,
             dynamic_checker: None,
             trial_rows: 0,
+            flagged_parents: None,
         }
     }
 }

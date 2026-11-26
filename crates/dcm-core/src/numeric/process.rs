@@ -538,14 +538,14 @@ impl<F: Application> System<F> {
     /// `DCM2_geometries_coincident`. If they are not coincident, the result is 1. If they are, the v records decide
     /// (LABEL_6): a d node with constraints (+248) that is not `scale_invariant` (0x401b60) gives 1. The port does
     /// the v records first. If they give 1, the two paths agree, and the port does not need the coincidence. A point
-    /// and then a type above 1 give 1.
+    /// and then a type above 1 give 1. Three fixed neighbours or more (+80) give 1 at once.
     ///
     /// # Panics
     ///
     /// For each other shape of the fixed neighbours, and if the v records do not give 1.
     fn old_fix_scaling_freedom(&self, s: &Subdiagram) -> bool {
         let kinds: Vec<i32> = s.fixed.iter().map(|r| self.geometry(r.node).kind.0).collect();
-        if kinds.len() == 2 && kinds[0] == 0 && kinds[1] > 1 {
+        if kinds.len() > 2 || (kinds.len() == 2 && kinds[0] == 0 && kinds[1] > 1) {
             return true;
         }
         assert!(
@@ -744,6 +744,15 @@ mod tests {
         let row = MatrixRow::of_record(5, &v, 7);
         assert_eq!(row.numbers, [7, -1, 8]);
         assert_eq!(row.n_active_rows(), 2);
+    }
+
+    /// Three fixed neighbours or more fix the scaling freedom at once (the count +80 is not 0, 1, or 2).
+    #[test]
+    fn three_fixed_neighbours_fix_the_scaling_freedom() {
+        let (s, [l1, l2, p3, p4], _) = free_angle_lines();
+        let mut sub = Subdiagram::new(l2, false);
+        sub.fixed = [p4, p3, l1].map(crate::numeric::subdiagram::NumericG::new).to_vec();
+        assert!(s.old_fix_scaling_freedom(&sub));
     }
 
     /// The model of [`free_angle_lines`] and the subdiagram of the line 2.

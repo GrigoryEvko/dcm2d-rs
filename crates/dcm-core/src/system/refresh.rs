@@ -8,6 +8,7 @@ use std::collections::HashSet;
 
 use dcm_frustum::app::Application;
 
+use super::nodes::GNode;
 use super::{Partition, System};
 use crate::model::arena::Id;
 use crate::model::list::nodes_of;
@@ -82,7 +83,7 @@ impl<F: Application> System<F> {
             let partition = &self.partitions[p];
             for list in [partition.unknown, partition.resolved, partition.unresolved] {
                 for node in nodes_of(&self.g_nodes, &self.g_lists, list) {
-                    self.update_g_cache(node, full, opts);
+                    self.update_listed_g_cache(node, full, opts);
                 }
             }
             self.cache_optimiser = None;
@@ -106,6 +107,28 @@ impl<F: Application> System<F> {
             self.globals.cache_status = 1;
         }
         self.partitions[p].full_update_done = full;
+    }
+
+    /// The body of the loop of `DCM2_g_node_list::update_cache(full, 0, flagged, opts)` (0x725c50) for one node of
+    /// the list. O(f) in the flagged parents.
+    ///
+    /// With the flagged object of the manager refresh ([`Self::flagged_parents`]), the node refreshes its part parent
+    /// p (slot 316): a parent with part children gets the flag at its first refresh, and a flagged parent gets no
+    /// second refresh. Thus the first partition of the call that holds the parent or one of its children reads the
+    /// parent. Without the flagged object, slot 45 of the node runs.
+    fn update_listed_g_cache(&mut self, node: Id<GNode>, full: bool, opts: u32) {
+        let Some(flagged) = &mut self.flagged_parents else {
+            self.update_g_cache(node, full, opts);
+            return;
+        };
+        let p = self.g_nodes[node].part_parent.unwrap_or(node);
+        if !self.g_nodes[p].part_children.is_empty() {
+            if flagged.contains(&p) {
+                return;
+            }
+            flagged.push(p);
+        }
+        self.update_g_cache(p, full, opts);
     }
 }
 

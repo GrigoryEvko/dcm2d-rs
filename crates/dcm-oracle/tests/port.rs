@@ -119,82 +119,7 @@ macro_rules! port_tests {
     };
 }
 
-port_tests!(
-    comsol_drag,
-    g7_two_points_directed_mode,
-    g7_two_points_statuses_mode,
-    g7_two_points_worst_partial,
-    g7_triangle_no_abort,
-    k2_not_consistent,
-    k2_not_consistent_pre_jiggle,
-    k2_not_consistent_single,
-    k3b_centre_order,
-    k3b_fixed_order,
-    k3b_point_at_fixed_centre,
-    k3b_point_on_fixed_circle,
-    k3b_radius_partitions,
-    k3b_shared_fixed_line,
-    k3b_tangent_circles,
-    k5_comsol_drag_no_abort,
-    k5_drag_line,
-    k5_drag_line_comsol,
-    k5_drag_point,
-    k5_drag_point_comsol,
-    k5_undo_initial,
-    k5_undo_previous,
-    k5_undo_then_solve,
-    k6_chain_four,
-    k6_components_and_free,
-    k6_point_line_distance,
-    k6_point_line_distance_chain_only,
-    k6_point_on_line,
-    k6_r5_chain,
-    k6_r5_star,
-    k6_square,
-    k6_triangle,
-    k6_two_points,
-    k7_lines_and_circle_abort,
-    lines_and_circle,
-    n3_angle_lines_numerical,
-    n3_angle_lines_numerical_free,
-    o4_angle_lines,
-    o4_circle_circle_distance,
-    o4_concentric_radius,
-    o4_not_consistent,
-    o4_point_line_distance,
-    o4_rectangle,
-    o4_tangent_circles,
-    o4_twelve_geometries,
-    r5_chain,
-    r5_chain_swapped,
-    r5_circle_radius_tangent,
-    r5_line_angle_distance,
-    r5_point_two_distances,
-    r5_star,
-    r5_star_swapped,
-    r5b_circle_radius,
-    r5b_comsol_statuses_mode,
-    r5b_concentric_free_radius,
-    r5b_free_circle,
-    r5b_free_partners,
-    r5b_line_angle,
-    r5b_point_defined,
-    r5b_point_on_line,
-    r5b_status_repeat,
-    r5c_components_and_free,
-    r5c_merge_after_solve,
-    r5c_release_fixed,
-    r5c_shared_fixed,
-    r5c_size_limit,
-    s5_add_d3_stub,
-    s5_erase_comsol,
-    s5_erase_dimension,
-    s5_erase_fixed_point,
-    s5_erase_free_point,
-    s5_erase_line_with_dimensions,
-    s5_erase_radius,
-    two_points,
-);
+dcm_oracle::for_each_scenario!(port_tests);
 
 /// The comparison of the port finds a changed `double` in a callback of the port log, at the correct index.
 #[test]
@@ -222,6 +147,47 @@ fn the_comparison_finds_a_changed_value_of_the_port() {
     assert_eq!(difference.index, index, "{difference}");
 }
 
+/// Return a copy of a log with no `line_point` and no `line_direction` callback.
+fn without_line_reads(log: &Log) -> Log {
+    let mut log = log.clone();
+    log.entries.retain(
+        |entry| !matches!(entry, Entry::Callback { name, .. } if name == "line_point" || name == "line_direction"),
+    );
+    log
+}
+
+/// The scenarios with a part child differ from the original only in the line reads. The known differences of these
+/// scenarios are the value reads of the part child in the solve (refer to `dcm_oracle::known`). With no line read in
+/// the two logs, the full logs agree: the output, the results, the refresh of `evaluate`, the erase, the merge, and
+/// the delete.
+#[test]
+fn the_scenarios_with_a_part_child_differ_only_in_the_line_reads() {
+    for file in [
+        "k3b_shared_fixed_line",
+        "k3c_join_shared_line",
+        "k3c_erase_shared_group",
+        "k3c_between_fixed_line",
+        "r5b_comsol_statuses_mode",
+    ] {
+        for queries in [false, true] {
+            let scenario = scenario(file, queries);
+            let run = PortRunner.run(&scenario).expect("run the scenario on the port");
+            assert!(run.stop.is_none(), "{}: the port stopped", scenario.name);
+            let expected = without_line_reads(&without_registration(&record(&scenario.name)));
+            let actual = without_line_reads(&run.log);
+            if let Some(difference) = first_difference(&expected, &actual) {
+                panic!("{}: {difference}", scenario.name);
+            }
+            assert_eq!(
+                expected.entries.len(),
+                actual.entries.len(),
+                "{}: the logs have different lengths",
+                scenario.name
+            );
+        }
+    }
+}
+
 /// Each scenario file has a test above.
 #[test]
 fn each_scenario_file_has_a_test() {
@@ -234,5 +200,5 @@ fn each_scenario_file_has_a_test() {
     files.sort();
     let mut tested = TESTED.to_vec();
     tested.sort_unstable();
-    assert_eq!(files, tested, "add each new scenario file to port_tests");
+    assert_eq!(files, tested, "add each new scenario file to dcm_oracle::scenario_list");
 }
