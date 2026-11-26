@@ -865,6 +865,79 @@ mod tests {
         assert_eq!(a.s.d_nodes[d].data.flags & 0x1_0000, 0);
     }
 
+    /// The circles 1 and 2 of `o4_concentric_radius` with the two supports 13 and 14 on the circle 2: the distances to
+    /// the fixed points 3 and 4.
+    fn two_supports() -> Model {
+        model(
+            &[
+                (1, Shape::Circle([0.0, 0.0], 2.0)),
+                (2, Shape::Circle([0.3, 0.2], 3.5)),
+                (3, Shape::Point([6.0, 0.0])),
+                (4, Shape::Point([0.0, 6.0])),
+            ],
+            &[
+                (10, DType::Concentric, 0.0, 1, 2),
+                (13, DType::Distance, 1.0, 3, 2),
+                (14, DType::Distance, 1.0, 4, 2),
+            ],
+            &[(11, 2.5, 1), (12, 4.0, 2)],
+            &[3, 4],
+        )
+    }
+
+    /// A set with two supports and a head that is not the start of the walk. The walk starts at the circle 1, which
+    /// has no support, thus the head is the circle 2. The order of the two supports is from reading only:
+    /// `load_bonds` gives them in the opposite sequence of the bond list of the head, and the set copies the stack
+    /// from its top. The root comes from `DCM2_set_g_g_root`, and the compute from `DCM2_set_g_g_compute`. The two
+    /// circles move by one transform, and the centre gets the distance 4.5 (the radius 3.5 plus 1) to the two fixed
+    /// points.
+    #[test]
+    fn a_set_with_two_supports_and_a_head_that_is_not_the_start() {
+        use crate::model::geometry::GeometryValue;
+        let mut m = two_supports();
+        let (c1, c2, main) = (m.g[&1], m.g[&2], m.s.main);
+        let mut u = m.s.resolving_util(c1);
+        assert_eq!(m.s.check_set_resolvable(c1, 0, &mut u, true), Some(c2));
+        let list = crate::model::list::nodes_of(&m.s.bonds, &m.s.bond_lists, m.s.g_nodes[c2].bonds);
+        let walk: Vec<Id<Bond>> = list.into_iter().filter(|&h| h != m.h[&(10, 2)]).collect();
+        let reversed: Vec<Id<Bond>> = walk.iter().rev().copied().collect();
+        assert_eq!(u.bonds, reversed);
+        let (code, stack) = m.s.resolvable(c2, true, true);
+        assert_eq!((code, stack.len()), (6, 2));
+        // The level of a node with the code 6 and two bonds stops in `resolve_level` (0x914d58). Thus the test calls
+        // the node function of the code 6 directly.
+        let unknown = m.s.partitions[main].unknown;
+        assert!(m.s.resolve_set(main, c2, &stack, unknown));
+        let set = m.s.g_lists[m.s.partitions[main].resolved].head().expect("the set");
+        let supports: Vec<Id<Bond>> = stack.iter().rev().copied().collect();
+        assert_eq!(m.s.set_data(set).supports, supports);
+        assert_eq!(m.s.set_data(set).set_type, 1);
+        assert!(m.s.g_nodes[set].root_number >= 0);
+        let args = crate::compute::ComputeArgs {
+            normal_pass: true,
+            transform_propagation: false,
+            incremental: false,
+            status_only: false,
+        };
+        // The compute of a solve runs in the state 4.
+        m.s.globals.apply_state = crate::model::view::ApplyState(4);
+        assert!(m.s.resolved_set_compute(set, &args));
+        assert_eq!(m.s.geometry(c1).slots.slots, m.s.geometry(c2).slots.slots);
+        let GeometryValue::Circle { centre, .. } = m.s.value_in_view(c2) else {
+            panic!("the circle 2 has a circle value");
+        };
+        let r = m.s.globals.resolutions;
+        let t =
+            m.s.geometry(c2)
+                .slots
+                .read(m.s.globals.apply_state, r.angular, r.relative);
+        let moved = t.apply_with_tolerance(centre, r.relative);
+        for point in [[6.0, 0.0], [0.0, 6.0]] {
+            let d = (moved - d3u::geom::Vec2::new(point[0], point[1])).length();
+            assert!((d - 4.5).abs() < 1.0e-9, "the distance of the centre is {d}");
+        }
+    }
+
     /// The failure statuses of a set: slot 70 with a status that is not 16 does not change the set. Slot 71 with the
     /// last pass writes 8 into the set (no bit 2 of +488). Slot 74 gives the member of the support slot 70 with 8, but
     /// `set_worse_status` does not write 8 over the status 1 of the member.

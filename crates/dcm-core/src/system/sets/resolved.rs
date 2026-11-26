@@ -207,19 +207,18 @@ impl<F: Application> System<F> {
 
     /// `DCM2_resolved_set::find_root_number(supports, ok, mode)` (slot 39, 0x911770): no support gives 1 for the set
     /// type 3, else −1. One support gives `DCM2_set_g_root` (0x9448c0): `DCM2_rigid_set_g_root` (0x944840) for the set
-    /// types 1 to 3, else −1. More than three supports give −1.
+    /// types 1 to 3, else −1. Two supports give [`Self::set_g_g_root`]. More than three supports give −1.
     ///
     /// # Panics
     ///
-    /// For two and three supports (`DCM2_set_g_g_root` 0x947390, `DCM2_set_g_g_g_root` 0x947970, task B.5, second
-    /// part).
+    /// For three supports (`DCM2_set_g_g_g_root`, 0x947970, task B.5), and the panics of [`Self::set_g_g_root`].
     pub fn set_find_root_number(&mut self, set: Id<GNode>, supports: &[Id<Bond>]) -> i32 {
         let set_type = self.set_data(set).set_type;
         match *supports {
             [] => 2 * i32::from(set_type == 3) - 1,
             [h] if (1..=3).contains(&set_type) => self.rigid_set_g_root(h),
             [_] => -1,
-            [_, _] => not_in_slice("DCM2_set_g_g_root", 0x94_7390, "B.5"),
+            [h1, h2] => self.set_g_g_root(set, h1, h2),
             [_, _, _] => not_in_slice("DCM2_set_g_g_g_root", 0x94_7970, "B.5"),
             _ => -1,
         }
@@ -352,12 +351,13 @@ impl<F: Application> System<F> {
     ///
     /// No support gives 2 (`Exact`). One support gives `DCM2_set_g_compute` (0x2facf0): for the set types 1 and 2
     /// (`sub edi, 1` and `cmp edi, 1` with `ja` at 0x2fad00), `DCM2_rigid_set_g_compute(h, root, prop, +542, T, null)`
-    /// ([`Self::rigid_set_g_compute`]). The other set types give 0. More than three supports give 0.
+    /// ([`Self::rigid_set_g_compute`]). The other set types give 0. Two supports give [`Self::set_g_g_compute`]. More
+    /// than three supports give 0.
     ///
     /// # Panics
     ///
-    /// For two supports (`DCM2_set_g_g_compute`, 0x2fd1f0) and three supports (`DCM2_set_g_g_g_compute`, 0x2fc6e0),
-    /// task B.5.
+    /// For three supports (`DCM2_set_g_g_g_compute`, 0x2fc6e0, task B.5), and the panics of
+    /// [`Self::set_g_g_compute`].
     pub fn do_resolved_set_compute_root(
         &mut self,
         set: Id<GNode>,
@@ -372,9 +372,62 @@ impl<F: Application> System<F> {
             [] => TStatus::Exact,
             [h] if (1..=2).contains(&set_type) => self.rigid_set_g_compute(h, root, prop, kind_2, t),
             [_] => TStatus::Failed,
-            [_, _] => not_in_slice("DCM2_set_g_g_compute", 0x2f_d1f0, "B.5"),
+            [h1, h2] => self.set_g_g_compute(set_type, h1, h2, root, prop, kind_2, t),
             [_, _, _] => not_in_slice("DCM2_set_g_g_g_compute", 0x2f_c6e0, "B.5"),
             _ => TStatus::Failed,
+        }
+    }
+
+    /// `DCM2_set_g_g_compute(type, h1, h2, root, prop, b, variable, T)` (0x2fd1f0), with `b` the byte +542. O(n) in
+    /// the bonds of the member, with the construction.
+    ///
+    /// - The set types 1 and 3 (`type & ~2 == 1`): `DCM2_rigid_set_g_g_compute(h1, h2, root, prop, b, T, null,
+    ///   false)` ([`Self::rigid_set_g_g_compute`]).
+    /// - The set type 2 with `b`: the same call with `tr` = `true`.
+    /// - The other set types give 0.
+    ///
+    /// # Panics
+    ///
+    /// For the set type 2 without `b`: `DCM2_t_make_radii_equal` for a support of the type 12, else
+    /// `DCM2_variable_circle_set_g_g_compute` (task G.7).
+    #[allow(clippy::too_many_arguments)]
+    pub fn set_g_g_compute(
+        &mut self,
+        set_type: i32,
+        h1: Id<Bond>,
+        h2: Id<Bond>,
+        root: i32,
+        prop: bool,
+        b: bool,
+        t: &mut Transform2d,
+    ) -> TStatus {
+        match set_type {
+            1 | 3 => self.rigid_set_g_g_compute(h1, h2, root, prop, b, t),
+            2 if b => self.rigid_set_g_g_compute(h1, h2, root, prop, true, t),
+            2 => not_in_slice("the variable circle of DCM2_set_g_g_compute", 0x2f_d1f0, "G.7"),
+            _ => TStatus::Failed,
+        }
+    }
+
+    /// `DCM2_set_g_g_root(type, h1, h2, b, variable, ok)` (0x947390), with `b` the byte +542. O(n) in the bonds of
+    /// the member, with the root function.
+    ///
+    /// - The set types 1 and 3: `DCM2_rigid_set_g_g_root(h1, h2, b, null, ok)` ([`Self::rigid_set_g_g_root`]).
+    /// - The set type 2 with `b`: the same call with `tr` = `true`.
+    /// - The other set types give −1.
+    ///
+    /// # Panics
+    ///
+    /// For the set type 2 without `b`: `DCM2_rigid_set_g_root` of the other support for a support of the type 12,
+    /// else `DCM2_variable_circle_set_g_g_root` (task G.7).
+    pub fn set_g_g_root(&mut self, set: Id<GNode>, h1: Id<Bond>, h2: Id<Bond>) -> i32 {
+        let data = self.set_data(set);
+        let (set_type, b) = (data.set_type, data.kind_2);
+        match set_type {
+            1 | 3 => self.rigid_set_g_g_root(h1, h2, b),
+            2 if b => self.rigid_set_g_g_root(h1, h2, true),
+            2 => not_in_slice("the variable circle of DCM2_set_g_g_root", 0x94_7390, "G.7"),
+            _ => -1,
         }
     }
 
