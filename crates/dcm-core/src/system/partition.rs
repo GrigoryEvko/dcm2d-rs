@@ -6,7 +6,8 @@
 //! operation is the order of the original, because the lists give the order of the callbacks.
 //!
 //! The port has no part child, no set, no equation node, and no f node. The steps of the original for them
-//! (`undo_splits`, `prune_identity`, the set members, and the lists +160 thru +208) change nothing for the slice.
+//! (`undo_splits`, the set members, and the lists +184 thru +208) change nothing for the slice. The module
+//! `between_fixed` has the between-fixed steps, and the module `measures` has their geometry tests.
 
 use dcm_frustum::app::Application;
 
@@ -15,7 +16,7 @@ use super::{Partition, System};
 use crate::model::arena::{Arena, Id};
 use crate::model::geometry::GeometryValue;
 use crate::model::kinds::GeometryKind;
-use crate::model::list::{NodeList, move_all, move_to_head, move_to_list, move_to_tail, nodes_of};
+use crate::model::list::{NodeList, move_all, move_to_list, move_to_tail, nodes_of};
 
 /// The partition count of the number rule: with more partitions, the size limit applies (0x6adc68 thru 0x6adc97).
 const FEW_PARTITIONS: i32 = 11;
@@ -82,20 +83,27 @@ impl<F: Application> System<F> {
     ///    +242 is 1, and there is no PGM.
     /// 2. With an empty repartition stack and an empty main partition, the function stops.
     /// 3. The reset of main, then each partition of the repartition stack, from the top, goes back into main.
-    /// 4. `add_identicals` puts the fixed geometries at the head of the unknown list of main (notes 120.1), and
-    ///    the other between-fixed steps put the fixed circles first, then the lines, then the points.
-    /// 5. The abort test with option 10040 (a callback, if the option is on).
-    /// 6. The seed loop and the fixed-node loop give the groups their numbers (notes 120.3 and 120.4).
-    /// 7. The partitions of the numbers: number 1 uses `main.prev` if it is not main. Each other number gets a
+    /// 4. `prune_identity` (0x632cd0) changes no list of the slice. The port stops for a cycle of identity d nodes.
+    /// 5. The between-fixed steps (module `between_fixed`): `add_identicals` puts the fixed geometries at the head
+    ///    of the unknown list of main (notes 120.1). `add_simple_constraints`, `add_equivalents`, and
+    ///    `add_equivalents_to_sets` make the between-fixed d nodes in `system_dimension_list` of main, and put the
+    ///    fixed circles first, then the lines, then the points. Step 10 erases a parallel between two fixed lines.
+    /// 6. The abort test with option 10040 (a callback, if the option is on).
+    /// 7. The seed loop and the fixed-node loop give the groups their numbers (notes 120.3 and 120.4). The fill
+    ///    follows the bonds of the between-fixed d nodes, thus they join groups.
+    /// 8. The partitions of the numbers: number 1 uses `main.prev` if it is not main. Each other number gets a
     ///    new partition just before main. Then `move_partitioned` moves the nodes (notes 120.5).
+    /// 9. Step 17: if `system_dimension_list` of main holds a node, `reset(main, false, true, true, false)`. Its
+    ///    `clean_up_nodes` (0x640850) erases each between-fixed d node. Thus the list is empty after the call, and
+    ///    the bond counters have their values from before the call. Only the creation numbers of the erased d
+    ///    nodes stay used.
     ///
     /// # Panics
     ///
     /// For the cases that the port does not have, with the task that ports them: a reset of a solved partition
-    /// (task S.4), a set (task B.5), a symmetric constraint with a fixed line (task B.4), two fixed geometries
-    /// that can be identical, a parallel, concentric, or identity relation between two fixed geometries, a fixed
-    /// line that two groups share (a part child), and two fixed geometries in two groups (the between-fixed
-    /// constraints). The last four are open items of task K.3.
+    /// (task S.4), a set (task B.5), a symmetric constraint with a fixed line (task B.4), and the open items of
+    /// task K.3: two fixed geometries that can be identical, a cycle of identity d nodes, a fixed line that two
+    /// groups share (a part child), a bounded fixed line, and `add_between_all_fixed` of the localised modes.
     pub(crate) fn partition(&mut self) -> bool {
         self.partitioned = true;
         let main = self.main;
@@ -108,42 +116,91 @@ impl<F: Application> System<F> {
             self.move_nodes(p, main);
             self.safe_delete(p);
         }
-        let fixed = self.add_identicals();
-        self.between_fixed_order(&fixed);
+        self.assert_no_identity_cycle();
+        self.add_identicals();
+        self.erase_system_dimensions();
+        self.add_simple_constraints();
+        self.add_equivalents();
+        self.add_equivalents_to_sets();
         self.assert_no_symmetric_block();
+        self.erase_outside_bounded_lines();
         if self.user_abort(false) {
             return true;
         }
         let numbers = self.number_groups();
-        self.check_fixed_groups(&fixed);
-        if numbers.count == 0 {
-            return true;
-        }
-        let mut array = Vec::with_capacity(usize::try_from(numbers.count).unwrap_or(0));
-        match numbers.reuse {
-            Some(r) => {
-                array.push(r);
-                if numbers.reset_reuse {
-                    self.reset_partition(r, true);
+        if numbers.count > 0 {
+            let mut array = Vec::with_capacity(usize::try_from(numbers.count).unwrap_or(0));
+            match numbers.reuse {
+                Some(r) => {
+                    array.push(r);
+                    if numbers.reset_reuse {
+                        self.reset_partition(r, true);
+                    }
                 }
+                None => array.push(self.new_partition()),
             }
-            None => array.push(self.new_partition()),
+            for _ in 1..numbers.count {
+                array.push(self.new_partition());
+            }
+            self.move_partitioned(&array);
         }
-        for _ in 1..numbers.count {
-            array.push(self.new_partition());
+        if !self.d_lists[self.partitions[main].system_dimensions].is_empty() {
+            self.erase_system_dimensions();
+            self.reset_with_clean_up(main);
         }
-        self.move_partitioned(&array);
         true
     }
 
-    /// `DCM2_idimension_system::empty` (0x63c270) for the lists of the port: no g node, no d node, and no r node.
+    /// `DCM2_idimension_system::empty` (0x63c270) for the lists of the port: no g node, no d node (also in
+    /// `system_dimension_list`), and no r node.
     fn is_empty_partition(&self, p: Id<Partition>) -> bool {
         let q = &self.partitions[p];
         [q.unknown, q.resolved, q.unresolved]
             .iter()
             .all(|&list| self.g_lists[list].is_empty())
-            && self.d_lists[q.dimensions].is_empty()
+            && [q.dimensions, q.system_dimensions]
+                .iter()
+                .all(|&list| self.d_lists[list].is_empty())
             && q.radii.is_none_or(|list| self.r_lists[list].is_empty())
+    }
+
+    /// The stop for the prune of `prune_identity` (0x632cd0, pass 2): an identity d node of the application (bit 0
+    /// at d +296) that closes a cycle of an identity class calls `prune(PRUNED)`, which the port does not have.
+    /// Without a cycle, the function writes only the identity classes (g +144), which the port does not keep.
+    /// O(n + bonds).
+    ///
+    /// # Panics
+    ///
+    /// If an identity d node between two nodes of main closes a cycle.
+    fn assert_no_identity_cycle(&self) {
+        let unknown = self.partitions[self.main].unknown;
+        let identities: Vec<_> = nodes_of(&self.d_nodes, &self.d_lists, self.partitions[self.main].dimensions)
+            .into_iter()
+            .filter(|&d| self.d_nodes[d].flags & 1 != 0)
+            .collect();
+        // Union-find on the g nodes of main: an identity d node that joins two nodes of one class is a cycle.
+        let nodes = nodes_of(&self.g_nodes, &self.g_lists, unknown);
+        let index: std::collections::HashMap<_, _> = nodes.iter().enumerate().map(|(i, &g)| (g, i)).collect();
+        let mut parent: Vec<usize> = (0..nodes.len()).collect();
+        fn root(parent: &mut [usize], mut i: usize) -> usize {
+            while parent[i] != i {
+                parent[i] = parent[parent[i]];
+                i = parent[i];
+            }
+            i
+        }
+        for d in identities {
+            let ends = self.d_nodes[d].bonds.map(|h| index.get(&self.bonds[h].g_node).copied());
+            let [Some(a), Some(b)] = ends else {
+                continue;
+            };
+            let (ra, rb) = (root(&mut parent, a), root(&mut parent, b));
+            assert!(
+                ra != rb,
+                "a cycle of identity d nodes needs the prune of prune_identity (0x632cd0): task K.3"
+            );
+            parent[ra] = rb;
+        }
     }
 
     /// The radius list of a partition (+160). The port makes the list at its first use. O(1).
@@ -156,9 +213,9 @@ impl<F: Application> System<F> {
         list
     }
 
-    /// `DCM2_between_fixed::add_identicals(main +144)` (0x259530) for the slice: the fixed geometries go to the
-    /// head of the unknown list of main, and each group keeps its order (notes section 120.1). The result is the
-    /// list of the fixed geometries in the order of main. O(n) nodes, plus O(f²) pairs of fixed geometries.
+    /// `DCM2_between_fixed::add_identicals(main +144)` (0x259530) for the slice: the erase of the between-fixed d
+    /// nodes of the last call (after an abort), then the fixed geometries go to the head of the unknown list of main,
+    /// and each group keeps its order (notes section 120.1). O(n) nodes, plus O(f²) pairs of fixed geometries.
     ///
     /// `add_identicals(g_fixed)` (0x259230) keeps the order when no pair is identical: its pop (0x5009b0) is LIFO,
     /// and each pop goes to the head of the list.
@@ -166,11 +223,12 @@ impl<F: Application> System<F> {
     /// # Panics
     ///
     /// For a set (task B.5), for a fixed node that is not a geometry (slot 267 is not read), and for the fixed
-    /// geometries of [`Self::assert_no_fixed_relation`].
-    fn add_identicals(&mut self) -> Vec<Id<GNode>> {
+    /// geometries of [`Self::assert_no_identical_pair`].
+    fn add_identicals(&mut self) {
+        self.erase_system_dimensions();
         let unknown = self.partitions[self.main].unknown;
         if self.g_lists[unknown].is_empty() {
-            return Vec::new();
+            return;
         }
         let temp = self.g_lists.insert(NodeList::new());
         let fixed = self.g_lists.insert(NodeList::new());
@@ -203,8 +261,7 @@ impl<F: Application> System<F> {
                 move_to_list(n, l, x, t, None);
             },
         );
-        let mut fixed_nodes = nodes_of(&self.g_nodes, &self.g_lists, fixed);
-        self.assert_no_fixed_relation(&fixed_nodes);
+        self.assert_no_identical_pair(&nodes_of(&self.g_nodes, &self.g_lists, fixed));
         move_all(
             &mut self.g_nodes,
             &mut self.g_lists,
@@ -220,64 +277,19 @@ impl<F: Application> System<F> {
         }
         self.g_lists.remove(temp);
         self.g_lists.remove(fixed);
-        // The list "g_fixed" holds the fixed nodes in the reverse order of main.
-        fixed_nodes.reverse();
-        fixed_nodes
     }
 
-    /// The order that `add_simple_constraints` (0x263370), `add_equivalents` (0x25d930), and
-    /// `add_equivalents_to_sets` (0x2585d0) give to the fixed geometries at the head of main: the circles, then the
-    /// lines, then the points, each in the order of main. Then the other nodes, which keep their order. O(f).
+    /// The stop for `add_identicals(g_fixed)` (0x259230): two identical fixed geometries get an identity d node
+    /// (`make_identical`, 0x258d00) and a different order. O(f²) pairs.
     ///
-    /// The trace of the list moves, when no relation exists between two fixed geometries:
-    ///
-    /// - `add_simple_constraints` moves no g node to a different position.
-    /// - `add_equivalents`: the list "g_fixed" holds the reverse of the fixed nodes. `add_concentrics` (0x25d4a0)
-    ///   gives [not concentric] ++ [points] ++ [other concentric], and `add_angular_constraints` (0x259ec0) gives
-    ///   [not angular] ++ [angular]. The bulk move to main reverses the list.
-    /// - `add_equivalents_to_sets`: `add_set_equal_radii` (0x257fa0) gives [not circles] ++ [circles] on the
-    ///   reverse of the fixed nodes, and the bulk move to main reverses it again.
-    ///
-    /// The port does the result with one `move_to_head` for each fixed node: no callback occurs between the moves
-    /// of the original. Measured in `o4_angle_lines` (the line 1 before the point 4), in run f of the notes (the line
-    /// 5 before the point 1), and in `o4_not_consistent` (two points in the order of main). No run measures a
-    /// fixed circle.
+    /// The test uses 1000 times the resolutions, thus it stops for each pair that `DCM2_identity_finder` can find.
+    /// The later between-fixed steps then never see an identical pair.
     ///
     /// # Panics
     ///
-    /// For a fixed geometry that is not a point, a line, or a circle: the code gives a rank for the other types,
-    /// but no run measures it.
-    fn between_fixed_order(&mut self, fixed: &[Id<GNode>]) {
-        let rank = |kind: GeometryKind| match kind {
-            GeometryKind::CIRCLE => 0,
-            GeometryKind::LINE => 1,
-            GeometryKind::POINT => 2,
-            other => panic!(
-                "the between-fixed order of a fixed geometry of type {} is not ported: task K.3",
-                other.0
-            ),
-        };
-        let mut target = fixed.to_vec();
-        // A stable sort: each type keeps the order of main.
-        target.sort_by_key(|&g| rank(self.g_nodes[g].geometry.kind));
-        for &g in target.iter().rev() {
-            move_to_head(&mut self.g_nodes, &mut self.g_lists, g);
-        }
-    }
-
-    /// The stops for a relation between two fixed geometries (O(f²) pairs and their bonds). A relation changes the
-    /// order of [`Self::between_fixed_order`], or makes a between-fixed d node:
-    ///
-    /// - `add_identicals(g_fixed)` (0x259230): two identical geometries.
-    /// - The test of "gfil" in `add_equivalents` (0x25de1a): a d node with the identity bit (`set_identity`, a
-    ///   coincidence of two geometries of the same class) between two fixed geometries.
-    /// - `add_concentrics` (0x25ce40): a point at the centre of a circle, or two concentric circles.
-    /// - `add_angular_constraints` (0x259ec0): two parallel lines.
-    ///
-    /// The tests use 1000 times the resolutions, thus they stop for each pair that the original can find.
-    fn assert_no_fixed_relation(&self, fixed: &[Id<GNode>]) {
+    /// For two fixed geometries that can be identical, and for a fixed geometry with no cached value.
+    fn assert_no_identical_pair(&self, fixed: &[Id<GNode>]) {
         let r = &self.globals.resolutions;
-        let (tol, angle) = (IDENTITY_MARGIN * r.linear, IDENTITY_MARGIN * r.angular);
         for (i, &a) in fixed.iter().enumerate() {
             for &b in &fixed[i + 1..] {
                 let (ga, gb) = (&self.g_nodes[a].geometry, &self.g_nodes[b].geometry);
@@ -287,35 +299,6 @@ impl<F: Application> System<F> {
                 assert!(
                     !may_be_identical(x, y, r.linear, r.angular),
                     "two identical fixed geometries (add_identicals of a g node list, 0x259230) are not ported: task K.3"
-                );
-                let centre = |v: GeometryValue| match v {
-                    GeometryValue::Point { position } => Some(position),
-                    GeometryValue::Circle { centre, .. } => Some(centre),
-                    GeometryValue::Line { .. } => None,
-                };
-                let relation = match (x, y) {
-                    (GeometryValue::Line { direction: u, .. }, GeometryValue::Line { direction: v, .. }) => {
-                        (u.x * v.y - u.y * v.x).abs() <= angle
-                    }
-                    _ => match (centre(x), centre(y)) {
-                        (Some(p), Some(q)) => (p - q).length() <= tol,
-                        _ => false,
-                    },
-                };
-                assert!(
-                    !relation,
-                    "two parallel or concentric fixed geometries change the between-fixed order: not ported (task K.3)"
-                );
-            }
-        }
-        for &g in fixed {
-            for h in nodes_of(&self.bonds, &self.bond_lists, self.g_nodes[g].bonds) {
-                let d = &self.d_nodes[self.bonds[h].d_node];
-                let other = d.bonds.iter().map(|&e| self.bonds[e].g_node).find(|&o| o != g);
-                let other_fixed = other.is_some_and(|o| self.g_nodes[o].fixed == FixedState::FIXED);
-                assert!(
-                    !(d.flags & 1 != 0 && other_fixed),
-                    "an identity constraint between two fixed geometries changes the between-fixed order: not ported (task K.3)"
                 );
             }
         }
@@ -335,18 +318,6 @@ impl<F: Application> System<F> {
             !(fixed_line && symmetric),
             "the symmetric block of partition() comes with task B.4"
         );
-    }
-
-    /// The stop for the between-fixed d nodes: they connect fixed geometries, thus they can join two groups. The
-    /// port does not make them, thus it stops if the fixed geometries have more than one number. O(f).
-    fn check_fixed_groups(&self, fixed: &[Id<GNode>]) {
-        let mut numbers = fixed.iter().map(|&g| self.g_nodes[g].number);
-        if let Some(first) = numbers.next() {
-            assert!(
-                numbers.all(|k| k == first),
-                "two fixed geometries in two groups need the between-fixed constraints of partition(): task K.3"
-            );
-        }
     }
 
     /// Steps 12 and 13 of `partition()`: the start values, the seed loop, and the fixed-node loop. O(n) nodes and
@@ -468,7 +439,9 @@ impl<F: Application> System<F> {
     /// # Panics
     ///
     /// If a split node needs a part child (`DCM2_part_g_node`, lines 282 thru 591 of the decompiled text): a fixed
-    /// line that two groups share. This is an open item of task K.3.
+    /// line that two groups share. This is an open item of task K.3. The scenario `k3b_shared_fixed_line` measures
+    /// it: the refresh of `re_evaluate` reads the line, the point 3, and dv(11) in P1, then only the point 2 and
+    /// dv(10) in P2. The solve then reads the line many times (`line_point` and `line_direction`).
     fn partition_nodes(&mut self, group: &Group, k: i32, split: bool) {
         for &g in &group.g {
             self.g_nodes[g].number = k;
@@ -483,9 +456,19 @@ impl<F: Application> System<F> {
             return;
         }
         for &g in group.g.iter().filter(|&&g| self.is_split_node(g)) {
+            // A between-fixed d node gets no number. Interpretation: its bond shares the line only if the g node at
+            // its other end is in a different group.
             let shared = nodes_of(&self.bonds, &self.bond_lists, self.g_nodes[g].bonds)
                 .into_iter()
-                .any(|h| self.d_nodes[self.bonds[h].d_node].number != k);
+                .any(|h| {
+                    let d = &self.d_nodes[self.bonds[h].d_node];
+                    if d.flags & 2 == 0 {
+                        return d.number != k;
+                    }
+                    self.bonds[h]
+                        .pair
+                        .is_some_and(|pair| self.g_nodes[self.bonds[pair].g_node].number != k)
+                });
             assert!(
                 !shared,
                 "a fixed line that two groups share needs a part child (partition_nodes, 0x6ab700): task K.3"
@@ -695,5 +678,7 @@ struct Numbers {
     reset_reuse: bool,
 }
 
+mod between_fixed;
+pub mod measures;
 #[cfg(test)]
 mod tests;

@@ -1,10 +1,10 @@
-//! Measure the bond counters of the original after the between-fixed d nodes of `partition()` (task K.3).
+//! Measure the bond counters of the original after a solve with relations between fixed geometries (task K.3).
 //!
 //! `partition()` (0x6ac5a0) makes a d node in `system_dimension_list` (+144) of main for some relations between two
-//! fixed geometries. Each such d node adds one bond to each of its two g nodes. The d nodes stay in main until the
-//! next `partition()` that divides main again, thus the hook before `DCM_delete_dimension_system` sees them.
-//!
-//! The unit tests of `dcm_core::system::partition` use the same numbers for the port.
+//! fixed geometries, and its step 17 erases each of them again (`clean_up_nodes`, 0x640850). The hook before
+//! `DCM_delete_dimension_system` runs after the solve. It sees one bond more for each fixed geometry of a relation.
+//! Interpretation: the solve of the partition makes these bonds (for example `constrain_between_fixed`, 0x8f1f00).
+//! The tasks of the resolve stage must give the same counts.
 
 use std::path::Path;
 
@@ -34,12 +34,13 @@ fn bond_counts(file: &str) -> Option<Vec<(u32, i32)>> {
     Some(counts)
 }
 
-/// The measured bond counters: a between-fixed d node adds one bond to each fixed geometry of the relation.
+/// The measured bond counters after the solve: one bond more for each fixed geometry of a relation.
 ///
-/// - A fixed point on a fixed circle, at the centre of a fixed circle, or on a fixed line: one d node.
+/// - A fixed point on a fixed circle, at the centre of a fixed circle, or on a fixed line: one bond more for each of
+///   the two geometries.
 /// - `o4_angle_lines`: the fixed point 4 on the fixed line 1. `o4_twelve_geometries`: the fixed point 1 on the fixed
 ///   line 5. Each of the two geometries has one bond more than its application d nodes.
-/// - Fixed geometries with no relation: no d node.
+/// - Fixed geometries with no relation: no bond more.
 #[test]
 fn the_between_fixed_d_nodes_add_bonds() {
     let cases: &[(&str, &[(u32, i32)])] = &[
