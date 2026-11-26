@@ -1566,9 +1566,13 @@ mod tests {
         assert_eq!(s.tstack, [end]);
     }
 
-    /// The graph of the first split object of `k2c_over_defined` at `split_the_tree`, with the values that `gdb`
-    /// measured: A (1), B (2), the fixed root (3), the over-defined point (4), and the fixed vertices 5 and 6. The
-    /// vertex i has the number i + 1.
+    /// The graph of the first split object of `k2c_over_defined` at `split_the_tree`. The vertex i has the number
+    /// i + 1. The vertices 1 and 2 are A and B. The vertex 3 has a frond to A, and 5 and 6 have fronds to A and B.
+    ///
+    /// `gdb` measured the numbers, the flags of the first edges of the paths, the sequence of the edges, the stacks,
+    /// and these values of the vertices 3 to 6: lowpt1, the descendants, the degree, and the first target. The other
+    /// values (lowpt2, the last child, the frond source, and the degrees and first targets of A and B) come from
+    /// the rules of `create_tree` and `explore_the_tree` for this graph.
     fn over_defined_graph() -> Split {
         let mut s = split_of(&[1, 2, 3, 4, 5, 6]);
         // The sorted adjacency lists: the target and the flag of the first edge of a path.
