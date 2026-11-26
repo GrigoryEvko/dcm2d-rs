@@ -389,7 +389,7 @@ impl<F: Application> System<F> {
     /// # Panics
     ///
     /// If the first end is a set geometry (type bits 0x4000380): the sets come with task B.4.
-    fn within_set(&self, d: Id<DNode>) -> bool {
+    pub(crate) fn within_set(&self, d: Id<DNode>) -> bool {
         if self.an_internal_equal_distance(d) {
             return false;
         }
