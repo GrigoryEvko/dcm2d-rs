@@ -293,7 +293,12 @@ impl<F: Application> System<F> {
 
     /// Apply a transform to the geometry of a node with no type test: `DCM2_gm_transform(T, g)` (0x5bf310), that
     /// is geometry slot 38 `apply_transform(T, false)`. Slot S(state) becomes `T ∘ slot`.
+    ///
+    /// # Panics
+    ///
+    /// For a relative transform geometry: its slot 38 (0x94a8d0) comes with task B.4.
     pub fn gm_transform(&mut self, g: Id<GNode>, t: &Transform2d) {
+        self.stop_at_relative_transform_geometry_slot(g, 38);
         let view = self.bond_globals().view;
         self.geometry_mut(g)
             .slots

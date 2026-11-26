@@ -673,6 +673,16 @@ mod tests {
     }
 
     #[test]
+    #[should_panic(expected = "DCM2_relative_transform::apply_transform (0x94a8d0, slot 38")]
+    fn the_base_apply_transform_stops_at_a_relative_transform_geometry() {
+        let (mut s, g) = system();
+        let node = s.add_relative_transform(AppPtr::from_addr(10)).expect("a node");
+        let t = crate::model::transform::Transform2d::IDENTITY;
+        s.gm_transform(g[0], &t);
+        s.transform_geometry(node, &t);
+    }
+
+    #[test]
     #[should_panic(expected = "DCM2_equal_relative_transform::compute_output_status (0x94bd80, slot 42")]
     fn the_guard_stops_at_a_slot_of_the_d_node_with_no_port() {
         let (mut s, g) = system();
