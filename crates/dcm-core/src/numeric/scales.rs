@@ -74,7 +74,10 @@ pub fn subdiagram_size(r: &Resolutions, linear_accuracy: f64, bbox: Box2) -> Sub
     } else if !jbe(out.size, limit) {
         out.size = limit;
     }
-    out.centre = Vec2::new((bbox.xmax + bbox.xmin) * CENTRE_FACTOR, (bbox.ymax + bbox.ymin) * CENTRE_FACTOR);
+    out.centre = Vec2::new(
+        (bbox.xmax + bbox.xmin) * CENTRE_FACTOR,
+        (bbox.ymax + bbox.ymin) * CENTRE_FACTOR,
+    );
     bbox.add(Vec2::new(0.0, 0.0));
     if !jbe(bbox.max_side(), r.linear) {
         out.size_origin = bbox.max_side();

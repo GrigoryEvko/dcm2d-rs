@@ -203,6 +203,7 @@ impl<F: Application> System<F> {
                 .cached
                 .expect("a geometry of the compute has a cached value (option 10000)"),
             slots: geometry.slots,
+            copy: false,
         }
     }
 
@@ -654,13 +655,14 @@ impl<F: Application> System<F> {
 
     /// The copy of the geometry that moves in a rigid compute: `DCM2_copy_geometry::reset_original` (0x5bc390)
     /// sets identity slots, and `copy_transforms_from` copies the slots of the geometry when the manager globals
-    /// byte +19 ("use best code") is 0.
+    /// byte +19 ("use best code") is 0. The result is a copy ([`BondGeometry::copy`]).
     fn rigid_copy(&self, g: BondGeometry) -> BondGeometry {
-        if self.globals.use_best_code {
+        let g = if self.globals.use_best_code {
             BondGeometry::new(g.kind, g.value)
         } else {
             g
-        }
+        };
+        BondGeometry { copy: true, ..g }
     }
 
     /// Move a node with one bond as a rigid body: `DCM2_rigid_set_g_compute(h, root, prop, b4, T, null)`
@@ -764,8 +766,8 @@ impl<F: Application> System<F> {
             "the copies of DCM2_rigid_set_g_g_compute (0x2fad50) with use best code are not ported"
         );
         for b in [&mut b1, &mut b2] {
-            let copy = b.moving.expect("a loaded bond has the geometry of its node");
-            b.load_geom(copy, false);
+            let g = b.moving.expect("a loaded bond has the geometry of its node");
+            b.load_geom(BondGeometry { copy: true, ..g }, false);
         }
         let (p1, p2) = (self.partner(h1), self.partner(h2));
         let pk = |n: Id<GNode>| self.g_nodes[n].geometry.kind;
