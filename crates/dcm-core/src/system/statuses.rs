@@ -1498,8 +1498,13 @@ mod tests {
         let main = s.main;
         s.g_nodes[g2].fixed = FixedState::FROZEN;
         s.d_nodes[d].status = D_OVER_DEFINED;
-        let state = s.constraint_solvability_state(d, 0);
-        assert_eq!(s.post_solve_satisfied(main), state != 2);
+        assert_eq!(s.constraint_solvability_state(d, 0), 2);
+        assert_eq!(s.satisfied_gate(d), Some(true));
+        let k = super::super::edit::status_slot(s.globals.apply_state.0);
+        s.d_nodes[d].s_status[k] = 3;
+        // The state 2 writes the status 8 with slot 29, also over a status that is less than 8.
+        assert!(!s.post_solve_satisfied(main));
+        assert_eq!(s.d_nodes[d].s_status[k], 8);
     }
 
     #[test]

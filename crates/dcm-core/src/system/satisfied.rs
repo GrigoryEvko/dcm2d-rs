@@ -6,7 +6,9 @@
 //!
 //! The base `DCM2_d_node::satisfied` (0x40f150) first reads the transform of each end that has none of the type bits
 //! 0xA703800 (`DCM2_geometry::transform(DCM2_transform_2d *) const`, 0x5b4480). The function writes only into a local
-//! copy, thus the port does not do it.
+//! copy, thus the port does not do it. Then slot 122 (`is_a_minimum`) gives `true` at once if it is not the base
+//! function. Slot 122 of the base vtable (0xdb7960) is `DCM2_v_node::is_a_minimum` (0x287540), thus the original does
+//! not call it. Only `DCM2_minimum_d_node` (0x6f2670) overrides it.
 //!
 //! [`SatisfiedMeasure`] tells which classes the port measures. The port gives `true` with no measure for the other
 //! classes that the scenarios reach: refer to [`System::d_satisfied_measure`].
@@ -319,8 +321,9 @@ impl<F: Application> System<F> {
 
     /// `DCM2_r_node::satisfied(0, 0, false)` (slot 107, 0x93fc50) of an r node. O(1).
     ///
-    /// Slot 82 (0x93dd40) and slot 170 (0x287b50) of the base class give 0. The port keeps no drag construction
-    /// (+248 bit 1, slot 88), thus a passive radius bond does not give `true` at once. For RADIUS, t is the value of
+    /// Slot 82 (0x93dd40) and slot 170 (0x287b50) of the base class give 0. A drag construction (+248 bit 1, slot 88)
+    /// gives `true` at once only with a passive radius bond. The port keeps no passive state of a radius bond (task
+    /// L.3), thus the original also measures each r node of the port. For RADIUS, t is the value of
     /// the dimension data (slot 95), m is the radius of the circle (slot 92, `measured_value`), and the result is
     /// L > |t − m| (`comisd` with `seta`).
     ///
