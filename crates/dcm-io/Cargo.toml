@@ -8,7 +8,6 @@ publish.workspace = true
 
 [dependencies]
 dcm-types.workspace = true
-dcm-core.workspace = true
 
 [lints]
 workspace = true

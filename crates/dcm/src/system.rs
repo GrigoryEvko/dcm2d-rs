@@ -20,6 +20,7 @@
 //! exceptions go out of the wrapper to the application. Thus the original shows a usual
 //! failure only as a null node or a status.
 
+use dcm_types::AppPtr;
 use dcm_types::enums::{self, DNodeStatus, EvaluationType, GNodeStatus, SetOptionReturn, SolvingMode, UndoMode};
 use dcm_types::handles::{DNode, GNode};
 
@@ -42,12 +43,10 @@ use dcm_types::handles::{DNode, GNode};
 /// before it returns, and an `erase` call from `DCM_erased_node` is permitted (refer to
 /// [`dcm_types::handles`]). The C interface must thus accept a call into a system that is in a
 /// call now. The design for this case is open.
+///
+/// Each node has an application pointer ([`AppPtr`]). The library does not read this value. It
+/// gives the value back in the frustum callbacks.
 pub trait DimensionSystem {
-    /// The application value of a node. The C interface uses `*mut c_void`.
-    ///
-    /// The library does not read this value. It gives the value back in the frustum callbacks.
-    type App: Copy;
-
     /// Add a geometry node. `DCM_add_g`: `dimension_system::add_g(void *)` at 0x39ca60.
     ///
     /// The wrapper calls `DCM2_idim_sys_manager::add_g(app, false, false)` at 0x68c4b0. The new
@@ -55,7 +54,7 @@ pub trait DimensionSystem {
     /// callbacks. The manager returns null if the virtual `allowed_to_add_g` gives false. No class
     /// overrides it: `DCM2_idim_sys_manager` has no subclass in the RTTI data. The result of
     /// `DCM2_idimension_system::add_g` can possibly be null too. That case is not measured.
-    fn add_g(&mut self, app: Self::App) -> Option<GNode>;
+    fn add_g(&mut self, app: AppPtr) -> Option<GNode>;
 
     /// Add a dimension or a constraint between two geometry nodes.
     /// `DCM_add_d`: `dimension_system::add_d(void *, g_node *, g_node *)` at 0x39f400.
@@ -64,19 +63,19 @@ pub trait DimensionSystem {
     /// directed distance from the application (`DCM2_d_node::directed_distance` at 0x401660). If
     /// the result is perpendicular or parallel to a line, it also merges the partition of that line.
     /// The manager returns null if one node is null.
-    fn add_d(&mut self, app: Self::App, g1: GNode, g2: GNode) -> Option<DNode>;
+    fn add_d(&mut self, app: AppPtr, g1: GNode, g2: GNode) -> Option<DNode>;
 
     /// Add a constraint between three geometry nodes.
     /// `DCM_add_d3`: `dimension_system::add_d(void *, g_node *, g_node *, g_node *)` at 0x39f7e0.
     ///
     /// The wrapper calls `DCM2_idim_sys_manager::add_d` at 0x68ea70.
-    fn add_d3(&mut self, app: Self::App, g1: GNode, g2: GNode, g3: GNode) -> Option<DNode>;
+    fn add_d3(&mut self, app: AppPtr, g1: GNode, g2: GNode, g3: GNode) -> Option<DNode>;
 
     /// Add a constraint between four geometry nodes. `DCM_add_d4`:
     /// `dimension_system::add_d(void *, g_node *, g_node *, g_node *, g_node *)` at 0x39f9f0.
     ///
     /// The wrapper calls `DCM2_idim_sys_manager::add_d` at 0x68ece0.
-    fn add_d4(&mut self, app: Self::App, g1: GNode, g2: GNode, g3: GNode, g4: GNode) -> Option<DNode>;
+    fn add_d4(&mut self, app: AppPtr, g1: GNode, g2: GNode, g3: GNode, g4: GNode) -> Option<DNode>;
 
     /// Erase a geometry node. `DCM_erase_g`: `dimension_system::erase(g_node *)` at 0x3a1fb0.
     ///

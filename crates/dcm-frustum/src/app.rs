@@ -16,42 +16,12 @@
 //! The library does not read the C result of 62 callbacks (measured on Linux and Windows:
 //! no read of `eax`, `rax`, or `xmm0` after the call). These methods return `()`.
 
-use core::ffi::{CStr, c_void};
+use core::ffi::CStr;
 
+pub use dcm_types::AppPtr;
 use dcm_types::enums::{
     DNodeStatus, DType, DebugMessageType, FOutcome, GNodeStatus, GType, NodeType, SatisfiedStatus, TaskOutcome,
 };
-
-/// An application pointer: the value that identifies an object of the application.
-///
-/// The library gives the value back to the application and writes it to the journal with
-/// `%p` (`operator<<(D3U_journal&, void const*)`, 0xb6c5d0). The library does not read the
-/// memory at the pointer (interpretation: no frustum method reads it).
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
-pub struct AppPtr(usize);
-
-impl AppPtr {
-    /// The null application pointer. The journal writes it as `NULL`.
-    pub const NULL: Self = Self(0);
-
-    /// Make an application pointer from a C pointer.
-    #[must_use]
-    pub fn from_raw(ptr: *mut c_void) -> Self {
-        Self(ptr.expose_provenance())
-    }
-
-    /// Return the C pointer of this application pointer.
-    #[must_use]
-    pub fn as_raw(self) -> *mut c_void {
-        core::ptr::with_exposed_provenance_mut(self.0)
-    }
-
-    /// Return true if this is the null pointer.
-    #[must_use]
-    pub const fn is_null(self) -> bool {
-        self.0 == 0
-    }
-}
 
 /// The library reads one geometry: group [`crate::groups::Group::GeometryRead`].
 ///
@@ -293,16 +263,6 @@ mod tests {
     struct Quiet;
     impl StatusOutput for Quiet {}
     impl Control for Quiet {}
-
-    #[test]
-    fn app_ptr_round_trip() {
-        let mut value = 7_u8;
-        let raw = (&raw mut value).cast::<c_void>();
-        let ptr = AppPtr::from_raw(raw);
-        assert_eq!(ptr.as_raw(), raw);
-        assert!(!ptr.is_null());
-        assert!(AppPtr::NULL.is_null());
-    }
 
     #[test]
     fn control_defaults_agree_with_the_original() {
