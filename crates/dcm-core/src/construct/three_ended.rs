@@ -66,16 +66,17 @@ impl GeometrySolver {
 /// The construction of one bond with a third end: `DCM2_geometry_solver::compute_from_one_three_ended(T)` (0x58df90).
 /// O(1).
 ///
-/// - The type 40 (`SYMMETRY`) selects on the type of the geometry that moves (+140): a line gives
-///   [`t_l_l_symmetry`].
+/// - The type 40 (`SYMMETRY`) selects on the type of the geometry that moves (+140): a point and a circle (the
+///   types 0, 2, and 12) give [`t_p_p_symmetry`], and a line gives [`t_l_l_symmetry`].
 /// - The type 41 (`AXIS_SYMMETRY`) selects on the type of the partner: 0, 2, and 12 give [`t_l_pp_symmetry`].
 ///
 /// # Panics
 ///
-/// For the other types and partners of the table of the original (the points, the ellipses, and the curves of the
-/// type 40, the line partners of the type 41, the types 42, 64, 65, 16, and 17): task B.4.
+/// For the other types and partners of the table of the original (the ellipses and the curves of the type 40, the
+/// line partners of the type 41, the types 42, 64, 65, 16, and 17): task B.4.
 pub fn compute_from_one_three_ended(b: &BondData, t: &mut Transform2d) -> TStatus {
     match (b.kind.0, b.gm_type_f().0) {
+        (40, _) if matches!(b.moving_kind.0, 0 | 2 | 12) => t_p_p_symmetry(b, t),
         (40, _) if b.moving_kind.0 == 1 => t_l_l_symmetry(b, t),
         (41, 0 | 2 | 12) => t_l_pp_symmetry(b, t),
         (kind, partner) => not_ported(
@@ -118,6 +119,26 @@ pub fn t_l_pp_symmetry(b: &BondData, t: &mut Transform2d) -> TStatus {
     let m = (p + q) * 0.5;
     let projected = crate::system::compute::ln_projected_point(m, &copy, &view);
     t.then_translate(m - projected);
+    TStatus::Exact
+}
+
+/// `DCM2_t_p_p_symmetry(bond, T)` (0xada5a0): move the point or the circle (+0) onto the reflection of the partner
+/// (+8) in the third end (+48), the axis. The result is 2. O(1).
+///
+/// With p the position of the partner and q the position of the geometry that moves (slot 169, `value(true)`, read
+/// in this sequence), T gets the translation `DCM2_gm_reflect(p, axis) − q` (`then_translate`). The call
+/// `globals_seed` of the original has no side effect.
+///
+/// # Panics
+///
+/// If the bond has no partner or no third end.
+pub fn t_p_p_symmetry(b: &BondData, t: &mut Transform2d) -> TStatus {
+    let axis = b.third.expect("DCM2_t_p_p_symmetry (0xada5a0) needs the axis (+48)");
+    let view = b.globals.view;
+    let p = b.fixed().value(&view);
+    let reflected = crate::system::rigid_star::gm_reflect(p, &axis, &view);
+    let q = b.moving().value(&view);
+    t.then_translate(reflected - q);
     TStatus::Exact
 }
 
@@ -561,9 +582,19 @@ mod tests {
     }
 
     #[test]
+    fn a_point_moves_onto_the_reflection_of_its_partner_in_the_axis() {
+        let b = bond(point(3.0, 1.0), point(0.5, 2.0));
+        let mut t = Transform2d::IDENTITY;
+        assert_eq!(compute_from_one_three_ended(&b, &mut t), TStatus::Exact);
+        assert_eq!((t.tx, t.ty), (0.5 - 3.0, -2.0 - 1.0));
+        assert_eq!((t.c, t.s), (1.0, 0.0), "a pure translation");
+    }
+
+    #[test]
     #[should_panic(expected = "compute_from_one_three_ended of the type 40 with the partner type 0 (0x58df90)")]
-    fn the_symmetry_ends_stop_at_their_construction() {
-        let b = bond(point(0.0, 1.0), point(0.0, -1.0));
+    fn the_symmetry_of_two_curves_stops_at_its_construction() {
+        let mut b = bond(point(0.0, 1.0), point(0.0, -1.0));
+        b.moving_kind = crate::model::kinds::GeometryKind(5);
         let mut t = Transform2d::IDENTITY;
         let _ = compute_from_one_three_ended(&b, &mut t);
     }
