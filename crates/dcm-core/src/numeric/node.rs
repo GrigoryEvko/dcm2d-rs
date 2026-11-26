@@ -24,6 +24,9 @@ pub const D_NUMERICALLY_RESOLVED: u32 = 0x8000;
 /// The key of option 10000 (`FCACHEING`).
 const CACHEING: i32 = 10000;
 
+/// The type bits that are not a geometry (0xA703800).
+const NOT_GEOMETRY_BITS: u32 = 0x0A70_3800;
+
 /// The status 13 (`UNDER_DEF`) that `restore_graph` (0x35e180) writes.
 const UNDER_DEF: i32 = 13;
 
@@ -42,8 +45,9 @@ impl<F: Application> System<F> {
     ///    9 | 2 = 11 (`RESOLVED`).
     /// 4. `set_undo_for_dynamic(false, false, true)` (slot 75, 0x5ee770) of each member and `set_undo_for_dynamic(false)`
     ///    (slot 114, 0x416690) of each v node. The v node function changes only the undo data of the help points, and
-    ///    the slice has no help point and no split set. The g node function also calls slot 41 (+328) of the geometry
-    ///    with `false`. That slot has no name and is not read (an open item of task N.7).
+    ///    the slice has no help point and no split set. For a geometry with none of the type bits 0xA703800, the g
+    ///    node function also calls slot 41 of the geometry with `false`: `DCM2_copy_geometry::set_undo_for_dynamic`
+    ///    (0x5b0440) clears the bit 0 of the flag word +372.
     /// 5. `seek_numerical` writes the plan counter of the partition (+2524) into +320 of the node, and adds 1 to the
     ///    counter.
     pub fn new_numerical_g_node(&mut self, p: Id<Partition>, subdiagram: Subdiagram) -> Id<GNode> {
@@ -57,6 +61,12 @@ impl<F: Application> System<F> {
             self.g_nodes[r.node].computing_object = Some(node);
         }
         self.set_g_status(node, RESOLVED);
+        for r in &subdiagram.g {
+            let geometry = self.geometry_mut(r.node);
+            if geometry.type_bit & NOT_GEOMETRY_BITS == 0 {
+                geometry.flags_372 &= !1;
+            }
+        }
         self.g_nodes[node].subdiagram = Some(Box::new(subdiagram));
         let partition = &mut self.partitions[p];
         self.g_nodes[node].sequence = partition.plan_counter;
@@ -263,10 +273,13 @@ impl<F: Application> System<F> {
 
     /// `DCM2_numerical_g_node::restore_graph()` (slot 186, 0x35e180). O(n + m).
     ///
-    /// 1. `DCM2_subdiagram::set_status(UNDER_DEF, null)` (0x75ed30): 13 is not a status of `DCM2_not_consistent`.
-    ///    Thus each member gets the status 13 (`set_g_node_status`), and each v record gets min(13, 11) = 11 (slot 232
-    ///    of the d node). `allowed_to_overwrite_status` (slot 120) is the base function. The members have no radius
-    ///    node (+176), and the d nodes have no parameter node (`set_p_node_compute_statuses`).
+    /// 1. `DCM2_subdiagram::set_status(UNDER_DEF, null)` (0xaaa2d0): 13 is not a status of `DCM2_not_consistent`.
+    ///    Thus each member gets the status 13 (`set_g_node_status`, 0xaa3540), and each v record gets min(13, 11) =
+    ///    11 (slot 232 of the d node). `allowed_to_overwrite_status` (slot 120) is the base function. The members have
+    ///    no radius node (+176), and the d nodes have no parameter node (`set_p_node_compute_statuses`).
+    ///
+    /// Interpretation: `set_g_node_status` calls slot 232 (`set_status(13, true)`) and slot 768 with `true`. The port
+    /// writes the status with `set_g_status`. The effect of the argument `true` and of slot 768 is not read.
     /// 2. The node gets the status 13 (slot 232, `DCM2_g_node::set_status(13, false)`).
     /// 3. `restore_subgraphs` (slot 187, 0x35cb40): `restore_subgraph` (slot 62, 0x402820) of each d node acts only
     ///    with an equal size (+288), which the slice does not have.
@@ -342,6 +355,7 @@ mod tests {
         for g in [l2, p3] {
             assert_eq!(s.g_nodes[g].computing_object, Some(node));
             assert_eq!(s.g_nodes[g].root_number, -1);
+            assert_eq!(s.geometry(g).flags_372 & 1, 0, "set_undo_for_dynamic (0x5b0440)");
         }
         for &x in &d {
             assert_eq!(s.d_nodes[x].flags & D_NUMERICALLY_RESOLVED, D_NUMERICALLY_RESOLVED);

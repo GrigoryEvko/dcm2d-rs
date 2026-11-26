@@ -36,8 +36,8 @@ pub const PASS_CONFIGS: [[i32; 9]; 10] = [
 /// The degenerate attempts of the parameters of `solve_numerically` (the dword 7 at `rsp+0x18` of 0x75fe60).
 const DEGENERATE_ATTEMPTS: i32 = 7;
 
-/// `DCubed_dcm2_num_solv_helpers::compute_status` (the 22 bytes at `rbp-0xa28` of 0x762f50). Each field gives its
-/// offset.
+/// `DCubed_dcm2_num_solv_helpers::compute_status` (the locals v99 to v105 of the decompiled 0x762f50). Each field
+/// gives its offset.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct ComputeStatus {
     /// The result (+0)
@@ -211,7 +211,7 @@ impl<F: Application> System<F> {
     /// 1. The base is the geometry of the first member with none of the type bits 0xA703800.
     /// 2. For each fixed neighbour with none of these bits: T = `transform_for_propagation_onto(neighbour, base)`
     ///    (0x5bca70). While each T so far is not the identity (`am_i_identity(10ε, Lg)`), the flag stays set. The
-    ///    mean becomes `set_average(mean, T, L, A, 10ε, Lg)` (0xb1a2a0), from the identity.
+    ///    mean becomes `set_average(mean, T, L, A, 10ε, Lg)` (0xb180b0), from the identity.
     /// 3. If the mean is not the identity and the flag is set, +178 becomes 1, and each member with none of the type
     ///    bits gets `transform_geometry(mean, false)` (slot 236).
     ///
@@ -269,10 +269,15 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For a subdiagram with no member.
+    /// For a subdiagram with no member, and for a member of a type other than a point or a line, which can be an
+    /// offset.
     #[must_use]
     pub fn attempt_limited_dof_pass(&self, s: &Subdiagram) -> bool {
         assert!(!s.g.is_empty(), "attempt_limited_dof_pass (0xaafd30) needs a member");
+        assert!(
+            s.g.iter().all(|r| matches!(self.geometry(r.node).kind.0, 0 | 1)),
+            "the offsets of attempt_limited_dof_pass (0xaafd30) are not in the slice"
+        );
         s.g.len() == 1
     }
 

@@ -1740,10 +1740,8 @@ fn port_compute_facts(system: &mut System<PortApp>, s: &Subdiagram, bytes: Vec<u
 
 /// `process_for_compute` (0xac8e20) and `solve_numerically` (0x75fe60) of the port, with the parameters of the pass
 /// 4, give the facts of the original after `resolve_more(true)`: the counts, the sizes, the records, the status 3,
-/// the residual, the 4 iterations, the accuracies, and the bits of the transforms of the members.
-///
-/// The test does not compare the flag word +372 of the members. After `resolve_more(true)`, the bit 0 of that word
-/// is 0 in the original and 1 in the port (measured). Thus the difference comes from a step before the compute.
+/// the residual, the 4 iterations, the accuracies, the bits of the transforms of the members, and their flag word
+/// +372.
 #[test]
 fn the_numeric_compute_steps_agree() {
     for file in SCENARIOS {
@@ -1755,11 +1753,9 @@ fn the_numeric_compute_steps_agree() {
         };
         eprintln!("{file}: original {:?} {:?}", original.solved, original.pair_and_centre);
         let bytes = original.bytes.clone();
-        let mut port = port_probe(file, |system, s| port_compute_facts(system, s, bytes));
-        for (o, p) in original.members.iter().zip(&mut port.members) {
+        let port = port_probe(file, |system, s| port_compute_facts(system, s, bytes));
+        for (o, p) in original.members.iter().zip(&port.members) {
             eprintln!("original\n{o}\nport\n{p}");
-            assert_eq!((o.flags_372, p.flags_372), (0, 1), "{file}: the flag word +372");
-            p.flags_372 = o.flags_372;
         }
         assert_eq!(port, original, "{file}: the numeric compute steps");
     }
