@@ -83,7 +83,9 @@ mod tests {
     use dcm_types::AppPtr;
     use dcm_types::enums::DType;
 
+    use crate::model::arena::Id;
     use crate::system::System;
+    use crate::system::nodes::{DNode, GNode};
     use crate::system::test_app::{Shape, TestApp};
 
     /// A system with the geometries 1 and 2 and the line 3 (the x axis).
@@ -106,6 +108,55 @@ mod tests {
         assert_eq!(s.d_nodes[d].extra, [Some(g[2]), None]);
         assert_eq!(s.d_nodes[d].data.roots, [0, 0]);
         assert_eq!(s.g_nodes[g[0]].app_d_nodes, vec![d]);
+    }
+
+    /// A SYMMETRIC d node of the points 1 and 2 about the line 3.
+    fn symmetric_points() -> (System<TestApp>, Vec<Id<GNode>>, Id<DNode>) {
+        let mut s = system(Shape::Point([0.5, 1.0]), Shape::Point([1.0, -1.5]));
+        let g: Vec<_> = (1..=3).map(|a| s.add_g(AppPtr::from_addr(a)).unwrap()).collect();
+        let d = s
+            .add_d3(AppPtr::from_addr(10), g[0], g[1], g[2])
+            .expect("two points and an axis");
+        (s, g, d)
+    }
+
+    #[test]
+    fn the_root_number_of_slot_60_is_the_symmetric_one() {
+        let (mut s, _, d) = symmetric_points();
+        s.d_nodes[d].data.roots = [3, 5];
+        s.set_root_number(d);
+        // The base function (0x4013c0) writes root(1) into the two roots. 0x401a30 writes no root for points.
+        assert_eq!(s.d_nodes[d].data.roots, [3, 5]);
+    }
+
+    #[test]
+    #[should_panic(expected = "DCM2_symmetric_d_node::prepare_for_resolve (0x413700, slot 89 of the type 9)")]
+    fn the_activate_of_a_symmetric_d_node_counts_it_and_stops_at_its_star() {
+        let (mut s, _, d) = symmetric_points();
+        let p = s.partition_of_d(d);
+        let before = s.partitions[p].global_data.symmetric;
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| s.activate(d)));
+        assert_eq!(
+            s.partitions[p].global_data.symmetric,
+            before + 1,
+            "count_dimension runs first"
+        );
+        std::panic::resume_unwind(result.expect_err("the star stops the activate"));
+    }
+
+    #[test]
+    #[should_panic(expected = "the third node (+304) of the computer of constraint_solvability_state (0x540420)")]
+    fn the_solvability_state_with_two_fixed_ends_stops_at_the_third_node() {
+        let (mut s, g, d) = symmetric_points();
+        s.fix(g[0]);
+        s.fix(g[1]);
+        let _ = s.constraint_solvability_state(d, 0);
+    }
+
+    #[test]
+    fn the_solvability_state_with_a_free_end_is_four() {
+        let (s, _, d) = symmetric_points();
+        assert_eq!(s.constraint_solvability_state(d, 0), 4);
     }
 
     #[test]

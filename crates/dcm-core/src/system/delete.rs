@@ -122,11 +122,13 @@ impl<F: Application> System<F> {
     ///   (0x5e5400) then sends `erased_node(0, g, ag)` (0x61d530) if the geometry uses the application frustum
     ///   (geometry +32 bit 0, that is not internal).
     ///
-    /// The PGM paths of the three wrappers do not occur: the slice has no PGM.
+    /// The PGM paths of the three wrappers do not occur: the slice has no PGM. The types 9, 13, and 14 have their
+    /// own slot 21 (task B.4).
     fn erase_all(&mut self) {
         let main = self.main;
         let dimensions = self.partitions[main].dimensions;
         while let Some(d) = self.d_lists[dimensions].head() {
+            self.stop_at_override(d, 21);
             move_to_list(&mut self.d_nodes, &mut self.d_lists, d, None, None);
             let node = self.d_nodes.remove(d).expect("a d node of the dimension list");
             self.app.erased_node(NodeType::DNode, d_handle(d), node.app);

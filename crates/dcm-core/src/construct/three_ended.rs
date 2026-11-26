@@ -191,6 +191,16 @@ mod tests {
     }
 
     #[test]
+    fn two_symmetric_curves_get_the_root_one() {
+        let mut b = bond(point(0.0, 1.0), point(0.0, -1.0));
+        b.moving_kind = crate::model::kinds::GeometryKind(5);
+        let mut solver = GeometrySolver::new(vec![b]);
+        assert_eq!(solver.root_from_one_three_ended(), 0);
+        assert_eq!(solver.bonds[0].kept_root(), 1);
+        assert_eq!(r_pa_pa_symmetry(&mut solver.bonds[0]), 0);
+    }
+
+    #[test]
     fn a_type_with_no_family_gives_minus_one() {
         let mut b = bond(point(0.0, 1.0), point(0.0, -1.0));
         b.kind = ConstraintKind(43);
