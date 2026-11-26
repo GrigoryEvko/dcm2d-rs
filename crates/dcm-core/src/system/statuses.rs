@@ -39,6 +39,30 @@ pub const RADIUS_BIT: i32 = 1;
 pub const ANGLE_BIT: i32 = 8;
 /// The under-defined bit of the position.
 pub const POSITION_BIT: i32 = 16;
+/// `CSWTCH_1710` (0xb99ea0): the rank of each public g status 0 thru 11. A lower rank is a worse status.
+const G_RANK: [i32; 12] = [7, 0, 1, 2, 3, 4, 4, 4, 4, 5, 6, 6];
+/// `CSWTCH_70` (0xba6ba0): the rank of each public d status 0 thru 11. A lower rank is a worse status.
+const D_RANK: [i32; 12] = [8, 0, 0, 1, 2, 4, 3, 3, 3, 5, 6, 7];
+/// `G_FIXED`
+const G_FIXED: i32 = 1;
+/// `G_FROZEN`
+const G_FROZEN: i32 = 2;
+
+/// Return the rank of a status in a table, or `None` for a value more than 11 (an unsigned compare).
+fn rank(table: &[i32; 12], status: i32) -> Option<i32> {
+    usize::try_from(status).ok().and_then(|i| table.get(i)).copied()
+}
+
+/// `DCM2_worse_d_node_status(a, b)` (0x9d6e00): `a` if the rank of `b` is more than the rank of `a`, else `b`. A
+/// value of `a` more than 11 (unsigned) has the rank 0, and a value of `b` more than 11 gives `b`. O(1).
+#[must_use]
+pub fn worse_d_node_status(a: i32, b: i32) -> i32 {
+    let rank_a = rank(&D_RANK, a).unwrap_or(0);
+    match rank(&D_RANK, b) {
+        Some(rank_b) if rank_b > rank_a => a,
+        _ => b,
+    }
+}
 
 /// The values of one geometry that the under-defined calculation reads, in the apply-transforms state.
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -301,6 +325,224 @@ impl<F: Application> System<F> {
     }
 }
 
+/// The writers of the public statuses (notes sections 106.6, 113, and 118).
+impl<F: Application> System<F> {
+    /// `DCM2_g_node::keep_worse_g_node_status(s)` (0x5edef0): +496 becomes `s` if the rank of `s` is lower, or if
+    /// the two ranks are 4 (the not-consistent statuses). O(1).
+    ///
+    /// An old value more than 11 (unsigned) does not change. A new value more than 11 replaces an old value with a
+    /// rank more than 0. The qword +96 (the dependee of `worst_dependee_g_output_status`) is null for the nodes of
+    /// the slice.
+    pub fn keep_worse_g_node_status(&mut self, g: Id<GNode>, s: i32) {
+        let node = &mut self.g_nodes[g];
+        let Some(old) = rank(&G_RANK, node.status) else { return };
+        let replace = match rank(&G_RANK, s) {
+            None => old > 0,
+            Some(new) => new < old || (new == 4 && old == 4),
+        };
+        if replace {
+            node.status = s;
+        }
+    }
+
+    /// `DCM2_g_node::set_output_status(s)` (slot 68, 0x2771c0) and `DCM2_g_node_data::set_output_status(s)` (slot 34
+    /// of the node data, 0x5de500). O(1).
+    ///
+    /// A fixed node gives `G_FIXED` and a frozen node `G_FROZEN`, else `s`. Then
+    /// [`Self::keep_worse_g_node_status`]. The split parent data (+112) gives no split child, and the slice has no
+    /// lock, thus `fixing_by_lock(1)` is false.
+    pub fn set_output_status(&mut self, g: Id<GNode>, s: i32) {
+        let status = match self.g_nodes[g].fixed.0 {
+            0 => G_FIXED,
+            1 => G_FROZEN,
+            _ => s,
+        };
+        self.keep_worse_g_node_status(g, status);
+    }
+
+    /// `set_list_output_statuses(DCM2_g_node_list *, bool)` (0x62d610): each node of the list from the head whose
+    /// slot 55 (`system(false)`) is `system` gets `set_output_status(dcm_status())`. No node of the slice has a
+    /// member list. O(n).
+    fn set_list_output_statuses_g(&mut self, list: Id<NodeList<GNode>>, system: bool) {
+        for g in nodes_of(&self.g_nodes, &self.g_lists, list) {
+            if self.g_nodes[g].geometry.internal == system {
+                let s = self.dcm_status(g);
+                self.set_output_status(g, s);
+            }
+        }
+    }
+
+    /// `DCM2_idimension_system::process_g_node_statuses()` (0x633df0): the unresolved list, then the resolved list,
+    /// for the application nodes, then the same two lists for the system nodes. O(n).
+    ///
+    /// The slot 256 of the sets and `set_p_node_statuses` do nothing in the slice: no node is a set, and no node has
+    /// p nodes.
+    pub fn process_g_node_statuses(&mut self, p: Id<Partition>) {
+        let (resolved, unresolved) = (self.partitions[p].resolved, self.partitions[p].unresolved);
+        for system in [false, true] {
+            self.set_list_output_statuses_g(unresolved, system);
+            self.set_list_output_statuses_g(resolved, system);
+        }
+    }
+
+    /// `DCM2_v_node::dcm_status()` (0xb86180): the public d status of the internal status of the state.
+    #[must_use]
+    pub fn d_dcm_status(&self, d: Id<super::nodes::DNode>) -> i32 {
+        let k = super::edit::status_slot(self.globals.apply_state.0);
+        crate::model::status::d_node_status_of(self.d_nodes[d].s_status[k])
+    }
+
+    /// `DCM2_v_node::set_output_status(s, flagged)` (slot 43, 0xb854d0) with slot 42 (`compute_output_status`,
+    /// 0xb85600): +216 becomes `DCM2_worse_d_node_status(+216, s)`. O(1).
+    pub fn set_d_output_status(&mut self, d: Id<super::nodes::DNode>, s: i32) {
+        let node = &mut self.d_nodes[d];
+        node.status = worse_d_node_status(node.status, s);
+    }
+
+    /// `set_list_output_statuses(DCM2_d_node_list *, DCM2_global_data *)` (0x648030): each d node from the head gets
+    /// `set_output_status(dcm_status())`. O(n).
+    fn set_list_output_statuses_d(&mut self, p: Id<Partition>) {
+        let dimensions = self.partitions[p].dimensions;
+        for d in nodes_of(&self.d_nodes, &self.d_lists, dimensions) {
+            let s = self.d_dcm_status(d);
+            self.set_d_output_status(d, s);
+        }
+    }
+
+    /// `DCM2_v_node::reset_status()` (0xb861a0): a not-consistent status (6 thru 9), the status 10, or the status 3
+    /// (`OVER_DEF`) becomes 11 (slot 29, `set_status(11, false)`). Then +216 becomes 0 (`D_UNKNOWN`) if
+    /// `DCM2_at_to_sid(state)` (0x9d6c00) is 0. O(1).
+    pub fn reset_d_status(&mut self, d: Id<super::nodes::DNode>) {
+        let k = super::edit::status_slot(self.globals.apply_state.0);
+        let node = &mut self.d_nodes[d];
+        if matches!(node.s_status[k], 3 | 6..=10) {
+            node.s_status[k] = 11;
+        }
+        if k == 0 {
+            node.status = 0;
+        }
+    }
+
+    /// `DCM2_d_node_list::reset_status()` (0x72df10) on the dimension list: [`Self::reset_d_status`] for each d node
+    /// from the head. `DCM2_idimension_system::reset_for_compute` (0x638420) calls it. O(n).
+    pub fn reset_d_statuses(&mut self, p: Id<Partition>) {
+        let dimensions = self.partitions[p].dimensions;
+        for d in nodes_of(&self.d_nodes, &self.d_lists, dimensions) {
+            self.reset_d_status(d);
+        }
+    }
+
+    /// `DCM2_g_node_data::inter_eq_current()` (slot 49 of the node data, 0x5de6c0): +500 = +496 and +512 = +508. The
+    /// copy of the current internal status into s node +88 is not kept in the port, and the slice has no p nodes.
+    pub fn g_inter_eq_current(&mut self, g: Id<GNode>) {
+        let node = &mut self.g_nodes[g];
+        node.previous_status[0] = node.status;
+        node.previous_underdefined[0] = node.underdefined;
+    }
+
+    /// `DCM2_v_node::inter_eq_current()` (0xb86220): +220 = +216. The copy of the current internal status into +88
+    /// and `DCM2_dimension_data::inter_eq_current` have no state in the port.
+    pub fn d_inter_eq_current(&mut self, d: Id<super::nodes::DNode>) {
+        let node = &mut self.d_nodes[d];
+        node.previous_status[0] = node.status;
+    }
+
+    /// `DCM2_g_node::re_initialise(a1)` (0x5e5700) for a node of the slice: +496 and +508 get (1, 0) for a fixed node,
+    /// (2, 0) for a frozen node, and (0, −1) for a free node, with no copy into +504. The flag word +488 loses the
+    /// bits 2, 12, and 20 (the mask 0xFFEFEFFB). O(1).
+    ///
+    /// The object at g node +336 is null in the slice, the slice has no lock, and slot 44 of the node data
+    /// (`re_initialise`) has no state in the port.
+    pub fn re_initialise(&mut self, g: Id<GNode>) {
+        let node = &mut self.g_nodes[g];
+        (node.status, node.underdefined) = match node.fixed.0 {
+            0 => (G_FIXED, 0),
+            1 => (G_FROZEN, 0),
+            _ => (0, -1),
+        };
+        node.flags &= 0xFFEF_EFFB;
+    }
+
+    /// The status part of the incremental path of `prepare` (0x6413f0, the decompiled lines 41 thru 106; notes
+    /// section 118.3): `inter_eq_current` on the unresolved, the resolved, and the unknown list and on the dimension
+    /// list, then `re_initialise` on the resolved, the unknown, and the unresolved list in the state 0. The result is
+    /// the selector (+2820) that `tidy_up` writes: `true` if `e_status` is 1, or if it is 3 and the command is 2.
+    /// O(n).
+    ///
+    /// # Panics
+    ///
+    /// For `e_status` 2: the undo path (`toggle_status`) comes with task K.4.
+    pub fn incremental_statuses(&mut self, p: Id<Partition>, command: i32) -> bool {
+        let partition = &self.partitions[p];
+        let e_status = partition.e_status;
+        assert!(e_status != 2, "the undo path of prepare comes with task K.4");
+        let (unknown, resolved, unresolved) = (partition.unknown, partition.resolved, partition.unresolved);
+        for list in [unresolved, resolved, unknown] {
+            for g in nodes_of(&self.g_nodes, &self.g_lists, list) {
+                self.g_inter_eq_current(g);
+            }
+        }
+        let dimensions = self.partitions[p].dimensions;
+        for d in nodes_of(&self.d_nodes, &self.d_lists, dimensions) {
+            self.d_inter_eq_current(d);
+        }
+        let state = self.globals.apply_state;
+        self.globals.apply_state = ApplyState(0);
+        for list in [resolved, unknown, unresolved] {
+            for g in nodes_of(&self.g_nodes, &self.g_lists, list) {
+                self.re_initialise(g);
+            }
+        }
+        self.globals.apply_state = state;
+        e_status == 1 || (e_status == 3 && command == 2)
+    }
+
+    /// `DCM2_idimension_system::any_overdefined()` (0x535800): a d node is over-defined (`OVER_DEF`), or the
+    /// unresolved list is not empty. O(n).
+    #[must_use]
+    pub fn any_overdefined(&self, p: Id<Partition>) -> bool {
+        let partition = &self.partitions[p];
+        let k = super::edit::status_slot(self.globals.apply_state.0);
+        !self.g_lists[partition.unresolved].is_empty()
+            || nodes_of(&self.d_nodes, &self.d_lists, partition.dimensions)
+                .into_iter()
+                .any(|d| self.d_nodes[d].s_status[k] == 3)
+    }
+
+    /// `DCM2_idimension_system::process_statuses(0, 1, 1, 1)` (0x6480f0) for a solve of the slice with no failure
+    /// (notes section 118.2). O(n).
+    ///
+    /// 1. `correct_pruned_status` on each d node: it acts only on the statuses 14 and 15.
+    /// 2. `set_list_output_statuses` on the dimension list, the system dimension list (empty), and the dimension list
+    ///    again. The e lists (+184, +200) are empty.
+    /// 3. [`Self::process_g_node_statuses`]. `set_ic_node_statuses` on the unresolved and the resolved list: the slice
+    ///    has no ic node.
+    /// 4. The r lists (+160, +152): the port has no r nodes in this module (the r node task).
+    /// 5. `correct_pruned_output_status` on each d node: `compute_pruned_output_status` needs two passive bonds.
+    ///
+    /// # Panics
+    ///
+    /// For an over-defined partition (the constraint loops, task K.2) and for a pruned or redundant d node
+    /// (`equivalence_chain`, task K.2).
+    pub fn process_statuses(&mut self, p: Id<Partition>) {
+        assert!(
+            !self.any_overdefined(p),
+            "the statuses of an over-defined partition come with task K.2"
+        );
+        let k = super::edit::status_slot(self.globals.apply_state.0);
+        let dimensions = self.partitions[p].dimensions;
+        for d in nodes_of(&self.d_nodes, &self.d_lists, dimensions) {
+            assert!(
+                !matches!(self.d_nodes[d].s_status[k], 14 | 15),
+                "the statuses of a pruned d node come with task K.2"
+            );
+        }
+        self.set_list_output_statuses_d(p);
+        self.set_list_output_statuses_d(p);
+        self.process_g_node_statuses(p);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -410,6 +652,126 @@ mod tests {
         assert!(s.partitions[main].solved_statuses_set);
         assert_eq!(s.globals.apply_state, ApplyState(4));
         assert!(s.app.take_log().is_empty());
+    }
+
+    #[test]
+    fn the_d_rank_table_gives_the_worse_status() {
+        // D_UNKNOWN (rank 8) loses to each status. D_SOLVED (rank 7) loses to D_OVER_DEFINED (rank 0).
+        assert_eq!(worse_d_node_status(0, 11), 11);
+        assert_eq!(worse_d_node_status(11, 0), 11);
+        assert_eq!(worse_d_node_status(3, 11), 3);
+        assert_eq!(worse_d_node_status(11, 3), 3);
+        // The same rank gives the second status. A value more than 11 has the rank 0 or wins.
+        assert_eq!(worse_d_node_status(1, 2), 2);
+        assert_eq!(worse_d_node_status(12, 11), 12);
+        assert_eq!(worse_d_node_status(11, -1), -1);
+    }
+
+    #[test]
+    fn keep_worse_keeps_the_first_of_two_solved_statuses() {
+        let (mut s, ids) = solved(&[(1, Shape::Point([0.0, 0.0])), (2, Shape::Point([1.0, 0.0]))]);
+        let g = ids[1];
+        s.g_nodes[g].status = 0;
+        s.keep_worse_g_node_status(g, 11);
+        assert_eq!(s.g_nodes[g].status, 11);
+        // G_WELL_DEFINED and G_UNDER_DEFINED have the same rank.
+        s.keep_worse_g_node_status(g, 10);
+        assert_eq!(s.g_nodes[g].status, 11);
+        s.keep_worse_g_node_status(g, 3);
+        assert_eq!(s.g_nodes[g].status, 3);
+        // The not-consistent statuses replace each other.
+        s.g_nodes[g].status = 6;
+        s.keep_worse_g_node_status(g, 8);
+        assert_eq!(s.g_nodes[g].status, 8);
+        // A value more than 11 replaces a status with a rank more than 0, and an old value more than 11 stays.
+        s.keep_worse_g_node_status(g, 20);
+        assert_eq!(s.g_nodes[g].status, 20);
+        s.keep_worse_g_node_status(g, 1);
+        assert_eq!(s.g_nodes[g].status, 20);
+        // A fixed node gives G_FIXED.
+        s.g_nodes[ids[0]].status = 0;
+        s.g_nodes[ids[0]].fixed = crate::system::nodes::FixedState::FIXED;
+        s.set_output_status(ids[0], 11);
+        assert_eq!(s.g_nodes[ids[0]].status, G_FIXED);
+    }
+
+    #[test]
+    fn process_statuses_gives_the_measured_statuses_of_the_first_solve() {
+        let mut app = TestApp::default();
+        app.shapes.insert(1, Shape::Point([0.0, 0.0]));
+        app.shapes.insert(2, Shape::Point([3.0, 4.0]));
+        app.dimensions.insert(9, (dcm_types::enums::DType::Distance, 10.0));
+        let mut s = System::new(app, 1.0e-8, 1000.0);
+        let g1 = s.add_g(AppPtr::from_addr(1)).expect("a point");
+        let g2 = s.add_g(AppPtr::from_addr(2)).expect("a point");
+        s.fix(g1);
+        let d = s.add_d(AppPtr::from_addr(9), g1, g2).expect("a distance");
+        let main = s.main;
+        s.solve_iteration = 1;
+        s.globals.apply_state = ApplyState(1);
+        s.initialise_nodes(main, false);
+        let resolved = s.partitions[main].resolved;
+        for g in [g1, g2] {
+            move_to_list(&mut s.g_nodes, &mut s.g_lists, g, Some(resolved), None);
+        }
+        // The internal statuses after set_solved_statuses: the free point is under-defined.
+        s.globals.apply_state = ApplyState(4);
+        s.g_nodes[g2].s_status = [13; 3];
+        s.g_nodes[g2].underdefined = 16;
+        s.d_nodes[d].s_status = [11; 3];
+        s.reset_d_statuses(main);
+        s.process_statuses(main);
+        assert_eq!((s.g_nodes[g1].status, s.g_nodes[g2].status), (G_FIXED, 11));
+        assert_eq!(s.d_nodes[d].status, 11);
+        s.app.take_log();
+        s.output_partition(main, false);
+        assert_eq!(
+            s.app.take_log(),
+            [
+                "g_status(0, 11, 2)",
+                "new_underdefined_status(0, 16, 2)",
+                "d_status(0, 11, 9)"
+            ]
+        );
+    }
+
+    #[test]
+    fn the_incremental_path_compares_with_the_last_solve() {
+        let (mut s, ids) = solved(&[(1, Shape::Point([0.0, 0.0]))]);
+        let g = ids[0];
+        let main = s.main;
+        s.g_nodes[g].status = 11;
+        s.g_nodes[g].underdefined = 16;
+        s.partitions[main].e_status = 1;
+        assert!(s.incremental_statuses(main, 2));
+        let node = &s.g_nodes[g];
+        assert_eq!((node.previous_status[0], node.previous_underdefined[0]), (11, 16));
+        assert_eq!((node.status, node.underdefined), (0, -1));
+        s.partitions[main].e_status = 3;
+        assert!(!s.incremental_statuses(main, 6));
+        assert_eq!(s.globals.apply_state, ApplyState(4));
+    }
+
+    #[test]
+    fn the_reset_of_a_d_status_needs_the_slot_0() {
+        let mut app = TestApp::default();
+        app.shapes.insert(1, Shape::Point([0.0, 0.0]));
+        app.shapes.insert(2, Shape::Point([1.0, 0.0]));
+        app.dimensions.insert(9, (dcm_types::enums::DType::Distance, 1.0));
+        let mut s = System::new(app, 1.0e-8, 1000.0);
+        let g1 = s.add_g(AppPtr::from_addr(1)).expect("a point");
+        let g2 = s.add_g(AppPtr::from_addr(2)).expect("a point");
+        let d = s.add_d(AppPtr::from_addr(9), g1, g2).expect("a distance");
+        s.d_nodes[d].status = 11;
+        s.d_nodes[d].s_status = [3, 8, 2];
+        s.globals.apply_state = ApplyState(12);
+        s.reset_d_status(d);
+        assert_eq!((s.d_nodes[d].s_status, s.d_nodes[d].status), ([3, 11, 2], 11));
+        s.globals.apply_state = ApplyState(4);
+        s.reset_d_status(d);
+        assert_eq!((s.d_nodes[d].s_status, s.d_nodes[d].status), ([11, 11, 2], 0));
+        s.d_inter_eq_current(d);
+        assert_eq!(s.d_nodes[d].previous_status[0], 0);
     }
 
     #[test]
