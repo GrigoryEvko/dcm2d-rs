@@ -794,3 +794,170 @@ impl PartitionSteps {
         }
     }
 }
+
+/// The root fields of a d node and of its dimension data, which `DCM2_dynamic_root_update` (0x439b20) reads and
+/// writes.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct RootFields {
+    /// `circle_root(0)` and `circle_root(1)` (d node +240 and +244)
+    pub circle_roots: [i32; 2],
+    /// The two roots of the dimension data (dd +100 and +104)
+    pub roots: [i32; 2],
+    /// The two half spaces of the dimension data (dd +92 and +96)
+    pub half_spaces: [i32; 2],
+    /// The flag word of the dimension data (dd +120)
+    pub flags: u32,
+}
+
+/// The byte offset of `circle_root(0)` in a d node. `circle_root(1)` follows at +244.
+const D_CIRCLE_ROOTS: usize = 240;
+/// The vtable slot of `dimension_data()` of a d node (slot 40).
+const SLOT_DIMENSION_DATA: usize = 40;
+/// The byte offsets of the half spaces (+92), the roots (+100), and the flag word (+120) of a dimension data.
+const DATA_HALF_SPACES: usize = 92;
+/// The byte offset of the two roots of a dimension data.
+const DATA_ROOTS: usize = 100;
+/// The byte offset of the flag word of a dimension data.
+const DATA_FLAGS: usize = 120;
+
+/// The mangled name of `DCM2_dynamic_root_update(DCM2_d_node*)` (0x439b20).
+const DYNAMIC_ROOT_UPDATE: &str = "_Z24DCM2_dynamic_root_updateP11DCM2_d_node";
+
+/// A typed pointer to `DCM2_dynamic_root_update` of the original, with the reads and writes of [`RootFields`]. Call
+/// it only while a run of the original is active.
+#[derive(Clone, Copy, Debug)]
+pub struct RootUpdateCalls {
+    /// [`DYNAMIC_ROOT_UPDATE`]
+    dynamic_root_update: unsafe extern "C" fn(*mut c_void),
+}
+
+impl RootUpdateCalls {
+    /// Find the function in the `.symtab` of the original.
+    ///
+    /// # Errors
+    ///
+    /// If the `.symtab` cannot be read, or if the symbol is missing.
+    pub fn load(oracle: &Oracle) -> Result<Self, Error> {
+        let l = Locator::get(oracle)?;
+        // SAFETY: the signature comes from the decompiled text of the function.
+        unsafe {
+            Ok(Self {
+                dynamic_root_update: l.function(DYNAMIC_ROOT_UPDATE)?,
+            })
+        }
+    }
+
+    /// Return the dimension data of `d`: the virtual slot 40 (`dimension_data`).
+    ///
+    /// # Safety
+    ///
+    /// `d` must be an active d node of the original with dimension data.
+    unsafe fn data(d: *mut c_void) -> *mut u8 {
+        // SAFETY: the caller guarantees the node. Its vtable has the slot 40.
+        unsafe {
+            let vtable = d.cast::<*const *const c_void>().read();
+            let slot: unsafe extern "C" fn(*mut c_void) -> *mut u8 =
+                std::mem::transmute(vtable.add(SLOT_DIMENSION_DATA).read());
+            slot(d)
+        }
+    }
+
+    /// Read the root fields of `d`.
+    ///
+    /// # Safety
+    ///
+    /// As `data`.
+    #[must_use]
+    pub unsafe fn read(d: *mut c_void) -> RootFields {
+        // SAFETY: the caller guarantees the node. The offsets come from the decompiled text of 0x439b20.
+        unsafe {
+            let data = Self::data(d);
+            let node = d.cast::<u8>();
+            RootFields {
+                circle_roots: node.add(D_CIRCLE_ROOTS).cast::<[i32; 2]>().read_unaligned(),
+                roots: data.add(DATA_ROOTS).cast::<[i32; 2]>().read_unaligned(),
+                half_spaces: data.add(DATA_HALF_SPACES).cast::<[i32; 2]>().read_unaligned(),
+                flags: data.add(DATA_FLAGS).cast::<u32>().read_unaligned(),
+            }
+        }
+    }
+
+    /// Write the root fields of `d`.
+    ///
+    /// # Safety
+    ///
+    /// As `data`.
+    pub unsafe fn write(d: *mut c_void, fields: &RootFields) {
+        // SAFETY: as `read`.
+        unsafe {
+            let data = Self::data(d);
+            let node = d.cast::<u8>();
+            node.add(D_CIRCLE_ROOTS)
+                .cast::<[i32; 2]>()
+                .write_unaligned(fields.circle_roots);
+            data.add(DATA_ROOTS).cast::<[i32; 2]>().write_unaligned(fields.roots);
+            data.add(DATA_HALF_SPACES)
+                .cast::<[i32; 2]>()
+                .write_unaligned(fields.half_spaces);
+            data.add(DATA_FLAGS).cast::<u32>().write_unaligned(fields.flags);
+        }
+    }
+
+    /// Return the byte g2 globals +138 (the root writes) that `DCM2_dynamic_root_update` reads for `d`: d node +120
+    /// gives the first bond, bond +8 and +24 give its g node, and g node +56 and +256 give the g2 globals.
+    ///
+    /// # Safety
+    ///
+    /// As `data`.
+    #[must_use]
+    pub unsafe fn root_writes(d: *mut c_void) -> bool {
+        // SAFETY: the caller guarantees the node. The chain comes from 0x439b49 and 0x439b9b.
+        unsafe {
+            let bond = field(d.cast(), 120);
+            let g = field(field(bond, 8), 24);
+            let g2 = field(field(g, 56), 256);
+            g2.add(138).read() != 0
+        }
+    }
+
+    /// `DCM2_dynamic_root_update(d)` (0x439b20).
+    ///
+    /// # Safety
+    ///
+    /// `d` must be an active d node of the original, in an active run.
+    pub unsafe fn update(&self, d: *mut c_void) {
+        // SAFETY: as the caller guarantees.
+        unsafe { (self.dynamic_root_update)(d) }
+    }
+}
+
+/// Return the d node of the port that has the scenario id `id`. O(n) in the d nodes.
+#[must_use]
+pub fn port_d_node(system: &System<PortApp>, id: u32) -> Option<Id<DNode>> {
+    system
+        .d_nodes
+        .iter()
+        .find(|(_, node)| app_id(std::ptr::without_provenance(node.app.addr())) == Some(id))
+        .map(|(d, _)| d)
+}
+
+/// Read the root fields of a d node of the port.
+#[must_use]
+pub fn port_root_fields(system: &System<PortApp>, d: Id<DNode>) -> RootFields {
+    let node = &system.d_nodes[d];
+    RootFields {
+        circle_roots: node.circle_roots,
+        roots: node.data.roots,
+        half_spaces: node.data.half_spaces,
+        flags: node.data.flags,
+    }
+}
+
+/// Write the root fields of a d node of the port.
+pub fn write_port_root_fields(system: &mut System<PortApp>, d: Id<DNode>, fields: &RootFields) {
+    let node = &mut system.d_nodes[d];
+    node.circle_roots = fields.circle_roots;
+    node.data.roots = fields.roots;
+    node.data.half_spaces = fields.half_spaces;
+    node.data.flags = fields.flags;
+}

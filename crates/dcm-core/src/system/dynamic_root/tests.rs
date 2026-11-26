@@ -1,5 +1,6 @@
-//! The tests of the dynamic root update. The expected values come from the reading of the disassembly: no recorded
-//! scenario has a half space or a chirality flag, thus the oracle does not measure these branches.
+//! The tests of the dynamic root update. The expected values come from the reading of the disassembly. The test
+//! `dynamic_root` of `dcm-oracle` measures the same branches on the d nodes of recorded scenarios: no recorded
+//! scenario has a half space or a chirality flag, thus that test writes them into the two libraries.
 
 use dcm_types::AppPtr;
 use dcm_types::enums::{DType, HalfSpace};

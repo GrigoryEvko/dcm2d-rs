@@ -1,6 +1,9 @@
-//! The dynamic root update of a d node (task G.7, part d): `DCM2_dynamic_root_update` (0x439b20) for points and
-//! lines, with `DCM2_d_node::compute_half_space` (0x40e970), `flip_line_roots` (0x4047e0), and `flip_circle_root`
-//! (0x402100).
+//! The dynamic root update of a d node (task G.7, parts d and e): `DCM2_dynamic_root_update` (0x439b20) for points,
+//! lines, and circles, with `DCM2_d_node::compute_half_space` (0x40e970), `flip_line_roots` (0x4047e0),
+//! `flip_circle_root` (0x402100), and the swapped centres (`DCM2_centres_have_swapped`, 0x43a820).
+//!
+//! The test `dynamic_root` of `dcm-oracle` compares the update of the two libraries on the d nodes of five circle
+//! scenarios, with a matrix of circle roots, dimension roots, and flags.
 //!
 //! The callers in the port:
 //!
@@ -237,7 +240,8 @@ fn changed_root_function(t1: GeometryKind, t2: GeometryKind) -> Option<ChangedRo
 /// # Panics
 ///
 /// For the tangent of step 2 (the measure of a dimension, an open item of task G.7), and for a root function with
-/// a curve end (task B.3).
+/// a curve end (task B.3). `DCM2_r_p_l` and `DCM2_r_l_p` also stop when the centre of the circle is nearer than A
+/// to the line (`|c| < A`): that branch reads the dimension point of a dimension end (task G.7).
 #[must_use]
 pub fn dimension_root_changed(
     g1: &BondGeometry,
