@@ -775,10 +775,13 @@ impl<F: Application> System<F> {
         let dimensions = self.partitions[p].dimensions;
         for d in nodes_of(&self.d_nodes, &self.d_lists, dimensions) {
             if self.d_nodes[d].status != D_SOLVED {
-                let frozen = self.d_nodes[d]
+                let node = &self.d_nodes[d];
+                let frozen = node
                     .bonds
                     .iter()
-                    .any(|&h| self.g_nodes[self.bonds[h].g_node].fixed == FixedState::FROZEN);
+                    .map(|&h| self.bonds[h].g_node)
+                    .chain(node.extra.iter().flatten().copied())
+                    .any(|g| self.g_nodes[g].fixed == FixedState::FROZEN);
                 assert!(
                     !frozen || self.constraint_solvability_state(d, 0) != 2,
                     "the test of a d node with a frozen end and the status {} in post_solve_satisfied (0x63b640) \
@@ -910,8 +913,8 @@ impl<F: Application> System<F> {
             && bonds.len() == 1
     }
 
-    /// `DCM2_idimension_system::tidy_up(null, last, null)` (0x6486b0) for a solve of the slice with no failure (notes
-    /// sections 26.3 and 118). The result is `true`. O(n).
+    /// `DCM2_idimension_system::tidy_up(null, last, null)` (0x6486b0) (notes sections 26.3 and 118). The result is
+    /// `true`. O(n).
     ///
     /// 1. The selector (+2820) gets `last`. The globals byte +248 is 1 (the default), thus the transforms of the
     ///    nodes that fail stay.
@@ -921,7 +924,8 @@ impl<F: Application> System<F> {
     ///    gives its subdiagram to [`crate::numeric::subdiagram::Subdiagram::restore_num_occ_statuses`].
     /// 3. `process_statuses(1)` and `process_statuses(2)` while the result is `true` or `post_solve_satisfied` is
     ///    `false`. Option 17201 with `verify_support_statuses` and `post_solve_satisfied` false gives
-    ///    `process_statuses(3)`.
+    ///    `process_statuses(3)`. In the port, [`Self::post_solve_satisfied`] always gives `true`, thus these steps
+    ///    do not run. A trace of the original under `gdb` measures the same results in the over-defined scenarios.
     /// 4. `process_excitation_comps` and `update_help_points` have no effect in the slice. A line of the resolved list
     ///    for which `angle_underconstrained_line` is true gets the bit 0x10000 at +488.
     /// 5. `e_status` (+2788) becomes 1 and the last `e_status` (+2792) its old value. The cache status becomes 3.
