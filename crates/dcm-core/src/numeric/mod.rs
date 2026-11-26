@@ -18,6 +18,8 @@
 //!   `initialise_accuracies` (0x75cae0).
 //! - [`process`]: `DCM2_subdiagram::process_for_resolve` (0xac7e40), the unknowns and the matrix rows.
 //! - `solve`: the start of `DCM2_subdiagram::solve_constraints` (0x765850), the tolerances a_lin and a_ang.
+//! - [`last_chance`]: `DCM2_last_chance_subdiag` (0x676810) and its `execute` (0x67c830) up to the first
+//!   `add_supports`.
 //!
 //! The oracle scenario `n3_angle_lines_numerical` sets the backdoor. Then the original gives each unknown node to
 //! `seek_numerical`, and the test `tests/subdiagram.rs` of `dcm-oracle` reads the subdiagram of the original.
@@ -74,6 +76,7 @@ pub mod equivalence;
 mod freedoms;
 pub mod identity;
 pub mod jiggle;
+pub mod last_chance;
 pub mod newton;
 pub mod node;
 mod order;

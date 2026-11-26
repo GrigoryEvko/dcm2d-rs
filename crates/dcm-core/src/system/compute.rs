@@ -1243,15 +1243,17 @@ impl<F: Application> System<F> {
     /// 6. For the last commands 3 and 5 (a drag): option 10080 (`last_chance_solve_drag`). For the other commands: a
     ///    pass that is not normal, or option 10070 (`last_chance_solve_eval`).
     ///
-    /// # Panics
-    ///
-    /// When all the gates pass: `DCM2_last_chance_subdiag::execute` comes with task K.1.
-    fn try_last_chance(&mut self, p: Id<Partition>, g: Id<GNode>, normal: bool) -> bool {
+    /// When all the gates pass, a `DCM2_last_chance_subdiag` runs `execute(normal, prop, incremental, true)`
+    /// ([`Self::last_chance_execute`]). The code 0 gives `true`, the code 2 gives `true` and clears +2721, and the
+    /// code 3 gives `false` and clears +2721. After the code 1, a set byte gives `false`, and else a second
+    /// subdiagram runs `execute(…, false)`. A code that is not 0 from it clears +2721, and only the code 3 gives
+    /// `false`.
+    fn try_last_chance(&mut self, p: Id<Partition>, g: Id<GNode>, flags: [bool; 3]) -> bool {
         /// `FRESOLVE_NOT_CONSISTENT_EVAL`
         const SOLVE_EVAL: i32 = 10070;
         /// `FRESOLVE_NOT_CONSISTENT_DRAG`
         const SOLVE_DRAG: i32 = 10080;
-        let _ = g;
+        let [normal, prop, incremental] = flags;
         let partition = &self.partitions[p];
         let options = &self.globals.options;
         if !partition.walked
@@ -1269,7 +1271,29 @@ impl<F: Application> System<F> {
         if !solve {
             return false;
         }
-        not_ported("DCM2_last_chance_subdiag::execute in try_last_chance", 0x64_ab50, "K.1")
+        let mut result = crate::numeric::last_chance::LcReturn::default();
+        self.last_chance_execute(p, g, [normal, prop, incremental, true], &mut result);
+        match result.code {
+            0 => return true,
+            3 => {
+                self.partitions[p].walked = false;
+                return false;
+            }
+            2 => {
+                self.partitions[p].walked = false;
+                return true;
+            }
+            _ => {}
+        }
+        if result.stop {
+            return false;
+        }
+        self.last_chance_execute(p, g, [normal, prop, incremental, false], &mut result);
+        if result.code != 0 {
+            self.partitions[p].walked = false;
+            return result.code != 3;
+        }
+        true
     }
 
     /// Compute one node of the walk: `DCM2_idimension_system::compute_node(node, normal, incremental, status_only)`
@@ -1317,7 +1341,7 @@ impl<F: Application> System<F> {
             if self.user_abort(false) {
                 return false;
             }
-            success = self.try_last_chance(p, g, normal);
+            success = self.try_last_chance(p, g, [normal, args.transform_propagation, incremental]);
         }
         if success {
             self.g_dynamic_root_update(g);
