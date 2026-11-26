@@ -7,26 +7,51 @@
 //!
 //! - LU with scaled partial pivots: `linear_system_nxn::plu_factorise` (0x6bba90) and `lu_solver` (0x6bc4c0).
 //!   Closed forms for one and two unknowns: `linear_system_1x1::solve`, `linear_system_2x2::solve`.
+//!   Refer to [`system`].
 //! - The solution `x = A^T (A A^T)^-1 b` for a matrix that is not square. If the matrix has fewer
 //!   rows than columns, this is the solution with the minimum norm:
-//!   `solve_general_linear` (0x6b9990).
-//! - The singular value decomposition of Golub and Reinsch: `form_nr_svd` (0x6b6990).
+//!   `solve_general_linear` (0x6b9990). Refer to [`general`].
+//! - The singular value decomposition of Golub and Reinsch: `form_nr_svd` (0x6b6990). Refer to [`svd`].
 //! - A sparse Cholesky factorisation of `A A^T` for large systems: `solve_sparse_linear_system` (0x6cb0d0).
+//!   Refer to [`sparse`].
 //! - A banded LU for splines (unit `banded`, 0x2b3940) and a two-phase simplex (unit `matrix_simplex`).
 //!
 //! The original has no QR factorisation and no dense Cholesky factorisation.
 //!
+//! # The sign of the solution
+//!
+//! Each solver of the original gives the solution of `A x = -b`, not `A x = b`. The Newton loop
+//! gives the residual as `b`, thus the solution is the Newton step. This crate keeps that convention.
+//!
+//! # The order of the operations
+//!
+//! The original has no fused multiply-add, and its compiler does not change the order of a sum. Each
+//! function of this crate does the operations of the original in the same order. Thus it gives the
+//! same bits for the same input, if the input has no NaN. This crate does not copy the payload of a NaN.
+//!
 //! The application can supply its own LAPACK routines through the maths frustum,
 //! [`dcm_types::ffi::DCM_maths_frustum_functions`]: `dgels`, `dgesdd`, `dgesv`, and `maths_get_version`.
-//! [`select_path`] gives the rule that selects LAPACK or the internal solvers.
+//! [`select_path`] gives the rule that selects LAPACK or the internal solvers. The [`Lapack`] trait
+//! is the interface of these routines.
 
 pub use dcm_types::ffi::DCM_maths_frustum_functions;
+
+mod ops;
+pub mod system;
+
+pub use system::{LuSolver, PluFactors, plu_factorise, solve_1x1, solve_2x2, solve_nxn};
 
 /// The tolerance of the internal dense solvers: `10 * f64::EPSILON`.
 ///
 /// `plu_factorise` (0x6bba90) uses it as the floor of the row scale and of the relative pivot.
 /// `matrix::a_zero_row` (0x6bdf70) uses it as the zero test of each value.
 pub const ZERO_TOLERANCE: f64 = 10.0 * f64::EPSILON;
+
+/// The tolerance of `lu_solver::initialise` (0x6bc4c0) and of `form_nr_svd` (0x6b6990): `1e-30`.
+///
+/// The original stores it at 0xBA0010. The two functions use it in place of the zero tests of
+/// Numerical Recipes.
+pub const TINY: f64 = 1e-30;
 
 /// The limit of the dense solver: the maximum number of rows or columns.
 ///
@@ -64,14 +89,22 @@ pub enum SolverPath {
 /// (`solve_general_linear`, 0x6b9990). Otherwise, [`DENSE_LIMIT`] selects the dense or the sparse solver.
 #[must_use]
 pub fn select_path(rows: usize, cols: usize, cutoff: Option<usize>, lapack_complete: bool) -> SolverPath {
-    let cutoff = cutoff.unwrap_or(DEFAULT_LAPACK_CUTOFF);
-    if lapack_complete && rows.min(cols) > cutoff {
+    if lapack_complete && uses_lapack(rows, cols, cutoff) {
         SolverPath::Lapack
     } else if rows <= DENSE_LIMIT || cols <= DENSE_LIMIT {
         SolverPath::InternalDense
     } else {
         SolverPath::InternalSparse
     }
+}
+
+/// Return `true` if `min(rows, cols)` is more than the cutoff. A cutoff of `None` is 100.
+///
+/// The LAPACK test of `solve_general_linear` (0x6b9990), `solve_sparse_linear_system` (0x6cb0d0), and
+/// `form_nr_svd` (0x6b6990). Each function uses LAPACK only if the three LAPACK routines are also present.
+#[must_use]
+pub(crate) fn uses_lapack(rows: usize, cols: usize, cutoff: Option<usize>) -> bool {
+    rows.min(cols) > cutoff.unwrap_or(DEFAULT_LAPACK_CUTOFF)
 }
 
 /// A dense matrix of `f64` values in column order: `DCubed::dcm2::matrix::v1::matrix`.
@@ -105,6 +138,42 @@ impl Matrix {
         }
     }
 
+    /// Make a matrix from its values in column order. O(1).
+    ///
+    /// # Panics
+    ///
+    /// If `data` does not hold `rows * cols` values.
+    #[must_use]
+    pub fn from_column_major(rows: usize, cols: usize, data: Vec<f64>) -> Self {
+        assert!(
+            rows.checked_mul(cols) == Some(data.len()),
+            "a {rows} x {cols} matrix must have {rows} * {cols} values, but the column data has {} values",
+            data.len()
+        );
+        Self { rows, cols, data }
+    }
+
+    /// Make a matrix from its values in row order. O(rows * cols).
+    ///
+    /// # Panics
+    ///
+    /// If `data` does not hold `rows * cols` values.
+    #[must_use]
+    pub fn from_row_major(rows: usize, cols: usize, data: &[f64]) -> Self {
+        assert!(
+            rows.checked_mul(cols) == Some(data.len()),
+            "a {rows} x {cols} matrix must have {rows} * {cols} values, but the row data has {} values",
+            data.len()
+        );
+        let mut matrix = Self::zeros(rows, cols);
+        for i in 0..rows {
+            for j in 0..cols {
+                matrix.data[i + j * rows] = data[i * cols + j];
+            }
+        }
+        matrix
+    }
+
     /// Return the number of rows.
     #[must_use]
     pub const fn rows(&self) -> usize {
@@ -133,6 +202,42 @@ impl Matrix {
     pub fn as_column_major(&self) -> &[f64] {
         &self.data
     }
+
+    /// Return all the values in column order, for a change in place.
+    #[must_use]
+    pub fn as_column_major_mut(&mut self) -> &mut [f64] {
+        &mut self.data
+    }
+
+    /// Return a copy of the values in row order: `matrix_raw_row_major` (0x6be030). O(rows * cols).
+    ///
+    /// The dense solvers of the original take the matrix in this order.
+    #[must_use]
+    pub fn to_row_major(&self) -> Vec<f64> {
+        let mut raw = Vec::with_capacity(self.data.len());
+        for i in 0..self.rows {
+            raw.extend((0..self.cols).map(|j| self.data[i + j * self.rows]));
+        }
+        raw
+    }
+
+    /// Return the transpose: `matrix::transpose` (0x6bddf0). O(rows * cols).
+    #[must_use]
+    pub fn transpose(&self) -> Self {
+        Self {
+            rows: self.cols,
+            cols: self.rows,
+            data: self.to_row_major(),
+        }
+    }
+
+    /// Return the largest absolute value, or 0.0 for an empty matrix: `matrix::max_absolute_value` (0x6bdf00).
+    ///
+    /// The original applies `maxsd` to each value in column order, thus it ignores a NaN. O(rows * cols).
+    #[must_use]
+    pub fn max_absolute_value(&self) -> f64 {
+        self.data.iter().fold(0.0, |max, value| ops::maxsd(value.abs(), max))
+    }
 }
 
 #[cfg(test)]
@@ -155,6 +260,31 @@ mod tests {
             *m.get_mut(row, col).unwrap() = value;
         }
         assert_eq!(m.as_column_major(), &[1.0, 2.0, 3.0, 0.0, 0.0, 6.0]);
+    }
+
+    #[test]
+    fn row_order_and_column_order_agree() {
+        let m = Matrix::from_row_major(2, 3, &[1.0, 2.0, 3.0, 4.0, 5.0, 6.0]);
+        assert_eq!(m.as_column_major(), &[1.0, 4.0, 2.0, 5.0, 3.0, 6.0]);
+        assert_eq!(m.to_row_major(), vec![1.0, 2.0, 3.0, 4.0, 5.0, 6.0]);
+        assert_eq!(Matrix::from_column_major(2, 3, m.as_column_major().to_vec()), m);
+        let t = m.transpose();
+        assert_eq!((t.rows(), t.cols()), (3, 2));
+        assert_eq!(t.get(2, 1), Some(6.0));
+        assert_eq!(t.get(0, 1), Some(4.0));
+    }
+
+    #[test]
+    #[should_panic(expected = "must have 2 * 2 values")]
+    fn a_short_value_list_is_rejected() {
+        let _ = Matrix::from_column_major(2, 2, vec![1.0; 3]);
+    }
+
+    #[test]
+    fn the_largest_absolute_value_ignores_a_nan() {
+        let m = Matrix::from_row_major(2, 2, &[1.0, -7.0, f64::NAN, 3.0]);
+        assert_eq!(m.max_absolute_value(), 7.0);
+        assert_eq!(Matrix::zeros(0, 4).max_absolute_value(), 0.0);
     }
 
     #[test]

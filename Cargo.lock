@@ -62,6 +62,7 @@ dependencies = [
 name = "dcm-matrix"
 version = "0.1.0"
 dependencies = [
+ "d3u",
  "dcm-types",
 ]
 
