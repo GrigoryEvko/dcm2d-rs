@@ -521,6 +521,9 @@ impl<F: Application> System<F> {
             self.d_nodes[d].status = self.symmetric_compute_output_status(d, s);
             return;
         }
+        if self.set_pattern_output_status(d, s) {
+            return;
+        }
         if kind != crate::model::kinds::ConstraintKind::MIDPOINT {
             self.stop_at_override(d, 42);
         }

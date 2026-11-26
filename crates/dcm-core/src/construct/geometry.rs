@@ -196,6 +196,10 @@ impl BondGeometry {
                 point
             }
             (GeometryKind::CIRCLE | GeometryKind::FIXED_RADIUS_CIRCLE, GeometryValue::Circle { centre, .. }) => centre,
+            // The type 16 is the default case: (0.0, 0.0) with no transform.
+            (GeometryKind::LINEAR_PATTERN, GeometryValue::Pattern { .. }) => return Vec2::ZERO,
+            // The type 17 gives slot 95, `pattern_centre(true)` (0x5b77e0): the centre (+408) with the transform.
+            (GeometryKind::CIRCULAR_PATTERN, GeometryValue::Pattern { axis, .. }) => axis,
             (kind, value) => {
                 panic!("the value of a geometry of type {kind} with the value {value:?} comes with task B.3")
             }
@@ -245,6 +249,27 @@ impl BondGeometry {
             d = self.apply_rotation_to(d, ctx);
         }
         if normalise || self.copy { d.normalised() } else { d }
+    }
+
+    /// The value of a pattern: slot 86, `DCM2_pattern::pattern_value(true)` (0x5b8bb0). The value (+392), plus the
+    /// offset 1 of the present state if the state is not 0 and the offset is not 0 (`apply_tr_offset_1_to`).
+    ///
+    /// # Panics
+    ///
+    /// If the geometry is not a pattern.
+    #[must_use]
+    pub fn pattern_value(&self, ctx: &ViewContext) -> f64 {
+        let GeometryValue::Pattern { value, .. } = self.value else {
+            panic!(
+                "pattern_value (slot 86) of a geometry that is not a pattern: {:?}",
+                self.value
+            );
+        };
+        if ctx.state.0 != 0 {
+            self.apply_offset_1_to(value, ctx)
+        } else {
+            value
+        }
     }
 
     /// The direction of a linear pattern: slot 94, `DCM2_linear_pattern::pattern_direction(transformed, normalise)`

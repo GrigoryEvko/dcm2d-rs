@@ -43,6 +43,7 @@ impl<F: Application> System<F> {
         self.output_all_transforms(p);
         self.output_all_g_statuses(p, sel);
         self.output_d_statuses(p, sel);
+        self.output_all_pattern_values(p);
         if self.globals.cache_status != 4 {
             self.globals.cache_status = 4;
         }
@@ -56,6 +57,17 @@ impl<F: Application> System<F> {
         for list in lists {
             for node in nodes_of(&self.g_nodes, &self.g_lists, list) {
                 self.apply_transform_output(node);
+            }
+        }
+        // `update_internal_freedoms` (option 1038200 off gives `true`), then `DCM2_g_node_list::update_internal_geometry`
+        // on the three lists. Only slot 204 of a pattern node has an effect in the port.
+        if !self.globals.options.flag(VTK_FRUSTUM_MODE) {
+            for list in lists {
+                for node in nodes_of(&self.g_nodes, &self.g_lists, list) {
+                    if self.g_nodes[node].pattern.is_some() {
+                        self.update_pattern_internal_geometry(node);
+                    }
+                }
             }
         }
         if self.globals.cache_status != 4 {

@@ -1149,6 +1149,10 @@ impl<F: Application> System<F> {
         if self.g_nodes[g].symmetric_pair.is_some() {
             return self.symmetric_pair_compute(g, args);
         }
+        // Slot 185 of a pattern node is `DCM2_pattern_node::compute` (0x79def0).
+        if self.g_nodes[g].pattern.is_some() {
+            return self.pattern_node_compute(g, args);
+        }
         if self.s_status(g) != RESOLVED || self.g_nodes[g].root_number == -1 {
             return true;
         }

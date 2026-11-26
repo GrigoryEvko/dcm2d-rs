@@ -341,6 +341,13 @@ impl<F: Application> System<F> {
         b.offset_offset = false;
         b.kind = node.kind;
         b.value = 0.0;
+        let partner = if third == mine {
+            first
+        } else {
+            self.star_partner_of(star, mine)
+                .expect("an end of a pattern star has a partner")
+        };
+        b.pattern_multiplier = self.signed_pattern_multiplier(origin, partner, mine);
         let int_540 = self.g_nodes[mine].pattern.as_ref().map_or(0, |data| data.int_540);
         assert!(
             !(self.geometry(mine).kind == GeometryKind::CIRCULAR_PATTERN && int_540 != 0),
@@ -546,6 +553,64 @@ impl<F: Application> System<F> {
             node.flags & 0x800_0000 == 0 && node.flags_492 & 8 == 0 && node.fixed == super::nodes::FixedState::FREE,
             "the graph 2 (0x5e63a0) of the internal constraint of a pattern node that is not free comes with task L.3"
         );
+    }
+
+    /// `DCM2_patterned_d_node::compute_output_status(s)` (slot 42, 0x7bdf70). The result is the new public status
+    /// (+216). O(1).
+    ///
+    /// 1. The base `DCM2_v_node::compute_output_status` (0xb85600): `DCM2_worse_d_node_status(+216, s)`.
+    /// 2. The worse of that and `DCM2_star_node::d_status` of the pattern star (+320), or of `D_UNKNOWN` (0) with no
+    ///    star.
+    /// 3. The internal equal radius d nodes (+328 and +336) add their `dcm_status`. The port has none: they are only
+    ///    for circles and ellipses (refer to [`Self::prepare_patterned_for_resolve`]).
+    #[must_use]
+    pub fn patterned_compute_output_status(&self, d: Id<DNode>, s: i32) -> i32 {
+        let base = super::statuses::worse_d_node_status(self.d_nodes[d].status, s);
+        let star = self.d_nodes[d]
+            .star
+            .map_or(0, |star| super::symmetric::star_d_status(self.s_status(star)));
+        super::statuses::worse_d_node_status(star, base)
+    }
+
+    /// Slot 43 (`set_output_status(s, flagged)`) of a PATTERNED d node (0x7bd960) and of a star d node of a pattern
+    /// star (0x7be0a0). The result is `false` for each other d node, and then nothing changes. O(1).
+    ///
+    /// - The PATTERNED d node: `DCM2_v_node::set_output_status` (0xb854d0) with its slot 42,
+    ///   [`Self::patterned_compute_output_status`]. The d node at +344 is null in the port.
+    /// - A pattern d node: `DCM2_v_node::set_output_status` with the base slot 42 (`worse(+216, s)`), then slot 43 of
+    ///   the PATTERNED d node (slot 368 of the star), as above.
+    pub fn set_pattern_output_status(&mut self, d: Id<DNode>, s: i32) -> bool {
+        let origin = if self.patterned.contains_key(&d) {
+            d
+        } else if let Some(origin) = self.pattern_star_origin(d) {
+            let node = &mut self.d_nodes[d];
+            node.status = super::statuses::worse_d_node_status(node.status, s);
+            origin
+        } else {
+            return false;
+        };
+        self.d_nodes[origin].status = self.patterned_compute_output_status(origin, s);
+        true
+    }
+
+    /// `DCM2_patterned_dimension_data::pattern_multiplier(a, b)` (slot 22, 0x3801e0) of the PATTERNED d node
+    /// `origin`: the cached multiplier m (+144), because the manager globals byte +146 is 0. O(1).
+    ///
+    /// The result is m if `(a, b)` are the geometries of the two ends (+32, +40), −m for the opposite sequence, and 0
+    /// for each other pair. The original then writes the internal warning "Pattern multiplier on unknown
+    /// geometries", which makes no callback.
+    #[must_use]
+    pub fn signed_pattern_multiplier(&self, origin: Id<DNode>, a: Id<GNode>, b: Id<GNode>) -> i32 {
+        let m = self.patterned_d(origin).map_or(0, |data| data.multiplier);
+        let [h1, h2] = self.d_nodes[origin].bonds;
+        let (g1, g2) = (self.bonds[h1].g_node, self.bonds[h2].g_node);
+        if (a, b) == (g1, g2) {
+            m
+        } else if (a, b) == (g2, g1) {
+            m.wrapping_neg()
+        } else {
+            0
+        }
     }
 
     /// The stop of `stop_at_override` for a star d node of a pattern star (the type 42), with the table
@@ -800,5 +865,65 @@ mod tests {
         assert_eq!(node.dimension.map(|x| x.root(1)), Some(1));
         let view = s.bond_globals().view;
         assert_eq!(s.bond_geometry(g[3]).direction(&view), d3u::geom::Vec2::new(1.0, 0.0));
+    }
+
+    #[test]
+    fn the_point_moves_to_its_partner_plus_m_steps_and_the_sign_follows_the_order() {
+        let (mut s, g, d) = patterned();
+        s.prepare_patterned_for_resolve(d, true);
+        assert_eq!(s.signed_pattern_multiplier(d, g[1], g[2]), 2);
+        assert_eq!(s.signed_pattern_multiplier(d, g[2], g[1]), -2);
+        assert_eq!(s.signed_pattern_multiplier(d, g[1], g[3]), 0, "an unknown pair");
+        s.geometry_mut(g[3]).pattern.as_mut().expect("the pattern data").value = 1.5;
+        let ds = s.star_d_nodes(s.d_nodes[d].star.expect("the star"));
+        let (b, _) = s.load_into_bond(s.d_nodes[ds[1]].bonds[0], true);
+        assert_eq!(b.pattern_multiplier, 2);
+        let mut t = crate::model::transform::Transform2d::IDENTITY;
+        assert_eq!(
+            crate::construct::three_ended::compute_pattern_star(&b, &mut t),
+            crate::model::status::TStatus::Exact
+        );
+        assert_eq!(t.apply(d3u::geom::Vec2::new(3.25, 0.5)), d3u::geom::Vec2::new(3.0, 0.0));
+        let view = s.bond_globals().view;
+        assert_eq!(s.bond_geometry(g[3]).pattern_value(&view), 1.5);
+    }
+
+    #[test]
+    fn the_status_of_a_pattern_d_node_goes_also_to_the_patterned_d_node() {
+        let (mut s, _, d) = patterned();
+        s.prepare_patterned_for_resolve(d, true);
+        let d1 = s.star_d_nodes(s.d_nodes[d].star.expect("the star"))[0];
+        s.d_nodes[d].status = 0;
+        assert!(s.set_pattern_output_status(d1, 11));
+        assert_eq!(s.d_nodes[d1].status, 11);
+        assert_eq!(s.d_nodes[d].status, s.patterned_compute_output_status(d, 11));
+        let main = s.main;
+        let pattern = s.d_nodes[d].extra[0].expect("the pattern node");
+        s.initialise_g_node(main, pattern);
+        let parallel = s.d_lists[s.partitions[main].system_dimensions]
+            .head()
+            .expect("the internal PARALLEL");
+        assert!(!s.set_pattern_output_status(parallel, 11), "a plain d node");
+    }
+
+    #[test]
+    fn the_step_of_the_r_node_goes_into_the_value_of_a_resolved_pattern_node() {
+        let (mut s, g, _) = patterned();
+        s.app.dimensions.insert(21, (DType::PatternValue, 1.5));
+        let r = s.add_r(AppPtr::from_addr(21), g[3]).expect("the step");
+        assert_eq!(s.apply_pattern_internal(g[3]), crate::model::status::TStatus::Exact);
+        assert_eq!(s.pattern_value(g[3], true), 0.0, "an r node that is not resolved");
+        s.globals.apply_state = crate::model::view::ApplyState(5);
+        let k = crate::system::edit::status_slot(s.globals.apply_state.0);
+        s.r_nodes[r].s_status[k] = crate::system::resolve::RESOLVED;
+        s.apply_pattern_internal(g[3]);
+        assert_eq!(s.pattern_value(g[3], true), 1.5);
+        let args = crate::compute::ComputeArgs {
+            normal_pass: true,
+            transform_propagation: false,
+            incremental: false,
+            status_only: false,
+        };
+        assert!(s.pattern_node_compute(g[3], &args), "a node that is not resolved");
     }
 }

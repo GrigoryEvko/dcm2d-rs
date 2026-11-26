@@ -217,6 +217,151 @@ impl<F: Application> System<F> {
         }
     }
 
+    /// `DCM2_pattern_node::compute(args)` (slot 185, 0x79def0). The result is `true` for a success. O(b) in the
+    /// supports.
+    ///
+    /// 1. Slot 187 (`restore_subgraphs`): no d node of the slice has a helper object.
+    /// 2. A node that is not `RESOLVED`, a fixed or frozen node (+140 ≤ 1), or the root −1 gives `true`.
+    /// 3. Slot 188 (`apply_internal`, 0x79f6e0): refer to [`Self::apply_pattern_internal`]. The result 0 gives
+    ///    `false`.
+    /// 4. `the_internal_compute_method(args byte 1, null)`: [`TStatus::Failed`] gives `false`.
+    /// 5. Slot 186 (`restore_graph`), then the transform of the geometry (`DCM2_geometry::transform`, 0x5b4480).
+    ///    With the incremental byte (2) and a transform that is not an offset identity, `mark_incremental`.
+    ///
+    /// The function writes no t status, and the byte 3 (`status_only`) has no effect.
+    ///
+    /// # Panics
+    ///
+    /// For `mark_incremental` (task K.5).
+    pub(crate) fn pattern_node_compute(&mut self, g: Id<GNode>, args: &crate::compute::ComputeArgs) -> bool {
+        use crate::model::status::TStatus;
+        let node = &self.g_nodes[g];
+        if self.s_status(g) != crate::system::resolve::RESOLVED || node.fixed.0 as u32 <= 1 || node.root_number == -1 {
+            return true;
+        }
+        if self.apply_pattern_internal(g) == TStatus::Failed {
+            return false;
+        }
+        if self.the_internal_compute_method(g, args.transform_propagation) == TStatus::Failed {
+            return false;
+        }
+        self.restore_graph(g);
+        if args.incremental {
+            let r = self.globals.resolutions;
+            let t = self
+                .geometry(g)
+                .slots
+                .read(self.globals.apply_state, r.angular, r.relative);
+            assert!(
+                t.am_i_offset_identity(r.relative, r.angular),
+                "mark_incremental of a pattern node (0x79def0) comes with task K.5"
+            );
+        }
+        true
+    }
+
+    /// `DCM2_pattern_node::apply_internal()` (slot 188, 0x79f6e0). O(1).
+    ///
+    /// A node with no radius bond list (+176), or with an active count that is not 1, gives the status 2. A step r
+    /// node that is not `RESOLVED` also gives 2. Else slot 158 of the r node (`DCM2_r_node::effective_value`,
+    /// 0x93e070) gives the value v, and `then_offset_1(v − pattern_value(true), false)` moves the value of the pattern.
+    /// The result is slot 96 of the r node (`DCM2_v_node::value_t_status`, 0xb856d0): 2 for an r node with no
+    /// variable (+128).
+    pub(crate) fn apply_pattern_internal(&mut self, g: Id<GNode>) -> crate::model::status::TStatus {
+        use crate::model::status::TStatus;
+        let node = &self.g_nodes[g];
+        let Some(list) = node.radius_bonds else {
+            return TStatus::Exact;
+        };
+        if node.radius_bond_counts.0[0] != 1 {
+            return TStatus::Exact;
+        }
+        let head = self.radius_bond_lists[list]
+            .head()
+            .expect("a radius bond list with an active count has a head");
+        let r = self.radius_bonds[head].r_node;
+        let k = crate::system::edit::status_slot(self.globals.apply_state.0);
+        if self.r_nodes[r].s_status[k] != crate::system::resolve::RESOLVED {
+            return TStatus::Exact;
+        }
+        let value = self.r_nodes[r].data.value();
+        let delta = value - self.pattern_value(g, true);
+        self.then_offset_1(g, delta);
+        TStatus::Exact
+    }
+
+    /// `DCM2_pattern_node::update_internal_geometry()` (slot 204, 0x79d9a0). `output_all_transforms` (0x634db0)
+    /// calls it before the state becomes 0. O(1).
+    ///
+    /// 1. With bit 0 of +492 and an application value (slot 105): `pattern_set_app_supplies_value(false)` (slot 106).
+    /// 2. Slot 42 of the geometry (`update_system_geometry`): if the application does not supply the value, the value
+    ///    (+392) becomes `pattern_value(true)`. Then the axis (+408) becomes the direction of the present view
+    ///    (`DCM2_linear_pattern`, 0x5ba1f0, normalised if the g2 globals byte +26 is 0, which the port takes as 0)
+    ///    or `pattern_centre(true)` (`DCM2_circular_pattern`, 0x5b8fb0).
+    pub(crate) fn update_pattern_internal_geometry(&mut self, g: Id<GNode>) {
+        if self.g_nodes[g].flags_492 & 1 != 0 {
+            self.geometry_mut(g)
+                .pattern
+                .as_mut()
+                .expect("a pattern geometry")
+                .app_supplies = false;
+        }
+        let view = self.bond_globals().view;
+        let geometry = self.bond_geometry(g);
+        let value = self.pattern_value(g, true);
+        let axis = if geometry.kind == GeometryKind::LINEAR_PATTERN {
+            geometry.pattern_direction(&view, true, true)
+        } else {
+            geometry.value(&view)
+        };
+        let data = self.geometry_mut(g).pattern.as_mut().expect("a pattern geometry");
+        if !data.app_supplies {
+            data.value = value;
+        }
+        data.axis = axis;
+    }
+
+    /// `DCM2_g_node_list::output_pattern_values()` (0x729db0) on the unknown (+56), the resolved (+72), and the
+    /// unresolved (+80) list of `p`, each from its head: the callback `pattern_value_update` (frustum slot 440).
+    /// O(n).
+    ///
+    /// A node that is not a geometry, a system node (slot 55), and a node with no application pointer give nothing.
+    /// For a pattern node (the types 16 and 17): if the application does not supply the value, the callback gets
+    /// `sense · pattern_value(false)`, with the sense of slot 96 (1 for a linear pattern, +424 for a circular
+    /// pattern). With a value of the application, the callback comes only if the offset 1 of the transform of the
+    /// last state is not zero to the tolerance.
+    ///
+    /// # Panics
+    ///
+    /// For a value of the application, and for a 2D pattern (type 25): task B.4. No node of the port has a member
+    /// list (slot 26).
+    pub(crate) fn output_all_pattern_values(&mut self, p: crate::model::arena::Id<crate::system::Partition>) {
+        let partition = &self.partitions[p];
+        let lists = [partition.unknown, partition.resolved, partition.unresolved];
+        for list in lists {
+            for g in crate::model::list::nodes_of(&self.g_nodes, &self.g_lists, list) {
+                let geometry = self.geometry(g);
+                let Some(data) = geometry.pattern else {
+                    continue;
+                };
+                if geometry.is_not_geometry() || self.geometry_internal(g) || geometry.app.is_null() {
+                    continue;
+                }
+                assert!(
+                    !data.app_supplies,
+                    "output_pattern_values (0x729db0) with a value of the application comes with task B.4"
+                );
+                let sense = if geometry.kind == GeometryKind::CIRCULAR_PATTERN {
+                    data.int_424
+                } else {
+                    1
+                };
+                let app = geometry.app;
+                self.app.pattern_value_update(app, f64::from(sense) * data.value);
+            }
+        }
+    }
+
     /// `DCM2_pattern_node::jiggle(jiggler, size, rotate)` (slot 244, 0x79f570): the value before the jiggle, then
     /// `DCM2_gm_jiggle` with the factor of the jiggler and `zero_offsets` false, then the jiggler counts one more. The
     /// result is always `true`: the function does not test the fixed state. O(1).
@@ -370,6 +515,19 @@ mod tests {
             (geometry.int_424, geometry.word_428, geometry.axis),
             (1, 0, Vec2::new(1.0, 2.0))
         );
+    }
+
+    #[test]
+    fn the_output_writes_the_value_of_the_state_and_sends_it_to_the_application() {
+        let (mut s, node) = pattern(true);
+        s.globals.apply_state = JIGGLED;
+        s.then_offset_1(node, 0.5);
+        s.update_pattern_internal_geometry(node);
+        assert_eq!(s.geometry(node).pattern.map(|data| data.value), Some(2.0));
+        let main = s.main;
+        let _ = s.app.take_log();
+        s.output_all_pattern_values(main);
+        assert_eq!(s.app.take_log(), ["pattern_value_update(10, 2)"]);
     }
 
     #[test]

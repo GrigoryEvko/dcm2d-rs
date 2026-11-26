@@ -75,12 +75,70 @@ impl GeometrySolver {
 pub fn compute_from_one_three_ended(b: &BondData, t: &mut Transform2d) -> TStatus {
     match (b.kind.0, b.gm_type_f().0) {
         (41, 0 | 2 | 12) => t_l_pp_symmetry(b, t),
+        (42, _) => compute_pattern_star(b, t),
         (kind, partner) => not_ported(
             &format!("compute_from_one_three_ended of the type {kind} with the partner type {partner}"),
             0x58_df90,
             "B.4",
         ),
     }
+}
+
+/// The case 42 (a bond of a pattern star) of `compute_from_one_three_ended` (0x58df90). O(1).
+///
+/// - The geometry that moves (+140) is a linear pattern (16): `DCM2_t_t_pp` or `DCM2_t_t_ll` (not ported).
+/// - A circular pattern (17): the `DCM2_t_oc_*` and `DCM2_t_o_*` families (not ported).
+/// - Else (an end of the star) the type of the third end (+48) selects the family: a linear pattern gives
+///   [`t_p_p_lpattern`] for the types 0, 2, and 12 that move, and a circular pattern gives `DCM2_t_p_p_cpattern`
+///   (0x7bbb90, not ported). The other types are not ported.
+///
+/// # Panics
+///
+/// For the functions that are not ported (task B.4), and if the bond has no third end.
+pub fn compute_pattern_star(b: &BondData, t: &mut Transform2d) -> TStatus {
+    let third = b
+        .third
+        .expect("compute_from_one_three_ended (0x58df90) of the type 42 needs a third end")
+        .kind
+        .0;
+    match (b.moving_kind.0, third) {
+        (16, _) => not_ported("DCM2_t_t_pp of a pattern star", 0x58_df90, "B.4"),
+        (17, _) => not_ported("DCM2_t_o_pp of a pattern star", 0x58_df90, "B.4"),
+        (0 | 2 | 12, 16) => t_p_p_lpattern(b, t),
+        (0 | 2 | 12, 17) => not_ported("DCM2_t_p_p_cpattern", 0x7b_bb90, "B.4"),
+        (moving, _) => not_ported(
+            &format!("the pattern transform of the type {moving} that moves"),
+            0x58_df90,
+            "B.4",
+        ),
+    }
+}
+
+/// `DCM2_t_p_p_lpattern(bond, T)` (0x7b5d60) and `t_p_p_lpattern` (0x7b4a60): move a point (+0) to the partner (+8)
+/// plus m steps of the linear pattern (+48). O(1).
+///
+/// 1. u = slot 172 of the pattern (`direction(true, true)`), and m = slot 22 of the dimension data
+///    ([`BondData::pattern_multiplier`]). The result is [`TStatus::Failed`] if m is 0.
+/// 2. v = `pattern_value(true)`. The step is `(u·v)·m` (`D3U_vec2::operator*` two times).
+/// 3. T gets the translation `(partner + step) − point` (`then_translate`), with `gm_value_f` and `gm_value`. The
+///    result is [`TStatus::Exact`].
+///
+/// # Panics
+///
+/// If the bond has no third end.
+pub fn t_p_p_lpattern(b: &BondData, t: &mut Transform2d) -> TStatus {
+    let view = b.globals.view;
+    let pattern = b.third.expect("DCM2_t_p_p_lpattern (0x7b5d60) needs a third end");
+    let u = pattern.direction(&view);
+    let m = b.pattern_multiplier;
+    if m == 0 {
+        return TStatus::Failed;
+    }
+    let v = pattern.pattern_value(&view);
+    let step = (u * v) * f64::from(m);
+    let target = b.gm_value_f() + step;
+    t.then_translate(target - b.gm_value());
+    TStatus::Exact
 }
 
 /// `DCM2_t_l_pp_symmetry(bond, T)` (0xadc060): move the axis line (+0) so that the partner (+8) and the third end

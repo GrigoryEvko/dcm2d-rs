@@ -364,7 +364,9 @@ impl<F: Application> System<F> {
             ic: self.n_internal_constraints(g),
             ..ResolvingUtil::default()
         };
-        if kind.0 > 21 {
+        // A pattern node (the types 16 and 17) is not in the masks 0x3C0070 and 0x1005, and it is not a line:
+        // `count_active` returns after the V counts (decompiled lines 203 to 207).
+        if kind.0 > 21 || matches!(kind.0, 16 | 17) {
             return u;
         }
         // V counts first: the bonds with a variable (d +128) or an internal equal dimension (d +288), and the radius
