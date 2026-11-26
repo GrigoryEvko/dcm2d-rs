@@ -10,7 +10,7 @@
 //! These steps make the between-fixed d nodes: a d node in the target list for each relation between two fixed
 //! geometries. Each d node has bit 2 at +296, and a bond at the head of the bond list of each of its two g nodes. The
 //! d nodes do not go into the origins of a g node, thus they get no partition number. But the flood fill of
-//! `partition()` follows their bonds, thus they join the groups of their g nodes.
+//! `partition()` follows their bonds, thus their two g nodes go into one group.
 //!
 //! The port does each list operation of the original: `ph` is slot 20 or 160 with no position (an insert at the
 //! head), and `bulk` is `DCM2_node_list::move_to_list` (0x730b20, the target becomes reverse(source) ++ target).
@@ -597,10 +597,11 @@ impl<F: Application> System<F> {
     /// of the bond list of its g node, and adds 1 to the two counters of the list.
     ///
     /// `make_constraint` then calls slot 39 (`just_constructed`, 0x412f50), which writes the property bits (+284).
-    /// Bit 1 of them (a CONCENTRIC) joins the concentric classes of `prune_equivalent`. Then
-    /// `initialise(0, true, false)` (slot 51, 0x414740): the flag word +296 starts at 0 and gets the bits 0x1
-    /// and 0x100 of the rules of `set_identity` and of the types 0, 2, and 43. Slot 52 (`activate`) writes the rows
-    /// (+248), the status `UNRESOLVED`, and `count_dimension` on the global data of the partition of D. Then the
+    /// With bit 1 of them (a CONCENTRIC), the two g nodes get one concentric class in `prune_equivalent`.
+    ///
+    /// Then `initialise(0, true, false)` (slot 51, 0x414740). The flag word +296 starts at 0. It gets the bits 0x1
+    /// and 0x100 of `set_identity` and of the types 0, 2, and 43. Slot 52 (`activate`) writes the rows (+248) and
+    /// the status `UNRESOLVED`. It also calls `count_dimension` on the global data of the partition of D. Then the
     /// caller sets bit 2 (the value 2) of +296. Slot 258 (`set_alignment`) acts only on the types 4, 5, 7, and 9,
     /// and a tangent with no application pointer does not change.
     ///

@@ -513,8 +513,8 @@ fn prune_overconstrained_keeps_a_concentric_active_and_the_reset_erases_it() {
         [(ConstraintKind::CONCENTRIC, 0x102, 2, [false, false])]
     );
     assert_eq!(bond_counts(&s), [2, 2, 1, 1]);
-    // The concentric class (+152) joins the circle 1 and the point 2. Thus they come together in one bucket. The test
-    // has no `order_dcm`, thus the free points keep the order of `partition()`.
+    // The circle 1 and the point 2 get one concentric class (+152), thus they go into one bucket. The test has no
+    // `order_dcm`, thus the free points keep the order of `partition()`.
     let class = |s: &System<TestApp>, a: usize| {
         s.g_nodes
             .iter()

@@ -416,7 +416,7 @@ impl<F: Application> System<F> {
     ///
     /// The node gets the flag and the class c. Then, for each active bond from the head: the partner of an identity
     /// gets c if the node is not a line. The partner of a between-fixed PARALLEL gets c, and the partner of a
-    /// between-fixed PERPENDICULAR gets −c. A partner that has the class or the flag already does not change. At
+    /// between-fixed PERPENDICULAR gets −c. A partner with the class or with the flag does not change. At
     /// the end the node loses the flag, thus the flag marks only the nodes of the path. The caller makes sure that
     /// the node has no flag and not the class c.
     fn parallel_unbreakable_class(&mut self, g: Id<GNode>, c: i32, flagged: &mut HashSet<Id<GNode>>) {

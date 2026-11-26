@@ -290,9 +290,11 @@ fn probe(oracle: &Oracle, functions: &PartitionSteps, file: &str, solve: usize, 
 ///
 /// In `o4_angle_lines`, the lists agree ([2, 3, 4, 1]), and the two libraries make the passive coincident between
 /// the fixed line 1 and the fixed point 4. But the original also makes the application coincident 13 between them
-/// passive before that bond. The cause is `passify_unusable_dimensions` (0x6305b0) of `pre_process_bf_bonds`
-/// (0x6327b0) in `pre_process_constraints`: case 1 of slot 276 gives the status `BETWEEN_FIXD`, and
-/// `prune_with_t_nodes` makes the d node passive. The port does not have that step (open item of task L.3).
+/// passive before that bond. Interpretation: `passify_unusable_dimensions` (0x6305b0) of `pre_process_bf_bonds`
+/// (0x6327b0) in `pre_process_constraints`, with the result of slot 276 (`constraint_solvability_state`, 0x3ffe90).
+/// Case 1 makes the d node passive at once (`prune_with_t_nodes`). Case 2 sets bit 2 of +296, and then
+/// `post_process_bf_bonds` (0x643b50) of `prune_overconstrained` makes it passive. The two give this bond order. The
+/// port has neither step (open item of task L.3).
 const CASES: &[Case] = &[
     ("r5b_line_angle", 4, &EVALUATE, [None, None]),
     ("r5b_point_on_line", 5, &EVALUATE, [None, None]),
@@ -301,6 +303,7 @@ const CASES: &[Case] = &[
     ("r5b_point_defined", 4, &PRE_RESOLVE, [None, None]),
     ("k3b_point_on_fixed_circle", 4, &PRE_RESOLVE, [None, None]),
     ("k3b_point_at_fixed_centre", 4, &PRE_RESOLVE, [None, None]),
+    ("k3b_point_at_fixed_centre", 4, &RE_EVALUATE, [None, None]),
     ("k3b_tangent_circles", 4, &PRE_RESOLVE, [None, None]),
     ("o4_angle_lines", 4, &PRE_RESOLVE, [None, Some("PrepareForResolve")]),
 ];
