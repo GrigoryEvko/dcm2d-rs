@@ -1,0 +1,324 @@
+//! The Rust form of the callbacks that a first solve needs.
+//!
+//! A first solve is a model with points, lines, circles, and one distance. The traits of this
+//! module hold the callbacks of that solve, the status callbacks, and the control callbacks.
+//! The other groups of [`crate::groups::Group`] have no trait at this time.
+//!
+//! Rules of the traits:
+//!
+//! - A method has a body only if the default function of the original library is a constant
+//!   or has no effect. The documentation of the method gives the address of that function.
+//! - An output pointer of the C callback becomes the return value of the method.
+//! - The receiver is `&self`. The library can call the callbacks from tasks of
+//!   `run_multiple_tasks` (refer to [`Control::run_multiple_tasks`]). Thus an application keeps
+//!   its changed state behind a lock.
+//!
+//! The library does not read the C result of 62 callbacks (measured on Linux and Windows:
+//! no read of `eax`, `rax`, or `xmm0` after the call). These methods return `()`.
+
+use core::ffi::{CStr, c_void};
+
+use dcm_types::enums::{
+    DNodeStatus, DType, DebugMessageType, FOutcome, GNodeStatus, GType, NodeType, SatisfiedStatus, TaskOutcome,
+};
+
+/// An application pointer: the value that identifies an object of the application.
+///
+/// The library gives the value back to the application and writes it to the journal with
+/// `%p` (`operator<<(D3U_journal&, void const*)`, 0xb6c5d0). The library does not read the
+/// memory at the pointer (interpretation: no frustum method reads it).
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub struct AppPtr(usize);
+
+impl AppPtr {
+    /// The null application pointer. The journal writes it as `NULL`.
+    pub const NULL: Self = Self(0);
+
+    /// Make an application pointer from a C pointer.
+    #[must_use]
+    pub fn from_raw(ptr: *mut c_void) -> Self {
+        Self(ptr.expose_provenance())
+    }
+
+    /// Return the C pointer of this application pointer.
+    #[must_use]
+    pub fn as_raw(self) -> *mut c_void {
+        core::ptr::with_exposed_provenance_mut(self.0)
+    }
+
+    /// Return true if this is the null pointer.
+    #[must_use]
+    pub const fn is_null(self) -> bool {
+        self.0 == 0
+    }
+}
+
+/// The library reads one geometry: group [`crate::groups::Group::GeometryRead`].
+///
+/// The original has no default for these callbacks. If a field is null, the method of
+/// `DCM2_application_frustum` sends "unregistered frustum function" to
+/// `integration_debug_message` and then calls the null field.
+pub trait GeometryRead {
+    /// Return the type of a geometry. Field `g_identify`, method 0x541330.
+    /// `DCM2_idimension_system::add_g` calls it through `DCM2_frustum_geometry_type` (0x5b3810).
+    fn g_identify(&self, g: AppPtr) -> GType;
+
+    /// Return the position of a point. Field `point_point`, method 0x5414a0.
+    /// The journal writes the two output values with `vector2` after the call.
+    fn point_point(&self, g: AppPtr) -> [f64; 2];
+
+    /// Return a point on a line. Field `line_point`, method 0x541610.
+    fn line_point(&self, g: AppPtr) -> [f64; 2];
+
+    /// Return the direction of a line. Field `line_direction`, method 0x541780.
+    fn line_direction(&self, g: AppPtr) -> [f64; 2];
+
+    /// Return the centre of a circle. Field `circle_center`, method 0x5418f0.
+    fn circle_center(&self, g: AppPtr) -> [f64; 2];
+
+    /// Return the radius of a circle. Field `circle_radius`, method 0x541a60.
+    /// The library reads the result from `xmm0`.
+    fn circle_radius(&self, g: AppPtr) -> f64;
+}
+
+/// The library reads one dimension: group [`crate::groups::Group::DimensionRead`].
+pub trait DimensionRead {
+    /// Return the type of a dimension. Field `dimension_type`, method 0x542bb0.
+    /// `add_d` and `add_r` call it through `DCM2_frustum_dimension_type` (0x383700).
+    fn dimension_type(&self, d: AppPtr) -> DType;
+
+    /// Return the value of a dimension. Field `dimension_value`, method 0x542eb0.
+    /// `DCM2_dimension_data::value` calls it through the wrapper 0x55e390.
+    fn dimension_value(&self, d: AppPtr) -> f64;
+
+    /// Return the help point of a dimension on a geometry, or `None` for `DCM_FALSE`.
+    /// Field `dimension_point`, method 0x5434b0. The original has no default.
+    ///
+    /// The C callback writes the point and returns a 32-bit `DCM_logical` (journal writer
+    /// `DCU_boolean`). The internal overload 0x5411e0 gives the argument order: the dimension,
+    /// then the geometry. `DCM2_encode_help_points` (0x383710, called by
+    /// `DCM2_d_node::make_dimension_data`) asks for a help point only if the type of a geometry
+    /// is in the bit mask 0x3C107C. The circle is in that mask if the internal type numbers
+    /// are the numbers of `DCM_g_type` (interpretation). If the library must have a point and
+    /// gets `None`, it sends "dimension_point should return DCM_TRUE and a position" to
+    /// `integration_debug_message` (`DCM2_dimension_data::frustum_dimension_point`, 0x3860c0).
+    fn dimension_point(&self, d: AppPtr, g: AppPtr) -> Option<[f64; 2]>;
+}
+
+/// The library moves a geometry: group [`crate::groups::Group::GeometryOutput`].
+///
+/// `DCM2_gm_apply_transform` (0x5c1e40) calls the two methods after an evaluation. The option
+/// `FVTK_FRUSTUM_MODE` (key 1038200) stops each output call of the original.
+pub trait GeometryOutput {
+    /// Move a geometry with a 3 by 3 transform. Field `transform`, method 0x54d180.
+    /// The library does not read the C result.
+    fn transform(&self, g: AppPtr, matrix: &[[f64; 3]; 3]);
+
+    /// Give a circle its new radius. Field `set_radius`, method 0x54c7c0.
+    /// The library does not read the C result.
+    fn set_radius(&self, g: AppPtr, radius: f64);
+}
+
+/// The library tells the application a new status: group
+/// [`crate::groups::Group::StatusOutput`].
+///
+/// Each default function of the original has no effect. After an evaluation,
+/// `App_outputter::execute` (0x634fe0) calls these functions for one partition, in this order
+/// (measured):
+///
+/// 1. `DCM2_notify_inversions_to_application` for each geometry
+/// 2. `DCM2_d_node_list::output_help_points` for two lists of dimensions
+/// 3. `DCM2_idimension_system::output_all_transforms`
+/// 4. `DCM2_idimension_system::output_all_g_statuses`
+/// 5. `output_status` of the lists of dimensions, radius nodes, and equations
+/// 6. `output_pattern_values` and `output_winding_angles`
+/// 7. `DCM2_high_level_pgm_d_node_list::output_status`.
+///
+/// The callbacks that each step makes come from the function names (interpretation): step 1
+/// gives the inversions, step 3 the transforms, steps 4, 5, and 7 the statuses. Virtual calls
+/// connect each step to its callbacks, and this study did not follow them.
+///
+/// Other sources of status calls (measured callers): `fix`, `freeze`, and `propagate_changed`
+/// of the nodes. The satisfied statuses come from `DCM2_d_node::output_satisfied_status`, not
+/// from `App_outputter`.
+///
+/// The library can run the partitions as parallel tasks (refer to
+/// [`Control::run_multiple_tasks`]). Then the order between two partitions is not known.
+///
+/// The name `old` for the first status and `new` for the second status is an interpretation.
+pub trait StatusOutput {
+    /// A geometry has a new status. Field `g_status`, default 0x540fe0.
+    ///
+    /// If the status-version option (key 10060) is 0 thru 2, the wrapper 0x55ffc0 changes the
+    /// statuses 6 thru 8 to `G_NOT_CONSISTENT` before the call.
+    fn g_status(&self, old: GNodeStatus, new: GNodeStatus, g: AppPtr) {
+        let _ = (old, new, g);
+    }
+
+    /// A geometry has a new underdefined mask. Field `new_underdefined_status`, default 0x540ff0.
+    /// The journal writes the two values with `uds_mask`.
+    fn new_underdefined_status(&self, old: i32, new: i32, g: AppPtr) {
+        let _ = (old, new, g);
+    }
+
+    /// A variable has a new status. Field `v_status`, default 0x541240.
+    fn v_status(&self, old: GNodeStatus, new: GNodeStatus, v: AppPtr) {
+        let _ = (old, new, v);
+    }
+
+    /// A parameter node has a new status. Field `p_status`, default 0x541110.
+    fn p_status(&self, old: GNodeStatus, new: GNodeStatus, p: AppPtr) {
+        let _ = (old, new, p);
+    }
+
+    /// A dimension has a new status. Field `d_status`, default 0x541250.
+    fn d_status(&self, old: DNodeStatus, new: DNodeStatus, d: AppPtr) {
+        let _ = (old, new, d);
+    }
+
+    /// An equation has a new status. Field `e_status`, default 0x541260.
+    fn e_status(&self, old: DNodeStatus, new: DNodeStatus, e: AppPtr) {
+        let _ = (old, new, e);
+    }
+
+    /// The result of a satisfied check of a dimension. Field `d_satisfied_status`,
+    /// default 0x541000. The satisfied mode of the output blocker stops this call.
+    fn d_satisfied_status(&self, status: SatisfiedStatus, d: AppPtr) {
+        let _ = (status, d);
+    }
+
+    /// The result of a satisfied check of a radius node. Field `r_satisfied_status`,
+    /// default 0x5412e0.
+    fn r_satisfied_status(&self, status: SatisfiedStatus, r: AppPtr) {
+        let _ = (status, r);
+    }
+
+    /// The result of a satisfied check of an equation. Field `e_satisfied_status`,
+    /// default 0x541100.
+    fn e_satisfied_status(&self, status: SatisfiedStatus, e: AppPtr) {
+        let _ = (status, e);
+    }
+
+    /// A circle is inverted. Field `circle_inverted`, default 0x541320.
+    fn circle_inverted(&self, g: AppPtr) {
+        let _ = g;
+    }
+
+    /// A circle became inverted in the last evaluation. Field `circle_just_inverted`,
+    /// default 0x541150.
+    fn circle_just_inverted(&self, g: AppPtr) {
+        let _ = g;
+    }
+
+    /// A spline has a new status. Field `spline_status`, default 0x541300.
+    fn spline_status(&self, g: AppPtr) {
+        let _ = g;
+    }
+}
+
+/// A set of tasks that the application can run in parallel.
+///
+/// The C form is the `void *` argument of `DCM_run_multiple_tasks`. The application runs each
+/// task with `DCM_run_single_task(tasks, index)` (`dimension_system::run_single_task`,
+/// 0x3abc20). `DCM2_task_manager::call_frustum` (0xaeb470) makes the call.
+pub trait TaskSet: Sync {
+    /// Return the number of tasks.
+    fn count(&self) -> usize;
+
+    /// Run the task with this index, from 0 to `count() - 1`.
+    fn run(&self, index: usize) -> TaskOutcome;
+}
+
+/// Abort tests, erase notices, tasks, and debug messages: group
+/// [`crate::groups::Group::Control`].
+pub trait Control {
+    /// Return true to stop the current operation. Field `abort_dcm`, method 0x547960,
+    /// default 0x5412a0 (returns `DCM_FALSE`).
+    ///
+    /// The argument is the application pointer of the dimension system. The library reads a
+    /// 32-bit result and journals it with `DCU_boolean`. `DCM2_user_abort` (0x55b210) calls it.
+    fn abort_dcm(&self, ds: AppPtr) -> bool {
+        let _ = ds;
+        false
+    }
+
+    /// Return true to stop the current operation. Field `abort`, method 0x547bc0,
+    /// default 0x541010 (returns `DCM_FALSE`). The C callback has no argument.
+    fn abort(&self) -> bool {
+        false
+    }
+
+    /// The library erased a node. Field `erased_node`, method 0x54b200, default 0x5410c0.
+    ///
+    /// `DCM2_high_frustum_wrapper::erased_node` (0x61d530 thru 0x61d940) makes the call, one
+    /// overload for each node type. This study did not find what the second pointer identifies.
+    fn erased_node(&self, kind: NodeType, node: AppPtr, second: AppPtr) {
+        let _ = (kind, node, second);
+    }
+
+    /// Run all tasks of a set, possibly in parallel. Field `run_multiple_tasks`,
+    /// method 0x54b850.
+    ///
+    /// The default of the original is `singlethread_run_multiple_tasks` (0x5410e0). It returns
+    /// `DCM_F_OUTCOME_NOT_REGISTERED` and runs no task. For that result and for
+    /// `DCM_F_OUTCOME_NOT_IMPLEMENTED`, the library runs the tasks itself, one after the other
+    /// (`DCM2_idim_sys_manager::output_data`, 0x69ad10). `call_frustum` changes a result of 4
+    /// or more to `DCM_F_OUTCOME_NOT_IMPLEMENTED`.
+    fn run_multiple_tasks(&self, ds: AppPtr, tasks: &dyn TaskSet) -> FOutcome {
+        let _ = (ds, tasks);
+        FOutcome::NotRegistered
+    }
+
+    /// Receive a debug message. Field `integration_debug_message`, method 0x54b3f0,
+    /// default 0x5410d0.
+    ///
+    /// The library sends "unregistered frustum function" here, with the C name of the null
+    /// field as the second text. If this field has the default and `debug_message` does not,
+    /// the library sends the message to `debug_message`.
+    fn integration_debug_message(&self, ds: AppPtr, kind: DebugMessageType, text1: &CStr, text2: &CStr) {
+        let _ = (ds, kind, text1, text2);
+    }
+
+    /// Receive a debug message without the dimension system. Field `debug_message`,
+    /// method 0x54b660, default 0x5410f0.
+    fn debug_message(&self, kind: DebugMessageType, text1: &CStr, text2: &CStr) {
+        let _ = (kind, text1, text2);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct Quiet;
+    impl StatusOutput for Quiet {}
+    impl Control for Quiet {}
+
+    #[test]
+    fn app_ptr_round_trip() {
+        let mut value = 7_u8;
+        let raw = (&raw mut value).cast::<c_void>();
+        let ptr = AppPtr::from_raw(raw);
+        assert_eq!(ptr.as_raw(), raw);
+        assert!(!ptr.is_null());
+        assert!(AppPtr::NULL.is_null());
+    }
+
+    #[test]
+    fn control_defaults_agree_with_the_original() {
+        let q = Quiet;
+        assert!(!q.abort_dcm(AppPtr::NULL));
+        assert!(!q.abort());
+        struct NoTasks;
+        impl TaskSet for NoTasks {
+            fn count(&self) -> usize {
+                0
+            }
+            fn run(&self, _: usize) -> TaskOutcome {
+                TaskOutcome::Ok
+            }
+        }
+        assert_eq!(q.run_multiple_tasks(AppPtr::NULL, &NoTasks), FOutcome::NotRegistered);
+        q.g_status(GNodeStatus::Unknown, GNodeStatus::WellDefined, AppPtr::NULL);
+    }
+}
