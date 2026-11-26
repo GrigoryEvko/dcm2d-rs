@@ -542,7 +542,7 @@ impl<F: Application> System<F> {
                     _ => false,
                 };
             if start {
-                not_in_slice("the split of DCM2_split_reducible (DCM2_split)", 0x9c_2ea0, "N.3");
+                return self.split_reducible_run(p);
             }
         }
         false
@@ -672,11 +672,12 @@ mod tests {
         let (mut s, _) = angle_lines(&[1, 4]);
         let main = s.main;
         assert!(!s.split_reducible(main, true));
+        // The movable point 3 starts the split. The separation pair of the angle lines comes with task B.5.
         let (mut s, _) = angle_lines(&[1, 3, 4]);
         let text = panic_text(|| {
             s.split_reducible(main, true);
         });
-        assert!(text.contains("0x9c2ea0"), "{text}");
+        assert!(text.contains("of DCM2_split comes with task B.5"), "{text}");
     }
 
     #[test]

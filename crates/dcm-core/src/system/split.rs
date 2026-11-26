@@ -41,12 +41,12 @@
 //! (`DCM2_node::DCM2_node`, 0x730330), as a move without a position does. The pointer g +280 of the original is the
 //! map [`Split::vertex_of`].
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use dcm_frustum::app::Application;
 
-use super::System;
 use super::nodes::{Bond, DNode, FixedState, GNode};
+use super::{Partition, System};
 use crate::model::arena::Id;
 use crate::model::list::nodes_of;
 
@@ -54,6 +54,21 @@ use crate::model::list::nodes_of;
 const SET_TYPE_BITS: u32 = 0x0400_0380;
 /// The type bits of the nodes that are not a geometry: `split_connected_component` (0x9c2310) does not split them.
 const NOT_GEOMETRY_BITS: u32 = 0x0A70_3800;
+/// The geometry type 1: a line.
+const LINE: i32 = 1;
+/// The part of [`RECURSION_BUDGET`] that one level of `get_max_line_set` (0x9b8390) uses.
+const LINE_SET_LEVEL_COST: i32 = 80;
+
+/// The state of one walk of the line set object: the nodes of the path (a `DCM2_flagged_nodes` that the walk pushes
+/// and pops) and the d nodes with the flag of `DCM2_d_node::second_visit` (0x40c360). The first visit of a d node
+/// gives the flag, and the second visit removes it.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct LineSetWalk {
+    /// The nodes of the path, from the start
+    pub path: Vec<Id<GNode>>,
+    /// The d nodes with the flag
+    pub visited: BTreeSet<Id<DNode>>,
+}
 /// The recursion budget of the system (+2672, written 400000 by the partition constructor 0x63f3eb). Each level of
 /// `create_tree` takes 120 from it.
 const RECURSION_BUDGET: i32 = 400_000;
@@ -1021,6 +1036,233 @@ impl<F: Application> System<F> {
         s.reset();
     }
 
+    /// The part of `DCM2_split_reducible` (0x9c2ea0) after its entry test: the three split objects. The result is
+    /// `true` if the split changes the plan. O(n·(n + e)) in the nodes and the bonds.
+    ///
+    /// 1. The objects 1 (`DCM2_split_with_angles`) and 2 (`DCM2_split_without_angles`): `split_connected_component`
+    ///    on each fixed node of `unresolved_list` with no flag, from the head. Then each node with no flag gets the
+    ///    inline split of the decompiled lines 493 to 976. Then `reset_flags` of the unresolved, unknown, and
+    ///    unresolvable lists.
+    /// 2. The test of the manager globals dword +132 writes the abort flag only for a forced abort, which the port
+    ///    does not have. Then the user abort test (option 10040): an abort gives `false`.
+    /// 3. The object 3 (`DCM2_split_line_set`): its `split_connected_component` on each fixed node with no flag,
+    ///    then on each node with no flag. Then `reset_flags` of the three lists, and all flags go.
+    /// 4. Each new split node gets slot 369 with the unknown list. A `true` result of a node makes the result `true`.
+    ///    The port makes no split node, thus the result is `false`.
+    ///
+    /// The original keeps the new split nodes of each object on stacks (v324 to v335) and gives them to the next
+    /// object. The port makes no split node (`split_off_one_point` and `split_off_two_point` come with task B.5), thus
+    /// these stacks stay empty.
+    ///
+    /// # Panics
+    ///
+    /// For a node with no flag after the first loop of the objects 1 and 2 (the inline split, task B.5), and where
+    /// the splits panic.
+    pub fn split_reducible_run(&mut self, p: Id<Partition>) -> bool {
+        let unresolved = self.partitions[p].unresolved;
+        let mut flags = SplitFlags::default();
+        for kind in [SplitKind::WithAngles, SplitKind::WithoutAngles] {
+            let mut s = Split::new(kind);
+            for g in nodes_of(&self.g_nodes, &self.g_lists, unresolved) {
+                if !flags.contains(g) && self.split_fixed(g) {
+                    self.split_connected_component(&mut s, g, &mut flags);
+                }
+            }
+            let free = nodes_of(&self.g_nodes, &self.g_lists, unresolved)
+                .into_iter()
+                .any(|g| !flags.contains(g));
+            if free {
+                not_ported(
+                    "the inline split of a node with no flag in DCM2_split_reducible (decompiled line 493)",
+                    0x9c_2ea0,
+                );
+            }
+            self.split_reset_flags(p, &mut flags);
+        }
+        if self.user_abort(false) {
+            return false;
+        }
+        let s = Split::new(SplitKind::LineSet);
+        for g in nodes_of(&self.g_nodes, &self.g_lists, unresolved) {
+            if !flags.contains(g) && self.split_fixed(g) {
+                self.split_line_set_component(&s, g, &mut flags);
+            }
+        }
+        for g in nodes_of(&self.g_nodes, &self.g_lists, unresolved) {
+            if !flags.contains(g) {
+                self.split_line_set_component(&s, g, &mut flags);
+            }
+        }
+        self.split_reset_flags(p, &mut flags);
+        flags.stack.clear();
+        false
+    }
+
+    /// `DCM2_split_flagged_g_nodes::reset_flags(list)` (0x9b7d20) on the unresolved, unknown, and unresolvable
+    /// lists: the nodes of the list lose the flag. The other nodes keep it, and each call reverses their sequence on
+    /// the stack. O(n·m).
+    pub fn split_reset_flags(&self, p: Id<Partition>, flags: &mut SplitFlags) {
+        let partition = &self.partitions[p];
+        let lists = [
+            Some(partition.unresolved),
+            Some(partition.unknown),
+            partition.plan.unresolvable,
+        ];
+        for list in lists {
+            let nodes = list.map(|l| nodes_of(&self.g_nodes, &self.g_lists, l));
+            let nodes = nodes.unwrap_or_default();
+            flags.stack.retain(|g| !nodes.contains(g));
+            flags.stack.reverse();
+        }
+    }
+
+    /// `DCM2_split_line_set::split_connected_component(g, flags)` (slot 1 of the object 3, 0x9c25e0): the split of
+    /// the sets of parallel lines in the component of `g`. O(n + e).
+    ///
+    /// 1. A node with no active bond gets the flag and nothing more. A line starts at the partner of its first
+    ///    permitted bond, if that partner is not a line. A line with no permitted bond gets the flag.
+    /// 2. `get_max_line_set` gives m, the highest absolute parallel class (+148) of the lines. With m = 0 the
+    ///    function stops.
+    /// 3. `record_line_sets` counts the lines of each class from −m to m, and keeps the nodes that are not lines and
+    ///    the fixed nodes. With no node that is not a line, the function stops.
+    /// 4. Each class with two lines or more gets the split of `DCM2_split::split_connected_component` with the
+    ///    functions of the line set object.
+    ///
+    /// # Panics
+    ///
+    /// For a class with two lines or more (step 4, task B.5), and where the walks panic.
+    pub fn split_line_set_component(&self, s: &Split, g: Id<GNode>, flags: &mut SplitFlags) {
+        let bonds = self.split_active_bonds(g);
+        if bonds.is_empty() {
+            flags.push(g);
+            return;
+        }
+        let mut start = g;
+        if self.geometry(g).kind.0 == LINE {
+            let first = bonds
+                .iter()
+                .copied()
+                .find(|&h| self.split_d_allowed(s.kind, self.bonds[h].d_node));
+            let Some(h) = first else {
+                flags.push(g);
+                return;
+            };
+            let (_, partner) = self.split_partner(h);
+            if self.geometry(partner).kind.0 != LINE {
+                start = partner;
+            }
+        }
+        let mut walk = LineSetWalk::default();
+        let max = self.split_get_max_line_set(s, start, &mut walk, flags, 0);
+        if max == 0 {
+            return;
+        }
+        let mut counts = vec![0; usize::try_from(2 * max + 1).expect("a class that is not negative")];
+        let mut others = Vec::new();
+        let mut fixed = Vec::new();
+        // The two walks share one `DCM2_flagged_nodes` (v68 of the original), thus the d flags that the first walk
+        // leaves stay for the second walk.
+        self.split_record_line_sets(s, start, max, &mut counts, &mut others, &mut fixed, &mut walk);
+        if others.is_empty() {
+            return;
+        }
+        if counts.iter().any(|&n| n > 1) {
+            not_ported(
+                "the split of a set of parallel lines in DCM2_split_line_set::split_connected_component",
+                0x9c_25e0,
+            );
+        }
+    }
+
+    /// `DCM2_split_line_set::get_max_line_set(g, path, flags)` (0x9b8390): the highest absolute parallel class
+    /// (+148) of the lines that the walk from `g` gets to. Each node of the walk gets the flag of `flags`. O(n + e).
+    ///
+    /// # Panics
+    ///
+    /// When the recursion budget (+2672, 80 for each level) becomes negative (task B.5).
+    pub fn split_get_max_line_set(
+        &self,
+        s: &Split,
+        g: Id<GNode>,
+        walk: &mut LineSetWalk,
+        flags: &mut SplitFlags,
+        depth: i32,
+    ) -> i32 {
+        assert!(
+            RECURSION_BUDGET - (depth + 1) * LINE_SET_LEVEL_COST >= 0,
+            "the stop of get_max_line_set (0x9b8390) at the recursion budget comes with task B.5"
+        );
+        if self.geometry(g).type_bit & SET_TYPE_BITS != 0 {
+            not_ported("get_max_line_set of a set", 0x9b_8390);
+        }
+        walk.path.push(g);
+        flags.push(g);
+        let mut max = if self.geometry(g).kind.0 == LINE {
+            self.g_nodes[g].classes[0].abs()
+        } else {
+            0
+        };
+        // The walk tests each bond at the time of its visit: a deeper level can change the path and the d flags.
+        for h in self.split_active_bonds(g) {
+            if let Some(partner) = self.split_next_partner(s, h, walk) {
+                max = max.max(self.split_get_max_line_set(s, partner, walk, flags, depth + 1));
+            }
+        }
+        walk.path.pop();
+        max
+    }
+
+    /// The test of one bond `h` of the walks of the line set object (see [`Self::split_line_set_bonds`]): the partner
+    /// to visit, or `None`. The test toggles the flag of the d node. O(n) for the path.
+    fn split_next_partner(&self, s: &Split, h: Id<Bond>, walk: &mut LineSetWalk) -> Option<Id<GNode>> {
+        let (_, partner) = self.split_partner(h);
+        let d = self.bonds[h].d_node;
+        if self.s_status(partner) == 11 || !self.split_d_allowed(s.kind, d) {
+            return None;
+        }
+        let second = !walk.visited.insert(d);
+        if second {
+            walk.visited.remove(&d);
+            return None;
+        }
+        (!walk.path.contains(&partner)).then_some(partner)
+    }
+
+    /// `DCM2_split_line_set::record_line_sets(g, counts, m, others, fixed, path)` (0x9b8dd0): the walk from `g` adds
+    /// 1 to the count of the parallel class of each line (the index is the class plus `m`). It puts each fixed node
+    /// on `fixed` and each node that is not a line on `others`, in the sequence of the finish. O(n + e).
+    #[allow(clippy::too_many_arguments)]
+    pub fn split_record_line_sets(
+        &self,
+        s: &Split,
+        g: Id<GNode>,
+        max: i32,
+        counts: &mut [i32],
+        others: &mut Vec<Id<GNode>>,
+        fixed: &mut Vec<Id<GNode>>,
+        walk: &mut LineSetWalk,
+    ) {
+        if self.geometry(g).type_bit & SET_TYPE_BITS != 0 {
+            not_ported("record_line_sets of a set", 0x9b_8dd0);
+        }
+        walk.path.push(g);
+        for h in self.split_active_bonds(g) {
+            if let Some(partner) = self.split_next_partner(s, h, walk) {
+                self.split_record_line_sets(s, partner, max, counts, others, fixed, walk);
+            }
+        }
+        if self.split_fixed(g) {
+            fixed.push(g);
+        }
+        if self.geometry(g).kind.0 == LINE {
+            let index = usize::try_from(self.g_nodes[g].classes[0] + max).expect("a class between −m and m");
+            counts[index] += 1;
+        } else {
+            others.push(g);
+        }
+        walk.path.pop();
+    }
+
     /// The test of `create_tree` (0x9ba830, decompiled lines 332 to 349) that puts the bond `h` on the stack of the
     /// parametric dependees. The types 15 and 24 need the node of `h` to be the dependee. Else a shaping constraint,
     /// or slot 223 (`ted_star_d_node`) with a partner of the types 4 to 6. O(1).
@@ -1041,6 +1283,7 @@ impl<F: Application> System<F> {
 mod tests {
     use super::{Edge, Split, SplitFlags, SplitKind};
     use crate::model::arena::{Arena, Id};
+    use crate::model::list::{move_to_list, nodes_of};
     use crate::system::System;
     use crate::system::nodes::GNode;
     use crate::system::test_app::{Shape, TestApp};
@@ -1173,6 +1416,30 @@ mod tests {
         sys.split_connected_component(&mut s, l1, &mut flags);
         assert!(s.vertices.is_empty() && s.vertex_of.is_empty() && s.component_list.is_empty());
         assert_eq!(flags.stack.len(), 3);
+    }
+
+    #[test]
+    fn the_three_objects_of_the_tangent_circles_give_false_and_change_no_list() {
+        let (mut sys, [l1, c2, _, p4]) = tangent_circles();
+        let main = sys.main;
+        let unresolved = sys.partitions[main].unresolved;
+        for g in [p4, c2, l1] {
+            move_to_list(&mut sys.g_nodes, &mut sys.g_lists, g, Some(unresolved), None);
+        }
+        let before = nodes_of(&sys.g_nodes, &sys.g_lists, unresolved);
+        assert_eq!(before, [l1, c2, p4]);
+        // The line set object starts at the circle (the partner of the first bond of the line). The walk gets to the
+        // three nodes. The circle and the point are not lines, thus `record_line_sets` keeps them.
+        let s = Split::new(SplitKind::LineSet);
+        let mut flags = SplitFlags::default();
+        sys.split_line_set_component(&s, l1, &mut flags);
+        assert_eq!(flags.stack.len(), 3);
+        assert_eq!(flags.stack[0], c2);
+        assert!(flags.contains(l1) && flags.contains(p4));
+        assert!(!sys.split_reducible_run(main));
+        assert_eq!(nodes_of(&sys.g_nodes, &sys.g_lists, unresolved), before);
+        // The full function with its entry test: the circle is movable.
+        assert!(!sys.split_reducible(main, true));
     }
 
     /// A split with the vertices of the numbers `numbers`, each with itself as its two low points.
