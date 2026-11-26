@@ -633,6 +633,8 @@ mod names {
     pub const INITIALISE_STEP_HANDLERS: &str = "_ZN22DCM2_idimension_system24initialise_step_handlersEb";
     /// `DCM2_idimension_system::compute_resolved(bool, bool, bool)`
     pub const COMPUTE_RESOLVED: &str = "_ZN22DCM2_idimension_system16compute_resolvedEbbb";
+    /// `DCM2_idimension_system::pre_process_constraints()`
+    pub const PRE_PROCESS_CONSTRAINTS: &str = "_ZN22DCM2_idimension_system23pre_process_constraintsEv";
 }
 
 /// Typed pointers to the steps of a partition solve of the original. Each step acts on an activepartition and can
@@ -660,6 +662,8 @@ pub struct PartitionSteps {
     initialise_step_handlers: unsafe extern "C" fn(*mut c_void, bool) -> u8,
     /// [`names::COMPUTE_RESOLVED`]
     compute_resolved: unsafe extern "C" fn(*mut c_void, bool, bool, bool) -> u8,
+    /// [`names::PRE_PROCESS_CONSTRAINTS`]
+    pre_process_constraints: unsafe extern "C" fn(*mut c_void),
 }
 
 impl PartitionSteps {
@@ -683,6 +687,7 @@ impl PartitionSteps {
                 reset_for_compute: l.function(names::RESET_FOR_COMPUTE)?,
                 initialise_step_handlers: l.function(names::INITIALISE_STEP_HANDLERS)?,
                 compute_resolved: l.function(names::COMPUTE_RESOLVED)?,
+                pre_process_constraints: l.function(names::PRE_PROCESS_CONSTRAINTS)?,
             })
         }
     }
@@ -749,6 +754,16 @@ impl PartitionSteps {
     pub unsafe fn prepare_for_resolve(&self, p: *mut c_void) -> bool {
         // SAFETY: the caller guarantees the partition and the run.
         unsafe { (self.prepare_for_resolve)(p, 0, std::ptr::null(), false, false) != 0 }
+    }
+
+    /// `DCM2_idimension_system::pre_process_constraints()` (0x644050), step 4 of `prepare_for_resolve`.
+    ///
+    /// # Safety
+    ///
+    /// As [`Self::reset`].
+    pub unsafe fn pre_process_constraints(&self, p: *mut c_void) {
+        // SAFETY: the caller guarantees the partition and the run.
+        unsafe { (self.pre_process_constraints)(p) };
     }
 
     /// `DCM2_idimension_system::resolve_more(global)` (0x64a0a0).

@@ -5,8 +5,8 @@ use dcm_frustum::app::Application;
 
 use crate::model::arena::Id;
 use crate::model::list::nodes_of;
-use crate::system::System;
 use crate::system::nodes::GNode;
+use crate::system::{Partition, System};
 
 /// The bit of +296 of a d node for an identity bond (`set_identity`).
 const D_IDENTITY: u32 = 1;
@@ -35,10 +35,21 @@ impl<F: Application> System<F> {
     /// For an active identity bond with the bit 2 of d +296: the second walk of `prune_identity_class` and
     /// `identity_unbreakable_class` (0x48ca40) are not ported (task K.3).
     pub(super) fn write_identity_classes(&mut self) {
-        let main = self.main;
-        let nodes = nodes_of(&self.g_nodes, &self.g_lists, self.partitions[main].unknown);
+        self.prune_identity(self.main);
+    }
+
+    /// `DCM2_idimension_system::prune_identity()` (0x632cd0) on the partition `p`, with the steps of
+    /// [`Self::write_identity_classes`]. The result is the next class number after the resolved list, or 0 for an
+    /// empty unknown list. `pre_process_constraints` writes it into +2508, which the slice does not read. O(n +
+    /// bonds).
+    ///
+    /// # Panics
+    ///
+    /// As [`Self::write_identity_classes`].
+    pub(crate) fn prune_identity(&mut self, p: Id<Partition>) -> i32 {
+        let nodes = nodes_of(&self.g_nodes, &self.g_lists, self.partitions[p].unknown);
         if nodes.is_empty() {
-            return;
+            return 0;
         }
         for &g in &nodes {
             self.g_nodes[g].identity_class = 0;
@@ -51,10 +62,11 @@ impl<F: Application> System<F> {
             self.fill_identity_class(g, next);
             next += 1;
         }
-        for g in nodes_of(&self.g_nodes, &self.g_lists, self.partitions[main].resolved) {
+        for g in nodes_of(&self.g_nodes, &self.g_lists, self.partitions[p].resolved) {
             self.g_nodes[g].identity_class = next;
             next += 1;
         }
+        next
     }
 
     /// The walk of `prune_identity_class(g, class, false, d)` (0x48d470): the node and each node that an active

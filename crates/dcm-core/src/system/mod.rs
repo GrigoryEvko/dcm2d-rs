@@ -24,6 +24,7 @@ pub mod order;
 pub mod output;
 pub mod partition;
 pub mod plan;
+pub mod pre_process;
 pub mod prepare;
 pub mod prune;
 pub mod query;

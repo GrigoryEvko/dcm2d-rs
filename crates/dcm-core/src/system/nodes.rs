@@ -292,6 +292,10 @@ pub struct DNode {
     /// The change mark (`DCM2_v_node` +144), with the values of [`GNode::changed`]. The v node constructor (0xb85ef0)
     /// writes 2 (the qword at +144), and `initialise` does not write it.
     pub changed: i32,
+    /// Bit 6 (0x40) of the v node flag word +228: `DCM2_d_node::set_unusable_status` (0x4133d0) sets it.
+    /// `DCM2_v_node::activate` (0xb85610) and `DCM2_v_node::initialise` (0xb85c00) clear it. A d node with the bit
+    /// gets no second test in `passify_unusable_dimensions` (0x6305b0).
+    pub unusable: bool,
 }
 
 impl Linked for DNode {

@@ -119,6 +119,8 @@ enum Step {
     Prepare(i32),
     /// `prepare_for_resolve(0, null, false, false)`: the first step of `resolve_geometries`
     PrepareForResolve,
+    /// `pre_process_constraints()`: step 4 of `prepare_for_resolve`
+    PreProcessConstraints,
     /// `resolve_geometries(0, null, 0, false, false)`
     ResolveGeometries,
 }
@@ -139,6 +141,7 @@ fn original_steps(oracle: &Oracle, functions: &PartitionSteps, scenario: &Scenar
                             Step::OrderDcm => functions.order_dcm(p),
                             Step::Prepare(command) => assert!(functions.prepare(p, command, false)),
                             Step::PrepareForResolve => assert!(functions.prepare_for_resolve(p)),
+                            Step::PreProcessConstraints => functions.pre_process_constraints(p),
                             Step::ResolveGeometries => {
                                 functions.resolve_geometries(p);
                             }
@@ -168,6 +171,7 @@ fn port_steps(scenario: &Scenario, steps: &[Step]) -> Vec<Point> {
                         Step::OrderDcm => system.order_dcm(p),
                         Step::Prepare(command) => assert!(system.prepare(p, command, false)),
                         Step::PrepareForResolve => assert!(system.prepare_for_resolve(p, &[])),
+                        Step::PreProcessConstraints => system.pre_process_constraints(p),
                         Step::ResolveGeometries => {
                             system.resolve_geometries(p);
                         }
@@ -255,6 +259,9 @@ const RE_EVALUATE: [Step; 3] = [Step::Partition, Step::Prepare(6), Step::Resolve
 /// The first steps of the first solve of a new partition, through `prepare_for_resolve`.
 const PRE_RESOLVE: [Step; 3] = [Step::Partition, Step::Prepare(6), Step::PrepareForResolve];
 
+/// The first steps of the first solve of a new partition, through `pre_process_constraints`.
+const PRE_PROCESS: [Step; 3] = [Step::Partition, Step::Prepare(6), Step::PreProcessConstraints];
+
 /// Probe the solve that is the step `solve - 1` of a scenario on the two libraries with `steps`. If the last step is
 /// `resolve_geometries`, make sure that the last lists of each probe agree with the lists after the public call.
 /// Return the first points where the libraries are different.
@@ -300,16 +307,14 @@ fn probe(oracle: &Oracle, functions: &PartitionSteps, file: &str, solve: usize, 
 /// point and a circle (active), and a tangent of two circles (passive).
 ///
 /// In `o4_angle_lines`, the lists agree ([2, 3, 4, 1]), and the two libraries make the passive coincident between
-/// the fixed line 1 and the fixed point 4. But the original also makes the application coincident 13 between them
-/// passive before that bond. Interpretation: `passify_unusable_dimensions` (0x6305b0) of `pre_process_bf_bonds`
-/// (0x6327b0) in `pre_process_constraints`, with the result of slot 276 (`constraint_solvability_state`, 0x3ffe90).
-/// Case 1 makes the d node passive at once (`prune_with_t_nodes`). Case 2 sets bit 2 of +296, and then
-/// `post_process_bf_bonds` (0x643b50) of `prune_overconstrained` makes it passive. The two give this bond order. The
-/// port has neither step (open item of task L.3).
+/// the fixed line 1 and the fixed point 4. `passify_unusable_dimensions` (0x6305b0) of `pre_process_bf_bonds`
+/// (0x6327b0) in `pre_process_constraints` (0x644050) makes the application coincident 13 between them passive before
+/// that bond: slot 276 (`constraint_solvability_state`, 0x3ffe90) gives 1, and the probe through
+/// `pre_process_constraints` shows the passive bonds after that step.
 ///
-/// The two numeric scenarios of task N.3 have the same model. `n3_angle_lines_numerical` has the difference of
-/// `o4_angle_lines`. `n3_angle_lines_numerical_free` has no constraint 13. In the two scenarios the unknown lists agree
-/// after `prepare_for_resolve` ([2, 3, 4, 1]), thus the first seed of `seek_numerical` is the same in the two
+/// The two numeric scenarios of task N.3 have the same model. `n3_angle_lines_numerical` has the passive coincident
+/// 13 of `o4_angle_lines`. `n3_angle_lines_numerical_free` has no constraint 13. In the two scenarios the unknown lists
+/// agree after `prepare_for_resolve` ([2, 3, 4, 1]), thus the first seed of `seek_numerical` is the same in the two
 /// libraries.
 ///
 /// The first solve of `k2_not_consistent` has a node that fails. The lists agree after `resolve_geometries` and after
@@ -325,13 +330,9 @@ const CASES: &[Case] = &[
     ("k3b_point_at_fixed_centre", 4, &PRE_RESOLVE, [None, None]),
     ("k3b_point_at_fixed_centre", 4, &RE_EVALUATE, [None, None]),
     ("k3b_tangent_circles", 4, &PRE_RESOLVE, [None, None]),
-    ("o4_angle_lines", 4, &PRE_RESOLVE, [None, Some("PrepareForResolve")]),
-    (
-        "n3_angle_lines_numerical",
-        4,
-        &PRE_RESOLVE,
-        [None, Some("PrepareForResolve")],
-    ),
+    ("o4_angle_lines", 4, &PRE_RESOLVE, [None, None]),
+    ("o4_angle_lines", 4, &PRE_PROCESS, [None, None]),
+    ("n3_angle_lines_numerical", 4, &PRE_RESOLVE, [None, None]),
     ("n3_angle_lines_numerical_free", 4, &PRE_RESOLVE, [None, None]),
     ("k6_point_line_distance", 9, &PRE_RESOLVE, [None, None]),
     ("k6_point_line_distance_chain_only", 4, &RE_EVALUATE, [None, None]),
@@ -670,6 +671,106 @@ fn the_state_at_the_output_of_the_incremental_re_evaluate() {
         .expect("the original sends the transform of line 3");
     let (_, port) = geometry_states(&oracle, file, 7, 3);
     assert_eq!(*output, port);
+}
+
+/// The fields of a d node of the original that `passify_unusable_dimensions` (0x6305b0) writes.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+struct UnusableState {
+    /// The result of slot 276 (`constraint_solvability_state(0, 0, false)`, 0x3ffe90) before the step
+    solvability: i32,
+    /// The three internal statuses (+72, +76, +80) after the step
+    statuses: [i32; 3],
+    /// The flag word +228 after the step
+    flags_228: u32,
+    /// The flag word +296 after the step
+    flags_296: u32,
+}
+
+/// The symbol of `DCM2_d_node::constraint_solvability_state(DCM2_cs_bond_members, DCM2_cs_graph, bool)`.
+const SOLVABILITY: &str = "_ZN11DCM2_d_node28constraint_solvability_stateE20DCM2_cs_bond_members13DCM2_cs_graphb";
+
+/// Play the first `steps` steps of `file` on the original, do `partition()` and `prepare(6)`, read slot 276 of the d
+/// node `id`, do `pre_process_constraints`, and read the fields of the d node.
+fn original_unusable_state(oracle: &Oracle, file: &str, steps: usize, id: u32) -> UnusableState {
+    let s = cut(&scenario(file), steps);
+    let functions = PartitionSteps::load(oracle).expect("find the partition steps of the original");
+    let locator = dcm_oracle::internal::Locator::get(oracle).expect("read the symbols of the original");
+    // SAFETY: the signature comes from the decompiled text of the function.
+    let solvability: unsafe extern "C" fn(*mut c_void, i32, i32, bool) -> i32 =
+        unsafe { locator.function(SOLVABILITY) }.expect("find slot 276 of the d node");
+    let (_, state) = Runner::original(oracle)
+        .run_with(&s, |hook| {
+            let d = hook.node(id).expect("the d node of the original");
+            // SAFETY: the system, its partitions, and the d node are active during the hook. The offsets come from
+            // the decompiled text of `DCM2_s_node::set_status`, `set_unusable_status`, and `prune_with_t_nodes`.
+            unsafe {
+                assert!(functions.partition(hook.ds().cast()));
+                for p in stack(&original_partitions(hook.ds().cast())) {
+                    assert!(functions.prepare(p, 6, false));
+                }
+                let solvability = solvability(d, 0, 0, false);
+                for p in stack(&original_partitions(hook.ds().cast())) {
+                    functions.pre_process_constraints(p);
+                }
+                let base = d.cast::<u8>();
+                let dword = |offset: usize| base.add(offset).cast::<i32>().read();
+                let flags = |offset: usize| base.add(offset).cast::<u32>().read();
+                UnusableState {
+                    solvability,
+                    statuses: [dword(72), dword(76), dword(80)],
+                    flags_228: flags(228),
+                    flags_296: flags(296),
+                }
+            }
+        })
+        .expect("run the scenario on the original");
+    state
+}
+
+/// The coincident 13 of `o4_angle_lines` is between the fixed line 1 and the fixed point 4. Slot 276 gives 1 (the
+/// two ends are fixed, no end is frozen, and no lock fixes an end). Thus `passify_unusable_dimensions` makes it
+/// passive at once.
+#[test]
+fn the_coincident_between_two_fixed_geometries_is_unusable() {
+    let Some(oracle) = acquire().expect("open the original library") else {
+        return;
+    };
+    let original = original_unusable_state(&oracle, "o4_angle_lines", 3, 13);
+    let port = port_unusable_state("o4_angle_lines", 3, 13);
+    eprintln!("the coincident 13 of o4_angle_lines: original {original:?}\n  port {port:?}");
+    assert_eq!(original.solvability, 1);
+    assert_eq!(original, port);
+}
+
+/// The port side of [`original_unusable_state`]. The port keeps only bit 6 (0x40) of +228, and the full word +296.
+fn port_unusable_state(file: &str, steps: usize, id: u32) -> UnusableState {
+    let s = cut(&scenario(file), steps);
+    let (run, state) = PortRunner
+        .run_with(&s, |system| {
+            system.partition();
+            for p in stack(&system.partition_list) {
+                assert!(system.prepare(p, 6, false));
+            }
+            let d = system
+                .d_nodes
+                .iter()
+                .find(|(_, node)| app_id(std::ptr::without_provenance(node.app.addr())) == Some(id))
+                .map(|(d, _)| d)
+                .expect("the d node of the port");
+            let solvability = system.constraint_solvability_state(d, 0);
+            for p in stack(&system.partition_list) {
+                system.pre_process_constraints(p);
+            }
+            let node = &system.d_nodes[d];
+            UnusableState {
+                solvability,
+                statuses: node.s_status,
+                flags_228: if node.unusable { 0x40 } else { 0 },
+                flags_296: node.flags,
+            }
+        })
+        .expect("run the scenario on the port");
+    state.unwrap_or_else(|| panic!("the port stopped: {:?}", run.stop))
 }
 
 /// The probe of the second solve of each scenario of `LIST_ORDER_AFTER_EVALUATE`, and of the first solve of

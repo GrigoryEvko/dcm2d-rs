@@ -208,7 +208,7 @@ impl<F: Application> System<F> {
 
     /// `DCM2_d_node::set_status(st, false)` (slot 29, 0x4132e0): `DCM2_s_node::set_status` (0x9d6660). The status
     /// `NOT_RESOLVABLE` also notifies the partition, which the slice does not reach.
-    fn set_d_status(&mut self, d: Id<DNode>, status: i32) {
+    pub(crate) fn set_d_status(&mut self, d: Id<DNode>, status: i32) {
         let k = status_slot(self.globals.apply_state.0);
         self.d_nodes[d].s_status[k] = status;
     }
