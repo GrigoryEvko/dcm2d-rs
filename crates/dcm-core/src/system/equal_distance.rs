@@ -764,15 +764,30 @@ impl<F: Application> System<F> {
         }
     }
 
-    /// The guard of the equal size rules of `prune_overconstrained` that the port does not read. The measured
-    /// configuration of `b4_equal_distance` and `b4e_comsol_equal_lengths`: two hes nodes, each a DISTANCE of two
-    /// points, four different points, exactly one fixed or frozen end in each pair, and no bond of the type
-    /// COINCIDENT (6) or CONCENTRIC (2) on an end, thus no merged type class. O(h·b) in the hes nodes and the bonds of
-    /// their ends.
+    /// The guard of the equal size rules of `prune_overconstrained` that the port does not read. O(h·b) in the hes
+    /// nodes and the bonds of their ends.
+    ///
+    /// The two measured configurations have two hes nodes, each a DISTANCE of two points, exactly one fixed or frozen
+    /// end in each pair, and no bond of the type COINCIDENT (6) or CONCENTRIC (2) on an end, thus no merged type
+    /// class. The ends are one of these:
+    ///
+    /// - Four different points (`b4_equal_distance` and `b4e_comsol_equal_lengths`)
+    /// - Three different points, with the fixed end in the two pairs (`b4_comsol`, the pairs (1, 2) and (1, 4)).
+    ///
+    /// The measure of `b4_comsol` with `gdb` puts a breakpoint on the entry of each of the 554 functions whose name
+    /// has an equal distance word, and on each constructor of a d node or a g node, `make_passive`, `set_status`, and
+    /// `passify` in the prune. The prune calls 133 of the functions, and they make no change. Only these functions are
+    /// new with respect to `b4_equal_distance`:
+    ///
+    /// - `DCM2_g_node::any_equal_distances(g)` (0x4649b0) in `create_lines_between_equal_dist_ends` (0x4785a0)
+    /// - `imply_ed_case_4` (0x8beb60) in `imply_ed_constraints_case_2` (0x8ce850)
+    /// - `DCM2_prune_equal_distance_case_6` (0x874570) and `_case_16` (0x877e80), for the line 8
+    /// - `imply_equal_distance_symmetries` (0xa6b2d0) and `equal_distance_coincident_points_` (0xa59750), for the
+    ///   SYMMETRIC.
     ///
     /// # Panics
     ///
-    /// For a different configuration: the rules of the prune for it come with task B.4.
+    /// For a different configuration, for example a shared free end: the rules of the prune for it come with task B.4.
     pub fn assert_measured_equal_size(&self, g: Id<GNode>) {
         let hes = &self.equal_size(g).hes;
         let mut ends: Vec<Id<GNode>> = hes.iter().flat_map(|&d| self.equal_ends(d)).collect();
@@ -787,14 +802,32 @@ impl<F: Application> System<F> {
                 .into_iter()
                 .any(|h| matches!(self.d_nodes[self.bonds[h].d_node].kind.0, 2 | 6))
         });
+        let shared = self.shared_equal_end(g);
         let count = ends.len();
         ends.sort_unstable();
         ends.dedup();
+        let different = ends.len() == count || (ends.len() + 1 == count && shared.is_some_and(|x| self.unmovable(x)));
         assert!(
-            hes.len() == 2 && points && distances && ends.len() == count && !fixed_pair && !identity,
+            hes.len() == 2 && points && distances && different && !fixed_pair && !identity,
             "the equal size rules of prune_overconstrained (0x644410) for a configuration that is not measured (two \
-             pairs of four different points, with exactly one fixed end in each pair) come with task B.4"
+             pairs of four different points, or of three points with a shared fixed end, with exactly one fixed end in \
+             each pair) come with task B.4"
         );
+    }
+
+    /// The end that the first two hes nodes of the equal size `g` share, if they share exactly one end. O(h).
+    #[must_use]
+    pub fn shared_equal_end(&self, g: Id<GNode>) -> Option<Id<GNode>> {
+        let hes = &self.equal_size(g).hes;
+        let &[first, second] = hes.get(..2)? else {
+            return None;
+        };
+        let ([a, b], [c, d]) = (self.equal_ends(first), self.equal_ends(second));
+        let shared: Vec<Id<GNode>> = [a, b].into_iter().filter(|x| [c, d].contains(x)).collect();
+        match shared.as_slice() {
+            [x] if a != b && c != d => Some(*x),
+            _ => None,
+        }
     }
 
     /// The equal size steps at the end of `prune_overconstrained` (0x644410, decompiled lines 2276 thru 2308), after
@@ -1008,6 +1041,57 @@ pub(crate) mod tests {
         assert_eq!((es.value, es.size), (es.start_value, es.start_value));
         s.equal_sizes_at_prune_end(main);
         assert_eq!(s.equal_size(size).zero, Some(false));
+    }
+
+    /// The equal distance part of `b4_comsol`: the points 1, 2, and 4, the distance 10 of 1 and 2, and the equal
+    /// distance 12 of the pairs (1, 2) and (1, 4). The point of `fixed` is fixed.
+    pub(crate) fn shared_model(fixed: usize) -> (System<TestApp>, Vec<Id<GNode>>, Id<DNode>) {
+        let mut s = System::new(TestApp::default(), 1.0e-8, 1000.0);
+        for (k, p) in [[0.0, 0.0], [3.0, 1.0], [0.5, 2.5]].iter().enumerate() {
+            s.app.shapes.insert(k + 1, Shape::Point(*p));
+        }
+        let g: Vec<_> = (1..=3).map(|a| s.add_g(AppPtr::from_addr(a)).unwrap()).collect();
+        s.app.dimensions.insert(10, (DType::Distance, 4.0));
+        s.app.dimensions.insert(12, (DType::EqualDistance, 0.0));
+        s.add_d(AppPtr::from_addr(10), g[0], g[1]).expect("a distance");
+        let d = s
+            .add_d4(AppPtr::from_addr(12), g[0], g[1], g[0], g[2])
+            .expect("an equal distance");
+        s.fix(g[fixed]);
+        (s, g, d)
+    }
+
+    #[test]
+    fn the_shared_fixed_end_gives_the_measured_start_values() {
+        let (mut s, g, d) = shared_model(0);
+        let main = s.main;
+        s.process_equal_distance_constraints(main);
+        let size = s.equal_size_of_d(d).unwrap();
+        assert_eq!(s.shared_equal_end(size), Some(g[0]));
+        // The two calls of `set_start_size` (0x480070) in step 9 of `b4_comsol`, measured with `gdb`.
+        assert_eq!(s.equal_size(size).start_value.to_bits(), 0x4006_d8de_ccf6_45a5);
+        s.equal_sizes_at_prune_start(main);
+        assert_eq!(s.equal_size(size).start_value.to_bits(), 0x400a_32b2_af89_17fc);
+        s.equal_sizes_at_prune_end(main);
+        assert_eq!(s.equal_size(size).zero, Some(false));
+    }
+
+    #[test]
+    fn four_different_ends_share_no_end() {
+        let (mut s, _, _, d) = model(B4, &[0, 2]);
+        let main = s.main;
+        s.process_equal_distance_constraints(main);
+        assert_eq!(s.shared_equal_end(s.equal_size_of_d(d).unwrap()), None);
+    }
+
+    #[test]
+    #[should_panic(expected = "a configuration that is not measured")]
+    fn the_prune_stops_at_a_shared_free_end() {
+        let (mut s, g, _) = shared_model(1);
+        s.fix(g[2]);
+        let main = s.main;
+        s.process_equal_distance_constraints(main);
+        s.equal_sizes_at_prune_start(main);
     }
 
     #[test]
