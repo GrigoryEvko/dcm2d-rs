@@ -11,10 +11,12 @@
 //! The 2D patterns, the relative transforms, and the copies are not ported (task B.4). Their entries stop with a panic
 //! that names the C function and its address.
 
+mod circular;
 mod slots;
 mod solve;
 mod value;
 
+pub use circular::{CircularValueArgs, cpattern_value_from_p, map_into_range};
 pub use slots::{PATTERN_NODE_G_SLOTS, PatternNodeSlot};
 pub use value::{best_pattern_init, lpattern_value};
 

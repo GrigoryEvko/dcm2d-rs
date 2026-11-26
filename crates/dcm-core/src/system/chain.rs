@@ -585,7 +585,7 @@ impl<F: Application> System<F> {
 
     /// `DCM2_g_node::set_flag_on_identicals(flag, null, null, false)` (0x5efc50): flag `g`, and through each active
     /// identity bond (bit 0 of d +296), each node with no flag in the same way. O(n + b) in the identicals.
-    fn flag_active_identicals(&self, g: Id<GNode>, nodes: &mut HashSet<Id<GNode>>) {
+    pub(crate) fn flag_active_identicals(&self, g: Id<GNode>, nodes: &mut HashSet<Id<GNode>>) {
         nodes.insert(g);
         for h in self.active_bonds(g) {
             if self.d_nodes[self.bonds[h].d_node].flags & D_IDENTITY == 0 {
