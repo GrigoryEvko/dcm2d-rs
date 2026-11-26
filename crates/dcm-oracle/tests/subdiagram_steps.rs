@@ -1338,6 +1338,63 @@ fn jiggle_dimension_values_agrees() {
     }
 }
 
+/// `DCM2_subdiagram::initialise_accuracies()`
+const INITIALISE_ACCURACIES: &str = "_ZN15DCM2_subdiagram21initialise_accuraciesEv";
+
+/// The three cases of the accuracy test: the size S_o (+248) and the angle scale (+400) after `resolvable`, or a
+/// replacement value for each. `None` keeps the value of `resolvable`.
+const ACCURACY_CASES: [(Option<f64>, Option<f64>); 3] =
+    [(None, None), (Some(1.0e20), None), (Some(1.0e20), Some(1.0e-30))];
+
+/// `initialise_accuracies` (0x75cae0) of the port gives the bits of a_lin (+272), a_ang (+280), and the angle scale
+/// (+400) of the original after `resolvable`: with the size of `resolvable`, with a size that is more than the linear
+/// resolution, and with an angle scale that is less than 10ε over the angular resolution.
+#[test]
+fn initialise_accuracies_agrees() {
+    for file in SCENARIOS {
+        for (size, scale) in ACCURACY_CASES {
+            let Some(original) = original_probe(file, |locator, s, _| {
+                // SAFETY: as in `the_original_resolvable`. The two writes go to doubles of the subdiagram.
+                unsafe {
+                    let resolvable: unsafe extern "C" fn(*mut u8, *mut f64, *mut u8, bool) -> i32 =
+                        locator.function(RESOLVABLE).expect("resolvable");
+                    let mut estimate = f64::NAN;
+                    let mut params = PARAMETERS;
+                    assert_eq!(resolvable(s, &raw mut estimate, params.as_mut_ptr(), true), 1);
+                    if let Some(size) = size {
+                        s.add(248).cast::<f64>().write_unaligned(size);
+                    }
+                    if let Some(scale) = scale {
+                        s.add(400).cast::<f64>().write_unaligned(scale);
+                    }
+                    let f: unsafe extern "C" fn(*mut u8) =
+                        locator.function(INITIALISE_ACCURACIES).expect("initialise_accuracies");
+                    f(s);
+                    [272, 280, 400].map(|o| read::<u64>(s, o))
+                }
+            }) else {
+                return;
+            };
+            let port = port_probe(file, |system, s| {
+                let mut params = dcm_core::numeric::params::SubResolvabilityParameters(PARAMETERS.map(|b| b != 0));
+                assert_eq!(system.subdiagram_resolvable(s, &mut params, true, None), 1);
+                if let Some(size) = size {
+                    let mut sizes = s.size.expect("a size");
+                    sizes.size_origin = size;
+                    s.size = Some(sizes);
+                }
+                if let Some(scale) = scale {
+                    s.scales.scales[0] = scale;
+                }
+                system.subdiagram_initialise_accuracies(s);
+                [s.a_lin, s.a_ang, s.scales.scales[0]].map(f64::to_bits)
+            });
+            eprintln!("{file} {size:?} {scale:?}: {:?}", original.map(f64::from_bits));
+            assert_eq!(port, original, "{file} {size:?} {scale:?}: initialise_accuracies");
+        }
+    }
+}
+
 /// `DCM2_idimension_system::resolve_more(bool)`
 const RESOLVE_MORE: &str = "_ZN22DCM2_idimension_system12resolve_moreEb";
 
