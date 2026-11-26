@@ -84,7 +84,7 @@ impl<F: Application> System<F> {
                 self.data_mut(v).parameters[i] = Some(end);
                 continue;
             }
-            end.help.reset_for_compute();
+            end.help.reset_for_compute(self.globals.apply_state);
             end.mask &= !1;
             self.data_mut(v).parameters[i] = Some(end);
             if !end.help.locked() && !a2 && end.mask & 8 == 0 {
