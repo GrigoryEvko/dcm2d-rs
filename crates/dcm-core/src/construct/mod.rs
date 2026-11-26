@@ -6,7 +6,9 @@
 //! construction writes a transform and gives a [`TStatus`](crate::model::status::TStatus).
 //!
 //! - [`geometry`]: the geometry of a bond and its transformed reads
-//! - [`bond`]: the bond data and its helpers.
+//! - [`bond`]: the bond data and its helpers
+//! - [`points_lines`]: the root functions and the constructions of points and lines.
 
 pub mod bond;
 pub mod geometry;
+pub mod points_lines;
