@@ -752,7 +752,7 @@ impl<F: Application> System<F> {
     ///
     /// `partition_parallels` (0x490130) in `prune_equivalent` writes the parallel classes. A line that is
     /// perpendicular to a line of the class c gets the class −c.
-    fn perpendicular(&self, a: Id<GNode>, b: Id<GNode>) -> bool {
+    pub(crate) fn perpendicular(&self, a: Id<GNode>, b: Id<GNode>) -> bool {
         let c = self.g_nodes[a].classes[0];
         c != 0 && self.g_nodes[b].classes[0].wrapping_add(c) == 0
     }
