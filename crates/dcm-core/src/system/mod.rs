@@ -368,6 +368,9 @@ pub struct System<F> {
     /// The dynamic evaluate checker (manager +2192): the configuration and the count of the last drag. The same calls
     /// as for [`Self::re_evaluate_checker`] delete it, and `re_evaluate` deletes it too.
     pub dynamic_checker: Option<drag::DynamicEvaluateChecker>,
+    /// The qword +2368 of the manager (the object at +2696 of a partition). The trial path of
+    /// `DCM2_subdiagram::resolvable` (0xaca400) adds the number of rows m of the subdiagram to it.
+    pub trial_rows: u64,
 }
 
 impl<F: Application> System<F> {
@@ -416,6 +419,7 @@ impl<F: Application> System<F> {
             partitioned: true,
             g2_owner: main,
             dynamic_checker: None,
+            trial_rows: 0,
         }
     }
 }

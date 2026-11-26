@@ -320,8 +320,7 @@ fn probe(oracle: &Oracle, functions: &PartitionSteps, file: &str, solve: usize, 
 /// The first solve of `k2_not_consistent` has a node that fails. The lists agree after `resolve_geometries` and after
 /// the public call.
 ///
-/// In `k7_lines_and_circle_abort`, the lists agree through `resolve_geometries`. Thus the different rotation of line 2
-/// in its first solve (`tests/port.rs`) comes from the compute.
+/// In `k7_lines_and_circle_abort`, the lists agree through `resolve_geometries`.
 const CASES: &[Case] = &[
     ("r5b_line_angle", 4, &EVALUATE, [None, None]),
     ("r5b_point_on_line", 5, &EVALUATE, [None, None]),
@@ -495,6 +494,8 @@ struct LineCompute {
     root: i32,
     /// The status and T of `DCM2_rigid_set_g_g_compute` with the first two bonds and the propagation
     t: (i32, TransformValue),
+    /// The status and T of the same call with no propagation
+    t_plain: (i32, TransformValue),
 }
 
 /// Convert a transform value of the oracle with a kind-0 scale to the transform of the port.
@@ -555,6 +556,9 @@ fn line_computes(
                 let t = calls
                     .rigid_set_g_g_compute(&transforms, hs[0], hs[1], root, true)
                     .expect("read T");
+                let t_plain = calls
+                    .rigid_set_g_g_compute(&transforms, hs[0], hs[1], root, false)
+                    .expect("read T");
                 GeometryCalls::set_apply_state(g, old);
                 for (k, _) in slots {
                     GeometryCalls::write_slot(g, *k, &after[*k]).expect("write a slot back");
@@ -565,6 +569,7 @@ fn line_computes(
                     bonds,
                     root,
                     t,
+                    t_plain,
                 }
             }
         })
@@ -603,12 +608,15 @@ fn line_computes(
             let root = system.g_nodes[g].root_number;
             let mut t = Transform2d::IDENTITY;
             let status = system.rigid_set_g_g_compute(hs[0], hs[1], root, true, false, &mut t);
+            let mut t_plain = Transform2d::IDENTITY;
+            let status_plain = system.rigid_set_g_g_compute(hs[0], hs[1], root, false, false, &mut t_plain);
             LineCompute {
                 read,
                 view: [[p.x, p.y], [d.x, d.y]],
                 bonds,
                 root,
                 t: (status as i32, TransformValue::from_core(&t)),
+                t_plain: (status_plain as i32, TransformValue::from_core(&t_plain)),
             }
         })
         .expect("run the scenario on the port");
@@ -744,6 +752,96 @@ fn the_state_at_the_output_of_the_incremental_re_evaluate() {
         .expect("the original sends the transform of line 3");
     let (_, port) = geometry_states(&oracle, file, 7, 3);
     assert_eq!(*output, port);
+}
+
+/// The transform states of the free nodes of `k7_lines_and_circle_abort` after its first solve, and the compute of
+/// line 2 from the state of the solve.
+///
+/// Point 4 agrees. Line 2 gets the other tangent of the two lines through point 4 at the distance 3 from point 1, and
+/// line 5 follows line 2. The cause is the root 1 of the dimension data of DISTANCE 10: `t_ll_pp` (0xb22580) reads it
+/// through the side value. With the call of `set_root_number` in `activate_roots`, all slots of the three nodes and
+/// the T of line 2 agree.
+#[test]
+fn the_states_after_the_first_solve_of_k7() {
+    let Some(oracle) = acquire().expect("open the original library") else {
+        return;
+    };
+    for id in [2, 4, 5] {
+        let (original, port) = geometry_states(&oracle, "k7_lines_and_circle_abort", 5, id);
+        eprintln!("node {id}: original\n{original}\n  port\n{port}");
+        assert_eq!(original, port, "the transform state of node {id}");
+    }
+    let [original, port] = line_computes(
+        &oracle,
+        "k7_lines_and_circle_abort",
+        5,
+        2,
+        &[(0, TransformValue::IDENTITY)],
+    );
+    eprintln!("the compute of line 2: original {original:#?}\nport {port:#?}");
+    assert_eq!(original, port, "the compute of line 2");
+}
+
+/// The roots of a d node: the two roots of the dimension data (+100, +104) and the two circle roots (+240, +244).
+type DimensionRoots = ([i32; 2], [i32; 2]);
+
+/// The vtable slot of the dimension data of a d node (`compute_dimension_data`, 0x3fe270, calls it).
+const SLOT_DIMENSION_DATA: usize = 40;
+
+/// Return the roots of the d node `id` of the original after the first `steps` steps of `file`, and the same for
+/// the port after [`System::set_root_number`] on that node.
+fn dimension_roots(oracle: &Oracle, file: &str, steps: usize, id: u32) -> [DimensionRoots; 2] {
+    let s = cut(&scenario(file), steps);
+    let (_, original) = Runner::original(oracle)
+        .run_with(&s, |hook| {
+            let d = hook.node(id).expect("the d node of the original");
+            // SAFETY: the d node is active during the hook. Slot 40 of its vtable gives its dimension data. The roots
+            // are dwords at +100 and +104 of the dimension data, and the circle roots at +240 and +244 of the d node.
+            unsafe {
+                let vtable = d.cast::<*const *const c_void>().read();
+                let data: unsafe extern "C" fn(*const c_void) -> *const u8 =
+                    std::mem::transmute(vtable.add(SLOT_DIMENSION_DATA).read());
+                let data = data(d.cast_const());
+                let dword = |base: *const u8, offset: usize| base.add(offset).cast::<i32>().read();
+                let base = d.cast::<u8>().cast_const();
+                (
+                    [dword(data, 100), dword(data, 104)],
+                    [dword(base, 240), dword(base, 244)],
+                )
+            }
+        })
+        .expect("run the scenario on the original");
+    let (run, port) = PortRunner
+        .run_with(&s, |system| {
+            let d = system
+                .d_nodes
+                .iter()
+                .find(|(_, node)| app_id(std::ptr::without_provenance(node.app.addr())) == Some(id))
+                .map(|(d, _)| d)
+                .expect("the d node of the port");
+            system.set_root_number(d);
+            let node = &system.d_nodes[d];
+            (node.data.roots, node.circle_roots)
+        })
+        .expect("run the scenario on the port");
+    let port = port.unwrap_or_else(|| panic!("the port stopped: {:?}", run.stop));
+    [original, port]
+}
+
+/// After `add_all` of `k7_lines_and_circle_abort`, the original holds the roots [1, 1] for the d nodes 10 and 13, and
+/// [2, 2] for the d node 16. `DCM2_d_node::activate(true)` (0x414b30) writes them with `set_root_number(0)`
+/// (0x4013c0). The port gives the same roots with [`System::set_root_number`]. The first solve does not change them
+/// in the original (measured through step 5).
+#[test]
+fn the_dimension_roots_of_k7() {
+    let Some(oracle) = acquire().expect("open the original library") else {
+        return;
+    };
+    for id in [10, 12, 13, 15, 16] {
+        let [original, port] = dimension_roots(&oracle, "k7_lines_and_circle_abort", 2, id);
+        eprintln!("after add_all, d node {id}: original {original:?} port {port:?}");
+        assert_eq!(original, port, "the roots of the d node {id}");
+    }
 }
 
 /// The fields of a d node of the original that `passify_unusable_dimensions` (0x6305b0) writes.

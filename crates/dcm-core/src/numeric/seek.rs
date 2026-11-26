@@ -234,6 +234,6 @@ mod tests {
             .downcast_ref::<&str>()
             .map(ToString::to_string)
             .unwrap_or_default();
-        assert!(text.contains("0xaa1a90"), "{text}");
+        assert!(text.contains("0x871240"), "{text}");
     }
 }

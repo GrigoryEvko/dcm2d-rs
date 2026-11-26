@@ -69,6 +69,11 @@ pub struct NumericG {
     pub reference: Vec2,
     /// The angle scale L of the numeric geometry (+136, its +40)
     pub angle_scale: f64,
+    /// The byte +52: `modify_geometries` (0x761600) changes the sign of the increment of the angle component
+    pub angle_reversed: bool,
+    /// The byte +120 of the numeric geometry (+136): `modify_geometries` changes the sign of the increment of the
+    /// component 0
+    pub reversed: bool,
 }
 
 impl NumericG {
@@ -84,6 +89,8 @@ impl NumericG {
             fixed: Vec::new(),
             reference: Vec2 { x: 0.0, y: 0.0 },
             angle_scale: 1.0,
+            angle_reversed: false,
+            reversed: false,
         }
     }
 }
@@ -178,6 +185,8 @@ pub struct Subdiagram {
     pub a_ang: f64,
     /// The byte +366: `resolvable` sets it if `quick_resolvable` is true
     pub quick: bool,
+    /// The byte +178: `modify_geometries` (0x761600) sets it
+    pub modified: bool,
 }
 
 impl Subdiagram {
@@ -216,6 +225,7 @@ impl Subdiagram {
             a_lin: 0.0,
             a_ang: 0.0,
             quick: false,
+            modified: false,
         }
     }
 

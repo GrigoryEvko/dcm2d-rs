@@ -64,7 +64,10 @@
 //! - Two tolerance levels: the loop aims for 10 epsilon times the size, and a result at the resolutions
 //!   gives status 2 in place of 3 (notes section 62).
 
+pub mod cache;
+pub mod jiggle;
 pub mod params;
+pub mod pre_solve;
 pub mod process;
 mod resolvable;
 pub mod scales;
