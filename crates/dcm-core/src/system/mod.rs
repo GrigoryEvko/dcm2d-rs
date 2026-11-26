@@ -13,6 +13,7 @@ pub mod chain;
 pub mod changes;
 pub mod circle_root;
 pub mod compute;
+pub mod copy;
 pub mod curves;
 pub mod decomposition;
 pub mod delete;

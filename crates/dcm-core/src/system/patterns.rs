@@ -8,8 +8,8 @@
 //! (`DCM2_patterned_d_node`) has the pattern node as its third geometry. The port keeps its data in
 //! `System::patterned`.
 //!
-//! The 2D patterns are in [`pattern_2d`]. The relative transforms and the copies are not ported (task B.4). Their
-//! entries stop with a panic that names the C function and its address.
+//! The 2D patterns are in [`pattern_2d`], and the copies are in [`super::copy`]. The relative transforms are not ported
+//! (task B.4). Their entry stops with a panic that names the C function and its address.
 
 mod circular;
 pub mod pattern_2d;
@@ -373,17 +373,6 @@ impl<F: Application> System<F> {
     pub fn add_relative_transform(&mut self, ap: AppPtr) -> ! {
         let _ = ap;
         not_ported("DCM_add_relative_transform", 0x39_a6d0)
-    }
-
-    /// `DCM_add_copy_g(ds, ap, g)` (0x39a6b0): a copy of the geometry `g`, `DCM2_idimension_system::add_copy_g`
-    /// (0x31d970).
-    ///
-    /// # Panics
-    ///
-    /// Always: the port has no copies yet (task B.4).
-    pub fn add_copy_g(&mut self, ap: AppPtr, g: Id<GNode>) -> ! {
-        let _ = (ap, g);
-        not_ported("DCM_add_copy_g", 0x39_a6b0)
     }
 }
 
