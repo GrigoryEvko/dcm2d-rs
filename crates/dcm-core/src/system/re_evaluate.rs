@@ -517,6 +517,35 @@ mod tests {
     }
 
     #[test]
+    fn the_release_of_a_fixed_point_gives_the_resolve_order_of_a_new_pair() {
+        use dcm_types::enums::{DType, SolvingMode};
+        // The solve with the fixed point 1 passifies its bond. The initialise of the d node activates it again,
+        // thus the next plan is the plan of two points that were never fixed: point 2 first.
+        let run = |release: bool| {
+            let mut app = TestApp::default();
+            app.shapes.insert(1, Shape::Point([0.0, 0.0]));
+            app.shapes.insert(2, Shape::Point([5.0, 0.0]));
+            app.dimensions.insert(101, (DType::Distance, 5.0));
+            let mut s = System::new(app, 1.0e-8, 1000.0);
+            let g1 = s.add_g(AppPtr::from_addr(1)).expect("a point");
+            let g2 = s.add_g(AppPtr::from_addr(2)).expect("a point");
+            let d = s.add_d(AppPtr::from_addr(101), g1, g2).expect("a distance");
+            if release {
+                s.fix(g1);
+                s.evaluate(SolvingMode::StandardSolve);
+                assert!(s.d_nodes[d].bonds.iter().any(|&h| s.bonds[h].passive));
+                s.fix(g1);
+            }
+            s.re_evaluate(true, SolvingMode::StandardSolve);
+            let p = s.partition_of(g1);
+            nodes_of(&s.g_nodes, &s.g_lists, s.partitions[p].resolved)
+        };
+        let (fresh, released) = (run(false), run(true));
+        assert_eq!(fresh.len(), 2);
+        assert_eq!(fresh, released);
+    }
+
+    #[test]
     fn an_abort_in_prepare_stops_re_evaluate_compute() {
         let (mut s, _) = system();
         let main = s.main;

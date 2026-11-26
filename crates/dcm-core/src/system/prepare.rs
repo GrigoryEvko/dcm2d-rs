@@ -321,8 +321,12 @@ impl<F: Application> System<F> {
     /// previous statuses get the current status. The flag word starts at 0 (no offset tree in the slice), and the
     /// rules of `set_identity` (0x400e90) and of the types 0, 2, and 43 set bit 0 and bit 8 again.
     ///
+    /// Slot 52 (`DCM2_d_node::activate(true)`, 0x414b30) activates the two bonds ([`Self::activate_bond`]): the
+    /// h node at d node +120, then its pair.
+    ///
     /// Open (not ported): `DCM2_dimension_data::initialise(g2 byte +138, a1)`, the flag word +228, slot 38
-    /// (`set_rigidity`), slot 52 (`activate(true)`), and slot 258 (`set_alignment(null)`). Slot 210
+    /// (`set_rigidity`), the other steps of slot 52 (the status, `count_dimension`, the bit 0x800000 of the flag
+    /// word F, `set_circle_root`, and `reset_chirality`), and slot 258 (`set_alignment(null)`). Slot 210
     /// (`update_type_classes`, 0x2802a0) returns at once, because `modify_type_classes` is false.
     fn initialise_d_node(&mut self, d: Id<DNode>) {
         let k = super::edit::status_slot(self.globals.apply_state.0);
@@ -346,6 +350,10 @@ impl<F: Application> System<F> {
             0 if k1 == GeometryKind::LINE && k2 == GeometryKind::LINE => node.flags |= 0x100,
             _ => {}
         }
+        // Slot 52 (`DCM2_d_node::activate(true)`, 0x414b30) activates the h node at d node +120 and its pair (+64).
+        // The resolve of a solve with a fixed end passifies a bond, and only this step activates it again.
+        self.activate_bond(h1);
+        self.activate_bond(h2);
     }
 
     /// `DCM2_g_node::initialise_resolving_bias()` (0x5f5f80) and `DCM2_resolving_bias::initialise()` (0x8fc530): the

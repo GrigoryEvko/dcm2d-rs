@@ -148,13 +148,13 @@ const KNOWN_DIFFERENCES: &[(&str, usize, &str)] = &[
     ),
     (
         "r5c_release_fixed",
-        65,
-        "the resolve order of the two free points after the release of point 1: the original resolves point 1 last (to find, the resolve stage of task L.3 part b or the release of DCM_fix)",
+        70,
+        "the erased_node callbacks of DCM_delete_dimension_system (task S.5)",
     ),
     (
         "r5c_release_fixed_with_queries",
-        75,
-        "the resolve order of the two free points after the release of point 1: the original resolves point 1 last (to find, the resolve stage of task L.3 part b or the release of DCM_fix)",
+        80,
+        "the erased_node callbacks of DCM_delete_dimension_system (task S.5)",
     ),
 ];
 
