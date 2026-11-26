@@ -377,6 +377,8 @@ mod tests {
         let log = s.app.take_log();
         assert!(log.contains(&"variable_new_value(4, 5)".to_owned()), "{log:?}");
         assert_eq!((s.variable_value(v), s.status_v(v), s.status_e(e)), (4.0, 10, 11));
+        // The resolve of a variable of a non-linear equation clears the byte +128 (`set_undo_for_dynamic`).
+        assert!(!s.public_variable(v).undo_for_dynamic);
         // The erase of the e node takes its term from the variable. Then the variable has no term, and its erase sends
         // the node type 4.
         let p = s.partition_of_e(e);

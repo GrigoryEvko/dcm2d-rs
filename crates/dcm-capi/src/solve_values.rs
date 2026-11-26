@@ -101,4 +101,18 @@ mod tests {
         assert_eq!(inside, (Some(2.0), None, None));
         assert_eq!(value_in_callback(&raw const app, pointer), None);
     }
+
+    #[test]
+    fn the_address_of_the_application_is_null_only_for_a_null_system() {
+        // SAFETY: a null system is permitted.
+        assert!(unsafe { crate::system::app_address(core::ptr::null_mut()) }.is_null());
+        let ds = crate::system::DCM_dimension_system1(core::ptr::null_mut());
+        // SAFETY: `ds` is a live system of this library until the delete.
+        let app = unsafe { crate::system::app_address(ds) };
+        assert!(!app.is_null());
+        // With no reader on the stack, `DCM_value` of the system takes its usual path.
+        assert_eq!(value_in_callback(app, core::ptr::null_mut()), None);
+        // SAFETY: `ds` is live, and the test does not use it after the delete.
+        unsafe { crate::system::DCM_delete_dimension_system(ds) };
+    }
 }

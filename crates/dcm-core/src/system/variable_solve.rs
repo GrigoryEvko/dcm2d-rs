@@ -2,8 +2,9 @@
 //! balance, the resolve stage, the compute, and the jiggle.
 //!
 //! A linear equation with one unknown variable is constructive (notes section 47.6): the variable resolves at a level
-//! of the walk, and its compute gets the value from `DCM2_e_node::required_value` (0x45b8f0). The non-linear path
-//! (the 1-D Newton solve) is not in this module: `System::stop_at_equation_solve` stops before it.
+//! of the walk, and its compute gets the value from `DCM2_e_node::required_value` (0x45b8f0). A non-linear equation
+//! with one unknown variable gets the value from the 1-D Newton solve: refer to `super::nl_equation` and
+//! `super::newton_1d`.
 
 use dcm_frustum::app::Application;
 
@@ -743,6 +744,31 @@ mod tests {
         let e7 = s.add_equation(AppPtr::from_addr(7)).expect("equation 7");
         s.add_term(AppPtr::from_addr(8), e7, v);
         s.re_evaluate(true, SolvingMode::StandardSolve);
+    }
+
+    #[test]
+    fn the_resets_of_a_variable_the_linear_residual_and_the_thresholds_of_a_distance_variable() {
+        let (mut s, [v2, v3], [_, e7]) = linear_two_variables();
+        let state = crate::model::view::ApplyState(4);
+        s.globals.apply_state = state;
+        s.public_variable_set_value(v3, 3.5);
+        // The linear residual of e7 (v3 − 3) is (k + offset) + x·c.
+        assert_eq!(s.e_residual(e7), (true, 0.5));
+        // A distance variable has the linear thresholds, a free variable the angular ones.
+        let r = s.globals.resolutions;
+        assert_eq!(s.cf_thresholds(v3), (r.linear, s.globals.linear_accuracy));
+        assert_eq!(s.cf_thresholds(v2), (r.angular, r.relative));
+        // The reset for a compute in the state 4 with the byte +128 set: slot 1 gets −t (t = 3.5 − 5), and slot 0
+        // becomes 0. Thus the read gives 5 − t (0x59a045 thru 0x59a009).
+        s.public_variable_mut(v3).undo_for_dynamic = true;
+        s.reset_public_variable_for_compute(v3);
+        assert_eq!(s.variable_value(v3), 6.5);
+        assert_eq!(s.g_nodes[v3].t_status[state.slot()], TStatus::Exact);
+        // The initialise for the resolve clears the transforms, then writes the value of the state.
+        s.public_variable_set_value(v3, 4.0);
+        s.public_variable_initialise_for_resolve(v3);
+        assert_eq!(s.public_variable(v3).transforms, [0.0; 5]);
+        assert_eq!(s.variable_value(v3), 5.0);
     }
 
     #[test]

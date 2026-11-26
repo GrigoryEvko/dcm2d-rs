@@ -242,9 +242,11 @@ impl Newton1d {
     /// `DCM2_limit_handler::BH_bracket_parameter` (0x2b9b00) with the accuracy `BH_parameter_accuracy(relative)`, which
     /// gives its argument: an x more than the upper value plus the accuracy becomes the upper value, and an x less
     /// than the lower value minus the accuracy becomes the lower value. `BH_initialise` (0x2b99e0) gives `true`.
+    ///
+    /// The two compares are `comisd` with `jbe` (0x2b9b4b and 0x2b9b8a), thus a NaN x is in the bounds.
     fn initialise(&mut self, relative: f64) -> bool {
-        if self.x <= self.upper + relative {
-            if self.lower - relative > self.x {
+        if crate::branch::jbe(self.x, self.upper + relative) {
+            if !crate::branch::jbe(self.lower - relative, self.x) {
                 self.x = self.lower;
                 return false;
             }
@@ -261,9 +263,11 @@ impl Newton1d {
     ///
     /// For an x at a bound: the bound actions (`DCM2_bound::accept_action`) come with task B.2 (the bounds of the 1-D
     /// solve).
+    ///
+    /// The two compares are `comisd` with `jbe` (0x747711 and 0x74776c), thus a NaN x is in the bounds.
     fn check_parameters(&self, relative: f64) {
         assert!(
-            self.lower + relative <= self.x && self.x <= self.upper - relative,
+            crate::branch::jbe(self.lower + relative, self.x) && crate::branch::jbe(self.x, self.upper - relative),
             "the bound action of DCM2_newtraph_1D::check_parameters (0x7476b0) comes with task B.2 (the bounds of the \
              1-D solve)"
         );
@@ -278,16 +282,17 @@ impl Newton1d {
 
     /// The part of the loop of `nr_solve` (0x749de0, the decompiled lines from `LABEL_39`) that keeps the point with a
     /// negative residual and the point with a positive residual nearest to 0. O(1).
+    ///
+    /// The four compares are `comisd` with `jbe` to the next test (0x74a195 thru 0x74a055), thus a NaN residual keeps
+    /// no point.
     fn keep_sign_point(&mut self) {
         let (x, r) = (self.x, self.residual);
-        if r >= 0.0 || (self.sign_found[0] && self.negative.1.abs() <= r.abs()) {
-            if r > 0.0 && (!self.sign_found[1] || self.positive.1.abs() > r.abs()) {
-                self.sign_found[1] = true;
-                self.positive = (x, r);
-            }
-        } else {
+        if 0.0 > r && (!self.sign_found[0] || self.negative.1.abs() > r.abs()) {
             self.sign_found[0] = true;
             self.negative = (x, r);
+        } else if r > 0.0 && (!self.sign_found[1] || self.positive.1.abs() > r.abs()) {
+            self.sign_found[1] = true;
+            self.positive = (x, r);
         }
     }
 
