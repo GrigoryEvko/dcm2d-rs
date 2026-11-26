@@ -7,8 +7,10 @@
 //!
 //! - [`geometry`]: the geometry of a bond and its transformed reads
 //! - [`bond`]: the bond data and its helpers
-//! - [`points_lines`]: the root functions and the constructions of points and lines.
+//! - [`points_lines`]: the root functions and the constructions of points and lines
+//! - [`dispatch`]: the geometry solver for one and two bonds, and its tables.
 
 pub mod bond;
+pub mod dispatch;
 pub mod geometry;
 pub mod points_lines;
