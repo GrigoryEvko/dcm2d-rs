@@ -6,6 +6,7 @@
 //! test compares only `is_nan` for NaN inputs.
 
 use d3u::geom::{Resolution, Vec2};
+use d3u::maths;
 use d3u::random::Ran;
 use dcm_oracle::{Internals, MathsBinding, Oracle, acquire};
 use proptest::num::f64 as float;
@@ -59,7 +60,9 @@ fn directions() -> impl Strategy<Value = ([f64; 2], [f64; 2])> {
     ];
     (angle, offset, -1.0e-5..1.0e-5_f64).prop_map(|(a, offset, small)| {
         let b = a + offset + small;
-        ([a.cos(), a.sin()], [b.cos(), b.sin()])
+        // The inputs only need to be near unit length. The maths library of the inputs does not change
+        // the comparison, because the original and the port get the same inputs.
+        ([maths::cos(a), maths::sin(a)], [maths::cos(b), maths::sin(b)])
     })
 }
 
