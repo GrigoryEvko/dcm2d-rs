@@ -23,6 +23,7 @@ pub mod drag_circle;
 pub mod drag_compute;
 pub mod drag_partner;
 pub mod drag_plan;
+pub mod drag_radius;
 pub mod dynamic_root;
 pub mod e_node;
 pub mod edit;
@@ -58,6 +59,7 @@ pub mod re_evaluate;
 pub mod refresh;
 pub mod resolve;
 pub mod rigid_star;
+pub mod satisfied;
 pub mod sets;
 pub mod split;
 pub mod split_line_set;
@@ -141,6 +143,10 @@ pub struct Globals {
     /// give the value 1. With +374 clear, `resolvable` (0xaca400) stops a subdiagram with more rows than unknowns only
     /// if it is clear.
     pub allow_num_occ: bool,
+    /// The byte +232 of the manager globals: the backdoor `DCM2_please_check_constraints` (0x2adff0) writes it, and
+    /// the defaults at 0xb98680 give 0. `check_constraints_satisfied` (0x6389b0) tests the constraints only if it is
+    /// set.
+    pub please_check_constraints: bool,
 }
 
 impl Globals {
@@ -172,6 +178,7 @@ impl Globals {
             all_numerical: false,
             decompose_before_numeric: true,
             allow_num_occ: true,
+            please_check_constraints: false,
         }
     }
 }
@@ -282,6 +289,10 @@ pub struct Partition {
     /// `e_node_list` (+184). The original makes the list in the constructor. The port makes it at the first `add_e`
     /// of the partition, thus `None` is an empty list.
     pub equations: Option<Id<NodeList<e_node::ENode>>>,
+    /// The system radius list (+152): the r nodes that `set_drag_radius` (0x4329a0) makes for a radius drag.
+    /// `clean_up_nodes` (0x640850) erases them. The original makes the list in the constructor. The port makes it at
+    /// the first radius drag of the partition, thus `None` is an empty list.
+    pub system_radii: Option<Id<NodeList<RNode>>>,
 }
 
 /// The counters of the specified alignments in the global data of a partition (`DCM2_global_data`, partition +2400).
@@ -347,6 +358,7 @@ impl Partition {
             balance_counts: [0; 2],
             balance_info: balance::BalanceInfo::default(),
             equations: None,
+            system_radii: None,
         }
     }
 }

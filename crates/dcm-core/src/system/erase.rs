@@ -299,7 +299,7 @@ impl<F: Application> System<F> {
     /// 4. `DCM2_v_node::erase` (0xb865d0) and `DCM2_node::erase`: the node leaves its list.
     ///
     /// The cf node +128 and the internal data of the dimension data are null in the slice.
-    fn erase_r_node(&mut self, r: Id<RNode>) {
+    pub(super) fn erase_r_node(&mut self, r: Id<RNode>) {
         let (g, h) = (self.r_nodes[r].g_node, self.r_nodes[r].bond);
         remove_first(&mut self.g_nodes[g].app_r_nodes, &r);
         let counts = &mut self.g_nodes[g].radius_bond_counts.0;

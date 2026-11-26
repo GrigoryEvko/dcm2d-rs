@@ -778,75 +778,123 @@ impl<F: Application> System<F> {
     /// The manager globals byte +408 (a journal replay) is 0, and no journal file is open. The byte b of the
     /// manager globals +232 goes into the partition byte +2804, and b = 0 returns at once (0x638a1d). The default of
     /// b is 0 (the byte at 0xb98680), and only the backdoor `DCM2_please_check_constraints` (0x2adff0) sets it. The
-    /// third argument is never read: the function reads the byte +2813 itself.
-    pub fn check_constraints_satisfied(&mut self, p: Id<Partition>, a1: i32, a2: bool, a3: bool) -> bool {
-        let _ = (a1, a2, a3);
-        self.partitions[p].check_constraints = false;
-        true
-    }
-
-    /// `DCM2_idimension_system::post_solve_satisfied(null)` (0x63b640). The result is `true`. O(n).
-    ///
-    /// The first loop asks slot 107 (`satisfied(0, 0, 0)`) of each d node with an active bond, the second loop asks it
-    /// of each d node with two passive bonds, and the third loop asks it of each r node. Slot 276
-    /// (`constraint_solvability_state(0, 0, 0)`) gives 2 only for a frozen end. Thus, without a frozen end and with no
-    /// t node (`use_t_nodes` is false), a node gets the test only if its public status (+216) is 11 (`D_SOLVED`). A
-    /// node with a different status, for example 3 (`D_OVER_DEFINED`) or a not-consistent status, gets no test.
-    ///
-    /// Only an unsatisfied node writes something: the result 0, `not_changed` on the two ends, and the internal
-    /// status 8. The port assumes that each node with the status 11 is satisfied, thus it does not measure the
-    /// constraints. A trace of the original under `gdb` measures `satisfied` = 1 for each such node of
-    /// `k2c_over_defined`, `o4_tangent_circles`, and `k2_over_defined_point`. A part child has no cache, thus the
-    /// measure of its d node calls the application: [`Self::satisfied_reads`].
+    /// third argument is never read: the function reads the byte +2813 itself. The machine code (0x6389be to
+    /// 0x638a1d) agrees: the byte +408, then `jfile`, then the byte +232.
     ///
     /// # Panics
     ///
-    /// For a d node with a frozen end and a status that is not 11: the original tests it (task K.2). For a SYMMETRIC d
-    /// node with the status 11 that did not solve (the internal status is not 11), or that `symmetric_satisfied` does
-    /// not find satisfied, and for an EQUAL_DISTANCE d node that [`Self::equal_distance_satisfied`] does not find
-    /// satisfied (task K.2).
+    /// For the byte +232 set ([`super::Globals::please_check_constraints`]): the test of the constraints after
+    /// 0x638a1f comes with task S.3.
+    pub fn check_constraints_satisfied(&mut self, p: Id<Partition>, a1: i32, a2: bool, a3: bool) -> bool {
+        let _ = (a1, a2, a3);
+        let check = self.globals.please_check_constraints;
+        self.partitions[p].check_constraints = check;
+        assert!(
+            !check,
+            "the test of the constraints in check_constraints_satisfied (0x6389b0) with the manager globals byte +232 \
+             comes with task S.3"
+        );
+        true
+    }
+
+    /// `DCM2_idimension_system::post_solve_satisfied(null)` (0x63b640). The result is `false` if a node is not
+    /// satisfied. O(n).
+    ///
+    /// 1. Each d node of the dimension list (+104) that has an active bond (slot 106, `passive`, is `false`) gets the
+    ///    gate of [`Self::satisfied_gate`]. Then slot 107 ([`Self::d_node_satisfied`]) and, if it is `true`,
+    ///    [`Self::split_satisfied`]. If the two are not `true`, the node is not satisfied.
+    /// 2. Each d node with two passive bonds gets the same gate and slot 107, but no `split_satisfied`.
+    /// 3. Each r node of the radius list (+160) with the public status 11 gets slot 107 ([`Self::r_node_satisfied`]).
+    /// 4. The e nodes: [`Self::post_solve_satisfied_equations`]. The slice has no spline.
+    ///
+    /// A d node that is not satisfied gives the result `false`. Then g1 gets slot 72
+    /// ([`Self::not_changed`]`(g1, true, g2, true, null)`), and the d node gets the internal status 8: slot 29
+    /// (`set_status(8, 0)`) after the solvability state 2, else slot 30 ([`Self::set_worse_d_status`]). An r node
+    /// that is not satisfied gives `false`, `not_changed(g, false, null, false, null)` of its g node, and slot 30 with
+    /// 8. Option 1000570 (`FCORRECT_BETWEEN_RIGID_STATUSES`, default 0) with the unusable bit (+228 0x40) gives a
+    /// different path in the loops 2 and 3.
+    ///
+    /// A part child has no cache, thus the measure of its d node calls the application. The port records these reads
+    /// first ([`Self::satisfied_reads`]): the measures send no other callback.
+    ///
+    /// # Panics
+    ///
+    /// For option 1000570 with an unusable node that is not satisfied (task L.3), and for the panics of the measures.
     pub fn post_solve_satisfied(&mut self, p: Id<Partition>) -> bool {
+        use crate::model::kinds::ConstraintKind;
+        const NOT_SATISFIED: i32 = 8;
+        const UNUSABLE_OPTION: i32 = 1_000_570;
+        self.satisfied_reads(p);
+        let mut result = true;
         let dimensions = self.partitions[p].dimensions;
-        for d in nodes_of(&self.d_nodes, &self.d_lists, dimensions) {
-            if self.d_nodes[d].status != D_SOLVED {
-                let node = &self.d_nodes[d];
-                let frozen = node
-                    .bonds
-                    .iter()
-                    .map(|&h| self.bonds[h].g_node)
-                    .chain(node.extra.iter().flatten().copied())
-                    .any(|g| self.g_nodes[g].fixed == FixedState::FROZEN);
-                assert!(
-                    !frozen || self.constraint_solvability_state(d, 0) != 2,
-                    "the test of a d node with a frozen end and the status {} in post_solve_satisfied (0x63b640) \
-                     comes with task K.2",
-                    self.d_nodes[d].status
-                );
-                continue;
-            }
-            match self.d_nodes[d].kind {
-                crate::model::kinds::ConstraintKind::EQUAL_DISTANCE => assert!(
-                    self.equal_distance_satisfied(d),
-                    "an EQUAL_DISTANCE d node that is not satisfied in post_solve_satisfied comes with task K.2"
-                ),
-                crate::model::kinds::ConstraintKind::SYMMETRIC => {
-                    // The original asks slot 107 only for the status 11 or the solvability state 2.
-                    assert!(
-                        self.d_status(d) == super::resolve::RESOLVED,
-                        "the solvability gate of post_solve_satisfied (0x63b640) for a SYMMETRIC that did not solve \
-                         comes with task K.2"
-                    );
-                    assert!(
-                        self.symmetric_satisfied(d),
-                        "the failure statuses of post_solve_satisfied for an unsatisfied SYMMETRIC come with task K.2"
-                    );
+        for two_passive in [false, true] {
+            for d in nodes_of(&self.d_nodes, &self.d_lists, dimensions) {
+                let [h1, h2] = self.d_nodes[d].bonds;
+                if (self.bonds[h1].passive && self.bonds[h2].passive) != two_passive {
+                    continue;
                 }
-                _ => self.stop_at_override(d, 107),
+                let Some(state_2) = self.satisfied_gate(d) else {
+                    continue;
+                };
+                if !matches!(
+                    self.d_nodes[d].kind,
+                    ConstraintKind::SYMMETRIC | ConstraintKind::EQUAL_DISTANCE
+                ) {
+                    self.stop_at_override(d, 107);
+                }
+                let satisfied = self.d_node_satisfied(d) && (two_passive || self.split_satisfied(d));
+                if satisfied {
+                    continue;
+                }
+                assert!(
+                    !(two_passive && self.globals.options.flag(UNUSABLE_OPTION) && self.d_nodes[d].unusable),
+                    "slot 43 of an unusable d node in post_solve_satisfied (0x63b640) with option 1000570 comes with \
+                     task L.3"
+                );
+                result = false;
+                let [g1, g2] = [h1, h2].map(|h| self.bonds[h].g_node);
+                self.not_changed(g1, true, Some(g2), true, None);
+                if state_2 {
+                    self.set_d_status(d, NOT_SATISFIED);
+                } else {
+                    self.set_worse_d_status(d, NOT_SATISFIED);
+                }
             }
         }
-        self.satisfied_reads(p);
+        if let Some(radii) = self.partitions[p].radii {
+            for r in nodes_of(&self.r_nodes, &self.r_lists, radii) {
+                if self.r_nodes[r].status != D_SOLVED || self.r_node_satisfied(r) {
+                    continue;
+                }
+                assert!(
+                    !self.globals.options.flag(UNUSABLE_OPTION),
+                    "an r node that is not satisfied in post_solve_satisfied (0x63b640) with option 1000570 comes \
+                     with task L.3"
+                );
+                result = false;
+                let g = self.r_nodes[r].g_node;
+                self.not_changed(g, false, None, false, None);
+                self.set_worse_r_status(r, NOT_SATISFIED);
+            }
+        }
         self.post_solve_satisfied_equations(p);
-        true
+        result
+    }
+
+    /// The gate of slot 107 in the two d loops of `post_solve_satisfied` (0x63b640). The result is `None` if the d node
+    /// gets no test, else `Some(true)` for the solvability state 2. O(1).
+    ///
+    /// Slot 276 (`constraint_solvability_state(0, 0, 0)`) gives the state s (an unsigned compare). The state 2 gives
+    /// the test. A state 0 or 1 with t nodes (`use_t_nodes`) gives no test: the port has no t node. Each other state
+    /// gives the test only for the public status 11 (`D_SOLVED`). The argument of the original is null, thus a
+    /// different status writes no outcome.
+    #[must_use]
+    pub fn satisfied_gate(&self, d: Id<super::nodes::DNode>) -> Option<bool> {
+        let state = self.constraint_solvability_state(d, 0) as u32;
+        if state == 2 {
+            return Some(true);
+        }
+        (self.d_nodes[d].status == D_SOLVED).then_some(false)
     }
 
     /// `DCM2_d_node_list::verify_support_statuses()` (0x72e5d0) on the dimension list: [`Self::verify_d_support`] on
@@ -959,8 +1007,7 @@ impl<F: Application> System<F> {
     ///    gives its subdiagram to [`crate::numeric::subdiagram::Subdiagram::restore_num_occ_statuses`].
     /// 3. `process_statuses(1)` and `process_statuses(2)` while the result is `true` or `post_solve_satisfied` is
     ///    `false`. Option 17201 with `verify_support_statuses` and `post_solve_satisfied` false gives
-    ///    `process_statuses(3)`. In the port, [`Self::post_solve_satisfied`] always gives `true`, thus these steps
-    ///    do not run. A trace of the original under `gdb` measures the same results in the over-defined scenarios.
+    ///    `process_statuses(3)`. [`Self::post_solve_satisfied`] gives `false` only for a node that is not satisfied.
     /// 4. `process_excitation_comps` and `update_help_points` have no effect in the slice. A line of the resolved list
     ///    for which `angle_underconstrained_line` is true gets the bit 0x10000 at +488.
     /// 5. `e_status` (+2788) becomes 1 and the last `e_status` (+2792) its old value. The cache status becomes 3.
@@ -1422,13 +1469,53 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "a frozen end and the status 3 in post_solve_satisfied (0x63b640)")]
-    fn a_failed_d_node_between_a_fixed_and_a_frozen_end_stops_post_solve_satisfied() {
-        let (mut s, [_, g2], d) = one_distance();
+    #[should_panic(expected = "check_constraints_satisfied (0x6389b0) with the manager globals byte +232")]
+    fn the_byte_232_stops_check_constraints_satisfied() {
+        let (mut s, _, _) = one_distance();
+        let main = s.main;
+        assert!(s.check_constraints_satisfied(main, 2, false, false));
+        assert!(!s.partitions[main].check_constraints);
+        s.globals.please_check_constraints = true;
+        let _ = s.check_constraints_satisfied(main, 2, false, false);
+    }
+
+    /// A distance of 6 between the points (0, 0) and (3, 4): the measure is 5.
+    fn one_wrong_distance() -> (System<TestApp>, [Id<GNode>; 2], Id<super::super::nodes::DNode>) {
+        let (mut s, g, d) = one_distance();
+        s.d_nodes[d].data.set_value(6.0);
+        assert_eq!(s.d_nodes[d].data.value(), 6.0);
+        (s, g, d)
+    }
+
+    #[test]
+    fn a_d_node_that_is_not_satisfied_gets_the_status_8() {
+        let (mut s, _, d) = one_wrong_distance();
+        let main = s.main;
+        let k = super::super::edit::status_slot(s.globals.apply_state.0);
+        s.d_nodes[d].s_status[k] = 11;
+        for status in [D_OVER_DEFINED, 8] {
+            s.d_nodes[d].status = status;
+            assert!(s.post_solve_satisfied(main));
+        }
+        s.d_nodes[d].status = D_SOLVED;
+        assert!(!s.post_solve_satisfied(main));
+        assert_eq!(s.d_nodes[d].s_status[k], 8);
+        assert_eq!(s.d_nodes[d].status, D_SOLVED);
+    }
+
+    #[test]
+    fn a_frozen_end_gives_the_test_for_each_status() {
+        let (mut s, [_, g2], d) = one_wrong_distance();
         let main = s.main;
         s.g_nodes[g2].fixed = FixedState::FROZEN;
         s.d_nodes[d].status = D_OVER_DEFINED;
-        s.post_solve_satisfied(main);
+        assert_eq!(s.constraint_solvability_state(d, 0), 2);
+        assert_eq!(s.satisfied_gate(d), Some(true));
+        let k = super::super::edit::status_slot(s.globals.apply_state.0);
+        s.d_nodes[d].s_status[k] = 3;
+        // The state 2 writes the status 8 with slot 29, also over a status that is less than 8.
+        assert!(!s.post_solve_satisfied(main));
+        assert_eq!(s.d_nodes[d].s_status[k], 8);
     }
 
     #[test]
