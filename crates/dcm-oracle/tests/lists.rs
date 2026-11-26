@@ -364,7 +364,13 @@ fn probe(oracle: &Oracle, functions: &PartitionSteps, file: &str, solve: usize, 
 /// `resolve_geometries`, the resolved list is [1, 2, 0, 3] in the two scenarios: the resolve of the centre 3 puts the
 /// star at the head first. The star keeps the two active bonds of the ends, the centre keeps its bond, and the end 2
 /// keeps its distance bond. The end 1 has no active bond.
+///
+/// In `b4_symmetric_points`, the activate of the SYMMETRIC 11 in `prepare` calls its slot 89 (0x413700). The symmetry
+/// star g node (id 0) goes to the head of the unknown list, with the three bonds of its star d nodes. The bonds of the
+/// SYMMETRIC become passive.
 const CASES: &[Case] = &[
+    ("b4_symmetric_points", 3, &PRE_PROCESS, [None, None]),
+    ("b4_symmetric_points", 3, &PRE_RESOLVE, [None, None]),
     ("k6_chain_four", 9, &PRE_RESOLVE, [None, None]),
     ("r5b_line_angle", 4, &EVALUATE, [None, None]),
     ("r5b_point_on_line", 5, &EVALUATE, [None, None]),

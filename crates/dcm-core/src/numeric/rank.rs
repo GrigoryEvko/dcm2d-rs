@@ -7,7 +7,7 @@
 //! values, one for each unknown.
 
 use dcm_frustum::app::Application;
-use dcm_matrix::{Matrix, MatrixRank, matrix_rank};
+use dcm_matrix::{Matrix, MatrixRank, matrix_rank, matrix_rank_with_dependence};
 
 use super::process::{MatrixRow, angle_component};
 use super::subdiagram::{NumericG, Subdiagram};
@@ -15,12 +15,13 @@ use crate::construct::geometry::BondGeometry;
 use crate::measure::derivative::{
     DerivativeContext, DerivativeRow, GeometryDerivatives, NumericGeometry, dm_derivatives,
 };
+use crate::measure::residual::effective_type;
 use crate::measure::roots::CircleRoot;
 use crate::model::arena::Id;
 use crate::model::geometry::GeometryValue;
 use crate::model::kinds::{ConstraintKind, GeometryKind};
 use crate::system::System;
-use crate::system::nodes::GNode;
+use crate::system::nodes::{GNode, RNode, VNode};
 
 /// The geometry types of a circle: `write_derivative` clears dr of a circle end that goes to the centre.
 const CIRCLE_TYPES: [i32; 2] = [2, 12];
@@ -114,14 +115,49 @@ impl<F: Application> System<F> {
         let limit = self.derivative_step_limit(s);
         self.update_limits(s, limits, limit);
         for row in s.rows.iter().rev() {
-            if row.n_active_rows() > 0 {
-                self.write_derivative(s, row, j, limits);
+            if row.n_active_rows() == 0 {
+                continue;
+            }
+            match row.d {
+                VNode::D(_) => self.write_derivative(s, row, j, limits),
+                VNode::R(n) => self.write_radius_derivative(s, row, n, j),
             }
         }
         assert!(
             !s.linear_inequalities,
             "the inequality rows of derivatives (0xabd360) are not in the slice"
         );
+    }
+
+    /// `DCM2_radius_row::write_derivative(J, limits)` (slot 280 of the vtable 0xde9250, 0x70a290). O(1).
+    ///
+    /// The g node of the r node (its bond +120, then +8 and +24) gives the record (`use_numericg`, 0xab0670). For a
+    /// node that is not in a numerical set (`in_numerical_set`: a record of the types 7 to 10), the component c is
+    /// `internal_freedom_component` (0x940680): 2 for the types 3 and 28. If the record has more than c components
+    /// and c is free (fixed type 0), `J[row][column]` increases by 1.0. The r node has no variable g node, thus
+    /// `write_variable_derivative` (0x7098d0) does nothing. The row writes no step limit.
+    ///
+    /// # Panics
+    ///
+    /// For an r node of a type other than 3 or 28, and for a record of the types 7 to 10 (a numerical set).
+    pub fn write_radius_derivative(&self, s: &Subdiagram, row: &MatrixRow, n: Id<RNode>, j: &mut Matrix) {
+        let node = &self.r_nodes[n];
+        assert!(
+            matches!(node.kind.0, 3 | 28),
+            "internal_freedom_component (0x940680) of the type {} is not in the slice",
+            node.kind.0
+        );
+        let record = Self::numeric_record(s, node.g_node).expect("the geometry of a radius row has a record");
+        assert!(
+            !(7..=10).contains(&self.geometry(record.node).kind.0),
+            "the numerical set of DCM2_radius_row::write_derivative (0x70a290) is not in the slice"
+        );
+        let c = 2;
+        if record.columns.len() > c && record.fixed[c] == 0 {
+            let column = usize::try_from(record.columns[c]).expect("a free component has a column");
+            let number = usize::try_from(row.numbers[0]).expect("the radius row has an active row number");
+            *j.get_mut(number, column).expect("the row and the column are in J") += 1.0;
+        }
     }
 
     /// The record of a g node in a subdiagram: `numeric_geom` (0xab3640) and `use_numericg` (0xab0670) read the
@@ -180,15 +216,16 @@ impl<F: Application> System<F> {
     ///    the two ends. The byte +379 of the subdiagram (`snap_special_case`) is clear. The row is not the minimum
     ///    row. `use_hp_for_deriv_and_residual` (0x709b90) is false, because slot 104 of the subdiagram is
     ///    `contains_pp_symmetry` (0xaa34b0), which gives 0.
-    /// 2. A circle end that goes to its centre gets dr = 0.
+    /// 2. If the effective type of the data is not an angle (slot 1240, `effective_type`), a circle end (the types 2
+    ///    and 12) whose bond goes to its centre (`DCM2_h_node::to_circle_centre`, 0x61dce0) gets dr = 0.
     /// 3. `write_derivative_terms` (0x708cb0) for g1 and for g2. Each end is not in a numerical set.
     /// 4. `write_variable_derivative` (0x7098d0) and `write_equal_dist_and_angle_derivative` (0x7099b0) do nothing
     ///    for a d node with no variable and no internal equal dimension.
     ///
     /// # Panics
     ///
-    /// For the type 7 with the bit 0x40 of the data (`fa_derivative`), for a circle end, and for two lines with a
-    /// distance or a coincident (`shared_line_angle_freedoms`).
+    /// For the type 7 with the bit 0x40 of the data (`fa_derivative`), and for two lines with a distance or a
+    /// coincident (`shared_line_angle_freedoms`).
     pub fn write_derivative(&self, s: &Subdiagram, row: &MatrixRow, j: &mut Matrix, limits: &mut [f64]) {
         let d_id = row.d_node("DCM2_dimension_row::write_derivative (0x709c50)");
         let d = &self.d_nodes[d_id];
@@ -201,10 +238,12 @@ impl<F: Application> System<F> {
             !(d.kind.0 == 7 && d.data.flags & 0x40 != 0),
             "fa_derivative (write_derivative, 0x709c50) is not in the slice"
         );
-        assert!(
-            [&ng1, &ng2].iter().all(|g| !CIRCLE_TYPES.contains(&g.kind())),
-            "the circle ends of write_derivative (0x709c50) are not in the slice"
-        );
+        // Slot 1240 (`effective_type`, 0x3ff0d0) of the d node: a row that is not an angle gives dr = 0 to each
+        // circle end whose bond goes to the centre (`DCM2_h_node::to_circle_centre`, 0x61dce0).
+        let first = d.bonds[0];
+        let pair = self.bonds[first].pair.expect("a bond of a d node has a pair");
+        let not_angle = effective_type(d.data.kind) != ConstraintKind::ANGLE;
+        let to_centre = [first, pair].map(|h| not_angle && self.to_circle_centre(h));
         let two_lines = ng1.kind() == 1 && ng2.kind() == 1;
         assert!(
             !(two_lines && matches!(d.data.kind, ConstraintKind::DISTANCE | ConstraintKind::COINCIDENT)),
@@ -233,7 +272,12 @@ impl<F: Application> System<F> {
                 concentric: false,
                 internal_equal_distance: false,
             };
-            let [d1, d2] = dm_derivatives(&ng1, &ng2, &derivative_row, &ctx, None);
+            let [mut d1, mut d2] = dm_derivatives(&ng1, &ng2, &derivative_row, &ctx, None);
+            for (end, ng, centre) in [(&mut d1, &ng1, to_centre[0]), (&mut d2, &ng2, to_centre[1])] {
+                if CIRCLE_TYPES.contains(&ng.kind()) && centre {
+                    end.values[2] = 0.0;
+                }
+            }
             self.write_derivative_terms(r1, number, &d1, j, limits);
             self.write_derivative_terms(r2, number, &d2, j, limits);
         }
@@ -301,6 +345,45 @@ impl<F: Application> System<F> {
         self.subdiagram_derivatives(s, &mut j, &mut limits);
         let r = &self.globals.resolutions;
         matrix_rank(&j, singular, strategy, r.angular, r.relative, None, None)
+    }
+
+    /// The row dependence of the trial path of `resolvable` (0xaca400): `re_init` of the
+    /// `DCM2_subdiagram_row_dependence` at +200 (0x948950), `matrix_rank(+200, null, null, false, 0)` (0x765090), and
+    /// `n_independent` (0x948dc0). The result is the number of independent rows: the rows i in 0..s with
+    /// `A > d_i` (`DCM2_subdiagram_row_dependence::independent`, 0x948820, with no byte array after `re_init`).
+    /// O(s²) and the cost of the decomposition.
+    ///
+    /// # Panics
+    ///
+    /// If `DCM2_matrix_rank` fails: `zero_matrix` (0x948ab0) of the dependence is not in the slice.
+    #[must_use]
+    pub fn subdiagram_n_independent(&self, s: &Subdiagram) -> i32 {
+        let angular = self.globals.resolutions.angular;
+        let d = self.subdiagram_row_dependence(s);
+        i32::try_from(d.iter().filter(|&&x| angular > x).count()).unwrap_or(i32::MAX)
+    }
+
+    /// The values (+24) of the row dependence after `matrix_rank(dependence, null, null, false, 0)` (0x765090): one
+    /// value for each of the s rows of J. Refer to [`matrix_rank_with_dependence`]. O(s²) and the cost of the
+    /// decomposition.
+    ///
+    /// # Panics
+    ///
+    /// If `DCM2_matrix_rank` fails: `zero_matrix` (0x948ab0) of the dependence is not in the slice.
+    #[must_use]
+    pub fn subdiagram_row_dependence(&self, s: &Subdiagram) -> Vec<f64> {
+        assert!(
+            !s.linear_inequalities,
+            "the linear inequalities of matrix_rank (0x765090) are not in the slice"
+        );
+        let side = usize::try_from(s.side).expect("the side is not negative");
+        let n = usize::try_from(s.n).expect("n is not negative");
+        let mut j = Matrix::zeros(side, side);
+        let mut limits = vec![0.0; n];
+        self.subdiagram_derivatives(s, &mut j, &mut limits);
+        let r = &self.globals.resolutions;
+        let (_, dependence) = matrix_rank_with_dependence(&j, false, 0, r.angular, r.relative, None, None);
+        dependence.expect("zero_matrix (0x948ab0) of a failed rank is not in the slice")
     }
 }
 

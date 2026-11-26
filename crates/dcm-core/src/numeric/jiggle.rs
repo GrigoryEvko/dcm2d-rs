@@ -11,10 +11,11 @@ use dcm_frustum::app::Application;
 use super::process::angle_component;
 use super::subdiagram::{NumericG, Subdiagram};
 use crate::branch;
+use crate::model::arena::Id;
 use crate::model::geometry::GeometryValue;
 use crate::model::kinds::GeometryKind;
 use crate::system::System;
-use crate::system::nodes::VNode;
+use crate::system::nodes::{GNode, VNode};
 
 /// The key of option 1038100 (`FX2D_BEHAVIOUR`): with the option on, `jiggle_and_restart` does nothing.
 const X2D_BEHAVIOUR: i32 = 1_038_100;
@@ -53,18 +54,58 @@ pub fn jiggle_vector(n: usize, factor: f64, size: f64) -> Vec<f64> {
     v
 }
 
+/// The sign test of `jiggle_and_restart` (0x761b90) for a free component with a minimum and no maximum. `x` is the
+/// jiggle of the component, and `(value, minimum)` comes from [`System::variable_has_minimum`]. O(1).
+///
+/// - For `x ≥ 0`: the jiggle changes its sign if the minimum is more than `x + value`.
+/// - For a negative `x` (or a NaN): the jiggle changes its sign. It gets its sign back if the minimum is more than
+///   `value − x`.
+#[must_use]
+pub fn jiggle_away_from_minimum(x: f64, (value, minimum): (f64, f64)) -> f64 {
+    if x >= 0.0 {
+        if minimum > x + value { -x } else { x }
+    } else if minimum > value - x {
+        x
+    } else {
+        -x
+    }
+}
+
 impl<F: Application> System<F> {
+    /// `DCM2_subdiagram::variable_has_minimum(g, c, ng, &value, &minimum, &flag)` (0x75cf20) for the types of the
+    /// slice. The result is the present value and the minimum of the component `c`, or `None` without a minimum.
+    /// O(1).
+    ///
+    /// Only the radius (the component 2) of a circle (type 2) has a minimum: the value is `circle_radius(true)`
+    /// (slot 432) and the minimum is the linear resolution L (manager globals +88). The function also calls slot 472
+    /// (`allow_zero_radius`, 0x5b16d0) and ignores its result. That slot can ask the frustum function
+    /// `circle_allow_zero_radius`, but the measured logs of the original show no such callback.
+    ///
+    /// # Panics
+    ///
+    /// For the types other than 0 to 2, which have their own cases.
+    #[must_use]
+    pub fn variable_has_minimum(&self, g: Id<GNode>, c: usize) -> Option<(f64, f64)> {
+        match self.geometry(g).kind.0 {
+            0 | 1 => None,
+            2 => (c == 2).then(|| (self.circle_radius(g, true), self.globals.resolutions.linear)),
+            other => panic!("variable_has_minimum (0x75cf20) of the type {other} is not in the slice"),
+        }
+    }
+
     /// `DCM2_subdiagram::jiggle_and_restart(factor, step_data)` (0x761b90). The result is `true` if the function
     /// moved the geometries. O(n + m).
     ///
     /// 1. The result is `false` if the g2 globals byte +104 (first-order analysis) is set, or if the partition +3280
     ///    asks for it, or if option 1038100 is on. The port has no first-order analysis and no object at +3280.
     /// 2. [`jiggle_vector`] with n unknowns (+148) and the size S (+240).
-    /// 3. Slot 376 of each row (`correct_jiggle_sign`). For a `DCM2_dimension_row` it is the empty 0x6cf0f0.
+    /// 3. Slot 376 of each row (`correct_jiggle_sign`). For a `DCM2_dimension_row` and for a radius row (vtable
+    ///    0xde9250) it is the empty 0x6cf0f0.
     /// 4. For each member with no children (+60) and a type other than 27: a rho variable (slot 2488, 0 for a plain
     ///    g node) and a variable g node with t nodes (slot 2472, null) change the sign of the component 0. Then each
     ///    free component changes its sign at a bound of its variable (`variable_has_maximum`, 0x75d750, and
-    ///    `variable_has_minimum`, 0x75cf20). Points and lines have no bound.
+    ///    `variable_has_minimum`, 0x75cf20). Points and lines have no bound. The radius of a circle has a minimum and
+    ///    no maximum ([`jiggle_away_from_minimum`]).
     /// 5. The inequality rows of the list +328 can remove rows from m. The slice has no inequality row. Then +160
     ///    becomes 0. The port has no inequality count, because the slice has no inequality.
     /// 6. [`Self::modify_geometries`] with the vector, and slot 680 of each row (`recalculate_scales`, 0x456710,
@@ -73,7 +114,7 @@ impl<F: Application> System<F> {
     /// # Panics
     ///
     /// For `step_data` (the step data of `is_last_chance`, task N.4), for linear inequalities, and for a member with
-    /// bounds (a type other than a point or a line).
+    /// bounds of a type other than a point, a line, or a circle.
     pub fn jiggle_and_restart(&mut self, s: &mut Subdiagram, factor: f64, step_data: bool) -> bool {
         if self.globals.options.get(X2D_BEHAVIOUR) != 0 {
             return false;
@@ -83,7 +124,7 @@ impl<F: Application> System<F> {
             .expect("jiggle_and_restart (0x761b90) runs after estimate_size")
             .size;
         let n = usize::try_from(s.n).expect("n is not negative");
-        let v = jiggle_vector(n, factor, size);
+        let mut v = jiggle_vector(n, factor, size);
         assert!(
             !s.linear_inequalities,
             "the inequality rows of jiggle_and_restart (0x761b90) are not in the slice"
@@ -94,12 +135,23 @@ impl<F: Application> System<F> {
                 continue;
             }
             // `variable_has_maximum` gives `false` outside the types 11, 13, and 27, and `variable_has_minimum` gives
-            // `false` for the default of its switch, which holds the types 0 and 1. Thus no sign changes.
+            // `false` for the default of its switch, which holds the types 0 and 1. A circle has a minimum for its
+            // radius.
             assert!(
-                matches!(kind.0, 0 | 1),
+                matches!(kind.0, 0..=2),
                 "the variable bounds (0x75d750, 0x75cf20) of the type {} in jiggle_and_restart are not in the slice",
                 kind.0
             );
+            for c in 0..self.n_freedoms(r.node).min(r.fixed.len()) {
+                if r.fixed[c] != 0 {
+                    continue;
+                }
+                let Some(minimum) = self.variable_has_minimum(r.node, c) else {
+                    continue;
+                };
+                let column = usize::try_from(r.columns[c]).expect("a free component has a column");
+                v[column] = jiggle_away_from_minimum(v[column], minimum);
+            }
         }
         assert!(
             !step_data,
@@ -114,19 +166,20 @@ impl<F: Application> System<F> {
     ///
     /// 1. +178 becomes 1.
     /// 2. For each member with k components: an array of 6 doubles is 0 in front of k and NaN from k. Each free
-    ///    component c (fixed type 0) gets `v[column]`. Slot 2000 of a plain g node is the base
+    ///    component c (fixed type 0) gets `v[column]`, with the column of the record itself (`comp`, 0x74d390). The
+    ///    function does not read the owner (+24). Slot 2000 of a plain g node is the base
     ///    `corrected_increment_on_freedom`, which the code does not call. If a component is free, the byte +120 of
     ///    the numeric geometry changes the sign of the component 0, and the byte +52 of the record the sign of the
     ///    angle component. Then `canonical_modify` (slot 1984, [`Self::canonical_modify`]).
     /// 3. The linear accuracy (g2 +88) becomes min(Lg, E·S_o) for the regeneration of the members with active
     ///    dependees (the types 4 to 6, not in the slice), and then gets its old value back.
-    /// 4. For each row from the head of the list: slot 640 and slot 352 (empty for a dimension row), and slot 368
-    ///    (`update_bonds`, 0x6d0df0): `DCM2_dynamic_root_update` of the d node of the row.
+    /// 4. For each row from the head of the list: slot 640 and slot 352 (empty for a dimension row and for a radius
+    ///    row), and slot 368 (`update_bonds`, 0x6d0df0): `DCM2_dynamic_root_update` of the d node of the row.
     ///
     /// # Panics
     ///
-    /// For a component that another record owns (`ng_comp`), for a member of the types 4 to 6, and for the panics
-    /// of [`Self::canonical_modify`] and of the dynamic root update.
+    /// For a member of the types 4 to 6, and for the panics of [`Self::canonical_modify`] and of the dynamic root
+    /// update.
     pub fn modify_geometries(&mut self, s: &mut Subdiagram, v: &[f64]) {
         s.modified = true;
         for r in &s.g {
@@ -143,10 +196,6 @@ impl<F: Application> System<F> {
                 if r.fixed[c] != 0 {
                     continue;
                 }
-                assert!(
-                    r.owned[c],
-                    "a component of another record (ng_comp) is not in the slice"
-                );
                 let column = usize::try_from(r.columns[c]).expect("a free component has a column");
                 *x = v[column];
                 free = true;
@@ -184,8 +233,10 @@ impl<F: Application> System<F> {
     /// - A line (type 1): with the direction d (slot 416, `direction(true, true)`) and n = (d.y, −d.x),
     ///   `then_translate(−u0·n)`. Then `sincos(−u1/L)` and `then_rotate` around the reference point (+8) with the
     ///   tolerances L, A, and E of the manager globals (0x5ba9b0).
+    /// - A circle (type 2): `then_translate((u0, u1))`. Then, for k ≠ 2, `then_offset_1(δ)` (0xb18ac0) of the slot of
+    ///   the present state with `δ = (r + u2) − r`, and r is `circle_radius(true)` (slot 432) after the translation.
     ///
-    /// The two geometry functions change the slot of the present state, outside the state 4 with the rigid flag.
+    /// The geometry functions change the slot of the present state, outside the state 4 with the rigid flag.
     ///
     /// # Panics
     ///
@@ -218,6 +269,15 @@ impl<F: Application> System<F> {
                     res.relative,
                 );
             }
+            2 => {
+                let t = Vec2::new(increments[0], increments[1]);
+                self.geometry_mut(r.node).slots.slots[k].then_translate(t);
+                // k is 3 for a circle (`n_freedoms`), thus the radius always changes. The two reads of slot 432
+                // come after the translation.
+                let sum = self.circle_radius(r.node, true) + increments[2];
+                let delta = sum - self.circle_radius(r.node, true);
+                self.then_offset_1(r.node, delta);
+            }
             other => panic!("DCM2_gm_canonical_modify (0x5c5d90) of the type {other} is not in the slice"),
         }
     }
@@ -226,7 +286,43 @@ impl<F: Application> System<F> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::numeric::subdiagram::tests::free_angle_lines;
+    use crate::numeric::subdiagram::tests::{circle_2_alone, free_angle_lines};
+
+    /// A jiggle that makes the value less than the minimum changes its sign. A negative jiggle changes its sign,
+    /// unless the opposite jiggle also makes the value less than the minimum.
+    #[test]
+    fn the_jiggle_of_a_radius_goes_away_from_its_minimum() {
+        assert_eq!(jiggle_away_from_minimum(0.5, (1.0, 0.1)), 0.5);
+        assert_eq!(jiggle_away_from_minimum(0.5, (-1.0, 0.1)), -0.5);
+        assert_eq!(jiggle_away_from_minimum(-0.5, (1.0, 0.1)), 0.5);
+        assert_eq!(jiggle_away_from_minimum(-0.5, (-1.0, 0.1)), -0.5);
+        assert!(jiggle_away_from_minimum(f64::NAN, (1.0, 0.1)).is_nan());
+    }
+
+    /// The trial jiggle of the calls 2 and 3 of `o4_tangent_circles` (measured with `gdb` after
+    /// `jiggle_and_restart`, 0xacacda): the slot 0 of the circle 2 gets these offset 1, tx, and ty bits. In the call
+    /// 2 only the radius is free. In the call 3 the radius jiggle is negative, thus its sign changes.
+    #[test]
+    fn the_trial_jiggle_of_the_circle_agrees_with_the_original() {
+        for (anti_coi, expected) in [
+            (true, [0x3f70_624d_d2f1_aa00_u64, 0, 0xbfc9_9999_9999_9998]),
+            (
+                false,
+                [0x3f82_15b4_69a0_fb00, 0x3f70_624d_d2f1_a9fc, 0xbfc8_a10f_f11f_f97f],
+            ),
+        ] {
+            let (mut s, mut sub, _) = circle_2_alone();
+            sub.params_374 = !anti_coi;
+            assert!(s.process_for_resolve(&mut sub, anti_coi));
+            assert!(s.jiggle_and_restart(&mut sub, 1.0, false));
+            let k = s.globals.apply_state.slot();
+            let t = s.geometry(sub.g[0].node).slots.slots[k];
+            assert_eq!([t.offset_1, t.tx, t.ty].map(f64::to_bits), expected, "{anti_coi}");
+            let (value, minimum) = s.variable_has_minimum(sub.g[0].node, 2).expect("a minimum");
+            assert!(value > 1.0 && minimum == s.globals.resolutions.linear);
+            assert_eq!(s.variable_has_minimum(sub.g[0].node, 0), None);
+        }
+    }
 
     /// The vector of the notes (section 66): 0.2·J, then J·a with a = 0.379238475, 0.55847695 − 1.0, and so on.
     #[test]

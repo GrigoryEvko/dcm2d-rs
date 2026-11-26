@@ -47,6 +47,7 @@ pub mod radius_edit;
 pub mod re_evaluate;
 pub mod refresh;
 pub mod resolve;
+pub mod rigid_star;
 pub mod sets;
 pub mod split;
 pub mod split_line_set;

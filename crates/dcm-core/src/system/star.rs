@@ -30,6 +30,8 @@ pub use compute::am_i_translation_only;
 pub enum StarKind {
     /// `DCM2_midpt_star` (vtable 0xdd8db0): the star of a MIDPOINT d node
     Midpoint,
+    /// `DCM2_symmetry_star` (vtable 0xe1e4e8): the star of a SYMMETRIC d node. Refer to [`super::rigid_star`].
+    Symmetry,
 }
 
 /// The data of a star g node: `DCM2_star_node` (0x230 bytes, constructor 0x9cce20) +528 thru +559.
