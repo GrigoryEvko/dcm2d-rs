@@ -408,7 +408,8 @@ impl<F: Application> System<F> {
     /// (notes section 111.8).
     ///
     /// The full refresh sets the properties first, then runs the refresh of the dimension data, then
-    /// `set_rigidity` and `set_alignment`. The refresh that is not full runs only the refresh of the data.
+    /// `set_rigidity`, `set_alignment`, and the last step of [`Self::refresh_roots_from_half_space`]. The refresh
+    /// that is not full runs only the refresh of the data.
     pub(crate) fn update_d_cache(&mut self, d: Id<DNode>, full: bool) {
         self.update_cache_status(2);
         if full {
@@ -418,10 +419,20 @@ impl<F: Application> System<F> {
         if full {
             self.set_rigidity(VNode::D(d));
             self.set_alignment(d);
-            assert!(
-                self.d_nodes[d].data.half_spaces == [0, 0],
-                "update_roots_from_half_space (0x3fe890, slot 317) of a d node with half spaces is not wired: task G.7"
-            );
+            self.refresh_roots_from_half_space(d);
+        }
+    }
+
+    /// The last step of `DCM2_d_node::update_cache(true)` (0x4080d0, notes section 111.8). O(1) plus the update.
+    ///
+    /// Slot 129 of a plain d node is `DCM2_d_node::system` (0x3fe2b0). Thus slot 317
+    /// ([`Self::update_roots_from_half_space`]) runs only if the list of the node (+8) is the dimension list (+104)
+    /// or the dormant dimension list (+112) of its partition (list +16). The port has no dormant dimension list, and
+    /// a d node of the system dimension list (+144) does not get the step.
+    pub(crate) fn refresh_roots_from_half_space(&mut self, d: Id<DNode>) {
+        let p = self.partition_of_d(d);
+        if self.d_nodes[d].links.list_field() == Some(self.partitions[p].dimensions) {
+            self.update_roots_from_half_space(d);
         }
     }
 
@@ -834,7 +845,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "add_d of a tangent with a circle stops at DCM2_dimension_root_changed (0x38d540): task G.7"]
     fn a_fixed_tangent_alignment_counts_and_free_clears_the_specified_bit() {
         let tangent = |answer: Option<i32>| {
             let mut s = system(
