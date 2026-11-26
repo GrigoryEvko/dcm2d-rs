@@ -58,8 +58,7 @@ pub struct GlobalData {
     pub symmetric: i32,
     /// The count of the PATTERNED constraints (+80): `count_dimension` for the type 16. The slice has none.
     pub patterned: i32,
-    /// The count of the 2D pattern geometries (+84): `count_geometry` (0x5a6230) for the type 25. The slice has
-    /// none.
+    /// The count of the 2D pattern geometries (+84): `count_geometry` (0x5a6230) for the type 25
     pub patterns: i32,
     /// The count of the constraints of the type 30 (+168): `count_dimension` for the type 30. The slice has none.
     pub type_30: i32,
@@ -86,7 +85,7 @@ impl GlobalData {
     }
 
     /// `DCM2_global_data::count_geometry(type)` (0x5a6230) for the slice: a circle adds 1 to +12, a linear pattern 1
-    /// to +188, and a circular pattern 1 to +192. A point and a line count nothing.
+    /// to +188, a circular pattern 1 to +192, and a 2D pattern 1 to +84. A point and a line count nothing.
     ///
     /// # Panics
     ///
@@ -96,7 +95,8 @@ impl GlobalData {
             2 => self.circles += 1,
             16 => self.linear_patterns += 1,
             17 => self.circular_patterns += 1,
-            other @ (3..=11 | 18..=21 | 24..=26) => {
+            25 => self.patterns += 1,
+            other @ (3..=11 | 18..=21 | 24 | 26) => {
                 panic!("the geometry count of the type {other} comes with tasks B.3, B.4, and B.5")
             }
             _ => {}
@@ -249,6 +249,10 @@ impl<F: Application> System<F> {
             }
             return;
         }
+        if geometry.pattern_2d.is_some() {
+            // `DCM2_gm_box` (0x5bf330) has no case for the type 25: the default case adds nothing.
+            return;
+        }
         match self.read_value(g) {
             Some(GeometryValue::Point { position }) => b.add(self.transformed_position(g, position)),
             Some(GeometryValue::Line { point, .. }) => {
@@ -261,7 +265,8 @@ impl<F: Application> System<F> {
                 b.add(Vec2::new(c.x + r, c.y + r));
                 b.add(Vec2::new(c.x - r, c.y - r));
             }
-            Some(GeometryValue::Pattern { .. } | GeometryValue::Ellipse { .. }) | None => panic!(
+            Some(GeometryValue::Pattern { .. } | GeometryValue::Ellipse { .. } | GeometryValue::Pattern2d { .. })
+            | None => panic!(
                 "the box of the geometry type {} comes with tasks B.3, B.4, and B.5",
                 geometry.kind.0
             ),
@@ -336,6 +341,11 @@ impl<F: Application> System<F> {
         if self.g_nodes[g].pattern.is_some() {
             // Slot 194 of a pattern node is its own function (0x79f7b0, 0x79f910).
             self.initialise_pattern_node(p, g);
+            return;
+        }
+        if self.g_nodes[g].pattern_2d.is_some() {
+            // Slot 194 of a 2D pattern node is its own function (0x7a5fd0).
+            self.initialise_pattern_2d_node(p, g);
             return;
         }
         self.initialise_base_g_node(p, g);

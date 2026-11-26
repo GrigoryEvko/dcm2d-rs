@@ -411,6 +411,7 @@ pub fn port_geometry_state(system: &System<PortApp>, g: Id<GNode>) -> GeometrySt
             major_radius,
             minor_radius,
         }) => vec![centre.x, centre.y, direction.x, direction.y, major_radius, minor_radius],
+        Some(GeometryValue::Pattern2d { values, .. }) => values.to_vec(),
         None => Vec::new(),
     };
     GeometryState {

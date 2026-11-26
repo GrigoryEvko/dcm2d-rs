@@ -141,6 +141,11 @@ impl<F: Application> System<F> {
             self.update_pattern_cache(node, all);
             return;
         }
+        if self.g_nodes[node].pattern_2d.is_some() {
+            // Slot 45 of a 2D pattern node is its own function (0x7a6060).
+            self.update_pattern_2d_cache(node, all);
+            return;
+        }
         if self.geometry(node).is_not_geometry() {
             return;
         }
@@ -226,7 +231,9 @@ impl<F: Application> System<F> {
                 (value, value)
             }
             // The cache of a geometry never holds a pattern: the pattern data is in `Geometry::pattern`.
-            Some(GeometryValue::Pattern { .. }) => unreachable!("a cached pattern value (task B.4)"),
+            Some(GeometryValue::Pattern { .. } | GeometryValue::Pattern2d { .. }) => {
+                unreachable!("a cached pattern value (task B.4)")
+            }
             Some(GeometryValue::Ellipse { .. }) => self.read_ellipse(ag),
             None => return,
         };

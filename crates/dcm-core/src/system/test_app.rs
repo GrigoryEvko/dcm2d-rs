@@ -57,6 +57,8 @@ pub struct TestApp {
     /// The help parameter of each (dimension pointer, geometry pointer): `ellipse_dimension_parameter` gives
     /// `PARAMETER` and the value, and `VECTOR` for a pair with no value. `dimension_parameter_update` changes it.
     pub help_parameters: RefCell<HashMap<(usize, usize), f64>>,
+    /// The answer of `pattern_2d_multipliers` for each 2D patterned dimension pointer
+    pub multipliers_2d: HashMap<usize, (i32, i32)>,
 }
 
 impl TestApp {
@@ -408,16 +410,28 @@ impl Patterns for TestApp {
     }
 
     fn pattern_2d_multipliers(&self, d: AppPtr, g1: AppPtr, g2: AppPtr) -> (i32, i32) {
-        panic!(
-            "the test application has no 2D pattern ({}, {}, {})",
+        let (m1, m2) = *self
+            .multipliers_2d
+            .get(&d.addr())
+            .unwrap_or_else(|| panic!("the test gave no 2D multipliers for {}", d.addr()));
+        self.record(format!(
+            "pattern_2d_multipliers({}, {}, {}) = ({m1}, {m2})",
             d.addr(),
             g1.addr(),
             g2.addr()
-        )
+        ));
+        (m1, m2)
     }
 
     fn pattern_value_update(&self, pattern: AppPtr, value: f64) {
         self.record(format!("pattern_value_update({}, {value})", pattern.addr()));
+    }
+
+    fn pattern_2d_value_update(&self, pattern: AppPtr, value1: f64, value2: f64) {
+        self.record(format!(
+            "pattern_2d_value_update({}, {value1}, {value2})",
+            pattern.addr()
+        ));
     }
 }
 

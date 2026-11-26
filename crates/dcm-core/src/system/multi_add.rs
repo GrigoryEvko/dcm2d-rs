@@ -67,7 +67,7 @@ impl<F: Application> System<F> {
     /// other partition, `move_nodes`, and `safe_delete`. The first merge with the partition of `b` resets T with
     /// the clean up (`reset(false, true, true, false)`). After a merge, `undo_splits(T)`, and T goes on the
     /// repartition stack unless it is main. With no merge, the function returns T with no other step.
-    fn merge_many(
+    pub(crate) fn merge_many(
         &mut self,
         a: Id<Partition>,
         b: Id<Partition>,
@@ -138,8 +138,10 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For the replay commands 8 and 9 (task K.4), and for the types 26, 30, and 31 (tasks B.3, B.4, and B.5). The type
-    /// 16 (PATTERNED) gets the data of `System::init_patterned_d_node` after its hx node.
+    /// For the replay commands 8 and 9 (task K.4), and for the types 30 and 31 (tasks B.3, B.4, and B.5). The type 16
+    /// (PATTERNED) gets the data of `System::init_patterned_d_node` after its hx node. The type 26 (PATTERNED_2D) gives
+    /// `None` after the reset if `DCM2_patt2d_g_node::allows_d_node` (0x7a9b50) is false, and else it gets the data of
+    /// `System::init_patterned_2d_d_node` after its hx node.
     fn add_d3_to_partition(
         &mut self,
         p: Id<Partition>,
@@ -165,14 +167,20 @@ impl<F: Application> System<F> {
         );
         self.reset(p, true);
         assert!(
-            matches!(kind.0, 9 | 14 | 16),
+            matches!(kind.0, 9 | 14 | 16 | 26),
             "the d node of type {} on three geometries (0x642db0) comes with tasks B.3, B.4, and B.5",
             kind.0
         );
+        if kind == ConstraintKind::PATTERNED_2D && !self.allows_pattern_2d_d_node(g3, g1, g2) {
+            return None;
+        }
         let d = self.new_d_node(p, ad, g1, g2, kind);
         self.new_hx_node(d, g3, 0);
         if kind == ConstraintKind::PATTERNED {
             self.init_patterned_d_node(d, g3);
+        }
+        if kind == ConstraintKind::PATTERNED_2D {
+            self.init_patterned_2d_d_node(d, g3);
         }
         self.just_constructed(d);
         self.update_d_cache(d, true);
