@@ -1,0 +1,21 @@
+{
+  "name": "k3b_tangent_circles",
+  "description": "K.3 b: a between-fixed tangent. The fixed circles 1 and 2 touch at (1, 0). The free point 3 has a distance to 1, and the free point 4 has a distance to 2. A tangent d node joins the two groups into one partition.",
+  "geometry": [
+    { "id": 1, "circle": { "center": [0.0, 0.0], "radius": 1.0 } },
+    { "id": 2, "circle": { "center": [3.0, 0.0], "radius": 2.0 } },
+    { "id": 3, "point": [-4.0, 1.0] },
+    { "id": 4, "point": [8.0, 2.0] }
+  ],
+  "dimensions": [
+    { "id": 10, "type": "DCM_DISTANCE", "value": 2.0, "geometry": [3, 1] },
+    { "id": 11, "type": "DCM_DISTANCE", "value": 1.0, "geometry": [4, 2] }
+  ],
+  "steps": [
+    { "op": "add_all" },
+    { "op": "fix", "id": 1 },
+    { "op": "fix", "id": 2 },
+    { "op": "re_evaluate" },
+    { "op": "evaluate" }
+  ]
+}

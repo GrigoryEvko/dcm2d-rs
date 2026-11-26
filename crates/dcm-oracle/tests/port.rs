@@ -106,6 +106,26 @@ const KNOWN_DIFFERENCES: &[(&str, usize, &str)] = &[
         42,
         "the erased_node callbacks of DCM_delete_dimension_system (task S.5)",
     ),
+    (
+        "k3b_fixed_order",
+        105,
+        "the erased_node callbacks of DCM_delete_dimension_system (task S.5)",
+    ),
+    (
+        "k3b_fixed_order_with_queries",
+        111,
+        "the erased_node callbacks of DCM_delete_dimension_system (task S.5)",
+    ),
+    (
+        "r5b_point_on_line",
+        59,
+        "the erased_node callbacks of DCM_delete_dimension_system (task S.5)",
+    ),
+    (
+        "r5b_point_on_line_with_queries",
+        65,
+        "the erased_node callbacks of DCM_delete_dimension_system (task S.5)",
+    ),
 ];
 
 /// Play a scenario on the port, compare the log with the record, and panic with the first difference.
@@ -184,6 +204,13 @@ macro_rules! port_tests {
 
 port_tests!(
     comsol_drag,
+    k3b_centre_order,
+    k3b_fixed_order,
+    k3b_point_at_fixed_centre,
+    k3b_point_on_fixed_circle,
+    k3b_radius_partitions,
+    k3b_shared_fixed_line,
+    k3b_tangent_circles,
     lines_and_circle,
     o4_angle_lines,
     o4_circle_circle_distance,

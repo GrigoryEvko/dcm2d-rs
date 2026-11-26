@@ -1,0 +1,29 @@
+{
+  "name": "k3b_fixed_order",
+  "description": "K.3 b: the order of the fixed geometries in partition(). Circles 1 and 2, lines 3 and 4, and points 5 and 6 are fixed, with no relation between them. The free points 7 and 8 with a distance give a move. The rule predicts the reads 2, 1, 4, 3, 6, 5 after the pair.",
+  "geometry": [
+    { "id": 1, "circle": { "center": [0.0, 0.0], "radius": 1.0 } },
+    { "id": 2, "circle": { "center": [10.0, 3.0], "radius": 2.5 } },
+    { "id": 3, "line": { "point": [0.0, 7.0], "direction": [0.6, 0.8] } },
+    { "id": 4, "line": { "point": [5.0, -4.0], "direction": [0.28, -0.96] } },
+    { "id": 5, "point": [20.0, 20.0] },
+    { "id": 6, "point": [-15.0, 8.0] },
+    { "id": 7, "point": [30.0, -10.0] },
+    { "id": 8, "point": [33.0, -9.0] }
+  ],
+  "dimensions": [
+    { "id": 11, "type": "DCM_DISTANCE", "value": 2.0, "geometry": [7, 8] }
+  ],
+  "steps": [
+    { "op": "add_all" },
+    { "op": "fix", "id": 1 },
+    { "op": "fix", "id": 2 },
+    { "op": "fix", "id": 3 },
+    { "op": "fix", "id": 4 },
+    { "op": "fix", "id": 5 },
+    { "op": "fix", "id": 6 },
+    { "op": "fix", "id": 7 },
+    { "op": "re_evaluate" },
+    { "op": "evaluate" }
+  ]
+}
