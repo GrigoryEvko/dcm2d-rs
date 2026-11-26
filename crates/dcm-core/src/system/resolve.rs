@@ -838,8 +838,8 @@ impl<F: Application> System<F> {
         if self.g_nodes[g].resolvable_type == 6 || (mode == 0 && self.g_nodes[g].set_bond_type == 1) {
             not_in_slice("the set path of resolve_level", 0x91_4d58, "B.5");
         }
-        if is_circle(t) {
-            not_in_slice("the centre test of resolve_level", 0x91_618b, "G.7");
+        if is_circle(t) && self.centre_test_reached(g, e1, e2) {
+            not_in_slice("the centre test of resolve_level with a help point", 0x91_618b, "G.7");
         }
         let (et1, et2) = (self.d_effective_type(e1.d).0, self.d_effective_type(e2.d).0);
         if et1 | et2 != 0 {
