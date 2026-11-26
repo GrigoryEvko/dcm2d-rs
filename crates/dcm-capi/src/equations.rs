@@ -1,13 +1,16 @@
-//! The C functions of the equation subsystem that start a variable, a p node, or an equation.
+//! The C functions of the equation subsystem: variables (v nodes), equations (e nodes), and p nodes.
 //!
-//! The core has no equations yet (task B.2): each core entry panics. [`with_system`] catches the panic, the system
-//! becomes failed, and the function gives null. Thus a scenario of the oracle with equations stops in the same step
-//! on the port and on this library.
+//! Each function calls one entry of the core (`dcm_core::system::equations`). An entry that the core does not support
+//! panics with its name. [`with_system`] catches the panic, the system becomes failed, and the function gives its
+//! failure value. Thus a scenario of the oracle stops in the same step on the port and on this library.
 
-use core::ffi::c_void;
+use core::ffi::{c_int, c_void};
 use core::ptr::null_mut;
 
+use dcm_core::model::arena::Id;
 use dcm_core::system::System;
+use dcm_core::system::e_node::ENode;
+use dcm_core::system::nodes::GNode;
 use dcm_types::AppPtr;
 use dcm_types::ffi;
 
@@ -18,6 +21,28 @@ use crate::handles::NodeId;
 use crate::query::node;
 use crate::system::with_system;
 
+/// Return the core node of the C pointer of an e node, or stop the process if the pointer is not a live e node. O(1).
+fn e_node(system: &System<CApp>, name: &str, pointer: *mut ffi::e_node) -> Id<ENode> {
+    match node(system, name, pointer.cast()) {
+        NodeId::E(e) => e,
+        _ => fatal(name, "the node is not an e node"),
+    }
+}
+
+/// Return the core node of the C pointer of a variable, or stop the process if the pointer is not a live variable.
+/// O(1).
+fn v_node(system: &System<CApp>, name: &str, pointer: *mut ffi::v_node) -> Id<GNode> {
+    match node(system, name, pointer.cast()) {
+        NodeId::V(v) => v,
+        _ => fatal(name, "the node is not a v node"),
+    }
+}
+
+/// Return the C pointer of a new variable of the core.
+fn v_pointer(system: &System<CApp>, v: Id<GNode>) -> *mut ffi::v_node {
+    system.app.pointer(NodeId::V(v)).cast()
+}
+
 /// `DCM_add_v(ds, app_ptr)` (0x39a800): a free variable. Refer to `System::add_v` of the core.
 ///
 /// # Safety
@@ -26,7 +51,10 @@ use crate::system::with_system;
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn DCM_add_v(ds: *mut ffi::dimension_system, app_ptr: *mut c_void) -> *mut ffi::v_node {
     const NAME: &str = "DCM_add_v";
-    let work = |system: &mut System<CApp>| system.add_v(AppPtr::from_raw(app_ptr));
+    let work = |system: &mut System<CApp>| {
+        let v = system.add_v(AppPtr::from_raw(app_ptr));
+        v_pointer(system, v)
+    };
     // SAFETY: the caller guarantees that `ds` is a live system of this library.
     unsafe { with_system(ds, NAME, null_mut(), work) }
 }
@@ -44,7 +72,10 @@ pub unsafe extern "C" fn DCM_add_vd(
 ) -> *mut ffi::v_node {
     const NAME: &str = "DCM_add_vd";
     let work = |system: &mut System<CApp>| match node(system, NAME, dn.cast()) {
-        NodeId::D(d) => system.add_vd(AppPtr::from_raw(app_ptr), d),
+        NodeId::D(d) => {
+            let v = system.add_vd(AppPtr::from_raw(app_ptr), d);
+            v_pointer(system, v)
+        }
         _ => fatal(NAME, "the node is not a d node"),
     };
     // SAFETY: the caller guarantees that `ds` is a live system of this library.
@@ -64,14 +95,18 @@ pub unsafe extern "C" fn DCM_add_vr(
 ) -> *mut ffi::v_node {
     const NAME: &str = "DCM_add_vr";
     let work = |system: &mut System<CApp>| match node(system, NAME, rn.cast()) {
-        NodeId::R(r) => system.add_vr(AppPtr::from_raw(app_ptr), r),
+        NodeId::R(r) => {
+            let v = system.add_vr(AppPtr::from_raw(app_ptr), r);
+            v_pointer(system, v)
+        }
         _ => fatal(NAME, "the node is not an r node"),
     };
     // SAFETY: the caller guarantees that `ds` is a live system of this library.
     unsafe { with_system(ds, NAME, null_mut(), work) }
 }
 
-/// `DCM_add_e(ds, app_ptr)` (0x39a830): an equation. Refer to `System::add_e` of the core.
+/// `DCM_add_e(ds, app_ptr)` (0x39a830): an equation. Refer to `System::add_e` of the core. The result is null if the
+/// core does not add the node.
 ///
 /// # Safety
 ///
@@ -79,7 +114,234 @@ pub unsafe extern "C" fn DCM_add_vr(
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn DCM_add_e(ds: *mut ffi::dimension_system, app_ptr: *mut c_void) -> *mut ffi::e_node {
     const NAME: &str = "DCM_add_e";
-    let work = |system: &mut System<CApp>| system.add_e(AppPtr::from_raw(app_ptr));
+    let work = |system: &mut System<CApp>| {
+        system
+            .add_e(AppPtr::from_raw(app_ptr))
+            .map_or(null_mut(), |e| system.app.pointer(NodeId::E(e)).cast())
+    };
+    // SAFETY: the caller guarantees that `ds` is a live system of this library.
+    unsafe { with_system(ds, NAME, null_mut(), work) }
+}
+
+/// `DCM_add_v_to_e(ds, app_ptr, en, vn)` (0x39a860): add a variable to an equation. Refer to `System::add_v_to_e` of
+/// the core.
+///
+/// # Safety
+///
+/// `ds` must be a live system of this library. `en` and `vn` must be a live e node and a live variable of the system.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn DCM_add_v_to_e(
+    ds: *mut ffi::dimension_system,
+    app_ptr: *mut c_void,
+    en: *mut ffi::e_node,
+    vn: *mut ffi::v_node,
+) -> c_int {
+    const NAME: &str = "DCM_add_v_to_e";
+    let work = |system: &mut System<CApp>| {
+        let e = e_node(system, NAME, en);
+        let v = v_node(system, NAME, vn);
+        system.add_v_to_e(AppPtr::from_raw(app_ptr), e, v)
+    };
+    // SAFETY: the caller guarantees that `ds` is a live system of this library.
+    unsafe { with_system(ds, NAME, 0, work) }
+}
+
+/// `DCM_add_g_to_e(ds, app_ptr, en, gn)` (0x39a880): add a geometry to an equation. Refer to `System::add_g_to_e` of
+/// the core.
+///
+/// # Safety
+///
+/// `ds` must be a live system of this library. `en` and `gn` must be a live e node and a live g node of the system.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn DCM_add_g_to_e(
+    ds: *mut ffi::dimension_system,
+    app_ptr: *mut c_void,
+    en: *mut ffi::e_node,
+    gn: *mut ffi::g_node,
+) -> c_int {
+    const NAME: &str = "DCM_add_g_to_e";
+    let work = |system: &mut System<CApp>| {
+        let e = e_node(system, NAME, en);
+        let g = g_node(system, NAME, gn);
+        system.add_g_to_e(AppPtr::from_raw(app_ptr), e, g)
+    };
+    // SAFETY: the caller guarantees that `ds` is a live system of this library.
+    unsafe { with_system(ds, NAME, 0, work) }
+}
+
+/// `DCM_add_p_to_e(ds, app_ptr, en, pn)` (0x39a890): add a p node to an equation. Refer to `System::add_p_to_e` of
+/// the core, which has no p node.
+///
+/// # Safety
+///
+/// `ds` must be a live system of this library. `en` must be a live e node of the system.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn DCM_add_p_to_e(
+    ds: *mut ffi::dimension_system,
+    app_ptr: *mut c_void,
+    en: *mut ffi::e_node,
+    pn: *mut ffi::p_node,
+) -> c_int {
+    const NAME: &str = "DCM_add_p_to_e";
+    let _ = pn;
+    let work = |system: &mut System<CApp>| {
+        let e = e_node(system, NAME, en);
+        system.add_p_to_e(AppPtr::from_raw(app_ptr), e)
+    };
+    // SAFETY: the caller guarantees that `ds` is a live system of this library.
+    unsafe { with_system(ds, NAME, 0, work) }
+}
+
+/// `DCM_erase_e(ds, en)` (0x39a950): erase an equation. Refer to `System::erase_e` of the core. The manager returns with
+/// no other step if the e node is null.
+///
+/// # Safety
+///
+/// `ds` must be a live system of this library. `en` must be null or a live e node of the system.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn DCM_erase_e(ds: *mut ffi::dimension_system, en: *mut ffi::e_node) {
+    const NAME: &str = "DCM_erase_e";
+    let work = |system: &mut System<CApp>| {
+        if !en.is_null() {
+            let e = e_node(system, NAME, en);
+            system.erase_e(e);
+        }
+    };
+    // SAFETY: the caller guarantees that `ds` is a live system of this library.
+    unsafe { with_system(ds, NAME, (), work) }
+}
+
+/// `DCM_erase_v(ds, vn)` (0x39a940): erase a variable. Refer to `System::erase_v` of the core. The manager returns with
+/// no other step if the variable is null.
+///
+/// # Safety
+///
+/// `ds` must be a live system of this library. `vn` must be null or a live variable of the system.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn DCM_erase_v(ds: *mut ffi::dimension_system, vn: *mut ffi::v_node) {
+    const NAME: &str = "DCM_erase_v";
+    let work = |system: &mut System<CApp>| {
+        if !vn.is_null() {
+            let v = v_node(system, NAME, vn);
+            system.erase_v(v);
+        }
+    };
+    // SAFETY: the caller guarantees that `ds` is a live system of this library.
+    unsafe { with_system(ds, NAME, (), work) }
+}
+
+/// `DCM_erase_p(ds, pn)` (0x39a960): erase a p node. Refer to `System::erase_p` of the core, which has no p node.
+///
+/// # Safety
+///
+/// `ds` must be a live system of this library.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn DCM_erase_p(ds: *mut ffi::dimension_system, pn: *mut ffi::p_node) {
+    const NAME: &str = "DCM_erase_p";
+    let _ = pn;
+    let work = |system: &mut System<CApp>| system.erase_p();
+    // SAFETY: the caller guarantees that `ds` is a live system of this library.
+    unsafe { with_system(ds, NAME, (), work) }
+}
+
+/// `DCM_status_e(ds, en)` (0x39aa60): the status of an equation. Refer to `System::status_e` of the core.
+///
+/// # Safety
+///
+/// `ds` must be a live system of this library, and `en` a live e node of it.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn DCM_status_e(ds: *mut ffi::dimension_system, en: *mut ffi::e_node) -> ffi::d_node_status {
+    const NAME: &str = "DCM_status_e";
+    let work = |system: &mut System<CApp>| {
+        let e = e_node(system, NAME, en);
+        ffi::d_node_status(system.status_e(e))
+    };
+    // SAFETY: the caller guarantees that `ds` is a live system of this library.
+    unsafe { with_system(ds, NAME, ffi::d_node_status(0), work) }
+}
+
+/// `DCM_status_v(ds, vn)` (0x39aa50): the status of a variable. Refer to `System::status_v` of the core.
+///
+/// # Safety
+///
+/// `ds` must be a live system of this library, and `vn` a live variable of it.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn DCM_status_v(ds: *mut ffi::dimension_system, vn: *mut ffi::v_node) -> ffi::g_node_status {
+    const NAME: &str = "DCM_status_v";
+    let work = |system: &mut System<CApp>| {
+        let v = v_node(system, NAME, vn);
+        ffi::g_node_status(system.status_v(v))
+    };
+    // SAFETY: the caller guarantees that `ds` is a live system of this library.
+    unsafe { with_system(ds, NAME, ffi::g_node_status(0), work) }
+}
+
+/// `DCM_status_p(ds, pn)` (0x39aa70): the status of a p node. Refer to `System::status_p` of the core, which has no p
+/// node.
+///
+/// # Safety
+///
+/// `ds` must be a live system of this library.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn DCM_status_p(ds: *mut ffi::dimension_system, pn: *mut ffi::p_node) -> ffi::g_node_status {
+    const NAME: &str = "DCM_status_p";
+    let _ = pn;
+    let work = |system: &mut System<CApp>| ffi::g_node_status(system.status_p());
+    // SAFETY: the caller guarantees that `ds` is a live system of this library.
+    unsafe { with_system(ds, NAME, ffi::g_node_status(0), work) }
+}
+
+/// `DCM_value(ds, vn)` (0x39aae0): the value of a variable. Refer to `System::variable_value` of the core. The result
+/// of a failed system is 0.0.
+///
+/// # Safety
+///
+/// `ds` must be a live system of this library, and `vn` a live variable of it.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn DCM_value(ds: *mut ffi::dimension_system, vn: *mut ffi::v_node) -> f64 {
+    const NAME: &str = "DCM_value";
+    let work = |system: &mut System<CApp>| {
+        let v = v_node(system, NAME, vn);
+        system.variable_value(v)
+    };
+    // SAFETY: the caller guarantees that `ds` is a live system of this library.
+    unsafe { with_system(ds, NAME, 0.0, work) }
+}
+
+/// `DCM_fix_p(ds, pn)` (0x39ab70): fix a p node. Refer to `System::fix_p` of the core, which has no p node.
+///
+/// # Safety
+///
+/// `ds` must be a live system of this library.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn DCM_fix_p(ds: *mut ffi::dimension_system, pn: *mut ffi::p_node) {
+    const NAME: &str = "DCM_fix_p";
+    let _ = pn;
+    let work = |system: &mut System<CApp>| system.fix_p();
+    // SAFETY: the caller guarantees that `ds` is a live system of this library.
+    unsafe { with_system(ds, NAME, (), work) }
+}
+
+/// `DCM_add_dp(ds, app_ptr, pn1, pn2)` (0x39a7e0): a d node between two p nodes. Refer to `System::add_dp` of the
+/// core, which has no p node.
+///
+/// # Safety
+///
+/// `ds` must be a live system of this library.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn DCM_add_dp(
+    ds: *mut ffi::dimension_system,
+    app_ptr: *mut c_void,
+    pn1: *mut ffi::p_node,
+    pn2: *mut ffi::p_node,
+) -> *mut ffi::d_node {
+    const NAME: &str = "DCM_add_dp";
+    let _ = (pn1, pn2);
+    let work = |system: &mut System<CApp>| {
+        system
+            .add_dp(AppPtr::from_raw(app_ptr))
+            .map_or(null_mut(), |d| system.app.pointer(NodeId::D(d)).cast())
+    };
     // SAFETY: the caller guarantees that `ds` is a live system of this library.
     unsafe { with_system(ds, NAME, null_mut(), work) }
 }

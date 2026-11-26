@@ -218,6 +218,7 @@ impl<F: Application> System<F> {
     /// [`Self::manager_constraint_balance`] and gives [`ConstraintBalanceResult::Succeeded`]. The original writes the
     /// counts with no null test. The journal and the timer of the function make no callback.
     pub fn constraint_balance(&mut self) -> (ConstraintBalanceResult, [i32; 3]) {
+        self.stop_at_equations("DCM_constraint_balance", 0x39_ade0);
         (ConstraintBalanceResult::Succeeded, self.manager_constraint_balance())
     }
 

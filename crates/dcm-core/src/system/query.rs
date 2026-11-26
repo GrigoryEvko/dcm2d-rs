@@ -58,7 +58,7 @@ impl<F: Application> System<F> {
     /// `DCM2_not_consistent_conversion` (0x561140) changes 6, 7, and 8 to 5 (`D_NOT_CONSISTENT`). Then, for the
     /// versions 400 and 410, `DCM2_not_changed_conversion` (0x561160) changes 1, 2, and 9 to 10 (`D_NOT_CHANGED`).
     /// The original reads option 10060 one time for each conversion. O(1).
-    fn version_d_status(&self, status: i32) -> i32 {
+    pub(crate) fn version_d_status(&self, status: i32) -> i32 {
         let version = self.globals.options.get(keys::VERSION_NUMBER);
         convert_not_changed(version, convert_not_consistent(version, status))
     }

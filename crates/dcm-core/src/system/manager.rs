@@ -120,6 +120,7 @@ impl<F: Application> System<F> {
     /// The result is [`EvaluationType::FullEval`], or [`EvaluationType::EvalAborted`] if the application aborts.
     /// The solve signatures and the timer of `evaluate_partitions` give no callbacks.
     pub fn evaluate(&mut self, mode: SolvingMode) -> EvaluationType {
+        self.stop_at_equations("DCM_evaluate", 0x39_ab90);
         self.assert_no_frustum_reads();
         self.solve_iteration = 1;
         let result = self.evaluate_internal(mode);
@@ -220,6 +221,8 @@ impl<F: Application> System<F> {
         }
         // The slot `configured` of the manager is the base function, thus the refresh always runs.
         self.update_cache(&stack, ManagerCall::RE_EVALUATE, FULL_MASK);
+        // The solve of the variables and the equations starts here (task B.2).
+        self.stop_at_equations("DCM_re_evaluate", 0x39_ac10);
         // `Task_distributor<Re_evaluator>::execute_all`: the same loop as `evaluate`.
         self.assert_serial();
         let mut incremental = Vec::with_capacity(stack.len());

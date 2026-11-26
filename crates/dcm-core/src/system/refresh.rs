@@ -103,6 +103,15 @@ impl<F: Application> System<F> {
         if mask & 4 != 0 || mask & 8 != 0 {
             self.update_cache_status(2);
         }
+        // Bit 8: `DCM2_e_node_list::update_cache(full)` (0x72f2f0) on the e node list (+184), from its head. Each e
+        // node gets slot 50 (`DCM2_e_node::update_cache`).
+        if mask & 8 != 0
+            && let Some(list) = self.partitions[p].equations
+        {
+            for e in nodes_of(&self.e_nodes, &self.e_lists, list) {
+                self.update_e_cache(e, full);
+            }
+        }
         if mask & 15 != 0 && self.globals.cache_status != 1 {
             self.globals.cache_status = 1;
         }

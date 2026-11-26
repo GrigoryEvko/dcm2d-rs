@@ -1,4 +1,5 @@
-//! The C pointers of the nodes: one stable address for each live g node, d node, and r node of a system.
+//! The C pointers of the nodes: one stable address for each live g node, d node, r node, e node, and variable of a
+//! system.
 //!
 //! The original gives the address of its internal node object as the public `g_node *`, `d_node *`, or `r_node *`
 //! (refer to [`dcm_types::handles`]). The application cannot read a node, but it compares node pointers with each
@@ -16,11 +17,12 @@ use core::ffi::c_void;
 use std::collections::HashMap;
 
 use dcm_core::model::arena::Id;
-use dcm_core::system::delete::{d_handle, g_handle, r_handle};
+use dcm_core::system::delete::{d_handle, e_handle, g_handle, r_handle, v_handle};
+use dcm_core::system::e_node::ENode;
 use dcm_core::system::nodes::{DNode, GNode, RNode};
 use dcm_types::handles::AnyNode;
 
-/// A node of the core that has a C pointer: a g node, a d node, or an r node.
+/// A node of the core that has a C pointer: a g node, a d node, an r node, an e node, or a variable.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum NodeId {
     /// A geometry node from `DCM_add_g`
@@ -29,6 +31,10 @@ pub enum NodeId {
     D(Id<DNode>),
     /// A dimension node on one geometry from `DCM_add_r`
     R(Id<RNode>),
+    /// An equation node from `DCM_add_e`
+    E(Id<ENode>),
+    /// A variable from `DCM_add_v`, `DCM_add_vd`, or `DCM_add_vr`: a g node of the core with the public type v node
+    V(Id<GNode>),
 }
 
 impl NodeId {
@@ -38,6 +44,8 @@ impl NodeId {
             Self::G(g) => g_handle(g),
             Self::D(d) => d_handle(d),
             Self::R(r) => r_handle(r),
+            Self::E(e) => e_handle(e),
+            Self::V(v) => v_handle(v),
         }
     }
 }
@@ -143,5 +151,20 @@ mod tests {
         assert_eq!(handles.find(pointers[2]), Some(nodes[2]));
         assert!(handles.take(nodes[1].handle()).is_none());
         assert_eq!(handles.find(core::ptr::null()), None);
+    }
+
+    #[test]
+    fn a_g_node_and_a_variable_of_one_slot_get_two_pointers() {
+        let slot = Arena::<GNode>::new().next_id();
+        let e = Arena::<ENode>::new().next_id();
+        let mut handles = Handles::default();
+        let g = handles.pointer(NodeId::G(slot));
+        let v = handles.pointer(NodeId::V(slot));
+        let equation = handles.pointer(NodeId::E(e));
+        assert_ne!(g, v);
+        assert_eq!(handles.find(v), Some(NodeId::V(slot)));
+        assert_eq!(handles.find(equation), Some(NodeId::E(e)));
+        assert!(handles.take(NodeId::V(slot).handle()).is_some());
+        assert_eq!(handles.find(g), Some(NodeId::G(slot)));
     }
 }

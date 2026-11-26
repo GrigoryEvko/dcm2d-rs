@@ -55,6 +55,7 @@ impl<F: Application> System<F> {
     /// The callbacks: for each part child, `erased_node` for each d node of its bonds. Then `erased_node` for each d
     /// node of the bonds of `g`, then for each r node of `g`, then for `g`. A part child sends no `erased_node`.
     pub fn erase_g(&mut self, g: Id<GNode>) {
+        self.stop_at_equations("DCM_erase_g", 0x39_a910);
         while let Some(&c) = self.g_nodes[g].part_children.first() {
             let p = self.partition_of(c);
             self.set_requires_partitioning(p);
@@ -78,6 +79,7 @@ impl<F: Application> System<F> {
     /// (`allowed_to_erase`, which gives 1). Then the same flag, or slot 168 of the node with no object at +312, or the
     /// globals byte +25 equal to 0. Thus the erase always occurs in the port.
     pub fn erase_d(&mut self, d: Id<DNode>) {
+        self.stop_at_equations("DCM_erase_d", 0x39_a920);
         let p = self.partition_of_d(d);
         self.set_requires_partitioning(p);
         self.reset_with(p, true, false, true, false);
@@ -94,6 +96,7 @@ impl<F: Application> System<F> {
     /// of the node (`erase_r_node`), and the changed status 4. Then the delete of the two checkers. O(n) in
     /// the nodes of the partition.
     pub fn erase_r(&mut self, r: Id<RNode>) {
+        self.stop_at_equations("DCM_erase_r", 0x39_a930);
         let p = self.partition_of_r(r);
         self.reset(p, true);
         self.erase_r_node(r);

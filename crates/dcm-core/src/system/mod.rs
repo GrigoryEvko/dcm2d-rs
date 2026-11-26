@@ -22,6 +22,7 @@ pub mod drag_compute;
 pub mod drag_partner;
 pub mod drag_plan;
 pub mod dynamic_root;
+pub mod e_node;
 pub mod edit;
 pub mod equal_distance;
 pub mod equal_size;
@@ -59,6 +60,7 @@ pub mod symmetric_pair;
 #[cfg(test)]
 pub(crate) mod test_app;
 pub mod undo;
+pub mod variables;
 
 use dcm_frustum::app::Application;
 
@@ -265,6 +267,9 @@ pub struct Partition {
     pub balance_counts: [i32; 2],
     /// The `DCM2_constraint_balance_info` of the last `count_constraints` (+2456)
     pub balance_info: balance::BalanceInfo,
+    /// `e_node_list` (+184). The original makes the list in the constructor. The port makes it at the first `add_e`
+    /// of the partition, thus `None` is an empty list.
+    pub equations: Option<Id<NodeList<e_node::ENode>>>,
 }
 
 /// The counters of the specified alignments in the global data of a partition (`DCM2_global_data`, partition +2400).
@@ -329,6 +334,7 @@ impl Partition {
             incremental_status: 0,
             balance_counts: [0; 2],
             balance_info: balance::BalanceInfo::default(),
+            equations: None,
         }
     }
 }
@@ -414,6 +420,13 @@ pub struct System<F> {
     /// The qword +2360 of the manager: `subdiagram_decomposition` (0x649990) adds 1 before each call of
     /// `DCM2_split_reducible` (0x9c2ea0).
     pub split_reducible_calls: u64,
+    /// The equation nodes (task B.2)
+    pub e_nodes: Arena<e_node::ENode>,
+    /// The lists of equation nodes: the e node list of each partition (+184)
+    pub e_lists: Arena<NodeList<e_node::ENode>>,
+    /// The public variable of each d node that has one: the cf node at d node +128 (`DCM2_v_node::variable_g`). The
+    /// port keeps the link here, thus the d node has no field for it.
+    pub dimension_variables: std::collections::HashMap<Id<DNode>, Id<GNode>>,
 }
 
 impl<F: Application> System<F> {
@@ -467,6 +480,9 @@ impl<F: Application> System<F> {
             trial_rows: 0,
             flagged_parents: None,
             split_reducible_calls: 0,
+            e_nodes: Arena::new(),
+            e_lists: Arena::new(),
+            dimension_variables: std::collections::HashMap::new(),
         }
     }
 }

@@ -368,15 +368,61 @@ pub trait Control {
     }
 }
 
-/// All callback groups that the solver core calls. Each type that implements the seven traits implements this
+/// The library reads a variable or an equation: group [`crate::groups::Group::VariableEquation`] (notes section
+/// 47.3).
+///
+/// The library calls each method through the frustum object at manager globals +208. The application frustum gives
+/// the pointers unchanged.
+pub trait Equations {
+    /// Return the start value of a free variable. Field `variable_start_value` (offset 720). The original has no
+    /// default.
+    fn variable_start_value(&self, v: AppPtr) -> f64;
+
+    /// Return the start sign of the variable of a distance. Field `variable_dist_start_sign` (offset 728), default
+    /// `default_variable_dist_start_sign` (0x5412f0, 2, `DCM_VDIST_KEEP`).
+    fn variable_dist_start_sign(&self, v: AppPtr) -> ffi::DCM_var_dist_sign {
+        let _ = v;
+        ffi::DCM_var_dist_sign::DCM_VDIST_KEEP
+    }
+
+    /// Give the solved value of a variable to the application. Field `variable_new_value` (offset 744). The original
+    /// has no default. The library does not read the C result.
+    fn variable_new_value(&self, value: f64, v: AppPtr);
+
+    /// Return the type of an equation. Field `equation_type` (offset 752), default `default_equation_type` (0,
+    /// `DCM_LINEAR_EQUATION`).
+    fn equation_type(&self, e: AppPtr) -> ffi::DCM_e_type {
+        let _ = e;
+        ffi::DCM_e_type::DCM_LINEAR_EQUATION
+    }
+
+    /// Return the constant k of a linear equation. Field `equation_constant_value` (offset 760). The original has no
+    /// default.
+    fn equation_constant_value(&self, e: AppPtr) -> f64;
+
+    /// Return the coefficient of a term of a linear equation. Field `equation_coefficient_value` (offset 768). The
+    /// three pointers are the application pointers of the e node, the variable, and the coefficient (measured). The
+    /// original has no default.
+    fn equation_coefficient_value(&self, e: AppPtr, v: AppPtr, c: AppPtr) -> f64;
+}
+
+/// All callback groups that the solver core calls. Each type that implements the eight traits implements this
 /// trait.
 pub trait Application:
-    GeometryRead + GeometryProperty + DimensionRead + Resolution + GeometryOutput + StatusOutput + Control
+    GeometryRead + GeometryProperty + DimensionRead + Resolution + GeometryOutput + StatusOutput + Control + Equations
 {
 }
 
 impl<T> Application for T where
-    T: GeometryRead + GeometryProperty + DimensionRead + Resolution + GeometryOutput + StatusOutput + Control + ?Sized
+    T: GeometryRead
+        + GeometryProperty
+        + DimensionRead
+        + Resolution
+        + GeometryOutput
+        + StatusOutput
+        + Control
+        + Equations
+        + ?Sized
 {
 }
 
@@ -404,5 +450,27 @@ mod tests {
         }
         assert_eq!(q.run_multiple_tasks(AppPtr::NULL, &NoTasks), FOutcome::NotRegistered);
         q.g_status(GNodeStatus::Unknown, GNodeStatus::WellDefined, AppPtr::NULL);
+    }
+
+    #[test]
+    fn equation_defaults_agree_with_the_original() {
+        struct Linear;
+        impl Equations for Linear {
+            fn variable_start_value(&self, _: AppPtr) -> f64 {
+                0.0
+            }
+            fn variable_new_value(&self, _: f64, _: AppPtr) {}
+            fn equation_constant_value(&self, _: AppPtr) -> f64 {
+                0.0
+            }
+            fn equation_coefficient_value(&self, _: AppPtr, _: AppPtr, _: AppPtr) -> f64 {
+                0.0
+            }
+        }
+        assert_eq!(Linear.equation_type(AppPtr::NULL), ffi::DCM_e_type::DCM_LINEAR_EQUATION);
+        assert_eq!(
+            Linear.variable_dist_start_sign(AppPtr::NULL),
+            ffi::DCM_var_dist_sign::DCM_VDIST_KEEP
+        );
     }
 }

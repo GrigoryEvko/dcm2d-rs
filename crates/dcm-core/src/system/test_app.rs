@@ -8,8 +8,8 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 
 use dcm_frustum::app::{
-    AppPtr, Control, DimensionRead, DirectedDistance, GeometryOutput, GeometryProperty, GeometryRead, Resolution,
-    StatusOutput,
+    AppPtr, Control, DimensionRead, DirectedDistance, Equations, GeometryOutput, GeometryProperty, GeometryRead,
+    Resolution, StatusOutput,
 };
 use dcm_types::enums::{DNodeStatus, DType, GNodeStatus, GType, NodeType};
 use dcm_types::ffi;
@@ -41,6 +41,12 @@ pub struct TestApp {
     pub alignment_answer: Option<i32>,
     /// The answer of `tangent_alignment`, or `None` for the default 3 (`FREE`)
     pub tangent_answer: Option<i32>,
+    /// The value of each variable pointer: the answer of `variable_start_value`. `variable_new_value` changes it.
+    pub variables: RefCell<HashMap<usize, f64>>,
+    /// The type and the constant of each equation pointer
+    pub equations: HashMap<usize, (i32, f64)>,
+    /// The value of each coefficient pointer
+    pub coefficients: HashMap<usize, f64>,
 }
 
 impl TestApp {
@@ -214,6 +220,52 @@ impl Control for TestApp {
 
     fn erased_node(&self, kind: NodeType, _node: AnyNode, app: AppPtr) {
         self.record(format!("erased_node({}, {})", kind as i32, app.addr()));
+    }
+}
+
+impl Equations for TestApp {
+    fn variable_start_value(&self, v: AppPtr) -> f64 {
+        let value = *self
+            .variables
+            .borrow()
+            .get(&v.addr())
+            .unwrap_or_else(|| panic!("the test gave no variable for {}", v.addr()));
+        self.record(format!("variable_start_value({}) = {value}", v.addr()));
+        value
+    }
+
+    fn variable_new_value(&self, value: f64, v: AppPtr) {
+        self.record(format!("variable_new_value({value}, {})", v.addr()));
+        self.variables.borrow_mut().insert(v.addr(), value);
+    }
+
+    fn equation_type(&self, e: AppPtr) -> ffi::DCM_e_type {
+        let kind = self.equations.get(&e.addr()).map_or(0, |&(kind, _)| kind);
+        self.record(format!("equation_type({}) = {kind}", e.addr()));
+        ffi::DCM_e_type(kind)
+    }
+
+    fn equation_constant_value(&self, e: AppPtr) -> f64 {
+        let &(_, constant) = self
+            .equations
+            .get(&e.addr())
+            .unwrap_or_else(|| panic!("the test gave no equation for {}", e.addr()));
+        self.record(format!("equation_constant_value({}) = {constant}", e.addr()));
+        constant
+    }
+
+    fn equation_coefficient_value(&self, e: AppPtr, v: AppPtr, c: AppPtr) -> f64 {
+        let value = *self
+            .coefficients
+            .get(&c.addr())
+            .unwrap_or_else(|| panic!("the test gave no coefficient for {}", c.addr()));
+        self.record(format!(
+            "equation_coefficient_value({}, {}, {}) = {value}",
+            e.addr(),
+            v.addr(),
+            c.addr()
+        ));
+        value
     }
 }
 
