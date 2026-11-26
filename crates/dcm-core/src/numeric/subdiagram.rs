@@ -10,10 +10,29 @@ use std::collections::HashSet;
 
 use dcm_frustum::app::Application;
 
+use super::scales::{DerivativeScales, SubdiagramSize, subdiagram_size};
 use crate::model::arena::Id;
+use crate::model::kinds::GeometryKind;
 use crate::model::list::nodes_of;
 use crate::system::System;
 use crate::system::nodes::{Bond, DNode, GNode};
+use crate::system::prepare::Box2;
+
+/// The type bits that `estimate_size` (0xac2a30) tests: a member or a fixed neighbour with none of them sets +192.
+const BOX_TYPE_BITS: u32 = 0x0A70_3800;
+
+/// The type bits of a set (0x4000380): `box_geometry_except_lines` (0xabcff0) boxes the members of a set.
+const SET_TYPE_BITS: u32 = 0x0400_0380;
+
+/// The geometry types that `box_geometry_except_lines` (0xabcff0) gives to `DCM2_gm_box` (the mask 0xA100D: the
+/// types 0, 2, 3, 12, 17, and 19).
+const BOXED_TYPES: u64 = 0xA_100D;
+
+/// The parametric geometry types of `box_geometry_except_lines` (the mask 0x340070).
+const PARAMETRIC_TYPES: u64 = 0x34_0070;
+
+/// The geometry type of a line.
+const LINE: GeometryKind = GeometryKind(1);
 
 /// The status of a node that is not in the solve (`DCM2_s_node::status`).
 const STATUS_NONE: i32 = 0;
@@ -55,6 +74,15 @@ pub struct Subdiagram {
     pub renormalised: Vec<Id<DNode>>,
     /// The flag of the constructor (+176): `seek_numerical` gives its argument `single`
     pub single: bool,
+    /// The diagnostic mode (+177): `resolvable` (0xaca400) sets it at its start and clears it at its end.
+    /// `diagnostic_mode` (0x2d9f70) reads it.
+    pub diagnostic: bool,
+    /// The byte +192: `estimate_size` sets it if a member or a fixed neighbour has none of the type bits 0xA703800
+    pub flag_192: bool,
+    /// The sizes of `estimate_size` (+240 to +296). `None` before the first `estimate_size`.
+    pub size: Option<SubdiagramSize>,
+    /// The derivative scales (+392)
+    pub scales: DerivativeScales,
 }
 
 impl Subdiagram {
@@ -69,6 +97,13 @@ impl Subdiagram {
             fixed: Vec::new(),
             renormalised: Vec::new(),
             single,
+            diagnostic: false,
+            flag_192: false,
+            size: None,
+            scales: DerivativeScales {
+                set: false,
+                scales: [0.0; 5],
+            },
         }
     }
 }
@@ -216,6 +251,95 @@ impl<F: Application> System<F> {
         }
         true
     }
+
+    /// `DCM2_subdiagram::estimate_size()` (0xac2a30): the box of the members and of the fixed neighbours, the sizes
+    /// ([`subdiagram_size`]), and the derivative scales. O(n) in the records.
+    ///
+    /// 1. The box starts unset, and +192 becomes `false`.
+    /// 2. Each member that is not a line goes to `box_geometry_except_lines`. Each fixed neighbour also goes to it,
+    ///    except a circle (types 2 and 12) in the diagnostic mode, which `box_something_to_do_with_circles`
+    ///    (0xac2320) boxes. A record with none of the type bits 0xA703800 sets +192.
+    /// 3. If +192 is set and the count of the boxed geometries is 1 or less, the lines and their intersections go
+    ///    into the box. If +192 is clear, each record with slot 310 goes into the box.
+    /// 4. The tail gives the sizes and the scales.
+    ///
+    /// `DCM2_temp_view_model_mode` changes the transform state only if the manager globals byte +19 ("use best code")
+    /// is set. Thus the box reads the positions in the state of the caller.
+    ///
+    /// # Panics
+    ///
+    /// For "use best code" (the modes 4 and 5), a fixed circle in the diagnostic mode, the steps 3, and the panics of
+    /// `box_geometry_except_lines`: a set and a parametric geometry.
+    pub fn estimate_size(&self, s: &mut Subdiagram) {
+        assert!(
+            !self.globals.use_best_code,
+            "the view model mode of estimate_size (0xac2a30) with \"use best code\" comes with task N.3"
+        );
+        let mut bbox = Box2::UNSET;
+        s.flag_192 = false;
+        let mut boxed = 0;
+        for r in &s.g {
+            let geometry = &self.g_nodes[r.node].geometry;
+            if geometry.type_bit & BOX_TYPE_BITS == 0 {
+                s.flag_192 = true;
+            }
+            if geometry.kind != LINE {
+                self.box_except_lines(r.node, &mut bbox, &mut boxed);
+            }
+        }
+        for r in &s.fixed {
+            let geometry = &self.g_nodes[r.node].geometry;
+            if geometry.type_bit & BOX_TYPE_BITS == 0 {
+                s.flag_192 = true;
+            }
+            assert!(
+                !(s.diagnostic && matches!(geometry.kind.0, 2 | 12)),
+                "box_something_to_do_with_circles (0xac2320) comes with task N.3"
+            );
+            self.box_except_lines(r.node, &mut bbox, &mut boxed);
+        }
+        assert!(
+            s.flag_192,
+            "the box of the records with slot 310 (estimate_size, 0xac2a30) comes with task N.3"
+        );
+        assert!(
+            boxed > 1,
+            "the box of the lines and their intersections (estimate_size, 0xac2a30) comes with task N.3"
+        );
+        let r = &self.globals.resolutions;
+        let size = subdiagram_size(r, self.globals.linear_accuracy, bbox);
+        s.scales = DerivativeScales::of_size(size.size);
+        s.size = Some(size);
+    }
+
+    /// `DCM2_subdiagram::box_geometry_except_lines(g, flagged, box, count, null)` (0xabcff0): a geometry of the types
+    /// of [`BOXED_TYPES`] adds `DCM2_gm_box(geometry, box, true)` and increments the count. A line adds nothing.
+    ///
+    /// # Panics
+    ///
+    /// For a set (the recursion into its members) and for a parametric geometry (`box_parametric`).
+    fn box_except_lines(&self, g: Id<GNode>, bbox: &mut Box2, boxed: &mut i32) {
+        let geometry = &self.g_nodes[g].geometry;
+        assert!(
+            geometry.type_bit & SET_TYPE_BITS == 0,
+            "the box of a set (box_geometry_except_lines, 0xabcff0) comes with task N.3"
+        );
+        let Ok(kind) = u32::try_from(geometry.kind.0) else {
+            return;
+        };
+        if kind > 21 {
+            return;
+        }
+        let bit = 1_u64 << kind;
+        assert!(
+            bit & PARAMETRIC_TYPES == 0,
+            "box_parametric (box_geometry_except_lines, 0xabcff0) comes with task N.3"
+        );
+        if bit & BOXED_TYPES != 0 {
+            *boxed += 1;
+            self.box_node(g, bbox);
+        }
+    }
 }
 
 #[cfg(test)]
@@ -279,6 +403,21 @@ mod tests {
         // The seed is the first visit, thus it is the last member.
         assert_eq!(g[1], l2);
         assert!(sub.renormalised.is_empty());
+    }
+
+    /// The points 3 (1, 1) and 4 (0, 0) give the box. The lines add nothing.
+    #[test]
+    fn the_size_comes_from_the_points_of_the_members_and_the_neighbours() {
+        let (s, [_, l2, ..], _) = free_angle_lines();
+        let mut sub = Subdiagram::new(l2, false);
+        sub.diagnostic = true;
+        s.collect_members(&mut sub);
+        s.estimate_size(&mut sub);
+        let size = sub.size.expect("the sizes");
+        assert!(sub.flag_192);
+        assert_eq!((size.size, size.size_origin, size.box_side), (1.0, 1.0, 1.0));
+        assert_eq!((size.centre.x, size.centre.y), (0.5, 0.5));
+        assert_eq!(sub.scales, DerivativeScales::of_size(1.0));
     }
 
     #[test]

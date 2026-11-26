@@ -8,6 +8,9 @@
 //!
 //! The probe of the original does not call the destructor of the subdiagram. The memory of the subdiagram stays
 //! allocated until the process stops.
+//!
+//! The port can panic with "safe_delete of a partition with g nodes" in the delete after a probe, as in
+//! `tests/lists.rs`. The run of the port catches the panic, and the test ignores it.
 
 use std::alloc::{Layout, alloc_zeroed};
 use std::collections::HashMap;
@@ -200,6 +203,64 @@ fn collect_members_agrees() {
         });
         eprintln!("{file}: original {original:?}\n{file}: port     {port:?}");
         assert_eq!(port, expected_port(file, original), "{file}: the members are different");
+    }
+}
+
+/// `DCM2_subdiagram::estimate_size()`
+const ESTIMATE_SIZE: &str = "_ZN15DCM2_subdiagram13estimate_sizeEv";
+
+/// The sizes of a subdiagram as bits: S (+240), S_o (+248), +264, the centre (+288, +296), and the five derivative
+/// scales (+400 to +432). Then the byte +192.
+type SizeBits = ([u64; 10], bool);
+
+/// `estimate_size` (0xac2a30) of the port gives the sizes, the centre, and the scales of the original, after
+/// `collect_members` and with the diagnostic mode of `resolvable` (+177).
+#[test]
+fn estimate_size_agrees() {
+    for file in SCENARIOS {
+        let Some(original) = original_probe(file, |locator, s, _| {
+            // SAFETY: the subdiagram is constructed, and the signatures come from the decompiled text.
+            unsafe {
+                let collect: unsafe extern "C" fn(*mut u8, *mut c_void) =
+                    locator.function(COLLECT_MEMBERS).expect("collect_members");
+                let estimate: unsafe extern "C" fn(*mut u8) = locator.function(ESTIMATE_SIZE).expect("estimate_size");
+                collect(s, std::ptr::null_mut());
+                s.add(177).write(1);
+                estimate(s);
+                let bits: SizeBits = (
+                    [240, 248, 264, 288, 296, 400, 408, 416, 424, 432].map(|o| read::<u64>(s, o)),
+                    read::<u8>(s, 192) != 0,
+                );
+                bits
+            }
+        }) else {
+            return;
+        };
+        let port: SizeBits = port_probe(file, |system, s| {
+            s.diagnostic = true;
+            system.collect_members(s);
+            system.estimate_size(s);
+            let size = s.size.expect("the sizes");
+            let d = s.scales.scales;
+            (
+                [
+                    size.size,
+                    size.size_origin,
+                    size.box_side,
+                    size.centre.x,
+                    size.centre.y,
+                    d[0],
+                    d[1],
+                    d[2],
+                    d[3],
+                    d[4],
+                ]
+                .map(f64::to_bits),
+                s.flag_192,
+            )
+        });
+        eprintln!("{file}: original {original:x?}\n{file}: port     {port:x?}");
+        assert_eq!(port, original, "{file}: the sizes are different");
     }
 }
 

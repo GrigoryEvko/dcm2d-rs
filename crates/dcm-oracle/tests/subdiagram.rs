@@ -157,7 +157,7 @@ fn the_subdiagram_of_the_angle_lines() {
     assert_eq!(f.g, [Some(3), Some(2)]);
     assert_eq!(f.d, [Some(11), Some(14), Some(12), Some(10)]);
     assert_eq!(f.counts, [4, 4, 4, 1]);
-    // The port: the members give the box of the point (1, 1). The line 2 adds its base point (1, 1).
+    // The port: the member point 3 (1, 1) and the fixed point 4 (0, 0) give the box. The lines add nothing.
     let r = Resolutions::calculate(1.0e-8, 1000.0);
     assert_eq!(
         [r.linear, r.angular, r.relative].map(f64::to_bits),
@@ -165,6 +165,7 @@ fn the_subdiagram_of_the_angle_lines() {
     );
     let mut bbox = Box2::UNSET;
     bbox.add(Vec2::new(1.0, 1.0));
+    bbox.add(Vec2::new(0.0, 0.0));
     let size = subdiagram_size(&r, f.linear_accuracy, bbox);
     assert_eq!(size.size.to_bits(), f.sizes[0].to_bits());
     assert_eq!(size.size_origin.to_bits(), f.sizes[1].to_bits());

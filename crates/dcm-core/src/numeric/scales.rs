@@ -1,9 +1,8 @@
 //! The size S of a subdiagram and its derivative scales: the end of `DCM2_subdiagram::estimate_size` (0xac2a30),
 //! and `DCM2_derivative_scales::set` (0x361290).
 //!
-//! The first part of `estimate_size` (the box of the members, `box_geometry_except_lines`,
-//! `box_something_to_do_with_circles`, `DCM2_gm_box`, and `DCM2_lines_intersect`) is not ported yet. It gives the box
-//! that [`subdiagram_size`] receives.
+//! The first part of `estimate_size` (the box of the members and of the fixed neighbours) is
+//! `System::estimate_size` in [`super::subdiagram`]. It gives the box that [`subdiagram_size`] receives.
 
 use d3u::geom::Vec2;
 
@@ -34,8 +33,8 @@ pub struct SubdiagramSize {
     /// The size S_o of the box with the origin (+248): `initialise_accuracies` (0x75cae0) reads it
     pub size_origin: f64,
     /// The double +264: S0, or the largest side of the box if that side is more than the linear resolution.
-    /// After the full `re_evaluate` of `n3_angle_lines_numerical`, the original holds 1.0 here and 3.0 at +256, but
-    /// this function writes S0 and 0. The writer of these values is not found.
+    /// In `n3_angle_lines_numerical`, the fixed point 4 (0, 0) and the point 3 (1, 1) make the box. Thus the side is
+    /// 1.0, as the original gives. The tail writes 0 at +256, and a later step writes 3.0 there (not found).
     pub box_side: f64,
     /// The centre of the box before the origin goes into it (+288): `D3U_box2::centre` (0xb5a740) gives
     /// ((xmax + xmin)·0.5, (ymax + ymin)·0.5). It stays (0, 0) with no box.
