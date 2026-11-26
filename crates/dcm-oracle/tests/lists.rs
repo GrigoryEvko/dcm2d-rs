@@ -311,6 +311,11 @@ fn probe(oracle: &Oracle, functions: &PartitionSteps, file: &str, solve: usize, 
 /// (0x6327b0) in `pre_process_constraints` (0x644050) makes the application coincident 13 between them passive before
 /// that bond: slot 276 (`constraint_solvability_state`, 0x3ffe90) gives 1, and the probe through
 /// `pre_process_constraints` shows the passive bonds after that step.
+///
+/// The two numeric scenarios of task N.3 have the same model. `n3_angle_lines_numerical` has the passive coincident
+/// 13 of `o4_angle_lines`. `n3_angle_lines_numerical_free` has no constraint 13. In the two scenarios the unknown lists
+/// agree after `prepare_for_resolve` ([2, 3, 4, 1]), thus the first seed of `seek_numerical` is the same in the two
+/// libraries.
 const CASES: &[Case] = &[
     ("r5b_line_angle", 4, &EVALUATE, [None, None]),
     ("r5b_point_on_line", 5, &EVALUATE, [None, None]),
@@ -323,6 +328,16 @@ const CASES: &[Case] = &[
     ("k3b_tangent_circles", 4, &PRE_RESOLVE, [None, None]),
     ("o4_angle_lines", 4, &PRE_RESOLVE, [None, None]),
     ("o4_angle_lines", 4, &PRE_PROCESS, [None, None]),
+    ("n3_angle_lines_numerical", 4, &PRE_RESOLVE, [None, None]),
+    ("n3_angle_lines_numerical_free", 4, &PRE_RESOLVE, [None, None]),
+    ("k6_point_line_distance", 9, &PRE_RESOLVE, [None, None]),
+    ("k6_point_line_distance_chain_only", 4, &RE_EVALUATE, [None, None]),
+    ("k6_point_on_line", 10, &PRE_RESOLVE, [None, None]),
+    ("k6_triangle", 9, &PRE_RESOLVE, [None, None]),
+    ("k6_r5_chain", 9, &PRE_RESOLVE, [None, None]),
+    ("k6_r5_star", 9, &PRE_RESOLVE, [None, None]),
+    ("k6_two_points", 9, &PRE_RESOLVE, [None, None]),
+    ("k6_components_and_free", 8, &PRE_RESOLVE, [None, None]),
 ];
 
 /// One probe of [`CASES`]: the file, the number of steps, the probe steps, and the first points for the lists and

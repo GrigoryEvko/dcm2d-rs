@@ -1,0 +1,273 @@
+//! Do the steps of `DCM2_subdiagram::resolvable` (0xaca400) one at a time on the original and on the port, and
+//! compare the subdiagram after each step (task N.3).
+//!
+//! Each probe plays the steps of a numeric scenario before its first `re_evaluate`. Then it does `partition`,
+//! `prepare(6)`, and `prepare_for_resolve` on each partition, as the first solve does. At that point `resolve_more`
+//! gives the head of the unknown list to `seek_numerical` (the line 2 in the two scenarios). The probe makes a
+//! subdiagram with that seed (`DCM2_subdiagram(system, seed, false)`, 0xabd7d0) and does the steps.
+//!
+//! The probe of the original does not call the destructor of the subdiagram. The memory of the subdiagram stays
+//! allocated until the process stops.
+//!
+//! The port can panic with "safe_delete of a partition with g nodes" in the delete after a probe, as in
+//! `tests/lists.rs`. The run of the port catches the panic, and the test ignores it.
+
+use std::alloc::{Layout, alloc_zeroed};
+use std::collections::HashMap;
+use std::ffi::c_void;
+use std::path::Path;
+
+use dcm_core::numeric::subdiagram::Subdiagram;
+use dcm_core::system::System;
+use dcm_oracle::internal::Locator;
+use dcm_oracle::lists::{PartitionSteps, original_lists, original_partitions};
+use dcm_oracle::model::app_id;
+use dcm_oracle::port::{PortApp, PortRunner};
+use dcm_oracle::{Runner, Scenario, acquire};
+
+/// The size of a `DCM2_subdiagram` (the `operator new` of `seek_numerical`, 0x648f90).
+const SUBDIAGRAM_SIZE: usize = 0xE58;
+
+/// The scenario id of the seed: the line 2.
+const SEED: u32 = 2;
+
+/// `DCM2_subdiagram::DCM2_subdiagram(DCM2_idimension_system *, DCM2_g_node *, bool)`
+const CONSTRUCTOR: &str = "_ZN15DCM2_subdiagramC1EP22DCM2_idimension_systemP11DCM2_g_nodeb";
+
+/// `DCM2_subdiagram::collect_members(stack<DCM2_h_node *, 128> *)` (slot 96)
+const COLLECT_MEMBERS: &str =
+    "_ZN15DCM2_subdiagram15collect_membersEPN6DCubed4dcm26d3_stl2v12X15stackIP11DCM2_h_nodeLm128EEE";
+
+/// The scenarios of the probes.
+const SCENARIOS: [&str; 2] = ["n3_angle_lines_numerical", "n3_angle_lines_numerical_free"];
+
+/// Read a value of type `T` at `base + offset`.
+///
+/// # Safety
+///
+/// `base + offset` must be readable for `T`.
+unsafe fn read<T: Copy>(base: *const u8, offset: usize) -> T {
+    // SAFETY: the caller guarantees the field.
+    unsafe { base.add(offset).cast::<T>().read_unaligned() }
+}
+
+/// The members of a subdiagram, as scenario ids in the order of the arrays.
+#[derive(Clone, PartialEq, Eq, Debug)]
+struct Members {
+    /// The g records (+48, +56)
+    g: Vec<u32>,
+    /// The v records (+64, +72)
+    v: Vec<u32>,
+    /// The records of the unmovable neighbours (+80, +88)
+    fixed: Vec<u32>,
+    /// The number of renormalised d nodes (+96)
+    renormalised: usize,
+}
+
+/// Read a scenario file, cut after the steps before its first `re_evaluate`.
+fn scenario(file: &str) -> Scenario {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("scenarios/{file}.json"));
+    let mut scenario = Scenario::read(&path).expect("read the scenario");
+    let solve = scenario
+        .steps
+        .iter()
+        .position(|step| format!("{step:?}").contains("ReEvaluate"))
+        .expect("the scenario has a re_evaluate");
+    scenario.steps.truncate(solve);
+    scenario
+}
+
+/// Read the members of a subdiagram of the original. O(n).
+///
+/// # Safety
+///
+/// `s` must be a constructed subdiagram, and each node pointer must be in `ids` or be a node of the system.
+unsafe fn original_members(s: *const u8, ids: &HashMap<usize, u32>) -> Members {
+    let records = |count: usize, array: usize, size: usize, at: usize| -> Vec<u32> {
+        // SAFETY: the caller guarantees the subdiagram. The count and the array come from it.
+        unsafe {
+            let n = usize::try_from(read::<i32>(s, count)).unwrap_or(0);
+            let a: *const u8 = read(s, array);
+            (0..n)
+                .map(|i| ids.get(&read::<usize>(a, size * i + at)).copied().unwrap_or(0))
+                .collect()
+        }
+    };
+    Members {
+        g: records(48, 56, 144, 128),
+        v: records(64, 72, 88, 0),
+        fixed: records(80, 88, 144, 128),
+        // SAFETY: the caller guarantees the subdiagram.
+        renormalised: usize::try_from(unsafe { read::<i32>(s, 96) }).unwrap_or(0),
+    }
+}
+
+/// Make the subdiagram of the original after the pre-resolve stage of `file`, call `steps` with it, and return the
+/// result. `None` if the original is not available.
+fn original_probe<R>(file: &str, steps: impl FnOnce(&Locator, *mut u8, &HashMap<usize, u32>) -> R) -> Option<R> {
+    let oracle = acquire().expect("open the original library")?;
+    let functions = PartitionSteps::load(&oracle).expect("find the partition steps of the original");
+    let locator = Locator::get(&oracle).expect("read the symbols of the original");
+    let scenario = scenario(file);
+    let (_, out) = Runner::original(&oracle)
+        .run_with(&scenario, |hook| {
+            let ids: HashMap<usize, u32> = scenario
+                .geometry
+                .iter()
+                .map(|g| g.id)
+                .chain(scenario.dimensions.iter().map(|d| d.id))
+                .filter_map(|id| hook.node(id).map(|node| (node.addr(), id)))
+                .collect();
+            let ds = hook.ds().cast::<c_void>();
+            let seed = hook.node(SEED).expect("the seed node");
+            // SAFETY: the system and its run are active during the hook. The signatures come from the decompiled
+            // text. The subdiagram has the size and the alignment of the `operator new` of `seek_numerical`.
+            unsafe {
+                assert!(functions.partition(ds));
+                // The stack order of the partitions: from the tail to the head.
+                let partitions: Vec<*mut c_void> = original_partitions(ds).into_iter().rev().collect();
+                for &p in &partitions {
+                    assert!(functions.prepare(p, 6, false));
+                    assert!(functions.prepare_for_resolve(p));
+                }
+                let id_of = |node: *const c_void| ids.get(&node.addr()).copied();
+                let p = partitions
+                    .into_iter()
+                    .find(|&p| original_lists(p, id_of).unknown.contains(&SEED))
+                    .expect("a partition holds the seed");
+                let s = alloc_zeroed(Layout::from_size_align(SUBDIAGRAM_SIZE, 16).expect("a layout"));
+                let constructor: unsafe extern "C" fn(*mut u8, *mut c_void, *mut c_void, bool) =
+                    locator.function(CONSTRUCTOR).expect("the constructor");
+                constructor(s, p, seed, false);
+                steps(locator, s, &ids)
+            }
+        })
+        .expect("run the scenario on the original");
+    Some(out)
+}
+
+/// Make the subdiagram of the port after the pre-resolve stage of `file`, and call `steps` with it.
+fn port_probe<R>(file: &str, steps: impl FnOnce(&mut System<PortApp>, &mut Subdiagram) -> R) -> R {
+    let scenario = scenario(file);
+    let (run, out) = PortRunner
+        .run_with(&scenario, |system| {
+            system.partition();
+            let partitions: Vec<_> = system.partition_list.iter().rev().copied().collect();
+            for p in partitions {
+                assert!(system.prepare(p, 6, false));
+                assert!(system.prepare_for_resolve(p, &[]));
+            }
+            let seed = system
+                .g_nodes
+                .iter()
+                .find(|(_, g)| app_id(std::ptr::without_provenance(g.geometry.app.addr())) == Some(SEED))
+                .map(|(id, _)| id)
+                .expect("the seed node");
+            let mut s = Subdiagram::new(seed, false);
+            steps(system, &mut s)
+        })
+        .expect("run the scenario on the port");
+    out.unwrap_or_else(|| panic!("the port stopped: {:?}", run.stop))
+}
+
+/// Return the members of a subdiagram of the port as scenario ids. O(n).
+fn port_members(system: &System<PortApp>, s: &Subdiagram) -> Members {
+    let g_id = |g| app_id(std::ptr::without_provenance(system.g_nodes[g].geometry.app.addr())).unwrap_or(0);
+    let d_id = |d| app_id(std::ptr::without_provenance(system.d_nodes[d].app.addr())).unwrap_or(0);
+    Members {
+        g: s.g.iter().map(|r| g_id(r.node)).collect(),
+        v: s.v.iter().map(|r| d_id(r.node)).collect(),
+        fixed: s.fixed.iter().map(|r| g_id(r.node)).collect(),
+        renormalised: s.renormalised.len(),
+    }
+}
+
+/// `collect_members` (0xabdff0) of the port gives the arrays of the original.
+///
+/// The scenario `o4_angle_lines` has the model of `n3_angle_lines_numerical` without the backdoor. Thus the walk stops
+/// at each fixed node. In the two libraries, `pre_process_constraints` makes the coincident 13 between the fixed line
+/// 1 and the fixed point 4 passive, thus `d_hit` (0x26c900) does not push it.
+#[test]
+fn collect_members_agrees() {
+    for file in SCENARIOS.into_iter().chain(["o4_angle_lines"]) {
+        let Some(original) = original_probe(file, |locator, s, ids| {
+            // SAFETY: the subdiagram is constructed, and the signature comes from the decompiled text.
+            unsafe {
+                let collect: unsafe extern "C" fn(*mut u8, *mut c_void) =
+                    locator.function(COLLECT_MEMBERS).expect("collect_members");
+                collect(s, std::ptr::null_mut());
+                // `g_hit` (0x26dd50) of a fixed node returns the byte +237 of the object at +64 of the node. That
+                // object is the manager globals (+8 of the subdiagram), thus the byte is the backdoor `all_numerical`.
+                let seed: *const u8 = read(s, 40);
+                assert_eq!(read::<usize>(seed, 64), read::<usize>(s, 8));
+                original_members(s, ids)
+            }
+        }) else {
+            return;
+        };
+        let port = port_probe(file, |system, s| {
+            system.collect_members(s);
+            port_members(system, s)
+        });
+        eprintln!("{file}: original {original:?}\n{file}: port     {port:?}");
+        assert_eq!(port, original, "{file}: the members are different");
+    }
+}
+
+/// `DCM2_subdiagram::estimate_size()`
+const ESTIMATE_SIZE: &str = "_ZN15DCM2_subdiagram13estimate_sizeEv";
+
+/// The sizes of a subdiagram as bits: S (+240), S_o (+248), +264, the centre (+288, +296), and the five derivative
+/// scales (+400 to +432). Then the byte +192.
+type SizeBits = ([u64; 10], bool);
+
+/// `estimate_size` (0xac2a30) of the port gives the sizes, the centre, and the scales of the original, after
+/// `collect_members` and with the diagnostic mode of `resolvable` (+177).
+#[test]
+fn estimate_size_agrees() {
+    for file in SCENARIOS {
+        let Some(original) = original_probe(file, |locator, s, _| {
+            // SAFETY: the subdiagram is constructed, and the signatures come from the decompiled text.
+            unsafe {
+                let collect: unsafe extern "C" fn(*mut u8, *mut c_void) =
+                    locator.function(COLLECT_MEMBERS).expect("collect_members");
+                let estimate: unsafe extern "C" fn(*mut u8) = locator.function(ESTIMATE_SIZE).expect("estimate_size");
+                collect(s, std::ptr::null_mut());
+                s.add(177).write(1);
+                estimate(s);
+                let bits: SizeBits = (
+                    [240, 248, 264, 288, 296, 400, 408, 416, 424, 432].map(|o| read::<u64>(s, o)),
+                    read::<u8>(s, 192) != 0,
+                );
+                bits
+            }
+        }) else {
+            return;
+        };
+        let port: SizeBits = port_probe(file, |system, s| {
+            s.diagnostic = true;
+            system.collect_members(s);
+            system.estimate_size(s);
+            let size = s.size.expect("the sizes");
+            let d = s.scales.scales;
+            (
+                [
+                    size.size,
+                    size.size_origin,
+                    size.box_side,
+                    size.centre.x,
+                    size.centre.y,
+                    d[0],
+                    d[1],
+                    d[2],
+                    d[3],
+                    d[4],
+                ]
+                .map(f64::to_bits),
+                s.flag_192,
+            )
+        });
+        eprintln!("{file}: original {original:x?}\n{file}: port     {port:x?}");
+        assert_eq!(port, original, "{file}: the sizes are different");
+    }
+}

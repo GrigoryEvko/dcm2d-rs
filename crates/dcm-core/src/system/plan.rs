@@ -231,12 +231,13 @@ impl<F: Application> System<F> {
     /// - `pre_res_dim_list` and `pre_res_sys_dim_list`: empty.
     /// - `count_constraints` (0x64ce10): it writes +2448 and +2452, which the resolve does not read (notes
     ///   section 119.6). Not ported.
-    /// - `DCM2_chain_finder::find`: option 10180 (`FCHAIN_SOLVING`) is off.
     /// - `process_help_parameters`: no `equal_para` node. The partial resolve is not permitted.
+    ///
+    /// With option 10180 (`FCHAIN_SOLVING`) on, [`Self::chain_finder_find`] runs after the second abort test.
     ///
     /// # Panics
     ///
-    /// For a drag, option 1038100, and option 10180 (task K.5).
+    /// For a drag and option 1038100 (task K.5), and for a chain that the chain finder makes or divides (task K.6b).
     pub fn prepare_for_resolve(&mut self, p: Id<Partition>, list: &[Id<GNode>]) -> bool {
         let last = self.partitions[p].last_command;
         assert!(
@@ -262,10 +263,19 @@ impl<F: Application> System<F> {
         if self.user_abort(false) {
             return false;
         }
-        assert!(
-            !self.globals.options.flag(keys::CHAIN_SOLVING),
-            "the chain finder of option 10180 comes with task K.5"
-        );
+        if self.globals.options.flag(keys::CHAIN_SOLVING) {
+            if let Some(chain) = self.chain_finder_find(p) {
+                let (function, address) = if chain.closed {
+                    ("split_closed_chain", 0x64_db00)
+                } else {
+                    ("the DCM2_chain_g_node", 0x2d_92b0)
+                };
+                panic!(
+                    "{function} ({address:#x}) of a chain of {} g nodes comes with task K.6b",
+                    chain.g_nodes.len()
+                );
+            }
+        }
         true
     }
 

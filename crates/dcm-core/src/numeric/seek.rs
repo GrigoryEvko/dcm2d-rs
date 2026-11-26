@@ -4,6 +4,7 @@
 use dcm_frustum::app::Application;
 
 use super::params::{ANALYSE_OVERDEFINED, ANALYSE_UNSOLVED, SubResolvabilityParameters};
+use super::subdiagram::Subdiagram;
 use crate::model::arena::Id;
 use crate::model::kinds::GeometryKind;
 use crate::model::list::{NodeList, move_all, move_to_list};
@@ -67,7 +68,8 @@ impl<F: Application> System<F> {
     /// # Panics
     ///
     /// - If `a5` is set: the restore of the order of `unresolved_list` comes with task N.3.
-    /// - At the first seed that can be numeric: `DCM2_subdiagram::resolvable` (0xaca400) comes with task N.3.
+    /// - At the first seed that can be numeric: the subdiagram goes to `DCM2_subdiagram::resolvable` (0xaca400), which
+    ///   stops at `not_resolvable` (task N.3).
     pub fn seek_numerical(
         &mut self,
         p: Id<Partition>,
@@ -113,8 +115,9 @@ impl<F: Application> System<F> {
                 result = false;
                 break;
             }
-            let _ = params;
-            panic!("DCM2_subdiagram::resolvable (0xaca400) comes with task N.3")
+            let mut subdiagram = Subdiagram::new(seed, single);
+            let state = self.subdiagram_resolvable(&mut subdiagram, &params, true);
+            panic!("the result {state} of DCM2_subdiagram::resolvable (0xaca400) in seek_numerical comes with task N.3")
         }
         // LABEL_61, LABEL_46, and LABEL_94: the remaining seeds go to `unknown_list` if byte +236 or +237 is set,
         // else to `unresolved_list`.
@@ -212,13 +215,13 @@ mod tests {
         assert_eq!(after.len(), 2);
         // Two reversals: the list keeps its order.
         assert_eq!(after, before);
-        // The free nodes reach `resolvable`.
+        // The free nodes reach `resolvable`, which stops at `not_resolvable`.
         let stop = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| s.resolve_all_numerically(main, true)));
         let text = stop
-            .expect_err("resolvable is open")
+            .expect_err("not_resolvable is open")
             .downcast_ref::<&str>()
             .map(ToString::to_string)
             .unwrap_or_default();
-        assert!(text.contains("0xaca400"), "{text}");
+        assert!(text.contains("0xab9bb0"), "{text}");
     }
 }
