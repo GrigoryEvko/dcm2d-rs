@@ -428,22 +428,34 @@ mod tests {
     }
 
     /// The jiggled collection of the numeric solver jiggles a drag partner only if the partner is a fixed point with
-    /// no transform, and a fixed neighbour of the subdiagram. The port stops at that jiggle.
+    /// no transform, and a fixed neighbour of the subdiagram.
     #[test]
-    fn jiggle_drag_partner_stops_only_at_a_fixed_partner_of_the_subdiagram() {
+    fn jiggle_drag_partner_jiggles_only_a_fixed_partner_of_the_subdiagram() {
+        use crate::numeric::jiggled_collection::JiggledCollection;
         use crate::numeric::subdiagram::{NumericG, Subdiagram};
         let (mut s, circle, partner) = dragged_circle();
         let mut sub = Subdiagram::new(circle, false);
         sub.g.push(NumericG::new(circle));
+        let mut collection = JiggledCollection::new();
         s.g_nodes[partner].fixed = FixedState::FIXED;
-        s.jiggle_drag_partner(&sub, circle);
+        s.jiggle_drag_partner(&sub, &mut collection, circle);
         sub.fixed.push(NumericG::new(partner));
+        // The columns of `process_for_resolve`: the unknowns of the circle and the negative columns of the partner.
+        sub.g[0].columns = vec![0, 1, 2];
+        sub.fixed[0].columns = vec![-1, -2];
         s.g_nodes[partner].fixed = FixedState::FREE;
-        s.jiggle_drag_partner(&sub, circle);
+        s.jiggle_drag_partner(&sub, &mut collection, circle);
+        assert!(collection.jiggled.is_empty());
         s.g_nodes[partner].fixed = FixedState::FIXED;
-        let stop = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| s.jiggle_drag_partner(&sub, circle)));
-        assert!(stop.is_err());
-        s.jiggle_drag_partner(&sub, partner);
+        s.jiggle_drag_partner(&sub, &mut collection, circle);
+        assert_eq!(
+            (collection.jiggled.as_slice(), collection.counter),
+            ([partner].as_slice(), 2)
+        );
+        // The transform of the jiggled partner is not the identity: a second jiggle does not occur.
+        s.jiggle_drag_partner(&sub, &mut collection, circle);
+        s.jiggle_drag_partner(&sub, &mut collection, partner);
+        assert_eq!(collection.jiggled, [partner]);
     }
 
     /// The drag status 0 is not a direct drag. With the flag, the status 7 is also not a direct drag.

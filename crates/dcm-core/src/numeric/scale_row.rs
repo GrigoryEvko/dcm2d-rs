@@ -1,0 +1,434 @@
+//! The gate of the scale row: `DCM2_subdiagram::scale_row_allowed()` (0xab79d0) and
+//! `DCM2_subdiagram::scalable_components(a, b, g1, g2)` (0xab76c0) (task N.3, part q).
+//!
+//! `process_for_resolve` (0xac7e40) and `process_for_compute` (0xac8e20) ask the gate when the scaling freedom is
+//! free (`fix_scaling_freedom` gives 0). If the gate gives 1, the original makes a `DCM2_scale_row` (0x6db3d0) or a
+//! `DCM2_pp_scale_row` (0x6db540) with the next row number. The port has no scale row.
+//!
+//! # The measured calls (`gdb`)
+//!
+//! In `c8_angle_lines`, `process_for_resolve` asks the gate two times in each of the two drags (the steps 47 and 59).
+//! Each time the subdiagram has 1 member, 2 fixed neighbours, and 3 v records. The byte +177 (`diagnostic_mode`) is 1,
+//! and the solving mode +2432 is 0. `scalable_components` gives 0, thus the gate gives 0 and no scale row follows.
+//! `c8_over_defined` does not ask the gate, because `fix_scaling_freedom` gives 1 there.
+
+use dcm_frustum::app::Application;
+
+use super::scaling::fixed_type;
+use super::subdiagram::Subdiagram;
+use crate::model::arena::Id;
+use crate::system::nodes::{GNode, VNode};
+use crate::system::{Partition, System};
+
+/// The types that `scalable_components` (0xab76c0) accepts for the components 0 and 1 (the mask 0x43E17FD).
+const SCALABLE_TYPES: u64 = 0x43E_17FD;
+
+/// The coincident d node type (+236), which `scale_row_allowed` counts.
+const COINCIDENT: i32 = 6;
+
+/// Stop with a named panic for a path of the original that the port does not have.
+fn not_in_slice(function: &str, address: u32) -> ! {
+    panic!("{function} ({address:#x}) is not in the slice")
+}
+
+/// The four outputs of `scalable_components` (0xab76c0): two member components, each with its column (`comp`), its
+/// component index, and its g node.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct ScalableComponents {
+    /// The column of each component (the outputs `a` and `b`)
+    pub columns: [i32; 2],
+    /// The component index of each component (the stack array at `rsp+0x38`)
+    pub components: [usize; 2],
+    /// The g node of each component (the outputs `g1` and `g2`)
+    pub nodes: [Id<GNode>; 2],
+}
+
+/// The result of the test of one component in `scalable_components` (0xab76c0).
+enum Component {
+    /// The component does not count (the next component of the same member)
+    Skip,
+    /// The component counts (LABEL_31)
+    Take,
+    /// The member has the type 8: the result of the function is 0
+    Stop,
+}
+
+impl<F: Application> System<F> {
+    /// The dimension system of a subdiagram (+32): [`Subdiagram::partition`], or else the owner of the list of the
+    /// seed. O(1).
+    ///
+    /// # Panics
+    ///
+    /// With no partition, if the list of the seed has no owner (for example the temporary list of
+    /// `seek_numerical`).
+    #[must_use]
+    pub fn subdiagram_partition(&self, s: &Subdiagram) -> Id<Partition> {
+        if let Some(p) = s.partition {
+            return p;
+        }
+        let list = self.g_nodes[s.seed].links.list_field();
+        match list.and_then(|l| self.owner.get(&l)) {
+            Some(&p) => p,
+            None => not_in_slice(
+                "the dimension system (+32) of a subdiagram with no partition and a seed in a list with no owner",
+                0xab_79e1,
+            ),
+        }
+    }
+
+    /// `DCM2_idimension_system::solving_mode_localising()` (0x635ca0): the mode +2432 is 0, 4, or 5. O(1).
+    ///
+    /// This differs from the reading in `process_soft_reference` of the port, which has only the modes 4 and 5.
+    #[must_use]
+    pub fn solving_mode_localising(&self, p: Id<Partition>) -> bool {
+        let mode = self.partitions[p].mode;
+        mode == 0 || u32::try_from(mode - 4).is_ok_and(|x| x <= 1)
+    }
+
+    /// `DCM2_subdiagram::g_has_active_dependees(g)` (0xab3690): `false` for a type other than 4, 5, and 6. O(1).
+    ///
+    /// # Panics
+    ///
+    /// For the types 4 to 6 (the regenerated parametrics), which ask `DCM2_g_node::active_dependees`.
+    #[must_use]
+    pub fn g_has_active_dependees(&self, g: Id<GNode>) -> bool {
+        let kind = self.geometry(g).kind.0;
+        if !(4..=6).contains(&kind) {
+            return false;
+        }
+        not_in_slice("g_has_active_dependees of a regenerated parametric", 0xab_3690)
+    }
+
+    /// `DCM2_subdiagram::scalable_components(a, b, g1, g2)` (0xab76c0): two member components that a scale row can
+    /// use, or `None` (the result 0). O(n·k) in the members and their components.
+    ///
+    /// Each member that is not a variable (slot 310, `variable_g`) and has no active dependees gives a maximum of one
+    /// component. The loop stops when it has two components. For the component c of a member of the type t:
+    ///
+    /// 1. A type of the mask 0x43E17FD (with the point and the circles) counts only for c ≤ 1. The type 8 gives the
+    ///    result 0. The types 7 and 9 count only for the first such component of the function. A line (type 1)
+    ///    counts only for c = 0. The other types do not count.
+    /// 2. A component with a fixed type (`fixed_type`, 0x74d3d0) does not count.
+    /// 3. The second component does not count if its node is coincident to the first node (`coincident_to`), is
+    ///    concentric to it, or has the same identity class (+144, more than 0). A point and a line (in the two
+    ///    orders) go to `same_comp_pl` (0xaa51b0) with c = 0 of the line.
+    ///
+    /// The arguments of `same_comp_pl` come from the disassembly: (the component of the first, the present line) at
+    /// 0xab7984, and (the present component, the first line) at 0xab79a8. This path is from reading only.
+    ///
+    /// # Panics
+    ///
+    /// For the path of `same_comp_pl`, and for a member of the types 4 to 6 ([`Self::g_has_active_dependees`]).
+    #[must_use]
+    pub fn scalable_components(&self, s: &Subdiagram) -> Option<ScalableComponents> {
+        let mut found: Vec<(Id<GNode>, i32, usize)> = Vec::with_capacity(2);
+        let mut seen_7_or_9 = false;
+        for r in &s.g {
+            let g = r.node;
+            if self.a_variable_g_node(g) || self.g_has_active_dependees(g) {
+                continue;
+            }
+            let mut c = 0;
+            while c < self.n_freedoms(g) {
+                match self.scalable_component(s, g, c, &found, &mut seen_7_or_9) {
+                    Component::Stop => return None,
+                    Component::Take => {
+                        found.push((g, r.columns[c], c));
+                        break;
+                    }
+                    Component::Skip => {
+                        c += 1;
+                        if self.g_has_active_dependees(g) {
+                            break;
+                        }
+                    }
+                }
+            }
+            if found.len() == 2 {
+                break;
+            }
+        }
+        let [(g1, a, c1), (g2, b, c2)] = found.as_slice() else {
+            return None;
+        };
+        Some(ScalableComponents {
+            columns: [*a, *b],
+            components: [*c1, *c2],
+            nodes: [*g1, *g2],
+        })
+    }
+
+    /// The test of the component `c` of the member `g` in `scalable_components` (0xab77e3 thru 0xab79bd). O(b) in
+    /// the bonds for `coincident_to`.
+    fn scalable_component(
+        &self,
+        s: &Subdiagram,
+        g: Id<GNode>,
+        c: usize,
+        found: &[(Id<GNode>, i32, usize)],
+        seen_7_or_9: &mut bool,
+    ) -> Component {
+        let kind = self.geometry(g).kind.0;
+        let Some(bit) = u32::try_from(kind).ok().filter(|&t| t <= 26).map(|t| 1_u64 << t) else {
+            return Component::Skip;
+        };
+        if bit & SCALABLE_TYPES != 0 {
+            if c > 1 {
+                return Component::Skip;
+            }
+            if matches!(kind, 7 | 9) {
+                if *seen_7_or_9 {
+                    return Component::Skip;
+                }
+                *seen_7_or_9 = true;
+            } else if kind == 8 {
+                return Component::Stop;
+            }
+        } else if kind != 1 || c != 0 {
+            return Component::Skip;
+        }
+        let record = s.g.iter().find(|r| r.node == g).expect("a member has a record");
+        if fixed_type(record, c) != 0 {
+            return Component::Skip;
+        }
+        let [(first, _, first_c)] = found else {
+            return Component::Take;
+        };
+        let first = *first;
+        if self.coincident_to(first, g) || self.concentric(first, g) {
+            return Component::Skip;
+        }
+        let class = self.g_nodes[g].identity_class;
+        if class > 0 && class == self.g_nodes[first].identity_class {
+            return Component::Skip;
+        }
+        let first_kind = self.geometry(first).kind.0;
+        let pair = match kind {
+            0 => first_kind == 1 && *first_c == 0,
+            1 => c == 0 && first_kind == 0,
+            _ => false,
+        };
+        if pair {
+            not_in_slice("same_comp_pl of a point and a line in scalable_components", 0xaa_51b0);
+        }
+        Component::Take
+    }
+
+    /// `DCM2_subdiagram::scale_row_allowed()` (0xab79d0). O(n·k + m) in the records and the v records.
+    ///
+    /// 1. If the solving mode is localising ([`Self::solving_mode_localising`]) and the subdiagram is not in the
+    ///    diagnostic mode (+177), the result is `false`. Else the result r is [`Self::scalable_components`]. With
+    ///    no components, the result is `false`.
+    /// 2. The members, then the fixed neighbours: count the points and the lines. A record of a different type
+    ///    counts as an equal size (slot 266, `equal_size`) or a 2D pattern star (slot 112, `patt2d_star`). Else the
+    ///    result is r.
+    /// 3. The v records: each must be a d node (slot 3). Count the coincidents (+236 = 6), the internal equal
+    ///    distances, and the types 48 and 47. A different d node gives r.
+    /// 4. With 5 members, 1 line, and 3 points: 1 equal size and 5 v records give `false` for 3 coincidents and 2
+    ///    internal equal distances. 1 pattern star and 6 v records give `false` for 3 coincidents, one type 48, and
+    ///    two types 47. Each other case gives r.
+    ///
+    /// Slot 266 of a g node is not 0 only for a `DCM2_equal_size` (0x47f780 gives the node). Slot 112 is not 0 only
+    /// for a `DCM2_patt2d_star` (0x35c810). That class is a `DCM2_rigid_star_node` (constructor 0x7aa010), and the
+    /// port has no 2D pattern (`DCM_add_pattern_2d` comes with task B.4).
+    ///
+    /// # Panics
+    ///
+    /// For a rigid star record in step 2, and for the panics of [`Self::scalable_components`].
+    #[must_use]
+    pub fn scale_row_allowed(&self, s: &Subdiagram) -> bool {
+        let p = self.subdiagram_partition(s);
+        if self.solving_mode_localising(p) && !s.diagnostic {
+            return false;
+        }
+        if self.scalable_components(s).is_none() {
+            return false;
+        }
+        let (mut points, mut lines, mut equal_sizes, pattern_stars) = (0, 0, 0, 0);
+        for r in s.g.iter().chain(&s.fixed) {
+            match self.geometry(r.node).kind.0 {
+                0 => points += 1,
+                1 => lines += 1,
+                _ if self.g_nodes[r.node].equal_size.is_some() => equal_sizes += 1,
+                _ if self.g_nodes[r.node].rigid_star.is_some() => {
+                    not_in_slice("patt2d_star (slot 112) of a rigid star in scale_row_allowed", 0xab_7ba6)
+                }
+                _ => return true,
+            }
+        }
+        let (mut coincidents, mut internal, mut type_48, mut type_47) = (0, 0, 0, 0);
+        for v in &s.v {
+            let VNode::D(d) = v.node else {
+                return true;
+            };
+            let kind = self.d_nodes[d].kind.0;
+            if kind == COINCIDENT {
+                coincidents += 1;
+            } else if self.an_internal_equal_distance(d) {
+                internal += 1;
+            } else if kind == 48 {
+                type_48 += 1;
+            } else if kind == 47 {
+                type_47 += 1;
+            } else {
+                return true;
+            }
+        }
+        let shape = s.g.len() == 5 && lines == 1 && points == 3;
+        if shape && equal_sizes == 1 && s.v.len() == 5 {
+            return !(coincidents == 3 && internal == 2);
+        }
+        if shape && pattern_stars == 1 && s.v.len() == 6 {
+            return !(coincidents == 3 && type_48 == 1 && type_47 == 2);
+        }
+        true
+    }
+
+    /// The scale row after the gate: the path at `address` of `caller`. In `process_for_resolve` (0xac8c8b) it reads
+    /// slot 58 of the seed (`computing_object_type`). In `process_for_compute` (0xac9f37) it reads the byte +367. Then
+    /// `pp_scale_row_allowed` (0xaaf9c0) selects the constructor of a `DCM2_scale_row` (0x6db3d0) or a
+    /// `DCM2_pp_scale_row` (0x6db540).
+    ///
+    /// # Panics
+    ///
+    /// Always: no scenario of the oracle makes a scale row, thus the row is not in the port.
+    pub fn make_scale_row(&self, s: &Subdiagram, caller: &str, address: u32) -> ! {
+        let _ = s;
+        not_in_slice(&format!("the scale row (DCM2_scale_row) of {caller}"), address)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::numeric::subdiagram::tests::free_angle_lines;
+
+    /// The subdiagram of the line 2 of the free angle lines after `process_for_resolve`: the members are the line 2
+    /// and the point 3, and the fixed neighbours are the line 1 and the point 4.
+    fn processed() -> (System<crate::system::test_app::TestApp>, Subdiagram) {
+        let (mut s, [_, l2, ..], _) = free_angle_lines();
+        let mut sub = Subdiagram::new(l2, false);
+        sub.params_374 = true;
+        s.collect_members(&mut sub);
+        s.estimate_size(&mut sub);
+        assert!(s.process_for_resolve(&mut sub, false));
+        (s, sub)
+    }
+
+    #[test]
+    fn the_localising_modes_are_0_4_and_5() {
+        let (mut s, [l1, ..], _) = free_angle_lines();
+        let p = s.partition_of(l1);
+        let localising: Vec<i32> = (-1..8)
+            .filter(|&m| {
+                s.partitions[p].mode = m;
+                s.solving_mode_localising(p)
+            })
+            .collect();
+        assert_eq!(localising, [0, 4, 5]);
+        // The partition of a subdiagram: the field +32, else the owner of the list of the seed.
+        let mut sub = Subdiagram::new(l1, false);
+        assert_eq!(s.subdiagram_partition(&sub), p);
+        // A seed in a list with no owner, as in `seek_numerical`.
+        let temp = s.g_lists.insert(crate::model::list::NodeList::new());
+        crate::model::list::move_to_list(&mut s.g_nodes, &mut s.g_lists, l1, Some(temp), None);
+        let owner = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| s.subdiagram_partition(&sub)));
+        assert!(owner.is_err());
+        sub.partition = Some(p);
+        assert_eq!(s.subdiagram_partition(&sub), p);
+    }
+
+    /// One member gives a maximum of one component. Thus a subdiagram with one member has no scalable components
+    /// (the measured case of `c8_angle_lines`), and the gate gives `false`.
+    #[test]
+    fn one_member_gives_no_scalable_components() {
+        let (mut s, mut sub) = processed();
+        let p = s.partition_of(sub.seed);
+        s.partitions[p].mode = 0;
+        sub.diagnostic = true;
+        let line = sub.g[0].clone();
+        sub.g.retain(|r| s.geometry(r.node).kind.0 == 1);
+        assert_eq!(sub.g.len(), 1);
+        assert_eq!(s.scalable_components(&sub), None);
+        assert!(!s.scale_row_allowed(&sub));
+        // The localising mode out of the diagnostic mode gives `false` before the components.
+        sub.diagnostic = false;
+        sub.g.push(line);
+        assert!(!s.scale_row_allowed(&sub));
+    }
+
+    /// The line 2 and the point 3 are coincident. The coincident bond of the line goes to the point, and with an
+    /// identity class of the point the second component does not count. With no class, the pair goes to
+    /// `same_comp_pl`, which is not in the port.
+    #[test]
+    fn a_coincident_pair_gives_no_second_component() {
+        let (mut s, mut sub) = processed();
+        sub.diagnostic = true;
+        let (l2, p3) = (sub.g[0].node, sub.g[1].node);
+        let (l2, p3) = if s.geometry(l2).kind.0 == 1 { (l2, p3) } else { (p3, l2) };
+        // The free unknowns of the two members: the components 0 of the line and the point.
+        for r in &mut sub.g {
+            r.fixed.fill(0);
+        }
+        sub.g.sort_by_key(|r| s.geometry(r.node).kind.0 != 1);
+        s.g_nodes[p3].identity_class = 9;
+        s.g_nodes[l2].identity_class = 0;
+        s.g_nodes[l2].classes = [0; 4];
+        assert!(s.coincident_to(l2, p3));
+        assert_eq!(s.scalable_components(&sub), None);
+        s.g_nodes[p3].identity_class = 0;
+        let pair = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| s.scalable_components(&sub)));
+        assert!(pair.is_err());
+    }
+
+    /// Two lines with no common class give two components. With a member that is not a point or a line, and not
+    /// an equal size, the gate gives the result of the components.
+    #[test]
+    fn two_free_lines_give_two_components() {
+        let (mut s, mut sub) = processed();
+        sub.diagnostic = true;
+        let line = sub
+            .g
+            .iter()
+            .find(|r| s.geometry(r.node).kind.0 == 1)
+            .expect("the line 2")
+            .clone();
+        let fixed_line = sub
+            .fixed
+            .iter()
+            .map(|r| r.node)
+            .find(|&g| s.geometry(g).kind.0 == 1)
+            .expect("the fixed line 1");
+        let mut second = line.clone();
+        second.node = fixed_line;
+        second.fixed.fill(0);
+        second.columns = vec![7, 8, 9];
+        let mut first = line;
+        first.fixed.fill(0);
+        sub.g = vec![first.clone(), second];
+        for g in [first.node, fixed_line] {
+            s.g_nodes[g].classes = [0; 4];
+            s.g_nodes[g].identity_class = 0;
+        }
+        let found = s.scalable_components(&sub).expect("two components");
+        assert_eq!(found.nodes, [first.node, fixed_line]);
+        assert_eq!(found.columns, [first.columns[0], 7]);
+        assert_eq!(found.components, [0, 0]);
+        // Two lines and two fixed records, with v records that are not coincidents: the gate gives the result 1.
+        assert!(s.scale_row_allowed(&sub));
+    }
+
+    #[test]
+    fn the_scale_row_is_not_in_the_port() {
+        let (s, sub) = processed();
+        let row = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            s.make_scale_row(&sub, "process_for_compute", 0xac_9f37)
+        }));
+        let message = row.expect_err("the scale row stops");
+        let message = message.downcast_ref::<String>().expect("a formatted message");
+        assert_eq!(
+            message,
+            "the scale row (DCM2_scale_row) of process_for_compute (0xac9f37) is not in the slice"
+        );
+    }
+}
