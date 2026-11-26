@@ -767,7 +767,10 @@ impl<F: Application> System<F> {
     ///
     /// A d node record (slot 24) is not an e node (slot 32), and no record is a duplicate (+48). With +374 set,
     /// `d_node_overdef_row` (0xac5090) makes the row, else `d_node_diag_row` (0xac4b50). The two give the number of
-    /// rows k of a `DCM2_dimension_row`, or no row. An r node record (slot 56) that is not a hub node gets a
+    /// rows k of a `DCM2_dimension_row`, or no row. For a COINCIDENT or a TANGENT, `check_singular_tangent_row` can
+    /// make a singular tangent row in place of the dimension row ([`SingularRowState`]). That row gets the next row
+    /// number with no `set_nrows`, and it attaches to its own v record ([`Self::singular_matrix_row`]). The second
+    /// flag of the singular tangent rows stays for the full loop. An r node record (slot 56) that is not a hub node gets a
     /// `DCM2_radius_row` (0x6da440, vtable 0xde9250) with k = 1, unless its type (+236) is 61 (a scale factor row).
     /// The constructor of the matrix row (0x6da2b0) calls `set_nrows(k)` of the record. The steps after the rows
     /// change nothing in the slice: `recalculate_scales` (0x75a400), the flags of the rows, `verify_row_numbers`

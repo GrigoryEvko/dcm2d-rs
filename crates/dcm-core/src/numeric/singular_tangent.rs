@@ -218,8 +218,9 @@ impl<F: Application> System<F> {
         None
     }
 
-    /// `DCM2_subdiagram::find_singular_tangent_row(h, first, flag, flag)` (0x9798a0) up to `make_singular_tangent_row`
-    /// (0x976c60): the sing tang data of a new row, or `None`. O(b²) in the bonds of the ends.
+    /// `DCM2_subdiagram::find_singular_tangent_row(h, first, flag, flag)` (0x9798a0) before its last call,
+    /// `make_singular_tangent_row` (0x976c60, [`Self::singular_tangent_check`] makes that call): the sing tang data of
+    /// a new row, or `None`. O(b²) in the bonds of the ends.
     ///
     /// 1. A d node with the second flag (`flagged`) gives `None`.
     /// 2. The data gets `h` at +8 and +48 for a COINCIDENT, or at +64 for the other types. [`Self::collect_nodes`]
@@ -331,7 +332,7 @@ impl<F: Application> System<F> {
             2 => 514,
             other => panic!(
                 "the type class of a geometry of the type {other} (collect_nodes, 0x9783b0) is not measured (task N.3, \
-                 part p)"
+                 part s)"
             ),
         };
         if !matches!((kind(a), kind(b)), (514, 514 | 1025) | (1025, 514)) {
@@ -392,7 +393,7 @@ impl<F: Application> System<F> {
         assert!(
             found.len() <= 1,
             "more than one mutual coincident (DCM2_pos_type_class::mutual_coincident, 0xb3d080): the order of the \
-             bond list of a type class is not measured (task N.3, part p)"
+             bond list of a type class is not measured (task N.3, part s)"
         );
         found.pop()
     }
@@ -445,7 +446,7 @@ impl<F: Application> System<F> {
             }
             assert!(
                 self.geometry(near).type_bit & SET_TYPE_BITS == 0,
-                "the parent of a g node in a set (collect_nodes, 0x9783b0) comes with task N.3 (part p)"
+                "the parent of a g node in a set (collect_nodes, 0x9783b0) comes with task N.3 (part s)"
             );
             for &ht in tangents.iter().rev() {
                 let g3 = self.far_end(ht);
@@ -497,7 +498,7 @@ impl<F: Application> System<F> {
     ///
     /// For a parametric g3 (the types 3 to 6 and 18 to 21, the p nodes), and for the three variants
     /// `tangent_corresponds_l_pa` (0x977a90), `tangent_corresponds_c_pa` (0x977ce0), and `tangent_corresponds_pa_pa`
-    /// (0x977830), which need the parametric curves (task N.3, part p).
+    /// (0x977830), which need the parametric curves (task N.3, part s).
     #[must_use]
     pub fn tangent_corresponds(&self, data: &SingTangData) -> bool {
         let [_, g2, g3] = data
@@ -506,9 +507,9 @@ impl<F: Application> System<F> {
         let (k2, k3) = (self.geometry(g2).kind.0, self.geometry(g3).kind.0);
         let parametric = |k: i32| matches!(k, 3..=6 | 18..=21);
         if parametric(k3) {
-            not_ported("the p nodes of tangent_corresponds", 0x97_8040, "N.3 (part p)");
+            not_ported("the p nodes of tangent_corresponds", 0x97_8040, "N.3 (part s)");
         }
-        let variant = |name: &str, address: u32| -> bool { not_ported(name, address, "N.3 (part p)") };
+        let variant = |name: &str, address: u32| -> bool { not_ported(name, address, "N.3 (part s)") };
         match k2 {
             1 => match k3 {
                 12 => true,
@@ -551,7 +552,7 @@ impl<F: Application> System<F> {
     /// # Panics
     ///
     /// For a node of the type 3 to 6 (the byte +376), for the panics of [`Self::find_identical`] and
-    /// [`Self::find_repeated_constraint`], and if `implied_in_subdiagram` (0xabaeb0) must decide (task N.3, part p).
+    /// [`Self::find_repeated_constraint`], and if `implied_in_subdiagram` (0xabaeb0) must decide (task N.3, part s).
     pub fn find_nodes_in_subdiagram(&self, s: &Subdiagram, data: &mut SingTangData) -> bool {
         let [g1, g2, g3] = data
             .g
@@ -564,9 +565,9 @@ impl<F: Application> System<F> {
             return false;
         };
         if [i2, i3].iter().any(|&g| (3..=6).contains(&self.geometry(g).kind.0)) {
-            not_ported("the byte +376 of find_nodes_in_subdiagram", 0x97_6200, "N.3 (part p)");
+            not_ported("the byte +376 of find_nodes_in_subdiagram", 0x97_6200, "N.3 (part s)");
         }
-        let implied = || -> Id<Bond> { not_ported("implied_in_subdiagram", 0xab_aeb0, "N.3 (part p)") };
+        let implied = || -> Id<Bond> { not_ported("implied_in_subdiagram", 0xab_aeb0, "N.3 (part s)") };
         let coincident = data.coincident.expect("the data has a COINCIDENT (+48)");
         let v20 = match self.find_repeated_constraint(coincident) {
             Some(r) => {
@@ -615,7 +616,7 @@ impl<F: Application> System<F> {
     /// # Panics
     ///
     /// For a record node of the identity class of a `g` with no record: `path_between` is not in the port (task
-    /// N.3, part p).
+    /// N.3, part s).
     #[must_use]
     pub fn find_identical(&self, s: &Subdiagram, g: Id<GNode>) -> Option<Id<GNode>> {
         if s.record_of(g).is_some() {
@@ -627,7 +628,7 @@ impl<F: Application> System<F> {
                 .chain(&s.fixed)
                 .any(|r| class > 0 && self.g_nodes[r.node].identity_class == class);
         if matched {
-            not_ported("path_between of find_identical", 0xaa_c9d0, "N.3 (part p)");
+            not_ported("path_between of find_identical", 0xaa_c9d0, "N.3 (part s)");
         }
         None
     }
@@ -639,7 +640,7 @@ impl<F: Application> System<F> {
     /// # Panics
     ///
     /// For a d node with a passive bond: the other tests of `acceptable_bond` and the search
-    /// `DCM2_repeated_constraint_finder::find` are not in the port (task N.3, part p).
+    /// `DCM2_repeated_constraint_finder::find` are not in the port (task N.3, part s).
     #[must_use]
     pub fn find_repeated_constraint(&self, h: Id<Bond>) -> Option<Id<Bond>> {
         let d = self.bonds[h].d_node;
@@ -651,7 +652,7 @@ impl<F: Application> System<F> {
             not_ported(
                 "acceptable_bond of a passive bond (find_repeated_constraint)",
                 0xaa_b5f0,
-                "N.3 (part p)",
+                "N.3 (part s)",
             );
         }
         Some(h)
@@ -664,7 +665,7 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For a TANGENT with an alias parametric end (the end tangents, task N.3, part p).
+    /// For a TANGENT with an alias parametric end (the end tangents, task N.3, part s).
     #[must_use]
     pub fn possible_end_tangent_row(&self, d: Id<DNode>) -> bool {
         if self.d_nodes[d].kind != ConstraintKind::TANGENT {
@@ -675,7 +676,7 @@ impl<F: Application> System<F> {
             not_ported(
                 "the alias parametric ends of possible_end_tangent_row",
                 0x45_7bb0,
-                "N.3 (part p)",
+                "N.3 (part s)",
             );
         }
         false
@@ -686,7 +687,7 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For a TANGENT between a line and a parametric of the types 4 to 6 (task N.3, part p).
+    /// For a TANGENT between a line and a parametric of the types 4 to 6 (task N.3, part s).
     #[must_use]
     pub fn zero_curvature_line_tangent(&self, d: Id<DNode>) -> bool {
         if self.d_nodes[d].kind != ConstraintKind::TANGENT {
@@ -703,7 +704,7 @@ impl<F: Application> System<F> {
             _ => return false,
         };
         if (4..=6).contains(&other) {
-            not_ported("zero_curvature_line_tangent of a parametric", 0xac_5db0, "N.3 (part p)");
+            not_ported("zero_curvature_line_tangent of a parametric", 0xac_5db0, "N.3 (part s)");
         }
         false
     }
@@ -1235,6 +1236,54 @@ mod tests {
         sub.diagnostic = true;
         s.store_singular_iq(&mut sub, st);
         assert_eq!(sub.v[2].singular_iq, Some([d[3], d[2], d[0]]));
+    }
+
+    /// The two orders of the curves: the COINCIDENT 13 gives the circle before the line, and the COINCIDENT 12 the
+    /// line before the circle. In the two rows, the derivatives of each node go to the columns of that node.
+    #[test]
+    fn the_derivatives_of_the_two_orders_go_to_the_columns_of_their_nodes() {
+        use crate::numeric::singular_tangent_row::singular_tangent_derivatives;
+        use d3u::geom::Vec2;
+        use dcm_matrix::Matrix;
+        let (s, mut sub, [l1, _, c3, p4, _], d) = fillet_call_1();
+        sub.scales.scales[0] = 0.25;
+        for r in sub.g.iter_mut().chain(sub.fixed.iter_mut()) {
+            let k = s.n_freedoms(r.node);
+            let base = [(p4, 0), (l1, 2), (c3, 4)]
+                .iter()
+                .find(|x| x.0 == r.node)
+                .map_or(-1, |x| x.1);
+            r.columns = (0..k)
+                .map(|c| base + i32::try_from(c).expect("a small count"))
+                .collect();
+            r.fixed = vec![i32::from(base < 0); k];
+        }
+        let record = |g| sub.g.iter().chain(&sub.fixed).find(|r| r.node == g).expect("a record");
+        let [np, nl, nc] = [p4, l1, c3].map(|g| s.numeric_geometry(record(g)));
+        let (p, c, dir) = (Vec2::new(3.5, 0.05), Vec2::new(3.4, 0.6), Vec2::new(1.0, 0.0));
+        let r = &s.globals.resolutions;
+        let [dp, dl, dc] =
+            singular_tangent_derivatives(p, c, dir, [&np, &nl, &nc], r.linear, r.angular, r.relative, 0.25);
+        for (coincident, g2) in [(d[3], c3), (d[2], l1)] {
+            let mut state = SingularRowState::default();
+            assert!(s.singular_tangent_check(&sub, s.d_nodes[coincident].bonds[0], &mut state));
+            let row = s.singular_matrix_row(&sub, state.made.take().expect("a row"), 0);
+            assert_eq!(row.singular.as_ref().expect("a singular tangent row").g[1], g2);
+            let mut j = Matrix::zeros(1, 7);
+            let mut limits = vec![f64::MAX; 7];
+            s.write_singular_derivative(&sub, &row, &mut j, &mut limits);
+            let got: Vec<f64> = (0..7).map(|k| j.get(0, k).expect("in J")).collect();
+            let expected = [
+                dp.values[0],
+                dp.values[1],
+                dl.values[0],
+                dl.values[1],
+                dc.values[0],
+                dc.values[1],
+                0.0,
+            ];
+            assert_eq!(got, expected);
+        }
     }
 
     #[test]

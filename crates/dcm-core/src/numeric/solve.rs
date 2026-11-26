@@ -267,7 +267,9 @@ impl<F: Application> System<F> {
     /// 6. On success with `check_occs`, [`Self::numerical_occs_solved`] decides. Last,
     ///    [`Self::unfix_parameters`].
     ///
-    /// The slots of the rows that the loop calls (520, 488, 528, 496, 544, 320, 336, 552, and 560) are empty for
+    /// A singular tangent row has its own slots 528 (`reset_equations`, 0x6e3270, which clears the byte +70) and 320
+    /// (`pre_iteration_check`, 0x6d3570, which can ask for new residuals). The other slots of the rows that the loop
+    /// calls (520, 488, 528, 496, 544, 320, 336, 552, and 560) are empty for
     /// a `DCM2_dimension_row`, or give 0. The step data of `modify_geometries` goes only to slot 2000 of a node,
     /// which is the base `corrected_increment_on_freedom`.
     ///
@@ -397,7 +399,8 @@ impl<F: Application> System<F> {
 
     /// `DCM2_dimension_row::write_residual(r)` (slot 304, 0x719da0) for the slice. O(k) in the components.
     ///
-    /// For each component k with a row number of 0 or more: the target is the effective value of the d node (slot
+    /// A singular tangent row goes to its own slot 304 (0x71ad40, [`Self::write_singular_residual`]), and a radius
+    /// row to [`Self::write_radius_residual`]. For each component k with a row number of 0 or more: the target is the effective value of the d node (slot
     /// 156, with the circle root at +244), because the circle root is a minimum-distance root. The measure is
     /// `dm_residual(g1, g2, data, k)`. The residual is `m − t`, and an angle (the effective type 1) wraps into
     /// `[−π, π]` and multiplies by S/(2π) (+400). Refer to [`row_residual`].
@@ -485,7 +488,8 @@ impl<F: Application> System<F> {
     /// `DCM2_subdiagram::check_convergence(r, strict, flag)` (0x759e10). O(m·k).
     ///
     /// The tolerances are the resolutions (L, A·S/(2π)) with `strict`, and (a_lin, a_ang) without it. Each row
-    /// with an active row number must be solved (slot 384, [`Self::row_solved`]). The slice has no inequality row,
+    /// with an active row number must be solved (slot 384, [`Self::row_solved`], or [`Self::singular_row_solved`] for
+    /// a singular tangent row). The slice has no inequality row,
     /// and slot 480 (`check_parameters`, 0x6cf260) of the two row classes gives 1. With `strict`, each row of a
     /// tangent (type 7) with an end that is [`Self::circle_radius_pegged`] must also be solved with (a_lin, a_ang).
     ///
@@ -673,7 +677,8 @@ impl<F: Application> System<F> {
     /// With `skip`, the function only calls slot 328 of each row, which gives 0 for a `DCM2_dimension_row`
     /// (0x6cf250). Without `skip`, each free component of each member with no children goes to the bound tests
     /// (`variable_has_minimum` and `variable_has_maximum`). A point and a line have no bound, thus these tests change
-    /// nothing.
+    /// nothing. Then, in the two modes, slot 328 of each row runs: a singular tangent row gives
+    /// `singular_post_iteration_check` (0x6e30a0).
     ///
     /// # Panics
     ///
