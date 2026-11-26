@@ -608,16 +608,20 @@ impl<F: Application> System<F> {
     /// `DCM2_geometries_coincident` (0x5c4ab0, decompiled lines 79 to 101) with L and A (manager globals +88 and +96)
     /// before it reads the v records. If they are not coincident, the result is 1: a point first returns at once, and
     /// a line first goes to LABEL_47 with a type that is not 1. If they are coincident, the v records decide
-    /// (LABEL_6): a d node with constraints (+248) that is not `scale_invariant` (0x401b60) gives 1. A point and
-    /// then a type above 1 give 1. Three fixed neighbours or more (+80) give 1 at once. With no fixed neighbour, the
-    /// original goes to LABEL_6 at once (measured in `k2_over_defined_point`: the distance 13 gives 1).
+    /// (LABEL_6, decompiled lines 118 to 185). Each v record with constraints (slot 64, +248) is not an r node (slot
+    /// 7), thus it goes into the tests: a record that is not `scale_invariant` (0x401b60) gives 1. v57 starts at 1 and
+    /// becomes slot 105 (`an_angle`, [`Self::d_an_angle`]) of each record while it is 1. If v57 is 1, or with no
+    /// member, the result is 1. Else the result is [`Self::old_fix_scaling_members`]. A point and then a type above 1
+    /// give 1. Three fixed neighbours or more (+80) give 1 at once. With no fixed neighbour, the original goes to
+    /// LABEL_6 at once (measured in `k2_over_defined_point`: the distance 13 gives 1).
     ///
     /// The coincidence of two points is `DCM2_geometry::identical(p0, p1, L, A, false)` (0x5c35e0, case 0):
     /// `L > |p0 − p1|`. The coincidence of a point and a line is [`point_on_curve`].
     ///
     /// # Panics
     ///
-    /// For each other shape of the fixed neighbours, and if the v records do not give 1.
+    /// For each other shape of the fixed neighbours, for a v record with a variable (v node +128) or an internal
+    /// equal distance (task N.3, part o), and for the panics of [`Self::old_fix_scaling_members`].
     fn old_fix_scaling_freedom(&self, s: &Subdiagram) -> bool {
         let kinds: Vec<i32> = s.fixed.iter().map(|r| self.geometry(r.node).kind.0).collect();
         if kinds.len() > 2 || (kinds.len() == 2 && kinds[0] == 0 && kinds[1] > 1) {
@@ -634,16 +638,32 @@ impl<F: Application> System<F> {
         if s.v.is_empty() {
             return true;
         }
-        let fixed_by_rows = s.v.iter().any(|r| {
+        let mut all_angles = true;
+        for r in &s.v {
             let d = r.d_node("old_fix_scaling_freedom (0xaaea60)");
-            self.d_nodes[d].rows != 0 && !self.scale_invariant(d)
-        });
-        assert!(
-            fixed_by_rows,
-            "the v records with no fixed scale and the member loop of old_fix_scaling_freedom (0xaaea60) are not in \
-             the slice"
-        );
-        true
+            if self.d_nodes[d].rows == 0 {
+                continue;
+            }
+            assert!(
+                !self.dimension_has_variable(d),
+                "the variable of a v record in old_fix_scaling_freedom (0xaaea60) comes with task N.3 (part o)"
+            );
+            if !self.scale_invariant(d) {
+                return true;
+            }
+            assert!(
+                !self.an_internal_equal_distance(d),
+                "the internal equal distance of a v record in old_fix_scaling_freedom (0xaaea60) comes with task N.3 \
+                 (part o)"
+            );
+            if all_angles {
+                all_angles = self.d_an_angle(d);
+            }
+        }
+        if all_angles || s.g.is_empty() {
+            return true;
+        }
+        self.old_fix_scaling_members(s)
     }
 
     /// `DCM2_geometries_coincident(g0, g1, L, A)` (0x5c4ab0) of two fixed neighbours of `old_fix_scaling_freedom`:
@@ -1237,10 +1257,9 @@ mod tests {
         assert!(!s.fixed_pair_coincident(&record(p3), &record(p4)));
     }
 
-    /// A distance fixes the scaling freedom. The fixed point is on the fixed line, thus the v records decide. Without
-    /// a distance with constraints, the member loop decides, and that path is not in the slice.
+    /// A distance fixes the scaling freedom. The fixed point is on the fixed line, thus the v records decide. With no
+    /// v record that has constraints, v57 stays 1, and the result is 1 with no member loop.
     #[test]
-    #[should_panic(expected = "the member loop of old_fix_scaling_freedom")]
     fn the_distances_fix_the_scaling_freedom() {
         let (mut s, mut sub, _, d) = prepared();
         s.init_numerics(&mut sub);
@@ -1248,7 +1267,7 @@ mod tests {
         for &x in &d {
             s.d_nodes[x].rows = 0;
         }
-        let _ = s.fix_scaling_freedom(&sub);
+        assert!(s.fix_scaling_freedom(&sub));
     }
 
     /// The point 3 has a distance, and the line 2 a coincident (the effective type 0). A point with only an angle is
@@ -1356,8 +1375,8 @@ mod tests {
     }
 
     /// With no fixed neighbour, the v records decide at once. The distance between the two free points has a
-    /// constraint and is not scale invariant, thus the scaling freedom is fixed. Without the constraint, the loop of
-    /// the members runs, which is not in the slice.
+    /// constraint and is not scale invariant, thus the scaling freedom is fixed. Without the constraint, v57 stays 1,
+    /// and the result is also 1.
     #[test]
     fn with_no_fixed_neighbour_the_v_records_fix_the_scaling_freedom() {
         let (mut s, g) = crate::numeric::order::tests::points(&[[10.0, 0.0], [11.0, 0.0]], &[]);
@@ -1367,8 +1386,7 @@ mod tests {
         assert!(s.old_fix_scaling_freedom(&sub));
         let d = sub.v[0].d_node("the test");
         s.d_nodes[d].rows = 0;
-        let members = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| s.old_fix_scaling_freedom(&sub)));
-        assert!(members.is_err());
+        assert!(s.old_fix_scaling_freedom(&sub));
         // With no v record, LABEL_6 gives 1 at once.
         sub.v.clear();
         assert!(s.old_fix_scaling_freedom(&sub));

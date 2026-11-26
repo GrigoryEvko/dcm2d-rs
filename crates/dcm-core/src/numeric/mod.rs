@@ -87,6 +87,7 @@ pub mod process;
 mod rank;
 mod resolvable;
 pub mod scales;
+pub mod scaling;
 mod seek;
 pub mod singular_tangent;
 mod solve;
