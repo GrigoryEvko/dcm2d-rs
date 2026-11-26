@@ -14,7 +14,7 @@ use dcm_frustum::app::Application;
 use super::scales::{DerivativeScales, SubdiagramSize, subdiagram_size};
 use crate::model::arena::Id;
 use crate::model::kinds::GeometryKind;
-use crate::model::list::nodes_of;
+use crate::model::list::{NodeList, move_to_list, nodes_of};
 use crate::system::System;
 use crate::system::nodes::{Bond, DNode, GNode, VNode};
 use crate::system::prepare::Box2;
@@ -592,6 +592,24 @@ impl<F: Application> System<F> {
         true
     }
 
+    /// `DCM2_subdiagram::move_to_list(list)` (0xaaa000): each member, from the record 0, goes to the head of `list`
+    /// (slot 160, `move_to_list(list, null)`). Then each fixed neighbour that is not unmovable (slot 94) goes to the
+    /// head of `list`. The result is `true` if a node moved. O(n) in the records.
+    pub fn subdiagram_move_to_list(&mut self, s: &Subdiagram, list: Id<NodeList<GNode>>) -> bool {
+        let mut moved = false;
+        for r in &s.g {
+            move_to_list(&mut self.g_nodes, &mut self.g_lists, r.node, Some(list), None);
+            moved = true;
+        }
+        for r in &s.fixed {
+            if !self.unmovable(r.node) {
+                move_to_list(&mut self.g_nodes, &mut self.g_lists, r.node, Some(list), None);
+                moved = true;
+            }
+        }
+        moved
+    }
+
     /// `DCM2_subdiagram::box_geometry_except_lines(g, flagged, box, count, null)` (0xabcff0): a geometry of the types
     /// of [`BOXED_TYPES`] adds `DCM2_gm_box(geometry, box, true)` and increments the count. A line adds nothing.
     ///
@@ -811,6 +829,34 @@ pub(crate) mod tests {
         let [d10, d12, d13, d15] = [d[0], d[1], d[2], d[3]].map(VNode::D);
         assert_eq!(v, [d12, VNode::R(r14), d13, d10, d15, VNode::R(r11)]);
         assert_eq!(fixed, [l1, p4]);
+    }
+
+    /// The members go to the head of the list from the record 0, thus the last member is the head. The unmovable
+    /// fixed neighbours stay.
+    #[test]
+    fn move_to_list_moves_the_members_and_the_movable_neighbours() {
+        let (mut s, [l1, l2, p3, p4], _) = free_angle_lines();
+        let mut sub = Subdiagram::new(l2, false);
+        s.collect_members(&mut sub);
+        let list = s.g_lists.insert(NodeList::new());
+        assert!(s.subdiagram_move_to_list(&sub, list));
+        let last = sub.g[1].node;
+        let nodes = nodes_of(&s.g_nodes, &s.g_lists, list);
+        assert_eq!(nodes[0], last);
+        assert_eq!(nodes.len(), 2);
+        assert!(nodes.contains(&l2) && nodes.contains(&p3));
+        assert!(!nodes.contains(&l1) && !nodes.contains(&p4));
+    }
+
+    /// A subdiagram with only unmovable neighbours moves no node, and the result is `false`.
+    #[test]
+    fn move_to_list_of_only_fixed_neighbours_gives_false() {
+        let (mut s, [l1, ..], _) = free_angle_lines_without_backdoor();
+        let mut sub = Subdiagram::new(l1, false);
+        s.collect_members(&mut sub);
+        let list = s.g_lists.insert(NodeList::new());
+        assert!(!s.subdiagram_move_to_list(&sub, list));
+        assert!(s.g_lists[list].is_empty());
     }
 
     /// With the constructor flag, a plain r node record does not clear +357.
