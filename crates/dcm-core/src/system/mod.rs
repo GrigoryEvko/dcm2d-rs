@@ -59,6 +59,8 @@ pub struct Globals {
     pub use_best_code: bool,
     /// The byte "correct s indices required" (g2 globals +8, `set_correct_s_indices_required` 0x5a6590)
     pub correct_s_indices_required: bool,
+    /// The byte +244 of the manager globals: the full path of `prepare` calls `order_dcm`. The default is 1.
+    pub order_in_prepare: bool,
 }
 
 impl Globals {
@@ -82,6 +84,7 @@ impl Globals {
             model_box: prepare::Box2::UNSET,
             use_best_code: false,
             correct_s_indices_required: false,
+            order_in_prepare: true,
         }
     }
 }
@@ -109,6 +112,25 @@ pub struct Partition {
     pub reset_locked: bool,
     /// The byte +2888: the last refresh was full (`set_full_cache_update_done`)
     pub full_update_done: bool,
+    /// The global data (`DCM2_global_data` at +2400): the counters of `initialise_nodes`
+    pub global_data: prepare::GlobalData,
+    /// The solving mode m (+2432): `set_solving_mode` writes it. The constructor writes 1.
+    pub mode: i32,
+    /// The byte +2436: compute the statuses (the `re_evaluate` flag). `evaluate` writes 1.
+    pub compute_statuses: bool,
+    /// The state check (`DCM2_state_check` at +2440): the mode and the nodes of the last call, or `None` after a
+    /// reset
+    pub state_check: Option<(i32, Vec<Id<GNode>>)>,
+    /// The plan sequence counter (+2524): `initialise_nodes` writes 1
+    pub plan_counter: i32,
+    /// The byte +2532: `propagate_resolving_bias_data` ran
+    pub bias_propagated: bool,
+    /// The byte +2535: the unambiguous decision watermark (`set_unambiguous_decision_watermark` 0x27e310)
+    pub unambiguous_watermark: bool,
+    /// The byte +2539: `set_eqd_resolution_issues` (0x27e320)
+    pub eqd_resolution_issues: bool,
+    /// The byte +2786: the jiggle mode, `value != 1` of option 17703
+    pub jiggle_mode: bool,
 }
 
 impl Partition {
@@ -125,6 +147,15 @@ impl Partition {
             changed_status: 0,
             reset_locked: false,
             full_update_done: false,
+            global_data: prepare::GlobalData::default(),
+            mode: 1,
+            compute_statuses: false,
+            state_check: None,
+            plan_counter: 0,
+            bias_propagated: false,
+            unambiguous_watermark: false,
+            eqd_resolution_issues: false,
+            jiggle_mode: false,
         }
     }
 }
@@ -160,6 +191,9 @@ pub struct System<F> {
     pub owner: std::collections::HashMap<Id<NodeList<GNode>>, Id<Partition>>,
     /// The application
     pub app: F,
+    /// The PGM solve iteration (manager +2224, `set_pgm_solve_iteration` 0x6937b0). The constructor writes 0, and
+    /// `evaluate_partitions` and `re_evaluate_partitions` write 1 before each solve.
+    pub solve_iteration: i32,
 }
 
 impl<F: Application> System<F> {
@@ -192,6 +226,7 @@ impl<F: Application> System<F> {
             repartition: Vec::new(),
             cache_optimiser: None,
             app,
+            solve_iteration: 0,
         }
     }
 }

@@ -135,6 +135,19 @@ pub struct GNode {
     pub app_d_nodes: Vec<Id<DNode>>,
     /// The record of the resolving bias (+520, its +8): {kind, weight}, or `None`
     pub bias: Option<(i32, f64)>,
+    /// The working record of the resolving bias (+520, its +16): `DCM2_resolving_bias::initialise` (0x8fc530)
+    /// copies the record at +8 into it. `bias()` (0x8fc780) and `weight()` (0x8fc7a0) read it.
+    pub active_bias: Option<(i32, f64)>,
+    /// The flag word +488. `initialise` keeps only bit 19 (0x80000).
+    pub flags: u32,
+    /// The flag word +492. `initialise` clears bit 2, unless the last command of the partition is 4.
+    pub flags_492: u32,
+    /// The resolvable type code (+288). `initialise` writes 0.
+    pub resolvable_type: i32,
+    /// The array index (+312): `set_array_index`. `initialise` writes −1.
+    pub array_index: i32,
+    /// The value of the s index data (the 16-byte block at +256, its +0): `set_s_index_by_value`
+    pub s_index: f64,
 }
 
 impl GNode {
@@ -160,6 +173,12 @@ impl GNode {
             previous_underdefined: [-1, -1],
             app_d_nodes: Vec::new(),
             bias: None,
+            active_bias: None,
+            flags: 0,
+            flags_492: 0,
+            resolvable_type: 0,
+            array_index: -1,
+            s_index: 0.0,
         }
     }
 }
