@@ -10,8 +10,9 @@
 //! function. Slot 122 of the base vtable (0xdb7960) is `DCM2_v_node::is_a_minimum` (0x287540), thus the original does
 //! not call it. Only `DCM2_minimum_d_node` (0x6f2670) overrides it.
 //!
-//! [`SatisfiedMeasure`] tells which classes the port measures. The port gives `true` with no measure for the other
-//! classes that the scenarios reach: refer to [`System::d_satisfied_measure`].
+//! [`SatisfiedMeasure`] tells which classes the port measures. Only PATTERNED (16) and the PATTERN_VALUE r nodes
+//! (27) give `true` with no measure: the recorded pattern scenarios reach them, thus a panic changes their stop. Each
+//! other class that no scenario reaches stops with a named panic.
 
 use std::f64::consts::TAU;
 
@@ -21,7 +22,9 @@ use super::System;
 use super::nodes::{DNode, GNode, RNode};
 use crate::branch::jbe;
 use crate::construct::geometry::BondGeometry;
-use crate::measure::dimension_points::{HelpVector, dm_measured_distance, get_dimension_points};
+use crate::measure::correct_points::{PointTolerances, dm_distance};
+use crate::measure::dimension_points::dm_measured_distance;
+use crate::measure::geometries::geometries_midpoint;
 use crate::measure::residual::dm_measured_value;
 use crate::measure::roots::CircleRoot;
 use crate::model::arena::Id;
@@ -89,14 +92,10 @@ impl<F: Application> System<F> {
 
     /// Tell if the port measures slot 107 of a d node. O(1).
     ///
-    /// The port measures SYMMETRIC (9), EQUAL_DISTANCE (13), ANGLE (1), CONCENTRIC (2), PARALLEL (4),
-    /// PERPENDICULAR (5), and EQUAL_RADIUS (12). It also measures a DISTANCE (0) or a COINCIDENT (6) between two
-    /// geometries with no radius, or between a point (g1) and a circle (g2).
+    /// The port measures DISTANCE (0), ANGLE (1), CONCENTRIC (2), PARALLEL (4), PERPENDICULAR (5), COINCIDENT (6),
+    /// TANGENT (7), SYMMETRIC (9), EQUAL_RADIUS (12), EQUAL_DISTANCE (13), and MIDPOINT (14).
     ///
-    /// The port does not measure a TANGENT (7), a DISTANCE or a COINCIDENT with a different pair of ends that has
-    /// a circle, a MIDPOINT (14), and a PATTERNED (16). For these classes, `DCM2_dm_distance` (0x395570) needs
-    /// `DCM2_get_dimension_points` (0x38dea0) for all pairs, `find_help_points`, and `check_ends`, and the other
-    /// classes need `DCM2_geometries_midpoint` and `DCM2_geometries_patterned` (task S.3).
+    /// The port does not measure a PATTERNED (16): it needs `DCM2_geometries_patterned` (task S.3).
     ///
     /// # Panics
     ///
@@ -104,18 +103,9 @@ impl<F: Application> System<F> {
     #[must_use]
     pub fn d_satisfied_measure(&self, d: Id<DNode>) -> SatisfiedMeasure {
         let kind = self.d_nodes[d].kind.0;
-        let ends = self.satisfied_ends(d).map(|g| self.geometry(g).kind);
         match kind {
-            1 | 2 | 4 | 5 | 9 | 12 | 13 => SatisfiedMeasure::Measured,
-            0 | 6 => {
-                let point_circle = ends[0] == GeometryKind::POINT && is_circle(ends[1]);
-                if point_circle || !(is_circle(ends[0]) || is_circle(ends[1])) {
-                    SatisfiedMeasure::Measured
-                } else {
-                    SatisfiedMeasure::NotMeasured
-                }
-            }
-            7 | 14 | 16 => SatisfiedMeasure::NotMeasured,
+            0 | 1 | 2 | 4 | 5 | 6 | 7 | 9 | 12 | 13 | 14 => SatisfiedMeasure::Measured,
+            16 => SatisfiedMeasure::NotMeasured,
             _ => panic!("satisfied (slot 107, 0x40f150) of the d node type {kind} comes with task S.3"),
         }
     }
@@ -133,7 +123,8 @@ impl<F: Application> System<F> {
     /// | PARALLEL | \|d1 × d2\| | A > m, then slot 183 |
     /// | PERPENDICULAR | \|d1 · d2\| | A > m, then slot 183 |
     /// | EQUAL_RADIUS | \|r1 − r2\| | L > m |
-    /// | DISTANCE, COINCIDENT | refer to [`Self::distance_satisfied`] | L > \|\|m\| − \|t\|\| |
+    /// | DISTANCE, COINCIDENT, TANGENT | refer to [`Self::distance_satisfied`] | L > \|\|m\| − \|t\|\| |
+    /// | MIDPOINT | [`geometries_midpoint`] of g1, g2, and g3 (+320) | the result |
     ///
     /// t is the value of slot 95 ([`Self::solved_value`]). Each compare is `comisd` with `seta`: a NaN gives
     /// `false`. A class that [`Self::d_satisfied_measure`] does not measure gives `true`.
@@ -161,6 +152,16 @@ impl<F: Application> System<F> {
         let view = self.bond_globals().view;
         let (linear, angular) = (self.globals.resolutions.linear, self.globals.resolutions.angular);
         let [g1, g2] = self.satisfied_ends(d).map(|g| self.quiet_geometry(g));
+        if node.kind == ConstraintKind::MIDPOINT {
+            // Slot 175 of the vtable is `DCM2_midpoint_d_node::midpoint`, which reads +320 (measured with `gdb`). The
+            // original also asks slot 95, but it does not use the value.
+            let g3 = node.extra[0].expect("a MIDPOINT d node keeps its midpoint at +320 (slot 175)");
+            assert!(
+                !self.geometry(g3).frustum_reads,
+                "the reads of the midpoint g3 with no cache in satisfied (0x40f150) are not measured: task K.3"
+            );
+            return geometries_midpoint(&g1, &g2, &self.quiet_geometry(g3), linear, &view);
+        }
         let t = self.solved_value(d);
         match node.kind.0 {
             1 => {
@@ -196,31 +197,32 @@ impl<F: Application> System<F> {
         }
     }
 
-    /// The DISTANCE (0) and COINCIDENT (6) part of `DCM2_d_node::satisfied` (0x40f150). O(1).
+    /// The DISTANCE (0), COINCIDENT (6), and TANGENT (7) part of `DCM2_d_node::satisfied` (0x40f150). O(1).
     ///
     /// Slot 93 (`measure_dimension`, 0x415ac0) measures m. A DISTANCE goes through `measure_undirected_distance`
-    /// (0x40a310) with the target t, and a COINCIDENT goes directly to `DCM2_dm_distance` (0x395570) with the target
-    /// 0.0. The sign of m has no effect on the result.
+    /// (0x40a310) to `DCM2_dm_distance` (0x395570) with the target t (the result of slot 95). A COINCIDENT and a
+    /// TANGENT go directly to `DCM2_dm_distance` with the target 0.0 (`pxor xmm0` at 0x415f29). A TANGENT first
+    /// tests the chain of the directed distances at d node +272: the port has no such chain. The sign of m has no
+    /// effect on the result.
     ///
     /// - Two ends with no radius, and the circle root 0 or two lines: `DCM2_m_1d` measures m. The port does not have
     ///   `DCM2_m_1d`, thus it uses [`dm_measured_value`] of the two ends.
-    /// - A point and a circle: `DCM2_correct_dimension_points` (0x38f3c0) gets the dimension points of the root
-    ///   ([`get_dimension_points`]) and their distance e, with the sign − for the result 2. If L > |e − target|,
-    ///   m is the target.
+    /// - An end with a radius: [`dm_distance`] with the correction of the dimension points. The tolerances are L and
+    ///   the linear accuracy of the g2 globals. A flag `false` of [`dm_distance`] gives the result `false`.
     ///
     /// Then a DISTANCE with a circle and a minimum-distance root asks `verify_min_dist_satisfied` (0x40a650):
-    /// L > ||m| − `DCM2_dm_measured_distance`(root, g1, g2, true)|. The result is L > ||m| − |t||. A DISTANCE that is
-    /// not between two points also asks `specified_half_spaces_satisfied` (0x40efa0), which gives `true` with no
-    /// specified half space.
+    /// L > ||m| − |`DCM2_dm_measured_distance`(root, g1, g2, true)||. The result is L > ||m| − |t||. A DISTANCE that
+    /// is not between two points also asks `specified_half_spaces_satisfied` (0x40efa0), which gives `true` with no
+    /// specified half space. A TANGENT also asks `DCM2_dm_tangent_alignment_satisfied` (0x3946a0), which gives `true`
+    /// with no alignment flag (+120 bit 0x40).
     ///
     /// # Panics
     ///
     /// - For ||m| − |t|| in [L/2, 2L] with `DCM2_m_1d`: its last bits can change the result there (task N.3).
     ///   Also for two lines that are not parallel, for which [`dm_measured_value`] has no value.
-    /// - For an offset (+296 bit 2), a directed distance, the help points of the dimension data, a circle with the
-    ///   root 0, and a specified half space (task S.3).
-    /// - For a point and a circle that `DCM2_correct_dimension_points` does not correct at the first test
-    ///   (`find_help_points` and `check_ends`, task S.3).
+    /// - For an offset (+296 bit 2), a directed distance, the help points of the dimension data, a specified half
+    ///   space, and the alignment flag of a TANGENT (task S.3).
+    /// - For the panics of [`dm_distance`], for example a circle with the root 0 (task N.3).
     #[must_use]
     pub fn distance_satisfied(&self, d: Id<DNode>, t: f64) -> bool {
         let node = &self.d_nodes[d];
@@ -230,35 +232,31 @@ impl<F: Application> System<F> {
             "satisfied (0x40f150) of an offset, a directed distance, or the help points of the data comes with \
              task S.3"
         );
-        let view = self.bond_globals().view;
+        let globals = self.bond_globals();
+        let view = globals.view;
         let (linear, angular) = (self.globals.resolutions.linear, self.globals.resolutions.angular);
         let ends = self.satisfied_ends(d);
         let kinds = ends.map(|g| self.geometry(g).kind);
         let root = node.circle_roots[1];
-        let m = if is_circle(kinds[1]) {
-            assert!(
-                root != 0,
-                "satisfied (0x40f150) of a circle with the circle root 0 comes with task S.3"
-            );
+        let m = if is_circle(kinds[0]) || is_circle(kinds[1]) {
             let [g1, g2] = ends.map(|g| self.quiet_geometry(g));
-            let (mut h1, mut h2) = (HelpVector::default(), HelpVector::default());
-            let points = get_dimension_points(&g1, &g2, &node.data, root, &mut h1, &mut h2, &view, linear);
-            let state = self.globals.apply_state;
-            let sign = if points == 2 { -1.0 } else { 1.0 };
-            let e = (h1.vector(state, true) - h2.vector(state, true)).length() * sign;
+            let tol = PointTolerances {
+                linear,
+                accuracy: globals.accuracy,
+            };
             let target = if distance { t } else { 0.0 };
-            assert!(
-                points != 0 && linear > (e - target).abs(),
-                "find_help_points and check_ends of DCM2_correct_dimension_points (0x38f3c0) come with task S.3"
-            );
+            let (measured, m) = dm_distance(&g1, &g2, &node.data, root, true, target, &view, tol);
+            if !measured {
+                return false;
+            }
             if distance && CircleRoot(root).is_minimum_distance() {
                 let measured = dm_measured_distance(root, &g1, &g2, true, &node.data, &view, (linear, angular));
                 // `comisd L, |…|` with `seta` (0x40a6f0): a NaN gives `false`, as `jbe`.
-                if jbe(linear, (target.abs() - measured).abs()) {
+                if jbe(linear, (m.abs() - measured.abs()).abs()) {
                     return false;
                 }
             }
-            target
+            m
         } else {
             let [v1, v2] = ends.map(|g| self.quiet_value(g));
             let m = dm_measured_value(node.kind, &v1, &v2, angular).unwrap_or_else(|| {
@@ -273,6 +271,12 @@ impl<F: Application> System<F> {
             m
         };
         let satisfied = linear > (m.abs() - t.abs()).abs();
+        if node.kind == ConstraintKind::TANGENT {
+            assert!(
+                node.data.flags & PP_ALIGNMENT == 0,
+                "the alignment test of DCM2_dm_tangent_alignment_satisfied (0x3946a0) comes with task S.3"
+            );
+        }
         let two_points = kinds.iter().all(|&k| k == GeometryKind::POINT);
         if satisfied && distance && !two_points {
             assert!(

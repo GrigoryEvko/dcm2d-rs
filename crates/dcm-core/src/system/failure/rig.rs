@@ -101,7 +101,7 @@ fn owner_task(kind: GeometryKind) -> &'static str {
 
 /// `DCM2_geometries_concentric(g1, g2, L, A)` (0x5c0580): L > |v1 − v2|, with v the value of each geometry in the view
 /// (slot 169 with `true`). The original does not read A. `comisd` with `setnbe`: a NaN gives `false`. O(1).
-fn geometries_concentric(g1: &BondGeometry, g2: &BondGeometry, linear: f64, ctx: &ViewContext) -> bool {
+pub(crate) fn geometries_concentric(g1: &BondGeometry, g2: &BondGeometry, linear: f64, ctx: &ViewContext) -> bool {
     let (v2, v1) = (g2.value(ctx), g1.value(ctx));
     !branch::jbe(linear, (v1 - v2).length())
 }

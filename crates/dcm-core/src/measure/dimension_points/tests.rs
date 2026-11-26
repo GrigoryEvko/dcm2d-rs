@@ -99,16 +99,64 @@ fn a_point_projects_onto_a_circle_along_the_radius() {
 
 #[test]
 fn the_near_points_of_a_circle_and_a_point() {
-    let (p, q, failed) = gm_near_point(&circle(0.0, 0.0, 2.4), &point(1.5, 2.0), &view());
+    let l = RESOLUTIONS.0;
+    let (p, q, failed) = gm_near_point(&circle(0.0, 0.0, 2.4), &point(1.5, 2.0), &view(), l);
     assert_eq!(p, Vec2::new(1.5, 2.0));
     assert_eq!(bits(q), (0x3FF7_0A3D_70A3_D70A, 0x3FFE_B851_EB85_1EB8));
     assert!(!failed);
+    // The circle is `other`: the two points change places, and the result is the same.
+    let (p, q, failed) = gm_near_point(&point(1.5, 2.0), &circle(0.0, 0.0, 2.4), &view(), l);
+    assert_eq!(bits(p), (0x3FF7_0A3D_70A3_D70A, 0x3FFE_B851_EB85_1EB8));
+    assert_eq!(q, Vec2::new(1.5, 2.0));
+    assert!(!failed);
+}
+
+fn line(x: f64, y: f64, dx: f64, dy: f64) -> BondGeometry {
+    BondGeometry::new(
+        GeometryKind::LINE,
+        GeometryValue::Line {
+            point: Vec2::new(x, y),
+            direction: Vec2::new(dx, dy),
+        },
+    )
 }
 
 #[test]
-#[should_panic(expected = "DCM2_gm_near_point (0x5ccef0) of the type CIRCLE")]
-fn the_near_point_on_a_circle_is_not_ported() {
-    let _ = gm_near_point(&point(0.0, 0.0), &circle(0.0, 0.0, 1.0), &view());
+fn the_near_points_of_a_line_and_a_circle() {
+    let l = RESOLUTIONS.0;
+    let x = line(0.0, 0.0, 1.0, 0.0);
+    // The foot of the centre on the line, and the point of the circle in the direction of the foot.
+    let (p, q, failed) = gm_near_point(&x, &circle(1.0, 3.0, 2.0), &view(), l);
+    assert_eq!((p, q, failed), (Vec2::new(1.0, 1.0), Vec2::new(1.0, 0.0), false));
+    // The line goes through the centre: the point is (d.y·r, −d.x·r) + c.
+    let (p, q, _) = gm_near_point(&x, &circle(1.0, 0.0, 2.0), &view(), l);
+    assert_eq!((p, q), (Vec2::new(1.0, -2.0), Vec2::new(1.0, 0.0)));
+    // The line is `other`: line_near_point asks the circle with the opposite order.
+    let (p, q, _) = gm_near_point(&circle(1.0, 3.0, 2.0), &x, &view(), l);
+    assert_eq!((p, q), (Vec2::new(1.0, 0.0), Vec2::new(1.0, 1.0)));
+    // A point and a line.
+    let (p, q, _) = gm_near_point(&point(4.0, 7.0), &x, &view(), l);
+    assert_eq!((p, q), (Vec2::new(4.0, 0.0), Vec2::new(4.0, 7.0)));
+}
+
+#[test]
+fn the_near_points_of_two_circles() {
+    let l = RESOLUTIONS.0;
+    // The circle g is the smaller one: the point on `other` comes first.
+    let (p, q, _) = gm_near_point(&circle(0.0, 0.0, 1.0), &circle(5.0, 0.0, 2.0), &view(), l);
+    assert_eq!((p, q), (Vec2::new(3.0, 0.0), Vec2::new(1.0, 0.0)));
+    // The circle g is the larger one: the point on g comes first.
+    let (p, q, _) = gm_near_point(&circle(0.0, 0.0, 3.0), &circle(5.0, 0.0, 2.0), &view(), l);
+    assert_eq!((p, q), (Vec2::new(3.0, 0.0), Vec2::new(3.0, 0.0)));
+    // Each centre is on the other circle: the two centres.
+    let (p, q, _) = gm_near_point(&circle(0.0, 0.0, 5.0), &circle(5.0, 0.0, 5.0), &view(), l);
+    assert_eq!((p, q), (Vec2::ZERO, Vec2::new(5.0, 0.0)));
+    // A type with no near point fails with (1, 0).
+    let other = BondGeometry::new(GeometryKind(25), GeometryValue::Point { position: Vec2::ZERO });
+    assert_eq!(
+        gm_near_point(&point(1.0, 1.0), &other, &view(), l),
+        (Vec2::new(1.0, 0.0), Vec2::ZERO, true)
+    );
 }
 
 #[test]
@@ -164,11 +212,10 @@ fn the_dimension_points_of_a_point_and_a_circle() {
 }
 
 #[test]
-#[should_panic(expected = "the root 0 of DCM2_get_dimension_points (0x38e8b0) comes with task G.7")]
-fn the_dimension_points_of_the_root_0_are_not_ported() {
+fn the_dimension_points_of_the_root_0_are_the_near_points() {
     let (mut h1, mut h2) = (HelpVector::default(), HelpVector::default());
-    let _ = get_dimension_points(
-        &point(1.0, 0.0),
+    let r = get_dimension_points(
+        &point(2.0, 0.0),
         &circle(0.0, 0.0, 1.0),
         &coincident(),
         0,
@@ -176,6 +223,55 @@ fn the_dimension_points_of_the_root_0_are_not_ported() {
         &mut h2,
         &view(),
         RESOLUTIONS.0,
+    );
+    assert_eq!((r, h1.base, h2.base), (3, Vec2::new(2.0, 0.0), Vec2::new(1.0, 0.0)));
+}
+
+/// The result of [`get_dimension_points`] for two geometries and a root.
+fn points_result(g1: &BondGeometry, g2: &BondGeometry, root: i32) -> i32 {
+    let (mut h1, mut h2) = (HelpVector::default(), HelpVector::default());
+    get_dimension_points(g1, g2, &coincident(), root, &mut h1, &mut h2, &view(), RESOLUTIONS.0)
+}
+
+#[test]
+fn the_dimension_points_of_each_pair_compare_the_signs_of_the_root() {
+    // A circle first: the first signs. The point is outside, thus the measured root is 1 (−1, 1, 1).
+    let (c, p) = (circle(0.0, 0.0, 2.4), point(1.5, 2.0));
+    assert_eq!(points_result(&c, &p, 1), 3);
+    assert_eq!(points_result(&c, &p, 2), 2);
+    // Two circles that do not cut: the measured root is 1. The root 2 (1, −1, −1) agrees with no sign, the root 5
+    // (1, 1, −1) agrees with the second sign.
+    let (a, b) = (circle(0.0, 0.0, 1.0), circle(5.0, 0.0, 2.0));
+    assert_eq!(points_result(&a, &b, 1), 3);
+    assert_eq!(points_result(&a, &b, 2), 2);
+    assert_eq!(points_result(&a, &b, 5), 3);
+    // Two geometries with no radius always give 2.
+    assert_eq!(points_result(&p, &point(0.0, 0.0), 1), 2);
+    assert_eq!(points_result(&line(0.0, 0.0, 1.0, 0.0), &p, 4), 2);
+}
+
+#[test]
+fn the_measured_distance_of_two_concentric_circles_uses_the_signs() {
+    let (a, b) = (circle(0.0, 0.0, 1.0), circle(0.0, 0.0, 3.0));
+    // The root 1 has the signs (−1, 1): −1·1 − 1·3.
+    assert_eq!(
+        dm_measured_distance(1, &a, &b, true, &coincident(), &view(), RESOLUTIONS),
+        -4.0
+    );
+    // Without the order the radii change places: −1·3 − 1·1.
+    assert_eq!(
+        dm_measured_distance(1, &a, &b, false, &coincident(), &view(), RESOLUTIONS),
+        -4.0
+    );
+    assert_eq!(
+        dm_measured_distance(4, &a, &b, false, &coincident(), &view(), RESOLUTIONS),
+        2.0
+    );
+    // Two circles that are not concentric: the near points.
+    let c = circle(5.0, 0.0, 2.0);
+    assert_eq!(
+        dm_measured_distance(1, &a, &c, true, &coincident(), &view(), RESOLUTIONS),
+        2.0
     );
 }
 

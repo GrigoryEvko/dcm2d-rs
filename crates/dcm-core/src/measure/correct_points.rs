@@ -1,0 +1,389 @@
+//! The correction of the dimension points of a constraint with a circle (task S.3, part c): the reference vector of
+//! the help points, the test of the roots, the search of the help points, and `DCM2_dm_distance` for two ends with
+//! no help point.
+//!
+//! `DCM2_correct_dimension_points` (0x38f3c0) finds the dimension points whose distance agrees with a target.
+//! `find_help_points` (0x38a0b0) mirrors the help points through the centres of the circles, and
+//! `DCM2_dm_equal_roots` (0x2b66d0) tells if the mirrored points agree with the root. The functions keep the
+//! help vectors between the calls, as the original does.
+
+use d3u::geom::Vec2;
+
+use crate::branch::jbe;
+use crate::construct::geometry::{BondGeometry, ViewContext};
+use crate::measure::dimension_points::{HelpVector, get_dimension_points, gm_near_point, help_point_available};
+use crate::measure::roots::CircleRoot;
+use crate::model::dimension::DimensionData;
+use crate::model::kinds::{ConstraintKind, GeometryKind};
+
+/// The type bits of the geometries with a radius: the circle (2) and the fixed-radius circle (12).
+const RADIUS_TYPE_BITS: u32 = 0x404;
+
+/// The type bits that stop the near-point test of `DCM2_correct_dimension_points` (0x38f3c0): the types 4, 5, 6, 16,
+/// 18, and 19.
+const NO_NEAR_POINT_BITS: u32 = 0xD_0070;
+
+/// The bit of the dimension data flags (byte +122, 0x40) with which `DCM2_dm_distance` (0x395570) uses the help
+/// points of the dimension data.
+const DATA_HELP_POINTS: u32 = 0x40_0000;
+
+/// The two tolerances of the dimension points.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct PointTolerances {
+    /// L, the linear resolution of the manager globals of g1 (`[g1 + 16] + 88`)
+    pub linear: f64,
+    /// The linear accuracy of the g2 globals of g1 (`[g1 + 8] + 88`). `DCM2_dm_equal_roots` reads it as the second
+    /// tolerance of `hp_ref_vector`. The original keeps one value for each partition. Measured with `gdb` in the probe
+    /// of `k2c_under_defined` (node 13): 7.2164496600635175e-14 (5·E·6.5), but the one value of the port
+    /// (`Globals::linear_accuracy`) is 4.44e-13 there. The tolerance changes a result only for help points nearer
+    /// than this value (TODO(task S.3): the accuracy of the partition of g1).
+    pub accuracy: f64,
+}
+
+/// Return `true` if the geometry has a radius: a type bit of 0x404.
+fn has_radius(g: &BondGeometry) -> bool {
+    g.type_bit() & RADIUS_TYPE_BITS != 0
+}
+
+/// `DCM2_gm_has_two_sides(g)` (0x5c83c0): a type from 1 to 6, or from 18 to 21 (an unsigned compare). Thus a
+/// fixed-radius circle (12) has no two sides. O(1).
+#[must_use]
+pub fn gm_has_two_sides(kind: GeometryKind) -> bool {
+    let t = kind.0 as u32;
+    if t > 6 { t.wrapping_sub(18) <= 3 } else { t != 0 }
+}
+
+/// The reference vector of two help points and two centres: `hp_ref_vector(a1, a2, a3, a4, t1, t2)` (0x2b5bf0). O(1).
+///
+/// The result is `D3U_normalise(a1 − a2)`. If t1 > |a1 − a2| and t1 > |a3 − a4|, the result is
+/// `D3U_normalise(a1 − a3)`. Else, if t2 > |a1 − a2|, the result becomes `D3U_normalise(a3 − a4)`, and then
+/// `D3U_normalise(a1 − a3)` if t2 > |a3 − a4|. Each compare is `comisd` with `ja`: a NaN gives `false`.
+#[must_use]
+pub fn hp_ref_vector(a1: Vec2, a2: Vec2, a3: Vec2, a4: Vec2, t1: f64, t2: f64) -> Vec2 {
+    let mut r = (a1 - a2).normalised();
+    let centres = if !jbe(t1, (a1 - a2).length()) && !jbe(t1, (a3 - a4).length()) {
+        true
+    } else if !jbe(t2, (a1 - a2).length()) {
+        r = (a3 - a4).normalised();
+        !jbe(t2, (a3 - a4).length())
+    } else {
+        false
+    };
+    if centres { (a1 - a3).normalised() } else { r }
+}
+
+/// Test the root of two help points: `DCM2_dm_equal_roots(h1, h2, c1, c2, root, mask, t1, t2)` (0x2b66d0). O(1).
+///
+/// The signs of `root` give the index `[s1 > 0] + 2·[s2 > 0] + 4·[s3 > 0]`. With the reference vector r of
+/// [`hp_ref_vector`], each pair gives a code `8·[t1 > |v|] | [v·r > k]`: v = h1 − c1 and v = h2 − c2 with k = −t1,
+/// and v = c1 − c2 with k = t1. The three codes make `x = code1 + 2·code2 + 64 + 4·code3`. The result is 0 if
+/// `(index XOR x) AND mask` is 0. Else the function does the test again with −r: 1 if it agrees, else 2.
+#[allow(clippy::too_many_arguments)]
+#[must_use]
+pub fn dm_equal_roots(h1: Vec2, h2: Vec2, c1: Vec2, c2: Vec2, root: i32, mask: i32, t1: f64, t2: f64) -> i32 {
+    let [s1, s2, s3] = CircleRoot(root).signs();
+    let index = i32::from(s1 > 0) + 2 * i32::from(s2 > 0) + 4 * i32::from(s3 > 0);
+    let code = |r: Vec2| {
+        let bit = |v: Vec2, k: f64| (8 * i32::from(!jbe(t1, v.length()))) | i32::from(!jbe(v.dot(r), k));
+        bit(h1 - c1, -t1) + 2 * bit(h2 - c2, -t1) + 64 + 4 * bit(c1 - c2, t1)
+    };
+    let reference = hp_ref_vector(h1, h2, c1, c2, t1, t2);
+    if (index ^ code(reference)) & mask == 0 {
+        return 0;
+    }
+    if (index ^ code(-reference)) & mask == 0 { 1 } else { 2 }
+}
+
+/// Mirror a help vector through a centre: `new_vector(2.0·c − vector(true))`.
+fn mirror(h: &mut HelpVector, c: Vec2, view: &ViewContext) {
+    let v = c * 2.0 - h.vector(view.state, true);
+    h.new_vector(v);
+}
+
+/// Search the help points of one case: `find_help_points(g1, g2, root, h1, h2, case)` (0x38a0b0, a `constprop`
+/// with no dimension data). The result is 3 if the help points agree with the root, 2 if they agree with the
+/// opposite reference vector, and 1 if they do not agree or the case does not apply. O(1).
+///
+/// Two ends with no radius give 3. Else c1 and c2 are the centres of the circles, or the help vectors of the ends
+/// with no radius. The mask of [`dm_equal_roots`] has the bit 0 for a circle g1, the bit 1 for a circle g2, and the
+/// bit 2 for the case 0. The cases mirror the help vectors through the centres (`new_vector(2c − h)`):
+///
+/// - 0 and 1: no mirror.
+/// - 2: h1, if g1 is a circle and the root has the bit 0x08. 3: h2, if g2 is a circle and the root has the bit
+///   0x10. 4: h1 and h2, if the two ends are circles and the root has the bits 0x18. If the test gives 2, the
+///   function mirrors the same help vectors again.
+/// - 5: h1, if g1 is a circle. 6: h2, if g2 is a circle. 7: h1, if the two ends are circles. These cases keep the
+///   mirror: the loops of the callers go from case 1 to case 7 with the same help vectors.
+#[allow(clippy::too_many_arguments)]
+pub fn find_help_points(
+    g1: &BondGeometry,
+    g2: &BondGeometry,
+    root: i32,
+    h1: &mut HelpVector,
+    h2: &mut HelpVector,
+    case: i32,
+    view: &ViewContext,
+    tol: PointTolerances,
+) -> i32 {
+    let (first, second) = (has_radius(g1), has_radius(g2));
+    if !(first || second) {
+        return 3;
+    }
+    let base = if case == 0 { 4 } else { 0 };
+    let mask = base + i32::from(first) + 2 * i32::from(second);
+    let c1 = if first {
+        g1.value(view)
+    } else {
+        h1.vector(view.state, true)
+    };
+    let c2 = if second {
+        g2.value(view)
+    } else {
+        h2.vector(view.state, true)
+    };
+    let test = |h1: &HelpVector, h2: &HelpVector| {
+        let (v1, v2) = (h1.vector(view.state, true), h2.vector(view.state, true));
+        dm_equal_roots(v1, v2, c1, c2, root, mask, tol.linear, tol.accuracy)
+    };
+    let outcome = |e: i32| match e {
+        0 => 3,
+        1 => 2,
+        _ => 1,
+    };
+    let (mirror_1, mirror_2, undo) = match case {
+        0 | 1 => (false, false, false),
+        2 if first && root & 0x08 != 0 => (true, false, true),
+        3 if second && root & 0x10 != 0 => (false, true, true),
+        4 if first && second && root & 0x18 == 0x18 => (true, true, true),
+        5 if first => (true, false, false),
+        6 if second => (false, true, false),
+        7 if first && second => (true, false, false),
+        _ => return 1,
+    };
+    if mirror_1 {
+        mirror(h1, c1, view);
+    }
+    if mirror_2 {
+        mirror(h2, c2, view);
+    }
+    let e = test(h1, h2);
+    if undo && e == 2 {
+        if mirror_1 {
+            mirror(h1, c1, view);
+        }
+        if mirror_2 {
+            mirror(h2, c2, view);
+        }
+    }
+    outcome(e)
+}
+
+/// The ends of a curve: `check_ends(g1, g2, target, h1, h2)` (0x389c80). The result is 0 or 1. O(1).
+///
+/// The result is 0 if |target| ≥ L (`comisd` with `jnb`: a NaN goes on), or if the two ends are not points. Then the
+/// end that is not a point must be a curve with ends (slot 3 gives 3). A point, a line, or a circle gives 0.
+///
+/// # Panics
+///
+/// For an end that is not a point, a line, or a circle: the ends of a curve come with task B.3.
+#[must_use]
+pub fn check_ends(g1: &BondGeometry, g2: &BondGeometry, target: f64, linear: f64) -> i32 {
+    if target.abs() >= linear || (g1.kind != GeometryKind::POINT && g2.kind != GeometryKind::POINT) {
+        return 0;
+    }
+    let end = if g2.kind == GeometryKind::POINT { g1 } else { g2 };
+    assert!(
+        matches!(
+            end.kind,
+            GeometryKind::POINT | GeometryKind::LINE | GeometryKind::CIRCLE | GeometryKind::FIXED_RADIUS_CIRCLE
+        ),
+        "the ends of a curve of the type {} in check_ends (0x389c80) come with task B.3",
+        end.kind
+    );
+    0
+}
+
+/// Correct the dimension points for a target: `DCM2_correct_dimension_points(g1, g2, data, root, target, h1, h2)`
+/// (0x38f3c0). The result is 0 if no dimension points agree with the target, else −1 or 1 (the sign of the
+/// distance). O(1): at most seven calls of [`find_help_points`].
+///
+/// 1. [`get_dimension_points`] gives w1 and w2 and the sign s (−1 for the result 2, else 1). A result 0 goes to
+///    step 4. If L > |s·|w1 − w2| − target|, h1 and h2 get w1 and w2.
+/// 2. Two ends with no radius: if L > |−s·|w1 − w2| − target|, h1 and h2 get w1 and w2 and the result is −s.
+///    Circles: [`find_help_points`] with the cases 1 to 7 changes w1 and w2. A result 2 gives s = −1, and 3 gives
+///    s = 1. If L > |s·|w1 − w2| − target|, h1 and h2 get w1 and w2.
+/// 3. If L > |target| and no end has the type bits 0xD0070, the near points p and q of [`gm_near_point`] (if they
+///    do not fail) give the result 1 if L > ||p − q| − target|. h1 and h2 get p and q (`new_vector`).
+/// 4. Else the result of [`check_ends`].
+///
+/// Each compare with L is `comisd` with `ja`: a NaN does not agree.
+///
+/// # Panics
+///
+/// For the panics of [`get_dimension_points`], [`gm_near_point`], and [`check_ends`].
+#[allow(clippy::too_many_arguments)]
+pub fn correct_dimension_points(
+    g1: &BondGeometry,
+    g2: &BondGeometry,
+    data: &DimensionData,
+    root: i32,
+    target: f64,
+    h1: &mut HelpVector,
+    h2: &mut HelpVector,
+    view: &ViewContext,
+    tol: PointTolerances,
+) -> i32 {
+    let linear = tol.linear;
+    let agrees = |e: f64| !jbe(linear, (e - target).abs());
+    let length =
+        |w1: &HelpVector, w2: &HelpVector| (w1.vector(view.state, true) - w2.vector(view.state, true)).length();
+    let (mut w1, mut w2) = (HelpVector::default(), HelpVector::default());
+    let points = get_dimension_points(g1, g2, data, root, &mut w1, &mut w2, view, linear);
+    if points == 0 {
+        return check_ends(g1, g2, target, linear);
+    }
+    let mut sign = if points == 2 { -1 } else { 1 };
+    let e = length(&w1, &w2) * f64::from(sign);
+    if agrees(e) {
+        (*h1, *h2) = (w1, w2);
+        return sign;
+    }
+    if !(has_radius(g1) || has_radius(g2)) {
+        if agrees(-e) {
+            (*h1, *h2) = (w1, w2);
+            return -sign;
+        }
+    } else {
+        for case in 1..8 {
+            match find_help_points(g1, g2, root, &mut w1, &mut w2, case, view, tol) {
+                2 => sign = -1,
+                3 => sign = 1,
+                _ => continue,
+            }
+            if agrees(length(&w1, &w2) * f64::from(sign)) {
+                (*h1, *h2) = (w1, w2);
+                return sign;
+            }
+        }
+    }
+    let near = (g1.type_bit() | g2.type_bit()) & NO_NEAR_POINT_BITS == 0;
+    if !jbe(linear, target.abs()) && near {
+        let (p, q, failed) = gm_near_point(g2, g1, view, linear);
+        if !failed && agrees((p - q).length()) {
+            h1.new_vector(p);
+            h2.new_vector(q);
+            return 1;
+        }
+    }
+    check_ends(g1, g2, target, linear)
+}
+
+/// The improved dimension points: `DCM2_get_improved_dimension_points(g1, g2, data, root, h1, h2)` (0x38ed50). O(1):
+/// at most 15 calls of [`find_help_points`].
+///
+/// Two ends with no radius give [`get_dimension_points`]. Else a result 0 or 3 of [`get_dimension_points`] stays,
+/// and a result 2 stays unless the two ends have no two sides ([`gm_has_two_sides`]) and the value of the data is
+/// not negative. Then [`find_help_points`] with the cases 1 to 7 gives 3 at the first 3. If not, the cases 0 to 7
+/// give 2 or 3 at the first 2 or 3, and else 1.
+///
+/// # Panics
+///
+/// For the panics of [`get_dimension_points`].
+#[allow(clippy::too_many_arguments)]
+pub fn get_improved_dimension_points(
+    g1: &BondGeometry,
+    g2: &BondGeometry,
+    data: &DimensionData,
+    root: i32,
+    h1: &mut HelpVector,
+    h2: &mut HelpVector,
+    view: &ViewContext,
+    tol: PointTolerances,
+) -> i32 {
+    let points = get_dimension_points(g1, g2, data, root, h1, h2, view, tol.linear);
+    if !(has_radius(g1) || has_radius(g2)) {
+        return points;
+    }
+    let search = match points {
+        0 | 3 => false,
+        2 => !gm_has_two_sides(g1.kind) && !gm_has_two_sides(g2.kind) && data.value() >= 0.0,
+        _ => true,
+    };
+    if !search {
+        return points;
+    }
+    if (1..8).any(|case| find_help_points(g1, g2, root, h1, h2, case, view, tol) == 3) {
+        return 3;
+    }
+    for case in 0..8 {
+        let r = find_help_points(g1, g2, root, h1, h2, case, view, tol);
+        if r == 2 || r == 3 {
+            return r;
+        }
+    }
+    1
+}
+
+/// The distance of a constraint with a root other than 0 and no help point: `DCM2_dm_distance(&m, g1, g2, data,
+/// root, correct, target, h1, h2, null, false)` (0x395570). The result is the flag of the original and m. O(1).
+///
+/// 1. With `correct`, [`correct_dimension_points`] for the target: a result other than 0 gives m = target.
+/// 2. A COINCIDENT (6) or a TANGENT (7) uses [`get_dimension_points`], each other type
+///    [`get_improved_dimension_points`]. The result 2 gives m = −|w2 − w1|, 3 gives |w2 − w1|, 1 gives
+///    −|w1 − w2|, and 0 gives the flag `false`.
+///
+/// # Panics
+///
+/// - For the root 0 with no help point, and for two lines: `DCM2_m_1d` (task N.3).
+/// - For a help point at an end or the help points of the data (task G.7).
+/// - For the result 1 of a COINCIDENT (`DCM2_dm_point_solves_to_near_side` and `measured_circle_root`, task S.3).
+/// - For the panics of the other functions.
+#[allow(clippy::too_many_arguments)]
+pub fn dm_distance(
+    g1: &BondGeometry,
+    g2: &BondGeometry,
+    data: &DimensionData,
+    root: i32,
+    correct: bool,
+    target: f64,
+    view: &ViewContext,
+    tol: PointTolerances,
+) -> (bool, f64) {
+    let lines = g1.kind == GeometryKind::LINE && g2.kind == GeometryKind::LINE;
+    assert!(
+        root != 0 && !lines,
+        "DCM2_m_1d of DCM2_dm_distance (0x395570) for the root 0 or two lines comes with task N.3"
+    );
+    assert!(
+        data.flags & DATA_HELP_POINTS == 0
+            && !help_point_available(data, g1.kind)
+            && !help_point_available(data, g2.kind),
+        "the help points of DCM2_dm_distance (0x395570) come with task G.7"
+    );
+    let (mut w1, mut w2) = (HelpVector::default(), HelpVector::default());
+    if correct && correct_dimension_points(g1, g2, data, root, target, &mut w1, &mut w2, view, tol) != 0 {
+        return (true, target);
+    }
+    let plain = matches!(data.kind, ConstraintKind::COINCIDENT | ConstraintKind::TANGENT);
+    let points = if plain {
+        get_dimension_points(g1, g2, data, root, &mut w1, &mut w2, view, tol.linear)
+    } else {
+        get_improved_dimension_points(g1, g2, data, root, &mut w1, &mut w2, view, tol)
+    };
+    let (v1, v2) = (w1.vector(view.state, true), w2.vector(view.state, true));
+    match points {
+        2 => (true, -(v2 - v1).length()),
+        3 => (true, (v2 - v1).length()),
+        1 => {
+            assert!(
+                data.kind != ConstraintKind::COINCIDENT,
+                "the near side of a COINCIDENT in DCM2_dm_distance (0x395570) comes with task S.3"
+            );
+            (true, -(v1 - v2).length())
+        }
+        _ => (false, 0.0),
+    }
+}
+
+#[cfg(test)]
+mod tests;

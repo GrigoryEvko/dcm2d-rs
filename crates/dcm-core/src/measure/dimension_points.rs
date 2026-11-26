@@ -18,6 +18,7 @@ use crate::model::dimension::DimensionData;
 use crate::model::kinds::GeometryKind;
 use crate::model::view::ApplyState;
 use crate::system::compute::ln_projected_point;
+use crate::system::failure::rig::geometries_concentric;
 
 /// The types of `DCM2_new_help_point` (0x61c610) that get a help parameter: the bits of the mask 0x3C0078 (the types
 /// 3 to 6 and 18 to 21).
@@ -142,24 +143,121 @@ pub fn gm_projected_point(p: Vec2, g: &BondGeometry, view: &ViewContext) -> (Vec
 }
 
 /// The near points of two geometries: `DCM2_gm_near_point(&q, g, other, &failed)` (0x5ccef0). The result is the near
-/// point on `other`, the near point q on `g`, and the flag `failed`. O(1).
+/// point on `other`, the near point q on `g`, and the flag `failed`. `linear` is L (manager globals +88), which
+/// [`circle_near_point`] reads. O(1).
 ///
-/// For a point `other`: its position p (slot 169), and the projection of p onto `g` ([`gm_projected_point`], with no
-/// flag). The flag is `false`.
+/// - A point `other`: its position p (slot 169), and the projection of p onto `g` ([`gm_projected_point`], with no
+///   flag).
+/// - A line `other`: [`line_near_point`]. A circle `other`: [`circle_near_point`].
+/// - A type with no near point (the types 4 to 16 and more than 21): p is (1, 0), q stays (0, 0), and the flag is
+///   `true`.
 ///
 /// # Panics
 ///
-/// For another type of `other`: `line_near_point` and `circle_near_point` (task G.7), the pattern type 17 (task B.4),
-/// and the curves (task B.3). Also for the panics of [`gm_projected_point`].
+/// For the pattern type 17 (task B.4) and the curves 3 and 18 to 21 (task B.3). Also for the panics of
+/// [`gm_projected_point`].
 #[must_use]
-pub fn gm_near_point(g: &BondGeometry, other: &BondGeometry, view: &ViewContext) -> (Vec2, Vec2, bool) {
+pub fn gm_near_point(g: &BondGeometry, other: &BondGeometry, view: &ViewContext, linear: f64) -> (Vec2, Vec2, bool) {
     match other.kind {
         GeometryKind::POINT => {
             let p = other.value(view);
             let (q, _) = gm_projected_point(p, g, view);
             (p, q, false)
         }
-        kind => panic!("DCM2_gm_near_point (0x5ccef0) of the type {kind} comes with the tasks G.7, B.3, and B.4"),
+        GeometryKind::LINE => line_near_point(g, other, view, linear),
+        GeometryKind::CIRCLE | GeometryKind::FIXED_RADIUS_CIRCLE => circle_near_point(g, other, view, linear),
+        GeometryKind(17) => not_ported("the type 17 of DCM2_gm_near_point", 0x5c_cef0, "B.4"),
+        GeometryKind(3 | 18..=21) => not_ported("the curves of DCM2_gm_near_point", 0x5c_cef0, "B.3"),
+        _ => (Vec2::new(1.0, 0.0), Vec2::ZERO, true),
+    }
+}
+
+/// The near points of a geometry `g` and a line: `line_near_point(&q, g, line, &failed)` (0x5cdba0). The result is
+/// the point on the line, the point q on `g`, and the flag `failed`. O(1).
+///
+/// A line `g` gives q = its base point (slot 51), and a point `g` gives q = its position (slot 169). Then the point
+/// on the line is `DCM2_ln_projected_point(q, line)` (0x5c2d40). Each other type asks [`gm_near_point`] with the two
+/// geometries in the opposite order and with `linear`.
+///
+/// # Panics
+///
+/// For the type 17 (task B.4), and for the panics of [`gm_near_point`].
+#[must_use]
+pub fn line_near_point(g: &BondGeometry, line: &BondGeometry, view: &ViewContext, linear: f64) -> (Vec2, Vec2, bool) {
+    let q = match g.kind {
+        GeometryKind::LINE => g.line_base_point(view),
+        GeometryKind::POINT => g.value(view),
+        GeometryKind(17) => not_ported("the type 17 of line_near_point", 0x5c_dba0, "B.4"),
+        _ => {
+            let (q, p, failed) = gm_near_point(line, g, view, linear);
+            return (p, q, failed);
+        }
+    };
+    (ln_projected_point(q, line, view), q, false)
+}
+
+/// The near points of a geometry `g` and a circle with the centre c and the radius r: `circle_near_point(&q, g,
+/// circle, &failed)` (0x5cdca0). The result is the point on the circle, the point q on `g`, and the flag `false`.
+/// `linear` is L of the manager globals of the circle (+88). O(1).
+///
+/// With `on(c, r, v)` = `c + r·D3U_normalise(v)`:
+///
+/// - A point `g`: q is its position, and the point on the circle is `on(c, r, q − c)`.
+/// - A line `g`: q is the projection of c onto the line. If L ≤ |q − c|, the point is `on(c, r, q − c)`. Else the
+///   line goes through c, and the point is `(d.y·r, −d.x·r) + c` with d the direction of the line (slot 52).
+/// - A circle `g` with the centre c2 and the radius r2, and D = |c2 − c|: if L > |D − r| and L > ||c − c2| − r2|,
+///   q is c and the point is c2. Else, if L ≤ |D − r| and r2 ≤ r, the point is `on(c, r, c2 − c)` and q is
+///   `on(c2, r2, point − c2)`. Else q is `on(c2, r2, c − c2)` and the point is `on(c, r, q − c)`.
+///
+/// Each other type of `g` asks [`gm_near_point`] with the two geometries in the opposite order. Each compare with L
+/// is `comisd` with `jbe`: a NaN takes the branch of `L ≤`.
+///
+/// # Panics
+///
+/// For the type 17 (task B.4), and for the panics of [`gm_near_point`].
+#[must_use]
+pub fn circle_near_point(
+    g: &BondGeometry,
+    circle: &BondGeometry,
+    view: &ViewContext,
+    linear: f64,
+) -> (Vec2, Vec2, bool) {
+    let on = |c: Vec2, r: f64, v: Vec2| c + v.normalised() * r;
+    let c = circle.value(view);
+    let r = circle.radius(view);
+    match g.kind {
+        GeometryKind::POINT => {
+            let q = g.value(view);
+            (on(c, r, q - c), q, false)
+        }
+        GeometryKind::LINE => {
+            let q = ln_projected_point(c, g, view);
+            if jbe(linear, (q - c).length()) {
+                return (on(c, r, q - c), q, false);
+            }
+            let d = g.line_direction(view, true, true);
+            (Vec2::new(d.y, -d.x) * r + c, q, false)
+        }
+        GeometryKind::CIRCLE | GeometryKind::FIXED_RADIUS_CIRCLE => {
+            let c2 = g.value(view);
+            let r2 = g.radius(view);
+            let off_first = jbe(linear, ((c2 - c).length() - r).abs());
+            if !(off_first || jbe(linear, ((c - c2).length() - r2).abs())) {
+                return (c2, c, false);
+            }
+            if off_first && r2 <= r {
+                let p = on(c, r, c2 - c);
+                (p, on(c2, r2, p - c2), false)
+            } else {
+                let q = on(c2, r2, c - c2);
+                (on(c, r, q - c), q, false)
+            }
+        }
+        GeometryKind(17) => not_ported("the type 17 of circle_near_point", 0x5c_dca0, "B.4"),
+        _ => {
+            let (q, p, failed) = gm_near_point(circle, g, view, linear);
+            (p, q, failed)
+        }
     }
 }
 
@@ -199,15 +297,23 @@ pub fn dm_circle_radius(root: i32, order: bool, d: f64, r: f64, value: f64) -> f
 /// The dimension points of two geometries: `DCM2_get_dimension_points(g1, g2, data, root, h1, h2)` (0x38dea0). The
 /// function writes the help vectors h1 and h2 and gives 0 for a failure, else 2 or 3. O(1).
 ///
-/// The path of the port: no help point at an end, and the side 2 of each end (`pn_discon_side`). Then, for a root
-/// other than 0, [`gm_near_point`] of g2 and g1 gives p on g1 and q on g2. A failure gives 0. Else h1 gets p and h2
-/// gets q (`new_vector`). For a g1 with no radius and a circle g2 with the radius r and the centre c, the root m of
-/// [`build_min_dist_root`]`(p, c, 0, r, L)` decides: 3 if the second signs of `root` and m do not add to 0, else 2.
+/// The path of the port: no help point at an end, and the side 2 of each end (`pn_discon_side`). [`gm_near_point`] of
+/// g2 and g1 gives p on g1 and q on g2. h1 gets p and h2 gets q (`new_vector`).
+///
+/// - The root 0: the result is 3, or 0 for a failure of the near points.
+/// - Another root: a failure gives 0 and writes no help vector. Then the root m of [`build_min_dist_root`] and the
+///   signs s of `root` decide. With c1, r1 and c2, r2 the centres and the radii of the circles:
+///
+/// | g1 | g2 | m | Result |
+/// |---|---|---|---|
+/// | no radius | no radius | `(p, q, 0, 0, L)` | 2 |
+/// | no radius | circle | `(p, c2, 0, r2, L)` | 3 if s2 + m2 ≠ 0, else 2 |
+/// | circle | no radius | `(c1, q, r1, 0, L)` | 3 if s1 + m1 ≠ 0, else 2 |
+/// | circle | circle | `(c1, c2, r1, r2, L)` | 3 if s1 + m1 ≠ 0 or s2 + m2 ≠ 0, else 2 |
 ///
 /// # Panics
 ///
-/// For a help point at an end (`DCM2_dm_help_point` and `find_help_points`, task G.7), for the root 0, and for the
-/// pairs of g1 and g2 other than a geometry with no radius and a circle (task G.7). Also for the panics of
+/// For a help point at an end (`DCM2_dm_help_point` and `find_help_points`, task G.7). Also for the panics of
 /// [`gm_near_point`].
 #[allow(clippy::too_many_arguments)]
 pub fn get_dimension_points(
@@ -223,39 +329,52 @@ pub fn get_dimension_points(
     if help_point_available(data, g1.kind) || help_point_available(data, g2.kind) {
         not_ported("the help points of DCM2_get_dimension_points", 0x38_dea0, "G.7");
     }
+    let (p, q, failed) = gm_near_point(g2, g1, view, linear);
     if root == 0 {
-        not_ported("the root 0 of DCM2_get_dimension_points", 0x38_e8b0, "G.7");
+        h1.new_vector(p);
+        h2.new_vector(q);
+        return if failed { 0 } else { 3 };
     }
-    let (p, q, failed) = gm_near_point(g2, g1, view);
     if failed {
         return 0;
     }
     h1.new_vector(p);
     h2.new_vector(q);
-    if has_radius(g1) || !has_radius(g2) {
-        not_ported(
-            "the circle pairs of DCM2_get_dimension_points other than a point and a circle",
-            0x38_e741,
-            "G.7",
-        );
-    }
-    let r = g2.radius(view);
-    let c = g2.value(view);
-    let [_, s2, _] = CircleRoot(root).signs();
-    let [_, m2, _] = build_min_dist_root(p, c, 0.0, r, linear).signs();
-    if s2 + m2 != 0 { 3 } else { 2 }
+    let [s1, s2, _] = CircleRoot(root).signs();
+    let (first, second) = (has_radius(g1), has_radius(g2));
+    let (a, ra) = if first {
+        (g1.value(view), g1.radius(view))
+    } else {
+        (p, 0.0)
+    };
+    let (b, rb) = if second {
+        (g2.value(view), g2.radius(view))
+    } else {
+        (q, 0.0)
+    };
+    let [m1, m2, _] = build_min_dist_root(a, b, ra, rb, linear).signs();
+    let differ = match (first, second) {
+        (false, false) => false,
+        (false, true) => s2 + m2 != 0,
+        (true, false) => s1 + m1 != 0,
+        (true, true) => s1 + m1 != 0 || s2 + m2 != 0,
+    };
+    if differ { 3 } else { 2 }
 }
 
 /// The measured distance of a constraint: `DCM2_dm_measured_distance(root, g1, g2, order, data)` (0x38fa30). O(1).
 ///
 /// Without `order`, the two geometries change places: a is g2 and b is g1. Else a is g1 and b is g2. For a root other
-/// than 0 and a pair that is not two circles: the length `|p − q|` of the near points of [`gm_near_point`]`(b, a)`.
-/// A failure of the near points gives −L/A.
+/// than 0:
+///
+/// - Two concentric circles (`DCM2_geometries_concentric`, 0x5c0580): `s1·r_a − s2·r_b` with the signs of the root.
+/// - Else the length `|p − q|` of the near points of [`gm_near_point`]`(b, a)`. A failure of the near points gives
+///   −L/A.
 ///
 /// # Panics
 ///
-/// For a help point at an end (`DCM2_get_dimension_points` with the help points, task G.7), for the root 0, and for two
-/// circles (`DCM2_geometries_concentric`, task G.7). Also for the panics of [`gm_near_point`].
+/// For a help point at an end (`DCM2_get_dimension_points` with the help points, task G.7) and for the root 0
+/// (`DCM2_gm_distance_to_point`, task G.7). Also for the panics of [`gm_near_point`].
 #[must_use]
 pub fn dm_measured_distance(
     root: i32,
@@ -273,11 +392,13 @@ pub fn dm_measured_distance(
     if root == 0 {
         not_ported("the root 0 of DCM2_dm_measured_distance", 0x38_fa30, "G.7");
     }
-    if has_radius(a) && has_radius(b) {
-        not_ported("the two circles of DCM2_dm_measured_distance", 0x38_fa30, "G.7");
-    }
     let (linear, angular) = resolutions;
-    let (p, q, failed) = gm_near_point(b, a, view);
+    if has_radius(a) && has_radius(b) && geometries_concentric(a, b, linear, view) {
+        let (ra, rb) = (a.radius(view), b.radius(view));
+        let [s1, s2, _] = CircleRoot(root).signs();
+        return f64::from(s1) * ra - f64::from(s2) * rb;
+    }
+    let (p, q, failed) = gm_near_point(b, a, view, linear);
     if failed {
         return -linear / angular;
     }
