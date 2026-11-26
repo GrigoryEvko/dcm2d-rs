@@ -46,4 +46,16 @@ pub enum GeometryValue {
         /// The sense (slot 96, `pattern_sense`): +424 of a circular pattern, and 1 for a linear pattern
         sense: i32,
     },
+    /// An ellipse (`DCM2_ellipse`, type 3): `DCM_ellipse_center`, `DCM_ellipse_direction`,
+    /// `DCM_ellipse_major_radius`, and `DCM_ellipse_minor_radius` (notes section 123.2).
+    Ellipse {
+        /// The centre (+536)
+        centre: Vec2,
+        /// The major direction (+552), normalised
+        direction: Vec2,
+        /// The major radius (+568)
+        major_radius: f64,
+        /// The minor radius (+576)
+        minor_radius: f64,
+    },
 }

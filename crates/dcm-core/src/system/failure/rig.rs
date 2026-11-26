@@ -571,6 +571,7 @@ mod tests {
                 direction: v(d),
             },
             Shape::Circle(c, radius) => GeometryValue::Circle { centre: v(c), radius },
+            Shape::Ellipse(..) => unreachable!("the rig tests add no ellipse"),
         };
         s.app.shapes.insert(app, shape);
         let g = s.add_g(AppPtr::from_addr(app)).expect("add_g gives a node");

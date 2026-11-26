@@ -229,6 +229,9 @@ impl<F: Application> System<F> {
             }
             // The cache of a geometry never holds a pattern: the pattern data is in `Geometry::pattern`.
             Some(GeometryValue::Pattern { .. }) => unreachable!("a cached pattern value (task B.4)"),
+            Some(GeometryValue::Ellipse { .. }) => {
+                panic!("update_cached_value (slot 175) of an ellipse comes with task B.3")
+            }
             None => return,
         };
         let geometry = self.geometry_mut(node);
