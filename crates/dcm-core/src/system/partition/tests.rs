@@ -283,8 +283,60 @@ fn a_fixed_line_stops_the_fill_but_stays_in_the_group() {
 }
 
 #[test]
-#[should_panic(expected = "two or more fixed geometries with a line or a circle")]
-fn a_fixed_point_and_a_fixed_line_stop() {
+fn the_fixed_circles_come_first_then_the_lines_then_the_points() {
+    // Main holds [5, 4, 3, 2, 1]: the free point 5 and the fixed line 4, point 3, line 2, and circle 1.
+    let mut app = TestApp::default();
+    app.shapes.insert(1, Shape::Circle([10.0, 10.0], 1.0));
+    app.shapes.insert(2, Shape::Line([0.0, 0.0], [1.0, 0.0]));
+    app.shapes.insert(3, Shape::Point([3.0, 7.0]));
+    app.shapes.insert(4, Shape::Line([0.0, 0.0], [0.6, 0.8]));
+    app.shapes.insert(5, Shape::Point([5.0, 5.0]));
+    for d in 11..=14 {
+        app.dimensions.insert(d, (DType::Distance, 1.0));
+    }
+    let mut s = System::new(app, 1.0e-8, 1000.0);
+    let g: Vec<_> = (1..=5)
+        .map(|a| s.add_g(AppPtr::from_addr(a)).expect("a geometry"))
+        .collect();
+    // The free point 5 connects the four fixed geometries into one group.
+    for (d, a) in [(11, 1), (12, 2), (13, 3), (14, 4)] {
+        s.add_d(AppPtr::from_addr(d), g[4], g[a - 1]).expect("a distance");
+    }
+    for &f in &g[..4] {
+        s.fix(f);
+    }
+    s.partition();
+    assert_eq!(layout(&s), [vec![1, 4, 2, 3, 5]]);
+}
+
+#[test]
+#[should_panic(expected = "two parallel or concentric fixed geometries")]
+fn two_parallel_fixed_lines_stop() {
+    let mut app = TestApp::default();
+    app.shapes.insert(1, Shape::Line([0.0, 0.0], [1.0, 0.0]));
+    app.shapes.insert(2, Shape::Line([0.0, 5.0], [1.0, 0.0]));
+    let mut s = System::new(app, 1.0e-8, 1000.0);
+    let g: Vec<_> = (1..=2)
+        .map(|a| s.add_g(AppPtr::from_addr(a)).expect("a line"))
+        .collect();
+    s.fix(g[0]);
+    s.fix(g[1]);
+    s.partition();
+}
+
+#[test]
+#[should_panic(expected = "an identity constraint between two fixed geometries")]
+fn an_identity_constraint_between_two_fixed_points_stops() {
+    let (mut s, ids) = points(2, &[]);
+    s.app.dimensions.insert(9, (DType::Coincident, 0.0));
+    s.add_d(AppPtr::from_addr(9), ids[0], ids[1]).expect("a coincidence");
+    s.fix(ids[0]);
+    s.fix(ids[1]);
+    s.partition();
+}
+
+#[test]
+fn a_fixed_line_comes_before_a_fixed_point_on_it() {
     let mut app = TestApp::default();
     app.shapes.insert(1, Shape::Line([0.0, 0.0], [1.0, 0.0]));
     app.shapes.insert(2, Shape::Point([0.0, 0.0]));
@@ -297,6 +349,8 @@ fn a_fixed_point_and_a_fixed_line_stop() {
     s.fix(g[0]);
     s.fix(g[1]);
     s.partition();
+    // Main holds [2, 1]. The line 1 comes first, as in o4_angle_lines.
+    assert_eq!(layout(&s), [vec![1, 2]]);
 }
 
 #[test]

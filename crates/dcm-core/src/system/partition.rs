@@ -15,7 +15,7 @@ use super::{Partition, System};
 use crate::model::arena::Id;
 use crate::model::geometry::GeometryValue;
 use crate::model::kinds::GeometryKind;
-use crate::model::list::{NodeList, move_all, move_to_list, move_to_tail, nodes_of};
+use crate::model::list::{NodeList, move_all, move_to_head, move_to_list, move_to_tail, nodes_of};
 
 /// The partition count of the number rule: with more partitions, the size limit applies (0x6adc68 thru 0x6adc97).
 const FEW_PARTITIONS: i32 = 11;
@@ -80,7 +80,8 @@ impl<F: Application> System<F> {
     ///    +242 is 1, and there is no PGM.
     /// 2. With an empty repartition stack and an empty main partition, the function stops.
     /// 3. The reset of main, then each partition of the repartition stack, from the top, goes back into main.
-    /// 4. `add_identicals` puts the fixed geometries at the head of the unknown list of main (notes 120.1).
+    /// 4. `add_identicals` puts the fixed geometries at the head of the unknown list of main (notes 120.1), and
+    ///    the other between-fixed steps put the fixed circles first, then the lines, then the points.
     /// 5. The abort test with option 10040 (a callback, if the option is on).
     /// 6. The seed loop and the fixed-node loop give the groups their numbers (notes 120.3 and 120.4).
     /// 7. The partitions of the numbers: number 1 uses `main.prev` if it is not main. Each other number gets a
@@ -90,9 +91,9 @@ impl<F: Application> System<F> {
     ///
     /// For the cases that the port does not have, with the task that ports them: a reset of a solved partition
     /// (task S.4), a set (task B.5), a symmetric constraint with a fixed line (task B.4), two fixed geometries
-    /// that can be identical, two or more fixed geometries with a line or a circle, a fixed line that two groups
-    /// share (a part child), and two fixed geometries in two groups (the between-fixed constraints). The last four
-    /// are open items of task K.3.
+    /// that can be identical, a parallel, concentric, or identity relation between two fixed geometries, a fixed
+    /// line that two groups share (a part child), and two fixed geometries in two groups (the between-fixed
+    /// constraints). The last four are open items of task K.3.
     pub(crate) fn partition(&mut self) -> bool {
         self.partitioned = true;
         let main = self.main;
@@ -106,6 +107,7 @@ impl<F: Application> System<F> {
             self.safe_delete(p);
         }
         let fixed = self.add_identicals();
+        self.between_fixed_order(&fixed);
         self.assert_no_symmetric_block();
         if self.user_abort(false) {
             return true;
@@ -143,17 +145,15 @@ impl<F: Application> System<F> {
 
     /// `DCM2_between_fixed::add_identicals(main +144)` (0x259530) for the slice: the fixed geometries go to the
     /// head of the unknown list of main, and each group keeps its order (notes section 120.1). The result is the
-    /// list of the fixed geometries. O(n) nodes, plus O(f²) pairs of fixed geometries.
+    /// list of the fixed geometries in the order of main. O(n) nodes, plus O(f²) pairs of fixed geometries.
     ///
-    /// The steps after it (`add_simple_constraints`, `add_equivalents`, and `add_equivalents_to_sets`) move the
-    /// fixed nodes out of the list and back in the same order. The between-fixed d nodes that they add go to main
-    /// +144, and step 17 of `partition()` erases them. The port does not make them: refer to
-    /// [`Self::check_fixed_groups`].
+    /// `add_identicals(g_fixed)` (0x259230) keeps the order when no pair is identical: its pop (0x5009b0) is LIFO,
+    /// and each pop goes to the head of the list.
     ///
     /// # Panics
     ///
     /// For a set (task B.5), for a fixed node that is not a geometry (slot 267 is not read), and for the fixed
-    /// geometries of [`Self::assert_no_identical`].
+    /// geometries of [`Self::assert_no_fixed_relation`].
     fn add_identicals(&mut self) -> Vec<Id<GNode>> {
         let unknown = self.partitions[self.main].unknown;
         if self.g_lists[unknown].is_empty() {
@@ -190,8 +190,8 @@ impl<F: Application> System<F> {
                 move_to_list(n, l, x, t, None);
             },
         );
-        let fixed_nodes = nodes_of(&self.g_nodes, &self.g_lists, fixed);
-        self.assert_no_identical(&fixed_nodes);
+        let mut fixed_nodes = nodes_of(&self.g_nodes, &self.g_lists, fixed);
+        self.assert_no_fixed_relation(&fixed_nodes);
         move_all(
             &mut self.g_nodes,
             &mut self.g_lists,
@@ -207,36 +207,102 @@ impl<F: Application> System<F> {
         }
         self.g_lists.remove(temp);
         self.g_lists.remove(fixed);
+        // The list "g_fixed" holds the fixed nodes in the reverse order of main.
+        fixed_nodes.reverse();
         fixed_nodes
     }
 
-    /// The stops for the fixed geometries (O(f²)):
+    /// The order that `add_simple_constraints` (0x263370), `add_equivalents` (0x25d930), and
+    /// `add_equivalents_to_sets` (0x2585d0) give to the fixed geometries at the head of main: the circles, then the
+    /// lines, then the points, each in the order of main. Then the other nodes, which keep their order. O(f).
     ///
-    /// - `add_identicals(g_fixed)` (0x259230): two fixed geometries that can be identical.
-    /// - `add_equivalents` (0x25d930) calls `add_concentrics` (0x25d4a0, 0x25ce40) and `add_angular_constraints`
-    ///   (0x259ec0) on the fixed geometries. These functions move the lines and the circles between temporary
-    ///   lists, thus they change the order of two or more fixed geometries with a line or a circle. Measured: in
-    ///   `o4_angle_lines` (the fixed point 4, then the fixed line 1 in main) the original reads the line first.
-    fn assert_no_identical(&self, fixed: &[Id<GNode>]) {
-        let curve = fixed
-            .iter()
-            .any(|&g| self.g_nodes[g].geometry.kind != GeometryKind::POINT);
-        assert!(
-            fixed.len() < 2 || !curve,
-            "the order of two or more fixed geometries with a line or a circle (add_concentrics and \
-             add_angular_constraints of add_equivalents) is not ported: task K.3"
-        );
+    /// The trace of the list moves, when no relation exists between two fixed geometries:
+    ///
+    /// - `add_simple_constraints` moves no g node to a different position.
+    /// - `add_equivalents`: the list "g_fixed" holds the reverse of the fixed nodes. `add_concentrics` (0x25d4a0)
+    ///   gives [not concentric] ++ [points] ++ [other concentric], and `add_angular_constraints` (0x259ec0) gives
+    ///   [not angular] ++ [angular]. The bulk move to main reverses the list.
+    /// - `add_equivalents_to_sets`: `add_set_equal_radii` (0x257fa0) gives [not circles] ++ [circles] on the
+    ///   reverse of the fixed nodes, and the bulk move to main reverses it again.
+    ///
+    /// The port does the result with one `move_to_head` for each fixed node: no callback occurs between the moves
+    /// of the original. Measured in `o4_angle_lines` (the line 1 before the point 4), in run f of the notes (the line
+    /// 5 before the point 1), and in `o4_not_consistent` (two points in the order of main). No run measures a
+    /// fixed circle.
+    ///
+    /// # Panics
+    ///
+    /// For a fixed geometry that is not a point, a line, or a circle: the code gives a rank for the other types,
+    /// but no run measures it.
+    fn between_fixed_order(&mut self, fixed: &[Id<GNode>]) {
+        let rank = |kind: GeometryKind| match kind {
+            GeometryKind::CIRCLE => 0,
+            GeometryKind::LINE => 1,
+            GeometryKind::POINT => 2,
+            other => panic!(
+                "the between-fixed order of a fixed geometry of type {} is not ported: task K.3",
+                other.0
+            ),
+        };
+        let mut target = fixed.to_vec();
+        // A stable sort: each type keeps the order of main.
+        target.sort_by_key(|&g| rank(self.g_nodes[g].geometry.kind));
+        for &g in target.iter().rev() {
+            move_to_head(&mut self.g_nodes, &mut self.g_lists, g);
+        }
+    }
+
+    /// The stops for a relation between two fixed geometries (O(f²) pairs and their bonds). A relation changes the
+    /// order of [`Self::between_fixed_order`], or makes a between-fixed d node:
+    ///
+    /// - `add_identicals(g_fixed)` (0x259230): two identical geometries.
+    /// - The test of "gfil" in `add_equivalents` (0x25de1a): a d node with the identity bit (`set_identity`, a
+    ///   coincidence of two geometries of the same class) between two fixed geometries.
+    /// - `add_concentrics` (0x25ce40): a point at the centre of a circle, or two concentric circles.
+    /// - `add_angular_constraints` (0x259ec0): two parallel lines.
+    ///
+    /// The tests use 1000 times the resolutions, thus they stop for each pair that the original can find.
+    fn assert_no_fixed_relation(&self, fixed: &[Id<GNode>]) {
         let r = &self.globals.resolutions;
+        let (tol, angle) = (IDENTITY_MARGIN * r.linear, IDENTITY_MARGIN * r.angular);
         for (i, &a) in fixed.iter().enumerate() {
             for &b in &fixed[i + 1..] {
                 let (ga, gb) = (&self.g_nodes[a].geometry, &self.g_nodes[b].geometry);
-                let identical = match (ga.cached, gb.cached) {
-                    (Some(x), Some(y)) => may_be_identical(x, y, r.linear, r.angular),
-                    _ => ga.kind == gb.kind,
+                let (Some(x), Some(y)) = (ga.cached, gb.cached) else {
+                    panic!("a fixed geometry with no cached value in partition() is not ported: task K.3");
                 };
                 assert!(
-                    !identical,
+                    !may_be_identical(x, y, r.linear, r.angular),
                     "two identical fixed geometries (add_identicals of a g node list, 0x259230) are not ported: task K.3"
+                );
+                let centre = |v: GeometryValue| match v {
+                    GeometryValue::Point { position } => Some(position),
+                    GeometryValue::Circle { centre, .. } => Some(centre),
+                    GeometryValue::Line { .. } => None,
+                };
+                let relation = match (x, y) {
+                    (GeometryValue::Line { direction: u, .. }, GeometryValue::Line { direction: v, .. }) => {
+                        (u.x * v.y - u.y * v.x).abs() <= angle
+                    }
+                    _ => match (centre(x), centre(y)) {
+                        (Some(p), Some(q)) => (p - q).length() <= tol,
+                        _ => false,
+                    },
+                };
+                assert!(
+                    !relation,
+                    "two parallel or concentric fixed geometries change the between-fixed order: not ported (task K.3)"
+                );
+            }
+        }
+        for &g in fixed {
+            for h in nodes_of(&self.bonds, &self.bond_lists, self.g_nodes[g].bonds) {
+                let d = &self.d_nodes[self.bonds[h].d_node];
+                let other = d.bonds.iter().map(|&e| self.bonds[e].g_node).find(|&o| o != g);
+                let other_fixed = other.is_some_and(|o| self.g_nodes[o].fixed == FixedState::FIXED);
+                assert!(
+                    !(d.flags & 1 != 0 && other_fixed),
+                    "an identity constraint between two fixed geometries changes the between-fixed order: not ported (task K.3)"
                 );
             }
         }
