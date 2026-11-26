@@ -200,6 +200,10 @@ pub struct DNode {
     pub flags: u32,
     /// The rigidity bit (v node +232 bit 0): `set_rigidity`
     pub rigid: bool,
+    /// The public status (`DCM2_v_node` +216), a `d_node_status`. The constructor writes 0.
+    pub status: i32,
+    /// The two previous public statuses (+220, +224)
+    pub previous_status: [i32; 2],
 }
 
 impl Linked for DNode {

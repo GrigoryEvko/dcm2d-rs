@@ -165,6 +165,8 @@ impl<F: Application> System<F> {
             properties: -1,
             flags: 0,
             rigid: false,
+            status: 0,
+            previous_status: [0, 0],
         });
         debug_assert_eq!(inserted, d, "the arena gave the announced id");
         let list = self.partitions[self.main].dimensions;

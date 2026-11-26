@@ -11,6 +11,7 @@
 pub mod dimension_edit;
 pub mod edit;
 pub mod nodes;
+pub mod output;
 pub mod refresh;
 #[cfg(test)]
 pub(crate) mod test_app;
@@ -42,20 +43,30 @@ pub struct Globals {
     pub apply_state: ApplyState,
     /// The cache status (g2 globals +108)
     pub cache_status: i32,
+    /// The linear accuracy (g2 globals +88): the linear tolerance of the output. The partition constructor writes
+    /// `((E·L)·0.2)/A`, and `initialise_accuracies` writes `(m·E)·5.0` with the largest side m of the model box.
+    pub linear_accuracy: f64,
+    /// The last apply-transforms state of the output (`set_last_apply_transforms`)
+    pub last_apply_state: ApplyState,
 }
 
 impl Globals {
     /// Make the globals of a new system with the two values of the constructor.
     #[must_use]
     pub fn new(linear: f64, size: f64) -> Self {
+        let resolutions = Resolutions::calculate(linear, size);
+        // The partition constructor: ((E·L)·0.2)/A, with E = 10ε, L linear, and A angular (notes section 94.3).
+        let linear_accuracy = ((resolutions.relative * resolutions.linear) * 0.2) / resolutions.angular;
         Self {
-            resolutions: Resolutions::calculate(linear, size),
+            resolutions,
             requested: Resolutions::requested(linear, size),
             options: Options::new(),
             geometry_counter: 0,
             node_counter: 0,
             apply_state: ApplyState(0),
             cache_status: 0,
+            linear_accuracy,
+            last_apply_state: ApplyState(0),
         }
     }
 }
