@@ -38,7 +38,7 @@ use dcm_core::system::e_node::ENode;
 use dcm_core::system::nodes::{DNode, GNode, RNode};
 use dcm_frustum::app::{
     AppPtr, Control, DimensionRead, DirectedDistance, Equations, GeometryOutput, GeometryProperty, GeometryRead,
-    Resolution, StatusOutput, TaskSet,
+    IDENTITY, Resolution, StatusOutput, TaskSet, ValueOutput,
 };
 use dcm_types::enums::{
     DNodeStatus, DType, DebugMessageType, FOutcome, GNodeStatus, GType, NodeType, Option as DcmOption, SatisfiedStatus,
@@ -51,7 +51,7 @@ use crate::frustum;
 use crate::loader::Error;
 use crate::log::{Entry, F64, Log, Value};
 use crate::model::{Model, Node, Parameter, Pattern, app_id, app_pointer};
-use crate::scenario::{PatternKind, Scenario, Shape, Step};
+use crate::scenario::{PatternKind, Profile, Scenario, Shape, Step};
 
 /// The name of the registration call of the original, which the port does not have.
 pub const REGISTRATION: &str = "DCM_register_frustum_functions";
@@ -396,17 +396,110 @@ impl GeometryRead for PortApp {
     }
 }
 
-impl GeometryProperty for PortApp {
-    fn g_transform_bias(&self, g: AppPtr) -> (ffi::DCM_transform_bias, f64) {
-        // The C callback writes the weight 0 and gives 0 (`DCM_TRANSFORM_BIAS_NONE`), as the default of the library.
+impl PortApp {
+    /// The body of `g_transform_bias` and `v_transform_bias`: the C callback writes the weight 0 and gives 0
+    /// (`DCM_TRANSFORM_BIAS_NONE`), as the default of the library.
+    fn transform_bias(&self, name: &'static str, pointer: AppPtr) -> (ffi::DCM_transform_bias, f64) {
         let none = (ffi::DCM_transform_bias(0), 0.0);
         self.callback(
-            "g_transform_bias",
+            name,
             || none,
             none,
             |state| {
-                let node = state.pointer(g);
+                let node = state.pointer(pointer);
                 Ok(((vec![node], vec![Value::doubles(&[0.0])], Some(Value::Int(0))), none))
+            },
+        )
+    }
+
+    /// The body of the callbacks that record a list of pointers and a constant result, with no output.
+    fn constant(&self, name: &'static str, pointers: &[AppPtr], result: Option<i64>) {
+        self.callback(
+            name,
+            || (),
+            (),
+            |state| {
+                let args = pointers.iter().map(|&pointer| state.pointer(pointer)).collect();
+                Ok(((args, Vec::new(), result.map(Value::Int)), ()))
+            },
+        );
+    }
+
+    /// The body of the output callbacks that record their first value and a list of pointers.
+    fn update(&self, name: &'static str, first: Value, pointers: &[AppPtr]) {
+        self.callback(
+            name,
+            || (),
+            (),
+            |state| {
+                let mut args = vec![first];
+                args.extend(pointers.iter().map(|&pointer| state.pointer(pointer)));
+                Ok(((args, Vec::new(), None), ()))
+            },
+        );
+    }
+}
+
+/// The nine values of the identity 3 by 3 matrix in row order.
+const IDENTITY_VALUES: [f64; 9] = [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0];
+
+/// Return a 3 by 3 matrix from its nine values in row order.
+const fn rows(m: [f64; 9]) -> [[f64; 3]; 3] {
+    [[m[0], m[1], m[2]], [m[3], m[4], m[5]], [m[6], m[7], m[8]]]
+}
+
+impl GeometryProperty for PortApp {
+    fn g_transform_bias(&self, g: AppPtr) -> (ffi::DCM_transform_bias, f64) {
+        self.transform_bias("g_transform_bias", g)
+    }
+
+    fn circle_allow_zero_radius(&self, g: AppPtr) -> ffi::DCM_allow_zero_radius {
+        ffi::DCM_allow_zero_radius(self.query("circle_allow_zero_radius", "DCM_allow_zero_radius", 2, g))
+    }
+
+    fn circle_allow_inversion(&self, g: AppPtr) -> ffi::DCM_allow_circle_inversion {
+        ffi::DCM_allow_circle_inversion(self.query("circle_allow_inversion", "DCM_allow_circle_inversion", 3, g))
+    }
+
+    fn v_transform_bias(&self, v: AppPtr) -> (ffi::DCM_transform_bias, f64) {
+        self.transform_bias("v_transform_bias", v)
+    }
+
+    fn relative_transform_transform(&self, r: AppPtr) -> (ffi::DCM_relative_transform_transform_return, [[f64; 3]; 3]) {
+        let identity = (ffi::DCM_relative_transform_transform_return(1), IDENTITY);
+        // As the C callback: the matrix of the scenario with 0, or with the COMSOL profile the identity with 0, or no
+        // matrix with 1.
+        self.callback(
+            "relative_transform_transform",
+            || identity,
+            identity,
+            |state| {
+                let id = app(r)?;
+                let comsol = state.model.profile() == Profile::Comsol;
+                let given = state.model.pattern(id)?.matrix;
+                let args = vec![Value::App(id)];
+                let Some(m) = given.or_else(|| comsol.then_some(IDENTITY_VALUES)) else {
+                    return Ok(((args, Vec::new(), Some(Value::Int(1))), identity));
+                };
+                let specified = ffi::DCM_relative_transform_transform_return(0);
+                Ok((
+                    (args, vec![Value::doubles(&m)], Some(Value::Int(0))),
+                    (specified, rows(m)),
+                ))
+            },
+        )
+    }
+
+    fn copy_transform(&self, copy: AppPtr, original: AppPtr) -> [[f64; 3]; 3] {
+        self.callback(
+            "copy_transform",
+            || IDENTITY,
+            IDENTITY,
+            |state| {
+                let id = app(copy)?;
+                let m = state.model.pattern(id)?.matrix.unwrap_or(IDENTITY_VALUES);
+                let args = vec![Value::App(id), state.pointer(original)];
+                Ok(((args, vec![Value::doubles(&m)], Some(Value::Int(0))), rows(m)))
             },
         )
     }
@@ -473,6 +566,51 @@ impl DimensionRead for PortApp {
                 ))
             },
         )
+    }
+
+    fn equal_distance_dimension_point(&self, d: AppPtr, g1: AppPtr, g2: AppPtr) -> Option<[f64; 2]> {
+        self.constant("equal_distance_dimension_point", &[d, g1, g2], Some(0));
+        None
+    }
+
+    fn winding_angle_start_value(&self, d: AppPtr) -> (i32, f64) {
+        self.constant("winding_angle_start_value", &[d], Some(0));
+        (0, 0.0)
+    }
+
+    fn dimension_parameters(&self, d: AppPtr) -> [f64; 2] {
+        self.callback(
+            "dimension_parameters",
+            || [0.0; 2],
+            [0.0; 2],
+            |state| {
+                let node = state.pointer(d);
+                Ok(((vec![node], vec![Value::doubles(&[0.0, 0.0])], None), [0.0; 2]))
+            },
+        )
+    }
+
+    fn equal_distance_dimension_parameter(
+        &self,
+        d: AppPtr,
+        g1: AppPtr,
+        g2: AppPtr,
+    ) -> (ffi::DCM_equal_distance_parameter, f64) {
+        let answer = (ffi::DCM_equal_distance_parameter(1), 0.0);
+        self.callback(
+            "equal_distance_dimension_parameter",
+            || answer,
+            answer,
+            |state| {
+                let args = vec![state.pointer(d), state.pointer(g1), state.pointer(g2)];
+                Ok(((args, vec![Value::doubles(&[0.0])], Some(Value::Int(1))), answer))
+            },
+        )
+    }
+
+    fn ellipse_dimension_parameter(&self, d: AppPtr, g: AppPtr) -> (ffi::DCM_ellipse_parameter, f64) {
+        self.constant("ellipse_dimension_parameter", &[d, g], Some(1));
+        (ffi::DCM_ellipse_parameter(1), 0.0)
     }
 }
 
@@ -580,6 +718,56 @@ impl GeometryOutput for PortApp {
                 }
                 Ok(((vec![Value::F64(radius.into()), Value::App(id)], Vec::new(), None), ()))
             },
+        );
+    }
+
+    fn update_copy_transform(&self, copy: AppPtr, original: AppPtr, matrix: &[[f64; 3]; 3]) {
+        self.callback(
+            "update_copy_transform",
+            || (),
+            (),
+            |state| {
+                let args = vec![
+                    state.pointer(copy),
+                    state.pointer(original),
+                    Value::doubles(matrix.as_flattened()),
+                ];
+                Ok(((args, Vec::new(), None), ()))
+            },
+        );
+    }
+
+    fn spline_changed(&self, g: AppPtr) {
+        self.pointer_only("spline_changed", g);
+    }
+}
+
+impl ValueOutput for PortApp {
+    fn equal_distance_dimension_point_update(&self, d: AppPtr, g1: AppPtr, g2: AppPtr, point: [f64; 2]) {
+        self.update(
+            "equal_distance_dimension_point_update",
+            Value::doubles(&point),
+            &[d, g1, g2],
+        );
+    }
+
+    fn dimension_parameters_update(&self, d: AppPtr, values: [f64; 2]) {
+        self.callback(
+            "dimension_parameters_update",
+            || (),
+            (),
+            |state| {
+                let args = vec![state.pointer(d), Value::doubles(&values)];
+                Ok(((args, Vec::new(), None), ()))
+            },
+        );
+    }
+
+    fn equal_distance_dimension_parameter_update(&self, value: f64, d: AppPtr, g1: AppPtr, g2: AppPtr) {
+        self.update(
+            "equal_distance_dimension_parameter_update",
+            Value::F64(value.into()),
+            &[d, g1, g2],
         );
     }
 }
@@ -1628,6 +1816,72 @@ impl PortPlay {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Each method of `PortApp` for a field of COMSOL that the core does not call gives the entry and the answer of
+    /// the C callback of the field.
+    #[test]
+    fn the_comsol_methods_agree_with_the_c_callbacks() {
+        let scenario = Scenario::from_json(
+            r#"{ "name": "t", "profile": "comsol",
+                 "geometry": [ { "id": 1, "circle": { "center": [0, 0], "radius": 1 } }, { "id": 3, "point": [3, 4] } ],
+                 "dimensions": [ { "id": 2, "type": "DCM_DISTANCE", "value": 5.0, "geometry": [1, 3] } ],
+                 "steps": [] }"#,
+        )
+        .expect("read the scenario");
+        let (table, registered) = frustum::table(scenario.profile, &[]).expect("make the table");
+        let (p, m) = (app_pointer, [[2.0, 0.0, 1.0], [0.0, 2.0, 3.0], [0.0, 0.0, 1.0]]);
+        let active = crate::frustum::ActiveSession::start(crate::frustum::Session::new(
+            Model::from_scenario(&scenario).expect("make the model"),
+        ))
+        .expect("start the session");
+        let (mut weight, mut value, mut pair, mut matrix) = (0.0, 0.0, [0.0; 2], m);
+        let point = [5.0, 6.0];
+        // SAFETY: each field has the C callback of the oracle, and each output has room for the values it writes.
+        let c_answers = unsafe {
+            let answers = (
+                table.circle_allow_zero_radius.unwrap()(p(1)).0,
+                table.circle_allow_inversion.unwrap()(p(1)).0,
+                table.v_transform_bias.unwrap()(p(1), &raw mut weight).0,
+                table.equal_distance_dimension_point.unwrap()(pair.as_mut_ptr(), p(2), p(1), p(3)),
+                table.winding_angle_start_value.unwrap()(&raw mut value, p(2)),
+                table.equal_distance_dimension_parameter.unwrap()(p(2), p(1), p(3), &raw mut value).0,
+                table.ellipse_dimension_parameter.unwrap()(p(2), p(1), &raw mut value).0,
+            );
+            table.relative_transform_transform.unwrap()(matrix.as_mut_ptr(), p(1));
+            table.copy_transform.unwrap()(p(1), p(3), matrix.as_mut_ptr());
+            table.dimension_parameters.unwrap()(p(2), pair.as_mut_ptr());
+            table.update_copy_transform.unwrap()(p(1), p(3), m.as_ptr().cast_mut());
+            table.spline_changed.unwrap()(p(1));
+            table.equal_distance_dimension_point_update.unwrap()(point.as_ptr().cast_mut(), p(2), p(1), p(3));
+            table.dimension_parameters_update.unwrap()(p(2), point.as_ptr().cast_mut());
+            table.equal_distance_dimension_parameter_update.unwrap()(0.5, p(2), p(1), p(3));
+            answers
+        };
+        let c_entries = active.finish().expect("finish the session").entries;
+        let port = PortApp::new(Model::from_scenario(&scenario).expect("make the model"), &registered);
+        let a = |id| AppPtr::from_raw(p(id));
+        let port_answers = (
+            port.circle_allow_zero_radius(a(1)).0,
+            port.circle_allow_inversion(a(1)).0,
+            port.v_transform_bias(a(1)).0.0,
+            i64::from(port.equal_distance_dimension_point(a(2), a(1), a(3)).is_some()),
+            port.winding_angle_start_value(a(2)).0,
+            port.equal_distance_dimension_parameter(a(2), a(1), a(3)).0.0,
+            port.ellipse_dimension_parameter(a(2), a(1)).0.0,
+        );
+        port.relative_transform_transform(a(1));
+        port.copy_transform(a(1), a(3));
+        port.dimension_parameters(a(2));
+        port.update_copy_transform(a(1), a(3), &m);
+        port.spline_changed(a(1));
+        port.equal_distance_dimension_point_update(a(2), a(1), a(3), point);
+        port.dimension_parameters_update(a(2), point);
+        port.equal_distance_dimension_parameter_update(0.5, a(2), a(1), a(3));
+        assert_eq!(port_answers, c_answers);
+        assert_eq!(c_answers.0, 1, "COMSOL gives DCM_ALLOW_ZERO_RADIUS_OFF");
+        assert_eq!(port.state.borrow().entries, c_entries);
+        assert_eq!(c_entries.len(), 15);
+    }
 
     #[test]
     fn the_port_plays_two_points_through_a_full_evaluate() {
