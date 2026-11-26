@@ -12,6 +12,37 @@
 //!
 //! The four tables of this module give the slots of the four classes that differ from their base classes, read in the
 //! relocations of `.data.rel.ro`.
+//!
+//! # The path of the solve (measured with `gdb` in `p4_pattern_2d`)
+//!
+//! The port does the steps 1 and 2. The other steps have no port: the solve stops at the body of
+//! `DCM2_pre_resolve_2d_patterns` with a panic that names it.
+//!
+//! 1. The cache update reads line 2 before line 1. Slot 194 makes the two internal links, slot 52 of the PATTERNED_2D
+//!    d node makes the star, and slot 197 gives the start values 2.25 and 0.875 in the apply-transforms state 1.
+//! 2. The two r nodes of the types 28 and 29 are plain `DCM2_r_node` objects: no `DCM2_int_patt_val_r_node` occurs.
+//! 3. `DCM2_pre_resolve_2d_patterns` (0x86a6e0, the first call of the solve) changes the model. For each of the three
+//!    star d nodes, `DCM2_h_node::passify` of a bond (with `move_to_tail`). Then `DCM2_do_pre_resolve(d)` (0x861690)
+//!    of the three star d nodes, each with `move_to_list`. Then `DCM2_do_pre_resolve(g, b)` (0x8615e0) of two g nodes,
+//!    `patt2d_preres_exts` (0x864eb0) moves the PATTERNED_2D d node to a different list, `DCM2_do_pre_resolve` of a
+//!    third g node, and `DCM2_do_pre_res_patt2d_g` (0x866140) writes the statuses of the two r nodes. The passes
+//!    `patt2d_preproc_spider` (two times), `eq_dis2`, `prune_mid1`, `spider_symmetries`, `reshuffle_lp_cois`,
+//!    `prune_line_patt2d_points`, `prune_dist_to_patt2d_value`, `patt2d_preres_LP_lines`, and
+//!    `prune_rigid_patt2d_vals` run, but they call no function that changes a list, a bond, or a status.
+//! 4. `replace_2d_patterns` (0x7aaf70) in `prepare_for_resolve`: two `DCM2_d_node::set_status` and two passify
+//!    operations with `move_to_tail`. `DCM2_simplify_2d_patterns` (0x7df3d0) changes nothing. The later calls of the
+//!    three functions in the same solve and in `constraint_balance` change nothing.
+//! 5. The compute (two times, the pre-jiggle mode): `DCM2_patt2d_g_node::compute` (0x7a9080) reads the two values,
+//!    `DCM2_patt2d_star::compute` (0x7a5bc0) is only slot 29 `set_status(13, 0)`, then the point 4 moves through
+//!    `DCM2_rigid_set_g_compute` with the base loader `DCM2_star_d_node::load_into_bond` (0x682c30), slot 156
+//!    (0x7a5c40), slot 298 (0x7ae700), and `DCM2_t_p_p_patt2d` (0x7b7e00). That function moves the point to
+//!    `F + ((u1 · v1) · m1 + (u2 · v2) · m2)`, with F the fixed point, the directions u of slot 91, the values v of
+//!    slot 87, and the multipliers m of the fixed and the moving geometry.
+//! 6. The outputs: the under-defined bits read slots 91 and 87, slot 68 (0x7a6110) writes the status, `satisfied` of
+//!    the type 26 and of the r nodes 28 and 29 read slot 87, `update_system_geometry` (0x5b97d0) runs, and
+//!    `output_pattern_values` calls `pattern_2d_value_update` with the values 2 and 1.
+//! 7. The erase: slot 21 of the 2D pattern node (0x7a60a0), slot 21 of the PATTERNED_2D d node (0x7a5d00). The clean
+//!    up deletes the three star d nodes, calls slot 37 of the PATTERNED_2D d node (0x7a5c70), and deletes the star.
 
 use dcm_frustum::app::Application;
 use dcm_types::AppPtr;
