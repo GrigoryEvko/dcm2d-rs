@@ -152,13 +152,11 @@ impl<F: Application> System<F> {
             );
             return self.resolvable_end(s);
         }
-        assert!(
-            !always,
-            "the always_solve path of resolvable (0xaca400) comes with task N.3"
-        );
         if !s.params_374 {
+            // Without `always_solve`, the test of `globally_overconstrained` comes before LABEL_73. With it, the code
+            // goes to LABEL_73 at once (decompiled line 517).
             assert!(
-                s.fixed_components != 0 || !s.flag_192 || s.m + 2 < s.n,
+                always || s.fixed_components != 0 || !s.flag_192 || s.m + 2 < s.n,
                 "globally_overconstrained (resolvable, 0xaca400) is not in the slice"
             );
             // LABEL_73: with +176, `renormalised_angle_loop` (0xab88b0) looks for a d record that is `directed`.
@@ -383,11 +381,13 @@ impl<F: Application> System<F> {
     /// `quick_resolvable_case_2` (0x768480). O(n).
     ///
     /// The first test looks for a member of the type 4 (a parametric curve) and gives 0 without one. The second test
-    /// gives 0 without a minimum (+356).
+    /// gives 0 without a minimum (+356), and with a minimum it gives 0 unless the subdiagram has 5 members (+48) and
+    /// 9 v records (+64).
     ///
     /// # Panics
     ///
-    /// For a member of the type 4, and for a minimum.
+    /// For a member of the type 4, and for a minimum with 5 members and 9 v records (the search of the 5 nodes of
+    /// `quick_resolvable_case_2`).
     #[must_use]
     pub fn quick_resolvable(&self, s: &Subdiagram) -> bool {
         assert!(
@@ -395,8 +395,8 @@ impl<F: Application> System<F> {
             "quick_resolvable_parametric_offset_tree (0x764070) of a parametric member is not in the slice"
         );
         assert!(
-            !s.minimum,
-            "quick_resolvable_case_2 (0x768480) with a minimum is not in the slice"
+            !(s.minimum && s.g.len() == 5 && s.v.len() == 9),
+            "quick_resolvable_case_2 (0x768480) with 5 members and 9 v records is not in the slice"
         );
         false
     }

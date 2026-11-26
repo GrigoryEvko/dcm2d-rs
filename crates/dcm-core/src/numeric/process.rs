@@ -740,6 +740,9 @@ impl<F: Application> System<F> {
             if !required(&s.v[j]) {
                 continue;
             }
+            if let VNode::D(d) = s.v[j].node {
+                self.minimum_row_list(s, d);
+            }
             let k = match s.v[j].node {
                 VNode::R(r) => {
                     assert!(
@@ -915,15 +918,16 @@ impl<F: Application> System<F> {
     /// `DCM2_subdiagram::d_node_overdef_row(d, first, flag, flag)` (0xac5090) for the slice: the number of rows of
     /// the row of `d` (`d_node_row`), or `None` for no row. O(1).
     ///
-    /// A distance without the bit 4 of +296 and with a value that is not 0 goes to `d_node_row`. So does an angle
-    /// and a concentric (LABEL_17). A coincident between a point and a line goes to `check_singular_tangent_row`,
-    /// which gives no row for a point. A tangent with no set end goes to LABEL_28: [`Self::tangent_row_tests`], then
+    /// A distance without the bit 4 of +296 goes to [`Self::check_zero_pp_dist_row`], then to `d_node_row` (the
+    /// diagonal row of `d_node_diag_row`, 0xac4b50, has the same steps for a distance). So does an angle and a
+    /// concentric (LABEL_17). A coincident between a point and a line goes to `check_singular_tangent_row`, which
+    /// gives no row for a point. A tangent with no set end goes to LABEL_28: [`Self::tangent_row_tests`], then
     /// `d_node_row`. No end is an alias parametric.
     ///
     /// # Panics
     ///
-    /// For the other types, for the bits 1 and 4 of +296, for a zero distance (`check_zero_pp_dist_row`), and for a
-    /// d node with one record at its two ends.
+    /// For the other types, for the bits 1 and 4 of +296, for the panics of [`Self::check_zero_pp_dist_row`], and for
+    /// a d node with one record at its two ends.
     fn d_node_overdef_row(&self, s: &Subdiagram, d: Id<DNode>) -> Option<usize> {
         let node = &self.d_nodes[d];
         let [g1, g2] = self.d_ends(d);
@@ -945,11 +949,10 @@ impl<F: Application> System<F> {
             node.flags & 5 == 0,
             "the bits 1 and 4 of +296 (d_node_overdef_row, 0xac5090) are not in the slice"
         );
-        if kind == ConstraintKind::DISTANCE {
-            assert!(
-                node.data.value != 0.0,
-                "check_zero_pp_dist_row (d_node_overdef_row, 0xac5090) is not in the slice"
-            );
+        if kind == ConstraintKind::DISTANCE
+            && let Some(k) = self.check_zero_pp_dist_row(s, d)
+        {
+            return Some(k);
         }
         if kind == ConstraintKind::COINCIDENT {
             assert!(
@@ -962,6 +965,84 @@ impl<F: Application> System<F> {
             "the parametric rows (d_node_overdef_row, 0xac5090) are not in the slice"
         );
         Some(self.d_node_row(d))
+    }
+
+    /// `DCM2_d_node::system(false)` (slot 129, 0x3fe2b0): `true` if the list of the d node (+8) is not the dimension
+    /// list (+104) and not the dormant dimension list (+112) of its partition. The port has no dormant dimension
+    /// list. Thus a d node of the system dimension list (+144) is a system d node. O(1).
+    fn d_system(&self, d: Id<DNode>) -> bool {
+        let p = self.partition_of_d(d);
+        self.d_nodes[d].links.list_field() != Some(self.partitions[p].dimensions)
+    }
+
+    /// `DCM2_subdiagram::check_zero_pp_dist_row(first, d, list)` (0xac48f0): a `DCM2_zero_pp_dist_row` for a zero
+    /// distance between two points that two coincidents join to two circles of one identity class. `None` for no
+    /// row. O(b1 · b2) in the bonds of the two ends.
+    ///
+    /// 1. A system d node ([`Self::d_system`]), an end that is not a point, or a value with `|v|` more than the
+    ///    linear accuracy (g2 globals +88, `ja`) gives no row.
+    /// 2. The v records of the subdiagram get a new flag.
+    /// 3. For each bond of the first end, from the head: the other end is a circle (the types 2 and 12), and the d
+    ///    node is a COINCIDENT with the flag. Then, for each bond of the second end: the other end has the identity
+    ///    class (+144) of that circle (more than 0), and the d node is a COINCIDENT with the flag. The first such pair
+    ///    makes the row.
+    ///
+    /// # Panics
+    ///
+    /// If the pair occurs: the `DCM2_zero_pp_dist_row` (0xac4ab8) is not in the slice.
+    fn check_zero_pp_dist_row(&self, s: &Subdiagram, d: Id<DNode>) -> Option<usize> {
+        if self.d_system(d) {
+            return None;
+        }
+        let [g1, g2] = self.d_ends(d);
+        if self.geometry(g1).kind != GeometryKind::POINT || self.geometry(g2).kind != GeometryKind::POINT {
+            return None;
+        }
+        if self.d_nodes[d].data.value().abs() > self.globals.linear_accuracy {
+            return None;
+        }
+        let flagged = |x: Id<DNode>| s.v.iter().any(|r| r.node == VNode::D(x));
+        let coincident = |h: Id<crate::system::nodes::Bond>| {
+            let x = self.bonds[h].d_node;
+            self.d_nodes[x].kind == ConstraintKind::COINCIDENT && flagged(x)
+        };
+        let other = |h| self.bonds[self.bonds[h].pair.expect("a bond of a d node has a pair")].g_node;
+        for h1 in nodes_of(&self.bonds, &self.bond_lists, self.g_nodes[g1].bonds) {
+            let circle = other(h1);
+            if !matches!(self.geometry(circle).kind.0, 2 | 12) || !coincident(h1) {
+                continue;
+            }
+            let class = self.g_nodes[circle].identity_class;
+            let pair = nodes_of(&self.bonds, &self.bond_lists, self.g_nodes[g2].bonds)
+                .into_iter()
+                .any(|h2| class > 0 && self.g_nodes[other(h2)].identity_class == class && coincident(h2));
+            assert!(
+                !pair,
+                "DCM2_zero_pp_dist_row (check_zero_pp_dist_row, 0xac48f0) is not in the slice"
+            );
+        }
+        None
+    }
+
+    /// The list of the row of a minimum d node: `DCM2_subdiagram::list(v)` (0xaaa6c0) asks `is_a_minimum` (slot
+    /// 976, 0xaaa867) after `variable_g` (the v node +128, null in the port) and `an_e_node` (slot 32, false). O(1).
+    ///
+    /// In the diagnostic mode (+177, `diagnostic_mode`, 0x2d9f70), a minimum d node with a `required` record gets
+    /// the row list +304, and with a record that is not required no list. `d_node_row` (0xab1720, 0xab182d) then
+    /// makes a `DCM2_dimension_row` with `n_constraints` rows in the list +304, as for a d node that is not a
+    /// minimum. Thus the port makes the row in [`Subdiagram::rows`]. The rows of `make_rows` come only from required
+    /// records.
+    ///
+    /// # Panics
+    ///
+    /// Outside the diagnostic mode: the list +336 of the minimum rows (`min_row`, 0x6f2ef0) and `minimise`
+    /// (0x6f3730) are not in the slice.
+    fn minimum_row_list(&self, s: &Subdiagram, d: Id<DNode>) {
+        assert!(
+            !self.is_a_minimum(d) || s.diagnostic,
+            "the list +336 of a minimum d node (DCM2_subdiagram::list, 0xaaa6c0) and minimise (0x6f3730) come with \
+             task N.3 part l"
+        );
     }
 }
 
@@ -1098,6 +1179,29 @@ mod tests {
         assert!(sub.flag_192);
     }
 
+    /// The distance 12 between the point 3 and the line 1 is an application d node, and not a system d node. With
+    /// the value 0 it gets no zero distance row, because one end is a line.
+    #[test]
+    fn check_zero_pp_dist_row_gives_no_row_for_a_line_end() {
+        let (mut s, sub, _, d) = prepared();
+        assert!(!s.d_system(d[2]));
+        s.d_nodes[d[2]].data.value = 0.0;
+        assert_eq!(s.check_zero_pp_dist_row(&sub, d[2]), None);
+    }
+
+    /// A minimum d node gets the row list +304 only in the diagnostic mode.
+    #[test]
+    fn a_minimum_row_needs_the_diagnostic_mode() {
+        let (mut s, mut sub, _, d) = prepared();
+        s.minimum_row_list(&sub, d[2]);
+        s.minimum_d_nodes.insert(d[2]);
+        s.minimum_row_list(&sub, d[2]);
+        sub.diagnostic = false;
+        s.minimum_row_list(&sub, d[3]);
+        let stop = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| s.minimum_row_list(&sub, d[2])));
+        assert!(stop.is_err());
+    }
+
     /// Two fixed points are coincident if their distance is less than L. A point and a line are coincident if the
     /// point is on the line. The order of the two records does not change the result.
     #[test]
@@ -1164,14 +1268,14 @@ mod tests {
         s.process_children(&sub);
     }
 
-    /// A distance with the value 0 goes to `check_zero_pp_dist_row`.
+    /// A distance with the value 0 goes to `check_zero_pp_dist_row`. The distance 12 has a line end, thus it gets no
+    /// zero distance row, and `d_node_row` gives its one row.
     #[test]
-    #[should_panic(expected = "check_zero_pp_dist_row")]
-    fn a_zero_distance_is_not_in_the_slice() {
+    fn a_zero_distance_to_a_line_gets_the_dimension_row() {
         let (mut s, sub, _, d) = prepared();
         assert_eq!(s.d_node_overdef_row(&sub, d[2]), Some(1));
         s.d_nodes[d[2]].data.value = 0.0;
-        let _ = s.d_node_overdef_row(&sub, d[2]);
+        assert_eq!(s.d_node_overdef_row(&sub, d[2]), Some(1));
     }
 
     use crate::numeric::subdiagram::tests::circle_2_alone;

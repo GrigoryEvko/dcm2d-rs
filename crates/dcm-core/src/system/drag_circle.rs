@@ -414,6 +414,25 @@ mod tests {
         s.update_concentric_point(circle);
     }
 
+    /// The jiggled collection of the numeric solver jiggles a drag partner only if the partner is a fixed point with
+    /// no transform, and a fixed neighbour of the subdiagram. The port stops at that jiggle.
+    #[test]
+    fn jiggle_drag_partner_stops_only_at_a_fixed_partner_of_the_subdiagram() {
+        use crate::numeric::subdiagram::{NumericG, Subdiagram};
+        let (mut s, circle, partner) = dragged_circle();
+        let mut sub = Subdiagram::new(circle, false);
+        sub.g.push(NumericG::new(circle));
+        s.g_nodes[partner].fixed = FixedState::FIXED;
+        s.jiggle_drag_partner(&sub, circle);
+        sub.fixed.push(NumericG::new(partner));
+        s.g_nodes[partner].fixed = FixedState::FREE;
+        s.jiggle_drag_partner(&sub, circle);
+        s.g_nodes[partner].fixed = FixedState::FIXED;
+        let stop = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| s.jiggle_drag_partner(&sub, circle)));
+        assert!(stop.is_err());
+        s.jiggle_drag_partner(&sub, partner);
+    }
+
     /// The drag status 0 is not a direct drag. With the flag, the status 7 is also not a direct drag.
     #[test]
     fn being_dragged_directly_reads_the_drag_status() {
