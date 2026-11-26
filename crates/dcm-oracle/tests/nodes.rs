@@ -702,3 +702,305 @@ fn g_node_criterion_agrees_with_finite_values() {
 fn g_node_criterion_agrees_with_nan_and_infinite_values() {
     g_node_criterion_agrees(true);
 }
+
+// The plan.
+
+/// The plan facts of a g node of the original after a solve.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct PlanFacts {
+    /// The sequence of the resolve (+320): 1 for the first resolved node
+    sequence: i32,
+    /// The resolvable type (+288)
+    resolvable_type: i32,
+    /// The value of the s index data at the pointer +256
+    s_value: f64,
+    /// The case of the s index data at the pointer +256
+    s_case: i32,
+    /// The dwords +148 and +152
+    classes: (i32, i32),
+}
+
+/// Read the plan facts of a g node.
+///
+/// # Safety
+///
+/// `g` must be an active g node of the original.
+unsafe fn plan_facts(g: *mut c_void) -> PlanFacts {
+    let base = g.cast::<u8>();
+    // SAFETY: +288 and +320 are dwords of a g node, and +256 points to the 16-byte s index data that
+    // `DCM2_g_node::construct` (0x5e38d0) makes: a `double` at +0 and a case at +8.
+    unsafe {
+        let data = base.add(256).cast::<*const u8>().read();
+        PlanFacts {
+            sequence: base.add(320).cast::<i32>().read(),
+            resolvable_type: base.add(288).cast::<i32>().read(),
+            s_value: data.cast::<f64>().read(),
+            s_case: data.add(8).cast::<i32>().read(),
+            classes: (base.add(148).cast::<i32>().read(), base.add(152).cast::<i32>().read()),
+        }
+    }
+}
+
+/// The plan of the slice models in the original: the sequence of the resolve, the s index, and the equivalence
+/// classes of each node (F, P1, P2). The second `DCM_re_evaluate` of each scenario uses the plan again, thus the
+/// facts are the facts of the first solve.
+///
+/// - The star resolves P1, P2, then F, for the two add orders. P1 and P2 keep the s index of `construct` (0.0, the
+///   case 2): they go through the level-0 list Z, not through the level-1 heap.
+/// - The class at +152 is the position in `unknown_list` after `order_dcm` (F, then the larger x for the star, the
+///   smaller bond count for the chain). `prune_overconstrained` (0x644410) puts the nodes into buckets by class and
+///   back, and thus reverses the classes in `unknown_list`.
+/// - The chain resolves P2 (s index 2.0, the case 4), P1 (the case 3), then F.
+#[test]
+fn the_plan_of_the_star_and_of_the_chain_in_the_original() {
+    let Some((oracle, _)) = functions() else {
+        return;
+    };
+    let fact = |sequence, resolvable_type, s_value, s_case, class| PlanFacts {
+        sequence,
+        resolvable_type,
+        s_value,
+        s_case,
+        classes: (0, class),
+    };
+    let star = [fact(3, 4, 0.0, 2, 1), fact(1, 4, 0.0, 2, 2), fact(2, 4, 0.0, 2, 3)];
+    let chain = [
+        fact(3, 4, 0.0, 2, 1),
+        fact(2, 4, 0.042_108_213_082_245_69, 3, 3),
+        fact(1, 4, 2.0, 4, 2),
+    ];
+    for (name, expected) in [
+        ("r5_star", star),
+        ("r5_star_swapped", star),
+        ("r5_chain", chain),
+        ("r5_chain_swapped", chain),
+    ] {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("scenarios")
+            .join(format!("{name}.json"));
+        let s = Scenario::read(&path).expect("read the scenario");
+        let (_, facts) = Runner::original(&oracle)
+            .run_with(&s, |hook| {
+                [1, 2, 3].map(|id| {
+                    let g = hook.node(id).expect("a node of the scenario");
+                    // SAFETY: the node is an active g node of the run.
+                    unsafe { plan_facts(g) }
+                })
+            })
+            .expect("run the scenario");
+        assert_eq!(facts, expected, "{name}");
+    }
+}
+
+/// The equivalence classes (+148, +152, +156, +160) and the sequence of the resolve (+320) of each geometry of
+/// more slice models in the original, in the order of the scenario ids. The models with a fixed line and a fixed
+/// point show that a step before `prune_equivalent` puts the fixed line first.
+#[test]
+fn the_classes_of_the_slice_models_in_the_original() {
+    let Some((oracle, _)) = functions() else {
+        return;
+    };
+    type Row = ([i32; 4], i32);
+    let models: [(&str, &[Row]); 6] = [
+        (
+            "r5_point_two_distances",
+            &[([0, 2, 0, 0], 3), ([0, 1, 0, 0], 2), ([0, 3, 0, 0], 1)],
+        ),
+        (
+            "r5_line_angle_distance",
+            &[([1, 0, 0, 1], 3), ([0, 2, 0, 0], 2), ([3, 0, 0, 2], 1)],
+        ),
+        ("r5_circle_radius_tangent", &[([0, 1, 1, 0], 2), ([0, 2, 2, 0], 1)]),
+        (
+            "o4_angle_lines",
+            &[
+                ([1, 0, 0, 1], 4),
+                ([4, 0, 0, 2], 1),
+                ([0, 3, 0, 0], 2),
+                ([0, 2, 0, 0], 3),
+            ],
+        ),
+        (
+            "o4_rectangle",
+            &[
+                ([1, 0, 0, 1], 8),
+                ([1, 0, 0, 1], 5),
+                ([-1, 0, 0, 2], 6),
+                ([-1, 0, 0, 2], 3),
+                ([0, 5, 0, 0], 7),
+                ([0, 3, 0, 0], 2),
+                ([0, 2, 0, 0], 1),
+                ([0, 4, 0, 0], 4),
+            ],
+        ),
+        (
+            "o4_twelve_geometries",
+            &[
+                ([0, 2, 0, 0], 13),
+                ([0, 5, 0, 0], 9),
+                ([0, 4, 0, 0], 5),
+                ([0, 6, 0, 0], 8),
+                ([1, 0, 0, 1], 12),
+                ([-1, 0, 0, 3], 7),
+                ([1, 0, 0, 2], 6),
+                ([-1, 0, 0, 4], 11),
+                ([0, 8, 7, 0], 10),
+                ([0, 3, 5, 0], 4),
+                ([0, 7, 6, 0], 2),
+                ([0, 3, 0, 0], 3),
+            ],
+        ),
+    ];
+    for (name, expected) in models {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("scenarios")
+            .join(format!("{name}.json"));
+        let s = Scenario::read(&path).expect("read the scenario");
+        let ids: Vec<u32> = s.geometry.iter().map(|g| g.id).collect();
+        let (_, rows) = Runner::original(&oracle)
+            .run_with(&s, |hook| {
+                ids.iter()
+                    .map(|&id| {
+                        let g = hook.node(id).expect("a node of the scenario").cast::<u8>();
+                        // SAFETY: the node is an active g node of the run, and +148 to +163 and +320 are dwords.
+                        unsafe {
+                            let at = |offset: usize| g.add(offset).cast::<i32>().read();
+                            ([at(148), at(152), at(156), at(160)], at(320))
+                        }
+                    })
+                    .collect::<Vec<Row>>()
+            })
+            .expect("run the scenario");
+        assert_eq!(rows, expected, "{name}");
+    }
+}
+
+/// The plan facts of three models with line partners in the original, after `add_all`, `fix` of the id 1, and
+/// `re_evaluate`: the sequence (+320), the resolvable type (+288), and the value, the bits, and the case of the s
+/// index, for the ids 1, 2, and 3. Each node with two bonds gets its s index from `s_index_from_two` (0x58b650).
+///
+/// - a: a fixed line, a point with a distance to the line and to a point on the line (COINCIDENT)
+/// - b: a fixed point, a point with a distance to the fixed point and to a free line
+/// - c: a fixed point, a line with a distance to the fixed point and to a free point (two point partners)
+#[test]
+fn the_s_index_of_line_partners_in_the_original() {
+    let Some((oracle, _)) = functions() else {
+        return;
+    };
+    type Facts = [(i32, i32, f64, u64, i32); 3];
+    let line = |id, p: [f64; 2], d: [f64; 2]| geometry(id, Shape::Line { point: p, direction: d });
+    let point = |id, p: [f64; 2]| geometry(id, Shape::Point(p));
+    let (distance, coincident) = (0, 6);
+    let fixed = (3, 4, 0.0, 0, 2);
+    let models: [(&str, Vec<GeometrySpec>, Vec<DimensionSpec>, Facts); 3] = [
+        (
+            "a",
+            vec![
+                line(1, [0.0, 0.0], [1.0, 0.0]),
+                point(2, [2.0, 3.0]),
+                point(3, [5.0, 0.5]),
+            ],
+            vec![
+                dimension(10, distance, 4.0, vec![2, 1]),
+                dimension(11, coincident, 0.0, vec![3, 1]),
+                dimension(12, distance, 6.0, vec![2, 3]),
+            ],
+            [
+                fixed,
+                (2, 4, 0.768_221_279_597_375_7, 0x3FE8_9544_CAFE_C8B6, 3),
+                (1, 4, 0.768_221_279_597_375_7, 0x3FE8_9544_CAFE_C8B6, 3),
+            ],
+        ),
+        (
+            "b",
+            vec![
+                point(1, [0.0, 0.0]),
+                point(2, [1.5, 0.2]),
+                line(3, [3.0, 1.0], [0.6, 0.8]),
+            ],
+            vec![
+                dimension(10, distance, 2.0, vec![1, 2]),
+                dimension(11, distance, 1.0, vec![2, 3]),
+            ],
+            [
+                fixed,
+                (2, 4, 0.700_467_716_482_395_1, 0x3FE6_6A3B_45C6_4312, 3),
+                (1, 4, 2.0, 0x4000_0000_0000_0000, 4),
+            ],
+        ),
+        (
+            "c",
+            vec![
+                point(1, [0.0, 0.0]),
+                line(2, [1.0, 0.3], [0.8, 0.6]),
+                point(3, [3.2, 2.5]),
+            ],
+            vec![
+                dimension(10, distance, 2.0, vec![1, 2]),
+                dimension(11, distance, 1.0, vec![2, 3]),
+            ],
+            [
+                fixed,
+                (2, 4, 0.999_805_924_163_039_9, 0x3FEF_FE68_FE54_12F2, 3),
+                (1, 4, 2.0, 0x4000_0000_0000_0000, 4),
+            ],
+        ),
+    ];
+    for (name, g, d, expected) in models {
+        let s = scenario(
+            g,
+            d,
+            vec![Step::AddAll, Step::Fix { id: 1 }, Step::ReEvaluate { flag: 1 }],
+        );
+        let (_, facts) = Runner::original(&oracle)
+            .run_with(&s, |hook| {
+                [1, 2, 3].map(|id| {
+                    let g = hook.node(id).expect("a node of the scenario");
+                    // SAFETY: the node is an active g node of the run.
+                    let f = unsafe { plan_facts(g) };
+                    (f.sequence, f.resolvable_type, f.s_value, f.s_value.to_bits(), f.s_case)
+                })
+            })
+            .expect("run the scenario");
+        assert_eq!(facts, expected, "model {name}");
+    }
+}
+
+/// The identity classes (the dword +144) of each geometry of the slice models in the original, in the order of the
+/// scenario ids. `DCM2_idimension_system::prune_identity` (0x632cd0) gives each point, line, and circle a class
+/// more than 0. Thus the byte +1688 of the solver of `DCM2_g_node::calculate_s_index` (0x90fa80), which tests
+/// `+144 > 0` of the node, is 1 in the slice.
+#[test]
+fn the_identity_classes_of_the_slice_models_in_the_original() {
+    let Some((oracle, _)) = functions() else {
+        return;
+    };
+    let models: [(&str, &[i32]); 7] = [
+        ("r5_chain", &[1, 3, 2]),
+        ("r5_star", &[1, 2, 3]),
+        ("o4_point_line_distance", &[1, 3, 2]),
+        ("r5b_free_partners", &[2, 1, 3]),
+        ("r5_point_two_distances", &[2, 1, 3]),
+        ("r5_line_angle_distance", &[2, 1, 3]),
+        ("o4_rectangle", &[1, 6, 8, 7, 5, 3, 2, 4]),
+    ];
+    for (name, expected) in models {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("scenarios")
+            .join(format!("{name}.json"));
+        let s = Scenario::read(&path).expect("read the scenario");
+        let ids: Vec<u32> = s.geometry.iter().map(|g| g.id).collect();
+        let (_, classes) = Runner::original(&oracle)
+            .run_with(&s, |hook| {
+                ids.iter()
+                    .map(|&id| {
+                        let g = hook.node(id).expect("a node of the scenario").cast::<u8>();
+                        // SAFETY: the node is an active g node of the run, and +144 is a dword.
+                        unsafe { g.add(144).cast::<i32>().read() }
+                    })
+                    .collect::<Vec<i32>>()
+            })
+            .expect("run the scenario");
+        assert_eq!(classes, expected, "{name}");
+    }
+}

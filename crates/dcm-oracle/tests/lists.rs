@@ -284,21 +284,16 @@ fn probe(oracle: &Oracle, functions: &PartitionSteps, file: &str, solve: usize, 
 /// - The original makes one more bond at the tail of the fixed point 1 and of the fixed line 2, in the passive state.
 ///   Its d node has no scenario id (0). Interpretation: the between-fixed constraint of the point on the line (the
 ///   tests of `tests/between_fixed.rs`).
-/// - The unknown list of the original becomes [3, 1, 2]. The port keeps [1, 2, 3].
+/// - The unknown list of the two libraries becomes [3, 1, 2] (the class buckets of `prune_overconstrained`).
 ///
 /// After `resolve_geometries`, the resolved lists agree ([2, 1, 3]), and only the extra bond stays. The pre-resolve
-/// stage of the port does not make that d node (task L.3 part b).
+/// stage of the port does not make that d node (the `add_equivalents` of `prune_overconstrained`, task L.3 part b).
 const CASES: &[Case] = &[
     ("r5b_line_angle", 4, &EVALUATE, [None, None]),
     ("r5b_point_on_line", 5, &EVALUATE, [None, None]),
     ("k3b_fixed_order", 10, &EVALUATE, [None, None]),
     ("r5b_point_defined", 4, &RE_EVALUATE, [None, Some("ResolveGeometries")]),
-    (
-        "r5b_point_defined",
-        4,
-        &PRE_RESOLVE,
-        [Some("PrepareForResolve"), Some("PrepareForResolve")],
-    ),
+    ("r5b_point_defined", 4, &PRE_RESOLVE, [None, Some("PrepareForResolve")]),
 ];
 
 /// One probe of [`CASES`]: the file, the number of steps, the probe steps, and the first points for the lists and
