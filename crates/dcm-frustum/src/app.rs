@@ -7,7 +7,7 @@
 //! Rules of the traits:
 //!
 //! - A method has a body only if the default function of the original library is a constant
-//!   or does nothing. The documentation of the method gives the address of that function.
+//!   or has no effect. The documentation of the method gives the address of that function.
 //! - An output pointer of the C callback becomes the return value of the method.
 //! - The receiver is `&self`. The library can call the callbacks from tasks of
 //!   `run_multiple_tasks` (refer to [`Control::run_multiple_tasks`]). Thus an application keeps
@@ -90,6 +90,19 @@ pub trait DimensionRead {
     /// Return the value of a dimension. Field `dimension_value`, method 0x542eb0.
     /// `DCM2_dimension_data::value` calls it through the wrapper 0x55e390.
     fn dimension_value(&self, d: AppPtr) -> f64;
+
+    /// Return the help point of a dimension on a geometry, or `None` for `DCM_FALSE`.
+    /// Field `dimension_point`, method 0x5434b0. The original has no default.
+    ///
+    /// The C callback writes the point and returns a 32-bit `DCM_logical` (journal writer
+    /// `DCU_boolean`). The internal overload 0x5411e0 gives the argument order: the dimension,
+    /// then the geometry. `DCM2_encode_help_points` (0x383710, called by
+    /// `DCM2_d_node::make_dimension_data`) asks for a help point only if the type of a geometry
+    /// is in the bit mask 0x3C107C. The circle is in that mask if the internal type numbers
+    /// are the numbers of `DCM_g_type` (interpretation). If the library must have a point and
+    /// gets `None`, it sends "dimension_point should return DCM_TRUE and a position" to
+    /// `integration_debug_message` (`DCM2_dimension_data::frustum_dimension_point`, 0x3860c0).
+    fn dimension_point(&self, d: AppPtr, g: AppPtr) -> Option<[f64; 2]>;
 }
 
 /// The library moves a geometry: group [`crate::groups::Group::GeometryOutput`].
@@ -109,17 +122,25 @@ pub trait GeometryOutput {
 /// The library tells the application a new status: group
 /// [`crate::groups::Group::StatusOutput`].
 ///
-/// Each default function of the original does nothing. After an evaluation, the order in one
-/// partition is (measured in `App_outputter::execute`, 0x634fe0):
+/// Each default function of the original has no effect. After an evaluation,
+/// `App_outputter::execute` (0x634fe0) calls these functions for one partition, in this order
+/// (measured):
 ///
-/// 1. The circle inversions (`circle_inverted`, `circle_just_inverted`)
-/// 2. The help points of the dimensions (group `ValueOutput`)
-/// 3. The transforms (group `GeometryOutput`)
-/// 4. The geometry statuses (`g_status` and the related calls)
-/// 5. The statuses of the dimensions, the radius nodes, and the equations (`d_status`,
-///    `e_status`)
-/// 6. The pattern values and the winding angles
-/// 7. The statuses of the high-level profile dimensions (`d_status`).
+/// 1. `DCM2_notify_inversions_to_application` for each geometry
+/// 2. `DCM2_d_node_list::output_help_points` for two lists of dimensions
+/// 3. `DCM2_idimension_system::output_all_transforms`
+/// 4. `DCM2_idimension_system::output_all_g_statuses`
+/// 5. `output_status` of the lists of dimensions, radius nodes, and equations
+/// 6. `output_pattern_values` and `output_winding_angles`
+/// 7. `DCM2_high_level_pgm_d_node_list::output_status`.
+///
+/// The callbacks that each step makes come from the function names (interpretation): step 1
+/// gives the inversions, step 3 the transforms, steps 4, 5, and 7 the statuses. Virtual calls
+/// connect each step to its callbacks, and this study did not follow them.
+///
+/// Other sources of status calls (measured callers): `fix`, `freeze`, and `propagate_changed`
+/// of the nodes. The satisfied statuses come from `DCM2_d_node::output_satisfied_status`, not
+/// from `App_outputter`.
 ///
 /// The library can run the partitions as parallel tasks (refer to
 /// [`Control::run_multiple_tasks`]). Then the order between two partitions is not known.
@@ -230,7 +251,7 @@ pub trait Control {
     /// The library erased a node. Field `erased_node`, method 0x54b200, default 0x5410c0.
     ///
     /// `DCM2_high_frustum_wrapper::erased_node` (0x61d530 thru 0x61d940) makes the call, one
-    /// overload for each node type. The meaning of the second pointer is not known.
+    /// overload for each node type. This study did not find what the second pointer identifies.
     fn erased_node(&self, kind: NodeType, node: AppPtr, second: AppPtr) {
         let _ = (kind, node, second);
     }

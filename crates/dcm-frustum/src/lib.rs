@@ -8,9 +8,9 @@
 //! Facts about the registration (Linux 78.3.0, measured):
 //!
 //! - `DCM2_application_frustum::set_default_frustum` (0x550de0) puts a default into each null
-//!   field that has one: 70 `default_*` functions and `singlethread_run_multiple_tasks`
-//!   (0x5410e0) for `run_multiple_tasks`. It returns the number of null fields of the other
-//!   51 fields.
+//!   field that has one: 69 `default_*` functions for 70 fields (two fields share
+//!   `default_half_space`), and `singlethread_run_multiple_tasks` (0x5410e0) for
+//!   `run_multiple_tasks`. It returns the number of null fields of the other 51 fields.
 //! - `dimension_system::register_frustum_functions` (0x3b16a0) ignores that number. Thus no
 //!   field is mandatory at registration. A field is necessary only when the model makes the
 //!   library call it.
@@ -19,7 +19,7 @@
 //! This crate holds the parts of the frustum below the core: the table, its description, the
 //! jobs of the callbacks ([`groups`]), and the Rust traits of the first solve ([`app`]).
 //! The adapter that calls the table is in `dcm-core`. That adapter also holds the internal
-//! frustum interface of the original (`DCM2_base_frustum`, 133 virtual slots): four of its
+//! frustum interface of the original (`DCM2_base_frustum`, 133 virtual slots): five of its
 //! methods take core types (`DCM2_geometry`, `DCM2_dimension_data`, `DCM2_transform_2d`), and
 //! its decorators (output blocker, call checker) change at run time.
 
