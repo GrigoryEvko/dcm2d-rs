@@ -5,6 +5,14 @@
 //! update, reads the root fields, and writes back the fields of the start. The matrix covers the circle roots, the
 //! dimension roots, the flags 0x1000, 0x2000, 0x4000, and 0x8000, and the half spaces. Thus the probe measures the
 //! circle arms of the flag 0x2000, the swapped centres, and the half spaces with real geometry.
+//!
+//! The probe also prints the root fields after `add_all` when they are different. Two known differences of the
+//! port show there, and the matrix writes over the two fields:
+//!
+//! - The dimension roots stay [0, 0] in the port. The original writes them in `set_root_number(0)` (0x4013c0),
+//!   which the port does not call (an open item of task G.5).
+//! - The flag `NOT_NEGATIVE` (0x20000000) is clear in the port for a constraint with no value. The constructor of
+//!   the dimension data (0x383d00) sets it.
 
 use std::ffi::c_void;
 use std::path::Path;
@@ -126,14 +134,17 @@ fn constraint_ids(s: &Scenario) -> Vec<u32> {
         .collect()
 }
 
+/// The state of a constraint after `add_all`: the id, the byte g2 globals +138, and the root fields.
+type Start = (u32, bool, RootFields);
+
 /// Play the first step of `file` on the original, and return each case with the output of the original, and the
-/// byte +138 of each constraint.
+/// state of each constraint after `add_all`.
 fn original_cases(
     oracle: &dcm_oracle::Oracle,
     calls: RootUpdateCalls,
     file: &str,
     with_half_spaces: bool,
-) -> (Vec<Case>, Vec<(u32, bool)>) {
+) -> (Vec<Case>, Vec<Start>) {
     let s = first_step(file);
     let ids = constraint_ids(&s);
     let (_, result) = Runner::original(oracle)
@@ -145,7 +156,7 @@ fn original_cases(
                 // SAFETY: the node is an active d node with dimension data during the hook.
                 unsafe {
                     let start = RootUpdateCalls::read(d);
-                    bytes.push((id, RootUpdateCalls::root_writes(d)));
+                    bytes.push((id, RootUpdateCalls::root_writes(d), start));
                     for input in inputs(start.flags, with_half_spaces) {
                         RootUpdateCalls::write(d, &input);
                         calls.update(d);
@@ -161,12 +172,18 @@ fn original_cases(
 }
 
 /// Play the first step of `file` on the port, and return the output of the port for each input of `cases`.
-fn port_outputs(file: &str, cases: &[Case]) -> (Vec<RootFields>, Vec<(u32, bool)>) {
+fn port_outputs(file: &str, cases: &[Case]) -> (Vec<RootFields>, Vec<Start>) {
     let s = first_step(file);
     let ids = constraint_ids(&s);
     let (run, outputs) = PortRunner
         .run_with(&s, |system| {
-            let bytes: Vec<(u32, bool)> = ids.iter().map(|&id| (id, system.globals.root_writes)).collect();
+            let bytes: Vec<Start> = ids
+                .iter()
+                .map(|&id| {
+                    let d = port_d_node(system, id).expect("the d node of the port");
+                    (id, system.globals.root_writes, port_root_fields(system, d))
+                })
+                .collect();
             let outputs = cases
                 .iter()
                 .map(|(_, id, input, _)| {
@@ -195,8 +212,17 @@ fn compare(with_half_spaces: bool) -> usize {
     for file in SCENARIOS {
         let (cases, original_bytes) = original_cases(&oracle, calls, file, with_half_spaces);
         let (outputs, port_bytes) = port_outputs(file, &cases);
+        for (original, port) in original_bytes.iter().zip(&port_bytes) {
+            if original != port {
+                eprintln!(
+                    "{file}: the state after add_all is different\n    original {original:x?}\n    port     {port:x?}"
+                );
+            }
+        }
+        let bytes = |starts: &[Start]| starts.iter().map(|&(id, byte, _)| (id, byte)).collect::<Vec<_>>();
         assert_eq!(
-            original_bytes, port_bytes,
+            bytes(&original_bytes),
+            bytes(&port_bytes),
             "{file}: the byte g2 globals +138 of each constraint"
         );
         let different: Vec<String> = cases
@@ -209,10 +235,11 @@ fn compare(with_half_spaces: bool) -> usize {
             .collect();
         let flipped = |f: fn(&RootFields) -> bool| cases.iter().filter(|(_, _, _, out)| f(out)).count();
         eprintln!(
-            "{file}: {} cases, {} different, byte +138 {original_bytes:?}, {} with a flipped circle root, {} with a \
+            "{file}: {} cases, {} different, byte +138 {:?}, {} with a flipped circle root, {} with a \
              flipped dimension root",
             cases.len(),
             different.len(),
+            bytes(&original_bytes),
             flipped(|out| out.circle_roots[0] != out.circle_roots[1]),
             flipped(|out| out.roots[0] != out.roots[1]),
         );
