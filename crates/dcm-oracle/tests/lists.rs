@@ -382,6 +382,10 @@ fn probe(oracle: &Oracle, functions: &PartitionSteps, file: &str, solve: usize, 
 /// SYMMETRIC become passive. After `resolve_geometries`, the resolved list is [3, 0, 2, 1, 0]: the line, the star, the
 /// two points, and the symmetric pair (id 0). The point 2 resolves the pair, with the support of the distance 10.
 /// The compute makes the bonds of the three star d nodes active again (slot 214 of the pair).
+///
+/// In `b4e_comsol_shared_end`, the lists and the bonds agree after `prepare_for_resolve` (with the prune) and after
+/// `resolve_geometries`. The probe of `resolve_geometries` is not in `CASES`: the lists of the original after that step
+/// are different from its lists after the public call. The cause of that difference is not examined.
 const CASES: &[Case] = &[
     ("b4_symmetric_points", 3, &PRE_PROCESS, [None, None]),
     ("b4_symmetric_points", 3, &PRE_RESOLVE, [None, None]),
@@ -424,6 +428,7 @@ const CASES: &[Case] = &[
     ("b4_midpoint_points", 3, &PRE_RESOLVE, [None, None]),
     ("b4_midpoint_points", 3, &RE_EVALUATE, [None, None]),
     ("b4_midpoint_lines", 3, &RE_EVALUATE, [None, None]),
+    ("b4e_comsol_shared_end", 9, &PRE_RESOLVE, [None, None]),
     ("o4_tangent_circles", 4, &RE_EVALUATE, [None, None]),
     ("k2c_over_defined", 5, &RE_EVALUATE, [None, None]),
     ("k2c_over_defined_before", 6, &RE_EVALUATE, [None, None]),

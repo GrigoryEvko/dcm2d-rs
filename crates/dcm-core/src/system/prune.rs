@@ -34,6 +34,8 @@ const PARALLEL: i32 = 4;
 const PERPENDICULAR: i32 = 5;
 /// The constraint type EQUAL_RADIUS.
 const EQUAL_RADIUS: i32 = 12;
+/// The internal type 41: the d node of a symmetry star that `DCM2_symmetric_d_node::make_star` makes.
+const SYMMETRY_STAR: i32 = 41;
 /// The geometry types of the concentric buckets of `prune_parallel_profiles`: the bits 0 (point), 2 (circle),
 /// and 12 (fixed-radius circle) of the constant 4101.
 const PROFILE_TYPES: u64 = 4101;
@@ -121,10 +123,14 @@ impl<F: Application> System<F> {
     ///    The reads of the part children in `DCM2_effectively_fixed::process` (line 787,
     ///    [`Self::effectively_fixed_reads`]) come after the third test, and the reads of
     ///    `DCM2_imply_constraints_to_pseudo_fixed_lines` (line 918, [`Self::pseudo_fixed_line_reads`]) after the 17th.
+    ///    The tests of [`Self::self_symmetry_triangles`] with `a3` true (line 1026) come after the fifth of the 15
+    ///    tests.
     /// 4. Only with the manager globals byte +19 (`use_best_code`, lines 1142 to 1187): `DCM2_strip_zero_diamonds(..,
     ///    1)` ([`Self::strip_zero_diamonds`]), 1 test, `DCM2_strip_rigid_distance_diamonds` and
     ///    `DCM2_symmetry_diamonds`, 1 test, `DCM2_add_implied_symmetries`, and 1 test.
-    /// 5. `DCM2_strip_zero_diamonds(.., 0)` (line 1189) and 34 tests (lines 1193 to 1583).
+    /// 5. `DCM2_strip_zero_diamonds(.., 0)` (line 1189) and 34 tests (lines 1193 to 1583). After the first of the 34
+    ///    tests, [`Self::symmetry_diamond_tests`] (line 1199). After the second, [`Self::self_symmetry_triangles`]
+    ///    with `a3` false (line 1210).
     /// 6. If the class count is 0, the function goes to its end (line 1585, `jz` at 0x646215).
     /// 7. 23 tests (lines 1588 to 1723), then the class buckets of [`Self::class_buckets`] (lines 1728 to 1785).
     /// 8. 34 tests (lines 1787 to 2056), 1 test only without the byte +19 (line 2058, after
@@ -136,16 +142,19 @@ impl<F: Application> System<F> {
     ///     the test are not read.
     ///
     /// Measured with `abort_dcm` (`tests/abort.rs` of `dcm-oracle`): 76 tests in a partition with no class, and 164
-    /// tests in a different partition, in the eight COMSOL models and in `k7_lines_and_circle_abort`. The tests of
-    /// the byte +19 are not measured, because the COMSOL options do not set it.
+    /// tests in a different partition, in the eight COMSOL models and in `k7_lines_and_circle_abort`. To these, the
+    /// rules add the tests of each d node of the walks of `strip_zero_triangles`, three tests for each d node of
+    /// `system_dimension_list` ([`Self::self_symmetry_triangles`]), and the tests of [`Self::symmetry_diamond_tests`].
+    /// The measure of `b4e_comsol_shared_end` (with `tests/abort.rs`) and of `b4_comsol` (209 tests in its main
+    /// partition, with `gdb`) agrees. The tests of the byte +19 are not measured, because the COMSOL options do not
+    /// set it.
     ///
     /// Not ported:
     ///
     /// - The forced abort of `DCM2_manager_globals::set_force_abort` (0x5a6840). If the manager globals dword +132
     ///   is 6, line 1563 sets the sticky flag. Only that function writes the dword, and nothing in the port calls it.
-    /// - The abort tests inside `DCM2_symmetry_diamonds` (0xa79340, one before each active SYMMETRIC d node of
-    ///   `system_dimension_list`, if the global data +52 is not 0) and inside `self_symmetry_triangles` (0xa7c860)
-    ///   of `DCM2_constraints_implied_by_symmetry`. The slice has no SYMMETRIC constraint (task B.4).
+    /// - The rules of the symmetry stars (the type 41) in `DCM2_symmetry_diamonds` and in
+    ///   `DCM2_constraints_implied_by_symmetry` (task B.4). The port does only their abort tests.
     /// - A rule that gives `true` starts the loop again, with its abort tests (task B.4 and the other rule tasks).
     fn prune_rules(&mut self, p: Id<Partition>, fixed_eq: BetweenFixed, fixed_ne: BetweenFixed) -> bool {
         let best = self.globals.use_best_code;
@@ -174,7 +183,9 @@ impl<F: Application> System<F> {
             return false;
         }
         self.strip_zero_triangles(p, fixed_ne.list);
-        if self.abort_tests(15) {
+        // The tests of the lines 976 to 1020, `DCM2_constraints_implied_by_symmetry(.., true)` (line 1026), and the
+        // tests of the lines 1033 to 1106.
+        if self.abort_tests(5) || self.self_symmetry_triangles(p, true) || self.abort_tests(10) {
             return false;
         }
         if best {
@@ -187,7 +198,14 @@ impl<F: Application> System<F> {
             }
         }
         self.strip_zero_diamonds(p);
-        if self.abort_tests(34) {
+        // The test of the line 1193, `DCM2_symmetry_diamonds` (line 1199), the test of the line 1208,
+        // `DCM2_constraints_implied_by_symmetry(.., false)` (line 1210), and the tests of the lines 1217 to 1583.
+        if self.abort_tests(1)
+            || self.symmetry_diamond_tests(p)
+            || self.abort_tests(1)
+            || self.self_symmetry_triangles(p, false)
+            || self.abort_tests(32)
+        {
             return false;
         }
         if counts.classes == 0 {
@@ -217,6 +235,46 @@ impl<F: Application> System<F> {
     /// tests after it do not occur. O(n).
     fn abort_tests(&mut self, n: usize) -> bool {
         (0..n).any(|_| self.user_abort(false))
+    }
+
+    /// The abort tests of `self_symmetry_triangles(system_dimension_list, system_dimension_list, a3)` (0xa7c860). The
+    /// result is `true` at an abort. O(d) in the d nodes of `system_dimension_list`.
+    ///
+    /// `DCM2_constraints_implied_by_symmetry(system, list, a3)` (0xa7ca30) calls it, at the decompiled line 1026 of
+    /// `prune_overconstrained` with `a3` true and at the line 1210 with `a3` false. With `a3`, the function first walks
+    /// the list, and then walks it again. Without `a3`, only the second walk occurs. Each walk does one abort test
+    /// before each d node, also before a passive one, and an abort stops the function. With `a3`, the caller first
+    /// does the rules of the symmetry stars (lines 291 to 713), which have no abort test.
+    ///
+    /// Not ported: the rules of a d node of the type 41 (a symmetry star) with an active first bond,
+    /// `parallel_geometry_symmetry` and `self_symmetry_triangle` (task B.4). The measure of `b4_comsol` with `gdb`
+    /// sees 8, 8, and 8 tests for the 8 d nodes of its list, and no change of the rules in the prune.
+    fn self_symmetry_triangles(&mut self, p: Id<Partition>, a3: bool) -> bool {
+        let system = self.partitions[p].system_dimensions;
+        let count = nodes_of(&self.d_nodes, &self.d_lists, system).len();
+        let walks = if a3 { 2 } else { 1 };
+        self.abort_tests(walks * count)
+    }
+
+    /// The abort tests of `DCM2_symmetry_diamonds(unknown_list, dimension_list, system_dimension_list, global data)`
+    /// (0xa79340, decompiled line 1199 of `prune_overconstrained`). The result is `true` at an abort. O(n + d).
+    ///
+    /// The function returns at once if the count of the SYMMETRIC constraints (global data +52) is 0, or if
+    /// `unknown_list` is empty. Else it puts each d node of the type 41 with an active first bond (+120, +52 is not 1)
+    /// of `system_dimension_list` onto a stack, and does one abort test before each d node of the stack.
+    ///
+    /// Not ported: the rules after each test (the zero diamonds of a symmetry star, task B.4). The measure of
+    /// `b4_comsol` with `gdb` sees 1 test and no change in the prune.
+    fn symmetry_diamond_tests(&mut self, p: Id<Partition>) -> bool {
+        let q = &self.partitions[p];
+        if q.global_data.symmetric == 0 || self.g_lists[q.unknown].is_empty() {
+            return false;
+        }
+        let stars = nodes_of(&self.d_nodes, &self.d_lists, q.system_dimensions)
+            .into_iter()
+            .filter(|&d| self.d_nodes[d].kind.0 == SYMMETRY_STAR && !self.bonds[self.d_nodes[d].bonds[0]].passive)
+            .count();
+        self.abort_tests(stars)
     }
 
     /// The abort tests of `DCM2_strip_zero_triangles(dimension_list, system_dimension_list, d_fixed_ne)` (0xa3dc60,
@@ -903,6 +961,8 @@ impl<F: Application> System<F> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::model::kinds::ConstraintKind;
+    use crate::system::equal_distance::tests::{B4, model};
     use crate::system::test_app::{Shape, TestApp};
     use dcm_types::AppPtr;
     use dcm_types::enums::DType;
@@ -928,6 +988,45 @@ mod tests {
         };
         s.add_equivalents(b);
         (s, g)
+    }
+
+    #[test]
+    fn the_symmetry_rules_test_for_an_abort_before_each_system_d_node() {
+        let (mut s, _, _, _) = model(B4, &[0, 2]);
+        let main = s.main;
+        s.process_equal_distance_constraints(main);
+        s.globals.options.set_key(crate::options::keys::CALL_ABORT, 1, || false);
+        s.app.take_log();
+        // The two internal distances of the equal distance are in `system_dimension_list`.
+        assert!(!s.self_symmetry_triangles(main, true));
+        assert_eq!(s.app.take_log().len(), 4);
+        assert!(!s.self_symmetry_triangles(main, false));
+        assert_eq!(s.app.take_log().len(), 2);
+        // With no SYMMETRIC, `DCM2_symmetry_diamonds` returns at once.
+        assert!(!s.symmetry_diamond_tests(main));
+        assert!(s.app.take_log().is_empty());
+        s.app.abort_answer = true;
+        assert!(s.self_symmetry_triangles(main, true));
+        assert_eq!(s.app.take_log(), ["abort_dcm(0)"], "an abort stops the walk");
+    }
+
+    #[test]
+    fn the_symmetry_diamonds_test_before_each_active_symmetry_star() {
+        let (mut s, _, _, _) = model(B4, &[0, 2]);
+        let main = s.main;
+        s.process_equal_distance_constraints(main);
+        s.globals.options.set_key(crate::options::keys::CALL_ABORT, 1, || false);
+        s.partitions[main].global_data.symmetric = 1;
+        let system = s.partitions[main].system_dimensions;
+        let star = nodes_of(&s.d_nodes, &s.d_lists, system)[0];
+        s.d_nodes[star].kind = ConstraintKind(SYMMETRY_STAR);
+        s.app.take_log();
+        assert!(!s.symmetry_diamond_tests(main));
+        assert_eq!(s.app.take_log().len(), 1);
+        let first = s.d_nodes[star].bonds[0];
+        s.bonds[first].passive = true;
+        assert!(!s.symmetry_diamond_tests(main));
+        assert!(s.app.take_log().is_empty(), "a passive first bond gives no test");
     }
 
     #[test]

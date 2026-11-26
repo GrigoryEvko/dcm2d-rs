@@ -158,7 +158,9 @@ impl<F: Application> System<F> {
     /// # Panics
     ///
     /// For the results 0 (sets), 2 (a frozen end), and 3 (a lock), for a lock in the result 1, for the result 4 with
-    /// `a3`, and for the modes 4 and 5: these paths need `satisfied` (slot 107) or `make_constraint` (task L.3).
+    /// `a3` of a satisfied d node that is not a star d node, and for the modes 4 and 5: these paths need `satisfied`
+    /// (slot 107) or `make_constraint` (task L.3). For a satisfied star d node, refer to
+    /// [`Self::satisfied_star_states`].
     pub fn passify_unusable_dimensions(
         &mut self,
         p: Id<Partition>,
@@ -192,11 +194,19 @@ impl<F: Application> System<F> {
                 // comes next (decompiled line 266). A star d node that is not satisfied does not change.
                 4 if self.star_of_d(d).is_some() && !self.star_d_node_satisfied(d) => continue,
                 4 if self.an_internal_equal_distance(d) && !self.internal_distance_satisfied(d) => continue,
-                4 if self.star_of_d(d).is_some() => not_in_slice(
-                    "the satisfied star d node in the case 4 of passify_unusable_dimensions",
-                    0x63_05b0,
-                    "B.4",
-                ),
+                4 if self.star_of_d(d).is_some() => match self.satisfied_star_states(d) {
+                    (0 | 1, _) => not_in_slice(
+                        "prune_without_t_nodes of a satisfied star d node in passify_unusable_dimensions",
+                        0x63_05b0,
+                        "B.4",
+                    ),
+                    (_, 1) => not_in_slice(
+                        "the state 1 of the graph 2 of a satisfied star d node in passify_unusable_dimensions",
+                        0x63_05b0,
+                        "B.4",
+                    ),
+                    _ => continue,
+                },
                 4 => not_in_slice(
                     "the result 4 of passify_unusable_dimensions in post_process_bf_bonds",
                     0x63_05b0,
@@ -218,6 +228,39 @@ impl<F: Application> System<F> {
             }
         }
         result
+    }
+
+    /// The two calls of slot 276 (`constraint_solvability_state`, 0x9cb1e0) for a satisfied star d node in the case 4
+    /// of `passify_unusable_dimensions` with `a3` (decompiled lines 271 and 284): the result of `(2, 1, 0)` and of
+    /// `(0, 2, 0)`. O(1).
+    ///
+    /// The original then does one of these:
+    ///
+    /// - The first state 0 gives `prune_without_t_nodes(BETWEEN_FIXD|UNRESOLVED)`, and 1 gives
+    ///   `prune_without_t_nodes(BETWEEN_FIXD)`.
+    /// - Else, a second state that is not 1 gives no change. The second state 1 gives more tests.
+    ///
+    /// A star with a free node (no bit 27 of +488 and no bit 3 of +492) gives 4 for the two calls, as for an internal
+    /// equal distance. The measure of the second solve with `gdb` sees 4 and 4 for each satisfied star d node: the
+    /// three of the midpoint in `b4e_comsol_shared_end`, and the three of the midpoint and the three of the SYMMETRIC
+    /// in `b4_comsol`.
+    ///
+    /// # Panics
+    ///
+    /// For a star with no free node: the state of the graph 2 needs `effective_fixed_state` (0x5e63a0), task L.3.
+    pub fn satisfied_star_states(&self, d: Id<DNode>) -> (i32, i32) {
+        let star = self.star_of_d(d).expect("a star d node has its star");
+        let nodes = [self.gact_node(star), self.goth_node(star), self.star_third_node(star)];
+        let free = nodes.iter().any(|&g| {
+            let node = &self.g_nodes[g];
+            node.flags & 0x800_0000 == 0 && node.flags_492 & 8 == 0 && node.fixed == FixedState::FREE
+        });
+        assert!(
+            free,
+            "constraint_solvability_state (0x9cb1e0) of the graph 2 of a satisfied star d node with no free node comes \
+             with task L.3"
+        );
+        (4, 4)
     }
 
     /// The case 1 of the switch of `passify_unusable_dimensions` (decompiled lines 110 to 137): `BETWEEN_FIXED`
@@ -489,6 +532,42 @@ mod tests {
     use crate::system::test_app::{Shape, TestApp};
     use dcm_types::AppPtr;
     use dcm_types::enums::DType;
+
+    /// A system with the free points 1, 2, and 3 and a MIDPOINT of 1 and 2 at 3, after slot 89 of the midpoint.
+    /// Return the system and the star d nodes of `system_dimension_list`.
+    fn midpoint_stars() -> (System<TestApp>, Vec<Id<DNode>>) {
+        let mut s = System::new(TestApp::default(), 1.0e-8, 1000.0);
+        for (a, p) in [(1, [0.0, 0.0]), (2, [4.0, 2.0]), (3, [2.0, 1.0])] {
+            s.app.shapes.insert(a, Shape::Point(p));
+        }
+        s.app.dimensions.insert(10, (DType::Midpoint, 0.0));
+        let g: Vec<_> = (1..=3).map(|a| s.add_g(AppPtr::from_addr(a)).unwrap()).collect();
+        s.add_d3(AppPtr::from_addr(10), g[0], g[1], g[2]).expect("a midpoint");
+        let main = s.main;
+        s.process_midpoint_constraints(main);
+        let stars = nodes_of(&s.d_nodes, &s.d_lists, s.partitions[main].system_dimensions);
+        (s, stars)
+    }
+
+    #[test]
+    fn a_satisfied_star_d_node_with_a_free_node_gives_the_states_4_and_4() {
+        let (s, stars) = midpoint_stars();
+        assert_eq!(stars.len(), 3);
+        for d in stars {
+            assert_eq!(s.satisfied_star_states(d), (4, 4));
+        }
+    }
+
+    #[test]
+    #[should_panic(expected = "with no free node comes with task L.3")]
+    fn a_satisfied_star_d_node_with_no_free_node_stops() {
+        let (mut s, stars) = midpoint_stars();
+        let star = s.star_of_d(stars[0]).unwrap();
+        for g in [s.gact_node(star), s.goth_node(star), s.star_third_node(star)] {
+            s.g_nodes[g].fixed = FixedState::FIXED;
+        }
+        let _ = s.satisfied_star_states(stars[0]);
+    }
 
     /// A system with a fixed line 1, a fixed point 2 on it, a free point 3, a coincident 10 between 1 and 2, and a
     /// distance 11 between 2 and 3. Return the system and the two d nodes.
