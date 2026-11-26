@@ -1048,21 +1048,6 @@ pub unsafe extern "C" fn DCM_enquire_conic(
 ) -> ffi::DCM_conic_status {
     crate::not_implemented("DCM_enquire_conic")
 }
-/// `DCM_enquire_frustum_functions` calls `dimension_system::enquire_frustum_functions(DCM_frustum_functions *)`.
-///
-/// - Return type: the wrapper returns no value
-/// - Argument order: single class: the System V order is the position order
-///
-/// # Safety
-///
-/// Each pointer argument must be valid in the contract of the original library.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn DCM_enquire_frustum_functions(
-    ds: *mut ffi::dimension_system,
-    frustum_functions: *mut ffi::DCM_frustum_functions,
-) {
-    crate::not_implemented("DCM_enquire_frustum_functions")
-}
 /// `DCM_enquire_maths_frustum_functions` calls `dimension_system::enquire_maths_frustum_functions(DCM_maths_frustum_functions *)`.
 ///
 /// - Return type: the wrapper returns no value

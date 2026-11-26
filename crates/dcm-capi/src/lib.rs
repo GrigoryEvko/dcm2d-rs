@@ -19,8 +19,10 @@
 //!
 //! The functions of the first solves and of COMSOL 6.4 call the core (`dcm-core`) with no logic of the solver here:
 //!
-//! - [`system`]: the constructors, `DCM_delete_dimension_system`, `DCM_register_frustum_functions`, and the backdoor
-//!   `DCM2_set_all_numerical`
+//! - [`system`]: the constructors, `DCM_delete_dimension_system`, `DCM_register_frustum_functions`,
+//!   `DCM_enquire_frustum_functions`, and the backdoor `DCM2_set_all_numerical`. A `dimension_system *` is an object
+//!   of 8 bytes with a pointer to the inner system, as in the original. Thus the C++ methods of `dcm-cpp` use the same
+//!   objects.
 //! - [`edit`]: `DCM_add_g`, `DCM_add_d`, `DCM_add_r`, and `DCM_fix`
 //! - [`solve`]: `DCM_evaluate`, `DCM_re_evaluate`, `DCM_reset`, `DCM_undo_evaluation`, and `DCM_dynamic_evaluateg`
 //! - [`query`]: `DCM_status_g`, `DCM_status_d`, `DCM_status_r`, `DCM_set_option`, and `DCM_set_option2`.
