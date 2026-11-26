@@ -601,15 +601,15 @@ impl<F: Application> System<F> {
     /// `DCM2_subdiagram::old_fix_scaling_freedom()` (0xaaea60) for the slice. O(m) in the v records.
     ///
     /// With two fixed neighbours of the types (0, 0), (0, 1), or (1, 0), the original asks
-    /// `DCM2_geometries_coincident`. If they are not coincident, the result is 1. If they are, the v records decide
-    /// (LABEL_6): a d node with constraints (+248) that is not `scale_invariant` (0x401b60) gives 1. The port does
-    /// the v records first. If they give 1, the two paths agree, and the port does not need the coincidence. A point
-    /// and then a type above 1 give 1. Three fixed neighbours or more (+80) give 1 at once. With no fixed neighbour,
-    /// the original goes to LABEL_6 at once (measured in `k2_over_defined_point`: the distance 13 gives 1).
+    /// `DCM2_geometries_coincident` (0x5c4ab0, decompiled lines 79 to 101) with L and A (manager globals +88 and +96)
+    /// before it reads the v records. If they are not coincident, the result is 1: a point first returns at once, and
+    /// a line first goes to LABEL_47 with a type that is not 1. If they are coincident, the v records decide
+    /// (LABEL_6): a d node with constraints (+248) that is not `scale_invariant` (0x401b60) gives 1. A point and
+    /// then a type above 1 give 1. Three fixed neighbours or more (+80) give 1 at once. With no fixed neighbour, the
+    /// original goes to LABEL_6 at once (measured in `k2_over_defined_point`: the distance 13 gives 1).
     ///
-    /// For a point and a line, the port asks the coincidence first ([`point_on_curve`], the `DCM2_geometries_coincident`
-    /// of 0x5c4ab0 with L at manager globals +88). If they are not coincident, the original goes to LABEL_47 with a
-    /// type that is not 1, and the result is 1.
+    /// The coincidence of two points is `DCM2_geometry::identical(p0, p1, L, A, false)` (0x5c35e0, case 0):
+    /// `L > |p0 − p1|`. The coincidence of a point and a line is [`point_on_curve`].
     ///
     /// # Panics
     ///
@@ -623,19 +623,8 @@ impl<F: Application> System<F> {
             matches!(kinds[..], [] | [0, 0] | [0, 1] | [1, 0]),
             "old_fix_scaling_freedom (0xaaea60) with the fixed types {kinds:?} is not in the slice"
         );
-        if let [0, 1] | [1, 0] = kinds[..] {
-            let (point, line) = if kinds[0] == 0 {
-                (&s.fixed[0], &s.fixed[1])
-            } else {
-                (&s.fixed[1], &s.fixed[0])
-            };
-            let GeometryValue::Point { position } = self.numeric_geometry(point).value else {
-                unreachable!("a geometry of the type 0 is a point");
-            };
-            let line = self.numeric_geometry(line).value;
-            if !point_on_curve(position, line, self.globals.resolutions.linear) {
-                return true;
-            }
+        if kinds.len() == 2 && !self.fixed_pair_coincident(&s.fixed[0], &s.fixed[1]) {
+            return true;
         }
         // LABEL_6: a subdiagram with no v record (+64) gives 1.
         if s.v.is_empty() {
@@ -647,9 +636,34 @@ impl<F: Application> System<F> {
         });
         assert!(
             fixed_by_rows,
-            "DCM2_geometries_coincident (old_fix_scaling_freedom, 0xaaea60) is not in the slice"
+            "the v records with no fixed scale and the member loop of old_fix_scaling_freedom (0xaaea60) are not in \
+             the slice"
         );
         true
+    }
+
+    /// `DCM2_geometries_coincident(g0, g1, L, A)` (0x5c4ab0) of two fixed neighbours of `old_fix_scaling_freedom`:
+    /// two points, or a point and a line. The positions are slot 169 (`value(true)`) of each geometry. O(1).
+    ///
+    /// - Two points (the same type): `DCM2_geometry::identical(g0, g1, L, A, false)` (0x5c35e0, case 0) is
+    ///   `L > |p0 − p1|`, with the difference `p0 − p1`.
+    /// - A point and a line: the point goes first, and the result is [`point_on_curve`].
+    ///
+    /// # Panics
+    ///
+    /// For two records that are not two points, or a point and a line.
+    fn fixed_pair_coincident(&self, r0: &NumericG, r1: &NumericG) -> bool {
+        let linear = self.globals.resolutions.linear;
+        match (self.numeric_geometry(r0).value, self.numeric_geometry(r1).value) {
+            (GeometryValue::Point { position: p0 }, GeometryValue::Point { position: p1 }) => {
+                linear > (p0 - p1).length()
+            }
+            (GeometryValue::Point { position }, line @ GeometryValue::Line { .. })
+            | (line @ GeometryValue::Line { .. }, GeometryValue::Point { position }) => {
+                point_on_curve(position, line, linear)
+            }
+            (a, b) => panic!("DCM2_geometries_coincident (0x5c4ab0) of {a:?} and {b:?} is not in the slice"),
+        }
     }
 
     /// `DCM2_d_node::scale_invariant()` (0x401b60): refer to [`System::d_scale_invariant`]. O(n) in the g nodes.
@@ -1084,10 +1098,31 @@ mod tests {
         assert!(sub.flag_192);
     }
 
-    /// A distance fixes the scaling freedom. Without a distance with constraints, the coincidence of the fixed point
-    /// and the fixed line decides, and that path is not in the slice.
+    /// Two fixed points are coincident if their distance is less than L. A point and a line are coincident if the
+    /// point is on the line. The order of the two records does not change the result.
     #[test]
-    #[should_panic(expected = "DCM2_geometries_coincident")]
+    fn the_coincidence_of_two_fixed_neighbours() {
+        let (mut s, _, [l1, l2, p3, p4], _) = prepared();
+        let record = NumericG::new;
+        assert!(!s.fixed_pair_coincident(&record(p3), &record(p4)));
+        assert!(s.fixed_pair_coincident(&record(p4), &record(l1)));
+        assert!(s.fixed_pair_coincident(&record(l1), &record(p4)));
+        assert!(!s.fixed_pair_coincident(&record(p4), &record(l2)));
+        let linear = s.globals.resolutions.linear;
+        s.geometry_mut(p3).cached = Some(GeometryValue::Point {
+            position: Vec2::new(0.5 * linear, 0.0),
+        });
+        assert!(s.fixed_pair_coincident(&record(p3), &record(p4)));
+        s.geometry_mut(p3).cached = Some(GeometryValue::Point {
+            position: Vec2::new(linear, 0.0),
+        });
+        assert!(!s.fixed_pair_coincident(&record(p3), &record(p4)));
+    }
+
+    /// A distance fixes the scaling freedom. The fixed point is on the fixed line, thus the v records decide. Without
+    /// a distance with constraints, the member loop decides, and that path is not in the slice.
+    #[test]
+    #[should_panic(expected = "the member loop of old_fix_scaling_freedom")]
     fn the_distances_fix_the_scaling_freedom() {
         let (mut s, mut sub, _, d) = prepared();
         s.init_numerics(&mut sub);
