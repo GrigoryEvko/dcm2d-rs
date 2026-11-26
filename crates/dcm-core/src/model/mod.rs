@@ -28,6 +28,7 @@ pub mod heap;
 pub mod help_parameter;
 pub mod kinds;
 pub mod list;
+pub mod spline;
 pub mod status;
 pub mod transform;
 pub mod view;

@@ -412,7 +412,8 @@ pub fn port_geometry_state(system: &System<PortApp>, g: Id<GNode>) -> GeometrySt
             minor_radius,
         }) => vec![centre.x, centre.y, direction.x, direction.y, major_radius, minor_radius],
         Some(GeometryValue::Pattern2d { values, .. }) => values.to_vec(),
-        None => Vec::new(),
+        // The reader of the original gives no cached values for the type 5.
+        Some(GeometryValue::Spline) | None => Vec::new(),
     };
     GeometryState {
         slots: geometry.slots.slots.each_ref().map(TransformValue::from_core),

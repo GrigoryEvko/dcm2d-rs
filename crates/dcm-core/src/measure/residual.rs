@@ -51,6 +51,7 @@ pub(crate) const fn geometry_type(g: &GeometryValue) -> i32 {
             panic!("the residual of a pattern geometry comes with task B.4")
         }
         GeometryValue::Ellipse { .. } => panic!("the residual of an ellipse comes with task B.3"),
+        GeometryValue::Spline => panic!("the residual of a spline comes with task B.3"),
     }
 }
 
@@ -64,6 +65,7 @@ pub(crate) const fn centre(g: &GeometryValue) -> Option<Vec2> {
             panic!("the residual of a pattern geometry comes with task B.4")
         }
         GeometryValue::Ellipse { .. } => panic!("the residual of an ellipse comes with task B.3"),
+        GeometryValue::Spline => panic!("the residual of a spline comes with task B.3"),
     }
 }
 
@@ -79,6 +81,7 @@ pub(crate) const fn position(g: &GeometryValue) -> Vec2 {
             panic!("the residual of a pattern geometry comes with task B.4")
         }
         GeometryValue::Ellipse { .. } => panic!("the position (slot 169) of an ellipse comes with task B.3"),
+        GeometryValue::Spline => panic!("the position (slot 169) of a spline comes with task B.3"),
     }
 }
 

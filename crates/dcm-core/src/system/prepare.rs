@@ -272,6 +272,7 @@ impl<F: Application> System<F> {
                 b.add(Vec2::new(c.x + r, c.y + r));
                 b.add(Vec2::new(c.x - r, c.y - r));
             }
+            Some(GeometryValue::Spline) => panic!("DCM2_gm_box (0x5bf330) of a spline comes with task B.3"),
             // The case 3 of `DCM2_gm_box`: the centre (slot 55), then r = (a, a), or (b, b) if b > a (slots 57 and 58
             // with `true`). Then c + r and c − r.
             Some(GeometryValue::Ellipse { .. }) if geometry.kind == GeometryKind::ELLIPSE => {
@@ -846,6 +847,7 @@ impl<F: Application> System<F> {
     ///
     /// O(n log n) criteria through `order_dcm`, and O(n) for the other steps.
     pub fn prepare_with_last(&mut self, p: Id<Partition>, command: i32, a3: bool) -> Option<bool> {
+        self.stop_at_splines("splines_and_conics_undo_control_points (step 3 of prepare, 0x6413f0)");
         self.partitions[p].solved_statuses_set = false;
         if self.user_abort(false) {
             return None;

@@ -123,6 +123,7 @@ impl<F: Application> System<F> {
     /// that can be identical, a cycle of identity d nodes, a bounded fixed line, and `add_between_all_fixed` of the
     /// localised modes.
     pub fn partition(&mut self) -> bool {
+        self.stop_at_spline_links();
         self.partitioned = true;
         let main = self.main;
         if self.repartition.is_empty() && self.is_empty_partition(main) {

@@ -611,6 +611,7 @@ impl<F: Application> System<F> {
     ///
     /// For a bond to a spline or a conic (type 5 or 6), which comes with task B.3.
     fn underdefined_system_nodes(&self, p: Id<Partition>) -> i32 {
+        self.stop_at_splines("the first loop of underdefined_system_nodes (0x636420)");
         let mut result = 0_i32;
         for g in nodes_of(&self.g_nodes, &self.g_lists, self.partitions[p].unknown) {
             let node = &self.g_nodes[g];

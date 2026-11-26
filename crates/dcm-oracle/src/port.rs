@@ -39,6 +39,8 @@ use dcm_core::system::delete::{d_handle, e_handle, g_handle, r_handle, v_handle}
 use dcm_core::system::e_node::ENode;
 use dcm_core::system::nodes::{DNode, GNode, RNode};
 use dcm_core::system::p_node::PNode;
+use dcm_core::system::spline::SplineInput;
+use dcm_core::system::spline::bits::{CP_G_NODES, CP_VECTORS, CP_WEIGHTS, KNOT_VECTOR};
 use dcm_frustum::app::{
     AppPtr, Control, DimensionRead, DirectedDistance, Ellipses, Equations, GeometryOutput, GeometryProperty,
     GeometryRead, HelpParameters, IDENTITY, Patterns, Resolution, StatusOutput, TaskSet, ValueOutput, VariableValues,
@@ -50,7 +52,7 @@ use dcm_types::enums::{
 use dcm_types::ffi;
 use dcm_types::handles::AnyNode;
 
-use crate::curves::add_spline_args;
+use crate::curves::{add_spline_args, spline_values};
 use crate::frustum::{self, ellipse_radius_of};
 use crate::loader::Error;
 use crate::log::{Entry, F64, Log, Value};
@@ -1959,24 +1961,79 @@ impl PortPlay {
         Ok(())
     }
 
-    /// Add the spline `id`: `DCM_add_spline_g`, as the C runner records it. The port stops in the core (task B.3).
-    /// O(n) in the control points.
+    /// Add the spline `id`: `DCM_add_spline_g`, as the C runner records it. The return gives the status and the second
+    /// mask of the data as out values. O(n) in the control points.
     fn add_spline(&mut self, id: u32, spline: &SplineSpec) -> StepOutcome {
         let mut values = Vec::with_capacity(spline.control_nodes.len());
+        let mut nodes = Vec::with_capacity(spline.control_nodes.len());
         for g in &spline.control_nodes {
             match self.g_node(*g, "add") {
-                Some(node) => values.push(self.system.app.number(PortPointer::G(node))),
+                Some(node) => {
+                    values.push(self.system.app.number(PortPointer::G(node)));
+                    nodes.push(Some(node));
+                }
                 None => return Ok(()),
             }
         }
-        match add_spline_args(id, spline, values) {
-            Ok(args) => self.call("DCM_add_spline_g", args),
+        let args = match add_spline_args(id, spline, values) {
+            Ok(args) => args,
             Err(error) => {
                 self.not_done("add", error.to_string());
                 return Ok(());
             }
-        }
-        self.guarded(|system| system.add_spline_g(app_ptr(id)))?
+        };
+        let (rigidity, cp_n) = match (
+            spline.rigidity.resolve_int("DCM_bs_rigidity"),
+            i32::try_from(spline.control_count()),
+        ) {
+            (Ok(rigidity), Ok(cp_n)) => (rigidity, cp_n),
+            _ => {
+                self.not_done(
+                    "add",
+                    "the spline has a bad rigidity or too many control points".to_owned(),
+                );
+                return Ok(());
+            }
+        };
+        self.call("DCM_add_spline_g", args);
+        // The C runner gives a null pointer for an empty array (`SplineArrays::data`).
+        let given = [
+            (KNOT_VECTOR, spline.knots.is_empty()),
+            (CP_G_NODES, nodes.is_empty()),
+            (CP_VECTORS, spline.control_points.is_empty()),
+            (CP_WEIGHTS, spline.weights.is_empty()),
+        ]
+        .into_iter()
+        .filter(|&(_, empty)| !empty)
+        .fold(0, |given, (bit, _)| given | bit);
+        let input = SplineInput {
+            mask: spline.mask(),
+            given,
+            rigidity,
+            periodicity: i32::from(spline.periodic),
+            rationality: i32::from(!spline.weights.is_empty()),
+            degree: spline.degree,
+            cp_n,
+            knots: &spline.knots,
+            cp_g_nodes: &nodes,
+            cp_vectors: &spline.control_points,
+            cp_weights: &spline.weights,
+            ..SplineInput::default()
+        };
+        let added = self.guarded(|system| system.add_spline_g(app_ptr(id), &input))?;
+        let result = added
+            .node
+            .map_or(Value::Null, |g| self.system.app.number(PortPointer::G(g)));
+        self.system.app.push(Entry::Return {
+            name: "DCM_add_spline_g".to_owned(),
+            out: vec![
+                Value::Int(ffi::DCM_bs_status::from(added.status).0.into()),
+                Value::Int(added.bad_mask.into()),
+            ],
+            result: Some(result),
+        });
+        self.nodes.insert(id, PortNode::G(added.node));
+        Ok(())
     }
 
     /// Return the node of the dimension `id` for the help parameter steps, or record why the runner does not do the
@@ -2013,8 +2070,8 @@ impl PortPlay {
         self.guarded(|system| system.help_parameters(d))?
     }
 
-    /// `DCM_spline_evaluator(ds, g, t, n, side, values)`, as the C runner records it. The port stops in the core (task
-    /// B.3).
+    /// `DCM_spline_evaluator(ds, g, t, n, side, values)`, as the C runner records it: the return gives the buffer of
+    /// [`spline_values`] values as an out value. The values that the library does not write stay 0.0.
     fn spline_evaluator(&mut self, geometry: u32, t: f64, n: i32, side: i32) -> StepOutcome {
         let Some(g) = self.g_node(geometry, "spline_evaluator") else {
             return Ok(());
@@ -2026,7 +2083,17 @@ impl PortPlay {
             Value::Int(side.into()),
         ];
         self.call("DCM_spline_evaluator", args);
-        self.guarded(|system| system.spline_evaluator(g, t, n, side))?
+        let (status, pairs) = self.guarded(|system| system.spline_evaluator(g, t, n, side))?;
+        let mut values = vec![0.0; spline_values(n)];
+        for (value, &written) in values.iter_mut().zip(pairs.as_flattened()) {
+            *value = written;
+        }
+        self.system.app.push(Entry::Return {
+            name: "DCM_spline_evaluator".to_owned(),
+            out: vec![Value::doubles(&values)],
+            result: Some(Value::Int(ffi::DCM_bs_status::from(status).0.into())),
+        });
+        Ok(())
     }
 
     /// Return the log value of a dimension node of the help parameter steps.
