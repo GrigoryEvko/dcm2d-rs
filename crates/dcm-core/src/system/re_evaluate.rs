@@ -4,7 +4,7 @@
 //! The function has two paths. Path A makes a new plan, and path B uses the plan of the last solve again. Path B
 //! occurs only if the mode is the saved mode and the last command is 1, 2, or 6. `re_evaluate_internal` writes the
 //! last command 0 when that is not true. Thus the first `re_evaluate` and each `re_evaluate` after a reset take path
-//! A. Path B comes with task K.4.
+//! A, and a `re_evaluate` after a solve with no reset takes path B.
 
 use std::collections::HashSet;
 
@@ -14,8 +14,19 @@ use super::nodes::GNode;
 use super::statuses::ComputeBranches;
 use super::{Partition, System};
 use crate::model::arena::Id;
+use crate::model::list::nodes_of;
 use crate::model::view::ApplyState;
 use crate::options::keys;
+
+/// The internal status `UNKNOWN` (16), which `clean_up_abort` writes into each node.
+const UNKNOWN: i32 = 16;
+
+/// The bit of the g node flag word +488 that `DCM2_g_node_list::set_fully_incremental` (0x72a310) sets.
+/// `DCM_last_evaluation_type_g` reads it.
+const G_FULLY_INCREMENTAL: u32 = 0x8;
+
+/// The bit of the d node flag word +296 that `DCM2_d_node_list::set_fully_incremental` (0x72dd90) sets.
+const D_FULLY_INCREMENTAL: u32 = 0x200;
 
 /// The result of `DCM2_state_check::verify_state`: the state agrees with the saved state.
 pub const STATE_SAME: i32 = 0;
@@ -83,25 +94,26 @@ impl<F: Application> System<F> {
     /// 3. If the changed status is 4, [`Self::calculate_changed_status`]. Then the copy +2780 gets the changed
     ///    status. The byte +64 of the object at +2712 = 1 has no reader in the port.
     /// 4. [`Self::enable_cacheing`] on the unknown, the resolved, and the unresolved list.
-    /// 5. [`Self::prepare`] with the command 6 if `undo_mode` is true (`DCM_UNDO_TO_PREVIOUS`), else 2. If `prepare`
-    ///    gives `false` (a user abort), the result is `false` with no other step.
+    /// 5. [`Self::prepare_with_last`] with the command 6 if `undo_mode` is true (`DCM_UNDO_TO_PREVIOUS`), else 2. If
+    ///    `prepare` gives `None` (a user abort), the result is `false` with no other step. The state after `prepare`
+    ///    (v30 in the decompiled text) is 4 after `prepare(6)`. After `prepare(2)`, it is 4 if the g2 globals byte
+    ///    +136 is set, else 1.
     /// 6. The byte +2786: with the flag, `value != 1` of option 17703. Without the flag, 1.
     /// 7. Path A: `resolve_geometries`, `process_soft_references` only for listed nodes, `process_chirality_changes`,
     ///    `initialise_for_resolve(false)` on the resolved, the unknown, and the unresolved list (in this order),
     ///    `initialise_help_point_transforms` on the dimension list and the system dimension list (empty in the port),
     ///    and [`Self::compute_and_statuses`] with the flag, the step handlers, the pre-jiggle state 5, and the last
     ///    status 0 of the full path of `prepare`.
-    /// 8. The end: the byte +2805 = `!flag`, the byte +2806 = 1, the manager byte +1120 = 0 (no reader in the port),
-    ///    `reset_changed_status(true, false)`, and the byte +2786 = 1. Path A gives `false`.
+    /// 8. Path B: [`Self::re_evaluate_path_b`] with the state after `prepare` and the last status of `prepare`.
+    /// 9. The end: the byte +2805 = `!flag`, the byte +2806 = 1, the manager byte +1120 = 0 (no reader in the port),
+    ///    and `reset_changed_status(true, false)`. Path B then marks the node lists "fully incremental"
+    ///    ([`Self::set_fully_incremental`]). The byte +2786 becomes 1. Path A gives `false`, and path B gives `true`.
     ///
-    /// The state after `prepare` (v30 in the decompiled text) is 4 after `prepare(6)`. After `prepare(2)`, it is 4
-    /// if the g2 globals byte +136 is set, else 1. Path A writes it only in the pre-jiggle branch, between the
-    /// states 5 and 4, thus path A does not need it. Path A also stops at a failed `check_constraints_satisfied`,
-    /// which `evaluate` ignores. That function always gives `true` in the slice.
-    ///
-    /// # Panics
-    ///
-    /// For path B (task K.4), and for a failed step: `clean_up_abort` (0x642780) comes with task K.2.
+    /// A failed step calls [`Self::clean_up_abort`], writes the byte +2786 = 1, and gives `false` (path A) or `true`
+    /// (path B) with no end step. Thus a failed reuse also counts as incremental. Path A writes the state after
+    /// `prepare` only in the pre-jiggle branch, between the states 5 and 4, thus path A does not need it. Path A also
+    /// stops at a failed `check_constraints_satisfied`, which `evaluate` ignores. That function always gives `true` in
+    /// the slice.
     pub fn re_evaluate_compute(
         &mut self,
         p: Id<Partition>,
@@ -125,25 +137,228 @@ impl<F: Application> System<F> {
         for l in [unknown, resolved, unresolved] {
             self.enable_cacheing(l);
         }
-        if !self.prepare(p, if undo_mode { 6 } else { 2 }, false) {
+        let Some(last) = self.prepare_with_last(p, if undo_mode { 6 } else { 2 }, false) else {
             return false;
-        }
+        };
+        let state = ApplyState(if undo_mode || self.globals.prepare_undone { 4 } else { 1 });
         let post = flag && self.globals.options.get(keys::STATUSES_MODE) == 1;
         self.partitions[p].jiggle_mode = !post;
-        assert!(
-            !reuse,
-            "the reuse of a plan (path B of re_evaluate_compute) comes with task K.4"
-        );
-        assert!(
-            self.re_evaluate_path_a(p, list, flag),
-            "clean_up_abort comes with task K.2"
-        );
+        let solved = if reuse {
+            self.re_evaluate_path_b(p, list, flag, state, last)
+        } else {
+            self.re_evaluate_path_a(p, list, flag)
+        };
+        if !solved {
+            self.clean_up_abort(p);
+            self.partitions[p].jiggle_mode = true;
+            return reuse;
+        }
         let q = &mut self.partitions[p];
         q.stale = !flag;
         q.evaluated = true;
         self.reset_changed_status(p, true, false);
+        if reuse {
+            self.set_fully_incremental(p);
+        }
         self.partitions[p].jiggle_mode = true;
-        false
+        reuse
+    }
+
+    /// Path B of `re_evaluate_compute` (0x64f940, the decompiled lines 176 thru 277): the solve with the plan of the
+    /// last solve. The result is `false` after a failed step. O(n) in the nodes, plus the compute.
+    ///
+    /// 1. [`Self::process_chirality_changes`].
+    /// 2. Slot 81 (`update_solve_sigs`, 0x5f6230) on each node of the resolved list: it only adds 1 to a counter of
+    ///    the solve statuses, which the port does not keep.
+    /// 3. If the resolved list is not empty and the global data +12 (the count of the circles) or +208 is not 0,
+    ///    `DCM2_g_node::update_ambiguous_roots` (0x5f62b0) on each node of the resolved list.
+    /// 4. One of four branches. `state` is the state after `prepare`:
+    ///    - The post mode (the flag, option 17703 = 1): `state`, `reset_for_compute(false)`, the step handlers,
+    ///      `compute_resolved(false, false, false)`, [`Self::compute_jiggled_from_solved`] (`true`, thus the state
+    ///      13), [`Self::set_failing_statuses_post_evaluate`], and `check_constraints_satisfied(2)`.
+    ///    - The pre-jiggle mode (the flag, option 17703 not 1): the state 5 if `state` is 4, else 2,
+    ///      `reset_for_compute(false)`, the step handlers, the jiggle of the resolved and the unresolved list, the
+    ///      dynamic root update of the d lists, and `compute_resolved(true, false, false)`. Then the plain compute.
+    ///    - No flag and the changed status 1 ([`Self::incremental_re_evaluate_possible`]): `state`,
+    ///      `initialise_step_handlers(false)`, and `incremental_compute_resolved` (0x65abc0).
+    ///    - No flag and a different changed status: the plain compute.
+    ///
+    ///    The plain compute is `state`, `reset_for_compute(false)`, `initialise_step_handlers(true)`, and
+    ///    `compute_resolved(false, false, false)`. After the three branches that are not the post mode,
+    ///    `check_constraints_satisfied(2)` runs, and its result has no effect.
+    /// 5. [`Self::set_solved_statuses`] with the flag only, `position_soft_references(n, list, false)`
+    ///    ([`Self::position_soft_references_listed`]), and [`Self::tidy_up`] with the last status of `prepare`.
+    ///
+    /// # Panics
+    ///
+    /// For a circle in the partition: `update_ambiguous_roots` needs `DCM2_g_node::calculate_roots` (task G.7). For
+    /// the changed status 1 without the flag: only `changed()` gives that status, and `incremental_compute_resolved`
+    /// is not in the slice.
+    pub fn re_evaluate_path_b(
+        &mut self,
+        p: Id<Partition>,
+        list: &[Id<GNode>],
+        flag: bool,
+        state: ApplyState,
+        last: bool,
+    ) -> bool {
+        if !self.process_chirality_changes(p) {
+            return false;
+        }
+        let resolved = self.partitions[p].resolved;
+        // The global data +208 has no known writer: `DCM2_global_data::zero` (0x5a6160) clears it, and
+        // `count_geometry` (0x5a6230) does not count into it. Thus the port reads only the circle count.
+        assert!(
+            self.g_lists[resolved].is_empty() || self.partitions[p].global_data.circles == 0,
+            "update_ambiguous_roots (0x5f62b0) of path B needs calculate_roots (task G.7)"
+        );
+        let post = flag && !self.partitions[p].jiggle_mode;
+        if post {
+            self.globals.apply_state = state;
+            let computed = self.reset_for_compute(p, false)
+                && self.initialise_step_handlers(p, true)
+                && self.compute_resolved(p, false, false, false)
+                && self.compute_jiggled_from_solved(p, true)
+                && self.set_failing_statuses_post_evaluate(p)
+                && self.check_constraints_satisfied(p, 2, false, false);
+            return computed && self.set_solved_statuses(p) && self.re_evaluate_path_b_end(p, list, last);
+        }
+        let computed = if flag {
+            self.globals.apply_state = ApplyState(if state.0 == 4 { 5 } else { 2 });
+            if !self.reset_for_compute(p, false) || !self.initialise_step_handlers(p, true) {
+                return false;
+            }
+            self.jiggle_resolved_list(p, 1.0);
+            self.jiggle_unresolved_list(p, 1.0);
+            self.dynamic_root_update_lists(p);
+            if !self.compute_resolved(p, true, false, false) {
+                return false;
+            }
+            self.globals.apply_state = state;
+            self.plain_compute(p, state)
+        } else if self.incremental_re_evaluate_possible(p) {
+            self.globals.apply_state = state;
+            if !self.initialise_step_handlers(p, false) {
+                return false;
+            }
+            panic!("incremental_compute_resolved (0x65abc0) of a changed partition is not in the slice: task K.4")
+        } else {
+            self.plain_compute(p, state)
+        };
+        if !computed {
+            return false;
+        }
+        self.check_constraints_satisfied(p, 2, false, false);
+        if flag && !self.set_solved_statuses(p) {
+            return false;
+        }
+        self.re_evaluate_path_b_end(p, list, last)
+    }
+
+    /// The plain compute of path B (0x64f940, the decompiled lines 270 thru 276): the state after `prepare`,
+    /// `reset_for_compute(false)`, `initialise_step_handlers(true)`, and `compute_resolved(false, false, false)`. The
+    /// result is `false` after a failed step. O(n) in the nodes, plus the compute.
+    fn plain_compute(&mut self, p: Id<Partition>, state: ApplyState) -> bool {
+        self.globals.apply_state = state;
+        self.reset_for_compute(p, false)
+            && self.initialise_step_handlers(p, true)
+            && self.compute_resolved(p, false, false, false)
+    }
+
+    /// The end of path B (0x64f940, LABEL_59): `position_soft_references(n, list, false)` and `tidy_up(null, last,
+    /// null)`. The result is `false` after a failed step. O(n) in the nodes.
+    fn re_evaluate_path_b_end(&mut self, p: Id<Partition>, list: &[Id<GNode>], last: bool) -> bool {
+        self.position_soft_references_listed(p, list) && self.tidy_up(p, last)
+    }
+
+    /// `DCM2_idimension_system::incremental_re_evaluate_possible()` (0x659c70): the changed status (+2776) is 1.
+    #[must_use]
+    pub fn incremental_re_evaluate_possible(&self, p: Id<Partition>) -> bool {
+        self.partitions[p].changed_status == 1
+    }
+
+    /// `DCM2_idimension_system::is_array_same(n, list)` (0x97fef0): the array index (+312) of the i-th listed node is
+    /// i, and each node of the resolved, the unresolved, and the unknown list has an array index less than n. O(n) in
+    /// the nodes.
+    #[must_use]
+    pub fn is_array_same(&self, p: Id<Partition>, list: &[Id<GNode>]) -> bool {
+        let listed = list
+            .iter()
+            .enumerate()
+            .all(|(i, &g)| usize::try_from(self.g_nodes[g].array_index).is_ok_and(|a| a == i));
+        let n = i32::try_from(list.len()).expect("a list of less than 2^31 nodes");
+        let q = &self.partitions[p];
+        listed
+            && [q.resolved, q.unresolved, q.unknown].into_iter().all(|l| {
+                nodes_of(&self.g_nodes, &self.g_lists, l)
+                    .into_iter()
+                    .all(|g| self.g_nodes[g].array_index < n)
+            })
+    }
+
+    /// `DCM2_idimension_system::position_soft_references(n, list, false)` (0x980980): the call of path B. The result
+    /// is `true`. O(n) in the nodes.
+    ///
+    /// If [`Self::is_array_same`] is false, the soft references (+216) go, and [`Self::process_soft_references`]
+    /// runs. The soft reference list of the slice is empty, thus no reference moves, and the dynamic root update of
+    /// the d lists does not run. The full path of `prepare` writes the array index −1 into each node, thus with no
+    /// listed node the arrays are the same.
+    pub fn position_soft_references_listed(&mut self, p: Id<Partition>, list: &[Id<GNode>]) -> bool {
+        if !self.is_array_same(p, list) {
+            self.process_soft_references(p, list);
+        }
+        self.position_soft_references(p)
+    }
+
+    /// `set_fully_incremental` on the node lists (0x64f940, the decompiled lines 156 thru 164): each node of the
+    /// unknown, the resolved, and the unresolved list gets the bit 3 of +488 (`DCM2_g_node_list::set_fully_incremental`,
+    /// 0x72a310), and each d node of the dimension list gets the bit 9 of +296 (0x72dd90). O(n) in the nodes.
+    ///
+    /// The r lists (+160, +168) set the bit 0 of r node +248 (0x72ecb0). The port does not keep that word, because only
+    /// `DCM_last_evaluation_type_r` reads it. The d list +112 and the e lists are empty. No node of the slice has a
+    /// member list or p nodes.
+    pub fn set_fully_incremental(&mut self, p: Id<Partition>) {
+        let q = &self.partitions[p];
+        for l in [q.unknown, q.resolved, q.unresolved] {
+            for g in nodes_of(&self.g_nodes, &self.g_lists, l) {
+                self.g_nodes[g].flags |= G_FULLY_INCREMENTAL;
+            }
+        }
+        for d in nodes_of(&self.d_nodes, &self.d_lists, q.dimensions) {
+            self.d_nodes[d].flags |= D_FULLY_INCREMENTAL;
+        }
+    }
+
+    /// `DCM2_idimension_system::clean_up_abort()` (0x642780): the clean-up after a failed step of a solve. O(n) in
+    /// the nodes.
+    ///
+    /// 1. The level-1 heap and the undesirable heap with their hash tables go. The resolve stage of the port makes
+    ///    its own heaps.
+    /// 2. `reset(true, true, true, false)` ([`Self::reset_with`]): `clean_up_nodes`, `e_status` 0, the last command 0,
+    ///    and the changed status 4. The list at +208 is empty in the slice.
+    /// 3. Slot 29 (`set_status(16, false)`) on each node of the unknown list, the dimension list, and the radius list,
+    ///    in the slot of the state. The e list (+184) is empty. `DCM2_node::check_all_flags` is a debug check.
+    /// 4. `reset_drag_and_move_arrays(true)` (no drag in the slice) and `reset_incremental_things(false)`.
+    /// 5. `disable_cacheing` on the three g lists acts only on a spline. Then the apply-transforms state 0.
+    ///    `switch_off_temp_t_nodes` has no t node in the slice.
+    pub fn clean_up_abort(&mut self, p: Id<Partition>) {
+        self.reset_with(p, true, true, true, false);
+        let k = super::edit::status_slot(self.globals.apply_state.0);
+        let q = &self.partitions[p];
+        let (unknown, dimensions, radii) = (q.unknown, q.dimensions, q.radii);
+        for g in nodes_of(&self.g_nodes, &self.g_lists, unknown) {
+            self.set_g_status(g, UNKNOWN);
+        }
+        for d in nodes_of(&self.d_nodes, &self.d_lists, dimensions) {
+            self.d_nodes[d].s_status[k] = UNKNOWN;
+        }
+        if let Some(radii) = radii {
+            for r in nodes_of(&self.r_nodes, &self.r_lists, radii) {
+                self.r_nodes[r].s_status[k] = UNKNOWN;
+            }
+        }
+        self.reset_incremental_things(p, false);
+        self.globals.apply_state = ApplyState(0);
     }
 
     /// The steps of path A of `re_evaluate_compute` (0x64f940, the decompiled lines 76 thru 175) from
@@ -241,6 +456,64 @@ mod tests {
         assert_eq!((q.last_command, q.mode, q.compute_statuses), (1, 1, true));
         // The end of the solve writes +2786 = 1 again.
         assert!(q.jiggle_mode);
+    }
+
+    #[test]
+    fn a_second_solve_uses_the_plan_again_and_marks_the_nodes() {
+        let (mut s, [g1, g2]) = system();
+        let main = s.main;
+        s.partitions[main].changed_status = 4;
+        assert!(!s.re_evaluate_compute(main, &[], true, 1, true));
+        let resolved = nodes_of(&s.g_nodes, &s.g_lists, s.partitions[main].resolved);
+        assert_eq!(resolved.len(), 2);
+        let q = &s.partitions[main];
+        assert_eq!((q.e_status, q.last_command, q.selector), (1, 1, false));
+        // Path B: the same mode and the last command 1. The result is 1, and the selector is the last status 1.
+        assert!(s.re_evaluate_compute(main, &[], true, 1, true));
+        let q = &s.partitions[main];
+        assert_eq!((q.e_status, q.last_command, q.selector), (1, 6, true));
+        assert_eq!(nodes_of(&s.g_nodes, &s.g_lists, q.resolved), resolved);
+        assert!(q.jiggle_mode && !q.stale);
+        for g in [g1, g2] {
+            assert_eq!(s.g_nodes[g].flags & G_FULLY_INCREMENTAL, G_FULLY_INCREMENTAL);
+        }
+        // A different mode resets the partition and takes path A again.
+        assert!(!s.re_evaluate_compute(main, &[], true, 2, true));
+        assert_eq!(s.partitions[main].last_command, 1);
+    }
+
+    #[test]
+    fn the_array_test_needs_the_index_of_each_listed_node() {
+        let (mut s, [g1, g2]) = system();
+        let main = s.main;
+        for g in [g1, g2] {
+            s.g_nodes[g].array_index = -1;
+        }
+        assert!(s.is_array_same(main, &[]));
+        assert!(!s.is_array_same(main, &[g1]));
+        s.g_nodes[g1].array_index = 0;
+        assert!(s.is_array_same(main, &[g1]));
+        assert!(!s.is_array_same(main, &[]));
+        // `position_soft_references` with a different array writes the index −1 again.
+        assert!(s.position_soft_references_listed(main, &[]));
+        assert_eq!(s.g_nodes[g1].array_index, -1);
+    }
+
+    #[test]
+    fn clean_up_abort_resets_the_partition_and_the_statuses() {
+        let (mut s, [g1, g2]) = system();
+        let main = s.main;
+        assert!(!s.re_evaluate_compute(main, &[], true, 1, true));
+        s.globals.apply_state = ApplyState(4);
+        s.clean_up_abort(main);
+        let q = &s.partitions[main];
+        assert_eq!((q.e_status, q.last_command, q.changed_status), (0, 0, 4));
+        assert!(s.g_lists[q.resolved].is_empty());
+        assert_eq!(nodes_of(&s.g_nodes, &s.g_lists, q.unknown).len(), 2);
+        for g in [g1, g2] {
+            assert_eq!(s.g_nodes[g].s_status[0], UNKNOWN);
+        }
+        assert_eq!(s.globals.apply_state, ApplyState(0));
     }
 
     #[test]

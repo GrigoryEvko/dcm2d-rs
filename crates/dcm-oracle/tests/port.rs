@@ -126,6 +126,36 @@ const KNOWN_DIFFERENCES: &[(&str, usize, &str)] = &[
         65,
         "the erased_node callbacks of DCM_delete_dimension_system (task S.5)",
     ),
+    (
+        "r5c_components_and_free",
+        71,
+        "the erased_node callbacks of DCM_delete_dimension_system (task S.5)",
+    ),
+    (
+        "r5c_components_and_free_with_queries",
+        79,
+        "the erased_node callbacks of DCM_delete_dimension_system (task S.5)",
+    ),
+    (
+        "r5c_size_limit",
+        687,
+        "the erased_node callbacks of DCM_delete_dimension_system (task S.5)",
+    ),
+    (
+        "r5c_size_limit_with_queries",
+        787,
+        "the erased_node callbacks of DCM_delete_dimension_system (task S.5)",
+    ),
+    (
+        "r5c_release_fixed",
+        65,
+        "the resolve order of the two free points after the release of point 1: the original resolves point 1 last (to find, the resolve stage of task L.3 part b or the release of DCM_fix)",
+    ),
+    (
+        "r5c_release_fixed_with_queries",
+        75,
+        "the resolve order of the two free points after the release of point 1: the original resolves point 1 last (to find, the resolve stage of task L.3 part b or the release of DCM_fix)",
+    ),
 ];
 
 /// Play a scenario on the port, compare the log with the record, and panic with the first difference.

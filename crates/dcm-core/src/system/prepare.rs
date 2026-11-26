@@ -567,34 +567,48 @@ impl<F: Application> System<F> {
         partition.solved_statuses_set = false;
     }
 
-    /// `DCM2_idimension_system::prepare(command, last, a3)` (0x6413f0): the full path (notes section 26.1, step 4).
-    ///
-    /// `reset(P, false)`, the last command 1, the apply-transforms state 1, `reset_inversion_flag_cache` (0x663690)
-    /// on the unknown, the resolved, and the unresolved list, `order_dcm` if the manager globals byte +244 is set,
-    /// and `initialise_nodes(a3)`. The result is `true`. The inversion flag cache is the bits 0 to 2 of geometry
-    /// +376 of a circle (the type bits 0x404), which the port does not keep.
+    /// `DCM2_idimension_system::prepare(command, &last, a3)` (0x6413f0) with no out-parameter: the result of
+    /// [`Self::prepare_with_last`] is not `None`. O(n log n), as [`Self::prepare_with_last`].
+    pub fn prepare(&mut self, p: Id<Partition>, command: i32, a3: bool) -> bool {
+        self.prepare_with_last(p, command, a3).is_some()
+    }
+
+    /// `DCM2_idimension_system::prepare(command, &last, a3)` (0x6413f0, notes sections 26.1 step 4 and 118.3). The
+    /// result is `None` after a user abort, else the out-parameter `DCM2_last_status` (`true` for 1).
     ///
     /// Before the two paths, the byte +2785 becomes 0, and the user abort test without a reset runs
-    /// ([`Self::user_abort`]). An abort gives the result `false` and no other change.
+    /// ([`Self::user_abort`]). An abort gives `None` and no other change. Else the last status starts at 0.
     ///
-    /// # Panics
+    /// The incremental path occurs if the last command is 1, 2, or 6, and the command is 2 or 6. It keeps the plan of
+    /// the last solve (the decompiled lines 41 thru 106, notes section 118.3):
     ///
-    /// For the incremental path (the last command 1, 2, or 6, and the command 2 or 6): the reuse of a plan in
-    /// `re_evaluate_compute` comes with task K.4.
+    /// 1. If `e_status` is 1 or 3 and the command is 2, the partition becomes undone: the apply-transforms state 1
+    ///    first, and at step 4 the g2 globals byte +136 = 1 and `e_status` 2.
+    /// 2. [`Self::incremental_statuses`]: `toggle_status` if `e_status` is 2, `inter_eq_current` on the node lists,
+    ///    and `re_initialise(command != 2)` on the g lists in the state 0. The result is the last status: `true` if
+    ///    `e_status` is 1, or if it is 3 and the command is 2.
+    /// 3. `splines_and_conics_undo_control_points` and `splines_and_conics_inter_eq_current` need the conic and
+    ///    spline counts of the global data (+28, +32), which are 0 in the slice. `update_inversion_flag_inter_cache`
+    ///    (0x6636b0) on the unknown, the resolved, and the unresolved list changes bit 1 of geometry +376 of a
+    ///    circle, which the port does not keep.
+    /// 4. The write of step 1, then the last command becomes the command, and `e_status` becomes 2 for the command
+    ///    2, else 1.
     ///
-    /// The out-parameter `DCM2_last_status` of the original is not ported: the full path writes 0 into it. O(n log
-    /// n) criteria through `order_dcm`, and O(n) for the other steps.
-    pub fn prepare(&mut self, p: Id<Partition>, command: i32, a3: bool) -> bool {
+    /// The full path: `reset(P, false)`, the last command 1, the apply-transforms state 1,
+    /// `reset_inversion_flag_cache` (0x663690) on the unknown, the resolved, and the unresolved list, `order_dcm` if
+    /// the manager globals byte +244 is set, and `initialise_nodes(a3)`. The last status stays 0. The inversion flag
+    /// cache is the bits 0 to 2 of geometry +376 of a circle (the type bits 0x404), which the port does not keep.
+    ///
+    /// O(n log n) criteria through `order_dcm`, and O(n) for the other steps.
+    pub fn prepare_with_last(&mut self, p: Id<Partition>, command: i32, a3: bool) -> Option<bool> {
         self.partitions[p].solved_statuses_set = false;
         if self.user_abort(false) {
-            return false;
+            return None;
         }
         let last = self.partitions[p].last_command;
-        let incremental = matches!(last, 1 | 2 | 6) && (command & !4) == 2;
-        assert!(
-            !incremental,
-            "the incremental path of prepare (the reuse of a plan in re_evaluate_compute) comes with task K.4"
-        );
+        if matches!(last, 1 | 2 | 6) && (command & !4) == 2 {
+            return Some(self.prepare_incremental(p, command));
+        }
         self.reset(p, false);
         self.partitions[p].last_command = 1;
         self.globals.apply_state = ApplyState(1);
@@ -602,7 +616,25 @@ impl<F: Application> System<F> {
             self.order_dcm(p);
         }
         self.initialise_nodes(p, a3);
-        true
+        Some(false)
+    }
+
+    /// The incremental path of `prepare` (0x6413f0, the decompiled lines 41 thru 106): the steps in the description
+    /// of [`Self::prepare_with_last`]. The result is the last status. O(n) in the nodes.
+    fn prepare_incremental(&mut self, p: Id<Partition>, command: i32) -> bool {
+        let e_status = self.partitions[p].e_status;
+        let undone = (e_status & !2) == 1 && command == 2;
+        if undone {
+            self.globals.apply_state = ApplyState(1);
+        }
+        let last = self.incremental_statuses(p, command);
+        if undone {
+            self.globals.prepare_undone = true;
+        }
+        let partition = &mut self.partitions[p];
+        partition.last_command = command;
+        partition.e_status = if command == 2 { 2 } else { 1 };
+        last
     }
 }
 
@@ -1143,6 +1175,37 @@ mod tests {
         assert_eq!(previous, [[11, 11], [11, 11], [0, 0]]);
         let p = &s.partitions[main];
         assert_eq!((p.e_status, p.last_command, p.plan_counter), (0, 1, 1));
+        assert!(s.app.take_log().is_empty());
+    }
+
+    #[test]
+    fn the_incremental_path_keeps_the_lists_and_gives_the_last_status() {
+        let mut s = system(&[(1, Shape::Point([0.0, 0.0])), (2, Shape::Point([1.0, 0.0]))]);
+        let main = s.main;
+        let [a, b] = unknown(&s)[..] else { panic!("two nodes") };
+        assert_eq!(s.prepare_with_last(main, 1, false), Some(false));
+        // A solved partition: e_status 1, with the status 11 of the last output in +496.
+        s.partitions[main].e_status = 1;
+        s.g_nodes[a].status = 11;
+        s.globals.apply_state = ApplyState(4);
+        assert_eq!(s.prepare_with_last(main, 6, false), Some(true));
+        let q = &s.partitions[main];
+        assert_eq!((q.last_command, q.e_status, q.plan_counter), (6, 1, 1));
+        // `inter_eq_current` copies +496 into +500, and `re_initialise` writes the start values in the state 0.
+        let node = &s.g_nodes[a];
+        assert_eq!((node.previous_status[0], node.status, node.underdefined), (11, 0, -1));
+        assert_eq!(unknown(&s), [a, b]);
+        assert_eq!(s.globals.apply_state, ApplyState(4));
+        assert!(!s.globals.prepare_undone);
+        // The command 2 with e_status 1 makes the partition undone: the state 1 and the g2 byte +136.
+        assert_eq!(s.prepare_with_last(main, 2, false), Some(true));
+        let q = &s.partitions[main];
+        assert_eq!((q.last_command, q.e_status), (2, 2));
+        assert!(s.globals.prepare_undone);
+        assert_eq!(s.globals.apply_state, ApplyState(1));
+        // e_status 3 with the command 6 gives the last status 0.
+        s.partitions[main].e_status = 3;
+        assert_eq!(s.prepare_with_last(main, 6, false), Some(false));
         assert!(s.app.take_log().is_empty());
     }
 
