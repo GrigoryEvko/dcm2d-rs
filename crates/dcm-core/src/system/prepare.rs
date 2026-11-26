@@ -457,24 +457,44 @@ impl<F: Application> System<F> {
         self.partitions[p].global_data.types_table = 0;
     }
 
-    /// `DCM2_idimension_system::clean_up_nodes()` (0x640850) for the slice: the lists of a solved partition go back
-    /// into the unknown list. O(n).
+    /// `DCM2_idimension_system::clean_up_nodes()` (0x640850, notes section 110.7) for the slice: the lists of a
+    /// solved partition go back into the unknown list. O(n).
     ///
-    /// The unresolved list, then the resolved list, move into the unknown list, each node to the head. Thus the
-    /// unknown list becomes reverse(resolved) ++ reverse(unresolved) ++ the old unknown list. The temporary lists
-    /// "gtemp" and "gtemp2" keep this order. Slot 255 of a g node is empty.
-    ///
-    /// Open (not ported): the erase of the system dimension, radius, and equation lists and of the soft references,
-    /// `DCM2_d_node_list::clean_up`, slot 315 (`null_system_pointers`), `restore_cf_list`, `restore_offset_tree`,
-    /// slot 37 (`DCM2_g_node::clean_up`, 0x5fb440), `set_undo_for_dynamic`, and `initialise_step_handlers(false)`.
+    /// 1. The index of the active types table (global data +216) becomes 0. The depth manager, the types tables, the
+    ///    constraint loops, and the internal freedom table have no state in the port.
+    /// 2. The erase of the list at +2648, of the system dimension list (+144), of the system radius list (+152), of
+    ///    the system equation list (+200), and of the soft references (+216). The port has only the system
+    ///    dimension list, and step 17 of `partition()` erases it before the reset. The pre-resolve lists (+120,
+    ///    +128) are empty.
+    /// 3. `DCM2_d_node_list::clean_up` on the dimension list: slot 37 of a d node (`DCM2_d_node::clean_up`,
+    ///    0x414c90) moves a bond back to its initial g node. Only an identity or a split moves a bond, and the slice
+    ///    has none. The other d and r lists are empty.
+    /// 4. The unresolved list (+80), the resolved list (+72), and the unresolvable list (+88) move into the unknown
+    ///    list, each node to the head. Thus the unknown list becomes reverse(unresolvable) ++ reverse(resolved) ++
+    ///    reverse(unresolved) ++ the old unknown list.
+    /// 5. The temporary lists "gtemp" and "gtemp2" keep this order. Slot 255, slot 315 (`null_system_pointers`),
+    ///    `restore_cf_list`, and `restore_offset_tree` have no effect on a plain g node. Slot 37
+    ///    (`DCM2_g_node::clean_up`, 0x5fb440) deletes the rigid transforms of the geometry (slot 25, 0x5b0ae0). The
+    ///    other objects of that function have no state in the port.
+    /// 6. `set_undo_for_dynamic`, the two heaps with their hash tables, the artificially fixed object, the g2
+    ///    object at +72, `initialise_step_handlers(false)`, the byte +2537, and the dword +2528 have no state in
+    ///    the port. The resolve stage makes its own heaps.
     ///
     /// # Panics
     ///
-    /// If an internal g node is in a list: `DCM2_g_node::clean_up` erases it (slot 21).
+    /// If an internal g node is in a list: `DCM2_g_node::clean_up` erases it (slot 21). Also if the system
+    /// dimension list holds a node: the erase of a between-fixed d node of a partition that is not main is not in
+    /// the slice.
     fn clean_up_nodes(&mut self, p: Id<Partition>) {
+        self.partitions[p].global_data.types_table = 0;
         let partition = &self.partitions[p];
+        assert!(
+            self.d_lists[partition.system_dimensions].is_empty(),
+            "the erase of the system dimension list in clean_up_nodes is not in the slice: partition() erases it"
+        );
         let (unknown, resolved, unresolved) = (partition.unknown, partition.resolved, partition.unresolved);
-        for source in [unresolved, resolved] {
+        let sources = [Some(unresolved), Some(resolved), partition.plan.unresolvable];
+        for source in sources.into_iter().flatten() {
             move_all(
                 &mut self.g_nodes,
                 &mut self.g_lists,
@@ -483,13 +503,17 @@ impl<F: Application> System<F> {
                 |nodes, lists, node, target| move_to_list(nodes, lists, node, target, None),
             );
         }
-        assert!(
-            nodes_of(&self.g_nodes, &self.g_lists, unknown)
-                .into_iter()
-                .all(|g| !self.g_nodes[g].geometry.internal),
-            "the erase of an internal g node in clean_up comes with the resolve stage"
-        );
-        self.partitions[p].global_data.types_table = 0;
+        for g in nodes_of(&self.g_nodes, &self.g_lists, unknown) {
+            let node = &mut self.g_nodes[g];
+            assert!(
+                !node.geometry.internal,
+                "the erase of an internal g node in clean_up comes with the resolve stage"
+            );
+            if !node.geometry.is_not_geometry() {
+                node.geometry.slots.rigid = None;
+                node.geometry.slots.rigid_copy = None;
+            }
+        }
     }
 
     /// `DCM2_idimension_system::reset(P, b)`: the clone 0x640e30 of [`Self::reset_with`] with a1 = false, a2 =
@@ -996,25 +1020,33 @@ mod tests {
             (3, Shape::Point([2.0, 0.0])),
             (4, Shape::Point([3.0, 0.0])),
             (5, Shape::Point([4.0, 0.0])),
+            (6, Shape::Point([5.0, 0.0])),
         ]);
         let main = s.main;
         let ids = unknown(&s);
         let (resolved, unresolved) = (s.partitions[main].resolved, s.partitions[main].unresolved);
-        // resolved = [n0, n1] and unresolved = [n2, n3] from the head. n4 stays in the unknown list.
+        let unresolvable = s.g_lists.insert(crate::model::list::NodeList::new());
+        s.partitions[main].plan.unresolvable = Some(unresolvable);
+        // resolved = [n0, n1], unresolved = [n2, n3], and unresolvable = [n5] from the head. n4 stays in the
+        // unknown list.
         for (g, list) in [
             (ids[1], resolved),
             (ids[0], resolved),
             (ids[3], unresolved),
             (ids[2], unresolved),
+            (ids[5], unresolvable),
         ] {
             move_to_list(&mut s.g_nodes, &mut s.g_lists, g, Some(list), None);
         }
+        s.g_nodes[ids[0]].geometry.slots.rigid = Some(Transform2d::IDENTITY);
         s.partitions[main].e_status = 1;
         s.partitions[main].last_command = 1;
         s.partitions[main].state_check = Some((3, ids.clone()));
         s.reset(main, false);
-        // unknown = reverse(resolved) ++ reverse(unresolved) ++ the old unknown list.
-        assert_eq!(unknown(&s), [ids[1], ids[0], ids[3], ids[2], ids[4]]);
+        // unknown = reverse(unresolvable) ++ reverse(resolved) ++ reverse(unresolved) ++ the old unknown list.
+        assert_eq!(unknown(&s), [ids[5], ids[1], ids[0], ids[3], ids[2], ids[4]]);
+        // Slot 37 (`DCM2_g_node::clean_up`) deletes the rigid transforms.
+        assert_eq!(s.g_nodes[ids[0]].geometry.slots.rigid, None);
         let p = &s.partitions[main];
         assert_eq!((p.e_status, p.last_command, p.changed_status), (0, 1, 4));
         assert_eq!(p.state_check, Some((3, ids.clone())));
