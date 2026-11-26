@@ -31,7 +31,8 @@ pub struct SubdiagramSize {
     /// The size S_o of the box with the origin (+248): `initialise_accuracies` (0x75cae0) reads it
     pub size_origin: f64,
     /// The double +264: S0, or the largest side of the box if that side is more than the linear resolution.
-    /// The later steps of `resolvable` can write it again.
+    /// After the full `re_evaluate` of `n3_angle_lines_numerical`, the original holds 1.0 here and 3.0 at +256, but
+    /// this function writes S0 and 0. The writer of these values is not found.
     pub box_side: f64,
 }
 
