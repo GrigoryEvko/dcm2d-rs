@@ -92,6 +92,7 @@ pub mod scale_row;
 pub mod scales;
 pub mod scaling;
 mod seek;
+mod shared_angles;
 pub mod singular_tangent;
 mod solve;
 pub mod subdiagram;

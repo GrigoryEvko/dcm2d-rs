@@ -293,9 +293,9 @@ impl<F: Application> System<F> {
     /// For each component k with a row number of 0 or more:
     ///
     /// 1. `dm_derivatives(ng1, ng2, data, circle_root(1), k, shared, concentric, equal)` gives the derivatives of
-    ///    the two ends. The byte +379 of the subdiagram (`snap_special_case`) is clear. The row is not the minimum
-    ///    row. `use_hp_for_deriv_and_residual` (0x709b90) is false, because slot 104 of the subdiagram is
-    ///    `contains_pp_symmetry` (0xaa34b0), which gives 0.
+    ///    the two ends, with `shared` from `shared_line_angle_freedoms` (0xaba6c0). The byte +379 of the subdiagram
+    ///    (`snap_special_case`) is clear. The row is not the minimum row. `use_hp_for_deriv_and_residual` (0x709b90)
+    ///    is false, because slot 104 of the subdiagram is `contains_pp_symmetry` (0xaa34b0), which gives 0.
     /// 2. If the effective type of the data is not an angle (slot 1240, `effective_type`), a circle end (the types 2
     ///    and 12) whose bond goes to its centre (`DCM2_h_node::to_circle_centre`, 0x61dce0) gets dr = 0.
     /// 3. `write_derivative_terms` (0x708cb0) for g1 and for g2. Each end is not in a numerical set.
@@ -304,8 +304,8 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For the type 7 with the bit 0x40 of the data (`fa_derivative`), for two lines with a distance or a
-    /// coincident (`shared_line_angle_freedoms`), and for an internal equal distance (+288, task B.4).
+    /// For the type 7 with the bit 0x40 of the data (`fa_derivative`), and for an internal equal distance (+288, task
+    /// B.4).
     pub fn write_derivative(&self, s: &Subdiagram, row: &MatrixRow, j: &mut Matrix, limits: &mut [f64]) {
         let d_id = row.d_node("DCM2_dimension_row::write_derivative (0x709c50)");
         let d = &self.d_nodes[d_id];
@@ -329,11 +329,6 @@ impl<F: Application> System<F> {
         let pair = self.bonds[first].pair.expect("a bond of a d node has a pair");
         let not_angle = effective_type(d.data.kind) != ConstraintKind::ANGLE;
         let to_centre = [first, pair].map(|h| not_angle && self.to_circle_centre(h));
-        let two_lines = ng1.kind() == 1 && ng2.kind() == 1;
-        assert!(
-            !(two_lines && matches!(d.data.kind, ConstraintKind::DISTANCE | ConstraintKind::COINCIDENT)),
-            "shared_line_angle_freedoms (write_derivative, 0x709c50) is not in the slice"
-        );
         let r = &self.globals.resolutions;
         let ctx = DerivativeContext {
             linear: r.linear,
@@ -346,14 +341,14 @@ impl<F: Application> System<F> {
             let Ok(number) = usize::try_from(number) else {
                 continue;
             };
-            // The d node has no internal equal distance (+288 is null), thus `concentric` and
-            // `shared_line_angle_freedoms` have no effect on the derivatives of the slice.
+            // The d node has no internal equal distance (+288 is null), thus `concentric` has no effect on the
+            // derivatives of the slice.
             let derivative_row = DerivativeRow {
                 kind: d.data.kind,
                 data_root: d.data.roots[1],
                 circle_root: CircleRoot(d.circle_roots[1]),
                 component: i32::try_from(k).unwrap_or(i32::MAX),
-                shared_line_angle_freedoms: false,
+                shared_line_angle_freedoms: self.shared_line_angle_freedoms(s, d_id),
                 concentric: false,
                 internal_equal_distance: false,
             };
