@@ -360,6 +360,43 @@ mod tests {
     }
 
     #[test]
+    fn the_groups_of_partition_join_the_third_point_of_a_midpoint() {
+        for third_first in [true, false] {
+            let mut s = system();
+            s.app.shapes.insert(3, Shape::Point([1.0, 1.0]));
+            let order: [usize; 3] = if third_first { [3, 1, 2] } else { [1, 2, 3] };
+            let mut g = [None; 3];
+            for a in order {
+                g[a - 1] = s.add_g(AppPtr::from_addr(a));
+            }
+            let g = g.map(|x| x.expect("a g node"));
+            s.app.dimensions.insert(10, (DType::Midpoint, 0.0));
+            let _ = s.add_d3(AppPtr::from_addr(10), g[0], g[1], g[2]);
+            assert!(s.partition());
+            let p = s.partition_of(g[0]);
+            assert!(p != s.main, "the free group gets its own partition");
+            assert!(
+                g.iter().all(|&x| s.partition_of(x) == p),
+                "the hx node joins g3 to the group (third first: {third_first})"
+            );
+        }
+    }
+
+    #[test]
+    #[should_panic(expected = "the midpoint block of partition() (0x6ac5a0) with two fixed points")]
+    fn a_midpoint_of_two_fixed_points_with_a_fixed_line_stops_in_partition() {
+        let mut s = system();
+        s.app.shapes.insert(4, Shape::Point([1.0, 1.0]));
+        let g: Vec<_> = (1..=4).map(|a| s.add_g(AppPtr::from_addr(a)).unwrap()).collect();
+        s.app.dimensions.insert(10, (DType::Midpoint, 0.0));
+        let _ = s.add_d3(AppPtr::from_addr(10), g[0], g[1], g[3]);
+        for &x in &g[..3] {
+            s.fix(x);
+        }
+        s.partition();
+    }
+
+    #[test]
     fn the_stop_does_nothing_with_no_third_geometry() {
         let s = system();
         s.stop_at_multi_geometry_d_nodes(s.main, "pre_process_constraints", 0x64_4050);
