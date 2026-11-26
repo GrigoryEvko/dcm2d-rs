@@ -391,6 +391,14 @@ fn probe(oracle: &Oracle, functions: &PartitionSteps, file: &str, solve: usize, 
 /// [1, 2, 0, 3]: the two points, the star, and the axis. No symmetric pair occurs. The point 1 keeps no active bond,
 /// the point 2 keeps the bond of the distance 11, the star keeps two of its three bonds active, and the axis keeps its
 /// star bond. The compute of the point 2 then uses the symmetric axis of `support_propagation_transform` (0x2f8f10).
+///
+/// In `b4s_symmetric_lines`, the lists and the bonds agree after `prepare_for_resolve`, after `resolve_geometries`,
+/// and after the public call.
+///
+/// In `b4_comsol`, the lists and the bonds agree after `prepare_for_resolve` and after `resolve_geometries`. After the
+/// public call, the original has one more active bond at the head of the bond lists of the points 1 and 2. The other
+/// node of that bond has no scenario id. The port keeps the bonds of `resolve_geometries`. The callback logs agree,
+/// thus the probe of `resolve_geometries` is not in `CASES`. The cause of that difference is not examined.
 const CASES: &[Case] = &[
     ("b4_symmetric_points", 3, &PRE_PROCESS, [None, None]),
     ("b4_symmetric_points", 3, &PRE_RESOLVE, [None, None]),
@@ -439,6 +447,9 @@ const CASES: &[Case] = &[
     ("k2c_over_defined_before", 6, &RE_EVALUATE, [None, None]),
     ("k2_over_defined_point", 5, &RE_EVALUATE, [None, None]),
     ("s5_add_d3_stub", 6, &RE_EVALUATE, [None, None]),
+    ("b4s_symmetric_lines", 9, &PRE_RESOLVE, [None, None]),
+    ("b4s_symmetric_lines", 9, &RE_EVALUATE, [None, None]),
+    ("b4_comsol", 10, &PRE_RESOLVE, [None, None]),
 ];
 
 /// One probe of [`CASES`]: the file, the number of steps, the probe steps, and the first points for the lists and
