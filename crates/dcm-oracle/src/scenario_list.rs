@@ -32,6 +32,7 @@ macro_rules! for_each_scenario {
             k3c_between_fixed_line,
             k3c_erase_shared_group,
             k3c_join_shared_line,
+            k3d_shared_slanted_line,
             k5_comsol_drag_no_abort,
             k5_drag_line,
             k5_drag_line_comsol,
