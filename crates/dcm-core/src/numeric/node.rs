@@ -141,7 +141,7 @@ impl<F: Application> System<F> {
         );
         s.rows.clear();
         self.estimate_size(&mut s);
-        s.re_order_nodes();
+        self.re_order_nodes(&mut s);
         assert_eq!(
             self.n_constraints_correction(&s),
             0,

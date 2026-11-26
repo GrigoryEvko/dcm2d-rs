@@ -284,9 +284,9 @@ impl<F: Application> System<F> {
     ///
     /// 1. `init_numerics` (slot 0), and n and m become 0. `remove_children` and the equivalence steps change nothing
     ///    (refer to [`Self::process_children`]).
-    /// 2. `fix_translational_freedom(translations)` (0xac6b40) returns at once: `translations` is clear, and the
-    ///    subdiagram has fixed neighbours. `fix_rotational_freedom` (0xab6640) returns 1 for the same cause.
-    ///    [`Self::fix_scaling_freedom`] gives the flag of the scale row.
+    /// 2. [`Self::fix_translational_freedom`] and [`Self::fix_rotational_freedom`] change nothing if the subdiagram
+    ///    has fixed neighbours. Else they fix the rigid motions with the fixed type 2. [`Self::fix_scaling_freedom`]
+    ///    gives the flag of the scale row.
     /// 3. Each component of a fixed neighbour (`fixed_freedoms`, 0xab7e50) gets the next negative column.
     /// 4. Each member component gets a column, as in [`Self::process_for_resolve`]. The angle array starts with 1.0
     ///    in each of its 6 × (number of members) entries.
@@ -301,9 +301,9 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For `limited` (`limit_dofs`), `fixed_hp` (`prune_subdiagram_for_fixed_hp_pass`), `translations`, a subdiagram
-    /// with no fixed neighbour, a component of a different record (`find_dof`), the last commands 4 and 7, a
-    /// dimension with the bit 4 of +296, a scale row, and the panics of the steps.
+    /// For `limited` (`limit_dofs`), `fixed_hp` (`prune_subdiagram_for_fixed_hp_pass`), `translations`, a component of
+    /// a different record (`find_dof`), the last commands 4 and 7, a dimension with the bit 4 of +296, a scale row, and
+    /// the panics of the steps.
     pub fn process_for_compute(
         &self,
         p: Id<Partition>,
@@ -320,10 +320,8 @@ impl<F: Application> System<F> {
             "prune_subdiagram_for_fixed_hp_pass (process_for_compute, 0xac8e20) is not in the slice"
         );
         self.process_children(s);
-        assert!(
-            !translations && !s.fixed.is_empty(),
-            "fix_translational_freedom (process_for_compute, 0xac8e20) without fixed neighbours is not in the slice"
-        );
+        self.fix_translational_freedom(s, translations);
+        let _ = self.fix_rotational_freedom(s);
         let scaling_fixed = self.fix_scaling_freedom(s);
         assert!(
             !limited,
@@ -598,7 +596,8 @@ impl<F: Application> System<F> {
     /// `DCM2_geometries_coincident`. If they are not coincident, the result is 1. If they are, the v records decide
     /// (LABEL_6): a d node with constraints (+248) that is not `scale_invariant` (0x401b60) gives 1. The port does
     /// the v records first. If they give 1, the two paths agree, and the port does not need the coincidence. A point
-    /// and then a type above 1 give 1. Three fixed neighbours or more (+80) give 1 at once.
+    /// and then a type above 1 give 1. Three fixed neighbours or more (+80) give 1 at once. With no fixed neighbour,
+    /// the original goes to LABEL_6 at once (measured in `k2_over_defined_point`: the distance 13 gives 1).
     ///
     /// For a point and a line, the port asks the coincidence first ([`point_on_curve`], the `DCM2_geometries_coincident`
     /// of 0x5c4ab0 with L at manager globals +88). If they are not coincident, the original goes to LABEL_47 with a
@@ -613,7 +612,7 @@ impl<F: Application> System<F> {
             return true;
         }
         assert!(
-            matches!(kinds[..], [0, 0] | [0, 1] | [1, 0]),
+            matches!(kinds[..], [] | [0, 0] | [0, 1] | [1, 0]),
             "old_fix_scaling_freedom (0xaaea60) with the fixed types {kinds:?} is not in the slice"
         );
         if let [0, 1] | [1, 0] = kinds[..] {
@@ -629,6 +628,10 @@ impl<F: Application> System<F> {
             if !point_on_curve(position, line, self.globals.resolutions.linear) {
                 return true;
             }
+        }
+        // LABEL_6: a subdiagram with no v record (+64) gives 1.
+        if s.v.is_empty() {
+            return true;
         }
         let fixed_by_rows = s.v.iter().any(|r| {
             let d = r.d_node("old_fix_scaling_freedom (0xaaea60)");
@@ -1061,7 +1064,7 @@ mod tests {
         sub.params_374 = true;
         s.collect_members(&mut sub);
         s.estimate_size(&mut sub);
-        sub.re_order_nodes();
+        s.re_order_nodes(&mut sub);
         (s, sub, g, d)
     }
 
@@ -1204,5 +1207,49 @@ mod tests {
         assert_eq!(angle_component(GeometryKind(16)), 1);
         assert_eq!(angle_component(GeometryKind(7)), 2);
         assert_eq!(angle_component(GeometryKind(30)), -1);
+    }
+
+    /// With no fixed neighbour, the v records decide at once. The distance between the two free points has a
+    /// constraint and is not scale invariant, thus the scaling freedom is fixed. Without the constraint, the loop of
+    /// the members runs, which is not in the slice.
+    #[test]
+    fn with_no_fixed_neighbour_the_v_records_fix_the_scaling_freedom() {
+        let (mut s, g) = crate::numeric::order::tests::points(&[[10.0, 0.0], [11.0, 0.0]], &[]);
+        let mut sub = Subdiagram::new(g[0], false);
+        s.collect_members(&mut sub);
+        assert!(sub.fixed.is_empty() && sub.v.len() == 1);
+        assert!(s.old_fix_scaling_freedom(&sub));
+        let d = sub.v[0].d_node("the test");
+        s.d_nodes[d].rows = 0;
+        let members = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| s.old_fix_scaling_freedom(&sub)));
+        assert!(members.is_err());
+        // With no v record, LABEL_6 gives 1 at once.
+        sub.v.clear();
+        assert!(s.old_fix_scaling_freedom(&sub));
+    }
+
+    /// The subdiagram of the points 6 and 5 of `k2_over_defined_point` after `process_for_resolve(false)`, with +374
+    /// set: n = 4, m = 1, s = 4, and no negative column (the values of the original, measured with `gdb`). Each
+    /// member owns its two columns.
+    #[test]
+    fn process_for_resolve_with_no_fixed_neighbour() {
+        let (mut s, g) = crate::numeric::order::tests::points(&[[10.0, 0.0], [11.0, 0.0]], &[]);
+        let mut sub = Subdiagram::new(g[0], false);
+        sub.diagnostic = true;
+        sub.params_374 = true;
+        s.collect_members(&mut sub);
+        s.estimate_size(&mut sub);
+        s.re_order_nodes(&mut sub);
+        assert!(s.process_for_resolve(&mut sub, false));
+        let counts = [sub.n, sub.m, sub.m_156, sub.side, sub.fixed_components, sub.non_rigid];
+        assert_eq!(counts, [4, 1, 1, 4, 0, 0]);
+        assert!(sub.flag_192);
+        for (r, (index, columns)) in sub.g.iter().zip([(1, [0, 1]), (2, [2, 3])]) {
+            assert_eq!((r.index, r.columns.as_slice()), (index, columns.as_slice()));
+            assert_eq!(
+                (r.fixed.as_slice(), r.owned.as_slice()),
+                ([0, 0].as_slice(), [true; 2].as_slice())
+            );
+        }
     }
 }
