@@ -16,6 +16,7 @@ use dcm_frustum::app::Application;
 use super::edit::status_slot;
 use super::nodes::{Bond, DNode, FixedState, GNode};
 use super::{Partition, System};
+use crate::construct::dispatch::GeometrySolver;
 use crate::model::arena::Id;
 use crate::model::kinds::{ConstraintKind, GeometryKind};
 use crate::model::list::{NodeList, move_to_head, move_to_list, nodes_of};
@@ -1249,26 +1250,34 @@ impl<F: Application> System<F> {
     /// `DCM2_g_node::calculate_s_index()` (slot 182, 0x90fa80) for the code 4 and the other codes of the default
     /// path. O(n) in the bonds.
     ///
-    /// A node that is not a geometry gives the case 4 (2.0). `get_active_bonds` collects the active bonds, without
-    /// the types 12, 46, 71, and the type 75 of a circle. Then:
+    /// A node that is not a geometry gives the case 4 (2.0). The stack of [`Self::get_active_bonds`] goes into a
+    /// second stack, from the top. The loop drops the type 12, the type 75 of a circle, and the type 46. A drop of
+    /// the type 12 or of the type 75 sets a flag. Then, with k the count of the second stack:
     ///
-    /// - No bond: the case 4 (2.0).
-    /// - One bond, with g2 globals byte +8 (correct s indices) clear: the case 4 (2.0). This is the case of the
+    /// - k = 0: the case 4 (2.0).
+    /// - k = 1, with g2 globals byte +8 (correct s indices) clear: the case 4 (2.0). This is the case of the
     ///   modes 1, 2, and 3.
+    /// - k = 2: `two_bond_s_index`, the solver of the two bonds.
     ///
-    /// The two cases go through `LABEL_39` (the s index data of the case 4) and `LABEL_40` (decompiled lines 656
-    /// to 664). `LABEL_40` writes the case (+8) and the value (+0) of the result and releases the two bond stacks.
-    /// It does not change the result. The stack of the bonds grows to the front: `src[1]` points to the last bond
-    /// of `get_active_bonds`.
+    /// The cases go through `LABEL_39` (the s index data of the case 4) and `LABEL_40` (decompiled lines 656 to
+    /// 664). `LABEL_40` writes the case (+8) and the value (+0) of the result and releases the two bond stacks. It
+    /// does not change the result.
+    ///
+    /// The bond order (0x90fb7a thru 0x90fc36): the loop takes each bond from the top of the first stack and
+    /// pushes it on the second stack, which grows to the front. Thus the order changes two times. The top of the
+    /// second stack (`*src[1]`) is the first bond that the loop keeps, in the order of the bond list (+168) from the
+    /// head. `src[1] + 8` is the second bond that the loop keeps.
     ///
     /// Measured in the original (`the_plan_of_the_star_and_of_the_chain_in_the_original` of `dcm-oracle`): in the
     /// chain F–P1–P2, P1 with two bonds gets the value 0.042108213082245690 with the case 3.
     ///
     /// # Panics
     ///
-    /// For one bond with correct s indices, and for two or more bonds: the solver needs `load_into_bond` (slot 326,
-    /// 0x682450), `s_index_from_one`, and `s_index_from_two` (open item of task L.6). Also for the codes with their
-    /// own s index (1, 5, 7 to 15, 22 to 31).
+    /// For one bond with correct s indices (`s_index_from_one`, task L.6), for three or more bonds
+    /// (`s_index_from_three` and `point_4ed_case`, task L.6), and for the codes with their own s index (1, 5, 7 to
+    /// 15, 22 to 31, task B.4). For two bonds: a circle node (task G.7), a star d node (task B.4), the correct s
+    /// indices (task K.5), a point with COINCIDENT bonds to a circle and a line (task G.7), and the panics of
+    /// [`GeometrySolver::s_index`].
     #[must_use]
     pub fn calculate_s_index(&self, g: Id<GNode>) -> SIndex {
         let node = &self.g_nodes[g];
@@ -1281,22 +1290,158 @@ impl<F: Application> System<F> {
         if node.geometry.is_not_geometry() {
             return SIndex::new(SIndexCase::LARGE);
         }
-        let circle = is_circle(node.geometry.kind);
-        let bonds: Vec<Id<Bond>> = self
-            .active_bonds(g)
-            .into_iter()
-            .filter(|&h| match self.d_nodes[self.bonds[h].d_node].kind.0 {
-                12 | 46 | 71 => false,
-                75 => !circle,
-                _ => true,
-            })
-            .collect();
-        match bonds.len() {
-            0 => SIndex::new(SIndexCase::LARGE),
-            1 if !self.globals.correct_s_indices_required => SIndex::new(SIndexCase::LARGE),
-            1 => not_in_slice("DCM2_geometry_solver::s_index_from_one", 0x90_fa80, "L.6"),
-            2 => not_in_slice("DCM2_geometry_solver::s_index_from_two", 0x90_fa80, "L.6"),
+        let active = self.get_active_bonds(g);
+        let mut radial = false;
+        let mut stack: Vec<Id<Bond>> = Vec::with_capacity(active.len());
+        for &h in active.iter().rev() {
+            let kind = self.d_nodes[self.bonds[h].d_node].kind.0;
+            let own = self.g_nodes[self.bonds[h].g_node].geometry.kind;
+            match kind {
+                12 => radial = true,
+                75 if is_circle(own) => radial = true,
+                46 => {}
+                // `get_active_bonds` drops the type 71, thus `compute_from_t_value` does not run.
+                _ => stack.push(h),
+            }
+        }
+        // The top of the stack is the last item.
+        match *stack.as_slice() {
+            [] => SIndex::new(SIndexCase::LARGE),
+            [_] if !self.globals.correct_s_indices_required => SIndex::new(SIndexCase::LARGE),
+            [_] => not_in_slice("DCM2_geometry_solver::s_index_from_one", 0x90_fa80, "L.6"),
+            [h2, h1] => self.two_bond_s_index(g, h1, h2, radial),
             _ => not_in_slice("DCM2_geometry_solver::s_index_from_three", 0x90_fa80, "L.6"),
         }
+    }
+
+    /// `DCM2_g_node::get_active_bonds(stack)` (0x905980) for the codes other than 6, 8, and 9. The result is the
+    /// stack: the first item is the bottom, and the last item is the top. O(n) in the active bonds.
+    ///
+    /// The code goes over the first (active count, +16) bonds of the list +168 from the head. It drops a bond whose
+    /// d node has the bit 2 at +296, the types 71 and 46, the second and the next bonds of the type 12, and the bonds
+    /// for which slot 79 (`a_pgm_loop_spoke_d_node`, 0x2874a0) is true. That slot gives `false` for a plain d node.
+    /// The other bonds go on the stack in the order of the list. The mask 1 of +491 (`remove_dangling`) is clear,
+    /// because `resolvable` clears it first.
+    ///
+    /// # Panics
+    ///
+    /// For the codes 6 (`find_external_bonds`, task B.5), 8, and 9 (`get_symmetric_pair_bonds`, task B.4), and for
+    /// the mask 1 of +491 (task K.5).
+    #[must_use]
+    pub fn get_active_bonds(&self, g: Id<GNode>) -> Vec<Id<Bond>> {
+        let node = &self.g_nodes[g];
+        match node.resolvable_type {
+            6 => not_in_slice("find_external_bonds of get_active_bonds", 0x90_5980, "B.5"),
+            8 | 9 => not_in_slice("get_symmetric_pair_bonds of get_active_bonds", 0x90_5980, "B.4"),
+            _ => {}
+        }
+        if node.flags & DANGLING != 0 {
+            not_in_slice("DCM2_g_node::remove_dangling", 0x90_5980, "K.5");
+        }
+        let mut equal_radius = 0;
+        let mut stack = Vec::new();
+        for h in self.active_bonds(g) {
+            let d = &self.d_nodes[self.bonds[h].d_node];
+            if d.flags & D_FLAG_2 != 0 || matches!(d.kind.0, 71 | 46) {
+                continue;
+            }
+            if d.kind.0 == 12 {
+                equal_radius += 1;
+                if equal_radius != 1 {
+                    continue;
+                }
+            }
+            stack.push(h);
+        }
+        stack
+    }
+
+    /// The case 2 of the bond count in `DCM2_g_node::calculate_s_index` (decompiled lines 379 to 655). h1 is the
+    /// top of the stack (`*src[1]`), and h2 is the bond below it. `radial` is the flag of the dropped types 12 and
+    /// 75. O(n) in the bonds.
+    ///
+    /// The steps of the original:
+    ///
+    /// 1. `load_into_bond(b, h, node, true)` (d node slot 326, 0x682450) for h1, then for h2. The node argument
+    ///    changes the bond only for a circle node (decompiled lines 199 to 226 of 0x682450).
+    /// 2. If the d node is not a star node (slot 279, `star_node` 0x269300, `false` for a plain d node) and does not
+    ///    have the type 73: `load_geom(geometry, false)` and `load_geom_f(partner)`, with the geometries of
+    ///    `offset_base` (slot 13 of the node data +120), which is the node itself. The port loads the same
+    ///    geometries again.
+    /// 3. Two `DCM2_copy_geometry` objects. With the correct s indices, `map_set_resolve_bond` (code 6) and
+    ///    `add_support_relationships` use them.
+    /// 4. The solver of the two bonds ([`GeometrySolver::from_two`]). The byte +1657 becomes `code == 1`.
+    /// 5. The test of a point between two perpendicular lines with option 17402 reads slot 286
+    ///    (`directed_support_d_node`, 0x287990) of the two d nodes. That slot gives null for a plain d node, thus the
+    ///    test does not give the case 4.
+    /// 6. Without the correct s indices: a point with two COINCIDENT bonds in one identity class (+144), to a
+    ///    circle and to a line, gives the case 4 if the line holds the concentric point of the circle.
+    /// 7. The byte +1688 is `+144 > 0` of the node (the two bonds have the same node). Measured: each node of the
+    ///    slice has an identity class more than 0 (`the_identity_classes_of_the_slice_models_in_the_original` of
+    ///    `dcm-oracle`). Thus the byte is 1.
+    /// 8. A variable circle with no flag uses the geometry of the node in the solver (task G.7).
+    /// 9. [`GeometrySolver::s_index`] with `true`. In a localised mode, a result that is not the case 4 can change
+    ///    with `disconnector_s_index` (task K.5).
+    ///
+    /// # Panics
+    ///
+    /// For a circle node (the circle form of `load_into_bond` and `set_geometry`, task G.7), for the star d nodes
+    /// (task B.4), for the correct s indices (task K.5), for a point with COINCIDENT bonds to a circle and a line
+    /// (`concentric_point` and `all_coincident_to`, task G.7), and for the panics of [`GeometrySolver::s_index`].
+    fn two_bond_s_index(&self, g: Id<GNode>, h1: Id<Bond>, h2: Id<Bond>, radial: bool) -> SIndex {
+        let _ = radial;
+        let node = &self.g_nodes[g];
+        if is_circle(node.geometry.kind) {
+            not_in_slice(
+                "the circle node of load_into_bond (0x682450) and set_geometry in calculate_s_index",
+                0x90_fa80,
+                "G.7",
+            );
+        }
+        if self.globals.correct_s_indices_required {
+            // `DCM2_idimension_system::correct_s_indices_required` (0x635ab0) is also true for the manager globals
+            // byte +251, a partition +3280, the modes 4 and 5, and `solving_for_foa`. The slice has none of them.
+            not_in_slice(
+                "map_set_resolve_bond, add_support_relationships, and the correct s indices of calculate_s_index",
+                0x90_4cf0,
+                "K.5",
+            );
+        }
+        let mut bonds = [h1, h2].map(|h| self.load_into_bond(h, true).0);
+        for (b, h) in bonds.iter_mut().zip([h1, h2]) {
+            let kind = self.d_nodes[self.bonds[h].d_node].kind.0;
+            if matches!(kind, 40..=42 | 47 | 48 | 64 | 65) {
+                not_in_slice(
+                    "the star d nodes of calculate_s_index (star_node, slot 279)",
+                    0x90_fa80,
+                    "B.4",
+                );
+            }
+            if kind != 73 {
+                b.load_geom(self.bond_geometry(self.bonds[h].g_node), false);
+                b.load_geom_f(self.bond_geometry(self.other_node(h)));
+            }
+        }
+        let [b1, b2] = bonds;
+        let code = node.resolvable_type;
+        let mut solver = GeometrySolver::from_two(b1, b2);
+        solver.translate_only = code == 1;
+        let coincident = |h: Id<Bond>| self.d_nodes[self.bonds[h].d_node].kind == ConstraintKind::COINCIDENT;
+        if node.geometry.kind == GeometryKind::POINT && coincident(h1) && coincident(h2) {
+            let (k1, k2) = (
+                self.g_nodes[self.other_node(h1)].geometry.kind,
+                self.g_nodes[self.other_node(h2)].geometry.kind,
+            );
+            let line = GeometryKind::LINE;
+            if (is_circle(k1) && k2 == line) || (is_circle(k2) && k1 == line) {
+                not_in_slice(
+                    "concentric_point and all_coincident_to of calculate_s_index",
+                    0x90_fa80,
+                    "G.7",
+                );
+            }
+        }
+        solver.same_identity_class = true;
+        solver.s_index(true)
     }
 }

@@ -874,3 +874,42 @@ fn the_classes_of_the_slice_models_in_the_original() {
         assert_eq!(rows, expected, "{name}");
     }
 }
+
+/// The identity classes (the dword +144) of each geometry of the slice models in the original, in the order of the
+/// scenario ids. `DCM2_idimension_system::prune_identity` (0x632cd0) gives each point, line, and circle a class
+/// more than 0. Thus the byte +1688 of the solver of `DCM2_g_node::calculate_s_index` (0x90fa80), which tests
+/// `+144 > 0` of the node, is 1 in the slice.
+#[test]
+fn the_identity_classes_of_the_slice_models_in_the_original() {
+    let Some((oracle, _)) = functions() else {
+        return;
+    };
+    let models: [(&str, &[i32]); 7] = [
+        ("r5_chain", &[1, 3, 2]),
+        ("r5_star", &[1, 2, 3]),
+        ("o4_point_line_distance", &[1, 3, 2]),
+        ("r5b_free_partners", &[2, 1, 3]),
+        ("r5_point_two_distances", &[2, 1, 3]),
+        ("r5_line_angle_distance", &[2, 1, 3]),
+        ("o4_rectangle", &[1, 6, 8, 7, 5, 3, 2, 4]),
+    ];
+    for (name, expected) in models {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("scenarios")
+            .join(format!("{name}.json"));
+        let s = Scenario::read(&path).expect("read the scenario");
+        let ids: Vec<u32> = s.geometry.iter().map(|g| g.id).collect();
+        let (_, classes) = Runner::original(&oracle)
+            .run_with(&s, |hook| {
+                ids.iter()
+                    .map(|&id| {
+                        let g = hook.node(id).expect("a node of the scenario").cast::<u8>();
+                        // SAFETY: the node is an active g node of the run, and +144 is a dword.
+                        unsafe { g.add(144).cast::<i32>().read() }
+                    })
+                    .collect::<Vec<i32>>()
+            })
+            .expect("run the scenario");
+        assert_eq!(classes, expected, "{name}");
+    }
+}

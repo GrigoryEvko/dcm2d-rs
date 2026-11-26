@@ -86,6 +86,16 @@ const KNOWN_DIFFERENCES: &[(&str, usize, &str)] = &[
         65,
         "the erased_node callbacks of DCM_delete_dimension_system (task S.5)",
     ),
+    (
+        "r5b_free_partners",
+        49,
+        "the erased_node callbacks of DCM_delete_dimension_system (task S.5)",
+    ),
+    (
+        "r5b_free_partners_with_queries",
+        61,
+        "the erased_node callbacks of DCM_delete_dimension_system (task S.5)",
+    ),
 ];
 
 /// Play a scenario on the port, compare the log with the record, and panic with the first difference.

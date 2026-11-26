@@ -888,8 +888,11 @@ mod tests {
         assert!(m.plan());
     }
 
+    /// The chain of `r5_chain`: F (1) fixed, DISTANCE 2.0 F–P1 and P1–P2. The test
+    /// `the_plan_of_the_star_and_of_the_chain_in_the_original` of `dcm-oracle` measures the s index of P1 (the
+    /// case 3 with 0.04210821308224569) and of P2 (the case 4 with 2.0), and the resolve order P2, P1, F.
     #[test]
-    fn the_chain_gives_the_levels_2_and_3_and_stops_at_the_s_index_of_two_bonds() {
+    fn the_chain_gives_the_s_index_of_two_bonds_and_the_resolve_order_of_the_original() {
         for swapped in [false, true] {
             let (f, p1, p2) = (point(1, 0.0, 0.0), point(2, 1.5, 0.2), point(3, 3.2, 0.5));
             let geometry = if swapped { [f, p2, p1] } else { [f, p1, p2] };
@@ -907,10 +910,18 @@ mod tests {
                 (2.0, SIndexCase::LARGE)
             );
             assert_ne!(m.s.g_nodes[p2].flags & super::super::resolve::S_INDEX_SET, 0);
-            let stop = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| m.plan()));
-            let message = stop.expect_err("the s index of two bonds is open");
-            let text = message.downcast_ref::<String>().cloned().unwrap_or_default();
-            assert!(text.contains("s_index_from_two"), "{text}");
+            // P1 has two bonds: the solver of two bonds gives the bits of the original.
+            m.s.set_s_index(p1);
+            let s = (m.s.g_nodes[p1].s_index.to_bits(), m.s.g_nodes[p1].s_index_case);
+            assert_eq!(
+                s,
+                (0.042_108_213_082_245_69_f64.to_bits(), SIndexCase::VALUE),
+                "swapped: {swapped}"
+            );
+            assert!(m.plan());
+            assert_eq!(m.resolve_order(), [3, 2, 1], "swapped: {swapped}");
+            let sequences: Vec<i32> = [3, 2, 1].iter().map(|a| m.s.g_nodes[m.ids[a]].sequence).collect();
+            assert_eq!(sequences, [1, 2, 3]);
         }
     }
 
