@@ -260,14 +260,15 @@ impl<F: Application> System<F> {
     }
 
     /// `DCM2_h_node::would_be_to_circle_centre(h, a1)` (0x61dd10): `a1` is a circle, and the node of `h` is an alias
-    /// point, or `DCM2_d_node::to_circle_centre` (slot 209, 0x400d40) of the d node gives `true`. That function
-    /// gives `true` for a CONCENTRIC bond to a circle. The types 40 to 64 use a table (task B.4).
+    /// point ([`Self::a_alias_point`]), or `DCM2_d_node::to_circle_centre` (slot 209, 0x400d40) of the d node gives
+    /// `true`. That function gives `true` for a CONCENTRIC bond to a circle. The types 40 to 64 use a table (task
+    /// B.4).
     fn would_be_to_circle_centre(&self, h: Id<Bond>, a1: Id<GNode>) -> bool {
         if !is_circle(self.geometry(a1).kind) {
             return false;
         }
         let own = self.bonds[h].g_node;
-        if self.geometry(own).kind.class_alias() == GeometryKind::POINT {
+        if self.a_alias_point(own) {
             return true;
         }
         let d = self.bonds[h].d_node;
@@ -276,6 +277,28 @@ impl<F: Application> System<F> {
             40..=64 => not_in_slice("DCM2_d_node::to_circle_centre of a star type", 0x40_0d40, "B.4"),
             _ => false,
         }
+    }
+
+    /// `DCM2_g_node::a_alias_point()` (0x5e6860): `true` for a point (type 0). A circle (type 2 or 12) is an alias
+    /// point if its freedoms (+136) are less than 0, if the freedoms minus `n_internal_constraints` (slot 200) are not
+    /// 3, or if its fixed state (+140, an unsigned compare) is 1 or less. The other types give `false`. O(1).
+    ///
+    /// Thus a circle with a fixed radius, or a fixed or frozen circle, is an alias point, but a variable circle is not.
+    #[must_use]
+    pub fn a_alias_point(&self, g: Id<GNode>) -> bool {
+        let kind = self.geometry(g).kind;
+        if kind == GeometryKind::POINT {
+            return true;
+        }
+        if !is_circle(kind) {
+            return false;
+        }
+        let node = &self.g_nodes[g];
+        // The original reads +136 as a signed dword: a value of more than `i32::MAX` is less than 0 there.
+        let freedoms = i32::try_from(node.freedoms).unwrap_or(-1);
+        freedoms < 0
+            || freedoms - self.n_internal_constraints(g) != 3
+            || u32::try_from(node.fixed.0).is_ok_and(|fixed| fixed <= 1)
     }
 
     /// `DCM2_g_node::a_variable_circle()` (0x5e67d0, notes section 115.3): a circle with 3 freedoms, no radius
