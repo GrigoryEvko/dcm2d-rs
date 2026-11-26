@@ -553,6 +553,10 @@ impl<F: Application> System<F> {
         self.bulk(fixed, unknown);
         self.drop_list(fixed);
         self.drop_list(temp);
+        // `DCM2_g_node_list::reset_int` of the unknown list before `release_ints` (the decompiled line 286).
+        for g in nodes_of(&self.g_nodes, &self.g_lists, unknown) {
+            self.g_nodes[g].number = 0;
+        }
     }
 
     /// `DCM2_between_fixed::add_set_equal_radii(L)` (0x257fa0) with no set: L becomes [the other nodes] ++ [the

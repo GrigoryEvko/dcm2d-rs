@@ -135,6 +135,7 @@ port_tests!(
     k3b_radius_partitions,
     k3b_shared_fixed_line,
     k3b_tangent_circles,
+    k3c_between_fixed_line,
     k3c_erase_shared_group,
     k3c_join_shared_line,
     k5_comsol_drag_no_abort,
@@ -243,6 +244,7 @@ fn the_scenarios_with_a_part_child_differ_only_in_the_line_reads() {
         "k3b_shared_fixed_line",
         "k3c_join_shared_line",
         "k3c_erase_shared_group",
+        "k3c_between_fixed_line",
         "r5b_comsol_statuses_mode",
     ] {
         for queries in [false, true] {

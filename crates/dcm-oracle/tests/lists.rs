@@ -263,6 +263,9 @@ const PRE_RESOLVE: [Step; 3] = [Step::Partition, Step::Prepare(6), Step::Prepare
 /// The first steps of the first solve of a new partition, through `pre_process_constraints`.
 const PRE_PROCESS: [Step; 3] = [Step::Partition, Step::Prepare(6), Step::PreProcessConstraints];
 
+/// Only `partition()` of the first solve.
+const PARTITION: [Step; 1] = [Step::Partition];
+
 /// Probe the solve that is the step `solve - 1` of a scenario on the two libraries with `steps`. If the last step is
 /// `resolve_geometries`, make sure that the last lists of each probe agree with the lists after the public call.
 /// Return the first points where the libraries are different.
@@ -353,6 +356,7 @@ const CASES: &[Case] = &[
     ("k3b_tangent_circles", 4, &PRE_RESOLVE, [None, None]),
     ("k3b_shared_fixed_line", 3, &RE_EVALUATE, [None, None]),
     ("k3c_join_shared_line", 9, &RE_EVALUATE, [None, None]),
+    ("k3c_between_fixed_line", 5, &PARTITION, [None, None]),
     ("o4_angle_lines", 4, &PRE_RESOLVE, [None, None]),
     ("o4_angle_lines", 4, &PRE_PROCESS, [None, None]),
     ("n3_angle_lines_numerical", 4, &PRE_RESOLVE, [None, None]),

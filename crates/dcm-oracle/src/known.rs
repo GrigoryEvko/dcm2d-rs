@@ -35,6 +35,8 @@ pub const KNOWN_DIFFERENCES: &[(&str, usize, &str)] = &[
     ("k3b_shared_fixed_line_with_queries", 42, "K.3"),
     ("r5b_comsol_statuses_mode", 58, "K.3"),
     ("r5b_comsol_statuses_mode_with_queries", 64, "K.3"),
+    ("k3c_between_fixed_line", 64, "K.3"),
+    ("k3c_between_fixed_line_with_queries", 72, "K.3"),
     ("k3c_erase_shared_group", 34, "K.3"),
     ("k3c_erase_shared_group_with_queries", 42, "K.3"),
     ("k3c_join_shared_line", 34, "K.3"),

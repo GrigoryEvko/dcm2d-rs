@@ -652,11 +652,12 @@ fn the_between_fixed_d_nodes_have_the_order_of_the_calls() {
 }
 
 #[test]
-fn a_fixed_line_with_a_between_fixed_bond_to_a_later_group_gets_no_part_child() {
+fn a_fixed_line_with_a_between_fixed_bond_to_a_later_group_gets_a_part_child() {
     // The fixed point 2 is on the fixed line 1, and the fixed circle 3 is far away. The free points 7 and 6 make
     // the groups 1 and 2. The free point 5 reaches the line in group 3, and the free point 4 reaches the point 2 in
-    // group 4. `add_equivalents_to_sets` leaves the counter 3 in the point 2, and the test of `partition_nodes`
-    // (0x6ab700) compares the numbers. Thus the line gets no part child. Not measured.
+    // group 4. `add_equivalents_to_sets` writes 0 into each number at its end, thus the point 2 has the number 0 in
+    // the test of group 3, and the child of the line goes to group 3. The fill of group 4 then goes through the
+    // between-fixed bond to the line. Measured: the lists probe of `k3c_between_fixed_line`.
     let mut app = TestApp::default();
     app.shapes.insert(1, Shape::Line([0.0, 0.0], [1.0, 0.0]));
     app.shapes.insert(2, Shape::Point([3.0, 0.0]));
@@ -676,8 +677,11 @@ fn a_fixed_line_with_a_between_fixed_bond_to_a_later_group_gets_no_part_child() 
         s.fix(f);
     }
     s.partition();
-    assert!(s.g_nodes[g[0]].part_children.is_empty());
-    assert_eq!(layout(&s), [vec![7], vec![6], vec![1, 5], vec![2, 4], vec![3]]);
+    assert_eq!(s.g_nodes[g[0]].part_children.len(), 1);
+    // The child has the application pointer 1 of the line.
+    assert_eq!(layout(&s), [vec![7], vec![6], vec![1, 5], vec![1, 2, 4], vec![3]]);
+    // Each number is 0 again after `move_partitioned`.
+    assert!(s.g_nodes.iter().all(|(_, node)| node.number == 0));
 }
 
 #[test]
