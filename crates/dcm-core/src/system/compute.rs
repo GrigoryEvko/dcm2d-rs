@@ -1055,12 +1055,9 @@ impl<F: Application> System<F> {
     ///
     /// A success calls slot 80 and then the abort test: an abort makes the result `false`. A failure tries the last
     /// chance (with an abort test first) when bit 20 of +488 is clear. Then a status-only call writes `UNDER_DEF`,
-    /// the jiggled pass writes `NOT_CONSISTENT_UNKNOWN`, and the normal pass calls `set_uncomputed_statuses`.
-    /// `rigid_scalable_conic_status_correction` (slot 105, 0x283440) of a plain node has no body.
-    ///
-    /// # Panics
-    ///
-    /// For a failure in the normal pass: `set_uncomputed_statuses` (0x931150) comes with task S.3.
+    /// the jiggled pass writes `NOT_CONSISTENT_UNKNOWN`, and the normal pass calls `set_uncomputed_statuses` with the
+    /// partition byte +2786 (the decompiled line 92). `rigid_scalable_conic_status_correction` (slot 105, 0x283440) of a plain node
+    /// has no body.
     pub fn compute_node(
         &mut self,
         p: Id<Partition>,
@@ -1097,7 +1094,8 @@ impl<F: Application> System<F> {
         if status_only {
             self.set_g_status(g, UNDER_DEF);
         } else if normal {
-            not_ported("DCM2_g_node::set_uncomputed_statuses", 0x93_1150, "S.3");
+            let last = self.partitions[p].jiggle_mode;
+            self.set_uncomputed_statuses(g, last);
         } else {
             self.set_g_status(g, NOT_CONSISTENT_UNKNOWN);
         }

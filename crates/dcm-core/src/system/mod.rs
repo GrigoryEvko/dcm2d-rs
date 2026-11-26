@@ -13,6 +13,7 @@ pub mod compute;
 pub mod delete;
 pub mod dimension_edit;
 pub mod edit;
+pub mod failure;
 pub mod g2;
 pub mod jiggle;
 pub mod manager;
