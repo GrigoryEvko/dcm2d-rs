@@ -110,6 +110,10 @@ mod names {
     pub const CIRCLE_ROOT: &str = "_ZNK19DCM2_dimension_data20measured_circle_rootEP13DCM2_geometryS1_b";
     /// `DCM2_dm_measured_radius(DCM2_dimension_type, double*, DCM2_geometry*)`
     pub const MEASURED_RADIUS: &str = "_Z23DCM2_dm_measured_radius19DCM2_dimension_typePdP13DCM2_geometry";
+    /// `DCM2_r_node::residual(DCM2_subdiagram*)`
+    pub const R_RESIDUAL: &str = "_ZN11DCM2_r_node8residualEP15DCM2_subdiagram";
+    /// `DCM2_g_node::dcm_order_criterion_calc(DCM2_node*)`
+    pub const G_CRITERION: &str = "_ZN11DCM2_g_node24dcm_order_criterion_calcEP9DCM2_node";
 }
 
 /// The kind of a geometry of the lab, with its values.
@@ -207,6 +211,10 @@ pub struct MeasureFunctions {
     circle_root: unsafe extern "C" fn(*mut u8, *mut u8, *mut u8, bool) -> c_int,
     /// [`names::MEASURED_RADIUS`]
     measured_radius: unsafe extern "C" fn(c_int, *mut f64, *mut u8) -> u8,
+    /// [`names::R_RESIDUAL`]
+    r_residual: unsafe extern "C" fn(*mut c_void, *mut u8) -> f64,
+    /// [`names::G_CRITERION`]
+    g_criterion: unsafe extern "C" fn(*mut c_void, *mut c_void) -> c_int,
 }
 
 impl MeasureFunctions {
@@ -243,6 +251,8 @@ impl MeasureFunctions {
                 normalise: l.function(names::NORMALISE)?,
                 circle_root: l.function(names::CIRCLE_ROOT)?,
                 measured_radius: l.function(names::MEASURED_RADIUS)?,
+                r_residual: l.function(names::R_RESIDUAL)?,
+                g_criterion: l.function(names::G_CRITERION)?,
             })
         }
     }
@@ -270,16 +280,66 @@ impl Geometry {
         self.memory.as_mut_ptr()
     }
 
+    /// Return the view of the object.
+    #[must_use]
+    pub fn view(&self) -> GeometryView<'_> {
+        GeometryView {
+            object: self.memory.as_ptr(),
+            _owner: std::marker::PhantomData,
+        }
+    }
+
+    /// Return `value(true)` (slot 169). Refer to [`GeometryView::value`].
+    #[must_use]
+    pub fn value(&self) -> [f64; 2] {
+        self.view().value()
+    }
+
+    /// Return `line_base_point(true)` (slot 51).
+    #[must_use]
+    pub fn line_base_point(&self) -> [f64; 2] {
+        self.view().line_base_point()
+    }
+
+    /// Return `line_direction(true, true)` (slot 52).
+    #[must_use]
+    pub fn line_direction(&self) -> [f64; 2] {
+        self.view().line_direction()
+    }
+
+    /// Return `circle_radius(true)` (slot 54).
+    #[must_use]
+    pub fn circle_radius(&self) -> f64 {
+        self.view().circle_radius()
+    }
+
+    /// Return the type at +24.
+    #[must_use]
+    pub fn kind(&self) -> i32 {
+        self.view().kind()
+    }
+}
+
+/// A geometry of the original that a lab object or an active node holds: the methods that read its values.
+#[derive(Clone, Copy, Debug)]
+pub struct GeometryView<'a> {
+    /// The object
+    object: *const u8,
+    /// The owner of the object
+    _owner: std::marker::PhantomData<&'a ()>,
+}
+
+impl GeometryView<'_> {
     /// Return the virtual function of slot `slot`.
     ///
     /// # Safety
     ///
     /// `F` must be the signature of the slot.
     unsafe fn slot<F: Copy>(&self, slot: usize) -> F {
-        // SAFETY: a constructor wrote the vtable pointer at +0, and the vtable of each class has more than 169
-        // slots. The caller gives the signature.
+        // SAFETY: a constructor wrote the vtable pointer at +0, and the vtable of each geometry class has more than
+        // 169 slots. The caller gives the signature.
         unsafe {
-            let vtable = self.memory.as_ptr().cast::<*const usize>().read();
+            let vtable = self.object.cast::<*const usize>().read();
             std::mem::transmute_copy(&vtable.add(slot).read())
         }
     }
@@ -290,7 +350,7 @@ impl Geometry {
     pub fn value(&self) -> [f64; 2] {
         let mut out = [0.0; 2];
         // SAFETY: slot 169 is `value(bool) const` with a result pointer.
-        unsafe { self.slot::<VectorSlot>(169)(&raw mut out, self.memory.as_ptr(), 1) };
+        unsafe { self.slot::<VectorSlot>(169)(&raw mut out, self.object, 1) };
         out
     }
 
@@ -299,7 +359,7 @@ impl Geometry {
     pub fn line_base_point(&self) -> [f64; 2] {
         let mut out = [0.0; 2];
         // SAFETY: slot 51 is `line_base_point(bool) const` with a result pointer.
-        unsafe { self.slot::<VectorSlot>(51)(&raw mut out, self.memory.as_ptr(), 1) };
+        unsafe { self.slot::<VectorSlot>(51)(&raw mut out, self.object, 1) };
         out
     }
 
@@ -308,7 +368,7 @@ impl Geometry {
     pub fn line_direction(&self) -> [f64; 2] {
         let mut out = [0.0; 2];
         // SAFETY: slot 52 is `line_direction(bool, bool) const` with a result pointer.
-        unsafe { self.slot::<DirectionSlot>(52)(&raw mut out, self.memory.as_ptr(), 1, 1) };
+        unsafe { self.slot::<DirectionSlot>(52)(&raw mut out, self.object, 1, 1) };
         out
     }
 
@@ -316,14 +376,130 @@ impl Geometry {
     #[must_use]
     pub fn circle_radius(&self) -> f64 {
         // SAFETY: slot 54 is `circle_radius(bool) const`.
-        unsafe { self.slot::<DoubleSlot>(54)(self.memory.as_ptr(), 1) }
+        unsafe { self.slot::<DoubleSlot>(54)(self.object, 1) }
     }
 
     /// Return the type at +24.
     #[must_use]
     pub fn kind(&self) -> i32 {
         // SAFETY: the base constructor wrote the type at +24.
-        unsafe { self.memory.as_ptr().add(24).cast::<c_int>().read() }
+        unsafe { self.object.add(24).cast::<c_int>().read() }
+    }
+
+    /// Return the type bit at +28.
+    #[must_use]
+    pub fn type_bit(&self) -> u32 {
+        // SAFETY: the base constructor wrote the type bit at +28.
+        unsafe { self.object.add(28).cast::<u32>().read() }
+    }
+}
+
+/// The facts of a g node that the order criterion reads (notes section 103).
+#[derive(Clone, Copy, Debug)]
+pub struct GNodeFacts<'a> {
+    /// The fixed state (+140): 0 fixed, 1 frozen, 2 free
+    pub fixed_state: i32,
+    /// The count at +20 of the bond list (+168)
+    pub bond_count: i32,
+    /// The count at +20 of the list at +176, or `None` for a null list
+    pub second_bond_count: Option<i32>,
+    /// `true` if slot 310 gives a variable node
+    pub variable: bool,
+    /// The geometry (+208)
+    pub geometry: GeometryView<'a>,
+}
+
+/// Read the facts of a g node.
+///
+/// # Safety
+///
+/// `g` must be an active g node of the original. The facts stay correct while the node does not change.
+#[must_use]
+pub unsafe fn g_node_facts<'a>(g: *mut c_void) -> GNodeFacts<'a> {
+    let base = g.cast::<u8>();
+    // SAFETY: the offsets are members of a g node (0x5f49b0 reads them), and slot 310 is a predicate with no
+    // argument.
+    unsafe {
+        let list_count = |at: usize| {
+            let list = base.add(at).cast::<*const u8>().read();
+            (!list.is_null()).then(|| list.add(20).cast::<c_int>().read())
+        };
+        let vtable = base.cast::<*const usize>().read();
+        let variable: unsafe extern "C" fn(*mut c_void) -> *mut c_void = std::mem::transmute(vtable.add(310).read());
+        GNodeFacts {
+            fixed_state: base.add(140).cast::<c_int>().read(),
+            bond_count: list_count(168).unwrap_or_default(),
+            second_bond_count: list_count(176),
+            variable: !variable(g).is_null(),
+            geometry: GeometryView {
+                object: base.add(208).cast::<*const u8>().read(),
+                _owner: std::marker::PhantomData,
+            },
+        }
+    }
+}
+
+/// The parts of an r node that its residual reads.
+#[derive(Clone, Copy, Debug)]
+pub struct RNodeParts<'a> {
+    /// The type (+236)
+    pub kind: i32,
+    /// The fields of its dimension data (slot 40)
+    pub data: DataFields,
+    /// The g node of its bond (+120, then +8, then +24)
+    pub g_node: *mut c_void,
+    /// The index of the g node in a subdiagram (g node +296, then +60), or `None` for a null record
+    pub solver_index: Option<i32>,
+    /// The geometry of the g node
+    pub geometry: GeometryView<'a>,
+    /// The address in slot 84 (+672) of the vtable. `residual(subdiagram)` (0x93ff90) uses its own code only if the
+    /// slot holds `DCM2_r_node::residual(double*, DCM2_subdiagram*)` (0x93f930).
+    pub residual_slot: usize,
+}
+
+/// Read the parts of an r node.
+///
+/// # Safety
+///
+/// `r` must be an active r node of the original with one bond.
+#[must_use]
+pub unsafe fn r_node_parts<'a>(r: *mut c_void) -> RNodeParts<'a> {
+    let base = r.cast::<u8>();
+    // SAFETY: the offsets are the reads of `DCM2_r_node::residual` (0x93ff90) and `use_gnode` (0xab0460). Slot 40
+    // gives the dimension data (`effective_value`, 0x93e070).
+    unsafe {
+        let vtable = base.cast::<*const usize>().read();
+        let data_of: unsafe extern "C" fn(*mut c_void) -> *const u8 = std::mem::transmute(vtable.add(40).read());
+        let data = data_of(r);
+        let bonds = base.add(120).cast::<*const u8>().read();
+        let g_node = bonds
+            .add(8)
+            .cast::<*const u8>()
+            .read()
+            .add(24)
+            .cast::<*mut c_void>()
+            .read();
+        let record = g_node.cast::<u8>().add(296).cast::<*const u8>().read();
+        RNodeParts {
+            kind: base.add(236).cast::<c_int>().read(),
+            data: DataFields {
+                kind: data.add(8).cast::<c_int>().read(),
+                value: data.add(48).cast::<f64>().read(),
+                roots: [
+                    data.add(100).cast::<c_int>().read(),
+                    data.add(104).cast::<c_int>().read(),
+                ],
+                offset: data.add(112).cast::<f64>().read(),
+                flags: data.add(120).cast::<u32>().read(),
+            },
+            g_node,
+            solver_index: (!record.is_null()).then(|| record.add(60).cast::<c_int>().read()),
+            geometry: GeometryView {
+                object: g_node.cast::<u8>().add(208).cast::<*const u8>().read(),
+                _owner: std::marker::PhantomData,
+            },
+            residual_slot: vtable.add(84).read(),
+        }
     }
 }
 
@@ -378,7 +554,7 @@ impl Numeric {
     #[must_use]
     pub fn written(&self) -> Written {
         // SAFETY: the two vectors of the object have their size at +92 and +108, and their data at +96 and +112.
-        // The functions of the original keep the data pointer valid for the size.
+        // The functions of the original keep the data pointer correct for the size.
         unsafe {
             let base = self.memory.as_ptr();
             let read = |size_at: usize, data_at: usize| {
@@ -707,6 +883,52 @@ impl MeasureLab {
         // SAFETY: the function writes the measure and calls one method of the geometry, or no method.
         let valid = unsafe { (self.functions.measured_radius)(kind, &raw mut m, g.as_mut_ptr()) };
         (valid != 0, m)
+    }
+
+    /// `DCM2_r_node::residual(subdiagram)` with a zero subdiagram that has the angle scale at +400.
+    ///
+    /// For the types 3, 10, 11, 35, and 39, the original calls `use_gnode` (0xab0460), which reads the solver record
+    /// of the g node (+296, then +60). A g node before its first solve has no record. Then the lab gives the g node a
+    /// zero record during the call, thus `use_gnode` gives the node itself, and the lab sets the null pointer again
+    /// after the call. A record with an index that is not 0 makes `use_gnode` read the subdiagram, thus the function
+    /// returns `None` with no call.
+    ///
+    /// # Safety
+    ///
+    /// `r` must be an active r node of the original with one bond, which the caller does not use during the call.
+    #[must_use]
+    pub unsafe fn r_node_residual(&self, r: *mut c_void, angle_scale: f64) -> Option<f64> {
+        let mut subdiagram = Memory::boxed();
+        subdiagram.0[400..408].copy_from_slice(&angle_scale.to_ne_bytes());
+        let mut record = Memory::boxed();
+        // SAFETY: the r node is active (the caller makes sure), thus its g node and the member +296 are active. The
+        // zero record has more than 64 bytes, and the function reads only its +60. The pointer goes back after the
+        // call. The function reads only +400 of the subdiagram for these g nodes.
+        unsafe {
+            let parts = r_node_parts(r);
+            if parts.solver_index.is_some_and(|index| index != 0) {
+                return None;
+            }
+            let member = parts.g_node.cast::<u8>().add(296).cast::<*mut u8>();
+            let saved = member.read();
+            if saved.is_null() {
+                member.write(record.as_mut_ptr());
+            }
+            let residual = (self.functions.r_residual)(r, subdiagram.as_mut_ptr());
+            member.write(saved);
+            Some(residual)
+        }
+    }
+
+    /// `DCM2_g_node::dcm_order_criterion_calc(b)` on `a`.
+    ///
+    /// # Safety
+    ///
+    /// `a` and `b` must be active g nodes of the original.
+    #[must_use]
+    pub unsafe fn g_node_criterion(&self, a: *mut c_void, b: *mut c_void) -> i32 {
+        // SAFETY: as the caller makes sure.
+        unsafe { (self.functions.g_criterion)(a, b) }
     }
 }
 

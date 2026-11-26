@@ -62,6 +62,17 @@ impl<'a> Runner<'a> {
     /// If the scenario is not correct, if a different run is active on this thread, or if the library
     /// gives no dimension system.
     pub fn run(&self, scenario: &Scenario) -> Result<Log, Error> {
+        self.run_with(scenario, |_| ()).map(|(log, ())| log)
+    }
+
+    /// Play `scenario` as [`Runner::run`] does, and call `hook` after the last step, before
+    /// `DCM_delete_dimension_system`. The session is active during the hook, thus a callback that the hook causes
+    /// goes into the log.
+    ///
+    /// # Errors
+    ///
+    /// As [`Runner::run`].
+    pub fn run_with<R>(&self, scenario: &Scenario, hook: impl FnOnce(&Hook) -> R) -> Result<(Log, R), Error> {
         let model = Model::from_scenario(scenario)?;
         validate_steps(scenario, &model)?;
         let (mut table, registered) = frustum::table(&scenario.callbacks)?;
@@ -82,6 +93,21 @@ impl<'a> Runner<'a> {
         for step in &scenario.steps {
             play.step(step)?;
         }
+        let answer = hook(&Hook {
+            ds,
+            nodes: play
+                .nodes
+                .iter()
+                .map(|(&id, &node)| {
+                    let raw: *mut c_void = match node {
+                        NodePtr::G(g) => g.cast(),
+                        NodePtr::D(d) => d.cast(),
+                        NodePtr::R(r) => r.cast(),
+                    };
+                    (id, raw)
+                })
+                .collect(),
+        });
         let delete = self.api.delete_dimension_system;
         play.call("DCM_delete_dimension_system", Vec::new(), || {
             // SAFETY: `ds` is an active system, and the runner does not use it after this call.
@@ -91,12 +117,37 @@ impl<'a> Runner<'a> {
         let session = active
             .finish()
             .ok_or_else(|| Error::new("the session of the run is missing at the end of the run"))?;
-        Ok(Log {
+        let log = Log {
             scenario: scenario.name.clone(),
             library: self.label.clone(),
             callbacks: registered,
             entries: session.entries,
-        })
+        };
+        Ok((log, answer))
+    }
+}
+
+/// The active system of a run and its nodes, for the hook of [`Runner::run_with`].
+#[derive(Debug)]
+pub struct Hook {
+    /// The system
+    ds: *mut ffi::dimension_system,
+    /// The node of the library of each scenario id: a g node, a d node, or an r node, or null
+    nodes: HashMap<u32, *mut c_void>,
+}
+
+impl Hook {
+    /// Return the system. It stays active until the hook returns.
+    #[must_use]
+    pub const fn ds(&self) -> *mut ffi::dimension_system {
+        self.ds
+    }
+
+    /// Return the node of the library for a scenario id, or `None` if the run did not add the node. The pointer is
+    /// null if the library rejected the node.
+    #[must_use]
+    pub fn node(&self, id: u32) -> Option<*mut c_void> {
+        self.nodes.get(&id).copied()
     }
 }
 

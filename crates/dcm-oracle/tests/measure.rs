@@ -327,7 +327,7 @@ static CIRCLE_KIND: [u8; 1] = [2];
 /// The constraint types that the port documents for points, lines, and circles.
 static KINDS: [i32; 13] = [0, 1, 2, 3, 4, 5, 6, 7, 12, 13, 18, 25, 43];
 
-/// A root: a minimum-distance root, a root with the bit 0x40, a negative value, or any value.
+/// A root: a minimum-distance root, a root with the bit 0x40, a negative value, or a random `int`.
 fn root() -> impl Strategy<Value = i32> + Clone {
     prop_oneof![4 => 0_i32..=9, 3 => 0x40_i32..=0x7F, 1 => -3_i32..0, 1 => any::<i32>()]
 }
@@ -966,13 +966,13 @@ fn half_spaces_agree() {
             let expected = ours.map_or((false, [-7, -7]), |(h1, h2)| {
                 (true, [if w1 { h1 as i32 } else { -7 }, if w2 { h2 as i32 } else { -7 }])
             });
-            tally.add(if ours.is_some() { "written" } else { "refused" });
+            tally.add(if ours.is_some() { "written" } else { "rejected" });
             verdict((theirs != expected).then(|| {
                 format!("half spaces of {r1} {r2} {types:?} want {w1} {w2} fixed {fixed}: original {theirs:?}, port {ours:?}")
             }))
         });
     });
-    tally.report("the half spaces", &[("written", 3_000), ("refused", 1_000)]);
+    tally.report("the half spaces", &[("written", 3_000), ("rejected", 1_000)]);
 }
 
 /// `D3U_normalise` and `normalise` of the port give the same bits.
