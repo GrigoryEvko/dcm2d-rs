@@ -13,6 +13,7 @@ pub mod edit;
 pub mod nodes;
 pub mod order;
 pub mod output;
+pub mod prepare;
 pub mod refresh;
 #[cfg(test)]
 pub(crate) mod test_app;
@@ -49,6 +50,15 @@ pub struct Globals {
     pub linear_accuracy: f64,
     /// The last apply-transforms state of the output (`set_last_apply_transforms`)
     pub last_apply_state: ApplyState,
+    /// The incremental accuracy (g2 globals +96, `set_incremental_accuracy` 0x5a65b0). The partition constructor
+    /// writes the linear accuracy, and `initialise_accuracies` writes `(L/A)·E` or the linear accuracy.
+    pub incremental_accuracy: f64,
+    /// The model box (the `D3U_box2` at g2 globals +16): `initialise_accuracies` fills it.
+    pub model_box: prepare::Box2,
+    /// The byte "use best code" (manager globals +19, `set_use_best_code` 0x5a67f0)
+    pub use_best_code: bool,
+    /// The byte "correct s indices required" (g2 globals +8, `set_correct_s_indices_required` 0x5a6590)
+    pub correct_s_indices_required: bool,
 }
 
 impl Globals {
@@ -68,6 +78,10 @@ impl Globals {
             cache_status: 0,
             linear_accuracy,
             last_apply_state: ApplyState(0),
+            incremental_accuracy: linear_accuracy,
+            model_box: prepare::Box2::UNSET,
+            use_best_code: false,
+            correct_s_indices_required: false,
         }
     }
 }
