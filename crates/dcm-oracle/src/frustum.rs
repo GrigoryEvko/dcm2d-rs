@@ -1610,6 +1610,33 @@ mod tests {
     }
 
     #[test]
+    fn the_multipliers_change_sign_with_the_sequence_of_the_geometries() {
+        let scenario = crate::scenario::Scenario::from_json(
+            r#"{ "name": "t", "callbacks": ["pattern_multiplier", "pattern_2d_multipliers"],
+                "geometry": [ { "id": 1, "point": [0, 0] }, { "id": 2, "point": [1, 0] } ],
+                "patterns": [ { "id": 3, "type": "pattern", "geometry": [1] } ],
+                "dimensions": [ { "id": 4, "type": "DCM_PATTERNED", "geometry": [1, 2, 3], "multipliers": [2] },
+                    { "id": 5, "type": "DCM_PATTERNED_2D", "geometry": [2, 1, 3], "multipliers": [1, -3] } ],
+                "steps": [] }"#,
+        )
+        .unwrap();
+        let active = ActiveSession::start(Session::new(Model::from_scenario(&scenario).unwrap())).unwrap();
+        let p = crate::model::app_pointer;
+        let (mut m1, mut m2) = (0, 0);
+        // SAFETY: the callbacks only read the pointer values and write the two `int` values.
+        let (forward, back) = unsafe {
+            pattern_2d_multipliers(p(5), p(1), p(2), &raw mut m1, &raw mut m2);
+            (
+                pattern_multiplier(p(4), p(1), p(2)),
+                pattern_multiplier(p(4), p(2), p(1)),
+            )
+        };
+        assert_eq!((forward, back, m1, m2), (2, -2, -1, 3));
+        let session = active.finish().unwrap();
+        assert!(!session.entries.iter().any(|entry| matches!(entry, Entry::Error { .. })));
+    }
+
+    #[test]
     fn a_used_address_again_gets_a_new_number() {
         let mut session = Session::new(Model::default());
         let address = std::ptr::without_provenance::<c_void>(0x1000);

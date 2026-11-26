@@ -12,7 +12,8 @@
 //! such a cause.
 //!
 //! The port has no variables, p nodes, or equations (task B.2). The add of each of them records the call of the C
-//! runner and calls the stop function of the core, thus the port stops at that step.
+//! runner and calls the stop function of the core, thus the port stops at that step. The port also has no patterns,
+//! relative transforms, or copies (task B.4), and the add of each of them stops in the same way.
 //!
 //! [`PortApp`] changes its model with each `transform` and `set_radius` callback, as the C callbacks do. Thus a
 //! `snapshot` gives the geometry of the application after the solves of the port.

@@ -582,6 +582,52 @@ mod tests {
     }
 
     #[test]
+    fn a_model_with_patterns_gives_its_add_order_and_keeps_the_relative_transform() {
+        let scenario = Scenario::from_json(
+            r#"{ "name": "t", "callbacks": ["pattern_multiplier"],
+                "geometry": [ { "id": 1, "line": { "point": [0, 0], "direction": [1, 0] } }, { "id": 2, "point": [0, 0] },
+                    { "id": 3, "point": [1, 0] } ],
+                "patterns": [ { "id": 4, "type": "pattern", "geometry": [1], "start": [1.5] },
+                    { "id": 5, "type": "relative_transform", "matrix": [[1, 0, 2], [0, 1, 0], [0, 0, 1]] } ],
+                "dimensions": [ { "id": 6, "type": "DCM_PATTERNED", "geometry": [2, 3, 4], "multipliers": [2] } ],
+                "steps": [] }"#,
+        )
+        .unwrap();
+        let mut model = Model::from_scenario(&scenario).unwrap();
+        assert_eq!(model.add_order(), vec![1, 2, 3, 4, 5, 6]);
+        assert_eq!(model.dimension(6).unwrap().multipliers, vec![2]);
+        assert_eq!(model.pattern(4).unwrap().start, vec![1.5]);
+        assert_eq!(model.pattern(5).unwrap().matrix.unwrap()[2], 2.0);
+        let m = [1.0, 0.0, 3.0, 0.0, 1.0, 4.0, 0.0, 0.0, 1.0];
+        model.apply_transform(5, &m).unwrap();
+        model.apply_transform(4, &m).unwrap();
+        assert_eq!(model.pattern(5).unwrap().matrix, Some(m));
+        assert_eq!(model.pattern(4).unwrap().matrix, None);
+        assert!(model.pattern(1).is_err());
+    }
+
+    #[test]
+    fn bad_pattern_models_are_errors() {
+        let bad = [
+            // No pattern_multiplier for a patterned dimension.
+            r#"{ "name": "t", "geometry": [ { "id": 1, "point": [0, 0] }, { "id": 2, "point": [1, 0] } ],
+                "patterns": [ { "id": 3, "type": "pattern", "geometry": [1] } ],
+                "dimensions": [ { "id": 4, "type": "DCM_PATTERNED", "geometry": [1, 2, 3] } ], "steps": [] }"#,
+            // A 2D pattern with one geometry.
+            r#"{ "name": "t", "geometry": [ { "id": 1, "point": [0, 0] } ],
+                "patterns": [ { "id": 2, "type": "pattern_2d", "geometry": [1] } ], "steps": [] }"#,
+            // A copy of a node that is not a geometry.
+            r#"{ "name": "t", "geometry": [ { "id": 1, "point": [0, 0] } ],
+                "patterns": [ { "id": 2, "type": "relative_transform" }, { "id": 3, "type": "copy", "geometry": [2] } ],
+                "steps": [] }"#,
+        ];
+        for text in bad {
+            let scenario = Scenario::from_json(text).unwrap();
+            assert!(Model::from_scenario(&scenario).is_err(), "{text}");
+        }
+    }
+
+    #[test]
     fn bad_equation_models_are_errors() {
         let bad = [
             r#"{ "name": "t", "geometry": [ { "id": 1, "point": [0, 0] } ],
