@@ -32,6 +32,7 @@ use crate::construct::geometry::{BondGeometry, ViewContext};
 use crate::measure::residual::d_node_effective_value;
 use crate::measure::roots::CircleRoot;
 use crate::model::arena::Id;
+use crate::model::geometry::GeometryValue;
 use crate::model::kinds::{ConstraintKind, GeometryKind};
 use crate::model::list::nodes_of;
 use crate::model::status::TStatus;
@@ -202,11 +203,22 @@ impl<F: Application> System<F> {
     /// If the geometry has no cached value and no answers of the application.
     pub(crate) fn bond_geometry(&self, g: Id<GNode>) -> BondGeometry {
         let geometry = self.geometry(g);
+        // A pattern geometry has no cache: its value and its axis are the fields +392 and +408 of `DCM2_pattern`.
+        let pattern = geometry.pattern.map(|data| GeometryValue::Pattern {
+            axis: data.axis,
+            value: data.value,
+            sense: if geometry.kind == GeometryKind::CIRCULAR_PATTERN {
+                data.int_424
+            } else {
+                1
+            },
+        });
         BondGeometry {
             kind: geometry.kind,
-            value: self
-                .read_value(g)
-                .expect("a geometry of the compute has a cached value (option 10000)"),
+            value: pattern.unwrap_or_else(|| {
+                self.read_value(g)
+                    .expect("a geometry of the compute has a cached value (option 10000)")
+            }),
             slots: geometry.slots,
             copy: geometry.original.is_some(),
             frustum: geometry.frustum_reads.then_some(geometry.app),
@@ -305,6 +317,9 @@ impl<F: Application> System<F> {
         if self.symmetry_star_of_d(d).is_some() {
             return self.load_symmetry_star_into_bond(h, with_value);
         }
+        if self.pattern_star_of_d(d).is_some() {
+            return self.load_pattern_star_into_bond(h, with_value);
+        }
         self.stop_at_override(d, 326);
         let dn = &self.d_nodes[d];
         let globals = self.bond_globals();
@@ -371,7 +386,11 @@ impl<F: Application> System<F> {
     /// ([`Self::original_data_owner`]).
     pub fn store_bond_roots(&mut self, h: Id<Bond>, b: &BondData) {
         if let Some(data) = b.dimension {
-            let d = self.original_data_owner(self.bonds[h].d_node);
+            let x = self.bonds[h].d_node;
+            // Slot 298 of a pattern d node (0x7be140) gives the data of the PATTERNED d node.
+            let d = self
+                .pattern_star_origin(x)
+                .unwrap_or_else(|| self.original_data_owner(x));
             self.d_nodes[d].data = data;
         }
     }
@@ -423,6 +442,10 @@ impl<F: Application> System<F> {
     pub fn set_root_number(&mut self, d: Id<DNode>) {
         if self.symmetry_star_of_d(d).is_some() {
             self.set_star_root_number(d);
+            return;
+        }
+        if self.pattern_star_of_d(d).is_some() {
+            self.set_pattern_star_root_number(d);
             return;
         }
         if self.star_of_d(d).is_some() {
@@ -1094,8 +1117,8 @@ impl<F: Application> System<F> {
     ///
     /// The steps of the slice:
     ///
-    /// 1. `restore_subgraphs` (slot 187) calls `restore_subgraph` for each support. A d node with no helper object
-    ///    (+288) does nothing.
+    /// 1. If the byte +3 of the arguments (`status_only`) is 0: `restore_subgraphs` (slot 187,
+    ///    [`Self::restore_subgraphs`]). Only an internal equal distance can change a bond there.
     /// 2. A node that is not `RESOLVED`, or with the root −1, gives `true`.
     /// 3. A fixed or frozen node (+140 ≤ 1) does not move. With "use best code", `restore_graph` runs first.
     /// 4. The test of two parallel lines needs `position_only_partner` (slot 59) of the partner to be this node.
@@ -1136,6 +1159,13 @@ impl<F: Application> System<F> {
         // Slot 185 of a `DCM2_symmetric_pair` is its own compute (0xae4080).
         if self.g_nodes[g].symmetric_pair.is_some() {
             return self.symmetric_pair_compute(g, args);
+        }
+        // Slot 185 of a pattern node is `DCM2_pattern_node::compute` (0x79def0).
+        if self.g_nodes[g].pattern.is_some() {
+            return self.pattern_node_compute(g, args);
+        }
+        if !args.status_only {
+            self.restore_subgraphs(g);
         }
         if self.s_status(g) != RESOLVED || self.g_nodes[g].root_number == -1 {
             return true;

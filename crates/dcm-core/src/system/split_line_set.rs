@@ -210,7 +210,8 @@ impl Split {
     ///
     /// # Panics
     ///
-    /// After these tests: the component of the pair and `make_virtual_pair` (0x9bc300) come with task B.5.
+    /// After these tests: the components of the pair (the rest of 0x9bd1e0, with [`Split::make_virtual_pair`]) come
+    /// with task B.5.
     pub fn line_set_split_articulation_pairs(&mut self, v: VertexId, w: VertexId) {
         if !self.line_set_splittable_geometry(self.vertices[v].g) {
             return;

@@ -19,6 +19,7 @@ pub mod depth;
 pub mod derived;
 pub mod dimension_edit;
 pub mod drag;
+pub mod drag_circle;
 pub mod drag_compute;
 pub mod drag_partner;
 pub mod drag_plan;
@@ -36,11 +37,14 @@ pub mod jiggle;
 pub mod manager;
 pub mod midpoint;
 pub mod multi_add;
+pub mod newton_1d;
+pub mod nl_equation;
 pub mod no_cache;
 pub mod nodes;
 pub mod order;
 pub mod output;
 pub mod partition;
+pub mod pattern_star;
 pub mod patterns;
 pub mod plan;
 pub mod pre_process;
@@ -437,6 +441,10 @@ pub struct System<F> {
     pub patterned: std::collections::HashMap<Id<DNode>, patterns::PatternedD>,
     /// The partition of each e node list: the list +16 of the original, as for [`Self::owner`]
     pub e_owner: std::collections::HashMap<Id<NodeList<e_node::ENode>>, Id<Partition>>,
+    /// The d nodes of the class `DCM2_minimum_d_node` (the vtable 0xDF5210): slot `is_a_minimum` (0x6f2670) gives
+    /// `true` for them. The port keeps the class here, thus the d node has no field for it. An erased node keeps its
+    /// id here, but the generation of the arena gives no other node the same id. Refer to [`drag_circle`].
+    pub minimum_d_nodes: std::collections::HashSet<Id<DNode>>,
 }
 
 impl<F: Application> System<F> {
@@ -495,6 +503,7 @@ impl<F: Application> System<F> {
             dimension_variables: std::collections::HashMap::new(),
             patterned: std::collections::HashMap::new(),
             e_owner: std::collections::HashMap::new(),
+            minimum_d_nodes: std::collections::HashSet::new(),
         }
     }
 }

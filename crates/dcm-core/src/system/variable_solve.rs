@@ -2,8 +2,9 @@
 //! balance, the resolve stage, the compute, and the jiggle.
 //!
 //! A linear equation with one unknown variable is constructive (notes section 47.6): the variable resolves at a level
-//! of the walk, and its compute gets the value from `DCM2_e_node::required_value` (0x45b8f0). The non-linear path
-//! (the 1-D Newton solve) is not in this module: `System::stop_at_equation_solve` stops before it.
+//! of the walk, and its compute gets the value from `DCM2_e_node::required_value` (0x45b8f0). A non-linear equation
+//! with one unknown variable gets the value from the 1-D Newton solve: refer to `super::nl_equation` and
+//! `super::newton_1d`.
 
 use dcm_frustum::app::Application;
 
@@ -123,13 +124,15 @@ impl<F: Application> System<F> {
     /// `set_s_index()` runs ([`Self::public_variable_s_index`]):
     ///
     /// - a linear equation gives 3, a non-linear equation 2, and a linear inequality 2. An e node with the bit 0 of
-    ///   +228 gives 0 (not ported).
+    ///   +228 gives 0. Only `mark_dependents` of the two inequality e nodes (0x65afb0 and 0x65b030) sets this bit, and
+    ///   `DCM2_v_node::initialise` (0xb85c00) clears it. Thus the bit is 0 for the linear and the non-linear equations.
     /// - a d node gives 3, unless the variable is the dependee of the d node, or a type 46 d node shares the end
     ///   (not ported).
     ///
     /// # Panics
     ///
-    /// For a d node at the head of the cf list (the dependee test, task K.6c).
+    /// For a d node at the head of the cf list (the dependee test, task K.6c), and for an inequality e node at the head
+    /// (the bit 0 of +228, task B.2 inequalities).
     pub fn public_variable_mark_resolved(&mut self, v: Id<GNode>) -> i32 {
         if self.public_variable_resolvable(v) == 0 {
             return 0;
@@ -147,6 +150,11 @@ impl<F: Application> System<F> {
             }
             Some(Cf::Equation(e)) => {
                 let kind = self.e_nodes[e].equation.kind;
+                assert!(
+                    !matches!(kind, EType::INEQUALITY | EType::RIGID_LINEAR_INEQUALITY),
+                    "the bit 0 of +228 of an inequality e node in DCM2_variable_g_node::mark_resolved (0xb7c840) comes \
+                     with task B.2 (inequalities)"
+                );
                 if matches!(kind, EType::LINEAR | EType::RIGID_LINEAR) {
                     3
                 } else {
@@ -168,28 +176,27 @@ impl<F: Application> System<F> {
 
     /// `DCM2_variable_g_node::calculate_s_index()` (slot 182, 0xb7e3f0). O(t).
     ///
-    /// With one active cf node that is an e node, the derivative of the term (`DCM2_cf_node::derivative_value`,
-    /// 0x2d4eb0) gives the result: for a linear equation it is the coefficient (+16, `DCM2_equation_coefficient::value`
-    /// 0x45d470). If the angular resolution (manager globals +96) is not more than |c|, the case is 4. Else the s index
-    /// is `define_from_single_double(0.0)`. Each other case gives the case 4.
+    /// With one active cf node that is an e node, the derivative d of the term ([`Self::cf_derivative_value`]) gives the
+    /// result: for a linear equation it is the coefficient, for a non-linear equation the answer of
+    /// `equation_derivative_value`. If the derivative does not fail and the angular resolution (manager globals +96) is
+    /// not more than |d|, the case is 4. Else the s index is `define_from_single_double(0.0)`. Each other case gives
+    /// the case 4.
     ///
     /// # Panics
     ///
-    /// For a non-linear equation, whose derivative is a callback (task B.2, non-linear equations).
+    /// As [`Self::cf_derivative_value`].
     #[must_use]
     pub fn public_variable_s_index(&self, v: Id<GNode>) -> SIndex {
         let cfs = self.active_cfs(v);
         let [Cf::Equation(e)] = cfs[..] else {
             return SIndex::new(SIndexCase(4));
         };
-        assert!(
-            self.e_nodes[e].equation.kind == EType::LINEAR,
-            "the derivative of a non-linear term (0x2d4eb0) comes with task B.2 (non-linear equations)"
-        );
         // `solving_for_foa` is false: the g2 globals byte +104 is 0.
         let resolution = self.globals.resolutions.angular;
-        let c = self.term_of(e, v).value;
-        if crate::branch::jbe(resolution, c.abs()) {
+        if self
+            .cf_derivative_value(e, v)
+            .is_some_and(|d| crate::branch::jbe(resolution, d.abs()))
+        {
             return SIndex::new(SIndexCase(4));
         }
         let mut s = SIndex::new(SIndexCase(4));
@@ -202,16 +209,17 @@ impl<F: Application> System<F> {
     /// 1. `resolve_common` (0x902ef0): the head of R, the next sequence number, and the status 11.
     /// 2. For each active cf node, from the head (the count is read again after each node):
     ///    - a d node: slot 56 (`make_readout`) and slot 85 (`move_supports`) of the d node (not ported).
-    ///    - an e node: a non-linear equation calls `set_undo_for_dynamic` (not ported). Then for each term of the e
-    ///      node, the newest first: the term of the variable gives the e node the status 11 (slot 29). Each other
-    ///      term becomes passive (`DCM2_ap_node::passify`), and its variable gets `move_now_resolvable_to_unknown_list`
-    ///      (slot 177). A dimension variable that is not resolved then gets slot 85 of its d node (not ported).
+    ///    - an e node: an equation that is not linear (slot 154) calls `set_undo_for_dynamic(0, 0, 1)` (0xb7be10), which
+    ///      clears the byte +128 of the scalar freedom. Then for each term of the e node, the newest first: the term of
+    ///      the variable gives the e node the status 11 (slot 29). Each other term becomes passive
+    ///      (`DCM2_ap_node::passify`), and its g node gets `move_now_resolvable_to_unknown_list` (slot 177). A
+    ///      dimension variable that is not resolved then gets slot 85 of its d node (not ported).
     /// 3. Slot 176 (`DCM2_g_node::move_supports`): slot 6 of the node data on U.
     ///
     /// # Panics
     ///
-    /// For the paths that are not ported: a d node at the head of the cf list, a non-linear equation, and the d node
-    /// of an other variable that is not resolved (task K.6c).
+    /// For the paths that are not ported: a d node at the head of the cf list, and the d node of an other variable
+    /// that is not resolved (task K.6c).
     pub fn public_variable_resolve(&mut self, p: Id<Partition>, v: Id<GNode>, unknown: Id<NodeList<GNode>>) -> bool {
         self.chain_resolve_common(p, v);
         let mut i = 0;
@@ -219,10 +227,10 @@ impl<F: Application> System<F> {
             let Cf::Equation(e) = cf else {
                 panic!("make_readout of the d node in DCM2_variable_g_node::resolve (0xb7cbf0) comes with task K.6c");
             };
-            assert!(
-                self.e_nodes[e].equation.kind == EType::LINEAR,
-                "set_undo_for_dynamic of a non-linear equation (0xb7cbf0) comes with task B.2 (non-linear equations)"
-            );
+            if !matches!(self.e_nodes[e].equation.kind, EType::LINEAR | EType::RIGID_LINEAR) {
+                // Slot 75 (`set_undo_for_dynamic(0, 0, 1)`, 0xb7be10): the byte +128 of the scalar freedom.
+                self.public_variable_mut(v).undo_for_dynamic = false;
+            }
             for index in 0..self.e_nodes[e].terms.len() {
                 let other = self.e_nodes[e].terms[index].variable;
                 if other == v {
@@ -231,6 +239,9 @@ impl<F: Application> System<F> {
                 }
                 self.e_nodes[e].terms[index].passive = true;
                 self.move_now_resolvable_to_unknown_list(p, other, unknown);
+                if !self.is_public_variable(other) {
+                    continue;
+                }
                 if let Some(VNode::D(d)) = self.public_variable(other).dimension {
                     assert!(
                         self.d_status(d) == RESOLVED,
@@ -305,31 +316,28 @@ impl<F: Application> System<F> {
         self.e_nodes[e].s_status[k] = status;
     }
 
-    /// `DCM2_e_node::required_value(cf, &value)` (slot 94, 0x45b8f0) for a linear equation: the value of the variable
-    /// `v` that gives the residual 0. The result is `None` if the coefficient of `v` is 0.0. O(t).
+    /// `DCM2_e_node::required_value(cf, &value)` (slot 94, 0x45b8f0): the value of the variable `v` that gives the
+    /// residual 0. The result is `None` for a failure. O(t) for a linear equation, O(k) in the iterations of the solve
+    /// for a non-linear equation.
     ///
-    /// With c the coefficient of `v`: r = −(k + offset), then r = r − x_j·c_j for each other term, the newest first,
-    /// then the value r / c. The constant (`DCM2_linear_equation::value`, 0x45c860) is +40 plus +24, because the
-    /// manager globals byte +146 is 0. Each coefficient is the cached value (+16, 0x45d460).
-    ///
-    /// # Panics
-    ///
-    /// For a non-linear equation (`nl_required_value`, 0x45b7d0, task B.2).
-    #[must_use]
-    pub fn required_value(&self, e: Id<ENode>, v: Id<GNode>) -> Option<f64> {
+    /// An equation that is not a linear expression (slot 155) gives [`Self::nl_required_value`]. For a linear equation,
+    /// with c the coefficient of `v`: the result is `None` if c is 0.0. Else r = −(k + offset), then r = r − x_j·c_j for
+    /// each other term, the newest first, then the value r / c. The constant (`DCM2_linear_equation::value`, 0x45c860)
+    /// is +40 plus +24, because the manager globals byte +146 is 0. Each coefficient is the cached value (+16,
+    /// 0x45d460).
+    pub fn required_value(&mut self, e: Id<ENode>, v: Id<GNode>) -> Option<f64> {
         let node = &self.e_nodes[e];
-        assert!(
-            matches!(node.equation.kind, EType::LINEAR | EType::RIGID_LINEAR),
-            "DCM2_e_node::nl_required_value (0x45b7d0) comes with task B.2 (non-linear equations)"
-        );
+        if node.equation.kind == EType::NON_LINEAR {
+            return self.nl_required_value(e, v);
+        }
         let c = self.term_of(e, v).value;
         if c == 0.0 {
             return None;
         }
         let mut r = -(node.equation.constant + node.equation.offset);
-        let k = self.globals.apply_state.slot();
+        let state = self.globals.apply_state;
         for term in node.terms.iter().filter(|term| term.variable != v) {
-            let x = self.public_variable(term.variable).state_values[k];
+            let x = self.public_variable(term.variable).value_in(state);
             r -= x * term.value;
         }
         Some(r / c)
@@ -361,7 +369,7 @@ impl<F: Application> System<F> {
             self.g_nodes[v].t_status[k] = TStatus::Failed;
             return false;
         }
-        let old = self.public_variable(v).state_values[k];
+        let old = self.public_variable(v).value_in(self.globals.apply_state);
         let value = match (cfs.first(), self.public_variable(v).dimension) {
             (Some(&Cf::Equation(e)), _) => {
                 assert!(
@@ -390,14 +398,14 @@ impl<F: Application> System<F> {
 
     /// `DCM2_variable_g_node::set_value(value, a2, a3)` (slot 369, 0xb7d820). O(1).
     ///
-    /// The variable gets the value (`DCM2_scalar_freedom::set_value`, the port keeps one value). A dimension variable
-    /// then writes the value, or its negative for a distance with the start sign 1, two times into the dimension data
-    /// of its d node (slot 117 of `variable_v` and of the d node of the cf node).
+    /// The scalar freedom gets the value in the present state
+    /// ([`super::variables::PublicVariable::set_value_in`]). A dimension variable then writes the value, or its
+    /// negative for a distance with the start sign 1, two times into the dimension data of its d node (slot 117 of
+    /// `variable_v` and of the d node of the cf node).
     pub fn public_variable_set_value(&mut self, v: Id<GNode>, value: f64) {
-        let k = self.globals.apply_state.slot();
+        let state = self.globals.apply_state;
         let data = self.public_variable_mut(v);
-        data.value = value;
-        data.state_values[k] = value;
+        data.set_value_in(state, value);
         let Some(VNode::D(d)) = data.dimension else {
             return;
         };
@@ -407,14 +415,27 @@ impl<F: Application> System<F> {
         self.d_nodes[d].data.set_value(signed);
     }
 
-    /// `DCM2_variable_g_node::reset_geometry_for_compute()` (0xb7e280), and `initialise_for_resolve` of a variable:
-    /// the value of the last write goes into the slot of the present state (`set_value`), and the t status becomes 2.
-    /// O(1).
+    /// `DCM2_variable_g_node::reset_geometry_for_compute()` (0xb7e280): slot 29 of the scalar freedom
+    /// (`reset_for_compute`, 0x599f50, with the g2 globals byte +136), then `set_value(0, 1, value(1))` with the value
+    /// of the present state, then the t status 2. O(1).
     pub(crate) fn reset_public_variable_for_compute(&mut self, v: Id<GNode>) {
-        let value = self.public_variable(v).value;
+        let (state, undone) = (self.globals.apply_state, self.globals.prepare_undone);
+        let data = self.public_variable_mut(v);
+        data.reset_for_compute(state, undone);
+        let value = data.value_in(state);
         self.public_variable_set_value(v, value);
-        let k = self.globals.apply_state.slot();
-        self.g_nodes[v].t_status[k] = TStatus::Exact;
+        self.g_nodes[v].t_status[state.slot()] = TStatus::Exact;
+    }
+
+    /// `DCM2_variable_g_node::initialise_for_resolve(a1)` (slot 239, 0xb7e220): slot 24 of the scalar freedom
+    /// (`initialise_for_resolve`, 0x599450: the transforms become 0), then `set_value(0, 1, value(1))` with the value of
+    /// the present state. O(1).
+    pub(crate) fn public_variable_initialise_for_resolve(&mut self, v: Id<GNode>) {
+        let state = self.globals.apply_state;
+        let data = self.public_variable_mut(v);
+        data.initialise_transforms();
+        let value = data.value_in(state);
+        self.public_variable_set_value(v, value);
     }
 
     /// `DCM2_variable_g_node::set_solved_status(f, at)` (slot 102, 0xb4bb30): the internal status 12 if the value of
@@ -430,10 +451,7 @@ impl<F: Application> System<F> {
         at: crate::model::view::ApplyState,
     ) {
         let data = self.public_variable(v);
-        let (now, then) = (
-            data.state_values[self.globals.apply_state.slot()],
-            data.state_values[at.slot()],
-        );
+        let (now, then) = (data.value_in(self.globals.apply_state), data.value_in(at));
         let node = &self.g_nodes[v];
         let t_at = if at.0 == 0 {
             TStatus::Exact
@@ -467,7 +485,7 @@ impl<F: Application> System<F> {
         let factor = jiggler.factor();
         let t = generator.make_transform1(d3u::geom::Vec2::new(0.0, 0.0), factor);
         jiggler.inc_jiggle_factor();
-        let value = self.public_variable(v).value;
+        let value = self.public_variable(v).value_in(self.globals.apply_state);
         self.public_variable_set_value(v, value + t.tx);
         true
     }
@@ -642,7 +660,8 @@ mod tests {
         assert_eq!(s.public_variable_mark_resolved(v2), 3);
         assert_eq!(s.g_nodes[v2].resolvable_type, 4);
         assert_eq!(s.public_variable_s_index(v2).case, SIndexCase(4));
-        // The required value of v2 from e4 with v3 = 3.
+        // The required value of v2 from e4 with v3 = 3 in the state 4 (a write in the state 0 changes nothing).
+        s.globals.apply_state = crate::model::view::ApplyState(4);
         s.public_variable_set_value(v3, 3.0);
         assert_eq!(s.required_value(e4, v2), Some(6.0));
         s.e_nodes[e4].terms[1].value = 0.0;
@@ -660,9 +679,13 @@ mod tests {
         };
         assert_eq!(s.d_nodes[d].data.value(), 3.5);
         let data = s.public_variable(v3);
-        let slot = crate::model::view::ApplyState(5).slot();
-        assert_eq!((data.value, data.state_values[slot]), (3.5, 3.5));
-        assert_eq!(data.state_values[crate::model::view::ApplyState(0).slot()], 5.0);
+        // The state 5 composes slot 2 with slot 1: the transform of slot 2 is (3.5 − 5) − 0.
+        assert_eq!(data.value_in(crate::model::view::ApplyState(5)), 3.5);
+        assert_eq!(
+            (data.transforms[2], data.transform_in(crate::model::view::ApplyState(5))),
+            (-1.5, -1.5)
+        );
+        assert_eq!(data.value_in(crate::model::view::ApplyState(0)), 5.0);
         // The status test compares the value of the present state with the value of the state `at`.
         s.globals.apply_state = crate::model::view::ApplyState(0);
         s.public_variable_set_solved_status(v3, false, crate::model::view::ApplyState(5));
@@ -724,20 +747,46 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "the derivative of a non-linear term (0x2d4eb0)")]
-    fn the_s_index_of_a_non_linear_term_stops() {
+    fn the_resets_of_a_variable_the_linear_residual_and_the_thresholds_of_a_distance_variable() {
+        let (mut s, [v2, v3], [_, e7]) = linear_two_variables();
+        let state = crate::model::view::ApplyState(4);
+        s.globals.apply_state = state;
+        s.public_variable_set_value(v3, 3.5);
+        // The linear residual of e7 (v3 − 3) is (k + offset) + x·c.
+        assert_eq!(s.e_residual(e7), (true, 0.5));
+        // A distance variable has the linear thresholds, a free variable the angular ones.
+        let r = s.globals.resolutions;
+        assert_eq!(s.cf_thresholds(v3), (r.linear, s.globals.linear_accuracy));
+        assert_eq!(s.cf_thresholds(v2), (r.angular, r.relative));
+        // The reset for a compute in the state 4 with the byte +128 set: slot 1 gets −t (t = 3.5 − 5), and slot 0
+        // becomes 0. Thus the read gives 5 − t (0x59a045 thru 0x59a009).
+        s.public_variable_mut(v3).undo_for_dynamic = true;
+        s.reset_public_variable_for_compute(v3);
+        assert_eq!(s.variable_value(v3), 6.5);
+        assert_eq!(s.g_nodes[v3].t_status[state.slot()], TStatus::Exact);
+        // The initialise for the resolve clears the transforms, then writes the value of the state.
+        s.public_variable_set_value(v3, 4.0);
+        s.public_variable_initialise_for_resolve(v3);
+        assert_eq!(s.public_variable(v3).transforms, [0.0; 5]);
+        assert_eq!(s.variable_value(v3), 5.0);
+    }
+
+    #[test]
+    #[should_panic(expected = "the bit 0 of +228 of an inequality e node")]
+    fn mark_resolved_stops_at_an_inequality_at_the_head() {
         let (mut s, [v2, _], [e4, _]) = linear_two_variables();
-        s.e_nodes[e4].equation.kind = EType::NON_LINEAR;
-        let _ = s.public_variable_s_index(v2);
+        s.e_nodes[e4].equation.kind = EType::INEQUALITY;
+        let _ = s.public_variable_mark_resolved(v2);
     }
 
     #[test]
     fn the_jiggle_moves_a_free_variable_and_not_a_fixed_one() {
         let (mut s, [v2, _], _) = linear_two_variables();
         let mut jiggler = Jiggler::new(10);
-        let before = s.public_variable(v2).value;
+        s.globals.apply_state = crate::model::view::ApplyState(5);
+        let before = s.variable_value(v2);
         assert!(s.public_variable_jiggle(v2, &mut jiggler, 1.0, true));
-        assert_ne!(s.public_variable(v2).value, before);
+        assert_ne!(s.variable_value(v2), before);
         s.g_nodes[v2].fixed = FixedState::FIXED;
         assert!(!s.public_variable_jiggle(v2, &mut jiggler, 1.0, true));
     }

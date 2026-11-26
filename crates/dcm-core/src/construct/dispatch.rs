@@ -308,7 +308,10 @@ impl GeometrySolver {
                 1..=3 => not_ported("DCM2_t_pa_pa", 0x78_cc60, "G.7"),
                 _ => TStatus::Failed,
             },
-            449 | 451 => not_ported("DCM2_t_l_pa_a", 0x78_ab30, "G.7"),
+            // A linear pattern and a line: `DCM2_t_l_pa_a` (0x78ab30) calls `globals_seed`, then `DCM2_t_l_l_a(b, t,
+            // null)`.
+            449 => t_l_l_a(b, t, None),
+            451 => not_ported("DCM2_t_l_pa_a of a linear pattern and a curve", 0x78_ab30, "G.7"),
             464 => not_ported("DCM2_t_make_identical of two linear patterns", 0xb2_1190, "B.4"),
             _ => TStatus::Failed,
         }

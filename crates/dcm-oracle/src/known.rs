@@ -32,7 +32,24 @@
 /// (`next_idim_sys`, 0x6ac520). Each `add_v_to_e` merges the partition of the equation and of the variable (0x68fbd0),
 /// and the merge into main puts the nodes at the tail of each list of main. Then `partition()` keeps the sequence
 /// (`DCM2_e_node_list::move_partitioned`, 0x72f570). Thus the first equation is first.
-pub const KNOWN_DIFFERENCES: &[(&str, usize, &str)] = &[];
+///
+/// Task B.4 part m added the two rows of `p4_circular_pattern`. After `DCM_erase_r` of the step, the second solve has
+/// no r node for the pattern node. The original then finds the value of the pattern from the positions of the points
+/// (`DCM2_circular_pattern_node::initialise_value`, slot 373 at 0x7a3fe0, from `initialise_after_constraints`, slot
+/// 197). Thus the point does not move, and the pattern node gets `g_status(10, 11)` and the under-defined bit 512. The
+/// port has no `initialise_value`: the value stays 0, and the point moves.
+pub const KNOWN_DIFFERENCES: &[(&str, usize, &str)] = &[
+    (
+        "p4_circular_pattern",
+        701,
+        "B.4: the initialise_value of a circular pattern node with no step (0x7a3fe0)",
+    ),
+    (
+        "p4_circular_pattern_with_queries",
+        703,
+        "B.4: the initialise_value of a circular pattern node with no step (0x7a3fe0)",
+    ),
+];
 
 /// The number of registration entries in a log of the C library: the call `DCM_register_frustum_functions` and its
 /// return. The log of the core does not have them.

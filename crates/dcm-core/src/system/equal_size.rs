@@ -16,6 +16,7 @@
 
 use dcm_frustum::app::Application;
 
+use super::equal_distance::EqualLink;
 use super::nodes::{DNode, GNode};
 use super::resolve::RESOLVED;
 use super::{Partition, System};
@@ -24,6 +25,8 @@ use crate::model::arena::Id;
 use crate::model::kinds::{ConstraintKind, GeometryKind};
 use crate::model::list::NodeList;
 
+/// Bit 0 of d +296: an identity bond.
+const D_IDENTITY: u32 = 1;
 /// The resolvable type that `mark_resolved` of an equal size writes into +288 for a chain of equal distances.
 const CHAIN_TYPE: i32 = 26;
 /// The status that `DCM2_equal_scalar::compute` (0x4826d0) writes after the compute of a resolved equal size.
@@ -430,6 +433,194 @@ impl<F: Application> System<F> {
     fn equal_ends_of(&self, d: Id<DNode>) -> [Id<GNode>; 2] {
         self.d_nodes[d].bonds.map(|h| self.bonds[h].g_node)
     }
+
+    /// `DCM2_equal_size::defining()` (0x487770): the defining hes node of the equal size `g`, as its d node
+    /// (`DCM2_hes_node::dimension_node`, 0x486490), or `None`. O(h + b) in the hes nodes and the bonds of `g`.
+    ///
+    /// `DCM2_equal_size_util` (0x486770) stacks `g` and its identicals (`stack_all_identicals`). An equal size gives
+    /// no defining hes node if one of these conditions is true:
+    ///
+    /// - The root (`root_number`) is −1.
+    /// - Slot 94 (`unmovable`) is true.
+    /// - The radius bond list (+176) has an active bond.
+    /// - The hes list (+528) has an active hes node.
+    /// - The array +536 does not have exactly one hes node.
+    ///
+    /// Else the hes node of the array +536 is the result.
+    ///
+    /// # Panics
+    ///
+    /// For an equal size with identicals, and for an equal size with no array +536 (the original then reads the tail
+    /// of the hes list): task B.4.
+    #[must_use]
+    pub fn equal_size_defining(&self, g: Id<GNode>) -> Option<Id<DNode>> {
+        let identical = self
+            .active_bonds(g)
+            .iter()
+            .any(|&h| self.d_nodes[self.bonds[h].d_node].flags & D_IDENTITY != 0);
+        assert!(
+            !identical,
+            "DCM2_equal_size_util (0x486770) of an equal size with identicals comes with task B.4"
+        );
+        let node = &self.g_nodes[g];
+        let radius = node.radius_bonds.is_some() && node.radius_bond_counts.0[0] > 0;
+        let es = self.equal_size(g);
+        if node.root_number == -1 || self.unmovable(g) || radius || es.active != 0 {
+            return None;
+        }
+        let Some(array) = es.defining.as_ref() else {
+            panic!("DCM2_equal_size::defining (0x487770) with no array +536 comes with task B.4");
+        };
+        match array[..] {
+            [x] => Some(x),
+            _ => None,
+        }
+    }
+
+    /// The d node of the hes node before the hes node of `x` in the circular hes list (+528) of the equal size `g`:
+    /// the hes node +24. `DCM2_node::move_to_tail` (0x7307d0) uses +16 as the next node and +24 as the previous node.
+    /// For the head, the previous node is the tail. O(h) in the hes nodes.
+    ///
+    /// # Panics
+    ///
+    /// If `x` has no hes node in the list.
+    fn hes_before(&self, g: Id<GNode>, x: Id<DNode>) -> Id<DNode> {
+        let hes = &self.equal_size(g).hes;
+        let k = hes
+            .iter()
+            .position(|&y| y == x)
+            .expect("the defining hes node is in the hes list");
+        hes[(k + hes.len() - 1) % hes.len()]
+    }
+
+    /// The equal size of a d node with a helper object (+288): the equal distance handler of an internal distance.
+    /// `None` for a d node with no helper object. O(1).
+    ///
+    /// # Panics
+    ///
+    /// For an EQUAL_DISTANCE d node: the port does not read its +288 (task B.4).
+    fn helper_equal_size(&self, d: Id<DNode>) -> Option<Id<GNode>> {
+        match self.d_nodes[d].equal {
+            None => None,
+            Some(EqualLink::Handler { size, .. }) => Some(size),
+            Some(EqualLink::Owner { .. }) => {
+                panic!(
+                    "the helper object (+288) of an EQUAL_DISTANCE d node in a transient bond slot comes with task B.4"
+                )
+            }
+        }
+    }
+
+    /// `DCM2_d_node::make_active()` (slot 53, 0x3ff160) of an internal distance: the first bond (+120) and then its
+    /// pair (h +64) become active ([`Self::activate_bond`]). O(1).
+    fn make_active_internal(&mut self, d: Id<DNode>) {
+        let h1 = self.d_nodes[d].bonds[0];
+        self.activate_bond(h1);
+        let h2 = self.bonds[h1].pair.expect("a bond of a d node has a pair");
+        self.activate_bond(h2);
+    }
+
+    /// `DCM2_d_node::restore_subgraph()` (slot 62, 0x402820). O(h + b) in the hes nodes and the bonds of the equal
+    /// size.
+    ///
+    /// A d node with a helper object (+288) gets its equal size (slot 77) and the defining hes node X of that size
+    /// ([`Self::equal_size_defining`]). If the hes node before X in the circular hes list (+24 of X) is the hes node
+    /// of `d`, slot 53 (`make_active`) of the d node of X runs. Each other d node does not change.
+    ///
+    /// Measured in `b4_comsol`: the compute of the point 4 restores the internal distance (1, 4). The defining hes
+    /// node is that of the internal distance (1, 2), thus the two bonds of the internal distance (1, 2) become active
+    /// at the head of the bond lists of the points 1 and 2.
+    pub fn restore_subgraph(&mut self, d: Id<DNode>) {
+        let Some(size) = self.helper_equal_size(d) else {
+            return;
+        };
+        let Some(x) = self.equal_size_defining(size) else {
+            return;
+        };
+        if self.hes_before(size, x) == d {
+            self.make_active_internal(x);
+        }
+    }
+
+    /// `DCM2_d_node::passify_transient_bonds()` (slot 271, 0x400d80). O(h + b) in the hes nodes and the bonds of the
+    /// equal size.
+    ///
+    /// If `d` has a helper object (+288) and its hes node is the defining hes node of its equal size, the first bond
+    /// (+120) and then its pair become passive ([`Self::passify_bond`]). Each other d node does not change.
+    pub fn d_passify_transient_bonds(&mut self, d: Id<DNode>) {
+        let Some(size) = self.helper_equal_size(d) else {
+            return;
+        };
+        if self.equal_size_defining(size) != Some(d) {
+            return;
+        }
+        let h1 = self.d_nodes[d].bonds[0];
+        self.passify_bond(h1);
+        let h2 = self.bonds[h1].pair.expect("a bond of a d node has a pair");
+        self.passify_bond(h2);
+    }
+
+    /// `DCM2_d_node::activate_transient_bonds()` (slot 272, 0x4027a0). O(h + b) in the hes nodes and the bonds of the
+    /// equal size.
+    ///
+    /// If `d` has a helper object (+288) and its hes node is the defining hes node of its equal size, slot 53
+    /// (`make_active`) of `d` runs. Each other d node does not change.
+    pub fn d_activate_transient_bonds(&mut self, d: Id<DNode>) {
+        let Some(size) = self.helper_equal_size(d) else {
+            return;
+        };
+        if self.equal_size_defining(size) == Some(d) {
+            self.make_active_internal(d);
+        }
+    }
+
+    /// `DCM2_g_node::restore_subgraphs()` (slot 187, 0x8fc7c0), which `DCM2_g_node::compute` (0x8fdd60) calls first
+    /// if the byte +3 of its arguments is 0. O(b · (h + b)) in the bonds of `g` and of the equal sizes.
+    ///
+    /// The walk starts at the head of the bond list of `g`. Each bond gives its d node to [`Self::restore_subgraph`].
+    /// Then the walk goes to the next bond. The walk stops after k bonds, with k the active count (+16), which the
+    /// original reads again after each bond.
+    ///
+    /// # Panics
+    ///
+    /// If the list has fewer bonds than its active count.
+    pub fn restore_subgraphs(&mut self, g: Id<GNode>) {
+        let list = self.g_nodes[g].bonds;
+        let mut h = self.bond_lists[list].head();
+        let mut i = 0;
+        while i < self.g_nodes[g].bond_counts.0[0] {
+            let cur = h.expect("the bond list has its active bonds");
+            self.restore_subgraph(self.bonds[cur].d_node);
+            h = self.bonds[cur].links.next();
+            i += 1;
+        }
+    }
+
+    /// The walk of `DCM2_g_node::passify_transient_bonds()` (slot 213, 0x5f0f30) and `activate_transient_bonds()`
+    /// (slot 214, 0x5f0f80): the active bonds of `g` from the head, with the active count read one time. The next
+    /// bond is read before the slot of the d node runs. O(b) in the bonds of `g`.
+    fn transient_walk(&mut self, g: Id<GNode>, slot: fn(&mut Self, Id<DNode>)) {
+        let list = self.g_nodes[g].bonds;
+        let mut h = self.bond_lists[list].head();
+        for _ in 0..self.g_nodes[g].bond_counts.0[0] {
+            let cur = h.expect("the bond list has its active bonds");
+            h = self.bonds[cur].links.next();
+            slot(self, self.bonds[cur].d_node);
+        }
+    }
+
+    /// `DCM2_g_node::passify_transient_bonds()` (slot 213, 0x5f0f30): slot 271 ([`Self::d_passify_transient_bonds`])
+    /// of the d node of each active bond of `g`. O(b · (h + b)) in the bonds of `g` and of the equal sizes.
+    pub fn g_passify_transient_bonds(&mut self, g: Id<GNode>) {
+        self.transient_walk(g, Self::d_passify_transient_bonds);
+    }
+
+    /// `DCM2_g_node::activate_transient_bonds()` (slot 214, 0x5f0f80): slot 272
+    /// ([`Self::d_activate_transient_bonds`]) of the d node of each active bond of `g`. O(b · (h + b)) in the bonds of
+    /// `g` and of the equal sizes.
+    pub fn g_activate_transient_bonds(&mut self, g: Id<GNode>) {
+        self.transient_walk(g, Self::d_activate_transient_bonds);
+    }
 }
 
 #[cfg(test)]
@@ -592,6 +783,122 @@ mod tests {
         let (mut s, _, _, d) = prepared();
         s.d_nodes[d].data.help_points = [true, false];
         s.equal_distance_reset_for_compute(d);
+    }
+
+    /// The model after the resolve of the equal size: the array +536 holds the first internal distance, whose two
+    /// bonds are passive. The hes list is [second, first], and the root of the equal size is 0.
+    fn resolved() -> (System<TestApp>, Id<GNode>, [Id<DNode>; 2]) {
+        let (mut s, size, internal, _) = prepared();
+        let main = s.main;
+        s.equal_d_resolved(internal[1]);
+        let unknown = s.partitions[main].unknown;
+        s.move_equal_v_dependent(main, internal[1], unknown);
+        s.g_nodes[size].root_number = 0;
+        (s, size, internal)
+    }
+
+    /// The passive states of the two bonds of a d node.
+    fn passive(s: &System<TestApp>, d: Id<DNode>) -> [bool; 2] {
+        s.d_nodes[d].bonds.map(|h| s.bonds[h].passive)
+    }
+
+    #[test]
+    fn the_defining_hes_node_needs_a_root_and_no_active_hes_node() {
+        let (mut s, size, internal) = resolved();
+        assert_eq!(s.equal_size(size).hes, vec![internal[1], internal[0]]);
+        assert_eq!(s.equal_size_defining(size), Some(internal[0]));
+        s.g_nodes[size].root_number = -1;
+        assert_eq!(s.equal_size_defining(size), None, "the root -1");
+        s.g_nodes[size].root_number = 0;
+        s.equal_size_mut_for_resolve(size).active = 1;
+        assert_eq!(s.equal_size_defining(size), None, "an active hes node");
+        s.equal_size_mut_for_resolve(size).active = 0;
+        s.equal_size_mut_for_resolve(size).defining = Some(internal.to_vec());
+        assert_eq!(s.equal_size_defining(size), None, "two hes nodes in the array +536");
+    }
+
+    #[test]
+    #[should_panic(expected = "DCM2_equal_size::defining (0x487770) with no array +536")]
+    fn the_defining_hes_node_stops_with_no_array() {
+        let (mut s, size, _) = resolved();
+        s.equal_size_mut_for_resolve(size).defining = None;
+        let _ = s.equal_size_defining(size);
+    }
+
+    #[test]
+    fn the_restore_of_the_hes_node_before_the_defining_one_activates_the_defining_bonds() {
+        let (mut s, _, internal) = resolved();
+        assert_eq!(passive(&s, internal[0]), [true, true]);
+        s.restore_subgraph(internal[0]);
+        assert_eq!(
+            passive(&s, internal[0]),
+            [true, true],
+            "the defining hes node is not before itself"
+        );
+        s.restore_subgraph(internal[1]);
+        assert_eq!(passive(&s, internal[0]), [false, false]);
+        let h1 = s.d_nodes[internal[0]].bonds[0];
+        let list = s.g_nodes[s.bonds[h1].g_node].bonds;
+        assert_eq!(s.bond_lists[list].head(), Some(h1), "the active bond goes to the head");
+        s.d_passify_transient_bonds(internal[1]);
+        assert_eq!(passive(&s, internal[0]), [false, false], "only the defining d node");
+        s.d_passify_transient_bonds(internal[0]);
+        assert_eq!(passive(&s, internal[0]), [true, true]);
+        s.d_activate_transient_bonds(internal[1]);
+        assert_eq!(passive(&s, internal[0]), [true, true], "only the defining d node");
+        s.d_activate_transient_bonds(internal[0]);
+        assert_eq!(passive(&s, internal[0]), [false, false]);
+    }
+
+    #[test]
+    fn the_walks_of_a_node_follow_only_its_active_bonds() {
+        let (mut s, _, internal) = resolved();
+        let end = s.d_nodes[internal[1]]
+            .bonds
+            .map(|h| s.bonds[h].g_node)
+            .into_iter()
+            .find(|&g| !s.d_nodes[internal[0]].bonds.iter().any(|&h| s.bonds[h].g_node == g))
+            .expect("an end of the second pair only");
+        s.restore_subgraphs(end);
+        assert_eq!(
+            passive(&s, internal[0]),
+            [false, false],
+            "the restore of the second pair"
+        );
+        let first = s.bonds[s.d_nodes[internal[0]].bonds[0]].g_node;
+        s.g_passify_transient_bonds(first);
+        assert_eq!(passive(&s, internal[0]), [true, true]);
+        s.g_activate_transient_bonds(first);
+        assert_eq!(
+            passive(&s, internal[0]),
+            [true, true],
+            "a passive bond is not in the walk"
+        );
+    }
+
+    #[test]
+    fn the_compute_of_a_node_restores_first_if_it_writes() {
+        let (mut s, _, internal) = resolved();
+        let end = s.bonds[s.d_nodes[internal[1]].bonds[1]].g_node;
+        assert_ne!(s.s_status(end), RESOLVED, "the compute stops after the restore");
+        let mut args = ComputeArgs {
+            normal_pass: true,
+            transform_propagation: true,
+            incremental: false,
+            status_only: true,
+        };
+        assert!(s.g_node_compute(end, &args));
+        assert_eq!(passive(&s, internal[0]), [true, true], "the byte +3 skips the restore");
+        args.status_only = false;
+        assert!(s.g_node_compute(end, &args));
+        assert_eq!(passive(&s, internal[0]), [false, false]);
+    }
+
+    #[test]
+    #[should_panic(expected = "the helper object (+288) of an EQUAL_DISTANCE d node")]
+    fn the_transient_slots_stop_at_an_equal_distance() {
+        let (mut s, _, _, d) = prepared();
+        s.restore_subgraph(d);
     }
 
     #[test]

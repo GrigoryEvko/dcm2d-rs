@@ -234,6 +234,10 @@ impl<F: Application> System<F> {
     ///
     /// For a geometry that is not a point, a line, or a circle (tasks B.3, B.4, and B.5).
     pub(crate) fn box_node(&self, g: Id<GNode>, b: &mut Box2) {
+        if self.is_public_variable(g) {
+            self.box_public_variable(g, b);
+            return;
+        }
         let geometry = self.geometry(g);
         if geometry.is_not_geometry() {
             return;
@@ -257,7 +261,7 @@ impl<F: Application> System<F> {
                 b.add(Vec2::new(c.x + r, c.y + r));
                 b.add(Vec2::new(c.x - r, c.y - r));
             }
-            None => panic!(
+            Some(GeometryValue::Pattern { .. }) | None => panic!(
                 "the box of the geometry type {} comes with tasks B.3, B.4, and B.5",
                 geometry.kind.0
             ),
@@ -483,7 +487,7 @@ impl<F: Application> System<F> {
         let _ = a1;
         for g in nodes_of(&self.g_nodes, &self.g_lists, list) {
             if self.is_public_variable(g) {
-                self.reset_public_variable_for_compute(g);
+                self.public_variable_initialise_for_resolve(g);
                 continue;
             }
             let geometry = self.geometry_mut(g);

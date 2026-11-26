@@ -300,8 +300,10 @@ fn probe(oracle: &Oracle, functions: &PartitionSteps, file: &str, solve: usize, 
     }
     let last = |points: &[Point]| points.last().map(|(_, lists)| lists.clone()).unwrap_or_default();
     if without_bonds(&last(&original)) == without_bonds(&original_full) && last(&original) != original_full {
-        // The compute of a symmetric pair makes the bonds of its star active again (slot 214, 0xae24e0). Then the
-        // bonds after the public call differ from the bonds of the probe, and the two libraries must agree there.
+        // The compute can make passive bonds active again: the compute of a symmetric pair activates the bonds of its
+        // star (slot 214, 0xae24e0), and the compute of a node with an internal equal distance activates the bonds of
+        // the defining internal distance (slot 62, 0x402820). Then the bonds after the public call differ from the
+        // bonds of the probe, and the two libraries must agree there.
         assert_eq!(
             original_full, port_full,
             "{file}: the libraries do not agree after the public call"
@@ -383,9 +385,16 @@ fn probe(oracle: &Oracle, functions: &PartitionSteps, file: &str, solve: usize, 
 /// two points, and the symmetric pair (id 0). The point 2 resolves the pair, with the support of the distance 10.
 /// The compute makes the bonds of the three star d nodes active again (slot 214 of the pair).
 ///
-/// In `b4e_comsol_shared_end`, the lists and the bonds agree after `prepare_for_resolve` (with the prune) and after
-/// `resolve_geometries`. The probe of `resolve_geometries` is not in `CASES`: the lists of the original after that step
-/// are different from its lists after the public call. The cause of that difference is not examined.
+/// In `b4e_comsol_shared_end`, the lists and the bonds agree after `prepare_for_resolve` (with the prune), after
+/// `resolve_geometries`, and after the public call. After the public call, the bonds of the original are different
+/// from its bonds after `resolve_geometries`, for the cause that the paragraph of `b4_comsol` gives.
+///
+/// In `b4_equal_distance`, the lists and the bonds of the first solve agree after `resolve_geometries` and after the
+/// public call. After `resolve_geometries`, the bonds of the point 1 are [11, 0, 10], and after the public call they
+/// are [11, 10, 0]: the bond of the internal distance (no scenario id) is at the tail. The possible cause is the
+/// activate and then the passify of the transient bonds of the defining internal distance in the compute (read
+/// only). A probe of the second solve with the steps of `RE_EVALUATE` stopped the test process with a segmentation
+/// fault (measured). That probe is not in `CASES`, and its cause is not examined.
 ///
 /// In `s5_add_d3_stub`, the axis 3 of the SYMMETRIC 10 is free. After `resolve_geometries`, the resolved list is
 /// [1, 2, 0, 3]: the two points, the star, and the axis. No symmetric pair occurs. The point 1 keeps no active bond,
@@ -395,10 +404,13 @@ fn probe(oracle: &Oracle, functions: &PartitionSteps, file: &str, solve: usize, 
 /// In `b4s_symmetric_lines`, the lists and the bonds agree after `prepare_for_resolve`, after `resolve_geometries`,
 /// and after the public call.
 ///
-/// In `b4_comsol`, the lists and the bonds agree after `prepare_for_resolve` and after `resolve_geometries`. After the
-/// public call, the original has one more active bond at the head of the bond lists of the points 1 and 2. The other
-/// node of that bond has no scenario id. The port keeps the bonds of `resolve_geometries`. The callback logs agree,
-/// thus the probe of `resolve_geometries` is not in `CASES`. The cause of that difference is not examined.
+/// In `b4_comsol`, the lists and the bonds of the two solves agree after `prepare_for_resolve`, after
+/// `resolve_geometries`, and after the public call. After the public call, the points 1 and 2 have one more active
+/// bond at the head of their bond lists: the bond of the internal distance (1, 2) of the EQUAL_DISTANCE 12, which has
+/// no scenario id. The compute of the point 4 calls `restore_subgraph` (slot 62, 0x402820) of its internal distance
+/// (1, 4). The hes node of that d node is before the defining hes node, thus the two bonds of the internal distance
+/// (1, 2) become active (measured with `gdb`). The reset between the two computes of the solve makes them passive
+/// (slot 271, 0x400d80), and the second compute makes them active again.
 const CASES: &[Case] = &[
     ("b4_symmetric_points", 3, &PRE_PROCESS, [None, None]),
     ("b4_symmetric_points", 3, &PRE_RESOLVE, [None, None]),
@@ -450,6 +462,10 @@ const CASES: &[Case] = &[
     ("b4s_symmetric_lines", 9, &PRE_RESOLVE, [None, None]),
     ("b4s_symmetric_lines", 9, &RE_EVALUATE, [None, None]),
     ("b4_comsol", 10, &PRE_RESOLVE, [None, None]),
+    ("b4_comsol", 10, &RE_EVALUATE, [None, None]),
+    ("b4_comsol", 15, &RE_EVALUATE, [None, None]),
+    ("b4e_comsol_shared_end", 9, &RE_EVALUATE, [None, None]),
+    ("b4_equal_distance", 4, &RE_EVALUATE, [None, None]),
 ];
 
 /// One probe of [`CASES`]: the file, the number of steps, the probe steps, and the first points for the lists and
