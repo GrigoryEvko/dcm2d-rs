@@ -1,4 +1,4 @@
-//! Compare local functions of the original library with the `d3u` crate, bit for bit (task O.3).
+//! Compare local functions of the original library with the `d3u` and `dcm-core` crates, bit for bit (task O.3).
 //!
 //! Each property test runs 10,000 cases with a constant seed, thus each run tests the same inputs. The
 //! inputs include zeros, subnormal values, and infinities. The bit tests use no NaN input, because
@@ -8,6 +8,7 @@
 use d3u::geom::{Resolution, Vec2};
 use d3u::maths;
 use d3u::random::Ran;
+use dcm_core::measure::roots::{CircleRoot, LineRoot};
 use dcm_oracle::{Internals, MathsBinding, Oracle, acquire};
 use proptest::num::f64 as float;
 use proptest::prelude::*;
@@ -342,41 +343,7 @@ fn random_generators_agree() {
     });
 }
 
-/// The root number of three signs, as the disassembly of `DCM2_dm_build_circle_root` (0x2b6b00) shows.
-fn build_circle_root_model(flag: bool, signs: [i32; 3]) -> i32 {
-    const LOOKUP: [i32; 8] = [6, 2, 7, 5, 3, 8, 1, 4];
-    let index = usize::from(signs[0] > 0) + 2 * usize::from(signs[1] > 0) + 4 * usize::from(signs[2] > 0);
-    // `index` is less than 8, thus the conversion does not change the value.
-    if flag { index as i32 | 0x40 } else { LOOKUP[index] }
-}
-
-/// The three signs of a root number, as the disassembly of `DCM2_dm_circle_signs` (0x2b5f60) shows.
-fn circle_signs_model(root: i32) -> [i32; 3] {
-    if root & 0x40 != 0 {
-        let sign = |bit: i32| if root & bit != 0 { 1 } else { -1 };
-        return [sign(1), sign(2), sign(4)];
-    }
-    match root {
-        1 => [-1, 1, 1],
-        2 => [1, -1, -1],
-        3 => [-1, -1, 1],
-        4 => [1, 1, 1],
-        5 => [1, 1, -1],
-        6 => [-1, -1, -1],
-        7 => [-1, 1, -1],
-        8 => [1, -1, 1],
-        _ => [0, 0, 1],
-    }
-}
-
-/// The two bits of a line-line root number, as the disassembly of `DCM2_dm_line_line_roots` (0x38cac0) shows.
-fn line_line_roots_model(root: i32) -> [i32; 2] {
-    // The code moves the bits with `shr`, a logical shift. Each result is 0 or 1, thus the casts keep the value.
-    let bits = root.wrapping_sub(1) as u32;
-    [(bits & 1) as i32, ((bits >> 1) & 1) as i32]
-}
-
-/// `DCM2_dm_build_circle_root` agrees with its model, and `DCM2_dm_circle_signs` gives the signs back.
+/// `DCM2_dm_build_circle_root` agrees with `CircleRoot::build`, and `DCM2_dm_circle_signs` gives the signs back.
 #[test]
 fn circle_root_numbers_go_and_come_back() {
     let Some((_oracle, internals)) = internals() else {
@@ -386,7 +353,7 @@ fn circle_root_numbers_go_and_come_back() {
     check(&(any::<bool>(), [sign.clone(), sign.clone(), sign]), |(flag, signs)| {
         // SAFETY: `Internals::load` validated the addresses, and the file does not change during the test.
         let root = unsafe { internals.dm_build_circle_root(flag, signs) };
-        prop_assert_eq!(root, build_circle_root_model(flag, signs));
+        prop_assert_eq!(root, CircleRoot::build(flag, signs[0], signs[1], signs[2]).0);
         // SAFETY: as above.
         let back = unsafe { internals.dm_circle_signs(root) };
         prop_assert_eq!(back, signs.map(|s| if s > 0 { 1 } else { -1 }), "root {}", root);
@@ -394,9 +361,10 @@ fn circle_root_numbers_go_and_come_back() {
     });
 }
 
-/// `DCM2_dm_circle_signs` and `DCM2_dm_line_line_roots` agree with their models for all integers.
+/// `DCM2_dm_circle_signs` and `DCM2_dm_line_line_roots` agree with `CircleRoot::signs` and `LineRoot::bits` for all
+/// integers.
 #[test]
-fn root_number_decoders_agree_with_their_models() {
+fn root_number_decoders_agree_with_the_port() {
     let Some((_oracle, internals)) = internals() else {
         return;
     };
@@ -404,8 +372,8 @@ fn root_number_decoders_agree_with_their_models() {
     check(&root, |root| {
         // SAFETY: `Internals::load` validated the addresses, and the file does not change during the test.
         let (signs, bits) = unsafe { (internals.dm_circle_signs(root), internals.dm_line_line_roots(root)) };
-        prop_assert_eq!(signs, circle_signs_model(root), "circle_signs {}", root);
-        prop_assert_eq!(bits, line_line_roots_model(root), "line_line_roots {}", root);
+        prop_assert_eq!(signs, CircleRoot(root).signs(), "circle_signs {}", root);
+        prop_assert_eq!(bits, LineRoot(root).bits(), "line_line_roots {}", root);
         Ok(())
     });
 }
