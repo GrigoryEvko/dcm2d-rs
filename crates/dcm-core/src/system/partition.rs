@@ -17,7 +17,7 @@ use super::nodes::{DNode, FixedState, GNode, RNode};
 use super::{Partition, System};
 use crate::model::arena::{Arena, Id};
 use crate::model::geometry::GeometryValue;
-use crate::model::kinds::GeometryKind;
+use crate::model::kinds::{ConstraintKind, GeometryKind};
 use crate::model::list::{NodeList, move_all, move_to_list, move_to_tail, nodes_of};
 
 /// The partition count of the number rule: with more partitions, the size limit applies (0x6adc68 thru 0x6adc97).
@@ -106,11 +106,10 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For the cases that the port does not have, with the task that ports them: a set (task B.5), a symmetric
-    /// constraint with a fixed line (task B.4), a d node with three or four geometries before `number_groups` (task
-    /// B.4), and the open items of
-    /// task K.3: two fixed geometries that can be identical, a cycle of identity d nodes, a bounded fixed line, and
-    /// `add_between_all_fixed` of the localised modes.
+    /// For the cases that the port does not have, with the task that ports them: a set (task B.5), a midpoint
+    /// between two fixed points with a fixed line (task B.4), and the open items of task K.3: two fixed geometries
+    /// that can be identical, a cycle of identity d nodes, a bounded fixed line, and `add_between_all_fixed` of the
+    /// localised modes.
     pub fn partition(&mut self) -> bool {
         self.partitioned = true;
         let main = self.main;
@@ -135,12 +134,11 @@ impl<F: Application> System<F> {
         self.add_simple_constraints(b);
         self.add_equivalents(b);
         self.add_equivalents_to_sets(b);
-        self.assert_no_symmetric_block();
+        self.assert_no_midpoint_block();
         self.erase_outside_bounded_lines();
         if self.user_abort(false) {
             return true;
         }
-        self.stop_at_multi_geometry_d_nodes(main, "the group numbers of partition() with the hx nodes", 0x6a_c5a0);
         let numbers = self.number_groups();
         if numbers.count > 0 {
             let mut array = Vec::with_capacity(usize::try_from(numbers.count).unwrap_or(0));
@@ -325,19 +323,42 @@ impl<F: Application> System<F> {
         }
     }
 
-    /// The stop for step 9 of `partition()` (the symmetric block): a fixed line in main and a d node of type 14.
-    fn assert_no_symmetric_block(&self) {
+    /// The stop for step 9 of `partition()` (the midpoint block, decompiled lines 488 to 649). O(n + d).
+    ///
+    /// The block collects the fixed lines of the unknown list of main (g +140 is 0, type 1). If it has a line, each
+    /// MIDPOINT (14) d node of main with two fixed points as g1 and g2 gets the perpendicular bisector of the two
+    /// points, if their distance is not less than the linear resolution. Each fixed line that is identical to the
+    /// bisector gets a COINCIDENT d node (`make_constraint`, with the flag 2 at +296) in the system dimension list.
+    /// Other d nodes and other ends change nothing.
+    ///
+    /// # Panics
+    ///
+    /// If main has a fixed line and a MIDPOINT d node between two fixed points: the bisector test and its
+    /// `make_constraint` come with task B.4.
+    fn assert_no_midpoint_block(&self) {
         let q = &self.partitions[self.main];
-        let fixed_line = nodes_of(&self.g_nodes, &self.g_lists, q.unknown).into_iter().any(|g| {
+        let fixed_kind = |g: Id<GNode>| {
             let node = &self.g_nodes[g];
-            node.fixed == FixedState::FIXED && self.geometries[node.geometry].kind == GeometryKind::LINE
-        });
-        let symmetric = nodes_of(&self.d_nodes, &self.d_lists, q.dimensions)
+            (node.fixed == FixedState::FIXED).then_some(self.geometries[node.geometry].kind)
+        };
+        let fixed_line = nodes_of(&self.g_nodes, &self.g_lists, q.unknown)
             .into_iter()
-            .any(|d| self.d_nodes[d].kind.0 == 14);
+            .any(|g| fixed_kind(g) == Some(GeometryKind::LINE));
+        if !fixed_line {
+            return;
+        }
+        let fixed_points = nodes_of(&self.d_nodes, &self.d_lists, q.dimensions)
+            .into_iter()
+            .any(|d| {
+                self.d_nodes[d].kind == ConstraintKind::MIDPOINT
+                    && self.d_nodes[d]
+                        .bonds
+                        .iter()
+                        .all(|&h| fixed_kind(self.bonds[h].g_node) == Some(GeometryKind::POINT))
+            });
         assert!(
-            !(fixed_line && symmetric),
-            "the symmetric block of partition() comes with task B.4"
+            !fixed_points,
+            "the midpoint block of partition() (0x6ac5a0) with two fixed points comes with task B.4"
         );
     }
 
@@ -391,7 +412,9 @@ impl<F: Application> System<F> {
     /// `DCM2_g_node_data::associated` (0x6a8cc0, slot 163 of a g node) adds:
     ///
     /// - the v nodes of the origins (g node +240): the d nodes and the r nodes of the application. A d node adds
-    ///   its two g nodes (`DCM2_d_node::associated`, 0x6a9210), and an r node adds its g node (0x6a9480).
+    ///   its two g nodes and the g nodes of the slots 172 and 173 (`DCM2_d_node::associated`, 0x6a9210): the third
+    ///   and the fourth geometry ([`DNode::extra`]). An r node adds its g node (0x6a9480). The hx node of a third
+    ///   geometry is not a bond, but the hx constructor (0x61f070) gives the d node to the origins of the geometry.
     /// - the g node at the other end of each bond of the bond list (+168), if slot 55 (`system(false)`) of that g
     ///   node is false. Each g node of the port is an application node. This loop also follows the bonds of a
     ///   between-fixed d node, but that d node is not in the origins. Thus it joins the groups, gets no number, and
@@ -425,6 +448,9 @@ impl<F: Application> System<F> {
                 group.d.push(d);
                 for h in self.d_nodes[d].bonds {
                     found(&mut self.g_nodes, self.bonds[h].g_node, &mut stack);
+                }
+                for g in self.d_nodes[d].extra.into_iter().flatten() {
+                    found(&mut self.g_nodes, g, &mut stack);
                 }
             }
             for i in 0..self.g_nodes[x].app_r_nodes.len() {

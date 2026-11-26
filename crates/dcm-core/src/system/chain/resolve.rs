@@ -445,6 +445,7 @@ impl<F: Application> System<F> {
             stored_status: [16; 2],
             no_status: false,
             extra: [None, None],
+            internal: None,
         });
         debug_assert_eq!(inserted, d, "the arena gave the announced id");
         move_to_list(&mut self.d_nodes, &mut self.d_lists, d, Some(list), None);
