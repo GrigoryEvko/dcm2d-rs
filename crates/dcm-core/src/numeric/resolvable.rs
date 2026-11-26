@@ -70,6 +70,20 @@ impl<F: Application> System<F> {
     /// After `matrix_rank`, the restore of the own cache of the pre-solve, and the abort test, the rank and the count
     /// give m. Thus the state becomes 1 (LABEL_147 and LABEL_149), and [`Self::resolvable_end`] gives the result.
     ///
+    /// The measured path of `o4_tangent_circles` (task N.3, with `gdb`). The manager globals byte +233 is 1. The
+    /// three calls of `seek_numerical` give the parameters 00 01 00 00 01 00 01, 00 01 00 00 01 01 01, and
+    /// 01 01 01 00 01 01 00. Each call gives the state 0 (refer to the table of `numeric/process.rs` for n and m):
+    ///
+    /// 1. Call 1 (n = 1, m = 2, byte 5 clear): the test of more rows than unknowns goes to LABEL_55, then LABEL_26
+    ///    with v21 = 1. Thus `reset_geometry_transform` of each member and `reset_flags` run.
+    /// 2. Call 2 (n = 1, m = 2): byte +233 is set, thus the test goes to LABEL_73 and LABEL_75. Then
+    ///    `get_large_system_n_dof_threshold`, `quick_resolvable`, the state cache, `jiggle_and_restart` (0xacacda),
+    ///    the pre-solve (0xacaad1), `matrix_rank` (0xacab1a), `restore_from_cache` (0xacad04), `solve_constraints`
+    ///    (0xacabe6), `re_init` and the second `matrix_rank` (0xacad2d), `check_derivatives`, and LABEL_26 with
+    ///    `reset_flags`.
+    /// 3. Call 3 (n = 3, m = 4): the steps of the call 2, and `store_part_od_set` (0xacad6b) after the second
+    ///    `matrix_rank`.
+    ///
     /// # Panics
     ///
     /// For "use best code" (`use_large_system_diagnostics`), for each other path after `process_for_resolve` that

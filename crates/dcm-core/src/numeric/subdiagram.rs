@@ -358,7 +358,7 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// At a node or a bond that is not in the slice: a radius bond, or a bond of a node to itself.
+    /// At a node or a bond that is not in the slice: a lock r node, or a bond of a node to itself.
     pub fn collect_members(&self, s: &mut Subdiagram) {
         let mut walk = MemberWalk::default();
         self.member_next(&mut walk, s.seed, None);

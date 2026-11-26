@@ -214,9 +214,13 @@ fn port_members(system: &System<PortApp>, s: &Subdiagram) -> Members {
 /// The scenario `o4_angle_lines` has the model of `n3_angle_lines_numerical` without the backdoor. Thus the walk stops
 /// at each fixed node. In the two libraries, `pre_process_constraints` makes the coincident 13 between the fixed line
 /// 1 and the fixed point 4 passive, thus `d_hit` (0x26c900) does not push it.
+///
+/// In `o4_tangent_circles` the seed is the circle 2. `g_hit` (0x26dd50) of each circle pushes the r node of its radius
+/// before the bonds. The two libraries give the members 3 and 2, the v records 12, 14, 13, 10, 15, and 11, and the
+/// fixed neighbours 1 and 4.
 #[test]
 fn collect_members_agrees() {
-    for file in SCENARIOS.into_iter().chain(["o4_angle_lines"]) {
+    for file in SCENARIOS.into_iter().chain(["o4_angle_lines", "o4_tangent_circles"]) {
         let Some(original) = original_probe(file, |locator, s, ids| {
             // SAFETY: the subdiagram is constructed, and the signature comes from the decompiled text.
             unsafe {

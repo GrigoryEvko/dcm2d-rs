@@ -88,10 +88,10 @@ impl<F: Application> System<F> {
     ///
     /// With `a5` and no plan node, the nodes of `unresolved_list` get their order of the start again (O(n)).
     ///
-    /// The measured path of `o4_tangent_circles` (with `gdb`): the three calls of `subdiagram_decomposition` start
-    /// with `unresolved_list` [1, 2, 4]. The seed is the circle 2 each time, and the subdiagram has the member 2, the
-    /// v records 10, 15, and 11 (the radius), and the fixed neighbours 1 and 4. Each `resolvable` gives 0, and
-    /// `DCM2_subdiagram::move_to_list` gives 1.
+    /// The measured path of `o4_tangent_circles` (with `gdb`): one `subdiagram_decomposition` calls `seek_numerical`
+    /// three times, and each call starts with `unresolved_list` (1, 2, 4). The seed is the circle 2 each time, and the
+    /// subdiagram has the member 2, the v records 10, 15, and 11 (the radius), and the fixed neighbours 1 and 4. Each
+    /// `resolvable` gives 0, and `DCM2_subdiagram::move_to_list` (0x649777) gives 1.
     ///
     /// # Panics
     ///

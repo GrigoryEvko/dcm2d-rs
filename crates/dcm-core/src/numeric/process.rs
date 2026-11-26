@@ -20,9 +20,10 @@
 //! | 0 (the call 3) | 3, 4, 4, 4 | 0 1 2, 0 0 0, no no yes | radius (3), concentric 15 (1 2), tangent 10 (0) |
 //!
 //! The line 1 has the columns −1 −2 and the angle scale 0.15915494309189535 (S/(2π) with S = 1). The point 4 has
-//! the columns −3 −4. The angle scale of the circle and of the point is 1.0. With `anti_coi`, the centre of the
-//! circle shares the columns of the point 4 through the concentric 15, which then has no row. TODO(N.3): find the
-//! step that gives the centre components of the circle a different owner (+24) when `anti_coi` is clear.
+//! the columns −3 −4. The angle scale of the circle and of the point is 1.0. Interpretation: with `anti_coi`, the
+//! centre of the circle shares the columns of the point 4 through the concentric 15, which then has no row. The
+//! measurement gives only the columns and the rows, not the cause. TODO(N.3): find the step that gives the centre
+//! components of the circle a different owner (+24) also when `anti_coi` is clear.
 
 use d3u::geom::Vec2;
 use dcm_frustum::app::Application;
@@ -654,8 +655,9 @@ impl<F: Application> System<F> {
 
     /// The rows of `process_for_resolve` (0xac7e40): each v record that is `required` gets a row. O(m).
     ///
-    /// In the slice each v record is a d node (slot 24), not an e node (slot 32) and not an r node (slot 56), and no
-    /// record is a duplicate (+48). With +374 set, `d_node_overdef_row` (0xac5090) makes the row. The steps after
+    /// A d node record (slot 24) is not an e node (slot 32), and no record is a duplicate (+48). With +374 set,
+    /// `d_node_overdef_row` (0xac5090) makes the row. An r node record (slot 56) gets a radius row (vtable 0xde9250 in
+    /// `o4_tangent_circles`), which is not ported: [`NumericV::d_node`] stops the port at such a record. The steps after
     /// the rows change nothing in the slice: `recalculate_scales` (0x75a400), the flags of the rows,
     /// `verify_row_numbers` (0xaad650, the rows have the numbers 0 to m − 1 in their order), the dragged rows (type
     /// 45), `assign_offset_freedoms` (+358 is clear), `assign_copy_freedoms` (no copy), and slot 272 of each row (no
