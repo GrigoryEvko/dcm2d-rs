@@ -819,6 +819,7 @@ impl<F: Application> System<F> {
             }
         }
         self.satisfied_reads(p);
+        self.post_solve_satisfied_equations(p);
         true
     }
 

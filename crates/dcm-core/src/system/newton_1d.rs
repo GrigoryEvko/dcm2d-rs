@@ -1,0 +1,554 @@
+//! The 1-D Newton solve of a non-linear equation with one unknown variable: `DCM2_newtraph_1D` (constructor
+//! 0x7475a0, vtable 0xd974d8) with the interface `DCM2_SI_newtraph_1D` (notes section 47.6).
+//!
+//! `DCM2_e_node::nl_required_value` (0x45b7d0) makes the solver with a `DCM2_solve_1_var` (vtable 0xd8f508) and calls
+//! `run_solver` with the solving mode 0. The port has the path that `e2_comsol` and `e2_equation_g_node` take (measured
+//! with `gdb`):
+//!
+//! 1. `nr_solve` evaluates the residual r and the derivative d at the start value x.
+//! 2. `generate_step` evaluates the function again at x − ε₁₀ (ε₁₀ = 10ε, the relative resolution of the manager
+//!    globals +104). If the two derivatives agree, the step is the Newton step −r/d.
+//! 3. `reduce_residual` evaluates the function at x + step. If the residual decreases, x + step is the new x. Else it
+//!    halves the step, a maximum of 19 times.
+//! 4. The loop stops when |r| is less than the tolerance of `NR1_solved`, a maximum of 40 times.
+//!
+//! The bounds, the brackets, the zero derivative (`fake_derivative`), and the solving modes 1 and 2 stop with a named
+//! panic. The field documentation gives the offset of each field in `DCM2_newtraph_1D`.
+
+/// The bound of the default limit handler (`DCM2_newtraph_1D::initialise`, 0x7468e0): the value 1e10 of the upper
+/// `DCM2_function_bound` (`0x4202A05F20000000`) and −1e10 of the lower one.
+pub const BOUND: f64 = 1.0e10;
+/// The maximum number of iterations of `nr_solve` (the start value of its limit).
+const ITERATIONS: i32 = 40;
+/// The number of the halvings of the step in `reduce_residual`.
+const HALVINGS: i32 = 19;
+/// The maximum step of an angle variable: `DCM2_solve_1_var::NR1_max_step` (0x4588b0) reads the double
+/// `0x3FF921FB54442D18` (π/2) at 0xb879b0.
+pub const ANGLE_MAX_STEP: f64 = core::f64::consts::FRAC_PI_2;
+
+/// The status (+64) of a converged solve.
+const SOLVED: i32 = 2;
+/// The status (+64) during the iterations.
+const ITERATING: i32 = 6;
+
+/// The interface `DCM2_SI_newtraph_1D` of the solver: the slots of `DCM2_solve_1_var` (vtable 0xd8f508) that the
+/// path of the port calls. The other slots of the vtable are the base functions, which the solver does not call.
+pub trait Nr1Interface {
+    /// Slot 0, `DCM2_solve_1_var::NR1_data(r, d, x)` (0x458660): set the variable to `x`, then write the residual into
+    /// `r` and the derivative into `d`. The result is `false` if the residual or the derivative fails. A failed
+    /// residual writes 1.0 into `r` and does not write `d`.
+    fn data(&mut self, r: &mut f64, d: &mut f64, x: f64) -> bool;
+
+    /// Slot 16, `DCM2_solve_1_var::NR1_solved(r)` (0x45bed0): `true` if |r| is less than the tolerance (+32).
+    fn solved(&self, r: f64) -> bool;
+
+    /// Slot 24, `DCM2_solve_1_var::NR1_solved_low(r)` (0x45bef0): `true` if |r| is less than the low tolerance (+40).
+    fn solved_low(&self, r: f64) -> bool;
+
+    /// Slot 48, `DCM2_solve_1_var::NR1_max_step(&max)` (0x4588b0): the maximum step, or `None` for no maximum.
+    fn max_step(&self) -> Option<f64>;
+}
+
+/// The state of one 1-D Newton solve: the fields of `DCM2_newtraph_1D` that the path of the port reads.
+///
+/// The constructor (0x7475a0) also writes the step factor (+184, +192) and the bracket steps (+200), which only
+/// `fake_derivative` and `march_bracket` read. The port has no field for them, because these paths stop.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Newton1d {
+    /// The failure kind (+56): the solve writes 0
+    pub failure: i32,
+    /// The status (+64): 1 at the start, 6 during the iterations, 2 for a converged solve, 17 for a failed first
+    /// evaluation, and 3, 4, or 15 for a solve that did not converge
+    pub status: i32,
+    /// The result (+104): the last x of the solve
+    pub result: f64,
+    /// The solving mode (+120): 0, 1, or 2
+    pub mode: i32,
+    /// The step (+144)
+    pub step: f64,
+    /// The variable value x (+152)
+    pub x: f64,
+    /// The residual at x (+160)
+    pub residual: f64,
+    /// The derivative at x (+168)
+    pub derivative: f64,
+    /// The zero derivative flag (+176) of `generate_step`
+    pub zero_derivative: bool,
+    /// The two start values of the brackets (+208, +216) of `find_brackets_around_solution`
+    pub bracket_start: [f64; 2],
+    /// The two bracket flags (+224, +225) of `find_brackets_around_solution`
+    pub bracket_found: [bool; 2],
+    /// The flags (+226, +227) of a point with a negative residual and of a point with a positive residual
+    pub sign_found: [bool; 2],
+    /// The point (x, r) with the negative residual nearest to 0 (+232, +240)
+    pub negative: (f64, f64),
+    /// The point (x, r) with the positive residual nearest to 0 (+248, +256)
+    pub positive: (f64, f64),
+    /// The value of the lower bound (+8, a `DCM2_function_bound` with the value −1e10)
+    pub lower: f64,
+    /// The value of the upper bound (+16, a `DCM2_function_bound` with the value 1e10)
+    pub upper: f64,
+}
+
+impl Default for Newton1d {
+    /// The constructor `DCM2_newtraph_1D(SI)` (0x7475a0) and the bounds of the default limit handler.
+    fn default() -> Self {
+        Self {
+            failure: 0,
+            status: 1,
+            result: 0.0,
+            mode: 0,
+            step: 0.0,
+            x: 0.0,
+            residual: 0.0,
+            derivative: 0.0,
+            zero_derivative: false,
+            bracket_start: [0.0; 2],
+            bracket_found: [false; 2],
+            sign_found: [false; 2],
+            negative: (0.0, 0.0),
+            positive: (0.0, 0.0),
+            lower: -BOUND,
+            upper: BOUND,
+        }
+    }
+}
+
+impl Newton1d {
+    /// `DCM2_newtraph_1D::run_solver(&out, x, a3, mg, g2, mode)` (0x74a730) with the solving mode 0 of
+    /// `nl_required_value`. The result is the success and the value. O(k) in the iterations, a maximum of 40.
+    ///
+    /// The solving mode is 2 if `a3` (option 10120) is set, else `mode`. The start pass and `use_solution` of the
+    /// interface are the base functions, which do nothing. For the mode 0 the result is the result of `nr_solve`.
+    ///
+    /// # Panics
+    ///
+    /// For a solving mode that is not 0 (`step_over_turning_pt`), and for a failed solve with the two sign brackets
+    /// (`bracketed_solve`, 0x74a700), task B.2 (the bracketed 1-D solve).
+    pub fn run_solver(
+        &mut self,
+        si: &mut impl Nr1Interface,
+        x: f64,
+        a3: bool,
+        mode: i32,
+        angular: f64,
+        relative: f64,
+    ) -> (bool, Option<f64>) {
+        let mode = if a3 { 2 } else { mode };
+        self.mode = mode;
+        assert!(
+            mode == 0,
+            "the solving mode {mode} of DCM2_newtraph_1D::run_solver (0x74a730) comes with task B.2 (the bracketed 1-D \
+             solve)"
+        );
+        let (ok, value) = self.nr_solve(si, x, angular, relative);
+        assert!(
+            ok || !(self.sign_found[0] && self.sign_found[1]),
+            "DCM2_newtraph_1D::bracketed_solve (0x74a700) comes with task B.2 (the bracketed 1-D solve)"
+        );
+        (ok, value)
+    }
+
+    /// `DCM2_newtraph_1D::nr_solve(&out, x, mg, g2)` (0x749de0). The result is the success and the value that the solve
+    /// wrote into `out`. O(k) in the iterations, a maximum of 40.
+    ///
+    /// `DCM2_solve_1_var::geom` (0x45bf10) gives null, thus the steps of the geometry do not apply. The two counters of
+    /// `DCM2_solve_statuses` (24 and 25) and the worst counter 2 are not in the port.
+    ///
+    /// # Panics
+    ///
+    /// For an x at a bound (`check_parameters`, 0x7476b0), and for the limit statuses 7 and 8
+    /// (`DCM2_find_limit_parameter`), task B.2 (the bounds of the 1-D solve).
+    pub fn nr_solve(&mut self, si: &mut impl Nr1Interface, x: f64, angular: f64, relative: f64) -> (bool, Option<f64>) {
+        self.x = x;
+        if !self.initialise(relative) {
+            (self.status, self.failure) = (0, 0);
+            self.result = self.x;
+            return (false, None);
+        }
+        self.check_parameters(relative);
+        self.status = 1;
+        self.failure = 0;
+        let start = self.x;
+        let mut out = start;
+        self.find_brackets_around_solution();
+        self.sign_found = [false; 2];
+        (self.negative, self.positive) = ((0.0, 0.0), (0.0, 0.0));
+        let (mut r, mut d) = (self.residual, self.derivative);
+        let ok = si.data(&mut r, &mut d, start);
+        (self.residual, self.derivative) = (r, d);
+        if !ok {
+            (self.status, self.failure) = (17, 0);
+            self.result = self.x;
+            return (false, Some(out));
+        }
+        let low_at_start = si.solved_low(self.residual);
+        (self.status, self.failure) = (ITERATING, 0);
+        let mut iteration = 0;
+        let limit = ITERATIONS;
+        loop {
+            if si.solved(self.residual) {
+                (self.status, self.failure) = (SOLVED, 0);
+                break;
+            }
+            self.keep_sign_point();
+            if !self.generate_step(si, iteration, angular, relative) {
+                break;
+            }
+            if !self.reduce_residual(si, relative) || !self.update_bounds() {
+                break;
+            }
+            iteration += 1;
+            if limit <= iteration {
+                break;
+            }
+        }
+        if matches!(self.status, SOLVED | 5) {
+            // `improve_solution` needs a geometry of the interface, which `DCM2_solve_1_var` does not have.
+            out = self.x;
+            self.result = self.x;
+            return (true, Some(out));
+        }
+        let low = si.solved_low(self.residual);
+        if low_at_start {
+            self.status = 3;
+            self.failure = 0;
+            self.result = start;
+            return (true, Some(start));
+        }
+        if low {
+            out = self.x;
+            (self.status, self.failure) = (4, 0);
+            self.result = self.x;
+            return (true, Some(out));
+        }
+        assert!(
+            !matches!(self.status, 7 | 8),
+            "the limit status {} of DCM2_newtraph_1D::nr_solve (0x749de0, DCM2_find_limit_parameter) comes with task B.2 \
+             (the bounds of the 1-D solve)",
+            self.status
+        );
+        if limit == iteration {
+            (self.status, self.failure) = (15, 0);
+        }
+        self.result = self.x;
+        (false, Some(out))
+    }
+
+    /// `DCM2_newtraph_1D::initialise(mg)` (slot 0, 0x7468e0) with the default limit handler: `NR1_bounds` of the
+    /// interface is the base function, which gives no bound handler. The result is `false` if x is not in the
+    /// bounds. O(1).
+    ///
+    /// `DCM2_limit_handler::BH_bracket_parameter` (0x2b9b00) with the accuracy `BH_parameter_accuracy(relative)`, which
+    /// gives its argument: an x more than the upper value plus the accuracy becomes the upper value, and an x less
+    /// than the lower value minus the accuracy becomes the lower value. `BH_initialise` (0x2b99e0) gives `true`.
+    fn initialise(&mut self, relative: f64) -> bool {
+        if self.x <= self.upper + relative {
+            if self.lower - relative > self.x {
+                self.x = self.lower;
+                return false;
+            }
+            return true;
+        }
+        self.x = self.upper;
+        false
+    }
+
+    /// `DCM2_newtraph_1D::check_parameters(x, &out, angular, relative)` (0x7476b0): nothing for an x that is in the
+    /// bounds by more than the accuracy. O(1).
+    ///
+    /// # Panics
+    ///
+    /// For an x at a bound: the bound actions (`DCM2_bound::accept_action`) come with task B.2 (the bounds of the 1-D
+    /// solve).
+    fn check_parameters(&self, relative: f64) {
+        assert!(
+            self.lower + relative <= self.x && self.x <= self.upper - relative,
+            "the bound action of DCM2_newtraph_1D::check_parameters (0x7476b0) comes with task B.2 (the bounds of the \
+             1-D solve)"
+        );
+    }
+
+    /// `DCM2_newtraph_1D::find_brackets_around_solution(mg)` (0x7491c0) for the solving modes 0 and 1: the two bracket
+    /// flags become `false`, and the two bracket start values become x. O(1).
+    fn find_brackets_around_solution(&mut self) {
+        self.bracket_found = [false; 2];
+        self.bracket_start = [self.x; 2];
+    }
+
+    /// The part of the loop of `nr_solve` (0x749de0, the decompiled lines from `LABEL_39`) that keeps the point with a
+    /// negative residual and the point with a positive residual nearest to 0. O(1).
+    fn keep_sign_point(&mut self) {
+        let (x, r) = (self.x, self.residual);
+        if r >= 0.0 || (self.sign_found[0] && self.negative.1.abs() <= r.abs()) {
+            if r > 0.0 && (!self.sign_found[1] || self.positive.1.abs() > r.abs()) {
+                self.sign_found[1] = true;
+                self.positive = (x, r);
+            }
+        } else {
+            self.sign_found[0] = true;
+            self.negative = (x, r);
+        }
+    }
+
+    /// `DCM2_newtraph_1D::generate_step(iteration, angular, relative)` (0x749300). The result is `true` if the status
+    /// is 6. O(1).
+    ///
+    /// 1. The zero derivative flag (+176): |r|·relative is not less than |d|.
+    /// 2. The offset h is `relative`, because `DCM2_solve_1_var::geom` gives null.
+    /// 3. In the first iteration, an x nearer to a bound than h stops (the bound path).
+    /// 4. The function at x − h (x + h if x − h is below the lower bound): if |d(x − h) − d|·0.5 + |r|·relative is
+    ///    not less than |d|, the derivative is zero.
+    /// 5. With a derivative that is not zero: n = |d|·x − s·r with s = 1 for d ≥ 0 (and a NaN), else −1. If n is in
+    ///    (lower·|d|, upper·|d|), the step is (−r)/d. An angle variable limits the step to ±π/2.
+    ///
+    /// # Panics
+    ///
+    /// For an x near a bound, for a zero derivative (`fake_derivative`, 0x748200), and for a Newton step that goes
+    /// past a bound (`DCM2_step_action::get_step`), task B.2 (the bounds of the 1-D solve).
+    fn generate_step(&mut self, si: &mut impl Nr1Interface, iteration: i32, angular: f64, relative: f64) -> bool {
+        let _ = angular;
+        let r_abs = self.residual.abs();
+        let d_abs = self.derivative.abs();
+        // `NR1_zero_deriv_tolerance` is the base function, thus the tolerance stays |r|·relative.
+        let mut tolerance = r_abs * relative;
+        self.zero_derivative = tolerance >= d_abs;
+        let h = relative;
+        let near_lower = self.lower + h;
+        let near_upper = self.upper - h;
+        assert!(
+            iteration != 0 || !(near_lower > self.x || self.x > near_upper),
+            "the bound path of DCM2_newtraph_1D::generate_step (0x749300) comes with task B.2 (the bounds of the 1-D \
+             solve)"
+        );
+        if !self.zero_derivative {
+            let mut probe = self.x - h;
+            if self.lower > probe {
+                probe = h + self.x;
+            }
+            let (mut r, mut d) = (0.0, 0.0);
+            if si.data(&mut r, &mut d, probe) {
+                // The original adds in the sequence ((|d′ − d|·0.5) + t): an addition gives the same bits in the two
+                // sequences.
+                tolerance += (d - self.derivative).abs() * 0.5;
+                if tolerance >= d_abs {
+                    self.zero_derivative = true;
+                }
+            }
+        }
+        assert!(
+            !self.zero_derivative,
+            "the zero derivative of DCM2_newtraph_1D::generate_step (fake_derivative, 0x748200) comes with task B.2 \
+             (the zero derivative of the 1-D solve)"
+        );
+        let sign = if self.derivative < 0.0 { -1.0 } else { 1.0 };
+        let n = d_abs * self.x - sign * self.residual;
+        let lower = self.lower * d_abs;
+        let upper = self.upper;
+        assert!(
+            !(lower >= n || n >= upper * d_abs),
+            "the Newton step past a bound in DCM2_newtraph_1D::generate_step (DCM2_step_action::get_step, 0x749300) \
+             comes with task B.2 (the bounds of the 1-D solve)"
+        );
+        self.step = -self.residual / self.derivative;
+        if let Some(max) = si.max_step()
+            && self.step.abs() > max
+        {
+            self.step = if self.step < 0.0 { -max } else { max };
+        }
+        self.status == ITERATING
+    }
+
+    /// `DCM2_newtraph_1D::reduce_residual(relative)` (0x7499a0) with no geometry of the interface. The result is
+    /// `true` if a step decreases the residual. O(1): a maximum of 19 evaluations.
+    ///
+    /// The function at x + step: the new point is accepted if `relative` is more than |step|, if |r| is more than the
+    /// new |r|, or with the zero derivative flag. The new point writes the derivative (+168) directly. Else the step
+    /// is halved.
+    ///
+    /// # Panics
+    ///
+    /// After 19 halvings: the steps of 0.1 (the decompiled lines from `LABEL_9`) come with task B.2 (the step control
+    /// of the 1-D solve).
+    fn reduce_residual(&mut self, si: &mut impl Nr1Interface, relative: f64) -> bool {
+        let r_abs = self.residual.abs();
+        let mut step = self.step;
+        for _ in 0..HALVINGS {
+            let mut r = 0.0;
+            let mut d = self.derivative;
+            let ok = si.data(&mut r, &mut d, step + self.x);
+            self.derivative = d;
+            if ok && (relative > self.step.abs() || r_abs > r.abs() || self.zero_derivative) {
+                // The original computes step + x: the same bits as x + step.
+                self.x += self.step;
+                self.residual = r;
+                return true;
+            }
+            step = self.step * 0.5;
+            self.step = step;
+        }
+        panic!(
+            "the steps of 0.1 of DCM2_newtraph_1D::reduce_residual (0x7499a0) come with task B.2 (the step control of the \
+             1-D solve)"
+        )
+    }
+
+    /// `DCM2_newtraph_1D::update_bounds(mg)` (0x749d20) with no active bound (+24 is null): the result is `true` if the
+    /// status is 6. O(1).
+    const fn update_bounds(&self) -> bool {
+        self.status == ITERATING
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The function r = c + k·x, with a log of each x of `data`.
+    struct Affine {
+        c: f64,
+        k: f64,
+        xs: Vec<f64>,
+        max: Option<f64>,
+    }
+
+    impl Nr1Interface for Affine {
+        fn data(&mut self, r: &mut f64, d: &mut f64, x: f64) -> bool {
+            self.xs.push(x);
+            *r = self.c + self.k * x;
+            *d = self.k;
+            true
+        }
+        fn solved(&self, r: f64) -> bool {
+            2.220_446_049_250_313e-15 > r.abs()
+        }
+        fn solved_low(&self, r: f64) -> bool {
+            1.0e-11 > r.abs()
+        }
+        fn max_step(&self) -> Option<f64> {
+            self.max
+        }
+    }
+
+    const ANGULAR: f64 = 1.0e-11;
+    const RELATIVE: f64 = 2.220_446_049_250_313e-15;
+
+    #[test]
+    fn the_solve_of_e2_comsol_probes_x_minus_10_epsilon_then_steps_to_the_root() {
+        // w − 4 = 0 from the jiggled start value of the record.
+        let mut f = Affine {
+            c: -4.0,
+            k: 1.0,
+            xs: Vec::new(),
+            max: None,
+        };
+        let mut solver = Newton1d::default();
+        let (ok, value) = solver.run_solver(&mut f, 2.000_960_268_459_539_6, false, 0, ANGULAR, RELATIVE);
+        assert_eq!((ok, value), (true, Some(4.0)));
+        assert_eq!(f.xs, vec![2.000_960_268_459_539_6, 2.000_960_268_459_537_3, 4.0]);
+        assert_eq!((solver.status, solver.result, solver.residual), (SOLVED, 4.0, 0.0));
+        assert!(solver.sign_found[0] && !solver.sign_found[1]);
+    }
+
+    #[test]
+    fn a_step_that_does_not_decrease_the_residual_is_halved_and_an_angle_step_is_limited() {
+        // r = x·x − 2 is not in the interface: an affine function with a wrong derivative halves the step.
+        struct Wrong(Vec<f64>);
+        impl Nr1Interface for Wrong {
+            fn data(&mut self, r: &mut f64, d: &mut f64, x: f64) -> bool {
+                self.0.push(x);
+                *r = x - 1.0;
+                *d = 0.25;
+                true
+            }
+            fn solved(&self, r: f64) -> bool {
+                1.0e-3 > r.abs()
+            }
+            fn solved_low(&self, r: f64) -> bool {
+                1.0e-3 > r.abs()
+            }
+            fn max_step(&self) -> Option<f64> {
+                None
+            }
+        }
+        let mut solver = Newton1d::default();
+        let mut f = Wrong(Vec::new());
+        solver.x = 2.0;
+        (solver.residual, solver.derivative, solver.step) = (1.0, 0.25, -4.0);
+        assert!(solver.reduce_residual(&mut f, RELATIVE));
+        // x + step = −2 gives |r| = 3, then the half step 0 gives |r| = 1, and the quarter step 1 gives 0.
+        assert_eq!(f.0, vec![-2.0, 0.0, 1.0]);
+        assert_eq!((solver.x, solver.step, solver.residual), (1.0, -1.0, 0.0));
+        let mut angle = Affine {
+            c: -4.0,
+            k: 1.0,
+            xs: Vec::new(),
+            max: Some(ANGLE_MAX_STEP),
+        };
+        let mut solver = Newton1d {
+            status: ITERATING,
+            x: 0.0,
+            residual: -4.0,
+            derivative: 1.0,
+            ..Newton1d::default()
+        };
+        assert!(solver.generate_step(&mut angle, 0, ANGULAR, RELATIVE));
+        assert_eq!(solver.step, ANGLE_MAX_STEP);
+    }
+
+    #[test]
+    fn a_failed_first_evaluation_gives_the_status_17_and_an_x_out_of_the_bounds_fails() {
+        struct Fail;
+        impl Nr1Interface for Fail {
+            fn data(&mut self, r: &mut f64, _: &mut f64, _: f64) -> bool {
+                *r = 1.0;
+                false
+            }
+            fn solved(&self, _: f64) -> bool {
+                false
+            }
+            fn solved_low(&self, _: f64) -> bool {
+                false
+            }
+            fn max_step(&self) -> Option<f64> {
+                None
+            }
+        }
+        let mut solver = Newton1d::default();
+        assert_eq!(
+            solver.run_solver(&mut Fail, 1.0, false, 0, ANGULAR, RELATIVE),
+            (false, Some(1.0))
+        );
+        assert_eq!(solver.status, 17);
+        let mut solver = Newton1d::default();
+        assert_eq!(
+            solver.run_solver(&mut Fail, 2.0e10, false, 0, ANGULAR, RELATIVE),
+            (false, None)
+        );
+        assert_eq!((solver.status, solver.x), (0, BOUND));
+    }
+
+    #[test]
+    #[should_panic(expected = "fake_derivative, 0x748200")]
+    fn a_zero_derivative_stops() {
+        let mut f = Affine {
+            c: -4.0,
+            k: 0.0,
+            xs: Vec::new(),
+            max: None,
+        };
+        let _ = Newton1d::default().run_solver(&mut f, 1.0, false, 0, ANGULAR, RELATIVE);
+    }
+
+    #[test]
+    #[should_panic(expected = "the solving mode 2")]
+    fn the_option_10120_gives_the_mode_2_which_stops() {
+        let mut f = Affine {
+            c: -4.0,
+            k: 1.0,
+            xs: Vec::new(),
+            max: None,
+        };
+        let _ = Newton1d::default().run_solver(&mut f, 1.0, true, 0, ANGULAR, RELATIVE);
+    }
+}

@@ -49,6 +49,9 @@ pub struct TestApp {
     pub coefficients: HashMap<usize, f64>,
     /// The answer of `pattern_multiplier` for each patterned dimension pointer
     pub multipliers: HashMap<usize, i32>,
+    /// The terms (the handle of the variable and the coefficient) of each non-linear equation pointer: the residual is
+    /// the constant of [`Self::equations`] plus c·x of each term, with x from `DCM_value` (the reader of the callback)
+    pub residual_terms: HashMap<usize, Vec<(dcm_types::handles::VNode, f64)>>,
 }
 
 impl TestApp {
@@ -278,6 +281,40 @@ impl Equations for TestApp {
             c.addr()
         ));
         value
+    }
+
+    fn equation_residual(
+        &self,
+        e: AppPtr,
+        values: &dyn dcm_frustum::app::VariableValues,
+    ) -> (ffi::DCM_equation_status, f64) {
+        let &(_, constant) = self
+            .equations
+            .get(&e.addr())
+            .unwrap_or_else(|| panic!("the test gave no equation for {}", e.addr()));
+        let terms = self
+            .residual_terms
+            .get(&e.addr())
+            .unwrap_or_else(|| panic!("the test gave no residual terms for {}", e.addr()));
+        let mut r = constant;
+        for &(v, c) in terms {
+            r += c * values.value(v).expect("the term is a live variable");
+        }
+        self.record(format!("equation_residual({}) = {r}", e.addr()));
+        (ffi::DCM_equation_status::DCM_EQUATION_OK, r)
+    }
+
+    fn equation_derivative_value(&self, e: AppPtr, v: AppPtr, c: AppPtr) -> (ffi::DCM_equation_status, f64) {
+        let value = self.coefficients.get(&c.addr()).copied();
+        self.record(format!(
+            "equation_derivative_value({}, {}, {}) = {value:?}",
+            e.addr(),
+            v.addr(),
+            c.addr()
+        ));
+        value.map_or((ffi::DCM_equation_status::DCM_EQUATION_FAIL, 0.0), |d| {
+            (ffi::DCM_equation_status::DCM_EQUATION_OK, d)
+        })
     }
 }
 

@@ -158,16 +158,21 @@ impl<F: Application> System<F> {
     /// `DCM_value(ds, v)` (0x39aae0): the value of a variable, `DCM2_idim_sys_manager::value` (0x692ae0),
     /// `DCM2_idimension_system::value` (0x632380), and `DCM2_variable_g_node::enquire_value` (0xb7dca0). O(1).
     ///
-    /// `enquire_value` reads `DCM2_variable::value(var, 1)` (0xb7baa0) in the apply state of `DCM2_switch_to`. The
-    /// scalar freedom keeps one value for each apply state. The port reads the value of the last apply state of the
-    /// output (interpretation: not measured for a variable whose two passes differ).
+    /// `enquire_value` reads `DCM2_variable::value(var, 1)` (0xb7baa0) in the apply state of `DCM2_switch_to`
+    /// (0x5a6b80, measured with `gdb`):
+    ///
+    /// - During a solve (the apply state is not 0), the read uses the present state. A residual callback of COMSOL reads
+    ///   the values of the solve in this way.
+    /// - In the state 0 (before a solve and after the output), the manager globals byte +254 is set and +32 is clear
+    ///   (measured), thus the read uses the state 0: the start value (+56). The output wrote the value of the last
+    ///   state into the start value (`DCM2_variable_g_node::apply_transform`, 0xb7e040).
     ///
     /// # Panics
     ///
     /// If `v` is not a public variable.
     #[must_use]
     pub fn variable_value(&self, v: Id<GNode>) -> f64 {
-        self.public_variable(v).state_values[self.globals.last_apply_state.slot()]
+        self.public_variable(v).value_in(self.globals.apply_state)
     }
 
     /// `DCM_add_p_to_e(ds, ac, e, p)` (0x39a890): add a p node to the equation `e`,

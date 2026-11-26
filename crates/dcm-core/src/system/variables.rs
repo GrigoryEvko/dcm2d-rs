@@ -17,6 +17,7 @@ use super::nodes::{DNode, GNode, Geometry, VNode};
 use crate::model::arena::Id;
 use crate::model::kinds::GeometryKind;
 use crate::model::list::{NodeList, move_to_list};
+use crate::model::view::ApplyState;
 
 /// The kind (+556) of a free variable.
 pub const FREE: i32 = 3;
@@ -33,8 +34,6 @@ pub struct PublicVariable {
     pub dimension: Option<VNode>,
     /// The kind (+556): 3 for a free variable. For a dimension variable: 1 for an angle, 2 for the type 46, else 0.
     pub kind: i32,
-    /// The value of the `DCM2_variable` (+56): `set_start_value` and `set_value` write it
-    pub value: f64,
     /// The start sign of the `DCM2_variable` (+140): 1 negates the value of the d node
     pub start_sign: i32,
     /// The e nodes of the cf nodes in the cf list (+344), the newest first. The cf node of a dimension variable (the
@@ -43,12 +42,110 @@ pub struct PublicVariable {
     /// The passive dword (+52) of the cf node of a dimension variable (+528): `DCM2_d_node::free_subgraph` (0x400cc0)
     /// sets it, and `DCM2_d_node::activate` clears it
     pub dimension_passive: bool,
-    /// The start value of the `DCM2_scalar_freedom`: `set_start_value` writes it in `initialise_value` (0xb7d8d0). The
-    /// transform of the variable (`DCM2_scalar_freedom::transform`) is the value minus the start value.
+    /// The start value of the `DCM2_scalar_freedom` (+56): `set_start_value` (0x59a400) writes it in
+    /// `initialise_value` (0xb7d8d0) and in `apply_transform` (0xb7e040). The value of the state 0 is the start value.
     pub start: f64,
-    /// The value of the scalar freedom in each slot of the apply-transforms state (`DCM2_scalar_freedom::set_value`,
-    /// 0x59a410). [`Self::value`] is the value of the last write.
-    pub state_values: [f64; 5],
+    /// The five transforms of the scalar freedom (+64 thru +96), one for each slot of the apply-transforms state
+    /// (`ApplyState::slot`). The value of a state is the start value plus the transform of its slot, plus the
+    /// transform of slot 1 in the states 4, 5, 8, and 13 (`DCM2_scalar_freedom::value`, 0x59a650, measured with
+    /// `gdb`).
+    pub transforms: [f64; 5],
+    /// The byte +128 of the scalar freedom: the constructor (0x59a3b0) writes 1, and `set_undo_for_dynamic` (0x59a8c0)
+    /// writes its argument. `reset_transform` (0x599a60) and `reset_for_compute` (0x599f50) read it.
+    pub undo_for_dynamic: bool,
+}
+
+/// The bit set of the states whose `reset_for_compute` (0x599f50) reads the transform of the state: 306, the states
+/// 1, 4, 5, and 8.
+const RESET_READ_STATES: u32 = 306;
+
+impl PublicVariable {
+    /// `DCM2_scalar_freedom::value(true)` (0x59a650) in the apply state `state`. O(1).
+    ///
+    /// The state 0 gives the start value (+56). Each other state gives the start value plus the transform of its slot,
+    /// plus the transform of slot 1 in the states 4, 5, 8, and 13, in this sequence of the additions.
+    #[must_use]
+    pub fn value_in(&self, state: ApplyState) -> f64 {
+        if state.0 == 0 {
+            return self.start;
+        }
+        let value = self.start + self.transforms[state.slot()];
+        if state.composes_with_slot_1() {
+            value + self.transforms[1]
+        } else {
+            value
+        }
+    }
+
+    /// `DCM2_scalar_freedom::transform()` (0x59a740) in the apply state `state`: the transform of the slot of the
+    /// state, plus the transform of slot 1 in the states 4, 5, 8, and 13. O(1).
+    #[must_use]
+    pub fn transform_in(&self, state: ApplyState) -> f64 {
+        let transform = self.transforms[state.slot()];
+        if state.composes_with_slot_1() {
+            transform + self.transforms[1]
+        } else {
+            transform
+        }
+    }
+
+    /// `DCM2_scalar_freedom::set_value(x, false)` (0x59a410) in the apply state `state`: the state 0 changes nothing.
+    /// Else the transform of the slot of the state becomes x − start, minus the transform of slot 1 in the states 4,
+    /// 5, 8, and 13. O(1).
+    pub fn set_value_in(&mut self, state: ApplyState, x: f64) {
+        if state.0 == 0 {
+            return;
+        }
+        let k = state.slot();
+        self.transforms[k] = if state.composes_with_slot_1() {
+            x - self.start - self.transforms[1]
+        } else {
+            x - self.start
+        };
+    }
+
+    /// `DCM2_scalar_freedom::initialise_for_resolve()` (0x599450): the five transforms become 0. The transform of slot
+    /// 3 keeps its value if the byte +23 of the globals at +16 is set, which the port takes as 0. O(1).
+    pub const fn initialise_transforms(&mut self) {
+        self.transforms = [0.0; 5];
+    }
+
+    /// `DCM2_scalar_freedom::reset_for_compute()` (0x599f50) in the apply state `state`, with the g2 globals byte +136
+    /// `undone`. O(1).
+    ///
+    /// 1. The states 2, 5, 6, 12, and 13 copy the transform of slot 0 into slot 2. The states 7, 8, and 9 copy it into
+    ///    slot 3.
+    /// 2. The states 1, 4, 5, and 8 read the transform t of the slot of the state. The state 1 writes t (−t with
+    ///    `undone`) into slot 1. The states 4, 5, and 8 write −t into slot 1. Then the slot of the state becomes 0,
+    ///    except in the states 4, 5, and 8 with the byte +128 clear and `undone` clear.
+    /// 3. The states 6, 9, 12, and 13 keep the copy. Each other state writes 0 into the slot of the state.
+    ///
+    /// The byte +129 is 0 in the port, because no path of the port writes it. Thus the steps of +112 and +120 do not
+    /// apply.
+    pub fn reset_for_compute(&mut self, state: ApplyState, undone: bool) {
+        let s = state.0;
+        let k = state.slot();
+        if matches!(s, 2 | 5 | 6 | 12 | 13 | 7..=9) {
+            self.transforms[k] = self.transforms[0];
+        }
+        let read = u32::try_from(s).is_ok_and(|bit| bit < 32 && (RESET_READ_STATES >> bit) & 1 != 0);
+        if !read {
+            if !matches!(s, 6 | 9 | 12 | 13) {
+                self.transforms[k] = 0.0;
+            }
+            return;
+        }
+        let t = self.transforms[k];
+        if s <= 3 {
+            self.transforms[1] = if undone { -t } else { t };
+            self.transforms[k] = 0.0;
+            return;
+        }
+        self.transforms[1] = -t;
+        if self.undo_for_dynamic || undone {
+            self.transforms[k] = 0.0;
+        }
+    }
 }
 
 impl<F: Application> System<F> {
@@ -158,12 +255,12 @@ impl<F: Application> System<F> {
         self.g_nodes[v].public_variable = Some(Box::new(PublicVariable {
             dimension,
             kind: FREE,
-            value: 0.0,
             start_sign: 0,
             equations: Vec::new(),
             dimension_passive: false,
             start: 0.0,
-            state_values: [0.0; 5],
+            transforms: [0.0; 5],
+            undo_for_dynamic: true,
         }));
         v
     }
@@ -186,7 +283,7 @@ impl<F: Application> System<F> {
             let answer = self.app.variable_dist_start_sign(self.geometry(v).app).0;
             let variable = self.public_variable_mut(v);
             variable.start_sign = if answer == 2 {
-                i32::from(crate::branch::jb(variable.value, 0.0))
+                i32::from(crate::branch::jb(variable.start, 0.0))
             } else {
                 answer
             };
@@ -198,10 +295,10 @@ impl<F: Application> System<F> {
         self.d_nodes[d].data.set_value(measured);
     }
 
-    /// `DCM2_scalar_freedom::set_start_value(value)`: the value and the start value of the variable. O(1).
+    /// `DCM2_scalar_freedom::set_start_value(value)` (0x59a400): the start value (+56). The transforms do not change.
+    /// O(1).
     pub(crate) fn set_start_value(&mut self, v: Id<GNode>, start: f64) {
-        let data = self.public_variable_mut(v);
-        (data.value, data.start, data.state_values) = (start, start, [start; 5]);
+        self.public_variable_mut(v).start = start;
     }
 
     /// `DCM2_idim_sys_manager::status(DCM2_variable_g_node *)` (0x692910, then 0x6314c0): the status +496 of the
@@ -227,6 +324,17 @@ impl<F: Application> System<F> {
     pub fn is_public_variable(&self, g: Id<GNode>) -> bool {
         self.g_nodes[g].public_variable.is_some()
     }
+
+    /// `DCM2_variable_g_node::box_geometry(box, a2)` (slot 251, 0xb7f380): `DCM2_gm_box` (0x5bf330) of the scalar
+    /// freedom, the type 13 (`NUMBER`). With v the value in the present state (`value(1)`), the box gets (v, v), then
+    /// (−v, −v). O(1).
+    pub(crate) fn box_public_variable(&self, v: Id<GNode>, b: &mut super::prepare::Box2) {
+        let value = self.public_variable(v).value_in(self.globals.apply_state);
+        let mut point = d3u::geom::Vec2::new(value, value);
+        b.add(point);
+        point = point * -1.0;
+        b.add(point);
+    }
 }
 
 #[cfg(test)]
@@ -250,7 +358,7 @@ mod tests {
         let v = s.add_free_variable(AppPtr::from_addr(4));
         assert_eq!(s.app.take_log(), vec!["variable_start_value(4) = 1.5".to_owned()]);
         let data = s.public_variable(v);
-        assert_eq!((data.kind, data.value, data.dimension), (FREE, 1.5, None));
+        assert_eq!((data.kind, data.start, data.dimension), (FREE, 1.5, None));
         assert_eq!(s.g_nodes[v].freedoms, 1);
         // `next_idim_sys` gives a new partition before main.
         let p = s.partition_of(v);
@@ -269,7 +377,7 @@ mod tests {
         let v = s.add_dimension_variable(AppPtr::from_addr(5), d);
         assert!(s.app.take_log().is_empty(), "add_vd makes no callback");
         let data = s.public_variable(v);
-        assert_eq!((data.kind, data.value, data.start_sign), (0, 5.0, 0));
+        assert_eq!((data.kind, data.start, data.start_sign), (0, 5.0, 0));
         assert_eq!(data.dimension, Some(VNode::D(d)));
         assert_eq!(s.add_dimension_variable(AppPtr::from_addr(6), d), v);
         assert_eq!(s.d_nodes[d].data.rigidity, 0);
@@ -279,6 +387,45 @@ mod tests {
             s.d_nodes[d].data.flags & crate::model::dimension::flags::READ_RIGIDITY,
             0
         );
+    }
+
+    #[test]
+    fn the_scalar_freedom_composes_the_transforms_and_resets_them_for_a_compute() {
+        let mut s = system();
+        let v = s.add_free_variable(AppPtr::from_addr(4));
+        let data = s.public_variable_mut(v);
+        // The write of the state 0 changes nothing, and the state 3 writes slot 1 with no composition.
+        data.set_value_in(ApplyState(0), 9.0);
+        data.set_value_in(ApplyState(3), 2.0);
+        assert_eq!(
+            (data.transforms, data.value_in(ApplyState(0))),
+            ([0.0, 0.5, 0.0, 0.0, 0.0], 1.5)
+        );
+        // The state 5 composes slot 2 with slot 1.
+        data.set_value_in(ApplyState(5), 4.0);
+        assert_eq!((data.transforms[2], data.value_in(ApplyState(5))), (2.0, 4.0));
+        assert_eq!(data.transform_in(ApplyState(5)), 2.5);
+        // The state 4 with the byte +128 clear: slot 1 becomes −t, and slot 0 keeps t (measured in `e2_comsol`).
+        data.transforms = [0.75, 0.0, 0.0, 0.0, 0.0];
+        data.undo_for_dynamic = false;
+        data.reset_for_compute(ApplyState(4), false);
+        assert_eq!(data.transforms, [0.75, -0.75, 0.0, 0.0, 0.0]);
+        assert_eq!(data.value_in(ApplyState(4)), 1.5);
+        // With the byte +128 set, slot 0 becomes 0. The state 6 keeps the copy of slot 0, the state 1 moves it.
+        data.undo_for_dynamic = true;
+        data.reset_for_compute(ApplyState(5), false);
+        assert_eq!(data.transforms, [0.75, -0.75, 0.0, 0.0, 0.0]);
+        data.reset_for_compute(ApplyState(6), false);
+        assert_eq!(data.transforms[2], 0.75);
+        data.reset_for_compute(ApplyState(1), true);
+        assert_eq!((data.transforms[0], data.transforms[1]), (0.0, -0.75));
+        data.initialise_transforms();
+        assert_eq!(data.transforms, [0.0; 5]);
+        // The box of a variable gets (v, v) and (−v, −v).
+        let mut b = crate::system::prepare::Box2::UNSET;
+        s.box_public_variable(v, &mut b);
+        assert!(b.set);
+        assert_eq!(b.max_side(), 3.0);
     }
 
     #[test]

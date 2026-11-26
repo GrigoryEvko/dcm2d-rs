@@ -24,7 +24,7 @@ use dcm_types::enums::{
     DNodeStatus, DType, DebugMessageType, FOutcome, GNodeStatus, GType, NodeType, SatisfiedStatus, TaskOutcome,
 };
 use dcm_types::ffi;
-use dcm_types::handles::AnyNode;
+use dcm_types::handles::{AnyNode, VNode};
 
 /// The answer of `DCM_directed_distance`.
 ///
@@ -411,6 +411,34 @@ pub trait Equations {
     /// three pointers are the application pointers of the e node, the variable, and the coefficient (measured). The
     /// original has no default.
     fn equation_coefficient_value(&self, e: AppPtr, v: AppPtr, c: AppPtr) -> f64;
+
+    /// Return the `DCM_equation_status` and the residual of a non-linear equation. Field `equation_residual` (offset
+    /// 776), method 0x5473d0. The original has no default. The library reads the residual only for
+    /// `DCM_EQUATION_OK` (`DCM2_non_linear_equation::residual`, 0x45c9c0).
+    ///
+    /// The application can read the variables with `DCM_value` during the call, as COMSOL does (notes section 47.7).
+    /// `values` gives the values that `DCM_value` gives at this point of the solve.
+    fn equation_residual(&self, e: AppPtr, values: &dyn VariableValues) -> (ffi::DCM_equation_status, f64);
+
+    /// Return the `DCM_equation_status` and the derivative of a non-linear equation for one term. Field
+    /// `equation_derivative_value` (offset 784), method 0x546eb0, default `default_equation_derivative_value`
+    /// (0x540fd0: `DCM_EQUATION_FAIL` with no write). The three pointers are the application pointers of the e node,
+    /// the variable, and the coefficient (measured). The library reads the derivative only for `DCM_EQUATION_OK`.
+    fn equation_derivative_value(&self, e: AppPtr, v: AppPtr, c: AppPtr) -> (ffi::DCM_equation_status, f64) {
+        let _ = (e, v, c);
+        (ffi::DCM_equation_status::DCM_EQUATION_FAIL, 0.0)
+    }
+}
+
+/// The values that `DCM_value` gives during a callback of the solve.
+///
+/// The residual callback of COMSOL (`CGVarParLinEquation::equation_residual`) reads each variable with `DCM_value`.
+/// The library is in the solve at that point, thus `DCM_value` gives the value of the solve
+/// (`DCM2_variable_g_node::enquire_value`, 0xb7dca0). The library gives this reader to [`Equations::equation_residual`].
+pub trait VariableValues {
+    /// Return the value that `DCM_value` gives for the variable with the handle `v`, or `None` if `v` is not a live
+    /// variable of the system.
+    fn value(&self, v: VNode) -> Option<f64>;
 }
 
 /// The library reads and writes the values of a pattern: group [`crate::groups::Group::Pattern`] and the pattern parts
@@ -568,7 +596,28 @@ mod tests {
             fn equation_coefficient_value(&self, _: AppPtr, _: AppPtr, _: AppPtr) -> f64 {
                 0.0
             }
+            fn equation_residual(&self, _: AppPtr, values: &dyn VariableValues) -> (ffi::DCM_equation_status, f64) {
+                let v = VNode::new(1).expect("1 is not 0");
+                (
+                    ffi::DCM_equation_status::DCM_EQUATION_OK,
+                    values.value(v).unwrap_or(-1.0),
+                )
+            }
         }
+        struct One;
+        impl VariableValues for One {
+            fn value(&self, v: VNode) -> Option<f64> {
+                (v.index() == 1).then_some(1.5)
+            }
+        }
+        let ok = ffi::DCM_equation_status::DCM_EQUATION_OK;
+        assert_eq!(Linear.equation_residual(AppPtr::NULL, &One), (ok, 1.5));
+        assert_eq!(
+            Linear
+                .equation_derivative_value(AppPtr::NULL, AppPtr::NULL, AppPtr::NULL)
+                .0,
+            ffi::DCM_equation_status::DCM_EQUATION_FAIL
+        );
         assert_eq!(Linear.equation_type(AppPtr::NULL), ffi::DCM_e_type::DCM_LINEAR_EQUATION);
         assert_eq!(
             Linear.variable_dist_start_sign(AppPtr::NULL),
