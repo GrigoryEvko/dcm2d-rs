@@ -70,6 +70,9 @@ pub struct GlobalData {
     pub tangents: i32,
     /// The count of the PARALLEL and PERPENDICULAR constraints (+48): `count_dimension` for the types 4 and 5
     pub parallels: i32,
+    /// The count of the active star d nodes of the type 48 (`MIDSTAR_CEN`, +92): `count_dimension` for the type 48.
+    /// The activate of each star d node of a midpoint star counts it.
+    pub midstar_centres: i32,
 }
 
 impl GlobalData {
@@ -95,7 +98,7 @@ impl GlobalData {
     }
 
     /// `DCM2_global_data::count_dimension(type)` (0x5a62e0) for the types of the slice and the types that the
-    /// pre-resolve gate reads: 0 adds 1 to +40, 4 and 5 to +48, 7 to +44, 9 to +52, 16 to +80, and 30 to +168. The
+    /// pre-resolve gate reads: 0 adds 1 to +40, 4 and 5 to +48, 7 to +44, 9 to +52, 16 to +80, 30 to +168, and 48 to +92. The
     /// types 1, 2, and 6 have no counter. The port keeps no counter for the other types, which the slice does not
     /// have (`add_d` stops for them).
     pub fn count_dimension(&mut self, kind: i32) {
@@ -106,6 +109,7 @@ impl GlobalData {
             9 => self.symmetric += 1,
             16 => self.patterned += 1,
             30 => self.type_30 += 1,
+            48 => self.midstar_centres += 1,
             _ => {}
         }
     }

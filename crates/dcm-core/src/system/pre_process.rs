@@ -102,20 +102,33 @@ impl<F: Application> System<F> {
         self.pre_process_bf_bonds(p);
         self.process_directed_distances(p);
         self.stop_at_active_kind(p, ConstraintKind::EQUAL_DISTANCE);
-        self.stop_at_active_kind(p, ConstraintKind::MIDPOINT);
+        self.process_midpoint_constraints(p);
         self.mark_unresolvable_identities(p);
         self.partitions[p].plan.identity_count = self.prune_identity(p);
         self.preprocess_pp_aligned(p);
     }
 
-    /// The stop of `process_equal_distance_constraints(list, false)` (0x4624a0) for the type 13, and of
-    /// `process_midpoint_constraints` (0x6e5560) for the type 14: each d node of the type in the dimension list with
-    /// an active first bond (+52 is not 1) gets slot 89 (`prepare_for_resolve(true, 0, 0)`). The list +2912 of the
-    /// equal distances is empty in the slice. O(d) in the d nodes.
+    /// `DCM2_idimension_system::process_midpoint_constraints()` (0x6e5560): each MIDPOINT d node of the dimension list
+    /// with an active first bond (+52 is not 1) gets slot 89 (`prepare_for_resolve(true, 0, 0)`, 0x6e4560), from the
+    /// head of the list. The result (the count is not 0) goes only to `debug_plot`. O(d) in the d nodes.
+    ///
+    /// The star d nodes go to the system dimension list, thus the walk does not see them.
+    fn process_midpoint_constraints(&mut self, p: Id<Partition>) {
+        for d in nodes_of(&self.d_nodes, &self.d_lists, self.partitions[p].dimensions) {
+            let node = &self.d_nodes[d];
+            if node.kind == ConstraintKind::MIDPOINT && !self.bonds[node.bonds[0]].passive {
+                self.prepare_midpoint_for_resolve(d, true);
+            }
+        }
+    }
+
+    /// The stop of `process_equal_distance_constraints(list, false)` (0x4624a0) for the type 13: each d node of the
+    /// type in the dimension list with an active first bond (+52 is not 1) gets slot 89 (`prepare_for_resolve(true, 0,
+    /// 0)`). The list +2912 of the equal distances is empty in the slice. O(d) in the d nodes.
     ///
     /// # Panics
     ///
-    /// At slot 89 of such a d node (0x4664b0 or 0x6e4560): the stars come with task B.4.
+    /// At slot 89 of such a d node (0x4664b0): the star comes with task B.4.
     fn stop_at_active_kind(&self, p: Id<Partition>, kind: ConstraintKind) {
         for d in nodes_of(&self.d_nodes, &self.d_lists, self.partitions[p].dimensions) {
             let node = &self.d_nodes[d];
@@ -183,6 +196,13 @@ impl<F: Application> System<F> {
                 2 => self.frozen_end_status(d, system),
                 3 => not_in_slice("the result 3 (a lock) of passify_unusable_dimensions", 0x63_05b0, "L.3"),
                 4 if !a3 => continue,
+                // Slot 254 (`an_interp_d_node`, 0x2878c0) gives 0, thus slot 107 (`satisfied(1, 0, 0)`, 0x40f150)
+                // comes next (decompiled line 266). Its paths of the types 47 and 48 are not ported.
+                4 if self.star_of_d(d).is_some() => not_in_slice(
+                    "satisfied (slot 107) of a star d node in the case 4 of passify_unusable_dimensions",
+                    0x40_f150,
+                    "B.4",
+                ),
                 4 => not_in_slice(
                     "the result 4 of passify_unusable_dimensions in post_process_bf_bonds",
                     0x63_05b0,

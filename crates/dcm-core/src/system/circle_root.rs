@@ -227,20 +227,23 @@ impl<F: Application> System<F> {
         locked: bool,
         (g1, g2): (Id<super::nodes::GNode>, Id<super::nodes::GNode>),
     ) -> Option<i32> {
-        let (geometry1, geometry2) = (self.bond_geometry(g1), self.bond_geometry(g2));
+        // The kinds come first: a star d node has the star g node (no geometry value) at its second end, and its
+        // type returns before a read of the values.
+        let (kind1, kind2) = (self.geometry(g1).kind, self.geometry(g2).kind);
         let node = &self.d_nodes[d];
-        let two_lines = geometry1.kind == GeometryKind::LINE && geometry2.kind == GeometryKind::LINE;
+        let two_lines = kind1 == GeometryKind::LINE && kind2 == GeometryKind::LINE;
         let mut line_root = line_bit || (two_lines && effective_type(node.data.kind) == ConstraintKind::DISTANCE);
         if !line_root {
             match node.kind.0 {
                 0 | 7 => {}
                 6 if node.flags & 1 == 0 => {}
                 // `sub eax, 3` with `cmp eax, 3` and `jbe` (0x4074c4 to 0x4074cd): the types 3 to 6.
-                6 if (geometry1.kind.0.wrapping_sub(3) as u32) <= 3 => line_root = true,
+                6 if (kind1.0.wrapping_sub(3) as u32) <= 3 => line_root = true,
                 _ => return None,
             }
         }
         if line_root {
+            let (geometry1, geometry2) = (self.bond_geometry(g1), self.bond_geometry(g2));
             let view = self.bond_globals().view;
             let root = LineRoot::measure(
                 geometry1.direction(&view),

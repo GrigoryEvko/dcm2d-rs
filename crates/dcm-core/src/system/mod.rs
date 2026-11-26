@@ -47,6 +47,7 @@ pub mod refresh;
 pub mod resolve;
 pub mod sets;
 pub mod split;
+pub mod star;
 pub mod statuses;
 pub mod symmetric;
 #[cfg(test)]
