@@ -9,7 +9,7 @@ use d3u::geom::Vec2;
 use dcm_frustum::app::Application;
 use dcm_types::AppPtr;
 
-use super::nodes::{Bond, GNode};
+use super::nodes::{Bond, DNode, GNode};
 use super::{Partition, System};
 use crate::construct::bond::BondData;
 use crate::model::arena::Id;
@@ -79,6 +79,43 @@ impl<F: Application> System<F> {
         if node.parameters.iter().any(Option::is_some) {
             node.parameters = data.parameters;
         }
+    }
+
+    /// The help parameter part of `DCM2_d_node::reset_for_compute(a1)` (0x3fe9c0) of the d node `d`: `initialise(false,
+    /// a1)` of the dimension data, which calls `DCM2_dim_end::reset_help_points(false, a1)` (0x3899b0) on the two ends,
+    /// and `reset_all_locked_help`. O(1).
+    ///
+    /// For each end with a help object that is not locked by +28, the original writes +32 = 0, calls
+    /// `DCM2_help_parameter::reset_for_compute` (0x61bcf0, slot 23), and clears the bit 0 of the mask (+36). Then, if the
+    /// help object is not locked and `a1` is `false`, it calls `update_hp_cache(end, true)` unless the apply-transforms
+    /// state is 4, 5, 8, or 13 (the mask 8496). The reset of a help parameter with +72 = 3 returns at once.
+    ///
+    /// The port does this step only where it changes nothing: each help parameter has +72 = 3, +32 = 0, no lock, and
+    /// the bit 0 of the mask clear, and `a1` is `true` or the state is in the mask 8496. A d node with no help object
+    /// does not change.
+    ///
+    /// # Panics
+    ///
+    /// In the other conditions, for example the second compute pass after `DCM2_t_p_pa` (task B.3). Measured with `gdb`
+    /// in `b3_point_ellipse_distance`: the second reset writes −0.0 into slot 1 of the help parameter.
+    pub(crate) fn reset_dimension_help_points(&self, d: Id<DNode>, a1: bool) {
+        let data = &self.d_nodes[d].data;
+        if data.parameters.iter().all(Option::is_none) && !data.help_points.contains(&true) {
+            return;
+        }
+        let state = self.globals.apply_state.0;
+        let no_update = a1 || u32::try_from(state).is_ok_and(|s| s <= 13 && (8496_u64 >> s) & 1 == 1);
+        let help_vector = (0..2).any(|i| data.help_points[i] && data.parameters[i].is_none());
+        let unchanged = !help_vector
+            && data.parameters.iter().flatten().all(|end| {
+                end.help.reset_state == 3 && end.help.dword_32 == 0 && !end.help.locked() && end.mask & 1 == 0
+            });
+        assert!(
+            unchanged && no_update,
+            "DCM2_d_node::reset_for_compute (0x3fe9c0) of a d node with a solved help point: \
+             DCM2_dim_end::reset_help_points (0x3899b0) and DCM2_help_parameter::reset_for_compute (0x61bcf0) come \
+             with task B.3"
+        );
     }
 
     /// `DCM2_d_node_list::update_help_points()` (0x72de00) of `tidy_up` (0x6486b0, decompiled lines 119 and 120) on
@@ -163,8 +200,9 @@ pub struct EllipseReads {
 /// state of the solve. O(1).
 ///
 /// The bits: 16 if `|c′ − c| > d`, plus 8 if `|u′ × u| > a`, plus 2 if `|a′ − a| > d` (the major radius), plus 4 if
-/// `|b′ − b| > d` (the minor radius). Each compare is `comisd` with `ja`, thus a NaN gives no bit. With a5, the bit 8
-/// also comes from `u′·u < 0`, but a solve gives a5 = `false`.
+/// `|b′ − b| > d` (the minor radius). The compares are `comisd` with `setnbe` (the centre), `jbe` over the add (the
+/// direction, 0xb61421), and `cmova` (the radii), thus a NaN gives no bit. With a5, the bit 8 also comes from
+/// `u′·u < 0`, but a solve gives a5 = `false`.
 #[must_use]
 pub fn ellipse_underdefined_bits(jiggled: EllipseReads, solved: EllipseReads, d: f64, a: f64) -> i32 {
     let mut bits = if (jiggled.centre - solved.centre).length() > d {
@@ -342,6 +380,50 @@ mod tests {
             ..x0
         };
         assert_eq!(ellipse_underdefined_bits(nan, x0, 1.0e-10, 1.0e-10), 0);
+    }
+
+    /// The ellipse 1, the point 2 at (0, 3), and the DISTANCE 10 between them, with the help parameter 1.2 on the
+    /// ellipse.
+    fn system_with_distance() -> (System<TestApp>, Id<DNode>) {
+        let mut s = system();
+        s.app.shapes.insert(2, Shape::Point([0.0, 3.0]));
+        s.app.dimensions.insert(10, (dcm_types::enums::DType::Distance, 1.0));
+        s.app.help_parameters.borrow_mut().insert((10, 1), 1.2);
+        let e = s.add_g(AppPtr::from_addr(1)).expect("an ellipse");
+        let p = s.add_g(AppPtr::from_addr(2)).expect("a point");
+        let d = s.add_d(AppPtr::from_addr(10), p, e).expect("a distance");
+        (s, d)
+    }
+
+    #[test]
+    fn a_new_help_parameter_passes_the_reset_and_a_solved_one_stops() {
+        let (mut s, d) = system_with_distance();
+        assert!(s.d_nodes[d].data.parameters[1].is_some());
+        // The state 5 is in the mask 8496, thus `update_hp_cache` does not run.
+        s.globals.apply_state = crate::model::view::ApplyState(5);
+        s.reset_dimension_help_points(d, false);
+        s.reset_dimension_help_points(d, true);
+        // A solved parameter (+72 = 2) stops.
+        let end = s.d_nodes[d].data.parameters[1].as_mut().expect("an end");
+        end.help.set_value(crate::model::view::ApplyState(5), 1.25);
+        let stopped = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| s.reset_dimension_help_points(d, true)));
+        assert!(stopped.is_err());
+    }
+
+    #[test]
+    #[should_panic(expected = "DCM2_d_node::reset_for_compute (0x3fe9c0)")]
+    fn the_reset_with_an_update_of_the_cache_stops() {
+        let (mut s, d) = system_with_distance();
+        s.globals.apply_state = crate::model::view::ApplyState(2);
+        s.reset_dimension_help_points(d, false);
+    }
+
+    #[test]
+    #[should_panic(expected = "DCM2_d_node::update_help_points (0x404b30)")]
+    fn the_update_of_the_help_points_stops_for_an_ellipse_end() {
+        let (s, d) = system_with_distance();
+        let p = s.partition_of(s.bonds[s.d_nodes[d].bonds[0]].g_node);
+        s.update_help_points(p);
     }
 
     #[test]

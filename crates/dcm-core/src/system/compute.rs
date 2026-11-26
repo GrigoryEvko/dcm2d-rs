@@ -1488,7 +1488,6 @@ impl<F: Application> System<F> {
     ///
     /// The conics, the splines, the parametric curves, the snapping, and the r and e lists have no node in the slice.
     pub fn reset_for_compute(&mut self, p: Id<Partition>, a1: bool) -> bool {
-        let _ = a1;
         let resolved = self.partitions[p].resolved;
         let unresolved = self.partitions[p].unresolved;
         for g in nodes_of(&self.g_nodes, &self.g_lists, resolved) {
@@ -1500,6 +1499,7 @@ impl<F: Application> System<F> {
                 self.equal_distance_reset_for_compute(d);
             } else {
                 self.stop_at_override(d, 189);
+                self.reset_dimension_help_points(d, a1);
             }
         }
         self.reset_d_statuses(p);
