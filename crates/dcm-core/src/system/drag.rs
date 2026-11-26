@@ -181,7 +181,7 @@ impl<F: Application> System<F> {
                 return (self.last_result, DraggingResult::Failed);
             }
             let (incremental, result) = solved.expect("the partition solve gives a result when there is no abort");
-            // With the manager byte +32 (`partitioned`), the main partition does not count (the decompiled line 340).
+            // With the manager byte +32 (`partitioned`), the main partition does not count (0x69d8db thru 0x69d8f2).
             if !self.partitioned || p != self.main {
                 counted += 1;
                 if incremental {

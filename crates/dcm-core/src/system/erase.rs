@@ -19,7 +19,7 @@
 //! callback. The callbacks of the core get `&F` only, and the C library stops the process at a call into a system
 //! during its own callback. Thus the port has no erase stack.
 //!
-//! Each manager erase also tests two conditions: slot 4 or 5 of the manager (`allowed_to_erase`, 0x6a05f0 and
+//! Each manager erase also does a test of two conditions: slot 4 or 5 of the manager (`allowed_to_erase`, 0x6a05f0 and
 //! 0x6a0600, which give 1) and the byte +25 of the manager globals. The constructor of the globals writes 0 into that
 //! byte, and the port has no writer of it. The meaning of the byte is not read. Thus each erase of the port continues.
 
@@ -139,7 +139,7 @@ impl<F: Application> System<F> {
 
     /// `DCM2_g_node_util::isolated(g)` (0x603c50): `true` if the node has no relation. O(1).
     ///
-    /// The original tests slot 156 (`get_g`), slot 157 (`get_d`), slot 158 (`get_r`), slot 159 (`get_e`), slot 162
+    /// The original reads slot 156 (`get_g`), slot 157 (`get_d`), slot 158 (`get_r`), slot 159 (`get_e`), slot 162
     /// (`get_s`), `my_set`, and the count of the bond list (+168). The two lists of the application v nodes
     /// ([`GNode::app_d_nodes`] and [`GNode::app_r_nodes`]) give `get_d` and `get_r`. The port has no e node and no set,
     /// and each relation through `get_g` also has a bond.
@@ -390,9 +390,13 @@ mod tests {
         assert!(!s.d_nodes.contains(d));
         assert!(s.g_nodes[g[0]].app_d_nodes.is_empty() && s.isolated(g[0]));
         assert_eq!(s.g_nodes[g[0]].bond_counts.0, [0, 0]);
-        // The reset makes the partition unsolved. A partition other than main goes on the repartition stack.
+        // The reset makes the partition unsolved, and the partition (not main) goes on the repartition stack.
+        assert_ne!(
+            p, s.main,
+            "the solve puts the constrained nodes into a partition other than main"
+        );
         assert_eq!(s.partitions[p].e_status, 0);
-        assert_eq!(s.repartition.contains(&p), p != s.main);
+        assert!(s.repartition.contains(&p));
     }
 
     #[test]
@@ -415,10 +419,13 @@ mod tests {
         s.app.take_log();
         let r = s.g_nodes[g[2]].app_r_nodes[0];
         let p = s.partition_of_r(r);
-        let before = s.repartition.clone();
+        assert_ne!(
+            p, s.main,
+            "the solve puts the constrained nodes into a partition other than main"
+        );
         s.erase_r(r);
         assert_eq!(s.app.take_log(), ["erased_node(2, 11)"]);
-        assert_eq!(s.repartition, before);
+        assert!(!s.repartition.contains(&p));
         assert!(s.g_nodes[g[2]].app_r_nodes.is_empty());
         assert_eq!(s.g_nodes[g[2]].radius_bond_counts.0, [0, 0]);
         // The erase of an r node keeps the list of the radius bonds of its g node.

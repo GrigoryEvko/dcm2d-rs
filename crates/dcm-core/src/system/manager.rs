@@ -215,8 +215,8 @@ impl<F: Application> System<F> {
                 return EvaluationType::EvalAborted;
             }
         }
-        // With the manager byte +32 (`partitioned`), the main partition of the stack does not count (0x69f67c thru
-        // 0x69f6c3, the decompiled lines 453 thru 467). A skipped partition always counts.
+        // With the manager byte +32 (`partitioned`), the main partition of the stack does not count (0x69fbf9 thru
+        // 0x69fc36: the compare of +32, then of each entry with main at +16). A skipped partition always counts.
         let counted: Vec<bool> = stack
             .iter()
             .zip(&incremental)
