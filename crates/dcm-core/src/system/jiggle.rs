@@ -608,17 +608,6 @@ impl<F: Application> System<F> {
         self.globals.apply_state = old;
         result
     }
-
-    /// `DCM2_dynamic_root_update_non_regenerated` (0x43a6f0) on the dimension list, the system
-    /// dimension list, and the auto-dimension list: the pre-jiggle mode calls it before the jiggled compute.
-    ///
-    /// # Panics
-    ///
-    /// Always at this time: the dynamic root update of a d node comes with task G.7.
-    pub fn dynamic_root_update_lists(&mut self, p: Id<Partition>) {
-        let _ = p;
-        unimplemented!("DCM2_dynamic_root_update_non_regenerated comes with task G.7");
-    }
 }
 
 #[cfg(test)]

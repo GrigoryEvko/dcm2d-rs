@@ -1,0 +1,403 @@
+//! The dynamic root update of a d node (task G.7, part d): `DCM2_dynamic_root_update` (0x439b20) for points and
+//! lines, with `DCM2_d_node::compute_half_space` (0x40e970), `flip_line_roots` (0x4047e0), and `flip_circle_root`
+//! (0x402100).
+//!
+//! The callers in the port:
+//!
+//! - `DCM2_dynamic_root_update_non_regenerated` (0x43a6f0) on the d lists: `jiggle_nodes` (0x64cda0) in the
+//!   pre-jiggle mode, and `reset_for_compute` (0x638420) outside the states 12 and 13.
+//! - `DCM2_g_node::dynamic_root_update` (slot 80, 0x5f6330) after each successful node compute.
+//! - The rigid sets with the dimension flag 0x1000 (0x2fa020 and 0x2fad50), and `reset_chirality` (0x405e60).
+//!
+//! The gates of the branches that the port does not have:
+//!
+//! - The blend flags of a d node (+300): only the profile code writes them, and `DCM2_directed_d_node::construct`
+//!   (0x413c20) and `construct_fixed_al_tan` (0x45fe70) copy them. The port has none of these, thus the word is 0,
+//!   and the code goes to 0x439f60.
+//! - `DCM2_geometry::inverted` (0x6637f0) reads bit 2 of geometry +376. Each writer of that bit acts only on the type
+//!   bits 0x404, thus the bit is 0 for a point and a line. The port keeps no inversion bit for a circle: the writers
+//!   that set it are circle constructions and circle position caches that the port does not have (an open item of
+//!   task G.7). With the two bits 0, the code goes to 0x439ce6, and the branch with `min_dist_bond`,
+//!   `replaced_by`, and `inverted_through_infinity` does not run.
+//! - The auto-dimension list (partition +2912): the port has no auto-dimensioning, thus the list is empty.
+
+use dcm_frustum::app::Application;
+use dcm_types::enums::HalfSpace;
+
+use super::circle_root::write_unless_locked;
+use super::compute::NOT_GEOMETRY_BITS;
+use super::nodes::{DNode, GNode};
+use super::{Partition, System};
+use crate::measure::roots::{CircleRoot, pair_half_spaces};
+use crate::model::arena::Id;
+use crate::model::dimension::flags;
+use crate::model::kinds::GeometryKind;
+use crate::model::list::nodes_of;
+
+/// The dimension flags that `DCM2_dynamic_root_update` clears: 0x10000 ([`flags::NEGATE_POINT_DISTANCE`]), 0x20000,
+/// and 0x40000 (the circle root flips of g1 and g2).
+const CLEARED_FLAGS: u32 = 0x7_0000;
+/// The dimension flag of a root flip with the two geometries (0x2000).
+const FLIP_BOTH: u32 = 0x2000;
+/// The dimension flag of a circle root flip at g1 (0x4000).
+const FLIP_FIRST: u32 = 0x4000;
+/// The dimension flag of a circle root flip at g2 (0x8000).
+const FLIP_SECOND: u32 = 0x8000;
+/// The d node type `DIRECTED_DISTANCE`.
+const DIRECTED_DISTANCE: i32 = 43;
+
+/// Return the raw value of a half space: 0 `NOT_SPECIFIED`, 1 `LEFT`, 2 `RIGHT`.
+fn raw(h: HalfSpace) -> i32 {
+    match h {
+        HalfSpace::Left => 1,
+        HalfSpace::Right => 2,
+        _ => 0,
+    }
+}
+
+/// Return `true` for a circle or a fixed-radius circle (the types 2 and 12).
+fn is_circle(kind: GeometryKind) -> bool {
+    kind == GeometryKind::CIRCLE || kind == GeometryKind::FIXED_RADIUS_CIRCLE
+}
+
+/// Return the flip of one end of `compute_half_space` (0x40e970 to 0x40eb2e): `stored` is the half space of the
+/// dimension data, and `computed` the half space of the roots. O(1).
+///
+/// The result is `(differ, same)`. It is `(false, true)` if one of the two values is 0. Else, with the flag
+/// [`flags::NOT_NEGATIVE`], `differ` is `computed != stored`. Without the flag, `differ` is `computed == stored`.
+fn end_flip(stored: i32, computed: i32, not_negative: bool) -> (bool, bool) {
+    if stored == 0 || computed == 0 {
+        (false, true)
+    } else if not_negative {
+        (computed != stored, computed == stored)
+    } else {
+        (computed == stored, computed != stored)
+    }
+}
+
+/// Return the three outputs of `DCM2_d_node::compute_half_space` (0x40e970) for points and lines, after the call of
+/// `DCM2_dm_half_spaces`. O(1).
+///
+/// `stored` is dd +92 and +96, and `computed` the outputs of `DCM2_dm_half_spaces`. The outputs (the first goes to the
+/// flag 0x2000, the second to the flip at g1, and the third to the flip at g2):
+///
+/// | Types | Outputs |
+/// |---|---|
+/// | line, line | (false, `h1 ≠ 0 ? d1 : d2`, `h2 ≠ 0 ? d2 : d1`) |
+/// | line, point | (d1, false, false) |
+/// | point, line | (d2, false, false) |
+/// | point, point | (false, false, false) |
+///
+/// d1 and d2 are the `differ` values of [`end_flip`]. With `fixed_pair` (the same offset base, 0x40eb85), the first
+/// output becomes d1 | d2.
+///
+/// # Panics
+///
+/// For a circle (task G.7) and for the curves (task B.3).
+fn half_space_flips(
+    stored: [i32; 2],
+    computed: (HalfSpace, HalfSpace),
+    not_negative: bool,
+    kinds: (GeometryKind, GeometryKind),
+    fixed_pair: bool,
+) -> [bool; 3] {
+    let (d1, _) = end_flip(stored[0], raw(computed.0), not_negative);
+    let (d2, _) = end_flip(stored[1], raw(computed.1), not_negative);
+    let mut out = match kinds {
+        (GeometryKind::LINE, GeometryKind::LINE) => [
+            false,
+            if stored[0] != 0 { d1 } else { d2 },
+            if stored[1] != 0 { d2 } else { d1 },
+        ],
+        (GeometryKind::LINE, GeometryKind::POINT) => [d1, false, false],
+        (GeometryKind::POINT, GeometryKind::LINE) => [d2, false, false],
+        (GeometryKind::POINT, GeometryKind::POINT) => [false; 3],
+        (t1, t2) => panic!(
+            "compute_half_space (0x40e970) of the types {t1} and {t2} comes with task G.7 (circles) or task B.3 \
+             (curves)"
+        ),
+    };
+    if fixed_pair {
+        out[0] = d1 | d2;
+    }
+    out
+}
+
+/// Return the line root after a flip of its alignment, or `None` if `flip_line_roots` (0x4047e0) does not change it.
+/// O(1).
+///
+/// With a = (r − 1) & 2 and b = r − a, the code continues only if b is 1 or 2. The new root is a − b + 3. Thus 1 and 2
+/// exchange, and 3 and 4 exchange.
+fn flipped_line_root(root: i32) -> Option<i32> {
+    let a = root.wrapping_sub(1) & 2;
+    let b = root.wrapping_sub(a);
+    (b.wrapping_sub(1) as u32 <= 1).then(|| a.wrapping_sub(b).wrapping_add(3))
+}
+
+/// `DCM2_gm_has_two_sides(g)` (0x5c83c0): for the types 0 to 6, every type except the point. For the types 7 and
+/// more, only 18 to 21. O(1).
+fn has_two_sides(kind: GeometryKind) -> bool {
+    let t = kind.0 as u32;
+    if t > 6 { t.wrapping_sub(18) <= 3 } else { t != 0 }
+}
+
+/// Return `true` if `DCM2_centres_have_swapped(g1, g2, dd, root)` (0x43a820) gets to its call of
+/// `DCM2_dimension_root_changed` (0x38d540). Else the function returns `false` before that call. O(1).
+///
+/// The dimension type must be 0 or 7. Then one end must be a circle, and the other end must have two sides
+/// ([`has_two_sides`]): first g1 as the circle, then g2.
+fn centres_reach_root_changed(dimension_kind: i32, t1: GeometryKind, t2: GeometryKind) -> bool {
+    if dimension_kind != 0 && dimension_kind != 7 {
+        return false;
+    }
+    (is_circle(t1) && has_two_sides(t2)) || (is_circle(t2) && has_two_sides(t1))
+}
+
+impl<F: Application> System<F> {
+    /// Return the g nodes of the two ends of a d node: the g node of bond +120 and of its pair (+64).
+    fn ends(&self, d: Id<DNode>) -> (Id<GNode>, Id<GNode>) {
+        let [h1, h2] = self.d_nodes[d].bonds;
+        (self.bonds[h1].g_node, self.bonds[h2].g_node)
+    }
+
+    /// `DCM2_dynamic_root_update(d)` (0x439b20) for points and lines. O(1) plus the flips.
+    ///
+    /// It does nothing if one geometry has a type bit of 0xA703800. Else, in this sequence:
+    ///
+    /// 1. `set_circle_root(circle_root(0), byte, 1)` and `set_root(root(0), byte, 1)`: the copy of the roots 0 to the
+    ///    roots 1. The byte is g2 globals +138 ([`super::Globals::root_writes`]), and the root lock applies.
+    /// 2. The flags 0x70000 go. The old flags 0x1000, 0x2000, 0x4000, 0x8000, and 0x200000 stay set, and the steps
+    ///    that follow read their old values.
+    /// 3. For the types 0 and 43, unless `circle_root(1)` has the bits 0x60 and the ends are not concentric:
+    ///    [`Self::compute_half_space`]. For the type 0 and two lines, [`Self::flip_line_roots`] gets the second and
+    ///    the third output. Else the outputs go into the flags 0x2000, 0x4000, and 0x8000 of step 2.
+    /// 4. The gates of the module doc send the code to 0x439ce6: 0x4000 flips the circle root at g1, and 0x8000 at g2
+    ///    ([`Self::flip_circle_root`]).
+    /// 5. 0x2000 toggles the dimension flag 0x10000. Then, unless the two ends are points
+    ///    (`DCM2_dm_factorisable_chirality`, 0x38d890), the root 1 becomes 3 − root 1.
+    /// 6. `DCM2_centres_have_swapped` (0x43a820) gives `false` for points and lines.
+    /// 7. The old flag 0x1000 makes the root 1 3 − root 1.
+    ///
+    /// # Panics
+    ///
+    /// For the circle arms of step 5 and for `DCM2_dimension_root_changed` of step 6 (task G.7), for the half spaces of
+    /// a circle or a curve, and for the old flag 0x200000 (a PGM loop parametric, which the port does not have).
+    pub fn d_dynamic_root_update(&mut self, d: Id<DNode>) {
+        let (g1, g2) = self.ends(d);
+        let (geometry1, geometry2) = (&self.g_nodes[g1].geometry, &self.g_nodes[g2].geometry);
+        if (geometry1.type_bit | geometry2.type_bit) & NOT_GEOMETRY_BITS != 0 {
+            return;
+        }
+        let (t1, t2) = (geometry1.kind, geometry2.kind);
+        let apply = self.globals.root_writes;
+        let node = &mut self.d_nodes[d];
+        let locked = node.data.root_locked();
+        let circle0 = node.circle_roots[0];
+        let root0 = node.data.root(0);
+        if apply {
+            write_unless_locked(locked, &mut node.circle_roots[1], circle0);
+        }
+        node.data.set_root(root0, apply, 1);
+        let old = node.data.flags;
+        node.data.flags = old & !CLEARED_FLAGS;
+        let mut flip_both = old & FLIP_BOTH != 0;
+        let mut flip_first = old & FLIP_FIRST != 0;
+        let mut flip_second = old & FLIP_SECOND != 0;
+        let kind = node.kind.0;
+        let half_space_type = kind == DIRECTED_DISTANCE || kind == 0;
+        if half_space_type && (node.circle_roots[1] & 0x60 != 0x60 || self.concentric(g1, g2)) {
+            let [first, second, third] = self.compute_half_space(d);
+            // `DCM2_v_node::a_dimension` (0xb86360) is true for the type 0 (0x439ede to 0x43a2df).
+            if kind == 0 && t1 == GeometryKind::LINE && t2 == GeometryKind::LINE {
+                self.flip_line_roots(d, second, third);
+            } else {
+                flip_first |= second;
+                flip_both |= first;
+                flip_second |= third;
+            }
+        }
+        if flip_first {
+            self.flip_circle_root(d, g1);
+        }
+        if flip_second {
+            self.flip_circle_root(d, g2);
+        }
+        if flip_both {
+            self.d_nodes[d].data.flags ^= flags::NEGATE_POINT_DISTANCE;
+            assert!(
+                !is_circle(t1) && !is_circle(t2),
+                "the circle arms of the flag 0x2000 of DCM2_dynamic_root_update (0x439d9c) come with task G.7"
+            );
+            if t1 != GeometryKind::POINT || t2 != GeometryKind::POINT {
+                let data = &mut self.d_nodes[d].data;
+                data.set_root(3i32.wrapping_sub(data.root(1)), apply, 1);
+            }
+        }
+        assert!(
+            !centres_reach_root_changed(self.d_nodes[d].data.kind.0, t1, t2),
+            "DCM2_dimension_root_changed (0x38d540) of DCM2_centres_have_swapped comes with task G.7"
+        );
+        if old & flags::RADIUS_INVERTS_ALIGNMENT != 0 {
+            let data = &mut self.d_nodes[d].data;
+            data.set_root(3i32.wrapping_sub(data.root(1)), apply, 1);
+        }
+        assert!(
+            old & flags::PGM_LOOP == 0,
+            "find_current_loop_parametric_root (0x81fd30) of a PGM loop is not in the slice"
+        );
+    }
+
+    /// The step of the rigid sets after `compute(T)` (0x2fa020 and 0x2fad50, `and dh, 0EFh`): if the dimension flag
+    /// 0x1000 is set, it goes, then [`Self::d_dynamic_root_update`] runs. Thus the update does not flip the root 1 for
+    /// that flag. O(1) plus the update.
+    pub(crate) fn root_update_after_flag_0x1000(&mut self, d: Id<DNode>) {
+        let data = &mut self.d_nodes[d].data;
+        if data.flags & flags::RADIUS_INVERTS_ALIGNMENT != 0 {
+            data.flags &= !flags::RADIUS_INVERTS_ALIGNMENT;
+            self.d_dynamic_root_update(d);
+        }
+    }
+
+    /// `DCM2_g_node::concentric(other)` (0x48d0f0): the concentric class (+152) is not 0 and is the same. O(1).
+    fn concentric(&self, g1: Id<GNode>, g2: Id<GNode>) -> bool {
+        let class = self.g_nodes[g1].classes[1];
+        class != 0 && self.g_nodes[g2].classes[1] == class
+    }
+
+    /// Return the three outputs of `DCM2_d_node::compute_half_space(&a, &b, &c)` (0x40e970). O(1).
+    ///
+    /// The outputs stay `false` if dd +92 and +96 are 0, or if `DCM2_dm_half_spaces` (0x2b61f0) gives `false`. That
+    /// function gets dd `root(0)`, `circle_root(0)`, the two types, and `fixed_pair`. `fixed_pair` compares the offset
+    /// bases of the two ends (`DCM2_g_node_data::offset_base`, the node data +8). The node data of a plain node holds
+    /// its own node, thus `fixed_pair` is `g1 == g2`. Then `half_space_flips` gives the outputs.
+    ///
+    /// # Panics
+    ///
+    /// For half spaces with a circle or a curve end (tasks G.7 and B.3).
+    #[must_use]
+    pub fn compute_half_space(&self, d: Id<DNode>) -> [bool; 3] {
+        let node = &self.d_nodes[d];
+        let stored = node.data.half_spaces;
+        if stored[0] | stored[1] == 0 {
+            return [false; 3];
+        }
+        let (g1, g2) = self.ends(d);
+        let kinds = (self.g_nodes[g1].geometry.kind, self.g_nodes[g2].geometry.kind);
+        let fixed_pair = g1 == g2;
+        let Some(computed) = pair_half_spaces(
+            node.data.root(0),
+            node.circle_roots[0],
+            kinds.0,
+            kinds.1,
+            (true, true),
+            fixed_pair,
+        ) else {
+            return [false; 3];
+        };
+        let not_negative = node.data.flags & flags::NOT_NEGATIVE != 0;
+        half_space_flips(stored, computed, not_negative, kinds, fixed_pair)
+    }
+
+    /// `DCM2_d_node::flip_line_roots(a, b)` (slot 187, 0x4047e0). O(1).
+    ///
+    /// It acts only if `circle_root(1)` is a line root 1 to 4, dd `root(0)` is 1 or 2, and `a` or `b` is set. The byte
+    /// g2 globals +138 permits each write:
+    ///
+    /// - `b` only: the two circle roots get the flipped line root (`flipped_line_root`). The root lock applies to
+    ///   +244.
+    /// - `a` only: the same write, then dd `set_root(3 − root(0), byte, 0)`.
+    /// - `a` and `b`: only dd `set_root(3 − root(0), byte, 0)`.
+    pub fn flip_line_roots(&mut self, d: Id<DNode>, a: bool, b: bool) {
+        let apply = self.globals.root_writes;
+        let node = &mut self.d_nodes[d];
+        let Some(flipped) = flipped_line_root(node.circle_roots[1]) else {
+            return;
+        };
+        let root0 = node.data.root(0);
+        if root0.wrapping_sub(1) as u32 > 1 || (!a && !b) {
+            return;
+        }
+        if apply && !(a && b) {
+            node.circle_roots[0] = flipped;
+            write_unless_locked(node.data.root_locked(), &mut node.circle_roots[1], flipped);
+        }
+        if a {
+            node.data.set_root(3i32.wrapping_sub(root0), apply, 0);
+        }
+    }
+
+    /// `DCM2_d_node::flip_circle_root(g)` (slot 186, 0x402100). O(1).
+    ///
+    /// For the g node of the first end, the dimension flag 0x20000 toggles and k is 1. For the g node of the second
+    /// end, 0x40000 toggles and k is 2. Else k is 0. Then `circle_root(1)` becomes `DCM2_dm_flip_circle_root(root, k)`
+    /// ([`CircleRoot::flip`]), with the root lock. The comparisons with d node +256 and +264 do not apply: the port
+    /// calls this function only with an end of the d node.
+    pub fn flip_circle_root(&mut self, d: Id<DNode>, g: Id<GNode>) {
+        let (g1, g2) = self.ends(d);
+        let node = &mut self.d_nodes[d];
+        let k = if g == g1 {
+            node.data.flags ^= 0x2_0000;
+            1
+        } else if g == g2 {
+            node.data.flags ^= 0x4_0000;
+            2
+        } else {
+            0
+        };
+        let root = CircleRoot(node.circle_roots[1]).flip(k).0;
+        write_unless_locked(node.data.root_locked(), &mut node.circle_roots[1], root);
+    }
+
+    /// `DCM2_dynamic_root_update_non_regenerated(d)` (0x43a6f0): [`Self::d_dynamic_root_update`] if no end is a
+    /// regenerated parametric. O(1) plus the update.
+    ///
+    /// `DCM2_g_node::a_regenerated_parametric(false)` (0x7953c0) gives `false` for the types other than 4 to 6.
+    ///
+    /// # Panics
+    ///
+    /// For an end of the types 4 to 6 (a parametric, a spline, or a conic, task B.3).
+    pub fn dynamic_root_update_non_regenerated(&mut self, d: Id<DNode>) {
+        let (g1, g2) = self.ends(d);
+        for g in [g1, g2] {
+            let t = self.g_nodes[g].geometry.kind.0;
+            assert!(
+                !(4..=6).contains(&t),
+                "a_regenerated_parametric (0x7953c0) of the type {t} comes with task B.3"
+            );
+        }
+        self.d_dynamic_root_update(d);
+    }
+
+    /// `DCM2_d_node_list::apply(list, DCM2_dynamic_root_update_non_regenerated)` on the dimension list (+104), the
+    /// system dimension list (+144), and the auto-dimension list (+2912), each from its head. O(n) d nodes.
+    ///
+    /// `jiggle_nodes` (0x64cda0) calls it in the pre-jiggle mode after the jiggle of the resolved and the unresolved
+    /// list. Option 17703 = 0 (`FDCM_OPKEY_STATUSES_MODE`, partition +2786) selects that mode: the variant
+    /// `g7_two_points_statuses_mode` gets to this function, and the variants with only option 10200 or only option
+    /// 10440 do not. `reset_for_compute` (0x638420) also calls it outside the states 12 and 13. The port has no
+    /// auto-dimension list.
+    pub fn dynamic_root_update_lists(&mut self, p: Id<Partition>) {
+        for list in [self.partitions[p].dimensions, self.partitions[p].system_dimensions] {
+            for d in nodes_of(&self.d_nodes, &self.d_lists, list) {
+                self.dynamic_root_update_non_regenerated(d);
+            }
+        }
+    }
+
+    /// `DCM2_g_node::dynamic_root_update()` (slot 80, 0x5f6330): for a geometry with no type bit of 0xA703800 and a
+    /// root number of 0 or more, [`Self::d_dynamic_root_update`] on the d node of each bond of +168, from the head.
+    /// `DCM2_h_node_list::apply` (0x72f9f0) includes the passive bonds. O(n) bonds.
+    pub fn g_dynamic_root_update(&mut self, g: Id<GNode>) {
+        let node = &self.g_nodes[g];
+        if node.geometry.type_bit & NOT_GEOMETRY_BITS != 0 || node.root_number < 0 {
+            return;
+        }
+        for h in nodes_of(&self.bonds, &self.bond_lists, node.bonds) {
+            let d = self.bonds[h].d_node;
+            self.d_dynamic_root_update(d);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests;

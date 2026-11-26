@@ -32,7 +32,7 @@ fn has_radius(g: &BondGeometry) -> bool {
 ///
 /// This is the pattern of `set_circle_root` after each root: "if the lock is clear or +244 = v, then +244 = v,
 /// else v = +244" (for example 0x4072ee to 0x407308, and 0x40737a to 0x407392).
-fn write_unless_locked(locked: bool, slot: &mut i32, value: i32) -> i32 {
+pub(super) fn write_unless_locked(locked: bool, slot: &mut i32, value: i32) -> i32 {
     if !locked || *slot == value {
         *slot = value;
     }
@@ -120,21 +120,13 @@ impl<F: Application> System<F> {
     }
 
     /// `DCM2_d_node::reset_chirality()` (0x405e60) of a plain d node: the dimension flags 0x2000, 0x4000, and 0x8000
-    /// go, then `DCM2_dynamic_root_update`. O(1).
+    /// go, then `DCM2_dynamic_root_update` ([`Self::d_dynamic_root_update`]). O(1).
     ///
     /// A directed distance follows the chain at +272 to its last node and calls slot 80 (`directed_d_node`), which
     /// gives null for a plain d node (0x2874b0). The port has no chain, thus that step does nothing.
     pub(crate) fn reset_chirality(&mut self, d: Id<DNode>) {
         self.d_nodes[d].data.flags &= !0xE000;
         self.d_dynamic_root_update(d);
-    }
-
-    /// `DCM2_dynamic_root_update(d)` (0x439b20).
-    ///
-    /// TODO(task G.7, part b, step 4): port the copy of the roots, the flags 0x70000, and `compute_half_space`. At
-    /// this time the call does nothing, as in the compute.
-    pub(crate) fn d_dynamic_root_update(&mut self, d: Id<DNode>) {
-        let _ = d;
     }
 
     /// Return the value of a geometry for `DCM2_dm_effective_value` (0x38b0f0): the cached value, with the radius of
@@ -403,9 +395,15 @@ mod tests {
         // The point at the centre: 5 + [0 <= 2].
         let (s, d) = constrained(Shape::Point([0.0, 0.0]), circle, DType::Distance);
         assert_eq!(s.d_nodes[d].circle_roots, [6, 6]);
+    }
+
+    /// `add_d` runs `DCM2_dynamic_root_update` (through `reset_chirality`). For a tangent of a circle and a line, it
+    /// gets to `DCM2_dimension_root_changed`, which the port does not have.
+    #[test]
+    #[should_panic(expected = "DCM2_dimension_root_changed (0x38d540)")]
+    fn add_d_of_a_circle_and_a_line_stops_at_the_swapped_centres() {
         let line = Shape::Line([0.0, 0.0], [1.0, 0.0]);
-        let (s, d) = constrained(Shape::Circle([0.0, 1.2], 1.0), line, DType::Tangent);
-        assert_eq!(s.d_nodes[d].circle_roots, [1, 1]);
+        let _ = constrained(Shape::Circle([0.0, 1.2], 1.0), line, DType::Tangent);
     }
 
     #[test]

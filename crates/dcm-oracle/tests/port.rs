@@ -45,7 +45,33 @@ const CREATION: usize = 2;
 /// The known differences between the port and the original: the scenario name (with the suffix of the variant), the
 /// index of the first different entry, and the task that removes the difference. The test fails if the difference
 /// moves or goes away, thus each fix also changes this list.
-const KNOWN_DIFFERENCES: &[(&str, usize, &str)] = &[];
+///
+/// The COMSOL scenarios: before the first `transform`, the original makes more abort tests (`abort_dcm`) than the port.
+/// In `k6_two_points`, the original has 269 abort tests between `dimension_value` and `transform`. The variants
+/// `g7_two_points_*` without `DCM_OP_ABORT_ON` agree with the original to the end. Thus the difference is only in the
+/// abort tests after the pre-jiggle compute. The function that makes them is not found yet.
+const KNOWN_DIFFERENCES: &[(&str, usize, &str)] = &[
+    ("comsol_drag", 79, ABORT_TESTS),
+    ("comsol_drag_with_queries", 87, ABORT_TESTS),
+    ("k6_components_and_free", 129, ABORT_TESTS),
+    ("k6_components_and_free_with_queries", 137, ABORT_TESTS),
+    ("k6_point_line_distance", 84, ABORT_TESTS),
+    ("k6_point_line_distance_with_queries", 92, ABORT_TESTS),
+    ("k6_point_on_line", 101, ABORT_TESTS),
+    ("k6_point_on_line_with_queries", 105, ABORT_TESTS),
+    ("k6_r5_chain", 79, ABORT_TESTS),
+    ("k6_r5_chain_with_queries", 87, ABORT_TESTS),
+    ("k6_r5_star", 77, ABORT_TESTS),
+    ("k6_r5_star_with_queries", 85, ABORT_TESTS),
+    ("k6_triangle", 84, ABORT_TESTS),
+    ("k6_triangle_with_queries", 96, ABORT_TESTS),
+    ("k6_two_points", 62, ABORT_TESTS),
+    ("k6_two_points_with_queries", 66, ABORT_TESTS),
+];
+
+/// The task of the abort tests of the COMSOL options.
+const ABORT_TESTS: &str =
+    "the abort tests with DCM_OP_ABORT_ON after the pre-jiggle compute: an open item of task G.7, part d";
 
 /// Play a scenario on the port, compare the log with the record, and panic with the first difference.
 ///
