@@ -192,6 +192,7 @@ impl<F: Application> System<F> {
             walk: false,
             circle_roots: [0, 0],
             changed: super::changes::NO_CHANGE,
+            unusable: false,
         });
         debug_assert_eq!(inserted, d, "the arena gave the announced id");
         let list = self.partitions[p].dimensions;
@@ -373,10 +374,12 @@ impl<F: Application> System<F> {
     /// steps of [`Self::activate_roots`], and the help point class. No callback.
     ///
     /// `add_d` calls it for a new d node, and `DCM2_d_node::initialise` (0x414740) calls it in each full solve.
-    /// `DCM2_h_node::activate` (0x61dbf0) runs on the bond +120 and then on its pair bond (+64), thus a bond that
-    /// the last plan made passive goes to the head of its list again. Then `count_dimension` (0x5a62e0) on the global
-    /// data of the partition of the node (d node +56).
+    /// `DCM2_v_node::activate(true)` (0xb85610) clears the unusable bit (0x40 of +228). `DCM2_h_node::activate`
+    /// (0x61dbf0) runs on the bond +120 and then on its pair bond (+64), thus a bond that the last plan made passive
+    /// goes to the head of its list again. Then `count_dimension` (0x5a62e0) on the global data of the partition of
+    /// the node (d node +56).
     pub(crate) fn activate(&mut self, d: Id<DNode>) {
+        self.d_nodes[d].unusable = false;
         self.set_n_constraints(d);
         let [h1, h2] = self.d_nodes[d].bonds;
         self.activate_bond(h1);
@@ -641,7 +644,7 @@ impl<F: Application> System<F> {
         let a = self.d_nodes[d].data.pp_alignment();
         self.d_nodes[d].data.set_pp_alignment_logicals(a);
         // The original calls slot 276 before the other tests. The state has no side effect.
-        let state = self.constraint_solvability_state(d);
+        let state = self.constraint_solvability_state(d, 0);
         // `cmp eax, 1` with `jbe`, then `cmp eax, 3` with `jz` (0x85bc59 to 0x85bc61).
         if (state as u32) > 1 && state != 3 && a != 0 && self.d_nodes[d].flags & 4 == 0 {
             let p = self.partition_of_d(d);
@@ -651,24 +654,50 @@ impl<F: Application> System<F> {
         }
     }
 
-    /// `DCM2_d_node::constraint_solvability_state(0, 0, false)` (slot 276, 0x3ffe90) for a plain d node between two
-    /// application geometries. O(1).
+    /// `DCM2_d_node::constraint_solvability_state(0, graph, false)` (slot 276, 0x3ffe90) for a plain d node between
+    /// two application geometries. `graph` is 0 for a d node of `dimension_list` and 1 for a d node of
+    /// `system_dimension_list` (`DCM2_d_node::system(false)`, slot 129). O(1).
     ///
-    /// The result is 4 if an end is free. Else it is 2 if an end is frozen. Else it is 3 if a lock fixes an end, and 1
-    /// if no lock fixes an end.
+    /// The result is 4 if an end is free or has bit 27 of +488. Else it is 2 if an end is frozen. Else it is 3 if a
+    /// lock fixes an end (only with the graph 0), and 1 if no lock fixes an end.
     ///
-    /// The computer (0x540420) holds g2, then g1, and adds no third node, no variable, no equal size, and no t
-    /// node. The geometries are in no set, thus `constraint_solvability_state` (0x540b90) gives `global_state`
-    /// (0x540a90). That function tests the bit 3 of g node byte +491 and the bit 27 of g node +488 first. The port
-    /// has no field for them: they are 0 before the first solve.
-    fn constraint_solvability_state(&self, d: Id<DNode>) -> i32 {
+    /// The d node +288 is null, thus the function makes the computer (0x540420). The computer holds g2, then g1, and
+    /// adds no third node (+304 is null), no variable, no equal size, and no t node. The geometries are in no set,
+    /// thus `constraint_solvability_state` (0x540b90) gives `global_state` (0x540a90). That function tests bit 3 of g
+    /// node byte +491, which is bit 27 of the flag word +488, on each end first. `global_state(g)` (0x540d00) then
+    /// reads `global_fixed_state` (0x5e6490): 2 with bit 3 of +492, else +140. The list of a node of a partition
+    /// is not a set list, thus the set part of that function gives nothing.
+    ///
+    /// # Panics
+    ///
+    /// For the graph 2 (`effective_fixed_state`, 0x5e63a0): task L.3.
+    #[must_use]
+    pub fn constraint_solvability_state(&self, d: Id<DNode>, graph: i32) -> i32 {
+        /// Bit 27 of the g node flag word +488 (bit 3 of byte +491).
+        const UNSOLVABLE: u32 = 0x800_0000;
+        assert!(
+            graph != 2,
+            "the effective fixed state (0x5e63a0) of the graph 2 comes with task L.3"
+        );
         let [h1, h2] = self.d_nodes[d].bonds;
         let ends = [self.bonds[h2].g_node, self.bonds[h1].g_node];
-        // `global_state(g)` (0x540d00) with the graph 0 and no drag.
-        let state = |g: Id<GNode>| match self.g_nodes[g].fixed {
-            FixedState::FROZEN => 2,
-            FixedState::FREE => 3,
-            _ => i32::from(self.fixing_by_lock(g)),
+        // `global_state(g)` (0x540d00) with no drag.
+        let state = |g: Id<GNode>| {
+            let node = &self.g_nodes[g];
+            if node.flags & UNSOLVABLE != 0 {
+                return 3;
+            }
+            let fixed = if node.flags_492 & 8 != 0 {
+                FixedState::FREE
+            } else {
+                node.fixed
+            };
+            match fixed {
+                FixedState::FROZEN => 2,
+                FixedState::FIXED if graph == 0 => i32::from(self.fixing_by_lock(g)),
+                FixedState::FIXED => 0,
+                _ => 3,
+            }
         };
         let states = ends.map(state);
         if states.contains(&3) {
@@ -785,7 +814,7 @@ mod tests {
     #[test]
     fn a_pp_alignment_between_two_fixed_lines_does_not_count() {
         let (s, d) = pp_constraint(DType::Parallel, 3, &[1, 2]);
-        assert_eq!(s.constraint_solvability_state(d), 1);
+        assert_eq!(s.constraint_solvability_state(d, 0), 1);
         assert_eq!(s.d_nodes[d].data.flags & 0xD0, 0xC0);
         assert_eq!(s.partitions[s.main].global_data.alignments.pp, 0);
     }
@@ -793,13 +822,13 @@ mod tests {
     #[test]
     fn the_solvability_state_gives_the_worst_end() {
         let (mut s, d) = pp_constraint(DType::Parallel, 0, &[1]);
-        assert_eq!(s.constraint_solvability_state(d), 4);
+        assert_eq!(s.constraint_solvability_state(d, 0), 4);
         let [_, h2] = s.d_nodes[d].bonds;
         let g2 = s.bonds[h2].g_node;
         s.g_nodes[g2].fixed = FixedState::FROZEN;
-        assert_eq!(s.constraint_solvability_state(d), 2);
+        assert_eq!(s.constraint_solvability_state(d, 0), 2);
         s.g_nodes[g2].fixed = FixedState::FIXED;
-        assert_eq!(s.constraint_solvability_state(d), 1);
+        assert_eq!(s.constraint_solvability_state(d, 0), 1);
     }
 
     #[test]

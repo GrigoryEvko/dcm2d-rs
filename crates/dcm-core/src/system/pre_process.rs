@@ -1,0 +1,531 @@
+//! `DCM2_idimension_system::pre_process_constraints` (0x644050), step 4 of `prepare_for_resolve` (notes section
+//! 31.2), with the steps of the between-fixed bonds: `pre_process_bf_bonds` (0x6327b0), `passify_unusable_dimensions`
+//! (0x6305b0), and `post_process_bf_bonds` (0x643b50).
+//!
+//! A d node whose two ends are fixed cannot give a resolve. `passify_unusable_dimensions` makes it passive with the
+//! status `BETWEEN_FIXED` before the rule engine. The test `the_coincident_between_two_fixed_geometries_is_unusable`
+//! of `dcm-oracle` measures this for the coincident 13 of `o4_angle_lines`: slot 276 gives 1, and the bonds are
+//! passive after the step.
+
+use std::collections::HashSet;
+
+use dcm_frustum::app::Application;
+
+use super::nodes::{DNode, FixedState, GNode};
+use super::{Partition, System};
+use crate::model::arena::Id;
+use crate::model::kinds::GeometryKind;
+use crate::model::list::{NodeList, nodes_of};
+use crate::model::status::NodeStatus;
+
+/// The bit of d node +296 for an identity (`set_identity`).
+const D_IDENTITY: u32 = 1;
+/// The bit of d node +296 for a between-fixed d node.
+const D_BETWEEN_FIXED: u32 = 2;
+/// The bit of d node +296 for the fixed parameter bonds (`prune_fixed_parameter_bonds`).
+const D_FIXED_PARAMETER: u32 = 0x20;
+/// The bit of d node +296 for the equal parameter bonds (`prune_equal_parameter_bonds`, 0x4078c0).
+const D_EQUAL_PARAMETER: u32 = 0x40;
+/// Option 1000570: `set_unusable_status` writes the statuses of a temporary view model mode.
+const UNUSABLE_STATUS_OPTION: i32 = 1_000_570;
+/// The constraint type EQUAL_RADIUS.
+const EQUAL_RADIUS: i32 = 12;
+/// The constraint type 46, which `passify_unusable_dimensions` does not test.
+const TYPE_46: i32 = 46;
+/// The types of `DCM2_between_fixed_type` (0x540dc0): the bits of 0x3000000010F4 for the types 0 to 45.
+const BETWEEN_FIXED_TYPES: u64 = 0x3000_0000_10F4;
+
+/// Panic for a path of the original that the slice does not reach.
+fn not_in_slice(function: &str, address: u32, task: &str) -> ! {
+    panic!("{function} ({address:#x}) comes with task {task}")
+}
+
+impl<F: Application> System<F> {
+    /// `DCM2_idimension_system::pre_process_constraints()` (0x644050) on the partition `p`. O(n + d + b) for n g
+    /// nodes, d d nodes, and b bonds.
+    ///
+    /// The calls, in the order of the original:
+    ///
+    /// 1. `process_conic_constraints` (0x309e30): it acts on an active d node with
+    ///    `confocal_not_concentric` (0x408500), a CONCENTRIC with a conic (type 6). The slice has no conic.
+    /// 2. The count loops over `dimension_list`, the list +2392, and (with manager globals byte +19) the lists +160
+    ///    and +184. They add 1 to global data +128 for a rigid d node with no actual d node (slot 69 gives null), and
+    ///    else 1 to +132 if slot 144 (`exciting(true)`) is true. The port does not keep the two counts.
+    /// 3. `pre_process_bf_bonds` (0x6327b0): ported, refer to [`Self::pre_process_bf_bonds`].
+    /// 4. `process_directed_distances` (0x3ba540) on `dimension_list` and the list +2912: an active DISTANCE or type
+    ///    38 with a directed record calls slot 89 (`prepare_for_resolve`). Ported as a stop.
+    /// 5. `process_equal_parameter_constraints` (0x46bc60): it returns if the global data count +68 is 0. The slice
+    ///    has no EQUAL_PARAMETER.
+    /// 6. `process_equal_distance_constraints` (0x4626d0): it acts only on the active type 13 (EQUAL_DISTANCE).
+    /// 7. `DCM2_pre_pre_processing::process_unusable_in_set` (0x85eb10): `process_unusable_distances` (0x85e7b0)
+    ///    and `process_unusable_radii` (0x85e980) act only on a node with `inside_set`. The slice has no set.
+    /// 8. `DCM2_d_node_list::reset_discon_sides` (0x72dec0) on `dimension_list` and `system_dimension_list`: it
+    ///    clears bit 0x10 of +36 of the two end records (dimension data +32 and +40). Only
+    ///    `DCM2_p_node::get_discon_side` of a help point sets the bit, thus the port keeps no field for it.
+    /// 9. `DCM2_g_node_list::apply` with the member pointer 2401: slot 300 (`process_discon_sides`, 0x856e10) of
+    ///    each node of `unknown_list`. It walks the p list (+184), which is null with no help point.
+    /// 10. `process_equal_derivative_constraints` (0x45fcb0): it returns if the global data count +76 is 0.
+    /// 11. `process_midpoint_constraints` (0x6e5560): it acts only on the active type 14 (MIDPOINT).
+    /// 12. `process_pgm_loop_dimensions` (0x82b960): it walks the PGM loop d nodes of the list +2392. The slice has
+    ///     none.
+    /// 13. `mark_unresolvable_identities` (0x643d60): ported, refer to [`Self::mark_unresolvable_identities`].
+    /// 14. `process_degenerate_e_nodes` (0x62d480): it walks the e node list (+184). The slice has no e node.
+    /// 15. `prune_identity` (0x632cd0): ported (`System::prune_identity` in `partition/identity.rs`). The result goes to +2508, which the slice
+    ///     does not read.
+    /// 16. `process_spline_g_nodes` (0x9a3d80) and `process_conic_g_nodes` (0x312420): they return if the global
+    ///     data counts +28 (splines) and +32 (conics) are 0.
+    /// 17. `process_conic_circular` (0x30a0e0): slot 154 (`conic_circular_r_node`, 0x287ab0) of a plain r node is
+    ///     null.
+    /// 18. `process_non_rigid_sets`: only if the global data counts +104, +108, and +112 (the sets) are not all 0.
+    /// 19. `process_curve_length_dimensions` (0x2f4bc0): it acts only on the active type 25.
+    /// 20. `mark_unresolvable_equal_distances` (0x4653e0): slot 266 (`equal_size`, 0x2774f0) of a g node is null.
+    /// 21. `mark_unresolvable_arc_length_dimensions` (0x284d10): slot 218 (`arc_length_d_node`, 0x2876c0) of a plain
+    ///     d node is null.
+    /// 22. `process_offset_dependees` (0x632840): it acts only on the type 15 (OFFSET).
+    /// 23. `process_copy_g_nodes` (0x632ad0): slot 304 (`a_copy_g_node`) is false and slot 26 (`glist`) is null for
+    ///     a node of the slice.
+    /// 24. `preprocess_pp_aligned` (0x85b970): refer to [`Self::preprocess_pp_aligned`].
+    /// 25. `process_arc_length_dimensions` (0x2871b0): it acts only on the type 31.
+    /// 26. `DCM2_g_node_list::initialise_after_constraints` (0x726c70): only with manager globals byte +16 (the t
+    ///     nodes), which is 0.
+    /// 27. `DCM2_box::reset` and `box_constraints` (0x72e4f0): only if slot 21 of the manager is not
+    ///     `configuring_state` and gives a value that is not 0. The manager of the slice has `configuring_state`.
+    ///
+    /// # Panics
+    ///
+    /// For the last commands 4 and 7 (the move transforms, task K.5), and for the stops of the ported calls.
+    pub fn pre_process_constraints(&mut self, p: Id<Partition>) {
+        assert!(
+            !matches!(self.partitions[p].last_command, 4 | 7),
+            "the move transforms of the last commands 4 and 7 in pre_process_constraints come with task K.5"
+        );
+        self.pre_process_bf_bonds(p);
+        self.process_directed_distances(p);
+        self.mark_unresolvable_identities(p);
+        self.prune_identity(p);
+        self.preprocess_pp_aligned(p);
+    }
+
+    /// `DCM2_idimension_system::pre_process_bf_bonds()` (0x6327b0). O(d + r) for d d nodes and r r nodes.
+    ///
+    /// `apply_move_transforms(null)` (0x701400), the constructor of `DCM2_help_point_m_and_e_transforms`
+    /// (0x7008f0), and `reset_move_transforms(null)` (0x702120) act only with the last command 4 or 7. Between them:
+    /// [`Self::passify_unusable_dimensions`] on `dimension_list` (with `system_dimension_list`) and on
+    /// `system_dimension_list`, and [`Self::passify_unusable_radii`] on the radius list (+160) and on the list +152.
+    /// The port has no list +152: it holds the system r nodes, and the slice has none.
+    pub fn pre_process_bf_bonds(&mut self, p: Id<Partition>) {
+        let (dimensions, system) = (self.partitions[p].dimensions, self.partitions[p].system_dimensions);
+        self.passify_unusable_dimensions(p, dimensions, Some(system), false);
+        self.passify_unusable_dimensions(p, system, None, false);
+        self.passify_unusable_radii(p);
+    }
+
+    /// `passify_unusable_dimensions(list, system, a3)` (0x6305b0): the d nodes of `list` that cannot give a resolve
+    /// become passive. The result is `true` if the function made a d node passive or added a constraint, and `false`
+    /// after a user abort in the first test. O(d) for d d nodes.
+    ///
+    /// The walk goes from the head. A d node with two passive bonds, with the unusable bit (+228 0x40), or of the
+    /// type 46 does not change. Then a user abort test (option 10040) and slot 276 with the graph of slot 129
+    /// (`system(false)`: 1 for `system_dimension_list`). For each result:
+    ///
+    /// - 1 (all ends fixed, no lock): the status `BETWEEN_FIXED`. In the modes 4 and 5, more tests (task K.5).
+    /// - 4 (an end is free): no change with `a3` false.
+    /// - Any other result: `BETWEEN_FIXED` (the default of the switch).
+    ///
+    /// With a status s: an EQUAL_RADIUS d node of `system_dimension_list` does not change. If a bond is active,
+    /// `prune_with_t_nodes(1, PRUNED)` and the result `true`. Then slot 29 `set_status(s)`, `set_unusable_status(s)`,
+    /// and a second user abort test, which returns the result. The star node (slot 279) is null, and the type 25
+    /// part does not apply.
+    ///
+    /// # Panics
+    ///
+    /// For the results 0 (sets), 2 (a frozen end), and 3 (a lock), for a lock in the result 1, for the result 4 with
+    /// `a3`, and for the modes 4 and 5: these paths need `satisfied` (slot 107) or `make_constraint` (task L.3).
+    pub fn passify_unusable_dimensions(
+        &mut self,
+        p: Id<Partition>,
+        list: Id<NodeList<DNode>>,
+        system: Option<Id<NodeList<DNode>>>,
+        a3: bool,
+    ) -> bool {
+        let graph = i32::from(list != self.partitions[p].dimensions);
+        let mut result = false;
+        for d in nodes_of(&self.d_nodes, &self.d_lists, list) {
+            let node = &self.d_nodes[d];
+            if self.d_passive(d) || node.unusable || node.kind.0 == TYPE_46 {
+                continue;
+            }
+            if self.user_abort(false) {
+                return false;
+            }
+            let status = match self.constraint_solvability_state(d, graph) {
+                0 => not_in_slice("the result 0 (a set) of passify_unusable_dimensions", 0x63_05b0, "B.4"),
+                1 => self.between_fixed_status(p, d),
+                2 => self.frozen_end_status(d, system),
+                3 => not_in_slice("the result 3 (a lock) of passify_unusable_dimensions", 0x63_05b0, "L.3"),
+                4 if !a3 => continue,
+                4 => not_in_slice(
+                    "the result 4 of passify_unusable_dimensions in post_process_bf_bonds",
+                    0x63_05b0,
+                    "L.3",
+                ),
+                _ => NodeStatus::BetweenFixed,
+            };
+            if self.d_nodes[d].kind.0 == EQUAL_RADIUS && graph != 0 {
+                continue;
+            }
+            if !self.d_passive(d) {
+                self.prune_with_t_nodes(d, NodeStatus::Pruned);
+                result = true;
+            }
+            self.set_d_status(d, status as i32);
+            self.set_unusable_status(d, status);
+            if self.user_abort(false) {
+                return result;
+            }
+        }
+        result
+    }
+
+    /// The case 1 of the switch of `passify_unusable_dimensions` (decompiled lines 110 to 137): `BETWEEN_FIXED`
+    /// with no lock. O(1).
+    ///
+    /// # Panics
+    ///
+    /// For a lock on an end (`REDUNDANT` after `fixed_value` and `satisfied`), and for the modes 4 and 5.
+    fn between_fixed_status(&self, p: Id<Partition>, d: Id<DNode>) -> NodeStatus {
+        let [h1, h2] = self.d_nodes[d].bonds;
+        if self.fixing_by_lock(self.bonds[h1].g_node) || self.fixing_by_lock(self.bonds[h2].g_node) {
+            not_in_slice("the lock of passify_unusable_dimensions", 0x63_05b0, "L.3");
+        }
+        assert!(
+            !matches!(self.partitions[p].mode, 4 | 5),
+            "the partial resolve tests of passify_unusable_dimensions (0x6305b0) come with task K.5"
+        );
+        NodeStatus::BetweenFixed
+    }
+
+    /// The case 2 of the switch of `passify_unusable_dimensions` (decompiled lines 148 to 188): an end is frozen. A
+    /// d node that is not of a between-fixed type (`DCM2_between_fixed_type`, 0x540dc0) gets `BETWEEN_FIXED`. O(1).
+    ///
+    /// # Panics
+    ///
+    /// For a line-line distance with `system` (the parallel test and `make_constraint`), and for a between-fixed type
+    /// (`satisfied`, slot 107): task L.3.
+    fn frozen_end_status(&self, d: Id<DNode>, system: Option<Id<NodeList<DNode>>>) -> NodeStatus {
+        let node = &self.d_nodes[d];
+        let lines = node
+            .bonds
+            .map(|h| self.g_nodes[self.bonds[h].g_node].geometry.kind == GeometryKind::LINE);
+        if system.is_some() && lines == [true, true] && matches!(node.kind.0, 0 | 6 | 7) {
+            not_in_slice("the line-line distance with a frozen end", 0x63_05b0, "L.3");
+        }
+        let between_fixed_type =
+            u32::try_from(node.kind.0).is_ok_and(|t| t <= 45 && (BETWEEN_FIXED_TYPES >> t) & 1 != 0);
+        if between_fixed_type {
+            not_in_slice("satisfied (slot 107) of a d node with a frozen end", 0x40_f150, "L.3");
+        }
+        NodeStatus::BetweenFixed
+    }
+
+    /// `DCM2_d_node::passive()` (slot 106, 0x281430): `true` if the two bonds are passive. O(1).
+    fn d_passive(&self, d: Id<DNode>) -> bool {
+        let [h1, h2] = self.d_nodes[d].bonds;
+        self.bonds[h1].passive && self.bonds[h2].passive
+    }
+
+    /// `DCM2_d_node::prune_with_t_nodes(reason, status)` (0x407d90) with no t node: a between-fixed d node does
+    /// not change. Else slot 58 (`DCM2_d_node::prune`, 0x4145f0) with +288 null: `prune_without_t_nodes` (0x4144f0).
+    /// `in_parallel_with_dependence` (0x408ab0) is false for the types of the slice and has no side effect. O(b)
+    /// for the moves of the two bonds.
+    fn prune_with_t_nodes(&mut self, d: Id<DNode>, status: NodeStatus) {
+        if self.d_nodes[d].flags & D_BETWEEN_FIXED != 0 {
+            return;
+        }
+        self.prune_without_t_nodes(d, status);
+    }
+
+    /// `DCM2_d_node::prune_without_t_nodes(status)` (0x4144f0). The result is `true` unless the first bond is
+    /// passive already (with a status that is not 11), or the d node is between fixed geometries. O(1).
+    ///
+    /// The function writes the status, and then passifies the bond +120 and its pair bond (+64).
+    /// `on_d_node_pruned` (0x8be1a0) acts only with the object +2688, which is null in the slice.
+    /// `DCM2_graph_observers::pruned` (0x610b10) calls the observers, and only the rules of `prune_overconstrained`
+    /// register them.
+    ///
+    /// # Panics
+    ///
+    /// For the bits 0x20 and 0x40 of +296 (the fixed and the equal parameter bonds): task B.5.
+    fn prune_without_t_nodes(&mut self, d: Id<DNode>, status: NodeStatus) -> bool {
+        let [h1, _] = self.d_nodes[d].bonds;
+        let flags = self.d_nodes[d].flags;
+        let result = if status != NodeStatus::Resolved && self.bonds[h1].passive {
+            false
+        } else if flags & D_BETWEEN_FIXED != 0 {
+            return false;
+        } else {
+            true
+        };
+        if flags & (D_FIXED_PARAMETER | D_EQUAL_PARAMETER) != 0 {
+            not_in_slice("the parameter bonds of prune_without_t_nodes", 0x41_44f0, "B.5");
+        }
+        self.set_d_status(d, status as i32);
+        let h2 = self.bonds[h1].pair.expect("a bond of a d node has a pair");
+        self.passify_bond(h1);
+        self.passify_bond(h2);
+        result
+    }
+
+    /// `DCM2_d_node::set_unusable_status(status)` (0x4133d0) with option 1000570 off: slot 29 `set_status(status)`
+    /// and the unusable bit (+228 0x40). O(1).
+    ///
+    /// # Panics
+    ///
+    /// With option 1000570 on: the statuses of the view model mode 5 come with task L.3.
+    fn set_unusable_status(&mut self, d: Id<DNode>, status: NodeStatus) {
+        assert!(
+            !self.globals.options.flag(UNUSABLE_STATUS_OPTION),
+            "set_unusable_status (0x4133d0) with option 1000570 comes with task L.3"
+        );
+        self.set_d_status(d, status as i32);
+        self.d_nodes[d].unusable = true;
+    }
+
+    /// `passify_unusable_radii(list)` (0x62ec60) on the radius list of the partition. O(r) for r r nodes.
+    ///
+    /// For each active r node with no variable (+128) and no equal size: the circle has no set. A free circle
+    /// (`global_fixed_state` 2) does not change. For a fixed or frozen circle, the original passifies the radius bond
+    /// and calls `DCM2_r_node::set_unusable_status` (0x943040), or writes `NOT_RESOLVABLE` for a lock.
+    ///
+    /// # Panics
+    ///
+    /// For an r node of a circle that is not free: the port keeps no passive state of a radius bond (task L.3).
+    pub fn passify_unusable_radii(&self, p: Id<Partition>) {
+        let Some(list) = self.partitions[p].radii else {
+            return;
+        };
+        for r in nodes_of(&self.r_nodes, &self.r_lists, list) {
+            let g = self.r_nodes[r].g_node;
+            let node = &self.g_nodes[g];
+            let free = node.flags_492 & 8 != 0 || node.fixed == FixedState::FREE;
+            if !free {
+                not_in_slice("passify_unusable_radii of a radius of a fixed circle", 0x62_ec60, "L.3");
+            }
+        }
+    }
+
+    /// `DCM2_idimension_system::process_directed_distances(list)` (0x3ba4b0) on `dimension_list`. O(d).
+    ///
+    /// An active d node with no external equal d node (slot 244) acts if `DCM2_d_node::directed_distance` (0x408630)
+    /// is not 0: a DISTANCE or the type 38 with a directed record. The list +2912 holds no d node in the slice.
+    ///
+    /// # Panics
+    ///
+    /// For a directed distance: slot 89 (`DCM2_d_node::prepare_for_resolve`, 0x403520) comes with task B.4.
+    pub fn process_directed_distances(&self, p: Id<Partition>) {
+        for d in nodes_of(&self.d_nodes, &self.d_lists, self.partitions[p].dimensions) {
+            let node = &self.d_nodes[d];
+            let active = !self.bonds[node.bonds[0]].passive;
+            let directed = matches!(node.kind.0, 0 | 38) && node.data.directed.is_some_and(|r| r.kind != 0);
+            if active && directed {
+                not_in_slice("process_directed_distances of a directed distance", 0x3b_a4b0, "B.4");
+            }
+        }
+    }
+
+    /// `DCM2_idimension_system::mark_unresolvable_identities(unknown_list)` (0x643d60) with no drag. O(n + b).
+    ///
+    /// Each fixed (+140 = 0) point, circle, or fixed-radius circle of `unknown_list` starts a walk of
+    /// `DCM2_g_node_util::mark_unresolvable_identities` (0x608560) with a new flag. The walk flags the node and goes
+    /// through the active identities (bit 0 of +296, without bit 2) to the partners with no flag. A fixed partner
+    /// that is not identical gives the status `NOT_RESOLVABLE` to the node and to the d node. A free partner
+    /// continues the walk, and gives the same statuses if its walk found such a partner.
+    ///
+    /// # Panics
+    ///
+    /// For a fixed partner: `DCM2_geometry::identical` (0x5c35e0) and the statuses come with task L.3.
+    pub fn mark_unresolvable_identities(&self, p: Id<Partition>) {
+        for g in nodes_of(&self.g_nodes, &self.g_lists, self.partitions[p].unknown) {
+            let node = &self.g_nodes[g];
+            if node.fixed == FixedState::FIXED && matches!(node.geometry.kind.0, 0 | 2 | 12) {
+                self.walk_identities(g, &mut HashSet::new());
+            }
+        }
+    }
+
+    /// The walk of `DCM2_g_node_util::mark_unresolvable_identities(g, start, flag)` (0x608560) for the slice. The
+    /// walk visits the first bonds of the active count. O(n + b) for the nodes and bonds of the walk.
+    fn walk_identities(&self, g: Id<GNode>, flagged: &mut HashSet<Id<GNode>>) {
+        flagged.insert(g);
+        for h in self.active_bonds(g) {
+            let flags = self.d_nodes[self.bonds[h].d_node].flags;
+            if flags & D_IDENTITY == 0 || flags & D_BETWEEN_FIXED != 0 {
+                continue;
+            }
+            let other = self.other_node(h);
+            if flagged.contains(&other) {
+                continue;
+            }
+            if self.g_nodes[other].fixed == FixedState::FIXED {
+                not_in_slice("mark_unresolvable_identities of two fixed nodes", 0x60_8560, "L.3");
+            }
+            self.walk_identities(other, flagged);
+        }
+    }
+
+    /// `DCM2_idimension_system::preprocess_pp_aligned()` (0x85b970). O(d).
+    ///
+    /// For each d node of `dimension_list`, then each d node of `system_dimension_list`:
+    ///
+    /// - `imply_from_half_space` (0x85b5d0): a DISTANCE between two lines with the two half spaces (dimension data +92
+    ///   and +96) not 0 adds a PARALLEL.
+    /// - `imply_pp_from_other_aligned_types` (0x85b7a0): only a COINCIDENT between two ellipses.
+    /// - A rigid ANGLE (+232 bit 0) with a value near a multiple of π/2 becomes a PARALLEL or a PERPENDICULAR.
+    ///
+    /// # Panics
+    ///
+    /// For a line-line distance with two half spaces and for a rigid ANGLE: `make_constraint` and the constraint
+    /// loops come with task L.3.
+    pub fn preprocess_pp_aligned(&self, p: Id<Partition>) {
+        let partition = &self.partitions[p];
+        for list in [partition.dimensions, partition.system_dimensions] {
+            for d in nodes_of(&self.d_nodes, &self.d_lists, list) {
+                let node = &self.d_nodes[d];
+                let lines = node
+                    .bonds
+                    .map(|h| self.g_nodes[self.bonds[h].g_node].geometry.kind == GeometryKind::LINE);
+                let [a, b] = node.data.half_spaces;
+                if node.kind.0 == 0 && lines == [true, true] && a != 0 && b != 0 {
+                    not_in_slice("imply_from_half_space", 0x85_b5d0, "L.3");
+                }
+                if list == partition.dimensions && node.rigid && node.kind.0 == 1 {
+                    not_in_slice("preprocess_pp_aligned of a rigid ANGLE", 0x85_b970, "L.3");
+                }
+            }
+        }
+    }
+
+    /// `DCM2_idimension_system::post_process_bf_bonds()` (0x643b50), which `prune_overconstrained` calls before it
+    /// moves "d_fixed_eq" and "d_fixed_ne" into `system_dimension_list`. The result is `true` if a step changed a d
+    /// node. O(d).
+    ///
+    /// 1. With the last command 4 or 7: `apply_move_transforms(null)` (task K.5).
+    /// 2. For `dimension_list`, then `system_dimension_list`: each d node with an active bond +120 and bit 2 of +296
+    ///    becomes passive (`make_passive`, 0x4077b0) if it is a TANGENT, a COINCIDENT with no identity bit, an
+    ///    EQUAL_RADIUS, or of the type 46.
+    /// 3. With no t node (`use_t_nodes` false): [`Self::passify_unusable_dimensions`] on `system_dimension_list`
+    ///    with `a3` true.
+    /// 4. `passify_equal_dist_in_sets` (0x6431f0): it acts only on the equal distances of a set.
+    ///
+    /// # Panics
+    ///
+    /// For the last commands 4 and 7: task K.5.
+    pub fn post_process_bf_bonds(&mut self, p: Id<Partition>) -> bool {
+        assert!(
+            !matches!(self.partitions[p].last_command, 4 | 7),
+            "the move transforms of post_process_bf_bonds (0x643b50) come with task K.5"
+        );
+        let (dimensions, system) = (self.partitions[p].dimensions, self.partitions[p].system_dimensions);
+        let mut changed = false;
+        for list in [dimensions, system] {
+            for d in nodes_of(&self.d_nodes, &self.d_lists, list) {
+                let node = &self.d_nodes[d];
+                let [h1, h2] = node.bonds;
+                if self.bonds[h1].passive || node.flags & D_BETWEEN_FIXED == 0 {
+                    continue;
+                }
+                let acts = match node.kind.0 {
+                    6 => node.flags & D_IDENTITY == 0,
+                    7 | EQUAL_RADIUS | TYPE_46 => true,
+                    _ => false,
+                };
+                if acts {
+                    self.passify_bond(h1);
+                    self.passify_bond(h2);
+                    changed = true;
+                }
+            }
+        }
+        changed | self.passify_unusable_dimensions(p, system, None, true)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::system::test_app::{Shape, TestApp};
+    use dcm_types::AppPtr;
+    use dcm_types::enums::DType;
+
+    /// A system with a fixed line 1, a fixed point 2 on it, a free point 3, a coincident 10 between 1 and 2, and a
+    /// distance 11 between 2 and 3. Return the system and the two d nodes.
+    fn fixed_coincident() -> (System<TestApp>, [Id<DNode>; 2]) {
+        let mut app = TestApp::default();
+        app.shapes.insert(1, Shape::Line([0.0, 0.0], [1.0, 0.0]));
+        app.shapes.insert(2, Shape::Point([0.0, 0.0]));
+        app.shapes.insert(3, Shape::Point([1.0, 1.0]));
+        app.dimensions.insert(10, (DType::Coincident, 0.0));
+        app.dimensions.insert(11, (DType::Distance, 2.0));
+        let mut s = System::new(app, 1.0e-8, 1000.0);
+        let g: Vec<_> = (1..=3)
+            .map(|a| s.add_g(AppPtr::from_addr(a)).expect("a geometry"))
+            .collect();
+        s.fix(g[0]);
+        s.fix(g[1]);
+        let coincident = s.add_d(AppPtr::from_addr(10), g[0], g[1]).expect("a coincident");
+        let distance = s.add_d(AppPtr::from_addr(11), g[1], g[2]).expect("a distance");
+        (s, [coincident, distance])
+    }
+
+    #[test]
+    fn a_constraint_between_two_fixed_geometries_becomes_passive_and_between_fixed() {
+        let (mut s, [coincident, distance]) = fixed_coincident();
+        assert_eq!(s.constraint_solvability_state(coincident, 0), 1);
+        assert_eq!(s.constraint_solvability_state(distance, 0), 4);
+        let main = s.main;
+        s.pre_process_bf_bonds(main);
+        assert!(s.d_passive(coincident));
+        assert!(s.d_nodes[coincident].unusable);
+        let k = crate::system::edit::status_slot(s.globals.apply_state.0);
+        assert_eq!(s.d_nodes[coincident].s_status[k], NodeStatus::BetweenFixed as i32);
+        // The distance has a free end, thus it does not change.
+        assert!(!s.d_passive(distance) && !s.d_nodes[distance].unusable);
+        // The unusable bit stops a second test, and `activate` clears it.
+        let main_dimensions = s.partitions[main].dimensions;
+        assert!(!s.passify_unusable_dimensions(main, main_dimensions, None, false));
+        s.activate(coincident);
+        assert!(!s.d_nodes[coincident].unusable && !s.d_passive(coincident));
+    }
+
+    #[test]
+    fn the_system_graph_gives_no_lock_test_and_bit_27_gives_a_free_end() {
+        let (mut s, [coincident, _]) = fixed_coincident();
+        assert_eq!(s.constraint_solvability_state(coincident, 1), 1);
+        let [h1, _] = s.d_nodes[coincident].bonds;
+        let g = s.bonds[h1].g_node;
+        s.g_nodes[g].flags |= 0x800_0000;
+        assert_eq!(s.constraint_solvability_state(coincident, 0), 4);
+    }
+
+    #[test]
+    fn post_process_bf_bonds_makes_a_marked_coincident_passive() {
+        let (mut s, [coincident, _]) = fixed_coincident();
+        s.d_nodes[coincident].flags |= D_BETWEEN_FIXED;
+        let main = s.main;
+        assert!(s.post_process_bf_bonds(main));
+        assert!(s.d_passive(coincident));
+        // `prune_with_t_nodes` does not change a between-fixed d node.
+        assert!(!s.prune_without_t_nodes(coincident, NodeStatus::Pruned));
+    }
+
+    #[test]
+    fn the_identity_walk_and_the_checks_of_the_free_slice_do_not_stop() {
+        let (mut s, _) = fixed_coincident();
+        let main = s.main;
+        s.mark_unresolvable_identities(main);
+        s.process_directed_distances(main);
+        s.preprocess_pp_aligned(main);
+        s.passify_unusable_radii(main);
+        assert!(s.prune_identity(main) > 0);
+    }
+}

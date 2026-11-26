@@ -66,7 +66,8 @@ impl<F: Application> System<F> {
     /// 4. `prune_equivalent(unknown_list, &c1, &c2, a1)` (line 648). The partition +2512 gets the class count plus
     ///    c1, and +2516 gets c2 (lines 665 and 1581).
     /// 5. If the class count is not 0 (line 1585): the class buckets of `class_buckets` (lines 1728 to 1785).
-    /// 6. "d_fixed_eq" goes to `system_dimension_list` (+144) with its bonds active. The d nodes of "d_fixed_ne"
+    /// 6. [`Self::post_process_bf_bonds`] (line 2246).
+    /// 7. "d_fixed_eq" goes to `system_dimension_list` (+144) with its bonds active. The d nodes of "d_fixed_ne"
     ///    become passive and go to +144 after them (lines 2248 to 2251). `clean_up_nodes` erases them at the next
     ///    reset of the partition.
     ///
@@ -107,6 +108,7 @@ impl<F: Application> System<F> {
         if counts.classes != 0 {
             self.class_buckets(p, counts.classes);
         }
+        self.post_process_bf_bonds(p);
         let system = self.partitions[p].system_dimensions;
         self.bulk_d(fixed_eq.list, system);
         self.make_passive_d_list(fixed_ne.list);

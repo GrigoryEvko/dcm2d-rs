@@ -223,9 +223,8 @@ impl<F: Application> System<F> {
     /// - `process_simple_dependence_constraints`: no dependence constraint. The manager globals byte +247 is 0.
     /// - `prepare_drag`, `apply_drag`, and the drag analyser: no drag (the last command is not 3 or 5).
     /// - Slot 3 of +3280: the pointer is null.
-    /// - `pre_process_constraints` (0x644050): its first loops count into global data +128 and +132 with the d node
-    ///   slots 69 and 144, which the port does not keep. Its 25 other calls are not read (interpretation: the slice
-    ///   has no constraint that they change). `replace_2d_patterns`: not read.
+    /// - [`Self::pre_process_constraints`] (0x644050): ported, with the gates of its calls in its doc.
+    ///   `replace_2d_patterns`: not read.
     /// - [`Self::pre_resolve`]: it does nothing for the slice.
     /// - [`Self::prune_overconstrained`] has the two steps of the slice: the equivalence classes and their buckets.
     /// - The non-rigid sets: the counts of the global data +104, +108, and +112 are 0.
@@ -244,6 +243,7 @@ impl<F: Application> System<F> {
             ((last - 3) & !2) != 0,
             "prepare_for_resolve during a drag comes with task K.5"
         );
+        self.pre_process_constraints(p);
         self.pre_resolve(p);
         if !self.prune_overconstrained(p) {
             return false;
