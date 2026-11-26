@@ -1158,6 +1158,9 @@ impl<F: Application> System<F> {
         if self.g_nodes[g].set.is_some() {
             return self.resolved_set_compute(g, args);
         }
+        // Slot 185 of a 2D pattern node (0x7a9080) and of a 2D pattern star (0x7a5bc0) have no port.
+        self.stop_at_pattern_2d_slot(g, 185);
+        self.stop_at_pattern_2d_star_slot(g, 185);
         // Slot 185 of a star g node is `DCM2_star_node::compute` (0x9ccd40).
         if self.g_nodes[g].star.is_some() {
             return self.star_compute(g);

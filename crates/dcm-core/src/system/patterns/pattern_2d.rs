@@ -21,14 +21,17 @@
 //! 1. The cache update reads line 2 before line 1. Slot 194 makes the two internal links, slot 52 of the PATTERNED_2D
 //!    d node makes the star, and slot 197 gives the start values 2.25 and 0.875 in the apply-transforms state 1.
 //! 2. The two r nodes of the types 28 and 29 are plain `DCM2_r_node` objects: no `DCM2_int_patt_val_r_node` occurs.
-//! 3. `DCM2_pre_resolve_2d_patterns` (0x86a6e0, the first call of the solve) changes the model. For each of the three
-//!    star d nodes, `DCM2_h_node::passify` of a bond (with `move_to_tail`). Then `DCM2_do_pre_resolve(d)` (0x861690)
+//! 3. `DCM2_pre_resolve_2d_patterns` (0x86a6e0, the first call of the solve) changes the model. The trace had
+//!    breakpoints only on the functions that change a list, a bond, or a status, and it named the caller by its first
+//!    frame. Three times, `DCM2_h_node::passify` of a bond (with `move_to_tail`): the bond is not identified. Then
+//!    `DCM2_do_pre_resolve(d)` (0x861690)
 //!    of the three star d nodes, each with `move_to_list`. Then `DCM2_do_pre_resolve(g, b)` (0x8615e0) of two g nodes,
 //!    `patt2d_preres_exts` (0x864eb0) moves the PATTERNED_2D d node to a different list, `DCM2_do_pre_resolve` of a
 //!    third g node, and `DCM2_do_pre_res_patt2d_g` (0x866140) writes the statuses of the two r nodes. The passes
 //!    `patt2d_preproc_spider` (two times), `eq_dis2`, `prune_mid1`, `spider_symmetries`, `reshuffle_lp_cois`,
 //!    `prune_line_patt2d_points`, `prune_dist_to_patt2d_value`, `patt2d_preres_LP_lines`, and
-//!    `prune_rigid_patt2d_vals` run, but they call no function that changes a list, a bond, or a status.
+//!    `prune_rigid_patt2d_vals` run, but none of the traced functions was called from them. A static pass that the
+//!    compiler put into 0x86a6e0 shows as 0x86a6e0, thus this is not a proof.
 //! 4. `replace_2d_patterns` (0x7aaf70) in `prepare_for_resolve`: two `DCM2_d_node::set_status` and two passify
 //!    operations with `move_to_tail`. `DCM2_simplify_2d_patterns` (0x7df3d0) changes nothing. The later calls of the
 //!    three functions in the same solve and in `constraint_balance` change nothing.
@@ -363,6 +366,25 @@ impl<F: Application> System<F> {
         }
     }
 
+    /// The stop of a base function of the port at a slot that `DCM2_patt2d_star` overrides with a function that has no
+    /// port ([`PATTERN_2D_STAR_SLOTS`]). Each other node returns. O(k) in the rows of the table.
+    ///
+    /// # Panics
+    ///
+    /// If `g` is a 2D pattern star and its class overrides `slot` with a function that has no port: task B.4.
+    pub fn stop_at_pattern_2d_star_slot(&self, g: Id<GNode>, slot: u16) {
+        let kind = self.g_nodes[g].star.as_ref().map(|data| data.kind);
+        if kind != Some(crate::system::star::StarKind::Pattern2d) {
+            return;
+        }
+        if let Some(row) = unported(PATTERN_2D_STAR_SLOTS, slot) {
+            panic!(
+                "{} ({:#x}, slot {slot} of a 2D pattern star) comes with task B.4",
+                row.name, row.address
+            );
+        }
+    }
+
     /// The stop of `stop_at_override` for a PATTERNED_2D d node ([`PATTERNED_2D_D_SLOTS`]) and for a star d node of a
     /// 2D pattern star ([`PATTERN_2D_STAR_D_SLOTS`]). Each other d node returns. O(k) in the rows of the table.
     ///
@@ -608,6 +630,17 @@ pub(crate) mod tests {
         s.stop_at_pattern_2d_slot(g[2], 156);
         s.stop_at_pattern_2d_slot(node, 45);
         s.stop_at_pattern_2d_slot(node, 156);
+    }
+
+    #[test]
+    #[should_panic(expected = "DCM2_patt2d_star::compute (0x7a5bc0, slot 185 of a 2D pattern star)")]
+    fn the_guard_stops_at_the_compute_of_the_2d_pattern_star() {
+        let (mut s, g, d) = patterned();
+        s.activate(d);
+        let star = s.patterned_2d_d(d).and_then(|data| data.star).expect("the star");
+        s.stop_at_pattern_2d_star_slot(g[4], 185);
+        s.stop_at_pattern_2d_star_slot(star, 144);
+        s.stop_at_pattern_2d_star_slot(star, 185);
     }
 
     #[test]
