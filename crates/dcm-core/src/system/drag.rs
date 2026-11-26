@@ -6,8 +6,10 @@
 //! calls `reset(0)` before each drag, thus each partition starts with `e_status` 0 and takes the first-call path of
 //! `drag`: a new plan with the dragged geometries, a full compute, and an incremental compute.
 //!
-//! The port has the manager frame, the checkers, and the partition entry. The solve of a partition
-//! (`prepare_drag` and the steps after it) stops with the name of task K.5.
+//! The port has the manager frame, the checkers, the partition entry, and the first-call path of `drag` for points
+//! and lines with the drag type 0. The plan steps are in `drag_plan`, and the compute steps in `drag_compute`. The
+//! second call with one configuration (`e_status` 1, 2, or 3) and the other drag types stop with the name of task
+//! K.5.
 
 use dcm_frustum::app::Application;
 use dcm_types::enums::{DraggingResult, EvaluationType, SolvingMode};
@@ -16,6 +18,7 @@ use super::nodes::GNode;
 use super::refresh::ManagerCall;
 use super::{Partition, System};
 use crate::model::arena::Id;
+use crate::model::view::ApplyState;
 
 /// The mask of `update_cache` in `dynamic_evaluate_internal`: all four parts of the refresh.
 const FULL_MASK: u32 = 15;
@@ -309,17 +312,44 @@ impl<F: Application> System<F> {
     }
 
     /// `DCM2_idimension_system::drag(n, nodes, matrices, values, transformations, option, &result, false,
-    /// undo_previous, true)` (0x438850). The result is `true` if the partition used its plan again, and the dragging
-    /// result.
+    /// undo_previous, true)` (0x438850, notes section 72) for a partition with `e_status` 0. The result is `true` if
+    /// the partition used its plan again, and the dragging result. O(n²) in the nodes, as the plan, plus the computes.
     ///
-    /// The byte +2436 (compute the statuses) becomes 0, and the byte +2592 becomes the argument a8 (`false`). Then the
-    /// validation: slot 270 (`equal_dist`) of a g node of the slice is the base function, which the original does
-    /// not call. A pattern reference node (the types 16 and 17) or a relative transform node (the type 26) sends a
-    /// debug message and gives `DCM_DRAG_FAILED`. The slice has none of these types.
+    /// 1. The byte +2436 (compute the statuses) becomes 0, and the byte +2592 becomes the argument a8 (`false`). Then
+    ///    the validation: slot 270 (`equal_dist`) of a g node of the slice is the base function, which the original
+    ///    does not call. A pattern reference node (the types 16 and 17) or a relative transform node (the type 26)
+    ///    sends a debug message and gives `DCM_DRAG_FAILED`. The slice has none of these types. The result starts
+    ///    as `DCM_DRAG_FAILED`, and `enable_parametric_cacheing` acts only on a spline.
+    /// 2. [`Self::prepare_drag`] with the command 5 (`undo_previous`) or 3. An abort gives `false`.
+    /// 3. [`Self::resolve_geometries_with`] with the dragged nodes and the jiggle. The code does not read its result.
+    ///    Then the abort test: an abort gives `reset_drag` on each drag and [`Self::clean_up_abort`].
+    /// 4. `initialise_for_resolve(false)` on the resolved, the unknown, and the unresolved list, the help point
+    ///    transforms, and `initialise_step_handlers(false)`.
+    /// 5. The full compute, if the incremental status (+2816) is 0: the apply-transforms state 2 (`mov esi, 2` at
+    ///    0x438c92), [`Self::reset_for_compute_for_drag`], `jiggle_dragged_geometries(true, false)` between the
+    ///    activation and the passivation of the transient bonds, `set_incrementals(false)`, `compute_resolved(false,
+    ///    true, false)`, `check_constraints_satisfied(1)`, and the incremental status: 1 with `set_incrementals(true)`
+    ///    for the status 4, 1 if the compute is complete (+2813), else 3 with `set_incrementals(true)`. Then the
+    ///    abort test.
+    /// 6. With `undo_previous` and the incremental status 0: `set_incrementals(true)`. With the status 2 and the
+    ///    manager +2240: the same. Then [`Self::update_ambiguous_roots_of_partition`].
+    /// 7. The incremental compute: the apply-transforms state 4 with `undo_previous`, else 1 (refer to
+    ///    `drag_incremental_compute`),
+    ///    [`Self::reset_for_compute_for_drag`], [`Self::prepare_dragged_geometries_for_compute`], the dynamic root
+    ///    update of the d lists, `apply_to_gd(update_bounds)` (an empty function), and
+    ///    [`Self::compute_incrementally`] (its failure gives `false` with `DCM_DRAG_FAILED`). Then
+    ///    `check_constraints_satisfied(1)`, the incremental status 0 for a complete compute with the status 3,
+    ///    [`Self::dragged_geometry_result`], and [`Self::tidy_up_with_output`]. Its first output forces
+    ///    `DCM_DRAG_FAILED`.
+    ///    The last abort test has no effect on the result.
+    ///
+    /// The first call of a partition returns the result of its abort test, thus `false`, with no
+    /// `set_fully_incremental`. Each failed step gives `false` and `DCM_DRAG_FAILED`.
     ///
     /// # Panics
     ///
-    /// For a refused geometry type, and at `prepare_drag` (0x436530): the drag solve comes with task K.5.
+    /// For a refused geometry type, and for a partition with `e_status` that is not 0 (the drag after a drag with no
+    /// reset, task K.5).
     pub fn drag(
         &mut self,
         p: Id<Partition>,
@@ -327,8 +357,9 @@ impl<F: Application> System<F> {
         option: i32,
         undo_previous: bool,
     ) -> (bool, DraggingResult) {
-        let _ = (option, undo_previous);
+        const FAILED: (bool, DraggingResult) = (false, DraggingResult::Failed);
         self.partitions[p].compute_statuses = false;
+        self.partitions[p].drag_a8 = false;
         for drag in drags {
             let kind = self.geometry(drag.node).kind.0;
             assert!(
@@ -336,7 +367,108 @@ impl<F: Application> System<F> {
                 "the refused drag of the geometry type {kind} (0x438850) is not in the port"
             );
         }
-        panic!("prepare_drag (0x436530) and the drag solve of a partition come with task K.5")
+        let q = &self.partitions[p];
+        for l in [q.unknown, q.resolved, q.unresolved] {
+            self.enable_cacheing(l);
+        }
+        let command = if undo_previous { 5 } else { 3 };
+        let Some(last) = self.prepare_drag(p, drags, command) else {
+            return FAILED;
+        };
+        assert!(
+            self.partitions[p].e_status == 0,
+            "the drag of a partition with e_status {} (update_solve_sigs in drag, 0x438850) comes with task K.5",
+            self.partitions[p].e_status
+        );
+        let nodes = self.partitions[p].drag_arrays.nodes.clone();
+        self.resolve_geometries_with(p, &nodes, true);
+        if self.user_abort(false) {
+            let arrays = self.partitions[p].drag_arrays.clone();
+            for (&g, &kind) in arrays.nodes.iter().zip(&arrays.types) {
+                self.reset_drag(g, kind);
+            }
+            self.clean_up_abort(p);
+            return FAILED;
+        }
+        let q = &self.partitions[p];
+        for l in [q.resolved, q.unknown, q.unresolved] {
+            self.initialise_for_resolve(l, false);
+        }
+        self.initialise_help_point_transforms(p);
+        self.initialise_step_handlers(p, false);
+        if self.partitions[p].incremental_status == super::drag_compute::incremental::NONE && !self.drag_full_compute(p)
+        {
+            self.clean_up_abort(p);
+            return FAILED;
+        }
+        // The full compute leaves the status 1 or 3. Thus `set_incrementals(true)` for the status 0 (line 251) and for
+        // the status 2 with the manager +2240 (line 293) does not run: the port keeps +2240 at 0.
+        self.update_ambiguous_roots_of_partition(p);
+        self.drag_incremental_compute(p, option, last, undo_previous)
+    }
+
+    /// The full compute of `drag` (0x438850, the decompiled lines 212 thru 241): step 5 of [`Self::drag`]. The result
+    /// is `false` after a failed step or an abort. O(n), plus the compute.
+    fn drag_full_compute(&mut self, p: Id<Partition>) -> bool {
+        use super::drag_compute::incremental;
+        self.globals.apply_state = ApplyState(2);
+        if !self.reset_for_compute_for_drag(p, false) {
+            return false;
+        }
+        self.jiggle_dragged_geometries(p, true, false);
+        self.set_incrementals(p, false);
+        if !self.compute_resolved(p, false, true, false) {
+            return false;
+        }
+        self.check_constraints_satisfied(p, 1, false, false);
+        if self.partitions[p].incremental_status == 4 {
+            self.set_incrementals(p, true);
+            self.set_incremental_status(p, incremental::COMPLETE);
+        } else if self.partitions[p].compute_complete {
+            self.set_incremental_status(p, incremental::COMPLETE);
+        } else {
+            self.set_incrementals(p, true);
+            self.set_incremental_status(p, incremental::NOT_COMPLETE);
+        }
+        !self.user_abort(false)
+    }
+
+    /// The incremental compute of `drag` (0x438850, the decompiled lines 253 thru 290): step 7 of [`Self::drag`].
+    /// O(n), plus the compute.
+    ///
+    /// The decompiled text gives one call of `set_apply_transforms` with a lost state. The disassembly has four
+    /// entries to it (0x438a3a): the state 1 after the path with no `undo_previous` (0x438a35), the state 4 after the
+    /// two paths with `undo_previous` (0x438da3 and 0x438dcc), and `undo_previous ? 4 : 1` after the path of the
+    /// status 2 (`cmp r12b, 1`, `sbb`, `and`, `add` at 0x438e3a thru 0x438e43). Thus a COMSOL drag computes in the
+    /// state 4, which reads slot 0 ∘ slot 1.
+    fn drag_incremental_compute(
+        &mut self,
+        p: Id<Partition>,
+        option: i32,
+        last: bool,
+        undo_previous: bool,
+    ) -> (bool, DraggingResult) {
+        use super::drag_compute::incremental;
+        self.globals.apply_state = ApplyState(if undo_previous { 4 } else { 1 });
+        if !self.reset_for_compute_for_drag(p, false) {
+            self.clean_up_abort(p);
+            return (false, DraggingResult::Failed);
+        }
+        self.prepare_dragged_geometries_for_compute(p);
+        self.dynamic_root_update_lists(p);
+        if !self.compute_incrementally(p) {
+            return (false, DraggingResult::Failed);
+        }
+        self.check_constraints_satisfied(p, 1, false, false);
+        if self.partitions[p].compute_complete && self.partitions[p].incremental_status == incremental::NOT_COMPLETE {
+            self.set_incremental_status(p, incremental::NONE);
+        }
+        let mut result = self.dragged_geometry_result(p, option);
+        if self.tidy_up_with_output(p, last) {
+            result = DraggingResult::Failed;
+        }
+        self.user_abort(false);
+        (false, result)
     }
 }
 
@@ -422,7 +554,7 @@ mod tests {
     }
 
     #[test]
-    fn the_first_drag_makes_a_checker_and_deletes_the_re_evaluate_checker_before_the_solve_stops() {
+    fn the_first_drag_makes_a_checker_and_deletes_the_re_evaluate_checker() {
         let (mut s, [g1, _]) = system();
         s.re_evaluate_checker = Some(super::super::manager::ReEvaluateChecker::new(
             &[],
@@ -430,18 +562,15 @@ mod tests {
             SolvingMode::StandardSolve,
         ));
         let drags = [translation(g1)];
-        let stop = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            s.dynamic_evaluate(&drags, 0, SolvingMode::StandardSolve)
-        }));
-        assert!(stop.is_err());
+        let result = s.dynamic_evaluate(&drags, 0, SolvingMode::StandardSolve);
+        // The first call of a partition gives the result of its abort test (false), thus no plan is used again.
+        assert_eq!(result, (EvaluationType::FullEval, DraggingResult::Succeeded));
         assert!(s.re_evaluate_checker.is_none());
         assert_eq!(s.dynamic_checker.as_ref().map(|c| c.count), Some(1));
-        // The full next drag writes the last command 0. The first partition of the walk saves its drag state (the
-        // command 5) before the stop.
         let p = s.partition_of(g1);
-        assert_eq!(s.partitions[p].last_command, 0);
-        let first = s.stack_partitions()[0];
-        assert_eq!(s.partitions[first].drag_state.command, 5);
+        assert_eq!(s.partitions[p].drag_state.command, 5);
+        assert_eq!(s.partitions[p].last_command, 5);
+        assert!(s.partitions[p].drag_arrays.nodes.is_empty());
     }
 
     #[test]
@@ -455,10 +584,19 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "task K.5")]
-    fn the_drag_of_a_partition_stops_at_prepare_drag() {
+    fn the_drag_of_a_partition_with_no_drag_succeeds() {
         let (mut s, [g1, _]) = system();
         let p = s.partition_of(g1);
+        assert_eq!(s.drag(p, &[], 0, true), (false, DraggingResult::Succeeded));
+        assert_eq!((s.partitions[p].last_command, s.partitions[p].e_status), (5, 1));
+    }
+
+    #[test]
+    #[should_panic(expected = "task K.5")]
+    fn the_drag_of_a_partition_that_is_not_reset_stops() {
+        let (mut s, [g1, _]) = system();
+        let p = s.partition_of(g1);
+        s.partitions[p].last_command = 5;
         s.drag(p, &[translation(g1)], 0, true);
     }
 }

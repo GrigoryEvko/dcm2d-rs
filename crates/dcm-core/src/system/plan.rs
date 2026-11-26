@@ -203,13 +203,44 @@ impl<F: Application> System<F> {
     ///
     /// O(n²) in the nodes for the slice: each resolve tests the partners again.
     pub fn resolve_geometries(&mut self, p: Id<Partition>) -> bool {
-        if !self.prepare_for_resolve(p, &[]) {
+        self.resolve_geometries_with(p, &[], false)
+    }
+
+    /// `DCM2_idimension_system::resolve_geometries(n, list, n, false, jiggle)` (0x64f210): the call of `drag`
+    /// (0x438850) gives the dragged nodes and `jiggle` = `true`. O(n²) in the nodes, as [`Self::resolve_geometries`].
+    ///
+    /// The drag steps (the decompiled lines 32 thru 50 and 109 thru 126):
+    ///
+    /// - The jiggle flag of `prepare_for_resolve` is `jiggle` outside the modes 4 and 5. The slice has no t node.
+    /// - After `prepare_for_resolve`, with `jiggle`: `jiggle_dragged_geometries(false, false)` again if the mode is 4
+    ///   or 5 or the global data has a fixed node (+0).
+    /// - `resolve_more` gets `true` only for an empty list, because `do_fix` gives `false` and no spline freedom is
+    ///   fixed.
+    /// - With a drag command (3 or 5): [`Self::unfix_and_resolve`].
+    /// - With the second jiggle: geometry slot 27 (`reset_transform(false)`) on each listed node with a drag status
+    ///   that is not 4.
+    pub fn resolve_geometries_with(&mut self, p: Id<Partition>, list: &[Id<GNode>], jiggle: bool) -> bool {
+        let first = jiggle && !matches!(self.partitions[p].mode, 4 | 5);
+        if !self.prepare_for_resolve_with(p, list, first) {
             return false;
         }
         self.partitions[p].plan.byte_2660 = false;
-        // `resolve_more(!any_fixed)`: no spline freedom is fixed, thus the argument is true.
-        if !self.resolve_more(p, true) {
+        let second = jiggle && (!first || self.partitions[p].global_data.fixed != 0);
+        if second {
+            self.jiggle_dragged_geometries(p, false, false);
+        }
+        if !self.resolve_more(p, list.is_empty()) {
             return false;
+        }
+        if self.is_dragging(p) && !self.unfix_and_resolve(p) {
+            return false;
+        }
+        if second {
+            for &g in list {
+                if self.drag_status(g) != super::drag_plan::DRAG_NOT_APPLIED {
+                    self.reset_transform(g, false);
+                }
+            }
         }
         self.end_of_resolve(p);
         true
@@ -221,7 +252,8 @@ impl<F: Application> System<F> {
     /// The calls that do nothing for the slice, with the condition:
     ///
     /// - `process_simple_dependence_constraints`: no dependence constraint. The manager globals byte +247 is 0.
-    /// - `prepare_drag`, `apply_drag`, and the drag analyser: no drag (the last command is not 3 or 5).
+    /// - `prepare_drag`, `apply_drag`, and the drag analyser: only with a drag command (refer to
+    ///   [`Self::prepare_for_resolve_with`]).
     /// - Slot 3 of +3280: the pointer is null.
     /// - [`Self::pre_process_constraints`] (0x644050): ported, with the gates of its calls in its doc.
     ///   `replace_2d_patterns`: not read.
@@ -239,15 +271,26 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For a drag and option 1038100 (task K.5), and for a chain that the chain finder makes or divides (task K.6b).
+    /// For option 1038100 (task K.5), and for a chain that the chain finder makes or divides (task K.6b).
     pub fn prepare_for_resolve(&mut self, p: Id<Partition>, list: &[Id<GNode>]) -> bool {
-        let last = self.partitions[p].last_command;
-        assert!(
-            ((last - 3) & !2) != 0,
-            "prepare_for_resolve during a drag comes with task K.5"
-        );
+        self.prepare_for_resolve_with(p, list, false)
+    }
+
+    /// `DCM2_idimension_system::prepare_for_resolve(n, list, false, jiggle)` (0x64eaf0) with the drag steps (notes
+    /// section 103.4): with a drag command (3 or 5), [`Self::prepare_drag_nodes`] before `pre_process_constraints`
+    /// and [`Self::apply_drags`] after the status of the types table. With `jiggle`,
+    /// `jiggle_dragged_geometries(false, false)` runs after `pre_resolve`. A drag skips `count_constraints`, which the
+    /// port does not have. O(n), as [`Self::prepare_for_resolve`].
+    pub fn prepare_for_resolve_with(&mut self, p: Id<Partition>, list: &[Id<GNode>], jiggle: bool) -> bool {
+        let drag = self.is_dragging(p);
+        if drag {
+            self.prepare_drag_nodes(p);
+        }
         self.pre_process_constraints(p);
         self.pre_resolve(p);
+        if jiggle {
+            self.jiggle_dragged_geometries(p, false, false);
+        }
         if !self.prune_overconstrained(p) {
             return false;
         }
@@ -262,6 +305,9 @@ impl<F: Application> System<F> {
             return false;
         }
         self.partitions[p].plan.types_table_status = 2;
+        if drag {
+            self.apply_drags(p);
+        }
         if self.user_abort(false) {
             return false;
         }

@@ -15,6 +15,8 @@ pub mod compute;
 pub mod delete;
 pub mod dimension_edit;
 pub mod drag;
+pub mod drag_compute;
+pub mod drag_plan;
 pub mod dynamic_root;
 pub mod edit;
 pub mod failure;
@@ -222,6 +224,13 @@ pub struct Partition {
     pub undo_position: i32,
     /// The drag state check (+2600): the configuration of the last drag of the partition
     pub drag_state: drag::DragStateCheck,
+    /// The drag arrays (+2552 thru +2584): `prepare_drag` (0x436530) makes them
+    pub drag_arrays: drag_plan::DragArrays,
+    /// The byte +2592: the argument a8 of `drag` (0x438850). `prepare_for_resolve` gives the drag status `2 − byte`.
+    pub drag_a8: bool,
+    /// The incremental compute status (+2816): `set_incremental_status` (0x659c60) writes it, and
+    /// `reset_incremental_things` (0x65a470) writes 0
+    pub incremental_status: i32,
 }
 
 /// The counters of the specified alignments in the global data of a partition (`DCM2_global_data`, partition +2400).
@@ -281,6 +290,9 @@ impl Partition {
             g2: None,
             undo_position: 0,
             drag_state: drag::DragStateCheck::default(),
+            drag_arrays: drag_plan::DragArrays::default(),
+            drag_a8: false,
+            incremental_status: 0,
         }
     }
 }

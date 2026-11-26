@@ -772,6 +772,26 @@ impl Transform2d {
         self.scale.kind() == 0 || self.scale.is_identity(tol_r)
     }
 
+    /// Return `true` if the transform and its offsets are the identity to the tolerances: `am_i_offset_identity(const
+    /// double &tolR, const double &tolL)` (0xb1a260).
+    ///
+    /// The five compares are `comisd` with `jbe` (or `ja` to the next test) to the result `false`, thus a NaN gives
+    /// `false`: `0.2·tolL > |o1|`, `0.2·tolL > |o2|`, `tolR > |s|`, `tolR > |c − 1|`, and `tolL·tolL > tx² + ty²`.
+    /// Then a scale of kind 0 gives `true`, and a different scale gets the test of slot 17 with `tolR`.
+    #[must_use]
+    pub fn am_i_offset_identity(&self, tol_r: f64, tol_l: f64) -> bool {
+        let zero = 0.2 * tol_l;
+        if crate::branch::jbe(zero, self.offset_1.abs())
+            || crate::branch::jbe(zero, self.offset_2.abs())
+            || crate::branch::jbe(tol_r, self.s.abs())
+            || crate::branch::jbe(tol_r, (self.c - 1.0).abs())
+            || crate::branch::jbe(tol_l * tol_l, (self.tx * self.tx) + (self.ty * self.ty))
+        {
+            return false;
+        }
+        self.scale.kind() == 0 || self.scale.is_identity(tol_r)
+    }
+
     /// Return `true` if offset 1 is zero to the tolerance: `am_i_zero_offset_1` (0xb1a140): `0.2·tolL > |o1|`.
     #[must_use]
     pub fn am_i_zero_offset_1(&self, tol_l: f64) -> bool {
@@ -818,6 +838,18 @@ mod tests {
         assert_eq!(p.x.to_bits(), 0x4018_0000_0000_0000);
         assert_eq!(p.y.to_bits(), 0x3FFF_FFFF_FFFF_FFFE);
         assert_eq!(t.apply(Vec2::new(3.0, 4.0)), p);
+    }
+
+    #[test]
+    fn am_i_offset_identity_tests_the_offsets_and_refuses_a_nan() {
+        let mut t = rigid(1.0, 0.0, 0.5e-8, 0.0);
+        assert!(t.am_i_offset_identity(1.0e-15, 1.0e-8));
+        t.offset_1 = 0.2e-8;
+        assert!(!t.am_i_offset_identity(1.0e-15, 1.0e-8));
+        assert!(t.am_i_identity(1.0e-15, 1.0e-8));
+        t.offset_1 = 0.0;
+        t.tx = f64::NAN;
+        assert!(!t.am_i_offset_identity(1.0e-15, 1.0e-8));
     }
 
     #[test]
