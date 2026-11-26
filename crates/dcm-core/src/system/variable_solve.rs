@@ -123,13 +123,15 @@ impl<F: Application> System<F> {
     /// `set_s_index()` runs ([`Self::public_variable_s_index`]):
     ///
     /// - a linear equation gives 3, a non-linear equation 2, and a linear inequality 2. An e node with the bit 0 of
-    ///   +228 gives 0 (not ported).
+    ///   +228 gives 0. Only `mark_dependents` of the two inequality e nodes (0x65afb0 and 0x65b030) sets this bit, and
+    ///   `DCM2_v_node::initialise` (0xb85c00) clears it. Thus the bit is 0 for the linear and the non-linear equations.
     /// - a d node gives 3, unless the variable is the dependee of the d node, or a type 46 d node shares the end
     ///   (not ported).
     ///
     /// # Panics
     ///
-    /// For a d node at the head of the cf list (the dependee test, task K.6c).
+    /// For a d node at the head of the cf list (the dependee test, task K.6c), and for an inequality e node at the head
+    /// (the bit 0 of +228, task B.2 inequalities).
     pub fn public_variable_mark_resolved(&mut self, v: Id<GNode>) -> i32 {
         if self.public_variable_resolvable(v) == 0 {
             return 0;
@@ -147,6 +149,11 @@ impl<F: Application> System<F> {
             }
             Some(Cf::Equation(e)) => {
                 let kind = self.e_nodes[e].equation.kind;
+                assert!(
+                    !matches!(kind, EType::INEQUALITY | EType::RIGID_LINEAR_INEQUALITY),
+                    "the bit 0 of +228 of an inequality e node in DCM2_variable_g_node::mark_resolved (0xb7c840) comes \
+                     with task B.2 (inequalities)"
+                );
                 if matches!(kind, EType::LINEAR | EType::RIGID_LINEAR) {
                     3
                 } else {
@@ -724,11 +731,11 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "the derivative of a non-linear term (0x2d4eb0)")]
-    fn the_s_index_of_a_non_linear_term_stops() {
+    #[should_panic(expected = "the bit 0 of +228 of an inequality e node")]
+    fn mark_resolved_stops_at_an_inequality_at_the_head() {
         let (mut s, [v2, _], [e4, _]) = linear_two_variables();
-        s.e_nodes[e4].equation.kind = EType::NON_LINEAR;
-        let _ = s.public_variable_s_index(v2);
+        s.e_nodes[e4].equation.kind = EType::INEQUALITY;
+        let _ = s.public_variable_mark_resolved(v2);
     }
 
     #[test]

@@ -304,14 +304,9 @@ impl<F: Application> System<F> {
     /// `DCM2_idimension_system::changed(e, longevity)` (0x65a7e0). O(1).
     ///
     /// With the last command 8 (the replace path), nothing changes. Else, if the change mark of `e` is 2 or not
-    /// `longevity`: slot 110 (`DCM2_e_node::propagate_changed`, 0x458620) writes the mark and the status
-    /// `D_UNKNOWN`. Then the incremental status (+2816) 1 or 3 becomes 2, and the changed status (+2776) gets the
-    /// rules of the original. A mark that was not 2 gives the changed status 4.
-    ///
-    /// # Panics
-    ///
-    /// If the status of `e` is not 0: the output of `propagate_changed` (`DCM2_equation::output_status`) comes with a
-    /// subsequent part of task B.2.
+    /// `longevity`: slot 110 ([`Self::propagate_changed_e`]) writes the mark and the status `D_UNKNOWN`. Then the
+    /// incremental status (+2816) 1 or 3 becomes 2, and the changed status (+2776) gets the rules of the original. A
+    /// mark that was not 2 gives the changed status 4.
     pub(crate) fn changed_e(&mut self, p: Id<Partition>, e: Id<ENode>, longevity: i32) {
         if self.partitions[p].last_command == 8 {
             return;
@@ -320,11 +315,7 @@ impl<F: Application> System<F> {
         if old != NO_CHANGE && longevity == old {
             return;
         }
-        assert!(
-            self.e_nodes[e].status == 0,
-            "the status output of DCM2_e_node::propagate_changed (0x458620) comes with task B.2 (changes)"
-        );
-        self.e_nodes[e].changed = longevity;
+        self.propagate_changed_e(e, longevity);
         let partition = &mut self.partitions[p];
         if partition.incremental_status & !2 == 1 {
             partition.incremental_status = 2;
@@ -337,6 +328,22 @@ impl<F: Application> System<F> {
         }
         if old != NO_CHANGE {
             partition.changed_status = 4;
+        }
+    }
+
+    /// `DCM2_e_node::propagate_changed(longevity, version)` (slot 110, 0x458620). O(1).
+    ///
+    /// 1. The mark (+144) gets `longevity`.
+    /// 2. `DCM2_equation::output_status(+216, D_UNKNOWN, version)` (0x45d0a0): if the flag bit 1 of the equation is
+    ///    set and the status +216 is not `D_UNKNOWN` (0), the callback `e_status(status, D_UNKNOWN)`.
+    /// 3. The status (+216) and the two previous statuses (+220, +224) get `D_UNKNOWN`.
+    pub(crate) fn propagate_changed_e(&mut self, e: Id<ENode>, longevity: i32) {
+        let node = &mut self.e_nodes[e];
+        node.changed = longevity;
+        let (old, flags, ae) = (node.status, node.equation.flags, node.app());
+        (node.status, node.previous_status) = (0, [0, 0]);
+        if flags & 2 != 0 && old != 0 {
+            self.e_status_callback(old, 0, ae);
         }
     }
 
@@ -429,5 +436,24 @@ mod tests {
         s.partitions[p].changed_status = 0;
         s.changed_e(p, e, CHANGED_UNTIL_RE_EVALUATE);
         assert_eq!(s.partitions[p].changed_status, 0);
+    }
+
+    #[test]
+    fn the_reset_writes_the_mark_2_and_a_new_change_sends_the_unknown_status() {
+        let mut s = system();
+        let e = s.add_equation(AppPtr::from_addr(4)).expect("a linear equation");
+        let p = s.partition_of_e(e);
+        s.changed_e(p, e, CHANGED_UNTIL_RE_EVALUATE);
+        // The e list is in the fold of the changed status and in the reset of the marks.
+        assert_eq!(s.e_list_worst_changed(p, 0), 2);
+        s.reset_e_changed(p, true);
+        assert_eq!((s.e_nodes[e].changed, s.e_list_worst_changed(p, 0)), (NO_CHANGE, 0));
+        // A solved e node gets the status D_UNKNOWN and the callback at the next change.
+        s.e_nodes[e].status = 11;
+        s.e_nodes[e].previous_status = [11, 11];
+        let _ = s.app.take_log();
+        s.changed_e(p, e, CHANGED_UNTIL_RE_EVALUATE);
+        assert_eq!(s.app.take_log(), vec!["e_status(11, 0, 4)"]);
+        assert_eq!((s.e_nodes[e].status, s.e_nodes[e].previous_status), (0, [0, 0]));
     }
 }

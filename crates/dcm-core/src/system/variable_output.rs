@@ -56,18 +56,24 @@ impl<F: Application> System<F> {
         let Some(list) = self.partitions[p].equations else {
             return;
         };
+        for e in nodes_of(&self.e_nodes, &self.e_lists, list) {
+            let node = &self.e_nodes[e];
+            let old = node.previous_status[usize::from(!sel)];
+            if old != node.status && !node.app().is_null() {
+                self.e_status_callback(old, node.status, node.app());
+            }
+        }
+    }
+
+    /// `DCM2_frustum_wrapper::e_status(old, new, equation, version)` (0x560500): the callback `e_status` with the two
+    /// conversions of the status version (option 10060). O(1).
+    pub(crate) fn e_status_callback(&self, old: i32, new: i32, ae: AppPtr) {
         let version = self.globals.options.get(keys::VERSION_NUMBER);
         let convert = |v: i32| {
             let v = convert_not_changed(version, convert_not_consistent(version, v));
             DNodeStatus::try_from(dcm_types::ffi::d_node_status(v)).expect("the status maps give the values 0 to 11")
         };
-        for e in nodes_of(&self.e_nodes, &self.e_lists, list) {
-            let node = &self.e_nodes[e];
-            let old = node.previous_status[usize::from(!sel)];
-            if old != node.status && !node.app().is_null() {
-                self.app.e_status(convert(old), convert(node.status), node.app());
-            }
-        }
+        self.app.e_status(convert(old), convert(new), ae);
     }
 
     /// `set_list_output_statuses` on the e node list (+184): each e node gets `DCM2_v_node::set_output_status(s)`
