@@ -403,8 +403,9 @@ impl<F: Application> System<F> {
 
     /// `DCM2_dimension_row::write_residual(r)` (slot 304, 0x719da0) for the slice. O(k) in the components.
     ///
-    /// A singular tangent row goes to its own slot 304 (0x71ad40, [`Self::write_singular_residual`]), and a radius
-    /// row to [`Self::write_radius_residual`]. For each component k with a row number of 0 or more: the target is the effective value of the d node (slot
+    /// A singular tangent row goes to its own slot 304 (0x71ad40, [`Self::write_singular_residual`]), a pattern row to
+    /// slot 304 of 0xdea2e0 (0x71aa20, [`Self::write_pattern_residual`]), and a radius row to
+    /// [`Self::write_radius_residual`]. For each component k with a row number of 0 or more: the target is the effective value of the d node (slot
     /// 156, with the circle root at +244), because the circle root is a minimum-distance root. The measure is
     /// `dm_residual(g1, g2, data, k)`. The residual is `m − t`, and an angle (the effective type 1) wraps into
     /// `[−π, π]` and multiplies by S/(2π) (+400). Refer to [`row_residual`].
@@ -415,6 +416,10 @@ impl<F: Application> System<F> {
     pub fn write_residual(&self, s: &Subdiagram, row: &MatrixRow, r: &mut [f64]) {
         if row.singular.is_some() {
             self.write_singular_residual(s, row, r);
+            return;
+        }
+        if row.pattern.is_some() {
+            self.write_pattern_residual(s, row, r);
             return;
         }
         if let VNode::R(n) = row.d {
@@ -434,6 +439,9 @@ impl<F: Application> System<F> {
             d.kind.0 != 43 && !(d.data.kind.0 == 7 && d.data.flags & 0x40 != 0),
             "the directed and the fixed-angle residuals of write_residual (0x719da0) are not in the slice"
         );
+        if self.write_pattern_parallel_residual(s, row, d_id, r) {
+            return;
+        }
         let [g1, g2] = self.d_ends(d_id);
         let record = |g| {
             s.g.iter()
@@ -459,13 +467,18 @@ impl<F: Application> System<F> {
     /// row gets slot 664 of the r node, `DCM2_r_node::residual(subdiagram)` (0x93ff90). O(1).
     ///
     /// For the types 3, 10, 11, and 35, the measure is `DCM2_dm_measured_radius` of the geometry of the node
-    /// (`use_gnode`). The target is the value of the dimension data. Refer to [`r_node_residual`].
+    /// (`use_gnode`). The target is the value of the dimension data. Refer to [`r_node_residual`]. The type 27 (the
+    /// step of a pattern) goes to [`Self::write_step_residual`].
     ///
     /// # Panics
     ///
-    /// For an r node of a type other than 3, 10, 11, or 35, and for a row with no active row number.
+    /// For an r node of a type other than 3, 10, 11, 27, or 35, and for a row with no active row number.
     pub fn write_radius_residual(&self, s: &Subdiagram, row: &MatrixRow, n: Id<RNode>, r: &mut [f64]) {
         let node = &self.r_nodes[n];
+        if node.kind.0 == 27 {
+            self.write_step_residual(s, row, n, r);
+            return;
+        }
         assert!(
             matches!(node.kind.0, 3 | 10 | 11 | 35),
             "DCM2_r_node::residual (0x93ff90) of the type {} is not in the slice",
@@ -492,8 +505,8 @@ impl<F: Application> System<F> {
     /// `DCM2_subdiagram::check_convergence(r, strict, flag)` (0x759e10). O(m·k).
     ///
     /// The tolerances are the resolutions (L, A·S/(2π)) with `strict`, and (a_lin, a_ang) without it. Each row
-    /// with an active row number must be solved (slot 384, [`Self::row_solved`], or [`Self::singular_row_solved`] for
-    /// a singular tangent row). The slice has no inequality row,
+    /// with an active row number must be solved (slot 384, [`Self::row_solved`], [`Self::singular_row_solved`] for
+    /// a singular tangent row, or [`Self::pattern_row_solved`] for a pattern row). The slice has no inequality row,
     /// and slot 480 (`check_parameters`, 0x6cf260) of the two row classes gives 1. With `strict`, each row of a
     /// tangent (type 7) with an end that is [`Self::circle_radius_pegged`] must also be solved with (a_lin, a_ang).
     ///
@@ -514,6 +527,8 @@ impl<F: Application> System<F> {
             }
             let solved = if row.singular.is_some() {
                 self.singular_row_solved(s, row, r, tol1, tol2)
+            } else if row.pattern.is_some() {
+                self.pattern_row_solved(row, r, tol1, tol2)
             } else {
                 self.row_solved(row, r, tol1, tol2)
             };
@@ -524,13 +539,13 @@ impl<F: Application> System<F> {
         if !strict {
             return true;
         }
-        // The rows with a d node (slot 656, `my_dnode`: null for a radius row and a singular tangent row) of the type
-        // 7 with a pegged circle end must also be solved with (a_lin, a_ang).
+        // The rows with a d node (slot 656, `my_dnode`: null for a radius row, a singular tangent row, and a pattern
+        // row) of the type 7 with a pegged circle end must also be solved with (a_lin, a_ang).
         for row in s.rows.iter().rev() {
             let VNode::D(d) = row.d else {
                 continue;
             };
-            if row.singular.is_some() {
+            if row.singular.is_some() || row.pattern.is_some() {
                 continue;
             }
             if self.d_nodes[d].kind.0 != 7 {
@@ -559,6 +574,10 @@ impl<F: Application> System<F> {
         assert!(
             row.singular.is_none(),
             "row_solved of a singular tangent row: use singular_row_solved (0x6cf540)"
+        );
+        assert!(
+            row.pattern.is_none(),
+            "row_solved of a pattern row: use pattern_row_solved (0x6d1140)"
         );
         match row.d {
             VNode::D(d) => dimension_row_solved(r, &row.numbers, tol1, tol2, d_node_angle(self.d_nodes[d].kind, false)),
@@ -601,15 +620,16 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For a member of a type other than a point, a line, or a circle.
+    /// For a member of a type other than a point, a line, a circle, a pattern star, or a linear pattern.
     pub fn check_step(&self, s: &Subdiagram, delta: &mut [f64], flag: bool) -> bool {
         let mut scale = 2.0;
         for r in &s.g {
             if r.children != 0 {
                 continue;
             }
+            // The pattern star (15) and the linear pattern (16) have no bounds, as a point and a line.
             assert!(
-                matches!(self.geometry(r.node).kind.0, 0..=2),
+                matches!(self.geometry(r.node).kind.0, 0..=2 | 15 | 16),
                 "the variable bounds of check_step (0x75deb0) are not in the slice"
             );
             for c in 0..self.n_freedoms(r.node).min(r.fixed.len()) {

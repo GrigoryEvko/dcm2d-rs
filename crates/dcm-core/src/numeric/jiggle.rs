@@ -80,15 +80,16 @@ impl<F: Application> System<F> {
     /// Only the radius (the component 2) of a circle (type 2) has a minimum: the value is `circle_radius(true)`
     /// (slot 432) and the minimum is the linear resolution L (manager globals +88). Then the function calls slot 472
     /// ([`Self::allow_zero_radius`]) and ignores its result. That slot can ask the frustum function
-    /// `circle_allow_zero_radius`.
+    /// `circle_allow_zero_radius`. The pattern star (type 15) and the linear pattern (type 16) go to the default of the
+    /// switch, as a point and a line: no minimum.
     ///
     /// # Panics
     ///
-    /// For the types other than 0 to 2, which have their own cases.
+    /// For the types other than 0 to 2, 15, and 16, which can have their own cases.
     #[must_use]
     pub fn variable_has_minimum(&self, g: Id<GNode>, c: usize) -> Option<(f64, f64)> {
         match self.geometry(g).kind.0 {
-            0 | 1 => None,
+            0 | 1 | 15 | 16 => None,
             2 if c == 2 => {
                 let value = self.circle_radius(g, true);
                 let _ = self.allow_zero_radius(g);
@@ -140,7 +141,7 @@ impl<F: Application> System<F> {
     /// # Panics
     ///
     /// For `step_data` (the step data of `is_last_chance`, task N.4), for linear inequalities, and for a member with
-    /// bounds of a type other than a point, a line, or a circle.
+    /// bounds of a type other than a point, a line, a circle, a pattern star, or a linear pattern.
     pub fn jiggle_and_restart(&mut self, s: &mut Subdiagram, factor: f64, step_data: bool) -> bool {
         if self.globals.options.get(X2D_BEHAVIOUR) != 0 {
             return false;
@@ -161,10 +162,10 @@ impl<F: Application> System<F> {
                 continue;
             }
             // `variable_has_maximum` gives `false` outside the types 11, 13, and 27, and `variable_has_minimum` gives
-            // `false` for the default of its switch, which holds the types 0 and 1. A circle has a minimum for its
-            // radius.
+            // `false` for the default of its switch, which holds the types 0, 1, 15, and 16. A circle has a minimum for
+            // its radius.
             assert!(
-                matches!(kind.0, 0..=2),
+                matches!(kind.0, 0..=2 | 15 | 16),
                 "the variable bounds (0x75d750, 0x75cf20) of the type {} in jiggle_and_restart are not in the slice",
                 kind.0
             );
@@ -243,10 +244,12 @@ impl<F: Application> System<F> {
             s.g.iter().all(|r| !(4..=6).contains(&self.geometry(r.node).kind.0)),
             "safe_regenerate in modify_geometries (0x761600) is not in the slice"
         );
-        // Slot 368 of a radius row (0xde9250) and of a singular tangent row (0xdea860) is an empty function.
+        // Slot 368 of a radius row (0xde9250), of a singular tangent row (0xdea860), and of a pattern row (0xdea2e0,
+        // 0x6cf370) is an empty function.
         for row in s.rows.iter().rev() {
             if let VNode::D(d) = row.d
                 && row.singular.is_none()
+                && row.pattern.is_none()
             {
                 self.d_dynamic_root_update(d);
             }
@@ -263,6 +266,7 @@ impl<F: Application> System<F> {
     ///   tolerances L, A, and E of the manager globals (0x5ba9b0).
     /// - A circle (type 2): `then_translate((u0, u1))`. Then, for k ≠ 2, `then_offset_1(δ)` (0xb18ac0) of the slot of
     ///   the present state with `δ = (r + u2) − r`, and r is `circle_radius(true)` (slot 432) after the translation.
+    /// - A linear pattern (type 16): refer to [`Self::pattern_canonical_modify`].
     ///
     /// The geometry functions change the slot of the present state, outside the state 4 with the rigid flag.
     ///
@@ -306,6 +310,7 @@ impl<F: Application> System<F> {
                 let delta = sum - self.circle_radius(r.node, true);
                 self.then_offset_1(r.node, delta);
             }
+            16 => self.pattern_canonical_modify(r, increments),
             other => panic!("DCM2_gm_canonical_modify (0x5c5d90) of the type {other} is not in the slice"),
         }
     }

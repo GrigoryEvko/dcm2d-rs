@@ -269,6 +269,7 @@ impl<F: Application> System<F> {
             numbers: vec![first],
             pp_on_l: None,
             singular: Some(row),
+            pattern: None,
         }
     }
 

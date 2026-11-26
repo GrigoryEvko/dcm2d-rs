@@ -122,7 +122,8 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For an internal equal dimension (task B.4).
+    /// For an internal equal dimension (task B.4), for a singular tangent row, and for a pattern row (0x6d1f50, task
+    /// B.4, part u).
     pub fn row_set_overdefined(&mut self, row: &MatrixRow) {
         if let Some(pp) = &row.pp_on_l {
             self.pp_on_l_set_overdefined(pp);
@@ -131,6 +132,10 @@ impl<F: Application> System<F> {
         assert!(
             row.singular.is_none(),
             "DCM2_singular_tangent_row::set_overdefined (0x6d20a0) comes with task N.3 (part s)"
+        );
+        assert!(
+            row.pattern.is_none(),
+            "slot 408 of a pattern row (set_overdefined, 0x6d1f50) comes with task B.4 (part u)"
         );
         let VNode::D(d) = row.d else {
             self.set_v_node_status(row.d, OVER_DEFINED);

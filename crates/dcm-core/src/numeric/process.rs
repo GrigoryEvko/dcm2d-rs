@@ -77,6 +77,10 @@ pub struct MatrixRow {
     /// The fields of a `DCM2_singular_tangent_row` (vtable 0xdea860), or `None` for the other rows. The row has no
     /// d node of its own (slot 656 gives null). `d` and `v` give the v record that the row attaches to.
     pub singular: Option<SingularTangentRow>,
+    /// The pattern star (+72) of a `DCM2_pattern_row` (vtable 0xdea2e0), or `None` for the other rows. The row has no
+    /// d node of its own (slot 656 gives null). `d` and `v` give the first star d node (+528 of the star) and its v
+    /// record.
+    pub pattern: Option<Id<GNode>>,
 }
 
 impl MatrixRow {
@@ -103,6 +107,7 @@ impl MatrixRow {
             numbers,
             pp_on_l: None,
             singular: None,
+            pattern: None,
         }
     }
 
@@ -110,13 +115,17 @@ impl MatrixRow {
     ///
     /// # Panics
     ///
-    /// For a radius row and for a singular tangent row. `reader` names the function of the original that reads the
-    /// row, with its address.
+    /// For a radius row, a singular tangent row, and a pattern row. `reader` names the function of the original that
+    /// reads the row, with its address.
     #[must_use]
     pub fn d_node(&self, reader: &str) -> Id<DNode> {
         assert!(
             self.singular.is_none(),
             "{reader} of a singular tangent row (vtable 0xdea860) comes with task N.3 (part s)"
+        );
+        assert!(
+            self.pattern.is_none(),
+            "{reader} of a pattern row (vtable 0xdea2e0) comes with task B.4 (part u)"
         );
         match self.d {
             VNode::D(d) => d,
@@ -293,7 +302,10 @@ impl<F: Application> System<F> {
     /// false in the port. The pointer +184 is null (measured).
     ///
     /// 1. `init_numerics` (slot 0), and n and m become 0. `remove_children` changes nothing (refer to
-    ///    [`Self::process_children`]).
+    ///    [`Self::process_children`]). A subdiagram with a linear pattern member stops with a named panic: in the
+    ///    original, `remove_equivalences` gives the angle component of the pattern the owner of its reference line,
+    ///    and `find_dof` gives it the column of that line (measured with `gdb`: n = 3). The equivalence steps of step
+    ///    2 do not have a measure for a pattern yet.
     /// 2. [`Self::fix_translational_freedom`] and [`Self::fix_rotational_freedom`] change nothing if the subdiagram
     ///    has fixed neighbours. Else they fix the rigid motions with the fixed type 2. [`Self::fix_scaling_freedom`]
     ///    gives the flag of the scale row. Then [`Self::remove_equivalences`] (with no new sort of the
@@ -330,6 +342,14 @@ impl<F: Application> System<F> {
         self.init_numerics(s);
         s.n = 0;
         s.m = 0;
+        // Measured with `gdb` in `p4_linear_pattern_numeric`: `remove_equivalences` gives the angle component of the
+        // pattern node the owner line 1, and `find_dof` gives it the column −4 and the fixed type 1.
+        assert!(
+            s.g.iter()
+                .all(|r| self.geometry(r.node).kind != GeometryKind::LINEAR_PATTERN),
+            "remove_equivalences, prune_equivalences, and find_dof of process_for_compute (0xac8e20) for a linear \
+             pattern come with task B.4 (part u)"
+        );
         assert!(
             !fixed_hp,
             "prune_subdiagram_for_fixed_hp_pass (process_for_compute, 0xac8e20) is not in the slice"
@@ -503,14 +523,16 @@ impl<F: Application> System<F> {
     /// (0x74cfc0). `centre` is the centre of the box (+288), and `angle_scale` is S/(2π) (+400). O(k).
     ///
     /// A record with the index `i` ≥ 0 gets +64 = `i + 1` and the fixed type 0. A negative index stays, with the
-    /// fixed type 1. Each component gets +64 as its column, and the record owns it. A line (types 1 and 16) gets the
-    /// centre as the reference point, and the angle scale. A point keeps the angle scale 1.0 of the constructor of
-    /// `DCM2_numeric_geometry` (measured). A circle (the types 2 and 12) also keeps it, and gets
-    /// [`set_curvature_scale`]. The byte +382 (`fix_components`) is clear in the slice.
+    /// fixed type 1. Each component gets +64 as its column, and the record owns it. A line and a linear pattern (types
+    /// 1 and 16) get the centre as the reference point, and the angle scale. A point keeps the angle scale 1.0 of the
+    /// constructor of `DCM2_numeric_geometry` (measured). A circle (the types 2 and 12) also keeps it, and gets
+    /// [`set_curvature_scale`]. A pattern star (type 15) goes to the default of the switch: it keeps (0, 0) and 1.0
+    /// (measured with `gdb` in `p4_linear_pattern_numeric`, refer to `numeric/pattern_rows.rs`). The byte +382
+    /// (`fix_components`) is clear in the slice.
     ///
     /// # Panics
     ///
-    /// For a geometry other than a point, a line, or a circle.
+    /// For a geometry other than a point, a line, a circle, a pattern star, or a linear pattern.
     fn init_numeric_g(&self, r: &mut NumericG, k: usize, index: i32, centre: Vec2, angle_scale: f64) {
         let (index, fixed) = if index >= 0 {
             (index + 1, 0)
@@ -529,10 +551,10 @@ impl<F: Application> System<F> {
         r.fixed = vec![fixed; k];
         let kind = self.geometry(r.node).kind.0;
         assert!(
-            matches!(kind, 0 | 1 | 2 | 12),
+            matches!(kind, 0 | 1 | 2 | 12 | 15 | 16),
             "init_numeric_g (0xab7f00) of a geometry of the type {kind} is not in the slice"
         );
-        if kind == 1 {
+        if matches!(kind, 1 | 16) {
             r.reference = centre;
             r.angle_scale = angle_scale;
         } else {
@@ -631,8 +653,9 @@ impl<F: Application> System<F> {
     /// `DCM2_geometries_coincident` (0x5c4ab0, decompiled lines 79 to 101) with L and A (manager globals +88 and +96)
     /// before it reads the v records. If they are not coincident, the result is 1: a point first returns at once, and
     /// a line first goes to LABEL_47 with a type that is not 1. Each other pair of types gives 1. Else the v records
-    /// decide (LABEL_6, decompiled lines 118 to 185). Each v record with constraints (slot 64, +248) is not an r node (slot
-    /// 7), thus it goes into the tests: a record that is not `scale_invariant` (0x401b60) gives 1. v57 starts at 1 and
+    /// decide (LABEL_6, decompiled lines 118 to 185). An r node record goes to [`Self::r_node_scaling_record`]. Each d
+    /// node record with constraints (slot 64, +248) goes into the tests: a record that is not `scale_invariant`
+    /// (0x401b60) gives 1. v57 starts at 1 and
     /// becomes slot 105 (`an_angle`, [`Self::d_an_angle`]) of each record while it is 1. If v57 is 1, or with no
     /// member, the result is 1. Else the result is [`Self::old_fix_scaling_members`]. Three fixed neighbours or more
     /// (+80) give 1 at once. With no fixed neighbour, the original goes to LABEL_6 at once (measured in
@@ -678,7 +701,16 @@ impl<F: Application> System<F> {
         }
         let mut all_angles = true;
         for r in &s.v {
-            let d = r.d_node("old_fix_scaling_freedom (0xaaea60)");
+            let d = match r.node {
+                VNode::D(d) => d,
+                VNode::R(n) => match self.r_node_scaling_record(n, all_angles) {
+                    Some(angle) => {
+                        all_angles = angle;
+                        continue;
+                    }
+                    None => return true,
+                },
+            };
             if self.d_nodes[d].rows == 0 {
                 continue;
             }
@@ -750,12 +782,14 @@ impl<F: Application> System<F> {
 
     /// `DCM2_subdiagram::component_constrained(record, c, flag)` (0xab5fc0) for a point and a line. O(b) in the bonds.
     ///
-    /// The angle component gives `true`. For the other components, a bond of the node with a d node of the effective
-    /// type 0, 2, or 15 (the mask 0x8005) gives `true`. The node has no active constraint frame.
+    /// The angle component gives `true`. A pattern node goes to path B for the component `offset_1_component`
+    /// ([`Self::pattern_component_constrained`]). For the other components, a bond of the node with a d node of the
+    /// effective type 0, 2, or 15 (the mask 0x8005) gives `true`, and the effective types from 40 go to
+    /// [`Self::star_bond_component_constrained`]. The node has no active constraint frame.
     ///
     /// # Panics
     ///
-    /// For the effective types 16 or more, which have their own tests, and for a set.
+    /// For the effective types 16 to 39, which have their own tests, and for a set.
     fn record_component_constrained(&self, g: Id<GNode>, c: i32) -> bool {
         let geometry = self.geometry(g);
         assert!(
@@ -765,9 +799,18 @@ impl<F: Application> System<F> {
         if c == angle_component(geometry.kind) {
             return true;
         }
+        if let Some(constrained) = self.pattern_component_constrained(g, c) {
+            return constrained;
+        }
         for h in nodes_of(&self.bonds, &self.bond_lists, self.g_nodes[g].bonds) {
             let kind = effective_type(self.d_nodes[self.bonds[h].d_node].kind).0;
             let kind = u32::try_from(kind).unwrap_or(u32::MAX);
+            if kind >= 40 {
+                if self.star_bond_component_constrained(g, self.bonds[h].d_node, c) {
+                    return true;
+                }
+                continue;
+            }
             assert!(
                 kind <= 15,
                 "component_constrained (0xab5fc0) of the effective type {kind} is not in the slice"
@@ -809,10 +852,18 @@ impl<F: Application> System<F> {
         s.min_rows.clear();
         let mut state = SingularRowState::default();
         for j in 0..s.v.len() {
-            if !required(&s.v[j]) {
+            if self.pattern_row_flagged(s, j) || !required(&s.v[j]) {
                 continue;
             }
             let minimum = matches!(s.v[j].node, VNode::D(d) if self.minimum_row_list(s, d));
+            if let VNode::D(d) = s.v[j].node
+                && self.pattern_star_of_d(d).is_some()
+            {
+                let row = self.make_pattern_row(s, d);
+                s.m += row.n_active_rows();
+                s.rows.push(row);
+                continue;
+            }
             let k = match s.v[j].node {
                 VNode::R(r) => {
                     assert!(
@@ -1001,14 +1052,15 @@ impl<F: Application> System<F> {
     /// For a circle end (the compute rows of a circle are not in the slice), and for the panics of
     /// [`Self::d_node_overdef_row`].
     fn d_node_compute_row(&self, s: &Subdiagram, d: Id<DNode>, state: &mut SingularRowState) -> Option<usize> {
+        // The cases 4 and 5 (decompiled line 92): `make_angle_constraint_row(d, false)`, then LABEL_28 (`d_node_row`).
+        // They come before the circle test, because the PARALLEL of a pattern and a line has an end of the type 16.
+        if matches!(self.d_nodes[d].kind.0, 4 | 5) {
+            return self.compute_angle_constraint_row(s, d).then(|| self.d_node_row(d));
+        }
         assert!(
             self.d_ends(d).iter().all(|&g| self.geometry(g).kind.0 <= 1),
             "d_node_compute_row (0xac5630) of a circle comes with task N.3"
         );
-        // The cases 4 and 5 (decompiled line 92): `make_angle_constraint_row(d, false)`, then LABEL_28 (`d_node_row`).
-        if matches!(self.d_nodes[d].kind.0, 4 | 5) {
-            return self.compute_angle_constraint_row(s, d).then(|| self.d_node_row(d));
-        }
         self.d_node_overdef_row(s, d, state)
     }
 
@@ -1177,6 +1229,31 @@ mod tests {
     use super::*;
     use crate::numeric::subdiagram::tests::free_angle_lines;
 
+    /// The records of the linear pattern and of its star get the reference and the angle scale of the measured
+    /// `process_for_resolve` of `p4_linear_pattern_numeric`: the centre of the box (1.625, 0.25) and S/(2π) for the
+    /// pattern (as a line), and (0, 0) and 1.0 for the star (the default of the switch of 0xab7f00).
+    #[test]
+    fn init_numeric_g_gives_a_linear_pattern_the_centre_and_the_angle_scale() {
+        let (mut s, g, d, _) = crate::numeric::pattern_rows::tests::linear_pattern();
+        s.prepare_patterned_for_resolve(d, true);
+        let star = s.d_nodes[d].star.expect("the star");
+        let centre = Vec2::new(1.625, 0.25);
+        let scale = f64::from_bits(0x3fe0_8d57_5933_f2ea);
+        let mut pattern = NumericG::new(g[3]);
+        s.init_numeric_g(&mut pattern, 2, 0, centre, scale);
+        assert_eq!(
+            (pattern.index, pattern.reference, pattern.angle_scale.to_bits()),
+            (1, centre, scale.to_bits())
+        );
+        assert_eq!(angle_component(s.geometry(g[3]).kind), 1);
+        let mut record = NumericG::new(star);
+        s.init_numeric_g(&mut record, 0, 1, centre, scale);
+        assert_eq!(
+            (record.index, record.reference, record.angle_scale, record.columns.len()),
+            (2, Vec2::new(0.0, 0.0), 1.0, 0)
+        );
+    }
+
     /// The fixed horizontal line 1, the fixed vertical line 2, and the free point 3 with a distance to each line.
     /// The subdiagram of the point 3 has the two lines as fixed neighbours, and its sizes and its order are ready.
     fn two_fixed_perpendicular_lines() -> (System<crate::system::test_app::TestApp>, Subdiagram, [Id<GNode>; 3]) {
@@ -1277,12 +1354,12 @@ mod tests {
         let duplicate = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| s.process_children(&sub)));
         assert!(duplicate.is_err());
         s.r_nodes[r14].g_node = c3;
-        // The point 4 on the line 1 goes to the v records, and the tangents are not in the slice.
+        // The point 4 on the line 1 goes to the v records. The record of the radius r node 11 is not scale invariant
+        // (`r_node_scaling_record`), thus the scaling freedom is fixed.
         s.geometry_mut(p4).cached = Some(GeometryValue::Point {
             position: Vec2 { x: 2.0, y: 0.0 },
         });
-        let coincident = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| s.old_fix_scaling_freedom(&sub)));
-        assert!(coincident.is_err());
+        assert!(s.old_fix_scaling_freedom(&sub));
     }
 
     /// A plain g node gets the curvature scale 1.0, also after a different value.

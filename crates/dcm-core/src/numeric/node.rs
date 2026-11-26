@@ -88,10 +88,12 @@ impl<F: Application> System<F> {
     /// 1. [`Self::resolve_numerically`] of each member.
     /// 2. For each v record: if slot 122 (`is_a_minimum`) of the d node is not the base function and gives `true`,
     ///    `set_minimize(true)` (0xaa92d0) sets the byte +356. Then [`Self::numerical_resolve`] and
-    ///    [`Self::numerical_passify_all_active`].
+    ///    [`Self::numerical_passify_all_active`]. A star d node of a pattern and an r node go to
+    ///    [`Self::numerical_resolve_star_or_r`].
     /// 3. Each member goes to the head of `resolved` (slot 20, `move_to_list`).
     /// 4. For each v record: `numerical_move_dependent` (0x3fe820) does nothing without an equal size (d +288). Then
-    ///    [`Self::numerical_move_supports`].
+    ///    [`Self::numerical_move_supports`]. A star d node of a pattern and an r node go to
+    ///    [`Self::numerical_move_supports_star_or_r`].
     /// 5. The renormalised d nodes (+96): the slice has none.
     /// 6. A member with an offset node (`DCM2_g_node_data::offset_node`, 0x2813e0) or with offsets goes to
     ///    `move_now_resolvable_tree_to_unknown_list`. The slice has no offsets.
@@ -119,14 +121,17 @@ impl<F: Application> System<F> {
             .expect("subdiagram_resolve (0x75ea10) needs the subdiagram of a numeric node");
         let mut s = *s;
         let members: Vec<Id<GNode>> = s.g.iter().map(|r| r.node).collect();
-        let records: Vec<Id<DNode>> =
-            s.v.iter()
-                .map(|r| r.d_node("DCM2_subdiagram::resolve (0x75ea10)"))
-                .collect();
+        let records: Vec<VNode> = s.v.iter().map(|r| r.node).collect();
         for &g in &members {
             self.resolve_numerically(g);
         }
-        for &d in &records {
+        for &v in &records {
+            if self.numerical_resolve_star_or_r(&s, v) {
+                continue;
+            }
+            let VNode::D(d) = v else {
+                unreachable!("an r node record goes to numerical_resolve_star_or_r")
+            };
             if self.is_a_minimum(d) {
                 s.minimum = true;
             }
@@ -136,7 +141,13 @@ impl<F: Application> System<F> {
         for &g in &members {
             move_to_list(&mut self.g_nodes, &mut self.g_lists, g, Some(resolved), None);
         }
-        for &d in &records {
+        for &v in &records {
+            if self.numerical_move_supports_star_or_r(p, &s, v, unknown) {
+                continue;
+            }
+            let VNode::D(d) = v else {
+                unreachable!("an r node record goes to numerical_move_supports_star_or_r")
+            };
             self.numerical_move_supports(p, &s, d, unknown);
         }
         assert!(
