@@ -60,8 +60,7 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// If the reset of a solved partition finds an internal g node (refer to `clean_up_nodes`), or if a partition
-    /// that `merge_all` deletes keeps a radius list with a node.
+    /// If the reset of a solved partition finds an internal g node (refer to `clean_up_nodes`).
     pub fn delete(mut self) -> F {
         self.merge_all();
         let main = self.main;
@@ -79,10 +78,8 @@ impl<F: Application> System<F> {
     /// `safe_delete`. At the end, `undo_splits(main)` (0x6a64a0) has no effect, because the port has no split
     /// child. O(n) in the nodes and the partitions.
     ///
-    /// # Panics
-    ///
-    /// If a moved partition keeps a radius list with a node: the `move_nodes` of the port does not move that list,
-    /// because the port of `partition()` keeps each r node in the main partition.
+    /// The between-fixed d nodes (`system_dimension_list`, +144) do not move: `move_nodes` of the original does not
+    /// move that list, and step 17 of `partition()` erases these nodes with no `erased_node` callback.
     fn merge_all(&mut self) {
         if self.partition_list.len() <= 1 {
             return;
@@ -101,12 +98,6 @@ impl<F: Application> System<F> {
             }
             self.reset_with(p, false, false, true, false);
             self.move_nodes(p, main);
-            assert!(
-                self.partitions[p]
-                    .radii
-                    .is_none_or(|list| self.r_lists[list].is_empty()),
-                "merge_all needs the move of the radius list (+160) in move_nodes for a partition with an r node"
-            );
             self.safe_delete(p);
         }
     }

@@ -1,6 +1,7 @@
 //! The tests of `partition()` and `merge` with the measured runs of the notes (section 120.6).
 
 use super::*;
+use crate::model::kinds::ConstraintKind;
 use crate::system::refresh::ManagerCall;
 use crate::system::test_app::{Shape, TestApp};
 use dcm_types::AppPtr;
@@ -310,8 +311,8 @@ fn the_fixed_circles_come_first_then_the_lines_then_the_points() {
 }
 
 #[test]
-#[should_panic(expected = "two parallel or concentric fixed geometries")]
-fn two_parallel_fixed_lines_stop() {
+fn step_10_erases_the_parallel_of_two_fixed_lines() {
+    // `add_angular_constraints` makes a parallel, and step 10 erases it before the fill: two partitions.
     let mut app = TestApp::default();
     app.shapes.insert(1, Shape::Line([0.0, 0.0], [1.0, 0.0]));
     app.shapes.insert(2, Shape::Line([0.0, 5.0], [1.0, 0.0]));
@@ -322,17 +323,22 @@ fn two_parallel_fixed_lines_stop() {
     s.fix(g[0]);
     s.fix(g[1]);
     s.partition();
+    assert_eq!(layout(&s), [vec![2], vec![1]]);
+    assert_eq!(s.globals.node_counter, 1);
+    assert_eq!(bond_counts(&s), [0, 0]);
 }
 
 #[test]
-#[should_panic(expected = "an identity constraint between two fixed geometries")]
-fn an_identity_constraint_between_two_fixed_points_stops() {
+fn the_second_fixed_point_of_an_identity_class_comes_first() {
+    // Interpretation (not measured): "gfil" of add_equivalents. Main [2, 1] becomes [1, 2], and the application
+    // coincidence joins the two fixed points into one group.
     let (mut s, ids) = points(2, &[]);
     s.app.dimensions.insert(9, (DType::Coincident, 0.0));
     s.add_d(AppPtr::from_addr(9), ids[0], ids[1]).expect("a coincidence");
     s.fix(ids[0]);
     s.fix(ids[1]);
     s.partition();
+    assert_eq!(layout(&s), [vec![1, 2]]);
 }
 
 #[test]
@@ -373,11 +379,189 @@ fn a_fixed_line_that_two_groups_share_stops() {
 }
 
 #[test]
-#[should_panic(expected = "two fixed geometries in two groups")]
-fn two_fixed_geometries_in_two_groups_stop() {
+fn two_unrelated_fixed_geometries_get_two_partitions() {
+    // The rule of r5b_point_on_line (measured): each fixed node that no seed found gets its own number.
     let (mut s, ids) = points(2, &[]);
     s.fix(ids[0]);
     s.fix(ids[1]);
+    s.partition();
+    assert_eq!(layout(&s), [vec![2], vec![1]]);
+    assert_eq!(s.globals.node_counter, 0);
+}
+
+#[test]
+fn each_radius_goes_into_the_partition_of_its_circle() {
+    // The model of k3b_radius_partitions. Measured: P1 reads 1, 4, 2, dv(13), dv(11), dv(12), and P2 reads 3, dv(10).
+    let mut app = TestApp::default();
+    app.shapes.insert(1, Shape::Point([0.0, 0.0]));
+    app.shapes.insert(2, Shape::Point([3.0, 1.0]));
+    app.shapes.insert(3, Shape::Circle([20.0, 5.0], 3.0));
+    app.shapes.insert(4, Shape::Circle([6.0, -2.0], 1.0));
+    app.dimensions.insert(10, (DType::Radius, 2.0));
+    app.dimensions.insert(11, (DType::Distance, 4.0));
+    app.dimensions.insert(12, (DType::Radius, 1.5));
+    app.dimensions.insert(13, (DType::Distance, 2.0));
+    let mut s = System::new(app, 1.0e-8, 1000.0);
+    let g: Vec<_> = (1..=4)
+        .map(|a| s.add_g(AppPtr::from_addr(a)).expect("a geometry"))
+        .collect();
+    s.add_r(AppPtr::from_addr(10), g[2]).expect("a radius");
+    s.add_d(AppPtr::from_addr(11), g[0], g[1]).expect("a distance");
+    s.add_r(AppPtr::from_addr(12), g[3]).expect("a radius");
+    s.add_d(AppPtr::from_addr(13), g[1], g[3]).expect("a distance");
+    s.fix(g[0]);
+    s.partition();
+    assert_eq!(layout(&s), [vec![1, 4, 2], vec![3]]);
+    let radii = |s: &System<TestApp>, p: Id<Partition>| -> Vec<usize> {
+        s.partitions[p].radii.map_or_else(Vec::new, |list| {
+            nodes_of(&s.r_nodes, &s.r_lists, list)
+                .into_iter()
+                .map(|r| s.r_nodes[r].app.addr())
+                .collect()
+        })
+    };
+    let (p1, p2) = (s.partition_list[0], s.partition_list[1]);
+    assert_eq!((radii(&s, p1), radii(&s, p2)), (vec![12], vec![10]));
+    assert!(radii(&s, s.main).is_empty());
+    assert!(s.r_nodes.iter().all(|(_, r)| r.number == 0 && !r.walk));
+    // A merge moves the radius list after the d node list.
+    let t = s.merge(p2, p1);
+    assert_eq!((unknown(&s, t), radii(&s, t)), (vec![3, 1, 4, 2], vec![10, 12]));
+}
+
+/// The model of `k3b_point_on_fixed_circle` or `k3b_point_at_fixed_centre`: the fixed circle 1, the fixed point 2 at
+/// `point`, the free point 3 with a distance to 2, and the free point 4 with a distance to 1.
+fn point_and_fixed_circle(point: [f64; 2], centre: [f64; 2]) -> System<TestApp> {
+    let mut app = TestApp::default();
+    app.shapes.insert(1, Shape::Circle(centre, 2.0));
+    app.shapes.insert(2, Shape::Point(point));
+    app.shapes.insert(3, Shape::Point([5.0, 1.0]));
+    app.shapes.insert(4, Shape::Point([-6.0, 2.0]));
+    app.dimensions.insert(10, (DType::Distance, 2.0));
+    app.dimensions.insert(11, (DType::Distance, 3.0));
+    let mut s = System::new(app, 1.0e-8, 1000.0);
+    let g: Vec<_> = (1..=4)
+        .map(|a| s.add_g(AppPtr::from_addr(a)).expect("a geometry"))
+        .collect();
+    s.add_d(AppPtr::from_addr(10), g[1], g[2]).expect("a distance");
+    s.add_d(AppPtr::from_addr(11), g[0], g[3]).expect("a distance");
+    s.fix(g[0]);
+    s.fix(g[1]);
+    s
+}
+
+/// The counts at +20 of the bond lists of the g nodes, in the order of the application pointers 1, 2, …
+fn bond_counts(s: &System<TestApp>) -> Vec<i32> {
+    let mut nodes: Vec<_> = s.g_nodes.iter().collect();
+    nodes.sort_by_key(|(_, g)| g.geometry.app.addr());
+    nodes.into_iter().map(|(_, g)| g.bond_counts.0[1]).collect()
+}
+
+/// The checks after `partition()` of [`point_and_fixed_circle`]: one partition, and step 17 erased the between-fixed
+/// d node. Its creation number (3) stays used, thus the next d node gets 4.
+fn check_one_partition_after_the_erase(mut s: System<TestApp>) {
+    // Measured (the scenario): one partition 1, 2, 4, 3 with dv(11), dv(10).
+    assert_eq!(layout(&s), [vec![1, 2, 4, 3]]);
+    assert_eq!(dimensions(&s, s.partition_list[0]), [11, 10]);
+    // From the code (0x640850, 0x61e200): the erase gives the bond counters their values from before the call.
+    assert!(s.d_lists[s.partitions[s.main].system_dimensions].is_empty());
+    assert_eq!(bond_counts(&s), [1, 1, 1, 1]);
+    assert_eq!(s.d_nodes.iter().count(), 2);
+    assert_eq!(s.globals.node_counter, 3);
+    s.app.dimensions.insert(12, (DType::Distance, 1.0));
+    let ids: Vec<_> = nodes_of(&s.g_nodes, &s.g_lists, s.partitions[s.partition_list[0]].unknown);
+    let d = s.add_d(AppPtr::from_addr(12), ids[2], ids[3]).expect("a distance");
+    assert_eq!(s.d_nodes[d].creation_number, 4);
+}
+
+#[test]
+fn a_fixed_point_on_a_fixed_circle_joins_the_two_groups() {
+    let mut s = point_and_fixed_circle([2.0, 0.0], [0.0, 0.0]);
+    s.partition();
+    check_one_partition_after_the_erase(s);
+}
+
+#[test]
+fn a_fixed_point_at_the_centre_of_a_fixed_circle_joins_the_two_groups() {
+    let mut s = point_and_fixed_circle([1.0, 1.0], [1.0, 1.0]);
+    s.partition();
+    check_one_partition_after_the_erase(s);
+}
+
+#[test]
+fn the_between_fixed_d_nodes_have_the_order_of_the_calls() {
+    // The abort of step 11 keeps the between-fixed d nodes. The fixed point 3 is at the intersection of the fixed
+    // lines 1 and 2, and on the fixed circle 4. No pair is tangent. Each new d node goes to the head of the list.
+    let mut app = TestApp::default();
+    app.shapes.insert(1, Shape::Line([0.0, 0.0], [1.0, 0.0]));
+    app.shapes.insert(2, Shape::Line([0.0, 0.0], [0.0, 1.0]));
+    app.shapes.insert(3, Shape::Point([0.0, 0.0]));
+    app.shapes.insert(4, Shape::Circle([3.0, 4.0], 5.0));
+    let mut s = System::new(app, 1.0e-8, 1000.0);
+    let g: Vec<_> = (1..=4)
+        .map(|a| s.add_g(AppPtr::from_addr(a)).expect("a geometry"))
+        .collect();
+    for &f in &g {
+        s.fix(f);
+    }
+    s.globals.options.set_key(crate::options::keys::CALL_ABORT, 1, || false);
+    s.app.abort_answer = true;
+    s.partition();
+    let between: Vec<_> = nodes_of(&s.d_nodes, &s.d_lists, s.partitions[s.main].system_dimensions)
+        .into_iter()
+        .map(|d| {
+            let n = &s.d_nodes[d];
+            let [a, b] = n.bonds.map(|h| s.g_nodes[s.bonds[h].g_node].geometry.app.addr());
+            (n.kind, a, b, n.creation_number)
+        })
+        .collect();
+    // "g_fixed" is [1, 2, 3, 4], the reverse of main [4, 3, 2, 1]. The two lines are perpendicular: the line 1
+    // gets a perpendicular with the line 2 in add_equivalents.
+    assert_eq!(
+        between,
+        [
+            (ConstraintKind::PERPENDICULAR, 1, 2, 4),
+            (ConstraintKind::COINCIDENT, 3, 4, 3),
+            (ConstraintKind::COINCIDENT, 3, 2, 2),
+            (ConstraintKind::COINCIDENT, 3, 1, 1),
+        ]
+    );
+    assert_eq!(bond_counts(&s), [2, 2, 3, 1]);
+    // The next call erases them first, makes them again, and erases them in step 17. The d nodes join the four
+    // fixed geometries into one group. The perpendicular puts the lines after the circle.
+    s.app.abort_answer = false;
+    s.globals.abort_flag = false;
+    s.partition();
+    assert_eq!(layout(&s), [vec![4, 2, 1, 3]]);
+    assert_eq!(bond_counts(&s), [0, 0, 0, 0]);
+    assert_eq!(s.globals.node_counter, 8);
+}
+
+#[test]
+#[should_panic(expected = "needs a part child")]
+fn a_fixed_line_with_a_between_fixed_bond_to_a_later_group_stops() {
+    // The fixed point 2 is on the fixed line 1, and the fixed circle 3 is far away. The free points 7 and 6 make
+    // the groups 1 and 2. The free point 5 reaches the line in group 3, and the free point 4 reaches the point 2 in
+    // group 4. `add_equivalents_to_sets` leaves the counter 3 in the point 2, thus a test of the number would not
+    // stop.
+    let mut app = TestApp::default();
+    app.shapes.insert(1, Shape::Line([0.0, 0.0], [1.0, 0.0]));
+    app.shapes.insert(2, Shape::Point([3.0, 0.0]));
+    app.shapes.insert(3, Shape::Circle([0.0, 10.0], 1.0));
+    for a in 4..=7 {
+        app.shapes.insert(a, Shape::Point([a as f64, 5.0]));
+    }
+    app.dimensions.insert(8, (DType::Distance, 1.0));
+    app.dimensions.insert(9, (DType::Distance, 1.0));
+    let mut s = System::new(app, 1.0e-8, 1000.0);
+    let g: Vec<_> = (1..=7)
+        .map(|a| s.add_g(AppPtr::from_addr(a)).expect("a geometry"))
+        .collect();
+    s.add_d(AppPtr::from_addr(8), g[3], g[1]).expect("a distance");
+    s.add_d(AppPtr::from_addr(9), g[4], g[0]).expect("a distance");
+    for &f in &g[..3] {
+        s.fix(f);
+    }
     s.partition();
 }
 

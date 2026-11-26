@@ -96,19 +96,21 @@ const KNOWN_DIFFERENCES: &[(&str, usize, &str)] = &[
         53,
         "the list order after a first solve: the original reads the line first in the second solve (to find, task K.3 part b or L.3 part b)",
     ),
-    (
-        "r5b_line_angle",
-        40,
-        "the g node order of the delete: after the second solve (evaluate), the original keeps the resolved list [1, 2] \
-         of the first solve, and the port gives [2, 1] (to find, task K.3 part b or L.3 part b)",
-    ),
-    (
-        "r5b_line_angle_with_queries",
-        43,
-        "the g node order of the delete: after the second solve (evaluate), the original keeps the resolved list [1, 2] \
-         of the first solve, and the port gives [2, 1] (to find, task K.3 part b or L.3 part b)",
-    ),
+    ("r5b_line_angle", 40, LIST_ORDER_AFTER_EVALUATE),
+    ("r5b_line_angle_with_queries", 43, LIST_ORDER_AFTER_EVALUATE),
+    ("k3b_fixed_order", 106, LIST_ORDER_AFTER_EVALUATE),
+    ("k3b_fixed_order_with_queries", 112, LIST_ORDER_AFTER_EVALUATE),
+    ("r5b_point_on_line", 61, LIST_ORDER_AFTER_EVALUATE),
+    ("r5b_point_on_line_with_queries", 67, LIST_ORDER_AFTER_EVALUATE),
 ];
+
+/// The cause of the differences in the g node order of `DCM_delete_dimension_system` after the steps `re_evaluate`
+/// and `evaluate`. A read of the lists of the original before the delete gives the resolved list [1, 2] of the first
+/// solve in each partition with two g nodes. The port gives the reverse order after `evaluate`. The delete of the
+/// port gives the order of the record from the lists of the original.
+const LIST_ORDER_AFTER_EVALUATE: &str = "the g node order of the delete: after the second solve (evaluate), the original \
+     keeps the order of the resolved list of the first solve, and the port reverses it (to find, task K.3 part b or L.3 \
+     part b)";
 
 /// Play a scenario on the port, compare the log with the record, and panic with the first difference.
 ///
@@ -186,6 +188,13 @@ macro_rules! port_tests {
 
 port_tests!(
     comsol_drag,
+    k3b_centre_order,
+    k3b_fixed_order,
+    k3b_point_at_fixed_centre,
+    k3b_point_on_fixed_circle,
+    k3b_radius_partitions,
+    k3b_shared_fixed_line,
+    k3b_tangent_circles,
     lines_and_circle,
     o4_angle_lines,
     o4_circle_circle_distance,

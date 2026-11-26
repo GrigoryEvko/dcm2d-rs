@@ -276,6 +276,7 @@ impl<F: Application> System<F> {
         if !node.geometry.is_not_geometry() {
             // Slot 25 (`delete_rigid`, 0x5b0ae0) deletes +336 and +344. Slot 200 (`update_bounds`, 0x274420) is empty.
             node.geometry.slots.rigid = None;
+            node.geometry.slots.rigid_copy = None;
         }
         node.t_status = [TStatus::Exact; 6];
         // `DCM2_s_node::set_status_slots_from_current` (0x9d6530): the slot of the state goes into each slot.
@@ -930,10 +931,14 @@ mod tests {
             t.set_translation(Vec2::new(1.0, 2.0));
         }
         s.g_nodes[g].geometry.slots.rigid = Some(Transform2d::IDENTITY);
+        s.g_nodes[g].geometry.slots.rigid_copy = Some(Transform2d::IDENTITY);
         let main = s.main;
         s.initialise_nodes(main, false);
         let slots = s.g_nodes[g].geometry.slots;
-        assert_eq!((slots.slots, slots.rigid), ([Transform2d::IDENTITY; 5], None));
+        assert_eq!(
+            (slots.slots, slots.rigid, slots.rigid_copy),
+            ([Transform2d::IDENTITY; 5], None, None)
+        );
     }
 
     #[test]
