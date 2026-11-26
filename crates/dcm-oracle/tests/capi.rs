@@ -31,7 +31,7 @@ use std::process::Command;
 
 use dcm_oracle::frustum::QUERY_CALLBACKS;
 use dcm_oracle::port::{PortRunner, without_registration};
-use dcm_oracle::{DcmApi, Library, Log, Runner, Scenario, first_difference};
+use dcm_oracle::{DcmApi, Entry, Library, Log, Runner, Scenario, first_difference};
 
 /// The suffix of the name of the variant that registers the query callbacks.
 const QUERIES_SUFFIX: &str = "_with_queries";
@@ -181,8 +181,18 @@ fn check(file: &str, queries: bool) {
     });
     let mut c_log = run_child(file, queries, steps)
         .unwrap_or_else(|cause| panic!("{}: the C library stopped the process. {stop}.\n{cause}", scenario.name));
-    if port.stop.is_some() {
-        c_log.entries.truncate(port.log.entries.len() + REGISTRATION_ENTRIES);
+    if let Some(stop) = &port.stop {
+        let cut = (port.log.entries.len() + REGISTRATION_ENTRIES).min(c_log.entries.len());
+        // After a panic, the failed system gives its failure values and makes no callback, also in the delete.
+        let callback = c_log.entries[cut..]
+            .iter()
+            .find(|entry| matches!(entry, Entry::Callback { .. }));
+        assert!(
+            !stop.cause.starts_with(PANICKED) || callback.is_none(),
+            "{}: the failed system made a callback after the panic: {callback:?}",
+            scenario.name
+        );
+        c_log.entries.truncate(cut);
     }
 
     let mut expected = record(&scenario.name);
