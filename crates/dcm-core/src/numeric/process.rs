@@ -7,6 +7,22 @@
 //!
 //! The slice has only points and lines, and only distances, angles, and coincidents. A path of the original for
 //! other nodes stops with a named panic.
+//!
+//! # The measured records of `o4_tangent_circles` (task N.3, with `gdb`)
+//!
+//! The subdiagram has the member circle 2, the v records 10, 15, and 11, and the fixed neighbours line 1 and
+//! point 4. The rows are in the order of the list at +304 (the last row first). The radius row has the vtable
+//! 0xde9250, and a `DCM2_dimension_row` has the vtable 0xde8f90.
+//!
+//! | `anti_coi` (byte 6) | n, m, s, +168 | circle 2: columns, fixed types, owned | rows (row numbers) |
+//! |---|---|---|---|
+//! | 1 (the calls 1 and 2) | 1, 2, 2, 4 | −3 −4 0, 1 1 0, no no yes | radius (1), tangent 10 (0) |
+//! | 0 (the call 3) | 3, 4, 4, 4 | 0 1 2, 0 0 0, no no yes | radius (3), concentric 15 (1 2), tangent 10 (0) |
+//!
+//! The line 1 has the columns −1 −2 and the angle scale 0.15915494309189535 (S/(2π) with S = 1). The point 4 has
+//! the columns −3 −4. The angle scale of the circle and of the point is 1.0. With `anti_coi`, the centre of the
+//! circle shares the columns of the point 4 through the concentric 15, which then has no row. TODO(N.3): find the
+//! step that gives the centre components of the circle a different owner (+24) when `anti_coi` is clear.
 
 use d3u::geom::Vec2;
 use dcm_frustum::app::Application;
@@ -16,7 +32,7 @@ use crate::measure::residual::effective_type;
 use crate::model::arena::Id;
 use crate::model::kinds::{ConstraintKind, GeometryKind};
 use crate::model::list::nodes_of;
-use crate::system::nodes::{DNode, GNode};
+use crate::system::nodes::{DNode, GNode, VNode};
 use crate::system::{Partition, System};
 
 /// The fixed type 1 (`DCM2_sub_fixed_type`): `initialise` (0x74cfc0) gives it to each component of a fixed neighbour.
@@ -370,22 +386,30 @@ impl<F: Application> System<F> {
     ///
     /// Each member `i` gets `init_numeric_g(record, i)`, and each fixed neighbour `j` gets `init_numeric_g(record,
     /// !j)`. +192 becomes `true` if a member is a geometry. The g node +296 of a fixed neighbour holds no record of a
-    /// different subdiagram in the slice. Each v record is a d node that is not a loop spoke of a pattern.
+    /// different subdiagram in the slice. Each d node record is a d node that is not a loop spoke of a pattern.
+    ///
+    /// An r node record (vtable offset 56, `an_r_node`, is true) changes nothing. The first loop of the v records
+    /// writes the status 0 into all its rows only if vtable offset 512 (`n_constraints`, 0x93dd30) or vtable offset
+    /// 1352 (`allocate_matrix_row`, 0x93de00) of the r node gives 0. The two give 1 for a plain r node. The g node of
+    /// the r node has a record (+296), because it is a member. The last loop acts only if that g node is in a set.
     ///
     /// # Panics
     ///
-    /// For a member of the type 10 (`process_fixed_sets`, 0xacbd60), and for a d node with an end that is a set.
+    /// For a member of the type 10 (`process_fixed_sets`, 0xacbd60), for a d node with an end that is a set, and for
+    /// an r node of a set member.
     pub fn init_numerics(&self, s: &mut Subdiagram) {
         assert!(
             s.g.iter().all(|r| self.geometry(r.node).kind.0 != 10),
             "process_fixed_sets (0xacbd60) of a set member is not in the slice"
         );
         for r in &s.v {
+            let ends = match r.node {
+                VNode::D(d) => self.d_ends(d).to_vec(),
+                VNode::R(r) => vec![self.r_nodes[r].g_node],
+            };
             assert!(
-                self.d_ends(r.d_node("init_numerics (0xacc330)"))
-                    .iter()
-                    .all(|&g| self.geometry(g).type_bit & SET_TYPE_BITS == 0),
-                "the set ends of a d node (init_numerics, 0xacc330) are not in the slice"
+                ends.iter().all(|&g| self.geometry(g).type_bit & SET_TYPE_BITS == 0),
+                "the set ends of a v node (init_numerics, 0xacc330) are not in the slice"
             );
         }
         s.flag_192 = false;
@@ -723,7 +747,19 @@ impl<F: Application> System<F> {
 mod tests {
     use super::*;
     use crate::numeric::subdiagram::tests::free_angle_lines;
-    use crate::system::nodes::VNode;
+
+    /// The v loop of `init_numerics` accepts the r records 11 and 14. The member loop then stops at the circle 3,
+    /// which is the first g record.
+    #[test]
+    #[should_panic(expected = "init_numeric_g (0xab7f00) of a geometry of the type 2 is not in the slice")]
+    fn init_numerics_accepts_the_r_records_and_stops_at_a_circle() {
+        let (s, [_, c2, ..], _, _) = crate::numeric::subdiagram::tests::tangent_circles();
+        let mut sub = Subdiagram::new(c2, true);
+        s.collect_members(&mut sub);
+        s.estimate_size(&mut sub);
+        assert_eq!(sub.v.iter().filter(|r| matches!(r.node, VNode::R(_))).count(), 2);
+        s.init_numerics(&mut sub);
+    }
 
     #[test]
     fn a_record_is_required_if_its_largest_status_is_2_or_3() {
