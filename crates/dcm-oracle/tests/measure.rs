@@ -16,6 +16,7 @@ use std::collections::BTreeMap;
 use std::sync::Mutex;
 
 use d3u::geom::Vec2;
+use dcm_core::construct::geometry::{BondGeometry, ViewContext};
 use dcm_core::measure::derivative::{
     COMPONENTS, DerivativeContext, DerivativeRow, GeometryDerivatives, NumericGeometry, dm_derivatives,
     dm_minimum_derivatives, normalise,
@@ -27,6 +28,8 @@ use dcm_core::measure::roots::{CircleRoot, LineRoot, lines_relation, pair_half_s
 use dcm_core::model::dimension::DimensionData;
 use dcm_core::model::geometry::GeometryValue;
 use dcm_core::model::kinds::{ConstraintKind, GeometryKind};
+use dcm_core::model::view::ApplyState;
+use dcm_core::system::circle_root::measured_circle_root;
 use dcm_oracle::api::DcmApi;
 use dcm_oracle::measure::{DataFields, Geometry, MeasureFunctions, MeasureLab, NumericFields, Shape, Written};
 use dcm_oracle::model::app_pointer;
@@ -984,6 +987,85 @@ fn circle_root_agrees(nan: bool) {
             ("circle circle root 3", 50),
         ],
     );
+}
+
+/// Make the geometry of the port with the constructor values of a lab geometry. The state 0 reads these values.
+fn port_geometry(shape: &Shape) -> BondGeometry {
+    let v = |p: [f64; 2]| Vec2::new(p[0], p[1]);
+    match *shape {
+        Shape::Point(p) => BondGeometry::new(GeometryKind::POINT, GeometryValue::Point { position: v(p) }),
+        Shape::Line(p, d) => BondGeometry::new(
+            GeometryKind::LINE,
+            GeometryValue::Line {
+                point: v(p),
+                direction: v(d),
+            },
+        ),
+        Shape::Circle(c, r) => BondGeometry::new(
+            GeometryKind::CIRCLE,
+            GeometryValue::Circle {
+                centre: v(c),
+                radius: r,
+            },
+        ),
+    }
+}
+
+/// `measured_circle_root` with no help point agrees with the port for each pair of a point, a line, and a circle with
+/// at least one circle. The pairs with a line test the turning point of a line (`circle_turning_point`, 0x5ce3b0) and
+/// the round trip of the help point vector.
+fn circle_root_of_all_pairs_agrees(nan: bool) {
+    let tally = Tally::default();
+    with_lab(|lab| {
+        let strategy = (
+            pair(&ALL_KINDS, nan),
+            data_fields(&KINDS, nan),
+            any::<bool>(),
+            resolutions(),
+        );
+        check(&strategy, |((a, b), fields, swap, res)| {
+            if !matches!(a, Shape::Circle(..)) && !matches!(b, Shape::Circle(..)) {
+                return Ok(());
+            }
+            let mut lab = lab.borrow_mut();
+            lab.set_resolutions(res);
+            let (mut g1, mut g2) = (lab.geometry(a), lab.geometry(b));
+            let mut data = lab.data(fields, &mut g1, &mut g2);
+            let theirs = lab.measured_circle_root(&mut data, &mut g1, &mut g2, swap);
+            let view = ViewContext {
+                state: ApplyState(0),
+                angular: res[1],
+                epsilon: res[2],
+                renorm: false,
+            };
+            let ours = measured_circle_root(&port_geometry(&a), &port_geometry(&b), &view, res[0]).0;
+            tally.add(format!("{} root {ours}", pair_name(&a, &b)));
+            verdict(
+                (theirs != ours)
+                    .then(|| format!("circle root of {a:?} {b:?} {fields:?} {res:?}: original {theirs}, port {ours}")),
+            )
+        });
+    });
+    tally.report(
+        if nan {
+            "the circle root of all pairs with NaN"
+        } else {
+            "the circle root of all pairs"
+        },
+        &[("circle line root 1", 20), ("line circle root 1", 20)],
+    );
+}
+
+/// The circle root of all pairs agrees with finite values.
+#[test]
+fn circle_root_of_all_pairs_agrees_with_finite_values() {
+    circle_root_of_all_pairs_agrees(false);
+}
+
+/// The circle root of all pairs agrees with NaN and infinite values.
+#[test]
+fn circle_root_of_all_pairs_agrees_with_nan_and_infinite_values() {
+    circle_root_of_all_pairs_agrees(true);
 }
 
 /// The circle root agrees with finite values.
