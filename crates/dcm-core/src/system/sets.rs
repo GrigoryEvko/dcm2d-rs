@@ -16,6 +16,8 @@
 //! The kinds: 0 concentric geometries, 1 identical geometries (bit 0 of d +296), 2 the kind 0 and the type 43, 3
 //! parallel lines at a distance, 4 the offsets (bit 2 of d +296), and 5 none.
 
+pub mod resolved;
+
 use std::collections::HashSet;
 
 use dcm_frustum::app::Application;
@@ -735,6 +737,61 @@ mod tests {
         assert_eq!(m.s.resolvable_code(m.g[&1]), 4);
         let (code, _, alt) = m.s.resolvable_with(m.g[&1], true, false, true);
         assert_eq!((code, alt), (4, m.g[&1]));
+    }
+
+    /// The node resolve of the circle 2 of `o4_concentric_radius` makes a resolved set at the head of R, as the oracle
+    /// measured (`the_resolve_of_the_concentric_circle` of `dcm-oracle`). The support 13 becomes passive at the two
+    /// ends, its d node gets the status 11, and the circle 2 gets the set as its computing object. U does not change.
+    #[test]
+    fn the_resolve_of_the_circle_2_makes_a_rigid_set() {
+        let mut m = concentric_radius();
+        let (c2, main) = (m.g[&2], m.s.main);
+        let unknown = m.s.partitions[main].unknown;
+        let before = crate::model::list::nodes_of(&m.s.g_nodes, &m.s.g_lists, unknown);
+        let counter = m.s.partitions[main].plan_counter;
+        assert!(m.s.resolve_node(main, c2, unknown));
+        let set = m.s.g_lists[m.s.partitions[main].resolved].head().expect("the set");
+        let data = m.s.set_data(set);
+        assert_eq!((data.set_type, data.kind, data.kind_2), (1, 0, false));
+        assert_eq!(data.supports, [m.h[&(13, 2)]]);
+        assert_eq!(m.s.geometry(set).kind, crate::model::kinds::GeometryKind::NOT_GEOMETRY);
+        assert_eq!(m.s.g_nodes[set].sequence, counter);
+        assert_eq!(m.s.partitions[main].plan_counter, counter + 1);
+        assert_eq!(m.s.g_status(set), crate::system::resolve::RESOLVED);
+        assert!(m.s.bonds[m.h[&(13, 2)]].passive && m.s.bonds[m.h[&(13, 3)]].passive);
+        assert!(!m.s.bonds[m.h[&(10, 2)]].passive);
+        let d13 = m.s.bonds[m.h[&(13, 2)]].d_node;
+        assert_eq!(m.s.d_status(d13), crate::system::resolve::RESOLVED);
+        assert_eq!(m.s.g_nodes[c2].computing_object, Some(set));
+        assert_eq!(m.s.g_nodes[m.g[&1]].computing_object, None);
+        assert_eq!(
+            crate::model::list::nodes_of(&m.s.g_nodes, &m.s.g_lists, unknown),
+            before
+        );
+    }
+
+    /// The supports of the set without the types 46 and 71 give the root of `DCM2_rigid_set_g_root`. The compute of
+    /// the set is not ported: it stops with a named panic.
+    #[test]
+    #[should_panic(expected = "DCM2_resolved_set::compute (0x913370) comes with task B.5")]
+    fn the_compute_of_a_set_stops_with_a_named_panic() {
+        let mut m = concentric_radius();
+        let (c2, main) = (m.g[&2], m.s.main);
+        let unknown = m.s.partitions[main].unknown;
+        assert!(m.s.resolve_node(main, c2, unknown));
+        let set = m.s.g_lists[m.s.partitions[main].resolved].head().expect("the set");
+        assert_eq!(m.s.set_support_h_nodes(set), [m.h[&(13, 2)]]);
+        let supports = m.s.set_support_h_nodes(set);
+        let root = m.s.set_find_root_number(set, &supports);
+        assert_eq!(root, m.s.g_nodes[set].root_number);
+        assert!(m.s.set_find_root_number(set, &[]) < 0);
+        let args = crate::compute::ComputeArgs {
+            normal_pass: true,
+            transform_propagation: true,
+            incremental: false,
+            status_only: false,
+        };
+        m.s.resolved_set_compute(set, &args);
     }
 
     /// The set of the circle 2 of `o4_tangent_circles` holds the fixed point 4, thus no set. The util gets the two

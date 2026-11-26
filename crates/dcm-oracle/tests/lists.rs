@@ -1084,6 +1084,15 @@ fn node_probe(
             } else {
                 system.resolve_node(p, g, unknown)
             };
+            // The head of the resolved list as `SplitFacts::resolved_set_head`: a set, the geometry type, the set type.
+            let head = system.g_lists[system.partitions[p].resolved].head().map(|h| {
+                let set = system.g_nodes[h].set.as_deref();
+                (set.is_some(), system.geometry(h).kind.0, set.map_or(-1, |s| s.set_type))
+            });
+            assert!(
+                split_only || head == original.1.resolved_set_head,
+                "the head of the resolved list: port {head:?}"
+            );
             (ok, port_read(system))
         })
         .expect("run the scenario on the port");
@@ -1234,9 +1243,9 @@ fn split_radius_alone_agrees_with_the_original() {
 /// geometry) and the set type 1 (+544, a rigid set). `DCM2_g_node::resolve_set` (0x90f160) makes it.
 ///
 /// The counts of the util agree (`the_util_counts_of_the_circles`): C is 2, thus the label TWO of the tree of
-/// `resolvable` goes to POINT and WITHIN. There the port stops at `check_set_resolvable` (0x900300, task B.5).
+/// `resolvable` goes to POINT and WITHIN, where `check_set_resolvable` (0x900300) finds the set {2, 1}. The port makes
+/// the same resolved set: the test also compares the head of the resolved list.
 #[test]
-#[ignore = "the port stops at check_set_resolvable of the circle 2 (task B.5)"]
 fn the_resolve_of_the_concentric_circle() {
     let Some(oracle) = acquire().expect("open the original library") else {
         return;

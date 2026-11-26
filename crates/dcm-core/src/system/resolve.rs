@@ -1107,9 +1107,8 @@ impl<F: Application> System<F> {
                 self.split_radius(p, g, unknown);
             }
             3 => not_in_slice("DCM2_g_node::split_ellipse", 0x90_f230, "B.3"),
-            // `resolve_set(R, U, &stack)` makes a `DCM2_resolved_set` (geometry type 23, set type 1 for circle 2 of
-            // `o4_concentric_radius`, measured) at the head of R.
-            6 => not_in_slice("DCM2_g_node::resolve_set", 0x90_f160, "B.5"),
+            // `resolve_set(R, U, &stack)` makes a `DCM2_resolved_set` at the head of R, and its result is the result.
+            6 => return self.resolve_set(p, g, &stack, unknown),
             5 | 7..=15 | 22 | 23 | 25 | 26 | 30 | 31 => {
                 not_in_slice("the special resolves of DCM2_g_node::resolve", 0x90_f230, "B.4")
             }

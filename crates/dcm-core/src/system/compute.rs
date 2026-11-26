@@ -1184,7 +1184,11 @@ impl<F: Application> System<F> {
             status_only: false,
         };
         let before = self.s_status(g);
-        let ok = self.g_node_compute(g, &args);
+        let ok = if self.g_nodes[g].set.is_some() {
+            self.resolved_set_compute(g, &args)
+        } else {
+            self.g_node_compute(g, &args)
+        };
         let state = self.globals.apply_state;
         let mut flags = self.g_nodes[g].flags;
         if before != FIXED && (state.slot() == 2 || matches!(state.0, 7..=9)) {

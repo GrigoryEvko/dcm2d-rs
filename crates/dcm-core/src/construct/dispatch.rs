@@ -18,7 +18,7 @@ use d3u::geom::Vec2;
 use super::bond::BondData;
 use super::geometry::BondGeometry;
 use super::points_lines::two_bonds::{r_1d_1a, r_2d, t_1d_1a, t_2d};
-use super::points_lines::{r_l_l_a, r_l_l_d, r_l_p, r_p_l, r_p_p, t_l_l_a, t_l_p, t_p_l, t_p_p};
+use super::points_lines::{r_l_l_a, r_l_l_d, r_l_p, r_p_l, r_p_p, t_l_l_a, t_l_p, t_p_l, t_p_p, t_p_p_dd};
 use crate::model::kinds::{ConstraintKind, GeometryKind};
 use crate::model::status::TStatus;
 use crate::model::transform::Transform2d;
@@ -236,7 +236,7 @@ impl GeometrySolver {
     ///
     /// | Index | Construction |
     /// |---|---|
-    /// | 0 (P, P) | +124 = 2 and COINCIDENT (6): `DCM2_t_p_p` into a new identity transform, then applied to the geometry or copied over T. +124 = 2 and other types: `DCM2_t_p_p_dd` (task B.4). +124 = 3: two circles (task G.7) or a circular pattern (task B.4). Other counts: `DCM2_t_p_p(T)` |
+    /// | 0 (P, P) | +124 = 2 and COINCIDENT (6): `DCM2_t_p_p` into a new identity transform, then applied to the geometry or copied over T. +124 = 2 and other types: `DCM2_t_p_p_dd(T)`. +124 = 3: two circles (task G.7) or a circular pattern (task B.4). Other counts: `DCM2_t_p_p(T)` |
     /// | 1 (P, L) | `DCM2_t_p_l(T)` |
     /// | 28 (L, P) | `DCM2_t_l_p(T)` |
     /// | 29, 44 (L, L) | `DCM2_t_l_l_a(T, +1680)` |
@@ -276,7 +276,7 @@ impl GeometrySolver {
                 }
                 3 => not_ported("DCM2_c_circle_circle", 0x2e_d6f0, "G.7"),
                 2 if b.kind == ConstraintKind::COINCIDENT => self.coincident_points(t),
-                2 => not_ported("DCM2_t_p_p_dd", 0xb2_1a00, "B.4"),
+                2 => t_p_p_dd(b, t),
                 _ => t_p_p(b, t),
             },
             1 => t_p_l(b, t),
