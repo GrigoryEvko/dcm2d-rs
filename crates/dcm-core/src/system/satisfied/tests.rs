@@ -96,26 +96,71 @@ fn a_distance_of_a_point_and_a_circle_uses_the_dimension_points_of_the_root() {
             value,
         );
         s.d_nodes[d].circle_roots[1] = 1;
-        if expected {
-            assert!(s.d_node_satisfied(d));
-        } else {
-            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| s.d_node_satisfied(d)));
-            assert!(result.is_err(), "find_help_points is not in the port");
-        }
+        assert_eq!(s.d_node_satisfied(d), expected);
     }
 }
 
+/// The result of slot 107 for a model of [`model`] with the circle root 1.
+fn satisfied_with_root_1(a: Shape, b: Shape, kind: DType, value: f64) -> bool {
+    let (mut s, d) = model(a, b, kind, value);
+    s.d_nodes[d].circle_roots[1] = 1;
+    assert_eq!(s.d_satisfied_measure(d), SatisfiedMeasure::Measured);
+    s.d_node_satisfied(d)
+}
+
 #[test]
-fn a_tangent_is_not_measured() {
-    let (s, d) = model(
-        Shape::Line([0.0, 0.0], [1.0, 0.0]),
+fn a_distance_with_the_circle_first_or_two_circles_is_measured() {
+    let c = Shape::Circle([0.0, 0.0], 2.0);
+    assert!(satisfied_with_root_1(c, Shape::Point([5.0, 0.0]), DType::Distance, 3.0));
+    assert!(!satisfied_with_root_1(
+        c,
+        Shape::Point([5.0, 0.0]),
+        DType::Distance,
+        2.0
+    ));
+    // Two circles: the gap of the minimum distance.
+    assert!(satisfied_with_root_1(
+        c,
+        Shape::Circle([6.0, 0.0], 1.0),
+        DType::Distance,
+        3.0
+    ));
+    assert!(!satisfied_with_root_1(
+        c,
+        Shape::Circle([6.0, 0.0], 1.0),
+        DType::Distance,
+        2.5
+    ));
+}
+
+#[test]
+fn a_tangent_compares_the_gap_with_l() {
+    let line = Shape::Line([0.0, 0.0], [1.0, 0.0]);
+    assert!(satisfied_with_root_1(
+        line,
+        Shape::Circle([0.0, 2.0], 2.0),
+        DType::Tangent,
+        0.0
+    ));
+    assert!(!satisfied_with_root_1(
+        line,
         Shape::Circle([0.0, 5.0], 2.0),
         DType::Tangent,
-        0.0,
-    );
-    assert_eq!(s.d_satisfied_measure(d), SatisfiedMeasure::NotMeasured);
-    assert!(s.d_node_satisfied(d));
-    assert!(s.split_satisfied(d));
+        0.0
+    ));
+    let c = Shape::Circle([0.0, 0.0], 2.0);
+    assert!(satisfied_with_root_1(
+        c,
+        Shape::Circle([3.0, 0.0], 1.0),
+        DType::Tangent,
+        0.0
+    ));
+    assert!(!satisfied_with_root_1(
+        c,
+        Shape::Circle([3.5, 0.0], 1.0),
+        DType::Tangent,
+        0.0
+    ));
 }
 
 #[test]

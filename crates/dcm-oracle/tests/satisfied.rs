@@ -231,13 +231,23 @@ fn the_test_of_the_roots_agrees_with_the_original() {
     assert_eq!(compared, 625 * 30);
 }
 
-/// The probe compares the nodes of two scenarios with a circle, a radius, and lines: a probe that compares nothing
-/// does not pass.
+/// The probe compares each node of the scenarios that have a class of the port: a probe that compares nothing, or
+/// that drops a node with a panic of a measure, does not pass.
+///
+/// - `o4_twelve_geometries`: three TANGENT nodes of a circle and a line.
+/// - `o4_tangent_circles`: a TANGENT of two circles.
+/// - `k2c_under_defined`: node 13, a point and a circle that the original finds not satisfied (the help points).
+/// - `o4_circle_circle_distance`: node 10, two circles that the original finds not satisfied after the last step.
+/// - `k3b_point_at_fixed_centre`: a DISTANCE with the circle first.
 #[test]
 fn the_probe_compares_the_measured_classes() {
     if acquire().expect("open the original library").is_none() {
         return;
     }
     assert_eq!(compare("o4_concentric_radius"), 4);
-    assert_eq!(compare("o4_twelve_geometries"), 18);
+    assert_eq!(compare("o4_twelve_geometries"), 21);
+    assert_eq!(compare("o4_tangent_circles"), 6);
+    assert_eq!(compare("k2c_under_defined"), 4);
+    assert_eq!(compare("o4_circle_circle_distance"), 3);
+    assert_eq!(compare("k3b_point_at_fixed_centre"), 2);
 }
