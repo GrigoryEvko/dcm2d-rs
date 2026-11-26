@@ -26,11 +26,11 @@ const fn index(value: f64, case: i32) -> SIndex {
 /// The star type 64 that `s_index_from_two_non_rigid` does not use.
 const STAR_64: ConstraintKind = ConstraintKind(64);
 
-/// The count of constraints of the two bonds that fixes a circle (3, its freedoms).
+/// The count of constraints of the two bonds that is equal to the freedoms of a circle (3).
 const ALL_FREEDOMS: i32 = 3;
 
-/// Return `true` if a bond fixes the centre of the circle: the byte +129 (to the centre), or the type of the
-/// geometry that moves (+140) is 0. The original computes it for each bond at its start (0x58b4c2 thru 0x58b4ed).
+/// Return `true` if a bond holds the centre of the circle: the byte +129 (to the centre), or the type of the
+/// geometry that moves (+140) is 0. The original calculates it for each bond at its start (0x58b4c2 thru 0x58b4ed).
 fn to_centre(b: &BondData) -> bool {
     b.to_centre || b.moving_kind == GeometryKind::POINT
 }
@@ -91,7 +91,7 @@ impl GeometrySolver {
     /// 3. If n is not 3: two bonds with c0 = c1 go through `convert_from_midpoint` and [`singular_index_ud`].
     ///    Else the result is the case 3 with 1.0.
     /// 4. If n is 3 and c0 or c1 is set: `define_from_single_double(1.0)`, thus the case 3 with 1.0.
-    /// 5. Else the row `28·alias(b0) + alias(b1)` of the partners selects `DCM2_s_c_gtpa`. The rows 3 and 31 give
+    /// 5. Else the row `28·alias(b0) + alias(b1)` of the partners gives the call of `DCM2_s_c_gtpa`. The rows 3 and 31 give
     ///    `DCM2_s_c_gtpa(b0, b1)`, and the rows 84 and 85 give `DCM2_s_c_gtpa(b1, b0)`. The other rows give the
     ///    start value.
     ///
