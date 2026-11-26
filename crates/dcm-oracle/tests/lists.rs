@@ -358,11 +358,14 @@ fn probe(oracle: &Oracle, functions: &PartitionSteps, file: &str, solve: usize, 
 ///
 /// In `k7_lines_and_circle_abort`, the lists agree through `resolve_geometries`.
 ///
-/// The two scenarios that stop after `split_radius` in the port (task G.7) agree through `prepare_for_resolve`. After
-/// `resolve_geometries`, the original gives these lists. In `o4_concentric_radius`: resolved [1, 2, 3, 0], with a node
-/// with no scenario id (0) at the tail and an empty bond list, and the bonds 2:[1, 2][10, 13]. In
-/// `o4_tangent_circles`: resolved [3] and unresolved [1, 2, 4], with no node with no scenario id. The port stops in
-/// that step (refer to `tests/port.rs` and `the_resolve_of_the_concentric_circle`).
+/// The two scenarios with `split_radius` (task G.7) agree through `prepare_for_resolve`. After `resolve_geometries`, the
+/// original gives these lists. In `o4_concentric_radius`: resolved [1, 2, 3, 0], with a node with no scenario id (0)
+/// at the tail and an empty bond list, and the bonds 2:[1, 2][10, 13]. In `o4_tangent_circles`: resolved [3] and
+/// unresolved [1, 2, 4], with no node with no scenario id.
+///
+/// The four over-defined scenarios agree after `resolve_geometries` and after the public call. The order of the
+/// unresolved list is 1, 2, 4 in `o4_tangent_circles`, 5, 2, 1, 4 in `k2c_over_defined` and `k2c_over_defined_before`,
+/// and 2, 3, 1, 4 in `k2_over_defined_point`. `jiggle_unresolved_list` walks the list in that order.
 ///
 /// In `k6_chain_four`, the chain finder of `prepare_for_resolve` puts the chain g node (id 0) at the head of the
 /// unknown list.
@@ -421,6 +424,10 @@ const CASES: &[Case] = &[
     ("b4_midpoint_points", 3, &PRE_RESOLVE, [None, None]),
     ("b4_midpoint_points", 3, &RE_EVALUATE, [None, None]),
     ("b4_midpoint_lines", 3, &RE_EVALUATE, [None, None]),
+    ("o4_tangent_circles", 4, &RE_EVALUATE, [None, None]),
+    ("k2c_over_defined", 5, &RE_EVALUATE, [None, None]),
+    ("k2c_over_defined_before", 6, &RE_EVALUATE, [None, None]),
+    ("k2_over_defined_point", 5, &RE_EVALUATE, [None, None]),
 ];
 
 /// One probe of [`CASES`]: the file, the number of steps, the probe steps, and the first points for the lists and
