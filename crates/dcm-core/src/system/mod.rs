@@ -101,6 +101,13 @@ pub struct Partition {
     pub full_update_done: bool,
     /// The last-status selector (+2820): `tidy_up` writes it, and the output reads it
     pub selector: bool,
+    /// The last `e_status` (+2792): `tidy_up` writes the old `e_status` here
+    pub last_e_status: i32,
+    /// The copy of the changed status (+2780)
+    pub changed_status_copy: i32,
+    /// The solving mode of the saved state (the first dword of the state check object at +2440). `save_state`
+    /// writes it. `next_re_evaluate_type` reads it only after a solve, thus its start value has no effect.
+    pub saved_mode: i32,
 }
 
 impl Partition {
@@ -118,6 +125,9 @@ impl Partition {
             reset_locked: false,
             full_update_done: false,
             selector: false,
+            last_e_status: 0,
+            changed_status_copy: 0,
+            saved_mode: -1,
         }
     }
 }
@@ -152,6 +162,10 @@ pub struct System<F> {
     pub pgm_solve_iteration: i32,
     /// The result of the last evaluation (manager +1124)
     pub last_result: dcm_types::enums::EvaluationType,
+    /// The re-evaluate checker (manager +2184)
+    pub re_evaluate_checker: Option<manager::ReEvaluateChecker>,
+    /// Manager byte +1121: a partition has a changed status of 1, 2, or 3 at the start of `re_evaluate`
+    pub changes_marked: bool,
     /// The repartition stack (manager +2152): the partitions that `partition()` must divide again. The original
     /// pushes at the top and searches from the top. Never the main partition.
     pub repartition: Vec<Id<Partition>>,
@@ -195,6 +209,8 @@ impl<F: Application> System<F> {
             ds_app: dcm_types::AppPtr::NULL,
             pgm_solve_iteration: 0,
             last_result: dcm_types::enums::EvaluationType::NotEval,
+            re_evaluate_checker: None,
+            changes_marked: false,
             repartition: Vec::new(),
             cache_optimiser: None,
             app,

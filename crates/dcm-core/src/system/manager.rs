@@ -7,6 +7,7 @@ use dcm_types::enums::{EvaluationType, SolvingMode};
 
 use dcm_frustum::app::Application;
 
+use super::nodes::GNode;
 use super::refresh::ManagerCall;
 use super::{Partition, System};
 use crate::model::arena::Id;
@@ -14,6 +15,39 @@ use crate::options::keys;
 
 /// The mask of `update_cache` in `evaluate_internal` and `re_evaluate_internal`: all four parts of the refresh.
 const FULL_MASK: u32 = 15;
+
+/// `DCM2_re_evaluate_checker` (32 bytes, constructor 0x6a2270): the arguments of the last `re_evaluate`.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct ReEvaluateChecker {
+    /// The count of the calls with the same arguments (+8). The constructor writes 0.
+    pub count: i32,
+    /// The listed g nodes (+12 the count, +16 the copy of the array)
+    pub nodes: Vec<Id<GNode>>,
+    /// The flag argument (+24)
+    pub flag: bool,
+    /// The solving mode (+28)
+    pub mode: SolvingMode,
+}
+
+impl ReEvaluateChecker {
+    /// Make a checker with the count 0: the constructor (0x6a2270).
+    #[must_use]
+    pub fn new(nodes: &[Id<GNode>], flag: bool, mode: SolvingMode) -> Self {
+        Self {
+            count: 0,
+            nodes: nodes.to_vec(),
+            flag,
+            mode,
+        }
+    }
+
+    /// `verify_state(n, list, flag, mode)` (0x6a2370): `true` if the flag, the mode, the count of the nodes, and
+    /// each node agree with the last call. O(n) nodes.
+    #[must_use]
+    pub fn verify_state(&self, nodes: &[Id<GNode>], flag: bool, mode: SolvingMode) -> bool {
+        self.flag == flag && self.mode == mode && self.nodes == nodes
+    }
+}
 
 impl<F: Application> System<F> {
     /// `DCM2_user_abort(option 10040, globals, reset)` (0x55b210): the abort test of the application.
@@ -79,8 +113,10 @@ impl<F: Application> System<F> {
     /// `evaluate_internal(0, null, 0, null, mode, true)` (0x69e5a0).
     ///
     /// The steps that give no callback and that the slice does not read are not here: the check of the flags,
-    /// the unlock and the reset of the solve statuses (task K.2), and the delete of the two checkers (task K.4).
+    /// the unlock and the reset of the solve statuses (task K.2), and the delete of the dynamic evaluate checker
+    /// (task K.5).
     fn evaluate_internal(&mut self, mode: SolvingMode) -> EvaluationType {
+        self.re_evaluate_checker = None;
         self.last_result = EvaluationType::EvalAborted;
         if self.user_abort(true) {
             return self.last_result;
@@ -104,6 +140,110 @@ impl<F: Application> System<F> {
         self.output_data(&stack);
         self.last_result = EvaluationType::FullEval;
         self.last_result
+    }
+
+    /// `DCM_re_evaluate` without a node list: `re_evaluate_partitions` (0x6a00e0), then `re_evaluate_internal`
+    /// (0x69f3e0) with the flag `flag` (notes section 25). COMSOL gives the flag `true`.
+    ///
+    /// The result is [`EvaluationType::FullEval`] if no partition used its plan again,
+    /// [`EvaluationType::FullyIncrementalEval`] if all did, [`EvaluationType::PartiallyIncrementalEval`] if some
+    /// did, and [`EvaluationType::EvalAborted`] if the application aborts.
+    pub fn re_evaluate(&mut self, flag: bool, mode: SolvingMode) -> EvaluationType {
+        self.pgm_solve_iteration = 1;
+        self.re_evaluate_internal(flag, mode)
+    }
+
+    /// `re_evaluate_internal(0, null, 0, null, flag, mode, true)` (0x69f3e0). O(n) partitions plus the solves.
+    ///
+    /// The steps that give no callback and that the slice does not read are not here: the check of the flags,
+    /// the solve statuses (task K.2), the delete of the dynamic evaluate checker (task K.5), the journal (task
+    /// B.7), and the flags of the partitions.
+    fn re_evaluate_internal(&mut self, flag: bool, mode: SolvingMode) -> EvaluationType {
+        self.last_result = EvaluationType::EvalAborted;
+        if self.user_abort(true) {
+            return self.last_result;
+        }
+        self.partition();
+        if self.user_abort(false) {
+            return self.last_result;
+        }
+        // The checker. `mode_changed` goes only to the journal marker of task B.7.
+        let checker = match self.re_evaluate_checker.take() {
+            Some(c) if c.verify_state(&[], flag, mode) => c,
+            _ => ReEvaluateChecker::new(&[], flag, mode),
+        };
+        let count = checker.count + 1;
+        self.re_evaluate_checker = Some(ReEvaluateChecker { count, ..checker });
+        self.changes_marked = self
+            .partition_list
+            .iter()
+            .any(|&p| matches!(self.partitions[p].changed_status, 1..=3));
+        // The stack: from the tail of the list to the head, thus the walk is in list order. A partition that did
+        // not change since a solve with the same arguments stays out of the stack, and counts as incremental.
+        let mut skipped = 0;
+        let mut stack = Vec::with_capacity(self.partition_list.len());
+        for &p in self.partition_list.iter().rev() {
+            if count > 2 && self.changes_marked && self.unchanged_since_solve(p) {
+                skipped += 1;
+            } else {
+                stack.push(p);
+            }
+        }
+        stack.reverse();
+        for &p in &stack {
+            if !self.next_re_evaluate_type(p, mode) {
+                self.partitions[p].last_command = 0;
+            }
+        }
+        // The slot `configured` of the manager is the base function, thus the refresh always runs.
+        self.update_cache(&stack, ManagerCall::RE_EVALUATE, FULL_MASK);
+        // `Task_distributor<Re_evaluator>::execute_all`: the same loop as `evaluate`.
+        self.assert_serial();
+        let mut incremental = Vec::with_capacity(stack.len());
+        for &p in &stack {
+            incremental.push(self.re_evaluate_partition(p, flag, mode));
+            if self.user_abort(false) {
+                return EvaluationType::EvalAborted;
+            }
+        }
+        // Manager byte +32 is 0 for the slice: each partition of the stack counts.
+        let total = skipped + stack.len();
+        let reused = skipped + incremental.iter().filter(|&&b| b).count();
+        self.output_data(&stack);
+        self.last_result = match reused {
+            0 => EvaluationType::FullEval,
+            r if total <= r => EvaluationType::FullyIncrementalEval,
+            _ => EvaluationType::PartiallyIncrementalEval,
+        };
+        self.last_result
+    }
+
+    /// The skip rule of `re_evaluate_internal` (notes section 25, step 5) without the count and the marks: the
+    /// `e_status` and the last `e_status` are 1, the changed status and its copy are 0, and the list at +208 is
+    /// empty. The slice has no node in the list at +208.
+    fn unchanged_since_solve(&self, p: Id<Partition>) -> bool {
+        let q = &self.partitions[p];
+        q.e_status == 1 && q.last_e_status == 1 && q.changed_status == 0 && q.changed_status_copy == 0
+    }
+
+    /// `DCM2_idimension_system::next_re_evaluate_type(mode)` (0x635ea0): `true` if the mode is the saved mode and
+    /// the last command is 1, 2, or 6.
+    #[must_use]
+    pub fn next_re_evaluate_type(&self, p: Id<Partition>, mode: SolvingMode) -> bool {
+        let q = &self.partitions[p];
+        mode as i32 == q.saved_mode && matches!(q.last_command, 1 | 2 | 6)
+    }
+
+    /// The solve of one partition in `re_evaluate`: the `Re_evaluator` task and `re_evaluate_compute` (0x64f940,
+    /// notes section 26.1). The result is `true` if the partition used its plan again.
+    ///
+    /// # Panics
+    ///
+    /// Always at this time: the stages come with the tasks S.4 (the preparation and path A), K.4 (path B), L.3 to
+    /// L.6 (the plan), S.2 (the compute), and S.3 (the statuses and `tidy_up`).
+    pub fn re_evaluate_partition(&mut self, p: Id<Partition>, flag: bool, mode: SolvingMode) -> bool {
+        let _ = (p, flag, mode);
+        unimplemented!("the re-evaluation of a partition: the tasks S.4, K.4, L.3 to L.6, S.2, and S.3");
     }
 
     /// `DCM2_idim_sys_manager::partition()` (0x6ac5a0): the division of the main partition into its components.
@@ -185,6 +325,37 @@ mod tests {
         assert_eq!(s.last_result, EvaluationType::EvalAborted);
         assert_eq!(s.pgm_solve_iteration, 1);
         assert_eq!(s.app.take_log(), ["abort_dcm(77)"]);
+    }
+
+    #[test]
+    fn the_checker_counts_the_calls_with_the_same_arguments() {
+        let mut s = system();
+        s.globals.options.set_key(keys::CALL_ABORT, 1, || false);
+        // An abort after `partition()` stops the call after the second abort test. The checker comes later.
+        s.app.abort_answer = true;
+        assert_eq!(
+            s.re_evaluate(true, SolvingMode::StandardSolve),
+            EvaluationType::EvalAborted
+        );
+        assert_eq!(s.re_evaluate_checker, None);
+        let checker = ReEvaluateChecker::new(&[], true, SolvingMode::StandardSolve);
+        assert!(checker.verify_state(&[], true, SolvingMode::StandardSolve));
+        assert!(!checker.verify_state(&[], false, SolvingMode::StandardSolve));
+        assert!(!checker.verify_state(&[], true, SolvingMode::RelaxationSolve));
+        assert_eq!(checker.count, 0);
+    }
+
+    #[test]
+    fn the_next_type_needs_the_saved_mode_and_a_solve_command() {
+        let mut s = system();
+        let main = s.main;
+        assert!(!s.next_re_evaluate_type(main, SolvingMode::StandardSolve));
+        s.partitions[main].saved_mode = 1;
+        for (command, reuse) in [(0, false), (1, true), (2, true), (3, false), (6, true), (7, false)] {
+            s.partitions[main].last_command = command;
+            assert_eq!(s.next_re_evaluate_type(main, SolvingMode::StandardSolve), reuse);
+        }
+        assert!(!s.next_re_evaluate_type(main, SolvingMode::MinimumMoveSolve));
     }
 
     #[test]
