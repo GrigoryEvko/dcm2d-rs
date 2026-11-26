@@ -333,24 +333,24 @@ impl<F: Application> System<F> {
     /// For a pattern node (the types 16 and 17): if the application does not supply the value, the callback gets
     /// `sense · pattern_value(false)`, with the sense of slot 96 (1 for a linear pattern, +424 for a circular
     /// pattern). With a value of the application, the callback comes only if the offset 1 of the transform of the
-    /// last state is not zero to the tolerance.
+    /// last state is not zero to the tolerance. A 2D pattern node (type 25) gets [`Self::output_pattern_2d_value`].
     ///
     /// # Panics
     ///
-    /// For a value of the application, and for a 2D pattern (type 25): task B.4. No node of the port has a member
-    /// list (slot 26).
+    /// For a value of the application: task B.4. No node of the port has a member list (slot 26).
     pub(crate) fn output_all_pattern_values(&mut self, p: crate::model::arena::Id<crate::system::Partition>) {
         let partition = &self.partitions[p];
         let lists = [partition.unknown, partition.resolved, partition.unresolved];
         for list in lists {
             for g in crate::model::list::nodes_of(&self.g_nodes, &self.g_lists, list) {
                 let geometry = self.geometry(g);
-                let Some(data) = geometry.pattern else {
-                    continue;
-                };
                 if geometry.is_not_geometry() || self.geometry_internal(g) || geometry.app.is_null() {
                     continue;
                 }
+                let Some(data) = geometry.pattern else {
+                    self.output_pattern_2d_value(g);
+                    continue;
+                };
                 assert!(
                     !data.app_supplies,
                     "output_pattern_values (0x729db0) with a value of the application comes with task B.4"
