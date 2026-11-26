@@ -735,7 +735,7 @@ typedef struct DCM_frustum_functions {
     void (*deduced_constraint4)(DCM_d_type d_type, void *app_ptr1, void *app_ptr2, void *app_ptr3, void *app_ptr4, void *app_ptr5, void *app_ptr6, void *app_ptr7, void *app_ptr8);
     long long (*abort_dcm)(void *app_ptr);
     int (*abort)(void);
-    void (*erased_node)(DCM_node_type node_type, void *app_ptr1, void *app_ptr2);
+    void (*erased_node)(DCM_node_type node_type, void *node, void *app_ptr);
     DCM_f_outcome (*run_multiple_tasks)(void *app_ptr1, int n, void *app_ptr2);
     void (*integration_debug_message)(void *app_ptr, DCM_debug_message_type debug_message_type, const char *text1, const char *text2);
     void (*debug_message)(DCM_debug_message_type debug_message_type, const char *text1, const char *text2);

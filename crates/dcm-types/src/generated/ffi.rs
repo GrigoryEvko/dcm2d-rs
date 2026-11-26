@@ -2717,11 +2717,7 @@ pub struct DCM_frustum_functions {
     /// - Return: the library does not read the result (Linux and Windows machine code)
     /// - Default of the library: `default_erased_node`
     pub erased_node: Option<
-        unsafe extern "C" fn(
-            node_type: DCM_node_type,
-            app_ptr1: *mut core::ffi::c_void,
-            app_ptr2: *mut core::ffi::c_void,
-        ),
+        unsafe extern "C" fn(node_type: DCM_node_type, node: *mut core::ffi::c_void, app_ptr: *mut core::ffi::c_void),
     >,
     /// `DCM_run_multiple_tasks`: offset 952.
     ///

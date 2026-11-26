@@ -24,6 +24,7 @@ use dcm_types::enums::{
     DNodeStatus, DType, DebugMessageType, FOutcome, GNodeStatus, GType, NodeType, SatisfiedStatus, TaskOutcome,
 };
 use dcm_types::ffi;
+use dcm_types::handles::AnyNode;
 
 /// The answer of `DCM_directed_distance`.
 ///
@@ -316,9 +317,11 @@ pub trait Control {
     /// The library erased a node. Field `erased_node`, method 0x54b200, default 0x5410c0.
     ///
     /// `DCM2_high_frustum_wrapper::erased_node` (0x61d530 thru 0x61d940) makes the call, one
-    /// overload for each node type. This study did not find what the second pointer identifies.
-    fn erased_node(&self, kind: NodeType, node: AppPtr, second: AppPtr) {
-        let _ = (kind, node, second);
+    /// overload for each node type. The oracle measured the arguments: the node type, the node of
+    /// the library, and the application pointer of that node. The erase of a point erases its
+    /// constraints first, and each one gets its own call.
+    fn erased_node(&self, kind: NodeType, node: AnyNode, app: AppPtr) {
+        let _ = (kind, node, app);
     }
 
     /// Run all tasks of a set, possibly in parallel. Field `run_multiple_tasks`,

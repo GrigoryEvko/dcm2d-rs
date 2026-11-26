@@ -8406,7 +8406,7 @@
       "weak": false
      },
      {
-      "name": "app_ptr1",
+      "name": "node",
       "source": "void *",
       "base": "void",
       "kind": "basic",
@@ -8418,7 +8418,7 @@
       "weak": false
      },
      {
-      "name": "app_ptr2",
+      "name": "app_ptr",
       "source": "void *",
       "base": "void",
       "kind": "basic",
@@ -8431,7 +8431,8 @@
      }
     ],
     "params_basis": "the mangled name of the default function default_erased_node",
-    "order_basis": "the mangled name gives the position order"
+    "order_basis": "the mangled name gives the position order",
+    "param_names_basis": "the oracle measured the arguments: the node type, the node of the library, then the application pointer of that node"
    },
    "notes": []
   },
