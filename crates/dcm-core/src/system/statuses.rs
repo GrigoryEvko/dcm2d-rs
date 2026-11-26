@@ -767,10 +767,22 @@ impl<F: Application> System<F> {
     /// The manager globals byte +408 (a journal replay) is 0, and no journal file is open. The byte b of the
     /// manager globals +232 goes into the partition byte +2804, and b = 0 returns at once (0x638a1d). The default of
     /// b is 0 (the byte at 0xb98680), and only the backdoor `DCM2_please_check_constraints` (0x2adff0) sets it. The
-    /// third argument is never read: the function reads the byte +2813 itself.
+    /// third argument is never read: the function reads the byte +2813 itself. The machine code (0x6389be to
+    /// 0x638a1d) agrees: the byte +408, then `jfile`, then the byte +232.
+    ///
+    /// # Panics
+    ///
+    /// For the byte +232 set ([`super::Globals::please_check_constraints`]): the test of the constraints after
+    /// 0x638a1f comes with task S.3.
     pub fn check_constraints_satisfied(&mut self, p: Id<Partition>, a1: i32, a2: bool, a3: bool) -> bool {
         let _ = (a1, a2, a3);
-        self.partitions[p].check_constraints = false;
+        let check = self.globals.please_check_constraints;
+        self.partitions[p].check_constraints = check;
+        assert!(
+            !check,
+            "the test of the constraints in check_constraints_satisfied (0x6389b0) with the manager globals byte +232 \
+             comes with task S.3"
+        );
         true
     }
 
@@ -1443,6 +1455,17 @@ mod tests {
             assert_eq!(s.d_nodes[d].status, status);
         }
         assert!(s.app.take_log().is_empty());
+    }
+
+    #[test]
+    #[should_panic(expected = "check_constraints_satisfied (0x6389b0) with the manager globals byte +232")]
+    fn the_byte_232_stops_check_constraints_satisfied() {
+        let (mut s, _, _) = one_distance();
+        let main = s.main;
+        assert!(s.check_constraints_satisfied(main, 2, false, false));
+        assert!(!s.partitions[main].check_constraints);
+        s.globals.please_check_constraints = true;
+        let _ = s.check_constraints_satisfied(main, 2, false, false);
     }
 
     /// A distance of 6 between the points (0, 0) and (3, 4): the measure is 5.
