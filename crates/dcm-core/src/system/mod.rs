@@ -10,6 +10,7 @@
 
 pub mod dimension_edit;
 pub mod edit;
+pub mod jiggle;
 pub mod manager;
 pub mod nodes;
 pub mod order;
@@ -141,6 +142,14 @@ pub struct Partition {
     pub eqd_resolution_issues: bool,
     /// The byte +2786: the jiggle mode, `value != 1` of option 17703
     pub jiggle_mode: bool,
+    /// The member jiggler (+3232): the constructor (0x63ed40) gives the period 10
+    pub jiggler: jiggle::Jiggler,
+    /// The second jiggler (+3248): `second_jiggler` (0x634bf0) makes it with the period 11 at its first use
+    pub second_jiggler: Option<jiggle::Jiggler>,
+    /// The byte +2812: the jiggle uses the second jiggler
+    pub second_jiggler_active: bool,
+    /// The byte +2813: "compute complete". `compute_resolved` writes it, and `check_constraints_satisfied` reads it.
+    pub compute_complete: bool,
 }
 
 impl Partition {
@@ -169,6 +178,10 @@ impl Partition {
             unambiguous_watermark: false,
             eqd_resolution_issues: false,
             jiggle_mode: false,
+            jiggler: jiggle::Jiggler::new(10),
+            second_jiggler: None,
+            second_jiggler_active: false,
+            compute_complete: false,
         }
     }
 }

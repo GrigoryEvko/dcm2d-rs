@@ -148,6 +148,9 @@ pub struct GNode {
     pub array_index: i32,
     /// The value of the s index data (the 16-byte block at +256, its +0): `set_s_index_by_value`
     pub s_index: f64,
+    /// The integer that `DCM2_global_data::reserve_ints` lends (`DCM2_node` +48). `jiggle_resolved_list` writes
+    /// the numerator of the jiggler into it, and `DCM2_g_node_list::reset_int` writes 0.
+    pub work_int: i32,
 }
 
 impl GNode {
@@ -179,6 +182,7 @@ impl GNode {
             resolvable_type: 0,
             array_index: -1,
             s_index: 0.0,
+            work_int: 0,
         }
     }
 }

@@ -1,0 +1,691 @@
+//! The jiggle of the status pass (notes sections 58, 83, and 117.1).
+//!
+//! The jiggle moves each free geometry of the plan by a small and irregular transform, and the jiggled compute
+//! then solves from these positions into the transform slot 2. The status pass compares slot 2 with the normal
+//! compute in slot 0 (notes section 117). The jiggle uses no random numbers: the transform of a node depends only
+//! on its position in the list, through the counter [`Jiggler`].
+//!
+//! The disassembly decides two conflicts of the notes (sections 58 and 83):
+//!
+//! - `jiggle_components` (0xb2a250): the translation is `((md·s)·1.23456789, ((3 − s)·md)·1.87654321)`, with md
+//!   from `minimum_distance` (0xb2a28a thru 0xb2a2b3). The decompiled text loses md and gives `s·s`.
+//! - `make_transform4` (0xb2ad40): the radius offset is `(size·(md·s))·1.92837465` (0xb2ad8d thru 0xb2adb2). The
+//!   decompiled text gives `0.0·s`.
+
+use d3u::geom::Vec2;
+use d3u::maths;
+
+use dcm_frustum::app::Application;
+
+use super::nodes::GNode;
+use super::prepare::maxsd;
+use super::{Globals, Partition, System};
+use crate::model::arena::Id;
+use crate::model::geometry::GeometryValue;
+use crate::model::kinds::{ConstraintKind, GeometryKind};
+use crate::model::list::{NodeList, nodes_of};
+use crate::model::transform::Transform2d;
+
+/// The type bits of the nodes that are not geometry (0xA703800).
+const NOT_GEOMETRY: u32 = 0x0A70_3800;
+/// The type bits that `use_best_code` keeps from a jiggle (0xF0000).
+const BEST_CODE_TYPES: u32 = 0x000F_0000;
+/// The spread factor of the angle and the scale (the double at 0xb99a18).
+const SPREAD: f64 = 21959.04834;
+/// 2π (the double at 0xb88090, 0x401921fb54442d18): the same bits as `TAU`.
+const TWO_PI: f64 = core::f64::consts::TAU;
+/// The factor of the x translation (the double at 0xba9ad0).
+const TRANSLATION_X: f64 = 1.234_567_89;
+/// The factor of the y translation (the double at 0xba9ac8).
+const TRANSLATION_Y: f64 = 1.876_543_21;
+/// The factor of the angle (the double at 0xba9ad8).
+const ANGLE: f64 = 1.192_837_465;
+/// The factor of the scale (the double at 0xba9ae0).
+const SCALE: f64 = 0.423_795_33;
+/// The factor of the offset 1 of `make_transform4` (the double at 0xb9f268).
+const OFFSET_1: f64 = 1.928_374_65;
+/// The factor of the offset 2 of `make_transform4` (the double at 0xba9ae8).
+const OFFSET_2: f64 = 1.564_378_219;
+/// The period of the second jiggler (`second_jiggler`, 0x634bf0).
+const SECOND_PERIOD: i32 = 11;
+/// The internal status `RESOLVED`.
+const RESOLVED: i32 = 11;
+
+/// `cvttsd2si` to a 32-bit register: the truncation of `x`, or `i32::MIN` (the "integer indefinite" value) for a
+/// NaN or a value outside the range of `i32`.
+#[must_use]
+pub(crate) fn cvttsd2si(x: f64) -> i32 {
+    let t = x.trunc();
+    if t.is_nan() || t < f64::from(i32::MIN) || t > f64::from(i32::MAX) {
+        i32::MIN
+    } else {
+        // The value is an integer in the range of i32, thus the cast is exact.
+        t as i32
+    }
+}
+
+/// The counter of the jiggle: `DCM2_jiggler` (16 bytes).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Jiggler {
+    /// The numerator n (+0)
+    pub numerator: i32,
+    /// The period d (+4): the denominator of the factor
+    pub period: i32,
+    /// The start value of n (+8)
+    pub start: i32,
+    /// The byte +12. The constructor writes 1, and no function of the jiggle reads it.
+    pub flag: bool,
+}
+
+impl Jiggler {
+    /// `DCM2_jiggler(int d)` (0x665b20): n and the start are 1. The period 0 becomes 10.
+    #[must_use]
+    pub const fn new(period: i32) -> Self {
+        Self {
+            numerator: 1,
+            period: if period == 0 { 10 } else { period },
+            start: 1,
+            flag: true,
+        }
+    }
+
+    /// `reset()` (0x665b50): n becomes the start value.
+    pub fn reset(&mut self) {
+        self.numerator = self.start;
+    }
+
+    /// `factor()` (0x665b90): n / d.
+    #[must_use]
+    pub fn factor(&self) -> f64 {
+        f64::from(self.numerator) / f64::from(self.period)
+    }
+
+    /// `inc_jiggle_factor()` (0x665bb0): n becomes n + 1, and n + 1 − d if n + 1 is more than d (a signed compare).
+    pub fn inc_jiggle_factor(&mut self) {
+        let next = self.numerator.wrapping_add(1);
+        self.numerator = if next > self.period {
+            next.wrapping_sub(self.period)
+        } else {
+            next
+        };
+    }
+}
+
+/// The perturbation generator: `DCM2_perturbation_generator` (40 bytes) with the globals that it reads.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct PerturbationGenerator {
+    /// The linear resolution L (manager globals +88, through +0)
+    pub linear: f64,
+    /// The angular resolution A (manager globals +96)
+    pub angular: f64,
+    /// The relative tolerance E (manager globals +104)
+    pub epsilon: f64,
+    /// The linear accuracy Lg (g2 globals +88, through +8)
+    pub linear_accuracy: f64,
+    /// The byte +16: add the translation
+    pub translate: bool,
+    /// The byte +17: add the rotation
+    pub rotate: bool,
+    /// The byte +18: use the box at g2 globals +24 in `minimum_distance`
+    pub box_rule: bool,
+    /// The byte +19: use the model box at g2 globals +72 in `minimum_distance`
+    pub model_box_rule: bool,
+    /// The mode (+20): the turn of the translation vector
+    pub mode: i32,
+    /// The scale mode (+24): 1 adds a scale
+    pub scale_mode: i32,
+    /// The size (+32): the factor of the angle and of the translation
+    pub size: f64,
+}
+
+impl PerturbationGenerator {
+    /// `DCM2_perturbation_generator(mg, g2, size, rotate)` (0xb2a060): the translation byte is 1, the rotation byte
+    /// is `rotate`, and the bytes +18 thru +27 are 0.
+    #[must_use]
+    pub fn new(globals: &Globals, size: f64, rotate: bool) -> Self {
+        let r = &globals.resolutions;
+        Self {
+            linear: r.linear,
+            angular: r.angular,
+            epsilon: r.relative,
+            linear_accuracy: globals.linear_accuracy,
+            translate: true,
+            rotate,
+            box_rule: false,
+            model_box_rule: false,
+            mode: 0,
+            scale_mode: 0,
+            size,
+        }
+    }
+
+    /// `DCM2_perturbation_generator(mg, g2, size)` (0xb2a030): the qword 257 at +16 sets the translation and the
+    /// rotation bytes.
+    #[must_use]
+    pub fn with_size(globals: &Globals, size: f64) -> Self {
+        Self::new(globals, size, true)
+    }
+
+    /// `minimum_distance()` (0xb2a110): md = sqrt((Lg·L)/E). O(1).
+    ///
+    /// The `sqrtsd` path and the `sqrt` call of a negative value give the same value.
+    ///
+    /// # Panics
+    ///
+    /// For a mode more than 0, the byte +18, or the byte +19: the boxes at g2 globals +24 and +72. The callers of
+    /// the slice (`DCM2_gm_jiggle` and `jiggle_unresolved_list`) give the mode 0 and the byte +18 clear. The byte +19
+    /// needs the model box at g2 globals +72, which only option 1038100 makes (notes section 103.4). The other
+    /// callers come with task B.3.
+    #[must_use]
+    pub fn minimum_distance(&self) -> f64 {
+        let md = maths::sqrt((self.linear_accuracy * self.linear) / self.epsilon);
+        assert!(
+            self.mode <= 0 && !self.box_rule && !self.model_box_rule,
+            "the boxes of minimum_distance come with task B.3"
+        );
+        md
+    }
+
+    /// `jiggle_components(a, &vec, &angle, &scale)` (0xb2a250): the translation vector, the angle term, and the
+    /// scale term for the factor `a`, with s = a + 1. O(1).
+    ///
+    /// The mode turns the vector: 2 gives (y, −x), 3 gives −v, and 4 gives −(y, −x).
+    #[must_use]
+    pub fn jiggle_components(&self, a: f64) -> (Vec2, f64, f64) {
+        let s = a + 1.0;
+        let l = self.linear;
+        let md = self.minimum_distance();
+        let mut v = Vec2::new((md * s) * TRANSLATION_X, ((3.0 - s) * md) * TRANSLATION_Y);
+        match self.mode {
+            2 => v = Vec2::new(v.y, -v.x),
+            3 => v = -v,
+            4 => v = -Vec2::new(v.y, -v.x),
+            _ => {}
+        }
+        let angle = (s * (l / (SPREAD * l))) * ANGLE;
+        let scale = ((l / ((SPREAD * l) * TWO_PI)) * s) * SCALE;
+        (v, angle, scale)
+    }
+
+    /// `make_transform1(centre, a)` (0xb2a430): the identity, then a rotation by `angle·size` around `centre`
+    /// (`then_rotate` with L, A, and E), then the translation `vec·size`. O(1).
+    ///
+    /// # Panics
+    ///
+    /// For the scale mode 1 (`then_scale`, task B.5).
+    #[must_use]
+    pub fn make_transform1(&self, centre: Vec2, a: f64) -> Transform2d {
+        let (v, angle, _) = self.jiggle_components(a);
+        let mut t = Transform2d::IDENTITY;
+        if self.rotate {
+            let (sin, cos) = maths::sincos(angle * self.size);
+            t.then_rotate_composed(centre, sin, cos, self.linear, self.angular, self.epsilon);
+        }
+        if self.translate {
+            t.then_translate(v * self.size);
+        }
+        assert!(self.scale_mode != 1, "the scale of a jiggle comes with task B.5");
+        t
+    }
+
+    /// `make_transform3(geometry, a)` (0xb2ab30): [`Self::make_transform1`] around the origin. The geometry argument
+    /// has no effect. O(1).
+    #[must_use]
+    pub fn make_transform3(&self, a: f64) -> Transform2d {
+        self.make_transform1(Vec2::ZERO, a)
+    }
+
+    /// `make_transform4(geometry, a, &o1, &o2, null)` (0xb2ad40): the transform of [`Self::make_transform3`] and the
+    /// two offsets `(size·(md·s))·1.92837465` and `((md·s)·size)·1.564378219`, with s = a + 1. O(1).
+    #[must_use]
+    pub fn make_transform4(&self, a: f64) -> (Transform2d, f64, f64) {
+        let s = a + 1.0;
+        let v = self.minimum_distance() * s;
+        let offset_1 = (self.size * v) * OFFSET_1;
+        let offset_2 = (v * self.size) * OFFSET_2;
+        (self.make_transform1(Vec2::ZERO, a), offset_1, offset_2)
+    }
+}
+
+impl<F: Application> System<F> {
+    /// The radius of a circle in the apply-transforms state: slot 54 (`DCM2_circle::circle_radius(true)`, 0x5b8b40).
+    ///
+    /// # Panics
+    ///
+    /// For a node that is not a circle with a cache.
+    fn circle_radius(&self, g: Id<GNode>) -> f64 {
+        let Some(GeometryValue::Circle { radius, .. }) = self.g_nodes[g].geometry.cached else {
+            panic!("circle_radius needs a circle with a cache");
+        };
+        self.transformed_radius(g, radius)
+    }
+
+    /// `DCM2_geometry::apply_transform(T, false)` (slot 38, 0x5b1990) in the apply-transforms state. The byte
+    /// `renorm` (g2 globals +9) is 0: the constructor of the g2 globals writes it, and the slice has no other
+    /// writer.
+    pub(crate) fn apply_transform(&mut self, g: Id<GNode>, t: &Transform2d) {
+        let state = self.globals.apply_state;
+        let r = self.globals.resolutions;
+        self.g_nodes[g]
+            .geometry
+            .slots
+            .apply(state, t, false, r.angular, r.relative, false);
+    }
+
+    /// `DCM2_transform_2d::then_offset_1(&delta, &E)` (0xb18ac0) on the slot of the apply-transforms state: the
+    /// offset 1 becomes `offset_1 + delta` for a slot with the identity scale.
+    ///
+    /// # Panics
+    ///
+    /// For a slot with a scale object that is not kind 0 (slot 19 of the scale object, task B.5).
+    fn then_offset_1(&mut self, g: Id<GNode>, delta: f64) {
+        let k = self.globals.apply_state.slot();
+        let slot = &mut self.g_nodes[g].geometry.slots.slots[k];
+        assert!(
+            slot.scale.kind() == 0,
+            "the offset of a scaled transform comes with task B.5"
+        );
+        slot.offset_1 += delta;
+    }
+
+    /// `DCM2_gm_jiggle(geometry, factor, size, rotate, zero_offsets)` (0x5c25c0) for a point, a line, or a circle.
+    ///
+    /// The transform of [`PerturbationGenerator::make_transform4`] goes into the slot of the apply-transforms state,
+    /// unless "use best code" (manager globals +19) is set and the type bit has a bit of 0xF0000. A circle then gets
+    /// the offset 1 `(r + o1) − r`, with the radius r read two times after the transform. The model box at g2
+    /// globals +72 is null in the slice, thus the byte +19 of the generator stays clear.
+    ///
+    /// # Panics
+    ///
+    /// For the types 3, 16 thru 21, and 25, which have their own offsets (tasks B.3 and B.4).
+    pub fn gm_jiggle(&mut self, g: Id<GNode>, factor: f64, size: f64, rotate: bool, zero_offsets: bool) {
+        let generator = PerturbationGenerator::new(&self.globals, size, rotate);
+        let (t, mut offset_1, _) = generator.make_transform4(factor);
+        if zero_offsets {
+            offset_1 = 0.0;
+        }
+        let geometry = &self.g_nodes[g].geometry;
+        let kind = geometry.kind;
+        if !self.globals.use_best_code || geometry.type_bit & BEST_CODE_TYPES == 0 {
+            self.apply_transform(g, &t);
+        }
+        match kind.0 {
+            2 => {
+                let sum = self.circle_radius(g) + offset_1;
+                let delta = sum - self.circle_radius(g);
+                self.then_offset_1(g, delta);
+            }
+            3 | 16..=21 | 25 => panic!(
+                "the jiggle of the geometry type {} comes with tasks B.3 and B.4",
+                kind.0
+            ),
+            _ => {}
+        }
+    }
+
+    /// `DCM2_g_node::jiggle(jiggler, size, rotate)` (slot 244, 0x591920): a geometry that is not fixed or frozen
+    /// (+140 more than 1, unsigned) gets [`Self::gm_jiggle`] with the factor of the jiggler. Then the jiggler counts
+    /// one more. The result is `true` if the node moved.
+    pub fn jiggle_g_node(&mut self, g: Id<GNode>, jiggler: &mut Jiggler, size: f64, rotate: bool) -> bool {
+        let node = &self.g_nodes[g];
+        if node.geometry.type_bit & NOT_GEOMETRY != 0 || (node.fixed.0 as u32) <= 1 {
+            return false;
+        }
+        let factor = jiggler.factor();
+        self.gm_jiggle(g, factor, size, rotate, false);
+        jiggler.inc_jiggle_factor();
+        true
+    }
+
+    /// The active jiggler of a partition, as `jiggle_resolved_list` selects it: the member jiggler after a reset,
+    /// or the second jiggler with no reset when the byte +2812 is set. `second_jiggler` makes the second jiggler at
+    /// its first use.
+    fn select_jiggler(&mut self, p: Id<Partition>) -> Jiggler {
+        let partition = &mut self.partitions[p];
+        if partition.second_jiggler_active {
+            *partition.second_jiggler.get_or_insert(Jiggler::new(SECOND_PERIOD))
+        } else {
+            partition.jiggler.reset();
+            partition.jiggler
+        }
+    }
+
+    /// Write the jiggler back to the partition: the member jiggler, or the second jiggler with the byte +2812.
+    fn store_jiggler(&mut self, p: Id<Partition>, jiggler: Jiggler) {
+        let partition = &mut self.partitions[p];
+        if partition.second_jiggler_active {
+            partition.second_jiggler = Some(jiggler);
+        } else {
+            partition.jiggler = jiggler;
+        }
+    }
+
+    /// `DCM2_idimension_system::jiggle_resolved_list(size, null)` (0x64be80). O(n) in the nodes and the bonds.
+    ///
+    /// For each node of the resolved list from the head, the node gets the numerator of the jiggler at +48 (also a
+    /// fixed node), then [`Self::jiggle_g_node`] with the rotation. Then `DCM2_jiggle_misc` and `reset_int` on the
+    /// resolved and the unresolved list.
+    ///
+    /// The steps that do nothing in the slice:
+    ///
+    /// - The pass that flags the lines parallel or perpendicular to a fixed parent: slot 48 (`parent`) calls the
+    ///   split parent data (+112), which gives null (0x9b05f0). Thus no node is flagged, and each node turns.
+    /// - `DCM2_jiggle_off_inequality_limits` (0x665780): slot 310 (`variable_g`) gives null for a plain g node.
+    /// - Slot 116 (`jiggle_help_points`) of each d node with the status 11: no d node of the slice has a help point.
+    ///   The system dimension list (+144) is empty.
+    /// - Slot 281 (`value_g_node`, 0x2775e0) gives null.
+    ///
+    /// # Panics
+    ///
+    /// For a resolved d node with a help point (task G.7).
+    pub fn jiggle_resolved_list(&mut self, p: Id<Partition>, size: f64) {
+        let resolved = self.partitions[p].resolved;
+        let nodes = nodes_of(&self.g_nodes, &self.g_lists, resolved);
+        if nodes.is_empty() {
+            return;
+        }
+        let mut jiggler = self.select_jiggler(p);
+        for &g in &nodes {
+            self.g_nodes[g].work_int = jiggler.numerator;
+            self.jiggle_g_node(g, &mut jiggler, size, true);
+        }
+        self.store_jiggler(p, jiggler);
+        self.jiggle_misc(resolved, &jiggler, size);
+        let unresolved = self.partitions[p].unresolved;
+        for list in [resolved, unresolved] {
+            for g in nodes_of(&self.g_nodes, &self.g_lists, list) {
+                self.g_nodes[g].work_int = 0;
+            }
+        }
+        let k = super::edit::status_slot(self.globals.apply_state.0);
+        let dimensions = self.partitions[p].dimensions;
+        for d in nodes_of(&self.d_nodes, &self.d_lists, dimensions) {
+            let node = &self.d_nodes[d];
+            assert!(
+                node.s_status[k] != RESOLVED || node.data.help_points == [false, false],
+                "the jiggle of the help points comes with task G.7"
+            );
+        }
+    }
+
+    /// `DCM2_jiggle_misc(list, jiggler, size, null, mg, g2)` (0x664f50) for the nodes of the slice. O(n) in the
+    /// nodes and their bonds.
+    ///
+    /// 1. The circles: w = `maxsd(Lg, L + L)` and m = `cvttsd2si(sqrt((L·Lg)/E) / (d·w))`, with d the period. A count
+    ///    for each value of +48 starts at 0. For each free circle (type 2) with +48 = i not 0 and the count c of i
+    ///    less than m (signed): if c > 0, the circle gets the transform with the offset 1 `c·w`, and c increases.
+    ///    Else c becomes 1. Thus only a second circle with the same i moves.
+    /// 2. A point with one bond: the point copies the jiggle of its partner line, if the line has one bond with
+    ///    an angle constraint (`DCM2_d_node::angle(false)`, 0x3fe120) and the same +48. The bond of the point is
+    ///    then the only bond of the line, and no point-line constraint of the slice is an angle. Thus this step does
+    ///    not occur in the slice, but the port keeps it.
+    /// 3. A line with a PARALLEL bond to a line of the same list: the partner needs a parent (slot 48), and the
+    ///    slice has none.
+    /// 4. The other types: slot 270 (`equal_dist`) is the base function, and slot 310 (`variable_g`) gives null.
+    pub fn jiggle_misc(&mut self, list: Id<NodeList<GNode>>, jiggler: &Jiggler, size: f64) {
+        let nodes = nodes_of(&self.g_nodes, &self.g_lists, list);
+        if nodes.is_empty() {
+            return;
+        }
+        let r = self.globals.resolutions;
+        let lg = self.globals.linear_accuracy;
+        let period = jiggler.period;
+        let w = maxsd(lg, r.linear + r.linear);
+        let m = cvttsd2si(maths::sqrt((r.linear * lg) / r.relative) / (f64::from(period) * w));
+        let mut counts = vec![0_i32; usize::try_from(period).unwrap_or(0)];
+        for &g in &nodes {
+            let node = &self.g_nodes[g];
+            if node.geometry.kind != GeometryKind::CIRCLE || (node.fixed.0 as u32) <= 1 || node.work_int == 0 {
+                continue;
+            }
+            let i = usize::try_from(node.work_int - 1).expect("the index of a jiggle is not negative");
+            let c = counts[i];
+            if c >= m {
+                continue;
+            }
+            if c > 0 {
+                let mut t = Transform2d::IDENTITY;
+                t.offset_1 = f64::from(c) * w;
+                self.apply_transform(g, &t);
+                counts[i] += 1;
+            } else {
+                counts[i] = c + 1;
+            }
+        }
+        for &g in &nodes {
+            if self.g_nodes[g].geometry.kind == GeometryKind::POINT {
+                self.jiggle_point_with_one_bond(g, jiggler, size);
+            }
+        }
+    }
+
+    /// The point branch of `DCM2_jiggle_misc` (0x664f50, the decompiled lines 250 thru 300).
+    fn jiggle_point_with_one_bond(&mut self, g: Id<GNode>, jiggler: &Jiggler, size: f64) {
+        let Some((d, partner)) = self.single_bond(g) else {
+            return;
+        };
+        let partner_is_line = self.g_nodes[partner].geometry.kind == GeometryKind::LINE;
+        if self.d_nodes[d].kind == ConstraintKind::COINCIDENT {
+            if !partner_is_line {
+                return;
+            }
+            if self.symmetry_with_perpendicular_axis() {
+                self.gm_jiggle(g, 0.5, size, true, false);
+            }
+        }
+        if !partner_is_line {
+            return;
+        }
+        let Some((line_d, _)) = self.single_bond(partner) else {
+            return;
+        };
+        let angle = matches!(self.d_nodes[line_d].kind.0, 1 | 4 | 5 | 63);
+        let index = self.g_nodes[g].work_int;
+        if !angle || index != self.g_nodes[partner].work_int {
+            return;
+        }
+        let mut copy = *jiggler;
+        if index == copy.numerator {
+            copy.inc_jiggle_factor();
+        }
+        self.g_nodes[g].work_int = copy.numerator;
+        self.jiggle_g_node(g, &mut copy, size, true);
+    }
+
+    /// The d node and the partner of the only bond of a node: `None` unless the active count (+16 of the bond list)
+    /// is 1.
+    fn single_bond(&self, g: Id<GNode>) -> Option<(Id<super::nodes::DNode>, Id<GNode>)> {
+        let node = &self.g_nodes[g];
+        if node.bond_counts.0[0] != 1 {
+            return None;
+        }
+        let h = *nodes_of(&self.bonds, &self.bond_lists, node.bonds).first()?;
+        let pair = self.bonds[h].pair?;
+        Some((self.bonds[h].d_node, self.bonds[pair].g_node))
+    }
+
+    /// `symmetry_with_perpendicular_axis(point, line)` (0x664e90): `true` only through a d node of the type 40
+    /// perpendicular to the line. The walk follows the bonds whose d node has the mask 1 at +296. The slice has no
+    /// d node of the type 40, thus the result is `false`.
+    fn symmetry_with_perpendicular_axis(&self) -> bool {
+        false
+    }
+
+    /// `DCM2_idimension_system::jiggle_unresolved_list(size)` (0x648b70) for the slice: the unresolved list is empty
+    /// after a solve with no failure, and the function does nothing. The jiggler gets no reset.
+    ///
+    /// # Panics
+    ///
+    /// For a node in the unresolved list: the jiggle with [`PerturbationGenerator::make_transform3`] moves each
+    /// connected group (`DCM2_g_node_util::large_all_connected`), and only a failure makes such a node (task K.2).
+    pub fn jiggle_unresolved_list(&mut self, p: Id<Partition>, size: f64) {
+        let _ = size;
+        let unresolved = self.partitions[p].unresolved;
+        assert!(
+            self.g_lists[unresolved].is_empty(),
+            "the jiggle of the unresolved nodes comes with task K.2"
+        );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::view::ApplyState;
+    use crate::system::test_app::{Shape, TestApp};
+    use dcm_types::AppPtr;
+
+    fn system(shapes: &[(usize, Shape)]) -> (System<TestApp>, Vec<Id<GNode>>) {
+        let mut app = TestApp::default();
+        app.shapes.extend(shapes.iter().copied());
+        let mut s = System::new(app, 1.0e-8, 1000.0);
+        let ids = shapes
+            .iter()
+            .map(|&(a, _)| s.add_g(AppPtr::from_addr(a)).expect("a geometry"))
+            .collect();
+        s.app.take_log();
+        (s, ids)
+    }
+
+    #[test]
+    fn the_jiggler_counts_to_the_period_and_starts_again() {
+        let mut j = Jiggler::new(0);
+        assert_eq!((j.numerator, j.period, j.start), (1, 10, 1));
+        assert_eq!(j.factor(), 0.1);
+        for _ in 0..9 {
+            j.inc_jiggle_factor();
+        }
+        assert_eq!((j.numerator, j.factor()), (10, 1.0));
+        j.inc_jiggle_factor();
+        assert_eq!(j.numerator, 1);
+        j.numerator = 7;
+        j.reset();
+        assert_eq!(j.numerator, 1);
+        assert_eq!(Jiggler::new(SECOND_PERIOD).factor(), 1.0 / 11.0);
+    }
+
+    #[test]
+    fn the_truncation_follows_cvttsd2si() {
+        assert_eq!(cvttsd2si(10_607.9), 10_607);
+        assert_eq!(cvttsd2si(-2.5), -2);
+        assert_eq!(cvttsd2si(f64::NAN), i32::MIN);
+        assert_eq!(cvttsd2si(3.0e9), i32::MIN);
+    }
+
+    fn generator() -> PerturbationGenerator {
+        let mut g = PerturbationGenerator::new(&Globals::new(1.0e-8, 1000.0), 1.0, true);
+        g.linear_accuracy = 1.110_223_024_625_156_5e-12;
+        g
+    }
+
+    #[test]
+    fn the_components_use_the_minimum_distance_in_the_translation() {
+        let g = generator();
+        let md = g.minimum_distance();
+        assert_eq!(md, maths::sqrt((g.linear_accuracy * g.linear) / g.epsilon));
+        let (v, angle, scale) = g.jiggle_components(0.1);
+        let s = 0.1 + 1.0;
+        assert_eq!(v, Vec2::new((md * s) * TRANSLATION_X, ((3.0 - s) * md) * TRANSLATION_Y));
+        assert_eq!(angle, (s * (g.linear / (SPREAD * g.linear))) * ANGLE);
+        assert_eq!(scale, ((g.linear / ((SPREAD * g.linear) * TWO_PI)) * s) * SCALE);
+        // The reading F2 of the notes (s·s) gives other bits.
+        assert_ne!(v.x, (s * s) * TRANSLATION_X);
+        // A negative mode has no turn and no box rule.
+        assert_eq!(PerturbationGenerator { mode: -1, ..g }.jiggle_components(0.1).0, v);
+    }
+
+    #[test]
+    #[should_panic(expected = "task B.3")]
+    fn a_mode_more_than_0_needs_the_boxes() {
+        let _ = PerturbationGenerator { mode: 2, ..generator() }.jiggle_components(0.1);
+    }
+
+    #[test]
+    fn transform4_gives_the_offsets_and_a_rotation_then_a_translation() {
+        let g = generator();
+        let (t, o1, o2) = g.make_transform4(0.2);
+        let v = g.minimum_distance() * 1.2;
+        assert_eq!(o1, (1.0 * v) * OFFSET_1);
+        assert_eq!(o2, (v * 1.0) * OFFSET_2);
+        let (vec, angle, _) = g.jiggle_components(0.2);
+        let mut expected = Transform2d::IDENTITY;
+        let (sin, cos) = maths::sincos(angle);
+        expected.then_rotate_composed(Vec2::ZERO, sin, cos, g.linear, g.angular, g.epsilon);
+        expected.then_translate(vec);
+        assert_eq!(t, expected);
+        assert_eq!(g.make_transform3(0.2), expected);
+        // Without the rotation byte, the transform is a translation only.
+        let still = PerturbationGenerator { rotate: false, ..g };
+        assert_eq!((still.make_transform3(0.2).c, still.make_transform3(0.2).s), (1.0, 0.0));
+    }
+
+    #[test]
+    fn a_free_node_moves_into_the_slot_of_the_state_and_a_fixed_node_does_not() {
+        let (mut s, ids) = system(&[
+            (1, Shape::Point([1.0, 2.0])),
+            (2, Shape::Circle([0.0, 0.0], 3.0)),
+            (3, Shape::Point([5.0, 5.0])),
+        ]);
+        s.fix(ids[2]);
+        s.app.take_log();
+        s.globals.apply_state = ApplyState(12);
+        let mut j = Jiggler::new(10);
+        assert!(s.jiggle_g_node(ids[0], &mut j, 1.0, true));
+        assert!(s.jiggle_g_node(ids[1], &mut j, 1.0, true));
+        assert!(!s.jiggle_g_node(ids[2], &mut j, 1.0, true));
+        assert_eq!(j.numerator, 3);
+        let generator = PerturbationGenerator::new(&s.globals, 1.0, true);
+        let (t1, ..) = generator.make_transform4(0.1);
+        assert_eq!(s.g_nodes[ids[0]].geometry.slots.slots[2], t1);
+        assert_eq!(s.g_nodes[ids[0]].geometry.slots.slots[0], Transform2d::IDENTITY);
+        // The circle gets the transform of the factor 0.2 and the offset (r + o1) − r.
+        let (t2, o1, _) = generator.make_transform4(0.2);
+        let circle = s.g_nodes[ids[1]].geometry.slots.slots[2];
+        assert_eq!((circle.c, circle.s, circle.tx, circle.ty), (t2.c, t2.s, t2.tx, t2.ty));
+        assert_eq!(circle.offset_1, (3.0 + o1) - 3.0);
+        assert_eq!(s.g_nodes[ids[2]].geometry.slots.slots[2], Transform2d::IDENTITY);
+        assert!(s.app.take_log().is_empty());
+    }
+
+    #[test]
+    fn the_resolved_list_resets_the_member_jiggler_and_keeps_the_count() {
+        let (mut s, ids) = system(&[(1, Shape::Point([1.0, 2.0])), (2, Shape::Point([3.0, 0.0]))]);
+        let main = s.main;
+        let resolved = s.partitions[main].resolved;
+        for &g in &ids {
+            crate::model::list::move_to_list(&mut s.g_nodes, &mut s.g_lists, g, Some(resolved), None);
+        }
+        s.partitions[main].jiggler.numerator = 6;
+        s.globals.apply_state = ApplyState(12);
+        s.jiggle_resolved_list(main, 1.0);
+        assert_eq!(s.partitions[main].jiggler.numerator, 3);
+        assert!(ids.iter().all(|&g| s.g_nodes[g].work_int == 0));
+        // The head of the list (the last move) gets the factor 0.1.
+        let generator = PerturbationGenerator::new(&s.globals, 1.0, true);
+        let head = nodes_of(&s.g_nodes, &s.g_lists, resolved)[0];
+        assert_eq!(s.g_nodes[head].geometry.slots.slots[2], generator.make_transform3(0.1));
+        // The second jiggler gets no reset.
+        s.partitions[main].second_jiggler_active = true;
+        s.jiggle_resolved_list(main, 1.0);
+        assert_eq!(s.partitions[main].second_jiggler.map(|j| j.numerator), Some(3));
+        assert_eq!(s.partitions[main].jiggler.numerator, 3);
+        s.jiggle_unresolved_list(main, 1.0);
+    }
+
+    #[test]
+    fn a_second_circle_with_the_same_index_gets_an_offset() {
+        let (mut s, ids) = system(&[(1, Shape::Circle([0.0, 0.0], 1.0)), (2, Shape::Circle([4.0, 0.0], 1.0))]);
+        let main = s.main;
+        let unknown = s.partitions[main].unknown;
+        s.globals.apply_state = ApplyState(12);
+        for &g in &ids {
+            s.g_nodes[g].work_int = 4;
+        }
+        s.jiggle_misc(unknown, &Jiggler::new(10), 1.0);
+        let r = s.globals.resolutions;
+        let w = maxsd(s.globals.linear_accuracy, r.linear + r.linear);
+        let order = nodes_of(&s.g_nodes, &s.g_lists, unknown);
+        assert_eq!(s.g_nodes[order[0]].geometry.slots.slots[2].offset_1, 0.0);
+        assert_eq!(s.g_nodes[order[1]].geometry.slots.slots[2].offset_1, w);
+    }
+}

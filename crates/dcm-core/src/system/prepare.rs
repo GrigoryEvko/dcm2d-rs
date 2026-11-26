@@ -76,13 +76,13 @@ impl GlobalData {
 
 /// `minsd a, b`: `a` if `a < b`, else `b`. A NaN operand gives `b`.
 #[must_use]
-fn minsd(a: f64, b: f64) -> f64 {
+pub(crate) fn minsd(a: f64, b: f64) -> f64 {
     if a < b { a } else { b }
 }
 
 /// `maxsd a, b`: `a` if `a > b`, else `b`. A NaN operand gives `b`.
 #[must_use]
-fn maxsd(a: f64, b: f64) -> f64 {
+pub(crate) fn maxsd(a: f64, b: f64) -> f64 {
     if a > b { a } else { b }
 }
 
@@ -146,7 +146,7 @@ impl<F: Application> System<F> {
     ///
     /// For an exact identity rotation and translation with a scale that is not the identity (slot 15 of the
     /// scale object, task B.5).
-    fn transformed_position(&self, g: Id<GNode>, p: Vec2) -> Vec2 {
+    pub(crate) fn transformed_position(&self, g: Id<GNode>, p: Vec2) -> Vec2 {
         let state = self.globals.apply_state;
         if state.0 == 0 {
             return p;
@@ -166,7 +166,7 @@ impl<F: Application> System<F> {
 
     /// Apply the offset 1 of the transform of the apply-transforms state to a radius: `DCM2_circle::circle_radius(true)`
     /// (0x5b8b40) and `DCM2_geometry::apply_tr_offset_1_to` (0x5b86d0). A nonzero offset adds to the radius.
-    fn transformed_radius(&self, g: Id<GNode>, radius: f64) -> f64 {
+    pub(crate) fn transformed_radius(&self, g: Id<GNode>, radius: f64) -> f64 {
         let state = self.globals.apply_state;
         if state.0 == 0 {
             return radius;
