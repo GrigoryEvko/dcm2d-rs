@@ -1178,6 +1178,244 @@ unsafe extern "C" fn abort() -> c_int {
     callback("abort", 0, |_| Ok((Record::args(Vec::new()).result(Value::Int(0)), 0)))
 }
 
+/// `DCM_ellipse_center`: write the center of an ellipse. The scenario format has no ellipse, thus each call records
+/// an error.
+unsafe extern "C" fn ellipse_center(values: *mut f64, pointer: *mut c_void) {
+    // SAFETY: the library gives a buffer of two values.
+    unsafe { vector("ellipse_center", values, pointer, |_| None) };
+}
+
+/// `DCM_ellipse_direction`: write the major direction of an ellipse. The scenario format has no ellipse, thus each
+/// call records an error.
+unsafe extern "C" fn ellipse_direction(values: *mut f64, pointer: *mut c_void) {
+    // SAFETY: the library gives a buffer of two values.
+    unsafe { vector("ellipse_direction", values, pointer, |_| None) };
+}
+
+/// The body of `ellipse_major_radius` and `ellipse_minor_radius`. The scenario format has no ellipse, thus each call
+/// records an error and gives 0.
+fn ellipse_radius(name: &'static str, pointer: *mut c_void) -> f64 {
+    callback(name, 0.0, |session| {
+        let id = app(pointer)?;
+        let shape = session.model.shape(id)?;
+        Err(format!("app#{id} is a {shape:?}, and {name} does not apply"))
+    })
+}
+
+/// `DCM_ellipse_major_radius`: give the major radius of an ellipse.
+unsafe extern "C" fn ellipse_major_radius(pointer: *mut c_void) -> f64 {
+    ellipse_radius("ellipse_major_radius", pointer)
+}
+
+/// `DCM_ellipse_minor_radius`: give the minor radius of an ellipse.
+unsafe extern "C" fn ellipse_minor_radius(pointer: *mut c_void) -> f64 {
+    ellipse_radius("ellipse_minor_radius", pointer)
+}
+
+/// The body of `g_transform_bias` and `v_transform_bias`: write the weight 0 and give 0 (`DCM_TRANSFORM_BIAS_NONE`).
+///
+/// The defaults of the library (0x541040, 0x541290) give the same answer. `ClientCGHandler::DCM_transform_bias` of
+/// COMSOL (CDE 0x2aa70) gives it for an entity with no value in its bias map. The scenario format has no bias value.
+///
+/// # Safety
+///
+/// `weight` must be null or point to one writable `f64`.
+unsafe fn transform_bias(name: &'static str, pointer: *mut c_void, weight: *mut f64) -> ffi::DCM_transform_bias {
+    let none = ffi::DCM_transform_bias(0);
+    callback(name, none, |session| {
+        let node = session.pointer(pointer);
+        // SAFETY: the caller guarantees that `weight` is null or points to one writable `f64`.
+        unsafe { write_out(weight, [0.0])? };
+        Ok((
+            Record::args(vec![node])
+                .out(vec![Value::doubles(&[0.0])])
+                .result(Value::Int(0)),
+            none,
+        ))
+    })
+}
+
+/// `DCM_g_transform_bias`: give the transform bias of a geometry.
+unsafe extern "C" fn g_transform_bias(pointer: *mut c_void, weight: *mut f64) -> ffi::DCM_transform_bias {
+    // SAFETY: the library gives one writable `double` (`DCM2_resolving_bias::update_cache`, 0x8fc1f0).
+    unsafe { transform_bias("g_transform_bias", pointer, weight) }
+}
+
+/// `DCM_v_transform_bias`: give the transform bias of a variable.
+unsafe extern "C" fn v_transform_bias(pointer: *mut c_void, weight: *mut f64) -> ffi::DCM_transform_bias {
+    // SAFETY: the library gives one writable `double`, as for `g_transform_bias`.
+    unsafe { transform_bias("v_transform_bias", pointer, weight) }
+}
+
+/// Return the log values of the library pointers `pointers`.
+fn pointers<const N: usize>(session: &mut Session, pointers: [*mut c_void; N]) -> Vec<Value> {
+    pointers.iter().map(|&pointer| session.pointer(pointer)).collect()
+}
+
+/// Read `N` values of an input buffer of the library for the log, or null for a null pointer.
+///
+/// # Safety
+///
+/// `values` must be null or point to `N` readable `f64` values.
+unsafe fn read_in<const N: usize>(values: *const f64) -> Value {
+    if values.is_null() {
+        return Value::Null;
+    }
+    // SAFETY: the pointer is not null, and the caller guarantees `N` readable values.
+    let data: [f64; N] = unsafe { values.cast::<[f64; N]>().read_unaligned() };
+    Value::doubles(&data)
+}
+
+/// `DCM_equal_distance_dimension_point`: tell if the application has a help point of an EQUAL_DISTANCE dimension. The
+/// answer is always `DCM_FALSE`, as the default of the library (0x540f10) gives.
+///
+/// `CGEqDistance::dimension_point` of COMSOL (BCH 0x755a0) reads a map of the dimension. The scenario format has no
+/// stored help point.
+unsafe extern "C" fn equal_distance_dimension_point(
+    _values: *mut f64,
+    d: *mut c_void,
+    g1: *mut c_void,
+    g2: *mut c_void,
+) -> c_longlong {
+    callback("equal_distance_dimension_point", 0, |session| {
+        let args = pointers(session, [d, g1, g2]);
+        Ok((Record::args(args).result(Value::Int(0)), 0))
+    })
+}
+
+/// `DCM_dimension_point_update`: record the new help point of a dimension on a geometry.
+///
+/// `CGDimension::dimension_point_update` of COMSOL (BCH 0x6b8c0) writes the point into the entry (geometry id, -1) of
+/// the map at +0x40 of the dimension. If the map has no such entry, it throws `flbase::Exception` through the library.
+/// The callback keeps no point, thus `dimension_point` stays `DCM_FALSE`.
+unsafe extern "C" fn dimension_point_update(values: *mut f64, d: *mut c_void, g: *mut c_void) -> c_int {
+    callback("dimension_point_update", 0, |session| {
+        // SAFETY: the library gives the two values of the help point.
+        let point = unsafe { read_in::<2>(values) };
+        let mut args = vec![point];
+        args.extend(pointers(session, [d, g]));
+        Ok((Record::args(args), 0))
+    })
+}
+
+/// `DCM_equal_distance_dimension_point_update`: record the new help point of an EQUAL_DISTANCE dimension.
+unsafe extern "C" fn equal_distance_dimension_point_update(
+    values: *mut f64,
+    d: *mut c_void,
+    g1: *mut c_void,
+    g2: *mut c_void,
+) {
+    callback("equal_distance_dimension_point_update", (), |session| {
+        // SAFETY: the library gives the two values of the help point.
+        let point = unsafe { read_in::<2>(values) };
+        let mut args = vec![point];
+        args.extend(pointers(session, [d, g1, g2]));
+        Ok((Record::args(args), ()))
+    })
+}
+
+/// `DCM_winding_angle_start_value`: give the start value of a winding angle. The answer is always 0 with no value, as
+/// the default of the library (0x541030) gives. The scenario format has no `CGArcLength`.
+unsafe extern "C" fn winding_angle_start_value(_values: *mut f64, pointer: *mut c_void) -> c_int {
+    callback("winding_angle_start_value", 0, |session| {
+        let node = session.pointer(pointer);
+        Ok((Record::args(vec![node]).result(Value::Int(0)), 0))
+    })
+}
+
+/// `DCM_dimension_parameter`: give the parameter of the help point of a dimension on a parametric geometry. The
+/// original has no default. The scenario format has no parametric geometry, thus the answer is always 0.
+unsafe extern "C" fn dimension_parameter(d: *mut c_void, g: *mut c_void) -> f64 {
+    callback("dimension_parameter", 0.0, |session| {
+        let args = pointers(session, [d, g]);
+        Ok((Record::args(args).result(Value::F64(0.0.into())), 0.0))
+    })
+}
+
+/// `DCM_dimension_parameters`: write the two parameters of a dimension. The callback writes two zero values, as the
+/// default of the library (0x540f70) does.
+unsafe extern "C" fn dimension_parameters(d: *mut c_void, values: *mut f64) {
+    callback("dimension_parameters", (), |session| {
+        let node = session.pointer(d);
+        // SAFETY: the library gives room for two values (the default writes 16 bytes).
+        unsafe { write_out(values, [0.0, 0.0])? };
+        Ok((Record::args(vec![node]).out(vec![Value::doubles(&[0.0, 0.0])]), ()))
+    });
+}
+
+/// `DCM_equal_distance_dimension_parameter`: write the parameter 0 and give 1, as the default of the library
+/// (0x540f90) does.
+unsafe extern "C" fn equal_distance_dimension_parameter(
+    d: *mut c_void,
+    g1: *mut c_void,
+    g2: *mut c_void,
+    values: *mut f64,
+) -> ffi::DCM_equal_distance_parameter {
+    let answer = ffi::DCM_equal_distance_parameter(1);
+    callback("equal_distance_dimension_parameter", answer, |session| {
+        let args = pointers(session, [d, g1, g2]);
+        // SAFETY: the library gives one writable `double`.
+        unsafe { write_out(values, [0.0])? };
+        Ok((
+            Record::args(args)
+                .out(vec![Value::doubles(&[0.0])])
+                .result(Value::Int(1)),
+            answer,
+        ))
+    })
+}
+
+/// `DCM_ellipse_dimension_parameter`: give 1 with no value, as the default of the library (0x540fb0) does.
+unsafe extern "C" fn ellipse_dimension_parameter(
+    d: *mut c_void,
+    g: *mut c_void,
+    _values: *mut f64,
+) -> ffi::DCM_ellipse_parameter {
+    let answer = ffi::DCM_ellipse_parameter(1);
+    callback("ellipse_dimension_parameter", answer, |session| {
+        let args = pointers(session, [d, g]);
+        Ok((Record::args(args).result(Value::Int(1)), answer))
+    })
+}
+
+/// `DCM_dimension_parameter_update`: record the new parameter of the help point of a dimension.
+unsafe extern "C" fn dimension_parameter_update(value: f64, d: *mut c_void, g: *mut c_void) {
+    callback("dimension_parameter_update", (), |session| {
+        let mut args = vec![Value::F64(value.into())];
+        args.extend(pointers(session, [d, g]));
+        Ok((Record::args(args), ()))
+    });
+}
+
+/// `DCM_dimension_parameters_update`: record the two new parameters of a dimension.
+unsafe extern "C" fn dimension_parameters_update(d: *mut c_void, values: *mut f64) {
+    callback("dimension_parameters_update", (), |session| {
+        let node = session.pointer(d);
+        // SAFETY: the library gives the two values that `dimension_parameters` gets.
+        let data = unsafe { read_in::<2>(values) };
+        Ok((Record::args(vec![node, data]), ()))
+    });
+}
+
+/// `DCM_equal_distance_dimension_parameter_update`: record the new parameter of an EQUAL_DISTANCE dimension.
+unsafe extern "C" fn equal_distance_dimension_parameter_update(
+    value: f64,
+    d: *mut c_void,
+    g1: *mut c_void,
+    g2: *mut c_void,
+) {
+    callback("equal_distance_dimension_parameter_update", (), |session| {
+        let mut args = vec![Value::F64(value.into())];
+        args.extend(pointers(session, [d, g1, g2]));
+        Ok((Record::args(args), ()))
+    });
+}
+
+/// `DCM_spline_changed`: record that the library changed a spline.
+unsafe extern "C" fn spline_changed(pointer: *mut c_void) {
+    pointer_only("spline_changed", pointer);
+}
+
 /// One callback of the application.
 #[derive(Clone, Copy)]
 pub struct CallbackInfo {
@@ -1239,6 +1477,26 @@ pub const CALLBACKS: &[CallbackInfo] = &[
         install: |t| t.circle_radius = Some(circle_radius),
     },
     CallbackInfo {
+        name: "ellipse_center",
+        optional: true,
+        install: |t| t.ellipse_center = Some(ellipse_center),
+    },
+    CallbackInfo {
+        name: "ellipse_direction",
+        optional: true,
+        install: |t| t.ellipse_direction = Some(ellipse_direction),
+    },
+    CallbackInfo {
+        name: "ellipse_major_radius",
+        optional: true,
+        install: |t| t.ellipse_major_radius = Some(ellipse_major_radius),
+    },
+    CallbackInfo {
+        name: "ellipse_minor_radius",
+        optional: true,
+        install: |t| t.ellipse_minor_radius = Some(ellipse_minor_radius),
+    },
+    CallbackInfo {
         name: "circle_allow_zero_radius",
         optional: true,
         install: |t| t.circle_allow_zero_radius = Some(circle_allow_zero_radius),
@@ -1247,6 +1505,16 @@ pub const CALLBACKS: &[CallbackInfo] = &[
         name: "circle_allow_inversion",
         optional: true,
         install: |t| t.circle_allow_inversion = Some(circle_allow_inversion),
+    },
+    CallbackInfo {
+        name: "g_transform_bias",
+        optional: true,
+        install: |t| t.g_transform_bias = Some(g_transform_bias),
+    },
+    CallbackInfo {
+        name: "v_transform_bias",
+        optional: true,
+        install: |t| t.v_transform_bias = Some(v_transform_bias),
     },
     CallbackInfo {
         name: "relative_transform_transform",
@@ -1282,6 +1550,21 @@ pub const CALLBACKS: &[CallbackInfo] = &[
         name: "dimension_point",
         optional: false,
         install: |t| t.dimension_point = Some(dimension_point),
+    },
+    CallbackInfo {
+        name: "dimension_point_update",
+        optional: true,
+        install: |t| t.dimension_point_update = Some(dimension_point_update),
+    },
+    CallbackInfo {
+        name: "equal_distance_dimension_point",
+        optional: true,
+        install: |t| t.equal_distance_dimension_point = Some(equal_distance_dimension_point),
+    },
+    CallbackInfo {
+        name: "equal_distance_dimension_point_update",
+        optional: true,
+        install: |t| t.equal_distance_dimension_point_update = Some(equal_distance_dimension_point_update),
     },
     CallbackInfo {
         name: "directed_distance",
@@ -1337,6 +1620,11 @@ pub const CALLBACKS: &[CallbackInfo] = &[
         name: "dimension_half_space",
         optional: true,
         install: |t| t.dimension_half_space = Some(dimension_half_space),
+    },
+    CallbackInfo {
+        name: "winding_angle_start_value",
+        optional: true,
+        install: |t| t.winding_angle_start_value = Some(winding_angle_start_value),
     },
     CallbackInfo {
         name: "transform",
@@ -1429,9 +1717,49 @@ pub const CALLBACKS: &[CallbackInfo] = &[
         install: |t| t.e_satisfied_status = Some(e_satisfied_status),
     },
     CallbackInfo {
+        name: "dimension_parameter",
+        optional: true,
+        install: |t| t.dimension_parameter = Some(dimension_parameter),
+    },
+    CallbackInfo {
+        name: "dimension_parameters",
+        optional: true,
+        install: |t| t.dimension_parameters = Some(dimension_parameters),
+    },
+    CallbackInfo {
+        name: "equal_distance_dimension_parameter",
+        optional: true,
+        install: |t| t.equal_distance_dimension_parameter = Some(equal_distance_dimension_parameter),
+    },
+    CallbackInfo {
+        name: "dimension_parameter_update",
+        optional: true,
+        install: |t| t.dimension_parameter_update = Some(dimension_parameter_update),
+    },
+    CallbackInfo {
+        name: "dimension_parameters_update",
+        optional: true,
+        install: |t| t.dimension_parameters_update = Some(dimension_parameters_update),
+    },
+    CallbackInfo {
+        name: "equal_distance_dimension_parameter_update",
+        optional: true,
+        install: |t| t.equal_distance_dimension_parameter_update = Some(equal_distance_dimension_parameter_update),
+    },
+    CallbackInfo {
+        name: "ellipse_dimension_parameter",
+        optional: true,
+        install: |t| t.ellipse_dimension_parameter = Some(ellipse_dimension_parameter),
+    },
+    CallbackInfo {
         name: "p_status",
         optional: false,
         install: |t| t.p_status = Some(p_status),
+    },
+    CallbackInfo {
+        name: "spline_changed",
+        optional: true,
+        install: |t| t.spline_changed = Some(spline_changed),
     },
     CallbackInfo {
         name: "variable_start_value",
@@ -1607,6 +1935,48 @@ mod tests {
             if name == "point_point" && out == &vec![Value::doubles(&[3.0, 4.0])]));
         assert!(matches!(&session.entries[1], Entry::Error { context, .. } if context == "point_point"));
         assert!(with_session(|_| ()).is_none());
+    }
+
+    #[test]
+    fn the_added_callbacks_give_the_defaults_of_the_library() {
+        let scenario = crate::scenario::Scenario::from_json(
+            r#"{ "name": "t", "geometry": [ { "id": 1, "point": [3.0, 4.0] } ], "steps": [] }"#,
+        )
+        .unwrap();
+        let active = ActiveSession::start(Session::new(Model::from_scenario(&scenario).unwrap())).unwrap();
+        let p = crate::model::app_pointer;
+        let mut weight = 5.0;
+        let mut parameters = [7.0; 2];
+        let mut point = [9.0; 2];
+        // SAFETY: each output has room for the values that the callback writes.
+        let (bias, radius) = unsafe {
+            ellipse_center(point.as_mut_ptr(), p(1));
+            dimension_parameters(p(1), parameters.as_mut_ptr());
+            (g_transform_bias(p(1), &raw mut weight), ellipse_major_radius(p(1)))
+        };
+        assert_eq!(
+            (bias.0, weight, radius, parameters, point),
+            (0, 0.0, 0.0, [0.0; 2], [9.0; 2])
+        );
+        let session = active.finish().unwrap();
+        let names: Vec<String> = session
+            .entries
+            .iter()
+            .map(|entry| match entry {
+                Entry::Callback { name, .. } => name.clone(),
+                Entry::Error { context, .. } => format!("error {context}"),
+                other => format!("{other:?}"),
+            })
+            .collect();
+        assert_eq!(
+            names,
+            [
+                "error ellipse_center",
+                "dimension_parameters",
+                "g_transform_bias",
+                "error ellipse_major_radius"
+            ]
+        );
     }
 
     #[test]

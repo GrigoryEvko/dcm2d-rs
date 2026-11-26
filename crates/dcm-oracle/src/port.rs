@@ -395,7 +395,21 @@ impl GeometryRead for PortApp {
     }
 }
 
-impl GeometryProperty for PortApp {}
+impl GeometryProperty for PortApp {
+    fn g_transform_bias(&self, g: AppPtr) -> (ffi::DCM_transform_bias, f64) {
+        // The C callback writes the weight 0 and gives 0 (`DCM_TRANSFORM_BIAS_NONE`), as the default of the library.
+        let none = (ffi::DCM_transform_bias(0), 0.0);
+        self.callback(
+            "g_transform_bias",
+            || none,
+            none,
+            |state| {
+                let node = state.pointer(g);
+                Ok(((vec![node], vec![Value::doubles(&[0.0])], Some(Value::Int(0))), none))
+            },
+        )
+    }
+}
 
 impl DimensionRead for PortApp {
     fn dimension_type(&self, d: AppPtr) -> DType {
