@@ -103,7 +103,9 @@ impl<F: Application> System<F> {
     ///    caches occurs only after a failed pass.
     /// 3. `lc_modify_transforms` (slot 48) is the base function. No member has a linear pattern node (slot 1096 is
     ///    the base function), thus the byte +18 is 0.
-    /// 4. No v record is a linear inequality, and the subdiagram has no minimum.
+    /// 4. No v record is a linear inequality. A subdiagram with a minimum (+356) and no linear inequality (+372)
+    ///    gets +373 = 1 and [`Self::minimise`], and the pass loop does not run. A result of 1 or less with the byte
+    ///    +378 calls `minimise` again with +377 = 1. Then the step 8.
     /// 5. With `limited`, [`Self::attempt_limited_dof_pass`]. Then [`Self::attempt_fixed_hp_pass`].
     /// 6. The pass loop: [`ComputeStatus::try_this_pass`] for each row of [`PASS_CONFIGS`]. The first pass that
     ///    applies gets the setup: +178 = 0, the restore of S_o, `propagate_support_transforms` with `propagate`,
@@ -117,7 +119,7 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For linear inequalities (+372), for a minimum (+356, `minimise`), for `propagate`
+    /// For linear inequalities (+372), for a second `minimise`, for `propagate`
     /// (`propagate_support_transforms`, 0x75ef90), for a failed pass, for the homotopy, and for the panics of the
     /// steps.
     pub fn subdiagram_compute(
@@ -148,13 +150,20 @@ impl<F: Application> System<F> {
             !s.linear_inequalities,
             "the linear inequalities (+372) of compute (0x762f50) are not in the slice"
         );
-        // Measured with `gdb` in the step 85 of `c8_rectangle`: three computes (n = 7, m = 7, 6, 6), each with +356
-        // set and +372 clear, call `minimise` one time. Each `minimise` does 3, 7, or 6 steps of `form_l2_lhs`
-        // (0x6f2f00) and `solve_general_linear`, with no degenerate solve and no jiggle, and gives 3.
-        assert!(
-            !s.minimum,
-            "minimise (0x6f3730) of compute (0x762f50) comes with task N.3"
-        );
+        if s.minimum {
+            // Measured with `gdb` in the step 85 of `c8_rectangle`: three computes (n = 7, m = 6), each with +356 set
+            // and +372 clear, call `minimise` one time, and each `minimise` gives 3.
+            s.flag_373 = true;
+            let result = self.minimise(p, s);
+            assert!(
+                result.status > 1,
+                "the second minimise of compute (0x762f50) with the byte +378 is not in the slice"
+            );
+            status.result = result.status;
+            status.residual = result.residual;
+            status.done = result.done;
+            return Self::compute_tail(s, &status);
+        }
         if limited {
             status.limited = self.attempt_limited_dof_pass(s);
         }
@@ -206,6 +215,22 @@ impl<F: Application> System<F> {
         assert!(
             matches!(status.result, SOLVED_LOOSE | SOLVED_TIGHT),
             "try_homotopy_solving (compute, 0x762f50) is not in the slice"
+        );
+        Self::compute_tail(s, &status)
+    }
+
+    /// The tail of `compute` (0x762f50, LABEL_73) after a result 2 or 3: `clear_transform_substitutions` (0xab97e0) has
+    /// no substitution to clear, no member has active dependees, and `unacceptable_geometry_solution` (slot 608) is
+    /// false for a point and a line. After the result 2, +370 becomes 1 if +371 is clear. The result is the result of
+    /// the status. O(1).
+    ///
+    /// # Panics
+    ///
+    /// For a result of 1 or less, which restores the state cache.
+    fn compute_tail(s: &mut Subdiagram, status: &ComputeStatus) -> i32 {
+        assert!(
+            status.result > 1,
+            "the restore of the state cache of compute (0x762f50) is not in the slice"
         );
         if status.result == SOLVED_LOOSE && !s.flag_371 {
             s.flag_370 = true;

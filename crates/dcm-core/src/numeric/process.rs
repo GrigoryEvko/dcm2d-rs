@@ -334,25 +334,28 @@ impl<F: Application> System<F> {
         self.fix_translational_freedom(s, translations);
         let _ = self.fix_rotational_freedom(s);
         let scaling_fixed = self.fix_scaling_freedom(s);
+        self.remove_equivalences(s);
+        let _ = self.prune_equivalences(s);
         assert!(
             !limited,
             "limit_dofs (process_for_compute, 0xac8e20) is not in the slice"
         );
         let mut angle_scales = vec![1.0_f64; 6 * s.g.len()];
         let mut next_fixed = -1_i32;
-        for r in &mut s.fixed {
-            let k = self.geometry(r.node).kind.freedoms();
+        for j in 0..s.fixed.len() {
+            let k = self.geometry(s.fixed[j].node).kind.freedoms();
             for c in 0..usize::try_from(k).unwrap_or(0) {
-                assert!(
-                    r.owned[c],
-                    "find_dof (process_for_compute, 0xac8e20) is not in the slice"
-                );
-                r.columns[c] = next_fixed;
+                if !s.fixed[j].owned[c] {
+                    self.find_dof_of(s, Record::Fixed(j), c);
+                    continue;
+                }
+                s.fixed[j].columns[c] = next_fixed;
                 next_fixed -= 1;
             }
         }
         for i in 0..s.g.len() {
             let g = s.g[i].node;
+            self.set_anti_coi(s, i);
             for c in 0..self.n_freedoms(g) {
                 let r = &mut s.g[i];
                 if r.fixed[c] != 0 {
@@ -360,10 +363,16 @@ impl<F: Application> System<F> {
                     next_fixed -= 1;
                     continue;
                 }
-                assert!(
-                    r.owned[c],
-                    "find_dof (process_for_compute, 0xac8e20) is not in the slice"
-                );
+                // Decompiled lines 286 to 320: an owner that is a fixed neighbour (+64 < 0) gives `find_dof`, and a
+                // different member owner gives `find_dof` and the angle scale.
+                if !r.owned[c] {
+                    if r.owners[c] < 0 {
+                        self.find_dof(s, i, c);
+                    } else {
+                        self.find_dof_with_angle_scale(s, i, c, &mut angle_scales);
+                    }
+                    continue;
+                }
                 let component = i32::try_from(c).unwrap_or(i32::MAX);
                 if !self.component_constrained(s, g, component) {
                     let r = &mut s.g[i];
@@ -792,14 +801,14 @@ impl<F: Application> System<F> {
     /// For a scale factor row, and for the panics of the row tests.
     fn make_rows(&mut self, s: &mut Subdiagram, compute: bool) {
         s.rows.clear();
+        // Only the head of the list +336 (`min_row`, 0x6f2ef0) has a reader, thus the rows of an earlier pass go.
+        s.min_rows.clear();
         let mut state = SingularRowState::default();
         for j in 0..s.v.len() {
             if !required(&s.v[j]) {
                 continue;
             }
-            if let VNode::D(d) = s.v[j].node {
-                self.minimum_row_list(s, d);
-            }
+            let minimum = matches!(s.v[j].node, VNode::D(d) if self.minimum_row_list(s, d));
             let k = match s.v[j].node {
                 VNode::R(r) => {
                     assert!(
@@ -820,6 +829,14 @@ impl<F: Application> System<F> {
                 continue;
             }
             let Some(k) = k else { continue };
+            if minimum {
+                // `d_node_row` (0xab1720) returns the row of a minimum d node before `pp_on_l_row`. The row is not in
+                // the list +304, thus `process_for_compute` (0xac8e20, decompiled line 504) does not add it to m.
+                s.v[j].set_nrows(k);
+                let row = MatrixRow::of_record(j, &s.v[j], s.m);
+                s.min_rows.push(row);
+                continue;
+            }
             // Case 0 of `d_node_row` (0xab1720): `pp_on_l_row` (0x85e260) before the row.
             let pp_on_l = match s.v[j].node {
                 VNode::D(d) if self.pp_on_l_candidate(d) => self.pp_on_l_row(s, j),
@@ -978,7 +995,33 @@ impl<F: Application> System<F> {
             self.d_ends(d).iter().all(|&g| self.geometry(g).kind.0 <= 1),
             "d_node_compute_row (0xac5630) of a circle comes with task N.3"
         );
+        // The cases 4 and 5 (decompiled line 92): `make_angle_constraint_row(d, false)`, then LABEL_28 (`d_node_row`).
+        if matches!(self.d_nodes[d].kind.0, 4 | 5) {
+            return self.compute_angle_constraint_row(s, d).then(|| self.d_node_row(d));
+        }
         self.d_node_overdef_row(s, d, state)
+    }
+
+    /// `DCM2_subdiagram::make_angle_constraint_row(d, false)` (0xab38b0) for two points or lines: `true` if the d node
+    /// needs a row. O(1).
+    ///
+    /// A record with no angle component gives `true`. Two angle components with the same column give `false` (the
+    /// test `if (!a2) return 0` before LABEL_6). Two different columns give `true` if one has the fixed type 0
+    /// (LABEL_21), else `false`. A point and a line are not anisotropically scalable sets (slot 936).
+    fn compute_angle_constraint_row(&self, s: &Subdiagram, d: Id<DNode>) -> bool {
+        let [first, second] = self.d_ends(d);
+        let (x, y) = (
+            s.record(self.use_numericg(s, first)),
+            s.record(self.use_numericg(s, second)),
+        );
+        let (a, b) = (
+            angle_component(self.geometry(x.node).kind),
+            angle_component(self.geometry(y.node).kind),
+        );
+        let (Ok(a), Ok(b)) = (usize::try_from(a), usize::try_from(b)) else {
+            return true;
+        };
+        x.columns[a] != y.columns[b] && (x.fixed[a] == 0 || y.fixed[b] == 0)
     }
 
     /// `DCM2_subdiagram::d_node_overdef_row(d, first, flag, flag)` (0xac5090) for the slice: the number of rows of
@@ -1112,16 +1155,10 @@ impl<F: Application> System<F> {
     /// minimum. Thus the port makes the row in [`Subdiagram::rows`]. The rows of `make_rows` come only from required
     /// records.
     ///
-    /// # Panics
-    ///
-    /// Outside the diagnostic mode: the list +336 of the minimum rows (`min_row`, 0x6f2ef0) and `minimise`
-    /// (0x6f3730) are not in the slice.
-    fn minimum_row_list(&self, s: &Subdiagram, d: Id<DNode>) {
-        assert!(
-            !self.is_a_minimum(d) || s.diagnostic,
-            "the list +336 of a minimum d node (DCM2_subdiagram::list, 0xaaa6c0) and minimise (0x6f3730) come with \
-             task N.3 part l"
-        );
+    /// Outside the diagnostic mode, the list of a minimum d node is the list +336 of the minimum rows
+    /// ([`Subdiagram::min_rows`]). Then the result is `true`.
+    fn minimum_row_list(&self, s: &Subdiagram, d: Id<DNode>) -> bool {
+        self.is_a_minimum(d) && !s.diagnostic
     }
 }
 
@@ -1333,17 +1370,16 @@ mod tests {
         assert_eq!(s.check_zero_pp_dist_row(&sub, d[2]), None);
     }
 
-    /// A minimum d node gets the row list +304 only in the diagnostic mode.
+    /// A minimum d node gets the row list +304 in the diagnostic mode, and the list +336 out of it.
     #[test]
-    fn a_minimum_row_needs_the_diagnostic_mode() {
+    fn a_minimum_row_goes_to_the_list_336_out_of_the_diagnostic_mode() {
         let (mut s, mut sub, _, d) = prepared();
-        s.minimum_row_list(&sub, d[2]);
+        assert!(!s.minimum_row_list(&sub, d[2]));
         s.minimum_d_nodes.insert(d[2]);
-        s.minimum_row_list(&sub, d[2]);
+        assert!(sub.diagnostic && !s.minimum_row_list(&sub, d[2]));
         sub.diagnostic = false;
-        s.minimum_row_list(&sub, d[3]);
-        let stop = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| s.minimum_row_list(&sub, d[2])));
-        assert!(stop.is_err());
+        assert!(!s.minimum_row_list(&sub, d[3]));
+        assert!(s.minimum_row_list(&sub, d[2]));
     }
 
     /// Two fixed points are coincident if their distance is less than L. A point and a line are coincident if the
