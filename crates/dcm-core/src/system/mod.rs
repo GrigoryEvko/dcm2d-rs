@@ -80,6 +80,7 @@ pub mod symmetry_rules;
 #[cfg(test)]
 pub(crate) mod test_app;
 pub mod undo;
+pub mod undo_dynamic;
 pub mod variable_output;
 pub mod variable_solve;
 pub mod variables;

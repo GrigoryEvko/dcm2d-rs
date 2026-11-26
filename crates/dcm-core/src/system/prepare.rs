@@ -686,9 +686,10 @@ impl<F: Application> System<F> {
     ///    g node ([`Self::erase_numerical_g_node`]), or the drag partner of a line (`erase_drag_partner`, an internal
     ///    geometry with no application pointer). Else `remove_chains` (0x2d98a0) empties the chain array (+248),
     ///    and the computing object (+304) becomes null. The other objects of that function have no state in the port.
-    /// 6. `set_undo_for_dynamic`, the two heaps with their hash tables, the artificially fixed object, the g2
-    ///    object at +72, `initialise_step_handlers(false)`, the byte +2537, and the dword +2528 have no state in
-    ///    the port. The resolve stage makes its own heaps.
+    /// 6. `set_undo_for_dynamic(true)` on the unknown list and on the dimension list
+    ///    ([`Self::set_lists_undo_for_dynamic`]). The two heaps with their hash tables, the artificially fixed object,
+    ///    the g2 object at +72, `initialise_step_handlers(false)`, the byte +2537, and the dword +2528 have no state
+    ///    in the port. The resolve stage makes its own heaps.
     ///
     /// Thus the removal of a split child occurs in the order of the original: the CONCENTRIC of the split goes in
     /// step 2, the moved bonds go back in step 3, and the child goes in step 5 with an empty bond list.
@@ -764,6 +765,7 @@ impl<F: Application> System<F> {
                 node.computing_object = None;
             }
         }
+        self.set_lists_undo_for_dynamic(p);
     }
 
     /// `DCM2_idimension_system::reset(P, b)`: the clone 0x640e30 of [`Self::reset_with`] with a1 = false, a2 =
