@@ -30,6 +30,7 @@ pub mod frustum;
 pub mod internal;
 pub mod loader;
 pub mod log;
+pub mod matrix;
 pub mod model;
 pub mod probe;
 pub mod runner;
