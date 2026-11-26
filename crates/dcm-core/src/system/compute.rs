@@ -976,7 +976,9 @@ impl<F: Application> System<F> {
     ///
     /// 1. An ellipse: `DCM2_ellipse_set_g_g_compute`.
     /// 2. A variable circle, and the rows of the two d nodes add to the freedoms of n (+136): the average
-    ///    propagation transform (with `prop`), then `var_circ_compute` of the CONCENTRIC bond.
+    ///    propagation transform (with `prop`), then `var_circ_compute` of the CONCENTRIC bond
+    ///    (the function `variable_circle_g_g_g_compute` of `compute/variable_circle.rs`). This step applies no
+    ///    transform after it.
     /// 3. With b, or for a node that is not a variable circle:
     ///    `DCM2_rigid_set_g_g_compute(h1, h2, root_number, prop, false, T, null, false)`.
     /// 4. Else `DCM2_variable_circle_set_g_g_compute(n, h1, h2, root_number, prop, T, null)`, and a failure with a
@@ -986,7 +988,8 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For an ellipse (task B.3), and for the steps 2 and 4 (task G.7).
+    /// For an ellipse (task B.3), for the step 4 (task G.7), and in the step 2 for the root flips of `var_circ_compute`
+    /// (task G.7) and the branches of `DCM2_t_c_cp_1d` that the port does not have.
     pub fn g_g_g_compute(&mut self, h1: Id<Bond>, h2: Id<Bond>, prop: bool, b: bool) -> TStatus {
         let n = self.bonds[h1].g_node;
         if self.geometry(n).kind == GeometryKind::ELLIPSE {
@@ -995,7 +998,7 @@ impl<F: Application> System<F> {
         let variable = self.a_variable_circle(n);
         let rows = |h: Id<Bond>| self.d_nodes[self.bonds[h].d_node].rows;
         if variable && u32::try_from(rows(h1) + rows(h2)).ok() == Some(self.g_nodes[n].freedoms) {
-            not_ported("var_circ_compute of DCM2_g_g_g_compute", 0x56_19a0, "G.7");
+            return self.variable_circle_g_g_g_compute(n, h1, h2, prop);
         }
         if !b && variable {
             not_ported("DCM2_variable_circle_set_g_g_compute", 0x2f_c8a0, "G.7");
@@ -1495,3 +1498,4 @@ mod circles;
 mod equal_radius;
 #[cfg(test)]
 mod tests;
+mod variable_circle;

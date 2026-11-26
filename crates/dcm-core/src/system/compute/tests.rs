@@ -12,7 +12,7 @@ use dcm_types::enums::DType;
 use super::*;
 use crate::model::geometry::GeometryValue;
 use crate::model::list::move_to_list;
-use crate::model::view::ApplyState;
+use crate::model::view::{ApplyState, TransformSlots};
 use crate::options::keys;
 use crate::system::nodes::{DNode, FixedState};
 use crate::system::test_app::{Shape, TestApp};
@@ -533,10 +533,74 @@ fn a_variable_circle_with_two_rows_needs_the_variable_circle_root() {
     s.g_g_g_root(h1, h2);
 }
 
+/// The ty of the move of the point 3 in the measured compute of `c8_radius_drag` (state 4).
+const POINT_3_TY: u64 = 0xBFB9_9999_9999_99A0;
+
+/// The variable circle of `c8_radius_drag` in the state 4: the fixed point 1 at (0, 0), the circle 2 at (0.05, 0)
+/// with the radius 2.4, and the fixed point 3 at (1.5, 2.1), which slot 0 moves to (1.5, 2). A CONCENTRIC of two rows
+/// to the point 1 and a COINCIDENT with the root 1 to the point 3 hold the three freedoms. The result is the circle
+/// and its two bonds.
+fn radius_drag_circle() -> (System<TestApp>, Id<GNode>, Id<Bond>, Id<Bond>) {
+    let mut s = system();
+    let centre = add(&mut s, 1, Shape::Point([0.0, 0.0]));
+    let c = add(&mut s, 2, Shape::Circle([0.05, 0.0], 2.4));
+    let q = add(&mut s, 3, Shape::Point([1.5, 2.1]));
+    fix(&mut s, centre);
+    fix(&mut s, q);
+    s.geometry_mut(q).slots.slots[0].set_translation(Vec2::new(0.0, f64::from_bits(POINT_3_TY)));
+    let concentric = constrain(&mut s, 10, centre, c, DType::Concentric, 0.0);
+    s.d_nodes[concentric].rows = 2;
+    let coincident = constrain(&mut s, 11, q, c, DType::Coincident, 0.0);
+    s.d_nodes[coincident].circle_roots = [1, 1];
+    s.g_nodes[c].bond_counts.0[0] = 2;
+    let bonds = s.active_bonds(c);
+    (s, c, bonds[0], bonds[1])
+}
+
 #[test]
-#[should_panic(expected = "var_circ_compute of DCM2_g_g_g_compute (0x5619a0)")]
-fn the_compute_of_a_variable_circle_with_all_its_freedoms_needs_var_circ_compute() {
-    let (mut s, c, h1, h2) = variable_circle(2);
+fn a_variable_circle_with_all_its_freedoms_moves_to_its_centre_and_its_point() {
+    let (mut s, c, h1, h2) = radius_drag_circle();
+    assert!(s.a_variable_circle(c));
+    let b = !s.a_variable_circle(c);
+    // The two orders of the bonds give the same compute: the CONCENTRIC bond selects the centre.
+    for (first, second) in [(h1, h2), (h2, h1)] {
+        s.geometry_mut(c).slots = TransformSlots::default();
+        assert_eq!(s.g_g_g_compute(first, second, true, b), TStatus::Exact);
+        // Slot 0 of the measured circle: the propagation average (0, ty), then T with the radius 2.5 − 2.4 and the
+        // translation (−0.05, −ty).
+        let slot = s.geometry(c).slots.slots[0];
+        assert_eq!(slot.offset_1.to_bits(), 0x3FB9_9999_9999_99A0);
+        assert_eq!(slot.tx.to_bits(), 0xBFA9_9999_9999_999A);
+        assert_eq!(slot.ty.to_bits(), 0);
+        let view = s.bond_globals().view;
+        assert_eq!(s.bond_geometry(c).value(&view), Vec2::ZERO);
+        assert_eq!(s.bond_geometry(c).radius(&view), 2.5);
+    }
+}
+
+#[test]
+fn a_variable_circle_with_two_bonds_to_the_centre_fails() {
+    // Two CONCENTRIC bonds are each to the centre: neither bond gives the radius.
+    let (mut s, c, h1, h2) = radius_drag_circle();
+    for h in [h1, h2] {
+        let d = s.bonds[h].d_node;
+        s.d_nodes[d].kind = ConstraintKind::CONCENTRIC;
+    }
+    let b = !s.a_variable_circle(c);
+    assert_eq!(s.g_g_g_compute(h1, h2, false, b), TStatus::Failed);
+}
+
+#[test]
+#[should_panic(expected = "the root flips and DCM2_invert_circle of var_circ_compute (0x561288) comes with task G.7")]
+fn a_variable_circle_with_a_failed_measure_needs_the_root_flips() {
+    // The root 8 of the COINCIDENT has the signs (1, −1, 1). It gives the radius −2.5, which `valid_radius` refuses.
+    let (mut s, c, h1, h2) = radius_drag_circle();
+    for h in [h1, h2] {
+        let d = s.bonds[h].d_node;
+        if s.d_nodes[d].kind == ConstraintKind::COINCIDENT {
+            s.d_nodes[d].circle_roots = [8, 8];
+        }
+    }
     let b = !s.a_variable_circle(c);
     s.g_g_g_compute(h1, h2, false, b);
 }
