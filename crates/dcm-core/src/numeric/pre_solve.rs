@@ -153,7 +153,7 @@ impl<F: Application> System<F> {
     ///
     /// 1. The result is `false` if S (+240) is not less than `(L / A) · 10`.
     /// 2. m becomes 0. The walk of the rows starts at the tail of the list +304 and follows +24, thus it has the
-    ///    order of the construction. A row that [`Self::kept_without_dimensions`] keeps gets the next row numbers
+    ///    order of the construction. A row that [`Self::solve_constraints_row`] keeps gets the next row numbers
     ///    (`set_row_numbers_from`, 0x6dbff0), and m increases. Each other row gets −1 (`omit_row`, 0x6dbf50), and its
     ///    node goes onto a stack with a flag.
     /// 3. s (+164) becomes max(m, n). With no removed node, the result is `false`.
@@ -164,7 +164,7 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For the panics of [`Self::kept_without_dimensions`], of the solve, and for a removed node that is not a
+    /// For the panics of [`Self::solve_constraints_row`], of the solve, and for a removed node that is not a
     /// radius of a circle.
     pub fn presolve_without_dimensions(&mut self, s: &mut Subdiagram, cache: &StateCache) -> bool {
         let size = s.size.expect("estimate_size runs before the pre-solve").size;
@@ -175,7 +175,7 @@ impl<F: Application> System<F> {
         s.m = 0;
         let mut removed = Vec::new();
         for row in &mut s.rows {
-            if self.kept_without_dimensions(row) {
+            if self.solve_constraints_row(row) {
                 row.set_row_numbers_from(s.m);
                 s.m += i32::try_from(row.numbers.len()).unwrap_or(i32::MAX);
             } else {
@@ -213,22 +213,21 @@ impl<F: Application> System<F> {
         true
     }
 
-    /// The test of `presolve_without_dimensions` (0x870d70) that keeps a row. O(1).
-    ///
-    /// The node of the row is `my_rnode` (slot 664: the r node of a radius row, null for a `DCM2_dimension_row`),
-    /// else `my_dnode` (slot 656). The row stays if the node is null, if slot 656 of the node is true (0 for a d node
-    /// and for an r node, `defining`), if the node has a variable (+128, null in the port), or if
-    /// `solve_constraints_row` (slot 632) is true:
+    /// Slot 632 of a row, `solve_constraints_row`: `true` if the row stays in a solve without the dimensions. O(1).
     ///
     /// - A dimension row (0x6d3330): true for a d node that is not a dimension (`a_dimension`). Else the internal
     ///   equal dimensions, the numerical occurrences, and the rigid bit (+232 bit 0).
     /// - A radius row (0x6d3200): `rigid_renormalised_radius` (slot 656 of the r node, or 0), then the rigid bit.
     ///
+    /// `presolve_without_dimensions` (0x870d70) also keeps a row if its node (`my_rnode`, slot 664, else
+    /// `my_dnode`, slot 656) is null, if slot 656 of the node is true (0 for a d node, and `defining` for an r
+    /// node), or if the node has a variable (+128). These tests give `false` in the port.
+    ///
     /// # Panics
     ///
     /// For a d node that is a dimension and not rigid: its tests and the slot 360 of its row are not in the slice.
     #[must_use]
-    pub fn kept_without_dimensions(&self, row: &MatrixRow) -> bool {
+    pub fn solve_constraints_row(&self, row: &MatrixRow) -> bool {
         match row.d {
             VNode::R(n) => self.r_nodes[n].rigid,
             VNode::D(d) => {

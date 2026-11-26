@@ -23,7 +23,14 @@ use crate::measure::residual::{
 use crate::measure::roots::CircleRoot;
 use crate::model::arena::Id;
 use crate::system::System;
-use crate::system::nodes::{GNode, RNode, VNode};
+use crate::system::nodes::{FixedState, GNode, RNode, VNode};
+
+/// The smaller value of `get_large_system_n_dof_threshold` (0x75f950): 210. `solve_constraints(check, rank,
+/// count)` (0x766e70) has an inline copy. The other value 215 needs option 17803, which `resolvable` stops at.
+const LARGE_SYSTEM_N_DOF_THRESHOLD: i32 = 210;
+
+/// The key of option 10330: with `check`, `solve_constraints(check, rank, count)` sets +450 if the option is 2.
+const OPTION_10330: i32 = 10_330;
 
 /// The parametric geometry types (the mask 0x340070: the types 4, 5, 6, 18, 20, and 21).
 const PARAMETRIC_TYPES: u64 = 0x34_0070;
@@ -77,6 +84,123 @@ impl Subdiagram {
 }
 
 impl<F: Application> System<F> {
+    /// `DCM2_subdiagram::solve_constraints(check, rank, count)` (0x766e70): the solve of the trial path of
+    /// `resolvable` (0xaca400) after a rank that does not agree with m. The result is 0, 2, or 3. O(m) and the cost
+    /// of the solves and the ranks.
+    ///
+    /// The path of the calls 2 and 3 of `o4_tangent_circles` (measured with `gdb`):
+    ///
+    /// 1. n above the large system threshold calls `large_system_diagnostics`. The g2 byte +104 is clear.
+    /// 2. `DCM2_jiggled_collection(subdiagram)` (0x760f30, [`Self::jiggled_collection`]). +450 gets `check`, or
+    ///    with `check` the test that option 10330 is 2.
+    /// 3. The loop of the levels i = 0, 1, …: [`Self::remove_dimensions`] with the level i. With rows that stay
+    ///    (m > 0) the loop stops.
+    /// 4. `solve_constraints(0, true)` (0x765850). After a success, `matrix_rank(null, null, &c, false, 0)` gives
+    ///    the rank r and the count c of the rows that stay. With no removed row, (r, c) replace the rank and the
+    ///    count of the arguments.
+    /// 5. With c = 0 and r = m, the rows get back their numbers ([`Subdiagram::restore_rows`]), and
+    ///    `relax_dimensions`. With no removed row, the result is 2. Else `matrix_rank` of all the rows gives (r, c)
+    ///    again. If `r + c = m`,
+    ///    the result is 2. If the last `remove_dimensions` gave `false` and `r ≠ m`, the result is 0.
+    /// 6. The destructor of the jiggled collection resets the jiggled nodes. The collection of the slice is empty.
+    ///
+    /// # Panics
+    ///
+    /// For each other path: a large system, no row after a removal, a failed solve, a count that is not 0 or a rank
+    /// that is not m after the solve, a second level, and `globally_overconstrained`.
+    pub fn solve_constraints_with_rank(&mut self, s: &mut Subdiagram, check: bool, rank: i32, count: i32) -> i32 {
+        assert!(
+            s.n <= LARGE_SYSTEM_N_DOF_THRESHOLD,
+            "large_system_diagnostics of solve_constraints (0x766e70) is not in the slice"
+        );
+        // The rank and the count of the arguments go only into the paths that the asserts stop.
+        let _ = (rank, count);
+        self.jiggled_collection(s);
+        s.flag_450 = check && self.globals.options.get(OPTION_10330) == 2;
+        let (more, removed) = self.remove_dimensions(s, 0);
+        assert!(
+            s.m != 0,
+            "solve_constraints (0x766e70) with no row after remove_dimensions is not in the slice"
+        );
+        assert!(
+            self.solve_constraints(s, 0, true),
+            "solve_constraints (0x766e70) after a failed solve (LABEL_29, LABEL_144) is not in the slice"
+        );
+        let after = self.subdiagram_matrix_rank(s, false, 0);
+        assert!(
+            after.count == 0 && after.rank == s.m,
+            "LABEL_28 of solve_constraints (0x766e70) is not in the slice"
+        );
+        // LABEL_12.
+        s.restore_rows();
+        self.relax_dimensions(s);
+        if removed == 0 {
+            return 2;
+        }
+        let all = self.subdiagram_matrix_rank(s, false, 0);
+        let (rank, count) = (all.rank, all.count);
+        if rank + count == s.m {
+            return 2;
+        }
+        assert!(
+            !more,
+            "the second level of remove_dimensions (solve_constraints, 0x766e70) is not in the slice"
+        );
+        if s.m != rank || rank > s.n {
+            return 0;
+        }
+        assert!(
+            !(s.fixed_components == s.non_rigid && s.n <= rank + 2),
+            "globally_overconstrained (solve_constraints, 0x766e70) is not in the slice"
+        );
+        2
+    }
+
+    /// `DCubed_dcm2_num_solv_helpers::DCM2_jiggled_collection(subdiagram)` (0x760f30) for the slice. O(n + m).
+    ///
+    /// The collection jiggles the drag partner of each member (`jiggle_drag_partner`), each frozen fixed neighbour
+    /// (+140 = 1) that is a geometry, and the ends of each directed d node (slot 656) in a rigid set. Its destructor
+    /// (0x760b50) resets these nodes. The slice has no drag, no frozen neighbour, and no directed d node, thus the
+    /// collection is empty.
+    ///
+    /// # Panics
+    ///
+    /// For a member with a drag partner and for a frozen fixed neighbour.
+    pub fn jiggled_collection(&self, s: &Subdiagram) {
+        assert!(
+            s.g.iter().all(|r| self.drag_partner(r.node).is_none()),
+            "jiggle_drag_partner (0x760f30) of a member with a drag partner is not in the slice"
+        );
+        assert!(
+            s.fixed.iter().all(|r| self.g_nodes[r.node].fixed != FixedState::FROZEN),
+            "the jiggle of a frozen neighbour (DCM2_jiggled_collection, 0x760f30) is not in the slice"
+        );
+    }
+
+    /// `DCM2_subdiagram::remove_dimensions(level, &count)` (0x75f870): m becomes 0. Each row of the list +304, in
+    /// the order of the construction, that slot 624 keeps gets the next row numbers. Each other row gets −1, and the
+    /// count increases. s (+164) becomes max(m, n). O(m).
+    ///
+    /// The result is `true` if slot 624 with the level i + 1 keeps a removed row. Slot 624 of the two row classes is
+    /// `pre_solve_constraints_row` (0x6cfe80), which calls slot 632 ([`Self::solve_constraints_row`]) with no level.
+    /// Thus the result is `false`.
+    pub fn remove_dimensions(&self, s: &mut Subdiagram, level: i32) -> (bool, i32) {
+        let _ = level;
+        s.m = 0;
+        let mut removed = 0;
+        for row in &mut s.rows {
+            if self.solve_constraints_row(row) {
+                row.set_row_numbers_from(s.m);
+                s.m += i32::try_from(row.numbers.len()).unwrap_or(i32::MAX);
+            } else {
+                row.omit_row(-1);
+                removed += 1;
+            }
+        }
+        s.side = s.m.max(s.n);
+        (false, removed)
+    }
+
     /// `DCM2_subdiagram::solve_constraints(mode, check_occs)` (0x765850) for the mode 0. The result is 1 if the
     /// loop converged with the resolutions. O(iterations · (m·k + n³)).
     ///

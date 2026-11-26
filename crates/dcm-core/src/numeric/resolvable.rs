@@ -200,10 +200,9 @@ impl<F: Application> System<F> {
             !self.user_abort(false),
             "tidy_up_for_abort (resolvable, 0xaca400) is not in the slice"
         );
-        assert!(
-            rank.rank + rank.count == s.m,
-            "solve_constraints with the rank (resolvable, 0xaca400) comes with task N.4"
-        );
+        if rank.rank + rank.count != s.m {
+            return self.resolvable_after_solve(s, params, rank);
+        }
         assert!(
             !(s.fixed_components == 0 && s.flag_192 && rank.rank + rank.count + 2 >= s.n),
             "globally_overconstrained (resolvable, 0xaca400) is not in the slice"
@@ -220,6 +219,61 @@ impl<F: Application> System<F> {
         );
         self.check_derivatives(s);
         // LABEL_122, then LABEL_56 with a member.
+        self.resolvable_end(s)
+    }
+
+    /// The trial path of `resolvable` (0xaca400) after a rank r and a count c of `matrix_rank` with `r + c ≠ m`.
+    /// The result is the state (+196). O(m) and the cost of the solve.
+    ///
+    /// 1. With m = 1 the solve result v is 0. Else, with c ≠ 0 or "allow numerical occurrences" (manager globals
+    ///    +233), v is [`Self::solve_constraints_with_rank`] with the parameter byte 0. Else v is 0.
+    /// 2. The abort test of the application (option 10040). The mode 5 (+132) writes the sticky abort flag, and that
+    ///    mode sets "use best code", which `resolvable` stops at.
+    /// 3. For v = 0: `re_init` of the row dependence (+200), `matrix_rank(+200, null, null, false, 0)`, and
+    ///    `n_independent`. If m is more than the count k of independent rows, k > 0, and the bytes +375 and +374 are
+    ///    set, `store_part_od_set` decides the state 2.
+    /// 4. LABEL_118: the state is 0, thus LABEL_119. Without the parameter byte 3, LABEL_120 and LABEL_121:
+    ///    [`Self::check_derivatives`], then LABEL_122 and [`Self::resolvable_end`].
+    ///
+    /// The calls 2 and 3 of `o4_tangent_circles` take this path with v = 0. In the call 2 the byte +375 is clear,
+    /// thus the row dependence decides nothing.
+    ///
+    /// # Panics
+    ///
+    /// For the results 2 and 3 of the solve, for the abort, for the row dependence with the bytes +375 and +374
+    /// set, and for the parameter byte 3 (`start_point_singularity_analysis`).
+    pub fn resolvable_after_solve(
+        &mut self,
+        s: &mut Subdiagram,
+        params: &SubResolvabilityParameters,
+        rank: dcm_matrix::MatrixRank,
+    ) -> i32 {
+        let solved = if s.m == 1 {
+            0
+        } else if rank.count != 0 || self.globals.allow_num_occ {
+            self.solve_constraints_with_rank(s, params.0[0], rank.rank, rank.count)
+        } else {
+            0
+        };
+        assert!(
+            !self.user_abort(false),
+            "tidy_up_for_abort after the solve (resolvable, 0xaca400) is not in the slice"
+        );
+        assert!(
+            solved == 0,
+            "the result {solved} of solve_constraints (resolvable, 0xaca400) is not in the slice"
+        );
+        assert!(
+            !(s.params_375 && s.params_374),
+            "the row dependence and store_part_od_set (resolvable, 0xaca400) come with task N.3"
+        );
+        // LABEL_118: the state is 0, thus LABEL_119.
+        assert!(
+            !params.0[3],
+            "start_point_singularity_analysis (resolvable, 0xaca400) is not in the slice"
+        );
+        // LABEL_120: the state is not 2, thus LABEL_121.
+        self.check_derivatives(s);
         self.resolvable_end(s)
     }
 
@@ -774,6 +828,47 @@ mod tests {
             assert_eq!(t.offset_1.to_bits(), jiggled, "{anti_coi}");
             assert_eq!(s.data(r11).value.to_bits(), 1.0_f64.to_bits());
         }
+    }
+
+    /// The outer solve of the calls 2 and 3 (`solve_constraints(check, 1, 0)` and `(check, 3, 0)`, 0xacabe6) gives
+    /// 0, as on the original. `remove_dimensions` removes the radius row, the solve converges, and the rank of all
+    /// the rows is less than m. The rows get back their numbers.
+    #[test]
+    fn the_outer_solve_of_the_circle_gives_0() {
+        for (anti_coi, n, m, rank) in [(true, 1, 2, 1), (false, 3, 4, 3)] {
+            let (mut s, mut sub, _) = crate::numeric::subdiagram::tests::circle_2_alone();
+            sub.params_374 = !anti_coi;
+            assert!(s.process_for_resolve(&mut sub, anti_coi));
+            assert_eq!((sub.n, sub.m), (n, m));
+            assert!(s.jiggle_and_restart(&mut sub, 1.0, false));
+            let numbers: Vec<Vec<i32>> = sub.rows.iter().map(|r| r.numbers.clone()).collect();
+            assert_eq!(s.remove_dimensions(&mut sub, 0), (false, 1));
+            assert_eq!(sub.m, m - 1);
+            sub.restore_rows();
+            assert_eq!(sub.rows.iter().map(|r| r.numbers.clone()).collect::<Vec<_>>(), numbers);
+            assert_eq!(s.solve_constraints_with_rank(&mut sub, !anti_coi, rank, 0), 0);
+            assert_eq!((sub.m, sub.side), (m, m.max(n)));
+            assert!(!sub.flag_450);
+        }
+    }
+
+    /// The call 2 of `o4_tangent_circles` (the parameters 00 01 00 00 01 01 01) through the full trial path: the
+    /// state stays 0, m goes to the counter, and the end resets the transform of the circle.
+    #[test]
+    fn the_call_2_of_the_tangent_circles_gives_0() {
+        let (mut s, mut sub, _) = crate::numeric::subdiagram::tests::circle_2_alone();
+        let mut params = SubResolvabilityParameters([false, true, false, false, true, true, true]);
+        let mut estimate = f64::NAN;
+        assert_eq!(
+            s.subdiagram_resolvable(&mut sub, &mut params, false, Some(&mut estimate)),
+            0
+        );
+        assert!(estimate.is_nan());
+        assert_eq!((sub.n, sub.m, sub.state, s.trial_rows), (1, 2, 0, 2));
+        let k = s.globals.apply_state.slot();
+        let mut identity = s.geometry(sub.g[0].node).slots.slots[k];
+        identity.set_identity();
+        assert_eq!(s.geometry(sub.g[0].node).slots.slots[k], identity);
     }
 
     /// A subdiagram with no member gives 0 and clears the diagnostic mode.

@@ -257,6 +257,9 @@ pub struct Subdiagram {
     pub flag_363: bool,
     /// The byte +369: the pass setup of `compute` writes `f7 == 0` there
     pub flag_369: bool,
+    /// The byte +450: `solve_constraints(check, rank, count)` (0x766e70) writes `check` there, or with `check` the
+    /// test that option 10330 is 2
+    pub flag_450: bool,
 }
 
 impl Subdiagram {
@@ -304,6 +307,7 @@ impl Subdiagram {
             flag_371: false,
             flag_363: false,
             flag_369: false,
+            flag_450: false,
         }
     }
 
