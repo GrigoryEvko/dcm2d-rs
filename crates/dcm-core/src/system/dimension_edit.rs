@@ -103,11 +103,11 @@ impl<F: Application> System<F> {
         let allowed = allowed_two(
             kind,
             &Facts {
-                geometry: &self.g_nodes[g1].geometry,
+                geometry: self.geometry(g1),
                 node: g1,
             },
             &Facts {
-                geometry: &self.g_nodes[g2].geometry,
+                geometry: self.geometry(g2),
                 node: g2,
             },
         );
@@ -162,7 +162,7 @@ impl<F: Application> System<F> {
         kind: ConstraintKind,
     ) -> Id<DNode> {
         let code = self.encode_help_points(ad, kind, g1, g2);
-        let kinds = (self.g_nodes[g1].geometry.kind, self.g_nodes[g2].geometry.kind);
+        let kinds = (self.geometry(g1).kind, self.geometry(g2).kind);
         let mut data = DimensionData::new(kind, true, 0.0, 0, None, Some(kinds));
         data.help_points = [code & 1 != 0, code & 2 != 0];
         self.globals.node_counter = self.globals.node_counter.wrapping_add(1);
@@ -226,7 +226,7 @@ impl<F: Application> System<F> {
     /// For an end that needs a parameter (task B.3), and for the types 13, 19 to 22, 36, 49 to 59, and 25
     /// (tasks B.3 and B.4).
     fn encode_help_points(&mut self, ad: AppPtr, kind: ConstraintKind, g1: Id<GNode>, g2: Id<GNode>) -> u8 {
-        let (k1, k2) = (self.g_nodes[g1].geometry.kind, self.g_nodes[g2].geometry.kind);
+        let (k1, k2) = (self.geometry(g1).kind, self.geometry(g2).kind);
         match kind.0 {
             0 | 6 | 7 | 18 | 38 => {}
             13 | 19..=22 | 25 | 36 | 49..=59 => {
@@ -239,7 +239,7 @@ impl<F: Application> System<F> {
             return 0;
         }
         let end = |g: Id<GNode>| -> u8 {
-            let geometry = &self.g_nodes[g].geometry;
+            let geometry = self.geometry(g);
             let t = u32::try_from(geometry.kind.0).unwrap_or(u32::MAX);
             assert!(
                 !(t <= 21 && PARAMETER_TYPES & (1 << t) != 0) && (geometry.kind.0 & !16) != 3,
@@ -318,11 +318,11 @@ impl<F: Application> System<F> {
         let rows = n_constraints(
             self.d_nodes[d].kind,
             &Facts {
-                geometry: &self.g_nodes[g1].geometry,
+                geometry: self.geometry(g1),
                 node: g1,
             },
             &Facts {
-                geometry: &self.g_nodes[g2].geometry,
+                geometry: self.geometry(g2),
                 node: g2,
             },
         );
@@ -333,8 +333,8 @@ impl<F: Application> System<F> {
     fn end_kinds(&self, d: Id<DNode>) -> (GeometryKind, GeometryKind) {
         let [h1, h2] = self.d_nodes[d].bonds;
         (
-            self.g_nodes[self.bonds[h1].g_node].geometry.kind,
-            self.g_nodes[self.bonds[h2].g_node].geometry.kind,
+            self.geometry(self.bonds[h1].g_node).kind,
+            self.geometry(self.bonds[h2].g_node).kind,
         )
     }
 
@@ -549,7 +549,7 @@ impl<F: Application> System<F> {
         }
         let [h1, h2] = self.d_nodes[d].bonds;
         let (g1, g2) = (self.bonds[h1].g_node, self.bonds[h2].g_node);
-        let (k1, k2) = (self.g_nodes[g1].geometry.kind, self.g_nodes[g2].geometry.kind);
+        let (k1, k2) = (self.geometry(g1).kind, self.geometry(g2).kind);
         let options = &self.globals.options;
         let circle = options.flag(1_038_100) || options.flag(1_000_560);
         let help = self.d_nodes[d].data.help_points;
@@ -560,7 +560,7 @@ impl<F: Application> System<F> {
         if !want.0 && !want.1 {
             return;
         }
-        let (a1, a2) = (self.g_nodes[g1].geometry.app, self.g_nodes[g2].geometry.app);
+        let (a1, a2) = (self.geometry(g1).app, self.geometry(g2).app);
         let (r1, r2) = self.app.dimension_half_space(ad, a1, a2, want);
         let data = &mut self.d_nodes[d].data;
         if want.0 {
@@ -617,11 +617,11 @@ impl<F: Application> System<F> {
         }
         let [h1, h2] = self.d_nodes[d].bonds;
         let (g1, g2) = (self.bonds[h1].g_node, self.bonds[h2].g_node);
-        let (k1, k2) = (self.g_nodes[g1].geometry.kind, self.g_nodes[g2].geometry.kind);
+        let (k1, k2) = (self.geometry(g1).kind, self.geometry(g2).kind);
         if k1 == GeometryKind::LINE && k2 == GeometryKind::LINE {
             return;
         }
-        let ok_for_fixed_al_tan = |g: Id<GNode>| self.g_nodes[g].geometry.type_bit & FIXED_TANGENT_TYPES != 0;
+        let ok_for_fixed_al_tan = |g: Id<GNode>| self.geometry(g).type_bit & FIXED_TANGENT_TYPES != 0;
         if !ok_for_fixed_al_tan(g1) || !ok_for_fixed_al_tan(g2) {
             return;
         }

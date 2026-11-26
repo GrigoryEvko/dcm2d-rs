@@ -249,14 +249,14 @@ impl<F: Application> System<F> {
             let node = &mut self.g_nodes[g];
             node.number = counter;
             counter += 1;
-            let bits = node.geometry.type_bit;
+            let bits = self.geometries[node.geometry].type_bit;
             assert!(
                 bits & SET_TYPES == 0,
                 "the set members of add_identicals come with task B.5"
             );
             let is_fixed = node.fixed == FixedState::FIXED;
             assert!(
-                !(is_fixed && (bits & NOT_GEOMETRY_TYPES != 0 || node.geometry.kind.0 == 26)),
+                !(is_fixed && (bits & NOT_GEOMETRY_TYPES != 0 || self.geometries[node.geometry].kind.0 == 26)),
                 "a fixed node that is not a geometry needs slot 267 of add_identicals (0x259530): not ported"
             );
             // No drag: `being_dragged_directly` is false, and `use_t_nodes` is false.
@@ -304,7 +304,7 @@ impl<F: Application> System<F> {
         let r = &self.globals.resolutions;
         for (i, &a) in fixed.iter().enumerate() {
             for &b in &fixed[i + 1..] {
-                let (ga, gb) = (&self.g_nodes[a].geometry, &self.g_nodes[b].geometry);
+                let (ga, gb) = (self.geometry(a), self.geometry(b));
                 let (Some(x), Some(y)) = (ga.cached, gb.cached) else {
                     panic!("a fixed geometry with no cached value in partition() is not ported: task K.3");
                 };
@@ -321,7 +321,7 @@ impl<F: Application> System<F> {
         let q = &self.partitions[self.main];
         let fixed_line = nodes_of(&self.g_nodes, &self.g_lists, q.unknown).into_iter().any(|g| {
             let node = &self.g_nodes[g];
-            node.fixed == FixedState::FIXED && node.geometry.kind == GeometryKind::LINE
+            node.fixed == FixedState::FIXED && self.geometries[node.geometry].kind == GeometryKind::LINE
         });
         let symmetric = nodes_of(&self.d_nodes, &self.d_lists, q.dimensions)
             .into_iter()
@@ -438,7 +438,7 @@ impl<F: Application> System<F> {
     /// and with no bond to a d node of type 15 or 24. O(bonds).
     fn is_split_node(&self, g: Id<GNode>) -> bool {
         let node = &self.g_nodes[g];
-        node.geometry.kind == GeometryKind::LINE
+        self.geometries[node.geometry].kind == GeometryKind::LINE
             && node.fixed == FixedState::FIXED
             && nodes_of(&self.bonds, &self.bond_lists, node.bonds)
                 .into_iter()

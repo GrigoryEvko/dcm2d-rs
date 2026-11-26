@@ -500,7 +500,7 @@ fn line_computes(
         .run_with(&s, |system| {
             let g = port_g_node(system, id).expect("the g node of the port");
             for (k, value) in slots {
-                system.g_nodes[g].geometry.slots.slots[*k] = to_core(value);
+                system.geometry_mut(g).slots.slots[*k] = to_core(value);
             }
             system.globals.apply_state = ApplyState(4);
             let r = system.globals.resolutions;
@@ -510,7 +510,7 @@ fn line_computes(
                 epsilon: r.relative,
                 renorm: false,
             };
-            let geometry = &system.g_nodes[g].geometry;
+            let geometry = system.geometry(g);
             let bond = BondGeometry {
                 kind: geometry.kind,
                 value: geometry.cached.expect("a cached value"),
@@ -609,7 +609,7 @@ fn path_b_steps(
         .run_with(&s, |system| {
             let g = port_g_node(system, id).expect("the g node of the port");
             for (k, value) in slots {
-                system.g_nodes[g].geometry.slots.slots[*k] = to_core(value);
+                system.geometry_mut(g).slots.slots[*k] = to_core(value);
             }
             let p = system.partition_of(g);
             assert!(system.prepare(p, 6, false), "prepare of the port");

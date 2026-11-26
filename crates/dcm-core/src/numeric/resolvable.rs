@@ -91,8 +91,7 @@ impl<F: Application> System<F> {
         self.store_transform_substitutions(s);
         // Slot 1808 (`set_set_status`) of each member of the types 7 to 9.
         assert!(
-            s.g.iter()
-                .all(|r| !(7..=9).contains(&self.g_nodes[r.node].geometry.kind.0)),
+            s.g.iter().all(|r| !(7..=9).contains(&self.geometry(r.node).kind.0)),
             "set_set_status of a member (resolvable, 0xaca400) is not in the slice"
         );
         if s.g.iter().any(|r| self.numerically_singular(r.node, s)) {
@@ -122,9 +121,7 @@ impl<F: Application> System<F> {
     /// For a fixed neighbour of the types 4 to 6, which the slice does not have.
     pub fn regenerate_required_parametrics(&self, s: &Subdiagram) {
         assert!(
-            s.fixed
-                .iter()
-                .all(|r| !(4..=6).contains(&self.g_nodes[r.node].geometry.kind.0)),
+            s.fixed.iter().all(|r| !(4..=6).contains(&self.geometry(r.node).kind.0)),
             "regenerate_required_parametrics (0xab8ec0) of a regenerated parametric is not in the slice"
         );
     }
@@ -155,7 +152,7 @@ impl<F: Application> System<F> {
             return true;
         }
         assert!(
-            self.g_nodes[g].geometry.kind != ELLIPSE,
+            self.geometry(g).kind != ELLIPSE,
             "numerically_singular (0x5e69d0) of an ellipse is not in the slice"
         );
         false
@@ -171,9 +168,7 @@ impl<F: Application> System<F> {
     pub fn move_help_points(&self, s: &Subdiagram, flag: bool) -> bool {
         let _ = flag;
         assert!(
-            s.g.iter()
-                .chain(&s.fixed)
-                .all(|r| self.g_nodes[r.node].geometry.kind.0 != 4),
+            s.g.iter().chain(&s.fixed).all(|r| self.geometry(r.node).kind.0 != 4),
             "move_help_points (0x75bbc0) of a geometry of the type 4 is not in the slice"
         );
         false
@@ -256,12 +251,12 @@ impl<F: Application> System<F> {
             );
             if kind == ConstraintKind::COINCIDENT {
                 assert!(
-                    self.d_ends(d).iter().all(|&g| self.g_nodes[g].geometry.kind != TYPE_12),
+                    self.d_ends(d).iter().all(|&g| self.geometry(g).kind != TYPE_12),
                     "has_non_rigid_rnode (0xab3f80) of not_resolvable (0xab9bb0) is not in the slice"
                 );
             }
         }
-        if s.g.len() == 1 && self.g_nodes[s.g[0].node].geometry.type_bit & SET_TYPE_BITS != 0 && s.v.is_empty() {
+        if s.g.len() == 1 && self.geometry(s.g[0].node).type_bit & SET_TYPE_BITS != 0 && s.v.is_empty() {
             return true;
         }
         assert!(
@@ -278,8 +273,7 @@ impl<F: Application> System<F> {
             );
         }
         assert!(
-            s.g.iter()
-                .all(|r| !(4..=6).contains(&self.g_nodes[r.node].geometry.kind.0)),
+            s.g.iter().all(|r| !(4..=6).contains(&self.geometry(r.node).kind.0)),
             "regenerated_parametric_not_resolvable (0xaa8d60) is not in the slice"
         );
         false
@@ -296,7 +290,7 @@ impl<F: Application> System<F> {
     /// `alias()` (slot 24, 0x5b03c0) is 3. `alias` gives 0 for the types 2 and 12, 3 for the types 4 to 6 and 18 to
     /// 21, and the type for the other types. O(1).
     fn an_alias_parametric(&self, g: Id<GNode>) -> bool {
-        let geometry = &self.g_nodes[g].geometry;
+        let geometry = self.geometry(g);
         let alias = match geometry.kind.0 {
             2 | 12 => 0,
             4..=6 | 18..=21 => 3,
@@ -345,8 +339,8 @@ mod tests {
     fn the_alias_of_a_parametric_type_is_3() {
         let (mut s, [_, l2, ..], _) = free_angle_lines();
         assert!(!s.an_alias_parametric(l2));
-        s.g_nodes[l2].geometry.kind = GeometryKind(5);
-        s.g_nodes[l2].geometry.type_bit = 0;
+        s.geometry_mut(l2).kind = GeometryKind(5);
+        s.geometry_mut(l2).type_bit = 0;
         assert!(s.an_alias_parametric(l2));
     }
 
@@ -403,7 +397,7 @@ mod tests {
         let mut sub = Subdiagram::new(l2, false);
         s.collect_members(&mut sub);
         s.regenerate_required_parametrics(&sub);
-        s.g_nodes[l1].geometry.kind = GeometryKind(5);
+        s.geometry_mut(l1).kind = GeometryKind(5);
         s.regenerate_required_parametrics(&sub);
     }
 
@@ -413,7 +407,7 @@ mod tests {
         let (mut s, [_, l2, p3, _], _) = free_angle_lines();
         let mut sub = Subdiagram::new(l2, false);
         s.collect_members(&mut sub);
-        s.g_nodes[p3].geometry.kind = GeometryKind(4);
+        s.geometry_mut(p3).kind = GeometryKind(4);
         let _ = s.move_help_points(&sub, true);
     }
 

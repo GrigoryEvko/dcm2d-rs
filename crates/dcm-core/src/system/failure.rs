@@ -137,7 +137,7 @@ impl<F: Application> System<F> {
     ) -> bool {
         flagged.insert(g);
         let node = &self.g_nodes[g];
-        if node.geometry.kind.0 != TYPE_15 && !first && self.successfully_computed(g) {
+        if self.geometries[node.geometry].kind.0 != TYPE_15 && !first && self.successfully_computed(g) {
             supports.push(g);
             return true;
         }

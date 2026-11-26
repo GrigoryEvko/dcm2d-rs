@@ -51,8 +51,6 @@ const ALWAYS_HIT_FLAG: u32 = 0x2000;
 const RESOLVABLE_SET_BOND: u32 = 1;
 /// The type bits of the sets (types 7 thru 10) in `DCM2_d_node::internal_to_set` (0x404ad0).
 const SET_TYPE_BITS: u32 = 0x0400_0380;
-/// Bit 3 of the g node flag word +492, which `unmovable` (0x5e6530) reads.
-const UNMOVABLE_IF_FIXED: u32 = 8;
 /// The constraint type 25 (`CURVE_LENGTH`): a d node of this type with its two ends on one g node has a solve object.
 const CURVE_LENGTH: i32 = 25;
 
@@ -348,7 +346,7 @@ impl<F: Application> System<F> {
             return;
         }
         assert!(
-            !self.g_nodes[g].geometry.is_not_geometry(),
+            !self.geometry(g).is_not_geometry(),
             "DCM2_g_node_data::all_connected (0x5df9b0) of a node that is not a geometry comes with task B.5"
         );
         walk.marked.insert(g);
@@ -402,7 +400,7 @@ impl<F: Application> System<F> {
     fn internal_to_set(&self, d: Id<DNode>) -> bool {
         let [h1, h2] = self.d_nodes[d].bonds;
         let g = self.bonds[h1].g_node;
-        self.g_nodes[g].geometry.type_bit & SET_TYPE_BITS != 0 && g == self.bonds[h2].g_node
+        self.geometry(g).type_bit & SET_TYPE_BITS != 0 && g == self.bonds[h2].g_node
     }
 
     /// `DCM2_g_node_data::all_con_hr(search)` (0x5df600): the radius bonds of `g`. O(r).
@@ -461,7 +459,7 @@ impl<F: Application> System<F> {
                 }
             }
             Hits::ResetTransforms(flag) => {
-                if flag.contains(&g) && !self.unmovable_in_list(g) {
+                if flag.contains(&g) && !self.unmovable(g) {
                     self.reset_geometry_transform(g);
                 }
             }
@@ -516,7 +514,7 @@ impl<F: Application> System<F> {
     /// 3. `DCM2_v_node::set_not_changed` (0xb86470: slot 30 with 10) on the r node of each of the first n radius
     ///    bonds (+176), with n the active count (+16).
     fn set_not_changed(&mut self, g: Id<GNode>, reset: bool) {
-        if reset && !self.unmovable_in_list(g) {
+        if reset && !self.unmovable(g) {
             self.reset_geometry_transform(g);
         }
         self.set_worse_g_status(g, NOT_CHANGED);
@@ -531,23 +529,6 @@ impl<F: Application> System<F> {
         {
             let r = self.radius_bonds[h].r_node;
             self.set_worse_r_status(r, NOT_CHANGED);
-        }
-    }
-
-    /// `DCM2_g_node::unmovable(null)` (slot 94, 0x5e6530) of a node in a partition list. O(1).
-    ///
-    /// The slots 7 (`owning_set`) and 10 of a partition list give a null value, thus the set steps do not occur. With
-    /// bit 3 of +492, the result is slot 87 (`contains_fixed`, 0x5e5a30): the node is fixed. Without that bit, the
-    /// result is `true` for a node that is not free (+140 is not 2).
-    ///
-    /// TODO(task K.2): `numeric::seek` has `System::unmovable` for the same slot, with no test of bit 3 of +492.
-    /// Compare the two readings in the disassembly of 0x5e6530, and keep one function.
-    fn unmovable_in_list(&self, g: Id<GNode>) -> bool {
-        let node = &self.g_nodes[g];
-        if node.flags_492 & UNMOVABLE_IF_FIXED != 0 {
-            node.fixed == FixedState::FIXED
-        } else {
-            node.fixed != FixedState::FREE
         }
     }
 
@@ -569,7 +550,7 @@ impl<F: Application> System<F> {
         let state = self.globals.apply_state;
         let epsilon = self.globals.resolutions.relative;
         let undone = self.globals.prepare_undone;
-        let geometry = &mut self.g_nodes[g].geometry;
+        let geometry = self.geometry_mut(g);
         if geometry.is_not_geometry() {
             return;
         }
@@ -797,7 +778,7 @@ impl<F: Application> System<F> {
         }
         match self.constrained_to(a, b) {
             Some(d) => (!self.a_variable_circle(a) && !self.a_variable_circle(b), Some(d)),
-            None => (self.unmovable_in_list(a) && self.unmovable_in_list(b), None),
+            None => (self.unmovable(a) && self.unmovable(b), None),
         }
     }
 }
@@ -811,6 +792,7 @@ mod tests {
     use super::*;
     use crate::model::transform::Transform2d;
     use crate::model::view::ApplyState;
+    use crate::system::nodes::UNMOVABLE_IF_FIXED;
     use crate::system::test_app::{Shape, TestApp};
 
     /// The model of `k2_not_consistent` in the state 4: the fixed points 1 (0, 0) and 2 (3, 4), the free point 3 with a
@@ -978,28 +960,28 @@ mod tests {
         s.app.dimensions.insert(20, (DType::Radius, 1.0));
         let r = s.add_r(AppPtr::from_addr(20), c).expect("a radius");
         unknown_statuses(&mut s);
-        s.g_nodes[c].geometry.slots.slots[0] = translation(1.0, 1.0);
+        s.geometry_mut(c).slots.slots[0] = translation(1.0, 1.0);
         s.set_not_changed(c, true);
         assert_eq!((s.s_status(c), s.r_nodes[r].s_status[0]), (10, 10));
         // The state 4 with an identity slot 1: slot 0 becomes the inverse of the identity.
-        assert_eq!(s.g_nodes[c].geometry.slots.slots[0], Transform2d::IDENTITY);
+        assert_eq!(s.geometry(c).slots.slots[0], Transform2d::IDENTITY);
         // Without `reset`, the transform does not change.
-        s.g_nodes[p3].geometry.slots.slots[0] = translation(1.0, 1.0);
+        s.geometry_mut(p3).slots.slots[0] = translation(1.0, 1.0);
         s.set_not_changed(p3, false);
-        assert_eq!(s.g_nodes[p3].geometry.slots.slots[0], translation(1.0, 1.0));
+        assert_eq!(s.geometry(p3).slots.slots[0], translation(1.0, 1.0));
     }
 
     #[test]
     fn unmovable_reads_the_fixed_state_and_bit_3_of_the_flag_word_492() {
         let (mut s, [p1, _, p3, _], _) = model();
-        assert!(s.unmovable_in_list(p1));
-        assert!(!s.unmovable_in_list(p3));
+        assert!(s.unmovable(p1));
+        assert!(!s.unmovable(p3));
         s.g_nodes[p3].fixed = FixedState::FROZEN;
-        assert!(s.unmovable_in_list(p3));
+        assert!(s.unmovable(p3));
         s.g_nodes[p3].flags_492 |= UNMOVABLE_IF_FIXED;
-        assert!(!s.unmovable_in_list(p3));
+        assert!(!s.unmovable(p3));
         s.g_nodes[p1].flags_492 |= UNMOVABLE_IF_FIXED;
-        assert!(s.unmovable_in_list(p1));
+        assert!(s.unmovable(p1));
     }
 
     #[test]
@@ -1009,28 +991,24 @@ mod tests {
         let (a, b) = (translation(1.0, 2.0), translation(7.0, 7.0));
         for (state, slot) in [(4, 0), (5, 2), (8, 3), (13, 2)] {
             s.globals.apply_state = ApplyState(state);
-            s.g_nodes[p3].geometry.slots.slots = [b, a, b, b, b];
+            s.geometry_mut(p3).slots.slots = [b, a, b, b, b];
             s.reset_geometry_transform(p3);
-            let slots = s.g_nodes[p3].geometry.slots.slots;
+            let slots = s.geometry_mut(p3).slots.slots;
             assert_eq!(slots[slot], a.inverse(e), "state {state}");
             assert_eq!(slots[slot].translation(), Vec2::new(-1.0, -2.0), "state {state}");
         }
         for (state, slot) in [(0, 0), (1, 0), (2, 2), (3, 1), (7, 3), (10, 3), (11, 4), (14, 0)] {
             s.globals.apply_state = ApplyState(state);
-            s.g_nodes[p3].geometry.slots.slots = [b, a, b, b, b];
+            s.geometry_mut(p3).slots.slots = [b, a, b, b, b];
             s.reset_geometry_transform(p3);
-            assert_eq!(
-                s.g_nodes[p3].geometry.slots.slots[slot],
-                Transform2d::IDENTITY,
-                "state {state}"
-            );
+            assert_eq!(s.geometry(p3).slots.slots[slot], Transform2d::IDENTITY, "state {state}");
         }
         // The g2 byte +136 gives the identity also in the state 4.
         s.globals.apply_state = ApplyState(4);
         s.globals.prepare_undone = true;
-        s.g_nodes[p3].geometry.slots.slots = [b, a, b, b, b];
+        s.geometry_mut(p3).slots.slots = [b, a, b, b, b];
         s.reset_geometry_transform(p3);
-        assert_eq!(s.g_nodes[p3].geometry.slots.slots[0], Transform2d::IDENTITY);
+        assert_eq!(s.geometry(p3).slots.slots[0], Transform2d::IDENTITY);
     }
 
     #[test]
@@ -1039,21 +1017,21 @@ mod tests {
         s.g_nodes[p2].fixed = FixedState::FREE;
         let (a, b) = (translation(1.0, 2.0), translation(7.0, 7.0));
         for g in [p1, p2, p3, p4] {
-            s.g_nodes[g].geometry.slots.slots = [b, a, b, b, b];
+            s.geometry_mut(g).slots.slots = [b, a, b, b, b];
         }
         s.g_nodes[p4].fixed = FixedState::FREE;
         let flag = FlaggedNodes::from([p1, p3, p4]);
         s.reset_not_changed_transforms(p3, &flag);
         let e = s.globals.resolutions.relative;
-        let slot_0 = |s: &System<TestApp>, g: Id<GNode>| s.g_nodes[g].geometry.slots.slots[0];
+        let slot_0 = |s: &System<TestApp>, g: Id<GNode>| s.geometry(g).slots.slots[0];
         // Point 3: in the flag and movable.
         assert_eq!(slot_0(&s, p3), a.inverse(e));
         // Point 1: in the flag, but fixed. Point 2: in the walk, but not in the flag. Point 4: in the flag, but the
         // fixed point 1 stops the walk before it.
         assert_eq!([p1, p2, p4].map(|g| slot_0(&s, g)), [b, b, b]);
         // The read of the state 4 (slot 0 ∘ slot 1) of point 3 is the identity.
-        let read = s.g_nodes[p3]
-            .geometry
+        let read = s
+            .geometry(p3)
             .slots
             .read(ApplyState(4), s.globals.resolutions.angular, e);
         assert_eq!(read.translation(), Vec2::new(0.0, 0.0));

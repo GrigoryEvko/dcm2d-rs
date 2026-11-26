@@ -93,7 +93,7 @@ impl<F: Application> System<F> {
         let p = self.main;
         let caching = self.globals.options.flag(CACHEING);
         let bonds = self.bond_lists.insert(NodeList::new());
-        let node = self.g_nodes.insert(GNode::new(Geometry::new(kind, ag, caching), bonds));
+        let node = self.insert_g_node(Geometry::new(kind, ag, caching), bonds);
         let unknown = self.partitions[p].unknown;
         move_to_list(&mut self.g_nodes, &mut self.g_lists, node, Some(unknown), None);
         self.set_creation_number(node);
@@ -110,11 +110,11 @@ impl<F: Application> System<F> {
     /// `DCM2_g_node::set_creation_number` (0x5e46c0): a geometry node gets the next number of manager +36. A
     /// node that is not a geometry gets no number (a variable node comes with task B.2).
     fn set_creation_number(&mut self, node: Id<GNode>) {
-        if self.g_nodes[node].geometry.is_not_geometry() {
+        if self.geometry(node).is_not_geometry() {
             return;
         }
         self.globals.geometry_counter = self.globals.geometry_counter.wrapping_add(1);
-        self.g_nodes[node].geometry.creation_number = self.globals.geometry_counter;
+        self.geometry_mut(node).creation_number = self.globals.geometry_counter;
     }
 
     /// The refresh of one g node: `DCM2_g_node::update_cache(true, true, all, opts)` (0x5e41e0) for an
@@ -124,12 +124,13 @@ impl<F: Application> System<F> {
     /// bias of a free geometry asks the application (`g_transform_bias`). The node data refresh (slot 39) and
     /// slot 320 have no effect.
     pub(crate) fn update_g_cache(&mut self, node: Id<GNode>, all: bool, opts: u32) {
-        if self.g_nodes[node].geometry.is_not_geometry() {
+        if self.geometry(node).is_not_geometry() {
             return;
         }
         // `can_update` (0x63b2e0): the optimal strategy of the cache optimiser updates each creation number once.
+        let creation_number = self.geometry(node).creation_number;
         if let Some(seen) = &mut self.cache_optimiser
-            && !seen.insert(self.g_nodes[node].geometry.creation_number)
+            && !seen.insert(creation_number)
         {
             return;
         }
@@ -159,7 +160,7 @@ impl<F: Application> System<F> {
     /// - A circle (0x5b88f0): `circle_center`, then `circle_radius`. With `all`, the bits 1 to 3 of +372 clear
     ///   first, also for an internal circle.
     pub(crate) fn read_geometry(&mut self, node: Id<GNode>, all: bool) {
-        let geometry = &mut self.g_nodes[node].geometry;
+        let geometry = self.geometry_mut(node);
         if all && matches!(geometry.cached, Some(GeometryValue::Circle { .. })) {
             geometry.flags_372 &= 0xFFFF_FFF1;
         }
@@ -183,7 +184,7 @@ impl<F: Application> System<F> {
             }
             None => return,
         };
-        self.g_nodes[node].geometry.cached = Some(value);
+        self.geometry_mut(node).cached = Some(value);
     }
 
     /// `DCM2_resolving_bias::update_cache` (0x8fc1f0): the bias record {kind, weight} of a node (g node +520).
@@ -195,13 +196,13 @@ impl<F: Application> System<F> {
     fn update_resolving_bias(&mut self, node: Id<GNode>) {
         let g = &self.g_nodes[node];
         // `should_update_resolving_bias` for an application geometry of the slice: not fixed and not internal.
-        if g.fixed == FixedState::FIXED || g.geometry.internal {
+        if g.fixed == FixedState::FIXED || self.geometries[g.geometry].internal {
             if let Some(record) = &mut self.g_nodes[node].bias {
                 *record = (1, 0.0);
             }
             return;
         }
-        let ag = g.geometry.app;
+        let ag = self.geometries[g.geometry].app;
         let (kind, weight): (ffi::DCM_transform_bias, f64) = self.app.g_transform_bias(ag);
         let record = &mut self.g_nodes[node].bias;
         match kind.0 {
@@ -284,7 +285,7 @@ impl<F: Application> System<F> {
     /// on the repartition stack. The partition always resets first. Then the node sends `g_status` and
     /// `new_underdefined_status` on a change.
     pub fn fix(&mut self, node: Id<GNode>) {
-        let kind = self.g_nodes[node].geometry.kind.0;
+        let kind = self.geometry(node).kind.0;
         if matches!(kind, 16 | 17 | 25) {
             return;
         }
@@ -325,7 +326,7 @@ impl<F: Application> System<F> {
         g.status = after;
         let (old_status, new_status) = (g.previous_status[1], g.status);
         let (old_under, new_under) = (g.previous_underdefined[1], g.underdefined);
-        let ag = g.geometry.app;
+        let ag = self.geometries[g.geometry].app;
         self.change_status(old_status, new_status, ag);
         self.change_underdefined_status(old_under, new_under, ag);
         let g = &mut self.g_nodes[node];
@@ -389,14 +390,14 @@ mod tests {
             ]
         );
         assert_eq!(
-            s.g_nodes[ids[1]].geometry.cached,
+            s.geometry(ids[1]).cached,
             Some(GeometryValue::Line {
                 point: Vec2::new(1.0, 1.0),
                 direction: Vec2::new(0.0, 1.0)
             })
         );
         // The creation numbers start at 1, and the list holds the last node first.
-        let numbers: Vec<i32> = ids.iter().map(|&g| s.g_nodes[g].geometry.creation_number).collect();
+        let numbers: Vec<i32> = ids.iter().map(|&g| s.geometry(g).creation_number).collect();
         assert_eq!(numbers, [1, 2, 3]);
         let unknown = s.partitions[s.main].unknown;
         assert_eq!(
@@ -410,11 +411,11 @@ mod tests {
     fn the_full_circle_refresh_clears_the_cached_inversion_answer() {
         let mut s = system(&[(3, Shape::Circle([5.0, 5.0], 1.5))]);
         let c = s.add_g(AppPtr::from_addr(3)).expect("a circle");
-        s.g_nodes[c].geometry.flags_372 = 0x1F;
+        s.geometry_mut(c).flags_372 = 0x1F;
         s.update_g_cache(c, false, 0);
-        assert_eq!(s.g_nodes[c].geometry.flags_372, 0x1F);
+        assert_eq!(s.geometry(c).flags_372, 0x1F);
         s.update_g_cache(c, true, 0);
-        assert_eq!(s.g_nodes[c].geometry.flags_372, 0x11);
+        assert_eq!(s.geometry(c).flags_372, 0x11);
     }
 
     #[test]
@@ -432,8 +433,8 @@ mod tests {
     fn a_null_application_pointer_gives_a_node_with_no_callback() {
         let mut s = system(&[]);
         let g = s.add_g(AppPtr::NULL).expect("type 23 makes a node");
-        assert_eq!(s.g_nodes[g].geometry.kind, GeometryKind::NOT_GEOMETRY);
-        assert_eq!(s.g_nodes[g].geometry.creation_number, 0);
+        assert_eq!(s.geometry(g).kind, GeometryKind::NOT_GEOMETRY);
+        assert_eq!(s.geometry(g).creation_number, 0);
         assert!(s.app.take_log().is_empty());
     }
 

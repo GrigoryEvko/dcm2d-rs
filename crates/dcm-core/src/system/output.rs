@@ -76,21 +76,24 @@ impl<F: Application> System<F> {
     /// task B.3.
     fn apply_transform_output(&self, node: Id<GNode>) {
         let g = &self.g_nodes[node];
-        if g.geometry.is_not_geometry() || self.globals.options.flag(VTK_FRUSTUM_MODE) {
+        if self.geometries[g.geometry].is_not_geometry() || self.globals.options.flag(VTK_FRUSTUM_MODE) {
             return;
         }
         let r = &self.globals.resolutions;
-        let t = g.geometry.slots.read(self.globals.apply_state, r.angular, r.relative);
+        let t = self.geometries[g.geometry]
+            .slots
+            .read(self.globals.apply_state, r.angular, r.relative);
         let tol_l = self.globals.linear_accuracy;
         if !t.am_i_offset_and_scale_only(r.relative, tol_l) {
             let (matrix, ..) = t.output(r.relative, tol_l);
-            self.app.transform(g.geometry.app, &matrix);
+            self.app.transform(self.geometries[g.geometry].app, &matrix);
         }
-        let ellipse = g.geometry.kind == GeometryKind::ELLIPSE;
+        let ellipse = self.geometries[g.geometry].kind == GeometryKind::ELLIPSE;
         if !t.am_i_zero_offset_1(tol_l) {
-            if g.geometry.type_bit & CIRCLE_TYPES != 0 {
+            if self.geometries[g.geometry].type_bit & CIRCLE_TYPES != 0 {
                 // `DCM2_frustum_wrapper::set_radius` (0x55cf50) reads geometry slot 54 with `true`.
-                self.app.set_radius(g.geometry.app, self.circle_radius(node, true));
+                self.app
+                    .set_radius(self.geometries[g.geometry].app, self.circle_radius(node, true));
             } else {
                 assert!(!ellipse, "set_major_radius of an ellipse comes with task B.3");
             }
@@ -113,7 +116,7 @@ impl<F: Application> System<F> {
     /// A circle of the slice has its cache.
     #[must_use]
     pub fn circle_radius(&self, node: Id<GNode>, transformed: bool) -> f64 {
-        let geometry = &self.g_nodes[node].geometry;
+        let geometry = self.geometry(node);
         let Some(GeometryValue::Circle { radius, .. }) = geometry.cached else {
             panic!(
                 "the radius of a type {} geometry with no circle cache comes with the task of the fixed-radius circle",
@@ -135,12 +138,12 @@ impl<F: Application> System<F> {
         for list in lists {
             for node in nodes_of(&self.g_nodes, &self.g_lists, list) {
                 let g = &self.g_nodes[node];
-                if g.geometry.internal {
+                if self.geometries[g.geometry].internal {
                     continue;
                 }
                 let k = if sel { 0 } else { 1 };
                 let (old, old_under) = (g.previous_status[k], g.previous_underdefined[k]);
-                let (status, under, ag) = (g.status, g.underdefined, g.geometry.app);
+                let (status, under, ag) = (g.status, g.underdefined, self.geometries[g.geometry].app);
                 if old != status {
                     self.change_status(old, status, ag);
                 }
@@ -204,7 +207,7 @@ mod tests {
         s.app.take_log();
         // The state of a solve in the normal pass: slot 0 holds the move of the free point to (6, 8).
         s.globals.apply_state = ApplyState(4);
-        s.g_nodes[g2].geometry.slots.slots[0].set_translation(Vec2::new(3.0, 4.0));
+        s.geometry_mut(g2).slots.slots[0].set_translation(Vec2::new(3.0, 4.0));
         s.g_nodes[g2].status = 11;
         s.g_nodes[g2].underdefined = 16;
         s.d_nodes[d].status = 11;
@@ -242,7 +245,7 @@ mod tests {
         s.app.take_log();
         // The state of a solve in the normal pass: slot 0 moves the circle by (1, 0) and adds 1.0 to its radius.
         s.globals.apply_state = ApplyState(4);
-        let slot = &mut s.g_nodes[c].geometry.slots.slots[0];
+        let slot = &mut s.geometry_mut(c).slots.slots[0];
         slot.set_translation(Vec2::new(1.0, 0.0));
         slot.offset_1 = 1.0;
         assert_eq!(s.circle_radius(c, true), 2.0);
@@ -272,13 +275,14 @@ mod tests {
         let c = s.add_g(AppPtr::from_addr(2)).expect("a circle");
         s.app.take_log();
         s.globals.apply_state = ApplyState(4);
-        s.g_nodes[c].geometry.slots.slots[0].offset_1 = -0.5;
+        s.geometry_mut(c).slots.slots[0].offset_1 = -0.5;
         let main = s.main;
         s.output_partition(main, false);
         assert_eq!(s.app.take_log(), ["set_radius(2, 1.5)"]);
         // An offset of less than 0.2 times the linear accuracy is zero: no callback.
         s.globals.apply_state = ApplyState(4);
-        s.g_nodes[c].geometry.slots.slots[0].offset_1 = 0.1 * s.globals.linear_accuracy;
+        let offset = 0.1 * s.globals.linear_accuracy;
+        s.geometry_mut(c).slots.slots[0].offset_1 = offset;
         s.output_partition(main, false);
         assert!(s.app.take_log().is_empty());
     }

@@ -43,7 +43,7 @@ use crate::model::arena::{Arena, Id};
 use crate::model::list::NodeList;
 use crate::model::view::ApplyState;
 use crate::options::Options;
-use nodes::{Bond, DNode, GNode, RNode, RadiusBond};
+use nodes::{Bond, DNode, GNode, Geometry, RNode, RadiusBond};
 
 /// The values of the manager globals (`DCM2_manager_globals`, 0x5a6ba0) and of the g2 globals that the slice
 /// reads. Each field gives its offset.
@@ -281,6 +281,9 @@ pub struct System<F> {
     pub globals: Globals,
     /// The geometry nodes
     pub g_nodes: Arena<GNode>,
+    /// The geometries (`DCM2_geometry`) of the g nodes. Each g node holds the id of its geometry ([`GNode::geometry`]),
+    /// and two g nodes can hold the same id. Use [`Self::geometry`] and [`Self::geometry_mut`] to get a geometry.
+    pub geometries: Arena<Geometry>,
     /// The dimension nodes
     pub d_nodes: Arena<DNode>,
     /// The bonds
@@ -358,6 +361,7 @@ impl<F: Application> System<F> {
         Self {
             globals: Globals::new(linear, size),
             g_nodes: Arena::new(),
+            geometries: Arena::new(),
             d_nodes: Arena::new(),
             bonds: Arena::new(),
             g_lists,
@@ -386,6 +390,39 @@ impl<F: Application> System<F> {
             partitioned: true,
             g2_owner: main,
         }
+    }
+}
+
+impl<F> System<F> {
+    /// Return the geometry of a g node: the `DCM2_geometry` at g node +208. O(1).
+    ///
+    /// # Panics
+    ///
+    /// If the id of the g node is stale.
+    #[must_use]
+    pub fn geometry(&self, g: Id<GNode>) -> &Geometry {
+        &self.geometries[self.g_nodes[g].geometry]
+    }
+
+    /// Return the geometry of a g node for a change: the `DCM2_geometry` at g node +208. O(1).
+    ///
+    /// # Panics
+    ///
+    /// If the id of the g node is stale.
+    #[must_use]
+    pub fn geometry_mut(&mut self, g: Id<GNode>) -> &mut Geometry {
+        &mut self.geometries[self.g_nodes[g].geometry]
+    }
+
+    /// Put a new geometry into the arena, and make a g node that holds it: the full g node constructor (0x5e4ee0)
+    /// with a new `DCM2_geometry`. Return the id of the node. The node is in no list. O(1) amortized.
+    ///
+    /// Each g node with its own geometry comes from this function. The erase of the node frees the geometry (refer
+    /// to `erase_all`).
+    pub(crate) fn insert_g_node(&mut self, geometry: Geometry, bonds: Id<NodeList<Bond>>) -> Id<GNode> {
+        let kind = geometry.kind;
+        let id = self.geometries.insert(geometry);
+        self.g_nodes.insert(GNode::new(id, kind, bonds))
     }
 }
 

@@ -138,8 +138,11 @@ impl<F: Application> System<F> {
         while let Some(g) = self.g_lists[unknown].head() {
             move_to_list(&mut self.g_nodes, &mut self.g_lists, g, None, None);
             let node = self.g_nodes.remove(g).expect("a g node of the unknown list");
-            if !node.geometry.internal {
-                self.app.erased_node(NodeType::GNode, g_handle(g), node.geometry.app);
+            // `DCM2_g_node::erase` deletes the geometry at +208 (0x5fb9bc thru 0x5fb9fb). Each node here is an
+            // application node with its own geometry.
+            let geometry = self.geometries.remove(node.geometry).expect("the geometry of a g node");
+            if !geometry.internal {
+                self.app.erased_node(NodeType::GNode, g_handle(g), geometry.app);
             }
         }
     }
@@ -189,6 +192,18 @@ mod tests {
                 "erased_node(0, 1)"
             ]
         );
+    }
+
+    #[test]
+    fn each_g_node_has_its_own_geometry_and_the_erase_frees_it() {
+        let mut s = system();
+        let ids: Vec<_> = s.g_nodes.iter().map(|(_, g)| g.geometry).collect();
+        assert_eq!(s.geometries.len(), 3);
+        assert!(ids.iter().all(|&id| s.geometries.contains(id)));
+        assert_eq!(ids.iter().collect::<std::collections::HashSet<_>>().len(), 3);
+        s.erase_all();
+        assert!(s.g_nodes.is_empty());
+        assert!(s.geometries.is_empty());
     }
 
     #[test]

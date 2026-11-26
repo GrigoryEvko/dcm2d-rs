@@ -74,7 +74,7 @@ impl<F: Application> System<F> {
         let mut flags = FinderFlags::default();
         let mut g = head;
         loop {
-            let point = self.g_nodes[g].geometry.kind == GeometryKind::POINT;
+            let point = self.geometry(g).kind == GeometryKind::POINT;
             if point && !flags.nodes.contains(&g) {
                 let mut starts = Vec::new();
                 if self.chain_is_node(g, &mut starts, None, &mut flags) {
@@ -129,7 +129,7 @@ impl<F: Application> System<F> {
     ) {
         let back = self.bonds[h].pair.expect("a bond of a d node has a pair");
         let g = self.bonds[back].g_node;
-        if self.g_nodes[g].geometry.kind != GeometryKind::POINT {
+        if self.geometry(g).kind != GeometryKind::POINT {
             return;
         }
         let mut next = Vec::new();
@@ -222,7 +222,7 @@ impl<F: Application> System<F> {
         let mut i = 0;
         while i < count {
             if self.d_nodes[self.bonds[h].d_node].kind == ConstraintKind::DISTANCE {
-                points += i32::from(self.g_nodes[self.other_node(h)].geometry.kind == GeometryKind::POINT);
+                points += i32::from(self.geometry(self.other_node(h)).kind == GeometryKind::POINT);
             } else {
                 trees &= self.chain_resolvable_tree(h, flags);
                 count = self.g_nodes[other].bond_counts.0[0];
@@ -236,7 +236,7 @@ impl<F: Application> System<F> {
     /// Return `true` for a DISTANCE bond (d +236 is 0) to a point (the geometry type of the other end is 0). O(1).
     fn is_distance_to_point(&self, h: Id<Bond>) -> bool {
         self.d_nodes[self.bonds[h].d_node].kind == ConstraintKind::DISTANCE
-            && self.g_nodes[self.other_node(h)].geometry.kind == GeometryKind::POINT
+            && self.geometry(self.other_node(h)).kind == GeometryKind::POINT
     }
 
     /// `DCM2_chain_finder::resolvable_tree(h)` (0x636bb0): `true` if the node at the other end of `h`, with the nodes

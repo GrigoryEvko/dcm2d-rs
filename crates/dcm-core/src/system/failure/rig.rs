@@ -20,6 +20,7 @@ use crate::model::geometry::GeometryValue;
 use crate::model::kinds::GeometryKind;
 use crate::model::view::ApplyState;
 use crate::system::System;
+use crate::system::compute::ln_projected_point;
 use crate::system::nodes::GNode;
 use crate::system::prepare::maxsd;
 
@@ -225,19 +226,6 @@ fn form_nonsymmetric_body(a: &RigidBody, b: &RigidBody) -> RigidBody {
     out
 }
 
-/// Project a point onto a line in a view: `DCM2_ln_projected_point(p, line)` (0x5c2d40). O(1).
-///
-/// With b the base point (slot 51 with `true`) and d the direction (slot 52 with `(true, true)`) of the line, and
-/// n = (d.y, −d.x), the result is `p − ((p − b)·n)·n`. This function is a copy of the private function of
-/// `system::compute`, because this task can change only this file.
-fn ln_projected_point(p: Vec2, line: &BondGeometry, ctx: &ViewContext) -> Vec2 {
-    let b = line.line_base_point(ctx);
-    let d = line.line_direction(ctx, true, true);
-    let n = Vec2::new(d.y, -d.x);
-    let k = (p - b).dot(n);
-    p - n * k
-}
-
 impl<F: Application> System<F> {
     /// `DCM2_rig::rigid_set(stack)` (0x92f6c0): `true` if the nodes are a rigid set. `nodes` is the stack from the
     /// top (index 0 is the last push), as `stack_computed_supports` gives it. O(n²) in the nodes, for the pairs.
@@ -268,7 +256,7 @@ impl<F: Application> System<F> {
         if nodes.len() == 1 {
             return true;
         }
-        let kind = |s: &Self, n: Id<GNode>| s.g_nodes[n].geometry.kind;
+        let kind = |s: &Self, n: Id<GNode>| s.geometry(n).kind;
         let stack: Vec<Id<GNode>> = nodes
             .iter()
             .copied()
@@ -323,7 +311,7 @@ impl<F: Application> System<F> {
     /// For the types 13 and 14 (a `DCM2_variable_g_node` has its own slot 84, task B.2), the types 4 thru 6 (task
     /// B.3), and the other types that step 1 does not stop.
     fn internally_rigid(&self, g: Id<GNode>) -> bool {
-        let geometry = &self.g_nodes[g].geometry;
+        let geometry = self.geometry(g);
         let kind = geometry.kind;
         if geometry.is_not_geometry() {
             assert!(
@@ -348,7 +336,7 @@ impl<F: Application> System<F> {
     /// `DCM2_circle::is_rigid` (0x5b1cb0): L > |o1 − o2|, with o1 and o2 offset 1 (the radius change) of the slots 0
     /// and 2, and L the linear resolution. `comisd` with `setnbe`: a NaN gives `false`. O(1).
     fn circle_is_rigid(&self, g: Id<GNode>) -> bool {
-        let slots = &self.g_nodes[g].geometry.slots.slots;
+        let slots = &self.geometry(g).slots.slots;
         let difference = slots[STATE_1_SLOT].offset_1 - slots[STATE_2_SLOT].offset_1;
         !branch::jbe(self.globals.resolutions.linear, difference.abs())
     }
@@ -359,7 +347,7 @@ impl<F: Application> System<F> {
     ///
     /// If the geometry has no cached value (option 10000 off).
     fn rig_geometry(&self, g: Id<GNode>) -> BondGeometry {
-        let geometry = &self.g_nodes[g].geometry;
+        let geometry = self.geometry(g);
         BondGeometry {
             kind: geometry.kind,
             value: geometry
@@ -446,7 +434,7 @@ impl<F: Application> System<F> {
     ///
     /// For the other types (their tasks), and if the cached value does not agree with the type.
     fn rigid_body(&self, g: Id<GNode>, id: usize) -> RigidBody {
-        let geometry = &self.g_nodes[g].geometry;
+        let geometry = self.geometry(g);
         let t = &geometry.slots.slots[id];
         let tol = self.globals.resolutions.relative;
         let point = |p: Vec2| RigidBody {
@@ -488,7 +476,7 @@ impl<F: Application> System<F> {
         let (n1, n2) = (form_nonsymmetric_body(&a1, &b1), form_nonsymmetric_body(&a2, &b2));
         stack
             .iter()
-            .filter(|&&n| n != a && n != b && !self.g_nodes[n].geometry.is_not_geometry())
+            .filter(|&&n| n != a && n != b && !self.geometry(n).is_not_geometry())
             .all(|&n| {
                 let (m1, m2) = (self.rigid_body(n, STATE_1_SLOT), self.rigid_body(n, STATE_2_SLOT));
                 self.rigidly_connected(&n1, &n2, &m1, &m2)
@@ -510,7 +498,7 @@ impl<F: Application> System<F> {
         stack
             .iter()
             .skip(1)
-            .filter(|&&n| pair_type(self.g_nodes[n].geometry.kind))
+            .filter(|&&n| pair_type(self.geometry(n).kind))
             .all(|&n| {
                 let (m1, m2) = (self.rigid_body(n, STATE_1_SLOT), self.rigid_body(n, STATE_2_SLOT));
                 let q1 = (f1.point - m1.point).cross(f1.direction) / f1.direction.length();
@@ -594,7 +582,7 @@ mod tests {
         };
         s.app.shapes.insert(app, shape);
         let g = s.add_g(AppPtr::from_addr(app)).expect("add_g gives a node");
-        s.g_nodes[g].geometry.cached = Some(value);
+        s.geometry_mut(g).cached = Some(value);
         s.g_nodes[g].fixed = FixedState::FIXED;
         g
     }
@@ -606,7 +594,7 @@ mod tests {
 
     /// Move a node in the state 2: slot 2 gets a translation.
     fn move_in_state_2(s: &mut System<TestApp>, g: Id<GNode>, by: [f64; 2]) {
-        s.g_nodes[g].geometry.slots.slots[STATE_2_SLOT].set_translation(v(by));
+        s.geometry_mut(g).slots.slots[STATE_2_SLOT].set_translation(v(by));
     }
 
     /// The two fixed points of `k2_not_consistent`: (0, 0) and (3, 4).
@@ -677,18 +665,18 @@ mod tests {
         assert!(s.circle_is_rigid(c));
         assert!(s.internally_rigid(c));
         assert!(s.rigid_set(&[c, p]));
-        s.g_nodes[c].geometry.slots.slots[STATE_2_SLOT].offset_1 = 0.5;
+        s.geometry_mut(c).slots.slots[STATE_2_SLOT].offset_1 = 0.5;
         assert!(!s.circle_is_rigid(c));
         assert!(!s.rigid_set(&[c, p]));
         // A NaN offset gives `false` (`setnbe`).
-        s.g_nodes[c].geometry.slots.slots[STATE_2_SLOT].offset_1 = f64::NAN;
+        s.geometry_mut(c).slots.slots[STATE_2_SLOT].offset_1 = f64::NAN;
         assert!(!s.circle_is_rigid(c));
     }
 
     #[test]
     fn a_node_that_is_not_a_geometry_is_not_internally_rigid() {
         let (mut s, a, b) = two_points();
-        let star = &mut s.g_nodes[b].geometry;
+        let star = s.geometry_mut(b);
         star.kind = GeometryKind::STAR_NODE;
         star.type_bit = GeometryKind::STAR_NODE.type_bit();
         assert!(!s.internally_rigid(b));
@@ -699,8 +687,8 @@ mod tests {
     #[should_panic(expected = "comes with task B.3")]
     fn an_ellipse_stops_at_its_task() {
         let (mut s, a, b) = two_points();
-        s.g_nodes[b].geometry.kind = GeometryKind::ELLIPSE;
-        s.g_nodes[b].geometry.type_bit = GeometryKind::ELLIPSE.type_bit();
+        s.geometry_mut(b).kind = GeometryKind::ELLIPSE;
+        s.geometry_mut(b).type_bit = GeometryKind::ELLIPSE.type_bit();
         s.rigid_set(&[a, b]);
     }
 
@@ -759,7 +747,7 @@ mod tests {
             }
         );
         // Identical in the state 1, not parallel in the state 2.
-        s.g_nodes[b].geometry.slots.slots[STATE_2_SLOT].set_rotation(0.5);
+        s.geometry_mut(b).slots.slots[STATE_2_SLOT].set_rotation(0.5);
         assert!(!s.consistency_check(a, b).consistent);
     }
 
@@ -787,11 +775,11 @@ mod tests {
         let mut s = system();
         let l = add(&mut s, 1, Shape::Line([1.0, 0.0], [0.0, 2.0]));
         let c = add(&mut s, 2, Shape::Circle([3.0, 4.0], 1.0));
-        s.g_nodes[l].geometry.slots.slots[STATE_2_SLOT].set_rotation(core::f64::consts::FRAC_PI_2);
+        s.geometry_mut(l).slots.slots[STATE_2_SLOT].set_rotation(core::f64::consts::FRAC_PI_2);
         let body = s.rigid_body(l, STATE_1_SLOT);
         assert_eq!(body.kind, BodyKind::Line);
         assert_eq!((body.point, body.direction), (Vec2::new(1.0, 0.0), Vec2::new(0.0, 1.0)));
-        let t = s.g_nodes[l].geometry.slots.slots[STATE_2_SLOT];
+        let t = s.geometry(l).slots.slots[STATE_2_SLOT];
         let body = s.rigid_body(l, STATE_2_SLOT);
         assert_eq!(body.direction, Vec2::new(t.s, t.c));
         assert_eq!(
@@ -899,7 +887,7 @@ mod tests {
         assert!(s.rigid_set(&[a, b, c]));
         // One rotation of the three points keeps the set rigid.
         for g in [a, b, c] {
-            s.g_nodes[g].geometry.slots.slots[STATE_2_SLOT].set_rotation(0.3);
+            s.geometry_mut(g).slots.slots[STATE_2_SLOT].set_rotation(0.3);
         }
         assert!(s.rigid_set(&[a, b, c]));
     }
@@ -922,7 +910,7 @@ mod tests {
         move_in_state_2(&mut s, l, [0.0, 1.0]);
         assert!(!s.rigid_set(&[a, b, l]));
         // A turn of the line fails the angle test.
-        s.g_nodes[l].geometry.slots.slots[STATE_2_SLOT].set_rotation(0.2);
+        s.geometry_mut(l).slots.slots[STATE_2_SLOT].set_rotation(0.2);
         let m2 = s.rigid_body(l, STATE_2_SLOT);
         assert!(!s.rigidly_connected(&n1, &n2, &m1, &m2));
     }

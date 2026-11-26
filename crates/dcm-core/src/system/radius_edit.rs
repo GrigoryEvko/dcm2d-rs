@@ -57,7 +57,7 @@ impl<F: Application> System<F> {
         }
         let kind = ConstraintKind(self.app.dimension_type(ar) as i32);
         let facts = Facts {
-            geometry: &self.g_nodes[g].geometry,
+            geometry: self.geometry(g),
             node: g,
         };
         if !allowed_one(kind, &facts) {

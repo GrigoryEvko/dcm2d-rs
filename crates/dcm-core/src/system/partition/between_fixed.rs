@@ -110,8 +110,7 @@ impl<F: Application> System<F> {
     ///
     /// If the geometry has no cached value: the cache refresh reads each geometry before `partition()`.
     fn value(&self, g: Id<GNode>) -> GeometryValue {
-        self.g_nodes[g]
-            .geometry
+        self.geometry(g)
             .cached
             .expect("a fixed geometry of partition() has a cached value")
     }
@@ -170,7 +169,7 @@ impl<F: Application> System<F> {
         self.bulk(temp, unknown);
         let g_fixed = nodes_of(&self.g_nodes, &self.g_lists, fixed);
         for &g in &g_fixed {
-            let kind = self.g_nodes[g].geometry.kind;
+            let kind = self.geometry(g).kind;
             assert!(
                 matches!(kind, GeometryKind::POINT | GeometryKind::LINE | GeometryKind::CIRCLE),
                 "the between-fixed constraints of a fixed geometry of type {} are not ported: task K.3",
@@ -201,7 +200,7 @@ impl<F: Application> System<F> {
             g_fixed
                 .iter()
                 .copied()
-                .filter(|&g| self.g_nodes[g].geometry.kind == kind)
+                .filter(|&g| self.geometry(g).kind == kind)
                 .collect()
         };
         let (points, lines, circles) = (
@@ -318,7 +317,7 @@ impl<F: Application> System<F> {
     /// The byte +32 (decompiled line 209) acts only on a pair that `DCM2_can_be_simple_tangent` refuses, and the
     /// lines and the circles of the slice are simple tangents.
     fn add_tangents(&mut self, b: BetweenFixed, g_fixed: &[Id<GNode>]) {
-        let kind = |s: &Self, g: Id<GNode>| s.g_nodes[g].geometry.kind;
+        let kind = |s: &Self, g: Id<GNode>| s.geometry(g).kind;
         let (mut n, mut lines) = (0, 0);
         let mut run = false;
         for &g in g_fixed {
@@ -418,7 +417,7 @@ impl<F: Application> System<F> {
         }
         let (done, temp, points) = (self.temporary_list(), self.temporary_list(), self.temporary_list());
         while let Some(g) = self.g_lists[list].head() {
-            let kind = self.g_nodes[g].geometry.kind;
+            let kind = self.geometry(g).kind;
             if !has_type(CONCENTRIC_TYPES, kind) {
                 self.ph(g, done);
             } else if kind != GeometryKind::POINT {
@@ -489,7 +488,7 @@ impl<F: Application> System<F> {
         let angular = self.globals.resolutions.angular;
         let (done, temp) = (self.temporary_list(), self.temporary_list());
         while let Some(g) = self.g_lists[list].head() {
-            let target = if self.g_nodes[g].geometry.kind == GeometryKind::LINE {
+            let target = if self.geometry(g).kind == GeometryKind::LINE {
                 temp
             } else {
                 done
@@ -565,7 +564,7 @@ impl<F: Application> System<F> {
         }
         let (done, temp) = (self.temporary_list(), self.temporary_list());
         while let Some(g) = self.g_lists[list].head() {
-            let target = if self.g_nodes[g].geometry.kind == GeometryKind::CIRCLE {
+            let target = if self.geometry(g).kind == GeometryKind::CIRCLE {
                 temp
             } else {
                 done
@@ -622,7 +621,7 @@ impl<F: Application> System<F> {
             "the measured alignment (0x6003f0) of a between-fixed PARALLEL or PERPENDICULAR in \
              prune_overconstrained comes with task L.3"
         );
-        let kinds = (self.g_nodes[g1].geometry.kind, self.g_nodes[g2].geometry.kind);
+        let kinds = (self.geometry(g1).kind, self.geometry(g2).kind);
         let data = DimensionData::new(kind, false, 0.0, 0, None, Some(kinds));
         self.globals.node_counter = self.globals.node_counter.wrapping_add(1);
         let creation_number = self.globals.node_counter;
@@ -774,7 +773,7 @@ impl<F: Application> System<F> {
         for d in nodes_of(&self.d_nodes, &self.d_lists, list) {
             let node = &self.d_nodes[d];
             let [g1, g2] = node.bonds.map(|h| self.bonds[h].g_node);
-            let lines = [g1, g2].map(|g| self.g_nodes[g].geometry.kind == GeometryKind::LINE);
+            let lines = [g1, g2].map(|g| self.geometry(g).kind == GeometryKind::LINE);
             let tested = match node.kind {
                 ConstraintKind::COINCIDENT => lines[0] != lines[1],
                 ConstraintKind::PARALLEL | ConstraintKind::PERPENDICULAR => lines[0] && lines[1],
@@ -835,7 +834,7 @@ impl<F: Application> System<F> {
             };
             let o = self.bonds[pair].g_node;
             let node = &self.g_nodes[o];
-            if node.fixed == FixedState::FIXED && node.geometry.kind == GeometryKind::POINT {
+            if node.fixed == FixedState::FIXED && self.geometries[node.geometry].kind == GeometryKind::POINT {
                 points.insert(o);
             }
         }

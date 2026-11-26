@@ -341,7 +341,7 @@ impl<F: Application> System<F> {
         s.flag_192 = false;
         let mut boxed = 0;
         for r in &s.g {
-            let geometry = &self.g_nodes[r.node].geometry;
+            let geometry = self.geometry(r.node);
             if geometry.type_bit & BOX_TYPE_BITS == 0 {
                 s.flag_192 = true;
             }
@@ -350,7 +350,7 @@ impl<F: Application> System<F> {
             }
         }
         for r in &s.fixed {
-            let geometry = &self.g_nodes[r.node].geometry;
+            let geometry = self.geometry(r.node);
             if geometry.type_bit & BOX_TYPE_BITS == 0 {
                 s.flag_192 = true;
             }
@@ -391,7 +391,7 @@ impl<F: Application> System<F> {
             "process_members (0xaa7a30) of a single subdiagram comes with task N.3"
         );
         assert!(
-            s.g.iter().all(|r| self.g_nodes[r.node].geometry.kind.0 != 24),
+            s.g.iter().all(|r| self.geometry(r.node).kind.0 != 24),
             "process_members (0xaa7a30) with a loop hub of a pattern comes with task N.3"
         );
         assert!(
@@ -408,7 +408,7 @@ impl<F: Application> System<F> {
     ///
     /// For a set (the recursion into its members) and for a parametric geometry (`box_parametric`).
     fn box_except_lines(&self, g: Id<GNode>, bbox: &mut Box2, boxed: &mut i32) {
-        let geometry = &self.g_nodes[g].geometry;
+        let geometry = self.geometry(g);
         assert!(
             geometry.type_bit & SET_TYPE_BITS == 0,
             "the box of a set (box_geometry_except_lines, 0xabcff0) comes with task N.3"
