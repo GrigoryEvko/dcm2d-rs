@@ -410,7 +410,7 @@ impl Transform2d {
     /// `then_rotate(P, u, v, tol, t2, t3)` (0xb199c0).
     ///
     /// The rotation R gets the formulas of [`Self::then_rotate`] only if `tol·tol <= v·v + u·u`. Otherwise R
-    /// stays the identity. Then `self = R ∘ self` with [`Self::compose`]. This path can give other bits than
+    /// stays the identity. Then `self = R ∘ self` with [`Self::compose_onto`]. This path can give other bits than
     /// [`Self::then_rotate`] for the same rotation.
     pub fn then_rotate_composed(&mut self, p: Vec2, u: f64, v: f64, tol: f64, tol_a: f64, tol_e: f64) {
         let mut r = Self::IDENTITY;

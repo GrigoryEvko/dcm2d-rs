@@ -33,6 +33,7 @@ pub mod compute;
 pub mod manager;
 pub mod measure;
 pub mod model;
+pub mod options;
 pub mod partition;
 pub mod resolve;
 
