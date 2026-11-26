@@ -150,6 +150,9 @@ pub struct Partition {
     /// `radius_list` (+160). The original makes the list in the constructor. The port makes it at the first
     /// `add_r` of the partition, thus `None` is an empty list.
     pub radii: Option<Id<NodeList<RNode>>>,
+    /// `system_dimension_list` (+144): the between-fixed d nodes that `partition()` makes in main (notes section
+    /// 120.2, step 8). They stay in main.
+    pub system_dimensions: Id<NodeList<DNode>>,
 }
 
 /// The counters of the specified alignments in the global data of a partition (`DCM2_global_data`, partition +2400).
@@ -194,6 +197,7 @@ impl Partition {
             eqd_resolution_issues: false,
             jiggle_mode: false,
             radii: None,
+            system_dimensions: d_lists.insert(NodeList::new()),
         }
     }
 }
@@ -275,7 +279,7 @@ impl<F: Application> System<F> {
             partitions[main].resolved,
             partitions[main].unresolved,
         );
-        let main_dimensions = partitions[main].dimensions;
+        let main_dimensions = [partitions[main].dimensions, partitions[main].system_dimensions];
         Self {
             globals: Globals::new(linear, size),
             g_nodes: Arena::new(),
@@ -303,7 +307,7 @@ impl<F: Application> System<F> {
             r_lists: Arena::new(),
             radius_bonds: Arena::new(),
             radius_bond_lists: Arena::new(),
-            d_owner: std::iter::once((main_dimensions, main)).collect(),
+            d_owner: main_dimensions.into_iter().map(|l| (l, main)).collect(),
             partitioned: true,
         }
     }

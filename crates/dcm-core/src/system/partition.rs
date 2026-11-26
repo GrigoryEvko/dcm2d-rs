@@ -551,7 +551,9 @@ impl<F: Application> System<F> {
         for list in [q.unknown, q.resolved, q.unresolved] {
             self.owner.insert(list, p);
         }
-        self.d_owner.insert(q.dimensions, p);
+        for list in [q.dimensions, q.system_dimensions] {
+            self.d_owner.insert(list, p);
+        }
         let at = self
             .partition_list
             .iter()
@@ -577,12 +579,11 @@ impl<F: Application> System<F> {
             self.owner.remove(&list);
             self.g_lists.remove(list);
         }
-        assert!(
-            self.d_lists[q.dimensions].is_empty(),
-            "safe_delete of a partition with d nodes"
-        );
-        self.d_owner.remove(&q.dimensions);
-        self.d_lists.remove(q.dimensions);
+        for list in [q.dimensions, q.system_dimensions] {
+            assert!(self.d_lists[list].is_empty(), "safe_delete of a partition with d nodes");
+            self.d_owner.remove(&list);
+            self.d_lists.remove(list);
+        }
         if let Some(list) = q.radii {
             assert!(self.r_lists[list].is_empty(), "safe_delete of a partition with r nodes");
             self.r_lists.remove(list);
