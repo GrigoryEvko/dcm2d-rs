@@ -907,6 +907,27 @@ impl PartitionSteps {
             ]
         }
     }
+
+    /// `reset(false, true, false, false)` (0x641bd0) on each partition of `ds`, in the stack order. Call it at the end
+    /// of each probe that calls a step of a partition solve, after the last read and before the delete of the system.
+    /// O(n) in the nodes.
+    ///
+    /// The reset calls `clean_up_nodes` (0x640850). That function erases the internal d nodes of the list +144, and
+    /// `DCM2_direction_alignment_table::clean_up` (0x3b9ed0) erases the direction alignment nodes of the type classes.
+    /// In a public solve, `prepare` (0x6413f0) of the next solve calls the reset. Without this step, the delete of the
+    /// system can read memory that it released before. Refer to the module text of `tests/lists.rs`.
+    ///
+    /// # Safety
+    ///
+    /// `ds` must be an active system of the original, in an active run.
+    pub unsafe fn prepare_for_delete(&self, ds: *mut c_void) {
+        // SAFETY: the caller guarantees the system and the run, thus each partition is active.
+        unsafe {
+            for p in original_partitions(ds).into_iter().rev() {
+                self.reset(p, false, true, false, false);
+            }
+        }
+    }
 }
 
 /// The counts of a `DCM2_resolving_util` of the original after `stack_active` and `count_active` (notes section

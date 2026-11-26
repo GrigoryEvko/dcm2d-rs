@@ -203,7 +203,10 @@ fn after_resolve(file: &str) -> Option<(Vec<u32>, Vec<Facts>)> {
                     assert!(functions.prepare(p, 6, false));
                     functions.resolve_geometries(p);
                 }
-                numeric_nodes(ds, &ids, base)
+                let out = numeric_nodes(ds, &ids, base);
+                // Refer to the module text of `tests/lists.rs`.
+                functions.prepare_for_delete(ds);
+                out
             }
         })
         .expect("run the scenario on the original");

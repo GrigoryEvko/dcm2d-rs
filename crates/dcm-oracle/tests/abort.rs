@@ -5,7 +5,8 @@
 //! `abort_dcm` callbacks of a step is the number of abort tests of that step. Each probe plays the steps of a scenario
 //! before its first `re_evaluate`. Then a hook does the steps of the first solve of a new partition one at a time:
 //! `partition()`, `prepare(6)`, `prepare_for_resolve`, and `resolve_more(true)`. The probe does not do the compute,
-//! because the port test (`tests/port.rs`) compares the full callback sequence of `re_evaluate`.
+//! because the port test (`tests/port.rs`) compares the full callback sequence of `re_evaluate`. After the last
+//! step, the probe calls `PartitionSteps::prepare_for_delete` (refer to the module text of `tests/lists.rs`).
 //!
 //! Run with `cargo test -p dcm-oracle --test abort -- --nocapture` to see the counts. The probe of the original
 //! writes a line before each step of each partition. Thus a `gdb` run with a breakpoint on
@@ -111,6 +112,8 @@ fn original_counts(oracle: &Oracle, functions: &PartitionSteps, before: &Scenari
                 counts.push(count.get() - start);
             }
             drop(guard);
+            // SAFETY: the system and its run are active during the hook.
+            unsafe { functions.prepare_for_delete(ds) };
             counts
         })
         .expect("run the scenario on the original");
