@@ -1,10 +1,10 @@
 {
   "name": "c8_arc",
   "description": "K.8: a circular arc in the calls of COMSOL (notes, 6.5 to 6.7). The fixed center point 1, the circle 2 concentric to it with the radius 11, and the end points 3 and 4 on the circle with the chord 14. The rotation of the arc is free. The steps: the add, CGHandler::solve, a new radius with CGHandler::solve, two drags of the end point 4, undoToInitialState, and basicSolve.",
-  "callbacks": ["abort_dcm", "circle_allow_zero_radius", "circle_allow_inversion", "directed_distance", "dd_alignment", "tangent_alignment", "dimension_alignment", "dimension_rigid", "dimension_half_space", "variable_start_value", "variable_new_value", "equation_type", "equation_constant_value", "equation_coefficient_value", "equation_residual", "equation_derivative_value", "equation_p_node_derivative_value"],
+  "profile": "comsol",
   "geometry": [
     { "id": 1, "point": [0.0, 0.0] },
-    { "id": 2, "circle": { "center": [0.1, 0.05], "radius": 1.8 }, "answers": { "circle_allow_zero_radius": 1 } },
+    { "id": 2, "circle": { "center": [0.1, 0.05], "radius": 1.8 } },
     { "id": 3, "point": [1.9, 0.3] },
     { "id": 4, "point": [0.4, 1.9] }
   ],

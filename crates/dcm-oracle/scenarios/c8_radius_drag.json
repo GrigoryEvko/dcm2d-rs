@@ -1,10 +1,10 @@
 {
   "name": "c8_radius_drag",
   "description": "K.8: a radius drag in the calls of COMSOL (notes, 6.5 to 6.7). The fixed point 1, the circle 2 concentric to it with no radius dimension, the point 3 on the circle, and the fixed line 4 at the distance 12 from the point 3. The steps: the add, CGHandler::solve, a new distance with basicSolve, two DCM_DT_RADIUS drags of the circle, undoToInitialState, and CGHandler::solve.",
-  "callbacks": ["abort_dcm", "circle_allow_zero_radius", "circle_allow_inversion", "directed_distance", "dd_alignment", "tangent_alignment", "dimension_alignment", "dimension_rigid", "dimension_half_space", "variable_start_value", "variable_new_value", "equation_type", "equation_constant_value", "equation_coefficient_value", "equation_residual", "equation_derivative_value", "equation_p_node_derivative_value"],
+  "profile": "comsol",
   "geometry": [
     { "id": 1, "point": [0.0, 0.0] },
-    { "id": 2, "circle": { "center": [0.05, 0.0], "radius": 2.4 }, "answers": { "circle_allow_zero_radius": 1 } },
+    { "id": 2, "circle": { "center": [0.05, 0.0], "radius": 2.4 } },
     { "id": 3, "point": [1.5, 2.1] },
     { "id": 4, "line": { "point": [0.0, 3.0], "direction": [1.0, 0.0] } }
   ],

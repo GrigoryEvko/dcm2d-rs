@@ -1,7 +1,7 @@
 {
   "name": "c8_rectangle",
   "description": "K.8: a rectangle in the calls of COMSOL (notes, 6.5 to 6.7). The fixed corner 1, the corners 2 to 4, the sides 5 to 8 with a coincidence at each end, two parallels, one perpendicular, the width 10 and the height 11. The rotation is free. The steps: the add with status and fix, CGHandler::solve, a new width with basicSolve, two dynamicSolve drags of the corner 3 with DCM_MINIMUM_MOVE_SOLVE, undoToInitialState, and CGHandler::solve.",
-  "callbacks": ["abort_dcm", "circle_allow_zero_radius", "circle_allow_inversion", "directed_distance", "dd_alignment", "tangent_alignment", "dimension_alignment", "dimension_rigid", "dimension_half_space", "variable_start_value", "variable_new_value", "equation_type", "equation_constant_value", "equation_coefficient_value", "equation_residual", "equation_derivative_value", "equation_p_node_derivative_value"],
+  "profile": "comsol",
   "geometry": [
     { "id": 1, "point": [0.0, 0.0] },
     { "id": 2, "point": [4.2, 0.1] },
