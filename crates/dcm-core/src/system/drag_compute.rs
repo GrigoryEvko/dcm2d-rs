@@ -14,6 +14,7 @@ use super::drag_plan::{DRAG_RESET, DRAG_TRANSFORMED};
 use super::jiggle::PerturbationGenerator;
 use super::nodes::{DNode, GNode};
 use super::{Partition, System};
+use crate::branch::jbe;
 use crate::model::arena::Id;
 use crate::model::kinds::ConstraintKind;
 use crate::model::list::nodes_of;
@@ -148,15 +149,15 @@ impl<F: Application> System<F> {
     ///
     /// - `make_transform2` (0xb2a610): the offset `((md·s)·size)·1.92837465` with s = factor + 1, and the transform
     ///   of `make_transform1`.
-    /// - `set_scale_if_trf_too_big` (0x601ac0) changes the scale only for a point with a COINCIDENT bond to a circle.
-    /// - `adjust_translation_direction` (0x602280) acts only on a point with a COINCIDENT bond to a spline and on the
-    ///   type 10.
+    /// - [`Self::set_scale_if_trf_too_big`]: if it gives a new size, `make_transform2` runs again with that size.
+    /// - `adjust_translation_direction` (0x602280) acts only on a point with a COINCIDENT bond to a spline
+    ///   (`coi_to_discontinuity`, 0x60abf0) and on the type 10.
     ///
     /// The port has no direction class (g node +440): the types tables of the slice give no class to a geometry.
     ///
     /// # Panics
     ///
-    /// For the scale drag (type 6), a set, a point with a COINCIDENT bond to a circle or a spline, and the type 10.
+    /// For the scale drag (type 6), a set, a point with a COINCIDENT bond to a spline, and the type 10.
     pub fn transform_for_jiggled_drag(
         &self,
         p: Id<Partition>,
@@ -175,27 +176,88 @@ impl<F: Application> System<F> {
             "the jiggle of a set in transform_for_jiggled_drag (0x436b60) comes with task B.5"
         );
         if geometry.kind.0 == 0 {
-            for h in nodes_of(&self.bonds, &self.bond_lists, self.g_nodes[g].bonds) {
+            for h in self.active_bonds(g) {
                 let d = self.bonds[h].d_node;
-                if self.d_nodes[d].kind != ConstraintKind::COINCIDENT {
-                    continue;
-                }
-                let partner = self.bonds[h]
-                    .pair
-                    .map(|pair| self.geometry(self.bonds[pair].g_node).kind.0);
+                let spline =
+                    self.d_nodes[d].kind == ConstraintKind::COINCIDENT && self.geometry(self.partner(h)).kind.0 == 4;
                 assert!(
-                    !matches!(partner, Some(2 | 4 | 12)),
-                    "set_scale_if_trf_too_big (0x601ac0) and adjust_translation_direction (0x602280) of a point on a \
-                     circle or a spline come with task K.5"
+                    !spline,
+                    "adjust_translation_direction (0x602280) of a point on a spline comes with task B.3"
                 );
             }
         }
         let rotate = kind == 9 || kind == 0;
-        let generator = PerturbationGenerator::new(&self.globals, 1.0, rotate);
+        let mut generator = PerturbationGenerator::new(&self.globals, 1.0, rotate);
         let factor = f64::from(v) * 0.1;
-        let s = factor + 1.0;
-        let offset = ((generator.minimum_distance() * s) * generator.size) * OFFSET_1;
-        Some((generator.make_transform1(d3u::geom::Vec2::ZERO, factor), offset))
+        let make_transform2 = |generator: &PerturbationGenerator| {
+            let s = factor + 1.0;
+            let offset = ((generator.minimum_distance() * s) * generator.size) * OFFSET_1;
+            (generator.make_transform1(d3u::geom::Vec2::ZERO, factor), offset)
+        };
+        let (mut t, mut offset) = make_transform2(&generator);
+        if let Some(size) = self.set_scale_if_trf_too_big(&generator, g, &t) {
+            generator.size = size;
+            (t, offset) = make_transform2(&generator);
+        }
+        Some((t, offset))
+    }
+
+    /// `DCM2_gnode_perturbation_generator::set_scale_if_trf_too_big(g, T)` (0x601ac0). The result is the new size of
+    /// the generator (+32), or `None`. O(b) in the COINCIDENT bonds of the point and of its circles.
+    ///
+    /// Only a point (the type 0) can get a new size. With p the position of the point (slot 50, `point_value(true)`)
+    /// and m = |T(p) − p|: `comisd L, m` with `jbe` (L is the linear resolution, manager globals +88) continues, else
+    /// the result is `None`. The best value b starts at m. For each active COINCIDENT of the point
+    /// (`store_all_active(6)`, in the push order) to a circle (the types 2 and 12) with the radius r (slot 54):
+    ///
+    /// 1. If b > 0.1·r: b becomes 0.1·r unless L ≥ 0.1·r (`cmpnltsd` and `blendvpd`, thus a NaN keeps b).
+    /// 2. For each active COINCIDENT of the circle to a point q whose identity class (+144) is 0 or less or is not the
+    ///    class of the dragged point: with h = 0.5·|p − q|, if b > h, b becomes h unless L ≥ h.
+    ///
+    /// If 0.99·m > b, the result is b / m.
+    #[must_use]
+    pub fn set_scale_if_trf_too_big(
+        &self,
+        generator: &PerturbationGenerator,
+        g: Id<GNode>,
+        t: &Transform2d,
+    ) -> Option<f64> {
+        if self.geometry(g).kind.0 != 0 {
+            return None;
+        }
+        let view = self.bond_globals().view;
+        let p = self.bond_geometry(g).value(&view);
+        let m = (t.apply(p) - p).length();
+        let linear = generator.linear;
+        if !jbe(linear, m) {
+            return None;
+        }
+        // `comisd b, c` with `ja`, then `cmpnltsd L, c` and `blendvpd`: c only if L < c (ordered).
+        let lower = |best: f64, c: f64| if best > c && linear < c { c } else { best };
+        let class = self.g_nodes[g].identity_class;
+        let mut best = m;
+        let mut bonds = Vec::new();
+        self.store_active_bonds_of_kind(g, ConstraintKind::COINCIDENT, None, &mut bonds);
+        for h in bonds {
+            let circle = self.partner(h);
+            if !matches!(self.geometry(circle).kind.0, 2 | 12) {
+                continue;
+            }
+            let r = self.bond_geometry(circle).radius(&view);
+            best = lower(best, 0.1 * r);
+            let mut points = Vec::new();
+            self.store_active_bonds_of_kind(circle, ConstraintKind::COINCIDENT, None, &mut points);
+            for k in points {
+                let q = self.partner(k);
+                let other = self.g_nodes[q].identity_class;
+                if self.geometry(q).kind.0 != 0 || (other > 0 && other == class) {
+                    continue;
+                }
+                let position = self.bond_geometry(q).value(&view);
+                best = lower(best, 0.5 * (p - position).length());
+            }
+        }
+        (0.99 * m > best).then(|| best / m)
     }
 
     /// `DCM2_g_node::set_drag_transform(type, T, value, a4)` (slot 108, 0x430690) for a node with no set and the types
@@ -571,6 +633,7 @@ mod tests {
     use crate::system::drag::Drag;
     use crate::system::test_app::{Shape, TestApp};
     use dcm_types::AppPtr;
+    use dcm_types::enums::DType;
 
     fn system() -> (System<TestApp>, [Id<GNode>; 2], Id<Partition>) {
         let mut app = TestApp::default();
@@ -606,6 +669,46 @@ mod tests {
         assert_eq!(s.geometry(g2).slots.slots[0], t2);
         s.reset_drag_and_move_arrays(p);
         assert!(!s.jiggle_dragged_geometries(p, false, false));
+    }
+
+    /// The point 1 at (1, 0) and the point 3 at (1, 0.1) are on the circle 2 at (0, 0) with the radius 1. The jiggle
+    /// moves the point 1 by (1, 0), thus m is 1.
+    #[test]
+    fn set_scale_if_trf_too_big_limits_the_move_of_a_point_on_a_circle() {
+        let mut app = TestApp::default();
+        app.shapes.extend([
+            (1, Shape::Point([1.0, 0.0])),
+            (2, Shape::Circle([0.0, 0.0], 1.0)),
+            (3, Shape::Point([1.0, 0.1])),
+        ]);
+        app.dimensions
+            .extend([(4, (DType::Coincident, 0.0)), (5, (DType::Coincident, 0.0))]);
+        let mut s = System::new(app, 1.0e-8, 1000.0);
+        let g: Vec<Id<GNode>> = (1..=3)
+            .map(|a| s.add_g(AppPtr::from_addr(a)).expect("a geometry"))
+            .collect();
+        let generator = PerturbationGenerator::new(&s.globals, 1.0, false);
+        let mut t = Transform2d::IDENTITY;
+        t.tx = 1.0;
+        // With no COINCIDENT, the best value stays m, and 0.99·m is not more than m.
+        assert_eq!(s.set_scale_if_trf_too_big(&generator, g[0], &t), None);
+        s.add_d(AppPtr::from_addr(4), g[0], g[1]).expect("a COINCIDENT");
+        // The radius gives 0.1·r. The point itself has the identity class 0 and the half distance 0, which L keeps
+        // out.
+        assert_eq!(s.set_scale_if_trf_too_big(&generator, g[0], &t), Some(0.1));
+        s.add_d(AppPtr::from_addr(5), g[2], g[1]).expect("a COINCIDENT");
+        // The second point on the circle gives half of its distance: 0.05.
+        assert_eq!(s.set_scale_if_trf_too_big(&generator, g[0], &t), Some(0.05));
+        // A circle, and a move that is not more than L, give no new size.
+        assert_eq!(s.set_scale_if_trf_too_big(&generator, g[1], &t), None);
+        assert_eq!(
+            s.set_scale_if_trf_too_big(&generator, g[0], &Transform2d::IDENTITY),
+            None
+        );
+        // The jiggle moves the point much less than 0.05, thus its size stays 1.
+        let p = s.partition_of(g[0]);
+        let (jiggled, _) = s.transform_for_jiggled_drag(p, g[0], 1, 1).expect("a transform");
+        assert_eq!(jiggled, generator.make_transform1(d3u::geom::Vec2::ZERO, 0.1));
     }
 
     #[test]
