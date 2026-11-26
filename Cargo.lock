@@ -117,6 +117,7 @@ version = "0.1.0"
 dependencies = [
  "d3u",
  "dcm-core",
+ "dcm-frustum",
  "dcm-matrix",
  "dcm-types",
  "object",
