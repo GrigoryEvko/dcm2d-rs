@@ -51,6 +51,16 @@ pub struct GlobalData {
     pub types_table: i32,
     /// The alignment counters (+172 to +184): `set_alignment` (0x3ff6b0) adds to them, and `zero` clears them
     pub alignments: super::AlignmentCounts,
+    /// The count of the SYMMETRIC constraints (+52): `count_dimension` (0x5a62e0) for the type 9. The slice has
+    /// none, thus the port has no writer.
+    pub symmetric: i32,
+    /// The count of the PATTERNED constraints (+80): `count_dimension` for the type 16. The slice has none.
+    pub patterned: i32,
+    /// The count of the 2D pattern geometries (+84): `count_geometry` (0x5a6230) for the type 25. The slice has
+    /// none.
+    pub patterns: i32,
+    /// The count of the constraints of the type 30 (+168): `count_dimension` for the type 30. The slice has none.
+    pub type_30: i32,
 }
 
 impl GlobalData {

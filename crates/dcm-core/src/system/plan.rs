@@ -212,8 +212,9 @@ impl<F: Application> System<F> {
     /// - `process_simple_dependence_constraints`: no dependence constraint. The manager globals byte +247 is 0.
     /// - `prepare_drag`, `apply_drag`, and the drag analyser: no drag (the last command is not 3 or 5).
     /// - Slot 3 of +3280: the pointer is null.
-    /// - `pre_process_constraints`, `pre_resolve`, `replace_2d_patterns`, and `prune_overconstrained(false)`: the
-    ///   slice has no constraint that these rules change (interpretation: the rule engine is not read).
+    /// - `pre_process_constraints`, `replace_2d_patterns`, and `prune_overconstrained(false)`: the slice has no
+    ///   constraint that these rules change (interpretation: the rule engine is not read).
+    /// - [`Self::pre_resolve`]: it does nothing for the slice.
     /// - The non-rigid sets: the counts of the global data +104, +108, and +112 are 0.
     /// - `pre_res_dim_list` and `pre_res_sys_dim_list`: empty.
     /// - `count_constraints` (0x64ce10): it writes +2448 and +2452, which the resolve does not read (notes
@@ -230,6 +231,7 @@ impl<F: Application> System<F> {
             ((last - 3) & !2) != 0,
             "prepare_for_resolve during a drag comes with task K.5"
         );
+        self.pre_resolve(p);
         if self.user_abort(false) {
             return false;
         }
@@ -249,6 +251,71 @@ impl<F: Application> System<F> {
             "the chain finder of option 10180 comes with task K.5"
         );
         true
+    }
+
+    /// `DCM2_idimension_system::pre_resolve()` (0x864d40, notes section 31.2, step 5). O(1) for the slice.
+    ///
+    /// The byte +2723 is 1 during the call and 0 at the end. The slice has no reader of it, thus the port has no
+    /// field. The original has two branches:
+    ///
+    /// - With a localised mode, with the manager globals byte +234 clear, or with `solving_for_foa`:
+    ///   `just_pre_resolve_patt2d_nodes` (0x85f920) on `unknown_list`. It acts only on the nodes of the type 25 (2D
+    ///   pattern), and the slice has none.
+    /// - Else: `DCM2_pre_resolve_general` if the last command (+2800) is not 8 or 9, and if the converted option
+    ///   10280 is not 2 or 3 or the mode m is not 0. Then `DCM2_pre_resolve_2d_patterns`.
+    ///
+    /// The two branches do nothing for the slice, thus the port does not read the manager globals byte +234.
+    pub fn pre_resolve(&mut self, p: Id<Partition>) {
+        let partition = &self.partitions[p];
+        if !matches!(partition.last_command, 8 | 9) {
+            // `conv_pre_resolving_level` (0x336230): the option values 1 to 4 give 0 to 3. The default 4 gives 3.
+            let level = self.globals.options.get(keys::PRE_RESOLVE_LEVEL);
+            // The unsigned test `level − 2 > 1` of the original.
+            if !(2..=3).contains(&level) || partition.mode != 0 {
+                self.pre_resolve_general(p, level);
+            }
+        }
+        self.pre_resolve_2d_patterns(p);
+    }
+
+    /// The entry test of `DCM2_pre_resolve_general` (0x861a20, 0x861a7d thru 0x861a9f and 0x861d90 thru
+    /// 0x861da8). O(1).
+    ///
+    /// For a converted level that is not 1 to 3, the function returns if the global data count +168 (the type 30)
+    /// is 0. For the levels 1 to 3, it returns if the sum of the counts +52 (SYMMETRIC), +80 (PATTERNED), and +168 is
+    /// 2 or less. The slice has none of these constraints, thus the function always returns here.
+    ///
+    /// # Panics
+    ///
+    /// If the function does not return at its entry: the pre-resolve of the symmetric, patterned, and type 30
+    /// constraints comes with task B.4.
+    fn pre_resolve_general(&self, p: Id<Partition>, level: i32) {
+        let data = &self.partitions[p].global_data;
+        // The unsigned test `level − 1 > 2` (`ja` at 0x861a83).
+        let returns = if !(1..=3).contains(&level) {
+            data.type_30 == 0
+        } else {
+            data.symmetric + data.patterned + data.type_30 <= 2
+        };
+        assert!(
+            returns,
+            "the body of DCM2_pre_resolve_general (0x861a20) comes with task B.4"
+        );
+    }
+
+    /// The entry test of `DCM2_pre_resolve_2d_patterns` (0x86a6e0, decompiled lines 402 to 408): the function
+    /// returns if the global data count +84 (the type 25) is 0 or `unknown_list` is empty. O(1).
+    ///
+    /// # Panics
+    ///
+    /// If the function does not return at its entry: the 2D patterns come with task B.4.
+    fn pre_resolve_2d_patterns(&self, p: Id<Partition>) {
+        let partition = &self.partitions[p];
+        let returns = partition.global_data.patterns == 0 || self.g_lists[partition.unknown].is_empty();
+        assert!(
+            returns,
+            "the body of DCM2_pre_resolve_2d_patterns (0x86a6e0) comes with task B.4"
+        );
     }
 
     /// `DCM2_idimension_system::set_depths(n, list)` (0x63a110, notes sections 103.5 and 119.4). O(n).
@@ -711,15 +778,15 @@ mod tests {
         }
     }
 
-    /// The resolve order of section 116: P1 (2), then P2 (3), for the two add orders.
+    /// The resolve order of section 116: P1 (2), then P2 (3), for the two add orders. The test
+    /// `the_plan_of_the_star_and_of_the_chain_in_the_original` of `dcm-oracle` measures it (+320 of each node).
     ///
-    /// The port gives P2, then P1: `order_dcm` puts P1 (the larger x) before P2 in `unknown_list`, and Z takes the
-    /// level-1 nodes from its head (decompiled lines 259 to 272 of 0x64a0a0). The probable cause: `pre_resolve`
-    /// (0x864d40) runs `DCM2_pre_resolve_general` (0x861a20, 2217 decompiled lines) with option 10280 at its default
-    /// 4 and the manager globals byte +234 set. That function gives the status 11 to d nodes and moves them to
-    /// `pre_res_dim_list` (`DCM2_do_pre_resolve`, 0x861690). The port does not have it.
+    /// `order_dcm` puts P1 (the larger x) before P2 in `unknown_list`, and Z takes the level-1 nodes from its head
+    /// (decompiled lines 259 to 272 of 0x64a0a0). `DCM2_pre_resolve_general` is not the cause: it returns at its
+    /// entry for the slice. The cause is the move of `unknown_list` into the buckets of the equivalence classes and
+    /// back in `prune_overconstrained` (0x644410, decompiled lines 1728 to 1785).
     #[test]
-    #[ignore = "DCM2_pre_resolve_general (0x861a20) is not ported"]
+    #[ignore = "the class buckets of prune_overconstrained (0x644410) are not ported"]
     fn the_star_resolves_p1_then_p2_as_the_oracle_records() {
         for swapped in [false, true] {
             let mut m = star(swapped);
