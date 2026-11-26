@@ -469,7 +469,7 @@ impl<F: Application> System<F> {
 
     /// The propagation transform of a bond: `support_propagation_transform(h, T, k)` (0x2f8f10). The result is the
     /// bool of the original: `true` means that `p` holds a transform to apply. The function can write `p` also when
-    /// the result is `false`.
+    /// the result is `false`. O(n) bonds of the node (step 7).
     ///
     /// L, E, and Lg are the manager globals +88 and +104 and the g2 globals +88. The steps, from the disassembly:
     ///
@@ -575,11 +575,11 @@ impl<F: Application> System<F> {
     /// For the states 4, 5, 8, and 13 (0x2130), when bit 0 of the byte +372 of `me` is clear:
     ///
     /// 1. `apply_rigid_transform(partner, me, partner +344, me +344)` (0x5bc7c0) gives `false` if `me` has no +344.
-    ///    Then `p` becomes the identity. Else, it gives `true` (except in the ellipse test), and `p` becomes a copy of
-    ///    +344 of `me`.
+    ///    Then `p` becomes the identity. Else, it gives `true`, and `p` becomes a copy of +344 of `me`. Only the
+    ///    ellipse test can give `false` in that case.
     /// 2. `p` becomes `slot 1 ∘ p`, then `slot v ∘ p`, with the slots of the partner.
     ///
-    /// The other states, and a set bit 0 of +372, copy slot v of the partner into `p`.
+    /// In the other states, and with a set bit 0 of +372, `p` becomes a copy of slot v of the partner.
     ///
     /// # Panics
     ///
@@ -626,7 +626,7 @@ impl<F: Application> System<F> {
     }
 
     /// The propagation transform of two bonds: `set_propagation_transform(P, h1, h2)` (0x2f9580). The function
-    /// writes `p`.
+    /// writes `p`. O(n) bonds of the node (two calls of `support_propagation_transform`).
     ///
     /// 1. T1 and T2 start as the identity. r1 and r2 are the results of `support_propagation_transform(h, T, 2)`
     ///    for h1 and h2, in this order.
@@ -712,10 +712,10 @@ impl<F: Application> System<F> {
                     "B.4",
                 );
             }
-            // The equal parameter form needs a node that is not a point, bit 0x40 of d node +296, and a partner of the
-            // alias 3. Its loop looks for a bond with `an_internal_equal_parameter_value` (0x40caa0): a d node with a
-            // helper object (+288) and the type 46. A d node of the slice has no helper object, thus the loop finds
-            // none, and the code continues with `support_propagation_transform`.
+            // The equal parameter form occurs only for a node that is not a point, with bit 0x40 of d node +296 and a
+            // partner of the alias 3. Its loop finds a bond with `an_internal_equal_parameter_value` (0x40caa0): a d node
+            // with a helper object (+288) and the type 46. A d node of the slice has no helper object, thus the loop
+            // finds no bond, and the code continues with `support_propagation_transform`.
             let mut p = Transform2d::IDENTITY;
             if self.support_propagation_transform(h, &mut p, 1) {
                 let view = *b.view();
@@ -1105,11 +1105,12 @@ impl<F: Application> System<F> {
     ///
     /// The t status of the state becomes 2. For a geometry with no type bit of 0xA703800, geometry slot 29
     /// (`DCM2_geometry::reset_for_compute`, 0x5b4eb0, [`crate::model::view::TransformSlots::reset_for_compute`])
-    /// runs, then `apply_pgm_pre_transform`, which needs a PGM pre transform that the slice does not have.
+    /// runs, then `apply_pgm_pre_transform`. That function changes a geometry only with a PGM pre transform, and the
+    /// slice has none.
     ///
     /// In the state 4, slot 1 becomes the inverse of slot 0. Thus the read of the state 4 (slot 0 ∘ slot 1) starts
-    /// at the identity, and slot 0 keeps the transform of the last solve. The states 6, 9, 12, and 13 copy slot 0
-    /// into the slot of the state. Thus the jiggled pass starts from the solved transform.
+    /// at the identity, and slot 0 keeps the transform of the last solve. In the states 5, 6, 8, 9, 12, and 13, the
+    /// slot of the state becomes a copy of slot 0. Thus the jiggled pass starts from the solved transform.
     ///
     /// # Panics
     ///

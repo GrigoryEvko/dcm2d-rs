@@ -60,22 +60,44 @@ pub struct TransformSlots {
     /// The rigid concatenation of the state 4 (+336). The original makes it at the first use.
     pub rigid: Option<Transform2d>,
     /// The copy of the rigid concatenation (+344): `reset_for_compute` in the state 4 makes it at the first use and
-    /// copies +336 into it. `transform_for_propagation_onto` (0x5bca70) reads it.
+    /// writes a copy of +336 into it. `transform_for_propagation_onto` (0x5bca70) reads it.
     pub rigid_copy: Option<Transform2d>,
 }
 
 /// Set a transform of a geometry to the identity: `DCM2_geometry::set_trf_to_identity(T, ref)` (0x5b4de0).
 ///
-/// The types other than 8 and 9 call `set_identity`, which keeps the kind of the scale.
+/// The types other than 8 and 9 call `set_identity`, which keeps the kind of the scale. They do not read `ref`.
+///
+/// TODO(task B.5): the types 8 (`UNI_SCALABLE_SET`) and 9 (`BI_SCALABLE_SET`) call `set_directed_identity(e)`, with
+/// e = ((s·dy) + (c·dx), (c·dy) + ((−s)·dx)). (c, s) is the rotation of `ref`, and (dx, dy) is the result of the
+/// geometry slot 77 (+0x268, type 8) or 78 (+0x270, type 9) with the arguments (0, 1). The port does not have these
+/// slots.
 ///
 /// # Panics
 ///
-/// For the types 8 (`UNI_SCALABLE_SET`) and 9 (`BI_SCALABLE_SET`): the directed identity reads the geometry slots
-/// 77 and 78 (task B.5).
+/// For the types 8 and 9 (task B.5).
 fn set_trf_to_identity(kind: GeometryKind, t: &mut Transform2d) {
     if matches!(kind.0, 8 | 9) {
         panic!(
             "the directed identity of a scalable set in DCM2_geometry::set_trf_to_identity (0x5b4de0) comes with task B.5"
+        );
+    }
+    t.set_identity();
+}
+
+/// Set slot 0 in the state 1 (0x5b4fde thru 0x5b5018), or the rigid concatenation in the state 4 (0x5b50d4 thru
+/// 0x5b5116), to the identity, in `DCM2_geometry::reset_for_compute` (0x5b4eb0).
+///
+/// The types other than 8 and 9 call `set_identity`. TODO(task B.5): the types 8 and 9 call `set_directed_identity`
+/// with the result of the geometry slot 77 or 78 directly, with no rotation.
+///
+/// # Panics
+///
+/// For the types 8 and 9 (task B.5).
+fn set_identity_or_directed(kind: GeometryKind, t: &mut Transform2d) {
+    if matches!(kind.0, 8 | 9) {
+        panic!(
+            "the directed identity of a scalable set in DCM2_geometry::reset_for_compute (0x5b4eb0) comes with task B.5"
         );
     }
     t.set_identity();
@@ -126,8 +148,8 @@ impl TransformSlots {
     /// Reset the slots before a compute pass: `DCM2_geometry::reset_for_compute` (slot 29, 0x5b4eb0). O(1).
     ///
     /// v is the slot S(state). `held` is bit 0 of the geometry byte +372. The manager globals byte +24 and the g2
-    /// byte +136 are 0 in the slice, thus the function does not take them. "Inverse" is `inverse(E)`, and "A ∘ B"
-    /// is `A.apply(B, A, E, false)`. The steps, from the disassembly:
+    /// byte +136 are 0 in the slice, thus the function has no parameter for them. "Inverse" is `inverse(E)`, and
+    /// "A ∘ B" is `A.apply(B, A, E, false)`. The steps, from the disassembly:
     ///
     /// - 0, 3, and the states that are more than 13 (an unsigned compare): no change.
     /// - 1: slot 1 becomes a copy of slot 0, and slot 0 becomes the identity.
@@ -152,7 +174,7 @@ impl TransformSlots {
                 // The g2 byte +136 is 0: a copy, not the inverse.
                 let slot_0 = self.slots[0];
                 self.slots[1].copy_from(&slot_0);
-                set_trf_to_identity(kind, &mut self.slots[0]);
+                set_identity_or_directed(kind, &mut self.slots[0]);
             }
             2 | 7 | 10 | 11 => set_trf_to_identity(kind, &mut self.slots[v]),
             6 | 9 | 12 | 13 => {
@@ -184,7 +206,7 @@ impl TransformSlots {
                     let mut copy = self.rigid_copy.unwrap_or(Transform2d::IDENTITY);
                     copy.copy_from(r);
                     self.rigid_copy = Some(copy);
-                    set_trf_to_identity(kind, r);
+                    set_identity_or_directed(kind, r);
                 }
             }
             _ => {}
@@ -281,6 +303,7 @@ mod tests {
         assert_eq!(slots.slots[0].translation(), Vec2::new(1.0, 2.0));
     }
 
+    /// A translation transform with the identity scale.
     fn translation(x: f64, y: f64) -> Transform2d {
         let mut t = Transform2d::IDENTITY;
         t.set_translation(Vec2::new(x, y));
