@@ -1072,7 +1072,6 @@ mod tests {
     /// The classes of the circles of `r5_circle_radius_tangent` that the original gives (measured): C0 [0, 1, 1, 0]
     /// and C [0, 2, 2, 0]. The model of the test has no RADIUS, which does not change the classes.
     #[test]
-    #[ignore = "add_d of a tangent between two circles stops at DCM2_dimension_root_changed (0x38d540): task G.7"]
     fn two_tangent_circles_have_the_classes_of_the_original() {
         let geometry = [(1, Shape::Circle([0.0, 0.0], 2.0)), (2, Shape::Circle([3.5, 0.4], 1.2))];
         let dims = [(10, DType::Tangent, 0.0, 2, 1)];

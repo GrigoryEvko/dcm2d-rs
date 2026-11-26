@@ -180,10 +180,165 @@ fn the_flags_0x4000_and_0x8000_flip_the_circle_root_at_each_end() {
     // DCM2_dm_flip_circle_root(1, 1) = 4 (notes section 98.1).
     assert_eq!(s.d_nodes[d].circle_roots, [1, 4]);
     assert_eq!(s.d_nodes[d].data.flags & 0x7_0000, 0x2_0000);
-    s.flip_circle_root(d, g2);
+    s.flip_circle_root(d, Some(g2));
     assert_eq!(s.d_nodes[d].data.flags & 0x7_0000, 0x6_0000);
-    s.flip_circle_root(d, g1);
+    s.flip_circle_root(d, Some(g1));
     assert_eq!(s.d_nodes[d].data.flags & 0x7_0000, 0x4_0000);
+    // flip(4, 2) = 8 and flip(8, 1) = 3. A null g node flips the three signs and toggles no flag: flip(3, 0) = 5.
+    assert_eq!(s.d_nodes[d].circle_roots, [1, 3]);
+    s.flip_circle_root(d, None);
+    assert_eq!(s.d_nodes[d].circle_roots, [1, 5]);
+    assert_eq!(s.d_nodes[d].data.flags & 0x7_0000, 0x4_0000);
+}
+
+const CIRCLE: Shape = Shape::Circle([0.0, 3.0], 1.0);
+const SMALL_CIRCLE: Shape = Shape::Circle([5.0, 3.0], 0.5);
+
+#[test]
+fn the_flag_0x2000_flips_the_circle_roots_of_each_arm() {
+    // Two circles: only the flip of the three signs. flip(1, 0) = 2 (notes section 98.1).
+    let (mut s, d, _) = constrained(CIRCLE, SMALL_CIRCLE, DType::Distance);
+    assert_eq!(s.d_nodes[d].circle_roots, [1, 1]);
+    s.d_nodes[d].data.roots = [1, 1];
+    s.d_nodes[d].data.flags |= FLIP_BOTH;
+    s.d_dynamic_root_update(d);
+    assert_eq!((s.d_nodes[d].circle_roots, s.d_nodes[d].data.roots), ([1, 2], [1, 1]));
+    assert_eq!(s.d_nodes[d].data.flags & 0x7_0000, flags::NEGATE_POINT_DISTANCE);
+    // A circle and a point: flip(1, 0) = 2, then the sign 2 of the point end: flip(2, 2) = 5.
+    let (mut s, d, _) = constrained(CIRCLE, P0, DType::Distance);
+    s.d_nodes[d].data.flags |= FLIP_BOTH;
+    s.d_dynamic_root_update(d);
+    assert_eq!(s.d_nodes[d].circle_roots, [1, 5]);
+    assert_eq!(s.d_nodes[d].data.flags & 0x7_0000, 0x5_0000);
+    // A point and a circle: flip(1, 0) = 2, then the sign 1: flip(2, 1) = 6.
+    let (mut s, d, _) = constrained(P0, CIRCLE, DType::Distance);
+    s.d_nodes[d].data.flags |= FLIP_BOTH;
+    s.d_dynamic_root_update(d);
+    assert_eq!(s.d_nodes[d].circle_roots, [1, 6]);
+    assert_eq!(s.d_nodes[d].data.flags & 0x7_0000, 0x3_0000);
+}
+
+#[test]
+fn the_changed_root_compares_the_side_of_the_centre() {
+    let (mut s, d, [g1, g2]) = constrained(Shape::Circle([0.0, 1.2], 1.0), X_AXIS, DType::Tangent);
+    let globals = s.bond_globals();
+    let (circle, line) = (s.bond_geometry(g1), s.bond_geometry(g2));
+    // `DCM2_r_p_l`: normalise((0, 1.2)) × (1, 0) = −1, thus the measured root is 2.
+    s.d_nodes[d].data.roots = [2, 2];
+    assert!(!dimension_root_changed(&circle, &line, &s.d_nodes[d].data, 1, globals));
+    s.d_nodes[d].data.roots = [2, 1];
+    assert!(dimension_root_changed(&circle, &line, &s.d_nodes[d].data, 1, globals));
+    assert!(!dimension_root_changed(&circle, &line, &s.d_nodes[d].data, 0, globals));
+    assert!(centres_have_swapped(&circle, &line, &s.d_nodes[d].data, globals));
+    // `DCM2_r_l_p` with the line first: −A > −1 gives the root 2.
+    assert!(!dimension_root_changed(&line, &circle, &s.d_nodes[d].data, 0, globals));
+    // The lock and the byte +138 keep the stored root, thus no change.
+    s.d_nodes[d].data.flags |= flags::ROOT_LOCK;
+    assert!(!dimension_root_changed(&circle, &line, &s.d_nodes[d].data, 1, globals));
+    s.d_nodes[d].data.flags &= !flags::ROOT_LOCK;
+    let no_writes = BondGlobals {
+        root_writes: false,
+        ..globals
+    };
+    assert!(!dimension_root_changed(
+        &circle,
+        &line,
+        &s.d_nodes[d].data,
+        1,
+        no_writes
+    ));
+    // The type 6 gives `false`, and two circles call no root function.
+    let mut data = s.d_nodes[d].data;
+    data.kind = crate::model::kinds::ConstraintKind(6);
+    assert!(!dimension_root_changed(&circle, &line, &data, 1, globals));
+    assert!(!dimension_root_changed(
+        &circle,
+        &circle,
+        &s.d_nodes[d].data,
+        1,
+        globals
+    ));
+}
+
+#[test]
+#[should_panic(expected = "DCM2_dm_measure_dimension")]
+fn the_changed_root_of_a_tangent_with_a_zero_radius_stops() {
+    let (s, d, [g1, g2]) = constrained(Shape::Circle([0.0, 1.2], 1.0), X_AXIS, DType::Tangent);
+    let mut circle = s.bond_geometry(g1);
+    circle.value = crate::model::geometry::GeometryValue::Circle {
+        centre: d3u::geom::Vec2::new(0.0, 1.2),
+        radius: 0.0,
+    };
+    let _ = dimension_root_changed(&circle, &s.bond_geometry(g2), &s.d_nodes[d].data, 1, s.bond_globals());
+}
+
+#[test]
+fn the_swapped_centres_flip_the_sign_3_of_a_root_with_the_bit_0x40() {
+    use GeometryKind as K;
+    let (s, d, _) = constrained(Shape::Circle([0.0, 1.2], 1.0), X_AXIS, DType::Tangent);
+    let mut data = s.d_nodes[d].data;
+    data.roots = [1, 1];
+    // A minimum-distance root does not change.
+    let root = adjust_roots_for_swapped_centres(K::CIRCLE, K::LINE, &mut data, CircleRoot(1), true);
+    assert_eq!((root, data.roots), (CircleRoot(1), [1, 1]));
+    // 0x40: the circle is g1 and bit 0 is clear, bit 2 is clear: the side is 3. flip(0x40, 3) = 0x44.
+    let root = adjust_roots_for_swapped_centres(K::CIRCLE, K::LINE, &mut data, CircleRoot(0x40), true);
+    assert_eq!((root, data.roots), (CircleRoot(0x44), [1, 2]));
+    // The side 2 (bit 2 set) and an ambiguous component 2 (0x20) do not change.
+    let root = adjust_roots_for_swapped_centres(K::CIRCLE, K::LINE, &mut data, CircleRoot(0x44), true);
+    assert_eq!((root, data.roots), (CircleRoot(0x44), [1, 2]));
+    let root = adjust_roots_for_swapped_centres(K::CIRCLE, K::LINE, &mut data, CircleRoot(0x60), true);
+    assert_eq!((root, data.roots), (CircleRoot(0x60), [1, 2]));
+    // Without `apply`, the root changes but the dimension root does not.
+    let root = adjust_roots_for_swapped_centres(K::LINE, K::CIRCLE, &mut data, CircleRoot(0x40), false);
+    assert_eq!((root, data.roots), (CircleRoot(0x44), [1, 2]));
+    // A point and a circle do not pass the pair test.
+    let root = adjust_roots_for_swapped_centres(K::POINT, K::CIRCLE, &mut data, CircleRoot(0x40), true);
+    assert_eq!(root, CircleRoot(0x40));
+}
+
+#[test]
+fn the_update_writes_the_adjusted_root_of_the_swapped_centres() {
+    let (mut s, d, _) = constrained(Shape::Circle([0.0, 1.2], 1.0), X_AXIS, DType::Tangent);
+    // The measured root of `DCM2_r_p_l` is 2, thus the stored root 1 is a change.
+    s.d_nodes[d].circle_roots = [0x40, 0x40];
+    s.d_nodes[d].data.roots = [1, 1];
+    s.d_dynamic_root_update(d);
+    assert_eq!(
+        (s.d_nodes[d].circle_roots, s.d_nodes[d].data.roots),
+        ([0x40, 0x44], [1, 2])
+    );
+    // The measured root 2 is the stored root: no change.
+    s.d_nodes[d].circle_roots = [0x40, 0x40];
+    s.d_nodes[d].data.roots = [2, 2];
+    s.d_dynamic_root_update(d);
+    assert_eq!(
+        (s.d_nodes[d].circle_roots, s.d_nodes[d].data.roots),
+        ([0x40, 0x40], [2, 2])
+    );
+}
+
+#[test]
+fn the_root_function_of_the_changed_root_follows_the_masks() {
+    use ChangedRoot as R;
+    use GeometryKind as K;
+    let f = |a: i32, b: i32| changed_root_function(K(a), K(b));
+    assert_eq!(f(2, 1), Some(R::PointLine));
+    assert_eq!(f(12, 1), Some(R::PointLine));
+    assert_eq!(f(1, 2), Some(R::LinePoint));
+    assert_eq!(f(1, 12), Some(R::LinePoint));
+    // Two circles, a circle and a point, and two lines call no root function.
+    for (a, b) in [(2, 2), (2, 12), (2, 0), (1, 1), (2, 12), (12, 12), (-1, 1), (1, 3)] {
+        assert_eq!(f(a, b), None, "{a} {b}");
+    }
+    assert_eq!(f(2, 3), Some(R::PointCurve));
+    assert_eq!(f(0, 21), Some(R::PointCurve));
+    assert_eq!(f(0, 19), None);
+    assert_eq!(f(3, 3), None);
+    assert_eq!(f(3, 4), Some(R::CurveCurve));
+    assert_eq!(f(4, 12), Some(R::CurvePoint));
+    assert_eq!(f(18, 1), Some(R::CurveLine));
+    assert_eq!(f(1, 20), Some(R::LineCurve));
 }
 
 #[test]

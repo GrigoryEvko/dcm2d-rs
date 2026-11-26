@@ -151,6 +151,55 @@ impl CircleRoot {
         Self(flipped)
     }
 
+    /// Return the side of the centres: `DCM2_dm_circle_side(root, g1, g2)` (0x2b69f0). O(1).
+    ///
+    /// `first` and `second` tell if g1 and g2 are circles (the types 2 and 12). Two circles give 4, and no circle
+    /// gives 0. With one circle:
+    ///
+    /// - A root with the bit 0x40 gives 1 if g1 is the circle and bit 0 is set, or if g2 is the circle and bit 1
+    ///   is clear. Else it gives 3 if bit 2 is clear, and 2 if bit 2 is set.
+    /// - Else the switch is unsigned (`cmp edi, 8` with `ja`): 2 and 8 give 1, 3 gives `2 − [second]`, 4 gives
+    ///   `2 − [first]`, 5 gives 1 if `first` else 3, 6 gives 1 if `second` else 3, 7 gives 3, and all other values
+    ///   give 2.
+    #[must_use]
+    pub const fn side(self, first: bool, second: bool) -> i32 {
+        let root = self.0;
+        if first && second {
+            return 4;
+        }
+        if !first && !second {
+            return 0;
+        }
+        if root & NON_MINIMUM != 0 {
+            let first_on_side = first && root & 1 != 0;
+            if first_on_side || (second && bit_sign(root, 2) == -1) {
+                return 1;
+            }
+            return 2 + (bit_sign(root, 4) == -1) as i32;
+        }
+        match root {
+            2 | 8 => 1,
+            3 => 2 - second as i32,
+            4 => 2 - first as i32,
+            5 => {
+                if first {
+                    1
+                } else {
+                    3
+                }
+            }
+            6 => {
+                if second {
+                    1
+                } else {
+                    3
+                }
+            }
+            7 => 3,
+            _ => 2,
+        }
+    }
+
     /// Return the minimum-distance root of two circles: the compare block of `measured_circle_root`
     /// (0x2b7555 to 0x2b75c4 and 0x2b7790), the branch with no help point.
     ///
@@ -475,6 +524,26 @@ mod tests {
         assert!(CircleRoot(0x60).is_ambiguous(2));
         // A shift count of 32 is 0 for shl: the mask is 1 + 0x40.
         assert!(CircleRoot(0x41).is_ambiguous(29));
+    }
+
+    #[test]
+    fn the_circle_side_follows_the_disassembly() {
+        let side = |root: i32, first: bool, second: bool| CircleRoot(root).side(first, second);
+        assert_eq!(side(3, true, true), 4);
+        assert_eq!(side(3, false, false), 0);
+        let table: Vec<i32> = (0..=9).map(|r| side(r, true, false)).collect();
+        assert_eq!(table, [2, 2, 1, 2, 1, 1, 3, 3, 1, 2]);
+        let table: Vec<i32> = (0..=9).map(|r| side(r, false, true)).collect();
+        assert_eq!(table, [2, 2, 1, 1, 2, 3, 1, 3, 1, 2]);
+        // The unsigned switch: a negative root without the bit 0x40 gives 2.
+        assert_eq!(side(-128, true, false), 2);
+        // The bit 0x40: bit 0 for a first circle, bit 1 clear for a second circle, else bit 2.
+        assert_eq!(side(0x41, true, false), 1);
+        assert_eq!(side(0x40, true, false), 3);
+        assert_eq!(side(0x44, true, false), 2);
+        assert_eq!(side(0x40, false, true), 1);
+        assert_eq!(side(0x42, false, true), 3);
+        assert_eq!(side(0x46, false, true), 2);
     }
 
     #[test]

@@ -832,7 +832,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "add_d of a tangent with a circle stops at DCM2_dimension_root_changed (0x38d540): task G.7"]
     fn a_fixed_tangent_alignment_counts_and_free_clears_the_specified_bit() {
         let tangent = |answer: Option<i32>| {
             let mut s = system(

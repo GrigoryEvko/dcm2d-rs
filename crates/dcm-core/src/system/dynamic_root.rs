@@ -28,9 +28,13 @@ use super::circle_root::write_unless_locked;
 use super::compute::NOT_GEOMETRY_BITS;
 use super::nodes::{DNode, GNode};
 use super::{Partition, System};
+use crate::branch;
+use crate::construct::bond::{BondData, BondGlobals, RADIUS_TYPE_BITS};
+use crate::construct::geometry::BondGeometry;
+use crate::construct::points_lines::{r_l_p, r_p_l};
 use crate::measure::roots::{CircleRoot, pair_half_spaces};
 use crate::model::arena::Id;
-use crate::model::dimension::flags;
+use crate::model::dimension::{DimensionData, flags};
 use crate::model::kinds::GeometryKind;
 use crate::model::list::nodes_of;
 
@@ -150,7 +154,171 @@ fn centres_reach_root_changed(dimension_kind: i32, t1: GeometryKind, t2: Geometr
     if dimension_kind != 0 && dimension_kind != 7 {
         return false;
     }
+    circle_with_two_sides(t1, t2)
+}
+
+/// The pair test of `DCM2_centres_have_swapped` (0x43a820) and `DCM2_adjust_roots_for_swapped_centres` (0x43a8e0):
+/// g1 is a circle and g2 has two sides, or g2 is a circle and g1 has two sides. O(1).
+fn circle_with_two_sides(t1: GeometryKind, t2: GeometryKind) -> bool {
     (is_circle(t1) && has_two_sides(t2)) || (is_circle(t2) && has_two_sides(t1))
+}
+
+/// The root function that `DCM2_dimension_root_changed` (0x38d540) calls for a pair of types.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum ChangedRoot {
+    /// `DCM2_r_pa_pa` (0x7914b0)
+    CurveCurve,
+    /// `DCM2_r_pa_p` (0x789d00)
+    CurvePoint,
+    /// `DCM2_r_pa_l` (0x78b080)
+    CurveLine,
+    /// `DCM2_r_p_pa` (0x7892f0)
+    PointCurve,
+    /// `DCM2_r_p_l` (0xb220a0)
+    PointLine,
+    /// `DCM2_r_l_pa` (0x78a6e0)
+    LineCurve,
+    /// `DCM2_r_l_p` (0xb230b0)
+    LinePoint,
+}
+
+/// Return the root function of `DCM2_dimension_root_changed` (0x38d540, 0x38d5db to 0x38d805) for the types of g1
+/// and g2, or `None` for no call. O(1).
+///
+/// A point and a circle (the mask 0x1005: 0, 2, and 12) have the class "p". The class "pa" of g1 is the mask
+/// 0x340078 (3 to 6, 18, 20, and 21). The class "pa" of g2 is the mask 0x340070 (without the ellipse 3), but after a
+/// "p" end it is 3 to 6, 18, 20, and 21. Each compare is unsigned, thus a negative type gives `None`.
+fn changed_root_function(t1: GeometryKind, t2: GeometryKind) -> Option<ChangedRoot> {
+    use ChangedRoot as R;
+    let (t1, t2) = (t1.0 as u32, t2.0 as u32);
+    let in_mask = |t: u32, mask: u32| t <= 21 && (mask >> t) & 1 != 0;
+    if in_mask(t1, 0x34_0078) {
+        if in_mask(t2, 0x34_0070) {
+            Some(R::CurveCurve)
+        } else if in_mask(t2, 0x1005) {
+            Some(R::CurvePoint)
+        } else {
+            (t2 == 1).then_some(R::CurveLine)
+        }
+    } else if in_mask(t1, 0x1005) {
+        match t2 {
+            1 => Some(R::PointLine),
+            3..=6 | 18 | 20 | 21 => Some(R::PointCurve),
+            _ => None,
+        }
+    } else if t1 == 1 {
+        if in_mask(t2, 0x34_0070) {
+            Some(R::LineCurve)
+        } else {
+            in_mask(t2, 0x1005).then_some(R::LinePoint)
+        }
+    } else {
+        None
+    }
+}
+
+/// `DCM2_dimension_root_changed(g1, g2, dd, chirality)` (0x38d540): return `true` if the root of the present
+/// configuration is not `dd.root(chirality)`. O(1).
+///
+/// 1. The dimension type 6 gives `false`.
+/// 2. For a tangent (7) with a circle end: if `L > |r|` (`comisd` with `jbe`, thus a NaN radius continues), the
+///    original measures the tangent (`DCM2_dm_measurable_dimension` and `DCM2_dm_measure_dimension`).
+/// 3. A bond `DCM2_bond_data(g1, g2, dd +32, 0.0)` (0x2bb7c0) gets a copy of the dimension data. The end at dd +32
+///    is the first end, and the root argument is 0.
+/// 4. The root function of `changed_root_function` writes the measured root into the copy. `DCM2_r_p_l` can also
+///    set its flag, and then the result is `false`.
+/// 5. The result is `dd.root(chirality) ≠ root(1)` of the copy.
+///
+/// The original changes the dimension data itself, and `DCM2_preserve_base_root_information` (0x2b6f20 and
+/// 0x2b6fd0) writes back the two roots and the flags 0x10, 0x10000, 0x20000, and 0x40000. The root functions change
+/// only these values, and the restore obeys the same lock and byte +138 as the writes. Thus the copy gives the same
+/// result. `DCM2_parametric_disable_cache` has no effect for a point, a line, or a circle.
+///
+/// # Panics
+///
+/// For the tangent of step 2 (the measure of a dimension, an open item of task G.7), and for a root function with
+/// a curve end (task B.3).
+#[must_use]
+pub fn dimension_root_changed(
+    g1: &BondGeometry,
+    g2: &BondGeometry,
+    data: &DimensionData,
+    chirality: i32,
+    globals: BondGlobals,
+) -> bool {
+    let kind = data.kind.0;
+    if kind == 6 {
+        return false;
+    }
+    if kind == 7 && (g1.type_bit() | g2.type_bit()) & RADIUS_TYPE_BITS != 0 {
+        let circle = if g1.type_bit() & RADIUS_TYPE_BITS != 0 { g1 } else { g2 };
+        assert!(
+            branch::jbe(globals.linear, circle.radius(&globals.view).abs()),
+            "DCM2_dimension_root_changed (0x38d540) of a tangent with a radius less than L measures the tangent \
+             (DCM2_dm_measure_dimension): an open item of task G.7"
+        );
+    }
+    let stored = data.root(chirality);
+    let mut bond = BondData::with_root(Some(*g1), Some(*g2), Some(*data), true, 0, 0.0, globals);
+    let mut flag = false;
+    match changed_root_function(g1.kind, g2.kind) {
+        Some(ChangedRoot::PointLine) => {
+            r_p_l(&mut bond, Some(&mut flag));
+        }
+        Some(ChangedRoot::LinePoint) => {
+            r_l_p(&mut bond);
+        }
+        Some(curve) => panic!("{curve:?} of DCM2_dimension_root_changed (0x38d540) comes with task B.3"),
+        None => {}
+    }
+    if flag {
+        return false;
+    }
+    stored != bond.kept_root()
+}
+
+/// `DCM2_dimension_data::root_changed_due_to_loop_parametric_edge_reversal()` (dd slot 30, 0x81fd80): the XOR of
+/// the answers of the two dimension ends (0x80d990). An end without a help parameter (+24), or with a geometry that
+/// is not a PGM loop parametric, gives `false`. The port has no help parameter, thus the result is `false`.
+const LOOP_PARAMETRIC_REVERSAL: bool = false;
+
+/// `DCM2_centres_have_swapped(g1, g2, dd, root)` (0x43a820). O(1) plus [`dimension_root_changed`].
+///
+/// The result is `false` unless `centres_reach_root_changed` is true. Then it is
+/// `dimension_root_changed(g1, g2, dd, 1)` and not dd slot 30 (`LOOP_PARAMETRIC_REVERSAL`). The root argument is
+/// not read.
+#[must_use]
+pub fn centres_have_swapped(g1: &BondGeometry, g2: &BondGeometry, data: &DimensionData, globals: BondGlobals) -> bool {
+    centres_reach_root_changed(data.kind.0, g1.kind, g2.kind)
+        && dimension_root_changed(g1, g2, data, 1, globals)
+        && !LOOP_PARAMETRIC_REVERSAL
+}
+
+/// `DCM2_adjust_roots_for_swapped_centres(g1, g2, dd, root, bool)` (0x43a8e0): return the circle root after a swap of
+/// the centres. O(1).
+///
+/// A minimum-distance root does not change, and the pair must pass `circle_with_two_sides`. Then, for the
+/// dimension types 0 and 7, a root with the side 1 or 3 ([`CircleRoot::side`], `& ~2 == 1`) and with no ambiguity
+/// of component 2 becomes `flip(root, 3)`. At the same time, the root 1 of the dimension data becomes 3 − root 1
+/// with `apply` (the byte g2 globals +138). The original does not read the last argument.
+pub fn adjust_roots_for_swapped_centres(
+    t1: GeometryKind,
+    t2: GeometryKind,
+    data: &mut DimensionData,
+    root: CircleRoot,
+    apply: bool,
+) -> CircleRoot {
+    if root.is_minimum_distance() || !circle_with_two_sides(t1, t2) {
+        return root;
+    }
+    let kind = data.kind.0;
+    let side = root.side(is_circle(t1), is_circle(t2));
+    if (kind == 7 || kind == 0) && side & !2 == 1 && !root.is_ambiguous(2) {
+        let flipped = root.flip(3);
+        data.set_root(3i32.wrapping_sub(data.root(1)), apply, 1);
+        return flipped;
+    }
+    root
 }
 
 impl<F: Application> System<F> {
@@ -173,15 +341,17 @@ impl<F: Application> System<F> {
     ///    the third output. Else the outputs go into the flags 0x2000, 0x4000, and 0x8000 of step 2.
     /// 4. The gates of the module doc send the code to 0x439ce6: 0x4000 flips the circle root at g1, and 0x8000 at g2
     ///    ([`Self::flip_circle_root`]).
-    /// 5. 0x2000 toggles the dimension flag 0x10000. Then, unless the two ends are points
+    /// 5. 0x2000 toggles the dimension flag 0x10000. With a circle end, the circle root flips its three signs, and
+    ///    then the sign of an end that is not a circle. Else, unless the two ends are points
     ///    (`DCM2_dm_factorisable_chirality`, 0x38d890), the root 1 becomes 3 − root 1.
-    /// 6. `DCM2_centres_have_swapped` (0x43a820) gives `false` for points and lines.
+    /// 6. `DCM2_centres_have_swapped` (0x43a820) and `DCM2_adjust_roots_for_swapped_centres` (0x43a8e0): refer to
+    ///    `Self::swap_centres`.
     /// 7. The old flag 0x1000 makes the root 1 3 − root 1.
     ///
     /// # Panics
     ///
-    /// For the circle arms of step 5 and for `DCM2_dimension_root_changed` of step 6 (task G.7), for the half spaces of
-    /// a circle or a curve, and for the old flag 0x200000 (a PGM loop parametric, which the port does not have).
+    /// For the half spaces of a curve (task B.3), for the panics of [`dimension_root_changed`], and for the old flag
+    /// 0x200000 (a PGM loop parametric, which the port does not have).
     pub fn d_dynamic_root_update(&mut self, d: Id<DNode>) {
         let (g1, g2) = self.ends(d);
         let (geometry1, geometry2) = (self.geometry(g1), self.geometry(g2));
@@ -217,26 +387,34 @@ impl<F: Application> System<F> {
             }
         }
         if flip_first {
-            self.flip_circle_root(d, g1);
+            self.flip_circle_root(d, Some(g1));
         }
         if flip_second {
-            self.flip_circle_root(d, g2);
+            self.flip_circle_root(d, Some(g2));
         }
         if flip_both {
             self.d_nodes[d].data.flags ^= flags::NEGATE_POINT_DISTANCE;
-            assert!(
-                !is_circle(t1) && !is_circle(t2),
-                "the circle arms of the flag 0x2000 of DCM2_dynamic_root_update (0x439d9c) come with task G.7"
-            );
-            if t1 != GeometryKind::POINT || t2 != GeometryKind::POINT {
-                let data = &mut self.d_nodes[d].data;
-                data.set_root(3i32.wrapping_sub(data.root(1)), apply, 1);
+            // 0x439d9c to 0x439dba, 0x43a1f0, and 0x43a290: each arm with a circle flips the three signs (a null g
+            // node), then the sign of the end that is not a circle.
+            match (is_circle(t1), is_circle(t2)) {
+                (true, true) => self.flip_circle_root(d, None),
+                (true, false) => {
+                    self.flip_circle_root(d, None);
+                    self.flip_circle_root(d, Some(g2));
+                }
+                (false, true) => {
+                    self.flip_circle_root(d, None);
+                    self.flip_circle_root(d, Some(g1));
+                }
+                (false, false) => {
+                    if t1 != GeometryKind::POINT || t2 != GeometryKind::POINT {
+                        let data = &mut self.d_nodes[d].data;
+                        data.set_root(3i32.wrapping_sub(data.root(1)), apply, 1);
+                    }
+                }
             }
         }
-        assert!(
-            !centres_reach_root_changed(self.d_nodes[d].data.kind.0, t1, t2),
-            "DCM2_dimension_root_changed (0x38d540) of DCM2_centres_have_swapped comes with task G.7"
-        );
+        self.swap_centres(d, (g1, g2));
         if old & flags::RADIUS_INVERTS_ALIGNMENT != 0 {
             let data = &mut self.d_nodes[d].data;
             data.set_root(3i32.wrapping_sub(data.root(1)), apply, 1);
@@ -326,19 +504,43 @@ impl<F: Application> System<F> {
         }
     }
 
+    /// The swapped centres step of `DCM2_dynamic_root_update` (0x439e10 to 0x439e3f, and 0x43a190). O(1).
+    ///
+    /// If [`centres_have_swapped`] gives `true` for the geometries of the ends, the dimension data, and
+    /// `circle_root(1)`, then [`adjust_roots_for_swapped_centres`] gets `circle_root(1)`. A different result goes to
+    /// `set_circle_root(root, byte, 1)` (0x405b40): with the byte g2 globals +138, +244 gets it with the lock rule.
+    fn swap_centres(&mut self, d: Id<DNode>, (g1, g2): (Id<GNode>, Id<GNode>)) {
+        let globals = self.bond_globals();
+        let (geometry1, geometry2) = (self.bond_geometry(g1), self.bond_geometry(g2));
+        if !centres_have_swapped(&geometry1, &geometry2, &self.d_nodes[d].data, globals) {
+            return;
+        }
+        let apply = self.globals.root_writes;
+        let node = &mut self.d_nodes[d];
+        let root = CircleRoot(node.circle_roots[1]);
+        let adjusted = adjust_roots_for_swapped_centres(geometry1.kind, geometry2.kind, &mut node.data, root, apply);
+        if apply && adjusted != root {
+            write_unless_locked(node.data.root_locked(), &mut node.circle_roots[1], adjusted.0);
+        }
+    }
+
     /// `DCM2_d_node::flip_circle_root(g)` (slot 186, 0x402100). O(1).
     ///
     /// For the g node of the first end, the dimension flag 0x20000 toggles and k is 1. For the g node of the second
     /// end, 0x40000 toggles and k is 2. Else k is 0. Then `circle_root(1)` becomes `DCM2_dm_flip_circle_root(root, k)`
-    /// ([`CircleRoot::flip`]), with the root lock. The comparisons with d node +256 and +264 do not apply: the port
-    /// calls this function only with an end of the d node.
-    pub fn flip_circle_root(&mut self, d: Id<DNode>, g: Id<GNode>) {
+    /// ([`CircleRoot::flip`]), with the root lock.
+    ///
+    /// `None` is the null g node of the arms with a circle of `DCM2_dynamic_root_update`. The original also compares
+    /// `g` with d node +256 and +264. The constructors (0x405390 and 0x405980) write the g nodes of the two ends there,
+    /// and only `replace_ref` (0x403150) changes them. Thus they are not null, and a null g node gives k = 0. The port
+    /// does not keep +256 and +264 (an assumption: no replaced end).
+    pub fn flip_circle_root(&mut self, d: Id<DNode>, g: Option<Id<GNode>>) {
         let (g1, g2) = self.ends(d);
         let node = &mut self.d_nodes[d];
-        let k = if g == g1 {
+        let k = if g == Some(g1) {
             node.data.flags ^= 0x2_0000;
             1
-        } else if g == g2 {
+        } else if g == Some(g2) {
             node.data.flags ^= 0x4_0000;
             2
         } else {
