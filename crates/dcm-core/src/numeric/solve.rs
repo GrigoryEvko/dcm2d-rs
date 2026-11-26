@@ -118,19 +118,24 @@ impl<F: Application> System<F> {
         self.jiggled_collection(s);
         s.flag_450 = check && self.globals.options.get(OPTION_10330) == 2;
         let (more, removed) = self.remove_dimensions(s, 0);
-        assert!(
-            s.m != 0,
-            "solve_constraints (0x766e70) with no row after remove_dimensions is not in the slice"
-        );
-        assert!(
-            self.solve_constraints(s, 0, true),
-            "solve_constraints (0x766e70) after a failed solve (LABEL_29, LABEL_144) is not in the slice"
-        );
-        let after = self.subdiagram_matrix_rank(s, false, 0);
-        assert!(
-            after.count == 0 && after.rank == s.m,
-            "LABEL_28 of solve_constraints (0x766e70) is not in the slice"
-        );
+        if s.m == 0 {
+            // No row stays: with `more`, the loop goes to the next level. Else the path goes to LABEL_12 with no
+            // solve (through LABEL_27 if no row was removed).
+            assert!(
+                !more,
+                "the second level of remove_dimensions with no row (solve_constraints, 0x766e70) is not in the slice"
+            );
+        } else {
+            assert!(
+                self.solve_constraints(s, 0, true),
+                "solve_constraints (0x766e70) after a failed solve (LABEL_29, LABEL_144) is not in the slice"
+            );
+            let after = self.subdiagram_matrix_rank(s, false, 0);
+            assert!(
+                after.count == 0 && after.rank == s.m,
+                "LABEL_28 of solve_constraints (0x766e70) is not in the slice"
+            );
+        }
         // LABEL_12.
         s.restore_rows();
         self.relax_dimensions(s);

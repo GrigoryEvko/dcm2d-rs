@@ -1053,6 +1053,78 @@ fn the_trial_path_agrees() {
     }
 }
 
+/// The rank, the count, and the estimate bits of the trial `matrix_rank` of the point 4 in `k2c_over_defined`, from the
+/// calls 2 and 3 of `resolvable` (measured with `gdb`).
+const OVER_DEFINED_RANK: (i32, i32, u64) = (2, 0, 0x3fe1_8eca_ee8c_49c4);
+
+/// The trial path of the over-defined point 4 agrees with the original bit for bit in two scenarios.
+///
+/// - `k2c_over_defined`: the distances 12 and 13 and the coincident 14 to the fixed nodes 1, 2, and 5.
+///   `solve_constraints(0, true)` of `full_pre_solve` fails, thus `presolve_without_dimensions` (0x870d70) removes
+///   the rows of 12 and 13 and solves the coincident. Its result is 1, and the point moves onto the line 5.
+/// - `k2_over_defined_point`: the three distances 10, 11, and 12 to the fixed points 1, 2, and 3. The pre-solve
+///   without the dimensions removes the three rows.
+///
+/// Then the port does the outer solve (0x766e70) with the parameter byte 0, and the count of the independent rows
+/// of the dependence +200. The outer solve gives 0 in the two scenarios (measured with `gdb`). In
+/// `k2_over_defined_point`, `remove_dimensions` removes the three rows, thus the outer solve goes to LABEL_12 with
+/// no solve.
+#[test]
+fn the_trial_path_of_the_over_defined_point_agrees() {
+    const POINT: u32 = 4;
+    for (file, rank) in [
+        ("k2c_over_defined", Some(OVER_DEFINED_RANK)),
+        ("k2_over_defined_point", None),
+    ] {
+        check_over_defined_point(file, POINT, rank);
+    }
+}
+
+/// The steps of [`the_trial_path_of_the_over_defined_point_agrees`] for one scenario and its seed.
+fn check_over_defined_point(file: &str, point: u32, measured: Option<(i32, i32, u64)>) {
+    let Some(facts) = original_probe_of(file, point, |locator, s, _| {
+        // SAFETY: the subdiagram is constructed.
+        unsafe {
+            assert_eq!(original_steps_to_process(locator, s), 1);
+            original_trial_path(locator, s)
+        }
+    }) else {
+        return;
+    };
+    let (port, outer, independent) = port_probe_of(file, point, |system, s| {
+        assert!(port_steps_to_process(system, s));
+        assert_eq!((s.n, s.m), (2, 3), "{file}");
+        let port = port_trial_path(system, s);
+        let (rank, count) = (port.rank.0, port.rank.1);
+        let outer = system.solve_constraints_with_rank(s, PARAMETERS[0] != 0, rank, count);
+        assert_eq!((s.m, s.side), (3, 3), "{file}: the rows after the outer solve");
+        (port, outer, system.subdiagram_n_independent(s))
+    });
+    eprintln!(
+        "{file}: execute {}, rank {:?}, outer solve {outer}, independent rows {independent}",
+        facts.execute, facts.rank
+    );
+    assert_eq!(outer, 0, "{file}: the outer solve");
+    assert_eq!(port.counter, facts.counter, "the counter");
+    assert_eq!(port.counter, facts.counter, "the counter");
+    assert_eq!(port.cached, facts.cached, "the states after the state cache");
+    assert_eq!(port.jiggle, facts.jiggle != 0, "the result of the jiggle");
+    assert_eq!(port.jiggled, facts.jiggled, "the states after the jiggle");
+    assert_eq!(
+        port.pre_solve, facts.pre_solve,
+        "the mode and the cache of the pre-solve"
+    );
+    assert_eq!((port.execute, facts.execute), (true, 1), "the result of execute");
+    assert_eq!(port.solved, facts.solved, "the states after execute");
+    assert_eq!(port.rank, facts.rank, "the rank, the count, and the estimate");
+    assert_eq!(port.restored, facts.restored, "the states after the restore");
+    assert_eq!(port.values, facts.values, "the dimension values after the restore");
+    if let Some(rank) = measured {
+        assert_eq!(facts.rank, rank, "{file}: the facts of resolvable");
+        assert_eq!(independent, 0, "{file}: the independent rows of n_independent");
+    }
+}
+
 /// `DCM2_subdiagram::derivatives(matrix &, vector<double, 16> &)`
 const DERIVATIVES: &str =
     "_ZN15DCM2_subdiagram11derivativesERN6DCubed4dcm26matrix2v16matrixERNS1_7utility2v16vectorIdLi16EEE";

@@ -77,6 +77,7 @@ pub mod jiggle;
 pub mod newton;
 pub mod node;
 mod order;
+mod overdefined;
 pub mod params;
 pub mod pre_solve;
 pub mod process;
@@ -87,3 +88,5 @@ mod seek;
 mod solve;
 pub mod subdiagram;
 mod well_defined;
+
+pub use rank::RowDependence;

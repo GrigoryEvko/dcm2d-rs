@@ -21,6 +21,7 @@ use crate::model::arena::Id;
 use crate::model::geometry::GeometryValue;
 use crate::model::kinds::{ConstraintKind, GeometryKind};
 use crate::system::System;
+use crate::system::equal_distance::EqualLink;
 use crate::system::nodes::{GNode, RNode, VNode};
 
 /// The geometry types of a circle: `write_derivative` clears dr of a circle end that goes to the centre.
@@ -34,6 +35,84 @@ fn minsd(a: f64, b: f64) -> f64 {
 /// The maximum of two values as the instruction `maxsd a, b` gives it: `a` if `a > b`, else `b`.
 fn maxsd(a: f64, b: f64) -> f64 {
     if a > b { a } else { b }
+}
+
+/// A row dependence: `DCM2_row_dependence` (constructor 0x948a10), or the `DCM2_subdiagram_row_dependence` of a
+/// subdiagram (+200, constructor 0x948f10). Each field gives its offset.
+#[derive(Clone, PartialEq, Debug)]
+pub struct RowDependence {
+    /// A, the angular resolution of the manager globals (+8, its +96)
+    pub angular: f64,
+    /// The value of each row (+24, the count at +16)
+    pub values: Vec<f64>,
+    /// The counter +20: `init` (0x948a30) writes the count, and `load` (0x948b80) decreases it for each value that
+    /// is 1.0
+    pub counter: i32,
+    /// The marks of `DCM2_subdiagram_row_dependence::mark_dependent` (+32, a byte for each row). `None` is the null
+    /// pointer of `re_init` (0x948950). A `DCM2_row_dependence` has no marks.
+    pub marks: Option<Vec<bool>>,
+}
+
+impl RowDependence {
+    /// A dependence with no rows and no marks: the constructors, or `re_init` (0x9488e0 and 0x948950).
+    #[must_use]
+    pub const fn empty(angular: f64) -> Self {
+        Self {
+            angular,
+            values: Vec::new(),
+            counter: 0,
+            marks: None,
+        }
+    }
+
+    /// The dependence after `init(n)` (0x948a30) and `load` (0x948b80) with the values of
+    /// [`matrix_rank_with_dependence`]: the counter is n minus the number of values that are 1.0. O(n).
+    #[must_use]
+    pub fn of_values(angular: f64, values: Vec<f64>) -> Self {
+        let ones = values.iter().filter(|&&x| x == 1.0).count();
+        let n = i32::try_from(values.len()).unwrap_or(i32::MAX);
+        Self {
+            angular,
+            counter: n - i32::try_from(ones).unwrap_or(i32::MAX),
+            values,
+            marks: None,
+        }
+    }
+
+    /// `DCM2_row_dependence::independent(i)` (0x948800): `A > d_i`. O(1).
+    #[must_use]
+    pub fn base_independent(&self, i: usize) -> bool {
+        self.angular > self.values[i]
+    }
+
+    /// `DCM2_subdiagram_row_dependence::independent(i)` (slot 3, 0x948820): a marked row is dependent. Else
+    /// `A > d_i`. O(1).
+    #[must_use]
+    pub fn independent(&self, i: usize) -> bool {
+        if self.marks.as_ref().is_some_and(|m| m[i]) {
+            return false;
+        }
+        self.base_independent(i)
+    }
+
+    /// `DCM2_row_dependence::n_independent()` (0x948dc0) with slot 3 of the subdiagram dependence: the number of
+    /// the independent rows. O(n).
+    #[must_use]
+    pub fn n_independent(&self) -> i32 {
+        let count = (0..self.values.len()).filter(|&i| self.independent(i)).count();
+        i32::try_from(count).unwrap_or(i32::MAX)
+    }
+
+    /// `DCM2_subdiagram_row_dependence::mark_dependent(i)` (0x948850): the first mark makes the byte array of the
+    /// count (+16) with zeros. Then the byte i becomes 1. O(n) for the first mark, else O(1).
+    ///
+    /// # Panics
+    ///
+    /// For a row that is not in the dependence.
+    pub fn mark_dependent(&mut self, i: usize) {
+        let n = self.values.len();
+        self.marks.get_or_insert_with(|| vec![false; n])[i] = true;
+    }
 }
 
 impl<F: Application> System<F> {
@@ -224,8 +303,8 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For the type 7 with the bit 0x40 of the data (`fa_derivative`), and for two lines with a distance or a
-    /// coincident (`shared_line_angle_freedoms`).
+    /// For the type 7 with the bit 0x40 of the data (`fa_derivative`), for two lines with a distance or a
+    /// coincident (`shared_line_angle_freedoms`), and for an internal equal distance (+288, task B.4).
     pub fn write_derivative(&self, s: &Subdiagram, row: &MatrixRow, j: &mut Matrix, limits: &mut [f64]) {
         let d_id = row.d_node("DCM2_dimension_row::write_derivative (0x709c50)");
         let d = &self.d_nodes[d_id];
@@ -237,6 +316,11 @@ impl<F: Application> System<F> {
         assert!(
             !(d.kind.0 == 7 && d.data.flags & 0x40 != 0),
             "fa_derivative (write_derivative, 0x709c50) is not in the slice"
+        );
+        assert!(
+            !matches!(d.equal, Some(EqualLink::Handler { .. })),
+            "write_equal_dist_and_angle_derivative (0x7099b0) of an internal equal distance (write_derivative, \
+             0x709c50) comes with task B.4"
         );
         // Slot 1240 (`effective_type`, 0x3ff0d0) of the d node: a row that is not an angle gives dr = 0 to each
         // circle end whose bond goes to the centre (`DCM2_h_node::to_circle_centre`, 0x61dce0).
@@ -349,18 +433,17 @@ impl<F: Application> System<F> {
 
     /// The row dependence of the trial path of `resolvable` (0xaca400): `re_init` of the
     /// `DCM2_subdiagram_row_dependence` at +200 (0x948950), `matrix_rank(+200, null, null, false, 0)` (0x765090), and
-    /// `n_independent` (0x948dc0). The result is the number of independent rows: the rows i in 0..s with
-    /// `A > d_i` (`DCM2_subdiagram_row_dependence::independent`, 0x948820, with no byte array after `re_init`).
-    /// O(s²) and the cost of the decomposition.
+    /// `n_independent` (0x948dc0). The dependence goes into [`Subdiagram::dependence`]. The result is the number of
+    /// independent rows: the rows i in 0..s with `A > d_i` (`DCM2_subdiagram_row_dependence::independent`, 0x948820,
+    /// with no byte array after `re_init`). O(s²) and the cost of the decomposition.
     ///
     /// # Panics
     ///
     /// If `DCM2_matrix_rank` fails: `zero_matrix` (0x948ab0) of the dependence is not in the slice.
-    #[must_use]
-    pub fn subdiagram_n_independent(&self, s: &Subdiagram) -> i32 {
-        let angular = self.globals.resolutions.angular;
-        let d = self.subdiagram_row_dependence(s);
-        i32::try_from(d.iter().filter(|&&x| angular > x).count()).unwrap_or(i32::MAX)
+    pub fn subdiagram_n_independent(&self, s: &mut Subdiagram) -> i32 {
+        let values = self.subdiagram_row_dependence(s);
+        s.dependence = RowDependence::of_values(self.globals.resolutions.angular, values);
+        s.dependence.n_independent()
     }
 
     /// The values (+24) of the row dependence after `matrix_rank(dependence, null, null, false, 0)` (0x765090): one

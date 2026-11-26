@@ -15,8 +15,10 @@ use dcm_frustum::app::Application;
 use super::cache::{RESTORE_DETAIL_1, StateCache, a_dimension};
 use super::process::MatrixRow;
 use super::subdiagram::Subdiagram;
-use crate::measure::residual::{d_node_angle, r_node_an_angle};
+use crate::measure::residual::{d_node_angle, dm_measured_value, r_node_an_angle};
+use crate::model::kinds::ConstraintKind;
 use crate::system::System;
+use crate::system::equal_distance::EqualLink;
 use crate::system::nodes::VNode;
 
 /// The key of option 1038100 (`FX2D_BEHAVIOUR`): with the option on and no object at partition +3280, the mode is 2.
@@ -79,7 +81,7 @@ impl<F: Application> System<F> {
     /// the cost of the solve.
     ///
     /// 1. `solve_external_equal_dists` (0x86d980) runs only if the dword +212 of the types tables of the partition
-    ///    (+2400) is not 0. The slice has no equal distance, and the probe measures no change.
+    ///    (+2400) is not 0. The numeric scenarios have no equal distance, and the probe measures no change.
     /// 2. The mode 1 calls `solve_constraints(0, true)`, the mode 2 gives 0, and the mode 0 calls `full_pre_solve`.
     /// 3. If the result is 0 (not for the mode 2): the restore of the own cache with the detail 1, the regeneration
     ///    of the members with active dependees (the types 4 to 6), and the delete of the own cache.
@@ -89,13 +91,18 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For the panics of [`Self::full_pre_solve`] and of [`Self::solve_constraints`].
+    /// For a d node with an equal link (+288 or +336): `solve_external_equal_dists` comes with task B.4. Also for
+    /// the panics of [`Self::full_pre_solve`] and of [`Self::solve_constraints`].
     pub fn execute_pre_solve(&mut self, pre: &mut PreSolve, s: &mut Subdiagram, main: &StateCache) -> bool {
-        let _ = main;
+        assert!(
+            self.d_nodes.iter().all(|(_, d)| d.equal.is_none()),
+            "solve_external_equal_dists (0x86d980) of DCM2_subdiagram_pre_solve::execute (0x871360) comes with task \
+             B.4"
+        );
         let result = match pre.mode {
             MODE_NONE => return false,
             MODE_SOLVE => self.solve_constraints(s, 0, true),
-            _ => self.full_pre_solve(pre, s),
+            _ => self.full_pre_solve(pre, s, main),
         };
         if !result {
             if let Some(cache) = pre.cache.take() {
@@ -114,14 +121,15 @@ impl<F: Application> System<F> {
     /// 1. [`Self::jiggle_dimension_values`], then the pre-solve cases 1 to 4 until one gives a value that is not 0,
     ///    and else the case 5.
     /// 2. `solve_constraints(0, true)` with the byte +373 set. A result that is not 0 gives 1.
-    /// 3. Else `presolve_without_dimensions` with the own cache, and `try_second_pre_solve` (a restore of the cache
-    ///    of `resolvable`, a jiggle of 0.1, and `presolve_without_dimensions` again).
+    /// 3. Else `presolve_without_dimensions` (0x870d70) with the own cache. A result that is not 0 gives 1.
+    /// 4. Else, if [`Self::try_second_pre_solve`] is true: the restore of `main` (the cache of `resolvable`, +48)
+    ///    with the detail 1, `jiggle_and_restart(0.1, false)`, a new state cache of the present state, and
+    ///    `presolve_without_dimensions` with that cache and the byte +373 set. Its result is the result.
     ///
     /// # Panics
     ///
-    /// If `solve_constraints` gives 0: `presolve_without_dimensions` (0x86e400) and `try_second_pre_solve` are not
-    /// in the slice. Also for the panics of the cases and of `solve_constraints`.
-    pub fn full_pre_solve(&mut self, pre: &mut PreSolve, s: &mut Subdiagram) -> bool {
+    /// For the panics of the cases, of `solve_constraints`, and of the pre-solve without the dimensions.
+    pub fn full_pre_solve(&mut self, pre: &mut PreSolve, s: &mut Subdiagram, main: &StateCache) -> bool {
         self.jiggle_dimension_values(s);
         let case = self.pre_solve_case_1(s)
             || self.pre_solve_case_2(s)
@@ -140,11 +148,50 @@ impl<F: Application> System<F> {
             .cache
             .clone()
             .expect("the mode 0 of the pre-solve has its own cache");
-        assert!(
-            self.presolve_without_dimensions(s, &cache),
-            "try_second_pre_solve of full_pre_solve (0x871240) is not in the slice"
-        );
-        true
+        if self.presolve_without_dimensions(s, &cache) {
+            return true;
+        }
+        if !self.try_second_pre_solve(s) {
+            return false;
+        }
+        self.restore_state_from_cache(main, s, RESTORE_DETAIL_1);
+        let _ = self.jiggle_and_restart(s, 0.1, false);
+        let second = self.state_cache(s, false);
+        s.flag_373 = true;
+        let result = self.presolve_without_dimensions(s, &second);
+        s.flag_373 = false;
+        result
+    }
+
+    /// `DCM2_subdiagram_pre_solve::try_second_pre_solve()` (0x86db10): `true` if a second pre-solve without the
+    /// dimensions can help. O(n + m).
+    ///
+    /// 1. With `t = 0.002 · S`: a member circle (type 2 or 12) with `t > r` (`ja`, slot 432 with 1) gives `true`.
+    /// 2. A v record that is a d node (slot 24) with an actual d node (slot 520) of the type 0 and
+    ///    `|solved_value| ≤ t` (slot 760) gives `true` if its row (slot 824, `numeric_v`, +8) has active rows and
+    ///    the type (slot 416) 10. The row of a d node of the port is a `DCM2_dimension_row`, whose type (0x6cedb0)
+    ///    is 1. Thus this step gives `false`.
+    ///
+    /// # Panics
+    ///
+    /// For a member of the type 12.
+    #[must_use]
+    pub fn try_second_pre_solve(&self, s: &Subdiagram) -> bool {
+        let limit = 0.002 * s.size.expect("estimate_size runs before the pre-solve").size;
+        for r in &s.g {
+            match self.geometry(r.node).kind.0 {
+                2 => {
+                    if limit > self.circle_radius(r.node, true) {
+                        return true;
+                    }
+                }
+                12 => {
+                    panic!("slot 432 of a member of the type 12 (try_second_pre_solve, 0x86db10) is not in the slice")
+                }
+                _ => {}
+            }
+        }
+        false
     }
 
     /// `DCM2_subdiagram_pre_solve::presolve_without_dimensions(cache)` (0x870d70): a solve without the rows of the
@@ -159,13 +206,18 @@ impl<F: Application> System<F> {
     /// 3. s (+164) becomes max(m, n). With no removed node, the result is `false`.
     /// 4. The restore of `cache` with the detail 1, [`Self::jiggle_dimension_values`], `solve_constraints(0, true)`,
     ///    and [`Subdiagram::restore_rows`].
-    /// 5. If the solve converged: slot 360 of each row with a flagged d node (`my_dnode`, slot 656). The measured
-    ///    value of each removed node (slot 736 for an r node) must not be less than L in absolute value.
+    /// 5. If the solve converged: slot 360 of each row with a flagged d node (`my_dnode`, slot 656). Slot 360 of a
+    ///    dimension row is 0x6cf2e0, which gives 1 and changes nothing.
+    /// 6. The walk of the stack from its top, thus from the last removed node: the measured value of each node
+    ///    ([`Self::removed_measured_value`]) must not be less than L in absolute value (`ja`).
+    ///
+    /// The calls 2 and 3 of `k2c_over_defined` (measured with `gdb`): S = 6, the coincident 14 keeps the row 0, and
+    /// the distances 12 and 13 are removed. The solve gives 1, the measured values of 13 and 12 are approximately
+    /// 6.71 and 6.34, and the result is 1.
     ///
     /// # Panics
     ///
-    /// For the panics of [`Self::solve_constraints_row`], of the solve, and for a removed node that is not a
-    /// radius of a circle.
+    /// For the panics of [`Self::solve_constraints_row`], of the solve, and of [`Self::removed_measured_value`].
     pub fn presolve_without_dimensions(&mut self, s: &mut Subdiagram, cache: &StateCache) -> bool {
         let size = s.size.expect("estimate_size runs before the pre-solve").size;
         let r = self.globals.resolutions;
@@ -175,7 +227,7 @@ impl<F: Application> System<F> {
         s.m = 0;
         let mut removed = Vec::new();
         for row in &mut s.rows {
-            if self.solve_constraints_row(row) {
+            if self.v_has_variable(row.d) || self.solve_constraints_row(row) {
                 row.set_row_numbers_from(s.m);
                 s.m += i32::try_from(row.numbers.len()).unwrap_or(i32::MAX);
             } else {
@@ -194,38 +246,102 @@ impl<F: Application> System<F> {
         if !solved {
             return false;
         }
-        for v in removed {
-            let VNode::R(n) = v else {
-                panic!(
-                    "slot 360 of a row of a removed d node (presolve_without_dimensions, 0x870d70) is not in the slice"
-                )
-            };
-            let node = &self.r_nodes[n];
-            assert!(
-                node.kind.0 == 3 && self.geometry(node.g_node).kind.0 == 2,
-                "DCM2_r_node::measured_value (0x93e1f0) of the type {} is not in the slice",
-                node.kind.0
-            );
-            if r.linear > self.circle_radius(node.g_node, true).abs() {
+        for &v in removed.iter().rev() {
+            if let Some(value) = self.removed_measured_value(v)
+                && r.linear > value.abs()
+            {
                 return false;
             }
         }
         true
     }
 
+    /// The test of `presolve_without_dimensions` (0x870d70) for a variable (+128) of the node of a row: a d node
+    /// with a variable keeps its row. Only the variable g node of a chain gives a d node a variable in the port, and
+    /// an r node has none. O(g) in the g nodes.
+    #[must_use]
+    pub fn v_has_variable(&self, v: VNode) -> bool {
+        match v {
+            VNode::D(d) => self
+                .g_nodes
+                .iter()
+                .any(|(_, g)| g.variable.as_ref().is_some_and(|x| x.d_node == d)),
+            VNode::R(_) => false,
+        }
+    }
+
+    /// The measured value of a node that `presolve_without_dimensions` (0x870d70) removed, or `None` if the measure
+    /// fails. O(1).
+    ///
+    /// - An r node (slot 24 is false): slot 736, `DCM2_r_node::measured_value` (0x93e1f0). For the radius (type 3)
+    ///   of a circle, this is the transformed radius.
+    /// - A d node (slot 24 is true): slot 744, `measure_dimension(&m, 0, 0, 0, 0, 0)` (0x415ac0). A DISTANCE (type
+    ///   0) that is not an offset (+296 bit 2) and not directed goes to `measure_undirected_distance` (0x40a310),
+    ///   then to `DCM2_dm_distance` (0x395570) with no help point. An ANGLE (type 1) gives
+    ///   `DCM2_dm_measured_value(1, &m, g1, g2)` (0x38aaa0), and the result is always true.
+    ///
+    /// The port measures a DISTANCE with [`dm_measured_value`] of the two ends in the present view. The original
+    /// measures with `DCM2_m_1d`, and the last bits can be different. Only the test `L > |m|` reads the value.
+    ///
+    /// # Panics
+    ///
+    /// For an r node that is not the radius of a circle. For a d node that is not a DISTANCE or an ANGLE of points
+    /// and lines with no help point, and for a value with |m| in [L/2, 2L] (task N.3).
+    #[must_use]
+    pub fn removed_measured_value(&self, v: VNode) -> Option<f64> {
+        match v {
+            VNode::R(n) => {
+                let node = &self.r_nodes[n];
+                assert!(
+                    node.kind.0 == 3 && self.geometry(node.g_node).kind.0 == 2,
+                    "DCM2_r_node::measured_value (0x93e1f0) of the type {} is not in the slice",
+                    node.kind.0
+                );
+                Some(self.circle_radius(node.g_node, true))
+            }
+            VNode::D(d) => {
+                let node = &self.d_nodes[d];
+                assert!(
+                    node.flags & 4 == 0
+                        && matches!(node.kind, ConstraintKind::DISTANCE | ConstraintKind::ANGLE)
+                        && node.data.directed.is_none()
+                        && node.data.help_points == [false; 2],
+                    "measure_dimension (0x415ac0) of the d node type {} in presolve_without_dimensions (0x870d70) \
+                     comes with task N.3",
+                    node.kind.0
+                );
+                let [h1, h2] = node.bonds;
+                let ends = [self.bonds[h1].g_node, self.bonds[h2].g_node].map(|g| self.view_value(g));
+                let m = dm_measured_value(node.kind, &ends[0], &ends[1], self.globals.resolutions.angular)?;
+                let linear = self.globals.resolutions.linear;
+                assert!(
+                    !(m.abs() >= 0.5 * linear && m.abs() <= 2.0 * linear),
+                    "the exact measured value of DCM2_m_1d near L in presolve_without_dimensions (0x870d70) comes \
+                     with task N.3"
+                );
+                Some(m)
+            }
+        }
+    }
+
     /// Slot 632 of a row, `solve_constraints_row`: `true` if the row stays in a solve without the dimensions. O(1).
     ///
-    /// - A dimension row (0x6d3330): true for a d node that is not a dimension (`a_dimension`). Else the internal
-    ///   equal dimensions, the numerical occurrences, and the rigid bit (+232 bit 0).
+    /// - A dimension row (0x6d3330): true for a d node that is not a dimension (`a_dimension`). Then a d node with a
+    ///   variable (+128) gives `rigid_equation_variable` of the variable. Then an internal equal dimension (+288,
+    ///   an equal handler) gives true. `numerical_occ_rigid_renormalised_distance` (0x4060f0) and `_angle`
+    ///   (0x406160) need slot 656 of the d node, `defining` (0x3fe240), which gives 0. Last, the rigid bit (+232
+    ///   bit 0).
     /// - A radius row (0x6d3200): `rigid_renormalised_radius` (slot 656 of the r node, or 0), then the rigid bit.
     ///
     /// `presolve_without_dimensions` (0x870d70) also keeps a row if its node (`my_rnode`, slot 664, else
     /// `my_dnode`, slot 656) is null, if slot 656 of the node is true (0 for a d node, and `defining` for an r
-    /// node), or if the node has a variable (+128). These tests give `false` in the port.
+    /// node), or if the node has a variable (+128, [`Self::v_has_variable`]). The first two tests give `false` in
+    /// the port.
     ///
     /// # Panics
     ///
-    /// For a d node that is a dimension and not rigid: its tests and the slot 360 of its row are not in the slice.
+    /// For a dimension d node with a variable: `rigid_equation_variable` (task K.6c). For an internal equal
+    /// dimension, which gives true in the original (task B.4).
     #[must_use]
     pub fn solve_constraints_row(&self, row: &MatrixRow) -> bool {
         match row.d {
@@ -236,10 +352,16 @@ impl<F: Application> System<F> {
                     return true;
                 }
                 assert!(
-                    node.rigid,
-                    "presolve_without_dimensions (0x870d70) of a dimension d node is not in the slice"
+                    !self.v_has_variable(row.d),
+                    "rigid_equation_variable of DCM2_dimension_row::solve_constraints_row (0x6d3330) comes with task \
+                     K.6c"
                 );
-                true
+                assert!(
+                    !matches!(node.equal, Some(EqualLink::Handler { .. })),
+                    "DCM2_dimension_row::solve_constraints_row (0x6d3330) of an internal equal dimension comes with \
+                     task B.4"
+                );
+                node.rigid
             }
         }
     }
@@ -498,6 +620,71 @@ mod tests {
         s.jiggle_dimension_values(&sub);
         let f = 1.0_f64 / 249.0 + 1.0;
         assert_eq!(s.data(r11).value.to_bits(), (0.001 + 0.1 * 0.001 * f).to_bits());
+    }
+
+    /// The rows of the dimensions 10, 12, and 14 of the free angle lines are not rigid, thus they go out of the solve.
+    /// The coincident 11 stays. The solve of the coincident converges, and the measured values of 14, 12, and 10 are
+    /// more than L, thus the result is 1. `restore_rows` gives the rows their numbers again.
+    #[test]
+    fn the_pre_solve_without_the_dimensions_of_the_free_angle_lines() {
+        let (mut s, [l1, l2, p3, _], d) = free_angle_lines();
+        let mut sub = Subdiagram::new(l2, false);
+        sub.params_374 = true;
+        s.collect_members(&mut sub);
+        s.estimate_size(&mut sub);
+        assert!(s.process_for_resolve(&mut sub, false));
+        let kept: Vec<bool> = sub.rows.iter().map(|row| s.solve_constraints_row(row)).collect();
+        let coincident = sub.rows.iter().map(|row| row.d == VNode::D(d[1]));
+        assert!(kept.iter().copied().eq(coincident));
+        assert!(d.iter().all(|&x| !s.v_has_variable(VNode::D(x))));
+        let point = |g| s.view_value(g);
+        let position = d3u::geom::Vec2::new(1.0, 1.0);
+        assert_eq!(point(p3), crate::model::geometry::GeometryValue::Point { position });
+        assert_eq!(s.removed_measured_value(VNode::D(d[3])), Some(maths::sqrt(2.0)));
+        assert_eq!(s.removed_measured_value(VNode::D(d[2])), Some(1.0));
+        let angle = dm_measured_value(
+            ConstraintKind::ANGLE,
+            &point(l1),
+            &point(l2),
+            s.globals.resolutions.angular,
+        );
+        assert_eq!(s.removed_measured_value(VNode::D(d[0])), angle);
+        let (m, numbers) = (
+            sub.m,
+            sub.rows.iter().map(|row| row.numbers.clone()).collect::<Vec<_>>(),
+        );
+        let cache = s.state_cache(&sub, false);
+        assert!(s.presolve_without_dimensions(&mut sub, &cache));
+        assert_eq!(sub.m, m);
+        assert!(sub.rows.iter().map(|row| &row.numbers).eq(numbers.iter()));
+        let mut r = vec![0.0; 4];
+        let _ = s.residuals(&sub, &mut r);
+        let row = sub
+            .rows
+            .iter()
+            .find(|row| row.d == VNode::D(d[1]))
+            .expect("the coincident row");
+        let k = usize::try_from(row.numbers[0]).expect("a row number");
+        assert!(r[k].abs() < s.globals.resolutions.linear);
+    }
+
+    /// The circle 2 (r = 1) gives a second pre-solve only if `0.002 · S` is more than its radius. The lines have no
+    /// circle, and their distances do not count.
+    #[test]
+    fn a_small_circle_gives_a_second_pre_solve() {
+        let (s, mut sub, _) = crate::numeric::subdiagram::tests::circle_2_alone();
+        assert_eq!(sub.size.map(|x| x.size), Some(2.0));
+        assert!(!s.try_second_pre_solve(&sub));
+        sub.size.as_mut().expect("the sizes").size = 501.0;
+        assert!(s.try_second_pre_solve(&sub));
+        sub.size.as_mut().expect("the sizes").size = 500.0;
+        assert!(!s.try_second_pre_solve(&sub));
+        let (s, [_, l2, ..], _) = free_angle_lines();
+        let mut sub = Subdiagram::new(l2, false);
+        s.collect_members(&mut sub);
+        s.estimate_size(&mut sub);
+        sub.size.as_mut().expect("the sizes").size = 1.0e6;
+        assert!(!s.try_second_pre_solve(&sub));
     }
 
     /// After the jiggle of the trial path, the full pre-solve solves the free angle lines with the resolutions,

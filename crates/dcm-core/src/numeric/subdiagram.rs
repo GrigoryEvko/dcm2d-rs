@@ -268,6 +268,9 @@ pub struct Subdiagram {
     /// The dword +352: the state of `DCM2_subdiagram::well_defined` (0xaae150). The constructor writes 2 (not known).
     /// `well_defined` writes 0 (well defined) or 1 (not well defined), and gives the result of 0 for each later call.
     pub well_defined_state: i32,
+    /// The row dependence (+200): `resolvable` (0xaca400) writes it after the outer solve, and `store_part_od_set`
+    /// (0xaca180) marks its dependent rows. The constructor gives A = 0.0, which the port does not read.
+    pub dependence: super::RowDependence,
 }
 
 impl Subdiagram {
@@ -317,6 +320,7 @@ impl Subdiagram {
             flag_369: false,
             flag_450: false,
             well_defined_state: 2,
+            dependence: super::RowDependence::empty(0.0),
         }
     }
 

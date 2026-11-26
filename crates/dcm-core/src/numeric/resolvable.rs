@@ -231,7 +231,8 @@ impl<F: Application> System<F> {
     ///    mode sets "use best code", which `resolvable` stops at.
     /// 3. For v = 0: `re_init` of the row dependence (+200), `matrix_rank(+200, null, null, false, 0)`, and
     ///    `n_independent`. If m is more than the count k of independent rows, k > 0, and the bytes +375 and +374 are
-    ///    set, `store_part_od_set` decides the state 2.
+    ///    set, a result `true` of [`Self::store_part_od_set`] gives the state 2, and without the parameter byte 3
+    ///    the end goes to LABEL_122 and [`Self::resolvable_end`].
     /// 4. LABEL_118: the state is 0, thus LABEL_119. Without the parameter byte 3, LABEL_120 and LABEL_121:
     ///    [`Self::check_derivatives`], then LABEL_122 and [`Self::resolvable_end`].
     ///
@@ -241,15 +242,15 @@ impl<F: Application> System<F> {
     ///
     /// The measured steps of `store_part_od_set` (0xaca180) in the call 3: `jiggle_and_restart(0.1)`, `matrix_rank`
     /// with a second dependence, `set_status(10)`, slot 408 (`set_overdefined`) of the radius row and of the two
-    /// dimension rows (the status 3 for the ends and the v nodes), `propagate_overdef(1)` and `(3)`,
-    /// `mark_dependent` of the rows 0 to 3, and `set_status(1)`. Before and after the call, the internal statuses of
-    /// the circle 2, d 10, d 15, and r 11 are 1, 1, 1, and their public statuses are 2, 0, 0, and 0. A walk of
-    /// `set_overdef_on_path` in `propagate_overdef` can change nodes out of the subdiagram.
+    /// dimension rows (the status 3 for the ends and the v nodes), `propagate_overdef(1)` with one walk from the
+    /// circle 2 through the concentric 15 to the point 4, `propagate_overdef(3)`, `mark_dependent` of the rows 0 to
+    /// 3, and `set_status(1)`. Before and after the call, the internal statuses of the circle 2, d 10, d 15, and r 11
+    /// are 1, and their public statuses are 2, 0, 0, and 0. The fixed line 1 and point 4 keep the status 3.
     ///
     /// # Panics
     ///
-    /// For the results 2 and 3 of the solve, for the abort, for `store_part_od_set`, and for the parameter byte 3
-    /// (`start_point_singularity_analysis`).
+    /// For the results 2 and 3 of the solve, for the abort, for the panics of `store_part_od_set`, and for the
+    /// parameter byte 3 (`start_point_singularity_analysis`, LABEL_137).
     pub fn resolvable_after_solve(
         &mut self,
         s: &mut Subdiagram,
@@ -272,10 +273,15 @@ impl<F: Application> System<F> {
             "the result {solved} of solve_constraints (resolvable, 0xaca400) is not in the slice"
         );
         let independent = self.subdiagram_n_independent(s);
-        assert!(
-            !(s.m > independent && independent > 0 && s.params_375 && s.params_374),
-            "store_part_od_set (0xaca180) of resolvable (0xaca400) comes with task N.3"
-        );
+        if s.m > independent && independent > 0 && s.params_375 && s.params_374 && self.store_part_od_set(s) {
+            s.state = 2;
+            assert!(
+                !params.0[3],
+                "LABEL_137 of resolvable (0xaca400) after store_part_od_set is not in the slice"
+            );
+            // LABEL_122, then LABEL_56 with a member.
+            return self.resolvable_end(s);
+        }
         // LABEL_118: the state is 0, thus LABEL_119.
         assert!(
             !params.0[3],
@@ -465,12 +471,20 @@ impl<F: Application> System<F> {
     /// makes it `true`. So does an end of the d node that is an alias parametric, or a dragged first end with the
     /// second end as its drag partner. Last, a row with the status 0 makes the result `true`.
     ///
-    /// The slice has no e node, no equal dimension (+288 is null), no drag, and slot 976 is the base `is_a_minimum`.
+    /// The slice has no e node, no drag, and slot 976 is the base `is_a_minimum`.
+    ///
+    /// # Panics
+    ///
+    /// For a v record that is an internal equal distance (+288, an equal distance handler): task B.4.
     #[must_use]
     pub fn always_solve(&self, s: &Subdiagram) -> bool {
         for r in &s.v {
             // An r node record is not an e node and not a d node (refer to `not_resolvable`): only its rows count.
             if let VNode::D(d) = r.node {
+                assert!(
+                    !self.an_internal_equal_distance(d),
+                    "always_solve (0xab83a0) of an internal equal distance comes with task B.4"
+                );
                 let kind = self.d_nodes[d].kind.0;
                 if kind == 48 || (40..=42).contains(&kind) {
                     return true;
@@ -885,7 +899,9 @@ mod tests {
             assert!(!sub.flag_450);
             // `n_independent` after the second `matrix_rank` (0xacad35): 0 in the call 2 (the tangent and the
             // radius are dependent), 1 in the call 3 (only the x row of the concentric is independent).
-            assert_eq!(s.subdiagram_n_independent(&sub), if anti_coi { 0 } else { 1 });
+            assert_eq!(s.subdiagram_n_independent(&mut sub), if anti_coi { 0 } else { 1 });
+            assert_eq!(sub.dependence.counter, m);
+            assert!(sub.dependence.marks.is_none());
             if !anti_coi {
                 // The values of the dependence (+200, +24) before `store_part_od_set` (0xacad6b).
                 let d = s.subdiagram_row_dependence(&sub);
