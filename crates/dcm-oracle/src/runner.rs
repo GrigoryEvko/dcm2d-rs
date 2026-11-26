@@ -75,7 +75,7 @@ impl<'a> Runner<'a> {
         let ds = play.ds;
         let register = self.api.register_frustum_functions;
         let result = play.call("DCM_register_frustum_functions", Vec::new(), || {
-            // SAFETY: `ds` is an activesystem, and `table` is a table of 976 bytes. The library copies it.
+            // SAFETY: `ds` is an active system, and `table` is a table of 976 bytes. The library copies it.
             unsafe { register(ds, &raw mut table) }
         });
         play.finish_return(Some(int(result)), Vec::new());
@@ -84,7 +84,7 @@ impl<'a> Runner<'a> {
         }
         let delete = self.api.delete_dimension_system;
         play.call("DCM_delete_dimension_system", Vec::new(), || {
-            // SAFETY: `ds` is an activesystem, and the runner does not use it after this call.
+            // SAFETY: `ds` is an active system, and the runner does not use it after this call.
             unsafe { delete(ds) };
         });
         play.finish_return(None, Vec::new());
@@ -101,7 +101,7 @@ impl<'a> Runner<'a> {
 }
 
 /// Make sure that each step refers to a node of the model of the correct kind.
-fn validate_steps(scenario: &Scenario, model: &Model) -> Result<(), Error> {
+pub(crate) fn validate_steps(scenario: &Scenario, model: &Model) -> Result<(), Error> {
     let need = |id: u32, geometry_only: bool, op: &str| -> Result<(), Error> {
         match model.node(id) {
             Some(Node::Geometry(_)) => Ok(()),
@@ -145,7 +145,7 @@ struct Play<'a> {
     api: &'a DcmApi,
     /// The dimension system of the run
     ds: *mut ffi::dimension_system,
-    /// The activenodes of the library, by scenario id
+    /// The active nodes of the library, by scenario id
     nodes: HashMap<u32, NodePtr>,
 }
 
@@ -274,7 +274,7 @@ impl Play<'_> {
             Step::Fix { id } => {
                 if let Some(node) = self.g_node(*id, "fix") {
                     self.void_call("DCM_fix", vec![pointer_value(node.cast())], || {
-                        // SAFETY: `ds` is active, and `node` is an activeg node of it.
+                        // SAFETY: `ds` is active, and `node` is an active g node of it.
                         unsafe { (api.fix)(ds, node) }
                     });
                 }
@@ -388,15 +388,15 @@ impl Play<'_> {
                 args.extend(g.iter().map(|node| pointer_value(node.cast())));
                 match g.as_slice() {
                     [g1] => NodePtr::R(self.call("DCM_add_r", args, || {
-                        // SAFETY: `ds` is active, and `g1` is an activeg node of it.
+                        // SAFETY: `ds` is active, and `g1` is an active g node of it.
                         unsafe { (api.add_r)(ds, app, *g1) }
                     })),
                     [g1, g2] => NodePtr::D(self.call("DCM_add_d", args, || {
-                        // SAFETY: `ds` is active, and `g1` and `g2` are activeg nodes of it.
+                        // SAFETY: `ds` is active, and `g1` and `g2` are active g nodes of it.
                         unsafe { (api.add_d)(ds, app, *g1, *g2) }
                     })),
                     [g1, g2, g3] => NodePtr::D(self.call("DCM_add_d3", args, || {
-                        // SAFETY: `ds` is active, and `g1`, `g2`, and `g3` are activeg nodes of it.
+                        // SAFETY: `ds` is active, and `g1`, `g2`, and `g3` are active g nodes of it.
                         unsafe { (api.add_d3)(ds, app, *g1, *g2, *g3) }
                     })),
                     _ => return,
@@ -424,15 +424,15 @@ impl Play<'_> {
         let start = with_session(|session| session.entries.len()).unwrap_or_default();
         match node {
             NodePtr::G(g) => self.void_call("DCM_erase_g", vec![pointer_value(g.cast())], || {
-                // SAFETY: `ds` is active, and `g` is an activeg node of it. The runner forgets it after the call.
+                // SAFETY: `ds` is active, and `g` is an active g node of it. The runner forgets it after the call.
                 unsafe { (api.erase_g)(ds, g) }
             }),
             NodePtr::D(d) => self.void_call("DCM_erase_d", vec![pointer_value(d.cast())], || {
-                // SAFETY: `ds` is active, and `d` is an actived node of it. The runner forgets it after the call.
+                // SAFETY: `ds` is active, and `d` is an active d node of it. The runner forgets it after the call.
                 unsafe { (api.erase_d)(ds, d) }
             }),
             NodePtr::R(r) => self.void_call("DCM_erase_r", vec![pointer_value(r.cast())], || {
-                // SAFETY: `ds` is active, and `r` is an activer node of it. The runner forgets it after the call.
+                // SAFETY: `ds` is active, and `r` is an active r node of it. The runner forgets it after the call.
                 unsafe { (api.erase_r)(ds, r) }
             }),
         }
@@ -461,15 +461,15 @@ impl Play<'_> {
         let ds = self.ds;
         match self.nodes.get(&id).copied() {
             Some(NodePtr::G(g)) => self.int_call("DCM_status_g", vec![pointer_value(g.cast())], || {
-                // SAFETY: `ds` is active, and `g` is an activeg node of it.
+                // SAFETY: `ds` is active, and `g` is an active g node of it.
                 unsafe { (api.status_g)(ds, g).0 }
             }),
             Some(NodePtr::D(d)) => self.int_call("DCM_status_d", vec![pointer_value(d.cast())], || {
-                // SAFETY: `ds` is active, and `d` is an actived node of it.
+                // SAFETY: `ds` is active, and `d` is an active d node of it.
                 unsafe { (api.status_d)(ds, d).0 }
             }),
             Some(NodePtr::R(r)) => self.int_call("DCM_status_r", vec![pointer_value(r.cast())], || {
-                // SAFETY: `ds` is active, and `r` is an activer node of it.
+                // SAFETY: `ds` is active, and `r` is an active r node of it.
                 unsafe { (api.status_r)(ds, r).0 }
             }),
             None => not_done("status", format!("the node {id} is not in the system")),
@@ -512,7 +512,7 @@ impl Play<'_> {
         args.push(int(mode));
         let result = self.call("DCM_dynamic_evaluateg", args, || {
             // SAFETY: `ds` is active. Each array has `count` elements, each matrix pointer points to the three
-            // rows of an activematrix, and `outcome` is one writable value.
+            // rows of an active matrix, and `outcome` is one writable value.
             unsafe {
                 (api.dynamic_evaluate)(
                     ds,

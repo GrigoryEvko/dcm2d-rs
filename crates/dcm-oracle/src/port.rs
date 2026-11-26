@@ -1,0 +1,1013 @@
+//! Play a scenario on the Rust port, and record the log in the form of the runner of the original.
+//!
+//! [`PortApp`] implements the seven callback traits of `dcm-frustum`. Each callback writes the entry that the C
+//! callback of [`crate::frustum`] writes, with the same answers from the scenario model and the same pointer
+//! numbers. A callback that the scenario does not register writes no entry and gives the default of the library,
+//! because the original calls its default function for a field with no function.
+//!
+//! [`PortRunner`] plays the steps `add`, `add_all`, `fix`, `set_option`, and `set_option2` on
+//! [`dcm_core::system::System`]. At the first step that the port cannot do, it stops and gives the step and the
+//! cause. A panic of the port with the text "comes with task" is such a cause.
+//!
+//! The port has no frustum table, because `System::new` gets the application. Thus the log of the port has no
+//! `DCM_register_frustum_functions` call. [`without_registration`] removes that call and its return from a log of
+//! the original.
+
+use std::any::Any;
+use std::cell::RefCell;
+use std::collections::{HashMap, HashSet};
+use std::ffi::CStr;
+use std::panic::{AssertUnwindSafe, catch_unwind};
+
+use dcm_core::manager::Resolutions;
+use dcm_core::model::arena::Id;
+use dcm_core::system::System;
+use dcm_core::system::nodes::{DNode, GNode};
+use dcm_frustum::app::{
+    AppPtr, Control, DimensionRead, DirectedDistance, GeometryOutput, GeometryProperty, GeometryRead, Resolution,
+    StatusOutput, TaskSet,
+};
+use dcm_types::enums::{
+    DNodeStatus, DType, DebugMessageType, FOutcome, GNodeStatus, GType, NodeType, Option as DcmOption, SatisfiedStatus,
+};
+use dcm_types::ffi;
+use dcm_types::handles::AnyNode;
+
+use crate::frustum;
+use crate::loader::Error;
+use crate::log::{Entry, Log, Value};
+use crate::model::{Model, Node, app_id, app_pointer};
+use crate::scenario::{Scenario, Shape, Step};
+
+/// The name of the registration call of the original, which the port does not have.
+pub const REGISTRATION: &str = "DCM_register_frustum_functions";
+
+/// The label of the library in the header of a log of the port.
+pub const PORT_LABEL: &str = "the Rust port (dcm-core)";
+
+/// An object of the port that a log names with a pointer number: the system, a node, or a different pointer.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+enum PortPointer {
+    /// The dimension system
+    System,
+    /// A geometry node
+    G(Id<GNode>),
+    /// A dimension node
+    D(Id<DNode>),
+    /// A node handle of the callback `erased_node`
+    Handle(AnyNode),
+    /// An application pointer that is not a pointer of the model
+    Other(usize),
+}
+
+/// The changed state of the application: the model, the entries of the log, and the pointer numbers.
+#[derive(Debug)]
+struct PortState {
+    /// The data of the application
+    model: Model,
+    /// The log, in sequence
+    entries: Vec<Entry>,
+    /// The number of each object, in the sequence of the first use
+    pointers: HashMap<PortPointer, u32>,
+    /// The number of the next new object
+    next_pointer: u32,
+}
+
+impl PortState {
+    /// Return the log value of an object. A new object gets the next number, as in [`frustum`].
+    fn number(&mut self, object: PortPointer) -> Value {
+        let next = &mut self.next_pointer;
+        let number = *self.pointers.entry(object).or_insert_with(|| {
+            let number = *next;
+            *next = next.saturating_add(1);
+            number
+        });
+        Value::Ptr(number)
+    }
+
+    /// Return the log value of an application pointer: null, the id of the model, or a number.
+    fn pointer(&mut self, pointer: AppPtr) -> Value {
+        if pointer.is_null() {
+            return Value::Null;
+        }
+        match app_id(pointer.as_raw()) {
+            Some(id) => Value::App(id),
+            None => self.number(PortPointer::Other(pointer.addr())),
+        }
+    }
+}
+
+/// Return the id of an application pointer of the model, with the error text of [`frustum`].
+fn app(pointer: AppPtr) -> Result<u32, String> {
+    app_id(pointer.as_raw()).ok_or_else(|| {
+        format!(
+            "the pointer {:p} is not an application pointer of the model",
+            pointer.as_raw()
+        )
+    })
+}
+
+/// What one callback records: the arguments, the values of the output pointers, and the return value.
+type Record = (Vec<Value>, Vec<Value>, Option<Value>);
+
+/// The application of the port: the callbacks of the C runner on the scenario model.
+#[derive(Debug)]
+pub struct PortApp {
+    /// The changed state. The core calls the callbacks on one thread, thus a `RefCell` is sufficient.
+    state: RefCell<PortState>,
+    /// The names of the registered callbacks
+    registered: HashSet<String>,
+}
+
+impl PortApp {
+    /// Make an application with the model of a scenario and the names of the registered callbacks.
+    fn new(model: Model, registered: &[String]) -> Self {
+        Self {
+            state: RefCell::new(PortState {
+                model,
+                entries: Vec::new(),
+                pointers: HashMap::new(),
+                next_pointer: 0,
+            }),
+            registered: registered.iter().cloned().collect(),
+        }
+    }
+
+    /// Add an entry to the log.
+    fn push(&self, entry: Entry) {
+        self.state.borrow_mut().entries.push(entry);
+    }
+
+    /// Return the log value of an object of the port.
+    fn number(&self, object: PortPointer) -> Value {
+        self.state.borrow_mut().number(object)
+    }
+
+    /// Return the entries of the log and clear them.
+    fn take_entries(&self) -> Vec<Entry> {
+        std::mem::take(&mut self.state.borrow_mut().entries)
+    }
+
+    /// Run the body of the callback `name` and record it, as the function `callback` of [`frustum`] does.
+    ///
+    /// If the scenario does not register the callback, the result is `default`, with no entry. If the body gives an
+    /// error, the log gets an error entry, and the result is `fallback`.
+    fn callback<R>(
+        &self,
+        name: &'static str,
+        default: impl FnOnce() -> R,
+        fallback: R,
+        body: impl FnOnce(&mut PortState) -> Result<(Record, R), String>,
+    ) -> R {
+        if !self.registered.contains(name) {
+            return default();
+        }
+        let mut state = self.state.borrow_mut();
+        match body(&mut state) {
+            Ok(((args, out, result), answer)) => {
+                state.entries.push(Entry::Callback {
+                    name: name.to_owned(),
+                    args,
+                    out,
+                    result,
+                });
+                answer
+            }
+            Err(text) => {
+                state.entries.push(Entry::Error {
+                    context: name.to_owned(),
+                    text,
+                });
+                fallback
+            }
+        }
+    }
+
+    /// The body of the callbacks that give one vector of a geometry: a point or a direction.
+    fn vector(&self, name: &'static str, g: AppPtr, select: fn(&Shape) -> Option<[f64; 2]>) -> [f64; 2] {
+        self.callback(
+            name,
+            || [0.0; 2],
+            [0.0; 2],
+            |state| {
+                let id = app(g)?;
+                let shape = state.model.shape(id)?;
+                let vector =
+                    select(shape).ok_or_else(|| format!("app#{id} is a {shape:?}, and {name} does not apply"))?;
+                Ok(((vec![Value::App(id)], vec![Value::doubles(&vector)], None), vector))
+            },
+        )
+    }
+
+    /// The body of the optional queries that return an enum value: the answer of the scenario, or the default.
+    fn query(&self, name: &'static str, enum_name: &str, default: i32, d: AppPtr) -> i32 {
+        self.callback(
+            name,
+            || default,
+            default,
+            |state| {
+                let node = state.pointer(d);
+                let answer = match app_id(d.as_raw()).and_then(|id| state.model.answer(id, name)) {
+                    Some(answer) => answer.resolve_int(enum_name).map_err(|error| error.to_string())?,
+                    None => default,
+                };
+                Ok(((vec![node], Vec::new(), Some(Value::Int(answer.into()))), answer))
+            },
+        )
+    }
+
+    /// The body of the callbacks with two integers and a pointer: the status changes.
+    fn two_ints(&self, name: &'static str, first: i32, second: i32, pointer: AppPtr) {
+        self.callback(
+            name,
+            || (),
+            (),
+            |state| {
+                let node = state.pointer(pointer);
+                Ok((
+                    (
+                        vec![Value::Int(first.into()), Value::Int(second.into()), node],
+                        Vec::new(),
+                        None,
+                    ),
+                    (),
+                ))
+            },
+        );
+    }
+
+    /// The body of the callbacks with one integer and a pointer: the satisfied statuses.
+    fn one_int(&self, name: &'static str, value: i32, pointer: AppPtr) {
+        self.callback(
+            name,
+            || (),
+            (),
+            |state| {
+                let node = state.pointer(pointer);
+                Ok(((vec![Value::Int(value.into()), node], Vec::new(), None), ()))
+            },
+        );
+    }
+
+    /// The body of the callbacks with only a pointer.
+    fn pointer_only(&self, name: &'static str, pointer: AppPtr) {
+        self.callback(
+            name,
+            || (),
+            (),
+            |state| {
+                let node = state.pointer(pointer);
+                Ok(((vec![node], Vec::new(), None), ()))
+            },
+        );
+    }
+}
+
+/// Return the log value of a text of the library.
+fn text(value: &CStr) -> Value {
+    Value::Text(value.to_string_lossy().into_owned())
+}
+
+impl GeometryRead for PortApp {
+    fn g_identify(&self, g: AppPtr) -> GType {
+        self.callback(
+            "g_identify",
+            || GType::Point,
+            GType::Point,
+            |state| {
+                let id = app(g)?;
+                let kind = match state.model.shape(id)? {
+                    Shape::Point(_) => GType::Point,
+                    Shape::Line { .. } => GType::Line,
+                    Shape::Circle { .. } => GType::Circle,
+                };
+                Ok((
+                    (vec![Value::App(id)], Vec::new(), Some(Value::Int((kind as i32).into()))),
+                    kind,
+                ))
+            },
+        )
+    }
+
+    fn point_point(&self, g: AppPtr) -> [f64; 2] {
+        self.vector("point_point", g, |shape| match shape {
+            Shape::Point(p) => Some(*p),
+            _ => None,
+        })
+    }
+
+    fn line_point(&self, g: AppPtr) -> [f64; 2] {
+        self.vector("line_point", g, |shape| match shape {
+            Shape::Line { point, .. } => Some(*point),
+            _ => None,
+        })
+    }
+
+    fn line_direction(&self, g: AppPtr) -> [f64; 2] {
+        self.vector("line_direction", g, |shape| match shape {
+            Shape::Line { direction, .. } => Some(*direction),
+            _ => None,
+        })
+    }
+
+    fn circle_center(&self, g: AppPtr) -> [f64; 2] {
+        self.vector("circle_center", g, |shape| match shape {
+            Shape::Circle { center, .. } => Some(*center),
+            _ => None,
+        })
+    }
+
+    fn circle_radius(&self, g: AppPtr) -> f64 {
+        self.callback(
+            "circle_radius",
+            || 0.0,
+            0.0,
+            |state| {
+                let id = app(g)?;
+                match state.model.shape(id)? {
+                    Shape::Circle { radius, .. } => Ok((
+                        (vec![Value::App(id)], Vec::new(), Some(Value::F64((*radius).into()))),
+                        *radius,
+                    )),
+                    other => Err(format!("app#{id} is a {other:?}, not a circle")),
+                }
+            },
+        )
+    }
+}
+
+impl GeometryProperty for PortApp {}
+
+impl DimensionRead for PortApp {
+    fn dimension_type(&self, d: AppPtr) -> DType {
+        self.callback(
+            "dimension_type",
+            || DType::Distance,
+            DType::Distance,
+            |state| {
+                let id = app(d)?;
+                let d_type = state.model.dimension(id)?.d_type;
+                let kind = DType::try_from(ffi::DCM_d_type(d_type))
+                    .map_err(|_| format!("the type {d_type} of app#{id} is not a DCM_d_type value of the port"))?;
+                Ok((
+                    (vec![Value::App(id)], Vec::new(), Some(Value::Int(d_type.into()))),
+                    kind,
+                ))
+            },
+        )
+    }
+
+    fn dimension_value(&self, d: AppPtr) -> f64 {
+        self.callback(
+            "dimension_value",
+            || 0.0,
+            0.0,
+            |state| {
+                let id = app(d)?;
+                let value = state.model.dimension(id)?.value;
+                Ok((
+                    (vec![Value::App(id)], Vec::new(), Some(Value::F64(value.into()))),
+                    value,
+                ))
+            },
+        )
+    }
+
+    fn dimension_point(&self, d: AppPtr, g: AppPtr) -> Option<[f64; 2]> {
+        self.callback(
+            "dimension_point",
+            || None,
+            None,
+            |state| {
+                let args = vec![state.pointer(d), state.pointer(g)];
+                Ok(((args, Vec::new(), Some(Value::Int(0))), None))
+            },
+        )
+    }
+
+    fn directed_distance(&self, d: AppPtr) -> DirectedDistance {
+        let not_directed = DirectedDistance::NOT_DIRECTED;
+        self.callback(
+            "directed_distance",
+            || not_directed,
+            not_directed,
+            |state| {
+                let node = state.pointer(d);
+                Ok((
+                    (vec![node], Vec::new(), Some(Value::Int(not_directed.kind.0.into()))),
+                    not_directed,
+                ))
+            },
+        )
+    }
+}
+
+impl Resolution for PortApp {
+    fn dd_alignment(&self, d: AppPtr) -> ffi::DCM_alignment {
+        ffi::DCM_alignment(self.query("dd_alignment", "DCM_alignment", 0, d))
+    }
+
+    fn dimension_alignment(&self, d: AppPtr) -> ffi::DCM_alignment {
+        ffi::DCM_alignment(self.query("dimension_alignment", "DCM_alignment", 0, d))
+    }
+
+    fn tangent_alignment(&self, d: AppPtr) -> ffi::DCM_tan_alignment {
+        let free = ffi::DCM_tan_alignment::DCM_TAN_ALIGNMENT_FREE.0;
+        ffi::DCM_tan_alignment(self.query("tangent_alignment", "DCM_tan_alignment", free, d))
+    }
+
+    fn normal_alignment(&self, d: AppPtr, g1: AppPtr, g2: AppPtr) -> ffi::DCM_norm_alignment {
+        let free = ffi::DCM_norm_alignment::DCM_NORM_ALIGNMENT_FREE;
+        self.callback(
+            "normal_alignment",
+            || free,
+            free,
+            |state| {
+                let args = vec![state.pointer(d), state.pointer(g1), state.pointer(g2)];
+                let answer = match app_id(d.as_raw()).and_then(|id| state.model.answer(id, "normal_alignment")) {
+                    Some(answer) => ffi::DCM_norm_alignment(
+                        answer
+                            .resolve_int("DCM_norm_alignment")
+                            .map_err(|error| error.to_string())?,
+                    ),
+                    None => free,
+                };
+                Ok(((args, Vec::new(), Some(Value::Int(answer.0.into()))), answer))
+            },
+        )
+    }
+
+    fn dimension_rigid(&self, d: AppPtr) -> ffi::DCM_d_rigidity {
+        ffi::DCM_d_rigidity(self.query("dimension_rigid", "DCM_d_rigidity", 0, d))
+    }
+
+    fn dimension_half_space(
+        &self,
+        d: AppPtr,
+        g1: AppPtr,
+        g2: AppPtr,
+        want: (bool, bool),
+    ) -> (ffi::DCM_half_space, ffi::DCM_half_space) {
+        let zero = (ffi::DCM_half_space(0), ffi::DCM_half_space(0));
+        // The C callback does not write the outputs. It records the 0 that the library writes before the call, or
+        // null for an output with no pointer.
+        self.callback(
+            "dimension_half_space",
+            || zero,
+            zero,
+            |state| {
+                let args = vec![state.pointer(d), state.pointer(g1), state.pointer(g2)];
+                let out = |wanted: bool| if wanted { Value::Int(0) } else { Value::Null };
+                Ok(((args, vec![out(want.0), out(want.1)], None), zero))
+            },
+        )
+    }
+}
+
+impl GeometryOutput for PortApp {
+    fn transform(&self, g: AppPtr, matrix: &[[f64; 3]; 3]) {
+        self.callback(
+            "transform",
+            || (),
+            (),
+            |state| {
+                let m: [f64; 9] = [
+                    matrix[0][0],
+                    matrix[0][1],
+                    matrix[0][2],
+                    matrix[1][0],
+                    matrix[1][1],
+                    matrix[1][2],
+                    matrix[2][0],
+                    matrix[2][1],
+                    matrix[2][2],
+                ];
+                let id = app(g)?;
+                state.model.apply_transform(id, &m)?;
+                Ok(((vec![Value::doubles(&m), Value::App(id)], Vec::new(), None), ()))
+            },
+        );
+    }
+
+    fn set_radius(&self, g: AppPtr, radius: f64) {
+        self.callback(
+            "set_radius",
+            || (),
+            (),
+            |state| {
+                let id = app(g)?;
+                match state.model.shape_mut(id)? {
+                    Shape::Circle { radius: r, .. } => *r = radius,
+                    other => return Err(format!("app#{id} is a {other:?}, and set_radius does not apply")),
+                }
+                Ok(((vec![Value::F64(radius.into()), Value::App(id)], Vec::new(), None), ()))
+            },
+        );
+    }
+}
+
+impl StatusOutput for PortApp {
+    fn g_status(&self, old: GNodeStatus, new: GNodeStatus, g: AppPtr) {
+        self.two_ints("g_status", old as i32, new as i32, g);
+    }
+
+    fn new_underdefined_status(&self, old: i32, new: i32, g: AppPtr) {
+        self.two_ints("new_underdefined_status", old, new, g);
+    }
+
+    fn v_status(&self, old: GNodeStatus, new: GNodeStatus, v: AppPtr) {
+        self.two_ints("v_status", old as i32, new as i32, v);
+    }
+
+    fn p_status(&self, old: GNodeStatus, new: GNodeStatus, p: AppPtr) {
+        self.two_ints("p_status", old as i32, new as i32, p);
+    }
+
+    fn d_status(&self, old: DNodeStatus, new: DNodeStatus, d: AppPtr) {
+        self.two_ints("d_status", old as i32, new as i32, d);
+    }
+
+    fn e_status(&self, old: DNodeStatus, new: DNodeStatus, e: AppPtr) {
+        self.two_ints("e_status", old as i32, new as i32, e);
+    }
+
+    fn d_satisfied_status(&self, status: SatisfiedStatus, d: AppPtr) {
+        self.one_int("d_satisfied_status", status as i32, d);
+    }
+
+    fn r_satisfied_status(&self, status: SatisfiedStatus, r: AppPtr) {
+        self.one_int("r_satisfied_status", status as i32, r);
+    }
+
+    fn e_satisfied_status(&self, status: SatisfiedStatus, e: AppPtr) {
+        self.one_int("e_satisfied_status", status as i32, e);
+    }
+
+    fn circle_inverted(&self, g: AppPtr) {
+        self.pointer_only("circle_inverted", g);
+    }
+
+    fn circle_just_inverted(&self, g: AppPtr) {
+        self.pointer_only("circle_just_inverted", g);
+    }
+
+    fn spline_status(&self, g: AppPtr) {
+        self.pointer_only("spline_status", g);
+    }
+}
+
+impl Control for PortApp {
+    fn abort_dcm(&self, ds: AppPtr) -> bool {
+        self.callback(
+            "abort_dcm",
+            || false,
+            false,
+            |state| {
+                let system = state.pointer(ds);
+                Ok(((vec![system], Vec::new(), Some(Value::Int(0))), false))
+            },
+        )
+    }
+
+    fn abort(&self) -> bool {
+        self.callback(
+            "abort",
+            || false,
+            false,
+            |_| Ok(((Vec::new(), Vec::new(), Some(Value::Int(0))), false)),
+        )
+    }
+
+    fn erased_node(&self, kind: NodeType, node: AnyNode, app: AppPtr) {
+        self.callback(
+            "erased_node",
+            || (),
+            (),
+            |state| {
+                let first = state.number(PortPointer::Handle(node));
+                let second = state.pointer(app);
+                Ok((
+                    (vec![Value::Int((kind as i32).into()), first, second], Vec::new(), None),
+                    (),
+                ))
+            },
+        );
+    }
+
+    fn run_multiple_tasks(&self, ds: AppPtr, tasks: &dyn TaskSet) -> FOutcome {
+        // The C runner does not register this field: the original uses its default, which runs no task.
+        let _ = (ds, tasks);
+        FOutcome::NotRegistered
+    }
+
+    fn integration_debug_message(&self, ds: AppPtr, kind: DebugMessageType, text1: &CStr, text2: &CStr) {
+        self.callback(
+            "integration_debug_message",
+            || (),
+            (),
+            |state| {
+                let system = state.pointer(ds);
+                Ok((
+                    (
+                        vec![system, Value::Int((kind as i32).into()), text(text1), text(text2)],
+                        Vec::new(),
+                        None,
+                    ),
+                    (),
+                ))
+            },
+        );
+    }
+
+    fn debug_message(&self, kind: DebugMessageType, text1: &CStr, text2: &CStr) {
+        self.callback(
+            "debug_message",
+            || (),
+            (),
+            |_| {
+                Ok((
+                    (
+                        vec![Value::Int((kind as i32).into()), text(text1), text(text2)],
+                        Vec::new(),
+                        None,
+                    ),
+                    (),
+                ))
+            },
+        );
+    }
+}
+
+/// The step at which a run of the port stopped, and the cause.
+#[derive(Clone, PartialEq, Debug)]
+pub struct Stop {
+    /// The index of the step in the scenario
+    pub index: usize,
+    /// The name of the step, for example `re_evaluate`
+    pub op: &'static str,
+    /// Why the port cannot do the step
+    pub cause: String,
+}
+
+/// The result of a run on the port: the log, and the step at which the run stopped.
+#[derive(Clone, PartialEq, Debug)]
+pub struct PortRun {
+    /// The log of the steps that the port did
+    pub log: Log,
+    /// The first step that the port could not do, or `None` if it did all steps
+    pub stop: Option<Stop>,
+}
+
+/// Return the name of a step, as the scenario file writes it.
+#[must_use]
+pub const fn op_name(step: &Step) -> &'static str {
+    match step {
+        Step::Add { .. } => "add",
+        Step::AddAll => "add_all",
+        Step::Fix { .. } => "fix",
+        Step::Erase { .. } => "erase",
+        Step::SetOption { .. } => "set_option",
+        Step::SetOption2 { .. } => "set_option2",
+        Step::Evaluate => "evaluate",
+        Step::ReEvaluate { .. } => "re_evaluate",
+        Step::Reset { .. } => "reset",
+        Step::UndoEvaluation { .. } => "undo_evaluation",
+        Step::DynamicEvaluate { .. } => "dynamic_evaluate",
+        Step::Status { .. } => "status",
+        Step::SetValue { .. } => "set_value",
+        Step::SetShape { .. } => "set_shape",
+        Step::Snapshot => "snapshot",
+    }
+}
+
+/// Return a copy of a log of the original without the call `DCM_register_frustum_functions` and its return.
+#[must_use]
+pub fn without_registration(log: &Log) -> Log {
+    let mut log = log.clone();
+    log.entries.retain(
+        |entry| !matches!(entry, Entry::Call { name, .. } | Entry::Return { name, .. } if name == REGISTRATION),
+    );
+    log
+}
+
+/// Plays scenarios on the Rust port.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct PortRunner;
+
+impl PortRunner {
+    /// Play `scenario` on a new system of the port, until the first step that the port cannot do.
+    ///
+    /// # Errors
+    ///
+    /// If the scenario is not correct.
+    pub fn run(&self, scenario: &Scenario) -> Result<PortRun, Error> {
+        let model = Model::from_scenario(scenario)?;
+        crate::runner::validate_steps(scenario, &model)?;
+        let (_, registered) = frustum::table(&scenario.callbacks)?;
+        let app = PortApp::new(model, &registered);
+        let (name, args, linear, size) = match scenario.resolutions {
+            Some([linear, size]) => (
+                "DCM_dimension_system3",
+                vec![Value::F64(linear.into()), Value::F64(size.into()), Value::App(0)],
+                linear,
+                size,
+            ),
+            None => (
+                "DCM_dimension_system1",
+                vec![Value::App(0)],
+                Resolutions::DEFAULT_LINEAR,
+                Resolutions::DEFAULT_SIZE,
+            ),
+        };
+        app.push(Entry::Call {
+            name: name.to_owned(),
+            args,
+        });
+        let system = System::new(app, linear, size);
+        let result = system.app.number(PortPointer::System);
+        system.app.push(Entry::Return {
+            name: name.to_owned(),
+            out: Vec::new(),
+            result: Some(result),
+        });
+        let mut play = PortPlay {
+            system,
+            nodes: HashMap::new(),
+        };
+        let mut stop = None;
+        for (index, step) in scenario.steps.iter().enumerate() {
+            if let Err(cause) = play.step(step)? {
+                stop = Some(Stop {
+                    index,
+                    op: op_name(step),
+                    cause,
+                });
+                break;
+            }
+        }
+        if stop.is_none() {
+            let name = "DCM_delete_dimension_system";
+            play.system.app.push(Entry::Call {
+                name: name.to_owned(),
+                args: Vec::new(),
+            });
+            play.system.app.push(Entry::Return {
+                name: name.to_owned(),
+                out: Vec::new(),
+                result: None,
+            });
+        }
+        Ok(PortRun {
+            log: Log {
+                scenario: scenario.name.clone(),
+                library: PORT_LABEL.to_owned(),
+                callbacks: registered,
+                entries: play.system.app.take_entries(),
+            },
+            stop,
+        })
+    }
+}
+
+/// A node of the port, by the scenario id. `None` is the null node of a rejected add.
+#[derive(Clone, Copy, Debug)]
+enum PortNode {
+    /// A geometry node from `add_g`
+    G(Option<Id<GNode>>),
+    /// A dimension node from `add_d`. The steps of the port runner do not use its id.
+    D,
+}
+
+/// The state of one run on the port.
+struct PortPlay {
+    /// The system of the port
+    system: System<PortApp>,
+    /// The nodes of the port, by scenario id
+    nodes: HashMap<u32, PortNode>,
+}
+
+/// The outcome of a step: done, or the cause of a stop.
+type StepOutcome = Result<(), String>;
+
+/// Return the text of a panic payload.
+fn panic_text(payload: &(dyn Any + Send)) -> String {
+    payload
+        .downcast_ref::<&str>()
+        .map(|text| (*text).to_owned())
+        .or_else(|| payload.downcast_ref::<String>().cloned())
+        .unwrap_or_else(|| "a panic with no text".to_owned())
+}
+
+/// Return the application pointer of a scenario id.
+fn app_ptr(id: u32) -> AppPtr {
+    AppPtr::from_addr(app_pointer(id).addr())
+}
+
+impl PortPlay {
+    /// Run a function of the port, and give a panic as the cause of a stop.
+    fn guarded<R>(&mut self, run: impl FnOnce(&mut System<PortApp>) -> R) -> Result<R, String> {
+        catch_unwind(AssertUnwindSafe(|| run(&mut self.system)))
+            .map_err(|payload| format!("the port panicked: {}", panic_text(payload.as_ref())))
+    }
+
+    /// Add a call entry.
+    fn call(&self, name: &str, args: Vec<Value>) {
+        self.system.app.push(Entry::Call {
+            name: name.to_owned(),
+            args,
+        });
+    }
+
+    /// Add a return entry.
+    fn finish_return(&self, name: &str, result: Option<Value>) {
+        self.system.app.push(Entry::Return {
+            name: name.to_owned(),
+            out: Vec::new(),
+            result,
+        });
+    }
+
+    /// Record that the runner does not do a step, with the text of the C runner.
+    fn not_done(&self, op: &str, cause: String) {
+        self.system.app.push(Entry::Error {
+            context: op.to_owned(),
+            text: format!("{cause}. The runner does not do the step"),
+        });
+    }
+
+    /// Return the g node of a geometry id, or record why the runner does not do the step, as the C runner does.
+    fn g_node(&self, id: u32, op: &str) -> Option<Id<GNode>> {
+        match self.nodes.get(&id) {
+            Some(PortNode::G(Some(node))) => Some(*node),
+            Some(_) => {
+                self.not_done(op, format!("the library gave a null node for {id}"));
+                None
+            }
+            None => {
+                self.not_done(op, format!("the geometry {id} is not in the system"));
+                None
+            }
+        }
+    }
+
+    /// Play one step. The outer error is an error of the scenario, and the inner error is the cause of a stop.
+    fn step(&mut self, step: &Step) -> Result<StepOutcome, Error> {
+        Ok(match step {
+            Step::Add { id } => self.add(*id),
+            Step::AddAll => {
+                let ids: Vec<u32> = {
+                    let state = self.system.app.state.borrow();
+                    let model = &state.model;
+                    model
+                        .geometry_ids()
+                        .iter()
+                        .chain(model.dimension_ids())
+                        .copied()
+                        .collect()
+                };
+                ids.into_iter().try_for_each(|id| self.add(id))
+            }
+            Step::Fix { id } => self.fix(*id),
+            Step::SetOption { option } => self.set_option(option.resolve_int("DCM_option")?),
+            Step::SetOption2 { key, value } => self.set_option2(*key, *value),
+            other => Err(format!(
+                "the port runner plays only add, add_all, fix, set_option, and set_option2, and the step is {}",
+                op_name(other)
+            )),
+        })
+    }
+
+    /// Add the node `id`: `add_g` for a geometry, or `add_d` for a dimension on two geometries.
+    fn add(&mut self, id: u32) -> StepOutcome {
+        let node = self.system.app.state.borrow().model.node(id).cloned();
+        match node {
+            Some(Node::Geometry(_)) => {
+                self.call("DCM_add_g", vec![Value::App(id)]);
+                let added = self.guarded(|system| system.add_g(app_ptr(id)))?;
+                let result = added.map_or(Value::Null, |g| self.system.app.number(PortPointer::G(g)));
+                self.finish_return("DCM_add_g", Some(result));
+                self.nodes.insert(id, PortNode::G(added));
+            }
+            Some(Node::Dimension(dimension)) => {
+                let mut g = Vec::with_capacity(dimension.geometry.len());
+                for gid in &dimension.geometry {
+                    match self.g_node(*gid, "add") {
+                        Some(node) => g.push(node),
+                        None => return Ok(()),
+                    }
+                }
+                let &[g1, g2] = g.as_slice() else {
+                    let name = if g.len() == 1 { "DCM_add_r" } else { "DCM_add_d3" };
+                    return Err(format!("the port has no {name}, which the dimension {id} uses"));
+                };
+                let args = vec![
+                    Value::App(id),
+                    self.system.app.number(PortPointer::G(g1)),
+                    self.system.app.number(PortPointer::G(g2)),
+                ];
+                self.call("DCM_add_d", args);
+                let added = self.guarded(|system| system.add_d(app_ptr(id), g1, g2))?;
+                let result = added.map_or(Value::Null, |d| self.system.app.number(PortPointer::D(d)));
+                self.finish_return("DCM_add_d", Some(result));
+                self.nodes.insert(id, PortNode::D);
+            }
+            None => {}
+        }
+        Ok(())
+    }
+
+    /// `fix` on the geometry `id`.
+    fn fix(&mut self, id: u32) -> StepOutcome {
+        let Some(node) = self.g_node(id, "fix") else {
+            return Ok(());
+        };
+        let args = vec![self.system.app.number(PortPointer::G(node))];
+        self.call("DCM_fix", args);
+        self.guarded(|system| system.fix(node))?;
+        self.finish_return("DCM_fix", None);
+        Ok(())
+    }
+
+    /// `DCM_set_option`: the public option `value`. The original ignores a value that it does not know.
+    fn set_option(&mut self, value: i32) -> StepOutcome {
+        let option = DcmOption::try_from(ffi::DCM_option(value)).ok();
+        if let Some(option) = option
+            && self.system.globals.options.clone().set_public(option)
+        {
+            return Err(format!(
+                "the option {value} changes an option with post_change_reset, and the port has no manager reset"
+            ));
+        }
+        self.call("DCM_set_option", vec![Value::Int(value.into())]);
+        if let Some(option) = option {
+            self.system.globals.options.set_public(option);
+        }
+        self.finish_return("DCM_set_option", None);
+        Ok(())
+    }
+
+    /// `DCM_set_option2`: the raw value of a key.
+    fn set_option2(&mut self, key: i32, value: i32) -> StepOutcome {
+        let mut asked = false;
+        let probe = self.system.globals.options.clone().set_key(key, value, || {
+            asked = true;
+            false
+        });
+        if asked {
+            return Err(format!(
+                "the key {key} asks if a system has inequalities, and the port has no inequalities"
+            ));
+        }
+        if probe.reset {
+            return Err(format!(
+                "the key {key} has post_change_reset, and the port has no manager reset"
+            ));
+        }
+        self.call(
+            "DCM_set_option2",
+            vec![Value::Int(key.into()), Value::Int(value.into())],
+        );
+        let outcome = self.system.globals.options.set_key(key, value, || false);
+        self.finish_return("DCM_set_option2", Some(Value::Int((outcome.code as i32).into())));
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_port_plays_two_points_until_the_first_solve() {
+        let scenario = Scenario::from_json(
+            r#"{ "name": "t",
+                 "geometry": [ { "id": 1, "point": [0.0, 0.0] }, { "id": 2, "point": [3.0, 4.0] } ],
+                 "dimensions": [ { "id": 3, "type": "DCM_DISTANCE", "value": 5.0, "geometry": [1, 2] } ],
+                 "steps": [ { "op": "add_all" }, { "op": "fix", "id": 1 }, { "op": "evaluate" } ] }"#,
+        )
+        .expect("read the scenario");
+        let run = PortRunner.run(&scenario).expect("run the scenario");
+        let stop = run.stop.expect("the port stops at evaluate");
+        assert_eq!((stop.index, stop.op), (2, "evaluate"));
+        let names: Vec<String> = run.log.entries.iter().map(|entry| entry.to_string()).collect();
+        assert!(names[0].contains("DCM_dimension_system1"), "{names:?}");
+        assert!(
+            run.log
+                .entries
+                .iter()
+                .any(|entry| matches!(entry, Entry::Callback { name, .. } if name == "g_status")),
+            "{names:?}"
+        );
+        assert!(run.log.errors().next().is_none(), "{names:?}");
+    }
+
+    #[test]
+    fn an_unregistered_query_writes_no_entry() {
+        let app = PortApp::new(Model::default(), &["dimension_value".to_owned()]);
+        assert_eq!(app.dimension_rigid(app_ptr(4)), ffi::DCM_d_rigidity(0));
+        assert!(app.take_entries().is_empty());
+        let app = PortApp::new(Model::default(), &["dimension_rigid".to_owned()]);
+        assert_eq!(app.dimension_rigid(app_ptr(4)), ffi::DCM_d_rigidity(0));
+        assert_eq!(app.take_entries().len(), 1);
+    }
+}

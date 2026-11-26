@@ -198,17 +198,17 @@ impl Probes {
         })
     }
 
-    /// Return the raw value (the dword at +16 of the option object) of the key `key` in an activesystem.
+    /// Return the raw value (the dword at +16 of the option object) of the key `key` in an active system.
     ///
     /// The path is: the system (8 bytes) → the manager → the globals (+48) → the option object (+120) → the
     /// table (+8), then `D3U_option_table::look`. The result is `None` for a key that the table does not have.
     ///
     /// # Safety
     ///
-    /// The same as [`Probes::transform_slot`], and `ds` must be an activesystem of the original.
+    /// The same as [`Probes::transform_slot`], and `ds` must be an active system of the original.
     #[must_use]
     pub unsafe fn option_raw(&self, ds: *mut ffi::dimension_system, key: i32) -> Option<i32> {
-        // SAFETY: each pointer is a member of an activeobject of the original (the offsets of the notes, sections 19,
+        // SAFETY: each pointer is a member of an active object of the original (the offsets of the notes, sections 19,
         // 20, and 84, and of `set_option2` at 0x966f30).
         unsafe {
             let manager = ds.cast::<*const u8>().read();
