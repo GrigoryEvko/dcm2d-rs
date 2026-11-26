@@ -6,9 +6,10 @@
 //! `System::d_node_satisfied` and `System::r_node_satisfied` in the same state. The probe compares the functions, not
 //! the gates of `post_solve_satisfied`: it asks each node, also a node that is not solved.
 //!
-//! A class that the port does not measure (`SatisfiedMeasure::NotMeasured`) gives `true` in the port. The probe only
-//! prints a node of such a class that passes the gate and for which the original gives `false`. The state after the
-//! last step is not the state of `post_solve_satisfied`. Pitfall (measured with `gdb`): in `o4_circle_circle_distance`,
+//! The probe fails on each difference of a class that the port measures. A class that the port does not measure
+//! (`SatisfiedMeasure::NotMeasured`, PATTERNED and PATTERN_VALUE) gives `true` in the port. The probe fails if a node
+//! of such a class passes the gate and the original gives `false`. The state after the last step is not the state of
+//! `post_solve_satisfied`. Pitfall (measured with `gdb`): in `o4_circle_circle_distance`,
 //! slot 107 of the DISTANCE of two circles gives 1 at each call of `post_solve_satisfied` (0x63ba4a), but 0 after
 //! the last step. A measure of the port that stops with a named panic is not compared. A scenario that the port does
 //! not play to its end is not compared.
@@ -69,8 +70,11 @@ fn compare(name: &str) -> usize {
         .run_with(&s, |hook| {
             ids.iter()
                 .map(|&id| {
-                    // SAFETY: the node is an active d node or r node of the run.
-                    hook.node(id).map(|node| unsafe { original_satisfied(node) })
+                    // A null node is a node that the library rejected (for example a null d node of `DCM_add_dp`).
+                    // SAFETY: a node that is not null is an active d node or r node of the run.
+                    hook.node(id)
+                        .filter(|node| !node.is_null())
+                        .map(|node| unsafe { original_satisfied(node) })
                 })
                 .collect::<Vec<_>>()
         })
@@ -114,11 +118,10 @@ fn compare(name: &str) -> usize {
                 compared += 1;
             }
             Some((SatisfiedMeasure::NotMeasured, _, gate)) => {
-                if gate && !theirs {
-                    eprintln!(
-                        "{name}: node {id} passes the gate, is not measured in the port, and the original gives false"
-                    );
-                }
+                assert!(
+                    !gate || theirs,
+                    "{name}: node {id} passes the gate, is not measured in the port, and the original gives false"
+                );
             }
         }
     }
