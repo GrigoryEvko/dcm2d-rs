@@ -313,7 +313,7 @@ impl<F: Application> System<F> {
     /// `align_children` (0xaae6e0), and `initialise_rigid_centres` (0xab0710). O(n).
     ///
     /// In the slice, no two members have the same geometry, no two v records connect the same two records, and no
-    /// record has children. The probe `the_original_process_for_resolve_and_resolvable` of `dcm-oracle` measures
+    /// record has children. The probe `the_original_process_for_resolve` of `dcm-oracle` measures
     /// the result: each component has its own record (`ng_comp`), and +60 is 0 in each record.
     ///
     /// # Panics

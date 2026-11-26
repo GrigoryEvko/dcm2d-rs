@@ -56,8 +56,9 @@ impl<F: Application> System<F> {
     ///
     /// The measured path of the two numeric scenarios continues: `process_for_resolve`, and with n = m = 4 and +374
     /// set, `quick_resolvable` is false. Then the trial path (a state cache, `jiggle_and_restart(1.0)`, the pre-solve,
-    /// and `matrix_rank`) adds m to the counter at +2368 of the object at +2696 of the system (`tests/subdiagram.rs`
-    /// of `dcm-oracle`). In the two scenarios, `solve_constraints` (0x765850) runs one time, from `full_pre_solve` in
+    /// and `matrix_rank`) adds m to the counter at +2368 of the manager ([`System::trial_rows`]). The replay of that
+    /// path (`the_original_trial_path` of `dcm-oracle`) measures each step. In the two scenarios, `solve_constraints`
+    /// (0x765850) runs one time, from `full_pre_solve` in
     /// `DCM2_subdiagram_pre_solve::execute` (0x871360). Its start (0x76587b) is an inline copy of
     /// `initialise_accuracies` (0x75cae0), which writes a_lin and a_ang. The function `initialise_accuracies` itself
     /// does not run. The trial branch of `resolvable` does not call `solve_constraints`, because the rank and the
@@ -65,7 +66,8 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// At the trial path after `quick_resolvable` (the state cache, 0xaa1a90), which comes with task N.3. Also for
+    /// At `full_pre_solve` (0x871240) in the pre-solve of the trial path, which comes with task N.3. Also for "use best
+    /// code" (`use_large_system_diagnostics`). Also for
     /// each other path after `process_for_resolve` that the two scenarios do not take, and for the panics of the
     /// steps.
     pub fn subdiagram_resolvable(
@@ -138,9 +140,22 @@ impl<F: Application> System<F> {
             !self.quick_resolvable(s),
             "the end of resolvable (0xaca400) after quick_resolvable comes with task N.3"
         );
+        let trial_cache = self.state_cache(s, false);
+        self.trial_rows = self.trial_rows.wrapping_add_signed(i64::from(s.m));
+        // `use_large_system_diagnostics` runs only with "use best code" (manager globals +19).
+        assert!(
+            !self.globals.use_best_code,
+            "use_large_system_diagnostics (resolvable, 0xaca400) comes with task N.3"
+        );
+        if !self.jiggle_and_restart(s, 1.0, false) {
+            params.0[3] = true;
+        }
+        let mut pre = self.pre_solve(s, params.0[4]);
+        let strategy = self.execute_pre_solve(&mut pre, s, &trial_cache);
+        let _ = strategy;
         panic!(
-            "the trial path of resolvable (0xaca400): DCM2_subdiagram_state_cache (0xaa1a90) and \
-             jiggle_and_restart (0x761b90) come with task N.3"
+            "the trial path of resolvable (0xaca400): relax_dimensions (0x75f6a0) and matrix_rank (0x765090) come \
+             with task N.3"
         )
     }
 
@@ -414,7 +429,9 @@ mod tests {
             .downcast_ref::<&str>()
             .map(ToString::to_string)
             .unwrap_or_default();
-        assert!(text.contains("0xaa1a90"), "{text}");
+        assert!(text.contains("0x871240"), "{text}");
+        assert!(sub.modified && !params.0[3]);
+        assert_eq!(s.trial_rows, 4);
         assert!(sub.diagnostic && !sub.flag_357);
         assert_eq!((sub.n, sub.m, sub.side, sub.fixed_components), (4, 4, 4, 4));
         assert!(!s.quick_resolvable(&sub));
