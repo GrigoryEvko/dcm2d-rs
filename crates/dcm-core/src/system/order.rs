@@ -9,9 +9,11 @@ use dcm_frustum::app::Application;
 
 use super::System;
 use super::nodes::{DNode, GNode};
+use crate::manager::Resolutions;
 use crate::model::arena::{Arena, Id};
 use crate::model::geometry::GeometryValue;
 use crate::model::kinds::GeometryKind;
+use crate::model::list::{move_to_head, nodes_of};
 use crate::model::view::ApplyState;
 use crate::resolve::order::{OrderNodes, d_node_criterion, g_node_criterion, order_fn, sort_in_order_dcm};
 
@@ -108,6 +110,10 @@ impl<F: Application> System<F> {
     /// the radius list, sorted by their criteria in the apply-transforms state 0. Manager globals byte +246 is 0,
     /// thus the criteria decide and the creation numbers break the ties. O(n log n) criteria.
     ///
+    /// The sort of the unknown list first calls slot 25 of each g node (`sort_lists_in_order_dcm`, 0x5f52f0): each
+    /// passive bond becomes active again, and the bond lists get their order. Slot 25 of a d node and of an r node is
+    /// the empty `DCM2_node::sort_lists_in_order_dcm` (0x287450).
+    ///
     /// The criterion of two r nodes (`DCM2_r_node::dcm_order_criterion_calc`, 0x93de70) is the criterion of their
     /// geometry nodes (the list +24 of the radius bond at +120).
     ///
@@ -119,6 +125,11 @@ impl<F: Application> System<F> {
         self.globals.apply_state = ApplyState(0);
         let (r, cn_only) = (self.globals.resolutions, false);
         let unknown = self.partitions[p].unknown;
+        // Slot 25 of each node, from the head. The sorts of the bond lists do not change the criteria of the g nodes,
+        // thus this loop before the heap gives the same result as the loop of `sort_in_order_dcm`.
+        for g in nodes_of(&self.g_nodes, &self.g_lists, unknown) {
+            self.sort_lists_in_order_dcm(g, r, cn_only);
+        }
         sort_in_order_dcm(
             &mut self.g_nodes,
             &mut self.g_lists,
@@ -173,12 +184,84 @@ impl<F: Application> System<F> {
         }
         self.globals.apply_state = saved;
     }
+
+    /// `DCM2_g_node::sort_lists_in_order_dcm()` (slot 25, 0x5f52f0): the sort of the two bond lists of a g node. O(n
+    /// log n) criteria in the bonds.
+    ///
+    /// `DCM2_ap_node_list::sort_in_order_dcm` (0x72f9c0) runs on the bond list (+168), then on the list of the radius
+    /// bonds (+176) if it is not null. It calls `activate_all`, then `DCM2_node_list::sort_in_order_dcm` with the
+    /// order of the ap nodes:
+    ///
+    /// - The criterion (`DCM2_ap_node::dcm_order_criterion_calc`, 0x61d990) is the criterion of the two nodes at
+    ///   +56: the d node of a bond, or the r node of a radius bond.
+    /// - The creation number (`DCM2_ap_node::creation_number`, 0x61d9f0) is the creation number of that node.
+    ///
+    /// The port has no passive radius bond, thus `activate_all` does nothing on the list +176.
+    ///
+    /// # Panics
+    ///
+    /// For a set node: the sort of its member list (slot 26) comes with task B.5.
+    fn sort_lists_in_order_dcm(&mut self, g: Id<GNode>, r: Resolutions, cn_only: bool) {
+        assert!(
+            self.g_nodes[g].geometry.type_bit & 0x0400_0380 == 0,
+            "the member list of a set comes with task B.5"
+        );
+        self.activate_all(g);
+        let list = self.g_nodes[g].bonds;
+        let (g_nodes, d_nodes) = (&self.g_nodes, &self.d_nodes);
+        sort_in_order_dcm(
+            &mut self.bonds,
+            &mut self.bond_lists,
+            list,
+            |_, _| {},
+            |bonds, a, b| {
+                let (da, db) = (&d_nodes[bonds[a].d_node], &d_nodes[bonds[b].d_node]);
+                let ends = |d: &DNode| (bonds[d.bonds[0]].g_node, bonds[d.bonds[1]].g_node);
+                let crit = || {
+                    let ((a1, a2), (b1, b2)) = (ends(da), ends(db));
+                    d_node_criterion((da.kind.0, db.kind.0), (&a1, &b1), (&a2, &b2), |x, y| {
+                        g_node_criterion(&Facts(g_nodes), x, y, r.linear, r.angular)
+                    })
+                };
+                order_fn(cn_only, crit, da.creation_number, db.creation_number)
+            },
+        );
+        if let Some(list) = self.g_nodes[g].radius_bonds {
+            let (g_nodes, r_nodes) = (&self.g_nodes, &self.r_nodes);
+            sort_in_order_dcm(
+                &mut self.radius_bonds,
+                &mut self.radius_bond_lists,
+                list,
+                |_, _| {},
+                |bonds, a, b| {
+                    let (ra, rb) = (&r_nodes[bonds[a].r_node], &r_nodes[bonds[b].r_node]);
+                    let crit = || g_node_criterion(&Facts(g_nodes), &ra.g_node, &rb.g_node, r.linear, r.angular);
+                    order_fn(cn_only, crit, ra.creation_number, rb.creation_number)
+                },
+            );
+        }
+    }
+
+    /// `DCM2_ap_node_list::activate_all()` (0x72f810) on the bond list (+168) of a g node. O(n) in the bonds.
+    ///
+    /// The function pushes the bonds on a stack from the head to the tail, then takes them from the stack. Thus it
+    /// activates the bonds from the tail to the head. `DCM2_ap_node::activate` (0x61dab0) acts only on a passive bond:
+    /// the bond goes to the head of its list, gets the active state, and the active count (+16) increases by 1.
+    fn activate_all(&mut self, g: Id<GNode>) {
+        let list = self.g_nodes[g].bonds;
+        for h in nodes_of(&self.bonds, &self.bond_lists, list).into_iter().rev() {
+            if self.bonds[h].passive {
+                move_to_head(&mut self.bonds, &mut self.bond_lists, h);
+                self.bonds[h].passive = false;
+                self.g_nodes[g].bond_counts.0[0] += 1;
+            }
+        }
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::list::nodes_of;
     use crate::system::test_app::{Shape, TestApp};
     use dcm_types::AppPtr;
 
@@ -205,6 +288,45 @@ mod tests {
             .collect();
         assert_eq!(xs, [2.0, 1.0, 0.0]);
         assert_eq!(s.globals.apply_state, ApplyState(1));
+    }
+
+    #[test]
+    fn order_dcm_activates_the_passive_bonds_and_sorts_each_bond_list() {
+        let mut app = TestApp::default();
+        for (a, x) in [(1, 0.0), (2, 1.0), (3, -2.0)] {
+            app.shapes.insert(a, Shape::Point([x, 0.0]));
+        }
+        for a in [11, 12] {
+            app.dimensions.insert(a, (dcm_types::enums::DType::Distance, 1.0));
+        }
+        let mut s = System::new(app, 1.0e-8, 1000.0);
+        let [p1, p2, p3] = [1, 2, 3].map(|a| s.add_g(AppPtr::from_addr(a)).expect("a point"));
+        let d11 = s.add_d(AppPtr::from_addr(11), p1, p2).expect("a distance");
+        let d12 = s.add_d(AppPtr::from_addr(12), p3, p2).expect("a distance");
+        let d_nodes = |s: &System<TestApp>, g: Id<GNode>| -> Vec<Id<DNode>> {
+            nodes_of(&s.bonds, &s.bond_lists, s.g_nodes[g].bonds)
+                .into_iter()
+                .map(|h| s.bonds[h].d_node)
+                .collect()
+        };
+        assert_eq!(d_nodes(&s, p2), [d12, d11]);
+        // The resolve of a partner makes the bond passive: it goes to the tail, and the active count decreases.
+        let (h1, h2) = (s.d_nodes[d11].bonds[0], s.d_nodes[d12].bonds[1]);
+        s.passify_bond(h1);
+        s.passify_bond(h2);
+        assert_eq!(
+            (s.g_nodes[p1].bond_counts.0, s.g_nodes[p2].bond_counts.0),
+            ([0, 1], [1, 2])
+        );
+        let main = s.main;
+        s.order_dcm(main);
+        assert_eq!(
+            (s.g_nodes[p1].bond_counts.0, s.g_nodes[p2].bond_counts.0),
+            ([1, 1], [2, 2])
+        );
+        assert!(!s.bonds[h1].passive && !s.bonds[h2].passive);
+        // The first g nodes of the two distances decide: the point 1 (x = 0) comes before the point 3 (x = −2).
+        assert_eq!(d_nodes(&s, p2), [d11, d12]);
     }
 
     /// A system with the circles 1, 2, and 3 and the radius dimensions 11 to 14.

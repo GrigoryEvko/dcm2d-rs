@@ -105,7 +105,7 @@ impl<F: Application> System<F> {
     /// (task S.4), a set (task B.5), a symmetric constraint with a fixed line (task B.4), and the open items of
     /// task K.3: two fixed geometries that can be identical, a cycle of identity d nodes, a fixed line that two
     /// groups share (a part child), a bounded fixed line, and `add_between_all_fixed` of the localised modes.
-    pub(crate) fn partition(&mut self) -> bool {
+    pub fn partition(&mut self) -> bool {
         self.partitioned = true;
         let main = self.main;
         if self.repartition.is_empty() && self.is_empty_partition(main) {
