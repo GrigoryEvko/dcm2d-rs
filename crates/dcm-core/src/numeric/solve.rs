@@ -281,7 +281,8 @@ impl<F: Application> System<F> {
         for _ in &s.rows {
             scale = minsd(ROW_STEP_LIMIT, scale);
         }
-        if branch::jb(scale, self.globals.resolutions.relative) {
+        // `comisd 10ε, f` with `ja` (0x75e077): a NaN factor does not fail.
+        if self.globals.resolutions.relative > scale {
             return false;
         }
         if 1.0 > scale {

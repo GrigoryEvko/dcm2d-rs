@@ -84,12 +84,12 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For the modes 0 and 1: `full_pre_solve` (0x871240) and `solve_constraints` (0x765850) come with task N.3.
+    /// For the panics of [`Self::full_pre_solve`] and of [`Self::solve_constraints`].
     pub fn execute_pre_solve(&mut self, pre: &mut PreSolve, s: &mut Subdiagram, main: &StateCache) -> bool {
         let _ = main;
         let result = match pre.mode {
             MODE_NONE => return false,
-            MODE_SOLVE => panic!("solve_constraints (0x765850) of the pre-solve mode 1 comes with task N.3"),
+            MODE_SOLVE => self.solve_constraints(s, 0, true),
             _ => self.full_pre_solve(pre, s),
         };
         if !result {

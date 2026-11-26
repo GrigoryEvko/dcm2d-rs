@@ -102,8 +102,9 @@ impl<F: Application> System<F> {
     ///    calls slot 280, [`Self::write_derivative`].
     /// 4. The inequality rows (+328) and the dependence rows (+344) are empty in the slice.
     ///
-    /// The first loop of the original pushes the d node of each v record onto a flagged list, and the list has no
-    /// other reader.
+    /// The first loop of the original pushes the d node of each v record onto a flagged list. Only
+    /// `box_geometry_except_lines` of the fixed neighbours reads the list, and the box has an effect only in the
+    /// box step of [`Self::derivative_step_limit`].
     ///
     /// # Panics
     ///
@@ -266,7 +267,7 @@ impl<F: Application> System<F> {
                 // The original adds `value + J`. An addition of two values gives the same bits in the two orders.
                 *j.get_mut(row, column).expect("the row and the column are in J") += value;
             }
-            // `comisd` with `jbe` on the absolute value, then on the two limits.
+            // `comisd |d|, A` with `ja` (0x708da8), then `comisd` with `jbe` on the two limits (0x708e64).
             let limit = derivatives.step_limits[c];
             if derivatives.values[c].abs() > self.globals.resolutions.angular && limits[column] > limit {
                 limits[column] = limit;
