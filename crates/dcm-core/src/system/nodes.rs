@@ -51,7 +51,9 @@ pub struct Geometry {
     /// (`DCM2_geometry_base`, or a plain `DCM2_geometry` when option 10000 is off).
     pub cached: Option<GeometryValue>,
     /// The flag word +372. The constructors of `DCM2_geometry` with a type (0x5b3b60, 0x5b3cc0, and 0x5b3e20) write
-    /// the 16 bytes at 0xB99A00 into +368, thus +372 gets 1. Only the default constructor (0x5b3a30) writes 0.
+    /// the 16 bytes at 0xB99A00 into +368, thus +372 gets 1. The default constructor (0x5b3a30) writes 0. The
+    /// constructor of `DCM2_geometry_base` (0x5b3850) does not write +368 thru +383. The port writes 1 also for the
+    /// types of that class, which the slice does not have.
     /// Bit 0 makes `reset_for_compute` (0x5b4eb0) write the identity into the slot of the state 4, 5, or 8, and
     /// makes `transform_for_propagation_onto` (0x5bca70) copy the slot. The bits 1 to 3 hold the cached answer of
     /// `circle_allow_inversion` (`cache_allow_circle_inversion`, 0x5bb9e0), and the circle refresh with `all`
