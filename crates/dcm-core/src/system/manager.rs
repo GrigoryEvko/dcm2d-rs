@@ -276,21 +276,11 @@ impl<F: Application> System<F> {
     /// the compute branch of option 17703, then `check_constraints_satisfied(2)`, `set_solved_statuses`,
     /// `position_soft_references`, `tidy_up`, and `reset_changed_status`.
     ///
-    /// The compute branch (0x64f570, the decompiled lines 68 thru 109), with the step handlers of
-    /// `evaluate_initialise`:
-    ///
-    /// - The pre-jiggle mode (option 17703 not 1, COMSOL 0): the state 5, `reset_for_compute(false)`, the jiggle of
-    ///   the resolved and the unresolved list (1.0), `DCM2_dynamic_root_update_non_regenerated` on the d lists,
-    ///   `compute_resolved(true, false, false)`, and `check_constraints_satisfied(1, false, +2813)`.
-    /// - Then in all modes: the state 4, `reset_for_compute(false)`, slot 200 (`update_bounds`, empty) on the
-    ///   geometry of the resolved list, and `compute_resolved(false, false, false)`.
-    /// - The post mode (option 17703 = 1): `compute_jiggled_from_solved(false)` and
-    ///   `set_failing_statuses_post_evaluate`.
-    ///
-    /// Then `check_constraints_satisfied(2, false, false)`, `set_solved_statuses`,
-    /// `position_soft_references(0, null, true)`, and `tidy_up` with the last status 0 of the full path of `prepare`.
-    /// The bytes +2805 = 0 and +2806 = 1, `reset_changed_status(false, false)`, the user abort test without a reset,
-    /// and the byte +2786 = 1 end the solve. The manager byte +1120 = 0 has no reader in the port.
+    /// The compute branches and the status steps (0x64f570, the decompiled lines 68 thru 98) are
+    /// [`Self::compute_and_statuses`] with the flag, no second call of the step handlers, the pre-jiggle state 5,
+    /// and the last status 0 of the full path of `prepare`. Then the bytes +2805 = 0 and +2806 = 1,
+    /// `reset_changed_status(false, false)`, the user abort test without a reset, and the byte +2786 = 1. The
+    /// manager byte +1120 = 0 has no reader in the port.
     ///
     /// Differences from section 26.1 of the notes (`re_evaluate_compute`): `evaluate` does not call
     /// `initialise_step_handlers` again in the branches, its pre-jiggle state is always 5, and it calls
@@ -308,28 +298,16 @@ impl<F: Application> System<F> {
         if !self.evaluate_initialise(p, &[]) {
             return;
         }
-        let post = !self.partitions[p].jiggle_mode;
-        if !post {
-            self.globals.apply_state = ApplyState(5);
-            assert!(self.reset_for_compute(p, false), "clean_up_abort comes with task K.2");
-            self.jiggle_resolved_list(p, 1.0);
-            self.jiggle_unresolved_list(p, 1.0);
-            self.dynamic_root_update_lists(p);
-            assert!(
-                self.compute_resolved(p, true, false, false),
-                "clean_up_abort comes with task K.2"
-            );
-            let complete = self.partitions[p].compute_complete;
-            self.check_constraints_satisfied(p, 1, false, complete);
-        }
-        self.globals.apply_state = ApplyState(4);
-        let solved = self.reset_for_compute(p, false)
-            && self.compute_resolved(p, false, false, false)
-            && (!post || (self.compute_jiggled_from_solved(p, false) && self.set_failing_statuses_post_evaluate(p)));
-        assert!(solved, "clean_up_abort comes with task K.2");
-        self.check_constraints_satisfied(p, 2, false, false);
-        let done = self.set_solved_statuses(p) && self.position_soft_references(p) && self.tidy_up(p, false);
-        assert!(done, "clean_up_abort comes with task K.2");
+        let branches = super::statuses::ComputeBranches {
+            flag: true,
+            step_handlers: false,
+            pre_jiggle_state: ApplyState(5),
+            last: false,
+        };
+        assert!(
+            self.compute_and_statuses(p, branches),
+            "clean_up_abort comes with task K.2"
+        );
         let partition = &mut self.partitions[p];
         partition.stale = false;
         partition.evaluated = true;

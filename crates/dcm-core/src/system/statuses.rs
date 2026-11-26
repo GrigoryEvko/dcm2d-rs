@@ -126,7 +126,7 @@ impl<F: Application> System<F> {
     /// 0x5b9fc0). O(1).
     ///
     /// The cached direction (+440) turns by the rotation of the transform of the state
-    /// (`DCM2_geometry::apply_tr_rotation_to`, 0x5b7270) if the state is not 0 and (c, s) is not exactly (1, 0):
+    /// (`DCM2_geometry::apply_tr_rotation_to`, 0x5b98a0) if the state is not 0 and (c, s) is not exactly (1, 0):
     /// (c·x + y·s, (−s)·x + y·c). The scale has no effect. Then `D3U_normalise`.
     fn line_direction(&self, g: Id<GNode>, direction: Vec2) -> Vec2 {
         let state = self.globals.apply_state;
@@ -294,7 +294,7 @@ impl<F: Application> System<F> {
     /// Each node of the resolved list with the internal status 11, 12, or 13 gets [`Self::set_solved_status`] with
     /// the flag of [`Self::solved_box_flag`] and the state of [`jiggled_state`]. The byte +2785 becomes 1.
     ///
-    /// The steps that do nothing in the slice: `set_p_node_solved_status` (no p nodes), `a_regenerated_parametric`
+    /// The steps that have no effect in the slice: `set_p_node_solved_status` (no p nodes), `a_regenerated_parametric`
     /// (no parametric), `set_dependent_statuses` (no non-rigid set), the well-defined object at +304 (null for a
     /// plain g node), `group_status_correction_1` (it needs the object at +304), slot 104 (a debug label),
     /// `check_solved_status` of the p nodes, and `DCM2_uds_check_under_defined_status` (option 10250 is 0).
@@ -322,6 +322,89 @@ impl<F: Application> System<F> {
         }
         self.partitions[p].solved_statuses_set = true;
         true
+    }
+}
+
+/// The values of the compute branches that differ between `evaluate` (0x64f570) and `re_evaluate_compute`
+/// (0x64f940).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct ComputeBranches {
+    /// The `re_evaluate` flag (+2436): compute the statuses. `evaluate` gives `true`.
+    pub flag: bool,
+    /// Call `initialise_step_handlers(true)` after each `reset_for_compute`: `re_evaluate_compute` does, and
+    /// `evaluate` does not
+    pub step_handlers: bool,
+    /// The state of the jiggled compute in the pre-jiggle mode: 5 in `evaluate`
+    pub pre_jiggle_state: ApplyState,
+    /// The last status of `prepare`: the selector that `tidy_up` writes into +2820
+    pub last: bool,
+}
+
+/// The compute branches of a partition solve (notes sections 26.1 and 117.1).
+impl<F: Application> System<F> {
+    /// The compute branches and the status steps of a partition solve: `evaluate` (0x64f570, the decompiled lines
+    /// 68 thru 98) and `re_evaluate_compute` (0x64f940, notes section 26.1, path A steps 4 thru 6). The result is
+    /// `false` after a failed step. Then the caller calls `clean_up_abort`.
+    ///
+    /// 1. The pre-jiggle mode (the flag, and +2786 set: option 17703 not 1): the state `pre_jiggle_state`,
+    ///    `reset_for_compute(false)`, the step handlers, [`Self::jiggle_resolved_list`] and
+    ///    [`Self::jiggle_unresolved_list`] (1.0), `DCM2_dynamic_root_update_non_regenerated` on the d lists,
+    ///    `compute_resolved(true, false, false)`, and `check_constraints_satisfied(1, false, +2813)`.
+    /// 2. All modes: the state 4, `reset_for_compute(false)`, the step handlers, and `compute_resolved(false,
+    ///    false, false)`. `evaluate` also applies slot 200 (`update_bounds`) to the geometry of the resolved list,
+    ///    which is empty for the slice.
+    /// 3. The post mode (the flag, and +2786 clear): [`Self::compute_jiggled_from_solved`] (false) and
+    ///    [`Self::set_failing_statuses_post_evaluate`].
+    /// 4. `check_constraints_satisfied(2, false, false)`, [`Self::set_solved_statuses`] with the flag only,
+    ///    [`Self::position_soft_references`], and [`Self::tidy_up`] with `last`.
+    ///
+    /// The caller must first set the solving mode, run `prepare`, `resolve_geometries`, `initialise_for_resolve` on
+    /// the three g lists, and `initialise_step_handlers(true)`, and write +2786 from option 17703 (`evaluate`:
+    /// `value != 1`). The apply-transforms state can be any value: the steps write 4 or `pre_jiggle_state`.
+    ///
+    /// Open: for `re_evaluate_compute` without the flag, section 26.1 gives "the real compute only". This function
+    /// then also runs `check_constraints_satisfied(2)` (no effect for the slice), `position_soft_references`, and
+    /// `tidy_up`. The decompiled text of 0x64f940 decides.
+    pub fn compute_and_statuses(&mut self, p: Id<Partition>, branches: ComputeBranches) -> bool {
+        let jiggle_mode = self.partitions[p].jiggle_mode;
+        if branches.flag && jiggle_mode {
+            self.globals.apply_state = branches.pre_jiggle_state;
+            if !self.reset_for_compute(p, false) {
+                return false;
+            }
+            if branches.step_handlers {
+                self.initialise_step_handlers(p, true);
+            }
+            self.jiggle_resolved_list(p, 1.0);
+            self.jiggle_unresolved_list(p, 1.0);
+            self.dynamic_root_update_lists(p);
+            if !self.compute_resolved(p, true, false, false) {
+                return false;
+            }
+            let complete = self.partitions[p].compute_complete;
+            self.check_constraints_satisfied(p, 1, false, complete);
+        }
+        self.globals.apply_state = ApplyState(4);
+        if !self.reset_for_compute(p, false) {
+            return false;
+        }
+        if branches.step_handlers {
+            self.initialise_step_handlers(p, true);
+        }
+        if !self.compute_resolved(p, false, false, false) {
+            return false;
+        }
+        if branches.flag
+            && !jiggle_mode
+            && !(self.compute_jiggled_from_solved(p, false) && self.set_failing_statuses_post_evaluate(p))
+        {
+            return false;
+        }
+        self.check_constraints_satisfied(p, 2, false, false);
+        if branches.flag && !self.set_solved_statuses(p) {
+            return false;
+        }
+        self.position_soft_references(p) && self.tidy_up(p, branches.last)
     }
 }
 
@@ -375,7 +458,7 @@ impl<F: Application> System<F> {
     /// `DCM2_idimension_system::process_g_node_statuses()` (0x633df0): the unresolved list, then the resolved list,
     /// for the application nodes, then the same two lists for the system nodes. O(n).
     ///
-    /// The slot 256 of the sets and `set_p_node_statuses` do nothing in the slice: no node is a set, and no node has
+    /// The slot 256 of the sets and `set_p_node_statuses` have no effect in the slice: no node is a set, and no node has
     /// p nodes.
     pub fn process_g_node_statuses(&mut self, p: Id<Partition>) {
         let (resolved, unresolved) = (self.partitions[p].resolved, self.partitions[p].unresolved);
@@ -628,7 +711,7 @@ impl<F: Application> System<F> {
     /// in the port.
     ///
     /// `DCM2_fix_inverted_roots` (0x4615a0) rebuilds the circle root at d node +244 when it has the bit 0x40 and the
-    /// two ends have no help point. The port does not keep the circle root of a d node yet, thus nothing changes.
+    /// two ends have no help point. The port does not keep the circle root of a d node, thus the function has no effect.
     /// TODO(task G.7): port `DCM2_fix_inverted_roots` with the circle roots of the d node.
     pub fn fix_inverted_roots(&mut self, p: Id<Partition>) {
         let _ = p;
@@ -656,14 +739,14 @@ impl<F: Application> System<F> {
     /// sections 26.3 and 118). The result is `true`. O(n).
     ///
     /// 1. The selector (+2820) gets `last`. The globals byte +248 is 1 (the default), thus the transforms of the
-    ///    failing nodes stay.
+    ///    nodes that fail stay.
     /// 2. `process_statuses(0, 1, 1, 1)`, then `set_last_apply_transforms(state)`. The slice has no spline, conic, or
     ///    parametric curve to regenerate or store. `fix_inverted_roots` on the dimension list and the system
     ///    dimension list (empty). Slot 124 of each resolved node gives no numerical node.
     /// 3. `process_statuses(1)` and `process_statuses(2)` while the result is `true` or `post_solve_satisfied` is
     ///    `false`. Option 17201 with `verify_support_statuses` and `post_solve_satisfied` false gives
     ///    `process_statuses(3)`.
-    /// 4. `process_excitation_comps` and `update_help_points` do nothing in the slice. A line of the resolved list
+    /// 4. `process_excitation_comps` and `update_help_points` have no effect in the slice. A line of the resolved list
     ///    for which `angle_underconstrained_line` is true gets the bit 0x10000 at +488.
     /// 5. `e_status` (+2788) becomes 1 and the last `e_status` (+2792) its old value. The cache status becomes 3. The
     ///    drag arrays, the caches, and the temporary t nodes have no state in the port. The watermark and the byte
@@ -892,6 +975,38 @@ mod tests {
         );
         assert!(s.check_constraints_satisfied(main, 2, false, false));
         assert!(s.app.take_log().is_empty());
+    }
+
+    #[test]
+    fn the_pre_jiggle_mode_reads_the_same_slot_with_the_state_5() {
+        let (mut s, ids) = solved(&[(1, Shape::Point([1.0, 2.0])), (2, Shape::Line([0.0, 0.0], [1.0, 0.0]))]);
+        s.globals.options.set_key(keys::STATUSES_MODE, 0, || false);
+        s.g_nodes[ids[0]].geometry.slots.slots[2] = shift(0.0, 1.0e-6);
+        s.g_nodes[ids[1]].geometry.slots.slots[2] = shift(5.0, 0.0);
+        let main = s.main;
+        assert!(s.set_solved_statuses(main));
+        assert_eq!(
+            (s.g_nodes[ids[0]].underdefined, s.g_nodes[ids[1]].underdefined),
+            (16, 0)
+        );
+    }
+
+    #[test]
+    fn a_line_with_one_coincident_point_is_angle_under_constrained() {
+        let mut app = TestApp::default();
+        app.shapes.insert(1, Shape::Line([0.0, 0.0], [1.0, 0.0]));
+        app.shapes.insert(2, Shape::Point([1.0, 0.0]));
+        app.shapes.insert(3, Shape::Point([3.0, 0.0]));
+        app.dimensions.insert(9, (dcm_types::enums::DType::Coincident, 0.0));
+        app.dimensions.insert(8, (dcm_types::enums::DType::Distance, 1.0));
+        let mut s = System::new(app, 1.0e-8, 1000.0);
+        let line = s.add_g(AppPtr::from_addr(1)).expect("a line");
+        let point = s.add_g(AppPtr::from_addr(2)).expect("a point");
+        let other = s.add_g(AppPtr::from_addr(3)).expect("a point");
+        s.add_d(AppPtr::from_addr(9), point, line).expect("a coincidence");
+        assert!(s.angle_underconstrained_line(line));
+        s.add_d(AppPtr::from_addr(8), other, line).expect("a distance");
+        assert!(!s.angle_underconstrained_line(line));
     }
 
     #[test]
