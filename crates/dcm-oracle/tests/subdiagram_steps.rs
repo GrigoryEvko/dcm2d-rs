@@ -28,6 +28,7 @@ use std::path::Path;
 
 use dcm_core::numeric::subdiagram::Subdiagram;
 use dcm_core::system::System;
+use dcm_core::system::nodes::VNode;
 use dcm_oracle::internal::Locator;
 use dcm_oracle::lists::{
     GeometryState, PartitionSteps, original_geometry_state, original_lists, original_partitions, port_geometry_state,
@@ -193,10 +194,16 @@ fn port_probe<R>(file: &str, steps: impl FnOnce(&mut System<PortApp>, &mut Subdi
 /// Return the members of a subdiagram of the port as scenario ids. O(n).
 fn port_members(system: &System<PortApp>, s: &Subdiagram) -> Members {
     let g_id = |g| app_id(std::ptr::without_provenance(system.geometry(g).app.addr())).unwrap_or(0);
-    let d_id = |d| app_id(std::ptr::without_provenance(system.d_nodes[d].app.addr())).unwrap_or(0);
+    let v_id = |v| {
+        let app = match v {
+            VNode::D(d) => system.d_nodes[d].app,
+            VNode::R(r) => system.r_nodes[r].app,
+        };
+        app_id(std::ptr::without_provenance(app.addr())).unwrap_or(0)
+    };
     Members {
         g: s.g.iter().map(|r| g_id(r.node)).collect(),
-        v: s.v.iter().map(|r| d_id(r.node)).collect(),
+        v: s.v.iter().map(|r| v_id(r.node)).collect(),
         fixed: s.fixed.iter().map(|r| g_id(r.node)).collect(),
         renormalised: s.renormalised.len(),
     }
@@ -1298,7 +1305,7 @@ fn the_original_pre_solve_steps() {
 /// Return the value (+48 of the dimension data) of each v record of a subdiagram of the port, as bits. O(m).
 fn port_dimension_values(system: &System<PortApp>, s: &Subdiagram) -> Vec<Option<u64>> {
     s.v.iter()
-        .map(|r| Some(system.d_nodes[r.node].data.value.to_bits()))
+        .map(|r| Some(system.d_nodes[r.d_node("the test")].data.value.to_bits()))
         .collect()
 }
 

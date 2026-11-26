@@ -118,7 +118,10 @@ impl<F: Application> System<F> {
             .expect("subdiagram_resolve (0x75ea10) needs the subdiagram of a numeric node");
         let mut s = *s;
         let members: Vec<Id<GNode>> = s.g.iter().map(|r| r.node).collect();
-        let records: Vec<Id<DNode>> = s.v.iter().map(|r| r.node).collect();
+        let records: Vec<Id<DNode>> =
+            s.v.iter()
+                .map(|r| r.d_node("DCM2_subdiagram::resolve (0x75ea10)"))
+                .collect();
         for &g in &members {
             self.resolve_numerically(g);
         }
@@ -296,7 +299,8 @@ impl<F: Application> System<F> {
             self.set_g_status(r.node, UNDER_DEF);
         }
         for v in &s.v {
-            self.set_d_status(v.node, UNDER_DEF.min(RESOLVED));
+            let d = v.d_node("DCM2_numerical_g_node::restore_graph (0x35e180)");
+            self.set_d_status(d, UNDER_DEF.min(RESOLVED));
         }
         self.set_g_status(g, UNDER_DEF);
     }

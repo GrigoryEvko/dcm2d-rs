@@ -158,7 +158,7 @@ impl<F: Application> System<F> {
         let angle_jiggle = (jiggle * r.angular) / r.linear;
         let mut counter = 0_u32;
         for v in &s.v {
-            let d = &mut self.d_nodes[v.node];
+            let d = &mut self.d_nodes[v.d_node("jiggle_dimension_values (0x86dc80)")];
             if d.rigid || !a_dimension(d.kind) {
                 continue;
             }
@@ -313,8 +313,9 @@ mod tests {
         let r = s.globals.resolutions;
         let mut counter = 0.0;
         for v in &sub.v {
-            let i = d.iter().position(|&x| x == v.node).expect("a d node of the model");
-            let after = s.d_nodes[v.node].data.value;
+            let node = v.d_node("the test");
+            let i = d.iter().position(|&x| x == node).expect("a d node of the model");
+            let after = s.d_nodes[node].data.value;
             match i {
                 1 => assert_eq!(after, before[1], "the coincident"),
                 0 => {

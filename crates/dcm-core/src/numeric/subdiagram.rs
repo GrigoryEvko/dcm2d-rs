@@ -16,7 +16,7 @@ use crate::model::arena::Id;
 use crate::model::kinds::GeometryKind;
 use crate::model::list::nodes_of;
 use crate::system::System;
-use crate::system::nodes::{Bond, DNode, GNode};
+use crate::system::nodes::{Bond, DNode, GNode, VNode};
 use crate::system::prepare::Box2;
 
 /// The type bits that `estimate_size` (0xac2a30) tests: a member or a fixed neighbour with none of them sets +192.
@@ -96,11 +96,11 @@ impl NumericG {
 }
 
 /// `DCM2_numeric_v` (88 bytes): a v record of a subdiagram, in the array at +72. `DCM2_numeric_v::set_v_node` writes
-/// the v node. In the slice each v node is a d node.
+/// the v node, which is a d node or an r node.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct NumericV {
     /// The v node (+0)
-    pub node: Id<DNode>,
+    pub node: VNode,
     /// The status of each row (`DCM2_numeric_v_status`, the count at +16 and the vector at +24)
     pub statuses: Vec<i32>,
     /// The constraint correction (+56) that `DCM2_numeric_v::constraint_correction` (0x74e500) reads. The probes of
@@ -116,11 +116,24 @@ impl NumericV {
     /// `DCM2_numeric_v::set_v_node(node)` (0x74e1e0) on a new record: the record gets the node and one row with the
     /// status 3.
     #[must_use]
-    pub fn new(node: Id<DNode>) -> Self {
+    pub fn new(node: VNode) -> Self {
         Self {
             node,
             statuses: vec![Self::NEW_ROW],
             constraint_correction: 0,
+        }
+    }
+
+    /// The d node of the record. O(1).
+    ///
+    /// # Panics
+    ///
+    /// For an r node record. `reader` names the function of the original that reads the record, with its address.
+    #[must_use]
+    pub fn d_node(&self, reader: &str) -> Id<DNode> {
+        match self.node {
+            VNode::D(d) => d,
+            VNode::R(_) => panic!("{reader} of an r node record comes with task N.3"),
         }
     }
 
@@ -317,9 +330,9 @@ struct MemberWalk {
     /// The members (the stack at +40 of the visitor)
     members: Vec<Id<GNode>>,
     /// The v nodes (the flagged nodes at +1096)
-    v: Vec<Id<DNode>>,
+    v: Vec<VNode>,
     /// The flag of the flagged nodes at +1096
-    v_flagged: HashSet<Id<DNode>>,
+    v_flagged: HashSet<VNode>,
     /// The unmovable neighbours (the stack at +2192)
     fixed: Vec<Id<GNode>>,
 }
@@ -327,9 +340,9 @@ struct MemberWalk {
 impl MemberWalk {
     /// `DCM2_flagged_nodes_base::push(node)` (0x500660) on the flagged nodes at +1096: push the node only if it has
     /// no flag, then set the flag. O(1).
-    fn push_v(&mut self, d: Id<DNode>) {
-        if self.v_flagged.insert(d) {
-            self.v.push(d);
+    fn push_v(&mut self, v: VNode) {
+        if self.v_flagged.insert(v) {
+            self.v.push(v);
         }
     }
 }
@@ -447,7 +460,7 @@ impl<F: Application> System<F> {
         if self.unmovable(other) || !walk.visited.contains(&other) || h == self.d_nodes[d].bonds[0] {
             // Slot 82 (+656) is false for each d node of the slice, and the v node +128 is null. Thus the d node
             // goes to the flagged nodes at +1096.
-            walk.push_v(d);
+            walk.push_v(VNode::D(d));
         }
         true
     }
@@ -572,6 +585,7 @@ impl<F: Application> System<F> {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+    use crate::system::nodes::RNode;
     use crate::system::test_app::{Shape, TestApp};
     use dcm_types::AppPtr;
     use dcm_types::enums::DType;
@@ -625,7 +639,7 @@ pub(crate) mod tests {
         s.collect_members(&mut sub);
         let g: Vec<Id<GNode>> = sub.g.iter().map(|r| r.node).collect();
         let fixed: Vec<Id<GNode>> = sub.fixed.iter().map(|r| r.node).collect();
-        let v: Vec<Id<DNode>> = sub.v.iter().map(|r| r.node).collect();
+        let v: Vec<VNode> = sub.v.iter().map(|r| r.node).collect();
         // The free nodes are the members, and the fixed nodes are the neighbours. Each of the four d nodes occurs one
         // time.
         assert_eq!(g.len(), 2);
@@ -633,7 +647,7 @@ pub(crate) mod tests {
         assert_eq!(fixed.len(), 2);
         assert!(fixed.contains(&l1) && fixed.contains(&p4));
         assert_eq!(v.len(), 4);
-        assert!(d.iter().all(|x| v.contains(x)));
+        assert!(d.iter().all(|&x| v.contains(&VNode::D(x))));
         // The seed is the first visit, thus it is the last member.
         assert_eq!(g[1], l2);
         assert!(sub.renormalised.is_empty());
@@ -681,9 +695,9 @@ pub(crate) mod tests {
         let (s, [_, l2, p3, _], d) = free_angle_lines_without_backdoor();
         let mut sub = Subdiagram::new(l2, false);
         s.collect_members(&mut sub);
-        let v: Vec<Id<DNode>> = sub.v.iter().map(|r| r.node).collect();
+        let v: Vec<VNode> = sub.v.iter().map(|r| r.node).collect();
         // The pushes are 10, 11 (to the point 3), then 14 and 12 from the point 3.
-        assert_eq!(v, [d[2], d[3], d[1], d[0]]);
+        assert_eq!(v, [d[2], d[3], d[1], d[0]].map(VNode::D));
         assert_eq!(sub.g, [NumericG::new(p3), NumericG::new(l2)]);
     }
 
@@ -699,6 +713,61 @@ pub(crate) mod tests {
         let g: Vec<Id<GNode>> = sub.g.iter().map(|r| r.node).collect();
         assert!(g.len() == 2 && g.contains(&l2) && g.contains(&p3));
         assert_eq!(sub.v.len(), 4);
+    }
+
+    /// The system, the four g nodes, the d nodes, and the r nodes of [`tangent_circles`].
+    pub(crate) type TangentCircles = (System<TestApp>, [Id<GNode>; 4], Vec<Id<DNode>>, [Id<RNode>; 2]);
+
+    /// The model of `o4_tangent_circles` after the preparation: the fixed line 1, the circles 2 and 3, and the fixed
+    /// point 4. The tangents 10, 12, and 13, the radii 11 and 14, and the concentric 15. The result also gives the d
+    /// nodes in the order 10, 12, 13, 15 and the r nodes 11 and 14.
+    pub(crate) fn tangent_circles() -> TangentCircles {
+        let mut app = TestApp::default();
+        app.shapes.extend([
+            (1, Shape::Line([0.0, 0.0], [1.0, 0.0])),
+            (2, Shape::Circle([0.0, 1.2], 1.0)),
+            (3, Shape::Circle([3.0, 2.5], 2.0)),
+            (4, Shape::Point([0.0, 1.0])),
+        ]);
+        let dims = [
+            (10, DType::Tangent, 0.0, 2, 1),
+            (12, DType::Tangent, 0.0, 3, 1),
+            (13, DType::Tangent, 0.0, 2, 3),
+            (15, DType::Concentric, 0.0, 4, 2),
+        ];
+        app.dimensions.extend(dims.iter().map(|&(a, t, v, _, _)| (a, (t, v))));
+        app.dimensions
+            .extend([(11, (DType::Radius, 1.0)), (14, (DType::Radius, 2.0))]);
+        let mut s = System::new(app, 1.0e-8, 1000.0);
+        let g: Vec<Id<GNode>> = (1..=4)
+            .map(|a| s.add_g(AppPtr::from_addr(a)).expect("a geometry"))
+            .collect();
+        let d = dims
+            .iter()
+            .map(|&(a, _, _, g1, g2)| {
+                s.add_d(AppPtr::from_addr(a), g[g1 - 1], g[g2 - 1])
+                    .expect("a dimension")
+            })
+            .collect();
+        let r = [(11, 1), (14, 2)].map(|(a, i)| s.add_r(AppPtr::from_addr(a), g[i]).expect("a radius"));
+        s.fix(g[0]);
+        s.fix(g[3]);
+        let main = s.main;
+        assert!(s.evaluate_prepare(main, 1, &[]));
+        (s, [g[0], g[1], g[2], g[3]], d, r)
+    }
+
+    #[test]
+    fn d_node_gives_the_d_node_of_a_d_record() {
+        let (_, _, d) = free_angle_lines();
+        assert_eq!(NumericV::new(VNode::D(d[1])).d_node("the test"), d[1]);
+    }
+
+    #[test]
+    #[should_panic(expected = "the reader of an r node record comes with task N.3")]
+    fn d_node_stops_at_an_r_record() {
+        let (_, _, _, r) = tangent_circles();
+        let _ = NumericV::new(VNode::R(r[0])).d_node("the reader");
     }
 
     #[test]

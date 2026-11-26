@@ -229,7 +229,7 @@ impl<F: Application> System<F> {
         if s.state & !2 == 1 {
             for v in &s.v {
                 if v.statuses.iter().copied().max().unwrap_or(0) == 0 {
-                    self.d_nodes[v.node].no_status = true;
+                    self.d_nodes[v.d_node("the end of resolvable (0xaca400)")].no_status = true;
                 }
             }
         }
@@ -360,11 +360,12 @@ impl<F: Application> System<F> {
     #[must_use]
     pub fn always_solve(&self, s: &Subdiagram) -> bool {
         for r in &s.v {
-            let kind = self.d_nodes[r.node].kind.0;
+            let d = r.d_node("always_solve (0xab83a0)");
+            let kind = self.d_nodes[d].kind.0;
             if kind == 48 || (40..=42).contains(&kind) {
                 return true;
             }
-            if self.d_ends(r.node).iter().any(|&g| self.an_alias_parametric(g)) {
+            if self.d_ends(d).iter().any(|&g| self.an_alias_parametric(g)) {
                 return true;
             }
             if r.any_status_equal(0) {
@@ -406,7 +407,7 @@ impl<F: Application> System<F> {
         }
         for r in &s.v {
             // Slot 24 (`a_d_node`) is true, and slot 520 (`actual_d_node`, 0x287640) returns the d node itself.
-            let d = r.node;
+            let d = r.d_node("not_resolvable (0xab9bb0)");
             if self.v_status(d) == STATUS_2 {
                 return true;
             }
@@ -569,7 +570,7 @@ mod tests {
         sub.state = 3;
         sub.diagnostic = true;
         assert_eq!(s.resolvable_end(&mut sub), 3);
-        assert!(!sub.diagnostic && s.d_nodes[sub.v[0].node].no_status);
+        assert!(!sub.diagnostic && s.d_nodes[sub.v[0].d_node("the test")].no_status);
         assert_eq!(d.iter().filter(|&&x| s.d_nodes[x].no_status).count(), 1);
         sub.m = 5;
         sub.g[0].fixed[0] = 3;

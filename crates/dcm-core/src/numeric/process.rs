@@ -69,7 +69,7 @@ impl MatrixRow {
             .collect();
         Self {
             v: index,
-            d: v.node,
+            d: v.d_node("DCM2_matrix_row::DCM2_matrix_row (0x6da2b0)"),
             numbers,
         }
     }
@@ -353,7 +353,7 @@ impl<F: Application> System<F> {
     pub fn largest_dimension_value(&self, s: &Subdiagram) -> f64 {
         let mut largest = 0.0;
         for v in &s.v {
-            let d = &self.d_nodes[v.node];
+            let d = &self.d_nodes[v.d_node("largest_dimension_value (0xac98c3)")];
             if !super::cache::a_dimension(d.kind) || !d.data.has_value() {
                 continue;
             }
@@ -382,7 +382,7 @@ impl<F: Application> System<F> {
         );
         for r in &s.v {
             assert!(
-                self.d_ends(r.node)
+                self.d_ends(r.d_node("init_numerics (0xacc330)"))
                     .iter()
                     .all(|&g| self.geometry(g).type_bit & SET_TYPE_BITS == 0),
                 "the set ends of a d node (init_numerics, 0xacc330) are not in the slice"
@@ -481,7 +481,7 @@ impl<F: Application> System<F> {
         let pairs: Vec<[Id<GNode>; 2]> =
             s.v.iter()
                 .map(|r| {
-                    let mut ends = self.d_ends(r.node);
+                    let mut ends = self.d_ends(r.d_node("remove_children (0xac7520)"));
                     ends.sort_unstable();
                     ends
                 })
@@ -553,8 +553,8 @@ impl<F: Application> System<F> {
             "old_fix_scaling_freedom (0xaaea60) with the fixed types {kinds:?} is not in the slice"
         );
         let fixed_by_rows = s.v.iter().any(|r| {
-            let d = &self.d_nodes[r.node];
-            d.rows != 0 && !self.scale_invariant(r.node)
+            let d = r.d_node("old_fix_scaling_freedom (0xaaea60)");
+            self.d_nodes[d].rows != 0 && !self.scale_invariant(d)
         });
         assert!(
             fixed_by_rows,
@@ -645,10 +645,11 @@ impl<F: Application> System<F> {
             if !required(v) {
                 continue;
             }
+            let d = v.d_node("the rows of process_for_resolve (0xac7e40)");
             if compute {
-                self.d_node_compute_row(v.node);
+                self.d_node_compute_row(d);
             } else {
-                self.d_node_overdef_row(v.node);
+                self.d_node_overdef_row(d);
             }
             let row = MatrixRow::of_record(j, v, s.m);
             s.m += row.n_active_rows();
@@ -722,11 +723,12 @@ impl<F: Application> System<F> {
 mod tests {
     use super::*;
     use crate::numeric::subdiagram::tests::free_angle_lines;
+    use crate::system::nodes::VNode;
 
     #[test]
     fn a_record_is_required_if_its_largest_status_is_2_or_3() {
         let (_, _, d) = free_angle_lines();
-        let mut v = NumericV::new(d[0]);
+        let mut v = NumericV::new(VNode::D(d[0]));
         assert!(required(&v));
         v.statuses = vec![1, 0];
         assert!(!required(&v));
@@ -739,7 +741,7 @@ mod tests {
     #[test]
     fn a_row_numbers_only_the_rows_with_the_status_2_or_3() {
         let (_, _, d) = free_angle_lines();
-        let mut v = NumericV::new(d[0]);
+        let mut v = NumericV::new(VNode::D(d[0]));
         v.statuses = vec![3, 1, 2];
         let row = MatrixRow::of_record(5, &v, 7);
         assert_eq!(row.numbers, [7, -1, 8]);
