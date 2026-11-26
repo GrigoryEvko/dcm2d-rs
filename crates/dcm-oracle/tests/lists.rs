@@ -16,6 +16,18 @@
 //! The comparison gives two first points: one for the g and d lists, and one for the bond lists of the g nodes.
 //! Run with `cargo test -p dcm-oracle --test lists -- --nocapture` to see the lists.
 //!
+//! Each probe of the original that calls a step of a partition solve calls `PartitionSteps::prepare_for_delete` after
+//! its last read. `prepare_for_resolve` (0x64eaf0) makes direction alignment nodes in `initialise_type_classes`
+//! (0x280fc0). Each node holds a pointer to the direction alignment table of the partition that made it. A public
+//! solve erases these nodes in the `reset` of its next `prepare`, but a probe stops before that step.
+//!
+//! Without the reset, `merge_all` (0x6a7540) in the delete of the system deletes that partition and its table. Then
+//! `erase_all` (0x630fb0) of the remaining partition erases the g node, and `DCM2_direction_alignment_node::erase`
+//! (0x3b9e50) reads the deleted table. If the released memory holds a value that is not zero at +16 of the table, the
+//! function gets null from `type_nodes(2)` (0xb38100). Then the process stops with SIGSEGV. In
+//! `the_util_counts_of_the_circles`, the probes of `o4_tangent_circles` stopped in 12 of 300 runs (measured). With
+//! `GLIBC_TUNABLES=glibc.malloc.perturb=85`, that test and `the_lists_inside_the_last_solve` stopped in each run.
+//!
 //! The port can panic with "safe_delete of a partition with g nodes" in the delete after a probe. The cause is the
 //! state that the probe steps leave in the port. The run of the port catches the panic, and the test ignores it.
 
@@ -153,6 +165,8 @@ fn original_steps(oracle: &Oracle, functions: &PartitionSteps, scenario: &Scenar
             }
             points.push((format!("{step:?}"), read()));
         }
+        // SAFETY: the system and its run are active during the hook.
+        unsafe { functions.prepare_for_delete(ds) };
         points
     })
 }
@@ -727,6 +741,7 @@ fn path_b_steps(
                 assert_eq!(functions.compute_steps(p, false), [true; 3]);
                 states.push(read());
                 GeometryCalls::set_apply_state(g, old);
+                functions.prepare_for_delete(hook.ds().cast());
                 states
             }
         })
@@ -931,12 +946,14 @@ fn original_unusable_state(oracle: &Oracle, file: &str, steps: usize, id: u32) -
                 let base = d.cast::<u8>();
                 let dword = |offset: usize| base.add(offset).cast::<i32>().read();
                 let flags = |offset: usize| base.add(offset).cast::<u32>().read();
-                UnusableState {
+                let state = UnusableState {
                     solvability,
                     statuses: [dword(72), dword(76), dword(80)],
                     flags_228: flags(228),
                     flags_296: flags(296),
-                }
+                };
+                functions.prepare_for_delete(hook.ds().cast());
+                state
             }
         })
         .expect("run the scenario on the original");
@@ -1099,11 +1116,9 @@ fn node_probe(
                     functions.resolve_node(p, g)
                 };
                 let facts = functions.split_facts(p, g);
-                (
-                    ok,
-                    facts,
-                    original_system_lists(ds, |node| ids.get(&node.addr()).copied()),
-                )
+                let lists = original_system_lists(ds, |node| ids.get(&node.addr()).copied());
+                functions.prepare_for_delete(ds);
+                (ok, facts, lists)
             }
         })
         .expect("run the scenario on the original");
@@ -1162,7 +1177,9 @@ fn util_probe(oracle: &Oracle, (file, solve, id): (&str, usize, u32)) -> UtilPro
                     assert!(functions.prepare(p, 6, false));
                     assert!(functions.prepare_for_resolve(p));
                 }
-                (util.counts(g), util.as_set_member(g), util.resolvable_code(g))
+                let out = (util.counts(g), util.as_set_member(g), util.resolvable_code(g));
+                functions.prepare_for_delete(ds);
+                out
             }
         })
         .expect("run the scenario on the original");
