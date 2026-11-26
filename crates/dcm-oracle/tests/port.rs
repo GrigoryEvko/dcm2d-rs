@@ -282,7 +282,7 @@ fn write_the_floors() {
         .unwrap_or_else(|error| panic!("cannot write the table in {}: {error}", path.display()));
     std::fs::write(&path, text).unwrap_or_else(|error| panic!("cannot write {}: {error}", path.display()));
     eprintln!(
-        "{}: {} rows, {} rows increased, the sum of the floors is {}",
+        "{}: rows {}, increased rows {}, the sum of the floors {}",
         path.display(),
         rows.len(),
         changes.len(),

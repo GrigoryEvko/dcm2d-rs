@@ -2,7 +2,7 @@
 //! core compares (task O.6).
 //!
 //! The tests `tests/port.rs`, `tests/capi.rs`, and `tests/cpp.rs` compare the log of the port with the record of the
-//! original, up to the step where the port stops. Thus, without a floor, a change that makes the port stop at a
+//! original. The comparison stops where the port stops. Thus, without a floor, a change that makes the port stop at a
 //! previous step also passes. With a floor, the test fails if the number of compared entries is less than the floor.
 //!
 //! [`FLOORS`] gives the floors of the core (`tests/port.rs`). The log of `libdcm_capi.so` (`tests/capi.rs`) and the log
@@ -17,18 +17,20 @@
 //! ```
 //!
 //! The generator compares each scenario variant on the core again, and gives each row the maximum of the previous
-//! floor and the new count. Thus it never decreases a floor. A variant with a difference from its record gives no
+//! floor and the new count. Thus it does not decrease a floor. A variant with a difference from its record gives no
 //! count, thus its row does not change. The generator writes the rows sorted by name, and it prints each row that it
-//! increased. To decrease a floor, for example after a change to a scenario file, change its row by hand.
+//! increased. It does not remove a row. To decrease a floor or to remove the row of a removed scenario, change the
+//! table by hand.
 
 use std::collections::BTreeMap;
 
 use crate::known::REGISTRATION_ENTRIES;
 
 /// The floors of the core: the name of a scenario variant (with the suffix of the variant) and the minimum number of
-/// entries that `tests/port.rs` compares. The rows are sorted by name, and each name occurs one time.
+/// entries that `tests/port.rs` compares.
 ///
-/// The generator of `tests/port.rs` writes the rows. Refer to the module documentation.
+/// The generator of `tests/port.rs` writes the rows, sorted by name, with each name one time. Refer to the module
+/// documentation.
 pub const FLOORS: &[(&str, usize)] = &[
     ("b4_comsol", 1281),
     ("b4_comsol_with_queries", 1290),
@@ -301,8 +303,8 @@ pub fn floor(scenario: &str) -> usize {
     row(FLOORS, scenario).unwrap_or(0)
 }
 
-/// Return the floor of a scenario variant through `libdcm_capi.so` or the drop-in `libdcu2d.so`: the floor of the core
-/// plus [`REGISTRATION_ENTRIES`], or 0 if [`FLOORS`] has no row for it. O(log n) in the rows.
+/// Return the floor of a scenario variant through `libdcm_capi.so` or the drop-in `libdcu2d.so`. This floor is the floor
+/// of the core plus [`REGISTRATION_ENTRIES`], or 0 if [`FLOORS`] has no row for it. O(log n) in the rows.
 #[must_use]
 pub fn library_floor(scenario: &str) -> usize {
     row(FLOORS, scenario).map_or(0, |floor| floor + REGISTRATION_ENTRIES)
@@ -338,7 +340,8 @@ pub struct Change {
 /// Return the rows of a new table, and the rows that changed, sorted by name.
 ///
 /// Each row of `previous` stays in the new table. For each count of `counts`, the new floor is the maximum of the
-/// previous floor and the count. Thus the merge never decreases a floor. O((n + m) log(n + m)) for n rows and m counts.
+/// previous floor and the count. Thus the merge does not decrease a floor. O((n + m) log(n + m)) for n rows and m
+/// counts.
 #[must_use]
 pub fn merge(previous: &[(&str, usize)], counts: &BTreeMap<String, usize>) -> (BTreeMap<String, usize>, Vec<Change>) {
     let mut rows: BTreeMap<String, usize> = BTreeMap::new();

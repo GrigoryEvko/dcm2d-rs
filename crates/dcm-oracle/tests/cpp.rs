@@ -348,7 +348,7 @@ fn check(file: &str, queries: bool) {
 }
 
 /// Panic if the number of entries compared through the C++ methods of the drop-in library is less than the floor of
-/// the scenario variant: the floor of `dcm_oracle::floors` plus the registration entries.
+/// the scenario variant. This floor is the floor of `dcm_oracle::floors` plus the registration entries.
 fn assert_floor(scenario: &str, count: usize, stop: &str) {
     if let Err(message) = floors::check(scenario, floors::library_floor(scenario), count, stop) {
         panic!("{message}");
