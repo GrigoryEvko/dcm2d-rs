@@ -26,6 +26,17 @@ impl ParametricLimits {
         hi: core::f64::consts::TAU,
         lo: 0.0,
     };
+
+    /// The parameter accuracy of the geometry: `DCM2_parametric::calc_par_acc` (0x773000), which the constructor and
+    /// slot 175 write into +440 (slot 187 reads it). `relative` × `maxsd(hi − lo, maxsd(|lo|, |hi|))`, with `relative`
+    /// the manager globals +104. O(1).
+    #[must_use]
+    pub fn accuracy(&self, relative: f64) -> f64 {
+        let (lo, hi) = (self.lo.abs(), self.hi.abs());
+        let m = if lo > hi { lo } else { hi };
+        let span = self.hi - self.lo;
+        relative * if span > m { span } else { m }
+    }
 }
 
 /// `DCM2_g_misc::map_to_period(t, tol, hi, lo)` (0x5d5970): `fmod(t − lo, hi − lo)`, plus `hi − lo` unless the result
@@ -53,6 +64,8 @@ pub struct HelpParameter {
     pub dword_28: i32,
     /// The dword +32. `set_locked_help_parameter` (0x389970) writes 1.
     pub dword_32: i32,
+    /// The parametric end (+76): `set_parametric_end` (slot 14, 0x619d20) writes it
+    pub parametric_end: i32,
     /// The byte +128 (`unmapped`, slot 11): `true` for the end of a CURVE_LENGTH (the type 25)
     pub unmapped: bool,
 }
@@ -68,6 +81,7 @@ impl HelpParameter {
             reset_state: 3,
             dword_28: 0,
             dword_32: 0,
+            parametric_end: 0,
             unmapped,
         }
     }

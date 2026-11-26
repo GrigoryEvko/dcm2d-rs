@@ -183,6 +183,128 @@ impl<F: Application> System<F> {
         }
     }
 
+    /// `DCM2_dim_end::output()` (0x389650) of the help parameter end `i` of `v` after an evaluation. O(1).
+    ///
+    /// +32 of the help object = 0, and `set_parametric_end(0)` (slot 14). Unless option 1038200 is on (the manager
+    /// globals byte +32 is 0 in the port), `output_help_point_status` (0x389420) compares the parameter of the
+    /// application (`ellipse_dimension_parameter`) with `parameter(true)` of the help object. The two values go into
+    /// the period first, unless the geometry has limits or the parameter is unmapped. A difference more than the
+    /// parameter accuracy of the geometry ([`ParametricLimits::accuracy`]) sends `dimension_parameter_update` with
+    /// `parameter(true)` (`frustum_output_dimension_parameter`, 0x385fc0). Then `update_some_caches_post_evaluation`
+    /// (0x5a6a10, the bytes +254 set and +32 clear, measured) runs slot 6 (`new_value`): the base gets
+    /// `parameter(true)`.
+    ///
+    /// # Panics
+    ///
+    /// For an end with no help parameter (task G.7), an internal source (task B.2), and the paths of
+    /// [`Self::update_hp_cache`] that come with task B.3 (a spline, the PGM frustum, and the answer `VECTOR`).
+    pub(crate) fn output_parameter_end(&mut self, v: VNode, i: usize) {
+        let state = self.globals.apply_state;
+        let Some(end) = self.data_mut(v).parameters[i].as_mut() else {
+            panic!("DCM2_dim_end::output (0x389650) of a help point comes with task G.7")
+        };
+        end.help.dword_32 = 0;
+        end.help.parametric_end = 0;
+        let help = end.help;
+        if !self.globals.options.flag(crate::options::keys::VTK_FRUSTUM_MODE) {
+            let data = self.data(v);
+            assert!(
+                data.internal_source.is_none(),
+                "output_help_point_status (0x389420) with an internal source (+136) comes with task B.2"
+            );
+            assert!(
+                data.flags & crate::model::dimension::flags::VALUE_ARGUMENT == 0,
+                "the PGM frustum of ellipse_dimension_parameter (0x55fe50) comes with task B.3"
+            );
+            let g = self.end_g_node(v, i);
+            let geometry = self.geometry(g);
+            assert!(
+                is_ellipse_type(geometry.kind) && !in_mask(geometry.kind, PARAMETER_TYPES),
+                "output_help_point_status (0x389420) of a help parameter on the type {} comes with task B.3",
+                geometry.kind.0
+            );
+            let g_app = geometry.app;
+            let ad = match v {
+                VNode::D(d) => self.d_nodes[d].app,
+                VNode::R(r) => self.r_nodes[r].app,
+            };
+            let (answer, app_t) = self.app.ellipse_dimension_parameter(ad, g_app);
+            assert!(
+                answer.0 != 1,
+                "the VECTOR answer of ellipse_dimension_parameter in output_help_point_status (0x389420) comes with \
+                 task B.3"
+            );
+            let limits = ParametricLimits::ELLIPSE;
+            let tol = self.globals.resolutions.relative;
+            let t = help.parameter(state, true);
+            let (a, b) = if limits.limited || help.unmapped {
+                (app_t, t)
+            } else {
+                (
+                    help.map_to_parametric_limits(app_t, limits, tol),
+                    help.map_to_parametric_limits(t, limits, tol),
+                )
+            };
+            if (a - b).abs() > limits.accuracy(tol) {
+                self.app.dimension_parameter_update(t, ad, g_app);
+            }
+        }
+        if let Some(end) = self.data_mut(v).parameters[i].as_mut() {
+            end.help.base = end.help.parameter(state, true);
+        }
+    }
+
+    /// The help point step of `App_outputter::execute` (0x634fe0, lines 21 and 22): `DCM2_d_node_list::output_help_points`
+    /// on the dimension list (+104) and then on the system dimension list (+144) of `p`, each from the head. Each d node
+    /// outputs its end 0, then its end 1 (`DCM2_dimension_data::output`). An end with no help point has no output. O(n)
+    /// in the d nodes.
+    ///
+    /// # Panics
+    ///
+    /// For an end with a help vector (task G.7), and for the stops of [`Self::output_parameter_end`].
+    pub(crate) fn output_help_points(&mut self, p: Id<super::Partition>) {
+        let lists = [self.partitions[p].dimensions, self.partitions[p].system_dimensions];
+        for list in lists {
+            for d in crate::model::list::nodes_of(&self.d_nodes, &self.d_lists, list) {
+                for i in 0..2 {
+                    let data = &self.d_nodes[d].data;
+                    if data.parameters[i].is_some() {
+                        self.output_parameter_end(VNode::D(d), i);
+                    } else {
+                        assert!(
+                            !data.help_points[i],
+                            "DCM2_dim_end::output (0x389650) of a help point comes with task G.7"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    /// `DCM2_d_node::enquire_help_parameter(g)` (slot 197, 0x3fefd0): the help parameter of the d node `d` on `g`.
+    /// O(1).
+    ///
+    /// Bit 2 of the flag word +296 gives 0.0. Else the end of the bond +120 (end 0), or its other end if `g` is the
+    /// node at +264 (interpretation: the g node of the second bond), and `parameter_value` (0x389830):
+    /// `parameter(true)` in the apply state of `DCM2_switch_to`. Refer to `System::variable_value` for that state.
+    ///
+    /// # Panics
+    ///
+    /// If the end has no help parameter: the original calls slot 4 of a null help object, or of a help vector (task
+    /// G.7).
+    #[must_use]
+    pub fn enquire_help_parameter(&self, d: Id<DNode>, g: Id<GNode>) -> f64 {
+        let node = &self.d_nodes[d];
+        if node.flags & 4 != 0 {
+            return 0.0;
+        }
+        let i = usize::from(g == self.bonds[node.bonds[1]].g_node);
+        let Some(end) = node.data.parameters[i] else {
+            panic!("enquire_help_parameter (0x3fefd0) of an end with no help parameter comes with task G.7")
+        };
+        end.help.parameter(self.globals.apply_state, true)
+    }
+
     /// `DCM2_d_node::classify_help_point_type()` (0x40b020): the help point class (+280) of a d node with a help
     /// point. O(1).
     ///
@@ -292,6 +414,68 @@ mod tests {
         s.d_nodes[d].data.parameters[1].as_mut().expect("an end").mask |= 8;
         s.update_cached_help_points(v);
         assert!(s.app.take_log().is_empty());
+    }
+
+    #[test]
+    fn the_output_sends_a_changed_parameter_and_the_enquiry_gives_its_bits() {
+        use crate::model::view::ApplyState;
+        use crate::system::curves::HelpDimension;
+        let (mut s, p, e) = system();
+        let d = s.new_d_node(s.main, AppPtr::from_addr(10), p, e, ConstraintKind::COINCIDENT);
+        let v = VNode::D(d);
+        s.initialise_dimension_ends(v, false);
+        s.app.take_log();
+        // A solve writes its parameter into the slot of its state.
+        let t = 0.447_416_581_628_674;
+        s.globals.apply_state = ApplyState(2);
+        s.d_nodes[d].data.parameters[1]
+            .as_mut()
+            .expect("an end")
+            .help
+            .set_value(ApplyState(2), t);
+        s.output_help_points(s.main);
+        assert_eq!(
+            s.app.take_log(),
+            [
+                "ellipse_dimension_parameter(10, 1)".to_string(),
+                format!("dimension_parameter_update({t}, 10, 1)")
+            ]
+        );
+        s.globals.apply_state = ApplyState(0);
+        assert_eq!(s.help_parameter(e, HelpDimension::D(d)).to_bits(), t.to_bits());
+        // The application has the new parameter, thus a second output in the state 0 sends no update. In the state 2,
+        // the slot of the first solve stays, and the parameter changes again.
+        s.output_help_points(s.main);
+        assert_eq!(s.app.take_log(), ["ellipse_dimension_parameter(10, 1)"]);
+        s.globals.apply_state = ApplyState(2);
+        s.output_help_points(s.main);
+        assert_eq!(s.app.take_log().len(), 2);
+        s.d_nodes[d].data.parameters[1].as_mut().expect("an end").help.slots[2] = 0.0;
+        s.output_help_points(s.main);
+        assert_eq!(s.app.take_log(), ["ellipse_dimension_parameter(10, 1)"]);
+        // Bit 2 of +296 gives 0.0.
+        s.d_nodes[d].flags |= 4;
+        assert_eq!(s.help_parameter(e, HelpDimension::D(d)), 0.0);
+    }
+
+    #[test]
+    #[should_panic(expected = "enquire_help_parameter (0x3fefd0) of an end with no help parameter")]
+    fn the_enquiry_on_the_end_with_no_help_parameter_stops() {
+        let (mut s, p, e) = system();
+        let d = s.new_d_node(s.main, AppPtr::from_addr(10), p, e, ConstraintKind::COINCIDENT);
+        let _ = s.help_parameter(p, crate::system::curves::HelpDimension::D(d));
+    }
+
+    #[test]
+    fn the_accuracy_of_an_ellipse_is_the_relative_tolerance_of_its_period() {
+        let tau = core::f64::consts::TAU;
+        assert_eq!(ParametricLimits::ELLIPSE.accuracy(2.0), 2.0 * tau);
+        let limits = ParametricLimits {
+            limited: true,
+            hi: 1.0,
+            lo: -3.0,
+        };
+        assert_eq!(limits.accuracy(0.5), 0.5 * 4.0);
     }
 
     #[test]

@@ -1961,14 +1961,16 @@ impl PortPlay {
         }
     }
 
-    /// `DCM_help_parameter(ds, g, d)`, as the C runner records it. The port stops in the core (task B.3).
+    /// `DCM_help_parameter(ds, g, d)`, as the C runner records it.
     fn help_parameter(&mut self, geometry: u32, dimension: u32) -> StepOutcome {
         let (Some(g), Some(d)) = (self.g_node(geometry, "help_parameter"), self.help_dimension(dimension)) else {
             return Ok(());
         };
         let args = vec![self.system.app.number(PortPointer::G(g)), self.dimension_number(d)];
         self.call("DCM_help_parameter", args);
-        self.guarded(|system| system.help_parameter(g, d))?
+        let value = self.guarded(|system| system.help_parameter(g, d))?;
+        self.finish_return("DCM_help_parameter", Some(Value::F64(value.into())));
+        Ok(())
     }
 
     /// `DCM_help_parameters(ds, d, values)`, as the C runner records it. The port stops in the core (task B.3).
