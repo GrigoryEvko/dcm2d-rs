@@ -619,6 +619,7 @@ unsafe extern "C" fn directed_distance(
 }
 
 unsafe extern "C" fn dimension_point(_values: *mut f64, pointer1: *mut c_void, pointer2: *mut c_void) -> c_longlong {
+    // The library has no default for this field, and it calls it in `DCM_add_d` for a tangent (measured).
     // The application gives no help point: the result is `DCM_FALSE`, and the buffer does not change.
     callback("dimension_point", 0, |session| {
         let first = session.pointer(pointer1);
@@ -716,7 +717,7 @@ pub const CALLBACKS: &[CallbackInfo] = &[
     },
     CallbackInfo {
         name: "dimension_point",
-        optional: true,
+        optional: false,
         install: |t| t.dimension_point = Some(dimension_point),
     },
     CallbackInfo {

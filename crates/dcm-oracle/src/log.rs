@@ -274,13 +274,26 @@ impl Log {
             .filter(move |entry| matches!(entry, Entry::Callback { name: n, .. } if n == name))
     }
 
-    /// Write the log as JSON text.
+    /// Write the log as JSON text, with one entry on each line.
+    ///
+    /// This form is smaller than the pretty form of `serde_json`, and a line diff shows each changed event.
     ///
     /// # Errors
     ///
     /// If serde cannot write a value. This does not occur for the types of this module.
     pub fn to_json(&self) -> Result<String, serde_json::Error> {
-        serde_json::to_string_pretty(self)
+        let mut text = format!(
+            "{{\n  \"scenario\": {},\n  \"library\": {},\n  \"callbacks\": {},\n  \"entries\": [",
+            serde_json::to_string(&self.scenario)?,
+            serde_json::to_string(&self.library)?,
+            serde_json::to_string(&self.callbacks)?,
+        );
+        for (index, entry) in self.entries.iter().enumerate() {
+            text.push_str(if index == 0 { "\n    " } else { ",\n    " });
+            text.push_str(&serde_json::to_string(entry)?);
+        }
+        text.push_str("\n  ]\n}");
+        Ok(text)
     }
 
     /// Read a log from JSON text.
