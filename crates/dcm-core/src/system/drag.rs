@@ -105,10 +105,13 @@ impl<F: Application> System<F> {
     ///    `DCM_DRAG_FAILED`, and the last result (+1124) 3 (`DCM_EVAL_ABORTED`).
     /// 2. The abort test with a reset, `partition()`, and the abort test without a reset. An abort gives the last
     ///    result.
-    /// 3. The manager +2240 holds the change marks of `changed()`, which the port does not have (task K.4).
+    /// 3. If the qword at manager +2240 is not 0, the manager calculates the changed status of each partition and
+    ///    writes the worst one into the dword +2240. Interpretation, not measured: +2240 holds the change marks of
+    ///    `changed()` (task K.4), thus it is 0 in the port. No search for the stores to +2240 was done.
     /// 4. The checker: [`DynamicEvaluateChecker`] with the same configuration counts the call again. A different
-    ///    configuration makes a new checker. The counter of the checker at +2200 is 0, because step 1 deletes that
-    ///    checker.
+    ///    configuration makes a new checker. If the object at manager +2200 is not null, its counter increases, and
+    ///    the counter goes to `reset_changed_status` at the end. That object is not read, and the port does not
+    ///    keep it.
     /// 5. `DCM2_partition_dragged` divides the drags by partition. The stack is all partitions (the walk is the
     ///    opposite of the list order) for the first two calls with one configuration.
     /// 6. For each partition of the stack: if `next_dynamic_evaluate_is_full`, the last command becomes 0.
@@ -416,5 +419,46 @@ mod tests {
         assert_eq!((result, outcome), (EvaluationType::EvalAborted, DraggingResult::Failed));
         assert_eq!(s.solve_iteration, 1);
         assert!(s.dynamic_checker.is_none());
+    }
+
+    #[test]
+    fn the_first_drag_makes_a_checker_and_deletes_the_re_evaluate_checker_before_the_solve_stops() {
+        let (mut s, [g1, _]) = system();
+        s.re_evaluate_checker = Some(super::super::manager::ReEvaluateChecker::new(
+            &[],
+            true,
+            SolvingMode::StandardSolve,
+        ));
+        let drags = [translation(g1)];
+        let stop = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            s.dynamic_evaluate(&drags, 0, SolvingMode::StandardSolve)
+        }));
+        assert!(stop.is_err());
+        assert!(s.re_evaluate_checker.is_none());
+        assert_eq!(s.dynamic_checker.as_ref().map(|c| c.count), Some(1));
+        // The full next drag writes the last command 0. The first partition of the walk saves its drag state (the
+        // command 5) before the stop.
+        let p = s.partition_of(g1);
+        assert_eq!(s.partitions[p].last_command, 0);
+        let first = s.stack_partitions()[0];
+        assert_eq!(s.partitions[first].drag_state.command, 5);
+    }
+
+    #[test]
+    #[should_panic(expected = "task K.5")]
+    fn the_third_drag_with_one_configuration_stops() {
+        let (mut s, [g1, _]) = system();
+        let mut checker = s.drag_configuration(&[translation(g1)], 0, 1);
+        checker.count = 2;
+        s.dynamic_checker = Some(checker);
+        s.dynamic_evaluate(&[translation(g1)], 0, SolvingMode::StandardSolve);
+    }
+
+    #[test]
+    #[should_panic(expected = "task K.5")]
+    fn the_drag_of_a_partition_stops_at_prepare_drag() {
+        let (mut s, [g1, _]) = system();
+        let p = s.partition_of(g1);
+        s.drag(p, &[translation(g1)], 0, true);
     }
 }
