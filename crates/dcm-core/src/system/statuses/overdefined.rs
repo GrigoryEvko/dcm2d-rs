@@ -372,9 +372,12 @@ mod tests {
         assert!(s.any_overdefined_d(s.partitions[p].system_dimensions));
     }
 
+    /// A well-defined member and the numeric node itself do not ask `well_defined`. An under-defined member asks it:
+    /// the subdiagram has two fixed neighbours, thus the state becomes 1 and the status stays. The state 0 gives the
+    /// status 12, which stops the port.
     #[test]
-    #[should_panic(expected = "DCM2_subdiagram::well_defined (0xaae150) in set_solved_statuses (0xb4ca80)")]
-    fn an_under_defined_numeric_member_stops_set_solved_statuses() {
+    #[should_panic(expected = "the status 12 after DCM2_subdiagram::well_defined (0xaae150)")]
+    fn an_under_defined_numeric_member_asks_well_defined() {
         use crate::numeric::params::SubResolvabilityParameters;
         use crate::numeric::subdiagram::Subdiagram;
         let (mut s, [_, l2, p3, _], _) = crate::numeric::subdiagram::tests::free_angle_lines();
@@ -385,11 +388,16 @@ mod tests {
         let node = s.new_numerical_g_node(main, sub);
         let (resolved, unknown) = (s.partitions[main].resolved, s.partitions[main].unknown);
         s.subdiagram_resolve(main, node, resolved, unknown);
-        // A well-defined member and the node itself pass.
+        let state = |s: &System<TestApp>| s.g_nodes[node].subdiagram.as_ref().map(|x| x.well_defined_state);
         s.set_g_status(p3, 12);
-        s.assert_no_numeric_status_correction(p3);
-        s.assert_no_numeric_status_correction(node);
+        s.numeric_status_corrections(&[p3, node]);
+        assert_eq!(state(&s), Some(2));
         s.set_g_status(p3, 13);
-        s.assert_no_numeric_status_correction(p3);
+        s.numeric_status_corrections(&[p3]);
+        assert_eq!((state(&s), s.s_status(p3)), (Some(1), 13));
+        if let Some(sub) = s.g_nodes[node].subdiagram.as_mut() {
+            sub.well_defined_state = 0;
+        }
+        s.numeric_status_corrections(&[p3]);
     }
 }

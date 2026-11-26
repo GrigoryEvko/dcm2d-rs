@@ -262,6 +262,9 @@ pub struct Subdiagram {
     pub flag_363: bool,
     /// The byte +369: the pass setup of `compute` writes `f7 == 0` there
     pub flag_369: bool,
+    /// The dword +352: the state of `DCM2_subdiagram::well_defined` (0xaae150). The constructor writes 2 (not known).
+    /// `well_defined` writes 0 (well defined) or 1 (not well defined), and gives the result of 0 for each later call.
+    pub well_defined_state: i32,
 }
 
 impl Subdiagram {
@@ -309,6 +312,7 @@ impl Subdiagram {
             flag_371: false,
             flag_363: false,
             flag_369: false,
+            well_defined_state: 2,
         }
     }
 

@@ -86,3 +86,4 @@ pub mod scales;
 mod seek;
 mod solve;
 pub mod subdiagram;
+mod well_defined;

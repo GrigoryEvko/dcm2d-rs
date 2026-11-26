@@ -305,13 +305,12 @@ impl<F: Application> System<F> {
     /// The steps that have no effect in the slice: `set_p_node_solved_status` (no p nodes), `a_regenerated_parametric`
     /// (no parametric), `set_dependent_statuses` (no non-rigid set), slot 104 (a debug label), `check_solved_status`
     /// of the p nodes, and `DCM2_uds_check_under_defined_status` (option 10250 is 0). The well-defined object at
-    /// +304 and `group_status_correction_1` act only through a numeric computing object.
+    /// +304 and `group_status_correction_1` act only through a numeric computing object
+    /// ([`Self::numeric_status_corrections`]).
     ///
     /// # Panics
     ///
-    /// For option 10250 (`FIDENTIFY_UDS`) on (task K.2). For a free member of a numeric node with the status 13
-    /// (`DCM2_subdiagram::well_defined`, 0xaae150), and for a free circle member with the status 12
-    /// (`group_status_correction_1`, 0x5f9b80): task N.7.
+    /// For option 10250 (`FIDENTIFY_UDS`) on (task K.2), and for the panics of [`Self::numeric_status_corrections`].
     pub fn set_solved_statuses(&mut self, p: Id<Partition>) -> bool {
         let resolved = self.partitions[p].resolved;
         let nodes = nodes_of(&self.g_nodes, &self.g_lists, resolved);
@@ -325,9 +324,7 @@ impl<F: Application> System<F> {
                     self.set_solved_status(g, f, at);
                 }
             }
-            for &g in &nodes {
-                self.assert_no_numeric_status_correction(g);
-            }
+            self.numeric_status_corrections(&nodes);
             assert!(
                 !self.globals.options.flag(10250),
                 "the check of the under-defined statuses (option 10250) comes with task K.2"
@@ -335,40 +332,6 @@ impl<F: Application> System<F> {
         }
         self.partitions[p].solved_statuses_set = true;
         true
-    }
-
-    /// The two steps of `set_solved_statuses` (0xb4ca80, the decompiled lines 153 thru 190) that read the computing
-    /// object (+304) of a node of the resolved list. Only a numeric computing object has an effect. O(1).
-    ///
-    /// 1. A free geometry node (+140 more than 1) with the internal status 13 asks slot 110 of its computing object.
-    ///    Only `DCM2_numerical_g_node` overrides that slot (0x35d660, measured in the vtables of the chain g node,
-    ///    the resolved set, and the numeric node): `DCM2_subdiagram::well_defined` (0xaae150). A `true` result gives
-    ///    the status 12 and +508 = 0.
-    /// 2. `DCM2_g_node::group_status_correction_1` (0x5f9b80) acts only on a circle (types 2 and 12) with the status
-    ///    12, a computing object for which slot 124 (`numerical_g_node`) is not null, and +140 not 0.
-    ///
-    /// # Panics
-    ///
-    /// If one of the two steps reaches a numeric computing object: `well_defined` reads the dword +352 of the
-    /// subdiagram, which the port does not keep, and the correction of a circle needs `make_under_defined` (task N.7).
-    fn assert_no_numeric_status_correction(&self, g: Id<GNode>) {
-        let node = &self.g_nodes[g];
-        let numeric = node
-            .computing_object
-            .is_some_and(|c| self.g_nodes.contains(c) && self.g_nodes[c].subdiagram.is_some());
-        if !numeric {
-            return;
-        }
-        let geometry = self.geometry(g);
-        let status = self.s_status(g);
-        assert!(
-            geometry.type_bit & NOT_GEOMETRY != 0 || matches!(node.fixed.0, 0 | 1) || status != UNDER_DEF,
-            "DCM2_subdiagram::well_defined (0xaae150) in set_solved_statuses (0xb4ca80) comes with task N.7"
-        );
-        assert!(
-            !matches!(geometry.kind.0, 2 | 12) || status != WELL_DEF || node.fixed.0 == 0,
-            "group_status_correction_1 (0x5f9b80) of a numeric member comes with task N.7"
-        );
     }
 }
 
