@@ -264,7 +264,8 @@ impl<F: Application> System<F> {
     /// +311, +328, +336, +360, +368, +376, +448 (−1), +456 (−1.0), +464, the roots (`DCM2_roots::reset`), and the
     /// case of the s index data. The node data (slot 45, 0x5de470) writes its +16 = 0 and its +24 = `my_set`,
     /// which is null for a partition list. A node of the slice has no p nodes. `modify_type_classes` (0xb32240)
-    /// is true only while the types table has the status 1, thus `create_new_type_classes` does not run.
+    /// is true only if the types table has the status 1. Interpretation, not read: no writer of 1 runs before
+    /// `initialise_nodes`, thus `create_new_type_classes` does not run.
     fn initialise_g_node(&mut self, p: Id<Partition>, g: Id<GNode>) {
         let k = super::edit::status_slot(self.globals.apply_state.0);
         let last_command = self.partitions[p].last_command;
@@ -495,6 +496,8 @@ impl<F: Application> System<F> {
     /// 0, and the byte +2428 = 0. With `b`, the state check goes. The tail is the reset of the edit functions: the
     /// last command 0 (with `b`), the byte +2428 = 0, and the changed status 4. The twelve `DCM2_dof_cache`
     /// objects, `unset_all_singular`, and the event observers have no state in the port.
+    ///
+    /// O(n) in the nodes of the g lists.
     pub fn reset(&mut self, p: Id<Partition>, b: bool) {
         if self.partitions[p].reset_locked {
             return;
@@ -521,7 +524,11 @@ impl<F: Application> System<F> {
     /// # Panics
     ///
     /// For the incremental path (the last command 1, 2, or 6, and the command 2 or 6), which comes with the
-    /// `re_evaluate` task, and for option 10040 on: the user abort test comes with the manager layer.
+    /// `re_evaluate` task, and for option 10040 on: the user abort test comes with the manager layer. Interpretation,
+    /// not read: with option 10040 off, `DCM2_user_abort` gives `false`.
+    ///
+    /// The out-parameter `DCM2_last_status` of the original is not ported: the full path writes 0 into it. O(n log
+    /// n) criteria through `order_dcm`, and O(n) for the other steps.
     pub fn prepare(&mut self, p: Id<Partition>, command: i32, a3: bool) -> bool {
         assert!(
             !self.globals.options.flag(CALL_ABORT),
@@ -551,7 +558,7 @@ impl<F: Application> System<F> {
     ///
     /// The mode m goes to +2432. `DCM_evaluate` gives `DCM_STANDARD_SOLVE` (1), and the manager casts the C enum
     /// to `DCM2_solving_mode` with no change. The g2 globals byte +8 becomes `true` for the localised modes 4 and
-    /// 5 (`solving_for_foa`, g2 byte +104, is 0, and partition +3280 is null). The modes 4 and 5 set "use best
+    /// 5 (interpretation, not read: `solving_for_foa`, g2 byte +104, is 0; partition +3280 is null). The modes 4 and 5 set "use best
     /// code". The other modes clear it, unless option 1038100 is on. The manager globals byte +20 is 0, thus its
     /// byte +21 has no effect. The mode 4 becomes 5 with option 1038100 on.
     pub fn set_solving_mode(&mut self, p: Id<Partition>, mode: i32) {
@@ -600,7 +607,7 @@ impl<F: Application> System<F> {
 
     /// `DCM2_idimension_system::process_soft_references(n, list)` (0x980600) with no listed node (COMSOL gives n =
     /// 0) or a localised mode: the array index of each node of the resolved, the unresolved, and the unknown list
-    /// becomes −1. The result is `true`.
+    /// becomes −1. The result is `true`. O(n).
     ///
     /// # Panics
     ///
@@ -628,7 +635,7 @@ impl<F: Application> System<F> {
     ///
     /// For each d node of the dimension list, from the head: bit 19 of the flag word F (+120) of its dimension data
     /// follows bit 17, and bit 20 follows bit 18. `process_flips` (0x81dbc0) and the erase of the list at +208 act
-    /// on the list at +208, which is empty in the slice.
+    /// on the list at +208. Interpretation, not read in full: that list is empty in the slice, thus they do nothing.
     ///
     /// Open (not ported): `DCM2_g_node_list::activate_computing_bonds` (0x72b0a0, g slot 216) on the resolved
     /// list.
@@ -650,7 +657,7 @@ impl<F: Application> System<F> {
     /// (0xb859e0) of each d node calls `DCM2_dimension_data::initialise_help_point_transforms`.
     ///
     /// Interpretation: a no-op for the slice, because no d node of the slice has a help point (`update_d_cache`
-    /// panics for one). The body of `DCM2_dimension_data::initialise_help_point_transforms` is not read.
+    /// panics for one). The body of `DCM2_dimension_data::initialise_help_point_transforms` is not read. O(n).
     pub fn initialise_help_point_transforms(&mut self, p: Id<Partition>) {
         let dimensions = self.partitions[p].dimensions;
         for d in nodes_of(&self.d_nodes, &self.d_lists, dimensions) {
@@ -674,7 +681,7 @@ impl<F: Application> System<F> {
     /// The steps of `evaluate` (0x64f570) before `resolve_geometries`: `set_solving_mode`, the byte +2436 = 1,
     /// `save_state` with the new mode, `enable_cacheing` on the unknown, the resolved, and the unresolved list, and
     /// `prepare(1, &last, false)`. The bytes +3272 = 0 and +64 of the object at +2712 = 1 have no reader in the
-    /// port. The result is the result of `prepare`.
+    /// port. The result is the result of `prepare`. O(n log n), as `prepare`.
     pub fn evaluate_prepare(&mut self, p: Id<Partition>, mode: i32, list: &[Id<GNode>]) -> bool {
         self.set_solving_mode(p, mode);
         self.partitions[p].compute_statuses = true;
@@ -691,7 +698,7 @@ impl<F: Application> System<F> {
     /// `process_chirality_changes`, `initialise_for_resolve(false)` on the resolved, the unknown, and the unresolved
     /// list (in this order), `initialise_help_point_transforms` on the dimension list and on the system dimension
     /// list (empty in the port), `initialise_step_handlers(true)`, and the read of option 17703 into the byte
-    /// +2786. The result is `false` if a step fails.
+    /// +2786. The result is `false` if a step fails. O(n).
     pub fn evaluate_initialise(&mut self, p: Id<Partition>, list: &[Id<GNode>]) -> bool {
         if !self.process_soft_references(p, list) || !self.process_chirality_changes(p) {
             return false;
@@ -1021,6 +1028,53 @@ mod tests {
         s.globals.options.set_key(STATUSES_MODE, 0, || false);
         assert!(s.evaluate_initialise(main, &[]));
         assert!(s.partitions[main].jiggle_mode);
+        assert!(s.app.take_log().is_empty());
+    }
+
+    #[test]
+    fn the_state_1_adds_the_offset_1_to_the_radius() {
+        let mut s = system(&[(1, Shape::Circle([10.0, 0.0], 1.0))]);
+        let main = s.main;
+        let g = unknown(&s)[0];
+        s.g_nodes[g].geometry.slots.slots[0].offset_1 = 2.0;
+        s.globals.apply_state = ApplyState(1);
+        s.initialise_accuracies(main);
+        let b = s.globals.model_box;
+        assert_eq!((b.xmin, b.xmax, b.ymin, b.ymax), (0.0, 13.0, -3.0, 3.0));
+    }
+
+    #[test]
+    fn a_second_prepare_resets_a_solved_partition_and_orders_it_again() {
+        let mut s = system(&[
+            (1, Shape::Point([0.0, 0.0])),
+            (2, Shape::Point([2.0, 0.0])),
+            (3, Shape::Point([1.0, 0.0])),
+        ]);
+        let main = s.main;
+        assert!(s.prepare(main, 1, false));
+        // A solve that put two nodes into the resolved list and gave them the status 11.
+        let resolved = s.partitions[main].resolved;
+        for g in unknown(&s).into_iter().take(2) {
+            move_to_list(&mut s.g_nodes, &mut s.g_lists, g, Some(resolved), None);
+            s.g_nodes[g].status = 11;
+        }
+        s.partitions[main].e_status = 1;
+        s.solve_iteration = 1;
+        assert!(s.prepare(main, 1, false));
+        assert!(s.g_lists[resolved].is_empty());
+        let nodes = unknown(&s);
+        let xs: Vec<f64> = nodes
+            .iter()
+            .map(|&g| match s.g_nodes[g].geometry.cached {
+                Some(GeometryValue::Point { position }) => position.x,
+                _ => f64::NAN,
+            })
+            .collect();
+        assert_eq!(xs, [2.0, 1.0, 0.0]);
+        let previous: Vec<[i32; 2]> = nodes.iter().map(|&g| s.g_nodes[g].previous_status).collect();
+        assert_eq!(previous, [[11, 11], [11, 11], [0, 0]]);
+        let p = &s.partitions[main];
+        assert_eq!((p.e_status, p.last_command, p.plan_counter), (0, 1, 1));
         assert!(s.app.take_log().is_empty());
     }
 
