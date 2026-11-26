@@ -193,8 +193,9 @@ pub struct Partition {
     /// The state of the resolve stage: the level-1 list (+64), the unresolvable list (+88), the level-1 heap
     /// (+224) and its hash table (+2832), and the counters of the plan
     pub plan: plan::PlanState,
-    /// The byte +2721: a compute walk ran. `do_the_compute` writes 1 at its end, also after an abort.
-    /// `try_last_chance` runs only when it is set.
+    /// The byte +2721: the last chance is permitted. The constructor writes 1 (0x63f4c6), and `do_the_compute` writes
+    /// 1 at its end, also after an abort. A last chance that fails writes 0. `try_last_chance` runs only when it is
+    /// set.
     pub walked: bool,
     /// `system_dimension_list` (+144): the between-fixed d nodes that `partition()` makes in main (notes section
     /// 120.2, step 8). `clean_up_nodes` erases them in step 17 (0x640850, 0x61e200), thus the list is empty between
@@ -257,7 +258,7 @@ impl Partition {
             tidied: false,
             check_constraints: false,
             plan: plan::PlanState::default(),
-            walked: false,
+            walked: true,
             system_dimensions: d_lists.insert(NodeList::new()),
             g2: None,
         }
