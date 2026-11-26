@@ -1,0 +1,27 @@
+//! The nodes and their data.
+//!
+//! The original units are `g_node`, `d_node`, `r_node`, `e_node`, `v_node`, `p_node`, `h_node`, `f_node`,
+//! `t_node*`, `node`, `nodelist`, `set`, `set_util`, `dim_data`, and `g_node_data`.
+//!
+//! In the original, `DCM2_g_node` (367 vtable slots) is a geometry of the model and also a node of the
+//! plan. Most entries of the plan are the original geometry nodes. The resolve stage makes only a few new
+//! plan nodes, for example `DCM2_numerical_g_node` and `DCM2_part_od_sub_g_node` (notes section 87).
+//!
+//! This module gives the parts that all stages share:
+//!
+//! - [`arena`]: the storage of the nodes, with ids that detect a stale node
+//! - [`kinds`]: the internal geometry types and constraint types
+//! - [`status`]: the internal node status and the construction status
+//! - [`geometry`]: the values of the geometry that the application gives.
+//!
+//! The six public node kinds are [`dcm_types::handles::AnyNode`].
+
+pub mod arena;
+pub mod geometry;
+pub mod kinds;
+pub mod status;
+
+pub use arena::{Arena, Id};
+pub use geometry::GeometryValue;
+pub use kinds::{ConstraintKind, GeometryKind};
+pub use status::{NodeStatus, TStatus};

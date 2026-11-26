@@ -1,0 +1,38 @@
+//! The values of the geometry that the application gives.
+//!
+//! The library reads these values through the callbacks before each solve (notes section 27.1), and keeps
+//! them without a change. A construction writes a transform, not new values (notes section 24). The
+//! transform slots and the views are in task P0.2.
+
+use d3u::geom::Vec2;
+
+/// The values of one geometry, as the application gives them.
+///
+/// This type covers the geometry of the first solves. The other geometry types (ellipses, curves, sets)
+/// come with task B.3.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum GeometryValue {
+    /// A point: `DCM_point_point`.
+    Point {
+        /// The position
+        position: Vec2,
+    },
+    /// A line: `DCM_line_point` and `DCM_line_direction`.
+    ///
+    /// The library keeps the direction of the application without a change (`DCM2_line::set_fdirection`
+    /// writes it at line+440). The measures normalise it. Thus the length of the direction has no effect,
+    /// but its sign is significant (notes section 38).
+    Line {
+        /// A point on the line
+        point: Vec2,
+        /// The direction, with its length and sign from the application
+        direction: Vec2,
+    },
+    /// A circle or a fixed-radius circle: `DCM_circle_center` and `DCM_circle_radius`.
+    Circle {
+        /// The centre
+        centre: Vec2,
+        /// The radius
+        radius: f64,
+    },
+}

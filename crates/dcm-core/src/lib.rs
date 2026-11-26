@@ -31,28 +31,23 @@
 
 pub mod compute;
 pub mod manager;
+pub mod model;
 pub mod partition;
-
-/// The nodes and their data: `g_node`, `d_node`, `r_node`, `e_node`, `v_node`, `p_node`,
-/// `h_node`, `f_node`, `t_node*`, `node`, `nodelist`, `set`, `set_util`, `dim_data`, `g_node_data`.
-///
-/// `DCM2_g_node` has 367 vtable slots. The same class is a geometry of the model and a node of the plan:
-/// the resolve stage replaces a solved group of nodes with one new node, for example a `DCM2_resolved_set`.
-pub mod model {}
 
 /// The resolve stage: it makes the plan of a partition.
 ///
 /// Units: `strip*`, `prune*`, `dof_*`, `fixed*`, `rigid`, `rig_*`, `equiv_*`, `sym*`, `patt*`, `foa*`,
 /// `subdiag*`, `pre_*`, `res_*`, `split*`, `star_dn`, `diamond`, `u_and_r`.
 ///
-/// `DCM2_idimension_system::resolve_geometries` (0x64f210) runs these steps:
+/// `DCM2_idimension_system::resolve_geometries` (0x64f210) runs these steps (notes section 29):
 ///
-/// 1. `prepare_for_resolve` (0x64eaf0): `pre_resolve`, `count_constraints`, `replace_2d_patterns`,
-///    `prune_overconstrained`, `pre_process_constraints`, `process_simple_dependence_constraints`,
-///    the chain finder, and the depths of the nodes.
-/// 2. `resolve_more` (0x64a0a0): `resolve_best_level_1`, `subdiagram_decomposition`, and `seek_numerical`.
+/// 1. `prepare_for_resolve` (0x64eaf0): `process_simple_dependence_constraints`,
+///    `pre_process_constraints`, `pre_resolve`, `replace_2d_patterns`, `prune_overconstrained`,
+///    `set_depths`, `count_constraints`, and the chain finder, in this order (notes section 31.2).
+/// 2. `resolve_more` (0x64a0a0): the immediate, level-0, level-1, and undesirable nodes, then
+///    `subdiagram_decomposition` and `seek_numerical` (notes section 32).
 /// 3. `unfix_and_resolve` (0xb42550, unit `u_and_r`): it releases the artificially fixed nodes and
-///    the drag freedoms, and resolves again.
+///    the spline freedoms, resolves again, and then handles the dragged nodes.
 /// 4. `end_of_resolve` (0x637e30) and `update_degree_of_singularity`.
 pub mod resolve {}
 
@@ -77,10 +72,11 @@ pub mod resolve {}
 ///   `take_step_that_improves_solution` (0xad24b0) halves the step until the sum of the squared residuals decreases.
 /// - If the linear solve fails, `degenerate_linear_solve` (0xad6d50) uses a truncated singular value
 ///   decomposition, a maximum of 7 times.
-/// - A node with a minimum value uses `DCM2_subdiagram::minimise` (0x6f3730). The names `form_l2_lhs`
-///   and `form_l2_rhs` suggest a Lagrange system (interpretation).
-/// - The solving mode (`DCM_MINIMUM_MOVE_SOLVE` and the other modes) has no known reader in the Newton loop.
-///   `DCM2_idimension_system::set_solving_mode` (0x635b40) changes the resolve stage and `use_best_code`.
+/// - A node with a minimum value uses `DCM2_subdiagram::minimise` (0x6f3730), a Lagrange-Newton method
+///   (notes section 69).
+/// - The solving mode (`DCM_MINIMUM_MOVE_SOLVE` and the other modes) has no reader in the Newton loop.
+///   `DCM2_idimension_system::set_solving_mode` (0x635b40) changes the resolve stage and `use_best_code`,
+///   and `use_best_code` changes the angular tolerance (notes section 70.2).
 ///
 /// # The equations
 ///
@@ -95,16 +91,17 @@ pub mod resolve {}
 /// `DCM2_numeric_g` (0x74d4d0 to 0x74d770) gives the components. A point has `dx, dy`. A line has a normal
 /// offset and a rotation. A circle adds a radius to `dx, dy`. An ellipse has `dx, dy`, a rotation, and two radii.
 /// Splines, parametric curves, conics, and sets have `dx, dy`, and a rotation. Scalable sets add one or two scales.
-/// A rotation unknown is in length units: the angle times `S / (2 PI)`, with the model size `S`.
-/// The internal type names of this list are an interpretation, because `DCM2_geometry_type` has only 10 known members.
+/// A rotation unknown is in length units: the angle times `S / (2 PI)`. Here `S` is the bounding-box size
+/// of the subdiagram (360 with the default resolutions), not the model size (notes section 61).
 ///
 /// # The limits
 ///
-/// - 40 Newton iterations: `DCM2_subdiagram_nr::initialise_internal_data` (0xad66c0) stores the value 40.
-///   The read of that value is not verified.
+/// - 40 Newton iterations: `DCM2_subdiagram_nr::initialise_internal_data` (0xad66c0) stores the value 40,
+///   and `start_next_step` (0xad1710) compares the counter with it.
 /// - 40 halvings of the step, 5 at iteration 5 (0xad24b0).
-/// - The step limit of each unknown is `min(2 S, size)` (0xabd360).
-/// - The linear tolerance comes from [`manager::Resolutions`]. Angle rows use the angular tolerance.
+/// - The step limit of each unknown is `min(2 S', size)` (0xaacd70), with the model size `size`.
+/// - Two tolerance levels: the loop aims for 10 epsilon times the size, and a result at the resolutions
+///   gives status 2 in place of 3 (notes section 62).
 pub mod numeric {}
 
 /// The geometry of each curve type: `circ_*`, `ell_*`, `conic_*`, `para*`, `spline_*`, `offsets`,

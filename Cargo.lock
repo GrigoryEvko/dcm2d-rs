@@ -33,6 +33,7 @@ dependencies = [
  "dcm-frustum",
  "dcm-matrix",
  "dcm-types",
+ "serde_json",
 ]
 
 [[package]]
