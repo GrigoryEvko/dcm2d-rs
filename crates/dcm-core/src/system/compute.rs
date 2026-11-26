@@ -298,8 +298,9 @@ impl<F: Application> System<F> {
     /// holds a copy of the dimension data. A root function writes the copy, thus the caller writes it back with
     /// [`Self::store_bond_roots`].
     ///
-    /// The slice uses these values of the d node slots: `is_a_minimum` (slot 122) is 0, `compute_dimension_data`
-    /// (slot 170) gives the dimension data, and `directed_vector` (slot 157) gives (0, 0).
+    /// The slice uses these values of the d node slots: `is_a_minimum` (slot 122, 0x68275d) is
+    /// [`Self::is_a_minimum`], `compute_dimension_data` (slot 170) gives the dimension data, and `directed_vector`
+    /// (slot 157) gives (0, 0).
     ///
     /// # Panics
     ///
@@ -368,7 +369,7 @@ impl<F: Application> System<F> {
             )
         };
         b.n_constraints = dn.rows;
-        b.minimum = false;
+        b.minimum = self.is_a_minimum(d);
         b.kind = dn.kind;
         if gg.kind == GeometryKind::ELLIPSE {
             not_ported("the ellipse case of DCM2_d_node::load_into_bond", 0x68_2450, "B.3");

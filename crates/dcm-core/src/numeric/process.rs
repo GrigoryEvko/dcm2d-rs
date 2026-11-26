@@ -426,7 +426,8 @@ impl<F: Application> System<F> {
     ///
     /// Each member `i` gets `init_numeric_g(record, i)`, and each fixed neighbour `j` gets `init_numeric_g(record,
     /// !j)`. +192 becomes `true` if a member is a geometry. The g node +296 of a fixed neighbour holds no record of a
-    /// different subdiagram in the slice. Each d node record is a d node that is not a loop spoke of a pattern.
+    /// different subdiagram in the slice. Each d node record is a d node that is not a loop spoke of a pattern. A
+    /// minimum d node record (slot 976, `is_a_minimum`, 0xacca7d) sets +356.
     ///
     /// An r node record (vtable offset 56, `an_r_node`, is true) changes nothing. The first loop of the v records
     /// writes the status 0 into all its rows only if vtable offset 512 (`n_constraints`, 0x93dd30) or vtable offset
@@ -451,6 +452,12 @@ impl<F: Application> System<F> {
                 ends.iter().all(|&g| self.geometry(g).type_bit & SET_TYPE_BITS == 0),
                 "the set ends of a v node (init_numerics, 0xacc330) are not in the slice"
             );
+        }
+        if s.v
+            .iter()
+            .any(|r| matches!(r.node, VNode::D(d) if self.is_a_minimum(d)))
+        {
+            s.minimum = true;
         }
         s.flag_192 = false;
         let centre = s.size.expect("estimate_size runs before init_numerics").centre;

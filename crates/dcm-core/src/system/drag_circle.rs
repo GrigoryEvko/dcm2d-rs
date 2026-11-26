@@ -33,7 +33,7 @@ use crate::model::arena::Id;
 use crate::model::dimension::flags;
 use crate::model::geometry::GeometryValue;
 use crate::model::kinds::{ConstraintKind, GeometryKind};
-use crate::model::list::{NodeList, move_to_list};
+use crate::model::list::{NodeList, move_to_list, nodes_of};
 
 /// The bit of the circle flag word +488 that stops `DCM2_ig_concentric_point::update_geometry` (0x661610).
 const G_NO_CONCENTRIC_UPDATE: u32 = 0x20;
@@ -43,6 +43,12 @@ const SPLITTABLE_2: i32 = 2;
 
 /// Bit 20 of the d node flag word +296 that `add_minimum_constraint` (0x433b70) sets on the minimum d node.
 const D_MINIMUM_BIT_20: u32 = 0x10_0000;
+
+/// The result 31 of `DCM2_g_node::min_dist_ineq_resolvable` (0x6f0f40).
+const MIN_DIST_INEQ_RESOLVABLE: i32 = 31;
+
+/// The drag status 7 that `being_dragged_directly(true)` (0x42ecb0) does not count.
+const DRAG_STATUS_7: i32 = 7;
 
 impl<F: Application> System<F> {
     /// `DCM2_g_node::unfix_circle_position(last, U)` (0x4344b0). The result is 0, 1, or 2. O(b) in the bonds of the
@@ -213,12 +219,48 @@ impl<F: Application> System<F> {
     pub fn is_a_minimum(&self, d: Id<DNode>) -> bool {
         self.minimum_d_nodes.contains(&d)
     }
+
+    /// `DCM2_g_node::being_dragged_directly(flag)` (0x42ecb0): the drag status is not 0, and with `flag` it is also
+    /// not 7. O(1).
+    #[must_use]
+    pub fn being_dragged_directly(&self, g: Id<GNode>, flag: bool) -> bool {
+        let status = self.drag_status(g);
+        (!flag || status != DRAG_STATUS_7) && status != 0
+    }
+
+    /// `DCM2_g_node::min_dist_ineq_resolvable()` (0x6f0f40): 31 for a point whose active bonds are one minimum d node
+    /// and inequality variables, else 0. O(b) in the active bonds.
+    ///
+    /// The loop goes from the head of the bonds through the active count (+16 of the list +168). A second minimum d
+    /// node gives 0. A d node that is not a minimum must be a DISTANCE (+236 = 0) with a variable g node (the v node
+    /// +128) that is an inequality variable with two active coefficients or less. The d nodes of the port have no
+    /// variable g node, thus each d node that is not a minimum gives 0.
+    #[must_use]
+    pub fn min_dist_ineq_resolvable(&self, g: Id<GNode>) -> i32 {
+        if self.geometry(g).kind != GeometryKind::POINT {
+            return 0;
+        }
+        let active = usize::try_from(self.g_nodes[g].bond_counts.0[0]).unwrap_or(0);
+        if active == 0 {
+            return 0;
+        }
+        let mut minimum = false;
+        for h in nodes_of(&self.bonds, &self.bond_lists, self.g_nodes[g].bonds)
+            .into_iter()
+            .take(active)
+        {
+            if !self.is_a_minimum(self.bonds[h].d_node) || minimum {
+                return 0;
+            }
+            minimum = true;
+        }
+        if minimum { MIN_DIST_INEQ_RESOLVABLE } else { 0 }
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::list::nodes_of;
     use crate::system::nodes::FixedState;
     use crate::system::test_app::{Shape, TestApp};
     use dcm_types::enums::DType;
@@ -370,6 +412,35 @@ mod tests {
         assert_eq!(centre(&s), before);
         // A node that is not a concentric point does not change.
         s.update_concentric_point(circle);
+    }
+
+    /// The drag status 0 is not a direct drag. With the flag, the status 7 is also not a direct drag.
+    #[test]
+    fn being_dragged_directly_reads_the_drag_status() {
+        let (mut s, circle, partner) = dragged_circle();
+        assert!(s.being_dragged_directly(circle, false) && s.being_dragged_directly(circle, true));
+        assert!(!s.being_dragged_directly(partner, false));
+        s.set_drag_status(circle, DRAG_STATUS_7);
+        assert!(s.being_dragged_directly(circle, false) && !s.being_dragged_directly(circle, true));
+        s.set_drag_status(circle, 0);
+        assert!(!s.being_dragged_directly(circle, false));
+    }
+
+    /// Only a point with one active bond, the minimum d node, gives 31. The concentric point also has its
+    /// CONCENTRIC, and the circle is not a point.
+    #[test]
+    fn min_dist_ineq_resolvable_gives_31_for_a_point_with_only_the_minimum() {
+        let (mut s, circle, partner) = dragged_circle();
+        let unknown = s.partitions[s.partition_of(circle)].unknown;
+        assert_eq!(s.min_dist_ineq_resolvable(partner), 0);
+        assert_eq!(s.unfix_circle_position(circle, true, unknown), 1);
+        let point = nodes_of(&s.g_nodes, &s.g_lists, unknown)
+            .into_iter()
+            .find(|&g| s.g_nodes[g].concentric_circle == Some(circle))
+            .expect("the concentric point");
+        assert_eq!(s.min_dist_ineq_resolvable(circle), 0);
+        assert_eq!(s.min_dist_ineq_resolvable(point), 0);
+        assert_eq!(s.min_dist_ineq_resolvable(partner), MIN_DIST_INEQ_RESOLVABLE);
     }
 
     #[test]
