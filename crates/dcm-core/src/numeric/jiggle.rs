@@ -1,0 +1,256 @@
+//! The jiggle of the unknowns of a subdiagram: `DCM2_subdiagram::jiggle_and_restart(factor, step_data)` (0x761b90)
+//! with `modify_geometries` (0x761600) and `DCM2_gm_canonical_modify` (0x5c5d90).
+//!
+//! The jiggle uses no random numbers. Unknown 0 gets 0.2·J, and unknown i ≥ 1 gets J·a, with J = (factor·0.01)·S and
+//! a fixed sequence of a (notes section 66).
+
+use d3u::geom::Vec2;
+use d3u::maths;
+use dcm_frustum::app::Application;
+
+use super::process::angle_component;
+use super::subdiagram::{NumericG, Subdiagram};
+use crate::branch;
+use crate::model::geometry::GeometryValue;
+use crate::model::kinds::GeometryKind;
+use crate::system::System;
+
+/// The key of option 1038100 (`FX2D_BEHAVIOUR`): with the option on, `jiggle_and_restart` does nothing.
+const X2D_BEHAVIOUR: i32 = 1_038_100;
+
+/// The geometry type 27: `jiggle_and_restart` does not test the bounds of such a member.
+const TYPE_27: GeometryKind = GeometryKind(27);
+
+/// The first factor a of the unknown 1 (0xb91278 region of `jiggle_and_restart`).
+const FIRST_FACTOR: f64 = 0.379_238_475;
+
+/// The increment of the factor a for each unknown.
+const FACTOR_STEP: f64 = 0.179_238_475;
+
+/// The number of components of the increment array of `modify_geometries` (48 bytes).
+const MAX_COMPONENTS: usize = 6;
+
+/// Return the jiggle vector of `jiggle_and_restart` (0x761b90) for `n` unknowns: J = (factor·0.01)·size, the
+/// unknown 0 gets 0.2·J, and the unknown i ≥ 1 gets J·a. The value a starts at 0.379238475 and increases by
+/// 0.179238475 after each unknown. If a is then more than 0.5, the code subtracts 1.0. O(n).
+#[must_use]
+pub fn jiggle_vector(n: usize, factor: f64, size: f64) -> Vec<f64> {
+    let j = (factor * 0.01) * size;
+    let mut v = vec![0.0; n];
+    if let Some(first) = v.first_mut() {
+        *first = 0.2 * j;
+    }
+    let mut a = FIRST_FACTOR;
+    for x in v.iter_mut().skip(1) {
+        *x = j * a;
+        a += FACTOR_STEP;
+        // `comisd a, 0.5` with `jbe` (0x761d04): the subtraction runs only if a > 0.5.
+        if !branch::jbe(a, 0.5) {
+            a -= 1.0;
+        }
+    }
+    v
+}
+
+impl<F: Application> System<F> {
+    /// `DCM2_subdiagram::jiggle_and_restart(factor, step_data)` (0x761b90). The result is `true` if the function
+    /// moved the geometries. O(n + m).
+    ///
+    /// 1. The result is `false` if the g2 globals byte +104 (first-order analysis) is set, or if the partition +3280
+    ///    asks for it, or if option 1038100 is on. The port has no first-order analysis and no object at +3280.
+    /// 2. [`jiggle_vector`] with n unknowns (+148) and the size S (+240).
+    /// 3. Slot 376 of each row (`correct_jiggle_sign`). For a `DCM2_dimension_row` it is the empty 0x6cf0f0.
+    /// 4. For each member with no children (+60) and a type other than 27: a rho variable (slot 2488, 0 for a plain
+    ///    g node) and a variable g node with t nodes (slot 2472, null) change the sign of the component 0. Then each
+    ///    free component changes its sign at a bound of its variable (`variable_has_maximum`, 0x75d750, and
+    ///    `variable_has_minimum`, 0x75cf20). Points and lines have no bound.
+    /// 5. The inequality rows of the list +328 can remove rows from m. The slice has no inequality row. Then +160
+    ///    becomes 0. The port has no inequality count, because the slice has no inequality.
+    /// 6. [`Self::modify_geometries`] with the vector, and slot 680 of each row (`recalculate_scales`, 0x456710,
+    ///    which returns 0 for a dimension row).
+    ///
+    /// # Panics
+    ///
+    /// For `step_data` (the step data of `is_last_chance`, task N.4), for linear inequalities, and for a member with
+    /// bounds (a type other than a point or a line).
+    pub fn jiggle_and_restart(&mut self, s: &mut Subdiagram, factor: f64, step_data: bool) -> bool {
+        if self.globals.options.get(X2D_BEHAVIOUR) != 0 {
+            return false;
+        }
+        let size = s
+            .size
+            .expect("jiggle_and_restart (0x761b90) runs after estimate_size")
+            .size;
+        let n = usize::try_from(s.n).expect("n is not negative");
+        let v = jiggle_vector(n, factor, size);
+        assert!(
+            !s.linear_inequalities,
+            "the inequality rows of jiggle_and_restart (0x761b90) are not in the slice"
+        );
+        for r in &s.g {
+            let kind = self.geometry(r.node).kind;
+            if r.children != 0 || kind == TYPE_27 {
+                continue;
+            }
+            // `variable_has_maximum` gives `false` outside the types 11, 13, and 27, and `variable_has_minimum` gives
+            // `false` for the default of its switch, which holds the types 0 and 1. Thus no sign changes.
+            assert!(
+                matches!(kind.0, 0 | 1),
+                "the variable bounds (0x75d750, 0x75cf20) of the type {} in jiggle_and_restart are not in the slice",
+                kind.0
+            );
+        }
+        assert!(
+            !step_data,
+            "the step data of jiggle_and_restart (0x761b90) come with task N.4"
+        );
+        self.modify_geometries(s, &v);
+        true
+    }
+
+    /// `DCM2_subdiagram::modify_geometries(vector, null)` (0x761600): add the increments of `v` to the member
+    /// geometries. O(n + m).
+    ///
+    /// 1. +178 becomes 1.
+    /// 2. For each member with k components: an array of 6 doubles is 0 in front of k and NaN from k. Each free
+    ///    component c (fixed type 0) gets `v[column]`. Slot 2000 of a plain g node is the base
+    ///    `corrected_increment_on_freedom`, which the code does not call. If a component is free, the byte +120 of
+    ///    the numeric geometry changes the sign of the component 0, and the byte +52 of the record the sign of the
+    ///    angle component. Then `canonical_modify` (slot 1984, [`Self::canonical_modify`]).
+    /// 3. The linear accuracy (g2 +88) becomes min(Lg, E·S_o) for the regeneration of the members with active
+    ///    dependees (the types 4 to 6, not in the slice), and then gets its old value back.
+    /// 4. For each row from the head of the list: slot 640 and slot 352 (empty for a dimension row), and slot 368
+    ///    (`update_bonds`, 0x6d0df0): `DCM2_dynamic_root_update` of the d node of the row.
+    ///
+    /// # Panics
+    ///
+    /// For a component that another record owns (`ng_comp`), for a member of the types 4 to 6, and for the panics
+    /// of [`Self::canonical_modify`] and of the dynamic root update.
+    pub fn modify_geometries(&mut self, s: &mut Subdiagram, v: &[f64]) {
+        s.modified = true;
+        for r in &s.g {
+            let k = r.columns.len();
+            if k == 0 {
+                continue;
+            }
+            let mut increments = [0.0; MAX_COMPONENTS];
+            for x in increments.iter_mut().skip(k) {
+                *x = f64::NAN;
+            }
+            let mut free = false;
+            for (c, x) in increments.iter_mut().enumerate().take(k) {
+                if r.fixed[c] != 0 {
+                    continue;
+                }
+                assert!(
+                    r.owned[c],
+                    "a component of another record (ng_comp) is not in the slice"
+                );
+                let column = usize::try_from(r.columns[c]).expect("a free component has a column");
+                *x = v[column];
+                free = true;
+            }
+            if !free {
+                continue;
+            }
+            if r.reversed {
+                increments[0] = -increments[0];
+            }
+            if r.angle_reversed {
+                let a = usize::try_from(angle_component(self.geometry(r.node).kind))
+                    .expect("a record with the byte +52 has an angle component");
+                increments[a] = -increments[a];
+            }
+            self.canonical_modify(r, &increments);
+        }
+        assert!(
+            s.g.iter().all(|r| !(4..=6).contains(&self.geometry(r.node).kind.0)),
+            "safe_regenerate in modify_geometries (0x761600) is not in the slice"
+        );
+        for row in s.rows.iter().rev() {
+            self.d_dynamic_root_update(row.d);
+        }
+    }
+
+    /// `DCM2_g_node::canonical_modify(increments, k)` (0x5919c0): slot 1984 of a plain g node is
+    /// `canonical_modify_ng` (0x5919f0), which calls `DCM2_gm_canonical_modify(ng, increments, k)` (0x5c5d90) with the
+    /// numeric geometry of the record. O(1).
+    ///
+    /// - A point (type 0): `then_translate((u0, u1))` of the geometry.
+    /// - A line (type 1): with the direction d (slot 416, `direction(true, true)`) and n = (d.y, −d.x),
+    ///   `then_translate(−u0·n)`. Then `sincos(−u1/L)` and `then_rotate` around the reference point (+8) with the
+    ///   tolerances L, A, and E of the manager globals (0x5ba9b0).
+    ///
+    /// The two geometry functions change the slot of the present state, outside the state 4 with the rigid flag.
+    ///
+    /// # Panics
+    ///
+    /// For the other types, which are not in the slice.
+    pub fn canonical_modify(&mut self, r: &NumericG, increments: &[f64; MAX_COMPONENTS]) {
+        let kind = self.geometry(r.node).kind;
+        let state = self.globals.apply_state;
+        let res = self.globals.resolutions;
+        let k = state.slot();
+        match kind.0 {
+            0 => {
+                let t = Vec2::new(increments[0], increments[1]);
+                self.geometry_mut(r.node).slots.slots[k].then_translate(t);
+            }
+            1 => {
+                let Some(GeometryValue::Line { direction, .. }) = self.geometry(r.node).cached else {
+                    panic!("DCM2_gm_canonical_modify (0x5c5d90) of a line needs its cached direction")
+                };
+                let d = self.line_direction(r.node, direction);
+                let n = Vec2::new(d.y, -d.x);
+                let t = n * -increments[0];
+                self.geometry_mut(r.node).slots.slots[k].then_translate(t);
+                let (sin, cos) = maths::sincos(-increments[1] / r.angle_scale);
+                self.geometry_mut(r.node).slots.slots[k].then_rotate_composed(
+                    r.reference,
+                    sin,
+                    cos,
+                    res.linear,
+                    res.angular,
+                    res.relative,
+                );
+            }
+            other => panic!("DCM2_gm_canonical_modify (0x5c5d90) of the type {other} is not in the slice"),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::numeric::subdiagram::tests::free_angle_lines;
+
+    /// The vector of the notes (section 66): 0.2·J, then J·a with a = 0.379238475, 0.55847695 − 1.0, and so on.
+    #[test]
+    fn the_jiggle_vector_has_the_fixed_sequence() {
+        let v = jiggle_vector(4, 1.0, 1.0);
+        assert_eq!(v[0].to_bits(), 0.002_f64.to_bits());
+        assert_eq!(v[1].to_bits(), (0.01 * FIRST_FACTOR).to_bits());
+        let a2 = (FIRST_FACTOR + FACTOR_STEP) - 1.0;
+        assert_eq!(v[2].to_bits(), (0.01 * a2).to_bits());
+        assert_eq!(v[3].to_bits(), (0.01 * (a2 + FACTOR_STEP)).to_bits());
+        assert!(jiggle_vector(0, 1.0, 1.0).is_empty());
+    }
+
+    /// The jiggle moves each member of the free angle lines and sets +178.
+    #[test]
+    fn the_jiggle_moves_the_members() {
+        let (mut s, [_, l2, ..], _) = free_angle_lines();
+        let mut sub = Subdiagram::new(l2, false);
+        sub.params_374 = true;
+        s.collect_members(&mut sub);
+        s.estimate_size(&mut sub);
+        assert!(s.process_for_resolve(&mut sub, false));
+        let k = s.globals.apply_state.slot();
+        let before: Vec<_> = sub.g.iter().map(|r| s.geometry(r.node).slots.slots[k]).collect();
+        assert!(s.jiggle_and_restart(&mut sub, 1.0, false));
+        assert!(sub.modified);
+        for (r, old) in sub.g.iter().zip(before) {
+            assert_ne!(s.geometry(r.node).slots.slots[k], old);
+        }
+    }
+}

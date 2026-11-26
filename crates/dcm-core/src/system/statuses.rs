@@ -128,7 +128,7 @@ impl<F: Application> System<F> {
     /// The cached direction (+440) turns by the rotation of the transform of the state
     /// (`DCM2_geometry::apply_tr_rotation_to`, 0x5b98a0) if the state is not 0 and (c, s) is not exactly (1, 0):
     /// (c·x + y·s, (−s)·x + y·c). The scale has no effect. Then `D3U_normalise`.
-    fn line_direction(&self, g: Id<GNode>, direction: Vec2) -> Vec2 {
+    pub(crate) fn line_direction(&self, g: Id<GNode>, direction: Vec2) -> Vec2 {
         let state = self.globals.apply_state;
         let mut u = direction;
         if state.0 != 0 {

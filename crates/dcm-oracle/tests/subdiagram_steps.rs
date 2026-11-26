@@ -27,7 +27,9 @@ use std::path::Path;
 use dcm_core::numeric::subdiagram::Subdiagram;
 use dcm_core::system::System;
 use dcm_oracle::internal::Locator;
-use dcm_oracle::lists::{GeometryState, PartitionSteps, original_geometry_state, original_lists, original_partitions};
+use dcm_oracle::lists::{
+    GeometryState, PartitionSteps, original_geometry_state, original_lists, original_partitions, port_geometry_state,
+};
 use dcm_oracle::model::app_id;
 use dcm_oracle::port::{PortApp, PortRunner};
 use dcm_oracle::{Runner, Scenario, acquire};
@@ -736,6 +738,8 @@ struct TrialFacts {
     counter: [u64; 2],
     /// The byte 19 ("use best code") of the manager globals
     best_code: u8,
+    /// For each member record: the byte +52 and the byte +120 of its numeric geometry (+136)
+    record_bytes: Vec<(u8, u8)>,
     /// The member states after the state cache
     cached: Vec<GeometryState>,
     /// The result of `jiggle_and_restart(1.0, false)`
@@ -791,6 +795,13 @@ unsafe fn original_trial_path(locator: &Locator, s: *mut u8) -> TrialFacts {
         let m = u64::try_from(read::<i32>(s, 152)).expect("m is positive");
         counter_object.add(2368).cast::<u64>().write_unaligned(before + m);
         let best_code: u8 = read(read::<*const u8>(s, 8), 19);
+        let members: *const u8 = read(s, 56);
+        let record_bytes = (0..usize::try_from(read::<i32>(s, 48)).unwrap_or(0))
+            .map(|i| {
+                let r = members.add(144 * i);
+                (read::<u8>(r, 52), read::<u8>(read::<*const u8>(r, 136), 120))
+            })
+            .collect();
         let jiggle_and_restart: unsafe extern "C" fn(*mut u8, f64, bool) -> u8 =
             locator.function(JIGGLE_AND_RESTART).expect("jiggle_and_restart");
         let jiggle = jiggle_and_restart(s, 1.0, false);
@@ -824,6 +835,7 @@ unsafe fn original_trial_path(locator: &Locator, s: *mut u8) -> TrialFacts {
         TrialFacts {
             counter: [before, read(counter_object, 2368)],
             best_code,
+            record_bytes,
             cached,
             jiggle,
             jiggled,
@@ -836,10 +848,29 @@ unsafe fn original_trial_path(locator: &Locator, s: *mut u8) -> TrialFacts {
     }
 }
 
+/// The facts of the trial path of the port, as far as the port goes: the counter, the member states after the state
+/// cache, the result of the jiggle, and the member states after the jiggle.
+type PortTrialFacts = ([u64; 2], Vec<GeometryState>, bool, Vec<GeometryState>);
+
+/// Do the trial path of `resolvable` on the port, as far as the port goes. O(n + m).
+fn port_trial_path(system: &mut System<PortApp>, s: &mut Subdiagram) -> PortTrialFacts {
+    let states = |system: &System<PortApp>, s: &Subdiagram| -> Vec<GeometryState> {
+        s.g.iter().map(|r| port_geometry_state(system, r.node)).collect()
+    };
+    let _cache = system.state_cache(s, false);
+    let cached = states(system, s);
+    let before = system.trial_rows;
+    system.trial_rows = before.wrapping_add_signed(i64::from(s.m));
+    let jiggle = system.jiggle_and_restart(s, 1.0, false);
+    ([before, system.trial_rows], cached, jiggle, states(system, s))
+}
+
 /// The replay of the trial path on the original gives the estimate of the full `resolvable`. Thus the replay has the
-/// facts of each step of that path.
+/// facts of each step of that path. The port agrees with the replay as far as the port goes: the counter, the
+/// member states after the state cache, the jiggle, and the member states after the jiggle (bit for bit). The
+/// records of the two scenarios have no byte +52 and no byte +120 of the numeric geometry.
 #[test]
-fn the_original_trial_path() {
+fn the_trial_path_agrees() {
     for file in SCENARIOS {
         let Some(facts) = original_probe(file, |locator, s, _| {
             // SAFETY: the subdiagram is constructed.
@@ -850,6 +881,15 @@ fn the_original_trial_path() {
         }) else {
             return;
         };
+        let port = port_probe(file, |system, s| {
+            assert!(port_steps_to_process(system, s));
+            port_trial_path(system, s)
+        });
+        assert_eq!(facts.record_bytes, vec![(0, 0); 2], "{file}: the record bytes");
+        assert_eq!(port.0, facts.counter, "{file}: the counter");
+        assert_eq!(port.1, facts.cached, "{file}: the states after the state cache");
+        assert_eq!(port.2, facts.jiggle != 0, "{file}: the result of the jiggle");
+        assert_eq!(port.3, facts.jiggled, "{file}: the states after the jiggle");
         let show = |name: &str, states: &[GeometryState]| {
             for (i, state) in states.iter().enumerate() {
                 eprintln!("{file}: {name} member {i}\n{state}");

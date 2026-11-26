@@ -343,6 +343,9 @@ pub struct System<F> {
     /// The partition whose g2 globals are the g2 values of [`Self::globals`] (refer to [`Self::use_g2`]). The
     /// constructor gives the main partition.
     pub g2_owner: Id<Partition>,
+    /// The qword +2368 of the manager (the object at +2696 of a partition). The trial path of
+    /// `DCM2_subdiagram::resolvable` (0xaca400) adds the number of rows m of the subdiagram to it.
+    pub trial_rows: u64,
 }
 
 impl<F: Application> System<F> {
@@ -390,6 +393,7 @@ impl<F: Application> System<F> {
             d_owner: main_dimensions.into_iter().map(|l| (l, main)).collect(),
             partitioned: true,
             g2_owner: main,
+            trial_rows: 0,
         }
     }
 }
