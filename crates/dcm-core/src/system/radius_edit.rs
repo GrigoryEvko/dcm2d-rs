@@ -115,16 +115,11 @@ impl<F: Application> System<F> {
             rigid: false,
             status: 0,
             previous_status: [0, 0],
+            number: 0,
+            walk: false,
         });
         debug_assert_eq!(inserted, r, "the arena gave the announced id");
-        let list = match self.partitions[p].radii {
-            Some(list) => list,
-            None => {
-                let list = self.r_lists.insert(NodeList::new());
-                self.partitions[p].radii = Some(list);
-                list
-            }
-        };
+        let list = self.radius_list(p);
         move_to_list(&mut self.r_nodes, &mut self.r_lists, r, Some(list), None);
         r
     }

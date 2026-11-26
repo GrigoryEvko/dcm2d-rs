@@ -311,6 +311,10 @@ pub struct RNode {
     pub status: i32,
     /// The two previous public statuses (+220, +224)
     pub previous_status: [i32; 2],
+    /// The integer of the node (+48): the partition number that `partition()` writes, as for [`GNode::number`]
+    pub number: i32,
+    /// The walk flag of `partition()` (a bit of +32), as for [`GNode::walk`]
+    pub walk: bool,
 }
 
 impl RNode {

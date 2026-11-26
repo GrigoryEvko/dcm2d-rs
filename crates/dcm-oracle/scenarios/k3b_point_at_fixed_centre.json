@@ -1,0 +1,21 @@
+{
+  "name": "k3b_point_at_fixed_centre",
+  "description": "K.3 b: a between-fixed concentric relation. The fixed point 2 is at the centre of the fixed circle 1, with no constraint between them. The free point 3 has a distance to 2, and the free point 4 has a distance to 1.",
+  "geometry": [
+    { "id": 1, "circle": { "center": [1.0, 1.0], "radius": 2.0 } },
+    { "id": 2, "point": [1.0, 1.0] },
+    { "id": 3, "point": [5.0, 2.0] },
+    { "id": 4, "point": [-6.0, 2.0] }
+  ],
+  "dimensions": [
+    { "id": 10, "type": "DCM_DISTANCE", "value": 2.0, "geometry": [2, 3] },
+    { "id": 11, "type": "DCM_DISTANCE", "value": 3.0, "geometry": [1, 4] }
+  ],
+  "steps": [
+    { "op": "add_all" },
+    { "op": "fix", "id": 1 },
+    { "op": "fix", "id": 2 },
+    { "op": "re_evaluate" },
+    { "op": "evaluate" }
+  ]
+}

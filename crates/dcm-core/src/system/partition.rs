@@ -10,9 +10,9 @@
 
 use dcm_frustum::app::Application;
 
-use super::nodes::{DNode, FixedState, GNode};
+use super::nodes::{DNode, FixedState, GNode, RNode};
 use super::{Partition, System};
-use crate::model::arena::Id;
+use crate::model::arena::{Arena, Id};
 use crate::model::geometry::GeometryValue;
 use crate::model::kinds::GeometryKind;
 use crate::model::list::{NodeList, move_all, move_to_head, move_to_list, move_to_tail, nodes_of};
@@ -27,13 +27,15 @@ const NOT_GEOMETRY_TYPES: u32 = 0x0A70_3800;
 /// the original can find identical, thus the tolerances are 1000 times the resolutions.
 const IDENTITY_MARGIN: f64 = 1000.0;
 
-/// One group of `partition()`: the g nodes and the d nodes of one flood fill (the stacks of `DCM2_all_associated`).
+/// One group of `partition()`: the g nodes and the v nodes of one flood fill (the stacks of `DCM2_all_associated`).
 #[derive(Debug, Default)]
 struct Group {
     /// The g nodes. Their count is m of the number rule.
     g: Vec<Id<GNode>>,
-    /// The d nodes
+    /// The d nodes of the application (the v stack)
     d: Vec<Id<DNode>>,
+    /// The r nodes of the application (the v stack)
+    r: Vec<Id<RNode>>,
 }
 
 /// One step of the number rule of `partition()` (notes section 120.4): the new number `k` and the new g node count
@@ -134,13 +136,24 @@ impl<F: Application> System<F> {
         true
     }
 
-    /// `DCM2_idimension_system::empty` for the lists of the port: no g node and no d node.
+    /// `DCM2_idimension_system::empty` (0x63c270) for the lists of the port: no g node, no d node, and no r node.
     fn is_empty_partition(&self, p: Id<Partition>) -> bool {
         let q = &self.partitions[p];
         [q.unknown, q.resolved, q.unresolved]
             .iter()
             .all(|&list| self.g_lists[list].is_empty())
             && self.d_lists[q.dimensions].is_empty()
+            && q.radii.is_none_or(|list| self.r_lists[list].is_empty())
+    }
+
+    /// The radius list of a partition (+160). The port makes the list at its first use. O(1).
+    pub(crate) fn radius_list(&mut self, p: Id<Partition>) -> Id<NodeList<RNode>> {
+        if let Some(list) = self.partitions[p].radii {
+            return list;
+        }
+        let list = self.r_lists.insert(NodeList::new());
+        self.partitions[p].radii = Some(list);
+        list
     }
 
     /// `DCM2_between_fixed::add_identicals(main +144)` (0x259530) for the slice: the fixed geometries go to the
@@ -383,32 +396,55 @@ impl<F: Application> System<F> {
     /// The flood fill of one group from `seed`: the stack loop of the seed loop, or `fill_stacks` (0x6a7780) of the
     /// fixed-node loop. Each found node gets the walk flag. O(nodes + bonds) of the group.
     ///
-    /// A g node adds the d nodes of its bonds (`DCM2_g_node::associated`, slot 163), and a d node adds its two g
-    /// nodes (`DCM2_d_node::associated`, slot 118). With `split`, a split node other than the seed does not add its
-    /// d nodes (`DCM2_part_associated::hit`). Without it, `DCM2_all_associated::hit` is always true. The order of
-    /// the fill has no effect: only the members and their count do.
+    /// `DCM2_g_node_data::associated` (0x6a8cc0, slot 163 of a g node) adds:
+    ///
+    /// - the v nodes of the origins (g node +240): the d nodes and the r nodes of the application. A d node adds
+    ///   its two g nodes (`DCM2_d_node::associated`, 0x6a9210), and an r node adds its g node (0x6a9480).
+    /// - the g node at the other end of each bond of the bond list (+168), if slot 55 (`system(false)`) of that g
+    ///   node is false. Each g node of the port is an application node. This loop also follows the bonds of a
+    ///   between-fixed d node, but that d node is not in the origins. Thus it joins the groups, gets no number, and
+    ///   stays in `system_dimension_list` of main.
+    ///
+    /// With `split`, a split node other than the seed adds nothing (`DCM2_part_associated::hit`). Without it,
+    /// `DCM2_all_associated::hit` is always true. The order of the fill has no effect: only the members and their
+    /// count do.
     fn fill(&mut self, seed: Id<GNode>, split: bool) -> Group {
         let mut group = Group::default();
         self.g_nodes[seed].walk = true;
         let mut stack = vec![seed];
+        /// `DCM2_all_associated::add(g)` (0x6a3cf0): a g node with no walk flag gets it and goes on the stack.
+        fn found(nodes: &mut Arena<GNode>, g: Id<GNode>, stack: &mut Vec<Id<GNode>>) {
+            if !nodes[g].walk {
+                nodes[g].walk = true;
+                stack.push(g);
+            }
+        }
         while let Some(x) = stack.pop() {
             group.g.push(x);
             if split && x != seed && self.is_split_node(x) {
                 continue;
             }
-            for bond in nodes_of(&self.bonds, &self.bond_lists, self.g_nodes[x].bonds) {
-                let d = self.bonds[bond].d_node;
+            for i in 0..self.g_nodes[x].app_d_nodes.len() {
+                let d = self.g_nodes[x].app_d_nodes[i];
                 if self.d_nodes[d].walk {
                     continue;
                 }
                 self.d_nodes[d].walk = true;
                 group.d.push(d);
                 for h in self.d_nodes[d].bonds {
-                    let other = self.bonds[h].g_node;
-                    if !self.g_nodes[other].walk {
-                        self.g_nodes[other].walk = true;
-                        stack.push(other);
-                    }
+                    found(&mut self.g_nodes, self.bonds[h].g_node, &mut stack);
+                }
+            }
+            for i in 0..self.g_nodes[x].app_r_nodes.len() {
+                let r = self.g_nodes[x].app_r_nodes[i];
+                if !self.r_nodes[r].walk {
+                    self.r_nodes[r].walk = true;
+                    group.r.push(r);
+                }
+            }
+            for bond in nodes_of(&self.bonds, &self.bond_lists, self.g_nodes[x].bonds) {
+                if let Some(pair) = self.bonds[bond].pair {
+                    found(&mut self.g_nodes, self.bonds[pair].g_node, &mut stack);
                 }
             }
         }
@@ -440,6 +476,9 @@ impl<F: Application> System<F> {
         for &d in &group.d {
             self.d_nodes[d].number = k;
         }
+        for &r in &group.r {
+            self.r_nodes[r].number = k;
+        }
         if !split {
             return;
         }
@@ -455,9 +494,10 @@ impl<F: Application> System<F> {
     }
 
     /// `DCM2_idimension_system::move_partitioned(array, flag)` (0x63c190) for the lists of the port: the unknown
-    /// list (0x72d920), then the d node list (0x72e290). Each node of main, from the head to the tail that the walk
-    /// read at its start, goes to the tail of the same list of the partition of its number. The number becomes 0,
-    /// and the walk flag goes. Thus each new list keeps the order of main. O(n).
+    /// list (0x72d920), then the d node list (0x72e290), then the radius list (`DCM2_r_node_list::move_partitioned`,
+    /// 0x72efa0). Each node of main, from the head to the tail that the walk read at its start, goes to the tail of
+    /// the same list of the partition of its number. The number becomes 0, and the walk flag goes. Thus each new list
+    /// keeps the order of main. O(n).
     ///
     /// # Panics
     ///
@@ -487,6 +527,17 @@ impl<F: Application> System<F> {
             let target = self.partitions[array[index(n)]].dimensions;
             move_to_list(&mut self.d_nodes, &mut self.d_lists, d, Some(target), None);
             move_to_tail(&mut self.d_nodes, &mut self.d_lists, d);
+        }
+        let Some(radii) = self.partitions[self.main].radii else {
+            return;
+        };
+        for r in nodes_of(&self.r_nodes, &self.r_lists, radii) {
+            let node = &mut self.r_nodes[r];
+            let n = std::mem::take(&mut node.number);
+            node.walk = false;
+            let target = self.radius_list(array[index(n)]);
+            move_to_list(&mut self.r_nodes, &mut self.r_lists, r, Some(target), None);
+            move_to_tail(&mut self.r_nodes, &mut self.r_lists, r);
         }
     }
 
@@ -532,12 +583,16 @@ impl<F: Application> System<F> {
         );
         self.d_owner.remove(&q.dimensions);
         self.d_lists.remove(q.dimensions);
+        if let Some(list) = q.radii {
+            assert!(self.r_lists[list].is_empty(), "safe_delete of a partition with r nodes");
+            self.r_lists.remove(list);
+        }
     }
 
     /// `DCM2_idimension_system::move_nodes(P, T)` (0x63c0d0) for the lists of the port: the unknown list
     /// (`DCM2_ds_g_node_list::move_nodes`, 0x724c10), then the d node list (`DCM2_node_list::move_nodes`,
-    /// 0x730160). Each node goes to the tail of the list of T, in the order of P. The resolved and the unresolved
-    /// lists do not move. O(n).
+    /// 0x730160), then the radius list (+160, the same list function). Each node goes to the tail of the list of T,
+    /// in the order of P. The resolved and the unresolved lists do not move. O(n).
     fn move_nodes(&mut self, from: Id<Partition>, to: Id<Partition>) {
         if from == to {
             return;
@@ -551,6 +606,18 @@ impl<F: Application> System<F> {
         for d in nodes_of(&self.d_nodes, &self.d_lists, source) {
             move_to_list(&mut self.d_nodes, &mut self.d_lists, d, Some(target), None);
             move_to_tail(&mut self.d_nodes, &mut self.d_lists, d);
+        }
+        let Some(source) = self.partitions[from].radii else {
+            return;
+        };
+        let radii = nodes_of(&self.r_nodes, &self.r_lists, source);
+        if radii.is_empty() {
+            return;
+        }
+        let target = self.radius_list(to);
+        for r in radii {
+            move_to_list(&mut self.r_nodes, &mut self.r_lists, r, Some(target), None);
+            move_to_tail(&mut self.r_nodes, &mut self.r_lists, r);
         }
     }
 

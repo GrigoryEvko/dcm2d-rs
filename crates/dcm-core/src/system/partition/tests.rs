@@ -382,6 +382,46 @@ fn two_fixed_geometries_in_two_groups_stop() {
 }
 
 #[test]
+fn each_radius_goes_into_the_partition_of_its_circle() {
+    // The model of k3b_radius_partitions. Measured: P1 reads 1, 4, 2, dv(13), dv(11), dv(12), and P2 reads 3, dv(10).
+    let mut app = TestApp::default();
+    app.shapes.insert(1, Shape::Point([0.0, 0.0]));
+    app.shapes.insert(2, Shape::Point([3.0, 1.0]));
+    app.shapes.insert(3, Shape::Circle([20.0, 5.0], 3.0));
+    app.shapes.insert(4, Shape::Circle([6.0, -2.0], 1.0));
+    app.dimensions.insert(10, (DType::Radius, 2.0));
+    app.dimensions.insert(11, (DType::Distance, 4.0));
+    app.dimensions.insert(12, (DType::Radius, 1.5));
+    app.dimensions.insert(13, (DType::Distance, 2.0));
+    let mut s = System::new(app, 1.0e-8, 1000.0);
+    let g: Vec<_> = (1..=4)
+        .map(|a| s.add_g(AppPtr::from_addr(a)).expect("a geometry"))
+        .collect();
+    s.add_r(AppPtr::from_addr(10), g[2]).expect("a radius");
+    s.add_d(AppPtr::from_addr(11), g[0], g[1]).expect("a distance");
+    s.add_r(AppPtr::from_addr(12), g[3]).expect("a radius");
+    s.add_d(AppPtr::from_addr(13), g[1], g[3]).expect("a distance");
+    s.fix(g[0]);
+    s.partition();
+    assert_eq!(layout(&s), [vec![1, 4, 2], vec![3]]);
+    let radii = |s: &System<TestApp>, p: Id<Partition>| -> Vec<usize> {
+        s.partitions[p].radii.map_or_else(Vec::new, |list| {
+            nodes_of(&s.r_nodes, &s.r_lists, list)
+                .into_iter()
+                .map(|r| s.r_nodes[r].app.addr())
+                .collect()
+        })
+    };
+    let (p1, p2) = (s.partition_list[0], s.partition_list[1]);
+    assert_eq!((radii(&s, p1), radii(&s, p2)), (vec![12], vec![10]));
+    assert!(radii(&s, s.main).is_empty());
+    assert!(s.r_nodes.iter().all(|(_, r)| r.number == 0 && !r.walk));
+    // A merge moves the radius list after the d node list.
+    let t = s.merge(p2, p1);
+    assert_eq!((unknown(&s, t), radii(&s, t)), (vec![3, 1, 4, 2], vec![10, 12]));
+}
+
+#[test]
 #[should_panic(expected = "two identical fixed geometries")]
 fn two_identical_fixed_points_stop() {
     let mut app = TestApp::default();

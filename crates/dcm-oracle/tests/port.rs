@@ -105,6 +105,11 @@ macro_rules! port_tests {
 
 port_tests!(
     comsol_drag,
+    k3b_fixed_order,
+    k3b_point_at_fixed_centre,
+    k3b_point_on_fixed_circle,
+    k3b_radius_partitions,
+    k3b_shared_fixed_line,
     lines_and_circle,
     o4_angle_lines,
     o4_circle_circle_distance,
