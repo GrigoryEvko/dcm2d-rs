@@ -1,0 +1,388 @@
+//! The data of a constraint: `DCM2_dimension_data` (notes sections 44, 45, 55.2, and 94.5).
+//!
+//! The value reaches the solver as a magnitude with a separate sign. The sign counts only for a directed
+//! dimension or a dimension with a half space. A constraint keeps two roots and a lock across solves.
+
+use super::kinds::{ConstraintKind, GeometryKind};
+
+/// The bits of the flag word `F` at +120.
+pub mod flags {
+    /// The type has a value.
+    pub const HAS_VALUE: u32 = 0x1;
+    /// The value V is a magnitude, and [`NOT_NEGATIVE`] holds the sign.
+    pub const MAGNITUDE: u32 = 0x2;
+    /// A DISTANCE or EQUAL_CONSTRAINT between two geometries of the raw mask 0x3C107D.
+    pub const CURVE_DISTANCE: u32 = 0x4;
+    /// The `bool` argument of `DCM_dimension_value`.
+    pub const VALUE_ARGUMENT: u32 = 0x20;
+    /// A geometry is a PGM loop parametric.
+    pub const PGM_LOOP: u32 = 0x0020_0000;
+    /// The root lock: `set_root` and `initialise` do not change the roots.
+    pub const ROOT_LOCK: u32 = 0x0080_0000;
+    /// Read the pp alignment again.
+    pub const READ_PP_ALIGNMENT: u32 = 0x0200_0000;
+    /// Read the ed alignment again.
+    pub const READ_ED_ALIGNMENT: u32 = 0x0400_0000;
+    /// Read the tangent alignment again.
+    pub const READ_TAN_ALIGNMENT: u32 = 0x0800_0000;
+    /// Read the rigidity again.
+    pub const READ_RIGIDITY: u32 = 0x1000_0000;
+    /// The value is not negative.
+    pub const NOT_NEGATIVE: u32 = 0x2000_0000;
+    /// Read the normal alignment again.
+    pub const READ_NORM_ALIGNMENT: u32 = 0x4000_0000;
+}
+
+/// The types above 24 that have a value: `0x1F00178020405D`, tested at bit `type − 25` (0x384a60).
+const VALUE_TYPES_ABOVE_24: u64 = 0x001F_0017_8020_405D;
+
+/// The geometry types of the CURVE_DISTANCE flag: bits `1 << type` of 0x3C107D (all distance geometries but
+/// the line).
+const CURVE_DISTANCE_TYPES: u32 = 0x003C_107D;
+
+/// The data of one constraint.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct DimensionData {
+    /// The constraint type (+8)
+    pub kind: ConstraintKind,
+    /// `true` if the dimension has an application pointer (+24)
+    pub has_app: bool,
+    /// V: the value (+48). With [`flags::MAGNITUDE`], the magnitude.
+    pub value: f64,
+    /// The directed type (+56)
+    pub directed: i32,
+    /// The cached alignments (+72 to +84): pp, ed, tan, norm
+    pub alignments: [i32; 4],
+    /// The cached rigidity (+88)
+    pub rigidity: i32,
+    /// The half spaces of g1 and g2 (+92, +96)
+    pub half_spaces: [i32; 2],
+    /// The roots of the chiralities 0 and 1 (+100, +104)
+    pub roots: [i32; 2],
+    /// The dword at +108: 0 after `initialise` and `just_constructed`
+    pub dword_108: i32,
+    /// O: the offset of the value (+112)
+    pub offset: f64,
+    /// F: the flag word (+120)
+    pub flags: u32,
+    /// The value of the internal source (+136, its +16), if the dimension has one
+    pub internal_source: Option<f64>,
+}
+
+impl DimensionData {
+    /// Make the data of a new constraint: the constructor (0x383d00) and `just_constructed` (0x384a60).
+    ///
+    /// `geometry_kinds` are the types of g1 and g2, if the constraint has two geometries. `value` and
+    /// `rigidity` come from the `DCM2_dimension` argument (+16 and +24).
+    #[must_use]
+    pub fn new(
+        kind: ConstraintKind,
+        has_app: bool,
+        value: f64,
+        rigidity: i32,
+        internal_source: Option<f64>,
+        geometry_kinds: Option<(GeometryKind, GeometryKind)>,
+    ) -> Self {
+        let mut data = Self {
+            kind,
+            has_app,
+            value,
+            directed: 0,
+            alignments: [0, 2, 3, 3],
+            rigidity,
+            half_spaces: [0, 0],
+            roots: [0, 0],
+            dword_108: 0,
+            offset: 0.0,
+            flags: 0,
+            internal_source,
+        };
+        let distance_like = kind == ConstraintKind::DISTANCE || kind == ConstraintKind::EQUAL;
+        let curve = |g: GeometryKind| u32::try_from(g.0).is_ok_and(|t| t < 32 && CURVE_DISTANCE_TYPES & (1 << t) != 0);
+        if distance_like && geometry_kinds.is_some_and(|(g1, g2)| curve(g1) && curve(g2)) {
+            data.flags |= flags::CURVE_DISTANCE;
+        }
+        data.just_constructed();
+        data
+    }
+
+    /// Set the value flags of the type: `just_constructed` (0x384a60).
+    ///
+    /// The types 0, 1, 3, 10, 11, 35, and the types of the mask above 24 have a value. The types 0, 3, 10, 11,
+    /// and 35 also get [`flags::MAGNITUDE`] when the dimension has no internal source.
+    pub fn just_constructed(&mut self) {
+        self.dword_108 = 0;
+        let Ok(t) = u32::try_from(self.kind.0) else {
+            return;
+        };
+        if t > 77 {
+            return;
+        }
+        let with_magnitude = match t {
+            0 | 3 | 10 | 11 | 35 => true,
+            1 => false,
+            25..=77 if VALUE_TYPES_ABOVE_24 & (1 << (t - 25)) != 0 => false,
+            _ => return,
+        };
+        self.flags |= flags::HAS_VALUE;
+        if with_magnitude && self.internal_source.is_none() {
+            self.flags |= flags::MAGNITUDE;
+        }
+    }
+
+    /// Return `true` if the type has a value.
+    #[must_use]
+    pub const fn has_value(&self) -> bool {
+        self.flags & flags::HAS_VALUE != 0
+    }
+
+    /// Return the value for the solver: `value()` (0x384310).
+    ///
+    /// For a magnitude with a positive sign, `O + V`. For a negative sign, `|O − V|`. The original can call the
+    /// frustum each time when manager globals byte +146 is set. The frustum adapter does that case.
+    #[must_use]
+    pub fn value(&self) -> f64 {
+        if !self.has_value() {
+            return 0.0;
+        }
+        if self.flags & flags::MAGNITUDE == 0 {
+            return self.offset + self.value;
+        }
+        let (r, m) = if self.flags & flags::NOT_NEGATIVE != 0 {
+            (self.offset + self.value, self.value)
+        } else {
+            (self.offset - self.value, -self.value)
+        };
+        if m < 0.0 { r.abs() } else { r }
+    }
+
+    /// Return the value with its sign: `signed_value(bool with_offset)` (0x3843c0).
+    #[must_use]
+    pub fn signed_value(&self, with_offset: bool) -> f64 {
+        if !self.has_value() {
+            return 0.0;
+        }
+        let r = if self.flags & flags::MAGNITUDE != 0 && self.flags & flags::NOT_NEGATIVE == 0 {
+            -self.value
+        } else {
+            self.value
+        };
+        if with_offset { r + self.offset } else { r }
+    }
+
+    /// Return `true` if the sign of the value counts: `allowed_to_be_negative` (0x384970). The dimension needs a
+    /// directed type or a half space.
+    #[must_use]
+    pub const fn allowed_to_be_negative(&self) -> bool {
+        self.directed != 0 || self.half_spaces[0] != 0 || self.half_spaces[1] != 0
+    }
+
+    /// Store the sign of `v`: positive unless `v < 0` (thus NaN and −0.0 are positive, as the `cmovbe` of the
+    /// original).
+    fn store_sign(&mut self, negative: bool) {
+        if negative {
+            self.flags &= !flags::NOT_NEGATIVE;
+        } else {
+            self.flags |= flags::NOT_NEGATIVE;
+        }
+    }
+
+    /// Set the value: `set_value(double)` (0x3849a0).
+    pub fn set_value(&mut self, v: f64) {
+        if let Some(source) = &mut self.internal_source {
+            *source = v;
+            self.value = v;
+            return;
+        }
+        if self.flags & flags::MAGNITUDE != 0 {
+            self.value = v.abs();
+            let negative = self.allowed_to_be_negative() && v < 0.0;
+            self.store_sign(negative);
+        } else {
+            self.value = v;
+            self.store_sign(v < 0.0);
+        }
+    }
+
+    /// Refresh the cached value: `update_cached_dimension_value(bool force)` (0x385310).
+    ///
+    /// `option_10430` is the option `FINCREMENTAL_RIGID_DIMENSION_UPDATE`. `fetch` calls the frustum function
+    /// `DCM_dimension_value` with the [`flags::VALUE_ARGUMENT`] bit. The original calls it only in step 5.
+    pub fn update_cached_value(&mut self, force: bool, option_10430: bool, fetch: impl FnOnce(bool) -> f64) {
+        if !self.has_value() {
+            return;
+        }
+        if let Some(source) = self.internal_source {
+            self.value = source;
+            return;
+        }
+        if !self.has_app {
+            self.value = 0.0;
+            self.store_sign(false);
+            return;
+        }
+        if !force && self.rigidity == 1 && !option_10430 {
+            return;
+        }
+        let v = fetch(self.flags & flags::VALUE_ARGUMENT != 0);
+        if self.flags & flags::MAGNITUDE != 0 {
+            self.value = v.abs();
+            let negative = self.allowed_to_be_negative() && v < 0.0;
+            self.store_sign(negative);
+        } else {
+            self.value = v;
+            self.store_sign(v < 0.0);
+        }
+    }
+
+    /// Return `true` if the roots are locked.
+    #[must_use]
+    pub const fn root_locked(&self) -> bool {
+        self.flags & flags::ROOT_LOCK != 0
+    }
+
+    /// Return the root of a chirality: `root(DCM2_chirality)` (0x3842f0). Other chiralities give 0.
+    #[must_use]
+    pub const fn root(&self, chirality: i32) -> i32 {
+        match chirality {
+            0 => self.roots[0],
+            1 => self.roots[1],
+            _ => 0,
+        }
+    }
+
+    /// Set a root: `set_root(int r, bool apply, DCM2_chirality ch)` (0x3842b0).
+    ///
+    /// Nothing changes with the lock or with `apply` false. Chirality 0 writes both roots, chirality 1 only the
+    /// second one.
+    pub fn set_root(&mut self, root: i32, apply: bool, chirality: i32) {
+        if self.root_locked() || !apply {
+            return;
+        }
+        match chirality {
+            0 => self.roots = [root, root],
+            1 => self.roots[1] = root,
+            _ => {}
+        }
+    }
+
+    /// Reset the roots and +108: the first steps of `initialise(bool reset_roots, bool)` (0x384ae0). The rest of
+    /// the function (slot 17 and the dimension ends) comes with the node model.
+    pub fn initialise_roots(&mut self, reset_roots: bool) {
+        if reset_roots && !self.root_locked() {
+            self.roots = [0, 0];
+        }
+        self.dword_108 = 0;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn distance(value: f64) -> DimensionData {
+        DimensionData::new(
+            ConstraintKind::DISTANCE,
+            true,
+            value,
+            0,
+            None,
+            Some((GeometryKind::POINT, GeometryKind::POINT)),
+        )
+    }
+
+    #[test]
+    fn the_value_types() {
+        let has = |k: i32, source: Option<f64>| {
+            let d = DimensionData::new(ConstraintKind(k), true, 1.0, 0, source, None);
+            (d.has_value(), d.flags & flags::MAGNITUDE != 0)
+        };
+        assert_eq!(has(0, None), (true, true));
+        assert_eq!(has(0, Some(1.0)), (true, false));
+        assert_eq!(has(1, None), (true, false));
+        assert_eq!(has(2, None), (false, false));
+        assert_eq!(has(35, None), (true, true));
+        assert_eq!(has(25, None), (true, false));
+        assert_eq!(has(26, None), (false, false));
+        assert_eq!(has(46, None), (true, false));
+        for k in 73..=77 {
+            assert_eq!(has(k, None), (true, false), "type {k}");
+        }
+        assert_eq!(has(78, None), (false, false));
+        assert_eq!(has(-1, None), (false, false));
+    }
+
+    #[test]
+    fn the_curve_distance_flag_excludes_lines() {
+        let curve = |g1, g2| {
+            DimensionData::new(ConstraintKind::DISTANCE, true, 1.0, 0, None, Some((g1, g2))).flags
+                & flags::CURVE_DISTANCE
+                != 0
+        };
+        assert!(curve(GeometryKind::POINT, GeometryKind::CIRCLE));
+        assert!(!curve(GeometryKind::LINE, GeometryKind::CIRCLE));
+        assert!(curve(GeometryKind::FIXED_RADIUS_CIRCLE, GeometryKind::OFFSET_SPLINE));
+    }
+
+    #[test]
+    fn value_and_signed_value() {
+        let mut d = distance(0.0);
+        d.set_value(-3.0);
+        // No direction and no half space: the sign does not count.
+        assert_eq!((d.value(), d.signed_value(false)), (3.0, 3.0));
+        d.directed = 1;
+        d.set_value(-3.0);
+        assert_eq!(d.signed_value(false), -3.0);
+        d.offset = 1.0;
+        // A negative sign gives |O − V|.
+        assert_eq!(d.value(), 2.0);
+        assert_eq!(d.signed_value(true), -2.0);
+        d.set_value(3.0);
+        assert_eq!(d.value(), 4.0);
+    }
+
+    #[test]
+    fn nan_and_negative_zero_are_positive() {
+        let mut d = distance(0.0);
+        d.directed = 1;
+        d.set_value(-0.0);
+        assert!(d.flags & flags::NOT_NEGATIVE != 0);
+        d.set_value(f64::NAN);
+        assert!(d.flags & flags::NOT_NEGATIVE != 0);
+    }
+
+    #[test]
+    fn the_cache_refresh() {
+        let mut d = distance(0.0);
+        d.update_cached_value(false, false, |_| -5.0);
+        assert_eq!(d.value, 5.0);
+        // A rigid dimension updates only with force or option 10430.
+        d.rigidity = 1;
+        d.update_cached_value(false, false, |_| 7.0);
+        assert_eq!(d.value, 5.0);
+        d.update_cached_value(false, true, |_| 7.0);
+        assert_eq!(d.value, 7.0);
+        // No application pointer: zero.
+        d.has_app = false;
+        d.update_cached_value(true, false, |_| 9.0);
+        assert_eq!(d.value, 0.0);
+    }
+
+    #[test]
+    fn the_roots_and_the_lock() {
+        let mut d = distance(1.0);
+        d.set_root(2, true, 0);
+        assert_eq!(d.roots, [2, 2]);
+        d.set_root(5, true, 1);
+        assert_eq!((d.root(0), d.root(1), d.root(7)), (2, 5, 0));
+        d.set_root(9, false, 0);
+        assert_eq!(d.roots, [2, 5]);
+        d.flags |= flags::ROOT_LOCK;
+        d.set_root(9, true, 0);
+        d.initialise_roots(true);
+        assert_eq!(d.roots, [2, 5]);
+        d.flags &= !flags::ROOT_LOCK;
+        d.initialise_roots(true);
+        assert_eq!(d.roots, [0, 0]);
+    }
+}
