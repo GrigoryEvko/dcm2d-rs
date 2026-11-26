@@ -25,6 +25,7 @@ use d3u::maths;
 use super::{t_l_l_a, t_l_p, t_p_l, t_p_p};
 use crate::branch;
 use crate::construct::bond::BondData;
+use crate::construct::geometry::BondGeometry;
 use crate::model::kinds::GeometryKind;
 use crate::model::status::TStatus;
 use crate::model::transform::Transform2d;
@@ -924,7 +925,10 @@ pub fn t_1d_1a(d: &BondData, a: &BondData, t: &mut Transform2d, centre: Option<V
     }
     t_l_l_a(a, &mut local, centre);
     let view = *d.view();
-    let mut copy = *d.moving();
+    let mut copy = BondGeometry {
+        copy: true,
+        ..*d.moving()
+    };
     copy.apply_transform(&local, &view);
     local.compose_onto(t, g.angular, g.epsilon, false);
     let mut moved = *d;
@@ -944,7 +948,6 @@ pub fn t_1d_1a(d: &BondData, a: &BondData, t: &mut Transform2d, centre: Option<V
 mod tests {
     use super::*;
     use crate::construct::bond::tests::{data, globals, line, point};
-    use crate::construct::geometry::BondGeometry;
     use crate::model::kinds::ConstraintKind;
 
     fn bond(moving: BondGeometry, fixed: BondGeometry, kind: ConstraintKind, v: f64) -> BondData {

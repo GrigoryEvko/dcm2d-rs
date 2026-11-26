@@ -19,14 +19,25 @@
 //! The port can panic with "safe_delete of a partition with g nodes" in the delete after a probe. The cause is the
 //! state that the probe steps leave in the port. The run of the port catches the panic, and the test ignores it.
 
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::ffi::c_void;
 use std::path::Path;
 
+use dcm_core::construct::geometry::{BondGeometry, ViewContext};
 use dcm_core::model::arena::Id;
+use dcm_core::model::list::nodes_of;
+use dcm_core::model::transform::Transform2d;
+use dcm_core::model::view::ApplyState;
 use dcm_core::system::{Partition, System};
-use dcm_oracle::lists::{PartitionLists, PartitionSteps, original_partitions, original_system_lists};
+use dcm_oracle::frustum::observe_callbacks;
+use dcm_oracle::lists::{
+    GeometryCalls, GeometryState, NO_ID, PartitionLists, PartitionSteps, original_geometry_state, original_partitions,
+    original_system_lists, port_g_node, port_geometry_state,
+};
+use dcm_oracle::model::app_id;
 use dcm_oracle::port::{PortApp, PortRunner};
+use dcm_oracle::transform::{TransformValue, Transforms};
 use dcm_oracle::{Hook, Oracle, Runner, Scenario, acquire};
 
 /// Read a scenario file.
@@ -299,6 +310,331 @@ const CASES: &[Case] = &[
 /// One probe of [`CASES`]: the file, the number of steps, the probe steps, and the first points for the lists and
 /// for the bond lists.
 type Case = (&'static str, usize, &'static [Step], [Option<&'static str>; 2]);
+
+/// Return the transform state of the g node with the scenario id `id` after the first `steps` steps of `file`, on
+/// the original and on the port.
+fn geometry_states(oracle: &Oracle, file: &str, steps: usize, id: u32) -> (GeometryState, GeometryState) {
+    let s = cut(&scenario(file), steps);
+    let (_, original) = Runner::original(oracle)
+        .run_with(&s, |hook| {
+            let g = hook.node(id).expect("the g node of the original");
+            // SAFETY: the system and the node are active during the hook.
+            unsafe { original_geometry_state(g) }.expect("read the geometry of the original")
+        })
+        .expect("run the scenario on the original");
+    let (run, port) = PortRunner
+        .run_with(&s, |system| {
+            let g = port_g_node(system, id).expect("the g node of the port");
+            port_geometry_state(system, g)
+        })
+        .expect("run the scenario on the port");
+    let port = port.unwrap_or_else(|| panic!("the port stopped: {:?}", run.stop));
+    (original, port)
+}
+
+/// The transform state of line 3 of `r5_line_angle_distance` agrees after each step, through the incremental
+/// `re_evaluate` (path B) of step 7. The flag word +372 is 1 from the first step: the constructor writes it.
+#[test]
+fn the_slots_of_the_line_around_the_incremental_re_evaluate() {
+    let Some(oracle) = acquire().expect("open the original library") else {
+        return;
+    };
+    for steps in 1..=7 {
+        let (original, port) = geometry_states(&oracle, "r5_line_angle_distance", steps, 3);
+        eprintln!("after {steps} steps: original\n{original}\n  port\n{port}");
+        assert_eq!(original.flags_372, 1, "the flag word +372 after {steps} steps");
+        assert_eq!(original, port, "the transform state of line 3 after {steps} steps");
+    }
+}
+
+/// Play the first `steps` steps of `file` on the original, then call `DCM_re_evaluate(ds, 1)`, and return the
+/// transform state of the g node `id` at each callback of that call, with the name of the callback.
+fn original_states_in_re_evaluate(oracle: &Oracle, file: &str, steps: usize, id: u32) -> Vec<(String, GeometryState)> {
+    let s = cut(&scenario(file), steps);
+    let re_evaluate = oracle.api().re_evaluate;
+    let (_, states) = Runner::original(oracle)
+        .run_with(&s, |hook| {
+            let g = hook.node(id).expect("the g node of the original").expose_provenance();
+            let states = std::rc::Rc::new(RefCell::new(Vec::new()));
+            let sink = std::rc::Rc::clone(&states);
+            let guard = observe_callbacks(move |name| {
+                let g = std::ptr::with_exposed_provenance::<c_void>(g);
+                // SAFETY: the node is active during the run.
+                let state = unsafe { original_geometry_state(g) }.expect("read the geometry of the original");
+                sink.borrow_mut().push((name.to_owned(), state));
+            });
+            // SAFETY: the system is active during the hook.
+            unsafe { re_evaluate(hook.ds(), 1) };
+            drop(guard);
+            states.take()
+        })
+        .expect("run the scenario on the original");
+    states
+}
+
+/// The compute of a line with two bonds in the state 4, from the transform slots before the compute.
+#[derive(Clone, PartialEq, Debug)]
+struct LineCompute {
+    /// The transform of the state 4: slot 0 ∘ slot 1
+    read: TransformValue,
+    /// `value(true)` and `direction(true, true)` of the geometry
+    view: [[f64; 2]; 2],
+    /// The scenario ids of the d nodes of the bond list, from the head
+    bonds: Vec<u32>,
+    /// The root number of the node
+    root: i32,
+    /// The status and T of `DCM2_rigid_set_g_g_compute` with the first two bonds and the propagation
+    t: (i32, TransformValue),
+}
+
+/// Convert a transform value of the oracle with a kind-0 scale to the transform of the port.
+fn to_core(value: &TransformValue) -> Transform2d {
+    assert_eq!(value.scale.kind(), 0, "the probe writes only kind-0 transforms");
+    Transform2d {
+        offset_1: value.offset_1,
+        offset_2: value.offset_2,
+        c: value.c,
+        s: value.s,
+        tx: value.tx,
+        ty: value.ty,
+        ..Transform2d::IDENTITY
+    }
+}
+
+/// Play the first `steps` steps of `file`, write each `(k, value)` of `slots` into slot k of the g node `id`, and
+/// measure [`LineCompute`] in the state 4 on the two libraries. The original gets its slots and its state back after
+/// the measure.
+///
+/// The other slots and the cached values stay as the solve left them. After a solve in the state 4, slot 1 is the
+/// inverse of slot 0 before the compute (`reset_for_compute`), and the cache holds the geometry that the compute read.
+fn line_computes(
+    oracle: &Oracle,
+    file: &str,
+    steps: usize,
+    id: u32,
+    slots: &[(usize, TransformValue)],
+) -> [LineCompute; 2] {
+    let s = cut(&scenario(file), steps);
+    let transforms = Transforms::load(oracle).expect("find the transform functions of the original");
+    let calls = GeometryCalls::load(oracle).expect("find the geometry functions of the original");
+    let (_, original) = Runner::original(oracle)
+        .run_with(&s, |hook| {
+            let ids = id_map(hook, &s);
+            let g = hook.node(id).expect("the g node of the original");
+            // SAFETY: the system, the node, and its bonds are active during the hook. The h node holds its d node at
+            // +56.
+            unsafe {
+                let after = original_geometry_state(g)
+                    .expect("read the geometry of the original")
+                    .slots;
+                for (k, value) in slots {
+                    GeometryCalls::write_slot(g, *k, value).expect("write a slot");
+                }
+                let old = GeometryCalls::set_apply_state(g, 4);
+                let read = calls.transform(&transforms, g).expect("read the transform");
+                let (p, d) = GeometryCalls::value_and_direction(g);
+                let hs = GeometryCalls::bonds(g);
+                let bonds = hs
+                    .iter()
+                    .map(|&h| {
+                        let d = h.cast::<u8>().add(56).cast::<*const c_void>().read();
+                        ids.get(&d.addr()).copied().unwrap_or(NO_ID)
+                    })
+                    .collect();
+                let root = calls.root_number(g);
+                let t = calls
+                    .rigid_set_g_g_compute(&transforms, hs[0], hs[1], root, true)
+                    .expect("read T");
+                GeometryCalls::set_apply_state(g, old);
+                for (k, _) in slots {
+                    GeometryCalls::write_slot(g, *k, &after[*k]).expect("write a slot back");
+                }
+                LineCompute {
+                    read,
+                    view: [p, d],
+                    bonds,
+                    root,
+                    t,
+                }
+            }
+        })
+        .expect("run the scenario on the original");
+    let (run, port) = PortRunner
+        .run_with(&s, |system| {
+            let g = port_g_node(system, id).expect("the g node of the port");
+            for (k, value) in slots {
+                system.g_nodes[g].geometry.slots.slots[*k] = to_core(value);
+            }
+            system.globals.apply_state = ApplyState(4);
+            let r = system.globals.resolutions;
+            let view = ViewContext {
+                state: ApplyState(4),
+                angular: r.angular,
+                epsilon: r.relative,
+                renorm: false,
+            };
+            let geometry = &system.g_nodes[g].geometry;
+            let bond = BondGeometry {
+                kind: geometry.kind,
+                value: geometry.cached.expect("a cached value"),
+                slots: geometry.slots,
+                copy: false,
+            };
+            let read = TransformValue::from_core(&bond.transform(&view));
+            let (p, d) = (bond.value(&view), bond.direction(&view));
+            let hs = nodes_of(&system.bonds, &system.bond_lists, system.g_nodes[g].bonds);
+            let bonds = hs
+                .iter()
+                .map(|&h| {
+                    let app = system.d_nodes[system.bonds[h].d_node].app;
+                    app_id(std::ptr::without_provenance(app.addr())).unwrap_or(NO_ID)
+                })
+                .collect();
+            let root = system.g_nodes[g].root_number;
+            let mut t = Transform2d::IDENTITY;
+            let status = system.rigid_set_g_g_compute(hs[0], hs[1], root, true, false, &mut t);
+            LineCompute {
+                read,
+                view: [[p.x, p.y], [d.x, d.y]],
+                bonds,
+                root,
+                t: (status as i32, TransformValue::from_core(&t)),
+            }
+        })
+        .expect("run the scenario on the port");
+    let port = port.unwrap_or_else(|| panic!("the port stopped: {:?}", run.stop));
+    [original, port]
+}
+
+/// The compute of line 3 of `r5_line_angle_distance` in the incremental `re_evaluate` (path B) gives the same T on
+/// the two libraries: in the state of the solve, and with a slot 0 that is not the identity.
+#[test]
+fn the_compute_of_the_line_in_the_incremental_re_evaluate() {
+    let Some(oracle) = acquire().expect("open the original library") else {
+        return;
+    };
+    let file = "r5_line_angle_distance";
+    let (before, _) = geometry_states(&oracle, file, 6, 3);
+    let (after, _) = geometry_states(&oracle, file, 7, 3);
+    // The state of the compute: `reset_for_compute` wrote the identity into slot 0 (the flag +372) and the
+    // inverse of the old slot 0 into slot 1. Thus the probe T is slot 0 after the solve.
+    let [original, port] = line_computes(&oracle, file, 7, 3, &[(0, TransformValue::IDENTITY)]);
+    eprintln!("the state of the compute: original {original:#?}\nport {port:#?}");
+    assert_eq!(original.t.1, after.slots[0], "the probe T is the T of the solve");
+    assert_eq!(original, port, "the compute in the state of the solve");
+    // A slot 0 that is not the identity: the transform of the state 4 is near the identity, but not equal to it.
+    // The copies of the geometry normalise the cached direction before the rotation (0x5bcd40).
+    let [original, port] = line_computes(&oracle, file, 7, 3, &[(0, before.slots[0])]);
+    assert_eq!(original, port, "the compute with the slot 0 of the last solve");
+}
+
+/// Play the first `steps` steps of `file` on the two libraries, write `slots` into the g node `id` as
+/// [`line_computes`] does, and do the steps of the post mode of path B on the partition of the node: `prepare(6)`,
+/// the apply-transforms state 4, `reset_for_compute(false)`, `initialise_step_handlers(true)`, and
+/// `compute_resolved(false, false, false)`. Return the transform state of the node after `prepare` and after each
+/// of the three other steps.
+fn path_b_steps(
+    oracle: &Oracle,
+    file: &str,
+    steps: usize,
+    id: u32,
+    slots: &[(usize, TransformValue)],
+) -> [Vec<GeometryState>; 2] {
+    let s = cut(&scenario(file), steps);
+    let functions = PartitionSteps::load(oracle).expect("find the partition steps of the original");
+    let (_, original) = Runner::original(oracle)
+        .run_with(&s, |hook| {
+            let ids = id_map(hook, &s);
+            let g = hook.node(id).expect("the g node of the original");
+            // SAFETY: the system, its partitions, and the node are active during the hook.
+            unsafe {
+                for (k, value) in slots {
+                    GeometryCalls::write_slot(g, *k, value).expect("write a slot");
+                }
+                let lists = original_system_lists(hook.ds().cast(), |node| ids.get(&node.addr()).copied());
+                let index = lists
+                    .iter()
+                    .position(|l| l.resolved.contains(&id))
+                    .expect("a partition resolves the node");
+                let p = original_partitions(hook.ds().cast())[index];
+                let read = || original_geometry_state(g).expect("read the geometry of the original");
+                assert!(functions.prepare(p, 6, false), "prepare of the original");
+                let mut states = vec![read()];
+                let old = GeometryCalls::set_apply_state(g, 4);
+                assert_eq!(functions.compute_steps(p, false), [true; 3]);
+                states.push(read());
+                GeometryCalls::set_apply_state(g, old);
+                states
+            }
+        })
+        .expect("run the scenario on the original");
+    let (run, port) = PortRunner
+        .run_with(&s, |system| {
+            let g = port_g_node(system, id).expect("the g node of the port");
+            for (k, value) in slots {
+                system.g_nodes[g].geometry.slots.slots[*k] = to_core(value);
+            }
+            let p = system.partition_of(g);
+            assert!(system.prepare(p, 6, false), "prepare of the port");
+            let mut states = vec![port_geometry_state(system, g)];
+            let old = std::mem::replace(&mut system.globals.apply_state, ApplyState(4));
+            let done = [
+                system.reset_for_compute(p, false),
+                system.initialise_step_handlers(p, true),
+                system.compute_resolved(p, false, false, false),
+            ];
+            assert_eq!(done, [true; 3]);
+            states.push(port_geometry_state(system, g));
+            system.globals.apply_state = old;
+            states
+        })
+        .expect("run the scenario on the port");
+    let port = port.unwrap_or_else(|| panic!("the port stopped: {:?}", run.stop));
+    [original, port]
+}
+
+/// The steps of path B from `prepare` thru `compute_resolved` give the same transform state of line 3 on the two
+/// libraries. The probe starts after the second solve, with slots 0 and 1 as they were before that solve. Thus
+/// the last state is the state after the solve.
+#[test]
+fn the_steps_of_path_b_move_the_line_as_the_original() {
+    let Some(oracle) = acquire().expect("open the original library") else {
+        return;
+    };
+    let file = "r5_line_angle_distance";
+    let (before, _) = geometry_states(&oracle, file, 6, 3);
+    let (after, _) = geometry_states(&oracle, file, 7, 3);
+    let slots = [(0, before.slots[0]), (1, before.slots[1])];
+    let [original, port] = path_b_steps(&oracle, file, 7, 3, &slots);
+    for (name, (o, p)) in ["prepare", "compute_resolved"].iter().zip(original.iter().zip(&port)) {
+        eprintln!("after {name}: original\n{o}\n  port\n{p}");
+    }
+    assert_eq!(original, port, "the transform states of the steps");
+    assert_eq!(
+        original[1].slots[..2],
+        after.slots[..2],
+        "the steps give the slots 0 and 1 of the solve"
+    );
+}
+
+/// The transform state of line 3 at the `transform` callback of the incremental `re_evaluate` of the original is
+/// the state of the port after that step.
+#[test]
+fn the_state_at_the_output_of_the_incremental_re_evaluate() {
+    let Some(oracle) = acquire().expect("open the original library") else {
+        return;
+    };
+    let file = "r5_line_angle_distance";
+    let states = original_states_in_re_evaluate(&oracle, file, 6, 3);
+    let names: Vec<&str> = states.iter().map(|(name, _)| name.as_str()).collect();
+    eprintln!("the callbacks of the step: {names:?}");
+    let output = states
+        .iter()
+        .find_map(|(name, state)| (name == "transform").then_some(state))
+        .expect("the original sends the transform of line 3");
+    let (_, port) = geometry_states(&oracle, file, 7, 3);
+    assert_eq!(*output, port);
+}
 
 /// The probe of the second solve of each scenario of `LIST_ORDER_AFTER_EVALUATE`, and of the first solve of
 /// `r5b_point_defined`, gives the measured first differences of [`CASES`].

@@ -41,16 +41,20 @@ pub struct BondGeometry {
     pub value: GeometryValue,
     /// The five transform slots
     pub slots: TransformSlots,
+    /// The geometry is a `DCM2_copy_geometry`: a copy with its own transforms that reads the cached values of the
+    /// geometry of the node. Only its line direction is different, refer to [`Self::line_direction`].
+    pub copy: bool,
 }
 
 impl BondGeometry {
-    /// Make a geometry with identity transforms.
+    /// Make a geometry with identity transforms that is not a copy.
     #[must_use]
     pub fn new(kind: GeometryKind, value: GeometryValue) -> Self {
         Self {
             kind,
             value,
             slots: TransformSlots::default(),
+            copy: false,
         }
     }
 
@@ -157,6 +161,10 @@ impl BondGeometry {
     /// With `transformed` and a state other than 0, the rotation of the present state turns the cached direction.
     /// With `normalise`, `D3U_normalise` (0xb5f8e0) runs on the result.
     ///
+    /// A copy uses `DCM2_copy_geometry::line_direction` (0x5bcd40). It gets the direction of the geometry of the node
+    /// with `(false, true)`, thus the cached direction after `D3U_normalise`. Then it turns that direction with its
+    /// own transforms, as the line does. Last, it calls `D3U_normalise` again and ignores `normalise`.
+    ///
     /// # Panics
     ///
     /// If the geometry is not a line.
@@ -168,11 +176,11 @@ impl BondGeometry {
                 self.value
             );
         };
-        let mut d = direction;
+        let mut d = if self.copy { direction.normalised() } else { direction };
         if transformed && ctx.state.0 != 0 {
             d = self.apply_rotation_to(d, ctx);
         }
-        if normalise { d.normalised() } else { d }
+        if normalise || self.copy { d.normalised() } else { d }
     }
 
     /// The direction in the present view: slot 172, `direction(true, true)` (`DCM2_geometry::direction`, 0x5b0bd0).
