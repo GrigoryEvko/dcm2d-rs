@@ -11,11 +11,14 @@
 //! 0xac4da9) → `find_singular_tangent_row` → `collect_nodes`, which gives 0. `tangent_corresponds` (0x978040),
 //! `active_line_point_coi` (0x97bd20), and `find_nodes_in_subdiagram` (0x976200) do not run. The byte "use best
 //! code" (manager globals +19) is 0. In `c8_fillet` (step 56) `collect_nodes` continues into `tangent_corresponds`,
-//! and `make_singular_tangent_row` (0x976c60) makes a row: the port stops there with a named panic (task N.3, part o).
+//! and `make_singular_tangent_row` (0x976c60) makes a row (refer to [`super::singular_tangent_row`]).
 
 use dcm_frustum::app::Application;
 
+use super::singular_tangent_row::SingularRowState;
 use super::subdiagram::Subdiagram;
+use crate::branch;
+use crate::measure::geometries::gm_distance_to_point;
 use crate::model::arena::Id;
 use crate::model::kinds::{ConstraintKind, GeometryKind};
 use crate::model::list::nodes_of;
@@ -53,6 +56,10 @@ pub struct SingTangData {
     /// The bond of the TANGENT at the first curve (+64)
     pub tangent: Option<Id<Bond>>,
 }
+
+/// The types of g3 that `check_other_constraints` (0x976b80) accepts for a g2 of the types 3 to 6 and 18 to 21: the
+/// mask 0x3C107E (the types 1 to 6, 12, and 18 to 21)
+const OTHER_PARAMETRIC_MASK: u32 = 0x3C_107E;
 
 /// The constraint type of a symmetry star d node (`DCM2_dimension_type` 40)
 const SYMMETRY_STAR: ConstraintKind = ConstraintKind(40);
@@ -152,16 +159,20 @@ impl<F: Application> System<F> {
     }
 
     /// `check_singular_tangent_row` (0x97a920) of `d_node_diag_row` and `d_node_overdef_row` for the bond `h`:
-    /// [`Self::singular_tangent_row`] with no flagged d node. O(b²) in the bonds of the ends.
+    /// [`Self::singular_tangent_row`] with the d nodes of the second flag of `state`. For a row,
+    /// [`Self::make_singular_tangent_row`] (0x976c60) sets the second flag, the row goes into `state`, and the
+    /// result is `true`. O(b²) in the bonds of the ends.
     ///
     /// # Panics
     ///
-    /// For a row: `make_singular_tangent_row` (0x976c60) comes with task N.3 (part p). Also for the panics of
-    /// [`Self::singular_tangent_row`].
-    pub fn singular_tangent_check(&self, s: &Subdiagram, h: Id<Bond>) {
-        if self.singular_tangent_row(s, h, &[]).is_some() {
-            not_ported("make_singular_tangent_row", 0x97_6c60, "N.3 (part p)");
-        }
+    /// For the panics of [`Self::singular_tangent_row`] and [`Self::make_singular_tangent_row`].
+    pub fn singular_tangent_check(&self, s: &Subdiagram, h: Id<Bond>, state: &mut SingularRowState) -> bool {
+        let Some(data) = self.singular_tangent_row(s, h, &state.flagged) else {
+            return false;
+        };
+        let row = self.make_singular_tangent_row(s, &data, state);
+        state.made = Some(row);
+        true
     }
 
     /// `DCM2_subdiagram::check_singular_tangent_row(h, first, flag, flag)` (0x97a920) with `singular_tangent_row`
@@ -207,8 +218,9 @@ impl<F: Application> System<F> {
         None
     }
 
-    /// `DCM2_subdiagram::find_singular_tangent_row(h, first, flag, flag)` (0x9798a0) up to `make_singular_tangent_row`
-    /// (0x976c60): the sing tang data of a new row, or `None`. O(b²) in the bonds of the ends.
+    /// `DCM2_subdiagram::find_singular_tangent_row(h, first, flag, flag)` (0x9798a0) before its last call,
+    /// `make_singular_tangent_row` (0x976c60, [`Self::singular_tangent_check`] makes that call): the sing tang data of
+    /// a new row, or `None`. O(b²) in the bonds of the ends.
     ///
     /// 1. A d node with the second flag (`flagged`) gives `None`.
     /// 2. The data gets `h` at +8 and +48 for a COINCIDENT, or at +64 for the other types. [`Self::collect_nodes`]
@@ -320,7 +332,7 @@ impl<F: Application> System<F> {
             2 => 514,
             other => panic!(
                 "the type class of a geometry of the type {other} (collect_nodes, 0x9783b0) is not measured (task N.3, \
-                 part p)"
+                 part s)"
             ),
         };
         if !matches!((kind(a), kind(b)), (514, 514 | 1025) | (1025, 514)) {
@@ -381,7 +393,7 @@ impl<F: Application> System<F> {
         assert!(
             found.len() <= 1,
             "more than one mutual coincident (DCM2_pos_type_class::mutual_coincident, 0xb3d080): the order of the \
-             bond list of a type class is not measured (task N.3, part p)"
+             bond list of a type class is not measured (task N.3, part s)"
         );
         found.pop()
     }
@@ -434,7 +446,7 @@ impl<F: Application> System<F> {
             }
             assert!(
                 self.geometry(near).type_bit & SET_TYPE_BITS == 0,
-                "the parent of a g node in a set (collect_nodes, 0x9783b0) comes with task N.3 (part p)"
+                "the parent of a g node in a set (collect_nodes, 0x9783b0) comes with task N.3 (part s)"
             );
             for &ht in tangents.iter().rev() {
                 let g3 = self.far_end(ht);
@@ -486,7 +498,7 @@ impl<F: Application> System<F> {
     ///
     /// For a parametric g3 (the types 3 to 6 and 18 to 21, the p nodes), and for the three variants
     /// `tangent_corresponds_l_pa` (0x977a90), `tangent_corresponds_c_pa` (0x977ce0), and `tangent_corresponds_pa_pa`
-    /// (0x977830), which need the parametric curves (task N.3, part p).
+    /// (0x977830), which need the parametric curves (task N.3, part s).
     #[must_use]
     pub fn tangent_corresponds(&self, data: &SingTangData) -> bool {
         let [_, g2, g3] = data
@@ -495,9 +507,9 @@ impl<F: Application> System<F> {
         let (k2, k3) = (self.geometry(g2).kind.0, self.geometry(g3).kind.0);
         let parametric = |k: i32| matches!(k, 3..=6 | 18..=21);
         if parametric(k3) {
-            not_ported("the p nodes of tangent_corresponds", 0x97_8040, "N.3 (part p)");
+            not_ported("the p nodes of tangent_corresponds", 0x97_8040, "N.3 (part s)");
         }
-        let variant = |name: &str, address: u32| -> bool { not_ported(name, address, "N.3 (part p)") };
+        let variant = |name: &str, address: u32| -> bool { not_ported(name, address, "N.3 (part s)") };
         match k2 {
             1 => match k3 {
                 12 => true,
@@ -540,7 +552,7 @@ impl<F: Application> System<F> {
     /// # Panics
     ///
     /// For a node of the type 3 to 6 (the byte +376), for the panics of [`Self::find_identical`] and
-    /// [`Self::find_repeated_constraint`], and if `implied_in_subdiagram` (0xabaeb0) must decide (task N.3, part p).
+    /// [`Self::find_repeated_constraint`], and if `implied_in_subdiagram` (0xabaeb0) must decide (task N.3, part s).
     pub fn find_nodes_in_subdiagram(&self, s: &Subdiagram, data: &mut SingTangData) -> bool {
         let [g1, g2, g3] = data
             .g
@@ -553,9 +565,9 @@ impl<F: Application> System<F> {
             return false;
         };
         if [i2, i3].iter().any(|&g| (3..=6).contains(&self.geometry(g).kind.0)) {
-            not_ported("the byte +376 of find_nodes_in_subdiagram", 0x97_6200, "N.3 (part p)");
+            not_ported("the byte +376 of find_nodes_in_subdiagram", 0x97_6200, "N.3 (part s)");
         }
-        let implied = || -> Id<Bond> { not_ported("implied_in_subdiagram", 0xab_aeb0, "N.3 (part p)") };
+        let implied = || -> Id<Bond> { not_ported("implied_in_subdiagram", 0xab_aeb0, "N.3 (part s)") };
         let coincident = data.coincident.expect("the data has a COINCIDENT (+48)");
         let v20 = match self.find_repeated_constraint(coincident) {
             Some(r) => {
@@ -604,7 +616,7 @@ impl<F: Application> System<F> {
     /// # Panics
     ///
     /// For a record node of the identity class of a `g` with no record: `path_between` is not in the port (task
-    /// N.3, part p).
+    /// N.3, part s).
     #[must_use]
     pub fn find_identical(&self, s: &Subdiagram, g: Id<GNode>) -> Option<Id<GNode>> {
         if s.record_of(g).is_some() {
@@ -616,7 +628,7 @@ impl<F: Application> System<F> {
                 .chain(&s.fixed)
                 .any(|r| class > 0 && self.g_nodes[r.node].identity_class == class);
         if matched {
-            not_ported("path_between of find_identical", 0xaa_c9d0, "N.3 (part p)");
+            not_ported("path_between of find_identical", 0xaa_c9d0, "N.3 (part s)");
         }
         None
     }
@@ -628,7 +640,7 @@ impl<F: Application> System<F> {
     /// # Panics
     ///
     /// For a d node with a passive bond: the other tests of `acceptable_bond` and the search
-    /// `DCM2_repeated_constraint_finder::find` are not in the port (task N.3, part p).
+    /// `DCM2_repeated_constraint_finder::find` are not in the port (task N.3, part s).
     #[must_use]
     pub fn find_repeated_constraint(&self, h: Id<Bond>) -> Option<Id<Bond>> {
         let d = self.bonds[h].d_node;
@@ -640,7 +652,7 @@ impl<F: Application> System<F> {
             not_ported(
                 "acceptable_bond of a passive bond (find_repeated_constraint)",
                 0xaa_b5f0,
-                "N.3 (part p)",
+                "N.3 (part s)",
             );
         }
         Some(h)
@@ -653,7 +665,7 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For a TANGENT with an alias parametric end (the end tangents, task N.3, part p).
+    /// For a TANGENT with an alias parametric end (the end tangents, task N.3, part s).
     #[must_use]
     pub fn possible_end_tangent_row(&self, d: Id<DNode>) -> bool {
         if self.d_nodes[d].kind != ConstraintKind::TANGENT {
@@ -664,7 +676,7 @@ impl<F: Application> System<F> {
             not_ported(
                 "the alias parametric ends of possible_end_tangent_row",
                 0x45_7bb0,
-                "N.3 (part p)",
+                "N.3 (part s)",
             );
         }
         false
@@ -675,7 +687,7 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For a TANGENT between a line and a parametric of the types 4 to 6 (task N.3, part p).
+    /// For a TANGENT between a line and a parametric of the types 4 to 6 (task N.3, part s).
     #[must_use]
     pub fn zero_curvature_line_tangent(&self, d: Id<DNode>) -> bool {
         if self.d_nodes[d].kind != ConstraintKind::TANGENT {
@@ -692,7 +704,7 @@ impl<F: Application> System<F> {
             _ => return false,
         };
         if (4..=6).contains(&other) {
-            not_ported("zero_curvature_line_tangent of a parametric", 0xac_5db0, "N.3 (part p)");
+            not_ported("zero_curvature_line_tangent of a parametric", 0xac_5db0, "N.3 (part s)");
         }
         false
     }
@@ -700,20 +712,239 @@ impl<F: Application> System<F> {
     /// `DCM2_subdiagram::check_other_constraints(g1, g2, g3)` (0x976b80): `true` if no other constraint prevents
     /// the singular tangent row. O(n·b) in the records and the bonds.
     ///
-    /// A line g2 with a circle g3 (the types 2 and 12), and a circle g2 with a line g3, go to `check_line_circle`
-    /// (0x976510) with the line before the circle.
+    /// - A line g2: a circle g3 (the types 2 and 12) goes to [`Self::check_line_circle`]. The types 3 to 6 and 18 to
+    ///   21 give `true`, and the other types `false`.
+    /// - A circle g2: a line g3 goes to [`Self::check_line_circle`] with the line before the circle, and a circle g3
+    ///   to [`Self::check_circle_circle`]. The types 3 to 6 and 18 to 21 give `true`, and the other types `false`.
+    /// - A g2 of the types 3 to 6 and 18 to 21: the bit of the type of g3 in the mask 0x3C107E (the types 1 to 6,
+    ///   12, and 18 to 21).
+    /// - The other types of g2 give `false`.
     ///
     /// # Panics
     ///
-    /// For the other pairs of types, and for `check_line_circle` (task N.3, part p).
+    /// For the panics of [`Self::check_line_circle`] and [`Self::check_circle_circle`].
     #[must_use]
-    pub fn check_other_constraints(&self, _s: &Subdiagram, g1: Id<GNode>, g2: Id<GNode>, g3: Id<GNode>) -> bool {
-        let _ = g1;
+    pub fn check_other_constraints(&self, s: &Subdiagram, g1: Id<GNode>, g2: Id<GNode>, g3: Id<GNode>) -> bool {
         let (k2, k3) = (self.geometry(g2).kind.0, self.geometry(g3).kind.0);
-        match (k2, k3) {
-            (1, 2 | 12) | (2 | 12, 1) => not_ported("check_line_circle", 0x97_6510, "N.3 (part p)"),
-            _ => not_ported("check_other_constraints of these types", 0x97_6b80, "N.3 (part p)"),
+        let parametric = |k: i32| matches!(k, 3..=6 | 18..=21);
+        match k2 {
+            1 => match k3 {
+                2 | 12 => self.check_line_circle(s, g1, g2, g3),
+                _ => parametric(k3),
+            },
+            2 | 12 => match k3 {
+                1 => self.check_line_circle(s, g1, g3, g2),
+                2 | 12 => self.check_circle_circle(g1, g2, g3),
+                _ => parametric(k3),
+            },
+            _ if parametric(k2) => u32::try_from(k3).is_ok_and(|k| k <= 21 && (OTHER_PARAMETRIC_MASK >> k) & 1 != 0),
+            _ => false,
         }
+    }
+
+    /// `DCM2_subdiagram::collect_coincidents_onto(g, stack)` (0xaac620): the COINCIDENT bonds of the records that
+    /// are concentric with `g` (`DCM2_g_node::concentric`, 0x48d0f0). The result is in the order of the pushes, thus the top of the
+    /// stack of the original is the end. O(n·b) in the records and their bonds.
+    ///
+    /// The walk goes along the fixed neighbours from the last to the first, then along the members from the first.
+    /// Each bond of the list of a concentric record, also a passive bond, with a COINCIDENT d node goes onto the
+    /// stack if the record is a point, or if the record is a circle (the types 2 and 12) and
+    /// [`Self::to_circle_centre`] gives `true`.
+    ///
+    /// # Panics
+    ///
+    /// For the panics of [`Self::to_circle_centre`].
+    #[must_use]
+    pub fn collect_coincidents_onto(&self, s: &Subdiagram, g: Id<GNode>) -> Vec<Id<Bond>> {
+        let mut stack = Vec::new();
+        for r in s.fixed.iter().rev().chain(&s.g) {
+            let x = r.node;
+            if !self.concentric(x, g) {
+                continue;
+            }
+            let kind = self.geometry(x).kind.0;
+            for h in nodes_of(&self.bonds, &self.bond_lists, self.g_nodes[x].bonds) {
+                if self.d_nodes[self.bonds[h].d_node].kind != ConstraintKind::COINCIDENT {
+                    continue;
+                }
+                let push = match kind {
+                    0 => true,
+                    2 | 12 => self.to_circle_centre(h),
+                    _ => false,
+                };
+                if push {
+                    stack.push(h);
+                }
+            }
+        }
+        stack
+    }
+
+    /// `DCM2_g_node_util::fixed_radius(g, &r)` (0x6057f0): the radius of the first active radius bond (g node
+    /// +176, the count at its +16) whose r node is not a system r node (slot 129, `DCM2_r_node::system`). The value
+    /// is slot 95 of the r node (`DCM2_r_node::solved_value`). O(r) in the radius bonds.
+    #[must_use]
+    pub fn fixed_radius(&self, g: Id<GNode>) -> Option<f64> {
+        let node = &self.g_nodes[g];
+        let list = node.radius_bonds?;
+        let active = usize::try_from(node.radius_bond_counts.0[0]).unwrap_or(0);
+        nodes_of(&self.radius_bonds, &self.radius_bond_lists, list)
+            .into_iter()
+            .take(active)
+            .map(|hr| self.radius_bonds[hr].r_node)
+            .find(|&r| !self.r_node_system(r))
+            .map(|r| self.r_solved_value(r))
+    }
+
+    /// `DCM2_subdiagram::check_line_circle(point, line, circle)` (0x976510): `false` if other constraints fix the
+    /// tangent of the line and the circle at the point. O(n·b) in the records and the bonds.
+    ///
+    /// 1. A is [`Self::collect_coincidents_onto`] of the point, and B of the line. For each bond of B from its top:
+    ///    if its far node x is a line perpendicular to the circle (`DCM2_g_node::perpendicular`) and A is not empty, a
+    ///    bond of A whose far node has the identity class (+144, more than 0) of x gives `false`.
+    /// 2. The walk of the fixed neighbours (+80, +88): a point of the identity class of the point, and a circle (the
+    ///    types 2 and 12) of the identity class of the circle, set two flags. Each other angular node
+    ///    ([`Self::an_angular_geometry`]) that is parallel ([`Self::g_parallel`]) or perpendicular to the line sets a
+    ///    third flag. The three flags give `false`.
+    /// 3. The point and the line must have fixed sets ([`Self::fixed_set_node`]), the circle a fixed radius
+    ///    ([`Self::fixed_radius`]), and the subdiagram v records. Else the result is `true`.
+    /// 4. For each v record of a TANGENT with an end of the identity class of the circle: if the other end is a line
+    ///    perpendicular to the line with a fixed set F, d is `DCM2_gm_distance_to_point` of the fixed point to F. If
+    ///    the linear resolution is more than `||d| − r|` (`comisd` with `jbe`), the result is `false`.
+    ///
+    /// `gdb` on `c8_fillet` (step 56) measured the calls 1 and 2: A has two bonds, and B is empty. The walk gives the
+    /// angular node 2 (not parallel, perpendicular) and the line 1 (parallel), but no circle. The TANGENT 11 gives
+    /// d = 0.79939267290052651, and the result is `true`.
+    ///
+    /// # Panics
+    ///
+    /// For the panics of [`Self::collect_coincidents_onto`].
+    #[must_use]
+    pub fn check_line_circle(&self, s: &Subdiagram, point: Id<GNode>, line: Id<GNode>, circle: Id<GNode>) -> bool {
+        let onto_point = self.collect_coincidents_onto(s, point);
+        let onto_line = self.collect_coincidents_onto(s, line);
+        let class = |g: Id<GNode>| self.g_nodes[g].identity_class;
+        for &h in onto_line.iter().rev() {
+            let x = self.far_end(h);
+            if !self.perpendicular(x, circle) || self.geometry(x).kind != GeometryKind::LINE || onto_point.is_empty() {
+                continue;
+            }
+            let same = |hp: &Id<Bond>| {
+                let c = class(self.far_end(*hp));
+                c > 0 && class(x) == c
+            };
+            if onto_point.iter().rev().any(same) {
+                return false;
+            }
+        }
+        if !s.fixed.is_empty() && self.fixed_neighbours_fix_the_tangent(s, point, line, circle) {
+            return false;
+        }
+        let (Some(fixed_point), Some(_)) = (self.fixed_set_node(point, None), self.fixed_set_node(line, None)) else {
+            return true;
+        };
+        let Some(radius) = self.fixed_radius(circle) else {
+            return true;
+        };
+        let view = self.bond_globals().view;
+        let linear = self.globals.resolutions.linear;
+        for v in &s.v {
+            let VNode::D(d) = v.node else {
+                continue;
+            };
+            if self.d_nodes[d].kind != ConstraintKind::TANGENT {
+                continue;
+            }
+            let first = self.d_nodes[d].bonds[0];
+            let (a, b) = (self.bonds[first].g_node, self.far_end(first));
+            let at_circle = |g: Id<GNode>| class(g) > 0 && class(g) == class(circle);
+            let other = if at_circle(a) {
+                b
+            } else if at_circle(b) {
+                a
+            } else {
+                continue;
+            };
+            if self.geometry(other).kind != GeometryKind::LINE || !self.perpendicular(other, line) {
+                continue;
+            }
+            let Some(fixed_line) = self.fixed_set_node(other, None) else {
+                continue;
+            };
+            let p = self.bond_geometry(fixed_point).value(&view);
+            let distance = gm_distance_to_point(p, &self.bond_geometry(fixed_line), &view);
+            let off = (distance.abs() - radius).abs();
+            if !branch::jbe(linear, off) {
+                return false;
+            }
+        }
+        true
+    }
+
+    /// The walk of the fixed neighbours of [`Self::check_line_circle`] (0x976510, decompiled lines 64 to 122):
+    /// `true` if the walk finds a point of the identity class of `point`, a circle of the identity class of
+    /// `circle`, and an angular node parallel or perpendicular to `line`. O(n) in the fixed neighbours.
+    fn fixed_neighbours_fix_the_tangent(
+        &self,
+        s: &Subdiagram,
+        point: Id<GNode>,
+        line: Id<GNode>,
+        circle: Id<GNode>,
+    ) -> bool {
+        let class = |g: Id<GNode>| self.g_nodes[g].identity_class;
+        let same = |x: Id<GNode>, g: Id<GNode>| class(x) > 0 && class(x) == class(g);
+        let (mut angular, mut circle_found, mut point_found) = (false, false, false);
+        for r in &s.fixed {
+            let x = r.node;
+            match self.geometry(x).kind.0 {
+                0 if same(x, point) => {
+                    point_found = true;
+                    continue;
+                }
+                2 | 12 if same(x, circle) => {
+                    circle_found = true;
+                    continue;
+                }
+                _ => {}
+            }
+            if self.an_angular_geometry(x) && (self.g_parallel(x, line) || self.perpendicular(x, line)) {
+                angular = true;
+            }
+        }
+        circle_found && point_found && angular
+    }
+
+    /// `DCM2_subdiagram::check_circle_circle(point, c2, c3)` (0x976990): `false` if a line with a COINCIDENT to the
+    /// point has two COINCIDENTs onto the centres of the two circles. O(b²) in the bonds.
+    ///
+    /// For each active COINCIDENT bond of the point (`DCM2_g_node::store_all_active`, 0x5ea880) with
+    /// a line at its far end, the walk of all the COINCIDENT bonds of the line ([`Self::store_all_bonds_of_kind`])
+    /// asks `DCM2_g_node::concentric` of each far node with `c2`, else with `c3`. The two answers give `false`.
+    #[must_use]
+    pub fn check_circle_circle(&self, point: Id<GNode>, c2: Id<GNode>, c3: Id<GNode>) -> bool {
+        let mut active = Vec::new();
+        self.store_active_bonds_of_kind(point, ConstraintKind::COINCIDENT, None, &mut active);
+        for &h in active.iter().rev() {
+            let line = self.far_end(h);
+            if self.geometry(line).kind != GeometryKind::LINE {
+                continue;
+            }
+            let mut all = Vec::new();
+            self.store_all_bonds_of_kind(line, ConstraintKind::COINCIDENT, None, &mut all);
+            let (mut on_c2, mut on_c3) = (false, false);
+            for &x in all.iter().rev() {
+                let y = self.far_end(x);
+                if self.concentric(y, c2) {
+                    on_c2 = true;
+                } else if self.concentric(y, c3) {
+                    on_c3 = true;
+                }
+            }
+            if on_c2 && on_c3 {
+                return false;
+            }
+        }
+        true
     }
 }
 
@@ -827,6 +1058,7 @@ mod tests {
             (15, DType::Coincident, 5, 3),
         ];
         app.dimensions.extend(dims.iter().map(|&(a, t, _, _)| (a, (t, 0.0))));
+        app.dimensions.insert(16, (DType::Radius, 0.45));
         let mut s = System::new(app, 1.0e-8, 1000.0);
         let g: Vec<Id<GNode>> = (1..=5)
             .map(|a| s.add_g(AppPtr::from_addr(a)).expect("a geometry"))
@@ -866,7 +1098,8 @@ mod tests {
     #[should_panic(expected = "active_line_point_coi of collect_nodes (0x97bd20)")]
     fn an_active_tangent_to_a_line_stops_at_active_line_point_coi() {
         let (s, [p, ..], d) = point_on_circle(true, false);
-        s.singular_tangent_check(&Subdiagram::new(p, false), s.d_nodes[d[0]].bonds[0]);
+        let mut state = SingularRowState::default();
+        s.singular_tangent_check(&Subdiagram::new(p, false), s.d_nodes[d[0]].bonds[0], &mut state);
     }
 
     #[test]
@@ -899,11 +1132,181 @@ mod tests {
         assert!(!s.zero_curvature_line_tangent(d[3]));
     }
 
+    /// The subdiagram of the calls 1 and 2 of `process_for_resolve` in `c8_fillet` (step 56), as `gdb` measured it:
+    /// the fixed neighbours line 2, line 1, and point 4, the member circle 3, and four v records. The two lines and
+    /// the point are fixed, the lines are perpendicular, the point is concentric with itself, and the circle has the
+    /// radius 0.45.
+    fn fillet_call_1() -> Fillet {
+        let (mut s, mut sub, g, d) = fillet();
+        let [l1, l2, c3, p4, _] = g;
+        for x in [l1, l2, p4] {
+            s.fix(x);
+        }
+        s.g_nodes[l1].classes[0] = 1;
+        s.g_nodes[l2].classes[0] = -1;
+        s.g_nodes[p4].classes[1] = 4;
+        s.add_r(AppPtr::from_addr(16), c3).expect("a radius");
+        sub.g = vec![NumericG::new(c3)];
+        sub.fixed = [l2, l1, p4].map(NumericG::new).to_vec();
+        sub.v = [d[1], d[0], d[3], d[2]].map(|x| NumericV::new(VNode::D(x))).to_vec();
+        (s, sub, g, d)
+    }
+
     #[test]
-    #[should_panic(expected = "check_line_circle (0x976510)")]
-    fn the_fillet_corner_stops_at_check_line_circle() {
-        let (s, sub, _, d) = fillet();
-        s.singular_tangent_check(&sub, s.d_nodes[d[3]].bonds[0]);
+    fn check_line_circle_of_the_calls_1_and_2_gives_true() {
+        let (mut s, sub, [l1, l2, c3, p4, _], _) = fillet_call_1();
+        assert_eq!(s.collect_coincidents_onto(&sub, p4).len(), 2);
+        assert!(s.collect_coincidents_onto(&sub, l1).is_empty());
+        assert!(!s.fixed_neighbours_fix_the_tangent(&sub, p4, l1, c3));
+        assert_eq!(s.fixed_set_node(p4, None), Some(p4));
+        assert_eq!(s.fixed_radius(c3), Some(0.45));
+        // The TANGENT 11 gives the distance |3.5 − 4| of the point 4 to the line 2, which is not the radius.
+        let view = s.bond_globals().view;
+        let p = s.bond_geometry(p4).value(&view);
+        assert_eq!(gm_distance_to_point(p, &s.bond_geometry(l2), &view), 0.5);
+        assert!(s.check_line_circle(&sub, p4, l1, c3));
+        assert!(s.check_other_constraints(&sub, p4, c3, l1));
+        assert!(s.check_other_constraints(&sub, p4, l1, c3));
+        // A radius that is the distance gives `false`.
+        let r = s.g_nodes[c3].radius_bonds.expect("a radius bond");
+        let first = nodes_of(&s.radius_bonds, &s.radius_bond_lists, r)[0];
+        let n = s.radius_bonds[first].r_node;
+        s.r_nodes[n].data.set_value(0.5);
+        assert!(!s.check_line_circle(&sub, p4, l1, c3));
+    }
+
+    #[test]
+    fn the_fillet_corner_of_the_calls_1_and_2_makes_a_row() {
+        let (s, sub, [_, _, c3, p4, _], d) = fillet_call_1();
+        let mut state = SingularRowState::default();
+        assert!(s.singular_tangent_check(&sub, s.d_nodes[d[3]].bonds[0], &mut state));
+        // The second flag goes onto the two COINCIDENTs, thus the COINCIDENT 12 gives no search.
+        assert_eq!(state.flagged, [d[3], d[2]]);
+        let made = state.made.take().expect("a row");
+        assert_eq!(made.g[..2], [p4, c3]);
+        assert!(made.in_configuration.get() && !made.safe.get());
+        assert!(!s.singular_tangent_check(&sub, s.d_nodes[d[2]].bonds[0], &mut state));
+        assert!(state.made.is_none());
+        // The row attaches to the v record of the COINCIDENT 13 (+48), with one row number.
+        let row = s.singular_matrix_row(&sub, made, 2);
+        assert_eq!((row.v, row.d, row.numbers.clone()), (2, VNode::D(d[3]), vec![2]));
+        let reader = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| row.d_node("the test")));
+        assert!(reader.is_err());
+    }
+
+    /// The slots of the row of the fillet corner: the residual, the solved test, the checks before and after an
+    /// iteration, and the iq of the diagnostic mode.
+    #[test]
+    fn the_row_of_the_fillet_corner_writes_its_residual_and_its_tests() {
+        use crate::numeric::singular_tangent_row::singular_tangent_residual;
+        use d3u::geom::Vec2;
+        let (s, mut sub, _, d) = fillet_call_1();
+        let mut state = SingularRowState::default();
+        assert!(s.singular_tangent_check(&sub, s.d_nodes[d[3]].bonds[0], &mut state));
+        let row = s.singular_matrix_row(&sub, state.made.take().expect("a row"), 0);
+        let st = row.singular.as_ref().expect("a singular tangent row");
+        sub.scales.scales[0] = 0.25;
+        let mut r = vec![0.0];
+        s.write_singular_residual(&sub, &row, &mut r);
+        let relative = s.globals.resolutions.relative;
+        let (p, c, dir) = (Vec2::new(3.5, 0.05), Vec2::new(3.4, 0.6), Vec2::new(1.0, 0.0));
+        let (expected, error) = singular_tangent_residual(p, c, dir, relative, 0.25);
+        assert_eq!((r[0], st.error()), (expected, error));
+        // The error and tol2 decide, not tol1.
+        assert!(s.singular_row_solved(&sub, &row, &r, 0.0, 1.0));
+        assert!(!s.singular_row_solved(&sub, &row, &r, 1.0, 0.0));
+        // With the safe equation, tol1 decides.
+        sub.flag_373 = true;
+        st.safe.set(true);
+        assert!(s.use_safe_equation(&sub, st));
+        assert!(s.singular_row_solved(&sub, &row, &r, 1.0, 0.0));
+        st.safe.set(false);
+        // The point is near the line and far from the far side of the circle: no change to the safe equation.
+        let root = crate::measure::roots::CircleRoot(s.d_nodes[d[3]].circle_roots[1]).is_minimum_distance();
+        assert_eq!(s.safe_equations_possible(st), i32::from(root));
+        assert!(!s.singular_pre_iteration_check(&sub, &row));
+        sub.flag_373 = false;
+        assert!(!s.singular_pre_iteration_check(&sub, &row));
+        assert!(!s.singular_post_iteration_check(&row));
+        st.in_configuration.set(false);
+        assert!(s.singular_post_iteration_check(&row) && st.in_configuration.get());
+        // The diagnostic mode gives the iq to the v record of the COINCIDENT 13.
+        s.store_singular_iq(&mut sub, st);
+        assert!(sub.v.iter().all(|v| v.singular_iq.is_none()));
+        sub.diagnostic = true;
+        s.store_singular_iq(&mut sub, st);
+        assert_eq!(sub.v[2].singular_iq, Some([d[3], d[2], d[0]]));
+    }
+
+    /// The two orders of the curves: the COINCIDENT 13 gives the circle before the line, and the COINCIDENT 12 the
+    /// line before the circle. In the two rows, the derivatives of each node go to the columns of that node.
+    #[test]
+    fn the_derivatives_of_the_two_orders_go_to_the_columns_of_their_nodes() {
+        use crate::numeric::singular_tangent_row::singular_tangent_derivatives;
+        use d3u::geom::Vec2;
+        use dcm_matrix::Matrix;
+        let (s, mut sub, [l1, _, c3, p4, _], d) = fillet_call_1();
+        sub.scales.scales[0] = 0.25;
+        for r in sub.g.iter_mut().chain(sub.fixed.iter_mut()) {
+            let k = s.n_freedoms(r.node);
+            let base = [(p4, 0), (l1, 2), (c3, 4)]
+                .iter()
+                .find(|x| x.0 == r.node)
+                .map_or(-1, |x| x.1);
+            r.columns = (0..k)
+                .map(|c| base + i32::try_from(c).expect("a small count"))
+                .collect();
+            r.fixed = vec![i32::from(base < 0); k];
+        }
+        let record = |g| sub.g.iter().chain(&sub.fixed).find(|r| r.node == g).expect("a record");
+        let [np, nl, nc] = [p4, l1, c3].map(|g| s.numeric_geometry(record(g)));
+        let (p, c, dir) = (Vec2::new(3.5, 0.05), Vec2::new(3.4, 0.6), Vec2::new(1.0, 0.0));
+        let r = &s.globals.resolutions;
+        let [dp, dl, dc] =
+            singular_tangent_derivatives(p, c, dir, [&np, &nl, &nc], r.linear, r.angular, r.relative, 0.25);
+        for (coincident, g2) in [(d[3], c3), (d[2], l1)] {
+            let mut state = SingularRowState::default();
+            assert!(s.singular_tangent_check(&sub, s.d_nodes[coincident].bonds[0], &mut state));
+            let row = s.singular_matrix_row(&sub, state.made.take().expect("a row"), 0);
+            assert_eq!(row.singular.as_ref().expect("a singular tangent row").g[1], g2);
+            let mut j = Matrix::zeros(1, 7);
+            let mut limits = vec![f64::MAX; 7];
+            s.write_singular_derivative(&sub, &row, &mut j, &mut limits);
+            let got: Vec<f64> = (0..7).map(|k| j.get(0, k).expect("in J")).collect();
+            let expected = [
+                dp.values[0],
+                dp.values[1],
+                dl.values[0],
+                dl.values[1],
+                dc.values[0],
+                dc.values[1],
+                0.0,
+            ];
+            assert_eq!(got, expected);
+        }
+    }
+
+    #[test]
+    fn check_line_circle_finds_the_fixed_point_and_circle_and_an_angular_neighbour() {
+        let (mut s, mut sub, [l1, _, c3, p4, _], _) = fillet_call_1();
+        // A fixed circle of the identity class of the circle 3 completes the three flags of the walk.
+        sub.fixed.push(NumericG::new(c3));
+        assert!(s.fixed_neighbours_fix_the_tangent(&sub, p4, l1, c3));
+        assert!(!s.check_line_circle(&sub, p4, l1, c3));
+        // With no angular neighbour, the walk does not decide.
+        s.g_nodes[l1].classes[0] = 0;
+        assert!(!s.fixed_neighbours_fix_the_tangent(&sub, p4, l1, c3));
+    }
+
+    #[test]
+    fn check_other_constraints_reads_the_table_of_the_types() {
+        let (s, sub, [l1, l2, c3, p4, _], _) = fillet();
+        assert!(!s.check_other_constraints(&sub, p4, l1, l2));
+        assert!(!s.check_other_constraints(&sub, p4, c3, p4));
+        assert!(!s.check_other_constraints(&sub, p4, p4, c3));
+        // Two circles: no line with a COINCIDENT to the point has two COINCIDENTs onto the circles.
+        assert!(s.check_circle_circle(p4, c3, c3));
+        assert!(s.check_other_constraints(&sub, p4, c3, c3));
     }
 
     #[test]

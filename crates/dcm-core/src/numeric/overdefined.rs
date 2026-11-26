@@ -128,6 +128,10 @@ impl<F: Application> System<F> {
             self.pp_on_l_set_overdefined(pp);
             return;
         }
+        assert!(
+            row.singular.is_none(),
+            "DCM2_singular_tangent_row::set_overdefined (0x6d20a0) comes with task N.3 (part s)"
+        );
         let VNode::D(d) = row.d else {
             self.set_v_node_status(row.d, OVER_DEFINED);
             return;

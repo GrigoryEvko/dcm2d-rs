@@ -324,9 +324,11 @@ impl<F: Application> System<F> {
         for r in &s.g {
             self.reset_geometry_transform(r.node);
         }
-        // Slot 368 of a radius row (0xde9250) is an empty function.
+        // Slot 368 of a radius row (0xde9250) and of a singular tangent row (0xdea860) is an empty function.
         for row in s.rows.iter().rev() {
-            if let VNode::D(d) = row.d {
+            if let VNode::D(d) = row.d
+                && row.singular.is_none()
+            {
                 self.d_dynamic_root_update(d);
             }
         }

@@ -32,6 +32,7 @@ use d3u::geom::Vec2;
 use dcm_frustum::app::Application;
 
 use super::children::Record;
+use super::singular_tangent_row::{SingularRowState, SingularTangentRow};
 use super::subdiagram::{NumericG, NumericV, Subdiagram};
 use crate::measure::residual::effective_type;
 use crate::model::arena::Id;
@@ -73,6 +74,9 @@ pub struct MatrixRow {
     pub numbers: Vec<i32>,
     /// The fields of a `DCM2_pp_on_l_row` (vtable 0xdeab20), or `None` for the other classes
     pub pp_on_l: Option<super::pp_on_l::PpOnL>,
+    /// The fields of a `DCM2_singular_tangent_row` (vtable 0xdea860), or `None` for the other rows. The row has no
+    /// d node of its own (slot 656 gives null). `d` and `v` give the v record that the row attaches to.
+    pub singular: Option<SingularTangentRow>,
 }
 
 impl MatrixRow {
@@ -98,6 +102,7 @@ impl MatrixRow {
             d: v.node,
             numbers,
             pp_on_l: None,
+            singular: None,
         }
     }
 
@@ -105,9 +110,14 @@ impl MatrixRow {
     ///
     /// # Panics
     ///
-    /// For a radius row. `reader` names the function of the original that reads the row, with its address.
+    /// For a radius row and for a singular tangent row. `reader` names the function of the original that reads the
+    /// row, with its address.
     #[must_use]
     pub fn d_node(&self, reader: &str) -> Id<DNode> {
+        assert!(
+            self.singular.is_none(),
+            "{reader} of a singular tangent row (vtable 0xdea860) comes with task N.3 (part s)"
+        );
         match self.d {
             VNode::D(d) => d,
             VNode::R(_) => panic!("{reader} of a radius row (vtable 0xde9250) comes with task N.3"),
@@ -760,7 +770,10 @@ impl<F: Application> System<F> {
     ///
     /// A d node record (slot 24) is not an e node (slot 32), and no record is a duplicate (+48). With +374 set,
     /// `d_node_overdef_row` (0xac5090) makes the row, else `d_node_diag_row` (0xac4b50). The two give the number of
-    /// rows k of a `DCM2_dimension_row`, or no row. An r node record (slot 56) that is not a hub node gets a
+    /// rows k of a `DCM2_dimension_row`, or no row. For a COINCIDENT or a TANGENT, `check_singular_tangent_row` can
+    /// make a singular tangent row in place of the dimension row ([`SingularRowState`]). That row gets the next row
+    /// number with no `set_nrows`, and it attaches to its own v record ([`Self::singular_matrix_row`]). The second
+    /// flag of the singular tangent rows stays for the full loop. An r node record (slot 56) that is not a hub node gets a
     /// `DCM2_radius_row` (0x6da440, vtable 0xde9250) with k = 1, unless its type (+236) is 61 (a scale factor row).
     /// The constructor of the matrix row (0x6da2b0) calls `set_nrows(k)` of the record. The steps after the rows
     /// change nothing in the slice: `recalculate_scales` (0x75a400), the flags of the rows, `verify_row_numbers`
@@ -779,6 +792,7 @@ impl<F: Application> System<F> {
     /// For a scale factor row, and for the panics of the row tests.
     fn make_rows(&mut self, s: &mut Subdiagram, compute: bool) {
         s.rows.clear();
+        let mut state = SingularRowState::default();
         for j in 0..s.v.len() {
             if !required(&s.v[j]) {
                 continue;
@@ -794,10 +808,17 @@ impl<F: Application> System<F> {
                     );
                     Some(1)
                 }
-                VNode::D(d) if compute => self.d_node_compute_row(s, d),
-                VNode::D(d) if s.params_374 => self.d_node_overdef_row(s, d),
-                VNode::D(d) => self.d_node_diag_row(s, d),
+                VNode::D(d) if compute => self.d_node_compute_row(s, d, &mut state),
+                VNode::D(d) if s.params_374 => self.d_node_overdef_row(s, d, &mut state),
+                VNode::D(d) => self.d_node_diag_row(s, d, &mut state),
             };
+            if let Some(made) = state.made.take() {
+                let row = self.singular_matrix_row(s, made, s.m);
+                self.store_singular_iq(s, row.singular.as_ref().expect("a singular tangent row"));
+                s.m += row.n_active_rows();
+                s.rows.push(row);
+                continue;
+            }
             let Some(k) = k else { continue };
             // Case 0 of `d_node_row` (0xab1720): `pp_on_l_row` (0x85e260) before the row.
             let pp_on_l = match s.v[j].node {
@@ -830,7 +851,7 @@ impl<F: Application> System<F> {
     ///
     /// For PERPENDICULAR (`make_angle_constraint_row`), for the set and parametric rows, and for the panics of the
     /// steps.
-    fn d_node_diag_row(&self, s: &Subdiagram, d: Id<DNode>) -> Option<usize> {
+    fn d_node_diag_row(&self, s: &Subdiagram, d: Id<DNode>, state: &mut SingularRowState) -> Option<usize> {
         let [g1, g2] = self.d_ends(d);
         let kind = self.d_nodes[d].kind.0;
         let circle = |g: Id<GNode>| matches!(self.geometry(g).kind.0, 2 | 12);
@@ -846,7 +867,9 @@ impl<F: Application> System<F> {
                 self.allocate_equivalence_bond(s, d)
             }
             7 => {
-                self.tangent_row_tests(s, d);
+                if self.tangent_row_tests(s, d, state) {
+                    return Some(1);
+                }
                 assert!(
                     !circle(g1) || self.geometry(s.record(self.use_numericg(s, g1)).node).kind.0 != 7,
                     "check_scalable_set_tangent_row (0x97b860) of a scalable set is not in the slice"
@@ -855,22 +878,22 @@ impl<F: Application> System<F> {
             }
             12 if circle(g1) && circle(g2) => None,
             44 | 45 => None,
-            _ => self.d_node_overdef_row(s, d),
+            _ => self.d_node_overdef_row(s, d, state),
         }
     }
 
     /// The tests of a tangent in `d_node_diag_row` (0xac4b50) and `d_node_overdef_row` (0xac5090) before
     /// `check_singular_tangent_row`: +376 is clear, the two ends are not sets, and `angular_tangent_required`
     /// (0xaaad80) is false, because no end is a regenerated parametric (the types 4 to 6). Then
-    /// [`Self::check_singular_tangent_row`]. O(1).
-    fn tangent_row_tests(&self, s: &Subdiagram, d: Id<DNode>) {
+    /// [`Self::check_singular_tangent_row`]. The result is `true` if a singular tangent row goes into `state`. O(1).
+    fn tangent_row_tests(&self, s: &Subdiagram, d: Id<DNode>, state: &mut SingularRowState) -> bool {
         let ends = self.d_ends(d);
         assert!(
             ends.iter()
                 .all(|&g| self.geometry(g).type_bit & SET_TYPE_BITS == 0 && !(4..=6).contains(&self.geometry(g).kind.0)),
             "the set and parametric tangent rows (0xac4b50, 0xac5090) are not in the slice"
         );
-        self.check_singular_tangent_row(s, d);
+        self.check_singular_tangent_row(s, d, state)
     }
 
     /// `DCM2_subdiagram::check_singular_tangent_row(h, first, flag, flag)` (0x97a920) for a tangent with its first
@@ -881,8 +904,8 @@ impl<F: Application> System<F> {
     /// # Panics
     ///
     /// For the panics of [`Self::singular_tangent_check`].
-    fn check_singular_tangent_row(&self, s: &Subdiagram, d: Id<DNode>) {
-        self.singular_tangent_check(s, self.d_nodes[d].bonds[0]);
+    fn check_singular_tangent_row(&self, s: &Subdiagram, d: Id<DNode>, state: &mut SingularRowState) -> bool {
+        self.singular_tangent_check(s, self.d_nodes[d].bonds[0], state)
     }
 
     /// `DCM2_subdiagram::d_node_row(d, first, flag, flag)` (0xab1720) for the slice: the number of rows of a
@@ -950,12 +973,12 @@ impl<F: Application> System<F> {
     ///
     /// For a circle end (the compute rows of a circle are not in the slice), and for the panics of
     /// [`Self::d_node_overdef_row`].
-    fn d_node_compute_row(&self, s: &Subdiagram, d: Id<DNode>) -> Option<usize> {
+    fn d_node_compute_row(&self, s: &Subdiagram, d: Id<DNode>, state: &mut SingularRowState) -> Option<usize> {
         assert!(
             self.d_ends(d).iter().all(|&g| self.geometry(g).kind.0 <= 1),
             "d_node_compute_row (0xac5630) of a circle comes with task N.3"
         );
-        self.d_node_overdef_row(s, d)
+        self.d_node_overdef_row(s, d, state)
     }
 
     /// `DCM2_subdiagram::d_node_overdef_row(d, first, flag, flag)` (0xac5090) for the slice: the number of rows of
@@ -973,7 +996,7 @@ impl<F: Application> System<F> {
     ///
     /// For the other types, for the bits 1 and 4 of +296, for the panics of [`Self::check_zero_pp_dist_row`], and for
     /// a d node with one record at its two ends.
-    fn d_node_overdef_row(&self, s: &Subdiagram, d: Id<DNode>) -> Option<usize> {
+    fn d_node_overdef_row(&self, s: &Subdiagram, d: Id<DNode>, state: &mut SingularRowState) -> Option<usize> {
         let node = &self.d_nodes[d];
         let [g1, g2] = self.d_ends(d);
         assert!(
@@ -982,7 +1005,9 @@ impl<F: Application> System<F> {
         );
         let kind = node.kind;
         if kind.0 == 7 {
-            self.tangent_row_tests(s, d);
+            if self.tangent_row_tests(s, d, state) {
+                return Some(1);
+            }
             return Some(self.d_node_row(d));
         }
         assert!(
@@ -1008,8 +1033,10 @@ impl<F: Application> System<F> {
             } else {
                 None
             };
-            if let Some(h) = h {
-                self.singular_tangent_check(s, h);
+            if let Some(h) = h
+                && self.singular_tangent_check(s, h, state)
+            {
+                return Some(1);
             }
         }
         assert!(
@@ -1389,9 +1416,11 @@ mod tests {
     #[test]
     fn a_zero_distance_to_a_line_gets_the_dimension_row() {
         let (mut s, sub, _, d) = prepared();
-        assert_eq!(s.d_node_overdef_row(&sub, d[2]), Some(1));
+        let mut state = SingularRowState::default();
+        assert_eq!(s.d_node_overdef_row(&sub, d[2], &mut state), Some(1));
         s.d_nodes[d[2]].data.value = 0.0;
-        assert_eq!(s.d_node_overdef_row(&sub, d[2]), Some(1));
+        assert_eq!(s.d_node_overdef_row(&sub, d[2], &mut state), Some(1));
+        assert!(state.made.is_none());
     }
 
     use crate::numeric::subdiagram::tests::circle_2_alone;
@@ -1416,7 +1445,7 @@ mod tests {
         assert_eq!(row.d_node("the test"), d[0]);
         let (_, _, _, [r11, _]) = crate::numeric::subdiagram::tests::tangent_circles();
         let radius = MatrixRow::of_record(0, &NumericV::new(VNode::R(r11)), 0);
-        assert!(std::panic::catch_unwind(|| radius.d_node("the test")).is_err());
+        assert!(std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| radius.d_node("the test"))).is_err());
     }
 
     /// The records and the rows of the table in the module text. With `anti_coi` and +374 clear (the calls 1 and

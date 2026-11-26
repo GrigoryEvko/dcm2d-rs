@@ -245,36 +245,6 @@ impl<F: Application> System<F> {
         })
     }
 
-    /// `DCM2_subdiagram::collect_coincidents_onto(g, stack)` (0xaac620): the coincident bonds onto `g`, in the order
-    /// of the pushes. O(n · b) in the records and their bonds.
-    ///
-    /// The walk takes the fixed records from the last to the first, then the members in their order. A record node
-    /// that is `concentric` with `g` (the dword +152, not 0 and equal) gives each of its bonds with a COINCIDENT d
-    /// node (+236 is 6): each bond of a point, and each bond of a circle (the types 2 and 12) that goes to the centre
-    /// (`to_circle_centre`). The bonds of the other types give nothing.
-    #[must_use]
-    pub fn collect_coincidents_onto(&self, s: &Subdiagram, g: Id<GNode>) -> Vec<Id<Bond>> {
-        let mut stack = Vec::new();
-        let records = s.fixed.iter().rev().chain(&s.g).map(|r| r.node);
-        for x in records.filter(|&x| self.concentric(x, g)) {
-            let kind = self.geometry(x).kind;
-            for h in crate::model::list::nodes_of(&self.bonds, &self.bond_lists, self.g_nodes[x].bonds) {
-                if self.d_nodes[self.bonds[h].d_node].kind != ConstraintKind::COINCIDENT {
-                    continue;
-                }
-                let push = match kind.0 {
-                    0 => true,
-                    2 | 12 => self.to_circle_centre(h),
-                    _ => false,
-                };
-                if push {
-                    stack.push(h);
-                }
-            }
-        }
-        stack
-    }
-
     /// `DCM2_subdiagram::find_repeated_constraint(a1, a2, COINCIDENT)` (0xaac540) with
     /// `find_constraint_repeated` (0xaa40d0): `true` if a COINCIDENT bond of `a1` goes to a node with the identity
     /// class (+144 of `original`) of `a2`, if more than 0. O(b) in the bonds of `a1`.
