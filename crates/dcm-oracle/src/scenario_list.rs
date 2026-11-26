@@ -45,6 +45,7 @@ macro_rules! for_each_scenario {
             e2_equal_parameter_no_curve,
             e2_equation_g_node,
             e2_linear_two_variables,
+            e2_p_node_term,
             e2_variable_distance,
             g7_two_points_directed_mode,
             g7_two_points_statuses_mode,
