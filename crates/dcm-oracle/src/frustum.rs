@@ -98,6 +98,45 @@ fn app(pointer: *const c_void) -> Result<u32, String> {
 thread_local! {
     /// The session of the run on this thread
     static SESSION: RefCell<Option<Session>> = const { RefCell::new(None) };
+    /// The observer of the callbacks on this thread, refer to [`observe_callbacks`]
+    static OBSERVER: RefCell<Option<Observer>> = const { RefCell::new(None) };
+}
+
+/// A function that gets the name of each callback, refer to [`observe_callbacks`].
+type Observer = Box<dyn FnMut(&str)>;
+
+/// Remove the observer of [`observe_callbacks`] at the drop.
+#[derive(Debug)]
+pub struct ObserverGuard {
+    /// The observer belongs to one thread, thus this value must stay on that thread
+    _not_send: PhantomData<*const ()>,
+}
+
+impl Drop for ObserverGuard {
+    fn drop(&mut self) {
+        OBSERVER.with(|cell| {
+            if let Ok(mut slot) = cell.try_borrow_mut() {
+                slot.take();
+            }
+        });
+    }
+}
+
+/// Call `observer` with the name of each callback of the library on this thread, after the callback records its
+/// entry, until the guard drops. A probe uses it to read the memory of the library at a point inside a solve.
+///
+/// A panic of the observer does not leave the callback: the callback records it as an error.
+///
+/// # Panics
+///
+/// If an observer is active on this thread.
+pub fn observe_callbacks(observer: impl FnMut(&str) + 'static) -> ObserverGuard {
+    OBSERVER.with(|cell| {
+        let mut slot = cell.borrow_mut();
+        assert!(slot.is_none(), "an observer of the callbacks is active on this thread");
+        *slot = Some(Box::new(observer));
+    });
+    ObserverGuard { _not_send: PhantomData }
 }
 
 /// Run `f` on the session of this thread. The result is `None` if no session is active or if it is in use.
@@ -199,7 +238,7 @@ fn callback<R: Copy>(
     body: impl FnOnce(&mut Session) -> Result<(Record, R), String>,
 ) -> R {
     let outcome = catch_unwind(AssertUnwindSafe(|| {
-        with_session(|session| match body(session) {
+        let answer = with_session(|session| match body(session) {
             Ok((record, answer)) => {
                 session.push(Entry::Callback {
                     name: name.to_owned(),
@@ -216,7 +255,15 @@ fn callback<R: Copy>(
                 });
                 fallback
             }
-        })
+        });
+        OBSERVER.with(|cell| {
+            if let Ok(mut slot) = cell.try_borrow_mut()
+                && let Some(observer) = slot.as_mut()
+            {
+                observer(name);
+            }
+        });
+        answer
     }));
     match outcome {
         Ok(Some(answer)) => answer,
