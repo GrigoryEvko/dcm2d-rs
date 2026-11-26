@@ -358,6 +358,20 @@ impl<F: Application> System<F> {
     /// If `DCM2_matrix_rank` fails: `zero_matrix` (0x948ab0) of the dependence is not in the slice.
     #[must_use]
     pub fn subdiagram_n_independent(&self, s: &Subdiagram) -> i32 {
+        let angular = self.globals.resolutions.angular;
+        let d = self.subdiagram_row_dependence(s);
+        i32::try_from(d.iter().filter(|&&x| angular > x).count()).unwrap_or(i32::MAX)
+    }
+
+    /// The values (+24) of the row dependence after `matrix_rank(dependence, null, null, false, 0)` (0x765090): one
+    /// value for each of the s rows of J. Refer to [`matrix_rank_with_dependence`]. O(s²) and the cost of the
+    /// decomposition.
+    ///
+    /// # Panics
+    ///
+    /// If `DCM2_matrix_rank` fails: `zero_matrix` (0x948ab0) of the dependence is not in the slice.
+    #[must_use]
+    pub fn subdiagram_row_dependence(&self, s: &Subdiagram) -> Vec<f64> {
         assert!(
             !s.linear_inequalities,
             "the linear inequalities of matrix_rank (0x765090) are not in the slice"
@@ -369,8 +383,7 @@ impl<F: Application> System<F> {
         self.subdiagram_derivatives(s, &mut j, &mut limits);
         let r = &self.globals.resolutions;
         let (_, dependence) = matrix_rank_with_dependence(&j, false, 0, r.angular, r.relative, None, None);
-        let d = dependence.expect("zero_matrix (0x948ab0) of a failed rank is not in the slice");
-        i32::try_from(d.iter().filter(|&&x| r.angular > x).count()).unwrap_or(i32::MAX)
+        dependence.expect("zero_matrix (0x948ab0) of a failed rank is not in the slice")
     }
 }
 

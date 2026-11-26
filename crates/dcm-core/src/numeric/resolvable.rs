@@ -239,6 +239,13 @@ impl<F: Application> System<F> {
     /// in the call 3 ([`Self::subdiagram_n_independent`], measured with `gdb`). In the call 3, `store_part_od_set`
     /// runs and gives 0.
     ///
+    /// The measured steps of `store_part_od_set` (0xaca180) in the call 3: `jiggle_and_restart(0.1)`, `matrix_rank`
+    /// with a second dependence, `set_status(10)`, slot 408 (`set_overdefined`) of the radius row and of the two
+    /// dimension rows (the status 3 for the ends and the v nodes), `propagate_overdef(1)` and `(3)`,
+    /// `mark_dependent` of the rows 0 to 3, and `set_status(1)`. Before and after the call, the internal statuses of
+    /// the circle 2, d 10, d 15, and r 11 are 1, 1, 1, and their public statuses are 2, 0, 0, and 0. A walk of
+    /// `set_overdef_on_path` in `propagate_overdef` can change nodes out of the subdiagram.
+    ///
     /// # Panics
     ///
     /// For the results 2 and 3 of the solve, for the abort, for `store_part_od_set`, and for the parameter byte 3
@@ -832,6 +839,31 @@ mod tests {
         }
     }
 
+    /// The first solve of `full_pre_solve` (0x871273) with all the rows gives 0 in the calls 2 and 3, and does not
+    /// move the circle: the slot 0 keeps the bits of the jiggle (measured with `gdb`).
+    #[test]
+    fn the_first_pre_solve_of_the_circle_fails_with_no_move() {
+        let cases = [
+            (true, [0x3f70_624d_d2f1_aa00_u64, 0, 0xbfc9_9999_9999_9998]),
+            (
+                false,
+                [0x3f82_15b4_69a0_fb00, 0x3f70_624d_d2f1_a9fc, 0xbfc8_a10f_f11f_f97f],
+            ),
+        ];
+        for (anti_coi, jiggled) in cases {
+            let (mut s, mut sub, _) = crate::numeric::subdiagram::tests::circle_2_alone();
+            sub.params_374 = !anti_coi;
+            assert!(s.process_for_resolve(&mut sub, anti_coi));
+            assert!(s.jiggle_and_restart(&mut sub, 1.0, false));
+            s.jiggle_dimension_values(&sub);
+            sub.flag_373 = true;
+            assert!(!s.solve_constraints(&mut sub, 0, true), "{anti_coi}");
+            let k = s.globals.apply_state.slot();
+            let t = s.geometry(sub.g[0].node).slots.slots[k];
+            assert_eq!([t.offset_1, t.tx, t.ty].map(f64::to_bits), jiggled, "{anti_coi}");
+        }
+    }
+
     /// The outer solve of the calls 2 and 3 (`solve_constraints(check, 1, 0)` and `(check, 3, 0)`, 0xacabe6) gives
     /// 0, as on the original. `remove_dimensions` removes the radius row, the solve converges, and the rank of all
     /// the rows is less than m. The rows get back their numbers.
@@ -854,6 +886,17 @@ mod tests {
             // `n_independent` after the second `matrix_rank` (0xacad35): 0 in the call 2 (the tangent and the
             // radius are dependent), 1 in the call 3 (only the x row of the concentric is independent).
             assert_eq!(s.subdiagram_n_independent(&sub), if anti_coi { 0 } else { 1 });
+            if !anti_coi {
+                // The values of the dependence (+200, +24) before `store_part_od_set` (0xacad6b).
+                let d = s.subdiagram_row_dependence(&sub);
+                let expected = [
+                    0x3fe2_79a7_4590_331c_u64,
+                    0,
+                    0x3fe2_79a7_4590_331d,
+                    0x3fe2_79a7_4590_331c,
+                ];
+                assert_eq!(d.iter().map(|x| x.to_bits()).collect::<Vec<_>>(), expected);
+            }
         }
     }
 
