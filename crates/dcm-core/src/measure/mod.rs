@@ -11,6 +11,7 @@
 //! - [`dimension_points`]: the help vectors, the near points, and the measures of a circle with a point.
 
 pub mod allowed;
+pub mod correct_points;
 pub mod derivative;
 pub mod dimension_points;
 pub mod residual;

@@ -140,6 +140,97 @@ macro_rules! satisfied_tests {
 
 dcm_oracle::for_each_scenario!(satisfied_tests);
 
+/// The symbol of `DCM2_dm_equal_roots` (0x2b66d0).
+const EQUAL_ROOTS: &str = "_Z19DCM2_dm_equal_rootsRK11DCM2_vec_2dS1_S1_S1_iidd";
+
+/// The symbol of `hp_ref_vector` (0x2b5bf0): a local function with the result pointer in `rdi`.
+const REF_VECTOR: &str = "_ZL13hp_ref_vectorRK11DCM2_vec_2dS1_S1_S1_dd";
+
+/// The signature of `DCM2_dm_equal_roots(h1, h2, c1, c2, root, mask, t1, t2)`.
+type EqualRootsFn =
+    unsafe extern "C" fn(*const [f64; 2], *const [f64; 2], *const [f64; 2], *const [f64; 2], i32, i32, f64, f64) -> i32;
+
+/// The signature of `hp_ref_vector(result, a1, a2, a3, a4, t1, t2)`.
+type RefVectorFn = unsafe extern "C" fn(
+    *mut [f64; 2],
+    *const [f64; 2],
+    *const [f64; 2],
+    *const [f64; 2],
+    *const [f64; 2],
+    f64,
+    f64,
+) -> *mut [f64; 2];
+
+/// The port of `DCM2_dm_equal_roots` and `hp_ref_vector` gives the same results and bits as the original on a grid
+/// of help points, centres, roots, and masks. The grid has coincident points, so each branch of the reference vector
+/// occurs. O(n⁴) in the points of the grid.
+#[test]
+fn the_test_of_the_roots_agrees_with_the_original() {
+    use d3u::geom::Vec2;
+    use dcm_core::measure::correct_points::{dm_equal_roots, hp_ref_vector};
+    let Some(oracle) = acquire().expect("open the original library") else {
+        return;
+    };
+    let locator = dcm_oracle::internal::Locator::get(&oracle).expect("read the symbols of the original");
+    // SAFETY: the two types are the signatures of the disassembly (0x2b66d0, 0x2b5bf0).
+    let (equal_roots, ref_vector) = unsafe {
+        (
+            locator
+                .function::<EqualRootsFn>(EQUAL_ROOTS)
+                .expect("DCM2_dm_equal_roots"),
+            locator.function::<RefVectorFn>(REF_VECTOR).expect("hp_ref_vector"),
+        )
+    };
+    let points = [[0.0, 0.0], [1.0, 0.0], [-1.0, 0.5], [2.0, 2.0], [0.0, 3.0e-9]];
+    let (t1, t2) = (1.0e-8, 2.0e-9);
+    let mut compared = 0;
+    for a in points {
+        for b in points {
+            for c in points {
+                for d in points {
+                    let v = |p: [f64; 2]| Vec2::new(p[0], p[1]);
+                    let mut theirs = [0.0; 2];
+                    // SAFETY: the four inputs and the result are arrays of two doubles.
+                    unsafe {
+                        ref_vector(
+                            &raw mut theirs,
+                            &raw const a,
+                            &raw const b,
+                            &raw const c,
+                            &raw const d,
+                            t1,
+                            t2,
+                        )
+                    };
+                    let ours = hp_ref_vector(v(a), v(b), v(c), v(d), t1, t2);
+                    assert_eq!([ours.x.to_bits(), ours.y.to_bits()], theirs.map(f64::to_bits));
+                    for root in [1, 2, 5, 6, 0x41, 0x7f] {
+                        for mask in [1, 2, 3, 5, 7] {
+                            // SAFETY: the four inputs are arrays of two doubles.
+                            let theirs = unsafe {
+                                equal_roots(
+                                    &raw const a,
+                                    &raw const b,
+                                    &raw const c,
+                                    &raw const d,
+                                    root,
+                                    mask,
+                                    t1,
+                                    t2,
+                                )
+                            };
+                            let ours = dm_equal_roots(v(a), v(b), v(c), v(d), root, mask, t1, t2);
+                            assert_eq!(ours, theirs, "{a:?} {b:?} {c:?} {d:?} root {root} mask {mask}");
+                            compared += 1;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    assert_eq!(compared, 625 * 30);
+}
+
 /// The probe compares the nodes of two scenarios with a circle, a radius, and lines: a probe that compares nothing
 /// does not pass.
 #[test]
