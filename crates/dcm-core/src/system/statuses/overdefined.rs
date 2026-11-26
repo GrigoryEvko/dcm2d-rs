@@ -12,6 +12,10 @@
 //! 0x63ed40) write 0, and the port has no writer. Manager slot 21 (`configuring_state`) is the base function, thus
 //! the manager is not in the configuring state.
 
+pub mod one_point;
+
+use std::collections::BTreeSet;
+
 use dcm_frustum::app::Application;
 
 use super::super::nodes::DNode;
@@ -30,6 +34,12 @@ const X2D_CONSTRAINT_LOOPS_PHASE_2: i32 = 1_038_700;
 const D_OVER_DEFINED: i32 = 3;
 /// The property bit (+284) that `process_overdefined_angle_loops` reads: the internal types 4 and 5.
 const ANGLE_LOOP_PROPERTY: i32 = 8;
+/// The bond type of `process_overdefined_angle_loops`: the bit of [`ANGLE_LOOP_PROPERTY`].
+const ANGLE_BOND_TYPE: u32 = 3;
+/// The bit 1 of the d node flag word +296: the d node is between two fixed geometries.
+const D_BETWEEN_FIXED: u32 = 2;
+/// The public g status `G_OVER_DEFINED`.
+const G_OVER_DEFINED: i32 = 3;
 
 /// The algorithm that `DCM2_constraint_loop_list::set_statuses()` (0x31bf10) selects.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -152,23 +162,57 @@ impl<F: Application> System<F> {
             })
     }
 
-    /// `DCM2_idimension_system::process_overdefined_angle_loops()` (0x634040). O(n).
+    /// `DCM2_idimension_system::process_overdefined_angle_loops()` (0x634040). O(n + b) for each find, and the walk
+    /// of the dimension list (+104) is O(n).
     ///
-    /// The function walks the dimension list (+104) with a new flag. A d node with the property bit 3 (byte +284)
-    /// gets `DCM2_find_one_point_components` of its first end with the bond type 3. If a v node of a component has
-    /// the public status 3 and no mask 2 at +296, each v node of that component and its two ends get the status 3.
-    /// Then the two d lists (+104, +144) lose the flag. A walk with no such d node has no effect.
+    /// 1. Each d node of the dimension list from the head that has no flag gets the flag (a new `DCM2_flag`).
+    /// 2. A d node with the property bit 3 (byte +284) gets [`Self::find_one_point_components`] of the g node of its
+    ///    first bond with the bond type 3.
+    /// 3. For each component of each list, in the order of the lists: each d node, from the top of the stack of the
+    ///    component, gets the flag. The component is over-defined if one of its d nodes has the public status 3
+    ///    (`D_OVER_DEFINED`, +216) and no bit 1 in the flag word +296.
+    /// 4. Each d node of an over-defined component, from the top, gets slot 43 (`set_output_status(3, null)`,
+    ///    [`Self::set_d_output_status`]). Then the g nodes of its first and its second bond get slot 68
+    ///    (`set_output_status(3)`, [`Self::set_output_status`]).
+    /// 5. The two d lists (+104, +144) lose the flag (slot 4).
+    ///
+    /// Measured with `gdb` in step 62 of `c8_over_defined_rectangle`: one find from line 5 (the PARALLEL 20). Only the
+    /// component of the PERPENDICULAR 22 (the status 3) is over-defined. Slot 43 is `DCM2_v_node::set_output_status`
+    /// (0xb854d0), and slot 68 is `DCM2_g_node::set_output_status` (0x2771c0). The four statuses are 3 before the calls.
     ///
     /// # Panics
     ///
-    /// For a d node with the property bit 3: `DCM2_find_one_point_components` comes with task K.2.
+    /// Where [`Self::find_one_point_components`] panics.
     pub fn process_overdefined_angle_loops(&mut self, p: Id<Partition>) {
         let dimensions = self.partitions[p].dimensions;
+        let mut flagged = BTreeSet::new();
         for d in nodes_of(&self.d_nodes, &self.d_lists, dimensions) {
-            assert!(
-                self.d_nodes[d].properties & ANGLE_LOOP_PROPERTY == 0,
-                "DCM2_find_one_point_components in process_overdefined_angle_loops (0x634040) comes with task K.2"
-            );
+            if !flagged.insert(d) || self.d_nodes[d].properties & ANGLE_LOOP_PROPERTY == 0 {
+                continue;
+            }
+            let first = self.bonds[self.d_nodes[d].bonds[0]].g_node;
+            for list in self.find_one_point_components(first, ANGLE_BOND_TYPE) {
+                for component in list.components {
+                    let mut over_defined = false;
+                    for &x in component.d_nodes.iter().rev() {
+                        let node = &self.d_nodes[x];
+                        if node.status == D_OVER_DEFINED && node.flags & D_BETWEEN_FIXED == 0 {
+                            over_defined = true;
+                        }
+                        flagged.insert(x);
+                    }
+                    if !over_defined {
+                        continue;
+                    }
+                    for &x in component.d_nodes.iter().rev() {
+                        self.set_d_output_status(x, D_OVER_DEFINED);
+                        let ends = self.d_nodes[x].bonds.map(|h| self.bonds[h].g_node);
+                        for g in ends {
+                            self.set_output_status(g, G_OVER_DEFINED);
+                        }
+                    }
+                }
+            }
         }
     }
 }
@@ -252,13 +296,36 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "process_overdefined_angle_loops (0x634040) comes with task K.2")]
-    fn an_angle_loop_property_stops_the_angle_loops() {
+    fn a_component_with_no_over_defined_d_node_keeps_the_statuses() {
         let (mut s, d) = two_points();
         let main = s.main;
+        s.d_nodes[d].properties = ANGLE_LOOP_PROPERTY;
+        s.d_nodes[d].status = 11;
+        let ends = s.d_nodes[d].bonds.map(|h| s.bonds[h].g_node);
         s.process_overdefined_angle_loops(main);
-        s.d_nodes[d].properties |= ANGLE_LOOP_PROPERTY;
-        s.process_overdefined_angle_loops(main);
+        assert_eq!(s.d_nodes[d].status, 11);
+        assert!(ends.iter().all(|&g| s.g_nodes[g].status == 0));
+    }
+
+    /// The angle lines of `c8_over_defined_rectangle` in the main dimension list, with the statuses of step 62: the
+    /// PERPENDICULAR 22 has the status 3. Its component gets the writes. The flag word +296 with the bit 1 stops them.
+    #[test]
+    fn the_over_defined_perpendicular_gives_its_two_lines_the_status_3() {
+        for between_fixed in [false, true] {
+            let (mut s, [l5, l6, l7, l8], [d20, d21, d22]) = one_point::tests::angle_lines();
+            let main = s.main;
+            s.d_nodes[d20].status = 11;
+            s.d_nodes[d21].status = 11;
+            s.d_nodes[d22].status = D_OVER_DEFINED;
+            if between_fixed {
+                s.d_nodes[d22].flags |= D_BETWEEN_FIXED;
+            }
+            s.process_overdefined_angle_loops(main);
+            let statuses = [l5, l6, l7, l8].map(|g| s.g_nodes[g].status);
+            let expected = if between_fixed { [0; 4] } else { [3, 3, 0, 0] };
+            assert_eq!(statuses, expected);
+            assert_eq!([d20, d21, d22].map(|d| s.d_nodes[d].status), [11, 11, 3]);
+        }
     }
 
     /// A partition as `n3_angle_lines_numerical` after `resolve_more`: the point 1 in the unresolved list, the
@@ -297,12 +364,22 @@ mod tests {
         assert!(s.app.take_log().is_empty());
     }
 
+    /// With the property bit 3 on the distance only, the find gives one component and no status changes. With the bit
+    /// 3 also on the coincident, the two d nodes make a loop between the two points, thus the find stops at the back
+    /// edge.
     #[test]
-    #[should_panic(expected = "process_overdefined_angle_loops (0x634040) comes with task K.2")]
+    #[should_panic(
+        expected = "a bond to a g node of the level 1 in find_one_point_splits (0x76b550) comes with task K.2"
+    )]
     fn the_over_defined_path_reaches_the_angle_loops() {
-        let (mut s, d, _) = over_defined(true);
+        let (mut s, d, e) = over_defined(true);
         s.d_nodes[d].properties |= ANGLE_LOOP_PROPERTY;
         let main = s.main;
+        assert!(!s.process_statuses(main, 0));
+        assert_eq!((s.d_nodes[d].status, s.d_nodes[e].status), (11, D_OVER_DEFINED));
+        let (mut s, d, e) = over_defined(true);
+        s.d_nodes[d].properties |= ANGLE_LOOP_PROPERTY;
+        s.d_nodes[e].properties |= ANGLE_LOOP_PROPERTY;
         s.process_statuses(main, 0);
     }
 

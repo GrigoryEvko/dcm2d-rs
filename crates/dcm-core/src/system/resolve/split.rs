@@ -13,6 +13,9 @@
 //!    (`DCM2_radius_g_node::system`, 0x35c7b0) gives 1 ([`System::erase_split_child`]).
 //!
 //! The order is important: `erase` erases each d node that is still on the bond list of the child.
+//!
+//! Step 2 also moves the bonds of a one-point child of `split_off_one_point` back to its parent. Then
+//! [`System::clean_up_split_node`] erases that child and its marker.
 
 use dcm_frustum::app::Application;
 
@@ -142,10 +145,29 @@ impl<F: Application> System<F> {
 
     /// The g node of a bond at the construction of its d node (d +256 for the first bond, +264 for the second, written
     /// at 0x405aa5). Only a split moves a bond in the slice, thus the initial node of a bond on a split child is the
-    /// parent of the child. O(1).
+    /// parent of the child: the parent of a radius child ([`GNode::original`]) or of a child of `make_split_child`
+    /// (0x9c06d0, `split_nodes.parent`). O(1).
+    ///
+    /// Measured with `gdb` in step 87 of `c8_over_defined_rectangle`: the bonds on the one-point child of the point 1
+    /// go back to the point 1.
+    ///
+    /// # Panics
+    ///
+    /// For a renormalised d node on a child of `make_split_child`: its constructor (0x40e380) gets the child (task
+    /// B.5).
     fn initial_g_node(&self, h: Id<Bond>) -> Id<GNode> {
         let g = self.bonds[h].g_node;
-        self.g_nodes[g].original.unwrap_or(g)
+        if let Some(parent) = self.g_nodes[g].original {
+            return parent;
+        }
+        let Some(&parent) = self.split_nodes.parent.get(&g) else {
+            return g;
+        };
+        assert!(
+            !self.split_nodes.renormalised.contains_key(&self.bonds[h].d_node),
+            "DCM2_d_node::clean_up (0x414c90) of a renormalised d node on a split child comes with task B.5"
+        );
+        parent
     }
 
     /// The bond part of `DCM2_d_node::clean_up` (slot 37, 0x414c90): each bond, the first bond first, goes back to its
