@@ -252,6 +252,8 @@ pub enum Step {
     },
     /// Write the geometry of the model into the log.
     Snapshot,
+    /// `DCM_constraint_balance(ds, &n1, &n2, &n3)`. The log gives the result and the three counts.
+    ConstraintBalance,
 }
 
 /// A scenario: the model, the callbacks, and the steps.

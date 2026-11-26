@@ -106,4 +106,11 @@ api_table! {
     status_d = c"DCM_status_d": fn(*mut ffi::dimension_system, *mut ffi::d_node) -> ffi::d_node_status;
     /// `DCM_status_r(ds, r)`
     status_r = c"DCM_status_r": fn(*mut ffi::dimension_system, *mut ffi::r_node) -> ffi::d_node_status;
+    /// `DCM_constraint_balance(ds, &n1, &n2, &n3)`: the freedoms, the constraints, and the rigid freedoms
+    constraint_balance = c"DCM_constraint_balance": fn(
+        *mut ffi::dimension_system,
+        *mut c_int,
+        *mut c_int,
+        *mut c_int
+    ) -> ffi::DCM_constraint_balance_result;
 }
