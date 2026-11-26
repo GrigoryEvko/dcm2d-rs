@@ -388,6 +388,10 @@ impl<F: Application> System<F> {
     /// goes to the head of its list again. Then `count_dimension` (0x5a62e0) on the global data of the partition of
     /// the node (d node +56).
     pub(crate) fn activate(&mut self, d: Id<DNode>) {
+        if self.d_nodes[d].kind == ConstraintKind::SYMMETRIC {
+            self.activate_symmetric(d);
+            return;
+        }
         self.d_nodes[d].unusable = false;
         self.set_n_constraints(d);
         let [h1, h2] = self.d_nodes[d].bonds;
@@ -719,7 +723,8 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For the graph 2 (`effective_fixed_state`, 0x5e63a0): task L.3.
+    /// For the graph 2 (`effective_fixed_state`, 0x5e63a0): task L.3. For a d node with a third geometry and no free
+    /// end among g1 and g2: the computer also holds the third node (task B.4).
     #[must_use]
     pub fn constraint_solvability_state(&self, d: Id<DNode>, graph: i32) -> i32 {
         /// Bit 27 of the g node flag word +488 (bit 3 of byte +491).
@@ -751,6 +756,11 @@ impl<F: Application> System<F> {
         let states = ends.map(state);
         if states.contains(&3) {
             4
+        } else if self.d_nodes[d].extra[0].is_some() {
+            // The hx nodes at +304 and +360: the computer also holds the third and the fourth node.
+            panic!(
+                "the third node (+304) of the computer of constraint_solvability_state (0x540420) comes with task B.4"
+            )
         } else if states.contains(&2) {
             2
         } else if states.contains(&1) {

@@ -7,8 +7,8 @@
 //! bonds on g1 and g2. Each other geometry gets a `DCM2_hx_node` (0x61f070), which is not a bond: the port keeps
 //! these geometries in [`DNode::extra`].
 //!
-//! The solve of these d nodes is not ported. `stop_at_multi_geometry_d_nodes` gives a named panic at the first stage
-//! that reads them.
+//! The solve of these d nodes is not ported. The three types have their own d node vtables: a ported function of the
+//! base class stops for them at each overridden slot (module `derived`).
 
 use dcm_frustum::app::Application;
 use dcm_types::AppPtr;
@@ -20,7 +20,6 @@ use crate::measure::allowed::{allowed_four, allowed_three};
 use crate::model::arena::Id;
 use crate::model::dimension::DimensionData;
 use crate::model::kinds::ConstraintKind;
-use crate::model::list::nodes_of;
 
 impl<F: Application> System<F> {
     /// Add a constraint on three geometries: `DCM2_idim_sys_manager::add_d(ad, g1, g2, g3, false)` (0x68ea70) and
@@ -174,7 +173,7 @@ impl<F: Application> System<F> {
         self.just_constructed(d);
         self.update_d_cache(d, true);
         if kind == ConstraintKind::SYMMETRIC {
-            self.set_symmetric_root_number(d);
+            self.set_symmetric_root_number(d, 1);
         }
         for g in [g1, g2] {
             self.add_application_d_node(g, d);
@@ -293,25 +292,6 @@ impl<F: Application> System<F> {
             list.push(d);
         }
     }
-
-    /// The stop of a stage that reads the d nodes of a partition, if one of them has three or four geometries: the
-    /// stages of the solve of SYMMETRIC, MIDPOINT, and EQUAL_DISTANCE come with task B.4. O(d) in the d nodes.
-    ///
-    /// # Panics
-    ///
-    /// If a d node of the partition `p` has a third geometry. The message gives the stage and its address.
-    pub(crate) fn stop_at_multi_geometry_d_nodes(&self, p: Id<Partition>, stage: &str, address: u32) {
-        let list = self.partitions[p].dimensions;
-        if let Some(d) = nodes_of(&self.d_nodes, &self.d_lists, list)
-            .into_iter()
-            .find(|&d| self.d_nodes[d].extra[0].is_some())
-        {
-            panic!(
-                "{stage} ({address:#x}) of a d node of type {} with three or four geometries comes with task B.4",
-                self.d_nodes[d].kind.0
-            );
-        }
-    }
 }
 
 #[cfg(test)]
@@ -349,14 +329,15 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "pre_process_constraints (0x644050) of a d node of type 14")]
-    fn the_stop_names_the_stage_of_a_midpoint() {
+    #[should_panic(expected = "DCM2_midpoint_d_node::prepare_for_resolve (0x6e4560, slot 89 of the type 14)")]
+    fn the_pre_process_stops_at_the_prepare_for_resolve_of_an_active_midpoint() {
         let mut s = system();
         s.app.shapes.insert(3, Shape::Point([1.0, 1.0]));
         let g: Vec<_> = (1..=3).map(|a| s.add_g(AppPtr::from_addr(a)).unwrap()).collect();
         s.app.dimensions.insert(10, (DType::Midpoint, 0.0));
         let _ = s.add_d3(AppPtr::from_addr(10), g[0], g[1], g[2]);
-        s.stop_at_multi_geometry_d_nodes(s.main, "pre_process_constraints", 0x64_4050);
+        let main = s.main;
+        s.pre_process_constraints(main);
     }
 
     #[test]
@@ -394,12 +375,6 @@ mod tests {
             s.fix(x);
         }
         s.partition();
-    }
-
-    #[test]
-    fn the_stop_does_nothing_with_no_third_geometry() {
-        let s = system();
-        s.stop_at_multi_geometry_d_nodes(s.main, "pre_process_constraints", 0x64_4050);
     }
 
     #[test]

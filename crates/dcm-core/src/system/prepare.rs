@@ -380,6 +380,9 @@ impl<F: Application> System<F> {
     /// Open (not ported): `DCM2_dimension_data::initialise(g2 byte +138, a1)`, the flag word +228, and slot 38
     /// (`set_rigidity`). Slot 210 (`update_type_classes`, 0x2802a0) returns at once, because `modify_type_classes`
     /// is false.
+    ///
+    /// Slot 51 of EQUAL_DISTANCE (0x4655e0) runs this function, then `DCM2_dimension_data::initialise(g2 byte +138,
+    /// false)` of the internal dimension data (+328). That step is open as the same step of the base data.
     pub(super) fn initialise_d_node(&mut self, d: Id<DNode>) {
         let k = super::edit::status_slot(self.globals.apply_state.0);
         let iteration = self.solve_iteration;
@@ -867,11 +870,16 @@ impl<F: Application> System<F> {
     ///
     /// Interpretation: a no-op for the slice, because no d node of the slice has a help point (`update_d_cache`
     /// panics for one). The body of `DCM2_dimension_data::initialise_help_point_transforms` is not read. O(n).
+    ///
+    /// Slot 115 of EQUAL_DISTANCE (0x465740) does the same step on the internal dimension data (+328) after the base
+    /// step.
     pub fn initialise_help_point_transforms(&mut self, p: Id<Partition>) {
         let dimensions = self.partitions[p].dimensions;
         for d in nodes_of(&self.d_nodes, &self.d_lists, dimensions) {
+            let node = &self.d_nodes[d];
+            let internal = node.internal.as_ref().map_or([false; 2], |data| data.help_points);
             assert!(
-                self.d_nodes[d].data.help_points == [false, false],
+                node.data.help_points == [false, false] && internal == [false, false],
                 "the help point transforms come with task G.7"
             );
         }

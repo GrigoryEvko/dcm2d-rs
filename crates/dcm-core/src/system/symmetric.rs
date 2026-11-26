@@ -18,10 +18,28 @@ use crate::model::view::{ViewModelMode, view_state};
 const SYMMETRY_BOND: ConstraintKind = ConstraintKind(40);
 
 impl<F: Application> System<F> {
+    /// `DCM2_symmetric_d_node::activate(a1)` (slot 52, 0x4003a0). O(1).
+    ///
+    /// The function does not call the base `activate` (0x414b30). It counts the dimension in the global data of the
+    /// partition (`count_dimension`), and then calls slot 89 (`prepare_for_resolve(a1, 0, 0)`, 0x413700) if the
+    /// symmetry star (+320) is null.
+    ///
+    /// # Panics
+    ///
+    /// At slot 89: the port has no symmetry star, thus `prepare_for_resolve` (0x413700) runs for each d node. It
+    /// comes with task B.4.
+    pub(crate) fn activate_symmetric(&mut self, d: Id<DNode>) {
+        let p = self.partition_of_d(d);
+        let kind = self.d_nodes[d].kind.0;
+        self.partitions[p].global_data.count_dimension(kind);
+        self.stop_at_override(d, 89);
+    }
+
     /// `DCM2_symmetric_d_node::set_root_number(ref)` (slot 60, 0x401a30). O(1).
     ///
-    /// 1. `DCM2_temp_view_model_mode` with the mode 0 sets the state 11, because the manager globals byte +28 is 0.
-    ///    Its destructor sets the old state again.
+    /// 1. `DCM2_temp_view_model_mode(g2, globals, 0, ref == 0)` (0xb848b0): with the reference 0, the mode 0 sets
+    ///    the state 11, because the manager globals byte +28 is 0. With another reference, the constructor changes
+    ///    nothing. The destructor sets the old state again.
     /// 2. The bond data `DCM2_bond_data(G1, G2, dd, true, 0.0, null)` (0x2bbcb0): the geometry of the first bond
     ///    moves, and the geometry of the second bond is the partner. Then the type (+92) becomes 40, and the third end
     ///    (+48) becomes the axis (slot 287, `symmetry_axis`, gives +312).
@@ -32,10 +50,12 @@ impl<F: Application> System<F> {
     /// # Panics
     ///
     /// If the d node has no axis, and for the root functions of other tasks (an ellipse: task B.3).
-    pub(crate) fn set_symmetric_root_number(&mut self, d: Id<DNode>) {
+    pub(crate) fn set_symmetric_root_number(&mut self, d: Id<DNode>, reference: i32) {
         let axis = self.d_nodes[d].extra[0].expect("a SYMMETRIC d node has its axis at +312");
         let old = self.globals.apply_state;
-        self.globals.apply_state = view_state(ViewModelMode(0), old, false, 0);
+        if reference == 0 {
+            self.globals.apply_state = view_state(ViewModelMode(0), old, false, 0);
+        }
         let [h1, h2] = self.d_nodes[d].bonds;
         let (g1, g2) = (self.bonds[h1].g_node, self.bonds[h2].g_node);
         let mut b = BondData::new(

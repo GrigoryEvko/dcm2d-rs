@@ -14,7 +14,7 @@ use dcm_frustum::app::Application;
 use super::nodes::{DNode, FixedState, GNode};
 use super::{Partition, System};
 use crate::model::arena::Id;
-use crate::model::kinds::GeometryKind;
+use crate::model::kinds::{ConstraintKind, GeometryKind};
 use crate::model::list::{NodeList, nodes_of};
 use crate::model::status::NodeStatus;
 
@@ -99,12 +99,30 @@ impl<F: Application> System<F> {
             !matches!(self.partitions[p].last_command, 4 | 7),
             "the move transforms of the last commands 4 and 7 in pre_process_constraints come with task K.5"
         );
-        self.stop_at_multi_geometry_d_nodes(p, "pre_process_constraints", 0x64_4050);
         self.pre_process_bf_bonds(p);
         self.process_directed_distances(p);
+        self.stop_at_active_kind(p, ConstraintKind::EQUAL_DISTANCE);
+        self.stop_at_active_kind(p, ConstraintKind::MIDPOINT);
         self.mark_unresolvable_identities(p);
         self.partitions[p].plan.identity_count = self.prune_identity(p);
         self.preprocess_pp_aligned(p);
+    }
+
+    /// The stop of `process_equal_distance_constraints(list, false)` (0x4624a0) for the type 13, and of
+    /// `process_midpoint_constraints` (0x6e5560) for the type 14: each d node of the type in the dimension list with
+    /// an active first bond (+52 is not 1) gets slot 89 (`prepare_for_resolve(true, 0, 0)`). The list +2912 of the
+    /// equal distances is empty in the slice. O(d) in the d nodes.
+    ///
+    /// # Panics
+    ///
+    /// At slot 89 of such a d node (0x4664b0 or 0x6e4560): the stars come with task B.4.
+    fn stop_at_active_kind(&self, p: Id<Partition>, kind: ConstraintKind) {
+        for d in nodes_of(&self.d_nodes, &self.d_lists, self.partitions[p].dimensions) {
+            let node = &self.d_nodes[d];
+            if node.kind == kind && !self.bonds[node.bonds[0]].passive {
+                self.stop_at_override(d, 89);
+            }
+        }
     }
 
     /// `DCM2_idimension_system::pre_process_bf_bonds()` (0x6327b0). O(d + r) for d d nodes and r r nodes.
