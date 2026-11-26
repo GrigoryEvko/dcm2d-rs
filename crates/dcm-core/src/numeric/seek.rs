@@ -69,7 +69,7 @@ impl<F: Application> System<F> {
     ///
     /// - If `a5` is set: the restore of the order of `unresolved_list` comes with task N.3.
     /// - At the first seed that can be numeric: the subdiagram goes to `DCM2_subdiagram::resolvable` (0xaca400), which
-    ///   stops at `not_resolvable` (task N.3).
+    ///   stops at a step that is not ported (task N.3).
     pub fn seek_numerical(
         &mut self,
         p: Id<Partition>,
@@ -116,7 +116,8 @@ impl<F: Application> System<F> {
                 break;
             }
             let mut subdiagram = Subdiagram::new(seed, single);
-            let state = self.subdiagram_resolvable(&mut subdiagram, &params, true);
+            let mut estimate = 0.0;
+            let state = self.subdiagram_resolvable(&mut subdiagram, &mut params, true, Some(&mut estimate));
             panic!("the result {state} of DCM2_subdiagram::resolvable (0xaca400) in seek_numerical comes with task N.3")
         }
         // LABEL_61, LABEL_46, and LABEL_94: the remaining seeds go to `unknown_list` if byte +236 or +237 is set,
@@ -215,13 +216,13 @@ mod tests {
         assert_eq!(after.len(), 2);
         // Two reversals: the list keeps its order.
         assert_eq!(after, before);
-        // The free nodes reach `resolvable`, which stops at `not_resolvable`.
+        // The free nodes reach `resolvable`, which stops at `regenerate_required_parametrics`.
         let stop = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| s.resolve_all_numerically(main, true)));
         let text = stop
-            .expect_err("not_resolvable is open")
+            .expect_err("regenerate_required_parametrics is open")
             .downcast_ref::<&str>()
             .map(ToString::to_string)
             .unwrap_or_default();
-        assert!(text.contains("0xab9bb0"), "{text}");
+        assert!(text.contains("0xab8ec0"), "{text}");
     }
 }

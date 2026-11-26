@@ -10,7 +10,6 @@ use std::collections::HashSet;
 
 use dcm_frustum::app::Application;
 
-use super::params::SubResolvabilityParameters;
 use super::scales::{DerivativeScales, SubdiagramSize, subdiagram_size};
 use crate::model::arena::Id;
 use crate::model::kinds::GeometryKind;
@@ -92,6 +91,8 @@ pub struct Subdiagram {
     pub params_374: bool,
     /// The byte +375: the byte 0 of the parameters of `resolvable`
     pub params_375: bool,
+    /// The byte +356: `not_resolvable` sets it for a v record with a minimum (slot 976, `is_a_minimum`)
+    pub minimum: bool,
 }
 
 impl Subdiagram {
@@ -117,6 +118,7 @@ impl Subdiagram {
             linear_inequalities: false,
             params_374: false,
             params_375: false,
+            minimum: false,
         }
     }
 
@@ -343,36 +345,6 @@ impl<F: Application> System<F> {
         s.size = Some(size);
     }
 
-    /// The first steps of `DCM2_subdiagram::resolvable(&estimate, params, collect)` (0xaca400) through
-    /// `not_resolvable`.
-    ///
-    /// 1. Set the diagnostic mode (+177), and copy the parameter bytes 2 and 0 to +374 and +375.
-    /// 2. If `collect` is set: `collect_members` (slot 96) and `process_members`.
-    /// 3. Clear +357. Set +372 if a v record is a linear inequality (`contains_linear_inequalities_in_v_array`). The
-    ///    slice has no inequality.
-    ///
-    /// The measured path of the two numeric scenarios continues: `not_resolvable` is false, then `estimate_size`,
-    /// `re_order_nodes`, `process_for_resolve`, and with n = m = 4 and +374 set, `quick_resolvable` is false. Then the
-    /// trial path (a state cache, `jiggle_and_restart(1.0)`, the pre-solve, and `matrix_rank`) adds m to the counter at
-    /// +2368 of the object at +2696 of the system (`tests/subdiagram.rs` of `dcm-oracle`).
-    ///
-    /// # Panics
-    ///
-    /// At `DCM2_subdiagram::not_resolvable` (0xab9bb0), which comes with task N.3, and for the panics of
-    /// `collect_members` and `process_members`.
-    pub fn subdiagram_resolvable(&self, s: &mut Subdiagram, params: &SubResolvabilityParameters, collect: bool) -> i32 {
-        s.diagnostic = true;
-        s.params_374 = params.0[2];
-        s.params_375 = params.0[0];
-        if collect {
-            self.collect_members(s);
-            s.flag_357 = self.process_members(s);
-        }
-        s.flag_357 = false;
-        s.linear_inequalities = false;
-        panic!("DCM2_subdiagram::not_resolvable (0xab9bb0) comes with task N.3")
-    }
-
     /// `DCM2_subdiagram::process_members(null)` (0xaa7a30) for the slice. The result is the byte +357.
     ///
     /// The function sets +357. With the constructor flag (+176), a v node with slot 7 and a renormalised node (slot
@@ -431,7 +403,7 @@ impl<F: Application> System<F> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::system::test_app::{Shape, TestApp};
     use dcm_types::AppPtr;
@@ -439,7 +411,7 @@ mod tests {
 
     /// The model of `n3_angle_lines_numerical_free` after the preparation, with the backdoor `all_numerical`: the fixed
     /// line 1, the line 2, the point 3, and the fixed point 4.
-    fn free_angle_lines() -> (System<TestApp>, [Id<GNode>; 4], Vec<Id<DNode>>) {
+    pub(crate) fn free_angle_lines() -> (System<TestApp>, [Id<GNode>; 4], Vec<Id<DNode>>) {
         let (mut s, g, d) = free_angle_lines_without_backdoor();
         s.globals.all_numerical = true;
         (s, g, d)
@@ -524,25 +496,6 @@ mod tests {
         sub.re_order_nodes();
         assert_eq!(sub, before);
         assert!(s.process_members(&sub));
-    }
-
-    #[test]
-    fn resolvable_collects_the_members_and_stops_at_not_resolvable() {
-        let (s, [_, l2, ..], _) = free_angle_lines();
-        let mut sub = Subdiagram::new(l2, false);
-        let params = SubResolvabilityParameters::global(true, false, false);
-        let stop = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            s.subdiagram_resolvable(&mut sub, &params, true)
-        }));
-        let text = stop
-            .expect_err("not_resolvable is open")
-            .downcast_ref::<&str>()
-            .map(ToString::to_string)
-            .unwrap_or_default();
-        assert!(text.contains("0xab9bb0"), "{text}");
-        assert!(sub.diagnostic && !sub.flag_357);
-        assert_eq!((sub.params_374, sub.params_375), (params.0[2], params.0[0]));
-        assert_eq!((sub.g.len(), sub.v.len(), sub.fixed.len()), (2, 4, 2));
     }
 
     /// Without the backdoor, `g_hit` of a fixed node is false: the walk stops at the fixed seed.

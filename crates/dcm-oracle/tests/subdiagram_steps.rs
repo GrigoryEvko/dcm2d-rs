@@ -271,6 +271,84 @@ fn estimate_size_agrees() {
     }
 }
 
+/// `DCM2_subdiagram::process_members(stack<DCM2_d_node *, 128> *)`
+const PROCESS_MEMBERS: &str =
+    "_ZN15DCM2_subdiagram15process_membersEPN6DCubed4dcm26d3_stl2v12X15stackIP11DCM2_d_nodeLm128EEE";
+
+/// `DCM2_subdiagram::not_resolvable()`
+const NOT_RESOLVABLE: &str = "_ZN15DCM2_subdiagram14not_resolvableEv";
+
+/// The vtable of `DCM2_g_node` in a node: the symbol 0xe0cb08 and 16. The port resolves the slots of
+/// `not_resolvable` in this vtable.
+const G_NODE_VTABLE: usize = 0xe0cb18;
+
+/// The vtable of `DCM2_d_node` in a node: the symbol 0xdb7580 and 16.
+const D_NODE_VTABLE: usize = 0xdb7590;
+
+/// Do the steps of `resolvable` (0xaca400) before `not_resolvable` on the subdiagram `s` of the original: the
+/// diagnostic mode (+177), the parameter bytes 2 and 0 (+374 and +375, 1 in the two scenarios), `collect_members`,
+/// `process_members`, and the clear of +357.
+///
+/// # Safety
+///
+/// `s` must be a constructed subdiagram of the original.
+unsafe fn original_first_steps(locator: &Locator, s: *mut u8) {
+    // SAFETY: the subdiagram is constructed, and the signatures come from the decompiled text.
+    unsafe {
+        let collect: unsafe extern "C" fn(*mut u8, *mut c_void) =
+            locator.function(COLLECT_MEMBERS).expect("collect_members");
+        let process: unsafe extern "C" fn(*mut u8, *mut c_void) =
+            locator.function(PROCESS_MEMBERS).expect("process_members");
+        s.add(177).write(1);
+        s.add(374).write(1);
+        s.add(375).write(1);
+        collect(s, std::ptr::null_mut());
+        process(s, std::ptr::null_mut());
+        s.add(357).write(0);
+    }
+}
+
+/// Do the steps of [`original_first_steps`] on the port.
+fn port_first_steps(system: &System<PortApp>, s: &mut Subdiagram) {
+    s.diagnostic = true;
+    s.params_374 = true;
+    s.params_375 = true;
+    system.collect_members(s);
+    s.flag_357 = system.process_members(s);
+    s.flag_357 = false;
+}
+
+/// `not_resolvable` (0xab9bb0) of the port gives the result and the minimum byte (+356) of the original. The seed g
+/// node and the first v record have the vtables in which the port resolves the slots.
+#[test]
+fn not_resolvable_agrees() {
+    for file in SCENARIOS {
+        let Some(original) = original_probe(file, |locator, s, _| {
+            // SAFETY: the subdiagram is constructed, and the signatures come from the decompiled text.
+            unsafe {
+                original_first_steps(locator, s);
+                let base = locator.at(0);
+                let seed: *const u8 = read(s, 40);
+                assert_eq!(read::<usize>(seed, 0) - base, G_NODE_VTABLE);
+                let d: *const u8 = read(read::<*const u8>(s, 72), 0);
+                assert_eq!(read::<usize>(d, 0) - base, D_NODE_VTABLE);
+                let not_resolvable: unsafe extern "C" fn(*mut u8) -> u8 =
+                    locator.function(NOT_RESOLVABLE).expect("not_resolvable");
+                let result = not_resolvable(s) != 0;
+                (result, read::<u8>(s, 356) != 0)
+            }
+        }) else {
+            return;
+        };
+        let port = port_probe(file, |system, s| {
+            port_first_steps(system, s);
+            (system.not_resolvable(s), s.minimum)
+        });
+        eprintln!("{file}: original {original:?}, port {port:?}");
+        assert_eq!(port, original, "{file}: not_resolvable is different");
+    }
+}
+
 /// The constraint 13 between the fixed line 1 and the fixed point 4.
 const BETWEEN_FIXED: u32 = 13;
 
