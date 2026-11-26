@@ -370,6 +370,7 @@ impl<F: Application> System<F> {
         }
         for list in [resolved, unresolved, unknown] {
             for g in nodes_of(&self.g_nodes, &self.g_lists, list) {
+                self.update_concentric_point(g);
                 self.re_initialise(g);
             }
         }

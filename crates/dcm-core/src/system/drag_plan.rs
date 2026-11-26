@@ -429,22 +429,20 @@ impl<F: Application> System<F> {
     ///
     /// A node with the drag status 4 gives 0. Else the switch on the geometry type: a point gets
     /// `unfix_point_position`. A line with a drag type other than 1 and 9 gets `unfix_line_rotate`. A circle (the
-    /// types 2 and 12) with a drag type other than 2 and 8 gets `unfix_circle_position` (0x4344b0). Slot 92
+    /// types 2 and 12) with a drag type other than 2 and 8 gets [`Self::unfix_circle_position`] with `last`. Slot 92
     /// (`update_unmovable_status`) at the end changes nothing for a node of a partition list.
     ///
     /// # Panics
     ///
     /// For the other cases of the switch (task K.5), and where `unfix_point_position` and `unfix_line_rotate` panic.
-    pub fn unfix_drag_freedom(&mut self, g: Id<GNode>, kind: i32, unknown: Id<NodeList<GNode>>) -> i32 {
+    pub fn unfix_drag_freedom(&mut self, g: Id<GNode>, kind: i32, last: bool, unknown: Id<NodeList<GNode>>) -> i32 {
         if self.drag_status(g) == DRAG_NOT_APPLIED {
             return 0;
         }
         match (self.geometry(g).kind.0, kind) {
             (0, _) => self.unfix_point_position(g),
             (1, k) if k != DRAG_TRANSLATION && k != 9 => self.unfix_line_rotate(g, unknown),
-            (2 | 12, k) if k != 2 && k != 8 => {
-                panic!("unfix_circle_position (0x4344b0) in unfix_drag_freedom (0xb41f00) comes with task K.5")
-            }
+            (2 | 12, k) if k != 2 && k != 8 => self.unfix_circle_position(g, last, unknown),
             (geometry_kind, _) => panic!(
                 "unfix_drag_freedom (0xb41f00) of the geometry type {geometry_kind} with the drag type {kind} comes \
                  with task K.5"
@@ -476,14 +474,16 @@ impl<F: Application> System<F> {
     /// that is not 3, with no spline freedom and no object at +3280. The result is `false` if `resolve_more` stops.
     /// O(n) in the drags, plus the resolves.
     ///
-    /// The walk goes from the last drag to the first. Each node with a drag status that is not 4 gets geometry slot
-    /// 27 (`reset_transform(false)`). Then `unfix_drag_freedom`: the result 0 for the first drag gives
-    /// `resolve_more(true)` and the end. The result 1 gives `resolve_more(false)` and the same node again. The
-    /// result 2 gives `resolve_more(i == 0)`.
+    /// The walk goes from the last drag i = n − 1 to the first. Each node with a drag status that is not 4 gets
+    /// geometry slot 27 (`reset_transform(false)`). Then `unfix_drag_freedom` with `last` = (i = 0): the result 0 for
+    /// the first drag gives `resolve_more(true)` and the end. The result 1 gives `resolve_more(false)` and the same
+    /// node again. The result 2 (LABEL_39) gives [`Self::last_unfix_depths`] in the mode 0, then `resolve_more(i ==
+    /// 0)`. In the other modes, the depth manager gets `re_initialise` only if the partial resolve is permitted,
+    /// which the port does not permit.
     ///
     /// # Panics
     ///
-    /// For the mode 0 and the localised modes with the result 2 (the depths of `set_depth`, task K.5).
+    /// For the mode 3 (task K.5).
     pub fn unfix_and_resolve(&mut self, p: Id<Partition>) -> bool {
         let arrays = &self.partitions[p].drag_arrays;
         let pairs: Vec<(Id<GNode>, i32)> = arrays.nodes.iter().copied().zip(arrays.types.iter().copied()).collect();
@@ -497,17 +497,17 @@ impl<F: Application> System<F> {
                 if self.drag_status(g) != DRAG_NOT_APPLIED {
                     self.reset_transform(g, false);
                 }
-                match self.unfix_drag_freedom(g, kind, self.partitions[p].unknown) {
+                match self.unfix_drag_freedom(g, kind, i == 0, self.partitions[p].unknown) {
                     1 => {
                         if !self.resolve_more(p, false) {
                             return false;
                         }
                     }
                     2 => {
-                        assert!(
-                            mode != 0,
-                            "the depths of the mode 0 in unfix_and_resolve (0xb42550) come with task K.5"
-                        );
+                        if mode == 0 {
+                            let earlier: Vec<Id<GNode>> = pairs[..i].iter().map(|&(x, _)| x).collect();
+                            self.last_unfix_depths(p, &earlier);
+                        }
                         if !self.resolve_more(p, i == 0) {
                             return false;
                         }
@@ -519,6 +519,26 @@ impl<F: Application> System<F> {
             }
         }
         true
+    }
+
+    /// The depths of the mode 0 after the result 2 of `unfix_drag_freedom` (`unfix_and_resolve`, 0xb42550, the
+    /// decompiled lines after LABEL_39). O(n) in the unknown list, plus `set_depth` for each node of `earlier`.
+    ///
+    /// 1. Each node of the unknown list (+56) gets the depth `node_count + 1`.
+    /// 2. Each dragged node x before the present drag (`earlier`, from the first drag) gets slot 109
+    ///    (`set_depth(1, x, DCM2_rigid_collection(x))`).
+    ///
+    /// Measured in `c8_circle_tangent_lines`: the concentric point and the partner get the depth 3.
+    pub fn last_unfix_depths(&mut self, p: Id<Partition>, earlier: &[Id<GNode>]) {
+        let nodes = nodes_of(&self.g_nodes, &self.g_lists, self.partitions[p].unknown);
+        let depth = i32::try_from(nodes.len() + 1).expect("the count of the unknown list is an int");
+        for g in nodes {
+            self.g_nodes[g].depth = depth;
+        }
+        for &x in earlier {
+            let rc = self.rigid_collection(x);
+            self.set_depth(x, 1, Some(x), Some(&rc), 0);
+        }
     }
 
     /// `DCM2_geometry::reset_transform(a1)` (geometry slot 27, 0x5b3300). O(1).
