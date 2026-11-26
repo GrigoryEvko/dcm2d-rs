@@ -27,24 +27,12 @@
 /// `line_point` or `line_direction` (`line_base_point` 0x5b71c0, `line_direction` 0x5b99e0).
 /// `dcm_core::system::no_cache` sends these callbacks, and `tests/part_reads.rs` gives the call sites.
 ///
-/// Task B.2 part a added the two rows of `e2_linear_two_variables`. The refresh of `DCM_re_evaluate` reads the
-/// equations in the sequence of the e node list. In the original, `add_v` and `add_e` put each new node into a new
-/// partition (`next_idim_sys`, 0x6ac520). Each `add_v_to_e` with the variable of the distance merges the partition of
-/// the equation into main (0x68fbd0), and the merge puts the nodes at the tail of the list of main. Then `partition()`
-/// keeps the sequence (`DCM2_e_node_list::move_partitioned`, 0x72f570, measured with `gdb`). Thus the first equation
-/// is first. The port puts each new e node at the head of the list of main, thus the newest equation is first.
-pub const KNOWN_DIFFERENCES: &[(&str, usize, &str)] = &[
-    (
-        "e2_linear_two_variables",
-        50,
-        "B.2: the partitions of add_v, add_e, and add_v_to_e, and the e nodes in partition()",
-    ),
-    (
-        "e2_linear_two_variables_with_queries",
-        53,
-        "B.2: the partitions of add_v, add_e, and add_v_to_e, and the e nodes in partition()",
-    ),
-];
+/// Task B.2 part b removed the two rows of `e2_linear_two_variables`. The refresh of `DCM_re_evaluate` reads the
+/// equations in the sequence of the e node list. `add_v` and `add_e` put each new node into a new partition
+/// (`next_idim_sys`, 0x6ac520). Each `add_v_to_e` merges the partition of the equation and of the variable (0x68fbd0),
+/// and the merge into main puts the nodes at the tail of each list of main. Then `partition()` keeps the sequence
+/// (`DCM2_e_node_list::move_partitioned`, 0x72f570). Thus the first equation is first.
+pub const KNOWN_DIFFERENCES: &[(&str, usize, &str)] = &[];
 
 /// The number of registration entries in a log of the C library: the call `DCM_register_frustum_functions` and its
 /// return. The log of the core does not have them.

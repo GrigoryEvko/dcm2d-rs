@@ -9,7 +9,7 @@ use dcm_frustum::app::Application;
 use dcm_types::AppPtr;
 
 use crate::model::arena::Id;
-use crate::model::list::{Linked, Links, NodeList, move_to_list};
+use crate::model::list::{Linked, Links, move_to_list};
 use crate::system::nodes::GNode;
 use crate::system::{Partition, System};
 
@@ -126,9 +126,8 @@ impl<F: Application> System<F> {
     /// `DCM2_idim_sys_manager::add_e(ae, false)` (0x68f8c0) and the partition `add_e(ae, false)` (0x62cc90): a new
     /// equation. O(t) in the terms (none).
     ///
-    /// The original adds the e node to the partition of `next_idim_sys` (0x6ac520): a new partition while the
-    /// partitions are active (manager byte +32). The port adds it to the main partition. Refer to the known difference
-    /// of `e2_linear_two_variables` (task B.2, partitions).
+    /// The e node goes into the partition of `next_idim_sys` (0x6ac520): a new partition while the partitions are
+    /// active (manager byte +32). `add_v_to_e` then merges it.
     ///
     /// 1. `DCM2_frustum_wrapper::equation_type`: the callback `equation_type`.
     /// 2. The constructor `DCM2_e_node(list, ae, false, mg, gd, type)` (0x459360) at the head of the e node list
@@ -150,7 +149,7 @@ impl<F: Application> System<F> {
             kind != EType::RIGID_LINEAR,
             "the rigid linear equation of add_e (0x62cc90) comes with task B.2 (rigid equations)"
         );
-        let p = self.main;
+        let p = self.next_idim_sys();
         self.globals.node_counter = self.globals.node_counter.wrapping_add(1);
         let e = self.e_nodes.insert(ENode {
             links: Links::default(),
@@ -177,16 +176,6 @@ impl<F: Application> System<F> {
         self.re_evaluate_checker = None;
         self.dynamic_checker = None;
         Some(e)
-    }
-
-    /// Return the e node list of a partition (+184), and make it at the first use. O(1).
-    pub(crate) fn equation_list(&mut self, p: Id<Partition>) -> Id<NodeList<ENode>> {
-        if let Some(list) = self.partitions[p].equations {
-            return list;
-        }
-        let list = self.e_lists.insert(NodeList::new());
-        self.partitions[p].equations = Some(list);
-        list
     }
 
     /// `DCM2_e_node::update_cache(full)` (slot 50, 0x45a910). O(t) in the terms.
@@ -231,7 +220,8 @@ impl<F: Application> System<F> {
     /// the shared work of `DCM_add_v_to_e` and `DCM_add_g_to_e`. The result is 1 for a new term, and 0 for a removed
     /// term or a refused geometry. O(t) in the terms of `g` and `e`.
     ///
-    /// 1. The manager merges the partitions of `e` and `g`.
+    /// 1. The manager merges the partitions of `e` (A) and `g` (B): `merge(A, B)` (0x6a6ed0) keeps A unless B is
+    ///    main. The steps that follow run on the result T.
     /// 2. `check_recursion` (0x68a7f0): a test of the manager stack (+1096) of the nodes of the current callbacks. The
     ///    port has no call into the system during a callback, thus the stack is empty and the result is false.
     /// 3. `reset(0, 0, 1, 0)` of the partition.
@@ -242,18 +232,30 @@ impl<F: Application> System<F> {
     ///    to the head of the cf list of `g` and to the start of the stack of `e`, and its coefficient reads
     ///    `equation_coefficient_value`.
     /// 6. `changed(e, CHANGED_UNTIL_RE_EVALUATE)` and slot 50 of `e` (`update_cache(true)`).
+    /// 7. The manager: a result 0 pushes T and the partition of each part child of `g` on the repartition stack
+    ///    (`set_requires_partitioning`, 0x6a6d70).
     ///
     /// # Panics
     ///
-    /// If `e` and `g` are in two partitions (the merge comes with a subsequent part of task B.2), and for a g node term
-    /// of a non-linear equation (task B.2, non-linear equations).
+    /// For a g node term of a non-linear equation (task B.2, non-linear equations).
     pub fn add_term(&mut self, ac: AppPtr, e: Id<ENode>, g: Id<GNode>) -> i32 {
-        let p = self.partition_of(g);
-        let e_list = self.e_nodes[e].links.list();
-        assert!(
-            e_list == self.partitions[p].equations,
-            "the merge of the partitions of an e node and a g node (0x68fbd0) comes with task B.2 (partitions)"
-        );
+        let a = self.partition_of_e(e);
+        let b = self.partition_of(g);
+        let p = self.merge(a, b);
+        let result = self.partition_add_g_to_e(p, ac, e, g);
+        if result == 0 {
+            self.set_requires_partitioning(p);
+            for child in self.g_nodes[g].part_children.clone() {
+                let q = self.partition_of(child);
+                self.set_requires_partitioning(q);
+            }
+        }
+        result
+    }
+
+    /// `DCM2_idimension_system::add_g_to_e(ac, e, g)` (0x62cf30) on the partition `p`: steps 3 thru 6 of
+    /// [`Self::add_term`]. O(t) in the terms of `g` and `e`.
+    fn partition_add_g_to_e(&mut self, p: Id<Partition>, ac: AppPtr, e: Id<ENode>, g: Id<GNode>) -> i32 {
         self.reset(p, true);
         let old = self.g_nodes[g]
             .public_variable

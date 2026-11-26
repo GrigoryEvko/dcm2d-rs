@@ -427,6 +427,8 @@ pub struct System<F> {
     /// The public variable of each d node that has one: the cf node at d node +128 (`DCM2_v_node::variable_g`). The
     /// port keeps the link here, thus the d node has no field for it.
     pub dimension_variables: std::collections::HashMap<Id<DNode>, Id<GNode>>,
+    /// The partition of each e node list: the list +16 of the original, as for [`Self::owner`]
+    pub e_owner: std::collections::HashMap<Id<NodeList<e_node::ENode>>, Id<Partition>>,
 }
 
 impl<F: Application> System<F> {
@@ -483,6 +485,7 @@ impl<F: Application> System<F> {
             e_nodes: Arena::new(),
             e_lists: Arena::new(),
             dimension_variables: std::collections::HashMap::new(),
+            e_owner: std::collections::HashMap::new(),
         }
     }
 }

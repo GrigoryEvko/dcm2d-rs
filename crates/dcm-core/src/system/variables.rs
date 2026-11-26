@@ -71,8 +71,8 @@ impl<F: Application> System<F> {
     /// `DCM2_idim_sys_manager::add_v(av)` (0x68f6c0) and the partition `add_v(av)` (0x62cb10): a free variable. O(n) in
     /// the nodes of the partition reset.
     ///
-    /// The original adds the variable to the partition of `next_idim_sys` (0x6ac520): a new partition while the
-    /// partitions are active (manager byte +32). The port adds it to the main partition (task B.2, partitions).
+    /// The variable goes into the partition of `next_idim_sys` (0x6ac520): a new partition while the partitions are
+    /// active (manager byte +32).
     ///
     /// 1. `reset(0, 0, 1, 0)` of the partition.
     /// 2. The constructor 0xb7da80 with `a6 = 1`: the g node of the type 13 at the head of the unknown list (+56),
@@ -83,7 +83,7 @@ impl<F: Application> System<F> {
     /// 4. `set_creation_number`: the type 13 is not a geometry, thus no number.
     /// 5. The manager deletes the two checkers.
     pub fn add_free_variable(&mut self, av: AppPtr) -> Id<GNode> {
-        let p = self.main;
+        let p = self.next_idim_sys();
         self.reset(p, true);
         let unknown = self.partitions[p].unknown;
         let v = self.new_public_variable(av, unknown, None);
@@ -234,8 +234,10 @@ mod tests {
         let data = s.public_variable(v);
         assert_eq!((data.kind, data.value, data.dimension), (FREE, 1.5, None));
         assert_eq!(s.g_nodes[v].freedoms, 1);
-        let unknown = s.partitions[s.main].unknown;
-        assert_eq!(s.g_lists[unknown].head(), Some(v));
+        // `next_idim_sys` gives a new partition before main.
+        let p = s.partition_of(v);
+        assert_eq!(s.partition_list, vec![p, s.main]);
+        assert_eq!(s.g_lists[s.partitions[p].unknown].head(), Some(v));
         assert!(!s.geometry(v).internal && s.is_public_variable(v));
     }
 
