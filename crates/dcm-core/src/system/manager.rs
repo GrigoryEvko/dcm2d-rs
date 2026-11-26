@@ -248,9 +248,23 @@ impl<F: Application> System<F> {
 
     /// `DCM2_idim_sys_manager::partition()` (0x6ac5a0): the division of the main partition into its components.
     ///
-    /// The port at this time keeps all nodes in the main partition. Task K.3 ports this function.
+    /// With an empty repartition stack and an empty main partition, the original only calls
+    /// `update_partition_solve_sigs`, which gives no callback (notes section 110.3, step 1).
+    ///
+    /// # Panics
+    ///
+    /// In all other cases: the division moves the nodes into new partitions and changes the order of the lists.
+    /// Task K.3 ports it.
     fn partition(&mut self) {
-        debug_assert_eq!(self.partition_list, [self.main], "task K.3 adds the other partitions");
+        let main = &self.partitions[self.main];
+        let main_empty = [main.unknown, main.resolved, main.unresolved]
+            .iter()
+            .all(|&list| self.g_lists[list].is_empty())
+            && self.d_lists[main.dimensions].is_empty();
+        assert!(
+            self.repartition.is_empty() && main_empty,
+            "partition() with nodes in the main partition comes with task K.3"
+        );
     }
 
     /// The solve of one partition: the `Evaluator` task and `DCM2_idimension_system::evaluate` (0x64f570, notes

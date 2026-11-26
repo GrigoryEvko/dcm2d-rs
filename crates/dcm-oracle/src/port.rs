@@ -29,6 +29,7 @@ use dcm_frustum::app::{
 };
 use dcm_types::enums::{
     DNodeStatus, DType, DebugMessageType, FOutcome, GNodeStatus, GType, NodeType, Option as DcmOption, SatisfiedStatus,
+    SolvingMode,
 };
 use dcm_types::ffi;
 use dcm_types::handles::AnyNode;
@@ -723,7 +724,9 @@ impl PortRunner {
             name: name.to_owned(),
             args,
         });
-        let system = System::new(app, linear, size);
+        let mut system = System::new(app, linear, size);
+        // The C runner gives the application pointer 0 to the system.
+        system.ds_app = app_ptr(0);
         let result = system.app.number(PortPointer::System);
         system.app.push(Entry::Return {
             name: name.to_owned(),
@@ -870,8 +873,11 @@ impl PortPlay {
             Step::Fix { id } => self.fix(*id),
             Step::SetOption { option } => self.set_option(option.resolve_int("DCM_option")?),
             Step::SetOption2 { key, value } => self.set_option2(*key, *value),
+            Step::Evaluate => self.evaluate(),
+            Step::ReEvaluate { flag } => self.re_evaluate(*flag),
             other => Err(format!(
-                "the port runner plays only add, add_all, fix, set_option, and set_option2, and the step is {}",
+                "the port runner plays only add, add_all, fix, set_option, set_option2, evaluate, and re_evaluate, and \
+                 the step is {}",
                 op_name(other)
             )),
         })
@@ -913,6 +919,25 @@ impl PortPlay {
             }
             None => {}
         }
+        Ok(())
+    }
+
+    /// `DCM_evaluate(ds)`: the C wrapper (0x39ab90) gives no node list and `DCM_STANDARD_SOLVE`.
+    fn evaluate(&mut self) -> StepOutcome {
+        self.call("DCM_evaluate", Vec::new());
+        let result = self.guarded(|system| system.evaluate(SolvingMode::StandardSolve))?;
+        let code = ffi::DCM_evaluation_type::from(result).0;
+        self.finish_return("DCM_evaluate", Some(Value::Int(code.into())));
+        Ok(())
+    }
+
+    /// `DCM_re_evaluate(ds, flag)`: the C wrapper (0x39ac10) gives no node list, `flag != 0`, and
+    /// `DCM_STANDARD_SOLVE`.
+    fn re_evaluate(&mut self, flag: i32) -> StepOutcome {
+        self.call("DCM_re_evaluate", vec![Value::Int(flag.into())]);
+        let result = self.guarded(|system| system.re_evaluate(flag != 0, SolvingMode::StandardSolve))?;
+        let code = ffi::DCM_evaluation_type::from(result).0;
+        self.finish_return("DCM_re_evaluate", Some(Value::Int(code.into())));
         Ok(())
     }
 
