@@ -31,6 +31,7 @@
 
 pub mod compute;
 pub mod manager;
+pub mod measure;
 pub mod model;
 pub mod partition;
 

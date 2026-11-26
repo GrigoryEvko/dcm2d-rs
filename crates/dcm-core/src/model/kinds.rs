@@ -44,11 +44,114 @@ macro_rules! named_values {
 
 /// The internal geometry type `DCM2_geometry_type`, at offset 24 of a geometry object.
 ///
-/// The freedoms, the measure class (alias), and the capability bits of each type are in
-/// `crate::measure::tables` (task G.1).
+/// The constructor of `DCM2_geometry_base` (0x5b3850) also stores the type bit of the type at offset 28
+/// ([`Self::type_bit`]). The permitted-pair rules test that bit against the masks of
+/// `crate::measure::allowed`.
 #[repr(transparent)]
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug, Default)]
 pub struct GeometryKind(pub i32);
+
+/// The freedoms of each geometry type: `CSWTCH_1486` at 0xb99720, read by `DCM2_gm_degrees_of_freedom`
+/// (0x5bf2b0).
+const FREEDOMS: [u32; 28] = [
+    2, 2, 3, 5, 3, 3, 3, 4, 4, 5, 3, 1, 2, 1, 2, 0, 2, 3, 1, 1, 1, 1, 0, 0, 0, 4, 3, 1,
+];
+
+/// The rigid-body freedoms of each geometry type: `CSWTCH_1489` at 0xb996a0, read by
+/// `DCM2_gm_rigid_body_freedoms` (0x5bf2d0 and 0x5bf2f0).
+const RIGID_BODY_FREEDOMS: [u32; 28] = [
+    2, 2, 2, 3, 3, 3, 3, 3, 3, 3, 3, 1, 2, 1, 2, 0, 1, 2, 0, 0, 0, 0, 0, 0, 0, 2, 1, 1,
+];
+
+/// The type bit of each geometry type: `CSWTCH_1395` at 0xb997a0, read by `DCM2_type_to_type_bp` (0x5b3830).
+///
+/// The bit is not `1 << type`: the types 0 to 8 have their own bit, type 9 has bit 26, type 11 has bit 27,
+/// and the types 10 and 12 to 27 have the bit `type - 2`.
+const TYPE_BITS: [u32; 28] = [
+    1 << 0,
+    1 << 1,
+    1 << 2,
+    1 << 3,
+    1 << 4,
+    1 << 5,
+    1 << 6,
+    1 << 7,
+    1 << 8,
+    1 << 26,
+    1 << 9,
+    1 << 27,
+    1 << 10,
+    1 << 11,
+    1 << 12,
+    1 << 13,
+    1 << 14,
+    1 << 15,
+    1 << 16,
+    1 << 17,
+    1 << 18,
+    1 << 19,
+    1 << 20,
+    1 << 21,
+    1 << 22,
+    1 << 23,
+    1 << 24,
+    1 << 25,
+];
+
+impl GeometryKind {
+    /// Return the position of the type in the tables, or `None` outside 0 to 27 (`T_NODE`).
+    ///
+    /// The original compares the type as an unsigned value with `T_NODE`, thus a negative type is out of range.
+    fn table_index(self) -> Option<usize> {
+        usize::try_from(self.0).ok().filter(|&index| index < FREEDOMS.len())
+    }
+
+    /// Return the freedoms of the type: `DCM2_gm_degrees_of_freedom` (0x5bf2b0). 0 outside the table.
+    #[must_use]
+    pub fn freedoms(self) -> u32 {
+        self.table_index().map_or(0, |index| FREEDOMS[index])
+    }
+
+    /// Return the rigid-body freedoms of the type: `DCM2_gm_rigid_body_freedoms` (0x5bf2f0). 0 outside the table.
+    #[must_use]
+    pub fn rigid_body_freedoms(self) -> u32 {
+        self.table_index().map_or(0, |index| RIGID_BODY_FREEDOMS[index])
+    }
+
+    /// Return the type bit of the type: `DCM2_type_to_type_bp` (0x5b3830).
+    ///
+    /// A type outside the table gives `0x200000`, which is also the bit of [`Self::NOT_GEOMETRY`].
+    #[must_use]
+    pub fn type_bit(self) -> u32 {
+        self.table_index().map_or(0x0020_0000, |index| TYPE_BITS[index])
+    }
+
+    /// Return the measure class (alias) of the geometry class that the library makes for this type.
+    ///
+    /// The alias is virtual slot 3 of a geometry object. `DCM2_point::alias` (0x5b07b0) gives 0, and the
+    /// circle, the fixed-radius circle, and the circular pattern use it. `DCM2_line::alias` (0x5b07c0) gives 1.
+    /// `DCM2_ellipse::alias` (0x43c320) and `DCM2_parametric::alias` (0x76d270) give 3, and the parametric
+    /// curves, splines, conics, and offset curves use the second. `DCM2_linear_pattern::alias` (0x5b0880)
+    /// gives 16. The other types use `DCM2_geometry_base::alias` (0x5b03c0), which gives the same values for
+    /// these types and the type itself for all other types.
+    ///
+    /// A copy (`DCM2_copy_geometry`) and a numeric geometry give the alias of the geometry that they hold.
+    #[must_use]
+    pub const fn class_alias(self) -> Self {
+        match self {
+            Self::POINT | Self::CIRCLE | Self::FIXED_RADIUS_CIRCLE | Self::CIRCULAR_PATTERN => Self::POINT,
+            Self::ELLIPSE
+            | Self::PARAMETRIC
+            | Self::SPLINE
+            | Self::CONIC
+            | Self::OFFSET_PARAMETRIC
+            | Self::OFFSET_ELLIPSE
+            | Self::OFFSET_CONIC
+            | Self::OFFSET_SPLINE => Self::ELLIPSE,
+            other => other,
+        }
+    }
+}
 
 named_values!(GeometryKind {
     /// `DCM_POINT`
@@ -306,6 +409,78 @@ mod tests {
                 (value, m["name"].as_str().expect("a member name").to_owned())
             })
             .collect()
+    }
+
+    /// Return the bytes of the original library, or `None` if the file is not present.
+    ///
+    /// `DCM_ORACLE_LIB` gives the path. The default is the input of the analysis next to this repository.
+    fn original_library() -> Option<Vec<u8>> {
+        let path = std::env::var_os("DCM_ORACLE_LIB").map_or_else(
+            || std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../dcu2d/linux-78.3.0/input/libdcu2d.so"),
+            std::path::PathBuf::from,
+        );
+        match std::fs::read(&path) {
+            Ok(bytes) => Some(bytes),
+            Err(error) => {
+                eprintln!("skip: cannot read the original library {}: {error}", path.display());
+                None
+            }
+        }
+    }
+
+    /// Read a table of 28 little-endian `u32` values at an address of the read-only segment.
+    ///
+    /// The third LOAD segment of the Linux build has the file offset 0xb87000 at the address 0xb87000,
+    /// thus the file offset of a table is its address.
+    fn table_at(bytes: &[u8], address: usize) -> Vec<u32> {
+        bytes[address..address + 112]
+            .chunks_exact(4)
+            .map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
+            .collect()
+    }
+
+    #[test]
+    fn the_tables_agree_with_the_original_library() {
+        let Some(bytes) = original_library() else {
+            return;
+        };
+        assert_eq!(table_at(&bytes, 0xb9_9720), FREEDOMS);
+        assert_eq!(table_at(&bytes, 0xb9_96a0), RIGID_BODY_FREEDOMS);
+        assert_eq!(table_at(&bytes, 0xb9_97a0), TYPE_BITS);
+    }
+
+    #[test]
+    fn the_type_bits_are_all_different_and_the_default_is_not_geometry() {
+        let mut seen = 0_u32;
+        for bit in TYPE_BITS {
+            assert_eq!(bit.count_ones(), 1);
+            assert_eq!(seen & bit, 0);
+            seen |= bit;
+        }
+        assert_eq!(GeometryKind(-1).type_bit(), GeometryKind::NOT_GEOMETRY.type_bit());
+        assert_eq!(GeometryKind(28).freedoms(), 0);
+        assert_eq!(GeometryKind(-3).rigid_body_freedoms(), 0);
+    }
+
+    #[test]
+    fn the_class_aliases_agree_with_the_notes() {
+        let expected = [
+            (GeometryKind::POINT, 0),
+            (GeometryKind::LINE, 1),
+            (GeometryKind::CIRCLE, 0),
+            (GeometryKind::ELLIPSE, 3),
+            (GeometryKind::CONIC, 3),
+            (GeometryKind::SET, 10),
+            (GeometryKind::FIXED_RADIUS_CIRCLE, 0),
+            (GeometryKind::LINEAR_PATTERN, 16),
+            (GeometryKind::CIRCULAR_PATTERN, 0),
+            (GeometryKind::OFFSET_SPLINE, 3),
+            (GeometryKind::PATTERN_2D, 25),
+            (GeometryKind::T_NODE, 27),
+        ];
+        for (kind, alias) in expected {
+            assert_eq!(kind.class_alias(), GeometryKind(alias), "{kind}");
+        }
     }
 
     #[test]

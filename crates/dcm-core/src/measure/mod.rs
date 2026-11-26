@@ -1,0 +1,9 @@
+//! The measure layer: pure functions of the geometry and the constraint data.
+//!
+//! The original keeps these functions in the units `dimen`, `base_roots`, `dm_deriv`, and `mr_util`, apart
+//! from the solver (notes sections 37 to 47). Each function takes geometry values, constraint data, and
+//! roots, and gives a decision or a number.
+//!
+//! - [`allowed`]: the permitted geometries of each constraint type, and the number of equations.
+
+pub mod allowed;
