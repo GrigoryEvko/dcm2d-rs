@@ -12,8 +12,10 @@
 //! - [`driver`]: the drivers `compute()`, `compute(T)`, and `root()` of the geometry solver.
 //! - [`s_index`]: the s index of the geometry solver and its singular vectors
 //! - [`three_ended`]: the roots of one bond with a third end (the symmetries and the midpoint stars)
+//! - [`circle_centre`]: the construction of a circle from a centre and one bond (`DCM2_t_c_cp_1d`)
 
 pub mod bond;
+pub mod circle_centre;
 pub mod dispatch;
 pub mod driver;
 pub mod geometry;
