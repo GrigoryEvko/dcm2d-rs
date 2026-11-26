@@ -450,7 +450,7 @@ mod tests {
         let inverted = line((-0.75, 0.0), (-0.6, 0.8));
         assert!(
             super::geometries_symmetric_lines(&a, &inverted, &axis, 1.0e-8, 1.0e-8, &view),
-            "identical (0x5c35e0) does not test the sense of a line"
+            "identical (0x5c35e0) ignores the direction sign of a line"
         );
         let shifted = line((-0.5, 0.0), (0.6, -0.8));
         assert!(!super::geometries_symmetric_lines(

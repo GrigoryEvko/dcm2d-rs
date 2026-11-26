@@ -74,6 +74,53 @@ fn the_along_walk_stores_the_active_bonds_or_only_the_ladder_bonds() {
 }
 
 #[test]
+fn the_along_walk_follows_a_concentric_bond_to_a_fixed_circle() {
+    // A CONCENTRIC of two points becomes a COINCIDENT (`just_constructed`), thus the test uses a circle.
+    let (mut s, g, [d10, d13]) = ladder_system();
+    s.app.shapes.insert(4, Shape::Circle([1.0, -1.5], 0.5));
+    s.app.dimensions.insert(14, (DType::Concentric, 0.0));
+    s.app.dimensions.insert(15, (DType::Distance, 1.5));
+    let g4 = s.add_g(AppPtr::from_addr(4)).unwrap();
+    let d14 = s.add_d(AppPtr::from_addr(14), g[1], g4).expect("a concentric");
+    let d15 = s
+        .add_d(AppPtr::from_addr(15), g4, g[2])
+        .expect("a distance to the axis");
+    assert_ne!(
+        s.d_nodes[d14].properties & 2,
+        0,
+        "bit 1 of +284: an along bond of the bond type 1"
+    );
+    let all = s.store_active_along(g[1], 1, false);
+    assert!(
+        !d_nodes(&s, &all).contains(&d14),
+        "the walk does not store the along bond"
+    );
+    assert!(
+        d_nodes(&s, &all).is_superset(&HashSet::from([d10, d13, d15])),
+        "the walk stores the bond of the concentric point"
+    );
+    assert_eq!(s.fixed_set_along(g[1], 1), None, "the point 4 is free");
+    assert_eq!(s.get_ladder_resolved_set_nodes(g[1], 2, 1), Some(vec![g[1], g[0]]));
+    s.fix(g4);
+    assert_eq!(
+        s.fixed_set_along(g[1], 1),
+        Some(g4),
+        "fixed_in_set finds the fixed point"
+    );
+    assert_eq!(s.get_ladder_resolved_set_nodes(g[1], 2, 1), None, "a fixed set");
+}
+
+#[test]
+fn the_partial_star_test_needs_the_best_code_and_a_line() {
+    let (mut s, g, _) = ladder_system();
+    assert_eq!(s.partial_star_resolvable(g[2]), 0);
+    s.globals.use_best_code = true;
+    assert_eq!(s.partial_star_resolvable(g[1]), 0, "a point");
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| s.partial_star_resolvable(g[2])));
+    assert!(result.is_err(), "a line with the best code stops (0x919740)");
+}
+
+#[test]
 fn the_fixed_set_along_finds_only_a_fixed_node() {
     let (s, g, _) = ladder_system();
     assert_eq!(s.fixed_set_along(g[2], 1), Some(g[2]));

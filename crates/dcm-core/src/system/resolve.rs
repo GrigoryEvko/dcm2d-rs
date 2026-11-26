@@ -681,8 +681,8 @@ impl<F: Application> System<F> {
     }
 
     /// The label WITHIN of the tree (`LABEL_120`): `resolvable_within_set`, then `resolvable_dangling` (0 for the
-    /// modes other than 4 and 5), then `locally_resolvable`. Its first test is
-    /// [`Self::star_set_resolvable`].
+    /// modes other than 4 and 5), then `locally_resolvable`. Its first tests are [`Self::star_set_resolvable`] and
+    /// [`Self::partial_star_resolvable`].
     fn within(&mut self, g: Id<GNode>, u: &mut ResolvingUtil, with_stack: bool) -> i32 {
         let r = self.resolvable_within_set(g, u, with_stack);
         if r != 0 {
@@ -691,6 +691,10 @@ impl<F: Application> System<F> {
         let pair = self.star_set_resolvable(g, u.alt.as_mut());
         if pair != 0 {
             return pair;
+        }
+        let partial = self.partial_star_resolvable(g);
+        if partial != 0 {
+            return partial;
         }
         Self::locally_resolvable(u)
     }
