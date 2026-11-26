@@ -515,14 +515,20 @@ impl<F: Application> System<F> {
     /// `DCM2_subdiagram_pre_solve::pre_solve_case_5()` (0x870350): more than 5 members, more than 9 v records, and
     /// more than 1 fixed neighbour, with an arc length equation. Else the result is `false`. O(1).
     ///
+    /// The loop of a large subdiagram reads only the v records that are e nodes (slot 4, `an_e_node`). The v array
+    /// of the original (+64) holds the d, r, and e records. The port keeps the e records in
+    /// [`Subdiagram::equations`]. Thus a large subdiagram with no e record gives `false` (measured in `c8_polygon`).
+    ///
     /// # Panics
     ///
-    /// For a subdiagram of that size.
+    /// For a large subdiagram with an e record: `arc_length_equation` and `find_case_5_configuration` come with
+    /// task N.3.
     #[must_use]
     pub fn pre_solve_case_5(&self, s: &Subdiagram) -> bool {
+        let large = s.g.len() > 5 && s.v.len() + s.equations.len() > 9 && s.fixed.len() > 1;
         assert!(
-            !(s.g.len() > 5 && s.v.len() > 9 && s.fixed.len() > 1),
-            "pre_solve_case_5 (0x870350) of a large subdiagram is not in the slice"
+            !large || s.equations.is_empty(),
+            "the arc length equations of pre_solve_case_5 (0x870350) come with task N.3"
         );
         false
     }
@@ -603,6 +609,21 @@ mod tests {
         }
         assert!(!s.pre_solve_case_1(&sub) && !s.pre_solve_case_2(&sub) && !s.pre_solve_case_3(&sub));
         assert!(!s.pre_solve_case_4(&sub) && !s.pre_solve_case_5(&sub));
+    }
+
+    /// A subdiagram with 6 members, 12 v records, and 2 fixed neighbours, as in the drag of `c8_polygon`, has no e
+    /// record. Thus `pre_solve_case_5` gives `false`.
+    #[test]
+    fn a_large_subdiagram_with_no_equation_is_not_the_case_5() {
+        let (s, [_, l2, ..], _) = crate::numeric::subdiagram::tests::free_angle_lines();
+        let mut sub = Subdiagram::new(l2, false);
+        s.collect_members(&mut sub);
+        let (g, v) = (sub.g.clone(), sub.v.clone());
+        sub.g.extend(g.iter().cycle().take(4).cloned());
+        sub.v.extend(v.iter().cycle().take(8).cloned());
+        assert_eq!((sub.g.len(), sub.v.len(), sub.fixed.len()), (6, 12, 2));
+        assert!(sub.equations.is_empty());
+        assert!(!s.pre_solve_case_5(&sub));
     }
 
     /// The calls 2 and 3 of `o4_tangent_circles`: the radius 11 is the only dimension of the three records, and gets

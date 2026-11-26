@@ -34,7 +34,7 @@ use crate::model::list::nodes_of;
 use crate::model::transform::Transform2d;
 use crate::system::System;
 use crate::system::compute::ln_projected_point;
-use crate::system::failure::rig::geometries_parallel;
+use crate::system::failure::rig::{geometries_parallel, geometries_perpendicular};
 use crate::system::nodes::{Bond, DNode, GNode};
 
 /// The type bits of the geometries with a position (0xF847F, `value(true)`, slot 169).
@@ -140,8 +140,8 @@ impl<F: Application> System<F> {
     ///
     /// The two geometries are angular, the member owns its angle component, and the two nodes are different (slot
     /// 104 of the base g node data gives the node itself). The member is parallel or perpendicular to `a` (the
-    /// classes +148), and `sufficient_path` gives `true`. The directions are slot 172 of `a` (a2), then of the member
-    /// (a1). The value is `a1 × a2` or `a1 · a2`.
+    /// classes +148), and `sufficient_path(a, member, 3, a, c)` gives `true`, with `c` the angle component of `a`. The
+    /// directions are slot 172 of `a` (a2), then of the member (a1). The value is `a1 × a2` or `a1 · a2`.
     #[must_use]
     pub fn angle_equivalence(&self, s: &Subdiagram, a: Record, i: usize) -> Option<f64> {
         let (a_node, member) = (s.record(a).node, s.g[i].node);
@@ -154,30 +154,14 @@ impl<F: Application> System<F> {
         if !parallel && !self.perpendicular_classes(member, a_node) {
             return None;
         }
-        if !self.sufficient_path(s, a) {
+        let a_angle = usize::try_from(angle_component(self.geometry(a_node).kind)).ok()?;
+        if !self.sufficient_path(s, a_node, member, DIRECTION_BOND, a, a_angle) {
             return None;
         }
         let view = self.bond_globals().view;
         let a2 = self.bond_geometry(a_node).direction(&view);
         let a1 = self.bond_geometry(member).direction(&view);
         Some(if parallel { a1.cross(a2) } else { a1.dot(a2) })
-    }
-
-    /// `DCM2_subdiagram::sufficient_path(a, member, 3, record, c)` (0xac0020) without "use best code", with `c` the
-    /// angle component of `record`: `true` if the owner of that component has an index (+64) less than 0. O(1).
-    ///
-    /// # Panics
-    ///
-    /// With "use best code", for a record with no angle component, or for an owner with an index of 0 or more:
-    /// `path_enforcing_equivalence` (0xabfe50) is not in the slice.
-    fn sufficient_path(&self, s: &Subdiagram, record: Record) -> bool {
-        let c = angle_component(self.geometry(s.record(record).node).kind);
-        let c = usize::try_from(c).expect("sufficient_path (0xac0020) of a record with an angle component");
-        assert!(
-            !self.globals.use_best_code && s.record(record).owners[c] < 0,
-            "path_enforcing_equivalence (sufficient_path, 0xac0020) is not in the slice"
-        );
-        true
     }
 
     /// The update of the query of `remove_equivalence_with` (LABEL_70): the flag becomes `true`, and the value
@@ -191,7 +175,7 @@ impl<F: Application> System<F> {
 
     /// `DCM2_subdiagram::make_geometries_parallel(a1, a2)` (0xac03b0): `transform_for_make_parallel` gives T, and
     /// slot 38 (`apply_transform(T, false)`) moves the geometry of `a1`. O(b) in the bonds of the walk.
-    fn make_geometries_parallel(&mut self, s: &mut Subdiagram, a1: Id<GNode>, a2: Id<GNode>) {
+    pub fn make_geometries_parallel(&mut self, s: &mut Subdiagram, a1: Id<GNode>, a2: Id<GNode>) {
         let t = self.transform_for_make_parallel(s, a1, a2);
         self.gm_transform(a1, &t);
     }
@@ -220,7 +204,7 @@ impl<F: Application> System<F> {
     /// `DCM2_subdiagram::alignment_root(a1, a2, &root)` (0xac0090): the root of the alignment walk from `a2` to
     /// `a1`, or `None` if no walk exists. The offset base (slot 104) of each node is the node itself. O(b) in the
     /// bonds of the walk.
-    fn alignment_root(&self, a1: Id<GNode>, a2: Id<GNode>) -> Option<i32> {
+    pub(super) fn alignment_root(&self, a1: Id<GNode>, a2: Id<GNode>) -> Option<i32> {
         if a1 == a2 {
             return Some(1);
         }
@@ -363,26 +347,19 @@ impl<F: Application> System<F> {
         self.gm_transform(a, &t);
     }
 
-    /// `DCM2_subdiagram::make_angle_constraint_row(d, true)` (0xab38b0) for a PARALLEL of two points or lines: `true`
-    /// if the d node needs a row. Then `d_node_diag_row` goes to LABEL_4. O(1).
+    /// `DCM2_subdiagram::make_angle_constraint_row(d, true)` (0xab38b0) for two points or lines: `true` if the d node
+    /// needs a row. Then `d_node_diag_row` goes to LABEL_4. O(1).
     ///
-    /// A record with no angle component gives `true`. Two angle components with different columns give `true` if
-    /// one has the fixed type 0 or the geometries are not parallel. Else (LABEL_6) the result is `true` only if the
-    /// geometries are not parallel (`DCM2_geometries_parallel`, 0x5c00e0). The g2 globals byte +104
+    /// The geometries are aligned if they are parallel (`DCM2_geometries_parallel`, 0x5c00e0) for a PARALLEL (type
+    /// 4), or perpendicular (`DCM2_geometries_perpendicular`, 0x5c0160) for a PERPENDICULAR (type 5). The other types
+    /// are not aligned. A record with no angle component gives `true`. Two angle components with different columns
+    /// give `true` if one has the fixed type 0 or the geometries are not aligned. Else (LABEL_6) the result is `true`
+    /// only if the geometries are not aligned. Thus the other types always give `true`. The g2 globals byte +104
     /// (`solving_for_foa`) is clear, and a point or a line is not an anisotropically scalable set (slot 936). The
     /// geometries are the ends of the first bond (+120) and of its pair.
-    ///
-    /// # Panics
-    ///
-    /// For a type other than PARALLEL: `DCM2_geometries_perpendicular` is not in the slice.
     #[must_use]
     pub fn make_angle_constraint_row(&self, s: &Subdiagram, d: Id<DNode>) -> bool {
-        let node = &self.d_nodes[d];
-        assert!(
-            node.kind == ConstraintKind::PARALLEL,
-            "make_angle_constraint_row (0xab38b0) of the type {} is not in the slice",
-            node.kind.0
-        );
+        let kind = self.d_nodes[d].kind;
         let [first, second] = self.d_ends(d);
         let (x, y) = (
             s.record(self.use_numericg(s, first)),
@@ -397,11 +374,18 @@ impl<F: Application> System<F> {
         };
         let view = self.bond_globals().view;
         let angular = self.globals.resolutions.angular;
-        let parallel = || geometries_parallel(&self.bond_geometry(first), &self.bond_geometry(second), angular, &view);
-        if x.columns[a] != y.columns[b] && (x.fixed[a] == 0 || y.fixed[b] == 0 || !parallel()) {
+        let aligned = || {
+            let (g1, g2) = (self.bond_geometry(first), self.bond_geometry(second));
+            match kind {
+                ConstraintKind::PARALLEL => geometries_parallel(&g1, &g2, angular, &view),
+                ConstraintKind::PERPENDICULAR => geometries_perpendicular(&g1, &g2, angular, &view),
+                _ => false,
+            }
+        };
+        if x.columns[a] != y.columns[b] && (x.fixed[a] == 0 || y.fixed[b] == 0 || !aligned()) {
             return true;
         }
-        !parallel()
+        !aligned()
     }
 
     /// The step of `process_for_resolve` (0xac7e40, decompiled lines 324 to 339) with `anti_coi` for the component
@@ -562,5 +546,13 @@ mod tests {
         assert!(s.make_angle_constraint_row(&sub, parallel));
         s.gm_make_identical(l2, l1);
         assert!(!s.make_angle_constraint_row(&sub, parallel));
+        // A PERPENDICULAR of two parallel lines needs a row. After `make_geometries_perpendicular`, it needs none.
+        s.d_nodes[parallel].kind = ConstraintKind::PERPENDICULAR;
+        assert!(s.make_angle_constraint_row(&sub, parallel));
+        s.make_geometries_perpendicular(&mut sub, l2, l1);
+        assert!(!s.make_angle_constraint_row(&sub, parallel));
+        // A different angle type is never aligned.
+        s.d_nodes[parallel].kind = ConstraintKind::ANGLE;
+        assert!(s.make_angle_constraint_row(&sub, parallel));
     }
 }

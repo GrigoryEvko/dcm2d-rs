@@ -510,30 +510,34 @@ impl<F: Application> System<F> {
         1
     }
 
-    /// `DCM2_g_node::set_drag_partner_transform(type, T)` (0x430220) for a line with a line partner: the partner
-    /// becomes identical to the line in the present view (`DCM2_gm_make_identical(partner, line, 1, false)`,
-    /// 0x5c75b0). The result is `true` if the node has a partner. O(1).
+    /// `DCM2_g_node::set_drag_partner_transform(type, T)` (0x430220) for a point or for a line with a line partner:
+    /// the partner becomes identical to the node in the present view. The result is `true` if the node has a
+    /// partner. O(1).
+    ///
+    /// - A point (the case 0): `DCM2_gm_make_identical(partner, point)` (0x5c6c10, [`Self::gm_make_identical`]).
+    /// - A line with a line partner (the case 1): `DCM2_gm_make_identical(partner, line, 1, false)` (0x5c75b0).
     ///
     /// `my_partial_resolve_node` of the partner is the g node +464, which is null in the port (the partial resolve
     /// is not permitted). The port has no translation-only line and no rotating line (refer to [`DragData`]), thus
-    /// the two steps of `DCM2_gm_make_parallel` after the switch do not run. The drag type has no effect for two
-    /// lines.
+    /// the two steps of `DCM2_gm_make_parallel` after the switch do not run. The drag type has no effect for these
+    /// cases.
     ///
     /// # Panics
     ///
-    /// For a node or a partner that is not a line: the other cases of the switch are not in the slice.
+    /// For the other cases of the switch, which are not in the slice.
     pub fn set_drag_partner_transform(&mut self, g: Id<GNode>, kind: i32) -> bool {
         let _ = kind;
         let Some(partner) = self.drag_partner(g) else {
             return false;
         };
-        assert!(
-            self.geometry(g).kind == GeometryKind::LINE && self.geometry(partner).kind == GeometryKind::LINE,
-            "set_drag_partner_transform (0x430220) of the types {} and {} is not in the slice",
-            self.geometry(g).kind.0,
-            self.geometry(partner).kind.0
-        );
-        self.gm_make_identical_aligned(partner, g, 1);
+        match (self.geometry(g).kind, self.geometry(partner).kind) {
+            (GeometryKind::POINT, _) => self.gm_make_identical(partner, g),
+            (GeometryKind::LINE, GeometryKind::LINE) => self.gm_make_identical_aligned(partner, g, 1),
+            (a, b) => panic!(
+                "set_drag_partner_transform (0x430220) of the types {} and {} is not in the slice",
+                a.0, b.0
+            ),
+        }
         true
     }
 
@@ -785,6 +789,22 @@ mod tests {
         assert!(d.dot(moved.direction(&view)) > 0.0);
         let gap = moved.line_base_point(&view) - target.line_base_point(&view);
         assert!(gap.cross(d).abs() < 1.0e-12);
+    }
+
+    /// The partner of a point goes onto the point (`DCM2_gm_make_identical`, 0x5c6c10), as the drag of the point 3
+    /// of `c8_rectangle`.
+    #[test]
+    fn the_partner_of_a_point_goes_onto_the_point() {
+        let (mut s, [point, ..]) = drag_line();
+        s.init_drag(point, 0);
+        let partner = s.make_drag_partner(point, GeometryKind::POINT, false);
+        s.globals.apply_state = crate::model::view::ApplyState(4);
+        let view = s.bond_globals().view;
+        let start = s.bond_geometry(partner).value(&view);
+        let target = start + d3u::geom::Vec2::new(0.5, -0.25);
+        s.geometry_mut(point).cached = Some(crate::model::geometry::GeometryValue::Point { position: target });
+        assert!(s.set_drag_partner_transform(point, 0));
+        assert_eq!(s.bond_geometry(partner).value(&view), target);
     }
 
     #[test]

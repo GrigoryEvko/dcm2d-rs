@@ -31,7 +31,7 @@ use crate::model::list::nodes_of;
 use crate::model::transform::Transform2d;
 use crate::system::System;
 use crate::system::failure::rig::geometries_parallel;
-use crate::system::nodes::{FixedState, GNode, VNode};
+use crate::system::nodes::{FixedState, GNode};
 
 /// The type bits that are not a geometry (0xA703800).
 const NOT_GEOMETRY_BITS: u32 = 0x0A70_3800;
@@ -496,8 +496,7 @@ impl<F: Application> System<F> {
     ///    member identical to `a`.
     /// 2. Two angular geometries with the angle component of the member owned ask the parallel and the
     ///    perpendicular classes ([`Self::angle_equivalence`]). With `measure`, a4 becomes `true`, and a3 gets the
-    ///    value with the largest absolute value. Without `measure`, `make_geometries_parallel` or
-    ///    `make_geometries_perpendicular` runs.
+    ///    value with the largest absolute value. Without `measure`, [`Self::angle_branch`] runs.
     /// 3. With `measure`, nothing more. Else (LABEL_73): a concentric geometry with the component 0 owned and the
     ///    same concentric class (+152) asks `equivalence_path_between(a, member, 1)`. With one member or with
     ///    [`Self::concentric_set_solved`], a path makes the member concentric ([`Self::make_concentric`]), sets +178,
@@ -511,8 +510,8 @@ impl<F: Application> System<F> {
     /// # Panics
     ///
     /// For each step that asks a function that the port does not have: `remove_no_geometry_equivalence_with`,
-    /// `remove_set_equivalence_with`, the parallel and the perpendicular steps without `measure`,
-    /// `path_enforcing_equivalence`, the ellipses, the sets, and "use best code".
+    /// `remove_set_equivalence_with`, `path_enforcing_equivalence` of the equal radius step, the ellipses, the sets,
+    /// and "use best code".
     pub fn remove_equivalence_with(
         &mut self,
         s: &mut Subdiagram,
@@ -547,13 +546,7 @@ impl<F: Application> System<F> {
                 self.identity_branch(s, a, i);
                 continue;
             }
-            if let Some(v) = self.angle_equivalence(s, a, i) {
-                assert!(
-                    measure,
-                    "make_geometries_parallel and make_geometries_perpendicular of remove_equivalence_with (0xac0da0) \
-                     are not in the slice"
-                );
-                Self::add_to_query(&mut query, v);
+            if self.angle_branch(s, a, i, measure, &mut query) {
                 continue;
             }
             if measure {
@@ -610,69 +603,13 @@ impl<F: Application> System<F> {
             "the ellipse and set steps of remove_equivalence_with (0xac0da0) are not in the slice"
         );
     }
-
-    /// `DCM2_subdiagram::equivalence_path_between(from, to, bond_type, flag, null, false, true)` (0xab3560 and the part
-    /// 0xab2bc0) for a direct bond. O(b) in the bonds of `from`.
-    ///
-    /// Each bond of `from` (the list +168) whose d node has the bit `bond_type` in its property bits (+284) is a
-    /// candidate. The other end must have a record. For a member `from` (+64 > 0), a passive bond (+52) needs an
-    /// active pair, the coincident bit or the concentric type, and a member at the other end. The v record of the d
-    /// node (slot 824) must be `required` and not `partially_occ`. `directed` (slot 656) of a plain d node is false,
-    /// and the byte +368 is clear. A set at the other end does not count for the bond types 0 to 2 and 4 to 6. The
-    /// result is `true` if the other end is `to`.
-    ///
-    /// # Panics
-    ///
-    /// For a candidate bond to a different node (the recursion), for a d node with no v record (slot 2096), and if no
-    /// bond gives a result (LABEL_20, the walk of the children).
-    pub fn equivalence_path_between(&self, s: &Subdiagram, from: Id<GNode>, to: Id<GNode>, bond_type: i32) -> bool {
-        let from_record = s
-            .record_of(from)
-            .expect("the start of equivalence_path_between has a record");
-        let from_member = s.record(from_record).index > 0;
-        for h in nodes_of(&self.bonds, &self.bond_lists, self.g_nodes[from].bonds) {
-            let d = self.bonds[h].d_node;
-            if (self.d_nodes[d].properties >> bond_type) & 1 == 0 {
-                continue;
-            }
-            let pair = self.bonds[h].pair.expect("a bond of a d node has a pair");
-            let other = self.bonds[pair].g_node;
-            let other_record = s.record_of(other);
-            if from_member {
-                let node = &self.d_nodes[d];
-                let other_member = other_record.is_some_and(|r| s.record(r).index > 0);
-                if self.bonds[h].passive
-                    && (self.bonds[pair].passive || (node.flags & 1 == 0 && node.kind.0 != 2) || !other_member)
-                {
-                    continue;
-                }
-            } else if other_record.is_none() {
-                continue;
-            }
-            let v = s.v.iter().find(|r| r.node == VNode::D(d)).expect(
-                "a d node with no v record (slot 2096, equivalence_path_between, 0xab2bc0) is not in the slice",
-            );
-            if !super::process::required(v) || v.partially_occ() {
-                continue;
-            }
-            let set = other_record.is_some_and(|r| self.geometry(s.record(r).node).type_bit & SET_TYPE_BITS != 0);
-            if (bond_type & !4) <= 2 && set {
-                continue;
-            }
-            assert!(
-                other == to,
-                "the recursion of equivalence_path_between (0xab2bc0) is not in the slice"
-            );
-            return true;
-        }
-        panic!("the end of equivalence_path_between (0xab2bc0, LABEL_20) is not in the slice");
-    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::numeric::subdiagram::tests::{free_angle_lines, tangent_circles};
+    use crate::system::nodes::VNode;
 
     #[test]
     fn a_record_index_gives_the_member_or_the_fixed_neighbour() {

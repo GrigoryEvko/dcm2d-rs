@@ -80,6 +80,7 @@ pub mod last_chance;
 pub mod newton;
 pub mod node;
 mod order;
+pub mod order_angular;
 mod overdefined;
 pub mod params;
 pub mod pre_solve;
@@ -92,6 +93,8 @@ mod seek;
 pub mod singular_tangent;
 mod solve;
 pub mod subdiagram;
+pub mod sufficient_path;
+pub mod trial_step;
 mod well_defined;
 
 pub use rank::RowDependence;

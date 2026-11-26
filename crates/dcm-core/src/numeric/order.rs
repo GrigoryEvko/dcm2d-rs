@@ -39,7 +39,7 @@ const CIRCLE_LOOP_TYPES: [i32; 3] = [2, 3, 12];
 
 /// Interchange the node pointers (+128) of the g records `a` and `b`, as `re_order_nodes` (0xaa94b0) does to move a
 /// member. The other fields of the two records stay. O(1).
-fn swap_nodes(s: &mut Subdiagram, a: usize, b: usize) {
+pub(super) fn swap_nodes(s: &mut Subdiagram, a: usize, b: usize) {
     let node = s.g[a].node;
     s.g[a].node = s.g[b].node;
     s.g[b].node = node;
@@ -52,7 +52,8 @@ impl<F: Application> System<F> {
     /// # Panics
     ///
     /// For each branch that the scenarios do not reach (task N.3): a set member, a concentric member that is not a
-    /// point, an angular member, a member of the circle loop, and a call before `estimate_size`.
+    /// point, a member of the circle loop, and a call before `estimate_size`. The angular loop is
+    /// [`Self::re_order_angular`].
     pub fn re_order_nodes(&self, s: &mut Subdiagram) {
         let fixed = s.fixed.len();
         if fixed == 0 && s.g.len() > 1 {
@@ -114,32 +115,6 @@ impl<F: Application> System<F> {
         }
         if let Some(i) = index.filter(|&i| i > 0) {
             swap_nodes(s, 0, i);
-        }
-    }
-
-    /// The second loop of `re_order_nodes` (0xaa95cc to 0xaa970d): the angular member with the smallest angle goes to
-    /// the record 1. O(n) in the members.
-    ///
-    /// The best value starts again at the model size, and the index at 1. For each member with
-    /// `an_angular_geometry(false)` (0x5913e0), the angle is `|atan2(y, x)|` of the direction (slot 172 with
-    /// `(true, true)`). If the best value is more than the angle (`jbe` skips), the index becomes the member, and the
-    /// best value becomes the angle minus the relative tolerance (manager globals +104). If the index is more than 1,
-    /// the node pointers of the record 1 and the record of the index change places. Thus a subdiagram with no angular
-    /// member keeps its order.
-    ///
-    /// # Panics
-    ///
-    /// For a set member and for an angular member: the angle comes with task N.3.
-    fn re_order_angular(&self, s: &Subdiagram) {
-        for r in &s.g {
-            assert!(
-                self.geometry(r.node).type_bit & SET_TYPE_BITS == 0,
-                "the members of a set in re_order_nodes (0xaa94b0) come with task N.3"
-            );
-            assert!(
-                !self.an_angular_geometry(r.node),
-                "the angle of an angular member in re_order_nodes (0xaa94b0) comes with task N.3"
-            );
         }
     }
 
@@ -313,15 +288,6 @@ pub(crate) mod tests {
         let before = sub.clone();
         s.re_order_nodes(&mut sub);
         assert_eq!(sub, before);
-    }
-
-    #[test]
-    #[should_panic(expected = "the angle of an angular member in re_order_nodes (0xaa94b0) comes with task N.3")]
-    fn an_angular_member_with_no_fixed_neighbour_stops() {
-        let (s, [_, l2, ..], _) = free_angle_lines();
-        let mut sub = subdiagram(&s, l2);
-        sub.fixed.clear();
-        s.re_order_nodes(&mut sub);
     }
 
     #[test]
