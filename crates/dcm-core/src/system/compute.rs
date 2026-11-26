@@ -8,8 +8,8 @@
 //! The slice has these limits. Each limit has a stop that names the function and the task that ports it:
 //!
 //! - A circle node, a radius, and the circle constructions come with task G.7.
-//! - A propagation transform from a partner that moved (`support_propagation_transform` and
-//!   `set_propagation_transform`, notes section 56) comes with task G.8. A fixed partner gives no transform.
+//! - The propagation transform from a node that is not a geometry (`midpoint_propagation_transform`) and from a
+//!   symmetric axis comes with task B.4.
 //! - The ellipses, the curves, and the offsets come with task B.3. The patterns and the stars come with task B.4.
 //! - The slice has no inequality. Thus each support is active, and `DCM2_computer` computes one time.
 //!
@@ -73,6 +73,18 @@ fn half_space(raw: i32) -> HalfSpace {
         2 => HalfSpace::Right,
         other => panic!("the half space {other} is not a value of DCM_half_space"),
     }
+}
+
+/// Project a point onto a line in a view: `DCM2_ln_projected_point(p, line)` (0x5c2d40).
+///
+/// With b the base point (slot 51 with `true`) and d the direction (slot 52 with `(true, true)`) of the line, and
+/// n = (d.y, −d.x), the result is `p − ((p − b)·n)·n`. The products and the sums are in the order of the original.
+fn ln_projected_point(p: Vec2, line: &BondGeometry, ctx: &ViewContext) -> Vec2 {
+    let b = line.line_base_point(ctx);
+    let d = line.line_direction(ctx, true, true);
+    let n = Vec2::new(d.y, -d.x);
+    let k = (p - b).dot(n);
+    p - n * k
 }
 
 /// The half spaces of a distance between two lines, for the loader (0x682450, notes section 102.5).
@@ -455,95 +467,193 @@ impl<F: Application> System<F> {
         if rows == 0 { Vec::new() } else { bonds }
     }
 
-    /// The propagation transform of a bond: `support_propagation_transform(h, T, k)` (0x2f8f10), for a partner
-    /// that did not move. `None` means "no transform".
+    /// The propagation transform of a bond: `support_propagation_transform(h, T, k)` (0x2f8f10). The result is the
+    /// bool of the original: `true` means that `p` holds a transform to apply. The function can write `p` also when
+    /// the result is `false`.
     ///
-    /// 1. An angle (`DCM2_d_node::angle(false)`, slot 204: the types 1, 4, 5, and 63) gives no transform.
-    /// 2. A partner that is a midstar node uses `midpoint_propagation_transform`. A plain node is not one.
-    /// 3. A partner with no type bit of 0xF047F gives the identity.
-    /// 4. `transform_for_propagation_onto` (0x5bca70) reads the transform of the partner, and `am_i_identity(E,
-    ///    Lg)` tests it. An identity gives no transform.
+    /// L, E, and Lg are the manager globals +88 and +104 and the g2 globals +88. The steps, from the disassembly:
+    ///
+    /// 1. An angle (`DCM2_d_node::angle(false)`, slot 204: the types 1, 4, 5, and 63): `false`.
+    /// 2. A partner that is a midstar node (slot 112) uses `midpoint_propagation_transform` (0x2f8ad0). A plain node
+    ///    of the slice is not one. The port stops for a partner that is not a geometry (a type bit of 0xA703800).
+    /// 3. A partner with no type bit of 0xF047F: `true`, and `p` does not change.
+    /// 4. `a_regenerated_parametric` of the partner gives `false` for a plain node, thus the code continues.
+    /// 5. `transform_for_propagation_onto` writes `p`. If `p` is the identity to E and Lg (`am_i_identity`):
+    ///    `false`.
+    /// 6. A point with a line partner: the correction of a COINCIDENT bond (`point_on_line_correction`, 0x2f9320 thru
+    ///    0x2f94cb). It moves the point along the line by 10·L when the transform does not move its projection.
+    /// 7. The query of the bonds of the node with a SYMMETRIC d node (type 40, `DCM2_hn_is_symmetry`, 0x2f86e0)
+    ///    finds none in the slice.
+    /// 8. The two offsets of `p` become 0.0, and the result is `true`.
     ///
     /// # Panics
     ///
-    /// If the partner moved: the rest of the function comes with task G.8.
-    #[must_use]
-    pub fn support_propagation_transform(&self, h: Id<Bond>, k: i32) -> Option<Transform2d> {
+    /// For a partner that is not a geometry (task B.4), an ellipse partner with `k` = 2 (task B.3), and a bond of a
+    /// SYMMETRIC d node on the node (task B.4).
+    pub fn support_propagation_transform(&self, h: Id<Bond>, p: &mut Transform2d, k: i32) -> bool {
         let d = &self.d_nodes[self.bonds[h].d_node];
         if matches!(d.kind.0, 1 | 4 | 5 | 63) {
-            return None;
+            return false;
         }
         let partner = self.partner(h);
-        let pg = &self.g_nodes[partner].geometry;
-        if pg.type_bit & PROPAGATION_TYPE_BITS == 0 {
-            return Some(Transform2d::IDENTITY);
+        let me = self.bonds[h].g_node;
+        if self.g_nodes[partner].geometry.type_bit & NOT_GEOMETRY_BITS != 0 {
+            not_ported(
+                "a_midstar_node and midpoint_propagation_transform (0x2f8ad0) in support_propagation_transform",
+                0x2f_8f10,
+                "B.4",
+            );
         }
-        let me = &self.g_nodes[self.bonds[h].g_node].geometry;
-        let p = self.transform_for_propagation_onto(&pg.slots, pg.kind, &me.slots);
+        if self.g_nodes[partner].geometry.type_bit & PROPAGATION_TYPE_BITS == 0 {
+            return true;
+        }
+        self.transform_for_propagation_onto(partner, me, p);
         if p.am_i_identity(self.globals.resolutions.relative, self.globals.linear_accuracy) {
-            return None;
+            return false;
         }
-        let _ = k;
-        not_ported(
-            "support_propagation_transform with a partner that moved",
-            0x2f_8f10,
-            "G.8",
-        )
+        if self.g_nodes[partner].geometry.kind == GeometryKind::ELLIPSE && k == 2 {
+            not_ported("the ellipse case of support_propagation_transform", 0x2f_8f10, "B.3");
+        }
+        if self.g_nodes[me].geometry.kind == GeometryKind::POINT
+            && self.g_nodes[partner].geometry.kind == GeometryKind::LINE
+        {
+            self.point_on_line_correction(h, p);
+        }
+        let node = &self.g_nodes[me];
+        for b in nodes_of(&self.bonds, &self.bond_lists, node.bonds) {
+            if self.d_nodes[self.bonds[b].d_node].kind.0 == 40 {
+                not_ported("the symmetric axis of support_propagation_transform", 0x2f_8f10, "B.4");
+            }
+        }
+        p.offset_1 = 0.0;
+        p.offset_2 = 0.0;
+        true
+    }
+
+    /// The correction of a propagation transform for a point and a line partner, in `support_propagation_transform`
+    /// (0x2f9320 thru 0x2f94cb). It moves the point along the line when the transform does not move its projection.
+    ///
+    /// `computing_object_type` (slot 58, 0x5e5380) of the partner reads +304, which is null for a plain node. Thus
+    /// it gives 0, and the test of a translation along the line (0x2f94e8) does not run. The correction runs for a
+    /// COINCIDENT bond (type 6), when the node has one bond (+168, its +16), in the states 2, 5, 6, 12, 13
+    /// (`CSWTCH_270` at 0xb89e60), and 7 to 9:
+    ///
+    /// 1. In the state 0 (`DCM2_apply_transforms`): `a` = the projection of the point onto the line
+    ///    (`DCM2_gm_projected_point`, which calls [`ln_projected_point`] for a line).
+    /// 2. In the present state: `b` = the projection of `p.apply(point, E)` onto the line.
+    /// 3. If L > |a − b| (`comisd` with `jbe` at 0x2f9464): `p.then_translate((10.0·L)·d)`, with d the direction of
+    ///    the line (slot 52 with `(true, true)`).
+    fn point_on_line_correction(&self, h: Id<Bond>, p: &mut Transform2d) {
+        let state = self.globals.apply_state;
+        let me = self.bonds[h].g_node;
+        let coincident = self.d_nodes[self.bonds[h].d_node].kind == ConstraintKind::COINCIDENT;
+        let one_bond = self.g_nodes[me].bond_counts.0[0] == 1;
+        let in_states = state.slot() == 2 || matches!(state.0, 7..=9);
+        if !(coincident && one_bond && in_states) {
+            return;
+        }
+        let view = self.bond_globals().view;
+        let zero = ViewContext {
+            state: crate::model::view::ApplyState(0),
+            ..view
+        };
+        let (point, line) = (self.bond_geometry(me), self.bond_geometry(self.partner(h)));
+        let a = ln_projected_point(point.value(&zero), &line, &zero);
+        let moved = p.apply_with_tolerance(point.value(&view), view.epsilon);
+        let b = ln_projected_point(moved, &line, &view);
+        let l = self.globals.resolutions.linear;
+        if !crate::branch::jbe(l, (a - b).length()) {
+            let d = line.line_direction(&view, true, true);
+            p.then_translate(d * (10.0 * l));
+        }
     }
 
     /// The transform of a partner for the propagation onto a geometry: `DCM2_geometry::transform_for_propagation_onto`
-    /// (0x5bca70).
+    /// (0x5bca70), with `this` the geometry of `partner` and `a1` the geometry of `me`. The function writes `p`.
     ///
-    /// The manager globals byte +33 (the PGM path) is 0 in the slice. The slot v of the state is that of
-    /// [`crate::model::view::ApplyState::slot`]. For the states 4, 5, 8, and 13, with no bit 0 in the byte +372 of
-    /// the geometry and with the g2 byte +136 clear, the start is the rigid concatenation of the geometry
-    /// (`apply_rigid_transform`, 0x5bc7c0) or the identity, then `slot 1 ∘` and `slot v ∘` that start. The other
-    /// states copy slot v.
+    /// The manager globals byte +33 (the PGM path) and the g2 byte +136 are 0 in the slice. v is the slot S(state).
+    /// For the states 4, 5, 8, and 13 (0x2130), when bit 0 of the byte +372 of `me` is clear:
+    ///
+    /// 1. `apply_rigid_transform(partner, me, partner +344, me +344)` (0x5bc7c0) gives `false` if `me` has no +344.
+    ///    Then `p` becomes the identity. Else, it gives `true` (except in the ellipse test), and `p` becomes a copy of
+    ///    +344 of `me`.
+    /// 2. `p` becomes `slot 1 ∘ p`, then `slot v ∘ p`, with the slots of the partner.
+    ///
+    /// The other states, and a set bit 0 of +372, copy slot v of the partner into `p`.
     ///
     /// # Panics
     ///
-    /// For the ellipse test of `apply_rigid_transform` (task B.3).
-    fn transform_for_propagation_onto(
-        &self,
-        partner: &crate::model::view::TransformSlots,
-        partner_kind: GeometryKind,
-        me: &crate::model::view::TransformSlots,
-    ) -> Transform2d {
+    /// For the ellipse test of `apply_rigid_transform` (task B.3), and for the directed identity of a partner of the
+    /// type 8 or 9 (task B.5).
+    fn transform_for_propagation_onto(&self, partner: Id<GNode>, me: Id<GNode>, p: &mut Transform2d) {
         let state = self.globals.apply_state;
-        let slot = partner.slots[state.slot()];
-        if !state.composes_with_slot_1() {
-            return slot;
+        let pg = &self.g_nodes[partner].geometry;
+        let mg = &self.g_nodes[me].geometry;
+        let slot = pg.slots.slots[state.slot()];
+        if !state.composes_with_slot_1() || mg.flags_372 & 1 != 0 {
+            p.copy_from(&slot);
+            return;
         }
-        let mut p = match me.rigid {
-            None => Transform2d::IDENTITY,
-            Some(_) if partner_kind == GeometryKind::ELLIPSE => {
+        match mg.slots.rigid_copy {
+            Some(_)
+                if pg.slots.rigid_copy.is_some()
+                    && pg.kind == GeometryKind::ELLIPSE
+                    && mg.kind == GeometryKind::LINE =>
+            {
                 not_ported("the ellipse case of apply_rigid_transform", 0x5b_c7c0, "B.3")
             }
-            Some(rigid) => rigid,
-        };
+            Some(rigid) => p.copy_from(&rigid),
+            None if matches!(pg.kind.0, 8 | 9) => not_ported(
+                "the directed identity of transform_for_propagation_onto",
+                0x5b_ca70,
+                "B.5",
+            ),
+            None => p.set_identity(),
+        }
         let (a, e) = (self.globals.resolutions.angular, self.globals.resolutions.relative);
-        partner.slots[1].compose_onto(&mut p, a, e, false);
-        slot.compose_onto(&mut p, a, e, false);
-        p
+        pg.slots.slots[1].compose_onto(p, a, e, false);
+        slot.compose_onto(p, a, e, false);
     }
 
-    /// The propagation transform of two bonds: `set_propagation_transform(P, h1, h2)` (0x2f9580).
+    /// `DCM2_g_node::perpendicular(a, b)` (0x48d0d0): `true` if the dword +148 of `a` is not 0 and the sum of the two
+    /// dwords +148 is 0.
     ///
-    /// The code asks `support_propagation_transform(h, 2)` for each bond. With no transform from the two bonds, P
-    /// stays the identity. Two perpendicular lines compose the two identity transforms, which gives the identity
-    /// again.
+    /// The ids of the groups of coincident lines (+148) are 0 in the slice: no writer runs. Thus the result is
+    /// `false`.
+    fn perpendicular(&self, a: Id<GNode>, b: Id<GNode>) -> bool {
+        let _ = (&self.g_nodes[a], &self.g_nodes[b]);
+        false
+    }
+
+    /// The propagation transform of two bonds: `set_propagation_transform(P, h1, h2)` (0x2f9580). The function
+    /// writes `p`.
     ///
-    /// # Panics
-    ///
-    /// If a partner moved (task G.8).
-    #[must_use]
-    pub fn set_propagation_transform(&self, h1: Id<Bond>, h2: Id<Bond>) -> Transform2d {
-        let p1 = self.support_propagation_transform(h1, 2);
-        let p2 = self.support_propagation_transform(h2, 2);
-        if p1.is_some() || p2.is_some() {
-            not_ported("set_propagation_transform with a transform", 0x2f_9580, "G.8");
+    /// 1. T1 and T2 start as the identity. r1 and r2 are the results of `support_propagation_transform(h, T, 2)`
+    ///    for h1 and h2, in this order.
+    /// 2. If the two partners are lines and `perpendicular`: the code writes `T1 ∘ T2` into T2 (0x2f9796), then `p`
+    ///    becomes a copy of T1 (0x2f96b4). Thus the composition has no effect, and the code ignores r1 and r2.
+    /// 3. Else: r1 only gives a copy of T1, r2 only a copy of T2, and both give `set_average(T1, T2, L, A, E, Lg)`.
+    ///    With neither, `p` does not change.
+    pub fn set_propagation_transform(&self, p: &mut Transform2d, h1: Id<Bond>, h2: Id<Bond>) {
+        let mut t1 = Transform2d::IDENTITY;
+        let mut t2 = Transform2d::IDENTITY;
+        let r1 = self.support_propagation_transform(h1, &mut t1, 2);
+        let r2 = self.support_propagation_transform(h2, &mut t2, 2);
+        let (q1, q2) = (self.partner(h1), self.partner(h2));
+        let r = self.globals.resolutions;
+        let lines = self.g_nodes[q1].geometry.kind == GeometryKind::LINE
+            && self.g_nodes[q2].geometry.kind == GeometryKind::LINE;
+        if lines && self.perpendicular(q1, q2) {
+            t1.compose_onto(&mut t2, r.angular, r.relative, false);
+            p.copy_from(&t1);
+            return;
         }
-        Transform2d::IDENTITY
+        match (r1, r2) {
+            (true, false) => p.copy_from(&t1),
+            (false, true) => p.copy_from(&t2),
+            (true, true) => p.set_average(&t1, &t2, r.linear, r.relative, self.globals.linear_accuracy),
+            (false, false) => {}
+        }
     }
 
     /// The copy of the geometry that moves in a rigid compute: `DCM2_copy_geometry::reset_original` (0x5bc390)
@@ -566,8 +676,8 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For the patterns (type 81, task B.4), the equal parameter forms (task G.8), and the flag 0x1000 of the
-    /// dimension data (`DCM2_dynamic_root_update`, task G.7).
+    /// For the patterns (type 81, task B.4), for a partner that is not a geometry (the midpoint form, task B.4), and
+    /// for the flag 0x1000 of the dimension data (`DCM2_dynamic_root_update`, task G.7).
     pub fn rigid_set_g_compute(
         &mut self,
         h: Id<Bond>,
@@ -578,7 +688,6 @@ impl<F: Application> System<F> {
     ) -> TStatus {
         let _ = root;
         let d = self.bonds[h].d_node;
-        let me = self.bonds[h].g_node;
         if self.d_nodes[d].kind.0 == 81 {
             not_ported("the type 81 of DCM2_rigid_set_g_compute", 0x2f_a020, "B.4");
         }
@@ -596,23 +705,19 @@ impl<F: Application> System<F> {
             }
         }
         if self.d_nodes[d].rows <= 1 && prop && !b4 {
-            let pg = &self.g_nodes[partner].geometry;
-            let p = if pg.type_bit & NOT_GEOMETRY_BITS != 0 {
-                // `a_midstar_node` (slot 112) of a plain node gives false.
-                None
-            } else if self.g_nodes[me].geometry.kind != GeometryKind::POINT
-                && self.d_nodes[d].flags & 0x40 != 0
-                && pg.kind.class_alias() == GeometryKind(3)
-            {
+            if self.g_nodes[partner].geometry.type_bit & NOT_GEOMETRY_BITS != 0 {
                 not_ported(
-                    "the equal parameter forms of DCM2_rigid_set_g_compute",
+                    "a_midstar_node and midpoint_propagation_transform (0x2f8ad0) in DCM2_rigid_set_g_compute",
                     0x2f_a020,
-                    "G.8",
-                )
-            } else {
-                self.support_propagation_transform(h, 1)
-            };
-            if let Some(p) = p {
+                    "B.4",
+                );
+            }
+            // The equal parameter form needs a node that is not a point, bit 0x40 of d node +296, and a partner of the
+            // alias 3. Its loop looks for a bond with `an_internal_equal_parameter_value` (0x40caa0): a d node with a
+            // helper object (+288) and the type 46. A d node of the slice has no helper object, thus the loop finds
+            // none, and the code continues with `support_propagation_transform`.
+            let mut p = Transform2d::IDENTITY;
+            if self.support_propagation_transform(h, &mut p, 1) {
                 let view = *b.view();
                 if let Some(g) = b.moving.as_mut() {
                     g.apply_transform(&p, &view);
@@ -670,7 +775,8 @@ impl<F: Application> System<F> {
         let pk = |n: Id<GNode>| self.g_nodes[n].geometry.kind;
         let midstar = self.d_nodes[d1].kind.0 == 47 || self.d_nodes[d2].kind.0 == 47;
         if ((pk(p1).0 != 15 && pk(p2).0 != 15) || midstar) && !tr && prop {
-            let p = self.set_propagation_transform(h1, h2);
+            let mut p = Transform2d::IDENTITY;
+            self.set_propagation_transform(&mut p, h1, h2);
             let view = *b1.view();
             p.compose_onto(t, view.angular, view.epsilon, false);
             for b in [&mut b1, &mut b2] {
@@ -998,56 +1104,30 @@ impl<F: Application> System<F> {
     /// Reset the geometry of a node for a compute: `DCM2_g_node::reset_geometry_for_compute` (0x5918a0).
     ///
     /// The t status of the state becomes 2. For a geometry with no type bit of 0xA703800, geometry slot 29
-    /// (`DCM2_geometry::reset_for_compute`, 0x5b4eb0) runs, then `apply_pgm_pre_transform`, which needs a PGM pre
-    /// transform that the slice does not have. The slice ports these states of slot 29:
+    /// (`DCM2_geometry::reset_for_compute`, 0x5b4eb0, [`crate::model::view::TransformSlots::reset_for_compute`])
+    /// runs, then `apply_pgm_pre_transform`, which needs a PGM pre transform that the slice does not have.
     ///
-    /// The slot of slot 29 is slot 2 for the states 2, 5, 6, 12, and 13 (`CSWTCH_846` at 0xb99828: 01 00 00 01 01 00
-    /// 00 00 00 00 01 01), slot 3 for the states 7 to 10, slot 4 for the state 11, and slot 0 for the other states.
-    ///
-    /// - 0 and 3: no change.
-    /// - 4: slot 1 becomes `set_inverse(slot 0, E)`. Thus the read of the state 4 (slot 0 ∘ slot 1) starts at the
-    ///   identity, and slot 0 keeps the transform of the last solve. With no rigid concatenation (+336), the
-    ///   function stops there. The manager globals byte +24, the byte +372 of the geometry, and the g2 byte +136
-    ///   are 0 in the slice.
-    /// - 6, 9, 12, and 13 (mask 0x3240): the slot of the state becomes a copy of slot 0. Thus the jiggled pass
-    ///   (state 12) starts from the solved transform.
-    /// - 5 and 8 (mask 0x120): the slot of the state becomes a copy of slot 0, then slot 1 becomes its inverse.
-    ///   The states 5 and 8 are in the mask 0x2130, thus with no rigid concatenation the function stops there.
+    /// In the state 4, slot 1 becomes the inverse of slot 0. Thus the read of the state 4 (slot 0 ∘ slot 1) starts
+    /// at the identity, and slot 0 keeps the transform of the last solve. The states 6, 9, 12, and 13 copy slot 0
+    /// into the slot of the state. Thus the jiggled pass starts from the solved transform.
     ///
     /// # Panics
     ///
-    /// For the states 1, 2, 7, 10, and 11 (`set_trf_to_identity` and the directed identities), and for a rigid
-    /// concatenation: they are open items of task S.2.
+    /// For the scalable sets of the types 8 and 9 (task B.5).
     fn reset_geometry_for_compute(&mut self, g: Id<GNode>) {
         let state = self.globals.apply_state;
         let k = state.slot();
-        let epsilon = self.globals.resolutions.relative;
+        let r = self.globals.resolutions;
         let node = &mut self.g_nodes[g];
         node.t_status[k] = TStatus::Exact;
         if node.geometry.type_bit & NOT_GEOMETRY_BITS != 0 {
             return;
         }
-        let slots = &mut node.geometry.slots;
-        let selected = match state.0 {
-            2 | 5 | 6 | 12 | 13 => 2,
-            7..=10 => 3,
-            11 => 4,
-            _ => 0,
-        };
-        match state.0 {
-            0 | 3 => {}
-            4 if slots.rigid.is_none() => slots.slots[1] = slots.slots[0].inverse(epsilon),
-            6 | 9 | 12 | 13 => slots.slots[selected] = slots.slots[0],
-            5 | 8 if slots.rigid.is_none() => {
-                slots.slots[selected] = slots.slots[0];
-                slots.slots[1] = slots.slots[selected].inverse(epsilon);
-            }
-            other => not_ported(
-                &format!("DCM2_geometry::reset_for_compute in the state {other} or with a rigid concatenation"),
-                0x5b_4eb0,
-                "S.2",
-            ),
-        }
+        let held = node.geometry.flags_372 & 1 != 0;
+        let kind = node.geometry.kind;
+        node.geometry
+            .slots
+            .reset_for_compute(state, kind, held, r.angular, r.relative);
     }
 
     /// Reset a partition before a compute pass: `DCM2_idimension_system::reset_for_compute(a1)` (0x638420). O(n)
