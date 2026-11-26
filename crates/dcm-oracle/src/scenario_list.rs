@@ -19,6 +19,7 @@ macro_rules! for_each_scenario {
             b4_midpoint_lines,
             b4_midpoint_points,
             b4_symmetric_points,
+            b4e_comsol_equal_lengths,
             comsol_drag,
             g7_two_points_directed_mode,
             g7_two_points_statuses_mode,
