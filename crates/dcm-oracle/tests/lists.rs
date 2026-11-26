@@ -32,8 +32,9 @@ use dcm_core::model::view::ApplyState;
 use dcm_core::system::{Partition, System};
 use dcm_oracle::frustum::observe_callbacks;
 use dcm_oracle::lists::{
-    GeometryCalls, GeometryState, NO_ID, PartitionLists, PartitionSteps, SplitFacts, original_geometry_state,
-    original_partitions, original_system_lists, port_g_node, port_geometry_state,
+    GeometryCalls, GeometryState, NO_ID, PartitionLists, PartitionSteps, SplitFacts, UtilCalls, UtilCounts,
+    original_geometry_state, original_partitions, original_system_lists, port_g_node, port_geometry_state,
+    port_util_counts,
 };
 use dcm_oracle::model::app_id;
 use dcm_oracle::port::{PortApp, PortRunner};
@@ -1066,6 +1067,7 @@ fn node_probe(
             }
         })
         .expect("run the scenario on the original");
+    eprintln!("{file} {id}: original {} {:?}", original.0, original.1);
     let (run, port) = PortRunner
         .run_with(&before, |system| {
             system.partition();
@@ -1089,6 +1091,96 @@ fn node_probe(
         original,
         port.unwrap_or_else(|| panic!("the port stopped: {:?}", run.stop)),
     )
+}
+
+/// After `prepare_for_resolve` of the first solve of `file` (the step `solve - 1`), make the `DCM2_resolving_util`
+/// of the g node `id` on the two libraries: the constructor, `stack_active`, and `count_active` (step 14 of
+/// `resolvable`, 0x90a110). The result is the counts of the original, then the counts of the port. Then the original
+/// also gives R(x) of the node (the code and the set bond type +292), and `resolvable_as_set_member` (0x901050) for
+/// the set bond types 0 to 3.
+fn util_probe(oracle: &Oracle, (file, solve, id): (&str, usize, u32)) -> UtilProbe {
+    let functions = PartitionSteps::load(oracle).expect("find the partition steps of the original");
+    let util = UtilCalls::load(oracle).expect("find the util functions of the original");
+    let before = cut(&scenario(file), solve - 1);
+    let (_, original) = Runner::original(oracle)
+        .run_with(&before, |hook| {
+            let ds = hook.ds().cast::<c_void>();
+            let g = std::ptr::with_exposed_provenance_mut(hook.node(id).expect("the g node of the original").addr());
+            // SAFETY: the system, its partitions, and the node are active during the hook.
+            unsafe {
+                functions.partition(ds);
+                for p in stack(&original_partitions(ds)) {
+                    assert!(functions.prepare(p, 6, false));
+                    assert!(functions.prepare_for_resolve(p));
+                }
+                (util.counts(g), util.as_set_member(g), util.resolvable_code(g))
+            }
+        })
+        .expect("run the scenario on the original");
+    let (original, members, code) = original;
+    let (run, port) = PortRunner
+        .run_with(&before, |system| {
+            system.partition();
+            for p in stack(&system.partition_list) {
+                assert!(system.prepare(p, 6, false));
+                assert!(system.prepare_for_resolve(p, &[]));
+            }
+            port_util_counts(system, port_g_node(system, id).expect("the g node of the port"))
+        })
+        .expect("run the scenario on the port");
+    UtilProbe {
+        original,
+        port: port.unwrap_or_else(|| panic!("the port stopped: {:?}", run.stop)),
+        code,
+        members,
+    }
+}
+
+/// The result of [`util_probe`].
+struct UtilProbe {
+    /// The util counts of the original
+    original: UtilCounts,
+    /// The util counts of the port
+    port: UtilCounts,
+    /// R(x) of the original: the code and the set bond type (+292)
+    code: (i32, i32),
+    /// `resolvable_as_set_member(kind, null)` of the original for the kinds 0 to 3
+    members: [bool; 4],
+}
+
+/// The counts of `DCM2_resolving_util` (notes section 108.2) of the nodes of `o4_concentric_radius` and
+/// `o4_tangent_circles` agree directly after `prepare_for_resolve`.
+///
+/// The test also records R(x) and `resolvable_as_set_member` of the original. For circle 2 of the two files, the
+/// type 0 gives `true`. Thus `resolvable_within_set` (0x9014c0) of the original calls `check_set_resolvable`
+/// (0x900300) for circle 2, also with no alt: there the port stops (task B.5). That function finds a set for circle 2
+/// of `o4_concentric_radius` (the code 6 and the set bond type 0), and no set for circle 2 of `o4_tangent_circles`.
+#[test]
+fn the_util_counts_of_the_circles() {
+    let Some(oracle) = acquire().expect("open the original library") else {
+        return;
+    };
+    let all = [true; 4];
+    for (probe, code, members) in [
+        (("o4_concentric_radius", 3, 1), (4, 5), [false, true, false, true]),
+        (("o4_concentric_radius", 3, 2), (6, 0), all),
+        (("o4_concentric_radius", 3, 3), (0, 5), all),
+        (("o4_tangent_circles", 4, 2), (0, 5), [true, false, true, false]),
+        (("o4_tangent_circles", 4, 3), (4, 5), all),
+        (("o4_tangent_circles", 4, 4), (0, 5), all),
+    ] {
+        let p = util_probe(&oracle, probe);
+        eprintln!(
+            "{probe:?}: R {:?}, members {:?}\n  original {:?}\n  port     {:?}",
+            p.code, p.members, p.original, p.port
+        );
+        assert_eq!(p.original, p.port, "the util counts of {probe:?}");
+        assert_eq!(
+            (p.code, p.members),
+            (code, members),
+            "R(x) of the original for {probe:?}"
+        );
+    }
 }
 
 /// Print a node probe of the two libraries.
@@ -1122,11 +1214,13 @@ fn split_radius_alone_agrees_with_the_original() {
 /// empty bond list. The circle 2 stays in the unknown list with the bonds [10, 13] and the counts [1, 2]. The system
 /// dimension list is empty.
 ///
-/// The port gives the code 2 (the label TWO of the tree of `resolvable`), thus it splits. Then `DCM2_roots::calculate`
-/// of the circle 2 fails, the result is `false`, and the split child stays in the unknown list with [CONCENTRIC, 10].
-/// The difference is in `resolvable` (0x90a110) before the split, not in `split_radius`.
+/// The node at the head of the resolved list is a `DCM2_resolved_set` (0x230 bytes) with the geometry type 23 (no
+/// geometry) and the set type 1 (+544, a rigid set). `DCM2_g_node::resolve_set` (0x90f160) makes it.
+///
+/// The counts of the util agree (`the_util_counts_of_the_circles`): C is 2, thus the label TWO of the tree of
+/// `resolvable` goes to POINT and WITHIN. There the port stops at `check_set_resolvable` (0x900300, task B.5).
 #[test]
-#[ignore = "resolvable of the circle 2 gives 2 in the port and 6 in the original (task G.7)"]
+#[ignore = "the port stops at check_set_resolvable of the circle 2 (task B.5)"]
 fn the_resolve_of_the_concentric_circle() {
     let Some(oracle) = acquire().expect("open the original library") else {
         return;

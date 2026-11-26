@@ -645,6 +645,8 @@ mod names {
     pub const SPLIT_RADIUS: &str = "_ZN11DCM2_g_node12split_radiusEP16DCM2_g_node_listP16DCM2_d_node_list";
     /// The vtable of `DCM2_radius_g_node`. The vptr of an object is the vtable + 16.
     pub const RADIUS_VTABLE: &str = "_ZTV18DCM2_radius_g_node";
+    /// The vtable of `DCM2_resolved_set`. The vptr of an object is the vtable + 16.
+    pub const RESOLVED_SET_VTABLE: &str = "_ZTV17DCM2_resolved_set";
 }
 
 /// The facts of a node resolve of the original that the split probe reads.
@@ -657,6 +659,9 @@ pub struct SplitFacts {
     /// For the head of the resolved list: `None` if the list is empty, `Some(None)` if the node is not a
     /// `DCM2_radius_g_node`, and `Some(Some(b))` for a split child, with `b` true if its parent (+528) is the node
     pub resolved_head: Option<Option<bool>>,
+    /// For the head of the resolved list: `true` if it is a `DCM2_resolved_set` (the class that `resolve_set`,
+    /// 0x90f160, makes), with the geometry type (geometry +24) and the set type (+544)
+    pub resolved_set_head: Option<(bool, i32, i32)>,
 }
 
 /// The byte offsets of the lists of a partition that `DCM2_g_node::resolve` takes: R (`resolved_list`), U
@@ -696,6 +701,8 @@ pub struct PartitionSteps {
     split_radius: unsafe extern "C" fn(*mut c_void, *mut c_void, *mut c_void) -> *mut c_void,
     /// The vptr of a `DCM2_radius_g_node`: [`names::RADIUS_VTABLE`] + 16
     radius_vptr: usize,
+    /// The vptr of a `DCM2_resolved_set`: [`names::RESOLVED_SET_VTABLE`] + 16
+    resolved_set_vptr: usize,
 }
 
 impl PartitionSteps {
@@ -723,6 +730,7 @@ impl PartitionSteps {
                 resolve_node: l.function(names::RESOLVE_NODE)?,
                 split_radius: l.function(names::SPLIT_RADIUS)?,
                 radius_vptr: l.address(names::RADIUS_VTABLE)? + 16,
+                resolved_set_vptr: l.address(names::RESOLVED_SET_VTABLE)? + 16,
             })
         }
     }
@@ -759,10 +767,23 @@ impl PartitionSteps {
                 let vptr = head.cast::<usize>().read();
                 (vptr == self.radius_vptr).then(|| field(head, 528) == g.cast_const().cast())
             });
+            // A g node holds its geometry at +208, and a geometry holds its type at +24. A `DCM2_resolved_set` (0x230
+            // bytes) holds its set type at +544.
+            let resolved_set_head = (!head.is_null()).then(|| {
+                let set = head.cast::<usize>().read() == self.resolved_set_vptr;
+                let kind = field(head, 208).cast::<u8>().add(24).cast::<i32>().read();
+                let set_type = if set {
+                    head.cast::<u8>().add(544).cast::<i32>().read()
+                } else {
+                    -1
+                };
+                (set, kind, set_type)
+            });
             SplitFacts {
                 code,
                 system_dimensions,
                 resolved_head,
+                resolved_set_head,
             }
         }
     }
@@ -883,6 +904,207 @@ impl PartitionSteps {
                 (self.compute_resolved)(p, false, false, false) != 0,
             ]
         }
+    }
+}
+
+/// The counts of a `DCM2_resolving_util` of the original after `stack_active` and `count_active` (notes section
+/// 108.2). The names and the order are the names and the order of `dcm_core::system::resolve::ResolvingUtil`.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub struct UtilCounts {
+    /// The count of the bonds of the util stack (+1048)
+    pub bonds: usize,
+    /// c75 (+1068)
+    pub c75: i32,
+    /// c80 (+1072)
+    pub c80: i32,
+    /// c7x (+1076)
+    pub c7x: i32,
+    /// dof (+1080)
+    pub dof: i32,
+    /// pos (+1084)
+    pub pos: i32,
+    /// ang (+1088)
+    pub ang: i32,
+    /// int (+1092)
+    pub int: i32,
+    /// D (+1096)
+    pub d: i32,
+    /// Ac (+1100)
+    pub ac: i32,
+    /// C (+1104)
+    pub c: i32,
+    /// V (+1108)
+    pub v: i32,
+    /// Er (+1112)
+    pub er: i32,
+    /// Dep (+1116)
+    pub dep: i32,
+    /// p1 (+1132)
+    pub p1: i32,
+    /// p2 (+1136)
+    pub p2: i32,
+    /// e2 (+1144)
+    pub e2: i32,
+    /// Ic (+1148)
+    pub ic: i32,
+    /// St (+1152)
+    pub st: i32,
+}
+
+/// The size of a `DCM2_resolving_util` in bytes: the last field is the dword +1156.
+const UTIL_SIZE: usize = 1160;
+
+/// The mangled names of the functions of `DCM2_resolving_util`.
+mod util_names {
+    /// `DCM2_resolving_util::DCM2_resolving_util(DCM2_g_node*)` (0x9226d0)
+    pub const NEW: &str = "_ZN19DCM2_resolving_utilC1EP11DCM2_g_node";
+    /// `DCM2_resolving_util::stack_active(stack<DCM2_h_node*, 128>*)` (0x922ab0)
+    pub const STACK_ACTIVE: &str =
+        "_ZN19DCM2_resolving_util12stack_activeEPN6DCubed4dcm26d3_stl2v12X15stackIP11DCM2_h_nodeLm128EEE";
+    /// `DCM2_resolving_util::count_active()` (0x923070)
+    pub const COUNT_ACTIVE: &str = "_ZN19DCM2_resolving_util12count_activeEv";
+    /// `DCM2_g_node::resolvable(DCM2_g_node**, stack*, bool, stack*)` (0x283490): slot 4 of the node data (+120)
+    pub const RESOLVABLE: &str =
+        "_ZN11DCM2_g_node10resolvableEPPS_PN6DCubed4dcm26d3_stl2v12X15stackIP11DCM2_h_nodeLm128EEEbSB_";
+    /// `DCM2_g_node::resolvable_as_set_member(DCM2_resolvable_set_bond_type, DCM2_g_node**)` (0x901050)
+    pub const AS_SET_MEMBER: &str = "_ZN11DCM2_g_node24resolvable_as_set_memberE29DCM2_resolvable_set_bond_typePPS_";
+}
+
+/// Typed pointers to the functions of `DCM2_resolving_util` of the original, which step 14 of `resolvable`
+/// (0x90a110) calls first.
+#[derive(Clone, Copy, Debug)]
+pub struct UtilCalls {
+    /// [`util_names::NEW`]: the util, then the g node
+    new: unsafe extern "C" fn(*mut c_void, *mut c_void),
+    /// [`util_names::STACK_ACTIVE`]: the util, then a stack or null
+    stack_active: unsafe extern "C" fn(*mut c_void, *mut c_void) -> i64,
+    /// [`util_names::COUNT_ACTIVE`]
+    count_active: unsafe extern "C" fn(*mut c_void) -> i64,
+    /// [`util_names::RESOLVABLE`]: the g node, alt, the stack, want, and the bonds
+    resolvable: unsafe extern "C" fn(*mut c_void, *mut c_void, *mut c_void, bool, *mut c_void) -> i32,
+    /// [`util_names::AS_SET_MEMBER`]: the g node, the set bond type, and alt
+    as_set_member: unsafe extern "C" fn(*mut c_void, i32, *mut c_void) -> bool,
+}
+
+impl UtilCalls {
+    /// Find the functions in the `.symtab` of the original.
+    ///
+    /// # Errors
+    ///
+    /// If the `.symtab` cannot be read, or if a symbol is missing.
+    pub fn load(oracle: &Oracle) -> Result<Self, Error> {
+        let l = Locator::get(oracle)?;
+        // SAFETY (each field): the signature comes from the decompiled text of the function.
+        unsafe {
+            Ok(Self {
+                new: l.function(util_names::NEW)?,
+                stack_active: l.function(util_names::STACK_ACTIVE)?,
+                count_active: l.function(util_names::COUNT_ACTIVE)?,
+                resolvable: l.function(util_names::RESOLVABLE)?,
+                as_set_member: l.function(util_names::AS_SET_MEMBER)?,
+            })
+        }
+    }
+
+    /// `resolvable_as_set_member(kind, null)` of the g node `g` for the set bond types 0 to 3. With no alt,
+    /// `resolvable_within_set` (0x9014c0) calls `check_set_resolvable` for a type only if this result is `true`.
+    ///
+    /// # Safety
+    ///
+    /// `g` must be an active g node of the original, in an active run.
+    #[must_use]
+    pub unsafe fn as_set_member(&self, g: *mut c_void) -> [bool; 4] {
+        // SAFETY: the caller guarantees the node and the run.
+        [0, 1, 2, 3].map(|kind| unsafe { (self.as_set_member)(g, kind, std::ptr::null_mut()) })
+    }
+
+    /// R(x) of the notes: `resolvable(null, null, true, null)` of the g node `g`. The result is the code and the set
+    /// bond type (+292) after the call. The call clears the mask 0x1000000 of +488 and writes +292.
+    ///
+    /// # Safety
+    ///
+    /// `g` must be an active g node of the original, in an active run.
+    #[must_use]
+    pub unsafe fn resolvable_code(&self, g: *mut c_void) -> (i32, i32) {
+        let null = std::ptr::null_mut();
+        // SAFETY: the caller guarantees the node and the run. The node holds the set bond type at +292.
+        unsafe {
+            let code = (self.resolvable)(g, null, null, true, null);
+            (code, g.cast::<u8>().add(292).cast::<i32>().read())
+        }
+    }
+
+    /// Make a util of the g node `g`, then call `stack_active(null)` and `count_active`, as `resolvable` does with
+    /// no bond argument. The result is the counts of the util. O(n) in the active bonds.
+    ///
+    /// The util holds pointers to its own stack buffer (+8), thus it stays in one heap buffer that does not move. The
+    /// stack holds a maximum of 128 bonds without an allocation, thus a destructor is not necessary.
+    ///
+    /// # Safety
+    ///
+    /// `g` must be an active g node of the original with less than 128 active bonds, in an active run.
+    #[must_use]
+    pub unsafe fn counts(&self, g: *mut c_void) -> UtilCounts {
+        let mut buffer = vec![0_u64; UTIL_SIZE.div_ceil(8)];
+        let util = buffer.as_mut_ptr().cast::<c_void>();
+        // SAFETY: the buffer holds `UTIL_SIZE` bytes with the alignment 8. The caller guarantees the node and the
+        // run. A null stack makes `stack_active` push only to the util (decompiled line 42 of 0x922ab0).
+        unsafe {
+            (self.new)(util, g);
+            (self.stack_active)(util, std::ptr::null_mut());
+            (self.count_active)(util);
+            let base = util.cast::<u8>();
+            let dword = |offset: usize| base.add(offset).cast::<i32>().read();
+            UtilCounts {
+                bonds: base.add(1048).cast::<usize>().read(),
+                c75: dword(1068),
+                c80: dword(1072),
+                c7x: dword(1076),
+                dof: dword(1080),
+                pos: dword(1084),
+                ang: dword(1088),
+                int: dword(1092),
+                d: dword(1096),
+                ac: dword(1100),
+                c: dword(1104),
+                v: dword(1108),
+                er: dword(1112),
+                dep: dword(1116),
+                p1: dword(1132),
+                p2: dword(1136),
+                e2: dword(1144),
+                ic: dword(1148),
+                st: dword(1152),
+            }
+        }
+    }
+}
+
+/// Return the [`UtilCounts`] of the port for the g node `g`: `resolving_util` (the constructor, `stack_active`, and
+/// `count_active` of the original). O(n) in the active bonds.
+#[must_use]
+pub fn port_util_counts(system: &System<PortApp>, g: Id<GNode>) -> UtilCounts {
+    let u = system.resolving_util(g);
+    UtilCounts {
+        bonds: u.bonds.len(),
+        c75: u.c75,
+        c80: u.c80,
+        c7x: u.c7x,
+        dof: u.dof,
+        pos: u.pos,
+        ang: u.ang,
+        int: u.int,
+        d: u.d,
+        ac: u.ac,
+        c: u.c,
+        v: u.v,
+        er: u.er,
+        dep: u.dep,
+        p1: u.p1,
+        p2: u.p2,
+        e2: u.e2,
+        ic: u.ic,
+        st: u.st,
     }
 }
 
