@@ -232,6 +232,7 @@ port_tests!(
     k3b_shared_fixed_line,
     k3b_tangent_circles,
     lines_and_circle,
+    n3_angle_lines_numerical,
     o4_angle_lines,
     o4_circle_circle_distance,
     o4_concentric_radius,
