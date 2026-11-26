@@ -798,6 +798,30 @@ mod tests {
         assert_eq!((s.value, s.case), (6.0, crate::resolve::s_index::SIndexCase::LARGE));
     }
 
+    /// `should_be_computed` (0x2d6ad0) of two free ends with one active bond each: `false` with no drag. If the
+    /// DISTANCE of the first end is a minimum d node (slot 122), the result is `true`.
+    #[test]
+    fn a_minimum_distance_at_the_end_makes_the_end_computed() {
+        let geometry = [
+            point(1, 0.0, 0.0),
+            point(2, 1.5, 0.2),
+            point(3, 3.2, 0.5),
+            point(4, 4.5, 1.5),
+        ];
+        let dims = [distance(10, 1, 2), distance(11, 2, 3), distance(12, 3, 4)];
+        let mut m = Model::new(&geometry, &dims, &[]);
+        let (first, last) = (m.g[&1], m.g[&4]);
+        assert_eq!(m.s.g_nodes[first].bond_counts.0[0], 1);
+        assert_eq!(m.s.g_nodes[last].bond_counts.0[0], 1);
+        assert!(!m.s.should_be_computed(first, last));
+        m.s.minimum_d_nodes.insert(m.d[&10]);
+        assert!(m.s.should_be_computed(first, last));
+        assert!(
+            !m.s.should_be_computed(last, first),
+            "the bond of the last end is not a minimum"
+        );
+    }
+
     /// The inner members resolve with the root number −1 and the chain as their computing object. The internal d
     /// node connects the two ends with the length between them, and it is in `system_dimension_list`.
     #[test]

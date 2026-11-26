@@ -351,10 +351,11 @@ impl<F: Application> System<F> {
     ///
     /// `a1` must be resolvable (slot 165 gives 4) and free (+140 is 2). With no active bond, the result is `true`.
     /// If `a2` has no active bond and is resolvable and free, the result is `false`. Else `a1` must have one active
-    /// bond, with the d node d. If `a2` has one active bond or less and is resolvable and free, the result is
-    /// `false` (`is_a_minimum` of a plain d node is the base function, and no node is dragged). Else the result is
-    /// `true` if d has one row (+248).
-    fn should_be_computed(&mut self, a1: Id<GNode>, a2: Id<GNode>) -> bool {
+    /// bond, with the d node d. If `a2` has one active bond or less and is resolvable and free, then: a DISTANCE d (+236
+    /// is 0) for which slot 122 (`is_a_minimum`) gives `true` makes the result `true`. Else the result is `false` if
+    /// the partner of `a2` is not dragged (`being_dragged_directly(false)`). Else the result is `true` if d has one
+    /// row (+248).
+    pub(crate) fn should_be_computed(&mut self, a1: Id<GNode>, a2: Id<GNode>) -> bool {
         let free = |s: &mut Self, g: Id<GNode>| s.resolvable_code(g) == 4 && s.g_nodes[g].fixed.0 == 2;
         if !free(self, a1) {
             return false;
@@ -373,6 +374,9 @@ impl<F: Application> System<F> {
             .expect("a node with an active bond has a bond");
         let d = self.bonds[head].d_node;
         if self.g_nodes[a2].bond_counts.0[0] <= 1 && free(self, a2) {
+            if self.d_nodes[d].kind == ConstraintKind::DISTANCE && self.is_a_minimum(d) {
+                return true;
+            }
             let partner = self.bond_lists[self.g_nodes[a2].bonds]
                 .head()
                 .map(|h| self.other_node(h));

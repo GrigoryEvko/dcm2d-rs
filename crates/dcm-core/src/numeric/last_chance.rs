@@ -598,13 +598,16 @@ impl<F: Application> System<F> {
     /// `DCM2_v_node::lc_stack_as_support` (0x66d820 and its part 0x66d580). O(1).
     ///
     /// `ok_for_last_chance_subdiag` (slot 119, 0x66d390) gives `true`. A d node with no flag that is not directed
-    /// goes onto the stack +5800 with the flag, and the byte `added` becomes `true`. `is_a_minimum` (slot 122) of a
-    /// plain d node gives `false`.
+    /// goes onto the stack +5800 with the flag, and the byte `added` becomes `true`. Then the part 0x66d580 reads slot
+    /// 122 (`is_a_minimum`). For a minimum d node, the dword at the pointer of the argument +88 becomes 1 if it is 0.
+    /// Interpretation, not measured: `execute` (0x67c830, decompiled line 127) puts the address of the drag mode
+    /// (+26056, [`LastChance::drag_mode`]) into the collect argument, and the argument +88 holds that address.
     ///
     /// # Panics
     ///
     /// For a d node with a variable, a d node with an equal link (`equal_para_pnode`, `equal_size`), and a directed d
-    /// node (task N.6, part b).
+    /// node (task N.6, part b). For a minimum d node, because the target of the pointer +88 is not verified (task
+    /// N.6, part b).
     fn lc_d_stack_as_support(&self, p: Id<Partition>, d: Id<DNode>, lc: &mut LastChance) -> bool {
         let _ = p;
         let node = &self.d_nodes[d];
@@ -625,6 +628,13 @@ impl<F: Application> System<F> {
             lc.dimensions.push(d);
             lc.added = true;
             lc.flagged_d.push(d);
+            if self.is_a_minimum(d) {
+                not_ported(
+                    "lc_stack_as_support of a minimum d node (the dword +88 of the argument)",
+                    0x66_d580,
+                    "N.6 (part b)",
+                );
+            }
         }
         if self.equal_size_of_d(d).is_some() {
             not_ported(

@@ -86,8 +86,9 @@ impl<F: Application> System<F> {
     /// The steps, in sequence:
     ///
     /// 1. [`Self::resolve_numerically`] of each member.
-    /// 2. For each v record: `is_a_minimum` (slot 122) of a d node is the base function, thus `set_minimize` does not
-    ///    occur. Then [`Self::numerical_resolve`] and [`Self::numerical_passify_all_active`].
+    /// 2. For each v record: if slot 122 (`is_a_minimum`) of the d node is not the base function and gives `true`,
+    ///    `set_minimize(true)` (0xaa92d0) sets the byte +356. Then [`Self::numerical_resolve`] and
+    ///    [`Self::numerical_passify_all_active`].
     /// 3. Each member goes to the head of `resolved` (slot 20, `move_to_list`).
     /// 4. For each v record: `numerical_move_dependent` (0x3fe820) does nothing without an equal size (d +288). Then
     ///    [`Self::numerical_move_supports`].
@@ -126,6 +127,9 @@ impl<F: Application> System<F> {
             self.resolve_numerically(g);
         }
         for &d in &records {
+            if self.is_a_minimum(d) {
+                s.minimum = true;
+            }
             self.numerical_resolve(d);
             self.numerical_passify_all_active(&s, d);
         }
@@ -442,6 +446,7 @@ mod tests {
         );
         let sub = s.g_nodes[node].subdiagram.as_ref().expect("the subdiagram");
         assert!(sub.rows.is_empty());
+        assert!(!sub.minimum, "no d record is a minimum");
         assert_eq!(s.n_constraints_correction(sub), 0);
         // A node with a different status has no compute.
         let args = crate::compute::ComputeArgs {
@@ -469,6 +474,27 @@ mod tests {
         }
         s.re_initialise(node);
         assert!(!s.g_nodes[node].subdiagram.as_ref().is_some_and(|sub| sub.flag_370));
+    }
+
+    #[test]
+    fn the_resolve_of_a_minimum_d_record_sets_the_minimum() {
+        let (mut s, [_, l2, ..], d) = free_angle_lines();
+        let main = s.main;
+        let mut sub = Subdiagram::new(l2, false);
+        let mut params = SubResolvabilityParameters::global(true, false, false);
+        assert_eq!(s.subdiagram_resolvable(&mut sub, &mut params, true, None), 1);
+        assert!(!sub.minimum);
+        let record = sub.v[0].d_node("the test");
+        let node = s.new_numerical_g_node(main, sub);
+        s.minimum_d_nodes.insert(record);
+        assert!(d.contains(&record));
+        let (resolved, unknown) = (s.partitions[main].resolved, s.partitions[main].unknown);
+        s.subdiagram_resolve(main, node, resolved, unknown);
+        let sub = s.g_nodes[node].subdiagram.as_ref().expect("the subdiagram");
+        assert!(
+            sub.minimum,
+            "set_minimize (0xaa92d0) of DCM2_subdiagram::resolve (0x75ea10)"
+        );
     }
 
     #[test]
