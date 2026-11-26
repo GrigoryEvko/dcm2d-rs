@@ -41,6 +41,7 @@ pub mod port;
 pub mod probe;
 pub mod runner;
 pub mod scenario;
+pub mod scenario_list;
 pub mod spec;
 pub mod transform;
 

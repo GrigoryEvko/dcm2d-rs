@@ -280,6 +280,32 @@ impl Subdiagram {
             "re_order_nodes (0xaa94b0) with fewer than two fixed neighbours comes with task N.3"
         );
     }
+
+    /// `DCM2_subdiagram::restore_num_occ_statuses()` (0x761570): each row status 2 of each v record becomes 0. The
+    /// result is `true` if a row changed. O(m) in the rows of the v records.
+    ///
+    /// A v record with a changed row gets `restore_cached_constraint_correction` (0x74e370): the qword +56 becomes
+    /// the dword +60, the cached correction. The port does not keep the cached correction.
+    ///
+    /// # Panics
+    ///
+    /// For a row with the status 2: the cached constraint correction comes with task N.7.
+    pub fn restore_num_occ_statuses(&mut self) -> bool {
+        let mut changed = false;
+        for v in &mut self.v {
+            for status in &mut v.statuses {
+                if *status == 2 {
+                    *status = 0;
+                    changed = true;
+                }
+            }
+        }
+        assert!(
+            !changed,
+            "restore_cached_constraint_correction (0x74e370) in restore_num_occ_statuses (0x761570) comes with task N.7"
+        );
+        changed
+    }
 }
 
 /// The state of the walk of `collect_members`: the flag of `DCM2_subdiagram_data` (+8) on the g nodes, the flag of
@@ -673,5 +699,25 @@ pub(crate) mod tests {
         let g: Vec<Id<GNode>> = sub.g.iter().map(|r| r.node).collect();
         assert!(g.len() == 2 && g.contains(&l2) && g.contains(&p3));
         assert_eq!(sub.v.len(), 4);
+    }
+
+    #[test]
+    fn restore_num_occ_statuses_keeps_the_rows_with_no_status_2() {
+        let (s, [_, l2, _, _], _) = free_angle_lines();
+        let mut sub = Subdiagram::new(l2, false);
+        s.collect_members(&mut sub);
+        sub.v[0].statuses = vec![3, 0, 1];
+        assert!(!sub.restore_num_occ_statuses());
+        assert_eq!(sub.v[0].statuses, [3, 0, 1]);
+    }
+
+    #[test]
+    #[should_panic(expected = "restore_num_occ_statuses (0x761570) comes with task N.7")]
+    fn restore_num_occ_statuses_stops_at_a_row_with_the_status_2() {
+        let (s, [_, l2, _, _], _) = free_angle_lines();
+        let mut sub = Subdiagram::new(l2, false);
+        s.collect_members(&mut sub);
+        sub.v[1].statuses = vec![2];
+        sub.restore_num_occ_statuses();
     }
 }
