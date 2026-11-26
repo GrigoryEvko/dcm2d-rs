@@ -83,7 +83,8 @@ impl<F: Application> System<F> {
     ///    +242 is 1, and there is no PGM.
     /// 2. With an empty repartition stack and an empty main partition, the function stops.
     /// 3. The reset of main, then each partition of the repartition stack, from the top, goes back into main.
-    /// 4. `prune_identity` (0x632cd0) changes no list of the slice. The port stops for a cycle of identity d nodes.
+    /// 4. `prune_identity` (0x632cd0) changes no list of the slice. It writes the identity classes (g +144, module
+    ///    `identity`). The port stops for a cycle of identity d nodes.
     /// 5. The between-fixed steps (module `between_fixed`): `add_identicals` puts the fixed geometries at the head
     ///    of the unknown list of main (notes 120.1). `add_simple_constraints`, `add_equivalents`, and
     ///    `add_equivalents_to_sets` make the between-fixed d nodes in `system_dimension_list` of main, and put the
@@ -117,6 +118,7 @@ impl<F: Application> System<F> {
             self.safe_delete(p);
         }
         self.assert_no_identity_cycle();
+        self.write_identity_classes();
         self.add_identicals();
         self.erase_system_dimensions();
         self.add_simple_constraints();
@@ -169,7 +171,7 @@ impl<F: Application> System<F> {
 
     /// The stop for the prune of `prune_identity` (0x632cd0, pass 2): an identity d node of the application (bit 0
     /// at d +296) that closes a cycle of an identity class calls `prune(PRUNED)`, which the port does not have.
-    /// Without a cycle, the function writes only the identity classes (g +144), which the port does not keep.
+    /// Without a cycle, the function writes only the identity classes (g +144): refer to `write_identity_classes`.
     /// O(n + bonds).
     ///
     /// # Panics
@@ -683,6 +685,7 @@ struct Numbers {
 }
 
 mod between_fixed;
+mod identity;
 pub mod measures;
 #[cfg(test)]
 mod tests;

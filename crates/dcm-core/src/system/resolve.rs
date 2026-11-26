@@ -212,14 +212,16 @@ impl<F: Application> System<F> {
         self.d_nodes[d].s_status[k] = status;
     }
 
-    /// `n_internal_constraints()` (slot 200, 0x5e74d0): the constraints of the radius nodes of +176.
-    ///
-    /// The port has no radius nodes at this time, thus the result is 0. The task of the r nodes
-    /// (`system/dimension_edit.rs`) must replace this function.
+    /// `n_internal_constraints()` (slot 200, 0x5e74d0): the sum of `n_constraints` (slot 64) of the r nodes of the
+    /// first (active count) radius bonds of +176. `DCM2_r_node::n_constraints` (0x93dd30) gives 1. Thus the result
+    /// is the active count of the list, or 0 without a list. O(1).
     #[must_use]
     pub fn n_internal_constraints(&self, g: Id<GNode>) -> i32 {
-        let _ = g;
-        0
+        let node = &self.g_nodes[g];
+        if node.radius_bonds.is_none() {
+            return 0;
+        }
+        node.radius_bond_counts.0[0].max(0)
     }
 
     /// The rows of a d node: `DCM2_d_node::n_constraints` (slot 64), the dword +248.
@@ -968,18 +970,18 @@ impl<F: Application> System<F> {
         self.stack_rigid_supports(g2, &mut f2, &mut s2);
         f1.remove(&e1);
         f2.remove(&e2);
+        // A circle with no internal constraint (`external_freedoms` 3, 0x5e68d0) keeps only the nodes of its identity
+        // class (g +144).
         let variable = |n: Id<GNode>| {
             let node = &self.g_nodes[n];
-            node.geometry.kind.0 == 2 && node.freedoms == 3
+            let external = i32::try_from(node.freedoms).map_or(0, |f| f - self.n_internal_constraints(n));
+            node.geometry.kind.0 == 2 && external == 3
+        };
+        let in_class = |n: Id<GNode>, g: Id<GNode>| {
+            let class = self.g_nodes[n].identity_class;
+            class > 0 && class == self.g_nodes[g].identity_class
         };
         let (c1, c2) = (variable(g1), variable(g2));
-        if c1 || c2 {
-            not_in_slice(
-                "the circle groups of find_bonds_between_rigid_supports",
-                0x92_3db0,
-                "G.7",
-            );
-        }
         assert!(
             !self.globals.correct_s_indices_required,
             "find_bonds_between_rigid_supports with correct s indices comes with task K.5"
@@ -987,13 +989,17 @@ impl<F: Application> System<F> {
         let mut any1 = false;
         let mut b = Vec::new();
         for &n in s1.iter().rev() {
+            if c1 && !in_class(n, g1) {
+                continue;
+            }
             if self.g_nodes[n].fixed == FixedState::FIXED {
                 any1 = true;
             }
             for h in self.active_bonds(n) {
                 let d = self.bonds[h].d_node;
+                let m = self.other_node(h);
                 // `non_rigid_bond` is false: the slice has no non-rigid set.
-                if !self.d_angle(d) && f2.contains(&self.other_node(h)) {
+                if !self.d_angle(d) && (!c2 || in_class(m, g2)) && f2.contains(&m) {
                     b.push(d);
                 }
             }
