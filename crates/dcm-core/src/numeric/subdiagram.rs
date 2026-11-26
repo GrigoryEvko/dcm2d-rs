@@ -212,9 +212,9 @@ impl<F: Application> System<F> {
     ///
     /// - A node with the status 0 or 11: `true`, and no push.
     /// - An unmovable node (slot 94): push it onto the stack of the fixed neighbours. The result is the byte +237 of
-    ///   the object at +64 of the node. The order of the v records of the original (`tests/subdiagram_steps.rs` of
-    ///   `dcm-oracle`) shows that the walk continues through a fixed line and a fixed point. Thus the slice gives
-    ///   `true`.
+    ///   the object at +64 of the node. That object is the manager globals, thus the byte is the backdoor
+    ///   `all_numerical` (`tests/subdiagram_steps.rs` of `dcm-oracle`). With the backdoor, the walk continues through
+    ///   the fixed nodes.
     /// - Another node (no variable g node and no set in the slice): push it onto the stack of the members.
     fn member_g_hit(&self, walk: &mut MemberWalk, g: Id<GNode>) -> bool {
         let status = self.s_status(g);
@@ -223,7 +223,7 @@ impl<F: Application> System<F> {
         }
         if self.unmovable(g) {
             walk.fixed.push(g);
-            return true;
+            return self.globals.all_numerical;
         }
         walk.members.push(g);
         true
@@ -437,9 +437,16 @@ mod tests {
     use dcm_types::AppPtr;
     use dcm_types::enums::DType;
 
-    /// The model of `n3_angle_lines_numerical_free` after `prepare_for_resolve`: the fixed line 1, the line 2, the
-    /// point 3, and the fixed point 4.
+    /// The model of `n3_angle_lines_numerical_free` after the preparation, with the backdoor `all_numerical`: the fixed
+    /// line 1, the line 2, the point 3, and the fixed point 4.
     fn free_angle_lines() -> (System<TestApp>, [Id<GNode>; 4], Vec<Id<DNode>>) {
+        let (mut s, g, d) = free_angle_lines_without_backdoor();
+        s.globals.all_numerical = true;
+        (s, g, d)
+    }
+
+    /// The model of [`free_angle_lines`] without the backdoor.
+    fn free_angle_lines_without_backdoor() -> (System<TestApp>, [Id<GNode>; 4], Vec<Id<DNode>>) {
         let mut app = TestApp::default();
         app.shapes.extend([
             (1, Shape::Line([0.0, 0.0], [1.0, 0.0])),
@@ -536,6 +543,28 @@ mod tests {
         assert!(sub.diagnostic && !sub.flag_357);
         assert_eq!((sub.params_374, sub.params_375), (params.0[2], params.0[0]));
         assert_eq!((sub.g.len(), sub.v.len(), sub.fixed.len()), (2, 4, 2));
+    }
+
+    /// Without the backdoor, `g_hit` of a fixed node is false: the walk stops at the fixed seed.
+    #[test]
+    fn without_the_backdoor_the_walk_stops_at_a_fixed_seed() {
+        let (s, [l1, ..], _) = free_angle_lines_without_backdoor();
+        let mut sub = Subdiagram::new(l1, false);
+        s.collect_members(&mut sub);
+        assert!(sub.g.is_empty() && sub.v.is_empty());
+        assert_eq!(sub.fixed, [NumericG { node: l1 }]);
+    }
+
+    /// Without the backdoor, the walk from the line 2 does not go through the fixed line 1.
+    #[test]
+    fn without_the_backdoor_the_v_records_have_the_order_of_the_member_walk() {
+        let (s, [_, l2, p3, _], d) = free_angle_lines_without_backdoor();
+        let mut sub = Subdiagram::new(l2, false);
+        s.collect_members(&mut sub);
+        let v: Vec<Id<DNode>> = sub.v.iter().map(|r| r.node).collect();
+        // The pushes are 10, 11 (to the point 3), then 14 and 12 from the point 3.
+        assert_eq!(v, [d[2], d[3], d[1], d[0]]);
+        assert_eq!(sub.g, [NumericG { node: p3 }, NumericG { node: l2 }]);
     }
 
     #[test]

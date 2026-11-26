@@ -183,15 +183,22 @@ fn port_members(system: &System<PortApp>, s: &Subdiagram) -> Members {
 }
 
 /// `collect_members` (0xabdff0) of the port gives the arrays of the original.
+///
+/// The scenario `o4_angle_lines` has the model of `n3_angle_lines_numerical` without the backdoor. Thus the walk stops
+/// at each fixed node, and it does not get to the constraint 13.
 #[test]
 fn collect_members_agrees() {
-    for file in SCENARIOS {
+    for file in SCENARIOS.into_iter().chain(["o4_angle_lines"]) {
         let Some(original) = original_probe(file, |locator, s, ids| {
             // SAFETY: the subdiagram is constructed, and the signature comes from the decompiled text.
             unsafe {
                 let collect: unsafe extern "C" fn(*mut u8, *mut c_void) =
                     locator.function(COLLECT_MEMBERS).expect("collect_members");
                 collect(s, std::ptr::null_mut());
+                // `g_hit` (0x26dd50) of a fixed node returns the byte +237 of the object at +64 of the node. That
+                // object is the manager globals (+8 of the subdiagram), thus the byte is the backdoor `all_numerical`.
+                let seed: *const u8 = read(s, 40);
+                assert_eq!(read::<usize>(seed, 64), read::<usize>(s, 8));
                 original_members(s, ids)
             }
         }) else {
@@ -268,9 +275,10 @@ fn estimate_size_agrees() {
 const BETWEEN_FIXED: u32 = 13;
 
 /// The members that the port gives for the members of the original. In `n3_angle_lines_numerical`, the
-/// pre-resolve stage of the original makes the bonds of the constraint 13 passive (the between-fixed step of
-/// `prune_overconstrained`, task L.3 part b), and the port does not. Thus `d_hit` (0x26c900) of the port pushes 13 when
-/// the walk goes through the fixed line 1 to the fixed point 4, before the constraint 14.
+/// pre-resolve stage of the original makes the application coincident 13 passive (`passify_unusable_dimensions` of
+/// `pre_process_constraints`, task L.3), and the port does not. Thus `d_hit` (0x26c900) of the port pushes 13 when the
+/// walk goes through the fixed line 1 to the fixed point 4, before the constraint 14. This test fails when that step
+/// goes into the port: then remove this difference.
 fn expected_port(file: &str, mut original: Members) -> Members {
     if file == "n3_angle_lines_numerical" {
         let at = original.v.iter().position(|&d| d == 14).expect("the constraint 14");
