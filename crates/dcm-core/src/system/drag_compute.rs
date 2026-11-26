@@ -4,8 +4,8 @@
 //!
 //! The full compute runs in the apply-transforms state 2 (slot 2). The dragged nodes there have a jiggled transform,
 //! and each node that the compute moves gets the incremental bit (bit 0 of +488). The incremental compute runs in the
-//! state 1 (slot 0). The dragged nodes there have the target transform, and only the nodes with the incremental bit
-//! are computed again.
+//! state 4 (slot 0 ∘ slot 1) when an undo of the previous state is possible, else in the state 1 (slot 0). The
+//! dragged nodes there have the target transform, and only the nodes with the incremental bit are computed again.
 
 use dcm_frustum::app::Application;
 use dcm_types::enums::DraggingResult;

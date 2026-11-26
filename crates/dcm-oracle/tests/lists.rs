@@ -404,6 +404,20 @@ fn the_slots_of_the_points_around_the_drag() {
     }
 }
 
+/// The lists after the first drag of `k5_drag_point` (7 steps) agree. The refresh of the undo that follows reads
+/// the unknown, the resolved, and the unresolved list from the head: thus the order of its `point_point` callbacks is
+/// the order of the resolved list of the drag plan.
+#[test]
+fn the_lists_after_the_drag() {
+    let Some(oracle) = acquire().expect("open the original library") else {
+        return;
+    };
+    let s = cut(&scenario("k5_drag_point"), 7);
+    let (original, port) = (original_end(&oracle, &s), port_end(&s));
+    eprintln!("original {original:?}");
+    assert_eq!(original, port, "the lists after the drag");
+}
+
 /// The original computes the drag of `comsol_drag` (an undo of the previous state is possible) in the apply-transforms
 /// state 4: the state of the g2 globals of point 2 (geometry +8, its dword +0) at the first `transform` callback.
 /// The decompiled text of `drag` (0x438850) loses this argument of `set_apply_transforms`.
