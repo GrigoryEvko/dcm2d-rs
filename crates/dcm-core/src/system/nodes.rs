@@ -130,6 +130,9 @@ pub struct GNode {
     pub underdefined: i32,
     /// The two previous under-defined bit sets (+512, +516). The constructor writes −1.
     pub previous_underdefined: [i32; 2],
+    /// The application d list (`DCM2_g_node_origins` at +240): a vector with one entry for each d node, in the
+    /// order of the adds
+    pub app_d_nodes: Vec<Id<DNode>>,
 }
 
 impl GNode {
@@ -153,6 +156,7 @@ impl GNode {
             previous_status: [0, 0],
             underdefined: -1,
             previous_underdefined: [-1, -1],
+            app_d_nodes: Vec::new(),
         }
     }
 }
@@ -183,6 +187,16 @@ pub struct DNode {
     pub rows: i32,
     /// The creation number (`DCM2_v_node` +148): the counter at manager globals +40 after its increment
     pub creation_number: i32,
+    /// The internal statuses of the s node (+72, +76, +80). The constructor writes 16 (`UNKNOWN`).
+    pub s_status: [i32; 3],
+    /// The help point class (+280): `classify_help_point_type`
+    pub help_point_class: i32,
+    /// The property bits (+284): `just_constructed`. The constructor writes −1.
+    pub properties: i32,
+    /// The flag word (+296) of notes section 23
+    pub flags: u32,
+    /// The rigidity bit (v node +232 bit 0): `set_rigidity`
+    pub rigid: bool,
 }
 
 impl Linked for DNode {

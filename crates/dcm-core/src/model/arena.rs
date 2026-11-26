@@ -133,6 +133,24 @@ impl<T> Arena<T> {
         self.len == 0
     }
 
+    /// Return the id that the next [`Self::insert`] gives. Two values that point to each other use it: the first
+    /// one gets the id of the second before the second exists. O(1).
+    ///
+    /// # Panics
+    ///
+    /// If the arena is full, as [`Self::insert`].
+    #[must_use]
+    pub fn next_id(&self) -> Id<T> {
+        if let Some(&position) = self.free.last() {
+            return Self::make_id(position, self.slots[position as usize].generation);
+        }
+        let position = u32::try_from(self.slots.len())
+            .ok()
+            .filter(|position| *position < u32::MAX)
+            .expect("the arena holds u32::MAX slots, which is its limit: make the model smaller");
+        Self::make_id(position, 0)
+    }
+
     /// Put a value into the arena and return its id. Amortized O(1).
     ///
     /// # Panics

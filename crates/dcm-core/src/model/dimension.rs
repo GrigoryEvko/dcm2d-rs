@@ -89,6 +89,9 @@ pub struct DimensionData {
     pub flags: u32,
     /// The value of the internal source (+136, its +16), if the dimension has one
     pub internal_source: Option<f64>,
+    /// The help point of each end (the end +24 is not null): the bits 0 and 1 of the code of
+    /// `DCM2_encode_help_points`
+    pub help_points: [bool; 2],
 }
 
 impl DimensionData {
@@ -119,6 +122,7 @@ impl DimensionData {
             offset: 0.0,
             flags: 0,
             internal_source,
+            help_points: [false, false],
         };
         let distance_like = kind == ConstraintKind::DISTANCE || kind == ConstraintKind::EQUAL;
         let curve = |g: GeometryKind| u32::try_from(g.0).is_ok_and(|t| t < 32 && CURVE_DISTANCE_TYPES & (1 << t) != 0);

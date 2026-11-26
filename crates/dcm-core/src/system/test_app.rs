@@ -8,9 +8,11 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 
 use dcm_frustum::app::{
-    AppPtr, Control, DimensionRead, GeometryOutput, GeometryProperty, GeometryRead, Resolution, StatusOutput,
+    AppPtr, Control, DimensionRead, DirectedDistance, GeometryOutput, GeometryProperty, GeometryRead, Resolution,
+    StatusOutput,
 };
 use dcm_types::enums::{DNodeStatus, DType, GNodeStatus, GType};
+use dcm_types::ffi;
 
 /// One geometry of the model.
 #[derive(Clone, Copy, Debug)]
@@ -129,9 +131,50 @@ impl DimensionRead for TestApp {
         self.record(format!("dimension_point({}, {})", d.addr(), g.addr()));
         None
     }
+    fn directed_distance(&self, d: AppPtr) -> DirectedDistance {
+        self.record(format!("directed_distance({})", d.addr()));
+        DirectedDistance::NOT_DIRECTED
+    }
 }
 
-impl Resolution for TestApp {}
+/// The query callbacks record their call and give the default answer of the library.
+impl Resolution for TestApp {
+    fn dd_alignment(&self, d: AppPtr) -> ffi::DCM_alignment {
+        self.record(format!("dd_alignment({})", d.addr()));
+        ffi::DCM_alignment(0)
+    }
+    fn dimension_alignment(&self, d: AppPtr) -> ffi::DCM_alignment {
+        self.record(format!("dimension_alignment({})", d.addr()));
+        ffi::DCM_alignment(0)
+    }
+    fn tangent_alignment(&self, d: AppPtr) -> ffi::DCM_tan_alignment {
+        self.record(format!("tangent_alignment({})", d.addr()));
+        ffi::DCM_tan_alignment(3)
+    }
+    fn normal_alignment(&self, d: AppPtr, g1: AppPtr, g2: AppPtr) -> ffi::DCM_norm_alignment {
+        self.record(format!("normal_alignment({}, {}, {})", d.addr(), g1.addr(), g2.addr()));
+        ffi::DCM_norm_alignment(3)
+    }
+    fn dimension_rigid(&self, d: AppPtr) -> ffi::DCM_d_rigidity {
+        self.record(format!("dimension_rigid({})", d.addr()));
+        ffi::DCM_d_rigidity(0)
+    }
+    fn dimension_half_space(
+        &self,
+        d: AppPtr,
+        g1: AppPtr,
+        g2: AppPtr,
+        want: (bool, bool),
+    ) -> (ffi::DCM_half_space, ffi::DCM_half_space) {
+        self.record(format!(
+            "dimension_half_space({}, {}, {}, {want:?})",
+            d.addr(),
+            g1.addr(),
+            g2.addr()
+        ));
+        (ffi::DCM_half_space(0), ffi::DCM_half_space(0))
+    }
+}
 
 impl GeometryProperty for TestApp {}
 
