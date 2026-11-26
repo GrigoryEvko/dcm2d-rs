@@ -677,7 +677,8 @@ impl<F: Application> System<F> {
     ///    tail, and each node gets slot 37 (`DCM2_g_node::clean_up`, 0x5fb440) after its move. Slot 255, slot 315
     ///    (`null_system_pointers`), `restore_cf_list`, and `restore_offset_tree` have no effect on a plain g node.
     ///    Slot 37 deletes the rigid transforms of the geometry (slot 25, 0x5b0ae0). Then, if `system(true)` (slot 55)
-    ///    is true, it erases the node (slot 21): a split child ([`Self::erase_split_child`]), a chain g node and its
+    ///    is true, it erases the node (slot 21): a split child ([`Self::erase_split_child`]), a child of
+    ///    `make_split_child` or a one-point marker ([`Self::clean_up_split_node`]), a chain g node and its
     ///    variable g node ([`Self::erase_chain_node`]), a resolved set ([`Self::erase_resolved_set`]), a numeric
     ///    g node ([`Self::erase_numerical_g_node`]), or the drag partner of a line (`erase_drag_partner`, an internal
     ///    geometry with no application pointer). Else `remove_chains` (0x2d98a0) empties the chain array (+248),
@@ -732,6 +733,9 @@ impl<F: Application> System<F> {
             } else {
                 self.geometry_internal(g)
             };
+            if self.clean_up_split_node(g) {
+                continue;
+            }
             let node = &self.g_nodes[g];
             if node.original.is_some() {
                 self.erase_split_child(g);

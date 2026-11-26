@@ -1183,7 +1183,7 @@ impl<F: Application> System<F> {
     /// # Panics
     ///
     /// If a bond is still on the node.
-    fn erase_plain_g_node(&mut self, g: Id<GNode>) {
+    pub(super) fn erase_plain_g_node(&mut self, g: Id<GNode>) {
         let list = self.g_nodes[g].bonds;
         assert!(
             self.bond_lists[list].is_empty(),

@@ -197,6 +197,45 @@ impl<F: Application> System<F> {
         }
     }
 
+    /// Step 5 of `clean_up_nodes` (0x640850) for a node of `split_off_one_point`: slot 37 (`DCM2_g_node::clean_up`,
+    /// 0x5fb440) erases a child of `make_split_child` and a one-point marker (slot 21, `DCM2_g_node::erase`,
+    /// 0x5fb5b0), because slot 55 gives 1. The result is `true` for such a node. O(1).
+    ///
+    /// - `DCM2_g_node::system` (0x5e4610) of a child: slot 2 of its split data (`DCM2_split_child_data`, +112) is not
+    ///   null.
+    /// - `DCM2_split_marker_g_node::system` (0x9b0710) of a one-point marker (slot 55 of the vtable 0xe18358) gives 1.
+    ///
+    /// Step 3 of `clean_up_nodes` moved the bonds of the child back to the parent. The child leaves the children of
+    /// its parent. No `erasing` notice and no `erased_node` callback occur.
+    ///
+    /// Measured with `gdb` in step 87 of `c8_over_defined_rectangle`: the reset of `erase_node` erases the one-point
+    /// child of the point 1 (the creation number 9) and then its marker (the creation number 0).
+    ///
+    /// # Panics
+    ///
+    /// For a child with children, for a two-point marker, and for a node with a bond: task B.5.
+    pub(crate) fn clean_up_split_node(&mut self, g: Id<GNode>) -> bool {
+        if let Some(&parent) = self.split_nodes.parent.get(&g) {
+            if self.split_nodes.children.get(&g).is_some_and(|c| !c.is_empty()) {
+                not_ported("DCM2_g_node::clean_up of a split child with children", 0x5f_b440);
+            }
+            self.split_nodes.parent.remove(&g);
+            if let Some(children) = self.split_nodes.children.get_mut(&parent) {
+                children.retain(|&x| x != g);
+            }
+            self.erase_plain_g_node(g);
+            return true;
+        }
+        if self.split_nodes.one_point_markers.remove(&g).is_some() {
+            self.erase_plain_g_node(g);
+            return true;
+        }
+        if self.split_nodes.markers.contains_key(&g) {
+            not_ported("DCM2_g_node::clean_up of a two-point marker", 0x5f_b440);
+        }
+        false
+    }
+
     /// The end of `DCM2_split_reducible` (0x9c2ea0, decompiled lines 2190 to 2259) after a `true` result: slot 178
     /// (`mark_resolved(null, true, true)`, measured in the disassembly) on each node of `unresolved_list` from the
     /// head. A node with the result 1 to 4 or 6 goes on a stack. Then each node of the stack, from the top, moves to
@@ -351,6 +390,29 @@ mod tests {
         // The undo of a one-point marker stops the port.
         let stop = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| s.unsplit_and_erase(marker)));
         assert!(stop.is_err());
+    }
+
+    /// The clean up of a one-point split, as in step 87 of `c8_over_defined_rectangle`: step 3 of `clean_up_nodes`
+    /// moves the bonds of the child back to the point 1, and step 5 erases the child and then the marker.
+    #[test]
+    fn the_clean_up_gives_the_bonds_back_and_erases_the_child_and_the_marker() {
+        let (mut s, p) = bowtie();
+        let mut split = bowtie_split(&mut s, p);
+        s.split_off_components(&mut split, &mut SplitFlags::default());
+        let &marker = split.markers.last().expect("a marker");
+        let child = s.split_child(p[0]).expect("a split child");
+        let main = s.main;
+        let unknown = s.partitions[main].unknown;
+        crate::model::list::move_to_list(&mut s.g_nodes, &mut s.g_lists, child, Some(unknown), None);
+        // A node that is not a node of the split gives `false`.
+        assert!(!s.clean_up_split_node(p[1]));
+        s.clean_up_nodes(main);
+        assert!(!s.g_nodes.contains(child) && !s.g_nodes.contains(marker));
+        assert!(s.split_nodes.parent.is_empty() && s.split_nodes.one_point_markers.is_empty());
+        assert_eq!(s.split_child(p[0]), None);
+        let mut apps = bond_apps(&s, p[0]);
+        apps.sort_unstable();
+        assert_eq!(apps, [10, 12, 13, 15]);
     }
 
     #[test]
