@@ -148,8 +148,8 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For a detail other than 1, for the apply states 4 and 5, for a copy of the types 16 and 17, for a member of
-    /// the types 4 to 6, and for the supports.
+    /// For a detail other than 1, for the apply states 4 and 5, for a member of the types 4 to 6, and for the
+    /// supports.
     pub fn restore_state_from_cache(&mut self, cache: &StateCache, s: &Subdiagram, detail: i32) {
         assert_eq!(
             detail, RESTORE_DETAIL_1,
@@ -162,12 +162,9 @@ impl<F: Application> System<F> {
             state.0
         );
         let r = self.globals.resolutions;
+        // A pattern (the types 16 and 17) reads no transform of the original before `set_transform`, and the other
+        // types read it two times with no effect: the two paths of `restore_geometry` (0xaa0e60) give the same slot.
         for (g, slots) in &cache.geometries {
-            let kind = self.geometry(*g).kind.0;
-            assert!(
-                !(16..=17).contains(&kind),
-                "restore_geometry (0xaa0e60) of the type {kind} is not in the slice"
-            );
             let t = slots.read(state, r.angular, r.relative);
             let k = ApplyState::slot(state);
             self.geometry_mut(*g).slots.slots[k].copy_from(&t);

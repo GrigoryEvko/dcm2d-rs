@@ -277,13 +277,15 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For a subdiagram with no member, and for a member of a type other than a point or a line, which can be an
-    /// offset.
+    /// For a subdiagram with no member, and for a member of a type other than a point, a line, a pattern star (15),
+    /// or a linear pattern (16), which can be an offset. The node data (+120) of these four types is not an offset
+    /// (slot 12, `offset_node`).
     #[must_use]
     pub fn attempt_limited_dof_pass(&self, s: &Subdiagram) -> bool {
         assert!(!s.g.is_empty(), "attempt_limited_dof_pass (0xaafd30) needs a member");
         assert!(
-            s.g.iter().all(|r| matches!(self.geometry(r.node).kind.0, 0 | 1)),
+            s.g.iter()
+                .all(|r| matches!(self.geometry(r.node).kind.0, 0 | 1 | 15 | 16)),
             "the offsets of attempt_limited_dof_pass (0xaafd30) are not in the slice"
         );
         s.g.len() == 1
@@ -292,8 +294,9 @@ impl<F: Application> System<F> {
     /// `DCM2_subdiagram::attempt_fixed_hp_pass()` (0xacb220): `true` if a d node of a required v record has a help
     /// point that the pass can fix. O(m).
     ///
-    /// The function collects the help points of the ends of each required d node (`enquire_help_point`). The d
-    /// nodes of the slice have no help point, thus the result is `false`.
+    /// The function collects the help points of the ends of each required d node (`enquire_help_point`). An r node
+    /// record is not a d node (slot 3), thus the loop skips it. The d nodes of the slice have no help point, thus the
+    /// result is `false`.
     ///
     /// # Panics
     ///
@@ -301,11 +304,10 @@ impl<F: Application> System<F> {
     #[must_use]
     pub fn attempt_fixed_hp_pass(&self, s: &Subdiagram) -> bool {
         assert!(
-            s.v.iter()
-                .all(|v| self.d_nodes[v.d_node("attempt_fixed_hp_pass (0xacb220)")]
-                    .data
-                    .help_points
-                    == [false; 2]),
+            s.v.iter().all(|v| match v.node {
+                crate::system::nodes::VNode::D(d) => self.d_nodes[d].data.help_points == [false; 2],
+                crate::system::nodes::VNode::R(_) => true,
+            }),
             "attempt_fixed_hp_pass (0xacb220) of a help point is not in the slice"
         );
         false

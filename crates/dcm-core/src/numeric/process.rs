@@ -335,6 +335,14 @@ impl<F: Application> System<F> {
         self.init_numerics(s);
         s.n = 0;
         s.m = 0;
+        // Measured with `gdb` in `p4_linear_pattern_numeric`: `remove_equivalences` gives the angle component of the
+        // pattern node the owner line 1, and `find_dof` gives it the column −4 and the fixed type 1.
+        assert!(
+            s.g.iter()
+                .all(|r| self.geometry(r.node).kind != GeometryKind::LINEAR_PATTERN),
+            "remove_equivalences, prune_equivalences, and find_dof of process_for_compute (0xac8e20) for a linear \
+             pattern come with task B.4 (part u)"
+        );
         assert!(
             !fixed_hp,
             "prune_subdiagram_for_fixed_hp_pass (process_for_compute, 0xac8e20) is not in the slice"
@@ -1002,13 +1010,17 @@ impl<F: Application> System<F> {
     /// For the three types of the slice, the tests are those of [`Self::d_node_overdef_row`]. A distance (case 0)
     /// with the bit 4 of +296 makes an offset row, else it goes to `check_zero_pp_dist_row`. A coincident (case 6)
     /// with the bit 1 or 4 of +296 makes an equivalence bond, else it goes to `check_singular_tangent_row`. An angle
-    /// (the default case) goes to the test of the alias parametrics, then to `d_node_row`.
+    /// (the default case) goes to the test of the alias parametrics, then to `d_node_row`. A PARALLEL and a
+    /// PERPENDICULAR (cases 4 and 5) make a row only if [`Self::make_angle_constraint_row_compute`] gives `true`.
     ///
     /// # Panics
     ///
     /// For a circle end (the compute rows of a circle are not in the slice), and for the panics of
     /// [`Self::d_node_overdef_row`].
     fn d_node_compute_row(&self, s: &Subdiagram, d: Id<DNode>, state: &mut SingularRowState) -> Option<usize> {
+        if matches!(self.d_nodes[d].kind.0, 4 | 5) {
+            return self.make_angle_constraint_row_compute(s, d).then(|| self.d_node_row(d));
+        }
         assert!(
             self.d_ends(d).iter().all(|&g| self.geometry(g).kind.0 <= 1),
             "d_node_compute_row (0xac5630) of a circle comes with task N.3"

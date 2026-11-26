@@ -741,6 +741,141 @@ impl<F: Application> System<F> {
         }
     }
 
+    /// `DCM2_subdiagram::make_angle_constraint_row(d, false)` (0xab38b0) of `d_node_compute_row` (0xac5630, cases 4
+    /// and 5): `true` if the d node needs a row. O(1).
+    ///
+    /// The ends are the ends of the first bond (+120) and of its pair, with their records (`use_numericg`). No end
+    /// is an anisotropically scalable set (slot 117). A record with no angle component gives `true`. Two angle
+    /// components with different columns give `true` if one has the fixed type 0 (LABEL_21 gives 1), and `false` if
+    /// the two are fixed (no geometry test without the flag). Two angle components with one column give `false`.
+    #[must_use]
+    pub fn make_angle_constraint_row_compute(&self, s: &Subdiagram, d: Id<DNode>) -> bool {
+        let [first, second] = self.d_ends(d);
+        let (x, y) = (
+            s.record(self.use_numericg(s, first)),
+            s.record(self.use_numericg(s, second)),
+        );
+        let (a, b) = (
+            super::process::angle_component(self.geometry(x.node).kind),
+            super::process::angle_component(self.geometry(y.node).kind),
+        );
+        let (Ok(a), Ok(b)) = (usize::try_from(a), usize::try_from(b)) else {
+            return true;
+        };
+        x.columns[a] != y.columns[b] && (x.fixed[a] == 0 || y.fixed[b] == 0)
+    }
+
+    /// The first loop of the v records of `DCM2_subdiagram::resolve(resolved, unknown)` (0x75ea10) for a star d node
+    /// of a pattern and for an r node: slot 122 (`is_a_minimum`), slot 99 (`numerical_resolve`), and slot 100
+    /// (`numerical_passify_all_active`). The result is `false` for each other record, which goes to the functions of
+    /// `DCM2_d_node`. O(b) in the bonds of the star.
+    ///
+    /// - A star d node: slot 122 is the base. `DCM2_star_d_node::numerical_resolve(RESOLVED, s)` (0x9cb290) gives the
+    ///   status to the d node of each bond of the star (+168, the active count +16), with slot 29. It does not set the
+    ///   bit of +296 of `DCM2_d_node::numerical_resolve`. `numerical_passify_all_active` (0x9cb360) makes passive the
+    ///   other bond (+64) of each bond of the star whose g node is not a member. With no variable and with no t
+    ///   nodes, the head of the bond list of the star becomes passive while it is active.
+    /// - An r node: slot 122 is the base `DCM2_v_node::is_a_minimum` (0x287540). `DCM2_r_node::numerical_resolve`
+    ///   (0x942b30) is slot 29 with the status. `numerical_passify_all_active` (0x93e130) changes nothing if the g
+    ///   node of the bond is a member, and the r node has no variable.
+    ///
+    /// # Panics
+    ///
+    /// For an r node of a g node that is not a member (slot 56 of the r node, task N.3).
+    pub fn numerical_resolve_star_or_r(&mut self, s: &Subdiagram, v: VNode) -> bool {
+        let member = |g: Id<GNode>| s.g.iter().any(|r| r.node == g);
+        match v {
+            VNode::D(d) => {
+                let Some(star) = self.pattern_star_of_d(d) else {
+                    return false;
+                };
+                let list = self.g_nodes[star].bonds;
+                let active = usize::try_from(self.g_nodes[star].bond_counts.0[0]).unwrap_or(0);
+                let bonds: Vec<_> = nodes_of(&self.bonds, &self.bond_lists, list)
+                    .into_iter()
+                    .take(active)
+                    .collect();
+                for &h in &bonds {
+                    self.set_d_status(self.bonds[h].d_node, crate::system::resolve::RESOLVED);
+                }
+                for &h in &bonds {
+                    let pair = self.bonds[h].pair.expect("a bond of a star d node has a pair");
+                    if !member(self.bonds[pair].g_node) {
+                        self.passify_bond(pair);
+                    }
+                }
+                while let Some(head) = self.bond_lists[list].head()
+                    && !self.bonds[head].passive
+                {
+                    self.passify_bond(head);
+                }
+                true
+            }
+            VNode::R(n) => {
+                let k = crate::system::edit::status_slot(self.globals.apply_state.0);
+                self.r_nodes[n].s_status[k] = crate::system::resolve::RESOLVED;
+                assert!(
+                    member(self.r_nodes[n].g_node),
+                    "slot 56 of DCM2_r_node::numerical_passify_all_active (0x93e130) of an r node outside the \
+                     subdiagram comes with task N.3"
+                );
+                true
+            }
+        }
+    }
+
+    /// The second loop of the v records of `DCM2_subdiagram::resolve` (0x75ea10) for a star d node of a pattern and
+    /// for an r node: slot 101 (`numerical_move_dependent`) and slot 102 (`numerical_move_supports`). The result is
+    /// `false` for each other record. O(b) in the bonds of the star.
+    ///
+    /// - A star d node: slot 101 is empty (0x6f05c0). Slot 102 (0x9cb130) has no variable, then
+    ///   `DCM2_star_node::numerical_move_dependent(s, unknown)` (0x9cd1f0) of the star: the star is a member, thus no
+    ///   `resolve_common`. Each bond of the star, from the head and with the passive bonds, gives the g node of its
+    ///   other bond (+64) to slot 177 (`move_now_resolvable_to_unknown_list`) if that node is not a member.
+    /// - An r node with no variable: slot 101 (0x93e8a0) calls slot 63 (`move_dependent`, 0x93dd50), which changes
+    ///   nothing. Slot 102 (0x93e920) changes nothing for a g node that is a member.
+    ///
+    /// # Panics
+    ///
+    /// For a star that is not a member (`resolve_common`, task N.3), and for an r node of a g node that is not a
+    /// member.
+    pub fn numerical_move_supports_star_or_r(
+        &mut self,
+        p: Id<crate::system::Partition>,
+        s: &Subdiagram,
+        v: VNode,
+        unknown: Id<crate::model::list::NodeList<GNode>>,
+    ) -> bool {
+        let member = |g: Id<GNode>| s.g.iter().any(|r| r.node == g);
+        match v {
+            VNode::D(d) => {
+                let Some(star) = self.pattern_star_of_d(d) else {
+                    return false;
+                };
+                assert!(
+                    member(star),
+                    "resolve_common of DCM2_star_node::numerical_move_dependent (0x9cd1f0) comes with task N.3"
+                );
+                for h in nodes_of(&self.bonds, &self.bond_lists, self.g_nodes[star].bonds) {
+                    let pair = self.bonds[h].pair.expect("a bond of a star d node has a pair");
+                    let g = self.bonds[pair].g_node;
+                    if !member(g) {
+                        self.move_now_resolvable_to_unknown_list(p, g, unknown);
+                    }
+                }
+                true
+            }
+            VNode::R(n) => {
+                assert!(
+                    member(self.r_nodes[n].g_node),
+                    "DCM2_r_node::numerical_move_supports (0x93e920) of an r node outside the subdiagram comes with \
+                     task N.3"
+                );
+                true
+            }
+        }
+    }
+
     /// An r node record of the v loop of `DCM2_subdiagram::old_fix_scaling_freedom()` (0xaaea60, decompiled lines
     /// 127 to 179). `all_angles` is the flag v57 before the record. The result is `None` if the function returns 1
     /// (the scaling freedom is fixed), else the flag v57 after the record. O(1).
@@ -779,6 +914,7 @@ mod tests {
         pattern_parallel_derivatives,
     };
     use crate::system::System;
+    use crate::system::nodes::VNode;
     use crate::system::test_app::{Shape, TestApp};
 
     /// The vector of two bit patterns.
@@ -954,5 +1090,118 @@ mod tests {
         let r = s.add_r(AppPtr::from_addr(21), pattern).expect("the step");
         assert_eq!(s.r_node_scaling_record(r, true), Some(true));
         assert_eq!(s.r_node_scaling_record(r, false), Some(false));
+        assert_eq!(s.internal_freedom_component(r), 2);
+    }
+
+    /// The system of [`prepared`], its g nodes (1, 2, 3, 10, and the star), its three star d nodes, and its step r
+    /// node.
+    type Prepared = (
+        System<TestApp>,
+        [crate::model::arena::Id<crate::system::nodes::GNode>; 5],
+        [crate::model::arena::Id<crate::system::nodes::DNode>; 3],
+        crate::model::arena::Id<crate::system::nodes::RNode>,
+    );
+
+    /// The model of [`linear_pattern`] after `prepare_for_resolve` of the PATTERNED d node.
+    fn prepared() -> Prepared {
+        let (mut s, g, d, r) = linear_pattern();
+        s.prepare_patterned_for_resolve(d, true);
+        let star = s.d_nodes[d].star.expect("the PATTERNED d node has its star");
+        let ds = s.star_d_nodes(star);
+        (s, [g[0], g[1], g[2], g[3], star], ds, r)
+    }
+
+    #[test]
+    fn the_components_of_a_pattern_and_of_a_point_of_a_star_are_constrained() {
+        let (s, [_, p2, p3, pattern, _], ds, r) = prepared();
+        assert_eq!(s.internal_freedom_component(r), 0);
+        // Path B: the component 0 of the linear pattern has a bond with a star d node.
+        assert_eq!(s.pattern_component_constrained(pattern, 0), Some(true));
+        assert_eq!(s.pattern_component_constrained(pattern, 1), None);
+        assert_eq!(s.pattern_component_constrained(p3, 0), None);
+        // Path A: a point is not an angular geometry, and the star of the pattern has an active centre.
+        let on = |g| {
+            ds.into_iter()
+                .find(|&d| s.d_ends(d)[0] == g)
+                .expect("a star d node on the node")
+        };
+        assert!(s.star_bond_component_constrained(p2, on(p2), 0));
+        assert!(s.star_bond_component_constrained(pattern, on(pattern), 0));
+        assert!(s.pattern_line_ends(on(p3)).is_none());
+    }
+
+    #[test]
+    fn the_pattern_row_has_two_rows_on_the_first_star_d_node_and_writes_the_residuals() {
+        let (mut s, [_, p2, p3, pattern, star], ds, r) = prepared();
+        let mut sub = super::Subdiagram::new(pattern, false);
+        sub.v = [ds[2], ds[0], ds[1]]
+            .map(|d| super::super::subdiagram::NumericV::new(VNode::D(d)))
+            .to_vec();
+        sub.scales.scales[0] = f64::from_bits(SCALE);
+        let row = s.make_pattern_row(&mut sub, ds[2]);
+        assert_eq!((row.v, row.numbers.clone(), row.pattern), (1, vec![0, 1], Some(star)));
+        assert!(sub.v.iter().all(|v| v.statuses == [3, 3]));
+        sub.rows.push(row.clone());
+        assert!((0..3).all(|j| s.pattern_row_flagged(&sub, j)));
+        s.geometry_mut(pattern).pattern.as_mut().expect("a pattern").value = 1.5;
+        let mut residuals = [0.0; 2];
+        s.write_pattern_residual(&sub, &row, &mut residuals);
+        let scale = f64::from_bits(SCALE);
+        let x = |g| s.bond_geometry(g).value(&s.bond_globals().view);
+        let d = Vec2::new(1.0, 0.0);
+        assert_eq!(
+            residuals,
+            [0, 1].map(|k| lpattern_point_residual(x(p2), x(p3), d, 1.5, 2, k, scale))
+        );
+        assert_eq!(residuals[0], 0.25);
+        assert!(s.pattern_row_solved(&row, &[0.0, 0.0], 0.0, 0.0));
+        assert!(!s.pattern_row_solved(&row, &residuals, 0.1, 1.0));
+        // The step: the residual is the value of the pattern minus the value of the r node.
+        let step = crate::numeric::process::MatrixRow {
+            numbers: vec![0],
+            ..row
+        };
+        let mut r0 = [0.0];
+        s.write_step_residual(&sub, &step, r, &mut r0);
+        assert_eq!(r0, [0.0]);
+    }
+
+    #[test]
+    fn the_canonical_modify_of_a_linear_pattern_adds_to_its_value_and_turns_it() {
+        let (mut s, g, ..) = linear_pattern();
+        let pattern = g[3];
+        s.globals.apply_state = crate::model::view::ApplyState(5);
+        s.geometry_mut(pattern).pattern.as_mut().expect("a pattern").value = 1.625;
+        let mut record = super::NumericG::new(pattern);
+        record.columns = vec![0, 1];
+        record.angle_scale = 1.0;
+        let view = |s: &System<TestApp>| s.bond_globals().view;
+        s.pattern_canonical_modify(&record, &[0.25, 0.0, 0.0, 0.0, 0.0, 0.0]);
+        assert_eq!(s.bond_geometry(pattern).pattern_value(&view(&s)), 1.875);
+        s.pattern_canonical_modify(&record, &[0.0, -core::f64::consts::FRAC_PI_2, 0.0, 0.0, 0.0, 0.0]);
+        // The rotation of `then_rotate` with sin(π/2) turns the direction (1, 0) of the line 1 to (0, −1), as for a
+        // line (the jiggle of `p4_linear_pattern_numeric` agrees with the original with this rotation).
+        let d = s.bond_geometry(pattern).pattern_direction(&view(&s), true, true);
+        assert!(d.x.abs() < 1.0e-15 && d.y == -1.0, "{d:?}");
+    }
+
+    #[test]
+    fn the_resolve_of_a_step_and_of_a_star_d_node_gives_their_statuses() {
+        let (mut s, [_, p2, p3, pattern, star], ds, r) = prepared();
+        let mut sub = super::Subdiagram::new(pattern, false);
+        sub.g = [pattern, star, p3].map(super::NumericG::new).to_vec();
+        assert!(s.numerical_resolve_star_or_r(&sub, VNode::R(r)));
+        assert!(s.numerical_resolve_star_or_r(&sub, VNode::D(ds[0])));
+        let k = crate::system::edit::status_slot(s.globals.apply_state.0);
+        assert_eq!(s.r_nodes[r].s_status[k], crate::system::resolve::RESOLVED);
+        assert!(
+            ds.iter()
+                .all(|&d| s.d_nodes[d].s_status[k] == crate::system::resolve::RESOLVED)
+        );
+        // The bond of the point 2 on its star d node is passive, because the point is not a member.
+        let on_p2 = s.d_nodes[ds.into_iter().find(|&d| s.d_ends(d)[0] == p2).unwrap()].bonds[0];
+        assert!(s.bonds[on_p2].passive);
+        assert_eq!(s.g_nodes[star].bond_counts.0[0], 0);
+        assert!(s.numerical_move_supports_star_or_r(s.main, &sub, VNode::R(r), s.partitions[s.main].unknown));
     }
 }
