@@ -14,7 +14,7 @@ use crate::model::arena::Id;
 use crate::model::kinds::{ConstraintKind, GeometryKind};
 use crate::model::list::{NodeList, move_to_list};
 use crate::system::drag_compute::G_INCREMENTAL;
-use crate::system::nodes::{Bond, DNode, GNode, Geometry};
+use crate::system::nodes::{Bond, DNode, GNode, Geometry, VNode};
 use crate::system::resolve::RESOLVED;
 use crate::system::{Partition, System};
 
@@ -233,7 +233,7 @@ impl<F: Application> System<F> {
     ///   the mark, or if a member is dragged (`being_dragged_directly(false)`). No v record of the slice is an e node,
     ///   thus `invalidate_incremental` does not occur. The result is `true`.
     /// - For the result 1: with `incremental`, `invalidate_incremental`. The byte +2813 of the partition becomes 0, and
-    ///   `restore_subgraphs` (slot 187, 0x35cb40) runs. The result is `true`.
+    ///   `restore_subgraphs` (slot 187, [`Self::numerical_restore_subgraphs`]) runs. The result is `true`.
     /// - For the result 0: the worst t status 0 and the solve statistic 8 for some states, then slot 186. The result
     ///   is `false`.
     ///
@@ -292,8 +292,8 @@ impl<F: Application> System<F> {
     /// no body for a member that is not a set. Then slot 29 of the r node of each radius bond (+176): the members of
     /// the slice have none. Thus `set_g_status` of the port gives the same status.
     /// 2. The node gets the status 13 (slot 232, `DCM2_g_node::set_status(13, false)`).
-    /// 3. `restore_subgraphs` (slot 187, 0x35cb40): `restore_subgraph` (slot 62, 0x402820) of each d node acts only
-    ///    with an equal size (+288), which the slice does not have.
+    /// 3. `restore_subgraphs` (slot 187, [`Self::numerical_restore_subgraphs`]). The original calls it directly
+    ///    because slot 187 of the node is `DCM2_numerical_g_node::restore_subgraphs`.
     pub fn numerical_restore_graph(&mut self, g: Id<GNode>, s: &Subdiagram) {
         for r in &s.g {
             self.set_g_status(r.node, UNDER_DEF);
@@ -303,6 +303,26 @@ impl<F: Application> System<F> {
             self.set_d_status(d, UNDER_DEF.min(RESOLVED));
         }
         self.set_g_status(g, UNDER_DEF);
+        self.numerical_restore_subgraphs(s);
+    }
+
+    /// `DCM2_numerical_g_node::restore_subgraphs()` (slot 187, 0x35cb40). O(m · (h + b)) in the v records, the hes
+    /// nodes, and the bonds of the equal sizes.
+    ///
+    /// Slot 62 (`call [rax+1F0h]` at 0x35cb72) of the v node (+0) of each v record, in the sequence of the array +72.
+    /// The loop reads the count +64 again after each record, and slot 62 does not change the subdiagram. Slot 62 of
+    /// each d node class (other than `DCM2_sd_node`) is [`Self::restore_subgraph`] (0x402820). Slot 62 of an r node is
+    /// the empty function 0xb853f0 of `DCM2_v_node`.
+    ///
+    /// # Panics
+    ///
+    /// Where [`Self::restore_subgraph`] panics.
+    pub fn numerical_restore_subgraphs(&mut self, s: &Subdiagram) {
+        for v in &s.v {
+            if let VNode::D(d) = v.node {
+                self.restore_subgraph(d);
+            }
+        }
     }
 
     /// `DCM2_numerical_g_node::erase()` (slot 21, 0x35d040) in `DCM2_g_node::clean_up` (0x5fb440): `system(true)` of
@@ -448,6 +468,30 @@ mod tests {
         }
         s.re_initialise(node);
         assert!(!s.g_nodes[node].subdiagram.as_ref().is_some_and(|sub| sub.flag_370));
+    }
+
+    #[test]
+    fn the_restore_of_a_numeric_node_gives_slot_62_to_each_d_record() {
+        use super::super::subdiagram::NumericV;
+        let passive =
+            |s: &System<crate::system::test_app::TestApp>, d: Id<DNode>| s.d_nodes[d].bonds.map(|h| s.bonds[h].passive);
+        // The hes list of the equal size is [second, first], and the first internal distance is the defining one.
+        let (mut s, _, internal) = crate::system::equal_size::tests::resolved();
+        let seed = s.bonds[s.d_nodes[internal[1]].bonds[0]].g_node;
+        let mut sub = Subdiagram::new(seed, false);
+        sub.v.push(NumericV::new(VNode::D(internal[0])));
+        s.numerical_restore_subgraphs(&sub);
+        assert_eq!(
+            passive(&s, internal[0]),
+            [true, true],
+            "the defining hes node is not before itself"
+        );
+        // The record of the hes node before the defining one activates the two bonds of the defining one.
+        sub.v.push(NumericV::new(VNode::D(internal[1])));
+        let node = s.d_nodes[internal[1]].bonds.map(|h| s.bonds[h].g_node)[1];
+        s.numerical_restore_graph(node, &sub);
+        assert_eq!(passive(&s, internal[0]), [false, false]);
+        assert_eq!(s.s_status(node), UNDER_DEF);
     }
 
     #[test]
