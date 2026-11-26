@@ -15,8 +15,8 @@
 //!
 //! # The path of the solve (measured with `gdb` in `p4_pattern_2d`)
 //!
-//! The port does the steps 1 thru 4. The solve stops in step 5, at slot 107 of the internal links in
-//! `passify_unusable_dimensions`, with a panic that names it.
+//! The port does all the steps. The module `pattern_2d_solve` has the jiggle, the computes, the loader, the
+//! construction, and the outputs, and `construct::pattern_2d` has `DCM2_t_p_p_patt2d`.
 //!
 //! 1. The cache update reads line 2 before line 1. Slot 194 makes the two internal links, slot 52 of the PATTERNED_2D
 //!    d node makes the star, and slot 197 gives the start values 2.25 and 0.875 in the apply-transforms state 1.
@@ -128,7 +128,7 @@ pub const PATTERN_2D_G_SLOTS: &[Pattern2dSlot] = &[
     row(21, "DCM2_patt2d_g_node::erase", 0x7a_60a0, true),
     row(44, "DCM2_patt2d_g_node::on_erase", 0x7a_6720, false),
     row(45, "DCM2_patt2d_g_node::update_cache", 0x7a_6060, true),
-    row(68, "DCM2_patt2d_g_node::set_output_status", 0x7a_6110, false),
+    row(68, "DCM2_patt2d_g_node::set_output_status", 0x7a_6110, true),
     row(136, "DCM2_patt2d_g_node::patt2d_g_node", 0x7a_e650, true),
     row(156, "DCM2_patt2d_g_node::get_g", 0x7a_7370, false),
     row(163, "DCM2_patt2d_g_node::associated", 0x7a_5ae0, true),

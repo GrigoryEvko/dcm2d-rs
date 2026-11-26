@@ -201,6 +201,9 @@ impl<F: Application> System<F> {
         if self.geometry(g).pattern.is_some() {
             return self.pattern_underdefined_calculate(g, d, a, at);
         }
+        if self.geometry(g).pattern_2d.is_some() {
+            return self.pattern_2d_underdefined_calculate(g, d, a, at);
+        }
         let s0 = self.globals.apply_state;
         self.globals.apply_state = at;
         let jiggled = self.underdefined_reads(g);
@@ -474,7 +477,10 @@ impl<F: Application> System<F> {
             return;
         }
         // Slot 68 of a 2D pattern node is `DCM2_patt2d_g_node::set_output_status` (0x7a6110).
-        self.stop_at_pattern_2d_slot(g, 68);
+        if self.g_nodes[g].pattern_2d.is_some() {
+            self.pattern_2d_set_output_status(g, s);
+            return;
+        }
         self.node_data_set_output_status(g, s);
     }
 

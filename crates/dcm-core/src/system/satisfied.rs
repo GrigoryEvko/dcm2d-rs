@@ -104,7 +104,7 @@ impl<F: Application> System<F> {
     pub fn d_satisfied_measure(&self, d: Id<DNode>) -> SatisfiedMeasure {
         let kind = self.d_nodes[d].kind.0;
         match kind {
-            0 | 1 | 2 | 4 | 5 | 6 | 7 | 9 | 12 | 13 | 14 | 63 => SatisfiedMeasure::Measured,
+            0 | 1 | 2 | 4 | 5 | 6 | 7 | 9 | 12 | 13 | 14 | 26 | 63 => SatisfiedMeasure::Measured,
             16 => SatisfiedMeasure::NotMeasured,
             _ => panic!("satisfied (slot 107, 0x40f150) of the d node type {kind} comes with task S.3"),
         }
@@ -160,6 +160,9 @@ impl<F: Application> System<F> {
             node.equal.is_none() && node.flags & 1 == 0,
             "satisfied (0x40f150) of a d node with a handler at +288 or the bit 0 of +296 comes with task S.3"
         );
+        if node.kind == ConstraintKind::PATTERNED_2D {
+            return self.patterned_2d_satisfied(d);
+        }
         let view = self.bond_globals().view;
         let (linear, angular) = (self.globals.resolutions.linear, self.globals.resolutions.angular);
         let [g1, g2] = self.satisfied_ends(d).map(|g| self.quiet_geometry(g));
@@ -319,8 +322,9 @@ impl<F: Application> System<F> {
 
     /// Tell if the port measures slot 107 of an r node. O(1).
     ///
-    /// The port measures RADIUS (3). It does not measure PATTERN_VALUE (27): the pattern geometry (slot 86) and
-    /// slot 372 of the object of g node slot 138 come with task B.4.
+    /// The port measures RADIUS (3), PATTERN_2D_VALUE_1 (28), and PATTERN_2D_VALUE_2 (29). It does not measure
+    /// PATTERN_VALUE (27): the pattern geometry (slot 86) and slot 372 of the object of g node slot 138 come with task
+    /// B.4.
     ///
     /// # Panics
     ///
@@ -328,7 +332,7 @@ impl<F: Application> System<F> {
     #[must_use]
     pub fn r_satisfied_measure(&self, r: Id<RNode>) -> SatisfiedMeasure {
         match self.r_nodes[r].kind.0 {
-            3 => SatisfiedMeasure::Measured,
+            3 | 28 | 29 => SatisfiedMeasure::Measured,
             27 => SatisfiedMeasure::NotMeasured,
             kind => panic!("satisfied (slot 107, 0x93fc50) of the r node type {kind} comes with task S.3"),
         }
@@ -340,7 +344,9 @@ impl<F: Application> System<F> {
     /// gives `true` at once only with a passive radius bond. The port keeps no passive state of a radius bond (task
     /// L.3), thus the original also measures each r node of the port. For RADIUS, t is the value of
     /// the dimension data (slot 95), m is the radius of the circle (slot 92, `measured_value`), and the result is
-    /// L > |t − m| (`comisd` with `seta`).
+    /// L > |t − m| (`comisd` with `seta`). For the types 28 and 29 (decompiled lines 94 to 102), m is the first or the
+    /// second value of slot 87 of the 2D pattern geometry: refer to [`Self::pattern_2d_step_measure`]. The slot 105
+    /// (`an_angle`) of the base class gives `false` for the types 28 and 29, thus the tolerance is L.
     ///
     /// # Panics
     ///
@@ -351,8 +357,12 @@ impl<F: Application> System<F> {
             return true;
         }
         let node = &self.r_nodes[r];
-        let view = self.bond_globals().view;
-        let m = self.quiet_geometry(node.g_node).radius(&view);
+        let m = if matches!(node.kind.0, 28 | 29) {
+            self.pattern_2d_step_measure(r)
+        } else {
+            let view = self.bond_globals().view;
+            self.quiet_geometry(node.g_node).radius(&view)
+        };
         self.globals.resolutions.linear > (node.data.value() - m).abs()
     }
 }
