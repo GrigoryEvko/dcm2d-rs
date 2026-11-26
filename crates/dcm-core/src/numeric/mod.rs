@@ -68,6 +68,7 @@
 //!   gives status 2 in place of 3 (notes section 62).
 
 pub mod cache;
+pub mod children;
 pub mod compute;
 pub mod jiggle;
 pub mod newton;
