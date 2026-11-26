@@ -702,3 +702,92 @@ fn g_node_criterion_agrees_with_finite_values() {
 fn g_node_criterion_agrees_with_nan_and_infinite_values() {
     g_node_criterion_agrees(true);
 }
+
+// The plan.
+
+/// The plan facts of a g node of the original after a solve.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct PlanFacts {
+    /// The sequence of the resolve (+320): 1 for the first resolved node
+    sequence: i32,
+    /// The resolvable type (+288)
+    resolvable_type: i32,
+    /// The value of the s index data at the pointer +256
+    s_value: f64,
+    /// The case of the s index data at the pointer +256
+    s_case: i32,
+    /// The dwords +148 and +152
+    classes: (i32, i32),
+}
+
+/// Read the plan facts of a g node.
+///
+/// # Safety
+///
+/// `g` must be an active g node of the original.
+unsafe fn plan_facts(g: *mut c_void) -> PlanFacts {
+    let base = g.cast::<u8>();
+    // SAFETY: +288 and +320 are dwords of a g node, and +256 points to the 16-byte s index data that
+    // `DCM2_g_node::construct` (0x5e38d0) makes: a `double` at +0 and a case at +8.
+    unsafe {
+        let data = base.add(256).cast::<*const u8>().read();
+        PlanFacts {
+            sequence: base.add(320).cast::<i32>().read(),
+            resolvable_type: base.add(288).cast::<i32>().read(),
+            s_value: data.cast::<f64>().read(),
+            s_case: data.add(8).cast::<i32>().read(),
+            classes: (base.add(148).cast::<i32>().read(), base.add(152).cast::<i32>().read()),
+        }
+    }
+}
+
+/// The plan of the slice models in the original: the sequence of the resolve, the s index, and the equivalence
+/// classes of each node (F, P1, P2). The second `DCM_re_evaluate` of each scenario uses the plan again, thus the
+/// facts are the facts of the first solve.
+///
+/// - The star resolves P1, P2, then F, for the two add orders. P1 and P2 keep the s index of `construct` (0.0, the
+///   case 2): they go through the level-0 list Z, not through the level-1 heap.
+/// - The class at +152 is the position in `unknown_list` after `order_dcm` (F, then the larger x for the star, the
+///   smaller bond count for the chain). `prune_overconstrained` (0x644410) puts the nodes into buckets by class and
+///   back, and thus reverses the classes in `unknown_list`.
+/// - The chain resolves P2 (s index 2.0, the case 4), P1 (the case 3), then F.
+#[test]
+fn the_plan_of_the_star_and_of_the_chain_in_the_original() {
+    let Some((oracle, _)) = functions() else {
+        return;
+    };
+    let fact = |sequence, resolvable_type, s_value, s_case, class| PlanFacts {
+        sequence,
+        resolvable_type,
+        s_value,
+        s_case,
+        classes: (0, class),
+    };
+    let star = [fact(3, 4, 0.0, 2, 1), fact(1, 4, 0.0, 2, 2), fact(2, 4, 0.0, 2, 3)];
+    let chain = [
+        fact(3, 4, 0.0, 2, 1),
+        fact(2, 4, 0.042_108_213_082_245_69, 3, 3),
+        fact(1, 4, 2.0, 4, 2),
+    ];
+    for (name, expected) in [
+        ("r5_star", star),
+        ("r5_star_swapped", star),
+        ("r5_chain", chain),
+        ("r5_chain_swapped", chain),
+    ] {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("scenarios")
+            .join(format!("{name}.json"));
+        let s = Scenario::read(&path).expect("read the scenario");
+        let (_, facts) = Runner::original(&oracle)
+            .run_with(&s, |hook| {
+                [1, 2, 3].map(|id| {
+                    let g = hook.node(id).expect("a node of the scenario");
+                    // SAFETY: the node is an active g node of the run.
+                    unsafe { plan_facts(g) }
+                })
+            })
+            .expect("run the scenario");
+        assert_eq!(facts, expected, "{name}");
+    }
+}
