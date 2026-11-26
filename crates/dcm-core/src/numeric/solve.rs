@@ -393,6 +393,10 @@ impl<F: Application> System<F> {
             self.write_radius_residual(s, row, n, r);
             return;
         }
+        if let Some(line) = row.line {
+            self.write_pp_on_l_residual(s, row, line, r);
+            return;
+        }
         let d_id = row.d_node("DCM2_dimension_row::write_residual (0x719da0)");
         let d = &self.d_nodes[d_id];
         let root = CircleRoot(d.circle_roots[1]);

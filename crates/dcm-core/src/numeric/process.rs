@@ -71,6 +71,9 @@ pub struct MatrixRow {
     pub d: VNode,
     /// The row number of each row (+56, the count at +64). −1 for a row that is not active.
     pub numbers: Vec<i32>,
+    /// The line (+88) of a `DCM2_pp_on_l_row` (vtable 0xdeab20, constructor 0x6dab10): a distance between two points
+    /// that the row measures along the line. `None` for the other rows.
+    pub line: Option<Id<GNode>>,
 }
 
 impl MatrixRow {
@@ -95,6 +98,7 @@ impl MatrixRow {
             v: index,
             d: v.node,
             numbers,
+            line: None,
         }
     }
 
@@ -303,7 +307,7 @@ impl<F: Application> System<F> {
     /// a different record (`find_dof`), the last commands 4 and 7, a dimension with the bit 4 of +296, a scale row, and
     /// the panics of the steps.
     pub fn process_for_compute(
-        &self,
+        &mut self,
         p: Id<Partition>,
         s: &mut Subdiagram,
         limited: bool,
@@ -768,10 +772,14 @@ impl<F: Application> System<F> {
     /// With `compute`, the rows are those of `process_for_compute` (0xac8e20): [`Self::d_node_compute_row`] makes
     /// each row.
     ///
+    /// A choice of `pp_on_l_row` ([`Subdiagram::pp_choice`]) makes the row a `DCM2_pp_on_l_row` with its line. After
+    /// a search, the line goes into the v record (+80) and [`Self::pp_on_l_root`] sets the root, as the original does
+    /// in `d_node_row`.
+    ///
     /// # Panics
     ///
     /// For a scale factor row, and for the panics of the row tests.
-    fn make_rows(&self, s: &mut Subdiagram, compute: bool) {
+    fn make_rows(&mut self, s: &mut Subdiagram, compute: bool) {
         s.rows.clear();
         for j in 0..s.v.len() {
             if !required(&s.v[j]) {
@@ -780,6 +788,7 @@ impl<F: Application> System<F> {
             if let VNode::D(d) = s.v[j].node {
                 self.minimum_row_list(s, d);
             }
+            s.pp_choice.set(None);
             let k = match s.v[j].node {
                 VNode::R(r) => {
                     assert!(
@@ -792,9 +801,17 @@ impl<F: Application> System<F> {
                 VNode::D(d) if s.params_374 => self.d_node_overdef_row(s, d),
                 VNode::D(d) => self.d_node_diag_row(s, d),
             };
+            let choice = s.pp_choice.take();
+            if let (Some(c), VNode::D(d)) = (choice, s.v[j].node)
+                && c.search
+            {
+                s.v[j].pp_line = Some(c.line);
+                self.pp_on_l_root(s, d, c.line);
+            }
             let Some(k) = k else { continue };
             s.v[j].set_nrows(k);
-            let row = MatrixRow::of_record(j, &s.v[j], s.m);
+            let mut row = MatrixRow::of_record(j, &s.v[j], s.m);
+            row.line = choice.map(|c| c.line);
             s.m += row.n_active_rows();
             s.rows.push(row);
         }
@@ -824,7 +841,7 @@ impl<F: Application> System<F> {
         let circle = |g: Id<GNode>| matches!(self.geometry(g).kind.0, 2 | 12);
         match kind {
             // LABEL_4 then goes to `d_node_row`, which is not in the slice for the type 4.
-            4 | 5 => self.make_angle_constraint_row(s, d).then(|| self.d_node_row(d)),
+            4 | 5 => self.make_angle_constraint_row(s, d).then(|| self.d_node_row(s, d)),
             6 if self.d_nodes[d].flags & 5 != 0 => self.allocate_equivalence_bond(s, d),
             2 => {
                 assert!(
@@ -839,7 +856,7 @@ impl<F: Application> System<F> {
                     !circle(g1) || self.geometry(s.record(self.use_numericg(s, g1)).node).kind.0 != 7,
                     "check_scalable_set_tangent_row (0x97b860) of a scalable set is not in the slice"
                 );
-                Some(self.d_node_row(d))
+                Some(self.d_node_row(s, d))
             }
             12 if circle(g1) && circle(g2) => None,
             44 | 45 => None,
@@ -878,22 +895,29 @@ impl<F: Application> System<F> {
     ///
     /// If slot 976 (`is_a_minimum`) gives `true` and the d node has a row list, the row is a `DCM2_dimension_row`
     /// with `n_constraints` rows (decompiled lines 110 to 128), thus the count is the same. Else the bit 4 of +296 is
-    /// clear. A distance (case 0) goes to
-    /// `pp_on_l_row` or to the internal equal distance test, and the two give no row. A tangent (case 7) without
-    /// `angular_tangent_required` and the default case (the angle, the concentric, the parallel, the perpendicular)
-    /// make a dimension row.
+    /// clear. A distance (case 0) between two points with one constraint and no internal equal distance goes to
+    /// `pp_on_l_row` (0x85e260, [`Self::pp_on_l_choice`]): a line of the two points gives a `DCM2_pp_on_l_row` with
+    /// one row, and the choice goes to [`Subdiagram::pp_choice`] for `make_rows`. With no line, and for the other
+    /// distances (the internal equal distance test gives no row), the row is a dimension row. A tangent (case 7)
+    /// without `angular_tangent_required` and the default case (the angle, the concentric, the parallel, the
+    /// perpendicular) make a dimension row.
     ///
     /// # Panics
     ///
     /// For a type other than a distance, an angle, a concentric, a parallel, a perpendicular, a coincident, and a
-    /// tangent.
-    fn d_node_row(&self, d: Id<DNode>) -> usize {
+    /// tangent, and for the panics of [`Self::pp_on_l_choice`].
+    fn d_node_row(&self, s: &Subdiagram, d: Id<DNode>) -> usize {
         let node = &self.d_nodes[d];
         assert!(
             matches!(node.kind.0, 0 | 1 | 2 | 4 | 5 | 6 | 7),
             "d_node_row (0xab1720) of the type {} is not in the slice",
             node.kind.0
         );
+        let points = self.d_ends(d).map(|g| self.geometry(g).kind.0) == [0, 0];
+        let plain = !self.is_a_minimum(d) && node.flags & 4 == 0 && !self.an_internal_equal_distance(d);
+        if node.kind == ConstraintKind::DISTANCE && points && node.rows == 1 && plain {
+            s.pp_choice.set(self.pp_on_l_choice(s, d));
+        }
         usize::try_from(node.rows).unwrap_or(0)
     }
 
@@ -910,7 +934,7 @@ impl<F: Application> System<F> {
         let [g1, g2] = self.d_ends(d);
         let [r1, r2] = [g1, g2].map(|g| s.record(self.use_numericg(s, g)));
         if (self.geometry(r1.node).type_bit | self.geometry(r2.node).type_bit) & SET_TYPE_BITS != 0 {
-            return Some(self.d_node_row(d));
+            return Some(self.d_node_row(s, d));
         }
         assert!(
             r1.columns[0] == r2.columns[0],
@@ -969,7 +993,7 @@ impl<F: Application> System<F> {
         let kind = node.kind;
         if kind.0 == 7 {
             self.tangent_row_tests(s, d);
-            return Some(self.d_node_row(d));
+            return Some(self.d_node_row(s, d));
         }
         assert!(
             matches!(kind.0, 0 | 1 | 2 | 4 | 5 | 6),
@@ -1002,7 +1026,7 @@ impl<F: Application> System<F> {
             !self.an_alias_parametric(g1) && !self.an_alias_parametric(g2),
             "the parametric rows (d_node_overdef_row, 0xac5090) are not in the slice"
         );
-        Some(self.d_node_row(d))
+        Some(self.d_node_row(s, d))
     }
 
     /// `DCM2_d_node::system(false)` (slot 129, 0x3fe2b0): `true` if the list of the d node (+8) is not the dimension

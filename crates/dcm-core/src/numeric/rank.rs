@@ -307,6 +307,10 @@ impl<F: Application> System<F> {
     /// For the type 7 with the bit 0x40 of the data (`fa_derivative`), and for an internal equal distance (+288, task
     /// B.4).
     pub fn write_derivative(&self, s: &Subdiagram, row: &MatrixRow, j: &mut Matrix, limits: &mut [f64]) {
+        if let Some(line) = row.line {
+            self.write_pp_on_l_derivative(s, row, line, j, limits);
+            return;
+        }
         let d_id = row.d_node("DCM2_dimension_row::write_derivative (0x709c50)");
         let d = &self.d_nodes[d_id];
         let [g1, g2] = self.d_ends(d_id);
@@ -371,7 +375,7 @@ impl<F: Application> System<F> {
     /// of the derivative is more than the angular resolution and the limit j is more than the step limit of c, the
     /// limit j becomes the step limit of c. The node has no offset base (slot 96), thus the derivative of c is at
     /// the index c.
-    fn write_derivative_terms(
+    pub(super) fn write_derivative_terms(
         &self,
         r: &NumericG,
         row: usize,

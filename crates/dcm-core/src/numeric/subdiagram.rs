@@ -139,6 +139,9 @@ pub struct NumericV {
     /// `tests/subdiagram_steps.rs` measure 0 after `resolve_more` in the numeric scenarios, and no step of the port
     /// writes it.
     pub constraint_correction: i32,
+    /// The line (+80) that `DCM2_subdiagram::pp_on_l_row` (0x85e260) writes after its search: the line of the
+    /// `DCM2_pp_on_l_row` of the d node. A later call uses it without a search.
+    pub pp_line: Option<Id<GNode>>,
 }
 
 impl NumericV {
@@ -153,6 +156,7 @@ impl NumericV {
             node,
             statuses: vec![Self::NEW_ROW],
             constraint_correction: 0,
+            pp_line: None,
         }
     }
 
@@ -300,6 +304,9 @@ pub struct Subdiagram {
     /// partition. `None` for a subdiagram of a different constructor: then the partition is the owner of the list of
     /// the seed (refer to [`crate::system::System::subdiagram_partition`]).
     pub partition: Option<Id<crate::system::Partition>>,
+    /// The choice of `pp_on_l_row` (0x85e260) in the last `d_node_row` (0xab1720): the port passes it from
+    /// `d_node_row` to `make_rows`, which makes the row. Not a field of the original.
+    pub(crate) pp_choice: core::cell::Cell<Option<super::pp_on_l::PpOnLChoice>>,
 }
 
 impl Subdiagram {
@@ -355,6 +362,7 @@ impl Subdiagram {
             nl_derivatives: None,
             local: false,
             partition: None,
+            pp_choice: core::cell::Cell::new(None),
         }
     }
 
