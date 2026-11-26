@@ -112,7 +112,9 @@ impl SplineArrays {
     /// The runner calls this function after `DCM_add_spline_g` returns. Thus a library that keeps the pointers of the
     /// caller reads these values after the add, and its log does not agree with the records. The original copies the
     /// arrays during the add: `gdb` finds no pointer of the caller in the node data (`DCM2_spline_g_node_data`, 0x228
-    /// bytes) or in the `DCM2_spline` of `b3_comsol_spline`, and no read of the arrays after the add.
+    /// bytes) or in the `DCM2_spline` of `b3_comsol_spline`. Only the `DCM2_spline_data` on the stack of the call keeps
+    /// the pointer. After the add, the read watchpoints on the freed arrays fire only in the allocator and in the
+    /// constructors of new library objects that use the same memory again.
     pub fn poison(&mut self) {
         for value in self.knots.iter_mut().chain(&mut self.vectors).chain(&mut self.weights) {
             *value = f64::NAN;
