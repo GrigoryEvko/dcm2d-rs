@@ -289,6 +289,20 @@ impl Scenario {
         serde_json::from_str(text).map_err(|error| Error::new(format!("the scenario is not correct: {error}")))
     }
 
+    /// Return a variant of the scenario that also registers the optional callbacks `names`. The variant gets the
+    /// name of the scenario and `suffix`.
+    #[must_use]
+    pub fn with_callbacks(&self, suffix: &str, names: &[&str]) -> Self {
+        let mut variant = self.clone();
+        variant.name = format!("{}{suffix}", self.name);
+        for name in names {
+            if !variant.callbacks.iter().any(|known| known == name) {
+                variant.callbacks.push((*name).to_owned());
+            }
+        }
+        variant
+    }
+
     /// Read a scenario from a JSON file.
     ///
     /// # Errors
