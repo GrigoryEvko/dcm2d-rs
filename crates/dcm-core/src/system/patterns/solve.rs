@@ -81,7 +81,7 @@ impl<F: Application> System<F> {
     ///
     /// The two value thresholds are +88 and +96 of the object at +8 of the calc object. The port uses L and A of the
     /// manager globals for them: this is an interpretation, because the constructor of the calc object is not read.
-    /// The oracle does not test this function yet: the scenarios stop before the statuses.
+    /// The second solve of `p4_circular_pattern` gives the bit 512 for the type 17, as in the record.
     pub(crate) fn pattern_underdefined_calculate(&mut self, g: Id<GNode>, d: f64, a: f64, at: ApplyState) -> i32 {
         let s0 = self.globals.apply_state;
         let axis = self

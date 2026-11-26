@@ -143,9 +143,9 @@ fn play(which: Which, scenario: &Scenario) -> Log {
 /// The file name of the request that calls a stub of the drop-in library, not a scenario.
 const STUB_REQUEST: &str = "stub";
 
-/// The mangled name of a method that is a stub of the drop-in library: `dimension_system::add_spline_g(void *,
-/// DCM_bs_data *, DCM_bs_status *)` (0x39cf90).
-const STUB_METHOD: &CStr = c"_ZN16dimension_system12add_spline_gEPvP11DCM_bs_dataP13DCM_bs_status";
+/// The mangled name of a method that is a stub of the drop-in library: `dimension_system::replace_spline(g_node *,
+/// DCM_bs_data *)` (0x39d950).
+const STUB_METHOD: &CStr = c"_ZN16dimension_system14replace_splineEP6g_nodeP11DCM_bs_data";
 
 /// Call [`STUB_METHOD`] of the drop-in library with null arguments. The stub reads no argument and stops the process.
 fn call_stub() -> ! {
@@ -155,16 +155,15 @@ fn call_stub() -> ! {
     let address = library
         .symbol(STUB_METHOD)
         .expect("the drop-in library exports the stub");
-    // SAFETY: the symbol is a method with `this`, an application pointer, and two data pointers. The stub reads no
-    // argument.
+    // SAFETY: the symbol is a method with `this`, a g node pointer, and a data pointer. The stub reads no argument.
     let stub = unsafe {
-        std::mem::transmute::<*mut c_void, unsafe extern "C" fn(*mut c_void, *mut c_void, *mut c_void, *mut c_void)>(
+        std::mem::transmute::<*mut c_void, unsafe extern "C" fn(*mut c_void, *mut c_void, *mut c_void) -> c_int>(
             address.as_ptr(),
         )
     };
     let null = std::ptr::null_mut();
     // SAFETY: refer to the transmute. The stub does not return.
-    unsafe { stub(null, null, null, null) };
+    unsafe { stub(null, null, null) };
     panic!("the stub {} returned", STUB_METHOD.to_string_lossy())
 }
 
@@ -561,13 +560,11 @@ fn enquire_agrees() {
 /// standard error stream.
 #[test]
 fn a_stub_stops_only_the_child_process() {
-    // The child calls the C++ method `add_spline_g`, which is a stub of the drop-in library.
-    let cause =
-        run_child(Which::DropIn, STUB_REQUEST, false, 0).expect_err("the stub of add_spline_g stops the child process");
+    // The child calls the C++ method `replace_spline`, which is a stub of the drop-in library.
+    let cause = run_child(Which::DropIn, STUB_REQUEST, false, 0)
+        .expect_err("the stub of replace_spline stops the child process");
     assert!(
-        cause.contains(
-            "dimension_system::add_spline_g(void *, DCM_bs_data *, DCM_bs_status *) has no implementation yet"
-        ),
+        cause.contains("dimension_system::replace_spline(g_node *, DCM_bs_data *) has no implementation yet"),
         "{cause}"
     );
 }

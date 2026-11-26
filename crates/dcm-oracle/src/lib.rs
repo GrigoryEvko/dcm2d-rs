@@ -27,6 +27,7 @@
 pub mod api;
 pub mod compare;
 pub mod cpp;
+pub mod curves;
 pub mod elf;
 pub mod floors;
 pub mod frustum;

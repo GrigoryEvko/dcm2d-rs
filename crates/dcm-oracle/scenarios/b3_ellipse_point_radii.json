@@ -1,0 +1,36 @@
+{
+  "name": "b3_ellipse_point_radii",
+  "description": "B.3: an ellipse with a point on it and its two radii, in the calls of COMSOL (notes, section 123). The free ellipse 1 with the center (0, 0), the direction (1, 0), and the radii 3 and 2. The fixed point 2 is coincident with the ellipse at the help parameter 0.5. MAJOR_RADIUS 4 and MINOR_RADIUS 2.5. The steps: the add, CGHandler::solve, the help parameter, a new major radius with basicSolve, and the help parameter again.",
+  "profile": "comsol",
+  "geometry": [
+    { "id": 1, "ellipse": { "center": [0.0, 0.0], "direction": [1.0, 0.0], "major_radius": 3.0, "minor_radius": 2.0 } },
+    { "id": 2, "point": [3.5, 1.0] }
+  ],
+  "dimensions": [
+    { "id": 10, "type": "DCM_COINCIDENT", "geometry": [2, 1], "help_parameters": { "1": 0.5 } },
+    { "id": 11, "type": "DCM_MAJOR_RADIUS", "value": 4.0, "geometry": [1] },
+    { "id": 12, "type": "DCM_MINOR_RADIUS", "value": 2.5, "geometry": [1] }
+  ],
+  "steps": [
+    { "op": "set_option", "option": "DCM_OP_USE_WORST_PARTIAL_STATUS_ON" },
+    { "op": "set_option", "option": "DCM_OP_CHAIN_SOLVING_ON" },
+    { "op": "set_option", "option": "DCM_OP_ABORT_ON" },
+    { "op": "set_option2", "key": 17703, "value": 0 },
+    { "op": "set_option2", "key": 10440, "value": 0 },
+    { "op": "add", "id": 1 }, { "op": "status", "id": 1 },
+    { "op": "add", "id": 2 }, { "op": "status", "id": 2 }, { "op": "fix", "id": 2 },
+    { "op": "add", "id": 10 }, { "op": "add", "id": 11 }, { "op": "add", "id": 12 },
+    { "op": "reset", "n": 0 },
+    { "op": "re_evaluate" },
+    { "op": "status", "id": 1 }, { "op": "status", "id": 2 },
+    { "op": "status", "id": 10 }, { "op": "status", "id": 11 }, { "op": "status", "id": 12 },
+    { "op": "constraint_balance" },
+    { "op": "snapshot" },
+    { "op": "help_parameter", "geometry": 1, "dimension": 10 },
+    { "op": "set_value", "id": 11, "value": 4.5 },
+    { "op": "re_evaluate" },
+    { "op": "status", "id": 1 }, { "op": "status", "id": 10 }, { "op": "status", "id": 11 }, { "op": "status", "id": 12 },
+    { "op": "snapshot" },
+    { "op": "help_parameter", "geometry": 1, "dimension": 10 }
+  ]
+}
