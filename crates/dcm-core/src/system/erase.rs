@@ -185,6 +185,11 @@ impl<F: Application> System<F> {
         if let Some(reference) = self.g_nodes[g].pattern.as_ref().map(|data| data.reference) {
             remove_first(&mut self.g_nodes[reference].app_g_nodes, &g);
         }
+        // The origins of a reference: slot 44 of each pattern node (`DCM2_pattern_node::on_erase`) erases it.
+        assert!(
+            self.g_nodes[g].app_g_nodes.is_empty(),
+            "DCM2_pattern_node::on_erase (0x79f630) of a pattern node of an erased reference comes with task B.4"
+        );
         let bonds = self.g_nodes[g].bonds;
         while let Some(h) = self.bond_lists[bonds].head() {
             self.erase_d_node(self.bonds[h].d_node);

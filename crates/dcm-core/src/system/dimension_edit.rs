@@ -678,8 +678,8 @@ impl<F: Application> System<F> {
             return;
         }
         if matches!(t, 4 | 5) || self.patterned_d(d).is_some_and(|data| data.circular) {
-            // `directly_pp_aligned` (0x417400) of the type 16 gives slot 5 of the dimension data, which is
-            // `DCM2_patterned_dimension_data::is_circular_pattern` (0x388f20).
+            // `directly_pp_aligned` (0x417400) of the type 16 gives slot 5 of the dimension data. The port takes it as
+            // `DCM2_patterned_dimension_data::is_circular_pattern` (0x388f20): an interpretation, the vtable is not read.
             self.set_logicals_from_cached_pp_alignment(d);
             return;
         }

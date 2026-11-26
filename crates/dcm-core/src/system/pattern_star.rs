@@ -949,6 +949,32 @@ mod tests {
     }
 
     #[test]
+    fn the_delete_erases_a_pattern_node_between_the_points_as_the_record_of_the_circular_pattern() {
+        let mut s = System::new(TestApp::default(), 1.0e-8, 1000.0);
+        for (a, p) in [(1, [0.0, 0.0]), (2, [2.0, 0.0]), (3, [0.25, 1.75])] {
+            s.app.shapes.insert(a, Shape::Point(p));
+        }
+        s.app.dimensions.insert(20, (DType::Patterned, 0.0));
+        s.app.multipliers.insert(20, 2);
+        let g: Vec<_> = (1..=3).map(|a| s.add_g(AppPtr::from_addr(a)).unwrap()).collect();
+        let pattern = s.add_pattern(AppPtr::from_addr(10), g[0]).expect("a circular pattern");
+        s.add_d3(AppPtr::from_addr(20), g[1], g[2], pattern)
+            .expect("the d node");
+        let _ = s.app.take_log();
+        let app = s.delete();
+        let erased: Vec<String> = app
+            .take_log()
+            .into_iter()
+            .filter(|x| x.starts_with("erased_node"))
+            .map(|x| x.rsplit(", ").next().unwrap_or_default().to_owned())
+            .collect();
+        // With no solve, the unknown list has the newest node first. The record of `p4_circular_pattern` has the order
+        // 20, 3, 10, 2, 1 after its two solves, which move the nodes between the lists: the port does not compare it,
+        // because the second solve of that scenario is a known difference.
+        assert_eq!(erased, ["20)", "10)", "3)", "2)", "1)"]);
+    }
+
+    #[test]
     fn the_erase_of_a_pattern_node_erases_its_patterned_d_node_then_its_step() {
         let (mut s, g, d) = patterned();
         s.app.dimensions.insert(21, (DType::PatternValue, 1.5));
