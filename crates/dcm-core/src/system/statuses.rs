@@ -84,6 +84,8 @@ enum Reads {
     Line(Vec2, Vec2),
     /// A circle: slot 53 (`circle_centre(true)`) and slot 54 (`circle_radius(true)`)
     Circle(Vec2, f64),
+    /// An ellipse: the slots 55 thru 58 ([`super::ellipse::EllipseReads`])
+    Ellipse(super::ellipse::EllipseReads),
 }
 
 /// `DCM2_g_node::get_dist_ang_thresholds(&d, &a, t0, tA, a5, a6)` (0xb48f30): the distance and angle thresholds
@@ -171,8 +173,8 @@ impl<F: Application> System<F> {
                 let c = self.transformed_position(g, centre);
                 Reads::Circle(c, self.transformed_radius(g, radius))
             }
-            Some(GeometryValue::Pattern { .. } | GeometryValue::Ellipse { .. } | GeometryValue::Pattern2d { .. })
-            | None => panic!(
+            Some(GeometryValue::Ellipse { .. }) => Reads::Ellipse(self.ellipse_reads(g)),
+            Some(GeometryValue::Pattern { .. } | GeometryValue::Pattern2d { .. }) | None => panic!(
                 "the under-defined bits of the geometry type {} come with tasks B.3, B.4, and B.5",
                 self.geometry(g).kind.0
             ),
@@ -230,6 +232,7 @@ impl<F: Application> System<F> {
                     0
                 }
             }
+            (Reads::Ellipse(x1), Reads::Ellipse(x0)) => super::ellipse::ellipse_underdefined_bits(x1, x0, d, a),
             _ => unreachable!("the two reads of one geometry have the same kind"),
         }
     }

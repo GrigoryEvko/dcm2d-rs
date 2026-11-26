@@ -9,7 +9,7 @@ use d3u::geom::Vec2;
 use dcm_frustum::app::Application;
 use dcm_types::AppPtr;
 
-use super::nodes::Bond;
+use super::nodes::{Bond, GNode};
 use super::{Partition, System};
 use crate::construct::bond::BondData;
 use crate::model::arena::Id;
@@ -118,6 +118,68 @@ impl<F: Application> System<F> {
     }
 }
 
+/// The four reads of an ellipse in the apply-transforms state of the system: slot 55 (`ellipse_centre(true)`), slot
+/// 56 (`ellipse_direction(true, true)`), slot 57 (`ellipse_major_radius(true)`), and slot 58
+/// (`ellipse_minor_radius(true)`), in this order.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct EllipseReads {
+    /// The centre (slot 55)
+    pub centre: Vec2,
+    /// The normalised direction (slot 56)
+    pub direction: Vec2,
+    /// The major radius (slot 57)
+    pub major_radius: f64,
+    /// The minor radius (slot 58)
+    pub minor_radius: f64,
+}
+
+/// The under-defined bits of an ellipse: the case 3 of `DCM2_underdef_g_status_calc::calculate()` (0xb60640) with the
+/// byte a5 (+60) clear. `jiggled` holds the reads in the state of the jiggled compute, and `solved` the reads in the
+/// state of the solve. O(1).
+///
+/// The bits: 16 if `|c′ − c| > d`, plus 8 if `|u′ × u| > a`, plus 2 if `|a′ − a| > d` (the major radius), plus 4 if
+/// `|b′ − b| > d` (the minor radius). Each compare is `comisd` with `ja`, thus a NaN gives no bit. With a5, the bit 8
+/// also comes from `u′·u < 0`, but a solve gives a5 = `false`.
+#[must_use]
+pub fn ellipse_underdefined_bits(jiggled: EllipseReads, solved: EllipseReads, d: f64, a: f64) -> i32 {
+    let mut bits = if (jiggled.centre - solved.centre).length() > d {
+        16
+    } else {
+        0
+    };
+    if jiggled.direction.cross(solved.direction).abs() > a {
+        bits += 8;
+    }
+    if (jiggled.major_radius - solved.major_radius).abs() > d {
+        bits += 2;
+    }
+    if (jiggled.minor_radius - solved.minor_radius).abs() > d {
+        bits += 4;
+    }
+    bits
+}
+
+impl<F: Application> System<F> {
+    /// Read an ellipse g node in the apply-transforms state of the system ([`EllipseReads`]): the reads of
+    /// `DCM2_underdef_g_status_calc::calculate` (0xb60640, case 3). An ellipse has a cache, thus no read sends a
+    /// callback. O(1).
+    ///
+    /// # Panics
+    ///
+    /// If the geometry is not an ellipse, and for a scale of a kind other than 0 (task B.3).
+    #[must_use]
+    pub(crate) fn ellipse_reads(&self, g: Id<GNode>) -> EllipseReads {
+        let geometry = self.bond_geometry(g);
+        let ctx = self.bond_globals().view;
+        EllipseReads {
+            centre: geometry.ellipse_centre(&ctx, true),
+            direction: geometry.ellipse_direction(&ctx, true, true),
+            major_radius: geometry.ellipse_major_radius(&ctx, true),
+            minor_radius: geometry.ellipse_minor_radius(&ctx, true),
+        }
+    }
+}
+
 /// Make a vector of a callback answer.
 const fn vec(v: [f64; 2]) -> Vec2 {
     Vec2::new(v[0], v[1])
@@ -127,6 +189,7 @@ const fn vec(v: [f64; 2]) -> Vec2 {
 mod tests {
     use super::*;
     use crate::model::kinds::GeometryKind;
+    use crate::model::list::nodes_of;
     use crate::system::test_app::{Shape, TestApp};
 
     fn system() -> System<TestApp> {
@@ -219,6 +282,42 @@ mod tests {
         let _ = s.globals.options.set_key(X2D_BEHAVIOUR, 1, || false);
         let stopped = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| s.imply_ellipse_cardinal_points(p)));
         assert!(stopped.is_err(), "option 1038100 alone lets the function act");
+    }
+
+    #[test]
+    fn the_under_defined_bits_of_an_ellipse_count_each_change() {
+        let (s, p) = system_with_partition();
+        let e = nodes_of(&s.g_nodes, &s.g_lists, s.partitions[p].unknown)
+            .into_iter()
+            .next()
+            .expect("the ellipse is in the unknown list");
+        let x0 = s.ellipse_reads(e);
+        assert_eq!(x0.centre, Vec2::new(1.0, 0.5));
+        assert_eq!(x0.direction, Vec2::new(3.0, 4.0).normalised());
+        assert_eq!((x0.major_radius, x0.minor_radius), (3.0, 1.5));
+        assert_eq!(ellipse_underdefined_bits(x0, x0, 1.0e-10, 1.0e-10), 0);
+        let moved = EllipseReads {
+            centre: x0.centre + Vec2::new(1.0, 0.0),
+            ..x0
+        };
+        assert_eq!(ellipse_underdefined_bits(moved, x0, 1.0e-10, 1.0e-10), 16);
+        let turned = EllipseReads {
+            direction: Vec2::new(0.0, 1.0),
+            ..x0
+        };
+        assert_eq!(ellipse_underdefined_bits(turned, x0, 1.0e-10, 1.0e-10), 8);
+        let resized = EllipseReads {
+            major_radius: 4.0,
+            minor_radius: 1.0,
+            ..x0
+        };
+        assert_eq!(ellipse_underdefined_bits(resized, x0, 1.0e-10, 1.0e-10), 2 + 4);
+        // A NaN gives no bit.
+        let nan = EllipseReads {
+            major_radius: f64::NAN,
+            ..x0
+        };
+        assert_eq!(ellipse_underdefined_bits(nan, x0, 1.0e-10, 1.0e-10), 0);
     }
 
     #[test]
