@@ -16,9 +16,11 @@ use dcm_core::model::geometry::GeometryValue;
 use dcm_core::model::kinds::{ConstraintKind, GeometryKind};
 use dcm_core::resolve::order::{OrderNodes, g_node_criterion};
 use dcm_oracle::internal::Locator;
+use dcm_oracle::lists::port_g_node;
 use dcm_oracle::measure::{
     DataFields, GNodeFacts, GeometryView, MeasureFunctions, MeasureLab, g_node_facts, r_node_parts,
 };
+use dcm_oracle::port::PortRunner;
 use dcm_oracle::scenario::{DimensionSpec, EnumValue, GeometrySpec, Shape, Step};
 use dcm_oracle::{Oracle, Runner, Scenario, acquire};
 use proptest::prelude::*;
@@ -965,6 +967,74 @@ fn the_s_index_of_line_partners_in_the_original() {
             .expect("run the scenario");
         assert_eq!(facts, expected, "model {name}");
     }
+}
+
+/// The plan facts of each geometry of the circle scenarios in the two libraries, after the first `re_evaluate`, in the
+/// order of the scenario ids: the sequence (+320), the resolvable type (+288), and the bits and the case of the s
+/// index. `calculate_s_index` (0x90fa80) loads the bonds of a circle with the circle node (0x682450).
+///
+/// - `o4_twelve_geometries` (the steps 0 to 3): the circle 9 (two TANGENT bonds to the fixed line 5 and the line 8, and
+///   a RADIUS) gets 1.0 with the case 3 at the sequence 10. The circle 10 gets 2.0 with the case 4.
+#[test]
+fn the_s_index_of_the_circle_scenarios_agrees() {
+    let Some((oracle, _)) = functions() else {
+        return;
+    };
+    let (one, two) = (0x3FF0_0000_0000_0000, 0x4000_0000_0000_0000);
+    let o4: [SIndexFacts; 12] = [
+        (13, 4, (0, 2)),
+        (9, 4, (0, 2)),
+        (5, 4, (one, 3)),
+        (8, 4, (0, 2)),
+        (12, 4, (0, 2)),
+        (7, 4, (0, 2)),
+        (6, 4, (0, 2)),
+        (11, 4, (0, 2)),
+        (10, 4, (one, 3)),
+        (4, 4, (two, 4)),
+        (2, 4, (0, 2)),
+        (3, 4, (two, 4)),
+    ];
+    assert_eq!(s_index_facts(&oracle, "o4_twelve_geometries", 4), o4);
+}
+
+/// The plan facts of a g node: the sequence, the resolvable type, and the bits and the case of the s index.
+type SIndexFacts = (i32, i32, (u64, i32));
+
+/// Play the first `steps` steps of a scenario file on the two libraries, compare the [`SIndexFacts`] of each geometry,
+/// and return the facts of the original in the order of the scenario ids. O(n) in the geometries.
+fn s_index_facts(oracle: &Oracle, file: &str, steps: usize) -> Vec<SIndexFacts> {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("scenarios")
+        .join(format!("{file}.json"));
+    let mut s = Scenario::read(&path).expect("read the scenario");
+    s.steps.truncate(steps);
+    let ids: Vec<u32> = s.geometry.iter().map(|g| g.id).collect();
+    let (_, original) = Runner::original(oracle)
+        .run_with(&s, |hook| {
+            ids.iter()
+                .map(|&id| {
+                    let g = hook.node(id).expect("a node of the scenario");
+                    // SAFETY: the node is an active g node of the run.
+                    let f = unsafe { plan_facts(g) };
+                    (f.sequence, f.resolvable_type, (f.s_value.to_bits(), f.s_case))
+                })
+                .collect::<Vec<_>>()
+        })
+        .expect("run the scenario on the original");
+    let (run, port) = PortRunner
+        .run_with(&s, |system| {
+            ids.iter()
+                .map(|&id| {
+                    let g = &system.g_nodes[port_g_node(system, id).expect("a node of the port")];
+                    (g.sequence, g.resolvable_type, (g.s_index.to_bits(), g.s_index_case.0))
+                })
+                .collect::<Vec<_>>()
+        })
+        .expect("run the scenario on the port");
+    let port = port.unwrap_or_else(|| panic!("{file}: the port stopped: {:?}", run.stop));
+    assert_eq!(port, original, "{file}");
+    original
 }
 
 /// The identity classes (the dword +144) of each geometry of the slice models in the original, in the order of the

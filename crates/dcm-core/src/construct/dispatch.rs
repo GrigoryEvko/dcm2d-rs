@@ -57,6 +57,9 @@ pub struct GeometrySolver {
     /// The byte +1688: the nodes of the two bonds are in the same identity class (g node +144). The constructors
     /// write 0. `DCM2_g_node::calculate_s_index` (0x90fa80) writes it, and `s_index_from_two` reads it.
     pub same_identity_class: bool,
+    /// The dword +1660: the internal freedoms of the geometry. The constructor `(int, DCM2_geometry *)` and
+    /// [`Self::set_geometry`] (0x58aa70) write 3. The constructors with bonds write 0. The ellipse functions read it.
+    pub internal_freedoms: i32,
 }
 
 /// Panic for a construction or a root function that this port does not have yet.
@@ -109,6 +112,7 @@ impl GeometrySolver {
             geometry: SolverGeometry::None,
             preferred_centre: None,
             same_identity_class: false,
+            internal_freedoms: 3,
         }
     }
 
@@ -116,13 +120,14 @@ impl GeometrySolver {
     /// DCM2_bond_data &, bool *)` (0x58a640) with a null flag.
     ///
     /// The word 257 goes to +1656, thus +1656 is 1. Then +1657 is 0 only if the two bonds are angles. The
-    /// geometry (+1672) and the preferred centre (+1680) are null, and +1688 is 0.
+    /// geometry (+1672) and the preferred centre (+1680) are null, and +1688 and +1660 are 0.
     #[must_use]
     pub fn from_two(a: BondData, b: BondData) -> Self {
         let translate_only = !(a.angle() && b.angle());
         Self {
             apply: true,
             translate_only,
+            internal_freedoms: 0,
             ..Self::new(vec![a, b])
         }
     }
