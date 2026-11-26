@@ -76,7 +76,12 @@ impl<F: Application> System<F> {
     /// task B.3.
     fn apply_transform_output(&self, node: Id<GNode>) {
         let g = &self.g_nodes[node];
-        if self.geometries[g.geometry].is_not_geometry() || self.globals.options.flag(VTK_FRUSTUM_MODE) {
+        // `DCM2_g_node_data::apply_transform` (0x5deb90, slot 207 of the g node) calls `DCM2_gm_apply_transform` only
+        // if slot 55 (`system(false)`) is false. An internal geometry, as a drag partner, gives true.
+        if self.geometries[g.geometry].internal
+            || self.geometries[g.geometry].is_not_geometry()
+            || self.globals.options.flag(VTK_FRUSTUM_MODE)
+        {
             return;
         }
         let r = &self.globals.resolutions;

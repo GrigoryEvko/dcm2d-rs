@@ -207,27 +207,35 @@ impl<F: Application> System<F> {
     /// `set_forward_transform` (0x430630): `computing_object_type` is 0 for a plain node, thus the slot of the state
     /// becomes T (`DCM2_geometry::set_transform_for_drag`, 0x5b66c0, with the manager globals byte +33 clear).
     ///
+    /// A node with a drag partner (decompiled lines 274 thru 306) does not do the step 2. The slot of the state is
+    /// saved (`dcm_transform_from_start`, 0x5b4cd0), and T goes into it (`set_transform_for_drag`). If
+    /// [`Self::set_drag_partner_transform`] gives `true`, the saved slot goes back (`dcm_set_transform_for_drag`,
+    /// 0x5b5fc0), and the node becomes incremental. Then the step 3 (LABEL_11).
+    ///
     /// # Panics
     ///
     /// For a drag type that is not 0, a set, and a point with a PATTERNED constraint (task K.5). For a node that a
-    /// chain computes (task K.6c). For a node with a drag partner (decompiled lines 274 thru 306): the original saves
-    /// the slot of the state, writes T, moves the partner with `set_drag_partner_transform` (0x430220, which needs
-    /// `DCM2_gm_make_identical` and `DCM2_t_make_parallel` for a line), writes the saved slot again, and marks the node
-    /// incremental. That path comes with task K.5.
+    /// chain computes (task K.6c).
     pub fn set_drag_transform(&mut self, g: Id<GNode>, kind: i32, t: &Transform2d, value: Option<f64>, a4: bool) {
         let _ = value;
         if self.fixing_by_lock(g) {
             return;
         }
         assert!(
-            self.drag_partner(g).is_none(),
-            "set_drag_partner_transform (0x430220) of a node with a drag partner in set_drag_transform (0x430690) \
-             comes with task K.5"
-        );
-        assert!(
             kind == DRAG_GENERAL && self.geometry(g).type_bit & SET_TYPE_BITS == 0,
             "set_drag_transform (0x430690) of the drag type {kind} or of a set comes with task K.5"
         );
+        if self.drag_partner(g).is_some() {
+            let k = self.globals.apply_state.slot();
+            let saved = self.geometry(g).slots.slots[k];
+            self.geometry_mut(g).slots.slots[k] = *t;
+            if self.set_drag_partner_transform(g, kind) {
+                self.geometry_mut(g).slots.slots[k] = saved;
+                self.mark_incremental(g);
+            }
+            self.set_drag_status(g, DRAG_TRANSFORMED);
+            return;
+        }
         for x in self.collect_splitting_equivalent(g) {
             let moves = if self.unmovable(x) {
                 self.drag_status(x) == DRAG_RESET
