@@ -681,13 +681,17 @@ impl<F: Application> System<F> {
     }
 
     /// The label WITHIN of the tree (`LABEL_120`): `resolvable_within_set`, then `resolvable_dangling` (0 for the
-    /// modes other than 4 and 5), then `locally_resolvable`.
+    /// modes other than 4 and 5), then `locally_resolvable`. Its first test is
+    /// [`Self::star_set_resolvable`].
     fn within(&mut self, g: Id<GNode>, u: &mut ResolvingUtil, with_stack: bool) -> i32 {
         let r = self.resolvable_within_set(g, u, with_stack);
         if r != 0 {
             return r;
         }
-        self.stop_at_symmetric_pair_resolvable(g);
+        let pair = self.star_set_resolvable(g);
+        if pair != 0 {
+            return pair;
+        }
         Self::locally_resolvable(u)
     }
 
@@ -747,6 +751,10 @@ impl<F: Application> System<F> {
             5 | 30 => 2,
             31 => 5,
             2 => self.circle_resolve_level(g),
+            8 | 9 => {
+                let level = self.symmetric_pair_resolve_level(g);
+                if want { level } else { i32::from(level != 0) }
+            }
             7..=14 => not_in_slice("the rearrangement levels of determine_resolve_level", 0x90_8a00, "B.4"),
             22 | 23 => not_in_slice("DCM2_local_subdiagram::mark_resolved", 0x90_8a00, "N.3"),
             _ => self.node_resolve_level(p, g, stack, want),
@@ -833,7 +841,7 @@ impl<F: Application> System<F> {
             return 1;
         }
         match t1 {
-            40..=42 | 64 | 65 => not_in_slice("the star partners of resolve_level", 0x91_5f33, "B.4"),
+            40..=42 | 64 | 65 => self.level_star_partners(g, e1.d),
             _ => 4,
         }
     }
@@ -1161,6 +1169,7 @@ impl<F: Application> System<F> {
             3 => not_in_slice("DCM2_g_node::split_ellipse", 0x90_f230, "B.3"),
             // `resolve_set(R, U, &stack)` makes a `DCM2_resolved_set` at the head of R, and its result is the result.
             6 => return self.resolve_set(p, g, &stack, unknown),
+            8 => return self.symmetric_pair_resolve(p, g, unknown),
             5 | 7..=15 | 22 | 23 | 25 | 26 | 30 | 31 => {
                 not_in_slice("the special resolves of DCM2_g_node::resolve", 0x90_f230, "B.4")
             }

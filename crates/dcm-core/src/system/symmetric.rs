@@ -8,6 +8,7 @@ use dcm_frustum::app::Application;
 
 use super::System;
 use super::nodes::DNode;
+use super::statuses::worse_d_node_status;
 use crate::construct::bond::BondData;
 use crate::construct::dispatch::GeometrySolver;
 use crate::model::arena::Id;
@@ -74,6 +75,85 @@ impl<F: Application> System<F> {
         }
         self.globals.apply_state = old;
     }
+
+    /// `DCM2_symmetric_d_node::compute_output_status(s)` (slot 42, 0x401890). The result is the new public status
+    /// (+216). O(1).
+    ///
+    /// 1. The base `DCM2_v_node::compute_output_status` (0xb85600): `DCM2_worse_d_node_status(+216, s)`.
+    /// 2. With a star (+320, slot 288): the worse of the result and `DCM2_star_node::d_status` of the star
+    ///    ([`star_d_status`] of its internal status).
+    /// 3. The v nodes at +328 and +336 (the internal equal radius d nodes of two circles) add their `dcm_status`. The
+    ///    port has no such d nodes: two points or two lines have none.
+    #[must_use]
+    pub fn symmetric_compute_output_status(&self, d: Id<DNode>, s: i32) -> i32 {
+        let mut status = worse_d_node_status(self.d_nodes[d].status, s);
+        if let Some(star) = self.d_nodes[d].star {
+            status = worse_d_node_status(star_d_status(self.s_status(star)), status);
+        }
+        status
+    }
+
+    /// `DCM2_symmetric_d_node::satisfied(1, 0, 0)` (slot 107, 0x401960). O(1).
+    ///
+    /// With g1 and g2 the nodes of the two bonds and A the axis (+312): a geometry of the type 4 at g1 gives `true`.
+    /// Else `DCM2_geometries_component_symmetric(g1, g2, A, +352, L, MG +96)` (0x5ca540) with the component 3 gives
+    /// `DCM2_geometries_symmetric` (0x5c9eb0): for two points, `2L > |DCM2_gm_reflect(g1, A) − g2|` (`comisd` with
+    /// `seta`, thus a NaN gives `false`), with L the linear resolution (manager globals +88). Then a `true` result
+    /// asks slot 183 ([`Self::symmetric_pp_alignment_satisfied`]).
+    ///
+    /// # Panics
+    ///
+    /// For a component other than 3, and for two geometries that are not points: task B.4.
+    #[must_use]
+    pub fn symmetric_satisfied(&self, d: Id<DNode>) -> bool {
+        let [h1, h2] = self.d_nodes[d].bonds;
+        let (g1, g2) = (self.bonds[h1].g_node, self.bonds[h2].g_node);
+        let axis = self.d_nodes[d].extra[0].expect("a SYMMETRIC d node has its axis at +312");
+        if self.geometry(g1).kind.0 == 4 {
+            return true;
+        }
+        let (k1, k2) = (self.geometry(g1).kind, self.geometry(g2).kind);
+        assert!(
+            k1 == crate::model::kinds::GeometryKind::POINT && k1 == k2,
+            "DCM2_geometries_symmetric (0x5c9eb0) of the types {} and {} comes with task B.4",
+            k1.0,
+            k2.0
+        );
+        let view = self.bond_globals().view;
+        let p1 = self.bond_geometry(g1).value(&view);
+        let reflected = super::rigid_star::gm_reflect(p1, &self.bond_geometry(axis), &view);
+        let r = reflected - self.bond_geometry(g2).value(&view);
+        let linear = self.globals.resolutions.linear;
+        linear + linear > r.length() && self.symmetric_pp_alignment_satisfied(d)
+    }
+
+    /// `DCM2_symmetric_d_node::pp_alignment_satisfied()` (slot 183, 0x85bd40): `true` if the flag 0x40 (the
+    /// alignment is specified) of the dimension data is clear. O(1).
+    ///
+    /// # Panics
+    ///
+    /// With the flag 0x40: the test of the reflected directions (`DCM2_gm_reflect_dir` and the root 1) comes with
+    /// task B.4.
+    #[must_use]
+    pub fn symmetric_pp_alignment_satisfied(&self, d: Id<DNode>) -> bool {
+        assert!(
+            self.d_nodes[d].data.flags & 0x40 == 0,
+            "the direction test of pp_alignment_satisfied (0x85bd40) comes with task B.4"
+        );
+        true
+    }
+}
+
+/// `DCM2_star_node::d_status()` (0x9cd340): the public d status of an internal status of a star g node, with the
+/// table `CSWTCH_288` (0xba6580, measured in the binary). A status of more than 13 gives 0. O(1).
+#[must_use]
+pub fn star_d_status(status: i32) -> i32 {
+    const TABLE: [i32; 14] = [4, 3, 3, 3, 1, 2, 6, 7, 8, 8, 9, 11, 11, 11];
+    usize::try_from(status)
+        .ok()
+        .and_then(|i| TABLE.get(i))
+        .copied()
+        .unwrap_or(0)
 }
 
 #[cfg(test)]
@@ -147,6 +227,48 @@ mod tests {
         s.fix(g[0]);
         s.fix(g[1]);
         let _ = s.constraint_solvability_state(d, 0);
+    }
+
+    #[test]
+    fn the_star_d_status_follows_the_table_of_the_binary() {
+        let statuses: Vec<i32> = (0..=16).map(super::star_d_status).collect();
+        assert_eq!(statuses, [4, 3, 3, 3, 1, 2, 6, 7, 8, 8, 9, 11, 11, 11, 0, 0, 0]);
+        assert_eq!(super::star_d_status(-1), 0);
+    }
+
+    #[test]
+    fn the_output_status_of_a_symmetric_d_node_takes_the_status_of_its_star() {
+        let (mut s, _, d) = symmetric_points();
+        assert_eq!(s.symmetric_compute_output_status(d, 11), 11, "no star: the base status");
+        s.prepare_symmetric_for_resolve(d, true);
+        let star = s.d_nodes[d].star.expect("the star");
+        s.g_nodes[star].s_status = [13; 3];
+        assert_eq!(s.symmetric_compute_output_status(d, 11), 11);
+        s.g_nodes[star].s_status = [6; 3];
+        assert_eq!(
+            s.symmetric_compute_output_status(d, 11),
+            6,
+            "NOT_CONSISTENT of the star is worse"
+        );
+    }
+
+    #[test]
+    fn a_symmetric_d_node_is_satisfied_only_for_two_mirror_points() {
+        let (mut s, g, d) = symmetric_points();
+        assert!(!s.symmetric_satisfied(d));
+        s.geometry_mut(g[0]).cached = Some(crate::model::geometry::GeometryValue::Point {
+            position: d3u::geom::Vec2::new(1.0, 1.5),
+        });
+        assert!(s.symmetric_satisfied(d));
+        assert!(s.symmetric_pp_alignment_satisfied(d));
+    }
+
+    #[test]
+    #[should_panic(expected = "the direction test of pp_alignment_satisfied (0x85bd40)")]
+    fn a_specified_alignment_stops_at_the_direction_test() {
+        let (mut s, _, d) = symmetric_points();
+        s.d_nodes[d].data.flags |= 0x40;
+        let _ = s.symmetric_pp_alignment_satisfied(d);
     }
 
     #[test]

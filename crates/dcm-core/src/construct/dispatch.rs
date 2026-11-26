@@ -262,7 +262,7 @@ impl GeometrySolver {
         let b = &mut self.bonds[0];
         b.convert_from_midpoint();
         if b.third.is_some() {
-            not_ported("DCM2_geometry_solver::compute_from_one_three_ended", 0x58_df90, "B.4");
+            return super::three_ended::compute_from_one_three_ended(b, t);
         }
         if b.offset_offset {
             not_ported("DCM2_c_offset_offset", 0x76_9450, "B.3");

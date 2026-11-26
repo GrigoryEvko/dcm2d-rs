@@ -1,0 +1,233 @@
+//! The tests of the symmetric pair, with the model of the scenario `b4_symmetric_points`.
+
+use d3u::geom::Vec2;
+use dcm_types::AppPtr;
+use dcm_types::enums::DType;
+
+use super::*;
+use crate::compute::ComputeArgs;
+use crate::model::geometry::GeometryValue;
+use crate::model::list::nodes_of;
+use crate::system::test_app::{Shape, TestApp};
+
+/// The points 1 (0.5, 1) and 2 (1, −1.5), the fixed line 3 (the x axis), a DISTANCE 4.0 between the points, and a
+/// SYMMETRIC of the points about the line, with its star. The result is the system, the three g nodes, the DISTANCE,
+/// and the SYMMETRIC.
+fn pair_system() -> (System<TestApp>, Vec<Id<GNode>>, Id<DNode>, Id<DNode>) {
+    let mut s = System::new(TestApp::default(), 1.0e-8, 1000.0);
+    s.app.shapes.insert(1, Shape::Point([0.5, 1.0]));
+    s.app.shapes.insert(2, Shape::Point([1.0, -1.5]));
+    s.app.shapes.insert(3, Shape::Line([0.0, 0.0], [1.0, 0.0]));
+    s.app.dimensions.insert(10, (DType::Distance, 4.0));
+    s.app.dimensions.insert(11, (DType::Symmetric, 0.0));
+    let g: Vec<_> = (1..=3).map(|a| s.add_g(AppPtr::from_addr(a)).unwrap()).collect();
+    let distance = s.add_d(AppPtr::from_addr(10), g[0], g[1]).expect("a distance");
+    let symmetric = s
+        .add_d3(AppPtr::from_addr(11), g[0], g[1], g[2])
+        .expect("two points and an axis");
+    s.fix(g[2]);
+    s.prepare_symmetric_for_resolve(symmetric, true);
+    (s, g, distance, symmetric)
+}
+
+/// The bond of `d` on the node `g`.
+fn bond_on(s: &System<TestApp>, d: Id<DNode>, g: Id<GNode>) -> Id<Bond> {
+    let [h1, h2] = s.d_nodes[d].bonds;
+    if s.bonds[h1].g_node == g { h1 } else { h2 }
+}
+
+/// The position of a point in the present state: slot 169 with the transform of the state.
+fn position(s: &System<TestApp>, g: Id<GNode>) -> Vec2 {
+    assert!(matches!(s.value_in_view(g), GeometryValue::Point { .. }));
+    s.bond_geometry(g).value(&s.bond_globals().view)
+}
+
+/// Resolve the pair from the point 2, as the original does. The result is the pair.
+fn resolved_pair(s: &mut System<TestApp>, g: &[Id<GNode>], symmetric: Id<DNode>) -> Id<GNode> {
+    let p = s.partition_of_d(symmetric);
+    let unknown = s.partitions[p].unknown;
+    assert!(s.symmetric_pair_resolve(p, g[1], unknown));
+    nodes_of(&s.g_nodes, &s.g_lists, s.partitions[p].resolved)
+        .into_iter()
+        .find(|&x| s.g_nodes[x].symmetric_pair.is_some())
+        .expect("the pair is in the resolved list")
+}
+
+#[test]
+fn the_pair_test_gives_8_for_two_points_with_one_distance() {
+    let (s, g, _, _) = pair_system();
+    assert_eq!(s.symmetric_pair_resolvable(g[1]), 8);
+    assert_eq!(s.symmetric_pair_resolvable(g[0]), 8);
+    assert_eq!(s.star_set_resolvable(g[1]), 8);
+    assert_eq!(s.symmetric_pair_resolvable(g[2]), 0, "the axis has no type 40 bond");
+    assert_eq!(s.star_set_resolvable(g[2]), 0, "the fixed axis is unmovable");
+}
+
+#[test]
+#[should_panic(expected = "star_set_resolvable (0x921840) after symmetric_pair_resolvable")]
+fn too_many_rows_stop_at_the_remaining_tests_of_star_set_resolvable() {
+    let (mut s, g, _, _) = pair_system();
+    s.app.dimensions.insert(12, (DType::Distance, 1.0));
+    s.app.dimensions.insert(13, (DType::Distance, 1.0));
+    s.add_d(AppPtr::from_addr(12), g[0], g[2])
+        .expect("a distance to the axis");
+    s.add_d(AppPtr::from_addr(13), g[1], g[2])
+        .expect("a distance to the axis");
+    assert_eq!(
+        s.symmetric_pair_resolvable(g[1]),
+        0,
+        "three rows are more than two freedoms"
+    );
+    let _ = s.star_set_resolvable(g[1]);
+}
+
+#[test]
+fn the_pair_bonds_of_the_point_2_are_its_distance_bond() {
+    let (s, g, distance, _) = pair_system();
+    let (stack, d40) = s.get_symmetric_pair_bonds(g[1], true, true);
+    assert_eq!(
+        stack,
+        [bond_on(&s, distance, g[1])],
+        "the bond of the point 1 goes to the point 2"
+    );
+    let d40 = d40.expect("the type 40 d node");
+    assert_eq!(s.bonds[s.d_nodes[d40].bonds[0]].g_node, g[1]);
+    assert!(!s.pair_coupled_angles(&stack));
+}
+
+#[test]
+fn the_level_of_the_pair_asks_the_axis() {
+    let (mut s, g, _, _) = pair_system();
+    s.g_nodes[g[1]].resolvable_type = 8;
+    assert_eq!(
+        s.symmetric_pair_resolve_level(g[1]),
+        1,
+        "the axis has an active bond, thus the code 0"
+    );
+    let axis_bond = s.active_bonds(g[2])[0];
+    s.passify_bond(axis_bond);
+    assert_eq!(
+        s.symmetric_pair_resolve_level(g[1]),
+        3,
+        "the axis with no row gives the code 4"
+    );
+}
+
+#[test]
+fn the_resolve_of_the_pair_resolves_the_two_ends_and_the_star() {
+    let (mut s, g, distance, symmetric) = pair_system();
+    let star = s.d_nodes[symmetric].star.expect("the star");
+    let pair = resolved_pair(&mut s, &g, symmetric);
+    let data = s.pair_data(pair).clone();
+    assert_eq!(data.supports, [bond_on(&s, distance, g[1])]);
+    assert!(data.between && !data.line_three && data.equal_radius.is_none());
+    for x in [g[0], g[1], star, pair] {
+        assert_eq!(s.g_status(x), RESOLVED);
+    }
+    assert_eq!([s.g_nodes[g[0]].root_number, s.g_nodes[g[1]].root_number], [-1, -1]);
+    assert_eq!(s.g_nodes[pair].root_number, 0, "DCM2_r_p_l gives 0");
+    assert_eq!(
+        s.d_nodes[distance].data.root(1),
+        1,
+        "the point 2 is on the root 1 side of the axis"
+    );
+    assert_eq!(s.g_nodes[g[0]].computing_object, Some(pair));
+    assert!(
+        s.star_d_nodes(star)
+            .iter()
+            .all(|&d| s.d_nodes[d].bonds.iter().all(|&h| s.bonds[h].passive))
+    );
+    assert!(s.bonds[bond_on(&s, distance, g[0])].passive);
+    assert_eq!(s.d_status(distance), RESOLVED);
+}
+
+#[test]
+fn the_compute_of_the_pair_moves_the_point_2_to_the_half_distance_and_the_point_1_to_its_mirror() {
+    let (mut s, g, _, symmetric) = pair_system();
+    let pair = resolved_pair(&mut s, &g, symmetric);
+    // The compute of a solve runs in the state 1, in which slot 38 writes the transform slot that the reads apply.
+    s.globals.apply_state = ApplyState(1);
+    let args = ComputeArgs {
+        normal_pass: true,
+        transform_propagation: false,
+        incremental: false,
+        status_only: false,
+    };
+    assert!(s.symmetric_pair_compute(pair, &args));
+    assert_eq!(position(&s, g[1]), Vec2::new(1.0, -2.0));
+    assert_eq!(position(&s, g[0]), Vec2::new(1.0, 2.0));
+    assert_eq!(s.g_status(pair), UNDER_DEF);
+    assert_eq!(s.g_status(g[0]), UNDER_DEF);
+    let star = s.pair_data(pair).star;
+    assert!(
+        s.star_d_nodes(star)
+            .iter()
+            .all(|&d| s.d_nodes[d].bonds.iter().all(|&h| !s.bonds[h].passive))
+    );
+    assert!(
+        s.symmetric_pair_compute(pair, &args),
+        "a pair that is not RESOLVED gives true"
+    );
+}
+
+#[test]
+fn gm_make_symmetric_moves_a_point_onto_the_mirror_of_the_other_point() {
+    let (mut s, g, _, _) = pair_system();
+    s.globals.apply_state = ApplyState(1);
+    s.gm_make_symmetric(g[0], g[1], g[2], 1);
+    assert_eq!(position(&s, g[0]), Vec2::new(1.0, 1.5));
+    let mut t = Transform2d::IDENTITY;
+    s.t_make_symmetric(g[1], g[0], g[2], 1, &mut t);
+    assert_eq!((t.tx, t.ty), (0.0, 0.0), "the point 2 is the mirror of the point 1");
+}
+
+#[test]
+fn the_last_support_between_the_ends_goes_to_the_index_0() {
+    let (mut s, g, distance, symmetric) = pair_system();
+    s.app.dimensions.insert(12, (DType::Distance, 1.0));
+    let to_axis = s
+        .add_d(AppPtr::from_addr(12), g[1], g[2])
+        .expect("a distance to the axis");
+    let p = s.partition_of_d(symmetric);
+    let star = s.d_nodes[symmetric].star.expect("the star");
+    let (a, b) = (bond_on(&s, to_axis, g[1]), bond_on(&s, distance, g[1]));
+    let pair = s.make_symmetric_pair(p, &[a, b], star);
+    assert_eq!(s.pair_data(pair).supports, [b, a]);
+    assert!(s.pair_data(pair).between);
+    assert_eq!(s.pair_support_h_nodes(pair), [b, a]);
+    s.erase_symmetric_pair(pair);
+    assert!(s.g_nodes.get(pair).is_none());
+}
+
+#[test]
+#[should_panic(expected = "sym_pair_g_g_root (0xae27d0)")]
+fn two_supports_stop_at_the_root_of_two_supports() {
+    let (mut s, g, distance, symmetric) = pair_system();
+    s.app.dimensions.insert(12, (DType::Distance, 1.0));
+    let to_axis = s
+        .add_d(AppPtr::from_addr(12), g[1], g[2])
+        .expect("a distance to the axis");
+    let p = s.partition_of_d(symmetric);
+    let star = s.d_nodes[symmetric].star.expect("the star");
+    let pair = s.make_symmetric_pair(p, &[bond_on(&s, to_axis, g[1]), bond_on(&s, distance, g[1])], star);
+    let _ = s.pair_calculate_roots(pair);
+}
+
+#[test]
+#[should_panic(expected = "DCM2_symmetric_pair::not_consistent (0xae3090, slot 74 of a symmetric pair)")]
+fn the_status_walk_of_a_pair_stops_at_its_own_slots() {
+    let (mut s, g, _, symmetric) = pair_system();
+    s.stop_at_pair_slot(g[0], 74);
+    let pair = resolved_pair(&mut s, &g, symmetric);
+    s.stop_at_pair_slot(pair, 80);
+    s.stop_at_pair_slot(pair, 74);
+}
+
+#[test]
+fn the_root_of_one_support_measures_the_side_of_the_axis() {
+    let (mut s, g, distance, symmetric) = pair_system();
+    let star = s.d_nodes[symmetric].star.expect("the star");
+    let h = bond_on(&s, distance, g[0]);
+    assert_eq!(s.sym_pair_g_root(star, h), 0);
+    assert_eq!(s.d_nodes[distance].data.root(1), 2, "the point 1 is on the other side");
+}
