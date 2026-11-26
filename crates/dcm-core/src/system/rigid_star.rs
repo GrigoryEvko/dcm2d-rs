@@ -324,22 +324,22 @@ impl<F: Application> System<F> {
     /// the star d node to +92, and 0.0 to +64. Slot 132 of the star (`symmetry_star`) is not null, thus +242 is bit
     /// 0x40 of the flags of the data.
     ///
+    /// With `with_value`, a type other than 40 asks slot 156 (`DCM2_symmetry_d_node::effective_value`, 0xaddd60)
+    /// first: it gives the type of the d node, the value 0.0, and `true`. The value goes to +64, thus the bond is the
+    /// same as without `with_value`.
+    ///
     /// # Panics
     ///
-    /// If `d` is not a star d node of a symmetry star, and with `with_value` for the type 41: slot 156
-    /// (`DCM2_symmetry_d_node::effective_value`, 0xaddd60) comes with task B.4.
+    /// If `d` is not a star d node of a symmetry star.
     #[must_use]
     pub fn load_symmetry_star_into_bond(
         &self,
         h: Id<crate::system::nodes::Bond>,
         with_value: bool,
     ) -> (BondData, bool) {
+        let _ = with_value;
         let d = self.bonds[h].d_node;
         let node = &self.d_nodes[d];
-        assert!(
-            !with_value || node.kind == ConstraintKind::SYMMETRY,
-            "DCM2_symmetry_d_node::effective_value (0xaddd60, slot 156) in the star loader comes with task B.4"
-        );
         let star = self
             .symmetry_star_of_d(d)
             .expect("the star loader (0x682c30) needs a symmetry star");
@@ -410,6 +410,43 @@ impl<F: Application> System<F> {
             .into_iter()
             .any(|d| self.d_nodes[d].kind == ConstraintKind::SYMMETRIC && self.d_nodes[d].star.is_some());
         star && self.collect_constraint_loops(p, 0)
+    }
+
+    /// The star partners of `DCM2_g_node::resolve_level` with one bond (0x915f33 thru 0x915fb2, read in the
+    /// disassembly): the level of a node `g` whose one bond has the star d node `d` with the rows of the freedoms of
+    /// `g`. O(1).
+    ///
+    /// A partner with a resolving bias that comes before the bias of `g` (`DCM2_g_node_util::resolving_bias_compare`,
+    /// 0x6077c0, with the linear resolution) gives 3. Else the level is 4. The partners are:
+    ///
+    /// - The types 40, 42, and 64: the star partner of the bond (`DCM2_h_node::star_partner`).
+    /// - The types 41 and 65: gact, then goth of the star of slot 279 (`star_node`). The test of goth occurs only if
+    ///   gact does not give 3.
+    ///
+    /// # Panics
+    ///
+    /// For the types 42, 64, and 65, and for a star that is not a symmetry star: task B.4.
+    #[must_use]
+    pub fn level_star_partners(&self, g: Id<GNode>, d: Id<DNode>) -> i32 {
+        let kind = self.d_nodes[d].kind.0;
+        let star = self
+            .symmetry_star_of_d(d)
+            .filter(|_| matches!(kind, 40 | 41))
+            .unwrap_or_else(|| {
+                panic!("the star partners of resolve_level (0x915f33) of the type {kind} come with task B.4")
+            });
+        let own = self.bias_of(g);
+        let tol = self.globals.resolutions.linear;
+        let before = |x: Id<GNode>| own.compare(&self.bias_of(x), tol) < 0;
+        let behind = if kind == 40 {
+            let partner = self
+                .star_partner_of(star, g)
+                .expect("an end of a symmetry star has a partner (DCM2_h_node::star_partner)");
+            before(partner)
+        } else {
+            before(self.gact_node(star)) || before(self.goth_node(star))
+        };
+        if behind { 3 } else { 4 }
     }
 
     /// `DCM2_d_node::satisfied(1, 0, 0)` (slot 107, 0x40f150) of a star d node: the midpoint test of
@@ -631,6 +668,23 @@ mod tests {
         let d1 = s.star_d_nodes(s.d_nodes[d].star.expect("the star"))[0];
         s.stop_at_override(d1, 60);
         s.stop_at_override(d1, 147);
+    }
+
+    #[test]
+    fn the_level_of_a_star_bond_compares_the_biases_of_the_partners() {
+        let (mut s, g, d) = symmetric_points();
+        s.prepare_symmetric_for_resolve(d, true);
+        let ds = s.star_d_nodes(s.d_nodes[d].star.expect("the star"));
+        assert_eq!(s.level_star_partners(g[0], ds[0]), 4, "no bias: a tie");
+        assert_eq!(s.level_star_partners(g[2], ds[2]), 4);
+        s.g_nodes[g[0]].active_bias = Some((2, 0.0));
+        s.g_nodes[g[1]].active_bias = Some((1, 0.0));
+        assert_eq!(s.level_star_partners(g[0], ds[0]), 3, "the partner 2 comes first");
+        s.g_nodes[g[2]].active_bias = Some((2, 0.0));
+        assert_eq!(s.level_star_partners(g[2], ds[2]), 3, "goth comes first");
+        let (bond, ok) = s.load_into_bond(s.d_nodes[ds[2]].bonds[0], true);
+        assert!(ok, "the effective value of a symmetry d node (0xaddd60) is valid");
+        assert_eq!(bond.value.to_bits(), 0.0_f64.to_bits());
     }
 
     #[test]

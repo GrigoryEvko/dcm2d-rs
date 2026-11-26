@@ -838,7 +838,7 @@ impl<F: Application> System<F> {
             return 1;
         }
         match t1 {
-            40..=42 | 64 | 65 => not_in_slice("the star partners of resolve_level", 0x91_5f33, "B.4"),
+            40..=42 | 64 | 65 => self.level_star_partners(g, e1.d),
             _ => 4,
         }
     }
