@@ -38,6 +38,7 @@ use dcm_core::system::curves::HelpDimension;
 use dcm_core::system::delete::{d_handle, e_handle, g_handle, r_handle, v_handle};
 use dcm_core::system::e_node::ENode;
 use dcm_core::system::nodes::{DNode, GNode, RNode};
+use dcm_core::system::p_node::PNode;
 use dcm_frustum::app::{
     AppPtr, Control, DimensionRead, DirectedDistance, Ellipses, Equations, GeometryOutput, GeometryProperty,
     GeometryRead, HelpParameters, IDENTITY, Patterns, Resolution, StatusOutput, TaskSet, ValueOutput, VariableValues,
@@ -81,6 +82,8 @@ enum PortPointer {
     Handle(AnyNode),
     /// An application pointer that is not a pointer of the model
     Other(usize),
+    /// A p node
+    P(Id<PNode>),
 }
 
 /// The changed state of the application: the model, the entries of the log, and the pointer numbers.
@@ -1504,6 +1507,8 @@ enum PortNode {
     E(Option<Id<ENode>>),
     /// A variable from `add_v`, `add_vd`, or `add_vr`
     V(Id<GNode>),
+    /// A p node from `parameter_node` or `parameter_node_at_end`
+    P(Option<Id<PNode>>),
 }
 
 /// The state of one run on the port.
@@ -1675,6 +1680,11 @@ impl PortPlay {
             Some(PortNode::R(Some(r))) => ("DCM_status_r", PortPointer::R(r)),
             Some(PortNode::V(v)) => ("DCM_status_v", PortPointer::V(v)),
             Some(PortNode::E(Some(e))) => ("DCM_status_e", PortPointer::E(e)),
+            Some(PortNode::P(Some(p))) => ("DCM_status_p", PortPointer::P(p)),
+            Some(PortNode::P(None)) => {
+                self.not_done("status", format!("the library gave a null node for {id}"));
+                return Ok(());
+            }
             Some(_) => {
                 return Err(format!(
                     "the C runner gives the null node of {id} to the status function, and the port has no null node"
@@ -1693,6 +1703,7 @@ impl PortPlay {
             PortPointer::R(r) => system.status_r(r),
             PortPointer::V(v) => system.status_v(v),
             PortPointer::E(e) => system.status_e(e),
+            PortPointer::P(p) => system.status_p(p),
             other => unreachable!("the status step gives a node, not {other:?}"),
         })?;
         self.finish_return(name, Some(Value::Int(status.into())));
@@ -1728,6 +1739,7 @@ impl PortPlay {
             PortNode::R(r) => ("DCM_erase_r", r.map(PortPointer::R)),
             PortNode::E(e) => ("DCM_erase_e", e.map(PortPointer::E)),
             PortNode::V(v) => ("DCM_erase_v", Some(PortPointer::V(v))),
+            PortNode::P(p) => ("DCM_erase_p", p.map(PortPointer::P)),
         };
         let argument = object.map_or(Value::Null, |object| self.system.app.number(object));
         self.call(name, vec![argument]);
@@ -1739,6 +1751,7 @@ impl PortPlay {
                 PortPointer::R(r) => system.erase_r(r),
                 PortPointer::E(e) => system.erase_e(e),
                 PortPointer::V(v) => system.erase_v(v),
+                PortPointer::P(p) => system.erase_p(p),
                 other => unreachable!("the erase step gives a node, not {other:?}"),
             })?;
         }
@@ -1766,6 +1779,10 @@ impl PortPlay {
     /// Add the node `id`: `add_g` for a geometry, `add_r` for a dimension on one geometry, or `add_d`, `add_d3`, or
     /// `add_d4` for a dimension on two, three, or four geometries.
     fn add(&mut self, id: u32) -> StepOutcome {
+        let pair = self.system.app.state.borrow().model.parameter_pair(id);
+        if let Some(pair) = pair {
+            return self.add_dp(id, pair);
+        }
         let node = self.system.app.state.borrow().model.node(id).cloned();
         match node {
             Some(Node::Geometry(Shape::Spline(spline))) => return self.add_spline(id, &spline),
@@ -1823,8 +1840,8 @@ impl PortPlay {
         Ok(())
     }
 
-    /// Add the term `id` to the equation `equation`: `DCM_add_v_to_e` for a variable, or `DCM_add_g_to_e` for a
-    /// geometry, as the C runner records them. A p node is not in the port.
+    /// Add the term `id` to the equation `equation`: `DCM_add_v_to_e` for a variable, `DCM_add_g_to_e` for a geometry,
+    /// or `DCM_add_p_to_e` for a p node, as the C runner records them. A null p node gets the record of the C runner.
     fn add_term(&mut self, id: u32, equation: u32, node: u32) -> StepOutcome {
         let Some(PortNode::E(Some(e))) = self.nodes.get(&equation).copied() else {
             self.not_done("add", format!("the node {equation} is not in the system"));
@@ -1833,6 +1850,11 @@ impl PortPlay {
         let (name, object) = match self.nodes.get(&node).copied() {
             Some(PortNode::V(v)) => ("DCM_add_v_to_e", PortPointer::V(v)),
             Some(PortNode::G(Some(g))) => ("DCM_add_g_to_e", PortPointer::G(g)),
+            Some(PortNode::P(Some(p))) => ("DCM_add_p_to_e", PortPointer::P(p)),
+            Some(PortNode::P(None)) => {
+                self.not_done("add", format!("the library gave a null node for {node}"));
+                return Ok(());
+            }
             _ => {
                 self.not_done("add", format!("the node {node} is not in the system"));
                 return Ok(());
@@ -1848,7 +1870,8 @@ impl PortPlay {
         let result = self.guarded(|system| match object {
             PortPointer::V(v) => system.add_v_to_e(ac, e, v),
             PortPointer::G(g) => system.add_g_to_e(ac, e, g),
-            other => unreachable!("a term is a variable or a geometry, not {other:?}"),
+            PortPointer::P(p) => system.add_p_to_e(ac, e, p),
+            other => unreachable!("a term is a variable, a geometry, or a p node, not {other:?}"),
         })?;
         self.finish_return(name, Some(Value::Int(result.into())));
         Ok(())
@@ -2033,7 +2056,8 @@ impl PortPlay {
                 self.system.app.number(PortPointer::D(d)),
             ];
             self.call("DCM_parameter_node", args);
-            self.guarded(|system| system.parameter_node(ap, g, d))?;
+            let added = self.guarded(|system| system.parameter_node(ap, g, d))?;
+            self.finish_p(id, "DCM_parameter_node", added);
         } else {
             let end = parameter.end;
             let args = vec![
@@ -2042,8 +2066,40 @@ impl PortPlay {
                 Value::Int(end.into()),
             ];
             self.call("DCM_parameter_node_at_end", args);
-            self.guarded(|system| system.parameter_node_at_end(ap, d, end))?;
+            let added = self.guarded(|system| system.parameter_node_at_end(ap, d, end))?;
+            self.finish_p(id, "DCM_parameter_node_at_end", added);
         }
+        Ok(())
+    }
+
+    /// Record the return of the add function `name` of the p node `id`, and keep the p node.
+    fn finish_p(&mut self, id: u32, name: &str, added: Option<Id<PNode>>) {
+        let result = added.map_or(Value::Null, |p| self.system.app.number(PortPointer::P(p)));
+        self.finish_return(name, Some(result));
+        self.nodes.insert(id, PortNode::P(added));
+    }
+
+    /// `DCM_add_dp(ds, ad, p1, p2)` for the dimension `id` between the p nodes `pair`, as the C runner records it. A
+    /// null p node goes to the core as `None`.
+    fn add_dp(&mut self, id: u32, pair: [u32; 2]) -> StepOutcome {
+        let mut p = [None; 2];
+        for (slot, pid) in p.iter_mut().zip(pair) {
+            let Some(PortNode::P(node)) = self.nodes.get(&pid).copied() else {
+                self.not_done("add", format!("the node {pid} is not in the system"));
+                return Ok(());
+            };
+            *slot = node;
+        }
+        let [p1, p2] = p;
+        let mut args = vec![Value::App(id)];
+        for node in p {
+            args.push(node.map_or(Value::Null, |p| self.system.app.number(PortPointer::P(p))));
+        }
+        self.call("DCM_add_dp", args);
+        let added = self.guarded(|system| system.add_dp(app_ptr(id), p1, p2))?;
+        let result = added.map_or(Value::Null, |d| self.system.app.number(PortPointer::D(d)));
+        self.finish_return("DCM_add_dp", Some(result));
+        self.nodes.insert(id, PortNode::D(added));
         Ok(())
     }
 
@@ -2145,8 +2201,15 @@ impl PortPlay {
         Ok(())
     }
 
-    /// `fix` on the geometry `id`.
+    /// `fix` on the geometry `id`, or `DCM_fix_p` on the p node `id`. A null p node gets the record of the C runner.
     fn fix(&mut self, id: u32) -> StepOutcome {
+        if let Some(PortNode::P(Some(p))) = self.nodes.get(&id).copied() {
+            let args = vec![self.system.app.number(PortPointer::P(p))];
+            self.call("DCM_fix_p", args);
+            self.guarded(|system| system.fix_p(p))?;
+            self.finish_return("DCM_fix_p", None);
+            return Ok(());
+        }
         let Some(node) = self.g_node(id, "fix") else {
             return Ok(());
         };
