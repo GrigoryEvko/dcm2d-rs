@@ -40,6 +40,15 @@ pub struct PublicVariable {
     /// The e nodes of the cf nodes in the cf list (+344), the newest first. The cf node of a dimension variable (the
     /// constructor makes it first) is after them.
     pub equations: Vec<Id<ENode>>,
+    /// The passive dword (+52) of the cf node of a dimension variable (+528): `DCM2_d_node::free_subgraph` (0x400cc0)
+    /// sets it, and `DCM2_d_node::activate` clears it
+    pub dimension_passive: bool,
+    /// The start value of the `DCM2_scalar_freedom`: `set_start_value` writes it in `initialise_value` (0xb7d8d0). The
+    /// transform of the variable (`DCM2_scalar_freedom::transform`) is the value minus the start value.
+    pub start: f64,
+    /// The value of the scalar freedom in each slot of the apply-transforms state (`DCM2_scalar_freedom::set_value`,
+    /// 0x59a410). [`Self::value`] is the value of the last write.
+    pub state_values: [f64; 5],
 }
 
 impl<F: Application> System<F> {
@@ -71,8 +80,8 @@ impl<F: Application> System<F> {
     /// `DCM2_idim_sys_manager::add_v(av)` (0x68f6c0) and the partition `add_v(av)` (0x62cb10): a free variable. O(n) in
     /// the nodes of the partition reset.
     ///
-    /// The original adds the variable to the partition of `next_idim_sys` (0x6ac520): a new partition while the
-    /// partitions are active (manager byte +32). The port adds it to the main partition (task B.2, partitions).
+    /// The variable goes into the partition of `next_idim_sys` (0x6ac520): a new partition while the partitions are
+    /// active (manager byte +32).
     ///
     /// 1. `reset(0, 0, 1, 0)` of the partition.
     /// 2. The constructor 0xb7da80 with `a6 = 1`: the g node of the type 13 at the head of the unknown list (+56),
@@ -83,12 +92,12 @@ impl<F: Application> System<F> {
     /// 4. `set_creation_number`: the type 13 is not a geometry, thus no number.
     /// 5. The manager deletes the two checkers.
     pub fn add_free_variable(&mut self, av: AppPtr) -> Id<GNode> {
-        let p = self.main;
+        let p = self.next_idim_sys();
         self.reset(p, true);
         let unknown = self.partitions[p].unknown;
         let v = self.new_public_variable(av, unknown, None);
         let start = self.app.variable_start_value(av);
-        self.public_variable_mut(v).value = start;
+        self.set_start_value(v, start);
         self.set_creation_number(v);
         self.re_evaluate_checker = None;
         self.dynamic_checker = None;
@@ -152,6 +161,9 @@ impl<F: Application> System<F> {
             value: 0.0,
             start_sign: 0,
             equations: Vec::new(),
+            dimension_passive: false,
+            start: 0.0,
+            state_values: [0.0; 5],
         }));
         v
     }
@@ -166,7 +178,7 @@ impl<F: Application> System<F> {
     /// 4. `DCM2_variable::initialise_value` (0xb7b850): the byte +132 is 0, thus `set_start_value` writes the start
     ///    value.
     /// 5. The dimension data gets m (`set_value`).
-    fn public_variable_initialise_value(&mut self, v: Id<GNode>, d: Id<DNode>) {
+    pub(crate) fn public_variable_initialise_value(&mut self, v: Id<GNode>, d: Id<DNode>) {
         self.set_root_number(d);
         let measured = self.variable_measured_value(d);
         let mut start = measured;
@@ -182,8 +194,14 @@ impl<F: Application> System<F> {
                 start = -start;
             }
         }
-        self.public_variable_mut(v).value = start;
+        self.set_start_value(v, start);
         self.d_nodes[d].data.set_value(measured);
+    }
+
+    /// `DCM2_scalar_freedom::set_start_value(value)`: the value and the start value of the variable. O(1).
+    pub(crate) fn set_start_value(&mut self, v: Id<GNode>, start: f64) {
+        let data = self.public_variable_mut(v);
+        (data.value, data.start, data.state_values) = (start, start, [start; 5]);
     }
 
     /// `DCM2_idim_sys_manager::status(DCM2_variable_g_node *)` (0x692910, then 0x6314c0): the status +496 of the
@@ -234,8 +252,10 @@ mod tests {
         let data = s.public_variable(v);
         assert_eq!((data.kind, data.value, data.dimension), (FREE, 1.5, None));
         assert_eq!(s.g_nodes[v].freedoms, 1);
-        let unknown = s.partitions[s.main].unknown;
-        assert_eq!(s.g_lists[unknown].head(), Some(v));
+        // `next_idim_sys` gives a new partition before main.
+        let p = s.partition_of(v);
+        assert_eq!(s.partition_list, vec![p, s.main]);
+        assert_eq!(s.g_lists[s.partitions[p].unknown].head(), Some(v));
         assert!(!s.geometry(v).internal && s.is_public_variable(v));
     }
 

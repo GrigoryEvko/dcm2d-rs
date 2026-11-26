@@ -447,7 +447,8 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For the types 3 to 10 and 16 (the ellipses, the other directed types, and the sets): tasks B.3 to B.5.
+    /// For the types 3 to 10 (the ellipses, the other directed types, and the sets): tasks B.3 to B.5. The type 16
+    /// (a linear pattern) goes to `partition_parallels`, which stops for a node that is not a line.
     fn partition_geometry(&mut self, g: Id<GNode>, a1: i32, a2: &mut i32, a3: &mut i32, a4: bool, a5: bool) -> i32 {
         let _ = a5;
         *a3 = 0;
@@ -463,7 +464,9 @@ impl<F: Application> System<F> {
                 *a2 += self.partition_equal_radii(g, *a2, a4);
                 class
             }
-            t @ (3..=10 | 16) => not_in_slice(
+            // The linear pattern (16) shares the case of the types 4 to 6.
+            16 => a1 + i32::from(self.partition_parallels(g, a1, a3, a4, None)),
+            t @ 3..=10 => not_in_slice(
                 &format!("DCM2_g_node::partition_geometry of the type {t}"),
                 0x49_3ac0,
                 "B.3 to B.5",

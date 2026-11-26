@@ -73,6 +73,10 @@ pub struct GlobalData {
     /// The count of the active star d nodes of the type 48 (`MIDSTAR_CEN`, +92): `count_dimension` for the type 48.
     /// The activate of each star d node of a midpoint star counts it.
     pub midstar_centres: i32,
+    /// The count of the linear pattern geometries (+188): `count_geometry` for the type 16
+    pub linear_patterns: i32,
+    /// The count of the circular pattern geometries (+192): `count_geometry` for the type 17
+    pub circular_patterns: i32,
 }
 
 impl GlobalData {
@@ -81,8 +85,8 @@ impl GlobalData {
         *self = Self::default();
     }
 
-    /// `DCM2_global_data::count_geometry(type)` (0x5a6230) for the slice: a circle adds 1 to +12. A point and a
-    /// line count nothing.
+    /// `DCM2_global_data::count_geometry(type)` (0x5a6230) for the slice: a circle adds 1 to +12, a linear pattern 1
+    /// to +188, and a circular pattern 1 to +192. A point and a line count nothing.
     ///
     /// # Panics
     ///
@@ -90,7 +94,9 @@ impl GlobalData {
     pub fn count_geometry(&mut self, kind: GeometryKind) {
         match kind.0 {
             2 => self.circles += 1,
-            other @ (3..=11 | 16..=21 | 24..=26) => {
+            16 => self.linear_patterns += 1,
+            17 => self.circular_patterns += 1,
+            other @ (3..=11 | 18..=21 | 24..=26) => {
                 panic!("the geometry count of the type {other} comes with tasks B.3, B.4, and B.5")
             }
             _ => {}
@@ -232,6 +238,13 @@ impl<F: Application> System<F> {
         if geometry.is_not_geometry() {
             return;
         }
+        if let Some(data) = geometry.pattern {
+            // The type 16 adds nothing. The type 17 adds slot 95, `pattern_centre(true)` (0x5b77e0).
+            if geometry.kind == GeometryKind::CIRCULAR_PATTERN {
+                b.add(self.transformed_position(g, data.axis));
+            }
+            return;
+        }
         match self.read_value(g) {
             Some(GeometryValue::Point { position }) => b.add(self.transformed_position(g, position)),
             Some(GeometryValue::Line { point, .. }) => {
@@ -316,6 +329,17 @@ impl<F: Application> System<F> {
     /// is true only if the types table has the status 1. Interpretation, not read: no writer of 1 runs before
     /// `initialise_nodes`, thus `create_new_type_classes` does not run.
     pub(crate) fn initialise_g_node(&mut self, p: Id<Partition>, g: Id<GNode>) {
+        if self.g_nodes[g].pattern.is_some() {
+            // Slot 194 of a pattern node is its own function (0x79f7b0, 0x79f910).
+            self.initialise_pattern_node(p, g);
+            return;
+        }
+        self.initialise_base_g_node(p, g);
+    }
+
+    /// The body of `DCM2_g_node::initialise()` (slot 194, 0x5fa9b0): refer to [`Self::initialise_g_node`]. The
+    /// initialise of a pattern node calls it first. O(1).
+    pub(crate) fn initialise_base_g_node(&mut self, p: Id<Partition>, g: Id<GNode>) {
         let k = super::edit::status_slot(self.globals.apply_state.0);
         let last_command = self.partitions[p].last_command;
         let iteration = self.solve_iteration;
@@ -458,6 +482,10 @@ impl<F: Application> System<F> {
     pub fn initialise_for_resolve(&mut self, list: Id<crate::model::list::NodeList<GNode>>, a1: bool) {
         let _ = a1;
         for g in nodes_of(&self.g_nodes, &self.g_lists, list) {
+            if self.is_public_variable(g) {
+                self.reset_public_variable_for_compute(g);
+                continue;
+            }
             let geometry = self.geometry_mut(g);
             if geometry.is_not_geometry() {
                 continue;
@@ -497,15 +525,17 @@ impl<F: Application> System<F> {
     ///
     /// The calls of the original that do nothing for the slice, with their conditions:
     ///
-    /// - `DCM2_r_node_list::initialise` (+2920), `DCM2_e_node_list::initialise` (+184), and
-    ///   `DCM2_high_level_pgm_d_node_list::initialise` (+2392): the lists are empty. The second d list,
-    ///   `auto_dimension_list` (+2912), is also empty. The radius list (+160) gets `initialise_r_nodes`.
+    /// - `DCM2_r_node_list::initialise` (+2920) and `DCM2_high_level_pgm_d_node_list::initialise` (+2392): the lists
+    ///   are empty. The second d list, `auto_dimension_list` (+2912), is also empty. The radius list (+160) gets
+    ///   `initialise_r_nodes`. The e node list (+184) gets [`Self::initialise_equations`], and each public variable
+    ///   gets `initialise_value` after the base of the g node.
     /// - `consider_t_nodes` (0xaf7ba0): the partition +3280 is null and option 1038100 is off.
     /// - `initialise_before_preprocess` (slot 196, 0x5e81e0): no node has a p-node list (+184).
-    /// - `propagate_resolving_bias_data` (0x727680): only variable nodes (slot 310) propagate.
+    /// - `propagate_resolving_bias_data` (0x727680): only variable nodes (slot 310) propagate. A public variable
+    ///   has no bias in the port (not read).
     /// - `initialise_after_constraints` (slot 197) and `determine_resolution` (slot 265): the slots of
     ///   `DCM2_g_node` are empty (0x5e8270).
-    /// - `mark_inequality_dependents` (0x72f430): the e list is empty.
+    /// - `mark_inequality_dependents` (0x72f430): the port has no inequality (the solve stops before it).
     /// - `impose_pre_snap_position`: the manager globals byte +28 is 0.
     ///
     /// The new level-1 heap (+224) and the empty hash table of its objects (+2832): decompiled lines 44 to 70. The
@@ -524,12 +554,16 @@ impl<F: Application> System<F> {
         let nodes = nodes_of(&self.g_nodes, &self.g_lists, unknown);
         for &g in &nodes {
             self.initialise_g_node(p, g);
+            if self.is_public_variable(g) {
+                self.initialise_public_variable(g);
+            }
         }
         let dimensions = self.partitions[p].dimensions;
         for d in nodes_of(&self.d_nodes, &self.d_lists, dimensions) {
             self.initialise_d_node(d);
         }
         self.initialise_r_nodes(p);
+        self.initialise_equations(p);
         for &g in &nodes {
             self.initialise_resolving_bias(g);
         }
@@ -761,6 +795,7 @@ impl<F: Application> System<F> {
     /// The incremental path of `prepare` (0x6413f0, the decompiled lines 41 thru 106): the steps in the description
     /// of [`Self::prepare_with_last`]. The result is the last status. O(n) in the nodes.
     fn prepare_incremental(&mut self, p: Id<Partition>, command: i32) -> bool {
+        self.stop_at_incremental_equations(p);
         let e_status = self.partitions[p].e_status;
         let undone = (e_status & !2) == 1 && command == 2;
         if undone {

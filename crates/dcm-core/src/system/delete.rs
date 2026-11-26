@@ -78,7 +78,6 @@ impl<F: Application> System<F> {
     ///
     /// If the reset of a solved partition finds an internal application g node (refer to `clean_up_nodes`).
     pub fn delete(mut self) -> F {
-        self.stop_at_equations("DCM_delete_dimension_system", 0x39_a650);
         self.merge_all();
         let main = self.main;
         self.repartition.retain(|&p| p != main);
@@ -156,6 +155,7 @@ impl<F: Application> System<F> {
                 }
                 _ => self.stop_at_override(d, 21),
             }
+            self.erase_dimension_variable(d);
             move_to_list(&mut self.d_nodes, &mut self.d_lists, d, None, None);
             let node = self.d_nodes.remove(d).expect("a d node of the dimension list");
             self.app.erased_node(NodeType::DNode, d_handle(d), node.app);
@@ -167,6 +167,7 @@ impl<F: Application> System<F> {
                 self.app.erased_node(NodeType::RNode, r_handle(r), node.app);
             }
         }
+        self.erase_equations(main);
         let unknown = self.partitions[main].unknown;
         while let Some(g) = self.g_lists[unknown].head() {
             move_to_list(&mut self.g_nodes, &mut self.g_lists, g, None, None);
@@ -174,9 +175,51 @@ impl<F: Application> System<F> {
             // `DCM2_g_node::erase` deletes the geometry at +208 (0x5fb9bc thru 0x5fb9fb). Each node here is an
             // application node with its own geometry.
             let geometry = self.geometries.remove(node.geometry).expect("the geometry of a g node");
-            if !geometry.internal {
+            if node.public_variable.is_some() {
+                // Slot 43 of a variable (`DCM2_variable_g_node::erased_node`) sends the node type 4.
+                self.app.erased_node(NodeType::VNode, v_handle(g), geometry.app);
+            } else if !geometry.internal {
                 self.app.erased_node(NodeType::GNode, g_handle(g), geometry.app);
             }
+        }
+    }
+
+    /// The variable of a d node in `erase_all`: the erase of the d node (slot 21) first erases its variable (the cf
+    /// node +128), which sends `erased_node(4, v, av)` before the callback of the d node. Measured in the records of
+    /// `e2_variable_distance` and `e2_linear_two_variables`: the variable of the distance comes immediately before the
+    /// distance. O(1).
+    fn erase_dimension_variable(&mut self, d: Id<DNode>) {
+        let Some(v) = self.dimension_variables.remove(&d) else {
+            return;
+        };
+        move_to_list(&mut self.g_nodes, &mut self.g_lists, v, None, None);
+        let node = self.g_nodes.remove(v).expect("the variable of a d node");
+        let geometry = self
+            .geometries
+            .remove(node.geometry)
+            .expect("the geometry of a variable");
+        self.app.erased_node(NodeType::VNode, v_handle(v), geometry.app);
+    }
+
+    /// The e node list (+184) in `erase_all`, after the radius list: the erase of the head (slot 21) until the list is
+    /// empty. Each e node sends `erased_node(3, e, ae)`, and its terms go with it. O(e + t).
+    fn erase_equations(&mut self, p: Id<super::Partition>) {
+        let Some(list) = self.partitions[p].equations else {
+            return;
+        };
+        while let Some(e) = self.e_lists[list].head() {
+            move_to_list(&mut self.e_nodes, &mut self.e_lists, e, None, None);
+            let node = self.e_nodes.remove(e).expect("an e node of the e node list");
+            for term in &node.terms {
+                if let Some(data) = self
+                    .g_nodes
+                    .get_mut(term.variable)
+                    .and_then(|g| g.public_variable.as_mut())
+                {
+                    data.equations.retain(|&other| other != e);
+                }
+            }
+            self.app.erased_node(NodeType::ENode, e_handle(e), node.app());
         }
     }
 }

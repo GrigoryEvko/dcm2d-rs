@@ -1,0 +1,761 @@
+//! The solve of a public variable (`DCM2_variable_g_node`, notes section 47) and of its linear equations: the
+//! balance, the resolve stage, the compute, and the jiggle.
+//!
+//! A linear equation with one unknown variable is constructive (notes section 47.6): the variable resolves at a level
+//! of the walk, and its compute gets the value from `DCM2_e_node::required_value` (0x45b8f0). The non-linear path
+//! (the 1-D Newton solve) is not in this module: `System::stop_at_equation_solve` stops before it.
+
+use dcm_frustum::app::Application;
+
+use super::e_node::{ENode, EType};
+use super::jiggle::{Jiggler, PerturbationGenerator};
+use super::nodes::{DNode, FixedState, GNode, VNode};
+use super::{Partition, System};
+use crate::compute::ComputeArgs;
+use crate::model::arena::Id;
+use crate::model::list::{NodeList, nodes_of};
+use crate::model::status::TStatus;
+use crate::resolve::s_index::{SIndex, SIndexCase};
+
+/// The internal status 11 (`RESOLVED`).
+const RESOLVED: i32 = 11;
+/// The internal status 13, which `DCM2_variable_g_node::restore_graph` writes after a compute.
+const UNDER_DEF: i32 = 13;
+/// The internal status 2 of an s node, which `resolvable` refuses.
+const STATUS_2: i32 = 2;
+
+/// One cf node of the cf list (+344) of a public variable: the term of an e node, or the cf node of the d node of a
+/// dimension variable (+528).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Cf {
+    /// The term of the e node
+    Equation(Id<ENode>),
+    /// The cf node of the d node (d node +128)
+    Dimension(Id<DNode>),
+}
+
+impl<F: Application> System<F> {
+    /// The active cf nodes of the cf list (+344) of a public variable, from the head. The count of the list (+16) is
+    /// the count of the active cf nodes, because `DCM2_ap_node::passify` (0x61da80) moves a cf node to the tail. O(t).
+    ///
+    /// The list holds the terms, the newest first, then the cf node of the d node, which the constructor (0xb7db30)
+    /// makes first.
+    #[must_use]
+    pub fn active_cfs(&self, v: Id<GNode>) -> Vec<Cf> {
+        let data = self.public_variable(v);
+        let mut cfs: Vec<Cf> = data
+            .equations
+            .iter()
+            .filter(|&&e| !self.term_of(e, v).passive)
+            .map(|&e| Cf::Equation(e))
+            .collect();
+        if let (Some(VNode::D(d)), false) = (data.dimension, data.dimension_passive) {
+            cfs.push(Cf::Dimension(d));
+        }
+        cfs
+    }
+
+    /// The term of the variable `v` in the stack of `e`. O(t).
+    ///
+    /// # Panics
+    ///
+    /// If `v` is not a term of `e`.
+    fn term_of(&self, e: Id<ENode>, v: Id<GNode>) -> &super::e_node::Term {
+        self.e_nodes[e]
+            .terms
+            .iter()
+            .find(|term| term.variable == v)
+            .expect("the variable is a term of the e node")
+    }
+
+    /// `DCM2_d_node::free_subgraph` (slot 61, 0x400cc0) for a d node with a public variable: with the internal status
+    /// 11, `DCM2_ap_node::passify` of the cf node (+128). O(1).
+    pub(crate) fn free_subgraph_variable(&mut self, d: Id<DNode>) {
+        let Some(&v) = self.dimension_variables.get(&d) else {
+            return;
+        };
+        if self.d_status(d) == RESOLVED {
+            self.public_variable_mut(v).dimension_passive = true;
+        }
+    }
+
+    /// `DCM2_d_node::move_dependent(U)` (slot 63, 0x400c20) for a d node with a public variable: a variable that is
+    /// not `RESOLVED` gets `move_now_resolvable_to_unknown_list` (slot 177). O(t).
+    pub(crate) fn move_dependent_variable(&mut self, p: Id<Partition>, d: Id<DNode>, unknown: Id<NodeList<GNode>>) {
+        let Some(&v) = self.dimension_variables.get(&d) else {
+            return;
+        };
+        if self.s_status(v) != RESOLVED {
+            self.move_now_resolvable_to_unknown_list(p, v, unknown);
+        }
+    }
+
+    /// `DCM2_variable_g_node::resolvable(alt, stack, want, stack2)` (slot 165, 0xb7c6c0). The result is 4 if the
+    /// variable has one active cf node or none, else 0. O(t).
+    ///
+    /// The status 2 gives 0. `resolvable_within_spline_set` needs a bond, which a public variable does not have. A
+    /// bond gives 0. The manager globals byte +252 (option 10420, the collapse of the inequalities) is 0. A fixed
+    /// variable (+140 = 0) with an active cf node gives 0.
+    ///
+    /// # Panics
+    ///
+    /// If the variable has a bond (the spline set of task B.3).
+    #[must_use]
+    pub fn public_variable_resolvable(&self, v: Id<GNode>) -> i32 {
+        if self.s_status(v) == STATUS_2 {
+            return 0;
+        }
+        assert!(
+            self.g_nodes[v].bond_counts.0[0] == 0,
+            "a public variable with a bond (resolvable_within_spline_set, 0xb7c6c0) comes with task B.3"
+        );
+        let active = self.active_cfs(v).len();
+        if active > 1 || (self.g_nodes[v].fixed == FixedState::FIXED && active > 0) {
+            return 0;
+        }
+        4
+    }
+
+    /// `DCM2_variable_g_node::mark_resolved(alt, want, prune)` (slot 178, 0xb7c840). The result is the level. O(t).
+    ///
+    /// With the code 4 of [`Self::public_variable_resolvable`], the resolvable type (+288) becomes 4. No active cf
+    /// node gives the level 1 and the s index case 4. Else the head of the active cf list gives the level, and
+    /// `set_s_index()` runs ([`Self::public_variable_s_index`]):
+    ///
+    /// - a linear equation gives 3, a non-linear equation 2, and a linear inequality 2. An e node with the bit 0 of
+    ///   +228 gives 0 (not ported).
+    /// - a d node gives 3, unless the variable is the dependee of the d node, or a type 46 d node shares the end
+    ///   (not ported).
+    ///
+    /// # Panics
+    ///
+    /// For a d node at the head of the cf list (the dependee test, task K.6c).
+    pub fn public_variable_mark_resolved(&mut self, v: Id<GNode>) -> i32 {
+        if self.public_variable_resolvable(v) == 0 {
+            return 0;
+        }
+        let head = self.active_cfs(v).first().copied();
+        let level = match head {
+            None => {
+                self.g_nodes[v].resolvable_type = 4;
+                let s = SIndex::new(SIndexCase(4));
+                self.write_s_index(v, s);
+                return 1;
+            }
+            Some(Cf::Dimension(_)) => {
+                panic!("the dependee test of DCM2_variable_g_node::mark_resolved (0xb7c840) comes with task K.6c")
+            }
+            Some(Cf::Equation(e)) => {
+                let kind = self.e_nodes[e].equation.kind;
+                if matches!(kind, EType::LINEAR | EType::RIGID_LINEAR) {
+                    3
+                } else {
+                    2
+                }
+            }
+        };
+        self.set_s_index(v);
+        self.g_nodes[v].resolvable_type = 4;
+        level
+    }
+
+    /// Write an s index into a node, as `DCM2_g_node::set_s_index(case)` does. O(1).
+    fn write_s_index(&mut self, v: Id<GNode>, s: SIndex) {
+        let node = &mut self.g_nodes[v];
+        (node.s_index, node.s_index_case) = (s.value, s.case);
+        node.flags |= super::resolve::S_INDEX_SET;
+    }
+
+    /// `DCM2_variable_g_node::calculate_s_index()` (slot 182, 0xb7e3f0). O(t).
+    ///
+    /// With one active cf node that is an e node, the derivative of the term (`DCM2_cf_node::derivative_value`,
+    /// 0x2d4eb0) gives the result: for a linear equation it is the coefficient (+16, `DCM2_equation_coefficient::value`
+    /// 0x45d470). If the angular resolution (manager globals +96) is not more than |c|, the case is 4. Else the s index
+    /// is `define_from_single_double(0.0)`. Each other case gives the case 4.
+    ///
+    /// # Panics
+    ///
+    /// For a non-linear equation, whose derivative is a callback (task B.2, non-linear equations).
+    #[must_use]
+    pub fn public_variable_s_index(&self, v: Id<GNode>) -> SIndex {
+        let cfs = self.active_cfs(v);
+        let [Cf::Equation(e)] = cfs[..] else {
+            return SIndex::new(SIndexCase(4));
+        };
+        assert!(
+            self.e_nodes[e].equation.kind == EType::LINEAR,
+            "the derivative of a non-linear term (0x2d4eb0) comes with task B.2 (non-linear equations)"
+        );
+        // `solving_for_foa` is false: the g2 globals byte +104 is 0.
+        let resolution = self.globals.resolutions.angular;
+        let c = self.term_of(e, v).value;
+        if crate::branch::jbe(resolution, c.abs()) {
+            return SIndex::new(SIndexCase(4));
+        }
+        let mut s = SIndex::new(SIndexCase(4));
+        s.define_from_single_double(0.0);
+        s
+    }
+
+    /// `DCM2_variable_g_node::resolve(R, U, D)` (slot 174, 0xb7cbf0). The result is `true`. O(t²) in the terms.
+    ///
+    /// 1. `resolve_common` (0x902ef0): the head of R, the next sequence number, and the status 11.
+    /// 2. For each active cf node, from the head (the count is read again after each node):
+    ///    - a d node: slot 56 (`make_readout`) and slot 85 (`move_supports`) of the d node (not ported).
+    ///    - an e node: a non-linear equation calls `set_undo_for_dynamic` (not ported). Then for each term of the e
+    ///      node, the newest first: the term of the variable gives the e node the status 11 (slot 29). Each other
+    ///      term becomes passive (`DCM2_ap_node::passify`), and its variable gets `move_now_resolvable_to_unknown_list`
+    ///      (slot 177). A dimension variable that is not resolved then gets slot 85 of its d node (not ported).
+    /// 3. Slot 176 (`DCM2_g_node::move_supports`): slot 6 of the node data on U.
+    ///
+    /// # Panics
+    ///
+    /// For the paths that are not ported: a d node at the head of the cf list, a non-linear equation, and the d node
+    /// of an other variable that is not resolved (task K.6c).
+    pub fn public_variable_resolve(&mut self, p: Id<Partition>, v: Id<GNode>, unknown: Id<NodeList<GNode>>) -> bool {
+        self.chain_resolve_common(p, v);
+        let mut i = 0;
+        while let Some(&cf) = self.active_cfs(v).get(i) {
+            let Cf::Equation(e) = cf else {
+                panic!("make_readout of the d node in DCM2_variable_g_node::resolve (0xb7cbf0) comes with task K.6c");
+            };
+            assert!(
+                self.e_nodes[e].equation.kind == EType::LINEAR,
+                "set_undo_for_dynamic of a non-linear equation (0xb7cbf0) comes with task B.2 (non-linear equations)"
+            );
+            for index in 0..self.e_nodes[e].terms.len() {
+                let other = self.e_nodes[e].terms[index].variable;
+                if other == v {
+                    self.set_e_status(e, RESOLVED);
+                    continue;
+                }
+                self.e_nodes[e].terms[index].passive = true;
+                self.move_now_resolvable_to_unknown_list(p, other, unknown);
+                if let Some(VNode::D(d)) = self.public_variable(other).dimension {
+                    assert!(
+                        self.d_status(d) == RESOLVED,
+                        "move_supports of the d node of an other variable (0xb7cbf0) comes with task K.6c"
+                    );
+                }
+            }
+            // A passive term of this e node is not in the list now: the next active cf node has the index i + 1.
+            i += 1;
+        }
+        self.move_supports(p, v, unknown);
+        true
+    }
+
+    /// Stop after the resolve stage if the constructive path did not solve the equations of the partition: a public
+    /// variable that is not `RESOLVED`, or an e node without the status 11. The original then makes the rows of a
+    /// numeric subdiagram for them (`DCM2_subdiagram::process_for_compute`, 0xac8e20, notes section 47.4). O(n + e).
+    ///
+    /// # Panics
+    ///
+    /// If a public variable of the unknown list or an e node of the partition is not resolved.
+    pub(crate) fn stop_at_unresolved_equations(&self, p: Id<Partition>) {
+        let k = super::edit::status_slot(self.globals.apply_state.0);
+        let q = &self.partitions[p];
+        let variable = [q.unknown, q.unresolved]
+            .into_iter()
+            .flat_map(|list| nodes_of(&self.g_nodes, &self.g_lists, list))
+            .any(|g| self.is_public_variable(g) && self.s_status(g) != RESOLVED);
+        let equation = q.equations.is_some_and(|list| {
+            nodes_of(&self.e_nodes, &self.e_lists, list)
+                .iter()
+                .any(|&e| self.e_nodes[e].s_status[k] != RESOLVED)
+        });
+        assert!(
+            !variable && !equation,
+            "the numeric rows of the equations (DCM2_subdiagram::process_for_compute, 0xac8e20) come with task B.2 \
+             (numeric equations)"
+        );
+    }
+
+    /// Stop at the incremental path of `prepare` (0x6413f0) for a partition with an e node or a public variable. The
+    /// path calls `DCM2_e_node_list::toggle_status` (0x72f370) and `re_initialise` of the variables, which the port
+    /// does not have. O(n + e).
+    ///
+    /// # Panics
+    ///
+    /// If the partition has an e node or a public variable.
+    pub(crate) fn stop_at_incremental_equations(&self, p: Id<Partition>) {
+        let q = &self.partitions[p];
+        let variable = [q.unknown, q.resolved, q.unresolved]
+            .into_iter()
+            .flat_map(|list| nodes_of(&self.g_nodes, &self.g_lists, list))
+            .any(|g| self.is_public_variable(g));
+        assert!(
+            !variable && self.no_equations(p),
+            "the incremental prepare of the equations (DCM2_e_node_list::toggle_status, 0x72f370) comes with task B.2 \
+             (incremental)"
+        );
+    }
+
+    /// Return `true` if the e node list of the partition is empty. O(1).
+    fn no_equations(&self, p: Id<Partition>) -> bool {
+        self.partitions[p]
+            .equations
+            .is_none_or(|list| self.e_lists[list].is_empty())
+    }
+
+    /// `DCM2_s_node::set_status(status, 0)` (slot 29) of an e node: the internal status in the slot of the present
+    /// state. O(1).
+    pub fn set_e_status(&mut self, e: Id<ENode>, status: i32) {
+        let k = super::edit::status_slot(self.globals.apply_state.0);
+        self.e_nodes[e].s_status[k] = status;
+    }
+
+    /// `DCM2_e_node::required_value(cf, &value)` (slot 94, 0x45b8f0) for a linear equation: the value of the variable
+    /// `v` that gives the residual 0. The result is `None` if the coefficient of `v` is 0.0. O(t).
+    ///
+    /// With c the coefficient of `v`: r = −(k + offset), then r = r − x_j·c_j for each other term, the newest first,
+    /// then the value r / c. The constant (`DCM2_linear_equation::value`, 0x45c860) is +40 plus +24, because the
+    /// manager globals byte +146 is 0. Each coefficient is the cached value (+16, 0x45d460).
+    ///
+    /// # Panics
+    ///
+    /// For a non-linear equation (`nl_required_value`, 0x45b7d0, task B.2).
+    #[must_use]
+    pub fn required_value(&self, e: Id<ENode>, v: Id<GNode>) -> Option<f64> {
+        let node = &self.e_nodes[e];
+        assert!(
+            matches!(node.equation.kind, EType::LINEAR | EType::RIGID_LINEAR),
+            "DCM2_e_node::nl_required_value (0x45b7d0) comes with task B.2 (non-linear equations)"
+        );
+        let c = self.term_of(e, v).value;
+        if c == 0.0 {
+            return None;
+        }
+        let mut r = -(node.equation.constant + node.equation.offset);
+        let k = self.globals.apply_state.slot();
+        for term in node.terms.iter().filter(|term| term.variable != v) {
+            let x = self.public_variable(term.variable).state_values[k];
+            r -= x * term.value;
+        }
+        Some(r / c)
+    }
+
+    /// `DCM2_variable_g_node::compute(args)` (slot 185, 0xb7ea90) with `compute_without_inequalities` (0xb7d2a0) and
+    /// `compute_value_without_inequalities` (0xb7d190). The result is `true` if the variable is solved. O(t).
+    ///
+    /// 1. A variable that is not `RESOLVED`, or with the root −1, gives `true`.
+    /// 2. More than one active cf node: the t status 0 and `false`.
+    /// 3. The head of the active cf list gives the value through slot 94 (`required_value`). A failure with an active
+    ///    cf node gives the t status 0 and `false`. An angle variable wraps the value (not ported). A free variable
+    ///    with no active cf node keeps the value of the present state.
+    /// 4. An incremental compute marks the node if |new − old| is more than the angular resolution (byte +552 is 0).
+    /// 5. `set_value` ([`Self::public_variable_set_value`]), then `restore_graph`: `activate_transient_bonds` (0xb7d5d0)
+    ///    does nothing while the head is an e node, and the status 11 becomes 13.
+    ///
+    /// # Panics
+    ///
+    /// For a d node at the head of the cf list, for no cf node (the d node cf of `use_t_nodes`), and for an angle
+    /// variable (task K.6c).
+    pub fn public_variable_compute(&mut self, v: Id<GNode>, args: &ComputeArgs) -> bool {
+        if self.s_status(v) != RESOLVED || self.g_nodes[v].root_number == -1 {
+            return true;
+        }
+        let cfs = self.active_cfs(v);
+        let k = self.globals.apply_state.slot();
+        if cfs.len() > 1 {
+            self.g_nodes[v].t_status[k] = TStatus::Failed;
+            return false;
+        }
+        let old = self.public_variable(v).state_values[k];
+        let value = match (cfs.first(), self.public_variable(v).dimension) {
+            (Some(&Cf::Equation(e)), _) => {
+                assert!(
+                    self.public_variable(v).kind != 1,
+                    "the angle wrap of compute_value_without_inequalities (0xb7d190) comes with task K.6c"
+                );
+                let Some(value) = self.required_value(e, v) else {
+                    self.g_nodes[v].t_status[k] = TStatus::Failed;
+                    return false;
+                };
+                value
+            }
+            // No active cf node and no d node: the cf node v4 is null, thus the value stays (v11 = v6, reading only).
+            (None, None) => old,
+            _ => panic!("the compute of a variable from its d node (0xb7d2a0) comes with task K.6c"),
+        };
+        if args.incremental && !crate::branch::jbe((value - old).abs(), self.globals.resolutions.angular) {
+            self.mark_incremental(v);
+        }
+        self.public_variable_set_value(v, value);
+        if self.s_status(v) == RESOLVED {
+            self.set_node_status(v, UNDER_DEF);
+        }
+        true
+    }
+
+    /// `DCM2_variable_g_node::set_value(value, a2, a3)` (slot 369, 0xb7d820). O(1).
+    ///
+    /// The variable gets the value (`DCM2_scalar_freedom::set_value`, the port keeps one value). A dimension variable
+    /// then writes the value, or its negative for a distance with the start sign 1, two times into the dimension data
+    /// of its d node (slot 117 of `variable_v` and of the d node of the cf node).
+    pub fn public_variable_set_value(&mut self, v: Id<GNode>, value: f64) {
+        let k = self.globals.apply_state.slot();
+        let data = self.public_variable_mut(v);
+        data.value = value;
+        data.state_values[k] = value;
+        let Some(VNode::D(d)) = data.dimension else {
+            return;
+        };
+        let negative = data.start_sign == 1 && self.d_nodes[d].kind.0 == 0;
+        let signed = if negative { -value } else { value };
+        self.d_nodes[d].data.set_value(signed);
+        self.d_nodes[d].data.set_value(signed);
+    }
+
+    /// `DCM2_variable_g_node::reset_geometry_for_compute()` (0xb7e280), and `initialise_for_resolve` of a variable:
+    /// the value of the last write goes into the slot of the present state (`set_value`), and the t status becomes 2.
+    /// O(1).
+    pub(crate) fn reset_public_variable_for_compute(&mut self, v: Id<GNode>) {
+        let value = self.public_variable(v).value;
+        self.public_variable_set_value(v, value);
+        let k = self.globals.apply_state.slot();
+        self.g_nodes[v].t_status[k] = TStatus::Exact;
+    }
+
+    /// `DCM2_variable_g_node::set_solved_status(f, at)` (slot 102, 0xb4bb30): the internal status 12 if the value of
+    /// the present state and the value of the state `at` agree to the tolerance, else 13. O(1).
+    ///
+    /// The tolerance is `minsd(angular, 1000·relative)` (manager globals +96 and +104). With `f`, or if the worse of
+    /// the t status +216 and the t status of `at` (2 for `at` = 0) is 1, it is `maxsd(angular, tolerance)`. The byte
+    /// +552 is 0, thus the linear part of the original does not apply. The compare is `comisd` with `jbe`.
+    pub(crate) fn public_variable_set_solved_status(
+        &mut self,
+        v: Id<GNode>,
+        f: bool,
+        at: crate::model::view::ApplyState,
+    ) {
+        let data = self.public_variable(v);
+        let (now, then) = (
+            data.state_values[self.globals.apply_state.slot()],
+            data.state_values[at.slot()],
+        );
+        let node = &self.g_nodes[v];
+        let t_at = if at.0 == 0 {
+            TStatus::Exact
+        } else {
+            node.t_status[at.slot()]
+        };
+        let wide = f || node.t_status[0].worse(t_at) == TStatus::Resolution;
+        let r = &self.globals.resolutions;
+        let relative = 1000.0 * r.relative;
+        let base = if r.angular < relative { r.angular } else { relative };
+        let tolerance = if wide && r.angular > base { r.angular } else { base };
+        let status = if crate::branch::jbe((now - then).abs(), tolerance) {
+            12
+        } else {
+            13
+        };
+        self.set_g_status(v, status);
+    }
+
+    /// `DCM2_variable_g_node::jiggle(jiggler, size, rotate)` (slot 244, 0xb7eb30). The result is `true` if the value
+    /// moved. O(1).
+    ///
+    /// A fixed variable (+140 = 0) does not move. Else the generator makes `make_transform1((0, 0), factor)`, the
+    /// jiggler counts one more, and the variable gets its value plus the x of the translation. The bounds of an
+    /// inequality variable are not in the port.
+    pub fn public_variable_jiggle(&mut self, v: Id<GNode>, jiggler: &mut Jiggler, size: f64, rotate: bool) -> bool {
+        if self.g_nodes[v].fixed == FixedState::FIXED {
+            return false;
+        }
+        let generator = PerturbationGenerator::new(&self.globals, size, rotate);
+        let factor = jiggler.factor();
+        let t = generator.make_transform1(d3u::geom::Vec2::new(0.0, 0.0), factor);
+        jiggler.inc_jiggle_factor();
+        let value = self.public_variable(v).value;
+        self.public_variable_set_value(v, value + t.tx);
+        true
+    }
+
+    /// The equation part of `initialise_nodes` (0x640540): `DCM2_e_node_list::initialise` (+184) and the cf node of
+    /// each dimension variable (`DCM2_d_node::activate`). O(e + t).
+    ///
+    /// `DCM2_e_node::initialise` (0x45bcf0): the dword +272 becomes 0, `DCM2_v_node::activate(1)`, each term becomes
+    /// active, then `DCM2_v_node::initialise`: the two stored statuses get the status of the present state, the three
+    /// statuses become 16 (`UNKNOWN`), and in the first solve iteration the previous public statuses get the status.
+    /// `set_rigid_flag(i_am_rigid())` is false for a linear equation.
+    pub fn initialise_equations(&mut self, p: Id<Partition>) {
+        let k = super::edit::status_slot(self.globals.apply_state.0);
+        let iteration = self.solve_iteration;
+        if let Some(list) = self.partitions[p].equations {
+            for e in nodes_of(&self.e_nodes, &self.e_lists, list) {
+                let node = &mut self.e_nodes[e];
+                for term in &mut node.terms {
+                    term.passive = false;
+                }
+                node.stored_status = [node.s_status[k]; 2];
+                node.s_status = [16; 3];
+                if iteration == 1 {
+                    node.previous_status = [node.status; 2];
+                }
+            }
+        }
+        for d in nodes_of(&self.d_nodes, &self.d_lists, self.partitions[p].dimensions) {
+            if let Some(&v) = self.dimension_variables.get(&d) {
+                self.public_variable_mut(v).dimension_passive = false;
+            }
+        }
+    }
+
+    /// `DCM2_variable_g_node::initialise` (slot 194, 0xb7f7f0) after the base of the g node: `initialise_value`
+    /// (0xb7d8d0). A free variable reads `variable_start_value`, and a dimension variable measures its d node. O(1).
+    pub(crate) fn initialise_public_variable(&mut self, v: Id<GNode>) {
+        match self.public_variable(v).dimension {
+            None => {
+                let start = self.app.variable_start_value(self.geometry(v).app);
+                self.set_start_value(v, start);
+            }
+            Some(VNode::D(d)) => self.public_variable_initialise_value(v, d),
+            Some(VNode::R(_)) => panic!("the variable of an r node (DCM_add_vr) comes with task B.2"),
+        }
+    }
+    /// `DCM2_variable_g_node::fixed_freedoms(&f, a2)` (slot 88, 0xb7e370): the freedoms (+136) and the rigid freedoms
+    /// 0, also for a fixed variable. O(1).
+    #[must_use]
+    pub fn public_variable_fixed_freedoms(&self, v: Id<GNode>) -> (i32, i32) {
+        (i32::try_from(self.g_nodes[v].freedoms).unwrap_or(i32::MAX), 0)
+    }
+
+    /// `DCM2_e_node::active()` (0x45a690): `true` if the e node has no term, or if the passive dword (+52) of the cf
+    /// node of its newest term is 0. O(1).
+    #[must_use]
+    pub fn e_node_active(&self, e: Id<ENode>) -> bool {
+        self.e_nodes[e].terms.first().is_none_or(|term| !term.passive)
+    }
+
+    /// The e node loop of `count_constraints` (0x64ce10, the decompiled lines 264 thru 278): the count of the e
+    /// nodes of the e node list (+184) that are not an inequality (slot 1280) and are active. O(e).
+    #[must_use]
+    pub fn active_equation_count(&self, p: Id<Partition>) -> i32 {
+        let Some(list) = self.partitions[p].equations else {
+            return 0;
+        };
+        let count = nodes_of(&self.e_nodes, &self.e_lists, list)
+            .into_iter()
+            .filter(|&e| {
+                let kind = self.e_nodes[e].equation.kind;
+                !matches!(kind, EType::INEQUALITY | EType::RIGID_LINEAR_INEQUALITY) && self.e_node_active(e)
+            })
+            .count();
+        i32::try_from(count).expect("the e node count fits in an int")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use dcm_types::AppPtr;
+    use dcm_types::enums::{DType, SolvingMode};
+
+    use super::*;
+    use crate::system::test_app::{Shape, TestApp};
+
+    fn system() -> System<TestApp> {
+        let mut app = TestApp::default();
+        app.variables.borrow_mut().extend([(2, 1.0), (3, 5.0)]);
+        app.equations.insert(4, (0, 0.0));
+        app.equations.insert(7, (0, -3.0));
+        app.coefficients.extend([(5, 1.0), (6, -2.0), (8, 1.0)]);
+        System::new(app, 1.0e-8, 1000.0)
+    }
+
+    /// The model of `e2_linear_two_variables` with the ids of the TestApp: the fixed point 1, the point 9, the distance
+    /// 20 with the variable 3, the free variable 2, and the equations 4 (v2 − 2·v3 = 0) and 7 (v3 − 3 = 0).
+    fn linear_two_variables() -> (System<TestApp>, [Id<GNode>; 2], [Id<ENode>; 2]) {
+        let mut s = system();
+        s.app.shapes.insert(1, Shape::Point([0.0, 0.0]));
+        s.app.shapes.insert(9, Shape::Point([3.0, 4.0]));
+        s.app.dimensions.insert(20, (DType::Distance, 5.0));
+        let g1 = s.add_g(AppPtr::from_addr(1)).expect("point 1");
+        let g9 = s.add_g(AppPtr::from_addr(9)).expect("point 9");
+        let d = s.add_d(AppPtr::from_addr(20), g1, g9).expect("the distance");
+        s.fix(g1);
+        let v2 = s.add_free_variable(AppPtr::from_addr(2));
+        let v3 = s.add_dimension_variable(AppPtr::from_addr(3), d);
+        let e4 = s.add_equation(AppPtr::from_addr(4)).expect("equation 4");
+        s.add_term(AppPtr::from_addr(5), e4, v2);
+        s.add_term(AppPtr::from_addr(6), e4, v3);
+        let e7 = s.add_equation(AppPtr::from_addr(7)).expect("equation 7");
+        s.add_term(AppPtr::from_addr(8), e7, v3);
+        let _ = s.app.take_log();
+        (s, [v2, v3], [e4, e7])
+    }
+
+    #[test]
+    fn the_constructive_solve_gives_the_values_the_statuses_and_the_balance_of_the_record() {
+        let (mut s, [v2, v3], [e4, e7]) = linear_two_variables();
+        s.re_evaluate(true, SolvingMode::StandardSolve);
+        let log = s.app.take_log();
+        let outputs: Vec<&String> = log
+            .iter()
+            .filter(|l| l.starts_with("variable_") || l.contains("_status("))
+            .collect();
+        assert_eq!(
+            outputs,
+            [
+                "variable_start_value(2) = 1",
+                "variable_new_value(3, 3)",
+                "variable_new_value(6, 2)",
+                "v_status(0, 10, 3)",
+                "v_status(0, 10, 2)",
+                "g_status(0, 11, 9)",
+                "new_underdefined_status(0, 16, 9)",
+                "d_status(0, 11, 20)",
+                "e_status(0, 11, 4)",
+                "e_status(0, 11, 7)",
+            ]
+        );
+        assert_eq!((s.variable_value(v2), s.variable_value(v3)), (6.0, 3.0));
+        assert_eq!((s.status_v(v2), s.status_e(e4), s.status_e(e7)), (10, 11, 11));
+        assert_eq!(s.constraint_balance().1, [4, 3, 1]);
+        // The resolve of v2 made the term of v3 in e4 passive, and the resolve of point 9 the cf node of d 20.
+        assert!(s.e_nodes[e4].terms[0].passive && s.public_variable(v3).dimension_passive);
+        assert_eq!(s.active_cfs(v3), vec![Cf::Equation(e7)]);
+        let app = s.delete();
+        let erased: Vec<String> = app.take_log().into_iter().filter(|l| l.starts_with("erased")).collect();
+        assert_eq!(
+            erased,
+            [
+                "erased_node(4, 3)",
+                "erased_node(1, 20)",
+                "erased_node(3, 4)",
+                "erased_node(3, 7)",
+                "erased_node(0, 9)",
+                "erased_node(0, 1)",
+                "erased_node(4, 2)",
+            ]
+        );
+    }
+
+    #[test]
+    fn the_resolve_stage_counts_the_active_cf_nodes() {
+        let (mut s, [v2, v3], [e4, _]) = linear_two_variables();
+        // v3 has the terms of e7 and e4 and the cf node of its d node, v2 has the term of e4 only.
+        assert_eq!(s.active_cfs(v3).len(), 3);
+        assert_eq!(s.public_variable_resolvable(v3), 0);
+        assert_eq!(s.public_variable_resolvable(v2), 4);
+        // A linear equation gives the level 3 and the case 4 of the s index (|c| = 1 is more than the resolution).
+        assert_eq!(s.public_variable_mark_resolved(v2), 3);
+        assert_eq!(s.g_nodes[v2].resolvable_type, 4);
+        assert_eq!(s.public_variable_s_index(v2).case, SIndexCase(4));
+        // The required value of v2 from e4 with v3 = 3.
+        s.public_variable_set_value(v3, 3.0);
+        assert_eq!(s.required_value(e4, v2), Some(6.0));
+        s.e_nodes[e4].terms[1].value = 0.0;
+        assert_eq!(s.required_value(e4, v2), None);
+    }
+
+    #[test]
+    fn set_value_writes_the_slot_of_the_state_and_the_dimension_data() {
+        let (mut s, [v2, v3], _) = linear_two_variables();
+        s.globals.apply_state = crate::model::view::ApplyState(5);
+        s.public_variable_set_value(v3, 3.5);
+        let d = s.public_variable(v3).dimension;
+        let Some(VNode::D(d)) = d else {
+            panic!("a dimension variable")
+        };
+        assert_eq!(s.d_nodes[d].data.value(), 3.5);
+        let data = s.public_variable(v3);
+        let slot = crate::model::view::ApplyState(5).slot();
+        assert_eq!((data.value, data.state_values[slot]), (3.5, 3.5));
+        assert_eq!(data.state_values[crate::model::view::ApplyState(0).slot()], 5.0);
+        // The status test compares the value of the present state with the value of the state `at`.
+        s.globals.apply_state = crate::model::view::ApplyState(0);
+        s.public_variable_set_solved_status(v3, false, crate::model::view::ApplyState(5));
+        let k = super::super::edit::status_slot(0);
+        assert_eq!(s.g_nodes[v3].s_status[k], 13);
+        s.public_variable_set_solved_status(v2, false, crate::model::view::ApplyState(5));
+        assert_eq!(s.g_nodes[v2].s_status[k], 12);
+    }
+
+    #[test]
+    #[should_panic(expected = "the solve of an inequality (0x45b7d0)")]
+    fn the_solve_stops_at_an_inequality_and_continues_with_a_non_linear_equation() {
+        let (mut s, _, [e4, _]) = linear_two_variables();
+        s.e_nodes[e4].equation.kind = EType::NON_LINEAR;
+        s.stop_at_equation_solve();
+        s.e_nodes[e4].equation.kind = EType::INEQUALITY;
+        s.stop_at_equation_solve();
+    }
+
+    #[test]
+    fn a_free_variable_with_no_equation_keeps_its_value() {
+        let mut s = system();
+        let v = s.add_free_variable(AppPtr::from_addr(2));
+        let _ = s.app.take_log();
+        s.re_evaluate(true, SolvingMode::StandardSolve);
+        let log = s.app.take_log();
+        assert!(log.iter().all(|l| !l.starts_with("variable_new")), "{log:?}");
+        assert_eq!(s.variable_value(v), 1.0);
+        assert_eq!(s.g_nodes[v].resolvable_type, 4);
+    }
+
+    /// A second solve with no change takes the incremental path of `prepare`, which the port does not have for the
+    /// equations. A `DCM_reset` before the solve (as COMSOL does) gives the full path again.
+    #[test]
+    #[should_panic(expected = "DCM2_e_node_list::toggle_status, 0x72f370")]
+    fn a_second_solve_with_no_change_stops_at_the_incremental_path() {
+        let (mut s, [v2, _], _) = linear_two_variables();
+        s.re_evaluate(true, SolvingMode::StandardSolve);
+        s.reset_manager(false, true);
+        s.re_evaluate(true, SolvingMode::StandardSolve);
+        assert_eq!(s.variable_value(v2), 6.0);
+        s.re_evaluate(true, SolvingMode::StandardSolve);
+    }
+
+    /// A free variable 2 in two linear equations 4 (v − 3 = 0) and 7 (v − 4 = 0): the variable has two active cf
+    /// nodes, thus it does not resolve, and the original makes rows for a numeric solve (0xac8e20).
+    #[test]
+    #[should_panic(expected = "B.2")]
+    fn a_variable_in_two_equations_stops_with_task_b2() {
+        let mut s = system();
+        s.app.equations.insert(4, (0, -3.0));
+        s.app.equations.insert(7, (0, -4.0));
+        let v = s.add_free_variable(AppPtr::from_addr(2));
+        let e4 = s.add_equation(AppPtr::from_addr(4)).expect("equation 4");
+        s.add_term(AppPtr::from_addr(5), e4, v);
+        let e7 = s.add_equation(AppPtr::from_addr(7)).expect("equation 7");
+        s.add_term(AppPtr::from_addr(8), e7, v);
+        s.re_evaluate(true, SolvingMode::StandardSolve);
+    }
+
+    #[test]
+    #[should_panic(expected = "the derivative of a non-linear term (0x2d4eb0)")]
+    fn the_s_index_of_a_non_linear_term_stops() {
+        let (mut s, [v2, _], [e4, _]) = linear_two_variables();
+        s.e_nodes[e4].equation.kind = EType::NON_LINEAR;
+        let _ = s.public_variable_s_index(v2);
+    }
+
+    #[test]
+    fn the_jiggle_moves_a_free_variable_and_not_a_fixed_one() {
+        let (mut s, [v2, _], _) = linear_two_variables();
+        let mut jiggler = Jiggler::new(10);
+        let before = s.public_variable(v2).value;
+        assert!(s.public_variable_jiggle(v2, &mut jiggler, 1.0, true));
+        assert_ne!(s.public_variable(v2).value, before);
+        s.g_nodes[v2].fixed = FixedState::FIXED;
+        assert!(!s.public_variable_jiggle(v2, &mut jiggler, 1.0, true));
+    }
+
+    #[test]
+    fn a_variable_gives_its_freedom_and_each_active_equation_counts_one() {
+        let mut s = system();
+        let v2 = s.add_free_variable(AppPtr::from_addr(2));
+        let e4 = s.add_equation(AppPtr::from_addr(4)).expect("equation 4");
+        let e7 = s.add_equation(AppPtr::from_addr(7)).expect("equation 7");
+        assert_eq!(s.add_term(AppPtr::from_addr(5), e4, v2), 1);
+        assert_eq!(s.public_variable_fixed_freedoms(v2), (1, 0));
+        let p = s.partition_of_e(e4);
+        assert_eq!(s.active_equation_count(p), 1);
+        // An e node with no term is active. A passive newest term makes the e node passive.
+        assert!(s.e_node_active(e7));
+        s.e_nodes[e4].terms[0].passive = true;
+        assert!(!s.e_node_active(e4));
+        assert_eq!(s.active_equation_count(p), 0);
+    }
+}

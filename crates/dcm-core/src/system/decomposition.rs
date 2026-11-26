@@ -650,10 +650,7 @@ impl<F: Application> System<F> {
     #[must_use]
     pub fn d_scale_invariant(&self, d: Id<DNode>) -> bool {
         let kind = self.d_nodes[d].kind;
-        let variable = self
-            .g_nodes
-            .iter()
-            .any(|(_, g)| g.variable.as_ref().is_some_and(|v| v.d_node == d));
+        let variable = self.dimension_has_variable(d);
         variable || !a_dimension(kind) || kind.0 == 73 || self.d_angle(d) || self.d_rows(d) == 0
     }
 
