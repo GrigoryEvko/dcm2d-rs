@@ -1034,6 +1034,60 @@ mod tests {
         assert_eq!(Vec2::new(t.tx, t.ty), e.point - Vec2::new(0.0, 3.0));
     }
 
+    /// The bond of a call of `DCM2_t_p_pa` in the second `re_evaluate` of `b3_point_ellipse_distance` (the value 0.5):
+    /// the state, the point p in bits, the slots 0 to 2 of the help parameter in bits, and +72.
+    fn bond_of_the_second_solve(state: i32, p: [u64; 2], slots: [u64; 3], reset_state: i32) -> BondData {
+        let mut d = data(ConstraintKind::DISTANCE, 0.5);
+        let mut end = ParameterEnd::new(false);
+        end.help.base = f64::from_bits(0x3FF2_8EAD_A516_302B);
+        for (k, bits) in slots.into_iter().enumerate() {
+            end.help.slots[k] = f64::from_bits(bits);
+        }
+        (end.help.reset_state, end.status) = (reset_state, 2);
+        d.parameters[1] = Some(end);
+        d.help_points = [false, true];
+        // `DCM2_r_p_pa` of the activate wrote the root 1 (the point is on the outer side).
+        d.set_root(1, true, 1);
+        let mut g = globals();
+        g.view.state = crate::model::view::ApplyState(state);
+        let [x, y] = p.map(f64::from_bits);
+        BondData::new(Some(point(x, y)), Some(ellipse()), Some(d), true, 0.5, None, g)
+    }
+
+    #[test]
+    fn t_p_pa_of_the_second_solve_gives_the_bits_of_the_original() {
+        // Measured with gdb in `b3_point_ellipse_distance` (the calls 3 and 4 of DCM2_t_p_pa, in the states 5 and 4).
+        // The inputs are the inputs of the port in the same calls, which give the measured results.
+        let cases = [
+            (
+                5,
+                [0xBFA1_6813_23A7_7274, 0x4008_56C0_36C8_1BAB],
+                [0xBFA4_90B1_C3A0_6100, 0x3FA4_90B1_C3A0_6100, 0xBFA4_5422_7A51_2220],
+                2,
+                0x3FF2_8C48_62FC_67EC,
+                (0x3FD4_F440_7FA8_1830, 0xBFD8_425B_39B3_6455),
+            ),
+            (
+                4,
+                [0xBFA1_E161_93BE_4FF0, 0x4008_52BF_41FB_8060],
+                [0xBFA4_90B1_C3A0_6100, 0x3FA4_90B1_C3A0_6100, 0xBFA4_DD5A_06D9_68E0],
+                0,
+                0x3FF2_8EAD_A516_302B,
+                (0x3FD4_ECF3_084A_1A6F, 0xBFD8_35BC_F4F2_C6E9),
+            ),
+        ];
+        for (state, p, slots, reset_state, parameter, translation) in cases {
+            let mut b = bond_of_the_second_solve(state, p, slots, reset_state);
+            assert_eq!(b.kept_root(), 1);
+            let mut t = Transform2d::IDENTITY;
+            assert_eq!(t_p_pa(&mut b, &mut t), TStatus::Exact);
+            assert_eq!((t.tx.to_bits(), t.ty.to_bits()), translation, "the state {state}");
+            let end = b.dimension.expect("dimension data").parameters[1].expect("an end");
+            let state = crate::model::view::ApplyState(state);
+            assert_eq!(end.help.parameter(state, true).to_bits(), parameter);
+        }
+    }
+
     #[test]
     fn t_p_pa_without_alignment_uses_the_sign_of_the_root_and_a_locked_end_keeps_its_parameter() {
         let mut b = bond(ConstraintKind::DISTANCE);
