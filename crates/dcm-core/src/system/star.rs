@@ -246,6 +246,83 @@ impl<F: Application> System<F> {
         self.set_n_constraints(d);
         self.initialise_d_node(d);
     }
+
+    /// `DCM2_d_node::satisfied(1, 0, 0)` (slot 107, 0x40f150) of a star d node of a midpoint (the types 47 and 48).
+    /// O(1).
+    ///
+    /// The equal derivative handler (+288) is null, and slot 122 (`is_a_minimum`) is the base. For the types 47 and
+    /// 48 the three geometries are slot 282 (`star_orig_gact`, 0x9cadf0), slot 283 (`star_orig_goth`, 0x9cae40), and
+    /// slot 281 (`star_third_node`, 0x9cae90): the g nodes of the first bonds of the three star d nodes. Then
+    /// [`geometries_midpoint`] with the linear resolution (manager globals +88). The result is the same for the three
+    /// star d nodes of one star.
+    ///
+    /// Before that, the original applies the identity transform to the geometry of the first end
+    /// (`DCM2_geometry::transform`, decompiled line 291). Interpretation: the identity does not change the value. The
+    /// reads of the roots (slot 11 of the data) and of slot 95 (`solved_value`) have no side effect.
+    ///
+    /// # Panics
+    ///
+    /// If `d` is not a star d node of a midpoint.
+    #[must_use]
+    pub fn midstar_satisfied(&self, d: Id<DNode>) -> bool {
+        assert!(
+            matches!(self.d_nodes[d].kind.0, 47 | 48),
+            "satisfied (0x40f150) of a star d node that is not of the types 47 and 48 comes with task B.4"
+        );
+        let star = self
+            .star_of_d(d)
+            .expect("a star d node has its star at its second bond");
+        let ends = self.g_nodes[star]
+            .star
+            .as_ref()
+            .expect("the star has its data")
+            .d_nodes
+            .map(|x| self.bonds[self.d_nodes[x.expect("the star has three d nodes")].bonds[0]].g_node);
+        let [a, b, c] = ends.map(|g| self.bond_geometry(g));
+        geometries_midpoint(
+            (a.kind, a.value),
+            (b.kind, b.value),
+            c.value,
+            self.globals.resolutions.linear,
+        )
+    }
+}
+
+/// `DCM2_geometries_midpoint(a, b, c, L)` (0x5c3410): `true` if the point `c` is at the midpoint of `a` and `b`. O(1).
+///
+/// The types (+24) of `a` and `b` must be equal. For two points: `2L > | |a − c| − |b − c| |`, the perpendicular
+/// bisector. For two lines: `L > |d(c, a) − d(c, b)|` with `DCM2_gm_distance_to_point`, the two angle bisectors. The
+/// other types give `false`. The compares are `comisd` with `seta`, thus a NaN gives `false`.
+///
+/// # Panics
+///
+/// If `c` is not a point.
+#[must_use]
+pub fn geometries_midpoint(
+    (kind_a, a): (GeometryKind, crate::model::geometry::GeometryValue),
+    (kind_b, b): (GeometryKind, crate::model::geometry::GeometryValue),
+    c: crate::model::geometry::GeometryValue,
+    linear: f64,
+) -> bool {
+    use super::partition::measures::distance_to_point;
+    use crate::model::geometry::GeometryValue;
+    if kind_a != kind_b {
+        return false;
+    }
+    let GeometryValue::Point { position: p } = c else {
+        panic!("the third geometry of DCM2_geometries_midpoint (0x5c3410) is a point");
+    };
+    match (a, b) {
+        (GeometryValue::Point { position: pa }, GeometryValue::Point { position: pb }) if kind_a.0 == 0 => {
+            let la = (pa - p).length();
+            linear + linear > (la - (pb - p).length()).abs()
+        }
+        (GeometryValue::Line { .. }, GeometryValue::Line { .. }) if kind_a.0 == 1 => {
+            let da = distance_to_point(p, a).expect("a line has a distance");
+            linear > (da - distance_to_point(p, b).expect("a line has a distance")).abs()
+        }
+        _ => false,
+    }
 }
 
 #[cfg(test)]
@@ -303,6 +380,76 @@ mod tests {
         let [h1, h2] = s.d_nodes[d].bonds;
         assert!(s.bonds[h1].passive && s.bonds[h2].passive);
         assert_eq!(s.star_of_d(d), None, "the midpoint is not a star d node");
+    }
+
+    #[test]
+    fn the_midpoint_test_takes_the_bisectors_of_two_points_and_of_two_lines() {
+        use crate::model::geometry::GeometryValue;
+        use d3u::geom::Vec2;
+        let point = |x, y| {
+            (
+                GeometryKind::POINT,
+                GeometryValue::Point {
+                    position: Vec2::new(x, y),
+                },
+            )
+        };
+        let line = |dx, dy| {
+            (
+                GeometryKind::LINE,
+                GeometryValue::Line {
+                    point: Vec2::ZERO,
+                    direction: Vec2::new(dx, dy),
+                },
+            )
+        };
+        let c = |x, y| GeometryValue::Point {
+            position: Vec2::new(x, y),
+        };
+        assert!(geometries_midpoint(
+            point(0.0, 0.0),
+            point(4.0, 0.0),
+            c(2.0, 5.0),
+            1.0e-8
+        ));
+        assert!(!geometries_midpoint(
+            point(0.0, 0.0),
+            point(4.0, 1.0),
+            c(1.0, 2.0),
+            1.0e-8
+        ));
+        assert!(geometries_midpoint(line(1.0, 0.0), line(0.0, 1.0), c(3.0, 3.0), 1.0e-8));
+        assert!(!geometries_midpoint(
+            line(1.0, 0.0),
+            line(0.6, 0.8),
+            c(2.0, 0.5),
+            1.0e-8
+        ));
+        assert!(!geometries_midpoint(
+            point(0.0, 0.0),
+            line(1.0, 0.0),
+            c(0.0, 0.0),
+            1.0e-8
+        ));
+    }
+
+    #[test]
+    fn the_star_d_nodes_of_the_scenario_are_not_satisfied() {
+        let (mut s, _, d) = midpoint();
+        s.prepare_midpoint_for_resolve(d, true);
+        let star = s.d_nodes[d].star.expect("the midpoint has its star");
+        let ds = s.g_nodes[star].star.as_ref().expect("the star has its data").d_nodes;
+        assert!(ds.iter().all(|x| !s.midstar_satisfied(x.expect("three star d nodes"))));
+    }
+
+    #[test]
+    fn the_balance_counts_the_three_star_d_nodes_and_the_row_of_the_centre() {
+        let (mut s, _, d) = midpoint();
+        let p = s.partition_of_d(d);
+        s.prepare_midpoint_for_resolve(d, true);
+        s.count_constraints(p);
+        let info = s.partitions[p].balance_info;
+        assert_eq!((info.constraints, info.rows), (3, 1));
     }
 
     #[test]

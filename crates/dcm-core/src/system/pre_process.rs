@@ -197,10 +197,11 @@ impl<F: Application> System<F> {
                 3 => not_in_slice("the result 3 (a lock) of passify_unusable_dimensions", 0x63_05b0, "L.3"),
                 4 if !a3 => continue,
                 // Slot 254 (`an_interp_d_node`, 0x2878c0) gives 0, thus slot 107 (`satisfied(1, 0, 0)`, 0x40f150)
-                // comes next (decompiled line 266). Its paths of the types 47 and 48 are not ported.
+                // comes next (decompiled line 266). A star d node that is not satisfied does not change.
+                4 if self.star_of_d(d).is_some() && !self.midstar_satisfied(d) => continue,
                 4 if self.star_of_d(d).is_some() => not_in_slice(
-                    "satisfied (slot 107) of a star d node in the case 4 of passify_unusable_dimensions",
-                    0x40_f150,
+                    "the satisfied star d node in the case 4 of passify_unusable_dimensions",
+                    0x63_05b0,
                     "B.4",
                 ),
                 4 => not_in_slice(
