@@ -178,6 +178,18 @@ impl PortApp {
         self.state.borrow_mut().entries.push(entry);
     }
 
+    /// Return the number of entries of the callback `name` in the log. A probe compares this number before and after
+    /// a step of a solve. O(n) in the entries.
+    #[must_use]
+    pub fn callback_count(&self, name: &str) -> usize {
+        self.state
+            .borrow()
+            .entries
+            .iter()
+            .filter(|entry| matches!(entry, Entry::Callback { name: n, .. } if n == name))
+            .count()
+    }
+
     /// Return the log value of an object of the port.
     fn number(&self, object: PortPointer) -> Value {
         self.state.borrow_mut().number(object)
