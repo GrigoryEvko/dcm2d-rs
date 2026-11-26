@@ -16,6 +16,7 @@ use d3u::geom::Vec2;
 use dcm_frustum::app::Application;
 
 use super::drag::Drag;
+use super::drag_radius::{DRAG_RADIUS, G_DRAG_VALUE, drag_radius_type, dragging_radius};
 use super::nodes::{FixedState, GNode};
 use super::{Partition, System};
 use crate::model::arena::Id;
@@ -172,15 +173,17 @@ impl<F: Application> System<F> {
     ///    `e_status` 3 becomes 1. `splines_and_conics_inter_eq_current` acts only on splines and conics.
     /// 4. `set_executing(command)` again, then the drag arrays. For each drag: the node, the type, the identity
     ///    transform, and the value 0. If the node is not fixed by a lock, the transform reads the matrix
-    ///    (`set_transform(m, A, E)`). A transform that is the identity to E and the linear accuracy gives the node the
-    ///    bit 0x100 of +488. With `e_status` 0, `init_drag` makes the drag data. The original keeps the arrays if the
-    ///    count of the drags does not change, and writes each entry again.
+    ///    (`set_transform(m, A, E)`), and a radius drag ([`dragging_radius`]) reads the value. A transform that is the
+    ///    identity to E and the linear accuracy gives the node the bit 0x100 of +488. With `e_status` 0, `init_drag`
+    ///    makes the drag data. The original keeps the arrays if the count of the drags does not change, and writes
+    ///    each entry again.
     /// 5. `replace_offsets`.
     ///
     /// # Panics
     ///
     /// For a partition that is not reset with `e_status` 2 (the drag after an undo with no reset), for a drag type
-    /// other than 0 and 1 (the radius, offset, and scale drags read the value), and for a dragged set (task K.5).
+    /// other than 0, 1, and 2 (the ellipse radius, offset, scale, and position drags, task K.5), and for a dragged
+    /// set (task B.5).
     pub fn prepare_drag(&mut self, p: Id<Partition>, drags: &[Drag], command: i32) -> Option<bool> {
         self.partitions[p].solved_statuses_set = false;
         let mut last = false;
@@ -228,7 +231,7 @@ impl<F: Application> System<F> {
             let g = drag.node;
             let kind = drag.transformation;
             assert!(
-                matches!(kind, DRAG_GENERAL | DRAG_TRANSLATION),
+                matches!(kind, DRAG_GENERAL | DRAG_TRANSLATION | DRAG_RADIUS),
                 "the drag type {kind} in prepare_drag (0x436530) comes with task K.5"
             );
             assert!(
@@ -236,8 +239,12 @@ impl<F: Application> System<F> {
                 "the drag of a set (n_fixed and fixed_gn in prepare_drag, 0x436530) comes with task B.5"
             );
             let mut t = Transform2d::IDENTITY;
+            let mut value = 0.0;
             if !self.fixing_by_lock(g) {
                 t.set_transform(Some(&drag.matrix), angular, epsilon, None, None, None);
+                if dragging_radius(kind) {
+                    value = drag.value;
+                }
             }
             if t.am_i_identity(epsilon, accuracy) {
                 self.g_nodes[g].flags |= G_DRAG_IDENTITY;
@@ -248,7 +255,7 @@ impl<F: Application> System<F> {
             arrays.nodes.push(g);
             arrays.types.push(kind);
             arrays.transforms.push(t);
-            arrays.values.push(0.0);
+            arrays.values.push(value);
         }
         self.partitions[p].drag_arrays = arrays;
         self.replace_offsets(p);
@@ -308,12 +315,12 @@ impl<F: Application> System<F> {
     /// (0x64eaf0) with the status `2 − byte +2592`. O(n) in the drags.
     ///
     /// The node gets the drag status. A translation drag (type 1) of a geometry with angular freedoms whose global
-    /// fixed state is 2 makes a translation-only line (`make_trans_only_line`).
+    /// fixed state is 2 makes a translation-only line (`make_trans_only_line`). The other types change nothing more.
     ///
     /// # Panics
     ///
-    /// For the translation drag of a line (`make_trans_only_line`, task K.5). `prepare_drag` permits only the types 0
-    /// and 1, and [`Self::general_drag`] gives `false` only for the type 1 of a geometry with angular freedoms.
+    /// For the translation drag of a line (`make_trans_only_line`, task K.5): [`Self::general_drag`] gives `false`
+    /// for the type 1 of a geometry with angular freedoms.
     pub fn prepare_drag_nodes(&mut self, p: Id<Partition>) {
         let status = 2 - i32::from(self.partitions[p].drag_a8);
         let arrays = &self.partitions[p].drag_arrays;
@@ -321,7 +328,7 @@ impl<F: Application> System<F> {
         for (g, kind) in pairs {
             self.set_drag_status(g, status);
             assert!(
-                self.general_drag(g, kind),
+                kind != DRAG_TRANSLATION || self.general_drag(g, kind),
                 "make_trans_only_line in DCM2_g_node::prepare_drag (0x432920) comes with task K.5"
             );
         }
@@ -344,14 +351,15 @@ impl<F: Application> System<F> {
     ///
     /// A node with a type bit of 0xA703800 does not change. A node that cannot move (slot 94, `unmovable`) gets the
     /// drag status 4. Else the status 3 and the switch on the drag type: for the types 0 and 1 with no angular freedom
-    /// (slot 83), [`Self::set_drag_position`]. For the type 0 with angular freedoms, [`Self::set_drag_rotate`]. The
-    /// temporary view mode 0 of the original changes the view only with the manager globals byte +19, which the mode 0
-    /// does not set.
+    /// (slot 83), [`Self::set_drag_position`]. For the type 0 with angular freedoms, [`Self::set_drag_rotate`]. For
+    /// the type 2, [`Self::set_drag_radius`] and the bit 0x800000 of +488. The temporary view mode 0 of the original
+    /// changes the view only with the manager globals byte +19, which the mode 0 does not set.
     ///
     /// # Panics
     ///
-    /// For a drag type other than 0 and 1, and for the type 1 with angular freedoms (`set_drag_translate`, 0x433e70,
-    /// task K.5). Also where [`Self::set_drag_position`] and [`Self::set_drag_rotate`] panic.
+    /// For a drag type other than 0, 1, and 2, and for the type 1 with angular freedoms (`set_drag_translate`,
+    /// 0x433e70, task K.5). Also where [`Self::set_drag_position`], [`Self::set_drag_rotate`], and
+    /// [`Self::set_drag_radius`] panic.
     pub fn apply_drag(&mut self, g: Id<GNode>, kind: i32) {
         if self.geometry(g).is_not_geometry() {
             return;
@@ -366,6 +374,10 @@ impl<F: Application> System<F> {
             DRAG_GENERAL | DRAG_TRANSLATION if !angular => self.set_drag_position(g, kind),
             DRAG_GENERAL => self.set_drag_rotate(g),
             DRAG_TRANSLATION => panic!("set_drag_translate (0x433e70) in apply_drag (0x433fe0) comes with task K.5"),
+            DRAG_RADIUS => {
+                self.set_drag_radius(g, kind);
+                self.g_nodes[g].flags |= G_DRAG_VALUE;
+            }
             _ => panic!("the drag type {kind} in apply_drag (0x433fe0) comes with task K.5"),
         }
     }
@@ -429,8 +441,9 @@ impl<F: Application> System<F> {
     ///
     /// A node with the drag status 4 gives 0. Else the switch on the geometry type: a point gets
     /// `unfix_point_position`. A line with a drag type other than 1 and 9 gets `unfix_line_rotate`. A circle (the
-    /// types 2 and 12) with a drag type other than 2 and 8 gets [`Self::unfix_circle_position`] with `last`. Slot 92
-    /// (`update_unmovable_status`) at the end changes nothing for a node of a partition list.
+    /// types 2 and 12) with the drag type 2 gets [`Self::unfix_radius_freedom`], and with a drag type other than 2 and
+    /// 8 [`Self::unfix_circle_position`] with `last`. Slot 92 (`update_unmovable_status`) at the end changes nothing
+    /// for a node of a partition list.
     ///
     /// # Panics
     ///
@@ -442,7 +455,8 @@ impl<F: Application> System<F> {
         match (self.geometry(g).kind.0, kind) {
             (0, _) => self.unfix_point_position(g),
             (1, k) if k != DRAG_TRANSLATION && k != 9 => self.unfix_line_rotate(g, unknown),
-            (2 | 12, k) if k != 2 && k != 8 => self.unfix_circle_position(g, last, unknown),
+            (2 | 12, DRAG_RADIUS) => self.unfix_radius_freedom(g, kind, last, unknown),
+            (2 | 12, k) if k != 8 => self.unfix_circle_position(g, last, unknown),
             (geometry_kind, _) => panic!(
                 "unfix_drag_freedom (0xb41f00) of the geometry type {geometry_kind} with the drag type {kind} comes \
                  with task K.5"
@@ -604,19 +618,22 @@ impl<F: Application> System<F> {
         }
     }
 
-    /// `DCM2_g_node::reset_drag_status(type)` (0x4314c0) for a node with no split child and no radius drag: the
-    /// status 5. `drag_radius` gives null for a point and a line. O(1).
+    /// `DCM2_g_node::reset_drag_status(type)` (0x4314c0) for a node with no split child: the status 5. Then the r node
+    /// of `drag_radius(drag_radius_type(type))`: with no r node, or with an r node whose radius bond is on the node
+    /// itself, the function stops. O(b), as [`Self::drag_radius`].
     ///
     /// # Panics
     ///
-    /// For a circle or an ellipse with a radius drag (task K.5).
+    /// For an r node whose radius bond is on a different node: the loop of the original on that node comes with task
+    /// K.5. Also where [`Self::drag_radius`] panics.
     pub fn reset_drag_status(&mut self, g: Id<GNode>, kind: i32) {
         self.set_drag_status(g, DRAG_RESET);
-        let geometry_kind = self.geometry(g).kind.0;
-        assert!(
-            matches!(geometry_kind, 0 | 1) || !matches!(kind, 3 | 4 | 8),
-            "drag_radius (0x42f820) in reset_drag_status (0x4314c0) comes with task K.5"
-        );
+        if let Some(r) = self.drag_radius(g, drag_radius_type(kind)) {
+            assert!(
+                self.radius_bonds[self.r_nodes[r].bond].g_node == g,
+                "the loop of reset_drag_status (0x4314c0) on a different node comes with task K.5"
+            );
+        }
     }
 }
 

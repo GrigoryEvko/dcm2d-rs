@@ -597,6 +597,10 @@ pub struct RNode {
     pub walk: bool,
     /// The two stored internal statuses (+84, +88), as for [`DNode::stored_status`]
     pub stored_status: [i32; 2],
+    /// Bit 1 of the dword +248: `DCM2_r_node::drag_construction` (slot 88). `set_drag_radius` (0x4329a0) sets it on
+    /// the r node of a radius drag, and `DCM2_r_node::initialise` (0x943780) clears the dword. `DCM2_r_node::satisfied`
+    /// (0x93fc50) reads it.
+    pub drag_construction: bool,
 }
 
 impl RNode {

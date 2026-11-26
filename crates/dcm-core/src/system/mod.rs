@@ -23,6 +23,7 @@ pub mod drag_circle;
 pub mod drag_compute;
 pub mod drag_partner;
 pub mod drag_plan;
+pub mod drag_radius;
 pub mod dynamic_root;
 pub mod e_node;
 pub mod edit;
@@ -279,6 +280,10 @@ pub struct Partition {
     /// `e_node_list` (+184). The original makes the list in the constructor. The port makes it at the first `add_e`
     /// of the partition, thus `None` is an empty list.
     pub equations: Option<Id<NodeList<e_node::ENode>>>,
+    /// The system radius list (+152): the r nodes that `set_drag_radius` (0x4329a0) makes for a radius drag.
+    /// `clean_up_nodes` (0x640850) erases them. The original makes the list in the constructor. The port makes it at
+    /// the first radius drag of the partition, thus `None` is an empty list.
+    pub system_radii: Option<Id<NodeList<RNode>>>,
 }
 
 /// The counters of the specified alignments in the global data of a partition (`DCM2_global_data`, partition +2400).
@@ -344,6 +349,7 @@ impl Partition {
             balance_counts: [0; 2],
             balance_info: balance::BalanceInfo::default(),
             equations: None,
+            system_radii: None,
         }
     }
 }
