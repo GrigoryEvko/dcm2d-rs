@@ -1126,4 +1126,166 @@ mod tests {
         assert_eq!(r_2d(&mut b, &mut a, false, None), 1);
         assert_eq!(r_2d(&mut a, &mut b, true, None), 0);
     }
+
+    #[test]
+    fn r_pp_ll_compares_the_two_positions_along_the_first_line() {
+        let a = bond(
+            point(0.0, 0.0),
+            line((0.0, 3.0), (1.0, 0.0)),
+            ConstraintKind::DISTANCE,
+            1.0,
+        );
+        let b = bond(
+            point(1.0, 0.0),
+            line((3.0, 0.0), (0.0, 1.0)),
+            ConstraintKind::DISTANCE,
+            1.0,
+        );
+        // ((0, 0) − (1, 0)) · (1, 0) = −1: the root 2.
+        assert_eq!(r_pp_ll(&a, &b), 2);
+        assert_eq!(r_pp_ll(&b, &a), 1);
+        assert_eq!(r_pp_ll_translate(&a, &b), 0);
+    }
+
+    #[test]
+    fn the_roots_3_and_4_of_r_pp_pl_translate() {
+        let l = line((0.0, 5.0), (1.0, 0.0));
+        // p − f is normal to the line: v = 0, thus L > |v| and the root 3.
+        let mut p = bond(point(0.0, 1.0), point(0.0, 0.0), ConstraintKind::DISTANCE, 1.0);
+        let mut b = bond(point(0.0, 1.0), l, ConstraintKind::DISTANCE, 1.0);
+        assert_eq!(r_pp_pl_translate(&mut p, &mut b), 3);
+        // A small negative v gives 4.
+        let mut p = bond(point(-1.0e-9, 1.0), point(0.0, 0.0), ConstraintKind::DISTANCE, 1.0);
+        assert_eq!(r_pp_pl_translate(&mut p, &mut b), 4);
+        // A large v gives 1 or 2.
+        let mut p = bond(point(-1.0, 1.0), point(0.0, 0.0), ConstraintKind::DISTANCE, 1.0);
+        assert_eq!(r_pp_pl_translate(&mut p, &mut b), 2);
+    }
+
+    #[test]
+    fn the_bits_2_3_and_4_of_r_pp_pp_translate() {
+        let p = point(0.0, 5.0);
+        // The two base vectors (0, 5) and (0, 4) are parallel: b3 = 8.
+        let mut a = bond(p, point(0.0, 0.0), ConstraintKind::DISTANCE, 5.0);
+        let b = bond(p, point(0.0, 1.0), ConstraintKind::DISTANCE, 4.0);
+        assert_eq!(r_pp_pp_translate(&a, &b), 9);
+        // A third end along (0, −1): (fA − fB) · d3 = 1 > A, thus b2 = 4.
+        a.third = Some(line((0.0, 0.0), (0.0, -1.0)));
+        assert_eq!(r_pp_pp_translate(&a, &b), 13);
+        a.third = Some(line((0.0, 0.0), (0.0, 1.0)));
+        assert_eq!(r_pp_pp_translate(&a, &b), 9);
+        // Two partners nearer than L with a third end: b4 = 16.
+        let b = bond(p, point(0.0, 0.0), ConstraintKind::DISTANCE, 5.0);
+        assert_eq!(r_pp_pp_translate(&a, &b), 25);
+    }
+
+    #[test]
+    fn t_pp_pl_translate_takes_the_shorter_move_with_bit_1() {
+        // The distance 5 from (0, 0) and the distance 0 from y = 3: the points (4, 3) and (−4, 3). The inputs
+        // give exact sums: the code moves the point of the line by the offset of the two positions.
+        let start = Vec2::new(-3.75, 2.75);
+        let p = point(start.x, start.y);
+        let a = bond(p, point(0.0, 0.0), ConstraintKind::DISTANCE, 5.0);
+        let mut b = bond(p, line((0.0, 3.0), (1.0, 0.0)), ConstraintKind::DISTANCE, 0.0);
+        b.set_root(1);
+        // Bit 1 clear: the chirality bit 0 gives +h.
+        let mut t = Transform2d::IDENTITY;
+        assert_eq!(t_pp_pl_translate(&a, &b, 1, &mut t), TStatus::Exact);
+        assert_eq!(t.translation(), Vec2::new(4.0, 3.0) - start);
+        // Bit 1 set: the shorter move.
+        let mut t = Transform2d::IDENTITY;
+        assert_eq!(t_pp_pl_translate(&a, &b, 3, &mut t), TStatus::Exact);
+        assert_eq!(t.translation(), Vec2::new(-4.0, 3.0) - start);
+    }
+
+    #[test]
+    fn t_pp_ll_translate_moves_the_point_to_the_two_lines() {
+        let p = point(2.0, 3.0);
+        let mut a = bond(p, line((0.0, 0.0), (1.0, 0.0)), ConstraintKind::DISTANCE, 1.0);
+        let mut b = bond(p, line((0.0, 0.0), (0.0, 1.0)), ConstraintKind::DISTANCE, 1.0);
+        super::super::r_p_l(&mut a, None);
+        super::super::r_p_l(&mut b, None);
+        let mut t = Transform2d::IDENTITY;
+        assert_eq!(t_2d_translate(&a, &b, 1, &mut t), TStatus::Exact);
+        assert_eq!(t.apply(Vec2::new(2.0, 3.0)), Vec2::new(1.0, 1.0));
+        // The other form gives the same point.
+        let mut u = Transform2d::IDENTITY;
+        t_2d(&a, &b, 1, &mut u, false, None);
+        assert_eq!(u.apply(Vec2::new(2.0, 3.0)), Vec2::new(1.0, 1.0));
+    }
+
+    #[test]
+    fn t_2d_translate_of_two_point_distances() {
+        let p = point(0.0, 1.0);
+        let a = bond(p, point(-3.0, -3.0), ConstraintKind::DISTANCE, 5.0);
+        let b = bond(p, point(3.0, -3.0), ConstraintKind::DISTANCE, 5.0);
+        let mut t = Transform2d::IDENTITY;
+        assert_eq!(t_2d_translate(&a, &b, 1, &mut t), TStatus::Exact);
+        assert_eq!(t.apply(Vec2::new(0.0, 1.0)), Vec2::new(0.0, 1.0));
+        // Two lines (index 21) are not ported in the translation-only form.
+        let l = line((0.0, 1.0), (1.0, 0.0));
+        let a = bond(l, line((0.0, 0.0), (1.0, 0.0)), ConstraintKind::DISTANCE, 1.0);
+        let b = bond(l, line((0.0, 0.0), (0.0, 1.0)), ConstraintKind::DISTANCE, 1.0);
+        let result = std::panic::catch_unwind(|| {
+            let mut t = Transform2d::IDENTITY;
+            t_2d_translate(&a, &b, 1, &mut t)
+        });
+        assert!(result.is_err());
+    }
+
+    #[test]
+    fn t_l_l_d_uses_the_order_byte() {
+        let mut b = bond(
+            line((0.0, 0.0), (1.0, 0.0)),
+            line((0.0, 3.0), (1.0, 0.0)),
+            ConstraintKind::DISTANCE,
+            1.0,
+        );
+        b.set_root(1);
+        let mut t = Transform2d::IDENTITY;
+        assert_eq!(t_l_l_d(&b, &mut t), TStatus::Exact);
+        assert_eq!(t.translation(), Vec2::new(0.0, 4.0));
+        b.order = false;
+        let mut t = Transform2d::IDENTITY;
+        t_l_l_d(&b, &mut t);
+        assert_eq!(t.translation(), Vec2::new(0.0, 2.0));
+        // Lines that are not parallel fail.
+        let b = bond(
+            line((0.0, 0.0), (1.0, 0.0)),
+            line((0.0, 3.0), (0.0, 1.0)),
+            ConstraintKind::DISTANCE,
+            1.0,
+        );
+        let mut t = Transform2d::IDENTITY;
+        assert_eq!(t_l_l_d(&b, &mut t), TStatus::Failed);
+    }
+
+    #[test]
+    fn the_nan_branches_follow_the_machine_code() {
+        // t_pp_pp_translate: a NaN distance of the partners takes the normal path (jbe) and the h branch (jbe).
+        let p = point(0.0, 1.0);
+        let a = bond(p, point(f64::NAN, 0.0), ConstraintKind::DISTANCE, 1.0);
+        let b = bond(p, point(3.0, 0.0), ConstraintKind::DISTANCE, 1.0);
+        let mut t = Transform2d::IDENTITY;
+        assert_eq!(t_pp_pp_translate(&a, &b, 1, &mut t, None), TStatus::Exact);
+        assert!(t.tx.is_nan());
+        // t_ll_pp_translate: a NaN gap of two parallel lines fails (jbe).
+        let l = line((0.0, 1.0), (1.0, 0.0));
+        let a = bond(l, point(0.0, 0.0), ConstraintKind::DISTANCE, f64::NAN);
+        let b = bond(l, point(4.0, 0.0), ConstraintKind::DISTANCE, 1.0);
+        let mut t = Transform2d::IDENTITY;
+        assert_eq!(t_ll_pp_translate(&a, &b, &mut t), TStatus::Failed);
+        // t_ll_pp: a NaN distance of the partners takes the normal path (jbe), not DCM2_t_l_p.
+        let a = bond(l, point(f64::NAN, 0.0), ConstraintKind::DISTANCE, 1.0);
+        let b = bond(l, point(4.0, 0.0), ConstraintKind::DISTANCE, 1.0);
+        let mut t = Transform2d::IDENTITY;
+        assert_eq!(t_ll_pp(&a, &b, 1, &mut t), TStatus::Resolution);
+        assert!(t.c.is_nan());
+        // t_pp_pl_translate: a NaN error gives the status 2 (cmovbe).
+        let p = point(1.0, 1.0);
+        let a = bond(p, point(0.0, 0.0), ConstraintKind::DISTANCE, f64::NAN);
+        let b = bond(p, line((0.0, 3.0), (1.0, 0.0)), ConstraintKind::DISTANCE, 1.0);
+        let mut t = Transform2d::IDENTITY;
+        assert_eq!(t_pp_pl_translate(&a, &b, 1, &mut t), TStatus::Exact);
+    }
 }

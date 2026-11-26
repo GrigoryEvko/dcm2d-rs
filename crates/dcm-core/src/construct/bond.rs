@@ -1082,4 +1082,82 @@ pub(crate) mod tests {
         );
         assert_eq!(b.gm_value(), Vec2::new(1.0, 1.0));
     }
+
+    #[test]
+    fn swapped_exchanges_the_two_geometries() {
+        let d = data(ConstraintKind::DISTANCE, 2.0);
+        let h = [HalfSpace::Right, HalfSpace::Left];
+        let mut b = BondData::with_half_spaces(
+            Some(point(1.0, 2.0)),
+            Some(line((0.0, 0.0), (1.0, 0.0))),
+            Some(d),
+            true,
+            h,
+            2.0,
+            globals(),
+        );
+        b.local_root = 2;
+        b.n_constraints = 3;
+        b.to_centre = false;
+        b.effective_value = 5.0;
+        b.alignment = true;
+        let s = b.swapped();
+        assert_eq!((s.moving, s.fixed), (b.fixed, b.moving));
+        assert_eq!(
+            (s.moving_kind, s.moving_alias),
+            (GeometryKind::LINE, GeometryKind::LINE)
+        );
+        assert_eq!(
+            (s.gm_value(), s.gm_value_f()),
+            (Vec2::new(0.0, 0.0), Vec2::new(1.0, 2.0))
+        );
+        assert_eq!(s.half_spaces, [HalfSpace::Left, HalfSpace::Right]);
+        assert!(!s.order && s.alignment);
+        assert_eq!(
+            (s.kind, s.value, s.local_root, s.dimension),
+            (b.kind, 2.0, 2, b.dimension)
+        );
+        // These fields get the values of the constructor, not of the bond.
+        assert_eq!((s.n_constraints, s.to_centre, s.effective_value), (1, true, 0.0));
+        // With no partner, the stored values of the partner and its type and alias move.
+        let mut bare = BondData::new(Some(point(1.0, 2.0)), None, None, true, 0.0, None, globals());
+        bare.stored_value_f = Vec2::new(7.0, 8.0);
+        bare.fixed_kind = GeometryKind::LINEAR_PATTERN;
+        bare.fixed_alias = GeometryKind::LINEAR_PATTERN;
+        let s = bare.swapped();
+        assert_eq!((s.moving, s.gm_value()), (None, Vec2::new(7.0, 8.0)));
+        assert_eq!(s.moving_kind, GeometryKind::LINEAR_PATTERN);
+    }
+
+    #[test]
+    fn side_value_follows_the_alignment_or_the_root() {
+        let mut d = data(ConstraintKind::DISTANCE, -3.0);
+        let mut b = BondData::new(
+            Some(point(0.0, 0.0)),
+            Some(point(1.0, 0.0)),
+            Some(d),
+            true,
+            -3.0,
+            None,
+            globals(),
+        );
+        b.set_root(1);
+        assert_eq!(b.side_value(), -3.0);
+        b.set_root(2);
+        assert_eq!(b.side_value(), 3.0);
+        d.flags |= flags::ALIGNMENT_SPECIFIED;
+        let mut b = BondData::new(
+            Some(point(0.0, 0.0)),
+            Some(point(1.0, 0.0)),
+            Some(d),
+            true,
+            -3.0,
+            None,
+            globals(),
+        );
+        assert_eq!(b.side_value(), 3.0);
+        b.alignment = true;
+        assert_eq!(b.side_value(), -3.0);
+        assert!(!b.alignment_locked());
+    }
 }

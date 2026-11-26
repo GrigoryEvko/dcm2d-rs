@@ -610,4 +610,42 @@ mod tests {
         b.dimension = None;
         assert_eq!(r_p_p(&mut b), 0);
     }
+
+    #[test]
+    fn inexact_inputs_keep_the_order_of_the_original() {
+        let (pm, pf, v) = (Vec2::new(0.1, 0.2), Vec2::new(0.7, 0.3), 0.3);
+        // t_p_p: w = pf − pm, u = (−w) / |w|, and the translation w + k·u.
+        let b = bond(point(pm.x, pm.y), point(pf.x, pf.y), ConstraintKind::DISTANCE, v);
+        let mut t = Transform2d::IDENTITY;
+        t_p_p(&b, &mut t);
+        let w = Vec2::new(pf.x - pm.x, pf.y - pm.y);
+        let d = w.length();
+        let u = Vec2::new(-w.x / d, -w.y / d);
+        assert_eq!(t.translation(), Vec2::new(w.x + u.x * v, w.y + u.y * v));
+        // t_p_l: c = (pf − pm) × d and the translation (c + v)·n, with n = (d.y, −d.x) of the line.
+        let dl = Vec2::new(0.6, 0.8);
+        let mut b = bond(
+            point(pm.x, pm.y),
+            line((pf.x, pf.y), (dl.x, dl.y)),
+            ConstraintKind::DISTANCE,
+            v,
+        );
+        b.set_root(1);
+        let mut t = Transform2d::IDENTITY;
+        t_p_l(&b, &mut t);
+        let n = dl.normalised();
+        let c = (w.x * n.y) - (w.y * n.x);
+        assert_eq!(t.translation(), Vec2::new((c + v) * n.y, (c + v) * -n.x));
+        // t_l_p: the translation (c − v)·n, with the direction of the line that moves.
+        let mut b = bond(
+            line((pm.x, pm.y), (dl.x, dl.y)),
+            point(pf.x, pf.y),
+            ConstraintKind::DISTANCE,
+            v,
+        );
+        b.set_root(1);
+        let mut t = Transform2d::IDENTITY;
+        t_l_p(&b, &mut t);
+        assert_eq!(t.translation(), Vec2::new((c - v) * n.y, (c - v) * -n.x));
+    }
 }
