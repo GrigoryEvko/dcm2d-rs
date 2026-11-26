@@ -1,4 +1,4 @@
-//! A stub for each of the 27 methods of the 50 COMSOL imports that the core does not support. A stub writes the name of
+//! A stub for each of the 21 methods of the 50 COMSOL imports that the core does not support. A stub writes the name of
 //! its method to the standard error stream and stops the process. Thus no stub can give an incorrect result.
 //!
 //! The C wrapper of each of these methods is a stub of `dcm-capi` too. A test of this module makes sure of that fact.
@@ -49,9 +49,6 @@ stubs! {
     add_dp = "_ZN16dimension_system5add_dEPvP6p_nodeS2_",
         "dimension_system::add_d(void *, p_node *, p_node *)", "DCM_add_dp":
         fn(app_ptr: *mut c_void, pn1: *mut ffi::p_node, pn2: *mut ffi::p_node) -> *mut ffi::d_node;
-    /// `dimension_system::add_e(void *)` (0x3a0540).
-    add_e = "_ZN16dimension_system5add_eEPv", "dimension_system::add_e(void *)", "DCM_add_e":
-        fn(app_ptr: *mut c_void) -> *mut ffi::e_node;
     /// `dimension_system::add_g_to_e(void *, e_node *, g_node *)` (0x3a0e30).
     add_g_to_e = "_ZN16dimension_system10add_g_to_eEPvP6e_nodeP6g_node",
         "dimension_system::add_g_to_e(void *, e_node *, g_node *)", "DCM_add_g_to_e":
@@ -80,15 +77,6 @@ stubs! {
     add_relative_transform = "_ZN16dimension_system22add_relative_transformEPv",
         "dimension_system::add_relative_transform(void *)", "DCM_add_relative_transform":
         fn(app_ptr: *mut c_void) -> *mut ffi::g_node;
-    /// `dimension_system::add_v(void *)` (0x3a0020).
-    add_v = "_ZN16dimension_system5add_vEPv", "dimension_system::add_v(void *)", "DCM_add_v":
-        fn(app_ptr: *mut c_void) -> *mut ffi::v_node;
-    /// `dimension_system::add_v(void *, d_node *)` (0x3a01c0).
-    add_vd = "_ZN16dimension_system5add_vEPvP6d_node", "dimension_system::add_v(void *, d_node *)", "DCM_add_vd":
-        fn(app_ptr: *mut c_void, dn: *mut ffi::d_node) -> *mut ffi::v_node;
-    /// `dimension_system::add_v(void *, r_node *)` (0x3a0380).
-    add_vr = "_ZN16dimension_system5add_vEPvP6r_node", "dimension_system::add_v(void *, r_node *)", "DCM_add_vr":
-        fn(app_ptr: *mut c_void, rn: *mut ffi::r_node) -> *mut ffi::v_node;
     /// `dimension_system::erase(e_node *)` (0x3a25b0).
     erase_e = "_ZN16dimension_system5eraseEP6e_node", "dimension_system::erase(e_node *)", "DCM_erase_e":
         fn(en: *mut ffi::e_node);
@@ -109,14 +97,6 @@ stubs! {
     help_parameters = "_ZN16dimension_system15help_parametersEP6d_nodePd",
         "dimension_system::help_parameters(d_node *, double *)", "DCM_help_parameters":
         fn(dn: *mut ffi::d_node, values: *mut f64) -> c_int;
-    /// `dimension_system::parameter_node(void *, g_node *, d_node *)` (0x3a5ba0).
-    parameter_node = "_ZN16dimension_system14parameter_nodeEPvP6g_nodeP6d_node",
-        "dimension_system::parameter_node(void *, g_node *, d_node *)", "DCM_parameter_node":
-        fn(app_ptr: *mut c_void, gn: *mut ffi::g_node, dn: *mut ffi::d_node) -> *mut ffi::p_node;
-    /// `dimension_system::parameter_node(void *, d_node *, DCM_constraint_end)` (0x3a5db0).
-    parameter_node_at_end = "_ZN16dimension_system14parameter_nodeEPvP6d_node18DCM_constraint_end",
-        "dimension_system::parameter_node(void *, d_node *, DCM_constraint_end)", "DCM_parameter_node_at_end":
-        fn(app_ptr: *mut c_void, dn: *mut ffi::d_node, constraint_end: ffi::DCM_constraint_end) -> *mut ffi::p_node;
     /// `dimension_system::replace_spline(g_node *, DCM_bs_data *)` (0x39d950).
     replace_spline = "_ZN16dimension_system14replace_splineEP6g_nodeP11DCM_bs_data",
         "dimension_system::replace_spline(g_node *, DCM_bs_data *)", "DCM_replace_spline":
@@ -169,10 +149,10 @@ mod tests {
 
     /// Each stub has its own symbol, and the count agrees with the module documentation.
     #[test]
-    fn twenty_seven_different_symbols() {
+    fn twenty_one_different_symbols() {
         let mut symbols: Vec<&str> = STUBS.iter().map(|stub| stub.symbol).collect();
         symbols.sort_unstable();
         symbols.dedup();
-        assert_eq!(symbols.len(), 27);
+        assert_eq!(symbols.len(), 21);
     }
 }
