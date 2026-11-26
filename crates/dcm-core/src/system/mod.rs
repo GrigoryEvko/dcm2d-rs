@@ -24,6 +24,7 @@ pub mod drag_plan;
 pub mod dynamic_root;
 pub mod edit;
 pub mod equal_distance;
+pub mod equations;
 pub mod erase;
 pub mod failure;
 pub mod g2;
