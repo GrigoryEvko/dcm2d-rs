@@ -540,6 +540,26 @@ mod tests {
     }
 
     #[test]
+    fn the_reset_of_the_partition_resets_the_d_nodes_of_the_system_dimension_list() {
+        use crate::model::view::ApplyState;
+        let (mut s, d) = system_with_distance();
+        let p = s.partition_of(s.bonds[s.d_nodes[d].bonds[0]].g_node);
+        let list = s.partitions[p].system_dimensions;
+        crate::model::list::move_to_list(&mut s.d_nodes, &mut s.d_lists, d, Some(list), None);
+        s.globals.apply_state = ApplyState(4);
+        let e = s.d_nodes[d].data.parameters[1].as_mut().expect("an end");
+        e.help.set_value(ApplyState(4), 1.25);
+        e.help.undo_for_dynamic = false;
+        let slot_0 = e.help.slots[0];
+        let k = crate::system::edit::status_slot(4);
+        s.d_nodes[d].s_status[k] = 3;
+        s.reset_for_compute(p, false);
+        let end = s.d_nodes[d].data.parameters[1].expect("an end");
+        assert_eq!((end.help.slots[1], end.help.reset_state), (-slot_0, 0));
+        assert_eq!(s.d_nodes[d].s_status[k], 11);
+    }
+
+    #[test]
     #[should_panic(expected = "DCM2_dim_end::reset_locked_help (0x389b40)")]
     fn the_reset_of_a_locked_help_parameter_stops() {
         let (mut s, d) = system_with_distance();
