@@ -606,7 +606,7 @@ mod tests {
 
     #[test]
     fn the_steps_of_the_loop() {
-        let (s, mut sub) = resolved();
+        let (mut s, mut sub) = resolved();
         let main = s.main;
         let _ = s.process_for_compute(main, &mut sub, false, false, false);
         let mut nr = s.newton_build(&mut sub);
@@ -649,7 +649,7 @@ mod tests {
 
     #[test]
     fn the_largest_dimension_value_of_the_rows() {
-        let (s, mut sub) = resolved();
+        let (mut s, mut sub) = resolved();
         let main = s.main;
         let _ = s.process_for_compute(main, &mut sub, false, false, false);
         let largest = sub

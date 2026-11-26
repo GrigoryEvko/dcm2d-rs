@@ -197,9 +197,10 @@ impl<F: Application> System<F> {
             if row.n_active_rows() == 0 {
                 continue;
             }
-            match row.d {
-                VNode::D(_) => self.write_derivative(s, row, j, limits),
-                VNode::R(n) => self.write_radius_derivative(s, row, n, j),
+            match (row.d, &row.pp_on_l) {
+                (VNode::D(_), Some(pp)) => self.pp_on_l_write_derivative(s, row, pp, j, limits),
+                (VNode::D(_), None) => self.write_derivative(s, row, j, limits),
+                (VNode::R(n), _) => self.write_radius_derivative(s, row, n, j),
             }
         }
         self.write_nl_derivatives(s, j);
@@ -242,7 +243,7 @@ impl<F: Application> System<F> {
 
     /// The record of a g node in a subdiagram: `numeric_geom` (0xab3640) and `use_numericg` (0xab0670) read the
     /// record at +296 of the g node. A record with children (+60) is not in the slice. O(n).
-    fn numeric_record(s: &Subdiagram, g: Id<GNode>) -> Option<&NumericG> {
+    pub(super) fn numeric_record(s: &Subdiagram, g: Id<GNode>) -> Option<&NumericG> {
         s.g.iter().chain(&s.fixed).find(|r| r.node == g)
     }
 
@@ -376,7 +377,7 @@ impl<F: Application> System<F> {
     /// of the derivative is more than the angular resolution and the limit j is more than the step limit of c, the
     /// limit j becomes the step limit of c. The node has no offset base (slot 96), thus the derivative of c is at
     /// the index c.
-    fn write_derivative_terms(
+    pub(super) fn write_derivative_terms(
         &self,
         r: &NumericG,
         row: usize,

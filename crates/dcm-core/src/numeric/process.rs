@@ -71,6 +71,8 @@ pub struct MatrixRow {
     pub d: VNode,
     /// The row number of each row (+56, the count at +64). −1 for a row that is not active.
     pub numbers: Vec<i32>,
+    /// The fields of a `DCM2_pp_on_l_row` (vtable 0xdeab20), or `None` for the other classes
+    pub pp_on_l: Option<super::pp_on_l::PpOnL>,
 }
 
 impl MatrixRow {
@@ -95,6 +97,7 @@ impl MatrixRow {
             v: index,
             d: v.node,
             numbers,
+            pp_on_l: None,
         }
     }
 
@@ -303,7 +306,7 @@ impl<F: Application> System<F> {
     /// a different record (`find_dof`), the last commands 4 and 7, a dimension with the bit 4 of +296, a scale row, and
     /// the panics of the steps.
     pub fn process_for_compute(
-        &self,
+        &mut self,
         p: Id<Partition>,
         s: &mut Subdiagram,
         limited: bool,
@@ -768,10 +771,13 @@ impl<F: Application> System<F> {
     /// With `compute`, the rows are those of `process_for_compute` (0xac8e20): [`Self::d_node_compute_row`] makes
     /// each row.
     ///
+    /// A distance that [`Self::pp_on_l_candidate`] accepts goes to [`Self::pp_on_l_row`], which can make the row a
+    /// `DCM2_pp_on_l_row` and write the root of the d node.
+    ///
     /// # Panics
     ///
     /// For a scale factor row, and for the panics of the row tests.
-    fn make_rows(&self, s: &mut Subdiagram, compute: bool) {
+    fn make_rows(&mut self, s: &mut Subdiagram, compute: bool) {
         s.rows.clear();
         for j in 0..s.v.len() {
             if !required(&s.v[j]) {
@@ -793,8 +799,14 @@ impl<F: Application> System<F> {
                 VNode::D(d) => self.d_node_diag_row(s, d),
             };
             let Some(k) = k else { continue };
+            // Case 0 of `d_node_row` (0xab1720): `pp_on_l_row` (0x85e260) before the row.
+            let pp_on_l = match s.v[j].node {
+                VNode::D(d) if self.pp_on_l_candidate(d) => self.pp_on_l_row(s, j),
+                _ => None,
+            };
             s.v[j].set_nrows(k);
-            let row = MatrixRow::of_record(j, &s.v[j], s.m);
+            let mut row = MatrixRow::of_record(j, &s.v[j], s.m);
+            row.pp_on_l = pp_on_l;
             s.m += row.n_active_rows();
             s.rows.push(row);
         }
@@ -878,8 +890,10 @@ impl<F: Application> System<F> {
     ///
     /// If slot 976 (`is_a_minimum`) gives `true` and the d node has a row list, the row is a `DCM2_dimension_row`
     /// with `n_constraints` rows (decompiled lines 110 to 128), thus the count is the same. Else the bit 4 of +296 is
-    /// clear. A distance (case 0) goes to
-    /// `pp_on_l_row` or to the internal equal distance test, and the two give no row. A tangent (case 7) without
+    /// clear. A distance (case 0) of two points with one constraint goes to `pp_on_l_row` (0x85e260): with a common
+    /// line, the row is a `DCM2_pp_on_l_row` with one row, which `make_rows` makes with
+    /// [`Self::pp_on_l_row`]. Else, and for the other distances (the internal equal distance test gives no row),
+    /// the row is a dimension row with `n_constraints` rows. A tangent (case 7) without
     /// `angular_tangent_required` and the default case (the angle, the concentric, the parallel, the perpendicular)
     /// make a dimension row.
     ///

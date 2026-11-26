@@ -367,8 +367,12 @@ impl<F: Application> System<F> {
     pub fn residuals(&self, s: &Subdiagram, r: &mut [f64]) -> f64 {
         r.fill(0.0);
         for row in s.rows.iter().rev() {
-            if row.n_active_rows() > 0 {
-                self.write_residual(s, row, r);
+            if row.n_active_rows() == 0 {
+                continue;
+            }
+            match &row.pp_on_l {
+                Some(pp) => self.pp_on_l_write_residual(row, pp, r),
+                None => self.write_residual(s, row, r),
             }
         }
         assert!(

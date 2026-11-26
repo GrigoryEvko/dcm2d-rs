@@ -205,7 +205,7 @@ mod tests {
     /// the columns −1 and −2 with the fixed type 2, and the point 5 gets the unknowns 0 and 1.
     #[test]
     fn process_for_compute_with_no_fixed_neighbour() {
-        let (s, g) = points(&[[11.0, 0.0], [10.0, 0.0]], &[]);
+        let (mut s, g) = points(&[[11.0, 0.0], [10.0, 0.0]], &[]);
         let mut sub = Subdiagram::new(g[1], false);
         sub.diagnostic = true;
         s.collect_members(&mut sub);
