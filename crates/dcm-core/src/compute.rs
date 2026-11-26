@@ -72,7 +72,7 @@ pub enum NodeOutcome {
     Failed,
 }
 
-/// Compute one node as `DCM2_idimension_system::compute_node` (0x64adb0) does.
+/// Compute one node with the procedure of `DCM2_idimension_system::compute_node` (0x64adb0).
 ///
 /// The function `last_chance` is the numeric solve that the original tries after a failure.
 /// It runs only if [`PlanNode::last_chance_allowed`] is `true`.

@@ -116,7 +116,7 @@ impl Resolutions {
         !(linear <= 1.0e-20 || linear >= 1.0e20 || size <= 1.0e-10 || size >= 1.0e10)
     }
 
-    /// Calculate the resolutions as `DCM2_manager_globals::calculate_resolutions` (0x5a6910) does.
+    /// Calculate the resolutions with the procedure of `DCM2_manager_globals::calculate_resolutions` (0x5a6910).
     ///
     /// If [`Self::accepts`] gives `false`, the result is [`Self::FALLBACK`]. If not, the angular
     /// resolution is `linear / size`. If that ratio is more than 0.1, the angular resolution is

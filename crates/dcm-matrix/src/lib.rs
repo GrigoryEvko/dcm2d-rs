@@ -7,7 +7,8 @@
 //!
 //! - LU with scaled partial pivots: `linear_system_nxn::plu_factorise` (0x6bba90) and `lu_solver` (0x6bc4c0).
 //!   Closed forms for one and two unknowns: `linear_system_1x1::solve`, `linear_system_2x2::solve`.
-//! - The minimum-norm solution `x = A^T (A A^T)^-1 b` for a matrix that is not square:
+//! - The solution `x = A^T (A A^T)^-1 b` for a matrix that is not square. If the matrix has fewer
+//!   rows than columns, this is the solution with the minimum norm:
 //!   `solve_general_linear` (0x6b9990).
 //! - The singular value decomposition of Golub and Reinsch: `form_nr_svd` (0x6b6990).
 //! - A sparse Cholesky factorisation of `A A^T` for large systems: `solve_sparse_linear_system` (0x6cb0d0).
@@ -27,7 +28,10 @@ pub use dcm_types::ffi::DCM_maths_frustum_functions;
 /// `matrix::a_zero_row` (0x6bdf70) uses it as the zero test of each value.
 pub const ZERO_TOLERANCE: f64 = 10.0 * f64::EPSILON;
 
-/// The number of rows or columns above which the maths adapter selects the sparse solver.
+/// The limit of the dense solver: the maximum number of rows or columns.
+///
+/// If the number of rows or the number of columns is not more than this limit, the maths adapter
+/// selects the dense solver. If not, it selects the sparse solver.
 ///
 /// `DCM2_internal_maths_frustum::solve_general_linear` (0x55b6a0) selects the dense solver if the
 /// number of rows or the number of columns is 127 or less.

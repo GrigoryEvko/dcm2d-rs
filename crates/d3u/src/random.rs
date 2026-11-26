@@ -93,7 +93,7 @@ impl Ran {
     ///
     /// If `n` is zero or negative.
     pub fn below(&mut self, n: i32) -> i32 {
-        assert!(n > 0, "DCM2_rand needs a positive bound, but the bound is {n}");
+        assert!(n > 0, "the bound of DCM2_rand must be positive, but the bound is {n}");
         let r = self.next_f64();
         // `n * r` is in [0, n], thus the truncation to i32 cannot saturate.
         let k = (f64::from(n) * r) as i32;

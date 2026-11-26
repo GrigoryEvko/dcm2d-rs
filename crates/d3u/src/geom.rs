@@ -305,7 +305,7 @@ impl Trans2 {
         translation: Vec2::ZERO,
     };
 
-    /// Make a transform from a matrix of the C interface, as `D3U_trans2::set_transform` (0xb5d800) does.
+    /// Make a transform from a matrix of the C interface with the procedure of `D3U_trans2::set_transform` (0xb5d800).
     ///
     /// The function reads only `[0][0]`, `[0][1]`, `[0][2]`, and `[1][2]`. If the length of `(c, s)` is
     /// more than [`Self::NORMALISE_TOLERANCE`] and is not 1 in that tolerance, it divides `(c, s)` by the length.
@@ -327,7 +327,7 @@ impl Trans2 {
         }
     }
 
-    /// Return the rigid part as a matrix of the C interface, as `D3U_trans2::output` (0xb5d630) does.
+    /// Return the rigid part as a matrix of the C interface with the procedure of `D3U_trans2::output` (0xb5d630).
     #[must_use]
     pub const fn to_matrix(&self) -> Transform2 {
         Transform2::rigid(self.c, self.s, self.translation)
