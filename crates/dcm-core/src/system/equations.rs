@@ -159,15 +159,15 @@ impl<F: Application> System<F> {
     /// `DCM2_idimension_system::value` (0x632380), and `DCM2_variable_g_node::enquire_value` (0xb7dca0). O(1).
     ///
     /// `enquire_value` reads `DCM2_variable::value(var, 1)` (0xb7baa0) in the apply state of `DCM2_switch_to`. The
-    /// scalar freedom keeps one value for each apply state. The port keeps one value: the start value, or the last
-    /// value of the compute.
+    /// scalar freedom keeps one value for each apply state. The port reads the value of the last apply state of the
+    /// output (interpretation: not measured for a variable whose two passes differ).
     ///
     /// # Panics
     ///
     /// If `v` is not a public variable.
     #[must_use]
     pub fn variable_value(&self, v: Id<GNode>) -> f64 {
-        self.public_variable(v).value
+        self.public_variable(v).state_values[self.globals.last_apply_state.slot()]
     }
 
     /// `DCM_add_p_to_e(ds, ac, e, p)` (0x39a890): add a p node to the equation `e`,

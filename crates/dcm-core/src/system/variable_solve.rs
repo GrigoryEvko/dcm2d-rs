@@ -245,6 +245,59 @@ impl<F: Application> System<F> {
         true
     }
 
+    /// Stop after the resolve stage if the constructive path did not solve the equations of the partition: a public
+    /// variable that is not `RESOLVED`, or an e node without the status 11. The original then makes the rows of a
+    /// numeric subdiagram for them (`DCM2_subdiagram::process_for_compute`, 0xac8e20, notes section 47.4). O(n + e).
+    ///
+    /// # Panics
+    ///
+    /// If a public variable of the unknown list or an e node of the partition is not resolved.
+    pub(crate) fn stop_at_unresolved_equations(&self, p: Id<Partition>) {
+        let k = super::edit::status_slot(self.globals.apply_state.0);
+        let q = &self.partitions[p];
+        let variable = [q.unknown, q.unresolved]
+            .into_iter()
+            .flat_map(|list| nodes_of(&self.g_nodes, &self.g_lists, list))
+            .any(|g| self.is_public_variable(g) && self.s_status(g) != RESOLVED);
+        let equation = q.equations.is_some_and(|list| {
+            nodes_of(&self.e_nodes, &self.e_lists, list)
+                .iter()
+                .any(|&e| self.e_nodes[e].s_status[k] != RESOLVED)
+        });
+        assert!(
+            !variable && !equation,
+            "the numeric rows of the equations (DCM2_subdiagram::process_for_compute, 0xac8e20) come with task B.2 \
+             (numeric equations)"
+        );
+    }
+
+    /// Stop at the incremental path of `prepare` (0x6413f0) for a partition with an e node or a public variable. The
+    /// path calls `DCM2_e_node_list::toggle_status` (0x72f370) and `re_initialise` of the variables, which the port
+    /// does not have. O(n + e).
+    ///
+    /// # Panics
+    ///
+    /// If the partition has an e node or a public variable.
+    pub(crate) fn stop_at_incremental_equations(&self, p: Id<Partition>) {
+        let q = &self.partitions[p];
+        let variable = [q.unknown, q.resolved, q.unresolved]
+            .into_iter()
+            .flat_map(|list| nodes_of(&self.g_nodes, &self.g_lists, list))
+            .any(|g| self.is_public_variable(g));
+        assert!(
+            !variable && self.no_equations(p),
+            "the incremental prepare of the equations (DCM2_e_node_list::toggle_status, 0x72f370) comes with task B.2 \
+             (incremental)"
+        );
+    }
+
+    /// Return `true` if the e node list of the partition is empty. O(1).
+    fn no_equations(&self, p: Id<Partition>) -> bool {
+        self.partitions[p]
+            .equations
+            .is_none_or(|list| self.e_lists[list].is_empty())
+    }
+
     /// `DCM2_s_node::set_status(status, 0)` (slot 29) of an e node: the internal status in the slot of the present
     /// state. O(1).
     pub fn set_e_status(&mut self, e: Id<ENode>, status: i32) {
@@ -288,7 +341,8 @@ impl<F: Application> System<F> {
     /// 1. A variable that is not `RESOLVED`, or with the root −1, gives `true`.
     /// 2. More than one active cf node: the t status 0 and `false`.
     /// 3. The head of the active cf list gives the value through slot 94 (`required_value`). A failure with an active
-    ///    cf node gives the t status 0 and `false`. An angle variable wraps the value (not ported).
+    ///    cf node gives the t status 0 and `false`. An angle variable wraps the value (not ported). A free variable
+    ///    with no active cf node keeps the value of the present state.
     /// 4. An incremental compute marks the node if |new − old| is more than the angular resolution (byte +552 is 0).
     /// 5. `set_value` ([`Self::public_variable_set_value`]), then `restore_graph`: `activate_transient_bonds` (0xb7d5d0)
     ///    does nothing while the head is an e node, and the status 11 becomes 13.
@@ -307,17 +361,22 @@ impl<F: Application> System<F> {
             self.g_nodes[v].t_status[k] = TStatus::Failed;
             return false;
         }
-        let Some(&Cf::Equation(e)) = cfs.first() else {
-            panic!("the compute of a variable from its d node (0xb7d2a0) comes with task K.6c");
-        };
-        assert!(
-            self.public_variable(v).kind != 1,
-            "the angle wrap of compute_value_without_inequalities (0xb7d190) comes with task K.6c"
-        );
-        let old = self.public_variable(v).value;
-        let Some(value) = self.required_value(e, v) else {
-            self.g_nodes[v].t_status[k] = TStatus::Failed;
-            return false;
+        let old = self.public_variable(v).state_values[k];
+        let value = match (cfs.first(), self.public_variable(v).dimension) {
+            (Some(&Cf::Equation(e)), _) => {
+                assert!(
+                    self.public_variable(v).kind != 1,
+                    "the angle wrap of compute_value_without_inequalities (0xb7d190) comes with task K.6c"
+                );
+                let Some(value) = self.required_value(e, v) else {
+                    self.g_nodes[v].t_status[k] = TStatus::Failed;
+                    return false;
+                };
+                value
+            }
+            // No active cf node and no d node: the cf node v4 is null, thus the value stays (v11 = v6, reading only).
+            (None, None) => old,
+            _ => panic!("the compute of a variable from its d node (0xb7d2a0) comes with task K.6c"),
         };
         if args.incremental && !crate::branch::jbe((value - old).abs(), self.globals.resolutions.angular) {
             self.mark_incremental(v);
@@ -621,6 +680,47 @@ mod tests {
         s.stop_at_equation_solve();
         s.e_nodes[e4].equation.kind = EType::INEQUALITY;
         s.stop_at_equation_solve();
+    }
+
+    #[test]
+    fn a_free_variable_with_no_equation_keeps_its_value() {
+        let mut s = system();
+        let v = s.add_free_variable(AppPtr::from_addr(2));
+        let _ = s.app.take_log();
+        s.re_evaluate(true, SolvingMode::StandardSolve);
+        let log = s.app.take_log();
+        assert!(log.iter().all(|l| !l.starts_with("variable_new")), "{log:?}");
+        assert_eq!(s.variable_value(v), 1.0);
+        assert_eq!(s.g_nodes[v].resolvable_type, 4);
+    }
+
+    /// A second solve with no change takes the incremental path of `prepare`, which the port does not have for the
+    /// equations. A `DCM_reset` before the solve (as COMSOL does) gives the full path again.
+    #[test]
+    #[should_panic(expected = "DCM2_e_node_list::toggle_status, 0x72f370")]
+    fn a_second_solve_with_no_change_stops_at_the_incremental_path() {
+        let (mut s, [v2, _], _) = linear_two_variables();
+        s.re_evaluate(true, SolvingMode::StandardSolve);
+        s.reset_manager(false, true);
+        s.re_evaluate(true, SolvingMode::StandardSolve);
+        assert_eq!(s.variable_value(v2), 6.0);
+        s.re_evaluate(true, SolvingMode::StandardSolve);
+    }
+
+    /// A free variable 2 in two linear equations 4 (v − 3 = 0) and 7 (v − 4 = 0): the variable has two active cf
+    /// nodes, thus it does not resolve, and the original makes rows for a numeric solve (0xac8e20).
+    #[test]
+    #[should_panic(expected = "B.2")]
+    fn a_variable_in_two_equations_stops_with_task_b2() {
+        let mut s = system();
+        s.app.equations.insert(4, (0, -3.0));
+        s.app.equations.insert(7, (0, -4.0));
+        let v = s.add_free_variable(AppPtr::from_addr(2));
+        let e4 = s.add_equation(AppPtr::from_addr(4)).expect("equation 4");
+        s.add_term(AppPtr::from_addr(5), e4, v);
+        let e7 = s.add_equation(AppPtr::from_addr(7)).expect("equation 7");
+        s.add_term(AppPtr::from_addr(8), e7, v);
+        s.re_evaluate(true, SolvingMode::StandardSolve);
     }
 
     #[test]

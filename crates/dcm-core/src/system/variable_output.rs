@@ -28,11 +28,12 @@ impl<F: Application> System<F> {
             Some(VNode::D(_)) if !angle => self.globals.linear_accuracy,
             _ => self.globals.resolutions.relative,
         };
-        let transform = data.value - data.start;
+        let value = data.state_values[self.globals.apply_state.slot()];
+        let transform = value - data.start;
         if crate::branch::jbe(transform.abs(), tolerance) || self.globals.options.flag(keys::VTK_FRUSTUM_MODE) {
             return;
         }
-        self.app.variable_new_value(data.value, self.geometry(v).app);
+        self.app.variable_new_value(value, self.geometry(v).app);
     }
 
     /// `DCM2_gm_change_status(old, new, freedom)` (0x5c2160) for a variable: the callback `v_status` on a change of the
