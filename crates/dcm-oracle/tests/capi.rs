@@ -25,10 +25,14 @@
 //!
 //! These tests do not load the original. The variable `DCM_CAPI_LIBRARY` gives a different path of the C library.
 //! Run them with `cargo test -p dcm-oracle --test capi -- --nocapture`.
+//!
+//! The number of compared entries must not be less than the floor of the scenario variant in `dcm_oracle::floors`
+//! plus the registration entries.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+use dcm_oracle::floors;
 use dcm_oracle::frustum::QUERY_CALLBACKS;
 use dcm_oracle::port::{PortRunner, without_registration};
 use dcm_oracle::{DcmApi, Entry, Library, Log, Runner, Scenario, first_difference};
@@ -259,6 +263,15 @@ fn check(file: &str, queries: bool) {
         scenario.name,
         c_log.entries.len()
     );
+    assert_floor(&scenario.name, c_log.entries.len(), &stop);
+}
+
+/// Panic if the number of entries compared through the C library is less than the floor of the scenario variant. This
+/// floor is the floor of `dcm_oracle::floors` plus the registration entries.
+fn assert_floor(scenario: &str, count: usize, stop: &str) {
+    if let Err(message) = floors::check(scenario, floors::library_floor(scenario), count, stop) {
+        panic!("{message}");
+    }
 }
 
 /// Make one test for a scenario and one for its variant with the query callbacks, and the list `TESTED` of the

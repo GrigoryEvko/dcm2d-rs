@@ -7,9 +7,14 @@
 //!
 //! An ignored test shows a difference between the port and the original. Its reason gives the entry and the path.
 //! Run these tests with `cargo test -p dcm-oracle --test port -- --ignored --nocapture`.
+//!
+//! The number of compared entries must not be less than the floor of the scenario variant in `dcm_oracle::floors`.
+//! To write that table again, set `DCM_ORACLE_FLOORS=1` (refer to the test `write_the_floors`).
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
+use dcm_oracle::floors;
 use dcm_oracle::frustum::QUERY_CALLBACKS;
 use dcm_oracle::port::{PortRunner, without_registration};
 use dcm_oracle::{Entry, F64, Log, Scenario, Value, first_difference};
@@ -45,12 +50,37 @@ const CREATION: usize = 2;
 /// The known differences between the port and the original, in one list for this test and `tests/capi.rs`.
 use dcm_oracle::known::KNOWN_DIFFERENCES;
 
-/// Play a scenario on the port, compare the log with the record, and panic with the first difference.
+/// The result of the comparison of one scenario variant.
+struct Compared {
+    /// The name of the scenario variant
+    name: String,
+    /// The number of compared entries: the length of the log of the port
+    count: usize,
+    /// Where the port stopped, in words
+    stop: String,
+}
+
+/// Compare a scenario variant (refer to [`compare`]), and panic if the number of compared entries is less than the
+/// floor of the variant in `dcm_oracle::floors`.
+fn check(file: &str, queries: bool) {
+    let compared = compare(file, queries);
+    if let Err(message) = floors::check(
+        &compared.name,
+        floors::floor(&compared.name),
+        compared.count,
+        &compared.stop,
+    ) {
+        panic!("{message}");
+    }
+}
+
+/// Play a scenario on the port, compare the log with the record, and panic with the first difference. Return the
+/// number of compared entries and the stop.
 ///
 /// The stop can occur in a step: then the log of the port ends with the entries of that step before the stop, and the
 /// comparison includes them. The test also panics if the port does no library call after the creation of the system,
 /// or if the registered callbacks are different.
-fn check(file: &str, queries: bool) {
+fn compare(file: &str, queries: bool) -> Compared {
     let scenario = scenario(file, queries);
     let run = PortRunner.run(&scenario).expect("run the scenario on the port");
     let mut expected = without_registration(&record(&scenario.name));
@@ -88,6 +118,11 @@ fn check(file: &str, queries: bool) {
             "{}: the known difference at entry {index} ({task}) is gone: remove it from dcm_oracle::known",
             scenario.name
         ),
+    }
+    Compared {
+        name: scenario.name,
+        count: run.log.entries.len(),
+        stop,
     }
 }
 
@@ -201,4 +236,56 @@ fn each_scenario_file_has_a_test() {
     let mut tested = TESTED.to_vec();
     tested.sort_unstable();
     assert_eq!(files, tested, "add each new scenario file to dcm_oracle::scenario_list");
+}
+
+/// The environment variable that tells the test `write_the_floors` to write the table of `dcm_oracle::floors` again.
+const FLOORS_VARIABLE: &str = "DCM_ORACLE_FLOORS";
+
+/// With `DCM_ORACLE_FLOORS=1`, write the table of `dcm_oracle::floors` again from the counts of this run. Without the
+/// variable, the test does nothing.
+///
+/// The test compares each scenario variant again, with no floor. A variant with a difference from its record gives no
+/// count, thus its row does not change. Each other row gets the maximum of its previous floor and its count. The test
+/// prints each row that it increased, the number of rows, and the sum of the floors. Run it with
+/// `DCM_ORACLE_FLOORS=1 cargo test -p dcm-oracle --test port write_the_floors -- --nocapture`. O(v log v) for v
+/// scenario variants, plus the comparisons.
+#[test]
+fn write_the_floors() {
+    if std::env::var_os(FLOORS_VARIABLE).is_none() {
+        return;
+    }
+    let mut counts = BTreeMap::new();
+    for &file in TESTED {
+        for queries in [false, true] {
+            match std::panic::catch_unwind(|| compare(file, queries)) {
+                Ok(compared) => {
+                    counts.insert(compared.name, compared.count);
+                }
+                Err(_) => eprintln!(
+                    "{file}{}: the comparison failed, thus its row does not change",
+                    if queries { QUERIES_SUFFIX } else { "" }
+                ),
+            }
+        }
+    }
+    let (rows, changes) = floors::merge(floors::FLOORS, &counts);
+    for change in &changes {
+        eprintln!(
+            "{}: the floor increased from {} to {}",
+            change.scenario, change.previous, change.new
+        );
+    }
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("src").join("floors.rs");
+    let source =
+        std::fs::read_to_string(&path).unwrap_or_else(|error| panic!("cannot read {}: {error}", path.display()));
+    let text = floors::replace_table(&source, &rows)
+        .unwrap_or_else(|error| panic!("cannot write the table in {}: {error}", path.display()));
+    std::fs::write(&path, text).unwrap_or_else(|error| panic!("cannot write {}: {error}", path.display()));
+    eprintln!(
+        "{}: rows {}, increased rows {}, the sum of the floors {}",
+        path.display(),
+        rows.len(),
+        changes.len(),
+        rows.values().sum::<usize>()
+    );
 }
