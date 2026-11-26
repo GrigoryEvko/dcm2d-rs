@@ -442,16 +442,28 @@ impl<F: Application> System<F> {
     }
 
     /// `DCM2_lc_util::lc_being_dragged(g)` (0x6739d0): `false` if slot 48 (`parent`) gives a node, else the result
-    /// of `being_dragged_directly(false)` with the tests of the drag partner. O(1).
+    /// of `being_dragged_directly(false)` (0x42ecb0: the drag status is not 0) with the tests of the drag partner.
+    /// O(1).
+    ///
+    /// A dragged node with bit 23 of +488 (the byte +490 is negative, for example after the radius drag of
+    /// `apply_drag`) or with a drag partner gives `true` (measured in `comsol_drag_failed`).
     ///
     /// # Panics
     ///
-    /// For a node that is dragged directly (task N.6, part b).
+    /// For a dragged node with bit 23 clear and no drag partner: the walk of its bonds (`d_towards_this`) comes with
+    /// task N.6, part b.
     fn lc_being_dragged(&self, g: Id<GNode>) -> bool {
-        if self.drag_status(g) != 0 {
-            not_ported("lc_being_dragged of a dragged node", 0x67_39d0, "N.6 (part b)");
+        if self.drag_status(g) == 0 {
+            return false;
         }
-        false
+        if self.g_nodes[g].flags & 0x80_0000 != 0 || self.drag_partner(g).is_some() {
+            return true;
+        }
+        not_ported(
+            "the bond walk of lc_being_dragged of a dragged node",
+            0x67_39d0,
+            "N.6 (part b)",
+        )
     }
 
     /// `DCM2_lc_util::illegal_lc_support(g)` (0x6742e0): `true` for a free node with the status 11 that is not a rim

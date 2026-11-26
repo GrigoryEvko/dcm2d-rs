@@ -8,10 +8,12 @@
 //! 6.7). Thus the next drags of the move find `e_status` 1, and `drag` uses the plan of the last drag again.
 //!
 //! The port has the manager frame, the checkers, the partition entry, and the two paths of `drag` for points and
-//! lines with the drag type 0, and for points and circles with the drag type 1. From the third call with one
-//! configuration, only the partitions of the dragged nodes solve. The plan steps are in `drag_plan`, the compute steps
-//! in `drag_compute`, and the release of a dragged circle in `drag_circle`. The drag after an undo with no reset
-//! (`e_status` 2) and the other drag types stop with the name of task K.5.
+//! lines with the drag type 0, for points and circles with the drag type 1, and for circles with the drag type 2 (the
+//! radius drag). From the third call with one configuration, only the partitions of the dragged nodes solve. The plan
+//! steps are in `drag_plan`, the compute steps in `drag_compute`, the release of a dragged circle in `drag_circle`, and
+//! the radius drag in `drag_radius`. The undo to the previous state after a failed drag leaves `e_status` 3, thus the
+//! next drag of the move uses the plan again. The drag after the undo to the initial state with no reset (`e_status`
+//! 2) and the other drag types stop with the name of task K.5.
 
 use dcm_frustum::app::Application;
 use dcm_types::enums::{DraggingResult, EvaluationType, SolvingMode};

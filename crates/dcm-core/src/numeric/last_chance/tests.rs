@@ -232,3 +232,25 @@ fn the_slots_of_the_classes_that_the_port_does_not_make_give_false() {
     assert!(!s.lc_a_resolved_set(a));
     assert!(s.lc_fixed(a));
 }
+
+#[test]
+fn a_circle_with_a_radius_drag_is_being_dragged() {
+    let mut s = system();
+    let c = add(&mut s, 7, Shape::Circle([0.0, 0.0], 2.0));
+    // No drag data: the drag status 0.
+    assert!(!s.lc_being_dragged(c));
+    s.init_drag(c, 2);
+    s.apply_drag(c, 2);
+    assert_eq!(s.g_nodes[c].flags & 0x80_0000, 0x80_0000);
+    assert!(s.lc_being_dragged(c));
+}
+
+#[test]
+#[should_panic(expected = "the bond walk of lc_being_dragged of a dragged node (0x6739d0)")]
+fn a_dragged_node_with_no_partner_and_no_bit_23_stops() {
+    let mut s = system();
+    let c = add(&mut s, 7, Shape::Circle([0.0, 0.0], 2.0));
+    s.init_drag(c, 2);
+    s.set_drag_status(c, 3);
+    let _ = s.lc_being_dragged(c);
+}

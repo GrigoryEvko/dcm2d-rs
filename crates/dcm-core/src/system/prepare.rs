@@ -11,7 +11,7 @@ use d3u::geom::Vec2;
 use dcm_frustum::app::Application;
 
 use super::no_cache::LineRead;
-use super::nodes::{DNode, FixedState, GNode};
+use super::nodes::{DNode, FixedState, GNode, RNode};
 use super::{Partition, System};
 use crate::model::arena::Id;
 use crate::model::geometry::GeometryValue;
@@ -512,16 +512,23 @@ impl<F: Application> System<F> {
         let Some(radii) = self.partitions[p].radii else {
             return;
         };
+        for r in nodes_of(&self.r_nodes, &self.r_lists, radii) {
+            self.initialise_r_node(r);
+        }
+    }
+
+    /// The status steps of `DCM2_v_node::initialise` (0xb85c00) for one r node: the stored statuses get the status of
+    /// the state, the status 1 goes into the slot of the state and then into each slot, and with manager +2224 = 1 the
+    /// two previous statuses get the current status. O(1).
+    pub(super) fn initialise_r_node(&mut self, r: Id<RNode>) {
         let k = super::edit::status_slot(self.globals.apply_state.0);
         let iteration = self.solve_iteration;
-        for r in nodes_of(&self.r_nodes, &self.r_lists, radii) {
-            let node = &mut self.r_nodes[r];
-            node.stored_status = [node.s_status[k]; 2];
-            node.s_status[k] = UNRESOLVED;
-            node.s_status = [node.s_status[k]; 3];
-            if iteration == 1 {
-                node.previous_status = [node.status; 2];
-            }
+        let node = &mut self.r_nodes[r];
+        node.stored_status = [node.s_status[k]; 2];
+        node.s_status[k] = UNRESOLVED;
+        node.s_status = [node.s_status[k]; 3];
+        if iteration == 1 {
+            node.previous_status = [node.status; 2];
         }
     }
 
@@ -631,6 +638,7 @@ impl<F: Application> System<F> {
     pub(super) fn clean_up_nodes(&mut self, p: Id<Partition>) {
         self.partitions[p].global_data.types_table = 0;
         self.erase_system_dimensions(p);
+        self.erase_system_radii(p);
         for d in nodes_of(&self.d_nodes, &self.d_lists, self.partitions[p].dimensions) {
             self.clean_up_d_node(d);
         }
