@@ -547,7 +547,8 @@ pub fn pn_discon_side_f(b: &BondData) -> i32 {
 /// # Panics
 ///
 /// For an end with no help parameter. The original then writes no t (task G.7).
-fn current_parameter_f(data: &DimensionData, first: bool, ctx: &ViewContext) -> f64 {
+#[must_use]
+pub fn current_parameter_f(data: &DimensionData, first: bool, ctx: &ViewContext) -> f64 {
     data.parameters[end_index(first)]
         .expect("current_parameter_f (0x2be300) of an end with no help parameter comes with task G.7")
         .help
