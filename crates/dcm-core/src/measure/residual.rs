@@ -106,7 +106,7 @@ pub struct EffectiveValue {
 /// `root` is the circle root of the d node (+244), and `linear` is the linear resolution of the manager globals
 /// of g1 (+88). The steps, in sequence:
 ///
-/// 1. The types of [`NO_VALUE_TYPES`] give `t = 0`.
+/// 1. The types of `NO_VALUE_TYPES` give `t = 0`.
 /// 2. PARALLEL gives 0 for an odd root and π for an even root. PERPENDICULAR and NORMAL give −π/2 if the root,
 ///    as an unsigned number, is more than 2, and +π/2 if not.
 /// 3. All other types start with `t = v`, the value of the data. Two points with [`NEGATE_POINT_DISTANCE`] give

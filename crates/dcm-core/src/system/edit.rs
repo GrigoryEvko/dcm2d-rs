@@ -62,7 +62,7 @@ impl<F: Application> System<F> {
     /// Add a geometry: `DCM2_idim_sys_manager::add_g(ag, false, false)` (0x68c4b0) and the partition
     /// `add_g(ag, false)` (0x650250).
     ///
-    /// The callbacks: `g_identify`, then the geometry read of [`Self::read_geometry`]. A null `ag` gives the type
+    /// The callbacks: `g_identify`, then the geometry read of `read_geometry`. A null `ag` gives the type
     /// 23 with no callback. A spline (5) or a conic (6) gives `None`: they need their own add functions.
     ///
     /// # Panics

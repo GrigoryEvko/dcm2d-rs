@@ -71,7 +71,7 @@ impl<F: Application> System<F> {
     /// (0x68e830) and the partition `add_d` (0x6506a0).
     ///
     /// The callbacks: `dimension_type`, then `dimension_point` for each curve end of a type that can have a
-    /// help point, then the full refresh of [`Self::update_d_cache`]. A null `ad` or a pair that
+    /// help point, then the full refresh of `update_d_cache`. A null `ad` or a pair that
     /// `DCM2_dm_allowed` refuses gives `None`.
     ///
     /// # Panics
