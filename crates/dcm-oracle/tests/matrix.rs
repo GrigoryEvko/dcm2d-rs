@@ -11,8 +11,8 @@
 //!   [`svd_is_safe`] selects the inputs that are safe.
 //! - The degenerate solve with a truncation index after the last singular value reads after its array.
 //!
-//! Such an input goes only to the port, and the property counts it. Each property also counts the branches that
-//! its cases reach, and panics if a branch has too few cases. Run a property with `--nocapture` to see the counts.
+//! Such an input goes only to the port, and the property counts it. Each property also counts the cases of each
+//! branch, and panics if a branch has too few cases. Run a property with `--nocapture` to see the counts.
 
 use std::collections::BTreeMap;
 use std::ffi::{c_char, c_int, c_void};
@@ -20,7 +20,7 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use dcm_matrix::sparse::solve_sparse_linear_system_using_cholesky;
-use dcm_matrix::svd::truncation_index;
+use dcm_matrix::svd::{sort_descending, truncation_index};
 use dcm_matrix::{
     Lapack, LuSolver, Matrix, SparseCol, TINY, ZERO_TOLERANCE, calculate_aat, calculate_aat_non_sparse,
     calculate_aat_sparse, form_nr_svd, plu_factorise, solve_1x1, solve_2x2, solve_degenerate_linear,
@@ -456,9 +456,13 @@ enum Unsafe {
     Anorm,
     /// The truncation index is after the last singular value
     Index,
-    /// A singular value is NaN. The insertion sort of the original (0x6809d0) then gives an order that this
-    /// test does not calculate, thus the test cannot find the truncation index of the original.
-    NanOrder,
+}
+
+/// Return `true` if the decomposition of the port gives a NaN singular value for this degenerate solve. Then the
+/// order of the sort (0x6809d0) gives the truncation index.
+fn nan_singular_value(input: &Degenerate) -> bool {
+    let mut w = vec![0.0; input.j.cols()];
+    form_nr_svd(&padded(&input.j), &mut w, None, None, None, None).solved && w.iter().any(|value| value.is_nan())
 }
 
 /// Return the reason that the original reads outside an array for this degenerate solve, or `None`.
@@ -476,10 +480,7 @@ fn degenerate_hazard(input: &Degenerate) -> Option<Unsafe> {
     if !form_nr_svd(&full, &mut w, None, None, None, None).solved {
         return (!anorm_is_positive(&full)).then_some(Unsafe::Anorm);
     }
-    if w.iter().any(|value| value.is_nan()) {
-        return Some(Unsafe::NanOrder);
-    }
-    w.sort_by(|p, q| q.total_cmp(p));
+    sort_descending(&mut w);
     if input.angular_resolution > w[0] {
         return None;
     }
@@ -525,8 +526,8 @@ fn verdict(difference: Option<String>) -> Result<(), TestCaseError> {
     difference.map_or(Ok(()), |text| Err(TestCaseError::fail(text)))
 }
 
-/// The counts of the cases of a property, by a name: the branches that the cases reach, and the cases that went
-/// only to the port.
+/// The counts of the cases of a property, by a name: the cases of each branch, and the cases that went only to the
+/// port.
 #[derive(Default)]
 struct Tally(Mutex<BTreeMap<&'static str, usize>>);
 
@@ -558,8 +559,8 @@ mod names {
     pub const ANORM: &str = "only port: anorm";
     /// The cases that went only to the port, because the truncation index is after the array
     pub const INDEX: &str = "only port: index";
-    /// The cases that went only to the port, because a singular value is NaN
-    pub const NAN_ORDER: &str = "only port: NaN order";
+    /// The compared degenerate cases with a NaN singular value: the order of the sort changes the result
+    pub const NAN_ORDER: &str = "compared with a NaN singular value";
     /// The compared degenerate cases in which the original reads `b` after its size
     pub const PAST_SIZE: &str = "compared with a read of b after its size";
     /// The cases in which the port solved the system
@@ -1085,11 +1086,13 @@ fn degenerate_agrees(nan: bool, minimums: &[(&str, usize)]) {
             match degenerate_hazard(&input) {
                 Some(Unsafe::Anorm) => tally.add(names::ANORM),
                 Some(Unsafe::Index) => tally.add(names::INDEX),
-                Some(Unsafe::NanOrder) => tally.add(names::NAN_ORDER),
                 None => {
                     tally.add(names::COMPARED);
                     if input.j.rows() < input.j.cols() {
                         tally.add(names::PAST_SIZE);
+                    }
+                    if nan_singular_value(&input) {
+                        tally.add(names::NAN_ORDER);
                     }
                     let mut ours = input.x.clone();
                     let solved = solve_degenerate_linear(
@@ -1133,7 +1136,90 @@ fn degenerate_agrees_with_finite_values() {
 fn degenerate_agrees_with_nan_and_infinite_values() {
     degenerate_agrees(
         true,
-        &[(names::COMPARED, 5_000), (names::SOLVED, 1_000), (names::FAILED, 1_000)],
+        &[
+            (names::COMPARED, 5_000),
+            (names::SOLVED, 1_000),
+            (names::FAILED, 1_000),
+            (names::NAN_ORDER, 10),
+        ],
+    );
+}
+
+/// A value for the sort: usual values, repeated small integers, ±0.0, and with `nan` the two infinities and NaN values
+/// with the two signs.
+fn sort_value(nan: bool) -> impl Strategy<Value = f64> + Clone {
+    let mut specials = vec![0.0, -0.0, 1.0, 1e-300];
+    if nan {
+        specials.extend([f64::NAN, -f64::NAN, f64::INFINITY, f64::NEG_INFINITY]);
+    }
+    prop_oneof![
+        4 => -1.0e3..1.0e3_f64,
+        3 => (-3_i32..=3).prop_map(f64::from),
+        1 => prop::sample::select(specials),
+    ]
+}
+
+/// `d3_stl::sort` (0x6809d0) and `sort_descending` give the same bits, with 0 to 35 values (the insertion sort) and
+/// 36 to 120 values (the partition steps).
+fn sort_agrees(nan: bool, minimums: &[(&str, usize)]) {
+    let Some((_oracle, matrices)) = matrices() else {
+        return;
+    };
+    let tally = Tally::default();
+    let strategy = prop_oneof![0..=35_usize, 36..=120_usize]
+        .prop_flat_map(move |count| prop::collection::vec(sort_value(nan), count));
+    on_large_stack(|| {
+        check(&strategy, |values| {
+            tally.add(if values.len() <= 35 {
+                "insertion sort"
+            } else {
+                "partition steps"
+            });
+            if values.iter().any(|value| value.is_nan()) {
+                tally.add("with NaN");
+            }
+            let mut theirs = values.clone();
+            // SAFETY: `Matrices::load` validated the address.
+            unsafe { matrices.sort_descending(&mut theirs) };
+            let mut ours = values.clone();
+            sort_descending(&mut ours);
+            // The sort moves values and does no arithmetic, thus the test compares all bits, also of a NaN.
+            let raw = |v: &[f64]| v.iter().map(|value| value.to_bits()).collect::<Vec<_>>();
+            // The order of `total_cmp`, which the port used before round 4, for the report.
+            let mut total = values.clone();
+            total.sort_by(|p, q| q.total_cmp(p));
+            if raw(&total) != raw(&theirs) {
+                let zero_sign_only = total.iter().zip(&theirs).all(|(p, q)| p == q);
+                tally.add(if zero_sign_only {
+                    "total_cmp gives a different order of 0.0 and -0.0 only"
+                } else {
+                    "total_cmp gives a different order of the values"
+                });
+            }
+            verdict(
+                (raw(&theirs) != raw(&ours)).then(|| format!("sort of {values:?}: original {theirs:?}, port {ours:?}")),
+            )
+        });
+    });
+    tally.report(if nan { "the sort with NaN" } else { "the sort" }, minimums);
+}
+
+/// The sort agrees with finite values.
+#[test]
+fn sort_agrees_with_finite_values() {
+    sort_agrees(false, &[("insertion sort", 3_000), ("partition steps", 3_000)]);
+}
+
+/// The sort agrees with NaN and infinite values.
+#[test]
+fn sort_agrees_with_nan_and_infinite_values() {
+    sort_agrees(
+        true,
+        &[
+            ("insertion sort", 3_000),
+            ("partition steps", 3_000),
+            ("with NaN", 3_000),
+        ],
     );
 }
 

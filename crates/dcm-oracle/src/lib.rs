@@ -31,6 +31,7 @@ pub mod internal;
 pub mod loader;
 pub mod log;
 pub mod matrix;
+pub mod measure;
 pub mod model;
 pub mod port;
 pub mod probe;
@@ -46,5 +47,5 @@ pub use loader::{
     Error, LIBRARY_VARIABLE, Library, MATHS_VARIABLE, MathsBinding, Oracle, Original, Paths, RUNTIME_VARIABLE, acquire,
 };
 pub use log::{Entry, F64, Log, Value, ulp_distance};
-pub use runner::Runner;
+pub use runner::{Hook, Runner};
 pub use scenario::Scenario;
