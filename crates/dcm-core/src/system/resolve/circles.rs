@@ -2,7 +2,7 @@
 
 use dcm_frustum::app::Application;
 
-use super::{RESOLVED, is_circle};
+use super::{AMBIGUOUS_ROOT, RESOLVED, is_circle};
 use crate::model::arena::Id;
 use crate::model::kinds::GeometryKind;
 use crate::model::list::{NodeList, nodes_of};
@@ -24,6 +24,42 @@ const COINCIDENT: i32 = 6;
 const ALLOW_ZERO_RADIUS: i32 = 10_050;
 
 impl<F: Application> System<F> {
+    /// `DCM2_idimension_system::update_ambiguous_roots()` (0x63c930), also inline in path B of
+    /// `re_evaluate_compute` (0x64fb4f thru 0x64fb80). O(n) in the nodes of `resolved_list`.
+    ///
+    /// If the global data +12 (the count of the circles) or +208 is not 0, [`Self::update_ambiguous_roots`] runs on
+    /// each node of `resolved_list`, from the head. The global data +208 has no known writer:
+    /// `DCM2_global_data::zero` (0x5a6160) clears it, and `count_geometry` (0x5a6230) does not count into it. Thus
+    /// the port reads only the circle count.
+    pub fn update_ambiguous_roots_of_partition(&mut self, p: Id<Partition>) {
+        if self.partitions[p].global_data.circles == 0 {
+            return;
+        }
+        let resolved = self.partitions[p].resolved;
+        for g in nodes_of(&self.g_nodes, &self.g_lists, resolved) {
+            self.update_ambiguous_roots(g);
+        }
+    }
+
+    /// `DCM2_g_node::update_ambiguous_roots()` (0x5f62b0). O(n) in the bonds of the node, with the root function.
+    ///
+    /// 1. If the roots (+128) exist and their byte +48 is 0, `calculate_roots` with the allowed roots 0. The byte
+    ///    +48 is 0 only after the path of the combinations of inequalities, which the slice does not have. Thus the
+    ///    port does not keep the byte.
+    /// 2. Else a circle (the types 2 and 12) with 3 active bonds (+168, its +16), `n_active_cf` 0, and a current
+    ///    root more than 0 with the bit 0x200: `calculate_roots` with the allowed roots 2.
+    ///
+    /// `n_active_cf` (0x60e660) reads the count +16 of the list at +344, which is null for each node of the slice.
+    /// The apply-transforms state does not change: the call gives `false` for the flag of `DCM2_apply_transforms`.
+    /// The result of the original is not used by its two callers.
+    pub fn update_ambiguous_roots(&mut self, g: Id<GNode>) {
+        let node = &self.g_nodes[g];
+        let root = node.root_number;
+        if is_circle(self.geometry(g).kind) && node.bond_counts.0[0] == 3 && root > 0 && root & AMBIGUOUS_ROOT != 0 {
+            self.calculate_roots(g, 2);
+        }
+    }
+
     /// The circle rule of `determine_resolve_level` for the code 2 (0x908a00, the decompiled lines 47 thru 63 and
     /// 188 thru 222, notes section 104.1). O(n) in the bonds.
     ///
@@ -205,5 +241,104 @@ impl<F: Application> System<F> {
             n = self.g_nodes[g].bond_counts.0[0];
         }
         None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use dcm_types::AppPtr;
+    use dcm_types::enums::DType;
+
+    use crate::model::arena::Id;
+    use crate::system::System;
+    use crate::system::nodes::GNode;
+    use crate::system::test_app::{Shape, TestApp};
+
+    /// A circle with `n` DISTANCE bonds to `n` points. Each bond is active, and each d node has one row.
+    fn circle_with_bonds(n: usize) -> (System<TestApp>, Id<GNode>) {
+        let mut s = System::new(TestApp::default(), 1.0e-8, 1000.0);
+        s.app.shapes.insert(1, Shape::Circle([0.0, 0.0], 1.0));
+        let c = s.add_g(AppPtr::from_addr(1)).expect("add_g gives a node");
+        for i in 0..n {
+            let x = 3.0 + f64::from(u8::try_from(i).expect("a small count"));
+            s.app.shapes.insert(10 + i, Shape::Point([x, 0.0]));
+            let q = s.add_g(AppPtr::from_addr(10 + i)).expect("add_g gives a node");
+            s.app.dimensions.insert(100 + i, (DType::Distance, 1.0));
+            let d = s.add_d(AppPtr::from_addr(100 + i), c, q).expect("add_d gives a node");
+            s.d_nodes[d].rows = 1;
+        }
+        let count = i32::try_from(n).expect("a small count");
+        s.g_nodes[c].bond_counts.0[0] = count;
+        (s, c)
+    }
+
+    #[test]
+    fn calculate_roots_with_no_support_writes_the_root_0() {
+        let (mut s, c) = circle_with_bonds(0);
+        s.g_nodes[c].root_number = 0x201;
+        assert!(s.calculate_roots(c, 2));
+        assert_eq!(s.g_nodes[c].root_number, 0);
+        s.g_nodes[c].root_number = 0x201;
+        assert!(s.calculate_roots(c, 0));
+        assert_eq!(s.g_nodes[c].root_number, 0);
+    }
+
+    #[test]
+    fn a_negative_root_does_not_go_to_the_node() {
+        // The code 31 with 3 supports gives the root −1 (0x907f40).
+        let (mut s, c) = circle_with_bonds(3);
+        s.g_nodes[c].resolvable_type = 31;
+        s.g_nodes[c].root_number = 5;
+        assert!(!s.calculate_roots(c, 0));
+        assert_eq!(s.g_nodes[c].root_number, 5);
+        // The allowed roots 2: −1 has the bit 0x200, thus the result is true and the root stays.
+        assert!(s.calculate_roots(c, 2));
+        assert_eq!(s.g_nodes[c].root_number, 5);
+    }
+
+    #[test]
+    fn update_ambiguous_roots_skips_a_root_without_the_bit_0x200() {
+        let (mut s, c) = circle_with_bonds(3);
+        s.g_nodes[c].root_number = 0x1FF;
+        s.update_ambiguous_roots(c);
+        assert_eq!(s.g_nodes[c].root_number, 0x1FF);
+    }
+
+    #[test]
+    fn update_ambiguous_roots_skips_a_circle_with_two_bonds() {
+        let (mut s, c) = circle_with_bonds(2);
+        s.g_nodes[c].root_number = 0x201;
+        s.update_ambiguous_roots(c);
+        assert_eq!(s.g_nodes[c].root_number, 0x201);
+    }
+
+    #[test]
+    fn update_ambiguous_roots_calculates_the_roots_of_three_bonds() {
+        // The code 31 makes the root −1, thus no root function runs. −1 has the bit 0x200, thus the root stays.
+        let (mut s, c) = circle_with_bonds(3);
+        s.g_nodes[c].resolvable_type = 31;
+        s.g_nodes[c].root_number = 0x201;
+        s.update_ambiguous_roots(c);
+        assert_eq!(s.g_nodes[c].root_number, 0x201);
+    }
+
+    #[test]
+    #[should_panic(expected = "the root of a node with 3 support bonds")]
+    fn update_ambiguous_roots_needs_the_root_of_three_bonds() {
+        let (mut s, c) = circle_with_bonds(3);
+        s.g_nodes[c].root_number = 0x201;
+        s.update_ambiguous_roots(c);
+    }
+
+    #[test]
+    fn the_partition_update_needs_a_circle_count() {
+        let (mut s, c) = circle_with_bonds(3);
+        s.g_nodes[c].root_number = 0x201;
+        let p = s.main;
+        let list = s.partitions[p].resolved;
+        crate::model::list::move_to_list(&mut s.g_nodes, &mut s.g_lists, c, Some(list), None);
+        s.partitions[p].global_data.circles = 0;
+        s.update_ambiguous_roots_of_partition(p);
+        assert_eq!(s.g_nodes[c].root_number, 0x201);
     }
 }
