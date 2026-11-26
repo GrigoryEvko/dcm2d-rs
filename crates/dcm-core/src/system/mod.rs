@@ -153,6 +153,15 @@ pub struct Partition {
     pub compute_complete: bool,
     /// The byte +2785: `set_solved_statuses` (0xb4ca80) writes 1 at its end
     pub solved_statuses_set: bool,
+    /// The byte +2805: the statuses are stale. The check functions then run `jiggle_and_recompute` first. `evaluate`
+    /// writes 0.
+    pub stale: bool,
+    /// The byte +2806: `evaluate` and `re_evaluate_compute` write 1 at the end of a solve. The reader is not known.
+    pub evaluated: bool,
+    /// The dword +2796: `tidy_up` writes 1. The reader is not known.
+    pub tidied: bool,
+    /// The byte +2804: `check_constraints_satisfied` copies the manager globals byte +232 into it (0 by default)
+    pub check_constraints: bool,
 }
 
 impl Partition {
@@ -186,6 +195,10 @@ impl Partition {
             second_jiggler_active: false,
             compute_complete: false,
             solved_statuses_set: false,
+            stale: false,
+            evaluated: false,
+            tidied: false,
+            check_constraints: false,
         }
     }
 }

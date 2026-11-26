@@ -509,10 +509,12 @@ impl<F: Application> System<F> {
                 .any(|d| self.d_nodes[d].s_status[k] == 3)
     }
 
-    /// `DCM2_idimension_system::process_statuses(0, 1, 1, 1)` (0x6480f0) for a solve of the slice with no failure
-    /// (notes section 118.2). O(n).
+    /// `DCM2_idimension_system::process_statuses(a1, a2, 1, 1)` (0x6480f0) for a solve of the slice with no failure
+    /// (notes section 118.2). The result is the OR of the results of `correct_pruned_output_status`, which is `false`
+    /// in the slice. O(n).
     ///
-    /// 1. `correct_pruned_status` on each d node: it acts only on the statuses 14 and 15.
+    /// 1. Only for a1 = 0: `any_overdefined`, then `correct_pruned_status` on each d node, which acts only on the
+    ///    statuses 14 and 15. The argument a2 has an effect only for an over-defined partition.
     /// 2. `set_list_output_statuses` on the dimension list, the system dimension list (empty), and the dimension list
     ///    again. The e lists (+184, +200) are empty.
     /// 3. [`Self::process_g_node_statuses`]. `set_ic_node_statuses` on the unresolved and the resolved list: the slice
@@ -524,13 +526,15 @@ impl<F: Application> System<F> {
     ///
     /// For an over-defined partition (the constraint loops, task K.2) and for a pruned or redundant d node
     /// (`equivalence_chain`, task K.2).
-    pub fn process_statuses(&mut self, p: Id<Partition>) {
-        assert!(
-            !self.any_overdefined(p),
-            "the statuses of an over-defined partition come with task K.2"
-        );
+    pub fn process_statuses(&mut self, p: Id<Partition>, a1: i32) -> bool {
         let k = super::edit::status_slot(self.globals.apply_state.0);
         let dimensions = self.partitions[p].dimensions;
+        if a1 == 0 {
+            assert!(
+                !self.any_overdefined(p),
+                "the statuses of an over-defined partition come with task K.2"
+            );
+        }
         for d in nodes_of(&self.d_nodes, &self.d_lists, dimensions) {
             assert!(
                 !matches!(self.d_nodes[d].s_status[k], 14 | 15),
@@ -540,6 +544,210 @@ impl<F: Application> System<F> {
         self.set_list_output_statuses_d(p);
         self.set_list_output_statuses_d(p);
         self.process_g_node_statuses(p);
+        false
+    }
+
+    /// `DCM2_idimension_system::set_failing_statuses_post_evaluate()` (0x638890) for the slice. The result is `true`.
+    /// O(n).
+    ///
+    /// 1. Slot 53 (`reset_positioned`) of each node of the resolved list: the split parent data (slot 6, 0x9b0620)
+    ///    clears its "positioned" flag, which the port does not keep.
+    /// 2. `passify_transient_bonds` on the resolved list, then slot 214 (`activate_transient_bonds`, 0x5f0f80) on each
+    ///    node. The port does not keep the activity of a bond (h node +52). The nodes of the slice have no member
+    ///    list.
+    /// 3. A node with the internal status 9 (`NOT_CONSISTENT_PENDING`) gets slot 71
+    ///    (`set_uncomputed_statuses(true)`) and slot 105. Only a failure of the jiggled compute gives this status.
+    ///
+    /// # Panics
+    ///
+    /// For a node with the status 9: the failure statuses come with task K.2.
+    pub fn set_failing_statuses_post_evaluate(&mut self, p: Id<Partition>) -> bool {
+        let k = super::edit::status_slot(self.globals.apply_state.0);
+        let resolved = self.partitions[p].resolved;
+        for g in nodes_of(&self.g_nodes, &self.g_lists, resolved) {
+            assert!(
+                self.g_nodes[g].s_status[k] != 9,
+                "the failure statuses of the jiggled compute come with task K.2"
+            );
+        }
+        true
+    }
+
+    /// `DCM2_idimension_system::check_constraints_satisfied(a1, a2, a3)` (0x6389b0). The result is `true`. O(1).
+    ///
+    /// The manager globals byte +408 (a journal replay) is 0, and no journal file is open. The byte b of the
+    /// manager globals +232 goes into the partition byte +2804, and b = 0 returns at once (0x638a1d). The default of
+    /// b is 0 (the byte at 0xb98680), and only the backdoor `DCM2_please_check_constraints` (0x2adff0) sets it. The
+    /// third argument is never read: the function reads the byte +2813 itself.
+    pub fn check_constraints_satisfied(&mut self, p: Id<Partition>, a1: i32, a2: bool, a3: bool) -> bool {
+        let _ = (a1, a2, a3);
+        self.partitions[p].check_constraints = false;
+        true
+    }
+
+    /// `DCM2_idimension_system::post_solve_satisfied(null)` (0x63b640) for a solve of the slice with no failure. The
+    /// result is `true`. O(n).
+    ///
+    /// The function asks slot 107 (`satisfied(0, 0, 0)`) of each d node with the status 11 (or with the
+    /// solvability state 2) and of each r node with the status 11. Only an unsatisfied node writes something: the
+    /// result 0, `not_changed` on the two ends, and the internal status 8. The port assumes that a solve with no
+    /// failure leaves each constraint satisfied, thus it does not measure the constraints.
+    ///
+    /// # Panics
+    ///
+    /// For a d node with the public status 3 (`D_OVER_DEFINED`): the failure statuses come with task K.2.
+    pub fn post_solve_satisfied(&mut self, p: Id<Partition>) -> bool {
+        let dimensions = self.partitions[p].dimensions;
+        for d in nodes_of(&self.d_nodes, &self.d_lists, dimensions) {
+            assert!(
+                self.d_nodes[d].status != 3,
+                "the failure statuses of post_solve_satisfied come with task K.2"
+            );
+        }
+        true
+    }
+
+    /// `DCM2_d_node_list::verify_support_statuses()` (0x72e5d0) on the dimension list: the d node function (0x412cd0)
+    /// acts only on a d node with the public status 3 (`D_OVER_DEFINED`). The result is `true` for the slice. O(n).
+    ///
+    /// # Panics
+    ///
+    /// For a d node with the status 3 (task K.2).
+    pub fn verify_support_statuses(&mut self, p: Id<Partition>) -> bool {
+        let dimensions = self.partitions[p].dimensions;
+        for d in nodes_of(&self.d_nodes, &self.d_lists, dimensions) {
+            assert!(
+                self.d_nodes[d].status != 3,
+                "verify_support_statuses of an over-defined d node comes with task K.2"
+            );
+        }
+        true
+    }
+
+    /// `DCM2_d_node_list::fix_inverted_roots()` (0x72ddc0) on the dimension list and the system dimension list. O(1)
+    /// in the port.
+    ///
+    /// `DCM2_fix_inverted_roots` (0x4615a0) rebuilds the circle root at d node +244 when it has the bit 0x40 and the
+    /// two ends have no help point. The port does not keep the circle root of a d node yet, thus nothing changes.
+    /// TODO(task G.7): port `DCM2_fix_inverted_roots` with the circle roots of the d node.
+    pub fn fix_inverted_roots(&mut self, p: Id<Partition>) {
+        let _ = p;
+    }
+
+    /// `angle_underconstrained_line(line)` (0x62e570): a free line with no parent, no active constraint function, and
+    /// no set, whose active bonds are none, or one COINCIDENT bond to a point. O(b) in the bonds of the line.
+    fn angle_underconstrained_line(&self, g: Id<GNode>) -> bool {
+        let node = &self.g_nodes[g];
+        if node.fixed.0 != 2 {
+            return false;
+        }
+        let bonds = nodes_of(&self.bonds, &self.bond_lists, node.bonds);
+        let Some(&first) = bonds.first() else { return true };
+        let h = &self.bonds[first];
+        let partner_is_point = h
+            .pair
+            .is_some_and(|pair| self.g_nodes[self.bonds[pair].g_node].geometry.kind.0 == 0);
+        self.d_nodes[h.d_node].kind == crate::model::kinds::ConstraintKind::COINCIDENT
+            && partner_is_point
+            && bonds.len() == 1
+    }
+
+    /// `DCM2_idimension_system::tidy_up(null, last, null)` (0x6486b0) for a solve of the slice with no failure (notes
+    /// sections 26.3 and 118). The result is `true`. O(n).
+    ///
+    /// 1. The selector (+2820) gets `last`. The globals byte +248 is 1 (the default), thus the transforms of the
+    ///    failing nodes stay.
+    /// 2. `process_statuses(0, 1, 1, 1)`, then `set_last_apply_transforms(state)`. The slice has no spline, conic, or
+    ///    parametric curve to regenerate or store. `fix_inverted_roots` on the dimension list and the system
+    ///    dimension list (empty). Slot 124 of each resolved node gives no numerical node.
+    /// 3. `process_statuses(1)` and `process_statuses(2)` while the result is `true` or `post_solve_satisfied` is
+    ///    `false`. Option 17201 with `verify_support_statuses` and `post_solve_satisfied` false gives
+    ///    `process_statuses(3)`.
+    /// 4. `process_excitation_comps` and `update_help_points` do nothing in the slice. A line of the resolved list
+    ///    for which `angle_underconstrained_line` is true gets the bit 0x10000 at +488.
+    /// 5. `e_status` (+2788) becomes 1 and the last `e_status` (+2792) its old value. The cache status becomes 3. The
+    ///    drag arrays, the caches, and the temporary t nodes have no state in the port. The watermark and the byte
+    ///    "eqd resolution issues" become 0, and +2796 becomes 1.
+    pub fn tidy_up(&mut self, p: Id<Partition>, last: bool) -> bool {
+        self.partitions[p].selector = last;
+        let mut again = self.process_statuses(p, 0);
+        self.globals.last_apply_state = self.globals.apply_state;
+        self.fix_inverted_roots(p);
+        let mut pass = 0;
+        loop {
+            // The original uses a bitwise OR, thus `post_solve_satisfied` runs also when `again` is true.
+            let unsatisfied = !self.post_solve_satisfied(p);
+            if !(again || unsatisfied) {
+                break;
+            }
+            pass += 1;
+            again = self.process_statuses(p, pass);
+            if pass == 2 {
+                break;
+            }
+        }
+        if self.globals.options.flag(keys::RESET_XFORM_ON_SOME_OD)
+            && !self.verify_support_statuses(p)
+            && !self.post_solve_satisfied(p)
+        {
+            self.process_statuses(p, 3);
+        }
+        let resolved = self.partitions[p].resolved;
+        for g in nodes_of(&self.g_nodes, &self.g_lists, resolved) {
+            if self.g_nodes[g].geometry.kind.0 == 1 && self.angle_underconstrained_line(g) {
+                self.g_nodes[g].flags |= 0x1_0000;
+            }
+        }
+        let partition = &mut self.partitions[p];
+        partition.last_e_status = partition.e_status;
+        partition.e_status = 1;
+        if self.globals.cache_status != 3 {
+            self.globals.cache_status = 3;
+        }
+        let partition = &mut self.partitions[p];
+        partition.unambiguous_watermark = false;
+        partition.eqd_resolution_issues = false;
+        partition.tidied = true;
+        true
+    }
+
+    /// `DCM2_idimension_system::position_soft_references(0, null, true)` (0x980980). The result is `true`. O(1).
+    ///
+    /// The argument `true` skips the compare of the listed nodes. The soft reference list (+216) is empty in the slice
+    /// (`process_soft_references` with no listed node makes none), thus no reference moves, and the dynamic root
+    /// update of the d lists does not run.
+    pub fn position_soft_references(&mut self, p: Id<Partition>) -> bool {
+        let _ = p;
+        true
+    }
+
+    /// `DCM2_idimension_system::reset_changed_status(a1, a2)` (0x65a2d0). O(n).
+    ///
+    /// Nothing changes if the changed status (+2776) is 0. With `a1`, the status 2 becomes 0 and 3 becomes 1. Else,
+    /// with `a2`, it becomes 4. Else each node of the resolved list loses the bit 0 of +488, and the status becomes
+    /// 0. Each path except "no change" also calls `reset_changed`, which clears the change marks (g node +316). The
+    /// port keeps no change marks (`changed()` is not in the slice), and the dword +2816 has no field in the port.
+    pub fn reset_changed_status(&mut self, p: Id<Partition>, a1: bool, a2: bool) {
+        let status = self.partitions[p].changed_status;
+        if status == 0 {
+            return;
+        }
+        let new = if a1 {
+            match status {
+                2 => 0,
+                3 => 1,
+                other => other,
+            }
+        } else if a2 {
+            4
+        } else {
+            let resolved = self.partitions[p].resolved;
+            for g in nodes_of(&self.g_nodes, &self.g_lists, resolved) {
+                self.g_nodes[g].flags &= !1;
+            }
+            0
+        };
+        self.partitions[p].changed_status = new;
     }
 }
 
@@ -655,6 +863,66 @@ mod tests {
     }
 
     #[test]
+    fn tidy_up_writes_the_statuses_and_marks_the_free_lines() {
+        let (mut s, ids) = solved(&[
+            (1, Shape::Line([0.0, 0.0], [1.0, 0.0])),
+            (2, Shape::Point([1.0, 0.0])),
+            (3, Shape::Line([0.0, 1.0], [1.0, 0.0])),
+        ]);
+        let main = s.main;
+        s.fix(ids[2]);
+        s.app.take_log();
+        for &g in &ids {
+            s.g_nodes[g].status = 0;
+        }
+        s.g_nodes[ids[1]].s_status = [13; 3];
+        s.partitions[main].e_status = 0;
+        s.globals.cache_status = 4;
+        assert!(s.tidy_up(main, true));
+        let p = &s.partitions[main];
+        assert!(p.selector && p.tidied);
+        assert_eq!((p.e_status, p.last_e_status), (1, 0));
+        assert_eq!((s.globals.cache_status, s.globals.last_apply_state), (3, ApplyState(4)));
+        // The free line with no bond gets the bit 0x10000, and the fixed line does not.
+        assert_eq!(s.g_nodes[ids[0]].flags & 0x1_0000, 0x1_0000);
+        assert_eq!(s.g_nodes[ids[2]].flags & 0x1_0000, 0);
+        assert_eq!(
+            ids.iter().map(|&g| s.g_nodes[g].status).collect::<Vec<_>>(),
+            [10, 11, G_FIXED]
+        );
+        assert!(s.check_constraints_satisfied(main, 2, false, false));
+        assert!(s.app.take_log().is_empty());
+    }
+
+    #[test]
+    fn reset_changed_status_follows_its_three_paths() {
+        let (mut s, ids) = solved(&[(1, Shape::Point([0.0, 0.0]))]);
+        let main = s.main;
+        s.g_nodes[ids[0]].flags = 0x3;
+        for (status, a1, a2, expected) in [
+            (2, true, false, 0),
+            (3, true, false, 1),
+            (1, true, false, 1),
+            (2, false, true, 4),
+        ] {
+            s.partitions[main].changed_status = status;
+            s.reset_changed_status(main, a1, a2);
+            assert_eq!(s.partitions[main].changed_status, expected);
+        }
+        assert_eq!(s.g_nodes[ids[0]].flags, 0x3);
+        s.reset_changed_status(main, false, false);
+        assert_eq!((s.partitions[main].changed_status, s.g_nodes[ids[0]].flags), (0, 0x2));
+    }
+
+    #[test]
+    #[should_panic(expected = "task S.2")]
+    fn the_jiggled_compute_stops_at_the_compute_of_task_s2() {
+        let (mut s, _) = solved(&[(1, Shape::Point([0.0, 0.0]))]);
+        let main = s.main;
+        s.compute_jiggled_from_solved(main, false);
+    }
+
+    #[test]
     fn the_d_rank_table_gives_the_worse_status() {
         // D_UNKNOWN (rank 8) loses to each status. D_SOLVED (rank 7) loses to D_OVER_DEFINED (rank 0).
         assert_eq!(worse_d_node_status(0, 11), 11);
@@ -720,7 +988,7 @@ mod tests {
         s.g_nodes[g2].underdefined = 16;
         s.d_nodes[d].s_status = [11; 3];
         s.reset_d_statuses(main);
-        s.process_statuses(main);
+        assert!(!s.process_statuses(main, 0));
         assert_eq!((s.g_nodes[g1].status, s.g_nodes[g2].status), (G_FIXED, 11));
         assert_eq!(s.d_nodes[d].status, 11);
         s.app.take_log();

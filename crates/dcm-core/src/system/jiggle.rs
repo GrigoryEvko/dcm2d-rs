@@ -25,6 +25,7 @@ use crate::model::geometry::GeometryValue;
 use crate::model::kinds::{ConstraintKind, GeometryKind};
 use crate::model::list::{NodeList, nodes_of};
 use crate::model::transform::Transform2d;
+use crate::model::view::ApplyState;
 
 /// The type bits of the nodes that are not geometry (0xA703800).
 const NOT_GEOMETRY: u32 = 0x0A70_3800;
@@ -525,6 +526,88 @@ impl<F: Application> System<F> {
             self.g_lists[unresolved].is_empty(),
             "the jiggle of the unresolved nodes comes with task K.2"
         );
+    }
+
+    /// `DCM2_idimension_system::jiggle_and_recompute(regenerate, second, check, stop)` (0x2db520). The result is the
+    /// result of the jiggled compute. O(n) plus the compute.
+    ///
+    /// 1. With `second`: the byte +2812 = 1, and the second jiggler gets a reset (`second_jiggler`, 0x634bf0, makes
+    ///    it at its first use).
+    /// 2. `reset_for_compute(false)`, [`Self::jiggle_resolved_list`] (1.0), [`Self::jiggle_unresolved_list`] (1.0),
+    ///    and `compute_resolved(true, false, false)`. With `stop`, a failed reset or compute returns `false` at once.
+    ///    A failed reset without `stop` jiggles with no compute.
+    /// 3. With `check`: `check_constraints_satisfied(1, false, +2813)`.
+    /// 4. With `regenerate`: the regeneration of the parametrics, the splines, and the conics in the state 0. The
+    ///    slice has none of them, thus the step has no effect.
+    /// 5. With `second`: the byte +2812 = 0.
+    pub fn jiggle_and_recompute(
+        &mut self,
+        p: Id<Partition>,
+        regenerate: bool,
+        second: bool,
+        check: bool,
+        stop: bool,
+    ) -> bool {
+        let _ = regenerate;
+        if second {
+            self.partitions[p].second_jiggler_active = true;
+            self.partitions[p]
+                .second_jiggler
+                .get_or_insert(Jiggler::new(SECOND_PERIOD))
+                .reset();
+        }
+        let result = if self.reset_for_compute(p, false) {
+            self.jiggle_resolved_list(p, 1.0);
+            self.jiggle_unresolved_list(p, 1.0);
+            let computed = self.compute_resolved(p, true, false, false);
+            if !computed && stop {
+                return false;
+            }
+            computed
+        } else {
+            if stop {
+                return false;
+            }
+            self.jiggle_resolved_list(p, 1.0);
+            self.jiggle_unresolved_list(p, 1.0);
+            false
+        };
+        if check {
+            let complete = self.partitions[p].compute_complete;
+            self.check_constraints_satisfied(p, 1, false, complete);
+        }
+        if second {
+            self.partitions[p].second_jiggler_active = false;
+        }
+        result
+    }
+
+    /// `DCM2_idimension_system::compute_jiggled_from_solved(a1)` (0x64b630) for the slice: the jiggled compute in the
+    /// state 12 + a1, after the normal compute. The result is the result of `jiggle_and_recompute(false, false,
+    /// true, true)`. The state goes back to its old value. O(n) plus the compute.
+    ///
+    /// The steps that do nothing in the slice: the conic and spline positions (the counts of the global data +28 and
+    /// +32 are 0), `set_stored_inverted` and `restore_stored_inverted` of the circles (the port does not keep the
+    /// inversion flags at geometry +376), the stack of the variable values (slot 270 `equal_dist` and slot 271
+    /// `equal_angle` are the base functions), `regenerate_parametrics_to_normal_compute`, and
+    /// `restore_variable_dimensions`.
+    pub fn compute_jiggled_from_solved(&mut self, p: Id<Partition>, a1: bool) -> bool {
+        let old = self.globals.apply_state;
+        self.globals.apply_state = ApplyState(12 + i32::from(a1));
+        let result = self.jiggle_and_recompute(p, false, false, true, true);
+        self.globals.apply_state = old;
+        result
+    }
+
+    /// `DCM2_dynamic_root_update_non_regenerated` (0x43a6f0) on the dimension list, the system
+    /// dimension list, and the auto-dimension list: the pre-jiggle mode calls it before the jiggled compute.
+    ///
+    /// # Panics
+    ///
+    /// Always at this time: the dynamic root update of a d node comes with task G.7.
+    pub fn dynamic_root_update_lists(&mut self, p: Id<Partition>) {
+        let _ = p;
+        unimplemented!("DCM2_dynamic_root_update_non_regenerated comes with task G.7");
     }
 }
 
