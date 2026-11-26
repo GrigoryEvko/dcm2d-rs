@@ -37,6 +37,8 @@
 //! If the application has no such function, the library runs the tasks itself, in the sequence of the stack.
 //! `dynamic_evaluate_internal` (0x69d330) does not use the task distributor.
 
+use d3u::maths;
+
 /// Return `true` if the manager runs the commands of the partitions in parallel.
 ///
 /// `DCM2_par_idim_sys::Evaluate_in_parallel_predicate::operator()` (0x796db0) reads the option 10400:
@@ -127,7 +129,11 @@ impl Resolutions {
             return Self::FALLBACK;
         }
         let ratio = linear / size;
-        let angular = if ratio > 0.1 { ratio.atan().sin() } else { ratio };
+        let angular = if ratio > 0.1 {
+            maths::sin(maths::atan(ratio))
+        } else {
+            ratio
+        };
         Self {
             linear,
             angular,
@@ -166,6 +172,6 @@ mod tests {
         assert_eq!(Resolutions::calculate(1.0e-8, 1.0e10), Resolutions::FALLBACK);
         assert!(Resolutions::accepts(f64::NAN, 1.0));
         let large = Resolutions::calculate(1.0, 2.0);
-        assert_eq!(large.angular, 0.5_f64.atan().sin());
+        assert_eq!(large.angular, maths::sin(maths::atan(0.5)));
     }
 }

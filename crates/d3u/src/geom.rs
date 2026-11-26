@@ -7,6 +7,8 @@
 
 use std::ops::{Add, Mul, Neg, Sub};
 
+use crate::maths;
+
 /// A vector or a point in the plane: `D3U_vec2` in the original library.
 #[derive(Clone, Copy, PartialEq, Debug, Default)]
 pub struct Vec2 {
@@ -64,7 +66,7 @@ impl Vec2 {
             return 0.0;
         }
         let ratio = other / larger;
-        (ratio * ratio + 1.0).sqrt() * larger
+        maths::sqrt(ratio * ratio + 1.0) * larger
     }
 
     /// Return the angle of the vector from the x axis, in radians, in the range `[-PI, PI]`.
@@ -76,7 +78,7 @@ impl Vec2 {
         if self.x == 0.0 && self.y == 0.0 {
             0.0
         } else {
-            self.y.atan2(self.x)
+            maths::atan2(self.y, self.x)
         }
     }
 
@@ -312,7 +314,7 @@ impl Trans2 {
     #[must_use]
     pub fn from_matrix(m: &Transform2, offset_1: f64, offset_2: f64, scale: f64) -> Self {
         let (mut c, mut s) = (m.0[0][0], m.0[0][1]);
-        let length = (c * c + s * s).sqrt();
+        let length = maths::sqrt(c * c + s * s);
         if length > Self::NORMALISE_TOLERANCE && (length - 1.0).abs() > Self::NORMALISE_TOLERANCE {
             c /= length;
             s /= length;
@@ -366,7 +368,9 @@ mod tests {
     #[test]
     fn dot_rounds_each_product() {
         // (1 + e)(1 - e) = 1 - e^2 rounds to 1. A fused multiply-add keeps -e^2 and gives -2^-54.
-        let e = 2.0_f64.powi(-27);
+        // 2^-27: the biased exponent 1023 - 27 and no fraction bits.
+        let e = f64::from_bits(996_u64 << 52);
+        assert_eq!(e * 134_217_728.0, 1.0);
         let a = Vec2::new(1.0 + e, 1.0);
         let b = Vec2::new(1.0 - e, -1.0);
         assert_eq!(a.dot(b), 0.0);
@@ -378,7 +382,7 @@ mod tests {
         assert_eq!(Vec2::new(3.0, 4.0).length(), 5.0);
         assert_eq!(Vec2::new(-4.0, 3.0).length(), 5.0);
         assert_eq!((Vec2::new(1.0, 2.0) - Vec2::new(1.0, 2.0)).length(), 0.0);
-        assert_eq!(Vec2::new(1.0e300, 1.0e300).length(), 2.0_f64.sqrt() * 1.0e300);
+        assert_eq!(Vec2::new(1.0e300, 1.0e300).length(), maths::sqrt(2.0) * 1.0e300);
         assert_eq!(Vec2::new(2.0, 1.0).length_squared(), 5.0);
     }
 

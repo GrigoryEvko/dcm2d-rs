@@ -10,4 +10,5 @@
 //! The crate has no dependency on the other crates of the workspace.
 
 pub mod geom;
+pub mod maths;
 pub mod random;
