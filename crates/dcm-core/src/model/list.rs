@@ -12,6 +12,16 @@
 //!   move of a list reverses its order.
 //! - A removal (a move to no list) keeps the list field of the node. A later move to the same list without
 //!   a position then does nothing, because the original compares the list field first.
+//!
+//! The virtual `move_to_list` of a geometry node (vtable offset 160, `DCM2_g_node::move_to_list` at 0x5fae20)
+//! calls `DCM2_s_node::move_to_list` (0x9d7780), which calls the base function first. The two overrides then
+//! only update the global data of the node when the list belongs to a different partition. Thus the order
+//! rules are the same for all nodes.
+//!
+//! The resolve stage moves each resolved node to the head of the resolved list. The compute walk starts at
+//! the head. Thus the walk visits the nodes in the reverse order of the resolve stage. This is correct: the
+//! resolve stage removes a node that its neighbours determine, thus the last removed node is the first to
+//! construct (notes section 88, conflict 1).
 
 use super::arena::{Arena, Id};
 
