@@ -42,17 +42,103 @@ impl<F: Application> System<F> {
         }
         let value = self.r_nodes[r].data.value();
         let linear = self.globals.resolutions.linear;
-        // `comisd L, v` and `jbe` (0x5d5a29): a NaN value is valid.
+        // `comisd L, v` and `jbe` (0x5d5a29): a NaN value is valid. Then `comisd −L, v` and `ja` (0x5d5a37): a value
+        // less than −L is not valid. Else `allow_zero_radius` (slot 59).
         if !jbe(linear, value) {
-            not_ported(
-                "the zero radius test and the failure path of apply_internal (allow_zero_radius, 0x5b16d0)",
-                0x8f_d530,
-                "G.7",
-            );
+            if jbe(-linear, value) {
+                not_ported(
+                    "the zero radius test of apply_internal (allow_zero_radius, 0x5b16d0)",
+                    0x8f_d530,
+                    "G.7",
+                );
+            }
+            return self.invalid_radius(g, r);
         }
         let view = self.bond_globals().view;
         let radius = self.bond_geometry(g).radius(&view);
         self.then_offset_1(g, value - radius);
         TStatus::Exact
+    }
+
+    /// The failure path of `apply_internal` (0x8fd530) for a radius value that `valid_radius` (0x5d5a20) refuses (a
+    /// value less than −L). The result is 0 (`Failed`). O(1).
+    ///
+    /// In the states 2, 5, 6, 12, and 13 (`CSWTCH.180` at 0xba4070 for the states 2 thru 13), in the states 7 thru 9,
+    /// or with bit 2 of the g node byte +488 clear: slot 29 of the radius node (`set_status(8)`). Measured in
+    /// `comsol_drag_failed`: the radius −1.0 in the state 4 with the flag word 0x20c00101 of the circle.
+    ///
+    /// # Panics
+    ///
+    /// With bit 2 of +488 set in the other states: the rigid set test (slot 217 and `DCM2_rig::rigid_set`, which give
+    /// the status 6, 7, or 8) comes with task G.7.
+    fn invalid_radius(&mut self, g: Id<GNode>, r: Id<crate::system::nodes::RNode>) -> TStatus {
+        /// `CSWTCH.180` (0xba4070): the states 2 thru 13 that set the status 8 at once.
+        const STATUS_8_STATES: [bool; 12] = [
+            true, false, false, true, true, false, false, false, false, false, true, true,
+        ];
+        let state = self.globals.apply_state.0;
+        let listed = state
+            .checked_sub(2)
+            .and_then(|i| usize::try_from(i).ok())
+            .and_then(|i| STATUS_8_STATES.get(i))
+            .is_some_and(|&b| b);
+        if !(listed || (7..=9).contains(&state) || self.g_nodes[g].flags & 4 == 0) {
+            not_ported(
+                "the rigid set test of an invalid radius in apply_internal (DCM2_rig::rigid_set)",
+                0x8f_d530,
+                "G.7",
+            );
+        }
+        self.r_nodes[r].s_status[status_slot(state)] = 8;
+        TStatus::Failed
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::view::ApplyState;
+    use crate::system::test_app::{Shape, TestApp};
+    use dcm_types::AppPtr;
+
+    /// A circle at (0, 0) with the radius 2 and the r node of a radius drag, resolved in the state 4.
+    fn dragged_circle() -> (System<TestApp>, Id<GNode>, Id<crate::system::nodes::RNode>) {
+        let mut app = TestApp::default();
+        app.shapes.insert(1, Shape::Circle([0.0, 0.0], 2.0));
+        let mut s = System::new(app, 1.0e-8, 1000.0);
+        let c = s.add_g(AppPtr::from_addr(1)).expect("a circle");
+        let r = s.set_drag_radius(c, 2).expect("an r node");
+        s.globals.apply_state = ApplyState(4);
+        s.r_nodes[r].s_status[status_slot(4)] = RESOLVED;
+        (s, c, r)
+    }
+
+    #[test]
+    fn a_negative_radius_gives_the_status_8_and_a_failure() {
+        let (mut s, c, r) = dragged_circle();
+        assert!(s.set_r_value(r, -1.0));
+        s.g_nodes[c].flags &= !4;
+        assert_eq!(s.apply_circle_internal(c), TStatus::Failed);
+        assert_eq!(s.r_nodes[r].s_status[status_slot(4)], 8);
+        // The state 2 sets the status 8 also with bit 2 of +488.
+        s.globals.apply_state = ApplyState(2);
+        s.r_nodes[r].s_status[status_slot(2)] = RESOLVED;
+        s.g_nodes[c].flags |= 4;
+        assert_eq!(s.apply_circle_internal(c), TStatus::Failed);
+        // A valid value changes the radius of the slot of the state.
+        s.r_nodes[r].s_status[status_slot(2)] = RESOLVED;
+        assert!(s.set_r_value(r, 3.0));
+        assert_eq!(s.apply_circle_internal(c), TStatus::Exact);
+        let view = s.bond_globals().view;
+        assert_eq!(s.bond_geometry(c).radius(&view), 3.0);
+    }
+
+    #[test]
+    #[should_panic(expected = "the rigid set test of an invalid radius in apply_internal")]
+    fn a_negative_radius_with_bit_2_in_the_state_4_stops() {
+        let (mut s, c, r) = dragged_circle();
+        assert!(s.set_r_value(r, -1.0));
+        s.g_nodes[c].flags |= 4;
+        let _ = s.apply_circle_internal(c);
     }
 }
