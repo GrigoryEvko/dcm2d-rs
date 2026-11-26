@@ -21,7 +21,7 @@ const X2D_BEHAVIOUR: i32 = 1_038_100;
 /// The geometry type 27: `jiggle_and_restart` does not test the bounds of such a member.
 const TYPE_27: GeometryKind = GeometryKind(27);
 
-/// The first factor a of the unknown 1 (0xb91278 region of `jiggle_and_restart`).
+/// The first factor a of the unknown 1 in `jiggle_and_restart` (0x761b90).
 const FIRST_FACTOR: f64 = 0.379_238_475;
 
 /// The increment of the factor a for each unknown.

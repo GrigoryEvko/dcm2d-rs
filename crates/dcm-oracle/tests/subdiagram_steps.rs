@@ -8,10 +8,12 @@
 //!
 //! The probe of the original does not call the destructor of the subdiagram. The memory of the subdiagram stays
 //! allocated until the process stops. After the steps, the probe calls `reset(false, true, false, false)` (0x641bd0)
-//! on each partition. Thus `clean_up_nodes` (0x640850) erases the internal d nodes of the list +144 of the partition.
-//! Without this step, the delete of the system stops with SIGSEGV in `DCM2_d_node::erase` (0x414e70): `merge_all`
-//! deletes the partition and its list +144, and `erase_all` then reads that deleted list through +8 of an internal d
-//! node. The `reset(false, false, true, false)` of `merge` calls `clean_up_nodes` only if the dword +2788 of the
+//! on each partition. Thus `clean_up_nodes` (0x640850) calls slot 168 of each d node of the list +144 of the
+//! partition. In the two scenarios, that list holds one coincident d node (type 6) with no scenario id and no v record
+//! (+136 is null) in each partition. Without this step, the delete of the system stops with SIGSEGV in
+//! `DCM2_d_node::erase` (0x414e70): `merge_all` deletes the partition and its list +144, and `erase_all` then reads
+//! that deleted list through +8 of the coincident. The `reset(false, false, true, false)` of `merge` calls
+//! `clean_up_nodes` only if the dword +2788 of the
 //! partition is not 0, and the probe measures 0 there. The memory of the deleted list stays intact unless a new
 //! allocation uses it. After `process_for_resolve`, the delete puts a `DCM2_s_node_list` at that address (measured
 //! with `gdb`). The pointers that `init_numerics` writes (g node +296 and v node +136) are not the cause.
@@ -934,6 +936,14 @@ const PRE_SOLVE_STEPS: [&str; 7] = [
 /// `DCM2_subdiagram::solve_constraints(int, bool)`
 const SOLVE_CONSTRAINTS: &str = "_ZN15DCM2_subdiagram17solve_constraintsEib";
 
+/// The values (+48 of the dimension data) of the four v records after `jiggle_dimension_values`, as bits: 0, 3.0,
+/// 2.0, and 0.5 before it.
+const JIGGLED_DIMENSION_VALUES: [u64; 4] = [0, 0x4008_020e_64c1_48ff, 0x4000_0210_7fc8_33c9, 0x3fe0_0002_1f56_d830];
+
+/// The second target: the rank, the count, and the estimate bits of `matrix_rank(null, &e, &c, +144, 1)` after
+/// `relax_dimensions` at the state after the jiggle, with no dimension jiggle and no solve (4.281840461333076e-2).
+const JIGGLED_RANK: (i32, i32, u64) = (4, 0, 0x3fa5_ec4b_3ef6_5971);
+
 /// Return the value (+48 of the dimension data at +112) of each v record of a subdiagram of the original, or `None`
 /// for a d node with no dimension data. O(m).
 ///
@@ -1000,6 +1010,11 @@ fn the_original_pre_solve_steps() {
                     show(name);
                 }
                 let jiggled = (original_dimension_values(s), original_member_states(s));
+                assert_eq!(
+                    jiggled.0,
+                    JIGGLED_DIMENSION_VALUES.map(Some),
+                    "{file}: jiggle_dimension_values"
+                );
                 for name in &PRE_SOLVE_STEPS[2..] {
                     let case: unsafe extern "C" fn(*mut u8) -> u8 = locator.function(name).expect(name);
                     assert_eq!(case(pre_solve), 0, "{file}: {name}");
@@ -1057,6 +1072,11 @@ fn the_original_pre_solve_steps() {
                     "{file}: matrix_rank after the jiggle: {rank}, {count}, {:e} [{:#x}]",
                     estimate,
                     estimate.to_bits()
+                );
+                assert_eq!(
+                    (rank, count, estimate.to_bits()),
+                    JIGGLED_RANK,
+                    "{file}: the second target"
                 );
             }
         });

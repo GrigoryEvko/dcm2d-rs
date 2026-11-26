@@ -37,9 +37,13 @@ pub fn a_dimension(kind: ConstraintKind) -> bool {
 /// A `DCM2_subdiagram_state_cache`.
 #[derive(Clone, PartialEq, Debug, Default)]
 pub struct StateCache {
-    /// The copy geometries (+0 is the count, +8 the array of `DCM2_copy_geometry`): the g node and a copy of its five
-    /// transform slots. `save_geometries` pushes the members onto a stack and then pops them, thus the order is the
+    /// The copy geometries (+0 is the count, +8 the array of `DCM2_copy_geometry`): the g node and its five transform
+    /// slots at the save. `save_geometries` pushes the members onto a stack and then pops them, thus the order is the
     /// reverse of the member order.
+    ///
+    /// Interpretation: the port keeps the five slots as the transform of the copy (`DCM2_geometry::transform` of the
+    /// copy in `restore_geometry`). The port has not read `store_in_cache` and slot 0 of the copy vtable. The replay
+    /// on the original confirms this model only for slot 0 in the apply state of the trial path.
     pub geometries: Vec<(Id<GNode>, TransformSlots)>,
     /// The dimension values (+56 is the count, +64 the array): for each v record, the d node and the value (+48 of the
     /// dimension data), or `None` for a record that is not a dimension
