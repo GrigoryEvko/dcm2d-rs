@@ -243,7 +243,13 @@ impl<F: Application> System<F> {
     ///
     /// Then `set_p_node_compute_statuses(UNDER_DEF, false)` (0x8563d0) writes the status of the parameter nodes of
     /// the bonds. Points and lines have no parameter node, thus that step changes nothing in the slice.
+    ///
+    /// Slot 186 of a resolved set is [`Self::set_restore_graph`] (0x912040).
     pub fn restore_graph(&mut self, g: Id<GNode>) {
+        if self.g_nodes[g].set.is_some() {
+            self.set_restore_graph(g);
+            return;
+        }
         if self.s_status(g) == RESOLVED {
             self.set_g_status(g, UNDER_DEF);
         }
@@ -1229,9 +1235,11 @@ impl<F: Application> System<F> {
     /// that succeeds gets the walk flag of a `DCM2_auto_reset_flag`, which the destructor clears at the end. No code
     /// of the slice reads that flag, thus the port keeps no flag. At the end, +2721 becomes 1, also after an abort.
     ///
-    /// `passify_transient_bonds` and the conic and spline positions (global data +28) do nothing in the slice.
+    /// First, `passify_transient_bonds` on the resolved list ([`Self::passify_transient_bonds_of_list`]). The conic
+    /// and spline positions (global data +28) do nothing in the slice.
     fn do_the_compute(&mut self, p: Id<Partition>, jiggled: bool, incremental: bool) -> bool {
         let list = self.partitions[p].resolved;
+        self.passify_transient_bonds_of_list(list);
         let nodes = nodes_of(&self.g_nodes, &self.g_lists, list);
         let mut complete = true;
         for g in nodes {
@@ -1295,9 +1303,9 @@ impl<F: Application> System<F> {
     ///    `reset_inversion_flag_to_inter` runs on the three g lists. It changes only a circle, and the port keeps no
     ///    inversion bit (refer to the module doc of `dynamic_root`).
     /// 5. `process_unresolved` (slot 203) writes the status of each node of `unresolved_list` again, with no change.
+    /// 6. `passify_transient_bonds` on `resolved_list` ([`Self::passify_transient_bonds_of_list`]).
     ///
-    /// The conics, the splines, the parametric curves, the snapping, the r and e lists, and the transient bonds
-    /// have no node in the slice.
+    /// The conics, the splines, the parametric curves, the snapping, and the r and e lists have no node in the slice.
     pub fn reset_for_compute(&mut self, p: Id<Partition>, a1: bool) -> bool {
         let _ = a1;
         let resolved = self.partitions[p].resolved;
@@ -1314,6 +1322,7 @@ impl<F: Application> System<F> {
         if !matches!(self.globals.apply_state.0, 12 | 13) {
             self.dynamic_root_update_lists(p);
         }
+        self.passify_transient_bonds_of_list(resolved);
         true
     }
 

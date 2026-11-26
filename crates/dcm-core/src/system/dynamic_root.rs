@@ -700,7 +700,13 @@ impl<F: Application> System<F> {
     /// `DCM2_g_node::dynamic_root_update()` (slot 80, 0x5f6330): for a geometry with no type bit of 0xA703800 and a
     /// root number of 0 or more, [`Self::d_dynamic_root_update`] on the d node of each bond of +168, from the head.
     /// `DCM2_h_node_list::apply` (0x72f9f0) includes the passive bonds. O(n) bonds.
+    ///
+    /// Slot 80 of a resolved set is [`Self::set_dynamic_root_update`] (0x9119f0).
     pub fn g_dynamic_root_update(&mut self, g: Id<GNode>) {
+        if self.g_nodes[g].set.is_some() {
+            self.set_dynamic_root_update(g);
+            return;
+        }
         let node = &self.g_nodes[g];
         if self.geometries[node.geometry].type_bit & NOT_GEOMETRY_BITS != 0 || node.root_number < 0 {
             return;
