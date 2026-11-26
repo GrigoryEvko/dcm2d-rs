@@ -46,6 +46,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use dcm_frustum::app::Application;
 
 use super::nodes::{Bond, DNode, FixedState, GNode};
+use super::split_line_set::LineSetNode;
 use super::{Partition, System};
 use crate::model::arena::Id;
 use crate::model::list::nodes_of;
@@ -227,6 +228,13 @@ pub struct Split {
     pub edge_stack: Vec<EdgeId>,
     /// The stack TSTACK of the triples: the last triple is the top
     pub tstack: Vec<Triple>,
+    /// The dword +5488 of the line set object: the parallel class of its present walk
+    pub class: i32,
+    /// The type and the parallel class of each geometry node, which the slots of the line set object read
+    pub line_set_nodes: BTreeMap<Id<GNode>, LineSetNode>,
+    /// The flag object of `DCM2_split_reducible` in the map +32 of the flag operations, during the class walk of the
+    /// line set object
+    pub map_flags: SplitFlags,
 }
 
 impl Split {
@@ -251,6 +259,9 @@ impl Split {
             component_list: Vec::new(),
             edge_stack: Vec::new(),
             tstack: Vec::new(),
+            class: 0,
+            line_set_nodes: BTreeMap::new(),
+            map_flags: SplitFlags { stack: Vec::new() },
         }
     }
 
@@ -299,24 +310,23 @@ impl Split {
         self.vertices[v].number
     }
 
-    /// `DCM2_split::blocking(v)` (slot 4, 0x9b4b40): `false` for the objects 1 and 2. O(1).
-    ///
-    /// # Panics
-    ///
-    /// For the line set object: `DCM2_split_line_set::blocking` (0x9b4b50) comes with task B.5.
+    /// `DCM2_split::blocking(v)` (slot 4, 0x9b4b40): `false` for the objects 1 and 2. The line set object has its
+    /// own function ([`Self::line_set_blocking`], 0x9b4b50). O(log n).
     #[must_use]
-    pub fn blocking(&self, _v: VertexId) -> bool {
-        if self.kind == SplitKind::LineSet {
-            not_ported("DCM2_split_line_set::blocking", 0x9b_4b50);
-        }
-        false
+    pub fn blocking(&self, v: VertexId) -> bool {
+        self.kind == SplitKind::LineSet && self.line_set_blocking(v)
     }
 
     /// `DCM2_split::lowpts_on_frond(v, w)` (slot 6, 0x9b4b80) for a frond from `v` to `w`. O(1).
     ///
     /// A vertex `w` with a number less than the first low point of `v` becomes the first low point, and the old first
-    /// low point becomes the second. A number between the two low points makes `w` the second low point.
+    /// low point becomes the second. A number between the two low points makes `w` the second low point. The line set
+    /// object has its own function ([`Self::line_set_lowpts_on_frond`], 0x9b5d90).
     pub fn lowpts_on_frond(&mut self, v: VertexId, w: VertexId) {
+        if self.kind == SplitKind::LineSet {
+            self.line_set_lowpts_on_frond(v, w);
+            return;
+        }
         let n = self.number(w);
         let low1 = self.vertices[v].lowpt1;
         if self.number(low1) > n {
@@ -327,8 +337,13 @@ impl Split {
         }
     }
 
-    /// `DCM2_split::lowpts_on_tree_arc(v, c)` (slot 5, 0x9b4bc0) for the tree arc from `v` to its child `c`. O(1).
+    /// `DCM2_split::lowpts_on_tree_arc(v, c)` (slot 5, 0x9b4bc0) for the tree arc from `v` to its child `c`. The line
+    /// set object has its own function ([`Self::line_set_lowpts_on_tree_arc`], 0x9b65b0). O(1).
     pub fn lowpts_on_tree_arc(&mut self, v: VertexId, c: VertexId) {
+        if self.kind == SplitKind::LineSet {
+            self.line_set_lowpts_on_tree_arc(v, c);
+            return;
+        }
         let [l1, l2] = [self.vertices[v].lowpt1, self.vertices[v].lowpt2];
         let [c1, c2] = [self.vertices[c].lowpt1, self.vertices[c].lowpt2];
         let [n1, n2, m1, m2] = [l1, l2, c1, c2].map(|x| self.number(x));
@@ -343,9 +358,12 @@ impl Split {
     }
 
     /// `DCM2_split::start_of_component(v, c)` (slot 13, 0x9b4d50): the first low point of the child `c` is not less
-    /// than `v`. O(1).
+    /// than `v`. The line set object has its own function ([`Self::line_set_start_of_component`], 0x9b4d60). O(1).
     #[must_use]
     pub fn start_of_component(&self, v: VertexId, c: VertexId) -> bool {
+        if self.kind == SplitKind::LineSet {
+            return self.line_set_start_of_component(v, c);
+        }
         self.number(self.vertices[c].lowpt1) >= self.number(v)
     }
 
@@ -354,8 +372,13 @@ impl Split {
     /// A tree arc from v to w gets φ = 3·lowpt1(w), plus 2 if lowpt2(w) is not less than v. A frond from v to w gets
     /// φ = 3·w + 1. The vertices from the head of the vertex list move each edge, from the head of its adjacency
     /// list, to the head of its bucket. Then the buckets from the highest φ move each edge, from the head, to the head
-    /// of the adjacency list of its start vertex.
+    /// of the adjacency list of its start vertex. The line set object has its own function
+    /// ([`Self::line_set_order_adjacency_vectors`], 0x9b5a90).
     pub fn order_adjacency_vectors(&mut self) {
+        if self.kind == SplitKind::LineSet {
+            self.line_set_order_adjacency_vectors();
+            return;
+        }
         if self.vertex_list.is_empty() {
             return;
         }
@@ -392,8 +415,12 @@ impl Split {
     ///
     /// The walk sets +96 to the target of the first edges, until an edge does not go back to the father vertex. A
     /// tree arc to a child that does not start a component writes the child at +104, then the walk goes into the
-    /// child. A frond writes `v` at +88 of its target, if +88 is empty, and the next edge starts a path.
+    /// child. A frond writes `v` at +88 of its target, if +88 is empty, and the next edge starts a path. The function of
+    /// the line set object (0x9b4d30) is empty.
     pub fn explore_the_tree(&mut self, v: VertexId) {
+        if self.kind == SplitKind::LineSet {
+            return;
+        }
         let mut found = false;
         let mut i = 0;
         let mut count = self.vertices[v].adjacency_count;
@@ -454,9 +481,13 @@ impl Split {
         self.vertices[v].father.map_or(v, |e| self.edges[e].from)
     }
 
-    /// `DCM2_split::same_splitting_node(v, w)` (slot 12, 0x9b4d80): `v` and `w` are the same vertex. O(1).
+    /// `DCM2_split::same_splitting_node(v, w)` (slot 12, 0x9b4d80): `v` and `w` are the same vertex. The line set
+    /// object has its own function ([`Self::line_set_same_splitting_node`], 0x9b6650). O(log n).
     #[must_use]
-    pub const fn same_splitting_node(v: VertexId, w: VertexId) -> bool {
+    pub fn same_splitting_node(&self, v: VertexId, w: VertexId) -> bool {
+        if self.kind == SplitKind::LineSet {
+            return self.line_set_same_splitting_node(v, w);
+        }
         v == w
     }
 
@@ -501,8 +532,10 @@ impl Split {
     /// # Panics
     ///
     /// For a child that does not start a component: `add_triple_to_tstack` (0x9bbfa0) comes with task B.5.
+    ///
+    /// The slots 9, 10, and 11 of the line set object are the empty function 0x9b4d40.
     pub fn pass_down_tree_arc(&mut self, e: EdgeId, v: VertexId, w: VertexId) {
-        if !self.edges[e].starts_path {
+        if self.kind == SplitKind::LineSet || !self.edges[e].starts_path {
             return;
         }
         if !self.start_of_component(v, w) {
@@ -513,9 +546,10 @@ impl Split {
 
     /// `DCM2_split::pass_down_frond(e, v, w)` (slot 11, 0x9b7550): the first edge of a path removes the triples with
     /// an `a` after `w`, and puts (y, w, b) on TSTACK. y is the highest h of the removed triples and the number of
-    /// `v`, and b is the last removed b, or `v`. O(t) in the removed triples.
+    /// `v`, and b is the last removed b, or `v`. The function of the line set object (0x9b4d40) is empty. O(t) in the
+    /// removed triples.
     pub fn pass_down_frond(&mut self, e: EdgeId, v: VertexId, w: VertexId) {
-        if !self.edges[e].starts_path {
+        if self.kind == SplitKind::LineSet || !self.edges[e].starts_path {
             return;
         }
         let mut y = self.number(v);
@@ -542,8 +576,11 @@ impl Split {
 
     /// `DCM2_split::back_over_tree_arc(e, v, w)` (slot 10, 0x9b51c0): the first edge of a path removes the triples
     /// to the end mark. Then, if `w` does not start a component, the triples (h, a, b) with a < v < b and h less
-    /// than the first frond source of `v` go. O(t).
+    /// than the first frond source of `v` go. The function of the line set object (0x9b4d40) is empty. O(t).
     pub fn back_over_tree_arc(&mut self, e: EdgeId, v: VertexId, w: VertexId) {
+        if self.kind == SplitKind::LineSet {
+            return;
+        }
         if self.edges[e].starts_path {
             while let Some(top) = self.tstack.pop() {
                 if top.a.is_none() {
@@ -578,7 +615,13 @@ impl Split {
     ///
     /// When a test finds a separation pair: the components of the pairs and `make_virtual_pair` (0x9bc300) come with
     /// task B.5.
+    ///
+    /// The line set object has its own function ([`Self::line_set_split_articulation_pairs`], 0x9bd1e0).
     pub fn split_articulation_pairs(&mut self, v: VertexId, w: VertexId) {
+        if self.kind == SplitKind::LineSet {
+            self.line_set_split_articulation_pairs(v, w);
+            return;
+        }
         let child = &self.vertices[w];
         if child.degree == 2 && self.number(child.first_target) > self.number(w) {
             not_ported(
@@ -663,7 +706,7 @@ impl Split {
         while i < count.max(0) {
             let e = self.vertices[v].adjacency[usize::try_from(i).expect("a positive index")];
             let w = self.edges[e].to;
-            let same = previous.is_some_and(|p| Self::same_splitting_node(w, p));
+            let same = previous.is_some_and(|p| self.same_splitting_node(w, p));
             if !same && multiple {
                 if frond_reference {
                     self.vertices[v].last_child = v;
@@ -690,7 +733,7 @@ impl Split {
                 }
                 self.pass_down_frond(e, v, w);
                 let father = self.father_vertex(v);
-                if !Self::same_splitting_node(w, father) {
+                if !self.same_splitting_node(w, father) {
                     multiple |= same;
                 } else if self.number(self.vertices[v].lowpt1) >= self.number(father)
                     && self.number(self.vertices[v].last_child) <= self.number(v)
@@ -829,12 +872,20 @@ impl<F: Application> System<F> {
 
     /// `DCM2_split::set_all_equivalent(g, v, a3)` (0x9ba490 and 0x9b7760): write the vertex `v` for `g` and for each
     /// geometry node that a splitting equivalence connects to `g`. The result is `true` if one of the nodes is fixed
-    /// ([`Self::split_fixed`]). O(n) in the class.
+    /// ([`Self::split_fixed`]). With `a3`, each node gets the flags of its equivalent node before the recursion
+    /// ([`Self::split_copy_flags`]). `flags` is the flag object of the walk. O(n) in the class.
     ///
     /// # Panics
     ///
-    /// For `a3` (the flag copy of the line set object, task B.5), and for a set (task B.5).
-    pub fn split_set_all_equivalent(&self, s: &mut Split, g: Id<GNode>, v: VertexId, a3: bool) -> bool {
+    /// For a set (task B.5).
+    pub fn split_set_all_equivalent(
+        &self,
+        s: &mut Split,
+        flags: &mut SplitFlags,
+        g: Id<GNode>,
+        v: VertexId,
+        a3: bool,
+    ) -> bool {
         if s.vertex_of.get(&g) == Some(&v) {
             return false;
         }
@@ -849,10 +900,10 @@ impl<F: Application> System<F> {
             }
             let (_, partner) = self.split_partner(h);
             if a3 {
-                not_ported("the flag copy of set_all_equivalent", 0x9b_7760);
+                self.split_copy_flags(s, flags, g, partner);
             }
             if s.vertex_of.get(&partner) != Some(&v) {
-                fixed |= self.split_set_all_equivalent(s, partner, v, a3);
+                fixed |= self.split_set_all_equivalent(s, flags, partner, v, a3);
             }
         }
         fixed
@@ -925,7 +976,7 @@ impl<F: Application> System<F> {
         } else {
             let v = s.new_vertex(g);
             let blocking = s.blocking(v);
-            if self.split_set_all_equivalent(s, g, v, blocking && from.is_some())
+            if self.split_set_all_equivalent(s, flags, g, v, blocking && from.is_some())
                 && !s.blocking(v)
                 && let Some(a) = s.fake[0]
             {
@@ -994,7 +1045,8 @@ impl<F: Application> System<F> {
     }
 
     /// `DCM2_split::split_connected_component(g, flags)` (slot 1, 0x9c2310) of the objects 1 and 2: the split of the
-    /// connected component of `g`. O(n + e).
+    /// connected component of `g`. The line set object calls this function for each class with the slots of the line
+    /// set object (`split_line_set.rs`). O(n + e).
     ///
     /// 1. A node that the split uses as a fixed node ([`Self::split_fixed`]) gets `create_fixed_tree`. A node with a type
     ///    bit of 0xA703800 gives nothing. Each other node gets `create_tree`.
@@ -1007,13 +1059,8 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For the line set object (`DCM2_split_line_set::split_connected_component`, 0x9c25e0, has its own function),
-    /// and where the functions of the split panic.
+    /// Where the functions of the split panic.
     pub fn split_connected_component(&self, s: &mut Split, g: Id<GNode>, flags: &mut SplitFlags) {
-        assert!(
-            s.kind != SplitKind::LineSet,
-            "DCM2_split::split_connected_component (0x9c2310) is not the function of the line set object"
-        );
         let tree = if self.split_fixed(g) {
             self.split_create_fixed_tree(s, g, flags)
         } else if self.geometry(g).type_bit & NOT_GEOMETRY_BITS != 0 {
@@ -1082,15 +1129,15 @@ impl<F: Application> System<F> {
         if self.user_abort(false) {
             return false;
         }
-        let s = Split::new(SplitKind::LineSet);
+        let mut s = Split::new(SplitKind::LineSet);
         for g in nodes_of(&self.g_nodes, &self.g_lists, unresolved) {
             if !flags.contains(g) && self.split_fixed(g) {
-                self.split_line_set_component(&s, g, &mut flags);
+                self.split_line_set_component(&mut s, g, &mut flags);
             }
         }
         for g in nodes_of(&self.g_nodes, &self.g_lists, unresolved) {
             if !flags.contains(g) {
-                self.split_line_set_component(&s, g, &mut flags);
+                self.split_line_set_component(&mut s, g, &mut flags);
             }
         }
         self.split_reset_flags(p, &mut flags);
@@ -1125,13 +1172,15 @@ impl<F: Application> System<F> {
     ///    function stops.
     /// 3. `record_line_sets` counts the lines of each class from −m to m, and keeps the nodes that are not lines and
     ///    the fixed nodes. With no node that is not a line, the function stops.
-    /// 4. Each class with two lines or more gets the split of `DCM2_split::split_connected_component` with the
-    ///    functions of the line set object.
+    /// 4. The start nodes: the nodes that are not lines, then the start node if it is not on the top, then the fixed
+    ///    nodes from the top of their stack. Then each class with two lines or more gets the split of
+    ///    `DCM2_split::split_connected_component` with the functions of the line set object
+    ///    ([`Self::split_line_set_classes`]).
     ///
     /// # Panics
     ///
-    /// For a class with two lines or more (step 4, task B.5), and where the walks panic.
-    pub fn split_line_set_component(&self, s: &Split, g: Id<GNode>, flags: &mut SplitFlags) {
+    /// Where the walks panic.
+    pub fn split_line_set_component(&self, s: &mut Split, g: Id<GNode>, flags: &mut SplitFlags) {
         let bonds = self.split_active_bonds(g);
         if bonds.is_empty() {
             flags.push(g);
@@ -1166,12 +1215,13 @@ impl<F: Application> System<F> {
         if others.is_empty() {
             return;
         }
-        if counts.iter().any(|&n| n > 1) {
-            not_ported(
-                "the split of a set of parallel lines in DCM2_split_line_set::split_connected_component",
-                0x9c_25e0,
-            );
+        if others.last() != Some(&start) {
+            others.push(start);
         }
+        while let Some(f) = fixed.pop() {
+            others.push(f);
+        }
+        self.split_line_set_classes(s, &others, &counts, max, flags);
     }
 
     /// `DCM2_split_line_set::get_max_line_set(g, path, flags)` (0x9b8390): the highest absolute parallel class
@@ -1528,9 +1578,9 @@ mod tests {
         assert_eq!(before, [l1, c2, p4]);
         // The line set object starts at the circle (the partner of the first bond of the line). The walk gets to the
         // three nodes. The circle and the point are not lines, thus `record_line_sets` keeps them.
-        let s = Split::new(SplitKind::LineSet);
+        let mut s = Split::new(SplitKind::LineSet);
         let mut flags = SplitFlags::default();
-        sys.split_line_set_component(&s, l1, &mut flags);
+        sys.split_line_set_component(&mut s, l1, &mut flags);
         assert_eq!(flags.stack.len(), 3);
         assert_eq!(flags.stack[0], c2);
         assert!(flags.contains(l1) && flags.contains(p4));

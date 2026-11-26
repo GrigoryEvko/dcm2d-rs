@@ -45,6 +45,7 @@ pub mod refresh;
 pub mod resolve;
 pub mod sets;
 pub mod split;
+pub mod split_line_set;
 pub mod statuses;
 #[cfg(test)]
 pub(crate) mod test_app;
