@@ -16,24 +16,29 @@ use crate::options::keys;
 impl<F: Application> System<F> {
     /// `DCM2_variable_g_node::apply_transform()` (slot 207, 0xb7e040) in `output_all_transforms` (0x634db0). O(1).
     ///
-    /// `has_zero_transform`: the transform of the scalar freedom (the value minus the start value) is zero if its
-    /// absolute value is not more than the tolerance. The tolerance is the relative tolerance (manager globals +104),
-    /// or the linear accuracy (g2 globals +88) for the variable of a d node that is not an angle. A transform that is
-    /// not zero sends `variable_new_value` (`DCM2_variable::output_value`), unless option 1038200 is on. The manager
-    /// globals byte +32 is 0, and `update_some_caches_post_evaluation` is false.
-    pub(crate) fn output_public_variable(&self, v: Id<GNode>) {
+    /// `has_zero_transform`: the transform of the scalar freedom ([`super::variables::PublicVariable::transform_in`])
+    /// is zero if its absolute value is not more than the tolerance. The tolerance is the relative tolerance (manager
+    /// globals +104), or the linear accuracy (g2 globals +88) for the variable of a d node that is not an angle. A
+    /// transform that is not zero sends `variable_new_value` (`DCM2_variable::output_value`) with the value of the
+    /// state, unless option 1038200 is on. The manager globals byte +32 is 0.
+    ///
+    /// Then `update_some_caches_post_evaluation` (0x5a6a10) is true, because the manager globals byte +254 is 1 and
+    /// +32 is 0 (measured with `gdb` in `e2_variable_distance` and `e2_comsol`). Thus the start value gets the value of
+    /// the state (`set_start_value`).
+    pub(crate) fn output_public_variable(&mut self, v: Id<GNode>) {
+        let state = self.globals.apply_state;
         let data = self.public_variable(v);
         let angle = data.kind == 1;
         let tolerance = match data.dimension {
             Some(VNode::D(_)) if !angle => self.globals.linear_accuracy,
             _ => self.globals.resolutions.relative,
         };
-        let value = data.state_values[self.globals.apply_state.slot()];
-        let transform = value - data.start;
-        if crate::branch::jbe(transform.abs(), tolerance) || self.globals.options.flag(keys::VTK_FRUSTUM_MODE) {
-            return;
+        let value = data.value_in(state);
+        let transform = data.transform_in(state);
+        if !crate::branch::jbe(transform.abs(), tolerance) && !self.globals.options.flag(keys::VTK_FRUSTUM_MODE) {
+            self.app.variable_new_value(value, self.geometry(v).app);
         }
-        self.app.variable_new_value(value, self.geometry(v).app);
+        self.set_start_value(v, value);
     }
 
     /// `DCM2_gm_change_status(old, new, freedom)` (0x5c2160) for a variable: the callback `v_status` on a change of the
@@ -56,18 +61,24 @@ impl<F: Application> System<F> {
         let Some(list) = self.partitions[p].equations else {
             return;
         };
+        for e in nodes_of(&self.e_nodes, &self.e_lists, list) {
+            let node = &self.e_nodes[e];
+            let old = node.previous_status[usize::from(!sel)];
+            if old != node.status && !node.app().is_null() {
+                self.e_status_callback(old, node.status, node.app());
+            }
+        }
+    }
+
+    /// `DCM2_frustum_wrapper::e_status(old, new, equation, version)` (0x560500): the callback `e_status` with the two
+    /// conversions of the status version (option 10060). O(1).
+    pub(crate) fn e_status_callback(&self, old: i32, new: i32, ae: AppPtr) {
         let version = self.globals.options.get(keys::VERSION_NUMBER);
         let convert = |v: i32| {
             let v = convert_not_changed(version, convert_not_consistent(version, v));
             DNodeStatus::try_from(dcm_types::ffi::d_node_status(v)).expect("the status maps give the values 0 to 11")
         };
-        for e in nodes_of(&self.e_nodes, &self.e_lists, list) {
-            let node = &self.e_nodes[e];
-            let old = node.previous_status[usize::from(!sel)];
-            if old != node.status && !node.app().is_null() {
-                self.app.e_status(convert(old), convert(node.status), node.app());
-            }
-        }
+        self.app.e_status(convert(old), convert(new), ae);
     }
 
     /// `set_list_output_statuses` on the e node list (+184): each e node gets `DCM2_v_node::set_output_status(s)`
@@ -122,9 +133,13 @@ mod tests {
         let _ = s.app.take_log();
         s.output_public_variable(v);
         assert!(s.app.take_log().is_empty());
+        s.globals.apply_state = crate::model::view::ApplyState(4);
         s.public_variable_set_value(v, 1.5);
         s.output_public_variable(v);
         assert_eq!(s.app.take_log(), ["variable_new_value(1.5, 2)"]);
+        // The output writes the value of the state into the start value: the read of the state 0 gives it.
+        s.globals.apply_state = crate::model::view::ApplyState(0);
+        assert_eq!(s.variable_value(v), 1.5);
         // The reset gives the status 11 to the status 10, and the public status 0 in the state 0.
         let p = s.partition_of_e(e);
         let k = super::super::edit::status_slot(0);

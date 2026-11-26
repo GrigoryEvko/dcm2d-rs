@@ -24,7 +24,7 @@ use core::ffi::{CStr, c_void};
 
 use dcm_frustum::app::{
     AppPtr, Control, DimensionRead, DirectedDistance, Ellipses, Equations, GeometryOutput, GeometryProperty,
-    GeometryRead, HelpParameters, IDENTITY, Patterns, Resolution, StatusOutput, TaskSet, ValueOutput,
+    GeometryRead, HelpParameters, IDENTITY, Patterns, Resolution, StatusOutput, TaskSet, ValueOutput, VariableValues,
 };
 use dcm_types::enums::{DNodeStatus, DType, DebugMessageType, FOutcome, GNodeStatus, GType, NodeType, SatisfiedStatus};
 use dcm_types::ffi::{self, DCM_frustum_functions};
@@ -638,6 +638,26 @@ impl Equations for CApp {
         let f = self.required(self.table.equation_coefficient_value, c"DCM_equation_coefficient_value");
         // SAFETY: the application registered `f` with the C signature of the field.
         unsafe { f(e.as_raw(), v.as_raw(), c.as_raw()) }
+    }
+
+    /// The callback can call `DCM_value` on this system: refer to [`crate::solve_values`]. The residual is 0.0 if the
+    /// callback does not write it.
+    fn equation_residual(&self, e: AppPtr, values: &dyn VariableValues) -> (ffi::DCM_equation_status, f64) {
+        let f = self.required(self.table.equation_residual, c"DCM_equation_residual");
+        let mut r = 0.0;
+        // SAFETY: the application registered `f` with the C signature of the field. The residual is writable.
+        let status = crate::solve_values::with_values(self, values, || unsafe { f(e.as_raw(), &raw mut r) });
+        (status, r)
+    }
+
+    fn equation_derivative_value(&self, e: AppPtr, v: AppPtr, c: AppPtr) -> (ffi::DCM_equation_status, f64) {
+        let Some(f) = self.table.equation_derivative_value else {
+            return (ffi::DCM_equation_status::DCM_EQUATION_FAIL, 0.0);
+        };
+        let mut d = 0.0;
+        // SAFETY: the application registered `f` with the C signature of the field. The derivative is writable.
+        let status = unsafe { f(e.as_raw(), v.as_raw(), c.as_raw(), &raw mut d) };
+        (status, d)
     }
 }
 

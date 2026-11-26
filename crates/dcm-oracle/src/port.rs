@@ -39,7 +39,7 @@ use dcm_core::system::e_node::ENode;
 use dcm_core::system::nodes::{DNode, GNode, RNode};
 use dcm_frustum::app::{
     AppPtr, Control, DimensionRead, DirectedDistance, Ellipses, Equations, GeometryOutput, GeometryProperty,
-    GeometryRead, HelpParameters, IDENTITY, Patterns, Resolution, StatusOutput, TaskSet, ValueOutput,
+    GeometryRead, HelpParameters, IDENTITY, Patterns, Resolution, StatusOutput, TaskSet, ValueOutput, VariableValues,
 };
 use dcm_types::enums::{
     DNodeStatus, DType, DebugMessageType, FOutcome, GNodeStatus, GType, NodeType, Option as DcmOption, SatisfiedStatus,
@@ -94,6 +94,10 @@ struct PortState {
     next_pointer: u32,
     /// The node of each public handle that `erased_node` can give: each g, d, and r node with a number
     nodes: HashMap<AnyNode, PortPointer>,
+    /// The handle of the active v node of each variable, by scenario id: the residual callback reads the values of
+    /// these variables with the reader of the core, as the C runner does with `DCM_value` (refer to
+    /// [`frustum::ValueReader`])
+    variables: HashMap<u32, AnyNode>,
 }
 
 impl PortState {
@@ -181,6 +185,7 @@ impl PortApp {
                 pointers: HashMap::new(),
                 next_pointer: 0,
                 nodes: HashMap::new(),
+                variables: HashMap::new(),
             })),
             registered: registered.iter().cloned().collect(),
         }
@@ -984,6 +989,55 @@ impl Equations for PortApp {
             },
         )
     }
+
+    /// The residual r = k + Σ c·x of the model, as `equation_residual` of [`frustum`] does. The value x of a variable
+    /// comes from the reader of the core, as the C runner reads it with `DCM_value`.
+    fn equation_residual(&self, e: AppPtr, values: &dyn VariableValues) -> (ffi::DCM_equation_status, f64) {
+        let fail = (ffi::DCM_equation_status::DCM_EQUATION_FAIL, 0.0);
+        self.callback(
+            "equation_residual",
+            || fail,
+            fail,
+            |state| {
+                let id = app(e)?;
+                let variables = &state.variables;
+                let read = |v: u32| match variables.get(&v) {
+                    Some(AnyNode::V(handle)) => values.value(*handle),
+                    _ => None,
+                };
+                let residual = state.model.residual(id, read)?;
+                let ok = ffi::DCM_equation_status::DCM_EQUATION_OK;
+                Ok((
+                    (
+                        vec![Value::App(id)],
+                        vec![Value::doubles(&[residual])],
+                        Some(Value::Int(ok.0.into())),
+                    ),
+                    (ok, residual),
+                ))
+            },
+        )
+    }
+
+    /// The coefficient of the term of the three pointers, as `equation_derivative_value` of [`frustum`] does. The
+    /// default of the library gives `DCM_EQUATION_FAIL`.
+    fn equation_derivative_value(&self, e: AppPtr, v: AppPtr, c: AppPtr) -> (ffi::DCM_equation_status, f64) {
+        let fail = (ffi::DCM_equation_status::DCM_EQUATION_FAIL, 0.0);
+        self.callback(
+            "equation_derivative_value",
+            || fail,
+            fail,
+            |state| {
+                let args = vec![state.pointer(e), state.pointer(v), state.pointer(c)];
+                let value = coefficient(&state.model, [e, v, c])?;
+                let ok = ffi::DCM_equation_status::DCM_EQUATION_OK;
+                Ok((
+                    (args, vec![Value::doubles(&[value])], Some(Value::Int(ok.0.into()))),
+                    (ok, value),
+                ))
+            },
+        )
+    }
 }
 
 /// Return the `N` multipliers of the patterned dimension `d` between `g1` and `g2`, as `multipliers` of [`frustum`]
@@ -1618,8 +1672,11 @@ impl PortPlay {
             })
             .collect();
         self.nodes.remove(&id);
+        let mut state = self.system.app.state.borrow_mut();
+        state.variables.remove(&id);
         for erased in erased {
             self.nodes.remove(&erased);
+            state.variables.remove(&erased);
         }
         Ok(())
     }
@@ -1745,6 +1802,7 @@ impl PortPlay {
         let result = self.system.app.number(PortPointer::V(v));
         self.finish_return(name, Some(result));
         self.nodes.insert(id, PortNode::V(v));
+        self.system.app.state.borrow_mut().variables.insert(id, v_handle(v));
         Ok(())
     }
 

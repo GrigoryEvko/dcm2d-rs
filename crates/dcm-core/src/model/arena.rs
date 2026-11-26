@@ -220,6 +220,15 @@ impl<T> Arena<T> {
         self.get(id).is_some()
     }
 
+    /// Return the id of the value in the slot `position` ([`Id::slot`]), or `None` if the slot is free or out of the
+    /// arena. O(1).
+    #[must_use]
+    pub fn id_at(&self, position: usize) -> Option<Id<T>> {
+        let slot = self.slots.get(position)?;
+        slot.value.as_ref()?;
+        Some(Self::make_id(u32::try_from(position).ok()?, slot.generation))
+    }
+
     /// Return the ids and the values in the order of the slots. O(number of slots).
     ///
     /// This order is not the order of the original library. Use it only where the order has no effect,
@@ -317,6 +326,19 @@ mod tests {
         arena.remove(ids[1]);
         let values: Vec<_> = arena.iter().map(|(_, v)| *v).collect();
         assert_eq!(values, [0, 2, 3]);
+    }
+
+    #[test]
+    fn id_at_gives_the_live_id_of_a_slot() {
+        let mut arena = Arena::new();
+        let a = arena.insert('a');
+        let b = arena.insert('b');
+        assert_eq!((arena.id_at(a.slot()), arena.id_at(b.slot())), (Some(a), Some(b)));
+        arena.remove(a);
+        assert_eq!((arena.id_at(a.slot()), arena.id_at(7)), (None, None));
+        let c = arena.insert('c');
+        assert_eq!(arena.id_at(a.slot()), Some(c));
+        assert_ne!(c, a);
     }
 
     #[test]

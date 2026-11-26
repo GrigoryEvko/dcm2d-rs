@@ -36,6 +36,8 @@ pub mod jiggle;
 pub mod manager;
 pub mod midpoint;
 pub mod multi_add;
+pub mod newton_1d;
+pub mod nl_equation;
 pub mod no_cache;
 pub mod nodes;
 pub mod order;
