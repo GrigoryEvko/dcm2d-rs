@@ -353,6 +353,9 @@ pub struct GNode {
     /// The data of an equal size g node (`DCM2_equal_size`, +528 thru +561), or `None` for each other node. Refer to
     /// [`super::equal_distance`].
     pub equal_size: Option<Box<super::equal_distance::EqualSize>>,
+    /// The data of a rigid star g node (`DCM2_rigid_star_node`, +552), or `None` for each other node. Refer to
+    /// [`super::rigid_star`].
+    pub rigid_star: Option<super::rigid_star::RigidStarData>,
 }
 
 impl GNode {
@@ -411,6 +414,7 @@ impl GNode {
             part_children: Vec::new(),
             star: None,
             equal_size: None,
+            rigid_star: None,
         }
     }
 }
