@@ -297,26 +297,27 @@ impl<F: Application> System<F> {
 
     /// `DCM2_numerical_g_node::restore_graph()` (slot 186, 0x35e180). O(n + m).
     ///
-    /// 1. `DCM2_subdiagram::set_status(UNDER_DEF, null)` (0xaaa2d0): 13 is not a status of `DCM2_not_consistent`.
-    ///    Thus each member gets the status 13 (`set_g_node_status`, 0xaa3540), and each v record gets min(13, 11) =
-    ///    11 (slot 232 of the d node). `allowed_to_overwrite_status` (slot 120) is the base function. The members have
-    ///    no radius node (+176), and the d nodes have no parameter node (`set_p_node_compute_statuses`).
+    /// 1. `DCM2_subdiagram::set_status(UNDER_DEF, null)` (0xaaa2d0, [`Self::subdiagram_set_status`]): 13 is not a
+    ///    status of `DCM2_not_consistent`. Thus each member gets the status 13 (`set_g_node_status`, 0xaa3540), and
+    ///    each v record gets min(13, 11) = 11 (slot 232 of the d node or of the r node).
+    ///    `allowed_to_overwrite_status` (slot 120) is the base function. The d nodes have no parameter node
+    ///    (`set_p_node_compute_statuses`).
     ///
     /// `set_g_node_status` calls slot 29 (`DCM2_g_node::set_status(13, true)`, 0x930f20), which ignores its bool and
     /// skips only the statuses 4, 5, 14, and 15. Then slot 96 (`set_member_statuses(13, true)`, 0x283430), which has
-    /// no body for a member that is not a set. Then slot 29 of the r node of each radius bond (+176): the members of
-    /// the slice have none. Thus `set_g_status` of the port gives the same status.
+    /// no body for a member that is not a set. Then slot 29 of the r node of each radius bond (+176): in
+    /// `p4_linear_pattern_numeric`, the step r node of the linear pattern gets 13, and then its v record gets 11. A
+    /// pattern node does not override the slots 29 and 96 (section 47.11 of the notes), and the pattern star does
+    /// not override them ([`crate::system::pattern_star::PATTERN_STAR_G_SLOTS`], measured with `gdb`).
     /// 2. The node gets the status 13 (slot 232, `DCM2_g_node::set_status(13, false)`).
     /// 3. `restore_subgraphs` (slot 187, [`Self::numerical_restore_subgraphs`]). The original calls it directly
     ///    because slot 187 of the node is `DCM2_numerical_g_node::restore_subgraphs`.
+    ///
+    /// # Panics
+    ///
+    /// For the panics of [`Self::subdiagram_set_status`].
     pub fn numerical_restore_graph(&mut self, g: Id<GNode>, s: &Subdiagram) {
-        for r in &s.g {
-            self.set_g_status(r.node, UNDER_DEF);
-        }
-        for v in &s.v {
-            let d = v.d_node("DCM2_numerical_g_node::restore_graph (0x35e180)");
-            self.set_d_status(d, UNDER_DEF.min(RESOLVED));
-        }
+        self.subdiagram_set_status(s, UNDER_DEF);
         self.set_g_status(g, UNDER_DEF);
         self.numerical_restore_subgraphs(s);
     }
