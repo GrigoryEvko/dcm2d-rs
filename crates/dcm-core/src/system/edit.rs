@@ -333,13 +333,14 @@ impl<F: Application> System<F> {
         g.previous_underdefined[1] = g.underdefined;
     }
 
-    /// The tail of the partition reset [`System::reset`] (the clone 0x640e30): the reset of the edit functions.
+    /// The tail of the partition reset [`System::reset`] (the clone 0x640e30) for a partition that is not solved:
+    /// [`System::reset_tail`] with `a3` and a4 = false. O(n) in the nodes.
     ///
     /// # Panics
     ///
     /// For a solved partition (`e_status` not 0): `System::reset` runs `clean_up_nodes` and writes 0 first.
     pub(crate) fn reset_partition(&mut self, p: Id<Partition>, a3: bool) {
-        let partition = &mut self.partitions[p];
+        let partition = &self.partitions[p];
         if partition.reset_locked {
             return;
         }
@@ -347,13 +348,7 @@ impl<F: Application> System<F> {
             partition.e_status == 0,
             "the tail of the reset needs a partition that System::reset cleaned up"
         );
-        if a3 {
-            // `reset_incremental_things(false)` clears bit 0 of +488 of each resolved node; no node is resolved
-            // before the first solve.
-            partition.last_command = 0;
-        }
-        partition.balance_valid = false;
-        partition.changed_status = 4;
+        self.reset_tail(p, a3, false);
     }
 }
 

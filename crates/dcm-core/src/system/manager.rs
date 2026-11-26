@@ -328,6 +328,23 @@ impl<F: Application> System<F> {
         unimplemented!("the plan of a partition: the tasks L.3 to L.6");
     }
 
+    /// `DCM2_idim_sys_manager::reset(a1, a2)` (0x689710, slot 13): the reset of the system (notes section 27.6).
+    /// O(n) in the partitions and the nodes.
+    ///
+    /// The re-evaluate checker (+2184) goes. The dynamic evaluate checker (+2192) has no state in the port (task
+    /// K.5). Then each partition, from the head of the partition list, gets [`Self::reset_with`] with (a1, false,
+    /// true, a2). Thus each partition loses its plan and its state check nodes, and gets the last command 0 and the
+    /// changed status 4.
+    ///
+    /// The callers: `DCM_reset(ds, n)` (`dimension_system::reset`, 0x3a88a0) gives (n ≠ 0, true), and
+    /// `DCM2_options_utilities::post_change_reset` (0x3363a0) gives (false, false) after the change of an option.
+    pub fn reset_manager(&mut self, a1: bool, a2: bool) {
+        self.re_evaluate_checker = None;
+        for p in self.partition_list.clone() {
+            self.reset_with(p, a1, false, true, a2);
+        }
+    }
+
     /// Make sure that the partitions run in series.
     ///
     /// # Panics
@@ -441,5 +458,35 @@ mod tests {
         let p1 = s.partitions.insert(Partition::new(&mut s.g_lists, &mut s.d_lists));
         s.partition_list = vec![p1, main];
         assert_eq!(s.stack_partitions(), [main, p1]);
+    }
+
+    #[test]
+    fn the_manager_reset_resets_each_partition_and_deletes_the_checker() {
+        let mut s = system();
+        let main = s.main;
+        let p1 = s.partitions.insert(Partition::new(&mut s.g_lists, &mut s.d_lists));
+        s.partition_list = vec![p1, main];
+        s.re_evaluate_checker = Some(ReEvaluateChecker::new(&[], true, SolvingMode::StandardSolve));
+        for p in [p1, main] {
+            let q = &mut s.partitions[p];
+            (q.last_command, q.changed_status, q.solved_statuses_set) = (1, 2, true);
+            q.state_check = Some((5, Vec::new()));
+        }
+        s.partitions[p1].reset_locked = true;
+        s.reset_manager(true, true);
+        assert_eq!(s.re_evaluate_checker, None);
+        let q = &s.partitions[main];
+        assert_eq!(
+            (
+                q.last_command,
+                q.changed_status,
+                q.solved_statuses_set,
+                q.state_check.clone()
+            ),
+            (0, 4, false, Some((5, Vec::new())))
+        );
+        // A locked partition does not change.
+        assert_eq!((s.partitions[p1].last_command, s.partitions[p1].changed_status), (1, 2));
+        assert!(s.app.take_log().is_empty());
     }
 }

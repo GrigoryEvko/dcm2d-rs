@@ -137,8 +137,9 @@ pub struct Partition {
     pub mode: i32,
     /// The byte +2436: compute the statuses (the `re_evaluate` flag). `evaluate` writes 1.
     pub compute_statuses: bool,
-    /// The state check (`DCM2_state_check` at +2440): the mode and the nodes of the last call, or `None` after a
-    /// reset
+    /// The state check (`DCM2_state_check` at +2440): the mode and the nodes of the last call. The constructor
+    /// (0x9cd400) writes the mode 1 and no node. The reset (0x9cd650) removes the nodes and keeps the mode. Thus the
+    /// value is never `None`.
     pub state_check: Option<(i32, Vec<Id<GNode>>)>,
     /// The plan sequence counter (+2524): `initialise_nodes` writes 1
     pub plan_counter: i32,
@@ -209,7 +210,7 @@ impl Partition {
             global_data: prepare::GlobalData::default(),
             mode: 1,
             compute_statuses: false,
-            state_check: None,
+            state_check: Some((1, Vec::new())),
             plan_counter: 0,
             bias_propagated: false,
             unambiguous_watermark: false,
