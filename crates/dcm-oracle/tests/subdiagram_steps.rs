@@ -31,6 +31,7 @@ use dcm_core::system::System;
 use dcm_oracle::internal::Locator;
 use dcm_oracle::lists::{
     GeometryState, PartitionSteps, original_geometry_state, original_lists, original_partitions, port_geometry_state,
+    port_lists,
 };
 use dcm_oracle::model::app_id;
 use dcm_oracle::port::{PortApp, PortRunner};
@@ -1334,5 +1335,222 @@ fn jiggle_dimension_values_agrees() {
             "{file}: jiggle_dimension_values"
         );
         assert_eq!(cases, [false; 5], "{file}: the pre-solve cases");
+    }
+}
+
+/// `DCM2_subdiagram::initialise_accuracies()`
+const INITIALISE_ACCURACIES: &str = "_ZN15DCM2_subdiagram21initialise_accuraciesEv";
+
+/// The three cases of the accuracy test: the size S_o (+248) and the angle scale (+400) after `resolvable`, or a
+/// replacement value for each. `None` keeps the value of `resolvable`.
+const ACCURACY_CASES: [(Option<f64>, Option<f64>); 3] =
+    [(None, None), (Some(1.0e20), None), (Some(1.0e20), Some(1.0e-30))];
+
+/// `initialise_accuracies` (0x75cae0) of the port gives the bits of a_lin (+272), a_ang (+280), and the angle scale
+/// (+400) of the original after `resolvable`: with the size of `resolvable`, with a size that is more than the linear
+/// resolution, and with an angle scale that is less than 10ε over the angular resolution.
+#[test]
+fn initialise_accuracies_agrees() {
+    for file in SCENARIOS {
+        for (size, scale) in ACCURACY_CASES {
+            let Some(original) = original_probe(file, |locator, s, _| {
+                // SAFETY: as in `the_original_resolvable`. The two writes go to doubles of the subdiagram.
+                unsafe {
+                    let resolvable: unsafe extern "C" fn(*mut u8, *mut f64, *mut u8, bool) -> i32 =
+                        locator.function(RESOLVABLE).expect("resolvable");
+                    let mut estimate = f64::NAN;
+                    let mut params = PARAMETERS;
+                    assert_eq!(resolvable(s, &raw mut estimate, params.as_mut_ptr(), true), 1);
+                    if let Some(size) = size {
+                        s.add(248).cast::<f64>().write_unaligned(size);
+                    }
+                    if let Some(scale) = scale {
+                        s.add(400).cast::<f64>().write_unaligned(scale);
+                    }
+                    let f: unsafe extern "C" fn(*mut u8) =
+                        locator.function(INITIALISE_ACCURACIES).expect("initialise_accuracies");
+                    f(s);
+                    [272, 280, 400].map(|o| read::<u64>(s, o))
+                }
+            }) else {
+                return;
+            };
+            let port = port_probe(file, |system, s| {
+                let mut params = dcm_core::numeric::params::SubResolvabilityParameters(PARAMETERS.map(|b| b != 0));
+                assert_eq!(system.subdiagram_resolvable(s, &mut params, true, None), 1);
+                if let Some(size) = size {
+                    let mut sizes = s.size.expect("a size");
+                    sizes.size_origin = size;
+                    s.size = Some(sizes);
+                }
+                if let Some(scale) = scale {
+                    s.scales.scales[0] = scale;
+                }
+                system.subdiagram_initialise_accuracies(s);
+                [s.a_lin, s.a_ang, s.scales.scales[0]].map(f64::to_bits)
+            });
+            eprintln!("{file} {size:?} {scale:?}: {:?}", original.map(f64::from_bits));
+            assert_eq!(port, original, "{file} {size:?} {scale:?}: initialise_accuracies");
+        }
+    }
+}
+
+/// `DCM2_idimension_system::resolve_more(bool)`
+const RESOLVE_MORE: &str = "_ZN22DCM2_idimension_system12resolve_moreEb";
+
+/// The vtable of `DCM2_numerical_g_node` (the constructor 0x360200 writes `off_DB3F90`).
+const NUMERICAL_G_NODE_VTABLE: usize = 0xdb3f90;
+
+/// The facts of a partition after `resolve_more(true)` with the backdoor: the lists, the internal status (+72) of
+/// each g node and d node by scenario id, the bit 0x8000 of +296 of each d node, the sequence number (+320) of the
+/// numeric node, the ids of the nodes with the numeric node as computing object (+304), and the constraint correction
+/// (+56) of each v record.
+#[derive(PartialEq, Debug)]
+struct PlanFacts {
+    /// The lists of the partition
+    lists: dcm_oracle::lists::PartitionLists,
+    /// The status of each g node, by id
+    g_statuses: Vec<(u32, i32)>,
+    /// The status and the bit 0x8000 of each d node, by id
+    d_statuses: Vec<(u32, i32, bool)>,
+    /// The sequence number of the numeric node
+    sequence: i32,
+    /// The ids of the members, in increasing order
+    computing: Vec<u32>,
+    /// The constraint correction of each v record
+    corrections: Vec<i32>,
+    /// The degree of singularity of the subdiagram (dword 652, +2608). The port keeps no such field: the state 1
+    /// gives 0.
+    degree: i32,
+}
+
+/// `resolve_more(true)` (0x64a0a0) of the port with the backdoor gives the plan of the original: one numeric node in
+/// `resolved_list` after its two members, the statuses 11, the bit 0x8000 of the d nodes, the passive bonds of the
+/// fixed neighbours, the sequence number, the computing objects, and the constraint corrections 0.
+#[test]
+fn resolve_more_with_the_numeric_node_agrees() {
+    for file in SCENARIOS {
+        let scenario = scenario(file);
+        let g_ids: Vec<u32> = scenario.geometry.iter().map(|g| g.id).collect();
+        let d_ids: Vec<u32> = scenario.dimensions.iter().map(|d| d.id).collect();
+        let Some(original) = original_probe(file, |locator, s, ids| {
+            // SAFETY: the subdiagram holds the partition at +32. The signature comes from the decompiled text. After
+            // the call, each list of the partition is active, and the numeric node holds its subdiagram at +528.
+            unsafe {
+                let p: *mut c_void = read(s, 32);
+                let resolve_more: unsafe extern "C" fn(*mut c_void, bool) -> bool =
+                    locator.function(RESOLVE_MORE).expect("resolve_more");
+                assert!(resolve_more(p, true), "{file}: resolve_more");
+                let id_of = |node: *const c_void| ids.get(&node.addr()).copied();
+                let lists = original_lists(p, id_of);
+                let by_id: HashMap<u32, usize> = ids.iter().map(|(&a, &i)| (i, a)).collect();
+                let node_of = |id: u32| std::ptr::with_exposed_provenance::<u8>(by_id[&id]);
+                let g_statuses = g_ids.iter().map(|&i| (i, read::<i32>(node_of(i), 72))).collect();
+                let d_statuses = d_ids
+                    .iter()
+                    .map(|&i| {
+                        (
+                            i,
+                            read::<i32>(node_of(i), 72),
+                            read::<u32>(node_of(i), 296) & 0x8000 != 0,
+                        )
+                    })
+                    .collect();
+                let list: *const u8 = read(p.cast(), 72);
+                let head: *const u8 = read(list, 8);
+                let mut numeric = std::ptr::null::<u8>();
+                let mut g = head;
+                while !g.is_null() {
+                    if read::<usize>(g, 0) == locator.at(NUMERICAL_G_NODE_VTABLE) {
+                        numeric = g;
+                    }
+                    g = read(g, 16);
+                    if g == head {
+                        break;
+                    }
+                }
+                assert!(!numeric.is_null(), "{file}: no numeric node in resolved_list");
+                let computing = g_ids
+                    .iter()
+                    .copied()
+                    .filter(|&i| read::<*const u8>(node_of(i), 304) == numeric)
+                    .collect();
+                let sub: *const u8 = read(numeric, 528);
+                let records: *const u8 = read(sub, 72);
+                let corrections = (0..usize::try_from(read::<i32>(sub, 64)).unwrap_or(0))
+                    .map(|k| read::<i32>(records, 88 * k + 56))
+                    .collect();
+                PlanFacts {
+                    lists,
+                    g_statuses,
+                    d_statuses,
+                    sequence: read(numeric, 320),
+                    computing,
+                    corrections,
+                    degree: read(sub, 2608),
+                }
+            }
+        }) else {
+            return;
+        };
+        eprintln!("{file}: {original:?}");
+        let port = port_probe(file, |system, s| {
+            let list = system.g_nodes[s.seed].links.list();
+            let p = system
+                .partition_list
+                .iter()
+                .copied()
+                .find(|&p| Some(system.partitions[p].unknown) == list)
+                .expect("a partition holds the seed");
+            assert!(system.resolve_more(p, true), "{file}: resolve_more of the port");
+            let id_of = |g: u32| {
+                system
+                    .g_nodes
+                    .iter()
+                    .find(|(_, n)| {
+                        n.original.is_none()
+                            && app_id(std::ptr::without_provenance(system.geometries[n.geometry].app.addr())) == Some(g)
+                    })
+                    .map(|(id, _)| id)
+                    .expect("a g node of the scenario")
+            };
+            let d_of = |d: u32| {
+                system
+                    .d_nodes
+                    .iter()
+                    .find(|(_, n)| app_id(std::ptr::without_provenance(n.app.addr())) == Some(d))
+                    .map(|(id, _)| id)
+                    .expect("a d node of the scenario")
+            };
+            let resolved = system.partitions[p].resolved;
+            let numeric = dcm_core::model::list::nodes_of(&system.g_nodes, &system.g_lists, resolved)
+                .into_iter()
+                .find(|&g| system.g_nodes[g].subdiagram.is_some())
+                .expect("a numeric node in resolved_list");
+            let sub = system.g_nodes[numeric].subdiagram.as_ref().expect("the subdiagram");
+            PlanFacts {
+                lists: port_lists(system, p),
+                g_statuses: g_ids
+                    .iter()
+                    .map(|&i| (i, system.g_nodes[id_of(i)].s_status[0]))
+                    .collect(),
+                d_statuses: d_ids
+                    .iter()
+                    .map(|&i| {
+                        let d = &system.d_nodes[d_of(i)];
+                        (i, d.s_status[0], d.flags & 0x8000 != 0)
+                    })
+                    .collect(),
+                sequence: system.g_nodes[numeric].sequence,
+                computing: g_ids
+                    .iter()
+                    .copied()
+                    .filter(|&i| system.g_nodes[id_of(i)].computing_object == Some(numeric))
+                    .collect(),
+                corrections: sub.v.iter().map(|v| v.constraint_correction).collect(),
+                degree: 0,
+            }
+        });
+        assert_eq!(port, original, "{file}: the plan after resolve_more");
     }
 }
