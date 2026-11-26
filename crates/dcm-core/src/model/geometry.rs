@@ -43,5 +43,7 @@ pub enum GeometryValue {
         axis: Vec2,
         /// The value of the pattern (+392): the step
         value: f64,
+        /// The sense (slot 96, `pattern_sense`): +424 of a circular pattern, and 1 for a linear pattern
+        sense: i32,
     },
 }

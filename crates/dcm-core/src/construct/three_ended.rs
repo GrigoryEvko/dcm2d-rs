@@ -105,7 +105,7 @@ pub fn compute_pattern_star(b: &BondData, t: &mut Transform2d) -> TStatus {
         (16, _) => not_ported("DCM2_t_t_pp of a pattern star", 0x58_df90, "B.4"),
         (17, _) => not_ported("DCM2_t_o_pp of a pattern star", 0x58_df90, "B.4"),
         (0 | 2 | 12, 16) => t_p_p_lpattern(b, t),
-        (0 | 2 | 12, 17) => not_ported("DCM2_t_p_p_cpattern", 0x7b_bb90, "B.4"),
+        (0 | 2 | 12, 17) => t_p_p_cpattern(b, t),
         (moving, _) => not_ported(
             &format!("the pattern transform of the type {moving} that moves"),
             0x58_df90,
@@ -138,6 +138,50 @@ pub fn t_p_p_lpattern(b: &BondData, t: &mut Transform2d) -> TStatus {
     let step = (u * v) * f64::from(m);
     let target = b.gm_value_f() + step;
     t.then_translate(target - b.gm_value());
+    TStatus::Exact
+}
+
+/// `DCM2_t_p_p_cpattern(bond, T)` (0x7bbb90) and `DCM2_t_make_centre_cpatterned(A, P, C, data, T)` (0x7bb8d0): move
+/// the geometry A (+0) to the partner P (+8) turned m steps around the centre of the circular pattern C (+48). O(1).
+///
+/// 1. m = slot 22 of the dimension data ([`BondData::pattern_multiplier`]). The result is [`TStatus::Failed`] if m
+///    is 0.
+/// 2. c = `pattern_centre(true)` of C, and x = `(m · pattern_value(true)) · sense` (slot 96).
+/// 3. R = `set_rotation(c, sin(−x), cos(x), L)` ([`Transform2d::set_rotation_about`]), with the library `cos` first.
+/// 4. A copy of P (`DCM2_copy_geometry` with the transforms of P) gets R (`apply_transform`), and q is its value
+///    (`value(true)`). The value of A is its position (slot 169), or its projection of q for a line (not ported).
+/// 5. T gets the translation `q − A` (`then_translate`). The result is 1, thus [`TStatus::Exact`] (2·1).
+///
+/// # Panics
+///
+/// If the bond has no third end, and for a line A (`DCM2_gm_projected_point`, task B.4).
+pub fn t_p_p_cpattern(b: &BondData, t: &mut Transform2d) -> TStatus {
+    let g = b.globals;
+    let view = g.view;
+    let m = b.pattern_multiplier;
+    if m == 0 {
+        return TStatus::Failed;
+    }
+    let pattern = b.third.expect("DCM2_t_p_p_cpattern (0x7bbb90) needs a third end");
+    let centre = pattern.value(&view);
+    let crate::model::geometry::GeometryValue::Pattern { sense, .. } = pattern.value else {
+        panic!("the third end of DCM2_t_p_p_cpattern (0x7bbb90) is a pattern");
+    };
+    let x = (f64::from(m) * pattern.pattern_value(&view)) * f64::from(sense);
+    let cos = d3u::maths::cos(x);
+    let sin = d3u::maths::sin(-x);
+    let mut r = Transform2d::IDENTITY;
+    r.set_rotation_about(centre, sin, cos, g.linear);
+    let mut copy = *b.fixed();
+    copy.copy = true;
+    copy.apply_transform(&r, &view);
+    let q = copy.value(&view);
+    let a = b.moving();
+    assert!(
+        a.kind != crate::model::kinds::GeometryKind::LINE,
+        "DCM2_gm_projected_point of a line in DCM2_t_make_centre_cpatterned (0x7bb8d0) comes with task B.4"
+    );
+    t.then_translate(q - a.value(&view));
     TStatus::Exact
 }
 

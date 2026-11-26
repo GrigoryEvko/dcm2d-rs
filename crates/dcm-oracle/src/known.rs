@@ -33,6 +33,12 @@
 /// the equation into main (0x68fbd0), and the merge puts the nodes at the tail of the list of main. Then `partition()`
 /// keeps the sequence (`DCM2_e_node_list::move_partitioned`, 0x72f570, measured with `gdb`). Thus the first equation
 /// is first. The port puts each new e node at the head of the list of main, thus the newest equation is first.
+///
+/// Task B.4 part m added the two rows of `p4_circular_pattern`. After `DCM_erase_r` of the step, the second solve has
+/// no r node for the pattern node. The original then finds the value of the pattern from the positions of the points
+/// (`DCM2_circular_pattern_node::initialise_value`, slot 373 at 0x7a3fe0, from `initialise_after_constraints`, slot
+/// 197). Thus the point does not move, and the pattern node gets `g_status(10, 11)` and the under-defined bit 512. The
+/// port has no `initialise_value`: the value stays 0, and the point moves.
 pub const KNOWN_DIFFERENCES: &[(&str, usize, &str)] = &[
     (
         "e2_linear_two_variables",
@@ -43,6 +49,16 @@ pub const KNOWN_DIFFERENCES: &[(&str, usize, &str)] = &[
         "e2_linear_two_variables_with_queries",
         53,
         "B.2: the partitions of add_v, add_e, and add_v_to_e, and the e nodes in partition()",
+    ),
+    (
+        "p4_circular_pattern",
+        701,
+        "B.4: the initialise_value of a circular pattern node with no step (0x7a3fe0)",
+    ),
+    (
+        "p4_circular_pattern_with_queries",
+        703,
+        "B.4: the initialise_value of a circular pattern node with no step (0x7a3fe0)",
     ),
 ];
 

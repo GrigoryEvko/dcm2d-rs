@@ -907,6 +907,48 @@ mod tests {
     }
 
     #[test]
+    fn a_point_of_a_circular_pattern_turns_m_steps_around_the_centre() {
+        let mut s = System::new(TestApp::default(), 1.0e-8, 1000.0);
+        s.app.shapes.insert(1, Shape::Point([0.0, 0.0]));
+        s.app.shapes.insert(2, Shape::Point([2.0, 0.0]));
+        s.app.shapes.insert(3, Shape::Point([0.25, 1.75]));
+        s.app.dimensions.insert(20, (DType::Patterned, 0.0));
+        s.app.multipliers.insert(20, 2);
+        let g: Vec<_> = (1..=3).map(|a| s.add_g(AppPtr::from_addr(a)).unwrap()).collect();
+        let pattern = s.add_pattern(AppPtr::from_addr(10), g[0]).expect("a circular pattern");
+        let d = s
+            .add_d3(AppPtr::from_addr(20), g[1], g[2], pattern)
+            .expect("the d node");
+        s.geometry_mut(pattern)
+            .pattern
+            .as_mut()
+            .expect("the pattern data")
+            .value = std::f64::consts::FRAC_PI_4;
+        s.prepare_patterned_for_resolve(d, true);
+        let d2 = s.star_d_nodes(s.d_nodes[d].star.expect("the star"))[1];
+        // The state of the normal pass: the copy of the partner reads its transform only in a state that is not 0.
+        s.globals.apply_state = crate::model::view::ApplyState(4);
+        let (b, _) = s.load_into_bond(s.d_nodes[d2].bonds[0], true);
+        let mut t = crate::model::transform::Transform2d::IDENTITY;
+        let status = crate::construct::three_ended::compute_pattern_star(&b, &mut t);
+        assert_eq!(status, crate::model::status::TStatus::Exact);
+        let moved = t.apply(d3u::geom::Vec2::new(0.25, 1.75));
+        assert_eq!(
+            (moved.x.to_bits(), moved.y),
+            (1.1102230246251565e-16_f64.to_bits(), 2.0)
+        );
+    }
+
+    #[test]
+    fn a_rotation_around_a_centre_keeps_the_centre_and_normalises_the_parts() {
+        let mut r = crate::model::transform::Transform2d::IDENTITY;
+        r.set_rotation_about(d3u::geom::Vec2::new(1.0, 1.0), -2.0, 0.0, 1.0e-8);
+        assert_eq!((r.c, r.s), (0.0, -1.0));
+        assert_eq!(r.apply(d3u::geom::Vec2::new(1.0, 1.0)), d3u::geom::Vec2::new(1.0, 1.0));
+        assert_eq!(r.apply(d3u::geom::Vec2::new(2.0, 1.0)), d3u::geom::Vec2::new(1.0, 2.0));
+    }
+
+    #[test]
     fn the_erase_of_a_pattern_node_erases_its_patterned_d_node_then_its_step() {
         let (mut s, g, d) = patterned();
         s.app.dimensions.insert(21, (DType::PatternValue, 1.5));

@@ -207,6 +207,11 @@ impl<F: Application> System<F> {
         let pattern = geometry.pattern.map(|data| GeometryValue::Pattern {
             axis: data.axis,
             value: data.value,
+            sense: if geometry.kind == GeometryKind::CIRCULAR_PATTERN {
+                data.int_424
+            } else {
+                1
+            },
         });
         BondGeometry {
             kind: geometry.kind,
