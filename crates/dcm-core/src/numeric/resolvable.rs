@@ -14,6 +14,9 @@ use crate::system::nodes::{DNode, FixedState, GNode};
 /// The internal status 2 of a node (`DCM2_s_node::status`): `not_resolvable` stops at a member or a v record with it.
 const STATUS_2: i32 = 2;
 
+/// The smaller value of `get_large_system_n_dof_threshold` (0x75f950): 210. The other value is 215.
+const LARGE_SYSTEM_N_DOF_THRESHOLD: i32 = 210;
+
 /// The type bits that are not a geometry (0xA703800).
 const NOT_GEOMETRY_BITS: u32 = 0x0A70_3800;
 
@@ -62,8 +65,9 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// At `DCM2_subdiagram::process_for_resolve` (0xac7e40), which comes with task N.3, if `always_solve` is false and
-    /// the parameter byte 1 is clear, and for the panics of the steps.
+    /// At the trial path after `quick_resolvable` (the state cache, 0xaa1a90), which comes with task N.3. Also for
+    /// each other path after `process_for_resolve` that the two scenarios do not take, and for the panics of the
+    /// steps.
     pub fn subdiagram_resolvable(
         &mut self,
         s: &mut Subdiagram,
@@ -109,7 +113,57 @@ impl<F: Application> System<F> {
             always || params.0[1],
             "the path of resolvable (0xaca400) without process_for_resolve comes with task N.3"
         );
-        panic!("DCM2_subdiagram::process_for_resolve (0xac7e40) comes with task N.3")
+        assert!(
+            self.process_for_resolve(s, params.0[6]),
+            "the end of resolvable (0xaca400, LABEL_26) after a failed process_for_resolve comes with task N.3"
+        );
+        assert!(
+            s.n != 0 && s.m != 0 && s.n <= 3000,
+            "the end of resolvable (0xaca400) with n = {} and m = {} comes with task N.3",
+            s.n,
+            s.m
+        );
+        let more_rows = !s.minimum && (!params.0[5] || s.side > 5000) && s.m > s.n;
+        assert!(
+            !more_rows && !always && s.params_374,
+            "the path of resolvable (0xaca400) before LABEL_75 comes with task N.3"
+        );
+        // LABEL_75: with n < m, n above `get_large_system_n_dof_threshold` (0x75f950: 210, or 215 with option
+        // 17803 and without "use best code") ends the test. A smaller n continues for the two values.
+        assert!(
+            s.n >= s.m || s.n <= LARGE_SYSTEM_N_DOF_THRESHOLD,
+            "get_large_system_n_dof_threshold (resolvable, 0xaca400) with option 17803 comes with task N.3"
+        );
+        assert!(
+            !self.quick_resolvable(s),
+            "the end of resolvable (0xaca400) after quick_resolvable comes with task N.3"
+        );
+        panic!(
+            "the trial path of resolvable (0xaca400): DCM2_subdiagram_state_cache (0xaa1a90) and \
+             jiggle_and_restart (0x761b90) come with task N.3"
+        )
+    }
+
+    /// `DCM2_subdiagram::quick_resolvable()` (0x769230): `quick_resolvable_parametric_offset_tree` (0x764070), else
+    /// `quick_resolvable_case_2` (0x768480). O(n).
+    ///
+    /// The first test looks for a member of the type 4 (a parametric curve) and gives 0 without one. The second test
+    /// gives 0 without a minimum (+356).
+    ///
+    /// # Panics
+    ///
+    /// For a member of the type 4, and for a minimum.
+    #[must_use]
+    pub fn quick_resolvable(&self, s: &Subdiagram) -> bool {
+        assert!(
+            s.g.iter().all(|r| self.geometry(r.node).kind.0 != 4),
+            "quick_resolvable_parametric_offset_tree (0x764070) of a parametric member is not in the slice"
+        );
+        assert!(
+            !s.minimum,
+            "quick_resolvable_case_2 (0x768480) with a minimum is not in the slice"
+        );
+        false
     }
 
     /// `DCM2_subdiagram::regenerate_required_parametrics()` (0xab8ec0): each fixed neighbour that is a regenerated
@@ -280,7 +334,7 @@ impl<F: Application> System<F> {
     }
 
     /// The g nodes of the two bonds of a d node: the first bond (+120) and its pair (+64). O(1).
-    fn d_ends(&self, d: Id<DNode>) -> [Id<GNode>; 2] {
+    pub(super) fn d_ends(&self, d: Id<DNode>) -> [Id<GNode>; 2] {
         let first = self.d_nodes[d].bonds[0];
         let pair = self.bonds[first].pair.expect("a bond of a d node has a pair");
         [self.bonds[first].g_node, self.bonds[pair].g_node]
@@ -289,7 +343,7 @@ impl<F: Application> System<F> {
     /// `DCM2_g_node::an_alias_parametric()` (0x591380): the geometry is a geometry (none of the bits 0xA703800), and
     /// `alias()` (slot 24, 0x5b03c0) is 3. `alias` gives 0 for the types 2 and 12, 3 for the types 4 to 6 and 18 to
     /// 21, and the type for the other types. O(1).
-    fn an_alias_parametric(&self, g: Id<GNode>) -> bool {
+    pub(super) fn an_alias_parametric(&self, g: Id<GNode>) -> bool {
         let geometry = self.geometry(g);
         let alias = match geometry.kind.0 {
             2 | 12 => 0,
@@ -344,10 +398,10 @@ mod tests {
         assert!(s.an_alias_parametric(l2));
     }
 
-    /// After `not_resolvable` and the abort test, `resolvable` estimates the size, does the steps before
-    /// `process_for_resolve`, and stops there.
+    /// After `not_resolvable` and the abort test, `resolvable` estimates the size, does the steps and
+    /// `process_for_resolve`, and stops at the trial path.
     #[test]
-    fn resolvable_does_the_steps_and_stops_at_process_for_resolve() {
+    fn resolvable_does_the_steps_and_stops_at_the_trial_path() {
         let (mut s, [_, l2, ..], _) = free_angle_lines();
         let mut sub = Subdiagram::new(l2, false);
         sub.state = 7;
@@ -356,12 +410,14 @@ mod tests {
             s.subdiagram_resolvable(&mut sub, &mut params, true, None)
         }));
         let text = stop
-            .expect_err("process_for_resolve is open")
+            .expect_err("the trial path is open")
             .downcast_ref::<&str>()
             .map(ToString::to_string)
             .unwrap_or_default();
-        assert!(text.contains("0xac7e40"), "{text}");
+        assert!(text.contains("0xaa1a90"), "{text}");
         assert!(sub.diagnostic && !sub.flag_357);
+        assert_eq!((sub.n, sub.m, sub.side, sub.fixed_components), (4, 4, 4, 4));
+        assert!(!s.quick_resolvable(&sub));
         assert_eq!((sub.params_374, sub.params_375), (params.0[2], params.0[0]));
         assert_eq!((sub.g.len(), sub.v.len(), sub.fixed.len()), (2, 4, 2));
         assert_eq!(sub.size.map(|size| size.size), Some(1.0));

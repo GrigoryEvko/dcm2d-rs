@@ -8,6 +8,7 @@
 
 use std::collections::HashSet;
 
+use d3u::geom::Vec2;
 use dcm_frustum::app::Application;
 
 use super::scales::{DerivativeScales, SubdiagramSize, subdiagram_size};
@@ -45,10 +46,46 @@ const D_FLAG_NO_SUBDIAGRAM: u32 = 2;
 
 /// `DCM2_numeric_g` (144 bytes): a g record of a subdiagram. The arrays at +56 (the members) and at +88 (the fixed
 /// neighbours) hold these records.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+///
+/// `initialise(k, i)` (0x74cfc0) writes the fields after `node`. Each component of the record has a column (+16), an
+/// owner (+24), and a fixed type (+40). The column of an unknown is 0 or more. The column of a fixed component is
+/// −1 or less.
+#[derive(Clone, PartialEq, Debug)]
 pub struct NumericG {
     /// The g node (+128)
     pub node: Id<GNode>,
+    /// The index (+64): `i + 1` for the member `i`, and `!j` for the fixed neighbour `j`. 0 if the record is not
+    /// initialised.
+    pub index: i32,
+    /// The number of children (+60): `add_child` (0x74da50) increments it
+    pub children: i32,
+    /// The column of each component (+16)
+    pub columns: Vec<i32>,
+    /// For each component, `true` if `ng_comp` (+24) is the record itself
+    pub owned: Vec<bool>,
+    /// The fixed type of each component (+40), a `DCM2_sub_fixed_type`
+    pub fixed: Vec<i32>,
+    /// The reference point of the numeric geometry (+136, its +8 and +16): a line turns around it
+    pub reference: Vec2,
+    /// The angle scale L of the numeric geometry (+136, its +40)
+    pub angle_scale: f64,
+}
+
+impl NumericG {
+    /// `DCM2_numeric_g::DCM2_numeric_g(g, subdiagram)` (0x74ce90): a record of the node with no components.
+    #[must_use]
+    pub const fn new(node: Id<GNode>) -> Self {
+        Self {
+            node,
+            index: 0,
+            children: 0,
+            columns: Vec::new(),
+            owned: Vec::new(),
+            fixed: Vec::new(),
+            reference: Vec2 { x: 0.0, y: 0.0 },
+            angle_scale: 1.0,
+        }
+    }
 }
 
 /// `DCM2_numeric_v` (88 bytes): a v record of a subdiagram, in the array at +72. `DCM2_numeric_v::set_v_node` writes
@@ -120,6 +157,27 @@ pub struct Subdiagram {
     pub numerically_singular: bool,
     /// The state (+196): `resolvable` writes 0 before `move_help_points`, and gives the last value as its result
     pub state: i32,
+    /// n, the number of unknowns (+148)
+    pub n: i32,
+    /// m, the number of equation rows (+152)
+    pub m: i32,
+    /// The copy of m at +156 that `process_for_resolve` writes at its end
+    pub m_156: i32,
+    /// s = max(m, n) (+164): the side of the Jacobian buffer
+    pub side: i32,
+    /// The number of fixed components (+168): each one has a negative column
+    pub fixed_components: i32,
+    /// The number of non-rigid fixed components (+172)
+    pub non_rigid: i32,
+    /// The matrix rows of the row list at +304, in the order of their construction. The list of the original puts
+    /// each new row at its head, thus a walk of the list gives the reverse order.
+    pub rows: Vec<super::process::MatrixRow>,
+    /// The linear tolerance a_lin (+272)
+    pub a_lin: f64,
+    /// The angular tolerance a_ang (+280)
+    pub a_ang: f64,
+    /// The byte +366: `resolvable` sets it if `quick_resolvable` is true
+    pub quick: bool,
 }
 
 impl Subdiagram {
@@ -148,6 +206,16 @@ impl Subdiagram {
             minimum: false,
             numerically_singular: false,
             state: 0,
+            n: 0,
+            m: 0,
+            m_156: 0,
+            side: 0,
+            fixed_components: 0,
+            non_rigid: 0,
+            rows: Vec::new(),
+            a_lin: 0.0,
+            a_ang: 0.0,
+            quick: false,
         }
     }
 
@@ -211,9 +279,9 @@ impl<F: Application> System<F> {
     pub fn collect_members(&self, s: &mut Subdiagram) {
         let mut walk = MemberWalk::default();
         self.member_next(&mut walk, s.seed, None);
-        s.g = walk.members.iter().rev().map(|&node| NumericG { node }).collect();
+        s.g = walk.members.iter().rev().map(|&node| NumericG::new(node)).collect();
         s.v = walk.v.iter().rev().map(|&node| NumericV::new(node)).collect();
-        s.fixed = walk.fixed.iter().rev().map(|&node| NumericG { node }).collect();
+        s.fixed = walk.fixed.iter().rev().map(|&node| NumericG::new(node)).collect();
         // The flagged nodes at +3248 get the d nodes for which slot 656 is true. The slice has no such d node.
         s.renormalised = Vec::new();
     }
@@ -534,7 +602,7 @@ pub(crate) mod tests {
         let mut sub = Subdiagram::new(l1, false);
         s.collect_members(&mut sub);
         assert!(sub.g.is_empty() && sub.v.is_empty());
-        assert_eq!(sub.fixed, [NumericG { node: l1 }]);
+        assert_eq!(sub.fixed, [NumericG::new(l1)]);
     }
 
     /// Without the backdoor, the walk from the line 2 does not go through the fixed line 1.
@@ -546,7 +614,7 @@ pub(crate) mod tests {
         let v: Vec<Id<DNode>> = sub.v.iter().map(|r| r.node).collect();
         // The pushes are 10, 11 (to the point 3), then 14 and 12 from the point 3.
         assert_eq!(v, [d[2], d[3], d[1], d[0]]);
-        assert_eq!(sub.g, [NumericG { node: p3 }, NumericG { node: l2 }]);
+        assert_eq!(sub.g, [NumericG::new(p3), NumericG::new(l2)]);
     }
 
     #[test]

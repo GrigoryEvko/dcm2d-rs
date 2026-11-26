@@ -1,0 +1,617 @@
+//! `DCM2_subdiagram::process_for_resolve(bool)` (0xac7e40): the unknowns and the matrix rows of a subdiagram.
+//!
+//! The function gives each component of each g record a column. A member component that a constraint constrains
+//! gets the next unknown (0, 1, 2, and so on, in the order of the records). Each component of a fixed neighbour, and
+//! each member component that no constraint constrains, gets the next negative column (−1, −2, and so on). Then each
+//! v record that is required gets a matrix row, with the next row numbers.
+//!
+//! The slice has only points and lines, and only distances, angles, and coincidents. A path of the original for
+//! other nodes stops with a named panic.
+
+use d3u::geom::Vec2;
+use dcm_frustum::app::Application;
+
+use super::subdiagram::{NumericG, NumericV, Subdiagram};
+use crate::measure::residual::effective_type;
+use crate::model::arena::Id;
+use crate::model::kinds::{ConstraintKind, GeometryKind};
+use crate::model::list::nodes_of;
+use crate::system::System;
+use crate::system::nodes::{DNode, GNode};
+
+/// The fixed type 1 (`DCM2_sub_fixed_type`): `initialise` (0x74cfc0) gives it to each component of a fixed neighbour.
+pub const FIXED_NEIGHBOUR: i32 = 1;
+
+/// The fixed type 3: `process_for_resolve` gives it to a member component that no constraint constrains.
+pub const UNCONSTRAINED: i32 = 3;
+
+/// The fixed type 4: `process_for_resolve` gives it to each component of a record with the index 0.
+pub const NO_INDEX: i32 = 4;
+
+/// The type bits of a set (0x4000380).
+const SET_TYPE_BITS: u32 = 0x0400_0380;
+
+/// The type bits that are not a geometry (0xA703800).
+const NOT_GEOMETRY_BITS: u32 = 0x0A70_3800;
+
+/// The effective types that `component_constrained` (0xab5fc0) accepts at once (the mask 0x8005: 0, 2, and 15).
+const CONSTRAINING_TYPES: u32 = 0x8005;
+
+/// A matrix row of the row list at +304: in the slice, a `DCM2_dimension_row` (vtable 0xde8f90) that
+/// `DCM2_subdiagram::d_node_row` makes for a d node.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct MatrixRow {
+    /// The index of the v record of the row
+    pub v: usize,
+    /// The d node of the row
+    pub d: Id<DNode>,
+    /// The row number of each row (+56, the count at +64). −1 for a row that is not active.
+    pub numbers: Vec<i32>,
+}
+
+impl MatrixRow {
+    /// `DCM2_matrix_row::DCM2_matrix_row(v, first, list, flags, k)` (0x6da2b0) with a v record: each row with the
+    /// status 2 or 3 gets the next number from `first`. The other rows get −1. O(k).
+    #[must_use]
+    pub fn of_record(index: usize, v: &NumericV, first: i32) -> Self {
+        let mut next = first;
+        let numbers = v
+            .statuses
+            .iter()
+            .map(|&status| {
+                if matches!(status, 2 | 3) {
+                    next += 1;
+                    next - 1
+                } else {
+                    -1
+                }
+            })
+            .collect();
+        Self {
+            v: index,
+            d: v.node,
+            numbers,
+        }
+    }
+
+    /// `DCM2_matrix_row::n_active_rows()`: the number of rows with a number of 0 or more. O(k).
+    #[must_use]
+    pub fn n_active_rows(&self) -> i32 {
+        i32::try_from(self.numbers.iter().filter(|&&n| n >= 0).count()).unwrap_or(i32::MAX)
+    }
+}
+
+/// `DCM2_numeric_v::required(false)` (0x74e4b0): the largest row status is 2 or 3. O(k) in the rows.
+#[must_use]
+pub fn required(v: &NumericV) -> bool {
+    let largest = v.statuses.iter().copied().max().unwrap_or(0);
+    largest != 0 && matches!(largest, 2 | 3)
+}
+
+/// `DCM2_numeric_g::angle_component()` (0x74d520) and `DCM2_subdiagram::angle_component` for a type: 2 for the mask
+/// 0x4080788, 1 for the types 1 and 16, and −1 for the other types. O(1).
+///
+/// # Panics
+///
+/// For a parametric type (the mask 0x340070), which asks the offset base of the node.
+#[must_use]
+pub fn angle_component(kind: GeometryKind) -> i32 {
+    let Some(bit) = u32::try_from(kind.0).ok().filter(|&k| k <= 26).map(|k| 1_u64 << k) else {
+        return -1;
+    };
+    assert!(
+        bit & 0x34_0070 == 0,
+        "angle_component (0x74d520) of a parametric geometry is not in the slice"
+    );
+    if bit & 0x408_0788 != 0 {
+        2
+    } else if bit & 0x1_0002 != 0 {
+        1
+    } else {
+        -1
+    }
+}
+
+impl<F: Application> System<F> {
+    /// `DCM2_subdiagram::process_for_resolve(anti_coi)` (0xac7e40). The result is 1 if the rows and the unknowns are
+    /// consistent (`verify_row_numbers`). O(n + m) in the records and the rows.
+    ///
+    /// 1. `init_numerics` (slot 0) initialises the records. n and m become 0.
+    /// 2. `remove_children`, the equivalences, the symmetries, the rigid distances, `align_children`, and
+    ///    `initialise_rigid_centres` change nothing in the slice (refer to [`Self::process_children`]).
+    /// 3. Each component of a fixed neighbour gets the next negative column.
+    /// 4. Each member component that a constraint constrains gets the next unknown, else a negative column.
+    /// 5. Each required v record gets a matrix row (`d_node_overdef_row` with +374 set).
+    /// 6. The angle scale of each member with an angle unknown comes from the angle array of step 4.
+    /// 7. +156 gets m, +164 gets max(m, n), and +168 gets the number of negative columns.
+    ///
+    /// # Panics
+    ///
+    /// For each path that the slice does not have: +374 clear (`fix_translational_freedom`), `anti_coi`
+    /// (`set_anti_coi`), the children of a record, the scale row, and the panics of the steps.
+    pub fn process_for_resolve(&self, s: &mut Subdiagram, anti_coi: bool) -> bool {
+        self.init_numerics(s);
+        s.n = 0;
+        s.m = 0;
+        self.process_children(s);
+        assert!(
+            s.params_374,
+            "fix_translational_freedom (process_for_resolve, 0xac7e40) is not in the slice"
+        );
+        let scaling_fixed = self.fix_scaling_freedom(s);
+        let mut angle_scales = vec![-1.0_f64; 6 * s.g.len()];
+        let mut next_fixed = -1_i32;
+        s.non_rigid = 0;
+        for r in &mut s.fixed {
+            let k = self.geometry(r.node).kind.freedoms();
+            for c in 0..usize::try_from(k).unwrap_or(0) {
+                if r.index == 0 {
+                    r.fixed[c] = NO_INDEX;
+                    continue;
+                }
+                assert!(
+                    r.owned[c],
+                    "find_dof (process_for_resolve, 0xac7e40) is not in the slice"
+                );
+                r.columns[c] = next_fixed;
+                next_fixed -= 1;
+                // `non_rigid_component` (0x74d830) is false for a point and a line.
+            }
+        }
+        assert!(
+            !anti_coi,
+            "set_anti_coi (process_for_resolve, 0xac7e40) is not in the slice"
+        );
+        for i in 0..s.g.len() {
+            let g = s.g[i].node;
+            let k = self.n_freedoms(g);
+            for c in 0..k {
+                let r = &mut s.g[i];
+                if r.index == 0 {
+                    r.fixed[c] = NO_INDEX;
+                    continue;
+                }
+                assert!(
+                    r.children == 0,
+                    "the children of a record (process_for_resolve, 0xac7e40) are not in the slice"
+                );
+                if r.fixed[c] != 0 {
+                    r.columns[c] = next_fixed;
+                    next_fixed -= 1;
+                    continue;
+                }
+                let component = i32::try_from(c).unwrap_or(i32::MAX);
+                if !self.component_constrained(s, g, component) {
+                    let r = &mut s.g[i];
+                    r.columns[c] = next_fixed;
+                    next_fixed -= 1;
+                    r.fixed[c] = UNCONSTRAINED;
+                    continue;
+                }
+                let column = s.n;
+                if angle_component(self.geometry(g).kind) == component {
+                    angle_scales[usize::try_from(column).unwrap_or(0)] = s.g[i].angle_scale;
+                }
+                s.n = column + 1;
+                s.g[i].columns[c] = column;
+            }
+        }
+        self.make_rows(s);
+        for r in &mut s.g {
+            let a = angle_component(self.geometry(r.node).kind);
+            if let Some(c) = usize::try_from(a).ok().filter(|&c| c < r.columns.len())
+                && let Ok(column) = usize::try_from(r.columns[c])
+            {
+                r.angle_scale = angle_scales[column];
+            }
+        }
+        assert!(
+            scaling_fixed,
+            "the scale row (scale_row_allowed, 0xab79d0) of process_for_resolve (0xac7e40) is not in the slice"
+        );
+        s.m_156 = s.m;
+        s.side = s.m.max(s.n);
+        s.fixed_components = !next_fixed;
+        true
+    }
+
+    /// `DCM2_subdiagram::init_numerics()` (slot 0, 0xacc330) for the slice: initialise each record. O(n).
+    ///
+    /// Each member `i` gets `init_numeric_g(record, i)`, and each fixed neighbour `j` gets `init_numeric_g(record,
+    /// !j)`. +192 becomes `true` if a member is a geometry. The g node +296 of a fixed neighbour holds no record of a
+    /// different subdiagram in the slice. Each v record is a d node that is not a loop spoke of a pattern.
+    ///
+    /// # Panics
+    ///
+    /// For a member of the type 10 (`process_fixed_sets`, 0xacbd60), and for a d node with an end that is a set.
+    pub fn init_numerics(&self, s: &mut Subdiagram) {
+        assert!(
+            s.g.iter().all(|r| self.geometry(r.node).kind.0 != 10),
+            "process_fixed_sets (0xacbd60) of a set member is not in the slice"
+        );
+        for r in &s.v {
+            assert!(
+                self.d_ends(r.node)
+                    .iter()
+                    .all(|&g| self.geometry(g).type_bit & SET_TYPE_BITS == 0),
+                "the set ends of a d node (init_numerics, 0xacc330) are not in the slice"
+            );
+        }
+        s.flag_192 = false;
+        let centre = s.size.expect("estimate_size runs before init_numerics").centre;
+        let angle_scale = s.scales.scales[0];
+        for (i, r) in s.g.iter_mut().enumerate() {
+            let k = self.n_freedoms(r.node);
+            self.init_numeric_g(r, k, i32::try_from(i).unwrap_or(i32::MAX), centre, angle_scale);
+            if self.geometry(r.node).type_bit & NOT_GEOMETRY_BITS == 0 {
+                s.flag_192 = true;
+            }
+        }
+        for (j, r) in s.fixed.iter_mut().enumerate() {
+            let k = usize::try_from(self.geometry(r.node).kind.freedoms()).unwrap_or(0);
+            let index = !i32::try_from(j).unwrap_or(i32::MAX);
+            self.init_numeric_g(r, k, index, centre, angle_scale);
+        }
+    }
+
+    /// `DCM2_subdiagram::init_numeric_g(record, index, flag)` (0xab7f00) with `DCM2_numeric_g::initialise(k, index)`
+    /// (0x74cfc0). `centre` is the centre of the box (+288), and `angle_scale` is S/(2π) (+400). O(k).
+    ///
+    /// A record with the index `i` ≥ 0 gets +64 = `i + 1` and the fixed type 0. A negative index stays, with the
+    /// fixed type 1. Each component gets +64 as its column, and the record owns it. A line (types 1 and 16) gets the
+    /// centre as the reference point, and the angle scale. A point keeps the angle scale 1.0 of the constructor of
+    /// `DCM2_numeric_geometry` (measured). The byte +382 (`fix_components`) is clear in the slice.
+    ///
+    /// # Panics
+    ///
+    /// For a geometry other than a point or a line.
+    fn init_numeric_g(&self, r: &mut NumericG, k: usize, index: i32, centre: Vec2, angle_scale: f64) {
+        let (index, fixed) = if index >= 0 {
+            (index + 1, 0)
+        } else {
+            (index, FIXED_NEIGHBOUR)
+        };
+        r.index = index;
+        r.children = 0;
+        r.columns = vec![index; k];
+        r.owned = vec![true; k];
+        r.fixed = vec![fixed; k];
+        let kind = self.geometry(r.node).kind.0;
+        assert!(
+            matches!(kind, 0 | 1),
+            "init_numeric_g (0xab7f00) of a geometry of the type {kind} is not in the slice"
+        );
+        if kind == 1 {
+            r.reference = centre;
+            r.angle_scale = angle_scale;
+        } else {
+            r.reference = Vec2 { x: 0.0, y: 0.0 };
+            r.angle_scale = 1.0;
+        }
+    }
+
+    /// `DCM2_subdiagram::n_freedoms(g)` (0xab7560): the freedoms of the node (+136). O(1).
+    ///
+    /// The node has no active dependees, the offset data at +120 is the base (slot 96 is false), and the node is not
+    /// a rigid copy (slot 2432, `rigid_copy_base`, 0x31d7c0, is 0).
+    ///
+    /// # Panics
+    ///
+    /// For a fixed-radius circle (type 12) with "use best code", which adds one freedom.
+    #[must_use]
+    pub fn n_freedoms(&self, g: Id<GNode>) -> usize {
+        assert!(
+            !(self.globals.use_best_code && self.geometry(g).kind.0 == 12),
+            "n_freedoms (0xab7560) of a fixed-radius circle with \"use best code\" is not in the slice"
+        );
+        usize::try_from(self.g_nodes[g].freedoms).unwrap_or(0)
+    }
+
+    /// The steps of `process_for_resolve` between `remove_children` and `initialise_rigid_centres`: `remove_children`
+    /// (0xac7520), the equivalences of the fixed neighbours (`remove_equivalence_with`, 0xac0da0, and
+    /// `remove_equivalences`, 0xac21a0), `solve_symmetries` (0xab5350), `solve_rigid_distances_with` (0xab5420),
+    /// `align_children` (0xaae6e0), and `initialise_rigid_centres` (0xab0710). O(n).
+    ///
+    /// In the slice, no two members have the same geometry, no two v records connect the same two records, and no
+    /// record has children. The probe `the_original_process_for_resolve_and_resolvable` of `dcm-oracle` measures
+    /// the result: each component has its own record (`ng_comp`), and +60 is 0 in each record.
+    ///
+    /// # Panics
+    ///
+    /// For the byte +368 clear with a set member, which `collapse_children` can change.
+    pub fn process_children(&self, s: &Subdiagram) {
+        assert!(
+            s.g.iter()
+                .chain(&s.fixed)
+                .all(|r| self.geometry(r.node).type_bit & SET_TYPE_BITS == 0),
+            "remove_children (0xac7520) of a set is not in the slice"
+        );
+    }
+
+    /// `DCM2_subdiagram::fix_scaling_freedom()` (0xab1670). The result is `true` if the scaling freedom is fixed,
+    /// thus no scale row is necessary.
+    ///
+    /// A subdiagram with no geometry member (+192) gives `true`. +384 is −1, and slot 24 of the subdiagram is the
+    /// base `removed_components`. Without "use best code" and t nodes (+376), the result is
+    /// `old_fix_scaling_freedom` (0xaaea60).
+    ///
+    /// # Panics
+    ///
+    /// With "use best code" (`correct_fix_scaling_freedom`), and for the panics of
+    /// `old_fix_scaling_freedom`.
+    pub fn fix_scaling_freedom(&self, s: &Subdiagram) -> bool {
+        if !s.flag_192 {
+            return true;
+        }
+        assert!(
+            !self.globals.use_best_code,
+            "correct_fix_scaling_freedom (0xab0e50) is not in the slice"
+        );
+        self.old_fix_scaling_freedom(s)
+    }
+
+    /// `DCM2_subdiagram::old_fix_scaling_freedom()` (0xaaea60) for the slice. O(m) in the v records.
+    ///
+    /// With two fixed neighbours of the types (0, 0), (0, 1), or (1, 0), the original asks
+    /// `DCM2_geometries_coincident`. If they are not coincident, the result is 1. If they are, the v records decide
+    /// (LABEL_6): a d node with constraints (+248) that is not `scale_invariant` (0x401b60) gives 1. The port does
+    /// the v records first. If they give 1, the two paths agree, and the port does not need the coincidence. A point
+    /// and then a type above 1 give 1.
+    ///
+    /// # Panics
+    ///
+    /// For each other shape of the fixed neighbours, and if the v records do not give 1.
+    fn old_fix_scaling_freedom(&self, s: &Subdiagram) -> bool {
+        let kinds: Vec<i32> = s.fixed.iter().map(|r| self.geometry(r.node).kind.0).collect();
+        if kinds.len() == 2 && kinds[0] == 0 && kinds[1] > 1 {
+            return true;
+        }
+        assert!(
+            matches!(kinds[..], [0, 0] | [0, 1] | [1, 0]),
+            "old_fix_scaling_freedom (0xaaea60) with the fixed types {kinds:?} is not in the slice"
+        );
+        let fixed_by_rows = s.v.iter().any(|r| {
+            let d = &self.d_nodes[r.node];
+            d.rows != 0 && !self.scale_invariant(r.node)
+        });
+        assert!(
+            fixed_by_rows,
+            "DCM2_geometries_coincident (old_fix_scaling_freedom, 0xaaea60) is not in the slice"
+        );
+        true
+    }
+
+    /// `DCM2_d_node::scale_invariant()` (0x401b60) for the slice: a constraint that is not a dimension, or an angle,
+    /// is invariant. A distance is invariant only if it has no constraints (+248). The d node has no variable (+128)
+    /// and is not an equal dimension (+288). O(1).
+    fn scale_invariant(&self, d: Id<DNode>) -> bool {
+        let d = &self.d_nodes[d];
+        if d.kind != ConstraintKind::DISTANCE {
+            return true;
+        }
+        d.rows == 0
+    }
+
+    /// `DCM2_subdiagram::component_constrained(g, c)` (0xab5db0): `true` if a constraint of a member with the same
+    /// original (slot 496, `original`, 0x5eef90) constrains the component `c`. O(n·b) in the members and the bonds.
+    ///
+    /// A record that is not a geometry gives `true`. The byte +381 is clear. In the slice no node has a split
+    /// original, thus only the record of the node itself goes to `component_constrained(record, c)` (0xab5fc0). The
+    /// node has no offsets.
+    fn component_constrained(&self, s: &Subdiagram, g: Id<GNode>, c: i32) -> bool {
+        if self.geometry(g).type_bit & NOT_GEOMETRY_BITS != 0 {
+            return true;
+        }
+        s.g.iter()
+            .any(|r| r.node == g && self.record_component_constrained(r.node, c))
+    }
+
+    /// `DCM2_subdiagram::component_constrained(record, c, flag)` (0xab5fc0) for a point and a line. O(b) in the bonds.
+    ///
+    /// The angle component gives `true`. For the other components, a bond of the node with a d node of the effective
+    /// type 0, 2, or 15 (the mask 0x8005) gives `true`. The node has no active constraint frame.
+    ///
+    /// # Panics
+    ///
+    /// For the effective types 16 or more, which have their own tests, and for a set.
+    fn record_component_constrained(&self, g: Id<GNode>, c: i32) -> bool {
+        let geometry = self.geometry(g);
+        assert!(
+            geometry.type_bit & SET_TYPE_BITS == 0,
+            "component_constrained (0xab5fc0) of a set is not in the slice"
+        );
+        if c == angle_component(geometry.kind) {
+            return true;
+        }
+        for h in nodes_of(&self.bonds, &self.bond_lists, self.g_nodes[g].bonds) {
+            let kind = effective_type(self.d_nodes[self.bonds[h].d_node].kind).0;
+            let kind = u32::try_from(kind).unwrap_or(u32::MAX);
+            assert!(
+                kind <= 15,
+                "component_constrained (0xab5fc0) of the effective type {kind} is not in the slice"
+            );
+            if CONSTRAINING_TYPES & (1 << kind) != 0 {
+                return true;
+            }
+        }
+        false
+    }
+
+    /// The rows of `process_for_resolve` (0xac7e40): each v record that is `required` gets a row. O(m).
+    ///
+    /// In the slice each v record is a d node (slot 24), not an e node (slot 32) and not an r node (slot 56), and no
+    /// record is a duplicate (+48). With +374 set, `d_node_overdef_row` (0xac5090) makes the row. The steps after
+    /// the rows change nothing in the slice: `recalculate_scales` (0x75a400), the flags of the rows,
+    /// `verify_row_numbers` (0xaad650, the rows have the numbers 0 to m − 1 in their order), the dragged rows (type
+    /// 45), `assign_offset_freedoms` (+358 is clear), `assign_copy_freedoms` (no copy), and slot 272 of each row (no
+    /// unknown of a row).
+    fn make_rows(&self, s: &mut Subdiagram) {
+        s.rows.clear();
+        for (j, v) in s.v.iter().enumerate() {
+            if !required(v) {
+                continue;
+            }
+            self.d_node_overdef_row(v.node);
+            let row = MatrixRow::of_record(j, v, s.m);
+            s.m += row.n_active_rows();
+            s.rows.push(row);
+        }
+    }
+
+    /// The tests of `DCM2_subdiagram::d_node_overdef_row(d, first, flag, flag)` (0xac5090) before `d_node_row`, for
+    /// the slice. O(1).
+    ///
+    /// A distance without the bit 4 of +296 and with a value that is not 0 goes to `d_node_row`. So does an angle.
+    /// A coincident between a point and a line goes to `check_singular_tangent_row`, which gives no row for a point.
+    /// No end is an alias parametric.
+    ///
+    /// # Panics
+    ///
+    /// For the other types, for the bits 1 and 4 of +296, for a zero distance (`check_zero_pp_dist_row`), and for a
+    /// d node with one record at its two ends.
+    fn d_node_overdef_row(&self, d: Id<DNode>) {
+        let node = &self.d_nodes[d];
+        let [g1, g2] = self.d_ends(d);
+        assert!(
+            g1 != g2,
+            "a d node with one record at its two ends (d_node_overdef_row, 0xac5090) is not in the slice"
+        );
+        let kind = node.kind;
+        assert!(
+            matches!(kind.0, 0 | 1 | 6),
+            "d_node_overdef_row (0xac5090) of the type {} is not in the slice",
+            kind.0
+        );
+        assert!(
+            node.flags & 5 == 0,
+            "the bits 1 and 4 of +296 (d_node_overdef_row, 0xac5090) are not in the slice"
+        );
+        if kind == ConstraintKind::DISTANCE {
+            assert!(
+                node.data.value != 0.0,
+                "check_zero_pp_dist_row (d_node_overdef_row, 0xac5090) is not in the slice"
+            );
+        }
+        if kind == ConstraintKind::COINCIDENT {
+            assert!(
+                [g1, g2].iter().all(|&g| self.geometry(g).kind.0 <= 1),
+                "check_singular_tangent_row (d_node_overdef_row, 0xac5090) is not in the slice"
+            );
+        }
+        assert!(
+            !self.an_alias_parametric(g1) && !self.an_alias_parametric(g2),
+            "the parametric rows (d_node_overdef_row, 0xac5090) are not in the slice"
+        );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::numeric::subdiagram::tests::free_angle_lines;
+
+    #[test]
+    fn a_record_is_required_if_its_largest_status_is_2_or_3() {
+        let (_, _, d) = free_angle_lines();
+        let mut v = NumericV::new(d[0]);
+        assert!(required(&v));
+        v.statuses = vec![1, 0];
+        assert!(!required(&v));
+        v.statuses = vec![0, 2];
+        assert!(required(&v));
+        v.statuses = vec![4];
+        assert!(!required(&v));
+    }
+
+    #[test]
+    fn a_row_numbers_only_the_rows_with_the_status_2_or_3() {
+        let (_, _, d) = free_angle_lines();
+        let mut v = NumericV::new(d[0]);
+        v.statuses = vec![3, 1, 2];
+        let row = MatrixRow::of_record(5, &v, 7);
+        assert_eq!(row.numbers, [7, -1, 8]);
+        assert_eq!(row.n_active_rows(), 2);
+    }
+
+    /// The model of [`free_angle_lines`] and the subdiagram of the line 2.
+    type Prepared = (
+        System<crate::system::test_app::TestApp>,
+        Subdiagram,
+        [Id<GNode>; 4],
+        Vec<Id<DNode>>,
+    );
+
+    /// The subdiagram of the line 2 after the steps of `resolvable` before `process_for_resolve`.
+    fn prepared() -> Prepared {
+        let (s, g, d) = free_angle_lines();
+        let mut sub = Subdiagram::new(g[1], false);
+        sub.diagnostic = true;
+        sub.params_374 = true;
+        s.collect_members(&mut sub);
+        s.estimate_size(&mut sub);
+        sub.re_order_nodes();
+        (s, sub, g, d)
+    }
+
+    /// The members get the unknowns 0 to 3, the fixed neighbours the columns −1 to −4, and the four d nodes the rows
+    /// 0 to 3 (`tests/subdiagram_steps.rs` of `dcm-oracle` compares them with the original).
+    #[test]
+    fn process_for_resolve_numbers_the_free_angle_lines() {
+        let (s, mut sub, [l1, l2, p3, p4], _) = prepared();
+        assert!(s.process_for_resolve(&mut sub, false));
+        let columns = |records: &[NumericG]| -> Vec<(Id<GNode>, Vec<i32>, i32)> {
+            records.iter().map(|r| (r.node, r.columns.clone(), r.index)).collect()
+        };
+        assert_eq!(columns(&sub.g), [(p3, vec![0, 1], 1), (l2, vec![2, 3], 2)]);
+        assert_eq!(columns(&sub.fixed), [(p4, vec![-1, -2], -1), (l1, vec![-3, -4], -2)]);
+        assert!(sub.fixed.iter().all(|r| r.fixed == [FIXED_NEIGHBOUR; 2]));
+        let numbers: Vec<Vec<i32>> = sub.rows.iter().map(|r| r.numbers.clone()).collect();
+        assert_eq!(numbers, [[0], [1], [2], [3]]);
+        assert_eq!(
+            (sub.n, sub.m, sub.m_156, sub.side, sub.fixed_components, sub.non_rigid),
+            (4, 4, 4, 4, 4, 0)
+        );
+        assert_eq!(sub.g[1].angle_scale, sub.scales.scales[0]);
+        assert_eq!(sub.g[0].angle_scale, 1.0);
+        assert!(sub.flag_192);
+    }
+
+    /// A distance fixes the scaling freedom. Without a distance with constraints, the coincidence of the fixed point
+    /// and the fixed line decides, and that path is not in the slice.
+    #[test]
+    #[should_panic(expected = "DCM2_geometries_coincident")]
+    fn the_distances_fix_the_scaling_freedom() {
+        let (mut s, mut sub, _, d) = prepared();
+        s.init_numerics(&mut sub);
+        assert!(s.fix_scaling_freedom(&sub));
+        for &x in &d {
+            s.d_nodes[x].rows = 0;
+        }
+        let _ = s.fix_scaling_freedom(&sub);
+    }
+
+    /// The point 3 has a distance, and the line 2 a coincident (the effective type 0). A point with only an angle is
+    /// not constrained, and the rotation of a line always is.
+    #[test]
+    fn a_component_is_constrained_by_a_distance_or_a_coincident() {
+        let (mut s, sub, [_, l2, p3, _], d) = prepared();
+        assert!(s.component_constrained(&sub, p3, 0));
+        assert!(s.component_constrained(&sub, l2, 0));
+        for &x in &d {
+            s.d_nodes[x].kind = ConstraintKind::ANGLE;
+        }
+        assert!(!s.component_constrained(&sub, p3, 1));
+        assert!(!s.component_constrained(&sub, l2, 0));
+        assert!(s.component_constrained(&sub, l2, 1));
+        assert_eq!(s.n_freedoms(p3), 2);
+    }
+
+    #[test]
+    fn the_angle_component_of_a_point_a_line_and_a_set() {
+        assert_eq!(angle_component(GeometryKind(0)), -1);
+        assert_eq!(angle_component(GeometryKind(1)), 1);
+        assert_eq!(angle_component(GeometryKind(16)), 1);
+        assert_eq!(angle_component(GeometryKind(7)), 2);
+        assert_eq!(angle_component(GeometryKind(30)), -1);
+    }
+}

@@ -440,6 +440,139 @@ fn the_steps_before_process_for_resolve_agree() {
     }
 }
 
+/// A `DCM2_numeric_g` after `process_for_resolve`: the scenario id, +60, +64, the column of each component (+16),
+/// the fixed type of each component (+40), `true` for each component that the record owns (+24), and the angle scale
+/// of the numeric geometry ((+136) + 40) as bits.
+type NumericRecord = (u32, i32, i32, Vec<i32>, Vec<i32>, Vec<bool>, u64);
+
+/// A matrix row after `process_for_resolve`: the vtable offset and the row numbers (+56, with the count at +64).
+type MatrixRow = (usize, Vec<i32>);
+
+/// Read the g records, the fixed records, and the rows of the list at +304 of a subdiagram of the original. O(n).
+///
+/// # Safety
+///
+/// `s` must be a subdiagram of the original after `process_for_resolve`.
+unsafe fn original_records(
+    s: *const u8,
+    ids: &HashMap<usize, u32>,
+    base: usize,
+) -> (Vec<NumericRecord>, Vec<NumericRecord>, Vec<MatrixRow>) {
+    // SAFETY: the caller guarantees the subdiagram. Each count and array comes from it.
+    unsafe {
+        let ints = |a: *const u8, n: usize| (0..n).map(|i| read::<i32>(a, 4 * i)).collect::<Vec<i32>>();
+        let records = |count: usize, array: usize| -> Vec<NumericRecord> {
+            let n = usize::try_from(read::<i32>(s, count)).unwrap_or(0);
+            let a: *const u8 = read(s, array);
+            (0..n)
+                .map(|i| {
+                    let r = a.add(144 * i);
+                    let k = usize::try_from(read::<i32>(r, 48)).unwrap_or(0);
+                    let own: *const usize = read(r, 24);
+                    let geometry: *const u8 = read(r, 136);
+                    (
+                        ids.get(&read::<usize>(r, 128)).copied().unwrap_or(0),
+                        read(r, 60),
+                        read(r, 64),
+                        ints(read(r, 16), k),
+                        ints(read(r, 40), k),
+                        (0..k).map(|c| own.add(c).read_unaligned() == r.addr()).collect(),
+                        if geometry.is_null() { 0 } else { read(geometry, 40) },
+                    )
+                })
+                .collect()
+        };
+        let list: *const u8 = read(s, 304);
+        let head: *const u8 = read(list, 8);
+        let mut rows = Vec::new();
+        let mut row = head;
+        while !row.is_null() {
+            let n = usize::try_from(read::<i32>(row, 64)).unwrap_or(0);
+            rows.push((read::<usize>(row, 0) - base, ints(read(row, 56), n)));
+            row = read(row, 16);
+            if row == head {
+                break;
+            }
+        }
+        (records(48, 56), records(80, 88), rows)
+    }
+}
+
+/// The records and the rows after `process_for_resolve`.
+type Records = (Vec<NumericRecord>, Vec<NumericRecord>, Vec<MatrixRow>);
+
+/// The vtable of `DCM2_dimension_row` in a row: the symbol 0xde8f80 and 16.
+const DIMENSION_ROW_VTABLE: usize = 0xde8f90;
+
+/// The angle scale S/(2π) of the two scenarios (S = 1) as bits: 0.15915494309189535.
+const ANGLE_SCALE: u64 = 0x3fc4_5f30_6dc9_c883;
+
+/// The records and the rows of the original after `process_for_resolve(false)` in the two scenarios (measured with
+/// `PROBE=process`). The members are the point 3 and the line 2, and the fixed neighbours the point 4 and the line 1.
+/// The four rows are in the order of the list (the last row first).
+fn expected_records() -> Records {
+    let one = 1.0_f64.to_bits();
+    let record = |id, index, columns: [i32; 2], fixed, scale| {
+        (id, 0, index, columns.to_vec(), vec![fixed; 2], vec![true; 2], scale)
+    };
+    (
+        vec![record(3, 1, [0, 1], 0, one), record(2, 2, [2, 3], 0, ANGLE_SCALE)],
+        vec![record(4, -1, [-1, -2], 1, one), record(1, -2, [-3, -4], 1, ANGLE_SCALE)],
+        (0..4).rev().map(|n| (DIMENSION_ROW_VTABLE, vec![n])).collect(),
+    )
+}
+
+/// Return the records and the rows of a subdiagram of the port in the form of [`original_records`]. O(n + m).
+fn port_records(system: &System<PortApp>, s: &Subdiagram) -> Records {
+    let g_id = |g| app_id(std::ptr::without_provenance(system.geometry(g).app.addr())).unwrap_or(0);
+    let records = |records: &[dcm_core::numeric::subdiagram::NumericG]| -> Vec<NumericRecord> {
+        records
+            .iter()
+            .map(|r| {
+                (
+                    g_id(r.node),
+                    r.children,
+                    r.index,
+                    r.columns.clone(),
+                    r.fixed.clone(),
+                    r.owned.clone(),
+                    r.angle_scale.to_bits(),
+                )
+            })
+            .collect()
+    };
+    let rows = s
+        .rows
+        .iter()
+        .rev()
+        .map(|row| (DIMENSION_ROW_VTABLE, row.numbers.clone()))
+        .collect();
+    (records(&s.g), records(&s.fixed), rows)
+}
+
+/// `process_for_resolve(false)` (0xac7e40) of the port gives the result, the counts, the records, and the rows of the
+/// original. The facts of the original come from the ignored probe [`the_original_process_for_resolve_and_resolvable`]
+/// (the delete after the probe stops the process).
+#[test]
+fn process_for_resolve_agrees() {
+    for file in SCENARIOS {
+        let port = port_probe(file, |system, s| {
+            port_first_steps(system, s);
+            assert!(!system.not_resolvable(s));
+            system.regenerate_required_parametrics(s);
+            system.estimate_size(s);
+            s.re_order_nodes();
+            system.store_transform_substitutions(s);
+            s.state = 0;
+            let result = system.process_for_resolve(s, PARAMETERS[6] != 0);
+            let counts = [s.n, s.m, s.side, s.fixed_components, s.non_rigid];
+            (result, counts, port_records(system, s))
+        });
+        eprintln!("{file}: port {port:?}");
+        assert_eq!(port, (true, [4, 4, 4, 4, 0], expected_records()), "{file}");
+    }
+}
+
 /// `DCM2_subdiagram::process_for_resolve(bool)`
 const PROCESS_FOR_RESOLVE: &str = "_ZN15DCM2_subdiagram19process_for_resolveEb";
 
@@ -480,7 +613,7 @@ fn the_original_process_for_resolve_and_resolvable() {
     let file = std::env::var("PROBE_SCENARIO").unwrap_or_else(|_| SCENARIOS[0].to_owned());
     let file = file.as_str();
     if std::env::var("PROBE").is_ok_and(|probe| probe == "process") {
-        original_probe(file, |locator, s, _| {
+        original_probe(file, |locator, s, ids| {
             // SAFETY: the subdiagram is constructed, and the signatures come from the decompiled text.
             unsafe {
                 original_first_steps(locator, s);
@@ -505,7 +638,10 @@ fn the_original_process_for_resolve_and_resolvable() {
                 let result = process(s, PARAMETERS[6] != 0);
                 let counts = COUNTS.map(|o| read::<i32>(s, o));
                 eprintln!("{file}: process_for_resolve {result}, counts {counts:?}");
+                let records = original_records(s, ids, locator.at(0));
+                eprintln!("{file}: records {records:?}");
                 assert_eq!((result, counts), (1, [4, 4, 4, 4, 0]), "{file}");
+                assert_eq!(records, expected_records(), "{file}");
             }
         });
         return;
