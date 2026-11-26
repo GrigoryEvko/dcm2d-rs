@@ -891,6 +891,7 @@ impl<F: Application> System<F> {
         }
         let mut solver = GeometrySolver::new(vec![b]);
         let r = solver.compute(t);
+        self.store_bond_help_parameters(h, &solver.bonds[0]);
         self.root_update_after_flag_0x1000(d);
         r.worse(st)
     }

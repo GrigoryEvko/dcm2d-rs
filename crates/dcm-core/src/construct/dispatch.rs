@@ -290,7 +290,7 @@ impl GeometrySolver {
             1 => t_p_l(b, t),
             3 | 84 if b.kind == ConstraintKind::CONCENTRIC => t_p_p(b, t),
             3 | 84 if b.kind == ConstraintKind::CONIC_CONSTRAINT => not_ported("DCM2_t_p_cc", 0x78_91b0, "B.3"),
-            3 => not_ported("DCM2_t_p_pa", 0x78_cc00, "G.7"),
+            3 => super::ellipse::t_p_pa(&mut self.bonds[0], t),
             84 => not_ported("DCM2_t_pa_p", 0x78_9930, "G.7"),
             28 => t_l_p(b, t),
             29 | 44 => t_l_l_a(b, t, self.preferred_centre),

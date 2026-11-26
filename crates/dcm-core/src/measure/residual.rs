@@ -38,19 +38,20 @@ pub use crate::model::dimension::flags::NEGATE_POINT_DISTANCE;
 /// The start value of the measure of an r node (`DCM2_r_node::residual`, 0x93ff90).
 const R_NODE_START: f64 = -1_000_000.0;
 
-/// The geometry type at offset 24 of a value: 0 for a point, 1 for a line, and 2 for a circle.
+/// The geometry type at offset 24 of a value: 0 for a point, 1 for a line, 2 for a circle, and 3 for an ellipse.
 ///
 /// A fixed-radius circle has the type 12 in the original. Each function of this module gives the same result
-/// for the types 2 and 12.
+/// for the types 2 and 12. An ellipse has no radius capability (the mask 0x404 at +28), thus [`radius`] gives
+/// `None` for it.
 pub(crate) const fn geometry_type(g: &GeometryValue) -> i32 {
     match g {
         GeometryValue::Point { .. } => 0,
         GeometryValue::Line { .. } => 1,
         GeometryValue::Circle { .. } => 2,
+        GeometryValue::Ellipse { .. } => 3,
         GeometryValue::Pattern { .. } | GeometryValue::Pattern2d { .. } => {
             panic!("the residual of a pattern geometry comes with task B.4")
         }
-        GeometryValue::Ellipse { .. } => panic!("the residual of an ellipse comes with task B.3"),
     }
 }
 

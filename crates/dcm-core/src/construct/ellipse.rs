@@ -19,7 +19,8 @@ use crate::model::dimension::DimensionData;
 use crate::model::geometry::GeometryValue;
 use crate::model::help_parameter::{HelpParameter, ParametricLimits};
 use crate::model::kinds::GeometryKind;
-use crate::model::transform::Scale;
+use crate::model::status::TStatus;
+use crate::model::transform::{Scale, Transform2d};
 use crate::system::newton_1d::{ANGLE_MAX_STEP, Newton1d, Nr1Geometry, Nr1Interface, Nr1Limits};
 
 /// The type bits of `DCM2_dm_relax_parameter` (0x391ac0) that use the parametric solvers: the mask 0xD0070.
@@ -495,20 +496,8 @@ pub fn r_p_pa(b: &mut BondData) -> i32 {
         .dimension
         .expect("DCM2_r_p_pa (0x7892f0) of a bond with no dimension data comes with task B.3");
     let partner_first = !b.order;
-    let partner_end = data.parameters[end_index(partner_first)];
-    let side = partner_end.map_or(2, |e| {
-        if e.mask & 0x10 == 0 {
-            2
-        } else {
-            i32::from(e.mask & 0x20 == 0)
-        }
-    });
-    let current = || {
-        partner_end
-            .expect("current_parameter_f (0x2be300) of an end with no help parameter comes with task G.7")
-            .help
-            .parameter(ctx.state, true)
-    };
+    let side = pn_discon_side_f(b);
+    let current = || current_parameter_f(&data, partner_first, &ctx);
     let t = if side == 2 {
         let (ok, t) = dm_get_parameter(&data, partner_first, &curve, b.moving(), &globals);
         if ok { t } else { current() }
@@ -534,6 +523,147 @@ pub fn r_p_pa(b: &mut BondData) -> i32 {
         b.set_alignment_on_dim_data(side, false);
     }
     0
+}
+
+/// `DCM2_bond_data::pn_discon_side_f()` (0x2be150): the side of the discontinuity at the end of the partner. 2 with no
+/// dimension data, with no help parameter at the end of the partner, or with the bit 0x10 of the mask of that end clear.
+/// Else 1 if the bit 0x20 is clear, and 0 if it is set. O(1).
+#[must_use]
+pub fn pn_discon_side_f(b: &BondData) -> i32 {
+    b.dimension
+        .and_then(|d| d.parameters[end_index(!b.order)])
+        .map_or(2, |e| {
+            if e.mask & 0x10 == 0 {
+                2
+            } else {
+                i32::from(e.mask & 0x20 == 0)
+            }
+        })
+}
+
+/// `DCM2_bond_data::current_parameter_f(&t)` (0x2be300): `parameter_value` of the end `first` of the dimension data,
+/// that is `parameter(true)` of its help parameter. O(1).
+///
+/// # Panics
+///
+/// For an end with no help parameter. The original then writes no t (task G.7).
+fn current_parameter_f(data: &DimensionData, first: bool, ctx: &ViewContext) -> f64 {
+    data.parameters[end_index(first)]
+        .expect("current_parameter_f (0x2be300) of an end with no help parameter comes with task G.7")
+        .help
+        .parameter(ctx.state, true)
+}
+
+/// `DCM2_dm_set_help_parameter(g, data, t, null)` (0x38c9b0) for the end `first` of the dimension data, with `kind`
+/// the type of the geometry g of that end. O(1).
+///
+/// The function acts only if `DCM2_dimension_data::help_point_available(g)` (0x386220) is `true`. Then
+/// `DCM2_dimension_data::set_help_parameter(g, t, null)` (0x386650) finds the end of g, and
+/// `DCM2_dim_end::set_help_parameter(t, null)` (0x3898a0) acts if the help object is not locked (+28 and +32 are not
+/// 1): slot 30 ([`HelpParameter::set_value`]) in the state `state`, the bit 0 of the mask (+36), and the status (+32) 2.
+/// An end with no help object does not change.
+///
+/// # Panics
+///
+/// For an end with a help vector (slot 30 of `DCM2_help_point`, task G.7).
+pub fn dm_set_help_parameter(
+    data: &mut DimensionData,
+    first: bool,
+    kind: GeometryKind,
+    t: f64,
+    state: crate::model::view::ApplyState,
+) {
+    if !crate::measure::dimension_points::help_point_available(data, kind) {
+        return;
+    }
+    let i = end_index(first);
+    let Some(end) = data.parameters[i].as_mut() else {
+        assert!(
+            !data.help_points[i],
+            "DCM2_dim_end::set_help_parameter (0x3898a0) of an end with a help vector comes with task G.7"
+        );
+        return;
+    };
+    if end.help.locked() {
+        return;
+    }
+    end.help.set_value(state, t);
+    end.mask |= 1;
+    end.status = 2;
+}
+
+/// The construction of a point with a parametric partner: `DCM2_t_p_pa(b, T)` (0x78cc00) for an ellipse partner with
+/// no discontinuity. T gets the translation of the point, and the help parameter of the end of the ellipse in the copy
+/// of the dimension data gets the parameter t. The result is [`TStatus::Exact`], or [`TStatus::Failed`] for a tangent
+/// shorter than ε₁₀. O(k) in the iterations of the projection.
+///
+/// `DCM2_t_p_pa` goes to `t_p_pa_minimum` (0x78c7e0) if the type of the geometry that moves (+140) is not 0 and
+/// `DCM2_bond_data::help_point_available` (0x2be180) is `false`. Else the static `t_p_pa` (0x788c50):
+///
+/// 1. The side of [`pn_discon_side_f`]. The side 2 gives t of [`dm_get_parameter`] on the end of the partner (the
+///    result of the function is not read), and the discontinuity of the `nr_info`, which is null for an ellipse. The
+///    other sides give t of [`current_parameter_f`].
+/// 2. v = +64. With a specified alignment, v becomes |v|, and the sign s is −1 if the alignment byte (+240) is set,
+///    else 1. Without it, s is 1 for the root 1 ([`BondData::kept_root`]) and −1 for the other roots.
+/// 3. P and P′ of the partner at t (slot 61 with `true` and the side).
+/// 4. If v is 0.0 (`ucomisd`, thus a NaN continues), the translation is P − p, with p = `gm_value`.
+/// 5. Else, if ε₁₀ is more than |P′| (`comisd` with `jbe`), the result is 0 with no change. Else u = P′/|P′| and the
+///    translation is (P − p) + (s·v)·(u.y, −u.x).
+/// 6. `then_translate`, then [`dm_set_help_parameter`] of the partner with t, and the result 2.
+///
+/// The path with a discontinuity (`DCM2_discontinuity_checker`) does not occur for an ellipse.
+///
+/// # Panics
+///
+/// For `t_p_pa_minimum`, for a partner that is not an ellipse (task G.7), for a bond with no dimension data, and for
+/// the panics of [`dm_get_parameter`].
+pub fn t_p_pa(b: &mut BondData, t: &mut Transform2d) -> TStatus {
+    let help_point_available = b
+        .dimension
+        .is_some_and(|d| crate::measure::dimension_points::help_point_available(&d, b.moving().kind));
+    if b.moving_kind.0 != 0 && !help_point_available {
+        not_ported("t_p_pa_minimum", 0x78_c7e0, "B.3");
+    }
+    let globals = b.globals;
+    let ctx = globals.view;
+    let curve = *b.fixed();
+    assert!(
+        curve.kind == GeometryKind::ELLIPSE,
+        "DCM2_t_p_pa (0x78cc00) of the partner type {} comes with task G.7",
+        curve.kind.0
+    );
+    let data = b
+        .dimension
+        .expect("DCM2_t_p_pa (0x78cc00) of a bond with no dimension data comes with task B.3");
+    let partner_first = !b.order;
+    let parameter = if pn_discon_side_f(b) == 2 {
+        dm_get_parameter(&data, partner_first, &curve, b.moving(), &globals).1
+    } else {
+        current_parameter_f(&data, partner_first, &ctx)
+    };
+    let v = b.value;
+    let (magnitude, sign) = if b.alignment_specified() {
+        (v.abs(), if b.alignment { -1 } else { 1 })
+    } else {
+        (v, if b.kept_root() == 1 { 1 } else { -1 })
+    };
+    let e = curve.ellipse_evaluator(&ctx, parameter, true);
+    let translation = if magnitude == 0.0 {
+        e.point - b.gm_value()
+    } else {
+        let len = e.first.length();
+        if !crate::branch::jbe(globals.epsilon, len) {
+            return TStatus::Failed;
+        }
+        let u = div(e.first, len);
+        let normal = Vec2::new(u.y, -u.x) * (f64::from(sign) * magnitude);
+        (e.point - b.gm_value()) + normal
+    };
+    t.then_translate(translation);
+    if let Some(d) = b.dimension.as_mut() {
+        dm_set_help_parameter(d, partner_first, curve.kind, parameter, ctx.state);
+    }
+    TStatus::Exact
 }
 
 /// `DCM2_ellipse_parameter(g, v)` (0x4402e0) of an ellipse with no extension: the parameter of the direction v from
@@ -740,6 +870,90 @@ mod tests {
         // The dimension point is the point, thus |w| = 0 and the side is (−L)·L > c, that is false.
         assert!(!b.alignment);
         assert_eq!(b.dimension_point(), Vec2::new(0.0, 3.0));
+    }
+
+    #[test]
+    fn t_p_pa_gives_the_translation_and_the_help_parameter_of_the_original() {
+        // Measured with gdb in `b3_point_ellipse_distance` (the second call of the first `re_evaluate`): t, then the
+        // translation (P − p) + (s·v)·(u.y, −u.x).
+        let mut b = bond(ConstraintKind::DISTANCE);
+        let mut t = Transform2d::IDENTITY;
+        assert_eq!(t_p_pa(&mut b, &mut t), TStatus::Exact);
+        assert_eq!(
+            (t.tx.to_bits(), t.ty.to_bits()),
+            (0xBFA1_E161_93BE_4FF0, 0x3FA4_AFD0_7EE0_17F0)
+        );
+        let end = b.dimension.expect("dimension data").parameters[1].expect("an end");
+        let state = globals().view.state;
+        assert_eq!(end.help.parameter(state, true).to_bits(), 0x3FF2_8EAD_A516_302B);
+        assert_eq!((end.mask & 1, end.status), (1, 2));
+        // The value 0.0 gives the translation P − p with no normal.
+        let mut b = bond(ConstraintKind::DISTANCE);
+        b.value = 0.0;
+        let mut t = Transform2d::IDENTITY;
+        assert_eq!(t_p_pa(&mut b, &mut t), TStatus::Exact);
+        let e = ellipse().ellipse_evaluator(&globals().view, f64::from_bits(0x3FF2_8EAD_A516_302B), true);
+        assert_eq!(Vec2::new(t.tx, t.ty), e.point - Vec2::new(0.0, 3.0));
+    }
+
+    #[test]
+    fn t_p_pa_without_alignment_uses_the_sign_of_the_root_and_a_locked_end_keeps_its_parameter() {
+        let mut b = bond(ConstraintKind::DISTANCE);
+        let data = b.dimension.as_mut().expect("dimension data");
+        data.flags &= !crate::model::dimension::flags::ALIGNMENT_SPECIFIED;
+        data.set_root(2, true, 0);
+        let mut t = Transform2d::IDENTITY;
+        assert_eq!(t_p_pa(&mut b, &mut t), TStatus::Exact);
+        // The root 2 gives the sign −1: the point goes to the inner side of the ellipse.
+        let parameter = f64::from_bits(0x3FF2_8EAD_A516_302B);
+        let e = ellipse().ellipse_evaluator(&globals().view, parameter, true);
+        let u = div(e.first, e.first.length());
+        let expected = (e.point - Vec2::new(0.0, 3.0)) + Vec2::new(u.y, -u.x) * -1.0;
+        assert_eq!(Vec2::new(t.tx, t.ty), expected);
+        // A locked end does not change in dm_set_help_parameter.
+        let mut data = b.dimension.expect("dimension data");
+        let end = data.parameters[1].as_mut().expect("an end");
+        end.help.dword_28 = 1;
+        let before = *end;
+        dm_set_help_parameter(&mut data, false, GeometryKind::ELLIPSE, 3.0, globals().view.state);
+        assert_eq!(data.parameters[1], Some(before));
+        // A point has no help point: no change.
+        dm_set_help_parameter(&mut data, false, GeometryKind::POINT, 3.0, globals().view.state);
+        assert_eq!(data.parameters[1], Some(before));
+    }
+
+    #[test]
+    fn the_side_of_the_partner_comes_from_the_mask_of_its_end() {
+        let mut b = bond(ConstraintKind::DISTANCE);
+        assert_eq!(pn_discon_side_f(&b), 2);
+        let end = b.dimension.as_mut().expect("data").parameters[1]
+            .as_mut()
+            .expect("an end");
+        end.mask = 0x10;
+        assert_eq!(pn_discon_side_f(&b), 1);
+        b.dimension.as_mut().expect("data").parameters[1]
+            .as_mut()
+            .expect("an end")
+            .mask = 0x30;
+        assert_eq!(pn_discon_side_f(&b), 0);
+        b.dimension = None;
+        assert_eq!(pn_discon_side_f(&b), 2);
+    }
+
+    #[test]
+    #[should_panic(expected = "t_p_pa_minimum (0x78c7e0)")]
+    fn a_moving_geometry_that_is_not_a_point_with_no_help_point_stops() {
+        let mut b = bond(ConstraintKind::DISTANCE);
+        b.moving_kind = GeometryKind::LINE;
+        b.moving = Some(BondGeometry::new(
+            GeometryKind::LINE,
+            GeometryValue::Line {
+                point: Vec2::ZERO,
+                direction: Vec2::new(1.0, 0.0),
+            },
+        ));
+        let mut t = Transform2d::IDENTITY;
+        let _ = t_p_pa(&mut b, &mut t);
     }
 
     #[test]

@@ -9,7 +9,9 @@ use d3u::geom::Vec2;
 use dcm_frustum::app::Application;
 use dcm_types::AppPtr;
 
+use super::nodes::Bond;
 use super::{Partition, System};
+use crate::construct::bond::BondData;
 use crate::model::arena::Id;
 use crate::model::geometry::GeometryValue;
 
@@ -58,6 +60,24 @@ impl<F: Application> System<F> {
             minor_radius,
         };
         (answers, value)
+    }
+
+    /// Write the help parameters of the copy of the dimension data in a bond back to the d node of the bond `h`, after
+    /// a construction. O(1).
+    ///
+    /// The original keeps a pointer to the dimension data of the d node in the bond (+16), thus
+    /// `DCM2_dm_set_help_parameter` (0x38c9b0) of a construction (for example [`crate::construct::ellipse::t_p_pa`])
+    /// writes the d node directly. The port keeps a copy, and this function writes only its help parameter ends. A d
+    /// node with no help parameter end does not change.
+    pub(crate) fn store_bond_help_parameters(&mut self, h: Id<Bond>, b: &BondData) {
+        let Some(data) = b.dimension else {
+            return;
+        };
+        let d = self.bonds[h].d_node;
+        let node = &mut self.d_nodes[d].data;
+        if node.parameters.iter().any(Option::is_some) {
+            node.parameters = data.parameters;
+        }
     }
 
     /// `DCM2_idimension_system::use_t_nodes()` (0xaf7ca0) of the partition `p`: the manager globals byte +16, or a
