@@ -124,11 +124,17 @@ impl<F: Application> System<F> {
     /// A part child refreshes its parent in its place (slot 316, a tail call). The cache status becomes 2, then the
     /// geometry read runs. With `all` and the bit 2 of `opts`, the resolving bias of a free geometry asks the
     /// application (`g_transform_bias`). The node data refresh (slot 39) and slot 320 have no effect. Then slot 176
-    /// of the geometry of each part child gets the value of the parent: refer to [`Geometry::frustum_reads`].
+    /// of the geometry of each part child runs, which is empty for the plain geometry (0x5b0620): refer to
+    /// [`Geometry::frustum_reads`].
     ///
     /// The port has one cache optimiser for the partition of the refresh. The original asks the optimiser of the
-    /// partition of the node, which is the default strategy for a parent in a different partition. Only a part child
-    /// has the creation number of a node in a different partition, and it does not ask the optimiser.
+    /// partition of the node (`can_update` 0x63b2e0 with slot 6 of the list +8 of the node), and it writes the cache
+    /// status of that partition. For a part child, the node is the parent, thus the default strategy of a different
+    /// partition updates it at each call. The port gives the same callbacks: in the manager refresh, the flagged
+    /// parents (`DCM2_flagged_nodes`) give each parent one refresh in a call. Without them, a second node with the
+    /// creation number of the parent in the same partition is necessary, but `undo_splits` keeps a maximum of one
+    /// child of a parent in each partition. Interpretation, not measured: the cache status of each partition is 1 at
+    /// the end of the manager refresh in the two libraries, thus the status of the parent has no effect.
     pub(crate) fn update_g_cache(&mut self, node: Id<GNode>, all: bool, opts: u32) {
         if self.geometry(node).is_not_geometry() {
             return;
@@ -148,12 +154,6 @@ impl<F: Application> System<F> {
         self.read_geometry(node, all);
         if all && opts & 2 == 2 {
             self.update_resolving_bias(node);
-        }
-        // Slot 176 of the geometry of each part child (0x5e41e0). It is empty for the plain geometry (0x5b0620).
-        let value = self.geometry(node).cached;
-        for i in 0..self.g_nodes[node].part_children.len() {
-            let child = self.g_nodes[node].part_children[i];
-            self.geometry_mut(child).cached = value;
         }
     }
 
@@ -176,6 +176,8 @@ impl<F: Application> System<F> {
     /// - A circle (0x5b88f0): `circle_center`, then `circle_radius`. With `all`, the bits 1 to 3 of +372 clear
     ///   first, also for an internal circle.
     ///
+    /// The answers of the callbacks before `D3U_normalise` go into [`Geometry::answers`].
+    ///
     /// # Panics
     ///
     /// For a `DCM2_copy_geometry`: its slot 175 is not read (task G.7).
@@ -192,23 +194,36 @@ impl<F: Application> System<F> {
             return;
         }
         let ag = geometry.app;
-        let value = match geometry.cached {
-            Some(GeometryValue::Point { .. }) => GeometryValue::Point {
-                position: vec(self.app.point_point(ag)),
-            },
+        let (answers, value) = match geometry.cached {
+            Some(GeometryValue::Point { .. }) => {
+                let value = GeometryValue::Point {
+                    position: vec(self.app.point_point(ag)),
+                };
+                (value, value)
+            }
             Some(GeometryValue::Line { .. }) => {
                 let point = vec(self.app.line_point(ag));
-                let direction = vec(self.app.line_direction(ag)).normalised();
-                GeometryValue::Line { point, direction }
+                let direction = vec(self.app.line_direction(ag));
+                let normalised = direction.normalised();
+                (
+                    GeometryValue::Line { point, direction },
+                    GeometryValue::Line {
+                        point,
+                        direction: normalised,
+                    },
+                )
             }
             Some(GeometryValue::Circle { .. }) => {
                 let centre = vec(self.app.circle_center(ag));
                 let radius = self.app.circle_radius(ag);
-                GeometryValue::Circle { centre, radius }
+                let value = GeometryValue::Circle { centre, radius };
+                (value, value)
             }
             None => return,
         };
-        self.geometry_mut(node).cached = Some(value);
+        let geometry = self.geometry_mut(node);
+        geometry.cached = Some(value);
+        geometry.answers = Some(answers);
     }
 
     /// `DCM2_resolving_bias::update_cache` (0x8fc1f0): the bias record {kind, weight} of a node (g node +520).

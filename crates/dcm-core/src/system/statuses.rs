@@ -9,6 +9,7 @@ use d3u::geom::Vec2;
 
 use dcm_frustum::app::Application;
 
+use super::no_cache::LineRead;
 use super::nodes::GNode;
 use super::prepare::{Box2, maxsd, minsd};
 use super::{Partition, System};
@@ -145,15 +146,18 @@ impl<F: Application> System<F> {
         u.normalised()
     }
 
-    /// Read the values of a geometry in the apply-transforms state, in the order of `calculate`.
+    /// Read the values of a geometry in the apply-transforms state, in the order of `calculate`. A line reads its
+    /// direction, then its base point: the line with no cache of a part child calls `line_direction`, then
+    /// `line_point` (0xb60c87 and 0xb60cb2, then 0xb60cdc and 0xb60d07).
     ///
     /// # Panics
     ///
     /// For a geometry that is not a point, a line, or a circle (tasks B.3, B.4, and B.5).
     fn underdefined_reads(&self, g: Id<GNode>) -> Reads {
-        match self.cached_value(g) {
+        match self.read_value(g) {
             Some(GeometryValue::Point { position }) => Reads::Point(self.transformed_position(g, position)),
             Some(GeometryValue::Line { point, direction }) => {
+                self.record_line_reads(g, &[LineRead::Direction, LineRead::Point]);
                 let u = self.line_direction(g, direction);
                 Reads::Line(u, self.transformed_position(g, point))
             }
@@ -767,7 +771,8 @@ impl<F: Application> System<F> {
     /// The function asks slot 107 (`satisfied(0, 0, 0)`) of each d node with the status 11 (or with the
     /// solvability state 2) and of each r node with the status 11. Only an unsatisfied node writes something: the
     /// result 0, `not_changed` on the two ends, and the internal status 8. The port assumes that a solve with no
-    /// failure leaves each constraint satisfied, thus it does not measure the constraints.
+    /// failure leaves each constraint satisfied, thus it does not measure the constraints. A part child has no cache,
+    /// thus the measure of its d node calls the application: [`Self::satisfied_reads`].
     ///
     /// # Panics
     ///
@@ -780,6 +785,7 @@ impl<F: Application> System<F> {
                 "the failure statuses of post_solve_satisfied come with task K.2"
             );
         }
+        self.satisfied_reads(p);
         true
     }
 

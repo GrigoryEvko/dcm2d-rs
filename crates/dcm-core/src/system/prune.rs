@@ -62,7 +62,8 @@ impl<F: Application> System<F> {
     ///
     /// 1. The temporary d node lists "d_fixed_eq" and "d_fixed_ne" (decompiled lines 393 and 394), and a
     ///    `DCM2_between_fixed` object of the partition with the byte +32 equal to 0 (line 423).
-    /// 2. `add_identicals(d_fixed_eq)` (line 424).
+    /// 2. The reads of the part children in `initialise_type_classes` (line 415, [`Self::type_class_reads`]), then
+    ///    `add_identicals(d_fixed_eq)` (line 424).
     /// 3. The rules of `prune_rules`, with the abort tests between them (decompiled lines 493 to 2271).
     /// 4. The end (`LABEL_299`, lines 2409 to 2421): the destructors of "d_fixed_ne" and then "d_fixed_eq" erase the
     ///    d nodes that stay in the lists (slot 21, `DCM2_temp_d_node_list` 0x724d60). The lists stay full only after
@@ -84,6 +85,7 @@ impl<F: Application> System<F> {
     /// For the stops of the between-fixed steps, for example a between-fixed PARALLEL or PERPENDICULAR (two fixed
     /// lines, task L.3).
     pub fn prune_overconstrained(&mut self, p: Id<Partition>) -> bool {
+        self.type_class_reads(p);
         let fixed_eq = BetweenFixed {
             system: p,
             list: self.temporary_d_list(p),
@@ -115,6 +117,9 @@ impl<F: Application> System<F> {
     ///    `prune_equivalent(unknown_list, &c1, &c2, a1)` (line 648). The partition +2512 gets the class count plus c1,
     ///    and +2516 gets c2 (lines 665 and 1581).
     /// 3. 18 tests (lines 679 to 939), [`Self::strip_zero_triangles`] (line 969), and 15 tests (lines 976 to 1106).
+    ///    The reads of the part children in `DCM2_effectively_fixed::process` (line 787,
+    ///    [`Self::effectively_fixed_reads`]) come after the third test, and the reads of
+    ///    `DCM2_imply_constraints_to_pseudo_fixed_lines` (line 918, [`Self::pseudo_fixed_line_reads`]) after the 17th.
     /// 4. Only with the manager globals byte +19 (`use_best_code`, lines 1142 to 1187): `DCM2_strip_zero_diamonds(..,
     ///    1)` ([`Self::strip_zero_diamonds`]), 1 test, `DCM2_strip_rigid_distance_diamonds` and
     ///    `DCM2_symmetry_diamonds`, 1 test, `DCM2_add_implied_symmetries`, and 1 test.
@@ -154,7 +159,16 @@ impl<F: Application> System<F> {
         let counts = self.prune_equivalent(p, false);
         let plan = &mut self.partitions[p].plan;
         plan.class_counts = (counts.classes + counts.sum, counts.radius_classes);
-        if self.abort_tests(18) {
+        // The 18 tests of the lines 679 to 939, with the reads of the part children at the lines 787 and 918.
+        if self.abort_tests(3) {
+            return false;
+        }
+        self.effectively_fixed_reads(p);
+        if self.abort_tests(14) {
+            return false;
+        }
+        self.pseudo_fixed_line_reads(p);
+        if self.abort_tests(1) {
             return false;
         }
         self.strip_zero_triangles(p, fixed_ne.list);

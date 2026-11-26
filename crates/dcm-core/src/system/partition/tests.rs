@@ -742,12 +742,14 @@ fn a_fixed_line_that_two_groups_share_gets_a_part_child_for_the_first_group() {
     assert_eq!(s.g_nodes[line].part_children, [child]);
     assert_eq!((s.part_parent(child), s.part_parent(line)), (line, line));
     assert_eq!((s.partition_of(child), s.partition_of(line)), (p1, p2));
-    // The child is fixed, and it has the creation number and the value of the line. The counter advanced by one.
+    // The child is fixed, and it has the creation number of the line. The counter advanced by one. The child has no
+    // cache: its reads use the answers of the last read of the line.
     assert_eq!(s.g_nodes[child].fixed, FixedState::FIXED);
     assert_eq!(s.globals.geometry_counter, counter + 1);
     assert_eq!(s.geometry(child).creation_number, s.geometry(line).creation_number);
     assert!(s.geometry(child).frustum_reads && !s.geometry(line).frustum_reads);
-    assert_eq!(s.cached_value(child), s.cached_value(line));
+    assert_eq!(s.cached_value(child), None);
+    assert_eq!(s.read_value(child), s.geometry(line).answers);
     // The bond and the origins of the distance 11 are on the child.
     assert_eq!((bonds(&s, child), bonds(&s, line)), (vec![11], vec![10]));
     let origins = |g: Id<GNode>| -> Vec<usize> {

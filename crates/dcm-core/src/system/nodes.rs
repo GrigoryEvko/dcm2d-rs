@@ -77,10 +77,16 @@ pub struct Geometry {
     pub original: Option<Id<Geometry>>,
     /// `true` for the geometry of a part child: a plain `DCM2_geometry` (vtable 0xDDA6F8, copy constructor 0x5b4110).
     /// It has no cache: slot 175 (0x5b0630) and slot 176 (0x5b0620) do nothing, and each value read calls the
-    /// application (`line_base_point` 0x5b71c0, `line_direction` 0x5b99e0). The port keeps the value of the parent
-    /// in [`Self::cached`]: the refresh of the parent writes it. The read callbacks of the solve are an open item of
-    /// task K.3.
+    /// application (`line_base_point` 0x5b71c0, `line_direction` 0x5b99e0). Thus [`Self::cached`] is `None`. Each
+    /// read of the port goes into the read log (`construct::geometry::record_frustum_read`), and the system sends the
+    /// callbacks of the log before its next callback.
     pub frustum_reads: bool,
+    /// The answers of the last read of the application (slot 175, `System::read_geometry`): for a line, the base point
+    /// and the direction before `D3U_normalise`. `None` before the first read. The original keeps no such value. A
+    /// part child has the application pointer of its parent, and the port reads the answers of the parent for each
+    /// read of the child (`System::read_value`): the constructions of the port are pure functions, thus the callbacks
+    /// come after the read, and `System::send_frustum_reads` makes sure that each answer is the same.
+    pub answers: Option<GeometryValue>,
 }
 
 impl Geometry {
@@ -117,6 +123,7 @@ impl Geometry {
             inversion_376: 0,
             original: None,
             frustum_reads: false,
+            answers: None,
         }
     }
 
@@ -127,7 +134,8 @@ impl Geometry {
     /// copies the type, the type bit, the frustum bits (+32), the application pointer (+40), the five transform
     /// slots, the flag word +372, and the inversion word +376, and it clears the rigid concatenation (+336, +344).
     /// Thus the copy is an application geometry with the frustum of the parent, and each value read calls the
-    /// application ([`Self::frustum_reads`]). The creation number is 0 until the g node constructor writes it.
+    /// application ([`Self::frustum_reads`]). The copy has no cache and no answers ([`Self::answers`]). The creation
+    /// number is 0 until the g node constructor writes it.
     #[must_use]
     pub fn part_copy_of(parent: &Self) -> Self {
         Self {
@@ -141,11 +149,12 @@ impl Geometry {
                 rigid: None,
                 rigid_copy: None,
             },
-            cached: parent.cached,
+            cached: None,
             flags_372: parent.flags_372,
             inversion_376: parent.inversion_376,
             original: None,
             frustum_reads: true,
+            answers: None,
         }
     }
 
@@ -175,6 +184,7 @@ impl Geometry {
             inversion_376: parent.inversion_376,
             original: Some(id),
             frustum_reads: false,
+            answers: None,
         }
     }
 

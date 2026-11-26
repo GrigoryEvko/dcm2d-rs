@@ -31,10 +31,12 @@ impl Facts<'_> {
     ///
     /// # Panics
     ///
-    /// If the node has no cache: the criterion reads a value only for a geometry with a position.
+    /// If the node has no cache: the criterion reads a value only for a geometry with a position. A part child has
+    /// no cache, and its reads call the application (0x5b4110): they are not ported in `order_dcm` (task K.3).
     fn cached(&self, n: Id<GNode>) -> GeometryValue {
-        super::cached_value_of(self.1, self.0[n].geometry)
-            .expect("the order reads a value only for a geometry with a cache")
+        super::cached_value_of(self.1, self.0[n].geometry).unwrap_or_else(|| {
+            panic!("a read of a geometry with no cache (0x5b4110) in order_dcm (0x635cc0): task K.3")
+        })
     }
 }
 

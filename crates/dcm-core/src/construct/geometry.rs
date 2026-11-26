@@ -7,8 +7,17 @@
 //!
 //! The original reads through the frustum each time when manager globals byte +146 is set and the geometry
 //! has a frustum (byte +32 AND 7). This module does not port that path.
+//!
+//! A geometry with no cache (the plain `DCM2_geometry` of a part child) calls the application at each read of its
+//! value: `line_base_point` (0x5b71c0) and `line_direction` (0x5b99e0). A construction of the port is a pure function,
+//! thus it cannot call the application. Each read of such a geometry goes into the read log of this thread
+//! ([`record_frustum_read`]) with the value that the read used. The system sends the callbacks of the log, in their
+//! order, before its next callback (`System::send_frustum_reads`), and makes sure that each answer is that value.
+
+use std::cell::RefCell;
 
 use d3u::geom::Vec2;
+use dcm_types::AppPtr;
 
 use crate::model::geometry::GeometryValue;
 use crate::model::kinds::GeometryKind;
@@ -28,6 +37,33 @@ pub struct ViewContext {
     pub renorm: bool,
 }
 
+/// One read of a geometry with no cache: the application callback that the original calls, the application
+/// pointer, and the raw value that the port used for the read.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum FrustumRead {
+    /// `DCM_line_point` from `DCM2_geometry::line_base_point` (0x5b71c0): the base point
+    LinePoint(AppPtr, Vec2),
+    /// `DCM_line_direction` from `DCM2_geometry::line_direction` (0x5b99e0): the direction before the transform and
+    /// before `D3U_normalise`
+    LineDirection(AppPtr, Vec2),
+}
+
+thread_local! {
+    /// The reads of the geometries with no cache that the system did not send yet, in their order
+    static FRUSTUM_READS: RefCell<Vec<FrustumRead>> = const { RefCell::new(Vec::new()) };
+}
+
+/// Add one read of a geometry with no cache to the read log of this thread. O(1) amortized.
+pub fn record_frustum_read(read: FrustumRead) {
+    FRUSTUM_READS.with(|log| log.borrow_mut().push(read));
+}
+
+/// Remove all reads from the read log of this thread, and return them in their order. O(1).
+#[must_use]
+pub fn take_frustum_reads() -> Vec<FrustumRead> {
+    FRUSTUM_READS.with(|log| std::mem::take(&mut *log.borrow_mut()))
+}
+
 /// One geometry of a bond: the type, the cached value, and the five transform slots.
 ///
 /// The original keeps the cached value of a point at +392, of a line at +424 (the base point) and +440 (the
@@ -44,6 +80,10 @@ pub struct BondGeometry {
     /// The geometry is a `DCM2_copy_geometry`: a copy with its own transforms that reads the cached values of the
     /// geometry of the node. Only its line direction is different, refer to [`Self::line_direction`].
     pub copy: bool,
+    /// The application pointer of a geometry with no cache (`Geometry::frustum_reads`), or `None`. Then
+    /// [`Self::value`] holds the last answers of the application, and each read of the base point or of the
+    /// direction goes into the read log ([`record_frustum_read`]).
+    pub frustum: Option<AppPtr>,
 }
 
 impl BondGeometry {
@@ -55,6 +95,23 @@ impl BondGeometry {
             value,
             slots: TransformSlots::default(),
             copy: false,
+            frustum: None,
+        }
+    }
+
+    /// Record a read of a geometry with no cache. A geometry with a cache records nothing.
+    ///
+    /// # Panics
+    ///
+    /// If the geometry with no cache is not a line: a part child is the copy of a split node, which is a line.
+    fn record(&self, read: impl FnOnce(AppPtr) -> FrustumRead) {
+        if let Some(app) = self.frustum {
+            assert!(
+                self.kind == GeometryKind::LINE,
+                "a read of a geometry of type {} with no cache (0x5b4110) is not ported: task K.3",
+                self.kind.0
+            );
+            record_frustum_read(read(app));
         }
     }
 
@@ -134,7 +191,10 @@ impl BondGeometry {
     pub fn value(&self, ctx: &ViewContext) -> Vec2 {
         let raw = match (self.kind, self.value) {
             (GeometryKind::POINT, GeometryValue::Point { position }) => position,
-            (GeometryKind::LINE, GeometryValue::Line { point, .. }) => point,
+            (GeometryKind::LINE, GeometryValue::Line { point, .. }) => {
+                self.record(|app| FrustumRead::LinePoint(app, point));
+                point
+            }
             (GeometryKind::CIRCLE | GeometryKind::FIXED_RADIUS_CIRCLE, GeometryValue::Circle { centre, .. }) => centre,
             (kind, value) => {
                 panic!("the value of a geometry of type {kind} with the value {value:?} comes with task B.3")
@@ -151,7 +211,10 @@ impl BondGeometry {
     #[must_use]
     pub fn line_base_point(&self, ctx: &ViewContext) -> Vec2 {
         match self.value {
-            GeometryValue::Line { point, .. } => self.transformed_point(point, ctx),
+            GeometryValue::Line { point, .. } => {
+                self.record(|app| FrustumRead::LinePoint(app, point));
+                self.transformed_point(point, ctx)
+            }
             other => panic!("line_base_point (slot 51) of a geometry that is not a line: {other:?}"),
         }
     }
@@ -176,6 +239,7 @@ impl BondGeometry {
                 self.value
             );
         };
+        self.record(|app| FrustumRead::LineDirection(app, direction));
         let mut d = if self.copy { direction.normalised() } else { direction };
         if transformed && ctx.state.0 != 0 {
             d = self.apply_rotation_to(d, ctx);

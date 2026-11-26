@@ -193,20 +193,23 @@ impl<F: Application> System<F> {
     }
 
     /// The geometry of a g node as a bond geometry: the type, the cached value, and the five slots. The geometry of a
-    /// split child is a `DCM2_copy_geometry`: the value of its original and its own slots.
+    /// split child is a `DCM2_copy_geometry`: the value of its original and its own slots. The geometry of a part
+    /// child has no cache: the value is the last answers of the application ([`Self::read_value`]), and each read
+    /// goes into the read log.
     ///
     /// # Panics
     ///
-    /// If the geometry has no cached value.
+    /// If the geometry has no cached value and no answers of the application.
     pub(super) fn bond_geometry(&self, g: Id<GNode>) -> BondGeometry {
         let geometry = self.geometry(g);
         BondGeometry {
             kind: geometry.kind,
             value: self
-                .cached_value(g)
+                .read_value(g)
                 .expect("a geometry of the compute has a cached value (option 10000)"),
             slots: geometry.slots,
             copy: geometry.original.is_some(),
+            frustum: geometry.frustum_reads.then_some(geometry.app),
         }
     }
 
@@ -733,10 +736,14 @@ impl<F: Application> System<F> {
 
     /// The copy of the geometry that moves in a rigid compute: `DCM2_copy_geometry::reset_original` (0x5bc390)
     /// sets identity slots, and `copy_transforms_from` copies the slots of the geometry when the manager globals
-    /// byte +19 ("use best code") is 0. The result is a copy ([`BondGeometry::copy`]).
+    /// byte +19 ("use best code") is 0. The result is a copy ([`BondGeometry::copy`]). The copy of a part child reads
+    /// the child, thus it keeps [`BondGeometry::frustum`].
     fn rigid_copy(&self, g: BondGeometry) -> BondGeometry {
         let g = if self.globals.use_best_code {
-            BondGeometry::new(g.kind, g.value)
+            BondGeometry {
+                frustum: g.frustum,
+                ..BondGeometry::new(g.kind, g.value)
+            }
         } else {
             g
         };

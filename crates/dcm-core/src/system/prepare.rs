@@ -10,6 +10,7 @@ use d3u::geom::Vec2;
 
 use dcm_frustum::app::Application;
 
+use super::no_cache::LineRead;
 use super::nodes::{DNode, FixedState, GNode};
 use super::{Partition, System};
 use crate::model::arena::Id;
@@ -217,6 +218,7 @@ impl<F: Application> System<F> {
     ///
     /// A point adds slot 50 (`point_value(true)`). A line adds slot 51 (`line_base_point(true)`). A circle adds
     /// centre + (r, r), then centre − (r, r), with slot 53 and slot 54. A node that is not a geometry adds nothing.
+    /// The line with no cache of a part child calls `line_point` (0x5bf5f9).
     ///
     /// # Panics
     ///
@@ -226,9 +228,12 @@ impl<F: Application> System<F> {
         if geometry.is_not_geometry() {
             return;
         }
-        match self.cached_value(g) {
+        match self.read_value(g) {
             Some(GeometryValue::Point { position }) => b.add(self.transformed_position(g, position)),
-            Some(GeometryValue::Line { point, .. }) => b.add(self.transformed_position(g, point)),
+            Some(GeometryValue::Line { point, .. }) => {
+                self.record_line_reads(g, &[LineRead::Point]);
+                b.add(self.transformed_position(g, point));
+            }
             Some(GeometryValue::Circle { centre, radius }) => {
                 let c = self.transformed_position(g, centre);
                 let r = self.transformed_radius(g, radius);

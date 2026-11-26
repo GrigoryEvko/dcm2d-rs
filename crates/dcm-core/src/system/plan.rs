@@ -12,6 +12,7 @@ use dcm_frustum::app::Application;
 
 use super::nodes::{GNode, Geometry};
 use super::{Partition, System};
+use crate::construct::geometry::{FrustumRead, record_frustum_read};
 use crate::model::arena::{Arena, Id};
 use crate::model::geometry::GeometryValue;
 use crate::model::heap::Heap;
@@ -113,14 +114,22 @@ impl<F: Application> Level1Nodes<Id<GNode>> for Facts<'_, F> {
 }
 
 /// The rank facts of one g node of the slice: a geometry node, not a variable, not an external equal distance,
-/// and not a t node. The values come from the cache: the geometry and the value of `System::cached_value`. In the
-/// apply-transforms state of the resolve, the transform slots are the identity, thus the cache is the value.
+/// and not a t node. The values come from the cache: the geometry and the value of `System::read_value`. In the
+/// apply-transforms state of the resolve, the transform slots are the identity, thus the cache is the value. A part
+/// child has no cache: each read of its line records a read of the application (`record_frustum_read`).
 struct RankFacts<'a>(&'a Geometry, Option<GeometryValue>);
 
 impl<'a> RankFacts<'a> {
     /// Make the rank facts of a g node. O(k) in the copies.
     fn of<F>(system: &'a System<F>, g: Id<GNode>) -> Self {
-        Self(system.geometry(g), system.cached_value(g))
+        Self(system.geometry(g), system.read_value(g))
+    }
+
+    /// Record a read of a part child (0x5b71c0 or 0x5b99e0). A geometry with a cache records nothing.
+    fn record(&self, read: impl FnOnce(dcm_types::AppPtr) -> FrustumRead) {
+        if self.0.frustum_reads {
+            record_frustum_read(read(self.0.app));
+        }
     }
 }
 
@@ -133,7 +142,10 @@ impl RankGeometry for RankFacts<'_> {
     }
     fn line_base_point(&self) -> d3u::geom::Vec2 {
         match self.1 {
-            Some(GeometryValue::Line { point, .. }) => point,
+            Some(GeometryValue::Line { point, .. }) => {
+                self.record(|app| FrustumRead::LinePoint(app, point));
+                point
+            }
             _ => d3u::geom::Vec2::ZERO,
         }
     }
@@ -158,7 +170,10 @@ impl RankGeometry for RankFacts<'_> {
     }
     fn direction(&self) -> d3u::geom::Vec2 {
         match self.1 {
-            Some(GeometryValue::Line { direction, .. }) => direction.normalised(),
+            Some(GeometryValue::Line { direction, .. }) => {
+                self.record(|app| FrustumRead::LineDirection(app, direction));
+                direction.normalised()
+            }
             _ => d3u::geom::Vec2::ZERO,
         }
     }

@@ -636,6 +636,7 @@ fn line_computes(
                 value: geometry.cached.expect("a cached value"),
                 slots: geometry.slots,
                 copy: false,
+                frustum: None,
             };
             let read = TransformValue::from_core(&bond.transform(&view));
             let (p, d) = (bond.value(&view), bond.direction(&view));
