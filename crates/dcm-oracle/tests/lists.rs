@@ -958,6 +958,27 @@ fn port_unusable_state(file: &str, steps: usize, id: u32) -> UnusableState {
     state.unwrap_or_else(|| panic!("the port stopped: {:?}", run.stop))
 }
 
+/// The chain finder of the original makes a chain g node (no scenario id) in `k6_chain_four` and divides the square
+/// of `k6_square`. The probe reads the lists after `prepare_for_resolve` and after `resolve_geometries`.
+#[test]
+fn the_chains_of_the_original() {
+    let Some(oracle) = acquire().expect("open the original library") else {
+        return;
+    };
+    let functions = PartitionSteps::load(&oracle).expect("find the partition steps of the original");
+    for file in ["k6_chain_four", "k6_square"] {
+        let s = cut(&scenario(file), 8);
+        let points = original_steps(&oracle, &functions, &s, &PRE_RESOLVE);
+        for (point, lists) in &points {
+            eprintln!("{file} {point}: {lists:?}");
+        }
+        let points = original_steps(&oracle, &functions, &s, &RE_EVALUATE);
+        for (point, lists) in &points {
+            eprintln!("{file} {point}: {lists:?}");
+        }
+    }
+}
+
 /// The probe of the second solve of each scenario of `LIST_ORDER_AFTER_EVALUATE`, and of the first solve of
 /// `r5b_point_defined`, gives the measured first differences of [`CASES`].
 #[test]
