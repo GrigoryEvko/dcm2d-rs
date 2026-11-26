@@ -1,0 +1,23 @@
+{
+  "name": "r5_point_two_distances",
+  "description": "R.5: a free point P with a distance to each of two fixed points F1 and F2 (notes section 114, k = 2 on the distance path).",
+  "geometry": [
+    { "id": 1, "point": [0.0, 0.0] },
+    { "id": 2, "point": [4.0, 0.0] },
+    { "id": 3, "point": [1.8, 1.2] }
+  ],
+  "dimensions": [
+    { "id": 10, "type": "DCM_DISTANCE", "value": 2.5, "geometry": [3, 1] },
+    { "id": 11, "type": "DCM_DISTANCE", "value": 2.5, "geometry": [3, 2] }
+  ],
+  "steps": [
+    { "op": "add_all" },
+    { "op": "fix", "id": 1 },
+    { "op": "fix", "id": 2 },
+    { "op": "re_evaluate" },
+    { "op": "snapshot" },
+    { "op": "set_value", "id": 10, "value": 2.2 },
+    { "op": "re_evaluate" },
+    { "op": "snapshot" }
+  ]
+}

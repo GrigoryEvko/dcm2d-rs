@@ -1,0 +1,22 @@
+{
+  "name": "r5_chain_swapped",
+  "description": "R.5: the chain F-P1-P2 of r5_chain with the add order F, P2, P1. A change of the transform order shows the effect of the add order.",
+  "geometry": [
+    { "id": 1, "point": [0.0, 0.0] },
+    { "id": 3, "point": [3.2, 0.5] },
+    { "id": 2, "point": [1.5, 0.2] }
+  ],
+  "dimensions": [
+    { "id": 10, "type": "DCM_DISTANCE", "value": 2.0, "geometry": [1, 2] },
+    { "id": 11, "type": "DCM_DISTANCE", "value": 2.0, "geometry": [2, 3] }
+  ],
+  "steps": [
+    { "op": "add_all" },
+    { "op": "fix", "id": 1 },
+    { "op": "re_evaluate" },
+    { "op": "snapshot" },
+    { "op": "set_value", "id": 11, "value": 2.5 },
+    { "op": "re_evaluate" },
+    { "op": "snapshot" }
+  ]
+}
