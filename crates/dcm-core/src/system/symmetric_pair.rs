@@ -300,36 +300,81 @@ impl<F: Application> System<F> {
         }
     }
 
-    /// The first part of `DCM2_g_node::star_set_resolvable(alt)` (0x921840), the first call of `locally_resolvable`
-    /// (0x9095e0). The result is the code of [`Self::symmetric_pair_resolvable`], or 0. O(b) in the active bonds.
+    /// `DCM2_g_node::star_set_resolvable(alt)` (0x921840), the first call of `locally_resolvable` (0x9095e0), which
+    /// gives its own alt. The result is a resolvable code, or 0. O(n · (n + b)) in the nodes of the ladder.
     ///
-    /// An unmovable node (slot 94), a node with an active cf (0 in the port), and a node of a type other than 0, 1, 2,
-    /// and 12 give 0 at once. A code that is not 0 writes the node into the alt: the caller of the port keeps the node
-    /// itself as the alt.
+    /// 1. An unmovable node (slot 94), a node with an active cf (0 in the port), and a node of a type other than 0, 1,
+    ///    2, and 12 give 0 at once.
+    /// 2. A code of [`Self::symmetric_pair_resolvable`] that is not 0 writes `g` into the alt, and is the result.
+    /// 3. The node E is `g` with no alt. With an alt, E is the end of the chain of `g` ([`Self::end_of_chain`]), which
+    ///    goes into the alt.
+    /// 4. [`Self::ladder_resolved_set_resolvable`] of E with the kind and the bond type of [`Self::ladder_types`]. A
+    ///    code that is not 0 is the result.
+    /// 5. Else [`Self::rigid_star_rearrangement_resolvable`].
     ///
     /// # Panics
     ///
-    /// For a node with an active type 40 bond and the code 0: the remaining tests of the function
-    /// (`ladder_resolved_set_resolvable`, `fixed_set`, `rigid_star_rearrangement_resolvable`) and
-    /// `partial_star_resolvable` are not ported for an end of a symmetry star (task B.4). For a node with no such bond,
-    /// they give 0 in the slice.
+    /// For a ladder code that is not 0 (the write of +292 of E): task B.4.
     #[must_use]
-    pub fn star_set_resolvable(&self, g: Id<GNode>) -> i32 {
+    pub fn star_set_resolvable(&self, g: Id<GNode>, alt: Option<&mut Id<GNode>>) -> i32 {
         let kind = self.geometry(g).kind.0;
         if self.unmovable(g) || (kind > 2 && kind != 12) {
             return 0;
         }
         let code = self.symmetric_pair_resolvable(g);
-        let star_bond = self
-            .active_bonds(g)
-            .into_iter()
-            .any(|h| self.d_nodes[self.bonds[h].d_node].kind == ConstraintKind::SYMMETRY);
-        assert!(
-            code != 0 || !star_bond,
-            "the tests of star_set_resolvable (0x921840) after symmetric_pair_resolvable (0x920ce0) gives 0 for an end \
-             of a symmetry star come with task B.4"
-        );
-        code
+        if code != 0 {
+            if let Some(a) = alt {
+                *a = g;
+            }
+            return code;
+        }
+        let (along, set_kind) = self.ladder_types(g);
+        let end = match alt {
+            None => Some(g),
+            Some(a) => {
+                let end = self.end_of_chain(g, along, set_kind);
+                if let Some(e) = end {
+                    *a = e;
+                }
+                end
+            }
+        };
+        if let Some(e) = end {
+            let (along, set_kind) = self.ladder_types(e);
+            if self.ladder_resolved_set_resolvable(e, set_kind, along) != 0 {
+                not_ported("the write of +292 in star_set_resolvable", 0x92_1840, "B.4");
+            }
+        }
+        self.rigid_star_rearrangement_resolvable(g)
+    }
+
+    /// The walk of `DCM2_end_of_chain` in `star_set_resolvable` (0x921840, decompiled lines 146 to 406). The result is
+    /// the end of the chain, or `None`. O(n + b) in the nodes of the walk.
+    ///
+    /// A fixed set of `g` ([`Self::fixed_set_node`]) gives `None`. Else the first item of the walk is `g` with the count
+    /// 0: a fixed set of the item gives `None`, and a found flag of
+    /// [`Self::find_end_and_update_n_external_bonds`] gives its end. With no found flag and no bonds, the walk has no
+    /// other item, thus the result is `None`.
+    ///
+    /// # Panics
+    ///
+    /// For an item with no found flag and a ladder bond: the walk of the star partners (`active_star` of slot 280 and
+    /// the flags of the bonds and of the nodes, decompiled lines 241 to 381) comes with task B.4.
+    #[must_use]
+    pub fn end_of_chain(&self, g: Id<GNode>, along: u32, set_kind: i32) -> Option<Id<GNode>> {
+        if self.fixed_set_node(g, None).is_some() || self.fixed_set_node(g, None).is_some() {
+            // The original asks `fixed_set` of `g` again for the first item of the walk (0x921ce2).
+            return None;
+        }
+        let mut count = 0;
+        let (found, end, bonds) = self.find_end_and_update_n_external_bonds(g, along, set_kind, &mut count);
+        if found {
+            return end;
+        }
+        if !bonds.is_empty() {
+            not_ported("the walk of the star partners in star_set_resolvable", 0x92_1840, "B.4");
+        }
+        None
     }
 
     /// `DCM2_resolving_util::coupled_angles(d)` (0x923c00) with the bonds of the stack. O(b²) in the bonds.
@@ -967,14 +1012,14 @@ impl<F: Application> System<F> {
     /// the axis. O(1).
     ///
     /// For a point (the types 0 and 12 of `a`): with p = slot 169 (`value(true, root)`) of `b` and q = slot 169 of
-    /// `a`, T gets the translation `DCM2_gm_reflect(p, axis) − q` (`then_translate`).
+    /// `a`, T gets the translation `DCM2_gm_reflect(p, axis) − q` (`then_translate`). A line gives
+    /// [`crate::construct::three_ended::t_make_ll_symmetric`] with the root.
     ///
     /// # Panics
     ///
-    /// For a line (`t_make_ll_symmetric`), a circle (`DCM2_t_make_radii_equal`), and an ellipse
-    /// (`t_make_ee_symmetric`): task B.4. The type 12 reads the position of a circle, which is the same read.
+    /// For a circle (`DCM2_t_make_radii_equal`) and an ellipse (`t_make_ee_symmetric`): task B.4. The type 12 reads
+    /// the position of a circle, which is the same read.
     pub fn t_make_symmetric(&self, a: Id<GNode>, b: Id<GNode>, axis: Id<GNode>, root: i32, t: &mut Transform2d) {
-        let _ = root;
         match self.geometry(a).kind.0 {
             0 | 12 => {
                 let view = self.bond_globals().view;
@@ -983,7 +1028,14 @@ impl<F: Application> System<F> {
                 let q = self.bond_geometry(a).value(&view);
                 t.then_translate(reflected - q);
             }
-            1 => not_ported("t_make_ll_symmetric", 0xad_ccd0, "B.4"),
+            1 => crate::construct::three_ended::t_make_ll_symmetric(
+                &self.bond_geometry(a),
+                &self.bond_geometry(b),
+                &self.bond_geometry(axis),
+                root,
+                t,
+                &self.bond_globals(),
+            ),
             2 => not_ported("DCM2_t_make_radii_equal of DCM2_t_make_symmetric", 0xad_ccd0, "B.4"),
             3 => not_ported("t_make_ee_symmetric", 0xad_ccd0, "B.4"),
             _ => {}
