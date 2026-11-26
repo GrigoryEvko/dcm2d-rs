@@ -271,13 +271,34 @@ impl<F: Application> System<F> {
     /// The solve of one partition: the `Evaluator` task and `DCM2_idimension_system::evaluate` (0x64f570, notes
     /// section 26.2).
     ///
+    /// The steps: the preparation with the full path of `prepare(1)`, `resolve_geometries`, the initialise steps,
+    /// the compute branch of option 17703, then `check_constraints_satisfied(2)`, `set_solved_statuses`,
+    /// `position_soft_references`, `tidy_up`, and `reset_changed_status`.
+    ///
     /// # Panics
     ///
-    /// Always at this time: the stages come with the tasks S.4 (the preparation), L.3 to L.6 (the plan), S.2 (the
-    /// compute), and S.3 (the statuses and `tidy_up`).
+    /// At `resolve_geometries`: the plan comes with the tasks L.3 to L.6, the compute with S.2 and K.1, and the
+    /// statuses and `tidy_up` with S.3.
     pub fn evaluate_partition(&mut self, p: Id<Partition>, mode: SolvingMode) {
-        let _ = (p, mode);
-        unimplemented!("the solve of a partition: the tasks S.4, L.3 to L.6, S.2, and S.3");
+        if !self.evaluate_prepare(p, mode as i32, &[]) {
+            return;
+        }
+        self.resolve_geometries(p);
+        if !self.evaluate_initialise(p, &[]) {
+            return;
+        }
+        unimplemented!("the compute of a partition and its statuses: the tasks S.2, K.1, and S.3");
+    }
+
+    /// `DCM2_idimension_system::resolve_geometries(n, list, 0, 0, 0)` (0x64f210, notes section 29): the plan.
+    ///
+    /// # Panics
+    ///
+    /// Always at this time: `prepare_for_resolve`, `resolve_more`, and the node resolve come with the tasks L.3 to
+    /// L.6.
+    pub fn resolve_geometries(&mut self, p: Id<Partition>) {
+        let _ = p;
+        unimplemented!("the plan of a partition: the tasks L.3 to L.6");
     }
 
     /// Make sure that the partitions run in series.
