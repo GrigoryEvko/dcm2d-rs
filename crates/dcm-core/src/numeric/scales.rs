@@ -23,6 +23,9 @@ const INVERSE_TWO_PI: f64 = f64::from_bits(0x3fc4_5f30_6dc9_c883);
 /// The factor of the second and third scales (the double at 0xb91270).
 const SCALE_FACTOR: f64 = 0.01;
 
+/// The factor of `D3U_box2::centre` (the double at 0xb89010).
+const CENTRE_FACTOR: f64 = 0.5;
+
 /// The sizes that `estimate_size` (0xac2a30) writes into the subdiagram. Each field gives its offset.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct SubdiagramSize {
@@ -34,6 +37,9 @@ pub struct SubdiagramSize {
     /// After the full `re_evaluate` of `n3_angle_lines_numerical`, the original holds 1.0 here and 3.0 at +256, but
     /// this function writes S0 and 0. The writer of these values is not found.
     pub box_side: f64,
+    /// The centre of the box before the origin goes into it (+288): `D3U_box2::centre` (0xb5a740) gives
+    /// ((xmax + xmin)·0.5, (ymax + ymin)·0.5). It stays (0, 0) with no box.
+    pub centre: Vec2,
 }
 
 /// The tail of `estimate_size` (0xac2a30, from 0xac2cf0): the sizes from the box of the members.
@@ -54,6 +60,7 @@ pub fn subdiagram_size(r: &Resolutions, linear_accuracy: f64, bbox: Box2) -> Sub
         size: first,
         size_origin: first,
         box_side: first,
+        centre: Vec2::new(0.0, 0.0),
     };
     if !bbox.set {
         return out;
@@ -67,6 +74,7 @@ pub fn subdiagram_size(r: &Resolutions, linear_accuracy: f64, bbox: Box2) -> Sub
     } else if !jbe(out.size, limit) {
         out.size = limit;
     }
+    out.centre = Vec2::new((bbox.xmax + bbox.xmin) * CENTRE_FACTOR, (bbox.ymax + bbox.ymin) * CENTRE_FACTOR);
     bbox.add(Vec2::new(0.0, 0.0));
     if !jbe(bbox.max_side(), r.linear) {
         out.size_origin = bbox.max_side();
