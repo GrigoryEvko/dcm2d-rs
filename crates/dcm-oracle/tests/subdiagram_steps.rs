@@ -7,7 +7,12 @@
 //! subdiagram with that seed (`DCM2_subdiagram(system, seed, false)`, 0xabd7d0) and does the steps.
 //!
 //! The probe of the original does not call the destructor of the subdiagram. The memory of the subdiagram stays
-//! allocated until the process stops.
+//! allocated until the process stops. After the steps, the probe calls `reset(false, true, false, false)` (0x641bd0)
+//! on each partition. Thus `clean_up_nodes` (0x640850) erases the internal d nodes of the list +144 of the partition.
+//! Without this step, the delete of the system stops with SIGSEGV in `DCM2_d_node::erase` (0x414e70): `merge_all`
+//! deletes the partition and its list +144, and `erase_all` then reads that deleted list through +8 of an internal d
+//! node. The memory of the deleted list stays intact unless an allocation uses it again, and the allocations of
+//! `init_numerics` cause that.
 //!
 //! The port can panic with "safe_delete of a partition with g nodes" in the delete after a probe, as in
 //! `tests/lists.rs`. The run of the port catches the panic, and the test ignores it.
@@ -132,14 +137,20 @@ fn original_probe<R>(file: &str, steps: impl FnOnce(&Locator, *mut u8, &HashMap<
                 }
                 let id_of = |node: *const c_void| ids.get(&node.addr()).copied();
                 let p = partitions
-                    .into_iter()
+                    .iter()
+                    .copied()
                     .find(|&p| original_lists(p, id_of).unknown.contains(&SEED))
                     .expect("a partition holds the seed");
                 let s = alloc_zeroed(Layout::from_size_align(SUBDIAGRAM_SIZE, 16).expect("a layout"));
                 let constructor: unsafe extern "C" fn(*mut u8, *mut c_void, *mut c_void, bool) =
                     locator.function(CONSTRUCTOR).expect("the constructor");
                 constructor(s, p, seed, false);
-                steps(locator, s, &ids)
+                let out = steps(locator, s, &ids);
+                // `clean_up_nodes` erases the internal d nodes before the delete (refer to the module text).
+                for &p in &partitions {
+                    functions.reset(p, false, true, false, false);
+                }
+                out
             }
         })
         .expect("run the scenario on the original");
@@ -551,20 +562,12 @@ fn port_records(system: &System<PortApp>, s: &Subdiagram) -> Records {
 }
 
 /// `process_for_resolve(false)` (0xac7e40) of the port gives the result, the counts, the records, and the rows of the
-/// original. The facts of the original come from the ignored probe [`the_original_process_for_resolve_and_resolvable`]
-/// (the delete after the probe stops the process).
+/// original. The probe [`the_original_process_for_resolve`] measures the same facts on the original.
 #[test]
 fn process_for_resolve_agrees() {
     for file in SCENARIOS {
         let port = port_probe(file, |system, s| {
-            port_first_steps(system, s);
-            assert!(!system.not_resolvable(s));
-            system.regenerate_required_parametrics(s);
-            system.estimate_size(s);
-            s.re_order_nodes();
-            system.store_transform_substitutions(s);
-            s.state = 0;
-            let result = system.process_for_resolve(s, PARAMETERS[6] != 0);
+            let result = port_steps_to_process(system, s);
             let counts = [s.n, s.m, s.side, s.fixed_components, s.non_rigid];
             (result, counts, port_records(system, s))
         });
@@ -589,62 +592,69 @@ const COUNTS: [usize; 5] = [148, 152, 164, 168, 172];
 /// The estimate of `resolvable` in the two scenarios: the bits of 4.943646008441448e-3
 const ESTIMATE: u64 = 0x3f74_3fc9_dede_3c8c;
 
-/// Measure `process_for_resolve` (0xac7e40) and the full `resolvable` (0xaca400) of the original. The test
-/// [`process_for_resolve_agrees`] compares the port with the same facts. The port stops at the trial path of
-/// `resolvable` (task N.3), thus the facts of the full `resolvable` are for the next steps of the port.
+/// Do the steps of `resolvable` (0xaca400) to `process_for_resolve(false)` on the subdiagram `s` of the original, and
+/// return the result of `process_for_resolve`. The steps are those of [`original_first_steps`], `not_resolvable`,
+/// `regenerate_required_parametrics`, `estimate_size`, `re_order_nodes`, `store_transform_substitutions`, and the
+/// clear of the state (+196). The members of the two scenarios have no `numerically_singular` node, no help point, and
+/// `always_solve` is false.
 ///
-/// - `process_for_resolve(false)` after the steps before it: the result 1, n = m = s = +168 = 4, +172 = 0, and the
-///   records and the rows of [`expected_records`].
-/// - The full `resolvable`: the state 1, the estimate 4.943646008441448e-3, a_lin = a_ang = 10ε·S_o, the counts of
-///   `process_for_resolve`, and no change of the parameters. The estimate comes from `matrix_rank` (LABEL_147).
+/// # Safety
 ///
-/// A run under `gdb` with breakpoints on `solve_constraints` (0x765850) and `initialise_accuracies` (0x75cae0) gives
-/// one call of `solve_constraints`, from `full_pre_solve` in `DCM2_subdiagram_pre_solve::execute` (0x871360), and no
-/// call of `initialise_accuracies`. The start of `solve_constraints` (0x76587b) is an inline copy of
-/// `initialise_accuracies`. Thus the trial branch of `resolvable` does not call `solve_constraints`.
+/// `s` must be a constructed subdiagram of the original.
+unsafe fn original_steps_to_process(locator: &Locator, s: *mut u8) -> u8 {
+    // SAFETY: the subdiagram is constructed, and the signatures come from the decompiled text.
+    unsafe {
+        original_first_steps(locator, s);
+        let not_resolvable: unsafe extern "C" fn(*mut u8) -> u8 =
+            locator.function(NOT_RESOLVABLE).expect("not_resolvable");
+        assert_eq!(not_resolvable(s), 0);
+        for name in [
+            REGENERATE_REQUIRED_PARAMETRICS,
+            ESTIMATE_SIZE,
+            RE_ORDER_NODES,
+            STORE_TRANSFORM_SUBSTITUTIONS,
+        ] {
+            let f: unsafe extern "C" fn(*mut u8) = locator.function(name).expect(name);
+            f(s);
+        }
+        s.add(196).cast::<i32>().write_unaligned(0);
+        let process: unsafe extern "C" fn(*mut u8, bool) -> u8 =
+            locator.function(PROCESS_FOR_RESOLVE).expect("process_for_resolve");
+        process(s, PARAMETERS[6] != 0)
+    }
+}
+
+/// Do the steps of [`original_steps_to_process`] on the port, and return the result of `process_for_resolve`.
+fn port_steps_to_process(system: &mut System<PortApp>, s: &mut Subdiagram) -> bool {
+    port_first_steps(system, s);
+    assert!(!system.not_resolvable(s));
+    system.regenerate_required_parametrics(s);
+    system.estimate_size(s);
+    s.re_order_nodes();
+    system.store_transform_substitutions(s);
+    s.state = 0;
+    system.process_for_resolve(s, PARAMETERS[6] != 0)
+}
+
+/// `process_for_resolve(false)` (0xac7e40) of the original after the steps before it gives the result 1, n = m = s =
+/// +168 = 4, +172 = 0, and the records and the rows of [`expected_records`]. The test [`process_for_resolve_agrees`]
+/// compares the port with the same facts.
 ///
-/// After each of the two probes, the delete of the system stops the process with SIGSEGV in `DCM2_d_node::erase`
-/// (0x414e70), also after a call of the destructor of the subdiagram. The cause is open. Thus the test is ignored, it
-/// does one probe for each run, and it asserts in the probe before the delete. Select the probe with the variable
-/// `PROBE` (`process` or `resolvable`) and the scenario with `PROBE_SCENARIO` (the default is the first of
-/// [`SCENARIOS`]).
+/// The probe also measures the bytes that the port takes as clear, +384 (−1 in `fix_scaling_freedom`), and the
+/// duplicate byte +48 of each v record.
 #[test]
-#[ignore = "the delete of the system after the probe stops the process with SIGSEGV"]
-fn the_original_process_for_resolve_and_resolvable() {
-    let file = std::env::var("PROBE_SCENARIO").unwrap_or_else(|_| SCENARIOS[0].to_owned());
-    let file = file.as_str();
-    if std::env::var("PROBE").is_ok_and(|probe| probe == "process") {
+fn the_original_process_for_resolve() {
+    for file in SCENARIOS {
         original_probe(file, |locator, s, ids| {
-            // SAFETY: the subdiagram is constructed, and the signatures come from the decompiled text.
+            // SAFETY: the subdiagram is constructed. The record arrays and their counts come from it.
             unsafe {
-                original_first_steps(locator, s);
-                let step = |name: &str| {
-                    let f: unsafe extern "C" fn(*mut u8) = locator.function(name).expect(name);
-                    f(s);
-                };
-                let not_resolvable: unsafe extern "C" fn(*mut u8) -> u8 =
-                    locator.function(NOT_RESOLVABLE).expect("not_resolvable");
-                assert_eq!(not_resolvable(s), 0);
-                for name in [
-                    REGENERATE_REQUIRED_PARAMETRICS,
-                    ESTIMATE_SIZE,
-                    RE_ORDER_NODES,
-                    STORE_TRANSFORM_SUBSTITUTIONS,
-                ] {
-                    step(name);
-                }
-                s.add(196).cast::<i32>().write_unaligned(0);
-                let process: unsafe extern "C" fn(*mut u8, bool) -> u8 =
-                    locator.function(PROCESS_FOR_RESOLVE).expect("process_for_resolve");
-                let result = process(s, PARAMETERS[6] != 0);
+                let result = original_steps_to_process(locator, s);
                 let counts = COUNTS.map(|o| read::<i32>(s, o));
                 eprintln!("{file}: process_for_resolve {result}, counts {counts:?}");
                 let records = original_records(s, ids, locator.at(0));
                 eprintln!("{file}: records {records:?}");
                 assert_eq!((result, counts), (1, [4, 4, 4, 4, 0]), "{file}");
                 assert_eq!(records, expected_records(), "{file}");
-                // The bytes that the port takes as clear, +384 (−1 in `fix_scaling_freedom`), and the duplicate byte
-                // +48 of each v record.
                 let bytes = [358, 368, 376, 381, 382, 448].map(|o| read::<u8>(s, o));
                 let dwords = [read::<i32>(s, 128), read::<i32>(s, 384)];
                 let records: *const u8 = read(s, 72);
@@ -653,28 +663,41 @@ fn the_original_process_for_resolve_and_resolvable() {
                 assert_eq!((bytes, dwords, duplicates), ([0; 6], [0, -1], vec![0; 4]), "{file}");
             }
         });
-        return;
     }
-    original_probe(file, |locator, s, _| {
-        // SAFETY: the subdiagram is constructed, and the signature comes from the decompiled text. The estimate and the
-        // parameters are local values that live during the call.
-        unsafe {
-            let resolvable: unsafe extern "C" fn(*mut u8, *mut f64, *mut u8, bool) -> i32 =
-                locator.function(RESOLVABLE).expect("resolvable");
-            let mut estimate = f64::NAN;
-            let mut params = PARAMETERS;
-            let state = resolvable(s, &raw mut estimate, params.as_mut_ptr(), true);
-            let counts = COUNTS.map(|o| read::<i32>(s, o));
-            let accuracies = [read::<f64>(s, 272), read::<f64>(s, 280)];
-            eprintln!("{file}: resolvable {state}, estimate {estimate:e}, params {params:?}, counts {counts:?}");
-            eprintln!("{file}: a_lin and a_ang {accuracies:?}, state {}", read::<i32>(s, 196));
-            assert_eq!((state, read::<i32>(s, 196)), (1, 1), "{file}");
-            assert_eq!(estimate.to_bits(), ESTIMATE, "{file}");
-            assert_eq!(params, PARAMETERS, "{file}: the parameters are different");
-            assert_eq!(counts, [4, 4, 4, 4, 0], "{file}");
-            let relative: f64 = read(read::<*const u8>(s, 8), 104);
-            let expected = relative * read::<f64>(s, 248);
-            assert_eq!(accuracies.map(f64::to_bits), [expected.to_bits(); 2], "{file}");
-        }
-    });
+}
+
+/// The full `resolvable` (0xaca400) of the original gives the state 1, the estimate 4.943646008441448e-3, a_lin =
+/// a_ang = 10ε·S_o, the counts of `process_for_resolve`, and no change of the parameters. The estimate comes from
+/// `matrix_rank` (LABEL_147).
+///
+/// A run under `gdb` with breakpoints on `solve_constraints` (0x765850) and `initialise_accuracies` (0x75cae0) gives
+/// one call of `solve_constraints`, from `full_pre_solve` in `DCM2_subdiagram_pre_solve::execute` (0x871360), and no
+/// call of `initialise_accuracies`. The start of `solve_constraints` (0x76587b) is an inline copy of
+/// `initialise_accuracies`. Thus the trial branch of `resolvable` does not call `solve_constraints`.
+#[test]
+fn the_original_resolvable() {
+    for file in SCENARIOS {
+        original_probe(file, |locator, s, _| {
+            // SAFETY: the subdiagram is constructed, and the signature comes from the decompiled text. The estimate
+            // and the parameters are local values that live during the call.
+            unsafe {
+                let resolvable: unsafe extern "C" fn(*mut u8, *mut f64, *mut u8, bool) -> i32 =
+                    locator.function(RESOLVABLE).expect("resolvable");
+                let mut estimate = f64::NAN;
+                let mut params = PARAMETERS;
+                let state = resolvable(s, &raw mut estimate, params.as_mut_ptr(), true);
+                let counts = COUNTS.map(|o| read::<i32>(s, o));
+                let accuracies = [read::<f64>(s, 272), read::<f64>(s, 280)];
+                eprintln!("{file}: resolvable {state}, estimate {estimate:e}, params {params:?}, counts {counts:?}");
+                eprintln!("{file}: a_lin and a_ang {accuracies:?}, state {}", read::<i32>(s, 196));
+                assert_eq!((state, read::<i32>(s, 196)), (1, 1), "{file}");
+                assert_eq!(estimate.to_bits(), ESTIMATE, "{file}");
+                assert_eq!(params, PARAMETERS, "{file}: the parameters are different");
+                assert_eq!(counts, [4, 4, 4, 4, 0], "{file}");
+                let relative: f64 = read(read::<*const u8>(s, 8), 104);
+                let expected = relative * read::<f64>(s, 248);
+                assert_eq!(accuracies.map(f64::to_bits), [expected.to_bits(); 2], "{file}");
+            }
+        });
+    }
 }
