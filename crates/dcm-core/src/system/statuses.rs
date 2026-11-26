@@ -540,6 +540,10 @@ impl<F: Application> System<F> {
     /// +328, and only the rule `DCM2_replace_midpoints_with_symmetry` (0x6ef160) calls it. The port has no such rule
     /// (task B.4), thus it uses the base function. Measured in `b4_midpoint_points`: +328 is null.
     pub fn set_d_output_status(&mut self, d: Id<super::nodes::DNode>, s: i32) {
+        if self.d_nodes[d].kind == crate::model::kinds::ConstraintKind::EQUAL_DISTANCE {
+            self.set_equal_distance_output_status(d, s);
+            return;
+        }
         if self.d_nodes[d].kind != crate::model::kinds::ConstraintKind::MIDPOINT {
             self.stop_at_override(d, 42);
         }
@@ -790,7 +794,14 @@ impl<F: Application> System<F> {
                 self.d_nodes[d].status != 3,
                 "the failure statuses of post_solve_satisfied come with task K.2"
             );
-            self.stop_at_override(d, 107);
+            if self.d_nodes[d].kind == crate::model::kinds::ConstraintKind::EQUAL_DISTANCE {
+                assert!(
+                    self.equal_distance_satisfied(d),
+                    "an EQUAL_DISTANCE d node that is not satisfied in post_solve_satisfied comes with task K.2"
+                );
+            } else {
+                self.stop_at_override(d, 107);
+            }
         }
         self.satisfied_reads(p);
         true

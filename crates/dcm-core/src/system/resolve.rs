@@ -710,6 +710,9 @@ impl<F: Application> System<F> {
         if self.g_nodes[g].chain.is_some() {
             return self.chain_mark_resolved(g);
         }
+        if self.g_nodes[g].equal_size.is_some() {
+            return self.equal_size_mark_resolved(g);
+        }
         assert!(
             self.g_nodes[g].variable.is_none(),
             "DCM2_variable_g_node::mark_resolved (0xb7c840) comes with task K.6c"
@@ -1220,6 +1223,10 @@ impl<F: Application> System<F> {
             if let Some(star) = self.star_of_d(d) {
                 self.star_free_subgraph(star);
             }
+            // Slot 61 of an internal distance (0x400cc0) calls `equal_d_resolved` of its equal size.
+            if self.an_internal_equal_distance(d) {
+                self.equal_d_resolved(d);
+            }
         }
     }
 
@@ -1250,6 +1257,10 @@ impl<F: Application> System<F> {
             // Slot 63 of a star d node (0x9cada0) resolves the star and moves its ends.
             if let Some(star) = self.star_of_d(d) {
                 self.star_move_dependent(p, star, unknown);
+            }
+            // Slot 63 of an internal distance (0x400c20) calls `move_equal_v_dependent` of its equal size.
+            if self.an_internal_equal_distance(d) {
+                self.move_equal_v_dependent(p, d, unknown);
             }
             let partner = self.other_node(cur);
             if self.move_now_resolvable_to_unknown_list(p, partner, unknown).is_some() {
