@@ -32,7 +32,7 @@ use crate::system::nodes::{DNode, FixedState, GNode};
 /// The tangent types (`tangent_type`, the bits of the immediate 0x3C107E at 0x5c15d7): the types 1 to 6, 12, and 18
 /// to 21.
 const TANGENT_TYPES: u32 = 0x003C_107E;
-/// The concentric types (`a_concentric_geometry`, the bits of 0x2100D): the types 0, 2, 3, 12, and 16.
+/// The concentric types (`a_concentric_geometry`, the bits of 0x2100D): the types 0, 2, 3, 12, and 17.
 const CONCENTRIC_TYPES: u32 = 0x0002_100D;
 /// The flag word bit of a between-fixed d node (d +296 bit 1, the value 2).
 const BETWEEN_FIXED: u32 = 2;

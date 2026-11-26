@@ -538,6 +538,34 @@ fn the_between_fixed_d_nodes_have_the_order_of_the_calls() {
 }
 
 #[test]
+#[should_panic(expected = "needs a part child")]
+fn a_fixed_line_with_a_between_fixed_bond_to_a_later_group_stops() {
+    // The fixed point 2 is on the fixed line 1, and the fixed circle 3 is far away. The free points 7 and 6 make
+    // the groups 1 and 2. The free point 5 reaches the line in group 3, and the free point 4 reaches the point 2 in
+    // group 4. `add_equivalents_to_sets` leaves the counter 3 in the point 2, thus a test of the number would not
+    // stop.
+    let mut app = TestApp::default();
+    app.shapes.insert(1, Shape::Line([0.0, 0.0], [1.0, 0.0]));
+    app.shapes.insert(2, Shape::Point([3.0, 0.0]));
+    app.shapes.insert(3, Shape::Circle([0.0, 10.0], 1.0));
+    for a in 4..=7 {
+        app.shapes.insert(a, Shape::Point([a as f64, 5.0]));
+    }
+    app.dimensions.insert(8, (DType::Distance, 1.0));
+    app.dimensions.insert(9, (DType::Distance, 1.0));
+    let mut s = System::new(app, 1.0e-8, 1000.0);
+    let g: Vec<_> = (1..=7)
+        .map(|a| s.add_g(AppPtr::from_addr(a)).expect("a geometry"))
+        .collect();
+    s.add_d(AppPtr::from_addr(8), g[3], g[1]).expect("a distance");
+    s.add_d(AppPtr::from_addr(9), g[4], g[0]).expect("a distance");
+    for &f in &g[..3] {
+        s.fix(f);
+    }
+    s.partition();
+}
+
+#[test]
 #[should_panic(expected = "two identical fixed geometries")]
 fn two_identical_fixed_points_stop() {
     let mut app = TestApp::default();

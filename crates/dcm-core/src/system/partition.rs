@@ -145,7 +145,10 @@ impl<F: Application> System<F> {
             self.move_partitioned(&array);
         }
         if !self.d_lists[self.partitions[main].system_dimensions].is_empty() {
-            self.erase_system_dimensions();
+            // The reset lock (main +3275) stops the reset and thus its `clean_up_nodes`.
+            if !self.partitions[main].reset_locked {
+                self.erase_system_dimensions();
+            }
             self.reset_with_clean_up(main);
         }
         true
@@ -457,7 +460,8 @@ impl<F: Application> System<F> {
         }
         for &g in group.g.iter().filter(|&&g| self.is_split_node(g)) {
             // A between-fixed d node gets no number. Interpretation: its bond shares the line only if the g node at
-            // its other end is in a different group.
+            // its other end is not in the group. The test uses the members, because `add_equivalents_to_sets` leaves
+            // its counter in the number of each node that no group has reached yet.
             let shared = nodes_of(&self.bonds, &self.bond_lists, self.g_nodes[g].bonds)
                 .into_iter()
                 .any(|h| {
@@ -467,7 +471,7 @@ impl<F: Application> System<F> {
                     }
                     self.bonds[h]
                         .pair
-                        .is_some_and(|pair| self.g_nodes[self.bonds[pair].g_node].number != k)
+                        .is_some_and(|pair| !group.g.contains(&self.bonds[pair].g_node))
                 });
             assert!(
                 !shared,
