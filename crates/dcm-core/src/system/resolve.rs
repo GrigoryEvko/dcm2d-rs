@@ -1490,7 +1490,7 @@ impl<F: Application> System<F> {
     ///    `dcm-oracle`). Thus the byte is 1 in the slice.
     /// 8. A variable circle (`a_variable_circle`) with no bond of the types 12 and 75 (`radial`) gets
     ///    [`GeometrySolver::set_geometry`] with the geometry of the node, and the byte +1656 becomes 0. With the code
-    ///    6, the original also needs `variable_radius_set`, but the code 6 stops in `get_active_bonds` (task B.5).
+    ///    6, `variable_radius_set` is also necessary, but the code 6 stops in `get_active_bonds` (task B.5).
     /// 9. [`GeometrySolver::s_index`] with `true`. In a localised mode, a result that is not the case 4 can change
     ///    with `disconnector_s_index` (task K.5).
     ///
@@ -1545,7 +1545,7 @@ impl<F: Application> System<F> {
             }
         }
         solver.same_identity_class = node.identity_class > 0;
-        // The code 6 also needs `variable_radius_set`, but `get_active_bonds` stops for the code 6 (task B.5).
+        // For the code 6, `variable_radius_set` is also necessary, but `get_active_bonds` stops for it (task B.5).
         if self.a_variable_circle(g) && !radial {
             // The geometry of the node is the geometry that moves in bond 0 (`load_geom` of the node itself).
             solver.set_geometry(SolverGeometry::Moving);
