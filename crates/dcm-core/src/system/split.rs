@@ -18,6 +18,10 @@
 //! (`DCM2_split_component`). A component of the type 0 (one point) or 1 (two points) that is splittable becomes a
 //! split node (`split_off_one_point`, `split_off_two_point`). A component of the type 2 stays.
 //!
+//! A separation pair puts a virtual edge into each of its two components (`make_virtual_pair`, 0x9bc300). The two
+//! virtual edges are partners (+88), have no bond, and are only in the list +4376 ([`Split::extra_edges`]). A
+//! virtual edge between the two vertices of the pair takes the place of the edges of the new component on ESTACK.
+//!
 //! # The objects of `DCM2_split_reducible`
 //!
 //! The function makes three objects in sequence. Each object is a subclass with a different vtable:
@@ -142,6 +146,12 @@ pub struct Edge {
     pub kind: i32,
     /// The component of the edge (+96): `DCM2_split_component::add_edge` writes it
     pub component: Option<ComponentId>,
+    /// The virtual partner (+88): the other edge of the pair of `make_virtual_pair` (0x9bc300). An edge with a
+    /// partner is a virtual edge.
+    pub partner: Option<EdgeId>,
+    /// The copy (+104): the edge that takes the bond and the type of this tree arc, when the type-1 pair of
+    /// `split_articulation_pairs` (0x9bc4c0) makes this tree arc virtual
+    pub copy: Option<EdgeId>,
 }
 
 /// The index of a component in [`Split::components`].
@@ -235,6 +245,9 @@ pub struct Split {
     /// The flag object of `DCM2_split_reducible` in the map +32 of the flag operations, during the class walk of the
     /// line set object
     pub map_flags: SplitFlags,
+    /// The list of the edges that are not in an adjacency list (+4376), the head first: the virtual edges of
+    /// `make_virtual_pair` (0x9bc300) and the copies of the tree arcs
+    pub extra_edges: Vec<EdgeId>,
 }
 
 impl Split {
@@ -262,6 +275,7 @@ impl Split {
             class: 0,
             line_set_nodes: BTreeMap::new(),
             map_flags: SplitFlags { stack: Vec::new() },
+            extra_edges: Vec::new(),
         }
     }
 
@@ -299,9 +313,45 @@ impl Split {
             to,
             kind: 0,
             component: None,
+            partner: None,
+            copy: None,
         });
         self.vertices[from].adjacency.insert(0, e);
         e
+    }
+
+    /// The inline constructor of an edge in the list +4376 (`make_virtual_pair` 0x9bc300 and
+    /// `split_articulation_pairs` 0x9bc4c0): an edge from `from` to `to` with no bond, no partner, and the type 0.
+    /// The edge goes to the head of the list, and to no adjacency list. O(n) for the list.
+    pub fn new_extra_edge(&mut self, from: VertexId, to: VertexId) -> EdgeId {
+        let e = self.edges.len();
+        self.edges.push(Edge {
+            bond: None,
+            starts_path: false,
+            from,
+            to,
+            kind: 0,
+            component: None,
+            partner: None,
+            copy: None,
+        });
+        self.extra_edges.insert(0, e);
+        e
+    }
+
+    /// `DCM2_split::make_virtual_pair(&e1, &e2, a, b, reverse)` (0x9bc300): two virtual edges, each the partner of
+    /// the other. The first goes from `a` to `b`. The second goes from `b` to `a` if `reverse` is set, else from `a`
+    /// to `b`. The result is (e1, e2). O(n) for the list +4376.
+    pub fn make_virtual_pair(&mut self, a: VertexId, b: VertexId, reverse: bool) -> (EdgeId, EdgeId) {
+        let first = self.new_extra_edge(a, b);
+        let second = if reverse {
+            self.new_extra_edge(b, a)
+        } else {
+            self.new_extra_edge(a, b)
+        };
+        self.edges[first].partner = Some(second);
+        self.edges[second].partner = Some(first);
+        (first, second)
     }
 
     /// The number (+64) of the vertex `v`. O(1).
@@ -467,6 +517,7 @@ impl Split {
         self.vertices.clear();
         self.vertex_list.clear();
         self.edges.clear();
+        self.extra_edges.clear();
         self.components.clear();
         self.component_list.clear();
         self.path_start = true;
@@ -503,6 +554,15 @@ impl Split {
             father: None,
         });
         self.component_list.insert(0, c);
+        c
+    }
+
+    /// The inline constructor of a component of the type 1 (two points) in `split_articulation_pairs` (0x9bc4c0):
+    /// the dword pair +1116 is 0x100000001 for a polygon (split-off 1) and 0x100000000 for a bond (split-off 0).
+    /// O(n) for the list.
+    fn new_pair_component(&mut self, split_off: i32) -> ComponentId {
+        let c = self.new_component(1);
+        self.components[c].split_off = split_off;
         c
     }
 
@@ -634,13 +694,15 @@ impl Split {
         }
     }
 
-    /// `DCM2_split::split_articulation_pairs(v, w)` (slot 14, 0x9bc4c0): the tests of the separation pairs of the
-    /// type 2 (TSTACK and a child of degree 2) and of the type 1 (the low points of `w`). O(1) for the tests.
+    /// `DCM2_split::split_articulation_pairs(v, w)` (slot 14, 0x9bc4c0): the separation pairs of the type 2 and of
+    /// the type 1 at the tree arc from `v` to its child `w`. O(e) in the edges that the pairs take from ESTACK.
     ///
-    /// # Panics
-    ///
-    /// When a test finds a separation pair: the components of the pairs and `make_virtual_pair` (0x9bc300) come with
-    /// task B.5.
+    /// 1. The type 2, as a loop. A triple (h, v, b) on the top of TSTACK with `v` as the father of b goes, and the
+    ///    loop starts again. Else, if `w` has the degree 2 and a first target after `w`, a new polygon gets the two
+    ///    edges on the top of ESTACK ([`Self::pair_of_degree_two`]). Else, a triple (h, v, b) on the top of TSTACK
+    ///    gives a new polygon ([`Self::pair_of_tstack`]). Else the loop stops. After a polygon, the virtual tree arc
+    ///    goes onto ESTACK, and its end becomes `w` ([`Self::push_virtual_tree_arc`]).
+    /// 2. The type 1 ([`Self::pair_of_type_one`]).
     ///
     /// The line set object has its own function ([`Self::line_set_split_articulation_pairs`], 0x9bd1e0).
     pub fn split_articulation_pairs(&mut self, v: VertexId, w: VertexId) {
@@ -648,23 +710,278 @@ impl Split {
             self.line_set_split_articulation_pairs(v, w);
             return;
         }
-        let child = &self.vertices[w];
-        if child.degree == 2 && self.number(child.first_target) > self.number(w) {
-            not_ported(
-                "the pair of a vertex of degree 2 in split_articulation_pairs",
-                0x9b_c4c0,
-            );
+        let mut w = w;
+        // The edge v5 of the original: the last edge that the function read from the top of ESTACK.
+        let mut last = None;
+        loop {
+            let degree_two =
+                self.vertices[w].degree == 2 && self.number(self.vertices[w].first_target) > self.number(w);
+            let top = self.tstack.last().copied().filter(|t| t.a == Some(v));
+            if let Some(Triple { b: Some(b), .. }) = top
+                && self.father_vertex(b) == v
+            {
+                self.tstack.pop();
+                continue;
+            }
+            if !degree_two && top.is_none() {
+                break;
+            }
+            let c = self.new_pair_component(1);
+            let (x, second) = if degree_two {
+                self.pair_of_degree_two(c, v, &mut last)
+            } else {
+                self.pair_of_tstack(c, v, &mut last)
+            };
+            self.push_virtual_tree_arc(v, x, second);
+            w = x;
         }
-        if self.tstack.last().is_some_and(|t| t.a == Some(v)) {
-            not_ported("the pair of TSTACK in split_articulation_pairs", 0x9b_c4c0);
+        self.pair_of_type_one(v, w);
+    }
+
+    /// The pop of ESTACK in `split_articulation_pairs` (0x9bc4c0): with an empty ESTACK, the original uses the last
+    /// edge again. O(1).
+    fn pop_or_last(&mut self, last: &mut Option<EdgeId>) -> EdgeId {
+        if let Some(e) = self.edge_stack.pop() {
+            *last = Some(e);
         }
-        if self.number(self.vertices[w].lowpt2) >= self.number(v) {
-            let low = self.number(self.vertices[v].lowpt1);
-            let father = self.number(self.father_vertex(v));
-            if low < father || self.vertices[v].first_target != self.vertices[v].last_child {
-                not_ported("the pair of the type 1 in split_articulation_pairs", 0x9b_c4c0);
+        last.expect("an edge on ESTACK in split_articulation_pairs (0x9bc4c0)")
+    }
+
+    /// The type-2 pair of a vertex of degree 2 (decompiled lines 165 to 198 of 0x9bc4c0): the polygon `c` gets the
+    /// two edges on the top of ESTACK and the virtual edge from x to `v`. x is the end of the second edge. If the
+    /// top of ESTACK then goes from x to `v`, it makes a bond ([`Self::triple_bond`]). The result is x and the
+    /// partner of the virtual edge (x → `v` reversed). O(1).
+    pub fn pair_of_degree_two(&mut self, c: ComponentId, v: VertexId, last: &mut Option<EdgeId>) -> (VertexId, EdgeId) {
+        let first = self.pop_or_last(last);
+        self.add_edge(c, first);
+        let second = self.pop_or_last(last);
+        self.add_edge(c, second);
+        let x = self.edges[second].to;
+        self.vertices[v].degree -= 1;
+        self.vertices[x].degree -= 1;
+        let (e1, e2) = self.make_virtual_pair(x, v, true);
+        self.add_edge(c, e1);
+        let Some(&top) = self.edge_stack.last() else {
+            return (x, e2);
+        };
+        *last = Some(top);
+        if self.edges[top].from == x && self.edges[top].to == v {
+            self.edge_stack.pop();
+            return (x, self.triple_bond(top, e2, x, v));
+        }
+        (x, e2)
+    }
+
+    /// The type-2 pair of TSTACK (decompiled lines 286 to 364 of 0x9bc4c0): the triple (h, a, b) on the top goes.
+    /// The polygon `c` gets the edges on the top of ESTACK with the two ends from a to h, and the virtual edge from b
+    /// to a. An edge from a to b, or from b to a, does not go into `c`: the last of them makes a bond
+    /// ([`Self::triple_bond`]). The result is b and the partner of the virtual edge. O(e) in the removed edges.
+    pub fn pair_of_tstack(&mut self, c: ComponentId, v: VertexId, last: &mut Option<EdgeId>) -> (VertexId, EdgeId) {
+        let Some(Triple {
+            h,
+            a: Some(a),
+            b: Some(b),
+        }) = self.tstack.pop()
+        else {
+            unreachable!("split_articulation_pairs (0x9bc4c0) takes a triple with a and b")
+        };
+        let (na, nb) = (self.number(a), self.number(b));
+        let inside = |n: i32| na <= n && n <= h;
+        let mut direct = None;
+        while let Some(&e) = self.edge_stack.last() {
+            *last = Some(e);
+            let Edge { from, to, .. } = self.edges[e];
+            let (nf, nt) = (self.number(from), self.number(to));
+            if !inside(nf) || !inside(nt) {
+                break;
+            }
+            self.edge_stack.pop();
+            if (nf, nt) == (na, nb) || (nf, nt) == (nb, na) {
+                direct = Some(e);
+            } else {
+                self.add_edge_to_component(c, e);
             }
         }
+        let (e1, e2) = self.make_virtual_pair(b, a, true);
+        self.add_edge(c, e1);
+        match direct {
+            Some(e) => (b, self.triple_bond(e, e2, b, v)),
+            None => (b, e2),
+        }
+    }
+
+    /// The bond of `LABEL_76` in `split_articulation_pairs` (0x9bc4c0): a new bond gets the edge `direct` between x
+    /// and `v`, the virtual edge `virtual_edge`, and a new virtual edge from x to `v`. The degrees of `v` and x
+    /// decrease by 1. The result is the partner of the new virtual edge. O(1).
+    pub fn triple_bond(&mut self, direct: EdgeId, virtual_edge: EdgeId, x: VertexId, v: VertexId) -> EdgeId {
+        let bond = self.new_pair_component(0);
+        self.add_edge(bond, direct);
+        self.add_edge(bond, virtual_edge);
+        let (e1, e2) = self.make_virtual_pair(x, v, true);
+        self.add_edge(bond, e1);
+        self.vertices[v].degree -= 1;
+        self.vertices[x].degree -= 1;
+        e2
+    }
+
+    /// The end of a type-2 pair (decompiled lines 261 to 284 of 0x9bc4c0): the virtual edge `e` from `v` to x goes
+    /// onto ESTACK and becomes the tree arc of x. The degrees of `v` and x increase by 1. The first target and the
+    /// last child of `v` become x, if x is in the subtree of each. O(1).
+    pub fn push_virtual_tree_arc(&mut self, v: VertexId, x: VertexId, e: EdgeId) {
+        self.edge_stack.push(e);
+        self.vertices[v].degree += 1;
+        self.vertices[x].father = Some(e);
+        self.vertices[x].degree += 1;
+        let nx = self.number(x);
+        let in_subtree = |s: &Self, root: VertexId, n: i32| {
+            let start = s.number(root);
+            start <= n && n < start + s.vertices[root].descendants
+        };
+        let first = self.vertices[v].first_target;
+        if in_subtree(self, v, self.number(first)) && in_subtree(self, first, nx) {
+            self.vertices[v].first_target = x;
+        }
+        if in_subtree(self, self.vertices[v].last_child, nx) {
+            self.vertices[v].last_child = x;
+        }
+    }
+
+    /// The type-1 pair of `split_articulation_pairs` (decompiled lines 385 to 594 of 0x9bc4c0) at the tree arc from
+    /// `v` to `w`, with l the first low point of `w`. O(e) in the removed edges.
+    ///
+    /// The test: lowpt2(w) is not before `v`, and lowpt1(v) is before the father of `v`, or the first target of `v`
+    /// is not its last child. Then a new polygon gets the edges on the top of ESTACK with an end in the subtree of
+    /// `w`, and the virtual edge from `v` to l. A first target `w` of `v` becomes l.
+    ///
+    /// If lowpt1(v) is before the father of `v`: an edge from `v` to l on the top of ESTACK makes a bond with the
+    /// virtual partner and a new virtual edge. Then, if l is the father of `v`, the tree arc from l to `v` becomes
+    /// virtual ([`Self::tree_arc_bond`]), and the function stops. In the other cases, the partner of the virtual
+    /// edge goes onto ESTACK, and the degrees of `v` and l increase by 1.
+    pub fn pair_of_type_one(&mut self, v: VertexId, w: VertexId) {
+        let nv = self.number(v);
+        if self.number(self.vertices[w].lowpt2) < nv {
+            return;
+        }
+        let low = self.number(self.vertices[v].lowpt1);
+        let father = self.number(self.father_vertex(v));
+        if low >= father && self.vertices[v].first_target == self.vertices[v].last_child {
+            return;
+        }
+        let c = self.new_pair_component(1);
+        let (nw, size) = (self.number(w), self.vertices[w].descendants);
+        let inside = |n: i32| nw <= n && n < nw + size;
+        while let Some(&e) = self.edge_stack.last() {
+            let Edge { from, to, .. } = self.edges[e];
+            if !inside(self.number(from)) && !inside(self.number(to)) {
+                break;
+            }
+            self.edge_stack.pop();
+            self.add_edge_to_component(c, e);
+        }
+        let l = self.vertices[w].lowpt1;
+        let (e1, mut second) = self.make_virtual_pair(v, l, false);
+        self.add_edge(c, e1);
+        if self.vertices[v].first_target == w {
+            self.vertices[v].first_target = l;
+        }
+        if low < father {
+            if let Some(&top) = self.edge_stack.last()
+                && self.edges[top].from == v
+                && self.edges[top].to == l
+            {
+                self.edge_stack.pop();
+                let bond = self.new_pair_component(0);
+                self.add_edge(bond, top);
+                self.add_edge(bond, second);
+                let (e1, e2) = self.make_virtual_pair(v, l, false);
+                self.add_edge(bond, e1);
+                second = e2;
+                self.vertices[v].degree -= 1;
+                self.vertices[l].degree -= 1;
+            }
+            if self.father_vertex(v) == l {
+                self.tree_arc_bond(v, second);
+                return;
+            }
+        }
+        self.edge_stack.push(second);
+        self.vertices[v].degree += 1;
+        self.vertices[l].degree += 1;
+    }
+
+    /// The bond of the tree arc (decompiled lines 493 to 554 of 0x9bc4c0): a new bond gets a copy of the tree arc t
+    /// of `v`, the virtual edge `e`, and a new edge from `v` to the father. The copy takes the bond, the flag +64,
+    /// the ends, the type, and the partner of t. Without a partner, t keeps the copy at +104. Then t becomes virtual:
+    /// its partner is the new edge. O(1).
+    pub fn tree_arc_bond(&mut self, v: VertexId, e: EdgeId) {
+        let bond = self.new_pair_component(0);
+        self.virtual_tree_arc(bond, v, Some(e));
+    }
+
+    /// The tree arc t of `v` becomes virtual in the bond `bond` (`split_articulation_pairs` 0x9bc4c0 and
+    /// `make_multiple_bond` 0x9be080): the bond gets a copy of t, then `middle` if it is set, then a new edge from
+    /// `v` to the father, which becomes the partner of t. The copy takes the bond, the flag +64, the ends, the type,
+    /// and the partner of t. Without a partner, t keeps the copy at +104. O(1).
+    pub fn virtual_tree_arc(&mut self, bond: ComponentId, v: VertexId, middle: Option<EdgeId>) {
+        let arc = self.vertices[v]
+            .father
+            .expect("the vertex of the tree arc bond has a father");
+        let Edge {
+            bond: h,
+            starts_path,
+            from,
+            to,
+            kind,
+            partner,
+            ..
+        } = self.edges[arc];
+        let copy = self.new_extra_edge(from, to);
+        self.edges[copy].starts_path = starts_path;
+        if let Some(p) = partner {
+            self.edges[copy].partner = Some(p);
+            self.edges[p].partner = Some(copy);
+            self.edges[arc].partner = None;
+        } else {
+            self.edges[arc].copy = Some(copy);
+        }
+        self.edges[copy].bond = h;
+        self.edges[copy].kind = kind;
+        self.add_edge(bond, copy);
+        if let Some(e) = middle {
+            self.add_edge(bond, e);
+        }
+        let reverse = self.new_extra_edge(to, from);
+        self.edges[arc].partner = Some(reverse);
+        self.edges[reverse].partner = Some(arc);
+        self.add_edge(bond, reverse);
+    }
+
+    /// `DCM2_split::make_multiple_bond(v, w)` (0x9be080): a new bond (type 1, split-off 0) gets the edges on the top
+    /// of ESTACK from `v` to a vertex that is the same splitting node as `w` (slot 12). Each of them takes 1 from the
+    /// degrees of `v` and `w`. Then, if `w` is the same splitting node as the father of `v`, the tree arc of `v`
+    /// becomes virtual in the bond ([`Self::virtual_tree_arc`]). Else the bond gets a virtual edge from `v` to `w`,
+    /// its partner goes onto ESTACK, and the degrees of `v` and `w` increase by 1. O(e) in the removed edges.
+    pub fn make_multiple_bond(&mut self, v: VertexId, w: VertexId) {
+        let bond = self.new_pair_component(0);
+        while let Some(&top) = self.edge_stack.last() {
+            let Edge { from, to, .. } = self.edges[top];
+            if from != v || !self.same_splitting_node(to, w) {
+                break;
+            }
+            self.edge_stack.pop();
+            self.add_edge(bond, top);
+            self.vertices[v].degree -= 1;
+            self.vertices[w].degree -= 1;
+        }
+        if self.same_splitting_node(w, self.father_vertex(v)) {
+            self.virtual_tree_arc(bond, v, None);
+            return;
+        }
+        let (e1, e2) = self.make_virtual_pair(v, w, false);
+        self.add_edge(bond, e1);
+        self.edge_stack.push(e2);
+        self.vertices[v].degree += 1;
+        self.vertices[w].degree += 1;
     }
 
     /// `DCM2_split::split_at_articulation(v, w)` (0x9bdd40): the cut vertex `v` with its child `w`. A new component
@@ -717,12 +1034,12 @@ impl Split {
     ///
     /// Each tree arc to a child that does not block goes down with slot 9, then into the child, then onto ESTACK.
     /// Then `split_at_articulation` or slot 14, then slot 10. Each frond goes down with slot 11 and onto ESTACK. A
-    /// sequence of edges to one vertex, and a frond to the father, can make a multiple bond necessary.
+    /// sequence of edges to one vertex, and a frond to the father, can make a multiple bond necessary
+    /// ([`Self::make_multiple_bond`]).
     ///
     /// # Panics
     ///
-    /// For a multiple bond (`make_multiple_bond`, 0x9be080) and a frond reference (`make_frond_reference`, 0x9bdb30):
-    /// these come with task B.5.
+    /// For a frond reference (`make_frond_reference`, 0x9bdb30): this comes with task B.5.
     pub fn split_the_tree(&mut self, v: VertexId) {
         let count = self.vertices[v].adjacency_count;
         let mut frond_reference = false;
@@ -737,7 +1054,8 @@ impl Split {
                 if frond_reference {
                     self.vertices[v].last_child = v;
                 } else {
-                    not_ported("make_multiple_bond in split_the_tree", 0x9b_e080);
+                    let p = previous.expect("a multiple bond follows an edge");
+                    self.make_multiple_bond(v, p);
                 }
                 multiple = false;
             }
@@ -777,7 +1095,8 @@ impl Split {
             not_ported("make_frond_reference in split_the_tree", 0x9b_db30);
         }
         if count > 0 && multiple {
-            not_ported("make_multiple_bond at the end of split_the_tree", 0x9b_e080);
+            let w = previous.expect("a multiple bond follows an edge");
+            self.make_multiple_bond(v, w);
         }
     }
 
@@ -787,12 +1106,16 @@ impl Split {
     /// The two walks go from the tail of the component list (+4352, its +24) and stop before the head. Thus a list of
     /// one component does not change.
     ///
-    /// 1. The first walk acts only on the components of the type 1 (two points), with the split-off types and the
-    ///    virtual partner (+88) of the top edge.
-    /// 2. The second walk: a component of the type 2 or 0 with a father edge (+1128) in a component (+96). For the
-    ///    type 0 (`LABEL_39`), the merge occurs if [`Self::invalid_component`] of the component or of the father
-    ///    component is `true`, or if `dragged_parametric_point` of one of the two is `true`. Then (`LABEL_19`), with
-    ///    `use_t_nodes` false, the component stays.
+    /// 1. The first walk acts only on the components of the type 1 (two points). The other component is the component
+    ///    of the virtual partner (+88) of the top edge ([`Self::partner_component`]). Two bonds (split-off 0) or two
+    ///    polygons (split-off 1) merge.
+    /// 2. The second walk. A component of the type 1 has the component of the partner as its other component. A bond
+    ///    without two real edges or two virtual edges ([`Self::two_of_a_kind`]) merges, and a bond as the other
+    ///    component also. A component of the type 2 or 0 has the component (+96) of its father edge (+1128) as its
+    ///    other component. Then, for the types 0 and 1 (`LABEL_39`), the merge occurs if [`Self::invalid_component`]
+    ///    of one of the two components is `true`. For the type 0, the merge also occurs if
+    ///    `dragged_parametric_point` of one of the two is `true`. Then (`LABEL_19`), with `use_t_nodes` false, the
+    ///    component stays.
     ///
     /// `point_drag(g)` gives `None` if `g` is not a point, else `true` if the drag status of the point is not 0.
     ///
@@ -802,39 +1125,118 @@ impl Split {
     ///
     /// # Panics
     ///
-    /// For a component of the type 1 (the virtual edges, `make_virtual_pair`), for a merge
-    /// (`DCM2_split_component::merge`, 0x9b9770), and for a dragged point (`a_regenerated_parametric`): task B.5.
+    /// For a merge (`DCM2_split_component::merge`, 0x9b9770), and for a dragged point (`a_regenerated_parametric`):
+    /// task B.5.
     pub fn merge_components(&self, point_drag: impl Fn(Id<GNode>) -> Option<bool>) {
+        let merge = || not_ported("DCM2_split_component::merge in merge_components", 0x9b_9770);
         for &c in self.component_list.iter().skip(1).rev() {
-            let component = &self.components[c];
-            if component.kind == 1 {
-                not_ported("merge_components of a component of the type 1", 0x9b_f850);
+            if self.components[c].kind != 1 {
+                continue;
             }
-            let Some(father) = component.father.and_then(|e| self.edges[e].component) else {
+            let Some(other) = self.partner_component(c) else {
                 continue;
             };
-            if component.kind != 0 {
-                continue;
-            }
-            let merge = self.invalid_component(c)
-                || self.invalid_component(father)
-                || self.dragged_parametric_point(c, &point_drag)
-                || self.dragged_parametric_point(father, &point_drag);
-            if merge {
-                not_ported("DCM2_split_component::merge in merge_components", 0x9b_9770);
+            let pair = (self.components[c].split_off, self.components[other].split_off);
+            if pair == (0, 0) || pair == (1, 1) {
+                merge();
             }
         }
+        for &c in self.component_list.iter().skip(1).rev() {
+            let kind = self.components[c].kind;
+            let other = if kind == 1 {
+                let Some(other) = self.partner_component(c) else {
+                    continue;
+                };
+                let weak_bond = |x: ComponentId| self.components[x].split_off == 0 && !self.two_of_a_kind(x);
+                if weak_bond(c) || weak_bond(other) {
+                    merge();
+                }
+                other
+            } else {
+                let Some(father) = self.components[c].father.and_then(|e| self.edges[e].component) else {
+                    continue;
+                };
+                if kind == 2 {
+                    continue;
+                }
+                father
+            };
+            let invalid = self.invalid_component(c) || self.invalid_component(other);
+            let dragged = kind == 0
+                && (self.dragged_parametric_point(c, &point_drag) || self.dragged_parametric_point(other, &point_drag));
+            if invalid || dragged {
+                merge();
+            }
+        }
+    }
+
+    /// The component (+96) of the virtual partner (+88) of the top edge of the component `c` of the type 1, or
+    /// `None` for a component with no edge (decompiled lines 17 to 22 of `merge_components`, 0x9bf850). O(1).
+    ///
+    /// # Panics
+    ///
+    /// If the top edge has no partner: the original reads the address 96 then.
+    #[must_use]
+    pub fn partner_component(&self, c: ComponentId) -> Option<ComponentId> {
+        let &top = self.components[c].edges.last()?;
+        let partner = self.edges[top]
+            .partner
+            .expect("the top edge of a component of the type 1 is virtual (merge_components, 0x9bf850)");
+        self.edges[partner].component
+    }
+
+    /// The test of a bond in `merge_components` (decompiled lines 43 to 64 of 0x9bf850): the component `c` has two
+    /// edges of the type 0 with a bond (+56), or two edges of the type 0 with no bond. O(e) in the edges of `c`.
+    #[must_use]
+    pub fn two_of_a_kind(&self, c: ComponentId) -> bool {
+        let (mut real, mut virtual_edges) = (0, 0);
+        for &e in self.components[c].edges.iter().rev() {
+            let edge = &self.edges[e];
+            if edge.kind != 0 {
+                continue;
+            }
+            let count = if edge.bond.is_some() {
+                &mut real
+            } else {
+                &mut virtual_edges
+            };
+            *count += 1;
+            if *count == 2 {
+                return true;
+            }
+        }
+        false
     }
 
     /// `DCM2_split_component::invalid_component()` (0x9be950): `true` for a component with no edge, or with no edge
     /// of the type 0 (+112) without a virtual partner (+88). O(e) in the edges of the component.
     ///
     /// The test of the top edge with a bond reads slot 12 and slot 13 of the node data (+120) of the partner. Slot 12
-    /// of the plain node data (`offset_node`, 0x2813e0) gives null, thus that test does not act. The port has no
-    /// virtual edge, thus each edge has no virtual partner.
+    /// of the plain node data (`offset_node`, 0x2813e0) gives null, thus that test does not act.
     #[must_use]
     pub fn invalid_component(&self, c: ComponentId) -> bool {
-        !self.components[c].edges.iter().any(|&e| self.edges[e].kind == 0)
+        !self.components[c]
+            .edges
+            .iter()
+            .any(|&e| self.edges[e].kind == 0 && self.edges[e].partner.is_none())
+    }
+
+    /// The walk of `split_connected_component` (0x9c2310, decompiled lines 99 to 127) before `merge_components`:
+    /// the father edge of each component of the type 0 becomes the end of the chain of copies (+104) from it. O(c)
+    /// in the components and the copies.
+    pub fn follow_copies(&mut self) {
+        for c in 0..self.components.len() {
+            if self.components[c].kind != 0 {
+                continue;
+            }
+            let Some(mut e) = self.components[c].father else {
+                continue;
+            };
+            while let Some(copy) = self.edges[e].copy {
+                e = copy;
+            }
+            self.components[c].father = Some(e);
+        }
     }
 
     /// `DCM2_split_component::dragged_parametric_point()` (0x9bea30) of the component `c`, with `point_drag` of
@@ -1160,9 +1562,9 @@ impl<F: Application> System<F> {
     ///    bit of 0xA703800 gives nothing. Each other node gets `create_tree`.
     /// 2. If the recursion budget did not stop the split: slot 7, slot 8 from the root, slot 4 on each vertex from
     ///    the tail of the vertex list (the objects 1 and 2 give `false`), and `split_the_tree` with an empty ESTACK.
-    /// 3. A component of the type 0 with a father edge goes along the chain +104 of the virtual partners to its end. The
-    ///    port has no virtual edge, thus the chain ends at once. Then `merge_components`, and `split_off_one_point`
-    ///    (0x9c16c0) or `split_off_two_point` (0x9c1cf0) on each component from the tail that is not the head.
+    /// 3. A component of the type 0 with a father edge goes along the chain of copies (+104) to its end
+    ///    ([`Split::follow_copies`]). Then `merge_components`, and `split_off_one_point` (0x9c16c0) or
+    ///    `split_off_two_point` (0x9c1cf0) on each component from the tail that is not the head.
     /// 4. `reset`.
     ///
     /// # Panics
@@ -1186,6 +1588,7 @@ impl<F: Application> System<F> {
             s.edge_stack.clear();
             s.split_the_tree(tree);
             s.edge_stack.clear();
+            s.follow_copies();
             s.merge_components(|g| (self.geometry(g).kind.0 == 0).then(|| self.drag_status(g) != 0));
             s.split_off_components();
         }
@@ -1760,9 +2163,6 @@ mod tests {
         assert!(s.invalid_component(tail));
         let stop = std::panic::catch_unwind(|| s.merge_components(no_drag)).expect_err("a panic");
         assert!(stop_text(stop).contains("0x9b9770"));
-        s.components[tail].kind = 1;
-        let stop = std::panic::catch_unwind(|| s.merge_components(no_drag)).expect_err("a panic");
-        assert!(stop_text(stop).contains("of the type 1"));
     }
 
     #[test]
@@ -1847,6 +2247,299 @@ mod tests {
         assert!(!sys.split_reducible(main, true));
     }
 
+    /// A measured vertex at the root call of `split_the_tree`, with the numbers 1 to n: lowpt1, lowpt2, the
+    /// descendants, the degree, the first target, the last child, the frond source (0 for none), and the adjacency
+    /// list from the head (the target and the flag of the first edge of a path).
+    type MeasuredVertex = (i32, i32, i32, i32, i32, i32, i32, &'static [(i32, bool)]);
+
+    /// A split from the measured vertices. A vertex with the number n has the index n − 1. An edge to a higher number
+    /// is the tree arc of its target. O(n + e).
+    fn measured_graph(rows: &[MeasuredVertex]) -> Split {
+        let numbers: Vec<i32> = (1..=i32::try_from(rows.len()).expect("a short list")).collect();
+        let mut s = split_of(&numbers);
+        let index = |n: i32| usize::try_from(n - 1).expect("a number of 1 or more");
+        for (v, &(low1, low2, descendants, degree, first, last, source, adjacency)) in rows.iter().enumerate() {
+            for &(w, starts_path) in adjacency {
+                let e = s.new_edge(v, index(w), None);
+                s.edges[e].starts_path = starts_path;
+                if index(w) > v {
+                    s.vertices[index(w)].father = Some(e);
+                }
+            }
+            let vertex = &mut s.vertices[v];
+            vertex.adjacency.reverse();
+            vertex.adjacency_count = i32::try_from(adjacency.len()).expect("a short list");
+            vertex.lowpt1 = index(low1);
+            vertex.lowpt2 = index(low2);
+            vertex.descendants = descendants;
+            vertex.degree = degree;
+            vertex.first_target = index(first);
+            vertex.last_child = index(last);
+            vertex.frond_source = (source > 0).then(|| index(source));
+        }
+        s
+    }
+
+    /// A measured component: the type, the split-off type, and the edges from the top (the numbers of the two ends,
+    /// and `true` for an edge with a virtual partner).
+    type MeasuredComponent = (i32, i32, Vec<(i32, i32, bool)>);
+
+    /// The components from the head of the list. O(e).
+    fn measured_components(s: &Split) -> Vec<MeasuredComponent> {
+        s.component_list
+            .iter()
+            .map(|&c| {
+                let component = &s.components[c];
+                let edges = component
+                    .edges
+                    .iter()
+                    .rev()
+                    .map(|&e| {
+                        let edge = &s.edges[e];
+                        (s.number(edge.from), s.number(edge.to), edge.partner.is_some())
+                    })
+                    .collect();
+                (component.kind, component.split_off, edges)
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_virtual_pair_has_two_partners_in_the_extra_list_only() {
+        let mut s = split_of(&[1, 2, 3]);
+        let (e1, e2) = s.make_virtual_pair(2, 0, true);
+        assert_eq!((s.edges[e1].from, s.edges[e1].to), (2, 0));
+        assert_eq!((s.edges[e2].from, s.edges[e2].to), (0, 2));
+        assert_eq!((s.edges[e1].partner, s.edges[e2].partner), (Some(e2), Some(e1)));
+        assert_eq!(s.extra_edges, [e2, e1]);
+        assert!(s.vertices.iter().all(|v| v.adjacency.is_empty()));
+        let (e3, e4) = s.make_virtual_pair(1, 0, false);
+        assert_eq!((s.edges[e4].from, s.edges[e4].to), (1, 0));
+        assert_eq!(s.edges[e3].bond, None);
+        s.reset();
+        assert!(s.extra_edges.is_empty() && s.edges.is_empty());
+    }
+
+    /// Step 33 of `c8_over_defined`, the first object (measured with `gdb`): the triple (6, 3, 5) of TSTACK at the
+    /// tree arc from 3 to 4 makes a polygon with the virtual edge from 5 to 3. The partner goes into the head.
+    #[test]
+    fn the_triple_of_the_over_defined_triangle_makes_a_polygon_with_a_virtual_edge() {
+        let mut s = measured_graph(&[
+            (1, 1, 6, 3, 2, 1, 5, &[(2, true)]),
+            (1, 2, 5, 3, 3, 3, 5, &[(3, false)]),
+            (1, 2, 4, 4, 4, 4, 6, &[(4, false), (1, true)]),
+            (1, 2, 3, 3, 5, 5, 6, &[(5, false)]),
+            (1, 2, 2, 4, 1, 6, 0, &[(1, false), (2, true), (6, true)]),
+            (3, 4, 1, 3, 3, 6, 0, &[(3, false), (4, true)]),
+        ]);
+        s.split_the_tree(0);
+        let head = (
+            2,
+            2,
+            vec![
+                (1, 2, false),
+                (5, 1, false),
+                (5, 2, false),
+                (3, 5, true),
+                (3, 1, false),
+                (2, 3, false),
+            ],
+        );
+        let tail = (
+            1,
+            2,
+            vec![
+                (5, 3, true),
+                (6, 3, false),
+                (6, 4, false),
+                (5, 6, false),
+                (4, 5, false),
+                (3, 4, false),
+            ],
+        );
+        assert_eq!(measured_components(&s), [head, tail]);
+        assert_eq!(s.partner_component(s.component_list[1]), Some(s.component_list[0]));
+        assert!(s.tstack.is_empty() && s.edge_stack.is_empty());
+        // The polygon and the head stay (measured: no merge).
+        s.follow_copies();
+        s.merge_components(|_| None);
+    }
+
+    /// The walk of the free nodes of the second object in step 62 of `c8_over_defined_rectangle` (measured with
+    /// `gdb`): two pairs of the type 1 and a triple of TSTACK with `v` as the father of b. The second pair at the
+    /// tree arc from 3 to 4 has the father 2 of 3 as its low point: the tree arc from 2 to 3 becomes virtual, and a
+    /// bond gets its copy.
+    #[test]
+    fn the_free_walk_of_the_rectangle_makes_the_bond_of_a_tree_arc() {
+        let mut s = measured_graph(&[
+            (1, 1, 5, 3, 2, 1, 5, &[(2, true)]),
+            (1, 2, 4, 4, 5, 3, 4, &[(5, false), (3, true)]),
+            (1, 2, 2, 3, 1, 4, 0, &[(1, false), (4, true)]),
+            (2, 4, 1, 2, 2, 4, 0, &[(2, false)]),
+            (1, 5, 1, 2, 1, 5, 0, &[(1, false)]),
+        ]);
+        let arc = s.vertices[2].father.expect("the tree arc from 2 to 3");
+        s.split_the_tree(0);
+        let components = measured_components(&s);
+        assert_eq!(
+            components,
+            [
+                (2, 0, vec![(1, 2, false), (2, 1, true), (2, 1, true)]),
+                (1, 1, vec![(2, 1, true), (3, 1, false), (2, 3, true)]),
+                (1, 0, vec![(3, 2, true), (3, 2, true), (2, 3, false)]),
+                (1, 1, vec![(3, 2, true), (4, 2, false), (3, 4, false)]),
+                (1, 1, vec![(2, 1, true), (5, 1, false), (2, 5, false)]),
+            ]
+        );
+        let copy = s.edges[arc].copy.expect("the tree arc keeps its copy at +104");
+        assert!(s.edges[copy].starts_path && s.edges[copy].partner.is_none());
+        assert_eq!(s.edges[copy].component, Some(s.component_list[2]));
+        assert!(s.edge_stack.is_empty());
+        assert!(s.vertices.iter().all(|v| v.degree >= 0));
+        s.merge_components(|_| None);
+    }
+
+    /// The first walk of the first object in `c8_polygon` (measured with `gdb`): the frond from 7 to its father 6
+    /// makes a multiple bond, and the tree arc from 6 to 7 becomes virtual. Then the triple (9, 3, 9) of TSTACK makes
+    /// a polygon of 11 edges with the virtual edge from 9 to 3.
+    #[test]
+    fn the_frond_to_the_father_in_the_polygon_makes_a_multiple_bond() {
+        let mut s = measured_graph(&[
+            (1, 1, 9, 3, 2, 1, 9, &[(2, true)]),
+            (1, 2, 8, 3, 3, 3, 9, &[(3, false)]),
+            (1, 2, 7, 4, 4, 4, 6, &[(4, false), (1, true)]),
+            (1, 2, 6, 3, 5, 5, 6, &[(5, false)]),
+            (1, 2, 5, 3, 6, 6, 8, &[(6, false)]),
+            (1, 2, 4, 5, 7, 7, 7, &[(7, false), (3, true), (4, true)]),
+            (1, 2, 3, 4, 8, 8, 9, &[(8, false), (6, true)]),
+            (1, 2, 2, 3, 9, 9, 0, &[(9, false), (5, true)]),
+            (1, 2, 1, 4, 1, 9, 0, &[(1, false), (2, true), (7, true)]),
+        ]);
+        s.split_the_tree(0);
+        let head = vec![
+            (1, 2, false),
+            (9, 1, false),
+            (9, 2, false),
+            (3, 9, true),
+            (3, 1, false),
+            (2, 3, false),
+        ];
+        let polygon = vec![
+            (9, 3, true),
+            (9, 7, false),
+            (8, 9, false),
+            (8, 5, false),
+            (7, 8, false),
+            (6, 7, true),
+            (6, 3, false),
+            (6, 4, false),
+            (5, 6, false),
+            (4, 5, false),
+            (3, 4, false),
+        ];
+        let bond = vec![(7, 6, true), (6, 7, false), (7, 6, false)];
+        assert_eq!(measured_components(&s), [(2, 2, head), (1, 2, polygon), (1, 0, bond)]);
+        let arc = s.vertices[6].father.expect("the tree arc from 6 to 7");
+        assert_eq!(
+            s.edges[arc].copy.map(|e| s.edges[e].component),
+            Some(Some(s.component_list[2]))
+        );
+        s.follow_copies();
+        s.merge_components(|_| None);
+    }
+
+    /// The walk of the free nodes of the second object in the second `split_reducible` of step 62 of
+    /// `c8_over_defined_rectangle` (measured with `gdb`). The type-1 pair at the tree arc from 4 to 5 finds the frond
+    /// from 4 to 1 on the top of ESTACK: a bond. The vertex 3 of degree 2 gives a polygon, and the frond from 4 to 2
+    /// then gives a bond of three edges.
+    #[test]
+    fn the_second_free_walk_of_the_rectangle_makes_two_bonds() {
+        let mut s = measured_graph(&[
+            (1, 1, 5, 3, 2, 1, 4, &[(2, true)]),
+            (1, 2, 4, 3, 3, 3, 4, &[(3, false)]),
+            (1, 2, 3, 2, 4, 4, 0, &[(4, false)]),
+            (1, 2, 2, 4, 1, 5, 0, &[(1, false), (5, true), (2, true)]),
+            (1, 5, 1, 2, 1, 5, 0, &[(1, false)]),
+        ]);
+        s.split_the_tree(0);
+        assert_eq!(
+            measured_components(&s),
+            [
+                (2, 1, vec![(1, 2, false), (4, 1, true), (2, 4, true)]),
+                (1, 0, vec![(4, 2, true), (2, 4, true), (4, 2, false)]),
+                (1, 1, vec![(4, 2, true), (3, 4, false), (2, 3, false)]),
+                (1, 0, vec![(4, 1, true), (4, 1, true), (4, 1, false)]),
+                (1, 1, vec![(4, 1, true), (5, 1, false), (4, 5, false)]),
+            ]
+        );
+        assert!(s.edge_stack.is_empty());
+        s.merge_components(|_| None);
+    }
+
+    /// Two fronds from 3 to 1, and 1 is not the father 2 of 3: the multiple bond gets the two fronds and a virtual
+    /// edge, and the partner goes onto ESTACK.
+    #[test]
+    fn a_multiple_bond_to_a_vertex_that_is_not_the_father_gets_a_virtual_edge() {
+        let mut s = split_of(&[1, 2, 3]);
+        let arc = s.new_edge(1, 2, None);
+        s.vertices[2].father = Some(arc);
+        let fronds = [s.new_edge(2, 0, None), s.new_edge(2, 0, None)];
+        let other = s.new_edge(1, 0, None);
+        s.edge_stack = vec![other, fronds[0], fronds[1]];
+        s.vertices[0].degree = 3;
+        s.vertices[2].degree = 3;
+        s.make_multiple_bond(2, 0);
+        let bond = s.component_list[0];
+        let (e1, e2) = (s.extra_edges[1], s.extra_edges[0]);
+        assert_eq!(s.components[bond].edges, [fronds[1], fronds[0], e1]);
+        assert_eq!((s.components[bond].kind, s.components[bond].split_off), (1, 0));
+        assert_eq!(s.edge_stack, [other, e2]);
+        assert_eq!((s.edges[e2].from, s.edges[e2].to), (2, 0));
+        assert_eq!((s.vertices[0].degree, s.vertices[2].degree), (2, 2));
+        assert_eq!(s.edges[arc].partner, None);
+    }
+
+    /// The father edge of a component of the type 0 moves along the copies (+104). A component of the type 2 keeps
+    /// its father edge.
+    #[test]
+    fn the_father_edge_of_a_one_point_component_goes_to_the_last_copy() {
+        let mut s = split_of(&[1, 2, 3]);
+        let arc = s.new_edge(0, 1, None);
+        let first = s.new_extra_edge(0, 1);
+        let last = s.new_extra_edge(0, 1);
+        s.edges[arc].copy = Some(first);
+        s.edges[first].copy = Some(last);
+        let one = s.new_component(0);
+        let two = s.new_component(2);
+        s.components[one].father = Some(arc);
+        s.components[two].father = Some(arc);
+        s.follow_copies();
+        assert_eq!(s.components[one].father, Some(last));
+        assert_eq!(s.components[two].father, Some(arc));
+    }
+
+    #[test]
+    fn a_bond_with_one_real_and_one_virtual_edge_merges() {
+        let stop_text =
+            |stop: Box<dyn std::any::Any + Send>| stop.downcast_ref::<String>().cloned().unwrap_or_default();
+        let mut s = split_of(&[1, 2]);
+        // The walks do not include the head of the list: the last new component.
+        let bond = s.new_pair_component(0);
+        let head = s.new_component(2);
+        let (e1, e2) = s.make_virtual_pair(1, 0, true);
+        s.add_edge(head, e2);
+        s.add_edge(bond, e1);
+        assert!(!s.two_of_a_kind(bond));
+        assert_eq!(s.partner_component(bond), Some(head));
+        let stop = std::panic::catch_unwind(|| s.merge_components(|_| None)).expect_err("a panic");
+        assert!(stop_text(stop).contains("0x9b9770"));
+        let (e3, _) = s.make_virtual_pair(1, 0, true);
+        s.add_edge(bond, e3);
+        assert!(s.two_of_a_kind(bond));
+        // The bond has no real edge: it is invalid, and it merges.
+        assert!(s.invalid_component(bond));
+    }
+
     /// A split with the vertices of the numbers `numbers`, each with itself as its two low points.
     fn split_of(numbers: &[i32]) -> Split {
         let mut s = Split::new(SplitKind::WithAngles);
@@ -1924,6 +2617,8 @@ mod tests {
                 to: 3,
                 kind: 0,
                 component: None,
+                partner: None,
+                copy: None,
             }
         );
     }
