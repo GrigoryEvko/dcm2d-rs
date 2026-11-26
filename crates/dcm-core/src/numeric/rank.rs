@@ -254,12 +254,12 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// If the geometry has no cached value, and for a type other than a point, a line, or a circle.
+    /// If the geometry has no value (`System::read_value`), and for a type other than a point, a line, or a circle.
     pub fn numeric_geometry(&self, r: &NumericG) -> NumericGeometry {
         let geometry = self.geometry(r.node);
         let bond = BondGeometry {
             kind: geometry.kind,
-            value: geometry.cached.expect("a geometry of a subdiagram has a cached value"),
+            value: self.read_value(r.node).expect("a geometry of a subdiagram has a value"),
             slots: geometry.slots,
             copy: false,
             frustum: None,

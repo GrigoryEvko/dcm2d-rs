@@ -177,21 +177,14 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For each path that the slice does not have: +374 clear with no fixed neighbour (`fix_translational_freedom`),
-    /// the children of a record, the scale row, and the panics of the steps.
+    /// For each path that the slice does not have: the children of a record, the scale row, and the panics of the
+    /// steps.
     pub fn process_for_resolve(&mut self, s: &mut Subdiagram, anti_coi: bool) -> bool {
         self.init_numerics(s);
         s.n = 0;
         s.m = 0;
         self.process_children(s);
-        // With +374 clear: `fix_translational_freedom(false)` (0xac6b40) returns at once if the subdiagram has fixed
-        // neighbours and +376 (`use_t_nodes`) is clear. `solving_for_foa` is false, and +184 is null, thus
-        // `fix_rotational_freedom` (0xab6a70, then 0xab6640) runs and returns 1 for the same cause.
-        // A local subdiagram returns at once too: its slot 104 gives 1 ([`Subdiagram::local`]).
-        assert!(
-            s.params_374 || !s.fixed.is_empty() || s.local,
-            "fix_translational_freedom (process_for_resolve, 0xac7e40) without fixed neighbours is not in the slice"
-        );
+        self.fix_rigid_motions_for_resolve(s);
         let scaling_fixed = self.fix_scaling_freedom(s);
         self.sort_equivalences(s);
         self.remove_equivalences(s);
