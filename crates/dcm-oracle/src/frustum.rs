@@ -47,6 +47,32 @@ pub(crate) struct Session {
     pointers: HashMap<usize, u32>,
     /// The number of the next new pointer
     next_pointer: u32,
+    /// The reader of the values of the variables for `equation_residual`, if the run gives one
+    pub(crate) values: Option<ValueReader>,
+}
+
+/// The function `DCM_value` of a run, its system, and the v node of each variable of the run.
+///
+/// The residual callback of COMSOL (`CGVarParLinEquation::equation_residual`) calls `dimension_system::value` for
+/// each variable. The callback `equation_residual` of this module does the same with this reader.
+#[derive(Debug)]
+pub(crate) struct ValueReader {
+    /// `DCM_value` of the library of the run
+    pub(crate) value: unsafe extern "C" fn(*mut ffi::dimension_system, *mut ffi::v_node) -> f64,
+    /// The system of the run
+    pub(crate) ds: *mut ffi::dimension_system,
+    /// The active v node of each variable, by scenario id
+    pub(crate) nodes: HashMap<u32, *mut ffi::v_node>,
+}
+
+impl ValueReader {
+    /// Return the value of the variable `id` from the library, or `None` if the variable has no active v node.
+    fn read(&self, id: u32) -> Option<f64> {
+        let node = *self.nodes.get(&id)?;
+        // SAFETY: the runner keeps `ds` active during the run, and it removes each erased v node from `nodes`.
+        // `DCM_value` makes no callback, thus the call in a callback does not use the session again.
+        Some(unsafe { (self.value)(self.ds, node) })
+    }
 }
 
 impl Session {
@@ -57,6 +83,7 @@ impl Session {
             entries: Vec::new(),
             pointers: HashMap::new(),
             next_pointer: 0,
+            values: None,
         }
     }
 
@@ -541,6 +568,155 @@ unsafe extern "C" fn v_status(old: ffi::g_node_status, new: ffi::g_node_status, 
 /// `DCM_e_status`: record the change of the status of an equation.
 unsafe extern "C" fn e_status(old: ffi::d_node_status, new: ffi::d_node_status, pointer: *mut c_void) {
     two_ints("e_status", old.0, new.0, pointer);
+}
+
+/// `DCM_variable_start_value`: give the value of a variable of the model.
+unsafe extern "C" fn variable_start_value(pointer: *mut c_void) -> f64 {
+    callback("variable_start_value", 0.0, |session| {
+        let id = app(pointer)?;
+        let value = session.model.variable_mut(id)?.value;
+        Ok((
+            Record::args(vec![Value::App(id)]).result(Value::F64(value.into())),
+            value,
+        ))
+    })
+}
+
+/// `DCM_variable_new_value`: record the solved value of a variable, and keep it in the model.
+unsafe extern "C" fn variable_new_value(value: f64, pointer: *mut c_void) {
+    callback("variable_new_value", (), |session| {
+        let id = app(pointer)?;
+        session.model.variable_mut(id)?.value = value;
+        Ok((Record::args(vec![Value::F64(value.into()), Value::App(id)]), ()))
+    });
+}
+
+/// `DCM_equation_type`: give the `DCM_e_type` of an equation of the model.
+unsafe extern "C" fn equation_type(pointer: *mut c_void) -> ffi::DCM_e_type {
+    let linear = ffi::DCM_e_type::DCM_LINEAR_EQUATION;
+    callback("equation_type", linear, |session| {
+        let id = app(pointer)?;
+        let kind = session.model.equation(id)?.e_type;
+        Ok((
+            Record::args(vec![Value::App(id)]).result(Value::Int(kind.into())),
+            ffi::DCM_e_type(kind),
+        ))
+    })
+}
+
+/// `DCM_equation_constant_value`: give the constant k of an equation of the model.
+unsafe extern "C" fn equation_constant_value(pointer: *mut c_void) -> f64 {
+    callback("equation_constant_value", 0.0, |session| {
+        let id = app(pointer)?;
+        let constant = session.model.equation(id)?.constant;
+        Ok((
+            Record::args(vec![Value::App(id)]).result(Value::F64(constant.into())),
+            constant,
+        ))
+    })
+}
+
+/// Return the coefficient of the first term of the model among `pointers`, or of the first term of an equation
+/// among `pointers` whose node is among `pointers`. O(n) in the terms of the equation.
+fn coefficient(session: &Session, pointers: &[*mut c_void]) -> Result<f64, String> {
+    let ids: Vec<u32> = pointers.iter().filter_map(|&pointer| app_id(pointer)).collect();
+    if let Some(term) = ids.iter().find_map(|&id| session.model.term(id).ok()) {
+        return Ok(term.coefficient);
+    }
+    for &id in &ids {
+        if let Ok(equation) = session.model.equation(id) {
+            for &term_id in &equation.terms {
+                let term = session.model.term(term_id)?;
+                if ids.contains(&term.node) {
+                    return Ok(term.coefficient);
+                }
+            }
+        }
+    }
+    Err(format!("the pointers {ids:?} give no term of the model"))
+}
+
+/// `DCM_equation_coefficient_value`: give the coefficient of a term. The library gives three pointers (notes,
+/// section 47.3), and the callback finds the term from them.
+unsafe extern "C" fn equation_coefficient_value(
+    pointer1: *mut c_void,
+    pointer2: *mut c_void,
+    pointer3: *mut c_void,
+) -> f64 {
+    callback("equation_coefficient_value", 0.0, |session| {
+        let args = vec![
+            session.pointer(pointer1),
+            session.pointer(pointer2),
+            session.pointer(pointer3),
+        ];
+        let value = coefficient(session, &[pointer1, pointer2, pointer3])?;
+        Ok((Record::args(args).result(Value::F64(value.into())), value))
+    })
+}
+
+/// `DCM_equation_residual`: write the residual r = k + Σ c·x of an equation. As COMSOL does, the callback reads the
+/// value of each variable with `DCM_value` (refer to [`ValueReader`]).
+unsafe extern "C" fn equation_residual(pointer: *mut c_void, values: *mut f64) -> ffi::DCM_equation_status {
+    let fail = ffi::DCM_equation_status::DCM_EQUATION_FAIL;
+    callback("equation_residual", fail, |session| {
+        let id = app(pointer)?;
+        let reader = session.values.as_ref();
+        let residual = session
+            .model
+            .residual(id, |v| reader.and_then(|reader| reader.read(v)))?;
+        // SAFETY: the library gives room for the residual (`DCM2_non_linear_equation::residual`, 0x45c9c0).
+        unsafe { write_out(values, [residual])? };
+        let ok = ffi::DCM_equation_status::DCM_EQUATION_OK;
+        Ok((
+            Record::args(vec![Value::App(id)])
+                .out(vec![Value::doubles(&[residual])])
+                .result(Value::Int(ok.0.into())),
+            ok,
+        ))
+    })
+}
+
+/// The body of the two derivative callbacks: write the coefficient of the term that the three pointers give.
+fn derivative(name: &'static str, pointers: [*mut c_void; 3], values: *mut f64) -> ffi::DCM_equation_status {
+    let fail = ffi::DCM_equation_status::DCM_EQUATION_FAIL;
+    callback(name, fail, |session| {
+        let args = pointers.iter().map(|&pointer| session.pointer(pointer)).collect();
+        let value = coefficient(session, &pointers)?;
+        // SAFETY: the library gives room for one derivative (the frustum signature has one `double *`).
+        unsafe { write_out(values, [value])? };
+        let ok = ffi::DCM_equation_status::DCM_EQUATION_OK;
+        Ok((
+            Record::args(args)
+                .out(vec![Value::doubles(&[value])])
+                .result(Value::Int(ok.0.into())),
+            ok,
+        ))
+    })
+}
+
+/// `DCM_equation_derivative_value`: write the derivative of an equation for a term, which is its coefficient.
+unsafe extern "C" fn equation_derivative_value(
+    pointer1: *mut c_void,
+    pointer2: *mut c_void,
+    pointer3: *mut c_void,
+    values: *mut f64,
+) -> ffi::DCM_equation_status {
+    derivative("equation_derivative_value", [pointer1, pointer2, pointer3], values)
+}
+
+/// `DCM_equation_p_node_derivative_value`: write the derivative of an equation for a p node term, which is its
+/// coefficient.
+unsafe extern "C" fn equation_p_node_derivative_value(
+    pointer1: *mut c_void,
+    pointer2: *mut c_void,
+    pointer3: *mut c_void,
+    values: *mut f64,
+) -> ffi::DCM_equation_status {
+    derivative(
+        "equation_p_node_derivative_value",
+        [pointer1, pointer2, pointer3],
+        values,
+    )
 }
 
 /// The body of the callbacks with one integer and the application pointer.
@@ -1032,6 +1208,46 @@ pub const CALLBACKS: &[CallbackInfo] = &[
         name: "p_status",
         optional: false,
         install: |t| t.p_status = Some(p_status),
+    },
+    CallbackInfo {
+        name: "variable_start_value",
+        optional: true,
+        install: |t| t.variable_start_value = Some(variable_start_value),
+    },
+    CallbackInfo {
+        name: "variable_new_value",
+        optional: true,
+        install: |t| t.variable_new_value = Some(variable_new_value),
+    },
+    CallbackInfo {
+        name: "equation_type",
+        optional: true,
+        install: |t| t.equation_type = Some(equation_type),
+    },
+    CallbackInfo {
+        name: "equation_constant_value",
+        optional: true,
+        install: |t| t.equation_constant_value = Some(equation_constant_value),
+    },
+    CallbackInfo {
+        name: "equation_coefficient_value",
+        optional: true,
+        install: |t| t.equation_coefficient_value = Some(equation_coefficient_value),
+    },
+    CallbackInfo {
+        name: "equation_residual",
+        optional: true,
+        install: |t| t.equation_residual = Some(equation_residual),
+    },
+    CallbackInfo {
+        name: "equation_derivative_value",
+        optional: true,
+        install: |t| t.equation_derivative_value = Some(equation_derivative_value),
+    },
+    CallbackInfo {
+        name: "equation_p_node_derivative_value",
+        optional: true,
+        install: |t| t.equation_p_node_derivative_value = Some(equation_p_node_derivative_value),
     },
     CallbackInfo {
         name: "v_status",

@@ -25,6 +25,7 @@ pub mod dynamic_root;
 pub mod edit;
 pub mod equal_distance;
 pub mod equal_size;
+pub mod equations;
 pub mod erase;
 pub mod failure;
 pub mod g2;

@@ -1,0 +1,39 @@
+{
+  "name": "e2_variable_distance",
+  "description": "B.2: two points with a distance. A variable of the distance and the linear equation v - 7 = 0 drive the distance from 5 to 7. Point 1 is fixed.",
+  "callbacks": [
+    "variable_start_value",
+    "variable_new_value",
+    "equation_type",
+    "equation_constant_value",
+    "equation_coefficient_value"
+  ],
+  "geometry": [
+    { "id": 1, "point": [0.0, 0.0] },
+    { "id": 2, "point": [3.0, 4.0] }
+  ],
+  "dimensions": [
+    { "id": 3, "type": "DCM_DISTANCE", "value": 5.0, "geometry": [1, 2] }
+  ],
+  "variables": [
+    { "id": 4, "dimension": 3, "value": 5.0 }
+  ],
+  "equations": [
+    { "id": 5, "constant": -7.0, "terms": [ { "id": 6, "node": 4, "coefficient": 1.0 } ] }
+  ],
+  "steps": [
+    { "op": "add", "id": 1 },
+    { "op": "add", "id": 2 },
+    { "op": "add", "id": 3 },
+    { "op": "fix", "id": 1 },
+    { "op": "add", "id": 4 },
+    { "op": "add", "id": 5 },
+    { "op": "add", "id": 6 },
+    { "op": "re_evaluate" },
+    { "op": "status", "id": 3 },
+    { "op": "status", "id": 4 },
+    { "op": "status", "id": 5 },
+    { "op": "value", "id": 4 },
+    { "op": "snapshot" }
+  ]
+}

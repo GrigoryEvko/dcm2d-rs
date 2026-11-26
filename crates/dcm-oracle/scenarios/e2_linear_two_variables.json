@@ -1,0 +1,55 @@
+{
+  "name": "e2_linear_two_variables",
+  "description": "B.2: a free variable v1 with the start value 1, and the variable v2 of a distance between two points. The linear equations v1 - 2 v2 = 0 and v2 - 3 = 0 give v1 = 6 and the distance 3. Point 1 is fixed.",
+  "callbacks": [
+    "variable_start_value",
+    "variable_new_value",
+    "equation_type",
+    "equation_constant_value",
+    "equation_coefficient_value"
+  ],
+  "geometry": [
+    { "id": 1, "point": [0.0, 0.0] },
+    { "id": 9, "point": [3.0, 4.0] }
+  ],
+  "dimensions": [
+    { "id": 20, "type": "DCM_DISTANCE", "value": 5.0, "geometry": [1, 9] }
+  ],
+  "variables": [
+    { "id": 2, "value": 1.0 },
+    { "id": 3, "dimension": 20, "value": 5.0 }
+  ],
+  "equations": [
+    {
+      "id": 4,
+      "constant": 0.0,
+      "terms": [
+        { "id": 5, "node": 2, "coefficient": 1.0 },
+        { "id": 6, "node": 3, "coefficient": -2.0 }
+      ]
+    },
+    { "id": 7, "constant": -3.0, "terms": [ { "id": 8, "node": 3, "coefficient": 1.0 } ] }
+  ],
+  "steps": [
+    { "op": "add", "id": 1 },
+    { "op": "add", "id": 9 },
+    { "op": "add", "id": 20 },
+    { "op": "fix", "id": 1 },
+    { "op": "add", "id": 2 },
+    { "op": "add", "id": 3 },
+    { "op": "add", "id": 4 },
+    { "op": "add", "id": 5 },
+    { "op": "add", "id": 6 },
+    { "op": "add", "id": 7 },
+    { "op": "add", "id": 8 },
+    { "op": "re_evaluate" },
+    { "op": "status", "id": 2 },
+    { "op": "status", "id": 3 },
+    { "op": "status", "id": 4 },
+    { "op": "status", "id": 7 },
+    { "op": "value", "id": 2 },
+    { "op": "value", "id": 3 },
+    { "op": "snapshot" },
+    { "op": "constraint_balance" }
+  ]
+}
