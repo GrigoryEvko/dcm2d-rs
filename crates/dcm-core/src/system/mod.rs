@@ -9,6 +9,7 @@
 //! of the application into the system during a callback.
 
 pub mod changes;
+pub mod circle_root;
 pub mod compute;
 pub mod delete;
 pub mod dimension_edit;
