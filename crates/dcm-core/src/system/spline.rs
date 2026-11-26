@@ -589,6 +589,24 @@ impl<F: Application> System<F> {
         self.geometry_mut(g).spline = Some(Box::new(spline));
     }
 
+    /// The parameter of a dimension end on a parametric curve `g` (slot 84 is true) in
+    /// `DCM2_dimension_data::frustum_dimension_parameter` (0x386860): the callback `dimension_parameter(ad, g)`, with
+    /// the parametric limits of the curve (slot 66) for the map of the help parameter. O(1).
+    ///
+    /// # Panics
+    ///
+    /// For a parametric curve that is not a spline (the types 4, 6, 18, 20, and 21, task B.3).
+    pub(crate) fn curve_dimension_parameter(&self, ad: AppPtr, g: Id<GNode>) -> (f64, ParametricLimits) {
+        let geometry = self.geometry(g);
+        assert!(
+            geometry.kind == GeometryKind::SPLINE,
+            "dimension_parameter of the parametric type {} comes with task B.3",
+            geometry.kind.0
+        );
+        let limits = self.spline(g).limits;
+        (self.app.dimension_parameter(ad, geometry.app), limits)
+    }
+
     /// Stop the partition (`DCM2_idim_sys_manager::partition`, 0x6ac5a0) of a system with a spline that has control g
     /// nodes. O(n) in the geometries.
     ///
