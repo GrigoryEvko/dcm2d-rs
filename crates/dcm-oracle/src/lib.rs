@@ -28,6 +28,7 @@ pub mod compare;
 pub mod elf;
 pub mod frustum;
 pub mod internal;
+pub mod known;
 pub mod lists;
 pub mod loader;
 pub mod log;

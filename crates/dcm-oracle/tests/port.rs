@@ -42,15 +42,8 @@ fn record(name: &str) -> Log {
 /// The number of entries of the system creation: the call and its return.
 const CREATION: usize = 2;
 
-/// The known differences between the port and the original: the scenario name (with the suffix of the variant), the
-/// index of the first different entry, and the task that removes the difference. The test fails if the difference
-/// moves or goes away, thus each fix also changes this list.
-///
-/// Task K.7 removed the 16 rows of the abort tests of `DCM_OP_ABORT_ON`: the rules of `prune_overconstrained`
-/// (0x644410), `strip_zero_triangles` (0xa288e0), `find_all_diamonds` (0x37cfa0), and the last test of
-/// `prepare_for_resolve` (0x64eaf0). The test `tests/abort.rs` compares the abort tests of each step of the first
-/// solve.
-const KNOWN_DIFFERENCES: &[(&str, usize, &str)] = &[];
+/// The known differences between the port and the original, in one list for this test and `tests/capi.rs`.
+use dcm_oracle::known::KNOWN_DIFFERENCES;
 
 /// Play a scenario on the port, compare the log with the record, and panic with the first difference.
 ///
@@ -92,7 +85,7 @@ fn check(file: &str, queries: bool) {
             scenario.name
         ),
         (None, Some(&(_, index, task))) => panic!(
-            "{}: the known difference at entry {index} ({task}) is gone: remove it from KNOWN_DIFFERENCES",
+            "{}: the known difference at entry {index} ({task}) is gone: remove it from dcm_oracle::known",
             scenario.name
         ),
     }
