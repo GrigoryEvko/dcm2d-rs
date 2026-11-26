@@ -384,5 +384,11 @@ mod tests {
         }
         assert!(s.g_nodes[node].subdiagram.is_some());
         assert_eq!(s.g_nodes[node].flags & G_INCREMENTAL, 0);
+        // `DCM2_numerical_g_node::re_initialise` (0x35d700) clears the byte +370 of the subdiagram.
+        if let Some(sub) = s.g_nodes[node].subdiagram.as_mut() {
+            sub.flag_370 = true;
+        }
+        s.re_initialise(node);
+        assert!(!s.g_nodes[node].subdiagram.as_ref().is_some_and(|sub| sub.flag_370));
     }
 }
