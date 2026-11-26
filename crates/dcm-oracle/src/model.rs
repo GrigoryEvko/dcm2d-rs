@@ -460,6 +460,47 @@ mod tests {
     }
 
     #[test]
+    fn a_model_with_equations_gives_its_add_order_and_residual() {
+        let scenario = Scenario::from_json(
+            r#"{ "name": "t",
+                "geometry": [ { "id": 1, "point": [2, 0] }, { "id": 2, "circle": { "center": [0, 0], "radius": 3 } } ],
+                "dimensions": [ { "id": 3, "type": "DCM_DISTANCE", "geometry": [1, 2] } ],
+                "variables": [ { "id": 4, "value": 5 }, { "id": 5, "dimension": 3 } ],
+                "parameters": [ { "id": 6, "dimension": 3, "geometry": 1 }, { "id": 7, "dimension": 3, "end": 1 } ],
+                "equations": [ { "id": 8, "type": "DCM_NON_LINEAR_EQUATION", "constant": 1,
+                    "terms": [ { "id": 9, "node": 4, "coefficient": 2 }, { "id": 10, "node": 2, "coefficient": -1 } ] } ],
+                "steps": [] }"#,
+        )
+        .unwrap();
+        let model = Model::from_scenario(&scenario).unwrap();
+        assert_eq!(model.add_order(), vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
+        assert_eq!(model.equation(8).unwrap().e_type, 1);
+        // r = 1 + 2·5 − 1·3 with the model value, and r = 1 + 2·4 − 3 with the value that `read` gives.
+        assert_eq!(model.residual(8, |_| None), Ok(8.0));
+        assert_eq!(model.residual(8, |id| (id == 4).then_some(4.0)), Ok(6.0));
+        assert!(model.residual(9, |_| None).is_err());
+    }
+
+    #[test]
+    fn bad_equation_models_are_errors() {
+        let bad = [
+            r#"{ "name": "t", "geometry": [ { "id": 1, "point": [0, 0] } ],
+                "variables": [ { "id": 2, "dimension": 1 } ], "steps": [] }"#,
+            r#"{ "name": "t", "geometry": [ { "id": 1, "point": [0, 0] }, { "id": 2, "point": [1, 0] } ],
+                "dimensions": [ { "id": 3, "type": "DCM_DISTANCE", "geometry": [1, 2] } ],
+                "parameters": [ { "id": 4, "dimension": 3, "geometry": 1, "end": 1 } ], "steps": [] }"#,
+            r#"{ "name": "t", "geometry": [ { "id": 1, "point": [0, 0] } ],
+                "equations": [ { "id": 2, "terms": [ { "id": 3, "node": 7 } ] } ], "steps": [] }"#,
+        ];
+        for text in bad {
+            assert!(
+                Model::from_scenario(&Scenario::from_json(text).unwrap()).is_err(),
+                "{text}"
+            );
+        }
+    }
+
+    #[test]
     fn bad_models_are_errors() {
         let bad = [
             r#"{ "name": "t", "geometry": [ { "id": 0, "point": [0, 0] } ], "steps": [] }"#,
