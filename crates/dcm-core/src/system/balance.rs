@@ -183,7 +183,7 @@ pub struct PartitionBalance {
     pub info: BalanceInfo,
 }
 
-/// The running sums of `sum_constraints` (0x62f320): the out arguments a2 thru a12.
+/// The sums that `sum_constraints` (0x62f320) adds to: the out arguments a2 thru a12.
 #[derive(Clone, Copy, Debug)]
 struct Sums {
     /// The last g node (a2)
@@ -379,12 +379,19 @@ impl<F: Application> System<F> {
         self.g_nodes[g].flags &= !0x8000;
     }
 
-    /// `DCM2_d_node::within_set()` (slot 263, 0x400a40): `true` if the two ends are one set geometry. The object at
-    /// d node +288 is null for the slice. O(1).
+    /// `DCM2_d_node::within_set()` (slot 263, 0x400a40) for the slice: the object at d node +288 is null, and the first
+    /// end is not a set geometry, thus the result is `false`. O(1).
+    ///
+    /// # Panics
+    ///
+    /// If the first end is a set geometry (type bits 0x4000380): the sets come with task B.4.
     fn within_set(&self, d: Id<DNode>) -> bool {
-        let [h1, h2] = self.d_nodes[d].bonds;
-        let (g1, g2) = (self.bonds[h1].g_node, self.bonds[h2].g_node);
-        self.geometry(g1).type_bit & SET_BITS != 0 && g1 == g2
+        let g = self.bonds[self.d_nodes[d].bonds[0]].g_node;
+        assert!(
+            self.geometry(g).type_bit & SET_BITS == 0,
+            "within_set (0x400a40) of a d node on a set geometry comes with task B.4"
+        );
+        false
     }
 
     /// `DCM2_idimension_system::count_constraints()` (0x64ce10, notes section 119.6): the balance of the partition.
@@ -509,6 +516,12 @@ impl<F: Application> System<F> {
                 self.g_nodes[g].original.is_none(),
                 "the part parent of a split child in sum_constraints (0x62f320) comes with task K.2 c"
             );
+            // Slot 316 of a part child (`DCM2_part_g_node::part_parent`, 0x7974e0) gives its parent: the child adds 1
+            // to the parts and nothing else.
+            if self.g_nodes[g].part_parent.is_some_and(|parent| parent != g) {
+                sums.parts += 1;
+                continue;
+            }
             sums.last = Some(g);
             let geometry = self.geometry(g);
             assert!(
@@ -732,6 +745,46 @@ mod tests {
         // The second balance reads the counts of each partition again, with no callback.
         assert_eq!(s.constraint_balance().1, counts);
         assert!(s.app.take_log().is_empty());
+    }
+
+    /// Return the g node of an application pointer. O(n) in the g nodes.
+    fn node(s: &System<TestApp>, a: usize) -> Id<GNode> {
+        s.g_nodes
+            .iter()
+            .find(|(_, node)| s.geometries[node.geometry].app == AppPtr::from_addr(a))
+            .map(|(id, _)| id)
+            .expect("a g node of the application pointer")
+    }
+
+    #[test]
+    fn a_system_node_gives_the_freedoms_that_its_bonds_do_not_fix() {
+        let mut s = system();
+        let main = s.main;
+        let g2 = node(&s, 2);
+        let id = s.g_nodes[g2].geometry;
+        s.geometries[id].internal = true;
+        // The system point 2 has 2 freedoms, and its distance fixes 1 of them.
+        assert_eq!(s.underdefined_system_nodes(main), 1);
+        s.count_constraints(main);
+        // The freedoms of the system point leave the two counts: [5 − 2, 1 + 1 + 1 − 2].
+        assert_eq!(s.partitions[main].balance_counts, [3, 1]);
+        // A fixed system node gives nothing.
+        s.g_nodes[g2].fixed = FixedState::FIXED;
+        assert_eq!(s.underdefined_system_nodes(main), 0);
+    }
+
+    #[test]
+    fn a_part_child_counts_as_a_part_and_nothing_else() {
+        let mut s = system();
+        let main = s.main;
+        let (g1, g3) = (node(&s, 1), node(&s, 3));
+        s.g_nodes[g3].part_parent = Some(g1);
+        s.count_constraints(main);
+        let q = &s.partitions[main];
+        // The circle and its radius do not count: the free point and the distance only.
+        assert_eq!(q.balance_counts, [2, 1]);
+        assert_eq!((q.balance_info.parts, q.balance_info.g_nodes), (1, 2));
+        assert!(q.balance_info.points_and_lines);
     }
 
     #[test]
