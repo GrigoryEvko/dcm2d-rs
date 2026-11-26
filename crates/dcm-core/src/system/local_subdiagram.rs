@@ -118,6 +118,10 @@ impl<F: Application> System<F> {
     fn collect_local_members(&self, s: &mut Subdiagram) {
         let g = s.seed;
         assert!(
+            self.g_nodes[g].fixed.0 > super::nodes::FixedState::FROZEN.0,
+            "DCM2_g_node::collect_local_subdiagram (0x684c40) of a fixed or frozen seed comes with task N.3"
+        );
+        assert!(
             nodes_of(&self.bonds, &self.bond_lists, self.g_nodes[g].bonds).is_empty(),
             "DCM2_g_node::collect_local_subdiagram (0x684c40) of a seed with a bond comes with task N.3"
         );
@@ -402,7 +406,8 @@ impl<F: Application> System<F> {
             "DCM2_gcf_node::take_step_in_variable (0x2d4730) of the type {kind} comes with task N.3"
         );
         let ok = if kind == 2 && c == 2 {
-            self.globals.resolutions.linear <= self.circle_radius(g, true) + h
+            // `comisd L, r + h` with `setbe` (0x2d487d): a NaN gives `true`.
+            crate::branch::jbe(self.globals.resolutions.linear, self.circle_radius(g, true) + h)
         } else {
             true
         };
@@ -490,6 +495,7 @@ mod tests {
         app.variables.borrow_mut().extend([(2, 0.5)]);
         app.shapes.insert(1, Shape::Circle([0.0, 0.0], 1.0));
         app.equations.insert(4, (1, 3.0));
+        app.coefficients.insert(6, -2.0);
         let mut s = System::new(app, 1.0e-8, 1000.0);
         let c = s.add_g(AppPtr::from_addr(1)).expect("a circle");
         let v = s.add_free_variable(AppPtr::from_addr(2));
@@ -519,6 +525,57 @@ mod tests {
         assert_eq!((counts, sub.g.len(), sub.equations.len()), (measured, 1, 1));
         assert_eq!(s.local_subdiagram_resolvable(c), 23);
         assert!(s.active_term_component(c, 2) && !s.active_term_component(c, 3));
+    }
+
+    /// The solve of `e2_equation_g_node` without the distance: the rank test gives 12 residual callbacks before the
+    /// first derivative callback, its row has the measured n, m, and s, and the Newton solve gives v = 1.5.
+    #[test]
+    fn the_solve_does_the_rank_test_of_the_circle_then_the_newton_solve() {
+        let (mut s, c, v, e) = circle_term();
+        assert_eq!(s.geometry_term_equation(c), Some(e));
+        // The rank test alone: the members, the row, and the result 0 of the trial path.
+        let mut sub = new_local_subdiagram(c);
+        s.collect_local_members(&mut sub);
+        s.estimate_size(&mut sub);
+        assert!(s.process_for_resolve(&mut sub, false));
+        assert_eq!((sub.n, sub.m, sub.side, sub.nl_rows.clone()), (3, 1, 3, vec![0]));
+        assert!(!s.globally_overconstrained(&sub));
+        s.prepare_nl_derivatives(&mut sub);
+        let entries = sub.nl_derivatives.clone().expect("the prepared derivatives");
+        let columns: Vec<usize> = entries.iter().map(|&(_, column, _, _)| column).collect();
+        assert_eq!(columns, [0, 1, 2]);
+        assert!(
+            entries
+                .iter()
+                .all(|&(row, _, factor, d)| row == 0 && factor == 1.0 && d == 0.0)
+        );
+        let mut j = Matrix::zeros(3, 3);
+        s.write_nl_derivatives(&sub, &mut j);
+        assert_eq!(j.get(0, 2), Some(0.0));
+        assert_eq!(s.local_subdiagram_level(c, 23), 0);
+        let _ = s.app.take_log();
+        s.re_evaluate(true, dcm_types::enums::SolvingMode::StandardSolve);
+        let log = s.app.take_log();
+        let first = log
+            .iter()
+            .position(|l| l.starts_with("equation_derivative_value"))
+            .expect("a derivative callback");
+        let residuals = log[..first]
+            .iter()
+            .filter(|l| l.starts_with("equation_residual"))
+            .count();
+        assert_eq!(residuals, 12, "{log:?}");
+        assert_eq!(s.variable_value(v), 1.5);
+        assert_eq!(s.partition_of(c), s.partition_of(v));
+    }
+
+    #[test]
+    #[should_panic(expected = "of a fixed or frozen seed comes with task N.3")]
+    fn the_collect_stops_at_a_fixed_seed() {
+        let (mut s, c, _, _) = circle_term();
+        s.fix(c);
+        let mut sub = new_local_subdiagram(c);
+        s.collect_local_members(&mut sub);
     }
 
     #[test]
