@@ -653,8 +653,16 @@ impl<F: Application> System<F> {
         if u.p2 > u.e2 && u.e2 > 0 {
             return 0;
         }
-        if t == 3 || (4..=6).contains(&t) {
-            not_in_slice("ellipse_resolvable and parametric_resolvable", 0x90_a110, "B.3");
+        if t == 3 {
+            // A code other than 0 with a stack in a localised mode goes to `equally_local_pair_resolvable`.
+            let code = self.ellipse_resolvable(g);
+            if code != 0 && with_stack && matches!(self.partitions[self.partition_of(g)].mode, 4 | 5) {
+                not_in_slice("DCM2_g_node::equally_local_pair_resolvable", 0x90_a110, "K.5");
+            }
+            return code;
+        }
+        if (4..=6).contains(&t) {
+            not_in_slice("DCM2_g_node::parametric_resolvable", 0x90_9f40, "B.3");
         }
         if u.p1 > 0 {
             return 0;

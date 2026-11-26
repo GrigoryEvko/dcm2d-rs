@@ -242,6 +242,152 @@ impl<F: Application> System<F> {
         }
     }
 
+    /// `DCM2_g_node::ellipse_resolvable(alt, util)` (0x9096c0) of the ellipse g node `g`: the resolvable code of an
+    /// ellipse in the tree of `resolvable` (0x90a110, decompiled line 289). O(r + b) in the radius bonds and the bonds.
+    ///
+    /// 1. The active radius bonds (+176): a MAJOR_RADIUS (10) and a MINOR_RADIUS (11) each count one constraint. A
+    ///    second one of a type gives 0. No active bond (+168) gives 4.
+    /// 2. The active bonds from the head, by the type of the d node: 0 and 7 (and 6 after its count) count one
+    ///    position constraint, and `an_alias_parametric` of the partner. A third one goes to `locally_resolvable`. 1, 4,
+    ///    and 5 count one constraint. 2 counts two (a second one gives 0). 44 and 45 count one, with the radius of the
+    ///    same type. 73, 75, 76, 77, and 80 give 0. Each other type counts nothing. A COINCIDENT (6) with bit 0 of
+    ///    +296 gives 4 if it is the only constraint.
+    /// 3. After each bond: more than 5 constraints, two of the types 1, 4, and 5, or two of a radius gives 0.
+    /// 4. The end: the tests of the decompiled lines 239 to 294 give 4, 3, 0, or `locally_resolvable`.
+    ///
+    /// `locally_resolvable(alt, 0)` (0x9095e0) is 0, unless `min_dist_ineq_resolvable` gives 31.
+    ///
+    /// # Panics
+    ///
+    /// For the d node types 15, 24, 40, 42, 46, 64, and 71, for two position constraints with all the partners of
+    /// the line test (`line_through_points`, task B.3), and for the code 31 of `min_dist_ineq_resolvable` (task N.3).
+    #[must_use]
+    pub(crate) fn ellipse_resolvable(&self, g: Id<GNode>) -> i32 {
+        let locally = |s: &Self| {
+            assert!(
+                s.min_dist_ineq_resolvable(g) == 0,
+                "the code 31 of min_dist_ineq_resolvable in DCM2_g_node::ellipse_resolvable (0x9096c0) comes with task \
+                 N.3"
+            );
+            0
+        };
+        let node = &self.g_nodes[g];
+        // v7 and v8: one MAJOR_RADIUS and one MINOR_RADIUS. v6: the constraint count.
+        let (mut major, mut minor, mut n) = (0, 0, 0);
+        if let Some(list) = node.radius_bonds {
+            let mut h = self.radius_bond_lists[list].head();
+            let mut i = 0;
+            while i < node.radius_bond_counts.0[0] {
+                let Some(cur) = h else { break };
+                match self.r_nodes[self.radius_bonds[cur].r_node].kind.0 {
+                    10 if major == 1 => return 0,
+                    10 => (n, major) = (n + 1, 1),
+                    11 if minor == 1 => return 0,
+                    11 => (n, minor) = (n + 1, 1),
+                    _ => {}
+                }
+                h = self.radius_bonds[cur].links.next();
+                i += 1;
+            }
+        }
+        let count = node.bond_counts.0[0];
+        if count <= 0 {
+            return 4;
+        }
+        let bonds = nodes_of(&self.bonds, &self.bond_lists, node.bonds);
+        // The names of the decompiled text: v13 (types 1, 4, 5), v18 (44), v16 (45), v49 (2), v50 (6), v48 (0, 6,
+        // 7), v86 (a parametric partner), and the partners v82 (2), v83 (4, 5), v84 and v81 (6).
+        let (mut v13, mut v18, mut v16, mut v49, mut v50, mut v48) = (0, 0, 0, 0, 0, 0);
+        let mut v86 = false;
+        let (mut v81, mut v82, mut v83, mut v84) = (None, None, None, None);
+        for &h in bonds.iter().take(usize::try_from(count).unwrap_or(0)) {
+            let d = self.bonds[h].d_node;
+            let partner = self.partner(h);
+            let kind = self.d_nodes[d].kind.0;
+            let mut position = false;
+            match kind {
+                1 => (v13, n) = (v13 + 1, n + 1),
+                2 => {
+                    if v49 != 0 {
+                        return 0;
+                    }
+                    (v82, n, v49) = (Some(partner), n + 2, 2);
+                }
+                4 | 5 => (v83, v13, n) = (Some(partner), v13 + 1, n + 1),
+                6 => {
+                    v50 += 1;
+                    match v50 {
+                        1 => v84 = Some(partner),
+                        2 => v81 = Some(partner),
+                        _ => {}
+                    }
+                    if self.d_nodes[d].flags & 1 != 0 {
+                        return 4 * i32::from(n == 0 && count == 1);
+                    }
+                    position = true;
+                }
+                0 | 7 => position = true,
+                44 if major == 1 => return 0,
+                44 => (v18, n) = (v18 + 1, n + 1),
+                45 if minor == 1 => return 0,
+                45 => (v16, n) = (v16 + 1, n + 1),
+                73 | 75 | 76 | 77 | 80 => return 0,
+                15 | 24 | 40 | 42 | 46 | 64 | 71 => {
+                    panic!("the d node type {kind} in DCM2_g_node::ellipse_resolvable (0x9096c0) comes with task B.3")
+                }
+                _ => {}
+            }
+            if position {
+                if v48 > 1 {
+                    return locally(self);
+                }
+                n += 1;
+                v48 += 1;
+                v86 = self.an_alias_parametric(partner);
+            }
+            if n > 5 || v13 > 1 || v18 + major > 1 || v16 + minor > 1 {
+                return 0;
+            }
+        }
+        let (v14, v15, v23, v24) = (major, minor, v18 + major, v16 + minor);
+        match v48 {
+            2 => {
+                if n != 5 || v83.is_none() || v81.is_none() || v84.is_none() || v82.is_none() {
+                    return locally(self);
+                }
+                panic!(
+                    "DCM2_g_node::line_through_points in DCM2_g_node::ellipse_resolvable (0x9096c0) comes with task B.3"
+                )
+            }
+            // With no type 46 or 71 (v79 = v80 = 0), the tests of v13 and LABEL_92 give 4.
+            1 if v49 == 0 => {
+                if v13 + v15 + v16 + v23 != n - 1 && v16 | v18 | v15 | v14 != 0 {
+                    locally(self)
+                } else {
+                    4
+                }
+            }
+            1 => {
+                if v86 || v16 | v18 | v14 | v15 != 0 {
+                    locally(self)
+                } else {
+                    4
+                }
+            }
+            _ => {
+                if v15 + v16 + v14 + v18 + v49 + v13 != n && (v18 > 1 || v16 > 1) {
+                    if v49 != 0 && v23 != 1 && v13 == 0 && v24 == 0 {
+                        0
+                    } else {
+                        3
+                    }
+                } else {
+                    4
+                }
+            }
+        }
+    }
+
     /// `DCM2_idimension_system::use_t_nodes()` (0xaf7ca0) of the partition `p`: the manager globals byte +16, or a
     /// sum of the two t node counts of the global data (+148 and +152) that is more than 0. O(1).
     ///
@@ -635,6 +781,31 @@ mod tests {
         assert_eq!(after.help.base.to_bits(), before.help.base.to_bits());
         assert_eq!((after.help.reset_state, after.help.dword_32), (2, 0));
         assert!(s.app.take_log().is_empty());
+    }
+
+    #[test]
+    fn the_ellipse_of_b3_ellipse_point_radii_is_resolvable_with_the_code_4() {
+        // Measured with gdb at 0x90aa18: the result 4 in the two re_evaluate steps.
+        use dcm_types::enums::DType;
+        let mut s = system();
+        s.app.shapes.insert(2, Shape::Point([3.5, 1.0]));
+        s.app.dimensions.insert(10, (DType::Coincident, 0.0));
+        s.app.dimensions.insert(11, (DType::MajorRadius, 4.0));
+        s.app.dimensions.insert(12, (DType::MinorRadius, 2.5));
+        s.app.dimensions.insert(13, (DType::MajorRadius, 4.5));
+        s.app.help_parameters.borrow_mut().insert((10, 1), 0.5);
+        let e = s.add_g(AppPtr::from_addr(1)).expect("an ellipse");
+        let p = s.add_g(AppPtr::from_addr(2)).expect("a point");
+        // No bond gives 4.
+        assert_eq!(s.ellipse_resolvable(e), 4);
+        s.add_d(AppPtr::from_addr(10), p, e).expect("a coincident");
+        s.add_r(AppPtr::from_addr(11), e).expect("a major radius");
+        s.add_r(AppPtr::from_addr(12), e).expect("a minor radius");
+        // The two radii and the coincident: 1 + 1 + 0 + 1 = 3 − 1, thus 4.
+        assert_eq!(s.ellipse_resolvable(e), 4);
+        // A second MAJOR_RADIUS gives 0.
+        s.add_r(AppPtr::from_addr(13), e).expect("a major radius");
+        assert_eq!(s.ellipse_resolvable(e), 0);
     }
 
     #[test]
