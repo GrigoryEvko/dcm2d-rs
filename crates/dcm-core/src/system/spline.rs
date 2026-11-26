@@ -4,8 +4,11 @@
 //! The C++ method of `add_spline_g` (0x39cf90) makes a `DCM2_spline_data` on the stack, which keeps the pointer to the
 //! `DCM_bs_data` of the application. The manager (0x68c7b0) and the partition (0x99f8d0) read the data through it.
 //! The constructor of the node data (`DCM2_spline_g_node_data`, 0x99f730) copies the values with `update_spline`
-//! (0x99c9f0). Thus the library keeps no pointer of the caller after the call. The port gives the data as
-//! [`SplineInput`], a view of borrowed slices that lives only during the call.
+//! (0x99c9f0). Thus the library keeps no pointer of the caller after the call. `gdb` measured this in
+//! `b3_comsol_spline`: the node data (0x228 bytes) and the `DCM2_spline` hold no pointer to the data, the knots, or
+//! the control g nodes of the caller, and the library does not read these arrays after the add. The oracle runner
+//! writes NaN into the arrays after the add (`SplineArrays::poison`), and the logs agree with the records. The port
+//! gives the data as [`SplineInput`], a view of borrowed slices that lives only during the call.
 //!
 //! The port has the control point forms of the data (the mask bit `CP_N`), with control vectors or control g nodes.
 //! The interpolation form, a periodic spline, `cp_freedoms`, and a scalable spline stop with a named panic.

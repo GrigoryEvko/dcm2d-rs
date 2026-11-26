@@ -763,6 +763,8 @@ impl Play<'_> {
             // call, and `status` is one writable `DCM_bs_status`.
             unsafe { (api.add_spline_g)(ds, app, (&raw mut data).cast(), &raw mut status) }
         });
+        // The lifetime rule of the arrays: the library must not read them after the add.
+        arrays.poison();
         self.finish_return(
             Some(pointer_value(node.cast())),
             vec![int(status.0), Value::Int(data.bad_mask.into())],

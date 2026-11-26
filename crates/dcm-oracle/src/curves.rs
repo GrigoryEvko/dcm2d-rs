@@ -107,6 +107,19 @@ impl SplineArrays {
         }
     }
 
+    /// Write NaN into each value and null into each g node of the arrays. O(n) in the control points.
+    ///
+    /// The runner calls this function after `DCM_add_spline_g` returns. Thus a library that keeps the pointers of the
+    /// caller reads these values after the add, and its log does not agree with the records. The original copies the
+    /// arrays during the add: `gdb` finds no pointer of the caller in the node data (`DCM2_spline_g_node_data`, 0x228
+    /// bytes) or in the `DCM2_spline` of `b3_comsol_spline`, and no read of the arrays after the add.
+    pub fn poison(&mut self) {
+        for value in self.knots.iter_mut().chain(&mut self.vectors).chain(&mut self.weights) {
+            *value = f64::NAN;
+        }
+        self.nodes.fill(ptr::null_mut());
+    }
+
     /// Return the `DCM_bs_data` of the spline. The pointers of the result point into `self`.
     ///
     /// # Errors
