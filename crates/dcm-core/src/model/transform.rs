@@ -1,0 +1,898 @@
+//! The internal transform of the original: `DCM2_transform_2d` (56 bytes) and its scale objects.
+//!
+//! A construction writes a transform, not new geometry values (notes section 24). This module copies the
+//! functions of the transform with their exact order of operations (notes section 94, porting notes of
+//! the research agent).
+//!
+//! The rotation convention: `x' = c·x + s·y` and `y' = c·y − s·x`. Thus a positive angle turns the
+//! points clockwise (notes section 11).
+
+// The code keeps the operand order of the original, for example `tx = v.x + tx`. The sum is the same for
+// `tx += v.x`, but on x86 the payload of a NaN result comes from the first operand when both are NaN.
+#![allow(clippy::assign_op_pattern)]
+
+use d3u::geom::{Trans2, Vec2};
+use d3u::maths;
+
+/// The tolerance of the eigenvector tests of an anisotropic scale: the constant 1e-10 of
+/// `DCM2_orth_scale_transform_2d::then_scale` (0xb15f50).
+const EIGEN_TOLERANCE: f64 = 1.0e-10;
+
+/// The scale object of a transform: `DCM2_scale_trf_base` and its three kinds (the dword at +8).
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Scale {
+    /// Kind 0: `DCM2_identity_trf`, one shared object in the original
+    Identity,
+    /// Kind 1: `DCM2_iso_scale_transform_2d` with the factor λ (+16)
+    Iso(f64),
+    /// Kind 2: `DCM2_orth_scale_transform_2d`: λ1 (+16) along the first eigenvector (ex, ey) (+32, +40), and
+    /// λ2 (+24) across it
+    Orth {
+        /// λ1
+        lambda1: f64,
+        /// λ2
+        lambda2: f64,
+        /// The first eigenvector
+        e: Vec2,
+    },
+}
+
+impl Scale {
+    /// Return the kind: 0, 1, or 2.
+    #[must_use]
+    pub const fn kind(&self) -> i32 {
+        match self {
+            Self::Identity => 0,
+            Self::Iso(_) => 1,
+            Self::Orth { .. } => 2,
+        }
+    }
+
+    /// Reset the scale and keep its kind: slot 2 (`set_identity`). Kind 1 gets λ = 1.0. Kind 2 gets
+    /// λ1 = λ2 = 1.0 and e = (1, 0) (0xb1ba00).
+    pub fn set_identity(&mut self) {
+        match self {
+            Self::Identity => {}
+            Self::Iso(lambda) => *lambda = 1.0,
+            Self::Orth { lambda1, lambda2, e } => {
+                *lambda1 = 1.0;
+                *lambda2 = 1.0;
+                *e = Vec2::new(1.0, 0.0);
+            }
+        }
+    }
+
+    /// Return `true` if the scale is isotropic: slot 16. Kind 2 compares λ1 == λ2 exactly (0xb1baa0).
+    #[must_use]
+    pub fn is_isotropic(&self) -> bool {
+        match *self {
+            Self::Identity | Self::Iso(_) => true,
+            Self::Orth { lambda1, lambda2, .. } => lambda1 == lambda2,
+        }
+    }
+
+    /// Return `true` if the scale is isotropic to a tolerance: slot 18. Kind 2 tests `|λ1 − λ2| < tol`.
+    #[must_use]
+    pub fn is_isotropic_to(&self, tol: f64) -> bool {
+        match *self {
+            Self::Identity | Self::Iso(_) => true,
+            Self::Orth { lambda1, lambda2, .. } => (lambda1 - lambda2).abs() < tol,
+        }
+    }
+
+    /// Return `true` if the scale is the identity to a tolerance: slot 17. The tests are strict:
+    /// `tol > |λ − 1|` (0xb14ca0, 0xb14df0). A NaN λ gives `false`.
+    #[must_use]
+    pub fn is_identity(&self, tol: f64) -> bool {
+        match *self {
+            Self::Identity => true,
+            Self::Iso(lambda) => tol > (lambda - 1.0).abs(),
+            Self::Orth { lambda1, lambda2, .. } => tol > (lambda1 - 1.0).abs() && tol > (lambda2 - 1.0).abs(),
+        }
+    }
+
+    /// Return `true` if the scale is invertible: slot 19. Kind 0 is always invertible. Kind 1 needs
+    /// `|λ| >= tol` (0xb14c80), and kind 2 needs it for λ1 and λ2 (0xb14db0). A NaN gives `false`.
+    #[must_use]
+    pub fn is_invertible(&self, tol: f64) -> bool {
+        match *self {
+            Self::Identity => true,
+            Self::Iso(lambda) => lambda.abs() >= tol,
+            Self::Orth { lambda1, lambda2, .. } => lambda1.abs() >= tol && lambda2.abs() >= tol,
+        }
+    }
+
+    /// Scale a point: slot 24 (`v_apply`).
+    ///
+    /// Kind 1 gives `(x·λ, λ·y)` (0xb1bb70). Kind 2 (0xb14cd0) projects onto the eigenvectors, scales, and
+    /// projects back, in the order of the original.
+    #[must_use]
+    pub fn apply(&self, x: f64, y: f64) -> (f64, f64) {
+        match *self {
+            Self::Identity => (x, y),
+            Self::Iso(lambda) => (x * lambda, lambda * y),
+            Self::Orth { lambda1, lambda2, e } => {
+                let u = ((e.x * x) + (e.y * y)) * lambda1;
+                let v = ((e.x * y) - (x * e.y)) * lambda2;
+                ((e.x * u) - (e.y * v), (u * e.y) + (v * e.x))
+            }
+        }
+    }
+
+    /// The isotropic factor: slot 26. 1.0 for kind 0, λ for kind 1, λ1 for kind 2 (0xb1bac0).
+    #[must_use]
+    pub const fn iso_scale(&self) -> f64 {
+        match *self {
+            Self::Identity => 1.0,
+            Self::Iso(lambda) => lambda,
+            Self::Orth { lambda1, .. } => lambda1,
+        }
+    }
+
+    /// λ1: slot 28.
+    #[must_use]
+    pub const fn lambda1(&self) -> f64 {
+        match *self {
+            Self::Identity => 1.0,
+            Self::Iso(lambda) => lambda,
+            Self::Orth { lambda1, .. } => lambda1,
+        }
+    }
+
+    /// λ2: slot 29.
+    #[must_use]
+    pub const fn lambda2(&self) -> f64 {
+        match *self {
+            Self::Identity => 1.0,
+            Self::Iso(lambda) => lambda,
+            Self::Orth { lambda2, .. } => lambda2,
+        }
+    }
+
+    /// The first eigenvector: slot 21. Kinds 0 and 1 use the base function, which gives (1, 0)
+    /// (interpretation: `DCM2_scale_trf_base::e1` at 0x266990 is not read).
+    #[must_use]
+    pub const fn e1(&self) -> Vec2 {
+        match *self {
+            Self::Orth { e, .. } => e,
+            Self::Identity | Self::Iso(_) => Vec2 { x: 1.0, y: 0.0 },
+        }
+    }
+
+    /// Turn the eigenvector of a kind-2 scale by `(c, s)`: slot 11 (`rotate`, 0xb15550). The other kinds
+    /// use the base function, which does nothing.
+    ///
+    /// The new vector is `(c·ex + s·ey, (−s)·ex + c·ey)`, then divided by its length if its squared length
+    /// is not exactly 1.0.
+    pub fn rotate(&mut self, c: f64, s: f64) {
+        if let Self::Orth { e, .. } = self {
+            let x = (c * e.x) + (s * e.y);
+            let y = ((-s) * e.x) + (c * e.y);
+            let n2 = (x * x) + (y * y);
+            *e = if n2 == 1.0 {
+                Vec2::new(x, y)
+            } else {
+                let n = maths::sqrt(n2);
+                Vec2::new(x / n, y / n)
+            };
+        }
+    }
+
+    /// Give the scale a direction with no scale: slot 3. Only kind 2 changes: λ1 = λ2 = 1.0 and e = `e`
+    /// (0xb1ba20). Kind 0 is replaced in [`Transform2d::set_directed_identity`].
+    pub fn set_directed_identity(&mut self, direction: Vec2) {
+        if let Self::Orth { lambda1, lambda2, e } = self {
+            *lambda1 = 1.0;
+            *lambda2 = 1.0;
+            *e = direction;
+        }
+    }
+
+    /// Apply `other` after this scale: slot 9 (`then_scale`).
+    ///
+    /// Kind 0 does nothing (0x266900). Kind 1 gives `λ = λ_other · λ` (0xb1b990). Kind 2 multiplies the two
+    /// factors, and copies the eigenvector of `other` when the two eigenvectors differ (0xb15f50).
+    pub fn then_scale(&mut self, other: &Self) {
+        match self {
+            Self::Identity => {}
+            Self::Iso(lambda) => *lambda = other.iso_scale() * *lambda,
+            Self::Orth { lambda1, lambda2, e } => orth_then_scale(lambda1, lambda2, e, other),
+        }
+    }
+}
+
+/// `DCM2_orth_scale_transform_2d::then_scale` (0xb15f50) with the devirtualized tests of the original.
+fn orth_then_scale(lambda1: &mut f64, lambda2: &mut f64, e: &mut Vec2, other: &Scale) {
+    let tol = EIGEN_TOLERANCE;
+    let other_kind = other.kind();
+    let eigenvectors_match = |e: Vec2| (e - other.e1()).length_squared() <= tol;
+    let simple =
+        (*lambda1 - *lambda2).abs() < tol || other_kind <= 1 || other.is_isotropic_to(tol) || eigenvectors_match(*e);
+    if !simple {
+        // The original computes the angles of the two eigenvectors here, and does not use them.
+        if other_kind != 0 {
+            *lambda1 = other.lambda1() * *lambda1;
+            *lambda2 = other.lambda2() * *lambda2;
+        }
+        return;
+    }
+    let new_lambda2 = if other_kind != 0 {
+        *lambda1 = other.lambda1() * *lambda1;
+        other.lambda2() * *lambda2
+    } else {
+        1.0 * *lambda2
+    };
+    *lambda2 = new_lambda2;
+    if tol <= (*lambda1 - new_lambda2).abs() || other_kind <= 1 {
+        return;
+    }
+    if !other.is_isotropic_to(tol) && !eigenvectors_match(*e) {
+        *e = other.e1();
+    }
+}
+
+/// The internal transform: `DCM2_transform_2d` (56 bytes).
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Transform2d {
+    /// Offset 1 (+0): for example a radius change
+    pub offset_1: f64,
+    /// Offset 2 (+8): for example the change of the minor radius of an ellipse
+    pub offset_2: f64,
+    /// The scale (+16)
+    pub scale: Scale,
+    /// c (+24)
+    pub c: f64,
+    /// s (+32)
+    pub s: f64,
+    /// tx (+40)
+    pub tx: f64,
+    /// ty (+48)
+    pub ty: f64,
+}
+
+impl Default for Transform2d {
+    fn default() -> Self {
+        Self::IDENTITY
+    }
+}
+
+/// The flags of [`Transform2d::output`].
+pub mod output_bits {
+    /// The motion is not rigid-identity: a rotation or a translation
+    pub const MOTION: i32 = 1;
+    /// Offset 1 is not zero
+    pub const OFFSET_1: i32 = 2;
+    /// Offset 2 is not zero
+    pub const OFFSET_2: i32 = 4;
+    /// The scale is not the identity
+    pub const SCALE: i32 = 8;
+}
+
+impl Transform2d {
+    /// The identity: c = 1, s = 0, no translation, no offsets, the identity scale.
+    pub const IDENTITY: Self = Self {
+        offset_1: 0.0,
+        offset_2: 0.0,
+        scale: Scale::Identity,
+        c: 1.0,
+        s: 0.0,
+        tx: 0.0,
+        ty: 0.0,
+    };
+
+    /// Return the translation.
+    #[must_use]
+    pub const fn translation(&self) -> Vec2 {
+        Vec2 { x: self.tx, y: self.ty }
+    }
+
+    /// Apply the transform to a point with a tolerance for the scale: `apply(DCM2_vec_2d *, const double &)`
+    /// (0xb18cd0) and `apply(double &, double &, const double &)` (0xb192d0).
+    ///
+    /// A kind-2 scale applies before the rotation, and a kind-1 scale after it. Each applies only if it is
+    /// not the identity to `tol`.
+    #[must_use]
+    pub fn apply_with_tolerance(&self, p: Vec2, tol: f64) -> Vec2 {
+        let (mut x, mut y) = (p.x, p.y);
+        if self.scale.kind() == 2 && !self.scale.is_identity(tol) {
+            (x, y) = self.scale.apply(x, y);
+        }
+        let mut x1 = (self.c * x) + (self.s * y);
+        let mut y1 = (self.c * y) - (self.s * x);
+        if self.scale.kind() == 1 && !self.scale.is_identity(tol) {
+            (x1, y1) = self.scale.apply(x1, y1);
+        }
+        Vec2::new(x1 + self.tx, y1 + self.ty)
+    }
+
+    /// Apply the transform to a point with no tolerance: `apply(DCM2_vec_2d *)` (0xb18e00).
+    ///
+    /// For kind 2, the scale applies first. For the other kinds, the rotation applies first, then the scale
+    /// always (also a scale near 1), then the translation. The rotation sums give the same bits as
+    /// [`Self::apply_with_tolerance`].
+    #[must_use]
+    pub fn apply(&self, p: Vec2) -> Vec2 {
+        let (x1, y1) = if self.scale.kind() == 2 {
+            let (x, y) = self.scale.apply(p.x, p.y);
+            ((self.c * x) + (self.s * y), (self.c * y) - (self.s * x))
+        } else {
+            // The original uses packed instructions: (s·y) + (c·x) and (c·y) + (−(s·x)).
+            let x1 = (self.s * p.y) + (self.c * p.x);
+            let y1 = (self.c * p.y) + (-(self.s * p.x));
+            self.scale.apply(x1, y1)
+        };
+        Vec2::new(x1 + self.tx, y1 + self.ty)
+    }
+
+    /// Set the identity: `set_identity` (0xb17d40). The scale keeps its kind (slot 2).
+    pub fn set_identity(&mut self) {
+        self.c = 1.0;
+        self.s = 0.0;
+        self.offset_1 = 0.0;
+        self.offset_2 = 0.0;
+        self.tx = 0.0;
+        self.ty = 0.0;
+        self.scale.set_identity();
+    }
+
+    /// Set a pure translation: `set_translation` (0xb17e00).
+    pub fn set_translation(&mut self, v: Vec2) {
+        self.c = 1.0;
+        self.s = 0.0;
+        self.tx = v.x;
+        self.ty = v.y;
+        self.offset_1 = 0.0;
+        self.offset_2 = 0.0;
+        self.scale.set_identity();
+    }
+
+    /// Add a translation after the transform: `then_translate` (0xb18630).
+    pub fn then_translate(&mut self, v: Vec2) {
+        self.tx = v.x + self.tx;
+        self.ty = v.y + self.ty;
+    }
+
+    /// Set a pure rotation by the angle `a`: `set_rotation` (0xb17ff0), with C `sincos`.
+    pub fn set_rotation(&mut self, a: f64) {
+        let (s, c) = maths::sincos(a);
+        self.c = c;
+        self.s = s;
+        self.tx = 0.0;
+        self.ty = 0.0;
+        self.offset_1 = 0.0;
+        self.offset_2 = 0.0;
+        self.scale.set_identity();
+    }
+
+    /// Set the identity with a scale direction: `set_directed_identity` (0xb17d70).
+    ///
+    /// A kind-0 scale becomes a new kind-2 scale with λ1 = λ2 = 1.0 and the eigenvector `e`. Thus `apply` then
+    /// scales before the rotation.
+    pub fn set_directed_identity(&mut self, e: Vec2) {
+        self.c = 1.0;
+        self.s = 0.0;
+        self.offset_1 = 0.0;
+        self.offset_2 = 0.0;
+        self.tx = 0.0;
+        self.ty = 0.0;
+        if self.scale.kind() == 0 {
+            self.scale = Scale::Orth {
+                lambda1: 1.0,
+                lambda2: 1.0,
+                e,
+            };
+        } else {
+            self.scale.set_directed_identity(e);
+        }
+    }
+
+    /// Turn the transform around the centre `p` after it: `then_rotate(P, u, v)` (0xb18430).
+    ///
+    /// `u` is the sine part and `v` the cosine part. Their length need not be 1. The offsets and the scale do
+    /// not change. A zero length gives NaN values, as in the original.
+    pub fn then_rotate(&mut self, p: Vec2, u: f64, v: f64) {
+        let n = maths::sqrt((v * v) + (u * u));
+        let cb = v / n;
+        let sa = u / n;
+        let kx = ((1.0 - cb) * p.x) - (sa * p.y);
+        let ky = ((1.0 - cb) * p.y) + (sa * p.x);
+        let tx = ((self.ty * sa) + (self.tx * cb)) + kx;
+        let ty = ((self.ty * cb) - (self.tx * sa)) + ky;
+        let c = (self.c * cb) - (sa * self.s);
+        let s = (self.s * cb) + (self.c * sa);
+        self.tx = tx;
+        self.ty = ty;
+        self.c = c;
+        self.s = s;
+    }
+
+    /// Turn the transform around `p` after it, through the general composition:
+    /// `then_rotate(P, u, v, tol, t2, t3)` (0xb199c0).
+    ///
+    /// The rotation R gets the formulas of [`Self::then_rotate`] only if `tol·tol <= v·v + u·u`. Otherwise R
+    /// stays the identity. Then `self = R ∘ self` with [`Self::compose`]. This path can give other bits than
+    /// [`Self::then_rotate`] for the same rotation.
+    pub fn then_rotate_composed(&mut self, p: Vec2, u: f64, v: f64, tol: f64, tol_a: f64, tol_e: f64) {
+        let mut r = Self::IDENTITY;
+        if tol * tol <= (v * v) + (u * u) {
+            r.then_rotate(p, u, v);
+        }
+        r.compose_onto(self, tol_a, tol_e, false);
+    }
+
+    /// Turn the transform by the angle `a` around the origin after it: `then_rotate(a, tol, t2, t3)` (0xb19bc0).
+    pub fn then_rotate_angle(&mut self, a: f64, tol: f64, tol_a: f64, tol_e: f64) {
+        let (s, c) = maths::sincos(a);
+        self.then_rotate_composed(Vec2::ZERO, s, c, tol, tol_a, tol_e);
+    }
+
+    /// Replace `b` with `self ∘ b` (b first, then self): `DCM2_transform_2d::apply(B, tolA, tolE, renorm)`
+    /// (0xb194e0).
+    ///
+    /// 1. The translation of `b` goes through `self` with the tolerance `tol_e`.
+    /// 2. The scales combine (kind-2 scales turn their eigenvectors into the frame of `b` and back).
+    /// 3. The rotations multiply, and (c, s) is normalised by the rules of the original.
+    /// 4. The offsets: unless `self` has an anisotropic scale, `b`'s offsets are scaled by `self`'s
+    ///    isotropic factor, and `self`'s offsets add.
+    pub fn compose_onto(&self, b: &mut Self, tol_a: f64, tol_e: f64, renorm: bool) {
+        let t = self.apply_with_tolerance(b.translation(), tol_e);
+        b.tx = t.x;
+        b.ty = t.y;
+        let a_kind = self.scale.kind();
+        if a_kind != 0 {
+            match (b.scale.kind(), a_kind) {
+                (2, _) => {
+                    b.scale.rotate(b.c, b.s);
+                    b.scale.then_scale(&self.scale);
+                    b.scale.rotate(b.c, -b.s);
+                }
+                (_, 2) => {
+                    b.scale = self.scale;
+                    b.scale.rotate(b.c, -b.s);
+                }
+                (0, _) => b.scale = Scale::Iso(self.scale.iso_scale()),
+                _ => b.scale.then_scale(&self.scale),
+            }
+        }
+        // The original uses packed instructions: (−sA)·sB + cB·cA and cA·sB + cB·sA.
+        let mut c = ((-self.s) * b.s) + (b.c * self.c);
+        let mut s = (self.c * b.s) + (b.c * self.s);
+        let normalise_by_length = |c: &mut f64, s: &mut f64| {
+            let n = maths::sqrt((*c * *c) + (*s * *s));
+            if n > tol_e && (n - 1.0).abs() > tol_e {
+                *c /= n;
+                *s /= n;
+            }
+        };
+        if a_kind <= 1 || self.scale.is_isotropic() {
+            if c.abs() > tol_a + 1.0 {
+                let q = ((s * s) / (c * c)) + 1.0;
+                let d = c.abs() * maths::sqrt(q);
+                c /= d;
+                s /= d;
+            } else if renorm {
+                normalise_by_length(&mut c, &mut s);
+            }
+        } else {
+            normalise_by_length(&mut c, &mut s);
+        }
+        b.c = c;
+        b.s = s;
+        if a_kind > 1 && !self.scale.is_isotropic() {
+            return;
+        }
+        if a_kind != 0 {
+            let lambda = self.scale.iso_scale();
+            b.offset_1 = lambda * b.offset_1;
+            b.offset_2 = lambda * b.offset_2;
+        }
+        b.offset_1 += self.offset_1;
+        b.offset_2 += self.offset_2;
+    }
+
+    /// Return the inverse: `inverse(const double &tol)` (0xb17120).
+    ///
+    /// A scale that is not invertible to `tol` gives the identity. Kind 0 gives `(c, −s)`, the turned negative
+    /// translation, and negative offsets.
+    ///
+    /// # Panics
+    ///
+    /// For a kind-2 scale. Its inverse comes with the bi-scalable sets (TODO: task B.5, `make_inverse_scaling`
+    /// of kind 2 at 0xb17120).
+    #[must_use]
+    pub fn inverse(&self, tol: f64) -> Self {
+        if !self.scale.is_invertible(tol) {
+            return Self::IDENTITY;
+        }
+        let (c, s) = (self.c, self.s);
+        let tx = ((-self.tx) * c) + (s * self.ty);
+        let ty = (s * (-self.tx)) - (self.ty * c);
+        match self.scale {
+            Scale::Identity => Self {
+                offset_1: -self.offset_1,
+                offset_2: -self.offset_2,
+                scale: Scale::Identity,
+                c,
+                s: -s,
+                tx,
+                ty,
+            },
+            Scale::Iso(lambda) if !self.scale.is_identity(tol) => {
+                let inverse = Scale::Iso(1.0 / lambda);
+                let (tx, ty) = inverse.apply(tx, ty);
+                Self {
+                    offset_1: -self.offset_1 * (1.0 / lambda),
+                    offset_2: -self.offset_2 * (1.0 / lambda),
+                    scale: inverse,
+                    c,
+                    s: -s,
+                    tx,
+                    ty,
+                }
+            }
+            Scale::Iso(_) => {
+                // A kind-1 scale that is the identity to `tol` takes the kind-0 formulas. Interpretation: the
+                // scale becomes the identity, as in the kind-0 branch. The end of this branch is not read.
+                Self {
+                    offset_1: -self.offset_1,
+                    offset_2: -self.offset_2,
+                    scale: Scale::Identity,
+                    c,
+                    s: -s,
+                    tx,
+                    ty,
+                }
+            }
+            Scale::Orth { .. } => panic!("the inverse of an anisotropic scale is not ported yet (task B.5)"),
+        }
+    }
+
+    /// Set the average of two transforms: `set_average(T1, T2, tolL, a4, tolR, tolT)` (0xb180b0).
+    ///
+    /// A transform near the identity (`tol_r > |s|`, `tol_r > |c − 1|`, `tol_t² > tx² + ty²`, and its scale the
+    /// identity to `tol_r`) gives the other transform. Otherwise (c, s) and the translation are the means, (c, s)
+    /// is normalised (a length up to `tol_l` gives the quarter turn `(s1, −c1)`), and the offsets are zero.
+    ///
+    /// # Panics
+    ///
+    /// If a scale has kind 2. The average of anisotropic scales comes with the bi-scalable sets (TODO: task
+    /// B.5, `DCM2_orth_scale_transform_2d::set_average` at 0xb15a70).
+    pub fn set_average(&mut self, t1: &Self, t2: &Self, tol_l: f64, tol_r: f64, tol_t: f64) {
+        let near_identity = |t: &Self| {
+            tol_r > t.s.abs()
+                && tol_r > (t.c - 1.0).abs()
+                && tol_t * tol_t > (t.tx * t.tx) + (t.ty * t.ty)
+                && (t.scale.kind() == 0 || t.scale.is_identity(tol_r))
+        };
+        if near_identity(t1) {
+            self.copy_from(t2);
+            return;
+        }
+        if near_identity(t2) {
+            self.copy_from(t1);
+            return;
+        }
+        let mut c = (t2.c + t1.c) * 0.5;
+        let mut s = (t2.s + t1.s) * 0.5;
+        let n = maths::sqrt((c * c) + (s * s));
+        if n <= tol_l {
+            c = t1.s;
+            s = -t1.c;
+        } else {
+            c /= n;
+            s /= n;
+        }
+        self.c = c;
+        self.s = s;
+        self.tx = (t2.tx + t1.tx) * 0.5;
+        self.ty = (t2.ty + t1.ty) * 0.5;
+        self.offset_1 = 0.0;
+        self.offset_2 = 0.0;
+        assert!(
+            t1.scale.kind() != 2 && t2.scale.kind() != 2 && self.scale.kind() != 2,
+            "the average of anisotropic scales is not ported yet (task B.5)"
+        );
+        let more_general = if t1.scale.kind() != 0 || t2.scale.kind() != 0 {
+            1
+        } else {
+            0
+        };
+        if self.scale.kind() == 0 && more_general == 1 {
+            self.scale = Scale::Iso(1.0);
+        }
+        if let Scale::Iso(lambda) = &mut self.scale {
+            // `DCM2_iso_scale_transform_2d::set_average` (0xb15980): (λ2 + λ1) · 0.5, with 1.0 for kind 0.
+            *lambda = (t2.scale.iso_scale() + t1.scale.iso_scale()) * 0.5;
+        }
+    }
+
+    /// Copy all values of `src`, as the original copies a transform.
+    ///
+    /// A kind-0 scale object is replaced with a copy of the scale of `src` (`make_scaling`). Another object keeps
+    /// its kind and copies with its slot 4 (`set_transform`): kind 1 takes 1.0 from kind 0, λ from kind 1, and
+    /// λ1 from an isotropic kind 2. It keeps its λ for an anisotropic kind 2 (0xb15740).
+    ///
+    /// # Panics
+    ///
+    /// If `self` has a kind-2 scale (TODO: task B.5, `DCM2_orth_scale_transform_2d::set_transform` at 0xb153e0).
+    pub fn copy_from(&mut self, src: &Self) {
+        let scale = match self.scale {
+            Scale::Identity => src.scale,
+            Scale::Iso(lambda) => Scale::Iso(match src.scale {
+                Scale::Identity => 1.0,
+                Scale::Iso(l) => l,
+                Scale::Orth { lambda1, lambda2, .. } if lambda1 == lambda2 => lambda1,
+                Scale::Orth { .. } => lambda,
+            }),
+            Scale::Orth { .. } => panic!("the copy into an anisotropic scale is not ported yet (task B.5)"),
+        };
+        *self = *src;
+        self.scale = scale;
+    }
+
+    /// Write the rigid part as the 3×3 matrix of the C interface and give the flags: `output(m, _, _, tolR,
+    /// tolL, o1, o2, l1, l2)` (0xb16d80).
+    ///
+    /// The result is the matrix, the flags of [`output_bits`], the offsets, and the two scale factors. An offset
+    /// counts as zero when `0.2·tolL > |o|`. The motion bit clears when the transform is the identity to
+    /// `tol_r` and `tol_l`.
+    #[must_use]
+    pub fn output(&self, tol_r: f64, tol_l: f64) -> ([[f64; 3]; 3], i32, f64, f64, f64, f64) {
+        let m = [[self.c, self.s, self.tx], [-self.s, self.c, self.ty], [0.0, 0.0, 1.0]];
+        let mut flags = output_bits::MOTION | output_bits::OFFSET_1 | output_bits::OFFSET_2 | output_bits::SCALE;
+        if self.am_i_offset_and_scale_only(tol_r, tol_l) {
+            flags &= !output_bits::MOTION;
+        }
+        if 0.2 * tol_l > self.offset_1.abs() {
+            flags &= !output_bits::OFFSET_1;
+        }
+        if 0.2 * tol_l > self.offset_2.abs() {
+            flags &= !output_bits::OFFSET_2;
+        }
+        let (l1, l2) = (self.scale.lambda1(), self.scale.lambda2());
+        if self.scale.kind() == 0 || self.scale.is_identity(tol_r) {
+            flags &= !output_bits::SCALE;
+        }
+        (m, flags, self.offset_1, self.offset_2, l1, l2)
+    }
+
+    /// Read a 3×3 matrix of the C interface: `set_transform(m, tolO, tolN, o1, o2, scale)` (0xb17670).
+    ///
+    /// Return `true` if the matrix is rigid to `tol_o`. The values are stored also when the test fails. (c, s) is
+    /// divided by its length if the length is more than `tol_n` and not 1 to `tol_n`. Row 2 is not read.
+    pub fn set_transform(&mut self, m: &[[f64; 3]; 3], tol_o: f64, tol_n: f64) -> bool {
+        let (mut c, mut s) = (m[0][0], m[0][1]);
+        let rigid = (m[1][1] - c).abs() <= tol_o && (m[1][0] + s).abs() <= tol_o;
+        let n = maths::sqrt((c * c) + (s * s));
+        if n > tol_n && (n - 1.0).abs() > tol_n {
+            c /= n;
+            s /= n;
+        }
+        self.c = c;
+        self.s = s;
+        self.tx = m[0][2];
+        self.ty = m[1][2];
+        rigid
+    }
+
+    /// Copy a `D3U_trans2`: `make_equal_to` (0xb1b0f0).
+    ///
+    /// A kind-0 scale becomes kind 1 only if the scale of `t` is not exactly 1.0.
+    pub fn make_equal_to(&mut self, t: &Trans2) {
+        self.offset_1 = t.offset_1;
+        self.offset_2 = t.offset_2;
+        let lambda = t.scale;
+        match &mut self.scale {
+            Scale::Identity => {
+                if lambda != 1.0 {
+                    self.scale = Scale::Iso(lambda);
+                }
+            }
+            Scale::Iso(l) => *l = lambda,
+            Scale::Orth { lambda1, lambda2, .. } if *lambda1 == *lambda2 => {
+                *lambda1 = lambda;
+                *lambda2 = lambda;
+            }
+            Scale::Orth { .. } => {}
+        }
+        self.c = t.c;
+        self.s = t.s;
+        self.tx = t.translation.x;
+        self.ty = t.translation.y;
+    }
+
+    /// Return `true` if the transform changes nothing but its offsets: `am_i_offset_and_scale_only` (0xb1a580).
+    ///
+    /// All tests are strict. Despite the name, a scale that is not the identity to `tol_r` gives `false`.
+    #[must_use]
+    pub fn am_i_offset_and_scale_only(&self, tol_r: f64, tol_l: f64) -> bool {
+        tol_r > self.s.abs()
+            && tol_r > (self.c - 1.0).abs()
+            && tol_l * tol_l > (self.tx * self.tx) + (self.ty * self.ty)
+            && (self.scale.kind() == 0 || self.scale.is_identity(tol_r))
+    }
+
+    /// Return `true` if offset 1 is zero to the tolerance: `am_i_zero_offset_1` (0xb1a140): `0.2·tolL > |o1|`.
+    #[must_use]
+    pub fn am_i_zero_offset_1(&self, tol_l: f64) -> bool {
+        0.2 * tol_l > self.offset_1.abs()
+    }
+
+    /// Return `true` if offset 2 is zero to the tolerance: `am_i_zero_offset_2` (0xb1a160).
+    #[must_use]
+    pub fn am_i_zero_offset_2(&self, tol_l: f64) -> bool {
+        0.2 * tol_l > self.offset_2.abs()
+    }
+
+    /// Return `true` if the rotation is a half turn: `am_i_PI_flip(double tol)` (0xb1a8d0).
+    ///
+    /// If `tol > |s|` and `tol > |c|`, the result is `tol > π`. Otherwise it is `tol > |π − |atan2(s, c)||`.
+    #[must_use]
+    pub fn am_i_pi_flip(&self, tol: f64) -> bool {
+        let pi = core::f64::consts::PI;
+        if tol > self.s.abs() && tol > self.c.abs() {
+            return tol > pi;
+        }
+        tol > (pi - maths::atan2(self.s, self.c).abs()).abs()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn rigid(c: f64, s: f64, tx: f64, ty: f64) -> Transform2d {
+        Transform2d {
+            c,
+            s,
+            tx,
+            ty,
+            ..Transform2d::IDENTITY
+        }
+    }
+
+    #[test]
+    fn apply_gives_the_test_vector_of_the_notes() {
+        let t = rigid(0.6, 0.8, 1.0, 2.0);
+        let p = t.apply_with_tolerance(Vec2::new(3.0, 4.0), 1.0e-15);
+        assert_eq!(p.x.to_bits(), 0x4018_0000_0000_0000);
+        assert_eq!(p.y.to_bits(), 0x3FFF_FFFF_FFFF_FFFE);
+        assert_eq!(t.apply(Vec2::new(3.0, 4.0)), p);
+    }
+
+    #[test]
+    fn then_rotate_gives_the_test_vector_of_the_notes() {
+        let mut t = Transform2d::IDENTITY;
+        t.then_rotate(Vec2::new(1.0, 0.0), 1.0, 0.0);
+        assert_eq!((t.c, t.s, t.tx, t.ty), (0.0, 1.0, 1.0, 1.0));
+        assert_eq!(t.apply(Vec2::new(2.0, 0.0)), Vec2::new(1.0, -1.0));
+    }
+
+    #[test]
+    fn compose_gives_the_test_vector_of_the_notes() {
+        let a = rigid(0.6, 0.8, 1.0, 2.0);
+        let mut b = a;
+        a.compose_onto(&mut b, 1.0e-15, 1.0e-15, false);
+        assert_eq!(b.tx.to_bits(), 0x4009_9999_9999_999A);
+        assert_eq!(b.ty.to_bits(), 0x4003_3333_3333_3333);
+        assert_eq!(b.c.to_bits(), 0xBFD1_EB85_1EB8_51EE);
+        assert_eq!(b.s.to_bits(), 0x3FEE_B851_EB85_1EB8);
+    }
+
+    #[test]
+    fn the_inverse_gives_the_test_vector_of_the_notes() {
+        let t = rigid(0.6, 0.8, 1.0, 2.0).inverse(1.0e-15);
+        assert_eq!((t.tx, t.ty, t.s), (1.0, -2.0, -0.8));
+        assert_eq!(t.c, 0.6);
+    }
+
+    #[test]
+    fn the_average_gives_the_test_vector_of_the_notes() {
+        let t1 = rigid(1.0, 0.0, 2.0, 0.0);
+        let t2 = rigid(0.0, 1.0, 0.0, 2.0);
+        let mut avg = Transform2d::IDENTITY;
+        avg.set_average(&t1, &t2, 1.0e-12, 1.0e-12, 1.0e-12);
+        assert_eq!(avg.c.to_bits(), 0x3FE6_A09E_667F_3BCC);
+        assert_eq!(avg.s.to_bits(), 0x3FE6_A09E_667F_3BCC);
+        assert_eq!((avg.tx, avg.ty, avg.offset_1, avg.offset_2), (1.0, 1.0, 0.0, 0.0));
+        // A transform near the identity gives the other transform.
+        let mut copy = Transform2d::IDENTITY;
+        copy.set_average(&Transform2d::IDENTITY, &t2, 1.0e-12, 1.0e-12, 1.0e-12);
+        assert_eq!(copy, t2);
+    }
+
+    #[test]
+    fn the_scale_kinds_apply_on_different_sides_of_the_rotation() {
+        let mut iso = rigid(0.0, 1.0, 0.0, 0.0);
+        iso.scale = Scale::Iso(2.0);
+        // Rotate (1, 0) to (0, −1), then scale: (0, −2).
+        assert_eq!(
+            iso.apply_with_tolerance(Vec2::new(1.0, 0.0), 1.0e-15),
+            Vec2::new(0.0, -2.0)
+        );
+        let mut orth = rigid(0.0, 1.0, 0.0, 0.0);
+        orth.scale = Scale::Orth {
+            lambda1: 3.0,
+            lambda2: 1.0,
+            e: Vec2::new(1.0, 0.0),
+        };
+        // Scale along x first: (3, 0), then rotate: (0, −3).
+        assert_eq!(
+            orth.apply_with_tolerance(Vec2::new(1.0, 0.0), 1.0e-15),
+            Vec2::new(0.0, -3.0)
+        );
+    }
+
+    #[test]
+    fn a_scale_near_one_applies_only_without_a_tolerance() {
+        let mut t = Transform2d::IDENTITY;
+        t.scale = Scale::Iso(1.0 + 1.0e-14);
+        let p = Vec2::new(3.0, 0.0);
+        assert_eq!(t.apply_with_tolerance(p, 1.0e-12), p);
+        assert_ne!(t.apply(p), p);
+    }
+
+    #[test]
+    fn output_flags() {
+        let t = rigid(1.0, 0.0, 0.0, 0.0);
+        let (m, flags, ..) = t.output(1.0e-15, 1.0e-8);
+        assert_eq!(flags, 0);
+        assert_eq!(m, [[1.0, 0.0, 0.0], [-0.0, 1.0, 0.0], [0.0, 0.0, 1.0]]);
+        let mut moved = rigid(1.0, 0.0, 1.0, 0.0);
+        moved.offset_1 = 1.0e-9;
+        let (_, flags, ..) = moved.output(1.0e-15, 1.0e-8);
+        // 0.2 · 1e-8 = 2e-9 > 1e-9: offset 1 counts as zero.
+        assert_eq!(flags, output_bits::MOTION);
+    }
+
+    #[test]
+    fn set_transform_reports_a_rigid_matrix_and_stores_also_a_bad_one() {
+        let mut t = Transform2d::IDENTITY;
+        assert!(t.set_transform(&[[0.6, 0.8, 5.0], [-0.8, 0.6, 7.0], [0.0, 0.0, 1.0]], 1.0e-12, 1.0e-12));
+        assert_eq!((t.c, t.s, t.tx, t.ty), (0.6, 0.8, 5.0, 7.0));
+        assert!(!t.set_transform(&[[2.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]], 1.0e-12, 1.0e-12));
+        assert_eq!((t.c, t.s), (1.0, 0.0));
+    }
+
+    #[test]
+    fn pi_flip_and_zero_offsets() {
+        assert!(rigid(-1.0, 0.0, 0.0, 0.0).am_i_pi_flip(1.0e-12));
+        assert!(!rigid(1.0, 0.0, 0.0, 0.0).am_i_pi_flip(1.0e-12));
+        let mut t = Transform2d::IDENTITY;
+        t.offset_2 = 1.0e-10;
+        assert!(t.am_i_zero_offset_2(1.0e-8));
+        assert!(!t.am_i_zero_offset_2(1.0e-10));
+    }
+
+    #[test]
+    fn orth_rotate_normalises_only_a_length_other_than_one() {
+        let mut s = Scale::Orth {
+            lambda1: 2.0,
+            lambda2: 1.0,
+            e: Vec2::new(1.0, 0.0),
+        };
+        s.rotate(0.0, 1.0);
+        assert_eq!(s.e1(), Vec2::new(0.0, -1.0));
+    }
+
+    #[test]
+    fn then_scale_multiplies_the_factors() {
+        let mut iso = Scale::Iso(2.0);
+        iso.then_scale(&Scale::Iso(3.0));
+        assert_eq!(iso, Scale::Iso(6.0));
+        let mut orth = Scale::Orth {
+            lambda1: 2.0,
+            lambda2: 1.0,
+            e: Vec2::new(1.0, 0.0),
+        };
+        orth.then_scale(&Scale::Iso(3.0));
+        assert_eq!(
+            orth,
+            Scale::Orth {
+                lambda1: 6.0,
+                lambda2: 3.0,
+                e: Vec2::new(1.0, 0.0)
+            }
+        );
+    }
+}

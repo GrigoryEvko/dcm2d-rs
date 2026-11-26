@@ -24,6 +24,7 @@ pub mod heap;
 pub mod kinds;
 pub mod list;
 pub mod status;
+pub mod transform;
 
 pub use arena::{Arena, Id};
 pub use geometry::GeometryValue;
