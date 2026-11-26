@@ -1087,8 +1087,7 @@ impl<F: Application> System<F> {
         self.set_node_status(g, RESOLVED);
         // `remove_depth` (0x35bf70) acts only on a node with a depth (+448) more than 0: none in the slice.
         self.passify_all_active(g);
-        // `resolve_internal` (slot 173, 0x8fed20): slot 157 of each radius node of +176. The port has no radius
-        // nodes.
+        self.resolve_internal(g);
         for h in self.active_bonds(g) {
             let d = self.bonds[h].d_node;
             if self.d_nodes[d].flags & D_FLAG_2 != 0 {

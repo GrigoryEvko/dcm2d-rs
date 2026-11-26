@@ -938,7 +938,8 @@ impl<F: Application> System<F> {
     /// 3. A fixed or frozen node (+140 ≤ 1) does not move. With "use best code", `restore_graph` runs first.
     /// 4. The test of two parallel lines needs `position_only_partner` (slot 59) of the partner to be this node.
     ///    A node with no split child data (+112) gives null, thus the test does nothing in the slice.
-    /// 5. `apply_internal` (slot 188) gives 2 for a point or a line. Then the `DCM2_computer` loop.
+    /// 5. `apply_internal` (slot 188) gives 2 for a point or a line. A circle takes the value of its radius node
+    ///    (`apply_circle_internal`). Then the `DCM2_computer` loop.
     /// 6. `unacceptable_geometry_solution` (slot 76) needs conic node data. The result is the worse status.
     /// 7. Status only: the result with no write. A failure: the solve statistic 8 (task K.2) and the scaling bonds
     ///    (the counts of the global data +104 thru +112 are 0 in the slice). Then `set_worst_t_status`.
@@ -946,7 +947,7 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For a circle (task G.7), an ellipse (task B.3), and for the incremental marks.
+    /// For the open paths of a circle (task G.7), an ellipse (task B.3), and for the incremental marks.
     pub fn g_node_compute(&mut self, g: Id<GNode>, args: &ComputeArgs) -> bool {
         if self.s_status(g) != RESOLVED || self.g_nodes[g].root_number == -1 {
             return true;
@@ -958,7 +959,7 @@ impl<F: Application> System<F> {
             return true;
         }
         let s0 = match self.g_nodes[g].geometry.kind {
-            GeometryKind::CIRCLE => not_ported("DCM2_g_node::apply_internal of a circle", 0x8f_d530, "G.7"),
+            GeometryKind::CIRCLE => self.apply_circle_internal(g),
             GeometryKind::ELLIPSE => not_ported("DCM2_g_node::apply_ellipse_internals", 0x8f_d530, "B.3"),
             _ => TStatus::Exact,
         };
@@ -1186,5 +1187,6 @@ impl<F: Application> System<F> {
     }
 }
 
+mod circles;
 #[cfg(test)]
 mod tests;

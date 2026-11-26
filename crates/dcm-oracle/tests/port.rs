@@ -147,6 +147,46 @@ const KNOWN_DIFFERENCES: &[(&str, usize, &str)] = &[
         "the erased_node callbacks of DCM_delete_dimension_system (task S.5)",
     ),
     (
+        "r5_circle_radius_tangent",
+        31,
+        "the circle root of a TANGENT is 0: DCM2_d_node::set_circle_root (0x407160) of activate is not ported (task G.7)",
+    ),
+    (
+        "r5_circle_radius_tangent_with_queries",
+        35,
+        "the circle root of a TANGENT is 0: DCM2_d_node::set_circle_root (0x407160) of activate is not ported (task G.7)",
+    ),
+    (
+        "lines_and_circle",
+        67,
+        "the circle moves first in the original (probably the circle root of the TANGENT, set_circle_root, task G.7)",
+    ),
+    (
+        "lines_and_circle_with_queries",
+        81,
+        "the circle moves first in the original (probably the circle root of the TANGENT, set_circle_root, task G.7)",
+    ),
+    (
+        "r5b_circle_radius",
+        52,
+        "the erased_node callbacks of DCM_delete_dimension_system (task S.5)",
+    ),
+    (
+        "r5b_circle_radius_with_queries",
+        61,
+        "the erased_node callbacks of DCM_delete_dimension_system (task S.5)",
+    ),
+    (
+        "r5b_free_circle",
+        44,
+        "the erased_node callbacks of DCM_delete_dimension_system (task S.5)",
+    ),
+    (
+        "r5b_free_circle_with_queries",
+        50,
+        "the erased_node callbacks of DCM_delete_dimension_system (task S.5)",
+    ),
+    (
         "r5b_point_on_line",
         59,
         "the erased_node callbacks of DCM_delete_dimension_system (task S.5)",

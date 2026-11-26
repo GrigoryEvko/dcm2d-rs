@@ -572,6 +572,13 @@ impl<F: Application> System<F> {
         for d in nodes_of(&self.d_nodes, &self.d_lists, dimensions) {
             self.d_inter_eq_current(d);
         }
+        // `DCM2_r_node_list::inter_eq_current` on the radius list (+160, the decompiled line 70): +220 = +216.
+        if let Some(radii) = self.partitions[p].radii {
+            for r in nodes_of(&self.r_nodes, &self.r_lists, radii) {
+                let node = &mut self.r_nodes[r];
+                node.previous_status[0] = node.status;
+            }
+        }
         let state = self.globals.apply_state;
         self.globals.apply_state = ApplyState(0);
         for list in [resolved, unknown, unresolved] {
@@ -605,7 +612,7 @@ impl<F: Application> System<F> {
     ///    again. The e lists (+184, +200) are empty.
     /// 3. [`Self::process_g_node_statuses`]. `set_ic_node_statuses` on the unresolved and the resolved list: the slice
     ///    has no ic node.
-    /// 4. The r lists (+160, +152): the port has no r nodes in this module (the r node task).
+    /// 4. The r lists (+160, +152): `set_list_output_statuses_r`.
     /// 5. `correct_pruned_output_status` on each d node: `compute_pruned_output_status` needs two passive bonds.
     ///
     /// # Panics
@@ -630,7 +637,23 @@ impl<F: Application> System<F> {
         self.set_list_output_statuses_d(p);
         self.set_list_output_statuses_d(p);
         self.process_g_node_statuses(p);
+        self.set_list_output_statuses_r(p);
         false
+    }
+
+    /// Step 4 of `process_statuses` (task G.7): each r node of the radius list (+160), from the head, gets slot 43
+    /// (`DCM2_v_node::set_output_status`, 0xb854d0) with `dcm_status()` (0xb86180). The system radius list (+152) is
+    /// empty in the slice. O(n).
+    fn set_list_output_statuses_r(&mut self, p: Id<Partition>) {
+        let Some(radii) = self.partitions[p].radii else {
+            return;
+        };
+        let k = super::edit::status_slot(self.globals.apply_state.0);
+        for r in nodes_of(&self.r_nodes, &self.r_lists, radii) {
+            let node = &mut self.r_nodes[r];
+            let s = crate::model::status::d_node_status_of(node.s_status[k]);
+            node.status = worse_d_node_status(node.status, s);
+        }
     }
 
     /// `DCM2_idimension_system::set_failing_statuses_post_evaluate()` (0x638890) for the slice. The result is `true`.

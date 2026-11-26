@@ -6,6 +6,7 @@ use super::{RESOLVED, is_circle};
 use crate::model::arena::Id;
 use crate::model::kinds::GeometryKind;
 use crate::model::list::NodeList;
+use crate::system::edit::status_slot;
 use crate::system::nodes::GNode;
 use crate::system::{Partition, System};
 
@@ -19,6 +20,26 @@ const D_IDENTITY: u32 = 1;
 const STATUS_1: i32 = 1;
 
 impl<F: Application> System<F> {
+    /// `DCM2_g_node::resolve_internal()` (slot 173, 0x8fed20): `DCM2_r_node::resolve` (slot 157, 0x942ae0) of the r
+    /// node of each of the first (active count, read again after each node) radius bonds of +176, from the head.
+    /// That function writes the status 11 into the slot of the apply-transforms state (`DCM2_s_node::set_status`).
+    /// The r node of the slice has no variable (+128), thus no `DCM2_ap_node::passify`. O(n) in the radius bonds.
+    pub(super) fn resolve_internal(&mut self, g: Id<GNode>) {
+        let Some(list) = self.g_nodes[g].radius_bonds else {
+            return;
+        };
+        let k = status_slot(self.globals.apply_state.0);
+        let mut h = self.radius_bond_lists[list].head();
+        let mut i = 0;
+        while i < self.g_nodes[g].radius_bond_counts.0[0] {
+            let Some(cur) = h else { break };
+            let r = self.radius_bonds[cur].r_node;
+            self.r_nodes[r].s_status[k] = RESOLVED;
+            h = self.radius_bonds[cur].links.next();
+            i += 1;
+        }
+    }
+
     /// The circle branch of `DCM2_g_node_data::move_supports` (0x90e85e thru 0x90e8d0, notes section 115.8). The
     /// caller moved the partner `c` to U. O(n) in the nodes that `unresolved_concentric_point` walks.
     ///
