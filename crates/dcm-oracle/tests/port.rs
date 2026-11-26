@@ -75,9 +75,12 @@ fn check(file: &str, queries: bool) {
     }
 }
 
-/// Make one test for a scenario and one for its variant with the query callbacks.
+/// Make one test for a scenario and one for its variant with the query callbacks, and the list `TESTED` of the
+/// scenario names.
 macro_rules! port_tests {
     ($($file:ident),* $(,)?) => {
+        /// The scenario names that have a test, in the order of the macro call.
+        const TESTED: &[&str] = &[$(stringify!($file)),*];
         mod plain {
             $(
                 /// The scenario file on the port agrees with its record, up to the first step that the port cannot do.
@@ -111,6 +114,11 @@ port_tests!(
     o4_rectangle,
     o4_tangent_circles,
     o4_twelve_geometries,
+    r5c_components_and_free,
+    r5c_merge_after_solve,
+    r5c_release_fixed,
+    r5c_shared_fixed,
+    r5c_size_limit,
     two_points,
 );
 
@@ -150,18 +158,7 @@ fn each_scenario_file_has_a_test() {
         .filter_map(|path| path.file_stem().map(|stem| stem.to_string_lossy().into_owned()))
         .collect();
     files.sort();
-    let tested = [
-        "comsol_drag",
-        "lines_and_circle",
-        "o4_angle_lines",
-        "o4_circle_circle_distance",
-        "o4_concentric_radius",
-        "o4_not_consistent",
-        "o4_point_line_distance",
-        "o4_rectangle",
-        "o4_tangent_circles",
-        "o4_twelve_geometries",
-        "two_points",
-    ];
+    let mut tested = TESTED.to_vec();
+    tested.sort_unstable();
     assert_eq!(files, tested, "add each new scenario file to port_tests");
 }
