@@ -1,0 +1,566 @@
+//! The chain finder of option 10180 (`FCHAIN_SOLVING`): `DCM2_chain_finder::find` (0x64e680) and its helpers.
+//!
+//! A chain is a path of points that DISTANCE constraints connect. Each point inside the path has exactly two
+//! DISTANCE bonds to points, and its other bonds start trees that the resolve can do after the point. The two ends of
+//! a chain are nodes (`is_node`, 0x636db0): a fixed point, a point with a resolving bias of 2, a point with
+//! the mask 0x20 of +488, or a point with one DISTANCE bond to a point or with three or more. `find` makes a
+//! `DCM2_chain_g_node` (type 22, `CHAIN`) for each open chain of four points or more. It sends each closed chain of
+//! five points or more to `split_closed_chain` (0x64db00).
+//!
+//! The port stops at these two cases (task K.6b): the chain g node needs its resolve (0x2d9940), which makes a
+//! DISTANCE d node between the ends and a `DCM2_variable_g_node`, and its compute (0x2d7810).
+//!
+//! The original keeps a stack of 128 items on the call stack and moves to the heap when it is full. A stack is a `Vec`
+//! here: the top is the last item. The finder flags (a `DCM2_flag` on the g nodes and a `DCM2_auto_reset_flag` on
+//! the bonds) are sets that live for one call of `find`.
+
+use std::collections::HashSet;
+
+use dcm_frustum::app::Application;
+
+use super::nodes::{Bond, DNode, FixedState, GNode};
+use super::{Partition, System};
+use crate::model::arena::Id;
+use crate::model::kinds::{ConstraintKind, GeometryKind};
+
+/// The bit of +296 of a d node for a bond between two identical classes (`set_identity`).
+const D_IDENTITY: u32 = 1;
+/// The mask of +488 that makes a point a node of the chains.
+const CHAIN_NODE_MASK: u32 = 0x20;
+/// The resolvable code (slot 165) of a node that its active bonds fully define.
+const RESOLVABLE: i32 = 4;
+/// The depth at which `resolvable_tree_rec` stops with `false`.
+const TREE_DEPTH_LIMIT: i32 = 5;
+
+/// A chain that `find` must make or divide. The port stops at the first one (task K.6b).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FoundChain {
+    /// `true` for a closed chain: the first and the last g node have the same identity class (+144). `find` sends a
+    /// closed chain of five g nodes or more to `split_closed_chain` (0x64db00).
+    pub closed: bool,
+    /// The d nodes in the order of the chain: the d node stack of `find`, from its bottom
+    pub d_nodes: Vec<Id<DNode>>,
+    /// The g nodes in the order of the chain: the g node stack of `find`, from its bottom. The first is the node
+    /// where the walk starts.
+    pub g_nodes: Vec<Id<GNode>>,
+}
+
+/// The two flags of one call of `find`.
+#[derive(Debug, Default)]
+struct FinderFlags {
+    /// The `DCM2_flag` on the g nodes (the local object at rsp+0x50 of `find`): the points of a walk, with their
+    /// identicals
+    nodes: HashSet<Id<GNode>>,
+    /// The `DCM2_auto_reset_flag` on the bonds (finder +24): the bonds that do not start a resolvable tree
+    bonds: HashSet<Id<Bond>>,
+}
+
+impl<F: Application> System<F> {
+    /// `DCM2_chain_finder::find()` (0x64e680) on `unknown_list` and the chain list (+240) of a partition. The result
+    /// is the first chain that the original makes or divides, or `None` if there is no such chain. O(n·b) in the
+    /// nodes and the bonds, plus the trees of `resolvable_tree` (0x636bb0).
+    ///
+    /// For each point of `unknown_list` from the head that has no flag and that is a node: the point gets the flag
+    /// with its identicals. Then each bond of the node stack starts a walk (`find_chain`, 0x637440). A walk of three
+    /// g nodes or less makes nothing. A closed walk of four g nodes makes nothing.
+    ///
+    /// The steps after the loop do nothing in the port: the flags go away, and the chain list is empty.
+    ///
+    /// The slice has no set: `DCM2_g_node::my_set(g, 0)` is null, thus the set tests of `is_node` and of
+    /// `resolvable_tree_rec` are not ported.
+    pub fn chain_finder_find(&mut self, p: Id<Partition>) -> Option<FoundChain> {
+        let unknown = self.partitions[p].unknown;
+        let head = self.g_lists[unknown].head()?;
+        let mut flags = FinderFlags::default();
+        let mut g = head;
+        loop {
+            let point = self.g_nodes[g].geometry.kind == GeometryKind::POINT;
+            if point && !flags.nodes.contains(&g) {
+                let mut starts = Vec::new();
+                if self.chain_is_node(g, &mut starts, None, &mut flags) {
+                    self.flag_active_identicals(g, &mut flags.nodes);
+                    while let Some(h) = starts.pop() {
+                        let mut d_nodes = Vec::new();
+                        let mut g_nodes = vec![self.bonds[h].g_node];
+                        self.find_chain(h, &mut d_nodes, &mut g_nodes, &mut flags);
+                        if let Some(chain) = self.found_chain(d_nodes, g_nodes) {
+                            return Some(chain);
+                        }
+                    }
+                }
+            }
+            g = self.g_nodes[g].links.next().expect("a node of a list has a next node");
+            if g == head {
+                return None;
+            }
+        }
+    }
+
+    /// The test of `find` after a walk (decompiled lines 104 to 157): a walk of four g nodes or more is a chain,
+    /// unless it is closed with four g nodes. O(1).
+    fn found_chain(&self, d_nodes: Vec<Id<DNode>>, g_nodes: Vec<Id<GNode>>) -> Option<FoundChain> {
+        if g_nodes.len() <= 3 {
+            return None;
+        }
+        let end = self.g_nodes[g_nodes[g_nodes.len() - 1]].identity_class;
+        let closed = end > 0 && end == self.g_nodes[g_nodes[0]].identity_class;
+        if closed && g_nodes.len() == 4 {
+            return None;
+        }
+        Some(FoundChain {
+            closed,
+            d_nodes,
+            g_nodes,
+        })
+    }
+
+    /// `DCM2_chain_finder::find_chain(h, d_stack, g_stack, flag)` (0x637440): continue a walk through the bond `h`.
+    /// O(n) in the points of the walk.
+    ///
+    /// The node `g` at the other end of `h` must be a point. `is_node` runs first, also for a point with the flag.
+    /// A node ends the walk: the d node of `h` and `g` go on the stacks. A point with no flag goes on the stacks,
+    /// gets the flag with its identicals, and the walk continues through each bond of its stack except the bond back.
+    fn find_chain(
+        &mut self,
+        h: Id<Bond>,
+        d_nodes: &mut Vec<Id<DNode>>,
+        g_nodes: &mut Vec<Id<GNode>>,
+        flags: &mut FinderFlags,
+    ) {
+        let back = self.bonds[h].pair.expect("a bond of a d node has a pair");
+        let g = self.bonds[back].g_node;
+        if self.g_nodes[g].geometry.kind != GeometryKind::POINT {
+            return;
+        }
+        let mut next = Vec::new();
+        if self.chain_is_node(g, &mut next, Some(h), flags) {
+            d_nodes.push(self.bonds[h].d_node);
+            g_nodes.push(g);
+        } else if !flags.nodes.contains(&g) {
+            d_nodes.push(self.bonds[h].d_node);
+            g_nodes.push(g);
+            self.flag_active_identicals(g, &mut flags.nodes);
+            while let Some(b) = next.pop() {
+                if b != back {
+                    self.find_chain(b, d_nodes, g_nodes, flags);
+                }
+            }
+        }
+    }
+
+    /// `DCM2_chain_finder::is_node(g, stack, from)` (0x636db0): `true` if the point `g` is an end of the chains.
+    /// `out` gets the bonds of the chains from `g`, and `from` is the bond of the walk on the node before. O(b) in the
+    /// bonds, plus the trees of [`Self::chain_resolvable_tree`].
+    ///
+    /// 1. A fixed set (`fixed_set`), a resolving bias of 2, or the mask 0x20 of +488 makes a node. `out` gets the
+    ///    active DISTANCE bonds of the identicals, and the result is `true`.
+    /// 2. Else the active DISTANCE bonds to a point go on a stack in the order of the list. With two or less, `out`
+    ///    gets them all. With three or more, `out` does not get a bond to a free leaf: a point with one DISTANCE bond
+    ///    to a point and resolvable trees on its other bonds.
+    /// 3. A bond of the identicals that is not a DISTANCE bond to a point, and that does not start a resolvable
+    ///    tree, makes a node. Else `out` must have one bond, or three or more.
+    fn chain_is_node(
+        &mut self,
+        g: Id<GNode>,
+        out: &mut Vec<Id<Bond>>,
+        from: Option<Id<Bond>>,
+        flags: &mut FinderFlags,
+    ) -> bool {
+        let node = &self.g_nodes[g];
+        if self.fixed_set_node(g, None).is_some()
+            || self.resolving_bias_kind(g) == 2
+            || node.flags & CHAIN_NODE_MASK != 0
+        {
+            self.store_active_bonds_of_kind(g, ConstraintKind::DISTANCE, None, out);
+            return true;
+        }
+        let mut chain_bonds: Vec<Id<Bond>> = self
+            .active_bonds(g)
+            .into_iter()
+            .filter(|&h| self.is_distance_to_point(h))
+            .collect();
+        if chain_bonds.len() <= 2 {
+            while let Some(h) = chain_bonds.pop() {
+                out.push(h);
+            }
+        } else {
+            while let Some(h) = chain_bonds.pop() {
+                let pair = self.bonds[h].pair.expect("a bond of a d node has a pair");
+                if Some(pair) == from || !self.free_leaf(self.bonds[pair].g_node, flags) {
+                    out.push(h);
+                }
+            }
+        }
+        let mut all = Vec::new();
+        self.store_active_bonds(g, None, &mut all);
+        let mut tree_failed = false;
+        while let Some(h) = all.pop() {
+            if !self.is_distance_to_point(h) {
+                tree_failed |= !self.chain_resolvable_tree(h, flags);
+            }
+        }
+        tree_failed || out.len() > 2 || out.len() == 1
+    }
+
+    /// The leaf test of `is_node` (decompiled lines 191 to 228): `true` if `other` is not fixed, has active bonds,
+    /// has exactly one DISTANCE bond to a point, and each of its other bonds starts a resolvable tree. O(b).
+    ///
+    /// The walk follows the live list from its head, because a tree can move the bonds of `other`. Each tree is
+    /// tested, also after a tree that is not resolvable.
+    fn free_leaf(&mut self, other: Id<GNode>, flags: &mut FinderFlags) -> bool {
+        if self.g_nodes[other].fixed == FixedState::FIXED {
+            return false;
+        }
+        let mut count = self.g_nodes[other].bond_counts.0[0];
+        if count <= 0 {
+            return false;
+        }
+        let mut h = self.bond_lists[self.g_nodes[other].bonds]
+            .head()
+            .expect("a node with active bonds has a bond");
+        let (mut points, mut trees) = (0, true);
+        let mut i = 0;
+        while i < count {
+            if self.d_nodes[self.bonds[h].d_node].kind == ConstraintKind::DISTANCE {
+                points += i32::from(self.g_nodes[self.other_node(h)].geometry.kind == GeometryKind::POINT);
+            } else {
+                trees &= self.chain_resolvable_tree(h, flags);
+                count = self.g_nodes[other].bond_counts.0[0];
+            }
+            i += 1;
+            h = self.bonds[h].links.next().expect("a bond of a list has a next bond");
+        }
+        points == 1 && trees
+    }
+
+    /// Return `true` for a DISTANCE bond (d +236 is 0) to a point (the geometry type of the other end is 0). O(1).
+    fn is_distance_to_point(&self, h: Id<Bond>) -> bool {
+        self.d_nodes[self.bonds[h].d_node].kind == ConstraintKind::DISTANCE
+            && self.g_nodes[self.other_node(h)].geometry.kind == GeometryKind::POINT
+    }
+
+    /// `DCM2_chain_finder::resolvable_tree(h)` (0x636bb0): `true` if the node at the other end of `h`, with the nodes
+    /// after it, can resolve without the node of `h`. A bond with the flag gives `false` at once. O(b⁵) in the
+    /// bonds: the walk stops at the depth 5.
+    ///
+    /// The test makes the bonds of the tree passive, then activates them again in the reverse order. Thus each of
+    /// these bonds goes to the head of its list, and the order of the lists changes. A result of `false` puts the
+    /// flag on `h`.
+    fn chain_resolvable_tree(&mut self, h: Id<Bond>, flags: &mut FinderFlags) -> bool {
+        if flags.bonds.contains(&h) {
+            return false;
+        }
+        let pair = self.bonds[h].pair.expect("a bond of a d node has a pair");
+        let mut passive = Vec::new();
+        let result = self.resolvable_tree_rec(pair, &mut passive, 0, flags);
+        while let Some(b) = passive.pop() {
+            self.activate_bond(b);
+        }
+        if !result {
+            flags.bonds.insert(h);
+        }
+        result
+    }
+
+    /// `DCM2_chain_finder::resolvable_tree_rec(h, stack, depth)` (0x6366e0) on the bond `h` of the node g. O(b⁵).
+    ///
+    /// If g is not resolvable (slot 165 does not give 4), each other active bond of the identicals, from the top of
+    /// the stack of `store_all_active`, must start a resolvable tree, and then g must be resolvable. Then `h` becomes
+    /// passive and goes on `passive`. A result of `false` puts the flag on `h`. The depth 5 and a bond with the flag
+    /// give `false` with no new flag.
+    fn resolvable_tree_rec(
+        &mut self,
+        h: Id<Bond>,
+        passive: &mut Vec<Id<Bond>>,
+        depth: i32,
+        flags: &mut FinderFlags,
+    ) -> bool {
+        if depth == TREE_DEPTH_LIMIT || flags.bonds.contains(&h) {
+            return false;
+        }
+        let g = self.bonds[h].g_node;
+        if self.resolvable_code(g) != RESOLVABLE {
+            let mut bonds = Vec::new();
+            self.store_active_bonds(g, None, &mut bonds);
+            while let Some(b) = bonds.pop() {
+                if b == h {
+                    continue;
+                }
+                let pair = self.bonds[b].pair.expect("a bond of a d node has a pair");
+                if !self.resolvable_tree_rec(pair, passive, depth + 1, flags) {
+                    flags.bonds.insert(h);
+                    return false;
+                }
+            }
+            if self.resolvable_code(g) != RESOLVABLE {
+                flags.bonds.insert(h);
+                return false;
+            }
+        }
+        self.passify_bond(h);
+        passive.push(h);
+        true
+    }
+
+    /// `DCM2_g_node::fixed_set(h, null)` (0x5e6aa0 and 0x5e0780): the node itself if it is fixed (+140 is 0), else
+    /// the first fixed node through the active identity bonds (bit 0 of d +296), except the bond `from`. O(n + b) in
+    /// the identicals.
+    #[must_use]
+    pub fn fixed_set_node(&self, g: Id<GNode>, from: Option<Id<Bond>>) -> Option<Id<GNode>> {
+        if self.g_nodes[g].fixed == FixedState::FIXED {
+            return Some(g);
+        }
+        for h in self.active_bonds(g) {
+            if Some(h) == from || self.d_nodes[self.bonds[h].d_node].flags & D_IDENTITY == 0 {
+                continue;
+            }
+            let pair = self.bonds[h].pair.expect("a bond of a d node has a pair");
+            if let Some(fixed) = self.fixed_set_node(self.bonds[pair].g_node, Some(pair)) {
+                return Some(fixed);
+            }
+        }
+        None
+    }
+
+    /// `DCM2_g_node::store_all_active(type, stack, d)` (0x5ea880): push the active bonds of `g` with the constraint
+    /// type `kind`, in the order of the list. An identity bond (bit 0 of d +296) with an active pair is not pushed:
+    /// the function continues on the other node, without the d node of that bond. A bond to a node of the same
+    /// identity class (+144, more than 0) is not pushed. O(n + b) in the identicals.
+    fn store_active_bonds_of_kind(
+        &self,
+        g: Id<GNode>,
+        kind: ConstraintKind,
+        exclude: Option<Id<DNode>>,
+        out: &mut Vec<Id<Bond>>,
+    ) {
+        let class = self.g_nodes[g].identity_class;
+        for h in self.active_bonds(g) {
+            let d = self.bonds[h].d_node;
+            if Some(d) == exclude {
+                continue;
+            }
+            let pair = self.bonds[h].pair.expect("a bond of a d node has a pair");
+            let other = self.bonds[pair].g_node;
+            if self.d_nodes[d].flags & D_IDENTITY != 0 && !self.bonds[pair].passive {
+                self.store_active_bonds_of_kind(other, kind, Some(d), out);
+            } else if self.d_nodes[d].kind == kind && (class <= 0 || self.g_nodes[other].identity_class != class) {
+                out.push(h);
+            }
+        }
+    }
+
+    /// `DCM2_g_node::store_all_active(stack, d)` (0x5e85d0): push the active bonds of `g` in the order of the list.
+    /// The function continues on the other node of each identity bond (bit 0 of d +296), also with a passive pair,
+    /// without the d node of that bond. A bond to a node of the same identity class (+144, more than 0) is not
+    /// pushed. O(n + b) in the identicals.
+    fn store_active_bonds(&self, g: Id<GNode>, exclude: Option<Id<DNode>>, out: &mut Vec<Id<Bond>>) {
+        let class = self.g_nodes[g].identity_class;
+        for h in self.active_bonds(g) {
+            let d = self.bonds[h].d_node;
+            if Some(d) == exclude {
+                continue;
+            }
+            let other = self.other_node(h);
+            if self.d_nodes[d].flags & D_IDENTITY != 0 {
+                self.store_active_bonds(other, Some(d), out);
+            } else if class <= 0 || self.g_nodes[other].identity_class != class {
+                out.push(h);
+            }
+        }
+    }
+
+    /// `DCM2_g_node::set_flag_on_identicals(flag, null, null, false)` (0x5efc50): flag `g`, and through each active
+    /// identity bond (bit 0 of d +296), each node with no flag in the same way. O(n + b) in the identicals.
+    fn flag_active_identicals(&self, g: Id<GNode>, nodes: &mut HashSet<Id<GNode>>) {
+        nodes.insert(g);
+        for h in self.active_bonds(g) {
+            if self.d_nodes[self.bonds[h].d_node].flags & D_IDENTITY == 0 {
+                continue;
+            }
+            let other = self.other_node(h);
+            if !nodes.contains(&other) {
+                self.flag_active_identicals(other, nodes);
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::HashMap;
+
+    use dcm_types::AppPtr;
+    use dcm_types::enums::DType;
+
+    use super::*;
+    use crate::model::list::nodes_of;
+    use crate::system::test_app::{Shape, TestApp};
+
+    /// A model: the system, and the g node and the d node of each application id.
+    struct Model {
+        /// The system
+        s: System<TestApp>,
+        /// The g node of each application id
+        g: HashMap<usize, Id<GNode>>,
+        /// The d node of each application id
+        d: HashMap<usize, Id<DNode>>,
+    }
+
+    impl Model {
+        /// Add the geometry and the dimensions (application id, type, value, and the two geometry ids), fix the ids
+        /// of `fixed`. Then `partition()` writes the identity classes, and the steps of `prepare_for_resolve` before
+        /// the chain finder run in the mode 1.
+        fn new(geometry: &[(usize, Shape)], dims: &[(usize, DType, f64, usize, usize)], fixed: &[usize]) -> Self {
+            let mut app = TestApp::default();
+            app.shapes.extend(geometry.iter().copied());
+            app.dimensions.extend(dims.iter().map(|&(a, t, v, _, _)| (a, (t, v))));
+            let mut s = System::new(app, 1.0e-8, 1000.0);
+            let mut g = HashMap::new();
+            for &(a, _) in geometry {
+                g.insert(a, s.add_g(AppPtr::from_addr(a)).expect("a geometry"));
+            }
+            let mut d = HashMap::new();
+            for &(a, _, _, g1, g2) in dims {
+                d.insert(a, s.add_d(AppPtr::from_addr(a), g[&g1], g[&g2]).expect("a dimension"));
+            }
+            for f in fixed {
+                s.fix(g[f]);
+            }
+            assert!(s.partition());
+            let p = s.owner[&s.g_nodes[g[&1]].links.list().expect("a node in a list")];
+            assert!(s.evaluate_prepare(p, 6, &[]));
+            s.pre_resolve(p);
+            assert!(s.prune_overconstrained(p));
+            Self { s, g, d }
+        }
+
+        /// The partition of the geometry id 1.
+        fn partition(&self) -> Id<Partition> {
+            self.s.owner[&self.s.g_nodes[self.g[&1]].links.list().expect("a node in a list")]
+        }
+
+        /// The application id of a g node.
+        fn g_name(&self, node: Id<GNode>) -> usize {
+            *self
+                .g
+                .iter()
+                .find(|&(_, &n)| n == node)
+                .expect("a g node of the model")
+                .0
+        }
+
+        /// The application id of a d node.
+        fn d_name(&self, node: Id<DNode>) -> usize {
+            *self
+                .d
+                .iter()
+                .find(|&(_, &n)| n == node)
+                .expect("a d node of the model")
+                .0
+        }
+
+        /// The application ids of the d nodes of the bond list of a g node, from the head.
+        fn bond_names(&self, id: usize) -> Vec<usize> {
+            let s = &self.s;
+            nodes_of(&s.bonds, &s.bond_lists, s.g_nodes[self.g[&id]].bonds)
+                .into_iter()
+                .map(|h| self.d_name(s.bonds[h].d_node))
+                .collect()
+        }
+
+        /// Run the chain finder, and give the application ids of the g nodes and the d nodes of its result.
+        fn find(&mut self) -> Option<(bool, Vec<usize>, Vec<usize>)> {
+            let p = self.partition();
+            let chain = self.s.chain_finder_find(p)?;
+            let g_nodes = chain.g_nodes.iter().map(|&n| self.g_name(n)).collect();
+            let d_nodes = chain.d_nodes.iter().map(|&n| self.d_name(n)).collect();
+            Some((chain.closed, g_nodes, d_nodes))
+        }
+    }
+
+    /// A point with an application id.
+    const fn point(a: usize, x: f64, y: f64) -> (usize, Shape) {
+        (a, Shape::Point([x, y]))
+    }
+
+    /// A DISTANCE dimension between two geometry ids.
+    const fn distance(a: usize, g1: usize, g2: usize) -> (usize, DType, f64, usize, usize) {
+        (a, DType::Distance, 2.0, g1, g2)
+    }
+
+    /// The chain F-P1-P2 of `comsol_drag` and `r5_chain`: the walk has three g nodes, thus no chain.
+    #[test]
+    fn a_walk_of_three_points_makes_no_chain() {
+        let geometry = [point(1, 0.0, 0.0), point(2, 1.5, 0.2), point(3, 3.2, 0.5)];
+        let mut m = Model::new(&geometry, &[distance(10, 1, 2), distance(11, 2, 3)], &[1]);
+        assert_eq!(m.find(), None);
+    }
+
+    /// The chain F-P1-P2-P3 of `k6_chain_four`: the walk starts at a node of `unknown_list` and has four g nodes.
+    /// The g nodes and the d nodes are in the order of the chain.
+    #[test]
+    fn a_walk_of_four_points_is_an_open_chain() {
+        let geometry = [
+            point(1, 0.0, 0.0),
+            point(2, 1.5, 0.2),
+            point(3, 3.2, 0.5),
+            point(4, 4.5, 1.5),
+        ];
+        let dims = [distance(10, 1, 2), distance(11, 2, 3), distance(12, 3, 4)];
+        let mut m = Model::new(&geometry, &dims, &[1]);
+        let (closed, g_nodes, d_nodes) = m.find().expect("a chain");
+        assert!(!closed);
+        let forward = (vec![1, 2, 3, 4], vec![10, 11, 12]);
+        let backward = (vec![4, 3, 2, 1], vec![12, 11, 10]);
+        assert!(
+            (g_nodes.clone(), d_nodes.clone()) == forward || (g_nodes.clone(), d_nodes.clone()) == backward,
+            "{g_nodes:?} {d_nodes:?}"
+        );
+    }
+
+    /// The triangle of `k6_triangle` gives a closed walk of four g nodes, which makes nothing. The square of
+    /// `k6_square` gives a closed walk of five g nodes from the fixed point, for `split_closed_chain`.
+    #[test]
+    fn a_closed_walk_needs_five_g_nodes() {
+        let triangle = [point(1, 0.0, 0.0), point(2, 3.0, 0.2), point(3, 1.2, 2.5)];
+        let dims = [distance(10, 1, 2), distance(11, 2, 3), distance(12, 3, 1)];
+        assert_eq!(Model::new(&triangle, &dims, &[1]).find(), None);
+        let square = [
+            point(1, 0.0, 0.0),
+            point(2, 2.0, 0.1),
+            point(3, 2.2, 2.1),
+            point(4, 0.1, 1.9),
+        ];
+        let dims = [
+            distance(10, 1, 2),
+            distance(11, 2, 3),
+            distance(12, 3, 4),
+            distance(13, 4, 1),
+        ];
+        let (closed, g_nodes, d_nodes) = Model::new(&square, &dims, &[1]).find().expect("a closed chain");
+        assert!(closed);
+        assert_eq!((g_nodes[0], g_nodes[4], d_nodes.len()), (1, 1, 4));
+    }
+
+    /// The model of `k6_point_line_distance`: the bond of point 3 to the line starts tree tests. The tests make the
+    /// bond to the line passive and active again, thus it goes to the head of the bond list of 3. The list probe
+    /// `k6_point_line_distance` of `dcm-oracle` measures the same order after `prepare_for_resolve`.
+    #[test]
+    fn the_tree_tests_move_the_bonds_to_the_head() {
+        let geometry = [
+            (1, Shape::Line([0.0, 0.0], [1.0, 0.0])),
+            point(2, 2.0, 3.0),
+            point(3, 5.0, 0.5),
+        ];
+        let dims = [
+            (10, DType::Distance, 4.0, 2, 1),
+            (11, DType::Coincident, 0.0, 3, 1),
+            (12, DType::Distance, 6.0, 2, 3),
+        ];
+        let mut m = Model::new(&geometry, &dims, &[1]);
+        assert_eq!(m.bond_names(3), [12, 11]);
+        assert_eq!(m.find(), None);
+        assert_eq!(m.bond_names(3), [11, 12]);
+        assert_eq!(m.bond_names(2), [10, 12]);
+    }
+}
