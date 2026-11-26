@@ -23,6 +23,10 @@
 //!    the path goes through `seek_numerical(…, a4, a5)` with `a5` set, and each `resolvable` gives 0. In the first call
 //!    of each drag, `seek_numerical` gives each seed back.
 //!
+//! `c8_arc` uses the mode 0 (`DCM_MINIMUM_MOVE_SOLVE`). The drag of step 47 makes the only call of `DCM2_scalable` in
+//! the scenario, after the split. The scalable search from the circle 2 counts the radius 11 with `r_hit`, and the
+//! fixed centre point 1 then makes the search not valid. Thus `progress` gives `false`.
+//!
 //! # The searches
 //!
 //! The two searches of `DCM2_scalable` use the walk of `DCM2_g_node_util::large_all_connected` (0x60cde0), as
