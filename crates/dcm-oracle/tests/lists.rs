@@ -311,10 +311,14 @@ fn probe(oracle: &Oracle, functions: &PartitionSteps, file: &str, solve: usize, 
 /// `o4_angle_lines`. `n3_angle_lines_numerical_free` has no constraint 13. In the two scenarios the unknown lists agree
 /// after `prepare_for_resolve` ([2, 3, 4, 1]), thus the first seed of `seek_numerical` is the same in the two
 /// libraries.
+///
+/// The first solve of `k2_not_consistent` has a node that fails. The lists agree after `resolve_geometries` and after
+/// the public call.
 const CASES: &[Case] = &[
     ("r5b_line_angle", 4, &EVALUATE, [None, None]),
     ("r5b_point_on_line", 5, &EVALUATE, [None, None]),
     ("k3b_fixed_order", 10, &EVALUATE, [None, None]),
+    ("k2_not_consistent", 5, &RE_EVALUATE, [None, None]),
     ("r5b_point_defined", 4, &RE_EVALUATE, [None, None]),
     ("r5b_point_defined", 4, &PRE_RESOLVE, [None, None]),
     ("k3b_point_on_fixed_circle", 4, &PRE_RESOLVE, [None, None]),

@@ -1003,17 +1003,44 @@ impl<F: Application> System<F> {
 
     /// `DCM2_idimension_system::try_last_chance(node, normal, prop, incremental)` (0x64ab50, notes section 59.1).
     ///
-    /// The function gives `false` when the partition byte +2721 is clear: no walk ran before.
+    /// The gates, from the disassembly (0x64ab61 thru 0x64ac79). Each gate that fails gives `false`:
+    ///
+    /// 1. The byte +2721 is set. The constructor writes 1.
+    /// 2. Manager slot 21 (`configuring_state`) is the base function, thus the manager is not configuring. A manager
+    ///    that is configuring goes to the last chance with no other gate. The port has only the base manager.
+    /// 3. The last command (+2800) is not 8 or 9.
+    /// 4. Option 10030 (`FSOLVE_NON_ALGEBRAIC`) is on.
+    /// 5. `unresolved_list` (+80) is empty.
+    /// 6. For the last commands 3 and 5 (a drag): option 10080 (`last_chance_solve_drag`). For the other commands: a
+    ///    pass that is not normal, or option 10070 (`last_chance_solve_eval`).
     ///
     /// # Panics
     ///
-    /// After a walk: the numeric last chance comes with task K.1.
-    fn try_last_chance(&mut self, p: Id<Partition>, g: Id<GNode>) -> bool {
+    /// When all the gates pass: `DCM2_last_chance_subdiag::execute` comes with task K.1.
+    fn try_last_chance(&mut self, p: Id<Partition>, g: Id<GNode>, normal: bool) -> bool {
+        /// `FRESOLVE_NOT_CONSISTENT_EVAL`
+        const SOLVE_EVAL: i32 = 10070;
+        /// `FRESOLVE_NOT_CONSISTENT_DRAG`
+        const SOLVE_DRAG: i32 = 10080;
         let _ = g;
-        if !self.partitions[p].walked {
+        let partition = &self.partitions[p];
+        let options = &self.globals.options;
+        if !partition.walked
+            || matches!(partition.last_command, 8 | 9)
+            || !options.flag(crate::options::keys::SOLVE_NON_ALGEBRAIC)
+            || !self.g_lists[partition.unresolved].is_empty()
+        {
             return false;
         }
-        not_ported("DCM2_idimension_system::try_last_chance", 0x64_ab50, "K.1")
+        let solve = if matches!(partition.last_command, 3 | 5) {
+            options.flag(SOLVE_DRAG)
+        } else {
+            !normal || options.flag(SOLVE_EVAL)
+        };
+        if !solve {
+            return false;
+        }
+        not_ported("DCM2_last_chance_subdiag::execute in try_last_chance", 0x64_ab50, "K.1")
     }
 
     /// Compute one node of the walk: `DCM2_idimension_system::compute_node(node, normal, incremental, status_only)`
@@ -1026,12 +1053,9 @@ impl<F: Application> System<F> {
     ///
     /// A success calls slot 80 and then the abort test: an abort makes the result `false`. A failure tries the last
     /// chance (with an abort test first) when bit 20 of +488 is clear. Then a status-only call writes `UNDER_DEF`,
-    /// the jiggled pass writes `NOT_CONSISTENT_UNKNOWN`, and the normal pass calls `set_uncomputed_statuses`.
-    /// `rigid_scalable_conic_status_correction` (slot 105, 0x283440) of a plain node has no body.
-    ///
-    /// # Panics
-    ///
-    /// For a failure in the normal pass: `set_uncomputed_statuses` (0x931150) comes with task S.3.
+    /// the jiggled pass writes `NOT_CONSISTENT_UNKNOWN`, and the normal pass calls `set_uncomputed_statuses` with the
+    /// partition byte +2786 (the decompiled line 92). `rigid_scalable_conic_status_correction` (slot 105, 0x283440) of a plain node
+    /// has no body.
     pub fn compute_node(
         &mut self,
         p: Id<Partition>,
@@ -1059,7 +1083,7 @@ impl<F: Application> System<F> {
             if self.user_abort(false) {
                 return false;
             }
-            success = self.try_last_chance(p, g);
+            success = self.try_last_chance(p, g, normal);
         }
         if success {
             self.dynamic_root_update(g);
@@ -1068,7 +1092,8 @@ impl<F: Application> System<F> {
         if status_only {
             self.set_g_status(g, UNDER_DEF);
         } else if normal {
-            not_ported("DCM2_g_node::set_uncomputed_statuses", 0x93_1150, "S.3");
+            let last = self.partitions[p].jiggle_mode;
+            self.set_uncomputed_statuses(g, last);
         } else {
             self.set_g_status(g, NOT_CONSISTENT_UNKNOWN);
         }

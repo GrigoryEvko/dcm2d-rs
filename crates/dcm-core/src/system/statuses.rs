@@ -665,20 +665,15 @@ impl<F: Application> System<F> {
     /// 2. `passify_transient_bonds` on the resolved list, then slot 214 (`activate_transient_bonds`, 0x5f0f80) on each
     ///    node. The port does not keep the activity of a bond (h node +52). The nodes of the slice have no member
     ///    list.
-    /// 3. A node with the internal status 9 (`NOT_CONSISTENT_PENDING`) gets slot 71
-    ///    (`set_uncomputed_statuses(true)`) and slot 105. Only a failure of the jiggled compute gives this status.
-    ///
-    /// # Panics
-    ///
-    /// For a node with the status 9: the failure statuses come with task K.2.
+    /// 3. In the same walk, a node with the internal status 9 (`NOT_CONSISTENT_PENDING`) gets slot 71
+    ///    ([`Self::set_uncomputed_statuses`] with `true`) and slot 105 (`rigid_scalable_conic_status_correction`,
+    ///    no body for a plain node). Only a failure of the normal compute in the post mode gives the status 9.
     pub fn set_failing_statuses_post_evaluate(&mut self, p: Id<Partition>) -> bool {
-        let k = super::edit::status_slot(self.globals.apply_state.0);
         let resolved = self.partitions[p].resolved;
         for g in nodes_of(&self.g_nodes, &self.g_lists, resolved) {
-            assert!(
-                self.g_nodes[g].s_status[k] != 9,
-                "the failure statuses of the jiggled compute come with task K.2"
-            );
+            if self.s_status(g) == super::failure::NOT_CONSISTENT_PENDING {
+                self.set_uncomputed_statuses(g, true);
+            }
         }
         true
     }

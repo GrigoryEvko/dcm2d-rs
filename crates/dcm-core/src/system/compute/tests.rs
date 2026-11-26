@@ -267,8 +267,47 @@ fn an_empty_plan_gives_true_with_no_abort_test() {
     let p = s.main;
     assert!(s.compute_resolved(p, false, false, false));
     assert!(s.partitions[p].compute_complete);
+    // The constructor writes +2721 = 1, and an empty plan does not change it.
+    assert!(s.partitions[p].walked);
+    s.partitions[p].walked = false;
+    assert!(s.compute_resolved(p, false, false, false));
     assert!(!s.partitions[p].walked);
     assert!(s.app.take_log().is_empty());
+}
+
+#[test]
+fn the_gates_of_the_last_chance_give_false() {
+    let mut s = system();
+    let a = add(&mut s, 1, Shape::Point([0.0, 0.0]));
+    let p = s.main;
+    // The gate +2721.
+    s.partitions[p].walked = false;
+    assert!(!s.try_last_chance(p, a, true));
+    s.partitions[p].walked = true;
+    // The last commands 8 and 9.
+    s.partitions[p].last_command = 8;
+    assert!(!s.try_last_chance(p, a, false));
+    s.partitions[p].last_command = 1;
+    // Option 10070 off stops only the normal pass. Option 10030 off stops the two passes.
+    s.globals.options.set_key(10070, 0, || false);
+    assert!(!s.try_last_chance(p, a, true));
+    s.globals.options.set_key(keys::SOLVE_NON_ALGEBRAIC, 0, || false);
+    assert!(!s.try_last_chance(p, a, false));
+    // A drag reads option 10080 and not option 10070.
+    s.globals.options.set_key(keys::SOLVE_NON_ALGEBRAIC, 1, || false);
+    s.globals.options.set_key(10080, 0, || false);
+    s.partitions[p].last_command = 3;
+    assert!(!s.try_last_chance(p, a, false));
+}
+
+#[test]
+#[should_panic(expected = "task K.1")]
+fn the_last_chance_stops_when_all_gates_pass() {
+    let mut s = system();
+    let a = add(&mut s, 1, Shape::Point([0.0, 0.0]));
+    let p = s.main;
+    s.partitions[p].last_command = 1;
+    s.try_last_chance(p, a, false);
 }
 
 #[test]
