@@ -1,0 +1,28 @@
+{
+  "name": "k6_point_on_line",
+  "description": "K.6: the model of r5b_point_on_line with the five COMSOL options. The COINCIDENT bond of the point starts a tree test of the chain finder.",
+  "callbacks": ["abort_dcm"],
+  "geometry": [
+    { "id": 1, "line": { "point": [0.0, 0.0], "direction": [1.0, 0.0] } },
+    { "id": 2, "point": [2.0, 1.0] },
+    { "id": 3, "point": [5.0, 5.0] },
+    { "id": 4, "point": [7.0, 5.0] }
+  ],
+  "dimensions": [
+    { "id": 10, "type": "DCM_COINCIDENT", "geometry": [1, 2] },
+    { "id": 11, "type": "DCM_DISTANCE", "value": 1.0, "geometry": [3, 4] }
+  ],
+  "steps": [
+    { "op": "set_option", "option": "DCM_OP_USE_WORST_PARTIAL_STATUS_ON" },
+    { "op": "set_option", "option": "DCM_OP_CHAIN_SOLVING_ON" },
+    { "op": "set_option", "option": "DCM_OP_ABORT_ON" },
+    { "op": "set_option2", "key": 17703, "value": 0 },
+    { "op": "set_option2", "key": 10440, "value": 0 },
+    { "op": "add_all" },
+    { "op": "fix", "id": 1 },
+    { "op": "fix", "id": 3 },
+    { "op": "reset", "n": 0 },
+    { "op": "re_evaluate" },
+    { "op": "snapshot" }
+  ]
+}

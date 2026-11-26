@@ -329,6 +329,14 @@ const CASES: &[Case] = &[
         [None, Some("PrepareForResolve")],
     ),
     ("n3_angle_lines_numerical_free", 4, &PRE_RESOLVE, [None, None]),
+    ("k6_point_line_distance", 9, &PRE_RESOLVE, [None, None]),
+    ("k6_point_line_distance_chain_only", 4, &RE_EVALUATE, [None, None]),
+    ("k6_point_on_line", 10, &PRE_RESOLVE, [None, None]),
+    ("k6_triangle", 9, &PRE_RESOLVE, [None, None]),
+    ("k6_r5_chain", 9, &PRE_RESOLVE, [None, None]),
+    ("k6_r5_star", 9, &PRE_RESOLVE, [None, None]),
+    ("k6_two_points", 9, &PRE_RESOLVE, [None, None]),
+    ("k6_components_and_free", 8, &PRE_RESOLVE, [None, None]),
 ];
 
 /// One probe of [`CASES`]: the file, the number of steps, the probe steps, and the first points for the lists and
