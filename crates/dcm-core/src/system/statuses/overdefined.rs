@@ -122,6 +122,7 @@ impl<F: Application> System<F> {
             !self.symmetry_star_loop(p),
             "old_algorithm (0x319750) on the loop of a symmetry star comes with task B.4"
         );
+        self.stop_at_ert_star_loop(p);
         algorithm
     }
 

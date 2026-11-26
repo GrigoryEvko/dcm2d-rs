@@ -299,6 +299,19 @@ impl<F: Application> System<F> {
         });
         star && self.collect_constraint_loops(p, 0)
     }
+
+    /// The stop of `DCM2_constraint_loop_list::set_statuses` (0x31bf10) at the loop of an equal relative transform
+    /// star ([`Self::ert_star_loop`]). O(d) in the d nodes.
+    ///
+    /// # Panics
+    ///
+    /// If the partition has the loop: `old_algorithm` (0x319750) on it comes with task B.4.
+    pub fn stop_at_ert_star_loop(&self, p: Id<Partition>) {
+        assert!(
+            !self.ert_star_loop(p),
+            "old_algorithm (0x319750) on the loop of an equal relative transform star comes with task B.4"
+        );
+    }
 }
 
 #[cfg(test)]
@@ -361,6 +374,16 @@ mod tests {
         assert_eq!(s.d_nodes[d].status, 0, "the public status does not change");
         assert!(s.d_nodes[d].bonds.iter().all(|&h| s.bonds[h].passive));
         assert_eq!(s.ert_star_of_d(d), None);
+    }
+
+    #[test]
+    fn the_loop_needs_a_star_and_the_permission_of_collect_constraint_loops() {
+        let (mut s, _, _, d) = system();
+        let main = s.main;
+        assert!(!s.ert_star_loop(main), "no star before the activate");
+        s.stop_at_ert_star_loop(main);
+        s.activate(d);
+        assert_eq!(s.ert_star_loop(main), s.collect_constraint_loops(main, 0));
     }
 
     #[test]
