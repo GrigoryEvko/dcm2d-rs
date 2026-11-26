@@ -24,7 +24,7 @@ use core::ffi::{CStr, c_void};
 
 use dcm_frustum::app::{
     AppPtr, Control, DimensionRead, DirectedDistance, Equations, GeometryOutput, GeometryProperty, GeometryRead,
-    Resolution, StatusOutput, TaskSet,
+    Patterns, Resolution, StatusOutput, TaskSet,
 };
 use dcm_types::enums::{DNodeStatus, DType, DebugMessageType, FOutcome, GNodeStatus, GType, NodeType, SatisfiedStatus};
 use dcm_types::ffi::{self, DCM_frustum_functions};
@@ -436,6 +436,64 @@ impl Equations for CApp {
         let f = self.required(self.table.equation_coefficient_value, c"DCM_equation_coefficient_value");
         // SAFETY: the application registered `f` with the C signature of the field.
         unsafe { f(e.as_raw(), v.as_raw(), c.as_raw()) }
+    }
+}
+
+impl Patterns for CApp {
+    fn pattern_multiplier(&self, d: AppPtr, g1: AppPtr, g2: AppPtr) -> i32 {
+        let f = self.required(self.table.pattern_multiplier, c"DCM_pattern_multiplier");
+        // SAFETY: the application registered `f` with the C signature of the field.
+        unsafe { f(d.as_raw(), g1.as_raw(), g2.as_raw()) }
+    }
+
+    fn pattern_2d_multipliers(&self, d: AppPtr, g1: AppPtr, g2: AppPtr) -> (i32, i32) {
+        let f = self.required(self.table.pattern_2d_multipliers, c"DCM_pattern_2d_multipliers");
+        let (mut m1, mut m2) = (0, 0);
+        // SAFETY: the application registered `f` with the C signature of the field. The two outputs are writable.
+        unsafe { f(d.as_raw(), g1.as_raw(), g2.as_raw(), &raw mut m1, &raw mut m2) };
+        (m1, m2)
+    }
+
+    fn pattern_start_value(&self, pattern: AppPtr) -> (ffi::DCM_pattern_start_value_return, f64) {
+        // The method 0x549990 writes 0.0 into the value before the call.
+        let mut value = 0.0;
+        let code = self.table.pattern_start_value.map_or(
+            ffi::DCM_pattern_start_value_return::DCM_PATTERN_START_VALUE_DEFAULT,
+            // SAFETY: the application registered the function with the C signature of the field.
+            |f| unsafe { f(&raw mut value, pattern.as_raw()) },
+        );
+        (code, value)
+    }
+
+    fn pattern_2d_start_value(&self, pattern: AppPtr) -> (ffi::DCM_pattern_start_value_return, f64, f64) {
+        let (mut value1, mut value2) = (0.0, 0.0);
+        let code = self.table.pattern_2d_start_value.map_or(
+            ffi::DCM_pattern_start_value_return::DCM_PATTERN_START_VALUE_DEFAULT,
+            // SAFETY: the application registered the function with the C signature of the field.
+            |f| unsafe { f(&raw mut value1, &raw mut value2, pattern.as_raw()) },
+        );
+        (code, value1, value2)
+    }
+
+    fn pattern_value_update(&self, pattern: AppPtr, value: f64) {
+        if let Some(f) = self.table.pattern_value_update {
+            // SAFETY: the application registered `f` with the C signature of the field.
+            unsafe { f(pattern.as_raw(), value) };
+        }
+    }
+
+    fn pattern_2d_value_update(&self, pattern: AppPtr, value1: f64, value2: f64) {
+        if let Some(f) = self.table.pattern_2d_value_update {
+            // SAFETY: the application registered `f` with the C signature of the field.
+            unsafe { f(pattern.as_raw(), value1, value2) };
+        }
+    }
+
+    fn circular_pattern_alignment(&self, pattern: AppPtr) -> ffi::DCM_circ_patt_alignment {
+        // SAFETY: the application registered the function with the C signature of the field.
+        self.table
+            .circular_pattern_alignment
+            .map_or(ffi::DCM_circ_patt_alignment(0), |f| unsafe { f(pattern.as_raw()) })
     }
 }
 

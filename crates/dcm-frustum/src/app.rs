@@ -406,10 +406,77 @@ pub trait Equations {
     fn equation_coefficient_value(&self, e: AppPtr, v: AppPtr, c: AppPtr) -> f64;
 }
 
-/// All callback groups that the solver core calls. Each type that implements the eight traits implements this
+/// The library reads and writes the values of a pattern: group [`crate::groups::Group::Pattern`] and the pattern parts
+/// of the groups [`crate::groups::Group::Resolution`] and [`crate::groups::Group::ValueOutput`] (notes section 47.10).
+///
+/// The library calls each method through the frustum object at manager globals +208. The application frustum gives
+/// the pointers unchanged.
+pub trait Patterns {
+    /// Return the multiplier of a patterned dimension `d` between the geometries `g1` and `g2`. Field
+    /// `pattern_multiplier` (offset 240), method 0x543970. The original has no default.
+    fn pattern_multiplier(&self, d: AppPtr, g1: AppPtr, g2: AppPtr) -> i32;
+
+    /// Return the two multipliers of a 2D patterned dimension `d` between `g1` and `g2`. Field
+    /// `pattern_2d_multipliers` (offset 248). The original has no default.
+    fn pattern_2d_multipliers(&self, d: AppPtr, g1: AppPtr, g2: AppPtr) -> (i32, i32);
+
+    /// Return the start value of a pattern, and the code 0 (default) or 1 (specified). Field `pattern_start_value`
+    /// (offset 144), method 0x549990, default 0x541130.
+    ///
+    /// The method writes 0.0 into the value before the call. The default gives 0 and does not write the value. Thus
+    /// the default answer is (0, 0.0).
+    fn pattern_start_value(&self, pattern: AppPtr) -> (ffi::DCM_pattern_start_value_return, f64) {
+        let _ = pattern;
+        (
+            ffi::DCM_pattern_start_value_return::DCM_PATTERN_START_VALUE_DEFAULT,
+            0.0,
+        )
+    }
+
+    /// Return the two start values of a 2D pattern, and the code 0 (default) or 1 (specified). Field
+    /// `pattern_2d_start_value` (offset 152), default 0x541190 (it gives 0 and writes no value). The two values 0.0 of
+    /// the default answer are an interpretation from [`Self::pattern_start_value`]: the method is not read.
+    fn pattern_2d_start_value(&self, pattern: AppPtr) -> (ffi::DCM_pattern_start_value_return, f64, f64) {
+        let _ = pattern;
+        (
+            ffi::DCM_pattern_start_value_return::DCM_PATTERN_START_VALUE_DEFAULT,
+            0.0,
+            0.0,
+        )
+    }
+
+    /// Give the solved value of a pattern to the application. Field `pattern_value_update` (offset 440), method
+    /// 0x550340, default 0x541060 (no effect). The library does not read the C result.
+    fn pattern_value_update(&self, pattern: AppPtr, value: f64) {
+        let _ = (pattern, value);
+    }
+
+    /// Give the two solved values of a 2D pattern to the application. Field `pattern_2d_value_update` (offset 448),
+    /// default 0x541070 (no effect).
+    fn pattern_2d_value_update(&self, pattern: AppPtr, value1: f64, value2: f64) {
+        let _ = (pattern, value1, value2);
+    }
+
+    /// Return the alignment of a circular pattern. Field `circular_pattern_alignment` (offset 304), default 0x541270
+    /// (0, `NOT_SPECIFIED`).
+    fn circular_pattern_alignment(&self, pattern: AppPtr) -> ffi::DCM_circ_patt_alignment {
+        let _ = pattern;
+        ffi::DCM_circ_patt_alignment(0)
+    }
+}
+
+/// All callback groups that the solver core calls. Each type that implements the nine traits implements this
 /// trait.
 pub trait Application:
-    GeometryRead + GeometryProperty + DimensionRead + Resolution + GeometryOutput + StatusOutput + Control + Equations
+    GeometryRead
+    + GeometryProperty
+    + DimensionRead
+    + Resolution
+    + GeometryOutput
+    + StatusOutput
+    + Control
+    + Equations
+    + Patterns
 {
 }
 
@@ -422,6 +489,7 @@ impl<T> Application for T where
         + StatusOutput
         + Control
         + Equations
+        + Patterns
         + ?Sized
 {
 }
@@ -450,6 +518,33 @@ mod tests {
         }
         assert_eq!(q.run_multiple_tasks(AppPtr::NULL, &NoTasks), FOutcome::NotRegistered);
         q.g_status(GNodeStatus::Unknown, GNodeStatus::WellDefined, AppPtr::NULL);
+    }
+
+    #[test]
+    fn pattern_defaults_agree_with_the_original() {
+        struct Fixed;
+        impl Patterns for Fixed {
+            fn pattern_multiplier(&self, _: AppPtr, _: AppPtr, _: AppPtr) -> i32 {
+                2
+            }
+            fn pattern_2d_multipliers(&self, _: AppPtr, _: AppPtr, _: AppPtr) -> (i32, i32) {
+                (1, 2)
+            }
+        }
+        let default = ffi::DCM_pattern_start_value_return::DCM_PATTERN_START_VALUE_DEFAULT;
+        assert_eq!(Fixed.pattern_start_value(AppPtr::NULL), (default, 0.0));
+        assert_eq!(Fixed.pattern_2d_start_value(AppPtr::NULL), (default, 0.0, 0.0));
+        assert_eq!(
+            Fixed.circular_pattern_alignment(AppPtr::NULL),
+            ffi::DCM_circ_patt_alignment(0)
+        );
+        assert_eq!(Fixed.pattern_multiplier(AppPtr::NULL, AppPtr::NULL, AppPtr::NULL), 2);
+        assert_eq!(
+            Fixed.pattern_2d_multipliers(AppPtr::NULL, AppPtr::NULL, AppPtr::NULL),
+            (1, 2)
+        );
+        Fixed.pattern_value_update(AppPtr::NULL, 1.5);
+        Fixed.pattern_2d_value_update(AppPtr::NULL, 1.5, 2.5);
     }
 
     #[test]

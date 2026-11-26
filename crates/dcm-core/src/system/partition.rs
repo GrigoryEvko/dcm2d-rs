@@ -460,6 +460,9 @@ impl<F: Application> System<F> {
                     group.r.push(r);
                 }
             }
+            for g in self.pattern_associated(x) {
+                found(&mut self.g_nodes, g, &mut stack);
+            }
             for bond in nodes_of(&self.bonds, &self.bond_lists, self.g_nodes[x].bonds) {
                 if let Some(pair) = self.bonds[bond].pair {
                     found(&mut self.g_nodes, self.bonds[pair].g_node, &mut stack);

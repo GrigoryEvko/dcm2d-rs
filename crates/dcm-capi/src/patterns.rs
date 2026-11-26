@@ -1,8 +1,9 @@
 //! The C functions that add a pattern, a 2D pattern, a relative transform, or a copy of a geometry.
 //!
-//! The core has no patterns yet (task B.4): each core entry panics. [`with_system`] catches the panic, the system
-//! becomes failed, and the function gives null. Thus a scenario of the oracle with patterns stops in the same step on
-//! the port and on this library.
+//! The core has the linear and the circular patterns. The 2D patterns, the relative transforms, and the copies are not
+//! ported (task B.4): each of these core entries panics. [`with_system`] catches the panic, the system becomes failed,
+//! and the function gives null. Thus a scenario of the oracle with such a node stops in the same step on the port and
+//! on this library.
 
 use core::ffi::c_void;
 use core::ptr::null_mut;
@@ -13,14 +14,17 @@ use dcm_types::ffi;
 
 use crate::edit::g_node;
 use crate::frustum::CApp;
+use crate::handles::NodeId;
 use crate::system::with_system;
 
 /// `DCM_add_pattern(ds, app_ptr, gn)` (0x39a8a0): a linear or a circular pattern of the reference `gn`. Refer to
 /// `System::add_pattern` of the core.
 ///
+/// The manager function (0x690020) returns null with no other step if `gn` is null.
+///
 /// # Safety
 ///
-/// `ds` must be a live system of this library. `gn` must be a live g node of the system.
+/// `ds` must be a live system of this library. `gn` must be null or a live g node of the system.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn DCM_add_pattern(
     ds: *mut ffi::dimension_system,
@@ -29,8 +33,13 @@ pub unsafe extern "C" fn DCM_add_pattern(
 ) -> *mut ffi::g_node {
     const NAME: &str = "DCM_add_pattern";
     let work = |system: &mut System<CApp>| {
+        if gn.is_null() {
+            return null_mut();
+        }
         let g = g_node(system, NAME, gn);
-        system.add_pattern(AppPtr::from_raw(app_ptr), g)
+        system
+            .add_pattern(AppPtr::from_raw(app_ptr), g)
+            .map_or(null_mut(), |node| system.app.pointer(NodeId::G(node)).cast())
     };
     // SAFETY: the caller guarantees that `ds` is a live system of this library.
     unsafe { with_system(ds, NAME, null_mut(), work) }

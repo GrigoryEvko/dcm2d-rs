@@ -431,6 +431,10 @@ impl<F: Application> System<F> {
         if full {
             self.set_dimension_properties(d);
         }
+        if full && self.patterned.contains_key(&d) {
+            // Slot 12 of a `DCM2_patterned_dimension_data` (0x385c00) reads the multiplier first.
+            self.update_pattern_multiplier(d);
+        }
         self.update_data_cache(VNode::D(d), full);
         if full {
             self.set_rigidity(VNode::D(d));

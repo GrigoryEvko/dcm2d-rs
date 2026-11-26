@@ -9,7 +9,7 @@ use std::collections::HashMap;
 
 use dcm_frustum::app::{
     AppPtr, Control, DimensionRead, DirectedDistance, Equations, GeometryOutput, GeometryProperty, GeometryRead,
-    Resolution, StatusOutput,
+    Patterns, Resolution, StatusOutput,
 };
 use dcm_types::enums::{DNodeStatus, DType, GNodeStatus, GType, NodeType};
 use dcm_types::ffi;
@@ -47,6 +47,8 @@ pub struct TestApp {
     pub equations: HashMap<usize, (i32, f64)>,
     /// The value of each coefficient pointer
     pub coefficients: HashMap<usize, f64>,
+    /// The answer of `pattern_multiplier` for each patterned dimension pointer
+    pub multipliers: HashMap<usize, i32>,
 }
 
 impl TestApp {
@@ -266,6 +268,35 @@ impl Equations for TestApp {
             c.addr()
         ));
         value
+    }
+}
+
+impl Patterns for TestApp {
+    fn pattern_multiplier(&self, d: AppPtr, g1: AppPtr, g2: AppPtr) -> i32 {
+        let m = *self
+            .multipliers
+            .get(&d.addr())
+            .unwrap_or_else(|| panic!("the test gave no multiplier for {}", d.addr()));
+        self.record(format!(
+            "pattern_multiplier({}, {}, {}) = {m}",
+            d.addr(),
+            g1.addr(),
+            g2.addr()
+        ));
+        m
+    }
+
+    fn pattern_2d_multipliers(&self, d: AppPtr, g1: AppPtr, g2: AppPtr) -> (i32, i32) {
+        panic!(
+            "the test application has no 2D pattern ({}, {}, {})",
+            d.addr(),
+            g1.addr(),
+            g2.addr()
+        )
+    }
+
+    fn pattern_value_update(&self, pattern: AppPtr, value: f64) {
+        self.record(format!("pattern_value_update({}, {value})", pattern.addr()));
     }
 }
 

@@ -87,6 +87,9 @@ pub struct Geometry {
     /// read of the child (`System::read_value`): the constructions of the port are pure functions, thus the callbacks
     /// come after the read, and `System::send_frustum_reads` makes sure that each answer is the same.
     pub answers: Option<GeometryValue>,
+    /// The data of a `DCM2_linear_pattern` (type 16) or a `DCM2_circular_pattern` (type 17), +392 thru +439. `None`
+    /// for each other geometry. Refer to [`super::patterns`].
+    pub pattern: Option<super::patterns::PatternGeometry>,
 }
 
 impl Geometry {
@@ -124,6 +127,7 @@ impl Geometry {
             original: None,
             frustum_reads: false,
             answers: None,
+            pattern: None,
         }
     }
 
@@ -155,6 +159,7 @@ impl Geometry {
             original: None,
             frustum_reads: true,
             answers: None,
+            pattern: None,
         }
     }
 
@@ -185,6 +190,7 @@ impl Geometry {
             original: Some(id),
             frustum_reads: false,
             answers: None,
+            pattern: None,
         }
     }
 
@@ -363,6 +369,13 @@ pub struct GNode {
     /// `DCM2_variable_g_node` with an application pointer. `None` for each other node, also for the variable of a
     /// chain ([`Self::variable`]). Refer to [`super::variables`].
     pub public_variable: Option<Box<super::variables::PublicVariable>>,
+    /// The data of a pattern node (`DCM2_linear_pattern_node` or `DCM2_circular_pattern_node`, +528 thru +575), or
+    /// `None` for each other node. Refer to [`super::patterns`].
+    pub pattern: Option<Box<super::patterns::PatternData>>,
+    /// The g nodes of the application g list (`DCM2_g_node_origins` at +240): the pattern nodes of this reference, in
+    /// the order of the adds (slot 154, `add_application_g_node` 0x5e7270). The original keeps them in one vector with
+    /// [`Self::app_d_nodes`] and [`Self::app_r_nodes`].
+    pub app_g_nodes: Vec<Id<GNode>>,
 }
 
 impl GNode {
@@ -424,6 +437,8 @@ impl GNode {
             rigid_star: None,
             symmetric_pair: None,
             public_variable: None,
+            pattern: None,
+            app_g_nodes: Vec::new(),
         }
     }
 }
