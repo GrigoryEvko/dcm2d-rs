@@ -543,7 +543,7 @@ impl<F: Application> System<F> {
     }
 
     /// `DCM2_g_node::concentric(other)` (0x48d0f0): the concentric class (+152) is not 0 and is the same. O(1).
-    fn concentric(&self, g1: Id<GNode>, g2: Id<GNode>) -> bool {
+    pub(super) fn concentric(&self, g1: Id<GNode>, g2: Id<GNode>) -> bool {
         let class = self.g_nodes[g1].classes[1];
         class != 0 && self.g_nodes[g2].classes[1] == class
     }

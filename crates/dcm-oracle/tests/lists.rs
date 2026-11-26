@@ -1125,14 +1125,21 @@ fn util_probe(oracle: &Oracle, (file, solve, id): (&str, usize, u32)) -> UtilPro
                 assert!(system.prepare(p, 6, false));
                 assert!(system.prepare_for_resolve(p, &[]));
             }
-            port_util_counts(system, port_g_node(system, id).expect("the g node of the port"))
+            let g = port_g_node(system, id).expect("the g node of the port");
+            let counts = port_util_counts(system, g);
+            let members = [0, 1, 2, 3].map(|kind| system.resolvable_as_set_member(g, kind));
+            let code = system.resolvable_code(g);
+            (counts, members, (code, system.g_nodes[g].set_bond_type))
         })
         .expect("run the scenario on the port");
+    let (port, port_members, port_code) = port.unwrap_or_else(|| panic!("the port stopped: {:?}", run.stop));
     UtilProbe {
         original,
-        port: port.unwrap_or_else(|| panic!("the port stopped: {:?}", run.stop)),
+        port,
         code,
         members,
+        port_code,
+        port_members,
     }
 }
 
@@ -1146,15 +1153,19 @@ struct UtilProbe {
     code: (i32, i32),
     /// `resolvable_as_set_member(kind, null)` of the original for the kinds 0 to 3
     members: [bool; 4],
+    /// R(x) of the port and its set bond type
+    port_code: (i32, i32),
+    /// `resolvable_as_set_member` of the port for the kinds 0 to 3
+    port_members: [bool; 4],
 }
 
 /// The counts of `DCM2_resolving_util` (notes section 108.2) of the nodes of `o4_concentric_radius` and
 /// `o4_tangent_circles` agree directly after `prepare_for_resolve`.
 ///
-/// The test also records R(x) and `resolvable_as_set_member` of the original. For circle 2 of the two files, the
-/// type 0 gives `true`. Thus `resolvable_within_set` (0x9014c0) of the original calls `check_set_resolvable`
-/// (0x900300) for circle 2, also with no alt: there the port stops (task B.5). That function finds a set for circle 2
-/// of `o4_concentric_radius` (the code 6 and the set bond type 0), and no set for circle 2 of `o4_tangent_circles`.
+/// The test also compares R(x) and `resolvable_as_set_member` of the two libraries. For circle 2 of the two files, the
+/// type 0 gives `true`. Thus `resolvable_within_set` (0x9014c0) calls `check_set_resolvable` (0x900300) for circle 2,
+/// also with no alt. That function finds a set for circle 2 of `o4_concentric_radius` (the code 6 and the set bond
+/// type 0), and no set for circle 2 of `o4_tangent_circles` (the member point 4 is fixed).
 #[test]
 fn the_util_counts_of_the_circles() {
     let Some(oracle) = acquire().expect("open the original library") else {
@@ -1179,6 +1190,11 @@ fn the_util_counts_of_the_circles() {
             (p.code, p.members),
             (code, members),
             "R(x) of the original for {probe:?}"
+        );
+        assert_eq!(
+            (p.port_code, p.port_members),
+            (p.code, p.members),
+            "R(x) of the port for {probe:?}"
         );
     }
 }
