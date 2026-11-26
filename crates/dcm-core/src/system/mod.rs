@@ -19,6 +19,7 @@ pub mod output;
 pub mod partition;
 pub mod prepare;
 pub mod radius_edit;
+pub mod re_evaluate;
 pub mod refresh;
 pub mod statuses;
 #[cfg(test)]
@@ -72,6 +73,10 @@ pub struct Globals {
     /// The size limit of a partition (+256): the g node count of the number rule of `partition()` from the
     /// eleventh partition. The constructor writes 50, and `DCM2_set_max_partition_size` (0x2afeb0) changes it.
     pub max_partition_size: i32,
+    /// The g2 globals byte +136: the incremental path of `prepare(2)` (0x6413f0) writes 1 when it changes an
+    /// evaluated partition to the undone state (`e_status` 2). `Re_evaluator::execute` (0x6501f0) writes 0 before and
+    /// after `re_evaluate_compute`, and the reuse of a plan (task K.4) reads it.
+    pub prepare_undone: bool,
 }
 
 impl Globals {
@@ -98,6 +103,7 @@ impl Globals {
             correct_s_indices_required: false,
             order_in_prepare: true,
             max_partition_size: 50,
+            prepare_undone: false,
         }
     }
 }

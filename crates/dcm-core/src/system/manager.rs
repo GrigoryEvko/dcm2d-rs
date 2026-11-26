@@ -236,16 +236,21 @@ impl<F: Application> System<F> {
         saved && matches!(q.last_command, 1 | 2 | 6)
     }
 
-    /// The solve of one partition in `re_evaluate`: the `Re_evaluator` task and `re_evaluate_compute` (0x64f940,
-    /// notes section 26.1). The result is `true` if the partition used its plan again.
+    /// The solve of one partition in `re_evaluate`: `Re_evaluator::execute` (0x6501f0). The result is `true` if the
+    /// partition used its plan again.
+    ///
+    /// The undo mode is `DCM_UNDO_TO_PREVIOUS` (1) if `e_status` is not 2, else `DCM_UNDO_TO_INITIAL` (0). The g2
+    /// globals byte +136 becomes 0 before and after [`Self::re_evaluate_compute`], which gets no node list.
     ///
     /// # Panics
     ///
-    /// Always at this time: the stages come with the tasks S.4 (the preparation and path A), K.4 (path B), L.3 to
-    /// L.6 (the plan), S.2 (the compute), and S.3 (the statuses and `tidy_up`).
+    /// At `resolve_geometries` (the plan comes with the tasks L.3 to L.6), and for the reuse of a plan (task K.4).
     pub fn re_evaluate_partition(&mut self, p: Id<Partition>, flag: bool, mode: SolvingMode) -> bool {
-        let _ = (p, flag, mode);
-        unimplemented!("the re-evaluation of a partition: the tasks S.4, K.4, L.3 to L.6, S.2, and S.3");
+        let undo_mode = self.partitions[p].e_status != 2;
+        self.globals.prepare_undone = false;
+        let reused = self.re_evaluate_compute(p, &[], flag, mode as i32, undo_mode);
+        self.globals.prepare_undone = false;
+        reused
     }
 
     /// The solve of one partition: the `Evaluator` task and `DCM2_idimension_system::evaluate` (0x64f570, notes

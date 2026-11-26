@@ -549,24 +549,26 @@ impl<F: Application> System<F> {
     /// and `initialise_nodes(a3)`. The result is `true`. The inversion flag cache is the bits 0 to 2 of geometry
     /// +376 of a circle (the type bits 0x404), which the port does not keep.
     ///
+    /// Before the two paths, the byte +2785 becomes 0, and the user abort test without a reset runs
+    /// ([`Self::user_abort`]). An abort gives the result `false` and no other change.
+    ///
     /// # Panics
     ///
-    /// For the incremental path (the last command 1, 2, or 6, and the command 2 or 6), which comes with the
-    /// `re_evaluate` task, and for option 10040 on: the user abort test comes with the manager layer. Interpretation,
-    /// not read: with option 10040 off, `DCM2_user_abort` gives `false`.
+    /// For the incremental path (the last command 1, 2, or 6, and the command 2 or 6): the reuse of a plan in
+    /// `re_evaluate_compute` comes with task K.4.
     ///
     /// The out-parameter `DCM2_last_status` of the original is not ported: the full path writes 0 into it. O(n log
     /// n) criteria through `order_dcm`, and O(n) for the other steps.
     pub fn prepare(&mut self, p: Id<Partition>, command: i32, a3: bool) -> bool {
-        assert!(
-            !self.globals.options.flag(CALL_ABORT),
-            "the user abort test of prepare comes with the manager layer"
-        );
+        self.partitions[p].solved_statuses_set = false;
+        if self.user_abort(false) {
+            return false;
+        }
         let last = self.partitions[p].last_command;
         let incremental = matches!(last, 1 | 2 | 6) && (command & !4) == 2;
         assert!(
             !incremental,
-            "the incremental path of prepare comes with the re_evaluate task"
+            "the incremental path of prepare (the reuse of a plan in re_evaluate_compute) comes with task K.4"
         );
         self.reset(p, false);
         self.partitions[p].last_command = 1;
