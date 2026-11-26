@@ -212,7 +212,7 @@ impl<F: Application> System<F> {
             self.g_lists[resolved].is_empty() || self.partitions[p].global_data.circles == 0,
             "update_ambiguous_roots (0x5f62b0) of path B needs calculate_roots (task G.7)"
         );
-        let post = flag && !self.partitions[p].jiggle_mode;
+        let post = flag && self.globals.options.get(keys::STATUSES_MODE) == 1;
         if post {
             self.globals.apply_state = state;
             let computed = self.reset_for_compute(p, false)

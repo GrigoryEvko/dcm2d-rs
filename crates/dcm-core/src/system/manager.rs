@@ -277,17 +277,20 @@ impl<F: Application> System<F> {
     /// `initialise_step_handlers` again in the branches, its pre-jiggle state is always 5, and it calls
     /// `reset_changed_status(false, false)`.
     ///
+    /// A failed step calls [`Self::clean_up_abort`] (0x64f570, LABEL_17 and LABEL_22): a failed `prepare` (a user
+    /// abort), `resolve_geometries`, or initialise step with no other step, and a failed compute or status step
+    /// with the byte +2786 = 1.
+    ///
     /// # Panics
     ///
-    /// At `resolve_geometries`: the plan comes with the tasks L.3 to L.6, and the compute with task S.2. A failed
-    /// step calls `clean_up_abort`, which comes with task K.2.
+    /// At `resolve_geometries`: the plan comes with the tasks L.3 to L.6, and the compute with task S.2.
     pub fn evaluate_partition(&mut self, p: Id<Partition>, mode: SolvingMode) {
         self.use_g2(p);
-        if !self.evaluate_prepare(p, mode as i32, &[]) {
-            return;
-        }
-        self.resolve_geometries(p);
-        if !self.evaluate_initialise(p, &[]) {
+        if !self.evaluate_prepare(p, mode as i32, &[])
+            || !self.resolve_geometries(p)
+            || !self.evaluate_initialise(p, &[])
+        {
+            self.clean_up_abort(p);
             return;
         }
         let branches = super::statuses::ComputeBranches {
@@ -296,10 +299,11 @@ impl<F: Application> System<F> {
             pre_jiggle_state: ApplyState(5),
             last: false,
         };
-        assert!(
-            self.compute_and_statuses(p, branches),
-            "clean_up_abort comes with task K.2"
-        );
+        if !self.compute_and_statuses(p, branches) {
+            self.clean_up_abort(p);
+            self.partitions[p].jiggle_mode = true;
+            return;
+        }
         let partition = &mut self.partitions[p];
         partition.stale = false;
         partition.evaluated = true;
