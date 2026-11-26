@@ -32,8 +32,10 @@ impl<F: Application> System<F> {
     ///    application geometry), stops. The types 16, 17, and 25 do not stop, but these are pattern nodes.
     /// 3. Geometry slot 42 (`update_system_geometry`) of an internal geometry: [`Self::update_system_geometry`].
     ///
-    /// The variable nodes, the clone nodes, and the ic nodes have their own slot 204. Their geometries are not
-    /// geometries in the port, thus the base form stops for them at the step 2.
+    /// The other internal nodes of the port (the stars, the chains, the variables, the sets, and the numeric nodes)
+    /// have the types 13, 15, 22, and 23. These types have a bit of 0xA703800, thus the base form stops for them at
+    /// the step 2. The variable nodes, the clone nodes, and the ic nodes of the original have their own slot 204
+    /// (0xb7dff0, 0x2f5720, and 0x620dd0), which the port does not read.
     ///
     /// # Panics
     ///
