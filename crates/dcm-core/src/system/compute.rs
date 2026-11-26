@@ -579,14 +579,13 @@ impl<F: Application> System<F> {
     ///    `false`.
     /// 6. A point with a line partner: the correction of a COINCIDENT bond (`point_on_line_correction`, 0x2f9320 thru
     ///    0x2f94cb). It moves the point along the line by 10·L when the transform does not move its projection.
-    /// 7. The query of the bonds of the node with a SYMMETRIC d node (type 40, `DCM2_hn_is_symmetry`, 0x2f86e0)
-    ///    finds none in the slice.
+    /// 7. The symmetric axis: [`Self::symmetric_axis_propagation`] keeps only the part of the translation along the
+    ///    axis of a symmetry of the node whose star partner is identical to the partner.
     /// 8. The two offsets of `p` become 0.0, and the result is `true`.
     ///
     /// # Panics
     ///
-    /// For a partner that is not a geometry (task B.4), an ellipse partner with `k` = 2 (task B.3), and a bond of a
-    /// SYMMETRIC d node on the node (task B.4).
+    /// For a partner that is not a geometry (task B.4) and an ellipse partner with `k` = 2 (task B.3).
     pub fn support_propagation_transform(&self, h: Id<Bond>, p: &mut Transform2d, k: i32) -> bool {
         let d = &self.d_nodes[self.bonds[h].d_node];
         if matches!(d.kind.0, 1 | 4 | 5 | 63) {
@@ -614,12 +613,7 @@ impl<F: Application> System<F> {
         if self.geometry(me).kind == GeometryKind::POINT && self.geometry(partner).kind == GeometryKind::LINE {
             self.point_on_line_correction(h, p);
         }
-        let node = &self.g_nodes[me];
-        for b in nodes_of(&self.bonds, &self.bond_lists, node.bonds) {
-            if self.d_nodes[self.bonds[b].d_node].kind.0 == 40 {
-                not_ported("the symmetric axis of support_propagation_transform", 0x2f_8f10, "B.4");
-            }
-        }
+        self.symmetric_axis_propagation(me, partner, p);
         p.offset_1 = 0.0;
         p.offset_2 = 0.0;
         true

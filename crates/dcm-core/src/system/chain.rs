@@ -567,7 +567,7 @@ impl<F: Application> System<F> {
     /// The function continues on the other node of each identity bond (bit 0 of d +296), also with a passive pair,
     /// without the d node of that bond. A bond to a node of the same identity class (+144, more than 0) is not
     /// pushed. O(n + b) in the identicals.
-    fn store_active_bonds(&self, g: Id<GNode>, exclude: Option<Id<DNode>>, out: &mut Vec<Id<Bond>>) {
+    pub(crate) fn store_active_bonds(&self, g: Id<GNode>, exclude: Option<Id<DNode>>, out: &mut Vec<Id<Bond>>) {
         let class = self.g_nodes[g].identity_class;
         for h in self.active_bonds(g) {
             let d = self.bonds[h].d_node;

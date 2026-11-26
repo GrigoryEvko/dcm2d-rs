@@ -21,6 +21,7 @@ macro_rules! for_each_scenario {
             b4_symmetric_points,
             b4e_comsol_equal_lengths,
             b4e_comsol_shared_end,
+            b4s_symmetric_lines,
             comsol_drag,
             e2_comsol,
             e2_equation_g_node,

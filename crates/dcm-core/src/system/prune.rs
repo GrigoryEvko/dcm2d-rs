@@ -247,13 +247,34 @@ impl<F: Application> System<F> {
     /// does the rules of the symmetry stars (lines 291 to 713), which have no abort test.
     ///
     /// Not ported: the rules of a d node of the type 41 (a symmetry star) with an active first bond,
-    /// `parallel_geometry_symmetry` and `self_symmetry_triangle` (task B.4). The measure of `b4_comsol` with `gdb`
-    /// sees 8, 8, and 8 tests for the 8 d nodes of its list, and no change of the rules in the prune.
+    /// `parallel_geometry_symmetry` and `self_symmetry_triangle` (task B.4). After the abort test of such a d node,
+    /// [`Self::guard_parallel_geometry_symmetry`] (the first walk) and [`Self::guard_self_symmetry_triangle`] (the
+    /// second walk) stop where a rule can act. The measure of `b4_comsol` with `gdb` sees 8, 8, and 8 tests for the 8
+    /// d nodes of its list, and no change of the rules in the prune.
     fn self_symmetry_triangles(&mut self, p: Id<Partition>, a3: bool) -> bool {
         let system = self.partitions[p].system_dimensions;
-        let count = nodes_of(&self.d_nodes, &self.d_lists, system).len();
-        let walks = if a3 { 2 } else { 1 };
-        self.abort_tests(walks * count)
+        let nodes = nodes_of(&self.d_nodes, &self.d_lists, system);
+        let star =
+            |s: &Self, d: Id<DNode>| s.d_nodes[d].kind.0 == SYMMETRY_STAR && !s.bonds[s.d_nodes[d].bonds[0]].passive;
+        if a3 {
+            for &d in &nodes {
+                if self.user_abort(false) {
+                    return true;
+                }
+                if star(self, d) {
+                    self.guard_parallel_geometry_symmetry(d);
+                }
+            }
+        }
+        for &d in &nodes {
+            if self.user_abort(false) {
+                return true;
+            }
+            if star(self, d) {
+                self.guard_self_symmetry_triangle(d);
+            }
+        }
+        false
     }
 
     /// The abort tests of `DCM2_symmetry_diamonds(unknown_list, dimension_list, system_dimension_list, global data)`
@@ -263,18 +284,26 @@ impl<F: Application> System<F> {
     /// `unknown_list` is empty. Else it puts each d node of the type 41 with an active first bond (+120, +52 is not 1)
     /// of `system_dimension_list` onto a stack, and does one abort test before each d node of the stack.
     ///
-    /// Not ported: the rules after each test (the zero diamonds of a symmetry star, task B.4). The measure of
-    /// `b4_comsol` with `gdb` sees 1 test and no change in the prune.
+    /// Not ported: the rules after each test (the zero diamonds of a symmetry star, task B.4). The stack gives the d
+    /// nodes from its top, thus in the opposite sequence of the list. After each test,
+    /// [`Self::guard_symmetry_diamond`] stops where a rule can act. The measure of `b4_comsol` with `gdb` sees 1 test
+    /// and no change in the prune.
     fn symmetry_diamond_tests(&mut self, p: Id<Partition>) -> bool {
         let q = &self.partitions[p];
         if q.global_data.symmetric == 0 || self.g_lists[q.unknown].is_empty() {
             return false;
         }
-        let stars = nodes_of(&self.d_nodes, &self.d_lists, q.system_dimensions)
+        let stars: Vec<Id<DNode>> = nodes_of(&self.d_nodes, &self.d_lists, q.system_dimensions)
             .into_iter()
             .filter(|&d| self.d_nodes[d].kind.0 == SYMMETRY_STAR && !self.bonds[self.d_nodes[d].bonds[0]].passive)
-            .count();
-        self.abort_tests(stars)
+            .collect();
+        for &d in stars.iter().rev() {
+            if self.user_abort(false) {
+                return true;
+            }
+            self.guard_symmetry_diamond(d);
+        }
+        false
     }
 
     /// The abort tests of `DCM2_strip_zero_triangles(dimension_list, system_dimension_list, d_fixed_ne)` (0xa3dc60,
@@ -961,7 +990,6 @@ impl<F: Application> System<F> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::kinds::ConstraintKind;
     use crate::system::equal_distance::tests::{B4, model};
     use crate::system::test_app::{Shape, TestApp};
     use dcm_types::AppPtr;
@@ -1012,14 +1040,29 @@ mod tests {
 
     #[test]
     fn the_symmetry_diamonds_test_before_each_active_symmetry_star() {
-        let (mut s, _, _, _) = model(B4, &[0, 2]);
+        // The guards of the rules (`symmetry_rules.rs`) need a real star d node of the type 41: the points 1 and 2
+        // symmetric about the line 3, with the activate of the SYMMETRIC (slot 89).
+        let mut app = TestApp::default();
+        let shapes = [
+            Shape::Point([0.5, 1.0]),
+            Shape::Point([1.0, -1.5]),
+            Shape::Line([0.0, 0.0], [1.0, 0.0]),
+        ];
+        for (a, shape) in (1..).zip(shapes) {
+            app.shapes.insert(a, shape);
+        }
+        app.dimensions.insert(10, (DType::Symmetric, 0.0));
+        let mut s = System::new(app, 1.0e-8, 1000.0);
+        let g: Vec<_> = (1..=3)
+            .map(|a| s.add_g(AppPtr::from_addr(a)).expect("a geometry"))
+            .collect();
+        let d = s.add_d3(AppPtr::from_addr(10), g[0], g[1], g[2]).expect("a SYMMETRIC");
+        s.activate(d);
         let main = s.main;
-        s.process_equal_distance_constraints(main);
         s.globals.options.set_key(crate::options::keys::CALL_ABORT, 1, || false);
-        s.partitions[main].global_data.symmetric = 1;
-        let system = s.partitions[main].system_dimensions;
-        let star = nodes_of(&s.d_nodes, &s.d_lists, system)[0];
-        s.d_nodes[star].kind = ConstraintKind(SYMMETRY_STAR);
+        assert_eq!(s.partitions[main].global_data.symmetric, 1);
+        let star = s.star_d_nodes(s.d_nodes[d].star.expect("the star"))[2];
+        assert_eq!(s.d_nodes[star].kind.0, SYMMETRY_STAR);
         s.app.take_log();
         assert!(!s.symmetry_diamond_tests(main));
         assert_eq!(s.app.take_log().len(), 1);
