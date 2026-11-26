@@ -198,6 +198,7 @@ impl<F: Application> System<F> {
             no_status: false,
             extra: [None, None],
             internal: None,
+            star: None,
         });
         debug_assert_eq!(inserted, d, "the arena gave the announced id");
         let list = self.partitions[p].dimensions;
@@ -321,7 +322,7 @@ impl<F: Application> System<F> {
     }
 
     /// `set_n_constraints()` (slot 158, 0x4028c0): the rows of `DCM2_dm_n_constraints`.
-    fn set_n_constraints(&mut self, d: Id<DNode>) {
+    pub(crate) fn set_n_constraints(&mut self, d: Id<DNode>) {
         let [h1, h2] = self.d_nodes[d].bonds;
         let (g1, g2) = (self.bonds[h1].g_node, self.bonds[h2].g_node);
         let rows = n_constraints(
