@@ -52,6 +52,7 @@ fn scenario(geometry: Vec<GeometrySpec>, dimensions: Vec<DimensionSpec>, steps: 
         geometry,
         dimensions,
         steps,
+        all_numerical: false,
     }
 }
 

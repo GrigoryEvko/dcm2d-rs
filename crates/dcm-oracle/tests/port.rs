@@ -64,36 +64,6 @@ const KNOWN_DIFFERENCES: &[(&str, usize, &str)] = &[
     ("r5b_status_repeat_with_queries", 67, TRANSLATION_ULP),
     ("r5_line_angle_distance", 58, TRANSLATION_ULP),
     ("r5_line_angle_distance_with_queries", 64, TRANSLATION_ULP),
-    (
-        "k3b_radius_partitions",
-        53,
-        "the transform of circle 4, which has a DISTANCE to point 2: probably the circle root 0 (set_circle_root, 0x407160, task G.7)",
-    ),
-    (
-        "k3b_radius_partitions_with_queries",
-        65,
-        "the transform of circle 4, which has a DISTANCE to point 2: probably the circle root 0 (set_circle_root, 0x407160, task G.7)",
-    ),
-    (
-        "r5_circle_radius_tangent",
-        31,
-        "the circle root of a TANGENT is 0: DCM2_d_node::set_circle_root (0x407160) of activate is not ported (task G.7)",
-    ),
-    (
-        "r5_circle_radius_tangent_with_queries",
-        35,
-        "the circle root of a TANGENT is 0: DCM2_d_node::set_circle_root (0x407160) of activate is not ported (task G.7)",
-    ),
-    (
-        "lines_and_circle",
-        67,
-        "the circle moves first in the original (probably the circle root of the TANGENT, set_circle_root, task G.7)",
-    ),
-    (
-        "lines_and_circle_with_queries",
-        81,
-        "the circle moves first in the original (probably the circle root of the TANGENT, set_circle_root, task G.7)",
-    ),
 ];
 
 /// The cause of the small differences in one translation of a `transform` callback after the second solve: 4 ULP
@@ -192,6 +162,7 @@ port_tests!(
     k3b_shared_fixed_line,
     k3b_tangent_circles,
     lines_and_circle,
+    n3_angle_lines_numerical,
     o4_angle_lines,
     o4_circle_circle_distance,
     o4_concentric_radius,
