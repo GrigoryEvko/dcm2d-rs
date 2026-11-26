@@ -901,3 +901,75 @@ fn the_lists_inside_the_last_solve() {
         assert_eq!(first, expected, "{file}: the first different points moved");
     }
 }
+
+/// Resolve the node `id` with `DCM2_g_node::resolve(R, U, D)` (0x90f230) after `prepare_for_resolve` of the first
+/// solve of `file` (the step `solve - 1`), on the two libraries. Return the result and the lists after the resolve of
+/// the original, then of the port.
+fn resolve_one(
+    oracle: &Oracle,
+    functions: &PartitionSteps,
+    file: &str,
+    solve: usize,
+    id: u32,
+) -> ((bool, Vec<PartitionLists>), (bool, Vec<PartitionLists>)) {
+    let before = cut(&scenario(file), solve - 1);
+    let (_, original) = Runner::original(oracle)
+        .run_with(&before, |hook| {
+            let ids = id_map(hook, &before);
+            let ds = hook.ds().cast::<c_void>();
+            let g = hook.node(id).expect("the g node of the original").addr();
+            // SAFETY: the system, its partitions, and the node are active during the hook.
+            unsafe {
+                functions.partition(ds);
+                for p in stack(&original_partitions(ds)) {
+                    assert!(functions.prepare(p, 6, false));
+                    assert!(functions.prepare_for_resolve(p));
+                }
+                let p = original_partitions(ds)[0];
+                let ok = functions.resolve_node(p, std::ptr::with_exposed_provenance_mut(g));
+                (ok, original_system_lists(ds, |node| ids.get(&node.addr()).copied()))
+            }
+        })
+        .expect("run the scenario on the original");
+    let (run, port) = PortRunner
+        .run_with(&before, |system| {
+            system.partition();
+            for p in stack(&system.partition_list) {
+                assert!(system.prepare(p, 6, false));
+                assert!(system.prepare_for_resolve(p, &[]));
+            }
+            let p = system.partition_list[0];
+            let g = port_g_node(system, id).expect("the g node of the port");
+            let unknown = system.partitions[p].unknown;
+            let ok = system.resolve_node(p, g, unknown);
+            (ok, port_read(system))
+        })
+        .expect("run the scenario on the port");
+    (
+        original,
+        port.unwrap_or_else(|| panic!("the port stopped: {:?}", run.stop)),
+    )
+}
+
+/// The split of the circle 2 of `o4_concentric_radius` (`split_radius`, 0x902ac0): the two libraries resolve the
+/// circle 2 directly after `prepare_for_resolve`.
+///
+/// Measured on the original: the result is `true`. The resolved list holds one node with no scenario id (the split
+/// child), with an empty bond list. The circle 2 stays in the unknown list with the bonds [10, 13] and the counts
+/// [1, 2], thus the bond 10 is back on the circle, and the bond 13 is passive. No bond of the CONCENTRIC of the split
+/// stays. The port gives `false`: `DCM2_roots::calculate` of the circle 2 fails, and the child stays in the unknown
+/// list with [CONCENTRIC, 10]. Interpretation, not read: the original resolves the child in the place of its parent
+/// (`resolve_partner`, slot 61, 0x35c880, gives the parent for the component 512).
+#[test]
+#[ignore = "the node resolve after split_radius is different: the original resolves the split child (task G.7)"]
+fn the_split_radius_of_the_concentric_circle() {
+    let Some(oracle) = acquire().expect("open the original library") else {
+        return;
+    };
+    let functions = PartitionSteps::load(&oracle).expect("find the partition steps of the original");
+    let ((ok, original), (port_ok, port)) = resolve_one(&oracle, &functions, "o4_concentric_radius", 3, 2);
+    for (index, (x, y)) in original.iter().zip(&port).enumerate() {
+        eprintln!("P{index} original {ok} {x}\nP{index} port     {port_ok} {y}");
+    }
+    assert_eq!((ok, original), (port_ok, port));
+}

@@ -639,7 +639,13 @@ mod names {
     pub const COMPUTE_RESOLVED: &str = "_ZN22DCM2_idimension_system16compute_resolvedEbbb";
     /// `DCM2_idimension_system::pre_process_constraints()`
     pub const PRE_PROCESS_CONSTRAINTS: &str = "_ZN22DCM2_idimension_system23pre_process_constraintsEv";
+    /// `DCM2_g_node::resolve(DCM2_g_node_list*, DCM2_g_node_list*, DCM2_d_node_list*)`
+    pub const RESOLVE_NODE: &str = "_ZN11DCM2_g_node7resolveEP16DCM2_g_node_listS1_P16DCM2_d_node_list";
 }
+
+/// The byte offsets of the lists of a partition that `DCM2_g_node::resolve` takes: R (`resolved_list`), U
+/// (`unknown_list`), and D (`system_dimension_list`).
+const RESOLVE_LISTS: [usize; 3] = [72, 56, 144];
 
 /// Typed pointers to the steps of a partition solve of the original. Each step acts on an activepartition and can
 /// call the application, thus call them only while a run of the original is active (in a hook of
@@ -668,6 +674,8 @@ pub struct PartitionSteps {
     compute_resolved: unsafe extern "C" fn(*mut c_void, bool, bool, bool) -> u8,
     /// [`names::PRE_PROCESS_CONSTRAINTS`]
     pre_process_constraints: unsafe extern "C" fn(*mut c_void),
+    /// [`names::RESOLVE_NODE`] on a g node: R, U, and D
+    resolve_node: unsafe extern "C" fn(*mut c_void, *mut c_void, *mut c_void, *mut c_void) -> u8,
 }
 
 impl PartitionSteps {
@@ -692,7 +700,24 @@ impl PartitionSteps {
                 initialise_step_handlers: l.function(names::INITIALISE_STEP_HANDLERS)?,
                 compute_resolved: l.function(names::COMPUTE_RESOLVED)?,
                 pre_process_constraints: l.function(names::PRE_PROCESS_CONSTRAINTS)?,
+                resolve_node: l.function(names::RESOLVE_NODE)?,
             })
+        }
+    }
+
+    /// `DCM2_g_node::resolve(R, U, D)` (slot 174, 0x90f230) of the g node `g` with the lists of the partition `p`.
+    /// The result is the result of the function.
+    ///
+    /// # Safety
+    ///
+    /// `p` must be an active partition of the original, and `g` an active g node of its unknown list, in an active
+    /// run.
+    pub unsafe fn resolve_node(&self, p: *mut c_void, g: *mut c_void) -> bool {
+        // SAFETY: the partition holds the three lists at the offsets of `RESOLVE_LISTS`. The caller guarantees the
+        // node and the run.
+        unsafe {
+            let [r, u, d] = RESOLVE_LISTS.map(|offset| field(p.cast(), offset).cast_mut().cast());
+            (self.resolve_node)(g, r, u, d) != 0
         }
     }
 
