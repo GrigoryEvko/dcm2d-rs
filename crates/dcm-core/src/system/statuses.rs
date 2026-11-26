@@ -540,7 +540,12 @@ impl<F: Application> System<F> {
     /// +328, and only the rule `DCM2_replace_midpoints_with_symmetry` (0x6ef160) calls it. The port has no such rule
     /// (task B.4), thus it uses the base function. Measured in `b4_midpoint_points`: +328 is null.
     pub fn set_d_output_status(&mut self, d: Id<super::nodes::DNode>, s: i32) {
-        if self.d_nodes[d].kind != crate::model::kinds::ConstraintKind::MIDPOINT {
+        let kind = self.d_nodes[d].kind;
+        if kind == crate::model::kinds::ConstraintKind::SYMMETRIC {
+            self.d_nodes[d].status = self.symmetric_compute_output_status(d, s);
+            return;
+        }
+        if kind != crate::model::kinds::ConstraintKind::MIDPOINT {
             self.stop_at_override(d, 42);
         }
         let node = &mut self.d_nodes[d];
@@ -751,6 +756,9 @@ impl<F: Application> System<F> {
             if self.g_nodes[g].set.is_some() {
                 self.set_activate_transient_bonds(g);
             }
+            if self.g_nodes[g].symmetric_pair.is_some() {
+                self.pair_activate_transient_bonds(g);
+            }
             if self.s_status(g) == super::failure::NOT_CONSISTENT_PENDING {
                 self.set_uncomputed_statuses(g, true);
             }
@@ -790,6 +798,13 @@ impl<F: Application> System<F> {
                 self.d_nodes[d].status != 3,
                 "the failure statuses of post_solve_satisfied come with task K.2"
             );
+            if self.d_nodes[d].kind == crate::model::kinds::ConstraintKind::SYMMETRIC {
+                assert!(
+                    self.symmetric_satisfied(d),
+                    "the failure statuses of post_solve_satisfied for an unsatisfied SYMMETRIC come with task K.2"
+                );
+                continue;
+            }
             self.stop_at_override(d, 107);
         }
         self.satisfied_reads(p);

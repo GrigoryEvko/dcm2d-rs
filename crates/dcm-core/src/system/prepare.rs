@@ -634,6 +634,9 @@ impl<F: Application> System<F> {
                 self.erase_numerical_g_node(g);
             } else if node.star.is_some() {
                 self.erase_star_g_node(g);
+            } else if node.symmetric_pair.is_some() {
+                // Slot 55 of a symmetric pair (0xae24c0) gives 1, thus slot 37 erases it (0xae2560).
+                self.erase_symmetric_pair(g);
             } else if system && self.geometry(g).app.is_null() {
                 // The only other internal node of the port with no application pointer: a drag partner. The bit 21
                 // of +488 is not a test, because `set_partner(null)` and `initialise` clear it.

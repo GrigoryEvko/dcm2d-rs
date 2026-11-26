@@ -128,10 +128,18 @@ impl<F: Application> System<F> {
         let main = self.main;
         let dimensions = self.partitions[main].dimensions;
         while let Some(d) = self.d_lists[dimensions].head() {
-            if self.d_nodes[d].kind == crate::model::kinds::ConstraintKind::MIDPOINT {
-                self.erase_midpoint_links(d);
-            } else {
-                self.stop_at_override(d, 21);
+            match self.d_nodes[d].kind {
+                crate::model::kinds::ConstraintKind::MIDPOINT => self.erase_midpoint_links(d),
+                // `DCM2_symmetric_d_node::erase` (0x415110) writes null into +328 of the object at +344, if that
+                // object is not null, before the base erase. Only the rule `DCM2_replace_midpoints_with_symmetry`
+                // (0x6ef160) writes +344, and the port has no such rule. The reset before erased the star.
+                crate::model::kinds::ConstraintKind::SYMMETRIC => {
+                    assert!(
+                        self.d_nodes[d].star.is_none(),
+                        "the erase of a SYMMETRIC d node with its star (0x415110) is not in the slice"
+                    );
+                }
+                _ => self.stop_at_override(d, 21),
             }
             move_to_list(&mut self.d_nodes, &mut self.d_lists, d, None, None);
             let node = self.d_nodes.remove(d).expect("a d node of the dimension list");

@@ -299,6 +299,15 @@ fn probe(oracle: &Oracle, functions: &PartitionSteps, file: &str, solve: usize, 
         eprintln!("  P{index} original {x}\n  P{index} port     {y}");
     }
     let last = |points: &[Point]| points.last().map(|(_, lists)| lists.clone()).unwrap_or_default();
+    if without_bonds(&last(&original)) == without_bonds(&original_full) && last(&original) != original_full {
+        // The compute of a symmetric pair makes the bonds of its star active again (slot 214, 0xae24e0). Then the
+        // bonds after the public call differ from the bonds of the probe, and the two libraries must agree there.
+        assert_eq!(
+            original_full, port_full,
+            "{file}: the libraries do not agree after the public call"
+        );
+        return first;
+    }
     assert_eq!(
         last(&original),
         original_full,
@@ -367,10 +376,13 @@ fn probe(oracle: &Oracle, functions: &PartitionSteps, file: &str, solve: usize, 
 ///
 /// In `b4_symmetric_points`, the activate of the SYMMETRIC 11 in `prepare` calls its slot 89 (0x413700). The symmetry
 /// star g node (id 0) goes to the head of the unknown list, with the three bonds of its star d nodes. The bonds of the
-/// SYMMETRIC become passive.
+/// SYMMETRIC become passive. After `resolve_geometries`, the resolved list is [3, 0, 2, 1, 0]: the line, the star, the
+/// two points, and the symmetric pair (id 0). The point 2 resolves the pair, with the support of the distance 10.
+/// The compute makes the bonds of the three star d nodes active again (slot 214 of the pair).
 const CASES: &[Case] = &[
     ("b4_symmetric_points", 3, &PRE_PROCESS, [None, None]),
     ("b4_symmetric_points", 3, &PRE_RESOLVE, [None, None]),
+    ("b4_symmetric_points", 3, &RE_EVALUATE, [None, None]),
     ("k6_chain_four", 9, &PRE_RESOLVE, [None, None]),
     ("r5b_line_angle", 4, &EVALUATE, [None, None]),
     ("r5b_point_on_line", 5, &EVALUATE, [None, None]),

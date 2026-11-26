@@ -53,6 +53,7 @@ pub mod split_line_set;
 pub mod star;
 pub mod statuses;
 pub mod symmetric;
+pub mod symmetric_pair;
 #[cfg(test)]
 pub(crate) mod test_app;
 pub mod undo;

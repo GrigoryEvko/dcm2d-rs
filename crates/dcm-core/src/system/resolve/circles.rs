@@ -108,7 +108,7 @@ impl<F: Application> System<F> {
     /// node of each of the first (active count, read again after each node) radius bonds of +176, from the head.
     /// That function writes the status 11 into the slot of the apply-transforms state (`DCM2_s_node::set_status`).
     /// The r node of the slice has no variable (+128), thus no `DCM2_ap_node::passify`. O(n) in the radius bonds.
-    pub(super) fn resolve_internal(&mut self, g: Id<GNode>) {
+    pub(crate) fn resolve_internal(&mut self, g: Id<GNode>) {
         let Some(list) = self.g_nodes[g].radius_bonds else {
             return;
         };

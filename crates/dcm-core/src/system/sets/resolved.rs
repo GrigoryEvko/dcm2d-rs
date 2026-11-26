@@ -714,6 +714,9 @@ impl<F: Application> System<F> {
             if self.g_nodes[g].set.is_some() {
                 self.set_passify_transient_bonds(g);
             }
+            if self.g_nodes[g].symmetric_pair.is_some() {
+                self.pair_passify_transient_bonds(g);
+            }
         }
     }
 
