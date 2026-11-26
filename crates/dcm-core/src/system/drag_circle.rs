@@ -11,8 +11,11 @@
 //! 2. `unfix_circle_position(last)`: the CONCENTRIC of the partner is not resolved, thus it goes. A new concentric
 //!    point at the centre of the circle gets a CONCENTRIC to the circle, and a minimum d node (a DISTANCE 0.0) joins
 //!    the concentric point to the partner. The circle goes to the head of the unknown list. The result is 1.
-//! 3. The second `resolve_more(false)` resolves no node. The subdiagram code asks `is_a_minimum` of the minimum d
-//!    node (from 0xab9edd, 0xab8525, 0xacca7d, 0xaaa867, and 0xab182d).
+//! 3. The second `resolve_more(false)` resolves no node. Its two calls of `seek_numerical` ask `is_a_minimum` of the
+//!    minimum d node in `not_resolvable` (0xab9edd), `always_solve` (0xab8525), and `init_numerics` (0xacca7d). The
+//!    first call then goes through `remove_equivalences` to `concentric_set_solved` (0xaadad0), and asks
+//!    `is_a_minimum` in `DCM2_subdiagram::list` (0xaaa867, two times) and `d_node_row` (0xab182d). The port stops
+//!    at `concentric_set_solved` (the numeric code of `numeric::equivalence`, task K.5).
 //! 4. `unfix_circle_position(last)`: the minimum d node is not resolved, thus it goes. The concentric point and the
 //!    partner go to the head of the unknown list, and the circle has no partner. The result is 2.
 //! 5. In the mode 0, each node of the unknown list gets the depth 3 (the count 2 plus 1). Then `resolve_more(true)`
