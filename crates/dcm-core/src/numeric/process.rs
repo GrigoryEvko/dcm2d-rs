@@ -602,37 +602,55 @@ impl<F: Application> System<F> {
         self.old_fix_scaling_freedom(s)
     }
 
-    /// `DCM2_subdiagram::old_fix_scaling_freedom()` (0xaaea60) for the slice. O(m) in the v records.
+    /// `DCM2_subdiagram::old_fix_scaling_freedom()` (0xaaea60). O(m) in the v records, and O(n²) in the members for
+    /// [`Self::old_fix_scaling_members`].
     ///
-    /// With two fixed neighbours of the types (0, 0), (0, 1), or (1, 0), the original asks
+    /// One fixed neighbour that is not scale invariant (`DCM2_g_node::scale_invariant`, the same test as
+    /// `valid_scalable_subdiagram`) gives 1. Two fixed lines that are parallel (+148) with no common identity class
+    /// (+144, more than 0) give 1. With two fixed neighbours of the types (0, 0), (0, 1), or (1, 0), the original asks
     /// `DCM2_geometries_coincident` (0x5c4ab0, decompiled lines 79 to 101) with L and A (manager globals +88 and +96)
     /// before it reads the v records. If they are not coincident, the result is 1: a point first returns at once, and
-    /// a line first goes to LABEL_47 with a type that is not 1. If they are coincident, the v records decide
-    /// (LABEL_6, decompiled lines 118 to 185). Each v record with constraints (slot 64, +248) is not an r node (slot
+    /// a line first goes to LABEL_47 with a type that is not 1. Each other pair of types gives 1. Else the v records
+    /// decide (LABEL_6, decompiled lines 118 to 185). Each v record with constraints (slot 64, +248) is not an r node (slot
     /// 7), thus it goes into the tests: a record that is not `scale_invariant` (0x401b60) gives 1. v57 starts at 1 and
     /// becomes slot 105 (`an_angle`, [`Self::d_an_angle`]) of each record while it is 1. If v57 is 1, or with no
-    /// member, the result is 1. Else the result is [`Self::old_fix_scaling_members`]. A point and then a type above 1
-    /// give 1. Three fixed neighbours or more (+80) give 1 at once. With no fixed neighbour, the original goes to
-    /// LABEL_6 at once (measured in `k2_over_defined_point`: the distance 13 gives 1).
+    /// member, the result is 1. Else the result is [`Self::old_fix_scaling_members`]. Three fixed neighbours or more
+    /// (+80) give 1 at once. With no fixed neighbour, the original goes to LABEL_6 at once (measured in
+    /// `k2_over_defined_point`: the distance 13 gives 1).
     ///
     /// The coincidence of two points is `DCM2_geometry::identical(p0, p1, L, A, false)` (0x5c35e0, case 0):
     /// `L > |p0 − p1|`. The coincidence of a point and a line is [`point_on_curve`].
     ///
     /// # Panics
     ///
-    /// For each other shape of the fixed neighbours, for a v record with a variable (v node +128) or an internal
-    /// equal distance (task N.3, part o), and for the panics of [`Self::old_fix_scaling_members`].
+    /// For a v record with a variable (v node +128) or an internal equal distance (task N.3, part o), and for the
+    /// panics of [`Self::old_fix_scaling_members`].
     fn old_fix_scaling_freedom(&self, s: &Subdiagram) -> bool {
-        let kinds: Vec<i32> = s.fixed.iter().map(|r| self.geometry(r.node).kind.0).collect();
-        if kinds.len() > 2 || (kinds.len() == 2 && kinds[0] == 0 && kinds[1] > 1) {
-            return true;
-        }
-        assert!(
-            matches!(kinds[..], [] | [0, 0] | [0, 1] | [1, 0]),
-            "old_fix_scaling_freedom (0xaaea60) with the fixed types {kinds:?} is not in the slice"
-        );
-        if kinds.len() == 2 && !self.fixed_pair_coincident(&s.fixed[0], &s.fixed[1]) {
-            return true;
+        match s.fixed.len() {
+            0 => {}
+            1 => {
+                if !self.valid_scalable_subdiagram(s.fixed[0].node) {
+                    return true;
+                }
+            }
+            2 => {
+                let (a, b) = (s.fixed[0].node, s.fixed[1].node);
+                match (self.geometry(a).kind.0, self.geometry(b).kind.0) {
+                    (0, 0 | 1) | (1, 0) => {
+                        if !self.fixed_pair_coincident(&s.fixed[0], &s.fixed[1]) {
+                            return true;
+                        }
+                    }
+                    (1, 1) => {
+                        let class = self.g_nodes[a].identity_class;
+                        if self.g_parallel(a, b) && (class <= 0 || class != self.g_nodes[b].identity_class) {
+                            return true;
+                        }
+                    }
+                    _ => return true,
+                }
+            }
+            _ => return true,
         }
         // LABEL_6: a subdiagram with no v record (+64) gives 1.
         if s.v.is_empty() {
@@ -1084,6 +1102,71 @@ impl<F: Application> System<F> {
 mod tests {
     use super::*;
     use crate::numeric::subdiagram::tests::free_angle_lines;
+
+    /// The fixed horizontal line 1, the fixed vertical line 2, and the free point 3 with a distance to each line.
+    /// The subdiagram of the point 3 has the two lines as fixed neighbours, and its sizes and its order are ready.
+    fn two_fixed_perpendicular_lines() -> (System<crate::system::test_app::TestApp>, Subdiagram, [Id<GNode>; 3]) {
+        use crate::system::test_app::{Shape, TestApp};
+        use dcm_types::AppPtr;
+        use dcm_types::enums::DType;
+        let mut app = TestApp::default();
+        app.shapes.extend([
+            (1, Shape::Line([0.0, 0.0], [1.0, 0.0])),
+            (2, Shape::Line([0.0, 0.0], [0.0, 1.0])),
+            (3, Shape::Point([1.0, 2.0])),
+        ]);
+        let dims = [(10, 3, 1), (11, 3, 2)];
+        app.dimensions
+            .extend(dims.iter().map(|&(a, _, _)| (a, (DType::Distance, 1.5))));
+        let mut s = System::new(app, 1.0e-8, 1000.0);
+        let g: Vec<Id<GNode>> = (1..=3)
+            .map(|a| s.add_g(AppPtr::from_addr(a)).expect("a geometry"))
+            .collect();
+        for (a, g1, g2) in dims {
+            s.add_d(AppPtr::from_addr(a), g[g1 - 1], g[g2 - 1])
+                .expect("a dimension");
+        }
+        s.fix(g[0]);
+        s.fix(g[1]);
+        let main = s.main;
+        assert!(s.evaluate_prepare(main, 1, &[]));
+        let mut sub = Subdiagram::new(g[2], false);
+        sub.params_374 = true;
+        s.collect_members(&mut sub);
+        s.estimate_size(&mut sub);
+        s.re_order_nodes(&mut sub);
+        (s, sub, [g[0], g[1], g[2]])
+    }
+
+    /// `remove_fixed_equivalence_with` (0xabf460) of two fixed perpendicular lines gives the angle component of the
+    /// second fixed line the owner of the first line. Then the fixed loop of `process_for_resolve` gives that
+    /// component the negative column of the owner (`find_dof`), and the other components get new columns.
+    #[test]
+    fn the_fixed_loop_gives_the_transferred_angle_the_column_of_its_owner() {
+        let (mut s, mut sub, [l1, l2, _]) = two_fixed_perpendicular_lines();
+        assert_eq!(sub.fixed.len(), 2);
+        // With no perpendicular classes, each fixed line keeps its components.
+        let (mut plain, mut copy, _) = two_fixed_perpendicular_lines();
+        assert!(plain.process_for_resolve(&mut copy, false));
+        let mut columns: Vec<i32> = copy.fixed.iter().flat_map(|r| r.columns.clone()).collect();
+        columns.sort_unstable();
+        assert_eq!(columns, [-4, -3, -2, -1]);
+        // `prune` gives the two lines the parallel classes 3 and −3.
+        s.g_nodes[l1].classes[0] = 3;
+        s.g_nodes[l2].classes[0] = -3;
+        assert!(s.process_for_resolve(&mut sub, false));
+        let angle = usize::try_from(angle_component(GeometryKind::LINE)).expect("a line has an angle component");
+        let (first, second) = (&sub.fixed[0], &sub.fixed[1]);
+        assert!(first.owned.iter().all(|&o| o));
+        assert!(!second.owned[angle]);
+        assert_eq!(second.owners[angle], first.index);
+        assert_eq!(second.columns[angle], first.columns[angle]);
+        assert!(first.columns[angle] < 0);
+        let mut columns: Vec<i32> = sub.fixed.iter().flat_map(|r| r.columns.clone()).collect();
+        columns.sort_unstable();
+        columns.dedup();
+        assert_eq!(columns, [-3, -2, -1]);
+    }
 
     /// The v loop of `init_numerics` accepts the r records 11 and 14. Each circle member gets three components, the
     /// curvature scale 1.0, and the angle scale 1.0 of the constructor.
