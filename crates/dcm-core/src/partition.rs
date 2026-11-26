@@ -29,18 +29,26 @@ pub enum ComputePass {
 
 /// The sequence of the jiggle pass in `DCM2_idimension_system::evaluate` (0x64f570).
 ///
-/// The evaluation reads the option with the code 17703 through `D3U_option_table::look`.
+/// The evaluation reads the option 17703, `FDCM_OPKEY_STATUSES_MODE`, through `D3U_option_table::look`.
+/// `DCM2_options::initialise_options` (0x331230) registers it with the default value 1.
+///
+/// A jiggle uses no random numbers. `DCM2_jiggler` gives a factor `n / d` that increases for each node,
+/// with `d = 10`, or `d = 11` for the second jiggler. Thus the jiggle of a node depends on its position in the list.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum JiggleOrder {
     /// The option 17703 is not 1. The evaluation jiggles the geometries and does a jiggled compute
-    /// before the normal compute.
+    /// before the normal compute. Thus the jiggle changes the start positions of the solve.
     JiggleFirst,
-    /// The option 17703 is 1. The evaluation does the normal compute first. Then it calls
-    /// `compute_jiggled_from_solved` (0x64b630) and `set_failing_statuses_post_evaluate`.
+    /// The option 17703 is 1, the default. The evaluation does the normal compute first. Then
+    /// `compute_jiggled_from_solved` (0x64b630) keeps the positions, jiggles and computes again
+    /// (`jiggle_and_recompute`, 0x2db520), and puts the positions back. Thus the jiggle changes only the statuses.
     FromSolved,
 }
 
 impl JiggleOrder {
+    /// The default value of the option 17703.
+    pub const DEFAULT_OPTION: i32 = 1;
+
     /// Return the order for a value of the option 17703.
     #[must_use]
     pub const fn from_option(value: i32) -> Self {
