@@ -71,6 +71,12 @@ impl CApp {
         self.ds_app = ds_app;
     }
 
+    /// Return the table of the last registration, or a table of null fields before the first registration.
+    #[must_use]
+    pub const fn table(&self) -> &DCM_frustum_functions {
+        &self.table
+    }
+
     /// Return the C pointers of the live nodes. The borrow must end before the next callback.
     pub fn handles(&self) -> RefMut<'_, Handles> {
         self.handles.borrow_mut()

@@ -83,6 +83,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "dcm-cpp"
+version = "0.1.0"
+dependencies = [
+ "dcm-capi",
+ "dcm-core",
+ "dcm-types",
+ "object",
+]
+
+[[package]]
 name = "dcm-curves"
 version = "0.1.0"
 dependencies = [
@@ -120,6 +130,7 @@ dependencies = [
  "d3u",
  "dcm-capi",
  "dcm-core",
+ "dcm-cpp",
  "dcm-frustum",
  "dcm-matrix",
  "dcm-types",

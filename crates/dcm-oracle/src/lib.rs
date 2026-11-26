@@ -18,6 +18,7 @@
 //!
 //! The runner gets a library only through a [`DcmApi`]. To play a scenario on `libdcm_capi.so`, open it
 //! with [`Library::open`], load its table with [`DcmApi::load`], and give the table to [`Runner::new`].
+//! [`DcmApi::load_cpp`] makes the table from the C++ methods of `dimension_system` (refer to [`cpp`]).
 //! The directory `scenarios` holds the scenario files, and the directory `records` holds their logs on
 //! the original.
 
@@ -25,6 +26,7 @@
 
 pub mod api;
 pub mod compare;
+pub mod cpp;
 pub mod elf;
 pub mod frustum;
 pub mod internal;

@@ -1,0 +1,297 @@
+//! The C++ methods of `dimension_system` that call the core: the 20 of the 50 COMSOL imports that the core supports,
+//! and 5 more symbols of the original for the test oracle (the second names of the constructors and the destructor,
+//! the constructors with two resolution values, and `evaluate`).
+//!
+//! Each method takes `this` as its first argument: the address of the object of 8 bytes (refer to the crate
+//! documentation).
+
+use core::ffi::{c_int, c_void};
+
+use dcm_capi::frustum::CApp;
+use dcm_capi::{edit, query, solve, system};
+use dcm_core::manager::Resolutions;
+use dcm_core::system::System;
+use dcm_types::enums::{EvaluationType, SolvingMode};
+use dcm_types::ffi;
+
+use crate::fatal;
+
+/// The result of a solve on a failed system: `DCM_EVAL_ABORTED`, as in `dcm_capi::solve`.
+const ABORTED: ffi::DCM_evaluation_type = ffi::DCM_evaluation_type(EvaluationType::EvalAborted as i32);
+
+/// Make a system in the object `this`: the work of the four constructor symbols.
+///
+/// # Safety
+///
+/// `this` must point to 8 writable bytes that are aligned for a pointer, and that stay allocated until the destructor.
+unsafe fn construct(method: &str, this: *mut ffi::dimension_system, app: *mut c_void, linear: f64, size: f64) {
+    if this.is_null() {
+        fatal(method, "the object is null");
+    }
+    // A panic of the core leaves a null inner system. Then each method of the object stops the process with a message,
+    // because a C++ constructor has no failure value.
+    // SAFETY: the caller guarantees 8 writable and aligned bytes at `this`.
+    let _made = unsafe { system::construct_in(method, this, app, linear, size) };
+}
+
+/// `dimension_system::dimension_system(void *, DCM_MEMORY_FUNCTIONS *)`, the symbol C1 (0x39c5a0): make a system with
+/// the resolutions 1e-8 and 1000 in the object `this`. COMSOL calls this constructor. The constructor of 78.3.0 does
+/// not read the memory functions.
+///
+/// # Safety
+///
+/// `this` must point to 8 writable bytes that are aligned for a pointer, and that stay allocated until the destructor.
+#[unsafe(export_name = "_ZN16dimension_systemC1EPvP20DCM_MEMORY_FUNCTIONS")]
+pub unsafe extern "C" fn dimension_system_c1(
+    this: *mut ffi::dimension_system,
+    app_ptr: *mut c_void,
+    memory_functions: *mut ffi::DCM_MEMORY_FUNCTIONS,
+) {
+    let _ = memory_functions;
+    let (linear, size) = (Resolutions::DEFAULT_LINEAR, Resolutions::DEFAULT_SIZE);
+    // SAFETY: the caller obeys the contract of the constructor.
+    unsafe {
+        construct(
+            "dimension_system::dimension_system(void *, DCM_MEMORY_FUNCTIONS *)",
+            this,
+            app_ptr,
+            linear,
+            size,
+        )
+    }
+}
+
+/// The symbol C2 of [`dimension_system_c1`]: the original gives the two symbols the same address (0x39c5a0).
+///
+/// # Safety
+///
+/// As [`dimension_system_c1`].
+#[unsafe(export_name = "_ZN16dimension_systemC2EPvP20DCM_MEMORY_FUNCTIONS")]
+pub unsafe extern "C" fn dimension_system_c2(
+    this: *mut ffi::dimension_system,
+    app_ptr: *mut c_void,
+    memory_functions: *mut ffi::DCM_MEMORY_FUNCTIONS,
+) {
+    // SAFETY: the caller obeys the contract of the constructor.
+    unsafe { dimension_system_c1(this, app_ptr, memory_functions) }
+}
+
+/// `dimension_system::dimension_system(double, double, void *, DCM_MEMORY_FUNCTIONS *)`, the symbol C1 (0x39c640):
+/// make a system with the resolutions `linear` and `size` in the object `this`. COMSOL does not import it. The test
+/// oracle calls it for a scenario with two resolution values.
+///
+/// # Safety
+///
+/// `this` must point to 8 writable bytes that are aligned for a pointer, and that stay allocated until the destructor.
+#[unsafe(export_name = "_ZN16dimension_systemC1EddPvP20DCM_MEMORY_FUNCTIONS")]
+pub unsafe extern "C" fn dimension_system_dd_c1(
+    this: *mut ffi::dimension_system,
+    linear: f64,
+    size: f64,
+    app_ptr: *mut c_void,
+    memory_functions: *mut ffi::DCM_MEMORY_FUNCTIONS,
+) {
+    let _ = memory_functions;
+    let method = "dimension_system::dimension_system(double, double, void *, DCM_MEMORY_FUNCTIONS *)";
+    // SAFETY: the caller obeys the contract of the constructor.
+    unsafe { construct(method, this, app_ptr, linear, size) }
+}
+
+/// The symbol C2 of [`dimension_system_dd_c1`]: the original gives the two symbols the same address (0x39c640).
+///
+/// # Safety
+///
+/// As [`dimension_system_dd_c1`].
+#[unsafe(export_name = "_ZN16dimension_systemC2EddPvP20DCM_MEMORY_FUNCTIONS")]
+pub unsafe extern "C" fn dimension_system_dd_c2(
+    this: *mut ffi::dimension_system,
+    linear: f64,
+    size: f64,
+    app_ptr: *mut c_void,
+    memory_functions: *mut ffi::DCM_MEMORY_FUNCTIONS,
+) {
+    // SAFETY: the caller obeys the contract of the constructor.
+    unsafe { dimension_system_dd_c1(this, linear, size, app_ptr, memory_functions) }
+}
+
+/// `dimension_system::~dimension_system()`, the symbol D1 (0x39c6f0): erase each node with its `erased_node` callback
+/// and free the inner system (refer to `dcm_capi::system::destruct`). The 8 bytes of the object stay: the caller frees
+/// them, as COMSOL does with `operator delete` after the destructor.
+///
+/// # Safety
+///
+/// `this` must be an object of a constructor of this library. The application must not use the nodes after the call.
+#[unsafe(export_name = "_ZN16dimension_systemD1Ev")]
+pub unsafe extern "C" fn dimension_system_d1(this: *mut ffi::dimension_system) {
+    const METHOD: &str = "dimension_system::~dimension_system()";
+    if this.is_null() {
+        fatal(METHOD, "the object is null");
+    }
+    // SAFETY: the caller guarantees an object of a constructor of this library.
+    unsafe { system::destruct(METHOD, this) }
+}
+
+/// The symbol D2 of [`dimension_system_d1`]: the original gives the two symbols the same address (0x39c6f0).
+///
+/// # Safety
+///
+/// As [`dimension_system_d1`].
+#[unsafe(export_name = "_ZN16dimension_systemD2Ev")]
+pub unsafe extern "C" fn dimension_system_d2(this: *mut ffi::dimension_system) {
+    // SAFETY: the caller obeys the contract of the destructor.
+    unsafe { dimension_system_d1(this) }
+}
+
+/// Return the solving mode of the core for a C value, or stop the process if the port has no path for it.
+fn solving_mode(method: &str, mode: ffi::DCM_solving_mode) -> SolvingMode {
+    SolvingMode::try_from(mode).unwrap_or_else(|_| fatal(method, &format!("the port has no solving mode {}", mode.0)))
+}
+
+/// Stop the process if a solve gets a list of g nodes. The core has only the path of the count 0 and the null list,
+/// which each C wrapper of the original gives (`DCM_evaluate`, `DCM_re_evaluate`).
+fn no_node_list(method: &str, n: c_int) {
+    if n != 0 {
+        fatal(
+            method,
+            &format!("the port has no solve of a list of {n} g nodes. Only the count 0 has a path"),
+        );
+    }
+}
+
+/// `dimension_system::evaluate(int, g_node **, DCM_solving_mode)` (0x3a9350): calls
+/// `DCM2_idim_sys_manager::evaluate` (0x69eb90). Refer to `System::evaluate` of the core. COMSOL does not import it.
+/// The test oracle calls it for the `evaluate` steps of the scenarios.
+///
+/// A count that is not 0, or a solving mode that `DCM_solving_mode` does not name, stops the process.
+///
+/// # Safety
+///
+/// `this` must be a live object of a constructor of this library.
+#[unsafe(export_name = "_ZN16dimension_system8evaluateEiPP6g_node16DCM_solving_mode")]
+pub unsafe extern "C" fn evaluate(
+    this: *mut ffi::dimension_system,
+    n: c_int,
+    gns: *mut *mut ffi::g_node,
+    solving_mode_value: ffi::DCM_solving_mode,
+) -> ffi::DCM_evaluation_type {
+    const METHOD: &str = "dimension_system::evaluate(int, g_node **, DCM_solving_mode)";
+    let _ = gns;
+    let work = |system: &mut System<CApp>| {
+        no_node_list(METHOD, n);
+        system.evaluate(solving_mode(METHOD, solving_mode_value)).into()
+    };
+    // SAFETY: the caller guarantees a live object of this library.
+    unsafe { system::with_system(this, METHOD, ABORTED, work) }
+}
+
+/// `dimension_system::re_evaluate(int, g_node **, int, DCM_solving_mode)` (0x3a9dc0): calls
+/// `DCM2_idim_sys_manager::re_evaluate` (0x69ff60) with `flag != 0`. Refer to `System::re_evaluate` of the core.
+/// COMSOL calls it with `(0, NULL, 1, DCM_STANDARD_SOLVE)`, the same arguments as `DCM_re_evaluate(ds, 1)`.
+///
+/// A count that is not 0, or a solving mode that `DCM_solving_mode` does not name, stops the process.
+///
+/// # Safety
+///
+/// `this` must be a live object of a constructor of this library.
+#[unsafe(export_name = "_ZN16dimension_system11re_evaluateEiPP6g_nodei16DCM_solving_mode")]
+pub unsafe extern "C" fn re_evaluate(
+    this: *mut ffi::dimension_system,
+    n: c_int,
+    gns: *mut *mut ffi::g_node,
+    flag: c_int,
+    solving_mode_value: ffi::DCM_solving_mode,
+) -> ffi::DCM_evaluation_type {
+    const METHOD: &str = "dimension_system::re_evaluate(int, g_node **, int, DCM_solving_mode)";
+    let _ = gns;
+    let work = |system: &mut System<CApp>| {
+        no_node_list(METHOD, n);
+        system
+            .re_evaluate(flag != 0, solving_mode(METHOD, solving_mode_value))
+            .into()
+    };
+    // SAFETY: the caller guarantees a live object of this library.
+    unsafe { system::with_system(this, METHOD, ABORTED, work) }
+}
+
+/// Define methods that call a C function of `dcm-capi` with `this` as the system and with the same arguments.
+macro_rules! forward {
+    ($(
+        $(#[$doc:meta])*
+        $name:ident = $symbol:literal => $target:path: fn($($arg:ident: $ty:ty),*) $(-> $ret:ty)?;
+    )*) => {$(
+        $(#[$doc])*
+        ///
+        /// # Safety
+        ///
+        /// `this` must be a live object of a constructor of this library. The other arguments must obey the contract of
+        /// the C function.
+        #[unsafe(export_name = $symbol)]
+        pub unsafe extern "C" fn $name(this: *mut ffi::dimension_system, $($arg: $ty),*) $(-> $ret)? {
+            // SAFETY: the C function takes the object as its system and the same arguments in the same sequence. The
+            // caller obeys its contract.
+            unsafe { $target(this, $($arg),*) }
+        }
+    )*};
+}
+
+forward! {
+    /// `dimension_system::register_frustum_functions(DCM_frustum_functions *)` (0x3b16a0). Refer to
+    /// `DCM_register_frustum_functions` (0x39af40).
+    register_frustum_functions = "_ZN16dimension_system26register_frustum_functionsEP21DCM_frustum_functions"
+        => system::DCM_register_frustum_functions: fn(frustum_functions: *mut ffi::DCM_frustum_functions) -> c_int;
+    /// `dimension_system::enquire_frustum_functions(DCM_frustum_functions *)` (0x3b1b30). Refer to
+    /// `DCM_enquire_frustum_functions` (0x39af60).
+    enquire_frustum_functions = "_ZN16dimension_system25enquire_frustum_functionsEP21DCM_frustum_functions"
+        => system::DCM_enquire_frustum_functions: fn(frustum_functions: *mut ffi::DCM_frustum_functions);
+    /// `dimension_system::set_option(DCM_option)` (0x3b0fe0). Refer to `DCM_set_option` (0x39af00).
+    set_option = "_ZN16dimension_system10set_optionE10DCM_option"
+        => query::DCM_set_option: fn(option: ffi::DCM_option);
+    /// `dimension_system::set_option(int, int)` (0x3b1160). Refer to `DCM_set_option2` (0x39af10).
+    set_option2 = "_ZN16dimension_system10set_optionEii"
+        => query::DCM_set_option2: fn(n1: c_int, n2: c_int) -> ffi::DCM_set_option_return;
+    /// `dimension_system::add_g(void *)` (0x39ca60). Refer to `DCM_add_g` (0x39a690).
+    add_g = "_ZN16dimension_system5add_gEPv"
+        => edit::DCM_add_g: fn(app_ptr: *mut c_void) -> *mut ffi::g_node;
+    /// `dimension_system::add_d(void *, g_node *, g_node *)` (0x39f400). Refer to `DCM_add_d` (0x39a7a0).
+    add_d = "_ZN16dimension_system5add_dEPvP6g_nodeS2_"
+        => edit::DCM_add_d: fn(app_ptr: *mut c_void, gn1: *mut ffi::g_node, gn2: *mut ffi::g_node) -> *mut ffi::d_node;
+    /// `dimension_system::add_r(void *, g_node *)` (0x39fe60). Refer to `DCM_add_r` (0x39a7f0).
+    add_r = "_ZN16dimension_system5add_rEPvP6g_node"
+        => edit::DCM_add_r: fn(app_ptr: *mut c_void, gn: *mut ffi::g_node) -> *mut ffi::r_node;
+    /// `dimension_system::fix(g_node *)` (0x3a5fc0). Refer to `DCM_fix` (0x39ab60).
+    fix = "_ZN16dimension_system3fixEP6g_node" => edit::DCM_fix: fn(gn: *mut ffi::g_node);
+    /// `dimension_system::erase(g_node *)` (0x3a1fb0). Refer to `DCM_erase_g` (0x39a910).
+    erase_g = "_ZN16dimension_system5eraseEP6g_node" => edit::DCM_erase_g: fn(gn: *mut ffi::g_node);
+    /// `dimension_system::erase(d_node *)` (0x3a2130). Refer to `DCM_erase_d` (0x39a920).
+    erase_d = "_ZN16dimension_system5eraseEP6d_node" => edit::DCM_erase_d: fn(dn: *mut ffi::d_node);
+    /// `dimension_system::erase(r_node *)` (0x3a22b0). Refer to `DCM_erase_r` (0x39a930).
+    erase_r = "_ZN16dimension_system5eraseEP6r_node" => edit::DCM_erase_r: fn(rn: *mut ffi::r_node);
+    /// `dimension_system::reset(int)` (0x3a88a0). Refer to `DCM_reset` (0x39aca0).
+    reset = "_ZN16dimension_system5resetEi" => solve::DCM_reset: fn(n: c_int);
+    /// `dimension_system::dynamic_evaluate(int, g_node **, double (**)[3], double *, DCM_dragging_transformation *,
+    /// DCM_dragging_result *, DCM_dragging_option, DCM_solving_mode)` (0x3a7540). Refer to `DCM_dynamic_evaluateg`
+    /// (0x39ad90).
+    dynamic_evaluate = "_ZN16dimension_system16dynamic_evaluateEiPP6g_nodePPA3_dPdP27DCM_dragging_transformationP19DCM_dragging_result19DCM_dragging_option16DCM_solving_mode"
+        => solve::DCM_dynamic_evaluateg: fn(
+            n: c_int,
+            gns: *mut *mut ffi::g_node,
+            mats: *mut *mut [f64; 3],
+            values: *mut f64,
+            dragging_transformation: *mut ffi::DCM_dragging_transformation,
+            dragging_result: *mut ffi::DCM_dragging_result,
+            dragging_option: ffi::DCM_dragging_option,
+            solving_mode: ffi::DCM_solving_mode
+        ) -> ffi::DCM_evaluation_type;
+    /// `dimension_system::undo_evaluation(DCM_undo_mode)` (0x3aabc0). Refer to `DCM_undo_evaluation` (0x39adc0).
+    undo_evaluation = "_ZN16dimension_system15undo_evaluationE13DCM_undo_mode"
+        => solve::DCM_undo_evaluation: fn(undo_mode: ffi::DCM_undo_mode);
+    /// `dimension_system::status(g_node *)` (0x3a3b20). Refer to `DCM_status_g` (0x39aa20).
+    status_g = "_ZN16dimension_system6statusEP6g_node"
+        => query::DCM_status_g: fn(gn: *mut ffi::g_node) -> ffi::g_node_status;
+    /// `dimension_system::status(d_node *)` (0x3a3cc0). Refer to `DCM_status_d` (0x39aa30).
+    status_d = "_ZN16dimension_system6statusEP6d_node"
+        => query::DCM_status_d: fn(dn: *mut ffi::d_node) -> ffi::d_node_status;
+    /// `dimension_system::status(r_node *)` (0x3a3e60). Refer to `DCM_status_r` (0x39aa40).
+    status_r = "_ZN16dimension_system6statusEP6r_node"
+        => query::DCM_status_r: fn(rn: *mut ffi::r_node) -> ffi::d_node_status;
+}
