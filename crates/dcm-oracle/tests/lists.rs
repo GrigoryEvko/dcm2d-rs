@@ -738,7 +738,7 @@ fn the_coincident_between_two_fixed_geometries_is_unusable() {
     assert_eq!(original, port);
 }
 
-/// The port side of [`original_unusable_state`]. The port keeps only bit 6 (0x40) of +228, and bit 1 (0x2) of +296.
+/// The port side of [`original_unusable_state`]. The port keeps only bit 6 (0x40) of +228, and the full word +296.
 fn port_unusable_state(file: &str, steps: usize, id: u32) -> UnusableState {
     let s = cut(&scenario(file), steps);
     let (run, state) = PortRunner
@@ -762,7 +762,7 @@ fn port_unusable_state(file: &str, steps: usize, id: u32) -> UnusableState {
                 solvability,
                 statuses: node.s_status,
                 flags_228: if node.unusable { 0x40 } else { 0 },
-                flags_296: node.flags & 2,
+                flags_296: node.flags,
             }
         })
         .expect("run the scenario on the port");

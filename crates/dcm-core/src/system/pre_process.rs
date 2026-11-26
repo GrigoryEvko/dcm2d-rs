@@ -53,7 +53,7 @@ impl<F: Application> System<F> {
     ///    else 1 to +132 if slot 144 (`exciting(true)`) is true. The port does not keep the two counts.
     /// 3. `pre_process_bf_bonds` (0x6327b0): ported, refer to [`Self::pre_process_bf_bonds`].
     /// 4. `process_directed_distances` (0x3ba540) on `dimension_list` and the list +2912: an active DISTANCE or type
-    ///    38 with a directed record calls slot 89 (`prepare_for_resolve`). Ported as a stop.
+    ///    38 with a directed record calls slot 89 (`prepare_for_resolve`). The port stops on this path.
     /// 5. `process_equal_parameter_constraints` (0x46bc60): it returns if the global data count +68 is 0. The slice
     ///    has no EQUAL_PARAMETER.
     /// 6. `process_equal_distance_constraints` (0x4626d0): it acts only on the active type 13 (EQUAL_DISTANCE).
@@ -519,7 +519,7 @@ mod tests {
     }
 
     #[test]
-    fn the_identity_walk_and_the_checks_of_the_free_slice_do_not_stop() {
+    fn the_checks_of_the_free_slice_do_not_stop() {
         let (mut s, _) = fixed_coincident();
         let main = s.main;
         s.mark_unresolvable_identities(main);
@@ -527,5 +527,76 @@ mod tests {
         s.preprocess_pp_aligned(main);
         s.passify_unusable_radii(main);
         assert!(s.prune_identity(main) > 0);
+    }
+
+    #[test]
+    fn a_distance_to_a_frozen_end_becomes_passive_and_between_fixed() {
+        let (mut s, [_, distance]) = fixed_coincident();
+        let [_, h2] = s.d_nodes[distance].bonds;
+        let g3 = s.bonds[h2].g_node;
+        s.g_nodes[g3].fixed = FixedState::FROZEN;
+        assert_eq!(s.constraint_solvability_state(distance, 0), 2);
+        let main = s.main;
+        s.pre_process_constraints(main);
+        assert!(s.d_passive(distance) && s.d_nodes[distance].unusable);
+        let k = crate::system::edit::status_slot(s.globals.apply_state.0);
+        assert_eq!(s.d_nodes[distance].s_status[k], NodeStatus::BetweenFixed as i32);
+    }
+
+    #[test]
+    fn the_identity_walk_goes_through_a_free_partner() {
+        let (mut s, [_, distance]) = fixed_coincident();
+        s.d_nodes[distance].flags |= D_IDENTITY;
+        let [h1, h2] = s.d_nodes[distance].bonds;
+        let (g2, g3) = (s.bonds[h1].g_node, s.bonds[h2].g_node);
+        let mut flagged = HashSet::new();
+        s.walk_identities(g2, &mut flagged);
+        assert_eq!(flagged, HashSet::from([g2, g3]));
+    }
+
+    #[test]
+    #[should_panic(expected = "two fixed nodes")]
+    fn an_identity_between_two_fixed_points_stops() {
+        let (mut s, [_, distance]) = fixed_coincident();
+        s.d_nodes[distance].flags |= D_IDENTITY;
+        let [_, h2] = s.d_nodes[distance].bonds;
+        let g3 = s.bonds[h2].g_node;
+        s.fix(g3);
+        let main = s.main;
+        s.mark_unresolvable_identities(main);
+    }
+
+    #[test]
+    #[should_panic(expected = "a rigid ANGLE")]
+    fn a_rigid_angle_stops() {
+        let (mut s, [_, distance]) = fixed_coincident();
+        s.d_nodes[distance].rigid = true;
+        s.d_nodes[distance].kind = crate::model::kinds::ConstraintKind(1);
+        let main = s.main;
+        s.preprocess_pp_aligned(main);
+    }
+
+    #[test]
+    #[should_panic(expected = "the last commands 4 and 7")]
+    fn the_last_command_4_stops() {
+        let (mut s, _) = fixed_coincident();
+        let main = s.main;
+        s.partitions[main].last_command = 4;
+        s.pre_process_constraints(main);
+    }
+
+    #[test]
+    #[should_panic(expected = "a radius of a fixed circle")]
+    fn a_radius_of_a_fixed_circle_stops() {
+        let mut app = TestApp::default();
+        app.shapes.insert(1, Shape::Circle([0.0, 0.0], 1.0));
+        app.dimensions.insert(10, (DType::Radius, 2.0));
+        let mut s = System::new(app, 1.0e-8, 1000.0);
+        let c = s.add_g(AppPtr::from_addr(1)).expect("a circle");
+        s.add_r(AppPtr::from_addr(10), c).expect("a radius");
+        let main = s.main;
+        s.passify_unusable_radii(main);
+        s.fix(c);
+        s.passify_unusable_radii(main);
     }
 }
