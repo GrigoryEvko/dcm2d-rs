@@ -10,6 +10,8 @@
 //! This module gives the parts that all stages share:
 //!
 //! - [`arena`]: the storage of the nodes, with ids that detect a stale node
+//! - [`list`]: the circular node lists, with the insertion rules of the original
+//! - [`heap`]: the binary heap of the original, with its exact sequence of swaps
 //! - [`kinds`]: the internal geometry types and constraint types
 //! - [`status`]: the internal node status and the construction status
 //! - [`geometry`]: the values of the geometry that the application gives.
@@ -18,10 +20,14 @@
 
 pub mod arena;
 pub mod geometry;
+pub mod heap;
 pub mod kinds;
+pub mod list;
 pub mod status;
 
 pub use arena::{Arena, Id};
 pub use geometry::GeometryValue;
+pub use heap::{Heap, HeapItem};
 pub use kinds::{ConstraintKind, GeometryKind};
+pub use list::{Linked, Links, NodeList};
 pub use status::{NodeStatus, TStatus};
