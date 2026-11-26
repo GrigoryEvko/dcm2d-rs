@@ -16,6 +16,12 @@ pub mod flags {
     pub const MAGNITUDE: u32 = 0x2;
     /// A DISTANCE or EQUAL_CONSTRAINT between two geometries of the raw mask 0x3C107D.
     pub const CURVE_DISTANCE: u32 = 0x4;
+    /// The side of a fixed alignment: set for `ALIGN` and cleared for `ANTI_ALIGN` (section 23: "measured side").
+    pub const ALIGNMENT_SIDE: u32 = 0x10;
+    /// The alignment is specified (section 23).
+    pub const ALIGNMENT_SPECIFIED: u32 = 0x40;
+    /// The side of the alignment is locked (section 23).
+    pub const ALIGNMENT_LOCKED: u32 = 0x80;
     /// The `bool` argument of the value wrapper `DCM2_frustum_wrapper::dimension_value` (0x55e390). `false`
     /// calls the application frustum (manager globals +208, slot 27). `true` calls the object at manager
     /// globals +344 (slot 69), and its result 0 sets the output `bool`.
@@ -295,6 +301,57 @@ impl DimensionData {
         }
     }
 
+    /// Return the cached pp alignment: `pp_alignment()` (0x385d50) with manager globals byte +146 = 0, that is +72.
+    #[must_use]
+    pub const fn pp_alignment(&self) -> i32 {
+        self.alignments[0]
+    }
+
+    /// Return the cached tangent alignment: `tan_alignment()` (0x385e60) with manager globals byte +146 = 0, that is
+    /// +80.
+    #[must_use]
+    pub const fn tan_alignment(&self) -> i32 {
+        self.alignments[2]
+    }
+
+    /// Write the alignment logicals of a `DCM_alignment`: `DCM2_d_node::set_logicals_from_pp_alignment(a)`
+    /// (0x85b730).
+    ///
+    /// `NOT_SPECIFIED` (0) clears the specified bit. `CURRENT` (1) sets it and clears the lock. `ALIGN` (2) and
+    /// `ANTICLOCKWISE` (5) set the side, the specified bit, and the lock. `ANTI_ALIGN` (3) and `CLOCKWISE` (4) clear
+    /// the side and set the other two. The switch is unsigned (`ja` at 0x85b73f), thus other values change nothing.
+    pub fn set_pp_alignment_logicals(&mut self, a: i32) {
+        use flags::{ALIGNMENT_LOCKED, ALIGNMENT_SIDE, ALIGNMENT_SPECIFIED};
+        match a {
+            0 => self.flags &= !ALIGNMENT_SPECIFIED,
+            1 => self.flags = (self.flags & !ALIGNMENT_LOCKED) | ALIGNMENT_SPECIFIED,
+            2 | 5 => self.flags |= ALIGNMENT_SIDE | ALIGNMENT_SPECIFIED | ALIGNMENT_LOCKED,
+            3 | 4 => self.flags = (self.flags & !ALIGNMENT_SIDE) | ALIGNMENT_SPECIFIED | ALIGNMENT_LOCKED,
+            _ => {}
+        }
+    }
+
+    /// Write the alignment logicals of a `DCM_tan_alignment`: the tangent part of `DCM2_d_node::set_alignment(null)`
+    /// (0x3ff7db to 0x3ff847). The result is `true` if the tangent counter (global data +176) must increase.
+    ///
+    /// `EQUAL` (0) sets the side, the specified bit, and the lock. `OPPOSITE` (1) clears the side and sets the other
+    /// two. `CURRENT` (2) sets the specified bit and clears the lock. These three count. `FREE` (3) clears the
+    /// specified bit and does not count. The compares are unsigned, thus other values change nothing.
+    pub fn set_tan_alignment_logicals(&mut self, a: i32) -> bool {
+        use flags::{ALIGNMENT_LOCKED, ALIGNMENT_SIDE, ALIGNMENT_SPECIFIED};
+        match a {
+            0 => self.flags |= ALIGNMENT_SIDE | ALIGNMENT_SPECIFIED | ALIGNMENT_LOCKED,
+            1 => self.flags = (self.flags & !ALIGNMENT_SIDE) | ALIGNMENT_SPECIFIED | ALIGNMENT_LOCKED,
+            2 => self.flags = (self.flags & !ALIGNMENT_LOCKED) | ALIGNMENT_SPECIFIED,
+            3 => {
+                self.flags &= !ALIGNMENT_SPECIFIED;
+                return false;
+            }
+            _ => return false,
+        }
+        true
+    }
+
     /// Reset the roots and +108: the first steps of `initialise(bool reset_roots, bool)` (0x384ae0). The rest of
     /// the function (slot 17 and the dimension ends) comes with the node model.
     pub fn initialise_roots(&mut self, reset_roots: bool) {
@@ -395,6 +452,42 @@ mod tests {
         d.has_app = false;
         d.update_cached_value(true, false, |_| 9.0);
         assert_eq!(d.value, 0.0);
+    }
+
+    #[test]
+    fn the_pp_alignment_logicals_follow_the_switch_of_the_original() {
+        let logicals = |start: u32, a: i32| {
+            let mut d = distance(1.0);
+            d.flags = start;
+            d.set_pp_alignment_logicals(a);
+            d.flags
+        };
+        let base = flags::HAS_VALUE;
+        assert_eq!(logicals(base | 0xD0, 0), base | 0x90);
+        assert_eq!(logicals(base | 0xD0, 1), base | 0x50);
+        assert_eq!(logicals(base, 2), base | 0xD0);
+        assert_eq!(logicals(base, 5), base | 0xD0);
+        assert_eq!(logicals(base | 0x30, 3), base | 0xE0);
+        assert_eq!(logicals(base | 0x10, 4), base | 0xC0);
+        for a in [-1, 6, i32::MAX] {
+            assert_eq!(logicals(base | 0x50, a), base | 0x50, "value {a}");
+        }
+    }
+
+    #[test]
+    fn the_tangent_logicals_count_only_a_fixed_alignment() {
+        let logicals = |start: u32, a: i32| {
+            let mut d = distance(1.0);
+            d.flags = start;
+            let counted = d.set_tan_alignment_logicals(a);
+            (d.flags, counted)
+        };
+        assert_eq!(logicals(0, 0), (0xD0, true));
+        assert_eq!(logicals(0x30, 1), (0xE0, true));
+        assert_eq!(logicals(0x90, 2), (0x50, true));
+        assert_eq!(logicals(0xD0, 3), (0x90, false));
+        assert_eq!(logicals(0xD0, 4), (0xD0, false));
+        assert_eq!(logicals(0xD0, -1), (0xD0, false));
     }
 
     #[test]

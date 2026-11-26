@@ -8,7 +8,7 @@ use dcm_types::AppPtr;
 
 use dcm_frustum::app::Application;
 
-use super::nodes::{Bond, DNode, GNode, Geometry};
+use super::nodes::{Bond, DNode, FixedState, GNode, Geometry, VNode};
 use super::{Partition, System};
 use crate::measure::allowed::{GeometryFacts, allowed_two, n_constraints};
 use crate::model::arena::Id;
@@ -26,6 +26,9 @@ const PARAMETER_TYPES: u32 = 0x0034_0070;
 const RIGID_TYPES_LOW: u64 = 0x0D0B;
 /// The types of S of `set_rigidity` from 25: the mask 0x100000FBF04445D at `t − 25`.
 const RIGID_TYPES_HIGH: u64 = 0x0100_000F_BF04_445D;
+/// The type bits of `DCM2_g_node_util::ok_for_fixed_al_tan` (0x603920): the geometries that can keep a fixed
+/// tangent alignment.
+const FIXED_TANGENT_TYPES: u32 = 0x000F_047E;
 
 /// The facts of one geometry of a g node for the permitted-pair rules. A geometry of the slice is no copy and no
 /// offset, thus it is its own base and parent.
@@ -370,27 +373,62 @@ impl<F: Application> System<F> {
         };
     }
 
-    /// `DCM2_d_node::update_cache(full)` (slot 50, 0x4080d0) and `DCM2_dimension_data::update_cache` (0x385740):
-    /// the dimension refresh with its callbacks (notes section 111.9).
+    /// `DCM2_d_node::update_cache(full)` (slot 50, 0x4080d0): the dimension refresh of a d node with its callbacks
+    /// (notes section 111.8).
     ///
-    /// The full refresh asks, in this order and only with their flag bits: `directed_distance`, `dd_alignment`,
-    /// `dimension_alignment`, `tangent_alignment`, `dimension_rigid`, `dimension_half_space`, `normal_alignment`, and
-    /// `dimension_value`. The refresh that is not full asks only `dimension_value`.
+    /// The full refresh sets the properties first, then runs the refresh of the dimension data, then
+    /// `set_rigidity` and `set_alignment`. The refresh that is not full runs only the refresh of the data.
     pub(crate) fn update_d_cache(&mut self, d: Id<DNode>, full: bool) {
         self.update_cache_status(2);
         if full {
             self.set_dimension_properties(d);
         }
-        let ad = self.d_nodes[d].app;
-        let t = self.d_nodes[d].kind.0;
+        self.update_data_cache(VNode::D(d), full);
+        if full {
+            self.set_rigidity(VNode::D(d));
+            self.set_alignment(d);
+            assert!(
+                self.d_nodes[d].data.half_spaces == [0, 0],
+                "update_roots_from_half_space (DCM2_dynamic_root_update) comes with task G.7"
+            );
+        }
+    }
+
+    /// Return the dimension data of a v node: slot 40 (`dimension_data`).
+    pub(crate) fn data(&self, v: VNode) -> &DimensionData {
+        match v {
+            VNode::D(d) => &self.d_nodes[d].data,
+            VNode::R(r) => &self.r_nodes[r].data,
+        }
+    }
+
+    /// Return the dimension data of a v node for a change: slot 40 (`dimension_data`).
+    pub(crate) fn data_mut(&mut self, v: VNode) -> &mut DimensionData {
+        match v {
+            VNode::D(d) => &mut self.d_nodes[d].data,
+            VNode::R(r) => &mut self.r_nodes[r].data,
+        }
+    }
+
+    /// `DCM2_dimension_data::update_cache(full)` (dd slot 12, 0x385740): the refresh of the dimension data of a d node
+    /// or an r node, with its callbacks (notes section 111.9).
+    ///
+    /// The full refresh asks, in this order and only with their flag bits: `directed_distance`, `dd_alignment`,
+    /// `dimension_alignment`, `tangent_alignment`, `dimension_rigid`, `dimension_half_space`, `normal_alignment`, and
+    /// `dimension_value`. The refresh that is not full asks only `dimension_value`. The half spaces need two ends,
+    /// thus an r node never asks for them.
+    pub(crate) fn update_data_cache(&mut self, v: VNode, full: bool) {
+        let (ad, t) = match v {
+            VNode::D(d) => (self.d_nodes[d].app, self.d_nodes[d].kind.0),
+            VNode::R(r) => (self.r_nodes[r].app, self.r_nodes[r].kind.0),
+        };
         assert!(
-            self.d_nodes[d].data.help_points == [false, false],
+            self.data(v).help_points == [false, false],
             "the refresh of a help point (update_hp_cache) comes with task G.7"
         );
         if full {
-            self.read_directed_distance(d, ad);
-            let data = &self.d_nodes[d].data;
-            let f = data.flags;
+            self.read_directed_distance(v, ad);
+            let f = self.data(v).flags;
             if f & flags::READ_PP_ALIGNMENT != 0 {
                 let a = self.app.dimension_alignment(ad).0;
                 assert!(t != 9, "the symmetry alignment comes with task B.4");
@@ -400,43 +438,39 @@ impl<F: Application> System<F> {
                     _ if matches!(a, 4 | 5) => 0,
                     _ => a,
                 };
-                self.d_nodes[d].data.alignments[0] = filtered;
+                self.data_mut(v).alignments[0] = filtered;
             }
             assert!(
                 f & flags::READ_ED_ALIGNMENT == 0,
                 "the equal derivative alignment comes with task B.3"
             );
             if f & flags::READ_TAN_ALIGNMENT != 0 {
-                self.d_nodes[d].data.alignments[2] = self.app.tangent_alignment(ad).0;
+                self.data_mut(v).alignments[2] = self.app.tangent_alignment(ad).0;
             }
             if f & flags::READ_RIGIDITY != 0 {
-                self.d_nodes[d].data.rigidity = self.app.dimension_rigid(ad).0;
+                self.data_mut(v).rigidity = self.app.dimension_rigid(ad).0;
             }
-            self.read_half_spaces(d, ad);
-            // F bit 0x40000000 (normal alignment) is never set for a plain d node.
+            if let VNode::D(d) = v {
+                self.read_half_spaces(d, ad);
+            }
+            // F bit 0x40000000 (normal alignment) is never set for a plain d node or an r node.
         }
         let option_10430 = self.globals.options.flag(10430);
+        let data = match v {
+            VNode::D(d) => &mut self.d_nodes[d].data,
+            VNode::R(r) => &mut self.r_nodes[r].data,
+        };
         let app = &self.app;
-        self.d_nodes[d]
-            .data
-            .update_cached_value(full, option_10430, |_| app.dimension_value(ad));
-        if full {
-            self.set_rigidity(d);
-            self.set_alignment(d);
-            assert!(
-                self.d_nodes[d].data.half_spaces == [0, 0],
-                "update_roots_from_half_space (DCM2_dynamic_root_update) comes with task G.7"
-            );
-        }
+        data.update_cached_value(full, option_10430, |_| app.dimension_value(ad));
     }
 
     /// `update_cached_dir_dist_data` (0x385520) and `update_cached_dd_alignment` (0x3856b0).
-    fn read_directed_distance(&mut self, d: Id<DNode>, ad: AppPtr) {
-        if self.d_nodes[d].data.flags & flags::CURVE_DISTANCE == 0 {
-            self.d_nodes[d].data.directed = None;
+    fn read_directed_distance(&mut self, v: VNode, ad: AppPtr) {
+        if self.data(v).flags & flags::CURVE_DISTANCE == 0 {
+            self.data_mut(v).directed = None;
         } else {
             let answer = self.app.directed_distance(ad);
-            let data = &mut self.d_nodes[d].data;
+            let data = self.data_mut(v);
             // Unsigned compares: 0 deletes, 1 to 3 keep a record, and other values keep the old record.
             match u32::try_from(answer.kind.0) {
                 Ok(0) => data.directed = None,
@@ -458,7 +492,7 @@ impl<F: Application> System<F> {
                 _ => {}
             }
         }
-        let record = self.d_nodes[d].data.directed;
+        let record = self.data(v).directed;
         let state = match record {
             Some(r) if (r.kind & !2) != 0 => {
                 let a = self.app.dd_alignment(ad).0;
@@ -469,10 +503,10 @@ impl<F: Application> System<F> {
                     _ => 2,
                 }
             }
-            Some(_) => self.d_nodes[d].data.dd_alignment_state,
+            Some(_) => self.data(v).dd_alignment_state,
             None => 0,
         };
-        self.d_nodes[d].data.dd_alignment_state = state;
+        self.data_mut(v).dd_alignment_state = state;
     }
 
     /// `update_cached_half_spaces` (0x3850e0) for the types 0, 38, and 43: both half spaces become 0, then one
@@ -508,28 +542,129 @@ impl<F: Application> System<F> {
         }
     }
 
-    /// `set_rigidity()` (slot 38, 0xb85df0): the rigidity bit is the answer `DCM_DIMENSION_RIGID` for a type of S.
-    fn set_rigidity(&mut self, d: Id<DNode>) {
-        let node = &mut self.d_nodes[d];
-        let t = node.kind.0;
+    /// `DCM2_v_node::set_rigidity()` (slot 38, 0xb85df0) of a d node or an r node: the rigidity bit is the answer
+    /// `DCM_DIMENSION_RIGID` for a type of S. The v node +128 (`DCM2_ap_node`) is null in the slice.
+    pub(crate) fn set_rigidity(&mut self, v: VNode) {
+        let (t, rigidity) = match v {
+            VNode::D(d) => (self.d_nodes[d].kind.0, self.d_nodes[d].data.rigidity),
+            VNode::R(r) => (self.r_nodes[r].kind.0, self.r_nodes[r].data.rigidity),
+        };
         let in_s = match u32::try_from(t) {
             Ok(t @ 0..=24) => RIGID_TYPES_LOW & (1 << t) != 0,
             Ok(t @ 25..=88) => RIGID_TYPES_HIGH & (1 << (t - 25)) != 0,
             _ => false,
         };
-        node.rigid = in_s && node.data.rigidity == 1;
+        let rigid = in_s && rigidity == 1;
+        match v {
+            VNode::D(d) => self.d_nodes[d].rigid = rigid,
+            VNode::R(r) => self.r_nodes[r].rigid = rigid,
+        }
     }
 
-    /// `set_alignment(null)` (slot 258, 0x3ff6b0).
+    /// Return the partition of a d node: `DCM2_v_node::idim_sys` (slot 28, 0xb855c0), the owner of its list. O(n)
+    /// partitions.
     ///
     /// # Panics
     ///
-    /// For the types 4, 5, 7, and 9: their logicals and counters come with task B.1.
+    /// If the d node is in no dimension list of a partition. Each d node from `add_d` is in one.
+    #[must_use]
+    pub fn partition_of_d(&self, d: Id<DNode>) -> Id<Partition> {
+        let list = self.d_nodes[d].links.list_field();
+        self.partition_list
+            .iter()
+            .copied()
+            .find(|&p| Some(self.partitions[p].dimensions) == list)
+            .expect("each d node is in the dimension list of a partition")
+    }
+
+    /// `set_alignment(null)` (slot 258, 0x3ff6b0): the alignment logicals of the dimension data and the alignment
+    /// counters of the partition.
+    ///
+    /// - The types 4 and 5 (`directly_pp_aligned`, 0x417400) use `set_logicals_from_cached_pp_alignment`.
+    /// - The type 7 between two geometries that are not two lines, each with a type bit of 0xF047E
+    ///   (`ok_for_fixed_al_tan`, 0x603920), and with an application pointer, uses the cached tangent alignment.
+    /// - Other types change nothing.
+    ///
+    /// # Panics
+    ///
+    /// For the type 9: the symmetry alignment comes with task B.4. The circular patterns (dd slot 5) need a
+    /// patterned dimension data, which the slice does not have.
     fn set_alignment(&mut self, d: Id<DNode>) {
-        assert!(
-            !matches!(self.d_nodes[d].kind.0, 4 | 5 | 7 | 9),
-            "the alignment logicals of parallel, perpendicular, tangent, and symmetric constraints come with task B.1"
-        );
+        let t = self.d_nodes[d].kind.0;
+        assert!(t != 9, "the symmetry alignment comes with task B.4");
+        if matches!(t, 4 | 5) {
+            self.set_logicals_from_cached_pp_alignment(d);
+            return;
+        }
+        if t != 7 {
+            return;
+        }
+        let [h1, h2] = self.d_nodes[d].bonds;
+        let (g1, g2) = (self.bonds[h1].g_node, self.bonds[h2].g_node);
+        let (k1, k2) = (self.g_nodes[g1].geometry.kind, self.g_nodes[g2].geometry.kind);
+        if k1 == GeometryKind::LINE && k2 == GeometryKind::LINE {
+            return;
+        }
+        let ok_for_fixed_al_tan = |g: Id<GNode>| self.g_nodes[g].geometry.type_bit & FIXED_TANGENT_TYPES != 0;
+        if !ok_for_fixed_al_tan(g1) || !ok_for_fixed_al_tan(g2) {
+            return;
+        }
+        let data = &mut self.d_nodes[d].data;
+        if !data.has_app {
+            return;
+        }
+        let a = data.tan_alignment();
+        if data.set_tan_alignment_logicals(a) {
+            let p = self.partition_of_d(d);
+            self.partitions[p].alignment_counts.tangent += 1;
+        }
+    }
+
+    /// `DCM2_d_node::set_logicals_from_cached_pp_alignment()` (0x85bc20).
+    ///
+    /// The cached pp alignment writes the logicals. Then the pp counter (global data +172) increases if the
+    /// constraint solvability state is 2 or 4, the alignment is not 0, and bit 2 of d node +296 is clear.
+    fn set_logicals_from_cached_pp_alignment(&mut self, d: Id<DNode>) {
+        let a = self.d_nodes[d].data.pp_alignment();
+        self.d_nodes[d].data.set_pp_alignment_logicals(a);
+        // The original calls slot 276 before the other tests. The state has no side effect.
+        let state = self.constraint_solvability_state(d);
+        // `cmp eax, 1` with `jbe`, then `cmp eax, 3` with `jz` (0x85bc59 to 0x85bc61).
+        if (state as u32) > 1 && state != 3 && a != 0 && self.d_nodes[d].flags & 4 == 0 {
+            let p = self.partition_of_d(d);
+            self.partitions[p].alignment_counts.pp += 1;
+            // The type 9 (+180) and the circular pattern of the type 16 (+184) do not get here: see
+            // `set_alignment`.
+        }
+    }
+
+    /// `DCM2_d_node::constraint_solvability_state(0, 0, false)` (slot 276, 0x3ffe90) for a plain d node between two
+    /// application geometries: 4 if an end is free, else 2 if an end is frozen, else 3 if a lock fixes an end, else
+    /// 1. O(1).
+    ///
+    /// The computer (0x540420) holds g2, then g1, and adds no third node, no variable, no equal size, and no t
+    /// node. The geometries are in no set, thus `constraint_solvability_state` (0x540b90) gives `global_state`
+    /// (0x540a90). That function tests the bit 3 of g node byte +491 and the bit 27 of g node +488 first. The port
+    /// has no field for them: they are 0 before the first solve.
+    fn constraint_solvability_state(&self, d: Id<DNode>) -> i32 {
+        let [h1, h2] = self.d_nodes[d].bonds;
+        let ends = [self.bonds[h2].g_node, self.bonds[h1].g_node];
+        // `global_state(g)` (0x540d00) with the graph 0 and no drag.
+        let state = |g: Id<GNode>| match self.g_nodes[g].fixed {
+            FixedState::FROZEN => 2,
+            FixedState::FREE => 3,
+            _ => i32::from(self.fixing_by_lock(g)),
+        };
+        let states = ends.map(state);
+        if states.contains(&3) {
+            4
+        } else if states.contains(&2) {
+            2
+        } else if states.contains(&1) {
+            3
+        } else {
+            1
+        }
     }
 }
 
@@ -594,6 +729,108 @@ mod tests {
                 "dimension_value(9)"
             ]
         );
+    }
+
+    /// Add two lines and a pp constraint of `kind` with the answer `alignment`. Fix the lines of `fixed` first.
+    fn pp_constraint(kind: DType, alignment: i32, fixed: &[usize]) -> (System<TestApp>, Id<DNode>) {
+        let mut s = system(
+            &[
+                (1, Shape::Line([0.0, 0.0], [1.0, 0.0])),
+                (2, Shape::Line([0.0, 1.0], [1.0, 0.1])),
+            ],
+            &[(9, kind, 0.0)],
+        );
+        s.app.alignment_answer = Some(alignment);
+        let g = [add(&mut s, 1), add(&mut s, 2)];
+        for &a in fixed {
+            s.fix(g[a - 1]);
+        }
+        s.app.take_log();
+        let d = s.add_d(AppPtr::from_addr(9), g[0], g[1]).expect("a pp constraint");
+        (s, d)
+    }
+
+    #[test]
+    fn a_specified_pp_alignment_with_a_free_end_counts() {
+        let (s, d) = pp_constraint(DType::Parallel, 2, &[1]);
+        // Measured (notes 111.12): the type, then the alignment, and no other callback.
+        assert_eq!(s.app.take_log(), ["dimension_type(9)", "dimension_alignment(9)"]);
+        assert_eq!(s.d_nodes[d].data.flags & 0xD0, 0xD0);
+        assert_eq!(s.partitions[s.main].alignment_counts.pp, 1);
+        // The answer 2 (ALIGN) is not permitted for a perpendicular constraint: the filter gives 0.
+        let (s, d) = pp_constraint(DType::Perpendicular, 2, &[]);
+        assert_eq!(s.d_nodes[d].data.pp_alignment(), 0);
+        assert_eq!(s.d_nodes[d].data.flags & 0x40, 0);
+        assert_eq!(s.partitions[s.main].alignment_counts.pp, 0);
+        let (s, d) = pp_constraint(DType::Perpendicular, 4, &[2]);
+        assert_eq!(s.d_nodes[d].data.flags & 0xD0, 0xC0);
+        assert_eq!(s.partitions[s.main].alignment_counts.pp, 1);
+    }
+
+    #[test]
+    fn a_pp_alignment_between_two_fixed_lines_does_not_count() {
+        let (s, d) = pp_constraint(DType::Parallel, 3, &[1, 2]);
+        assert_eq!(s.constraint_solvability_state(d), 1);
+        assert_eq!(s.d_nodes[d].data.flags & 0xD0, 0xC0);
+        assert_eq!(s.partitions[s.main].alignment_counts.pp, 0);
+    }
+
+    #[test]
+    fn the_solvability_state_gives_the_worst_end() {
+        let (mut s, d) = pp_constraint(DType::Parallel, 0, &[1]);
+        assert_eq!(s.constraint_solvability_state(d), 4);
+        let [_, h2] = s.d_nodes[d].bonds;
+        let g2 = s.bonds[h2].g_node;
+        s.g_nodes[g2].fixed = FixedState::FROZEN;
+        assert_eq!(s.constraint_solvability_state(d), 2);
+        s.g_nodes[g2].fixed = FixedState::FIXED;
+        assert_eq!(s.constraint_solvability_state(d), 1);
+    }
+
+    #[test]
+    fn a_fixed_tangent_alignment_counts_and_free_clears_the_specified_bit() {
+        let tangent = |answer: Option<i32>| {
+            let mut s = system(
+                &[
+                    (1, Shape::Line([0.0, 0.0], [1.0, 0.0])),
+                    (2, Shape::Circle([0.0, 1.0], 1.0)),
+                ],
+                &[(9, DType::Tangent, 0.0)],
+            );
+            s.app.tangent_answer = answer;
+            let (g1, g2) = (add(&mut s, 1), add(&mut s, 2));
+            s.app.take_log();
+            let d = s.add_d(AppPtr::from_addr(9), g1, g2).expect("a tangent");
+            let log = s.app.take_log();
+            (
+                s.d_nodes[d].data.flags & 0xD0,
+                s.partitions[s.main].alignment_counts.tangent,
+                log,
+            )
+        };
+        let (logicals, count, log) = tangent(Some(0));
+        // Measured (notes 111.12): the type, the help point of the circle, then the alignment.
+        assert_eq!(
+            log,
+            ["dimension_type(9)", "dimension_point(9, 2)", "tangent_alignment(9)"]
+        );
+        assert_eq!((logicals, count), (0xD0, 1));
+        assert_eq!(tangent(Some(1)).0, 0xC0);
+        assert_eq!(tangent(Some(2)).1, 1);
+        assert_eq!(tangent(None).0 & 0x40, 0);
+        assert_eq!(tangent(None).1, 0);
+    }
+
+    #[test]
+    fn set_alignment_ignores_a_tangent_between_two_lines() {
+        // `DCM2_dm_allowed` refuses a tangent between two lines, thus the test changes the type of a parallel.
+        let (mut s, d) = pp_constraint(DType::Parallel, 0, &[]);
+        s.d_nodes[d].kind = ConstraintKind::TANGENT;
+        s.d_nodes[d].data.alignments[2] = 0;
+        let before = s.d_nodes[d].data.flags;
+        s.set_alignment(d);
+        assert_eq!(s.d_nodes[d].data.flags, before);
+        assert_eq!(s.partitions[s.main].alignment_counts.tangent, 0);
     }
 
     #[test]

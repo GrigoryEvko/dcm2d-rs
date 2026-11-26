@@ -25,7 +25,7 @@ use crate::model::arena::{Arena, Id};
 use crate::model::list::NodeList;
 use crate::model::view::ApplyState;
 use crate::options::Options;
-use nodes::{Bond, DNode, GNode};
+use nodes::{Bond, DNode, GNode, RNode, RadiusBond};
 
 /// The values of the manager globals (`DCM2_manager_globals`, 0x5a6ba0) and of the g2 globals that the slice
 /// reads. Each field gives its offset.
@@ -108,6 +108,26 @@ pub struct Partition {
     /// The solving mode of the saved state (the first dword of the state check object at +2440). `save_state`
     /// writes it. `next_re_evaluate_type` reads it only after a solve, thus its start value has no effect.
     pub saved_mode: i32,
+    /// `radius_list` (+160). The original makes the list in the constructor. The port makes it at the first
+    /// `add_r` of the partition, thus `None` is an empty list.
+    pub radii: Option<Id<NodeList<RNode>>>,
+    /// The alignment counters of the global data of the partition (+2400, its +172 to +184)
+    pub alignment_counts: AlignmentCounts,
+}
+
+/// The counters of the specified alignments in the global data of a partition (`DCM2_global_data`, partition +2400).
+/// `set_alignment` (0x3ff6b0) and the alignable pairs add to them. `DCM2_global_data::zero` (0x5a6160) clears them
+/// in `initialise_nodes` (0x640540).
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub struct AlignmentCounts {
+    /// The pp alignments that the solver must keep (+172)
+    pub pp: i32,
+    /// The tangent alignments that the solver must keep (+176)
+    pub tangent: i32,
+    /// The symmetry alignments (+180)
+    pub symmetry: i32,
+    /// The alignments of the circular patterns (+184)
+    pub circular_pattern: i32,
 }
 
 impl Partition {
@@ -128,6 +148,8 @@ impl Partition {
             last_e_status: 0,
             changed_status_copy: 0,
             saved_mode: -1,
+            radii: None,
+            alignment_counts: AlignmentCounts::default(),
         }
     }
 }
@@ -176,6 +198,14 @@ pub struct System<F> {
     pub owner: std::collections::HashMap<Id<NodeList<GNode>>, Id<Partition>>,
     /// The application
     pub app: F,
+    /// The radius nodes
+    pub r_nodes: Arena<RNode>,
+    /// The lists of radius nodes: the radius list of each partition
+    pub r_lists: Arena<NodeList<RNode>>,
+    /// The radius bonds
+    pub radius_bonds: Arena<RadiusBond>,
+    /// The lists of radius bonds, one for each geometry node with an r node
+    pub radius_bond_lists: Arena<NodeList<RadiusBond>>,
 }
 
 impl<F: Application> System<F> {
@@ -214,6 +244,10 @@ impl<F: Application> System<F> {
             repartition: Vec::new(),
             cache_optimiser: None,
             app,
+            r_nodes: Arena::new(),
+            r_lists: Arena::new(),
+            radius_bonds: Arena::new(),
+            radius_bond_lists: Arena::new(),
         }
     }
 }

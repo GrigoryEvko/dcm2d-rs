@@ -16,7 +16,7 @@ use super::{Partition, System};
 use crate::model::arena::Id;
 use crate::model::geometry::GeometryValue;
 use crate::model::kinds::GeometryKind;
-use crate::model::list::{NodeList, move_to_list};
+use crate::model::list::{NodeList, move_to_list, nodes_of};
 use crate::model::status::{convert_not_consistent, g_node_status_of};
 use crate::options::keys;
 
@@ -215,17 +215,32 @@ impl<F: Application> System<F> {
 
     /// `DCM2_g_node::dcm_status` (slot 97, 0x5ede10): the public status of a g node.
     ///
-    /// Frozen gives 2 (`G_FROZEN`), free gives the map of the internal status, and fixed gives 1 (`G_FIXED`). A
-    /// fixed node with a radius node or a lock chain comes with task B.1.
+    /// Frozen gives 2 (`G_FROZEN`), and free gives the map of the internal status. Fixed gives the same map if an r
+    /// node of the radius bonds fixes the node (slot 155), else 1 (`G_FIXED`). The lock chain of the owner list (slot
+    /// 10) is null for a partition list.
     #[must_use]
     pub fn dcm_status(&self, node: Id<GNode>) -> i32 {
         let g = &self.g_nodes[node];
+        let mapped = || g_node_status_of(g.s_status[status_slot(self.globals.apply_state.0)]);
         match g.fixed {
             FixedState::FROZEN => 2,
-            FixedState::FREE => g_node_status_of(g.s_status[status_slot(self.globals.apply_state.0)]),
+            FixedState::FREE => mapped(),
+            FixedState::FIXED if self.fixing_by_lock(node) => mapped(),
             FixedState::FIXED => 1,
             _ => 0,
         }
+    }
+
+    /// `DCM2_g_node::fixing_by_lock(true)` (0x5e5670): `true` if an r node of the radius bonds (g node +176) fixes
+    /// the node (slot 155, `fixing`). The owner list of a partition has no chain node (slot 10), thus the search
+    /// stops there. O(n) radius bonds.
+    #[must_use]
+    pub fn fixing_by_lock(&self, node: Id<GNode>) -> bool {
+        self.g_nodes[node].radius_bonds.is_some_and(|list| {
+            nodes_of(&self.radius_bonds, &self.radius_bond_lists, list)
+                .into_iter()
+                .any(|h| self.r_nodes[self.radius_bonds[h].r_node].fixing())
+        })
     }
 
     /// `DCM2_g_node::set_status(st, false)` (slot 29, 0x930f20): write the internal status into the slot of the
