@@ -86,6 +86,7 @@ impl<F: Application> System<F> {
     /// lines, task L.3).
     pub fn prune_overconstrained(&mut self, p: Id<Partition>) -> bool {
         self.type_class_reads(p);
+        self.stop_at_equal_sizes_in_prune(p);
         let fixed_eq = BetweenFixed {
             system: p,
             list: self.temporary_d_list(p),

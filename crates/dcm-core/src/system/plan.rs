@@ -60,6 +60,12 @@ pub struct PlanState {
     pub identity_count: i32,
     /// The depth manager (+2608): `subdiagram_decomposition` (0x649990) resets it before its numeric step.
     pub depth_manager: super::decomposition::DepthManager,
+    /// The dword +2528: `new_equal_size_class` (0x634ad0) adds 1 and gives the result as the class of a new equal
+    /// size
+    pub equal_size_classes: i32,
+    /// The `DCM2_constraint_loop` objects that slot 89 of an EQUAL_DISTANCE d node (0x4664b0) puts into the loop
+    /// list of the partition (+256): the two internal distances of each loop
+    pub equal_distance_loops: Vec<[Id<super::nodes::DNode>; 2]>,
 }
 
 /// The four temporary lists of `resolve_more`: I, Z, P, and U.
