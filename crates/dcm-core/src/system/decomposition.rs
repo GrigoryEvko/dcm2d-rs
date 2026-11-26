@@ -10,9 +10,10 @@
 //! 1. `DCM2_scalable` (0x95b740) does one scalable search and one affine search, and each search gets to all nodes of
 //!    `unresolved_list`. `progress` gives `false`, and the affine search does not call `possible`. In
 //!    `o4_tangent_circles` ([1, 2, 4]) and in the first call of each drag ([1, 2]), the head of `unresolved_list` is a
-//!    fixed node. Thus the two searches become not valid at their first g node, and the port does them. In the second
-//!    call of each drag ([2, partner, 1]), the head is the free dragged line. Thus the scalable search stays valid
-//!    at its first bond, and `d_hit` (0x26c070) stops the port (`scale_invariant` and `measured_value`).
+//!    fixed node. Thus the two searches become not valid at their first g node. In the second call of each drag ([2,
+//!    partner, 1]), the head is the free dragged line. Its bonds are [PARALLEL, COINCIDENT, DISTANCE, COINCIDENT
+//!    (passive)]. The scalable search counts the DISTANCE (2.5) and stays valid until the fixed partner. The affine
+//!    search records the DISTANCE and also becomes not valid at the partner.
 //! 2. No set node: the slots 257 and 258 do not run.
 //! 3. `DCM2_split_reducible` (0x9c2ea0). In the first call of each drag, `unresolved_list` has only fixed nodes, and
 //!    the entry test gives `false`. In `o4_tangent_circles` and in the second call of each drag, the free node starts
@@ -40,9 +41,13 @@ use dcm_frustum::app::Application;
 
 use super::nodes::{DNode, FixedState, GNode};
 use super::{Partition, System};
+use crate::branch::jbe;
+use crate::measure::residual::dm_measured_value;
 use crate::model::arena::Id;
-use crate::model::kinds::GeometryKind;
+use crate::model::geometry::GeometryValue;
+use crate::model::kinds::{ConstraintKind, GeometryKind};
 use crate::model::list::nodes_of;
+use crate::numeric::cache::a_dimension;
 use crate::numeric::params::SubResolvabilityParameters;
 
 /// The type bits of the set geometries (`DCM2_set_g_node`): the slots 257 and 258 act on these nodes.
@@ -129,6 +134,12 @@ struct Search {
     r_count: i32,
     /// The dwords +128, +132, and +136 of the affine search: the two counts of the recorded d nodes and the class
     affine_counts: [i32; 3],
+    /// The qword +96 of the scalable search: the last d node that the search counted
+    last_d: Option<Id<DNode>>,
+    /// The qwords +88, +96, and +104 of the affine search: the first three d nodes that are not angles
+    affine_records: [Option<Id<DNode>>; 3],
+    /// The qwords +112 and +120 of the affine search: the first two angle d nodes
+    affine_angles: [Option<Id<DNode>>; 2],
 }
 
 impl Search {
@@ -141,6 +152,9 @@ impl Search {
             d_count: 0,
             r_count: 0,
             affine_counts: [0; 3],
+            last_d: None,
+            affine_records: [None; 3],
+            affine_angles: [None; 2],
         }
     }
 
@@ -468,13 +482,13 @@ impl<F: Application> System<F> {
     /// (0x26ae90). The result `true` lets the walk go to the partner. O(1).
     ///
     /// A passive bond gives `false`. The scalable search also gives `false` for a d node that blocks a scale
-    /// (`scale_blocking`, 0x408350). An other bond of a search that is not valid gives `true`.
+    /// (`scale_blocking`, 0x408350). A bond of a search that is not valid gives `true`. Refer to
+    /// [`Self::scalable_d_hit`] and [`Self::affine_d_hit`] for a valid search.
     ///
     /// # Panics
     ///
-    /// For a d node of the type 42 in the scalable search (task B.4). For a bond of a valid search: the measured value
-    /// of `d_hit` and the records of the affine search come with task N.3.
-    fn search_d_hit(&self, h: Id<super::nodes::Bond>, search: &Search) -> bool {
+    /// For a d node of the type 42 in the scalable search (task B.4), and where the two hits of a valid search panic.
+    fn search_d_hit(&self, h: Id<super::nodes::Bond>, search: &mut Search) -> bool {
         let d = self.bonds[h].d_node;
         if search.kind == SearchKind::Scalable {
             assert!(
@@ -484,13 +498,224 @@ impl<F: Application> System<F> {
             if self.bonds[h].passive || self.scale_blocking(d) {
                 return false;
             }
-        } else if self.bonds[h].passive {
+            if search.valid {
+                self.scalable_d_hit(d, search);
+            }
+            return true;
+        }
+        if self.bonds[h].passive {
             return false;
         }
-        if search.valid {
-            not_in_slice("d_hit of a valid search of DCM2_scalable", 0x26_c070, "N.3");
+        if !search.valid || self.affine_invariant(d) {
+            return true;
         }
+        self.affine_d_hit(d, search);
         true
+    }
+
+    /// The part of `DCM2_scalable_search::d_hit` (0x26c070) for a valid search and a d node that does not block a
+    /// scale. The result of `d_hit` is then always `true`. O(1).
+    ///
+    /// 1. A d node that is not scale invariant ([`Self::d_scale_invariant`]) and is not the last counted d node (+96)
+    ///    adds 1 to the count +112 and becomes the last d node. Its measured value v (slot 92,
+    ///    [`Self::d_hit_measured_value`]) with L (manager globals +88) > |v| makes the search not valid.
+    /// 2. With the manager globals byte +16, option 1038100, or option 10510 above 0, the type classes of the two ends
+    ///    (`DCM2_h_node::type_class`) decide. The port keeps no type classes, thus this step changes nothing.
+    /// 3. A valid search with the byte +40 adds the rows of the d node to the dword +76.
+    /// 4. A d node with the status 2 makes a valid search not valid.
+    ///
+    /// The byte +16 of the manager globals is 0 (measured in `k5_drag_line`), and the port does not keep it.
+    ///
+    /// # Panics
+    ///
+    /// For the byte +40 (the localised modes, task K.5), and where [`Self::d_hit_measured_value`] panics.
+    fn scalable_d_hit(&self, d: Id<DNode>, search: &mut Search) {
+        if !self.d_scale_invariant(d) && search.last_d != Some(d) {
+            search.d_count += 1;
+            search.last_d = Some(d);
+            // `comisd` of L and |v| with `jbe` (0x26c127): a NaN keeps the search valid.
+            if let Some(v) = self.d_hit_measured_value(d)
+                && !jbe(self.globals.resolutions.linear, v.abs())
+            {
+                search.valid = false;
+                return;
+            }
+            // TODO(N.3): the type class step. With option 10510 (`FEQUIVALENCE_PROCESSING`, 1 by default) the original
+            // reads `DCM2_h_node::type_class` of the two ends. A d node of the class of the second end with the byte
+            // +548 makes the search not valid. The port keeps no type classes (refer to `split_radius`), thus the step
+            // changes nothing. `gdb` measures a valid search after this step in `k5_drag_line`.
+            assert!(
+                !search.count,
+                "the rows of DCM2_scalable_search::d_hit (0x26c070) in a localised mode come with task K.5"
+            );
+        }
+        if self.d_status(d) == 2 {
+            search.valid = false;
+        }
+    }
+
+    /// The part of `DCM2_affine_search::d_hit` (0x26ae90) for a valid search and a d node that is not affine invariant.
+    /// The result of `d_hit` is then always `true`. O(1).
+    ///
+    /// A d node that is not an angle (slot 204): if it is not one of the first three records (+88 thru +104), it goes
+    /// into the next free record, and the count +128 increases by 1. From the fourth such d node, only the count
+    /// increases.
+    ///
+    /// An angle: if the first angle record (+112) is the node, nothing changes. Two PERPENDICULARs with the same
+    /// absolute parallel class (+148) of their first ends write that class into +136. A different class in +136
+    /// makes the search not valid. With two angles already, a third angle makes the search not valid, except a
+    /// PERPENDICULAR with the class of the two. Else the angle goes into the next record (+112, +120), and the count
+    /// +132 increases by 1.
+    fn affine_d_hit(&self, d: Id<DNode>, search: &mut Search) {
+        if !self.d_angle(d) {
+            let n = search.affine_counts[0];
+            let records = &mut search.affine_records;
+            if records
+                .iter()
+                .take(usize::try_from(n).unwrap_or(0))
+                .any(|&r| r == Some(d))
+            {
+                return;
+            }
+            if let Some(slot) = usize::try_from(n).ok().and_then(|i| records.get_mut(i)) {
+                *slot = Some(d);
+            }
+            search.affine_counts[0] = n + 1;
+            return;
+        }
+        let class = |x: Id<DNode>| {
+            let g = self.bonds[self.d_nodes[x].bonds[0]].g_node;
+            self.g_nodes[g].classes[0].wrapping_abs()
+        };
+        let perpendicular = |x: Id<DNode>| self.d_nodes[x].kind.0 == 5;
+        let n = search.affine_counts[1];
+        if n > 0 {
+            let first = search.affine_angles[0].expect("the first angle record of the affine search");
+            if first == d {
+                return;
+            }
+            if perpendicular(first) && perpendicular(d) && class(d) == class(first) {
+                let known = search.affine_counts[2];
+                if class(d) != known && known != 0 {
+                    search.valid = false;
+                } else {
+                    search.affine_counts[2] = class(d);
+                }
+                return;
+            }
+            if n > 1 {
+                let second = search.affine_angles[1].expect("the second angle record of the affine search");
+                if second == d {
+                    return;
+                }
+                let known = search.affine_counts[2];
+                if !perpendicular(second)
+                    || !perpendicular(d)
+                    || class(d) != class(second)
+                    || (class(d) != known && known != 0)
+                {
+                    search.valid = false;
+                    return;
+                }
+                if perpendicular(first) {
+                    search.affine_angles = [Some(second), Some(first)];
+                }
+                search.affine_counts[2] = class(d);
+                return;
+            }
+        }
+        if let Some(slot) = usize::try_from(n).ok().and_then(|i| search.affine_angles.get_mut(i)) {
+            *slot = Some(d);
+        }
+        search.affine_counts[1] = n + 1;
+    }
+
+    /// `DCM2_d_node::affine_invariant()` (0x4083b0): the types 4 and 6. O(1).
+    #[must_use]
+    pub fn affine_invariant(&self, d: Id<DNode>) -> bool {
+        (self.d_nodes[d].kind.0 & !2) == 4
+    }
+
+    /// `DCM2_d_node::scale_invariant()` (slot 108, 0x401b60) for each d node type.
+    ///
+    /// A d node with a variable (the cf node at +128), a d node that is not a dimension (`a_dimension`, 0xb86360), the
+    /// type 73, an angle (slot 204), and a d node with an equal handler (+288) are scale invariant. Else a d node with
+    /// no rows is scale invariant. The port keeps no equal handler, and only the variable g node of a chain gives a d
+    /// node a variable. O(n) in the g nodes: the port finds the variable g node of the d node.
+    ///
+    /// TODO(N.3): `numeric/process.rs` has a second `scale_invariant` for the types 0, 1, and 6 only. Use this function
+    /// there and remove the second one.
+    #[must_use]
+    pub fn d_scale_invariant(&self, d: Id<DNode>) -> bool {
+        let kind = self.d_nodes[d].kind;
+        let variable = self
+            .g_nodes
+            .iter()
+            .any(|(_, g)| g.variable.as_ref().is_some_and(|v| v.d_node == d));
+        variable || !a_dimension(kind) || kind.0 == 73 || self.d_angle(d) || self.d_rows(d) == 0
+    }
+
+    /// The measured value of `DCM2_d_node::measured_value(&v, null, null)` (slot 92, 0x409f90) that the scalable
+    /// search compares with L. O(1).
+    ///
+    /// A DISTANCE with no help point and the circle root 0 at +244 goes to `DCM2_dm_distance` (0x395570), which
+    /// measures with `DCM2_m_1d`. The port does not have `DCM2_m_1d`: it uses [`dm_measured_value`] of the two ends in
+    /// the present view. For two points this is the length of the difference, and for a point and a line it is the
+    /// absolute distance. The search reads only `L > |v|`.
+    ///
+    /// # Panics
+    ///
+    /// For a value with |v| in [L/2, 2L]: the last bits of `DCM2_m_1d` can change the test there (task N.3). For an
+    /// offset tree (+296 bit 2), the types other than DISTANCE, a help point, a circle root that is not 0, and the
+    /// ends that are not points or lines (task N.3).
+    fn d_hit_measured_value(&self, d: Id<DNode>) -> Option<f64> {
+        let node = &self.d_nodes[d];
+        assert!(
+            node.flags & 4 == 0
+                && node.kind == ConstraintKind::DISTANCE
+                && node.data.help_points == [false, false]
+                && node.circle_roots[1] == 0,
+            "the measured value (0x409f90) of the d node type {} in DCM2_scalable_search::d_hit comes with task N.3",
+            node.kind.0
+        );
+        let [h1, h2] = node.bonds;
+        let ends = [self.bonds[h1].g_node, self.bonds[h2].g_node].map(|g| self.view_value(g));
+        let v = dm_measured_value(node.kind, &ends[0], &ends[1], self.globals.resolutions.angular)?;
+        let linear = self.globals.resolutions.linear;
+        assert!(
+            !(v.abs() >= 0.5 * linear && v.abs() <= 2.0 * linear),
+            "the exact measured value of DCM2_m_1d near the linear resolution in DCM2_scalable_search::d_hit \
+             (0x26c070) comes with task N.3"
+        );
+        Some(v)
+    }
+
+    /// The value of a point or a line in the present view: slot 169, and for a line slot 51 and slot 52 with `(true,
+    /// true)`. O(1).
+    ///
+    /// # Panics
+    ///
+    /// For a geometry that is not a point or a line (task N.3).
+    fn view_value(&self, g: Id<GNode>) -> GeometryValue {
+        let view = self.bond_globals().view;
+        let geometry = self.bond_geometry(g);
+        match geometry.kind {
+            GeometryKind::POINT => GeometryValue::Point {
+                position: geometry.value(&view),
+            },
+            GeometryKind::LINE => GeometryValue::Line {
+                point: geometry.line_base_point(&view),
+                direction: geometry.line_direction(&view, true, true),
+            },
+            kind => not_in_slice(
+                &format!(
+                    "the measured value of the geometry type {} in DCM2_scalable_search::d_hit",
+                    kind.0
+                ),
+                0x26_c070,
+                "N.3",
+            ),
+        }
     }
 
     /// `DCM2_d_node::scale_blocking()` (0x408350): `angle(false)` (slot 204, 0x3fe120) gives the types 1, 4, 5, and
@@ -553,12 +778,14 @@ impl<F: Application> System<F> {
 mod tests {
     use super::{DepthManager, Search, SearchKind};
     use crate::model::arena::Id;
+    use crate::model::geometry::GeometryValue;
     use crate::model::list::{move_to_list, nodes_of};
     use crate::system::System;
-    use crate::system::nodes::GNode;
+    use crate::system::nodes::{DNode, GNode};
     use crate::system::test_app::{Shape, TestApp};
     use dcm_types::AppPtr;
     use dcm_types::enums::DType;
+    use std::collections::BTreeSet;
 
     /// The model of `o4_angle_lines` after the preparation of `evaluate`: the lines 1 and 2, and the points 3 and 4.
     /// The line 1 and the point 4 are fixed. `unresolved_list` gets `nodes` in this order.
@@ -643,12 +870,100 @@ mod tests {
         let (mut s, _) = angle_lines(&[1, 2, 3, 4]);
         let main = s.main;
         assert!(!s.scalable(main));
-        // A free head makes the search valid at its first bond: the measured value comes with task N.3.
+        // A free head keeps the two searches valid until the first fixed node.
         let (mut s, _) = angle_lines(&[2, 1, 3, 4]);
-        let text = panic_text(|| {
-            s.scalable(main);
+        assert!(!s.scalable(main));
+    }
+
+    /// The ids of the d nodes of `angle_lines` with the application pointers `addresses`.
+    fn d_ids(s: &System<TestApp>, addresses: &[usize]) -> Vec<Id<DNode>> {
+        addresses
+            .iter()
+            .map(|&a| {
+                s.d_nodes
+                    .iter()
+                    .find(|(_, n)| n.app == AppPtr::from_addr(a))
+                    .map(|(d, _)| d)
+                    .expect("a d node of the model")
+            })
+            .collect()
+    }
+
+    #[test]
+    fn the_walks_from_a_free_line_count_and_record_the_distances() {
+        let (s, [_, l2, _, _]) = angle_lines(&[2, 1, 3, 4]);
+        let ids = d_ids(&s, &[10, 12, 14]);
+        let (angle, distance_3_1, distance_4_3) = (ids[0], ids[1], ids[2]);
+        // The scalable search: the ANGLE blocks a scale, the COINCIDENT is scale invariant, and point 3 counts the two
+        // DISTANCEs. The fixed point 4 makes the search not valid.
+        let mut search = Search::new(SearchKind::Scalable, false);
+        s.search_walk(l2, &mut search, &mut BTreeSet::new());
+        assert_eq!(
+            (search.valid, search.d_count, search.last_d),
+            (false, 2, Some(distance_3_1))
+        );
+        // The affine search from line 2 records the ANGLE, and then goes to the fixed line 1 first.
+        let mut search = Search::new(SearchKind::Affine, false);
+        s.search_walk(l2, &mut search, &mut BTreeSet::new());
+        assert!(!search.valid);
+        assert_eq!(search.affine_counts, [0, 1, 0]);
+        assert_eq!(search.affine_angles, [Some(angle), None]);
+        // From point 3, the affine search records the two DISTANCEs in the order of the bonds of point 3.
+        let p3 = s.bonds[s.d_nodes[distance_3_1].bonds[0]].g_node;
+        let distances: Vec<Option<Id<DNode>>> = nodes_of(&s.bonds, &s.bond_lists, s.g_nodes[p3].bonds)
+            .into_iter()
+            .map(|h| s.bonds[h].d_node)
+            .filter(|&d| d == distance_3_1 || d == distance_4_3)
+            .map(Some)
+            .collect();
+        let mut search = Search::new(SearchKind::Affine, false);
+        s.search_walk(p3, &mut search, &mut BTreeSet::new());
+        assert!(!search.valid);
+        assert_eq!(search.affine_counts, [2, 0, 0]);
+        assert_eq!(search.affine_records[..2], distances[..]);
+    }
+
+    #[test]
+    fn two_perpendiculars_with_one_parallel_class_write_the_class() {
+        use crate::model::kinds::ConstraintKind;
+        let (mut s, [l1, _, p3, _]) = angle_lines(&[]);
+        let ids = d_ids(&s, &[10, 12, 14]);
+        for &d in &ids {
+            s.d_nodes[d].kind = ConstraintKind::PERPENDICULAR;
+        }
+        // The first ends: line 1 for 10, point 3 for 12, and point 4 for 14.
+        s.g_nodes[l1].classes[0] = 7;
+        s.g_nodes[p3].classes[0] = -7;
+        let mut search = Search::new(SearchKind::Affine, false);
+        s.affine_d_hit(ids[0], &mut search);
+        assert_eq!(
+            (search.affine_counts, search.affine_angles),
+            ([0, 1, 0], [Some(ids[0]), None])
+        );
+        s.affine_d_hit(ids[1], &mut search);
+        assert_eq!(search.affine_counts, [0, 1, 7]);
+        assert!(search.valid);
+        // A PERPENDICULAR with a different class goes into the second record. A third angle then stops the search.
+        s.affine_d_hit(ids[2], &mut search);
+        assert_eq!(search.affine_angles, [Some(ids[0]), Some(ids[2])]);
+        s.d_nodes[ids[1]].kind = ConstraintKind::PARALLEL;
+        s.affine_d_hit(ids[1], &mut search);
+        assert!(!search.valid);
+    }
+
+    #[test]
+    fn a_distance_near_zero_makes_the_scalable_search_not_valid() {
+        let (mut s, [_, l2, p3, _]) = angle_lines(&[2, 1, 3, 4]);
+        let ids = d_ids(&s, &[12]);
+        // Point 3 on line 1 (y = 0): the measured value of the DISTANCE 12 is 0.
+        s.geometry_mut(p3).cached = Some(GeometryValue::Point {
+            position: d3u::geom::Vec2::new(1.0, 0.0),
         });
-        assert!(text.contains("0x26c070"), "{text}");
+        assert!(!s.d_scale_invariant(ids[0]) && !s.affine_invariant(ids[0]));
+        let mut search = Search::new(SearchKind::Scalable, false);
+        s.search_walk(l2, &mut search, &mut BTreeSet::new());
+        assert!(!search.valid);
+        assert_eq!(search.d_count, 2);
     }
 
     #[test]
