@@ -56,6 +56,7 @@ impl<F: Application> System<F> {
     /// node of the bonds of `g`, then for each r node of `g`, then for `g`. A part child sends no `erased_node`.
     pub fn erase_g(&mut self, g: Id<GNode>) {
         self.stop_at_equations("DCM_erase_g", 0x39_a910);
+        self.stop_at_spline_erase(g);
         while let Some(&c) = self.g_nodes[g].part_children.first() {
             let p = self.partition_of(c);
             self.set_requires_partitioning(p);

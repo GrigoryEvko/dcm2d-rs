@@ -231,14 +231,14 @@ impl<F: Application> System<F> {
     }
 
     /// `DCM2_encode_help_points(app, dim, t, G1, G2, pgm)` (0x383710): bit 0 for a help point on G1, bit 1 on
-    /// G2. For the types 0, 6, 7, 18, and 38, each curve end asks `dimension_point`, G1 first. An ellipse end asks
-    /// `ellipse_dimension_parameter` first, and the answer `PARAMETER` gives the bit with no `dimension_point`. If G1
-    /// and G2 are not curves, the result is 0 for all types, before the switch of the type.
+    /// G2. For the types 0, 6, 7, 18, and 38, each curve end asks `dimension_point`, G1 first. An end with
+    /// `requires_parameter` (slot 84: a spline or a parametric curve) gives the bit with no callback. An ellipse end
+    /// asks `ellipse_dimension_parameter` first, and the answer `PARAMETER` gives the bit with no `dimension_point`. If
+    /// G1 and G2 are not curves, the result is 0 for all types, before the switch of the type.
     ///
     /// # Panics
     ///
-    /// For an end with `requires_parameter` (a spline or a curve, task B.3), and for a curve end of the types 13, 19
-    /// to 22, 36, 49 to 59, and 25 (tasks B.3 and B.4).
+    /// For a curve end of the types 13, 19 to 22, 36, 49 to 59, and 25 (tasks B.3 and B.4).
     pub(super) fn encode_help_points(&mut self, ad: AppPtr, kind: ConstraintKind, g1: Id<GNode>, g2: Id<GNode>) -> u8 {
         let (k1, k2) = (self.geometry(g1).kind, self.geometry(g2).kind);
         if !is_curve(k1) && !is_curve(k2) {
@@ -258,10 +258,10 @@ impl<F: Application> System<F> {
         let end = |g: Id<GNode>| -> u8 {
             let geometry = self.geometry(g);
             let t = u32::try_from(geometry.kind.0).unwrap_or(u32::MAX);
-            assert!(
-                !(t <= 21 && PARAMETER_TYPES & (1 << t) != 0),
-                "the help parameters of curves come with task B.3"
-            );
+            // Slot 84 (`requires_parameter`) gives the bit with no callback (0x383710, the decompiled line 92).
+            if t <= 21 && PARAMETER_TYPES & (1 << t) != 0 {
+                return 1;
+            }
             // An ellipse with no PGM asks `ellipse_dimension_parameter` first (0x383750 thru 0x383a9e).
             if (geometry.kind.0 & !16) == 3 && self.ellipse_end_has_parameter(ad, geometry.app) {
                 return 1;
@@ -414,6 +414,10 @@ impl<F: Application> System<F> {
         }
         if self.patterned_2d.contains_key(&d) {
             self.activate_patterned_2d_d_node(d);
+            return;
+        }
+        if self.equal_relative_transforms.contains_key(&d) {
+            self.activate_equal_relative_transform(d);
             return;
         }
         self.d_nodes[d].unusable = false;
@@ -753,8 +757,9 @@ impl<F: Application> System<F> {
     /// The result is 4 if an end is free or has bit 27 of +488. Else it is 2 if an end is frozen. Else it is 3 if a
     /// lock fixes an end (only with the graph 0), and 1 if no lock fixes an end.
     ///
-    /// The d node +288 is null, thus the function makes the computer (0x540420). The computer holds g2, then g1, and
-    /// adds no third node (+304 is null), no variable, no equal size, and no t node. The geometries are in no set,
+    /// The d node +288 is null, thus the function makes the computer (0x540420). The computer holds the third node of
+    /// slot 172 (the hx node +304) if the d node has one, then g2 and g1. It adds no variable, no equal size, and no t
+    /// node. The geometries are in no set,
     /// thus `constraint_solvability_state` (0x540b90) gives `global_state` (0x540a90). That function tests bit 3 of g
     /// node byte +491, which is bit 27 of the flag word +488, on each end first. `global_state(g)` (0x540d00) then
     /// reads `global_fixed_state` (0x5e6490): 2 with bit 3 of +492, else +140. The list of a node of a partition
@@ -762,8 +767,8 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For the graph 2 (`effective_fixed_state`, 0x5e63a0): task L.3. For a d node with a third geometry and no free
-    /// end among g1 and g2: the computer also holds the third node (task B.4).
+    /// For the graph 2 (`effective_fixed_state`, 0x5e63a0): task L.3. For a d node with a fourth geometry (the hx node
+    /// +360) and no free end among g1 and g2: task B.4.
     ///
     /// A star d node uses slot 276 of its class (0x9cb1e0): refer to [`Self::star_solvability_state`].
     #[must_use]
@@ -773,12 +778,19 @@ impl<F: Application> System<F> {
         }
         let [h1, h2] = self.d_nodes[d].bonds;
         let ends = [self.bonds[h2].g_node, self.bonds[h1].g_node];
-        let states = ends.map(|g| self.solvability_global_state(g, graph));
-        if !states.contains(&3) && self.d_nodes[d].extra[0].is_some() {
-            // The hx nodes at +304 and +360: the computer also holds the third and the fourth node.
-            panic!(
-                "the third node (+304) of the computer of constraint_solvability_state (0x540420) comes with task B.4"
-            )
+        let mut states = ends.map(|g| self.solvability_global_state(g, graph)).to_vec();
+        let [third, fourth] = self.d_nodes[d].extra;
+        if !states.contains(&3) {
+            // The computer (0x540420) holds the node of slot 172 first: the base `third_node` (0x61f1f0) reads the hx
+            // node +304, and the MIDPOINT override (0x6f05f0) reads +320. The two give the node of `extra[0]`. The
+            // result does not depend on the sequence of the nodes.
+            assert!(
+                fourth.is_none(),
+                "the fourth node (+360) of the computer of constraint_solvability_state (0x540420) comes with task B.4"
+            );
+            if let Some(g3) = third {
+                states.push(self.solvability_global_state(g3, graph));
+            }
         }
         Self::solvability_of_states(&states)
     }

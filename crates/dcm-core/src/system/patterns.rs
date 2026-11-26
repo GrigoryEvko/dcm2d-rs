@@ -8,8 +8,8 @@
 //! (`DCM2_patterned_d_node`) has the pattern node as its third geometry. The port keeps its data in
 //! `System::patterned`.
 //!
-//! The 2D patterns are in [`pattern_2d`]. The relative transforms and the copies are not ported (task B.4). Their
-//! entries stop with a panic that names the C function and its address.
+//! The 2D patterns are in [`pattern_2d`], the copies are in [`super::copy`], and the relative transforms are in
+//! [`super::relative_transform`].
 
 mod circular;
 pub mod pattern_2d;
@@ -61,13 +61,6 @@ pub const PATTERNED_D_OVERRIDES: &[(u16, &str, u32)] = &[
     (294, "DCM2_patterned_d_node::pin_multiplier", 0x7b_eea0),
     (307, "DCM2_patterned_d_node::get_g", 0x28_9cc0),
 ];
-
-/// Stop at an entry of the pattern subsystem that has no port.
-#[cold]
-#[track_caller]
-fn not_ported(function: &str, address: u32) -> ! {
-    panic!("{function} ({address:#x}) of the patterns, relative transforms, and copies comes with task B.4")
-}
 
 /// The data of a pattern geometry: `DCM2_pattern` (the base of `DCM2_linear_pattern`, 0x1A8 bytes, and of
 /// `DCM2_circular_pattern`, 0x1B8 bytes). The constructors are 0x5bdbd0 (linear) and 0x5be3e0 (circular).
@@ -363,28 +356,6 @@ impl<F: Application> System<F> {
         if let Some(data) = self.patterned.get_mut(&d) {
             data.multiplier = multiplier;
         }
-    }
-
-    /// `DCM_add_relative_transform(ds, ap)` (0x39a6d0): a relative transform node,
-    /// `DCM2_idimension_system::add_relative_transform` (0x94d2f0).
-    ///
-    /// # Panics
-    ///
-    /// Always: the port has no relative transforms yet (task B.4).
-    pub fn add_relative_transform(&mut self, ap: AppPtr) -> ! {
-        let _ = ap;
-        not_ported("DCM_add_relative_transform", 0x39_a6d0)
-    }
-
-    /// `DCM_add_copy_g(ds, ap, g)` (0x39a6b0): a copy of the geometry `g`, `DCM2_idimension_system::add_copy_g`
-    /// (0x31d970).
-    ///
-    /// # Panics
-    ///
-    /// Always: the port has no copies yet (task B.4).
-    pub fn add_copy_g(&mut self, ap: AppPtr, g: Id<GNode>) -> ! {
-        let _ = (ap, g);
-        not_ported("DCM_add_copy_g", 0x39_a6b0)
     }
 }
 

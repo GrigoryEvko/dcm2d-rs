@@ -13,6 +13,7 @@ pub mod chain;
 pub mod changes;
 pub mod circle_root;
 pub mod compute;
+pub mod copy;
 pub mod curves;
 pub mod decomposition;
 pub mod delete;
@@ -61,10 +62,12 @@ pub mod query;
 pub mod radius_edit;
 pub mod re_evaluate;
 pub mod refresh;
+pub mod relative_transform;
 pub mod resolve;
 pub mod rigid_star;
 pub mod satisfied;
 pub mod sets;
+pub mod spline;
 pub mod split;
 pub mod split_line_set;
 pub mod split_off;
@@ -480,6 +483,10 @@ pub struct System<F> {
     /// the multipliers of the dimension data. The port keeps the data here, thus the d node has no field for it. Refer
     /// to [`patterns::pattern_2d`].
     pub patterned_2d: std::collections::HashMap<Id<DNode>, patterns::Patterned2dD>,
+    /// The data of each `DCM2_equal_relative_transform` (EQUAL_RELATIVE_TRANSFORM, 30): the relative transform node
+    /// (+312) and the star (+320). The port keeps the data here, thus the d node has no field for it. Refer to
+    /// [`relative_transform`].
+    pub equal_relative_transforms: std::collections::HashMap<Id<DNode>, relative_transform::EqualRelativeTransformD>,
 }
 
 impl<F: Application> System<F> {
@@ -541,6 +548,7 @@ impl<F: Application> System<F> {
             minimum_d_nodes: std::collections::HashSet::new(),
             split_nodes: split_off::SplitNodes::default(),
             patterned_2d: std::collections::HashMap::new(),
+            equal_relative_transforms: std::collections::HashMap::new(),
         }
     }
 }

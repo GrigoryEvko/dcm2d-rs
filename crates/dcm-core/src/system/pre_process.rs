@@ -100,6 +100,7 @@ impl<F: Application> System<F> {
             !matches!(self.partitions[p].last_command, 4 | 7),
             "the move transforms of the last commands 4 and 7 in pre_process_constraints come with task K.5"
         );
+        self.stop_at_splines("process_spline_g_nodes (0x9a3d80, step 16 of pre_process_constraints)");
         self.pre_process_bf_bonds(p);
         self.process_directed_distances(p);
         self.process_equal_distance_constraints(p);

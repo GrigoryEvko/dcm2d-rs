@@ -65,6 +65,7 @@ impl NumericGeometry {
                 panic!("a numeric pattern geometry comes with task B.4")
             }
             GeometryValue::Ellipse { .. } => panic!("a numeric ellipse geometry comes with task B.3"),
+            GeometryValue::Spline => panic!("a numeric spline geometry comes with task B.3"),
         }
     }
 }
@@ -553,6 +554,7 @@ mod tests {
                 panic!("a numeric pattern geometry comes with task B.4")
             }
             GeometryValue::Ellipse { .. } => panic!("a numeric ellipse geometry comes with task B.3"),
+            GeometryValue::Spline => panic!("a numeric spline geometry comes with task B.3"),
         };
         out
     }

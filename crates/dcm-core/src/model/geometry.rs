@@ -66,4 +66,8 @@ pub enum GeometryValue {
         /// geometries +416 and +424. The original reads them at each call of `patt2d_directions` (slot 91, 0x5b07e0).
         directions: [Vec2; 2],
     },
+    /// A spline (`DCM2_spline`, type 5). The value is only a mark: the curve and the copy of the application data are
+    /// in `Geometry::spline` of the system, because they do not have a fixed size. Slot 175 of a spline
+    /// (`DCM2_spline::update_cached_value`, 0x5dbde0) calls no callback.
+    Spline,
 }

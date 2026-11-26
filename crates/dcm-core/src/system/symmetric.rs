@@ -381,12 +381,13 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "the third node (+304) of the computer of constraint_solvability_state (0x540420)")]
-    fn the_solvability_state_with_two_fixed_ends_stops_at_the_third_node() {
+    fn the_solvability_state_with_two_fixed_ends_reads_the_axis() {
         let (mut s, g, d) = symmetric_points();
         s.fix(g[0]);
         s.fix(g[1]);
-        let _ = s.constraint_solvability_state(d, 0);
+        assert_eq!(s.constraint_solvability_state(d, 0), 4, "the free axis");
+        s.fix(g[2]);
+        assert_eq!(s.constraint_solvability_state(d, 0), 1, "no free node and no lock");
     }
 
     #[test]

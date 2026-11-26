@@ -204,6 +204,11 @@ impl<F: Application> System<F> {
         if geometry.internal {
             return;
         }
+        if geometry.relative_transform.is_some() {
+            // Slot 175 of a relative transform is its own function (0x94a2b0).
+            self.read_relative_transform(node);
+            return;
+        }
         let ag = geometry.app;
         let (answers, value) = match geometry.cached {
             Some(GeometryValue::Point { .. }) => {
@@ -235,7 +240,8 @@ impl<F: Application> System<F> {
                 unreachable!("a cached pattern value (task B.4)")
             }
             Some(GeometryValue::Ellipse { .. }) => self.read_ellipse(ag),
-            None => return,
+            // `DCM2_spline::update_cached_value` (0x5dbde0) calls no callback (refer to `super::spline`).
+            Some(GeometryValue::Spline) | None => return,
         };
         let geometry = self.geometry_mut(node);
         geometry.cached = Some(value);
