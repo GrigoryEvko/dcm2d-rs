@@ -50,18 +50,7 @@ const CREATION: usize = 2;
 /// (0x644410), `strip_zero_triangles` (0xa288e0), `find_all_diamonds` (0x37cfa0), and the last test of
 /// `prepare_for_resolve` (0x64eaf0). The test `tests/abort.rs` compares the abort tests of each step of the first
 /// solve.
-///
-/// `k7_lines_and_circle_abort`: the abort tests of the first solve agree. Then the `transform` of line 2 has a
-/// different rotation. The same difference occurs in a play of the model without `DCM_OP_ABORT_ON`. The lists of the
-/// plan agree through `resolve_geometries` (`tests/lists.rs`), thus the cause is in the compute of the first solve.
-const KNOWN_DIFFERENCES: &[(&str, usize, &str)] = &[
-    ("k7_lines_and_circle_abort", 366, LINE_ROTATION),
-    ("k7_lines_and_circle_abort_with_queries", 376, LINE_ROTATION),
-];
-
-/// The cause of the difference of `k7_lines_and_circle_abort`.
-const LINE_ROTATION: &str = "the compute of the first solve gives a different rotation to the free line 2, after \
-    the point 4 with a distance to the fixed circle 3: an open item after task K.7";
+const KNOWN_DIFFERENCES: &[(&str, usize, &str)] = &[];
 
 /// Play a scenario on the port, compare the log with the record, and panic with the first difference.
 ///
