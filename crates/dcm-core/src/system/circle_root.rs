@@ -442,6 +442,21 @@ mod tests {
     }
 
     #[test]
+    fn a_shared_offset_tree_gives_the_root_of_the_line_bit() {
+        let (mut s, d) = constrained(
+            Shape::Point([5.0, 1.0]),
+            Shape::Circle([0.0, 0.0], 2.0),
+            DType::Distance,
+        );
+        s.d_nodes[d].flags |= 4;
+        s.set_circle_root(d);
+        assert_eq!(s.d_nodes[d].circle_roots, [0, 0]);
+        s.d_nodes[d].properties |= 8;
+        s.set_circle_root(d);
+        assert_eq!(s.d_nodes[d].circle_roots, [1, 1]);
+    }
+
+    #[test]
     fn the_value_in_view_has_the_radius_with_offset_1() {
         let (mut s, d) = constrained(
             Shape::Point([5.0, 1.0]),
