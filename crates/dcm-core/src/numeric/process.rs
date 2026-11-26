@@ -178,7 +178,7 @@ impl<F: Application> System<F> {
     /// # Panics
     ///
     /// For each path that the slice does not have: +374 clear with no fixed neighbour (`fix_translational_freedom`),
-    /// `find_dof` of an angle component, the children of a record, the scale row, and the panics of the steps.
+    /// the children of a record, the scale row, and the panics of the steps.
     pub fn process_for_resolve(&mut self, s: &mut Subdiagram, anti_coi: bool) -> bool {
         self.init_numerics(s);
         s.n = 0;
@@ -236,12 +236,7 @@ impl<F: Application> System<F> {
                 }
                 let component = i32::try_from(c).unwrap_or(i32::MAX);
                 if anti_coi && !r.owned[c] {
-                    // The angle array keeps the larger angle scale for an angle component of the fixed type 0.
-                    assert!(
-                        angle_component(self.geometry(g).kind) != component,
-                        "find_dof of an angle component (process_for_resolve, 0xac7e40) is not in the slice"
-                    );
-                    self.find_dof(s, i, c);
+                    self.find_dof_with_angle_scale(s, i, c, &mut angle_scales);
                     continue;
                 }
                 if !self.component_constrained(s, g, component) {
@@ -500,6 +495,7 @@ impl<F: Application> System<F> {
         r.owned = vec![true; k];
         r.owners = vec![index; k];
         r.concentric_to = 0;
+        r.identical = 0;
         r.fixed = vec![fixed; k];
         let kind = self.geometry(r.node).kind.0;
         assert!(
@@ -556,7 +552,6 @@ impl<F: Application> System<F> {
             "remove_children (0xac7520) of a set is not in the slice"
         );
         self.remove_children(s);
-        self.remove_equivalence_identity_test(s);
         // `solve_rigid_distances_with` (0xab5420): in the diagnostic mode, a distance from a fixed line to a line
         // (with slot 824 and the bit 1 of +232) moves the other line (`DCM2_t_l_l_d` and `update_components`).
         for r in &s.fixed {
@@ -764,21 +759,22 @@ impl<F: Application> System<F> {
     ///   regenerated parametric ends. Then [`Self::check_singular_tangent_row`] and `check_scalable_set_tangent_row`
     ///   (0x97b860) give no row, and LABEL_4 goes to `d_node_row`.
     /// - An equal radius (case 12) of two circles, and the types 44 and 45, give no row.
-    /// - The distance, the coincident, and the other types go through the tests of [`Self::d_node_overdef_row`].
+    /// - A PARALLEL (case 4) gets a row from [`Self::make_angle_constraint_row`].
+    /// - A coincident (case 6) with the bit 0 or 2 of +296 goes to [`Self::allocate_equivalence_bond`].
+    /// - The distance, the other coincidents, and the other types go through the tests of
+    ///   [`Self::d_node_overdef_row`].
     ///
     /// # Panics
     ///
-    /// For PARALLEL and PERPENDICULAR (`make_angle_constraint_row`), for the set and parametric rows, and for the
-    /// panics of the steps.
+    /// For PERPENDICULAR (`make_angle_constraint_row`), for the set and parametric rows, and for the panics of the
+    /// steps.
     fn d_node_diag_row(&self, s: &Subdiagram, d: Id<DNode>) -> Option<usize> {
         let [g1, g2] = self.d_ends(d);
         let kind = self.d_nodes[d].kind.0;
-        assert!(
-            !matches!(kind, 4 | 5),
-            "make_angle_constraint_row (d_node_diag_row, 0xac4b50) is not in the slice"
-        );
         let circle = |g: Id<GNode>| matches!(self.geometry(g).kind.0, 2 | 12);
         match kind {
+            4 | 5 => self.make_angle_constraint_row(s, d),
+            6 if self.d_nodes[d].flags & 5 != 0 => self.allocate_equivalence_bond(s, d),
             2 => {
                 assert!(
                     self.geometry(g1).kind.0 != 6 && self.geometry(g2).kind.0 != 6,

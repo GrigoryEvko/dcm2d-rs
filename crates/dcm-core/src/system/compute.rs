@@ -200,7 +200,7 @@ impl<F: Application> System<F> {
     /// # Panics
     ///
     /// If the geometry has no cached value and no answers of the application.
-    pub(super) fn bond_geometry(&self, g: Id<GNode>) -> BondGeometry {
+    pub(crate) fn bond_geometry(&self, g: Id<GNode>) -> BondGeometry {
         let geometry = self.geometry(g);
         BondGeometry {
             kind: geometry.kind,

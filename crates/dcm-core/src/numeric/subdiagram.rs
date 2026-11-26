@@ -86,6 +86,10 @@ pub struct NumericG {
     /// The record +88: the record whose centre the centre of this record shares (`remove_equivalence_with`,
     /// 0xac0da0), as its index (+64). 0 for the null pointer.
     pub concentric_to: i32,
+    /// The record +80: the record that this record is identical to (the identity branch of
+    /// `remove_equivalence_with`, 0xac0da0), as its index (+64). 0 for the null pointer, which `initialise`
+    /// (0x74cfc0) writes.
+    pub identical: i32,
 }
 
 impl NumericG {
@@ -106,6 +110,7 @@ impl NumericG {
             curvature_scale: 1.0,
             owners: Vec::new(),
             concentric_to: 0,
+            identical: 0,
         }
     }
 }
