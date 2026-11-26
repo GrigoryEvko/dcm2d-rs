@@ -1,0 +1,758 @@
+//! The geometry solver for one and two bonds: `DCM2_geometry_solver` (notes sections 54, 102, and 105).
+//!
+//! The solver keeps up to five bonds. For one bond, `root_from_one` and `compute_from_one` select a case by the
+//! index `alias(partner) + 28 × alias(geometry that moves)`. For two bonds, `root_from_two_rigid` and
+//! `compute_from_two_rigid` select a case by the index `13 × class(A) + class(B)`, with the classes of
+//! [`BondData::classify_type`].
+//!
+//! The root table and the construction table of two bonds are different (notes section 102.6). This module keeps
+//! them as two separate functions, as the original does.
+//!
+//! The cases that do not move points and lines panic with the task that ports them: the circle and curve cases
+//! ("pa") with task G.7, the offsets, the conics, and the ellipses with task B.3, and the midpoint, star, and
+//! pattern cases with task B.4. The two-bond classes 2 to 12 (symmetries, patterns, relative transforms, and
+//! minimum distances) also panic with task B.4.
+
+use d3u::geom::Vec2;
+
+use super::bond::BondData;
+use super::geometry::BondGeometry;
+use super::points_lines::two_bonds::{r_1d_1a, r_2d, t_1d_1a, t_2d};
+use super::points_lines::{r_l_l_a, r_l_l_d, r_l_p, r_p_l, r_p_p, t_l_l_a, t_l_p, t_p_l, t_p_p};
+use crate::model::kinds::{ConstraintKind, GeometryKind};
+use crate::model::status::TStatus;
+use crate::model::transform::Transform2d;
+
+/// The type bits of the offset geometries: `DCM2_bond_data::gm_an_offset` (0x2be6f0) tests them.
+const OFFSET_TYPE_BITS: u32 = 0xF0000;
+
+/// The geometry that the solver moves (+1672).
+#[derive(Clone, PartialEq, Debug)]
+pub enum SolverGeometry {
+    /// A null pointer
+    None,
+    /// The geometry that moves in bond 0: the pointer at +1672 is equal to the pointer at bond 0 +0
+    Moving,
+    /// A different geometry
+    Other(Box<BondGeometry>),
+}
+
+/// The geometry solver: `DCM2_geometry_solver`. Each field gives its offset.
+#[derive(Clone, PartialEq, Debug)]
+pub struct GeometrySolver {
+    /// The bonds (+0, +328, +656, +984, +1312). The count of bonds (+1640) is the length.
+    pub bonds: Vec<BondData>,
+    /// The root of the node (+1644)
+    pub root: i32,
+    /// The flag that the caller can give (+1648, a `bool *`): `None` for a null pointer
+    pub flag: Option<bool>,
+    /// The byte +1656: apply the transform to the geometry. The constructor `(int, DCM2_geometry *)` writes 0.
+    pub apply: bool,
+    /// The byte +1657: the translation-only forms. The constructor `(int, DCM2_geometry *)` writes 1.
+    pub translate_only: bool,
+    /// The geometry that the solver moves (+1672)
+    pub geometry: SolverGeometry,
+    /// The preferred centre of rotation (+1680)
+    pub preferred_centre: Option<Vec2>,
+}
+
+/// Panic for a construction or a root function that this port does not have yet.
+fn not_ported(function: &str, address: u32, task: &str) -> ! {
+    panic!("{function} ({address:#x}) comes with task {task}")
+}
+
+/// Return two different bonds of the solver for mutable access.
+///
+/// # Panics
+///
+/// If `a` and `b` are equal, or if one is not a bond of the solver. The original reads one record twice for
+/// equal indexes. The callers give 0 and 1.
+fn pair(bonds: &mut [BondData], a: usize, b: usize) -> (&mut BondData, &mut BondData) {
+    assert!(
+        a != b,
+        "the two bonds of a two-bond table must be different records: {a} and {b}"
+    );
+    if a < b {
+        let (low, high) = bonds.split_at_mut(b);
+        (&mut low[a], &mut high[0])
+    } else {
+        let (low, high) = bonds.split_at_mut(a);
+        (&mut high[0], &mut low[b])
+    }
+}
+
+/// The index of the two-bond tables: `classify_type(B) + 13·classify_type(A)` (`lea` at 0x58c4a7 and 0x58ea96).
+///
+/// Pitfall: the classes are 0 to 13, but the factor is 13. Thus (c, 13) gives the index of (c + 1, 0). The
+/// tables test only the upper bound 117 (`cmp eax, 0x75` with `ja`).
+fn two_bond_index(a: &BondData, b: &BondData) -> i32 {
+    let class_a = a.classify_type();
+    let class_b = b.classify_type();
+    class_b.wrapping_add(class_a.wrapping_mul(13))
+}
+
+impl GeometrySolver {
+    /// Make a solver for the bonds, with the values of the constructor `DCM2_geometry_solver(int, DCM2_geometry
+    /// *)` (0x58a920) with a null geometry: the word 256 at +1656 (thus +1656 = 0 and +1657 = 1), no flag, and
+    /// no preferred centre.
+    #[must_use]
+    pub const fn new(bonds: Vec<BondData>) -> Self {
+        Self {
+            bonds,
+            root: 0,
+            flag: None,
+            apply: false,
+            translate_only: true,
+            geometry: SolverGeometry::None,
+            preferred_centre: None,
+        }
+    }
+
+    /// Clear the flag that the caller gave (`*(+1648) = 0` if the pointer is not null).
+    fn clear_flag(&mut self) {
+        if let Some(flag) = self.flag.as_mut() {
+            *flag = false;
+        }
+    }
+
+    /// The index of the one-bond tables: `gm_alias_f + 28 × gm_dimensioned_to_alias` of bond 0. The original
+    /// calls `gm_dimensioned_to_alias` first.
+    fn one_bond_index(b: &BondData) -> i32 {
+        let moving = b.gm_dimensioned_to_alias().0;
+        b.gm_alias_f().0.wrapping_add(moving.wrapping_mul(28))
+    }
+
+    /// The root of one bond: `DCM2_geometry_solver::root_from_one()` (0x58c180).
+    ///
+    /// The cases of the index `alias(partner) + 28 × alias(geometry that moves)`:
+    ///
+    /// | Index | Root |
+    /// |---|---|
+    /// | 0 (P, P) | 0 if +124 > 1 or the effective type is not 0, else `DCM2_r_p_p` |
+    /// | 1 (P, L) | `DCM2_r_p_l` with no flag |
+    /// | 28 (L, P) | `DCM2_r_l_p` |
+    /// | 29, 44 (L, L) | `DCM2_r_l_l_a` for an angle. Else `DCM2_r_l_l_d`, and the result −1 |
+    /// | 449, 451, 473, 701, 703 | `DCM2_r_l_l_a` |
+    /// | 3, 84 | 0 for CONIC_CONSTRAINT (78) and CONCENTRIC (2). Else the flag clears, then the curve root (task G.7) |
+    /// | 31, 85, 87 | the line and curve roots (tasks G.7 and B.3). 87 gives 0 for a type that is not an angle and has an effective type other than 0 |
+    /// | 464 (16, 16) | the root of two linear patterns (task B.4) |
+    /// | other | −1 |
+    ///
+    /// Pitfall (measured, 0x58c353 thru 0x58c358): for a distance between two lines, the code calls
+    /// `DCM2_r_l_l_d` and then returns −1 with `or eax, −1`. It ignores the result 1 of that function.
+    ///
+    /// # Panics
+    ///
+    /// If the solver has no bond, for a bond with a third end (task B.4), for an offset–offset bond (task B.3),
+    /// and for the cases of other tasks in the table.
+    pub fn root_from_one(&mut self) -> i32 {
+        let b = &mut self.bonds[0];
+        b.convert_from_midpoint();
+        if b.third.is_some() {
+            not_ported("DCM2_geometry_solver::root_from_one_three_ended", 0x58_bf00, "B.4");
+        }
+        if b.offset_offset {
+            not_ported("DCM2_r_offset_offset", 0x76_93d0, "B.3");
+        }
+        let index = Self::one_bond_index(b);
+        let circle_centre = matches!(b.kind, ConstraintKind::CONIC_CONSTRAINT | ConstraintKind::CONCENTRIC);
+        match index {
+            0 => {
+                if b.n_constraints > 1 || b.effective_type() != ConstraintKind::DISTANCE {
+                    0
+                } else {
+                    r_p_p(b)
+                }
+            }
+            1 => r_p_l(b, None),
+            3 | 84 if circle_centre => 0,
+            3 => {
+                self.clear_flag();
+                not_ported("DCM2_r_p_pa", 0x78_92f0, "G.7")
+            }
+            84 => {
+                self.clear_flag();
+                not_ported("DCM2_r_pa_p", 0x78_9d00, "G.7")
+            }
+            28 => r_l_p(b),
+            29 | 44 => {
+                if b.angle() {
+                    r_l_l_a(b)
+                } else {
+                    r_l_l_d(b);
+                    -1
+                }
+            }
+            31 if b.angle() => not_ported("DCM2_r_l_pa_a", 0x78_ab60, "G.7"),
+            31 => not_ported("DCM2_r_l_pa", 0x78_a6e0, "G.7"),
+            85 if b.angle() => not_ported("DCM2_r_pa_l_a", 0x78_b490, "G.7"),
+            85 => {
+                self.clear_flag();
+                not_ported("DCM2_r_pa_l", 0x78_b080, "G.7")
+            }
+            87 => {
+                if b.angle() {
+                    not_ported("DCM2_r_pa_pa_a", 0x78_b8b0, "G.7")
+                } else if b.n_constraints == 5 {
+                    not_ported("DCM2_r_ellipse_ellipse", 0x44_e630, "B.3")
+                } else if b.kind == ConstraintKind::COINCIDENT {
+                    not_ported("DCM2_r_parametric_parametric", 0x78_c4c0, "B.3")
+                } else if b.effective_type() == ConstraintKind::DISTANCE {
+                    self.clear_flag();
+                    not_ported("DCM2_r_pa_pa", 0x79_14b0, "G.7")
+                } else {
+                    0
+                }
+            }
+            464 => not_ported("DCM2_dm_line_line_root of two linear patterns", 0x38_ca10, "B.4"),
+            449 | 451 | 473 | 701 | 703 => r_l_l_a(b),
+            _ => -1,
+        }
+    }
+
+    /// The construction of one bond: `DCM2_geometry_solver::compute_from_one(DCM2_transform_2d *T)` (0x58e350).
+    ///
+    /// Before the table: `convert_from_midpoint`, the three-ended and offset cases, and +64 := +72 when +129 is
+    /// clear. Thus a bond that does not go to a centre uses the value of `effective_value`.
+    ///
+    /// | Index | Construction |
+    /// |---|---|
+    /// | 0 (P, P) | +124 = 2 and COINCIDENT (6): `DCM2_t_p_p` into a new identity transform, then applied to the geometry or copied over T. +124 = 2 and other types: `DCM2_t_p_p_dd` (task B.4). +124 = 3: two circles (task G.7) or a circular pattern (task B.4). Other counts: `DCM2_t_p_p(T)` |
+    /// | 1 (P, L) | `DCM2_t_p_l(T)` |
+    /// | 28 (L, P) | `DCM2_t_l_p(T)` |
+    /// | 29, 44 (L, L) | `DCM2_t_l_l_a(T, +1680)` |
+    /// | 3, 84 | CONCENTRIC (2): `DCM2_t_p_p(T)`. CONIC_CONSTRAINT (78): task B.3. Other types: task G.7 |
+    /// | 31, 85, 449, 451 | the line and curve constructions (task G.7) |
+    /// | 87 | +124 = 2 and CONCENTRIC: `DCM2_t_p_p(T)`. +124 = 3 and COINCIDENT, or +124 = 5: task B.3. Other counts from 1 to 3: task G.7. +124 = 4, more than 5, or less than 1: 0 |
+    /// | 464 | `DCM2_t_make_identical` of two linear patterns (task B.4) |
+    /// | other, also 473, 701, and 703 | 0 |
+    ///
+    /// Pitfall: `root_from_one` gives `DCM2_r_l_l_a` for 473, 701, and 703, but this table gives 0 for them.
+    ///
+    /// # Panics
+    ///
+    /// If the solver has no bond, and for the cases of other tasks in the table.
+    pub fn compute_from_one(&mut self, t: &mut Transform2d) -> TStatus {
+        let b = &mut self.bonds[0];
+        b.convert_from_midpoint();
+        if b.third.is_some() {
+            not_ported("DCM2_geometry_solver::compute_from_one_three_ended", 0x58_df90, "B.4");
+        }
+        if b.offset_offset {
+            not_ported("DCM2_c_offset_offset", 0x76_9450, "B.3");
+        }
+        let an_offset = b.moving.is_some_and(|g| g.type_bit() & OFFSET_TYPE_BITS != 0);
+        if an_offset && !self.apply {
+            not_ported("DCM2_c_offset_g", 0x76_9590, "B.3");
+        }
+        if !b.to_centre {
+            b.value = b.effective_value;
+        }
+        let b = &self.bonds[0];
+        let angle = b.angle();
+        match Self::one_bond_index(b) {
+            0 => match b.n_constraints {
+                3 if b.moving_kind == GeometryKind::CIRCULAR_PATTERN => {
+                    not_ported("DCM2_t_make_identical of a circular pattern", 0xb2_1190, "B.4")
+                }
+                3 => not_ported("DCM2_c_circle_circle", 0x2e_d6f0, "G.7"),
+                2 if b.kind == ConstraintKind::COINCIDENT => self.coincident_points(t),
+                2 => not_ported("DCM2_t_p_p_dd", 0xb2_1a00, "B.4"),
+                _ => t_p_p(b, t),
+            },
+            1 => t_p_l(b, t),
+            3 | 84 if b.kind == ConstraintKind::CONCENTRIC => t_p_p(b, t),
+            3 | 84 if b.kind == ConstraintKind::CONIC_CONSTRAINT => not_ported("DCM2_t_p_cc", 0x78_91b0, "B.3"),
+            3 => not_ported("DCM2_t_p_pa", 0x78_cc00, "G.7"),
+            84 => not_ported("DCM2_t_pa_p", 0x78_9930, "G.7"),
+            28 => t_l_p(b, t),
+            29 | 44 => t_l_l_a(b, t, self.preferred_centre),
+            31 if angle => not_ported("DCM2_t_l_pa_a", 0x78_ab30, "G.7"),
+            31 if self.translate_only => not_ported("DCM2_t_l_pa_translate", 0x78_d5c0, "G.7"),
+            31 => not_ported("DCM2_t_l_pa", 0x78_a1a0, "G.7"),
+            85 if angle => not_ported("DCM2_t_pa_l_a", 0x78_b420, "G.7"),
+            85 => not_ported("DCM2_t_pa_l", 0x78_ab70, "G.7"),
+            87 => match b.n_constraints {
+                2 if b.kind == ConstraintKind::CONCENTRIC => t_p_p(b, t),
+                3 if b.kind == ConstraintKind::COINCIDENT => {
+                    not_ported("DCM2_c_parametric_parametric", 0x78_c560, "B.3")
+                }
+                5 => not_ported("DCM2_c_ellipse_ellipse", 0x44_e430, "B.3"),
+                1 if angle => not_ported("DCM2_t_pa_pa_a", 0x78_b880, "G.7"),
+                1..=3 => not_ported("DCM2_t_pa_pa", 0x78_cc60, "G.7"),
+                _ => TStatus::Failed,
+            },
+            449 | 451 => not_ported("DCM2_t_l_pa_a", 0x78_ab30, "G.7"),
+            464 => not_ported("DCM2_t_make_identical of two linear patterns", 0xb2_1190, "B.4"),
+            _ => TStatus::Failed,
+        }
+    }
+
+    /// The case of two coincident points in `compute_from_one` (+124 = 2, COINCIDENT).
+    ///
+    /// `DCM2_t_p_p` writes into a new identity transform. If the geometry of the solver (+1672) is the geometry
+    /// that moves, the code applies that transform to it (geometry slot 38 with `false`) and T does not change.
+    /// Else T becomes a copy of it (`DCM2_transform_2d::operator=`).
+    fn coincident_points(&mut self, t: &mut Transform2d) -> TStatus {
+        let mut local = Transform2d::IDENTITY;
+        let status = t_p_p(&self.bonds[0], &mut local);
+        if self.geometry == SolverGeometry::Moving {
+            let b = &mut self.bonds[0];
+            let view = *b.view();
+            b.moving
+                .as_mut()
+                .expect("the solver geometry is the geometry that moves, thus bond 0 has one")
+                .apply_transform(&local, &view);
+        } else {
+            t.copy_from(&local);
+        }
+        status
+    }
+
+    /// The root of two bonds: `DCM2_geometry_solver::root_from_two_rigid(int a, int b)` (0x58c450, notes section
+    /// 102.4).
+    ///
+    /// The code calls `convert_from_midpoint` on A and on B, then selects a row by `13·class(A) + class(B)`:
+    ///
+    /// | Index | (A, B) | Root |
+    /// |---|---|---|
+    /// | 0, 117 | (0, 0), (9, 0) | `DCM2_r_2d(A, B, +1657, flag)` |
+    /// | 9 | (0, 9) | the flag clears, then `DCM2_r_2d(A, B, +1657, flag)` |
+    /// | 1, 13 | (0, 1), (1, 0) | `DCM2_r_1d_1a` with the distance first |
+    /// | 15, 16, 27, 40 | (1, 2), (1, 3), (2, 1), (3, 1) | 0 if the class-2 or class-3 bond is not an angle and has +124 = 1 (`DCM2_r_1s_1a` and `DCM2_r_1x_1a` give 0), else −1 |
+    /// | 3, 39 | (0, 3), (3, 0) | 0 if the class-3 bond is an angle (`DCM2_r_1ax_1d` gives 0), else −1 |
+    /// | 28 | (2, 2) | the same angle flags: −1 if A +144 is not 0, else −1 (`DCM2_r_2ds`) or 0 (`DCM2_r_2as`). Different flags: 0 (`DCM2_r_1as_1ds`) |
+    /// | 29, 41, 42 | the axis rows | −1 (`DCM2_r_1ax_1ds` and `DCM2_r_1ax_1dx` give −1) |
+    /// | 70 | (5, 5) | −1 unless (A +122 and B +121) or (B +122 and A +121). Then 0 if the third ends are equal, else −1 |
+    /// | 112 | (8, 8) | 0 |
+    /// | 2, 26, 5, 65, 6, 78, 18, 66, 19, 79, 20, 92, 58, 82, 84 | the other rows | the root functions of task B.4, after the guards of the notes |
+    /// | other | | −1 |
+    ///
+    /// The root functions of the rows 28, 29, 41, and 42 are trivial. Thus this port gives their results.
+    ///
+    /// # Panics
+    ///
+    /// If `a` equals `b` or is not a bond of the solver, and for the root functions of task B.4.
+    pub fn root_from_two_rigid(&mut self, a: usize, b: usize) -> i32 {
+        let translate = self.translate_only;
+        let flag = self.flag.as_mut();
+        let (ba, bb) = pair(&mut self.bonds, a, b);
+        ba.convert_from_midpoint();
+        bb.convert_from_midpoint();
+        let index = two_bond_index(ba, bb);
+        let midstar_end = ConstraintKind::MIDSTAR_END;
+        match index {
+            0 | 117 => r_2d(ba, bb, translate, flag),
+            9 => {
+                let mut flag = flag;
+                if let Some(f) = flag.as_deref_mut() {
+                    *f = false;
+                }
+                r_2d(ba, bb, translate, flag)
+            }
+            1 => r_1d_1a(ba, bb, flag),
+            13 => r_1d_1a(bb, ba, flag),
+            2 if ba.kind_before_midpoint == midstar_end => -1,
+            2 if !bb.angle() && bb.distance_part => not_ported("DCM2_r_1ds_1d", 0xb2_b6d0, "B.4"),
+            2 => not_ported("DCM2_r_1as_1d", 0xb2_b9a0, "B.4"),
+            26 if bb.kind_before_midpoint == midstar_end => -1,
+            26 if !ba.angle() && ba.distance_part => not_ported("DCM2_r_1ds_1d", 0xb2_b6d0, "B.4"),
+            26 => not_ported("DCM2_r_1as_1d", 0xb2_b9a0, "B.4"),
+            3 => {
+                if bb.angle() {
+                    0
+                } else {
+                    -1
+                }
+            }
+            39 => {
+                if ba.angle() {
+                    0
+                } else {
+                    -1
+                }
+            }
+            5 if bb.angle() => not_ported("DCM2_r_1gp_1d", 0x7b_5e70, "B.4"),
+            65 if ba.angle() => not_ported("DCM2_r_1gp_1d", 0x7b_5e70, "B.4"),
+            5 | 65 => -1,
+            6 | 78 => not_ported("DCM2_r_1np_1d", 0x7b_b1a0, "B.4"),
+            15 | 16 => {
+                if bb.angle() || bb.n_constraints != 1 {
+                    -1
+                } else {
+                    0
+                }
+            }
+            27 | 40 => {
+                if ba.angle() || ba.n_constraints != 1 {
+                    -1
+                } else {
+                    0
+                }
+            }
+            18 if !bb.angle() => not_ported("DCM2_r_1gp_1a", 0x7b_5ea0, "B.4"),
+            66 if !ba.angle() => not_ported("DCM2_r_1gp_1a", 0x7b_5ea0, "B.4"),
+            19 if !bb.angle() => not_ported("DCM2_r_1np_1a", 0x7b_7b20, "B.4"),
+            79 if !ba.angle() => not_ported("DCM2_r_1np_1a", 0x7b_7b20, "B.4"),
+            18 | 66 | 19 | 79 => -1,
+            20 | 92 => not_ported("DCM2_r_1rte_1a", 0x94_92c0, "B.4"),
+            28 => {
+                if ba.angle() != bb.angle() {
+                    // `DCM2_r_1as_1ds` (0xb2b910) gives 0.
+                    0
+                } else if ba.moving_alias.0 != 0 || ba.distance_part {
+                    // `DCM2_r_2ds` (0xb2b6b0) gives −1.
+                    -1
+                } else {
+                    // `DCM2_r_2as` (0xb2b6a0) gives 0.
+                    0
+                }
+            }
+            29 | 41 | 42 => -1,
+            58 | 82 => not_ported("DCM2_r_1np_1c", 0x7b_78b0, "B.4"),
+            70 => {
+                let paired = (ba.angle_part && bb.distance_part) || (bb.angle_part && ba.distance_part);
+                // The original compares the pointers at +48. This port compares the values.
+                if paired && bb.third == ba.third { 0 } else { -1 }
+            }
+            84 if ba.moving_kind == GeometryKind::LINEAR_PATTERN => not_ported("DCM2_r_t_2np", 0x7b_61d0, "B.4"),
+            84 => not_ported("DCM2_r_o_2np", 0x7b_a960, "B.4"),
+            112 => 0,
+            _ => -1,
+        }
+    }
+
+    /// The construction of two bonds: `DCM2_geometry_solver::compute_from_two_rigid(T, int a, int b)` (0x58ea30,
+    /// notes section 102.6).
+    ///
+    /// The index is the same as in [`Self::root_from_two_rigid`]. k is the root of the node (+1644).
+    ///
+    /// | Index | Construction |
+    /// |---|---|
+    /// | 0 | the midpoint case of a point (task B.4), else `DCM2_t_2d(A, B, k, T, +1657, false, 0.0)` |
+    /// | 1, 13 | `DCM2_t_1d_1a(T, +1680)` with the distance first |
+    /// | 29, 41 | `DCM2_t_1ax_1ds` gives 2 and does not change T, if the angle flags agree with the row. Else 0 |
+    /// | 42 | `DCM2_t_1ax_1dx` gives 2 and does not change T, if one bond is an angle. Else 0 |
+    /// | 28 | the same angle flags: 0 if A +144 is not 0, else 0 (`DCM2_t_2ds`) or `DCM2_t_2as` (task B.4). Different flags: `DCM2_t_1as_1ds` (task B.4) |
+    /// | 3, 39 | 0 if the class-3 bond is not an angle, else `DCM2_t_1ax_1d` (task B.4) |
+    /// | 18, 19, 66, 79 | 0 if the class-1 bond is an angle, else the construction of task B.4 |
+    /// | 70 | 0 unless the angle and distance bytes pair, else `DCM2_t_1ap_1cp` (task B.4) |
+    /// | 2, 26, 5, 65, 6, 78, 7, 91, 9, 117, 15, 27, 16, 40, 20, 92, 58, 82, 84, 112 | the constructions of task B.4 |
+    /// | other | 0 |
+    ///
+    /// Pitfall: the root table and this table are different. For example, the rows 9 and 117 construct with
+    /// `DCM2_t_1d_1mind`, but the root uses `DCM2_r_2d`, and the rows 7 and 91 have a construction but the root −1.
+    ///
+    /// # Panics
+    ///
+    /// If `a` equals `b` or is not a bond of the solver, and for the constructions of task B.4.
+    pub fn compute_from_two_rigid(&mut self, t: &mut Transform2d, a: usize, b: usize) -> TStatus {
+        let (root, translate, centre) = (self.root, self.translate_only, self.preferred_centre);
+        let (ba, bb) = pair(&mut self.bonds, a, b);
+        ba.convert_from_midpoint();
+        bb.convert_from_midpoint();
+        let (ba, bb) = (&*ba, &*bb);
+        match two_bond_index(ba, bb) {
+            0 => {
+                if ba.moving_kind == GeometryKind::POINT && bb.moving_kind == GeometryKind::POINT {
+                    let (end, centre_kind) = (ConstraintKind::MIDSTAR_END, ConstraintKind::MIDSTAR_CEN);
+                    let (ka, kb) = (ba.kind_before_midpoint, bb.kind_before_midpoint);
+                    if (ka == end && kb != centre_kind) || (kb == end && ka != centre_kind) {
+                        not_ported("the midpoint case of compute_from_two_rigid", 0x58_ea30, "B.4");
+                    }
+                }
+                t_2d(ba, bb, root, t, translate, None)
+            }
+            1 => t_1d_1a(ba, bb, t, centre),
+            13 => t_1d_1a(bb, ba, t, centre),
+            2 | 26 => not_ported("DCM2_t_1ds_1d or DCM2_t_1as_1d", 0xb2_b800, "B.4"),
+            3 if !bb.angle() => TStatus::Failed,
+            39 if !ba.angle() => TStatus::Failed,
+            3 | 39 => not_ported("DCM2_t_1ax_1d", 0xb2_cc70, "B.4"),
+            5 | 65 => not_ported("DCM2_t_1gp_1d", 0x7b_c800, "B.4"),
+            6 | 78 => not_ported("DCM2_t_1np_1d", 0x7b_d290, "B.4"),
+            7 | 91 => not_ported("DCM2_t_1rte_1d", 0x94_9ac0, "B.4"),
+            9 | 117 => not_ported("DCM2_t_1d_1mind", 0xb2_45a0, "B.4"),
+            15 | 27 => not_ported("DCM2_t_1s_1a", 0xb2_be00, "B.4"),
+            16 | 40 => not_ported("DCM2_t_1x_1a", 0xb2_ce70, "B.4"),
+            18 | 19 if bb.angle() => TStatus::Failed,
+            66 | 79 if ba.angle() => TStatus::Failed,
+            18 | 66 => not_ported("DCM2_t_1gp_1a", 0x7b_ca10, "B.4"),
+            19 | 79 => not_ported("DCM2_t_1np_1a", 0x7b_d630, "B.4"),
+            20 | 92 => not_ported("DCM2_t_1rte_1a", 0x94_9e30, "B.4"),
+            28 => {
+                if ba.angle() != bb.angle() {
+                    not_ported("DCM2_t_1as_1ds", 0xb2_d250, "B.4")
+                } else if ba.moving_alias.0 != 0 || ba.distance_part {
+                    // `DCM2_t_2ds` (0xb2b6c0) gives 0.
+                    TStatus::Failed
+                } else {
+                    not_ported("DCM2_t_2as", 0xb2_bb20, "B.4")
+                }
+            }
+            // `DCM2_t_1ax_1ds` (0xb2b950) gives 2 and does not change T.
+            29 if !ba.angle() && bb.angle() => TStatus::Exact,
+            41 if ba.angle() && !bb.angle() => TStatus::Exact,
+            // `DCM2_t_1ax_1dx` (0xb2b980) gives 2 and does not change T.
+            42 if ba.angle() || bb.angle() => TStatus::Exact,
+            58 | 82 => not_ported("DCM2_t_1np_1c", 0x7b_d0b0, "B.4"),
+            70 if (ba.angle_part && bb.distance_part) || (bb.angle_part && ba.distance_part) => {
+                not_ported("DCM2_t_1ap_1cp", 0x7b_ce30, "B.4")
+            }
+            84 if ba.moving_kind == GeometryKind::LINEAR_PATTERN => not_ported("DCM2_t_t_2np", 0x7b_6850, "B.4"),
+            84 => not_ported("DCM2_t_o_2np with the byte +1656", 0x7b_b870, "B.4"),
+            112 => not_ported("DCM2_t_rt_2ert", 0x94_9630, "B.4"),
+            _ => TStatus::Failed,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::construct::bond::tests::{data, globals, line, point};
+
+    fn solver(moving: BondGeometry, fixed: BondGeometry, kind: ConstraintKind, v: f64) -> GeometrySolver {
+        GeometrySolver::new(vec![BondData::new(
+            Some(moving),
+            Some(fixed),
+            Some(data(kind, v)),
+            true,
+            v,
+            None,
+            globals(),
+        )])
+    }
+
+    #[test]
+    fn the_point_cases_of_one_bond() {
+        let mut s = solver(point(3.0, 0.0), point(0.0, 0.0), ConstraintKind::DISTANCE, 1.0);
+        assert_eq!(s.root_from_one(), 0);
+        let mut t = Transform2d::IDENTITY;
+        assert_eq!(s.compute_from_one(&mut t), TStatus::Exact);
+        assert_eq!(t.translation(), Vec2::new(-2.0, 0.0));
+        // A count of 2 gives the root 0 with no root function.
+        s.bonds[0].n_constraints = 2;
+        assert_eq!(s.root_from_one(), 0);
+    }
+
+    #[test]
+    fn coincident_points_replace_the_transform_or_move_the_geometry() {
+        let mut s = solver(point(3.0, 0.0), point(1.0, 1.0), ConstraintKind::COINCIDENT, 0.0);
+        s.bonds[0].n_constraints = 2;
+        let mut t = Transform2d::IDENTITY;
+        t.set_translation(Vec2::new(5.0, 5.0));
+        assert_eq!(s.compute_from_one(&mut t), TStatus::Exact);
+        // T is replaced, not composed: the translation is the one of t_p_p.
+        assert_eq!(t.translation(), Vec2::new(-2.0, 1.0));
+        // With the geometry that moves as the solver geometry, T does not change.
+        s.geometry = SolverGeometry::Moving;
+        let mut t = Transform2d::IDENTITY;
+        s.compute_from_one(&mut t);
+        assert_eq!(t, Transform2d::IDENTITY);
+        assert_eq!(s.bonds[0].gm_value(), Vec2::new(1.0, 1.0));
+    }
+
+    #[test]
+    fn the_line_cases_of_one_bond() {
+        // The point is on the right of the line: c = (0, −1) × (1, 0) = 1.0, thus the root 1.
+        let mut s = solver(
+            point(0.0, 0.0),
+            line((0.0, 2.0), (1.0, 0.0)),
+            ConstraintKind::DISTANCE,
+            1.0,
+        );
+        assert_eq!(s.root_from_one(), 0);
+        assert_eq!(s.bonds[0].kept_root(), 1);
+        let mut s = solver(
+            line((0.0, 0.0), (1.0, 0.0)),
+            point(0.0, -2.0),
+            ConstraintKind::DISTANCE,
+            1.0,
+        );
+        assert_eq!(s.root_from_one(), 0);
+        assert_eq!(s.bonds[0].kept_root(), 1);
+        let mut t = Transform2d::IDENTITY;
+        assert_eq!(s.compute_from_one(&mut t), TStatus::Exact);
+    }
+
+    #[test]
+    fn two_lines_with_a_distance_give_the_root_minus_1_and_store_a_side() {
+        let mut s = solver(
+            line((0.0, 0.0), (1.0, 0.0)),
+            line((0.0, 1.0), (1.0, 0.0)),
+            ConstraintKind::DISTANCE,
+            1.0,
+        );
+        assert_eq!(s.root_from_one(), -1);
+        assert_eq!(s.bonds[0].kept_root(), 2);
+        let mut s = solver(
+            line((0.0, 0.0), (1.0, 0.0)),
+            line((0.0, 1.0), (0.0, 1.0)),
+            ConstraintKind::ANGLE,
+            0.0,
+        );
+        assert_eq!(s.root_from_one(), 0);
+        let mut t = Transform2d::IDENTITY;
+        s.preferred_centre = Some(Vec2::new(0.0, 0.0));
+        assert_eq!(s.compute_from_one(&mut t), TStatus::Exact);
+        assert_eq!(t.apply(Vec2::new(1.0, 0.0)), Vec2::new(0.0, 1.0));
+    }
+
+    #[test]
+    fn compute_from_one_uses_the_effective_value_off_the_centre() {
+        let mut s = solver(point(3.0, 0.0), point(0.0, 0.0), ConstraintKind::DISTANCE, 1.0);
+        s.bonds[0].effective_value = 2.0;
+        s.bonds[0].to_centre = false;
+        let mut t = Transform2d::IDENTITY;
+        s.compute_from_one(&mut t);
+        assert_eq!((s.bonds[0].value, t.translation()), (2.0, Vec2::new(-1.0, 0.0)));
+    }
+
+    #[test]
+    fn other_indexes_fail() {
+        let pattern = BondGeometry::new(GeometryKind::SET, point(0.0, 0.0).value);
+        let mut s = solver(pattern, point(0.0, 0.0), ConstraintKind::DISTANCE, 1.0);
+        assert_eq!(s.root_from_one(), -1);
+        let mut t = Transform2d::IDENTITY;
+        assert_eq!(s.compute_from_one(&mut t), TStatus::Failed);
+    }
+
+    fn two(a: BondData, b: BondData) -> GeometrySolver {
+        let mut s = GeometrySolver::new(vec![a, b]);
+        s.translate_only = false;
+        s
+    }
+
+    fn distance(moving: BondGeometry, fixed: BondGeometry, v: f64) -> BondData {
+        BondData::new(
+            Some(moving),
+            Some(fixed),
+            Some(data(ConstraintKind::DISTANCE, v)),
+            true,
+            v,
+            None,
+            globals(),
+        )
+    }
+
+    #[test]
+    fn a_point_with_two_distances_goes_through_the_two_tables() {
+        let p = point(0.0, 1.0);
+        let mut s = two(distance(p, point(-3.0, -3.0), 5.0), distance(p, point(3.0, -3.0), 5.0));
+        let root = s.root_from_two_rigid(0, 1);
+        assert_eq!(root, 1);
+        s.root = root;
+        let mut t = Transform2d::IDENTITY;
+        assert_eq!(s.compute_from_two_rigid(&mut t, 0, 1), TStatus::Exact);
+        assert_eq!(t.apply(Vec2::new(0.0, 1.0)), Vec2::new(0.0, 1.0));
+    }
+
+    #[test]
+    fn a_line_with_a_distance_and_an_angle_goes_through_the_two_tables() {
+        let l = line((0.0, 1.0), (1.0, 0.0));
+        let mut d = distance(l, point(0.0, 0.0), 1.0);
+        r_l_p(&mut d);
+        let a = BondData::new(
+            Some(l),
+            Some(line((5.0, 5.0), (0.0, 1.0))),
+            Some(data(ConstraintKind::ANGLE, 0.0)),
+            true,
+            0.0,
+            None,
+            globals(),
+        );
+        // (1, 0): the angle bond first gives the row 13, and the root function gives 0.
+        let mut s = two(a, d);
+        s.flag = Some(true);
+        assert_eq!(s.root_from_two_rigid(0, 1), 0);
+        assert_eq!(s.flag, Some(true));
+        let mut t = Transform2d::IDENTITY;
+        assert_eq!(s.compute_from_two_rigid(&mut t, 0, 1), TStatus::Exact);
+        let q0 = t.apply(Vec2::new(0.0, 1.0));
+        let q1 = t.apply(Vec2::new(1.0, 1.0));
+        assert!((q1.x - q0.x).abs() < 1.0e-15);
+        // The other order of the records gives the row 1 and the same transform.
+        let mut s2 = two(s.bonds[1], s.bonds[0]);
+        let mut t2 = Transform2d::IDENTITY;
+        assert_eq!(s2.compute_from_two_rigid(&mut t2, 0, 1), TStatus::Exact);
+        assert_eq!(t2, t);
+    }
+
+    #[test]
+    fn the_class_13_wraps_into_the_next_row() {
+        let p = point(0.0, 1.0);
+        let curve = BondGeometry::new(GeometryKind::ELLIPSE, point(0.0, 0.0).value);
+        let radius = |b: &mut BondData| b.kind = ConstraintKind::RADIUS;
+        // (0, 13) runs the row of (1, 0): DCM2_r_1d_1a(B, A, flag). The curve partner of A clears the flag.
+        let a = distance(p, curve, 1.0);
+        let mut b = distance(p, point(3.0, 0.0), 1.0);
+        radius(&mut b);
+        assert_eq!((a.classify_type(), b.classify_type()), (0, 13));
+        let mut s = two(a, b);
+        s.flag = Some(true);
+        assert_eq!(s.root_from_two_rigid(0, 1), 0);
+        assert_eq!(s.flag, Some(false));
+        // (8, 13) runs the row of (9, 0): DCM2_r_2d, not −1.
+        let mut a = distance(p, point(-3.0, -3.0), 5.0);
+        a.kind = ConstraintKind::EQUAL_RELATIVE_TRANSFORM_CEN;
+        let mut b = distance(p, point(3.0, -3.0), 5.0);
+        radius(&mut b);
+        assert_eq!((a.classify_type(), b.classify_type()), (8, 13));
+        let mut s = two(a, b);
+        assert_eq!(s.root_from_two_rigid(0, 1), 1);
+        // (9, 13) is 130, more than 117: the default row.
+        let mut a = distance(p, point(-3.0, -3.0), 5.0);
+        a.minimum = true;
+        let mut b = distance(p, point(3.0, -3.0), 5.0);
+        radius(&mut b);
+        let mut s = two(a, b);
+        assert_eq!(s.root_from_two_rigid(0, 1), -1);
+        let mut t = Transform2d::IDENTITY;
+        assert_eq!(s.compute_from_two_rigid(&mut t, 0, 1), TStatus::Failed);
+    }
+
+    #[test]
+    fn the_trivial_rows_of_the_two_tables() {
+        let p = point(0.0, 1.0);
+        let make = |kind: i32, angle: bool| {
+            let mut b = distance(p, point(1.0, 0.0), 1.0);
+            b.kind = ConstraintKind(kind);
+            b.distance_part = !angle;
+            b
+        };
+        // (3, 3): the same angle flags give −1. (2, 2) with different flags gives 0.
+        let mut s = two(make(41, true), make(41, false));
+        assert_eq!(s.root_from_two_rigid(0, 1), -1);
+        let mut t = Transform2d::IDENTITY;
+        assert_eq!(s.compute_from_two_rigid(&mut t, 0, 1), TStatus::Exact);
+        assert_eq!(t, Transform2d::IDENTITY);
+        let mut s = two(make(40, true), make(40, false));
+        assert_eq!(s.root_from_two_rigid(0, 1), 0);
+        // (8, 8): the root 0.
+        let mut s = two(make(65, false), make(65, false));
+        assert_eq!(s.root_from_two_rigid(0, 1), 0);
+        // (1, 1): no row, −1 and a failure.
+        let mut s = two(make(1, true), make(1, true));
+        assert_eq!(s.root_from_two_rigid(0, 1), -1);
+        let mut t = Transform2d::IDENTITY;
+        assert_eq!(s.compute_from_two_rigid(&mut t, 0, 1), TStatus::Failed);
+    }
+
+    #[test]
+    #[should_panic(expected = "must be different records")]
+    fn the_two_bonds_must_be_different() {
+        let p = point(0.0, 1.0);
+        let mut s = two(distance(p, point(0.0, 0.0), 1.0), distance(p, point(1.0, 0.0), 1.0));
+        s.root_from_two_rigid(1, 1);
+    }
+
+    #[test]
+    #[should_panic(expected = "task G.7")]
+    fn a_curve_root_panics_with_its_task() {
+        let ellipse = BondGeometry::new(GeometryKind::ELLIPSE, point(0.0, 0.0).value);
+        let mut s = solver(point(0.0, 0.0), ellipse, ConstraintKind::DISTANCE, 1.0);
+        s.flag = Some(true);
+        s.root_from_one();
+    }
+}
