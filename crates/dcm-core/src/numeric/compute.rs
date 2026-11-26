@@ -117,8 +117,9 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For `propagate` (`propagate_support_transforms`, 0x75ef90), for a failed pass, for the homotopy, and for the
-    /// panics of the steps.
+    /// For linear inequalities (+372), for a minimum (+356, `minimise`), for `propagate`
+    /// (`propagate_support_transforms`, 0x75ef90), for a failed pass, for the homotopy, and for the panics of the
+    /// steps.
     pub fn subdiagram_compute(
         &mut self,
         p: Id<Partition>,
@@ -144,8 +145,15 @@ impl<F: Application> System<F> {
         );
         let size_origin = s.size.map(|x| x.size_origin);
         assert!(
-            !s.linear_inequalities && !s.minimum,
-            "the inequalities and the minimisation of compute (0x762f50) are not in the slice"
+            !s.linear_inequalities,
+            "the linear inequalities (+372) of compute (0x762f50) are not in the slice"
+        );
+        // Measured with `gdb` in the step 85 of `c8_rectangle`: three computes (n = 7, m = 7, 6, 6), each with +356
+        // set and +372 clear, call `minimise` one time. Each `minimise` does 3, 7, or 6 steps of `form_l2_lhs`
+        // (0x6f2f00) and `solve_general_linear`, with no degenerate solve and no jiggle, and gives 3.
+        assert!(
+            !s.minimum,
+            "minimise (0x6f3730) of compute (0x762f50) comes with task N.3"
         );
         if limited {
             status.limited = self.attempt_limited_dof_pass(s);
