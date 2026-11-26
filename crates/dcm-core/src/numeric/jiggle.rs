@@ -8,7 +8,7 @@ use d3u::geom::Vec2;
 use d3u::maths;
 use dcm_frustum::app::Application;
 
-use super::process::angle_component;
+use super::process::{MatrixRow, angle_component};
 use super::subdiagram::{NumericG, Subdiagram};
 use crate::branch;
 use crate::model::arena::Id;
@@ -16,7 +16,7 @@ use crate::model::geometry::GeometryValue;
 use crate::model::kinds::GeometryKind;
 use crate::options::keys::ALLOW_ZERO_RADIUS;
 use crate::system::System;
-use crate::system::nodes::{GNode, VNode};
+use crate::system::nodes::{DNode, GNode, VNode};
 
 /// The key of option 1038100 (`FX2D_BEHAVIOUR`): with the option on, `jiggle_and_restart` does nothing.
 const X2D_BEHAVIOUR: i32 = 1_038_100;
@@ -32,6 +32,20 @@ const FACTOR_STEP: f64 = 0.179_238_475;
 
 /// The number of components of the increment array of `modify_geometries` (48 bytes).
 const MAX_COMPONENTS: usize = 6;
+
+/// Return the d node of a row whose vtable offset 368 (slot 46) is `DCM2_dimension_row::update_bonds` (0x6d0df0):
+/// the dynamic root update of that d node. Else `None`. O(1).
+///
+/// Only a dimension row (vtable 0xde8f90) has that function. The offset 368 of a radius row (0xde9250), of a
+/// singular tangent row (0xdea860), of a pattern row (0xdea2e0), and of a `DCM2_pp_on_l_row` (0xdeab20) is
+/// `DCM2_matrix_row::lock_parameters` (0x6cf370, one `retn`), measured in the relocations of the vtables.
+#[must_use]
+pub(crate) fn update_bonds_d_node(row: &MatrixRow) -> Option<Id<DNode>> {
+    match row.d {
+        VNode::D(d) if row.singular.is_none() && row.pattern.is_none() && row.pp_on_l.is_none() => Some(d),
+        _ => None,
+    }
+}
 
 /// Return the jiggle vector of `jiggle_and_restart` (0x761b90) for `n` unknowns: J = (factor·0.01)·size, the
 /// unknown 0 gets 0.2·J, and the unknown i ≥ 1 gets J·a. The value a starts at 0.379238475 and increases by
@@ -245,15 +259,8 @@ impl<F: Application> System<F> {
             s.g.iter().all(|r| !(4..=6).contains(&self.geometry(r.node).kind.0)),
             "safe_regenerate in modify_geometries (0x761600) is not in the slice"
         );
-        // The vtable offset 368 (slot 46) of a radius row (0xde9250), of a singular tangent row (0xdea860), of a
-        // pattern row (0xdea2e0), and of a `DCM2_pp_on_l_row` (0xdeab20) is `DCM2_matrix_row::lock_parameters`
-        // (0x6cf370, one `retn`). Only a dimension row (0xde8f90) has `update_bonds` (0x6d0df0) there.
         for row in s.rows.iter().rev() {
-            if let VNode::D(d) = row.d
-                && row.singular.is_none()
-                && row.pattern.is_none()
-                && row.pp_on_l.is_none()
-            {
+            if let Some(d) = update_bonds_d_node(row) {
                 self.d_dynamic_root_update(d);
             }
         }
