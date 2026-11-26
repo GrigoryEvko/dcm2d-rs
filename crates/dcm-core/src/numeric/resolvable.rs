@@ -648,6 +648,53 @@ mod tests {
         assert!(s.always_solve(&sub));
     }
 
+    /// A minimum d node record sets +356 in `not_resolvable` and in `init_numerics`, and makes `always_solve` true.
+    /// `quick_resolvable` gives 0 with a minimum and fewer than 5 members.
+    #[test]
+    fn a_minimum_d_node_sets_the_minimum_and_always_solves() {
+        let (mut s, [_, l2, ..], d) = free_angle_lines();
+        let mut sub = Subdiagram::new(l2, false);
+        s.collect_members(&mut sub);
+        assert!(!s.not_resolvable(&mut sub) && !sub.minimum && !s.always_solve(&sub));
+        let distance = d
+            .iter()
+            .copied()
+            .find(|&x| s.d_nodes[x].kind == ConstraintKind::DISTANCE)
+            .expect("a distance");
+        s.minimum_d_nodes.insert(distance);
+        assert!(!s.not_resolvable(&mut sub) && sub.minimum && s.always_solve(&sub));
+        assert!(!s.quick_resolvable(&sub));
+        let mut other = Subdiagram::new(l2, false);
+        s.collect_members(&mut other);
+        s.estimate_size(&mut other);
+        s.init_numerics(&mut other);
+        assert!(other.minimum);
+    }
+
+    /// A d node from a dragged first end to its drag partner makes `always_solve` true.
+    #[test]
+    fn a_d_node_to_the_drag_partner_always_solves() {
+        let (mut s, [_, l2, ..], _) = free_angle_lines();
+        let mut sub = Subdiagram::new(l2, false);
+        s.collect_members(&mut sub);
+        assert!(!s.always_solve(&sub));
+        let VNode::D(d) = sub
+            .v
+            .iter()
+            .find(|r| matches!(r.node, VNode::D(_)))
+            .expect("a d record")
+            .node
+        else {
+            unreachable!("the record is a d record")
+        };
+        let [first, second] = s.d_ends(d);
+        s.init_drag(first, 1);
+        s.set_drag_status(first, 3);
+        assert!(!s.always_solve(&sub));
+        s.set_partner(first, Some(second));
+        assert!(s.always_solve(&sub));
+    }
+
     #[test]
     fn a_subdiagram_with_no_member_is_not_resolvable() {
         let (s, [l1, ..], _) = free_angle_lines();
