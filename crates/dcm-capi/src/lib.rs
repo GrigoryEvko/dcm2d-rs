@@ -15,6 +15,7 @@
 //! Two functions of the original library are not in this interface: `DCM2_license` and
 //! `DCM2_file_construct_full`. Refer to `spec/capi.json` for the reasons.
 
+pub mod app_pointer;
 #[path = "generated/globals.rs"]
 pub mod globals;
 #[path = "generated/stubs.rs"]
