@@ -567,6 +567,46 @@ mod tests {
         assert_eq!(sub, before);
     }
 
+    /// The class tests: the perpendicular classes have the sum 0, and the equal radius classes are equal.
+    #[test]
+    fn the_perpendicular_and_the_equal_radius_classes() {
+        let (mut s, [l1, c2, c3, p4], _, _) = tangent_circles();
+        assert!(!s.perpendicular_classes(l1, p4) && !s.equal_radius_classes(c2, c3));
+        s.g_nodes[l1].classes[0] = 4;
+        s.g_nodes[p4].classes[0] = -4;
+        s.g_nodes[c2].classes[2] = 6;
+        s.g_nodes[c3].classes[2] = 6;
+        s.g_nodes[p4].classes[2] = 6;
+        assert!(s.perpendicular_classes(l1, p4) && s.equal_radius_classes(c2, c3));
+        assert!(!s.equal_radius_classes(c2, p4));
+    }
+
+    /// `set_anti_coi` of a line whose component 0 has a member owner is not in the slice. `find_dof` copies the
+    /// column and the fixed type of the owner.
+    #[test]
+    fn set_anti_coi_of_a_line_and_find_dof() {
+        let (sub_s, [_, l2, p3, _], _) = free_angle_lines();
+        let mut sub = Subdiagram::new(l2, false);
+        sub_s.collect_members(&mut sub);
+        sub_s.estimate_size(&mut sub);
+        sub_s.init_numerics(&mut sub);
+        let line = sub.g.iter().position(|r| r.node == l2).expect("the line 2");
+        let point = sub.g.iter().position(|r| r.node == p3).expect("the point 3");
+        sub_s.set_anti_coi(&sub, line);
+        sub.g[point].columns = vec![7, 8];
+        sub.g[point].fixed = vec![2, 3];
+        let owner = sub.g[point].index;
+        let mut copy = sub.clone();
+        copy.g.push(copy.g[point].clone());
+        let last = copy.g.len() - 1;
+        copy.set_owner(Record::Member(last), 1, owner);
+        sub_s.find_dof(&mut copy, last, 1);
+        assert_eq!((copy.g[last].columns[1], copy.g[last].fixed[1]), (8, 3));
+        sub.set_owner(Record::Member(line), 0, owner);
+        let panic = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| sub_s.set_anti_coi(&sub, line)));
+        assert!(panic.is_err());
+    }
+
     /// `make_concentric` moves the circle 3 onto the centre of the circle 2.
     #[test]
     fn make_concentric_moves_the_centre() {

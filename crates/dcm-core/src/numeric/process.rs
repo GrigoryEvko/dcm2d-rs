@@ -1148,6 +1148,29 @@ mod tests {
 
     use crate::numeric::subdiagram::tests::circle_2_alone;
 
+    /// `set_nrows` adds rows with the status 3 and removes rows after k. A record with the largest status 3 and a
+    /// status of 2 or less is `partially_occ`. The d node of a radius row stops the port.
+    #[test]
+    fn set_nrows_partially_occ_and_the_d_node_of_a_radius_row() {
+        let (_, _, d) = free_angle_lines();
+        let mut v = NumericV::new(VNode::D(d[0]));
+        v.set_nrows(3);
+        assert_eq!(v.statuses, [3, 3, 3]);
+        assert!(!v.partially_occ());
+        v.statuses[1] = 2;
+        assert!(v.partially_occ());
+        v.set_nrows(1);
+        assert_eq!(v.statuses, [3]);
+        v.set_nrows(0);
+        assert_eq!(v.statuses, [3]);
+        assert!(!v.partially_occ());
+        let row = MatrixRow::of_record(0, &v, 0);
+        assert_eq!(row.d_node("the test"), d[0]);
+        let (_, _, _, [r11, _]) = crate::numeric::subdiagram::tests::tangent_circles();
+        let radius = MatrixRow::of_record(0, &NumericV::new(VNode::R(r11)), 0);
+        assert!(std::panic::catch_unwind(|| radius.d_node("the test")).is_err());
+    }
+
     /// The records and the rows of the table in the module text. With `anti_coi` and +374 clear (the calls 1 and
     /// 2), the centre of the circle takes the columns of the point 4, and the concentric 15 has no row. With +374 set
     /// and `anti_coi` clear (the call 3), the concentric has two rows.
