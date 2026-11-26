@@ -532,8 +532,10 @@ impl<F: Application> System<F> {
     }
 
     /// `DCM2_v_node::set_output_status(s, flagged)` (slot 43, 0xb854d0) with slot 42 (`compute_output_status`,
-    /// 0xb85600): +216 becomes `DCM2_worse_d_node_status(+216, s)`. O(1).
+    /// 0xb85600): +216 becomes `DCM2_worse_d_node_status(+216, s)`. O(1). The types 9, 13, and 14 have their own
+    /// slot 42 (task B.4).
     pub fn set_d_output_status(&mut self, d: Id<super::nodes::DNode>, s: i32) {
+        self.stop_at_override(d, 42);
         let node = &mut self.d_nodes[d];
         node.status = worse_d_node_status(node.status, s);
     }
@@ -776,7 +778,8 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For a d node with the public status 3 (`D_OVER_DEFINED`): the failure statuses come with task K.2.
+    /// For a d node with the public status 3 (`D_OVER_DEFINED`): the failure statuses come with task K.2. For a d node
+    /// of a type with its own slot 107 (SYMMETRIC and EQUAL_DISTANCE, task B.4).
     pub fn post_solve_satisfied(&mut self, p: Id<Partition>) -> bool {
         let dimensions = self.partitions[p].dimensions;
         for d in nodes_of(&self.d_nodes, &self.d_lists, dimensions) {
@@ -784,6 +787,7 @@ impl<F: Application> System<F> {
                 self.d_nodes[d].status != 3,
                 "the failure statuses of post_solve_satisfied come with task K.2"
             );
+            self.stop_at_override(d, 107);
         }
         self.satisfied_reads(p);
         true

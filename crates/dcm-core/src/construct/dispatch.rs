@@ -169,13 +169,13 @@ impl GeometrySolver {
     ///
     /// # Panics
     ///
-    /// If the solver has no bond, for a bond with a third end (task B.4), for an offset–offset bond (task B.3),
-    /// and for the cases of other tasks in the table.
+    /// If the solver has no bond, for an offset–offset bond (task B.3), for the cases of other tasks in the table,
+    /// and for the cases of other tasks in [`Self::root_from_one_three_ended`] for a bond with a third end.
     pub fn root_from_one(&mut self) -> i32 {
         let b = &mut self.bonds[0];
         b.convert_from_midpoint();
         if b.third.is_some() {
-            not_ported("DCM2_geometry_solver::root_from_one_three_ended", 0x58_bf00, "B.4");
+            return self.root_from_one_three_ended();
         }
         if b.offset_offset {
             not_ported("DCM2_r_offset_offset", 0x76_93d0, "B.3");

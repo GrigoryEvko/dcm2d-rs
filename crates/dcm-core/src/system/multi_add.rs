@@ -7,8 +7,8 @@
 //! bonds on g1 and g2. Each other geometry gets a `DCM2_hx_node` (0x61f070), which is not a bond: the port keeps
 //! these geometries in [`DNode::extra`].
 //!
-//! The solve of these d nodes is not ported. `stop_at_multi_geometry_d_nodes` gives a named panic at the first stage
-//! that reads them.
+//! The solve of these d nodes is not ported. The three types have their own d node vtables: a ported function of the
+//! base class stops for them at each overridden slot (module `derived`).
 
 use dcm_frustum::app::Application;
 use dcm_types::AppPtr;
@@ -18,8 +18,8 @@ use super::nodes::{DNode, GNode};
 use super::{Partition, System};
 use crate::measure::allowed::{allowed_four, allowed_three};
 use crate::model::arena::Id;
+use crate::model::dimension::DimensionData;
 use crate::model::kinds::ConstraintKind;
-use crate::model::list::nodes_of;
 
 impl<F: Application> System<F> {
     /// Add a constraint on three geometries: `DCM2_idim_sys_manager::add_d(ad, g1, g2, g3, false)` (0x68ea70) and
@@ -138,8 +138,7 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For the replay commands 8 and 9 (task K.4), for the types 16, 26, 30, and 31 (tasks B.5 and B.3), and for
-    /// the root number of SYMMETRIC (task B.4).
+    /// For the replay commands 8 and 9 (task K.4), and for the types 16, 26, 30, and 31 (tasks B.5 and B.3).
     fn add_d3_to_partition(
         &mut self,
         p: Id<Partition>,
@@ -173,28 +172,27 @@ impl<F: Application> System<F> {
         self.new_hx_node(d, g3, 0);
         self.just_constructed(d);
         self.update_d_cache(d, true);
-        assert!(
-            kind.0 != 9,
-            "DCM2_symmetric_d_node::set_root_number (0x401a30) comes with task B.4"
-        );
+        if kind == ConstraintKind::SYMMETRIC {
+            self.set_symmetric_root_number(d, 1);
+        }
         for g in [g1, g2] {
             self.add_application_d_node(g, d);
         }
         Some(d)
     }
 
-    /// The partition `add_d` on four geometries (0x465250). O(1) plus the reset and the cache refresh.
+    /// The partition `add_d` on four geometries (0x465250). O(n) in the application d nodes of the four geometries,
+    /// plus the reset and the cache refresh.
     ///
     /// The reset of the partition (`reset(false, false, true, false)`) comes first, also for a null result. A null
     /// `ad`, g3 equal to g4, or g1 equal to g2 gives `None`. Then `dimension_type` and `DCM2_dm_allowed` (0x38bcb0).
     /// The constructor of the d node is `DCM2_equal_dimension_d_node(g1, g2, g3, g4, list, 13, ad, false)` (0x462720):
-    /// the plain d node on g1 and g2, then the internal dimension data of g3 and g4 (+328, `new_dd_from_hps` unless
-    /// the two share an offset tree), then the hx nodes of g3 (+304) and g4 (+360). Then `just_constructed` and
-    /// `update_cache(true)` (0x465220), which also refreshes the internal dimension data.
+    /// the plain d node on g1 and g2, then the internal dimension data of g3 and g4 (+328, [`Self::new_dd_from_hps`],
+    /// because the slice has no offset tree), then the hx nodes of g3 (+304) and g4 (+360). Then the plain
+    /// `just_constructed` (0x412f50) and `update_cache(true)` (0x465220), which also refreshes the internal dimension
+    /// data. At the end, g1, g2, g3, and g4 get the d node in their lists of application d nodes, in this sequence.
     ///
-    /// # Panics
-    ///
-    /// At the internal dimension data of the constructor (0x462720, `new_dd_from_hps`): task B.4.
+    /// The type is always 13: the constructor gets the constant 13, not the answer of `dimension_type`.
     fn add_d4_to_partition(&mut self, p: Id<Partition>, ad: AppPtr, g: [Id<GNode>; 4]) -> Option<Id<DNode>> {
         self.reset(p, true);
         let [g1, g2, g3, g4] = g;
@@ -209,11 +207,70 @@ impl<F: Application> System<F> {
         if !allowed_four(kind, &facts(g1), &facts(g2), &facts(g3), &facts(g4)) {
             return None;
         }
-        let _plain = self.new_d_node(p, ad, g1, g2, ConstraintKind::EQUAL_DISTANCE);
-        panic!(
-            "the internal dimension data of EQUAL_DISTANCE (new_dd_from_hps in 0x462720) comes with task B.4, for \
-             the geometries {g3:?} and {g4:?}"
-        )
+        let d = self.new_d_node(p, ad, g1, g2, ConstraintKind::EQUAL_DISTANCE);
+        let internal = self.new_dd_from_hps(ad, ConstraintKind::EQUAL_DISTANCE, g3, g4);
+        self.d_nodes[d].internal = Some(Box::new(internal));
+        self.new_hx_node(d, g3, 0);
+        self.new_hx_node(d, g4, 1);
+        self.just_constructed(d);
+        self.update_d_cache(d, true);
+        for g in g {
+            self.add_application_d_node(g, d);
+        }
+        Some(d)
+    }
+
+    /// `DCM2_d_node::new_dd_from_hps(ad, null, t, G1, G2, false)` (0x405580) for two different geometries of a type
+    /// that is not 17, 25, or `EQUAL_T`: the help points of `DCM2_encode_help_points` (0x383710), then the plain
+    /// constructor `DCM2_dimension_data` (0x383d00). O(1).
+    ///
+    /// The callbacks are the ones of [`Self::encode_help_points`]: none for two geometries that are not curves.
+    fn new_dd_from_hps(&mut self, ad: AppPtr, kind: ConstraintKind, g1: Id<GNode>, g2: Id<GNode>) -> DimensionData {
+        let code = self.encode_help_points(ad, kind, g1, g2);
+        let kinds = (self.geometry(g1).kind, self.geometry(g2).kind);
+        let mut data = DimensionData::new(kind, !ad.is_null(), 0.0, 0, None, Some(kinds));
+        data.help_points = [code & 1 != 0, code & 2 != 0];
+        data
+    }
+
+    /// `DCM2_dimension_data::update_cache(full)` (dd slot 12, 0x385740) of the internal dimension data (+328) of an
+    /// EQUAL_DISTANCE d node, with g3 and g4 as G1 and G2. O(1).
+    ///
+    /// `set_dimension_properties` does not run on the internal data, thus it has no flag that reads an alignment or
+    /// the rigidity. The type 13 has no curve distance flag and no value. Thus the refresh that is not full changes
+    /// nothing, and the full refresh clears the directed record (0x385520), the dd alignment state (0x3856b0), and the
+    /// half spaces (0x3850e0). The parents of g3 and g4 are different, thus the half spaces use the rules of the type
+    /// 0.
+    ///
+    /// # Panics
+    ///
+    /// If the d node has no g3 or g4, for a help point (the refresh `update_hp_cache`, task G.7), and for a permitted
+    /// half space (the callback `equal_distance_half_space` of the wrapper 0x560f50, task B.4).
+    pub(crate) fn update_internal_data_cache(&mut self, d: Id<DNode>, full: bool) {
+        let [Some(g3), Some(g4)] = self.d_nodes[d].extra else {
+            panic!("the internal dimension data of the d node {d:?} needs g3 and g4");
+        };
+        let help = self.d_nodes[d]
+            .internal
+            .as_ref()
+            .map_or([false; 2], |data| data.help_points);
+        assert!(
+            help == [false, false],
+            "the refresh of a help point (update_hp_cache) comes with task G.7"
+        );
+        if !full {
+            return;
+        }
+        let want = self.half_space_rule(g3, g4, help);
+        assert!(
+            !want.0 && !want.1,
+            "the callback equal_distance_half_space of the wrapper 0x560f50 comes with task B.4"
+        );
+        if let Some(data) = self.d_nodes[d].internal.as_deref_mut() {
+            data.directed = None;
+            data.dd_alignment_state = 0;
+            data.half_spaces = [0, 0];
+        }
     }
 
     /// `DCM2_hx_node::DCM2_hx_node(global, d, g)` (0x61f070): the geometry `g` becomes the third (`slot` 0) or the
@@ -233,25 +290,6 @@ impl<F: Application> System<F> {
         let list = &mut self.g_nodes[g].app_d_nodes;
         if !list.contains(&d) {
             list.push(d);
-        }
-    }
-
-    /// The stop of a stage that reads the d nodes of a partition, if one of them has three or four geometries: the
-    /// stages of the solve of SYMMETRIC, MIDPOINT, and EQUAL_DISTANCE come with task B.4. O(d) in the d nodes.
-    ///
-    /// # Panics
-    ///
-    /// If a d node of the partition `p` has a third geometry. The message gives the stage and its address.
-    pub(crate) fn stop_at_multi_geometry_d_nodes(&self, p: Id<Partition>, stage: &str, address: u32) {
-        let list = self.partitions[p].dimensions;
-        if let Some(d) = nodes_of(&self.d_nodes, &self.d_lists, list)
-            .into_iter()
-            .find(|&d| self.d_nodes[d].extra[0].is_some())
-        {
-            panic!(
-                "{stage} ({address:#x}) of a d node of type {} with three or four geometries comes with task B.4",
-                self.d_nodes[d].kind.0
-            );
         }
     }
 }
@@ -291,20 +329,52 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "pre_process_constraints (0x644050) of a d node of type 14")]
-    fn the_stop_names_the_stage_of_a_midpoint() {
+    #[should_panic(expected = "DCM2_midpoint_d_node::prepare_for_resolve (0x6e4560, slot 89 of the type 14)")]
+    fn the_pre_process_stops_at_the_prepare_for_resolve_of_an_active_midpoint() {
         let mut s = system();
         s.app.shapes.insert(3, Shape::Point([1.0, 1.0]));
         let g: Vec<_> = (1..=3).map(|a| s.add_g(AppPtr::from_addr(a)).unwrap()).collect();
         s.app.dimensions.insert(10, (DType::Midpoint, 0.0));
         let _ = s.add_d3(AppPtr::from_addr(10), g[0], g[1], g[2]);
-        s.stop_at_multi_geometry_d_nodes(s.main, "pre_process_constraints", 0x64_4050);
+        let main = s.main;
+        s.pre_process_constraints(main);
     }
 
     #[test]
-    fn the_stop_does_nothing_with_no_third_geometry() {
-        let s = system();
-        s.stop_at_multi_geometry_d_nodes(s.main, "pre_process_constraints", 0x64_4050);
+    fn the_groups_of_partition_join_the_third_point_of_a_midpoint() {
+        for third_first in [true, false] {
+            let mut s = system();
+            s.app.shapes.insert(3, Shape::Point([1.0, 1.0]));
+            let order: [usize; 3] = if third_first { [3, 1, 2] } else { [1, 2, 3] };
+            let mut g = [None; 3];
+            for a in order {
+                g[a - 1] = s.add_g(AppPtr::from_addr(a));
+            }
+            let g = g.map(|x| x.expect("a g node"));
+            s.app.dimensions.insert(10, (DType::Midpoint, 0.0));
+            let _ = s.add_d3(AppPtr::from_addr(10), g[0], g[1], g[2]);
+            assert!(s.partition());
+            let p = s.partition_of(g[0]);
+            assert!(p != s.main, "the free group gets its own partition");
+            assert!(
+                g.iter().all(|&x| s.partition_of(x) == p),
+                "the hx node joins g3 to the group (third first: {third_first})"
+            );
+        }
+    }
+
+    #[test]
+    #[should_panic(expected = "the midpoint block of partition() (0x6ac5a0) with two fixed points")]
+    fn a_midpoint_of_two_fixed_points_with_a_fixed_line_stops_in_partition() {
+        let mut s = system();
+        s.app.shapes.insert(4, Shape::Point([1.0, 1.0]));
+        let g: Vec<_> = (1..=4).map(|a| s.add_g(AppPtr::from_addr(a)).unwrap()).collect();
+        s.app.dimensions.insert(10, (DType::Midpoint, 0.0));
+        let _ = s.add_d3(AppPtr::from_addr(10), g[0], g[1], g[3]);
+        for &x in &g[..3] {
+            s.fix(x);
+        }
+        s.partition();
     }
 
     #[test]
@@ -341,10 +411,44 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "new_dd_from_hps in 0x462720")]
-    fn an_equal_distance_stops_at_its_internal_dimension_data() {
+    fn an_equal_distance_has_its_internal_dimension_data_and_two_hx_nodes() {
         let mut s = system();
         s.app.shapes.insert(3, Shape::Point([1.0, 1.0]));
+        s.app.shapes.insert(4, Shape::Point([2.0, 1.0]));
+        let g: Vec<_> = (1..=4).map(|a| s.add_g(AppPtr::from_addr(a)).unwrap()).collect();
+        s.app.dimensions.insert(10, (DType::EqualDistance, 0.0));
+        let d = s
+            .add_d4(AppPtr::from_addr(10), g[0], g[1], g[2], g[3])
+            .expect("an equal distance of four points");
+        let node = &s.d_nodes[d];
+        assert_eq!(node.extra, [Some(g[2]), Some(g[3])]);
+        let internal = node.internal.as_deref().expect("the internal dimension data +328");
+        assert_eq!(internal.kind.0, 13);
+        assert!(!internal.has_value(), "the type 13 has no value");
+        assert_eq!(internal.half_spaces, [0, 0]);
+        assert_eq!(node.rows, 1);
+        for &x in &g {
+            assert_eq!(s.g_nodes[x].app_d_nodes, vec![d]);
+        }
+    }
+
+    #[test]
+    fn an_equal_distance_with_a_shared_point_gives_the_d_node_once_to_the_point() {
+        let mut s = system();
+        s.app.shapes.insert(3, Shape::Point([1.0, 1.0]));
+        let g: Vec<_> = (1..=3).map(|a| s.add_g(AppPtr::from_addr(a)).unwrap()).collect();
+        s.app.dimensions.insert(10, (DType::EqualDistance, 0.0));
+        let d = s
+            .add_d4(AppPtr::from_addr(10), g[0], g[1], g[0], g[2])
+            .expect("the pairs (1, 2) and (1, 3)");
+        assert_eq!(s.d_nodes[d].extra, [Some(g[0]), Some(g[2])]);
+        assert_eq!(s.g_nodes[g[0]].app_d_nodes, vec![d]);
+    }
+
+    #[test]
+    #[should_panic(expected = "equal_distance_half_space")]
+    fn an_equal_distance_with_a_line_stops_at_its_half_space_callback() {
+        let mut s = system();
         s.app.shapes.insert(4, Shape::Point([2.0, 1.0]));
         let g: Vec<_> = (1..=4).map(|a| s.add_g(AppPtr::from_addr(a)).unwrap()).collect();
         s.app.dimensions.insert(10, (DType::EqualDistance, 0.0));
@@ -357,14 +461,5 @@ mod tests {
         let g: Vec<_> = (1..=3).map(|a| s.add_g(AppPtr::from_addr(a)).unwrap()).collect();
         s.app.dimensions.insert(10, (DType::Symmetric, 0.0));
         assert_eq!(s.add_d3(AppPtr::from_addr(10), g[0], g[0], g[2]), None);
-    }
-
-    #[test]
-    #[should_panic(expected = "set_root_number (0x401a30)")]
-    fn a_symmetric_d_node_stops_at_its_root_number() {
-        let mut s = system();
-        let g: Vec<_> = (1..=3).map(|a| s.add_g(AppPtr::from_addr(a)).unwrap()).collect();
-        s.app.dimensions.insert(10, (DType::Symmetric, 0.0));
-        let _ = s.add_d3(AppPtr::from_addr(10), g[0], g[1], g[2]);
     }
 }

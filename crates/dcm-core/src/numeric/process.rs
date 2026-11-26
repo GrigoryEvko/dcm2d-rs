@@ -519,14 +519,14 @@ impl<F: Application> System<F> {
     /// `remove_equivalences`, 0xac21a0), `solve_symmetries` (0xab5350), `solve_rigid_distances_with` (0xab5420),
     /// `align_children` (0xaae6e0), and `initialise_rigid_centres` (0xab0710). O(n).
     ///
-    /// In the slice, no two members have the same geometry, no two v records connect the same two records, and no
-    /// record has children. The probe `the_original_process_for_resolve` of `dcm-oracle` measures
-    /// the result: each component has its own record (`ng_comp`), and +60 is 0 in each record.
+    /// In the slice, no record has children, and `remove_children` marks no duplicate
+    /// ([`Self::remove_children`]). The probe `the_original_process_for_resolve` of `dcm-oracle` measures the result:
+    /// each component has its own record (`ng_comp`), and +60 is 0 in each record.
     ///
     /// # Panics
     ///
-    /// For a set record, which `collapse_children` can change, and for two v records with the same two ends, which
-    /// `remove_children` marks as duplicates (`set_duplicate`, the byte +48 of the record). O(m²) in the v records.
+    /// For a set record, which `collapse_children` can change, and where [`Self::remove_children`] panics. O(m²) in
+    /// the v records.
     pub fn process_children(&self, s: &Subdiagram) {
         assert!(
             s.g.iter()
@@ -534,39 +534,8 @@ impl<F: Application> System<F> {
                 .all(|r| self.geometry(r.node).type_bit & SET_TYPE_BITS == 0),
             "remove_children (0xac7520) of a set is not in the slice"
         );
-        // Slot 520 (`actual_d_node`) of an r node gives null, thus the loop of the d nodes skips the r records. The
-        // loop of the r records (slot 536, `actual_r_node`) marks a second r node of one circle record as a duplicate
-        // if the two are `renormalised` (slot 656).
-        let circles: Vec<Id<GNode>> =
-            s.v.iter()
-                .filter_map(|r| match r.node {
-                    VNode::R(x) => Some(self.r_nodes[x].g_node),
-                    VNode::D(_) => None,
-                })
-                .collect();
-        for (i, g) in circles.iter().enumerate() {
-            assert!(
-                !circles[i + 1..].contains(g),
-                "the duplicate r records of remove_children (0xac7520) are not in the slice"
-            );
-        }
-        let pairs: Vec<[Id<GNode>; 2]> =
-            s.v.iter()
-                .filter_map(|r| match r.node {
-                    VNode::D(d) => Some(self.d_ends(d)),
-                    VNode::R(_) => None,
-                })
-                .map(|mut ends| {
-                    ends.sort_unstable();
-                    ends
-                })
-                .collect();
-        for (i, a) in pairs.iter().enumerate() {
-            assert!(
-                !pairs[i + 1..].contains(a),
-                "the duplicate v records of remove_children (0xac7520) are not in the slice"
-            );
-        }
+        self.remove_children(s);
+        self.remove_equivalence_identity_test(s);
         // `solve_rigid_distances_with` (0xab5420): in the diagnostic mode, a distance from a fixed line to a line
         // (with slot 824 and the bit 1 of +232) moves the other line (`DCM2_t_l_l_d` and `update_components`).
         for r in &s.fixed {
@@ -976,17 +945,18 @@ mod tests {
         assert_eq!(s.n_freedoms(p3), 2);
     }
 
-    /// Two d nodes on the line 1 and the line 2 are duplicates in `remove_children`.
+    /// A d node with its two ends on one record is a duplicate in `remove_children`.
     #[test]
-    #[should_panic(expected = "duplicate v records")]
-    fn two_d_nodes_on_one_pair_are_not_in_the_slice() {
-        let (mut s, mut sub, [l1, l2, ..], d) = prepared();
+    #[should_panic(expected = "two ends in one record")]
+    fn a_d_node_on_one_record_is_not_in_the_slice() {
+        let (mut s, mut sub, [_, l2, ..], d) = prepared();
         s.init_numerics(&mut sub);
         s.process_children(&sub);
-        // The coincident 11 (the point 3 and the line 2) moves to the line 1 and the line 2, as the angle 10.
+        // The coincident 11 (the point 3 and the line 2, with the bit 0 of +296) moves to the line 2 at its two ends.
         let [first, second] = s.d_nodes[d[1]].bonds;
-        s.bonds[first].g_node = l1;
+        s.bonds[first].g_node = l2;
         s.bonds[second].g_node = l2;
+        s.d_nodes[d[1]].flags |= 1;
         s.process_children(&sub);
     }
 

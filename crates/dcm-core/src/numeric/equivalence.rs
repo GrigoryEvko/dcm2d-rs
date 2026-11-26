@@ -20,6 +20,7 @@
 use d3u::geom::Vec2;
 use dcm_frustum::app::Application;
 
+use super::children::Record;
 use super::process::angle_component;
 use super::subdiagram::{NumericG, Subdiagram};
 use crate::model::arena::Id;
@@ -41,16 +42,7 @@ const CONCENTRIC_TYPES: u32 = 0x2_100D;
 /// The bond type 1 of `equivalence_path_between`: a concentric bond.
 const CONCENTRIC_BOND: i32 = 1;
 
-/// A record of a subdiagram: the member `i` (the array +56) or the fixed neighbour `j` (the array +88).
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum RecordRef {
-    /// The member with this index
-    Member(usize),
-    /// The fixed neighbour with this index
-    Fixed(usize),
-}
-
-impl RecordRef {
+impl Record {
     /// The record with the index +64 of a record: `i + 1` for the member `i`, and `!j` for the fixed neighbour `j`.
     /// `None` for 0. O(1).
     #[must_use]
@@ -70,10 +62,10 @@ impl Subdiagram {
     ///
     /// If the index is not in its array.
     #[must_use]
-    pub fn record(&self, r: RecordRef) -> &NumericG {
+    pub fn record(&self, r: Record) -> &NumericG {
         match r {
-            RecordRef::Member(i) => &self.g[i],
-            RecordRef::Fixed(j) => &self.fixed[j],
+            Record::Member(i) => &self.g[i],
+            Record::Fixed(j) => &self.fixed[j],
         }
     }
 
@@ -82,26 +74,26 @@ impl Subdiagram {
     /// # Panics
     ///
     /// If the index is not in its array.
-    pub fn record_mut(&mut self, r: RecordRef) -> &mut NumericG {
+    pub fn record_mut(&mut self, r: Record) -> &mut NumericG {
         match r {
-            RecordRef::Member(i) => &mut self.g[i],
-            RecordRef::Fixed(j) => &mut self.fixed[j],
+            Record::Member(i) => &mut self.g[i],
+            Record::Fixed(j) => &mut self.fixed[j],
         }
     }
 
     /// The record of a g node: the g node +296, which `init_numeric_g` (0xab7f00) writes. `None` for a node that is
     /// not a member and not a fixed neighbour. O(n) in the records.
     #[must_use]
-    pub fn record_of(&self, g: Id<GNode>) -> Option<RecordRef> {
+    pub fn record_of(&self, g: Id<GNode>) -> Option<Record> {
         if let Some(i) = self.g.iter().position(|r| r.node == g) {
-            return Some(RecordRef::Member(i));
+            return Some(Record::Member(i));
         }
-        self.fixed.iter().position(|r| r.node == g).map(RecordRef::Fixed)
+        self.fixed.iter().position(|r| r.node == g).map(Record::Fixed)
     }
 
     /// `*ng_comp(r, c) = owner`: the component `c` of the record `r` gets the owner with the index `owner` (+64).
     /// O(1).
-    pub fn set_owner(&mut self, r: RecordRef, c: usize, owner: i32) {
+    pub fn set_owner(&mut self, r: Record, c: usize, owner: i32) {
         let record = self.record_mut(r);
         record.owners[c] = owner;
         record.owned[c] = owner == record.index;
@@ -179,7 +171,7 @@ impl<F: Application> System<F> {
     pub fn sort_equivalences(&mut self, s: &mut Subdiagram) {
         let relative = self.globals.resolutions.relative;
         for j in 0..s.fixed.len() {
-            let (_, value) = self.remove_equivalence_with(s, RecordRef::Fixed(j), 0, true);
+            let (_, value) = self.remove_equivalence_with(s, Record::Fixed(j), 0, true);
             assert!(
                 value.abs() <= relative,
                 "the sort of DCM2_equivalences_sorter (0x493f40) is not in the slice"
@@ -205,13 +197,13 @@ impl<F: Application> System<F> {
             self.remove_fixed_equivalence_with(s, j, j + 1);
         }
         for j in 0..s.fixed.len() {
-            let _ = self.remove_equivalence_with(s, RecordRef::Fixed(j), 0, false);
+            let _ = self.remove_equivalence_with(s, Record::Fixed(j), 0, false);
         }
         if s.g.len() > 1 {
             for i in 0..s.g.len() - 1 {
                 // `g_has_active_dependees` is false in the slice.
                 if self.n_freedoms(s.g[i].node) != 0 {
-                    let _ = self.remove_equivalence_with(s, RecordRef::Member(i), i + 1, false);
+                    let _ = self.remove_equivalence_with(s, Record::Member(i), i + 1, false);
                 }
             }
         }
@@ -262,7 +254,7 @@ impl<F: Application> System<F> {
             "find_dof (0xaa3b90) of the component {c} of the type {} is not in the slice",
             self.geometry(r.node).kind.0
         );
-        let owner = RecordRef::of_index(r.owners[c]).expect("an owner is a record");
+        let owner = Record::of_index(r.owners[c]).expect("an owner is a record");
         let (column, fixed) = (s.record(owner).columns[c], s.record(owner).fixed[c]);
         s.g[i].columns[c] = column;
         s.g[i].fixed[c] = fixed;
@@ -351,7 +343,7 @@ impl<F: Application> System<F> {
     pub fn remove_equivalence_with(
         &mut self,
         s: &mut Subdiagram,
-        a: RecordRef,
+        a: Record,
         start: usize,
         measure: bool,
     ) -> (bool, f64) {
@@ -404,7 +396,7 @@ impl<F: Application> System<F> {
 
     /// LABEL_73 of `remove_equivalence_with` (0xac0da0): the member `i` gets the centre of the record `a`. O(b) in
     /// the bonds of `a`.
-    fn concentric_step(&mut self, s: &mut Subdiagram, a: RecordRef, i: usize) {
+    fn concentric_step(&mut self, s: &mut Subdiagram, a: Record, i: usize) {
         let (a_node, member) = (s.record(a).node, s.g[i].node);
         if !(a_concentric_type(self.geometry(member).kind.0)
             && s.g[i].owned[0]
@@ -430,13 +422,13 @@ impl<F: Application> System<F> {
         self.make_concentric(member, a_node);
         s.modified = true;
         let owners = [s.record(a).owners[0], s.record(a).owners[1]];
-        s.set_owner(RecordRef::Member(i), 0, owners[0]);
-        s.set_owner(RecordRef::Member(i), 1, owners[1]);
+        s.set_owner(Record::Member(i), 0, owners[0]);
+        s.set_owner(Record::Member(i), 1, owners[1]);
         s.g[i].concentric_to = s.record(a).index;
     }
 
     /// LABEL_74 of `remove_equivalence_with` (0xac0da0): two circles with the same equal radius class. O(1).
-    fn equal_radius_step(&self, s: &Subdiagram, a: RecordRef, i: usize) {
+    fn equal_radius_step(&self, s: &Subdiagram, a: Record, i: usize) {
         let (a_node, member) = (s.record(a).node, s.g[i].node);
         let (ta, tm) = (self.geometry(a_node).kind.0, self.geometry(member).kind.0);
         assert!(
@@ -514,11 +506,11 @@ mod tests {
 
     #[test]
     fn a_record_index_gives_the_member_or_the_fixed_neighbour() {
-        assert_eq!(RecordRef::of_index(0), None);
-        assert_eq!(RecordRef::of_index(1), Some(RecordRef::Member(0)));
-        assert_eq!(RecordRef::of_index(3), Some(RecordRef::Member(2)));
-        assert_eq!(RecordRef::of_index(-1), Some(RecordRef::Fixed(0)));
-        assert_eq!(RecordRef::of_index(-2), Some(RecordRef::Fixed(1)));
+        assert_eq!(Record::of_index(0), None);
+        assert_eq!(Record::of_index(1), Some(Record::Member(0)));
+        assert_eq!(Record::of_index(3), Some(Record::Member(2)));
+        assert_eq!(Record::of_index(-1), Some(Record::Fixed(0)));
+        assert_eq!(Record::of_index(-2), Some(Record::Fixed(1)));
     }
 
     #[test]
