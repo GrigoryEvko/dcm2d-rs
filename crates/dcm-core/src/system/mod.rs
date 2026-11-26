@@ -1,0 +1,146 @@
+//! One dimension system: `DCM2_idim_sys_manager`, its globals, its partitions, and its nodes.
+//!
+//! The original links its objects with pointers. The port keeps each kind of object in one [`Arena`] and links
+//! the objects with ids. The order of each node list is the order of the original, because the lists give
+//! the order of the callbacks, of the plan, and of the output.
+//!
+//! The application callbacks get `&F` only. Thus a callback cannot change the system while the system calls
+//! it. The core keeps ids, and not references into an arena, across each callback. The C layer handles a call
+//! of the application into the system during a callback.
+
+pub mod nodes;
+#[cfg(test)]
+pub(crate) mod test_app;
+
+use dcm_frustum::app::Application;
+
+use crate::manager::Resolutions;
+use crate::model::arena::{Arena, Id};
+use crate::model::list::NodeList;
+use crate::model::view::ApplyState;
+use crate::options::Options;
+use nodes::{Bond, DNode, GNode};
+
+/// The values of the manager globals (`DCM2_manager_globals`, 0x5a6ba0) and of the g2 globals that the slice
+/// reads. Each field gives its offset.
+#[derive(Clone, Debug)]
+pub struct Globals {
+    /// The resolutions (+88, +96, +104)
+    pub resolutions: Resolutions,
+    /// The requested pair after a fallback of the resolutions (+112)
+    pub requested: Option<(f64, f64)>,
+    /// The options (the table at +120)
+    pub options: Options,
+    /// The counter of the geometry creation numbers (manager +36)
+    pub geometry_counter: i32,
+    /// The counter of the creation numbers of the d, e, and r nodes (manager +40)
+    pub node_counter: i32,
+    /// The apply-transforms state (g2 globals +0)
+    pub apply_state: ApplyState,
+    /// The cache status (g2 globals +108)
+    pub cache_status: i32,
+}
+
+impl Globals {
+    /// Make the globals of a new system with the two values of the constructor.
+    #[must_use]
+    pub fn new(linear: f64, size: f64) -> Self {
+        Self {
+            resolutions: Resolutions::calculate(linear, size),
+            requested: Resolutions::requested(linear, size),
+            options: Options::new(),
+            geometry_counter: 0,
+            node_counter: 0,
+            apply_state: ApplyState(0),
+            cache_status: 0,
+        }
+    }
+}
+
+/// One partition: `DCM2_idimension_system`. Each field gives its offset.
+#[derive(Debug)]
+pub struct Partition {
+    /// `unknown_list` (+56)
+    pub unknown: Id<NodeList<GNode>>,
+    /// `resolved_list` (+72): the plan
+    pub resolved: Id<NodeList<GNode>>,
+    /// `unresolved_list` (+80)
+    pub unresolved: Id<NodeList<GNode>>,
+    /// `dimension_list` (+104)
+    pub dimensions: Id<NodeList<DNode>>,
+    /// The last command (+2800)
+    pub last_command: i32,
+    /// `e_status` (+2788)
+    pub e_status: i32,
+}
+
+/// One dimension system with the application `F`.
+#[derive(Debug)]
+pub struct System<F> {
+    /// The globals
+    pub globals: Globals,
+    /// The geometry nodes
+    pub g_nodes: Arena<GNode>,
+    /// The dimension nodes
+    pub d_nodes: Arena<DNode>,
+    /// The bonds
+    pub bonds: Arena<Bond>,
+    /// The lists of geometry nodes
+    pub g_lists: Arena<NodeList<GNode>>,
+    /// The lists of dimension nodes
+    pub d_lists: Arena<NodeList<DNode>>,
+    /// The bond lists, one for each geometry node
+    pub bond_lists: Arena<NodeList<Bond>>,
+    /// The partitions
+    pub partitions: Arena<Partition>,
+    /// The main partition (manager +16)
+    pub main: Id<Partition>,
+    /// The application
+    pub app: F,
+}
+
+impl<F: Application> System<F> {
+    /// Make an empty system: `DCM2_idim_sys_manager(ds, app, lin, size)` (0x6a01c0) with the main partition.
+    #[must_use]
+    pub fn new(app: F, linear: f64, size: f64) -> Self {
+        let mut g_lists = Arena::new();
+        let mut d_lists = Arena::new();
+        let mut partitions = Arena::new();
+        let main = partitions.insert(Partition {
+            unknown: g_lists.insert(NodeList::new()),
+            resolved: g_lists.insert(NodeList::new()),
+            unresolved: g_lists.insert(NodeList::new()),
+            dimensions: d_lists.insert(NodeList::new()),
+            last_command: 0,
+            e_status: 0,
+        });
+        Self {
+            globals: Globals::new(linear, size),
+            g_nodes: Arena::new(),
+            d_nodes: Arena::new(),
+            bonds: Arena::new(),
+            g_lists,
+            d_lists,
+            bond_lists: Arena::new(),
+            partitions,
+            main,
+            app,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use test_app::TestApp;
+
+    #[test]
+    fn a_new_system_has_an_empty_main_partition_and_no_callbacks() {
+        let system = System::new(TestApp::default(), 1.0e-8, 1000.0);
+        let main = &system.partitions[system.main];
+        assert!(system.g_lists[main.unknown].is_empty());
+        assert!(system.d_lists[main.dimensions].is_empty());
+        assert_eq!(system.globals.requested, None);
+        assert!(system.app.take_log().is_empty());
+    }
+}

@@ -34,6 +34,19 @@ impl AppPtr {
     pub const fn is_null(self) -> bool {
         self.0 == 0
     }
+
+    /// Make an application pointer from an address. A Rust application can use any unique number, because
+    /// the library does not read the memory at the pointer.
+    #[must_use]
+    pub const fn from_addr(addr: usize) -> Self {
+        Self(addr)
+    }
+
+    /// Return the address of this application pointer.
+    #[must_use]
+    pub const fn addr(self) -> usize {
+        self.0
+    }
 }
 
 #[cfg(test)]

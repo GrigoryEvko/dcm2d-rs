@@ -354,6 +354,15 @@ pub trait Control {
     }
 }
 
+/// All callback groups that the solver core calls. Each type that implements the six traits implements this
+/// trait.
+pub trait Application: GeometryRead + DimensionRead + Resolution + GeometryOutput + StatusOutput + Control {}
+
+impl<T: GeometryRead + DimensionRead + Resolution + GeometryOutput + StatusOutput + Control + ?Sized> Application
+    for T
+{
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
