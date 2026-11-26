@@ -25,11 +25,15 @@
 //! The scenarios have no step that the C++ interface cannot express: [`DcmApi::load_cpp`] gives each function of the
 //! table. If the original is missing, each test stops with no error. Run the tests with
 //! `cargo test -p dcm-oracle --test cpp -- --nocapture`.
+//!
+//! The number of compared entries must not be less than the floor of the scenario variant in `dcm_oracle::floors`
+//! plus the registration entries.
 
 use std::ffi::{CStr, c_int, c_void};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+use dcm_oracle::floors;
 use dcm_oracle::frustum::QUERY_CALLBACKS;
 use dcm_oracle::known::{REGISTRATION_ENTRIES, capi_index, known_difference};
 use dcm_oracle::port::{PortRunner, without_registration};
@@ -340,6 +344,15 @@ fn check(file: &str, queries: bool) {
         scenario.name,
         ours.entries.len()
     );
+    assert_floor(&scenario.name, ours.entries.len(), &stop);
+}
+
+/// Panic if the number of entries compared through the C++ methods of the drop-in library is less than the floor of
+/// the scenario variant: the floor of `dcm_oracle::floors` plus the registration entries.
+fn assert_floor(scenario: &str, count: usize, stop: &str) {
+    if let Err(message) = floors::check(scenario, floors::library_floor(scenario), count, stop) {
+        panic!("{message}");
+    }
 }
 
 /// Make one test for a scenario and one for its variant with the query callbacks, and the list `TESTED` of the

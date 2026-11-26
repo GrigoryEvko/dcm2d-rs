@@ -7,9 +7,12 @@
 //!
 //! An ignored test shows a difference between the port and the original. Its reason gives the entry and the path.
 //! Run these tests with `cargo test -p dcm-oracle --test port -- --ignored --nocapture`.
+//!
+//! The number of compared entries must not be less than the floor of the scenario variant in `dcm_oracle::floors`.
 
 use std::path::{Path, PathBuf};
 
+use dcm_oracle::floors;
 use dcm_oracle::frustum::QUERY_CALLBACKS;
 use dcm_oracle::port::{PortRunner, without_registration};
 use dcm_oracle::{Entry, F64, Log, Scenario, Value, first_difference};
@@ -45,12 +48,37 @@ const CREATION: usize = 2;
 /// The known differences between the port and the original, in one list for this test and `tests/capi.rs`.
 use dcm_oracle::known::KNOWN_DIFFERENCES;
 
-/// Play a scenario on the port, compare the log with the record, and panic with the first difference.
+/// The result of the comparison of one scenario variant.
+struct Compared {
+    /// The name of the scenario variant
+    name: String,
+    /// The number of compared entries: the length of the log of the port
+    count: usize,
+    /// Where the port stopped, in words
+    stop: String,
+}
+
+/// Compare a scenario variant (refer to [`compare`]), and panic if the number of compared entries is less than the
+/// floor of the variant in `dcm_oracle::floors`.
+fn check(file: &str, queries: bool) {
+    let compared = compare(file, queries);
+    if let Err(message) = floors::check(
+        &compared.name,
+        floors::floor(&compared.name),
+        compared.count,
+        &compared.stop,
+    ) {
+        panic!("{message}");
+    }
+}
+
+/// Play a scenario on the port, compare the log with the record, and panic with the first difference. Return the
+/// number of compared entries and the stop.
 ///
 /// The stop can occur in a step: then the log of the port ends with the entries of that step before the stop, and the
 /// comparison includes them. The test also panics if the port does no library call after the creation of the system,
 /// or if the registered callbacks are different.
-fn check(file: &str, queries: bool) {
+fn compare(file: &str, queries: bool) -> Compared {
     let scenario = scenario(file, queries);
     let run = PortRunner.run(&scenario).expect("run the scenario on the port");
     let mut expected = without_registration(&record(&scenario.name));
@@ -88,6 +116,11 @@ fn check(file: &str, queries: bool) {
             "{}: the known difference at entry {index} ({task}) is gone: remove it from dcm_oracle::known",
             scenario.name
         ),
+    }
+    Compared {
+        name: scenario.name,
+        count: run.log.entries.len(),
+        stop,
     }
 }
 
