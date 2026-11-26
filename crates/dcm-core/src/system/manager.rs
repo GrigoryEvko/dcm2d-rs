@@ -79,7 +79,8 @@ impl<F: Application> System<F> {
     }
 
     /// `DCM2_idim_sys_manager::update_cache(stack, call, type 0, mask)` (0x69a3a0): one refresh for each
-    /// partition, in stack order (notes section 97.1). O(n) nodes.
+    /// partition, in stack order (notes section 97.1), with the g2 globals of the partition ([`Self::use_g2`]). O(n)
+    /// nodes.
     ///
     /// # Panics
     ///
@@ -87,16 +88,20 @@ impl<F: Application> System<F> {
     pub fn update_cache(&mut self, stack: &[Id<Partition>], call: ManagerCall, mask: u32) {
         self.assert_serial();
         for &p in stack {
+            self.use_g2(p);
             self.refresh_partition(p, call, mask);
         }
     }
 
-    /// `output_data(stack, false)` (0x69ad10): the output of each partition, in stack order (notes section 75).
+    /// `output_data(stack, false)` (0x69ad10): the output of each partition, in stack order (notes section 75), with
+    /// the g2 globals of the partition ([`Self::use_g2`]). Thus each output reads the apply-transforms state of the
+    /// solve of its partition.
     ///
     /// The geometry positioning object (globals +400) and the rigidity analyser are not set for the slice. The
     /// output is always serial.
     pub fn output_data(&mut self, stack: &[Id<Partition>]) {
         for &p in stack {
+            self.use_g2(p);
             let selector = self.partitions[p].selector;
             self.output_partition(p, selector);
         }
@@ -240,13 +245,14 @@ impl<F: Application> System<F> {
     /// partition used its plan again.
     ///
     /// The undo mode is `DCM_UNDO_TO_PREVIOUS` (1) if `e_status` is not 2, else `DCM_UNDO_TO_INITIAL` (0). The g2
-    /// globals byte +136 becomes 0 before and after [`Self::re_evaluate_compute`], which gets no node list. O(n log n)
-    /// in the nodes, as `re_evaluate_compute`.
+    /// globals of the partition become active ([`Self::use_g2`]), and their byte +136 becomes 0 before and after
+    /// [`Self::re_evaluate_compute`], which gets no node list. O(n log n) in the nodes, as `re_evaluate_compute`.
     ///
     /// # Panics
     ///
-    /// At `resolve_geometries` (the plan comes with the tasks L.3 to L.6), and for the reuse of a plan (task K.4).
+    /// At `resolve_geometries` (the plan comes with the tasks L.3 to L.6).
     pub fn re_evaluate_partition(&mut self, p: Id<Partition>, flag: bool, mode: SolvingMode) -> bool {
+        self.use_g2(p);
         let undo_mode = self.partitions[p].e_status != 2;
         self.globals.prepare_undone = false;
         let reused = self.re_evaluate_compute(p, &[], flag, mode as i32, undo_mode);
@@ -276,6 +282,7 @@ impl<F: Application> System<F> {
     /// At `resolve_geometries`: the plan comes with the tasks L.3 to L.6, and the compute with task S.2. A failed
     /// step calls `clean_up_abort`, which comes with task K.2.
     pub fn evaluate_partition(&mut self, p: Id<Partition>, mode: SolvingMode) {
+        self.use_g2(p);
         if !self.evaluate_prepare(p, mode as i32, &[]) {
             return;
         }
