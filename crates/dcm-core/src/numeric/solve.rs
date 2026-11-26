@@ -429,7 +429,7 @@ impl<F: Application> System<F> {
             "the help-point residual of write_residual (0x719da0) is not in the slice"
         );
         // The minimum residual (`dm_minimum_residual`) is only for the row that is `min_row()` (0x6f2ef0), the head of
-        // the list +336. `make_rows` stops before a row goes into that list, thus no row of the port is `min_row()`.
+        // the list +336 (`Subdiagram::min_rows`). This function reads only the rows of the list +304.
         assert!(
             d.kind.0 != 43 && !(d.data.kind.0 == 7 && d.data.flags & 0x40 != 0),
             "the directed and the fixed-angle residuals of write_residual (0x719da0) are not in the slice"

@@ -19,6 +19,9 @@
 //! the PARALLEL has no row. The loop does 3, 7, and 6 steps, with no degenerate solve, no jiggle, and no halving,
 //! and gives 3. Each iteration calls the abort test of the application one time. The solution x of each solve (13
 //! values) and the merit of each trial agree in bits with the original.
+//!
+//! The path of `c8_polygon` (measured with `gdb`): three calls of `minimise`, with 3, 6, and 6 solves (15 solves, and
+//! n + m = 19 values of x). Each x and each merit of a trial agree in bits with the original.
 
 use d3u::geom::Vec2;
 use dcm_frustum::app::Application;
@@ -602,6 +605,90 @@ mod tests {
     /// The system, the subdiagram, the three g nodes, and the two d nodes of [`dragged_point`].
     type Model = (System<TestApp>, Subdiagram, [Id<GNode>; 3], [Id<DNode>; 2]);
 
+    /// K (13 × 13, in the order of the columns) at the first solve of the first `minimise` of the step 85 of
+    /// `c8_rectangle`: the `rdi` of the call of `solve_general_linear` at 0x6f3e66 (measured with `gdb`).
+    const RECTANGLE_K: &str = concat!(
+        "0000000000000000 0000000000000000 0000000000000000 0000000000000000 0000000000000000 0000000000000000 ",
+        "0000000000000000 0000000000000000 bff0000000000000 bff0000000000000 bcaa79394c9e8a0a bcaa79394c9e8a0a ",
+        "0000000000000000 0000000000000000 0000000000000000 0000000000000000 0000000000000000 0000000000000000 ",
+        "0000000000000000 0000000000000000 0000000000000000 bcaa79394c9e8a0a bcaa79394c9e8a0a 3ff0000000000000 ",
+        "3ff0000000000000 0000000000000000 0000000000000000 0000000000000000 4000000000000000 0000000000000000 ",
+        "0000000000000000 0000000000000000 0000000000000000 0000000000000000 0000000000000000 0000000000000000 ",
+        "0000000000000000 3caa79394c9e8a0a bff0000000000000 0000000000000000 0000000000000000 0000000000000000 ",
+        "4000000000000000 0000000000000000 0000000000000000 0000000000000000 0000000000000000 0000000000000000 ",
+        "0000000000000000 0000000000000000 bff0000000000000 bcaa79394c9e8a0a 0000000000000000 0000000000000000 ",
+        "0000000000000000 0000000000000000 0000000000000000 0000000000000000 0000000000000000 0000000000000000 ",
+        "bff0000000000000 0000000000000000 0000000000000000 0000000000000000 bff0000000000000 0000000000000000 ",
+        "0000000000000000 0000000000000000 0000000000000000 0000000000000000 0000000000000000 0000000000000000 ",
+        "400921fb54442d18 3ff41b2f769cf0e2 3cd4cad1b382eda2 c00921fb54442d18 3cc0a2415c68be1c bff41b2f769cf0dd ",
+        "0000000000000000 0000000000000000 0000000000000000 0000000000000000 0000000000000000 0000000000000000 ",
+        "0000000000000000 bff0000000000000 0000000000000000 0000000000000000 bff0000000000000 0000000000000000 ",
+        "0000000000000000 0000000000000000 0000000000000000 0000000000000000 0000000000000000 0000000000000000 ",
+        "400921fb54442d18 bff0000000000000 0000000000000000 0000000000000000 0000000000000000 0000000000000000 ",
+        "0000000000000000 0000000000000000 bff0000000000000 bcaa79394c9e8a0a 0000000000000000 0000000000000000 ",
+        "bff0000000000000 3ff41b2f769cf0e2 0000000000000000 0000000000000000 0000000000000000 0000000000000000 ",
+        "0000000000000000 0000000000000000 0000000000000000 bff0000000000000 bcaa79394c9e8a0a 0000000000000000 ",
+        "0000000000000000 0000000000000000 3cd4cad1b382eda2 0000000000000000 0000000000000000 0000000000000000 ",
+        "0000000000000000 0000000000000000 0000000000000000 0000000000000000 bcaa79394c9e8a0a 3ff0000000000000 ",
+        "0000000000000000 0000000000000000 0000000000000000 c00921fb54442d18 bff0000000000000 0000000000000000 ",
+        "0000000000000000 0000000000000000 0000000000000000 0000000000000000 0000000000000000 bcaa79394c9e8a0a ",
+        "3ff0000000000000 3caa79394c9e8a0a bff0000000000000 0000000000000000 3cc0a2415c68be1c 0000000000000000 ",
+        "0000000000000000 0000000000000000 0000000000000000 0000000000000000 0000000000000000 0000000000000000 ",
+        "0000000000000000 0000000000000000 bff0000000000000 bcaa79394c9e8a0a bff0000000000000 bff41b2f769cf0dd ",
+        "0000000000000000 0000000000000000 0000000000000000 0000000000000000 0000000000000000 0000000000000000 ",
+        "0000000000000000",
+    );
+
+    /// The right side (`rsi`, its data at +128) of the same solve.
+    const RECTANGLE_RHS: &str = concat!(
+        "0000000000000000 0000000000000000 bf563ff7e5578000 bf6d3540c85cb000 0000000000000000 0000000000000000 ",
+        "0000000000000000 0000000000000000 bc752dc7707ed4d5 0000000000000000 bcd08bc3cfe31646 0000000000000000 ",
+        "bcbbcc15c3a67758",
+    );
+
+    /// The solution x of the same solve, at 0x6f3e6b.
+    const RECTANGLE_X: &str = concat!(
+        "8000000000000000 3f5557d82414adca bf41131350108b07 3f5557d82414adcb 3f31131350107c76 3f2b2cc85a6c06ab ",
+        "3f4557d824149d3f bf4f75a2912008cd 3f63a9859ab40584 bf63a9859ab40584 3f4f75a2912008cd bf4f75a2912008cf ",
+        "bf63a9859ab40584",
+    );
+
+    /// The values of a dump of hexadecimal bits.
+    fn values(bits: &str) -> Vec<f64> {
+        bits.split_whitespace()
+            .map(|x| f64::from_bits(u64::from_str_radix(x, 16).expect("hexadecimal bits")))
+            .collect()
+    }
+
+    /// The bits of values.
+    fn bits(values: &[f64]) -> Vec<u64> {
+        values.iter().map(|x| x.to_bits()).collect()
+    }
+
+    /// The first solve of `c8_rectangle` (n = 7, m = 6): H and J of K, and g and r of the right side, give the measured
+    /// K and right side again, and the solve gives the measured x in bits.
+    #[test]
+    fn the_first_solve_of_the_rectangle_agrees_with_the_original() {
+        let (n, m) = (7, 6);
+        let k = Matrix::from_column_major(n + m, n + m, values(RECTANGLE_K));
+        let rhs = values(RECTANGLE_RHS);
+        let h = Matrix::from_column_major(n, n, (0..n * n).map(|i| k.get(i % n, i / n).expect("in K")).collect());
+        let j = Matrix::from_column_major(
+            m,
+            n,
+            (0..m * n).map(|i| -k.get(n + i % m, i / m).expect("in K")).collect(),
+        );
+        let r: Vec<f64> = rhs[n..].iter().map(|x| -x).collect();
+        assert_eq!(
+            bits(form_l2_lhs(&j, &h, n).as_column_major()),
+            bits(k.as_column_major())
+        );
+        assert_eq!(bits(&form_l2_rhs(&rhs[..n], &r)), bits(&rhs));
+        let mut x = vec![1.0; n + m];
+        assert!(maths_frustum_solve_general_linear(&k, &rhs, &mut x, None, None).solved);
+        assert_eq!(bits(&x), bits(&values(RECTANGLE_X)));
+    }
+
     /// The fixed line 1 (y = 0), the free point 2 at (1, 2), and the fixed point 3 at (3, 3). The DISTANCE 10 of 1.5
     /// joins 2 and 1, and the DISTANCE 11 of 0.0 joins 2 and 3 and is a minimum d node. The subdiagram of the point 2
     /// has the order of `seek_numerical`.
@@ -688,6 +775,21 @@ mod tests {
         s.update_inequalities(&mut sub);
         assert_eq!(sub.m, 1);
         assert!(s.prune_equivalences(&sub).is_empty());
+    }
+
+    /// `prune_equivalences` (0xab2720) collects the d nodes of the types 2, 4, and 5 whose two ends have different
+    /// owners of the component 0, the last candidate first. With the type 4, the two distances become candidates,
+    /// and they join different owner pairs, thus no record is a duplicate.
+    #[test]
+    fn prune_equivalences_collects_the_candidates() {
+        let (mut s, mut sub, _, [d10, d11]) = dragged_point();
+        let main = s.main;
+        let (processed, _) = s.process_for_compute(main, &mut sub, false, false, false);
+        assert!(processed);
+        s.d_nodes[d10].kind = crate::model::kinds::ConstraintKind(4);
+        assert_eq!(s.prune_equivalences(&sub), [d10]);
+        s.d_nodes[d11].kind = crate::model::kinds::ConstraintKind(4);
+        assert_eq!(s.prune_equivalences(&sub), [d11, d10]);
     }
 
     /// Make a numeric point.

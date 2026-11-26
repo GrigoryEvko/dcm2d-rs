@@ -836,6 +836,11 @@ impl<F: Application> System<F> {
             if minimum {
                 // `d_node_row` (0xab1720) returns the row of a minimum d node before `pp_on_l_row`. The row is not in
                 // the list +304, thus `process_for_compute` (0xac8e20, decompiled line 504) does not add it to m.
+                // `process_for_resolve` (0xac7e40, decompiled line 492) adds the rows of each list to m.
+                assert!(
+                    compute,
+                    "the minimum row of process_for_resolve (0xac7e40) is not in the slice"
+                );
                 s.v[j].set_nrows(k);
                 let row = MatrixRow::of_record(j, &s.v[j], s.m);
                 s.min_rows.push(row);
