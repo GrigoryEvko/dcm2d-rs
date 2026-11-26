@@ -11,8 +11,10 @@
 //! on each partition. Thus `clean_up_nodes` (0x640850) erases the internal d nodes of the list +144 of the partition.
 //! Without this step, the delete of the system stops with SIGSEGV in `DCM2_d_node::erase` (0x414e70): `merge_all`
 //! deletes the partition and its list +144, and `erase_all` then reads that deleted list through +8 of an internal d
-//! node. The memory of the deleted list stays intact unless an allocation uses it again, and the allocations of
-//! `init_numerics` cause that.
+//! node. The `reset(false, false, true, false)` of `merge` calls `clean_up_nodes` only if the dword +2788 of the
+//! partition is not 0, and the probe measures 0 there. The memory of the deleted list stays intact unless a new
+//! allocation uses it. After `process_for_resolve`, the delete puts a `DCM2_s_node_list` at that address (measured
+//! with `gdb`). The pointers that `init_numerics` writes (g node +296 and v node +136) are not the cause.
 //!
 //! The port can panic with "safe_delete of a partition with g nodes" in the delete after a probe, as in
 //! `tests/lists.rs`. The run of the port catches the panic, and the test ignores it.
@@ -25,7 +27,7 @@ use std::path::Path;
 use dcm_core::numeric::subdiagram::Subdiagram;
 use dcm_core::system::System;
 use dcm_oracle::internal::Locator;
-use dcm_oracle::lists::{PartitionSteps, original_lists, original_partitions};
+use dcm_oracle::lists::{GeometryState, PartitionSteps, original_geometry_state, original_lists, original_partitions};
 use dcm_oracle::model::app_id;
 use dcm_oracle::port::{PortApp, PortRunner};
 use dcm_oracle::{Runner, Scenario, acquire};
@@ -699,5 +701,168 @@ fn the_original_resolvable() {
                 assert_eq!(accuracies.map(f64::to_bits), [expected.to_bits(); 2], "{file}");
             }
         });
+    }
+}
+
+/// `DCM2_subdiagram_state_cache::DCM2_subdiagram_state_cache(DCM2_subdiagram *, bool)`
+const STATE_CACHE: &str = "_ZN27DCM2_subdiagram_state_cacheC1EP15DCM2_subdiagramb";
+
+/// The size of a `DCM2_subdiagram_state_cache` (the `operator new(0x68)` of the pre-solve constructor).
+const STATE_CACHE_SIZE: usize = 0x68;
+
+/// `DCM2_subdiagram::jiggle_and_restart(double, bool)`
+const JIGGLE_AND_RESTART: &str = "_ZN15DCM2_subdiagram18jiggle_and_restartEdb";
+
+/// `DCM2_subdiagram_pre_solve::DCM2_subdiagram_pre_solve(DCM2_subdiagram *, DCM2_subdiagram_state_cache const &, bool)`
+const PRE_SOLVE: &str = "_ZN25DCM2_subdiagram_pre_solveC1EP15DCM2_subdiagramRK27DCM2_subdiagram_state_cacheb";
+
+/// `DCM2_subdiagram_pre_solve::execute()`
+const PRE_SOLVE_EXECUTE: &str = "_ZN25DCM2_subdiagram_pre_solve7executeEv";
+
+/// `DCM2_subdiagram_pre_solve::restore_from_cache()`
+const PRE_SOLVE_RESTORE: &str = "_ZN25DCM2_subdiagram_pre_solve18restore_from_cacheEv";
+
+/// `DCM2_subdiagram::relax_dimensions()`
+const RELAX_DIMENSIONS: &str = "_ZN15DCM2_subdiagram16relax_dimensionsEv";
+
+/// `DCM2_subdiagram::matrix_rank(DCM2_row_dependence *, double *, int *, bool, DCM2_matrix_rank_strategy)`
+const MATRIX_RANK: &str = "_ZN15DCM2_subdiagram11matrix_rankEP19DCM2_row_dependencePdPib25DCM2_matrix_rank_strategy";
+
+/// The facts of the trial path of the original. The geometry states are those of the members, in the member order.
+#[derive(Debug)]
+#[allow(dead_code, reason = "the probe prints the facts")]
+struct TrialFacts {
+    /// The counter +2368 of the object at +2696 of the system, before and after the add of m
+    counter: [u64; 2],
+    /// The byte 19 ("use best code") of the manager globals
+    best_code: u8,
+    /// The member states after the state cache
+    cached: Vec<GeometryState>,
+    /// The result of `jiggle_and_restart(1.0, false)`
+    jiggle: u8,
+    /// The member states after the jiggle
+    jiggled: Vec<GeometryState>,
+    /// The mode (+40) and the cache pointer (+32, not null) of the pre-solve after its constructor
+    pre_solve: (i32, bool),
+    /// The result of `execute`
+    execute: u8,
+    /// The member states after `execute`
+    solved: Vec<GeometryState>,
+    /// The rank, the count, and the estimate bits of `matrix_rank`
+    rank: (i32, i32, u64),
+    /// The member states after `restore_from_cache`
+    restored: Vec<GeometryState>,
+}
+
+/// Return the geometry states of the members of a subdiagram of the original. O(n).
+///
+/// # Safety
+///
+/// `s` must be a subdiagram of the original after `collect_members`.
+unsafe fn original_member_states(s: *const u8) -> Vec<GeometryState> {
+    // SAFETY: the caller guarantees the subdiagram, thus each member record holds an active g node at +128.
+    unsafe {
+        let n = usize::try_from(read::<i32>(s, 48)).unwrap_or(0);
+        let members: *const u8 = read(s, 56);
+        (0..n)
+            .map(|i| original_geometry_state(read::<*const c_void>(members, 144 * i + 128)).expect("a geometry state"))
+            .collect()
+    }
+}
+
+/// Replay the trial path of `resolvable` (0xaca400) on the original, one call at a time: the state cache, the add of m
+/// to the counter, `jiggle_and_restart(1.0, false)`, the pre-solve with the parameter byte 4, `execute`,
+/// `relax_dimensions`, `matrix_rank`, and `restore_from_cache` if `execute` gives a value that is not 0.
+///
+/// # Safety
+///
+/// `s` must be a subdiagram of the original after `process_for_resolve`.
+unsafe fn original_trial_path(locator: &Locator, s: *mut u8) -> TrialFacts {
+    // SAFETY: the subdiagram is constructed, and the signatures come from the decompiled text. The cache and the
+    // pre-solve are zeroed buffers of their sizes. They stay allocated until the process stops.
+    unsafe {
+        let cache = alloc_zeroed(Layout::from_size_align(STATE_CACHE_SIZE, 16).expect("a layout"));
+        let state_cache: unsafe extern "C" fn(*mut u8, *mut u8, bool) =
+            locator.function(STATE_CACHE).expect("the state cache");
+        state_cache(cache, s, false);
+        let cached = original_member_states(s);
+        let counter_object: *mut u8 = read(read::<*const u8>(s, 32), 2696);
+        let before: u64 = read(counter_object, 2368);
+        let m = u64::try_from(read::<i32>(s, 152)).expect("m is positive");
+        counter_object.add(2368).cast::<u64>().write_unaligned(before + m);
+        let best_code: u8 = read(read::<*const u8>(s, 8), 19);
+        let jiggle_and_restart: unsafe extern "C" fn(*mut u8, f64, bool) -> u8 =
+            locator.function(JIGGLE_AND_RESTART).expect("jiggle_and_restart");
+        let jiggle = jiggle_and_restart(s, 1.0, false);
+        let jiggled = original_member_states(s);
+        let pre_solve = alloc_zeroed(Layout::from_size_align(64, 16).expect("a layout"));
+        let constructor: unsafe extern "C" fn(*mut u8, *mut u8, *mut u8, bool) =
+            locator.function(PRE_SOLVE).expect("the pre-solve");
+        constructor(pre_solve, s, cache, PARAMETERS[4] != 0);
+        let mode = (read::<i32>(pre_solve, 40), !read::<*const u8>(pre_solve, 32).is_null());
+        let execute: unsafe extern "C" fn(*mut u8) -> u8 = locator.function(PRE_SOLVE_EXECUTE).expect("execute");
+        let result = execute(pre_solve);
+        let solved = original_member_states(s);
+        let relax: unsafe extern "C" fn(*mut u8) = locator.function(RELAX_DIMENSIONS).expect("relax_dimensions");
+        relax(s);
+        let matrix_rank: unsafe extern "C" fn(*mut u8, *mut u8, *mut f64, *mut i32, bool, i32) -> i32 =
+            locator.function(MATRIX_RANK).expect("matrix_rank");
+        let mut estimate = f64::NAN;
+        let mut count = -7;
+        let rank = matrix_rank(
+            s,
+            std::ptr::null_mut(),
+            &raw mut estimate,
+            &raw mut count,
+            read::<u8>(s, 144) != 0,
+            i32::from(result),
+        );
+        if result != 0 {
+            let restore: unsafe extern "C" fn(*mut u8) = locator.function(PRE_SOLVE_RESTORE).expect("restore");
+            restore(pre_solve);
+        }
+        TrialFacts {
+            counter: [before, read(counter_object, 2368)],
+            best_code,
+            cached,
+            jiggle,
+            jiggled,
+            pre_solve: mode,
+            execute: result,
+            solved,
+            rank: (rank, count, estimate.to_bits()),
+            restored: original_member_states(s),
+        }
+    }
+}
+
+/// The replay of the trial path on the original gives the estimate of the full `resolvable`. Thus the replay has the
+/// facts of each step of that path.
+#[test]
+fn the_original_trial_path() {
+    for file in SCENARIOS {
+        let Some(facts) = original_probe(file, |locator, s, _| {
+            // SAFETY: the subdiagram is constructed.
+            unsafe {
+                assert_eq!(original_steps_to_process(locator, s), 1);
+                original_trial_path(locator, s)
+            }
+        }) else {
+            return;
+        };
+        let show = |name: &str, states: &[GeometryState]| {
+            for (i, state) in states.iter().enumerate() {
+                eprintln!("{file}: {name} member {i}\n{state}");
+            }
+        };
+        eprintln!(
+            "{file}: counter {:?}, best code {}, jiggle {}, pre-solve {:?}, execute {}, rank {:?}",
+            facts.counter, facts.best_code, facts.jiggle, facts.pre_solve, facts.execute, facts.rank
+        );
+        show("cached", &facts.cached);
+        show("jiggled", &facts.jiggled);
+        show("solved", &facts.solved);
+        show("restored", &facts.restored);
+        assert_eq!(facts.rank.2, ESTIMATE, "{file}: the estimate is different");
     }
 }
