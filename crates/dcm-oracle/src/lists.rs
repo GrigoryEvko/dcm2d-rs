@@ -14,6 +14,7 @@
 use std::ffi::c_void;
 
 use dcm_core::model::arena::Id;
+use dcm_core::model::geometry::GeometryValue;
 use dcm_core::model::list::{NodeList, nodes_of};
 use dcm_core::system::nodes::{DNode, GNode};
 use dcm_core::system::{Partition, System};
@@ -22,6 +23,7 @@ use crate::internal::Locator;
 use crate::loader::{Error, Oracle};
 use crate::model::app_id;
 use crate::port::PortApp;
+use crate::transform::TransformValue;
 
 /// The id that a list gives for a node with no scenario id, for example an internal node of the solver.
 pub const NO_ID: u32 = 0;
@@ -281,6 +283,120 @@ pub fn port_lists(system: &System<PortApp>, p: Id<Partition>) -> PartitionLists 
 #[must_use]
 pub fn port_system_lists(system: &System<PortApp>) -> Vec<PartitionLists> {
     system.partition_list.iter().map(|&p| port_lists(system, p)).collect()
+}
+
+/// The byte offset of the geometry in a g node of the original.
+const G_GEOMETRY: usize = 208;
+/// The byte offset of the first transform slot in a geometry. Slot k is at +56 + 56·k.
+const GEOMETRY_SLOTS: usize = 56;
+/// The byte offset of the pointer to the rigid concatenation in a geometry. A null pointer means no concatenation.
+const GEOMETRY_RIGID: usize = 336;
+
+/// The transform state of the geometry of one g node (notes sections 94.4 and 105.2).
+#[derive(Clone, PartialEq, Debug)]
+pub struct GeometryState {
+    /// The five transform slots (+56 + 56·k)
+    pub slots: [TransformValue; 5],
+    /// The rigid concatenation (+336), if the geometry has one
+    pub rigid: Option<TransformValue>,
+    /// The cached values: the position of a point (+392), the base point and the direction of a line (+424, +440),
+    /// or the centre and the radius of a circle (+424, +440). Other types give no value.
+    pub cached: Vec<f64>,
+}
+
+impl std::fmt::Display for GeometryState {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let bits = |values: &[f64]| {
+            values
+                .iter()
+                .map(|v| format!("{v:?} [{:016x}]", v.to_bits()))
+                .collect::<Vec<_>>()
+                .join(", ")
+        };
+        let transform = |t: &TransformValue| {
+            format!(
+                "{} scale {:?} offsets ({:?}, {:?})",
+                bits(&[t.c, t.s, t.tx, t.ty]),
+                t.scale,
+                t.offset_1,
+                t.offset_2
+            )
+        };
+        writeln!(f, "    cached {}", bits(&self.cached))?;
+        for (k, t) in self.slots.iter().enumerate() {
+            writeln!(f, "    slot {k}: {}", transform(t))?;
+        }
+        match &self.rigid {
+            Some(t) => write!(f, "    rigid: {}", transform(t)),
+            None => write!(f, "    rigid: none"),
+        }
+    }
+}
+
+/// Return the transform state of the geometry of a g node of the original.
+///
+/// # Safety
+///
+/// `g` must be an active g node of the original with a geometry.
+///
+/// # Errors
+///
+/// If a scale object has an unknown kind.
+pub unsafe fn original_geometry_state(g: *const c_void) -> Result<GeometryState, Error> {
+    // SAFETY: the caller guarantees an active g node. Its geometry holds five transforms at +56 + 56·k, a pointer
+    // to the rigid concatenation or null at +336, and its type at +24.
+    unsafe {
+        let geometry = field(g.cast(), G_GEOMETRY);
+        let mut slots = [TransformValue::IDENTITY; 5];
+        for (k, slot) in slots.iter_mut().enumerate() {
+            *slot = TransformValue::read(geometry.add(GEOMETRY_SLOTS * (k + 1)).cast())?;
+        }
+        let rigid = field(geometry, GEOMETRY_RIGID);
+        let rigid = if rigid.is_null() {
+            None
+        } else {
+            Some(TransformValue::read(rigid.cast())?)
+        };
+        let values = |offset: usize, n: usize| -> Vec<f64> {
+            (0..n)
+                .map(|i| geometry.add(offset + 8 * i).cast::<f64>().read())
+                .collect()
+        };
+        let cached = match geometry.add(24).cast::<i32>().read() {
+            0 => values(392, 2),
+            1 => values(424, 4),
+            2 => values(424, 3),
+            _ => Vec::new(),
+        };
+        Ok(GeometryState { slots, rigid, cached })
+    }
+}
+
+/// Return the g node of the port that has the scenario id `id`. O(n) in the g nodes.
+#[must_use]
+pub fn port_g_node(system: &System<PortApp>, id: u32) -> Option<Id<GNode>> {
+    system
+        .g_nodes
+        .iter()
+        .map(|(g, _)| g)
+        .find(|&g| port_g_id(system, g) == id)
+}
+
+/// Return the transform state of the geometry of a g node of the port.
+#[must_use]
+pub fn port_geometry_state(system: &System<PortApp>, g: Id<GNode>) -> GeometryState {
+    let geometry = &system.g_nodes[g].geometry;
+    let cached = match geometry.cached {
+        Some(GeometryValue::Point { position }) => vec![position.x, position.y],
+        Some(GeometryValue::Line { point, direction }) => vec![point.x, point.y, direction.x, direction.y],
+        Some(GeometryValue::Circle { centre, radius }) => vec![centre.x, centre.y, radius],
+        None => Vec::new(),
+    };
+    GeometryState {
+        slots: geometry.slots.slots.each_ref().map(TransformValue::from_core),
+        rigid: geometry.slots.rigid.as_ref().map(TransformValue::from_core),
+        cached,
+    }
 }
 
 /// The mangled names of the steps.

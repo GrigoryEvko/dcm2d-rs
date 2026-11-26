@@ -25,7 +25,10 @@ use std::path::Path;
 
 use dcm_core::model::arena::Id;
 use dcm_core::system::{Partition, System};
-use dcm_oracle::lists::{PartitionLists, PartitionSteps, original_partitions, original_system_lists};
+use dcm_oracle::lists::{
+    GeometryState, PartitionLists, PartitionSteps, original_geometry_state, original_partitions, original_system_lists,
+    port_g_node, port_geometry_state,
+};
 use dcm_oracle::port::{PortApp, PortRunner};
 use dcm_oracle::{Hook, Oracle, Runner, Scenario, acquire};
 
@@ -304,6 +307,40 @@ const CASES: &[Case] = &[
 /// One probe of [`CASES`]: the file, the number of steps, the probe steps, and the first points for the lists and
 /// for the bond lists.
 type Case = (&'static str, usize, &'static [Step], [Option<&'static str>; 2]);
+
+/// Return the transform state of the g node with the scenario id `id` after the first `steps` steps of `file`, on
+/// the original and on the port.
+fn geometry_states(oracle: &Oracle, file: &str, steps: usize, id: u32) -> (GeometryState, GeometryState) {
+    let s = cut(&scenario(file), steps);
+    let (_, original) = Runner::original(oracle)
+        .run_with(&s, |hook| {
+            let g = hook.node(id).expect("the g node of the original");
+            // SAFETY: the system and the node are active during the hook.
+            unsafe { original_geometry_state(g) }.expect("read the geometry of the original")
+        })
+        .expect("run the scenario on the original");
+    let (run, port) = PortRunner
+        .run_with(&s, |system| {
+            let g = port_g_node(system, id).expect("the g node of the port");
+            port_geometry_state(system, g)
+        })
+        .expect("run the scenario on the port");
+    let port = port.unwrap_or_else(|| panic!("the port stopped: {:?}", run.stop));
+    (original, port)
+}
+
+/// The transform state of line 3 of `r5_line_angle_distance` before and after the incremental `re_evaluate` (path
+/// B).
+#[test]
+fn the_slots_of_the_line_around_the_incremental_re_evaluate() {
+    let Some(oracle) = acquire().expect("open the original library") else {
+        return;
+    };
+    for steps in [5, 6, 7] {
+        let (original, port) = geometry_states(&oracle, "r5_line_angle_distance", steps, 3);
+        eprintln!("after {steps} steps: original\n{original}\n  port\n{port}");
+    }
+}
 
 /// The probe of the second solve of each scenario of `LIST_ORDER_AFTER_EVALUATE`, and of the first solve of
 /// `r5b_point_defined`, gives the measured first differences of [`CASES`].
