@@ -7,10 +7,10 @@
 //!
 //! # The measured calls (`gdb`)
 //!
-//! In `c8_angle_lines` (step 47), `process_for_resolve` asks the gate four times. Each time the subdiagram has 1
-//! member, 2 fixed neighbours, and 3 v records. The byte +177 (`diagnostic_mode`) is 1, and the solving mode +2432 is
-//! 0. `scalable_components` gives 0, thus the gate gives 0 and no scale row follows. `c8_over_defined` does not ask
-//! the gate, because `fix_scaling_freedom` gives 1 there.
+//! In `c8_angle_lines`, `process_for_resolve` asks the gate two times in each of the two drags (the steps 47 and 59).
+//! Each time the subdiagram has 1 member, 2 fixed neighbours, and 3 v records. The byte +177 (`diagnostic_mode`) is 1,
+//! and the solving mode +2432 is 0. `scalable_components` gives 0, thus the gate gives 0 and no scale row follows.
+//! `c8_over_defined` does not ask the gate, because `fix_scaling_freedom` gives 1 there.
 
 use dcm_frustum::app::Application;
 
@@ -27,8 +27,8 @@ const SCALABLE_TYPES: u64 = 0x43E_17FD;
 const COINCIDENT: i32 = 6;
 
 /// Stop with a named panic for a path of the original that the port does not have.
-fn not_ported(function: &str, address: u32, task: &str) -> ! {
-    panic!("{function} ({address:#x}) comes with task {task}")
+fn not_in_slice(function: &str, address: u32) -> ! {
+    panic!("{function} ({address:#x}) is not in the slice")
 }
 
 /// The four outputs of `scalable_components` (0xab76c0): two member components, each with its column (`comp`), its
@@ -63,7 +63,17 @@ impl<F: Application> System<F> {
     /// `seek_numerical`).
     #[must_use]
     pub fn subdiagram_partition(&self, s: &Subdiagram) -> Id<Partition> {
-        s.partition.unwrap_or_else(|| self.partition_of(s.seed))
+        if let Some(p) = s.partition {
+            return p;
+        }
+        let list = self.g_nodes[s.seed].links.list_field();
+        match list.and_then(|l| self.owner.get(&l)) {
+            Some(&p) => p,
+            None => not_in_slice(
+                "the dimension system (+32) of a subdiagram with no partition and a seed in a list with no owner",
+                0xab_79e1,
+            ),
+        }
     }
 
     /// `DCM2_idimension_system::solving_mode_localising()` (0x635ca0): the mode +2432 is 0, 4, or 5. O(1).
@@ -86,11 +96,7 @@ impl<F: Application> System<F> {
         if !(4..=6).contains(&kind) {
             return false;
         }
-        not_ported(
-            "g_has_active_dependees of a regenerated parametric",
-            0xab_3690,
-            "N.3 (part o)",
-        )
+        not_in_slice("g_has_active_dependees of a regenerated parametric", 0xab_3690)
     }
 
     /// `DCM2_subdiagram::scalable_components(a, b, g1, g2)` (0xab76c0): two member components that a scale row can
@@ -203,11 +209,7 @@ impl<F: Application> System<F> {
             _ => false,
         };
         if pair {
-            not_ported(
-                "same_comp_pl of a point and a line in scalable_components",
-                0xaa_51b0,
-                "N.3 (part q)",
-            );
+            not_in_slice("same_comp_pl of a point and a line in scalable_components", 0xaa_51b0);
         }
         Component::Take
     }
@@ -248,11 +250,9 @@ impl<F: Application> System<F> {
                 0 => points += 1,
                 1 => lines += 1,
                 _ if self.g_nodes[r.node].equal_size.is_some() => equal_sizes += 1,
-                _ if self.g_nodes[r.node].rigid_star.is_some() => not_ported(
-                    "patt2d_star (slot 112) of a rigid star in scale_row_allowed",
-                    0xab_7ba6,
-                    "B.4",
-                ),
+                _ if self.g_nodes[r.node].rigid_star.is_some() => {
+                    not_in_slice("patt2d_star (slot 112) of a rigid star in scale_row_allowed", 0xab_7ba6)
+                }
                 _ => return true,
             }
         }
@@ -284,20 +284,17 @@ impl<F: Application> System<F> {
         true
     }
 
-    /// The scale row of `process_for_resolve` (0xac8c8b) and `process_for_compute` (0xac8e20, decompiled line 787):
-    /// slot 58 of the seed (`computing_object_type`), `pp_scale_row_allowed` (0xaaf9c0), and the constructor of a
-    /// `DCM2_scale_row` (0x6db3d0) or a `DCM2_pp_scale_row` (0x6db540).
+    /// The scale row after the gate: the path at `address` of `caller`. In `process_for_resolve` (0xac8c8b) it reads
+    /// slot 58 of the seed (`computing_object_type`). In `process_for_compute` (0xac9f37) it reads the byte +367. Then
+    /// `pp_scale_row_allowed` (0xaaf9c0) selects the constructor of a `DCM2_scale_row` (0x6db3d0) or a
+    /// `DCM2_pp_scale_row` (0x6db540).
     ///
     /// # Panics
     ///
     /// Always: no scenario of the oracle makes a scale row, thus the row is not in the port.
-    pub fn make_scale_row(&self, s: &Subdiagram, caller: &str) -> ! {
+    pub fn make_scale_row(&self, s: &Subdiagram, caller: &str, address: u32) -> ! {
         let _ = s;
-        not_ported(
-            &format!("the scale row (DCM2_scale_row, 0x6db3d0) of {caller}"),
-            0xac_8c8b,
-            "N.3 (part q)",
-        )
+        not_in_slice(&format!("the scale row (DCM2_scale_row) of {caller}"), address)
     }
 }
 
@@ -424,7 +421,14 @@ mod tests {
     #[test]
     fn the_scale_row_is_not_in_the_port() {
         let (s, sub) = processed();
-        let row = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| s.make_scale_row(&sub, "the test")));
-        assert!(row.is_err());
+        let row = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            s.make_scale_row(&sub, "process_for_compute", 0xac_9f37)
+        }));
+        let message = row.expect_err("the scale row stops");
+        let message = message.downcast_ref::<String>().expect("a formatted message");
+        assert_eq!(
+            message,
+            "the scale row (DCM2_scale_row) of process_for_compute (0xac9f37) is not in the slice"
+        );
     }
 }

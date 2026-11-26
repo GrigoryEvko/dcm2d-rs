@@ -2,13 +2,17 @@
 //! jiggle of the drag partners and the frozen neighbours of a subdiagram before the trial solve of
 //! `solve_constraints(check, rank, count)` (0x766e70), and the reset after it (task N.3, part q).
 //!
-//! # The measured calls of `c8_over_defined` (`gdb`, step 70)
+//! # The measured calls of `c8_over_defined` (`gdb`)
 //!
-//! The step makes four collections. The first two (2 members, 2 fixed neighbours) jiggle no node. Each of the
-//! other two (1 member, 3 fixed neighbours) jiggles one node: the drag partner of the member, a point with no
-//! application node, the fixed state 0, and the identity class 6. The counter is 1, thus the factor is 0.1.
-//! `solve_equivalences` makes no change in the jiggle and in the destructor. The destructor resets the node
-//! (slot 241) and calls `solve_equivalences` again. The second list of the destructor (slot 312) is empty.
+//! The scenario makes four collections. The two of step 33 (the over-defined `re_evaluate`, with 2 members and 2
+//! fixed neighbours) jiggle no node. Each of the two of step 70 (the drag, with 1 member and 3 fixed neighbours)
+//! jiggles one node: the drag partner of the member, a point with no application node, the fixed state 0, and the
+//! identity class 6. The counter is 1, thus the factor is 0.1. `solve_equivalences` makes no change in the jiggle and
+//! in the destructor. The destructor resets the node (slot 241) and calls `solve_equivalences` again. The second
+//! list of the destructor (slot 312) is empty.
+//!
+//! The bits of the jiggle transform, the identical and the concentric paths of `solve_equivalences`, and the jiggle of
+//! a frozen neighbour are from reading only.
 
 use dcm_frustum::app::Application;
 
@@ -29,8 +33,8 @@ const COUNTER_LIMIT: i32 = 11;
 const CONCENTRIC_TYPES: u32 = 0x2_100D;
 
 /// Stop with a named panic for a path of the original that the port does not have.
-fn not_ported(function: &str, address: u32, task: &str) -> ! {
-    panic!("{function} ({address:#x}) comes with task {task}")
+fn not_in_slice(function: &str, address: u32) -> ! {
+    panic!("{function} ({address:#x}) is not in the slice")
 }
 
 /// The data of a `DCM2_jiggled_collection` that the port keeps: the counter and the jiggled nodes.
@@ -164,18 +168,13 @@ impl<F: Application> System<F> {
                 self.make_concentric(h, g);
             }
             if angle_component(self.geometry(h).kind) >= 0 && self.an_angular_geometry(g) {
-                not_ported(
+                not_in_slice(
                     "the parallel and perpendicular equivalences of solve_equivalences",
                     0x76_08f5,
-                    "N.3 (part q)",
                 );
             }
             if matches!(kind, 2 | 3 | 12) {
-                not_ported(
-                    "the equal radius equivalences of solve_equivalences",
-                    0x76_0858,
-                    "N.3 (part q)",
-                );
+                not_in_slice("the equal radius equivalences of solve_equivalences", 0x76_0858);
             }
         }
     }
@@ -282,6 +281,34 @@ mod tests {
         let view = s.bond_globals().view;
         assert_eq!(s.bond_geometry(p3).value(&view), moved);
         assert_eq!(collection.counter, 3);
+    }
+
+    /// The collection jiggles a frozen fixed neighbour (+140 = 1), and not a fixed neighbour with the fixed state 0.
+    /// The reset gives back the start position.
+    #[test]
+    fn the_collection_jiggles_a_frozen_neighbour() {
+        let (mut s, sub) = processed();
+        let p4 = sub
+            .fixed
+            .iter()
+            .map(|r| r.node)
+            .find(|&g| s.geometry(g).kind.0 == 0)
+            .expect("the fixed point 4");
+        assert_eq!(s.g_nodes[p4].fixed, FixedState::FIXED);
+        assert_eq!(s.jiggled_collection(&sub), JiggledCollection::new());
+        s.g_nodes[p4].fixed = FixedState::FROZEN;
+        let view = s.bond_globals().view;
+        let before = s.bond_geometry(p4).value(&view);
+        let mut collection = s.jiggled_collection(&sub);
+        assert_eq!(
+            (collection.jiggled.as_slice(), collection.counter),
+            ([p4].as_slice(), 2)
+        );
+        let view = s.bond_globals().view;
+        assert_ne!(s.bond_geometry(p4).value(&view), before);
+        s.reset_jiggled_collection(&sub, &mut collection);
+        let view = s.bond_globals().view;
+        assert_eq!(s.bond_geometry(p4).value(&view), before);
     }
 
     /// A jiggled line with a member that has an angle component asks the parallel equivalence, which is not in

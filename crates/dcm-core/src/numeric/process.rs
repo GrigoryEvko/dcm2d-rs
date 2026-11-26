@@ -269,7 +269,7 @@ impl<F: Application> System<F> {
             }
         }
         if !scaling_fixed && self.scale_row_allowed(s) {
-            self.make_scale_row(s, "process_for_resolve (0xac7e40)");
+            self.make_scale_row(s, "process_for_resolve", 0xac_8c8b);
         }
         s.m_156 = s.m;
         s.side = s.m.max(s.n);
@@ -391,7 +391,7 @@ impl<F: Application> System<F> {
             }
         }
         if !scaling_fixed && s.m < s.n && self.scale_row_allowed(s) {
-            self.make_scale_row(s, "process_for_compute (0xac8e20)");
+            self.make_scale_row(s, "process_for_compute", 0xac_9f37);
         }
         s.side = s.m.max(s.n);
         (true, false)
