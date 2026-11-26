@@ -23,7 +23,7 @@ use dcm_frustum::app::Application;
 use dcm_types::enums::HalfSpace;
 
 use super::edit::status_slot;
-use super::nodes::{Bond, GNode};
+use super::nodes::{Bond, DNode, GNode};
 use super::{Partition, System};
 use crate::compute::ComputeArgs;
 use crate::construct::bond::{BondData, BondGlobals, effective_type};
@@ -36,6 +36,7 @@ use crate::model::kinds::{ConstraintKind, GeometryKind};
 use crate::model::list::nodes_of;
 use crate::model::status::TStatus;
 use crate::model::transform::Transform2d;
+use crate::model::view::{ViewModelMode, view_state};
 
 /// The node status `FIXED` (1).
 const FIXED: i32 = 1;
@@ -53,6 +54,9 @@ const PROPAGATION_TYPE_BITS: u32 = 0x000F_047F;
 /// The mask of the positioning types over `type − 15` in `compute_root` (0x8fe870): the types 15
 /// (`DEPENDENCE`), 24 (`SIMPLE_DEPENDENCE`), 46 (`PARAMETER_VALUE`), and 66 (`RESOLVING_DEPENDENCE`) are not in it.
 const POSITIONING_MASK: u64 = 0xFFF7_FFFF_7FFF_FDFE;
+/// The d node types that `DCM2_d_node::set_root_number` (0x4013c0) skips: bit `type − 25` for the types 25 thru 81
+/// (the immediate 0x19D000FBF200001).
+const ROOT_NUMBER_SKIPPED_TYPES: u64 = 0x019D_000F_BF20_0001;
 
 /// Stop for a function that this port does not have yet.
 fn not_ported(function: &str, address: u32, task: &str) -> ! {
@@ -372,6 +376,36 @@ impl<F: Application> System<F> {
         let root = solver.root();
         self.store_bond_roots(h, &solver.bonds[0]);
         root
+    }
+
+    /// Measure the root of a d node: `DCM2_d_node::set_root_number(0)` (slot 60, 0x4013c0). `activate(true)`
+    /// (0x414b30) calls it after it clears the root lock. O(1).
+    ///
+    /// 1. A type 25 thru 81 with a bit in `ROOT_NUMBER_SKIPPED_TYPES` gives no change. A coincident (type 6) gives
+    ///    no change if slot 267 of the two g nodes is true. That slot is `equal_size` (0x277500), which gives 0 for a
+    ///    plain g node. Thus a coincident of the slice continues.
+    /// 2. `DCM2_temp_view_model_mode` with the mode 0 and the reference 0 sets the state 11, because the manager
+    ///    globals byte +28 is 0. Its destructor sets the old state again.
+    /// 3. `DCM2_g_g_root(h1, false, null)` ([`Self::g_g_root`]) on the first bond (d node +120). The root function
+    ///    writes the two roots of the dimension data.
+    /// 4. Slot 279 (`star_node`, 0x269300) gives null for a plain d node. Thus the root 1 of the dimension data goes
+    ///    into the two roots: `set_root(root(1), g2 +138, 0)`.
+    pub fn set_root_number(&mut self, d: Id<DNode>) {
+        let kind = self.d_nodes[d].kind.0;
+        let skipped =
+            u32::try_from(kind - 25).is_ok_and(|bit| bit <= 56 && ROOT_NUMBER_SKIPPED_TYPES & (1 << bit) != 0);
+        if skipped {
+            return;
+        }
+        let old = self.globals.apply_state;
+        self.globals.apply_state = view_state(ViewModelMode(0), old, false, 0);
+        let h1 = self.d_nodes[d].bonds[0];
+        self.g_g_root(h1);
+        let root_writes = self.globals.root_writes;
+        let data = &mut self.d_nodes[d].data;
+        let root = data.root(1);
+        data.set_root(root, root_writes, 0);
+        self.globals.apply_state = old;
     }
 
     /// The root of one bond as a rigid body: `DCM2_rigid_set_g_root(h, b, null, ok)` (0x944840). The solver
