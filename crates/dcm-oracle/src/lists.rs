@@ -886,6 +886,168 @@ impl PartitionSteps {
     }
 }
 
+/// The counts of a `DCM2_resolving_util` of the original after `stack_active` and `count_active` (notes section
+/// 108.2). The names and the order are the names and the order of `dcm_core::system::resolve::ResolvingUtil`.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub struct UtilCounts {
+    /// The count of the bonds of the util stack (+1048)
+    pub bonds: usize,
+    /// c75 (+1068)
+    pub c75: i32,
+    /// c80 (+1072)
+    pub c80: i32,
+    /// c7x (+1076)
+    pub c7x: i32,
+    /// dof (+1080)
+    pub dof: i32,
+    /// pos (+1084)
+    pub pos: i32,
+    /// ang (+1088)
+    pub ang: i32,
+    /// int (+1092)
+    pub int: i32,
+    /// D (+1096)
+    pub d: i32,
+    /// Ac (+1100)
+    pub ac: i32,
+    /// C (+1104)
+    pub c: i32,
+    /// V (+1108)
+    pub v: i32,
+    /// Er (+1112)
+    pub er: i32,
+    /// Dep (+1116)
+    pub dep: i32,
+    /// p1 (+1132)
+    pub p1: i32,
+    /// p2 (+1136)
+    pub p2: i32,
+    /// e2 (+1144)
+    pub e2: i32,
+    /// Ic (+1148)
+    pub ic: i32,
+    /// St (+1152)
+    pub st: i32,
+}
+
+/// The size of a `DCM2_resolving_util` in bytes: the last field is the dword +1156.
+const UTIL_SIZE: usize = 1160;
+
+/// The mangled names of the functions of `DCM2_resolving_util`.
+mod util_names {
+    /// `DCM2_resolving_util::DCM2_resolving_util(DCM2_g_node*)` (0x9226d0)
+    pub const NEW: &str = "_ZN19DCM2_resolving_utilC1EP11DCM2_g_node";
+    /// `DCM2_resolving_util::stack_active(stack<DCM2_h_node*, 128>*)` (0x922ab0)
+    pub const STACK_ACTIVE: &str =
+        "_ZN19DCM2_resolving_util12stack_activeEPN6DCubed4dcm26d3_stl2v12X15stackIP11DCM2_h_nodeLm128EEE";
+    /// `DCM2_resolving_util::count_active()` (0x923070)
+    pub const COUNT_ACTIVE: &str = "_ZN19DCM2_resolving_util12count_activeEv";
+}
+
+/// Typed pointers to the functions of `DCM2_resolving_util` of the original, which step 14 of `resolvable`
+/// (0x90a110) calls first.
+#[derive(Clone, Copy, Debug)]
+pub struct UtilCalls {
+    /// [`util_names::NEW`]: the util, then the g node
+    new: unsafe extern "C" fn(*mut c_void, *mut c_void),
+    /// [`util_names::STACK_ACTIVE`]: the util, then a stack or null
+    stack_active: unsafe extern "C" fn(*mut c_void, *mut c_void) -> i64,
+    /// [`util_names::COUNT_ACTIVE`]
+    count_active: unsafe extern "C" fn(*mut c_void) -> i64,
+}
+
+impl UtilCalls {
+    /// Find the functions in the `.symtab` of the original.
+    ///
+    /// # Errors
+    ///
+    /// If the `.symtab` cannot be read, or if a symbol is missing.
+    pub fn load(oracle: &Oracle) -> Result<Self, Error> {
+        let l = Locator::get(oracle)?;
+        // SAFETY (each field): the signature comes from the decompiled text of the function.
+        unsafe {
+            Ok(Self {
+                new: l.function(util_names::NEW)?,
+                stack_active: l.function(util_names::STACK_ACTIVE)?,
+                count_active: l.function(util_names::COUNT_ACTIVE)?,
+            })
+        }
+    }
+
+    /// Make a util of the g node `g`, then call `stack_active(null)` and `count_active`, as `resolvable` does with
+    /// no bond argument. The result is the counts of the util. O(n) in the active bonds.
+    ///
+    /// The util holds pointers to its own stack buffer (+8), thus it stays in one heap buffer that does not move. The
+    /// stack holds a maximum of 128 bonds without an allocation, thus the buffer needs no destructor.
+    ///
+    /// # Safety
+    ///
+    /// `g` must be an active g node of the original with less than 128 active bonds, in an active run.
+    #[must_use]
+    pub unsafe fn counts(&self, g: *mut c_void) -> UtilCounts {
+        let mut buffer = vec![0_u64; UTIL_SIZE.div_ceil(8)];
+        let util = buffer.as_mut_ptr().cast::<c_void>();
+        // SAFETY: the buffer holds `UTIL_SIZE` bytes with the alignment 8. The caller guarantees the node and the
+        // run. A null stack makes `stack_active` push only to the util (decompiled line 42 of 0x922ab0).
+        unsafe {
+            (self.new)(util, g);
+            (self.stack_active)(util, std::ptr::null_mut());
+            (self.count_active)(util);
+            let base = util.cast::<u8>();
+            let dword = |offset: usize| base.add(offset).cast::<i32>().read();
+            UtilCounts {
+                bonds: base.add(1048).cast::<usize>().read(),
+                c75: dword(1068),
+                c80: dword(1072),
+                c7x: dword(1076),
+                dof: dword(1080),
+                pos: dword(1084),
+                ang: dword(1088),
+                int: dword(1092),
+                d: dword(1096),
+                ac: dword(1100),
+                c: dword(1104),
+                v: dword(1108),
+                er: dword(1112),
+                dep: dword(1116),
+                p1: dword(1132),
+                p2: dword(1136),
+                e2: dword(1144),
+                ic: dword(1148),
+                st: dword(1152),
+            }
+        }
+    }
+}
+
+/// Return the [`UtilCounts`] of the port for the g node `g`: `resolving_util` (the constructor, `stack_active`, and
+/// `count_active` of the original). O(n) in the active bonds.
+#[must_use]
+pub fn port_util_counts(system: &System<PortApp>, g: Id<GNode>) -> UtilCounts {
+    let u = system.resolving_util(g);
+    UtilCounts {
+        bonds: u.bonds.len(),
+        c75: u.c75,
+        c80: u.c80,
+        c7x: u.c7x,
+        dof: u.dof,
+        pos: u.pos,
+        ang: u.ang,
+        int: u.int,
+        d: u.d,
+        ac: u.ac,
+        c: u.c,
+        v: u.v,
+        er: u.er,
+        dep: u.dep,
+        p1: u.p1,
+        p2: u.p2,
+        e2: u.e2,
+        ic: u.ic,
+        st: u.st,
+    }
+}
+
 /// The root fields of a d node and of its dimension data, which `DCM2_dynamic_root_update` (0x439b20) reads and
 /// writes.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]

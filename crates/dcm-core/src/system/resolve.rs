@@ -353,7 +353,9 @@ impl<F: Application> System<F> {
                 (0 | 2 | 12, _) => {
                     let rows = self.d_rows(d);
                     u.d += rows;
-                    if self.would_be_to_circle_centre(h, g) {
+                    // `DCM2_h_node::to_circle_centre(h)` (0x61dce0), not `would_be_to_circle_centre`: decompiled
+                    // line 330 of 0x923070.
+                    if self.to_circle_centre(h) {
                         u.c += rows;
                     }
                 }

@@ -32,8 +32,9 @@ use dcm_core::model::view::ApplyState;
 use dcm_core::system::{Partition, System};
 use dcm_oracle::frustum::observe_callbacks;
 use dcm_oracle::lists::{
-    GeometryCalls, GeometryState, NO_ID, PartitionLists, PartitionSteps, SplitFacts, original_geometry_state,
-    original_partitions, original_system_lists, port_g_node, port_geometry_state,
+    GeometryCalls, GeometryState, NO_ID, PartitionLists, PartitionSteps, SplitFacts, UtilCalls, UtilCounts,
+    original_geometry_state, original_partitions, original_system_lists, port_g_node, port_geometry_state,
+    port_util_counts,
 };
 use dcm_oracle::model::app_id;
 use dcm_oracle::port::{PortApp, PortRunner};
@@ -1051,6 +1052,63 @@ fn node_probe(
     )
 }
 
+/// After `prepare_for_resolve` of the first solve of `file` (the step `solve - 1`), make the `DCM2_resolving_util`
+/// of the g node `id` on the two libraries: the constructor, `stack_active`, and `count_active` (step 14 of
+/// `resolvable`, 0x90a110). The result is the counts of the original, then the counts of the port.
+fn util_probe(oracle: &Oracle, (file, solve, id): (&str, usize, u32)) -> (UtilCounts, UtilCounts) {
+    let functions = PartitionSteps::load(oracle).expect("find the partition steps of the original");
+    let util = UtilCalls::load(oracle).expect("find the util functions of the original");
+    let before = cut(&scenario(file), solve - 1);
+    let (_, original) = Runner::original(oracle)
+        .run_with(&before, |hook| {
+            let ds = hook.ds().cast::<c_void>();
+            let g = std::ptr::with_exposed_provenance_mut(hook.node(id).expect("the g node of the original").addr());
+            // SAFETY: the system, its partitions, and the node are active during the hook.
+            unsafe {
+                functions.partition(ds);
+                for p in stack(&original_partitions(ds)) {
+                    assert!(functions.prepare(p, 6, false));
+                    assert!(functions.prepare_for_resolve(p));
+                }
+                util.counts(g)
+            }
+        })
+        .expect("run the scenario on the original");
+    let (run, port) = PortRunner
+        .run_with(&before, |system| {
+            system.partition();
+            for p in stack(&system.partition_list) {
+                assert!(system.prepare(p, 6, false));
+                assert!(system.prepare_for_resolve(p, &[]));
+            }
+            port_util_counts(system, port_g_node(system, id).expect("the g node of the port"))
+        })
+        .expect("run the scenario on the port");
+    (
+        original,
+        port.unwrap_or_else(|| panic!("the port stopped: {:?}", run.stop)),
+    )
+}
+
+/// The counts of `DCM2_resolving_util` (notes section 108.2) of the circles of `o4_concentric_radius` and
+/// `o4_tangent_circles` agree directly after `prepare_for_resolve`.
+#[test]
+fn the_util_counts_of_the_circles() {
+    let Some(oracle) = acquire().expect("open the original library") else {
+        return;
+    };
+    for probe in [
+        ("o4_concentric_radius", 3, 1),
+        ("o4_concentric_radius", 3, 2),
+        ("o4_tangent_circles", 4, 2),
+        ("o4_tangent_circles", 4, 3),
+    ] {
+        let (original, port) = util_probe(&oracle, probe);
+        eprintln!("{probe:?}\n  original {original:?}\n  port     {port:?}");
+        assert_eq!(original, port, "the util counts of {probe:?}");
+    }
+}
+
 /// Print a node probe of the two libraries.
 fn print_probe(name: &str, (ok, facts, original): &OriginalProbe, (port_ok, port): &(bool, Vec<PartitionLists>)) {
     eprintln!("{name}: original {ok} {facts:?}, port {port_ok}");
@@ -1082,11 +1140,10 @@ fn split_radius_alone_agrees_with_the_original() {
 /// empty bond list. The circle 2 stays in the unknown list with the bonds [10, 13] and the counts [1, 2]. The system
 /// dimension list is empty.
 ///
-/// The port gives the code 2 (the label TWO of the tree of `resolvable`), thus it splits. Then `DCM2_roots::calculate`
-/// of the circle 2 fails, the result is `false`, and the split child stays in the unknown list with [CONCENTRIC, 10].
-/// The difference is in `resolvable` (0x90a110) before the split, not in `split_radius`.
+/// The counts of the util agree (`the_util_counts_of_the_circles`): C is 2, thus the label TWO of the tree of
+/// `resolvable` goes to POINT and WITHIN. There the port stops at `check_set_resolvable` (0x900300, task B.5).
 #[test]
-#[ignore = "resolvable of the circle 2 gives 2 in the port and 6 in the original (task G.7)"]
+#[ignore = "the port stops at check_set_resolvable of the circle 2 (task B.5)"]
 fn the_resolve_of_the_concentric_circle() {
     let Some(oracle) = acquire().expect("open the original library") else {
         return;
