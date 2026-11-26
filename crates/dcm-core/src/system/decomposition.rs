@@ -372,8 +372,8 @@ impl<F: Application> System<F> {
                 let mut search = Search::new(kind, false);
                 self.search_walk(g, &mut search, &mut marked);
                 let perform = match kind {
-                    SearchKind::Scalable => search.progress(),
-                    SearchKind::Affine => search.affine_candidate(),
+                    SearchKind::Scalable => self.search_progress(&search),
+                    SearchKind::Affine => search.affine_candidate() && self.affine_possible(&search),
                 };
                 if perform {
                     not_in_slice(
@@ -428,8 +428,8 @@ impl<F: Application> System<F> {
                 search.invalid.clone_from(&invalid);
                 self.search_walk(g, &mut search, &mut marked);
                 let found = match kind {
-                    SearchKind::Scalable => search.progress(),
-                    SearchKind::Affine => search.affine_candidate(),
+                    SearchKind::Scalable => self.search_progress(&search),
+                    SearchKind::Affine => search.affine_candidate() && self.affine_possible(&search),
                 };
                 if found {
                     not_in_slice("a success of DCM2_scale_or_affine", 0x95_a4d0, "N.3");
@@ -713,6 +713,51 @@ impl<F: Application> System<F> {
         search.affine_counts[1] = n + 1;
     }
 
+    /// `DCM2_scalable_search::progress()` (0x9594c0) with the first two tests of `DCM2_d_node::scalable` (0x4083c0)
+    /// on the one counted d node (+96): a d node that is scale invariant (slot 108) or of the type 43 is not
+    /// scalable, thus the result is `false`. Each other case goes to [`Search::progress`]. O(1).
+    ///
+    /// Measured in `c8_rectangle` (step 85): the scalable search from a split child of a two-point marker counts only
+    /// the renormalised d node of the type 43.
+    ///
+    /// # Panics
+    ///
+    /// Where [`Search::progress`] panics.
+    fn search_progress(&self, search: &Search) -> bool {
+        let one_d = search.valid && !search.count && search.d_count == 1 && search.r_count == 0;
+        if let Some(d) = search.last_d.filter(|_| one_d)
+            && (self.d_scale_invariant(d) || self.d_nodes[d].kind.0 == TYPE_43)
+        {
+            return false;
+        }
+        search.progress()
+    }
+
+    /// `DCM2_affine_search::possible(a1)` (0x959530) after [`Search::affine_candidate`]: the result is not -1. The
+    /// walk over the recorded d nodes (+88, the count +128) gives -1 at a d node that `DCM2_d_node::scalable`
+    /// (0x4083c0) refuses in its first two tests: a d node that is scale invariant or of the type 43. O(1).
+    ///
+    /// Measured in `c8_rectangle` (step 85): the affine search from a split child records two renormalised d nodes
+    /// of the type 43 (the counts 2, 1, and 0), and `possible` gives -1.
+    ///
+    /// # Panics
+    ///
+    /// If the first recorded d node passes the two tests, or if no d node is recorded (the identity class test, slot
+    /// 249, and the rest of `possible`, task N.3).
+    fn affine_possible(&self, search: &Search) -> bool {
+        let count = usize::try_from(search.affine_counts[0]).unwrap_or(0);
+        if let Some(&d) = search.affine_records.iter().take(count).flatten().next()
+            && (self.d_scale_invariant(d) || self.d_nodes[d].kind.0 == TYPE_43)
+        {
+            return false;
+        }
+        not_in_slice(
+            "DCM2_affine_search::possible with a scalable first record",
+            0x95_9530,
+            "N.3",
+        )
+    }
+
     /// `DCM2_d_node::affine_invariant()` (0x4083b0): the types 4 and 6. O(1).
     #[must_use]
     pub fn affine_invariant(&self, d: Id<DNode>) -> bool {
@@ -738,7 +783,8 @@ impl<F: Application> System<F> {
     /// A DISTANCE with no help point and the circle root 0 at +244 goes to `DCM2_dm_distance` (0x395570), which
     /// measures with `DCM2_m_1d`. The port does not have `DCM2_m_1d`: it uses [`dm_measured_value`] of the two ends in
     /// the present view. For two points this is the length of the difference, and for a point and a line it is the
-    /// absolute distance. The search reads only `L > |v|`.
+    /// absolute distance. The search reads only `L > |v|`. A renormalised d node of the type 43 between two points
+    /// measures as a DISTANCE ([`Self::measured_kind`]).
     ///
     /// # Panics
     ///
@@ -747,9 +793,10 @@ impl<F: Application> System<F> {
     /// ends that are not points or lines (task N.3).
     fn d_hit_measured_value(&self, d: Id<DNode>) -> Option<f64> {
         let node = &self.d_nodes[d];
+        let kind = self.measured_kind(d);
         assert!(
             node.flags & 4 == 0
-                && node.kind == ConstraintKind::DISTANCE
+                && kind == ConstraintKind::DISTANCE
                 && node.data.help_points == [false, false]
                 && node.circle_roots[1] == 0,
             "the measured value (0x409f90) of the d node type {} in DCM2_scalable_search::d_hit comes with task N.3",
@@ -757,7 +804,7 @@ impl<F: Application> System<F> {
         );
         let [h1, h2] = node.bonds;
         let ends = [self.bonds[h1].g_node, self.bonds[h2].g_node].map(|g| self.view_value(g));
-        let v = dm_measured_value(node.kind, &ends[0], &ends[1], self.globals.resolutions.angular)?;
+        let v = dm_measured_value(kind, &ends[0], &ends[1], self.globals.resolutions.angular)?;
         let linear = self.globals.resolutions.linear;
         assert!(
             !(v.abs() >= 0.5 * linear && v.abs() <= 2.0 * linear),
@@ -1009,6 +1056,28 @@ mod tests {
         assert!(affine.affine_candidate());
         affine.valid = false;
         assert!(!affine.affine_candidate());
+    }
+
+    #[test]
+    fn one_counted_d_node_of_the_type_43_gives_no_progress() {
+        let (mut s, _) = angle_lines(&[2, 1, 3, 4]);
+        let distance = d_ids(&s, &[12])[0];
+        let mut search = Search::new(SearchKind::Scalable, false);
+        (search.d_count, search.last_d) = (1, Some(distance));
+        // A DISTANCE is scalable or not after the identity class test, which comes with task N.3.
+        let stop =
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| s.search_progress(&search))).expect_err("a panic");
+        assert!(stop.downcast_ref::<String>().is_some_and(|t| t.contains("0x9594c0")));
+        let mut affine = Search::new(SearchKind::Affine, false);
+        (affine.affine_counts, affine.affine_records) = ([2, 1, 0], [Some(distance), Some(distance), None]);
+        assert!(affine.affine_candidate());
+        let stop =
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| s.affine_possible(&affine))).expect_err("a panic");
+        assert!(stop.downcast_ref::<String>().is_some_and(|t| t.contains("0x959530")));
+        // The type 43 is not scalable: the progress is false, and `possible` gives -1.
+        s.d_nodes[distance].kind.0 = super::TYPE_43;
+        assert!(!s.search_progress(&search));
+        assert!(!s.affine_possible(&affine));
     }
 
     #[test]

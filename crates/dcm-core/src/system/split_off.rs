@@ -899,6 +899,30 @@ impl<F: Application> System<F> {
         not_ported("verify_double_bond of a double bond", 0x9b_1570)
     }
 
+    /// The type that `DCM2_d_node::measured_value` (slot 92, 0x409f90) measures for the d node `d`: DISTANCE for a
+    /// renormalised d node of the type 43, else the type of `d`. O(1).
+    ///
+    /// A renormalised d node has no own slot 92. Its type 43 is not 0 or 38, thus slot 92 calls `DCM2_dm_distance`
+    /// (0x395570) with the circle root +244, as a DISTANCE does. Measured in `c8_rectangle` (step 85): the value of a
+    /// type 43 between two points is the value of the DISTANCE between the same points (2.0017828312112855).
+    ///
+    /// # Panics
+    ///
+    /// For a renormalised d node of the type 43 with an end that is not a point (the circles of a translation bond,
+    /// task B.5).
+    #[must_use]
+    pub fn measured_kind(&self, d: Id<DNode>) -> ConstraintKind {
+        let kind = self.d_nodes[d].kind;
+        if kind.0 != TRANSLATION_BOND || !self.split_nodes.renormalised.contains_key(&d) {
+            return kind;
+        }
+        let (a, b) = self.split_d_ends(d);
+        if self.geometry(a).kind != GeometryKind::POINT || self.geometry(b).kind != GeometryKind::POINT {
+            not_ported("the measured value of a type 43 between circles", 0x40_9f90);
+        }
+        ConstraintKind::DISTANCE
+    }
+
     /// The two ends of the d node `d`: the g nodes of its first and second bond. O(1).
     fn split_d_ends(&self, d: Id<DNode>) -> (Id<GNode>, Id<GNode>) {
         let [h1, h2] = self.d_nodes[d].bonds;
@@ -1278,6 +1302,39 @@ mod tests {
         // has no line, thus the test of the fixed sets permits the split.
         assert_eq!(s.fixed_node_in_set(p[1], None), None);
         assert!(s.split_fixed_sets_permit(&split, 0, p[0], p[3]));
+    }
+
+    /// The square after `split_off_components` of the object `kind`: the split, its marker, and the flags.
+    fn split_square(s: &mut System<TestApp>, p: [Id<GNode>; 4], kind: SplitKind) -> (Split, Id<GNode>) {
+        let main = s.main;
+        let mut split = square_split(s, p, kind);
+        split.partition = Some(main);
+        let g_new = s.g_lists.insert(NodeList::new());
+        s.owner.insert(g_new, main);
+        split.g_new = Some(g_new);
+        s.split_off_components(&mut split, &mut SplitFlags::default());
+        let &marker = split.markers.last().expect("a marker");
+        (split, marker)
+    }
+
+    #[test]
+    fn the_translation_bond_of_two_points_measures_as_a_distance() {
+        let (mut s, p) = square();
+        let (_, marker) = split_square(&mut s, p, SplitKind::WithoutAngles);
+        let m = s.split_nodes.markers[&marker];
+        let r1 = s.split_nodes.renormalised[&m.split].partner;
+        assert_eq!(s.d_nodes[m.split].kind.0, super::TRANSLATION_BOND);
+        assert_eq!(m.kind, 1);
+        for d in [m.split, r1] {
+            assert_eq!(s.measured_kind(d), crate::model::kinds::ConstraintKind::DISTANCE);
+        }
+        // A d node of the model keeps its type, and a type 43 between a point and a line stops the port.
+        let h = bond_of(&s, p[1], 10);
+        let d = s.bonds[h].d_node;
+        assert_eq!(s.measured_kind(d), s.d_nodes[d].kind);
+        s.geometry_mut(m.a).kind = GeometryKind::LINE;
+        let stop = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| s.measured_kind(m.split)));
+        assert!(stop.is_err());
     }
 
     #[test]
