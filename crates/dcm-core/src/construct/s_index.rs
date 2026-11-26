@@ -1,0 +1,619 @@
+//! The s index of the geometry solver: `DCM2_geometry_solver::s_index` (0x58ddb0), `s_index_from_two`
+//! (0x58b650), `DCM2_singular_index` (0x96d5d0), and `DCM2_singular_vector` (0x96d0c0) (notes section 34.6).
+//!
+//! The s index of two bonds is the absolute cross product of their two singular vectors. A singular vector is a unit
+//! vector normal to the positions that one bond lets the geometry have. Thus the value is the sine of the angle
+//! between the two curves of positions.
+//!
+//! The paths that the slice does not reach stop with the task that ports them: the parametric curves and the
+//! ellipses (task B.3), the stars and the three-ended bonds (task B.4), the circles that the solver moves and the
+//! circle partners of two COINCIDENT bonds (task G.7), the correct s indices of the localised modes (task K.5), and
+//! the solvers of one and three bonds (task L.6).
+
+use d3u::geom::Vec2;
+
+use super::bond::BondData;
+use super::dispatch::GeometrySolver;
+use crate::branch;
+use crate::model::kinds::{ConstraintKind, GeometryKind};
+use crate::resolve::s_index::{SIndex, SIndexCase};
+
+/// Panic for an s index function that this port does not have yet.
+fn not_ported(function: &str, address: u32, task: &str) -> ! {
+    panic!("{function} ({address:#x}) comes with task {task}")
+}
+
+/// An s index with a value and a case.
+const fn index(value: f64, case: i32) -> SIndex {
+    SIndex {
+        value,
+        case: SIndexCase(case),
+    }
+}
+
+/// `LABEL_15` of `DCM2_singular_index`: the case 3 with the value 0.0.
+const ZERO_VALUE: SIndex = index(0.0, 3);
+/// `LABEL_17` of `DCM2_singular_index`: the case 0 with the value −1.0.
+const NOT_RESOLVABLE: SIndex = index(-1.0, 0);
+/// `LABEL_32` of `DCM2_singular_index`: the case 4 with the value 2.0.
+const LARGE: SIndex = index(2.0, 4);
+
+/// The type COINCIDENT (6).
+const COINCIDENT: i32 = 6;
+/// The type TANGENT (7).
+const TANGENT: i32 = 7;
+
+/// Return `true` if two vectors are parallel: `DCM2_vec_2d::parallel(mg, b)` (0xb7fe90), `A > |a × b|`.
+fn parallel(a: Vec2, angular: f64, b: Vec2) -> bool {
+    angular > a.cross(b).abs()
+}
+
+/// The case of a value (`LABEL_54` of `DCM2_singular_index`): `comisd v, 1.5` with `setnbe` gives the case 4 for a
+/// value more than 1.5, else the case 3. A NaN gives the case 3.
+fn value_case(value: f64) -> SIndex {
+    index(value, if value > 1.5 { 4 } else { 3 })
+}
+
+/// The singular vector of a bond: `DCM2_singular_vector(DCM2_bond_data *b)` (0x96d0c0). The result is a unit
+/// vector, or (0, 0).
+///
+/// The cases of the alias of the geometry that moves (+144):
+///
+/// | Alias | Partner | Result |
+/// |---|---|---|
+/// | 1 (a line) | all | `(d.y, −d.x)`, with d the direction of the line (`gm_direction`) |
+/// | 0 (a point or a circle) | a line | `(d.y, −d.x)`, with d the direction of the partner (`gm_direction_f`) |
+/// | 0 | a point or a circle | `gm_value − gm_value_f`, divided by its length. If L > the length, (0, 0) |
+/// | 0 | the aliases 2 and more than 6 | (0, 0) |
+/// | other than 0, 1, and 3 | all | (0, 0) |
+///
+/// The two directions are not normalised again. The division is `D3U_vec2::operator/=` (0xb5f150), which divides
+/// each coordinate. The test of L is `comisd L, len` with `ja`, thus a NaN length gives the division.
+///
+/// # Panics
+///
+/// For the alias 3 (a parametric curve, task B.3), for a parametric partner of a point (task B.3), and for a
+/// parametric partner of a line with the correct s indices (task B.3).
+#[must_use]
+pub fn singular_vector(b: &BondData) -> Vec2 {
+    match b.moving_alias.0 {
+        1 => {
+            let d = b.gm_direction();
+            let normal = Vec2::new(d.y, -d.x);
+            let curve = b.gm_alias_f() == GeometryKind::ELLIPSE;
+            if curve && b.globals.correct_s_indices && b.effective_type() == ConstraintKind::DISTANCE {
+                not_ported(
+                    "the parametric partner of a line in DCM2_singular_vector",
+                    0x96_d0c0,
+                    "B.3",
+                );
+            }
+            normal
+        }
+        3 => not_ported("DCM2_singular_vector of a parametric curve", 0x96_d0c0, "B.3"),
+        0 => {
+            let r = match b.gm_alias_f().0 {
+                1 => {
+                    let d = b.gm_direction_f();
+                    return Vec2::new(d.y, -d.x);
+                }
+                0 => b.gm_value() - b.gm_value_f(),
+                3..=6 => not_ported(
+                    "the parametric partner of a point in DCM2_singular_vector",
+                    0x96_d0c0,
+                    "B.3",
+                ),
+                _ => return Vec2::ZERO,
+            };
+            let length = r.length();
+            if b.globals.linear > length {
+                Vec2::ZERO
+            } else {
+                Vec2::new(r.x / length, r.y / length)
+            }
+        }
+        _ => Vec2::ZERO,
+    }
+}
+
+/// The s index of two bonds of one geometry: `DCM2_singular_index(DCM2_bond_data *a1, DCM2_bond_data *a2)`
+/// (0x96d5d0).
+///
+/// The function selects a path from the alias of the geometry that moves in `a1` (+144). L is the linear resolution
+/// of `a1`.
+///
+/// | Alias | Result |
+/// |---|---|
+/// | 0 (a point or a circle) | `point_index`: the absolute cross product of the two singular vectors |
+/// | 1 (a line) | `line_index`: the case 0, the case 4, or the case of the projection of two point partners |
+/// | 3 (a parametric curve) | the case 3 with 0.0 without the correct s indices |
+/// | 16 (a linear pattern) | the case 0 with −1.0 |
+/// | other | the case 3 with 0.0 |
+///
+/// # Panics
+///
+/// For a parametric curve with the correct s indices, and for a parametric partner of a line or of a point (task
+/// B.3).
+#[must_use]
+pub fn singular_index(a1: &BondData, a2: &BondData) -> SIndex {
+    // `cmp edx, 3` with `jz` and `ja`: the compare is unsigned, thus a negative alias gives the case 3 with 0.0.
+    match a1.moving_alias.0 {
+        0 => point_index(a1, a2),
+        1 => line_index(a1, a2),
+        3 if a1.globals.correct_s_indices => not_ported("DCM2_singular_index of a parametric curve", 0x96_d5d0, "B.3"),
+        16 => NOT_RESOLVABLE,
+        _ => ZERO_VALUE,
+    }
+}
+
+/// The path of a point or a circle in `DCM2_singular_index` (0x96d740 thru 0x96da50).
+///
+/// The value v is `|s1 × s2|`, with s1 and s2 the singular vectors of the two bonds. The result is the case 4 with
+/// 2.0 if a support relationship of the two bonds exists for these configurations:
+///
+/// - Two points (+140 is 0) with two COINCIDENT bonds: a TANGENT relationship, if the partners are a circle and a
+///   line, or a circle and a point with a circle or a line.
+/// - Two circles (the type bits 0x404 of the two geometries that move): a COINCIDENT relationship, for a TANGENT
+///   bond to a circle or a line and a COINCIDENT bond to a point, in each order.
+///
+/// Else the result is the case of v (`LABEL_54`). [`BondData::support_relationship`] gives `false` in the slice.
+fn point_index(a1: &BondData, a2: &BondData) -> SIndex {
+    let (alias_1, alias_2) = (a1.gm_alias_f().0, a2.gm_alias_f().0);
+    let (circle_1, circle_2) = (a1.f_a_circle(), a2.f_a_circle());
+    let (line_1, line_2) = (alias_1 == 1, alias_2 == 1);
+    let s1 = singular_vector(a1);
+    let s2 = singular_vector(a2);
+    let v = s1.cross(s2).abs();
+    let (k1, k2) = (a1.kind.0, a2.kind.0);
+    let points = a1.moving_kind.0 == 0 && a2.moving_kind.0 == 0;
+    let related = if points && k1 == COINCIDENT && k2 == COINCIDENT {
+        ((circle_2 && line_1) || ((circle_2 || line_2) && circle_1))
+            && a1.support_relationship(a2, ConstraintKind(TANGENT))
+    } else if !a1.moving_has_radius() || !a2.moving_has_radius() {
+        false
+    } else if k1 == TANGENT {
+        k2 == COINCIDENT
+            && (circle_1 || line_1)
+            && a2.gm_type_f() == GeometryKind::POINT
+            && a1.support_relationship(a2, ConstraintKind(COINCIDENT))
+    } else {
+        k2 == TANGENT
+            && k1 == COINCIDENT
+            && (circle_2 || line_2)
+            && a1.gm_type_f() == GeometryKind::POINT
+            && a1.support_relationship(a2, ConstraintKind(COINCIDENT))
+    };
+    if related { LARGE } else { value_case(v) }
+}
+
+/// The path of a line in `DCM2_singular_index` (0x96d670 thru 0x96d6f9, and the labels that follow).
+///
+/// With p1 and p2 the aliases of the two partners:
+///
+/// 1. Two point partners (p1 = p2 = 0): [`line_to_two_points`].
+/// 2. p1 = 1 (a line partner): the case 0 with −1.0 if `a1` has the effective type 0 and `a2` is not an angle.
+/// 3. p2 = 1, and p1 = 1 or a point partner of `a1` that is not the only point partner: the case 0 with −1.0 if
+///    `a2` has the effective type 0 and `a1` is not an angle. Else the case 4 with 2.0 for p1 = 1.
+/// 4. `LABEL_10`: the case 3 with 0.0 if a bond with the effective type 0 has a singular vector shorter than L, or if
+///    a partner has the alias 10. Else the case 4 with 2.0.
+///
+/// # Panics
+///
+/// For a parametric partner (the alias 3, task B.3).
+fn line_index(a1: &BondData, a2: &BondData) -> SIndex {
+    let (p1, p2) = (a1.gm_alias_f().0, a2.gm_alias_f().0);
+    if p1 == 3 || p2 == 3 {
+        not_ported(
+            "the parametric partners of a line in DCM2_singular_index (DCM2_dim_end::dm_get_parameter)",
+            0x96_d5d0,
+            "B.3",
+        );
+    }
+    if p1 == 0 && p2 == 0 {
+        return line_to_two_points(a1, a2);
+    }
+    let distance = |b: &BondData| b.effective_type() == ConstraintKind::DISTANCE;
+    // `LABEL_45` and `LABEL_7` go to `LABEL_46` for p1 = 1, to `LABEL_10` for p2 = 0, else to `LABEL_9`.
+    let mut at_9 = p1 != 1 && p2 != 0;
+    if p1 == 1 {
+        // `LABEL_46` and `LABEL_47`.
+        if distance(a1) && !a2.angle() {
+            return NOT_RESOLVABLE;
+        }
+        at_9 = true;
+    }
+    if at_9 && p2 == 1 {
+        // `LABEL_9`.
+        if distance(a2) && !a1.angle() {
+            return NOT_RESOLVABLE;
+        }
+        if p1 == 1 {
+            return LARGE;
+        }
+    }
+    // `LABEL_10`: `comisd L, len` with `ja`.
+    let linear = a1.globals.linear;
+    if distance(a1) && linear > singular_vector(a1).length() {
+        return ZERO_VALUE;
+    }
+    if distance(a2) && linear > singular_vector(a2).length() {
+        return ZERO_VALUE;
+    }
+    if p1 == 10 || p2 == 10 { ZERO_VALUE } else { LARGE }
+}
+
+/// A line with two point partners in `DCM2_singular_index` (`LABEL_83` and `LABEL_72`, 0x96dcc8 and 0x96dbd8).
+///
+/// With d the direction of the line and w the vector from the partner of `a2` to the partner of `a1`:
+///
+/// 1. If L > |w| (`comisd L, |w|` with `jbe`, thus a NaN continues): the case 5 with 0.0 for two COINCIDENT bonds of
+///    one geometry, else the case 2 with 0.0. The original compares the pointers at +0. This port compares the
+///    values.
+/// 2. w becomes w / |w|. For two point partners (the type 0), a DISTANCE bond and a COINCIDENT bond give the case 3
+///    with 0.0 when the value of the DISTANCE bond is more than |w| − L (`comisd` with `ja`).
+/// 3. A TANGENT bond and a COINCIDENT bond to a point need a support relationship for the case 4 with 2.0. In the
+///    slice the relationship does not exist.
+/// 4. Else the result is the case of `|w · d|`.
+fn line_to_two_points(a1: &BondData, a2: &BondData) -> SIndex {
+    let linear = a1.globals.linear;
+    // The original reads `gm_value(a1)` first and does not use it.
+    let d = a1.gm_direction();
+    let w = a1.gm_value_f() - a2.gm_value_f();
+    let length = w.length();
+    let (k1, k2) = (a1.kind.0, a2.kind.0);
+    if !branch::jbe(linear, length) {
+        let same = k1 == COINCIDENT && k2 == COINCIDENT && a1.moving == a2.moving;
+        return index(0.0, if same { 5 } else { 2 });
+    }
+    let w = Vec2::new(w.x / length, w.y / length);
+    let circle_2 = a2.f_a_circle();
+    let point = GeometryKind::POINT;
+    // The labels of the original after the division (0x96d9e0).
+    #[derive(Clone, Copy)]
+    enum Label {
+        L51,
+        L52,
+        L53,
+        L112,
+    }
+    let mut label = if a1.gm_type_f() != point || a2.gm_type_f() != point {
+        Label::L51
+    } else if k1 == 0 {
+        if k2 != COINCIDENT {
+            Label::L52
+        } else if a1.value > length - linear {
+            return ZERO_VALUE;
+        } else {
+            Label::L53
+        }
+    } else if k1 == COINCIDENT && k2 == 0 {
+        if a2.value > length - linear {
+            return ZERO_VALUE;
+        }
+        Label::L53
+    } else {
+        Label::L51
+    };
+    loop {
+        label = match label {
+            Label::L51 if k1 == TANGENT => {
+                if k2 != COINCIDENT || !a1.f_a_circle() {
+                    Label::L53
+                } else if a2.gm_type_f() == point {
+                    Label::L112
+                } else {
+                    Label::L52
+                }
+            }
+            Label::L51 => Label::L52,
+            Label::L52 => {
+                if k2 == TANGENT && k1 == COINCIDENT && circle_2 && a1.gm_type_f() == point {
+                    Label::L112
+                } else {
+                    Label::L53
+                }
+            }
+            Label::L112 => {
+                if a1.support_relationship(a2, ConstraintKind(COINCIDENT)) {
+                    return LARGE;
+                }
+                Label::L53
+            }
+            Label::L53 => return value_case(w.dot(d).abs()),
+        };
+    }
+}
+
+impl GeometrySolver {
+    /// The s index of the solver: `DCM2_geometry_solver::s_index(bool view)` (0x58ddb0).
+    ///
+    /// A solver with no bond gives `define_from_single_double(2.0)`: the case 4 with 2.0. Else the code makes a
+    /// `DCM2_temp_view_model_mode` with the mode 6. It changes the state only if `view` and the manager globals
+    /// byte +27 are set. `jiggle_dragged_geometries` (0x436eb0) writes 1 to that byte, and `initialise_nodes`
+    /// (0x640540) and `reset_for_compute` (0x638420) write 0. The slice has no drag, thus the byte is 0, and the
+    /// bonds keep the state of their load.
+    ///
+    /// | Count | Result |
+    /// |---|---|
+    /// | 1 | `s_index_from_one(0)` |
+    /// | 2 | [`Self::s_index_from_two`] |
+    /// | 3 | `s_index_from_three` |
+    /// | other | the case 2 with 0.0 |
+    ///
+    /// # Panics
+    ///
+    /// For one and three bonds (task L.6), and for the panics of [`Self::s_index_from_two`].
+    pub fn s_index(&mut self, view: bool) -> SIndex {
+        let _ = view;
+        if self.bonds.is_empty() {
+            let mut s = SIndex::new(SIndexCase::LARGE);
+            s.define_from_single_double(2.0);
+            return s;
+        }
+        match self.bonds.len() {
+            1 => not_ported("DCM2_geometry_solver::s_index_from_one", 0x58_aab0, "L.6"),
+            2 => self.s_index_from_two(),
+            3 => not_ported("DCM2_geometry_solver::s_index_from_three", 0x58_dcd0, "L.6"),
+            _ => index(0.0, 2),
+        }
+    }
+
+    /// The s index of two bonds: `DCM2_geometry_solver::s_index_from_two()` (0x58b650).
+    ///
+    /// The steps of the original, with b0 and b1 the two bonds:
+    ///
+    /// 1. An ellipse that moves (+140 = 3): the case 2 with 0.0 if the two bonds agree in the angle test and in the
+    ///    test "to the centre or CONCENTRIC" (+129 or the type 2). Else the case 4.
+    /// 2. A minimum bond (+128): the case 4.
+    /// 3. +1656 clear and a circle geometry (+1672): `s_index_from_two_non_rigid`.
+    /// 4. `convert_from_midpoint` on the two bonds, then the classes. The class 13 gives the case 0. The class 12
+    ///    gives `s_index_from_one`.
+    /// 5. A bond with a third end (+48) uses the star functions. Option 17501 only selects between them.
+    /// 6. The start value v is the case 2 with 0.0. If +1688 is set, b0 is a point, and the two bonds are
+    ///    COINCIDENT, a circle partner and a line partner need the test of `DCM2_gm_distance_to_point`.
+    /// 7. Two line partners of a point with an ANGLE support relationship give the case 2 when the angle is near 0.
+    ///    Else v becomes [`singular_index`] (`LABEL_64`).
+    /// 8. `LABEL_15`: the row `13·class(b0) + class(b1)` gives the result. The rows 0 and 4 give the case 0 for a
+    ///    line with a line partner. The row 0 gives the case 3 with 1.0 for a singular v of a line, if the two
+    ///    directions are not parallel. The other rows of the slice give v.
+    ///
+    /// # Panics
+    ///
+    /// For the paths of other tasks: the variable circle (G.7), the class 12 (L.6), the third ends (B.4), the
+    /// circle and line partners of two COINCIDENT bonds (G.7), and the rows of the stars (B.4).
+    pub fn s_index_from_two(&mut self) -> SIndex {
+        let (b0, b1) = (&self.bonds[0], &self.bonds[1]);
+        if b0.moving_kind == GeometryKind::ELLIPSE {
+            let concentric = ConstraintKind::CONCENTRIC;
+            let c0 = b0.to_centre || b0.kind == concentric;
+            let c1 = b1.to_centre || b1.kind == concentric;
+            return if b0.angle() == b1.angle() && c0 == c1 {
+                index(0.0, 2)
+            } else {
+                SIndex::new(SIndexCase::LARGE)
+            };
+        }
+        if b0.minimum || b1.minimum {
+            return SIndex::new(SIndexCase::LARGE);
+        }
+        if !self.apply {
+            match self.geometry_kind() {
+                None => panic!("s_index_from_two with +1656 clear reads the type of a null geometry"),
+                Some(GeometryKind::CIRCLE) => {
+                    not_ported("DCM2_geometry_solver::s_index_from_two_non_rigid", 0x58_b4b0, "G.7")
+                }
+                Some(_) => {}
+            }
+        }
+        self.bonds[0].convert_from_midpoint();
+        self.bonds[1].convert_from_midpoint();
+        let (b0, b1) = (&self.bonds[0], &self.bonds[1]);
+        let (c0, c1) = (b0.classify_type(), b1.classify_type());
+        if c0 == 13 || c1 == 13 {
+            return SIndex::new(SIndexCase::NOT_RESOLVABLE);
+        }
+        if c0 == 12 || c1 == 12 {
+            not_ported("DCM2_geometry_solver::s_index_from_one", 0x58_aab0, "L.6");
+        }
+        if b0.third.is_some() || b1.third.is_some() {
+            not_ported(
+                "one_star_bond_plus_s_index and s_index_from_one_star_bond_plus_one",
+                0x58_b1e0,
+                "B.4",
+            );
+        }
+        let point = b0.moving_kind == GeometryKind::POINT;
+        if self.same_identity_class && point && b0.kind.0 == COINCIDENT && b1.kind.0 == COINCIDENT {
+            let line = GeometryKind::LINE;
+            if (b0.f_a_circle() && b1.gm_type_f() == line) || (b1.f_a_circle() && b0.gm_type_f() == line) {
+                not_ported(
+                    "the circle and line partners of s_index_from_two (DCM2_gm_distance_to_point)",
+                    0x58_bd5c,
+                    "G.7",
+                );
+            }
+        }
+        // `LABEL_70`: [`BondData::support_relationship`] gives `false` in the slice, thus the code goes to
+        // `LABEL_64`.
+        if point
+            && b0.gm_type_f() == GeometryKind::LINE
+            && b1.gm_type_f() == GeometryKind::LINE
+            && b0.support_relationship(b1, ConstraintKind::ANGLE)
+        {
+            not_ported("DCM2_map_into_range of an ANGLE support relationship", 0x58_bbac, "K.5");
+        }
+        let v = singular_index(b0, b1);
+        self.s_index_row(c0, c1, v)
+    }
+
+    /// `LABEL_15` of `s_index_from_two` (0x58b792): the row `13·c0 + c1` of the two classes. v is the value of
+    /// [`singular_index`].
+    ///
+    /// | Row | (c0, c1) | Result |
+    /// |---|---|---|
+    /// | 0 | (0, 0) | the case 0 if a bond moves a line with a line partner. Else, if v is singular (A > v) and the geometry is a line, the case 3 with 1.0 for two directions that are not parallel. Else v |
+    /// | 4 | (0, 4) | the case 0 if b0 moves a line with a line partner. Else v |
+    /// | 19, 79 | (1, 6), (6, 1) | the case 0 with the value of v if the angle bond is an angle. Else `DCM2_s_1np_1a` |
+    /// | 58, 70, 82, 84, 112 | the stars and the patterns | `DCM2_s_1np_1c`, `DCM2_gm_rigid_body_freedoms`, `DCM2_s_t_2np`, `DCM2_s_o_2np`, `DCM2_s_rt_2ert` |
+    /// | other | | v |
+    ///
+    /// The test of a point in the row 0 needs a COINCIDENT support relationship, which does not exist in the slice.
+    ///
+    /// # Panics
+    ///
+    /// For the rows of the stars and the patterns (task B.4).
+    fn s_index_row(&self, c0: i32, c1: i32, v: SIndex) -> SIndex {
+        let (b0, b1) = (&self.bonds[0], &self.bonds[1]);
+        let line = GeometryKind::LINE;
+        let line_line = |b: &BondData| b.moving_kind == line && b.gm_type_f() == line;
+        let (linear, angular) = (b0.globals.linear, b0.globals.angular);
+        // `lea` at 0x58b792: 13·c0 + c1, then signed compares with 84 and 57.
+        match c1.wrapping_add(c0.wrapping_mul(13)) {
+            0 => {
+                if line_line(b0) || line_line(b1) {
+                    return SIndex::new(SIndexCase::NOT_RESOLVABLE);
+                }
+                let singular = v.singular(angular, false);
+                // `comisd |w|, L` with `jbe` at 0x58bd13: |w| > L continues, a NaN does not.
+                let point = singular
+                    && b0.moving_kind == GeometryKind::POINT
+                    && (b0.gm_value() - b1.gm_value()).length() > linear
+                    && b0.gm_type_f() == b1.gm_type_f()
+                    && b0.support_relationship(b1, ConstraintKind::COINCIDENT);
+                let lines =
+                    singular && b0.moving_kind == line && !parallel(b0.gm_direction(), angular, b1.gm_direction());
+                if point || lines {
+                    let mut s = SIndex::new(SIndexCase::NOT_RESOLVABLE);
+                    s.define_from_single_double(1.0);
+                    return s;
+                }
+                v
+            }
+            4 => {
+                if line_line(b0) {
+                    SIndex::new(SIndexCase::NOT_RESOLVABLE)
+                } else {
+                    v
+                }
+            }
+            19 if b1.angle() => index(v.value, 0),
+            79 if b0.angle() => index(v.value, 0),
+            19 | 79 => not_ported("DCM2_s_1np_1a", 0x7b_78c0, "B.4"),
+            58 | 82 => not_ported("DCM2_s_1np_1c", 0x7b_7700, "B.4"),
+            70 => not_ported("DCM2_gm_rigid_body_freedoms in s_index_from_two", 0x5b_f2d0, "B.4"),
+            84 => not_ported("DCM2_s_t_2np and DCM2_s_o_2np", 0x7b_6220, "B.4"),
+            112 => not_ported("DCM2_s_rt_2ert", 0x94_9480, "B.4"),
+            _ => v,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::construct::bond::tests::{data, globals, line, point};
+    use crate::construct::geometry::BondGeometry;
+
+    fn bond(moving: BondGeometry, fixed: BondGeometry, kind: ConstraintKind, v: f64) -> BondData {
+        BondData::new(Some(moving), Some(fixed), Some(data(kind, v)), true, v, None, globals())
+    }
+
+    #[test]
+    fn the_singular_vector_of_a_point_is_the_unit_direction_from_its_partner() {
+        let b = bond(point(3.0, 4.0), point(0.0, 0.0), ConstraintKind::DISTANCE, 5.0);
+        assert_eq!(singular_vector(&b), Vec2::new(3.0 / 5.0, 4.0 / 5.0));
+        // L > the length: the zero vector, not (1, 0).
+        let b = bond(point(1.0e-9, 0.0), point(0.0, 0.0), ConstraintKind::DISTANCE, 5.0);
+        assert_eq!(singular_vector(&b), Vec2::ZERO);
+        // A line partner: the normal of the direction of the partner.
+        let b = bond(
+            point(1.0, 1.0),
+            line((0.0, 0.0), (0.0, 1.0)),
+            ConstraintKind::DISTANCE,
+            1.0,
+        );
+        assert_eq!(singular_vector(&b), Vec2::new(1.0, -0.0));
+        // A line that moves: the normal of its own direction.
+        let b = bond(
+            line((0.0, 0.0), (1.0, 0.0)),
+            point(0.0, 2.0),
+            ConstraintKind::DISTANCE,
+            1.0,
+        );
+        assert_eq!(singular_vector(&b), Vec2::new(0.0, -1.0));
+    }
+
+    #[test]
+    fn a_point_with_two_distances_gives_the_sine_of_the_angle() {
+        let p = point(1.5, 0.2);
+        let a = bond(p, point(0.0, 0.0), ConstraintKind::DISTANCE, 2.0);
+        let b = bond(p, point(3.2, 0.5), ConstraintKind::DISTANCE, 2.0);
+        let s = singular_index(&a, &b);
+        assert_eq!(s.case, SIndexCase::VALUE);
+        assert!((s.value - 0.042_108_213_082_245_69).abs() < 1.0e-15);
+        // The order of the two bonds does not change the bits.
+        assert_eq!(singular_index(&b, &a).value.to_bits(), s.value.to_bits());
+        let mut solver = GeometrySolver::from_two(a, b);
+        assert!(solver.apply && solver.translate_only);
+        assert_eq!(solver.s_index(true), s);
+    }
+
+    #[test]
+    fn a_point_on_two_parallel_lines_gives_a_singular_index() {
+        let p = point(0.0, 0.0);
+        let a = bond(p, line((0.0, 0.0), (1.0, 0.0)), ConstraintKind::COINCIDENT, 0.0);
+        let b = bond(p, line((0.0, 1.0), (1.0, 0.0)), ConstraintKind::DISTANCE, 1.0);
+        let s = GeometrySolver::from_two(a, b).s_index_from_two();
+        assert_eq!(s, index(0.0, 3));
+    }
+
+    #[test]
+    fn a_line_with_two_point_partners() {
+        let l = line((0.0, 0.0), (1.0, 0.0));
+        let a = bond(l, point(0.0, 1.0), ConstraintKind::DISTANCE, 1.0);
+        let b = bond(l, point(3.0, 5.0), ConstraintKind::DISTANCE, 5.0);
+        // w = (−3, −4) / 5, d = (1, 0): |w · d| = 0.6.
+        assert_eq!(singular_index(&a, &b), index(0.6, 3));
+        // The two partners at one position: the case 2.
+        let c = bond(l, point(0.0, 1.0), ConstraintKind::DISTANCE, 1.0);
+        assert_eq!(singular_index(&a, &c), index(0.0, 2));
+        // A DISTANCE more than |w| − L with a COINCIDENT bond: the case 3 with 0.0.
+        let d = bond(l, point(3.0, 5.0), ConstraintKind::COINCIDENT, 0.0);
+        let far = bond(l, point(0.0, 1.0), ConstraintKind::DISTANCE, 6.0);
+        assert_eq!(singular_index(&far, &d), ZERO_VALUE);
+        // Two line partners: the solver gives the case 0 in the row 0.
+        let e = bond(l, line((0.0, 1.0), (1.0, 0.0)), ConstraintKind::DISTANCE, 1.0);
+        let s = GeometrySolver::from_two(a, e).s_index_from_two();
+        assert_eq!(s.case, SIndexCase::NOT_RESOLVABLE);
+    }
+
+    #[test]
+    fn a_line_with_an_angle_and_a_distance_gives_the_case_4() {
+        let l = line((0.0, 0.0), (1.0, 0.0));
+        let angle = bond(l, line((0.0, 1.0), (0.0, 1.0)), ConstraintKind::ANGLE, 0.5);
+        let distance = bond(l, point(0.0, 2.0), ConstraintKind::DISTANCE, 1.0);
+        assert_eq!(singular_index(&angle, &distance), LARGE);
+        assert_eq!(singular_index(&distance, &angle), LARGE);
+        // A distance to a line partner and no angle: the case 0.
+        let parallel = bond(l, line((0.0, 1.0), (1.0, 0.0)), ConstraintKind::DISTANCE, 1.0);
+        assert_eq!(singular_index(&parallel, &distance), NOT_RESOLVABLE);
+    }
+
+    #[test]
+    fn a_minimum_bond_and_no_bond_give_the_case_4() {
+        let p = point(0.0, 0.0);
+        let mut a = bond(p, point(1.0, 0.0), ConstraintKind::DISTANCE, 1.0);
+        let b = bond(p, point(0.0, 1.0), ConstraintKind::DISTANCE, 1.0);
+        a.minimum = true;
+        assert_eq!(GeometrySolver::from_two(a, b).s_index(true), LARGE);
+        assert_eq!(GeometrySolver::new(Vec::new()).s_index(true), LARGE);
+    }
+
+    #[test]
+    fn two_angles_clear_the_translation_byte() {
+        let l = line((0.0, 0.0), (1.0, 0.0));
+        let a = bond(l, line((0.0, 1.0), (0.0, 1.0)), ConstraintKind::ANGLE, 0.5);
+        let b = bond(l, line((2.0, 1.0), (1.0, 1.0)), ConstraintKind::ANGLE, 0.5);
+        assert!(!GeometrySolver::from_two(a, b).translate_only);
+    }
+}
