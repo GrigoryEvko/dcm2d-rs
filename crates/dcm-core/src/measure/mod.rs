@@ -5,7 +5,9 @@
 //! roots, and gives a decision or a number.
 //!
 //! - [`allowed`]: the permitted geometries of each constraint type, and the number of equations
-//! - [`roots`]: the circle roots, the line roots, and their half spaces.
+//! - [`roots`]: the circle roots, the line roots, and their half spaces
+//! - [`residual`]: the targets, the measures, and the residuals of the constraint rows.
 
 pub mod allowed;
+pub mod residual;
 pub mod roots;
