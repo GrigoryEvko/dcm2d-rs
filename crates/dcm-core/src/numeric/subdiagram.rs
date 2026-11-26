@@ -13,10 +13,12 @@ use dcm_frustum::app::Application;
 
 use super::scales::{DerivativeScales, SubdiagramSize, subdiagram_size};
 use crate::model::arena::Id;
+use crate::model::geometry::GeometryValue;
 use crate::model::kinds::GeometryKind;
 use crate::model::list::nodes_of;
 use crate::system::System;
 use crate::system::nodes::{Bond, DNode, GNode};
+use crate::system::partition::measures::lines_intersect;
 use crate::system::prepare::Box2;
 
 /// The type bits that `estimate_size` (0xac2a30) tests: a member or a fixed neighbour with none of them sets +192.
@@ -468,8 +470,8 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For "use best code" (the modes 4 and 5), a fixed circle in the diagnostic mode, the steps 3, and the panics of
-    /// `box_geometry_except_lines`: a set and a parametric geometry.
+    /// For "use best code" (the modes 4 and 5), a fixed circle in the diagnostic mode, step 3 with +192 clear, and the
+    /// panics of `box_geometry_except_lines`: a set and a parametric geometry.
     pub fn estimate_size(&self, s: &mut Subdiagram) {
         assert!(
             !self.globals.use_best_code,
@@ -502,32 +504,65 @@ impl<F: Application> System<F> {
             s.flag_192,
             "the box of the records with slot 310 (estimate_size, 0xac2a30) comes with task N.3"
         );
-        assert!(
-            boxed > 1,
-            "the box of the lines and their intersections (estimate_size, 0xac2a30) comes with task N.3"
-        );
+        if boxed <= 1 {
+            self.box_lines_and_intersections(s, &mut bbox);
+        }
         let r = &self.globals.resolutions;
         let size = subdiagram_size(r, self.globals.linear_accuracy, bbox);
         s.scales = DerivativeScales::of_size(size.size);
         s.size = Some(size);
     }
 
+    /// Step 3 of [`Self::estimate_size`] (0xac2a30, decompiled lines 84 thru 172) with +192 set and one boxed geometry
+    /// or less. O(n) in the records.
+    ///
+    /// 1. Each line of the members, then each line of the fixed neighbours, goes into the box (`DCM2_gm_box`, the base
+    ///    point of slot 51).
+    /// 2. The records in the sequence fixed[n − 1], …, fixed[0], member[0], …, member[m − 1] make pairs of neighbours.
+    ///    For each pair of two lines, the intersection (`DCM2_lines_intersect`) goes into the box.
+    ///
+    /// The port has `DCM2_lines_intersect` as [`lines_intersect`] (an interpretation of the original).
+    fn box_lines_and_intersections(&self, s: &Subdiagram, bbox: &mut Box2) {
+        let line = |g: Id<GNode>| self.geometry(g).kind == LINE;
+        for r in s.g.iter().chain(&s.fixed) {
+            if line(r.node) {
+                self.box_node(r.node, bbox);
+            }
+        }
+        let sequence: Vec<Id<GNode>> = s.fixed.iter().rev().chain(&s.g).map(|r| r.node).collect();
+        let angular = self.globals.resolutions.angular;
+        // The base point (slot 51) and the direction (slot 52) of a line in the state of the caller.
+        let ray = |g: Id<GNode>| match self.cached_value(g) {
+            Some(GeometryValue::Line { point, direction }) => {
+                (self.transformed_position(g, point), self.line_direction(g, direction))
+            }
+            other => panic!("a line of estimate_size (0xac2a30) has the value {other:?}"),
+        };
+        for pair in sequence.windows(2) {
+            if !line(pair[0]) || !line(pair[1]) {
+                continue;
+            }
+            let ((qa, da), (qb, db)) = (ray(pair[0]), ray(pair[1]));
+            if let Some(x) = lines_intersect(qa, da, qb, db, angular) {
+                bbox.add(x);
+            }
+        }
+    }
+
     /// `DCM2_subdiagram::process_members(null)` (0xaa7a30) for the slice. The result is the byte +357.
     ///
-    /// The function sets +357. With the constructor flag (+176), a v node with slot 7 and a renormalised node (slot
-    /// 82) clears it. A member of type 24 (a loop hub of a pattern) can set +365. An equal-size member (slot 267) that
-    /// is not fully in the subdiagram leaves the g records and clears +357. The renormalised d nodes get a second walk.
-    /// The slice has none of these nodes, thus the function only sets +357. O(n).
+    /// The function sets +357. With the constructor flag (+176), a v record that is an r node (slot 7, `an_r_node`
+    /// 0xb85550) and whose actual d node (slot 67) has `prune_angle_component` (slot 82) clears it. Each v record of
+    /// the port is a d node, thus the single subdiagram of the line drags (task K.5) does not change +357. A member of
+    /// type 24 (a loop hub of a pattern) can set +365. An equal-size member (slot 267) that is not fully in the
+    /// subdiagram leaves the g records and clears +357. The renormalised d nodes get a second walk. The slice has none
+    /// of these nodes, thus the function only sets +357. O(n).
     ///
     /// # Panics
     ///
-    /// For the constructor flag, for a member of type 24, and for renormalised d nodes (task N.3).
+    /// For a member of type 24, and for renormalised d nodes (task N.3).
     #[must_use]
     pub fn process_members(&self, s: &Subdiagram) -> bool {
-        assert!(
-            !s.single,
-            "process_members (0xaa7a30) of a single subdiagram comes with task N.3"
-        );
         assert!(
             s.g.iter().all(|r| self.geometry(r.node).kind.0 != 24),
             "process_members (0xaa7a30) with a loop hub of a pattern comes with task N.3"
@@ -652,6 +687,53 @@ pub(crate) mod tests {
         assert_eq!((size.size, size.size_origin, size.box_side), (1.0, 1.0, 1.0));
         assert_eq!((size.centre.x, size.centre.y), (0.5, 0.5));
         assert_eq!(sub.scales, DerivativeScales::of_size(1.0));
+    }
+
+    /// The line branch of `estimate_size`: the base points of the lines, and the intersection of two lines that are
+    /// neighbours in the sequence of the records.
+    #[test]
+    fn the_box_of_the_lines_adds_the_intersection_of_neighbour_lines() {
+        let (s, [l1, l2, _, p4], _) = free_angle_lines();
+        let mut sub = Subdiagram::new(l2, false);
+        s.collect_members(&mut sub);
+        sub.g.retain(|r| r.node == l2);
+        let record = |sub: &Subdiagram, g: Id<GNode>| {
+            sub.fixed
+                .iter()
+                .find(|r| r.node == g)
+                .cloned()
+                .expect("a fixed neighbour")
+        };
+        let (r1, r4) = (record(&sub, l1), record(&sub, p4));
+        // The sequence [l1, p4, l2]: no two lines are neighbours. The box holds (1, 1) of line 2 and (0, 0) of line 1.
+        sub.fixed = vec![r4.clone(), r1.clone()];
+        let mut bbox = Box2::UNSET;
+        s.box_lines_and_intersections(&sub, &mut bbox);
+        assert_eq!(bbox.max_side(), 1.0);
+        // The sequence [p4, l1, l2]: line 1 (y = 0) and line 2 through (1, 1) with (0.8, 0.6) meet at x = −1/3.
+        sub.fixed = vec![r1, r4];
+        let mut bbox = Box2::UNSET;
+        s.box_lines_and_intersections(&sub, &mut bbox);
+        let x = lines_intersect(
+            Vec2::new(0.0, 0.0),
+            Vec2::new(1.0, 0.0),
+            Vec2::new(1.0, 1.0),
+            Vec2::new(0.8, 0.6),
+            s.globals.resolutions.angular,
+        )
+        .expect("an intersection");
+        assert!((x.x + 1.0 / 3.0).abs() < 1e-12 && x.y == 0.0);
+        assert_eq!(bbox.max_side(), 1.0 - x.x);
+    }
+
+    /// The v records of a single subdiagram are d nodes, thus `process_members` sets +357.
+    #[test]
+    fn process_members_of_a_single_subdiagram_sets_357() {
+        let (s, [_, l2, ..], _) = free_angle_lines();
+        let mut sub = Subdiagram::new(l2, true);
+        s.collect_members(&mut sub);
+        assert!(sub.single && !sub.v.is_empty());
+        assert!(s.process_members(&sub));
     }
 
     #[test]
