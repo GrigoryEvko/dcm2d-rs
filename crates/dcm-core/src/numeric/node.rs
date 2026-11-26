@@ -37,8 +37,9 @@ impl<F: Application> System<F> {
     /// 3. The node gets the status 11. The decompiled text gives `NOT_CONSISTENT_PENDING|NOT_RESOLVABLE`, that is
     ///    9 | 2 = 11 (`RESOLVED`).
     /// 4. `set_undo_for_dynamic(false, false, true)` (slot 75, 0x5ee770) of each member and `set_undo_for_dynamic(false)`
-    ///    (slot 114, 0x416690) of each v node. The two change only the undo data of the help points, and the slice
-    ///    has no help point and no split set.
+    ///    (slot 114, 0x416690) of each v node. The v node function changes only the undo data of the help points, and
+    ///    the slice has no help point and no split set. The g node function also calls slot 41 (+328) of the geometry
+    ///    with `false`. That slot has no name and is not read (an open item of task N.7).
     /// 5. `seek_numerical` writes the plan counter of the partition (+2524) into +320 of the node, and adds 1 to the
     ///    counter.
     pub fn new_numerical_g_node(&mut self, p: Id<Partition>, subdiagram: Subdiagram) -> Id<GNode> {
@@ -73,12 +74,13 @@ impl<F: Application> System<F> {
     /// 5. The renormalised d nodes (+96): the slice has none.
     /// 6. A member with an offset node (`DCM2_g_node_data::offset_node`, 0x2813e0) or with offsets goes to
     ///    `move_now_resolvable_tree_to_unknown_list`. The slice has no offsets.
-    /// 7. The rows of the list +304 are deleted. The sum of their `constraint_decrement` (slot 72, 0x6cf9d0, which
-    ///    gives 0 for each row) is subtracted from +2452 of the partition, which the port does not keep. The list +344
-    ///    has no item in the port.
+    /// 7. The function deletes the rows of the list +304. It subtracts the sum of their `constraint_decrement` (slot 72,
+    ///    0x6cf9d0, which gives 0 for each row) from +2452 of the partition, which the port does not keep. The list
+    ///    +344 has no item in the port.
     /// 8. `estimate_size` and `re_order_nodes` again.
-    /// 9. The manager adds the degree of singularity (+652) and [`Self::n_constraints_correction`] to its +2376 and
-    ///    +2384. The port keeps no such fields: the state 1 has the degree 0, and the correction is 0 in the slice.
+    /// 9. The manager adds the degree of singularity (dword 652, +2608) and [`Self::n_constraints_correction`] to its
+    ///    +2376 and +2384. The port keeps no such fields. The test `resolve_more_with_the_numeric_node_agrees` measures
+    ///    the degree 0 and the corrections 0 in the two scenarios.
     ///
     /// # Panics
     ///

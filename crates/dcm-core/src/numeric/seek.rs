@@ -239,7 +239,7 @@ mod tests {
     }
 
     #[test]
-    fn seek_numerical_gives_the_fixed_nodes_back_and_stops_at_the_first_seed() {
+    fn seek_numerical_gives_the_fixed_nodes_back_and_the_pre_solve_of_this_model_stops() {
         let (mut s, [l1, _, _, p4]) = angle_lines();
         let main = s.main;
         s.globals.all_numerical = true;
@@ -255,10 +255,12 @@ mod tests {
         assert_eq!(after.len(), 2);
         // Two reversals: the list keeps its order.
         assert_eq!(after, before);
-        // The free nodes reach `resolvable`, which stops at its trial path.
+        // The free nodes reach `resolvable`. In this model, `full_pre_solve` (0x871240) goes to the steps
+        // `presolve_without_dimensions` and `try_second_pre_solve`, which are not ported. The cause is open (task
+        // N.7): the model of the oracle scenario gives the state 1 with no such step.
         let stop = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| s.resolve_all_numerically(main, true)));
         let text = stop
-            .expect_err("the trial path is open")
+            .expect_err("the second pre-solve is not ported")
             .downcast_ref::<&str>()
             .map(ToString::to_string)
             .unwrap_or_default();

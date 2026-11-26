@@ -531,7 +531,8 @@ impl<F: Application> System<F> {
     /// With the backdoor `all_numerical`, the fixed neighbours of a numeric node stay in the unresolved list. The
     /// first loop of the function gives each unmovable node (slot 94) the flag of a `DCM2_seek_fixed_data` through
     /// `large_all_connected`, and the second loop moves only a node with no flag. Thus a list of unmovable nodes has
-    /// no change.
+    /// no change. A trace of the original under `gdb` measures no call of `make_transform3` (0xb2ab30) in the two
+    /// numeric scenarios, with the fixed line 1 and the fixed point 4 in the unresolved list.
     ///
     /// # Panics
     ///

@@ -2,8 +2,8 @@
 //! `DCM2_subdiagram::solve_numerically` (0x75fe60, notes sections 62.2 and 63.2).
 //!
 //! `DCM2_subdiagram_nr::build` (0xad74a0) selects `DCM2_subdiagram_nr` for a subdiagram with no inequality row. The
-//! numeric scenarios have no inequality row. `initialise_internal_data` (slot 104, 0xad66c0) calls
-//! `DCM2_subdiagram::initialise_accuracies` (0x75cae0) and makes the state of the loop.
+//! numeric scenarios have no inequality row. `initialise_internal_data` (slot 0 of the vtable 0xd99e78, 0xad66c0)
+//! calls `DCM2_subdiagram::initialise_accuracies` (0x75cae0) and makes the state of the loop.
 //!
 //! The trace of the original under `gdb` (task N.7) gives this path for each compute of the numeric node in the two
 //! scenarios: five calls of `try_this_pass`, `process_for_compute(false)`, `solve_numerically(normal, true, false)`,
@@ -11,6 +11,10 @@
 //! `update_equations`, `check_convergence(false)`, `pre_step`, `take_valid_step`, `take_step_that_improves_solution`,
 //! and `start_next_step`. The last convergence test passes, then `post_process_result` and `compute_succeeded(false)`
 //! run. No `process_failure`, no `jiggle_and_restart`, no `minimise`, and no homotopy occur.
+//!
+//! The pass that runs is the row 4 of `pass_configs` (1 1 1 1 0 0 1 0 0), but the third argument of
+//! `solve_numerically` is 0, not f2. At `initialise_accuracies`, the byte "use best code" is 0, S_o is 1.0, +256 is
+//! 3.0 (`process_for_compute` writes it), and the angle scale is 1/(2π).
 
 use dcm_frustum::app::Application;
 
@@ -67,7 +71,8 @@ impl<F: Application> System<F> {
     ///    ε10 > v, a_ang = ε10 and the angle scale becomes 1.0 (`set_angle_scale_factor`, 0x3612b0). Then a_lin = L.
     ///
     /// The inline copy at the start of `solve_constraints` ([`Self::initialise_accuracies_inline`]) is different: it
-    /// reads no "use best code" and has no test of ε10 against v.
+    /// reads no "use best code" and has no test of ε10 against v. The byte "use best code" is 0 in the numeric
+    /// scenarios, thus the test of `dcm-oracle` does not compare the branch of step 2 with the byte.
     ///
     /// # Panics
     ///
@@ -102,7 +107,7 @@ impl<F: Application> System<F> {
         }
     }
 
-    /// `DCM2_subdiagram_nr::initialise_internal_data()` (slot 104, 0xad66c0): [`Self::subdiagram_initialise_accuracies`], then
+    /// `DCM2_subdiagram_nr::initialise_internal_data()` (slot 0, 0xad66c0): [`Self::subdiagram_initialise_accuracies`], then
     /// the arrays for s (+164) and n (+148), and the state of the loop with the iteration limit 40 and 40 halving
     /// trials. O(n) for the accuracies.
     ///

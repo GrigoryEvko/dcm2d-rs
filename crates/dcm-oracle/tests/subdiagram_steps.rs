@@ -1419,6 +1419,9 @@ struct PlanFacts {
     computing: Vec<u32>,
     /// The constraint correction of each v record
     corrections: Vec<i32>,
+    /// The degree of singularity of the subdiagram (dword 652, +2608). The port keeps no such field: the state 1
+    /// gives 0.
+    degree: i32,
 }
 
 /// `resolve_more(true)` (0x64a0a0) of the port with the backdoor gives the plan of the original: one numeric node in
@@ -1484,6 +1487,7 @@ fn resolve_more_with_the_numeric_node_agrees() {
                     sequence: read(numeric, 320),
                     computing,
                     corrections,
+                    degree: read(sub, 2608),
                 }
             }
         }) else {
@@ -1544,6 +1548,7 @@ fn resolve_more_with_the_numeric_node_agrees() {
                     .filter(|&i| system.g_nodes[id_of(i)].computing_object == Some(numeric))
                     .collect(),
                 corrections: sub.v.iter().map(|v| v.constraint_correction).collect(),
+                degree: 0,
             }
         });
         assert_eq!(port, original, "{file}: the plan after resolve_more");
