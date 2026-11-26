@@ -292,14 +292,19 @@ impl<F: Application> System<F> {
     /// (0x455fe0) and `constrain_pair_freedoms` (0x456250) return at once. The byte +376 is `use_t_nodes`, which is
     /// false in the port. The pointer +184 is null (measured).
     ///
-    /// 1. `init_numerics` (slot 0), and n and m become 0. `remove_children` and the equivalence steps change nothing
-    ///    (refer to [`Self::process_children`]).
+    /// 1. `init_numerics` (slot 0), and n and m become 0. `remove_children` changes nothing (refer to
+    ///    [`Self::process_children`]).
     /// 2. [`Self::fix_translational_freedom`] and [`Self::fix_rotational_freedom`] change nothing if the subdiagram
     ///    has fixed neighbours. Else they fix the rigid motions with the fixed type 2. [`Self::fix_scaling_freedom`]
-    ///    gives the flag of the scale row.
-    /// 3. Each component of a fixed neighbour (`fixed_freedoms`, 0xab7e50) gets the next negative column.
-    /// 4. Each member component gets a column, as in [`Self::process_for_resolve`]. The angle array starts with 1.0
-    ///    in each of its 6 × (number of members) entries.
+    ///    gives the flag of the scale row. Then [`Self::remove_equivalences`] (with no new sort of the
+    ///    equivalences) and [`Self::prune_equivalences`] (decompiled lines 189 and 190).
+    /// 3. Each component of a fixed neighbour (`fixed_freedoms`, 0xab7e50) that the record owns gets the next negative
+    ///    column. A component of a different owner gets the column of the owner ([`Self::find_dof_of`]).
+    /// 4. Each member gets `set_anti_coi`. Each member component gets a column, as in
+    ///    [`Self::process_for_resolve`]. A free component of a different owner gets `find_dof`, and with a member
+    ///    owner also the angle scale ([`Self::find_dof_with_angle_scale`]). The angle array starts with 1.0 in each
+    ///    of its 6 × (number of members) entries. In `c8_rectangle`, the angle of a line gets the column of the angle
+    ///    of the parallel line (measured with `gdb`: n = 7).
     /// 5. Each required v record gets a row (`d_node_compute_row`, 0xac5630). `recalculate_scales` (slot 680,
     ///    0x456710) of a `DCM2_dimension_row` does nothing. The rows have the numbers 0 to m − 1
     ///    (`verify_row_numbers`). +156 gets m and +160 gets 0. No row has the type 45 (slot 416 gives 0).
@@ -312,9 +317,8 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For `limited` (`limit_dofs`), `fixed_hp` (`prune_subdiagram_for_fixed_hp_pass`), `translations`, a component of
-    /// a different record (`find_dof`), the last commands 4 and 7, a dimension with the bit 4 of +296, a scale row, and
-    /// the panics of the steps.
+    /// For `limited` (`limit_dofs`), `fixed_hp` (`prune_subdiagram_for_fixed_hp_pass`), `translations`, the last
+    /// commands 4 and 7, a dimension with the bit 4 of +296, a scale row, and the panics of the steps.
     pub fn process_for_compute(
         &mut self,
         p: Id<Partition>,
@@ -984,7 +988,8 @@ impl<F: Application> System<F> {
     /// For the three types of the slice, the tests are those of [`Self::d_node_overdef_row`]. A distance (case 0)
     /// with the bit 4 of +296 makes an offset row, else it goes to `check_zero_pp_dist_row`. A coincident (case 6)
     /// with the bit 1 or 4 of +296 makes an equivalence bond, else it goes to `check_singular_tangent_row`. An angle
-    /// (the default case) goes to the test of the alias parametrics, then to `d_node_row`.
+    /// (the default case) goes to the test of the alias parametrics, then to `d_node_row`. A PARALLEL or a
+    /// PERPENDICULAR (the cases 4 and 5) gets a row only if [`Self::compute_angle_constraint_row`] gives `true`.
     ///
     /// # Panics
     ///
@@ -1368,6 +1373,30 @@ mod tests {
         assert!(!s.d_system(d[2]));
         s.d_nodes[d[2]].data.value = 0.0;
         assert_eq!(s.check_zero_pp_dist_row(&sub, d[2]), None);
+    }
+
+    /// `make_angle_constraint_row(d, false)` of the compute rows: a row only for two different angle columns with a
+    /// free one. The angle 10 joins the fixed line 1 and the line 2.
+    #[test]
+    fn the_compute_angle_row_needs_two_columns_and_a_free_one() {
+        let (mut s, mut sub, [l1, l2, ..], d) = prepared();
+        sub.diagnostic = false;
+        let main = s.main;
+        let (processed, _) = s.process_for_compute(main, &mut sub, false, false, false);
+        assert!(processed);
+        assert!(s.compute_angle_constraint_row(&sub, d[0]));
+        let angle = usize::try_from(angle_component(GeometryKind::LINE)).expect("a line has an angle component");
+        let fixed = sub
+            .fixed
+            .iter()
+            .position(|r| r.node == l1)
+            .expect("the record of line 1");
+        let member = sub.g.iter().position(|r| r.node == l2).expect("the record of line 2");
+        sub.g[member].fixed[angle] = 1;
+        assert!(!s.compute_angle_constraint_row(&sub, d[0]));
+        sub.g[member].fixed[angle] = 0;
+        sub.g[member].columns[angle] = sub.fixed[fixed].columns[angle];
+        assert!(!s.compute_angle_constraint_row(&sub, d[0]));
     }
 
     /// A minimum d node gets the row list +304 in the diagnostic mode, and the list +336 out of it.

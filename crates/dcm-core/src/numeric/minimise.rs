@@ -594,6 +594,101 @@ impl<F: Application> System<F> {
 mod tests {
     use super::*;
     use crate::model::geometry::GeometryValue;
+    use crate::system::nodes::{DNode, GNode, VNode};
+    use crate::system::test_app::{Shape, TestApp};
+    use dcm_types::AppPtr;
+    use dcm_types::enums::DType;
+
+    /// The system, the subdiagram, the three g nodes, and the two d nodes of [`dragged_point`].
+    type Model = (System<TestApp>, Subdiagram, [Id<GNode>; 3], [Id<DNode>; 2]);
+
+    /// The fixed line 1 (y = 0), the free point 2 at (1, 2), and the fixed point 3 at (3, 3). The DISTANCE 10 of 1.5
+    /// joins 2 and 1, and the DISTANCE 11 of 0.0 joins 2 and 3 and is a minimum d node. The subdiagram of the point 2
+    /// has the order of `seek_numerical`.
+    fn dragged_point() -> Model {
+        let mut app = TestApp::default();
+        app.shapes.extend([
+            (1, Shape::Line([0.0, 0.0], [1.0, 0.0])),
+            (2, Shape::Point([1.0, 2.0])),
+            (3, Shape::Point([3.0, 3.0])),
+        ]);
+        app.dimensions
+            .extend([(10, (DType::Distance, 1.5)), (11, (DType::Distance, 0.0))]);
+        let mut s = System::new(app, 1.0e-8, 1000.0);
+        let g: Vec<Id<GNode>> = (1..=3)
+            .map(|a| s.add_g(AppPtr::from_addr(a)).expect("a geometry"))
+            .collect();
+        let d10 = s.add_d(AppPtr::from_addr(10), g[1], g[0]).expect("a distance");
+        let d11 = s.add_d(AppPtr::from_addr(11), g[1], g[2]).expect("a distance");
+        s.fix(g[0]);
+        s.fix(g[2]);
+        s.minimum_d_nodes.insert(d11);
+        let main = s.main;
+        assert!(s.evaluate_prepare(main, 1, &[]));
+        let mut sub = Subdiagram::new(g[1], false);
+        s.collect_members(&mut sub);
+        s.estimate_size(&mut sub);
+        s.re_order_nodes(&mut sub);
+        (s, sub, [g[0], g[1], g[2]], [d10, d11])
+    }
+
+    /// The minimum of the distance from (3, 3) on the line y = 1.5 is (3, 1.5). The minimum row goes to the list +336
+    /// and adds nothing to m. The loop converges with the result 3.
+    #[test]
+    fn minimise_moves_the_point_to_the_nearest_position() {
+        let (mut s, mut sub, [_, p2, p3], [_, d11]) = dragged_point();
+        let main = s.main;
+        s.init_numerics(&mut sub);
+        assert!(sub.minimum, "init_numerics sets the byte +356 for the minimum d node");
+        let result = s.minimise(main, &mut sub);
+        assert_eq!(result.status, 3);
+        assert!(result.done && result.residual < 1e-12);
+        assert_eq!((sub.n, sub.m), (2, 1));
+        assert_eq!(sub.min_rows.len(), 1);
+        assert_eq!(sub.min_rows[0].d, VNode::D(d11));
+        assert!(sub.rows.is_empty(), "minimise deletes the rows of the list +304");
+        let p = position(&s.numeric_geometry(&NumericG::new(p2)).value);
+        assert!(
+            (p.x - 3.0).abs() < 1e-9 && (p.y - 1.5).abs() < 1e-9,
+            "the point is at {p:?}"
+        );
+        assert!((s.minimum_distance(&sub) - 1.5).abs() < 1e-9);
+        let q = position(&s.numeric_geometry(&NumericG::new(p3)).value);
+        assert_eq!((q.x, q.y), (3.0, 3.0));
+    }
+
+    /// The gradient of the Lagrangian and the Hessian of the objective at the start: g = 2(p2 − p3) − Jᵀλ with λ = 0,
+    /// and H = 2I on the two unknowns of the point. The fixed partner writes nothing.
+    #[test]
+    fn the_derivatives_of_the_minimum_row() {
+        let (mut s, mut sub, ..) = dragged_point();
+        let main = s.main;
+        let (processed, _) = s.process_for_compute(main, &mut sub, false, false, false);
+        assert!(processed && sub.min_rows.len() == 1);
+        let (n, m) = (2, 1);
+        let mut j = Matrix::zeros(m, n);
+        let mut limits = vec![0.0; n];
+        s.subdiagram_derivatives(&sub, &mut j, &mut limits);
+        let mut g = vec![0.0; n];
+        let sum = s.minimum_derivatives(&mut sub, &mut g, &j, &[0.0]);
+        assert_eq!(g, [-4.0, -2.0]);
+        assert_eq!(sum, 20.0);
+        assert_eq!(sub.min_rows[0].numbers, [0]);
+        // With λ = 1, the row of the distance to the line (dy = 1) gives g = (−4, −2 − 1).
+        let sum = s.minimum_derivatives(&mut sub, &mut g, &j, &[1.0]);
+        assert_eq!((g[0], sum), (-4.0, 16.0 + g[1] * g[1]));
+        let mut h = Matrix::from_column_major(n, n, vec![9.0; n * n]);
+        s.second_derivatives(&sub, &mut h, &mut limits, &[0.0]);
+        assert_eq!(h.as_column_major(), &[2.0, 0.0, 0.0, 2.0]);
+        assert!(s.check_minimised(&sub, &[0.0, 0.0], &[0.0, 0.0, 5.0], 0.0, false));
+        assert!(!s.check_minimised(&sub, &[1.0, 0.0], &[0.0, 0.0, 5.0], -100.0, false));
+        let distance = s.minimum_distance(&sub);
+        assert!(s.check_minimised(&sub, &[1.0, 0.0], &[0.0, 0.0, 5.0], distance, true));
+        assert!(!s.subdiagram_pre_iteration_check(&sub));
+        s.update_inequalities(&mut sub);
+        assert_eq!(sub.m, 1);
+        assert!(s.prune_equivalences(&sub).is_empty());
+    }
 
     /// Make a numeric point.
     fn point(x: f64, y: f64) -> NumericGeometry {
