@@ -15,6 +15,7 @@ serde_json = { version = "1.0.154", features = ["float_roundtrip"] }
 [dev-dependencies]
 d3u.workspace = true
 dcm-core.workspace = true
+dcm-matrix.workspace = true
 proptest.workspace = true
 
 [lints]
