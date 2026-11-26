@@ -309,6 +309,47 @@ impl<F: Application> System<F> {
         None
     }
 
+    /// `DCM2_g_node::erase` (slot 21, 0x5fb5b0) of a drag partner, which `DCM2_g_node::clean_up` (0x5fb440) calls in
+    /// step 5 of `clean_up_nodes`. O(n) in the g nodes.
+    ///
+    /// Slot 55 of the partner gives 1 (an internal geometry), thus no `erasing` notice goes to the partition and no
+    /// callback occurs. Each d node that is still on the bond list of the partner is erased first (step 2 of
+    /// `clean_up_nodes` erased the PARALLEL and the COINCIDENT of the system dimension list already). Then the
+    /// partner leaves its list, and the erase frees the bond list, the geometry, and the node.
+    ///
+    /// The original keeps the pointer to the erased partner in the drag data of the line until `initialise` deletes
+    /// the data. The port removes that link, because an arena can give the id to a new node.
+    ///
+    /// # Panics
+    ///
+    /// If an application d node is on the bond list of the partner.
+    pub(crate) fn erase_drag_partner(&mut self, g: Id<GNode>) {
+        let list = self.g_nodes[g].bonds;
+        while let Some(h) = self.bond_lists[list].head() {
+            let d = self.bonds[h].d_node;
+            assert!(
+                self.d_nodes[d].app.is_null(),
+                "an application d node on a drag partner (0x5fb5b0) is not possible"
+            );
+            self.erase_between_fixed(d);
+        }
+        move_to_list(&mut self.g_nodes, &mut self.g_lists, g, None, None);
+        let node = self.g_nodes.remove(g).expect("the drag partner is in the arena");
+        self.bond_lists.remove(list);
+        self.geometries.remove(node.geometry);
+        let linked: Vec<Id<GNode>> = self
+            .g_nodes
+            .iter()
+            .filter(|(_, other)| other.drag.is_some_and(|d| d.partner == Some(g)))
+            .map(|(x, _)| x)
+            .collect();
+        for x in linked {
+            if let Some(data) = &mut self.g_nodes[x].drag {
+                data.partner = None;
+            }
+        }
+    }
+
     /// `DCM2_s_node::resolved()` (0x9d6ff0) of a d node: the status of the state is 6 thru 15. O(1).
     fn d_resolved(&self, d: Id<DNode>) -> bool {
         (6..=15).contains(&self.d_status(d))
@@ -448,6 +489,34 @@ mod tests {
             })
             .collect();
         assert_eq!(flags, [(4, 0x1_0000, 1, 8), (6, 0x19_0101, 1, 5)]);
+        // The creation numbers (v node +148) after the three application d nodes: 4 for the COINCIDENT, 5 for the
+        // PARALLEL, as `gdb` reads them.
+        let numbers: Vec<i32> = dims.iter().map(|&d| s.d_nodes[d].creation_number).collect();
+        assert_eq!(numbers, [5, 4]);
+    }
+
+    #[test]
+    #[should_panic(expected = "0x430220")]
+    fn the_target_transform_of_a_line_with_a_partner_stops() {
+        let (mut s, [_, line, _]) = drag_line();
+        s.make_drag_partner(line, GeometryKind::LINE, true);
+        let t = crate::model::transform::Transform2d::IDENTITY;
+        s.set_drag_transform(line, 0, &t, None, true);
+    }
+
+    #[test]
+    fn the_reset_after_the_drag_erases_the_partner_and_its_constraints() {
+        let (mut s, [_, line, _]) = drag_line();
+        let main = s.main;
+        let bonds_before = bond_kinds(&s, line);
+        let partner = s.make_drag_partner(line, GeometryKind::LINE, true);
+        // `clean_up_nodes` runs for a reset with a2.
+        s.reset_with(main, false, true, true, false);
+        assert!(!s.g_nodes.contains(partner));
+        assert_eq!(s.drag_partner(line), None);
+        assert_eq!(bond_kinds(&s, line), bonds_before);
+        assert!(s.d_lists[s.partitions[main].system_dimensions].is_empty());
+        assert!(!nodes_of(&s.g_nodes, &s.g_lists, s.partitions[main].unknown).contains(&partner));
     }
 
     #[test]

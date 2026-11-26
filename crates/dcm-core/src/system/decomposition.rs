@@ -520,7 +520,8 @@ impl<F: Application> System<F> {
     ///    adds 1 to the count +112 and becomes the last d node. Its measured value v (slot 92,
     ///    [`Self::d_hit_measured_value`]) with L (manager globals +88) > |v| makes the search not valid.
     /// 2. With the manager globals byte +16, option 1038100, or option 10510 above 0, the type classes of the two ends
-    ///    (`DCM2_h_node::type_class`) decide. The port keeps no type classes, thus this step changes nothing.
+    ///    (`DCM2_h_node::type_class`) decide. Only a d node with an equal handler (+288) can change the search, and the
+    ///    port makes no equal handler. Thus this step changes nothing.
     /// 3. A valid search with the byte +40 adds the rows of the d node to the dword +76.
     /// 4. A d node with the status 2 makes a valid search not valid.
     ///
@@ -540,10 +541,11 @@ impl<F: Application> System<F> {
                 search.valid = false;
                 return;
             }
-            // TODO(N.3): the type class step. With option 10510 (`FEQUIVALENCE_PROCESSING`, 1 by default) the original
-            // reads `DCM2_h_node::type_class` of the two ends. A d node of the class of the second end with the byte
-            // +548 makes the search not valid. The port keeps no type classes (refer to `split_radius`), thus the step
-            // changes nothing. `gdb` measures a valid search after this step in `k5_drag_line`.
+            // The type class step. With option 10510 (`FEQUIVALENCE_PROCESSING`, 1 by default) the original reads
+            // `DCM2_h_node::type_class` of the two ends (measured: not null in `k5_drag_line`). A dimension of the
+            // class of the second end with no variable makes the search not valid only if its `equal_size` (slot 77,
+            // 0x401e80) has the byte +548. `equal_size` reads the equal handler (+288), which the port does not make.
+            // Thus the step changes nothing in the port. TODO(N.3): port the type classes with the equal handlers.
             assert!(
                 !search.count,
                 "the rows of DCM2_scalable_search::d_hit (0x26c070) in a localised mode come with task K.5"

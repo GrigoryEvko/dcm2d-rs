@@ -561,8 +561,9 @@ impl<F: Application> System<F> {
     ///    (`null_system_pointers`), `restore_cf_list`, and `restore_offset_tree` have no effect on a plain g node.
     ///    Slot 37 deletes the rigid transforms of the geometry (slot 25, 0x5b0ae0). Then, if `system(true)` (slot 55)
     ///    is true, it erases the node (slot 21): a split child ([`Self::erase_split_child`]), a chain g node and its
-    ///    variable g node ([`Self::erase_chain_node`]), a resolved set ([`Self::erase_resolved_set`]), or a numeric
-    ///    g node ([`Self::erase_numerical_g_node`]). Else `remove_chains` (0x2d98a0) empties the chain array (+248),
+    ///    variable g node ([`Self::erase_chain_node`]), a resolved set ([`Self::erase_resolved_set`]), a numeric
+    ///    g node ([`Self::erase_numerical_g_node`]), or the drag partner of a line (`erase_drag_partner`, the bit 21
+    ///    of +488). Else `remove_chains` (0x2d98a0) empties the chain array (+248),
     ///    and the computing object (+304) becomes null. The other objects of that function have no state in the port.
     /// 6. `set_undo_for_dynamic`, the two heaps with their hash tables, the artificially fixed object, the g2
     ///    object at +72, `initialise_step_handlers(false)`, the byte +2537, and the dword +2528 have no state in
@@ -619,6 +620,8 @@ impl<F: Application> System<F> {
                 self.erase_chain_node(g);
             } else if node.subdiagram.is_some() {
                 self.erase_numerical_g_node(g);
+            } else if node.flags & super::drag_partner::G_DRAG_PARTNER != 0 && system {
+                self.erase_drag_partner(g);
             } else {
                 assert!(
                     !system,

@@ -210,12 +210,20 @@ impl<F: Application> System<F> {
     /// # Panics
     ///
     /// For a drag type that is not 0, a set, and a point with a PATTERNED constraint (task K.5). For a node that a
-    /// chain computes (task K.6c).
+    /// chain computes (task K.6c). For a node with a drag partner (decompiled lines 274 thru 306): the original saves
+    /// the slot of the state, writes T, moves the partner with `set_drag_partner_transform` (0x430220, which needs
+    /// `DCM2_gm_make_identical` and `DCM2_t_make_parallel` for a line), writes the saved slot again, and marks the node
+    /// incremental. That path comes with task K.5.
     pub fn set_drag_transform(&mut self, g: Id<GNode>, kind: i32, t: &Transform2d, value: Option<f64>, a4: bool) {
         let _ = value;
         if self.fixing_by_lock(g) {
             return;
         }
+        assert!(
+            self.drag_partner(g).is_none(),
+            "set_drag_partner_transform (0x430220) of a node with a drag partner in set_drag_transform (0x430690) \
+             comes with task K.5"
+        );
         assert!(
             kind == DRAG_GENERAL && self.geometry(g).type_bit & SET_TYPE_BITS == 0,
             "set_drag_transform (0x430690) of the drag type {kind} or of a set comes with task K.5"
