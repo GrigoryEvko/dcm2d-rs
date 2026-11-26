@@ -49,11 +49,13 @@ fn play(oracle: &Oracle, scenario: &Scenario) -> Log {
     log
 }
 
+/// The directory `scenarios` holds three scenarios or more.
 #[test]
 fn there_are_three_scenarios_or_more() {
     assert!(scenarios().len() >= 3);
 }
 
+/// Each scenario gives the same log on two new systems in one process, and its JSON form gives the same log.
 #[test]
 fn each_scenario_gives_the_same_log_two_times() {
     let Some(oracle) = acquire().expect("open the original library") else {
@@ -75,6 +77,7 @@ fn each_scenario_gives_the_same_log_two_times() {
     }
 }
 
+/// The comparison finds a changed `double` and a missing entry at the correct index.
 #[test]
 fn the_comparison_reports_the_changed_entry() {
     let Some(oracle) = acquire().expect("open the original library") else {
@@ -96,17 +99,18 @@ fn the_comparison_reports_the_changed_entry() {
         panic!("the first argument of transform is not the matrix: {:?}", args[0]);
     };
     matrix[2] = F64(matrix[2].0 + 1);
-    let difference = first_difference(&log, &changed).expect("the logs differ");
+    let difference = first_difference(&log, &changed).expect("the logs are different");
     assert_eq!(difference.index, index, "{difference}");
     assert!(difference.detail.starts_with("args[0][2]"), "{difference}");
     assert!(difference.detail.ends_with(", 1 ULP"), "{difference}");
 
     let mut shorter = log.clone();
     shorter.entries.remove(index);
-    let difference = first_difference(&log, &shorter).expect("the logs differ");
+    let difference = first_difference(&log, &shorter).expect("the logs are different");
     assert_eq!(difference.index, index, "{difference}");
 }
 
+/// The log of each scenario agrees with its record, which a different process wrote.
 #[test]
 fn the_logs_agree_with_the_records() {
     let Some(oracle) = acquire().expect("open the original library") else {
@@ -114,7 +118,7 @@ fn the_logs_agree_with_the_records() {
     };
     let bless = std::env::var_os(BLESS_VARIABLE).is_some();
     if oracle.paths().maths != MathsBinding::Libm {
-        eprintln!("the records use the maths functions of libm.so.6. The comparison is skipped");
+        eprintln!("the records use the maths functions of libm.so.6, thus the test does not compare them");
         return;
     }
     for scenario in scenarios() {
@@ -135,14 +139,14 @@ fn the_logs_agree_with_the_records() {
         let record = Log::from_json(&text).expect("read the record");
         if let Some(difference) = first_difference(&record, &log) {
             panic!(
-                "the log of {} differs from {}: {difference}",
+                "the log of {} is different from {}: {difference}",
                 scenario.name,
                 path.display()
             );
         }
         assert_eq!(
             record.callbacks, log.callbacks,
-            "the registered callbacks of {} differ",
+            "the registered callbacks of {} are different",
             scenario.name
         );
     }

@@ -89,7 +89,7 @@ pub enum Shape {
 }
 
 impl Shape {
-    /// Return the values in a fixed sequence: a point (x, y), a line (point, direction), or a circle (center, radius).
+    /// Return the values in this sequence: a point (x, y), a line (point, direction), or a circle (center, radius).
     #[must_use]
     pub fn values(&self) -> Vec<f64> {
         match self {
@@ -284,16 +284,16 @@ impl Scenario {
     ///
     /// # Errors
     ///
-    /// If the text is not a valid scenario.
+    /// If the text is not a correct scenario.
     pub fn from_json(text: &str) -> Result<Self, Error> {
-        serde_json::from_str(text).map_err(|error| Error::new(format!("the scenario is not valid: {error}")))
+        serde_json::from_str(text).map_err(|error| Error::new(format!("the scenario is not correct: {error}")))
     }
 
     /// Read a scenario from a JSON file.
     ///
     /// # Errors
     ///
-    /// If the file cannot be read, or if it is not a valid scenario.
+    /// If the function cannot read the file, or if the file is not a correct scenario.
     pub fn read(path: &Path) -> Result<Self, Error> {
         let text = std::fs::read_to_string(path)
             .map_err(|error| Error::new(format!("cannot read the scenario {}: {error}", path.display())))?;

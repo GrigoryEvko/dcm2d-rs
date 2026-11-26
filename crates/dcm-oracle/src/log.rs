@@ -1,7 +1,7 @@
 //! The record of one run: the API calls, the callbacks, and their values, in sequence.
 //!
 //! A `double` value keeps its 64-bit pattern. The JSON form writes the pattern in hexadecimal and the
-//! decimal value after it, for example `"0x3ff0000000000000 1.0"`. Only the pattern is significant.
+//! decimal value after it, for example `"0x3ff0000000000000 1.0"`. Only the pattern is important.
 
 use std::fmt;
 
@@ -58,7 +58,7 @@ impl<'de> Deserialize<'de> for F64 {
         })?;
         u64::from_str_radix(digits, 16)
             .map(Self)
-            .map_err(|error| serde::de::Error::custom(format!("the bit pattern of {text:?} is not valid: {error}")))
+            .map_err(|error| serde::de::Error::custom(format!("the bit pattern of {text:?} is not correct: {error}")))
     }
 }
 
@@ -300,7 +300,7 @@ impl Log {
     ///
     /// # Errors
     ///
-    /// If the text is not a valid log.
+    /// If the text is not a correct log.
     pub fn from_json(text: &str) -> Result<Self, serde_json::Error> {
         serde_json::from_str(text)
     }

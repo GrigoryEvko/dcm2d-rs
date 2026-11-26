@@ -15,7 +15,9 @@ const ENUMS_JSON: &str = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../.
 /// One enum of `spec/enums.json`.
 #[derive(Deserialize)]
 struct EnumSpec {
+    /// The name of the enum
     name: String,
+    /// The known members. Some enums have none
     #[serde(default)]
     members: Vec<MemberSpec>,
 }
@@ -23,7 +25,9 @@ struct EnumSpec {
 /// One member of an enum.
 #[derive(Deserialize)]
 struct MemberSpec {
+    /// The name of the member
     name: String,
+    /// The value of the member
     value: i64,
 }
 
@@ -37,7 +41,7 @@ fn table() -> Result<&'static Table, Error> {
         .get_or_init(|| {
             let enums: Vec<EnumSpec> = serde_json::from_str(ENUMS_JSON).map_err(|error| {
                 Error::new(format!(
-                    "spec/enums.json is not valid ({error}). Run `cargo xtask gen` again"
+                    "spec/enums.json is not correct ({error}). Run `cargo xtask gen` again"
                 ))
             })?;
             Ok(enums

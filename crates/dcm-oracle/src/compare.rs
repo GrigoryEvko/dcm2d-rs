@@ -20,7 +20,7 @@ pub struct Difference {
     pub expected: Option<Entry>,
     /// The entry of the actual log, or `None` if the actual log is shorter
     pub actual: Option<Entry>,
-    /// Where the two entries differ, and how much
+    /// Where the two entries are different, and how much
     pub detail: String,
     /// The equal entries before the difference, with their indexes
     pub context: Vec<(usize, Entry)>,
@@ -28,7 +28,7 @@ pub struct Difference {
 
 impl fmt::Display for Difference {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        writeln!(f, "the logs differ at entry {}: {}", self.index, self.detail)?;
+        writeln!(f, "the logs are different at entry {}: {}", self.index, self.detail)?;
         for (index, entry) in &self.context {
             writeln!(f, "  {index:5} {entry}")?;
         }
@@ -167,7 +167,7 @@ fn entry_difference(a: &Entry, b: &Entry) -> Option<String> {
             .or_else(|| f64s_difference("values", v1, v2)),
         _ => None,
     }
-    .or_else(|| Some("the kinds or the texts of the entries differ".to_owned()))
+    .or_else(|| Some("the kinds or the texts of the entries are different".to_owned()))
 }
 
 #[cfg(test)]

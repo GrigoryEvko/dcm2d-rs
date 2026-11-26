@@ -54,9 +54,13 @@ pub enum Node {
 /// The data of the application, by id.
 #[derive(Clone, PartialEq, Debug, Default)]
 pub struct Model {
+    /// The geometries and the dimensions, by id
     nodes: BTreeMap<u32, Node>,
+    /// The answers of the optional query callbacks, by node id and callback name
     answers: BTreeMap<(u32, String), EnumValue>,
+    /// The ids of the geometries, in the sequence of the scenario
     geometry_order: Vec<u32>,
+    /// The ids of the dimensions, in the sequence of the scenario
     dimension_order: Vec<u32>,
 }
 

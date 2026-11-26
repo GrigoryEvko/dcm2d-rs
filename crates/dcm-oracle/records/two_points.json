@@ -1,12 +1,11 @@
 {
   "scenario": "two_points",
   "library": "original libdcu2d.so 78.3.0, maths from libm.so.6",
-  "callbacks": ["g_identify","point_point","line_point","line_direction","circle_center","circle_radius","dimension_type","dimension_value","dimension_point","transform","scale_transform","bi_scale_transform","set_radius","set_major_radius","set_minor_radius","g_status","new_underdefined_status","d_status","circle_inverted","circle_just_inverted","size_transform","d_satisfied_status","r_satisfied_status","e_satisfied_status","p_status","v_status","e_status","erased_node","integration_debug_message","debug_message"],
+  "callbacks": ["g_identify","point_point","line_point","line_direction","circle_center","circle_radius","dimension_type","dimension_value","dimension_point","transform","scale_transform","bi_scale_transform","set_radius","set_major_radius","set_minor_radius","g_status","new_underdefined_status","d_status","circle_inverted","circle_just_inverted","size_transform","d_satisfied_status","r_satisfied_status","e_satisfied_status","p_status","v_status","e_status","erased_node","integration_debug_message"],
   "entries": [
     {"kind":"call","name":"DCM_dimension_system1","args":[{"app":0}]},
     {"kind":"return","name":"DCM_dimension_system1","result":{"ptr":0}},
     {"kind":"call","name":"DCM_register_frustum_functions","args":[]},
-    {"kind":"callback","name":"integration_debug_message","args":[{"app":0},{"int":1},{"text":"equivalent functions registered"},{"text":"integration_debug_message hides deprecated function debug_message"}]},
     {"kind":"return","name":"DCM_register_frustum_functions","result":{"int":1}},
     {"kind":"call","name":"DCM_add_g","args":[{"app":1}]},
     {"kind":"callback","name":"g_identify","args":[{"app":1}],"result":{"int":0}},

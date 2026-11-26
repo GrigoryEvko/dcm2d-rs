@@ -12,7 +12,7 @@
 //!   found through its `.symtab`, for property tests against the crates of this project.
 //!
 //! [`acquire`] opens the original one time in a process and gives one test at a time access to it.
-//! It needs the Intel runtime libraries (`libimf`, `libsvml`, `libirng`, and `libintlc`). The loader
+//! The original uses the Intel runtime libraries (`libimf`, `libsvml`, `libirng`, and `libintlc`). The loader
 //! opens them by their full paths, thus `LD_LIBRARY_PATH` is not necessary. Refer to
 //! [`LIBRARY_VARIABLE`], [`RUNTIME_VARIABLE`], and [`MATHS_VARIABLE`] for the paths and the options.
 //!
@@ -20,6 +20,8 @@
 //! with [`Library::open`], load its table with [`DcmApi::load`], and give the table to [`Runner::new`].
 //! The directory `scenarios` holds the scenario files, and the directory `records` holds their logs on
 //! the original.
+
+#![warn(clippy::missing_docs_in_private_items)]
 
 pub mod api;
 pub mod compare;

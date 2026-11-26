@@ -16,9 +16,13 @@ use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError};
 use crate::api::DcmApi;
 use crate::elf;
 
+/// The `dlopen` flag that binds all symbols before `dlopen` returns.
 const RTLD_NOW: c_int = 0x2;
+/// The `dlopen` flag that keeps the symbols of the library out of the global scope.
 const RTLD_LOCAL: c_int = 0x0;
+/// The `dlopen` flag that puts the symbols of the library into the global scope.
 const RTLD_GLOBAL: c_int = 0x100;
+/// The `dlopen` flag that puts the scope of the library before the global scope.
 const RTLD_DEEPBIND: c_int = 0x8;
 
 /// The environment variable that gives the path of the original `libdcu2d.so`.
@@ -31,35 +35,47 @@ pub const MATHS_VARIABLE: &str = "DCM_ORACLE_MATHS";
 pub const DEFAULT_LIBRARY: &str = "/home/grigory/ai_research/reversing/dcu2d/linux-78.3.0/input/libdcu2d.so";
 /// The directory of the Intel runtime libraries if [`RUNTIME_VARIABLE`] is not set.
 pub const DEFAULT_RUNTIME: &str = "/home/grigory/comsol/comsol64/multiphysics/lib/glnxa64";
-/// The Intel runtime libraries that the original library needs, in the sequence of the load.
+/// The Intel runtime libraries that the original library uses, in the sequence of the load.
 ///
 /// The loader opens each one by its full path with `RTLD_GLOBAL`. Then the `NEEDED` entries of the
 /// original library find them, and `LD_LIBRARY_PATH` is not necessary.
 pub const RUNTIME_LIBRARIES: [&str; 4] = ["libintlc.so.5", "libirng.so", "libimf.so", "libsvml.so"];
 
 unsafe extern "C" {
+    /// Open a shared library.
     fn dlopen(filename: *const c_char, flag: c_int) -> *mut c_void;
+    /// Find an exported symbol of an open library.
     fn dlsym(handle: *mut c_void, symbol: *const c_char) -> *mut c_void;
+    /// Close a shared library.
     fn dlclose(handle: *mut c_void) -> c_int;
+    /// Give the text of the last loader error.
     fn dlerror() -> *mut c_char;
+    /// Find the loaded file that contains an address.
     fn dladdr(address: *const c_void, info: *mut DlInfo) -> c_int;
 }
 
 /// The C structure `Dl_info` of `dladdr`.
 #[repr(C)]
 struct DlInfo {
+    /// The path of the file that contains the address
     dli_fname: *const c_char,
+    /// The load address of that file
     dli_fbase: *mut c_void,
+    /// The name of the nearest symbol, or null
     dli_sname: *const c_char,
+    /// The address of the nearest symbol, or null
     dli_saddr: *mut c_void,
 }
 
 /// An error of the oracle: a loader error, a file error, or an incorrect scenario.
 #[derive(Clone, PartialEq, Eq, Debug)]
-pub struct Error(String);
+pub struct Error(
+    /// The text: what is incorrect and what to do
+    String,
+);
 
 impl Error {
-    /// Make an error from a text that tells what failed and what to do.
+    /// Make an error from a text that tells what is incorrect and what to do.
     #[must_use]
     pub fn new(text: impl Into<String>) -> Self {
         Self(text.into())
@@ -90,6 +106,7 @@ fn last_error(context: &str) -> Error {
 /// An open shared library. The drop closes it.
 #[derive(Debug)]
 pub struct Library {
+    /// The handle of `dlopen`
     handle: NonNull<c_void>,
 }
 
@@ -112,7 +129,7 @@ impl Library {
     fn open_with_flags(path: &Path, flags: c_int) -> Result<Self, Error> {
         let name = CString::new(path.as_os_str().as_bytes())
             .map_err(|_| Error(format!("the path {} has a zero byte", path.display())))?;
-        // SAFETY: the name is a valid zero-terminated text, and the flags are valid.
+        // SAFETY: the name is a zero-terminated text, and the flags are known `dlopen` flags.
         let handle = unsafe { dlopen(name.as_ptr(), flags) };
         NonNull::new(handle)
             .map(|handle| Self { handle })
@@ -125,7 +142,7 @@ impl Library {
     ///
     /// If the library does not export the symbol.
     pub fn symbol(&self, name: &CStr) -> Result<NonNull<c_void>, Error> {
-        // SAFETY: the handle is open, and the name is a valid zero-terminated text.
+        // SAFETY: the handle is open, and the name is a zero-terminated text.
         let address = unsafe { dlsym(self.handle.as_ptr(), name.as_ptr()) };
         NonNull::new(address).ok_or_else(|| last_error(&format!("cannot find {}", name.to_string_lossy())))
     }
@@ -150,13 +167,13 @@ pub fn file_of(address: usize) -> Result<(PathBuf, usize), Error> {
         dli_sname: std::ptr::null(),
         dli_saddr: std::ptr::null_mut(),
     };
-    // SAFETY: `info` is a valid `Dl_info`. dladdr compares the address value with the loaded segments,
-    // and it does not read memory at the address.
+    // SAFETY: `info` is a `Dl_info` that dladdr can write. dladdr compares the address value with the
+    // loaded segments, and it does not read memory at the address.
     let found = unsafe { dladdr(std::ptr::without_provenance(address), &raw mut info) };
     if found == 0 || info.dli_fname.is_null() {
         return Err(Error(format!("no loaded file contains the address {address:#x}")));
     }
-    // SAFETY: dladdr gives a zero-terminated name that stays valid while the file is loaded.
+    // SAFETY: dladdr gives a zero-terminated name that stays in memory while the file is loaded.
     let name = unsafe { CStr::from_ptr(info.dli_fname) };
     let path = PathBuf::from(std::ffi::OsStr::from_bytes(name.to_bytes()));
     Ok((path, info.dli_fbase as usize))
@@ -165,7 +182,7 @@ pub fn file_of(address: usize) -> Result<(PathBuf, usize), Error> {
 /// The source of the maths functions (`atan2`, `sin`, `sincos`, and the others) of the original library.
 ///
 /// The original library imports these functions with no symbol version. Its `NEEDED` list has
-/// `libimf.so` before `libm.so.6`. A normal `dlopen` looks in the global scope of the process first.
+/// `libimf.so` before `libm.so.6`. A usual `dlopen` looks in the global scope of the process first.
 /// Thus the provider depends on the program: a Rust program that uses a maths function has
 /// `libm.so.6` in its global scope, and a program that uses none does not (the linker uses
 /// `--as-needed`). Measured with `LD_DEBUG=bindings`: the test program of `tests/record.rs` binds
@@ -238,7 +255,7 @@ impl Paths {
         })
     }
 
-    /// Return the first file that does not exist: the library or one of the runtime libraries.
+    /// Return the first file that is missing: the library or one of the runtime libraries.
     #[must_use]
     pub fn first_missing(&self) -> Option<PathBuf> {
         std::iter::once(self.library.clone())
@@ -249,11 +266,17 @@ impl Paths {
 
 /// The original library, open with its runtime libraries, and its table of C functions.
 pub struct Original {
+    /// The open `libdcu2d.so`
     library: Library,
+    /// The libraries that the loader opened before the original. They stay open with it
     _runtime: Vec<Library>,
+    /// The paths that the loader used
     paths: Paths,
+    /// The C functions of the original
     api: DcmApi,
+    /// The load address of the original
     base: usize,
+    /// The file that gives each maths import
     maths: Vec<(String, String)>,
 }
 
@@ -370,12 +393,16 @@ impl Original {
     }
 }
 
+/// The original library of the process, after the first [`acquire`].
 static ORIGINAL: OnceLock<Result<Original, Error>> = OnceLock::new();
+/// The lock that gives one test at a time access to the original.
 static ACCESS: Mutex<()> = Mutex::new(());
 
 /// Exclusive access to the original library. The drop releases the access.
 pub struct Oracle {
+    /// The original library
     original: &'static Original,
+    /// The lock, which the drop releases
     _access: MutexGuard<'static, ()>,
 }
 
@@ -388,12 +415,12 @@ impl Deref for Oracle {
 
 /// Get exclusive access to the original library. Open it at the first call.
 ///
-/// If a file is missing, the function writes the reason to the standard error stream, without the
-/// capture of the test harness, and returns `Ok(None)`. Then the test must stop and pass.
+/// If a file is missing, the function writes the cause to the standard error stream, without the
+/// capture of the test harness, and returns `Ok(None)`. Then the test must stop with no error.
 ///
 /// # Errors
 ///
-/// If the files exist but the loader cannot open them, or if the library does not export a function
+/// If the files are there but the loader cannot open them, or if the library does not export a function
 /// of [`DcmApi`].
 pub fn acquire() -> Result<Option<Oracle>, Error> {
     let access = ACCESS.lock().unwrap_or_else(PoisonError::into_inner);
@@ -401,8 +428,8 @@ pub fn acquire() -> Result<Option<Oracle>, Error> {
     if let Some(missing) = paths.first_missing() {
         let _ = writeln!(
             std::io::stderr(),
-            "dcm-oracle: skip the test, because {} does not exist. Set {LIBRARY_VARIABLE} to the path of \
-             libdcu2d.so and {RUNTIME_VARIABLE} to the directory of the Intel runtime libraries.",
+            "dcm-oracle: the test stops with no error, because {} is missing. Set {LIBRARY_VARIABLE} to the \
+             path of libdcu2d.so and {RUNTIME_VARIABLE} to the directory of the Intel runtime libraries.",
             missing.display()
         );
         return Ok(None);

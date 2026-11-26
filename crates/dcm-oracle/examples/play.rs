@@ -10,6 +10,7 @@ use std::process::ExitCode;
 
 use dcm_oracle::{Runner, Scenario, acquire};
 
+/// Read the arguments, play the scenario, and write the log to the standard output stream.
 fn main() -> ExitCode {
     let arguments: Vec<String> = std::env::args().skip(1).collect();
     let json = arguments.iter().any(|argument| argument == "--json");

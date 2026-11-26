@@ -30,6 +30,7 @@ fn read(path: &Path) -> Result<Vec<u8>, Error> {
 /// The defined symbols of the `.symtab` of a file, by name.
 #[derive(Clone, Debug, Default)]
 pub struct Symbols {
+    /// The different values of each symbol name
     values: HashMap<String, Vec<u64>>,
 }
 
@@ -38,7 +39,7 @@ impl Symbols {
     ///
     /// # Errors
     ///
-    /// If the file cannot be read or parsed, or if it has no `.symtab`.
+    /// If the function cannot read or parse the file, or if the file has no `.symtab`.
     pub fn read(path: &Path) -> Result<Self, Error> {
         let data = read(path)?;
         let file = parse(path, &data)?;
@@ -82,13 +83,13 @@ impl Symbols {
     }
 }
 
-/// Return the GOT offset of each dynamic relocation whose symbol is in `names`.
+/// Return the GOT offset of each dynamic relocation that has a symbol in `names`.
 ///
 /// The result has the sequence of `names`. A name with no relocation is not in the result.
 ///
 /// # Errors
 ///
-/// If the file cannot be read or parsed.
+/// If the function cannot read or parse the file.
 pub fn got_slots(path: &Path, names: &[&str]) -> Result<Vec<(String, u64)>, Error> {
     let data = read(path)?;
     let file = parse(path, &data)?;

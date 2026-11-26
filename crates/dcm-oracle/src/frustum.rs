@@ -2,11 +2,11 @@
 //!
 //! The library calls a callback on the thread that called the library: the library makes no thread,
 //! and the default `run_multiple_tasks` runs the tasks serially (notes, section 16). Thus each thread
-//! has its own session, and a callback finds it with no lock.
+//! has a different session, and a callback finds it with no lock.
 //!
 //! Each callback records its name, its arguments in the C sequence, the values that it writes through
 //! output pointers, and its return value. A problem, for example an unknown application pointer,
-//! becomes an [`Entry::Error`], and the callback returns a fixed value.
+//! becomes an [`Entry::Error`], and the callback returns a constant value.
 //!
 //! The runner registers only the callbacks in [`CALLBACKS`]. A registered callback can change the
 //! behaviour of the library, because the library can ask if a field is registered (notes, section 12.3).
@@ -28,12 +28,25 @@ use crate::log::{Entry, Value};
 use crate::model::{Model, app_id};
 use crate::scenario::Shape;
 
+unsafe extern "C" {
+    /// The C function `_exit`: stop the process at once, with no exit handler and no core dump.
+    fn _exit(status: c_int) -> !;
+}
+
+/// The exit status of the process when the library calls an unregistered callback.
+const EXIT_UNREGISTERED: c_int = 70;
+
 /// The state of one run: the model, the entries of the log, and the numbers of the other pointers.
 #[derive(Debug)]
 pub(crate) struct Session {
+    /// The data of the application
     pub(crate) model: Model,
+    /// The log, in sequence
     pub(crate) entries: Vec<Entry>,
+    /// The number of each live pointer that is not an application pointer, by address
     pointers: HashMap<usize, u32>,
+    /// The number of the next new pointer
+    next_pointer: u32,
 }
 
 impl Session {
@@ -43,6 +56,7 @@ impl Session {
             model,
             entries: Vec::new(),
             pointers: HashMap::new(),
+            next_pointer: 0,
         }
     }
 
@@ -53,8 +67,8 @@ impl Session {
 
     /// Return the log value of a pointer: null, an application pointer, or the number of a different pointer.
     ///
-    /// A different pointer gets the next number at its first occurrence. Thus the numbers do not depend
-    /// on the addresses.
+    /// A new pointer gets the next number, and the numbers only increase. Thus the numbers do not depend
+    /// on the addresses, also when the library uses the address of an erased node again.
     pub(crate) fn pointer(&mut self, pointer: *const c_void) -> Value {
         if pointer.is_null() {
             return Value::Null;
@@ -62,8 +76,17 @@ impl Session {
         if let Some(id) = app_id(pointer) {
             return Value::App(id);
         }
-        let next = u32::try_from(self.pointers.len()).unwrap_or(u32::MAX);
-        Value::Ptr(*self.pointers.entry(pointer.addr()).or_insert(next))
+        let number = *self.pointers.entry(pointer.addr()).or_insert_with(|| {
+            let number = self.next_pointer;
+            self.next_pointer = self.next_pointer.saturating_add(1);
+            number
+        });
+        Value::Ptr(number)
+    }
+
+    /// Forget the number of a pointer, because the library erased the object at that address.
+    pub(crate) fn forget(&mut self, pointer: *const c_void) {
+        self.pointers.remove(&pointer.addr());
     }
 }
 
@@ -73,6 +96,7 @@ fn app(pointer: *const c_void) -> Result<u32, String> {
 }
 
 thread_local! {
+    /// The session of the run on this thread
     static SESSION: RefCell<Option<Session>> = const { RefCell::new(None) };
 }
 
@@ -87,6 +111,7 @@ pub(crate) fn with_session<R>(f: impl FnOnce(&mut Session) -> R) -> Option<R> {
 /// The active session of this thread. The drop removes the session.
 #[derive(Debug)]
 pub(crate) struct ActiveSession {
+    /// The session belongs to one thread, thus this value must stay on that thread
     _not_send: PhantomData<*const ()>,
 }
 
@@ -125,8 +150,11 @@ impl Drop for ActiveSession {
 
 /// What one callback records.
 struct Record {
+    /// The input arguments, in the C sequence
     args: Vec<Value>,
+    /// The values that the callback writes through output pointers
     out: Vec<Value>,
+    /// The return value, if the callback has one
     result: Option<Value>,
 }
 
@@ -195,7 +223,8 @@ fn callback<R: Copy>(
         Ok(None) => {
             let _ = writeln!(
                 std::io::stderr(),
-                "dcm-oracle: the library called {name} outside a run, or in a different callback. The call is not recorded."
+                "dcm-oracle: the library called {name} with no active run on this thread, or during a \
+                 different callback. The log does not include the call."
             );
             fallback
         }
@@ -216,7 +245,7 @@ fn callback<R: Copy>(
 ///
 /// # Safety
 ///
-/// `values` must be null or valid for `N` writes of `f64`.
+/// `values` must be null or point to `N` writable `f64` values.
 unsafe fn write_out<const N: usize>(values: *mut f64, data: [f64; N]) -> Result<(), String> {
     if values.is_null() {
         return Err("the library gave a null output pointer".to_owned());
@@ -226,11 +255,11 @@ unsafe fn write_out<const N: usize>(values: *mut f64, data: [f64; N]) -> Result<
     Ok(())
 }
 
-/// Return the text of a C string of the library, or `None` for a null pointer.
+/// Return the log value of a C string of the library: a text, or null.
 ///
 /// # Safety
 ///
-/// `text` must be null or a valid zero-terminated text.
+/// `text` must be null or point to a zero-terminated text.
 unsafe fn text(text: *const c_char) -> Value {
     if text.is_null() {
         Value::Null
@@ -244,7 +273,7 @@ unsafe fn text(text: *const c_char) -> Value {
 ///
 /// # Safety
 ///
-/// `values` must be null or valid for two writes of `f64`.
+/// `values` must be null or point to two writable `f64` values.
 unsafe fn vector(name: &'static str, values: *mut f64, pointer: *mut c_void, select: fn(&Shape) -> Option<[f64; 2]>) {
     callback(name, (), |session| {
         let id = app(pointer)?;
@@ -259,6 +288,7 @@ unsafe fn vector(name: &'static str, values: *mut f64, pointer: *mut c_void, sel
     });
 }
 
+/// `DCM_g_identify`: give the type of a geometry.
 unsafe extern "C" fn g_identify(pointer: *mut c_void) -> ffi::DCM_g_type {
     callback("g_identify", ffi::DCM_g_type::DCM_POINT, |session| {
         let id = app(pointer)?;
@@ -274,6 +304,7 @@ unsafe extern "C" fn g_identify(pointer: *mut c_void) -> ffi::DCM_g_type {
     })
 }
 
+/// `DCM_point_point`: write the position of a point.
 unsafe extern "C" fn point_point(values: *mut f64, pointer: *mut c_void) {
     // SAFETY: the library gives a buffer of two values.
     unsafe {
@@ -284,6 +315,7 @@ unsafe extern "C" fn point_point(values: *mut f64, pointer: *mut c_void) {
     }
 }
 
+/// `DCM_line_point`: write a point on a line.
 unsafe extern "C" fn line_point(values: *mut f64, pointer: *mut c_void) {
     // SAFETY: the library gives a buffer of two values.
     unsafe {
@@ -294,6 +326,7 @@ unsafe extern "C" fn line_point(values: *mut f64, pointer: *mut c_void) {
     }
 }
 
+/// `DCM_line_direction`: write the direction of a line.
 unsafe extern "C" fn line_direction(values: *mut f64, pointer: *mut c_void) {
     // SAFETY: the library gives a buffer of two values.
     unsafe {
@@ -304,6 +337,7 @@ unsafe extern "C" fn line_direction(values: *mut f64, pointer: *mut c_void) {
     }
 }
 
+/// `DCM_circle_center`: write the center of a circle.
 unsafe extern "C" fn circle_center(values: *mut f64, pointer: *mut c_void) {
     // SAFETY: the library gives a buffer of two values.
     unsafe {
@@ -314,6 +348,7 @@ unsafe extern "C" fn circle_center(values: *mut f64, pointer: *mut c_void) {
     }
 }
 
+/// `DCM_circle_radius`: give the radius of a circle.
 unsafe extern "C" fn circle_radius(pointer: *mut c_void) -> f64 {
     callback("circle_radius", 0.0, |session| {
         let id = app(pointer)?;
@@ -327,6 +362,7 @@ unsafe extern "C" fn circle_radius(pointer: *mut c_void) -> f64 {
     })
 }
 
+/// `DCM_dimension_type`: give the type of a dimension.
 unsafe extern "C" fn dimension_type(pointer: *mut c_void) -> ffi::DCM_d_type {
     callback("dimension_type", ffi::DCM_d_type::DCM_DISTANCE, |session| {
         let id = app(pointer)?;
@@ -338,6 +374,7 @@ unsafe extern "C" fn dimension_type(pointer: *mut c_void) -> ffi::DCM_d_type {
     })
 }
 
+/// `DCM_dimension_value`: give the value of a dimension.
 unsafe extern "C" fn dimension_value(pointer: *mut c_void) -> f64 {
     callback("dimension_value", 0.0, |session| {
         let id = app(pointer)?;
@@ -349,6 +386,7 @@ unsafe extern "C" fn dimension_value(pointer: *mut c_void) -> f64 {
     })
 }
 
+/// `DCM_transform`: move a geometry with a rigid transform, and record the 3×3 matrix.
 unsafe extern "C" fn transform(values: *mut f64, pointer: *mut c_void) {
     callback("transform", (), |session| {
         if values.is_null() {
@@ -363,6 +401,7 @@ unsafe extern "C" fn transform(values: *mut f64, pointer: *mut c_void) {
     });
 }
 
+/// `DCM_set_radius`: change the radius of a circle.
 unsafe extern "C" fn set_radius(value: f64, pointer: *mut c_void) {
     callback("set_radius", (), |session| {
         let id = app(pointer)?;
@@ -382,18 +421,22 @@ fn value_output(name: &'static str, value: f64, pointer: *mut c_void) {
     });
 }
 
+/// `DCM_scale_transform`: record the scale of a scalable set.
 unsafe extern "C" fn scale_transform(value: f64, pointer: *mut c_void) {
     value_output("scale_transform", value, pointer);
 }
 
+/// `DCM_set_major_radius`: record the major radius of an ellipse.
 unsafe extern "C" fn set_major_radius(value: f64, pointer: *mut c_void) {
     value_output("set_major_radius", value, pointer);
 }
 
+/// `DCM_set_minor_radius`: record the minor radius of an ellipse.
 unsafe extern "C" fn set_minor_radius(value: f64, pointer: *mut c_void) {
     value_output("set_minor_radius", value, pointer);
 }
 
+/// `DCM_bi_scale_transform`: record the two scales of a set with two scales.
 unsafe extern "C" fn bi_scale_transform(value1: f64, value2: f64, pointer: *mut c_void) {
     callback("bi_scale_transform", (), |session| {
         let node = session.pointer(pointer);
@@ -404,6 +447,7 @@ unsafe extern "C" fn bi_scale_transform(value1: f64, value2: f64, pointer: *mut 
     });
 }
 
+/// `DCM_size_transform`: record the change of a size.
 unsafe extern "C" fn size_transform(pointer: *mut c_void, value: f64) {
     callback("size_transform", (), |session| {
         let node = session.pointer(pointer);
@@ -422,26 +466,32 @@ fn two_ints(name: &'static str, first: c_int, second: c_int, pointer: *mut c_voi
     });
 }
 
+/// `DCM_g_status`: record the change of the status of a geometry.
 unsafe extern "C" fn g_status(old: ffi::g_node_status, new: ffi::g_node_status, pointer: *mut c_void) {
     two_ints("g_status", old.0, new.0, pointer);
 }
 
+/// `DCM_new_underdefined_status`: record the change of the under-defined bits of a geometry.
 unsafe extern "C" fn new_underdefined_status(old: c_int, new: c_int, pointer: *mut c_void) {
     two_ints("new_underdefined_status", old, new, pointer);
 }
 
+/// `DCM_d_status`: record the change of the status of a dimension.
 unsafe extern "C" fn d_status(old: ffi::d_node_status, new: ffi::d_node_status, pointer: *mut c_void) {
     two_ints("d_status", old.0, new.0, pointer);
 }
 
+/// `DCM_p_status`: record the change of the status of a p node.
 unsafe extern "C" fn p_status(old: ffi::g_node_status, new: ffi::g_node_status, pointer: *mut c_void) {
     two_ints("p_status", old.0, new.0, pointer);
 }
 
+/// `DCM_v_status`: record the change of the status of a variable.
 unsafe extern "C" fn v_status(old: ffi::g_node_status, new: ffi::g_node_status, pointer: *mut c_void) {
     two_ints("v_status", old.0, new.0, pointer);
 }
 
+/// `DCM_e_status`: record the change of the status of an equation.
 unsafe extern "C" fn e_status(old: ffi::d_node_status, new: ffi::d_node_status, pointer: *mut c_void) {
     two_ints("e_status", old.0, new.0, pointer);
 }
@@ -454,14 +504,17 @@ fn one_int(name: &'static str, value: c_int, pointer: *mut c_void) {
     });
 }
 
+/// `DCM_d_satisfied_status`: record the satisfied status of a dimension.
 unsafe extern "C" fn d_satisfied_status(status: ffi::DCM_satisfied_status, pointer: *mut c_void) {
     one_int("d_satisfied_status", status.0, pointer);
 }
 
+/// `DCM_r_satisfied_status`: record the satisfied status of an r node.
 unsafe extern "C" fn r_satisfied_status(status: ffi::DCM_satisfied_status, pointer: *mut c_void) {
     one_int("r_satisfied_status", status.0, pointer);
 }
 
+/// `DCM_e_satisfied_status`: record the satisfied status of an equation.
 unsafe extern "C" fn e_satisfied_status(status: ffi::DCM_satisfied_status, pointer: *mut c_void) {
     one_int("e_satisfied_status", status.0, pointer);
 }
@@ -474,18 +527,24 @@ fn pointer_only(name: &'static str, pointer: *mut c_void) {
     });
 }
 
+/// `DCM_circle_inverted`: record that a circle is inverted.
 unsafe extern "C" fn circle_inverted(pointer: *mut c_void) {
     pointer_only("circle_inverted", pointer);
 }
 
+/// `DCM_circle_just_inverted`: record that a circle became inverted in this solve.
 unsafe extern "C" fn circle_just_inverted(pointer: *mut c_void) {
     pointer_only("circle_just_inverted", pointer);
 }
 
+/// `DCM_erased_node`: record an erased node, and forget the number of its library pointer.
+///
+/// The arguments are the node type, the node of the library, and the application pointer (measured).
 unsafe extern "C" fn erased_node(node_type: ffi::DCM_node_type, pointer1: *mut c_void, pointer2: *mut c_void) {
     callback("erased_node", (), |session| {
         let first = session.pointer(pointer1);
         let second = session.pointer(pointer2);
+        session.forget(pointer1);
         Ok((Record::args(vec![Value::Int(node_type.0.into()), first, second]), ()))
     });
 }
@@ -506,12 +565,16 @@ fn stop_for_unregistered(session: &Session, function: &Value) -> ! {
     for (index, entry) in session.entries.iter().enumerate().skip(start) {
         let _ = writeln!(stderr, "{index:5} {entry}");
     }
-    std::process::abort()
+    let _ = stderr.flush();
+    // SAFETY: `_exit` stops the process at once. It runs no destructor of the original, because the state
+    // of the original is not known at this point. After this callback, the library calls a null pointer.
+    unsafe { _exit(EXIT_UNREGISTERED) }
 }
 
 /// The value of `DCM_debug_message_type` for an unregistered function.
 const UNREGISTERED: c_int = ffi::DCM_debug_message_type::DCM_DEBUG_MESSAGE_UNREGISTERED_FRUSTUM_FUNCTION.0;
 
+/// `DCM_integration_debug_message`: record a message of the library.
 unsafe extern "C" fn integration_debug_message(
     pointer: *mut c_void,
     message_type: ffi::DCM_debug_message_type,
@@ -532,6 +595,7 @@ unsafe extern "C" fn integration_debug_message(
     });
 }
 
+/// `DCM_debug_message`: record a message of the library.
 unsafe extern "C" fn debug_message(
     message_type: ffi::DCM_debug_message_type,
     text1: *const c_char,
@@ -560,23 +624,28 @@ fn query(name: &'static str, enum_name: &str, default: i64, pointer: *mut c_void
     })
 }
 
+/// `DCM_dd_alignment`: give the alignment of a directed distance.
 unsafe extern "C" fn dd_alignment(pointer: *mut c_void) -> ffi::DCM_alignment {
     ffi::DCM_alignment(query("dd_alignment", "DCM_alignment", 0, pointer))
 }
 
+/// `DCM_dimension_alignment`: give the alignment of a dimension.
 unsafe extern "C" fn dimension_alignment(pointer: *mut c_void) -> ffi::DCM_alignment {
     ffi::DCM_alignment(query("dimension_alignment", "DCM_alignment", 0, pointer))
 }
 
+/// `DCM_symmetry_alignment`: give the alignment of a symmetric constraint.
 unsafe extern "C" fn symmetry_alignment(pointer: *mut c_void) -> ffi::DCM_sym_alignment {
     ffi::DCM_sym_alignment(query("symmetry_alignment", "DCM_sym_alignment", 0, pointer))
 }
 
+/// `DCM_tangent_alignment`: give the alignment of a tangent.
 unsafe extern "C" fn tangent_alignment(pointer: *mut c_void) -> ffi::DCM_tan_alignment {
     let free = ffi::DCM_tan_alignment::DCM_TAN_ALIGNMENT_FREE.0;
     ffi::DCM_tan_alignment(query("tangent_alignment", "DCM_tan_alignment", free.into(), pointer))
 }
 
+/// `DCM_circle_allow_zero_radius`: tell if a circle can have the radius zero.
 unsafe extern "C" fn circle_allow_zero_radius(pointer: *mut c_void) -> ffi::DCM_allow_zero_radius {
     let default = ffi::DCM_allow_zero_radius::DCM_ALLOW_ZERO_RADIUS_DEFAULT.0;
     ffi::DCM_allow_zero_radius(query(
@@ -587,6 +656,7 @@ unsafe extern "C" fn circle_allow_zero_radius(pointer: *mut c_void) -> ffi::DCM_
     ))
 }
 
+/// `DCM_circle_allow_inversion`: tell if a circle can become inverted.
 unsafe extern "C" fn circle_allow_inversion(pointer: *mut c_void) -> ffi::DCM_allow_circle_inversion {
     let default = ffi::DCM_allow_circle_inversion::DCM_ALLOW_CIRCLE_INVERSION_DEFAULT.0;
     ffi::DCM_allow_circle_inversion(query(
@@ -597,10 +667,12 @@ unsafe extern "C" fn circle_allow_inversion(pointer: *mut c_void) -> ffi::DCM_al
     ))
 }
 
+/// `DCM_dimension_rigid`: tell if a dimension is rigid.
 unsafe extern "C" fn dimension_rigid(pointer: *mut c_void) -> ffi::DCM_d_rigidity {
     ffi::DCM_d_rigidity(query("dimension_rigid", "DCM_d_rigidity", 0, pointer))
 }
 
+/// `DCM_directed_distance`: tell if a distance has a direction. The answer is always `DCM_NOT_DIRECTED`.
 unsafe extern "C" fn directed_distance(
     pointer: *mut c_void,
     _values: *mut f64,
@@ -618,9 +690,10 @@ unsafe extern "C" fn directed_distance(
     )
 }
 
+/// `DCM_dimension_point`: tell if the application has a help point. The answer is always `DCM_FALSE`.
 unsafe extern "C" fn dimension_point(_values: *mut f64, pointer1: *mut c_void, pointer2: *mut c_void) -> c_longlong {
     // The library has no default for this field, and it calls it in `DCM_add_d` for a tangent (measured).
-    // The application gives no help point: the result is `DCM_FALSE`, and the buffer does not change.
+    // The buffer does not change.
     callback("dimension_point", 0, |session| {
         let first = session.pointer(pointer1);
         let second = session.pointer(pointer2);
@@ -628,6 +701,7 @@ unsafe extern "C" fn dimension_point(_values: *mut f64, pointer1: *mut c_void, p
     })
 }
 
+/// `DCM_abort_dcm`: tell if the library must stop. The answer is always `DCM_FALSE`.
 unsafe extern "C" fn abort_dcm(pointer: *mut c_void) -> c_longlong {
     callback("abort_dcm", 0, |session| {
         let system = session.pointer(pointer);
@@ -635,6 +709,7 @@ unsafe extern "C" fn abort_dcm(pointer: *mut c_void) -> c_longlong {
     })
 }
 
+/// `DCM_abort`: tell if the library must stop. The answer is always `DCM_FALSE`.
 unsafe extern "C" fn abort() -> c_int {
     callback("abort", 0, |_| Ok((Record::args(Vec::new()).result(Value::Int(0)), 0)))
 }
@@ -661,9 +736,13 @@ impl std::fmt::Debug for CallbackInfo {
 
 /// The callbacks of the application, in the sequence of the fields of `DCM_frustum_functions`.
 ///
-/// The base set (`optional: false`) holds the geometry and dimension inputs, all outputs and statuses,
-/// `erased_node`, and the two debug messages. The optional queries answer with the value of the
-/// scenario (`answers`), or with the default of the library (notes, section 12.3).
+/// The base set (`optional: false`) holds the geometry and dimension inputs, `dimension_point`, all
+/// outputs and statuses, `erased_node`, and `integration_debug_message`. The optional queries answer with
+/// the value of the scenario (`answers`), or with the default of the library (notes, section 12.3).
+///
+/// `debug_message` is optional: when `integration_debug_message` is registered, the library does not
+/// use `debug_message`. If the two are registered, the registration gives a message of type 1,
+/// "integration_debug_message hides deprecated function debug_message" (measured).
 pub const CALLBACKS: &[CallbackInfo] = &[
     CallbackInfo {
         name: "g_identify",
@@ -862,7 +941,7 @@ pub const CALLBACKS: &[CallbackInfo] = &[
     },
     CallbackInfo {
         name: "debug_message",
-        optional: false,
+        optional: true,
         install: |t| t.debug_message = Some(debug_message),
     },
 ];
@@ -932,6 +1011,7 @@ mod tests {
         let (table, names) = table(&["abort_dcm".to_owned()]).unwrap();
         assert!(table.abort_dcm.is_some());
         assert!(table.dd_alignment.is_none());
+        assert!(table.debug_message.is_none());
         assert!(names.contains(&"abort_dcm".to_owned()));
         assert!(!names.contains(&"dd_alignment".to_owned()));
     }
@@ -963,5 +1043,19 @@ mod tests {
             if name == "point_point" && out == &vec![Value::doubles(&[3.0, 4.0])]));
         assert!(matches!(&session.entries[1], Entry::Error { context, .. } if context == "point_point"));
         assert!(with_session(|_| ()).is_none());
+    }
+
+    #[test]
+    fn a_used_address_again_gets_a_new_number() {
+        let mut session = Session::new(Model::default());
+        let address = std::ptr::without_provenance::<c_void>(0x1000);
+        let other = std::ptr::without_provenance::<c_void>(0x2000);
+        assert_eq!(session.pointer(address), Value::Ptr(0));
+        assert_eq!(session.pointer(other), Value::Ptr(1));
+        assert_eq!(session.pointer(address), Value::Ptr(0));
+        session.forget(address);
+        assert_eq!(session.pointer(address), Value::Ptr(2));
+        assert_eq!(session.pointer(std::ptr::null()), Value::Null);
+        assert_eq!(session.pointer(crate::model::app_pointer(4)), Value::App(4));
     }
 }

@@ -1,8 +1,8 @@
 //! Compare local functions of the original library with the `d3u` crate, bit for bit (task O.3).
 //!
-//! Each property test runs 10,000 cases with a fixed seed, thus each run tests the same inputs. The
+//! Each property test runs 10,000 cases with a constant seed, thus each run tests the same inputs. The
 //! inputs include zeros, subnormal values, and infinities. The bit tests use no NaN input, because
-//! the payload of a NaN result depends on the operand sequence that a compiler selects. A separate
+//! the payload of a NaN result depends on the operand sequence that a compiler selects. A different
 //! test compares only `is_nan` for NaN inputs.
 
 use d3u::geom::{Resolution, Vec2};
@@ -16,7 +16,7 @@ use proptest::test_runner::{Config, RngAlgorithm, TestRng, TestRunner};
 /// The number of cases of each property test.
 const CASES: u32 = 10_000;
 
-/// A runner with a fixed seed, [`CASES`] cases, and no regression files.
+/// A runner with a constant seed, [`CASES`] cases, and no regression files.
 fn runner() -> TestRunner {
     let config = Config {
         cases: CASES,
@@ -48,7 +48,7 @@ fn vector() -> impl Strategy<Value = [f64; 2]> {
     [number(), number()]
 }
 
-/// A pair of unit directions that are nearly parallel, nearly normal, or random.
+/// A pair of unit directions that are almost parallel, almost normal, or random.
 fn directions() -> impl Strategy<Value = ([f64; 2], [f64; 2])> {
     let angle = -std::f64::consts::PI..std::f64::consts::PI;
     let offset = prop_oneof![
@@ -86,6 +86,7 @@ where
     }
 }
 
+/// The addresses from the `.symtab` call the correct code: two results that are easy to calculate.
 #[test]
 fn the_symbol_table_agrees_with_the_loaded_code() {
     let Some((oracle, internals)) = internals() else {
@@ -99,6 +100,7 @@ fn the_symbol_table_agrees_with_the_loaded_code() {
     assert_ne!(oracle.base(), 0);
 }
 
+/// `operator%` and `operator*` of `D3U_vec2` agree with `Vec2::dot` and `Vec2::cross`.
 #[test]
 fn vec2_products_agree() {
     let Some((_oracle, internals)) = internals() else {
@@ -113,6 +115,7 @@ fn vec2_products_agree() {
     });
 }
 
+/// `length`, `length_squared`, and `length_sqrd` of `D3U_vec2` agree with `Vec2`.
 #[test]
 fn vec2_lengths_agree() {
     let Some((_oracle, internals)) = internals() else {
@@ -139,6 +142,9 @@ fn vec2_lengths_agree() {
     });
 }
 
+/// `D3U_vec2::argument` agrees with `Vec2::argument` when the two use the `atan2` of `libm.so.6`.
+///
+/// With `DCM_ORACLE_MATHS=libimf`, the test writes the number of different results and gives no error.
 #[test]
 fn vec2_argument_agrees_with_the_same_maths_library() {
     let Some((oracle, internals)) = internals() else {
@@ -166,7 +172,7 @@ fn vec2_argument_agrees_with_the_same_maths_library() {
         }
     }
     eprintln!(
-        "argument with libimf: {} of {CASES} inputs differ from d3u",
+        "argument with libimf: {} of {CASES} inputs give a result that is different from d3u",
         differences.len()
     );
     for (a, original, ported) in differences.iter().take(5) {
@@ -178,6 +184,7 @@ fn vec2_argument_agrees_with_the_same_maths_library() {
     }
 }
 
+/// `zero_length`, `is_parallel`, and `is_normal` agree with `Vec2` for random resolutions.
 #[test]
 fn resolution_tests_agree() {
     let Some((_oracle, internals)) = internals() else {
@@ -216,6 +223,46 @@ fn resolution_tests_agree() {
     );
 }
 
+/// The resolution tests at their limit: the square of the resolution is equal to the value.
+///
+/// Only these cases show the difference between `<` and `<=`. The original gives `true` for
+/// `is_parallel` and `is_normal`, and `false` for `zero_length`.
+#[test]
+fn resolution_tests_agree_at_the_limit() {
+    let Some((_oracle, internals)) = internals() else {
+        return;
+    };
+    check(&(directions(), vector()), |((a, b), p)| {
+        let cross = a[0] * b[1] - a[1] * b[0];
+        let dot = a[0] * b[0] + a[1] * b[1];
+        let length_squared = p[0] * p[0] + p[1] * p[1];
+        let limit = |linear_squared: f64, angular_squared: f64| Resolution {
+            linear: 0.0,
+            angular: 0.0,
+            linear_squared,
+            angular_squared,
+        };
+        let parallel_limit = limit(0.0, cross * cross);
+        let normal_limit = limit(0.0, dot * dot);
+        let zero_limit = limit(length_squared, 0.0);
+        let raw = |r: &Resolution| [r.linear, r.angular, r.linear_squared, r.angular_squared];
+        // SAFETY: `Internals::load` validated the addresses, and the file does not change during the test.
+        let (parallel, normal, zero) = unsafe {
+            (
+                internals.dir2_is_parallel(a, b, raw(&parallel_limit), false),
+                internals.dir2_is_normal(a, b, raw(&normal_limit)),
+                internals.vec2_zero_length(p, raw(&zero_limit)),
+            )
+        };
+        prop_assert!(parallel && normal && !zero, "{:?} {:?} {:?}", a, b, p);
+        prop_assert_eq!(parallel, v(a).is_parallel(v(b), &parallel_limit, false));
+        prop_assert_eq!(normal, v(a).is_normal(v(b), &normal_limit));
+        prop_assert_eq!(zero, v(p).is_zero_length(&zero_limit), "zero_length {:?}", p);
+        Ok(())
+    });
+}
+
+/// With NaN inputs, the original and `Vec2` give a NaN result for the same inputs.
 #[test]
 fn nan_inputs_give_nan_results() {
     let Some((_oracle, internals)) = internals() else {
@@ -241,13 +288,19 @@ fn nan_inputs_give_nan_results() {
 /// One operation on a random generator.
 #[derive(Clone, Copy, Debug)]
 enum Draw {
+    /// `random_int64`
     Int64,
+    /// `random_int32`
     Int32,
+    /// `random_double`
     Double,
+    /// `DCM2_rand` with this bound
     Rand(i32),
+    /// `set_seed` with this seed
     Seed(u32),
 }
 
+/// The random generator of the original and `Ran` give the same values for the same sequence of operations.
 #[test]
 fn random_generators_agree() {
     let Some((_oracle, internals)) = internals() else {
@@ -290,7 +343,7 @@ fn random_generators_agree() {
 fn build_circle_root_model(flag: bool, signs: [i32; 3]) -> i32 {
     const LOOKUP: [i32; 8] = [6, 2, 7, 5, 3, 8, 1, 4];
     let index = usize::from(signs[0] > 0) + 2 * usize::from(signs[1] > 0) + 4 * usize::from(signs[2] > 0);
-    // `index` is less than 8, thus the conversion is exact.
+    // `index` is less than 8, thus the conversion does not change the value.
     if flag { index as i32 | 0x40 } else { LOOKUP[index] }
 }
 
@@ -315,11 +368,12 @@ fn circle_signs_model(root: i32) -> [i32; 3] {
 
 /// The two bits of a line-line root number, as the disassembly of `DCM2_dm_line_line_roots` (0x38cac0) shows.
 fn line_line_roots_model(root: i32) -> [i32; 2] {
-    // The code shifts the bits with `shr`, a logical shift. Each result is 0 or 1, thus the casts are exact.
+    // The code moves the bits with `shr`, a logical shift. Each result is 0 or 1, thus the casts keep the value.
     let bits = root.wrapping_sub(1) as u32;
     [(bits & 1) as i32, ((bits >> 1) & 1) as i32]
 }
 
+/// `DCM2_dm_build_circle_root` agrees with its model, and `DCM2_dm_circle_signs` gives the signs back.
 #[test]
 fn circle_root_numbers_go_and_come_back() {
     let Some((_oracle, internals)) = internals() else {
@@ -337,6 +391,7 @@ fn circle_root_numbers_go_and_come_back() {
     });
 }
 
+/// `DCM2_dm_circle_signs` and `DCM2_dm_line_line_roots` agree with their models for all integers.
 #[test]
 fn root_number_decoders_agree_with_their_models() {
     let Some((_oracle, internals)) = internals() else {

@@ -21,6 +21,7 @@ const TWO_POINTS: &str = r#"{
   ]
 }"#;
 
+/// `DCM_re_evaluate` moves the free point with one `transform`, and sends the status callbacks.
 #[test]
 fn re_evaluate_records_the_transform_and_the_statuses() {
     let Some(oracle) = acquire().expect("open the original library") else {
@@ -50,6 +51,7 @@ fn re_evaluate_records_the_transform_and_the_statuses() {
     assert!(log.callbacks_named("d_status").count() > 0, "{text}");
 }
 
+/// Each maths import of the original comes from the file that the binding selects.
 #[test]
 fn the_maths_providers_are_known() {
     let Some(oracle) = acquire().expect("open the original library") else {
@@ -57,5 +59,6 @@ fn the_maths_providers_are_known() {
     };
     let providers = oracle.maths_providers();
     assert!(providers.iter().any(|(name, _)| name == "atan2"), "{providers:?}");
-    assert!(providers.iter().all(|(_, file)| !file.is_empty()), "{providers:?}");
+    let expected = oracle.paths().maths.provider();
+    assert!(providers.iter().all(|(_, file)| file == expected), "{providers:?}");
 }

@@ -1,6 +1,6 @@
 {
   "name": "lines_and_circle",
-  "description": "A fixed point, two perpendicular lines, a point on a line, and a circle with a radius that touches a line. The application changes the radius, resets, undoes, erases a distance, and solves again after each change.",
+  "description": "A fixed point, two perpendicular lines, a point on a line, and a circle with a radius that touches a line. The application changes the radius, resets, undoes, erases a distance and adds it again, erases a point with its two constraints, and solves again after each change.",
   "geometry": [
     { "id": 1, "point": [0.0, 0.0] },
     { "id": 2, "line": { "point": [0.0, 2.0], "direction": [1.0, 0.0] } },
@@ -38,6 +38,13 @@
     { "op": "erase", "id": 14 },
     { "op": "re_evaluate" },
     { "op": "snapshot" },
-    { "op": "status", "id": 4 }
+    { "op": "status", "id": 4 },
+    { "op": "add", "id": 14 },
+    { "op": "re_evaluate" },
+    { "op": "snapshot" },
+    { "op": "status", "id": 14 },
+    { "op": "erase", "id": 4 },
+    { "op": "re_evaluate" },
+    { "op": "snapshot" }
   ]
 }
