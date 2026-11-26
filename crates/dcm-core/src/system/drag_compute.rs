@@ -797,6 +797,73 @@ mod tests {
         assert_eq!(s.geometry(partner).slots.slots[k], t);
     }
 
+    /// The circle 3 at (0.05, 0) with the radius 2.4 and a radius drag to 2.8, as in `c8_radius_drag`.
+    fn radius_drag() -> (System<TestApp>, Id<GNode>, Id<Partition>) {
+        let (mut s, _, _) = system();
+        s.app.shapes.insert(3, Shape::Circle([0.05, 0.0], 2.4));
+        let circle = s.add_g(AppPtr::from_addr(3)).expect("a circle");
+        let p = s.partition_of(circle);
+        let radius = Drag {
+            node: circle,
+            matrix: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
+            value: 2.8,
+            transformation: DRAG_RADIUS,
+        };
+        s.prepare_drag(p, &[radius], 5).expect("no abort");
+        (s, circle, p)
+    }
+
+    #[test]
+    fn the_jiggle_of_a_radius_drag_adds_the_offset_to_the_radius() {
+        let (mut s, circle, p) = radius_drag();
+        assert_eq!(s.partitions[p].drag_arrays.values, [2.8]);
+        let (t, offset) = s
+            .transform_for_jiggled_drag(p, circle, DRAG_RADIUS, 1)
+            .expect("a transform");
+        // Without a1, only the offset 1 of the slot of the state changes. T has no effect.
+        assert!(s.jiggle_dragged_geometries(p, false, false));
+        let k = s.globals.apply_state.slot();
+        let slot = s.geometry(circle).slots.slots[k];
+        assert_eq!((slot.tx, slot.ty), (0.0, 0.0));
+        assert_eq!(slot.offset_1, (2.4 + offset) - 2.4);
+        // With a1, the value goes into the r node of the drag.
+        s.apply_drag(circle, DRAG_RADIUS);
+        let r = s.drag_radius(circle, ConstraintKind::RADIUS).expect("the r node");
+        let view = s.bond_globals().view;
+        let expected = s.bond_geometry(circle).radius(&view) + offset;
+        s.jiggle_radius(circle, DRAG_RADIUS, &t, offset, true);
+        assert_eq!(s.r_nodes[r].data.value(), expected);
+        assert_eq!(s.drag_status(circle), DRAG_TRANSFORMED);
+        assert_eq!(s.g_nodes[circle].flags & G_INCREMENTAL, G_INCREMENTAL);
+    }
+
+    #[test]
+    fn a_radius_drag_with_its_r_node_does_not_fail_and_resets_its_status() {
+        let (mut s, circle, p) = radius_drag();
+        s.apply_drag(circle, DRAG_RADIUS);
+        s.set_g_status(circle, RESOLVED);
+        assert!(!s.drag_failed(circle, DRAG_RADIUS));
+        assert_eq!(s.dragged_geometry_result(p, 0), DraggingResult::Succeeded);
+        s.reset_drag_status(circle, DRAG_RADIUS);
+        assert_eq!(s.drag_status(circle), DRAG_RESET);
+        s.set_g_status(circle, 10);
+        assert!(s.drag_failed(circle, DRAG_RADIUS));
+        assert_eq!(s.dragged_geometry_result(p, 0), DraggingResult::Failed);
+    }
+
+    #[test]
+    fn reset_inversions_to_inter_copies_bit_1_into_bit_2_of_a_circle() {
+        let (mut s, circle, p) = radius_drag();
+        let point = s.partitions[p].drag_arrays.nodes[0];
+        assert_eq!(point, circle);
+        s.geometry_mut(circle).inversion_376 = 2;
+        s.reset_inversions_to_inter(p);
+        assert_eq!(s.geometry(circle).inversion_376, 6);
+        s.geometry_mut(circle).inversion_376 = 5;
+        s.reset_inversions_to_inter(p);
+        assert_eq!(s.geometry(circle).inversion_376, 1);
+    }
+
     #[test]
     fn set_drag_transform_writes_the_slot_of_the_state_and_the_position() {
         let (mut s, [g1, _], p) = system();
