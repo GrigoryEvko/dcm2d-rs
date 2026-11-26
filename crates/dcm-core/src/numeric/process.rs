@@ -129,6 +129,16 @@ pub fn angle_component(kind: GeometryKind) -> i32 {
     }
 }
 
+/// `DCM2_subdiagram::set_curvature_scale(g, ng)` (0xaad3f0) for a plain g node: the curvature scale (+56 of the
+/// numeric geometry) becomes 1.0. O(1).
+///
+/// The original writes the scale +408 of the subdiagram only if slot 2192 (`equal_cur`) gives a curvature, or slot
+/// 2264 (`scalar_value_g_node`) gives a node with the type 75 at +528. The two slots of a plain `DCM2_g_node`
+/// (0x277570 and 0x277610) give null, and the slice has no other g node class.
+pub fn set_curvature_scale(r: &mut NumericG) {
+    r.curvature_scale = 1.0;
+}
+
 impl<F: Application> System<F> {
     /// `DCM2_subdiagram::process_for_resolve(anti_coi)` (0xac7e40). The result is 1 if the rows and the unknowns are
     /// consistent (`verify_row_numbers`). O(n + m) in the records and the rows.
@@ -436,11 +446,12 @@ impl<F: Application> System<F> {
     /// A record with the index `i` ≥ 0 gets +64 = `i + 1` and the fixed type 0. A negative index stays, with the
     /// fixed type 1. Each component gets +64 as its column, and the record owns it. A line (types 1 and 16) gets the
     /// centre as the reference point, and the angle scale. A point keeps the angle scale 1.0 of the constructor of
-    /// `DCM2_numeric_geometry` (measured). The byte +382 (`fix_components`) is clear in the slice.
+    /// `DCM2_numeric_geometry` (measured). A circle (the types 2 and 12) also keeps it, and gets
+    /// [`set_curvature_scale`]. The byte +382 (`fix_components`) is clear in the slice.
     ///
     /// # Panics
     ///
-    /// For a geometry other than a point or a line.
+    /// For a geometry other than a point, a line, or a circle.
     fn init_numeric_g(&self, r: &mut NumericG, k: usize, index: i32, centre: Vec2, angle_scale: f64) {
         let (index, fixed) = if index >= 0 {
             (index + 1, 0)
@@ -454,7 +465,7 @@ impl<F: Application> System<F> {
         r.fixed = vec![fixed; k];
         let kind = self.geometry(r.node).kind.0;
         assert!(
-            matches!(kind, 0 | 1),
+            matches!(kind, 0 | 1 | 2 | 12),
             "init_numeric_g (0xab7f00) of a geometry of the type {kind} is not in the slice"
         );
         if kind == 1 {
@@ -463,6 +474,9 @@ impl<F: Application> System<F> {
         } else {
             r.reference = Vec2 { x: 0.0, y: 0.0 };
             r.angle_scale = 1.0;
+        }
+        if matches!(kind, 2 | 12) {
+            set_curvature_scale(r);
         }
     }
 
@@ -750,17 +764,34 @@ mod tests {
     use super::*;
     use crate::numeric::subdiagram::tests::free_angle_lines;
 
-    /// The v loop of `init_numerics` accepts the r records 11 and 14. The member loop then stops at the circle 3,
-    /// which is the first g record.
+    /// The v loop of `init_numerics` accepts the r records 11 and 14. Each circle member gets three components, the
+    /// curvature scale 1.0, and the angle scale 1.0 of the constructor.
     #[test]
-    #[should_panic(expected = "init_numeric_g (0xab7f00) of a geometry of the type 2 is not in the slice")]
-    fn init_numerics_accepts_the_r_records_and_stops_at_a_circle() {
-        let (s, [_, c2, ..], _, _) = crate::numeric::subdiagram::tests::tangent_circles();
+    fn init_numerics_accepts_the_r_records_and_the_circles() {
+        let (s, [l1, c2, c3, p4], _, _) = crate::numeric::subdiagram::tests::tangent_circles();
         let mut sub = Subdiagram::new(c2, true);
         s.collect_members(&mut sub);
         s.estimate_size(&mut sub);
         assert_eq!(sub.v.iter().filter(|r| matches!(r.node, VNode::R(_))).count(), 2);
         s.init_numerics(&mut sub);
+        let members: Vec<_> = sub
+            .g
+            .iter()
+            .map(|r| (r.node, r.index, r.columns.clone(), [r.angle_scale, r.curvature_scale]))
+            .collect();
+        assert_eq!(members, [(c3, 1, vec![1; 3], [1.0; 2]), (c2, 2, vec![2; 3], [1.0; 2])]);
+        let fixed: Vec<(Id<GNode>, i32)> = sub.fixed.iter().map(|r| (r.node, r.index)).collect();
+        assert_eq!(fixed, [(l1, -1), (p4, -2)]);
+    }
+
+    /// A plain g node gets the curvature scale 1.0, also after a different value.
+    #[test]
+    fn the_curvature_scale_of_a_plain_circle_is_1() {
+        let (_, [_, c2, ..], _, _) = crate::numeric::subdiagram::tests::tangent_circles();
+        let mut r = NumericG::new(c2);
+        r.curvature_scale = 7.0;
+        set_curvature_scale(&mut r);
+        assert_eq!(r.curvature_scale, 1.0);
     }
 
     #[test]

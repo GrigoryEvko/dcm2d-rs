@@ -76,6 +76,10 @@ pub struct NumericG {
     /// The byte +120 of the numeric geometry (+136): `modify_geometries` changes the sign of the increment of the
     /// component 0
     pub reversed: bool,
+    /// The curvature scale of the numeric geometry (+136, its +56): `set_curvature_scale` (0xaad3f0) writes it for a
+    /// circle. The constructor of `DCM2_numeric_geometry` (0x74dca0) writes the pair at +40 and +48 into +56 and +64.
+    /// The port uses 1.0, the angle scale that the probes measure for a point.
+    pub curvature_scale: f64,
 }
 
 impl NumericG {
@@ -93,6 +97,7 @@ impl NumericG {
             angle_scale: 1.0,
             angle_reversed: false,
             reversed: false,
+            curvature_scale: 1.0,
         }
     }
 }
