@@ -161,6 +161,33 @@ impl<F: Application> System<F> {
 #[cfg(test)]
 mod tests {
     use super::super::tests::midpoint;
+    use super::*;
+
+    #[test]
+    fn the_distance_to_a_point_and_to_a_line() {
+        use crate::model::geometry::GeometryValue;
+        let ctx = ViewContext {
+            state: crate::model::view::ApplyState(0),
+            angular: 1.0e-10,
+            epsilon: 1.0e-10,
+            renorm: false,
+        };
+        let point = BondGeometry::new(
+            GeometryKind::POINT,
+            GeometryValue::Point {
+                position: Vec2::new(3.0, 4.0),
+            },
+        );
+        let line = BondGeometry::new(
+            GeometryKind::LINE,
+            GeometryValue::Line {
+                point: Vec2::new(1.0, 0.0),
+                direction: Vec2::new(2.0, 0.0),
+            },
+        );
+        assert_eq!(gm_distance_to_point(Vec2::ZERO, &point, &ctx), 5.0);
+        assert_eq!(gm_distance_to_point(Vec2::new(3.0, -2.0), &line, &ctx), 2.0);
+    }
 
     #[test]
     fn the_end_bond_has_the_distance_from_the_centre_to_the_other_end() {

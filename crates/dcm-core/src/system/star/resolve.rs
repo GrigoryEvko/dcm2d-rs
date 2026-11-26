@@ -133,14 +133,16 @@ impl<F: Application> System<F> {
     /// each star d node calls. O(n) in the bonds of the star.
     ///
     /// The key node is the graph node of the partner of the bond before the head (h +24 of the head), that is the
-    /// tail of the circular bond list of the star (`DCM2_g_node::graph_node`, which is the node itself in the slice).
+    /// tail of the circular bond list of the star. `DCM2_g_node::graph_node` (0x5e5330) gives the set of the list of
+    /// the node (slots 10 and 7 of the list), else the node. The port has no such list (refer to `my_set`), thus the
+    /// graph node is the node.
     /// For each active bond of the star, from the head: slot 29 `set_status(11, 0)` of its d node. If the partner of
     /// the bond is not the key node, the partner bond becomes passive. The loop reads the active count again after
     /// each bond.
     ///
     /// Measured in the original (`b4_midpoint_points`): the resolve of the centre passifies the bond of d3 on the
     /// star first, thus that bond is the tail and the key node is the centre. Then the two end bonds become passive.
-    pub(crate) fn star_free_subgraph(&mut self, star: Id<GNode>) {
+    pub fn star_free_subgraph(&mut self, star: Id<GNode>) {
         let list = self.g_nodes[star].bonds;
         let Some(head) = self.bond_lists[list].head() else {
             return;
@@ -169,7 +171,7 @@ impl<F: Application> System<F> {
     ///    28): the star goes to the head of R, gets the next sequence number, and the status 11.
     /// 2. For each active bond of the star, from the head: slot 177 `move_now_resolvable_to_unknown_list(U)` of the
     ///    graph node of the partner. The loop reads the active count again after each bond.
-    pub(crate) fn star_move_dependent(&mut self, p: Id<Partition>, star: Id<GNode>, unknown: Id<NodeList<GNode>>) {
+    pub fn star_move_dependent(&mut self, p: Id<Partition>, star: Id<GNode>, unknown: Id<NodeList<GNode>>) {
         self.chain_resolve_common(p, star);
         let list = self.g_nodes[star].bonds;
         let mut h = self.bond_lists[list].head();
@@ -203,6 +205,68 @@ mod tests {
         assert_eq!(s.divide_support(g[1], star), (g[0], Some(g[2])));
         assert_eq!(s.divide_support(g[2], star), (g[0], Some(g[1])));
         assert_eq!(s.divide_support(g[1], g[0]), (g[0], None));
+    }
+
+    #[test]
+    fn the_support_test_of_a_star_reads_the_two_real_supports() {
+        let (mut s, g, d) = midpoint();
+        s.prepare_midpoint_for_resolve(d, true);
+        let star = s.d_nodes[d].star.expect("the midpoint has its star");
+        assert!(s.star_support_resolvable(g[2], star), "g1 and g2 give the code 4");
+        for &x in &g[..2] {
+            s.g_nodes[x].s_status = [2; 3];
+        }
+        assert!(!s.star_support_resolvable(g[2], star), "the status 2 gives the code 0");
+        assert!(
+            !s.star_support_resolvable(g[2], g[0]),
+            "a plain partner gives its own code"
+        );
+    }
+
+    #[test]
+    fn move_dependent_resolves_the_star() {
+        let (mut s, _, d) = midpoint();
+        let p = s.partition_of_d(d);
+        s.prepare_midpoint_for_resolve(d, true);
+        let star = s.d_nodes[d].star.expect("the midpoint has its star");
+        let unknown = s.partitions[p].unknown;
+        s.star_move_dependent(p, star, unknown);
+        assert_eq!(s.g_nodes[star].links.list(), Some(s.partitions[p].resolved));
+        assert_eq!(s.g_status(star), 11);
+    }
+
+    #[test]
+    fn the_type_48_test_gives_1_for_unmovable_supports() {
+        let (mut s, g, d) = midpoint();
+        s.prepare_midpoint_for_resolve(d, true);
+        for &x in &g {
+            s.g_nodes[x].fixed = crate::system::nodes::FixedState::FIXED;
+        }
+        assert_eq!(s.level_type_48([Some(g[0]), Some(g[0]), None, Some(g[2])]), 1);
+    }
+
+    #[test]
+    #[should_panic(expected = "constrained_to in the type-48 test of resolve_level (0x9164ab) comes with task B.4")]
+    fn the_type_48_test_stops_at_a_movable_support() {
+        let (mut s, g, d) = midpoint();
+        s.prepare_midpoint_for_resolve(d, true);
+        let _ = s.level_type_48([Some(g[0]), Some(g[1]), None, None]);
+    }
+
+    #[test]
+    fn the_level_1_heap_counts_the_midstar_bonds() {
+        let (mut s, g, d) = midpoint();
+        let p = s.partition_of_d(d);
+        s.prepare_midpoint_for_resolve(d, true);
+        s.partitions[p].global_data.midstar_centres = 0;
+        assert_eq!(
+            s.level_1_midstar_counts(p, g[2]),
+            (0, 0),
+            "no count without a midstar centre"
+        );
+        s.partitions[p].global_data.midstar_centres = 1;
+        assert_eq!(s.level_1_midstar_counts(p, g[2]), (1, 0));
+        assert_eq!(s.level_1_midstar_counts(p, g[0]), (0, 1));
     }
 
     #[test]

@@ -61,7 +61,7 @@ impl<F: Application> System<F> {
     /// # Panics
     ///
     /// For the panics of [`am_i_translation_only`].
-    pub(crate) fn midpoint_propagation_transform(&self, star: Id<GNode>, t: &mut Transform2d) {
+    pub fn midpoint_propagation_transform(&self, star: Id<GNode>, t: &mut Transform2d) {
         let (gact, goth) = (self.gact_node(star), self.goth_node(star));
         let slot = self.globals.apply_state.slot();
         let (mut t1, mut t2) = (Transform2d::IDENTITY, Transform2d::IDENTITY);
@@ -112,7 +112,6 @@ mod tests {
         s.gm_transform(g[1], &move_g2);
         let mut t = Transform2d::IDENTITY;
         s.midpoint_propagation_transform(star, &mut t);
-        let _ = g[2];
         assert_eq!((t.tx, t.ty, t.c, t.s), (1.0, 2.0, 1.0, 0.0));
     }
 

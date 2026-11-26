@@ -536,9 +536,9 @@ impl<F: Application> System<F> {
     /// (task B.4).
     ///
     /// Slot 42 of MIDPOINT (`DCM2_midpoint_d_node::compute_output_status`, 0x6e36b0) also takes the worse status of
-    /// the d nodes at +328 and +336, if +328 is not null. Only the midpoint block of `partition()` with two fixed
-    /// points (task B.4) can write +328, thus the port uses the base function. Measured in `b4_midpoint_points`:
-    /// +328 is null.
+    /// the d nodes at +328 and +336, if +328 is not null. Only `DCM2_midpoint_d_node::replace_star` (0x6e6610) writes
+    /// +328, and only the rule `DCM2_replace_midpoints_with_symmetry` (0x6ef160) calls it. The port has no such rule
+    /// (task B.4), thus it uses the base function. Measured in `b4_midpoint_points`: +328 is null.
     pub fn set_d_output_status(&mut self, d: Id<super::nodes::DNode>, s: i32) {
         if self.d_nodes[d].kind != crate::model::kinds::ConstraintKind::MIDPOINT {
             self.stop_at_override(d, 42);

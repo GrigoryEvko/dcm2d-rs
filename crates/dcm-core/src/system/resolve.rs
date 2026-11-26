@@ -969,7 +969,7 @@ impl<F: Application> System<F> {
     ///
     /// If a support is not unmovable: `DCM2_g_node::constrained_to` (0x5f3fd0) is not ported for this path (task
     /// B.4).
-    fn level_type_48(&self, supports: [Option<Id<GNode>>; 4]) -> i32 {
+    pub(super) fn level_type_48(&self, supports: [Option<Id<GNode>>; 4]) -> i32 {
         if supports.iter().flatten().all(|&n| self.unmovable(n)) {
             return 1;
         }
@@ -1199,7 +1199,8 @@ impl<F: Application> System<F> {
     ///
     /// Each active bond of the node, from the head: its d node gets the status 11. `valid_within_scalable_set`
     /// (slot 264) is false in the slice, thus the pair bond (h +64) in the list of the partner becomes passive.
-    /// `free_subgraph` (slot 61, 0x400cc0) does nothing without a variable (d +128). The bonds of the node keep
+    /// `free_subgraph` (slot 61, 0x400cc0) does nothing without a variable (d +128). For a star d node it is
+    /// [`Self::star_free_subgraph`] (0x9cad50). The bonds of the node keep
     /// their state.
     ///
     /// # Panics
@@ -1227,7 +1228,8 @@ impl<F: Application> System<F> {
     ///
     /// Part A: `DCM2_r_node::move_dependent` of each radius node does nothing without a variable (r +128). For each
     /// active bond of the node (the count is read again after each bond): a bond with the bit 2 at d +296 counts but
-    /// does nothing. `move_dependent` does nothing without a variable. Then the partner moves to U if it is
+    /// does nothing. `move_dependent` (slot 63) does nothing without a variable, and for a star d node it is
+    /// [`Self::star_move_dependent`] (0x9cada0). Then the partner moves to U if it is
     /// resolvable now, and a concentric point of a circle partner can follow it (`move_concentric_point`).
     pub(crate) fn move_supports(&mut self, p: Id<Partition>, g: Id<GNode>, unknown: Id<NodeList<GNode>>) {
         let list = self.g_nodes[g].bonds;
@@ -1417,7 +1419,8 @@ impl<F: Application> System<F> {
     ///
     /// For one bond with correct s indices (`s_index_from_one`, task L.6), for three or more bonds
     /// (`s_index_from_three` and `point_4ed_case`, task L.6), and for the codes with their own s index (1, 5, 7 to
-    /// 15, 22 to 31, task B.4). For two bonds: a star d node (task B.4), the correct s indices (task K.5), a point
+    /// 15, 22 to 31, task B.4). For two bonds: a star d node that is not of a midpoint (task B.4), the correct s
+    /// indices (task K.5), a point
     /// with COINCIDENT bonds to a circle and a line (task G.7), and the panics of [`GeometrySolver::s_index`], for
     /// example a variable circle (`s_index_from_two_non_rigid`, task G.7).
     #[must_use]
@@ -1536,7 +1539,8 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For the star d nodes (task B.4), for the correct s indices (task K.5), for a point with COINCIDENT bonds to a
+    /// For the star d nodes that are not of a midpoint (the types 40 to 42, 64, and 65, task B.4), for the correct s
+    /// indices (task K.5), for a point with COINCIDENT bonds to a
     /// circle and a line (`concentric_point` and `all_coincident_to`, task G.7), and for the panics of
     /// [`Self::load_into_bond_of_node`] and [`GeometrySolver::s_index`].
     fn two_bond_s_index(&self, g: Id<GNode>, h1: Id<Bond>, h2: Id<Bond>, radial: bool) -> SIndex {

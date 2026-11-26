@@ -787,7 +787,9 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For the patterns (type 81, task B.4) and for a partner that is not a geometry (the midpoint form, task B.4).
+    /// For the patterns (type 81, task B.4), for a partner that is not a geometry and not a midpoint star (task B.4),
+    /// and for an end bond of a midpoint star (the form `false` of `midpoint_propagation_transform`, task B.4). A
+    /// bond of the type 48 to a midpoint star uses [`Self::midpoint_propagation_transform`].
     pub fn rigid_set_g_compute(
         &mut self,
         h: Id<Bond>,

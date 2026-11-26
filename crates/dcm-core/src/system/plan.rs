@@ -614,7 +614,7 @@ impl<F: Application> System<F> {
     /// The midstar counts of a heap object of level 1 (`DCM2_level_1_heap_object`, 0x618390, +80 and +84): the
     /// active bonds of the node with the types `MIDSTAR_CEN` (48) and `MIDSTAR_END` (47), from
     /// `store_all_active(48, 47)`. Only when the count at +92 of the global data is more than 0. O(n) in the bonds.
-    fn level_1_midstar_counts(&self, p: Id<Partition>, n: Id<GNode>) -> (i32, i32) {
+    pub(super) fn level_1_midstar_counts(&self, p: Id<Partition>, n: Id<GNode>) -> (i32, i32) {
         if self.partitions[p].global_data.midstar_centres <= 0 {
             return (0, 0);
         }
