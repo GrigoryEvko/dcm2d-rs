@@ -9,7 +9,7 @@
   ],
   "dimensions": [
     { "id": 10, "type": "DCM_DISTANCE", "value": 9.0, "geometry": [4, 2] },
-    { "id": 11, "type": "DCM_DISTANCE", "value": 5.0, "geometry": [4, 1] }
+    { "id": 11, "type": "DCM_DISTANCE", "value": 6.0, "geometry": [4, 1] }
   ],
   "steps": [
     { "op": "add_all" },
