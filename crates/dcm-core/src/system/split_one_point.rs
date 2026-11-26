@@ -1,0 +1,403 @@
+//! The one-point split-off of `DCM2_split` (task B.5, part h): `split_off_one_point` (0x9c16c0),
+//! `DCM2_split_component::one_point_splittable` (0x9becd0), the marker `DCM2_one_point_marker` (constructor 0x9b26b0)
+//! and its `verify` (slot 369, 0x9b1f80), and the move of the resolved nodes at the end of `DCM2_split_reducible`
+//! (0x9c2ea0).
+//!
+//! # The one-point path of the original
+//!
+//! A component of the type 0 hangs on one cut vertex: the end of its top edge with the lower number. If the component
+//! is splittable, the geometry node of that vertex gets a split child, and each bond of the component at that vertex
+//! moves to the child. A `DCM2_one_point_marker` records the split. It has no renormalised d node, because the plain
+//! node data has no offset node. Else the component merges ([`Split::merge`]).
+//!
+//! Measured in step 62 of `c8_over_defined_rectangle`: the object 1 splits a component of the type 0 with eight
+//! edges at a fixed point. The marker passes the last `verify`, which moves the splitting equivalence classes of the
+//! child and of the parent to the unknown list. `DCM2_split_reducible` then gives `true`.
+
+use dcm_frustum::app::Application;
+
+use super::nodes::GNode;
+use super::split::{ComponentId, Split, SplitFlags, SplitKind};
+use super::{Partition, System};
+use crate::model::arena::Id;
+use crate::model::list::{NodeList, move_to_list, nodes_of};
+
+/// The type bits of the set geometries (`DCM2_set_g_node`): `reconnect_offset_tree` (0x9bfb50) acts on them.
+const SET_TYPE_BITS: u32 = 0x0400_0380;
+
+/// A `DCM2_one_point_marker` (0x230 bytes, constructor 0x9b26b0): a g node of the type `NOT_GEOMETRY` in the
+/// resolved list (split +128) that records one split of `split_off_one_point`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct OnePointMarker {
+    /// The split child of the node of the cut vertex (+544)
+    pub child: Id<GNode>,
+    /// The dword +532: the result of `translation_only` of the split object
+    pub kind: i32,
+}
+
+/// Panic for a branch of the one-point split-off that the scenarios of task B.5 do not take.
+fn not_ported(function: &str, address: u32) -> ! {
+    panic!("{function} ({address:#x}) of the one-point split-off comes with task B.5")
+}
+
+impl<F: Application> System<F> {
+    /// `DCM2_split_component::one_point_splittable(translation, flag)` (0x9becd0) of the component `c`. O(e + n) in
+    /// the edges of `c` and the class of the node of the cut vertex.
+    ///
+    /// The node g is the node of the end of the top edge with the lower number (the end +80 if the numbers are
+    /// equal). The loops over the parametric curves (global data +28) do not occur, because the slice has no
+    /// parametric curve ([`Self::split_component_splittable`]). The result is `true` if `splittable_node(g,
+    /// translation)` gives `true` and `dragged_parametric_point` of `c` and of its other component gives `false`. The
+    /// other component is the component of the partner of the top edge for the type 1, else the component of the
+    /// father edge.
+    ///
+    /// # Panics
+    ///
+    /// For a component with no edge or no other component (the original reads a null pointer), and where the called
+    /// functions panic.
+    #[must_use]
+    pub fn split_one_point_splittable(&self, s: &Split, c: ComponentId, translation: bool) -> bool {
+        let g = s.vertices[cut_vertex(s, c)].g;
+        // The test stops the port for a parametric curve, else it gives `true`: the loops of the global data +28.
+        let _ = self.split_component_splittable(s, c);
+        if !self.split_splittable_node(g, translation) {
+            return false;
+        }
+        let point_drag = |x: Id<GNode>| (self.geometry(x).kind.0 == 0).then(|| self.drag_status(x) != 0);
+        if s.dragged_parametric_point(c, point_drag) {
+            return false;
+        }
+        let other = if s.components[c].kind == 1 {
+            s.partner_component(c)
+        } else {
+            s.components[c].father.and_then(|e| s.edges[e].component)
+        };
+        let other = other.expect("the component of a one-point split has its other component (0x9becd0)");
+        !s.dragged_parametric_point(other, point_drag)
+    }
+
+    /// `DCM2_g_node::splittable_node(translation)` (0x9b33a0): [`Self::split_splittable_geometry`], no node of the
+    /// class of `g` that is unsplittable for the splittable state 2, and not [`Self::split_never_splittable`]. O(n) in
+    /// the class of `g`.
+    #[must_use]
+    pub fn split_splittable_node(&self, g: Id<GNode>, translation: bool) -> bool {
+        self.split_splittable_geometry(g, translation)
+            && !self.split_equivalent_to_unsplittable(g, false)
+            && !self.split_never_splittable(g)
+    }
+
+    /// `DCM2_split::split_off_one_point(c)` (0x9c16c0) for the split object `s` of the partition `p`. O(e + b) in the
+    /// edges of the component and the bonds of the class.
+    ///
+    /// 1. [`Self::split_one_point_splittable`] with the result of slot 2 (`translation_only`). A `false` result merges
+    ///    the component ([`Split::merge`]), and nothing more occurs.
+    /// 2. The node g of the cut vertex v gets its split children (`split_all_equivalent`).
+    /// 3. Slot 13 of the node data of g (`DCM2_g_node_data::offset_base`, 0x2813f0, measured) gives g, thus the
+    ///    split has no offset base and no renormalised d node. `reconnect_offset_tree` (0x9bfb50) acts only on a set
+    ///    or a node with offsets.
+    /// 4. Each edge of `c` goes off the stack from the top. An edge of the type 0 with a bond at v (the bond +56 if v
+    ///    is the end +72, else the other bond +64 if v is the end +80) moves that bond to the split child of the node
+    ///    that holds it (`DCM2_h_node::move_to_g_node`). `replace_cf_nodes` and `replace_ref` change nothing in the
+    ///    port (refer to [`Self::split_off_two_point`]).
+    /// 5. `check_split_equivalents` of g, then a [`OnePointMarker`] for the child of g goes to the head of the
+    ///    resolved list and to the top of the marker stack.
+    ///
+    /// # Panics
+    ///
+    /// For a set (`reconnect_offset_tree`), for a bond of a d node of the type 15 or 24 (the dependents of a spline),
+    /// and where the called functions panic.
+    pub fn split_off_one_point(&mut self, p: Id<Partition>, s: &mut Split, c: ComponentId, flags: &mut SplitFlags) {
+        let translation = s.kind != SplitKind::WithAngles;
+        if !self.split_one_point_splittable(s, c, translation) {
+            s.merge(c);
+            return;
+        }
+        let v = cut_vertex(s, c);
+        let g = s.vertices[v].g;
+        let g_new = s.g_new.expect("the split object has its list g_new (+88)");
+        self.split_all_equivalent(p, g, g_new, flags);
+        if self.geometry(g).type_bit & SET_TYPE_BITS != 0 {
+            not_ported("reconnect_offset_tree of a set", 0x9b_fb50);
+        }
+        while let Some(e) = s.components[c].edges.pop() {
+            let edge = &s.edges[e];
+            let Some(h) = edge.bond.filter(|_| edge.kind == 0) else {
+                continue;
+            };
+            let bond = if v == edge.from {
+                h
+            } else if v == edge.to {
+                self.bonds[h]
+                    .pair
+                    .expect("a bond of a d node has the other bond of the d node (+64)")
+            } else {
+                continue;
+            };
+            if matches!(self.d_nodes[self.bonds[bond].d_node].kind.0, 15 | 24) {
+                not_ported("split_off_one_point of the types 15 and 24", 0x9c_16c0);
+            }
+            let child = self
+                .split_child(self.bonds[bond].g_node)
+                .expect("the node of the cut vertex has a split child (split_off_one_point, 0x9c16c0)");
+            self.move_bond_to_g_node(bond, child);
+        }
+        self.check_split_equivalents(g);
+        let child = self
+            .split_child(g)
+            .expect("the node of the cut vertex has a split child");
+        let marker = self.new_marker_g_node(p);
+        self.split_nodes.one_point_markers.insert(
+            marker,
+            OnePointMarker {
+                child,
+                kind: i32::from(translation),
+            },
+        );
+        s.markers.push(marker);
+    }
+
+    /// `DCM2_one_point_marker::verify(list, sets)` (slot 369, 0x9b1f80) of `marker`. The sets are not used. O(n) for
+    /// the resolve tests and the classes.
+    ///
+    /// The child c (+544) and its parent (slot 48) decide. `a_regenerated_parametric` gives `false` for a type that is
+    /// not 4 to 6, thus the result r is `resolvable_at_split(c, parent)`. With a list and r, the splitting equivalence
+    /// classes of c and of its parent move to the list (`move_splitting_equivalent`, 0x9b1120). Slot 13 of the node
+    /// data of c gives c, thus no more class moves.
+    ///
+    /// # Panics
+    ///
+    /// For the types 4 to 6 (`a_regenerated_parametric`, task B.3), and where `resolvable_at_split` panics.
+    pub fn verify_one_point(&mut self, p: Id<Partition>, marker: Id<GNode>, list: Option<Id<NodeList<GNode>>>) -> bool {
+        let child = self.split_nodes.one_point_markers[&marker].child;
+        let parent = *self
+            .split_nodes
+            .parent
+            .get(&child)
+            .expect("the child of a one-point marker has its parent (slot 48)");
+        for g in [child, parent] {
+            if matches!(self.geometry(g).kind.0, 4..=6) {
+                not_ported("a_regenerated_parametric in DCM2_one_point_marker::verify", 0x9b_1f80);
+            }
+        }
+        let found = self.resolvable_at_split(p, child, parent);
+        let Some(list) = list.filter(|_| found) else {
+            return found;
+        };
+        self.move_splitting_equivalent(child, list);
+        self.move_splitting_equivalent(parent, list);
+        true
+    }
+
+    /// `move_splitting_equivalent(g, list)` (0x9b1120): each node of the splitting equivalence class of `g`, from the
+    /// top of the stack of `get_splitting_equivalent`, loses the flag and moves to the head of `list` (slot 20). O(n) in
+    /// the class.
+    pub fn move_splitting_equivalent(&mut self, g: Id<GNode>, list: Id<NodeList<GNode>>) {
+        for x in self.split_equivalent_class(g).into_iter().rev() {
+            move_to_list(&mut self.g_nodes, &mut self.g_lists, x, Some(list), None);
+        }
+    }
+
+    /// The end of `DCM2_split_reducible` (0x9c2ea0, decompiled lines 2190 to 2259) after a `true` result: slot 178
+    /// (`mark_resolved(null, true, true)`, measured in the disassembly) on each node of `unresolved_list` from the
+    /// head. A node with the result 1 to 4 or 6 goes on a stack. Then each node of the stack, from the top, moves to
+    /// the head of the unknown list (slot 20). O(n) resolve tests.
+    ///
+    /// Measured in step 62 of `c8_over_defined_rectangle`: the four nodes give 0, and no node moves.
+    pub fn split_move_resolved(&mut self, p: Id<Partition>) {
+        let (unresolved, unknown) = (self.partitions[p].unresolved, self.partitions[p].unknown);
+        let mut stack = Vec::new();
+        for g in nodes_of(&self.g_nodes, &self.g_lists, unresolved) {
+            let level = self.mark_resolved(p, g, true, true);
+            if (1..=4).contains(&level) || level == 6 {
+                stack.push(g);
+            }
+        }
+        while let Some(g) = stack.pop() {
+            move_to_list(&mut self.g_nodes, &mut self.g_lists, g, Some(unknown), None);
+        }
+    }
+}
+
+/// The cut vertex of the component `c`: the end of the top edge with the lower number (+64), and the end +80 if the
+/// numbers are equal (`split_off_one_point` and `one_point_splittable`). O(1).
+///
+/// # Panics
+///
+/// For a component with no edge: the original then reads an edge that it did not write.
+fn cut_vertex(s: &Split, c: ComponentId) -> usize {
+    let &top = s.components[c]
+        .edges
+        .last()
+        .expect("a component of the one-point split has a top edge (0x9becd0)");
+    let (from, to) = (s.edges[top].from, s.edges[top].to);
+    if s.vertices[to].number <= s.vertices[from].number {
+        to
+    } else {
+        from
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use dcm_types::AppPtr;
+    use dcm_types::enums::DType;
+
+    use super::{Split, SplitFlags, SplitKind};
+    use crate::model::arena::Id;
+    use crate::model::list::{NodeList, nodes_of};
+    use crate::system::System;
+    use crate::system::nodes::{Bond, GNode};
+    use crate::system::test_app::{Shape, TestApp};
+
+    /// Two triangles of points with the fixed point 1 as their common corner: 1, 2, 3 with the distances 10, 11, 12,
+    /// and 1, 4, 5 with the distances 13, 14, 15. The point 1 is a cut vertex. The result is the system after
+    /// `prepare_for_resolve` and the five points.
+    fn bowtie() -> (System<TestApp>, [Id<GNode>; 5]) {
+        let mut app = TestApp::default();
+        app.shapes.extend([
+            (1, Shape::Point([0.0, 0.0])),
+            (2, Shape::Point([1.0, 0.0])),
+            (3, Shape::Point([0.0, 1.0])),
+            (4, Shape::Point([-1.0, 0.0])),
+            (5, Shape::Point([0.0, -1.0])),
+        ]);
+        let dims = [(10, 1, 2), (11, 2, 3), (12, 3, 1), (13, 1, 4), (14, 4, 5), (15, 5, 1)];
+        app.dimensions
+            .extend(dims.iter().map(|&(a, _, _)| (a, (DType::Distance, 1.0))));
+        let mut s = System::new(app, 1.0e-8, 1000.0);
+        let g: Vec<Id<GNode>> = (1..=5)
+            .map(|a| s.add_g(AppPtr::from_addr(a)).expect("a geometry"))
+            .collect();
+        for &(a, g1, g2) in &dims {
+            s.add_d(AppPtr::from_addr(a), g[g1 - 1], g[g2 - 1])
+                .expect("a dimension");
+        }
+        s.fix(g[0]);
+        let main = s.main;
+        assert!(s.prepare(main, 6, false));
+        assert!(s.prepare_for_resolve(main, &[]));
+        (s, [g[0], g[1], g[2], g[3], g[4]])
+    }
+
+    /// The bond of the d node with the application pointer `app` on the node `g`. O(n).
+    fn bond_of(s: &System<TestApp>, g: Id<GNode>, app: usize) -> Id<Bond> {
+        nodes_of(&s.bonds, &s.bond_lists, s.g_nodes[g].bonds)
+            .into_iter()
+            .find(|&h| s.d_nodes[s.bonds[h].d_node].app.addr() == app)
+            .expect("the bond of the dimension")
+    }
+
+    /// The application pointer of the d node of each bond of `g`, from the head. O(n).
+    fn bond_apps(s: &System<TestApp>, g: Id<GNode>) -> Vec<usize> {
+        nodes_of(&s.bonds, &s.bond_lists, s.g_nodes[g].bonds)
+            .into_iter()
+            .map(|h| s.d_nodes[s.bonds[h].d_node].app.addr())
+            .collect()
+    }
+
+    /// The split graph of the bowtie for the object 1: the vertices 0 to 4 for the points 1 to 5. The tail (type 0)
+    /// has the edges 5–1, 4–5, and 1–4 on its top. The head (type 2) has the edges 3–1, 2–3, and 1–2, and the edge
+    /// 1–2 is the father edge of the tail. The split has its partition and its list g_new.
+    fn bowtie_split(s: &mut System<TestApp>, p: [Id<GNode>; 5]) -> Split {
+        let mut split = Split::new(SplitKind::WithAngles);
+        for &g in &p {
+            split.new_vertex(g);
+        }
+        let edge = |split: &mut Split, s: &System<TestApp>, from: usize, to: usize, app: usize| {
+            split.new_edge(from, to, Some(bond_of(s, p[from], app)))
+        };
+        let tail_edges = [(4, 0, 15), (3, 4, 14), (0, 3, 13)].map(|(a, b, app)| edge(&mut split, s, a, b, app));
+        let head_edges = [(2, 0, 12), (1, 2, 11), (0, 1, 10)].map(|(a, b, app)| edge(&mut split, s, a, b, app));
+        let tail = split.new_component(0);
+        let head = split.new_component(2);
+        for e in tail_edges {
+            split.add_edge(tail, e);
+        }
+        for e in head_edges {
+            split.add_edge(head, e);
+        }
+        split.components[tail].father = Some(head_edges[2]);
+        let main = s.main;
+        split.partition = Some(main);
+        let g_new = s.g_lists.insert(NodeList::new());
+        s.owner.insert(g_new, main);
+        split.g_new = Some(g_new);
+        split
+    }
+
+    #[test]
+    fn the_cut_vertex_gets_a_child_with_the_bonds_of_the_tail() {
+        let (mut s, p) = bowtie();
+        let mut split = bowtie_split(&mut s, p);
+        assert_eq!(super::cut_vertex(&split, 0), 0);
+        assert!(s.split_one_point_splittable(&split, 0, false));
+        let mut flags = SplitFlags::default();
+        s.split_off_components(&mut split, &mut flags);
+        // The bonds of 13 and 15 at the point 1 move to the child. The point 1 keeps the bonds of the head.
+        let child = s.split_child(p[0]).expect("a split child");
+        let mut apps = bond_apps(&s, child);
+        apps.sort_unstable();
+        assert_eq!(apps, [13, 15]);
+        assert!(bond_apps(&s, p[0]).iter().all(|a| [10, 12].contains(a)));
+        assert!(split.components[0].edges.is_empty());
+        // The marker has the child, no d node, and the type of the object 1. Its slot 370 gives 0.
+        let &marker = split.markers.last().expect("a marker");
+        let m = s.split_nodes.one_point_markers[&marker];
+        assert_eq!((m.child, m.kind), (child, 0));
+        assert_eq!(s.split_g_node(marker), (Some(child), None));
+        assert_eq!(s.verify_double_bond(marker), 0);
+        let resolved = s.partitions[s.main].resolved;
+        assert_eq!(s.g_lists[resolved].head(), Some(marker));
+        // The undo of a one-point marker stops the port.
+        let stop = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| s.unsplit_and_erase(marker)));
+        assert!(stop.is_err());
+    }
+
+    #[test]
+    fn the_verify_with_a_list_moves_the_two_classes() {
+        let (mut s, p) = bowtie();
+        let mut split = bowtie_split(&mut s, p);
+        s.split_off_components(&mut split, &mut SplitFlags::default());
+        let &marker = split.markers.last().expect("a marker");
+        let child = s.split_child(p[0]).expect("a split child");
+        let main = s.main;
+        // The observed result of the bowtie: the verify with no list gives `true`.
+        assert!(s.verify_marker(main, marker, None, None));
+        // With a list, the class of the child, then the class of its parent, go to the head.
+        let list = s.g_lists.insert(NodeList::new());
+        s.owner.insert(list, main);
+        assert!(s.verify_marker(main, marker, Some(list), None));
+        assert_eq!(nodes_of(&s.g_nodes, &s.g_lists, list), [p[0], child]);
+        s.move_splitting_equivalent(p[1], list);
+        assert_eq!(s.g_lists[list].head(), Some(p[1]));
+    }
+
+    #[test]
+    fn the_move_after_a_split_takes_the_resolved_nodes_to_the_unknown_list() {
+        let (mut s, p) = bowtie();
+        let main = s.main;
+        let (unresolved, unknown) = (s.partitions[main].unresolved, s.partitions[main].unknown);
+        // The walk goes from the head p5 to p1. The free points get the level 2 and go on the stack, and the fixed
+        // point 1 gets 0 and stays. The stack goes to the unknown list from its top, thus p5 becomes the head.
+        for g in p {
+            crate::model::list::move_to_list(&mut s.g_nodes, &mut s.g_lists, g, Some(unresolved), None);
+        }
+        s.split_move_resolved(main);
+        assert_eq!(nodes_of(&s.g_nodes, &s.g_lists, unresolved), [p[0]]);
+        assert_eq!(nodes_of(&s.g_nodes, &s.g_lists, unknown), [p[4], p[3], p[2], p[1]]);
+    }
+
+    #[test]
+    fn an_unsplittable_cut_vertex_merges_the_tail_into_the_head() {
+        let (mut s, p) = bowtie();
+        let mut split = bowtie_split(&mut s, p);
+        let mut drag = crate::system::drag_plan::DragData::NEW;
+        drag.splittable = 2;
+        s.g_nodes[p[0]].drag = Some(drag);
+        assert!(!s.split_splittable_node(p[0], false));
+        s.split_off_components(&mut split, &mut SplitFlags::default());
+        assert!(split.markers.is_empty() && s.split_child(p[0]).is_none());
+        assert_eq!(split.component_list, [1]);
+        assert_eq!((split.components[1].edges.len(), split.components[1].added), (6, 6));
+    }
+}
