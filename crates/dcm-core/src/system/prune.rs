@@ -34,6 +34,10 @@ const PARALLEL: i32 = 4;
 const PERPENDICULAR: i32 = 5;
 /// The constraint type EQUAL_RADIUS.
 const EQUAL_RADIUS: i32 = 12;
+/// The type EQUAL_MAJOR_RADIUS: the class +156 of an ellipse.
+const EQUAL_MAJOR_RADIUS: i32 = 44;
+/// The type EQUAL_MINOR_RADIUS: the class +160 of an ellipse.
+const EQUAL_MINOR_RADIUS: i32 = 45;
 /// The internal type 41: the d node of a symmetry star that `DCM2_symmetric_d_node::make_star` makes.
 const SYMMETRY_STAR: i32 = 41;
 /// The geometry types of the concentric buckets of `prune_parallel_profiles`: the bits 0 (point), 2 (circle),
@@ -465,7 +469,14 @@ impl<F: Application> System<F> {
             }
             // The linear pattern (16) shares the case of the types 4 to 6.
             16 => a1 + i32::from(self.partition_parallels(g, a1, a3, a4, None)),
-            t @ 3..=10 => not_in_slice(
+            3 => {
+                let parallel = a1 + i32::from(self.partition_parallels(g, a1, a3, a4, None));
+                let class = parallel + i32::from(self.partition_concentrics(g, parallel, a4, None));
+                *a2 += self.partition_equal_ell_rad(g, EQUAL_MAJOR_RADIUS, *a2, a4, None);
+                *a2 += self.partition_equal_ell_rad(g, EQUAL_MINOR_RADIUS, *a2, a4, None);
+                class
+            }
+            t @ 4..=10 => not_in_slice(
                 &format!("DCM2_g_node::partition_geometry of the type {t}"),
                 0x49_3ac0,
                 "B.3 to B.5",
@@ -638,8 +649,8 @@ impl<F: Application> System<F> {
                 return false;
             }
         } else {
-            // `partition_geometry` gives the lines and the linear patterns (the type 16) to this function.
-            if !matches!(self.geometry(g).kind.0, 1 | 16) {
+            // `partition_geometry` gives the lines, the ellipses (3), and the linear patterns (16) to this function.
+            if !matches!(self.geometry(g).kind.0, 1 | 3 | 16) {
                 not_in_slice("partition_parallels of a node that is not a line", 0x49_0130, "L.3");
             }
             self.parallel_unbreakable_class(g, mark, &mut HashSet::new());
@@ -790,6 +801,68 @@ impl<F: Application> System<F> {
             let rigid_parallel = node.flags & D_BETWEEN_FIXED != 0 && node.kind.0 == PARALLEL;
             if line_line_distance || rigid_parallel {
                 self.partition_distances(other, dcls, Some(d));
+            }
+        }
+        1
+    }
+
+    /// `DCM2_g_node::partition_equal_ell_rad(kind, a3, a4, from)` (0x48e920) for EQUAL_MAJOR_RADIUS (44, the class
+    /// +156) and EQUAL_MINOR_RADIUS (45, the class +160) of an ellipse. The result is 1 for a new class, else 0. O(b)
+    /// for b bonds, plus the recursion.
+    ///
+    /// The mark is a3 + 1 for a positive class, else a3 − 1. The first pass (`a4`) writes a3 if the class is 0. The
+    /// second pass writes a3 only if the class is 0 (after `equal_ell_rad_unbreakable_class` with the mark), and a free
+    /// node then goes to the loop (the label 50 with no set). The loop goes over the active bonds from the head,
+    /// without the bond of `from`, for the d nodes with the bit 2 of +296 equal to `a4`. An identity recurses into the
+    /// partner.
+    ///
+    /// # Panics
+    ///
+    /// For a class equal to the mark, for an identity or a d node of the type
+    /// `kind` in the flood of `equal_ell_rad_unbreakable_class`, and for a d node of the type `kind` in the loop
+    /// (`DCM2_equal_major_radii`, `make_passive`): task B.3.
+    fn partition_equal_ell_rad(&mut self, g: Id<GNode>, kind: i32, a3: i32, a4: bool, from: Option<Id<DNode>>) -> i32 {
+        let slot = if kind == EQUAL_MAJOR_RADIUS { 2 } else { 3 };
+        let mark = if a3 > 0 { a3 + 1 } else { a3 - 1 };
+        let old = self.g_nodes[g].classes[slot];
+        if old != 0 {
+            assert!(
+                a4 || old != mark,
+                "the mark of DCM2_g_node::partition_equal_ell_rad (0x48e920) comes with task B.3"
+            );
+            return 0;
+        }
+        if !a4 {
+            for h in self.active_bonds(g) {
+                let d = self.bonds[h].d_node;
+                assert!(
+                    self.d_nodes[d].flags & D_IDENTITY == 0 && self.d_nodes[d].kind.0 != kind,
+                    "the flood of equal_ell_rad_unbreakable_class (0x48e920) comes with task B.3"
+                );
+            }
+        }
+        self.g_nodes[g].classes[slot] = a3;
+        // The label 8: in the second pass, a fixed node (+140 = 0) runs the function on each other node of its list
+        // with the mark, as `partition_equal_radii_internal` does.
+        if !a4 && self.g_nodes[g].fixed.0 == 0 {
+            for v in self.other_nodes_of_list(g) {
+                if self.g_nodes[v].classes[slot] == mark {
+                    self.partition_equal_ell_rad(v, kind, a3, false, None);
+                }
+            }
+        }
+        for h in self.active_bonds(g) {
+            let d = self.bonds[h].d_node;
+            if Some(d) == from || a4 != (self.d_nodes[d].flags & D_BETWEEN_FIXED != 0) {
+                continue;
+            }
+            assert!(
+                self.d_nodes[d].kind.0 != kind,
+                "the equal radii of DCM2_g_node::partition_equal_ell_rad (0x48e920) come with task B.3"
+            );
+            if self.d_nodes[d].flags & D_IDENTITY != 0 {
+                let other = self.other_node(h);
+                self.partition_equal_ell_rad(other, kind, a3, a4, Some(d));
             }
         }
         1
@@ -1026,6 +1099,24 @@ mod tests {
         };
         s.add_equivalents(b);
         (s, g)
+    }
+
+    #[test]
+    fn an_ellipse_gets_the_classes_of_its_two_radii_once() {
+        let (mut s, g) = between_fixed(&[Shape::Ellipse([0.0, 0.0], [1.0, 0.0], 3.0, 2.0)]);
+        let e = g[0];
+        // The first pass writes the class 5 into +156 and +160 and gives 1 for each new class.
+        assert_eq!(s.partition_equal_ell_rad(e, EQUAL_MAJOR_RADIUS, 5, true, None), 1);
+        assert_eq!(s.partition_equal_ell_rad(e, EQUAL_MINOR_RADIUS, 6, true, None), 1);
+        assert_eq!(s.g_nodes[e].classes[2..], [5, 6]);
+        // A second call finds the class and gives 0. The second pass of the fixed node also gives 0.
+        assert_eq!(s.partition_equal_ell_rad(e, EQUAL_MAJOR_RADIUS, 7, true, None), 0);
+        assert_eq!(s.partition_equal_ell_rad(e, EQUAL_MAJOR_RADIUS, 7, false, None), 0);
+        // The partition of the ellipse: the parallel class, the concentric class, and the two radius classes.
+        s.g_nodes[e].classes = [0; 4];
+        let (mut radius, mut parallel) = (1, 0);
+        let class = s.partition_geometry(e, 1, &mut radius, &mut parallel, true, false);
+        assert_eq!((class, radius, s.g_nodes[e].classes), (3, 3, [1, 2, 1, 2]));
     }
 
     #[test]

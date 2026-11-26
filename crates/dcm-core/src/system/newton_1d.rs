@@ -14,6 +14,56 @@
 //!
 //! The bounds, the brackets, the zero derivative (`fake_derivative`), and the solving modes 1 and 2 stop with a named
 //! panic. The field documentation gives the offset of each field in `DCM2_newtraph_1D`.
+//!
+//! `ellipse_projected_point` (0x4451b0) uses the same solver with a `DCM2_ell_proj_point_data` (vtable 0xd8f0a8). That
+//! interface has a geometry (`geom`, slot 8) and its own limit handler (`NR1_bounds`, slot 1). Refer to [`Nr1Limits`]
+//! and [`Nr1Geometry`] for the differences.
+
+use crate::model::kinds::GeometryKind;
+
+/// The bound of the curve limits of `DCM2_ell_proj_point_data` (0x4429e0): the double `0x403F6A7A2955385E` (10π) at
+/// 0xb90ce8 for the upper `DCM2_curve_limit`, and its negative at 0xb90cf0 for the lower one.
+pub const ELLIPSE_BOUND: f64 = f64::from_bits(0x403F_6A7A_2955_385E);
+
+/// The limit handler of the interface (slot 1, `NR1_bounds`).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Nr1Limits {
+    /// No handler: `initialise` (0x7468e0) makes the default limit handler with the bounds ±1e10
+    /// (`DCM2_limit_handler::BH_bracket_parameter`, 0x2b9b00)
+    Default,
+    /// `DCM2_ellipse_limits` (vtable 0xd8c938) of `DCM2_ell_proj_point_data` with the bounds ±10π. Its
+    /// `BH_bracket_parameter` (0x2b9c80) puts x into (−ε₁₀, 2π] unless the byte +120 (`unmapped`) is set.
+    Ellipse {
+        /// The byte +120 of the handler (+192 of the data): the parameter is not mapped
+        unmapped: bool,
+    },
+}
+
+/// The geometry of the interface (slot 8, `geom`) for the steps of `DCM2_newtraph_1D` that read it.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Nr1Geometry {
+    /// The type of the geometry (+24): the types 4 to 6 call `improve_solution` after a converged solve
+    pub kind: GeometryKind,
+    /// `parametric_accuracy` (slot 187, 0x76d350): the offset of the probe of `generate_step`
+    pub accuracy: f64,
+}
+
+impl Nr1Geometry {
+    /// `snapped_parameter(t)` (slot 227, 0x307ba0) of the geometry: `DCM2_discontinuity_map::snapped_parameter`
+    /// (0x3c1210). An ellipse has no limits and no discontinuity, thus the result is `t`. O(1).
+    ///
+    /// # Panics
+    ///
+    /// For a geometry that is not an ellipse (the discontinuity maps of the curves, task B.3).
+    fn snapped_parameter(&self, t: f64) -> f64 {
+        assert!(
+            self.kind == GeometryKind::ELLIPSE,
+            "snapped_parameter (0x307ba0) of the geometry type {} comes with task B.3",
+            self.kind.0
+        );
+        t
+    }
+}
 
 /// The bound of the default limit handler (`DCM2_newtraph_1D::initialise`, 0x7468e0): the value 1e10 of the upper
 /// `DCM2_function_bound` (`0x4202A05F20000000`) and −1e10 of the lower one.
@@ -47,6 +97,16 @@ pub trait Nr1Interface {
 
     /// Slot 48, `DCM2_solve_1_var::NR1_max_step(&max)` (0x4588b0): the maximum step, or `None` for no maximum.
     fn max_step(&self) -> Option<f64>;
+
+    /// Slot 1, `NR1_bounds`: the limit handler. The base function gives no handler.
+    fn limits(&self) -> Nr1Limits {
+        Nr1Limits::Default
+    }
+
+    /// Slot 8, `geom`: the geometry. `DCM2_solve_1_var::geom` (0x45bf10) gives null.
+    fn geometry(&self) -> Option<Nr1Geometry> {
+        None
+    }
 }
 
 /// The state of one 1-D Newton solve: the fields of `DCM2_newtraph_1D` that the path of the port reads.
@@ -161,7 +221,11 @@ impl Newton1d {
     /// (`DCM2_find_limit_parameter`), task B.2 (the bounds of the 1-D solve).
     pub fn nr_solve(&mut self, si: &mut impl Nr1Interface, x: f64, angular: f64, relative: f64) -> (bool, Option<f64>) {
         self.x = x;
-        if !self.initialise(relative) {
+        let geometry = si.geometry();
+        if let Some(g) = geometry {
+            self.x = g.snapped_parameter(self.x);
+        }
+        if !self.initialise(si.limits(), relative) {
             (self.status, self.failure) = (0, 0);
             self.result = self.x;
             return (false, None);
@@ -204,7 +268,11 @@ impl Newton1d {
             }
         }
         if matches!(self.status, SOLVED | 5) {
-            // `improve_solution` needs a geometry of the interface, which `DCM2_solve_1_var` does not have.
+            // `improve_solution` runs only for the status 2 and a geometry of the types 4 to 6.
+            assert!(
+                self.status != SOLVED || !geometry.is_some_and(|g| (4..=6).contains(&g.kind.0)),
+                "DCM2_newtraph_1D::improve_solution (0x747980) comes with task B.3"
+            );
             out = self.x;
             self.result = self.x;
             return (true, Some(out));
@@ -244,7 +312,30 @@ impl Newton1d {
     /// than the lower value minus the accuracy becomes the lower value. `BH_initialise` (0x2b99e0) gives `true`.
     ///
     /// The two compares are `comisd` with `jbe` (0x2b9b4b and 0x2b9b8a), thus a NaN x is in the bounds.
-    fn initialise(&mut self, relative: f64) -> bool {
+    ///
+    /// The limits of an ellipse (`DCM2_ellipse_limits::BH_bracket_parameter`, 0x2b9c80) set the bounds ±10π and give
+    /// `true`. Unless the parameter is unmapped, an x more than 2π decreases by 2π until it is not more than 2π, then
+    /// an x less than −ε₁₀ increases by 2π until it is not less (a NaN does not change).
+    fn initialise(&mut self, limits: Nr1Limits, relative: f64) -> bool {
+        if let Nr1Limits::Ellipse { unmapped } = limits {
+            const TAU: f64 = core::f64::consts::TAU;
+            (self.lower, self.upper) = (-ELLIPSE_BOUND, ELLIPSE_BOUND);
+            if !unmapped {
+                let mut v = self.x;
+                if v > TAU {
+                    v -= TAU;
+                    while v > TAU {
+                        v -= TAU;
+                    }
+                    self.x = v;
+                }
+                while -relative > v {
+                    v += TAU;
+                    self.x = v;
+                }
+            }
+            return true;
+        }
         if crate::branch::jbe(self.x, self.upper + relative) {
             if !crate::branch::jbe(self.lower - relative, self.x) {
                 self.x = self.lower;
@@ -300,7 +391,8 @@ impl Newton1d {
     /// is 6. O(1).
     ///
     /// 1. The zero derivative flag (+176): |r|·relative is not less than |d|.
-    /// 2. The offset h is `relative`, because `DCM2_solve_1_var::geom` gives null.
+    /// 2. The offset h is `relative` when the interface has no geometry (`DCM2_solve_1_var::geom` gives null), else the
+    ///    parametric accuracy of the geometry (slot 187).
     /// 3. In the first iteration, an x nearer to a bound than h stops (the bound path).
     /// 4. The function at x − h (x + h if x − h is below the lower bound): if |d(x − h) − d|·0.5 + |r|·relative is
     ///    not less than |d|, the derivative is zero.
@@ -318,7 +410,8 @@ impl Newton1d {
         // `NR1_zero_deriv_tolerance` is the base function, thus the tolerance stays |r|·relative.
         let mut tolerance = r_abs * relative;
         self.zero_derivative = tolerance >= d_abs;
-        let h = relative;
+        // With a geometry, the offset is its parametric accuracy (slot 187).
+        let h = si.geometry().map_or(relative, |g| g.accuracy);
         let near_lower = self.lower + h;
         let near_upper = self.upper - h;
         assert!(
@@ -378,10 +471,13 @@ impl Newton1d {
     fn reduce_residual(&mut self, si: &mut impl Nr1Interface, relative: f64) -> bool {
         let r_abs = self.residual.abs();
         let mut step = self.step;
+        let geometry = si.geometry();
         for _ in 0..HALVINGS {
             let mut r = 0.0;
             let mut d = self.derivative;
-            let ok = si.data(&mut r, &mut d, step + self.x);
+            // With a geometry, the function takes the snapped parameter (slot 227), but x gets the sum.
+            let at = geometry.map_or(step + self.x, |g| g.snapped_parameter(step + self.x));
+            let ok = si.data(&mut r, &mut d, at);
             self.derivative = d;
             if ok && (relative > self.step.abs() || r_abs > r.abs() || self.zero_derivative) {
                 // The original computes step + x: the same bits as x + step.
@@ -555,5 +651,59 @@ mod tests {
             max: None,
         };
         let _ = Newton1d::default().run_solver(&mut f, 1.0, true, 0, ANGULAR, RELATIVE);
+    }
+
+    /// The affine function with the limits and the geometry of an ellipse.
+    struct OnEllipse(Affine, bool);
+
+    impl Nr1Interface for OnEllipse {
+        fn data(&mut self, r: &mut f64, d: &mut f64, x: f64) -> bool {
+            self.0.data(r, d, x)
+        }
+        fn solved(&self, r: f64) -> bool {
+            self.0.solved(r)
+        }
+        fn solved_low(&self, r: f64) -> bool {
+            self.0.solved_low(r)
+        }
+        fn max_step(&self) -> Option<f64> {
+            self.0.max_step()
+        }
+        fn limits(&self) -> Nr1Limits {
+            Nr1Limits::Ellipse { unmapped: self.1 }
+        }
+        fn geometry(&self) -> Option<Nr1Geometry> {
+            Some(Nr1Geometry {
+                kind: GeometryKind::ELLIPSE,
+                accuracy: 0.25,
+            })
+        }
+    }
+
+    #[test]
+    fn the_limits_of_an_ellipse_wrap_the_start_and_the_probe_uses_the_accuracy() {
+        let tau = core::f64::consts::TAU;
+        let affine = |c: f64| Affine {
+            c,
+            k: 1.0,
+            xs: Vec::new(),
+            max: None,
+        };
+        // The start 15.0 is more than 2π: it becomes 15 − 2π − 2π. The probe is at x − 0.25.
+        let mut f = OnEllipse(affine(-1.0), false);
+        let mut solver = Newton1d::default();
+        let (ok, value) = solver.run_solver(&mut f, 15.0, false, 0, ANGULAR, RELATIVE);
+        assert_eq!((ok, value), (true, Some(1.0)));
+        let start = (15.0 - tau) - tau;
+        assert_eq!(f.0.xs[..2], [start, start - 0.25]);
+        assert_eq!((solver.lower, solver.upper), (-ELLIPSE_BOUND, ELLIPSE_BOUND));
+        assert_eq!(ELLIPSE_BOUND, 10.0 * core::f64::consts::PI);
+        // A negative start increases by 2π. An unmapped start does not change.
+        let mut f = OnEllipse(affine(-1.0), false);
+        let _ = Newton1d::default().run_solver(&mut f, -1.0, false, 0, ANGULAR, RELATIVE);
+        assert_eq!(f.0.xs[0], -1.0 + tau);
+        let mut f = OnEllipse(affine(-1.0), true);
+        let _ = Newton1d::default().run_solver(&mut f, -1.0, false, 0, ANGULAR, RELATIVE);
+        assert_eq!(f.0.xs[0], -1.0);
     }
 }

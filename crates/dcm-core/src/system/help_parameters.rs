@@ -286,6 +286,69 @@ impl<F: Application> System<F> {
         }
     }
 
+    /// `DCM2_dimension_data::jiggle_help_points(jiggler, size)` (0x387320) of the d node `d`, from slot 116
+    /// (`DCM2_d_node::jiggle_help_points`, 0x416d00) in `jiggle_resolved_list`. O(1).
+    ///
+    /// For end 0, then end 1 (`DCM2_dim_end::jiggle_help_points`, 0x389bf0): a help parameter that is not locked gets
+    /// `DCM2_help_parameter::jiggle(factor, size)` (0x61b850) with the factor of the jiggler, and then the jiggler
+    /// increments its factor. The jiggle of an ellipse parameter t (`mapped_parameter` and `unmapped_parameter` have no
+    /// effect with no discontinuity):
+    ///
+    /// 1. v = |P′(t)| (slot 61 with `true`). If Lg > v, v = (2π − 0) × 0.01.
+    /// 2. s = ((factor + 1) × 1.97865342) × (size / v). If s > π/2, s = `map_into_range(s, 0, π/4)`.
+    /// 3. s is negated if 0.5 < factor. Then `set_value(map_to_parametric_limits(s + t))`.
+    ///
+    /// Slot 116 then calls slot 383 on the p node (+80) of each of the two bonds. The port makes no p node (the add of
+    /// a p node stops at `DCM2_combination_ok_for_p_node`, 0x856090), thus that step is open (task B.3, the p nodes on
+    /// curves). `mapped_parameter` and `unmapped_parameter` are taken as the identity, because the discontinuity map
+    /// of an ellipse has no entry (an interpretation from the first lines of 0x3c1xxx and the measured result).
+    ///
+    /// # Panics
+    ///
+    /// For an end with a help vector (task G.7), and for a help parameter on a geometry that is not an ellipse (task
+    /// B.3).
+    pub(crate) fn jiggle_help_points(&mut self, d: Id<DNode>, jiggler: &mut super::jiggle::Jiggler, size: f64) {
+        let v = VNode::D(d);
+        for i in 0..2 {
+            let Some(end) = self.data(v).parameters[i] else {
+                assert!(
+                    !self.data(v).help_points[i],
+                    "the jiggle of a help vector (DCM2_help_vector::jiggle) comes with task G.7"
+                );
+                continue;
+            };
+            if end.help.locked() {
+                continue;
+            }
+            let g = self.bond_geometry(self.end_g_node(v, i));
+            assert!(
+                g.kind == GeometryKind::ELLIPSE,
+                "DCM2_help_parameter::jiggle (0x61b850) of the geometry type {} comes with task B.3",
+                g.kind.0
+            );
+            let globals = self.bond_globals();
+            let (ctx, state) = (globals.view, globals.view.state);
+            let factor = jiggler.factor();
+            let limits = ParametricLimits::ELLIPSE;
+            let t = end.help.parameter(state, true);
+            let mut len = g.ellipse_evaluator(&ctx, t, true).first.length();
+            if globals.accuracy > len {
+                len = (limits.hi - limits.lo) * f64::from_bits(0x3F84_7AE1_47AE_147B);
+            }
+            let mut s = ((factor + 1.0) * f64::from_bits(0x3FFF_A890_7D10_4BFE)) * (size / len);
+            if s > core::f64::consts::FRAC_PI_2 {
+                s = super::patterns::map_into_range(s, 0.0, core::f64::consts::FRAC_PI_4);
+            }
+            let s = if 0.5 < factor { -s } else { s };
+            let tol = self.globals.resolutions.relative;
+            if let Some(end) = self.data_mut(v).parameters[i].as_mut() {
+                let mapped = end.help.map_to_parametric_limits(s + t, limits, tol);
+                end.help.set_value(state, mapped);
+            }
+            jiggler.inc_jiggle_factor();
+        }
+    }
+
     /// `DCM2_d_node::enquire_help_parameter(g)` (slot 197, 0x3fefd0): the help parameter of the d node `d` on `g`.
     /// O(1).
     ///
@@ -320,8 +383,8 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For the combination 1 (a line and a circle, task G.7), and for each class that needs
-    /// `DCM2_dm_like_minimum_distance` (0x391440), which comes with task B.3.
+    /// For the combination 1 (a line and a circle, task G.7), and for the panics of
+    /// [`crate::construct::ellipse::dm_like_minimum_distance`] (0x391440).
     pub(crate) fn classify_help_point_type(&mut self, d: Id<DNode>) {
         let [h1, h2] = self.d_nodes[d].bonds;
         let (k1, k2) = (
@@ -346,10 +409,16 @@ impl<F: Application> System<F> {
         };
         self.d_nodes[d].help_point_class = class;
         if class != 0 {
-            panic!(
-                "DCM2_dm_like_minimum_distance (0x391440) of the types {k1} and {k2} in classify_help_point_type \
-                 comes with task B.3"
+            // The geometries of the bond +120 and of its pair, the root +244, and the dimension data (slot 40).
+            let (g1, g2) = (
+                self.bond_geometry(self.bonds[h1].g_node),
+                self.bond_geometry(self.bonds[h2].g_node),
             );
+            let data = self.d_nodes[d].data;
+            let globals = self.bond_globals();
+            if crate::construct::ellipse::dm_like_minimum_distance(&g1, &g2, &data, &globals) {
+                self.d_nodes[d].help_point_class = 0;
+            }
         }
     }
 }
@@ -480,6 +549,68 @@ mod tests {
     }
 
     #[test]
+    fn the_initialise_of_initialise_nodes_refreshes_the_help_parameter_and_the_box_holds_the_major_radius() {
+        let (mut s, p, e) = system();
+        let d = s.new_d_node(s.main, AppPtr::from_addr(10), p, e, ConstraintKind::COINCIDENT);
+        s.app.take_log();
+        s.initialise_d_node_with(d, Some(false));
+        assert_eq!(s.app.take_log(), ["ellipse_dimension_parameter(10, 1)"]);
+        // With a2 = true, the parameter is not read.
+        s.initialise_d_node_with(d, Some(true));
+        assert!(s.app.take_log().is_empty());
+        // The box of the ellipse (0, 0), a = 3, b = 2: (−3, −3) to (3, 3). The count of the ellipses is +16.
+        let mut b = crate::system::prepare::Box2::UNSET;
+        s.box_node(e, &mut b);
+        assert_eq!((b.xmin, b.xmax, b.ymin, b.ymax, b.set), (-3.0, 3.0, -3.0, 3.0, true));
+        let mut counts = crate::system::prepare::GlobalData::default();
+        counts.count_geometry(s.geometry(e).kind);
+        assert_eq!(counts.ellipses, 1);
+    }
+
+    #[test]
+    fn the_jiggle_moves_the_parameter_along_the_tangent_and_increments_the_factor() {
+        let (mut s, p, e) = system();
+        let d = s.new_d_node(s.main, AppPtr::from_addr(10), p, e, ConstraintKind::COINCIDENT);
+        s.initialise_dimension_ends(VNode::D(d), false);
+        let mut jiggler = crate::system::jiggle::Jiggler::new(11);
+        let size = 0.01;
+        s.jiggle_help_points(d, &mut jiggler, size);
+        // At t = 0.5: |P′| = |(−3 sin t, 2 cos t)|, and the factor 1/11 is not more than 0.5, thus a positive step.
+        let len = d3u::geom::Vec2::new(-3.0 * d3u::maths::sin(0.5), 2.0 * d3u::maths::cos(0.5)).length();
+        let step = ((1.0 / 11.0 + 1.0) * 1.978_653_42) * (size / len);
+        let end = s.d_nodes[d].data.parameters[1].expect("an end");
+        assert!((end.help.slots[0] - step).abs() < 1.0e-15);
+        assert_eq!((end.help.reset_state, jiggler.numerator), (2, 2));
+        // A locked parameter does not move, and the factor stays.
+        s.d_nodes[d].data.parameters[1].as_mut().expect("an end").help.dword_28 = 1;
+        s.jiggle_help_points(d, &mut jiggler, size);
+        assert_eq!(jiggler.numerator, 2);
+    }
+
+    #[test]
+    fn the_jiggle_of_b3_point_ellipse_distance_gives_the_bits_of_the_original() {
+        // Measured with gdb at 0x61b850: the factor 0.2, the size 0x3F41F2A13C62D573, the state 5, and the base 1.2.
+        // The next projection starts at 0x3FF33511F144B864.
+        let mut app = TestApp::default();
+        app.shapes.insert(1, Shape::Ellipse([1.0, 0.5], [0.6, 0.8], 3.0, 1.5));
+        app.shapes.insert(2, Shape::Point([0.0, 3.0]));
+        app.dimensions.insert(10, (DType::Distance, 1.0));
+        app.help_parameters.borrow_mut().insert((10, 1), 1.2);
+        let mut s = System::new(app, 1.0e-8, 1000.0);
+        let e = s.add_g(AppPtr::from_addr(1)).expect("an ellipse");
+        let p = s.add_g(AppPtr::from_addr(2)).expect("a point");
+        let d = s.new_d_node(s.main, AppPtr::from_addr(10), p, e, ConstraintKind::DISTANCE);
+        s.initialise_dimension_ends(VNode::D(d), false);
+        let state = crate::model::view::ApplyState(5);
+        s.globals.apply_state = state;
+        let mut jiggler = crate::system::jiggle::Jiggler::new(10);
+        jiggler.numerator = 2;
+        s.jiggle_help_points(d, &mut jiggler, f64::from_bits(0x3F41_F2A1_3C62_D573));
+        let end = s.d_nodes[d].data.parameters[1].expect("an end");
+        assert_eq!(end.help.parameter(state, true).to_bits(), 0x3FF3_3511_F144_B864);
+    }
+
+    #[test]
     fn the_accuracy_of_an_ellipse_is_the_relative_tolerance_of_its_period() {
         let tau = core::f64::consts::TAU;
         assert_eq!(ParametricLimits::ELLIPSE.accuracy(2.0), 2.0 * tau);
@@ -492,11 +623,19 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "DCM2_dm_like_minimum_distance (0x391440) of the types 0 and 3")]
-    fn a_point_and_an_ellipse_with_a_help_parameter_need_the_minimum_distance_test() {
+    fn a_help_parameter_at_the_near_point_gives_the_class_0() {
         let (mut s, p, e) = system();
         let d = s.new_d_node(s.main, AppPtr::from_addr(10), p, e, ConstraintKind::COINCIDENT);
+        s.initialise_dimension_ends(VNode::D(d), false);
+        s.app.take_log();
+        // The point (3.5, 1) and the help parameter 0.5 relax to the near point of the point: the class 3 becomes 0.
         s.classify_help_point_type(d);
+        assert_eq!(s.d_nodes[d].help_point_class, 0);
+        // A help parameter at the other side of the ellipse gives a different turning point: the class stays 3.
+        s.d_nodes[d].data.parameters[1].as_mut().expect("an end").help.base = 3.5;
+        s.classify_help_point_type(d);
+        assert_eq!(s.d_nodes[d].help_point_class, 3);
+        assert!(s.app.take_log().is_empty());
     }
 
     #[test]

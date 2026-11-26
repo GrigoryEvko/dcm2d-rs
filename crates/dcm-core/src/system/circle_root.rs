@@ -150,19 +150,26 @@ impl<F: Application> System<F> {
     /// Return the measured root of a d node: `DCM2_dimension_data::dm_circle_root(second)` (0x2b77f0). The geometries
     /// are the geometries of the two ends, and `second` exchanges them. O(1).
     ///
+    /// Two geometries with no radius give the root 0 before the help points (`measured_circle_root` tests the type bits
+    /// 0x404 first), also for an end with a help point, for example a point and an ellipse.
+    ///
     /// # Panics
     ///
-    /// For a dimension end with a help point: the help-point branch needs `DCM2_gm_turning_point` with the help points
-    /// of the ends (task G.7, an open item).
+    /// For a dimension end with a help point and a geometry with a radius: the help-point branch needs
+    /// `DCM2_gm_turning_point` with the help points of the ends (task G.7, an open item).
     #[must_use]
     pub fn dm_circle_root(&self, d: Id<DNode>, second: bool) -> CircleRoot {
         let node = &self.d_nodes[d];
+        let [h1, h2] = node.bonds;
+        let (mut g1, mut g2) = (self.bonds[h1].g_node, self.bonds[h2].g_node);
+        let radius = |g| self.geometry(g).type_bit & RADIUS_TYPE_BITS != 0;
+        if !radius(g1) && !radius(g2) {
+            return CircleRoot(0);
+        }
         assert!(
             node.data.help_points == [false, false],
             "the help-point branch of measured_circle_root (0x2b7070) comes with task G.7"
         );
-        let [h1, h2] = node.bonds;
-        let (mut g1, mut g2) = (self.bonds[h1].g_node, self.bonds[h2].g_node);
         if second {
             (g1, g2) = (g2, g1);
         }

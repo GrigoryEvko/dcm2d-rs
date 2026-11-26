@@ -344,6 +344,10 @@ impl<F: Application> System<F> {
     /// dimension, which gives true in the original (task B.4).
     #[must_use]
     pub fn solve_constraints_row(&self, row: &MatrixRow) -> bool {
+        // Slot 632 of a singular tangent row (0x6cf2e0) gives 1.
+        if row.singular.is_some() {
+            return true;
+        }
         match row.d {
             VNode::R(n) => self.r_nodes[n].rigid,
             VNode::D(d) => {

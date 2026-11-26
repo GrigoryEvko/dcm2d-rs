@@ -376,6 +376,10 @@ impl<F: Application> System<F> {
     /// (0x75a310) calls slot 320 of each row, which gives 0 (`new_parameter_equation`, 0x6cf240). Then
     /// `derivatives` (0xabd360) writes J and the step limits ([`Self::subdiagram_derivatives`]). O(m·k).
     pub fn pre_step(&self, s: &Subdiagram, nr: &mut NewtonLoop) {
+        assert!(
+            s.rows.iter().all(|row| row.singular.is_none()),
+            "pre_iteration_check (0x75a310) of a singular tangent row comes with task N.3 (part s)"
+        );
         nr.data.state.degenerate = false;
         self.subdiagram_derivatives(s, &mut nr.j, &mut nr.limits);
     }
@@ -606,7 +610,7 @@ mod tests {
 
     #[test]
     fn the_steps_of_the_loop() {
-        let (s, mut sub) = resolved();
+        let (mut s, mut sub) = resolved();
         let main = s.main;
         let _ = s.process_for_compute(main, &mut sub, false, false, false);
         let mut nr = s.newton_build(&mut sub);
@@ -649,7 +653,7 @@ mod tests {
 
     #[test]
     fn the_largest_dimension_value_of_the_rows() {
-        let (s, mut sub) = resolved();
+        let (mut s, mut sub) = resolved();
         let main = s.main;
         let _ = s.process_for_compute(main, &mut sub, false, false, false);
         let largest = sub

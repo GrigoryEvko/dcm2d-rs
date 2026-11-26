@@ -190,15 +190,16 @@ impl<F: Application> System<F> {
         }
         self.bulk(temp, unknown);
         let g_fixed = nodes_of(&self.g_nodes, &self.g_lists, fixed);
-        for &g in &g_fixed {
-            let kind = self.geometry(g).kind;
-            assert!(
-                matches!(kind, GeometryKind::POINT | GeometryKind::LINE | GeometryKind::CIRCLE),
-                "the between-fixed constraints of a fixed geometry of type {} are not ported: task K.3",
-                kind.0
-            );
-        }
         if g_fixed.len() >= 2 {
+            // One fixed geometry gives no pair, thus its type has no effect (for example a fixed ellipse).
+            for &g in &g_fixed {
+                let kind = self.geometry(g).kind;
+                assert!(
+                    matches!(kind, GeometryKind::POINT | GeometryKind::LINE | GeometryKind::CIRCLE),
+                    "the between-fixed constraints of a fixed geometry of type {} are not ported: task K.3",
+                    kind.0
+                );
+            }
             self.add_coincidents(b, &g_fixed);
             self.add_tangents(b, &g_fixed);
             // `add_symmetries` (0x25b6e0, the `cmp byte ptr [rax+13h], 0` at 0x25b731) returns at once without the
