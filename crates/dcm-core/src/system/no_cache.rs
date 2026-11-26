@@ -16,11 +16,13 @@
 use d3u::geom::Vec2;
 use dcm_frustum::app::Application;
 
-use super::System;
-use super::nodes::GNode;
+use super::nodes::{FixedState, GNode};
+use super::{Partition, System};
 use crate::construct::geometry::{FrustumRead, record_frustum_read, take_frustum_reads};
 use crate::model::arena::Id;
 use crate::model::geometry::GeometryValue;
+use crate::model::kinds::GeometryKind;
+use crate::model::list::nodes_of;
 
 /// One value read of a line in a reader of the system.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -94,6 +96,179 @@ impl<F: Application> System<F> {
         }
     }
 
+    /// The part children with no cache in the unknown list of `p`, from the head. O(n).
+    fn no_cache_nodes(&self, p: Id<Partition>) -> Vec<Id<GNode>> {
+        nodes_of(&self.g_nodes, &self.g_lists, self.partitions[p].unknown)
+            .into_iter()
+            .filter(|&g| self.geometry(g).frustum_reads)
+            .collect()
+    }
+
+    /// The reads of `initialise_type_classes(0, d_fixed_eq, d_fixed_ne)` (0x280fc0, decompiled line 415 of
+    /// `prune_overconstrained`) for the part children of `p`. O(n).
+    ///
+    /// `update_type_classes_from_constraints` (0x280d90) acts if the manager globals byte +16 is set (0 in the slice),
+    /// if option 1038100 is on, or if option 10510 (`FEQUIVALENCE_PROCESSING`, default 1) is more than 0, and if the
+    /// unknown list is not empty. Then `DCM2_g_node_list::create_new_type_classes` (0x27e640) walks the list from the
+    /// head: each node makes its type classes, and `DCM2_type_class::set_fixed_excitation` (0xb3d360) makes a
+    /// `DCM2_constrained_geometry` around the geometry of the node. `DCM2_geo_2d::make_from` (0x56b4c0) reads it
+    /// through copies: three times `direction(true, true)` (0x56bcbd), then three times `line_base_point` (0x56baa1) and
+    /// `line_direction` (0x56bac0). The probe measures these 9 reads for a part child. The other nodes have a cache,
+    /// thus their reads send no callback.
+    ///
+    /// # Panics
+    ///
+    /// For a part child that is not a fixed line: the type classes of that shape are not measured (task K.3).
+    pub fn type_class_reads(&self, p: Id<Partition>) {
+        let options = &self.globals.options;
+        if !(options.flag(1_038_100) || options.get(10_510) > 0) {
+            return;
+        }
+        for g in self.no_cache_nodes(p) {
+            self.assert_fixed_line(g, "set_fixed_excitation (0xb3d360)");
+            self.record_line_reads(g, &[LineRead::Direction; 3]);
+            for _ in 0..3 {
+                self.record_line_reads(g, &[LineRead::Point, LineRead::Direction]);
+            }
+        }
+    }
+
+    /// The reads of `DCM2_effectively_fixed::process(unknown_list)` (0x4cbb00, decompiled line 787 of
+    /// `prune_overconstrained`) for the part children of `p`. O(n).
+    ///
+    /// `process` calls `process_identities` (0x4cb400) again while one of its three steps gives an update. Each fixed
+    /// point or line of the list stacks its identicals, and `DCM2_fixed_info::update_freedom` (0x4ca4a0) acts on each.
+    /// For a part child with no identity d node, the stack is the child only:
+    ///
+    /// 1. The first round makes the `DCM2_line` of the fixed info from the child (`line_base_point`, then
+    ///    `line_direction`, 0x4ca565 and 0x4ca58f). Then `DCM2_gm_make_identical` (0x4ca620) reads the direction
+    ///    (`DCM2_t_make_parallel`), then the base point and the direction (`DCM2_ln_projected_point`). The result is an
+    ///    update, thus a second round occurs.
+    /// 2. The second round: `DCM2_geometry::identical` (0x4ca69c) reads the direction (`DCM2_geometries_parallel`),
+    ///    then the direction and the base point (`DCM2_gm_distance_to_point`). Then
+    ///    `inconsistent_geometric_angle_with` (0x4ca5e9) reads the direction. The result is no update.
+    ///
+    /// The probe measures these 9 reads. The rounds of the nodes with a cache send no callback. The port does not
+    /// read the other two steps (`process_angles` and `process_line_positions`): they read no part child in the
+    /// measured scenarios.
+    ///
+    /// # Panics
+    ///
+    /// For a part child that is not a fixed line, or that has an identity d node (task K.3).
+    pub fn effectively_fixed_reads(&self, p: Id<Partition>) {
+        let children = self.no_cache_nodes(p);
+        for &g in &children {
+            self.assert_fixed_line(g, "DCM2_effectively_fixed::process_identities (0x4cb400)");
+            let identity = nodes_of(&self.bonds, &self.bond_lists, self.g_nodes[g].bonds)
+                .into_iter()
+                .any(|h| self.d_nodes[self.bonds[h].d_node].flags & 1 != 0);
+            assert!(
+                !identity,
+                "the identicals of a part child in process_identities (0x4cb400) are not ported: task K.3"
+            );
+        }
+        for &g in &children {
+            self.record_line_reads(g, &[LineRead::Point, LineRead::Direction]);
+            self.record_line_reads(g, &[LineRead::Direction, LineRead::Point, LineRead::Direction]);
+        }
+        for &g in &children {
+            self.record_line_reads(g, &[LineRead::Direction, LineRead::Direction, LineRead::Point]);
+            self.record_line_reads(g, &[LineRead::Direction]);
+        }
+    }
+
+    /// The reads of `pseudo_fixed_lines_case_1` (0x9dcdc0) of `DCM2_imply_constraints_to_pseudo_fixed_lines`
+    /// (0x9e3900, decompiled line 918 of `prune_overconstrained`) for the part children of `p`. O(n).
+    ///
+    /// The first loop walks the unknown list from the head. Each fixed line reads `direction(true, true)` (slot 172,
+    /// 0x9dce5f), and the loop stops at the first direction that is parallel to (0, 1) (`DCM2_vec_2d::parallel`,
+    /// 0xb7fe90: `A > |d × (0, 1)|`). The port supposes that the rule gives `false`.
+    ///
+    /// # Panics
+    ///
+    /// If the loop stops and the list has a part child: the second part of the rule is not ported (task K.3).
+    pub fn pseudo_fixed_line_reads(&self, p: Id<Partition>) {
+        let angular = self.globals.resolutions.angular;
+        let list = nodes_of(&self.g_nodes, &self.g_lists, self.partitions[p].unknown);
+        for &g in &list {
+            if self.geometry(g).kind != GeometryKind::LINE || self.g_nodes[g].fixed != FixedState::FIXED {
+                continue;
+            }
+            self.record_line_reads(g, &[LineRead::Direction]);
+            let Some(GeometryValue::Line { direction, .. }) = self.read_value(g) else {
+                panic!("a fixed line of pseudo_fixed_lines_case_1 (0x9dcdc0) has a value");
+            };
+            let d = self.line_direction(g, direction);
+            if angular > d.cross(Vec2::new(0.0, 1.0)).abs() {
+                assert!(
+                    list.iter().all(|&n| !self.geometry(n).frustum_reads),
+                    "pseudo_fixed_lines_case_1 (0x9dcdc0) with a vertical fixed line and a part child: task K.3"
+                );
+                return;
+            }
+        }
+    }
+
+    /// The reads of slot 107 (`DCM2_d_node::satisfied`, 0x40f150) in `post_solve_satisfied` (0x63b640) for the d nodes
+    /// of `p` with a part child at one end. O(d) in the d nodes.
+    ///
+    /// The function asks each d node with the status 11, from the head of the dimension list. The port does not
+    /// measure the constraints (refer to `System::post_solve_satisfied`), thus it records only the reads of the part
+    /// child that the probe measures:
+    ///
+    /// - A distance: `measure_undirected_distance` (0x40a310) calls `DCM2_dm_distance` (0x395570). `DCM2_m_l_p`
+    ///   (0xb23260) or `DCM2_m_p_l` (0xb22280) reads the direction, then the base point.
+    ///   `DCM2_dm_best_dimension_points` (0x390540) projects onto the line with `DCM2_ln_projected_point` (0x5c2d40):
+    ///   the base point, then the direction. Then `DCM2_dimension_root_changed` (0x38d540) calls `DCM2_r_l_p` or
+    ///   `DCM2_r_p_l`: the direction, then the base point.
+    /// - A coincident: `measure_dimension` (the return address 0x415f55) makes the same reads as a distance, with no
+    ///   root.
+    ///
+    /// # Panics
+    ///
+    /// For a d node of a different type with a part child at one end (task K.3).
+    pub fn satisfied_reads(&self, p: Id<Partition>) {
+        const DISTANCE: i32 = 0;
+        const COINCIDENT: i32 = 6;
+        let measure = [
+            LineRead::Direction,
+            LineRead::Point,
+            LineRead::Point,
+            LineRead::Direction,
+        ];
+        let root = [LineRead::Direction, LineRead::Point];
+        let dimensions = self.partitions[p].dimensions;
+        for d in nodes_of(&self.d_nodes, &self.d_lists, dimensions) {
+            let node = &self.d_nodes[d];
+            if node.status != 11 {
+                continue;
+            }
+            for g in node.bonds.map(|h| self.bonds[h].g_node) {
+                if !self.geometry(g).frustum_reads {
+                    continue;
+                }
+                match node.kind.0 {
+                    DISTANCE => {
+                        self.record_line_reads(g, &measure);
+                        self.record_line_reads(g, &root);
+                    }
+                    COINCIDENT => self.record_line_reads(g, &measure),
+                    kind => panic!(
+                        "the reads of satisfied (0x40f150) of the type {kind} with a part child are not measured: task K.3"
+                    ),
+                }
+            }
+        }
+    }
+
+    /// Make sure that a part child is a fixed line: the shape that the probe measures.
+    fn assert_fixed_line(&self, g: Id<GNode>, function: &str) {
+        assert!(
+            self.geometry(g).kind == GeometryKind::LINE && self.g_nodes[g].fixed == FixedState::FIXED,
+            "the reads of {function} for a part child that is not a fixed line: task K.3"
+        );
+    }
+
     /// Make sure that the read log of this thread is empty at the start of a public call. O(1).
     ///
     /// # Panics
@@ -113,7 +288,6 @@ impl<F: Application> System<F> {
 mod tests {
     use super::*;
     use crate::construct::geometry::ViewContext;
-    use crate::model::kinds::GeometryKind;
     use crate::model::list::NodeList;
     use crate::model::view::ApplyState;
     use crate::system::nodes::Geometry;
@@ -189,6 +363,85 @@ mod tests {
             s.app.take_log(),
             ["line_direction(1)", "line_point(1)", "line_point(1)"]
         );
+        s.assert_no_frustum_reads();
+    }
+
+    /// The model of the scenario `k3b_shared_fixed_line` after `partition()`: the part child of the fixed line 1 is in
+    /// the partition P1 with the point 3, and the line is in P2 with the point 2. The result has the partitions P1 and
+    /// P2 and the distance 11 of P1.
+    fn shared_line() -> (
+        System<TestApp>,
+        Id<Partition>,
+        Id<Partition>,
+        Id<super::super::nodes::DNode>,
+    ) {
+        use dcm_types::enums::DType;
+        let mut app = TestApp::default();
+        app.shapes.insert(1, Shape::Line([0.0, 0.0], [1.0, 0.0]));
+        app.shapes.insert(2, Shape::Point([2.0, 3.0]));
+        app.shapes.insert(3, Shape::Point([8.0, -4.0]));
+        app.dimensions.insert(10, (DType::Distance, 1.0));
+        app.dimensions.insert(11, (DType::Distance, 2.0));
+        let mut s = System::new(app, 1.0e-8, 1000.0);
+        let g: Vec<_> = (1..=3)
+            .map(|a| s.add_g(AppPtr::from_addr(a)).expect("a geometry"))
+            .collect();
+        s.add_d(AppPtr::from_addr(10), g[0], g[1]).expect("a distance");
+        let d11 = s.add_d(AppPtr::from_addr(11), g[0], g[2]).expect("a distance");
+        s.fix(g[0]);
+        s.partition();
+        s.app.take_log();
+        let (p1, p2) = (s.partition_list[0], s.partition_list[1]);
+        (s, p1, p2, d11)
+    }
+
+    #[test]
+    fn the_prune_reads_of_a_part_child_follow_the_probe() {
+        let (mut s, p1, p2, _) = shared_line();
+        s.type_class_reads(p1);
+        s.effectively_fixed_reads(p1);
+        s.pseudo_fixed_line_reads(p1);
+        // The line in P2 has a cache: no callback.
+        s.type_class_reads(p2);
+        s.effectively_fixed_reads(p2);
+        s.pseudo_fixed_line_reads(p2);
+        s.send_frustum_reads();
+        let (p, d) = ("line_point(1)", "line_direction(1)");
+        assert_eq!(
+            s.app.take_log(),
+            [
+                d, d, d, p, d, p, d, p, d, // the type classes
+                p, d, d, p, d, // the first round of process_identities
+                d, d, p, d, // the second round
+                d  // pseudo_fixed_lines_case_1
+            ]
+        );
+    }
+
+    #[test]
+    fn the_measure_of_a_distance_to_a_part_child_reads_six_values() {
+        let (mut s, p1, _, d11) = shared_line();
+        s.satisfied_reads(p1);
+        s.send_frustum_reads();
+        assert!(
+            s.app.take_log().is_empty(),
+            "a d node with a status other than 11 is not measured"
+        );
+        s.d_nodes[d11].status = 11;
+        s.satisfied_reads(p1);
+        s.send_frustum_reads();
+        let (p, d) = ("line_point(1)", "line_direction(1)");
+        assert_eq!(s.app.take_log(), [d, p, p, d, d, p]);
+    }
+
+    #[test]
+    fn a_solve_of_the_shared_line_reads_the_part_child_39_times() {
+        let (mut s, ..) = shared_line();
+        s.re_evaluate(true, dcm_types::enums::SolvingMode::StandardSolve);
+        let log = s.app.take_log();
+        let reads = log.iter().filter(|e| e.starts_with("line_")).count();
+        // The refresh reads the line one time (two callbacks), and the solve of P1 reads the part child 39 times.
+        assert_eq!(reads, 2 + 39, "{log:?}");
         s.assert_no_frustum_reads();
     }
 

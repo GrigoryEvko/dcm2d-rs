@@ -771,7 +771,8 @@ impl<F: Application> System<F> {
     /// The function asks slot 107 (`satisfied(0, 0, 0)`) of each d node with the status 11 (or with the
     /// solvability state 2) and of each r node with the status 11. Only an unsatisfied node writes something: the
     /// result 0, `not_changed` on the two ends, and the internal status 8. The port assumes that a solve with no
-    /// failure leaves each constraint satisfied, thus it does not measure the constraints.
+    /// failure leaves each constraint satisfied, thus it does not measure the constraints. A part child has no cache,
+    /// thus the measure of its d node calls the application: [`Self::satisfied_reads`].
     ///
     /// # Panics
     ///
@@ -784,6 +785,7 @@ impl<F: Application> System<F> {
                 "the failure statuses of post_solve_satisfied come with task K.2"
             );
         }
+        self.satisfied_reads(p);
         true
     }
 

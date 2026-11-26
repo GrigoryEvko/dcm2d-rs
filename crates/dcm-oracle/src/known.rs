@@ -21,25 +21,11 @@
 /// −c. Thus `set_propagation_transform` (0x2f9580) gives the point 5 the propagation transform of the fixed line 1,
 /// and the transform of the point is a pure translation.
 ///
-/// `k3b_shared_fixed_line`: the partitions and the refresh agree (the part child of the fixed line, task K.3 part c).
-/// The geometry of the part child is a plain `DCM2_geometry` with no cache, thus each value read in the solve of its
-/// partition calls `line_point` or `line_direction` (`line_base_point` 0x5b71c0, `line_direction` 0x5b99e0). The port
-/// sends the reads of the root of the d node and of the box of `initialise_accuracies`. The reads of the type classes
-/// in `prune_overconstrained` (0x6445be) are missing. `r5b_comsol_statuses_mode` has the same difference: the point 3
-/// on the fixed line 1 and the angle of the line 2 to the line 1 are two groups. The scenarios `k3c_*` have the model
-/// of `k3b_shared_fixed_line`, thus the same first solve.
-pub const KNOWN_DIFFERENCES: &[(&str, usize, &str)] = &[
-    ("k3b_shared_fixed_line", 38, "K.3"),
-    ("k3b_shared_fixed_line_with_queries", 46, "K.3"),
-    ("r5b_comsol_statuses_mode", 62, "K.3"),
-    ("r5b_comsol_statuses_mode_with_queries", 68, "K.3"),
-    ("k3c_between_fixed_line", 68, "K.3"),
-    ("k3c_between_fixed_line_with_queries", 76, "K.3"),
-    ("k3c_erase_shared_group", 38, "K.3"),
-    ("k3c_erase_shared_group_with_queries", 46, "K.3"),
-    ("k3c_join_shared_line", 38, "K.3"),
-    ("k3c_join_shared_line_with_queries", 46, "K.3"),
-];
+/// Task K.3 part d removed the 10 rows of `k3b_shared_fixed_line`, `r5b_comsol_statuses_mode`, and the three scenarios
+/// `k3c_*`. The geometry of a part child is a plain `DCM2_geometry` with no cache, thus each value read in the solve of
+/// its partition calls `line_point` or `line_direction` (`line_base_point` 0x5b71c0, `line_direction` 0x5b99e0).
+/// `dcm_core::system::no_cache` sends these callbacks, and `tests/part_reads.rs` gives the call sites.
+pub const KNOWN_DIFFERENCES: &[(&str, usize, &str)] = &[];
 
 /// The number of registration entries in a log of the C library: the call `DCM_register_frustum_functions` and its
 /// return. The log of the core does not have them.
