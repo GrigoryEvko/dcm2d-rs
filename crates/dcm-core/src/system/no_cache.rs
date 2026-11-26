@@ -182,11 +182,15 @@ impl<F: Application> System<F> {
     ///
     /// The first loop walks the unknown list from the head. Each fixed line reads `direction(true, true)` (slot 172,
     /// 0x9dce5f), and the loop stops at the first direction that is parallel to (0, 1) (`DCM2_vec_2d::parallel`,
-    /// 0xb7fe90: `A > |d × (0, 1)|`). As for the other rules, the port uses the result `false` for the rule.
+    /// 0xb7fe90: `A > |d × (0, 1)|`). Then that line reads its direction again (0x9dcee8, the decompiled line 91), and
+    /// the second loop acts only on the lines that are not fixed (line 105). As for the other rules, the port uses
+    /// the result `false` for the rule. The scenario `k3d_shared_vertical_line` measures the two reads of a vertical
+    /// part child.
     ///
     /// # Panics
     ///
-    /// If the loop stops and the list has a part child: the second part of the rule is not ported (task K.3).
+    /// If the loop stops, the list has a part child, and the list has a line that is not fixed: the second loop is
+    /// not ported (task K.3).
     pub fn pseudo_fixed_line_reads(&self, p: Id<Partition>) {
         let angular = self.globals.resolutions.angular;
         let list = nodes_of(&self.g_nodes, &self.g_lists, self.partitions[p].unknown);
@@ -200,9 +204,14 @@ impl<F: Application> System<F> {
             };
             let d = self.line_direction(g, direction);
             if angular > d.cross(Vec2::new(0.0, 1.0)).abs() {
+                self.record_line_reads(g, &[LineRead::Direction]);
+                let child = list.iter().any(|&n| self.geometry(n).frustum_reads);
+                let free_line = list.iter().any(|&n| {
+                    self.geometry(n).kind == GeometryKind::LINE && self.g_nodes[n].fixed != FixedState::FIXED
+                });
                 assert!(
-                    list.iter().all(|&n| !self.geometry(n).frustum_reads),
-                    "pseudo_fixed_lines_case_1 (0x9dcdc0) with a vertical fixed line and a part child: task K.3"
+                    !(child && free_line),
+                    "the second loop of pseudo_fixed_lines_case_1 (0x9dcdc0) with a part child: task K.3"
                 );
                 return;
             }

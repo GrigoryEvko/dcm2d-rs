@@ -151,6 +151,7 @@ fn the_call_chains_of_the_line_reads_of_the_part_child() {
         Ok("erase") => &[("k3c_erase_shared_group", 4, true)],
         Ok("join") => &[("k3c_join_shared_line", 8, true)],
         Ok("evaluate") => &[("k3b_shared_fixed_line", 3, false)],
+        Ok("vertical") => &[("k3d_shared_vertical_line", 2, true)],
         _ => &[],
     };
     for &(file, steps, re) in other {
