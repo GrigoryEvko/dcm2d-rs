@@ -907,6 +907,24 @@ mod tests {
     }
 
     #[test]
+    fn the_erase_of_a_pattern_node_erases_its_patterned_d_node_then_its_step() {
+        let (mut s, g, d) = patterned();
+        s.app.dimensions.insert(21, (DType::PatternValue, 1.5));
+        s.add_r(AppPtr::from_addr(21), g[3]).expect("the step");
+        let _ = s.app.take_log();
+        s.erase_g(g[3]);
+        let log = s.app.take_log();
+        let erased: Vec<_> = log.iter().filter(|x| x.starts_with("erased_node")).collect();
+        assert_eq!(erased.len(), 3, "{log:?}");
+        assert!(erased[0].contains(", 20)") && erased[1].contains(", 21)") && erased[2].contains(", 10)"));
+        assert!(s.d_nodes.get(d).is_none() && s.patterned_d(d).is_none());
+        assert!(
+            s.g_nodes[g[0]].app_g_nodes.is_empty(),
+            "the line loses its pattern node"
+        );
+    }
+
+    #[test]
     fn the_step_of_the_r_node_goes_into_the_value_of_a_resolved_pattern_node() {
         let (mut s, g, _) = patterned();
         s.app.dimensions.insert(21, (DType::PatternValue, 1.5));
