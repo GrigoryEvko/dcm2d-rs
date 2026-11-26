@@ -106,6 +106,10 @@ mod names {
     pub const HALF_SPACES: &str = "_Z19DCM2_dm_half_spacesii18DCM2_geometry_typeS_P14DCM_half_spaceS1_b";
     /// `D3U_normalise(D3U_vec2 const&)`
     pub const NORMALISE: &str = "_Z13D3U_normaliseRK8D3U_vec2";
+    /// `DCM2_dimension_data::measured_circle_root(DCM2_geometry*, DCM2_geometry*, bool) const`
+    pub const CIRCLE_ROOT: &str = "_ZNK19DCM2_dimension_data20measured_circle_rootEP13DCM2_geometryS1_b";
+    /// `DCM2_dm_measured_radius(DCM2_dimension_type, double*, DCM2_geometry*)`
+    pub const MEASURED_RADIUS: &str = "_Z23DCM2_dm_measured_radius19DCM2_dimension_typePdP13DCM2_geometry";
 }
 
 /// The kind of a geometry of the lab, with its values.
@@ -199,6 +203,10 @@ pub struct MeasureFunctions {
     half_spaces: unsafe extern "C" fn(c_int, c_int, c_int, c_int, *mut c_int, *mut c_int, bool) -> u8,
     /// [`names::NORMALISE`]
     normalise: unsafe extern "C" fn(*mut Vec2Raw, *const Vec2Raw) -> *mut Vec2Raw,
+    /// [`names::CIRCLE_ROOT`]
+    circle_root: unsafe extern "C" fn(*mut u8, *mut u8, *mut u8, bool) -> c_int,
+    /// [`names::MEASURED_RADIUS`]
+    measured_radius: unsafe extern "C" fn(c_int, *mut f64, *mut u8) -> u8,
 }
 
 impl MeasureFunctions {
@@ -233,6 +241,8 @@ impl MeasureFunctions {
                 lines_root: l.function(names::LINES_ROOT)?,
                 half_spaces: l.function(names::HALF_SPACES)?,
                 normalise: l.function(names::NORMALISE)?,
+                circle_root: l.function(names::CIRCLE_ROOT)?,
+                measured_radius: l.function(names::MEASURED_RADIUS)?,
             })
         }
     }
@@ -677,6 +687,26 @@ impl MeasureLab {
         // SAFETY: the function reads one vector and writes one vector.
         unsafe { (self.functions.normalise)(&raw mut out, &raw const v) };
         out
+    }
+
+    /// `data.measured_circle_root(g1, g2, swap)`. With no help point, the function compares the distance of the
+    /// centres with the radii `ra` of g1 and `rb` of g2.
+    #[must_use]
+    pub fn measured_circle_root(&self, data: &mut Data, g1: &mut Geometry, g2: &mut Geometry, swap: bool) -> i32 {
+        // SAFETY: the function reads the objects. The dimension ends of the data have no help point.
+        unsafe { (self.functions.circle_root)(data.memory.as_mut_ptr(), g1.as_mut_ptr(), g2.as_mut_ptr(), swap) }
+    }
+
+    /// `DCM2_dm_measured_radius(T, &m, g)`: the return value and the measure. The measure starts as NaN.
+    ///
+    /// The type 3 calls slot 54 of each geometry, and the types 10, 11, 27, 35, and 61 call slots of an ellipse,
+    /// a pattern, or a set. Give these five types only a geometry of their class.
+    #[must_use]
+    pub fn measured_radius(&self, kind: i32, g: &mut Geometry) -> (bool, f64) {
+        let mut m = f64::NAN;
+        // SAFETY: the function writes the measure and calls one method of the geometry, or no method.
+        let valid = unsafe { (self.functions.measured_radius)(kind, &raw mut m, g.as_mut_ptr()) };
+        (valid != 0, m)
     }
 }
 
