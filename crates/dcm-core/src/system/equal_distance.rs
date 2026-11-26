@@ -1,0 +1,846 @@
+//! EQUAL_DISTANCE (13): the equal size class and its internal distances (task B.4, part e).
+//!
+//! Slot 89 (`prepare_for_resolve`, 0x4664b0) of a `DCM2_equal_distance_d_node` (vptr 0xdc0668) makes one equal size
+//! g node (`DCM2_equal_dist`, vptr 0xdc6680, the type `NUMBER` with one scalar freedom) and two internal DISTANCE d
+//! nodes, one on g1 and g2 and one on g3 and g4. Each internal d node has an equal distance handler (+288) with a hes
+//! node (`DCM2_hes_node`) in the list +528 of the equal size. Then the EQUAL_DISTANCE d node becomes passive with the
+//! status 15. The value of the equal size is the target of the two internal distances.
+//!
+//! The slots of `DCM2_equal_dist` that the port reads, from the relocations of its vtable: 266, 267, and 270
+//! (`DCM2_equal_dist::equal_dist`, 0x47f780, gives the node itself), 375 (`initialise_value`, 0x484440), 376
+//! (`DCM2_equal_scalar::set_start_size`, 0x480070), 377 (`DCM2_equal_scalar::size`, 0x480350), and 194
+//! (`DCM2_equal_dist::initialise`, 0x489070).
+
+use dcm_frustum::app::Application;
+use dcm_types::AppPtr;
+
+use super::nodes::{DNode, GNode, Geometry};
+use super::{Partition, System};
+use crate::measure::residual::dm_measured_value;
+use crate::model::arena::Id;
+use crate::model::dimension::DimensionData;
+use crate::model::kinds::{ConstraintKind, GeometryKind};
+use crate::model::list::{Links, NodeList, move_to_list, nodes_of};
+
+/// The status that slot 89 writes into the EQUAL_DISTANCE d node (`set_status(15, 0)`).
+const PASSIVE_STATUS: i32 = 15;
+/// The bits that `DCM2_dimension_data::make_internal` (0x3846e0) clears in the flag word +120 for the types 0, 3, 8,
+/// and 9.
+const MAKE_INTERNAL_CLEAR: u32 = 0xDFFF_FFFD;
+/// The bit that `make_internal` sets in the flag word +120 for the types 0, 3, 8, and 9.
+const MAKE_INTERNAL_SET: u32 = 0x2000_0000;
+/// The types of `make_internal` that do not change the flag word: the set bits of the mask −3082 (0xF3F6) for the
+/// types 0 thru 11.
+const MAKE_INTERNAL_KEEP: u64 = 0xF3F6;
+
+/// The data of an equal size g node: `DCM2_equal_size` (constructor 0x482a00) and `DCM2_equal_dist` (constructor
+/// 0x483c40), +528 thru +561.
+#[derive(Clone, Debug, PartialEq)]
+pub struct EqualSize {
+    /// The size class (+544): the result of `DCM2_idimension_system::new_equal_size_class` (0x634ad0)
+    pub class: i32,
+    /// The d nodes of the hes nodes in the list +528 (`DCM2_hes_node`, 0x488b00), from the head. The constructor of
+    /// a hes node puts it at the head of the list.
+    pub hes: Vec<Id<DNode>>,
+    /// The value of the scalar freedom (the geometry +208, `DCM2_scalar_freedom::set_value`)
+    pub value: f64,
+    /// The start value of the scalar freedom (`DCM2_scalar_freedom::set_start_value`)
+    pub start_value: f64,
+    /// The size (+552): `set_size` and `set_start_size` write it
+    pub size: f64,
+    /// The byte +560: `in_x2d_workflow` or `a_localised_solving_mode`. If it is set, `size` (slot 377) reads the
+    /// scalar freedom, and else +552.
+    pub scalar_size: bool,
+}
+
+/// The equal link of a d node: the fields of a `DCM2_equal_distance_d_node` after slot 89, or the equal distance
+/// handler (+288) of an internal distance.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EqualLink {
+    /// An EQUAL_DISTANCE d node after slot 89: the equal size (+336) and the internal d nodes of g1 and g2 (+344)
+    /// and of g3 and g4 (+352)
+    Owner {
+        /// The equal size g node
+        size: Id<GNode>,
+        /// The two internal DISTANCE d nodes
+        internal: [Id<DNode>; 2],
+    },
+    /// An internal DISTANCE d node: its `DCM2_equal_distance_handler` (0x46f120). `origin` is the handler +24
+    /// (`make_equal`) and +40 (slot 89). The two are the EQUAL_DISTANCE d node.
+    Handler {
+        /// The equal size g node of the hes node (handler +16)
+        size: Id<GNode>,
+        /// The EQUAL_DISTANCE d node
+        origin: Id<DNode>,
+    },
+}
+
+impl<F: Application> System<F> {
+    /// `DCM2_idimension_system::process_equal_distance_constraints()` (0x4626d0): the walk of `dimension_list` and
+    /// then of the list +2912, which the port does not have (it holds the equal distances of the sets). O(d) in the d
+    /// nodes. The result (an EQUAL_DISTANCE got slot 89) goes only to `debug_plot`.
+    ///
+    /// The walk of one list (`process_equal_distance_constraints(list, false)`, 0x4624a0), from the head:
+    ///
+    /// 1. A d node with a passive first bond (+52 is 1) does not change.
+    /// 2. A d node with an external equal d node (slot 244) gets slot 89 (`prepare_for_resolve(true, 0, 0)`).
+    /// 3. Else an EQUAL_DISTANCE d node gets slot 89 and goes onto a stack of `DCM2_flagged_nodes`.
+    ///
+    /// Then the stack gives each d node in the opposite sequence, and its equal size (slot 77) goes onto a second
+    /// stack, once. At last the second stack gives each equal size in the opposite sequence, and slot 266 of the
+    /// equal size (the node itself) gets slot 375 ([`Self::initialise_equal_dist_value`]).
+    ///
+    /// # Panics
+    ///
+    /// For an external equal d node (the type 38, task B.4) and for the stops of slot 89.
+    pub fn process_equal_distance_constraints(&mut self, p: Id<Partition>) {
+        let mut pushed = Vec::new();
+        for d in nodes_of(&self.d_nodes, &self.d_lists, self.partitions[p].dimensions) {
+            let node = &self.d_nodes[d];
+            if self.bonds[node.bonds[0]].passive {
+                continue;
+            }
+            assert!(
+                node.kind != ConstraintKind::EQUAL,
+                "slot 89 of an external equal d node (slot 244) in process_equal_distance_constraints (0x4624a0) \
+                 comes with task B.4"
+            );
+            if node.kind == ConstraintKind::EQUAL_DISTANCE {
+                self.prepare_equal_distance_for_resolve(d, true);
+                pushed.push(d);
+            }
+        }
+        let mut sizes: Vec<Id<GNode>> = Vec::new();
+        for &d in pushed.iter().rev() {
+            let size = self.equal_size_of_d(d).expect("slot 89 gave the d node its equal size");
+            if !sizes.contains(&size) {
+                sizes.push(size);
+            }
+        }
+        for &g in sizes.iter().rev() {
+            self.initialise_equal_dist_value(g);
+        }
+    }
+
+    /// `DCM2_d_node::equal_size()` (slot 77): the equal size of an EQUAL_DISTANCE d node (+336,
+    /// `DCM2_equal_dimension_d_node::equal_size`, 0x2a2dd0), or of an internal distance (the handler, 0x401e80).
+    /// `None` for each other d node. O(1).
+    #[must_use]
+    pub fn equal_size_of_d(&self, d: Id<DNode>) -> Option<Id<GNode>> {
+        match self.d_nodes[d].equal? {
+            EqualLink::Owner { size, .. } | EqualLink::Handler { size, .. } => Some(size),
+        }
+    }
+
+    /// `DCM2_d_node::an_internal_equal_distance()`: `true` for a DISTANCE d node with an equal distance handler
+    /// (+288). O(1).
+    #[must_use]
+    pub fn an_internal_equal_distance(&self, d: Id<DNode>) -> bool {
+        let node = &self.d_nodes[d];
+        node.kind == ConstraintKind::DISTANCE && matches!(node.equal, Some(EqualLink::Handler { .. }))
+    }
+
+    /// `DCM2_equal_distance_d_node::prepare_for_resolve(a1, null, null)` (slot 89, 0x4664b0). O(b) in the bonds of g1
+    /// and g3 (`find_equal_size`).
+    ///
+    /// 1. `new_equal_size_class` (0x634ad0) adds 1 to the dword +2528 and gives the class.
+    /// 2. The equal size: refer to [`Self::new_equal_dist`]. It goes to +336.
+    /// 3. The dword +2508 (the identity count) increases by 1, and the identity class (+144) of the equal size gets
+    ///    it. `prune_identity` in the same pre-process writes +2508 again.
+    /// 4. [`Self::make_eqd_and_merge`] on g1 and g2 with the half spaces +92 and +96 of the dimension data. The
+    ///    result goes to +336, and the internal d node to +344.
+    /// 5. [`Self::make_eqd_and_merge`] on g3 (+312) and g4 (+320) with the half spaces of the internal dimension data
+    ///    (+328): slot 319 (`half_space_3`) gives +92, and slot 320 (`half_space_4`) gives +96. The internal d node
+    ///    goes to +352.
+    /// 6. With `a1`, `collect_constraint_loops(0)` (0x316130). If it is true, a `DCM2_constraint_loop(this, name)` (0x317620)
+    ///    of the two internal d nodes goes into the loop list of the partition (+256), then `loop_complete` (0x316910).
+    ///    The port keeps the loop in `PlanState::equal_distance_loops`.
+    /// 7. The handler +40 of each internal d node gets this d node. Then `make_passive` (0x4077b0) and slot 29
+    ///    (`set_status(15, 0)`).
+    ///
+    /// # Panics
+    ///
+    /// If the d node has no g3, g4, or internal dimension data, and for the stops of [`Self::make_eqd_and_merge`].
+    pub fn prepare_equal_distance_for_resolve(&mut self, d: Id<DNode>, a1: bool) {
+        let p = self.partition_of_d(d);
+        self.partitions[p].plan.equal_size_classes += 1;
+        let class = self.partitions[p].plan.equal_size_classes;
+        let size = self.new_equal_dist(p, class);
+        self.partitions[p].plan.identity_count += 1;
+        self.g_nodes[size].identity_class = self.partitions[p].plan.identity_count;
+        let [h1, h2] = self.d_nodes[d].bonds;
+        let (g1, g2) = (self.bonds[h1].g_node, self.bonds[h2].g_node);
+        let half = self.d_nodes[d].data.half_spaces;
+        let first = self.make_eqd_and_merge(p, [g1, g2], half, size, d);
+        let [Some(g3), Some(g4)] = self.d_nodes[d].extra else {
+            panic!("an EQUAL_DISTANCE d node has g3 and g4 at +312 and +320");
+        };
+        let half = self.d_nodes[d]
+            .internal
+            .as_ref()
+            .expect("an EQUAL_DISTANCE d node has its internal dimension data at +328")
+            .half_spaces;
+        let second = self.make_eqd_and_merge(p, [g3, g4], half, size, d);
+        if a1 && self.collect_constraint_loops(p, 0) {
+            self.partitions[p].plan.equal_distance_loops.push([first, second]);
+        }
+        self.d_nodes[d].equal = Some(EqualLink::Owner {
+            size,
+            internal: [first, second],
+        });
+        self.make_passive(d);
+        self.set_d_status(d, PASSIVE_STATUS);
+    }
+
+    /// The constructor `DCM2_equal_dist(global data, globals, g2 globals, unknown_list, class)` (0x483c40) and slot
+    /// 194 (`DCM2_equal_dist::initialise`, 0x489070). O(1).
+    ///
+    /// 1. The g node constructor (0x5e4ee0) with a new `DCM2_scalar_freedom` of the type 13 (`NUMBER`) puts the node
+    ///    at the head of `unknown_list`.
+    /// 2. `DCM2_equal_size`: +544 = the class, the word +548 = 0, a new hes list at +528, and `set_status(1, 0)`.
+    /// 3. +552 = 0, and the byte +560 = `in_x2d_workflow` or `a_localised_solving_mode`. The two are false in the
+    ///    port (option 1038100 and the localised solve are off).
+    /// 4. `initialise`: slot 376 (`set_start_size(0.0)`), `set_value(0.0, 0)`, +552 = 0, +536 = 0, then
+    ///    `DCM2_g_node::initialise` (0x5fa9b0). The types table has no type classes before `prune_overconstrained`,
+    ///    thus `create_new_type_classes` does not run.
+    pub fn new_equal_dist(&mut self, p: Id<Partition>, class: i32) -> Id<GNode> {
+        let mut geometry = Geometry::new(GeometryKind::NUMBER, AppPtr::NULL, false);
+        geometry.internal = true;
+        let bonds = self.bond_lists.insert(NodeList::new());
+        let g = self.insert_g_node(geometry, bonds);
+        let unknown = self.partitions[p].unknown;
+        move_to_list(&mut self.g_nodes, &mut self.g_lists, g, Some(unknown), None);
+        self.g_nodes[g].equal_size = Some(Box::new(EqualSize {
+            class,
+            hes: Vec::new(),
+            value: 0.0,
+            start_value: 0.0,
+            size: 0.0,
+            scalar_size: false,
+        }));
+        self.initialise_g_node(p, g);
+        g
+    }
+
+    /// `make_eqd_and_merge(G1, G2, data, &d, es, system_dimension_list, origin, hs1, hs2, null)` (0x465f10): the
+    /// internal DISTANCE d node of the pair `g`. Return its id. O(b) in the bonds of G1.
+    ///
+    /// 1. A `DCM2_help_point_dimension` of the type 0. The help points of `data` (`enquire_help_point(data, 1)` for
+    ///    G1 and `(data, 0)` for G2) go into it.
+    /// 2. The d node: refer to [`Self::new_internal_distance`]. Then slot 39 (`just_constructed`) and slot 51
+    ///    (`initialise(false, true, false)`).
+    /// 3. The half spaces +92 and +96 of its dimension data get `half`.
+    /// 4. Slot 253 (`add_implied_parallel(list, true, null, …)`, 0x408890) acts only on two lines.
+    /// 5. If a half space is set (`half_space_set`, 0x407c20), `DCM2_dynamic_root_update`.
+    /// 6. `DCM2_g_node::find_equal_size` (0x4646f0): G1 has no other internal equal distance to G2, thus no merge.
+    ///
+    /// # Panics
+    ///
+    /// For a help point (task G.7), two lines (the implied parallel, task B.4), a half space (the dynamic root
+    /// update, task B.4), and an equal size to merge (task B.4).
+    pub fn make_eqd_and_merge(
+        &mut self,
+        p: Id<Partition>,
+        g: [Id<GNode>; 2],
+        half: [i32; 2],
+        size: Id<GNode>,
+        origin: Id<DNode>,
+    ) -> Id<DNode> {
+        let help = self.d_nodes[origin]
+            .internal
+            .as_ref()
+            .map_or([false; 2], |data| data.help_points);
+        assert!(
+            !self.d_nodes[origin].data.help_points.contains(&true) && help == [false, false],
+            "the help points of make_eqd_and_merge (0x465f10) come with task G.7"
+        );
+        let [g1, g2] = g;
+        let d = self.new_internal_distance(p, g1, g2, size, origin);
+        self.just_constructed(d);
+        self.initialise_d_node(d);
+        self.d_nodes[d].data.half_spaces = half;
+        let kinds = [g1, g2].map(|x| self.geometry(x).kind);
+        assert!(
+            kinds != [GeometryKind::LINE; 2],
+            "add_implied_parallel (0x408890) of an internal distance of two lines comes with task B.4"
+        );
+        assert!(
+            half == [0, 0],
+            "DCM2_dynamic_root_update of an internal distance with a half space in make_eqd_and_merge (0x465f10) \
+             comes with task B.4"
+        );
+        // The pair bond (h +64) of each bond of G1 gives the other end, in the two directions of a d node.
+        let merge = nodes_of(&self.bonds, &self.bond_lists, self.g_nodes[g1].bonds)
+            .into_iter()
+            .any(|h| {
+                let x = self.bonds[h].d_node;
+                x != d && self.an_internal_equal_distance(x) && self.partner(h) == g2
+            });
+        assert!(
+            !merge,
+            "the merge of two equal size classes (find_equal_size 0x4646f0, merge_equal_size_classes) comes with \
+             task B.4"
+        );
+        d
+    }
+
+    /// The two g nodes of the bonds of `d`. O(1).
+    fn equal_ends(&self, d: Id<DNode>) -> [Id<GNode>; 2] {
+        self.d_nodes[d].bonds.map(|h| self.bonds[h].g_node)
+    }
+
+    /// The d node constructor (0x405980) with a `DCM2_help_point_dimension` of the type 0, `system_dimension_list`,
+    /// no application pointer, the equal size `size`, and the d node `origin`. O(1).
+    ///
+    /// The first bond goes to the head of the bond list of `g1`, and the second bond to the head of the bond list of
+    /// `g2`. The d node goes to the head of `system_dimension_list` (+144), and it takes the next number of the d
+    /// node counter (manager globals +40). Then `DCM2_d_node::make_equal(size, origin)` (0x405250): the type 0 gets
+    /// a `DCM2_equal_distance_handler` (0x46f120), whose hes node goes to the head of the list +528 of the equal
+    /// size, and `DCM2_dimension_data::make_internal` (0x3846e0) gives the data an internal source of the value 0.
+    pub fn new_internal_distance(
+        &mut self,
+        p: Id<Partition>,
+        g1: Id<GNode>,
+        g2: Id<GNode>,
+        size: Id<GNode>,
+        origin: Id<DNode>,
+    ) -> Id<DNode> {
+        let kind = ConstraintKind::DISTANCE;
+        let kinds = (self.geometry(g1).kind, self.geometry(g2).kind);
+        let mut data = DimensionData::new(kind, false, 0.0, 0, None, Some(kinds));
+        make_internal(&mut data);
+        self.globals.node_counter = self.globals.node_counter.wrapping_add(1);
+        let creation_number = self.globals.node_counter;
+        let d = self.d_nodes.next_id();
+        let h1 = self.new_bond(d, g1);
+        let h2 = self.new_bond(d, g2);
+        self.bonds[h1].pair = Some(h2);
+        self.bonds[h2].pair = Some(h1);
+        let inserted = self.d_nodes.insert(DNode {
+            links: Links::default(),
+            app: AppPtr::NULL,
+            data,
+            bonds: [h1, h2],
+            kind,
+            rows: 0,
+            creation_number,
+            s_status: [16; 3],
+            help_point_class: 0,
+            properties: -1,
+            flags: 0,
+            rigid: false,
+            status: 0,
+            previous_status: [0, 0],
+            number: 0,
+            walk: false,
+            circle_roots: [0, 0],
+            changed: super::changes::NO_CHANGE,
+            unusable: false,
+            stored_status: [16; 2],
+            no_status: false,
+            extra: [None, None],
+            internal: None,
+            star: None,
+            equal: Some(EqualLink::Handler { size, origin }),
+        });
+        debug_assert_eq!(inserted, d, "the arena gave the announced id");
+        let list = self.partitions[p].system_dimensions;
+        move_to_list(&mut self.d_nodes, &mut self.d_lists, d, Some(list), None);
+        self.equal_size_mut(size).hes.insert(0, d);
+        d
+    }
+
+    /// The data of the equal size g node `g`. O(1).
+    ///
+    /// # Panics
+    ///
+    /// If `g` is not an equal size g node.
+    #[must_use]
+    pub fn equal_size(&self, g: Id<GNode>) -> &EqualSize {
+        self.g_nodes[g]
+            .equal_size
+            .as_deref()
+            .expect("the g node is an equal size (DCM2_equal_size)")
+    }
+
+    /// The data of the equal size g node `g`, for a change. O(1).
+    fn equal_size_mut(&mut self, g: Id<GNode>) -> &mut EqualSize {
+        self.g_nodes[g]
+            .equal_size
+            .as_deref_mut()
+            .expect("the g node is an equal size (DCM2_equal_size)")
+    }
+
+    /// `DCM2_equal_dist::initialise_value()` (slot 375, 0x484440): v = [`Self::equal_dist_sensible_value`], then
+    /// slot 376 (`set_start_size(v)`, 0x480070: the start value and +552), `set_value(v, 0)` of the scalar freedom,
+    /// and +552 = v. O(h²) in the hes nodes.
+    pub fn initialise_equal_dist_value(&mut self, g: Id<GNode>) {
+        let v = self.equal_dist_sensible_value(g);
+        let size = self.equal_size_mut(g);
+        size.start_value = v;
+        size.value = v;
+        size.size = v;
+    }
+
+    /// `DCM2_equal_dist::sensible_value()` (0x483de0): the start value of the equal size. O(h²) in the hes nodes.
+    ///
+    /// The walk of the hes list from the head, in the view model mode 0, takes each d node whose hes node is active
+    /// (+52 is not 1, or the first hes node has +52 = 1). The hes nodes of the port are always active.
+    ///
+    /// 1. If g1 of the d node has a type class: the type class branch. The port has no type classes.
+    /// 2. Slot 93 (`measure_dimension(&m, 0, 0, 0, 0, 0)`, 0x415ac0) gives m. If it is false, the d node does not
+    ///    count.
+    /// 3. Slot 147 (`between_rigid(true)`, 0x4008d0): with no variable (+128), it is true if slot 94 (`unmovable`)
+    ///    of the two ends is true, or if the two ends have the same set (`my_set`, null for a node of a partition
+    ///    list). If it is true, m becomes the rigid result, and the walk continues.
+    /// 4. |m| goes into the sum and the count. If |m| is nearer than L (manager globals +88) to the value of a group,
+    ///    the first such group gets 1 more vote. Else |m| makes a new group with 1 vote.
+    ///
+    /// Then slot 377 (`size`, its result is not used). The result is the last rigid result. With no rigid result: if
+    /// a group got a vote, the result is the value of the first group with the most votes (more than 1). Else it is
+    /// the mean of the |m|.
+    ///
+    /// The port measures m with [`dm_measured_value`] of the two ends in the present view. The original measures
+    /// through `measure_undirected_distance` (0x40a310) and `DCM2_dm_distance` (0x395570), whose last bits the port
+    /// does not have (`DCM2_m_1d`).
+    ///
+    /// # Panics
+    ///
+    /// For a d node that is not a DISTANCE of two points or of a point and a line with no help point (task B.4), and
+    /// for an end in a set.
+    #[must_use]
+    pub fn equal_dist_sensible_value(&self, g: Id<GNode>) -> f64 {
+        let linear = self.globals.resolutions.linear;
+        let (mut groups, mut votes): (Vec<f64>, Vec<i32>) = (Vec::new(), Vec::new());
+        let (mut sum, mut count, mut voted) = (0.0_f64, 0_i32, false);
+        let mut rigid = None;
+        for &d in &self.equal_size(g).hes {
+            let node = &self.d_nodes[d];
+            assert!(
+                node.kind == ConstraintKind::DISTANCE && !node.data.help_points.contains(&true),
+                "measure_dimension (0x415ac0) of a d node of the type {} in DCM2_equal_dist::sensible_value comes \
+                 with task B.4",
+                node.kind.0
+            );
+            let [g1, g2] = self.equal_ends(d);
+            let ends = [g1, g2].map(|x| self.view_value(x));
+            let Some(m) = dm_measured_value(node.kind, &ends[0], &ends[1], self.globals.resolutions.angular) else {
+                continue;
+            };
+            if self.unmovable(g1) && self.unmovable(g2) {
+                rigid = Some(m);
+            }
+            let v = m.abs();
+            count += 1;
+            sum += v;
+            // `while (L <= |v − x|)` stops at the first group with `|v − x| < L`, or with a NaN.
+            match groups.iter().position(|&x| crate::branch::jb((v - x).abs(), linear)) {
+                Some(k) => {
+                    voted = true;
+                    votes[k] += 1;
+                }
+                None => {
+                    groups.push(v);
+                    votes.push(1);
+                }
+            }
+        }
+        if let Some(m) = rigid {
+            return m;
+        }
+        if voted {
+            let (mut best, mut most) = (0.0, 1);
+            for (k, &x) in groups.iter().enumerate() {
+                if votes[k] > most {
+                    best = x;
+                    most = votes[k];
+                }
+            }
+            return best;
+        }
+        if count > 1 { sum / f64::from(count) } else { sum }
+    }
+}
+
+impl<F: Application> System<F> {
+    /// `DCM2_idimension_system::mark_unresolvable_equal_distances()` (0x4653e0): each g node of `unknown_list`, from
+    /// the head, whose slot 266 (`equal_size`) is not null, gets slot 371
+    /// ([`Self::mark_unresolvable_equal_size`]) if `DCM2_equal_size_util::push_onto` puts its class onto the flagged
+    /// nodes for the first time. O(n + h²) for n g nodes and h hes nodes.
+    ///
+    /// # Panics
+    ///
+    /// For the stops of [`Self::mark_unresolvable_equal_size`].
+    pub fn mark_unresolvable_equal_distances(&mut self, p: Id<Partition>) {
+        let mut flagged = Vec::new();
+        for g in nodes_of(&self.g_nodes, &self.g_lists, self.partitions[p].unknown) {
+            if self.g_nodes[g].equal_size.is_some() && !flagged.contains(&g) {
+                flagged.push(g);
+                self.mark_unresolvable_equal_size(g);
+            }
+        }
+    }
+
+    /// `DCM2_equal_size::mark_unresolvable()` (slot 371, 0x486c40) of an equal size with no merged class. O(h·b) for
+    /// h hes nodes and b bonds of an end.
+    ///
+    /// The walk of the hes nodes from the head, with each d node:
+    ///
+    /// 1. If g1 and g2 are the same node and the type is 46, or if the offset bases of g1 and g2 are the same and the
+    ///    two half spaces of the data are the same and not 0, the d node goes onto the third stack and the walk
+    ///    stops.
+    /// 2. If slot 276 (`constraint_solvability_state(1, 2, 0)`) gives 0 or 1, slot 93 (`measure_dimension`) gives m.
+    ///    The first m goes onto the stack of the values. Each next d node whose m is more than L from the first m also
+    ///    goes onto it.
+    /// 3. Else, for two points or lines: [`Self::distance_in_parallel`]. A result that is not an internal equal
+    ///    distance and that is new in the flagged nodes puts the d node onto the parallel stack.
+    ///
+    /// Then slot 149 (`external_equal_dist`, 0x277400) of the equal size is null. If the third stack is not empty or
+    /// the two other stacks have more than 1 d node in total, each d node of the hes list and its two g nodes get
+    /// slot 29 (`set_status(2, 0)`).
+    ///
+    /// The port has no offset tree, thus the offset bases are the same (null).
+    ///
+    /// # Panics
+    ///
+    /// For the third stack and for the marks of the status 2 (task B.4), and for an end that is not free with a
+    /// solvability state that the port does not compute (`effective_fixed_state` of the graph 2, task L.3).
+    pub fn mark_unresolvable_equal_size(&mut self, g: Id<GNode>) {
+        let linear = self.globals.resolutions.linear;
+        let (mut values, mut parallel) = (Vec::new(), Vec::new());
+        let mut flagged = Vec::new();
+        let mut first: Option<f64> = None;
+        for d in self.equal_size(g).hes.clone() {
+            let [g1, g2] = self.equal_ends(d);
+            let node = &self.d_nodes[d];
+            let half = node.data.half_spaces;
+            assert!(
+                !((g1 == g2 && node.kind.0 == 46) || (half[0] != 0 && half[0] == half[1])),
+                "the third stack of DCM2_equal_size::mark_unresolvable (0x486c40) comes with task B.4"
+            );
+            if self.equal_solvability_state(d) <= 1 {
+                let ends = [g1, g2].map(|x| self.view_value(x));
+                let angular = self.globals.resolutions.angular;
+                if let Some(m) = dm_measured_value(node.kind, &ends[0], &ends[1], angular) {
+                    match first {
+                        None => {
+                            first = Some(m);
+                            values.push(d);
+                        }
+                        Some(x) if (x - m).abs() > linear => values.push(d),
+                        Some(_) => {}
+                    }
+                }
+                continue;
+            }
+            let kinds = [g1, g2].map(|x| self.geometry(x).kind.0);
+            if kinds == [0, 0]
+                && let Some(x) = self.distance_in_parallel(d)
+                && !self.an_internal_equal_distance(x)
+                && !flagged.contains(&x)
+            {
+                flagged.push(x);
+                parallel.push(d);
+            }
+        }
+        assert!(
+            values.len() + parallel.len() <= 1,
+            "the status 2 of the d nodes of an unresolvable equal size (DCM2_equal_size::mark_unresolvable, \
+             0x486c40) comes with task B.4"
+        );
+    }
+
+    /// `DCM2_d_node::constraint_solvability_state(1, 2, 0)` (slot 276, 0x3ffe90) of an internal distance. O(1).
+    ///
+    /// A free end (with no bit 27 of +488 and no bit 3 of +492) gives 4, as with each graph of
+    /// [`Self::constraint_solvability_state`]. The measure of `b4_equal_distance` sees the path of a result more than
+    /// 1 for each internal distance (two calls of `distance_in_parallel`).
+    ///
+    /// # Panics
+    ///
+    /// If no end is free: the graph 2 needs `effective_fixed_state` (0x5e63a0), task L.3.
+    fn equal_solvability_state(&self, d: Id<DNode>) -> i32 {
+        let free = self.equal_ends(d).iter().any(|&x| {
+            let node = &self.g_nodes[x];
+            node.flags & 0x800_0000 == 0 && node.flags_492 & 8 == 0 && node.fixed == super::nodes::FixedState::FREE
+        });
+        assert!(
+            free,
+            "constraint_solvability_state(1, 2) (0x3ffe90) of an internal distance with no free end comes with task L.3"
+        );
+        4
+    }
+
+    /// `DCM2_g_node_util::distance_in_parallel(d)` (0x89e6b0): a DISTANCE d node from g1 to a g node of the identity
+    /// class of g2. O(b) in the bonds of g1.
+    ///
+    /// The result is null if g1 or g2 is not a point or a line. Else `store_all_active(g1, 0, stack, null)` gives the
+    /// active bonds of g1. The first bond whose partner has the identity class (+144) of g2, more than 0, gives its
+    /// d node, if that d node is not in `system_dimension_list` (slot 129), has no bit 1 of +296, no variable (+128),
+    /// no rigidity (+232 bit 0), and slot 276 (`constraint_solvability_state(0, 0, 0)`) gives 4.
+    ///
+    /// The port takes the active bonds of the DISTANCE d nodes in the sequence of the bond list.
+    #[must_use]
+    pub fn distance_in_parallel(&self, d: Id<DNode>) -> Option<Id<DNode>> {
+        let [g1, g2] = self.equal_ends(d);
+        if [g1, g2].iter().any(|&x| self.geometry(x).kind.0 > 1) {
+            return None;
+        }
+        let class = self.g_nodes[g2].identity_class;
+        let p = self.partition_of_d(d);
+        let system = self.partitions[p].system_dimensions;
+        nodes_of(&self.bonds, &self.bond_lists, self.g_nodes[g1].bonds)
+            .into_iter()
+            .filter(|&h| !self.bonds[h].passive && self.d_nodes[self.bonds[h].d_node].kind == ConstraintKind::DISTANCE)
+            .find_map(|h| {
+                let x = self.bonds[h].d_node;
+                let node = &self.d_nodes[x];
+                let partner = self.partner(h);
+                let candidate = class > 0
+                    && self.g_nodes[partner].identity_class == class
+                    && node.links.list() != Some(system)
+                    && node.flags & 2 == 0
+                    && !node.rigid
+                    && !self.has_variable(x)
+                    && self.constraint_solvability_state(x, 0) == 4;
+                candidate.then_some(x)
+            })
+    }
+
+    /// `DCM2_d_node::satisfied(1, 0, 0)` (slot 107, 0x40f150) of an internal distance of two points, for the case 4
+    /// of `passify_unusable_dimensions`. O(1).
+    ///
+    /// The handler (+288) gives no equal derivative handler (its slot 6). Then the measure m (slot 93) and the target
+    /// t, which is the size of the equal size (slot 377). The d node is satisfied if `tol > | |m| − |t| |` and
+    /// `verify_min_dist_satisfied` is true. The port does not compute `tol`: it gives `false` only if the difference
+    /// is more than 1000·L (manager globals +88), which no tolerance of the original reaches.
+    ///
+    /// # Panics
+    ///
+    /// For an end that is not a point, and for a difference of 1000·L or less (the exact tolerance, task B.4).
+    #[must_use]
+    pub fn internal_distance_satisfied(&self, d: Id<DNode>) -> bool {
+        let [g1, g2] = self.equal_ends(d);
+        let ends = [g1, g2].map(|x| self.view_value(x));
+        let both_points = [g1, g2].iter().all(|&x| self.geometry(x).kind == GeometryKind::POINT);
+        assert!(
+            both_points,
+            "satisfied (0x40f150) of an internal distance that is not between two points comes with task B.4"
+        );
+        let angular = self.globals.resolutions.angular;
+        let m = dm_measured_value(ConstraintKind::DISTANCE, &ends[0], &ends[1], angular)
+            .expect("two points have a measured distance");
+        let size = self
+            .equal_size_of_d(d)
+            .expect("an internal distance has its equal size");
+        let t = self.equal_size(size).size;
+        let difference = (m.abs() - t.abs()).abs();
+        assert!(
+            difference > 1000.0 * self.globals.resolutions.linear,
+            "the tolerance of satisfied (0x40f150) of an internal distance near its target comes with task B.4"
+        );
+        false
+    }
+
+    /// The stop of `prune_overconstrained` (0x644410) for a partition with an equal size. O(n) in the g nodes.
+    ///
+    /// After the type classes, the original walks the equal sizes again: slot 375 (`initialise_value`) with the type
+    /// classes, `DCM2_equal_distance_point_pair_organiser::create_lines_between_equal_dist_ends`, the rewrite of the
+    /// singular cases, the implied constraints (`imply_ed_constraints_case_*`), `DCM2_prune_equal_distance_consistencies`
+    /// with its cases, `mark_unresolvable_equal_distances`, and `mark_zero_valued_equal_sizes`. The measure of
+    /// `b4_equal_distance` sees these calls in this sequence.
+    ///
+    /// # Panics
+    ///
+    /// If `unknown_list` has an equal size g node: these steps come with task B.4.
+    pub fn stop_at_equal_sizes_in_prune(&self, p: Id<Partition>) {
+        let any = nodes_of(&self.g_nodes, &self.g_lists, self.partitions[p].unknown)
+            .into_iter()
+            .any(|g| self.g_nodes[g].equal_size.is_some());
+        assert!(
+            !any,
+            "the equal size steps of prune_overconstrained (initialise_value 0x484440 with the type classes, \
+             create_lines_between_equal_dist_ends, DCM2_prune_equal_distance_consistencies) come with task B.4"
+        );
+    }
+
+    /// `true` if the d node has a variable (+128). O(n) in the g nodes.
+    fn has_variable(&self, d: Id<DNode>) -> bool {
+        self.g_nodes
+            .iter()
+            .any(|(_, g)| g.variable.as_ref().is_some_and(|v| v.d_node == d))
+    }
+}
+
+/// `DCM2_dimension_data::make_internal()` (0x3846e0): if the data has no internal source (+136), it gets one with
+/// the value 0. For the types 0, 3, 8, and 9, the flag word +120 loses the bits 1 and 29 and gets the bit 29. O(1).
+pub fn make_internal(data: &mut DimensionData) {
+    if data.internal_source.is_some() {
+        return;
+    }
+    data.internal_source = Some(0.0);
+    let kind = data.kind.0;
+    if (0..=11).contains(&kind) && MAKE_INTERNAL_KEEP & (1 << kind) == 0 {
+        data.flags = data.flags & MAKE_INTERNAL_CLEAR | MAKE_INTERNAL_SET;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use dcm_types::AppPtr;
+    use dcm_types::enums::DType;
+
+    use super::{EqualLink, make_internal};
+    use crate::model::arena::Id;
+    use crate::model::dimension::DimensionData;
+    use crate::model::kinds::{ConstraintKind, GeometryKind};
+    use crate::model::list::nodes_of;
+    use crate::system::System;
+    use crate::system::edit::status_slot;
+    use crate::system::nodes::{DNode, GNode};
+    use crate::system::test_app::{Shape, TestApp};
+
+    /// The model of `b4_equal_distance`: the points 1 thru 4, the distance 10 of 1 and 2, and the equal distance 11
+    /// of the pairs (1, 2) and (3, 4). The points of `fixed` are fixed.
+    fn model(points: [[f64; 2]; 4], fixed: &[usize]) -> (System<TestApp>, Vec<Id<GNode>>, Id<DNode>, Id<DNode>) {
+        let mut s = System::new(TestApp::default(), 1.0e-8, 1000.0);
+        for (k, p) in points.iter().enumerate() {
+            s.app.shapes.insert(k + 1, Shape::Point(*p));
+        }
+        let g: Vec<_> = (1..=4).map(|a| s.add_g(AppPtr::from_addr(a)).unwrap()).collect();
+        s.app.dimensions.insert(10, (DType::Distance, 4.0));
+        s.app.dimensions.insert(11, (DType::EqualDistance, 0.0));
+        let d10 = s.add_d(AppPtr::from_addr(10), g[0], g[1]).expect("a distance");
+        let d11 = s
+            .add_d4(AppPtr::from_addr(11), g[0], g[1], g[2], g[3])
+            .expect("an equal distance");
+        for &k in fixed {
+            s.fix(g[k]);
+        }
+        (s, g, d10, d11)
+    }
+
+    const B4: [[f64; 2]; 4] = [[0.0, 0.0], [3.0, 1.0], [0.0, 5.0], [2.0, 5.5]];
+
+    #[test]
+    fn slot_89_makes_the_equal_size_and_two_internal_distances() {
+        let (mut s, g, _, d) = model(B4, &[0, 2]);
+        let main = s.main;
+        s.process_equal_distance_constraints(main);
+        let Some(EqualLink::Owner { size, internal }) = s.d_nodes[d].equal else {
+            panic!("slot 89 gave the d node its equal size");
+        };
+        assert!(s.bonds[s.d_nodes[d].bonds[0]].passive, "the equal distance is passive");
+        let k = status_slot(s.globals.apply_state.0);
+        assert_eq!(s.d_nodes[d].s_status[k], 15);
+        assert_eq!(s.geometry(size).kind, GeometryKind::NUMBER);
+        assert_eq!(s.g_nodes[size].identity_class, 1);
+        let unknown = nodes_of(&s.g_nodes, &s.g_lists, s.partitions[main].unknown);
+        assert_eq!(
+            unknown,
+            vec![size, g[3], g[2], g[1], g[0]],
+            "the equal size is at the head of unknown_list"
+        );
+        let system = s.partitions[main].system_dimensions;
+        for (x, ends) in internal.iter().zip([[g[0], g[1]], [g[2], g[3]]]) {
+            let node = &s.d_nodes[*x];
+            assert_eq!(node.kind, ConstraintKind::DISTANCE);
+            assert_eq!(node.rows, 1, "slot 51 activates the d node and writes its rows");
+            assert_eq!(node.links.list(), Some(system));
+            assert_eq!(s.equal_ends(*x), ends);
+            assert_eq!(node.equal, Some(EqualLink::Handler { size, origin: d }));
+            assert_eq!(node.data.internal_source, Some(0.0));
+            assert!(s.an_internal_equal_distance(*x));
+        }
+        assert!(!s.an_internal_equal_distance(d));
+        let es = s.equal_size(size);
+        assert_eq!(es.class, 1);
+        assert_eq!(es.hes, vec![internal[1], internal[0]], "each hes node goes to the head");
+        let mean = (d3u::maths::sqrt(10.0) + d3u::maths::sqrt(4.25)) / 2.0;
+        assert_eq!((es.value, es.start_value, es.size), (mean, mean, mean));
+        assert_eq!(s.equal_size_of_d(internal[0]), Some(size));
+        assert_eq!(s.partitions[main].plan.equal_distance_loops, vec![internal]);
+    }
+
+    #[test]
+    fn the_sensible_value_takes_the_group_with_the_most_votes_and_then_the_rigid_value() {
+        let equal = [[0.0, 0.0], [3.0, 4.0], [0.0, 5.0], [4.0, 8.0]];
+        let (mut s, _, _, d) = model(equal, &[0]);
+        s.prepare_equal_distance_for_resolve(d, false);
+        let size = s.equal_size_of_d(d).unwrap();
+        assert_eq!(s.equal_dist_sensible_value(size), 5.0);
+        let (mut s, _, _, d) = model(B4, &[2, 3]);
+        s.prepare_equal_distance_for_resolve(d, false);
+        let size = s.equal_size_of_d(d).unwrap();
+        assert_eq!(
+            s.equal_dist_sensible_value(size),
+            d3u::maths::sqrt(4.25),
+            "the pair (3, 4) is rigid"
+        );
+    }
+
+    #[test]
+    fn make_internal_changes_the_flags_of_the_type_0_one_time() {
+        let mut data = DimensionData::new(ConstraintKind::DISTANCE, false, 0.0, 0, None, None);
+        data.flags = 2;
+        make_internal(&mut data);
+        assert_eq!((data.flags, data.internal_source), (0x2000_0000, Some(0.0)));
+        data.internal_source = Some(1.0);
+        data.flags = 2;
+        make_internal(&mut data);
+        assert_eq!((data.flags, data.internal_source), (2, Some(1.0)));
+        let mut angle = DimensionData::new(ConstraintKind::ANGLE, false, 0.0, 0, None, None);
+        angle.flags = 2;
+        make_internal(&mut angle);
+        assert_eq!(angle.flags, 2);
+    }
+
+    #[test]
+    fn the_unresolvable_marks_and_the_satisfied_test_of_the_scenario_change_nothing() {
+        let (mut s, _, d10, d) = model(B4, &[0, 2]);
+        let main = s.main;
+        s.process_equal_distance_constraints(main);
+        let Some(EqualLink::Owner { internal, .. }) = s.d_nodes[d].equal else {
+            panic!("slot 89 gave the d node its equal size");
+        };
+        s.mark_unresolvable_equal_distances(main);
+        assert!(!s.internal_distance_satisfied(internal[0]));
+        assert_eq!(s.distance_in_parallel(internal[0]), None, "no identity class");
+        let g2 = s.equal_ends(internal[0])[1];
+        s.g_nodes[g2].identity_class = 3;
+        assert_eq!(s.distance_in_parallel(internal[0]), Some(d10));
+    }
+
+    #[test]
+    #[should_panic(expected = "the equal size steps of prune_overconstrained")]
+    fn prune_overconstrained_stops_at_an_equal_size() {
+        let (mut s, _, _, _) = model(B4, &[0, 2]);
+        let main = s.main;
+        s.process_equal_distance_constraints(main);
+        s.stop_at_equal_sizes_in_prune(main);
+    }
+
+    #[test]
+    #[should_panic(expected = "the merge of two equal size classes")]
+    fn a_second_equal_distance_on_the_reversed_pair_stops_at_the_merge() {
+        let (mut s, g, _, d) = model(B4, &[0, 2]);
+        s.prepare_equal_distance_for_resolve(d, false);
+        s.app.dimensions.insert(12, (DType::EqualDistance, 0.0));
+        let second = s
+            .add_d4(AppPtr::from_addr(12), g[1], g[0], g[2], g[3])
+            .expect("a second equal distance");
+        s.prepare_equal_distance_for_resolve(second, false);
+    }
+
+    #[test]
+    #[should_panic(expected = "the merge of two equal size classes")]
+    fn a_second_equal_distance_on_the_same_pair_stops_at_the_merge() {
+        let (mut s, g, _, d) = model(B4, &[0, 2]);
+        s.prepare_equal_distance_for_resolve(d, false);
+        s.app.dimensions.insert(12, (DType::EqualDistance, 0.0));
+        let second = s
+            .add_d4(AppPtr::from_addr(12), g[0], g[1], g[3], g[2])
+            .expect("a second equal distance");
+        s.prepare_equal_distance_for_resolve(second, false);
+    }
+}

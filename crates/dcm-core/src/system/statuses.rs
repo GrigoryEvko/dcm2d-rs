@@ -532,10 +532,17 @@ impl<F: Application> System<F> {
     }
 
     /// `DCM2_v_node::set_output_status(s, flagged)` (slot 43, 0xb854d0) with slot 42 (`compute_output_status`,
-    /// 0xb85600): +216 becomes `DCM2_worse_d_node_status(+216, s)`. O(1). The types 9, 13, and 14 have their own
-    /// slot 42 (task B.4).
+    /// 0xb85600): +216 becomes `DCM2_worse_d_node_status(+216, s)`. O(1). The types 9 and 13 have their own slot 42
+    /// (task B.4).
+    ///
+    /// Slot 42 of MIDPOINT (`DCM2_midpoint_d_node::compute_output_status`, 0x6e36b0) also takes the worse status of
+    /// the d nodes at +328 and +336, if +328 is not null. Only `DCM2_midpoint_d_node::replace_star` (0x6e6610) writes
+    /// +328, and only the rule `DCM2_replace_midpoints_with_symmetry` (0x6ef160) calls it. The port has no such rule
+    /// (task B.4), thus it uses the base function. Measured in `b4_midpoint_points`: +328 is null.
     pub fn set_d_output_status(&mut self, d: Id<super::nodes::DNode>, s: i32) {
-        self.stop_at_override(d, 42);
+        if self.d_nodes[d].kind != crate::model::kinds::ConstraintKind::MIDPOINT {
+            self.stop_at_override(d, 42);
+        }
         let node = &mut self.d_nodes[d];
         node.status = worse_d_node_status(node.status, s);
     }
@@ -691,12 +698,8 @@ impl<F: Application> System<F> {
                 );
                 loops = kinds[0] || kinds[1];
             }
-            let k = super::edit::status_slot(self.globals.apply_state.0);
             for d in nodes_of(&self.d_nodes, &self.d_lists, dimensions) {
-                assert!(
-                    !matches!(self.d_nodes[d].s_status[k], 14 | 15),
-                    "the statuses of a pruned d node come with task K.2"
-                );
+                self.correct_pruned_status(d);
             }
             if loops {
                 self.set_loop_statuses(p);

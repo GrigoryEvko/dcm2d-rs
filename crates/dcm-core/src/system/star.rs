@@ -18,6 +18,13 @@ use crate::model::dimension::DimensionData;
 use crate::model::kinds::{ConstraintKind, GeometryKind};
 use crate::model::list::{Links, NodeList, move_to_list};
 
+mod bond;
+mod compute;
+mod resolve;
+
+pub use bond::gm_distance_to_point;
+pub use compute::am_i_translation_only;
+
 /// The class of a star g node: the vtable that its constructor writes.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum StarKind {
@@ -212,6 +219,7 @@ impl<F: Application> System<F> {
             extra: [None, None],
             internal: None,
             star: None,
+            equal: None,
         });
         debug_assert_eq!(inserted, d, "the arena gave the announced id");
         move_to_list(&mut self.d_nodes, &mut self.d_lists, d, Some(list), None);
@@ -357,7 +365,7 @@ mod tests {
     use crate::system::test_app::{Shape, TestApp};
 
     /// A system with the points 1 and 2, the point 3, and a MIDPOINT d node of the three.
-    fn midpoint() -> (System<TestApp>, Vec<Id<GNode>>, Id<DNode>) {
+    pub(super) fn midpoint() -> (System<TestApp>, Vec<Id<GNode>>, Id<DNode>) {
         let mut s = System::new(TestApp::default(), 1.0e-8, 1000.0);
         s.app.shapes.insert(1, Shape::Point([0.0, 0.0]));
         s.app.shapes.insert(2, Shape::Point([4.0, 1.0]));
@@ -475,16 +483,16 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(
-        expected = "DCM2_midstar_d_node::load_into_bond (0x682ed0, slot 326 of a star d node of the type 47)"
-    )]
-    fn the_loader_of_a_star_d_node_stops_at_its_override() {
+    fn the_loader_of_a_star_d_node_uses_its_override() {
         let (mut s, _, d) = midpoint();
         s.prepare_midpoint_for_resolve(d, true);
         let star = s.d_nodes[d].star.expect("the midpoint has its star");
         let d1 = s.g_nodes[star].star.as_ref().expect("the star has its data").d_nodes[0];
         let h = s.d_nodes[d1.expect("three star d nodes")].bonds[0];
-        let _ = s.load_into_bond(h, false);
+        let (b, ok) = s.load_into_bond(h, false);
+        assert!(ok && b.order, "the end of d1 is gact");
+        assert_eq!(b.kind, ConstraintKind::MIDSTAR_END);
+        assert_eq!(b.midstar_dimension, Some(s.d_nodes[d].data));
     }
 
     #[test]

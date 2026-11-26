@@ -17,6 +17,7 @@ pub mod bond;
 pub mod dispatch;
 pub mod driver;
 pub mod geometry;
+pub mod midstar;
 pub mod points_lines;
 pub mod s_index;
 pub mod three_ended;

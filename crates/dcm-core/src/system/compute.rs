@@ -295,6 +295,9 @@ impl<F: Application> System<F> {
         if self.d_nodes[d].kind == ConstraintKind::MIDPOINT {
             return self.load_midpoint_into_bond(h);
         }
+        if matches!(self.d_nodes[d].kind.0, 47 | 48) && self.star_of_d(d).is_some() {
+            return self.load_midstar_into_bond(h, with_value);
+        }
         self.stop_at_override(d, 326);
         let dn = &self.d_nodes[d];
         let globals = self.bond_globals();
@@ -784,7 +787,9 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For the patterns (type 81, task B.4) and for a partner that is not a geometry (the midpoint form, task B.4).
+    /// For the patterns (type 81, task B.4), for a partner that is not a geometry and not a midpoint star (task B.4),
+    /// and for an end bond of a midpoint star (the form `false` of `midpoint_propagation_transform`, task B.4). A
+    /// bond of the type 48 to a midpoint star uses [`Self::midpoint_propagation_transform`].
     pub fn rigid_set_g_compute(
         &mut self,
         h: Id<Bond>,
@@ -804,17 +809,34 @@ impl<F: Application> System<F> {
         }
         let st = TStatus::Exact;
         let partner = self.partner(h);
+        // Slot 112 (`a_midstar_node`) is true only for the star of a midpoint (0x5991f0).
+        let midstar = self.g_nodes[partner].star.is_some();
         if let Some(g) = b.moving {
-            // A partner of type 15 keeps the geometry. A plain partner is not a midstar node (slot 112).
-            if self.geometry(partner).kind.0 != 15 {
+            // A partner of type 15 keeps the geometry, unless it is a midstar node.
+            if self.geometry(partner).kind.0 != 15 || midstar {
                 let copy = self.rigid_copy(g);
                 b.load_geom(copy, false);
             }
         }
-        if self.d_nodes[d].rows <= 1 && prop && !b4 {
+        if self.d_nodes[d].rows <= 1 && prop && !b4 && midstar {
+            let mut p = Transform2d::IDENTITY;
+            if b.kind.0 != 48 {
+                not_ported(
+                    "midpoint_propagation_transform (0x2f8ad0) of an end in DCM2_rigid_set_g_compute",
+                    0x2f_a020,
+                    "B.4",
+                );
+            }
+            self.midpoint_propagation_transform(partner, &mut p);
+            let view = *b.view();
+            if let Some(g) = b.moving.as_mut() {
+                g.apply_transform(&p, &view);
+            }
+            p.compose_onto(t, view.angular, view.epsilon, false);
+        } else if self.d_nodes[d].rows <= 1 && prop && !b4 {
             if self.geometry(partner).type_bit & NOT_GEOMETRY_BITS != 0 {
                 not_ported(
-                    "a_midstar_node and midpoint_propagation_transform (0x2f8ad0) in DCM2_rigid_set_g_compute",
+                    "a_midstar_node of a partner that is not a geometry in DCM2_rigid_set_g_compute",
                     0x2f_a020,
                     "B.4",
                 );
@@ -1091,6 +1113,10 @@ impl<F: Application> System<F> {
         // Slot 185 of a `DCM2_resolved_set` is its own compute (0x913370).
         if self.g_nodes[g].set.is_some() {
             return self.resolved_set_compute(g, args);
+        }
+        // Slot 185 of a star g node is `DCM2_star_node::compute` (0x9ccd40).
+        if self.g_nodes[g].star.is_some() {
+            return self.star_compute(g);
         }
         if self.s_status(g) != RESOLVED || self.g_nodes[g].root_number == -1 {
             return true;
