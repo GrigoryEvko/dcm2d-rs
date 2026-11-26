@@ -70,6 +70,7 @@ impl GeometrySolver {
 /// - The type 40 (`SYMMETRY`) selects on the type of the geometry that moves (+140): a point and a circle (the
 ///   types 0, 2, and 12) give [`t_p_p_symmetry`], and a line gives [`t_l_l_symmetry`].
 /// - The type 41 (`AXIS_SYMMETRY`) selects on the type of the partner: 0, 2, and 12 give [`t_l_pp_symmetry`].
+/// - The type 62 (`PATT2D_INT`) gives [`super::pattern_2d::compute_pattern_2d_star`].
 ///
 /// # Panics
 ///
@@ -81,6 +82,7 @@ pub fn compute_from_one_three_ended(b: &BondData, t: &mut Transform2d) -> TStatu
         (40, _) if b.moving_kind.0 == 1 => t_l_l_symmetry(b, t),
         (41, 0 | 2 | 12) => t_l_pp_symmetry(b, t),
         (42, _) => compute_pattern_star(b, t),
+        (62, _) => super::pattern_2d::compute_pattern_2d_star(b, t),
         (kind, partner) => not_ported(
             &format!("compute_from_one_three_ended of the type {kind} with the partner type {partner}"),
             0x58_df90,

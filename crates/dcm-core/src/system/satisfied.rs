@@ -11,8 +11,8 @@
 //! not call it. Only `DCM2_minimum_d_node` (0x6f2670) overrides it.
 //!
 //! [`SatisfiedMeasure`] tells which classes the port measures. Only PATTERNED (16) and the PATTERN_VALUE r nodes
-//! (27) give `true` with no measure: the recorded pattern scenarios reach them, thus a panic changes their stop. Each
-//! other class that no scenario reaches stops with a named panic.
+//! (27) of a circular pattern give `true` with no measure: the recorded pattern scenarios reach them, thus a panic
+//! changes their stop. Each other class that no scenario reaches stops with a named panic.
 
 use std::f64::consts::TAU;
 
@@ -93,7 +93,8 @@ impl<F: Application> System<F> {
     /// Tell if the port measures slot 107 of a d node. O(1).
     ///
     /// The port measures DISTANCE (0), ANGLE (1), CONCENTRIC (2), PARALLEL (4), PERPENDICULAR (5), COINCIDENT (6),
-    /// TANGENT (7), SYMMETRIC (9), EQUAL_RADIUS (12), EQUAL_DISTANCE (13), and MIDPOINT (14).
+    /// TANGENT (7), SYMMETRIC (9), EQUAL_RADIUS (12), EQUAL_DISTANCE (13), MIDPOINT (14), PATTERNED_2D (26) of two points,
+    /// and PATT2D_EQ_LINK (63).
     ///
     /// The port does not measure a PATTERNED (16): it needs `DCM2_geometries_patterned` (task S.3).
     ///
@@ -104,7 +105,7 @@ impl<F: Application> System<F> {
     pub fn d_satisfied_measure(&self, d: Id<DNode>) -> SatisfiedMeasure {
         let kind = self.d_nodes[d].kind.0;
         match kind {
-            0 | 1 | 2 | 4 | 5 | 6 | 7 | 9 | 12 | 13 | 14 => SatisfiedMeasure::Measured,
+            0 | 1 | 2 | 4 | 5 | 6 | 7 | 9 | 12 | 13 | 14 | 26 | 63 => SatisfiedMeasure::Measured,
             16 => SatisfiedMeasure::NotMeasured,
             _ => panic!("satisfied (slot 107, 0x40f150) of the d node type {kind} comes with task S.3"),
         }
@@ -129,6 +130,10 @@ impl<F: Application> System<F> {
     /// t is the value of slot 95 ([`Self::solved_value`]). Each compare is `comisd` with `seta`: a NaN gives
     /// `false`. A class that [`Self::d_satisfied_measure`] does not measure gives `true`.
     ///
+    /// A PATT2D_EQ_LINK (63) is a plain d node (the vtable 0xdb7590, measured with `gdb` in `p4_pattern_2d`). After
+    /// the test of the handler (+288), the reads of the transforms, and the reads of the discontinuity sides of the
+    /// data (slot 11 of the data), `cmp r15d, 3Fh` with `jz` (0x40f270) gives the result `true` with no measure.
+    ///
     /// # Panics
     ///
     /// For a d node with the equal derivative handler (+288), with the bit 0 of +296 (no help points, and the
@@ -140,6 +145,13 @@ impl<F: Application> System<F> {
         match node.kind.0 {
             9 => return self.symmetric_satisfied(d),
             13 => return self.equal_distance_satisfied(d),
+            63 => {
+                assert!(
+                    node.equal.is_none(),
+                    "satisfied (0x40f150) of a PATT2D_EQ_LINK with a handler at +288 comes with task S.3"
+                );
+                return true;
+            }
             _ => {}
         }
         if self.d_satisfied_measure(d) == SatisfiedMeasure::NotMeasured {
@@ -149,6 +161,9 @@ impl<F: Application> System<F> {
             node.equal.is_none() && node.flags & 1 == 0,
             "satisfied (0x40f150) of a d node with a handler at +288 or the bit 0 of +296 comes with task S.3"
         );
+        if node.kind == ConstraintKind::PATTERNED_2D {
+            return self.patterned_2d_satisfied(d);
+        }
         let view = self.bond_globals().view;
         let (linear, angular) = (self.globals.resolutions.linear, self.globals.resolutions.angular);
         let [g1, g2] = self.satisfied_ends(d).map(|g| self.quiet_geometry(g));
@@ -238,7 +253,9 @@ impl<F: Application> System<F> {
         let ends = self.satisfied_ends(d);
         let kinds = ends.map(|g| self.geometry(g).kind);
         let root = node.circle_roots[1];
-        let m = if is_circle(kinds[0]) || is_circle(kinds[1]) {
+        // An ellipse end has a help parameter, thus `DCM2_dm_distance` does not go to `DCM2_m_1d`.
+        let ellipse = kinds.contains(&GeometryKind::ELLIPSE);
+        let m = if is_circle(kinds[0]) || is_circle(kinds[1]) || ellipse {
             let [g1, g2] = ends.map(|g| self.quiet_geometry(g));
             let tol = PointTolerances {
                 linear,
@@ -249,7 +266,8 @@ impl<F: Application> System<F> {
             if !measured {
                 return false;
             }
-            if distance && CircleRoot(root).is_minimum_distance() {
+            // `verify_min_dist_satisfied` (0x40a650) acts only with a circle end.
+            if distance && !ellipse && CircleRoot(root).is_minimum_distance() {
                 let measured = dm_measured_distance(root, &g1, &g2, true, &node.data, &view, (linear, angular));
                 // `comisd L, |…|` with `seta` (0x40a6f0): a NaN gives `false`, as `jbe`.
                 if jbe(linear, (m.abs() - measured.abs()).abs()) {
@@ -308,16 +326,20 @@ impl<F: Application> System<F> {
 
     /// Tell if the port measures slot 107 of an r node. O(1).
     ///
-    /// The port measures RADIUS (3). It does not measure PATTERN_VALUE (27): the pattern geometry (slot 86) and
-    /// slot 372 of the object of g node slot 138 come with task B.4.
+    /// The port measures RADIUS (3), PATTERN_2D_VALUE_1 (28), PATTERN_2D_VALUE_2 (29), and PATTERN_VALUE (27) of a
+    /// linear pattern. It does not measure PATTERN_VALUE of a circular pattern: slot 138 of the circular pattern node
+    /// (0x79daa0) gives the node, and its slot 372 (`DCM2_circular_pattern_node::equal_values`, 0x79e0b0) needs
+    /// `DCM2_g_misc::map_to_period` (task B.4).
     ///
     /// # Panics
     ///
     /// For a different type (task S.3).
     #[must_use]
     pub fn r_satisfied_measure(&self, r: Id<RNode>) -> SatisfiedMeasure {
-        match self.r_nodes[r].kind.0 {
-            3 => SatisfiedMeasure::Measured,
+        let node = &self.r_nodes[r];
+        match node.kind.0 {
+            3 | 28 | 29 => SatisfiedMeasure::Measured,
+            27 if self.geometry(node.g_node).kind == GeometryKind::LINEAR_PATTERN => SatisfiedMeasure::Measured,
             27 => SatisfiedMeasure::NotMeasured,
             kind => panic!("satisfied (slot 107, 0x93fc50) of the r node type {kind} comes with task S.3"),
         }
@@ -329,7 +351,12 @@ impl<F: Application> System<F> {
     /// gives `true` at once only with a passive radius bond. The port keeps no passive state of a radius bond (task
     /// L.3), thus the original also measures each r node of the port. For RADIUS, t is the value of
     /// the dimension data (slot 95), m is the radius of the circle (slot 92, `measured_value`), and the result is
-    /// L > |t − m| (`comisd` with `seta`).
+    /// L > |t − m| (`comisd` with `seta`). For the types 28 and 29 (decompiled lines 94 to 102), m is the first or the
+    /// second value of slot 87 of the 2D pattern geometry: refer to [`Self::pattern_2d_step_measure`]. For the type 27
+    /// of a linear pattern (decompiled lines 81 to 93), m is slot 86 (`pattern_value(true)`), and slot 138 of the
+    /// linear pattern node is the base `circular_pattern_node` (0x2773a0, the result null). Slot 105 (`an_angle`) of
+    /// the base class gives `false` for these types (the type 27 gives `true` only for a circular pattern), thus the
+    /// tolerance is L.
     ///
     /// # Panics
     ///
@@ -340,8 +367,14 @@ impl<F: Application> System<F> {
             return true;
         }
         let node = &self.r_nodes[r];
-        let view = self.bond_globals().view;
-        let m = self.quiet_geometry(node.g_node).radius(&view);
+        let m = if matches!(node.kind.0, 28 | 29) {
+            self.pattern_2d_step_measure(r)
+        } else if node.kind.0 == 27 {
+            self.pattern_value(node.g_node, true)
+        } else {
+            let view = self.bond_globals().view;
+            self.quiet_geometry(node.g_node).radius(&view)
+        };
         self.globals.resolutions.linear > (node.data.value() - m).abs()
     }
 }

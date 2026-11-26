@@ -1,0 +1,862 @@
+//! `DCM2_subdiagram::minimise(normal, propagate, &residual, &done)` (0x6f3730, notes section 69): the Lagrange–Newton
+//! method of a subdiagram with a minimum d node (`minimise.cpp`).
+//!
+//! The minimum row is the `DCM2_dimension_row` of the minimum d node in the list +336 ([`Subdiagram::min_rows`]). Its
+//! objective is the squared distance of its two points (`dm_minimum_residual`, 0x3ed5b0). The rows of the list +304
+//! are the constraints. Each iteration solves the system of `form_l2_lhs` (0x6f2f00) and `form_l2_rhs` (0x6f2690):
+//!
+//! ```text
+//! [  H  −Jᵀ ] [ δ ]     [  g ]
+//! [ −J   0  ] [ μ ] = − [ −r ]
+//! ```
+//!
+//! H is the Hessian of the objective (`second_derivatives`, 0x6f2fb0), g is the gradient of the Lagrangian
+//! (`minimum_derivatives`, 0x6f3130), J and r are the Jacobian and the residuals of the constraints, and λ, the sum of
+//! the steps μ, are the multipliers.
+//!
+//! The path of `c8_rectangle` (measured with `gdb`): three computes of the step 85 call `minimise` one time each, with
+//! n = 7 and m = 6. The two parallel lines of the subdiagram share one angle unknown (`remove_equivalences`), thus
+//! the PARALLEL has no row. The loop does 3, 7, and 6 steps, with no degenerate solve, no jiggle, and no halving,
+//! and gives 3. Each iteration calls the abort test of the application one time. The solution x of each solve (13
+//! values) and the merit of each trial agree in bits with the original.
+//!
+//! The path of `c8_polygon` (measured with `gdb`): three calls of `minimise`, with 3, 6, and 6 solves (15 solves, and
+//! n + m = 19 values of x). Each x and each merit of a trial agree in bits with the original.
+
+use d3u::geom::Vec2;
+use dcm_frustum::app::Application;
+use dcm_matrix::{Matrix, maths_frustum_solve_general_linear};
+
+use super::process::MatrixRow;
+use super::subdiagram::{NumericG, Subdiagram};
+use crate::branch;
+use crate::measure::derivative::{COMPONENTS, GeometryDerivatives, NumericGeometry, zero_derivatives};
+use crate::measure::residual::position;
+use crate::model::arena::Id;
+use crate::system::{Partition, System};
+
+/// The iteration limit of `minimise` (the dword 60 at `rsp+0x64`, 0x6f37d5) for a subdiagram with rows.
+const ITERATION_LIMIT: i32 = 60;
+
+/// The first value of the last minimum distance (v239 of the decompiled 0x6f3730).
+const NO_DISTANCE: f64 = -100.0;
+
+/// The start factor of the uniform scale of the step (0xba0bf8): 1.1.
+const SCALE_START: f64 = 1.1;
+
+/// A merit of a trial step that is not more than this value (0xb8a4d0) is accepted: 100.0.
+const MERIT_LIMIT: f64 = 100.0;
+
+/// A merit of a trial step that is not more than this factor (0xb883e0) times the last merit is accepted: 10.0.
+const MERIT_FACTOR: f64 = 10.0;
+
+/// The trial at which a rejected step ends `minimise` with the result 0.
+const LAST_TRIAL: i32 = 5;
+
+/// The largest n with no reduced system (`cmp eax, 0C8h` at 0x6f3dc3): 200.
+const REDUCED_LIMIT: i32 = 200;
+
+/// The side of the matrices of `dm_minimum_2nd_derivatives` (0x3d10f0): 7.
+const SECOND_SIDE: usize = 7;
+
+/// The result of `minimise` (0x6f3730): the result code, the out value `a3`, and the out flag `a4`.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct MinimiseResult {
+    /// The result: 3 (converged), 2 (converged with the resolutions), or 0
+    pub status: i32,
+    /// `minsd(v53, v238)`: the smaller of the last merit and the merit of the last accepted step
+    pub residual: f64,
+    /// The out flag `a4`: 1 at the end of the function
+    pub done: bool,
+}
+
+/// The second derivatives of the minimum row: `dm_minimum_2nd_derivatives(ng1, ng2, A, B, C)` (0x3d10f0). O(1).
+///
+/// The function writes 2.0 at (0, 0) and (1, 1) of A (g1 with g1) and of B (g2 with g2), and −2.0 at (0, 0) and (1, 1)
+/// of C (g1 with g2). The other entries of the 7 × 7 matrices stay 0.0.
+#[must_use]
+pub fn dm_minimum_2nd_derivatives() -> [Matrix; 3] {
+    let mut out = [
+        Matrix::zeros(SECOND_SIDE, SECOND_SIDE),
+        Matrix::zeros(SECOND_SIDE, SECOND_SIDE),
+        Matrix::zeros(SECOND_SIDE, SECOND_SIDE),
+    ];
+    for (m, value) in out.iter_mut().zip([2.0, 2.0, -2.0]) {
+        for i in 0..2 {
+            *m.get_mut(i, i).expect("the matrix is 7 x 7") = value;
+        }
+    }
+    out
+}
+
+/// The objective of the minimum row: `DCM2_derivatives::dm_minimum_residual(g1, g2)` (0x3ed5b0). O(1).
+///
+/// With `v = p1 − p2` of the two positions (slot 169, `value(true)`), the result is `v % v`: `v.x·v.x + v.y·v.y`.
+#[must_use]
+pub fn dm_minimum_residual(p1: Vec2, p2: Vec2) -> f64 {
+    let v = p1 - p2;
+    v.dot(v)
+}
+
+/// The derivatives of the objective of the minimum row: `DCM2_derivatives::dm_minimum_derivatives(ng1, ng2)`
+/// (0x3ed200). O(1).
+///
+/// The two geometries get `zero_derivatives(L, A)` first. With `v = p1 − p2`, g1 gets `(v.x + v.x, v.y + v.y)` and g2
+/// gets `(v.x · −2.0, −2.0 · v.y)`, in the order of the original.
+#[must_use]
+pub fn dm_minimum_derivatives(
+    g1: &NumericGeometry,
+    g2: &NumericGeometry,
+    linear: f64,
+    angular: f64,
+) -> [GeometryDerivatives; 2] {
+    let mut d1 = zero_derivatives(g1, linear, angular);
+    let mut d2 = zero_derivatives(g2, linear, angular);
+    let v = position(&g1.value) - position(&g2.value);
+    d1.values[0] = v.x + v.x;
+    d2.values[0] = v.x * -2.0;
+    d1.values[1] = v.y + v.y;
+    d2.values[1] = -2.0 * v.y;
+    [d1, d2]
+}
+
+/// `DCubed::dcm2::matrix::v1::matrix::add_submatrix(sub, row, column)` (0x6bd290): `M[row + i][column + j] =
+/// M[row + i][column + j] + sub[i][j]`. The function does nothing if the sub-matrix does not fit, or if it has no row
+/// or no column. O(rows · columns) of the sub-matrix.
+fn add_submatrix(m: &mut Matrix, sub: &Matrix, row: usize, column: usize) {
+    let (rows, columns) = (sub.rows(), sub.cols());
+    if rows + row > m.rows() || column + columns > m.cols() || columns == 0 || rows == 0 {
+        return;
+    }
+    for j in 0..columns {
+        for i in 0..rows {
+            let value = sub.get(i, j).expect("in the sub-matrix");
+            let x = m.get_mut(row + i, column + j).expect("in the matrix");
+            *x += value;
+        }
+    }
+}
+
+/// `form_l2_lhs(J, H, K, n)` (0x6f2f00): the matrix K = [[H, −Jᵀ], [−J, 0]] of the side n + m. O((n + m)²).
+///
+/// K becomes zero (`matrix::zero`). A = J · −1.0 (each entry times −1.0) and B = Aᵀ. Then `add_submatrix` adds H at
+/// (0, 0), B at (0, n), and A at (n, 0). The additions to 0.0 change each −0.0 to +0.0.
+#[must_use]
+pub fn form_l2_lhs(j: &Matrix, h: &Matrix, n: usize) -> Matrix {
+    let size = j.rows() + j.cols();
+    let mut k = Matrix::zeros(size, size);
+    let a = Matrix::from_column_major(
+        j.rows(),
+        j.cols(),
+        j.as_column_major().iter().map(|x| x * -1.0).collect(),
+    );
+    let b = a.transpose();
+    add_submatrix(&mut k, h, 0, 0);
+    add_submatrix(&mut k, &b, 0, n);
+    add_submatrix(&mut k, &a, n, 0);
+    k
+}
+
+/// `form_l2_rhs(g, r, out)` (0x6f2690): the vector `[g, 0.0 + (−r)]` of the size n + m. O(n + m).
+#[must_use]
+pub fn form_l2_rhs(g: &[f64], r: &[f64]) -> Vec<f64> {
+    let mut out = vec![0.0; g.len() + r.len()];
+    out[..g.len()].copy_from_slice(g);
+    for (x, ri) in out[g.len()..].iter_mut().zip(r) {
+        *x += -ri;
+    }
+    out
+}
+
+/// The uniform scale of the step of `minimise` (0x6f3e73 to 0x6f3ed9, and 0x6f5295). O(n + m).
+///
+/// f = 1.1. For each of the first n entries with `|x_i|` more than its limit (`comisd` and `jbe`), f =
+/// `minsd(limit_i / |x_i|, f)`. If 1.0 > f (`ja`), each of the n + m entries gets f.
+pub fn scale_step(x: &mut [f64], limits: &[f64]) {
+    let mut f = SCALE_START;
+    for (xi, &limit) in x.iter().zip(limits) {
+        let size = xi.abs();
+        if !branch::jbe(size, limit) {
+            let q = limit / size;
+            f = if q < f { q } else { f };
+        }
+    }
+    if 1.0 > f {
+        for xi in x.iter_mut() {
+            *xi *= f;
+        }
+    }
+}
+
+impl<F: Application> System<F> {
+    /// `DCM2_subdiagram::minimise(normal, propagate, &residual, &done)` (0x6f3730). O(iterations · ((n + m)³ + m·k)).
+    ///
+    /// 1. `process_for_compute(false, &flag, null, false)` and `initialise_accuracies` (0x75cae0). The limit is 60
+    ///    iterations, or −1 with no row. `update_inequalities(v, true)` writes m.
+    /// 2. `lock_parameters` (slot 488 of each row, empty). λ = 0. The merit v238 is
+    ///    [`Self::minimum_derivatives`] plus the sum of [`Self::residuals`], after [`Self::subdiagram_derivatives`].
+    ///    The step x has the value 1.0 in each of its n + m entries. The byte +359 gets the byte +245 of the
+    ///    manager globals (0 in the port), because slot 64 of the subdiagram is the base function.
+    /// 3. Each iteration: the abort test of the application. Then [`Self::check_convergence`] (not strict) and
+    ///    [`Self::check_minimised`] with the last distance end the loop with the result 3. Else the last distance
+    ///    becomes [`Self::minimum_distance`], and `unlock_parameters` (slot 496, empty) runs. A
+    ///    `pre_iteration_check` or a `new_parameter_equation` gives new residuals and derivatives.
+    ///    [`Self::second_derivatives`], [`form_l2_lhs`], [`form_l2_rhs`], and the solve of K x = −rhs
+    ///    (`DCM2_internal_maths_frustum::solve_general_linear`, 0x55b6a0). Then [`scale_step`] and
+    ///    [`Self::check_step`].
+    /// 4. A step that `check_step` accepts: [`Self::modify_geometries`], λ = λ + μ, and the merit of the trial. A
+    ///    merit not more than 100.0 or not more than 10 times v238 (`comisd` and `jbe`) is accepted:
+    ///    `move_parameters_over_discontinuities` (slot 552, empty), then [`Self::post_iteration_check`] with the flag
+    ///    gives new values, else v238 is the merit. Else x gets −0.5 at the first trial and 0.5 after that.
+    /// 5. A step that `check_step` rejects: `post_iteration_check(x, false, false)` can ask for new values.
+    /// 6. The sentinel `DCM2_iteration_clean_up_sentinel` calls slot 560 of each row (empty).
+    /// 7. The result 3 gives `compute_succeeded(false)`. The rows of the list +304 go. `reset_flags` (0xabb690)
+    ///    clears the record pointers (+296) of the g nodes, which the port does not keep. The residual is
+    ///    `minsd(v53, v238)`.
+    ///
+    /// The arguments `normal` and `propagate` have no reader in the function.
+    ///
+    /// # Panics
+    ///
+    /// For a subdiagram with no row (the limit −1), for an abort, for more than 200 unknowns (the reduced system),
+    /// for a failed solve (`DCM2_solve_degenerate_linear` and `jiggle_and_restart`), for a new parameter equation,
+    /// for a fifth rejected trial, for the limit of 60 iterations, and for the panics of the steps.
+    pub fn minimise(&mut self, p: Id<Partition>, s: &mut Subdiagram) -> MinimiseResult {
+        let (processed, _) = self.process_for_compute(p, s, false, false, false);
+        assert!(
+            processed,
+            "a failed process_for_compute of minimise (0x6f3730) is not in the slice"
+        );
+        self.subdiagram_initialise_accuracies(s);
+        let limit = if s.m == 0 { -1 } else { ITERATION_LIMIT };
+        self.update_inequalities(s);
+        let n = usize::try_from(s.n).expect("n is not negative");
+        let m = usize::try_from(s.m).expect("m is not negative");
+        let mut j = Matrix::zeros(m, n);
+        let mut limits = vec![0.0; n];
+        let mut r = vec![0.0; m];
+        let mut h = Matrix::zeros(n, n);
+        let mut g = vec![0.0; n];
+        let mut lambda = vec![0.0; m];
+        let mut x = vec![1.0; n + m];
+        let residual = self.residuals(s, &mut r);
+        self.subdiagram_derivatives(s, &mut j, &mut limits);
+        let mut merit = self.minimum_derivatives(s, &mut g, &j, &lambda) + residual;
+        // Byte +245 of the manager globals is 0 (the defaults at 0xb98680), and slot 64 is the base function.
+        s.flag_359 = false;
+        assert!(
+            limit > 0,
+            "minimise (0x6f3730) of a subdiagram with no row (the slot 1928 of the members) is not in the slice"
+        );
+        let mut iteration = 0;
+        let mut last_distance = NO_DISTANCE;
+        loop {
+            assert!(
+                !self.user_abort(false),
+                "the abort of minimise (0x6f3730) is not in the slice"
+            );
+            if self.check_convergence(s, &r, false) && self.check_minimised(s, &g, &x, last_distance, false) {
+                break;
+            }
+            last_distance = self.minimum_distance(s);
+            // `new_parameter_equation` (slot 544) gives 0 for the four row classes of the port.
+            if self.subdiagram_pre_iteration_check(s) {
+                let residual = self.residuals(s, &mut r);
+                self.subdiagram_derivatives(s, &mut j, &mut limits);
+                merit = self.minimum_derivatives(s, &mut g, &j, &lambda) + residual;
+            }
+            self.second_derivatives(s, &mut h, &mut limits, &lambda);
+            assert!(
+                s.n <= REDUCED_LIMIT,
+                "the reduced system of minimise (0x6f3730) for more than 200 unknowns is not in the slice"
+            );
+            let k = form_l2_lhs(&j, &h, n);
+            let rhs = form_l2_rhs(&g, &r);
+            let solved = !s.flag_359 && maths_frustum_solve_general_linear(&k, &rhs, &mut x, None, None).solved;
+            assert!(
+                solved,
+                "DCM2_solve_degenerate_linear and jiggle_and_restart of minimise (0x6f3730) are not in the slice"
+            );
+            scale_step(&mut x, &limits);
+            if self.check_step(s, &mut x, false) {
+                merit = self.minimise_trial_steps(s, &mut x, &mut lambda, (&mut r, &mut j, &mut limits, &mut g), merit);
+            } else if self.post_iteration_check(s, &x, false, false) {
+                let residual = self.residuals(s, &mut r);
+                self.subdiagram_derivatives(s, &mut j, &mut limits);
+                merit = residual + self.minimum_derivatives(s, &mut g, &j, &lambda);
+            }
+            iteration += 1;
+            assert!(
+                iteration != limit,
+                "the limit of 60 iterations of minimise (0x6f3730) is not in the slice"
+            );
+        }
+        self.compute_succeeded(s, false);
+        s.rows.clear();
+        // The result 3 writes v53 = v238 (0x6f4192), thus `minsd(v53, v238)` is the merit.
+        MinimiseResult {
+            status: 3,
+            residual: merit,
+            done: true,
+        }
+    }
+
+    /// The trial steps of `minimise` (0x6f41a8 to 0x6f43b1) after `check_step` accepts the step. The result is the
+    /// new merit v238. O(trials · (n + m·k)).
+    ///
+    /// Each trial: [`Self::modify_geometries`] with x, λ_i = λ_i + x_(n+i), the residuals, the derivatives, and the
+    /// merit `minimum_derivatives + Σr²`. A merit that is not more than 100.0, or not more than 10 times the last merit
+    /// (`comisd` and `jbe`, thus a NaN is accepted), ends the trials. Then `post_iteration_check(x, false, true)` can
+    /// ask for new values. Else x gets −0.5 at the first trial and 0.5 after that.
+    ///
+    /// # Panics
+    ///
+    /// For a new parameter equation (the step data of `modify_geometries`), and for the fifth rejected trial, which
+    /// ends `minimise` with the result 0.
+    fn minimise_trial_steps(
+        &mut self,
+        s: &mut Subdiagram,
+        x: &mut [f64],
+        lambda: &mut [f64],
+        (r, j, limits, g): (&mut [f64], &mut Matrix, &mut [f64], &mut [f64]),
+        merit: f64,
+    ) -> f64 {
+        let n = g.len();
+        let mut trial = 1;
+        loop {
+            self.modify_geometries(s, x);
+            for (l, xi) in lambda.iter_mut().zip(&x[n..]) {
+                *l += xi;
+            }
+            let residual = self.residuals(s, r);
+            self.subdiagram_derivatives(s, j, limits);
+            let value = self.minimum_derivatives(s, g, j, lambda) + residual;
+            if branch::jbe(value, MERIT_LIMIT) || branch::jbe(value, MERIT_FACTOR * merit) {
+                if self.post_iteration_check(s, x, false, true) {
+                    let residual = self.residuals(s, r);
+                    self.subdiagram_derivatives(s, j, limits);
+                    return self.minimum_derivatives(s, g, j, lambda) + residual;
+                }
+                return value;
+            }
+            let factor = if trial == 1 { -0.5 } else { 0.5 };
+            for xi in x.iter_mut() {
+                *xi *= factor;
+            }
+            assert!(
+                trial != LAST_TRIAL,
+                "the fifth rejected trial of minimise (0x6f3730, the result 0) is not in the slice"
+            );
+            trial += 1;
+        }
+    }
+
+    /// `DCM2_subdiagram::update_inequalities(v, flag)` (0x75a240) with no inequality row: m (+152) becomes +156 plus
+    /// the count of the inequality tracker, which is 0. O(1).
+    ///
+    /// The result of the original is 2 for m > n, and else a value of the tracker. `minimise` does not read it after
+    /// its first call, and the port has no path to its second call (the limit of 60 iterations).
+    ///
+    /// # Panics
+    ///
+    /// For linear inequalities (+372) and for inequality rows (+160).
+    pub fn update_inequalities(&self, s: &mut Subdiagram) {
+        assert!(
+            !s.linear_inequalities && s.m_160 == 0,
+            "the inequality rows of update_inequalities (0x75a240) are not in the slice"
+        );
+        s.m = s.m_156;
+    }
+
+    /// `DCM2_subdiagram::pre_iteration_check()` (0x75a310): the OR of slot 320 of each row of the list +304. Slot 320
+    /// is 0x6cf240 (`xor eax, eax`) for a dimension row, a radius row, and a `DCM2_pp_on_l_row`, and
+    /// [`Self::singular_pre_iteration_check`] (0x6d3570) for a singular tangent row. O(m).
+    #[must_use]
+    pub fn subdiagram_pre_iteration_check(&self, s: &Subdiagram) -> bool {
+        s.rows.iter().rev().fold(false, |any, row| {
+            any | (row.singular.is_some() && self.singular_pre_iteration_check(s, row))
+        })
+    }
+
+    /// `DCM2_subdiagram::min_row()` (0x6f2ef0): the head of the list +336. O(1).
+    ///
+    /// # Panics
+    ///
+    /// For a subdiagram with no minimum row.
+    fn min_row(s: &Subdiagram) -> &MatrixRow {
+        s.min_rows
+            .last()
+            .expect("min_row (0x6f2ef0) needs a row in the list +336")
+    }
+
+    /// The two ends of the minimum row, with the type test of the slice. O(1).
+    ///
+    /// # Panics
+    ///
+    /// For an end that is not a point: the circle centre of `write_derivative` and the sets of
+    /// `convert_to_set_derivatives` are not in the slice.
+    fn minimum_ends(&self, row: &MatrixRow) -> [Id<crate::system::nodes::GNode>; 2] {
+        let d = row.d_node("the minimum row (0x6f2ef0)");
+        let ends = self.d_ends(d);
+        assert!(
+            ends.iter()
+                .all(|&g| self.geometry(g).kind == crate::model::kinds::GeometryKind::POINT),
+            "a minimum row (0x6f2ef0) with an end that is not a point is not in the slice"
+        );
+        ends
+    }
+
+    /// `DCM2_dimension_row::minimum_distance()` (slot 312, 0x6d0380) of the minimum row: the square root of
+    /// [`dm_minimum_residual`] of the two ends (the geometries of the g nodes, slot 169 `value(true)`). O(1).
+    #[must_use]
+    pub fn minimum_distance(&self, s: &Subdiagram) -> f64 {
+        let [g1, g2] = self.minimum_ends(Self::min_row(s));
+        let p = |g| position(&self.numeric_geometry(&NumericG::new(g)).value);
+        d3u::maths::sqrt(dm_minimum_residual(p(g1), p(g2)))
+    }
+
+    /// `DCM2_subdiagram::check_minimised(g, x, last, strict)` (0x6f2de0). O(n + m).
+    ///
+    /// The tolerance is A (manager globals +96), or L (+88) with `strict`. The result is `true` with no row, if each
+    /// multiplier step `|x_(n+i)|` is not more than the tolerance (`comisd` and `jbe`), if the tolerance is more than
+    /// `|last − minimum_distance|` (`ja`), or if each `|g_i|` is not more than the tolerance.
+    #[must_use]
+    pub fn check_minimised(&self, s: &Subdiagram, g: &[f64], x: &[f64], last: f64, strict: bool) -> bool {
+        let r = &self.globals.resolutions;
+        let tolerance = if strict { r.linear } else { r.angular };
+        let n = usize::try_from(s.n).unwrap_or(0);
+        let m = usize::try_from(s.m).unwrap_or(0);
+        if m == 0 || x[n..n + m].iter().all(|v| branch::jbe(v.abs(), tolerance)) {
+            return true;
+        }
+        if tolerance > (last - self.minimum_distance(s)).abs() {
+            return true;
+        }
+        g[..n].iter().all(|v| branch::jbe(v.abs(), tolerance))
+    }
+
+    /// `DCM2_subdiagram::minimum_derivatives(g, J, λ)` (0x6f3130): the gradient of the Lagrangian. The result is
+    /// `Σ g_i²` in the order of the index. O(n·m).
+    ///
+    /// 1. The row number 0 of the minimum row becomes 0 (`set_row_number(0, 0)`, 0x6db790).
+    /// 2. g = 0. A 1 × n matrix D gets slot 280 of the minimum row ([`Self::write_minimum_derivative`]) with
+    ///    limits of the value L/A, which the function does not keep.
+    /// 3. `deactivate_all` and `activate_all` of the list +304 write the byte +68 of each row, and the dependence rows
+    ///    (+344) of the slice are empty.
+    /// 4. g_i = D(0, i). Then g_i = g_i − (Jᵀλ)_i, with each `(Jᵀλ)_i = Σ_k Jᵀ(i, k)·λ_k` from 0.0 in the order of k.
+    #[must_use]
+    pub fn minimum_derivatives(&self, s: &mut Subdiagram, g: &mut [f64], j: &Matrix, lambda: &[f64]) -> f64 {
+        let row = s
+            .min_rows
+            .last_mut()
+            .expect("minimum_derivatives (0x6f3130) needs a row in the list +336");
+        row.numbers[0] = 0;
+        let n = usize::try_from(s.n).expect("n is not negative");
+        let res = &self.globals.resolutions;
+        let mut limits = vec![res.linear / res.angular; n];
+        g.fill(0.0);
+        let mut d = Matrix::zeros(1, n);
+        self.write_minimum_derivative(s, Self::min_row(s), &mut d, &mut limits);
+        for (i, gi) in g.iter_mut().enumerate() {
+            *gi = d.get(0, i).expect("D is 1 x n");
+        }
+        let jt = j.transpose();
+        let product: Vec<f64> = (0..jt.rows())
+            .map(|i| {
+                lambda
+                    .iter()
+                    .enumerate()
+                    .fold(0.0, |sum, (k, l)| sum + jt.get(i, k).expect("in Jᵀ") * l)
+            })
+            .collect();
+        if g.len() == product.len() {
+            for (gi, p) in g.iter_mut().zip(&product) {
+                *gi -= p;
+            }
+        }
+        g.iter().fold(0.0, |sum, x| sum + x * x)
+    }
+
+    /// `DCM2_dimension_row::write_derivative(D, limits)` (slot 280, 0x709c50) of the minimum row. O(k).
+    ///
+    /// For each component with a row number of 0 or more: [`dm_minimum_derivatives`] of the two ends. The byte +379
+    /// (`snap_special_case`) is clear. The effective type of a DISTANCE is not an angle, and the two ends are points,
+    /// thus no centre derivative goes to 0. Then `write_derivative_terms` (0x708cb0) of the two ends. The minimum d
+    /// node has no variable and no internal equal dimension.
+    pub fn write_minimum_derivative(&self, s: &Subdiagram, row: &MatrixRow, d: &mut Matrix, limits: &mut [f64]) {
+        let [g1, g2] = self.minimum_ends(row);
+        let r1 = Self::numeric_record(s, g1).expect("each end of a row has a record");
+        let r2 = Self::numeric_record(s, g2).expect("each end of a row has a record");
+        let (ng1, ng2) = (self.numeric_geometry(r1), self.numeric_geometry(r2));
+        let res = &self.globals.resolutions;
+        for &number in &row.numbers {
+            let Ok(number) = usize::try_from(number) else {
+                continue;
+            };
+            let [d1, d2] = dm_minimum_derivatives(&ng1, &ng2, res.linear, res.angular);
+            self.write_derivative_terms(r1, number, &d1, d, limits);
+            self.write_derivative_terms(r2, number, &d2, d, limits);
+        }
+    }
+
+    /// `DCM2_subdiagram::second_derivatives(H, limits, λ)` (0x6f2fb0): the Hessian of the objective. O(n²) for the
+    /// zero, and O(k²) for the row.
+    ///
+    /// H becomes zero. The minimum row writes its terms (slot 288, [`Self::write_minimum_2nd_derivatives`]). With the
+    /// byte +359, each row of the list +304 would subtract its second derivatives times λ.
+    ///
+    /// # Panics
+    ///
+    /// With the byte +359: `DCM2_dimension_row::write_2nd_derivatives` (0x704f80) of a constraint row and
+    /// `DCM2_pp_on_l_row::write_2nd_derivatives` (0x706b90) are not in the slice.
+    pub fn second_derivatives(&self, s: &Subdiagram, h: &mut Matrix, limits: &mut [f64], lambda: &[f64]) {
+        let _ = lambda;
+        h.as_column_major_mut().fill(0.0);
+        if let Some(row) = s.min_rows.last() {
+            self.write_minimum_2nd_derivatives(s, row, h, limits);
+        }
+        assert!(
+            !s.flag_359,
+            "write_2nd_derivatives of the constraint rows (second_derivatives 0x6f2fb0 with +359: 0x704f80 and \
+             0x706b90) is not in the slice"
+        );
+    }
+
+    /// `DCM2_dimension_row::write_2nd_derivatives(H, limits, 0, flag)` (slot 288, 0x704f80) of the minimum row. O(k²).
+    ///
+    /// [`dm_minimum_2nd_derivatives`] gives the three 7 × 7 matrices. The two ends are not in a numerical set. Then
+    /// `write_2nd_derivative_terms` (0x703550) for (g1, g1), (g2, g2), and (g1, g2). The step limits of the two
+    /// numeric geometries (+104) are those of the last `dm_minimum_derivatives`: `minimise` always calls
+    /// `minimum_derivatives` after `derivatives`. Thus they are the limits of [`zero_derivatives`].
+    pub fn write_minimum_2nd_derivatives(&self, s: &Subdiagram, row: &MatrixRow, h: &mut Matrix, limits: &mut [f64]) {
+        let [g1, g2] = self.minimum_ends(row);
+        let r1 = Self::numeric_record(s, g1).expect("each end of a row has a record");
+        let r2 = Self::numeric_record(s, g2).expect("each end of a row has a record");
+        let res = &self.globals.resolutions;
+        let l1 = zero_derivatives(&self.numeric_geometry(r1), res.linear, res.angular).step_limits;
+        let l2 = zero_derivatives(&self.numeric_geometry(r2), res.linear, res.angular).step_limits;
+        let [a, b, c] = dm_minimum_2nd_derivatives();
+        self.write_2nd_derivative_terms((r1, &l1), (r1, &l1), true, &a, h, limits);
+        self.write_2nd_derivative_terms((r2, &l2), (r2, &l2), true, &b, h, limits);
+        self.write_2nd_derivative_terms((r1, &l1), (r2, &l2), false, &c, h, limits);
+    }
+
+    /// `DCM2_matrix_row::write_2nd_derivative_terms(H, limits, g1, g2, ng1, ng2, M)` (0x703550). O(k1·k2).
+    ///
+    /// For each free component i of the record of g1 (fixed type 0) with a column `c_i` less than the columns of H,
+    /// and each free component j of the record of g2 with a column `c_j` less than the columns of H: `H(c_i, c_j) =
+    /// M(i, j)`, and also `H(c_j, c_i)` if the two numeric geometries are different (`same` clear). If `|M(i, j)|` is
+    /// more than A, the limit `c_j` becomes the step limit j of ng2 if it is more, and then the limit `c_i` the step
+    /// limit i of ng1. The nodes have no offset base (slot 96).
+    fn write_2nd_derivative_terms(
+        &self,
+        (r1, l1): (&NumericG, &[f64; COMPONENTS]),
+        (r2, l2): (&NumericG, &[f64; COMPONENTS]),
+        same: bool,
+        m: &Matrix,
+        h: &mut Matrix,
+        limits: &mut [f64],
+    ) {
+        let angular = self.globals.resolutions.angular;
+        let column = |r: &NumericG, c: usize| usize::try_from(r.columns[c]).expect("a free component has a column");
+        for (i, &limit1) in l1.iter().enumerate().take(self.n_freedoms(r1.node)) {
+            if r1.fixed[i] != 0 {
+                continue;
+            }
+            let ci = column(r1, i);
+            if ci >= h.cols() {
+                continue;
+            }
+            for (jj, &limit2) in l2.iter().enumerate().take(self.n_freedoms(r2.node)) {
+                if r2.fixed[jj] != 0 {
+                    continue;
+                }
+                let cj = column(r2, jj);
+                if cj >= h.cols() {
+                    continue;
+                }
+                let value = m.get(i, jj).expect("M is 7 x 7");
+                *h.get_mut(ci, cj).expect("in H") = value;
+                if !same {
+                    *h.get_mut(cj, ci).expect("in H") = value;
+                }
+                if value.abs() > angular {
+                    if limits[cj] > limit2 {
+                        limits[cj] = limit2;
+                    }
+                    if limits[ci] > limit1 {
+                        limits[ci] = limit1;
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::geometry::GeometryValue;
+    use crate::system::nodes::{DNode, GNode, VNode};
+    use crate::system::test_app::{Shape, TestApp};
+    use dcm_types::AppPtr;
+    use dcm_types::enums::DType;
+
+    /// The system, the subdiagram, the three g nodes, and the two d nodes of [`dragged_point`].
+    type Model = (System<TestApp>, Subdiagram, [Id<GNode>; 3], [Id<DNode>; 2]);
+
+    /// K (13 × 13, in the order of the columns) at the first solve of the first `minimise` of the step 85 of
+    /// `c8_rectangle`: the `rdi` of the call of `solve_general_linear` at 0x6f3e66 (measured with `gdb`).
+    const RECTANGLE_K: &str = concat!(
+        "0000000000000000 0000000000000000 0000000000000000 0000000000000000 0000000000000000 0000000000000000 ",
+        "0000000000000000 0000000000000000 bff0000000000000 bff0000000000000 bcaa79394c9e8a0a bcaa79394c9e8a0a ",
+        "0000000000000000 0000000000000000 0000000000000000 0000000000000000 0000000000000000 0000000000000000 ",
+        "0000000000000000 0000000000000000 0000000000000000 bcaa79394c9e8a0a bcaa79394c9e8a0a 3ff0000000000000 ",
+        "3ff0000000000000 0000000000000000 0000000000000000 0000000000000000 4000000000000000 0000000000000000 ",
+        "0000000000000000 0000000000000000 0000000000000000 0000000000000000 0000000000000000 0000000000000000 ",
+        "0000000000000000 3caa79394c9e8a0a bff0000000000000 0000000000000000 0000000000000000 0000000000000000 ",
+        "4000000000000000 0000000000000000 0000000000000000 0000000000000000 0000000000000000 0000000000000000 ",
+        "0000000000000000 0000000000000000 bff0000000000000 bcaa79394c9e8a0a 0000000000000000 0000000000000000 ",
+        "0000000000000000 0000000000000000 0000000000000000 0000000000000000 0000000000000000 0000000000000000 ",
+        "bff0000000000000 0000000000000000 0000000000000000 0000000000000000 bff0000000000000 0000000000000000 ",
+        "0000000000000000 0000000000000000 0000000000000000 0000000000000000 0000000000000000 0000000000000000 ",
+        "400921fb54442d18 3ff41b2f769cf0e2 3cd4cad1b382eda2 c00921fb54442d18 3cc0a2415c68be1c bff41b2f769cf0dd ",
+        "0000000000000000 0000000000000000 0000000000000000 0000000000000000 0000000000000000 0000000000000000 ",
+        "0000000000000000 bff0000000000000 0000000000000000 0000000000000000 bff0000000000000 0000000000000000 ",
+        "0000000000000000 0000000000000000 0000000000000000 0000000000000000 0000000000000000 0000000000000000 ",
+        "400921fb54442d18 bff0000000000000 0000000000000000 0000000000000000 0000000000000000 0000000000000000 ",
+        "0000000000000000 0000000000000000 bff0000000000000 bcaa79394c9e8a0a 0000000000000000 0000000000000000 ",
+        "bff0000000000000 3ff41b2f769cf0e2 0000000000000000 0000000000000000 0000000000000000 0000000000000000 ",
+        "0000000000000000 0000000000000000 0000000000000000 bff0000000000000 bcaa79394c9e8a0a 0000000000000000 ",
+        "0000000000000000 0000000000000000 3cd4cad1b382eda2 0000000000000000 0000000000000000 0000000000000000 ",
+        "0000000000000000 0000000000000000 0000000000000000 0000000000000000 bcaa79394c9e8a0a 3ff0000000000000 ",
+        "0000000000000000 0000000000000000 0000000000000000 c00921fb54442d18 bff0000000000000 0000000000000000 ",
+        "0000000000000000 0000000000000000 0000000000000000 0000000000000000 0000000000000000 bcaa79394c9e8a0a ",
+        "3ff0000000000000 3caa79394c9e8a0a bff0000000000000 0000000000000000 3cc0a2415c68be1c 0000000000000000 ",
+        "0000000000000000 0000000000000000 0000000000000000 0000000000000000 0000000000000000 0000000000000000 ",
+        "0000000000000000 0000000000000000 bff0000000000000 bcaa79394c9e8a0a bff0000000000000 bff41b2f769cf0dd ",
+        "0000000000000000 0000000000000000 0000000000000000 0000000000000000 0000000000000000 0000000000000000 ",
+        "0000000000000000",
+    );
+
+    /// The right side (`rsi`, its data at +128) of the same solve.
+    const RECTANGLE_RHS: &str = concat!(
+        "0000000000000000 0000000000000000 bf563ff7e5578000 bf6d3540c85cb000 0000000000000000 0000000000000000 ",
+        "0000000000000000 0000000000000000 bc752dc7707ed4d5 0000000000000000 bcd08bc3cfe31646 0000000000000000 ",
+        "bcbbcc15c3a67758",
+    );
+
+    /// The solution x of the same solve, at 0x6f3e6b.
+    const RECTANGLE_X: &str = concat!(
+        "8000000000000000 3f5557d82414adca bf41131350108b07 3f5557d82414adcb 3f31131350107c76 3f2b2cc85a6c06ab ",
+        "3f4557d824149d3f bf4f75a2912008cd 3f63a9859ab40584 bf63a9859ab40584 3f4f75a2912008cd bf4f75a2912008cf ",
+        "bf63a9859ab40584",
+    );
+
+    /// The values of a dump of hexadecimal bits.
+    fn values(bits: &str) -> Vec<f64> {
+        bits.split_whitespace()
+            .map(|x| f64::from_bits(u64::from_str_radix(x, 16).expect("hexadecimal bits")))
+            .collect()
+    }
+
+    /// The bits of values.
+    fn bits(values: &[f64]) -> Vec<u64> {
+        values.iter().map(|x| x.to_bits()).collect()
+    }
+
+    /// The first solve of `c8_rectangle` (n = 7, m = 6): H and J of K, and g and r of the right side, give the measured
+    /// K and right side again, and the solve gives the measured x in bits.
+    #[test]
+    fn the_first_solve_of_the_rectangle_agrees_with_the_original() {
+        let (n, m) = (7, 6);
+        let k = Matrix::from_column_major(n + m, n + m, values(RECTANGLE_K));
+        let rhs = values(RECTANGLE_RHS);
+        let h = Matrix::from_column_major(n, n, (0..n * n).map(|i| k.get(i % n, i / n).expect("in K")).collect());
+        let j = Matrix::from_column_major(
+            m,
+            n,
+            (0..m * n).map(|i| -k.get(n + i % m, i / m).expect("in K")).collect(),
+        );
+        let r: Vec<f64> = rhs[n..].iter().map(|x| -x).collect();
+        assert_eq!(
+            bits(form_l2_lhs(&j, &h, n).as_column_major()),
+            bits(k.as_column_major())
+        );
+        assert_eq!(bits(&form_l2_rhs(&rhs[..n], &r)), bits(&rhs));
+        let mut x = vec![1.0; n + m];
+        assert!(maths_frustum_solve_general_linear(&k, &rhs, &mut x, None, None).solved);
+        assert_eq!(bits(&x), bits(&values(RECTANGLE_X)));
+    }
+
+    /// The fixed line 1 (y = 0), the free point 2 at (1, 2), and the fixed point 3 at (3, 3). The DISTANCE 10 of 1.5
+    /// joins 2 and 1, and the DISTANCE 11 of 0.0 joins 2 and 3 and is a minimum d node. The subdiagram of the point 2
+    /// has the order of `seek_numerical`.
+    fn dragged_point() -> Model {
+        let mut app = TestApp::default();
+        app.shapes.extend([
+            (1, Shape::Line([0.0, 0.0], [1.0, 0.0])),
+            (2, Shape::Point([1.0, 2.0])),
+            (3, Shape::Point([3.0, 3.0])),
+        ]);
+        app.dimensions
+            .extend([(10, (DType::Distance, 1.5)), (11, (DType::Distance, 0.0))]);
+        let mut s = System::new(app, 1.0e-8, 1000.0);
+        let g: Vec<Id<GNode>> = (1..=3)
+            .map(|a| s.add_g(AppPtr::from_addr(a)).expect("a geometry"))
+            .collect();
+        let d10 = s.add_d(AppPtr::from_addr(10), g[1], g[0]).expect("a distance");
+        let d11 = s.add_d(AppPtr::from_addr(11), g[1], g[2]).expect("a distance");
+        s.fix(g[0]);
+        s.fix(g[2]);
+        s.minimum_d_nodes.insert(d11);
+        let main = s.main;
+        assert!(s.evaluate_prepare(main, 1, &[]));
+        let mut sub = Subdiagram::new(g[1], false);
+        s.collect_members(&mut sub);
+        s.estimate_size(&mut sub);
+        s.re_order_nodes(&mut sub);
+        (s, sub, [g[0], g[1], g[2]], [d10, d11])
+    }
+
+    /// The minimum of the distance from (3, 3) on the line y = 1.5 is (3, 1.5). The minimum row goes to the list +336
+    /// and adds nothing to m. The loop converges with the result 3.
+    #[test]
+    fn minimise_moves_the_point_to_the_nearest_position() {
+        let (mut s, mut sub, [_, p2, p3], [_, d11]) = dragged_point();
+        let main = s.main;
+        s.init_numerics(&mut sub);
+        assert!(sub.minimum, "init_numerics sets the byte +356 for the minimum d node");
+        let result = s.minimise(main, &mut sub);
+        assert_eq!(result.status, 3);
+        assert!(result.done && result.residual < 1e-12);
+        assert_eq!((sub.n, sub.m), (2, 1));
+        assert_eq!(sub.min_rows.len(), 1);
+        assert_eq!(sub.min_rows[0].d, VNode::D(d11));
+        assert!(sub.rows.is_empty(), "minimise deletes the rows of the list +304");
+        let p = position(&s.numeric_geometry(&NumericG::new(p2)).value);
+        assert!(
+            (p.x - 3.0).abs() < 1e-9 && (p.y - 1.5).abs() < 1e-9,
+            "the point is at {p:?}"
+        );
+        assert!((s.minimum_distance(&sub) - 1.5).abs() < 1e-9);
+        let q = position(&s.numeric_geometry(&NumericG::new(p3)).value);
+        assert_eq!((q.x, q.y), (3.0, 3.0));
+    }
+
+    /// The gradient of the Lagrangian and the Hessian of the objective at the start: g = 2(p2 − p3) − Jᵀλ with λ = 0,
+    /// and H = 2I on the two unknowns of the point. The fixed partner writes nothing.
+    #[test]
+    fn the_derivatives_of_the_minimum_row() {
+        let (mut s, mut sub, ..) = dragged_point();
+        let main = s.main;
+        let (processed, _) = s.process_for_compute(main, &mut sub, false, false, false);
+        assert!(processed && sub.min_rows.len() == 1);
+        let (n, m) = (2, 1);
+        let mut j = Matrix::zeros(m, n);
+        let mut limits = vec![0.0; n];
+        s.subdiagram_derivatives(&sub, &mut j, &mut limits);
+        let mut g = vec![0.0; n];
+        let sum = s.minimum_derivatives(&mut sub, &mut g, &j, &[0.0]);
+        assert_eq!(g, [-4.0, -2.0]);
+        assert_eq!(sum, 20.0);
+        assert_eq!(sub.min_rows[0].numbers, [0]);
+        // With λ = 1, the row of the distance to the line (dy = 1) gives g = (−4, −2 − 1).
+        let sum = s.minimum_derivatives(&mut sub, &mut g, &j, &[1.0]);
+        assert_eq!((g[0], sum), (-4.0, 16.0 + g[1] * g[1]));
+        let mut h = Matrix::from_column_major(n, n, vec![9.0; n * n]);
+        s.second_derivatives(&sub, &mut h, &mut limits, &[0.0]);
+        assert_eq!(h.as_column_major(), &[2.0, 0.0, 0.0, 2.0]);
+        assert!(s.check_minimised(&sub, &[0.0, 0.0], &[0.0, 0.0, 5.0], 0.0, false));
+        assert!(!s.check_minimised(&sub, &[1.0, 0.0], &[0.0, 0.0, 5.0], -100.0, false));
+        let distance = s.minimum_distance(&sub);
+        assert!(s.check_minimised(&sub, &[1.0, 0.0], &[0.0, 0.0, 5.0], distance, true));
+        assert!(!s.subdiagram_pre_iteration_check(&sub));
+        s.update_inequalities(&mut sub);
+        assert_eq!(sub.m, 1);
+        assert!(s.prune_equivalences(&sub).is_empty());
+    }
+
+    /// `prune_equivalences` (0xab2720) collects the d nodes of the types 2, 4, and 5 whose two ends have different
+    /// owners of the component 0, the last candidate first. With the type 4, the two distances become candidates,
+    /// and they join different owner pairs, thus no record is a duplicate.
+    #[test]
+    fn prune_equivalences_collects_the_candidates() {
+        let (mut s, mut sub, _, [d10, d11]) = dragged_point();
+        let main = s.main;
+        let (processed, _) = s.process_for_compute(main, &mut sub, false, false, false);
+        assert!(processed);
+        s.d_nodes[d10].kind = crate::model::kinds::ConstraintKind(4);
+        assert_eq!(s.prune_equivalences(&sub), [d10]);
+        s.d_nodes[d11].kind = crate::model::kinds::ConstraintKind(4);
+        assert_eq!(s.prune_equivalences(&sub), [d11, d10]);
+    }
+
+    /// Make a numeric point.
+    fn point(x: f64, y: f64) -> NumericGeometry {
+        NumericGeometry {
+            value: GeometryValue::Point {
+                position: Vec2::new(x, y),
+            },
+            fixed_radius: false,
+            reference: Vec2::ZERO,
+            angle_scale: 1.0,
+            reversed: false,
+        }
+    }
+
+    #[test]
+    fn the_minimum_residual_and_its_derivatives() {
+        assert_eq!(dm_minimum_residual(Vec2::new(4.0, 3.0), Vec2::new(1.0, -1.0)), 25.0);
+        let [d1, d2] = dm_minimum_derivatives(&point(4.0, 3.0), &point(1.0, -1.0), 1e-8, 1e-11);
+        assert_eq!(&d1.values[..2], &[6.0, 8.0]);
+        assert_eq!(&d2.values[..2], &[-6.0, -8.0]);
+        assert_eq!(d1.step_limits, [1e-8 / 1e-11; COMPONENTS]);
+        let [a, b, c] = dm_minimum_2nd_derivatives();
+        assert_eq!(
+            (a.get(0, 0), a.get(1, 1), a.get(0, 1), a.get(2, 2)),
+            (Some(2.0), Some(2.0), Some(0.0), Some(0.0))
+        );
+        assert_eq!(b.get(1, 1), Some(2.0));
+        assert_eq!((c.get(0, 0), c.get(1, 1)), (Some(-2.0), Some(-2.0)));
+    }
+
+    #[test]
+    fn form_l2_gives_the_lagrange_system() {
+        // J = [[1, 0], [0, -2], [3, 0]] (m = 3, n = 2), H = [[2, 0], [0, 2]].
+        let j = Matrix::from_row_major(3, 2, &[1.0, 0.0, 0.0, -2.0, 3.0, 0.0]);
+        let h = Matrix::from_row_major(2, 2, &[2.0, 0.0, 0.0, 2.0]);
+        let k = form_l2_lhs(&j, &h, 2);
+        let expected: [[f64; 5]; 5] = [
+            [2.0, 0.0, -1.0, 0.0, -3.0],
+            [0.0, 2.0, 0.0, 2.0, 0.0],
+            [-1.0, 0.0, 0.0, 0.0, 0.0],
+            [0.0, 2.0, 0.0, 0.0, 0.0],
+            [-3.0, 0.0, 0.0, 0.0, 0.0],
+        ];
+        for (i, row) in expected.iter().enumerate() {
+            for (c, &e) in row.iter().enumerate() {
+                let value = k.get(i, c).expect("in K");
+                assert_eq!(value.to_bits(), e.to_bits(), "K({i}, {c})");
+            }
+        }
+        let rhs = form_l2_rhs(&[1.5, -2.5], &[0.25, 0.0, -1.0]);
+        let bits: Vec<u64> = rhs.iter().map(|x| x.to_bits()).collect();
+        let expected: Vec<u64> = [1.5, -2.5, -0.25, 0.0, 1.0].iter().map(|x: &f64| x.to_bits()).collect();
+        assert_eq!(bits, expected);
+    }
+
+    #[test]
+    fn the_step_gets_the_scale_of_the_first_n_entries() {
+        let mut x = vec![4.0, -1.0, 8.0];
+        scale_step(&mut x, &[2.0, 10.0]);
+        assert_eq!(x, [2.0, -0.5, 4.0]);
+        let mut y = vec![1.0, 1.0, 100.0];
+        scale_step(&mut y, &[2.0, 10.0]);
+        assert_eq!(y, [1.0, 1.0, 100.0]);
+        // `comisd` with `jbe`: a NaN entry is not more than its limit, thus the factor stays 1.1.
+        let mut z = vec![f64::NAN, 3.0];
+        scale_step(&mut z, &[2.0]);
+        assert!(z[0].is_nan() && z[1] == 3.0);
+    }
+}

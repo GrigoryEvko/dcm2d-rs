@@ -7,7 +7,8 @@
 //! The original keeps pointers to the geometries and to the dimension data. This port keeps values: each
 //! geometry is a [`BondGeometry`], and the bond holds a copy of the [`DimensionData`]. The root functions write
 //! the roots and the flag 0x10 of that copy. The caller writes the copy back to its d node after the root
-//! function. A construction does not write the dimension data.
+//! function. A construction writes only the help parameter of an end (`DCM2_t_p_pa`), and the caller writes the help
+//! parameters back with `System::store_bond_help_parameters`.
 //!
 //! The bond does not keep these fields of the original, because the slice does not read them: +24 (the
 //! dimension end), +132 (3), +224, +232 and +264 (the line and the data of a MIDSTAR_CEN conversion), +248
@@ -136,6 +137,10 @@ pub struct BondData {
     /// `pattern_multiplier(partner, geometry that moves)` (0x3801e0). The loader of a pattern d node writes it, and
     /// the other loaders write 0.
     pub pattern_multiplier: i32,
+    /// The two multipliers of a bond of a 2D pattern star: slot 26 of the `DCM2_patt2d_dimension_data` (+16 of the
+    /// bond), `patt2d_multipliers(partner, geometry that moves, &m1, &m2)` (0x380950). The loader of a 2D pattern
+    /// star d node writes them, and the other loaders write 0.
+    pub pattern_2d_multipliers: [i32; 2],
 }
 
 impl BondData {
@@ -181,6 +186,7 @@ impl BondData {
             partner_before_midpoint: None,
             midstar_dimension: None,
             pattern_multiplier: 0,
+            pattern_2d_multipliers: [0, 0],
         }
     }
 

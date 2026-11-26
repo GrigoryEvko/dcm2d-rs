@@ -349,6 +349,9 @@ pub fn dm_distance(
     view: &ViewContext,
     tol: PointTolerances,
 ) -> (bool, f64) {
+    if g1.kind == GeometryKind::ELLIPSE || g2.kind == GeometryKind::ELLIPSE {
+        return crate::construct::ellipse::point_ellipse_dm_distance(g1, g2, data, correct, target, view, tol.linear);
+    }
     let lines = g1.kind == GeometryKind::LINE && g2.kind == GeometryKind::LINE;
     assert!(
         root != 0 && !lines,

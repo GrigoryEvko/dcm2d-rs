@@ -140,7 +140,7 @@ impl<F: Application> System<F> {
     ///    `DCM2_symmetry_diamonds`, 1 test, `DCM2_add_implied_symmetries`, and 1 test.
     /// 5. `DCM2_strip_zero_diamonds(.., 0)` (line 1189) and 34 tests (lines 1193 to 1583). After the first of the 34
     ///    tests, [`Self::symmetry_diamond_tests`] (line 1199). After the second, [`Self::self_symmetry_triangles`]
-    ///    with `a3` false (line 1210).
+    ///    with `a3` false (line 1210). After the tenth, [`Self::guard_simplify_2d_patterns`] (line 1267).
     /// 6. If the class count is 0, the function goes to its end (line 1585, `jz` at 0x646215).
     /// 7. 23 tests (lines 1588 to 1723), then the class buckets of [`Self::class_buckets`] (lines 1728 to 1785).
     /// 8. 34 tests (lines 1787 to 2056), 1 test only without the byte +19 (line 2058, after
@@ -168,7 +168,13 @@ impl<F: Application> System<F> {
     /// - A rule that gives `true` starts the loop again, with its abort tests (task B.4 and the other rule tasks).
     fn prune_rules(&mut self, p: Id<Partition>, fixed_eq: BetweenFixed, fixed_ne: BetweenFixed) -> bool {
         let best = self.globals.use_best_code;
-        if self.abort_tests(8) {
+        // The 7 tests of the lines 532 to 576, `DCM2_imply_ellipse_cardinal_points` (line 587), and the test of the
+        // line 594.
+        if self.abort_tests(7) {
+            return false;
+        }
+        self.imply_ellipse_cardinal_points(p);
+        if self.abort_tests(1) {
             return false;
         }
         self.add_simple_constraints(fixed_ne);
@@ -209,13 +215,18 @@ impl<F: Application> System<F> {
         }
         self.strip_zero_diamonds(p);
         // The test of the line 1193, `DCM2_symmetry_diamonds` (line 1199), the test of the line 1208,
-        // `DCM2_constraints_implied_by_symmetry(.., false)` (line 1210), and the tests of the lines 1217 to 1583.
+        // `DCM2_constraints_implied_by_symmetry(.., false)` (line 1210), and the tests of the lines 1217 to 1265.
         if self.abort_tests(1)
             || self.symmetry_diamond_tests(p)
             || self.abort_tests(1)
             || self.self_symmetry_triangles(p, false)
-            || self.abort_tests(32)
+            || self.abort_tests(8)
         {
+            return false;
+        }
+        // `DCM2_simplify_2d_patterns` (line 1267), then the tests of the lines 1275 to 1583.
+        self.guard_simplify_2d_patterns(p);
+        if self.abort_tests(24) {
             return false;
         }
         if counts.classes == 0 {

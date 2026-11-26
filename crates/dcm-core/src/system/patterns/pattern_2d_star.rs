@@ -12,7 +12,7 @@ use crate::model::arena::Id;
 use crate::model::kinds::{ConstraintKind, GeometryKind};
 use crate::model::list::{NodeList, move_to_list};
 use crate::model::view::{ViewModelMode, view_state};
-use crate::system::nodes::{DNode, GNode, Geometry};
+use crate::system::nodes::{DNode, FixedState, GNode, Geometry};
 use crate::system::rigid_star::RigidStarData;
 use crate::system::star::{StarData, StarKind};
 use crate::system::{Partition, System};
@@ -190,6 +190,31 @@ impl<F: Application> System<F> {
         }
         self.globals.apply_state = old;
     }
+
+    /// The case 4 of `passify_unusable_dimensions` with `a3` (0x6305b0, decompiled lines 266 to 305) for a
+    /// PATT2D_EQ_LINK (63). The link does not change. O(1).
+    ///
+    /// The link is a plain d node (the vtable 0xdb7590). Slot 254 (`an_interp_d_node`, 0x2878c0) gives 0. Then slot
+    /// 107 (`satisfied(1, 0, 0)`, 0x40f150) gives `true` for the type 63 ([`Self::d_node_satisfied`]). Then slot 276
+    /// (0x3ffe90) with the graph 2 (`(2, 1, 0)` at 0x6309ac) and with the graph 0 (`(0, 2, 0)` at 0x6309d2). The
+    /// computer holds the reference and the 2D pattern node. A free 2D pattern node gives the state 4 for the two
+    /// graphs, thus no change. The measure with `gdb` in `p4_pattern_2d` gives 4 and 4 for the two links.
+    ///
+    /// # Panics
+    ///
+    /// For a 2D pattern node that is not free: the graph 2 needs `effective_fixed_state` (0x5e63a0), task L.3.
+    pub fn passify_pattern_2d_link(&self, d: Id<DNode>) {
+        if !self.d_node_satisfied(d) {
+            return;
+        }
+        let g = self.bonds[self.d_nodes[d].bonds[0]].g_node;
+        let node = &self.g_nodes[g];
+        assert!(
+            node.flags & 0x800_0000 == 0 && node.flags_492 & 8 == 0 && node.fixed == FixedState::FREE,
+            "the graph 2 (0x5e63a0) of a PATT2D_EQ_LINK in passify_unusable_dimensions (0x6305b0) with a 2D pattern \
+             node that is not free comes with task L.3"
+        );
+    }
 }
 
 #[cfg(test)]
@@ -231,5 +256,46 @@ mod tests {
         assert!(ds.iter().all(|&x| s.pattern_2d_star_of_d(x) == Some(star)));
         assert_eq!(s.d_nodes[d].status, 0, "the public status does not change");
         assert!(s.d_nodes[d].bonds.iter().all(|&h| s.bonds[h].passive));
+    }
+
+    /// The two links of a 2D pattern node, the newest first.
+    fn links() -> (
+        crate::system::System<crate::system::test_app::TestApp>,
+        Vec<crate::model::arena::Id<crate::system::nodes::GNode>>,
+        Vec<crate::model::arena::Id<crate::system::nodes::DNode>>,
+    ) {
+        let (mut s, g, _) = patterned();
+        let main = s.main;
+        s.initialise_g_node(main, g[4]);
+        let links = nodes_of(&s.d_nodes, &s.d_lists, s.partitions[main].system_dimensions);
+        (s, g, links)
+    }
+
+    /// Slot 107 (0x40f150) gives `true` for the type 63 with no measure, also for a link that the geometry does not
+    /// satisfy. The passify of a link with a free 2D pattern node makes no change.
+    #[test]
+    fn a_link_is_satisfied_with_no_measure_and_does_not_change_in_the_passify() {
+        let (s, _, links) = links();
+        for &d in &links {
+            assert_eq!(
+                s.d_satisfied_measure(d),
+                crate::system::satisfied::SatisfiedMeasure::Measured
+            );
+            assert!(s.d_node_satisfied(d));
+            let before = (s.d_nodes[d].status, s.d_nodes[d].bonds.map(|h| s.bonds[h].passive));
+            s.passify_pattern_2d_link(d);
+            assert_eq!(
+                (s.d_nodes[d].status, s.d_nodes[d].bonds.map(|h| s.bonds[h].passive)),
+                before
+            );
+        }
+    }
+
+    #[test]
+    #[should_panic(expected = "the graph 2 (0x5e63a0) of a PATT2D_EQ_LINK")]
+    fn the_passify_of_a_link_with_a_fixed_2d_pattern_node_stops() {
+        let (mut s, g, links) = links();
+        s.g_nodes[g[4]].fixed = crate::system::nodes::FixedState::FIXED;
+        s.passify_pattern_2d_link(links[0]);
     }
 }

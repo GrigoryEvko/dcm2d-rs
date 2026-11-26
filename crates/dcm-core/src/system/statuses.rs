@@ -84,6 +84,8 @@ enum Reads {
     Line(Vec2, Vec2),
     /// A circle: slot 53 (`circle_centre(true)`) and slot 54 (`circle_radius(true)`)
     Circle(Vec2, f64),
+    /// An ellipse: the slots 55 thru 58 ([`super::ellipse::EllipseReads`])
+    Ellipse(super::ellipse::EllipseReads),
 }
 
 /// `DCM2_g_node::get_dist_ang_thresholds(&d, &a, t0, tA, a5, a6)` (0xb48f30): the distance and angle thresholds
@@ -171,9 +173,9 @@ impl<F: Application> System<F> {
                 let c = self.transformed_position(g, centre);
                 Reads::Circle(c, self.transformed_radius(g, radius))
             }
+            Some(GeometryValue::Ellipse { .. }) => Reads::Ellipse(self.ellipse_reads(g)),
             Some(GeometryValue::Spline) => panic!("the under-defined bits of a spline come with task B.3"),
-            Some(GeometryValue::Pattern { .. } | GeometryValue::Ellipse { .. } | GeometryValue::Pattern2d { .. })
-            | None => panic!(
+            Some(GeometryValue::Pattern { .. } | GeometryValue::Pattern2d { .. }) | None => panic!(
                 "the under-defined bits of the geometry type {} come with tasks B.3, B.4, and B.5",
                 self.geometry(g).kind.0
             ),
@@ -201,6 +203,9 @@ impl<F: Application> System<F> {
         assert!(!a5, "the opposite direction bit of calculate is not in a solve");
         if self.geometry(g).pattern.is_some() {
             return self.pattern_underdefined_calculate(g, d, a, at);
+        }
+        if self.geometry(g).pattern_2d.is_some() {
+            return self.pattern_2d_underdefined_calculate(g, d, a, at);
         }
         let s0 = self.globals.apply_state;
         self.globals.apply_state = at;
@@ -231,6 +236,7 @@ impl<F: Application> System<F> {
                     0
                 }
             }
+            (Reads::Ellipse(x1), Reads::Ellipse(x0)) => super::ellipse::ellipse_underdefined_bits(x1, x0, d, a),
             _ => unreachable!("the two reads of one geometry have the same kind"),
         }
     }
@@ -475,7 +481,10 @@ impl<F: Application> System<F> {
             return;
         }
         // Slot 68 of a 2D pattern node is `DCM2_patt2d_g_node::set_output_status` (0x7a6110).
-        self.stop_at_pattern_2d_slot(g, 68);
+        if self.g_nodes[g].pattern_2d.is_some() {
+            self.pattern_2d_set_output_status(g, s);
+            return;
+        }
         self.node_data_set_output_status(g, s);
     }
 
@@ -1012,7 +1021,8 @@ impl<F: Application> System<F> {
     /// 3. `process_statuses(1)` and `process_statuses(2)` while the result is `true` or `post_solve_satisfied` is
     ///    `false`. Option 17201 with `verify_support_statuses` and `post_solve_satisfied` false gives
     ///    `process_statuses(3)`. [`Self::post_solve_satisfied`] gives `false` only for a node that is not satisfied.
-    /// 4. `process_excitation_comps` and `update_help_points` have no effect in the slice. A line of the resolved list
+    /// 4. `process_excitation_comps` has no effect in the slice. `update_help_points` does nothing for a d node
+    ///    with no help object, and stops for the other d nodes. A line of the resolved list
     ///    for which `angle_underconstrained_line` is true gets the bit 0x10000 at +488.
     /// 5. `e_status` (+2788) becomes 1 and the last `e_status` (+2792) its old value. The cache status becomes 3.
     ///    `reset_drag_and_move_arrays(true)` deletes the drag arrays. The caches and the temporary t nodes have no
@@ -1059,6 +1069,7 @@ impl<F: Application> System<F> {
             failed = true;
             self.process_statuses(p, 3);
         }
+        self.update_help_points(p);
         let resolved = self.partitions[p].resolved;
         for g in nodes_of(&self.g_nodes, &self.g_lists, resolved) {
             if self.geometry(g).kind.0 == 1 && self.angle_underconstrained_line(g) {
