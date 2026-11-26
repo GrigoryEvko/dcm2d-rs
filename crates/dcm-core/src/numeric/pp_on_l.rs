@@ -1,536 +1,603 @@
-//! The search for the line of a distance between two points: `DCM2_subdiagram::pp_on_l_row(d, k, list)` (0x85e260)
-//! and `find_common_coi_line(g1, g2)` (0x85df90).
+//! `DCM2_pp_on_l_row` (vtable 0xdeab20, constructor 0x6dab10): the row of a distance between two points that are
+//! coincident with one line. `DCM2_subdiagram::d_node_row` (0xab1720, case 0) makes this row with
+//! `pp_on_l_row` (0x85e260) (task N.3, part s).
 //!
-//! If the two points of a distance are coincident to one line of the subdiagram, the original makes a
-//! `DCM2_pp_on_l_row` (constructor 0x6dab10) and not a `DCM2_dimension_row`. That row has three ends: the two points
-//! and the line. It measures the distance along the line: `(p1 − p2) % d`. The port has its residual (0x71ae90) and
-//! its derivatives (0x70b710). `set_overdefined` (0x6d3ea0) stops the port. The other overrides of the row
-//! (`solve_constraints_row`, `variables_at_compute_success`) read the d node at +96 and do the same steps as the
-//! dimension row in the slice.
+//! # The measurement (with `gdb`)
+//!
+//! In the drag of the step 85 of `c8_rectangle`, the distances 10 (points 1 and 2 on the line 5) and 11 (points 2
+//! and 3 on the line 6) are `DCM2_pp_on_l_row` rows. All other rows are `DCM2_dimension_row` rows. The minimum
+//! distance of the drag is a minimum (slot 976), thus it gets a dimension row.
+//!
+//! - The first `pp_on_l_row` of each new v record finds the common line, writes it into the v record (+80), and
+//!   calls `DCM2_r_p_pl` in the state 11. The root after `DCM2_r_p_pl` is 2 for the two distances. A v record with
+//!   the line at +80 makes the row with no root step.
+//! - The constructor gets the byte +104 = 0 and the root +108 = −1.
+//! - The residual is the distance along the line, not the distance between the two points. At the start of the
+//!   first `solve_constraints` (n = 7, m = 7), the residual of the distance 10 is `3f747e0b7cc27800` and the
+//!   residual of the distance 11 is `bfa2ec35d2597d60`. The sum of squares is `3f63157d4b3db93b`.
+//!
+//! The slots of the vtable 0xdeab20 that are not the slots of `DCM2_dimension_row` (0xde8f90):
+//!
+//! - 35 `write_derivative` (0x70b710) and 38 `write_residual` (0x71ae90): [`System::pp_on_l_write_derivative`] and
+//!   [`System::pp_on_l_write_residual`].
+//! - 48 `solved`: the base `DCM2_matrix_row::solved` (0x6cf380). It compares each residual with the first
+//!   tolerance. `DCM2_dimension_row::solved` (0x6cf3e0) does the same for a d node that is not an angle, thus the
+//!   port uses `row_solved` for the two classes.
+//! - 79 `solve_constraints_row` (0x6d33b0): the same steps as `DCM2_dimension_row::solve_constraints_row` (0x6d3330)
+//!   for the d nodes of the port, thus the port uses `solve_constraints_row` for the two classes.
+//! - 82 `my_dnode` (0x6e3280): the d node (+96), as the d node of a dimension row.
+//! - 51 `set_overdefined` (0x6d3ea0): [`System::pp_on_l_set_overdefined`] stops with a panic.
+//! - 36 and 37 (the second derivatives of `minimise`), 39, 46, 49, 52, 53, 55, 56, 59, 71, 73, and 75: the port has no
+//!   call of these slots.
 
 use d3u::geom::Vec2;
 use dcm_frustum::app::Application;
-use dcm_matrix::Matrix;
 
-use super::process::MatrixRow;
 use super::subdiagram::Subdiagram;
 use crate::measure::derivative::{GeometryDerivatives, NumericGeometry, zero_derivatives};
 use crate::model::arena::Id;
-use crate::model::dimension::DimensionData;
-use crate::model::geometry::GeometryValue;
 use crate::model::kinds::{ConstraintKind, GeometryKind};
-use crate::model::list::nodes_of;
 use crate::model::view::{ViewModelMode, view_state};
 use crate::system::System;
+use crate::system::equal_distance::EqualLink;
 use crate::system::nodes::{Bond, DNode, GNode};
 
-/// The d node types of a symmetric star (40) and a pattern star (42), which `find_constraint_repeated` (0xaa40d0)
-/// follows. The two calls of `DCM2_g_node::store_all_bonds(40, 42, stack, null)` collect the bonds of the types 40 to
-/// 42.
-const STAR_TYPES: core::ops::RangeInclusive<i32> = 40..=42;
+/// The type bits of the nodes that are not a geometry (0xA703800): `DCM2_g_node::creation_number` (0x5e5290) asks
+/// slot 2480 for such a node.
+const NOT_GEOMETRY_BITS: u32 = 0x0A70_3800;
+
+/// The type of a symmetry star bond (40) and of a pattern star bond (42) of `find_constraint_repeated` (0xaa40d0).
+const STAR_TYPES: [ConstraintKind; 2] = [ConstraintKind(40), ConstraintKind(42)];
+
+/// The fields +72 to +108 of a `DCM2_pp_on_l_row`.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct PpOnL {
+    /// The first point (+72): the g node of the first bond of the d node
+    pub p1: Id<GNode>,
+    /// The second point (+80): the g node of the other bond
+    pub p2: Id<GNode>,
+    /// The common line (+88)
+    pub line: Id<GNode>,
+    /// The byte +104: `true` if a last-chance subdiagram gave the root +108
+    pub last_chance: bool,
+    /// The root +108: −1 without a last-chance subdiagram
+    pub root: i32,
+}
+
+/// `DCM2_derivatives::dm_ppd_on_l_residual(g1, g2, line, data, root)` (0x3e3c00): the distance of the two points
+/// along the line. O(1).
+///
+/// The value is `(p1 − p2) · d` with `d` the direction of the line (slot 416 with `(true, true)`). The root 2 changes
+/// the sign, and the flag [`crate::model::dimension::flags::NEGATE_POINT_DISTANCE`] (+122 bit 0) changes it again.
+#[must_use]
+pub fn dm_ppd_on_l_residual(p1: Vec2, p2: Vec2, d: Vec2, root: i32, negate: bool) -> f64 {
+    let mut r = (p1 - p2).dot(d);
+    if root == 2 {
+        r = -r;
+    }
+    if negate { -r } else { r }
+}
+
+/// `DCM2_derivatives::dm_ppd_on_l_derivatives(ng1, ng2, ng3, data)` (0x3e3770): the derivatives of the two points
+/// and of the line. O(1).
+///
+/// 1. `zero_derivatives(L, A)` of the three geometries, with L and A of the manager globals of the first point.
+/// 2. The signs `(s1, s2)` are `(1, −1)` for the root 1 (`root(1)`), else `(−1, 1)`. The flag
+///    [`crate::model::dimension::flags::NEGATE_POINT_DISTANCE`] swaps them.
+/// 3. With the direction `d` of the line: the first point gets `(d.x·s1, s1·d.y)`, and the second point gets
+///    `(d.x·s2, s2·d.y)`.
+/// 4. The line gets 0 for its offset. For its rotation it gets `((s2·v) · (d.y, −d.x)) / L_g`, with `v = p1 − p2`
+///    and the angle scale `L_g` (+40) of the line.
+#[must_use]
+pub fn dm_ppd_on_l_derivatives(
+    g: [&NumericGeometry; 3],
+    [p1, p2, d]: [Vec2; 3],
+    root: i32,
+    negate: bool,
+    linear: f64,
+    angular: f64,
+) -> [GeometryDerivatives; 3] {
+    let mut result = g.map(|g| zero_derivatives(g, linear, angular));
+    let (mut s1, mut s2) = if root == 1 { (1, -1) } else { (-1, 1) };
+    if negate {
+        core::mem::swap(&mut s1, &mut s2);
+    }
+    let (s1, s2) = (f64::from(s1), f64::from(s2));
+    result[0].values[0] = d.x * s1;
+    result[0].values[1] = s1 * d.y;
+    result[1].values[0] = d.x * s2;
+    result[1].values[1] = s2 * d.y;
+    let v = p1 - p2;
+    let normal = Vec2::new(d.y, -d.x);
+    let scaled = Vec2::new(s2 * v.x, s2 * v.y);
+    result[2].values[0] = 0.0;
+    result[2].values[1] = scaled.dot(normal) / g[2].angle_scale;
+    result
+}
 
 impl<F: Application> System<F> {
-    /// The other end of the bond `h`: the g node of the other bond (+64). O(1).
+    /// The test of case 0 of `DCM2_subdiagram::d_node_row` (0xab1720) before `pp_on_l_row`: a d node that is not a
+    /// minimum (slot 976), not an offset (+296 bit 2), a DISTANCE (+236), with two point ends and one constraint
+    /// (`n_constraints`, +248). O(1).
+    #[must_use]
+    pub fn pp_on_l_candidate(&self, d: Id<DNode>) -> bool {
+        let node = &self.d_nodes[d];
+        if self.is_a_minimum(d) || node.flags & 4 != 0 || node.kind != ConstraintKind::DISTANCE || node.rows != 1 {
+            return false;
+        }
+        self.d_ends(d)
+            .iter()
+            .all(|&g| self.geometry(g).kind == GeometryKind::POINT)
+    }
+
+    /// `DCM2_subdiagram::pp_on_l_row(d, first, list)` (0x85e260) for the v record `j`: the fields of the new row, or
+    /// `None` if the row is a `DCM2_dimension_row`. O(b1 · b2) in the coincident bonds of the two points.
+    ///
+    /// 1. The line at +80 of the v record, outside the diagnostic mode (slot 56 `set_roots` of the base subdiagram is
+    ///    `diagnostic_mode`), gives the row with no other step.
+    /// 2. Else [`Self::find_common_coi_line`]. No line, or a line with no record (+296), gives `None`.
+    /// 3. The v record gets the line at +80. In the state 11 (`DCM2_temp_view_model_mode` with the mode 0 and the
+    ///    reference 1), [`Self::r_p_pl`] writes the root, and `set_root(root(1), g2 +138, 0)` writes it again.
+    ///    `is_last_chance` (slot 112) of the base subdiagram is false, thus the row gets the byte +104 = 0 and the
+    ///    root +108 = −1.
     ///
     /// # Panics
     ///
-    /// For a bond with no other bond.
-    fn other_end(&self, h: Id<Bond>) -> Id<GNode> {
-        let pair = self.bonds[h].pair.expect("a bond of a d node has the other bond (+64)");
-        self.bonds[pair].g_node
-    }
-
-    /// `DCM2_subdiagram::find_repeated_constraint(g1, g2, type)` (0xaac540) for the slice: `true` if a d node of the
-    /// type `kind` joins `g1` to a node of the identity class of `g2`. O(b) in the bonds of `g1`.
-    ///
-    /// The function calls the static `find_constraint_repeated(g1, g2, type, flag, false)` (0xaa40d0), then the same
-    /// function with `true` to clear the flags. The first call:
-    ///
-    /// 1. `DCM2_g_node::store_all_bonds(type, stack, null)` (0x5ecc80) collects the bonds of `g1`.
-    /// 2. From the top of the stack, a bond whose d node is not ignored, and that has an active bond or the bit 1 of
-    ///    +296, gives `true` if the identity class (+144) of the original (slot 496) of its other end is more than 0
-    ///    and is the class of the original of `g2`. In the slice, the original of a node is the node itself.
-    /// 3. Else the walk sets the flag of `g1` and follows the symmetric stars and the pattern stars of `g1` and `g2`.
-    ///
-    /// The flags have no effect after the two calls.
-    ///
-    /// # Panics
-    ///
-    /// If step 3 finds a bond of the types 40 to 42 at `g1` or `g2`: the stars are not in the slice (task N.3).
-    pub(crate) fn find_repeated_constraint_of_type(&self, g1: Id<GNode>, g2: Id<GNode>, kind: ConstraintKind) -> bool {
-        let mut stack = Vec::new();
-        self.store_all_bonds_of_kind(g1, kind, None, &mut stack);
-        let class = self.g_nodes[g2].identity_class;
-        for &h in stack.iter().rev() {
-            let d = self.bonds[h].d_node;
-            let pair = self.bonds[h].pair.expect("a bond of a d node has the other bond (+64)");
-            let passive = self.bonds[h].passive && self.bonds[pair].passive && self.d_nodes[d].flags & 2 == 0;
-            if self.d_ignore(d) || passive {
-                continue;
-            }
-            let other = self.g_nodes[self.bonds[pair].g_node].identity_class;
-            if other > 0 && other == class {
-                return true;
-            }
-        }
-        for g in [g1, g2] {
-            let star = nodes_of(&self.bonds, &self.bond_lists, self.g_nodes[g].bonds)
-                .into_iter()
-                .any(|h| STAR_TYPES.contains(&self.d_nodes[self.bonds[h].d_node].kind.0));
-            assert!(
-                !star,
-                "the stars of find_constraint_repeated (find_repeated_constraint, 0xaa40d0) are not in the slice"
-            );
-        }
-        false
-    }
-
-    /// `DCM2_subdiagram::collect_coincidents_onto(g, stack)` (0xaac620): the coincident bonds of the records that are
-    /// concentric with `g`. O(n·b) in the records and their bonds.
-    ///
-    /// The walk visits the fixed neighbours from the last to the first, then the members from the first to the last.
-    /// For each record node `x` with `DCM2_g_node::concentric(x, g)` (0x48d0f0), each bond of `x` from the head of its
-    /// list, with a d node of the type 6 (+236), goes onto the stack if `x` is a point, or if `x` is a circle (the
-    /// types 2 and 12) and the bond goes to the centre (`DCM2_h_node::to_circle_centre`, 0x61dce0).
-    ///
-    /// The original pushes each bond at the top of the stack, thus the caller reads the result from its end.
-    pub(crate) fn collect_coincidents_onto(&self, s: &Subdiagram, g: Id<GNode>) -> Vec<Id<Bond>> {
-        let mut stack = Vec::new();
-        for r in s.fixed.iter().rev().chain(&s.g) {
-            let x = r.node;
-            if !self.concentric(x, g) {
-                continue;
-            }
-            let kind = self.geometry(x).kind.0;
-            for h in nodes_of(&self.bonds, &self.bond_lists, self.g_nodes[x].bonds) {
-                if self.d_nodes[self.bonds[h].d_node].kind != ConstraintKind::COINCIDENT {
-                    continue;
-                }
-                if kind == 0 || (matches!(kind, 2 | 12) && self.to_circle_centre(h)) {
-                    stack.push(h);
-                }
-            }
-        }
-        stack
-    }
-
-    /// `DCM2_subdiagram::find_common_coi_line(g1, g2)` (0x85df90): a line of the subdiagram that is coincident to the
-    /// two points, or `None`. O(c1·(c2 + n + b)) in the coincident bonds c1 and c2 of the two points.
-    ///
-    /// 1. [`Self::collect_coincidents_onto`] gives the bonds of `g1` and of `g2`.
-    /// 2. For each bond of `g1` from the top, with a line `l` at its other end: `find_identical(l)` (0xaac9d0) gives
-    ///    `i`. Each bond of `g2` whose other end has the identity class (+144) of `i`, and the test
-    ///    [`Self::find_repeated_constraint_of_type`] of `g2` and `i` with the type 6, make `i` the result if the
-    ///    creation number of `i` (slot 22) is more than the creation number of the last result.
-    /// 3. If step 2 gives no line: the first bond of `g2` from the top with a line `l` at its other end, for which
-    ///    `find_identical(l)` gives `i` and the test of `g1` and `i` gives `true`, gives `i`.
-    ///
-    /// # Panics
-    ///
-    /// For the panics of `find_identical` and of [`Self::find_repeated_constraint_of_type`].
-    pub(crate) fn find_common_coi_line(&self, s: &Subdiagram, g1: Id<GNode>, g2: Id<GNode>) -> Option<Id<GNode>> {
-        let first = self.collect_coincidents_onto(s, g1);
-        let second = self.collect_coincidents_onto(s, g2);
-        let line = |h: Id<Bond>| {
-            let l = self.other_end(h);
-            (self.geometry(l).kind == GeometryKind::LINE).then_some(l)
+    /// For an r node record, and for the panics of [`Self::find_common_coi_line`].
+    pub fn pp_on_l_row(&mut self, s: &mut Subdiagram, j: usize) -> Option<PpOnL> {
+        let d = s.v[j].d_node("DCM2_subdiagram::pp_on_l_row (0x85e260)");
+        let [p1, p2] = self.d_ends(d);
+        let row = |line| PpOnL {
+            p1,
+            p2,
+            line,
+            last_chance: false,
+            root: -1,
         };
-        let creation = |g: Id<GNode>| self.geometry(g).creation_number;
-        let mut best: Option<Id<GNode>> = None;
-        let mut rank = -1;
+        if let Some(line) = s.v[j].common_line
+            && !s.diagnostic
+        {
+            return Some(row(line));
+        }
+        let line = self.find_common_coi_line(s, p1, p2)?;
+        s.record_of(line)?;
+        s.v[j].common_line = Some(line);
+        let old = self.globals.apply_state;
+        self.globals.apply_state = view_state(ViewModelMode(0), old, false, 0);
+        self.r_p_pl(d, p1, p2, line);
+        let root_writes = self.globals.root_writes;
+        let data = &mut self.d_nodes[d].data;
+        let root = data.root(1);
+        data.set_root(root, root_writes, 0);
+        self.globals.apply_state = old;
+        Some(row(line))
+    }
+
+    /// `DCM2_r_p_pl(g1, g2, line, data)` (0xb23bc0): the root of a distance along a line. O(1).
+    ///
+    /// With `v = p1 − p2` (slot 1352 with `true`) and the direction `d` of the line (slot 416 with `(true, true)`),
+    /// the root is 2 if `−L > v · d`, else 1 (L of the manager globals of `g1`). `set_root(root, g2 +138, 0)` writes
+    /// it into the two roots of the data.
+    pub fn r_p_pl(&mut self, d: Id<DNode>, p1: Id<GNode>, p2: Id<GNode>, line: Id<GNode>) {
+        let view = self.bond_globals().view;
+        let direction = self.bond_geometry(line).line_direction(&view, true, true);
+        let v = self.bond_geometry(p1).value(&view) - self.bond_geometry(p2).value(&view);
+        let x = v.dot(direction);
+        let root = if -self.globals.resolutions.linear > x { 2 } else { 1 };
+        let root_writes = self.globals.root_writes;
+        self.d_nodes[d].data.set_root(root, root_writes, 0);
+    }
+
+    /// `DCM2_subdiagram::find_common_coi_line(a1, a2)` (0x85df90): a line of the subdiagram that is coincident with
+    /// the two points. O(b1 · b2) in the coincident bonds of the two points.
+    ///
+    /// The bonds of each point come from [`Self::collect_coincidents_onto`], and each walk reads them from the top
+    /// (the last push first).
+    ///
+    /// 1. For each bond of `a1` to a line (the type 1) with an identical record node L (`find_identical`): each bond
+    ///    of `a2` whose other end has the identity class (+144 of `original`) of L, if more than 0, makes L a
+    ///    candidate. So does a coincident of `a2` with L ([`Self::find_repeated_coincident`]). The candidate with
+    ///    the largest creation number (slot 176) wins, and a tie keeps the first candidate.
+    /// 2. With no candidate: the first bond of `a2` to a line with an identical record node L and a coincident of
+    ///    `a1` with L gives L.
+    ///
+    /// # Panics
+    ///
+    /// For a copy geometry (`original`, slot 496), and for the panics of `find_identical` and
+    /// [`Self::find_repeated_coincident`].
+    #[must_use]
+    pub fn find_common_coi_line(&self, s: &Subdiagram, a1: Id<GNode>, a2: Id<GNode>) -> Option<Id<GNode>> {
+        let first = self.collect_coincidents_onto(s, a1);
+        let second = self.collect_coincidents_onto(s, a2);
+        let line_end = |h: Id<Bond>| {
+            let other = self.bond_far_end(h);
+            (self.geometry(other).kind == GeometryKind::LINE).then_some(other)
+        };
+        // v22 starts at −1, and `jle` keeps the first candidate of a tie.
+        let (mut largest, mut best) = (-1, None);
+        let mut consider = |identical: Id<GNode>| {
+            let number = self.g_creation_number(identical);
+            if number > largest {
+                largest = number;
+                best = Some(identical);
+            }
+        };
         for &h in first.iter().rev() {
-            let Some(identical) = line(h).and_then(|l| self.find_identical(s, l)) else {
+            let Some(identical) = line_end(h).and_then(|line| self.find_identical(s, line)) else {
                 continue;
             };
-            let class = self.g_nodes[identical].identity_class;
             for &h2 in second.iter().rev() {
-                let other = self.g_nodes[self.other_end(h2)].identity_class;
-                if other > 0 && other == class && creation(identical) > rank {
-                    rank = creation(identical);
-                    best = Some(identical);
+                let class = self.original_class(self.bond_far_end(h2));
+                if class > 0 && class == self.original_class(identical) {
+                    consider(identical);
                 }
             }
-            if self.find_repeated_constraint_of_type(g2, identical, ConstraintKind::COINCIDENT)
-                && creation(identical) > rank
-            {
-                rank = creation(identical);
-                best = Some(identical);
+            if self.find_repeated_coincident(a2, identical) {
+                consider(identical);
             }
         }
         if best.is_some() {
             return best;
         }
         second.iter().rev().find_map(|&h| {
-            let identical = line(h).and_then(|l| self.find_identical(s, l))?;
-            self.find_repeated_constraint_of_type(g1, identical, ConstraintKind::COINCIDENT)
-                .then_some(identical)
+            let identical = line_end(h).and_then(|line| self.find_identical(s, line))?;
+            self.find_repeated_coincident(a1, identical).then_some(identical)
         })
     }
 
-    /// The choice of `DCM2_subdiagram::pp_on_l_row(d, k, list)` (0x85e260): the line of a `DCM2_pp_on_l_row`, or
-    /// `None` for a `DCM2_dimension_row`. O(the cost of [`Self::find_common_coi_line`]).
+    /// `DCM2_subdiagram::find_repeated_constraint(a1, a2, COINCIDENT)` (0xaac540) with
+    /// `find_constraint_repeated` (0xaa40d0): `true` if a COINCIDENT bond of `a1` goes to a node with the identity
+    /// class (+144 of `original`) of `a2`, if more than 0. O(b) in the bonds of `a1`.
     ///
-    /// `d_node_row` (0xab1720) calls it for a distance between two points with one constraint (+248) and no internal
-    /// equal distance. The line is at +80 of the numeric v record of the d node (slot 824), which is null in a new
-    /// subdiagram. A line there gives the row at once if `diagnostic_mode` (+177) is clear. Else
-    /// [`Self::find_common_coi_line`] looks for a line of the two points, and only a line with a numeric record
-    /// (+296) gives the row. Then [`PpOnLChoice::search`] is `true`: the caller writes the line into the record and
-    /// sets the root ([`Self::pp_on_l_root`]).
+    /// The bonds come from `store_all_bonds(COINCIDENT)` ([`Self::store_all_bonds_of_kind`]). A bond whose d node
+    /// `ignore` accepts does not count, nor does a pair of passive bonds (+52) without the bit 1 of +296. The new flag
+    /// of the function stops a second walk of a node, and the second call of the original clears it.
     ///
     /// # Panics
     ///
-    /// For the panics of the search.
-    pub(crate) fn pp_on_l_choice(&self, s: &Subdiagram, d: Id<DNode>) -> Option<PpOnLChoice> {
-        let cached =
-            s.v.iter()
-                .find(|r| r.node == crate::system::nodes::VNode::D(d))
-                .and_then(|r| r.pp_line);
-        if let Some(line) = cached
-            && !s.diagnostic
-        {
-            return Some(PpOnLChoice { line, search: false });
-        }
-        let [g1, g2] = self.d_ends(d);
-        let line = self.find_common_coi_line(s, g1, g2)?;
-        s.record_of(line)?;
-        Some(PpOnLChoice { line, search: true })
-    }
-
-    /// The root step of `DCM2_subdiagram::pp_on_l_row` (0x85e260) after a search that found `line`. O(1).
-    ///
-    /// In `DCM2_temp_view_model_mode(g2, globals, 0, true)` (0xb848b0, the state 11):
-    ///
-    /// 1. Slot 112 of a `DCM2_subdiagram` is the base `is_last_chance`, thus the row gets the root −1 and the byte 0
-    ///    (+108 and +104). No step of the port reads them.
-    /// 2. `DCM2_r_p_pl(g1, g2, line, data)` (0xb23bc0): with `m = (p1 − p2) % d` (slot 169 of the points, slot 52 of
-    ///    the line), `set_root(1 + (−L > m), g2 +138, 0)`.
-    /// 3. `set_root(root(1), g2 +138, 1)`.
-    ///
-    /// # Panics
-    ///
-    /// For a value that the port cannot read.
-    pub(crate) fn pp_on_l_root(&mut self, s: &Subdiagram, d: Id<DNode>, line: Id<GNode>) {
-        let old = self.globals.apply_state;
-        self.globals.apply_state = view_state(ViewModelMode(0), old, false, 0);
-        let [g1, g2] = self.d_ends(d);
-        let m = self.pp_on_l_measure(s, [g1, g2, line]);
-        let writes = self.globals.root_writes;
-        let root = 1 + i32::from(-self.globals.resolutions.linear > m);
-        let data = &mut self.d_nodes[d].data;
-        data.set_root(root, writes, 0);
-        let second = data.root(1);
-        data.set_root(second, writes, 1);
-        self.globals.apply_state = old;
-    }
-
-    /// `(p1 − p2) % d` for the two points and the line of a row: the measure of `DCM2_r_p_pl` (0xb23bc0) and of
-    /// `dm_ppd_on_l_residual` (0x3e3c00). O(m) in the records, for the lookup.
-    fn pp_on_l_measure(&self, s: &Subdiagram, [g1, g2, line]: [Id<GNode>; 3]) -> f64 {
-        let [p1, p2] = [g1, g2].map(|g| match self.pp_on_l_value(s, g) {
-            GeometryValue::Point { position } => position,
-            _ => panic!("an end of DCM2_pp_on_l_row (0x6dab10) is a point"),
+    /// If `a1` or `a2` has a symmetry star bond (40) or a pattern star bond (42): the walk through the stars is not in
+    /// the slice.
+    #[must_use]
+    pub fn find_repeated_coincident(&self, a1: Id<GNode>, a2: Id<GNode>) -> bool {
+        let mut bonds = Vec::new();
+        self.store_all_bonds_of_kind(a1, ConstraintKind::COINCIDENT, None, &mut bonds);
+        let class = self.original_class(a2);
+        let found = bonds.iter().rev().any(|&h| {
+            let d = self.bonds[h].d_node;
+            let pair = self.bonds[h].pair.expect("a bond of a d node has the other bond (+64)");
+            let passive = self.bonds[h].passive && self.bonds[pair].passive && self.d_nodes[d].flags & 2 == 0;
+            let far = self.original_class(self.bonds[pair].g_node);
+            !self.d_ignore(d) && !passive && far > 0 && far == class
         });
-        let GeometryValue::Line { direction, .. } = self.pp_on_l_value(s, line) else {
-            panic!("the line of DCM2_pp_on_l_row (0x6dab10) is a line");
-        };
-        (p1 - p2).dot(direction)
+        if found {
+            return true;
+        }
+        for g in [a1, a2] {
+            for kind in STAR_TYPES {
+                let mut stars = Vec::new();
+                self.store_all_bonds_of_kind(g, kind, None, &mut stars);
+                assert!(
+                    stars.is_empty(),
+                    "the star bonds of find_constraint_repeated (0xaa40d0) are not in the slice"
+                );
+            }
+        }
+        false
     }
 
-    /// The values of a geometry of a pp row in the present view: slot 169 and slot 52 (`line_direction(true,
-    /// true)`). O(m) in the records.
-    fn pp_on_l_value(&self, s: &Subdiagram, g: Id<GNode>) -> GeometryValue {
-        let record =
-            s.g.iter()
-                .chain(&s.fixed)
-                .find(|r| r.node == g)
-                .expect("each geometry of DCM2_pp_on_l_row (0x6dab10) has a record");
-        self.numeric_geometry(record).value
-    }
-
-    /// `DCM2_pp_on_l_row::write_residual(r)` (slot 304, 0x71ae90). O(m) in the records.
-    ///
-    /// The target is the value of the dimension data (`DCM2_dimension_data::value`), because the d node is not an
-    /// internal equal distance and slot 656 (`directed`) is false. The measure is `dm_ppd_on_l_residual(g1, g2,
-    /// line, data, root(1))` (0x3e3c00): `(p1 − p2) % d`, negated for the root 2, and negated again for the bit 0 of
-    /// the data byte +122. The first row number of the row gets `measure − target`.
+    /// The identity class (+144) of `DCM2_g_node::original()` (slot 496): the node itself for a geometry that is not
+    /// a copy. O(1).
     ///
     /// # Panics
     ///
-    /// For a d node with an internal equal distance or a directed type (task B.4).
-    pub(crate) fn write_pp_on_l_residual(&self, s: &Subdiagram, row: &MatrixRow, line: Id<GNode>, r: &mut [f64]) {
-        let d = row.d_node("DCM2_pp_on_l_row::write_residual (0x71ae90)");
+    /// For a copy geometry: `original` of a copy is not in the slice.
+    fn original_class(&self, g: Id<GNode>) -> i32 {
         assert!(
-            !self.an_internal_equal_distance(d) && self.d_nodes[d].kind.0 != 43,
-            "DCM2_pp_on_l_row::write_residual (0x71ae90) of an equal or directed distance comes with task B.4"
+            self.geometry(g).original.is_none(),
+            "DCM2_g_node::original (slot 496) of a copy (find_common_coi_line, 0x85df90) is not in the slice"
         );
-        let data = &self.d_nodes[d].data;
-        let target = data.value();
-        let [g1, g2] = self.d_ends(d);
-        let measure = dm_ppd_on_l_residual(self.pp_on_l_measure(s, [g1, g2, line]), data);
-        let number = usize::try_from(row.numbers[0]).expect("a pp row with a residual has a row number");
-        r[number] = measure - target;
+        self.g_nodes[g].identity_class
     }
 
-    /// `DCM2_pp_on_l_row::write_derivative(J, limits)` (slot 280, 0x70b710). O(k) in the freedoms of the three ends.
+    /// `DCM2_g_node::creation_number()` (slot 176, 0x5e5290): the creation number (+36) of the geometry. O(1).
     ///
-    /// `dm_ppd_on_l_derivatives(ng1, ng2, ngl, data)` ([`ppd_on_l_derivatives`]) gives the derivatives. Then
-    /// `write_derivative_terms` adds them for the point 1, the point 2, and the line, in this sequence, at the first
-    /// row number. No end is in a numerical set. `write_variable_derivative` and
-    /// `write_equal_dist_and_angle_derivative` do nothing for a d node with no variable and no internal equal
-    /// dimension.
-    pub(crate) fn write_pp_on_l_derivative(
+    /// # Panics
+    ///
+    /// For a node with a bit of 0xA703800 (slot 2480) and for a copy geometry (slot 160).
+    fn g_creation_number(&self, g: Id<GNode>) -> i32 {
+        let geometry = self.geometry(g);
+        assert!(
+            geometry.type_bit & NOT_GEOMETRY_BITS == 0 && geometry.original.is_none(),
+            "DCM2_g_node::creation_number (0x5e5290) of a node that is not a plain geometry is not in the slice"
+        );
+        geometry.creation_number
+    }
+
+    /// The other end of the bond `h`: the g node of the other bond (+64). O(1).
+    fn bond_far_end(&self, h: Id<Bond>) -> Id<GNode> {
+        let pair = self.bonds[h].pair.expect("a bond of a d node has the other bond (+64)");
+        self.bonds[pair].g_node
+    }
+
+    /// `DCM2_pp_on_l_row::write_residual(r)` (slot 38, 0x71ae90): `r[row] = m − v`. O(1).
+    ///
+    /// m is [`dm_ppd_on_l_residual`] of the two points and the line in the present state, with `root(1)` of the data
+    /// (slot 320). v is the value of the data (slot 1360), because slot 656 (`defining`) of the d node is false.
+    ///
+    /// # Panics
+    ///
+    /// For an internal equal distance (+288, task B.4).
+    pub fn pp_on_l_write_residual(&self, row: &super::process::MatrixRow, pp: &PpOnL, r: &mut [f64]) {
+        let d = row.d_node("DCM2_pp_on_l_row::write_residual (0x71ae90)");
+        let node = &self.d_nodes[d];
+        assert!(
+            !matches!(node.equal, Some(EqualLink::Handler { .. })),
+            "DCM2_pp_on_l_row::write_residual (0x71ae90) of an internal equal distance comes with task B.4"
+        );
+        let target = node.data.value();
+        let view = self.bond_globals().view;
+        let direction = self.bond_geometry(pp.line).line_direction(&view, true, true);
+        let [v1, v2] = [pp.p1, pp.p2].map(|g| self.bond_geometry(g).value(&view));
+        let negate = node.data.flags & crate::model::dimension::flags::NEGATE_POINT_DISTANCE != 0;
+        let m = dm_ppd_on_l_residual(v1, v2, direction, node.data.root(1), negate);
+        let number = usize::try_from(row.numbers[0]).expect("the row has an active row number");
+        r[number] = m - target;
+    }
+
+    /// `DCM2_pp_on_l_row::write_derivative(J, limits)` (slot 35, 0x70b710). O(k) in the freedoms of the three
+    /// geometries.
+    ///
+    /// [`dm_ppd_on_l_derivatives`] of the numeric geometries of the two points and the line, then
+    /// `write_derivative_terms` (0x708cb0) for the first point, the second point, and the line, in this order, at
+    /// the first row number. The d node has no variable g node (`write_variable_derivative` does nothing).
+    ///
+    /// # Panics
+    ///
+    /// For a geometry in a numerical set (`convert_to_set_derivatives`), and for an internal equal distance
+    /// (`write_equal_dist_and_angle_derivative`, task B.4).
+    pub fn pp_on_l_write_derivative(
         &self,
         s: &Subdiagram,
-        row: &MatrixRow,
-        line: Id<GNode>,
-        j: &mut Matrix,
+        row: &super::process::MatrixRow,
+        pp: &PpOnL,
+        j: &mut dcm_matrix::Matrix,
         limits: &mut [f64],
     ) {
         let d = row.d_node("DCM2_pp_on_l_row::write_derivative (0x70b710)");
-        let [g1, g2] = self.d_ends(d);
-        let records = [g1, g2, line].map(|g| {
-            s.g.iter()
-                .chain(&s.fixed)
-                .find(|r| r.node == g)
-                .expect("each geometry of DCM2_pp_on_l_row (0x6dab10) has a record")
+        let node = &self.d_nodes[d];
+        assert!(
+            !matches!(node.equal, Some(EqualLink::Handler { .. })),
+            "write_equal_dist_and_angle_derivative (0x7099b0) of DCM2_pp_on_l_row (0x70b710) comes with task B.4"
+        );
+        let records = [pp.p1, pp.p2, pp.line].map(|g| {
+            let record = Self::numeric_record(s, g).expect("each geometry of the row has a record");
+            assert!(
+                !(7..=10).contains(&self.geometry(record.node).kind.0),
+                "convert_to_set_derivatives of DCM2_pp_on_l_row::write_derivative (0x70b710) is not in the slice"
+            );
+            record
         });
         let ng = records.map(|r| self.numeric_geometry(r));
-        let r = &self.globals.resolutions;
-        let derivatives = ppd_on_l_derivatives(&ng, &self.d_nodes[d].data, r.linear, r.angular);
-        let number = usize::try_from(row.numbers[0]).expect("a pp row with a derivative has a row number");
-        for (record, derivative) in records.into_iter().zip(&derivatives) {
+        let position = |g: &NumericGeometry| match g.value {
+            crate::model::geometry::GeometryValue::Point { position } => position,
+            _ => panic!("the end of a DCM2_pp_on_l_row (0x70b710) is a point"),
+        };
+        let direction = match ng[2].value {
+            crate::model::geometry::GeometryValue::Line { direction, .. } => direction,
+            _ => panic!("the line of a DCM2_pp_on_l_row (0x70b710) is a line"),
+        };
+        let res = &self.globals.resolutions;
+        let negate = node.data.flags & crate::model::dimension::flags::NEGATE_POINT_DISTANCE != 0;
+        let derivatives = dm_ppd_on_l_derivatives(
+            [&ng[0], &ng[1], &ng[2]],
+            [position(&ng[0]), position(&ng[1]), direction],
+            node.data.root(1),
+            negate,
+            res.linear,
+            res.angular,
+        );
+        let number = usize::try_from(row.numbers[0]).expect("the row has an active row number");
+        for (record, derivative) in records.iter().zip(&derivatives) {
             self.write_derivative_terms(record, number, derivative, j, limits);
         }
     }
-}
 
-/// The bit 0 of the byte +122 of the dimension data: the bit 16 of the flag word (+120).
-const DATA_BYTE_122_BIT_0: u32 = 1 << 16;
-
-/// The result of [`System::pp_on_l_choice`]: the line of a `DCM2_pp_on_l_row`.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub struct PpOnLChoice {
-    /// The line of the row (the row +88)
-    pub line: Id<GNode>,
-    /// `true` if the search of `pp_on_l_row` found the line. Then the caller writes it into the numeric v record
-    /// (+80) and sets the root.
-    pub search: bool,
-}
-
-/// The sign step of `DCM2_derivatives::dm_ppd_on_l_residual(g1, g2, line, data, root)` (0x3e3c00) for the measure
-/// `m = (p1 − p2) % d`: `m` changes its sign for the root 2 (`root(1)` of the data) and again for the bit 0 of the
-/// data byte +122. O(1).
-#[must_use]
-pub fn dm_ppd_on_l_residual(m: f64, data: &DimensionData) -> f64 {
-    let mut measure = m;
-    if data.root(1) == 2 {
-        measure = -measure;
+    /// `DCM2_pp_on_l_row::set_overdefined()` (slot 51, 0x6d3ea0).
+    ///
+    /// # Panics
+    ///
+    /// Always: the function also marks the coincidents of the two points with the line (`collect_coincidents_onto`),
+    /// and no scenario of the oracle reaches it.
+    pub fn pp_on_l_set_overdefined(&mut self, pp: &PpOnL) {
+        let _ = pp;
+        panic!("DCM2_pp_on_l_row::set_overdefined (0x6d3ea0) is not in the slice: task N.3")
     }
-    if data.flags & DATA_BYTE_122_BIT_0 != 0 {
-        measure = -measure;
-    }
-    measure
-}
-
-/// `DCM2_derivatives::dm_ppd_on_l_derivatives(ng1, ng2, ngl, data)` (0x3e3770): the derivatives of the measure
-/// `(p1 − p2) % d` of a pp row. O(1).
-///
-/// `zero_derivatives(L, A)` clears the three geometries. With `(s1, s2) = (1, −1)` for the root 1 of the data and
-/// `(−1, 1)` for the other roots, interchanged if the bit 0 of the data byte +122 is set, and `d` the direction of
-/// the line (slot 52):
-///
-/// - The point 1 gets `(d.x · s1, s1 · d.y)`.
-/// - The point 2 gets `(d.x · s2, s2 · d.y)`.
-/// - The line gets 0 for its offset and `((p1 − p2) · s2) % (d.y, −d.x) / L_g` for its rotation.
-///
-/// The positions are slot 169 of the two points.
-///
-/// # Panics
-///
-/// If the geometries are not two points and a line.
-#[must_use]
-pub fn ppd_on_l_derivatives(
-    [g1, g2, gl]: &[NumericGeometry; 3],
-    data: &DimensionData,
-    linear: f64,
-    angular: f64,
-) -> [GeometryDerivatives; 3] {
-    let mut out = [g1, g2, gl].map(|g| zero_derivatives(g, linear, angular));
-    let (mut s1, mut s2) = if data.root(1) == 1 { (1, -1) } else { (-1, 1) };
-    if data.flags & DATA_BYTE_122_BIT_0 != 0 {
-        core::mem::swap(&mut s1, &mut s2);
-    }
-    let point = |g: &NumericGeometry| match g.value {
-        GeometryValue::Point { position } => position,
-        _ => panic!("an end of DCM2_pp_on_l_row (0x6dab10) is a point"),
-    };
-    let GeometryValue::Line { direction: d, .. } = gl.value else {
-        panic!("the line of DCM2_pp_on_l_row (0x6dab10) is a line");
-    };
-    let (s1, s2) = (f64::from(s1), f64::from(s2));
-    out[0].values[0] = d.x * s1;
-    out[0].values[1] = s1 * d.y;
-    out[1].values[0] = d.x * s2;
-    out[1].values[1] = s2 * d.y;
-    let w = point(g1) - point(g2);
-    out[2].values[0] = 0.0;
-    out[2].values[1] = (w * s2).dot(Vec2::new(d.y, -d.x)) / gl.angle_scale;
-    out
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::system::nodes::VNode;
-    use crate::system::test_app::{Shape, TestApp};
-    use dcm_types::AppPtr;
-    use dcm_types::enums::DType;
+    use crate::numeric::subdiagram::tests::free_angle_lines;
+    use crate::system::test_app::TestApp;
 
-    /// The resolutions L and A of the first drag of `c8_polygon` (manager globals +88 and +96, measured with `gdb`).
-    const L: u64 = 0x3e45_798e_e230_8c3a;
-    const A: u64 = 0x3da5_fd7f_e179_6496;
+    /// A vector from the bits of its two values.
+    fn bits(x: u64, y: u64) -> Vec2 {
+        Vec2::new(f64::from_bits(x), f64::from_bits(y))
+    }
 
-    /// The point 1 and the point 2 of the row of the distance 10 in the first Newton step of the first drag of
-    /// `c8_polygon`, and the direction and the angle scale of the line 5.
-    fn c8_polygon_row() -> [NumericGeometry; 3] {
-        let ng = |value| NumericGeometry {
-            value,
+    /// The inputs of the port and the residuals of the original (measured with `gdb`) at the start of the first
+    /// `solve_constraints` of the step 85 of `c8_rectangle`: the distance 10 (points 1 and 2 on the line 5) and the
+    /// distance 11 (points 2 and 3 on the line 6), each with the root 2 and its jiggled value.
+    #[test]
+    fn the_residuals_of_the_two_distances_give_the_measured_bits() {
+        let p2 = bits(0x4014_0a3d_70a3_d70a, 0x3f93_6ac1_2980_81f1);
+        let p3 = bits(0x4013_e964_de7b_f6c6, 0x3fff_ca48_bc06_80f9);
+        let line_5 = bits(0x3fef_ffd9_b247_1926, 0x3f78_c17f_4d07_c630);
+        let line_6 = bits(0xbf78_c17f_4d07_c630, 0x3fef_ffd9_b247_1926);
+        let distance_10 =
+            dm_ppd_on_l_residual(Vec2::ZERO, p2, line_5, 2, false) - f64::from_bits(0x4014_0523_fbe3_367d);
+        let distance_11 = dm_ppd_on_l_residual(p2, p3, line_6, 2, false) - f64::from_bits(0x4000_0a52_7ee9_02eb);
+        assert_eq!(distance_10.to_bits(), 0x3f74_7e0b_7cc2_7800);
+        assert_eq!(distance_11.to_bits(), 0xbfa2_ec35_d259_7d60);
+        // The root 1 and the flag +122 each change the sign.
+        let along = dm_ppd_on_l_residual(Vec2::ZERO, p2, line_5, 1, false);
+        assert_eq!(along, -dm_ppd_on_l_residual(Vec2::ZERO, p2, line_5, 2, false));
+        assert_eq!(along, dm_ppd_on_l_residual(Vec2::ZERO, p2, line_5, 2, true));
+    }
+
+    /// The root 2 gives the signs (−1, 1). The two points get ∓d, and the line gets 0 for its offset and the
+    /// rotation term `((s2·(p1 − p2)) · (d.y, −d.x)) / L_g`. The flag +122 swaps the signs.
+    #[test]
+    fn the_derivatives_give_the_two_points_the_direction_and_the_line_its_rotation() {
+        let point = |x: f64, y: f64| NumericGeometry {
+            value: crate::model::geometry::GeometryValue::Point {
+                position: Vec2::new(x, y),
+            },
             fixed_radius: false,
             reference: Vec2::ZERO,
-            angle_scale: f64::from_bits(0x3fee_8ec8_a4ae_acc4),
+            angle_scale: 1.0,
             reversed: false,
         };
-        let v = |x: u64, y: u64| Vec2::new(f64::from_bits(x), f64::from_bits(y));
-        [
-            ng(GeometryValue::Point { position: Vec2::ZERO }),
-            ng(GeometryValue::Point {
-                position: v(0x4018_0c49_ba5e_353f, 0x3f97_4ce7_cb67_0254),
-            }),
-            ng(GeometryValue::Line {
+        let line = NumericGeometry {
+            value: crate::model::geometry::GeometryValue::Line {
                 point: Vec2::ZERO,
-                direction: v(0x3fef_ffd9_b247_1926, 0x3f78_c17f_4d07_c55c),
-            }),
-        ]
-    }
-
-    fn data(root: i32) -> DimensionData {
-        let mut data = DimensionData::new(ConstraintKind::DISTANCE, true, 6.0, 0, None, None);
-        data.roots = [root, root];
-        data
-    }
-
-    /// The derivatives of the row 2 (the distance 10 on the line 5) of `c8_polygon`, measured with `gdb` at
-    /// `write_derivative_terms` (0x708cb0) in the first drag: the root 2 and the flag word 0x30000007.
-    #[test]
-    fn the_derivatives_of_the_pp_row_of_c8_polygon() {
-        let [d1, d2, dl] = ppd_on_l_derivatives(&c8_polygon_row(), &data(2), f64::from_bits(L), f64::from_bits(A));
-        let bits = |v: &[f64]| v.iter().map(|x| x.to_bits()).collect::<Vec<_>>();
-        assert_eq!(bits(&d1.values[..3]), [0xbfef_ffd9_b247_1926, 0xbf78_c17f_4d07_c55c, 0]);
-        assert_eq!(bits(&d2.values[..3]), [0x3fef_ffd9_b247_1926, 0x3f78_c17f_4d07_c55c, 0]);
-        assert_eq!(bits(&dl.values[..3]), [0, 0xbf8d_2103_9282_2984, 0]);
-        assert_eq!(
-            bits(&dl.step_limits[..2]),
-            [0x408f_3fff_ffff_ffff, 0x3fd8_0000_0000_0000]
-        );
-        // The root 1 and the bit 0 of the byte +122 interchange the two signs.
-        let mut swapped = data(1);
-        swapped.flags |= DATA_BYTE_122_BIT_0;
-        let [e1, ..] = ppd_on_l_derivatives(&c8_polygon_row(), &swapped, 1e-8, 1e-11);
-        assert_eq!(e1.values[0].to_bits(), d1.values[0].to_bits());
-    }
-
-    /// The residual of the same row, measured with `gdb` at the store of `DCM2_pp_on_l_row::write_residual`
-    /// (0x71af4d): the root 2 and the target `DCM2_dimension_data::value` with the bits 0x401806317f589b5a. The two
-    /// points and the line are the inputs of the row in the port, which gives the same residual bits.
-    #[test]
-    fn the_residual_of_the_pp_row_of_c8_polygon() {
-        let [p1, p2, line] = c8_polygon_row().map(|g| g.value);
-        let (GeometryValue::Point { position: a }, GeometryValue::Point { position: b }) = (p1, p2) else {
-            panic!("two points");
+                direction: Vec2::new(0.6, 0.8),
+            },
+            angle_scale: 2.0,
+            ..point(0.0, 0.0)
         };
-        let GeometryValue::Line { direction, .. } = line else {
-            panic!("a line");
-        };
-        let m = (a - b).dot(direction);
-        assert_eq!(
-            (dm_ppd_on_l_residual(m, &data(2)) - f64::from_bits(0x4018_0631_7f58_9b5a)).to_bits(),
-            0x3f78_7dfc_a91b_1800
-        );
-        let mut flipped = data(2);
-        flipped.flags |= DATA_BYTE_122_BIT_0;
-        assert_eq!(dm_ppd_on_l_residual(m, &flipped).to_bits(), m.to_bits());
+        let (p1, p2, d) = (Vec2::new(1.0, 2.0), Vec2::new(4.0, 6.0), Vec2::new(0.6, 0.8));
+        let g = [&point(1.0, 2.0), &point(4.0, 6.0), &line];
+        let [a, b, l] = dm_ppd_on_l_derivatives(g, [p1, p2, d], 2, false, 1.0e-8, 1.0e-11);
+        assert_eq!((a.values[0], a.values[1]), (-0.6, -0.8));
+        assert_eq!((b.values[0], b.values[1]), (0.6, 0.8));
+        // (p1 − p2) = (−3, −4), the normal (0.8, −0.6): (−3·0.8 + 4·0.6) / 2 = 0.
+        assert_eq!(l.values[0], 0.0);
+        assert_eq!(l.values[1], ((-3.0 * 0.8) + (4.0 * 0.6)) / 2.0);
+        assert_eq!(l.step_limits[1], core::f64::consts::FRAC_PI_8 * 2.0);
+        let [swapped, ..] = dm_ppd_on_l_derivatives(g, [p1, p2, d], 2, true, 1.0e-8, 1.0e-11);
+        assert_eq!((swapped.values[0], swapped.values[1]), (0.6, 0.8));
     }
 
-    /// The model of two points 1 and 2 on the line 3, with the distance 10 between the two points and a free point 4
-    /// with the distance 11 to the point 1, after the preparation with the backdoor `all_numerical`. The points 1
-    /// and 4 are fixed.
-    fn two_points_on_a_line() -> (System<TestApp>, [Id<GNode>; 4], Vec<Id<DNode>>) {
-        let mut app = TestApp::default();
-        app.shapes.extend([
-            (1, Shape::Point([0.0, 0.0])),
-            (2, Shape::Point([3.0, 0.1])),
-            (3, Shape::Line([0.0, 0.0], [1.0, 0.0])),
-            (4, Shape::Point([1.0, 2.0])),
-        ]);
-        let dims = [
-            (10, DType::Distance, 4.0, 1, 2),
-            (11, DType::Distance, 3.0, 4, 1),
-            (12, DType::Coincident, 0.0, 1, 3),
-            (13, DType::Coincident, 0.0, 2, 3),
-        ];
-        app.dimensions.extend(dims.iter().map(|&(a, t, v, _, _)| (a, (t, v))));
-        let mut s = System::new(app, 1.0e-8, 1000.0);
-        let g: Vec<Id<GNode>> = (1..=4)
-            .map(|a| s.add_g(AppPtr::from_addr(a)).expect("a geometry"))
-            .collect();
-        let d = dims
-            .iter()
-            .map(|&(a, _, _, g1, g2)| {
-                s.add_d(AppPtr::from_addr(a), g[g1 - 1], g[g2 - 1])
-                    .expect("a dimension")
-            })
-            .collect();
-        s.fix(g[0]);
-        s.fix(g[3]);
-        let main = s.main;
-        assert!(s.evaluate_prepare(main, 1, &[]));
-        s.globals.all_numerical = true;
-        (s, [g[0], g[1], g[2], g[3]], d)
-    }
+    /// The system, the subdiagram of the line 2, the nodes l1, l2, p3, and p4, and the d nodes.
+    type Model = (System<TestApp>, Subdiagram, [Id<GNode>; 4], Vec<Id<DNode>>);
 
-    #[test]
-    fn the_search_finds_the_common_line_of_two_points() {
-        let (mut s, [p1, p2, l3, p4], d) = two_points_on_a_line();
-        let mut sub = Subdiagram::new(p2, false);
+    /// The model of `free_angle_lines` after `init_numerics`: the distance 14 joins the two points 4 and 3, and the
+    /// coincident 11 joins the point 3 to the line 2.
+    fn model() -> Model {
+        let (s, g, d) = free_angle_lines();
+        let mut sub = Subdiagram::new(g[1], false);
         s.collect_members(&mut sub);
-        // The concentric classes (+152) and the identity class (+144) of the line come from passes that the fixture
-        // does not do.
-        for (g, class) in [(p1, 7), (p2, 8), (p4, 9)] {
-            s.g_nodes[g].classes[1] = class;
-        }
-        s.g_nodes[l3].identity_class = 5;
-        assert!(sub.record_of(l3).is_some(), "the line 3 has a record");
-        let first = s.collect_coincidents_onto(&sub, p1);
-        let ends: Vec<Id<DNode>> = first.iter().map(|&h| s.bonds[h].d_node).collect();
-        assert_eq!(ends, [d[2]], "the coincident 12 of the point 1");
-        assert!(
-            s.collect_coincidents_onto(&sub, p4).is_empty(),
-            "the point 4 has no coincident"
+        s.estimate_size(&mut sub);
+        s.init_numerics(&mut sub);
+        (s, sub, g, d)
+    }
+
+    /// `DCM2_r_p_pl` gives the root 2 if `(p1 − p2) · d` is less than −L, else 1, and writes the two roots.
+    #[test]
+    fn r_p_pl_writes_the_root_of_the_side_along_the_line() {
+        let (mut s, _, [_, l2, p3, p4], d) = model();
+        // (p4 − p3) · d = (−1, −1) · (0.8, 0.6) = −1.4.
+        s.r_p_pl(d[3], p4, p3, l2);
+        assert_eq!(s.d_nodes[d[3]].data.roots, [2, 2]);
+        s.r_p_pl(d[3], p3, p4, l2);
+        assert_eq!(s.d_nodes[d[3]].data.roots, [1, 1]);
+    }
+
+    /// The distance 14 of two points is a candidate, and the distance 12 of a point and a line is not. The two points
+    /// have no common line, thus `pp_on_l_row` gives a dimension row and does not change the root or the v record.
+    /// With the identity classes, the coincident 11 of the point 3 goes to the class of the line 2.
+    #[test]
+    fn two_points_with_no_common_line_keep_the_dimension_row() {
+        let (mut s, mut sub, [_, l2, p3, p4], d) = model();
+        assert!(s.pp_on_l_candidate(d[3]));
+        assert!(!s.pp_on_l_candidate(d[2]));
+        assert!(!s.pp_on_l_candidate(d[1]));
+        let j = sub
+            .v
+            .iter()
+            .position(|v| v.node == crate::system::nodes::VNode::D(d[3]))
+            .expect("the distance 14 has a v record");
+        let roots = s.d_nodes[d[3]].data.roots;
+        assert_eq!(s.find_common_coi_line(&sub, p4, p3), None);
+        assert_eq!(s.pp_on_l_row(&mut sub, j), None);
+        assert_eq!((s.d_nodes[d[3]].data.roots, sub.v[j].common_line), (roots, None));
+        assert!(!s.find_repeated_coincident(p4, l2));
+        s.g_nodes[l2].identity_class = 7;
+        assert!(s.find_repeated_coincident(p3, l2));
+        assert!(!s.find_repeated_coincident(p4, l2));
+    }
+
+    /// The distance 14 of the points 4 and 3 with the line 2 at +80 of its v record, after `process_for_resolve`:
+    /// `pp_on_l_row` gives the row with no root step. On its row, the residual is the distance along the line 2
+    /// minus 3.0, and the point 3 gets the direction of the line in J (the root 2 gives the signs (−1, 1)). The
+    /// coincident 11 is a coincident onto the point 3.
+    #[test]
+    fn a_row_with_a_common_line_writes_the_residual_and_the_derivatives_along_the_line() {
+        let (mut s, [_, l2, p3, p4], d) = free_angle_lines();
+        let mut sub = Subdiagram::new(l2, false);
+        sub.params_374 = true;
+        s.collect_members(&mut sub);
+        s.estimate_size(&mut sub);
+        assert!(s.process_for_resolve(&mut sub, false));
+        let j = sub
+            .v
+            .iter()
+            .position(|v| v.node == crate::system::nodes::VNode::D(d[3]))
+            .expect("the distance 14 has a v record");
+        s.r_p_pl(d[3], p4, p3, l2);
+        sub.v[j].common_line = Some(l2);
+        let pp = s.pp_on_l_row(&mut sub, j).expect("the line at +80 gives the row");
+        assert_eq!(
+            (pp.p1, pp.p2, pp.line, pp.last_chance, pp.root),
+            (p4, p3, l2, false, -1)
         );
-        assert!(s.find_repeated_constraint_of_type(p2, l3, ConstraintKind::COINCIDENT));
-        assert!(!s.find_repeated_constraint_of_type(p4, l3, ConstraintKind::COINCIDENT));
-        assert_eq!(s.find_common_coi_line(&sub, p1, p2), Some(l3));
-        assert_eq!(s.find_common_coi_line(&sub, p1, p4), None, "no line of the point 4");
-        assert_eq!(s.pp_on_l_choice(&sub, d[1]), None, "the distance 11 is not on a line");
-        let choice = s.pp_on_l_choice(&sub, d[0]).expect("the distance 10 is on the line 3");
-        assert_eq!((choice.line, choice.search), (l3, true));
-        // The cached line of the v record gives the row without a search.
-        for r in sub.v.iter_mut().filter(|r| r.node == VNode::D(d[0])) {
-            r.pp_line = Some(l3);
-        }
-        assert_eq!(s.pp_on_l_choice(&sub, d[0]).map(|c| c.search), Some(false));
-        // m = (p1 − p2) % d = −3 is less than −L, thus the root 2.
-        s.pp_on_l_root(&sub, d[0], l3);
-        assert_eq!(s.d_nodes[d[0]].data.roots, [2, 2]);
+        assert_eq!(s.d_nodes[d[3]].data.roots, [2, 2]);
+        let k = sub
+            .rows
+            .iter()
+            .position(|row| row.v == j)
+            .expect("the distance 14 has a row");
+        sub.rows[k].pp_on_l = Some(pp);
+        let number = usize::try_from(sub.rows[k].numbers[0]).expect("an active row");
+        let side = usize::try_from(sub.side).expect("the side is not negative");
+        let mut r = vec![0.0; side];
+        let _ = s.residuals(&sub, &mut r);
+        // (p4 − p3) · d = (−1, −1) · (0.8, 0.6) = −1.4, and the root 2 changes the sign.
+        assert!((r[number] - (1.4 - 3.0)).abs() < 1.0e-12, "{}", r[number]);
+        let mut jacobian = dcm_matrix::Matrix::zeros(side, side);
+        let mut limits = vec![0.0; usize::try_from(sub.n).expect("n is not negative")];
+        s.subdiagram_derivatives(&sub, &mut jacobian, &mut limits);
+        let record = sub.g.iter().find(|x| x.node == p3).expect("the point 3 is a member");
+        let entry = |c: usize| {
+            let column = usize::try_from(record.columns[c]).expect("a free component");
+            jacobian.get(number, column).expect("in J")
+        };
+        assert!((entry(0) - 0.8).abs() < 1.0e-12 && (entry(1) - 0.6).abs() < 1.0e-12);
+        s.g_nodes[p3].classes[1] = 9;
+        let onto = s.collect_coincidents_onto(&sub, p3);
+        assert!(
+            onto.iter()
+                .any(|&h| s.bonds[h].d_node == d[1] && s.bonds[h].g_node == p3)
+        );
+        assert!(
+            onto.iter()
+                .all(|&h| s.d_nodes[s.bonds[h].d_node].kind == ConstraintKind::COINCIDENT)
+        );
+    }
+
+    /// `set_overdefined` of the row is not in the slice.
+    #[test]
+    #[should_panic(expected = "DCM2_pp_on_l_row::set_overdefined (0x6d3ea0)")]
+    fn set_overdefined_of_the_row_panics() {
+        let (mut s, _, [_, l2, p3, p4], _) = model();
+        let pp = PpOnL {
+            p1: p4,
+            p2: p3,
+            line: l2,
+            last_chance: false,
+            root: -1,
+        };
+        s.pp_on_l_set_overdefined(&pp);
     }
 }

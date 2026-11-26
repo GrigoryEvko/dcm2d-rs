@@ -19,6 +19,7 @@ pub mod bond;
 pub mod circle_centre;
 pub mod dispatch;
 pub mod driver;
+pub mod ellipse;
 pub mod geometry;
 pub mod midstar;
 pub mod minimum;

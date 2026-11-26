@@ -49,6 +49,9 @@ pub struct BondGlobals {
     pub view: ViewContext,
     /// The byte "correct s indices required" at g2 globals +8: the s index functions read it
     pub correct_s_indices: bool,
+    /// The option 10120 (`DCM_OPVAL_MINIMIZE_HELP_PARAMETER_CHANGE`): `ellipse_projected_point` (0x4451b0) gives it
+    /// to `DCM2_newtraph_1D::run_solver`
+    pub minimize_help_parameter_change: bool,
 }
 
 /// The data of one bond: `DCM2_bond_data`. Each field gives its offset.
@@ -601,19 +604,22 @@ impl BondData {
 
     /// The dimension point of the geometry that moves: `DCM2_bond_data::dimension_point` (0x2bdc60).
     ///
-    /// A bond with no dimension data gives [`Self::gm_value`].
+    /// A bond with no dimension data gives [`Self::gm_value`]. A bond with dimension data asks its dimension end (+24,
+    /// the end [`Self::order`]): `DCM2_dim_end::dm_dimension_point(g)` (0x3906a0) makes a stack help point of the
+    /// geometry that moves, writes it with `dm_help_point` (0x38c340), and gives `vector(true)`. An end with no help
+    /// object gives `value(true)` of the geometry, plus the zero slot vector of the state
+    /// ([`super::ellipse::plain_end_help_point`]).
     ///
     /// # Panics
     ///
-    /// For a bond with dimension data. The original asks the dimension end (`DCM2_dim_end::dm_dimension_point`),
-    /// and the help points of the dimension ends come with task G.7.
+    /// For an end with a help point (the help points of the dimension ends come with task G.7).
     #[must_use]
     pub fn dimension_point(&self) -> Vec2 {
-        assert!(
-            self.dimension.is_none(),
-            "the dimension point of a dimension end (DCM2_dim_end::dm_dimension_point) comes with task G.7"
-        );
-        self.gm_value()
+        match &self.dimension {
+            None => self.gm_value(),
+            Some(d) => super::ellipse::plain_end_help_point(d, self.order, self.moving(), self.view())
+                .vector(self.view().state, true),
+        }
     }
 
     /// The dimension point of the partner: `DCM2_bond_data::dimension_point_f` (0x2bdcd0). As
@@ -754,6 +760,7 @@ pub(crate) mod tests {
                 renorm: false,
             },
             correct_s_indices: false,
+            minimize_help_parameter_change: false,
         }
     }
 

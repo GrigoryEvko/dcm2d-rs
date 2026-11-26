@@ -195,7 +195,7 @@ impl GeometrySolver {
             3 | 84 if circle_centre => 0,
             3 => {
                 self.clear_flag();
-                not_ported("DCM2_r_p_pa", 0x78_92f0, "G.7")
+                super::ellipse::r_p_pa(&mut self.bonds[0])
             }
             84 => {
                 self.clear_flag();
@@ -782,8 +782,9 @@ mod tests {
     #[test]
     #[should_panic(expected = "task G.7")]
     fn a_curve_root_panics_with_its_task() {
+        // A line with an ellipse partner: the index 31 (`DCM2_r_l_pa`).
         let ellipse = BondGeometry::new(GeometryKind::ELLIPSE, point(0.0, 0.0).value);
-        let mut s = solver(point(0.0, 0.0), ellipse, ConstraintKind::DISTANCE, 1.0);
+        let mut s = solver(line((0.0, 0.0), (1.0, 0.0)), ellipse, ConstraintKind::DISTANCE, 1.0);
         s.flag = Some(true);
         s.root_from_one();
     }

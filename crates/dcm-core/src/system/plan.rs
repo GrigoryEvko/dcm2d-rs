@@ -292,12 +292,13 @@ impl<F: Application> System<F> {
     /// - `prepare_drag`, `apply_drag`, and the drag analyser: only with a drag command (refer to
     ///   [`Self::prepare_for_resolve_with`]).
     /// - Slot 3 of +3280: the pointer is null.
-    /// - [`Self::pre_process_constraints`] (0x644050): ported, with the gates of its calls in its doc.
-    ///   `replace_2d_patterns`: not read.
+    /// - [`Self::pre_process_constraints`] (0x644050): ported, with the gates of its calls in its doc. Then
+    ///   [`Self::pre_resolve`] and [`Self::replace_2d_patterns`].
     /// - [`Self::pre_resolve`]: it does nothing for the slice.
     /// - [`Self::prune_overconstrained`] has the two steps of the slice: the equivalence classes and their buckets.
     /// - The non-rigid sets: the counts of the global data +104, +108, and +112 are 0.
-    /// - `pre_res_dim_list` and `pre_res_sys_dim_list`: empty.
+    /// - `pre_res_dim_list` and `pre_res_sys_dim_list` go back to the dimension lists after the first abort test
+    ///   ([`Self::move_pre_res_lists_back`]).
     /// - [`Self::count_constraints`] (0x64ce10) runs after `set_depths` without a drag. It writes the balance of the
     ///   partition (+2428, +2448, +2452, and +2456), which the resolve does not read (notes section 119.6).
     /// - `process_help_parameters`: no `equal_para` node. The partial resolve is not permitted.
@@ -325,6 +326,8 @@ impl<F: Application> System<F> {
         }
         self.pre_process_constraints(p);
         self.pre_resolve(p);
+        // 0x64ebd3: `replace_2d_patterns`.
+        self.replace_2d_patterns(p);
         if jiggle {
             self.jiggle_dragged_geometries(p, false, false);
         }
@@ -334,6 +337,8 @@ impl<F: Application> System<F> {
         if self.user_abort(false) {
             return false;
         }
+        // 0x64edd8 and 0x64edeb: the pre-resolve lists go back to the dimension lists.
+        self.move_pre_res_lists_back(p);
         assert!(
             !self.globals.options.flag(X2D_BEHAVIOUR),
             "the model box of option 1038100 comes with task K.5"
@@ -370,8 +375,18 @@ impl<F: Application> System<F> {
     /// - Else: `DCM2_pre_resolve_general` if the last command (+2800) is not 8 or 9, and if the converted option
     ///   10280 is not 2 or 3 or the mode m is not 0. Then `DCM2_pre_resolve_2d_patterns`.
     ///
-    /// The two branches do nothing for the slice, thus the port does not read the manager globals byte +234.
+    /// The port has no field for the manager globals byte +234. With the options of the oracle the second branch
+    /// runs: `gdb` shows `DCM2_pre_resolve_2d_patterns` in `p4_pattern_2d`. `solving_for_foa` is false.
+    ///
+    /// # Panics
+    ///
+    /// For a localised mode (4 or 5) with a 2D pattern node: `just_pre_resolve_patt2d_nodes` (0x85f920) comes with
+    /// task B.4.
     pub fn pre_resolve(&mut self, p: Id<Partition>) {
+        assert!(
+            !matches!(self.partitions[p].mode, 4 | 5) || self.partitions[p].global_data.patterns == 0,
+            "just_pre_resolve_patt2d_nodes (0x85f920) of a localised mode comes with task B.4"
+        );
         let partition = &self.partitions[p];
         if !matches!(partition.last_command, 8 | 9) {
             // `conv_pre_resolving_level` (0x336230): the option values 1 to 4 give 0 to 3. The default 4 gives 3.
@@ -409,19 +424,15 @@ impl<F: Application> System<F> {
         );
     }
 
-    /// The entry test of `DCM2_pre_resolve_2d_patterns` (0x86a6e0, decompiled lines 402 to 408): the function
-    /// returns if the global data count +84 (the type 25) is 0 or `unknown_list` is empty. O(1).
-    ///
-    /// # Panics
-    ///
-    /// If the function does not return at its entry: the 2D patterns come with task B.4.
-    fn pre_resolve_2d_patterns(&self, p: Id<Partition>) {
+    /// `DCM2_pre_resolve_2d_patterns(sys)` (0x86a6e0): the function returns if the global data count +84 (the type
+    /// 25) is 0 or `unknown_list` is empty (decompiled lines 402 to 408). Else the body follows
+    /// (`pre_resolve_2d_patterns_body`). O(n·b).
+    fn pre_resolve_2d_patterns(&mut self, p: Id<Partition>) {
         let partition = &self.partitions[p];
-        let returns = partition.global_data.patterns == 0 || self.g_lists[partition.unknown].is_empty();
-        assert!(
-            returns,
-            "the body of DCM2_pre_resolve_2d_patterns (0x86a6e0) comes with task B.4"
-        );
+        if partition.global_data.patterns == 0 || self.g_lists[partition.unknown].is_empty() {
+            return;
+        }
+        self.pre_resolve_2d_patterns_body(p);
     }
 
     /// `DCM2_idimension_system::set_depths(n, list)` (0x63a110, notes sections 103.5 and 119.4). O(n).

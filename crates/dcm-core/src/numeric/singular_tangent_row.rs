@@ -1,0 +1,632 @@
+//! `DCM2_singular_tangent_row` (0xB0 bytes, constructor 0x6e2e90, vtable 0xdea860, task N.3, part r): the row of a
+//! point at which a line and a circle touch, and `DCM2_subdiagram::make_singular_tangent_row` (0x976c60).
+//!
+//! The row has one equation: the scalar product of the unit vector from the centre to the point with the direction
+//! of the line, times the angle scale S/(2π). The equation is zero when the line is tangent to the circle at the
+//! point. `gdb` on `c8_fillet` (step 56) measured the rows of the calls 3 and 4 of `process_for_resolve`: the
+//! residual of the first iteration is 0.0033094357207607448, and the Newton loop of `solve_constraints` (0x765850)
+//! converges in four iterations.
+//!
+//! The slots of the vtable 0xdea860 that are not the slots of a `DCM2_dimension_row` (0xde8f90) are in this file, or
+//! give a named panic in their consumer. Slot 632 (0x6cf2e0) gives 1, slot 656 (`my_dnode`, 0x4566e0) gives null, and
+//! the slots 368 and 392 are empty.
+
+use core::cell::Cell;
+
+use d3u::geom::Vec2;
+use dcm_frustum::app::Application;
+use dcm_matrix::Matrix;
+
+use super::process::MatrixRow;
+use super::singular_tangent::SingTangData;
+use super::subdiagram::Subdiagram;
+use crate::branch;
+use crate::measure::derivative::{GeometryDerivatives, NumericGeometry, zero_derivatives};
+use crate::measure::roots::CircleRoot;
+use crate::model::arena::Id;
+use crate::model::geometry::GeometryValue;
+use crate::model::kinds::GeometryKind;
+use crate::system::System;
+use crate::system::nodes::{Bond, DNode, GNode, VNode};
+
+/// The factor of the error of `DCM2_vec_2d::normalised_with_error` (0xb7ffd0): the double at 0xb883f0.
+const ERROR_FACTOR: f64 = 0.1;
+
+/// The factor of the radius in `pre_iteration_check` (0x6d3570).
+const HALF: f64 = 0.5;
+
+/// The limit of the scalar product of the safe test of `pre_iteration_check` (0x6d3570).
+const SAFE_PRODUCT_LIMIT: f64 = 0.9;
+
+/// The limit of the scalar product of the end of the safe equations (0x6d3570).
+const UNSAFE_PRODUCT_LIMIT: f64 = 0.01;
+
+/// The type of a singular tangent row (slot 52, `DCM2_singular_tangent_row::type`, 0x6cee60).
+pub const SINGULAR_TANGENT_ROW_TYPE: i32 = 9;
+
+/// The fields of a `DCM2_singular_tangent_row` after the fields of `DCM2_matrix_row`. The three mutable fields are
+/// cells, because the residual (slot 304) writes the error through a shared row.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct SingularTangentRow {
+    /// The sing tang data (+72 thru +143)
+    pub data: SingTangData,
+    /// The point, the first curve, and the second curve (+152, +160, +168)
+    pub g: [Id<GNode>; 3],
+    /// The bits of the error of the normalisation (+144), which slot 304 writes and slot 384 reads
+    pub error: Cell<u64>,
+    /// The byte +70: the row uses the safe equation (the equation of its COINCIDENT)
+    pub safe: Cell<bool>,
+    /// The byte +71: `currently_in_singular_tangent_configuration` (0x6e2970)
+    pub in_configuration: Cell<bool>,
+}
+
+impl SingularTangentRow {
+    /// The double +144. O(1).
+    #[must_use]
+    pub fn error(&self) -> f64 {
+        f64::from_bits(self.error.get())
+    }
+}
+
+/// The state of one `make_rows` call for the singular tangent rows: the second flag (a4) of `process_for_resolve`
+/// (0xac7e40), which `make_singular_tangent_row` sets on the two COINCIDENTs of a row, and the row that the last
+/// `check_singular_tangent_row` made.
+#[derive(Clone, Default, Debug)]
+pub struct SingularRowState {
+    /// The d nodes with the second flag
+    pub flagged: Vec<Id<DNode>>,
+    /// The row of the last d node, if `check_singular_tangent_row` (0x97a920) made one
+    pub made: Option<SingularTangentRow>,
+}
+
+/// `DCM2_vec_2d::normalised_with_error(globals, &error)` (0xb7ffd0): the unit vector of `v` and its error. The
+/// error is 1.0 for a zero length (`ucomisd` with `jp` and `jnz`), else `(E · 0.1) / |v|` with 10ε = E (manager
+/// globals +104). The unit vector is `D3U_vec2::normalised` (0xb5f7f0), which agrees with [`Vec2::normalised`] for
+/// each length that is not a NaN. O(1).
+#[must_use]
+pub fn normalised_with_error(v: Vec2, relative: f64) -> (Vec2, f64) {
+    let length = v.length();
+    let error = if length == 0.0 {
+        1.0
+    } else {
+        relative * ERROR_FACTOR / v.length()
+    };
+    (v.normalised(), error)
+}
+
+/// The vector `v / f` of `D3U_vec2::operator/(double)` (0xb5f130, `divpd`). O(1).
+fn divide(v: Vec2, f: f64) -> Vec2 {
+    Vec2::new(v.x / f, v.y / f)
+}
+
+/// `norm_diff_derivatives(p, q, &a, &b, &c, &d, limit)` (the copy 0x3d2590): the derivatives of the unit vector of
+/// v = p − q with respect to p.x, p.y, q.x, and q.y. O(1).
+///
+/// With l = |v|: if l is more than `limit` (`comisd` with `ja`), n = v / l. Else l = 1.0 and n = v. Then
+/// a = ((1, 0) − (n · v.x) / l) / l, b = ((0, 1) − (n · v.y) / l) / l, c = −a, and d = −b.
+#[must_use]
+pub fn norm_diff_derivatives(p: Vec2, q: Vec2, limit: f64) -> [Vec2; 4] {
+    let v = p - q;
+    let mut length = v.length();
+    let mut n = v;
+    if !branch::jbe(length, limit) {
+        n = divide(n, length);
+    } else {
+        length = 1.0;
+    }
+    let a = divide(Vec2::new(1.0, 0.0) - divide(n * v.x, length), length);
+    let b = divide(Vec2::new(0.0, 1.0) - divide(n * v.y, length), length);
+    [a, b, -a, -b]
+}
+
+/// The line-and-circle case of `DCM2_derivatives::dm_singular_tangent_residual(g1, g2, g3, e2, e3, &error)`
+/// (0x3dffc0): `(normalise(p − c) % d) · scale` and the error of the normalisation, for the point p, the centre c,
+/// and the unit direction d of the line. The two orders of the line and the circle give the same equation. `scale`
+/// is the angle scale S/(2π) (`*(*derivatives + 8)`). O(1).
+#[must_use]
+pub fn singular_tangent_residual(p: Vec2, centre: Vec2, direction: Vec2, relative: f64, scale: f64) -> (f64, f64) {
+    let (n, error) = normalised_with_error(p - centre, relative);
+    (n.dot(direction) * scale, error)
+}
+
+/// The line-and-circle case of `DCM2_derivatives::dm_singular_tangent_derivatives(ng1, ng2, ng3, g1, g2, g3, e2,
+/// e3)` (0x3dd350, decompiled lines 612 to 711 and 787 to 880): the derivatives of the point, the line, and the
+/// circle, in this order. O(1).
+///
+/// The function starts with `zero_derivatives(L, A)` of each numeric geometry. [`norm_diff_derivatives`] of the
+/// point p and the centre c (with the limit 10ε) gives the vectors a, b, c′, and d′. Then, with the unit direction d
+/// of the line:
+///
+/// - The point: dx = a % d, dy = b % d.
+/// - The line: the rotation is `(−normalise(p − c)) × d`, divided by the angle scale L_g of the line (+40).
+/// - The circle: dx = c′ % d, dy = d′ % d.
+///
+/// Last, each of the six values of the three geometries, in the order of the index, gets the factor S/(2π).
+#[must_use]
+#[allow(clippy::too_many_arguments)]
+pub fn singular_tangent_derivatives(
+    p: Vec2,
+    centre: Vec2,
+    direction: Vec2,
+    geometries: [&NumericGeometry; 3],
+    linear: f64,
+    angular: f64,
+    relative: f64,
+    scale: f64,
+) -> [GeometryDerivatives; 3] {
+    let [point, line, circle] = geometries;
+    let mut d = [point, line, circle].map(|g| zero_derivatives(g, linear, angular));
+    let [a, b, c, e] = norm_diff_derivatives(p, centre, relative);
+    d[0].values[0] = a.dot(direction);
+    d[0].values[1] = b.dot(direction);
+    d[1].values[1] = (-(p - centre).normalised()).cross(direction);
+    d[1].values[1] /= line.angle_scale;
+    d[2].values[0] = c.dot(direction);
+    d[2].values[1] = e.dot(direction);
+    for i in 0..d[0].values.len() {
+        for g in &mut d {
+            g.values[i] *= scale;
+        }
+    }
+    d
+}
+
+impl<F: Application> System<F> {
+    /// `DCM2_subdiagram::make_singular_tangent_row(first, data, flag, flag)` (0x976c60) for a line and a circle
+    /// with no alias parametric (`an_alias_parametric` of g2 and g3): the second flag goes onto the d nodes of +8 and
+    /// +16, and the result is a new `DCM2_singular_tangent_row` with one row ([`Self::new_singular_tangent_row`]).
+    /// O(v) in the v records.
+    ///
+    /// The tests of the identity classes of the three bonds (decompiled lines 84 to 122) and the `contains` calls
+    /// have an effect only with an alias parametric. `zero_radius_circle` of g2 and g3 gives a result that the
+    /// function does not read.
+    ///
+    /// # Panics
+    ///
+    /// For an alias parametric g2 or g3: the rows `DCM2_sing_tang_para_row` and `DCM2_singular_parametric_row` (task
+    /// N.3, part s). Also for the panics of [`Self::new_singular_tangent_row`].
+    pub fn make_singular_tangent_row(
+        &self,
+        s: &Subdiagram,
+        data: &SingTangData,
+        state: &mut SingularRowState,
+    ) -> SingularTangentRow {
+        let [_, g2, g3] = data.g.map(|g| g.expect("the data of a row has three g nodes"));
+        assert!(
+            !self.an_alias_parametric(g2) && !self.an_alias_parametric(g3),
+            "the parametric rows of make_singular_tangent_row (0x976c60) come with task N.3 (part s)"
+        );
+        for h in [data.hcoi1, data.hcoi2] {
+            let d = self.bonds[h.expect("the data of a row has the two COINCIDENTs")].d_node;
+            state.flagged.push(d);
+        }
+        self.new_singular_tangent_row(s, data)
+    }
+
+    /// `DCM2_singular_tangent_row::DCM2_singular_tangent_row(first, data, list, 1)` (0x6e2e90): the row of `data`.
+    /// O(1).
+    ///
+    /// The row copies the data to +72 thru +143 and the three g nodes to +152, +160, and +168. The double +144 and
+    /// the byte +70 are 0. The byte +71 is `currently_in_singular_tangent_configuration` (0x6e2970): slot 52 gives
+    /// 9, and with "use best code" (manager globals +19) clear the result is 1. The row numbers and the v record of
+    /// the row are in [`Self::singular_matrix_row`], and the iq of the diagnostic mode is in
+    /// [`Self::store_singular_iq`].
+    ///
+    /// # Panics
+    ///
+    /// With "use best code": the help points of `currently_in_singular_tangent_configuration` (task N.3, part s).
+    #[must_use]
+    pub fn new_singular_tangent_row(&self, s: &Subdiagram, data: &SingTangData) -> SingularTangentRow {
+        let _ = s;
+        let row = SingularTangentRow {
+            data: *data,
+            g: data.g.map(|g| g.expect("the data of a row has three g nodes")),
+            error: Cell::new(0.0_f64.to_bits()),
+            safe: Cell::new(false),
+            in_configuration: Cell::new(false),
+        };
+        row.in_configuration
+            .set(self.currently_in_singular_tangent_configuration());
+        row
+    }
+
+    /// `DCM2_singular_tangent_row::currently_in_singular_tangent_configuration()` (0x6e2970) of a row of the type 9:
+    /// `true` if "use best code" is clear. O(1).
+    ///
+    /// # Panics
+    ///
+    /// With "use best code": the help points and `DCM2_derivatives::in_singular_tangent_configuration` (0x3f3e10)
+    /// come with task N.3 (part s).
+    #[must_use]
+    pub fn currently_in_singular_tangent_configuration(&self) -> bool {
+        assert!(
+            !self.globals.use_best_code,
+            "currently_in_singular_tangent_configuration (0x6e2970) with \"use best code\" comes with task N.3 (part s)"
+        );
+        true
+    }
+
+    /// The matrix row of a new singular tangent row with the first row number `first`: one row with the number
+    /// `first`. The constructor (0x6e2e90) does not test the statuses and does not call `set_nrows`. It attaches the
+    /// row to the v record of the d node of +48 (slot 824, `set_matrix_row`), else to the v record of the d node of
+    /// +16. O(v) in the v records.
+    ///
+    /// # Panics
+    ///
+    /// If the two d nodes have no v record.
+    #[must_use]
+    pub fn singular_matrix_row(&self, s: &Subdiagram, row: SingularTangentRow, first: i32) -> MatrixRow {
+        let record = |h: Option<Id<Bond>>| {
+            let d = self.bonds[h.expect("the data of a row has the two COINCIDENTs")].d_node;
+            s.v.iter().position(|v| v.node == VNode::D(d)).map(|i| (i, d))
+        };
+        let (v, d) = record(row.data.coincident)
+            .or_else(|| record(row.data.hcoi2))
+            .expect("a singular tangent row (0x6e2e90) with no v record of its two COINCIDENTs is not in the slice");
+        MatrixRow {
+            v,
+            d: VNode::D(d),
+            numbers: vec![first],
+            pp_on_l: None,
+            singular: Some(row),
+        }
+    }
+
+    /// The end of the constructor (0x6e2e90) in the diagnostic mode (`DCM2_subdiagram::diagnostic_mode`, the byte
+    /// +177): `DCM2_singular_tangent_iq::store_iq` (0x977510). The iq holds the d nodes of +8, +16, and +64. The
+    /// first of these d nodes with a v record (slot 824) gets the iq at +64 of the record. With no v record, nothing
+    /// changes. O(v) in the v records.
+    pub fn store_singular_iq(&self, s: &mut Subdiagram, row: &SingularTangentRow) {
+        if !s.diagnostic {
+            return;
+        }
+        let data = &row.data;
+        let iq = [data.hcoi1, data.hcoi2, data.tangent]
+            .map(|h| self.bonds[h.expect("the data of a row has its three bonds")].d_node);
+        for d in iq {
+            if let Some(v) = s.v.iter_mut().find(|v| v.node == VNode::D(d)) {
+                v.singular_iq = Some(iq);
+                return;
+            }
+        }
+    }
+
+    /// The values that the residual and the derivatives of a singular tangent row read: the point (slot 50), the
+    /// centre of the circle (slot 53), and the unit direction of the line (slot 52), all in the present view, with
+    /// the numeric geometries of the point, the line, and the circle. O(n) in the records.
+    ///
+    /// # Panics
+    ///
+    /// If a node has no record, and for a pair of curves that is not a line and a circle (task N.3, part s).
+    fn singular_tangent_values(
+        &self,
+        s: &Subdiagram,
+        row: &SingularTangentRow,
+    ) -> (Vec2, Vec2, Vec2, [NumericGeometry; 3]) {
+        let ng = row.g.map(|g| {
+            let record =
+                s.g.iter()
+                    .chain(&s.fixed)
+                    .find(|r| r.node == g)
+                    .expect("each node of a singular tangent row has a record");
+            self.numeric_geometry(record)
+        });
+        let [point, g2, g3] = ng;
+        let (line, circle) = match (g2.kind(), g3.kind()) {
+            (1, 2 | 12) => (g2, g3),
+            (2 | 12, 1) => (g3, g2),
+            (k2, k3) => panic!(
+                "dm_singular_tangent_residual (0x3dffc0) of the types {k2} and {k3} comes with task N.3 (part s)"
+            ),
+        };
+        let GeometryValue::Point { position } = point.value else {
+            panic!(
+                "dm_singular_tangent_residual (0x3dffc0) of a first node that is not a point comes with task N.3 (part s)"
+            )
+        };
+        let GeometryValue::Line { direction, .. } = line.value else {
+            unreachable!("the kind 1 is a line")
+        };
+        let GeometryValue::Circle { centre, .. } = circle.value else {
+            unreachable!("the kinds 2 and 12 are circles")
+        };
+        (position, centre, direction, [point, line, circle])
+    }
+
+    /// `DCM2_singular_tangent_row::write_residual(r)` (slot 304, 0x71ad40) with the byte +71 set and
+    /// `use_safe_equation` (0x6de850, the byte +373 of the subdiagram and the byte +70) clear: `r[first]` gets
+    /// [`singular_tangent_residual`], and the double +144 gets the error. O(n) in the records.
+    ///
+    /// # Panics
+    ///
+    /// For the safe equation (`dm_residual` of the COINCIDENT, task N.3, part s), and for the panics of the values.
+    pub fn write_singular_residual(&self, s: &Subdiagram, row: &MatrixRow, r: &mut [f64]) {
+        let st = row.singular.as_ref().expect("a singular tangent row");
+        assert!(
+            !self.use_safe_equation(s, st) && st.in_configuration.get(),
+            "the safe residual of DCM2_singular_tangent_row::write_residual (0x71ad40) comes with task N.3 (part s)"
+        );
+        let (p, centre, direction, _) = self.singular_tangent_values(s, st);
+        let (value, error) = singular_tangent_residual(
+            p,
+            centre,
+            direction,
+            self.globals.resolutions.relative,
+            s.scales.scales[0],
+        );
+        st.error.set(error.to_bits());
+        let number = usize::try_from(row.numbers[0]).expect("the row has an active row number");
+        r[number] = value;
+    }
+
+    /// `DCM2_singular_tangent_row::use_safe_equation()` (0x6de850): the byte +373 of the subdiagram and the byte +70.
+    /// O(1).
+    #[must_use]
+    pub fn use_safe_equation(&self, s: &Subdiagram, row: &SingularTangentRow) -> bool {
+        s.flag_373 && row.safe.get()
+    }
+
+    /// `DCM2_singular_tangent_row::write_derivative(J, limits)` (slot 280, 0x70b440) with the byte +71 set and
+    /// `use_safe_equation` clear: [`singular_tangent_derivatives`], then `write_derivative_terms` (0x708cb0) of the
+    /// point, the first curve, and the second curve, in this order. O(n) in the records.
+    ///
+    /// # Panics
+    ///
+    /// For the safe equation (`dm_derivatives` of the COINCIDENT), and for a node in a numerical set (the records
+    /// of the types 7 to 10, `convert_to_set_derivatives`). The two come with task N.3 (part s).
+    pub fn write_singular_derivative(&self, s: &Subdiagram, row: &MatrixRow, j: &mut Matrix, limits: &mut [f64]) {
+        let st = row.singular.as_ref().expect("a singular tangent row");
+        assert!(
+            !self.use_safe_equation(s, st) && st.in_configuration.get(),
+            "the safe derivatives of DCM2_singular_tangent_row::write_derivative (0x70b440) come with task N.3 (part s)"
+        );
+        let (p, centre, direction, [point, line, circle]) = self.singular_tangent_values(s, st);
+        let r = &self.globals.resolutions;
+        let [dp, dl, dc] = singular_tangent_derivatives(
+            p,
+            centre,
+            direction,
+            [&point, &line, &circle],
+            r.linear,
+            r.angular,
+            r.relative,
+            s.scales.scales[0],
+        );
+        let line_second = self.geometry(st.g[1]).kind != GeometryKind::LINE;
+        let (d2, d3) = if line_second { (dc, dl) } else { (dl, dc) };
+        let number = usize::try_from(row.numbers[0]).expect("the row has an active row number");
+        for (g, d) in st.g.iter().zip([dp, d2, d3]) {
+            let record = Self::numeric_record(s, *g).expect("each node of a singular tangent row has a record");
+            assert!(
+                !(7..=10).contains(&self.geometry(record.node).kind.0),
+                "convert_to_set_derivatives of DCM2_singular_tangent_row::write_derivative (0x70b440) comes with task \
+                 N.3 (part s)"
+            );
+            self.write_derivative_terms(record, number, &d, j, limits);
+        }
+    }
+
+    /// `DCM2_singular_tangent_row::solved(r, tol1, tol2)` (slot 384, 0x6cf540): with the byte +71 clear, or with
+    /// `use_safe_equation`, `tol1 > |r|`. Else `maxsd(e, tol2) > |r|` with the error e (+144). Each compare is
+    /// `comisd` with `setnbe`. O(1).
+    #[must_use]
+    pub fn singular_row_solved(&self, s: &Subdiagram, row: &MatrixRow, r: &[f64], tol1: f64, tol2: f64) -> bool {
+        let st = row.singular.as_ref().expect("a singular tangent row");
+        let number = usize::try_from(row.numbers[0]).expect("the row has an active row number");
+        let size = r[number].abs();
+        if !st.in_configuration.get() || self.use_safe_equation(s, st) {
+            return tol1 > size;
+        }
+        let e = st.error();
+        let limit = if e > tol2 { e } else { tol2 };
+        limit > size
+    }
+
+    /// `DCM2_singular_tangent_row::pre_iteration_check()` (slot 320, 0x6d3570): `true` if the row changes to the
+    /// safe equation, thus the residuals need a new evaluation. O(n) in the records.
+    ///
+    /// With the byte +373 of the subdiagram clear, the result is `false`. Else `safe_equations_possible` (slot 464,
+    /// 0x6d3a90) must give 1: g1 is a point, the curves are a line and a circle, and the circle root of the d node of
+    /// +48 (`circle_root(1)`) is a minimum distance root. With the point p, the centre c, the base point b and the
+    /// unit direction d of the line, and the radius r:
+    ///
+    /// - v17 = (p − b) × d, v20 = (c − b) × d, and v13 = normalise(p − c) % d.
+    /// - With the byte +70 clear: if v17 > 0 and v20 > 0 and v17 > v20 + r/2, or v17 < 0 and v20 < 0 and
+    ///   v20 − r/2 > v17, or |v13| > 0.9, the row changes to the safe equation (LABEL_6). Else the result is `false`.
+    /// - With the byte +70 set: if |v20|·0.5 > |v17| and |v13| < 0.01, the byte +70 becomes 0 and the result is
+    ///   `true`. Else `false`.
+    ///
+    /// # Panics
+    ///
+    /// For the change to the safe equation (LABEL_6), which writes the byte +383 of the subdiagram, and for the two
+    /// circles of `safe_equations_possible` (the result 2). The two come with task N.3 (part s).
+    #[must_use]
+    pub fn singular_pre_iteration_check(&self, s: &Subdiagram, row: &MatrixRow) -> bool {
+        let st = row.singular.as_ref().expect("a singular tangent row");
+        if !s.flag_373 {
+            return false;
+        }
+        match self.safe_equations_possible(st) {
+            0 => return false,
+            1 => {}
+            _ => panic!("pre_iteration_check (0x6d3570) of two circles comes with task N.3 (part s)"),
+        }
+        let view = self.bond_globals().view;
+        let [g0, g1, g2] = st.g;
+        let (circle, line) = if self.geometry(g1).kind == GeometryKind::LINE {
+            (g2, g1)
+        } else {
+            (g1, g2)
+        };
+        let p = self.bond_geometry(g0).value(&view);
+        let c = self.bond_geometry(circle).value(&view);
+        let lg = self.bond_geometry(line);
+        let base = lg.line_base_point(&view);
+        let d = lg.line_direction(&view, true, true);
+        let v17 = (p - base).cross(d);
+        let v20 = (c - base).cross(d);
+        let v13 = (p - c).normalised().dot(d);
+        if st.safe.get() {
+            if v20.abs() * HALF > v17.abs() && v13.abs() < UNSAFE_PRODUCT_LIMIT {
+                st.safe.set(false);
+                return true;
+            }
+            return false;
+        }
+        let v14 = self.bond_geometry(circle).radius(&view) * HALF;
+        let outside = (v17 > 0.0 && v20 > 0.0 && v17 > v20 + v14) || (v17 < 0.0 && v20 < 0.0 && v20 - v14 > v17);
+        assert!(
+            !(outside || v13.abs() > SAFE_PRODUCT_LIMIT),
+            "the safe equation of pre_iteration_check (0x6d3570, the byte +383 of the subdiagram) comes with task N.3 \
+             (part s)"
+        );
+        false
+    }
+
+    /// `DCM2_singular_tangent_row::safe_equations_possible()` (slot 464, 0x6d3a90): 0 if g1 is not a point. For a
+    /// line and a circle, 1 if `circle_root(1)` of the d node of +48 is a minimum distance root (`DCM2_dm_is_min_dist_root`),
+    /// else 0. For two circles, 2 if `circle_root(1)` of the TANGENT (+64) is a root outside
+    /// (`DCM2_dm_circle_root_tangent_outside`). The other pairs give 0. O(1).
+    ///
+    /// # Panics
+    ///
+    /// For two circles (task N.3, part s).
+    #[must_use]
+    pub fn safe_equations_possible(&self, row: &SingularTangentRow) -> i32 {
+        let [g0, g1, g2] = row.g;
+        if self.geometry(g0).kind != GeometryKind::POINT {
+            return 0;
+        }
+        let circle = |k: i32| matches!(k, 2 | 12);
+        let (k1, k2) = (self.geometry(g1).kind.0, self.geometry(g2).kind.0);
+        if (k1 == 1 && circle(k2)) || (k2 == 1 && circle(k1)) {
+            let h = row.data.coincident.expect("the data of a row has a COINCIDENT (+48)");
+            let d = self.bonds[h].d_node;
+            return i32::from(CircleRoot(self.d_nodes[d].circle_roots[1]).is_minimum_distance());
+        }
+        assert!(
+            !(circle(k1) && circle(k2)),
+            "DCM2_dm_circle_root_tangent_outside of safe_equations_possible (0x6d3a90) comes with task N.3 (part s)"
+        );
+        0
+    }
+
+    /// `DCM2_singular_tangent_row::post_iteration_check(δ, flag)` (slot 328, 0x6e30a0): with
+    /// [`Self::currently_in_singular_tangent_configuration`], the byte +71 becomes 1. The result is `true` only if
+    /// the byte was 0. O(1).
+    #[must_use]
+    pub fn singular_post_iteration_check(&self, row: &MatrixRow) -> bool {
+        let st = row.singular.as_ref().expect("a singular tangent row");
+        if !self.currently_in_singular_tangent_configuration() || st.in_configuration.get() {
+            return false;
+        }
+        st.in_configuration.set(true);
+        true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The values of the first iteration of the call 3 of `c8_fillet` (step 56), measured with `gdb` at 0x3e015b,
+    /// 0x3e0087, and 0x71ae6c: the point 4, the centre of the circle 3, and the direction of the line 1.
+    fn call_3() -> (Vec2, Vec2, Vec2) {
+        let v = |x: u64, y: u64| Vec2::new(f64::from_bits(x), f64::from_bits(y));
+        (
+            v(0x4009_a027_5254_60ab, 0x3f78_da90_d8f6_68f2),
+            v(0x4009_8b21_d611_e59e, 0x3fe9_7738_ca41_9a39),
+            Vec2::new(1.0, 0.0),
+        )
+    }
+
+    #[test]
+    fn the_residual_of_the_call_3_agrees_with_the_record() {
+        let (p, c, d) = call_3();
+        let relative = 10.0 * f64::EPSILON;
+        let scale = f64::from_bits(0x3fd0_4c26_be3b_06cf);
+        let (dot, _) = singular_tangent_residual(p, c, d, relative, 1.0);
+        assert_eq!(dot.to_bits(), 0x3f8a_9db6_319b_f264);
+        let (r, e) = singular_tangent_residual(p, c, d, relative, scale);
+        // The residual 0.0033094357207607448 and the error 2.8113946462605983e-16 of the record.
+        assert_eq!(r.to_bits(), 0.003_309_435_720_760_745_f64.to_bits());
+        assert_eq!(e.to_bits(), 2.811_394_646_260_598_3e-16_f64.to_bits());
+        let (n, zero) = normalised_with_error(Vec2::new(0.0, 0.0), relative);
+        assert_eq!((n, zero), (Vec2::new(1.0, 0.0), 1.0));
+    }
+
+    /// The derivatives of the first iteration of the call 3, measured with `gdb` at 0x70b707 (the vectors +96 of
+    /// the three numeric geometries). The line is the line 1, which is second, with the angle scale S/(2π).
+    #[test]
+    fn the_derivatives_of_the_call_3_agree_with_the_record() {
+        let (p, c, d) = call_3();
+        let scale = f64::from_bits(0x3fd0_4c26_be3b_06cf);
+        let geometry = |value| NumericGeometry {
+            value,
+            fixed_radius: false,
+            reference: Vec2::new(0.0, 0.0),
+            angle_scale: scale,
+            reversed: false,
+        };
+        let point = geometry(GeometryValue::Point { position: p });
+        let line = geometry(GeometryValue::Line {
+            point: Vec2::new(0.0, 0.0),
+            direction: d,
+        });
+        let circle = geometry(GeometryValue::Circle { centre: c, radius: 0.8 });
+        let relative = 10.0 * f64::EPSILON;
+        let [dp, dl, dc] =
+            singular_tangent_derivatives(p, c, d, [&point, &line, &circle], 1.0e-8, 1.0e-11, relative, scale);
+        let bits = |g: &GeometryDerivatives| [0, 1, 2].map(|i| g.values[i].to_bits());
+        assert_eq!(bits(&dp), [0x3fd4_a1a2_3e6a_ac9d, 0x3f71_2961_4a24_be4a, 0]);
+        assert_eq!(bits(&dl), [0, 0xbfef_ff4e_e38b_1b00, 0]);
+        assert_eq!(bits(&dc), [0xbfd4_a1a2_3e6a_ac9d, 0xbf71_2961_4a24_be4a, 0]);
+        assert_eq!(dl.step_limits[1].to_bits(), 0x3fb9_9999_9999_9999);
+    }
+
+    #[test]
+    fn norm_diff_derivatives_gives_the_derivatives_of_the_unit_vector() {
+        let [a, b, c, d] = norm_diff_derivatives(Vec2::new(3.0, 4.0), Vec2::new(0.0, 0.0), 1.0e-15);
+        // n = (0.6, 0.8), l = 5: a = ((1, 0) − n·3/5)/5, b = ((0, 1) − n·4/5)/5.
+        assert_eq!(
+            a,
+            divide(Vec2::new(1.0, 0.0) - divide(Vec2::new(0.6, 0.8) * 3.0, 5.0), 5.0)
+        );
+        assert_eq!(
+            b,
+            divide(Vec2::new(0.0, 1.0) - divide(Vec2::new(0.6, 0.8) * 4.0, 5.0), 5.0)
+        );
+        assert_eq!((c, d), (-a, -b));
+        // A length that is not more than the limit keeps v and the length 1.
+        let [short, ..] = norm_diff_derivatives(Vec2::new(1.0e-20, 0.0), Vec2::new(0.0, 0.0), 1.0e-15);
+        assert_eq!(short, Vec2::new(1.0 - 1.0e-40, 0.0));
+    }
+
+    #[test]
+    fn the_derivatives_of_a_point_on_a_horizontal_line_and_a_circle() {
+        let (p, c, d) = call_3();
+        let geometry = |value| NumericGeometry {
+            value,
+            fixed_radius: false,
+            reference: Vec2::new(0.0, 0.0),
+            angle_scale: 0.25,
+            reversed: false,
+        };
+        let point = geometry(GeometryValue::Point { position: p });
+        let line = geometry(GeometryValue::Line {
+            point: Vec2::new(0.0, 0.0),
+            direction: d,
+        });
+        let circle = geometry(GeometryValue::Circle { centre: c, radius: 0.8 });
+        let scale = 0.5;
+        let [dp, dl, dc] =
+            singular_tangent_derivatives(p, c, d, [&point, &line, &circle], 1.0e-8, 1.0e-11, 1.0e-15, scale);
+        let [a, b, ca, cb] = norm_diff_derivatives(p, c, 1.0e-15);
+        assert_eq!(dp.values[..2], [a.dot(d) * scale, b.dot(d) * scale]);
+        assert_eq!(dc.values[..3], [ca.dot(d) * scale, cb.dot(d) * scale, 0.0]);
+        let n = (p - c).normalised();
+        assert_eq!(dl.values[..2], [0.0, (-n).cross(d) / 0.25 * scale]);
+        assert_eq!(dl.step_limits[1], core::f64::consts::FRAC_PI_8 * 0.25);
+        assert_eq!(dp.step_limits[0], 1.0e-8 / 1.0e-11);
+    }
+}

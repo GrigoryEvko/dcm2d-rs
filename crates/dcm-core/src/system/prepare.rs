@@ -76,6 +76,8 @@ pub struct GlobalData {
     pub linear_patterns: i32,
     /// The count of the circular pattern geometries (+192): `count_geometry` for the type 17
     pub circular_patterns: i32,
+    /// The count of the ellipses (+16): `count_geometry` for the type 3
+    pub ellipses: i32,
 }
 
 impl GlobalData {
@@ -84,8 +86,9 @@ impl GlobalData {
         *self = Self::default();
     }
 
-    /// `DCM2_global_data::count_geometry(type)` (0x5a6230) for the slice: a circle adds 1 to +12, a linear pattern 1
-    /// to +188, a circular pattern 1 to +192, and a 2D pattern 1 to +84. A point and a line count nothing.
+    /// `DCM2_global_data::count_geometry(type)` (0x5a6230) for the slice: a circle adds 1 to +12, an ellipse 1 to +16,
+    /// a linear pattern 1 to +188, a circular pattern 1 to +192, and a 2D pattern 1 to +84. A point and a line count
+    /// nothing.
     ///
     /// # Panics
     ///
@@ -93,10 +96,11 @@ impl GlobalData {
     pub fn count_geometry(&mut self, kind: GeometryKind) {
         match kind.0 {
             2 => self.circles += 1,
+            3 => self.ellipses += 1,
             16 => self.linear_patterns += 1,
             17 => self.circular_patterns += 1,
             25 => self.patterns += 1,
-            other @ (3..=11 | 18..=21 | 24 | 26) => {
+            other @ (4..=11 | 18..=21 | 24 | 26) => {
                 panic!("the geometry count of the type {other} comes with tasks B.3, B.4, and B.5")
             }
             _ => {}
@@ -265,6 +269,17 @@ impl<F: Application> System<F> {
                 b.add(Vec2::new(c.x + r, c.y + r));
                 b.add(Vec2::new(c.x - r, c.y - r));
             }
+            // The case 3 of `DCM2_gm_box`: the centre (slot 55), then r = (a, a), or (b, b) if b > a (slots 57 and 58
+            // with `true`). Then c + r and c − r.
+            Some(GeometryValue::Ellipse { .. }) if geometry.kind == GeometryKind::ELLIPSE => {
+                let (e, ctx) = (self.bond_geometry(g), self.bond_globals().view);
+                let c = e.ellipse_centre(&ctx, true);
+                let a = e.ellipse_major_radius(&ctx, true);
+                let minor = e.ellipse_minor_radius(&ctx, true);
+                let r = if minor > a { minor } else { a };
+                b.add(Vec2::new(c.x + r, c.y + r));
+                b.add(Vec2::new(c.x - r, c.y - r));
+            }
             Some(GeometryValue::Pattern { .. } | GeometryValue::Ellipse { .. } | GeometryValue::Pattern2d { .. })
             | None => panic!(
                 "the box of the geometry type {} comes with tasks B.3, B.4, and B.5",
@@ -426,13 +441,30 @@ impl<F: Application> System<F> {
     /// Slot 51 of EQUAL_DISTANCE (0x4655e0) runs this function, then `DCM2_dimension_data::initialise(g2 byte +138,
     /// false)` of the internal dimension data (+328). That step is open as the same step of the base data.
     pub(super) fn initialise_d_node(&mut self, d: Id<DNode>) {
-        // The original refreshes a help parameter here (`update_hp_cache` from `DCM2_v_node::initialise`, measured),
-        // with the argument a2 from the caller (0xb85ccb).
-        assert!(
-            self.d_nodes[d].data.parameters == [None, None],
-            "DCM2_dimension_data::initialise (0x384ae0) of a help parameter in DCM2_v_node::initialise (0xb85c00) \
-             comes with task B.3"
-        );
+        self.initialise_d_node_with(d, None);
+    }
+
+    /// [`Self::initialise_d_node`] with the argument a1 of slot 51, if the caller gives it. O(1).
+    ///
+    /// `DCM2_v_node::initialise(a1, …)` calls `DCM2_dimension_data::initialise(g2 byte +138, a1)` (0x384ae0, from
+    /// 0xb85ccf). Its help part ([`Self::initialise_dimension_ends`] with a1 as a2) refreshes a help parameter with
+    /// `update_hp_cache` (measured: a2 = 0 in the first `re_evaluate` of the two `b3_` scenarios, from
+    /// `DCM2_d_node_list::initialise(a1)` of `initialise_nodes`).
+    ///
+    /// # Panics
+    ///
+    /// With no argument, for a d node with a help parameter: the argument of the other callers of slot 51 is open
+    /// (task B.3).
+    pub(super) fn initialise_d_node_with(&mut self, d: Id<DNode>, a1: Option<bool>) {
+        if self.d_nodes[d].data.parameters != [None, None] {
+            let Some(a1) = a1 else {
+                panic!(
+                    "DCM2_dimension_data::initialise (0x384ae0) of a help parameter in DCM2_v_node::initialise \
+                     (0xb85c00) comes with task B.3"
+                )
+            };
+            self.initialise_dimension_ends(super::nodes::VNode::D(d), a1);
+        }
         let k = super::edit::status_slot(self.globals.apply_state.0);
         let iteration = self.solve_iteration;
         let [h1, h2] = self.d_nodes[d].bonds;
@@ -573,7 +605,6 @@ impl<F: Application> System<F> {
     /// The objects that the port does not keep: the types tables, the direction alignment table, the internal
     /// freedom list, the bytes +2534 and +2661, the dword +2824, and the manager globals byte +27.
     pub fn initialise_nodes(&mut self, p: Id<Partition>, a1: bool) {
-        let _ = a1;
         self.partitions[p].global_data.zero();
         let unknown = self.partitions[p].unknown;
         self.initialise_for_resolve(unknown, false);
@@ -589,7 +620,7 @@ impl<F: Application> System<F> {
         }
         let dimensions = self.partitions[p].dimensions;
         for d in nodes_of(&self.d_nodes, &self.d_lists, dimensions) {
-            self.initialise_d_node(d);
+            self.initialise_d_node_with(d, Some(a1));
         }
         self.initialise_r_nodes(p);
         self.initialise_equations(p);
@@ -624,7 +655,8 @@ impl<F: Application> System<F> {
     /// 2. The erase of the list at +2648, of the system dimension list (+144), of the system radius list (+152), of
     ///    the system equation list (+200), and of the soft references (+216). The port has only the system
     ///    dimension list: slot 21 on its head until it is empty ([`Self::erase_system_dimensions`]). It holds the
-    ///    between-fixed d nodes of `prune_overconstrained`. The pre-resolve lists (+120, +128) are empty.
+    ///    between-fixed d nodes of `prune_overconstrained`. Before the erase, the nodes of the pre-resolve lists (+120,
+    ///    +128) go back to +104 and +144 ([`Self::move_pre_res_lists_back`]).
     /// 3. `DCM2_d_node_list::clean_up` on the dimension list, from the head: slot 37 of a d node
     ///    (`DCM2_d_node::clean_up`, 0x414c90) moves a bond back to its initial g node ([`Self::clean_up_d_node`]).
     ///    Only `split_radius` moves a bond in the slice. The other d lists are empty. The r nodes have no state for
@@ -654,6 +686,7 @@ impl<F: Application> System<F> {
     /// sends `erasing` to the partition (task G.7).
     pub(super) fn clean_up_nodes(&mut self, p: Id<Partition>) {
         self.partitions[p].global_data.types_table = 0;
+        self.move_pre_res_lists_back(p);
         self.erase_system_dimensions(p);
         self.erase_system_radii(p);
         for d in nodes_of(&self.d_nodes, &self.d_lists, self.partitions[p].dimensions) {
@@ -948,20 +981,29 @@ impl<F: Application> System<F> {
     /// `DCM2_d_node_list::initialise_help_point_transforms()` (0x72e1d0) on the dimension list: slot 115
     /// (0xb859e0) of each d node calls `DCM2_dimension_data::initialise_help_point_transforms`.
     ///
-    /// Interpretation: a no-op for the slice, because no d node of the slice has a help point (`update_d_cache`
-    /// panics for one). The body of `DCM2_dimension_data::initialise_help_point_transforms` is not read. O(n).
+    /// `DCM2_dimension_data::initialise_help_point_transforms` (0x387250) calls
+    /// `DCM2_dim_end::initialise_help_point_transforms` (0x389340) on the two ends: slot 22 of the help object. For a
+    /// help parameter, that is `initialise` (0x619c20, [`crate::model::help_parameter::HelpParameter::initialise`]).
+    /// An end with no help object does nothing. O(n).
     ///
     /// Slot 115 of EQUAL_DISTANCE (0x465740) does the same step on the internal dimension data (+328) after the base
     /// step.
+    ///
+    /// # Panics
+    ///
+    /// For an end with a help vector (task G.7).
     pub fn initialise_help_point_transforms(&mut self, p: Id<Partition>) {
         let dimensions = self.partitions[p].dimensions;
         for d in nodes_of(&self.d_nodes, &self.d_lists, dimensions) {
-            let node = &self.d_nodes[d];
-            let internal = node.internal.as_ref().map_or([false; 2], |data| data.help_points);
-            assert!(
-                node.data.help_points == [false, false] && internal == [false, false],
-                "the help point transforms come with task G.7"
-            );
+            let node = &mut self.d_nodes[d];
+            for data in core::iter::once(&mut node.data).chain(node.internal.as_deref_mut()) {
+                for i in 0..2 {
+                    match data.parameters[i].as_mut() {
+                        Some(end) => end.help.initialise(),
+                        None => assert!(!data.help_points[i], "the help point transforms come with task G.7"),
+                    }
+                }
+            }
         }
     }
 

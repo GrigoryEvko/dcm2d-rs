@@ -63,3 +63,27 @@ fn the_default_case_filters_the_stack_of_the_caller() {
     );
     assert!(stack.is_empty(), "the code 4 removes the EQUAL_RADIUS bond (0x908ab3)");
 }
+
+/// An ellipse with its two radius nodes is internally resolvable, and `count_active` gives no count for it.
+#[test]
+fn an_ellipse_with_a_major_and_a_minor_radius_is_internally_resolvable() {
+    let mut s = System::new(TestApp::default(), 1.0e-8, 1000.0);
+    s.app.shapes.insert(1, Shape::Ellipse([0.0, 0.0], [1.0, 0.0], 3.0, 2.0));
+    s.app.dimensions.insert(10, (DType::MajorRadius, 4.0));
+    s.app.dimensions.insert(11, (DType::MinorRadius, 2.5));
+    let e = s.add_g(AppPtr::from_addr(1)).expect("an ellipse");
+    let mut u = s.resolving_util(e);
+    assert_eq!((u.ic, u.er, u.d), (0, 0, 0));
+    assert!(s.internally_resolvable(e, &u));
+    s.add_r(AppPtr::from_addr(10), e).expect("a major radius");
+    s.add_r(AppPtr::from_addr(11), e).expect("a minor radius");
+    u.ic = 2;
+    assert!(s.internally_resolvable(e, &u));
+    u.ic = 1;
+    assert!(s.internally_resolvable(e, &u));
+    u.ic = 3;
+    assert!(!s.internally_resolvable(e, &u));
+    u.ic = 0;
+    u.er = 1;
+    assert!(!s.internally_resolvable(e, &u));
+}
