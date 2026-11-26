@@ -315,8 +315,8 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For the combination 1 (a line and a circle, task G.7), and for each class that needs
-    /// `DCM2_dm_like_minimum_distance` (0x391440), which comes with task B.3.
+    /// For the combination 1 (a line and a circle, task G.7), and for the panics of
+    /// [`crate::construct::ellipse::dm_like_minimum_distance`] (0x391440).
     pub(crate) fn classify_help_point_type(&mut self, d: Id<DNode>) {
         let [h1, h2] = self.d_nodes[d].bonds;
         let (k1, k2) = (
@@ -341,10 +341,16 @@ impl<F: Application> System<F> {
         };
         self.d_nodes[d].help_point_class = class;
         if class != 0 {
-            panic!(
-                "DCM2_dm_like_minimum_distance (0x391440) of the types {k1} and {k2} in classify_help_point_type \
-                 comes with task B.3"
+            // The geometries of the bond +120 and of its pair, the root +244, and the dimension data (slot 40).
+            let (g1, g2) = (
+                self.bond_geometry(self.bonds[h1].g_node),
+                self.bond_geometry(self.bonds[h2].g_node),
             );
+            let data = self.d_nodes[d].data;
+            let globals = self.bond_globals();
+            if crate::construct::ellipse::dm_like_minimum_distance(&g1, &g2, &data, &globals) {
+                self.d_nodes[d].help_point_class = 0;
+            }
         }
     }
 }
@@ -487,11 +493,19 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "DCM2_dm_like_minimum_distance (0x391440) of the types 0 and 3")]
-    fn a_point_and_an_ellipse_with_a_help_parameter_need_the_minimum_distance_test() {
+    fn a_help_parameter_at_the_near_point_gives_the_class_0() {
         let (mut s, p, e) = system();
         let d = s.new_d_node(s.main, AppPtr::from_addr(10), p, e, ConstraintKind::COINCIDENT);
+        s.initialise_dimension_ends(VNode::D(d), false);
+        s.app.take_log();
+        // The point (3.5, 1) and the help parameter 0.5 relax to the near point of the point: the class 3 becomes 0.
         s.classify_help_point_type(d);
+        assert_eq!(s.d_nodes[d].help_point_class, 0);
+        // A help parameter at the other side of the ellipse gives a different turning point: the class stays 3.
+        s.d_nodes[d].data.parameters[1].as_mut().expect("an end").help.base = 3.5;
+        s.classify_help_point_type(d);
+        assert_eq!(s.d_nodes[d].help_point_class, 3);
+        assert!(s.app.take_log().is_empty());
     }
 
     #[test]

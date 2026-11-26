@@ -542,6 +542,118 @@ pub fn r_p_pa(b: &mut BondData) -> i32 {
     0
 }
 
+/// `DCM2_ellipse_parameter(g, v)` (0x4402e0) of an ellipse with no extension: the parameter of the direction v from
+/// the centre. 0.0 if L is more than |v| (`comisd` with `ja`, thus a NaN length continues). Else, with (A, B) of
+/// [`BondGeometry::ellipse_vectors`], t = `atan2(A × v, (−B) × v)`, plus 2π if 0 is more than t. O(1).
+#[must_use]
+pub fn ellipse_parameter(g: &BondGeometry, v: Vec2, globals: &BondGlobals) -> f64 {
+    if globals.linear > v.length() {
+        return 0.0;
+    }
+    let (major, minor) = g.ellipse_vectors(&globals.view);
+    let x = (-minor).cross(v);
+    let y = major.cross(v);
+    let t = d3u::maths::atan2(y, x);
+    if 0.0 > t { t + core::f64::consts::TAU } else { t }
+}
+
+/// `DCM2_ellipse_point(g, t)` (0x43fde0) of an ellipse with no extension: (centre + A·c) + B·s, with (s, c) =
+/// `sincos(t)` first, then (A, B) of [`BondGeometry::ellipse_vectors`] and the centre of slot 55 with `true`. O(1).
+#[must_use]
+pub fn ellipse_point(g: &BondGeometry, t: f64, ctx: &ViewContext) -> Vec2 {
+    let (s, c) = d3u::maths::sincos(t);
+    let (major, minor) = g.ellipse_vectors(ctx);
+    (g.ellipse_centre(ctx, true) + major * c) + minor * s
+}
+
+/// `DCM2_ellipse_projected_point(p, g, &failed)` (0x445500): the point of the ellipse nearest to p, from the start
+/// parameter [`ellipse_parameter`] of p − centre, with [`ellipse_projected_point`] (mapped) and [`ellipse_point`]. The
+/// result is the point and the flag `failed`. `DCM2_gm_projected_point` (0x5c4bb0) calls it for the type 3. O(k) in
+/// the iterations of the projection.
+#[must_use]
+pub fn ellipse_projected_point_of(p: Vec2, g: &BondGeometry, globals: &BondGlobals) -> (Vec2, bool) {
+    let ctx = &globals.view;
+    let t0 = ellipse_parameter(g, p - g.ellipse_centre(ctx, true), globals);
+    let (t, failed) = ellipse_projected_point(p, t0, g, false, globals);
+    (ellipse_point(g, t, ctx), failed)
+}
+
+/// `DCM2_help_parameter::vector(transformed)` (slot 3, 0x61c2d0) of a help parameter of an ellipse: P at
+/// `parameter(transformed)` (slot 61 with `true` and the side 2), because an ellipse has no discontinuity. O(1).
+///
+/// # Panics
+///
+/// For the states 6 and 9, where the parameter of `vector` does not subtract the parameter of slot 0 (task B.3).
+#[must_use]
+pub fn help_parameter_point(g: &BondGeometry, help: &HelpParameter, ctx: &ViewContext) -> Vec2 {
+    assert!(
+        !matches!(ctx.state.0, 6 | 9),
+        "DCM2_help_parameter::vector (0x61c2d0) in the state {} comes with task B.3",
+        ctx.state.0
+    );
+    g.ellipse_evaluator(ctx, help.parameter(ctx.state, true), true).point
+}
+
+/// `DCM2_dm_like_minimum_distance(g1, g2, root, data)` (0x391440) for a point g1 (end 0) and an ellipse g2 (end 1)
+/// with no extension. The result is `true` if the help parameter of the ellipse gives the near point of the point.
+/// O(k) in the iterations of the two projections.
+///
+/// The path of the decompiled label 27 (the root has no effect with no circle):
+///
+/// 1. The help points of the two ends (`dm_help_point`): the point, and the parameter of the end of the ellipse.
+/// 2. `DCM2_gm_near_point(ellipse, point)`: the point p, and q on the ellipse ([`ellipse_projected_point_of`]).
+/// 3. `DCM2_gm_turning_point(point, …)`: `point_turning_point` calls it again with the ellipse first, thus the case of
+///    a point of `DCM2_ellipse_turning_point` writes the help parameter.
+/// 4. If |p − centre| is not less than L: `true` only if |p − point of the help point| < L and |q − P(t)| < L. Else
+///    L > |(|p − q|) − |point of the help point − P(t)||.
+///
+/// # Panics
+///
+/// For a circle (`DCM2_dm_is_min_dist_root` and `DCM2_dm_circle_signs`, task G.7) and for other pairs of types (task
+/// B.3). Also for the panics of [`ellipse_projected_point`].
+#[must_use]
+pub fn dm_like_minimum_distance(
+    g1: &BondGeometry,
+    g2: &BondGeometry,
+    data: &DimensionData,
+    globals: &BondGlobals,
+) -> bool {
+    let circle = |k: GeometryKind| k == GeometryKind::CIRCLE || k == GeometryKind::FIXED_RADIUS_CIRCLE;
+    if circle(g1.kind) || circle(g2.kind) {
+        not_ported("DCM2_dm_like_minimum_distance of a circle", 0x39_1440, "G.7");
+    }
+    if (g1.kind, g2.kind) != (GeometryKind::POINT, GeometryKind::ELLIPSE) {
+        panic!(
+            "DCM2_dm_like_minimum_distance (0x391440) of the types {} and {} comes with task B.3",
+            g1.kind.0, g2.kind.0
+        );
+    }
+    let ctx = &globals.view;
+    let (l, state) = (globals.linear, ctx.state);
+    let mut hp_point = plain_end_help_point(data, true, g1, ctx);
+    let mut hp_ellipse = HelpParameter::new(false);
+    parameter_end_help_point(data, false, &mut hp_ellipse, globals);
+    let p = g1.value(ctx);
+    let (q, _) = ellipse_projected_point_of(p, g2, globals);
+    let start = hp_ellipse;
+    if !ellipse_point_turning_point(g2, &start, g1, &mut hp_ellipse, &mut hp_point, globals) {
+        return false;
+    }
+    let centre = g2.ellipse_centre(ctx, true);
+    if crate::branch::jbe(l, (g1.value(ctx) - centre).length()) {
+        if l > (p - hp_point.vector(state, true)).length() {
+            let on_curve = help_parameter_point(g2, &hp_ellipse, ctx);
+            return !crate::branch::jbe(l, (q - on_curve).length());
+        }
+        false
+    } else {
+        let near = (p - q).length();
+        let on_curve = help_parameter_point(g2, &hp_ellipse, ctx);
+        let helped = hp_point.vector(state, true) - on_curve;
+        l > (near - helped.length()).abs()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
