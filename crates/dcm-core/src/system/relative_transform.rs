@@ -97,7 +97,8 @@ const fn row(slot: u16, name: &'static str, address: u32, ported: bool) -> Relat
 /// The slots of `DCM2_relative_transform_node` (0xe12958) that differ from `DCM2_g_node` (0xe0cb18), slots 2 to 370.
 /// The slots 367 thru 370 are the slots of `DCM2_pin_hub`, which the base class does not have.
 ///
-/// The port functions of the ported rows: the field `GNode::relative_transform` (152).
+/// The port functions of the ported rows: the field `GNode::relative_transform` (152) and
+/// `initialise_relative_transform_node` (194).
 pub const RELATIVE_TRANSFORM_G_SLOTS: &[RelativeTransformSlot] = &[
     row(37, "DCM2_relative_transform_node::clean_up", 0x94_b970, false),
     row(
@@ -110,7 +111,7 @@ pub const RELATIVE_TRANSFORM_G_SLOTS: &[RelativeTransformSlot] = &[
     row(174, "DCM2_relative_transform_node::resolve", 0x94_bef0, false),
     row(178, "DCM2_relative_transform_node::mark_resolved", 0x94_ba00, false),
     row(185, "DCM2_relative_transform_node::compute", 0x94_b8c0, false),
-    row(194, "DCM2_relative_transform_node::initialise", 0x94_b980, false),
+    row(194, "DCM2_relative_transform_node::initialise", 0x94_b980, true),
     row(
         213,
         "DCM2_relative_transform_node::passify_transient_bonds",
@@ -204,8 +205,8 @@ pub const RELATIVE_TRANSFORM_GEOMETRY_SLOTS: &[RelativeTransformSlot] = &[
 
 /// The slots of `DCM2_equal_relative_transform` (0xe13500) that differ from `DCM2_d_node` (0xdb7590), slots 2 to 332.
 ///
-/// The port functions of the ported rows: the base flood fill, which adds the third geometry (174), and the field
-/// `System::equal_relative_transforms` (280, 284, 285, 295, and 296).
+/// The port functions of the ported rows: `activate_equal_relative_transform` (52), the base flood fill, which adds the
+/// third geometry (174), and the field `System::equal_relative_transforms` (280, 284, 285, 295, and 296).
 pub const EQUAL_RELATIVE_TRANSFORM_D_SLOTS: &[RelativeTransformSlot] = &[
     row(21, "DCM2_equal_relative_transform::erase", 0x94_bb40, false),
     row(37, "DCM2_equal_relative_transform::clean_up", 0x94_bb70, false),
@@ -215,7 +216,7 @@ pub const EQUAL_RELATIVE_TRANSFORM_D_SLOTS: &[RelativeTransformSlot] = &[
         0x94_bd80,
         false,
     ),
-    row(52, "DCM2_equal_relative_transform::activate", 0x94_bde0, false),
+    row(52, "DCM2_equal_relative_transform::activate", 0x94_bde0, true),
     row(
         89,
         "DCM2_equal_relative_transform::prepare_for_resolve",
@@ -387,6 +388,73 @@ impl<F: Application> System<F> {
         self.set_n_constraints(d);
     }
 
+    /// Slot 194 of a relative transform node: `DCM2_relative_transform_node::initialise()` (0x94b980). The number of
+    /// transient bonds (+552) becomes 0, then the base `DCM2_g_node::initialise` (0x5fa9b0) runs. O(1).
+    ///
+    /// # Panics
+    ///
+    /// If `g` is not a relative transform node.
+    pub(crate) fn initialise_relative_transform_node(&mut self, p: Id<Partition>, g: Id<GNode>) {
+        let data = self.g_nodes[g]
+            .relative_transform
+            .as_deref_mut()
+            .unwrap_or_else(|| panic!("initialise (0x94b980) of the g node {g:?}, which is not a relative transform"));
+        data.transient_count = 0;
+        self.initialise_base_g_node(p, g);
+    }
+
+    /// Slot 52 of an EQUAL_RELATIVE_TRANSFORM d node: `DCM2_equal_relative_transform::activate(a1)` (0x94bde0). The
+    /// port calls it as `activate(true)`, as for the base function. O(1).
+    ///
+    /// 1. Slot 158 (`DCM2_d_node::set_n_constraints`, 0x4028c0).
+    /// 2. `count_dimension(30)` (0x5a62e0) on the global data of the partition of the d node (+56).
+    /// 3. If the d node has no star (slot 296, +320): slot 89, `prepare_for_resolve(a1, null, null)` (0x94c230).
+    ///
+    /// The function does not call the base activate: the bonds and the status do not change.
+    ///
+    /// # Panics
+    ///
+    /// If `d` is not an EQUAL_RELATIVE_TRANSFORM d node, and at slot 89 (refer to
+    /// [`Self::prepare_equal_relative_transform_for_resolve`]).
+    pub(crate) fn activate_equal_relative_transform(&mut self, d: Id<DNode>) {
+        let star = self
+            .equal_relative_transforms
+            .get(&d)
+            .unwrap_or_else(|| panic!("activate (0x94bde0) of the d node {d:?}, which is not EQUAL_RELATIVE_TRANSFORM"))
+            .star;
+        self.set_n_constraints(d);
+        let p = self.partition_of_d(d);
+        let kind = self.d_nodes[d].kind.0;
+        self.partitions[p].global_data.count_dimension(kind);
+        if star.is_none() {
+            self.prepare_equal_relative_transform_for_resolve(d, true);
+        }
+    }
+
+    /// Slot 89 of an EQUAL_RELATIVE_TRANSFORM d node: `DCM2_equal_relative_transform::prepare_for_resolve(a1, null,
+    /// null)` (0x94c230). The port stops here.
+    ///
+    /// The original (reading, and `gdb` in `p4_relative_transform`: one call for each d node from slot 52) makes a
+    /// `DCM2_rigid_star_node` with the component 3 and the vtable 0xe13f70 (`DCM2_equal_relative_transform_star`) in
+    /// +320, and `DCM2_g_node::initialise` of the star. Then three `DCM2_rigid_star_d_node` objects with the vtable
+    /// 0xe14b38 in the system dimension list: the type 64 (`EQUAL_RELATIVE_TRANSFORM_END`) on g1 and on g2, and the
+    /// type 65 (`EQUAL_RELATIVE_TRANSFORM_CEN`) on the relative transform node. Then `set_star`, slot 39 and slot 51
+    /// (`initialise(false, a1, false)`) of each star d node, a constraint loop if `collect_constraint_loops(0)`, the
+    /// rigid body freedoms of g1 (or of g2 if 0) in +248 of each star d node, `make_passive`, and slot 29
+    /// `set_status(REDUNDANT, 0)`. A circle g1 also gets an internal EQUAL_RADIUS (12) constraint to g2 in +328, and
+    /// an ellipse gets EQUAL_MAJOR_RADIUS and EQUAL_MINOR_RADIUS in +328 and +336.
+    ///
+    /// # Panics
+    ///
+    /// Always: the star of an EQUAL_RELATIVE_TRANSFORM d node comes with task B.4.
+    pub fn prepare_equal_relative_transform_for_resolve(&mut self, d: Id<DNode>, a1: bool) {
+        let _ = (d, a1);
+        panic!(
+            "DCM2_equal_relative_transform::prepare_for_resolve (0x94c230, slot 89 of an EQUAL_RELATIVE_TRANSFORM d node) \
+             comes with task B.4"
+        )
+    }
+
     /// The stop of a base function of the port at a slot that `DCM2_relative_transform_node` overrides with a function
     /// that has no port ([`RELATIVE_TRANSFORM_G_SLOTS`]). Each other node returns. O(k) in the rows of the table.
     ///
@@ -530,6 +598,40 @@ mod tests {
             "the hx node of the third geometry"
         );
         assert_eq!(s.g_nodes[g[0]].app_d_nodes, vec![d]);
+    }
+
+    #[test]
+    fn the_initialise_of_the_node_clears_the_transient_count() {
+        let (mut s, _) = system();
+        let node = s.add_relative_transform(AppPtr::from_addr(10)).expect("a node");
+        if let Some(data) = s.g_nodes[node].relative_transform.as_deref_mut() {
+            data.transient_count = 2;
+        }
+        let p = s.partition_of(node);
+        s.initialise_g_node(p, node);
+        assert_eq!(
+            s.g_nodes[node]
+                .relative_transform
+                .as_deref()
+                .map(|data| data.transient_count),
+            Some(0)
+        );
+    }
+
+    #[test]
+    #[should_panic(expected = "DCM2_equal_relative_transform::prepare_for_resolve (0x94c230, slot 89")]
+    fn the_activate_counts_the_type_30_and_stops_at_the_prepare_with_no_star() {
+        let (mut s, g) = system();
+        let node = s.add_relative_transform(AppPtr::from_addr(10)).expect("a node");
+        let d = s.add_d3(AppPtr::from_addr(20), g[0], g[1], node).expect("a d node");
+        let p = s.partition_of_d(d);
+        s.partitions[p].global_data.type_30 = 0;
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| s.activate(d)));
+        assert_eq!(
+            s.partitions[p].global_data.type_30, 1,
+            "the count comes before the prepare"
+        );
+        std::panic::resume_unwind(result.expect_err("the prepare stops"));
     }
 
     #[test]

@@ -76,6 +76,8 @@ pub struct GlobalData {
     pub linear_patterns: i32,
     /// The count of the circular pattern geometries (+192): `count_geometry` for the type 17
     pub circular_patterns: i32,
+    /// The count of the relative transform geometries (+164): `count_geometry` for the type 26
+    pub relative_transforms: i32,
 }
 
 impl GlobalData {
@@ -85,7 +87,8 @@ impl GlobalData {
     }
 
     /// `DCM2_global_data::count_geometry(type)` (0x5a6230) for the slice: a circle adds 1 to +12, a linear pattern 1
-    /// to +188, a circular pattern 1 to +192, and a 2D pattern 1 to +84. A point and a line count nothing.
+    /// to +188, a circular pattern 1 to +192, a 2D pattern 1 to +84, and a relative transform 1 to +164. A point and
+    /// a line count nothing.
     ///
     /// # Panics
     ///
@@ -96,7 +99,8 @@ impl GlobalData {
             16 => self.linear_patterns += 1,
             17 => self.circular_patterns += 1,
             25 => self.patterns += 1,
-            other @ (3..=11 | 18..=21 | 24 | 26) => {
+            26 => self.relative_transforms += 1,
+            other @ (3..=11 | 18..=21 | 24) => {
                 panic!("the geometry count of the type {other} comes with tasks B.3, B.4, and B.5")
             }
             _ => {}
@@ -249,8 +253,8 @@ impl<F: Application> System<F> {
             }
             return;
         }
-        if geometry.pattern_2d.is_some() {
-            // `DCM2_gm_box` (0x5bf330) has no case for the type 25: the default case adds nothing.
+        if geometry.pattern_2d.is_some() || geometry.relative_transform.is_some() {
+            // `DCM2_gm_box` (0x5bf330) has no case for the types 25 and 26: the default case adds nothing.
             return;
         }
         match self.read_value(g) {
@@ -346,6 +350,11 @@ impl<F: Application> System<F> {
         if self.g_nodes[g].pattern_2d.is_some() {
             // Slot 194 of a 2D pattern node is its own function (0x7a5fd0).
             self.initialise_pattern_2d_node(p, g);
+            return;
+        }
+        if self.g_nodes[g].relative_transform.is_some() {
+            // Slot 194 of a relative transform node is its own function (0x94b980).
+            self.initialise_relative_transform_node(p, g);
             return;
         }
         self.initialise_base_g_node(p, g);

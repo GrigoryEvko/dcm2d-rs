@@ -416,6 +416,10 @@ impl<F: Application> System<F> {
             self.activate_patterned_2d_d_node(d);
             return;
         }
+        if self.equal_relative_transforms.contains_key(&d) {
+            self.activate_equal_relative_transform(d);
+            return;
+        }
         self.d_nodes[d].unusable = false;
         self.set_n_constraints(d);
         let [h1, h2] = self.d_nodes[d].bonds;
@@ -753,8 +757,9 @@ impl<F: Application> System<F> {
     /// The result is 4 if an end is free or has bit 27 of +488. Else it is 2 if an end is frozen. Else it is 3 if a
     /// lock fixes an end (only with the graph 0), and 1 if no lock fixes an end.
     ///
-    /// The d node +288 is null, thus the function makes the computer (0x540420). The computer holds g2, then g1, and
-    /// adds no third node (+304 is null), no variable, no equal size, and no t node. The geometries are in no set,
+    /// The d node +288 is null, thus the function makes the computer (0x540420). The computer holds the third node of
+    /// slot 172 (the hx node +304) if the d node has one, then g2 and g1. It adds no variable, no equal size, and no t
+    /// node. The geometries are in no set,
     /// thus `constraint_solvability_state` (0x540b90) gives `global_state` (0x540a90). That function tests bit 3 of g
     /// node byte +491, which is bit 27 of the flag word +488, on each end first. `global_state(g)` (0x540d00) then
     /// reads `global_fixed_state` (0x5e6490): 2 with bit 3 of +492, else +140. The list of a node of a partition
@@ -762,8 +767,8 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For the graph 2 (`effective_fixed_state`, 0x5e63a0): task L.3. For a d node with a third geometry and no free
-    /// end among g1 and g2: the computer also holds the third node (task B.4).
+    /// For the graph 2 (`effective_fixed_state`, 0x5e63a0): task L.3. For a d node with a fourth geometry (the hx node
+    /// +360) and no free end among g1 and g2: task B.4.
     ///
     /// A star d node uses slot 276 of its class (0x9cb1e0): refer to [`Self::star_solvability_state`].
     #[must_use]
@@ -773,12 +778,18 @@ impl<F: Application> System<F> {
         }
         let [h1, h2] = self.d_nodes[d].bonds;
         let ends = [self.bonds[h2].g_node, self.bonds[h1].g_node];
-        let states = ends.map(|g| self.solvability_global_state(g, graph));
-        if !states.contains(&3) && self.d_nodes[d].extra[0].is_some() {
-            // The hx nodes at +304 and +360: the computer also holds the third and the fourth node.
-            panic!(
-                "the third node (+304) of the computer of constraint_solvability_state (0x540420) comes with task B.4"
-            )
+        let mut states = ends.map(|g| self.solvability_global_state(g, graph)).to_vec();
+        let [third, fourth] = self.d_nodes[d].extra;
+        if !states.contains(&3) {
+            // The computer (0x540420) holds the node of slot 172 (`third_node`, the hx node +304) first. The result
+            // does not depend on the sequence of the nodes.
+            assert!(
+                fourth.is_none(),
+                "the fourth node (+360) of the computer of constraint_solvability_state (0x540420) comes with task B.4"
+            );
+            if let Some(g3) = third {
+                states.push(self.solvability_global_state(g3, graph));
+            }
         }
         Self::solvability_of_states(&states)
     }
