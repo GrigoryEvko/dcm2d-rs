@@ -1046,7 +1046,7 @@ impl<F: Application> System<F> {
     ///    that the port does not keep.
     /// 4. Outside the states 12 and 13: `DCM2_dynamic_root_update_non_regenerated` on the dimension lists.
     ///    TODO(task G.7): it is `DCM2_dynamic_root_update` for a geometry that is not regenerated, and the port does
-    ///    not have it (refer to [`Self::dynamic_root_update`]).
+    ///    not have it (refer to `dynamic_root_update`).
     /// 5. `process_unresolved` (slot 203) writes the status of each node of `unresolved_list` again, with no change.
     ///
     /// The conics, the splines, the parametric curves, the snapping, the r and e lists, and the transient bonds
