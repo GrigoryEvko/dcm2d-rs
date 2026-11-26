@@ -809,7 +809,10 @@ impl<F: Application> System<F> {
         let st = TStatus::Exact;
         let partner = self.partner(h);
         // Slot 112 (`a_midstar_node`) is true only for the star of a midpoint (0x5991f0).
-        let midstar = self.g_nodes[partner].star.is_some();
+        let midstar = self.g_nodes[partner]
+            .star
+            .as_ref()
+            .is_some_and(|s| s.kind == super::star::StarKind::Midpoint);
         if let Some(g) = b.moving {
             // A partner of type 15 keeps the geometry, unless it is a midstar node.
             if self.geometry(partner).kind.0 != 15 || midstar {

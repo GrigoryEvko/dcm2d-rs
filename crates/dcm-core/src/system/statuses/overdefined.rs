@@ -4,8 +4,9 @@
 //! The port makes no constraint loop. Each constructor of `DCM2_constraint_loop` (0x316480, 0x3163b0, 0x317620) puts
 //! the loop into the loop list of its partition (+256). The callers of the constructors are in the parts of the
 //! resolve that the port does not have (conics, ellipses, symmetries, equal distances, ic nodes, and diamonds), or in
-//! a branch that the port does not reach (the rigid pair stack of `partition_equal_radii`, 0x48fe00). Thus the loop
-//! list of a partition of the port is always empty.
+//! a branch that the port does not reach (the rigid pair stack of `partition_equal_radii`, 0x48fe00). The port keeps no
+//! loop list. Two loops of the original are known: the loops of an equal distance, and the loop that slot 89 of a
+//! SYMMETRIC d node (0x413700) makes when `collect_constraint_loops(0)` is true. `set_loop_statuses` stops for them.
 //!
 //! The manager globals bytes +29 and +30 and the partition byte +3274 are 0: the constructors (0x5a6ba0 and
 //! 0x63ed40) write 0, and the port has no writer. Manager slot 21 (`configuring_state`) is the base function, thus
@@ -100,12 +101,13 @@ impl<F: Application> System<F> {
     /// `DCM2_constraint_loop_list::set_statuses()` (0x31bf10) on the loop list of the partition (+256). The result is
     /// the selected algorithm. O(1).
     ///
-    /// `old_algorithm` (0x319750) runs only on a loop list with a head, and the loop list of the port is always empty
-    /// (refer to the module text). Thus [`LoopAlgorithm::Old`] has no effect.
+    /// `old_algorithm` (0x319750) runs only on a loop list with a head, and the port keeps no loop list (refer to the
+    /// module text). Thus [`LoopAlgorithm::Old`] has no effect.
     ///
     /// # Panics
     ///
-    /// For `new_algorithm` (option 1038700) and `algorithm_three`: task K.2.
+    /// For `new_algorithm` (option 1038700) and `algorithm_three`: task K.2. For the loops of an equal distance and
+    /// of a symmetry star: task B.4.
     pub fn set_loop_statuses(&mut self, p: Id<Partition>) -> LoopAlgorithm {
         let algorithm = self.select_loop_algorithm(p);
         assert!(
@@ -115,6 +117,10 @@ impl<F: Application> System<F> {
         assert!(
             self.partitions[p].plan.equal_distance_loops.is_empty(),
             "old_algorithm (0x319750) on the loops of an equal distance comes with task B.4"
+        );
+        assert!(
+            !self.symmetry_star_loop(p),
+            "old_algorithm (0x319750) on the loop of a symmetry star comes with task B.4"
         );
         algorithm
     }

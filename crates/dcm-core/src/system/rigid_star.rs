@@ -400,6 +400,18 @@ impl<F: Application> System<F> {
         Self::solvability_of_states(&states)
     }
 
+    /// `true` if the original has the constraint loop of a symmetry star in the loop list of `p` (+256): a SYMMETRIC
+    /// d node of the dimension list has its star, and `collect_constraint_loops(0)` is true (step 3 of
+    /// [`Self::prepare_symmetric_for_resolve`]). O(d) in the d nodes.
+    #[must_use]
+    pub fn symmetry_star_loop(&self, p: Id<crate::system::Partition>) -> bool {
+        let list = self.partitions[p].dimensions;
+        let star = crate::model::list::nodes_of(&self.d_nodes, &self.d_lists, list)
+            .into_iter()
+            .any(|d| self.d_nodes[d].kind == ConstraintKind::SYMMETRIC && self.d_nodes[d].star.is_some());
+        star && self.collect_constraint_loops(p, 0)
+    }
+
     /// The stop of `DCM2_g_node::locally_resolvable(alt, V)` (0x9095e0) at its first call,
     /// `star_set_resolvable` (0x921840): that function returns 0 at once for a node of a type other than 0, 1, 2, and
     /// 12, and else calls `symmetric_pair_resolvable` (0x920ce0). That function walks the active bonds of the node
@@ -624,6 +636,36 @@ mod tests {
         s.prepare_symmetric_for_resolve(d, true);
         s.stop_at_symmetric_pair_resolvable(g[2]);
         s.stop_at_symmetric_pair_resolvable(g[0]);
+    }
+
+    #[test]
+    fn the_clean_up_erases_the_star_and_a_new_activate_makes_a_new_star() {
+        let (mut s, _, d) = symmetric_points();
+        let p = s.partition_of_d(d);
+        s.activate(d);
+        let star = s.d_nodes[d].star.expect("the first star");
+        assert!(
+            s.symmetry_star_loop(p),
+            "the default options collect the loops of the kind 0"
+        );
+        s.clean_up_nodes(p);
+        assert_eq!(s.d_nodes[d].star, None, "0x414e50 writes null into +320");
+        assert!(s.g_nodes.get(star).is_none(), "step 5 erases the star g node");
+        assert!(nodes_of(&s.d_nodes, &s.d_lists, s.partitions[p].system_dimensions).is_empty());
+        assert!(!s.symmetry_star_loop(p));
+        s.activate(d);
+        let again = s.d_nodes[d].star.expect("a new star");
+        assert_eq!(s.star_d_nodes(again).len(), 3);
+    }
+
+    #[test]
+    #[should_panic(expected = "DCM2_star_d_node::between_rigid (0x9cbfe0, slot 147 of a symmetry star d node")]
+    fn a_ported_base_function_stops_at_a_slot_of_the_symmetry_d_node() {
+        let (mut s, _, d) = symmetric_points();
+        s.prepare_symmetric_for_resolve(d, true);
+        let d1 = s.star_d_nodes(s.d_nodes[d].star.expect("the star"))[0];
+        s.stop_at_override(d1, 60);
+        s.stop_at_override(d1, 147);
     }
 
     #[test]
