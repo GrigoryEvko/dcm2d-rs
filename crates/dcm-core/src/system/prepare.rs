@@ -491,29 +491,55 @@ impl<F: Application> System<F> {
         self.partitions[p].global_data.types_table = 0;
     }
 
-    /// `DCM2_idimension_system::reset(P, b)`: the clone 0x640e30 of `reset(a1, a2, a3, a4)` (0x641bd0) with a1 =
-    /// false, a2 = false, a3 = b, and a4 = false (notes sections 27.6 and 110.7).
-    ///
-    /// A locked partition does not change. A solved partition (`e_status` not 0) gets `clean_up_nodes`, `e_status`
-    /// 0, and the byte +2428 = 0. With `b`, the state check goes. The tail is the reset of the edit functions: the
-    /// last command 0 (with `b`), the byte +2428 = 0, and the changed status 4. The twelve `DCM2_dof_cache`
-    /// objects, `unset_all_singular`, and the event observers have no state in the port.
-    ///
-    /// O(n) in the nodes of the g lists.
+    /// `DCM2_idimension_system::reset(P, b)`: the clone 0x640e30 of [`Self::reset_with`] with a1 = false, a2 =
+    /// false, a3 = b, and a4 = false (notes sections 27.6 and 110.7). O(n) in the nodes.
     pub fn reset(&mut self, p: Id<Partition>, b: bool) {
+        self.reset_with(p, false, false, b, false);
+    }
+
+    /// `DCM2_idimension_system::reset(a1, a2, a3, a4)` (0x641bd0, notes sections 27.6 and 110.7). O(n) in the nodes.
+    ///
+    /// A locked partition (byte +3275) does not change. Else:
+    ///
+    /// 1. With `a1` and the manager globals byte +370 = 0, the nodes of the list at +208 are erased. The slice has
+    ///    no node in that list.
+    /// 2. If `e_status` is not 0 or `a2` is set: `clean_up_nodes`, `e_status` 0, and the byte +2428 = 0. The twelve
+    ///    `DCM2_dof_cache` objects have no state in the port.
+    /// 3. The tail `reset_tail` with `a3` and `a4`.
+    pub fn reset_with(&mut self, p: Id<Partition>, a1: bool, a2: bool, a3: bool, a4: bool) {
+        let _ = a1;
         if self.partitions[p].reset_locked {
             return;
         }
-        if self.partitions[p].e_status != 0 {
+        if self.partitions[p].e_status != 0 || a2 {
             self.clean_up_nodes(p);
             let partition = &mut self.partitions[p];
             partition.e_status = 0;
             partition.balance_valid = false;
         }
-        if b {
-            self.partitions[p].state_check = None;
+        self.reset_tail(p, a3, a4);
+    }
+
+    /// The tail of [`Self::reset_with`] (0x641bd0, from the test of `a3`): the reset of the edit functions. O(n) in
+    /// the nodes.
+    ///
+    /// With `a3`: [`Self::reset_incremental_things`] with `a4`, the last command 0, and `DCM2_state_check::reset`
+    /// (0x9cd650), which removes the nodes of the state check but keeps its mode. Then the byte +2428 = 0, the
+    /// changed status 4, and the byte +2785 = 0. `unset_all_singular` and the event observers (event 1) have no
+    /// state in the port.
+    pub(crate) fn reset_tail(&mut self, p: Id<Partition>, a3: bool, a4: bool) {
+        if a3 {
+            self.reset_incremental_things(p, a4);
+            let partition = &mut self.partitions[p];
+            partition.last_command = 0;
+            if let Some((_, nodes)) = &mut partition.state_check {
+                nodes.clear();
+            }
         }
-        self.reset_partition(p, b);
+        let partition = &mut self.partitions[p];
+        partition.balance_valid = false;
+        partition.changed_status = 4;
+        partition.solved_statuses_set = false;
     }
 
     /// `DCM2_idimension_system::prepare(command, last, a3)` (0x6413f0): the full path (notes section 26.1, step 4).
@@ -523,24 +549,26 @@ impl<F: Application> System<F> {
     /// and `initialise_nodes(a3)`. The result is `true`. The inversion flag cache is the bits 0 to 2 of geometry
     /// +376 of a circle (the type bits 0x404), which the port does not keep.
     ///
+    /// Before the two paths, the byte +2785 becomes 0, and the user abort test without a reset runs
+    /// ([`Self::user_abort`]). An abort gives the result `false` and no other change.
+    ///
     /// # Panics
     ///
-    /// For the incremental path (the last command 1, 2, or 6, and the command 2 or 6), which comes with the
-    /// `re_evaluate` task, and for option 10040 on: the user abort test comes with the manager layer. Interpretation,
-    /// not read: with option 10040 off, `DCM2_user_abort` gives `false`.
+    /// For the incremental path (the last command 1, 2, or 6, and the command 2 or 6): the reuse of a plan in
+    /// `re_evaluate_compute` comes with task K.4.
     ///
     /// The out-parameter `DCM2_last_status` of the original is not ported: the full path writes 0 into it. O(n log
     /// n) criteria through `order_dcm`, and O(n) for the other steps.
     pub fn prepare(&mut self, p: Id<Partition>, command: i32, a3: bool) -> bool {
-        assert!(
-            !self.globals.options.flag(CALL_ABORT),
-            "the user abort test of prepare comes with the manager layer"
-        );
+        self.partitions[p].solved_statuses_set = false;
+        if self.user_abort(false) {
+            return false;
+        }
         let last = self.partitions[p].last_command;
         let incremental = matches!(last, 1 | 2 | 6) && (command & !4) == 2;
         assert!(
             !incremental,
-            "the incremental path of prepare comes with the re_evaluate task"
+            "the incremental path of prepare (the reuse of a plan in re_evaluate_compute) comes with task K.4"
         );
         self.reset(p, false);
         self.partitions[p].last_command = 1;
@@ -978,17 +1006,18 @@ mod tests {
         }
         s.partitions[main].e_status = 1;
         s.partitions[main].last_command = 1;
-        s.partitions[main].state_check = Some((1, Vec::new()));
+        s.partitions[main].state_check = Some((3, ids.clone()));
         s.reset(main, false);
         // unknown = reverse(resolved) ++ reverse(unresolved) ++ the old unknown list.
         assert_eq!(unknown(&s), [ids[1], ids[0], ids[3], ids[2], ids[4]]);
         let p = &s.partitions[main];
         assert_eq!((p.e_status, p.last_command, p.changed_status), (0, 1, 4));
-        assert!(p.state_check.is_some());
+        assert_eq!(p.state_check, Some((3, ids.clone())));
         s.reset(main, true);
+        // The reset of the state check removes the nodes and keeps the mode.
         assert_eq!(
             (s.partitions[main].last_command, s.partitions[main].state_check.clone()),
-            (0, None)
+            (0, Some((3, Vec::new())))
         );
     }
 

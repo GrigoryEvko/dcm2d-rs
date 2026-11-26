@@ -8,6 +8,7 @@
 //! it. The core keeps ids, and not references into an arena, across each callback. The C layer handles a call
 //! of the application into the system during a callback.
 
+pub mod changes;
 pub mod compute;
 pub mod dimension_edit;
 pub mod edit;
@@ -20,6 +21,7 @@ pub mod partition;
 pub mod plan;
 pub mod prepare;
 pub mod radius_edit;
+pub mod re_evaluate;
 pub mod refresh;
 pub mod resolve;
 pub mod statuses;
@@ -78,6 +80,10 @@ pub struct Globals {
     /// of `DCM2_dynamic_root_update`. The partition constructor writes the dword 0x10000 at g2 +136 (0x63f4b1),
     /// thus the byte +138 is 1.
     pub root_writes: bool,
+    /// The g2 globals byte +136: the incremental path of `prepare(2)` (0x6413f0) writes 1 when it changes an
+    /// evaluated partition to the undone state (`e_status` 2). `Re_evaluator::execute` (0x6501f0) writes 0 before and
+    /// after `re_evaluate_compute`, and the reuse of a plan (task K.4) reads it.
+    pub prepare_undone: bool,
 }
 
 impl Globals {
@@ -105,6 +111,7 @@ impl Globals {
             order_in_prepare: true,
             max_partition_size: 50,
             root_writes: true,
+            prepare_undone: false,
         }
     }
 }
@@ -144,8 +151,9 @@ pub struct Partition {
     pub mode: i32,
     /// The byte +2436: compute the statuses (the `re_evaluate` flag). `evaluate` writes 1.
     pub compute_statuses: bool,
-    /// The state check (`DCM2_state_check` at +2440): the mode and the nodes of the last call, or `None` after a
-    /// reset
+    /// The state check (`DCM2_state_check` at +2440): the mode and the nodes of the last call. The constructor
+    /// (0x9cd400) writes the mode 1 and no node. The reset (0x9cd650) removes the nodes and keeps the mode. Thus the
+    /// value is always `Some`.
     pub state_check: Option<(i32, Vec<Id<GNode>>)>,
     /// The plan sequence counter (+2524): `initialise_nodes` writes 1
     pub plan_counter: i32,
@@ -222,7 +230,7 @@ impl Partition {
             global_data: prepare::GlobalData::default(),
             mode: 1,
             compute_statuses: false,
-            state_check: None,
+            state_check: Some((1, Vec::new())),
             plan_counter: 0,
             bias_propagated: false,
             unambiguous_watermark: false,

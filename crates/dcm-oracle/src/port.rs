@@ -879,9 +879,10 @@ impl PortPlay {
             Step::SetOption2 { key, value } => self.set_option2(*key, *value),
             Step::Evaluate => self.evaluate(),
             Step::ReEvaluate { flag } => self.re_evaluate(*flag),
+            Step::Reset { n } => self.reset(*n),
             other => Err(format!(
-                "the port runner plays only add, add_all, fix, set_option, set_option2, evaluate, and re_evaluate, and \
-                 the step is {}",
+                "the port runner plays only add, add_all, fix, set_option, set_option2, evaluate, re_evaluate, and \
+                 reset, and the step is {}",
                 op_name(other)
             )),
         })
@@ -970,28 +971,33 @@ impl PortPlay {
         Ok(())
     }
 
-    /// `DCM_set_option`: the public option `value`. The original ignores a value that it does not know.
+    /// `DCM_reset(ds, n)`: `dimension_system::reset` (0x3a88a0) calls the manager reset with (n ≠ 0, true).
+    fn reset(&mut self, n: i32) -> StepOutcome {
+        self.call("DCM_reset", vec![Value::Int(n.into())]);
+        self.guarded(|system| system.reset_manager(n != 0, true))?;
+        self.finish_return("DCM_reset", None);
+        Ok(())
+    }
+
+    /// `DCM_set_option`: the public option `value`. The original ignores a value that it does not know. A change of
+    /// an option with `post_change_reset` (0x3363a0) then resets the system with (false, false).
     fn set_option(&mut self, value: i32) -> StepOutcome {
         let option = DcmOption::try_from(ffi::DCM_option(value)).ok();
-        if let Some(option) = option
-            && self.system.globals.options.clone().set_public(option)
-        {
-            return Err(format!(
-                "the option {value} changes an option with post_change_reset, and the port has no manager reset"
-            ));
-        }
         self.call("DCM_set_option", vec![Value::Int(value.into())]);
-        if let Some(option) = option {
-            self.system.globals.options.set_public(option);
+        if let Some(option) = option
+            && self.system.globals.options.set_public(option)
+        {
+            self.guarded(|system| system.reset_manager(false, false))?;
         }
         self.finish_return("DCM_set_option", None);
         Ok(())
     }
 
-    /// `DCM_set_option2`: the raw value of a key.
+    /// `DCM_set_option2`: the raw value of a key. A key with `post_change_reset` then resets the system with (false,
+    /// false), also when the value does not change.
     fn set_option2(&mut self, key: i32, value: i32) -> StepOutcome {
         let mut asked = false;
-        let probe = self.system.globals.options.clone().set_key(key, value, || {
+        self.system.globals.options.clone().set_key(key, value, || {
             asked = true;
             false
         });
@@ -1000,16 +1006,14 @@ impl PortPlay {
                 "the key {key} asks if a system has inequalities, and the port has no inequalities"
             ));
         }
-        if probe.reset {
-            return Err(format!(
-                "the key {key} has post_change_reset, and the port has no manager reset"
-            ));
-        }
         self.call(
             "DCM_set_option2",
             vec![Value::Int(key.into()), Value::Int(value.into())],
         );
         let outcome = self.system.globals.options.set_key(key, value, || false);
+        if outcome.reset {
+            self.guarded(|system| system.reset_manager(false, false))?;
+        }
         self.finish_return("DCM_set_option2", Some(Value::Int((outcome.code as i32).into())));
         Ok(())
     }

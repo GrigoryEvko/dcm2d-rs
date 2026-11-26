@@ -180,6 +180,10 @@ pub struct GNode {
     /// The slice has no inequality, thus one combination of supports and one root. −1 means that the node has no
     /// root, and the compute does nothing.
     pub root_number: i32,
+    /// The change mark (+316): 0 "changed until `re_evaluate`", 1 "changed until `evaluate`", or 2 "no change". The
+    /// constructor writes 2 (the qword at +312), and `initialise` does not write it. Only `changed()` (task K.4)
+    /// writes 0 or 1. Refer to [`super::changes`].
+    pub changed: i32,
 }
 
 impl GNode {
@@ -219,6 +223,7 @@ impl GNode {
             set_bond_type: 0,
             s_index_case: SIndexCase::ZERO,
             root_number: 0,
+            changed: super::changes::NO_CHANGE,
         }
     }
 }
@@ -270,6 +275,9 @@ pub struct DNode {
     /// The circle roots of chirality 0 and 1 (+240, +244): `circle_root(0)` and `circle_root(1)`. The constructor
     /// writes 0.
     pub circle_roots: [i32; 2],
+    /// The change mark (`DCM2_v_node` +144), with the values of [`GNode::changed`]. The v node constructor (0xb85ef0)
+    /// writes 2 (the qword at +144), and `initialise` does not write it.
+    pub changed: i32,
 }
 
 impl Linked for DNode {
@@ -333,6 +341,8 @@ pub struct RNode {
     pub status: i32,
     /// The two previous public statuses (+220, +224)
     pub previous_status: [i32; 2],
+    /// The change mark (`DCM2_v_node` +144), as for [`DNode::changed`]. The v node constructor writes 2.
+    pub changed: i32,
 }
 
 impl RNode {

@@ -56,6 +56,56 @@ const KNOWN_DIFFERENCES: &[(&str, usize, &str)] = &[
         40,
         "the resolve order of a star (DCM2_pre_resolve_general, task L.3 part b)",
     ),
+    (
+        "r5_star",
+        32,
+        "the resolve order of a star (DCM2_pre_resolve_general, task L.3 part b)",
+    ),
+    (
+        "r5_star_with_queries",
+        40,
+        "the resolve order of a star (DCM2_pre_resolve_general, task L.3 part b)",
+    ),
+    (
+        "r5_star_swapped",
+        32,
+        "the resolve order of a star (DCM2_pre_resolve_general, task L.3 part b)",
+    ),
+    (
+        "r5_star_swapped_with_queries",
+        40,
+        "the resolve order of a star (DCM2_pre_resolve_general, task L.3 part b)",
+    ),
+    (
+        "r5b_status_repeat",
+        34,
+        "the node that resolves last moves: the original moves the line (probably DCM2_pre_resolve_general, task L.3 part b)",
+    ),
+    (
+        "r5b_status_repeat_with_queries",
+        42,
+        "the node that resolves last moves: the original moves the line (probably DCM2_pre_resolve_general, task L.3 part b)",
+    ),
+    (
+        "r5b_point_defined",
+        45,
+        "the list order after a first solve: the original reads the line first in the second solve (to find, task K.3 part b or L.3 part b)",
+    ),
+    (
+        "r5b_point_defined_with_queries",
+        53,
+        "the list order after a first solve: the original reads the line first in the second solve (to find, task K.3 part b or L.3 part b)",
+    ),
+    (
+        "r5b_line_angle",
+        39,
+        "the erased_node callbacks of DCM_delete_dimension_system (task S.5)",
+    ),
+    (
+        "r5b_line_angle_with_queries",
+        42,
+        "the erased_node callbacks of DCM_delete_dimension_system (task S.5)",
+    ),
 ];
 
 /// Play a scenario on the port, compare the log with the record, and panic with the first difference.

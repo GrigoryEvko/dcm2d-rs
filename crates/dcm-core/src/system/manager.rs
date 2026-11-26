@@ -236,16 +236,22 @@ impl<F: Application> System<F> {
         saved && matches!(q.last_command, 1 | 2 | 6)
     }
 
-    /// The solve of one partition in `re_evaluate`: the `Re_evaluator` task and `re_evaluate_compute` (0x64f940,
-    /// notes section 26.1). The result is `true` if the partition used its plan again.
+    /// The solve of one partition in `re_evaluate`: `Re_evaluator::execute` (0x6501f0). The result is `true` if the
+    /// partition used its plan again.
+    ///
+    /// The undo mode is `DCM_UNDO_TO_PREVIOUS` (1) if `e_status` is not 2, else `DCM_UNDO_TO_INITIAL` (0). The g2
+    /// globals byte +136 becomes 0 before and after [`Self::re_evaluate_compute`], which gets no node list. O(n log n)
+    /// in the nodes, as `re_evaluate_compute`.
     ///
     /// # Panics
     ///
-    /// Always at this time: the stages come with the tasks S.4 (the preparation and path A), K.4 (path B), L.3 to
-    /// L.6 (the plan), S.2 (the compute), and S.3 (the statuses and `tidy_up`).
+    /// At `resolve_geometries` (the plan comes with the tasks L.3 to L.6), and for the reuse of a plan (task K.4).
     pub fn re_evaluate_partition(&mut self, p: Id<Partition>, flag: bool, mode: SolvingMode) -> bool {
-        let _ = (p, flag, mode);
-        unimplemented!("the re-evaluation of a partition: the tasks S.4, K.4, L.3 to L.6, S.2, and S.3");
+        let undo_mode = self.partitions[p].e_status != 2;
+        self.globals.prepare_undone = false;
+        let reused = self.re_evaluate_compute(p, &[], flag, mode as i32, undo_mode);
+        self.globals.prepare_undone = false;
+        reused
     }
 
     /// The solve of one partition: the `Evaluator` task and `DCM2_idimension_system::evaluate` (0x64f570, notes
@@ -293,6 +299,23 @@ impl<F: Application> System<F> {
         self.reset_changed_status(p, false, false);
         self.user_abort(false);
         self.partitions[p].jiggle_mode = true;
+    }
+
+    /// `DCM2_idim_sys_manager::reset(a1, a2)` (0x689710, slot 13): the reset of the system (notes section 27.6).
+    /// O(n) in the partitions and the nodes.
+    ///
+    /// The re-evaluate checker (+2184) goes. The dynamic evaluate checker (+2192) has no state in the port (task
+    /// K.5). Then each partition, from the head of the partition list, gets [`Self::reset_with`] with (a1, false,
+    /// true, a2). Thus each partition loses its plan and its state check nodes, and gets the last command 0 and the
+    /// changed status 4.
+    ///
+    /// The callers: `DCM_reset(ds, n)` (`dimension_system::reset`, 0x3a88a0) gives (n ≠ 0, true), and
+    /// `DCM2_options_utilities::post_change_reset` (0x3363a0) gives (false, false) after the change of an option.
+    pub fn reset_manager(&mut self, a1: bool, a2: bool) {
+        self.re_evaluate_checker = None;
+        for p in self.partition_list.clone() {
+            self.reset_with(p, a1, false, true, a2);
+        }
     }
 
     /// Make sure that the partitions run in series.
@@ -408,5 +431,35 @@ mod tests {
         let p1 = s.partitions.insert(Partition::new(&mut s.g_lists, &mut s.d_lists));
         s.partition_list = vec![p1, main];
         assert_eq!(s.stack_partitions(), [main, p1]);
+    }
+
+    #[test]
+    fn the_manager_reset_resets_each_partition_and_deletes_the_checker() {
+        let mut s = system();
+        let main = s.main;
+        let p1 = s.partitions.insert(Partition::new(&mut s.g_lists, &mut s.d_lists));
+        s.partition_list = vec![p1, main];
+        s.re_evaluate_checker = Some(ReEvaluateChecker::new(&[], true, SolvingMode::StandardSolve));
+        for p in [p1, main] {
+            let q = &mut s.partitions[p];
+            (q.last_command, q.changed_status, q.solved_statuses_set) = (1, 2, true);
+            q.state_check = Some((5, Vec::new()));
+        }
+        s.partitions[p1].reset_locked = true;
+        s.reset_manager(true, true);
+        assert_eq!(s.re_evaluate_checker, None);
+        let q = &s.partitions[main];
+        assert_eq!(
+            (
+                q.last_command,
+                q.changed_status,
+                q.solved_statuses_set,
+                q.state_check.clone()
+            ),
+            (0, 4, false, Some((5, Vec::new())))
+        );
+        // A locked partition does not change.
+        assert_eq!((s.partitions[p1].last_command, s.partitions[p1].changed_status), (1, 2));
+        assert!(s.app.take_log().is_empty());
     }
 }

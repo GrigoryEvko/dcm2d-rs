@@ -115,6 +115,7 @@ impl<F: Application> System<F> {
             rigid: false,
             status: 0,
             previous_status: [0, 0],
+            changed: super::changes::NO_CHANGE,
         });
         debug_assert_eq!(inserted, r, "the arena gave the announced id");
         let list = match self.partitions[p].radii {
