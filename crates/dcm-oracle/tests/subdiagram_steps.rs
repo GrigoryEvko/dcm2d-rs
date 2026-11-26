@@ -643,6 +643,14 @@ fn the_original_process_for_resolve_and_resolvable() {
                 eprintln!("{file}: records {records:?}");
                 assert_eq!((result, counts), (1, [4, 4, 4, 4, 0]), "{file}");
                 assert_eq!(records, expected_records(), "{file}");
+                // The bytes that the port takes as clear, +384 (−1 in `fix_scaling_freedom`), and the duplicate byte
+                // +48 of each v record.
+                let bytes = [358, 368, 376, 381, 382, 448].map(|o| read::<u8>(s, o));
+                let dwords = [read::<i32>(s, 128), read::<i32>(s, 384)];
+                let records: *const u8 = read(s, 72);
+                let duplicates: Vec<u8> = (0..4).map(|i| read::<u8>(records, 88 * i + 48)).collect();
+                eprintln!("{file}: bytes {bytes:?}, dwords {dwords:?}, duplicates {duplicates:?}");
+                assert_eq!((bytes, dwords, duplicates), ([0; 6], [0, -1], vec![0; 4]), "{file}");
             }
         });
         return;
