@@ -518,6 +518,34 @@ mod tests {
         );
     }
 
+    /// The chain F-P1-H-P3-P4 with a leaf A that has a distance only to H. H has three DISTANCE bonds to points, but
+    /// the bond to the free leaf A is not a bond of the chains. Thus H is not a node, and the walk goes through H.
+    #[test]
+    fn a_free_leaf_does_not_make_a_node() {
+        let geometry = [
+            point(1, 0.0, 0.0),
+            point(2, 1.5, 0.2),
+            point(3, 3.2, 0.5),
+            point(4, 4.5, 1.5),
+            point(5, 6.0, 1.0),
+            point(6, 3.0, 2.5),
+        ];
+        let dims = [
+            distance(10, 1, 2),
+            distance(11, 2, 3),
+            distance(12, 3, 4),
+            distance(13, 4, 5),
+            distance(14, 3, 6),
+        ];
+        let mut m = Model::new(&geometry, &dims, &[1]);
+        let (closed, g_nodes, d_nodes) = m.find().expect("a chain");
+        assert!(!closed);
+        let forward = (vec![1, 2, 3, 4, 5], vec![10, 11, 12, 13]);
+        let backward = (vec![5, 4, 3, 2, 1], vec![13, 12, 11, 10]);
+        let found = (g_nodes, d_nodes);
+        assert!(found == forward || found == backward, "{found:?}");
+    }
+
     /// The triangle of `k6_triangle` gives a closed walk of four g nodes, which makes nothing. The square of
     /// `k6_square` gives a closed walk of five g nodes from the fixed point, for `split_closed_chain`.
     #[test]
