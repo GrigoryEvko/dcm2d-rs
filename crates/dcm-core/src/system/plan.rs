@@ -282,7 +282,6 @@ impl<F: Application> System<F> {
     ///
     /// At `subdiagram_decomposition` (task N.3) and at the undesirable heap (task K.5).
     pub fn resolve_more(&mut self, p: Id<Partition>, global: bool) -> bool {
-        let _ = global;
         self.partitions[p].plan.dword_2656 = 1;
         self.plan_lists(p);
         let lists = LevelLists {
@@ -291,7 +290,12 @@ impl<F: Application> System<F> {
             pending: self.g_lists.insert(NodeList::new()),
             undesirable: self.g_lists.insert(NodeList::new()),
         };
-        let result = self.resolve_more_loop(p, lists);
+        // The manager globals byte +237 (`DCM2_set_all_numerical`): no construction (task N.3).
+        let result = if self.globals.all_numerical {
+            self.resolve_all_numerically(p, global)
+        } else {
+            self.resolve_more_loop(p, lists)
+        };
         for l in [lists.immediate, lists.level_0, lists.pending, lists.undesirable] {
             debug_assert!(
                 self.g_lists[l].is_empty(),
