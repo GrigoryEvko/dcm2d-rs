@@ -234,6 +234,15 @@ pub struct GNode {
     pub stored_status: [i32; 2],
     /// The drag data (+328): `init_drag` (0x42ec50) makes it, and `initialise` (0x5fa9b0) deletes it
     pub drag: Option<super::drag_plan::DragData>,
+    /// The data of a `DCM2_chain_g_node` (type 22, +528 thru +575). `None` for each other node.
+    pub chain: Option<Box<super::chain::ChainData>>,
+    /// The chains of a member (+248): `DCM2_g_node::add_to_chains` (0x2d94b0) appends each chain. The original keeps
+    /// a null-terminated array. No function of the original removes a chain from it (`remove_from_chains`, 0x2d9810,
+    /// has no caller).
+    pub chains: Vec<Id<GNode>>,
+    /// The computing object (+304): `DCM2_g_node::set_computing_object`. A member of a resolved chain holds its
+    /// chain. `None` for a plain node.
+    pub computing_object: Option<Id<GNode>>,
 }
 
 impl GNode {
@@ -281,6 +290,9 @@ impl GNode {
             classes: [0; 4],
             stored_status: [16; 2],
             drag: None,
+            chain: None,
+            chains: Vec::new(),
+            computing_object: None,
         }
     }
 }

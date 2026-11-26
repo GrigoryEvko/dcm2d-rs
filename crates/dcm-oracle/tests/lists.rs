@@ -321,7 +321,11 @@ fn probe(oracle: &Oracle, functions: &PartitionSteps, file: &str, solve: usize, 
 /// the public call.
 ///
 /// In `k7_lines_and_circle_abort`, the lists agree through `resolve_geometries`.
+///
+/// In `k6_chain_four`, the chain finder of `prepare_for_resolve` puts the chain g node (id 0) at the head of the
+/// unknown list.
 const CASES: &[Case] = &[
+    ("k6_chain_four", 9, &PRE_RESOLVE, [None, None]),
     ("r5b_line_angle", 4, &EVALUATE, [None, None]),
     ("r5b_point_on_line", 5, &EVALUATE, [None, None]),
     ("k3b_fixed_order", 10, &EVALUATE, [None, None]),

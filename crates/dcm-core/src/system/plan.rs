@@ -271,7 +271,7 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For option 1038100 (task K.5), and for a chain that the chain finder makes or divides (task K.6b).
+    /// For option 1038100 (task K.5), and for a closed chain that the chain finder divides (task K.6b).
     pub fn prepare_for_resolve(&mut self, p: Id<Partition>, list: &[Id<GNode>]) -> bool {
         self.prepare_for_resolve_with(p, list, false)
     }
@@ -312,17 +312,7 @@ impl<F: Application> System<F> {
             return false;
         }
         if self.globals.options.flag(keys::CHAIN_SOLVING) {
-            if let Some(chain) = self.chain_finder_find(p) {
-                let (function, address) = if chain.closed {
-                    ("split_closed_chain", 0x64_db00)
-                } else {
-                    ("the DCM2_chain_g_node", 0x2d_92b0)
-                };
-                panic!(
-                    "{function} ({address:#x}) of a chain of {} g nodes comes with task K.6b",
-                    chain.g_nodes.len()
-                );
-            }
+            self.chain_finder_find(p);
         }
         // Step 18: the third abort test (0x64f123). The result is `true` if no abort occurs.
         !self.user_abort(false)

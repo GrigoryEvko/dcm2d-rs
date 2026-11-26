@@ -306,7 +306,7 @@ impl<F: Application> System<F> {
     /// which is null for a partition list. A node of the slice has no p nodes. `modify_type_classes` (0xb32240)
     /// is true only if the types table has the status 1. Interpretation, not read: no writer of 1 runs before
     /// `initialise_nodes`, thus `create_new_type_classes` does not run.
-    fn initialise_g_node(&mut self, p: Id<Partition>, g: Id<GNode>) {
+    pub(super) fn initialise_g_node(&mut self, p: Id<Partition>, g: Id<GNode>) {
         let k = super::edit::status_slot(self.globals.apply_state.0);
         let last_command = self.partitions[p].last_command;
         let iteration = self.solve_iteration;
@@ -375,7 +375,7 @@ impl<F: Application> System<F> {
     /// Open (not ported): `DCM2_dimension_data::initialise(g2 byte +138, a1)`, the flag word +228, and slot 38
     /// (`set_rigidity`). Slot 210 (`update_type_classes`, 0x2802a0) returns at once, because `modify_type_classes`
     /// is false.
-    fn initialise_d_node(&mut self, d: Id<DNode>) {
+    pub(super) fn initialise_d_node(&mut self, d: Id<DNode>) {
         let k = super::edit::status_slot(self.globals.apply_state.0);
         let iteration = self.solve_iteration;
         let [h1, h2] = self.d_nodes[d].bonds;

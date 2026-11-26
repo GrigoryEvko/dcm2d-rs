@@ -503,6 +503,9 @@ impl<F: Application> System<F> {
     /// or curve-length constraint, no scaling bond, and no offset. `alt` gets the node itself. In a localised mode
     /// the codes 4 and 5 use `equally_local_pair_resolvable` (task K.5).
     pub fn resolvable(&mut self, g: Id<GNode>, want: bool, with_stack: bool) -> (i32, Vec<Id<Bond>>) {
+        if self.g_nodes[g].chain.is_some() {
+            return (self.chain_resolvable(g), Vec::new());
+        }
         self.g_nodes[g].flags &= !DANGLING;
         self.g_nodes[g].set_bond_type = 5;
         if self.g_status(g) == STATUS_2 {
@@ -651,6 +654,9 @@ impl<F: Application> System<F> {
     /// lines 57 to 131), and the slice has none.
     pub fn mark_resolved(&mut self, p: Id<Partition>, g: Id<GNode>, want: bool, prune: bool) -> i32 {
         let _ = prune;
+        if self.g_nodes[g].chain.is_some() {
+            return self.chain_mark_resolved(g);
+        }
         self.g_nodes[g].flags &= !S_INDEX_SET;
         if self.g_status(g) == STATUS_2 {
             return 0;
@@ -1041,6 +1047,9 @@ impl<F: Application> System<F> {
     /// circle and of a line (`split_position`, `split_radius`, `split_angular`, task G.7), and the rearrangements
     /// (task B.4).
     pub fn resolve_node(&mut self, p: Id<Partition>, g: Id<GNode>, unknown: Id<NodeList<GNode>>) -> bool {
+        if self.g_nodes[g].chain.is_some() {
+            return self.chain_resolve(p, g, unknown);
+        }
         if self.g_nodes[g].flags & PRUNED != 0 {
             not_in_slice("DCM2_equal_para_pruner::run(0)", 0x90_f230, "K.5");
         }
@@ -1309,6 +1318,9 @@ impl<F: Application> System<F> {
     #[must_use]
     pub fn calculate_s_index(&self, g: Id<GNode>) -> SIndex {
         let node = &self.g_nodes[g];
+        if node.chain.is_some() {
+            return self.chain_s_index(g);
+        }
         match node.resolvable_type {
             1 | 2 | 3 | 5 | 7..=15 | 22..=31 => {
                 not_in_slice("the s index of a special resolve", 0x90_fa80, "B.4");
