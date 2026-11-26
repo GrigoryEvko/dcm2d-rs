@@ -133,6 +133,8 @@ pub struct GNode {
     /// The application d list (`DCM2_g_node_origins` at +240): a vector with one entry for each d node, in the
     /// order of the adds
     pub app_d_nodes: Vec<Id<DNode>>,
+    /// The record of the resolving bias (+520, its +8): {kind, weight}, or `None`
+    pub bias: Option<(i32, f64)>,
 }
 
 impl GNode {
@@ -157,6 +159,7 @@ impl GNode {
             underdefined: -1,
             previous_underdefined: [-1, -1],
             app_d_nodes: Vec::new(),
+            bias: None,
         }
     }
 }

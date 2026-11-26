@@ -11,6 +11,7 @@
 pub mod dimension_edit;
 pub mod edit;
 pub mod nodes;
+pub mod refresh;
 #[cfg(test)]
 pub(crate) mod test_app;
 
@@ -80,6 +81,8 @@ pub struct Partition {
     pub changed_status: i32,
     /// The reset lock (byte +3275)
     pub reset_locked: bool,
+    /// The byte +2888: the last refresh was full (`set_full_cache_update_done`)
+    pub full_update_done: bool,
 }
 
 impl Partition {
@@ -95,6 +98,7 @@ impl Partition {
             balance_valid: false,
             changed_status: 0,
             reset_locked: false,
+            full_update_done: false,
         }
     }
 }
@@ -123,6 +127,9 @@ pub struct System<F> {
     /// The repartition stack (manager +2152): the partitions that `partition()` must divide again. The original
     /// pushes at the top and searches from the top. Never the main partition.
     pub repartition: Vec<Id<Partition>>,
+    /// The optimal strategy of the cache optimiser (P +2880): the creation numbers that the current geometry
+    /// refresh updated. `None` while the default strategy is active (`DCM2_optimise_cache_updating`, 0xb66550).
+    pub cache_optimiser: Option<std::collections::HashSet<i32>>,
     /// The partition of each g node list: the list +16 of the original (`idim_sys`, slot 28)
     pub owner: std::collections::HashMap<Id<NodeList<GNode>>, Id<Partition>>,
     /// The application
@@ -157,6 +164,7 @@ impl<F: Application> System<F> {
             partitions,
             main,
             repartition: Vec::new(),
+            cache_optimiser: None,
             app,
         }
     }

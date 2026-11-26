@@ -119,6 +119,12 @@ impl<F: Application> System<F> {
         if self.g_nodes[node].geometry.is_not_geometry() {
             return;
         }
+        // `can_update` (0x63b2e0): the optimal strategy of the cache optimiser updates each creation number once.
+        if let Some(seen) = &mut self.cache_optimiser
+            && !seen.insert(self.g_nodes[node].geometry.creation_number)
+        {
+            return;
+        }
         self.update_cache_status(2);
         self.read_geometry(node, all);
         if all && opts & 2 == 2 {
@@ -170,20 +176,33 @@ impl<F: Application> System<F> {
         self.g_nodes[node].geometry.cached = Some(value);
     }
 
-    /// `DCM2_resolving_bias::update_cache` (0x8fc1f0) for a free application geometry: the callback
-    /// `g_transform_bias`. A fixed node makes no callback.
+    /// `DCM2_resolving_bias::update_cache` (0x8fc1f0): the bias record {kind, weight} of a node (g node +520).
     ///
-    /// # Panics
-    ///
-    /// Always for a free node: the bias record and its use in the resolve come with task L.2 (the bias of the
-    /// level-1 order), and no free node reaches this path before the solve of task S.4.
+    /// A fixed node, and a node for which `should_update_resolving_bias` (0x5f5e30) is false, get {1, 0.0} if
+    /// they have a record. Else the callback `g_transform_bias` (through slot 298 and the wrapper 0x55dfb0)
+    /// decides: the answer 1 gives {0, w} and the answer 2 gives {2, w}, with a new record if necessary. Other
+    /// answers give {1, w} only to an existing record.
     fn update_resolving_bias(&mut self, node: Id<GNode>) {
-        if self.g_nodes[node].fixed == FixedState::FIXED {
+        let g = &self.g_nodes[node];
+        // `should_update_resolving_bias` for an application geometry of the slice: not fixed and not internal.
+        if g.fixed == FixedState::FIXED || g.geometry.internal {
+            if let Some(record) = &mut self.g_nodes[node].bias {
+                *record = (1, 0.0);
+            }
             return;
         }
-        let ag = self.g_nodes[node].geometry.app;
-        let (_kind, _weight): (ffi::DCM_transform_bias, f64) = self.app.g_transform_bias(ag);
-        unimplemented!("the resolving bias record of a g node comes with task S.4");
+        let ag = g.geometry.app;
+        let (kind, weight): (ffi::DCM_transform_bias, f64) = self.app.g_transform_bias(ag);
+        let record = &mut self.g_nodes[node].bias;
+        match kind.0 {
+            1 => *record = Some((0, weight)),
+            2 => *record = Some((2, weight)),
+            _ => {
+                if let Some(r) = record {
+                    *r = (1, weight);
+                }
+            }
+        }
     }
 
     /// `DCM2_g_node::dcm_status` (slot 97, 0x5ede10): the public status of a g node.
