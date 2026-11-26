@@ -148,8 +148,6 @@ const STUB_REQUEST: &str = "stub";
 const STUB_METHOD: &CStr = c"_ZN16dimension_system14replace_splineEP6g_nodeP11DCM_bs_data";
 
 /// Call [`STUB_METHOD`] of the drop-in library with null arguments. The stub reads no argument and stops the process.
-/// The call gives four arguments to a method with three. The fourth argument goes into a register that the method does
-/// not read.
 fn call_stub() -> ! {
     let path = drop_in_path();
     let library = Library::open(&path)
@@ -157,16 +155,15 @@ fn call_stub() -> ! {
     let address = library
         .symbol(STUB_METHOD)
         .expect("the drop-in library exports the stub");
-    // SAFETY: the symbol is a method with `this`, an application pointer, and two data pointers. The stub reads no
-    // argument.
+    // SAFETY: the symbol is a method with `this`, a g node pointer, and a data pointer. The stub reads no argument.
     let stub = unsafe {
-        std::mem::transmute::<*mut c_void, unsafe extern "C" fn(*mut c_void, *mut c_void, *mut c_void, *mut c_void)>(
+        std::mem::transmute::<*mut c_void, unsafe extern "C" fn(*mut c_void, *mut c_void, *mut c_void) -> c_int>(
             address.as_ptr(),
         )
     };
     let null = std::ptr::null_mut();
     // SAFETY: refer to the transmute. The stub does not return.
-    unsafe { stub(null, null, null, null) };
+    unsafe { stub(null, null, null) };
     panic!("the stub {} returned", STUB_METHOD.to_string_lossy())
 }
 

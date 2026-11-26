@@ -286,7 +286,17 @@ pub(crate) fn validate_steps(scenario: &Scenario, model: &Model) -> Result<(), E
                 need_dimension(*dimension, "help_parameter")?;
             }
             Step::HelpParameters { dimension } => need_dimension(*dimension, "help_parameters")?,
-            Step::SplineEvaluator { geometry, .. } => need(*geometry, Accept::Geometry, "spline_evaluator")?,
+            Step::SplineEvaluator {
+                geometry, derivatives, ..
+            } => {
+                need(*geometry, Accept::Geometry, "spline_evaluator")?;
+                if !(0..=2).contains(derivatives) {
+                    return Err(Error::new(format!(
+                        "the step spline_evaluator has {derivatives} derivatives. Give 0, 1, or 2: the buffer has room \
+                         for 2 (n + 1) values"
+                    )));
+                }
+            }
             _ => {}
         }
     }

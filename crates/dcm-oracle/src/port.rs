@@ -49,7 +49,7 @@ use dcm_types::enums::{
 use dcm_types::ffi;
 use dcm_types::handles::AnyNode;
 
-use crate::curves::{add_spline_args, spline_values};
+use crate::curves::add_spline_args;
 use crate::frustum::{self, ellipse_radius_of};
 use crate::loader::Error;
 use crate::log::{Entry, F64, Log, Value};
@@ -1986,7 +1986,6 @@ impl PortPlay {
         let Some(g) = self.g_node(geometry, "spline_evaluator") else {
             return Ok(());
         };
-        let _ = spline_values(n);
         let args = vec![
             self.system.app.number(PortPointer::G(g)),
             Value::F64(t.into()),
