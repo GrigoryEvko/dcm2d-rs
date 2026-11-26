@@ -90,14 +90,16 @@ impl<F: Application> System<F> {
     /// with no drag. O(n) in the drags.
     ///
     /// The jiggle number v starts at 1 (4 with `a2`). For each drag, `transform_for_jiggled_drag` gives the jiggled
-    /// transform T of the number v. With no set, the rigid freedoms have the kind 0. Then with `a1`,
-    /// [`Self::set_drag_transform`] gives T to the node. Without `a1`, slot 236 (`transform_geometry(T, false)`)
-    /// applies T to the geometry in the present state. If the byte +2592 is clear, v becomes v + 1, and 1 after 10.
-    /// At the end, the manager globals byte +27 becomes 1. The port has no reader of that byte.
+    /// transform T of the number v. With no set, the rigid freedoms have the kind 0, thus the types 0, 1, and 9 have
+    /// one path. Then with `a1`, [`Self::set_drag_transform`] gives T to the node. Without `a1`, slot 236
+    /// (`transform_geometry(T, false)`) applies T to the geometry in the present state. Then the translation-only line
+    /// (drag data +24), the rotating line (+40), and the drag partner get T in the same way (decompiled lines 111
+    /// thru 125). The port has no translation-only line and no rotating line. If the byte +2592 is clear, v becomes
+    /// v + 1, and 1 after 10. At the end, the manager globals byte +27 becomes 1. The port has no reader of that byte.
     ///
     /// # Panics
     ///
-    /// For a drag type that does not take the path of the type 0 (`System::general_drag`, task K.5).
+    /// For a drag type other than 0, 1, and 9 (the radius, offset, and scale drags, task K.5).
     pub fn jiggle_dragged_geometries(&mut self, p: Id<Partition>, a1: bool, a2: bool) -> bool {
         let arrays = &self.partitions[p].drag_arrays;
         if arrays.nodes.is_empty() {
@@ -110,7 +112,7 @@ impl<F: Application> System<F> {
                 continue;
             };
             assert!(
-                self.general_drag(g, kind),
+                matches!(kind, 0 | 1 | 9),
                 "jiggle_dragged_geometries (0x436eb0) of the drag type {kind} comes with task K.5"
             );
             if a1 {
@@ -122,6 +124,9 @@ impl<F: Application> System<F> {
                     "a_regenerated_parametric (0x7953c0) in jiggle_dragged_geometries comes with task B.3"
                 );
                 self.transform_geometry(g, &t);
+                if let Some(partner) = self.drag_partner(g) {
+                    self.transform_geometry(partner, &t);
+                }
             }
             if !self.partitions[p].drag_a8 {
                 v += 1;
@@ -193,8 +198,8 @@ impl<F: Application> System<F> {
         Some((generator.make_transform1(d3u::geom::Vec2::ZERO, factor), offset))
     }
 
-    /// `DCM2_g_node::set_drag_transform(type, T, value, a4)` (slot 108, 0x430690) for a node with no set, no drag
-    /// partner, and the type 0. O(n) in the nodes that `collect_splitting_equivalent` gives.
+    /// `DCM2_g_node::set_drag_transform(type, T, value, a4)` (slot 108, 0x430690) for a node with no set and the types
+    /// 0, 1, 8, and 9 (`type & ~9` is 0). O(n) in the nodes that `collect_splitting_equivalent` gives.
     ///
     /// 1. A node with a lock that fixes it does not change. A node with no split data has no parent.
     /// 2. `collect_splitting_equivalent(flag, 0, stack)` puts the node and its splitting equivalents on a stack. Each
@@ -214,16 +219,15 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For a drag type that does not take the path of the type 0 (`System::general_drag`), a set, and a point with a
-    /// PATTERNED constraint (task K.5). For a node that a
-    /// chain computes (task K.6c).
+    /// For the other drag types (the radius, offset, and scale drags), a set, and a point with a PATTERNED constraint
+    /// (task K.5). For a node that a chain computes (task K.6c).
     pub fn set_drag_transform(&mut self, g: Id<GNode>, kind: i32, t: &Transform2d, value: Option<f64>, a4: bool) {
         let _ = value;
         if self.fixing_by_lock(g) {
             return;
         }
         assert!(
-            self.general_drag(g, kind) && self.geometry(g).type_bit & SET_TYPE_BITS == 0,
+            kind & !9 == 0 && self.geometry(g).type_bit & SET_TYPE_BITS == 0,
             "set_drag_transform (0x430690) of the drag type {kind} or of a set comes with task K.5"
         );
         if self.drag_partner(g).is_some() {
@@ -601,6 +605,24 @@ mod tests {
         assert_eq!(s.geometry(g2).slots.slots[0], t2);
         s.reset_drag_and_move_arrays(p);
         assert!(!s.jiggle_dragged_geometries(p, false, false));
+    }
+
+    #[test]
+    fn the_jiggle_also_moves_the_drag_partner_of_a_circle() {
+        let (mut s, _, _) = system();
+        s.app.shapes.insert(3, Shape::Circle([2.0, 0.9], 0.8));
+        let circle = s.add_g(AppPtr::from_addr(3)).expect("a circle");
+        let p = s.partition_of(circle);
+        let mut translation = drag(circle);
+        translation.transformation = 1;
+        s.prepare_drag(p, &[translation], 5).expect("no abort");
+        s.apply_drag(circle, 1);
+        let partner = s.drag_partner(circle).expect("a point partner");
+        let (t, _) = s.transform_for_jiggled_drag(p, circle, 1, 1).expect("a transform");
+        assert!(s.jiggle_dragged_geometries(p, false, false));
+        let k = s.globals.apply_state.slot();
+        assert_eq!(s.geometry(circle).slots.slots[k], t);
+        assert_eq!(s.geometry(partner).slots.slots[k], t);
     }
 
     #[test]

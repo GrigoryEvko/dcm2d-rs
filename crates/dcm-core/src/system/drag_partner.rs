@@ -108,23 +108,29 @@ impl<F: Application> System<F> {
         self.d_nodes[d].flags |= D_DRAG_CONSTRUCTION;
     }
 
-    /// `DCM2_g_node::make_drag_partner(type, a2)` (0x432c20) for a line (the type 1) with `a2`. The result is the
-    /// partner. O(b) in the bonds of the line.
+    /// `DCM2_g_node::make_drag_partner(type, a2)` (0x432c20) for a line with a line partner (the type 1) and for a
+    /// circle with a point partner (the type 0), with `a2`. The result is the partner. O(b) in the bonds of the node.
     ///
-    /// 1. The partner line: a new `DCM2_line` (0x5c9c10) with slot 169 (`value(true)`) and slot 172 (`direction(true,
-    ///    true)`) of the line in the present view. Its geometry is internal (+32 is 0) and has no application pointer.
-    ///    The g node constructor (0x5e4ee0, a6 = 1) puts the partner at the head of the unknown list (+56), and
-    ///    `make_geometry_data` takes the geometry with the next creation number.
+    /// 1. The partner: a new `DCM2_line` (0x5c9c10) with slot 169 (`value(true)`) and slot 172 (`direction(true,
+    ///    true)`) of the line, or a new `DCM2_point` with slot 169 (the centre) of the circle, in the present view. Its
+    ///    geometry is internal (+32 is 0) and has no application pointer. The g node constructor (0x5e4ee0, a6 = 1)
+    ///    puts the partner at the head of the unknown list (+56), and `make_geometry_data` takes the geometry with the
+    ///    next creation number.
     /// 2. Slot 194 (`initialise`), `set_partner`, and slot 86 (`DCM2_g_node::fix`, 0x5f74f0). Slot 55 of the partner
     ///    gives 1, thus `fix` only writes the fixed state 0, as `set_fixed_state(0, 0)` does.
-    /// 3. The depth (+272) of the line. The drag data of the partner with the drag type of the line.
+    /// 3. The depth (+272) of the node. The drag data of the partner with the drag type of the node.
     ///    `DCM2_geometry::store_in_cache` (0x8251c0) has no positions cache in the port. The graph depth (+448) of
-    ///    the line is −1 in the port, thus `set_graph_depth` does not run.
-    /// 4. `make_constraint(line, partner, COINCIDENT, +144, null, 0, null, 0, NOT_SPECIFIED, 3, 0)` (0x5f0ff0), then
+    ///    the node is −1 in the port, thus `set_graph_depth` does not run.
+    /// 4. The switch on the type of the node: the case 1 for a line, and `concentric_drag_partner` (the case 2) for a
+    ///    circle.
+    ///
+    /// The case 1 of a line:
+    ///
+    /// 1. `make_constraint(line, partner, COINCIDENT, +144, null, 0, null, 0, NOT_SPECIFIED, 3, 0)` (0x5f0ff0), then
     ///    slot 253 of the COINCIDENT ([`Self::add_implied_parallel`]). The PARALLEL gets the drag construction bit and
     ///    slot 125.
-    /// 5. The splittable state 2, and the identity class (+144) and the parallel class (+148) of the line.
-    /// 6. The COINCIDENT gets the drag construction bit, bit 19, slot 125, and bit 20 of +296.
+    /// 2. The splittable state 2, and the identity class (+144) and the parallel class (+148) of the line.
+    /// 3. The COINCIDENT gets the drag construction bit, bit 19, slot 125, and bit 20 of +296.
     ///
     /// Slot 125 (`set_satisfied_and_exciting_caches`, 0x414b10) writes only the satisfied cache and the exciting cache
     /// (the bits 1 to 4 of the v node flag word +228). The port keeps no such cache, and no reader of the port reads
@@ -132,11 +138,15 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For a geometry type other than a line, for `a2` = `false`, and for a line with no drag data (task K.5).
+    /// For the other pairs of a geometry type and a partner type, for `a2` = `false`, and for a node with no drag data
+    /// (task K.5).
     pub fn make_drag_partner(&mut self, g: Id<GNode>, kind: GeometryKind, a2: bool) -> Id<GNode> {
+        let own = self.geometry(g).kind;
+        let line = kind == GeometryKind::LINE && own == GeometryKind::LINE;
         assert!(
-            kind == GeometryKind::LINE && self.geometry(g).kind == GeometryKind::LINE,
-            "make_drag_partner (0x432c20) of the geometry type {} comes with task K.5",
+            line || (kind == GeometryKind::POINT && own == GeometryKind::CIRCLE),
+            "make_drag_partner (0x432c20) of the geometry type {} with the partner type {} comes with task K.5",
+            own.0,
             kind.0
         );
         assert!(
@@ -145,16 +155,26 @@ impl<F: Application> System<F> {
         );
         let drag_kind = self.g_nodes[g]
             .drag
-            .expect("make_drag_partner (0x432c20) needs the drag data of the line")
+            .expect("make_drag_partner (0x432c20) needs the drag data of the node")
             .kind;
         let p = self.partition_of(g);
         let (unknown, list) = (self.partitions[p].unknown, self.partitions[p].system_dimensions);
         let view = self.bond_globals().view;
-        let line = self.bond_geometry(g);
-        let (point, direction) = (line.value(&view), line.direction(&view));
-        let mut geometry = Geometry::new(GeometryKind::LINE, AppPtr::NULL, true);
+        let source = self.bond_geometry(g);
+        let value = if line {
+            let point = source.value(&view);
+            GeometryValue::Line {
+                point,
+                direction: source.direction(&view),
+            }
+        } else {
+            GeometryValue::Point {
+                position: source.value(&view),
+            }
+        };
+        let mut geometry = Geometry::new(kind, AppPtr::NULL, true);
         geometry.internal = true;
-        geometry.cached = Some(GeometryValue::Line { point, direction });
+        geometry.cached = Some(value);
         let bonds = self.bond_lists.insert(NodeList::new());
         let partner = self.insert_g_node(geometry, bonds);
         move_to_list(&mut self.g_nodes, &mut self.g_lists, partner, Some(unknown), None);
@@ -164,6 +184,10 @@ impl<F: Application> System<F> {
         self.set_fixed_state(partner, FixedState::FIXED, 0);
         self.g_nodes[partner].depth = self.g_nodes[g].depth;
         self.g_nodes[partner].drag.get_or_insert(DragData::NEW).kind = drag_kind;
+        if !line {
+            self.concentric_drag_partner(g, partner, list);
+            return partner;
+        }
         let coincident = self.make_constraint(g, partner, ConstraintKind::COINCIDENT, list);
         if let Some(parallel) = self.add_implied_parallel(coincident, list) {
             self.set_drag_construction(parallel);
@@ -175,6 +199,74 @@ impl<F: Application> System<F> {
         self.set_drag_construction(coincident);
         self.d_nodes[coincident].flags |= D_PARTNER_BIT_19 | D_PARTNER_BIT_20;
         partner
+    }
+
+    /// The case 2 of the switch of `make_drag_partner` (0x432c20, 0x433290 thru 0x4332c5 and LABEL_36): the point
+    /// partner of a circle `g`. O(n + b) in the nodes and the bonds of [`Self::fixed_equivalence`].
+    ///
+    /// 1. If [`Self::fixed_equivalence`] of the circle is `true`: the partner gets the identity class (+144) +2508 + 1
+    ///    and the concentric class (+152) of the circle. No constraint occurs.
+    /// 2. Else the partner gets the splittable state 2. Then `make_constraint(circle, partner, CONCENTRIC, +144, null,
+    ///    0, null, 0, NOT_SPECIFIED, 3, 0)` (0x5f0ff0), the identity class +2508 + 1, and the concentric class of the
+    ///    circle. The CONCENTRIC gets the drag construction bit, bit 19, slot 125, and bit 20 of +296.
+    ///
+    /// Measured in `c8_circle_tangent_lines`: `fixed_equivalence` gives 0, the partner has the classes (5, 0, 3), and
+    /// the CONCENTRIC has the flag word 0x190100.
+    fn concentric_drag_partner(&mut self, g: Id<GNode>, partner: Id<GNode>, list: Id<NodeList<DNode>>) {
+        let p = self.partition_of(g);
+        let concentric = if self.fixed_equivalence(g) {
+            None
+        } else {
+            self.set_splittable_state(partner, SPLITTABLE_2);
+            Some(self.make_constraint(g, partner, ConstraintKind::CONCENTRIC, list))
+        };
+        self.partitions[p].plan.identity_count += 1;
+        self.g_nodes[partner].identity_class = self.partitions[p].plan.identity_count;
+        self.g_nodes[partner].classes[1] = self.g_nodes[g].classes[1];
+        if let Some(d) = concentric {
+            self.set_drag_construction(d);
+            self.d_nodes[d].flags |= D_PARTNER_BIT_19 | D_PARTNER_BIT_20;
+        }
+    }
+
+    /// `fixed_equivalence(g, 2)` (0x42e230, a clone with the bond type 2). The result is `true` if a fixed node that
+    /// is not dragged is equivalent to `g` through the d nodes with bit 1 of the property bits (+284). O(n + b) in the
+    /// nodes and the bonds of the walk.
+    ///
+    /// 1. A fixed node (+140 is 0) with the drag status 0 gives `true`.
+    /// 2. A partition with no fixed node (the global data +0, through the g node +56) gives `false`.
+    /// 3. Else `find_fixed_equivalence` (0x42e0d0) with a new flag. The second walk of the original only clears the
+    ///    flags.
+    #[must_use]
+    pub fn fixed_equivalence(&self, g: Id<GNode>) -> bool {
+        if self.g_nodes[g].fixed == FixedState::FIXED && self.drag_status(g) == 0 {
+            return true;
+        }
+        if self.partitions[self.partition_of(g)].global_data.fixed == 0 {
+            return false;
+        }
+        let mut flagged = Vec::new();
+        self.find_fixed_equivalence(g, &mut flagged)
+    }
+
+    /// `find_fixed_equivalence(g, 2, flag, true)` (0x42e0d0). The vector holds the nodes with the flag. O(n) for each
+    /// flag test.
+    ///
+    /// A fixed node with the drag status 0 gives `true`. A node with the flag gives `false`. Else the node gets the
+    /// flag, and the walk reads the active bonds (the count +16 of the bond list) from the head. Each bond with bit 1
+    /// of the property bits of its d node goes to the node at the other end. The first `true` is the result.
+    fn find_fixed_equivalence(&self, g: Id<GNode>, flagged: &mut Vec<Id<GNode>>) -> bool {
+        if self.g_nodes[g].fixed == FixedState::FIXED && self.drag_status(g) == 0 {
+            return true;
+        }
+        if flagged.contains(&g) {
+            return false;
+        }
+        flagged.push(g);
+        self.active_bonds(g).into_iter().any(|h| {
+            self.d_nodes[self.bonds[h].d_node].properties & 2 != 0
+                && self.find_fixed_equivalence(self.partner(h), flagged)
+        })
     }
 
     /// `DCM2_d_node::add_implied_parallel(D, false, &out, false, NOT_SPECIFIED, false)` (slot 253, 0x408890) on the
@@ -498,6 +590,87 @@ mod tests {
         s.fix(g[0]);
         s.init_drag(g[1], 0);
         (s, [g[0], g[1], g[2]])
+    }
+
+    /// A part of the model of `c8_circle_tangent_lines`: the fixed line 1 through (0, 0) with the direction (1, 0), and
+    /// the circle 2 at (2, 0.9) with the radius 0.8. The TANGENT 3 joins 1 and 2. The circle has drag data with the
+    /// type 1, and the global data has one fixed node.
+    fn drag_circle() -> (System<TestApp>, [Id<GNode>; 2]) {
+        let mut app = TestApp::default();
+        app.shapes.extend([
+            (1, Shape::Line([0.0, 0.0], [1.0, 0.0])),
+            (2, Shape::Circle([2.0, 0.9], 0.8)),
+        ]);
+        app.dimensions.insert(3, (DType::Tangent, 0.0));
+        let mut s = System::new(app, 1.0e-8, 1000.0);
+        let line = s.add_g(AppPtr::from_addr(1)).expect("a line");
+        let circle = s.add_g(AppPtr::from_addr(2)).expect("a circle");
+        s.add_d(AppPtr::from_addr(3), line, circle).expect("a TANGENT");
+        s.fix(line);
+        s.init_drag(circle, 1);
+        let p = s.partition_of(circle);
+        s.partitions[p].global_data.fixed = 1;
+        (s, [line, circle])
+    }
+
+    #[test]
+    fn the_partner_of_a_circle_is_a_fixed_point_at_the_centre_with_a_concentric() {
+        let (mut s, [_, circle]) = drag_circle();
+        let p = s.partition_of(circle);
+        s.g_nodes[circle].depth = 1;
+        s.g_nodes[circle].classes[1] = 3;
+        let identity = s.partitions[p].plan.identity_count;
+        s.set_drag_status(circle, 3);
+        let partner = s.make_drag_partner(circle, GeometryKind::POINT, true);
+        // The values that `gdb` reads in `c8_circle_tangent_lines` after `apply_drag`.
+        let node = &s.g_nodes[partner];
+        assert_eq!(
+            (
+                node.fixed,
+                node.depth,
+                node.identity_class,
+                node.classes[0],
+                node.classes[1]
+            ),
+            (FixedState::FIXED, 1, identity + 1, 0, 3)
+        );
+        assert_eq!(node.flags, G_DRAG_PARTNER);
+        let data = node.drag.expect("the drag data of the partner");
+        assert_eq!((data.kind, data.splittable), (1, 2));
+        let geometry = s.geometry(partner);
+        assert_eq!(geometry.kind, GeometryKind::POINT);
+        assert_eq!(
+            geometry.cached,
+            Some(GeometryValue::Point {
+                position: d3u::geom::Vec2::new(2.0, 0.9)
+            })
+        );
+        assert_eq!(s.g_lists[s.partitions[p].unknown].head(), Some(partner));
+        assert_eq!(bond_kinds(&s, partner), [2]);
+        let dims = nodes_of(&s.d_nodes, &s.d_lists, s.partitions[p].system_dimensions);
+        let flags: Vec<(i32, u32)> = dims
+            .iter()
+            .map(|&d| (s.d_nodes[d].kind.0, s.d_nodes[d].flags))
+            .collect();
+        assert_eq!(flags, [(2, 0x19_0100)]);
+        assert_eq!(s.drag_partner_bond(circle, ConstraintKind::CONCENTRIC), Some(dims[0]));
+    }
+
+    #[test]
+    fn fixed_equivalence_walks_the_concentric_bonds_to_a_fixed_node() {
+        let (mut s, [line, circle]) = drag_circle();
+        // A fixed node with no drag gives `true` at once.
+        assert!(s.fixed_equivalence(line));
+        // A dragged circle with only a TANGENT gives `false`, also with no fixed count.
+        s.set_drag_status(circle, 3);
+        assert!(!s.fixed_equivalence(circle));
+        // The CONCENTRIC to the fixed partner (with the drag status 0) gives `true`.
+        let partner = s.make_drag_partner(circle, GeometryKind::POINT, true);
+        assert_eq!(s.drag_status(partner), 0);
+        assert!(s.fixed_equivalence(circle));
+        let p = s.partition_of(circle);
+        s.partitions[p].global_data.fixed = 0;
+        assert!(!s.fixed_equivalence(circle));
     }
 
     /// The kinds of the d nodes on the bond list of `g`, from the head.
