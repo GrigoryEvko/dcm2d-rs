@@ -545,6 +545,10 @@ impl<F: Application> System<F> {
         if self.g_nodes[g].star.is_some() {
             return (self.star_resolvable(g), Vec::new(), g);
         }
+        if self.g_nodes[g].pattern.is_some() {
+            // Slot 165 of a pattern node (0x79eb20, 0x79e780) fills no stack.
+            return (self.pattern_resolvable(g), Vec::new(), g);
+        }
         if self.is_public_variable(g) {
             return (self.public_variable_resolvable(g), Vec::new(), g);
         }
@@ -728,6 +732,9 @@ impl<F: Application> System<F> {
         }
         if self.g_nodes[g].equal_size.is_some() {
             return self.equal_size_mark_resolved(g);
+        }
+        if self.g_nodes[g].pattern.is_some() {
+            return self.pattern_mark_resolved(g);
         }
         if self.is_public_variable(g) {
             return self.public_variable_mark_resolved(g);

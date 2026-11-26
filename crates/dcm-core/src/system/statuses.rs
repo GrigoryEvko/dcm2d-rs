@@ -461,12 +461,23 @@ impl<F: Application> System<F> {
     /// [`Self::keep_worse_g_node_status`]. The split parent data (+112) gives no split child, and the slice has no
     /// lock, thus `fixing_by_lock(1)` is false.
     ///
-    /// A split child calls slot 68 of its parent with `s` (`DCM2_radius_g_node::set_output_status`, 0x35c8b0).
+    /// A split child calls slot 68 of its parent with `s` (`DCM2_radius_g_node::set_output_status`, 0x35c8b0). A
+    /// linear pattern node has its own slot 68: refer to `linear_pattern_set_output_status`.
     pub fn set_output_status(&mut self, g: Id<GNode>, s: i32) {
         if let Some(parent) = self.g_nodes[g].original {
             self.set_output_status(parent, s);
             return;
         }
+        if self.geometry(g).kind == crate::model::kinds::GeometryKind::LINEAR_PATTERN {
+            self.linear_pattern_set_output_status(g, s);
+            return;
+        }
+        self.node_data_set_output_status(g, s);
+    }
+
+    /// `DCM2_g_node_data::set_output_status(s)` (slot 34 of the node data, 0x5de500): refer to
+    /// [`Self::set_output_status`]. O(1).
+    pub fn node_data_set_output_status(&mut self, g: Id<GNode>, s: i32) {
         let status = match self.g_nodes[g].fixed.0 {
             0 => G_FIXED,
             1 => G_FROZEN,
