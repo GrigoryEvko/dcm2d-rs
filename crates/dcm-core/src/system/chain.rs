@@ -29,7 +29,11 @@ use crate::model::arena::Id;
 use crate::model::kinds::{ConstraintKind, GeometryKind};
 use crate::model::list::{NodeList, move_to_list};
 
+mod compute;
 mod resolve;
+mod variable;
+
+pub use variable::VariableData;
 
 /// The bit of +296 of a d node for a bond between two identical classes (`set_identity`).
 const D_IDENTITY: u32 = 1;
@@ -99,7 +103,7 @@ impl<F: Application> System<F> {
         let mut made = Vec::new();
         self.chain_walks(p, |s, chain| {
             if chain.closed {
-                s.split_closed_chain(p, &chain);
+                made.extend(s.split_closed_chain(p, &chain));
             } else {
                 made.push(s.make_chain_node(p, &chain.d_nodes, &chain.g_nodes));
             }
@@ -223,18 +227,87 @@ impl<F: Application> System<F> {
         vec![g]
     }
 
-    /// `DCM2_chain_finder::split_closed_chain(d_stack, g_stack, g2, globals)` (0x64db00): divide a closed walk of five
-    /// g nodes or more into chains.
+    /// The erase of a chain g node or of its variable g node in `DCM2_g_node::clean_up` (0x5fb440). `system(true)` is
+    /// true for the two, because their geometries are internal. Thus slot 21 erases them. O(1).
+    ///
+    /// - `DCM2_chain_g_node::erase` (0x2d98f0) frees the members (+536) and the d nodes (+544), then calls
+    ///   `DCM2_g_node::erase` (0x5fb5b0).
+    /// - `DCM2_variable_g_node::erase` (0xb7f840) sends no `erasing` notice. Step 2 of `clean_up_nodes` erased the
+    ///   internal d node before (`DCM2_d_node::erase`, 0x414e70). That d node is a system node, thus
+    ///   `erase_from_v_node_erase` (0xb7fa60) erased only the cf node and wrote 0 into +528. The variable has no ic
+    ///   node (+536) and no +544, thus `DCM2_g_node::erase` follows. The d node in [`VariableData`] is stale after
+    ///   step 2, and no code reads it.
+    /// - `DCM2_g_node::erase` of an internal node sends no `erased_node`. The node leaves its list, and the erase
+    ///   frees the bond list, the geometry, and the node.
     ///
     /// # Panics
     ///
-    /// Always: the port comes with task K.6b.
-    pub fn split_closed_chain(&mut self, p: Id<Partition>, chain: &FoundChain) {
-        let _ = p;
-        panic!(
-            "split_closed_chain (0x64db00) of a closed walk of {} g nodes comes with task K.6b",
-            chain.g_nodes.len()
+    /// If the node is not a chain g node or a variable g node, or if it has a bond.
+    pub(crate) fn erase_chain_node(&mut self, g: Id<GNode>) {
+        let node = &self.g_nodes[g];
+        assert!(
+            node.chain.is_some() || node.variable.is_some(),
+            "erase_chain_node (0x2d98f0, 0xb7f840) of a node that is not a chain g node or a variable g node"
         );
+        let list = node.bonds;
+        assert!(
+            self.bond_lists[list].is_empty(),
+            "the erase of a chain g node or a variable g node with a bond (0x5fb5b0)"
+        );
+        move_to_list(&mut self.g_nodes, &mut self.g_lists, g, None, None);
+        let node = self.g_nodes.remove(g).expect("the node is in the arena");
+        self.bond_lists.remove(list);
+        self.geometries.remove(node.geometry);
+    }
+
+    /// `DCM2_chain_finder::split_closed_chain(d_stack, g_stack, g2, globals)` (0x64db00): divide a closed walk of five
+    /// g nodes or more into two chains. Return the two chain g nodes in the order of their creation. O(n) in the
+    /// members.
+    ///
+    /// The item k of a stack is the item k from its top: t_k is the g node n − 1 − k of the walk, and s_k is the d
+    /// node n − 2 − k. S is Σ v(s_k) (`value + S`), with the signed values of the dimension data.
+    ///
+    /// 1. From the top: c_k = c_{k−1} + v(s_k). The best k has the least |S·0.5 − c_k|, with B = S at the start
+    ///    and the change only if B > |S·0.5 − c_k| (`comisd` with `jbe`). Then the split index x is k + 1.
+    /// 2. From the bottom (k = n − 2 down to 0), with the sums from the bottom: a better k makes x = k.
+    /// 3. The first chain gets t_0 to t_x and s_0 to s_{x−1}. The second chain gets t_x to t_{n−1} and s_x to
+    ///    s_{n−2}. Each new stack has the first pushed item at its bottom, thus the members are in that order.
+    /// 4. Each chain: a `DCM2_geometry` of the type 22, the chain g node, `initialise`, and `add_members`
+    ///    ([`Self::make_chain_node`]). The solve statistic 12 (task K.2) is not kept.
+    pub fn split_closed_chain(&mut self, p: Id<Partition>, chain: &FoundChain) -> [Id<GNode>; 2] {
+        let n = chain.g_nodes.len();
+        let tops: Vec<Id<GNode>> = chain.g_nodes.iter().rev().copied().collect();
+        let d_tops: Vec<Id<DNode>> = chain.d_nodes.iter().rev().copied().collect();
+        let x = self.closed_chain_split_index(&d_tops);
+        let first = self.make_chain_node(p, &d_tops[..x], &tops[..=x]);
+        let second = self.make_chain_node(p, &d_tops[x..n - 1], &tops[x..]);
+        [first, second]
+    }
+
+    /// The split index of [`Self::split_closed_chain`] (0x64db00, decompiled lines 140 to 217) for the d nodes from
+    /// the top of the d stack. O(n).
+    fn closed_chain_split_index(&self, d_tops: &[Id<DNode>]) -> usize {
+        let values: Vec<f64> = d_tops.iter().map(|&d| self.d_nodes[d].data.value()).collect();
+        let total = values.iter().fold(0.0, |s, v| v + s);
+        let half = total * 0.5;
+        let (mut best, mut index, mut forward) = (total, 0, false);
+        let mut cumulative = 0.0;
+        for (k, v) in values.iter().enumerate() {
+            cumulative += v;
+            let gap = (half - cumulative).abs();
+            if best > gap {
+                (best, index, forward) = (gap, k, true);
+            }
+        }
+        cumulative = 0.0;
+        for (k, v) in values.iter().enumerate().rev() {
+            cumulative += v;
+            let gap = (half - cumulative).abs();
+            if best > gap {
+                (best, index, forward) = (gap, k, false);
+            }
+        }
+        index + usize::from(forward)
     }
 
     /// The test of `find` after a walk (decompiled lines 104 to 157): a walk of four g nodes or more is a chain,
@@ -750,6 +823,98 @@ mod tests {
         assert_eq!(m.s.d_lists[list].head(), Some(d));
     }
 
+    /// The compute of the resolved chain of `k6_chain_four`: the free end P3 stays (its distance to F is less than
+    /// the sum 6.0), and P1 and P2 move onto the circles of the distances 2.0. The internal d node holds the
+    /// length between the ends.
+    #[test]
+    fn the_compute_of_the_chain_moves_the_inner_members() {
+        let (mut m, chain) = chain_four();
+        let p = m.partition();
+        let unknown = m.s.partitions[p].unknown;
+        assert!(m.s.resolve_node(p, chain, unknown));
+        let args = crate::compute::ComputeArgs {
+            normal_pass: true,
+            transform_propagation: false,
+            incremental: false,
+            status_only: false,
+        };
+        assert!(m.s.chain_compute(chain, &args));
+        let data = m.s.chain_data(chain).clone();
+        let view = m.s.bond_globals().view;
+        let position = |s: &System<TestApp>, g| s.bond_geometry(g).value(&view);
+        for pair in data.members.windows(2) {
+            let length = (position(&m.s, pair[1]) - position(&m.s, pair[0])).length();
+            assert!((length - 2.0).abs() < 1e-12, "{length}");
+        }
+        assert_eq!(position(&m.s, m.g[&4]), d3u::geom::Vec2::new(4.5, 1.5));
+        let d = data.d_node.expect("the internal d node");
+        assert_eq!(m.s.d_nodes[d].data.value(), d3u::geom::Vec2::new(4.5, 1.5).length());
+    }
+
+    /// `computed_end_on_line_root` with two ends on one line: 1 if the end is in the direction of the line from the
+    /// other end, else 2. With no COINCIDENT bond, 0.
+    #[test]
+    fn the_root_of_an_end_on_a_line() {
+        for (x, root) in [(4.5, 1), (-4.5, 2)] {
+            let geometry = [
+                point(1, 0.0, 0.0),
+                point(2, x, 0.0),
+                point(3, 1.0, 3.0),
+                (5, Shape::Line([0.0, 0.0], [1.0, 0.0])),
+            ];
+            let dims = [
+                (10, DType::Coincident, 0.0, 1, 5),
+                (11, DType::Coincident, 0.0, 2, 5),
+                distance(12, 1, 3),
+            ];
+            let m = Model::new(&geometry, &dims, &[1]);
+            assert_eq!(m.s.computed_end_on_line_root(m.g[&2], m.g[&1]), root, "x = {x}");
+            assert_eq!(m.s.computed_end_on_line_root(m.g[&3], m.g[&1]), 0);
+        }
+    }
+
+    /// `DCM2_chain_g_node::move_to_unknown_list` (0x2d6930): the members go to the unknown list before the chain. A
+    /// member of the resolved list stays there.
+    #[test]
+    fn the_move_of_a_chain_moves_its_members() {
+        let (mut m, chain) = chain_four();
+        let p = m.partition();
+        let (unknown, unresolved) = (m.s.partitions[p].unknown, m.s.partitions[p].unresolved);
+        let data = m.s.chain_data(chain).clone();
+        for &g in &data.members {
+            move_to_list(&mut m.s.g_nodes, &mut m.s.g_lists, g, Some(unresolved), None);
+        }
+        move_to_list(&mut m.s.g_nodes, &mut m.s.g_lists, chain, Some(unresolved), None);
+        let resolved = m.s.partitions[p].resolved;
+        move_to_list(
+            &mut m.s.g_nodes,
+            &mut m.s.g_lists,
+            data.members[0],
+            Some(resolved),
+            None,
+        );
+        m.s.move_to_unknown_list(p, chain, unknown);
+        let mut expected = vec![chain];
+        expected.extend(data.members[1..].iter().rev());
+        assert_eq!(nodes_of(&m.s.g_nodes, &m.s.g_lists, unknown), expected);
+        assert_eq!(m.s.g_nodes[data.members[0]].links.list(), Some(resolved));
+    }
+
+    /// The erase of the variable g node and of the chain g node: the two leave the resolved list and the arena.
+    #[test]
+    fn the_erase_of_the_chain_and_of_its_variable() {
+        let (mut m, chain) = chain_four();
+        let p = m.partition();
+        let unknown = m.s.partitions[p].unknown;
+        assert!(m.s.resolve_node(p, chain, unknown));
+        let v = m.s.chain_data(chain).variable.expect("the variable g node");
+        m.s.erase_chain_node(v);
+        m.s.erase_chain_node(chain);
+        assert!(!m.s.g_nodes.contains(v) && !m.s.g_nodes.contains(chain));
+        let resolved = nodes_of(&m.s.g_nodes, &m.s.g_lists, m.s.partitions[p].resolved);
+        assert_eq!(resolved, [m.g[&4], m.g[&2], m.g[&3]]);
+    }
+
     /// The chain F1-P1-P2-F2 with two fixed ends, and a free point Q with a distance to F1 if `leaf` is set.
     fn two_fixed_ends(leaf: bool) -> (Model, Id<GNode>) {
         let mut geometry = vec![
@@ -801,10 +966,51 @@ mod tests {
         assert_eq!(m.s.chain_resolvable(chain), 0);
     }
 
-    /// `find` sends the closed walk of the square of `k6_square` to `split_closed_chain`, which comes with task K.6b.
+    /// `find` sends the closed walk 1-2-3-4-1 of the square of `k6_square` to `split_closed_chain`. The four distances
+    /// are equal, thus the split is at the item 2 from the top: the chains 1-4-3 and 3-2-1, at the head of the unknown
+    /// list in the order of their creation. The two ends 1 and 3 are in the two chains.
     #[test]
-    #[should_panic(expected = "split_closed_chain (0x64db00) of a closed walk of 5 g nodes")]
-    fn find_sends_the_square_to_split_closed_chain() {
+    fn find_divides_the_square_into_two_chains() {
+        let square = [
+            point(1, 0.0, 0.0),
+            point(2, 2.0, 0.1),
+            point(3, 2.2, 2.1),
+            point(4, 0.1, 1.9),
+        ];
+        let dims = [
+            distance(10, 1, 2),
+            distance(11, 2, 3),
+            distance(12, 3, 4),
+            distance(13, 4, 1),
+        ];
+        let mut m = Model::new(&square, &dims, &[1]);
+        let p = m.partition();
+        let made = m.s.chain_finder_find(p);
+        assert_eq!(made.len(), 2);
+        let unknown = m.s.partitions[p].unknown;
+        assert_eq!(nodes_of(&m.s.g_nodes, &m.s.g_lists, unknown)[..2], made[..]);
+        let names = |chain: Id<GNode>| -> (Vec<usize>, Vec<usize>) {
+            let data = m.s.chain_data(chain);
+            (
+                data.members.iter().map(|&g| m.g_name(g)).collect(),
+                data.d_nodes.iter().map(|&d| m.d_name(d)).collect(),
+            )
+        };
+        let (a, b) = (names(made[0]), names(made[1]));
+        let forward = (vec![1, 2, 3], vec![10, 11], vec![3, 4, 1], vec![12, 13]);
+        let backward = (vec![1, 4, 3], vec![13, 12], vec![3, 2, 1], vec![11, 10]);
+        let found = (a.0, a.1, b.0, b.1);
+        assert!(found == forward || found == backward, "{found:?}");
+        assert_eq!(m.s.g_nodes[m.g[&1]].chains, made);
+        assert_eq!(m.s.g_nodes[m.g[&3]].chains, made);
+    }
+
+    /// The resolve stage of the square of `k6_square`. A member of a chain that is not `RESOLVED` is not resolvable
+    /// (the gate of +248 in `DCM2_g_node_data::resolvable`), thus the two chains resolve first. The resolved list is
+    /// [1, 3, v, 2, v, chain, 4, chain] from the head, as the original measures (`the_chains_of_the_original` of
+    /// `dcm-oracle`).
+    #[test]
+    fn the_chains_of_the_square_resolve_first() {
         let square = [
             point(1, 0.0, 0.0),
             point(2, 2.0, 0.1),
@@ -820,16 +1026,52 @@ mod tests {
         let mut m = Model::new(&square, &dims, &[1]);
         let p = m.partition();
         m.s.chain_finder_find(p);
+        for id in [2, 3, 4] {
+            assert_eq!(m.s.resolvable_code(m.g[&id]), 0, "the member {id}");
+        }
+        assert!(m.s.resolve_more(p, false));
+        let name = |m: &Model, g: Id<GNode>| m.g.iter().find(|&(_, &n)| n == g).map_or(0, |(&a, _)| a);
+        let resolved = nodes_of(&m.s.g_nodes, &m.s.g_lists, m.s.partitions[p].resolved);
+        let names: Vec<usize> = resolved.iter().map(|&g| name(&m, g)).collect();
+        assert_eq!(names, [1, 3, 0, 2, 0, 0, 4, 0]);
     }
 
-    /// The resolve of the chain stops at the variable g node (task K.6b).
+    /// The resolve of the chain of `k6_chain_four`. The original measures the resolved list [1, 4, v, 2, 3, chain]
+    /// from the head (`the_chains_of_the_original` of `dcm-oracle`). Here only the chain resolves: the free end P3 and
+    /// the variable g node are at the head of the resolved list, and the fixed end F is at the head of the unknown
+    /// list. The internal d node is passive, with the status 11, the readout bit, and an internal source.
     #[test]
-    #[should_panic(expected = "DCM2_variable_g_node (0xb7cbf0)")]
-    fn the_resolve_of_the_chain_stops_at_the_variable_g_node() {
+    fn the_resolve_of_the_chain_makes_the_variable_and_resolves_the_free_end() {
         let (mut m, chain) = chain_four();
         let p = m.partition();
         let unknown = m.s.partitions[p].unknown;
-        m.s.resolve_node(p, chain, unknown);
+        let counter = m.s.partitions[p].plan.identity_count;
+        assert!(m.s.resolve_node(p, chain, unknown));
+        let data = m.s.chain_data(chain).clone();
+        let (free, fixed) = (m.g[&4], m.g[&1]);
+        assert_eq!(data.members[0], free, "the walk starts at the free end");
+        let v = data.variable.expect("the chain has a variable g node");
+        let resolved = nodes_of(&m.s.g_nodes, &m.s.g_lists, m.s.partitions[p].resolved);
+        assert_eq!(resolved, [free, v, data.members[2], data.members[1], chain]);
+        assert_eq!(m.s.g_lists[unknown].head(), Some(fixed));
+        assert_eq!(data.end_roots, [0, -1]);
+        let node = &m.s.g_nodes[v];
+        assert_eq!(m.s.geometry(v).kind, GeometryKind::NUMBER);
+        assert_eq!((node.root_number, node.computing_object), (-1, Some(chain)));
+        assert_eq!(node.flags & (CHAIN_END | CHAIN_INNER), CHAIN_END | CHAIN_INNER);
+        assert_eq!(node.identity_class, counter + 1);
+        let node = &m.s.g_nodes[free];
+        assert_eq!((node.root_number, node.computing_object), (-1, Some(chain)));
+        let d = data.d_node.expect("the internal d node");
+        assert_eq!(m.s.variable_data(v).d_node, d);
+        assert!(m.s.d_nodes[d].bonds.iter().all(|&h| m.s.bonds[h].passive));
+        assert_eq!(m.s.d_nodes[d].s_status[0], 11);
+        let dimension = &m.s.d_nodes[d].data;
+        assert_eq!(dimension.flags & 0x0040_0000, 0x0040_0000);
+        assert_eq!(dimension.internal_source, Some(dimension.value));
+        assert_eq!(dimension.value, d3u::geom::Vec2::new(4.5, 1.5).length());
+        assert_eq!(m.s.computed_end_on_line_root(free, fixed), 0);
+        assert!(m.s.variable_compute(v));
     }
 
     /// The chain F-P1-H-P3-P4 with a leaf A that has a distance only to H. H has three DISTANCE bonds to points, but

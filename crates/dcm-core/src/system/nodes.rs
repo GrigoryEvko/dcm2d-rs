@@ -274,8 +274,9 @@ pub struct GNode {
     /// The data of a `DCM2_chain_g_node` (type 22, +528 thru +575). `None` for each other node.
     pub chain: Option<Box<super::chain::ChainData>>,
     /// The chains of a member (+248): `DCM2_g_node::add_to_chains` (0x2d94b0) appends each chain. The original keeps
-    /// a null-terminated array. A search found no function that removes a chain from it: `initialise` (0x5fa9b0) and
-    /// `clean_up` (0x5fb440) do not write +248, and `remove_from_chains` (0x2d9810) has no caller.
+    /// a null-terminated array. `DCM2_g_node::clean_up` (0x5fb440) of a node that it does not erase calls
+    /// `remove_chains` (0x2d98a0), which frees the array. `initialise` (0x5fa9b0) does not write +248, and
+    /// `remove_from_chains` (0x2d9810) has no caller.
     pub chains: Vec<Id<GNode>>,
     /// The computing object (+304): `DCM2_g_node::set_computing_object` (0x5e53a0). A member of a resolved chain
     /// holds its chain. The constructor of a `DCM2_numerical_g_node` (0x360200) writes the numeric node into each
@@ -289,6 +290,9 @@ pub struct GNode {
     /// TODO(task X.3): `chain`, `subdiagram`, and `set` hold the data of three subclasses at the same offset +528, and
     /// a node has a maximum of one of them. Replace the three fields with one enum of the class data.
     pub set: Option<Box<super::sets::resolved::SetData>>,
+    /// The data of a `DCM2_variable_g_node` (type 13, 0x238 bytes, +528 thru +567). `None` for each other node. The
+    /// enum of TODO(task X.3) also replaces this field.
+    pub variable: Option<Box<super::chain::VariableData>>,
 }
 
 impl GNode {
@@ -342,6 +346,7 @@ impl GNode {
             computing_object: None,
             subdiagram: None,
             set: None,
+            variable: None,
         }
     }
 }

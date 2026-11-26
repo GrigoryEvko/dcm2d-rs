@@ -342,7 +342,7 @@ impl<F: Application> System<F> {
     }
 
     /// `set_dimension_properties()` (slot 41, 0x406850): the flag bits that select the query callbacks.
-    fn set_dimension_properties(&mut self, d: Id<DNode>) {
+    pub(crate) fn set_dimension_properties(&mut self, d: Id<DNode>) {
         let (k1, k2) = self.end_kinds(d);
         let t = self.d_nodes[d].kind.0;
         let lin = (k1.0 & !2) == 1;

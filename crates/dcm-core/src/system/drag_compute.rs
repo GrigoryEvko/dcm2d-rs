@@ -209,7 +209,8 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For a drag type that is not 0, a set, and a point with a PATTERNED constraint (task K.5).
+    /// For a drag type that is not 0, a set, and a point with a PATTERNED constraint (task K.5). For a node that a
+    /// chain computes (task K.6c).
     pub fn set_drag_transform(&mut self, g: Id<GNode>, kind: i32, t: &Transform2d, value: Option<f64>, a4: bool) {
         let _ = value;
         if self.fixing_by_lock(g) {
@@ -228,6 +229,13 @@ impl<F: Application> System<F> {
                     && (a4 || self.g_nodes[x].root_number != -1)
             };
             if moves {
+                assert!(
+                    self.g_nodes[x]
+                        .computing_object
+                        .is_none_or(|c| self.g_nodes[c].chain.is_none()),
+                    "set_forward_transform (0x430630) of a node that a chain computes (computing_object_type 10) \
+                     comes with task K.6c"
+                );
                 let k = self.globals.apply_state.slot();
                 self.geometry_mut(x).slots.slots[k] = *t;
                 self.mark_incremental(x);

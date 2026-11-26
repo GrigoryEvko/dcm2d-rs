@@ -532,8 +532,16 @@ impl<F: Application> System<F> {
         if self.g_nodes[g].chain.is_some() {
             return (self.chain_resolvable(g), Vec::new(), g);
         }
+        assert!(
+            self.g_nodes[g].variable.is_none(),
+            "DCM2_variable_g_node::resolvable (0xb7c6c0) comes with task K.6c"
+        );
         self.g_nodes[g].flags &= !DANGLING;
         self.g_nodes[g].set_bond_type = 5;
+        // The chains of +248 (decompiled lines 119 to 133): a chain that is not `RESOLVED` gives 0.
+        if self.g_nodes[g].chains.iter().any(|&c| self.g_status(c) != RESOLVED) {
+            return (0, Vec::new(), g);
+        }
         if self.g_status(g) == STATUS_2 {
             return (0, Vec::new(), g);
         }
@@ -689,6 +697,10 @@ impl<F: Application> System<F> {
         if self.g_nodes[g].chain.is_some() {
             return self.chain_mark_resolved(g);
         }
+        assert!(
+            self.g_nodes[g].variable.is_none(),
+            "DCM2_variable_g_node::mark_resolved (0xb7c840) comes with task K.6c"
+        );
         self.g_nodes[g].flags &= !S_INDEX_SET;
         if self.g_status(g) == STATUS_2 {
             return 0;
@@ -1083,6 +1095,9 @@ impl<F: Application> System<F> {
         if self.g_nodes[g].chain.is_some() {
             return self.chain_resolve(p, g, unknown);
         }
+        if self.g_nodes[g].variable.is_some() {
+            return self.variable_resolve(p, g, unknown);
+        }
         if self.g_nodes[g].flags & PRUNED != 0 {
             not_in_slice("DCM2_equal_para_pruner::run(0)", 0x90_f230, "K.5");
         }
@@ -1177,7 +1192,7 @@ impl<F: Application> System<F> {
     /// active bond of the node (the count is read again after each bond): a bond with the bit 2 at d +296 counts but
     /// does nothing. `move_dependent` does nothing without a variable. Then the partner moves to U if it is
     /// resolvable now, and a concentric point of a circle partner can follow it (`move_concentric_point`).
-    fn move_supports(&mut self, p: Id<Partition>, g: Id<GNode>, unknown: Id<NodeList<GNode>>) {
+    pub(crate) fn move_supports(&mut self, p: Id<Partition>, g: Id<GNode>, unknown: Id<NodeList<GNode>>) {
         let list = self.g_nodes[g].bonds;
         let mut h = self.bond_lists[list].head();
         let mut i = 0;
@@ -1215,7 +1230,14 @@ impl<F: Application> System<F> {
         // The alt is the node itself, or the head of a set for the code 6.
         let (code, _, alt) = self.resolvable_with(node, true, false, true);
         if code == 0 {
-            // The s nodes of +248: none in the slice.
+            // Each chain of +248 that is not `RESOLVED` goes to U (slot 202) and loses bit 29 of +488 (decompiled
+            // lines 76 to 95). The test of the manager byte +238 and of the global data +60 that follows is false.
+            for c in self.g_nodes[node].chains.clone() {
+                if self.g_status(c) != RESOLVED {
+                    self.move_to_unknown_list(p, c, unknown);
+                    self.g_nodes[c].flags &= !S_INDEX_SET;
+                }
+            }
             return None;
         }
         self.move_to_unknown_list(p, alt, unknown);
@@ -1224,10 +1246,16 @@ impl<F: Application> System<F> {
     }
 
     /// `DCM2_g_node::move_to_unknown_list(U, b)` (slot 202, 0x5fae90): no move for a node of `resolved_list`. Else
-    /// the node goes to the head of U.
+    /// the node goes to the head of U. A chain g node first moves its members in the same way
+    /// (`DCM2_chain_g_node::move_to_unknown_list`, 0x2d6930).
     pub fn move_to_unknown_list(&mut self, p: Id<Partition>, node: Id<GNode>, unknown: Id<NodeList<GNode>>) {
         if self.g_nodes[node].links.list() == Some(self.partitions[p].resolved) {
             return;
+        }
+        if self.g_nodes[node].chain.is_some() {
+            for m in self.chain_data(node).members.clone() {
+                self.move_to_unknown_list(p, m, unknown);
+            }
         }
         move_to_list(&mut self.g_nodes, &mut self.g_lists, node, Some(unknown), None);
     }
@@ -1357,6 +1385,10 @@ impl<F: Application> System<F> {
         if node.chain.is_some() {
             return self.chain_s_index(g);
         }
+        assert!(
+            node.variable.is_none(),
+            "DCM2_variable_g_node::calculate_s_index (0xb7e3f0) comes with task K.6c"
+        );
         match node.resolvable_type {
             1 | 2 | 3 | 5 | 7..=15 | 22..=31 => {
                 not_in_slice("the s index of a special resolve", 0x90_fa80, "B.4");

@@ -243,6 +243,19 @@ impl DimensionData {
         }
     }
 
+    /// Give the dimension an internal source: `make_internal()` (0x3848f0). A dimension with a source does not
+    /// change. Else the new source has the value 0.0 (+136, its +16). For the types 0, 3, 10, and 11 (the bit test of
+    /// −3082), the flag word loses [`flags::MAGNITUDE`] and gets [`flags::NOT_NEGATIVE`]. O(1).
+    pub fn make_internal(&mut self) {
+        if self.internal_source.is_some() {
+            return;
+        }
+        self.internal_source = Some(0.0);
+        if matches!(self.kind.0, 0 | 3 | 10 | 11) {
+            self.flags = (self.flags & !flags::MAGNITUDE) | flags::NOT_NEGATIVE;
+        }
+    }
+
     /// Refresh the cached value: `update_cached_dimension_value(bool force)` (0x385310).
     ///
     /// `option_10430` is the option `FINCREMENTAL_RIGID_DIMENSION_UPDATE`. `fetch` calls the frustum function

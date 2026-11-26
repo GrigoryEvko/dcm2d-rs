@@ -256,7 +256,7 @@ impl<F: Application> System<F> {
     /// # Panics
     ///
     /// For the bits 0x20 and 0x40 of +296 (the fixed and the equal parameter bonds): task B.5.
-    fn prune_without_t_nodes(&mut self, d: Id<DNode>, status: NodeStatus) -> bool {
+    pub(crate) fn prune_without_t_nodes(&mut self, d: Id<DNode>, status: NodeStatus) -> bool {
         let [h1, _] = self.d_nodes[d].bonds;
         let flags = self.d_nodes[d].flags;
         let result = if status != NodeStatus::Resolved && self.bonds[h1].passive {

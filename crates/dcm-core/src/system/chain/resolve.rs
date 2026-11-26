@@ -183,22 +183,15 @@ impl<F: Application> System<F> {
     /// 2. [`Self::resolve_chain_members`]: the inner members resolve.
     /// 3. `should_be_computed(first, last)` (0x2d6ad0), and if it is `false`, `should_be_computed(last, first)`.
     /// 4. [`Self::make_chain_d_node`]: the internal d node between the ends.
-    /// 5. The `DCM2_variable_g_node` of the internal d node, the ends, and `make_passive` of the internal d node.
-    ///
-    /// # Panics
-    ///
-    /// At step 5: the variable g node comes with task K.6b.
+    /// 5. [`Self::resolve_chain_variable`]: the `DCM2_variable_g_node` of the internal d node.
+    /// 6. [`Self::resolve_chain_end`] on the first end, then on the last end.
+    /// 7. `make_passive` (0x4077b0) of the internal d node.
     pub fn chain_resolve(&mut self, p: Id<Partition>, chain: Id<GNode>, unknown: Id<NodeList<GNode>>) -> bool {
         if self.chain_resolvable(chain) != 4 {
             return false;
         }
         self.g_nodes[chain].root_number = 0;
-        let resolved = self.partitions[p].resolved;
-        move_to_list(&mut self.g_nodes, &mut self.g_lists, chain, Some(resolved), None);
-        let partition = &mut self.partitions[p];
-        self.g_nodes[chain].sequence = partition.plan_counter;
-        partition.plan_counter += 1;
-        self.set_node_status(chain, RESOLVED);
+        self.chain_resolve_common(p, chain);
         let members = self.chain_data(chain).members.clone();
         let Some((&first, &last)) = members.first().zip(members.last()) else {
             return true;
@@ -207,10 +200,136 @@ impl<F: Application> System<F> {
         let first_computed = self.should_be_computed(first, last);
         let last_computed = !first_computed && self.should_be_computed(last, first);
         let d = self.make_chain_d_node(p, chain);
-        panic!(
-            "the DCM2_variable_g_node (0xb7cbf0) of the chain d node {d:?} comes with task K.6b (the ends are computed: \
-             {first_computed}, {last_computed})"
-        );
+        self.resolve_chain_variable(p, chain, d, unknown);
+        self.resolve_chain_end(p, chain, 0, first_computed, unknown);
+        self.resolve_chain_end(p, chain, 1, last_computed, unknown);
+        self.make_passive(d);
+        true
+    }
+
+    /// The variable g node of `resolve` (0x2d9940, decompiled lines 145 to 180). O(b) in the bonds of the ends.
+    ///
+    /// 1. [`Self::new_variable_g_node`] for `d` at the head of the resolved list R (the constructor gets R), and
+    ///    +568 of the chain. Then [`Self::variable_initialise_value`] again.
+    /// 2. The identity class (+144) of the variable is the counter +2508 of the partition after its increment.
+    /// 3. Slot 174 of the variable ([`Self::variable_resolve`]), then the root −1, the chain as its computing
+    ///    object, and the masks 0x6000 of +488.
+    pub fn resolve_chain_variable(
+        &mut self,
+        p: Id<Partition>,
+        chain: Id<GNode>,
+        d: Id<DNode>,
+        unknown: Id<NodeList<GNode>>,
+    ) -> Id<GNode> {
+        let resolved = self.partitions[p].resolved;
+        let v = self.new_variable_g_node(d, resolved);
+        self.chain_data_mut(chain).variable = Some(v);
+        self.variable_initialise_value(v);
+        let plan = &mut self.partitions[p].plan;
+        plan.identity_count += 1;
+        self.g_nodes[v].identity_class = plan.identity_count;
+        self.variable_resolve(p, v, unknown);
+        let node = &mut self.g_nodes[v];
+        node.root_number = -1;
+        node.computing_object = Some(chain);
+        node.flags |= super::CHAIN_END | super::CHAIN_INNER;
+        v
+    }
+
+    /// One end of `resolve` (0x2d9940, decompiled lines 181 to 225): `index` 0 is the first end (+552), and 1 is the
+    /// last end (+556). O(b) in the bonds of the end.
+    ///
+    /// If the chain must compute the end: the root number of the chain becomes
+    /// [`Self::computed_end_on_line_root`] r. Slot 174 of the end (`graph_node` is the end itself with no set). The
+    /// root of the end goes to the chain if r is more than 0, else 0 goes there. Then the end gets the root −1 and
+    /// the chain as its computing object. Else the end goes to the head of U (slot 20, `move_to_list(U, null)`,
+    /// also for a resolved node).
+    pub fn resolve_chain_end(
+        &mut self,
+        p: Id<Partition>,
+        chain: Id<GNode>,
+        index: usize,
+        computed: bool,
+        unknown: Id<NodeList<GNode>>,
+    ) {
+        let data = self.chain_data(chain);
+        let (end, other) = if index == 0 {
+            (data.members[0], data.members[data.members.len() - 1])
+        } else {
+            (data.members[data.members.len() - 1], data.members[0])
+        };
+        if !computed {
+            move_to_list(&mut self.g_nodes, &mut self.g_lists, end, Some(unknown), None);
+            return;
+        }
+        let r = self.computed_end_on_line_root(end, other);
+        self.g_nodes[chain].root_number = r;
+        self.resolve_node(p, end, unknown);
+        let root = if r > 0 { self.g_nodes[end].root_number } else { 0 };
+        self.chain_data_mut(chain).end_roots[index] = root;
+        let node = &mut self.g_nodes[end];
+        node.root_number = -1;
+        node.computing_object = Some(chain);
+    }
+
+    /// `computed_end_on_line_root(a1, a2)` (0x2d6da0): 1 or 2 if the end `a1` is on one line that is also coincident
+    /// to the other end `a2`, else 0. O(b²) in the COINCIDENT bonds of the two ends.
+    ///
+    /// The active COINCIDENT bonds of `a1` (`store_all_active`), from the top of the stack: the node at the other end
+    /// of a bond goes on a second stack if `a2` is coincident to it (`coincident_to`, 0x5f2150). With exactly one node
+    /// on that stack, d is the direction of the line (geometry slot 52 with `true, true`) and u is the unit vector
+    /// from `a2` to `a1`. The result is 2 if u·d ≤ 0.0 (`comisd` with `setbe` at 0x2d6fdc, thus a NaN gives 2),
+    /// else 1.
+    pub fn computed_end_on_line_root(&self, a1: Id<GNode>, a2: Id<GNode>) -> i32 {
+        let mut bonds = Vec::new();
+        self.store_active_bonds_of_kind(a1, ConstraintKind::COINCIDENT, None, &mut bonds);
+        let lines: Vec<Id<GNode>> = bonds
+            .into_iter()
+            .rev()
+            .map(|h| self.other_node(h))
+            .filter(|&g| self.coincident_to(a2, g))
+            .collect();
+        let [line] = lines[..] else {
+            return 0;
+        };
+        let view = self.bond_globals().view;
+        let p2 = self.bond_geometry(a2).value(&view);
+        let p1 = self.bond_geometry(a1).value(&view);
+        let u = (p1 - p2).normalised();
+        let d = self.bond_geometry(line).line_direction(&view, true, true);
+        i32::from(crate::branch::jbe(u.dot(d), 0.0)) + 1
+    }
+
+    /// `DCM2_g_node::coincident_to(g, null, null)` (0x5f2150): `true` if an active COINCIDENT bond of `a`
+    /// (`store_all_active`) goes to a node with an identity class (+144) more than 0 that is the class of `g`. O(b).
+    fn coincident_to(&self, a: Id<GNode>, g: Id<GNode>) -> bool {
+        let mut bonds = Vec::new();
+        self.store_active_bonds_of_kind(a, ConstraintKind::COINCIDENT, None, &mut bonds);
+        let class = self.g_nodes[g].identity_class;
+        bonds.into_iter().rev().any(|h| {
+            let other = self.g_nodes[self.other_node(h)].identity_class;
+            other > 0 && other == class
+        })
+    }
+
+    /// `DCM2_d_node::make_passive()` (0x4077b0): the first bond (+120) becomes passive, then its pair (+64). O(1).
+    pub fn make_passive(&mut self, d: Id<DNode>) {
+        let h1 = self.d_nodes[d].bonds[0];
+        let h2 = self.bonds[h1].pair.expect("a bond of a d node has a pair");
+        self.passify_bond(h1);
+        self.passify_bond(h2);
+    }
+
+    /// The chain data of a chain g node for a change.
+    ///
+    /// # Panics
+    ///
+    /// If `chain` is not a chain g node.
+    pub fn chain_data_mut(&mut self, chain: Id<GNode>) -> &mut ChainData {
+        self.g_nodes[chain]
+            .chain
+            .as_deref_mut()
+            .expect("a chain g node has chain data")
     }
 
     /// The loop of the inner members of `resolve` (0x2d9940, decompiled lines 26 to 51): each identical of each inner
