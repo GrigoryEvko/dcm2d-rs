@@ -172,12 +172,12 @@ impl<F: Application> System<F> {
     /// - 0: the two ends are concentric (`DCM2_g_node::concentric`, 0x48d0f0: the same concentric class +152, not 0).
     /// - 1: the two ends have the same identity class (+144), which is more than 0.
     /// - 2: the two ends are concentric and no end is an ellipse (1), or they are not concentric (2).
-    /// - 3: `DCM2_g_node::distanced` (task B.5, second part).
+    /// - 3: `DCM2_g_node::distanced` (0x48d2f0): the same distance class (+160), not 0.
     /// - 4: the bit 2 of +296.
     ///
     /// # Panics
     ///
-    /// For an ellipse at an end of the kind 0 (task B.3), and for the kind 3.
+    /// For an ellipse at an end of the kind 0 (task B.3).
     #[must_use]
     pub fn internal_to_resolvable_set(&self, d: Id<DNode>, kind: i32) -> i32 {
         if self.d_rejects_set(d) {
@@ -201,7 +201,8 @@ impl<F: Application> System<F> {
             }
             2 if self.concentric(a, b) => i32::from(ta != 3 && tb != 3),
             2 => 2,
-            3 => not_in_slice("DCM2_g_node::distanced", 0x40_6e50, "B.5"),
+            // `DCM2_g_node::distanced(a, b)` (0x48d2f0): the distance class (+160) of `a` is not 0, and `b` has it.
+            3 => i32::from(self.equivalent_by_bond_type(a, b, 3)),
             4 => i32::from(self.d_nodes[d].flags & D_OFFSET != 0),
             _ => 0,
         }
@@ -701,6 +702,19 @@ mod tests {
         assert_eq!(s.internal_to_resolvable_set(distance, 2), 2);
         assert!(s.equivalent_by_bond_type(m.g[&1], m.g[&2], 0));
         assert!(!s.equivalent_by_bond_type(m.g[&2], m.g[&3], 0));
+    }
+
+    /// The kind 3 reads the distance class (+160): `DCM2_g_node::distanced` (0x48d2f0).
+    #[test]
+    fn the_kind_3_reads_the_distance_class() {
+        let mut m = concentric_radius();
+        let distance = m.s.bonds[m.h[&(13, 2)]].d_node;
+        m.s.g_nodes[m.g[&2]].classes[3] = 0;
+        assert_eq!(m.s.internal_to_resolvable_set(distance, 3), 0);
+        m.s.g_nodes[m.g[&2]].classes[3] = 7;
+        m.s.g_nodes[m.g[&3]].classes[3] = 7;
+        assert_eq!(m.s.internal_to_resolvable_set(distance, 3), 1);
+        assert!(m.s.equivalent_by_bond_type(m.g[&3], m.g[&2], 3));
     }
 
     /// `resolvable_as_set_member` agrees with the values that `the_util_counts_of_the_circles` of `dcm-oracle`

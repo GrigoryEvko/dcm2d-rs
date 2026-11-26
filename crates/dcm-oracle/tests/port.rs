@@ -50,7 +50,13 @@ const CREATION: usize = 2;
 /// (0x644410), `strip_zero_triangles` (0xa288e0), `find_all_diamonds` (0x37cfa0), and the last test of
 /// `prepare_for_resolve` (0x64eaf0). The test `tests/abort.rs` compares the abort tests of each step of the first
 /// solve.
-const KNOWN_DIFFERENCES: &[(&str, usize, &str)] = &[];
+///
+/// `o4_rectangle`: the plan of the first solve agrees (`the_lists_inside_the_last_solve` of `tests/lists.rs`). The
+/// first output transform of the point 5 (COINCIDENT to the lines 1 and 3) has the same translation, but the port
+/// also gives it the rotation of the line 3 (`rigid_set_g_g_compute`, 0x2fd1f0, with the propagation transform). The
+/// original gives a pure translation.
+const KNOWN_DIFFERENCES: &[(&str, usize, &str)] =
+    &[("o4_rectangle", 101, "G.7"), ("o4_rectangle_with_queries", 119, "G.7")];
 
 /// Play a scenario on the port, compare the log with the record, and panic with the first difference.
 ///

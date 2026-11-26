@@ -358,6 +358,7 @@ const CASES: &[Case] = &[
     ("k7_lines_and_circle_abort", 5, &PRE_RESOLVE, [None, None]),
     ("k7_lines_and_circle_abort", 5, &RE_EVALUATE, [None, None]),
     ("o4_concentric_radius", 3, &PRE_RESOLVE, [None, None]),
+    ("o4_rectangle", 3, &RE_EVALUATE, [None, None]),
     ("o4_tangent_circles", 4, &PRE_RESOLVE, [None, None]),
 ];
 
