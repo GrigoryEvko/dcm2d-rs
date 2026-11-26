@@ -192,7 +192,7 @@ impl<F: Application> System<F> {
                 4 if !a3 => continue,
                 // Slot 254 (`an_interp_d_node`, 0x2878c0) gives 0, thus slot 107 (`satisfied(1, 0, 0)`, 0x40f150)
                 // comes next (decompiled line 266). A star d node that is not satisfied does not change.
-                4 if self.star_of_d(d).is_some() && !self.star_d_node_satisfied(d) => continue,
+                4 if self.star_of_d(d).is_some() && !self.star_satisfied(d) => continue,
                 4 if self.an_internal_equal_distance(d) && !self.internal_distance_satisfied(d) => continue,
                 4 if self.star_of_d(d).is_some() => match self.satisfied_star_states(d) {
                     (0 | 1, _) => not_in_slice(
@@ -207,6 +207,10 @@ impl<F: Application> System<F> {
                     ),
                     _ => continue,
                 },
+                4 if self.pattern_internal_constraint(d) => {
+                    self.passify_pattern_internal(d);
+                    continue;
+                }
                 4 => not_in_slice(
                     "the result 4 of passify_unusable_dimensions in post_process_bf_bonds",
                     0x63_05b0,

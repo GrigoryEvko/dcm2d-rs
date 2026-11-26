@@ -16,6 +16,7 @@
 //! The kinds: 0 concentric geometries, 1 identical geometries (bit 0 of d +296), 2 the kind 0 and the type 43, 3
 //! parallel lines at a distance, 4 the offsets (bit 2 of d +296), and 5 none.
 
+pub mod ladder;
 pub mod resolved;
 
 use std::collections::HashSet;

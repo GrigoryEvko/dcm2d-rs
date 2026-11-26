@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 use std::ffi::c_void;
 
 use crate::loader::Error;
-use crate::scenario::{EnumValue, PatternKind, Scenario, Shape};
+use crate::scenario::{EnumValue, PatternKind, Profile, Scenario, Shape};
 
 /// The application pointer of the id 0.
 const APP_BASE: usize = 0x0dc0_0000;
@@ -134,6 +134,8 @@ pub struct Model {
     /// The ids of the variables, the p nodes, the equations, and the terms, in this sequence. In each group, the
     /// sequence of the scenario
     equation_order: Vec<u32>,
+    /// The profile of the scenario
+    profile: Profile,
 }
 
 impl Model {
@@ -144,7 +146,10 @@ impl Model {
     /// If an id is 0 or occurs two times, if a dimension refers to an unknown geometry or has no
     /// geometry or more than three, or if a type name is not a `DCM_d_type` member.
     pub fn from_scenario(scenario: &Scenario) -> Result<Self, Error> {
-        let mut model = Self::default();
+        let mut model = Self {
+            profile: scenario.profile,
+            ..Self::default()
+        };
         for spec in &scenario.geometry {
             model.insert(spec.id, Node::Geometry(spec.shape.clone()))?;
             model.geometry_order.push(spec.id);
@@ -183,7 +188,7 @@ impl Model {
                 _ => None,
             };
             if let Some(name) = multiplier
-                && !scenario.callbacks.iter().any(|known| known == name)
+                && !scenario.registers(name)
             {
                 return Err(Error::new(format!(
                     "the dimension {} is a pattern constraint, and the library has no default of {name}. Add {name} \
@@ -492,6 +497,12 @@ impl Model {
     #[must_use]
     pub fn answer(&self, id: u32, callback: &str) -> Option<&EnumValue> {
         self.answers.get(&(id, callback.to_owned()))
+    }
+
+    /// Return the profile of the scenario, which gives the answers that depend on the application.
+    #[must_use]
+    pub const fn profile(&self) -> Profile {
+        self.profile
     }
 
     /// Move the geometry `id` with a transform of `DCM_transform`: 9 values in row order.

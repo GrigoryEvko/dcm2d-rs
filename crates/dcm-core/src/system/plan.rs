@@ -426,11 +426,12 @@ impl<F: Application> System<F> {
 
     /// `DCM2_idimension_system::set_depths(n, list)` (0x63a110, notes sections 103.5 and 119.4). O(n).
     ///
-    /// The mode 3 writes `n − i` into the depth of the node i of the list. The modes 1 and 2 write no depth.
+    /// The mode 3 writes `n − i` into the depth of the node i of the list. The modes 1 and 2 write no depth. The mode
+    /// 0 gives the depths of `set_depth` ([`Self::set_minimum_move_depths`]).
     ///
     /// # Panics
     ///
-    /// For the modes 0, 4, and 5: `set_depth` and the depth seeds come with task K.5.
+    /// For the localised modes 4 and 5 (task K.5), and where [`Self::set_minimum_move_depths`] panics.
     pub fn set_depths(&mut self, p: Id<Partition>, list: &[Id<GNode>]) -> bool {
         match self.partitions[p].mode {
             3 => {
@@ -439,7 +440,7 @@ impl<F: Application> System<F> {
                 }
                 true
             }
-            0 | 4 | 5 => panic!("the depths of the modes 0, 4, and 5 come with task K.5"),
+            0 | 4 | 5 => self.set_minimum_move_depths(p, list),
             _ => true,
         }
     }

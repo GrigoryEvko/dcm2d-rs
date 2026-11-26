@@ -1,11 +1,11 @@
 {
   "name": "c8_circle_tangent_lines",
   "description": "K.8: a circle tangent to two lines in the calls of COMSOL (notes, 6.5 to 6.7). The fixed line 1, the fixed line 2 at 60 degrees, and the circle 3 with a tangency to each line and the radius 12. The steps: the add, CGHandler::solve, a new radius with basicSolve, a drag of the circle, undoToInitialState, and CGHandler::solve.",
-  "callbacks": ["abort_dcm", "circle_allow_zero_radius", "circle_allow_inversion", "directed_distance", "dd_alignment", "tangent_alignment", "dimension_alignment", "dimension_rigid", "dimension_half_space", "variable_start_value", "variable_new_value", "equation_type", "equation_constant_value", "equation_coefficient_value", "equation_residual", "equation_derivative_value", "equation_p_node_derivative_value"],
+  "profile": "comsol",
   "geometry": [
     { "id": 1, "line": { "point": [0.0, 0.0], "direction": [1.0, 0.0] } },
     { "id": 2, "line": { "point": [0.0, 0.0], "direction": [0.5, 0.8660254037844386] } },
-    { "id": 3, "circle": { "center": [2.0, 0.9], "radius": 0.8 }, "answers": { "circle_allow_zero_radius": 1 } }
+    { "id": 3, "circle": { "center": [2.0, 0.9], "radius": 0.8 } }
   ],
   "dimensions": [
     { "id": 10, "type": "DCM_TANGENT", "geometry": [1, 3] },

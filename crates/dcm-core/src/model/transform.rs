@@ -367,6 +367,34 @@ impl Transform2d {
         self.scale.set_identity();
     }
 
+    /// Set a pure rotation around the centre `p` with the sine part `s` and the cosine part `c`: `set_rotation(P, s, c,
+    /// tol)` (0xb17e30).
+    ///
+    /// With n = `sqrt((c·c) + (s·s))` and `tol·tol <= n·n`: c' = c/n, s' = s/n, and the translation `((1 − c')·Px −
+    /// s'·Py, (1 − c')·Py + s'·Px)` (`addsubpd`). The offsets become 0 and the scale the identity (its slot 2).
+    ///
+    /// # Panics
+    ///
+    /// For `tol·tol > n·n` (and a NaN): the original then gives the scale slot 2 the arguments of the rotation, which
+    /// are not read (task B.4).
+    pub fn set_rotation_about(&mut self, p: Vec2, s: f64, c: f64, tol: f64) {
+        let n2 = (c * c) + (s * s);
+        assert!(
+            tol * tol <= n2,
+            "the short rotation of DCM2_transform_2d::set_rotation (0xb17e30) comes with task B.4"
+        );
+        let n = maths::sqrt(n2);
+        let (c, s) = (c / n, s / n);
+        let k = 1.0 - c;
+        self.c = c;
+        self.s = s;
+        self.tx = (k * p.x) - (s * p.y);
+        self.ty = (k * p.y) + (s * p.x);
+        self.offset_1 = 0.0;
+        self.offset_2 = 0.0;
+        self.scale.set_identity();
+    }
+
     /// Set the identity with a scale direction: `set_directed_identity` (0xb17d70).
     ///
     /// A kind-0 scale becomes a new kind-2 scale with λ1 = λ2 = 1.0 and the eigenvector `e`. Thus `apply` then

@@ -1,11 +1,11 @@
 {
   "name": "c8_fillet",
   "description": "K.8: a fillet between two lines in the calls of COMSOL (notes, 6.5 to 6.7). The fixed lines 1 and 2 make a corner. The circle 3 is tangent to the two lines and has the radius 16. The end point 4 is on the line 1 and on the circle, and the end point 5 is on the line 2 and on the circle. The steps: the add, CGHandler::solve, a new radius with basicSolve, a drag of the end point 4, undoToInitialState, and CGHandler::solve.",
-  "callbacks": ["abort_dcm", "circle_allow_zero_radius", "circle_allow_inversion", "directed_distance", "dd_alignment", "tangent_alignment", "dimension_alignment", "dimension_rigid", "dimension_half_space", "variable_start_value", "variable_new_value", "equation_type", "equation_constant_value", "equation_coefficient_value", "equation_residual", "equation_derivative_value", "equation_p_node_derivative_value"],
+  "profile": "comsol",
   "geometry": [
     { "id": 1, "line": { "point": [0.0, 0.0], "direction": [1.0, 0.0] } },
     { "id": 2, "line": { "point": [4.0, 0.0], "direction": [0.0, 1.0] } },
-    { "id": 3, "circle": { "center": [3.4, 0.6], "radius": 0.45 }, "answers": { "circle_allow_zero_radius": 1 } },
+    { "id": 3, "circle": { "center": [3.4, 0.6], "radius": 0.45 } },
     { "id": 4, "point": [3.5, 0.05] },
     { "id": 5, "point": [3.95, 0.5] }
   ],

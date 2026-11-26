@@ -28,6 +28,7 @@ use dcm_frustum::app::Application;
 use dcm_types::AppPtr;
 
 use super::measures::{lines_intersect, point_on_curve, tangent};
+use crate::branch::jbe;
 use crate::model::arena::Id;
 use crate::model::dimension::DimensionData;
 use crate::model::geometry::GeometryValue;
@@ -51,6 +52,24 @@ const LARGE_MODEL: usize = 10_000;
 /// Return `true` if the bit of the type `kind` is in `mask`.
 fn has_type(mask: u32, kind: GeometryKind) -> bool {
     u32::try_from(kind.0).is_ok_and(|t| t < 32 && (mask >> t) & 1 != 0)
+}
+
+/// `DCM2_vec_2d::measured_alignment(globals, other)` (0xb80060) on `this`: the `DCM_alignment` of two directions.
+/// `angular` is the angular resolution A (manager globals +96). O(1).
+///
+/// - If A > |`this` × `other`| (`comisd` with `jbe`): 2 (`ALIGN`), or 3 (`ANTI_ALIGN`) if `this` · `other` <= 0.0.
+/// - Else, if A > |`this` · `other`|: 5 (`ANTICLOCKWISE`) if `this` × `other` >= 0.0, else 4 (`CLOCKWISE`).
+/// - Else 0 (`NOT_SPECIFIED`).
+///
+/// The two signs come from `ucomisd` with `setbe`, thus a NaN gives 3 or 5.
+pub(crate) fn measured_alignment(this: Vec2, angular: f64, other: Vec2) -> i32 {
+    if !jbe(angular, this.cross(other).abs()) {
+        return 2 + i32::from(jbe(this.dot(other), 0.0));
+    }
+    if jbe(angular, this.dot(other).abs()) {
+        return 0;
+    }
+    4 + i32::from(jbe(0.0, this.cross(other)))
 }
 
 /// The fields of a `DCM2_between_fixed` object (constructor 0x257570) that the slice reads.
@@ -457,6 +476,7 @@ impl<F: Application> System<F> {
             GeometryValue::Point { position } => position,
             GeometryValue::Circle { centre, .. } => centre,
             GeometryValue::Line { .. } => unreachable!("add_concentrics keeps the lines in g_done"),
+            GeometryValue::Pattern { .. } => unreachable!("a cached pattern value (task B.4)"),
         };
         while let Some(g) = self.g_lists[a1].head() {
             self.ph(g, a3);
@@ -612,21 +632,22 @@ impl<F: Application> System<F> {
     /// No callback occurs: the application pointer is null, thus `DCM2_encode_help_points` asks nothing. The node
     /// does not go into the origins of the g nodes (`add_application_d_node`).
     ///
-    /// Not ported: the measured alignment of the types 4 and 5 (`DCM2_vec_2d::measured_alignment`, dd +72), its
-    /// `set_alignment`, the call of `DCM2_pp_alignment_handler::add_constraint` (manager +2544, which
-    /// `prune_overconstrained` writes), and `update_type_classes`. Step 17 of `partition()` erases each between-fixed
-    /// d node of main before a reader can see them.
+    /// For the types 4 and 5 (PARALLEL and PERPENDICULAR), `make_bond` first reads slot 172 (`direction(true,
+    /// true)`) of g2 and then of g1. [`measured_alignment`] of the direction of g1 with the direction of g2 goes into
+    /// dd +72 ([`Self::make_aligned_constraint`]). Then slot 258 writes the alignment logicals of dd +72.
     ///
-    /// # Panics
-    ///
-    /// For the types 4 and 5 outside `partition()`: their d nodes stay in the partition (task L.3).
+    /// Not ported: `update_type_classes` (slot 210, 0x2802a0). In `prune_overconstrained`, `modify_type_classes` is
+    /// true (measured in `c8_fillet`), but the port has no type classes.
     fn make_between_fixed(&mut self, b: BetweenFixed, g1: Id<GNode>, g2: Id<GNode>, kind: ConstraintKind) -> Id<DNode> {
-        assert!(
-            b.in_partition || !matches!(kind, ConstraintKind::PARALLEL | ConstraintKind::PERPENDICULAR),
-            "the measured alignment (0x6003f0) of a between-fixed PARALLEL or PERPENDICULAR in \
-             prune_overconstrained comes with task L.3"
-        );
-        let d = self.make_constraint(g1, g2, kind, b.list);
+        let d = if matches!(kind, ConstraintKind::PARALLEL | ConstraintKind::PERPENDICULAR) {
+            let view = self.bond_globals().view;
+            let v9 = self.bond_geometry(g2).direction(&view);
+            let v8 = self.bond_geometry(g1).direction(&view);
+            let alignment = measured_alignment(v8, self.globals.resolutions.angular, v9);
+            self.make_aligned_constraint(g1, g2, kind, b.list, alignment)
+        } else {
+            self.make_constraint(g1, g2, kind, b.list)
+        };
         self.d_nodes[d].flags |= BETWEEN_FIXED;
         d
     }
@@ -637,9 +658,111 @@ impl<F: Application> System<F> {
     ///
     /// The flag word +296 gets the bits of `initialise` (0x414740). `shares_offset_tree` (0x76a180) is false,
     /// because slot 12 of the plain node data (`offset_node`, 0x2813e0) gives null for the two nodes, thus bit 2 (the
-    /// value 4) stays clear. With a5 set and bit 0 set, the original calls `prune_identity_class`: only the types 6
-    /// with the same class set bit 0, and the callers of the slice give no such pair with a5 set.
+    /// value 4) stays clear. a5 is set, thus [`Self::prune_new_identity`] follows.
+    ///
+    /// # Panics
+    ///
+    /// As [`Self::prune_new_identity`] (task K.3).
     pub(crate) fn make_constraint(
+        &mut self,
+        g1: Id<GNode>,
+        g2: Id<GNode>,
+        kind: ConstraintKind,
+        list: Id<NodeList<DNode>>,
+    ) -> Id<DNode> {
+        let d = self.make_unpruned_constraint(g1, g2, kind, list);
+        self.prune_new_identity(g1, g2, d);
+        d
+    }
+
+    /// `DCM2_g_node::make_constraint` (0x5f0ff0) with a5 false, as `make_drag_partner` (0x432c20) calls it: the steps
+    /// of [`Self::make_constraint`] without `prune_identity_class`. O(1).
+    pub(crate) fn make_unpruned_constraint(
+        &mut self,
+        g1: Id<GNode>,
+        g2: Id<GNode>,
+        kind: ConstraintKind,
+        list: Id<NodeList<DNode>>,
+    ) -> Id<DNode> {
+        let d = self.construct_plain_d_node(g1, g2, kind, list);
+        self.just_constructed(d);
+        self.initialise_new_d_node(d);
+        d
+    }
+
+    /// The step of `make_constraint` (0x5f0ff0) after slot 51 with a5 set: `prune_identity_class(g1, class of g2,
+    /// false, d)` (0x48d470) if bit 0 of d +296 is set. O(1).
+    ///
+    /// Only a COINCIDENT between two geometries of one class sets bit 0 (`set_identity`). A CONCENTRIC between two
+    /// points is such a d node, because `just_constructed` changes it to a COINCIDENT. With a d node (a3), the
+    /// function returns at its start if the class of g2 (+144) is the class of g1.
+    ///
+    /// # Panics
+    ///
+    /// For two classes that are not the same: the walk of `prune_identity_class` with a3, `my_set`, `make_passive`,
+    /// and `identity_unbreakable_class` (0x48ca40) is not ported (task K.3).
+    fn prune_new_identity(&self, g1: Id<GNode>, g2: Id<GNode>, d: Id<DNode>) {
+        if self.d_nodes[d].flags & IDENTITY == 0 {
+            return;
+        }
+        let (class, own) = (self.g_nodes[g2].identity_class, self.g_nodes[g1].identity_class);
+        assert!(
+            class == own,
+            "prune_identity_class (0x48d470) of make_constraint (0x5f0ff0) for the classes {own} and {class} comes \
+             with task K.3"
+        );
+    }
+
+    /// `DCM2_g_node::make_constraint(g2, kind, D, alignment, a5)` (0x6003f0) on `g1` with a5 true: the d node of the
+    /// type `kind` between `g1` and `g2` with the `DCM_alignment` `alignment`, at the head of the list `list`. O(1).
+    ///
+    /// The steps: the d node constructor (0x405980), then dd +72 gets the alignment, then slot 39
+    /// (`just_constructed`) and slot 51 (`initialise(0, a5, 0)`). Slot 258 of the initialise
+    /// ([`Self::set_alignment`]) writes the logicals of the alignment for the types 4 and 5. The pp counter (global
+    /// data +172) does not change between two fixed geometries, because slot 276 gives 1 or 3.
+    ///
+    /// The function has no call of `DCM2_pp_alignment_handler::add_constraint`, as 0x5f0ff0 has. The initialise calls
+    /// `process_new_constraint` (0x85d640) if the partition +2544 holds a handler. That function does nothing while
+    /// the byte +0 of the handler is 0: `prune_overconstrained` sets it in `alignment_specified_stage` (0x85cca0),
+    /// after the between-fixed steps (measured in `c8_fillet`).
+    pub(crate) fn make_aligned_constraint(
+        &mut self,
+        g1: Id<GNode>,
+        g2: Id<GNode>,
+        kind: ConstraintKind,
+        list: Id<NodeList<DNode>>,
+        alignment: i32,
+    ) -> Id<DNode> {
+        let d = self.construct_plain_d_node(g1, g2, kind, list);
+        self.d_nodes[d].data.alignments[0] = alignment;
+        self.just_constructed(d);
+        self.initialise_new_d_node(d);
+        self.set_alignment(d);
+        d
+    }
+
+    /// The flag word +296 and slot 52 (`activate`) of `DCM2_d_node::initialise(0, true, false)` (0x414740) for a new
+    /// d node with no application pointer. O(1).
+    fn initialise_new_d_node(&mut self, d: Id<DNode>) {
+        let [h1, h2] = self.d_nodes[d].bonds;
+        let kinds = (
+            self.geometry(self.bonds[h1].g_node).kind,
+            self.geometry(self.bonds[h2].g_node).kind,
+        );
+        let class = |kind: GeometryKind| if kind.0 == 12 { 2 } else { kind.0 };
+        let lines = kinds.0 == GeometryKind::LINE && kinds.1 == GeometryKind::LINE;
+        self.d_nodes[d].flags = match self.d_nodes[d].kind.0 {
+            6 if class(kinds.0) == class(kinds.1) => 0x101,
+            2 | 43 => 0x100,
+            0 if lines => 0x100,
+            _ => 0,
+        };
+        self.activate(d);
+    }
+
+    /// The d node constructor (0x405980) with no dimension and no application pointer: the d node of the type `kind`
+    /// between `g1` and `g2`, with its two bonds, at the head of the list `list`. O(1).
+    fn construct_plain_d_node(
         &mut self,
         g1: Id<GNode>,
         g2: Id<GNode>,
@@ -684,16 +807,6 @@ impl<F: Application> System<F> {
         });
         debug_assert_eq!(inserted, d, "the arena gave the announced id");
         move_to_list(&mut self.d_nodes, &mut self.d_lists, d, Some(list), None);
-        self.just_constructed(d);
-        let class = |kind: GeometryKind| if kind.0 == 12 { 2 } else { kind.0 };
-        let lines = kinds.0 == GeometryKind::LINE && kinds.1 == GeometryKind::LINE;
-        self.d_nodes[d].flags = match kind.0 {
-            6 if class(kinds.0) == class(kinds.1) => 0x101,
-            2 | 43 => 0x100,
-            0 if lines => 0x100,
-            _ => 0,
-        };
-        self.activate(d);
         d
     }
 
@@ -869,5 +982,97 @@ impl<F: Application> System<F> {
             }
         }
         points.len() >= 2
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::dimension::flags::{ALIGNMENT_LOCKED, ALIGNMENT_SPECIFIED, MEASURED_SIDE};
+    use crate::system::test_app::{Shape, TestApp};
+
+    #[test]
+    fn measured_alignment_gives_the_side_of_two_directions() {
+        let (x, y) = (Vec2::new(1.0, 0.0), Vec2::new(0.0, 1.0));
+        let a = 1.0e-5;
+        assert_eq!(measured_alignment(x, a, x), 2);
+        assert_eq!(measured_alignment(x, a, -x), 3);
+        assert_eq!(measured_alignment(x, a, y), 5);
+        assert_eq!(measured_alignment(y, a, x), 4);
+        assert_eq!(measured_alignment(x, a, Vec2::new(0.6, 0.8)), 0);
+        // A NaN fails the two `comisd` tests and gives 0. A NaN resolution also gives 0.
+        assert_eq!(measured_alignment(x, a, Vec2::new(f64::NAN, 1.0)), 0);
+        assert_eq!(measured_alignment(x, f64::NAN, y), 0);
+    }
+
+    #[test]
+    fn a_between_fixed_perpendicular_of_the_prune_gets_the_measured_alignment() {
+        // The lines of `c8_fillet`: the measure gives 5 for the line 1 with the line 2, and 4 in the prune order.
+        let mut app = TestApp::default();
+        app.shapes.insert(1, Shape::Line([0.0, 0.0], [1.0, 0.0]));
+        app.shapes.insert(2, Shape::Line([4.0, 0.0], [0.0, 1.0]));
+        let mut s = System::new(app, 1.0e-8, 1000.0);
+        let g: Vec<_> = (1..=2)
+            .map(|a| s.add_g(AppPtr::from_addr(a)).expect("a line"))
+            .collect();
+        s.fix(g[0]);
+        s.fix(g[1]);
+        let b = BetweenFixed {
+            system: s.main,
+            list: s.temporary_d_list(s.main),
+            in_partition: false,
+        };
+        let d = s.make_between_fixed(b, g[1], g[0], ConstraintKind::PERPENDICULAR);
+        let node = &s.d_nodes[d];
+        assert_eq!(node.data.pp_alignment(), 4);
+        assert_eq!(node.flags, BETWEEN_FIXED);
+        let logicals = node.data.flags & (MEASURED_SIDE | ALIGNMENT_SPECIFIED | ALIGNMENT_LOCKED);
+        assert_eq!(logicals, ALIGNMENT_SPECIFIED | ALIGNMENT_LOCKED);
+        assert_eq!(s.partitions[s.main].global_data.alignments.pp, 0);
+        let e = s.make_between_fixed(b, g[0], g[1], ConstraintKind::PERPENDICULAR);
+        assert_eq!(s.d_nodes[e].data.pp_alignment(), 5);
+        assert_ne!(s.d_nodes[e].data.flags & MEASURED_SIDE, 0);
+        s.erase_d_list(b.list);
+        s.drop_d_list(b.list);
+    }
+
+    /// Two points with the identity classes `a` and `b`, and the system dimension list of the main partition.
+    fn two_points(a: i32, b: i32) -> (System<TestApp>, [Id<GNode>; 2], Id<NodeList<DNode>>) {
+        let mut app = TestApp::default();
+        app.shapes.insert(1, Shape::Point([0.0, 0.0]));
+        app.shapes.insert(2, Shape::Point([0.0, 0.0]));
+        let mut s = System::new(app, 1.0e-8, 1000.0);
+        let g = [1, 2].map(|a| s.add_g(AppPtr::from_addr(a)).expect("a point"));
+        s.g_nodes[g[0]].identity_class = a;
+        s.g_nodes[g[1]].identity_class = b;
+        let list = s.partitions[s.main].system_dimensions;
+        (s, g, list)
+    }
+
+    #[test]
+    fn a_concentric_of_two_points_in_one_class_needs_no_prune() {
+        let (mut s, g, list) = two_points(3, 3);
+        let d = s.make_constraint(g[0], g[1], ConstraintKind::CONCENTRIC, list);
+        assert_eq!(s.d_nodes[d].kind, ConstraintKind::COINCIDENT);
+        assert_eq!(s.d_nodes[d].flags, 0x101);
+        assert_eq!(s.g_nodes[g[0]].identity_class, 3);
+    }
+
+    #[test]
+    #[should_panic(expected = "prune_identity_class (0x48d470) of make_constraint (0x5f0ff0) for the classes 1 and 2")]
+    fn a_coincident_of_two_classes_needs_the_prune() {
+        let (mut s, g, list) = two_points(1, 2);
+        let _ = s.make_constraint(g[0], g[1], ConstraintKind::COINCIDENT, list);
+    }
+
+    #[test]
+    fn the_constraint_without_the_prune_keeps_the_two_classes() {
+        let (mut s, g, list) = two_points(1, 2);
+        let d = s.make_unpruned_constraint(g[0], g[1], ConstraintKind::COINCIDENT, list);
+        assert_eq!(s.d_nodes[d].flags, 0x101);
+        assert_eq!(s.g_nodes[g[0]].identity_class, 1);
+        // A DISTANCE does not set bit 0, thus the prune step does not run.
+        let e = s.make_constraint(g[0], g[1], ConstraintKind::DISTANCE, list);
+        assert_eq!(s.d_nodes[e].flags & IDENTITY, 0);
     }
 }

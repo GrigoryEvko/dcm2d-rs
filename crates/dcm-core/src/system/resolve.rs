@@ -364,7 +364,9 @@ impl<F: Application> System<F> {
             ic: self.n_internal_constraints(g),
             ..ResolvingUtil::default()
         };
-        if kind.0 > 21 {
+        // A pattern node (the types 16 and 17) is not in the masks 0x3C0070 and 0x1005, and it is not a line:
+        // `count_active` returns after the V counts (decompiled lines 203 to 207).
+        if kind.0 > 21 || matches!(kind.0, 16 | 17) {
             return u;
         }
         // V counts first: the bonds with a variable (d +128) or an internal equal dimension (d +288), and the radius
@@ -684,16 +686,20 @@ impl<F: Application> System<F> {
     }
 
     /// The label WITHIN of the tree (`LABEL_120`): `resolvable_within_set`, then `resolvable_dangling` (0 for the
-    /// modes other than 4 and 5), then `locally_resolvable`. Its first test is
-    /// [`Self::star_set_resolvable`].
+    /// modes other than 4 and 5), then `locally_resolvable`. Its first tests are [`Self::star_set_resolvable`] and
+    /// [`Self::partial_star_resolvable`].
     fn within(&mut self, g: Id<GNode>, u: &mut ResolvingUtil, with_stack: bool) -> i32 {
         let r = self.resolvable_within_set(g, u, with_stack);
         if r != 0 {
             return r;
         }
-        let pair = self.star_set_resolvable(g);
+        let pair = self.star_set_resolvable(g, u.alt.as_mut());
         if pair != 0 {
             return pair;
+        }
+        let partial = self.partial_star_resolvable(g);
+        if partial != 0 {
+            return partial;
         }
         Self::locally_resolvable(u)
     }
@@ -847,6 +853,7 @@ impl<F: Application> System<F> {
             return 1;
         }
         match t1 {
+            42 if self.pattern_star_of_d(e1.d).is_some() => self.level_pattern_star_partner(g, e1.d),
             40..=42 | 64 | 65 => self.level_star_partners(g, e1.d),
             _ => 4,
         }
@@ -906,13 +913,23 @@ impl<F: Application> System<F> {
         } else if t == GeometryKind::POINT || is_circle(t) {
             let code = self.g_nodes[g].resolvable_type;
             if is_circle(t) && self.a_variable_circle(g) && code != 1 {
-                not_in_slice("the circle path of resolve_level", 0x91_4d46, "G.7");
-            }
-            if self.d_nodes[e1.d].kind.0 == 40 || self.d_nodes[e2.d].kind.0 == 40 {
-                not_in_slice("the star tests of resolve_level", 0x91_4d37, "B.4");
-            }
-            if self.equivalent(g1, g2) {
-                return 0;
+                if code == 6 {
+                    not_in_slice(
+                        "variable_radius_set of the circle path of resolve_level",
+                        0x91_5a45,
+                        "B.5",
+                    );
+                }
+                if let Some(level) = self.circle_level(g, e1, e2) {
+                    return level;
+                }
+            } else {
+                if self.d_nodes[e1.d].kind.0 == 40 || self.d_nodes[e2.d].kind.0 == 40 {
+                    not_in_slice("the star tests of resolve_level", 0x91_4d37, "B.4");
+                }
+                if self.equivalent(g1, g2) || self.identical_partners_level(g1, g2) {
+                    return 0;
+                }
             }
         }
         // GEN (0x914d58). No variable dimension, no internal equal dimension, and e = v = 0 in the slice.
@@ -938,7 +955,10 @@ impl<F: Application> System<F> {
         // The loop reads B from the top (0x914f01), thus f is the last push.
         let first = b.last().copied();
         for &d in b.iter().rev() {
-            self.tangent_tests(g, d, e1, e2);
+            if self.tangent_tests(g, d, e1, e2) {
+                self.set_s_index_case(g, SIndexCase(4));
+                return 1;
+            }
         }
         let fixed = |s: &Self, n: Id<GNode>| s.g_nodes[n].fixed == FixedState::FIXED;
         let f_ok = first.is_some_and(|d| {

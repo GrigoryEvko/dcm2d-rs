@@ -112,6 +112,46 @@ pub trait DimensionRead {
         let _ = d;
         DirectedDistance::NOT_DIRECTED
     }
+
+    /// Return the help point of an EQUAL_DISTANCE dimension on two geometries, or `None` for `DCM_FALSE`. Field
+    /// `equal_distance_dimension_point` (26), default 0x540f10 (`DCM_FALSE`, no write).
+    fn equal_distance_dimension_point(&self, d: AppPtr, g1: AppPtr, g2: AppPtr) -> Option<[f64; 2]> {
+        let _ = (d, g1, g2);
+        None
+    }
+
+    /// Return the raw C result and the start value of a winding angle. Field `winding_angle_start_value` (42), default
+    /// 0x541030 (it writes nothing and returns 0). The value of an adapter is 0.0 if the callback writes nothing.
+    fn winding_angle_start_value(&self, d: AppPtr) -> (i32, f64) {
+        let _ = d;
+        (0, 0.0)
+    }
+
+    /// Return the two parameters of a dimension. Field `dimension_parameters` (75), default 0x540f70 (it writes two
+    /// zero values).
+    fn dimension_parameters(&self, d: AppPtr) -> [f64; 2] {
+        let _ = d;
+        [0.0, 0.0]
+    }
+
+    /// Return the parameter of an EQUAL_DISTANCE dimension on two geometries. Field
+    /// `equal_distance_dimension_parameter` (76), default 0x540f90 (it writes 0.0 and returns 1).
+    fn equal_distance_dimension_parameter(
+        &self,
+        d: AppPtr,
+        g1: AppPtr,
+        g2: AppPtr,
+    ) -> (ffi::DCM_equal_distance_parameter, f64) {
+        let _ = (d, g1, g2);
+        (ffi::DCM_equal_distance_parameter(1), 0.0)
+    }
+
+    /// Return the parameter of a dimension on an ellipse. Field `ellipse_dimension_parameter` (80), default 0x540fb0
+    /// (it writes nothing and returns 1). The value of an adapter is 0.0 if the callback writes nothing.
+    fn ellipse_dimension_parameter(&self, d: AppPtr, g: AppPtr) -> (ffi::DCM_ellipse_parameter, f64) {
+        let _ = (d, g);
+        (ffi::DCM_ellipse_parameter(1), 0.0)
+    }
 }
 
 /// The library asks how to resolve an ambiguous constraint: group
@@ -190,7 +230,47 @@ pub trait GeometryProperty {
         let _ = g;
         (ffi::DCM_transform_bias(0), 0.0)
     }
+
+    /// Tell if a circle can have the radius zero. Field `circle_allow_zero_radius` (10), default 0x540e70 (2,
+    /// `DCM_ALLOW_ZERO_RADIUS_DEFAULT`).
+    fn circle_allow_zero_radius(&self, g: AppPtr) -> ffi::DCM_allow_zero_radius {
+        let _ = g;
+        ffi::DCM_allow_zero_radius(2)
+    }
+
+    /// Tell if a circle can become inverted. Field `circle_allow_inversion` (11), default 0x540e80 (3,
+    /// `DCM_ALLOW_CIRCLE_INVERSION_DEFAULT`).
+    fn circle_allow_inversion(&self, g: AppPtr) -> ffi::DCM_allow_circle_inversion {
+        let _ = g;
+        ffi::DCM_allow_circle_inversion(3)
+    }
+
+    /// The bias of the transform of a variable, and its weight. Field `v_transform_bias` (13), default 0x541290 (it
+    /// writes the weight 0.0 and returns 0).
+    fn v_transform_bias(&self, v: AppPtr) -> (ffi::DCM_transform_bias, f64) {
+        let _ = v;
+        (ffi::DCM_transform_bias(0), 0.0)
+    }
+
+    /// The transform of a relative transform node, in row order. Field `relative_transform_transform` (16), default
+    /// 0x5411d0 (it writes nothing and returns 1, `DCM_RELATIVE_TRANSFORM_TRANSFORM_IDENTITY`). The default gives the
+    /// identity with the code 1.
+    fn relative_transform_transform(&self, r: AppPtr) -> (ffi::DCM_relative_transform_transform_return, [[f64; 3]; 3]) {
+        let _ = r;
+        (ffi::DCM_relative_transform_transform_return(1), IDENTITY)
+    }
+
+    /// The transform from the original to a copy, in row order. Field `copy_transform` (17), default 0x540eb0 (it
+    /// writes the identity). A read of the C result by the library is not measured, thus the method gives only the
+    /// matrix.
+    fn copy_transform(&self, copy: AppPtr, original: AppPtr) -> [[f64; 3]; 3] {
+        let _ = (copy, original);
+        IDENTITY
+    }
 }
+
+/// The identity 3 by 3 transform, which `default_copy_transform` (0x540eb0) writes.
+pub const IDENTITY: [[f64; 3]; 3] = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
 
 /// The library moves a geometry: group [`crate::groups::Group::GeometryOutput`].
 ///
@@ -204,6 +284,88 @@ pub trait GeometryOutput {
     /// Give a circle its new radius. Field `set_radius`, method 0x54c7c0.
     /// The library does not read the C result.
     fn set_radius(&self, g: AppPtr, radius: f64);
+
+    /// Give the new transform from the original to a copy, in row order. Field `update_copy_transform` (58), default
+    /// 0x540ee0 (no effect).
+    fn update_copy_transform(&self, copy: AppPtr, original: AppPtr, matrix: &[[f64; 3]; 3]) {
+        let _ = (copy, original, matrix);
+    }
+
+    /// Tell the application that the library changed a spline. Field `spline_changed` (83), default 0x540f50 (no
+    /// effect).
+    fn spline_changed(&self, g: AppPtr) {
+        let _ = g;
+    }
+}
+
+/// The library reads or changes an ellipse: the ellipse members of the groups
+/// [`crate::groups::Group::GeometryRead`] and [`crate::groups::Group::GeometryOutput`].
+///
+/// The original has no default for these fields. An adapter sends "unregistered frustum function" for a null field,
+/// as [`GeometryRead`] does. The core has no ellipse yet. Thus [`Application`] does not include this trait, and the
+/// task that ports the ellipse adds it.
+pub trait Ellipses {
+    /// Return the center of an ellipse. Field `ellipse_center` (6).
+    fn ellipse_center(&self, g: AppPtr) -> [f64; 2];
+
+    /// Return the major direction of an ellipse. Field `ellipse_direction` (7).
+    fn ellipse_direction(&self, g: AppPtr) -> [f64; 2];
+
+    /// Return the major radius of an ellipse. Field `ellipse_major_radius` (8).
+    fn ellipse_major_radius(&self, g: AppPtr) -> f64;
+
+    /// Return the minor radius of an ellipse. Field `ellipse_minor_radius` (9).
+    fn ellipse_minor_radius(&self, g: AppPtr) -> f64;
+
+    /// Give an ellipse its new major radius. Field `set_major_radius` (48).
+    fn set_major_radius(&self, g: AppPtr, radius: f64);
+
+    /// Give an ellipse its new minor radius. Field `set_minor_radius` (49).
+    fn set_minor_radius(&self, g: AppPtr, radius: f64);
+}
+
+/// The library reads or changes the help point or the help parameter of a dimension: the members of the groups
+/// [`crate::groups::Group::DimensionRead`] and [`crate::groups::Group::ValueOutput`] with no default.
+///
+/// An adapter sends "unregistered frustum function" for a null field. The core calls no method of this trait yet.
+/// Thus [`Application`] does not include it, and the task that ports the first caller adds it.
+pub trait HelpParameters {
+    /// Return the parameter of the help point of a dimension on a parametric geometry. Field `dimension_parameter`
+    /// (74).
+    fn dimension_parameter(&self, d: AppPtr, g: AppPtr) -> f64;
+
+    /// Give the new help point of a dimension on a geometry. Field `dimension_point_update` (25). A read of the C
+    /// result by the library is not measured, and `BasicCGHandler::DCM_dimension_point_update` of COMSOL (BCH
+    /// 0x46740) gives no value.
+    fn dimension_point_update(&self, d: AppPtr, g: AppPtr, point: [f64; 2]);
+
+    /// Give the new parameter of the help point of a dimension. Field `dimension_parameter_update` (77).
+    fn dimension_parameter_update(&self, value: f64, d: AppPtr, g: AppPtr);
+}
+
+/// The library tells the application a new help point or a new parameter of a dimension: the members of group
+/// [`crate::groups::Group::ValueOutput`] with a default function of no effect.
+///
+/// The core calls no method of this trait yet. Thus [`Application`] does not include it. The task that ports the
+/// first caller adds it.
+pub trait ValueOutput {
+    /// Give the new help point of an EQUAL_DISTANCE dimension on two geometries. Field
+    /// `equal_distance_dimension_point_update` (27), default 0x540f20 (no effect).
+    fn equal_distance_dimension_point_update(&self, d: AppPtr, g1: AppPtr, g2: AppPtr, point: [f64; 2]) {
+        let _ = (d, g1, g2, point);
+    }
+
+    /// Give the two new parameters of a dimension. Field `dimension_parameters_update` (78), default 0x540f80 (no
+    /// effect).
+    fn dimension_parameters_update(&self, d: AppPtr, values: [f64; 2]) {
+        let _ = (d, values);
+    }
+
+    /// Give the new parameter of an EQUAL_DISTANCE dimension on two geometries. Field
+    /// `equal_distance_dimension_parameter_update` (79), default 0x540fa0 (no effect).
+    fn equal_distance_dimension_parameter_update(&self, value: f64, d: AppPtr, g1: AppPtr, g2: AppPtr) {
+        let _ = (value, d, g1, g2);
+    }
 }
 
 /// The library tells the application a new status: group

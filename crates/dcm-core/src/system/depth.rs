@@ -1,0 +1,530 @@
+//! The depths of the minimum move mode (`DCM_MINIMUM_MOVE_SOLVE`, the mode 0, task K.5): the mode 0 part of
+//! `set_depths` (0x63a110, notes section 103.5), `DCM2_g_node::set_depth` (slot 109, 0x431690),
+//! `DCM2_rigid_collection` (0x9312b0 and 0x930e60), and `set_depth_numbers_from_driving` (0x639300).
+//!
+//! A depth (g node +272) is the count of the bonds from the nearest listed node, and the key (+264) is the measured
+//! distance from the geometry of that listed node. The level-1 heap of the mode 0 reads the two (refer to
+//! [`crate::resolve::level1`]).
+
+use std::collections::HashSet;
+
+use dcm_frustum::app::Application;
+
+use super::nodes::{Bond, DNode, FixedState, GNode};
+use super::{Partition, System};
+use crate::measure::allowed::DISTANCE_MASK;
+use crate::measure::residual::dm_measured_value;
+use crate::model::ConstraintKind;
+use crate::model::arena::Id;
+use crate::model::geometry::GeometryValue;
+use crate::model::kinds::GeometryKind;
+use crate::model::list::nodes_of;
+use crate::model::view::{ViewModelMode, view_state};
+
+/// The nesting limit of `set_depth`: the recursion budget +2672 starts at 400000, and each level takes 120 (notes
+/// section 119.5). Thus the call at the nesting level 3334 stops.
+const BUDGET_LEVELS: u32 = 3334;
+
+/// The manager byte +56. The manager constructor (0x6a01c0) writes 1. Only `evaluate_internal` (0x69e5a0) and
+/// `re_evaluate_internal` (0x69f3e0) write 0, and only with a list of nodes (0x69e80d). The manager functions
+/// `evaluate` and `re_evaluate` of the port give no list, thus the byte is always 1 (measured 1 in the drags of
+/// `c8_point_line_distance`, `c8_rectangle`, `c8_polygon`, and `c8_angle_lines`).
+const MANAGER_BYTE_56: bool = true;
+
+/// The drag status of a node that is not dragged (`DCM2_g_node::drag_status` gives 0).
+const NOT_DRAGGED: i32 = 0;
+
+/// The lines of a `DCM2_rigid_collection` (the stack at +1032): the lines that a dragged point is coincident with, and
+/// that have an angle to a fixed geometry. The order is the read order of `best_depth_index`: the last push first.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct RigidCollection {
+    /// The lines, in the read order
+    pub lines: Vec<Id<GNode>>,
+}
+
+impl<F: Application> System<F> {
+    /// The part of `set_depths(n, list)` (0x63a110) for the modes 0, 4, and 5. The result is `false` after an abort.
+    /// O(n) in the nodes of the partition for each listed node.
+    ///
+    /// 1. With the drag state 3 or 5: `DCM2_temp_view_model_mode(0)`, with the flag "global data +0 (the fixed count)
+    ///    is not 0, or the manager globals byte +19". For each listed node x, after an abort test: in the mode 0,
+    ///    `x.set_depth(1, x, DCM2_rigid_collection(x))`. Then a new `DCM2_depth_root_seed` of x in the list +2640.
+    /// 2. With no drag and n > 0 in the mode 0: `list[i].set_depth(n + i + 1, list[i], null)`, each after an abort
+    ///    test. Then the depth of `list[i]` becomes i + 1.
+    /// 3. An abort test: an abort gives `false`.
+    /// 4. In the modes 4 and 5: `collect_depth_seeds`. Else, if k (n, or for the drag states 4 and 7 the seed count)
+    ///    is 0 and the manager byte +56 is set: [`Self::set_depth_numbers_from_driving`].
+    /// 5. The result is the negation of a last abort test.
+    ///
+    /// The port does not keep the seed list +2640. In the mode 0, only `unfix_and_resolve` (0xb42550) reads it,
+    /// through `any_constraint_seeds` (0x35c550), and only with an object at +3280, which the port does not have. The
+    /// seeds of this function are `DCM2_g_node_seed` objects, which `any_constraint_seeds` does not count.
+    ///
+    /// # Panics
+    ///
+    /// For the localised modes 4 and 5, and for the drag states 4 and 7 (the seed list +2664, task K.5).
+    pub fn set_minimum_move_depths(&mut self, p: Id<Partition>, list: &[Id<GNode>]) -> bool {
+        let mode = self.partitions[p].mode;
+        assert!(
+            mode == 0,
+            "the depths of the localised modes 4 and 5 (set_depths, 0x63a110) come with task K.5"
+        );
+        let state = self.partitions[p].last_command;
+        let k = list.len();
+        if ((state - 3) & !2) == 0 {
+            let old = self.globals.apply_state;
+            if self.partitions[p].global_data.fixed != 0 || self.globals.use_best_code {
+                self.globals.apply_state = view_state(ViewModelMode(0), old, false, 0);
+            }
+            for &x in list {
+                if self.user_abort(false) {
+                    break;
+                }
+                let rc = self.rigid_collection(x);
+                self.set_depth(x, 1, Some(x), Some(&rc), 0);
+            }
+            self.globals.apply_state = old;
+        } else {
+            assert!(
+                state != 4 && state != 7,
+                "the depth seeds of the drag state {state} (the list +2664 of set_depths, 0x63a110) come with task K.5"
+            );
+            let n = i32::try_from(k).expect("the count of the listed nodes is an int");
+            for (i, &x) in (1..).zip(list) {
+                if self.user_abort(false) {
+                    break;
+                }
+                self.set_depth(x, n + i, Some(x), None, 0);
+            }
+            for (i, &x) in (1..).zip(list) {
+                self.g_nodes[x].depth = i;
+            }
+        }
+        if self.user_abort(false) {
+            return false;
+        }
+        if k == 0 && MANAGER_BYTE_56 {
+            self.set_depth_numbers_from_driving(p);
+        }
+        !self.user_abort(false)
+    }
+
+    /// `DCM2_g_node::set_depth(d, origin, rc)` (slot 109, 0x431690) of a plain g node. The result is `true` if the node
+    /// takes the depth. `level` is the nesting level of the call. O(n + b) in the nodes and the bonds that the walk
+    /// reaches.
+    ///
+    /// 1. A fixed node (+140 is 0) that is not the origin, or a node with a depth that is not more than `d`, gives
+    ///    `false`.
+    /// 2. The depth (+272) becomes `d`, and a null origin becomes the node. The key (+264) is 0.0. But for a node that
+    ///    is not the origin, if the two type bits have a bit of 0xF047F, the key is `DCM2_dm_measured_value(0, origin,
+    ///    node)`, and with `rc` the result of `best_depth_index`.
+    /// 3. For each bond of the list +168 from the head (also the passive bonds), after an abort test: an abort ends
+    ///    the walk with `true`. A non-rigid bond does nothing. Else d' is `d`, or `d + 1` if the d node is not an
+    ///    equivalence. Slot 175 of the d node gives the midpoint (only the type 14), which gets d'. Else the node at
+    ///    the other end gets d'.
+    /// 4. Each radius bond (+176): the circle of the r node gets `d + 1`.
+    /// 5. The set of the node (`my_set`) gets `d`. A dragged node gets `set_profile_depths` (0x42e870), which acts only
+    ///    if the global data has an EQUAL_DISTANCE (+60).
+    ///
+    /// # Panics
+    ///
+    /// At the recursion budget (+2672), for a variable g node (0xb7fb60), a set g node (0x95cbd0), a d node with a
+    /// variable (+128), a parameter node (type 46 or bit 4 of +296), and for a dragged node in a partition with an
+    /// EQUAL_DISTANCE (task K.5).
+    pub fn set_depth(
+        &mut self,
+        g: Id<GNode>,
+        d: i32,
+        origin: Option<Id<GNode>>,
+        rc: Option<&RigidCollection>,
+        level: u32,
+    ) -> bool {
+        if origin != Some(g) && self.g_nodes[g].fixed == FixedState::FIXED {
+            return false;
+        }
+        let own = self.g_nodes[g].depth;
+        if !(own == -1 || d < own) {
+            return false;
+        }
+        assert!(
+            level < BUDGET_LEVELS,
+            "the stop of set_depth (0x431690) at the recursion budget +2672 comes with task K.5"
+        );
+        let node = &self.g_nodes[g];
+        assert!(
+            node.variable.is_none() && node.public_variable.is_none(),
+            "set_depth of DCM2_variable_g_node (0xb7fb60) comes with task K.5"
+        );
+        assert!(
+            node.set.is_none(),
+            "set_depth of DCM2_set_g_node (0x95cbd0) comes with task K.5"
+        );
+        let origin = origin.unwrap_or(g);
+        self.g_nodes[g].depth = d;
+        let measured = g != origin
+            && self.geometry(g).type_bit & DISTANCE_MASK != 0
+            && self.geometry(origin).type_bit & DISTANCE_MASK != 0;
+        self.g_nodes[g].heap_key = if measured {
+            let m = self.depth_distance(origin, g);
+            rc.map_or(m, |rc| self.best_depth_index(rc, g, m))
+        } else {
+            0.0
+        };
+        let bonds = nodes_of(&self.bonds, &self.bond_lists, self.g_nodes[g].bonds);
+        for h in bonds {
+            if self.user_abort(false) {
+                return true;
+            }
+            let dn = self.bonds[h].d_node;
+            if self.non_rigid_bond(dn) {
+                continue;
+            }
+            let next = if self.equivalence(dn) { d } else { d + 1 };
+            let node = &self.d_nodes[dn];
+            if node.kind == ConstraintKind::MIDPOINT {
+                let midpoint = node.extra[1].expect("a MIDPOINT d node has its third point (+320)");
+                self.set_depth(midpoint, next, Some(origin), rc, level + 1);
+                continue;
+            }
+            assert!(
+                !self.dimension_has_variable(dn),
+                "set_depth (0x431690) through a d node with a variable (+128) comes with task K.5"
+            );
+            let other = self.partner(h);
+            self.set_depth(other, next, Some(origin), rc, level + 1);
+            let node = &self.d_nodes[dn];
+            assert!(
+                node.kind.0 != 46 && node.flags & 0x10 == 0,
+                "the parameter nodes of set_depth (parameter_node, 0x854f50) come with task K.5"
+            );
+        }
+        if let Some(list) = self.g_nodes[g].radius_bonds {
+            for hr in nodes_of(&self.radius_bonds, &self.radius_bond_lists, list) {
+                let circle = self.r_nodes[self.radius_bonds[hr].r_node].g_node;
+                self.set_depth(circle, d + 1, Some(origin), rc, level + 1);
+            }
+        }
+        if let Some(set) = self.my_set(g) {
+            self.set_depth(set, d, Some(origin), rc, level + 1);
+        }
+        if self.drag_status(g) != NOT_DRAGGED {
+            let p = self.partition_of(g);
+            assert!(
+                !self.partition_has_equal_distance(p),
+                "set_profile_depths (0x42e870) with an EQUAL_DISTANCE comes with task K.5"
+            );
+        }
+        true
+    }
+
+    /// The key of a node: `DCM2_dm_measured_value(0, &m, origin, node)` (0x38aaa0) in the present view. A false result
+    /// (two lines that are not parallel) writes 0.0. O(1).
+    ///
+    /// # Panics
+    ///
+    /// For a geometry that is not a point or a line (task K.5).
+    fn depth_distance(&self, origin: Id<GNode>, g: Id<GNode>) -> f64 {
+        let value = |g: Id<GNode>| -> GeometryValue {
+            let kind = self.geometry(g).kind;
+            assert!(
+                kind == GeometryKind::POINT || kind == GeometryKind::LINE,
+                "the depth key (set_depth, 0x431690) of the geometry type {} comes with task K.5",
+                kind.0
+            );
+            self.view_value(g)
+        };
+        let angular = self.globals.resolutions.angular;
+        dm_measured_value(ConstraintKind::DISTANCE, &value(origin), &value(g), angular).unwrap_or(0.0)
+    }
+
+    /// `DCM2_d_node::equivalence()` (0x405fd0). O(1).
+    ///
+    /// The type t of the geometry of the first bond selects the test. For a point, a line, or a circle (0, 1, 2, and
+    /// 12): a PARALLEL (4) and a CONCENTRIC (2) give `true`, a COINCIDENT (6) gives bit 0 of +296, and each other type
+    /// gives `false`. For t of 3 thru 6 and 18 thru 21: bit 2 of +296. Each other t gives `false`.
+    #[must_use]
+    pub fn equivalence(&self, d: Id<DNode>) -> bool {
+        let node = &self.d_nodes[d];
+        let t = self.geometry(self.bonds[node.bonds[0]].g_node).kind.0;
+        match t {
+            0..=2 | 12 => match node.kind.0 {
+                4 | 2 => true,
+                6 => node.flags & 1 != 0,
+                _ => false,
+            },
+            3..=6 | 18..=21 => node.flags & 4 != 0,
+            _ => false,
+        }
+    }
+
+    /// `DCM2_d_node::non_rigid_bond()` (0x40b3b0) with the manager globals byte +19 clear and no equal derivative
+    /// handler (+288): the types 12, 25, 44, 45, and 75. O(1).
+    ///
+    /// # Panics
+    ///
+    /// For the manager globals byte +19 (the localised modes, task K.5).
+    fn non_rigid_bond(&self, d: Id<DNode>) -> bool {
+        assert!(
+            !self.globals.use_best_code,
+            "non_rigid_bond (0x40b3b0) with the manager globals byte +19 comes with task K.5"
+        );
+        let kind = self.d_nodes[d].kind.0;
+        (12..=75).contains(&kind) && (0x8000_0003_0000_2001_u64 >> (kind - 12)) & 1 != 0
+    }
+
+    /// `true` if the dimension list or the system dimension list of the partition has an EQUAL_DISTANCE (the count at
+    /// global data +60 is not 0). O(n) in the d nodes.
+    fn partition_has_equal_distance(&self, p: Id<Partition>) -> bool {
+        let q = &self.partitions[p];
+        [q.dimensions, q.system_dimensions].into_iter().any(|l| {
+            nodes_of(&self.d_nodes, &self.d_lists, l)
+                .into_iter()
+                .any(|d| self.d_nodes[d].kind == ConstraintKind::EQUAL_DISTANCE)
+        })
+    }
+
+    /// The constructor `DCM2_rigid_collection(g)` (0x9312b0). O(b) in the bonds of `g` and its identicals.
+    ///
+    /// Only for a point: `store_all_active(6)` gives the active COINCIDENT bonds of the point. For each one, in the
+    /// read order of the stack, the node at the other end goes into the collection if it is a line with no flag, and
+    /// if `angle_to_fixed` gives a node. Then `set_flag_on_identicals` flags the line and its identicals.
+    #[must_use]
+    pub fn rigid_collection(&self, g: Id<GNode>) -> RigidCollection {
+        let mut lines = Vec::new();
+        if self.geometry(g).kind != GeometryKind::POINT {
+            return RigidCollection { lines };
+        }
+        let mut flagged = HashSet::new();
+        for h in self.active_coincident_bonds(g) {
+            let line = self.partner(h);
+            if self.geometry(line).kind != GeometryKind::LINE || flagged.contains(&line) {
+                continue;
+            }
+            if self.angle_to_fixed(line).is_some() {
+                lines.insert(0, line);
+                self.flag_identical_lines(line, &mut flagged);
+            }
+        }
+        RigidCollection { lines }
+    }
+
+    /// The stack of `DCM2_g_node::store_all_active(6, stack, null)` (0x5ea880), in its read order (the last push
+    /// first). O(b) in the bonds of `g` and its identicals.
+    fn active_coincident_bonds(&self, g: Id<GNode>) -> Vec<Id<Bond>> {
+        let mut stack = Vec::new();
+        self.store_active_bonds_of_kind(g, ConstraintKind::COINCIDENT, None, &mut stack);
+        stack.reverse();
+        stack
+    }
+
+    /// `DCM2_g_node::set_flag_on_identicals` (0x5efc50) for the flags of a rigid collection: flag the line, and
+    /// through each identity d node (bit 0 of +296) of its bonds, the node at the other end in the same way. O(n + b).
+    fn flag_identical_lines(&self, g: Id<GNode>, flagged: &mut HashSet<Id<GNode>>) {
+        if !flagged.insert(g) {
+            return;
+        }
+        for h in nodes_of(&self.bonds, &self.bond_lists, self.g_nodes[g].bonds) {
+            if self.d_nodes[self.bonds[h].d_node].flags & 1 != 0 {
+                self.flag_identical_lines(self.partner(h), flagged);
+            }
+        }
+    }
+
+    /// `DCM2_rigid_collection::best_depth_index(g, m)` (0x930e60): for a point or a circle (the types 0, 2, and 12),
+    /// the minimum (`minsd`) of `m` and the distance to each line of the collection that `g` is tangent or coincident
+    /// to. O(c) in the lines.
+    ///
+    /// # Panics
+    ///
+    /// For a circle (`tangent_to`, 0x5f2f20, task K.5).
+    #[must_use]
+    pub fn best_depth_index(&self, rc: &RigidCollection, g: Id<GNode>, m: f64) -> f64 {
+        let kind = self.geometry(g).kind.0;
+        if !matches!(kind, 0 | 2 | 12) {
+            return m;
+        }
+        let mut best = m;
+        for &line in &rc.lines {
+            assert!(
+                kind == 0,
+                "tangent_to (0x5f2f20) of a circle in best_depth_index (0x930e60) comes with task K.5"
+            );
+            if self.coincident_to(g, line) {
+                let distance = self.depth_distance(line, g);
+                best = super::prepare::minsd(distance, best);
+            }
+        }
+        best
+    }
+
+    /// `DCM2_idimension_system::set_depth_numbers_from_driving()` (0x639300): the seeds of the constraints that the
+    /// solve must change (notes section 119.4). O(1) for a partition with no constraint.
+    ///
+    /// The function reads the dimension list (+104), the radius list (+160), and the e node list (+184). A partition
+    /// with none of them (for example the empty main partition) gets no seed.
+    ///
+    /// # Panics
+    ///
+    /// For a partition with a d node, an r node, or an e node (slot 107 `satisfied`, task K.5).
+    pub fn set_depth_numbers_from_driving(&mut self, p: Id<Partition>) {
+        let q = &self.partitions[p];
+        let empty = self.d_lists[q.dimensions].is_empty()
+            && q.radii.is_none_or(|l| self.r_lists[l].is_empty())
+            && q.equations.is_none_or(|l| self.e_lists[l].is_empty());
+        assert!(
+            empty,
+            "set_depth_numbers_from_driving (0x639300) of a partition with constraints comes with task K.5"
+        );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::system::test_app::{Shape, TestApp};
+    use dcm_types::AppPtr;
+    use dcm_types::enums::DType;
+
+    /// Make a system with the shapes and the dimensions `(app, type, value, g1, g2)`. The geometry `i` has the
+    /// application pointer `i + 1`. The geometries in `fixed` are fixed.
+    fn model(
+        shapes: &[Shape],
+        dims: &[(usize, DType, f64, usize, usize)],
+        fixed: &[usize],
+    ) -> (System<TestApp>, Vec<Id<GNode>>) {
+        let mut app = TestApp::default();
+        app.shapes.extend(shapes.iter().enumerate().map(|(i, &s)| (i + 1, s)));
+        app.dimensions.extend(dims.iter().map(|&(a, t, v, _, _)| (a, (t, v))));
+        let mut s = System::new(app, 1.0e-8, 1000.0);
+        let g: Vec<Id<GNode>> = (1..=shapes.len())
+            .map(|a| s.add_g(AppPtr::from_addr(a)).expect("a geometry"))
+            .collect();
+        for &(a, _, _, g1, g2) in dims {
+            s.add_d(AppPtr::from_addr(a), g[g1], g[g2]).expect("a dimension");
+        }
+        for &i in fixed {
+            s.fix(g[i]);
+        }
+        (s, g)
+    }
+
+    /// The model of `c8_point_line_distance` after its first solve: the fixed point 0 at (0, 0), the point 1 at (4, 0)
+    /// on the line 2 through (0, 0), and the point 3 at (2, 2) at the distance 2 from the line.
+    fn point_line_distance() -> (System<TestApp>, Vec<Id<GNode>>) {
+        let shapes = [
+            Shape::Point([0.0, 0.0]),
+            Shape::Point([4.0, 0.0]),
+            Shape::Line([0.0, 0.0], [1.0, 0.0]),
+            Shape::Point([2.0, 2.0]),
+        ];
+        let dims = [
+            (10, DType::Coincident, 0.0, 0, 2),
+            (11, DType::Coincident, 0.0, 1, 2),
+            (12, DType::Distance, 4.0, 0, 1),
+            (13, DType::Distance, 2.0, 3, 2),
+        ];
+        model(&shapes, &dims, &[0])
+    }
+
+    #[test]
+    fn set_depth_gives_the_bond_counts_and_the_distances_from_the_dragged_point() {
+        let (mut s, g) = point_line_distance();
+        let rc = s.rigid_collection(g[3]);
+        assert!(rc.lines.is_empty());
+        assert!(s.set_depth(g[3], 1, Some(g[3]), Some(&rc), 0));
+        let depths: Vec<i32> = g.iter().map(|&x| s.g_nodes[x].depth).collect();
+        // The fixed point gets no depth. The values are the measured values of the original (+272 and +264).
+        assert_eq!(depths, [-1, 3, 2, 1]);
+        assert_eq!(s.g_nodes[g[2]].heap_key.to_bits(), 2.0_f64.to_bits());
+        assert_eq!(
+            s.g_nodes[g[1]].heap_key.to_bits(),
+            2.828_427_124_746_190_3_f64.to_bits()
+        );
+        assert_eq!(s.g_nodes[g[3]].heap_key.to_bits(), 0.0_f64.to_bits());
+        // A depth only decreases: the same depth again gives `false`.
+        assert!(!s.set_depth(g[1], 3, Some(g[3]), None, 0));
+        assert!(s.set_depth(g[1], 2, Some(g[3]), None, 0));
+        assert_eq!(s.g_nodes[g[1]].depth, 2);
+    }
+
+    #[test]
+    fn the_mode_0_without_a_drag_gives_the_listed_nodes_their_list_positions() {
+        let (mut s, g) = point_line_distance();
+        let p = s.partition_of(g[1]);
+        s.partitions[p].mode = 0;
+        s.partitions[p].last_command = 0;
+        assert!(s.set_depths(p, &[g[3], g[1]]));
+        let depths: Vec<i32> = g.iter().map(|&x| s.g_nodes[x].depth).collect();
+        // The line gets 4 from the first listed node (n + 1 = 3, then one bond), and the list positions replace the
+        // depths 3 and 4 of the listed nodes.
+        assert_eq!(depths, [-1, 2, 4, 1]);
+    }
+
+    #[test]
+    fn equivalence_is_true_for_a_parallel_and_false_for_a_point_on_a_line() {
+        let shapes = [
+            Shape::Line([0.0, 0.0], [1.0, 0.0]),
+            Shape::Line([0.0, 1.0], [1.0, 0.0]),
+            Shape::Point([2.0, 1.0]),
+        ];
+        let dims = [(10, DType::Parallel, 0.0, 0, 1), (11, DType::Coincident, 0.0, 2, 1)];
+        let (mut s, g) = model(&shapes, &dims, &[0]);
+        // `prune_identity` (0x632cd0) gives each geometry its own identity class before `set_depths`.
+        for (class, &x) in (1..).zip(&g) {
+            s.g_nodes[x].identity_class = class;
+        }
+        let d: Vec<Id<DNode>> = s.d_nodes.iter().map(|(id, _)| id).collect();
+        let kind_of = |k: i32| *d.iter().find(|&&x| s.d_nodes[x].kind.0 == k).expect("the d node");
+        assert!(s.equivalence(kind_of(4)));
+        assert!(!s.equivalence(kind_of(6)));
+        // The point is on the line 1, which a PARALLEL joins to the fixed line 0. Thus the collection has the line 1,
+        // and the distance from that line is 0.0, less than the key 5.0.
+        let rc = s.rigid_collection(g[2]);
+        assert_eq!(rc.lines, [g[1]]);
+        assert_eq!(s.best_depth_index(&rc, g[2], 5.0).to_bits(), 0.0_f64.to_bits());
+        assert!(s.rigid_collection(g[1]).lines.is_empty());
+    }
+
+    #[test]
+    fn the_drag_gives_the_dragged_node_the_depth_1_and_keeps_the_state() {
+        let (mut s, g) = point_line_distance();
+        let p = s.partition_of(g[1]);
+        s.partitions[p].mode = 0;
+        s.partitions[p].last_command = 5;
+        let state = s.globals.apply_state;
+        assert!(s.set_depths(p, &[g[3]]));
+        let depths: Vec<i32> = g.iter().map(|&x| s.g_nodes[x].depth).collect();
+        assert_eq!(depths, [-1, 3, 2, 1]);
+        assert_eq!(
+            s.g_nodes[g[1]].heap_key.to_bits(),
+            2.828_427_124_746_190_3_f64.to_bits()
+        );
+        // The temporary view model mode of the drag ends with the old state.
+        assert_eq!(s.globals.apply_state, state);
+    }
+
+    #[test]
+    fn set_depth_numbers_from_driving_gives_no_seed_in_a_partition_with_no_constraint() {
+        let (mut s, g) = model(&[Shape::Point([1.0, 2.0])], &[], &[]);
+        let p = s.partition_of(g[0]);
+        s.set_depth_numbers_from_driving(p);
+        assert_eq!(s.g_nodes[g[0]].depth, -1);
+    }
+
+    #[test]
+    fn partition_has_equal_distance_finds_the_equal_distance() {
+        let (s, g) = point_line_distance();
+        assert!(!s.partition_has_equal_distance(s.partition_of(g[0])));
+        let (s, g, _, _) =
+            crate::system::equal_distance::tests::model([[0.0, 0.0], [4.0, 0.0], [0.0, 1.0], [4.0, 1.0]], &[0]);
+        assert!(s.partition_has_equal_distance(s.partition_of(g[0])));
+    }
+
+    #[test]
+    #[should_panic(expected = "set_depth_numbers_from_driving (0x639300) of a partition with constraints")]
+    fn set_depth_numbers_from_driving_stops_for_a_partition_with_constraints() {
+        let (mut s, g) = point_line_distance();
+        let p = s.partition_of(g[1]);
+        s.set_depth_numbers_from_driving(p);
+    }
+}

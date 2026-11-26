@@ -1,10 +1,11 @@
-//! The circle paths of the node resolve (task G.7): the concentric point of `move_supports` (notes section 115.8).
+//! The circle paths of the node resolve (task G.7): CIRC, the identity class test, and the tangent tests of
+//! `resolve_level` (notes section 114.3), and the concentric point of `move_supports` (notes section 115.8).
 
 use dcm_frustum::app::Application;
 
 use super::{AMBIGUOUS_ROOT, RESOLVED, is_circle};
 use crate::model::arena::Id;
-use crate::model::kinds::GeometryKind;
+use crate::model::kinds::{ConstraintKind, GeometryKind};
 use crate::model::list::{NodeList, nodes_of};
 use crate::system::edit::status_slot;
 use crate::system::nodes::GNode;
@@ -22,8 +23,149 @@ const STATUS_1: i32 = 1;
 const COINCIDENT: i32 = 6;
 /// The key of option 10050 (`FALLOW_ZERO_RADIUS`).
 const ALLOW_ZERO_RADIUS: i32 = 10_050;
+/// The star type 40 of the circle path of `resolve_level`.
+const STAR_40: i32 = 40;
+/// The type bits of `DCM2_d_node::general_concentric` (0x405f20): a clear bit of 0xBFFFFCBFFFFFFFFE for the type
+/// t − 2 (`sar` with the bit test), thus the types 2, 40, 42, 43, and 64.
+const NOT_GENERAL_CONCENTRIC: u64 = 0xBFFF_FCBF_FFFF_FFFE;
+
+/// `DCM2_d_node::general_concentric()` (0x405f20): `true` for the types 2 (`CONCENTRIC`), 40, 42, 43, and 64. The
+/// compare of t − 2 with 0x3E is unsigned, thus the types less than 2 give `false`. O(1).
+const fn general_concentric(kind: i32) -> bool {
+    let shift = kind.wrapping_sub(2) as u32;
+    shift <= 0x3E && (NOT_GENERAL_CONCENTRIC >> shift) & 1 == 0
+}
 
 impl<F: Application> System<F> {
+    /// CIRC of `resolve_level` (0x915740 thru 0x915838, notes section 114.3) for a variable circle `g` with the two
+    /// support ends `e1` and `e2`. The result is the level of a return, or `None` for the jump to GEN (0x914d58).
+    /// O(b) in the bonds of the support d nodes.
+    ///
+    /// With c1 and c2 the results of `would_be_to_circle_centre` of the bonds h1 and h2 of `g`, in this order:
+    ///
+    /// 1. 0 if c1 and `general_concentric(d2)`, or if c2 and `general_concentric(d1)`.
+    /// 2. If the partners are `equivalent` and c1 = c2: 0 if c1, else 0 if `circle_resolvable_to_2_equivalent` is
+    ///    `false`.
+    /// 3. If the partners are not `equivalent`, have the same identity class (+144) more than 0, and c1 = c2: 0 if
+    ///    `point_resolvable_to_2_identical` is `false`.
+    /// 4. 0 for d1 of the type 40 with `effective_type(d2)` 0, or `effective_type(d1)` 0 with d2 of the type 40. The
+    ///    original reads `effective_type(d2)` first only if d1 has the type 40.
+    /// 5. 5 if `undesirable_circle_resolve(h1, h2)`, else `None`.
+    ///
+    /// Measured in `c8_radius_drag`: the circle with a CONCENTRIC (d1, 2 rows) to the fixed centre and a COINCIDENT
+    /// (d2, 1 row) to the point gives c1 = 1, c2 = 0, and `undesirable_circle_resolve` 0. Thus GEN follows.
+    pub(super) fn circle_level(&self, g: Id<GNode>, e1: super::End, e2: super::End) -> Option<i32> {
+        let (h1, h2) = (self.bond_at(e1.d, g), self.bond_at(e2.d, g));
+        let c1 = self.would_be_to_circle_centre(h1, g);
+        let c2 = self.would_be_to_circle_centre(h2, g);
+        let (t1, t2) = (self.d_nodes[e1.d].kind.0, self.d_nodes[e2.d].kind.0);
+        if (c1 && general_concentric(t2)) || (c2 && general_concentric(t1)) {
+            return Some(0);
+        }
+        let same = c1 == c2;
+        let (g1, g2) = (e1.other, e2.other);
+        if self.equivalent(g1, g2) && same && (c1 || !self.circle_resolvable_to_2_equivalent(e1.d, e2.d)) {
+            return Some(0);
+        }
+        if !self.equivalent(g1, g2)
+            && self.same_identity_class(g1, g2)
+            && same
+            && !self.point_resolvable_to_2_identical(g1, g2)
+        {
+            return Some(0);
+        }
+        let et = |s: &Self, d| s.d_effective_type(d).0;
+        if (t1 == STAR_40 && et(self, e2.d) == 0) || (et(self, e1.d) == 0 && t2 == STAR_40) {
+            return Some(0);
+        }
+        self.undesirable_circle_resolve(e1, e2).then_some(5)
+    }
+
+    /// The identity class test of `resolve_level` for a point or a circle that is not variable (`LABEL_289`, 0x915abb
+    /// thru 0x915ae3, notes section 114.3). It follows the test of `equivalent` partners. O(1).
+    ///
+    /// The result is `true` (the level 0) if the partners `g1` and `g2` have the same identity class (+144) more than
+    /// 0, and `point_resolvable_to_2_identical` gives `false`. Else the code goes to GEN (0x914d58).
+    ///
+    /// # Panics
+    ///
+    /// As [`Self::point_resolvable_to_2_identical`] (task B.3).
+    pub(super) fn identical_partners_level(&self, g1: Id<GNode>, g2: Id<GNode>) -> bool {
+        self.same_identity_class(g1, g2) && !self.point_resolvable_to_2_identical(g1, g2)
+    }
+
+    /// The compare of the identity classes (+144) in `resolve_level` (0x915abb and 0x915ac9): the class of `g1` is
+    /// more than 0 and is the class of `g2`. O(1).
+    fn same_identity_class(&self, g1: Id<GNode>, g2: Id<GNode>) -> bool {
+        let class = self.g_nodes[g1].identity_class;
+        class > 0 && self.g_nodes[g2].identity_class == class
+    }
+
+    /// The bond of the d node `d` at the g node `g`: the bond of the stack of `resolve_level`. O(1).
+    fn bond_at(&self, d: Id<crate::system::nodes::DNode>, g: Id<GNode>) -> Id<crate::system::nodes::Bond> {
+        let [h1, h2] = self.d_nodes[d].bonds;
+        if self.bonds[h1].g_node == g { h1 } else { h2 }
+    }
+
+    /// `circle_resolvable_to_2_equivalent(h1, h2)` (0x913a20) of the d nodes `d1` and `d2`: `true` if one d node has
+    /// the type 12 (`EQUAL_RADIUS`). O(1).
+    ///
+    /// # Panics
+    ///
+    /// For two d nodes of other types: `DCM2_d_node::min_dist_bond` and `DCM2_dm_to_same_side` (task G.7).
+    fn circle_resolvable_to_2_equivalent(
+        &self,
+        d1: Id<crate::system::nodes::DNode>,
+        d2: Id<crate::system::nodes::DNode>,
+    ) -> bool {
+        if self.d_nodes[d1].kind.0 == 12 || self.d_nodes[d2].kind.0 == 12 {
+            return true;
+        }
+        panic!("min_dist_bond of circle_resolvable_to_2_equivalent (0x913a20) comes with task G.7")
+    }
+
+    /// `point_resolvable_to_2_identical(h1, h2)` (0x9136f0) of the partners `p1` and `p2`: `false` unless the two
+    /// partners are alias parametrics (`an_alias_parametric`, 0x591380). A point, a line, and a circle are not. O(1).
+    ///
+    /// # Panics
+    ///
+    /// For two partners of other types: the alias test and `DCM2_r_pp_papa` (task B.3).
+    fn point_resolvable_to_2_identical(&self, p1: Id<GNode>, p2: Id<GNode>) -> bool {
+        let simple = |g: Id<GNode>| matches!(self.geometry(g).kind.0, 0 | 1 | 2 | 12);
+        if simple(p1) || simple(p2) {
+            return false;
+        }
+        panic!(
+            "an_alias_parametric and DCM2_r_pp_papa of point_resolvable_to_2_identical (0x9136f0) come with task B.3"
+        )
+    }
+
+    /// `undesirable_circle_resolve(h1, h2)` (0x913d70) of the ends `e1` and `e2` of a circle. O(1).
+    ///
+    /// First, if d1 has 2 rows (slot 64) and d2 has 1 row, the two ends change places. Then the result is `false`
+    /// unless the first d node has 1 row and the type 7 (`TANGENT`), the second d node has 2 rows and the type 2
+    /// (`CONCENTRIC`), and the partner of the first end is a line (the type 1).
+    ///
+    /// # Panics
+    ///
+    /// For a TANGENT to a line with a CONCENTRIC: `fixed_set`, `transform_to_coincide`, and the geometry solver of
+    /// the two bonds (task G.7).
+    fn undesirable_circle_resolve(&self, e1: super::End, e2: super::End) -> bool {
+        let (mut a, mut b) = (e1, e2);
+        if self.d_rows(a.d) == 2 && self.d_rows(b.d) == 1 {
+            (a, b) = (b, a);
+        }
+        if self.d_rows(b.d) != 2 || self.d_rows(a.d) != 1 {
+            return false;
+        }
+        if self.d_nodes[a.d].kind.0 != TANGENT || self.d_nodes[b.d].kind.0 != CONCENTRIC {
+            return false;
+        }
+        if self.geometry(a.other).kind != GeometryKind::LINE {
+            return false;
+        }
+        panic!("the geometry solver of undesirable_circle_resolve (0x913d70) comes with task G.7")
+    }
     /// `DCM2_idimension_system::update_ambiguous_roots()` (0x63c930), also inline in path B of
     /// `re_evaluate_compute` (0x64fb4f thru 0x64fb80). O(n) in the nodes of `resolved_list`.
     ///
@@ -145,37 +287,69 @@ impl<F: Application> System<F> {
     }
 
     /// The body of the loop over the bonds B of `resolve_level` for one d node b with no variable (0x9167f7 thru
-    /// 0x916875 and 0x916d68 thru 0x916d90, notes section 114.3). O(1).
+    /// 0x916875 and 0x916d68 thru 0x916d90, notes section 114.3). O(b) in the bonds of the two ends of b.
     ///
     /// `an_internal_equal_dimension` is false in the slice. With the manager globals byte +19 ("use best code")
-    /// clear, only a point with two `COINCIDENT` bonds and a `TANGENT` b goes on to `constrained_directly_to`. With
-    /// the byte set and the g2 globals byte +8 (correct s indices) clear, a `TANGENT` b goes to
-    /// `level_0_tangent_supports` (0x913c00). The other cases do nothing.
+    /// clear, only a point with two `COINCIDENT` bonds and a `TANGENT` b goes on (0x916d68 thru 0x916dfa). Let b1
+    /// and b2 be the g nodes of the two bonds of b, and p1 and p2 the partners of the two bonds of the point. If no
+    /// call `constrained_directly_to(x, DISTANCE, y, false)` with x in (b1, b2) and y in (p1, p2) finds a d node, in
+    /// this order, the result is `true`. The caller then does `set_s_index(4)` and gives the level 1 (`LABEL_533`).
+    /// The other cases give `false`.
+    ///
+    /// Measured in `c8_fillet`: the end point 4 on the line 1 and on the circle 3, with the TANGENT of the line 1
+    /// and the circle 3, gives `true`.
     ///
     /// # Panics
     ///
-    /// For the two cases that go on: `constrained_directly_to` and `level_0_tangent_supports` can give the level 1
-    /// with `set_s_index(4)` (open items of task G.7).
+    /// With the byte +19 set and the g2 globals byte +8 (correct s indices) clear, a `TANGENT` b goes to
+    /// `level_0_tangent_supports` (0x913c00): an open item of task G.7.
     pub(super) fn tangent_tests(
         &self,
         g: Id<GNode>,
         b: Id<crate::system::nodes::DNode>,
         e1: super::End,
         e2: super::End,
-    ) {
+    ) -> bool {
         if self.d_nodes[b].kind.0 != TANGENT {
-            return;
+            return false;
         }
         if !self.globals.use_best_code {
-            let coincident = |e: super::End| self.d_nodes[e.d].kind.0 == 6;
-            if self.geometry(g).kind == GeometryKind::POINT && coincident(e1) && coincident(e2) {
-                panic!("constrained_directly_to of the tangent tests of resolve_level (0x916dd2) comes with task G.7");
+            let coincident = |e: super::End| self.d_nodes[e.d].kind.0 == COINCIDENT;
+            if self.geometry(g).kind != GeometryKind::POINT || !coincident(e1) || !coincident(e2) {
+                return false;
             }
-            return;
+            let [h1, h2] = self.d_nodes[b].bonds;
+            let (b1, b2) = (self.bonds[h1].g_node, self.bonds[h2].g_node);
+            let distance = ConstraintKind::DISTANCE;
+            return [(b1, e1.other), (b1, e2.other), (b2, e1.other), (b2, e2.other)]
+                .into_iter()
+                .all(|(x, y)| self.constrained_directly_to(x, distance, y, false).is_none());
         }
         if !self.globals.correct_s_indices_required {
             panic!("level_0_tangent_supports of the tangent tests of resolve_level (0x916860) comes with task G.7");
         }
+        false
+    }
+
+    /// `DCM2_g_node::constrained_directly_to(kind, other, active)` (0x5e75f0) on `g`: the d node of the first bond
+    /// of the bond list of `g` (+168, from the head) with the partner `other` and the type `kind` (d +236). With
+    /// `active`, the walk skips each passive bond (h +52 = 1). O(b) in the bonds of `g`.
+    ///
+    /// A bond with no pair has no partner, thus it does not agree. The original reads the partner of each bond
+    /// (h +64), and each bond of the bond list of a g node has one.
+    pub(crate) fn constrained_directly_to(
+        &self,
+        g: Id<GNode>,
+        kind: ConstraintKind,
+        other: Id<GNode>,
+        active: bool,
+    ) -> Option<Id<crate::system::nodes::DNode>> {
+        nodes_of(&self.bonds, &self.bond_lists, self.g_nodes[g].bonds)
+            .into_iter()
+            .filter(|&h| !active || !self.bonds[h].passive)
+            .filter(|&h| self.bonds[h].pair.is_some_and(|pair| self.bonds[pair].g_node == other))
+            .map(|h| self.bonds[h].d_node)
+            .find(|&d| self.d_nodes[d].kind == kind)
     }
 
     /// The circle branch of `DCM2_g_node_data::move_supports` (0x90e85e thru 0x90e8d0, notes section 115.8). The
@@ -250,6 +424,7 @@ mod tests {
     use dcm_types::enums::DType;
 
     use crate::model::arena::Id;
+    use crate::model::kinds::ConstraintKind;
     use crate::system::System;
     use crate::system::nodes::GNode;
     use crate::system::test_app::{Shape, TestApp};
@@ -328,6 +503,147 @@ mod tests {
         let (mut s, c) = circle_with_bonds(3);
         s.g_nodes[c].root_number = 0x201;
         s.update_ambiguous_roots(c);
+    }
+
+    #[test]
+    fn the_tangent_test_of_a_fillet_end_point_needs_no_distance_between_the_ends() {
+        // The end point 4 of `c8_fillet`: COINCIDENT with the line 1 and with the circle 3, and the TANGENT of the
+        // line and the circle.
+        let mut s = System::new(TestApp::default(), 1.0e-8, 1000.0);
+        s.app.shapes.insert(1, Shape::Line([0.0, 0.0], [1.0, 0.0]));
+        s.app.shapes.insert(3, Shape::Circle([3.4, 0.6], 0.45));
+        s.app.shapes.insert(4, Shape::Point([3.5, 0.05]));
+        let [l, c, p] = [1, 3, 4].map(|a| s.add_g(AppPtr::from_addr(a)).expect("add_g gives a node"));
+        s.app.dimensions.insert(10, (DType::Tangent, 0.0));
+        s.app.dimensions.insert(12, (DType::Coincident, 0.0));
+        s.app.dimensions.insert(13, (DType::Coincident, 0.0));
+        let t = s.add_d(AppPtr::from_addr(10), l, c).expect("add_d gives a node");
+        let d1 = s.add_d(AppPtr::from_addr(12), p, l).expect("add_d gives a node");
+        let d2 = s.add_d(AppPtr::from_addr(13), p, c).expect("add_d gives a node");
+        let e1 = super::super::End { d: d1, other: l };
+        let e2 = super::super::End { d: d2, other: c };
+        assert!(s.tangent_tests(p, t, e1, e2));
+        assert!(!s.tangent_tests(p, d1, e1, e2), "the d node b is not a TANGENT");
+        assert!(!s.tangent_tests(c, t, e1, e2), "the node is not a point");
+        assert_eq!(
+            s.constrained_directly_to(p, ConstraintKind::COINCIDENT, c, false),
+            Some(d2)
+        );
+        assert_eq!(s.constrained_directly_to(l, ConstraintKind::DISTANCE, c, false), None);
+        s.app.dimensions.insert(14, (DType::Distance, 1.0));
+        let d = s.add_d(AppPtr::from_addr(14), c, l).expect("add_d gives a node");
+        assert_eq!(
+            s.constrained_directly_to(l, ConstraintKind::DISTANCE, c, false),
+            Some(d)
+        );
+        assert!(!s.tangent_tests(p, t, e1, e2));
+        let h = s.d_nodes[d].bonds[1];
+        s.passify_bond(h);
+        assert_eq!(s.constrained_directly_to(l, ConstraintKind::DISTANCE, c, true), None);
+    }
+
+    #[test]
+    fn general_concentric_has_the_types_2_40_42_43_and_64() {
+        let types: Vec<i32> = (-3..80).filter(|&t| super::general_concentric(t)).collect();
+        assert_eq!(types, [2, 40, 42, 43, 64]);
+    }
+
+    #[test]
+    fn the_circle_path_of_the_radius_drag_goes_to_gen() {
+        // `c8_radius_drag`: the centre 1, the circle 2, and the point 3 on the circle.
+        let mut s = System::new(TestApp::default(), 1.0e-8, 1000.0);
+        s.app.shapes.insert(1, Shape::Point([0.0, 0.0]));
+        s.app.shapes.insert(2, Shape::Circle([0.05, 0.0], 2.4));
+        s.app.shapes.insert(3, Shape::Point([1.5, 2.1]));
+        s.app.shapes.insert(4, Shape::Line([0.0, 3.0], [1.0, 0.0]));
+        let [o, c, q, l] = [1, 2, 3, 4].map(|a| s.add_g(AppPtr::from_addr(a)).expect("add_g gives a node"));
+        let add = |s: &mut System<TestApp>, a: usize, kind: DType, x, y, rows| {
+            s.app.dimensions.insert(a, (kind, 0.0));
+            let d = s.add_d(AppPtr::from_addr(a), x, y).expect("add_d gives a node");
+            s.d_nodes[d].rows = rows;
+            d
+        };
+        let concentric = add(&mut s, 10, DType::Concentric, o, c, 2);
+        let coincident = add(&mut s, 11, DType::Coincident, q, c, 1);
+        let tangent = add(&mut s, 12, DType::Tangent, l, c, 1);
+        let end = |d, other| super::super::End { d, other };
+        assert_eq!(s.circle_level(c, end(concentric, o), end(coincident, q)), None);
+        assert_eq!(s.circle_level(c, end(coincident, q), end(concentric, o)), None);
+        // c1 with a general concentric d2: the level 0.
+        assert_eq!(s.circle_level(c, end(concentric, o), end(concentric, o)), Some(0));
+        // A TANGENT to a point is not undesirable: only a TANGENT to a line goes on.
+        assert!(!s.undesirable_circle_resolve(end(coincident, q), end(concentric, o)));
+        assert!(!s.undesirable_circle_resolve(end(concentric, o), end(concentric, o)));
+        s.d_nodes[tangent].rows = 2;
+        assert!(!s.undesirable_circle_resolve(end(tangent, l), end(concentric, o)));
+        assert!(!s.point_resolvable_to_2_identical(o, q));
+    }
+
+    #[test]
+    fn two_partners_in_one_identity_class_give_the_level_0() {
+        // A point with a DISTANCE to each of two points.
+        let mut s = System::new(TestApp::default(), 1.0e-8, 1000.0);
+        s.app.shapes.insert(1, Shape::Point([0.0, 0.0]));
+        s.app.shapes.insert(2, Shape::Point([1.0, 0.0]));
+        s.app.shapes.insert(3, Shape::Point([0.0, 1.0]));
+        let [p, a, b] = [1, 2, 3].map(|i| s.add_g(AppPtr::from_addr(i)).expect("add_g gives a node"));
+        s.app.dimensions.insert(10, (DType::Distance, 1.0));
+        s.app.dimensions.insert(11, (DType::Distance, 1.0));
+        let d1 = s.add_d(AppPtr::from_addr(10), p, a).expect("add_d gives a node");
+        let d2 = s.add_d(AppPtr::from_addr(11), p, b).expect("add_d gives a node");
+        assert!(!s.identical_partners_level(a, b), "the class 0 is not a class");
+        s.g_nodes[a].identity_class = 2;
+        assert!(!s.identical_partners_level(a, b));
+        s.g_nodes[b].identity_class = 2;
+        assert!(s.identical_partners_level(a, b));
+        assert!(s.identical_partners_level(b, a));
+        let end = |d, other| super::super::End { d, other };
+        let main = s.main;
+        assert_eq!(s.level_two_bonds(main, p, end(d1, a), end(d2, b), true), 0);
+        s.g_nodes[a].identity_class = -2;
+        s.g_nodes[b].identity_class = -2;
+        assert!(!s.identical_partners_level(a, b), "a negative class is not a class");
+    }
+
+    #[test]
+    fn an_equal_radius_makes_a_circle_resolvable_to_two_equivalents() {
+        let mut s = System::new(TestApp::default(), 1.0e-8, 1000.0);
+        s.app.shapes.insert(1, Shape::Circle([0.0, 0.0], 1.0));
+        s.app.shapes.insert(2, Shape::Circle([5.0, 0.0], 2.0));
+        let [a, b] = [1, 2].map(|i| s.add_g(AppPtr::from_addr(i)).expect("add_g gives a node"));
+        s.app.dimensions.insert(10, (DType::EqualRadius, 0.0));
+        s.app.dimensions.insert(11, (DType::Distance, 1.0));
+        let equal = s.add_d(AppPtr::from_addr(10), a, b).expect("add_d gives a node");
+        let distance = s.add_d(AppPtr::from_addr(11), a, b).expect("add_d gives a node");
+        assert!(s.circle_resolvable_to_2_equivalent(equal, distance));
+        assert!(s.circle_resolvable_to_2_equivalent(distance, equal));
+        let stop = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            s.circle_resolvable_to_2_equivalent(distance, distance)
+        }));
+        let text = *stop.expect_err("a panic").downcast::<&str>().expect("a text");
+        assert!(
+            text.contains("min_dist_bond of circle_resolvable_to_2_equivalent (0x913a20)"),
+            "{text}"
+        );
+    }
+
+    #[test]
+    #[should_panic(expected = "the geometry solver of undesirable_circle_resolve (0x913d70)")]
+    fn a_tangent_to_a_line_with_a_concentric_needs_the_geometry_solver() {
+        let mut s = System::new(TestApp::default(), 1.0e-8, 1000.0);
+        s.app.shapes.insert(1, Shape::Point([0.0, 0.0]));
+        s.app.shapes.insert(2, Shape::Circle([0.05, 0.0], 2.4));
+        s.app.shapes.insert(4, Shape::Line([0.0, 3.0], [1.0, 0.0]));
+        let [o, c, l] = [1, 2, 4].map(|a| s.add_g(AppPtr::from_addr(a)).expect("add_g gives a node"));
+        s.app.dimensions.insert(10, (DType::Concentric, 0.0));
+        s.app.dimensions.insert(12, (DType::Tangent, 0.0));
+        let concentric = s.add_d(AppPtr::from_addr(10), o, c).expect("add_d gives a node");
+        let tangent = s.add_d(AppPtr::from_addr(12), l, c).expect("add_d gives a node");
+        s.d_nodes[concentric].rows = 2;
+        s.d_nodes[tangent].rows = 1;
+        let end = |d, other| super::super::End { d, other };
+        // The CONCENTRIC first: the two ends change places.
+        let _ = s.undesirable_circle_resolve(end(concentric, o), end(tangent, l));
     }
 
     #[test]
