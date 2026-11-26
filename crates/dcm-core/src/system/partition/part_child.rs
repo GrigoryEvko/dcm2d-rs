@@ -283,17 +283,19 @@ mod tests {
         s.move_refs(g[0], g[1]);
     }
 
+    /// The reference of a bond that `split_radius` moves to the split child stays on the circle.
     #[test]
-    #[should_panic(expected = "reads the reference d +256 or +264")]
-    fn a_reader_of_the_references_stops_at_a_bond_on_a_split_child() {
+    fn the_reference_of_a_bond_on_a_split_child_is_its_parent() {
         let (mut s, g) = circle_and_point();
         let d = s.d_lists[s.partitions[s.main].system_dimensions]
             .head()
             .expect("the CONCENTRIC");
-        s.assert_bonds_on_references(d, "a reader", 1);
+        assert_eq!(s.reference_ends(d), g);
         let (main, unknown) = (s.main, s.partitions[s.main].unknown);
-        s.split_radius(main, g[0], unknown);
-        s.assert_bonds_on_references(d, "a reader", 1);
+        let child = s.split_radius(main, g[0], unknown);
+        let h = s.d_nodes[d].bonds[0];
+        assert_eq!(s.bonds[h].g_node, child, "the bond is on the split child");
+        assert_eq!(s.reference_ends(d), g);
     }
 
     #[test]
