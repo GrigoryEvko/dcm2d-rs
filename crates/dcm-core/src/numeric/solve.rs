@@ -17,11 +17,20 @@ use super::process::MatrixRow;
 use super::subdiagram::Subdiagram;
 use crate::branch;
 use crate::measure::residual::{
-    RowTarget, d_node_angle, d_node_effective_value, dimension_row_solved, dm_residual, row_residual,
+    RowTarget, d_node_angle, d_node_effective_value, dimension_row_solved, dm_residual, measured_radius,
+    r_node_an_angle, r_node_residual, row_residual,
 };
 use crate::measure::roots::CircleRoot;
+use crate::model::arena::Id;
 use crate::system::System;
-use crate::system::nodes::VNode;
+use crate::system::nodes::{FixedState, GNode, RNode, VNode};
+
+/// The smaller value of `get_large_system_n_dof_threshold` (0x75f950): 210. `solve_constraints(check, rank,
+/// count)` (0x766e70) has an inline copy. The other value 215 needs option 17803, which `resolvable` stops at.
+const LARGE_SYSTEM_N_DOF_THRESHOLD: i32 = 210;
+
+/// The key of option 10330: with `check`, `solve_constraints(check, rank, count)` sets +450 if the option is 2.
+const OPTION_10330: i32 = 10_330;
 
 /// The parametric geometry types (the mask 0x340070: the types 4, 5, 6, 18, 20, and 21).
 const PARAMETRIC_TYPES: u64 = 0x34_0070;
@@ -46,7 +55,152 @@ fn minsd(a: f64, b: f64) -> f64 {
     if a < b { a } else { b }
 }
 
+impl MatrixRow {
+    /// `DCM2_matrix_row::set_row_numbers_from(first)` (0x6dbff0): the row i gets the number `first + i`. O(k).
+    pub fn set_row_numbers_from(&mut self, first: i32) {
+        for (number, i) in self.numbers.iter_mut().zip(0..) {
+            *number = first + i;
+        }
+    }
+
+    /// `DCM2_matrix_row::omit_row(number)` (0x6dbf50): each row gets `number`. O(k).
+    pub fn omit_row(&mut self, number: i32) {
+        self.numbers.fill(number);
+    }
+}
+
+impl Subdiagram {
+    /// `DCM2_subdiagram::restore_rows()` (0x75f500): m becomes 0, and each row of the list +304, in the order of
+    /// the construction (the walk from the tail with +24), gets the next row numbers (`set_row_numbers_from`).
+    /// Then m is the sum of the counts, and s (+164) becomes max(m, n). O(m).
+    pub fn restore_rows(&mut self) {
+        self.m = 0;
+        for row in &mut self.rows {
+            row.set_row_numbers_from(self.m);
+            self.m += i32::try_from(row.numbers.len()).unwrap_or(i32::MAX);
+        }
+        self.side = self.m.max(self.n);
+    }
+}
+
 impl<F: Application> System<F> {
+    /// `DCM2_subdiagram::solve_constraints(check, rank, count)` (0x766e70): the solve of the trial path of
+    /// `resolvable` (0xaca400) after a rank that does not agree with m. The result is 0, 2, or 3. O(m) and the cost
+    /// of the solves and the ranks.
+    ///
+    /// The path of the calls 2 and 3 of `o4_tangent_circles` (measured with `gdb`):
+    ///
+    /// 1. n above the large system threshold calls `large_system_diagnostics`. The g2 byte +104 is clear.
+    /// 2. `DCM2_jiggled_collection(subdiagram)` (0x760f30, [`Self::jiggled_collection`]). +450 gets `check`, or
+    ///    with `check` the test that option 10330 is 2.
+    /// 3. The loop of the levels i = 0, 1, …: [`Self::remove_dimensions`] with the level i. With rows that stay
+    ///    (m > 0) the loop stops.
+    /// 4. `solve_constraints(0, true)` (0x765850). After a success, `matrix_rank(null, null, &c, false, 0)` gives
+    ///    the rank r and the count c of the rows that stay. With no removed row, (r, c) replace the rank and the
+    ///    count of the arguments.
+    /// 5. With c = 0 and r = m, the rows get back their numbers ([`Subdiagram::restore_rows`]), and
+    ///    `relax_dimensions`. With no removed row, the result is 2. Else `matrix_rank` of all the rows gives (r, c)
+    ///    again. If `r + c = m`,
+    ///    the result is 2. If the last `remove_dimensions` gave `false` and `r ≠ m`, the result is 0.
+    /// 6. The destructor of the jiggled collection resets the jiggled nodes. The collection of the slice is empty.
+    ///
+    /// # Panics
+    ///
+    /// For each other path: a large system, no row after a removal, a failed solve, a count that is not 0 or a rank
+    /// that is not m after the solve, a second level, and `globally_overconstrained`.
+    pub fn solve_constraints_with_rank(&mut self, s: &mut Subdiagram, check: bool, rank: i32, count: i32) -> i32 {
+        assert!(
+            s.n <= LARGE_SYSTEM_N_DOF_THRESHOLD,
+            "large_system_diagnostics of solve_constraints (0x766e70) is not in the slice"
+        );
+        // The rank and the count of the arguments go only into the paths that the asserts stop.
+        let _ = (rank, count);
+        self.jiggled_collection(s);
+        s.flag_450 = check && self.globals.options.get(OPTION_10330) == 2;
+        let (more, removed) = self.remove_dimensions(s, 0);
+        assert!(
+            s.m != 0,
+            "solve_constraints (0x766e70) with no row after remove_dimensions is not in the slice"
+        );
+        assert!(
+            self.solve_constraints(s, 0, true),
+            "solve_constraints (0x766e70) after a failed solve (LABEL_29, LABEL_144) is not in the slice"
+        );
+        let after = self.subdiagram_matrix_rank(s, false, 0);
+        assert!(
+            after.count == 0 && after.rank == s.m,
+            "LABEL_28 of solve_constraints (0x766e70) is not in the slice"
+        );
+        // LABEL_12.
+        s.restore_rows();
+        self.relax_dimensions(s);
+        if removed == 0 {
+            return 2;
+        }
+        let all = self.subdiagram_matrix_rank(s, false, 0);
+        let (rank, count) = (all.rank, all.count);
+        if rank + count == s.m {
+            return 2;
+        }
+        assert!(
+            !more,
+            "the second level of remove_dimensions (solve_constraints, 0x766e70) is not in the slice"
+        );
+        if s.m != rank || rank > s.n {
+            return 0;
+        }
+        assert!(
+            !(s.fixed_components == s.non_rigid && s.n <= rank + 2),
+            "globally_overconstrained (solve_constraints, 0x766e70) is not in the slice"
+        );
+        2
+    }
+
+    /// `DCubed_dcm2_num_solv_helpers::DCM2_jiggled_collection(subdiagram)` (0x760f30) for the slice. O(n + m).
+    ///
+    /// The collection jiggles the drag partner of each member (`jiggle_drag_partner`), each frozen fixed neighbour
+    /// (+140 = 1) that is a geometry, and the ends of each directed d node (slot 656) in a rigid set. Its destructor
+    /// (0x760b50) resets these nodes. The slice has no drag, no frozen neighbour, and no directed d node, thus the
+    /// collection is empty.
+    ///
+    /// # Panics
+    ///
+    /// For a member with a drag partner and for a frozen fixed neighbour.
+    pub fn jiggled_collection(&self, s: &Subdiagram) {
+        assert!(
+            s.g.iter().all(|r| self.drag_partner(r.node).is_none()),
+            "jiggle_drag_partner (0x760f30) of a member with a drag partner is not in the slice"
+        );
+        assert!(
+            s.fixed.iter().all(|r| self.g_nodes[r.node].fixed != FixedState::FROZEN),
+            "the jiggle of a frozen neighbour (DCM2_jiggled_collection, 0x760f30) is not in the slice"
+        );
+    }
+
+    /// `DCM2_subdiagram::remove_dimensions(level, &count)` (0x75f870): m becomes 0. Each row of the list +304, in
+    /// the order of the construction, that slot 624 keeps gets the next row numbers. Each other row gets −1, and the
+    /// count increases. s (+164) becomes max(m, n). O(m).
+    ///
+    /// The result is `true` if slot 624 with the level i + 1 keeps a removed row. Slot 624 of the two row classes is
+    /// `pre_solve_constraints_row` (0x6cfe80), which calls slot 632 ([`Self::solve_constraints_row`]) with no level.
+    /// Thus the result is `false`.
+    pub fn remove_dimensions(&self, s: &mut Subdiagram, level: i32) -> (bool, i32) {
+        let _ = level;
+        s.m = 0;
+        let mut removed = 0;
+        for row in &mut s.rows {
+            if self.solve_constraints_row(row) {
+                row.set_row_numbers_from(s.m);
+                s.m += i32::try_from(row.numbers.len()).unwrap_or(i32::MAX);
+            } else {
+                row.omit_row(-1);
+                removed += 1;
+            }
+        }
+        s.side = s.m.max(s.n);
+        (false, removed)
+    }
+
     /// `DCM2_subdiagram::solve_constraints(mode, check_occs)` (0x765850) for the mode 0. The result is 1 if the
     /// loop converged with the resolutions. O(iterations · (m·k + n³)).
     ///
@@ -193,6 +347,10 @@ impl<F: Application> System<F> {
     /// For a help-point root, the type 43 (`directed_vector`), the type 7 with the bit 0x40 (`fa_residual`), and
     /// a minimum.
     pub fn write_residual(&self, s: &Subdiagram, row: &MatrixRow, r: &mut [f64]) {
+        if let VNode::R(n) = row.d {
+            self.write_radius_residual(s, row, n, r);
+            return;
+        }
         let d_id = row.d_node("DCM2_dimension_row::write_residual (0x719da0)");
         let d = &self.d_nodes[d_id];
         let root = CircleRoot(d.circle_roots[1]);
@@ -225,12 +383,46 @@ impl<F: Application> System<F> {
         }
     }
 
+    /// `DCM2_radius_row::write_residual(r)` (slot 304 of the vtable 0xde9250, 0x71a620): the first row number of the
+    /// row gets slot 664 of the r node, `DCM2_r_node::residual(subdiagram)` (0x93ff90). O(1).
+    ///
+    /// For the types 3, 10, 11, and 35, the measure is `DCM2_dm_measured_radius` of the geometry of the node
+    /// (`use_gnode`). The target is the value of the dimension data. Refer to [`r_node_residual`].
+    ///
+    /// # Panics
+    ///
+    /// For an r node of a type other than 3, 10, 11, or 35, and for a row with no active row number.
+    pub fn write_radius_residual(&self, s: &Subdiagram, row: &MatrixRow, n: Id<RNode>, r: &mut [f64]) {
+        let node = &self.r_nodes[n];
+        assert!(
+            matches!(node.kind.0, 3 | 10 | 11 | 35),
+            "DCM2_r_node::residual (0x93ff90) of the type {} is not in the slice",
+            node.kind.0
+        );
+        let record =
+            s.g.iter()
+                .chain(&s.fixed)
+                .find(|x| x.node == node.g_node)
+                .expect("the geometry of a radius row has a record");
+        let value = self.numeric_geometry(record).value;
+        let circular = self.geometry(node.g_node).kind.0 == 17;
+        let residual = r_node_residual(
+            node.kind,
+            measured_radius(node.kind, &value),
+            node.data.value(),
+            r_node_an_angle(node.kind, circular),
+            s.scales.scales[0],
+        );
+        let number = usize::try_from(row.numbers[0]).expect("the radius row has an active row number");
+        r[number] = residual;
+    }
+
     /// `DCM2_subdiagram::check_convergence(r, strict, flag)` (0x759e10). O(m·k).
     ///
     /// The tolerances are the resolutions (L, A·S/(2π)) with `strict`, and (a_lin, a_ang) without it. Each row
-    /// with an active row number must be solved (slot 384, [`dimension_row_solved`] with the angle test of
-    /// `angle(false)`). The slice has no inequality row, slot 480 (`check_parameters`, 0x6cf260) gives 1, and no
-    /// d node has the type 7, which has a test of `circle_radius_pegged`.
+    /// with an active row number must be solved (slot 384, [`Self::row_solved`]). The slice has no inequality row,
+    /// and slot 480 (`check_parameters`, 0x6cf260) of the two row classes gives 1. With `strict`, each row of a
+    /// tangent (type 7) with an end that is [`Self::circle_radius_pegged`] must also be solved with (a_lin, a_ang).
     ///
     /// # Panics
     ///
@@ -251,41 +443,118 @@ impl<F: Application> System<F> {
             if row.n_active_rows() == 0 {
                 continue;
             }
-            let angle = d_node_angle(
-                self.d_nodes[row.d_node("DCM2_dimension_row::solved (0x6cf3e0)")].kind,
-                false,
-            );
-            if !dimension_row_solved(r, &row.numbers, tol1, tol2, angle) {
+            if !self.row_solved(row, r, tol1, tol2) {
                 return false;
             }
         }
-        assert!(
-            !strict
-                || s.rows
-                    .iter()
-                    .all(|row| { !matches!(row.d, VNode::D(d) if self.d_nodes[d].kind.0 == 7) }),
-            "circle_radius_pegged (check_convergence, 0x759e10) is not in the slice"
-        );
+        if !strict {
+            return true;
+        }
+        // The rows with a d node (slot 656, `my_dnode`: null for a radius row) of the type 7 with a pegged circle
+        // end must also be solved with (a_lin, a_ang).
+        for row in s.rows.iter().rev() {
+            let VNode::D(d) = row.d else {
+                continue;
+            };
+            if self.d_nodes[d].kind.0 != 7 {
+                continue;
+            }
+            let [g1, g2] = self.d_ends(d);
+            let pegged = self.circle_radius_pegged(s, g1) || self.circle_radius_pegged(s, g2);
+            if pegged && !self.row_solved(row, r, s.a_lin, s.a_ang) {
+                return false;
+            }
+        }
         true
+    }
+
+    /// Slot 384 (`solved(r, tol1, tol2)`) of a row. O(k) in the components.
+    ///
+    /// - A `DCM2_dimension_row` (0x6cf3e0): [`dimension_row_solved`] with the angle test of `angle(false)`.
+    /// - A radius row (`DCM2_radius_row::solved`, 0x6cf480): `tol1 > |r|` for the first row number (`comisd` with
+    ///   `setnbe`, thus a NaN is not solved). The type 46 multiplies `tol1` by the scale +48 of the numeric geometry.
+    ///
+    /// # Panics
+    ///
+    /// For a radius row of the type 46.
+    #[must_use]
+    pub fn row_solved(&self, row: &MatrixRow, r: &[f64], tol1: f64, tol2: f64) -> bool {
+        match row.d {
+            VNode::D(d) => dimension_row_solved(r, &row.numbers, tol1, tol2, d_node_angle(self.d_nodes[d].kind, false)),
+            VNode::R(n) => {
+                assert!(
+                    self.r_nodes[n].kind.0 != 46,
+                    "DCM2_radius_row::solved (0x6cf480) of the type 46 is not in the slice"
+                );
+                let number = usize::try_from(row.numbers[0]).expect("the radius row has an active row number");
+                tol1 > r[number].abs()
+            }
+        }
+    }
+
+    /// `DCM2_subdiagram::circle_radius_pegged(g)` (0x759a40): a circle (type 2) that does not allow a zero radius
+    /// (slot 472), with a record of 3 components, the fixed type 4 for the radius, and a radius less than
+    /// `(L + L) · 1.1`. O(n) in the records.
+    ///
+    /// # Panics
+    ///
+    /// If each other condition is true: `allow_zero_radius` (0x5b16d0) can ask the frustum function
+    /// `circle_allow_zero_radius`, which the port does not have.
+    #[must_use]
+    pub fn circle_radius_pegged(&self, s: &Subdiagram, g: Id<GNode>) -> bool {
+        if self.geometry(g).kind.0 != 2 {
+            return false;
+        }
+        let Some(record) = s.g.iter().chain(&s.fixed).find(|x| x.node == g) else {
+            return false;
+        };
+        let l = self.globals.resolutions.linear;
+        let others = record.fixed.len() == 3 && record.fixed[2] == 4 && (l + l) * 1.1 > self.circle_radius(g, true);
+        assert!(
+            !others,
+            "allow_zero_radius (0x5b16d0) of circle_radius_pegged (0x759a40) is not in the slice"
+        );
+        false
     }
 
     /// `DCM2_subdiagram::check_step(δ, flag)` (0x75deb0): the bounds of the variables and the limits of the rows.
     /// The result is `false` if the factor is less than 10ε. O(n + m).
     ///
     /// The factor starts at 2.0. A member with no children and no t parametric (slot 2352) can give a factor at a
-    /// bound of a variable (`variable_has_minimum`, `variable_has_maximum`). A point and a line have no bound. Each
-    /// row gives its limit 2.0 (slot 344). If the factor is less than 1, δ gets the factor.
+    /// bound of a variable. A free component with a negative step and a minimum (`variable_has_minimum`) gives
+    /// `minsd(variable_restriction, f)` ([`Self::variable_restriction`]). A positive step with a maximum
+    /// (`variable_has_maximum`) is not in the slice: a point, a line, and a circle have no maximum. Each row gives its
+    /// limit 2.0 (slot 344, the same function 0x6cf2d0 for a dimension row and a radius row). If the factor is less
+    /// than 1, δ gets the factor.
     ///
     /// # Panics
     ///
-    /// For a member of a type other than a point or a line.
+    /// For a member of a type other than a point, a line, or a circle.
     pub fn check_step(&self, s: &Subdiagram, delta: &mut [f64], flag: bool) -> bool {
-        let _ = flag;
         let mut scale = 2.0;
-        assert!(
-            s.g.iter().all(|r| matches!(self.geometry(r.node).kind.0, 0 | 1)),
-            "the variable bounds of check_step (0x75deb0) are not in the slice"
-        );
+        for r in &s.g {
+            if r.children != 0 {
+                continue;
+            }
+            assert!(
+                matches!(self.geometry(r.node).kind.0, 0..=2),
+                "the variable bounds of check_step (0x75deb0) are not in the slice"
+            );
+            for c in 0..self.n_freedoms(r.node).min(r.fixed.len()) {
+                if r.fixed[c] != 0 {
+                    continue;
+                }
+                let column = usize::try_from(r.columns[c]).expect("a free component has a column");
+                let step = delta[column];
+                // `comisd` with `jbe` (0x75dfb5): the minimum only for a negative step.
+                if step < 0.0 {
+                    if let Some((value, minimum)) = self.variable_has_minimum(r.node, c) {
+                        let restriction = self.variable_restriction(value, step, minimum, flag);
+                        scale = minsd(restriction, scale);
+                    }
+                }
+            }
+        }
         for _ in &s.rows {
             scale = minsd(ROW_STEP_LIMIT, scale);
         }
@@ -299,6 +568,39 @@ impl<F: Application> System<F> {
             }
         }
         true
+    }
+
+    /// `DCM2_subdiagram::variable_restriction(value, δ, minimum, bounded, g, flag)` (0x75dc60) with `bounded` set
+    /// (the flag of `variable_has_minimum`, which a circle radius sets). The result is the largest factor of a
+    /// negative step δ. O(1).
+    ///
+    /// With `flag`, `v = value + δ`. If `(L + L) · 1.01 ≤ v`, the result is 1.0. Else, if `1.01 · 10L ≤ value`,
+    /// the result is `((10L − value) · 0.8) / δ`. Else it is `(L + L − value) / δ`. The `minimum` goes only into the
+    /// path without `flag`.
+    ///
+    /// # Panics
+    ///
+    /// Without `flag`: the path of a circle that can have a zero radius (slot 472, `allow_zero_radius`) is not in
+    /// the slice.
+    #[must_use]
+    pub fn variable_restriction(&self, value: f64, delta: f64, minimum: f64, flag: bool) -> f64 {
+        let _ = minimum;
+        assert!(
+            flag,
+            "variable_restriction (0x75dc60) without the flag (allow_zero_radius) is not in the slice"
+        );
+        let l = self.globals.resolutions.linear;
+        let twice = l + l;
+        let v = value + delta;
+        if twice * 1.01 <= v {
+            return 1.0;
+        }
+        let ten = l * 10.0;
+        if 1.01 * ten <= value {
+            (ten - value) * 0.8 / delta
+        } else {
+            (twice - value) / delta
+        }
     }
 
     /// `DCM2_subdiagram::post_iteration_check(δ, skip, flag)` (0x75d8a0). The result is `true` if a row or a

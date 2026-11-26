@@ -1307,7 +1307,13 @@ fn the_original_pre_solve_steps() {
 /// Return the value (+48 of the dimension data) of each v record of a subdiagram of the port, as bits. O(m).
 fn port_dimension_values(system: &System<PortApp>, s: &Subdiagram) -> Vec<Option<u64>> {
     s.v.iter()
-        .map(|r| Some(system.d_nodes[r.d_node("the test")].data.value.to_bits()))
+        .map(|r| {
+            let data = match r.node {
+                VNode::D(d) => &system.d_nodes[d].data,
+                VNode::R(n) => &system.r_nodes[n].data,
+            };
+            Some(data.value.to_bits())
+        })
         .collect()
 }
 

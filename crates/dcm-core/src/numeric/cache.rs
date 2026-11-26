@@ -12,7 +12,7 @@ use crate::model::arena::Id;
 use crate::model::kinds::ConstraintKind;
 use crate::model::view::{ApplyState, TransformSlots};
 use crate::system::System;
-use crate::system::nodes::{DNode, GNode};
+use crate::system::nodes::{GNode, VNode};
 
 /// The type bits that are not a geometry (0xA703800): `save_geometries` does not save such a member.
 const NOT_GEOMETRY_BITS: u32 = 0x0A70_3800;
@@ -45,9 +45,9 @@ pub struct StateCache {
     /// copy in `restore_geometry`). The port has not read `store_in_cache` and slot 0 of the copy vtable. The replay
     /// on the original confirms this model only for slot 0 in the apply state of the trial path.
     pub geometries: Vec<(Id<GNode>, TransformSlots)>,
-    /// The dimension values (+56 is the count, +64 the array): for each v record, the d node and the value (+48 of the
-    /// dimension data), or `None` for a record that is not a dimension
-    pub dimension_values: Vec<Option<(Id<DNode>, f64)>>,
+    /// The dimension values (+56 is the count, +64 the array): for each v record, the v node (a d node or an r node)
+    /// and the value (+48 of the dimension data), or `None` for a record that is not a dimension
+    pub dimension_values: Vec<Option<(VNode, f64)>>,
     /// The byte +88: the cache also holds the supports (`save_supports`)
     pub supports: bool,
 }
@@ -86,24 +86,52 @@ impl<F: Application> System<F> {
             );
         }
         let geometries = stack.into_iter().rev().map(|g| (g, self.geometry(g).slots)).collect();
-        assert!(
-            s.v.iter()
-                .all(|r| self.d_nodes[r.d_node("save_help_points (0xaa05a0)")].data.help_points == [false; 2]),
-            "save_help_points (0xaa05a0) of a help point is not in the slice"
-        );
-        let dimension_values =
-            s.v.iter()
-                .map(|r| {
-                    let id = r.d_node("save_dimension_values (0xaa07c0)");
-                    let d = &self.d_nodes[id];
-                    a_dimension(d.kind).then_some((id, d.data.value))
-                })
-                .collect();
+        self.save_help_points(s);
+        let dimension_values = self.save_dimension_values(s);
         StateCache {
             geometries,
             dimension_values,
             supports,
         }
+    }
+
+    /// `DCM2_subdiagram_state_cache::save_help_points(subdiagram)` (0xaa05a0): for each v record that is a d node
+    /// (slot 24), the help point of each end goes into the help point cache. O(m) in the v records.
+    ///
+    /// Slot 24 of an r node is the base `DCM2_node::a_d_node` (0x277030), which is false. Thus the function skips an
+    /// r node record. The d nodes of the slice have no help point, thus the cache stays empty.
+    ///
+    /// # Panics
+    ///
+    /// For a d node with a help point, which is not in the slice.
+    pub fn save_help_points(&self, s: &Subdiagram) {
+        assert!(
+            s.v.iter().all(|r| match r.node {
+                VNode::D(d) => self.d_nodes[d].data.help_points == [false; 2],
+                VNode::R(_) => true,
+            }),
+            "save_help_points (0xaa05a0) of a help point is not in the slice"
+        );
+    }
+
+    /// `DCM2_subdiagram_state_cache::save_dimension_values(subdiagram)` (0xaa07c0): for each v record that is not an
+    /// e node (slot 32) and is a dimension (`DCM2_v_node::a_dimension`, 0xb86360), the v node and the value (+48) of
+    /// its dimension data (slot 320, `DCM2_v_node::dimension_data`, 0xb85480, which reads +112). The other records
+    /// give `None`. O(m) in the v records.
+    ///
+    /// The function keeps an r node record: slot 32 of an r node is `an_e_node` (0xb85870), which is false, and the
+    /// type 3 (a radius) is in the mask 0xD0B.
+    #[must_use]
+    pub fn save_dimension_values(&self, s: &Subdiagram) -> Vec<Option<(VNode, f64)>> {
+        s.v.iter()
+            .map(|r| {
+                let kind = match r.node {
+                    VNode::D(d) => self.d_nodes[d].kind,
+                    VNode::R(n) => self.r_nodes[n].kind,
+                };
+                a_dimension(kind).then(|| (r.node, self.data(r.node).value))
+            })
+            .collect()
     }
 
     /// `DCM2_subdiagram_state_cache::restore_state_from_cache(subdiagram, g2, detail)` (0xaa15c0) with the detail 1.
@@ -148,8 +176,8 @@ impl<F: Application> System<F> {
             s.g.iter().all(|m| !(4..=6).contains(&self.geometry(m.node).kind.0)),
             "regenerate_during_compute (restore_state_from_cache, 0xaa15c0) is not in the slice"
         );
-        for &(d, value) in cache.dimension_values.iter().flatten() {
-            self.d_nodes[d].data.value = value;
+        for &(v, value) in cache.dimension_values.iter().flatten() {
+            self.data_mut(v).value = value;
         }
         assert!(!cache.supports, "restore_support (0xaa15c0) is not in the slice");
     }
@@ -190,14 +218,34 @@ mod tests {
         }
         let dimensions: Vec<_> = cache.dimension_values.iter().flatten().map(|(d, _)| *d).collect();
         for &d in &dimensions {
-            s.d_nodes[d].data.value += 1.0;
+            s.data_mut(d).value += 1.0;
         }
         s.restore_state_from_cache(&cache, &sub, RESTORE_DETAIL_1);
         for (g, slots) in &cache.geometries {
             assert_eq!(s.geometry(*g).slots.slots[k], slots.slots[k]);
         }
         for &(d, value) in cache.dimension_values.iter().flatten() {
-            assert_eq!(s.d_nodes[d].data.value.to_bits(), value.to_bits());
+            assert_eq!(s.data(d).value.to_bits(), value.to_bits());
         }
+    }
+
+    /// The help point pass skips the r node record 11, and the value pass keeps it: the type 3 is a dimension. The
+    /// three records of the call 2 of `o4_tangent_circles` are the tangent 10, the concentric 15, and the radius 11.
+    /// The tangent (type 7) and the concentric (type 2) are not dimensions. The restore gives back the value of the
+    /// radius.
+    #[test]
+    fn the_cache_keeps_the_value_of_an_r_record() {
+        let (mut s, sub, d) = crate::numeric::subdiagram::tests::circle_2_alone();
+        s.save_help_points(&sub);
+        let values = s.save_dimension_values(&sub);
+        let r11 = sub.v[2].node;
+        assert!(matches!(r11, VNode::R(_)));
+        assert_eq!(sub.v[0].node, VNode::D(d[0]));
+        assert_eq!(values, vec![None, None, Some((r11, 1.0))]);
+        let cache = s.state_cache(&sub, false);
+        assert_eq!(cache.dimension_values, values);
+        s.data_mut(r11).value = 1.5;
+        s.restore_state_from_cache(&cache, &sub, RESTORE_DETAIL_1);
+        assert_eq!(s.data(r11).value.to_bits(), 1.0_f64.to_bits());
     }
 }
