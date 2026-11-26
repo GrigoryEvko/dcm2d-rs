@@ -1,0 +1,23 @@
+{
+  "name": "k2c_under_defined",
+  "description": "K.2 c: the constraint balance of an under-defined model after a solve. The fixed point 1, the free point 2 at a distance from 1, the free line 3 through 2, and the free circle 4 with a radius and its center at a distance from 2.",
+  "geometry": [
+    { "id": 1, "point": [0.0, 0.0] },
+    { "id": 2, "point": [2.0, 1.0] },
+    { "id": 3, "line": { "point": [2.0, 2.0], "direction": [0.6, 0.8] } },
+    { "id": 4, "circle": { "center": [5.0, 1.0], "radius": 1.5 } }
+  ],
+  "dimensions": [
+    { "id": 10, "type": "DCM_DISTANCE", "value": 3.0, "geometry": [1, 2] },
+    { "id": 11, "type": "DCM_COINCIDENT", "geometry": [2, 3] },
+    { "id": 12, "type": "DCM_RADIUS", "value": 1.0, "geometry": [4] },
+    { "id": 13, "type": "DCM_DISTANCE", "value": 2.0, "geometry": [2, 4] }
+  ],
+  "steps": [
+    { "op": "add_all" },
+    { "op": "fix", "id": 1 },
+    { "op": "re_evaluate" },
+    { "op": "snapshot" },
+    { "op": "constraint_balance" }
+  ]
+}
