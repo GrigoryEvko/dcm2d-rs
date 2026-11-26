@@ -474,6 +474,10 @@ pub struct DNode {
     /// hx node at +304. MIDPOINT (14) keeps g3 at +320. EQUAL_DISTANCE (13) keeps g3 and g4 at +312 and +320, and
     /// their hx nodes at +304 and +360. A d node with two geometries has `[None, None]`
     pub extra: [Option<Id<GNode>>; 2],
+    /// The internal dimension data of EQUAL_DISTANCE (13) between g3 and g4 (+328): the constructor
+    /// `DCM2_equal_dimension_d_node` (0x462720) makes it with `new_dd_from_hps` (0x405580). Other d nodes have
+    /// `None`
+    pub internal: Option<Box<DimensionData>>,
 }
 
 impl Linked for DNode {

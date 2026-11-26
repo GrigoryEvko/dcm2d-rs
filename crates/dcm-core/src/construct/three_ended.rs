@@ -1,0 +1,239 @@
+//! The roots of one bond with a third end: `DCM2_geometry_solver::root_from_one_three_ended` (0x58bf00), task B.4.
+//!
+//! A bond has a third end (+48) when a d node with three geometries loads it: the axis of SYMMETRIC, or the third
+//! point of a midpoint star. The type of the bond (+92) selects the root family. This module has the midpoint root
+//! and the symmetry roots of the type 40. The symmetry roots of the type 41, the patterns (42), and the relative
+//! transforms (64, 65) give a named panic with their task.
+
+use super::bond::BondData;
+use super::dispatch::GeometrySolver;
+use super::points_lines::r_l_p;
+
+/// Panic for a root function that this port does not have yet.
+fn not_ported(function: &str, address: u32, task: &str) -> ! {
+    panic!("{function} ({address:#x}) comes with task {task}")
+}
+
+impl GeometrySolver {
+    /// The root of one bond with a third end: `DCM2_geometry_solver::root_from_one_three_ended()` (0x58bf00). O(1).
+    ///
+    /// | Type (+92) | Root |
+    /// |---|---|
+    /// | 14 | [`r_p_midpoint`] |
+    /// | 40 | the type of the geometry that moves (+140): 0, 2, and 12 give [`r_p_p_symmetry`], 1 gives [`r_l_l_symmetry`], 3 gives `DCM2_r_e_e_symmetry` (task B.3), 4 to 6 and 18 to 21 give [`r_pa_pa_symmetry`] |
+    /// | 41 | the type of the partner: 0, 2, and 12 give `DCM2_r_l_pp_symmetry`, 1 gives `DCM2_r_l_ll_symmetry` (task B.4), 3 gives 0 |
+    /// | 42, 64, 65 | the patterns and the relative transforms (task B.4) |
+    /// | other | −1 |
+    ///
+    /// The types and the partner types that the table does not give also return −1.
+    ///
+    /// # Panics
+    ///
+    /// If the solver has no bond, and for the root functions of other tasks in the table.
+    pub fn root_from_one_three_ended(&mut self) -> i32 {
+        let b = &mut self.bonds[0];
+        match b.kind.0 {
+            14 => r_p_midpoint(b),
+            40 => match b.moving_kind.0 {
+                0 | 2 | 12 => r_p_p_symmetry(b),
+                1 => r_l_l_symmetry(b),
+                3 => not_ported("DCM2_r_e_e_symmetry", 0xad_a6e0, "B.3"),
+                4..=6 | 18..=21 => r_pa_pa_symmetry(b),
+                _ => -1,
+            },
+            41 => match b.gm_type_f().0 {
+                0 | 2 | 12 => not_ported("DCM2_r_l_pp_symmetry", 0xad_a7b0, "B.4"),
+                1 => not_ported("DCM2_r_l_ll_symmetry", 0xad_a8c0, "B.4"),
+                3 => 0,
+                _ => -1,
+            },
+            42 => not_ported("the pattern roots of root_from_one_three_ended", 0x58_bf00, "B.4"),
+            64 | 65 => not_ported(
+                "the relative transform roots of root_from_one_three_ended",
+                0x58_bf00,
+                "B.4",
+            ),
+            _ => -1,
+        }
+    }
+}
+
+/// `DCM2_r_p_midpoint(bond)` (0x721d20): the root of a midpoint of g1 and g2, with the third point g3 at +48. The
+/// result is 0. O(1).
+///
+/// If the partner g2 has the alias 0 (a point), the root is 1. Else (two lines) the function makes two copies of the
+/// bond: g1 with the partner g3, and g2 with the partner g3. `DCM2_r_l_p` measures the side of g3 for each copy, and
+/// each side is the root 1 of the dimension data (or the local root +56 with no data). The root is 1 if the two
+/// sides are equal, else 2.
+///
+/// The copies keep the pointer of the original to the dimension data. Thus each root write goes to the same data:
+/// the port carries the data from one copy to the next.
+///
+/// # Panics
+///
+/// If the bond has no third end, or for a dimension point of `DCM2_r_l_p` (task G.7).
+pub fn r_p_midpoint(b: &mut BondData) -> i32 {
+    if b.gm_alias_f().0 == 0 {
+        b.set_root(1);
+        return 0;
+    }
+    let third = b.third.expect("the midpoint root needs the third point (+48)");
+    let fixed = b.fixed.expect("the midpoint root needs g2 (+8)");
+    let side = |copy: &BondData| copy.dimension.map_or(copy.local_root, |d| d.root(1));
+    let mut first = *b;
+    first.load_geom_f(third);
+    r_l_p(&mut first);
+    let v1 = side(&first);
+    let mut second = *b;
+    second.dimension = first.dimension;
+    second.load_geom(fixed, false);
+    second.load_geom_f(third);
+    r_l_p(&mut second);
+    let v2 = side(&second);
+    b.dimension = second.dimension;
+    b.set_root(i32::from(v1 != v2) + 1);
+    0
+}
+
+/// `DCM2_r_p_p_symmetry(bond)` (0xada650): the root of two symmetric points or circles. The function gives 0 and
+/// writes no root. O(1).
+#[must_use]
+pub const fn r_p_p_symmetry(_b: &BondData) -> i32 {
+    0
+}
+
+/// `DCM2_r_l_l_symmetry(bond)` (0xada660): the root of two symmetric lines. O(1).
+///
+/// The direction of the partner reflects in the axis (`DCM2_gm_reflect_dir`, 0x5c87e0). Then the root is 2 if the
+/// angular resolution is more than the scalar product of that reflection and the direction of the line that moves
+/// (`comisd` with `setnbe`, thus 1 for a NaN). Else the root is 1. `set_root` writes it. The result is 0.
+///
+/// # Panics
+///
+/// If the bond has no third end.
+pub fn r_l_l_symmetry(b: &mut BondData) -> i32 {
+    let axis = b.third.expect("the symmetry root needs the axis (+48)");
+    let reflected = reflect_dir(b.gm_direction_f(), axis.line_direction(b.view(), true, true));
+    let dot = reflected.dot(b.gm_direction());
+    let root = i32::from(b.globals.angular > dot) + 1;
+    b.set_root(root);
+    0
+}
+
+/// `DCM2_r_pa_pa_symmetry(bond)` (0xada750): the root of two symmetric curves. `set_root(1)`, and the result is 0.
+/// O(1).
+pub fn r_pa_pa_symmetry(b: &mut BondData) -> i32 {
+    b.set_root(1);
+    0
+}
+
+/// `DCM2_gm_reflect_dir(a, axis)` (0x5c87e0) with the axis direction `u` (slot 52 of the axis with `(true, true)`):
+/// `(a % u)·u − (a * u)·n`, with `n = (u.y, −u.x)`. The products of D3U are `%` (the scalar product) and `*` (the
+/// cross product). O(1).
+#[must_use]
+pub fn reflect_dir(a: d3u::geom::Vec2, u: d3u::geom::Vec2) -> d3u::geom::Vec2 {
+    let n = d3u::geom::Vec2::new(u.y, -u.x);
+    let cross = a.cross(u);
+    let normal = d3u::geom::Vec2::new(cross * n.x, cross * n.y);
+    let dot = a.dot(u);
+    let along = d3u::geom::Vec2::new(dot * u.x, dot * u.y);
+    along - normal
+}
+
+#[cfg(test)]
+mod tests {
+    use d3u::geom::Vec2;
+
+    use super::*;
+    use crate::construct::bond::tests::{data, globals, line, point};
+    use crate::construct::geometry::BondGeometry;
+    use crate::model::kinds::ConstraintKind;
+
+    /// A bond of the type 40 between two geometries, with the axis as its third end.
+    fn bond(moving: BondGeometry, fixed: BondGeometry) -> BondData {
+        let axis = line((0.0, 0.0), (1.0, 0.0));
+        let mut b = BondData::new(
+            Some(moving),
+            Some(fixed),
+            Some(data(ConstraintKind::SYMMETRIC, 0.0)),
+            true,
+            0.0,
+            None,
+            globals(),
+        );
+        b.kind = ConstraintKind(40);
+        b.third = Some(axis);
+        b
+    }
+
+    #[test]
+    fn the_reflection_in_the_x_axis_negates_y() {
+        let r = reflect_dir(Vec2::new(0.6, 0.8), Vec2::new(1.0, 0.0));
+        assert_eq!(r, Vec2::new(0.6, -0.8));
+    }
+
+    #[test]
+    fn two_points_give_the_root_zero_and_write_no_root() {
+        let mut solver = GeometrySolver::new(vec![bond(point(0.5, 1.0), point(1.0, -1.5))]);
+        let before = solver.bonds[0].dimension;
+        assert_eq!(solver.root_from_one_three_ended(), 0);
+        assert_eq!(solver.bonds[0].dimension, before);
+    }
+
+    #[test]
+    fn two_mirror_lines_give_the_root_one_and_two_parallel_lines_the_root_two() {
+        let mut mirror = GeometrySolver::new(vec![bond(line((0.0, 1.0), (0.6, 0.8)), line((0.0, -1.0), (0.6, -0.8)))]);
+        assert_eq!(mirror.root_from_one_three_ended(), 0);
+        assert_eq!(mirror.bonds[0].kept_root(), 1);
+        let mut same = GeometrySolver::new(vec![bond(line((0.0, 1.0), (0.6, 0.8)), line((0.0, -1.0), (-0.6, 0.8)))]);
+        assert_eq!(same.root_from_one_three_ended(), 0);
+        assert_eq!(same.bonds[0].kept_root(), 2);
+    }
+
+    #[test]
+    fn two_symmetric_curves_get_the_root_one() {
+        let mut b = bond(point(0.0, 1.0), point(0.0, -1.0));
+        b.moving_kind = crate::model::kinds::GeometryKind(5);
+        let mut solver = GeometrySolver::new(vec![b]);
+        assert_eq!(solver.root_from_one_three_ended(), 0);
+        assert_eq!(solver.bonds[0].kept_root(), 1);
+        assert_eq!(r_pa_pa_symmetry(&mut solver.bonds[0]), 0);
+    }
+
+    #[test]
+    fn a_type_with_no_family_gives_minus_one() {
+        let mut b = bond(point(0.0, 1.0), point(0.0, -1.0));
+        b.kind = ConstraintKind(43);
+        assert_eq!(GeometrySolver::new(vec![b]).root_from_one_three_ended(), -1);
+    }
+
+    /// A MIDPOINT bond of g1 and g2 with the third point `third`.
+    fn midpoint(moving: BondGeometry, fixed: BondGeometry, third: BondGeometry) -> GeometrySolver {
+        let mut b = bond(moving, fixed);
+        b.kind = ConstraintKind::MIDPOINT;
+        b.third = Some(third);
+        GeometrySolver::new(vec![b])
+    }
+
+    #[test]
+    fn the_midpoint_root_of_two_points_is_one() {
+        let mut s = midpoint(point(0.0, 0.0), point(4.0, 1.0), point(1.0, 2.0));
+        assert_eq!(s.root_from_one_three_ended(), 0);
+        assert_eq!(s.bonds[0].kept_root(), 1);
+    }
+
+    #[test]
+    fn the_midpoint_root_of_two_lines_compares_the_sides_of_the_third_point() {
+        let (g1, g2) = (line((0.0, 0.0), (1.0, 0.0)), line((0.0, 0.0), (0.6, 0.8)));
+        let mut between = midpoint(g1, g2, point(2.0, 0.5));
+        assert_eq!(between.root_from_one_three_ended(), 0);
+        assert_eq!(between.bonds[0].kept_root(), 2, "the point is between the two lines");
+        let mut outside = midpoint(g1, g2, point(1.0, 2.0));
+        assert_eq!(outside.root_from_one_three_ended(), 0);
+        assert_eq!(
+            outside.bonds[0].kept_root(),
+            1,
+            "the point is on the same side of the two lines"
+        );
+    }
+}

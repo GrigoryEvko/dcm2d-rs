@@ -107,6 +107,7 @@ impl<F: Application> System<F> {
                 replaces_ref(kind),
                 "a part child of a d node of type {kind} keeps the reference to its parent (0x6ab700): task K.3"
             );
+            self.stop_at_override(d, 306);
         }
         let number = self.g_nodes[g].number;
         let node = &mut self.g_nodes[child];
