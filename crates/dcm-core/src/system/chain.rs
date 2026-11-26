@@ -754,6 +754,34 @@ mod tests {
         assert_eq!(m.s.d_lists[list].head(), Some(d));
     }
 
+    /// The compute of the resolved chain of `k6_chain_four`: the free end P3 stays (its distance to F is less than
+    /// the sum 6.0), and P1 and P2 move onto the circles of the distances 2.0. The internal d node holds the
+    /// length between the ends.
+    #[test]
+    fn the_compute_of_the_chain_moves_the_inner_members() {
+        let (mut m, chain) = chain_four();
+        let p = m.partition();
+        let unknown = m.s.partitions[p].unknown;
+        assert!(m.s.resolve_node(p, chain, unknown));
+        let args = crate::compute::ComputeArgs {
+            normal_pass: true,
+            transform_propagation: false,
+            incremental: false,
+            status_only: false,
+        };
+        assert!(m.s.chain_compute(chain, &args));
+        let data = m.s.chain_data(chain).clone();
+        let view = m.s.bond_globals().view;
+        let position = |s: &System<TestApp>, g| s.bond_geometry(g).value(&view);
+        for pair in data.members.windows(2) {
+            let length = (position(&m.s, pair[1]) - position(&m.s, pair[0])).length();
+            assert!((length - 2.0).abs() < 1e-12, "{length}");
+        }
+        assert_eq!(position(&m.s, m.g[&4]), d3u::geom::Vec2::new(4.5, 1.5));
+        let d = data.d_node.expect("the internal d node");
+        assert_eq!(m.s.d_nodes[d].data.value(), d3u::geom::Vec2::new(4.5, 1.5).length());
+    }
+
     /// The chain F1-P1-P2-F2 with two fixed ends, and a free point Q with a distance to F1 if `leaf` is set.
     fn two_fixed_ends(leaf: bool) -> (Model, Id<GNode>) {
         let mut geometry = vec![
