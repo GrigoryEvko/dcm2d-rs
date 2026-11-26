@@ -106,6 +106,8 @@ enum Step {
     OrderDcm,
     /// `prepare(command, &last, false)`
     Prepare(i32),
+    /// `prepare_for_resolve(0, null, false, false)`: the first step of `resolve_geometries`
+    PrepareForResolve,
     /// `resolve_geometries(0, null, 0, false, false)`
     ResolveGeometries,
 }
@@ -125,6 +127,7 @@ fn original_steps(oracle: &Oracle, functions: &PartitionSteps, scenario: &Scenar
                             Step::Reset => functions.reset(p, false, false, false, false),
                             Step::OrderDcm => functions.order_dcm(p),
                             Step::Prepare(command) => assert!(functions.prepare(p, command, false)),
+                            Step::PrepareForResolve => assert!(functions.prepare_for_resolve(p)),
                             Step::ResolveGeometries => {
                                 functions.resolve_geometries(p);
                             }
@@ -153,6 +156,7 @@ fn port_steps(scenario: &Scenario, steps: &[Step]) -> Vec<Point> {
                         Step::Reset => system.reset(p, false),
                         Step::OrderDcm => system.order_dcm(p),
                         Step::Prepare(command) => assert!(system.prepare(p, command, false)),
+                        Step::PrepareForResolve => assert!(system.prepare_for_resolve(p, &[])),
                         Step::ResolveGeometries => {
                             system.resolve_geometries(p);
                         }
@@ -237,15 +241,21 @@ const EVALUATE: [Step; 4] = [Step::Reset, Step::OrderDcm, Step::Prepare(1), Step
 /// The steps of the first solve (`re_evaluate`) of a new partition.
 const RE_EVALUATE: [Step; 3] = [Step::Partition, Step::Prepare(6), Step::ResolveGeometries];
 
-/// Probe the solve that is the step `solve - 1` of a scenario on the two libraries with `steps`. Make sure that the
-/// last lists of each probe agree with the lists after the public call. Return the first points where the libraries
-/// are different.
+/// The first steps of the first solve of a new partition, through `prepare_for_resolve`.
+const PRE_RESOLVE: [Step; 3] = [Step::Partition, Step::Prepare(6), Step::PrepareForResolve];
+
+/// Probe the solve that is the step `solve - 1` of a scenario on the two libraries with `steps`. If the last step is
+/// `resolve_geometries`, make sure that the last lists of each probe agree with the lists after the public call.
+/// Return the first points where the libraries are different.
 fn probe(oracle: &Oracle, functions: &PartitionSteps, file: &str, solve: usize, steps: &[Step]) -> FirstDifferent {
     let full = cut(&scenario(file), solve);
     let before = cut(&full, solve - 1);
     let original = original_steps(oracle, functions, &before, steps);
     let port = port_steps(&before, steps);
     let first = first_different(file, &original, &port);
+    if steps.last() != Some(&Step::ResolveGeometries) {
+        return first;
+    }
     let original_full = original_end(oracle, &full);
     let port_full = port_end(&full);
     eprintln!("{file} after the public call:");
@@ -269,14 +279,26 @@ fn probe(oracle: &Oracle, functions: &PartitionSteps, file: &str, solve: usize, 
 /// The probes: the scenario file, the number of steps through the probed solve, the steps of the probe, and the
 /// measured first points where the libraries are different: for the lists, and for the bond lists.
 ///
-/// The bond difference of `r5b_point_defined`: after the resolve, the original has one more bond at the head of the
-/// fixed point 1 and of the fixed line 2. Its d node has no scenario id (0). Interpretation: the between-fixed
-/// constraint of the point on the line, which the resolve stage makes (the tests of `tests/between_fixed.rs`).
+/// The difference of `r5b_point_defined` in `prepare_for_resolve` (0x64eaf0):
+///
+/// - The original makes one more bond at the tail of the fixed point 1 and of the fixed line 2, in the passive state.
+///   Its d node has no scenario id (0). Interpretation: the between-fixed constraint of the point on the line (the
+///   tests of `tests/between_fixed.rs`).
+/// - The unknown list of the original becomes [3, 1, 2]. The port keeps [1, 2, 3].
+///
+/// After `resolve_geometries`, the resolved lists agree ([2, 1, 3]), and only the extra bond stays. The pre-resolve
+/// stage of the port does not make that d node (task L.3 part b).
 const CASES: &[Case] = &[
     ("r5b_line_angle", 4, &EVALUATE, [None, None]),
     ("r5b_point_on_line", 5, &EVALUATE, [None, None]),
     ("k3b_fixed_order", 10, &EVALUATE, [None, None]),
     ("r5b_point_defined", 4, &RE_EVALUATE, [None, Some("ResolveGeometries")]),
+    (
+        "r5b_point_defined",
+        4,
+        &PRE_RESOLVE,
+        [Some("PrepareForResolve"), Some("PrepareForResolve")],
+    ),
 ];
 
 /// One probe of [`CASES`]: the file, the number of steps, the probe steps, and the first points for the lists and
