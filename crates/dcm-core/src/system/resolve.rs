@@ -191,7 +191,7 @@ impl<F: Application> System<F> {
     }
 
     /// The internal status of a node in the slot of the apply-transforms state: `DCM2_s_node::status` (0x9d6f90).
-    fn g_status(&self, g: Id<GNode>) -> i32 {
+    pub(super) fn g_status(&self, g: Id<GNode>) -> i32 {
         self.g_nodes[g].s_status[status_slot(self.globals.apply_state.0)]
     }
 

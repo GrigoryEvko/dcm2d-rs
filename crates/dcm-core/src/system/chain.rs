@@ -676,6 +676,7 @@ mod tests {
         let dims = [distance(10, 1, 2), distance(11, 2, 3), distance(12, 3, 4)];
         let mut m = Model::new(&geometry, &dims, &[1]);
         let p = m.partition();
+        let (_, walk_g, walk_d) = m.find().expect("a walk");
         let made = m.s.chain_finder_find(p);
         assert_eq!(made.len(), 1);
         let chain = made[0];
@@ -686,10 +687,7 @@ mod tests {
         let data = m.s.g_nodes[chain].chain.clone().expect("chain data");
         let members: Vec<usize> = data.members.iter().map(|&n| m.g_name(n)).collect();
         let d_nodes: Vec<usize> = data.d_nodes.iter().map(|&n| m.d_name(n)).collect();
-        let found = (members.clone(), d_nodes);
-        let forward = (vec![1, 2, 3, 4], vec![10, 11, 12]);
-        let backward = (vec![4, 3, 2, 1], vec![12, 11, 10]);
-        assert!(found == forward || found == backward, "{found:?}");
+        assert_eq!((&members, &d_nodes), (&walk_g, &walk_d), "the members are the walk");
         assert_eq!(data.end_roots, [-1, -1]);
         for (i, &id) in members.iter().enumerate() {
             let node = &m.s.g_nodes[m.g[&id]];
@@ -744,12 +742,84 @@ mod tests {
         let d = m.s.make_chain_d_node(p, chain);
         assert_eq!(m.s.chain_data(chain).d_node, Some(d));
         let node = &m.s.d_nodes[d];
-        assert_eq!(node.kind, ConstraintKind::DISTANCE);
+        assert_eq!((node.kind, node.rows), (ConstraintKind::DISTANCE, 1));
         assert_eq!(node.data.value(), d3u::geom::Vec2::new(4.5, 1.5).length());
         let ends: Vec<Id<GNode>> = node.bonds.iter().map(|&h| m.s.bonds[h].g_node).collect();
         assert_eq!(ends, [members[0], members[3]]);
         let list = m.s.partitions[p].system_dimensions;
         assert_eq!(m.s.d_lists[list].head(), Some(d));
+    }
+
+    /// The chain F1-P1-P2-F2 with two fixed ends, and a free point Q with a distance to F1 if `leaf` is set.
+    fn two_fixed_ends(leaf: bool) -> (Model, Id<GNode>) {
+        let mut geometry = vec![
+            point(1, 0.0, 0.0),
+            point(2, 1.5, 0.2),
+            point(3, 3.2, 0.5),
+            point(4, 4.5, 1.5),
+        ];
+        let mut dims = vec![distance(10, 1, 2), distance(11, 2, 3), distance(12, 3, 4)];
+        if leaf {
+            geometry.push(point(5, -1.0, 1.0));
+            dims.push(distance(13, 1, 5));
+        }
+        let mut m = Model::new(&geometry, &dims, &[1, 4]);
+        let p = m.partition();
+        let made = m.s.chain_finder_find(p);
+        assert_eq!(made.len(), 1);
+        (m, made[0])
+    }
+
+    /// With two fixed ends, no end is a free end: the chain is resolvable at the level 2. A second chain of the same
+    /// members with a larger depth and no status 11 makes the first chain not resolvable (`unresolved_chain`).
+    #[test]
+    fn a_chain_with_two_fixed_ends_is_at_the_level_2() {
+        let (mut m, chain) = two_fixed_ends(false);
+        let p = m.partition();
+        let members = m.s.chain_data(chain).members.clone();
+        assert!(!m.s.chain_has_resolvable(members[0], members[1]));
+        assert!(!m.s.unresolved_chain(members[0], chain));
+        assert_eq!(m.s.chain_resolvable(chain), 4);
+        assert_eq!(m.s.mark_resolved(p, chain, true, true), 2);
+        let data = m.s.chain_data(chain).clone();
+        let other = m.s.make_chain_node(p, &data.d_nodes, &data.members);
+        m.s.g_nodes[other].depth = 5;
+        assert!(m.s.unresolved_chain(members[0], chain));
+        assert_eq!(m.s.chain_resolvable(chain), 0);
+        assert_eq!(m.s.mark_resolved(p, chain, true, true), 0);
+    }
+
+    /// The free point Q with one distance to the end F1 is resolvable, thus the chain is not resolvable
+    /// (`has_resolvable`).
+    #[test]
+    fn a_resolvable_partner_of_an_end_blocks_the_chain() {
+        let (mut m, chain) = two_fixed_ends(true);
+        let members = m.s.chain_data(chain).members.clone();
+        let f1 = m.g[&1];
+        let neighbour = if members[0] == f1 { members[1] } else { members[2] };
+        assert!(m.s.chain_has_resolvable(f1, neighbour));
+        assert_eq!(m.s.chain_resolvable(chain), 0);
+    }
+
+    /// `find` sends the closed walk of the square of `k6_square` to `split_closed_chain`, which comes with task K.6b.
+    #[test]
+    #[should_panic(expected = "split_closed_chain (0x64db00) of a closed walk of 5 g nodes")]
+    fn find_sends_the_square_to_split_closed_chain() {
+        let square = [
+            point(1, 0.0, 0.0),
+            point(2, 2.0, 0.1),
+            point(3, 2.2, 2.1),
+            point(4, 0.1, 1.9),
+        ];
+        let dims = [
+            distance(10, 1, 2),
+            distance(11, 2, 3),
+            distance(12, 3, 4),
+            distance(13, 4, 1),
+        ];
+        let mut m = Model::new(&square, &dims, &[1]);
+        let p = m.partition();
+        m.s.chain_finder_find(p);
     }
 
     /// The resolve of the chain stops at the variable g node (task K.6b).

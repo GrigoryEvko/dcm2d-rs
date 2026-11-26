@@ -112,7 +112,7 @@ impl<F: Application> System<F> {
     /// `has_resolvable(end, neighbour)` (0x2d65e0): `true` if an active bond of `end` (`store_all_active`, from the
     /// top of the stack) goes to a node other than `neighbour` that is resolvable (slot 165 gives 4). O(b)
     /// resolvable tests.
-    fn chain_has_resolvable(&mut self, end: Id<GNode>, neighbour: Id<GNode>) -> bool {
+    pub(super) fn chain_has_resolvable(&mut self, end: Id<GNode>, neighbour: Id<GNode>) -> bool {
         let mut bonds = Vec::new();
         self.store_active_bonds(end, None, &mut bonds);
         while let Some(h) = bonds.pop() {
@@ -127,10 +127,10 @@ impl<F: Application> System<F> {
     /// `unresolved_chain(end, chain)` (0x2d6720): `true` if a different chain of `end`, or of a point at the other
     /// end of an active DISTANCE bond with no variable (d +128), is not resolved and has a depth more than the depth
     /// of `chain`. O(b·c) in the bonds and the chains.
-    fn unresolved_chain(&self, end: Id<GNode>, chain: Id<GNode>) -> bool {
+    pub(super) fn unresolved_chain(&self, end: Id<GNode>, chain: Id<GNode>) -> bool {
         let depth = self.g_nodes[chain].depth;
-        let deeper =
-            |s: &Self, c: Id<GNode>| c != chain && s.g_nodes[c].status != RESOLVED && depth < s.g_nodes[c].depth;
+        // `DCM2_s_node::status` is the internal status of the state, which `set_status(11)` writes.
+        let deeper = |s: &Self, c: Id<GNode>| c != chain && s.g_status(c) != RESOLVED && depth < s.g_nodes[c].depth;
         if self.g_nodes[end].chains.iter().any(|&c| deeper(self, c)) {
             return true;
         }
