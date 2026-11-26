@@ -943,6 +943,35 @@ mod tests {
         assert_eq!(classes, [[2, 0, 0, 1], [0, 1, 0, 0], [3, 0, 0, 2]]);
     }
 
+    /// The classes of the circles of `r5_circle_radius_tangent` that the original gives (measured): C0 [0, 1, 1, 0]
+    /// and C [0, 2, 2, 0]. The model of the test has no RADIUS, which does not change the classes.
+    #[test]
+    fn two_tangent_circles_have_the_classes_of_the_original() {
+        let geometry = [(1, Shape::Circle([0.0, 0.0], 2.0)), (2, Shape::Circle([3.5, 0.4], 1.2))];
+        let dims = [(10, DType::Tangent, 0.0, 2, 1)];
+        let mut m = Model::new(&geometry, &dims, &[1]);
+        let main = m.s.main;
+        assert!(m.s.prune_overconstrained(main));
+        let classes: Vec<[i32; 4]> = [1, 2].iter().map(|a| m.s.g_nodes[m.ids[a]].classes).collect();
+        assert_eq!(classes, [[0, 1, 1, 0], [0, 2, 2, 0]]);
+    }
+
+    /// A COINCIDENT between two points is an identity: the fixed point F and the point P share the class 1 of F,
+    /// and Q gets the class 2.
+    #[test]
+    fn a_coincident_point_shares_the_class_of_its_partner() {
+        let geometry = [point(1, 0.0, 0.0), point(2, 0.1, 0.2), point(3, 2.0, 1.0)];
+        let dims = [(10, DType::Coincident, 0.0, 1, 2), (11, DType::Distance, 2.0, 1, 3)];
+        let mut m = Model::new(&geometry, &dims, &[1]);
+        let main = m.s.main;
+        let unknown = m.s.partitions[main].unknown;
+        assert_eq!(m.names(unknown)[0], 1);
+        let counts = m.s.prune_equivalent(main, false);
+        let classes: Vec<i32> = [1, 2, 3].iter().map(|a| m.s.g_nodes[m.ids[a]].classes[1]).collect();
+        assert_eq!(classes, [1, 1, 2]);
+        assert_eq!(counts.classes, 2);
+    }
+
     /// The classes of `r5_line_angle_distance` that the original gives (measured at +148 to +163 after the solve):
     /// L0 1, F 2, L 3. The criterion of the original puts F before L0 (measured), thus `order_dcm` gives F, L0, L.
     /// A step between `order_dcm` and `prune_equivalent` reverses the fixed nodes. The port gives F 1, L0 2.

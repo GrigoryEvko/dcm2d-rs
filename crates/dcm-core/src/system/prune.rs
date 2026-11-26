@@ -25,6 +25,8 @@ const CONCENTRIC: i32 = 2;
 const PARALLEL: i32 = 4;
 /// The constraint type PERPENDICULAR.
 const PERPENDICULAR: i32 = 5;
+/// The constraint type EQUAL_RADIUS.
+const EQUAL_RADIUS: i32 = 12;
 /// The geometry types of the concentric buckets of `prune_parallel_profiles`: the bits 0 (point), 2 (circle),
 /// and 12 (fixed-radius circle) of the constant 4101.
 const PROFILE_TYPES: u64 = 4101;
@@ -168,21 +170,26 @@ impl<F: Application> System<F> {
     /// the nodes that an identity or a CONCENTRIC joins to it. The result is `false` if the node has a class
     /// already. O(b) for b bonds, plus the recursion.
     ///
-    /// In the second pass (`a2` false), a node with no class gets the mark a1 + 1 first, then a1. A node with the
-    /// mark continues, and a node with a different class stops. Then the loop over the active bonds from the head,
-    /// without the bond of `from`, for the d nodes with the bit 2 of +296 equal to `a2`: a CONCENTRIC to a node of
-    /// the class a1 or of the mark is redundant. A CONCENTRIC to a different node and an identity recurse.
+    /// In the second pass (`a2` false), a node with no class gets the mark a1 + 1, and
+    /// `concentric_unbreakable_class(partner, mark)` runs for each identity of its active bonds (decompiled lines
+    /// 55 to 83). A node with the mark continues with no flood, and a node with a different class stops. Then the
+    /// node gets a1. A fixed or frozen node (+140 ≤ 1) recurses into the partner of each identity of its bond list
+    /// (lines 84 to 108): a do-while from the head that always takes the head, also a passive head, and stops at
+    /// a passive bond or at the head again. `my_set` is null in the slice.
+    ///
+    /// Then the loop over the active bonds from the head, without the bond of `from`, for the d nodes with the bit
+    /// 2 of +296 equal to `a2`: a CONCENTRIC to a node of the class a1 or of the mark is redundant, and a
+    /// CONCENTRIC to a different node and an identity recurse. A CONCENTRIC between two points is an identity of
+    /// the type 6 (`just_constructed`). The loop of the original counts the visited bonds against the active
+    /// count (+16), which it reads again after each recursion. A recursion of the slice changes no bond, thus the
+    /// loop visits the first active bonds once each.
     ///
     /// The bit 2 of +296 is clear in the slice, thus the first pass (`a2` true) only writes the class.
     ///
-    /// The loop of the original counts the visited bonds against the active count (+16), which it reads again
-    /// after each recursion. A recursion of the slice changes no bond, thus the loop visits the first active bonds
-    /// once each, in the order of the list.
-    ///
     /// # Panics
     ///
-    /// In the second pass, for an identity (`concentric_unbreakable_class` and the recursions of the decompiled
-    /// lines 57 to 108 and 162 to 168) and for a redundant CONCENTRIC (the d node slot 58 with 14): task L.3.
+    /// For a redundant CONCENTRIC: `DCM2_d_node::prune(PRUNED)` (slot 58, 0x4145f0) makes the two bonds passive and
+    /// moves the cursor of the loop (task L.3).
     fn partition_concentrics(&mut self, g: Id<GNode>, a1: i32, a2: bool, from: Option<Id<DNode>>) -> bool {
         let class = self.g_nodes[g].classes[1];
         let mark = a1 + 1;
@@ -191,18 +198,22 @@ impl<F: Application> System<F> {
                 return false;
             }
         } else {
-            if class != 0 && class != mark {
-                return false;
-            }
-            if self
-                .active_bonds(g)
-                .iter()
-                .any(|&h| self.d_nodes[self.bonds[h].d_node].flags & D_IDENTITY != 0)
-            {
-                not_in_slice("the identities of DCM2_g_node::partition_concentrics", 0x48_de50, "L.3");
-            }
-            if class == 0 && a1 != -1 {
+            if class != 0 {
+                if class != mark {
+                    return false;
+                }
+            } else if a1 != -1 {
                 self.g_nodes[g].classes[1] = mark;
+                for h in self.active_bonds(g) {
+                    if self.d_nodes[self.bonds[h].d_node].flags & D_IDENTITY != 0 {
+                        let other = self.other_node(h);
+                        self.concentric_unbreakable_class(other, mark);
+                    }
+                }
+            }
+            self.g_nodes[g].classes[1] = a1;
+            if (0..=1).contains(&self.g_nodes[g].fixed.0) {
+                self.fixed_identities(g, a1);
             }
         }
         self.g_nodes[g].classes[1] = a1;
@@ -211,16 +222,60 @@ impl<F: Application> System<F> {
             if Some(d) == from || a2 != (self.d_nodes[d].flags & D_RIGID_SET != 0) {
                 continue;
             }
+            let other = self.other_node(h);
             if self.d_nodes[d].kind.0 == CONCENTRIC {
-                let other = self.other_node(h);
                 let other_class = self.g_nodes[other].classes[1];
                 if other_class == a1 || other_class == mark {
                     not_in_slice("the redundant CONCENTRIC of partition_concentrics", 0x48_de50, "L.3");
                 }
                 self.partition_concentrics(other, a1, a2, Some(d));
+            } else if self.d_nodes[d].flags & D_IDENTITY != 0 {
+                self.partition_concentrics(other, a1, a2, Some(d));
             }
         }
         true
+    }
+
+    /// The loop of a fixed or frozen node of `partition_concentrics` (decompiled lines 88 to 106): a do-while over
+    /// the bond list from the head. It takes the head, also a passive head, and then each next bond while the bond
+    /// is active and is not the head. It reads the head again after each recursion. The partner of an identity
+    /// gets `partition_concentrics(partner, a1, false, d)`. O(b) for b bonds, plus the recursion.
+    fn fixed_identities(&mut self, g: Id<GNode>, a1: i32) {
+        let list = self.g_nodes[g].bonds;
+        let Some(mut h) = self.bond_lists[list].head() else {
+            return;
+        };
+        loop {
+            let d = self.bonds[h].d_node;
+            if self.d_nodes[d].flags & D_IDENTITY != 0 {
+                let other = self.other_node(h);
+                self.partition_concentrics(other, a1, false, Some(d));
+            }
+            let next = self.bonds[h]
+                .links
+                .next()
+                .expect("a bond of a circular list has a next bond");
+            if self.bonds[next].passive || Some(next) == self.bond_lists[list].head() {
+                return;
+            }
+            h = next;
+        }
+    }
+
+    /// `DCM2_g_node::concentric_unbreakable_class(c)` (0x48d930): a flood of the class c (+152) over the active
+    /// identities. A node of the class c stops. The flood does not skip a bond and writes over a different class.
+    /// O(b) for b bonds of the flood.
+    fn concentric_unbreakable_class(&mut self, g: Id<GNode>, c: i32) {
+        if self.g_nodes[g].classes[1] == c {
+            return;
+        }
+        self.g_nodes[g].classes[1] = c;
+        for h in self.active_bonds(g) {
+            if self.d_nodes[self.bonds[h].d_node].flags & D_IDENTITY != 0 {
+                let other = self.other_node(h);
+                self.concentric_unbreakable_class(other, c);
+            }
+        }
     }
 
     /// `DCM2_g_node::partition_parallels(cls, &perpendicular, first_pass, from)` (0x490130): the parallel class
@@ -340,14 +395,128 @@ impl<F: Application> System<F> {
         1
     }
 
-    /// `DCM2_g_node::partition_equal_radii(a1, a2)` (0x48fe00): the equal radius class (+156) of a circle.
+    /// `DCM2_g_node::partition_equal_radii(a1, a2)` (0x48fe00): the equal radius class (+156) of a circle. The
+    /// result is 1 for a new class or a node with the mark, else 0.
+    ///
+    /// The function runs the internal function (0x48f6e0) with a radius state and a stack of rigid pairs. The
+    /// stack stays empty in the slice, thus the radius state has no effect (decompiled lines 44 to 111).
+    fn partition_equal_radii(&mut self, g: Id<GNode>, a1: i32, a2: bool) -> i32 {
+        i32::from(self.partition_equal_radii_internal(g, a1, a2, None))
+    }
+
+    /// `DCM2_g_node::partition_equal_radii_internal(a1, a2, from, …)` (0x48f6e0). O(n + b) for n nodes and b
+    /// bonds, plus the recursion.
+    ///
+    /// The mark is a1 + 1 for a positive class, else a1 − 1. The first pass (`a2` true) writes the class if it is 0
+    /// and skips each bond, because the bit 2 of +296 is clear in the slice. In the second pass, a node of a
+    /// different class stops, a node with no class gets `equal_radius_unbreakable_class(mark)`, and then the node
+    /// gets a1. A fixed node (+140 = 0, not a frozen node) runs the internal function on each other node of its
+    /// list with the mark, from the next node. Then the loop over the active bonds from the head, without the bond
+    /// of `from`: an identity recurses.
+    ///
+    /// The recursion budget (+2672, 124 for each level) is not ported: the slice stays far below its 3225 levels.
+    /// `internal_freedom(g, 3)` has no side effect.
     ///
     /// # Panics
     ///
-    /// Always at this time: task L.3.
-    fn partition_equal_radii(&mut self, g: Id<GNode>, a1: i32, a2: bool) -> i32 {
-        let _ = (g, a1, a2);
-        not_in_slice("DCM2_g_node::partition_equal_radii", 0x48_fe00, "L.3")
+    /// For an EQUAL_RADIUS bond (decompiled lines 177 and 218 to 300) and for a node of a set type in the list
+    /// (lines 107 to 123): task B.4.
+    fn partition_equal_radii_internal(&mut self, g: Id<GNode>, a1: i32, a2: bool, from: Option<Id<DNode>>) -> bool {
+        let mark = if a1 > 0 { a1 + 1 } else { a1 - 1 };
+        let class = self.g_nodes[g].classes[2];
+        if a2 {
+            if class != 0 {
+                return false;
+            }
+        } else {
+            if class != 0 && class != mark {
+                return false;
+            }
+            if class == 0 {
+                self.equal_radius_unbreakable_class(g, mark);
+            }
+            self.g_nodes[g].classes[2] = a1;
+            if self.g_nodes[g].fixed.0 == 0 {
+                for v in self.other_nodes_of_list(g) {
+                    if self.g_nodes[v].classes[2] == mark {
+                        self.partition_equal_radii_internal(v, a1, false, None);
+                    }
+                }
+            }
+        }
+        self.g_nodes[g].classes[2] = a1;
+        for h in self.active_bonds(g) {
+            let d = self.bonds[h].d_node;
+            if Some(d) == from || (self.d_nodes[d].flags & D_RIGID_SET != 0) != a2 {
+                continue;
+            }
+            assert!(
+                self.d_nodes[d].kind.0 != EQUAL_RADIUS,
+                "the EQUAL_RADIUS bonds of partition_equal_radii (0x48f6e0) come with task B.4"
+            );
+            if self.d_nodes[d].flags & D_IDENTITY != 0 {
+                let other = self.other_node(h);
+                self.partition_equal_radii_internal(other, a1, a2, Some(d));
+            }
+        }
+        true
+    }
+
+    /// `DCM2_g_node::equal_radius_unbreakable_class(c)` (0x48e120): a flood of the class c (+156). A fixed node
+    /// gives c to each other fixed circle of its list with no class and an equal radius, also with no constraint
+    /// between them. Then the flood goes over the active identities. O(n + b), plus the recursion.
+    ///
+    /// The radii are `circle_radius(true)` (0x5b8b40), and `DCM2_equal_radii` (0x5c0600) is `L > |r1 − r2|` with
+    /// the linear resolution L. A NaN gives `false`.
+    ///
+    /// # Panics
+    ///
+    /// For a node of a set type in the list (decompiled lines 48 to 88): task B.4.
+    fn equal_radius_unbreakable_class(&mut self, g: Id<GNode>, c: i32) {
+        if self.g_nodes[g].classes[2] == c {
+            return;
+        }
+        self.g_nodes[g].classes[2] = c;
+        if self.g_nodes[g].fixed.0 == 0 {
+            let linear = self.globals.resolutions.linear;
+            let radius = self.circle_radius(g, true);
+            for v in self.other_nodes_of_list(g) {
+                let node = &self.g_nodes[v];
+                let circle = matches!(node.geometry.kind.0, 2 | 12);
+                if node.classes[2] == 0
+                    && node.fixed.0 == 0
+                    && circle
+                    && linear > (radius - self.circle_radius(v, true)).abs()
+                {
+                    self.equal_radius_unbreakable_class(v, c);
+                }
+            }
+        }
+        for h in self.active_bonds(g) {
+            if self.d_nodes[self.bonds[h].d_node].flags & D_IDENTITY != 0 {
+                let other = self.other_node(h);
+                self.equal_radius_unbreakable_class(other, c);
+            }
+        }
+    }
+
+    /// The other nodes of the list of a node, from its next node round to its previous node. O(n).
+    ///
+    /// # Panics
+    ///
+    /// For a node of a set type (0x4000380 of the type bit): the sets come with task B.4.
+    fn other_nodes_of_list(&self, g: Id<GNode>) -> Vec<Id<GNode>> {
+        let mut nodes = Vec::new();
+        let mut v = self.g_nodes[g].links.next().expect("a node of a list has a next node");
+        while v != g {
+            assert!(
+                self.g_nodes[v].geometry.type_bit & 0x400_0380 == 0,
+                "the sets of the equal radius classes come with task B.4"
+            );
+            nodes.push(v);
+            v = self.g_nodes[v].links.next().expect("a node of a list has a next node");
+        }
+        nodes
     }
 
     /// The class buckets of `prune_overconstrained` (decompiled lines 1728 to 1785). O(n + c) for n nodes and c
