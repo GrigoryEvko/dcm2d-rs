@@ -309,7 +309,10 @@ fn probe(oracle: &Oracle, functions: &PartitionSteps, file: &str, solve: usize, 
 ///
 /// In `k3b_shared_fixed_line`, `partition()` of the two libraries makes a part child (id 0) of the fixed line 1 for
 /// the group of the point 3. The lists and the bonds agree through `resolve_geometries`: P1 [0, 3] with the bond of
-/// the distance 11 on the child, and P2 [1, 2] with the bond of the distance 10 on the line.
+/// the distance 11 on the child, and P2 [1, 2] with the bond of the distance 10 on the line. In `k3c_join_shared_line`,
+/// the distance 12 merges the two partitions, and `undo_splits` of the merge gives the bond of the child back to the
+/// line: the lists agree at the start of the second solve and after each step. A probe of the second solve of
+/// `k3c_erase_shared_group` stops the test process with a segmentation fault in the original. The cause is not known.
 ///
 /// In `o4_angle_lines`, the lists agree ([2, 3, 4, 1]), and the two libraries make the passive coincident between
 /// the fixed line 1 and the fixed point 4. `passify_unusable_dimensions` (0x6305b0) of `pre_process_bf_bonds`
@@ -348,6 +351,7 @@ const CASES: &[Case] = &[
     ("k3b_point_at_fixed_centre", 4, &RE_EVALUATE, [None, None]),
     ("k3b_tangent_circles", 4, &PRE_RESOLVE, [None, None]),
     ("k3b_shared_fixed_line", 3, &RE_EVALUATE, [None, None]),
+    ("k3c_join_shared_line", 9, &RE_EVALUATE, [None, None]),
     ("o4_angle_lines", 4, &PRE_RESOLVE, [None, None]),
     ("o4_angle_lines", 4, &PRE_PROCESS, [None, None]),
     ("n3_angle_lines_numerical", 4, &PRE_RESOLVE, [None, None]),

@@ -26,7 +26,8 @@
 /// The geometry of the part child is a plain `DCM2_geometry` with no cache, thus each value read in the solve of its
 /// partition calls `line_point` or `line_direction` (`line_base_point` 0x5b71c0, `line_direction` 0x5b99e0). The port
 /// reads a copy of the value of the parent, and it sends no callback. `r5b_comsol_statuses_mode` has the same
-/// difference: the point 3 on the fixed line 1 and the angle of the line 2 to the line 1 are two groups.
+/// difference: the point 3 on the fixed line 1 and the angle of the line 2 to the line 1 are two groups. The two
+/// scenarios `k3c_*` have the model of `k3b_shared_fixed_line`, thus the same first solve.
 pub const KNOWN_DIFFERENCES: &[(&str, usize, &str)] = &[
     ("o4_rectangle", 101, "G.7"),
     ("o4_rectangle_with_queries", 119, "G.7"),
@@ -34,6 +35,10 @@ pub const KNOWN_DIFFERENCES: &[(&str, usize, &str)] = &[
     ("k3b_shared_fixed_line_with_queries", 42, "K.3"),
     ("r5b_comsol_statuses_mode", 58, "K.3"),
     ("r5b_comsol_statuses_mode_with_queries", 64, "K.3"),
+    ("k3c_erase_shared_group", 34, "K.3"),
+    ("k3c_erase_shared_group_with_queries", 42, "K.3"),
+    ("k3c_join_shared_line", 34, "K.3"),
+    ("k3c_join_shared_line_with_queries", 42, "K.3"),
 ];
 
 /// The number of registration entries in a log of the C library: the call `DCM_register_frustum_functions` and its
