@@ -781,8 +781,9 @@ impl<F: Application> System<F> {
         let mut states = ends.map(|g| self.solvability_global_state(g, graph)).to_vec();
         let [third, fourth] = self.d_nodes[d].extra;
         if !states.contains(&3) {
-            // The computer (0x540420) holds the node of slot 172 (`third_node`, the hx node +304) first. The result
-            // does not depend on the sequence of the nodes.
+            // The computer (0x540420) holds the node of slot 172 first: the base `third_node` (0x61f1f0) reads the hx
+            // node +304, and the MIDPOINT override (0x6f05f0) reads +320. The two give the node of `extra[0]`. The
+            // result does not depend on the sequence of the nodes.
             assert!(
                 fourth.is_none(),
                 "the fourth node (+360) of the computer of constraint_solvability_state (0x540420) comes with task B.4"

@@ -15,6 +15,37 @@
 //! 0x1000000, the frustum byte +32 = 1 (an application geometry), and the creation number 8 (the next number after the
 //! seven points). The transform has the offsets 0, the identity scale, (c, s) = (1, 0), and the translation
 //! (0.5, 1.5) of the start matrix. The code +448 is 0. The node fields +528 thru +552 are 0.
+//!
+//! # The path of the solve (measured with `gdb` in `p4_relative_transform`)
+//!
+//! The port does the steps 1 and 2 and stops at slot 89 of the first d node. The trace had breakpoints on the
+//! functions of the three classes, of the star, and of the relative transform passes. Each step gives the function and
+//! its caller.
+//!
+//! 1. `prune_identity` (0x632cd0, from `partition` 0x6ac7b6), slot 194 of the node (0x94b980, from the list
+//!    initialise 0x7258f6), then for each d node slot 52 (0x94bde0) and slot 89 (0x94c230), from
+//!    `DCM2_d_node::initialise` (0x414802).
+//! 2. The pre-resolve: `DCM2_pre_resolve_general` (0x861a20) with `prune_identity`, `prune_equivalent` (0x62eb20),
+//!    two `DCM2_do_pre_resolve(g)` (0x8615e0, from 0x862fbe and 0x861756), and three `DCM2_do_pre_resolve(d)`
+//!    (0x861690, from 0x86175e thru 0x86176e, in `DCM2_star_d_node::pre_resolve_and_passify` 0x861720).
+//! 3. `prune_overconstrained` (0x644410): `DCM2_imply_constraints_from_fixed_rt_nodes` (0x94f4b0),
+//!    `prune_identity`, `prune_equivalent`, `DCM2_rt_diamond_searcher::find_diamonds` (0x951510, first solve only),
+//!    `DCM2_mark_unresolvable_relative_transforms` (0x6b3180), `DCM2_rt_spider` (0xa1c360), and
+//!    `DCM2_prune_constraints_from_fixed_rt_nodes` (0x9503f0).
+//! 4. Slot 178 of the node (`mark_resolved`, 0x94ba00, from `resolve_level` 0x637bdb) makes a
+//!    `DCM2_instance_set_split_data` (0x664220). Slot 174 (`resolve`, 0x94bef0) from `resolve_more` (0x64a4a4), then
+//!    `set_transients` (0x94cfc0), then slot 174 again from `split_off_two_point` (0x664630).
+//! 5. Two times: slot 213 (0x94ba80) from 0x72ad46, slot 38 of the geometry (`apply_transform`, 0x94a8d0), slot 185
+//!    (`compute`, 0x94b8c0, from `compute_node` 0x64ae25), slot 214 (0x94bac0), and slot 38 again.
+//! 6. Slot 42 of the d nodes (0x94bd80) five or seven times, and slot 181 of the geometry (`satisfied`, 0x94ad00) two
+//!    or three times.
+//! 7. After the solve, `pre_resolve` and the prune run again with no other function of these classes.
+//! 8. `DCM_erase_d` and `DCM_erase_g`: slot 37 of each d node (0x94bb70), slot 37 of the node (0x94b970), the erase of
+//!    each star (0x94b950), and slot 21 of the erased d node (0x94bb40). `DCM_constraint_balance` runs the pre-resolve
+//!    and the prune five times.
+//!
+//! No call of `construct_and_store` (0x53f0c0), of `relative_transform_equation` (0x3fcbb0), of the constructors of
+//! `DCM2_equal_relative_transform_star` (0x94d110, 0x94d180), or of slot 165 (`resolvable`, 0x94b990) occurred.
 
 use dcm_frustum::app::Application;
 use dcm_types::AppPtr;
@@ -444,6 +475,18 @@ impl<F: Application> System<F> {
     /// `set_status(REDUNDANT, 0)`. A circle g1 also gets an internal EQUAL_RADIUS (12) constraint to g2 in +328, and
     /// an ellipse gets EQUAL_MAJOR_RADIUS and EQUAL_MINOR_RADIUS in +328 and +336.
     ///
+    /// The two classes of the star (relocations of `.data.rel.ro`):
+    ///
+    /// - `DCM2_equal_relative_transform_star` (0xe13f70) differs from `DCM2_rigid_star_node` (0xe0ee28) in the slots
+    ///   21 `erase` (0x94b950), 151 `an_equal_relative_transform_star` (0x94d440), 153
+    ///   `equal_relative_transform_star` (0x94b8f0), 362 (0x598010), 363 (0x94d460), 368 `originating` (0x94d450),
+    ///   369 `ext` (0x71eab0), and 374 `component_satisfied` (0x94bc10).
+    /// - `DCM2_ert_d_node` (0xe14b38) differs from `DCM2_rigid_star_d_node` (0xe1b6d8) in the slots 130
+    ///   `application_partner` (0x94bd40), 132 `allocate_foa_data` (0x53e710), 151 (0x94d480), 156 `effective_value`
+    ///   (0x94b900), 216 `ert_d_node` (0x94d470), 289 and 295 `pin_hub` (0x94b920), 294 `pin_multiplier` (0x94be60),
+    ///   298 and 302 `original_dimension_data` (0x94bce0), and 332 `g_comp_satisfied` (0x94c0a0). Thus slot 51 is
+    ///   `DCM2_rigid_star_d_node::initialise` (0x9ccbf0), as for the 2D pattern.
+    ///
     /// # Panics
     ///
     /// Always: the star of an EQUAL_RELATIVE_TRANSFORM d node comes with task B.4.
@@ -632,6 +675,14 @@ mod tests {
             "the count comes before the prepare"
         );
         std::panic::resume_unwind(result.expect_err("the prepare stops"));
+    }
+
+    #[test]
+    #[should_panic(expected = "DCM2_imply_constraints_from_fixed_rt_nodes (0x94f4b0)")]
+    fn a_solve_with_a_relative_transform_and_no_d_node_stops_at_the_relative_transform_passes() {
+        let (mut s, _) = system();
+        let _ = s.add_relative_transform(AppPtr::from_addr(10)).expect("a node");
+        s.re_evaluate(true, dcm_types::enums::SolvingMode::StandardSolve);
     }
 
     #[test]
