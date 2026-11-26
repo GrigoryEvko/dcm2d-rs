@@ -561,22 +561,26 @@ impl<F: Application> System<F> {
         s.size = Some(size);
     }
 
-    /// `DCM2_subdiagram::process_members(null)` (0xaa7a30) for the slice. The result is the byte +357.
+    /// `DCM2_subdiagram::process_members(null)` (0xaa7a30) for the slice. The result is the byte +357. O(n + m) in
+    /// the records.
     ///
-    /// The function sets +357. With the constructor flag (+176), a v node with slot 7 and a renormalised node (slot
-    /// 82) clears it. A member of type 24 (a loop hub of a pattern) can set +365. An equal-size member (slot 267) that
-    /// is not fully in the subdiagram leaves the g records and clears +357. The renormalised d nodes get a second walk.
-    /// The slice has none of these nodes, thus the function only sets +357. O(n).
+    /// 1. The function sets +357. With the constructor flag (+176), the loop of the v records stops at the first
+    ///    record with slot 7 (`an_r_node`, 0xb85550) true and slot 82 of its r node (slot 67, `actual_r_node`) true.
+    ///    That record clears +357. Slot 7 of a d node is false: `actual_r_node` of a d node (0xb85430) is null. Slot
+    ///    82 of a plain `DCM2_r_node` (0x93dd40) gives 0, and each r node of the port is a plain r node. Thus no
+    ///    record clears +357 (measured in `o4_tangent_circles`: the v records 10, 15, and 11 give +357 = 1).
+    /// 2. A member of type 24 (a loop hub of a pattern) can set +365. An equal-size member (slot 267, the base
+    ///    `equal_size` 0x277500 gives 0) that is not fully in the subdiagram leaves the g records and clears +357.
+    /// 3. The renormalised d nodes (+96) get a second walk, which clears +357.
+    /// 4. Without the constructor flag, +357 becomes 1 again.
+    ///
+    /// The slice has none of the nodes of the steps 2 and 3, thus the result is `true`.
     ///
     /// # Panics
     ///
-    /// For the constructor flag, for a member of type 24, and for renormalised d nodes (task N.3).
+    /// For a member of type 24 and for renormalised d nodes (task N.3).
     #[must_use]
     pub fn process_members(&self, s: &Subdiagram) -> bool {
-        assert!(
-            !s.single,
-            "process_members (0xaa7a30) of a single subdiagram comes with task N.3"
-        );
         assert!(
             s.g.iter().all(|r| self.geometry(r.node).kind.0 != 24),
             "process_members (0xaa7a30) with a loop hub of a pattern comes with task N.3"
@@ -807,6 +811,16 @@ pub(crate) mod tests {
         let [d10, d12, d13, d15] = [d[0], d[1], d[2], d[3]].map(VNode::D);
         assert_eq!(v, [d12, VNode::R(r14), d13, d10, d15, VNode::R(r11)]);
         assert_eq!(fixed, [l1, p4]);
+    }
+
+    /// With the constructor flag, a plain r node record does not clear +357.
+    #[test]
+    fn process_members_of_a_single_subdiagram_with_an_r_record_sets_357() {
+        let (s, [_, c2, ..], _, _) = tangent_circles();
+        let mut sub = Subdiagram::new(c2, true);
+        s.collect_members(&mut sub);
+        assert!(sub.v.iter().any(|r| matches!(r.node, VNode::R(_))));
+        assert!(s.process_members(&sub));
     }
 
     /// A passive radius bond is after the active count, and `g_hit` does not push its r node.
