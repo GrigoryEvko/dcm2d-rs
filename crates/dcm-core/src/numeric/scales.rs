@@ -34,7 +34,8 @@ pub struct SubdiagramSize {
     pub size_origin: f64,
     /// The double +264: S0, or the largest side of the box if that side is more than the linear resolution.
     /// In `n3_angle_lines_numerical`, the fixed point 4 (0, 0) and the point 3 (1, 1) make the box. Thus the side is
-    /// 1.0, as the original gives. The tail writes 0 at +256, and a later step writes 3.0 there (not found).
+    /// 1.0, as the original gives. The tail writes 0 at +256. `process_for_compute` (0xac8e20) also writes +256. A run
+    /// under `gdb` gives 0.0 at +256 at the start of `solve_constraints` (0x765850) in the two numeric scenarios.
     pub box_side: f64,
     /// The centre of the box before the origin goes into it (+288): `D3U_box2::centre` (0xb5a740) gives
     /// ((xmax + xmin)·0.5, (ymax + ymin)·0.5). It stays (0, 0) with no box.

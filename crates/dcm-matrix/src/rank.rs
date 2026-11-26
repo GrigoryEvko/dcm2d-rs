@@ -1,0 +1,256 @@
+//! The numeric rank of a matrix: `DCM2_matrix_rank` (`lin_sys.cpp`, 0x6812f0).
+//!
+//! The function calculates the singular values with [`form_nr_svd`], sorts a copy of them from the largest to the
+//! smallest with [`sort_descending`], and finds the smallest value that it keeps. Two ratio limits find a gap in the
+//! values. The estimate is the ratio of the smallest kept value to the largest value.
+//!
+//! The port has the call of `DCM2_subdiagram::matrix_rank` (0x765090): no row dependence, no output matrices, and
+//! the argument 0 for the shift flag of the cutoff.
+
+use crate::Matrix;
+use crate::general::Lapack;
+use crate::ops::jbe;
+use crate::svd::{form_nr_svd, sort_descending};
+
+/// The strategy 0 of `DCM2_matrix_rank_strategy`: the gap limit is `500 · max |a_ij|`.
+pub const STRATEGY_SCALED: i32 = 0;
+
+/// The strategy 1 of `DCM2_matrix_rank_strategy`: the fixed gap limits 1e10 and 1e5.
+pub const STRATEGY_FIXED: i32 = 1;
+
+/// The result of [`matrix_rank`].
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct MatrixRank {
+    /// The rank: the index of the smallest kept singular value plus 1, or 0 if the function fails
+    pub rank: i32,
+    /// The count that the function writes through its sixth argument: `i − c` for the last step at the index i, thus
+    /// 0 or less
+    pub count: i32,
+    /// The estimate that the function writes through its fifth argument: the smallest kept value divided by the
+    /// largest value, or 0.0 if the function fails
+    pub estimate: f64,
+    /// The cutoff `0.99 · σ_c` for the row dependence (the local double after the scan), or 0.0 if the function
+    /// fails
+    pub cutoff: f64,
+}
+
+impl MatrixRank {
+    /// The result of a failure: the function writes 0 through the two pointers and returns 0.
+    const FAILED: Self = Self {
+        rank: 0,
+        count: 0,
+        estimate: 0.0,
+        cutoff: 0.0,
+    };
+}
+
+/// Return the rank of `a`: `DCM2_matrix_rank(globals, g2, a, null, &estimate, &count, singular, false, strategy,
+/// null, null)` (0x6812f0). O(rows cols² + cols³) for the decomposition.
+///
+/// `angular` is the angular resolution (byte 96 of `DCM2_manager_globals`), and `zero` is 10ε (byte 104). With
+/// `n = max(rows, cols)`:
+///
+/// 1. The function fails if `zero` is more than `max |a_ij|` (`comisd` and `jbe`).
+/// 2. [`form_nr_svd`] writes the singular values into a vector of n zeros. A failure of the decomposition gives a
+///    failure.
+/// 3. [`sort_descending`] sorts a copy of the n values. The function fails if `angular` is more than the first
+///    value (`comisd` and `jbe` at 0x68163f).
+/// 4. The limits: the strategy 0 gives the gap limit `500 · max |a_ij|` and the step limit 5. With `singular`, the
+///    gap limit gets the factor 100 and the step limit is 500. Without it and with 4 columns or fewer, the gap
+///    limit gets the factor 10 and the step limit is 50. The strategy 1 gives 1e10 and 1e5. Each other strategy
+///    gives 0.0 and 0.0.
+/// 5. The scan: the index c starts at `cols − 1`, and the count at 0. The scan goes from the smallest value up,
+///    with `p` the value after the present value `σ_i`, or 0.0 for the last value. If `angular > p`, c becomes i.
+///    Else if `σ_i / p` is more than the gap limit and `p < 1`, c becomes i and the count 0. Else if the ratio is
+///    more than the step limit and `p < 1`, the count becomes `i − c`. The scan stops after the value with
+///    `p > 1`.
+/// 6. The rank is `c + 1`, the estimate `σ_c / σ_0`, and the cutoff `σ_c · 0.99`.
+///
+/// # Panics
+///
+/// For a matrix with no row and no column that passes step 1, which the original reads outside its vector for.
+#[must_use]
+pub fn matrix_rank(
+    a: &Matrix,
+    singular: bool,
+    strategy: i32,
+    angular: f64,
+    zero: f64,
+    lapack: Option<&dyn Lapack>,
+    cutoff: Option<usize>,
+) -> MatrixRank {
+    let cols = a.cols();
+    let n = a.rows().max(cols);
+    let largest = a.max_absolute_value();
+    if !jbe(zero, largest) {
+        return MatrixRank::FAILED;
+    }
+    assert!(
+        n > 0,
+        "DCM2_matrix_rank (0x6812f0) of an empty matrix reads outside its vector"
+    );
+    let mut w = vec![0.0; n];
+    if !form_nr_svd(a, &mut w, None, None, lapack, cutoff).solved {
+        return MatrixRank::FAILED;
+    }
+    let mut sorted = w;
+    sort_descending(&mut sorted);
+    let first = sorted[0];
+    if !jbe(angular, first) {
+        return MatrixRank::FAILED;
+    }
+    let (gap, step) = limits(strategy, largest, singular, cols);
+    let mut index = i64::try_from(cols).unwrap_or(i64::MAX) - 1;
+    let mut count = 0_i64;
+    let mut value = 0.0;
+    for i in (0..n).rev() {
+        let previous = value;
+        value = sorted[i];
+        let at = i64::try_from(i).unwrap_or(i64::MAX);
+        if !jbe(angular, previous) {
+            index = at;
+        } else {
+            // `divsd` and `comisd` with `jbe` (0x68171c): the gap test, then `ja` on `1.0 > p`.
+            let ratio = value / previous;
+            if !jbe(ratio, gap) && 1.0 > previous {
+                index = at;
+                count = 0;
+            } else if !jbe(ratio, step) && 1.0 > previous {
+                count = at - index;
+            }
+        }
+        // `comisd p, 1.0` with `ja` (0x681740).
+        if previous > 1.0 {
+            break;
+        }
+    }
+    let kept = sorted[usize::try_from(index).expect("the kept index is in the vector")];
+    MatrixRank {
+        rank: i32::try_from(index + 1).unwrap_or(i32::MAX),
+        count: i32::try_from(count).unwrap_or(i32::MAX),
+        estimate: kept / first,
+        cutoff: kept * 0.99,
+    }
+}
+
+/// The gap limit and the step limit of [`matrix_rank`] (0x6816a0 thru 0x6817f6). `largest` is `max |a_ij|`.
+fn limits(strategy: i32, largest: f64, singular: bool, cols: usize) -> (f64, f64) {
+    match strategy {
+        STRATEGY_SCALED => {
+            let gap = 500.0 * largest;
+            if singular {
+                (gap * 100.0, 500.0)
+            } else if cols <= 4 {
+                (gap * 10.0, 50.0)
+            } else {
+                (gap, 5.0)
+            }
+        }
+        STRATEGY_FIXED => (1.0e10, 1.0e5),
+        _ => (0.0, 0.0),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const ANGULAR: f64 = 1.0e-11;
+    const ZERO: f64 = 10.0 * f64::EPSILON;
+
+    fn diagonal(values: &[f64]) -> Matrix {
+        let n = values.len();
+        let mut data = vec![0.0; n * n];
+        for (i, v) in values.iter().enumerate() {
+            data[i * n + i] = *v;
+        }
+        Matrix::from_column_major(n, n, data)
+    }
+
+    /// A regular diagonal matrix keeps each value. The estimate is the smallest value over the largest value.
+    #[test]
+    fn a_regular_matrix_has_the_full_rank() {
+        let r = matrix_rank(
+            &diagonal(&[2.0, 0.5, 4.0]),
+            false,
+            STRATEGY_FIXED,
+            ANGULAR,
+            ZERO,
+            None,
+            None,
+        );
+        assert_eq!((r.rank, r.count), (3, 0));
+        assert_eq!(r.estimate, 0.5 / 4.0);
+        assert_eq!(r.cutoff, 0.5 * 0.99);
+    }
+
+    /// A value below the angular resolution is not kept.
+    #[test]
+    fn a_value_below_the_angular_resolution_is_cut() {
+        let r = matrix_rank(
+            &diagonal(&[2.0, 1.0e-13, 4.0]),
+            false,
+            STRATEGY_FIXED,
+            ANGULAR,
+            ZERO,
+            None,
+            None,
+        );
+        assert_eq!((r.rank, r.count), (2, 0));
+        assert_eq!(r.estimate, 2.0 / 4.0);
+    }
+
+    /// A large gap below 1 cuts the values below it. A smaller step only gives the count `i − c`, which is 0 or
+    /// less.
+    #[test]
+    fn a_gap_cuts_and_a_step_counts() {
+        let gap = matrix_rank(
+            &diagonal(&[0.5, 1.0e-11 * 2.0, 4.0]),
+            false,
+            STRATEGY_SCALED,
+            ANGULAR,
+            ZERO,
+            None,
+            None,
+        );
+        assert_eq!((gap.rank, gap.count), (2, 0));
+        let step = matrix_rank(
+            &diagonal(&[0.5, 0.005, 4.0]),
+            false,
+            STRATEGY_SCALED,
+            ANGULAR,
+            ZERO,
+            None,
+            None,
+        );
+        assert_eq!((step.rank, step.count), (3, -1));
+        assert_eq!(limits(7, 1.0, false, 3), (0.0, 0.0));
+        assert_eq!(limits(STRATEGY_SCALED, 2.0, true, 9), (100_000.0, 500.0));
+        assert_eq!(limits(STRATEGY_SCALED, 2.0, false, 9), (1000.0, 5.0));
+    }
+
+    /// A matrix with values below 10ε, or with a largest singular value below the angular resolution, fails.
+    #[test]
+    fn a_small_matrix_fails() {
+        let r = matrix_rank(
+            &diagonal(&[1.0e-16, 0.0]),
+            false,
+            STRATEGY_FIXED,
+            ANGULAR,
+            ZERO,
+            None,
+            None,
+        );
+        assert_eq!(r, MatrixRank::FAILED);
+        let r = matrix_rank(
+            &diagonal(&[1.0e-14, 0.0]),
+            false,
+            STRATEGY_FIXED,
+            ANGULAR,
+            ZERO,
+            None,
+            None,
+        );
+        assert_eq!(r, MatrixRank::FAILED);
+    }
+}

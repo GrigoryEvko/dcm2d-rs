@@ -670,6 +670,7 @@ impl<F: Application> System<F> {
             changed: super::super::changes::NO_CHANGE,
             unusable: false,
             stored_status: [16; 2],
+            no_status: false,
         });
         debug_assert_eq!(inserted, d, "the arena gave the announced id");
         move_to_list(&mut self.d_nodes, &mut self.d_lists, d, Some(list), None);

@@ -187,6 +187,14 @@ pub struct Subdiagram {
     pub quick: bool,
     /// The byte +178: `modify_geometries` (0x761600) sets it
     pub modified: bool,
+    /// The double +256: `derivatives` (0xabd360) uses `maxsd(S_o, +256)` for the step limit. The tail of
+    /// `estimate_size` writes 0.0 there.
+    pub size_256: f64,
+    /// The byte +373: `full_pre_solve` (0x871240) sets it during `solve_constraints`
+    pub flag_373: bool,
+    /// The byte +361: `calculate_if_internally_well_defined` (0xaa8810) sets it if the unknowns and the free
+    /// components agree with the rows
+    pub well_defined: bool,
 }
 
 impl Subdiagram {
@@ -226,6 +234,9 @@ impl Subdiagram {
             a_ang: 0.0,
             quick: false,
             modified: false,
+            size_256: 0.0,
+            flag_373: false,
+            well_defined: false,
         }
     }
 
@@ -485,7 +496,7 @@ impl<F: Application> System<F> {
     /// # Panics
     ///
     /// For a set (the recursion into its members) and for a parametric geometry (`box_parametric`).
-    fn box_except_lines(&self, g: Id<GNode>, bbox: &mut Box2, boxed: &mut i32) {
+    pub(super) fn box_except_lines(&self, g: Id<GNode>, bbox: &mut Box2, boxed: &mut i32) {
         let geometry = self.geometry(g);
         assert!(
             geometry.type_bit & SET_TYPE_BITS == 0,

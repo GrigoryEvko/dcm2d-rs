@@ -7,10 +7,14 @@
 //! nothing. `solve_constraints(0, true)` gives 1 and moves the two members. `matrix_rank` then gives the estimate of
 //! `resolvable`.
 
+use core::f64::consts::TAU;
+
+use d3u::maths;
 use dcm_frustum::app::Application;
 
-use super::cache::{RESTORE_DETAIL_1, StateCache};
+use super::cache::{RESTORE_DETAIL_1, StateCache, a_dimension};
 use super::subdiagram::Subdiagram;
+use crate::measure::residual::d_node_angle;
 use crate::system::System;
 
 /// The key of option 1038100 (`FX2D_BEHAVIOUR`): with the option on and no object at partition +3280, the mode is 2.
@@ -80,12 +84,12 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For the modes 0 and 1: `full_pre_solve` (0x871240) and `solve_constraints` (0x765850) come with task N.3.
+    /// For the panics of [`Self::full_pre_solve`] and of [`Self::solve_constraints`].
     pub fn execute_pre_solve(&mut self, pre: &mut PreSolve, s: &mut Subdiagram, main: &StateCache) -> bool {
         let _ = main;
         let result = match pre.mode {
             MODE_NONE => return false,
-            MODE_SOLVE => panic!("solve_constraints (0x765850) of the pre-solve mode 1 comes with task N.3"),
+            MODE_SOLVE => self.solve_constraints(s, 0, true),
             _ => self.full_pre_solve(pre, s),
         };
         if !result {
@@ -102,22 +106,155 @@ impl<F: Application> System<F> {
 
     /// `DCM2_subdiagram_pre_solve::full_pre_solve()` (0x871240).
     ///
-    /// 1. `jiggle_dimension_values` (0x86dc80), then the pre-solve cases 1 to 4 until one gives a value that is not
-    ///    0, and else the case 5.
+    /// 1. [`Self::jiggle_dimension_values`], then the pre-solve cases 1 to 4 until one gives a value that is not 0,
+    ///    and else the case 5.
     /// 2. `solve_constraints(0, true)` with the byte +373 set. A result that is not 0 gives 1.
     /// 3. Else `presolve_without_dimensions` with the own cache, and `try_second_pre_solve` (a restore of the cache
     ///    of `resolvable`, a jiggle of 0.1, and `presolve_without_dimensions` again).
     ///
     /// # Panics
     ///
-    /// Always: `jiggle_dimension_values`, the pre-solve cases, and the Newton loop of `solve_constraints` come with
-    /// task N.3.
+    /// If `solve_constraints` gives 0: `presolve_without_dimensions` (0x86e400) and `try_second_pre_solve` are not
+    /// in the slice. Also for the panics of the cases and of `solve_constraints`.
     pub fn full_pre_solve(&mut self, pre: &mut PreSolve, s: &mut Subdiagram) -> bool {
-        let _ = (pre, s);
-        panic!(
-            "full_pre_solve (0x871240): jiggle_dimension_values (0x86dc80), the pre-solve cases, and \
-             solve_constraints (0x765850) come with task N.3"
-        )
+        let _ = pre;
+        self.jiggle_dimension_values(s);
+        let case = self.pre_solve_case_1(s)
+            || self.pre_solve_case_2(s)
+            || self.pre_solve_case_3(s)
+            || self.pre_solve_case_4(s);
+        if !case {
+            let _ = self.pre_solve_case_5(s);
+        }
+        s.flag_373 = true;
+        let solved = self.solve_constraints(s, 0, true);
+        s.flag_373 = false;
+        assert!(
+            solved,
+            "presolve_without_dimensions and try_second_pre_solve of full_pre_solve (0x871240) are not in the slice"
+        );
+        true
+    }
+
+    /// `DCM2_subdiagram_pre_solve::jiggle_dimension_values()` (0x86dc80): add a small value to each dimension value
+    /// of the v records. O(m).
+    ///
+    /// With `J = S / 1000` and `Ja = (J · A) / L` (the resolutions of the manager globals), and a counter i that
+    /// goes 1, 2, …, 250, 1, and so on, `f = i / 249 + 1`:
+    ///
+    /// - A v record that is rigid (bit 0 of +232), an e node, or not a dimension (`a_dimension`) does not change.
+    /// - An angle (`an_angle`, slot 840: `angle(false)`) gets `fmod(f · Ja + v, 2π)`.
+    /// - Another dimension gets `J · f + v`. The original limits the increment to `0.1 · v · f` only for a d node
+    ///   with an actual d node (slot 536). Slot 536 of a `DCM2_d_node` is `actual_d_node` (0xb85430), which gives
+    ///   null. Thus the limit does not apply.
+    ///
+    /// `set_fvalue` writes the value (+48) with no other change. The first loop of the original calls slot 2480
+    /// (`variable_g`, 0x60e5f0) of each member and ignores the result. The last loop changes the variable of each
+    /// member with a variable g node (slot 2480). The port has no variable g node, thus slot 2480 gives null.
+    pub fn jiggle_dimension_values(&mut self, s: &Subdiagram) {
+        let size = s.size.expect("estimate_size runs before jiggle_dimension_values").size;
+        let r = self.globals.resolutions;
+        let jiggle = size / 1000.0;
+        let angle_jiggle = (jiggle * r.angular) / r.linear;
+        let mut counter = 0_u32;
+        for v in &s.v {
+            let d = &mut self.d_nodes[v.node];
+            if d.rigid || !a_dimension(d.kind) {
+                continue;
+            }
+            let value = d.data.value();
+            counter = counter % 250 + 1;
+            let factor = f64::from(counter) / 249.0 + 1.0;
+            d.data.value = if d_node_angle(d.kind, false) {
+                maths::fmod(factor * angle_jiggle + value, TAU)
+            } else {
+                jiggle * factor + value
+            };
+        }
+    }
+
+    /// `DCM2_subdiagram_pre_solve::pre_solve_case_1()` (0x86dfe0): a spline (type 5) member that depends on three
+    /// control points. Each other member gives no change, and the result is `false`. O(n).
+    ///
+    /// # Panics
+    ///
+    /// For a member of the type 5.
+    #[must_use]
+    pub fn pre_solve_case_1(&self, s: &Subdiagram) -> bool {
+        assert!(
+            s.g.iter().all(|r| self.geometry(r.node).kind.0 != 5),
+            "pre_solve_case_1 (0x86dfe0) of a spline member is not in the slice"
+        );
+        false
+    }
+
+    /// `DCM2_subdiagram_pre_solve::pre_solve_case_2()` (0x86e8a0): one circle member (type 2 or 12), three v
+    /// records, and three fixed neighbours. Else the result is `false`. O(1).
+    ///
+    /// # Panics
+    ///
+    /// For a subdiagram of that shape.
+    #[must_use]
+    pub fn pre_solve_case_2(&self, s: &Subdiagram) -> bool {
+        if s.g.len() != 1 || s.v.len() != 3 || s.fixed.len() != 3 {
+            return false;
+        }
+        assert!(
+            !matches!(self.geometry(s.g[0].node).kind.0, 2 | 12),
+            "pre_solve_case_2 (0x86e8a0) of a circle is not in the slice"
+        );
+        false
+    }
+
+    /// `DCM2_subdiagram_pre_solve::pre_solve_case_3()` (0x86eab0): one circle member (type 2 or 12), three v
+    /// records, and two fixed neighbours. Else the result is `false`. O(1).
+    ///
+    /// # Panics
+    ///
+    /// For a subdiagram of that shape.
+    #[must_use]
+    pub fn pre_solve_case_3(&self, s: &Subdiagram) -> bool {
+        if s.g.len() != 1 || s.v.len() != 3 || s.fixed.len() != 2 {
+            return false;
+        }
+        assert!(
+            !matches!(self.geometry(s.g[0].node).kind.0, 2 | 12),
+            "pre_solve_case_3 (0x86eab0) of a circle is not in the slice"
+        );
+        false
+    }
+
+    /// `DCM2_subdiagram_pre_solve::pre_solve_case_4()` (0x86eee0): one ellipse member (type 3) and five v records.
+    /// Else the result is `false`. O(1).
+    ///
+    /// # Panics
+    ///
+    /// For a subdiagram of that shape.
+    #[must_use]
+    pub fn pre_solve_case_4(&self, s: &Subdiagram) -> bool {
+        if s.g.len() != 1 || s.v.len() != 5 {
+            return false;
+        }
+        assert!(
+            self.geometry(s.g[0].node).kind.0 != 3,
+            "pre_solve_case_4 (0x86eee0) of an ellipse is not in the slice"
+        );
+        false
+    }
+
+    /// `DCM2_subdiagram_pre_solve::pre_solve_case_5()` (0x870350): more than 5 members, more than 9 v records, and
+    /// more than 1 fixed neighbour, with an arc length equation. Else the result is `false`. O(1).
+    ///
+    /// # Panics
+    ///
+    /// For a subdiagram of that size.
+    #[must_use]
+    pub fn pre_solve_case_5(&self, s: &Subdiagram) -> bool {
+        assert!(
+            !(s.g.len() > 5 && s.v.len() > 9 && s.fixed.len() > 1),
+            "pre_solve_case_5 (0x870350) of a large subdiagram is not in the slice"
+        );
+        false
     }
 
     /// `DCM2_subdiagram_pre_solve::restore_from_cache()` (0x86dac0): the restore of the own cache with the detail 1,
@@ -164,14 +301,61 @@ mod tests {
         assert!(pre.cache.is_none());
     }
 
+    /// Each dimension gets the next increment in the order of the v records. The coincident does not change.
     #[test]
-    #[should_panic(expected = "0x871240")]
-    fn the_full_pre_solve_is_open() {
-        let (mut s, [_, l2, ..], _) = free_angle_lines();
+    fn the_jiggle_of_the_dimension_values() {
+        let (mut s, [_, l2, ..], d) = free_angle_lines();
         let mut sub = Subdiagram::new(l2, false);
         s.collect_members(&mut sub);
-        let mut pre = s.pre_solve(&sub, true);
+        s.estimate_size(&mut sub);
+        let before: Vec<f64> = d.iter().map(|&x| s.d_nodes[x].data.value).collect();
+        s.jiggle_dimension_values(&sub);
+        let r = s.globals.resolutions;
+        let mut counter = 0.0;
+        for v in &sub.v {
+            let i = d.iter().position(|&x| x == v.node).expect("a d node of the model");
+            let after = s.d_nodes[v.node].data.value;
+            match i {
+                1 => assert_eq!(after, before[1], "the coincident"),
+                0 => {
+                    counter += 1.0;
+                    let f = counter / 249.0 + 1.0;
+                    let expected = maths::fmod(f * ((0.001 * r.angular) / r.linear) + 0.5, TAU);
+                    assert_eq!(after.to_bits(), expected.to_bits(), "the angle");
+                }
+                _ => {
+                    counter += 1.0;
+                    let f = counter / 249.0 + 1.0;
+                    assert_eq!(after.to_bits(), (0.001 * f + before[i]).to_bits(), "a distance");
+                }
+            }
+        }
+        assert!(!s.pre_solve_case_1(&sub) && !s.pre_solve_case_2(&sub) && !s.pre_solve_case_3(&sub));
+        assert!(!s.pre_solve_case_4(&sub) && !s.pre_solve_case_5(&sub));
+    }
+
+    /// After the jiggle of the trial path, the full pre-solve solves the free angle lines with the resolutions,
+    /// moves the members, and clears +373 again.
+    #[test]
+    fn the_full_pre_solve_solves_the_free_angle_lines() {
+        let (mut s, [_, l2, ..], _) = free_angle_lines();
+        let mut sub = Subdiagram::new(l2, false);
+        sub.params_374 = true;
+        s.collect_members(&mut sub);
+        s.estimate_size(&mut sub);
+        assert!(s.process_for_resolve(&mut sub, false));
         let main = s.state_cache(&sub, false);
-        let _ = s.execute_pre_solve(&mut pre, &mut sub, &main);
+        assert!(s.jiggle_and_restart(&mut sub, 1.0, false));
+        let k = s.globals.apply_state.slot();
+        let jiggled = s.geometry(l2).slots.slots[k];
+        let mut pre = s.pre_solve(&sub, true);
+        assert!(s.execute_pre_solve(&mut pre, &mut sub, &main));
+        assert_ne!(s.geometry(l2).slots.slots[k], jiggled);
+        let mut r = vec![0.0; 4];
+        let _ = s.residuals(&sub, &mut r);
+        assert!(s.check_convergence(&sub, &r, true));
+        assert!(!sub.flag_373);
+        s.restore_pre_solve(&mut pre, &sub);
+        assert_eq!(s.geometry(l2).slots.slots[k], jiggled);
     }
 }

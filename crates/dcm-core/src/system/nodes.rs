@@ -382,6 +382,9 @@ pub struct DNode {
     /// writes the status 1. `DCM2_v_node::toggle_status` (0xb860b0) and `toggle_to_inter_status` (0xb86100) exchange
     /// them with the status of the state.
     pub stored_status: [i32; 2],
+    /// Bit 1 (0x2) of the v node flag word +228: the end of `DCM2_subdiagram::resolvable` (0xaca400) sets it for a
+    /// v record with the representative status 0, in the states 1 and 3
+    pub no_status: bool,
 }
 
 impl Linked for DNode {
