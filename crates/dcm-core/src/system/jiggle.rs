@@ -300,6 +300,23 @@ impl<F: Application> System<F> {
         slot.offset_1 += delta;
     }
 
+    /// `DCM2_transform_2d::then_offset_2(&delta, &E)` (0xb18b70) on the slot of the apply-transforms state: the
+    /// offset 2 becomes `offset_2 + delta` for a slot with the identity scale. `DCM2_geometry::then_offset_2(delta,
+    /// false)` (0x5baef0) calls it on the same slot.
+    ///
+    /// # Panics
+    ///
+    /// For a slot with a scale object that is not kind 0 (slot 19 of the scale object, task B.5).
+    pub(crate) fn then_offset_2(&mut self, g: Id<GNode>, delta: f64) {
+        let k = self.globals.apply_state.slot();
+        let slot = &mut self.geometry_mut(g).slots.slots[k];
+        assert!(
+            slot.scale.kind() == 0,
+            "the offset of a scaled transform comes with task B.5"
+        );
+        slot.offset_2 += delta;
+    }
+
     /// `DCM2_gm_jiggle(geometry, factor, size, rotate, zero_offsets)` (0x5c25c0) for a point, a line, or a circle.
     ///
     /// The transform of [`PerturbationGenerator::make_transform4`] goes into the slot of the apply-transforms state,
@@ -309,13 +326,15 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For the types 3, 18 thru 21, and 25, which have their own offsets (tasks B.3 and B.4). The pattern types 16 and
-    /// 17 get their offset from `System::jiggle_pattern_offset`.
+    /// For the types 3 and 18 thru 21, which have their own offsets (tasks B.3 and B.4). The pattern types 16 and 17
+    /// get their offset from `System::jiggle_pattern_offset`, and the type 25 gets its two offsets from
+    /// `System::jiggle_pattern_2d_offsets`.
     pub fn gm_jiggle(&mut self, g: Id<GNode>, factor: f64, size: f64, rotate: bool, zero_offsets: bool) {
         let generator = PerturbationGenerator::new(&self.globals, size, rotate);
-        let (t, mut offset_1, _) = generator.make_transform4(factor);
+        let (t, mut offset_1, mut offset_2) = generator.make_transform4(factor);
         if zero_offsets {
             offset_1 = 0.0;
+            offset_2 = 0.0;
         }
         let geometry = self.geometry(g);
         let kind = geometry.kind;
@@ -329,7 +348,8 @@ impl<F: Application> System<F> {
                 self.then_offset_1(g, delta);
             }
             16 | 17 => self.jiggle_pattern_offset(g, offset_1),
-            3 | 18..=21 | 25 => panic!(
+            25 => self.jiggle_pattern_2d_offsets(g, offset_1, offset_2),
+            3 | 18..=21 => panic!(
                 "the jiggle of the geometry type {} comes with tasks B.3 and B.4",
                 kind.0
             ),

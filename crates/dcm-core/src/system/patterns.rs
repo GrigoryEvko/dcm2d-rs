@@ -13,6 +13,7 @@
 
 mod circular;
 pub mod pattern_2d;
+mod pattern_2d_solve;
 mod pattern_2d_star;
 mod pattern_2d_value;
 mod pre_resolve_2d;
