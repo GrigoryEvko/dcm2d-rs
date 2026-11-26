@@ -271,6 +271,12 @@ pub struct GNode {
     /// The parent of a split child (`DCM2_radius_g_node` +528, `radius_only_partner` 0x35c870), or `None` for a node
     /// that is not a split child. Only the child holds the link: the parent has no list of its children.
     pub original: Option<Id<GNode>>,
+    /// The computing object (+304): `DCM2_g_node::set_computing_object` (0x5e53a0). The constructor of a
+    /// `DCM2_numerical_g_node` (0x360200) writes the numeric node into each member of its subdiagram.
+    pub computing_object: Option<Id<GNode>>,
+    /// The subdiagram of a `DCM2_numerical_g_node` (+528), or `None` for a node of a different class. The node owns
+    /// the subdiagram. Refer to [`crate::numeric::node`].
+    pub subdiagram: Option<Box<crate::numeric::subdiagram::Subdiagram>>,
 }
 
 impl GNode {
@@ -319,6 +325,8 @@ impl GNode {
             stored_status: [16; 2],
             drag: None,
             original: None,
+            computing_object: None,
+            subdiagram: None,
         }
     }
 }

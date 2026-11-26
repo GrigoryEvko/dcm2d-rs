@@ -1184,7 +1184,12 @@ impl<F: Application> System<F> {
             status_only: false,
         };
         let before = self.s_status(g);
-        let ok = self.g_node_compute(g, &args);
+        // Slot 1 of the node: `DCM2_numerical_g_node::compute` (0x35ed80) for a numeric node.
+        let ok = if self.g_nodes[g].subdiagram.is_some() {
+            self.numerical_g_node_compute(g, &args)
+        } else {
+            self.g_node_compute(g, &args)
+        };
         let state = self.globals.apply_state;
         let mut flags = self.g_nodes[g].flags;
         if before != FIXED && (state.slot() == 2 || matches!(state.0, 7..=9)) {

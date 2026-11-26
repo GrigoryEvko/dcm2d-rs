@@ -13,6 +13,7 @@
 //! - `seek`: `seek_numerical` and the path of the backdoor `DCM2_set_all_numerical` in `resolve_more`.
 //! - [`subdiagram`]: `DCM2_subdiagram` and the collection of its members (`collect_members`, 0xabdff0).
 //! - `resolvable`: `DCM2_subdiagram::resolvable` (0xaca400) and its steps.
+//! - [`node`]: the plan node `DCM2_numerical_g_node` (0x360200) and `DCM2_subdiagram::resolve` (0x75ea10).
 //! - [`process`]: `DCM2_subdiagram::process_for_resolve` (0xac7e40), the unknowns and the matrix rows.
 //! - `solve`: the start of `DCM2_subdiagram::solve_constraints` (0x765850), the tolerances a_lin and a_ang.
 //!
@@ -66,6 +67,7 @@
 
 pub mod cache;
 pub mod jiggle;
+pub mod node;
 pub mod params;
 pub mod pre_solve;
 pub mod process;

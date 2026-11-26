@@ -103,6 +103,10 @@ pub struct NumericV {
     pub node: Id<DNode>,
     /// The status of each row (`DCM2_numeric_v_status`, the count at +16 and the vector at +24)
     pub statuses: Vec<i32>,
+    /// The constraint correction (+56) that `DCM2_numeric_v::constraint_correction` (0x74e500) reads. The probes of
+    /// `tests/subdiagram_steps.rs` measure 0 after `resolvable` in the numeric scenarios, and no step of the port
+    /// writes it.
+    pub constraint_correction: i32,
 }
 
 impl NumericV {
@@ -116,6 +120,7 @@ impl NumericV {
         Self {
             node,
             statuses: vec![Self::NEW_ROW],
+            constraint_correction: 0,
         }
     }
 
