@@ -288,10 +288,21 @@ fn probe(oracle: &Oracle, functions: &PartitionSteps, file: &str, solve: usize, 
 ///
 /// After `resolve_geometries`, the resolved lists agree ([2, 1, 3]), and only the extra bond stays. The pre-resolve
 /// stage of the port does not make that d node (task L.3 part b).
+///
+/// The difference of `k2_not_consistent` in `resolve_geometries` (0x64f210): the original gives the resolved list
+/// [1, 2, 3, 4] and the bond list [12, 10] of the fixed point 1. The port gives [1, 2, 4, 3] and [10, 12].
+/// `o4_not_consistent` (option 10030 on) has the same resolved lists. The cause is in the plan stage, not in the
+/// failure statuses. The output then gives the `g_status` callbacks of the points 3 and 4 in the opposite order.
 const CASES: &[Case] = &[
     ("r5b_line_angle", 4, &EVALUATE, [None, None]),
     ("r5b_point_on_line", 5, &EVALUATE, [None, None]),
     ("k3b_fixed_order", 10, &EVALUATE, [None, None]),
+    (
+        "k2_not_consistent",
+        5,
+        &RE_EVALUATE,
+        [Some("ResolveGeometries"), Some("ResolveGeometries")],
+    ),
     ("r5b_point_defined", 4, &RE_EVALUATE, [None, Some("ResolveGeometries")]),
     (
         "r5b_point_defined",

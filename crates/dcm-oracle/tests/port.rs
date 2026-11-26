@@ -47,6 +47,16 @@ const CREATION: usize = 2;
 /// moves or goes away, thus each fix also changes this list.
 const KNOWN_DIFFERENCES: &[(&str, usize, &str)] = &[
     (
+        "k2_not_consistent",
+        49,
+        "the resolve order of the points 3 and 4 (resolve_geometries, refer to tests/lists.rs)",
+    ),
+    (
+        "k2_not_consistent_with_queries",
+        61,
+        "the resolve order of the points 3 and 4 (resolve_geometries, refer to tests/lists.rs)",
+    ),
+    (
         "r5c_shared_fixed",
         32,
         "the resolve order of a star (DCM2_pre_resolve_general, task L.3 part b)",
