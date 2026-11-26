@@ -496,6 +496,7 @@ impl<F: Application> System<F> {
         };
         r.index = index;
         r.children = 0;
+        r.concentric_set = 0;
         r.columns = vec![index; k];
         r.owned = vec![true; k];
         r.owners = vec![index; k];

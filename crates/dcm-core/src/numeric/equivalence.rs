@@ -18,6 +18,7 @@
 //! `can_make_identical` and `concentric_set_solved` do not run.
 
 use d3u::geom::Vec2;
+use d3u::maths;
 use dcm_frustum::app::Application;
 
 use super::children::Record;
@@ -41,6 +42,15 @@ const CONCENTRIC_TYPES: u32 = 0x2_100D;
 
 /// The bond type 1 of `equivalence_path_between`: a concentric bond.
 const CONCENTRIC_BOND: i32 = 1;
+
+/// The factor of the tolerance of `concentric_set_solved` (0xaadad0): the double at 0xba80f0.
+const CONCENTRIC_SET_FACTOR: f64 = 2.25;
+
+/// The state 1 of the record +56 (`concentric_set_solved`, 0xaadad0): the concentric set is solved.
+const CONCENTRIC_SET_SOLVED: i32 = 1;
+
+/// The state 2 of the record +56 (`concentric_set_solved`, 0xaadad0): the concentric set is not solved.
+const CONCENTRIC_SET_NOT_SOLVED: i32 = 2;
 
 impl Record {
     /// The record with the index +64 of a record: `i + 1` for the member `i`, and `!j` for the fixed neighbour `j`.
@@ -144,6 +154,58 @@ impl<F: Application> System<F> {
             GeometryValue::Circle { centre, .. } => centre,
             value => panic!("value(true) of {value:?} (DCM2_t_make_concentric, 0xb1f370) is not in the slice"),
         }
+    }
+
+    /// `DCM2_subdiagram::concentric_set_solved(a)` (0xaadad0): `true` if each record of the concentric class of the
+    /// record `a` has its centre near the centre of `a`. O(n) in the records.
+    ///
+    /// The tolerance is `sqrt(Lg · L / E) · 2.25`, with Lg the linear accuracy (g2 globals +88), L the linear
+    /// resolution (manager globals +88), and E the relative tolerance (+104). The loop goes from the last fixed
+    /// neighbour to the first, then through the members. A record is in the set if `DCM2_g_node::concentric(record,
+    /// a)` is true. The record `a` is in its own set.
+    ///
+    /// 1. The first record of the set gives the result of an earlier call (+56): 1 gives `true`, and 2 gives `false`.
+    /// 2. For each record of the set: if the length of the difference of the two centres (slot 169, `value(true)`) is
+    ///    more than the tolerance (`ja`), the first record gets 2, and the result is `false`.
+    /// 3. Else the first record gets 1, and the result is `true`. With no record in the set, the result is also
+    ///    `true`.
+    ///
+    /// # Panics
+    ///
+    /// For a record of the set that is not a point and not a circle (slot 169 of a line).
+    pub fn concentric_set_solved(&self, s: &mut Subdiagram, a: Record) -> bool {
+        let res = &self.globals.resolutions;
+        let tolerance = maths::sqrt(self.globals.linear_accuracy * res.linear / res.relative) * CONCENTRIC_SET_FACTOR;
+        let a_node = s.record(a).node;
+        let centre = self.centre_value(a_node);
+        let order: Vec<Record> = (0..s.fixed.len())
+            .rev()
+            .map(Record::Fixed)
+            .chain((0..s.g.len()).map(Record::Member))
+            .collect();
+        let mut first = None;
+        for r in order {
+            let node = s.record(r).node;
+            if !self.concentric_classes(node, a_node) {
+                continue;
+            }
+            let first_record = match first {
+                Some(f) => f,
+                None => match s.record(r).concentric_set {
+                    CONCENTRIC_SET_SOLVED => return true,
+                    CONCENTRIC_SET_NOT_SOLVED => return false,
+                    _ => *first.insert(r),
+                },
+            };
+            if (self.centre_value(node) - centre).length() > tolerance {
+                s.record_mut(first_record).concentric_set = CONCENTRIC_SET_NOT_SOLVED;
+                return false;
+            }
+        }
+        if let Some(f) = first {
+            s.record_mut(f).concentric_set = CONCENTRIC_SET_SOLVED;
+        }
+        true
     }
 
     /// `DCM2_gm_make_concentric(a1, a2)` (0x5c6d10) with `DCM2_t_make_concentric` (0xb1f370): `g` moves by
@@ -332,9 +394,9 @@ impl<F: Application> System<F> {
     ///    value with the largest absolute value. Without `measure`, `make_geometries_parallel` or
     ///    `make_geometries_perpendicular` runs.
     /// 3. With `measure`, nothing more. Else (LABEL_73): a concentric geometry with the component 0 owned and the
-    ///    same concentric class (+152) asks `equivalence_path_between(a, member, 1)`. With one member, a path makes
-    ///    the member concentric ([`Self::make_concentric`]), sets +178, and gives the components 0 and 1 the owners
-    ///    of `a`. The member record +88 gets `a`.
+    ///    same concentric class (+152) asks `equivalence_path_between(a, member, 1)`. With one member or with
+    ///    [`Self::concentric_set_solved`], a path makes the member concentric ([`Self::make_concentric`]), sets +178,
+    ///    and gives the components 0 and 1 the owners of `a`. The member record +88 gets `a`.
     /// 4. LABEL_74: two circles with the same equal radius class ask `path_enforcing_equivalence`. Ellipses and sets
     ///    have their own steps.
     ///
@@ -345,7 +407,7 @@ impl<F: Application> System<F> {
     ///
     /// For each step that asks a function that the port does not have: `remove_no_geometry_equivalence_with`,
     /// `remove_set_equivalence_with`, the parallel and the perpendicular steps without `measure`,
-    /// `concentric_set_solved`, `path_enforcing_equivalence`, the ellipses, the sets, and "use best code".
+    /// `path_enforcing_equivalence`, the ellipses, the sets, and "use best code".
     pub fn remove_equivalence_with(
         &mut self,
         s: &mut Subdiagram,
@@ -419,10 +481,9 @@ impl<F: Application> System<F> {
         if !self.equivalence_path_between(s, a_node, member, CONCENTRIC_BOND) {
             return;
         }
-        assert!(
-            s.g.len() == 1,
-            "concentric_set_solved (remove_equivalence_with, 0xac0da0) is not in the slice"
-        );
+        if s.g.len() != 1 && !self.concentric_set_solved(s, a) {
+            return;
+        }
         self.make_concentric(member, a_node);
         s.modified = true;
         let owners = [s.record(a).owners[0], s.record(a).owners[1]];
@@ -556,6 +617,48 @@ mod tests {
         assert!(sub.modified);
         assert_eq!(s.centre_value(c2), Vec2::new(0.0, 1.0));
         assert!(sub.fixed.iter().all(|r| r.owned.iter().all(|&o| o)));
+    }
+
+    /// The concentric set of the circle 2 and the point 4: the tolerance is `sqrt(Lg · L / E) · 2.25`. The first
+    /// record of the set in the order of the loop is the last fixed neighbour, the point 4. It keeps the result.
+    #[test]
+    fn concentric_set_solved_compares_the_centres_and_keeps_the_result() {
+        let (mut s, [l1, c2, _, p4], d, [r11, _]) = tangent_circles();
+        let mut sub = Subdiagram::new(c2, true);
+        s.collect_members(&mut sub);
+        sub.g.retain(|r| r.node == c2);
+        sub.v
+            .retain(|r| matches!(r.node, VNode::D(x) if x == d[0] || x == d[3]) || r.node == VNode::R(r11));
+        s.estimate_size(&mut sub);
+        s.init_numerics(&mut sub);
+        assert_eq!(sub.fixed.iter().map(|r| r.node).collect::<Vec<_>>(), [l1, p4]);
+        // With no concentric class, the set is empty, and the result is `true` with no state.
+        assert!(s.concentric_set_solved(&mut sub, Record::Member(0)));
+        assert!(sub.g.iter().chain(&sub.fixed).all(|r| r.concentric_set == 0));
+        s.g_nodes[c2].classes[1] = 5;
+        s.g_nodes[p4].classes[1] = 5;
+        let res = s.globals.resolutions;
+        let tolerance = maths::sqrt(s.globals.linear_accuracy * res.linear / res.relative) * CONCENTRIC_SET_FACTOR;
+        let p = s.centre_value(p4);
+        let circle = |s: &mut System<_>, y: f64| {
+            s.geometry_mut(c2).cached = Some(GeometryValue::Circle {
+                centre: Vec2::new(p.x, p.y + y),
+                radius: 1.0,
+            });
+        };
+        circle(&mut s, 0.5 * tolerance);
+        assert!(s.concentric_set_solved(&mut sub, Record::Member(0)));
+        assert_eq!(
+            (sub.fixed[1].concentric_set, sub.g[0].concentric_set),
+            (CONCENTRIC_SET_SOLVED, 0)
+        );
+        // The second call gives the state of the point 4 and does not read the centres.
+        circle(&mut s, 2.0 * tolerance);
+        assert!(s.concentric_set_solved(&mut sub, Record::Member(0)));
+        sub.fixed[1].concentric_set = 0;
+        assert!(!s.concentric_set_solved(&mut sub, Record::Fixed(1)));
+        assert_eq!(sub.fixed[1].concentric_set, CONCENTRIC_SET_NOT_SOLVED);
+        assert!(!s.concentric_set_solved(&mut sub, Record::Member(0)));
     }
 
     /// The free angle lines have no equivalence: the records keep their owners.
