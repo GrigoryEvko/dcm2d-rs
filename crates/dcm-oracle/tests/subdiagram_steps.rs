@@ -451,6 +451,95 @@ fn the_steps_before_process_for_resolve_agree() {
     }
 }
 
+/// `DCM2_subdiagram::process_for_resolve(bool)`
+const PROCESS_FOR_RESOLVE: &str = "_ZN15DCM2_subdiagram19process_for_resolveEb";
+
+/// `DCM2_subdiagram::resolvable(double *, DCM2_sub_resolvability_parameters &, bool)`
+const RESOLVABLE: &str = "_ZN15DCM2_subdiagram10resolvableEPdR33DCM2_sub_resolvability_parametersb";
+
+/// The parameters that `seek_numerical` gives to `resolvable` in the two scenarios: `build_for_global_subdiagram(1, 0,
+/// 0)` and `apply_user_options` with `analyse_unsolved`, `analyse_overdefined`, and `resolve_singular_subsystems`.
+const PARAMETERS: [u8; 7] = [1, 1, 1, 0, 1, 1, 0];
+
+/// The dwords n (+148), m (+152), s (+164), +168, and +172 of a subdiagram.
+const COUNTS: [usize; 5] = [148, 152, 164, 168, 172];
+
+/// The estimate of `resolvable` in the two scenarios: the bits of 4.943646008441448e-3
+const ESTIMATE: u64 = 0x3f74_3fc9_dede_3c8c;
+
+/// Measure `process_for_resolve` (0xac7e40) and the full `resolvable` (0xaca400) of the original. The port stops at
+/// `process_for_resolve` (task N.3), thus this test compares nothing with the port. It records the facts that the
+/// next steps of the port must give.
+///
+/// - `process_for_resolve(false)` after the steps before it: the result 1, and n = m = s = +168 = 4, +172 = 0.
+/// - The full `resolvable`: the state 1, the estimate 4.943646008441448e-3, a_lin = a_ang = 10ε·S_o, the counts of
+///   `process_for_resolve`, and no change of the parameters. The estimate comes from `matrix_rank` (LABEL_147).
+///
+/// After each of the two probes, the delete of the system stops the process with SIGSEGV in `DCM2_d_node::erase`
+/// (0x414e70), also after a call of the destructor of the subdiagram. The cause is open. Thus the test is ignored, it
+/// does one probe for each run, and it asserts in the probe before the delete. Select the probe with the variable
+/// `PROBE` (`process` or `resolvable`) and the scenario with `PROBE_SCENARIO` (the default is the first of
+/// [`SCENARIOS`]).
+#[test]
+#[ignore = "the delete of the system after the probe stops the process with SIGSEGV"]
+fn the_original_process_for_resolve_and_resolvable() {
+    let file = std::env::var("PROBE_SCENARIO").unwrap_or_else(|_| SCENARIOS[0].to_owned());
+    let file = file.as_str();
+    if std::env::var("PROBE").is_ok_and(|probe| probe == "process") {
+        original_probe(file, |locator, s, _| {
+            // SAFETY: the subdiagram is constructed, and the signatures come from the decompiled text.
+            unsafe {
+                original_first_steps(locator, s);
+                let step = |name: &str| {
+                    let f: unsafe extern "C" fn(*mut u8) = locator.function(name).expect(name);
+                    f(s);
+                };
+                let not_resolvable: unsafe extern "C" fn(*mut u8) -> u8 =
+                    locator.function(NOT_RESOLVABLE).expect("not_resolvable");
+                assert_eq!(not_resolvable(s), 0);
+                for name in [
+                    REGENERATE_REQUIRED_PARAMETRICS,
+                    ESTIMATE_SIZE,
+                    RE_ORDER_NODES,
+                    STORE_TRANSFORM_SUBSTITUTIONS,
+                ] {
+                    step(name);
+                }
+                s.add(196).cast::<i32>().write_unaligned(0);
+                let process: unsafe extern "C" fn(*mut u8, bool) -> u8 =
+                    locator.function(PROCESS_FOR_RESOLVE).expect("process_for_resolve");
+                let result = process(s, PARAMETERS[6] != 0);
+                let counts = COUNTS.map(|o| read::<i32>(s, o));
+                eprintln!("{file}: process_for_resolve {result}, counts {counts:?}");
+                assert_eq!((result, counts), (1, [4, 4, 4, 4, 0]), "{file}");
+            }
+        });
+        return;
+    }
+    original_probe(file, |locator, s, _| {
+        // SAFETY: the subdiagram is constructed, and the signature comes from the decompiled text. The estimate and the
+        // parameters are local values that live during the call.
+        unsafe {
+            let resolvable: unsafe extern "C" fn(*mut u8, *mut f64, *mut u8, bool) -> i32 =
+                locator.function(RESOLVABLE).expect("resolvable");
+            let mut estimate = f64::NAN;
+            let mut params = PARAMETERS;
+            let state = resolvable(s, &raw mut estimate, params.as_mut_ptr(), true);
+            let counts = COUNTS.map(|o| read::<i32>(s, o));
+            let accuracies = [read::<f64>(s, 272), read::<f64>(s, 280)];
+            eprintln!("{file}: resolvable {state}, estimate {estimate:e}, params {params:?}, counts {counts:?}");
+            eprintln!("{file}: a_lin and a_ang {accuracies:?}, state {}", read::<i32>(s, 196));
+            assert_eq!((state, read::<i32>(s, 196)), (1, 1), "{file}");
+            assert_eq!(estimate.to_bits(), ESTIMATE, "{file}");
+            assert_eq!(params, PARAMETERS, "{file}: the parameters are different");
+            assert_eq!(counts, [4, 4, 4, 4, 0], "{file}");
+            let relative: f64 = read(read::<*const u8>(s, 8), 104);
+            let expected = relative * read::<f64>(s, 248);
+            assert_eq!(accuracies.map(f64::to_bits), [expected.to_bits(); 2], "{file}");
+        }
+    });
+}
+
 /// The constraint 13 between the fixed line 1 and the fixed point 4.
 const BETWEEN_FIXED: u32 = 13;
 
