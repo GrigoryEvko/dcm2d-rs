@@ -8,6 +8,8 @@
 //!   [`Log`].
 //! - **The comparison** ([`compare`]): [`first_difference`] finds the first entry that is different in
 //!   two logs, and gives the distance in units in the last place of a `double`.
+//! - **The internal functions** ([`internal`]): typed wrappers for local functions of the original,
+//!   found through its `.symtab`, for property tests against the crates of this project.
 //!
 //! [`acquire`] opens the original one time in a process and gives one test at a time access to it.
 //! It needs the Intel runtime libraries (`libimf`, `libsvml`, `libirng`, and `libintlc`). The loader
@@ -23,6 +25,7 @@ pub mod api;
 pub mod compare;
 pub mod elf;
 pub mod frustum;
+pub mod internal;
 pub mod loader;
 pub mod log;
 pub mod model;
@@ -32,6 +35,7 @@ pub mod spec;
 
 pub use api::DcmApi;
 pub use compare::{Difference, first_difference};
+pub use internal::Internals;
 pub use loader::{
     Error, LIBRARY_VARIABLE, Library, MATHS_VARIABLE, MathsBinding, Oracle, Original, Paths, RUNTIME_VARIABLE, acquire,
 };
