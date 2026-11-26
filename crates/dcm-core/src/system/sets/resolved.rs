@@ -581,6 +581,63 @@ impl<F: Application> System<F> {
         self.geometries.remove(node.geometry);
     }
 
+    /// `DCM2_resolved_set::set_not_consistent(s)` (slot 70, 0x930f50) for `s` that is not 16. The result is `s`, and
+    /// the set does not change its status. O(n) in the supports.
+    ///
+    /// For the argument 16, the function is the base function (0x9303a0), refer to [`Self::set_not_consistent`].
+    /// Else, m is the member of the first support. For each other support, in the array +528: if its member is not
+    /// m, `stack_d_nodes_on_path(m, member)` gives the d nodes between them, and each gets slot 30 with `s`. Then m
+    /// becomes the member of that support.
+    ///
+    /// # Panics
+    ///
+    /// For two supports with different members: `DCM2_g_node::stack_d_nodes_on_path` (0x5f3900) comes with task B.5.
+    pub fn set_set_not_consistent(&mut self, set: Id<GNode>, s: i32) -> i32 {
+        let members: Vec<Id<GNode>> = self
+            .set_data(set)
+            .supports
+            .iter()
+            .map(|&h| self.bonds[h].g_node)
+            .collect();
+        for pair in members.windows(2) {
+            if pair[0] != pair[1] {
+                not_in_slice("stack_d_nodes_on_path of set_not_consistent", 0x5f_3900, "B.5");
+            }
+        }
+        s
+    }
+
+    /// `DCM2_resolved_set::not_consistent(s)` (slot 74, 0x911c40). O(k (n + b) log n) in the supports and the walks.
+    ///
+    /// The member of each support, in the array +528, gets slot 70 (`set_not_consistent(s)`), and the support goes on
+    /// a stack. Then `not_consistent_propagation(stack, s)` (0x5fcce0) runs with the set as `this`. The stack from the
+    /// top holds the supports in the opposite sequence.
+    pub fn set_not_consistent_supports(&mut self, set: Id<GNode>, s: i32) {
+        let supports = self.set_data(set).supports.clone();
+        for &h in &supports {
+            let member = self.bonds[h].g_node;
+            self.set_not_consistent(member, s);
+        }
+        let stack: Vec<Id<Bond>> = supports.into_iter().rev().collect();
+        self.not_consistent_propagation(&stack, s);
+    }
+
+    /// The member of the first support in the array +528. `DCM2_resolved_set::not_changed` (slot 72, 0x911690) and
+    /// `reset_not_changed_transforms` (slot 73, 0x9116c0) call the same slot of that member with the same arguments.
+    ///
+    /// # Panics
+    ///
+    /// For a set with no support: the original reads the first item of an empty array.
+    #[must_use]
+    pub fn set_first_member(&self, set: Id<GNode>) -> Id<GNode> {
+        let h = *self
+            .set_data(set)
+            .supports
+            .first()
+            .expect("a resolved set in a status walk has a support");
+        self.bonds[h].g_node
+    }
+
     /// The slot 213 of each node of the resolved list: `DCM2_g_node_list::passify_transient_bonds` (0x72ad10). O(n).
     ///
     /// The slot of a plain node (0x5f0f30) acts only on a d node with an equal size (+288), which the port does not

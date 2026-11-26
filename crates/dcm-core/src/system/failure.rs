@@ -112,8 +112,16 @@ impl<F: Application> System<F> {
     ///
     /// After each partner, the original tests `DCM2_d_node::an_internal_equal_distance`: the type 0 with a helper
     /// object at d node +288. The port has no helper object, thus that test is always `false`.
+    ///
+    /// # Panics
+    ///
+    /// For a resolved set: its slot 217 (`DCM2_resolved_set::stack_computed_supports`, 0x5f08f0) comes with task B.5.
     #[must_use]
     pub fn stack_computed_supports(&self, g: Id<GNode>) -> Option<ComputedSupports> {
+        assert!(
+            self.g_nodes[g].set.is_none(),
+            "DCM2_resolved_set::stack_computed_supports (0x5f08f0) comes with task B.5"
+        );
         let mut flagged = FlaggedNodes::new();
         let (mut supports, mut bonds) = (Vec::new(), Vec::new());
         if !self.stack_computed_supports_from(g, None, &mut flagged, true, &mut supports, &mut bonds) {
@@ -195,7 +203,12 @@ impl<F: Application> System<F> {
     /// 3. Slot 30 on the r node of each of the first n radius bonds (+176), with n the active count (+16).
     /// 4. Slot 70 on the set of each split child (`child`, 0x9b2ea0, and `my_set`). The split data (+112) of a node of
     ///    the slice is null, thus the node has no child.
+    ///
+    /// Slot 70 of a resolved set with `s` that is not 16 is [`Self::set_set_not_consistent`] (0x930f50).
     pub fn set_not_consistent(&mut self, g: Id<GNode>, s: i32) -> i32 {
+        if self.g_nodes[g].set.is_some() && s != FIND_STATUS {
+            return self.set_set_not_consistent(g, s);
+        }
         let v = if s == FIND_STATUS {
             self.not_consistent_kind(g)
         } else {

@@ -865,6 +865,30 @@ mod tests {
         assert_eq!(a.s.d_nodes[d].data.flags & 0x1_0000, 0);
     }
 
+    /// The failure statuses of a set: slot 70 with a status that is not 16 does not change the set. Slot 71 with the
+    /// last pass writes 8 into the set (no bit 2 of +488). Slot 74 gives the member of the support slot 70 with 8, but
+    /// `set_worse_status` does not write 8 over the status 1 of the member.
+    #[test]
+    fn the_uncomputed_statuses_of_a_set_go_to_its_member() {
+        let mut m = concentric_radius();
+        let (c2, main) = (m.g[&2], m.s.main);
+        let unknown = m.s.partitions[main].unknown;
+        assert!(m.s.resolve_node(main, c2, unknown));
+        let set = m.s.g_lists[m.s.partitions[main].resolved].head().expect("the set");
+        assert_eq!(m.s.set_first_member(set), c2);
+        assert_eq!(m.s.set_not_consistent(set, 6), 6);
+        assert_eq!(m.s.g_status(set), crate::system::resolve::RESOLVED);
+        m.s.set_uncomputed_statuses(set, true);
+        assert_eq!(m.s.g_status(set), 8);
+        assert_eq!(m.s.g_status(c2), 1);
+        let k = crate::system::edit::status_slot(m.s.globals.apply_state.0);
+        m.s.g_nodes[c2].s_status[k] = 13;
+        m.s.not_consistent(set, 7);
+        assert_eq!(m.s.g_status(c2), 7);
+        let d13 = m.s.bonds[m.h[&(13, 2)]].d_node;
+        assert_eq!(m.s.d_status(d13), crate::system::resolve::RESOLVED);
+    }
+
     /// The clean-up of the partition erases the set, and the members lose their computing object. The erase alone
     /// removes the set from the resolved list and from the arena.
     #[test]
