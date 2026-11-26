@@ -128,8 +128,13 @@ impl<F: Application> System<F> {
     /// [`Geometry::frustum_reads`].
     ///
     /// The port has one cache optimiser for the partition of the refresh. The original asks the optimiser of the
-    /// partition of the node, which is the default strategy for a parent in a different partition. Only a part child
-    /// has the creation number of a node in a different partition, and it does not ask the optimiser.
+    /// partition of the node (`can_update` 0x63b2e0 with slot 6 of the list +8 of the node), and it writes the cache
+    /// status of that partition. For a part child, the node is the parent, thus the default strategy of a different
+    /// partition updates it at each call. The port gives the same callbacks: in the manager refresh, the flagged
+    /// parents (`DCM2_flagged_nodes`) give each parent one refresh in a call. Without them, a second node with the
+    /// creation number of the parent in the same partition is necessary, but `undo_splits` keeps a maximum of one
+    /// child of a parent in each partition. The cache status of each partition is 1 at the end of the refresh in the
+    /// two libraries.
     pub(crate) fn update_g_cache(&mut self, node: Id<GNode>, all: bool, opts: u32) {
         if self.geometry(node).is_not_geometry() {
             return;
