@@ -541,6 +541,9 @@ impl<F: Application> System<F> {
         if self.g_nodes[g].star.is_some() {
             return (self.star_resolvable(g), Vec::new(), g);
         }
+        if self.is_public_variable(g) {
+            return (self.public_variable_resolvable(g), Vec::new(), g);
+        }
         assert!(
             self.g_nodes[g].variable.is_none(),
             "DCM2_variable_g_node::resolvable (0xb7c6c0) comes with task K.6c"
@@ -717,6 +720,9 @@ impl<F: Application> System<F> {
         }
         if self.g_nodes[g].equal_size.is_some() {
             return self.equal_size_mark_resolved(g);
+        }
+        if self.is_public_variable(g) {
+            return self.public_variable_mark_resolved(g);
         }
         assert!(
             self.g_nodes[g].variable.is_none(),
@@ -1143,6 +1149,9 @@ impl<F: Application> System<F> {
         if self.g_nodes[g].variable.is_some() {
             return self.variable_resolve(p, g, unknown);
         }
+        if self.is_public_variable(g) {
+            return self.public_variable_resolve(p, g, unknown);
+        }
         if self.g_nodes[g].flags & PRUNED != 0 {
             not_in_slice("DCM2_equal_para_pruner::run(0)", 0x90_f230, "K.5");
         }
@@ -1238,6 +1247,8 @@ impl<F: Application> System<F> {
             if self.an_internal_equal_distance(d) {
                 self.equal_d_resolved(d);
             }
+            // Slot 61 of a d node with a public variable (0x400cc0) makes the cf node of the variable passive.
+            self.free_subgraph_variable(d);
         }
     }
 
@@ -1273,6 +1284,8 @@ impl<F: Application> System<F> {
             if self.an_internal_equal_distance(d) {
                 self.move_equal_v_dependent(p, d, unknown);
             }
+            // Slot 63 of a d node with a public variable (0x400c20) moves the variable.
+            self.move_dependent_variable(p, d, unknown);
             let partner = self.other_node(cur);
             if self.move_now_resolvable_to_unknown_list(p, partner, unknown).is_some() {
                 self.move_concentric_point(p, partner, unknown);
@@ -1450,6 +1463,9 @@ impl<F: Application> System<F> {
         let node = &self.g_nodes[g];
         if node.chain.is_some() {
             return self.chain_s_index(g);
+        }
+        if node.public_variable.is_some() {
+            return self.public_variable_s_index(g);
         }
         assert!(
             node.variable.is_none(),

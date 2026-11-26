@@ -339,6 +339,10 @@ impl<F: Application> System<F> {
     /// (+140 more than 1, unsigned) gets [`Self::gm_jiggle`] with the factor of the jiggler. Then the jiggler counts
     /// one more. The result is `true` if the node moved.
     pub fn jiggle_g_node(&mut self, g: Id<GNode>, jiggler: &mut Jiggler, size: f64, rotate: bool) -> bool {
+        // Slot 244 of a public variable is `DCM2_variable_g_node::jiggle` (0xb7eb30).
+        if self.is_public_variable(g) {
+            return self.public_variable_jiggle(g, jiggler, size, rotate);
+        }
         let node = &self.g_nodes[g];
         if self.geometries[node.geometry].type_bit & NOT_GEOMETRY != 0 || (node.fixed.0 as u32) <= 1 {
             return false;

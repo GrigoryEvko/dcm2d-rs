@@ -60,6 +60,8 @@ pub mod symmetric_pair;
 #[cfg(test)]
 pub(crate) mod test_app;
 pub mod undo;
+pub mod variable_output;
+pub mod variable_solve;
 pub mod variables;
 
 use dcm_frustum::app::Application;

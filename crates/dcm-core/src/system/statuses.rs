@@ -262,6 +262,10 @@ impl<F: Application> System<F> {
     /// `DCM2_g_node::set_solved_status(f, at)` (slot 102, 0xb4b960): the internal status 13 if the under-defined
     /// bits c are more than 0 (signed), else 12, and +508 = c. O(1).
     pub fn set_solved_status(&mut self, g: Id<GNode>, f: bool, at: ApplyState) {
+        if self.is_public_variable(g) {
+            self.public_variable_set_solved_status(g, f, at);
+            return;
+        }
         if self.geometry(g).type_bit & NOT_GEOMETRY != 0 {
             return;
         }
@@ -687,6 +691,7 @@ impl<F: Application> System<F> {
         for list in [dimensions, system_dimensions, dimensions] {
             self.set_list_output_statuses_d(list);
         }
+        self.set_e_output_statuses(p);
         self.process_g_node_statuses(p);
         if angle_loops && (self.any_overdefined_d(dimensions) || self.any_overdefined_d(system_dimensions)) {
             self.process_overdefined_angle_loops(p);

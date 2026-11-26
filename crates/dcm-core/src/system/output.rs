@@ -43,6 +43,7 @@ impl<F: Application> System<F> {
         self.output_all_transforms(p);
         self.output_all_g_statuses(p, sel);
         self.output_d_statuses(p, sel);
+        self.output_e_statuses(p, sel);
         if self.globals.cache_status != 4 {
             self.globals.cache_status = 4;
         }
@@ -55,6 +56,10 @@ impl<F: Application> System<F> {
         let lists = [partition.unknown, partition.resolved, partition.unresolved];
         for list in lists {
             for node in nodes_of(&self.g_nodes, &self.g_lists, list) {
+                if self.is_public_variable(node) {
+                    self.output_public_variable(node);
+                    continue;
+                }
                 self.apply_transform_output(node);
             }
         }
@@ -149,7 +154,9 @@ impl<F: Application> System<F> {
                 let k = if sel { 0 } else { 1 };
                 let (old, old_under) = (g.previous_status[k], g.previous_underdefined[k]);
                 let (status, under, ag) = (g.status, g.underdefined, self.geometries[g.geometry].app);
-                if old != status {
+                if old != status && self.is_public_variable(node) {
+                    self.change_v_status(old, status, ag);
+                } else if old != status {
                     self.change_status(old, status, ag);
                 }
                 if old_under != under {

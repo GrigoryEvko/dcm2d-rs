@@ -1,0 +1,137 @@
+//! The output of the public variables and of the e nodes after a solve: `variable_new_value`, `v_status`, and
+//! `e_status` (notes section 47.5), and the public statuses of the e nodes.
+
+use dcm_frustum::app::Application;
+use dcm_types::AppPtr;
+use dcm_types::enums::{DNodeStatus, GNodeStatus};
+
+use super::nodes::{GNode, VNode};
+use super::output::convert_not_changed;
+use super::{Partition, System};
+use crate::model::arena::Id;
+use crate::model::list::nodes_of;
+use crate::model::status::convert_not_consistent;
+use crate::options::keys;
+
+impl<F: Application> System<F> {
+    /// `DCM2_variable_g_node::apply_transform()` (slot 207, 0xb7e040) in `output_all_transforms` (0x634db0). O(1).
+    ///
+    /// `has_zero_transform`: the transform of the scalar freedom (the value minus the start value) is zero if its
+    /// absolute value is not more than the tolerance. The tolerance is the relative tolerance (manager globals +104),
+    /// or the linear accuracy (g2 globals +88) for the variable of a d node that is not an angle. A transform that is
+    /// not zero sends `variable_new_value` (`DCM2_variable::output_value`), unless option 1038200 is on. The manager
+    /// globals byte +32 is 0, and `update_some_caches_post_evaluation` is false.
+    pub(crate) fn output_public_variable(&self, v: Id<GNode>) {
+        let data = self.public_variable(v);
+        let angle = data.kind == 1;
+        let tolerance = match data.dimension {
+            Some(VNode::D(_)) if !angle => self.globals.linear_accuracy,
+            _ => self.globals.resolutions.relative,
+        };
+        let transform = data.value - data.start;
+        if crate::branch::jbe(transform.abs(), tolerance) || self.globals.options.flag(keys::VTK_FRUSTUM_MODE) {
+            return;
+        }
+        self.app.variable_new_value(data.value, self.geometry(v).app);
+    }
+
+    /// `DCM2_gm_change_status(old, new, freedom)` (0x5c2160) for a variable: the callback `v_status` on a change of the
+    /// public status, with the conversion of the status version. O(1).
+    pub(crate) fn change_v_status(&self, old: i32, new: i32, av: AppPtr) {
+        if old == new || av.is_null() {
+            return;
+        }
+        let version = self.globals.options.get(keys::VERSION_NUMBER);
+        let status = |v: i32| {
+            let v = convert_not_consistent(version, v);
+            GNodeStatus::try_from(dcm_types::ffi::g_node_status(v)).expect("the status maps give the values 0 to 11")
+        };
+        self.app.v_status(status(old), status(new), av);
+    }
+
+    /// `DCM2_e_node_list::output_status(sel)` (0x72f230) with `DCM2_v_node::output_status` (0xb858b0): the callback
+    /// `e_status` of each e node with a change, from the head of the e node list. O(e).
+    pub(crate) fn output_e_statuses(&self, p: Id<Partition>, sel: bool) {
+        let Some(list) = self.partitions[p].equations else {
+            return;
+        };
+        let version = self.globals.options.get(keys::VERSION_NUMBER);
+        let convert = |v: i32| {
+            let v = convert_not_changed(version, convert_not_consistent(version, v));
+            DNodeStatus::try_from(dcm_types::ffi::d_node_status(v)).expect("the status maps give the values 0 to 11")
+        };
+        for e in nodes_of(&self.e_nodes, &self.e_lists, list) {
+            let node = &self.e_nodes[e];
+            let old = node.previous_status[usize::from(!sel)];
+            if old != node.status && !node.app().is_null() {
+                self.app.e_status(convert(old), convert(node.status), node.app());
+            }
+        }
+    }
+
+    /// `set_list_output_statuses` on the e node list (+184): each e node gets `DCM2_v_node::set_output_status(s)`
+    /// (slot 43, 0xb854d0) with `dcm_status()` (0xb86180): +216 becomes the worse of +216 and the public status of the
+    /// internal status. O(e).
+    pub(crate) fn set_e_output_statuses(&mut self, p: Id<Partition>) {
+        let Some(list) = self.partitions[p].equations else {
+            return;
+        };
+        let k = super::edit::status_slot(self.globals.apply_state.0);
+        for e in nodes_of(&self.e_nodes, &self.e_lists, list) {
+            let node = &mut self.e_nodes[e];
+            let s = crate::model::status::d_node_status_of(node.s_status[k]);
+            node.status = super::statuses::worse_d_node_status(node.status, s);
+        }
+    }
+
+    /// `DCM2_e_node_list::reset_status()` (0x72f330): `DCM2_v_node::reset_status` (0xb861a0) for each e node, as
+    /// [`Self::reset_d_status`] does for a d node. O(e).
+    pub(crate) fn reset_e_statuses(&mut self, p: Id<Partition>) {
+        let Some(list) = self.partitions[p].equations else {
+            return;
+        };
+        let k = super::edit::status_slot(self.globals.apply_state.0);
+        for e in nodes_of(&self.e_nodes, &self.e_lists, list) {
+            let node = &mut self.e_nodes[e];
+            if matches!(node.s_status[k], 3 | 6..=10) {
+                node.s_status[k] = 11;
+            }
+            if k == 0 {
+                node.status = 0;
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use dcm_types::AppPtr;
+
+    use crate::system::System;
+    use crate::system::test_app::TestApp;
+
+    #[test]
+    fn a_variable_with_a_zero_transform_sends_no_new_value_and_the_reset_keeps_a_resolved_e_node() {
+        let mut app = TestApp::default();
+        app.variables.borrow_mut().insert(2, 1.0);
+        app.equations.insert(4, (0, 0.0));
+        let mut s = System::new(app, 1.0e-8, 1000.0);
+        let v = s.add_free_variable(AppPtr::from_addr(2));
+        let e = s.add_equation(AppPtr::from_addr(4)).expect("equation 4");
+        let _ = s.app.take_log();
+        s.output_public_variable(v);
+        assert!(s.app.take_log().is_empty());
+        s.public_variable_set_value(v, 1.5);
+        s.output_public_variable(v);
+        assert_eq!(s.app.take_log(), ["variable_new_value(1.5, 2)"]);
+        // The reset gives the status 11 to the status 10, and the public status 0 in the state 0.
+        let p = s.partition_of_e(e);
+        let k = super::super::edit::status_slot(0);
+        s.e_nodes[e].s_status[k] = 10;
+        s.e_nodes[e].status = 11;
+        s.reset_e_statuses(p);
+        assert_eq!((s.e_nodes[e].s_status[k], s.e_nodes[e].status), (11, 0));
+        s.set_e_output_statuses(p);
+        assert_eq!(s.e_nodes[e].status, 11);
+    }
+}

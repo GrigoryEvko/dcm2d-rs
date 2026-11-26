@@ -39,6 +39,29 @@ impl<F: Application> System<F> {
         }
     }
 
+    /// Stop at the solve of `DCM_re_evaluate` (0x39ac10) for the paths of the equations that have no port: a
+    /// non-linear equation (`DCM2_e_node::nl_required_value`, 0x45b7d0, and the 1-D Newton solve) and a linear
+    /// equation with a g node term. A linear equation with variable terms only continues. O(e) in the e nodes.
+    ///
+    /// # Panics
+    ///
+    /// If an e node is not linear, or if a term of an e node is not a public variable.
+    #[track_caller]
+    pub(crate) fn stop_at_equation_solve(&self) {
+        for (_, e) in self.e_nodes.iter() {
+            if e.equation.kind != super::e_node::EType::LINEAR {
+                not_ported(
+                    "DCM2_e_node::nl_required_value",
+                    0x45_b7d0,
+                    "B.2 (non-linear equations)",
+                );
+            }
+            if e.terms.iter().any(|t| !self.is_public_variable(t.variable)) {
+                not_ported("a g node term in the solve", 0x60_e680, "B.2 (non-linear equations)");
+            }
+        }
+    }
+
     /// `DCM_add_v(ds, av)` (0x39a800): a free variable, `DCM2_idimension_system::add_v(void *)` (0x62cb10). Refer to
     /// [`Self::add_free_variable`].
     pub fn add_v(&mut self, av: AppPtr) -> Id<GNode> {

@@ -458,6 +458,10 @@ impl<F: Application> System<F> {
     pub fn initialise_for_resolve(&mut self, list: Id<crate::model::list::NodeList<GNode>>, a1: bool) {
         let _ = a1;
         for g in nodes_of(&self.g_nodes, &self.g_lists, list) {
+            if self.is_public_variable(g) {
+                self.reset_public_variable_for_compute(g);
+                continue;
+            }
             let geometry = self.geometry_mut(g);
             if geometry.is_not_geometry() {
                 continue;
@@ -524,12 +528,16 @@ impl<F: Application> System<F> {
         let nodes = nodes_of(&self.g_nodes, &self.g_lists, unknown);
         for &g in &nodes {
             self.initialise_g_node(p, g);
+            if self.is_public_variable(g) {
+                self.initialise_public_variable(g);
+            }
         }
         let dimensions = self.partitions[p].dimensions;
         for d in nodes_of(&self.d_nodes, &self.d_lists, dimensions) {
             self.initialise_d_node(d);
         }
         self.initialise_r_nodes(p);
+        self.initialise_equations(p);
         for &g in &nodes {
             self.initialise_resolving_bias(g);
         }
