@@ -1,0 +1,38 @@
+{
+  "name": "b4e_comsol_shared_end",
+  "description": "B.4 part i: b4_comsol without the SYMMETRIC 15, the point 7, and the line 8. The fixed point 1, the free point 2 with a distance, the free point 3 at the midpoint of the points 1 and 2, the free point 4 with an equal distance (1, 2) and (1, 4) that shares the fixed end 1, and the free circles 5 and 6 with a radius and an equal radius. Then a new value of the distance and a second solve.",
+  "callbacks": ["abort_dcm"],
+  "geometry": [
+    {"id": 1, "point": [0.0, 0.0]},
+    {"id": 2, "point": [3.0, 1.0]},
+    {"id": 3, "point": [1.0, 1.0]},
+    {"id": 4, "point": [0.5, 2.5]},
+    {"id": 5, "circle": {"center": [6.0, 0.0], "radius": 1.5}},
+    {"id": 6, "circle": {"center": [9.0, 1.0], "radius": 1.0}}
+  ],
+  "dimensions": [
+    {"id": 10, "type": "DCM_DISTANCE", "value": 4.0, "geometry": [1, 2]},
+    {"id": 11, "type": "DCM_MIDPOINT", "geometry": [1, 2, 3]},
+    {"id": 12, "type": "DCM_EQUAL_DISTANCE", "geometry": [1, 2, 1, 4]},
+    {"id": 13, "type": "DCM_RADIUS", "value": 2.0, "geometry": [5]},
+    {"id": 14, "type": "DCM_EQUAL_RADIUS", "geometry": [5, 6]}
+  ],
+  "steps": [
+    {"op": "set_option", "option": "DCM_OP_USE_WORST_PARTIAL_STATUS_ON"},
+    {"op": "set_option", "option": "DCM_OP_CHAIN_SOLVING_ON"},
+    {"op": "set_option", "option": "DCM_OP_ABORT_ON"},
+    {"op": "set_option2", "key": 17703, "value": 0},
+    {"op": "set_option2", "key": 10440, "value": 0},
+    {"op": "add_all"},
+    {"op": "fix", "id": 1},
+    {"op": "reset", "n": 0},
+    {"op": "re_evaluate"},
+    {"op": "constraint_balance"},
+    {"op": "snapshot"},
+    {"op": "set_value", "id": 10, "value": 5.0},
+    {"op": "reset", "n": 0},
+    {"op": "re_evaluate"},
+    {"op": "constraint_balance"},
+    {"op": "snapshot"}
+  ]
+}

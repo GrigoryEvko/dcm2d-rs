@@ -140,14 +140,16 @@ impl<F: Application> System<F> {
     /// of the system. The list moves give the unknown list its order again. O(n) nodes, plus O(f²) pairs of fixed
     /// geometries.
     ///
-    /// `add_symmetries` (0x25b6e0) returns at once if the byte +32 is 1, or if the count of the SYMMETRIC
-    /// constraints (global data +52) is 0. With the byte +32 equal to 0, the loop of the sets (decompiled lines 207
-    /// to 225) finds no set.
+    /// `add_symmetries` (0x25b6e0) returns at once if the byte +32 is 1, if the list has 1 node or less, if the
+    /// count of the SYMMETRIC constraints (global data +52) is 0, or if the manager globals byte +19 ("use best
+    /// code", `cmp byte ptr [rax+13h], 0` at 0x25b731) is 0. The port requires that the byte +19 is 0, thus the
+    /// function adds no symmetry. With the byte +32 equal to 0, the loop of the sets (decompiled lines 207 to 225)
+    /// finds no set.
     ///
     /// # Panics
     ///
-    /// For `add_between_all_fixed` (0x262bc0, manager globals byte +19 "use best code" is set), for a fixed
-    /// geometry that is not a point, a line, or a circle, and for the symmetries of `add_symmetries` (task B.4).
+    /// For `add_between_all_fixed` (0x262bc0, manager globals byte +19 "use best code" is set), and for a fixed
+    /// geometry that is not a point, a line, or a circle.
     pub(crate) fn add_simple_constraints(&mut self, b: BetweenFixed) {
         self.erase_d_list(b.list);
         assert!(
@@ -180,10 +182,8 @@ impl<F: Application> System<F> {
         if g_fixed.len() >= 2 {
             self.add_coincidents(b, &g_fixed);
             self.add_tangents(b, &g_fixed);
-            assert!(
-                b.in_partition || self.partitions[b.system].global_data.symmetric == 0,
-                "the symmetries of add_symmetries (0x25b6e0) come with task B.4"
-            );
+            // `add_symmetries` (0x25b6e0, the `cmp byte ptr [rax+13h], 0` at 0x25b731) returns at once without the
+            // manager globals byte +19, which the assert above requires.
         }
         self.bulk(fixed, unknown);
         self.drop_list(fixed);

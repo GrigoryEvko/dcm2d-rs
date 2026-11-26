@@ -586,6 +586,30 @@ fn the_coincident_gate_of_byte_32_needs_a_bond_that_is_not_between_fixed() {
 }
 
 #[test]
+fn add_symmetries_adds_nothing_without_the_byte_19() {
+    let mut app = TestApp::default();
+    app.shapes.insert(1, Shape::Line([0.0, 0.0], [1.0, 0.0]));
+    app.shapes.insert(2, Shape::Point([3.0, 2.0]));
+    let mut s = System::new(app, 1.0e-8, 1000.0);
+    for a in 1..=2 {
+        let g = s.add_g(AppPtr::from_addr(a)).expect("a geometry");
+        s.fix(g);
+    }
+    let main = s.main;
+    s.partitions[main].global_data.symmetric = 1;
+    let list = s.temporary_d_list(main);
+    let b = BetweenFixed {
+        system: main,
+        list,
+        in_partition: false,
+    };
+    // 0x25b731: `add_symmetries` returns at once if the manager globals byte +19 is 0.
+    s.add_simple_constraints(b);
+    assert!(s.d_lists[list].is_empty());
+    s.drop_d_list(list);
+}
+
+#[test]
 fn bulk_d_reverses_the_source_before_the_target() {
     let mut s = point_and_fixed_circle([2.0, 0.0], [0.0, 0.0]);
     let main = s.main;
