@@ -70,8 +70,8 @@ impl<F: Application> System<F> {
     ///     none.
     /// 13. `mark_unresolvable_identities` (0x643d60): ported, refer to [`Self::mark_unresolvable_identities`].
     /// 14. `process_degenerate_e_nodes` (0x62d480): it walks the e node list (+184). The slice has no e node.
-    /// 15. `prune_identity` (0x632cd0): ported (`System::prune_identity` in `partition/identity.rs`). The result goes to +2508, which the slice
-    ///     does not read.
+    /// 15. `prune_identity` (0x632cd0): ported (`System::prune_identity` in `partition/identity.rs`). The result goes to +2508
+    ///     (`PlanState::identity_count`), which the constructor of a split child reads.
     /// 16. `process_spline_g_nodes` (0x9a3d80) and `process_conic_g_nodes` (0x312420): they return if the global
     ///     data counts +28 (splines) and +32 (conics) are 0.
     /// 17. `process_conic_circular` (0x30a0e0): slot 154 (`conic_circular_r_node`, 0x287ab0) of a plain r node is
@@ -102,7 +102,7 @@ impl<F: Application> System<F> {
         self.pre_process_bf_bonds(p);
         self.process_directed_distances(p);
         self.mark_unresolvable_identities(p);
-        self.prune_identity(p);
+        self.partitions[p].plan.identity_count = self.prune_identity(p);
         self.preprocess_pp_aligned(p);
     }
 
