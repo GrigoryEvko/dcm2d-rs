@@ -192,4 +192,7 @@ api_table! {
         ffi::DCM_discontinuity_side,
         *mut f64
     ) -> ffi::DCM_bs_status;
+    /// `DCM_add_dp(ds, app_ptr, p1, p2)`: the d node `DCM_EQUAL_PARAMETER` between two p nodes
+    add_dp = c"DCM_add_dp":
+        fn(*mut ffi::dimension_system, *mut c_void, *mut ffi::p_node, *mut ffi::p_node) -> *mut ffi::d_node;
 }

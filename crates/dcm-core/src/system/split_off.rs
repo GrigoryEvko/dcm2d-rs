@@ -17,6 +17,7 @@ use dcm_frustum::app::Application;
 
 use super::nodes::{Bond, DNode, FixedState, GNode, Geometry};
 use super::split::{ComponentId, EdgeId, Split, SplitFlags, SplitKind, VertexId};
+use super::split_one_point::OnePointMarker;
 use super::{Partition, System};
 use crate::model::arena::Id;
 use crate::model::kinds::{ConstraintKind, GeometryKind};
@@ -62,6 +63,8 @@ pub struct SplitNodes {
     pub markers: BTreeMap<Id<GNode>, TwoPointMarker>,
     /// The renormalised d nodes
     pub renormalised: BTreeMap<Id<DNode>, Renormalised>,
+    /// The one-point markers (`split_one_point.rs`)
+    pub one_point_markers: BTreeMap<Id<GNode>, OnePointMarker>,
 }
 
 /// The two sets of flagged nodes that `DCM2_split_reducible` (0x9c2ea0, decompiled lines 1812 to 1819) gives to
@@ -242,7 +245,7 @@ impl<F: Application> System<F> {
     /// With `all`, the splittable states 1 and 2 give `true`, else only 2. O(n) in the class.
     ///
     /// Slot 325 of a g node in the slice: refer to [`Self::split_slot_325`].
-    fn split_equivalent_to_unsplittable(&self, g: Id<GNode>, all: bool) -> bool {
+    pub(super) fn split_equivalent_to_unsplittable(&self, g: Id<GNode>, all: bool) -> bool {
         self.split_equivalent_class(g).into_iter().rev().any(|x| {
             let state = self.g_nodes[x].drag.map_or(0, |d| d.splittable);
             self.split_slot_325(x) || self.split_pgm_loop_rim_node(x) || state == 2 || (all && state == 1)
@@ -526,32 +529,39 @@ impl<F: Application> System<F> {
 
 impl<F: Application> System<F> {
     /// The walk of `split_connected_component` (0x9c2310, decompiled lines 130 thru 160) after `merge_components`:
-    /// in the sequence of [`Split::split_off_order`], a component of the type 0 gets `split_off_one_point` and a
-    /// component of the type 1 gets [`Self::split_off_two_point`]. The type is read when the walk gets to the
-    /// component. O(c·(e + b)).
+    /// from the tail of the component list to the head, not the head, a component of the type 0 gets
+    /// `split_off_one_point` and a component of the type 1 gets [`Self::split_off_two_point`]. The type is read when
+    /// the walk gets to the component. The walk keeps the next component before each call, and reads the head again
+    /// after the call, as the original does. O(c·(c + e + b)).
     ///
     /// # Panics
     ///
-    /// For a component of the type 0 (`split_off_one_point`, 0x9c16c0, task B.5), and where
-    /// [`Self::split_off_two_point`] panics.
+    /// Where [`Self::split_off_one_point`] and [`Self::split_off_two_point`] panic.
     pub fn split_off_components(&mut self, s: &mut Split, flags: &mut SplitFlags) {
-        for c in s.split_off_order() {
-            match s.components[c].kind {
-                0 => not_ported("split_off_one_point", 0x9c_16c0),
-                1 => {
-                    let p = s.partition.expect("the split object has its partition (+112 to +152)");
-                    self.split_off_two_point(p, s, c, flags);
-                }
-                _ => {}
+        let Some(&head) = s.component_list.first() else {
+            return;
+        };
+        let mut head = head;
+        let mut next = s.previous_component(head);
+        while next != head {
+            let c = next;
+            next = s.previous_component(c);
+            let kind = s.components[c].kind;
+            if !matches!(kind, 0 | 1) {
+                continue;
             }
+            let p = s.partition.expect("the split object has its partition (+112 to +152)");
+            if kind == 0 {
+                self.split_off_one_point(p, s, c, flags);
+            } else {
+                self.split_off_two_point(p, s, c, flags);
+            }
+            head = s.component_list[0];
         }
     }
 
-    /// Slot 369 (`verify`) of a marker. O(n²).
-    ///
-    /// # Panics
-    ///
-    /// For a marker that is not a two-point marker (`DCM2_one_point_marker::verify`, 0x9b1f80, task B.5).
+    /// Slot 369 (`verify`) of a marker: [`Self::verify_one_point`] for a one-point marker, else
+    /// [`Self::verify_two_point`]. O(n²).
     pub fn verify_marker(
         &mut self,
         p: Id<Partition>,
@@ -559,8 +569,8 @@ impl<F: Application> System<F> {
         list: Option<Id<NodeList<GNode>>>,
         sets: VerifySets<'_>,
     ) -> bool {
-        if !self.split_nodes.markers.contains_key(&marker) {
-            not_ported("DCM2_one_point_marker::verify", 0x9b_1f80);
+        if self.split_nodes.one_point_markers.contains_key(&marker) {
+            return self.verify_one_point(p, marker, list);
         }
         self.verify_two_point(p, marker, list, sets)
     }
@@ -644,7 +654,7 @@ impl<F: Application> System<F> {
     ///
     /// For an active bond of `g` with a splitting equivalence (`second_visit`, `copy_bond` 0x9b52f0, and the
     /// recursion, task B.5).
-    fn split_all_equivalent(
+    pub(super) fn split_all_equivalent(
         &mut self,
         p: Id<Partition>,
         g: Id<GNode>,
@@ -726,7 +736,7 @@ impl<F: Application> System<F> {
     /// # Panics
     ///
     /// For a line (`check_line_set_parallels`, 0x5fedd0), a circle, or a circle in the class of a point: task B.5.
-    fn check_split_equivalents(&self, g: Id<GNode>) {
+    pub(super) fn check_split_equivalents(&self, g: Id<GNode>) {
         match self.geometry(g).kind.0 {
             0 => {
                 if self
@@ -747,7 +757,8 @@ impl<F: Application> System<F> {
     /// the edges of the component and the bonds of the two nodes.
     ///
     /// 1. [`Self::split_two_point_splittable`] with the result of slot 2 (`translation_only`: `false` for the object
-    ///    1, `true` for the objects 2 and 3). A `false` result merges the component (task B.5).
+    ///    1, `true` for the objects 2 and 3). A `false` result merges the component ([`Split::merge`]), and nothing
+    ///    more occurs.
     /// 2. The top edge of `c` goes off the stack. Its virtual partner gives the two nodes a (+72) and b (+80) of the
     ///    pair. The other component is the component of the partner.
     /// 3. A node that [`Self::split_splittable_geometry`] permits gets its split child
@@ -762,12 +773,12 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For a merge (`DCM2_split_component::merge`, 0x9b9770), for `fixed_node_in_set` (0x9b7250), and where the
-    /// called functions panic.
+    /// Where the called functions panic.
     pub fn split_off_two_point(&mut self, p: Id<Partition>, s: &mut Split, c: ComponentId, flags: &mut SplitFlags) {
         let translation = s.kind != SplitKind::WithAngles;
         if !self.split_two_point_splittable(s, c, translation) {
-            not_ported("DCM2_split_component::merge in split_off_two_point", 0x9b_9770);
+            s.merge(c);
+            return;
         }
         let top = s.components[c]
             .edges
@@ -850,11 +861,7 @@ impl<F: Application> System<F> {
     /// `NOT_GEOMETRY` at the head of the resolved list of `p`, with no creation number. R2 (+544) and its partner R1
     /// get the marker (+328). Return the marker. O(1).
     fn new_two_point_marker(&mut self, p: Id<Partition>, data: TwoPointMarker) -> Id<GNode> {
-        let geometry = Geometry::new(GeometryKind::NOT_GEOMETRY, dcm_types::AppPtr::NULL, false);
-        let bonds = self.bond_lists.insert(NodeList::new());
-        let marker = self.insert_g_node(geometry, bonds);
-        let resolved = self.partitions[p].resolved;
-        move_to_list(&mut self.g_nodes, &mut self.g_lists, marker, Some(resolved), None);
+        let marker = self.new_marker_g_node(p);
         self.split_nodes.markers.insert(marker, data);
         let r1 = self.split_nodes.renormalised[&data.split].partner;
         for d in [data.split, r1] {
@@ -865,28 +872,82 @@ impl<F: Application> System<F> {
         marker
     }
 
-    /// `DCM2_two_point_marker::get_split_g_node(&d)` (slot 372, 0x9b0a70): the child a (+552) if a is split, else
-    /// the child b (+560) if b is split, else `None`, and the renormalised d node R2 (+544). O(1).
-    #[must_use]
-    pub fn split_g_node(&self, marker: Id<GNode>) -> (Option<Id<GNode>>, Id<DNode>) {
-        let m = self.split_nodes.markers[&marker];
-        let g = if m.split_a { Some(m.a) } else { m.split_b.then_some(m.b) };
-        (g, m.split)
+    /// The constructor `DCM2_marker_g_node` (0x6af890) of a marker: a g node of the type `NOT_GEOMETRY` at the head of
+    /// the resolved list of `p` (split +128, measured: the argument a5 of `DCM2_split_reducible`), with no creation
+    /// number. O(1).
+    pub(super) fn new_marker_g_node(&mut self, p: Id<Partition>) -> Id<GNode> {
+        let geometry = Geometry::new(GeometryKind::NOT_GEOMETRY, dcm_types::AppPtr::NULL, false);
+        let bonds = self.bond_lists.insert(NodeList::new());
+        let marker = self.insert_g_node(geometry, bonds);
+        let resolved = self.partitions[p].resolved;
+        move_to_list(&mut self.g_nodes, &mut self.g_lists, marker, Some(resolved), None);
+        marker
     }
 
-    /// `DCM2_two_point_marker::verify_double_bond()` (slot 370, 0x9b1570): 0 if R2 (+544) does not have 2
-    /// constraints (`n_constraints`, slot 64, reads +248). O(1).
+    /// Slot 372 (`get_split_g_node(&d)`) of a marker. O(1).
+    ///
+    /// - `DCM2_one_point_marker::get_split_g_node` (0x9b0760): the child (+544) and no d node.
+    /// - `DCM2_two_point_marker::get_split_g_node` (0x9b0a70): the child a (+552) if a is split, else the child b
+    ///   (+560) if b is split, else `None`, and the renormalised d node R2 (+544).
+    #[must_use]
+    pub fn split_g_node(&self, marker: Id<GNode>) -> (Option<Id<GNode>>, Option<Id<DNode>>) {
+        if let Some(m) = self.split_nodes.one_point_markers.get(&marker) {
+            return (Some(m.child), None);
+        }
+        let m = self.split_nodes.markers[&marker];
+        let g = if m.split_a { Some(m.a) } else { m.split_b.then_some(m.b) };
+        (g, Some(m.split))
+    }
+
+    /// Slot 370 (`verify_double_bond`) of a marker. A one-point marker has the function of
+    /// `DCM2_split_marker_g_node` (0x9b06f0), which gives 0 (measured in `c8_over_defined_rectangle`).
+    /// `DCM2_two_point_marker::verify_double_bond()` (0x9b1570) gives 0 if R2 (+544) does not have 2 constraints
+    /// (`n_constraints`, slot 64, reads +248). O(1).
+    ///
+    /// Measured: each call in `c8_polygon`, `c8_rectangle`, and `c8_over_defined_rectangle` has an R2 of the type 0
+    /// with 1 row, or a one-point marker, and gives 0. The double bond branch, from the decompiled text only: c1 and
+    /// c2 are the ends of R2, and p1 and p2 are the ends of R1. After `try_to_free_radius(c1)`, two active bonds of c1
+    /// of the type 43 to c2 give 2 (R2 is one of them). Else the same count for p1 and p2. Else
+    /// `resolvable_if_split(c1)` or `resolvable_if_split(p1)` gives 1, and else the result is 2 minus
+    /// `DCM2_scale_or_affine(c1, p1)`. Then `reset_freed_radius(c1)`.
     ///
     /// # Panics
     ///
-    /// For 2 constraints (the double bond test, task B.5).
+    /// For 2 constraints (the double bond branch, task B.5).
     #[must_use]
     pub fn verify_double_bond(&self, marker: Id<GNode>) -> i32 {
+        if self.split_nodes.one_point_markers.contains_key(&marker) {
+            return 0;
+        }
         let r2 = self.split_nodes.markers[&marker].split;
         if self.d_nodes[r2].rows != 2 {
             return 0;
         }
         not_ported("verify_double_bond of a double bond", 0x9b_1570)
+    }
+
+    /// The type that `DCM2_d_node::measured_value` (slot 92, 0x409f90) measures for the d node `d`: DISTANCE for a
+    /// renormalised d node of the type 43, else the type of `d`. O(1).
+    ///
+    /// A renormalised d node has no own slot 92. Its type 43 is not 0 or 38, thus slot 92 calls `DCM2_dm_distance`
+    /// (0x395570) with the circle root +244, as a DISTANCE does. Measured in `c8_rectangle` (step 85): the value of a
+    /// type 43 between two points is the value of the DISTANCE between the same points (2.0017828312112855).
+    ///
+    /// # Panics
+    ///
+    /// For a renormalised d node of the type 43 with an end that is not a point (the circles of a translation bond,
+    /// task B.5).
+    #[must_use]
+    pub fn measured_kind(&self, d: Id<DNode>) -> ConstraintKind {
+        let kind = self.d_nodes[d].kind;
+        if kind.0 != TRANSLATION_BOND || !self.split_nodes.renormalised.contains_key(&d) {
+            return kind;
+        }
+        let (a, b) = self.split_d_ends(d);
+        if self.geometry(a).kind != GeometryKind::POINT || self.geometry(b).kind != GeometryKind::POINT {
+            not_ported("the measured value of a type 43 between circles", 0x40_9f90);
+        }
+        ConstraintKind::DISTANCE
     }
 
     /// The two ends of the d node `d`: the g nodes of its first and second bond. O(1).
@@ -938,7 +999,7 @@ impl<F: Application> System<F> {
     /// `resolvable_at_split(g, other)` (0x9b17e0): with the radius of `g` free, `rigid_copy_base` (slot 304) gives
     /// null, thus the result is [`Self::resolvable_if_split`] of `g` or of `other`. The node data of the slice has no
     /// offset node (slot 12), thus no regenerated parametric test follows. O(n).
-    fn resolvable_at_split(&mut self, p: Id<Partition>, g: Id<GNode>, other: Id<GNode>) -> bool {
+    pub(super) fn resolvable_at_split(&mut self, p: Id<Partition>, g: Id<GNode>, other: Id<GNode>) -> bool {
         self.split_check_free_radius(g);
         self.resolvable_if_split(p, g) || self.resolvable_if_split(p, other)
     }
@@ -1020,7 +1081,14 @@ impl<F: Application> System<F> {
     /// `unsplit` finds the d node of the ring whose marker has it as `split_d_node`: R2. Then each child that is not
     /// its parent gets `DCM2_g_node::unsplit(parent)` (slot 253, `unsplit_child`), first the child of R2's
     /// first bond. Then R1 and R2 go (slot 21, `erase_between_fixed`).
+    ///
+    /// # Panics
+    ///
+    /// For a one-point marker (`DCM2_one_point_marker::unsplit_and_erase`, 0x9b1de0, task B.5).
     pub fn unsplit_and_erase(&mut self, marker: Id<GNode>) {
+        if self.split_nodes.one_point_markers.contains_key(&marker) {
+            not_ported("DCM2_one_point_marker::unsplit_and_erase", 0x9b_1de0);
+        }
         let m = self.split_nodes.markers[&marker];
         let r2 = m.split;
         let r1 = self.split_nodes.renormalised[&r2].partner;
@@ -1270,6 +1338,39 @@ mod tests {
         assert!(s.split_fixed_sets_permit(&split, 0, p[0], p[3]));
     }
 
+    /// The square after `split_off_components` of the object `kind`: the split, its marker, and the flags.
+    fn split_square(s: &mut System<TestApp>, p: [Id<GNode>; 4], kind: SplitKind) -> (Split, Id<GNode>) {
+        let main = s.main;
+        let mut split = square_split(s, p, kind);
+        split.partition = Some(main);
+        let g_new = s.g_lists.insert(NodeList::new());
+        s.owner.insert(g_new, main);
+        split.g_new = Some(g_new);
+        s.split_off_components(&mut split, &mut SplitFlags::default());
+        let &marker = split.markers.last().expect("a marker");
+        (split, marker)
+    }
+
+    #[test]
+    fn the_translation_bond_of_two_points_measures_as_a_distance() {
+        let (mut s, p) = square();
+        let (_, marker) = split_square(&mut s, p, SplitKind::WithoutAngles);
+        let m = s.split_nodes.markers[&marker];
+        let r1 = s.split_nodes.renormalised[&m.split].partner;
+        assert_eq!(s.d_nodes[m.split].kind.0, super::TRANSLATION_BOND);
+        assert_eq!(m.kind, 1);
+        for d in [m.split, r1] {
+            assert_eq!(s.measured_kind(d), crate::model::kinds::ConstraintKind::DISTANCE);
+        }
+        // A d node of the model keeps its type, and a type 43 between a point and a line stops the port.
+        let h = bond_of(&s, p[1], 10);
+        let d = s.bonds[h].d_node;
+        assert_eq!(s.measured_kind(d), s.d_nodes[d].kind);
+        s.geometry_mut(m.a).kind = GeometryKind::LINE;
+        let stop = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| s.measured_kind(m.split)));
+        assert!(stop.is_err());
+    }
+
     #[test]
     fn the_split_of_the_square_and_its_undo_keep_the_bonds_and_count_the_new_nodes() {
         let (mut s, p) = square();
@@ -1310,7 +1411,7 @@ mod tests {
         let r1 = s.split_nodes.renormalised[&m.split].partner;
         assert_eq!(split.edges[partner].bond, Some(s.d_nodes[r1].bonds[0]));
         assert_eq!(s.split_nodes.renormalised[&r1].partner, m.split);
-        assert_eq!(s.split_g_node(marker), (Some(c1), m.split));
+        assert_eq!(s.split_g_node(marker), (Some(c1), Some(m.split)));
         assert_eq!(s.verify_double_bond(marker), 0);
         // Two lines at +552 and +560 pass the test at once (`LABEL_22`). The false path of `verify` is the path of
         // `c8_over_defined` in the oracle.

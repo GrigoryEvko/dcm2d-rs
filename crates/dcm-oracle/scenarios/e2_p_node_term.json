@@ -1,0 +1,53 @@
+{
+  "name": "e2_p_node_term",
+  "description": "B.2 part e with the profile of COMSOL: a p node on an ellipse as a term of a non-linear equation (CGEquation::addParToEq: DCM_add_p_to_e) and of a linear equation, which does not accept it. A second add removes the term (removeParFromEq). Then the erase of the equations and of the p node, and a solve. The model of the oracle gives no residual value for a p node, thus no solve occurs while the term is in the equation. A free point 4 at a distance from the point 2 gives the query callbacks.",
+  "profile": "comsol",
+  "geometry": [
+    {"id": 1, "ellipse": {"center": [0.0, 0.0], "direction": [1.0, 0.0], "major_radius": 3.0, "minor_radius": 2.0}},
+    {"id": 2, "point": [2.9, 0.6]},
+    {"id": 4, "point": [4.5, 0.6]}
+  ],
+  "dimensions": [
+    {"id": 10, "type": "DCM_COINCIDENT", "geometry": [2, 1], "help_parameters": {"1": 0.2}},
+    {"id": 15, "type": "DCM_DISTANCE", "value": 1.5, "geometry": [4, 2]}
+  ],
+  "parameters": [
+    {"id": 20, "dimension": 10, "geometry": 1}
+  ],
+  "equations": [
+    {"id": 30, "type": "DCM_NON_LINEAR_EQUATION", "constant": -0.5, "terms": [{"id": 31, "node": 20, "coefficient": 1.0}]},
+    {"id": 33, "constant": -0.5, "terms": [{"id": 34, "node": 20, "coefficient": 1.0}]}
+  ],
+  "steps": [
+    {"op": "set_option", "option": "DCM_OP_USE_WORST_PARTIAL_STATUS_ON"},
+    {"op": "set_option", "option": "DCM_OP_CHAIN_SOLVING_ON"},
+    {"op": "set_option", "option": "DCM_OP_ABORT_ON"},
+    {"op": "set_option2", "key": 17703, "value": 0},
+    {"op": "set_option2", "key": 10440, "value": 0},
+    {"op": "add", "id": 1},
+    {"op": "status", "id": 1},
+    {"op": "fix", "id": 1},
+    {"op": "add", "id": 2},
+    {"op": "add", "id": 4},
+    {"op": "add", "id": 10},
+    {"op": "add", "id": 15},
+    {"op": "add", "id": 20},
+    {"op": "status", "id": 20},
+    {"op": "add", "id": 30},
+    {"op": "add", "id": 31},
+    {"op": "add", "id": 33},
+    {"op": "add", "id": 34},
+    {"op": "status", "id": 30},
+    {"op": "add", "id": 31},
+    {"op": "erase", "id": 33},
+    {"op": "erase", "id": 30},
+    {"op": "reset", "n": 0},
+    {"op": "re_evaluate"},
+    {"op": "status", "id": 20},
+    {"op": "snapshot"},
+    {"op": "erase", "id": 20},
+    {"op": "reset", "n": 0},
+    {"op": "re_evaluate"},
+    {"op": "snapshot"}
+  ]
+}

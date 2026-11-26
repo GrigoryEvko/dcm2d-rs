@@ -96,26 +96,71 @@ fn a_distance_of_a_point_and_a_circle_uses_the_dimension_points_of_the_root() {
             value,
         );
         s.d_nodes[d].circle_roots[1] = 1;
-        if expected {
-            assert!(s.d_node_satisfied(d));
-        } else {
-            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| s.d_node_satisfied(d)));
-            assert!(result.is_err(), "find_help_points is not in the port");
-        }
+        assert_eq!(s.d_node_satisfied(d), expected);
     }
 }
 
+/// The result of slot 107 for a model of [`model`] with the circle root 1.
+fn satisfied_with_root_1(a: Shape, b: Shape, kind: DType, value: f64) -> bool {
+    let (mut s, d) = model(a, b, kind, value);
+    s.d_nodes[d].circle_roots[1] = 1;
+    assert_eq!(s.d_satisfied_measure(d), SatisfiedMeasure::Measured);
+    s.d_node_satisfied(d)
+}
+
 #[test]
-fn a_tangent_is_not_measured() {
-    let (s, d) = model(
-        Shape::Line([0.0, 0.0], [1.0, 0.0]),
+fn a_distance_with_the_circle_first_or_two_circles_is_measured() {
+    let c = Shape::Circle([0.0, 0.0], 2.0);
+    assert!(satisfied_with_root_1(c, Shape::Point([5.0, 0.0]), DType::Distance, 3.0));
+    assert!(!satisfied_with_root_1(
+        c,
+        Shape::Point([5.0, 0.0]),
+        DType::Distance,
+        2.0
+    ));
+    // Two circles: the gap of the minimum distance.
+    assert!(satisfied_with_root_1(
+        c,
+        Shape::Circle([6.0, 0.0], 1.0),
+        DType::Distance,
+        3.0
+    ));
+    assert!(!satisfied_with_root_1(
+        c,
+        Shape::Circle([6.0, 0.0], 1.0),
+        DType::Distance,
+        2.5
+    ));
+}
+
+#[test]
+fn a_tangent_compares_the_gap_with_l() {
+    let line = Shape::Line([0.0, 0.0], [1.0, 0.0]);
+    assert!(satisfied_with_root_1(
+        line,
+        Shape::Circle([0.0, 2.0], 2.0),
+        DType::Tangent,
+        0.0
+    ));
+    assert!(!satisfied_with_root_1(
+        line,
         Shape::Circle([0.0, 5.0], 2.0),
         DType::Tangent,
-        0.0,
-    );
-    assert_eq!(s.d_satisfied_measure(d), SatisfiedMeasure::NotMeasured);
-    assert!(s.d_node_satisfied(d));
-    assert!(s.split_satisfied(d));
+        0.0
+    ));
+    let c = Shape::Circle([0.0, 0.0], 2.0);
+    assert!(satisfied_with_root_1(
+        c,
+        Shape::Circle([3.0, 0.0], 1.0),
+        DType::Tangent,
+        0.0
+    ));
+    assert!(!satisfied_with_root_1(
+        c,
+        Shape::Circle([3.5, 0.0], 1.0),
+        DType::Tangent,
+        0.0
+    ));
 }
 
 #[test]
@@ -130,5 +175,23 @@ fn a_radius_compares_the_value_with_the_radius() {
         s.globals.apply_state = ApplyState(4);
         assert_eq!(s.r_satisfied_measure(r), SatisfiedMeasure::Measured);
         assert_eq!(s.r_node_satisfied(r), expected);
+    }
+}
+
+#[test]
+fn a_midpoint_compares_the_distances_to_the_third_point() {
+    for (third, expected) in [([2.0, 0.5], true), ([2.5, 0.5], false)] {
+        let mut s = System::new(TestApp::default(), 1.0e-8, 1000.0);
+        s.app.shapes.insert(1, Shape::Point([0.0, 0.0]));
+        s.app.shapes.insert(2, Shape::Point([4.0, 1.0]));
+        s.app.shapes.insert(3, Shape::Point(third));
+        s.app.dimensions.insert(10, (DType::Midpoint, 0.0));
+        let g: Vec<_> = (1..=3)
+            .map(|a| s.add_g(AppPtr::from_addr(a)).expect("a point"))
+            .collect();
+        let d = s.add_d3(AppPtr::from_addr(10), g[0], g[1], g[2]).expect("a midpoint");
+        s.globals.apply_state = ApplyState(4);
+        assert_eq!(s.d_satisfied_measure(d), SatisfiedMeasure::Measured);
+        assert_eq!(s.d_node_satisfied(d), expected);
     }
 }

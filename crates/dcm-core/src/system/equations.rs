@@ -12,6 +12,7 @@ use super::System;
 use super::delete::{e_handle, v_handle};
 use super::e_node::ENode;
 use super::nodes::{DNode, GNode, RNode};
+use super::p_node::PNode;
 use crate::model::arena::Id;
 use crate::model::list::move_to_list;
 
@@ -25,8 +26,8 @@ fn not_ported(function: &str, address: u32, task: &str) -> ! {
     panic!("{function} ({address:#x}) of the equations and variables comes with task {task}")
 }
 
-/// The task of the p nodes: the parameter of the contact point of a dimension (notes section 47).
-const P_NODES: &str = "B.2 (p nodes)";
+/// The task of the p nodes: the parameter of the help point of a dimension on a curve (notes section 47).
+const P_NODES: &str = "B.2 (the p nodes on curves, after the ellipses of the core, task B.3)";
 /// The task of the variables and of the linear equations.
 const EQUATIONS: &str = "B.2 (part a)";
 
@@ -234,74 +235,131 @@ impl<F: Application> System<F> {
         self.public_variable(v).value_in(self.globals.apply_state)
     }
 
-    /// `DCM_add_p_to_e(ds, ac, e, p)` (0x39a890): add a p node to the equation `e`,
-    /// `DCM2_idimension_system::add_p_to_e` (0x62d260). The port has no p node, thus the entry takes no p node.
+    /// `DCM_add_p_to_e(ds, ac, e, p)` (0x39a890): add the p node `p` to the equation `e`,
+    /// `DCM2_idim_sys_manager::add_v_to_e(void *, e, p)` (0x68fec0), then `DCM2_idimension_system::add_p_to_e`
+    /// (0x62d260). The manager gives 0 for a null e node or a null p node, with no other step: the C function does
+    /// this test. The port makes no p node (refer to [`super::p_node`]).
     ///
     /// # Panics
     ///
-    /// Always: the port has no p nodes (task B.2).
-    pub fn add_p_to_e(&mut self, ac: AppPtr, e: Id<ENode>) -> i32 {
-        let _ = (ac, e);
+    /// Always: task B.2 (the p nodes on curves).
+    pub fn add_p_to_e(&mut self, ac: AppPtr, e: Id<ENode>, p: Id<PNode>) -> i32 {
+        let _ = (ac, e, p);
         not_ported("DCM_add_p_to_e", 0x39_a890, P_NODES)
     }
 
-    /// `DCM_erase_p(ds, p)` (0x39a960): the erase of a p node (0x6921e0). The port has no p node.
+    /// `DCM_erase_p(ds, p)` (0x39a960): the erase of the p node `p`, `DCM2_idim_sys_manager::erase(DCM2_p_node *)`
+    /// (0x6921e0). The manager returns with no other step for a null p node: the C function does this test. The port
+    /// makes no p node.
     ///
     /// # Panics
     ///
-    /// Always: the port has no p nodes (task B.2).
-    pub fn erase_p(&mut self) {
+    /// Always: task B.2 (the p nodes on curves).
+    pub fn erase_p(&mut self, p: Id<PNode>) {
+        let _ = p;
         not_ported("DCM_erase_p", 0x39_a960, P_NODES)
     }
 
-    /// `DCM_status_p(ds, p)` (0x39aa70): the status +256 of a p node (0x692990, then 0x854d10). The port has no p node.
+    /// `DCM_status_p(ds, p)` (0x39aa70): the status +256 of the p node `p` (0x692990, then 0x854d10). The manager reads
+    /// the p node with no null test. The port makes no p node.
     ///
     /// # Panics
     ///
-    /// Always: the port has no p nodes (task B.2).
-    pub fn status_p(&mut self) -> i32 {
+    /// Always: task B.2 (the p nodes on curves).
+    pub fn status_p(&self, p: Id<PNode>) -> i32 {
+        let _ = p;
         not_ported("DCM_status_p", 0x39_aa70, P_NODES)
     }
 
-    /// `DCM_fix_p(ds, p)` (0x39ab70): `DCM2_idimension_system::fix(DCM2_p_node *)` (0x854840). The port has no p node.
+    /// `DCM_fix_p(ds, p)` (0x39ab70): `DCM2_idim_sys_manager::fix(DCM2_p_node *)` (0x692f80), then
+    /// `DCM2_idimension_system::fix(DCM2_p_node *)` (0x854840). The manager returns with no other step for a null p
+    /// node: the C function does this test. The port makes no p node.
     ///
     /// # Panics
     ///
-    /// Always: the port has no p nodes (task B.2).
-    pub fn fix_p(&mut self) {
+    /// Always: task B.2 (the p nodes on curves).
+    pub fn fix_p(&mut self, p: Id<PNode>) {
+        let _ = p;
         not_ported("DCM_fix_p", 0x39_ab70, P_NODES)
     }
 
-    /// `DCM_add_dp(ds, ad, p1, p2)` (0x39a7e0): a d node between two p nodes, `dimension_system::add_d(void *, p_node
-    /// *, p_node *)` (0x39fc50). The port has no p node.
+    /// `DCM_add_dp(ds, ad, p1, p2)` (0x39a7e0): the d node `DCM_EQUAL_PARAMETER` (17) between two p nodes,
+    /// `dimension_system::add_d(void *, p_node *, p_node *)` (0x39fc50). `None` is a null p node. Refer to
+    /// [`Self::equal_parameter_d_node`]. O(1).
     ///
     /// # Panics
     ///
-    /// Always: the port has no p nodes (task B.2).
-    pub fn add_dp(&mut self, ad: AppPtr) -> Option<Id<DNode>> {
-        let _ = ad;
-        not_ported("DCM_add_dp", 0x39_a7e0, P_NODES)
+    /// For two p nodes: task B.2 (the p nodes on curves).
+    pub fn add_dp(&mut self, ad: AppPtr, p1: Option<Id<PNode>>, p2: Option<Id<PNode>>) -> Option<Id<DNode>> {
+        self.equal_parameter_d_node(ad, p1, p2)
     }
 
     /// `DCM_parameter_node(ds, ap, g, d)` (0x39ab40): the p node of the dimension `d` on the geometry `g`,
-    /// `DCM2_idimension_system::parameter_node` (0x8577a0). The port has no p node.
+    /// `DCM2_idim_sys_manager::parameter_node` (0x692d20), then `DCM2_idimension_system::parameter_node` (0x8577a0).
+    /// Refer to [`Self::p_node_on_geometry`]. The manager slot 30 (`new_p_node`) is the base function, which does
+    /// nothing. O(1).
     ///
     /// # Panics
     ///
-    /// Always: the port has no p nodes (task B.2).
-    pub fn parameter_node(&mut self, ap: AppPtr, g: Id<GNode>, d: Id<DNode>) -> ! {
-        let _ = (ap, g, d);
-        not_ported("DCM_parameter_node", 0x39_ab40, P_NODES)
+    /// As [`Self::p_node_on_geometry`].
+    pub fn parameter_node(&mut self, ap: AppPtr, g: Id<GNode>, d: Id<DNode>) -> Option<Id<PNode>> {
+        self.p_node_on_geometry(ap, g, d)
     }
 
-    /// `DCM_parameter_node_at_end(ds, ap, d, end)` (0x39ab50): the p node of an end of the dimension `d`,
-    /// `DCM2_idimension_system::parameter_node` (0x857c60). The port has no p node.
+    /// `DCM_parameter_node_at_end(ds, ap, d, end)` (0x39ab50): the p node of the end `end` of the dimension `d`,
+    /// `DCM2_idim_sys_manager::parameter_node` (0x692de0), then `DCM2_idimension_system::parameter_node` (0x857c60).
+    /// Refer to [`Self::p_node_at_end`]. O(1).
     ///
     /// # Panics
     ///
-    /// Always: the port has no p nodes (task B.2).
-    pub fn parameter_node_at_end(&mut self, ap: AppPtr, d: Id<DNode>, end: i32) -> ! {
-        let _ = (ap, d, end);
-        not_ported("DCM_parameter_node_at_end", 0x39_ab50, P_NODES)
+    /// As [`Self::p_node_at_end`].
+    pub fn parameter_node_at_end(&mut self, ap: AppPtr, d: Id<DNode>, end: i32) -> Option<Id<PNode>> {
+        self.p_node_at_end(ap, d, end)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::arena::Arena;
+    use crate::system::test_app::TestApp;
+
+    /// Return a system with no node, and a p node id from a different arena: the port makes no p node.
+    fn system_and_p_node() -> (System<TestApp>, Id<PNode>) {
+        let mut arena = Arena::new();
+        let p = arena.insert(PNode {
+            app: AppPtr::from_addr(20),
+        });
+        (System::new(TestApp::default(), 1.0e-8, 1000.0), p)
+    }
+
+    #[test]
+    #[should_panic(expected = "DCM_status_p (0x39aa70)")]
+    fn status_p_stops() {
+        let (s, p) = system_and_p_node();
+        let _ = s.status_p(p);
+    }
+
+    #[test]
+    #[should_panic(expected = "DCM_fix_p (0x39ab70)")]
+    fn fix_p_stops() {
+        let (mut s, p) = system_and_p_node();
+        s.fix_p(p);
+    }
+
+    #[test]
+    #[should_panic(expected = "DCM_erase_p (0x39a960)")]
+    fn erase_p_stops() {
+        let (mut s, p) = system_and_p_node();
+        s.erase_p(p);
+    }
+
+    #[test]
+    #[should_panic(expected = "DCM_add_p_to_e (0x39a890)")]
+    fn add_p_to_e_stops() {
+        let (mut s, p) = system_and_p_node();
+        s.app.equations.insert(7, (1, 0.0));
+        let e = s.add_e(AppPtr::from_addr(7)).expect("a non-linear equation");
+        let _ = s.add_p_to_e(AppPtr::from_addr(8), e, p);
     }
 }

@@ -234,6 +234,7 @@ impl DcmApi {
                 library,
                 c"_ZN16dimension_system16spline_evaluatorEP6g_nodedi22DCM_discontinuity_sidePd"
             ),
+            add_dp: method!(library, c"_ZN16dimension_system5add_dEPvP6p_nodeS2_"),
         })
     }
 }
