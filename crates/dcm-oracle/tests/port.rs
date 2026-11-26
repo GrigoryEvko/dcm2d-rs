@@ -46,18 +46,6 @@ const CREATION: usize = 2;
 /// index of the first different entry, and the task that removes the difference. The test fails if the difference
 /// moves or goes away, thus each fix also changes this list.
 const KNOWN_DIFFERENCES: &[(&str, usize, &str)] = &[
-    ("r5_star", 51, TRANSLATION_ULP),
-    ("r5_star_with_queries", 59, TRANSLATION_ULP),
-    ("r5_star_swapped", 51, TRANSLATION_ULP),
-    ("r5_star_swapped_with_queries", 59, TRANSLATION_ULP),
-    ("r5_chain", 51, TRANSLATION_ULP),
-    ("r5_chain_with_queries", 59, TRANSLATION_ULP),
-    ("r5_chain_swapped", 51, TRANSLATION_ULP),
-    ("r5_chain_swapped_with_queries", 59, TRANSLATION_ULP),
-    ("r5b_status_repeat", 59, TRANSLATION_ULP),
-    ("r5b_status_repeat_with_queries", 67, TRANSLATION_ULP),
-    ("r5_line_angle_distance", 58, TRANSLATION_ULP),
-    ("r5_line_angle_distance_with_queries", 64, TRANSLATION_ULP),
     (
         "k3b_radius_partitions",
         53,
@@ -89,12 +77,6 @@ const KNOWN_DIFFERENCES: &[(&str, usize, &str)] = &[
         "the circle moves first in the original (probably the circle root of the TANGENT, set_circle_root, task G.7)",
     ),
 ];
-
-/// The cause of the small differences in one translation of a `transform` callback after the second solve: 4 ULP
-/// (the chain), 8 ULP (the star and `r5b_status_repeat`), and 32 ULP (`r5_line_angle_distance`). The rotation
-/// agrees. To find, probably in the incremental `re_evaluate` (path B, task K.4).
-const TRANSLATION_ULP: &str =
-    "a translation of a transform after the second solve is 4 to 32 ULP different (to find, task K.4)";
 
 /// Play a scenario on the port, compare the log with the record, and panic with the first difference.
 ///
