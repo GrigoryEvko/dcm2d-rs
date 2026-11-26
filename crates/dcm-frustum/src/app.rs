@@ -1,8 +1,9 @@
 //! The Rust form of the callbacks that a first solve needs.
 //!
 //! A first solve is a model with points, lines, circles, and one distance. The traits of this
-//! module hold the callbacks of that solve, the status callbacks, and the control callbacks.
-//! The other groups of [`crate::groups::Group`] have no trait at this time.
+//! module hold the callbacks of that solve, the resolution queries of a dimension refresh, the
+//! status callbacks, and the control callbacks. The other groups of [`crate::groups::Group`] have
+//! no trait yet: each one gets its trait with the task that ports its callers.
 //!
 //! Rules of the traits:
 //!
@@ -22,6 +23,33 @@ pub use dcm_types::AppPtr;
 use dcm_types::enums::{
     DNodeStatus, DType, DebugMessageType, FOutcome, GNodeStatus, GType, NodeType, SatisfiedStatus, TaskOutcome,
 };
+use dcm_types::ffi;
+
+/// The answer of `DCM_directed_distance`.
+///
+/// The library gives the callback the direction (0, 0) and the line pointer null
+/// (`DCM2_dimension_data::update_cached_dir_dist_data`, 0x385520). Thus a callback that writes
+/// nothing gives these two values.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct DirectedDistance {
+    /// The `DCM_directed_type`, as a raw C value. The library reads values that the C enum does not
+    /// name: a value of 0 or less deletes the record, and a value more than 3 keeps the old record.
+    pub kind: ffi::DCM_directed_type,
+    /// The direction. The library keeps it only for type 1.
+    pub direction: [f64; 2],
+    /// The application pointer of the line. The library keeps it only for the types 2 and 3.
+    pub line: AppPtr,
+}
+
+impl DirectedDistance {
+    /// The answer of the default function `default_directed_distance` (0x540ef0): the type 0
+    /// (`DCM_NOT_DIRECTED`), and the two outputs not written.
+    pub const NOT_DIRECTED: Self = Self {
+        kind: ffi::DCM_directed_type(0),
+        direction: [0.0, 0.0],
+        line: AppPtr::NULL,
+    };
+}
 
 /// The library reads one geometry: group [`crate::groups::Group::GeometryRead`].
 ///
@@ -73,6 +101,73 @@ pub trait DimensionRead {
     /// gets `None`, it sends "dimension_point should return DCM_TRUE and a position" to
     /// `integration_debug_message` (`DCM2_dimension_data::frustum_dimension_point`, 0x3860c0).
     fn dimension_point(&self, d: AppPtr, g: AppPtr) -> Option<[f64; 2]>;
+    /// Tell if a distance has a direction. Field `directed_distance` (28), method
+    /// `DCM2_application_frustum::directed_distance` (slot 28 of the frustum object), default
+    /// 0x540ef0.
+    ///
+    /// The full cache refresh of a dimension calls it only with the flag 0x4 of the dimension data
+    /// (a DISTANCE or EQUAL between two geometries of the raw mask 0x3C107D).
+    fn directed_distance(&self, d: AppPtr) -> DirectedDistance {
+        let _ = d;
+        DirectedDistance::NOT_DIRECTED
+    }
+}
+
+/// The library asks how to resolve an ambiguous constraint: group
+/// [`crate::groups::Group::Resolution`].
+///
+/// Each method returns the raw C value, because the library also reads values that the C enum
+/// does not name. Each default is a constant function of the original. The full cache refresh of a
+/// dimension (`DCM2_dimension_data::update_cache`, 0x385740) calls these methods only when the flag
+/// bits of the dimension data permit them (notes section 97.4).
+pub trait Resolution {
+    /// The alignment of a directed distance. Field `dd_alignment` (29), default 0x540f00 (0,
+    /// `NOT_SPECIFIED`). The library keeps f(answer) with f(2) = 1, f(3) = 2, f(0, 1, 4, 5) = 0, and
+    /// f(other values) = 2.
+    fn dd_alignment(&self, d: AppPtr) -> ffi::DCM_alignment {
+        let _ = d;
+        ffi::DCM_alignment(0)
+    }
+    /// The alignment of a dimension. Field `dimension_alignment` (36), default 0x5412c0 (0,
+    /// `NOT_SPECIFIED`).
+    fn dimension_alignment(&self, d: AppPtr) -> ffi::DCM_alignment {
+        let _ = d;
+        ffi::DCM_alignment(0)
+    }
+    /// The alignment of a tangency. Field `tangent_alignment` (34), default 0x5411b0 (3, `FREE`).
+    fn tangent_alignment(&self, d: AppPtr) -> ffi::DCM_tan_alignment {
+        let _ = d;
+        ffi::DCM_tan_alignment(3)
+    }
+    /// The alignment of a normal constraint. Field `normal_alignment` (35), default 0x541020 (3,
+    /// `FREE`).
+    fn normal_alignment(&self, d: AppPtr, g1: AppPtr, g2: AppPtr) -> ffi::DCM_norm_alignment {
+        let _ = (d, g1, g2);
+        ffi::DCM_norm_alignment(3)
+    }
+    /// Tell if a dimension is rigid. Field `dimension_rigid` (39), default 0x541280 (0,
+    /// `NON_RIGID`).
+    fn dimension_rigid(&self, d: AppPtr) -> ffi::DCM_d_rigidity {
+        let _ = d;
+        ffi::DCM_d_rigidity(0)
+    }
+    /// The half spaces of a dimension. Field `dimension_half_space` (40), default 0x541050 (no
+    /// effect).
+    ///
+    /// The library sets the two outputs to 0 (`NOT_SPECIFIED`) before the call
+    /// (`update_cached_half_spaces`, 0x3850e0). It gives a null pointer for an output that it does
+    /// not want: `want` tells which outputs have a pointer. The library ignores the returned value of
+    /// an output with no pointer. The default returns the two zero values.
+    fn dimension_half_space(
+        &self,
+        d: AppPtr,
+        g1: AppPtr,
+        g2: AppPtr,
+        want: (bool, bool),
+    ) -> (ffi::DCM_half_space, ffi::DCM_half_space) {
+        let _ = (d, g1, g2, want);
+        (ffi::DCM_half_space(0), ffi::DCM_half_space(0))
+    }
 }
 
 /// The library moves a geometry: group [`crate::groups::Group::GeometryOutput`].
