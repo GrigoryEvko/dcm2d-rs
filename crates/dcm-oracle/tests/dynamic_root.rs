@@ -14,13 +14,50 @@ use dcm_oracle::port::PortRunner;
 use dcm_oracle::{Runner, Scenario, acquire};
 
 /// The scenarios of the probe: circles with lines, points, and other circles.
-const SCENARIOS: [&str; 5] = [
+const SCENARIOS: [&str; 6] = [
     "lines_and_circle",
     "o4_circle_circle_distance",
     "o4_tangent_circles",
     "o4_twelve_geometries",
     "k3b_tangent_circles",
+    PAIRS,
 ];
+
+/// The name of the scenario of this file: a distance for each order of each pair of a point, a line, and a circle,
+/// two tangents of a circle and a line, and a circle in a circle. No recorded scenario has a distance with a circle
+/// and a line, and only `compute_half_space` of a distance reads the arms of these pairs.
+const PAIRS: &str = "pairs_with_circles";
+
+/// The geometry and the constraints of [`PAIRS`]. The scenario has only the step `add_all`.
+const PAIRS_JSON: &str = r#"{
+  "name": "pairs_with_circles",
+  "geometry": [
+    {"id": 1, "point": [0.0, 0.0]},
+    {"id": 2, "line": {"point": [0.0, 2.0], "direction": [1.0, 0.0]}},
+    {"id": 3, "circle": {"center": [3.0, 4.0], "radius": 1.5}},
+    {"id": 4, "circle": {"center": [-4.0, 1.0], "radius": 2.0}},
+    {"id": 5, "line": {"point": [0.5, 0.0], "direction": [0.1, 0.9949874371066199]}},
+    {"id": 6, "point": [5.0, 1.0]},
+    {"id": 7, "circle": {"center": [3.5, 4.2], "radius": 0.5}},
+    {"id": 8, "line": {"point": [0.0, 4.5], "direction": [1.0, 0.0]}}
+  ],
+  "dimensions": [
+    {"id": 20, "type": "DCM_DISTANCE", "value": 1.0, "geometry": [3, 2]},
+    {"id": 21, "type": "DCM_DISTANCE", "value": 1.0, "geometry": [2, 3]},
+    {"id": 22, "type": "DCM_DISTANCE", "value": 1.0, "geometry": [3, 4]},
+    {"id": 23, "type": "DCM_DISTANCE", "value": 1.0, "geometry": [3, 6]},
+    {"id": 24, "type": "DCM_DISTANCE", "value": 1.0, "geometry": [1, 4]},
+    {"id": 25, "type": "DCM_DISTANCE", "value": 1.0, "geometry": [5, 4]},
+    {"id": 26, "type": "DCM_DISTANCE", "value": 1.0, "geometry": [3, 7]},
+    {"id": 27, "type": "DCM_DISTANCE", "value": 1.0, "geometry": [8, 3]},
+    {"id": 28, "type": "DCM_DISTANCE", "value": 1.0, "geometry": [3, 8]},
+    {"id": 29, "type": "DCM_DISTANCE", "value": 1.0, "geometry": [1, 2]},
+    {"id": 30, "type": "DCM_DISTANCE", "value": 1.0, "geometry": [2, 6]},
+    {"id": 31, "type": "DCM_TANGENT", "geometry": [4, 5]},
+    {"id": 32, "type": "DCM_TANGENT", "geometry": [5, 4]}
+  ],
+  "steps": [{"op": "add_all"}]
+}"#;
 
 /// The circle roots of the matrix: minimum-distance roots, and roots with the bit 0x40 and the ambiguity bits.
 const CIRCLE_ROOTS: [i32; 11] = [1, 2, 3, 5, 7, 0x40, 0x41, 0x43, 0x44, 0x47, 0x60];
@@ -35,8 +72,11 @@ const CLEARED: u32 = 0xF000 | 0x7_0000 | 0x20_0000;
 /// One measured case: the scenario, the constraint id, the input, and the output.
 type Case = (String, u32, RootFields, RootFields);
 
-/// Read a scenario file, and keep only its first step.
+/// Read a scenario file, or [`PAIRS`], and keep only its first step.
 fn first_step(file: &str) -> Scenario {
+    if file == PAIRS {
+        return Scenario::from_json(PAIRS_JSON).expect("the scenario of this file");
+    }
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("scenarios")
         .join(format!("{file}.json"));
@@ -192,5 +232,14 @@ fn compare(with_half_spaces: bool) -> usize {
 #[test]
 fn the_dynamic_root_update_agrees_without_half_spaces() {
     let count = compare(false);
+    eprintln!("{count} cases agree");
+}
+
+/// `compute_half_space` (0x40e970) with each pair of stored half spaces, with and without the flag `NOT_NEGATIVE`,
+/// agrees for the pairs of the scenarios: points, lines, and circles. The fixed pair (the same offset base) does not
+/// occur in a scenario.
+#[test]
+fn the_dynamic_root_update_agrees_with_half_spaces() {
+    let count = compare(true);
     eprintln!("{count} cases agree");
 }

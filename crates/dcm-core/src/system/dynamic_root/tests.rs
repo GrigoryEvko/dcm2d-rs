@@ -75,10 +75,43 @@ fn the_half_space_flips_of_points_and_lines_follow_the_disassembly() {
 }
 
 #[test]
-#[should_panic(expected = "task G.7")]
-fn the_half_space_flips_of_a_circle_stop() {
-    let n = HalfSpace::NotSpecified;
-    let _ = half_space_flips([1, 0], (n, n), false, (GeometryKind::CIRCLE, GeometryKind::LINE), false);
+fn the_half_space_flips_of_the_circle_arms_follow_the_decision_lists() {
+    use GeometryKind as K;
+    let (r, l) = (HalfSpace::Right, HalfSpace::Left);
+    let flips = |stored, computed, kinds| half_space_flips(stored, computed, false, kinds, false);
+    let fixed = |stored, computed, kinds| half_space_flips(stored, computed, false, kinds, true)[0];
+    // A circle and a line, the circle first. d1 and no stored h2: LABEL_30.
+    assert_eq!(flips([2, 0], (r, l), (K::CIRCLE, K::LINE)), [true, false, false]);
+    // d2 and x1: the flag 0x2000 and the flip at g1. The fixed pair keeps d2.
+    assert_eq!(flips([1, 1], (r, l), (K::CIRCLE, K::LINE)), [true, true, false]);
+    assert!(fixed([1, 1], (r, l), (K::CIRCLE, K::LINE)));
+    // d1 and x2: LABEL_99, only the flip at g1.
+    assert_eq!(flips([2, 2], (r, l), (K::CIRCLE, K::LINE)), [false, true, false]);
+    assert!(fixed([2, 2], (r, l), (K::CIRCLE, K::LINE)));
+    // The line first: d1 and x2 give the flag 0x2000 and the flip at g2. d2 with x1 gives LABEL_98.
+    assert_eq!(flips([2, 2], (r, l), (K::LINE, K::CIRCLE)), [true, false, true]);
+    assert_eq!(flips([1, 1], (r, l), (K::LINE, K::CIRCLE)), [false, false, true]);
+    // d1 and d2 with no x: LABEL_102 then LABEL_30.
+    assert_eq!(flips([2, 1], (r, l), (K::LINE, K::CIRCLE)), [true, false, false]);
+    // Two circles: the two flips become the flag 0x2000.
+    assert_eq!(flips([2, 1], (r, l), (K::CIRCLE, K::CIRCLE)), [true, false, false]);
+    assert_eq!(flips([2, 2], (r, l), (K::CIRCLE, K::CIRCLE)), [false, true, false]);
+    assert_eq!(flips([1, 1], (r, l), (K::CIRCLE, K::CIRCLE)), [false, false, true]);
+    // No stored h1: the two flips read d2.
+    assert_eq!(flips([0, 1], (r, l), (K::CIRCLE, K::CIRCLE)), [true, false, false]);
+    // A circle and a point, a point and a circle.
+    assert_eq!(flips([2, 0], (r, l), (K::CIRCLE, K::POINT)), [true, false, false]);
+    assert_eq!(flips([0, 1], (r, l), (K::POINT, K::CIRCLE)), [true, false, false]);
+    // A curve and a circle: d1, and x2 ⊕ x1 for a stored h2.
+    assert_eq!(flips([1, 1], (r, l), (K::PARAMETRIC, K::CIRCLE)), [false, false, true]);
+    assert_eq!(flips([1, 1], (r, l), (K::CIRCLE, K::PARAMETRIC)), [true, true, false]);
+    // An ellipse and a circle with one stored value: LABEL_83, the first output is !x2 || !x1.
+    assert_eq!(flips([1, 0], (r, l), (K::ELLIPSE, K::CIRCLE)), [false, false, false]);
+    assert_eq!(flips([2, 0], (r, l), (K::CIRCLE, K::ELLIPSE)), [true, false, false]);
+    // Two stored values with no x: LABEL_30.
+    assert_eq!(flips([2, 1], (r, l), (K::ELLIPSE, K::CIRCLE)), [true, false, false]);
+    // Types out of the table give no output.
+    assert_eq!(flips([2, 2], (r, l), (K(7), K::CIRCLE)), [false; 3]);
 }
 
 #[test]

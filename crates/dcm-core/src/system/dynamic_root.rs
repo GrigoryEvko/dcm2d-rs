@@ -82,25 +82,51 @@ fn end_flip(stored: i32, computed: i32, not_negative: bool) -> (bool, bool) {
     }
 }
 
-/// Return the three outputs of `DCM2_d_node::compute_half_space` (0x40e970) for points and lines, after the call of
+/// The state of the output arms of `compute_half_space` (0x40e970): the three outputs, and the two values that the
+/// fixed pair reads (`v23` and `v25` of the decompiled text, d1 and d2 at the start).
+struct HalfSpaceArms {
+    /// The three outputs: the flag 0x2000, the flip at g1, and the flip at g2
+    out: [bool; 3],
+    /// The values of the fixed pair for the first and the second end
+    fixed: [bool; 2],
+}
+
+impl HalfSpaceArms {
+    /// `LABEL_30`: the flag 0x2000, and the two values of the fixed pair become `true`.
+    fn both(&mut self) {
+        self.out[0] = true;
+        self.fixed = [true, true];
+    }
+
+    /// `LABEL_98` (the flip at g2) and `LABEL_99` (the flip at g1, `second` false): the output `1 + second`, and
+    /// the fixed pair keeps only the other end.
+    fn one(&mut self, second: bool) {
+        self.out[1 + usize::from(second)] = true;
+        self.fixed = [!second, second];
+    }
+}
+
+/// Return the three outputs of `DCM2_d_node::compute_half_space` (0x40e970), after the call of
 /// `DCM2_dm_half_spaces`. O(1).
 ///
-/// `stored` is dd +92 and +96, and `computed` the outputs of `DCM2_dm_half_spaces`. The outputs (the first goes to the
-/// flag 0x2000, the second to the flip at g1, and the third to the flip at g2):
+/// `stored` is dd +92 and +96, and `computed` the outputs of `DCM2_dm_half_spaces`. The first output goes to the flag
+/// 0x2000, the second to the flip at g1, and the third to the flip at g2. s1 and s2 tell if the stored values are not
+/// 0, and (d1, x1) and (d2, x2) are the `(differ, same)` values of [`end_flip`]. The arms (0x40eb40 to 0x40ee6f):
 ///
 /// | Types | Outputs |
 /// |---|---|
-/// | line, line | (false, `h1 ≠ 0 ? d1 : d2`, `h2 ≠ 0 ? d2 : d1`) |
-/// | line, point | (d1, false, false) |
-/// | point, line | (d2, false, false) |
-/// | point, point | (false, false, false) |
+/// | line, line | (false, s1 ? d1 : d2, s2 ? d2 : d1) |
+/// | line, point, curve, or ellipse | (d1, false, false) |
+/// | point, curve, or ellipse with a line | (d2, false, false) |
+/// | point with a curve, an ellipse, or a circle | (d2, false, false) |
+/// | curve or ellipse with a point, circle with a point | (d1, false, false) |
+/// | curve, circle | (d1, false, s2 ? x2 ⊕ x1 : false) |
+/// | circle, curve | (d2, s1 ? x2 ⊕ x1 : false, false) |
+/// | circle, circle | (false, s1 ? d1 : d2, s2 ? d2 : d1), and (true, false, false) if the two flips are set |
+/// | line, circle; circle, line; ellipse, circle; circle, ellipse | the decision lists of the code |
 ///
-/// d1 and d2 are the `differ` values of [`end_flip`]. With `fixed_pair` (the same offset base, 0x40eb85), the first
-/// output becomes d1 | d2.
-///
-/// # Panics
-///
-/// For a circle (task G.7) and for the curves (task B.3).
+/// The other pairs give no output. With `fixed_pair` (the same offset base, 0x40eb85), the first output becomes the
+/// OR of the two values of the fixed pair. They start as d1 and d2, and the arms with two outputs change them.
 fn half_space_flips(
     stored: [i32; 2],
     computed: (HalfSpace, HalfSpace),
@@ -108,26 +134,95 @@ fn half_space_flips(
     kinds: (GeometryKind, GeometryKind),
     fixed_pair: bool,
 ) -> [bool; 3] {
-    let (d1, _) = end_flip(stored[0], raw(computed.0), not_negative);
-    let (d2, _) = end_flip(stored[1], raw(computed.1), not_negative);
-    let mut out = match kinds {
-        (GeometryKind::LINE, GeometryKind::LINE) => [
-            false,
-            if stored[0] != 0 { d1 } else { d2 },
-            if stored[1] != 0 { d2 } else { d1 },
-        ],
-        (GeometryKind::LINE, GeometryKind::POINT) => [d1, false, false],
-        (GeometryKind::POINT, GeometryKind::LINE) => [d2, false, false],
-        (GeometryKind::POINT, GeometryKind::POINT) => [false; 3],
-        (t1, t2) => panic!(
-            "compute_half_space (0x40e970) of the types {t1} and {t2} comes with task G.7 (circles) or task B.3 \
-             (curves)"
-        ),
+    use crate::measure::roots::HalfSpaceClass as K;
+    let (d1, x1) = end_flip(stored[0], raw(computed.0), not_negative);
+    let (d2, x2) = end_flip(stored[1], raw(computed.1), not_negative);
+    let (s1, s2) = (stored[0] != 0, stored[1] != 0);
+    let mut a = HalfSpaceArms {
+        out: [false; 3],
+        fixed: [d1, d2],
     };
-    if fixed_pair {
-        out[0] = d1 | d2;
+    match (K::of(kinds.0), K::of(kinds.1)) {
+        (Some(K::Line), Some(K::Line)) => {
+            a.out[1] = if s1 { d1 } else { d2 };
+            a.out[2] = if s2 { d2 } else { d1 };
+        }
+        (Some(K::Line), Some(K::Point | K::Curve | K::Ellipse))
+        | (Some(K::Curve | K::Ellipse | K::Circle), Some(K::Point)) => a.out[0] = d1,
+        (Some(K::Point), Some(K::Line | K::Curve | K::Ellipse | K::Circle))
+        | (Some(K::Curve | K::Ellipse), Some(K::Line)) => a.out[0] = d2,
+        (Some(K::Line), Some(K::Circle)) => {
+            // 0x40ec5a: the line first.
+            if (!s1 && d2) || (d1 && !s2) {
+                a.both();
+            } else if d1 && x2 {
+                a.out = [true, false, true];
+                a.fixed = [true, false];
+            } else if !x1 {
+                if d2 && d1 {
+                    a.both();
+                }
+            } else if d2 {
+                a.one(true);
+            }
+        }
+        (Some(K::Circle), Some(K::Line)) => {
+            if (!s1 && d2) || (d1 && !s2) {
+                a.both();
+            } else if d2 && x1 {
+                a.out = [true, true, false];
+                a.fixed = [false, true];
+            } else if x2 && d1 {
+                a.one(false);
+            } else if d2 && d1 {
+                a.both();
+            }
+        }
+        (Some(K::Curve), Some(K::Circle)) => {
+            a.out[0] = d1;
+            a.out[2] = s2 && (x2 ^ x1);
+        }
+        (Some(K::Circle), Some(K::Curve)) => {
+            a.out[0] = d2;
+            a.out[1] = s1 && (x2 ^ x1);
+        }
+        (Some(K::Circle), Some(K::Circle)) => {
+            a.out[1] = if s1 { d1 } else { d2 };
+            a.out[2] = if s2 { d2 } else { d1 };
+            if a.out[1] && a.out[2] {
+                a.out = [true, false, false];
+            }
+        }
+        (Some(K::Ellipse), Some(K::Circle)) => {
+            if !s1 || !s2 {
+                a.out[0] = !x2 || !x1;
+            } else if !x1 && !x2 {
+                a.both();
+            } else if d2 && x1 {
+                a.one(true);
+            } else if d1 && x2 {
+                a.out = [true, false, true];
+                a.fixed = [true, false];
+            }
+        }
+        (Some(K::Circle), Some(K::Ellipse)) => {
+            if !s1 || !s2 {
+                a.out[0] = !x2 || !x1;
+            } else if !x1 && !x2 {
+                a.both();
+            } else if d1 && x2 {
+                a.one(false);
+            } else if d2 && x1 {
+                a.out = [true, true, false];
+                a.fixed = [false, true];
+            }
+        }
+        _ => {}
     }
-    out
+    if fixed_pair {
+        a.out[0] = a.fixed[0] | a.fixed[1];
+    }
+    a.out
 }
 
 /// Return the line root after a flip of its alignment, or `None` if `flip_line_roots` (0x4047e0) does not change it.
@@ -452,10 +547,6 @@ impl<F: Application> System<F> {
     /// function gets dd `root(0)`, `circle_root(0)`, the two types, and `fixed_pair`. `fixed_pair` compares the offset
     /// bases of the two ends (`DCM2_g_node_data::offset_base`, the node data +8). The node data of a plain node holds
     /// its own node, thus `fixed_pair` is `g1 == g2`. Then `half_space_flips` gives the outputs.
-    ///
-    /// # Panics
-    ///
-    /// For half spaces with a circle or a curve end (tasks G.7 and B.3).
     #[must_use]
     pub fn compute_half_space(&self, d: Id<DNode>) -> [bool; 3] {
         let node = &self.d_nodes[d];

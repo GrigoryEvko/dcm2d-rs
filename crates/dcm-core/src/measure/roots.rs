@@ -317,9 +317,9 @@ pub fn lines_relation(d1: Vec2, d2: Vec2, angular: f64) -> i32 {
     0
 }
 
-/// The class of a geometry type in [`pair_half_spaces`].
+/// The class of a geometry type in [`pair_half_spaces`] and in `DCM2_d_node::compute_half_space` (0x40e970).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-enum HalfSpaceClass {
+pub(crate) enum HalfSpaceClass {
     /// The point (0)
     Point,
     /// The line (1)
@@ -333,8 +333,8 @@ enum HalfSpaceClass {
 }
 
 impl HalfSpaceClass {
-    /// Return the class of a type, or `None` for a type that the function refuses.
-    fn of(kind: GeometryKind) -> Option<Self> {
+    /// Return the class of a type, or `None` for a type that the function refuses. O(1).
+    pub(crate) fn of(kind: GeometryKind) -> Option<Self> {
         match u32::try_from(kind.0).ok()? {
             0 => Some(Self::Point),
             1 => Some(Self::Line),
