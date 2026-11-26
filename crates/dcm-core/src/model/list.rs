@@ -212,6 +212,35 @@ pub fn move_to_head<N: Linked>(nodes: &mut Arena<N>, lists: &mut Arena<NodeList<
     lists[list].head = Some(node);
 }
 
+/// Move a node of a list to the tail of that list: `DCM2_node::move_to_tail()` (0x7307d0). O(1).
+///
+/// A node that is alone in its list stays the head. Another node goes before the head, and the node after it
+/// becomes the head. Thus the node is the last node of a walk from the head. The partitions call it after a move
+/// to a list without a position, thus each node of a bulk move goes to the tail in the order of the source.
+///
+/// # Panics
+///
+/// If the node is in no list, or if an id is stale.
+pub fn move_to_tail<N: Linked>(nodes: &mut Arena<N>, lists: &mut Arena<NodeList<N>>, node: Id<N>) {
+    let list = nodes[node].links().list().expect("move_to_tail needs a node in a list");
+    if nodes[node].links().next == Some(node) {
+        lists[list].head = Some(node);
+        return;
+    }
+    unlink(nodes, lists, node, Some(list));
+    let head = lists[list]
+        .head
+        .expect("the list holds a node other than the moved node");
+    let tail = nodes[head].links().prev;
+    let links = nodes[node].links_mut();
+    links.next = Some(head);
+    links.prev = tail;
+    if let Some(tail) = tail {
+        nodes[tail].links_mut().next = Some(node);
+    }
+    nodes[head].links_mut().prev = Some(node);
+}
+
 /// Remove a node from the ring of its list, if it is in one. The list field does not change.
 fn unlink<N: Linked>(
     nodes: &mut Arena<N>,
@@ -433,6 +462,32 @@ mod tests {
         move_to_head(&mut w.nodes, &mut w.lists, ids[0]);
         assert_eq!(w.names(list), [1, 2, 4, 3]);
         assert!(w.ring_is_consistent(list));
+    }
+
+    #[test]
+    fn move_to_tail_puts_the_node_last_and_keeps_a_single_node_the_head() {
+        let mut w = World::new();
+        let (a, b) = (w.list(), w.list());
+        let ids: Vec<_> = (1..=3).map(|name| w.node(name)).collect();
+        for &n in &ids {
+            w.put(n, Some(a), None);
+        }
+        assert_eq!(w.names(a), [3, 2, 1]);
+        // The head goes to the tail.
+        move_to_tail(&mut w.nodes, &mut w.lists, ids[2]);
+        assert_eq!(w.names(a), [2, 1, 3]);
+        // A node in the middle goes to the tail.
+        move_to_tail(&mut w.nodes, &mut w.lists, ids[1]);
+        assert_eq!(w.names(a), [1, 3, 2]);
+        assert!(w.ring_is_consistent(a));
+        // The move of `DCM2_ds_g_node_list::move_nodes`: a head insert, then the move to the tail, keeps the order.
+        for &n in &[ids[0], ids[2], ids[1]] {
+            w.put(n, Some(b), None);
+            move_to_tail(&mut w.nodes, &mut w.lists, n);
+        }
+        assert_eq!(w.names(b), [1, 3, 2]);
+        assert!(w.lists[a].is_empty());
+        assert!(w.ring_is_consistent(b));
     }
 
     #[test]
