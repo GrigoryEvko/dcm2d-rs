@@ -247,6 +247,28 @@ impl<F: Application> System<F> {
         self.initialise_d_node(d);
     }
 
+    /// `DCM2_g_node::erase` (slot 21, 0x5fb5b0) of a star g node: slot 37 (`DCM2_g_node::clean_up`, 0x5fb440) in step 5
+    /// of `clean_up_nodes` erases it, because `system(true)` is true. O(1).
+    ///
+    /// Step 2 of `clean_up_nodes` (`erase_system_dimensions`) erased the three star d nodes first, thus the bond list
+    /// is empty. The geometry is internal, thus no `erased_node` callback occurs. The node, its bond list, and its
+    /// geometry go.
+    ///
+    /// # Panics
+    ///
+    /// If the star g node has a bond.
+    pub fn erase_star_g_node(&mut self, g: Id<GNode>) {
+        let list = self.g_nodes[g].bonds;
+        assert!(
+            self.bond_lists[list].is_empty(),
+            "the erase of a star g node with a bond (0x5fb5b0) comes with task B.4"
+        );
+        move_to_list(&mut self.g_nodes, &mut self.g_lists, g, None, None);
+        let node = self.g_nodes.remove(g).expect("the star g node is in the arena");
+        self.bond_lists.remove(list);
+        self.geometries.remove(node.geometry);
+    }
+
     /// `DCM2_d_node::satisfied(1, 0, 0)` (slot 107, 0x40f150) of a star d node of a midpoint (the types 47 and 48).
     /// O(1).
     ///
@@ -463,6 +485,21 @@ mod tests {
         let d1 = s.g_nodes[star].star.as_ref().expect("the star has its data").d_nodes[0];
         let h = s.d_nodes[d1.expect("three star d nodes")].bonds[0];
         let _ = s.load_into_bond(h, false);
+    }
+
+    #[test]
+    fn clean_up_nodes_erases_the_star_and_keeps_the_application_nodes() {
+        let (mut s, g, d) = midpoint();
+        let p = s.partition_of_d(d);
+        s.prepare_midpoint_for_resolve(d, true);
+        let star = s.d_nodes[d].star.expect("the midpoint has its star");
+        s.clean_up_nodes(p);
+        assert!(s.g_nodes.get(star).is_none(), "the star g node is gone");
+        assert_eq!(s.d_nodes[d].star, None);
+        assert!(nodes_of(&s.d_nodes, &s.d_lists, s.partitions[p].system_dimensions).is_empty());
+        let mut unknown = nodes_of(&s.g_nodes, &s.g_lists, s.partitions[p].unknown);
+        unknown.sort_by_key(|x| g.iter().position(|y| y == x));
+        assert_eq!(unknown, g);
     }
 
     #[test]

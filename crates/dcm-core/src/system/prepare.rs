@@ -632,6 +632,8 @@ impl<F: Application> System<F> {
                 self.erase_chain_node(g);
             } else if node.subdiagram.is_some() {
                 self.erase_numerical_g_node(g);
+            } else if node.star.is_some() {
+                self.erase_star_g_node(g);
             } else if system && self.geometry(g).app.is_null() {
                 // The only other internal node of the port with no application pointer: a drag partner. The bit 21
                 // of +488 is not a test, because `set_partner(null)` and `initialise` clear it.
