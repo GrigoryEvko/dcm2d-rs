@@ -16,20 +16,64 @@
 //! The set type (+544) selects the compute: 1 and 3 are rigid sets, 2 is a set with a variable circle, and 0 is a
 //! set that cannot resolve.
 
+use std::collections::HashSet;
+
 use dcm_frustum::app::Application;
 use dcm_types::AppPtr;
 
 use crate::model::arena::Id;
 use crate::model::kinds::GeometryKind;
-use crate::model::list::{NodeList, move_to_list};
+use crate::model::list::{NodeList, move_to_list, nodes_of};
+use crate::model::status::TStatus;
+use crate::model::transform::Transform2d;
 use crate::model::view::ApplyState;
 use crate::system::nodes::{Bond, GNode, Geometry};
 use crate::system::resolve::RESOLVED;
 use crate::system::{Partition, System};
 
+/// The internal status 13 (`UNDER_DEF`) that a set gets after its compute.
+const UNDER_DEF: i32 = 13;
+
 /// Panic for a path of the original that the slice does not reach.
 fn not_in_slice(function: &str, address: u32, task: &str) -> ! {
     panic!("{function} ({address:#x}) comes with task {task}")
+}
+
+/// The data of a walk of the set compute: `DCM2_resolved_set_data` (0x40 bytes, constructor 0x26f340, vtable
+/// 0xd8be70).
+#[derive(Debug)]
+struct SetDataWalk {
+    /// The transform T of the compute (+32)
+    full: Transform2d,
+    /// A copy of T with the two offsets 0 (+40)
+    rigid: Transform2d,
+    /// The variable circle of the set (+48)
+    variable: Option<Id<GNode>>,
+    /// The set bond kind (+56)
+    kind: i32,
+    /// The t status of the compute (+60)
+    status: TStatus,
+    /// The g nodes with the flag of the data (+8)
+    flagged: HashSet<Id<GNode>>,
+}
+
+impl SetDataWalk {
+    /// The constructor (0x26f340): the copy +40 starts as the identity, takes T (`operator=`), and gets 0 in its first
+    /// 16 bytes, which are the two offsets.
+    fn new(t: &Transform2d, variable: Option<Id<GNode>>, kind: i32, status: TStatus) -> Self {
+        let mut rigid = Transform2d::IDENTITY;
+        rigid.copy_from(t);
+        rigid.offset_1 = 0.0;
+        rigid.offset_2 = 0.0;
+        Self {
+            full: *t,
+            rigid,
+            variable,
+            kind,
+            status,
+            flagged: HashSet::new(),
+        }
+    }
 }
 
 /// The data of a `DCM2_resolved_set` (+528 thru +559).
@@ -66,11 +110,9 @@ impl<F: Application> System<F> {
     /// `resolvable` call for each partner.
     ///
     /// `resolve_coupled_equal_distances` has no equal distance in the port. The set gets the kind of the set bond
-    /// type of `g` (+292). If the set resolves, it gets the next sequence number of the plan.
-    ///
-    /// # Panics
-    ///
-    /// If the set does not resolve: the erase of the set (slot 21, 0x912d50) is not ported (task B.5, second part).
+    /// type of `g` (+292). If the set resolves, it gets the next sequence number of the plan. Else slot 21 erases the
+    /// set ([`Self::erase_resolved_set`]). With an empty stack, the original does not resolve the set and does not
+    /// erase it: the set stays at the head of the resolved list.
     pub fn resolve_set(
         &mut self,
         p: Id<Partition>,
@@ -84,11 +126,8 @@ impl<F: Application> System<F> {
             return false;
         }
         if !self.resolved_set_resolve(p, set, unknown) {
-            not_in_slice(
-                "DCM2_resolved_set::erase of a set that does not resolve",
-                0x91_2d50,
-                "B.5",
-            );
+            self.erase_resolved_set(set);
+            return false;
         }
         let partition = &mut self.partitions[p];
         self.g_nodes[set].sequence = partition.plan_counter;
@@ -168,19 +207,18 @@ impl<F: Application> System<F> {
 
     /// `DCM2_resolved_set::find_root_number(supports, ok, mode)` (slot 39, 0x911770): no support gives 1 for the set
     /// type 3, else −1. One support gives `DCM2_set_g_root` (0x9448c0): `DCM2_rigid_set_g_root` (0x944840) for the set
-    /// types 1 to 3, else −1. More than three supports give −1.
+    /// types 1 to 3, else −1. Two supports give [`Self::set_g_g_root`]. More than three supports give −1.
     ///
     /// # Panics
     ///
-    /// For two and three supports (`DCM2_set_g_g_root` 0x947390, `DCM2_set_g_g_g_root` 0x947970, task B.5, second
-    /// part).
+    /// For three supports (`DCM2_set_g_g_g_root`, 0x947970, task B.5), and the panics of [`Self::set_g_g_root`].
     pub fn set_find_root_number(&mut self, set: Id<GNode>, supports: &[Id<Bond>]) -> i32 {
         let set_type = self.set_data(set).set_type;
         match *supports {
             [] => 2 * i32::from(set_type == 3) - 1,
             [h] if (1..=3).contains(&set_type) => self.rigid_set_g_root(h),
             [_] => -1,
-            [_, _] => not_in_slice("DCM2_set_g_g_root", 0x94_7390, "B.5"),
+            [h1, h2] => self.set_g_g_root(set, h1, h2),
             [_, _, _] => not_in_slice("DCM2_set_g_g_g_root", 0x94_7970, "B.5"),
             _ => -1,
         }
@@ -229,31 +267,454 @@ impl<F: Application> System<F> {
         if let Some(data) = self.g_nodes[set].set.as_deref_mut() {
             data.equal_distances = false;
         }
-        for &h in &supports {
-            self.passify_bond(h);
-        }
+        self.set_passify_transient_bonds(set);
         self.set_node_status(set, RESOLVED);
         true
     }
 
-    /// `DCM2_resolved_set::compute(args)` (slot 185, 0x913370): the compute of a resolved set.
+    /// `DCM2_resolved_set::compute(args)` (slot 185, 0x913370): the compute of a resolved set. The result is `true`
+    /// for a success. O(n + b) in the members and their bonds, with the construction of the supports.
     ///
-    /// The record of `o4_concentric_radius` (entries 45 to 50) agrees with this interpretation, which no test measured:
-    /// the walk computes the set after its members, and the set moves each member by one rigid transform. The circle 1
-    /// moves by (1, 0). The circle 2 moves by (0.7, −0.2): first onto the centre of the circle 1, then by (1, 0).
+    /// 1. A set that does not have the status `RESOLVED` gets slot 186 ([`Self::set_restore_graph`]), and the result
+    ///    is `true`.
+    /// 2. T starts as the identity. `the_internal_compute_method(prop, T)` (0x8fdcb0): the `DCM2_computer` loop calls
+    ///    slot 40 ([`Self::set_compute_root`]) one time with the supports of slot 38, because no support has an
+    ///    inequality. The construction writes T.
+    /// 3. A success: slot 29 writes the status 13 (`UNDER_DEF`). A `DCM2_resolved_set_data` (0x26f340) with T, the
+    ///    variable circle (+552), the kind (+548), and the status walks from the member of the first support of the
+    ///    array +528 (`set_data_next`). With the incremental argument, a T that is not the identity with offsets (E
+    ///    and the g2 globals +96) marks the set and its members (`set_mark_internal_incremental`). Last, slot 186.
+    /// 4. A failure: slot 183 (`get_scaling_bonds`, 0x911a40) asks slot 109 of the d node of each support. That slot
+    ///    of a `DCM2_d_node` is `DCM2_v_node::a_scaling_bond` (0x287500), which gives `false`. Thus slot 186 runs,
+    ///    and the result is `false`. Slot 184 (`retry_without_scaling_bonds`, 0x911340) does not run.
     ///
-    /// The call chain from reading only: `the_internal_compute_method` with slot 40 (`compute_root` 0x912a70,
-    /// `do_resolved_set_compute_root` 0x912970, `DCM2_set_g_compute` 0x2facf0), then a `DCM2_resolved_set_data`
-    /// (0x26f340) with the transform and `DCM2_g_node_util::all_connected` from the member of the first support, then
-    /// slot 186 (`restore_graph`, 0x912040).
+    /// The record of `o4_concentric_radius` agrees with this sequence: the walk computes the members before the set,
+    /// and the set moves each member by one rigid transform. The circle 1 moves by (1, 0). The circle 2 moves by
+    /// (0.7, −0.2): first onto the centre of the circle 1, then by (1, 0).
+    pub fn resolved_set_compute(&mut self, set: Id<GNode>, args: &crate::compute::ComputeArgs) -> bool {
+        if self.s_status(set) != RESOLVED {
+            self.set_restore_graph(set);
+            return true;
+        }
+        let mut t = Transform2d::IDENTITY;
+        let supports = self.set_support_h_nodes(set);
+        let status = self.set_compute_root(set, &supports, args.transform_propagation, &mut t);
+        if status == TStatus::Failed {
+            self.set_restore_graph(set);
+            return false;
+        }
+        self.set_node_status(set, UNDER_DEF);
+        let data = self.set_data(set);
+        let (first, variable, kind) = (data.supports.first().copied(), data.variable, data.kind);
+        if let Some(h) = first {
+            let mut walk = SetDataWalk::new(&t, variable, kind, status);
+            let member = self.bonds[h].g_node;
+            self.set_data_next(&mut walk, member, None);
+        }
+        if args.incremental {
+            let (epsilon, accuracy) = (self.globals.resolutions.relative, self.globals.incremental_accuracy);
+            if !t.am_i_offset_identity(epsilon, accuracy) {
+                self.mark_incremental(set);
+                self.set_mark_internal_incremental(set);
+            }
+        }
+        self.set_restore_graph(set);
+        true
+    }
+
+    /// `DCM2_resolved_set::compute_root(supports, prop, T)` (slot 40, 0x912a70). O(n) in the supports, with the
+    /// construction.
+    ///
+    /// The status of the supports starts at 2 (`Exact`) and gets the worse t status of the partner of each support
+    /// (h +64, +8, +24), with no test of the d node. The byte +540 removes the last support with a scaling bond (d node
+    /// slot 109). Only `retry_without_scaling_bonds` (0x911340) writes 1 into that byte, and the port does not run
+    /// it (refer to [`Self::resolved_set_compute`]). Thus all the supports go to `do_resolved_set_compute_root`. The
+    /// result is the worse of its result and the status of the supports.
+    pub fn set_compute_root(
+        &mut self,
+        set: Id<GNode>,
+        supports: &[Id<Bond>],
+        prop: bool,
+        t: &mut Transform2d,
+    ) -> TStatus {
+        let mut partners = TStatus::Exact;
+        for &h in supports {
+            partners = partners.worse(self.t_status(self.other_node(h)));
+        }
+        self.do_resolved_set_compute_root(set, prop, t, supports)
+            .worse(partners)
+    }
+
+    /// `DCM2_resolved_set::do_resolved_set_compute_root(prop, T, n, supports)` (0x912970): the dispatch on the count
+    /// of the supports, with the root of the set, the set type (+544), the byte +542, and the variable circle (+552).
+    /// O(1), with the construction.
+    ///
+    /// No support gives 2 (`Exact`). One support gives `DCM2_set_g_compute` (0x2facf0): for the set types 1 and 2
+    /// (`sub edi, 1` and `cmp edi, 1` with `ja` at 0x2fad00), `DCM2_rigid_set_g_compute(h, root, prop, +542, T, null)`
+    /// ([`Self::rigid_set_g_compute`]). The other set types give 0. Two supports give [`Self::set_g_g_compute`]. More
+    /// than three supports give 0.
     ///
     /// # Panics
     ///
-    /// Always: the compute (`do_resolved_set_compute_root` 0x912970, `DCM2_set_g_compute` 0x2facf0) comes with task
-    /// B.5, second part.
-    pub fn resolved_set_compute(&mut self, set: Id<GNode>, args: &crate::compute::ComputeArgs) -> bool {
-        let _ = (set, args);
-        not_in_slice("DCM2_resolved_set::compute", 0x91_3370, "B.5")
+    /// For three supports (`DCM2_set_g_g_g_compute`, 0x2fc6e0, task B.5), and the panics of
+    /// [`Self::set_g_g_compute`].
+    pub fn do_resolved_set_compute_root(
+        &mut self,
+        set: Id<GNode>,
+        prop: bool,
+        t: &mut Transform2d,
+        supports: &[Id<Bond>],
+    ) -> TStatus {
+        let root = self.g_nodes[set].root_number;
+        let data = self.set_data(set);
+        let (set_type, kind_2) = (data.set_type, data.kind_2);
+        match *supports {
+            [] => TStatus::Exact,
+            [h] if (1..=2).contains(&set_type) => self.rigid_set_g_compute(h, root, prop, kind_2, t),
+            [_] => TStatus::Failed,
+            [h1, h2] => self.set_g_g_compute(set_type, h1, h2, root, prop, kind_2, t),
+            [_, _, _] => not_in_slice("DCM2_set_g_g_g_compute", 0x2f_c6e0, "B.5"),
+            _ => TStatus::Failed,
+        }
+    }
+
+    /// `DCM2_set_g_g_compute(type, h1, h2, root, prop, b, variable, T)` (0x2fd1f0), with `b` the byte +542. O(n) in
+    /// the bonds of the member, with the construction.
+    ///
+    /// - The set types 1 and 3 (`type & ~2 == 1`): `DCM2_rigid_set_g_g_compute(h1, h2, root, prop, b, T, null,
+    ///   false)` ([`Self::rigid_set_g_g_compute`]).
+    /// - The set type 2 with `b`: the same call with `tr` = `true`.
+    /// - The other set types give 0.
+    ///
+    /// # Panics
+    ///
+    /// For the set type 2 without `b`: `DCM2_t_make_radii_equal` for a support of the type 12, else
+    /// `DCM2_variable_circle_set_g_g_compute` (task G.7).
+    #[allow(clippy::too_many_arguments)]
+    pub fn set_g_g_compute(
+        &mut self,
+        set_type: i32,
+        h1: Id<Bond>,
+        h2: Id<Bond>,
+        root: i32,
+        prop: bool,
+        b: bool,
+        t: &mut Transform2d,
+    ) -> TStatus {
+        match set_type {
+            1 | 3 => self.rigid_set_g_g_compute(h1, h2, root, prop, b, t),
+            2 if b => self.rigid_set_g_g_compute(h1, h2, root, prop, true, t),
+            2 => not_in_slice("the variable circle of DCM2_set_g_g_compute", 0x2f_d1f0, "G.7"),
+            _ => TStatus::Failed,
+        }
+    }
+
+    /// `DCM2_set_g_g_root(type, h1, h2, b, variable, ok)` (0x947390), with `b` the byte +542. O(n) in the bonds of
+    /// the member, with the root function.
+    ///
+    /// - The set types 1 and 3: `DCM2_rigid_set_g_g_root(h1, h2, b, null, ok)` ([`Self::rigid_set_g_g_root`]).
+    /// - The set type 2 with `b`: the same call with `tr` = `true`.
+    /// - The other set types give −1.
+    ///
+    /// # Panics
+    ///
+    /// For the set type 2 without `b`: `DCM2_rigid_set_g_root` of the other support for a support of the type 12,
+    /// else `DCM2_variable_circle_set_g_g_root` (task G.7).
+    pub fn set_g_g_root(&mut self, set: Id<GNode>, h1: Id<Bond>, h2: Id<Bond>) -> i32 {
+        let data = self.set_data(set);
+        let (set_type, b) = (data.set_type, data.kind_2);
+        match set_type {
+            1 | 3 => self.rigid_set_g_g_root(h1, h2, b),
+            2 if b => self.rigid_set_g_g_root(h1, h2, true),
+            2 => not_in_slice("the variable circle of DCM2_set_g_g_root", 0x94_7390, "G.7"),
+            _ => -1,
+        }
+    }
+
+    /// `DCM2_depth_first_recursive_search::next(g, arriving)` (0x26b490) with `DCM2_g_node_data::all_connected`
+    /// (0x5df9b0) and the data `DCM2_resolved_set_data`. O(n + b) in the nodes and the bonds of the walk.
+    ///
+    /// A node with the flag of the data stops the walk. Else the node gets the flag and `g_hit`
+    /// ([`Self::set_data_g_hit`]). With `true`, `all_con_hn` (0x5df770) goes through each bond of the list +168 from
+    /// the head, also a passive bond, but not the arriving bond. `d_hit` ([`Self::set_data_d_hit`]) decides if the
+    /// walk goes to the partner. The vtable of the data (0xd8be70) gives 0 for slot 12 (`renormalised_bond_hit`), slot
+    /// 13 (the position-only partner), and slot 14 (the computing object +304). Thus the walk does not go to the set.
+    /// `r_hit` (0x269af0) gives no next node, and a node of the slice has no split child and no set list.
+    ///
+    /// The flag of the data goes away at the end of `all_connected(g, data, null, true, true)` (0x60cc00). The walk of
+    /// the port keeps its flags in `walk`.
+    ///
+    /// # Panics
+    ///
+    /// For a d node with its two ends on one set (`internal_to_set`, slot 262, task B.5), and for a bond of a node to
+    /// itself.
+    fn set_data_next(&mut self, walk: &mut SetDataWalk, g: Id<GNode>, arriving: Option<Id<Bond>>) {
+        if !walk.flagged.insert(g) || !self.set_data_g_hit(walk, g) {
+            return;
+        }
+        for h in nodes_of(&self.bonds, &self.bond_lists, self.g_nodes[g].bonds) {
+            if Some(h) == arriving {
+                continue;
+            }
+            let [a, b] = self.d_nodes[self.bonds[h].d_node].bonds;
+            let one = self.bonds[a].g_node;
+            if one == self.bonds[b].g_node && self.geometry(one).type_bit & super::NOT_SET_GEOMETRY != 0 {
+                not_in_slice("DCM2_d_node::internal_to_set in the walk of a set", 0x40_4ad0, "B.5");
+            }
+            if !self.set_data_d_hit(walk, h) {
+                continue;
+            }
+            let pair = self.bonds[h].pair.expect("a bond of a d node has a pair (+64)");
+            let partner = self.bonds[pair].g_node;
+            assert!(
+                partner != g,
+                "a bond of a node to itself (all_con_hn, 0x5df770) is not in the slice"
+            );
+            self.set_data_next(walk, partner, Some(pair));
+        }
+    }
+
+    /// `DCM2_resolved_set_data::g_hit(g)` (0x26bb70). The result `true` lets the walk go through the bonds of `g`.
+    /// O(1).
+    ///
+    /// 1. The status `RESOLVED`, slot 94 (`unmovable`), or a type bit of 0xA703800 gives `false`, and the node does
+    ///    not move.
+    /// 2. A node with a set (`my_set`) gives `true`. The port has no set list.
+    /// 3. With a variable circle: a node with the identity class (+144) of the variable circle, if the class is more
+    ///    than 0, gets the full T. With no variable circle, a node of the type 17 gets the full T. Each other node
+    ///    gets T with the two offsets 0. Slot 236 (`transform_geometry(T, false)`) applies it.
+    /// 4. `set_worst_t_status` with the status of the data, and `true`.
+    fn set_data_g_hit(&mut self, walk: &SetDataWalk, g: Id<GNode>) -> bool {
+        if self.s_status(g) == RESOLVED || self.unmovable(g) || self.geometry(g).type_bit & super::NOT_GEOMETRY != 0 {
+            return false;
+        }
+        if self.my_set(g).is_some() {
+            return true;
+        }
+        let full = match walk.variable {
+            Some(v) => {
+                let class = self.g_nodes[g].identity_class;
+                class > 0 && class == self.g_nodes[v].identity_class
+            }
+            None => self.geometry(g).kind.0 == 17,
+        };
+        let t = if full { walk.full } else { walk.rigid };
+        self.transform_geometry(g, &t);
+        self.set_worst_t_status(g, walk.status);
+        true
+    }
+
+    /// `DCM2_resolved_set_data::d_hit(h)` (0x26b980). The result `true` lets the walk go to the partner. O(1).
+    ///
+    /// Two passive bonds (+52 of `h` and of its pair) give `false`. A set bond of the kind of the data
+    /// (`resolvable_set_bond(kind, false)`) gives `true`. Else the result is `true` only if slot 59
+    /// (`position_only_partner`) of the partner is the node of `h`. That slot reads the split child data (+112), which
+    /// a node that is not a split child does not have. Thus the result is `false`.
+    ///
+    /// # Panics
+    ///
+    /// For a partner that is a split child (task B.5).
+    fn set_data_d_hit(&self, walk: &SetDataWalk, h: Id<Bond>) -> bool {
+        let pair = self.bonds[h].pair.expect("a bond of a d node has a pair (+64)");
+        if self.bonds[h].passive && self.bonds[pair].passive {
+            return false;
+        }
+        if self.resolvable_set_bond(self.bonds[h].d_node, walk.kind, false) {
+            return true;
+        }
+        if self.g_nodes[self.bonds[pair].g_node].original.is_some() {
+            not_in_slice(
+                "position_only_partner of a split child in the walk of a set",
+                0x26_b980,
+                "B.5",
+            );
+        }
+        false
+    }
+
+    /// `DCM2_resolved_set::mark_internal_incremental()` (0x913140). O(n b) in the supports and the bonds of their
+    /// members.
+    ///
+    /// The member of each support gets `mark_incremental` if these conditions are true:
+    ///
+    /// - The member is a geometry with bit 0 of +372 (`flag(0)`).
+    /// - One of its active bonds (the first n of the list +168) is a set bond of the kind.
+    /// - The partner of that bond is a geometry with no bit 0 of +372.
+    ///
+    /// # Panics
+    ///
+    /// With the byte +541 (the equal distances): `stack_equivalent` comes with task B.5.
+    pub(crate) fn set_mark_internal_incremental(&mut self, set: Id<GNode>) {
+        let data = self.set_data(set);
+        let (supports, kind, equal) = (data.supports.clone(), data.kind, data.equal_distances);
+        for h in supports {
+            let member = self.bonds[h].g_node;
+            let geometry = self.geometry(member);
+            if geometry.type_bit & super::NOT_GEOMETRY != 0 || geometry.flags_372 & 1 == 0 {
+                continue;
+            }
+            let found = self.active_bonds(member).into_iter().any(|b| {
+                let partner = self.geometry(self.other_node(b));
+                self.resolvable_set_bond(self.bonds[b].d_node, kind, false)
+                    && partner.type_bit & super::NOT_GEOMETRY == 0
+                    && partner.flags_372 & 1 == 0
+            });
+            if found {
+                self.mark_incremental(member);
+            }
+        }
+        if equal {
+            not_in_slice("stack_equivalent of mark_internal_incremental", 0x91_3140, "B.5");
+        }
+    }
+
+    /// `DCM2_resolved_set::restore_graph()` (slot 186, 0x912040). O(n) in the supports.
+    ///
+    /// 1. Slot 214 ([`Self::set_activate_transient_bonds`]).
+    /// 2. Slot 187 (`restore_subgraphs`, 0x911640): slot 62 (`restore_subgraph`) of the d node of each support. A d
+    ///    node with no helper object (+288) does nothing.
+    /// 3. A set with the status `RESOLVED` gets the status 13 (`UNDER_DEF`, slot 29).
+    pub fn set_restore_graph(&mut self, set: Id<GNode>) {
+        self.set_activate_transient_bonds(set);
+        if self.s_status(set) == RESOLVED {
+            self.set_node_status(set, UNDER_DEF);
+        }
+    }
+
+    /// `DCM2_resolved_set::passify_transient_bonds()` (slot 213, 0x911890): each support becomes passive
+    /// (`DCM2_h_node::passify`), then slot 271 of its d node (`DCM2_d_node::passify_transient_bonds`, 0x400d80) runs.
+    /// That slot does nothing without an equal size (d +288). O(n) in the supports.
+    pub fn set_passify_transient_bonds(&mut self, set: Id<GNode>) {
+        for h in self.set_data(set).supports.clone() {
+            self.passify_bond(h);
+        }
+    }
+
+    /// `DCM2_resolved_set::activate_transient_bonds()` (slot 214, 0x911940): each support becomes active
+    /// (`DCM2_h_node::activate`), then slot 272 of its d node (`DCM2_d_node::activate_transient_bonds`, 0x4027a0)
+    /// runs. That slot does nothing without an equal size (d +288). The other bond of the d node stays passive. O(n)
+    /// in the supports.
+    pub fn set_activate_transient_bonds(&mut self, set: Id<GNode>) {
+        for h in self.set_data(set).supports.clone() {
+            self.activate_bond(h);
+        }
+    }
+
+    /// `DCM2_resolved_set::dynamic_root_update()` (slot 80, 0x9119f0): `DCM2_dynamic_root_update` of the d node of
+    /// each support, in the array +528 ([`Self::d_dynamic_root_update`]). O(n) in the supports.
+    pub fn set_dynamic_root_update(&mut self, set: Id<GNode>) {
+        for h in self.set_data(set).supports.clone() {
+            let d = self.bonds[h].d_node;
+            self.d_dynamic_root_update(d);
+        }
+    }
+
+    /// `DCM2_resolved_set::erase()` (slot 21, 0x912d50): the supports array (+528) goes, then `DCM2_g_node::erase`
+    /// (0x5fb5b0). O(1).
+    ///
+    /// The base erase removes the node from its list and deletes the bond list and the geometry. `system(true)` of a
+    /// set (0x911320) gives 1, thus the partition gets no `erasing` call, and the frustum gets no `erased_node`
+    /// callback. A set has no bond and no radius bond of its own. The computing object (+304) of each member does not
+    /// change: `DCM2_g_node::clean_up` (0x5fb440) of the member writes null into it.
+    ///
+    /// # Panics
+    ///
+    /// If the node is not a resolved set, or if it has a bond.
+    pub fn erase_resolved_set(&mut self, set: Id<GNode>) {
+        assert!(
+            self.g_nodes[set].set.is_some(),
+            "erase_resolved_set of a node that is not a set"
+        );
+        let list = self.g_nodes[set].bonds;
+        assert!(
+            self.bond_lists[list].is_empty(),
+            "the erase of a resolved set with a bond (0x5fb5b0) is not in the slice"
+        );
+        move_to_list(&mut self.g_nodes, &mut self.g_lists, set, None, None);
+        let node = self.g_nodes.remove(set).expect("the set is in the arena");
+        self.bond_lists.remove(list);
+        self.geometries.remove(node.geometry);
+    }
+
+    /// `DCM2_resolved_set::set_not_consistent(s)` (slot 70, 0x930f50) for `s` that is not 16. The result is `s`, and
+    /// the set does not change its status. O(n) in the supports.
+    ///
+    /// For the argument 16, the function is the base function (0x9303a0), refer to [`Self::set_not_consistent`].
+    /// Else, m is the member of the first support. For each other support, in the array +528: if its member is not
+    /// m, `stack_d_nodes_on_path(m, member)` gives the d nodes between them, and each gets slot 30 with `s`. Then m
+    /// becomes the member of that support.
+    ///
+    /// # Panics
+    ///
+    /// For two supports with different members: `DCM2_g_node::stack_d_nodes_on_path` (0x5f3900) comes with task B.5.
+    pub fn set_set_not_consistent(&mut self, set: Id<GNode>, s: i32) -> i32 {
+        let members: Vec<Id<GNode>> = self
+            .set_data(set)
+            .supports
+            .iter()
+            .map(|&h| self.bonds[h].g_node)
+            .collect();
+        for pair in members.windows(2) {
+            if pair[0] != pair[1] {
+                not_in_slice("stack_d_nodes_on_path of set_not_consistent", 0x5f_3900, "B.5");
+            }
+        }
+        s
+    }
+
+    /// `DCM2_resolved_set::not_consistent(s)` (slot 74, 0x911c40). O(k (n + b) log n) in the supports and the walks.
+    ///
+    /// The member of each support, in the array +528, gets slot 70 (`set_not_consistent(s)`), and the support goes on
+    /// a stack. Then `not_consistent_propagation(stack, s)` (0x5fcce0) runs with the set as `this`. The stack from the
+    /// top holds the supports in the opposite sequence.
+    ///
+    /// # Panics
+    ///
+    /// For two or three supports: `not_consistent_propagation` gives the set to `chain_ends` and `rigid_support` as
+    /// `this`, and the port of these functions does not read `this` (task B.5).
+    pub fn set_not_consistent_supports(&mut self, set: Id<GNode>, s: i32) {
+        let supports = self.set_data(set).supports.clone();
+        if matches!(supports.len(), 2 | 3) {
+            not_in_slice(
+                "not_consistent_propagation of a set with two or three supports",
+                0x5f_cce0,
+                "B.5",
+            );
+        }
+        for &h in &supports {
+            let member = self.bonds[h].g_node;
+            self.set_not_consistent(member, s);
+        }
+        let stack: Vec<Id<Bond>> = supports.into_iter().rev().collect();
+        self.not_consistent_propagation(&stack, s);
+    }
+
+    /// The member of the first support in the array +528. `DCM2_resolved_set::not_changed` (slot 72, 0x911690) and
+    /// `reset_not_changed_transforms` (slot 73, 0x9116c0) call the same slot of that member with the same arguments.
+    ///
+    /// # Panics
+    ///
+    /// For a set with no support: the original reads the first item of an empty array.
+    #[must_use]
+    pub fn set_first_member(&self, set: Id<GNode>) -> Id<GNode> {
+        let h = *self
+            .set_data(set)
+            .supports
+            .first()
+            .expect("a resolved set in a status walk has a support");
+        self.bonds[h].g_node
+    }
+
+    /// The slot 213 of each node of the resolved list: `DCM2_g_node_list::passify_transient_bonds` (0x72ad10). O(n).
+    ///
+    /// The slot of a plain node (0x5f0f30) acts only on a d node with an equal size (+288), which the port does not
+    /// have. Thus only a resolved set changes its bonds. The nodes of the slice have no sub-list (slot 26).
+    pub fn passify_transient_bonds_of_list(&mut self, list: Id<NodeList<GNode>>) {
+        for g in nodes_of(&self.g_nodes, &self.g_lists, list) {
+            if self.g_nodes[g].set.is_some() {
+                self.set_passify_transient_bonds(g);
+            }
+        }
     }
 
     /// `DCM2_resolved_set::resolve_set_internal(keep)` (0x912570). O(n) in the supports.

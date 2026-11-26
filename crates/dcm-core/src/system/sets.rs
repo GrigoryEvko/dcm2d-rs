@@ -785,12 +785,13 @@ mod tests {
     }
 
     /// The supports of the set without the types 46 and 71 give the root of `DCM2_rigid_set_g_root`. The compute of
-    /// the set is not ported: it stops with a named panic.
+    /// the set moves the two circles by one rigid transform, and the fixed point does not move. After the compute,
+    /// the set has the status 13, and the support of the circle 2 is active again. The bond of the point stays
+    /// passive.
     #[test]
-    #[should_panic(expected = "DCM2_resolved_set::compute (0x913370) comes with task B.5")]
-    fn the_compute_of_a_set_stops_with_a_named_panic() {
+    fn the_compute_of_a_set_moves_its_members_by_one_transform() {
         let mut m = concentric_radius();
-        let (c2, main) = (m.g[&2], m.s.main);
+        let (c1, c2, p3, main) = (m.g[&1], m.g[&2], m.g[&3], m.s.main);
         let unknown = m.s.partitions[main].unknown;
         assert!(m.s.resolve_node(main, c2, unknown));
         let set = m.s.g_lists[m.s.partitions[main].resolved].head().expect("the set");
@@ -805,7 +806,246 @@ mod tests {
             incremental: false,
             status_only: false,
         };
-        m.s.resolved_set_compute(set, &args);
+        let before = m.s.geometry(p3).slots.slots;
+        assert!(m.s.resolved_set_compute(set, &args));
+        let (s1, s2) = (m.s.geometry(c1).slots.slots, m.s.geometry(c2).slots.slots);
+        assert_eq!(s1, s2);
+        assert_ne!(s1, before);
+        assert_eq!(m.s.geometry(p3).slots.slots, before);
+        assert_eq!(m.s.g_status(set), 13);
+        assert!(!m.s.bonds[m.h[&(13, 2)]].passive && m.s.bonds[m.h[&(13, 3)]].passive);
+        // A set with a status that is not `RESOLVED` does not compute.
+        assert!(m.s.resolved_set_compute(set, &args));
+        assert_eq!(m.s.geometry(c1).slots.slots, s1);
+    }
+
+    /// The transient bonds of a set are its supports: the list function makes them passive, and slot 214 and
+    /// `restore_graph` make them active again. The incremental mark goes to a member with a set bond to a partner
+    /// with no bit 0 of +372. Slot 80 of the set updates the d node of each support.
+    #[test]
+    fn the_supports_of_a_set_are_its_transient_bonds() {
+        let make = || {
+            let mut m = concentric_radius();
+            let (c2, main) = (m.g[&2], m.s.main);
+            let unknown = m.s.partitions[main].unknown;
+            assert!(m.s.resolve_node(main, c2, unknown));
+            let set = m.s.g_lists[m.s.partitions[main].resolved].head().expect("the set");
+            (m, set)
+        };
+        let (mut m, set) = make();
+        let (c1, c2, h) = (m.g[&1], m.g[&2], m.h[&(13, 2)]);
+        let resolved = m.s.partitions[m.s.main].resolved;
+        m.s.set_activate_transient_bonds(set);
+        assert!(!m.s.bonds[h].passive);
+        m.s.passify_transient_bonds_of_list(resolved);
+        assert!(m.s.bonds[h].passive);
+        m.s.set_restore_graph(set);
+        assert!(!m.s.bonds[h].passive);
+        assert_eq!(m.s.g_status(set), 13);
+        // The CONCENTRIC 10 is a set bond of the kind 0. Circle 1 gets no bit 0 of +372.
+        let incremental = crate::system::drag_compute::G_INCREMENTAL;
+        m.s.set_mark_internal_incremental(set);
+        assert_eq!(m.s.g_nodes[c2].flags & incremental, 0);
+        m.s.geometry_mut(c1).flags_372 = 0;
+        m.s.set_mark_internal_incremental(set);
+        assert_eq!(m.s.g_nodes[c2].flags & incremental, incremental);
+        // Slot 80 of the set does the same work as the update of the d node of its support.
+        let (mut a, set_a) = make();
+        let (mut b, _) = make();
+        let d = a.s.bonds[a.h[&(13, 2)]].d_node;
+        for s in [&mut a.s, &mut b.s] {
+            s.globals.root_writes = true;
+            s.d_nodes[d].circle_roots = [5, 0];
+            s.d_nodes[d].data.flags |= 0x1_0000;
+        }
+        a.s.g_dynamic_root_update(set_a);
+        b.s.d_dynamic_root_update(d);
+        assert_eq!(a.s.d_nodes[d].circle_roots, b.s.d_nodes[d].circle_roots);
+        assert_eq!(a.s.d_nodes[d].data.flags, b.s.d_nodes[d].data.flags);
+        assert_eq!(a.s.d_nodes[d].data.flags & 0x1_0000, 0);
+    }
+
+    /// The circles 1 and 2 of `o4_concentric_radius` with the two supports 13 and 14 on the circle 2: the distances to
+    /// the fixed points 3 and 4.
+    fn two_supports() -> Model {
+        model(
+            &[
+                (1, Shape::Circle([0.0, 0.0], 2.0)),
+                (2, Shape::Circle([0.3, 0.2], 3.5)),
+                (3, Shape::Point([6.0, 0.0])),
+                (4, Shape::Point([0.0, 6.0])),
+            ],
+            &[
+                (10, DType::Concentric, 0.0, 1, 2),
+                (13, DType::Distance, 1.0, 3, 2),
+                (14, DType::Distance, 1.0, 4, 2),
+            ],
+            &[(11, 2.5, 1), (12, 4.0, 2)],
+            &[3, 4],
+        )
+    }
+
+    /// A set with two supports and a head that is not the start of the walk. The walk starts at the circle 1, which
+    /// has no support, thus the head is the circle 2. The order of the two supports is from reading only:
+    /// `load_bonds` gives them in the opposite sequence of the bond list of the head, and the set copies the stack
+    /// from its top. The root comes from `DCM2_set_g_g_root`, and the compute from `DCM2_set_g_g_compute`. The two
+    /// circles move by one transform, and the centre gets the distance 4.5 (the radius 3.5 plus 1) to the two fixed
+    /// points.
+    #[test]
+    fn a_set_with_two_supports_and_a_head_that_is_not_the_start() {
+        use crate::model::geometry::GeometryValue;
+        let mut m = two_supports();
+        let (c1, c2, main) = (m.g[&1], m.g[&2], m.s.main);
+        let mut u = m.s.resolving_util(c1);
+        assert_eq!(m.s.check_set_resolvable(c1, 0, &mut u, true), Some(c2));
+        let list = crate::model::list::nodes_of(&m.s.bonds, &m.s.bond_lists, m.s.g_nodes[c2].bonds);
+        let walk: Vec<Id<Bond>> = list.into_iter().filter(|&h| h != m.h[&(10, 2)]).collect();
+        let reversed: Vec<Id<Bond>> = walk.iter().rev().copied().collect();
+        assert_eq!(u.bonds, reversed);
+        let (code, stack) = m.s.resolvable(c2, true, true);
+        assert_eq!((code, stack.len()), (6, 2));
+        // The level of a node with the code 6 and two bonds stops in `resolve_level` (0x914d58). Thus the test calls
+        // the node function of the code 6 directly.
+        let unknown = m.s.partitions[main].unknown;
+        assert!(m.s.resolve_set(main, c2, &stack, unknown));
+        let set = m.s.g_lists[m.s.partitions[main].resolved].head().expect("the set");
+        let supports: Vec<Id<Bond>> = stack.iter().rev().copied().collect();
+        assert_eq!(m.s.set_data(set).supports, supports);
+        assert_eq!(m.s.set_data(set).set_type, 1);
+        assert!(m.s.g_nodes[set].root_number >= 0);
+        let args = crate::compute::ComputeArgs {
+            normal_pass: true,
+            transform_propagation: false,
+            incremental: false,
+            status_only: false,
+        };
+        assert!(m.s.resolved_set_compute(set, &args));
+        assert_eq!(m.s.geometry(c1).slots.slots, m.s.geometry(c2).slots.slots);
+        let GeometryValue::Circle { centre, .. } = m.s.value_in_view(c2) else {
+            panic!("the circle 2 has a circle value");
+        };
+        let r = m.s.globals.resolutions;
+        let t =
+            m.s.geometry(c2)
+                .slots
+                .read(m.s.globals.apply_state, r.angular, r.relative);
+        let moved = t.apply_with_tolerance(centre, r.relative);
+        for point in [[6.0, 0.0], [0.0, 6.0]] {
+            let d = (moved - d3u::geom::Vec2::new(point[0], point[1])).length();
+            assert!((d - 4.5).abs() < 1.0e-9, "the distance of the centre is {d}");
+        }
+    }
+
+    /// A compute with the incremental argument marks the set, because T is not the identity. A stack of four bonds
+    /// gives the set type 0: the resolve of the set fails, and `resolve_set` erases the set.
+    #[test]
+    fn the_incremental_compute_marks_the_set_and_a_failed_resolve_erases_it() {
+        let incremental = crate::system::drag_compute::G_INCREMENTAL;
+        let mut m = concentric_radius();
+        let (c2, main) = (m.g[&2], m.s.main);
+        let unknown = m.s.partitions[main].unknown;
+        assert!(m.s.resolve_node(main, c2, unknown));
+        let resolved = m.s.partitions[main].resolved;
+        let set = m.s.g_lists[resolved].head().expect("the set");
+        let args = crate::compute::ComputeArgs {
+            normal_pass: true,
+            transform_propagation: false,
+            incremental: true,
+            status_only: false,
+        };
+        assert!(m.s.resolved_set_compute(set, &args));
+        assert_eq!(m.s.g_nodes[set].flags & incremental, incremental);
+        let mut m = concentric_radius();
+        let before = crate::model::list::nodes_of(&m.s.g_nodes, &m.s.g_lists, resolved);
+        let count = m.s.g_nodes.iter().count();
+        let stack = [m.h[&(13, 2)], m.h[&(10, 2)], m.h[&(10, 1)], m.h[&(13, 3)]];
+        assert!(!m.s.resolve_set(main, c2, &stack, unknown));
+        assert_eq!(
+            crate::model::list::nodes_of(&m.s.g_nodes, &m.s.g_lists, resolved),
+            before
+        );
+        assert_eq!(m.s.g_nodes.iter().count(), count);
+    }
+
+    /// The failure statuses of a set: slot 70 with a status that is not 16 does not change the set. Slot 71 with the
+    /// last pass writes 8 into the set (no bit 2 of +488). Slot 74 gives the member of the support slot 70 with 8, but
+    /// `set_worse_status` does not write 8 over the status 1 of the member.
+    #[test]
+    fn the_uncomputed_statuses_of_a_set_go_to_its_member() {
+        let mut m = concentric_radius();
+        let (c2, main) = (m.g[&2], m.s.main);
+        let unknown = m.s.partitions[main].unknown;
+        assert!(m.s.resolve_node(main, c2, unknown));
+        let set = m.s.g_lists[m.s.partitions[main].resolved].head().expect("the set");
+        assert_eq!(m.s.set_first_member(set), c2);
+        assert_eq!(m.s.set_not_consistent(set, 6), 6);
+        assert_eq!(m.s.g_status(set), crate::system::resolve::RESOLVED);
+        m.s.set_uncomputed_statuses(set, true);
+        assert_eq!(m.s.g_status(set), 8);
+        assert_eq!(m.s.g_status(c2), 1);
+        let k = crate::system::edit::status_slot(m.s.globals.apply_state.0);
+        m.s.g_nodes[c2].s_status[k] = 13;
+        m.s.not_consistent(set, 7);
+        assert_eq!(m.s.g_status(c2), 7);
+        let d13 = m.s.bonds[m.h[&(13, 2)]].d_node;
+        assert_eq!(m.s.d_status(d13), crate::system::resolve::RESOLVED);
+    }
+
+    /// The clean-up of the partition erases the set, and the members lose their computing object. The erase alone
+    /// removes the set from the resolved list and from the arena.
+    #[test]
+    fn the_clean_up_erases_the_set() {
+        let mut m = concentric_radius();
+        let (c2, main) = (m.g[&2], m.s.main);
+        let unknown = m.s.partitions[main].unknown;
+        assert!(m.s.resolve_node(main, c2, unknown));
+        let resolved = m.s.partitions[main].resolved;
+        let set = m.s.g_lists[resolved].head().expect("the set");
+        let count = m.s.g_nodes.iter().count();
+        m.s.reset_with(main, false, true, false, false);
+        assert!(m.s.g_nodes.get(set).is_none());
+        assert_eq!(m.s.g_nodes.iter().count(), count - 1);
+        assert_eq!(m.s.g_nodes[c2].computing_object, None);
+        let mut m = concentric_radius();
+        assert!(m.s.resolve_node(main, c2, unknown));
+        let set = m.s.g_lists[resolved].head().expect("the set");
+        m.s.erase_resolved_set(set);
+        assert!(m.s.g_nodes.get(set).is_none());
+        assert!(!crate::model::list::nodes_of(&m.s.g_nodes, &m.s.g_lists, resolved).contains(&set));
+    }
+
+    /// The walk of the set compute stops at a node with the status `RESOLVED` and goes only through a set bond of the
+    /// kind. A set with no support gives the status 2, and a set of the type 3 with one support gives 0.
+    #[test]
+    fn the_walk_of_a_set_stops_at_a_resolved_member() {
+        let mut m = concentric_radius();
+        let (c1, c2, main) = (m.g[&1], m.g[&2], m.s.main);
+        let unknown = m.s.partitions[main].unknown;
+        assert!(m.s.resolve_node(main, c2, unknown));
+        let set = m.s.g_lists[m.s.partitions[main].resolved].head().expect("the set");
+        let k = crate::system::edit::status_slot(m.s.globals.apply_state.0);
+        m.s.g_nodes[c1].s_status[k] = crate::system::resolve::RESOLVED;
+        let before = m.s.geometry(c1).slots.slots;
+        let args = crate::compute::ComputeArgs {
+            normal_pass: true,
+            transform_propagation: false,
+            incremental: false,
+            status_only: false,
+        };
+        assert!(m.s.resolved_set_compute(set, &args));
+        assert_eq!(m.s.geometry(c1).slots.slots, before);
+        assert_ne!(m.s.geometry(c2).slots.slots, before);
+        let mut t = crate::model::transform::Transform2d::IDENTITY;
+        assert_eq!(
+            m.s.do_resolved_set_compute_root(set, false, &mut t, &[]),
+            crate::model::status::TStatus::Exact
+        );
+        m.s.g_nodes[set].set.as_deref_mut().expect("the set data").set_type = 3;
+        let h = m.h[&(13, 2)];
+        assert_eq!(
+            m.s.do_resolved_set_compute_root(set, false, &mut t, &[h]),
+            crate::model::status::TStatus::Failed
+        );
     }
 
     /// The set of the circle 2 of `o4_tangent_circles` holds the fixed point 4, thus no set. The util gets the two

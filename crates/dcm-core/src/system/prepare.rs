@@ -560,10 +560,10 @@ impl<F: Application> System<F> {
     ///    tail, and each node gets slot 37 (`DCM2_g_node::clean_up`, 0x5fb440) after its move. Slot 255, slot 315
     ///    (`null_system_pointers`), `restore_cf_list`, and `restore_offset_tree` have no effect on a plain g node.
     ///    Slot 37 deletes the rigid transforms of the geometry (slot 25, 0x5b0ae0). Then, if `system(true)` (slot 55)
-    ///    is true, it erases the node (slot 21): a split child ([`Self::erase_split_child`]), or a chain g node and
-    ///    its variable g node ([`Self::erase_chain_node`]). Else `remove_chains` (0x2d98a0) empties the chain array
-    ///    (+248), and the computing object (+304) becomes null. The other objects of that function have no state in
-    ///    the port.
+    ///    is true, it erases the node (slot 21): a split child ([`Self::erase_split_child`]), a chain g node and its
+    ///    variable g node ([`Self::erase_chain_node`]), or a resolved set ([`Self::erase_resolved_set`]). Else
+    ///    `remove_chains` (0x2d98a0) empties the chain array (+248), and the computing object (+304) becomes null.
+    ///    The other objects of that function have no state in the port.
     /// 6. `set_undo_for_dynamic`, the two heaps with their hash tables, the artificially fixed object, the g2
     ///    object at +72, `initialise_step_handlers(false)`, the byte +2537, and the dword +2528 have no state in
     ///    the port. The resolve stage makes its own heaps.
@@ -594,6 +594,11 @@ impl<F: Application> System<F> {
             );
         }
         for g in nodes_of(&self.g_nodes, &self.g_lists, unknown).into_iter().rev() {
+            // Slot 55 of a resolved set (0x911320) gives 1, thus slot 37 erases it (0x912d50).
+            if self.g_nodes[g].set.is_some() {
+                self.erase_resolved_set(g);
+                continue;
+            }
             let node = &self.g_nodes[g];
             if !self.geometries[node.geometry].is_not_geometry() {
                 let slots = &mut self.geometries[node.geometry].slots;
@@ -617,7 +622,8 @@ impl<F: Application> System<F> {
                     !system,
                     "the erase of an internal application g node in clean_up (0x5fb5b0) comes with task G.7"
                 );
-                // `remove_chains` (0x2d98a0) frees the chain array (+248), then the computing object (+304) is null.
+                // `remove_chains` (0x2d98a0) frees the chain array (+248), then 0x5fb440 writes null into the
+                // computing object (+304) of a node that it does not erase.
                 let node = &mut self.g_nodes[g];
                 node.chains.clear();
                 node.computing_object = None;

@@ -243,7 +243,13 @@ impl<F: Application> System<F> {
     ///
     /// Then `set_p_node_compute_statuses(UNDER_DEF, false)` (0x8563d0) writes the status of the parameter nodes of
     /// the bonds. Points and lines have no parameter node, thus that step changes nothing in the slice.
+    ///
+    /// Slot 186 of a resolved set is [`Self::set_restore_graph`] (0x912040).
     pub fn restore_graph(&mut self, g: Id<GNode>) {
+        if self.g_nodes[g].set.is_some() {
+            self.set_restore_graph(g);
+            return;
+        }
         if self.s_status(g) == RESOLVED {
             self.set_g_status(g, UNDER_DEF);
         }
@@ -599,6 +605,13 @@ impl<F: Application> System<F> {
     /// 3. If L > |a − b| (`comisd` with `jbe` at 0x2f9464): `p.then_translate((10.0·L)·d)`, with d the direction of
     ///    the line (slot 52 with `(true, true)`).
     fn point_on_line_correction(&self, h: Id<Bond>, p: &mut Transform2d) {
+        // Slot 58 of a resolved set (0x9136c0) gives 5. Then the test at 0x2f94e8 runs.
+        if let Some(o) = self.g_nodes[self.partner(h)].computing_object {
+            assert!(
+                self.g_nodes[o].set.is_none(),
+                "the computing object type 5 of a set in support_propagation_transform (0x2f94e8) comes with task B.5"
+            );
+        }
         let state = self.globals.apply_state;
         let me = self.bonds[h].g_node;
         let coincident = self.d_nodes[self.bonds[h].d_node].kind == ConstraintKind::COINCIDENT;
@@ -678,14 +691,14 @@ impl<F: Application> System<F> {
         slot.compose_onto(p, a, e, false);
     }
 
-    /// `DCM2_g_node::perpendicular(a, b)` (0x48d0d0): `true` if the dword +148 of `a` is not 0 and the sum of the two
-    /// dwords +148 is 0.
+    /// `DCM2_g_node::perpendicular(a, b)` (0x48d0d0): `true` if the parallel class (+148) of `a` is not 0 and the sum
+    /// of the two parallel classes is 0. O(1).
     ///
-    /// The ids of the groups of coincident lines (+148) are 0 in the slice: no writer runs. Thus the result is
-    /// `false`.
+    /// `partition_parallels` (0x490130) in `prune_equivalent` writes the parallel classes. A line that is
+    /// perpendicular to a line of the class c gets the class −c.
     fn perpendicular(&self, a: Id<GNode>, b: Id<GNode>) -> bool {
-        let _ = (&self.g_nodes[a], &self.g_nodes[b]);
-        false
+        let c = self.g_nodes[a].classes[0];
+        c != 0 && self.g_nodes[b].classes[0].wrapping_add(c) == 0
     }
 
     /// The propagation transform of two bonds: `set_propagation_transform(P, h1, h2)` (0x2f9580). The function
@@ -1246,9 +1259,11 @@ impl<F: Application> System<F> {
     /// that succeeds gets the walk flag of a `DCM2_auto_reset_flag`, which the destructor clears at the end. No code
     /// of the slice reads that flag, thus the port keeps no flag. At the end, +2721 becomes 1, also after an abort.
     ///
-    /// `passify_transient_bonds` and the conic and spline positions (global data +28) do nothing in the slice.
+    /// First, `passify_transient_bonds` on the resolved list ([`Self::passify_transient_bonds_of_list`]). The conic
+    /// and spline positions (global data +28) do nothing in the slice.
     fn do_the_compute(&mut self, p: Id<Partition>, jiggled: bool, incremental: bool) -> bool {
         let list = self.partitions[p].resolved;
+        self.passify_transient_bonds_of_list(list);
         let nodes = nodes_of(&self.g_nodes, &self.g_lists, list);
         let mut complete = true;
         for g in nodes {
@@ -1312,9 +1327,9 @@ impl<F: Application> System<F> {
     ///    `reset_inversion_flag_to_inter` runs on the three g lists. It changes only a circle, and the port keeps no
     ///    inversion bit (refer to the module doc of `dynamic_root`).
     /// 5. `process_unresolved` (slot 203) writes the status of each node of `unresolved_list` again, with no change.
+    /// 6. `passify_transient_bonds` on `resolved_list` ([`Self::passify_transient_bonds_of_list`]).
     ///
-    /// The conics, the splines, the parametric curves, the snapping, the r and e lists, and the transient bonds
-    /// have no node in the slice.
+    /// The conics, the splines, the parametric curves, the snapping, and the r and e lists have no node in the slice.
     pub fn reset_for_compute(&mut self, p: Id<Partition>, a1: bool) -> bool {
         let _ = a1;
         let resolved = self.partitions[p].resolved;
@@ -1331,6 +1346,7 @@ impl<F: Application> System<F> {
         if !matches!(self.globals.apply_state.0, 12 | 13) {
             self.dynamic_root_update_lists(p);
         }
+        self.passify_transient_bonds_of_list(resolved);
         true
     }
 

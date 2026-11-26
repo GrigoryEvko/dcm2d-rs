@@ -126,6 +126,9 @@ impl<F: Application> System<F> {
     ///
     /// For a node that is not a geometry, or a d node in a set (task B.5). For slot 241 on a transform with a scale
     /// that is not the identity (task B.5).
+    ///
+    /// Slot 72 of a resolved set (0x911690) calls this function on the member of its first support
+    /// ([`Self::set_first_member`]).
     pub fn not_changed(
         &mut self,
         g: Id<GNode>,
@@ -134,6 +137,11 @@ impl<F: Application> System<F> {
         a3: bool,
         flag: Option<&mut FlaggedNodes>,
     ) {
+        let g = if self.g_nodes[g].set.is_some() {
+            self.set_first_member(g)
+        } else {
+            g
+        };
         let mut walk = Walk {
             hits: Hits::NotChanged {
                 underdefined: a1,
@@ -169,7 +177,15 @@ impl<F: Application> System<F> {
     ///
     /// For a node that is not a geometry, or a d node in a set (task B.5). For a transform with a scale that is not
     /// the identity, and for the identity of the types 8 and 9 (task B.5).
+    ///
+    /// Slot 73 of a resolved set (0x9116c0) calls this function on the member of its first support
+    /// ([`Self::set_first_member`]).
     pub fn reset_not_changed_transforms(&mut self, g: Id<GNode>, flag: &FlaggedNodes) {
+        let g = if self.g_nodes[g].set.is_some() {
+            self.set_first_member(g)
+        } else {
+            g
+        };
         let mut walk = Walk {
             hits: Hits::ResetTransforms(flag),
             marked: FlaggedNodes::new(),
@@ -190,7 +206,13 @@ impl<F: Application> System<F> {
     ///
     /// For a node that is not a geometry, or a d node in a set (task B.5). For the partner of one active bond, the
     /// panics of [`Self::set_not_consistent`].
+    ///
+    /// Slot 74 of a resolved set is [`Self::set_not_consistent_supports`] (0x911c40).
     pub fn not_consistent(&mut self, g: Id<GNode>, s: i32) {
+        if self.g_nodes[g].set.is_some() {
+            self.set_not_consistent_supports(g, s);
+            return;
+        }
         let n = usize::try_from(self.g_nodes[g].bond_counts.0[0]).unwrap_or(0);
         if n == 0 {
             return;
@@ -229,7 +251,7 @@ impl<F: Application> System<F> {
     /// # Panics
     ///
     /// For a node that is not a geometry, or a d node in a set (task B.5).
-    fn not_consistent_propagation(&mut self, stack: &[Id<Bond>], s: i32) {
+    pub(crate) fn not_consistent_propagation(&mut self, stack: &[Id<Bond>], s: i32) {
         let Some(&top) = stack.first() else {
             return;
         };
