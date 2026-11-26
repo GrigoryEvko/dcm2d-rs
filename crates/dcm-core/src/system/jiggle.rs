@@ -17,6 +17,7 @@ use d3u::maths;
 
 use dcm_frustum::app::Application;
 
+use super::failure::SeekFixed;
 use super::nodes::GNode;
 use super::prepare::maxsd;
 use super::{Globals, Partition, System};
@@ -525,27 +526,49 @@ impl<F: Application> System<F> {
         false
     }
 
-    /// `DCM2_idimension_system::jiggle_unresolved_list(size)` (0x648b70) for the slice: the unresolved list is empty
-    /// after a solve with no failure, and the function has no effect. The jiggler gets no reset.
+    /// `DCM2_idimension_system::jiggle_unresolved_list(size)` (0x648b70). The jiggler gets no reset. O((n + b) log n)
+    /// in the nodes and the bonds of the partition.
     ///
-    /// With the backdoor `all_numerical`, the fixed neighbours of a numeric node stay in the unresolved list. The
-    /// first loop of the function gives each unmovable node (slot 94) the flag of a `DCM2_seek_fixed_data` through
-    /// `large_all_connected`, and the second loop moves only a node with no flag. Thus a list of unmovable nodes has
-    /// no change. A trace of the original under `gdb` measures no call of `make_transform3` (0xb2ab30) in the two
-    /// numeric scenarios, with the fixed line 1 and the fixed point 4 in the unresolved list.
+    /// 1. One `DCM2_seek_fixed_data` for all the walks. For each node of the unresolved list from the head, with no
+    ///    flag of the data and no type bit of 0xA703800: if slot 94 (`unmovable(null)`) gives `true`, the walk
+    ///    [`Self::seek_fixed`] gives the flag of the data to each node that an active bond connects to the node. If
+    ///    the count of the unmovable nodes (+32) is then 1, the original calls `DCM2_gm_rigid_body_freedoms` on the
+    ///    geometry of the last unmovable node (+40) and does not use the result (0x648e63 thru 0x648e85).
+    /// 2. A `DCM2_perturbation_generator` with `size`. For each node with no flag of the data, no flag of the jiggle,
+    ///    and no type bit of 0xA703800: [`PerturbationGenerator::make_transform3`] with the factor of the active
+    ///    jiggler, a walk with a `DCM2_transform_unresolved_data`, and `inc_jiggle_factor`.
+    /// 3. The flags of the visited nodes go back to 0. The port keeps the flags in a local set.
+    ///
+    /// Thus a node of the unresolved list moves only if no fixed node connects to it. A trace of the original under
+    /// `gdb` measures the first loop in `k2c_over_defined` (the list 5, 2, 1, 4: one walk from the fixed line 5 flags
+    /// all four nodes with the count 3), in `o4_tangent_circles` (the list 1, 2, 4: one walk from the fixed line 1 with
+    /// the count 2), and in `k2_over_defined_point` (the list 2, 3, 1, 4: one walk from the fixed point 2 with the count
+    /// 3). It measures no call of `make_transform3` (0xb2ab30).
     ///
     /// # Panics
     ///
-    /// For a movable node in the unresolved list: the jiggle with [`PerturbationGenerator::make_transform3`] moves
-    /// each connected group (`DCM2_g_node_util::large_all_connected`), and only a failure makes such a node (task K.2).
+    /// For a node of step 2: no scenario has a group with no fixed node in the unresolved list (task K.2,
+    /// `DCM2_transform_unresolved_data`, constructor 0x26f460 and `g_hit` 0x26b630). For the panics of
+    /// [`Self::seek_fixed`].
     pub fn jiggle_unresolved_list(&mut self, p: Id<Partition>, size: f64) {
-        let _ = size;
         let unresolved = self.partitions[p].unresolved;
         let nodes = nodes_of(&self.g_nodes, &self.g_lists, unresolved);
-        assert!(
-            nodes.iter().all(|&g| self.unmovable(g)),
-            "the jiggle of the unresolved nodes comes with task K.2"
-        );
+        let mut seek = SeekFixed::default();
+        for &g in &nodes {
+            if seek.marked.contains(&g) || self.geometry(g).type_bit & NOT_GEOMETRY != 0 {
+                continue;
+            }
+            if self.unmovable(g) {
+                self.seek_fixed(g, &mut seek);
+            }
+        }
+        for &g in &nodes {
+            assert!(
+                seek.marked.contains(&g) || self.geometry(g).type_bit & NOT_GEOMETRY != 0,
+                "the jiggle of a group with no fixed node in jiggle_unresolved_list (0x648b70, make_transform3 with \
+                 the size {size} and DCM2_transform_unresolved_data) comes with task K.2"
+            );
+        }
     }
 
     /// `DCM2_idimension_system::jiggle_and_recompute(regenerate, second, check, stop)` (0x2db520). The result is the
@@ -771,6 +794,52 @@ mod tests {
         s.jiggle_resolved_list(main, 1.0);
         assert_eq!(s.partitions[main].second_jiggler.map(|j| j.numerator), Some(3));
         assert_eq!(s.partitions[main].jiggler.numerator, 3);
+        s.jiggle_unresolved_list(main, 1.0);
+    }
+
+    /// The fixed point 1 and the free point 2 with a distance, and the free point 3 with no bond, in the unresolved list
+    /// of the main partition in the state 12. The result is the system and the three g nodes.
+    fn unresolved() -> (System<TestApp>, Vec<Id<GNode>>) {
+        let (mut s, ids) = system(&[
+            (1, Shape::Point([0.0, 0.0])),
+            (2, Shape::Point([3.0, 0.0])),
+            (3, Shape::Point([9.0, 0.0])),
+        ]);
+        s.app.dimensions.insert(10, (dcm_types::enums::DType::Distance, 3.0));
+        s.add_d(AppPtr::from_addr(10), ids[0], ids[1])
+            .expect("add_d gives a node");
+        s.fix(ids[0]);
+        let main = s.main;
+        let list = s.partitions[main].unresolved;
+        for &g in &ids {
+            crate::model::list::move_to_list(&mut s.g_nodes, &mut s.g_lists, g, Some(list), None);
+        }
+        s.globals.apply_state = ApplyState(12);
+        s.app.take_log();
+        (s, ids)
+    }
+
+    #[test]
+    fn a_fixed_node_keeps_its_group_in_the_unresolved_list() {
+        let (mut s, ids) = unresolved();
+        // Without the free point 3, each node connects to the fixed point 1, thus no node moves.
+        let main = s.main;
+        crate::model::list::move_to_list(&mut s.g_nodes, &mut s.g_lists, ids[2], None, None);
+        s.partitions[main].jiggler.numerator = 4;
+        s.jiggle_unresolved_list(main, 1.0);
+        assert_eq!(s.partitions[main].jiggler.numerator, 4);
+        assert!(
+            ids.iter()
+                .all(|&g| s.geometry(g).slots.slots[2] == Transform2d::IDENTITY)
+        );
+        assert!(s.app.take_log().is_empty());
+    }
+
+    #[test]
+    #[should_panic(expected = "a group with no fixed node in jiggle_unresolved_list (0x648b70")]
+    fn a_group_with_no_fixed_node_stops_the_jiggle_of_the_unresolved_list() {
+        let (mut s, _) = unresolved();
+        let main = s.main;
         s.jiggle_unresolved_list(main, 1.0);
     }
 

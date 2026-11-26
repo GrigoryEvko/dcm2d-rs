@@ -79,6 +79,28 @@ enum Hits<'a> {
     ResetTransforms(&'a FlaggedNodes),
     /// `DCM2_not_consistent_data` (constructor 0x26e510), with the status at +32
     NotConsistent(i32),
+    /// `DCM2_seek_fixed_data` (constructor 0x26e550, vtable 0xd8aec8)
+    SeekFixed {
+        /// The count of the unmovable nodes (+32)
+        count: i32,
+        /// The last unmovable node (+40)
+        last: Option<Id<GNode>>,
+    },
+}
+
+/// The state of a `DCM2_seek_fixed_data` (constructor 0x26e550) through its walks: the flag of the data (+8), the
+/// count of the unmovable nodes (+32), and the last unmovable node (+40).
+///
+/// `jiggle_unresolved_list` (0x648b70) keeps one data for all its walks. Thus the flag and the count do not go back
+/// to their start values between two walks.
+#[derive(Debug, Default)]
+pub struct SeekFixed {
+    /// The g nodes with the flag of the data (+8)
+    pub marked: FlaggedNodes,
+    /// The count of the unmovable nodes (+32). The constructor writes 0.
+    pub count: i32,
+    /// The last unmovable node (+40). The constructor writes null.
+    pub last: Option<Id<GNode>>,
 }
 
 /// The data of one walk: the hits and the flag of the data.
@@ -308,6 +330,43 @@ impl<F: Application> System<F> {
         }
     }
 
+    /// `DCM2_g_node_util::large_all_connected(g, seek, stack, false, null)` (0x60cde0) with a `DCM2_seek_fixed_data`,
+    /// as `jiggle_unresolved_list` (0x648b70) calls it. The result is the visit list, which the original pushes on the
+    /// stack of the caller. O((n + b) log n) in the nodes and the bonds that the walk goes to.
+    ///
+    /// The flag of the data stays on the nodes after the walk (`release` is `false`).
+    ///
+    /// - `g_hit` (0x269d60): if slot 94 (`unmovable(null)`) gives `true`, the count (+32) increases and the node goes
+    ///   into +40. The result is always `true`, thus the walk also goes through a fixed node.
+    /// - `d_hit` (0x269da0): `true` if the d node has no bit 1 of the flag word +296 and the bond of the present node
+    ///   is active (+52 is 0).
+    /// - `r_hit` is the base function `DCM2_all_connected_data::r_hit` (0x269af0), which only reads.
+    ///
+    /// # Panics
+    ///
+    /// For a node that is not a geometry, or a d node in a set (task B.5).
+    pub fn seek_fixed(&mut self, g: Id<GNode>, seek: &mut SeekFixed) -> Vec<Id<GNode>> {
+        let mut walk = Walk {
+            hits: Hits::SeekFixed {
+                count: seek.count,
+                last: seek.last,
+            },
+            marked: std::mem::take(&mut seek.marked),
+        };
+        let visits = self.large_all_connected(WalkNode::G(g), &mut walk);
+        let Hits::SeekFixed { count, last } = walk.hits else {
+            unreachable!("the walk keeps its hits")
+        };
+        (seek.count, seek.last, seek.marked) = (count, last, walk.marked);
+        visits
+            .into_iter()
+            .filter_map(|v| match v {
+                WalkNode::G(g) => Some(g),
+                WalkNode::D(_) => None,
+            })
+            .collect()
+    }
+
     /// One step of `not_consistent_propagation` for the d node of a rigid support: slot 30 (`set_worse_status`) with
     /// the status `s`, a walk from the d node, and the removal of the flag of the data from each visit. O((n + b) log
     /// n).
@@ -486,6 +545,13 @@ impl<F: Application> System<F> {
                 }
             }
             Hits::NotConsistent(_) => return true,
+            Hits::SeekFixed { count, last } => {
+                if self.unmovable(g) {
+                    *count += 1;
+                    *last = Some(g);
+                }
+                return true;
+            }
         }
         !matches!(self.g_nodes[g].fixed, FixedState::FIXED | FixedState::FROZEN)
     }
@@ -519,6 +585,7 @@ impl<F: Application> System<F> {
                 self.set_worse_d_status(d, s);
                 true
             }
+            Hits::SeekFixed { .. } => self.d_nodes[d].flags & 2 == 0 && !self.bonds[h].passive,
         }
     }
 
@@ -945,6 +1012,32 @@ mod tests {
         assert_eq!(flag, FlaggedNodes::from([p1, p2, p3, p4]));
         assert_eq!(s.s_status(p4), 10);
         assert_eq!(d_statuses(&s, &d), vec![10, 10, 10]);
+    }
+
+    #[test]
+    fn the_seek_of_the_fixed_data_counts_the_unmovable_nodes_and_keeps_its_flag() {
+        let (mut s, [p1, p2, p3, p4], _) = model();
+        let mut seek = SeekFixed::default();
+        let visits = s.seek_fixed(p1, &mut seek);
+        assert_eq!(visits.len(), 4);
+        assert_eq!(seek.marked, FlaggedNodes::from([p1, p2, p3, p4]));
+        // The walk goes through the fixed point 2 also. The count does not go back to 0 for a second walk.
+        assert_eq!((seek.count, seek.last), (2, Some(p2)));
+        // A start with the flag of the data goes into the visit list, but it gets no g_hit.
+        assert_eq!(s.seek_fixed(p2, &mut seek), vec![p2]);
+        assert_eq!(seek.count, 2);
+        // A passive bond of the present node and bit 1 of +296 stop the walk.
+        let (mut s, [p1, p2, p3, p4], [_, d11, d12]) = model();
+        let h = bond_of(&s, d11, p3);
+        s.passify_bond(h);
+        s.d_nodes[d12].flags |= 2;
+        let mut seek = SeekFixed::default();
+        assert_eq!(s.seek_fixed(p1, &mut seek), vec![p1, p3]);
+        assert_eq!((seek.count, seek.last), (1, Some(p1)));
+        // The bond of point 2 is active, thus a walk from point 2 goes to point 3 and stops at its flag.
+        assert_eq!(s.seek_fixed(p2, &mut seek), vec![p2, p3]);
+        assert_eq!((seek.count, seek.last), (2, Some(p2)));
+        assert!(!seek.marked.contains(&p4));
     }
 
     #[test]
