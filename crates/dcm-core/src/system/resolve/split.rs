@@ -161,6 +161,9 @@ impl<F: Application> System<F> {
     pub(crate) fn clean_up_d_node(&mut self, d: Id<DNode>) {
         if self.d_nodes[d].kind == crate::model::kinds::ConstraintKind::MIDPOINT {
             self.d_nodes[d].star = None;
+        } else if self.d_nodes[d].kind == crate::model::kinds::ConstraintKind::EQUAL_DISTANCE {
+            // `DCM2_equal_dimension_d_node::clean_up` (0x465510): null into +336, +344, and +352.
+            self.d_nodes[d].equal = None;
         } else {
             self.stop_at_override(d, 37);
         }

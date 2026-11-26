@@ -130,6 +130,8 @@ impl<F: Application> System<F> {
         while let Some(d) = self.d_lists[dimensions].head() {
             if self.d_nodes[d].kind == crate::model::kinds::ConstraintKind::MIDPOINT {
                 self.erase_midpoint_links(d);
+            } else if self.d_nodes[d].kind == crate::model::kinds::ConstraintKind::EQUAL_DISTANCE {
+                self.erase_equal_distance_links(d);
             } else {
                 self.stop_at_override(d, 21);
             }

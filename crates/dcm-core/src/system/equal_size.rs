@@ -355,6 +355,26 @@ impl<F: Application> System<F> {
         (m1.abs() - m2.abs()).abs()
     }
 
+    /// The part of `DCM2_equal_dimension_d_node::erase` (slot 21, 0x465530) before the base `DCM2_d_node::erase`.
+    /// O(n) in the application d nodes of g3 and g4.
+    ///
+    /// 1. The object at +360 gets its slot 21, and +360 becomes null. The measure of `b4_equal_distance` sees an
+    ///    object there at the delete. The port does not keep it, and its erase sends no callback.
+    /// 2. The d node is not in `system_dimension_list` (slot 129), thus `remove_application_d_node` takes it from
+    ///    the list of application d nodes of g3 (+312, slot 176 `eq_dist_gn3`) and then of g4 (+320, slot 177).
+    ///
+    /// # Panics
+    ///
+    /// If the d node has no g3 or g4.
+    pub(crate) fn erase_equal_distance_links(&mut self, d: Id<DNode>) {
+        let [Some(g3), Some(g4)] = self.d_nodes[d].extra else {
+            panic!("an EQUAL_DISTANCE d node has g3 and g4 at +312 and +320");
+        };
+        for g in [g3, g4] {
+            self.g_nodes[g].app_d_nodes.retain(|&x| x != d);
+        }
+    }
+
     /// `DCM2_equal_dimension_d_node::reset_for_compute(a1)` (slot 189, 0x4658e0) of an EQUAL_DISTANCE d node: the
     /// base function (0x3fe9c0), then slot 17 of the dimension data (`initialise(false, a1)`) again, and slot 17 of
     /// the internal dimension data (+328). The base steps are in `reset_d_statuses`. Slot 17 has no effect with no
@@ -478,6 +498,19 @@ mod tests {
         s.set_g_status(size, 5);
         s.set_equal_distance_output_status(d, 11);
         assert_eq!(s.d_nodes[d].status, super::super::statuses::worse_d_node_status(0, 11));
+    }
+
+    #[test]
+    fn the_erase_takes_the_equal_distance_from_the_application_d_nodes_of_g3_and_g4() {
+        let (mut s, _, _, d) = prepared();
+        let [Some(g3), Some(g4)] = s.d_nodes[d].extra else {
+            panic!("the d node has g3 and g4");
+        };
+        assert!(s.g_nodes[g3].app_d_nodes.contains(&d) && s.g_nodes[g4].app_d_nodes.contains(&d));
+        s.erase_equal_distance_links(d);
+        assert!(!s.g_nodes[g3].app_d_nodes.contains(&d) && !s.g_nodes[g4].app_d_nodes.contains(&d));
+        s.clean_up_d_node(d);
+        assert_eq!(s.d_nodes[d].equal, None, "slot 37 (0x465510) clears +336 thru +352");
     }
 
     #[test]
