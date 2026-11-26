@@ -353,6 +353,27 @@ fn the_update_writes_the_adjusted_root_of_the_swapped_centres() {
 }
 
 #[test]
+fn slot_317_runs_the_update_only_with_a_half_space_in_the_dimension_list() {
+    let (mut s, d, _) = constrained(P0, X_AXIS, DType::Distance);
+    s.d_nodes[d].data.flags |= 0x7_0000;
+    s.refresh_roots_from_half_space(d);
+    assert_eq!(s.d_nodes[d].data.flags & 0x7_0000, 0x7_0000);
+    s.d_nodes[d].data.half_spaces = [0, 2];
+    s.refresh_roots_from_half_space(d);
+    assert_eq!(s.d_nodes[d].data.flags & 0x7_0000, 0);
+    // A d node of the system dimension list does not get the step.
+    let p = s.partition_of_d(d);
+    let list = s.partitions[p].system_dimensions;
+    crate::model::list::move_to_list(&mut s.d_nodes, &mut s.d_lists, d, Some(list), None);
+    s.d_nodes[d].data.flags |= 0x7_0000;
+    s.refresh_roots_from_half_space(d);
+    assert_eq!(s.d_nodes[d].data.flags & 0x7_0000, 0x7_0000);
+    // Slot 317 alone does not test the list.
+    s.update_roots_from_half_space(d);
+    assert_eq!(s.d_nodes[d].data.flags & 0x7_0000, 0);
+}
+
+#[test]
 fn the_root_function_of_the_changed_root_follows_the_masks() {
     use ChangedRoot as R;
     use GeometryKind as K;

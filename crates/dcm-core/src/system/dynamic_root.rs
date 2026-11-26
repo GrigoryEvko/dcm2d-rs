@@ -645,6 +645,15 @@ impl<F: Application> System<F> {
         write_unless_locked(node.data.root_locked(), &mut node.circle_roots[1], root);
     }
 
+    /// `DCM2_d_node::update_roots_from_half_space()` (slot 317, 0x3fe890): [`Self::d_dynamic_root_update`] if dd +92
+    /// or dd +96 is not 0. O(1) plus the update.
+    pub fn update_roots_from_half_space(&mut self, d: Id<DNode>) {
+        let [h1, h2] = self.d_nodes[d].data.half_spaces;
+        if h1 | h2 != 0 {
+            self.d_dynamic_root_update(d);
+        }
+    }
+
     /// `DCM2_dynamic_root_update_non_regenerated(d)` (0x43a6f0): [`Self::d_dynamic_root_update`] if no end is a
     /// regenerated parametric. O(1) plus the update.
     ///
