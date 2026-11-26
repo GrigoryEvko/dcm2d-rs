@@ -1,0 +1,238 @@
+//! A recording application for the tests of the core.
+//!
+//! The application answers from a small model of points, lines, circles, and dimensions. It records each
+//! callback with its arguments, in the text form `name(arguments)`. A test compares these entries with the order
+//! of the original (the records of the oracle).
+
+use std::cell::RefCell;
+use std::collections::HashMap;
+
+use dcm_frustum::app::{
+    AppPtr, Control, DimensionRead, DirectedDistance, GeometryOutput, GeometryProperty, GeometryRead, Resolution,
+    StatusOutput,
+};
+use dcm_types::enums::{DNodeStatus, DType, GNodeStatus, GType};
+use dcm_types::ffi;
+
+/// One geometry of the model.
+#[derive(Clone, Copy, Debug)]
+pub enum Shape {
+    /// A point at a position
+    Point([f64; 2]),
+    /// A line through a point with a direction
+    Line([f64; 2], [f64; 2]),
+    /// A circle with a centre and a radius
+    Circle([f64; 2], f64),
+}
+
+/// The recording application.
+#[derive(Debug, Default)]
+pub struct TestApp {
+    /// The geometry of each application pointer
+    pub shapes: HashMap<usize, Shape>,
+    /// The type and the value of each dimension pointer
+    pub dimensions: HashMap<usize, (DType, f64)>,
+    /// The recorded callbacks
+    pub log: RefCell<Vec<String>>,
+}
+
+impl TestApp {
+    /// Record one callback.
+    fn record(&self, entry: String) {
+        self.log.borrow_mut().push(entry);
+    }
+
+    /// Return the shape of a pointer.
+    ///
+    /// # Panics
+    ///
+    /// If the test gave no shape for the pointer.
+    fn shape(&self, g: AppPtr) -> Shape {
+        *self
+            .shapes
+            .get(&g.addr())
+            .unwrap_or_else(|| panic!("the test gives no shape for the pointer {g:?}"))
+    }
+
+    /// Return the dimension of a pointer.
+    ///
+    /// # Panics
+    ///
+    /// If the test gave no dimension for the pointer.
+    fn dimension(&self, d: AppPtr) -> (DType, f64) {
+        *self
+            .dimensions
+            .get(&d.addr())
+            .unwrap_or_else(|| panic!("the test gives no dimension for the pointer {d:?}"))
+    }
+
+    /// Return the recorded callbacks and clear the log.
+    pub fn take_log(&self) -> Vec<String> {
+        std::mem::take(&mut *self.log.borrow_mut())
+    }
+}
+
+impl GeometryRead for TestApp {
+    fn g_identify(&self, g: AppPtr) -> GType {
+        self.record(format!("g_identify({})", g.addr()));
+        match self.shape(g) {
+            Shape::Point(_) => GType::Point,
+            Shape::Line(..) => GType::Line,
+            Shape::Circle(..) => GType::Circle,
+        }
+    }
+    fn point_point(&self, g: AppPtr) -> [f64; 2] {
+        self.record(format!("point_point({})", g.addr()));
+        match self.shape(g) {
+            Shape::Point(p) => p,
+            other => panic!("point_point on {other:?}"),
+        }
+    }
+    fn line_point(&self, g: AppPtr) -> [f64; 2] {
+        self.record(format!("line_point({})", g.addr()));
+        match self.shape(g) {
+            Shape::Line(p, _) => p,
+            other => panic!("line_point on {other:?}"),
+        }
+    }
+    fn line_direction(&self, g: AppPtr) -> [f64; 2] {
+        self.record(format!("line_direction({})", g.addr()));
+        match self.shape(g) {
+            Shape::Line(_, d) => d,
+            other => panic!("line_direction on {other:?}"),
+        }
+    }
+    fn circle_center(&self, g: AppPtr) -> [f64; 2] {
+        self.record(format!("circle_center({})", g.addr()));
+        match self.shape(g) {
+            Shape::Circle(c, _) => c,
+            other => panic!("circle_center on {other:?}"),
+        }
+    }
+    fn circle_radius(&self, g: AppPtr) -> f64 {
+        self.record(format!("circle_radius({})", g.addr()));
+        match self.shape(g) {
+            Shape::Circle(_, r) => r,
+            other => panic!("circle_radius on {other:?}"),
+        }
+    }
+}
+
+impl DimensionRead for TestApp {
+    fn dimension_type(&self, d: AppPtr) -> DType {
+        self.record(format!("dimension_type({})", d.addr()));
+        self.dimension(d).0
+    }
+    fn dimension_value(&self, d: AppPtr) -> f64 {
+        self.record(format!("dimension_value({})", d.addr()));
+        self.dimension(d).1
+    }
+    fn dimension_point(&self, d: AppPtr, g: AppPtr) -> Option<[f64; 2]> {
+        self.record(format!("dimension_point({}, {})", d.addr(), g.addr()));
+        None
+    }
+    fn directed_distance(&self, d: AppPtr) -> DirectedDistance {
+        self.record(format!("directed_distance({})", d.addr()));
+        DirectedDistance::NOT_DIRECTED
+    }
+}
+
+/// The query callbacks record their call and give the default answer of the library.
+impl Resolution for TestApp {
+    fn dd_alignment(&self, d: AppPtr) -> ffi::DCM_alignment {
+        self.record(format!("dd_alignment({})", d.addr()));
+        ffi::DCM_alignment(0)
+    }
+    fn dimension_alignment(&self, d: AppPtr) -> ffi::DCM_alignment {
+        self.record(format!("dimension_alignment({})", d.addr()));
+        ffi::DCM_alignment(0)
+    }
+    fn tangent_alignment(&self, d: AppPtr) -> ffi::DCM_tan_alignment {
+        self.record(format!("tangent_alignment({})", d.addr()));
+        ffi::DCM_tan_alignment(3)
+    }
+    fn normal_alignment(&self, d: AppPtr, g1: AppPtr, g2: AppPtr) -> ffi::DCM_norm_alignment {
+        self.record(format!("normal_alignment({}, {}, {})", d.addr(), g1.addr(), g2.addr()));
+        ffi::DCM_norm_alignment(3)
+    }
+    fn dimension_rigid(&self, d: AppPtr) -> ffi::DCM_d_rigidity {
+        self.record(format!("dimension_rigid({})", d.addr()));
+        ffi::DCM_d_rigidity(0)
+    }
+    fn dimension_half_space(
+        &self,
+        d: AppPtr,
+        g1: AppPtr,
+        g2: AppPtr,
+        want: (bool, bool),
+    ) -> (ffi::DCM_half_space, ffi::DCM_half_space) {
+        self.record(format!(
+            "dimension_half_space({}, {}, {}, {want:?})",
+            d.addr(),
+            g1.addr(),
+            g2.addr()
+        ));
+        (ffi::DCM_half_space(0), ffi::DCM_half_space(0))
+    }
+}
+
+impl GeometryProperty for TestApp {}
+
+impl GeometryOutput for TestApp {
+    fn transform(&self, g: AppPtr, matrix: &[[f64; 3]; 3]) {
+        self.record(format!("transform({}, {matrix:?})", g.addr()));
+    }
+    fn set_radius(&self, g: AppPtr, radius: f64) {
+        self.record(format!("set_radius({}, {radius})", g.addr()));
+    }
+}
+
+impl StatusOutput for TestApp {
+    fn g_status(&self, old: GNodeStatus, new: GNodeStatus, g: AppPtr) {
+        self.record(format!("g_status({}, {}, {})", old as i32, new as i32, g.addr()));
+    }
+    fn new_underdefined_status(&self, old: i32, new: i32, g: AppPtr) {
+        self.record(format!("new_underdefined_status({old}, {new}, {})", g.addr()));
+    }
+    fn d_status(&self, old: DNodeStatus, new: DNodeStatus, d: AppPtr) {
+        self.record(format!("d_status({}, {}, {})", old as i32, new as i32, d.addr()));
+    }
+}
+
+impl Control for TestApp {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_application_answers_from_its_model_and_records_each_call() {
+        let mut app = TestApp::default();
+        app.shapes.insert(1, Shape::Point([3.0, 4.0]));
+        app.shapes.insert(2, Shape::Line([0.0, 0.0], [1.0, 0.0]));
+        app.shapes.insert(3, Shape::Circle([1.0, 1.0], 2.0));
+        app.dimensions.insert(9, (DType::Distance, 5.0));
+        let (p, l, c, d) = (
+            AppPtr::from_addr(1),
+            AppPtr::from_addr(2),
+            AppPtr::from_addr(3),
+            AppPtr::from_addr(9),
+        );
+        assert_eq!(app.g_identify(p), GType::Point);
+        assert_eq!(app.point_point(p), [3.0, 4.0]);
+        assert_eq!(app.line_direction(l), [1.0, 0.0]);
+        assert_eq!(app.circle_radius(c), 2.0);
+        assert_eq!(app.dimension_value(d), 5.0);
+        assert_eq!(
+            app.take_log(),
+            [
+                "g_identify(1)",
+                "point_point(1)",
+                "line_direction(2)",
+                "circle_radius(3)",
+                "dimension_value(9)"
+            ]
+        );
+        assert!(app.take_log().is_empty());
+    }
+}

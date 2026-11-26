@@ -48,6 +48,7 @@ pub mod model;
 pub mod options;
 pub mod partition;
 pub mod resolve;
+pub mod system;
 
 /// The numerical solvers: `num_*`, `nr_solve`, `mr_*`, `dm_*`, `gm_*`, `sing_*`, `minimise`,
 /// `lin_sys`, `step_handler`, `jiggle_misc`, `inc_eval`, `lc_solve`, `sub_solver*`.

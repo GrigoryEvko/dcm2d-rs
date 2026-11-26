@@ -177,6 +177,41 @@ pub fn move_to_list<N: Linked>(
     lists[target].head = Some(node);
 }
 
+/// Move a node of a list to the head of that list: the inline code of `sort_in_order_dcm` (0x730f60 and
+/// later). O(1).
+///
+/// The semantics are those of [`move_to_list`] with no position, but the move always occurs: the original does
+/// not compare the list field first.
+///
+/// # Panics
+///
+/// If the node is in no list, or if an id is stale.
+pub fn move_to_head<N: Linked>(nodes: &mut Arena<N>, lists: &mut Arena<NodeList<N>>, node: Id<N>) {
+    let list = nodes[node].links().list().expect("move_to_head needs a node in a list");
+    unlink(nodes, lists, node, Some(list));
+    let links = nodes[node].links_mut();
+    links.next = None;
+    links.prev = None;
+    match lists[list].head {
+        Some(head) => {
+            let tail = nodes[head].links().prev;
+            let links = nodes[node].links_mut();
+            links.next = Some(head);
+            links.prev = tail;
+            if let Some(tail) = tail {
+                nodes[tail].links_mut().next = Some(node);
+            }
+            nodes[head].links_mut().prev = Some(node);
+        }
+        None => {
+            let links = nodes[node].links_mut();
+            links.next = Some(node);
+            links.prev = Some(node);
+        }
+    }
+    lists[list].head = Some(node);
+}
+
 /// Remove a node from the ring of its list, if it is in one. The list field does not change.
 fn unlink<N: Linked>(
     nodes: &mut Arena<N>,
@@ -380,6 +415,24 @@ mod tests {
         // A move with a position works.
         w.put(n2, Some(list), Some(n1));
         assert_eq!(w.names(list), [1, 2]);
+    }
+
+    #[test]
+    fn move_to_head_always_moves() {
+        let mut w = World::new();
+        let list = w.list();
+        let ids: Vec<_> = (1..=4).map(|name| w.node(name)).collect();
+        for &n in &ids {
+            w.put(n, Some(list), None);
+        }
+        assert_eq!(w.names(list), [4, 3, 2, 1]);
+        move_to_head(&mut w.nodes, &mut w.lists, ids[1]);
+        assert_eq!(w.names(list), [2, 4, 3, 1]);
+        move_to_head(&mut w.nodes, &mut w.lists, ids[1]);
+        assert_eq!(w.names(list), [2, 4, 3, 1]);
+        move_to_head(&mut w.nodes, &mut w.lists, ids[0]);
+        assert_eq!(w.names(list), [1, 2, 4, 3]);
+        assert!(w.ring_is_consistent(list));
     }
 
     #[test]

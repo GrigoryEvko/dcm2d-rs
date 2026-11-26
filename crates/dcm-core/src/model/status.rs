@@ -111,6 +111,48 @@ impl NodeStatus {
     }
 }
 
+/// `CSWTCH.120` at 0xba6b20: the public `g_node_status` of the internal statuses 0 to 13.
+const G_NODE_STATUS_OF: [i32; 14] = [4, 3, 3, 3, 0, 0, 6, 7, 8, 8, 9, 10, 10, 11];
+
+/// `CSWTCH.117` at 0xba6b60: the public `d_node_status` of the internal statuses 0 to 15.
+const D_NODE_STATUS_OF: [i32; 16] = [4, 3, 3, 3, 1, 2, 6, 7, 8, 8, 9, 11, 11, 11, 11, 11];
+
+/// Map a raw internal status to a public `g_node_status`: `DCM2_s_node::node_status_to_g_node_status`
+/// (0x9d6e30). The code tests `raw > 13` unsigned first, thus 14, 15, 16, and each negative value give 0
+/// (`G_UNKNOWN`).
+#[must_use]
+pub fn g_node_status_of(raw: i32) -> i32 {
+    usize::try_from(raw)
+        .ok()
+        .and_then(|i| G_NODE_STATUS_OF.get(i))
+        .copied()
+        .unwrap_or(0)
+}
+
+/// Map a raw internal status to a public `d_node_status`: `DCM2_s_node::node_status_to_d_node_status`
+/// (0x9d6de0). The code tests `raw > 15` unsigned first, thus 16 and each negative value give 0 (`D_UNKNOWN`).
+#[must_use]
+pub fn d_node_status_of(raw: i32) -> i32 {
+    usize::try_from(raw)
+        .ok()
+        .and_then(|i| D_NODE_STATUS_OF.get(i))
+        .copied()
+        .unwrap_or(0)
+}
+
+/// Convert a public g status or d status for the status version: `DCM2_convert_not_consistent` (0x5610e0).
+///
+/// `version_index` is the typed value of option 10060 (0 for 400, 1 for 410, 2 for 420 and 1000). For the
+/// version 400 (400 + 10 · index ≤ 409), the statuses 6, 7, and 8 become 5 (`NOT_CONSISTENT`). Else no change.
+#[must_use]
+pub fn convert_not_consistent(version_index: i32, status: i32) -> i32 {
+    if 400 + 10 * version_index <= 409 && matches!(status, 6..=8) {
+        5
+    } else {
+        status
+    }
+}
+
 impl fmt::Display for NodeStatus {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(self.text(false))
