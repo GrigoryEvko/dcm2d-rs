@@ -6,9 +6,9 @@
 //! between the two curves of positions.
 //!
 //! The paths that the slice does not reach stop with the task that ports them: the parametric curves and the
-//! ellipses (task B.3), the stars and the three-ended bonds (task B.4), the circles that the solver moves and the
-//! circle partners of two COINCIDENT bonds (task G.7), the correct s indices of the localised modes (task K.5), and
-//! the solvers of one and three bonds (task L.6).
+//! ellipses (task B.3), the stars and the three-ended bonds (task B.4), the circle partners of two COINCIDENT bonds
+//! (task G.7), the correct s indices of the localised modes (task K.5), and the solvers of one and three bonds (task
+//! L.6). The circles that the solver moves go to [`super::non_rigid`].
 
 use d3u::geom::Vec2;
 
@@ -375,7 +375,7 @@ impl GeometrySolver {
     /// 1. An ellipse that moves (+140 = 3): the case 2 with 0.0 if the two bonds agree in the angle test and in the
     ///    test "to the centre or CONCENTRIC" (+129 or the type 2). Else the case 4.
     /// 2. A minimum bond (+128): the case 4.
-    /// 3. +1656 clear and a circle geometry (+1672): `s_index_from_two_non_rigid`.
+    /// 3. +1656 clear and a circle geometry (+1672, the type 2): [`Self::s_index_from_two_non_rigid`].
     /// 4. `convert_from_midpoint` on the two bonds, then the classes. The class 13 gives the case 0. The class 12
     ///    gives `s_index_from_one`.
     /// 5. A bond with a third end (+48) uses the star functions. Option 17501 only selects between them.
@@ -389,8 +389,9 @@ impl GeometrySolver {
     ///
     /// # Panics
     ///
-    /// For the paths of other tasks: the variable circle (G.7), the class 12 (L.6), the third ends (B.4), the
-    /// circle and line partners of two COINCIDENT bonds (G.7), and the rows of the stars (B.4).
+    /// For the paths of other tasks: the class 12 (L.6), the third ends (B.4), the circle and line partners of two
+    /// COINCIDENT bonds (G.7), and the rows of the stars (B.4). As [`Self::s_index_from_two_non_rigid`] for a
+    /// variable circle.
     pub fn s_index_from_two(&mut self) -> SIndex {
         let (b0, b1) = (&self.bonds[0], &self.bonds[1]);
         if b0.moving_kind == GeometryKind::ELLIPSE {
