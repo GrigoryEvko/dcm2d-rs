@@ -292,12 +292,13 @@ impl<F: Application> System<F> {
     /// - `prepare_drag`, `apply_drag`, and the drag analyser: only with a drag command (refer to
     ///   [`Self::prepare_for_resolve_with`]).
     /// - Slot 3 of +3280: the pointer is null.
-    /// - [`Self::pre_process_constraints`] (0x644050): ported, with the gates of its calls in its doc.
-    ///   `replace_2d_patterns`: not read.
+    /// - [`Self::pre_process_constraints`] (0x644050): ported, with the gates of its calls in its doc. Then
+    ///   [`Self::pre_resolve`] and [`Self::replace_2d_patterns`].
     /// - [`Self::pre_resolve`]: it does nothing for the slice.
     /// - [`Self::prune_overconstrained`] has the two steps of the slice: the equivalence classes and their buckets.
     /// - The non-rigid sets: the counts of the global data +104, +108, and +112 are 0.
-    /// - `pre_res_dim_list` and `pre_res_sys_dim_list`: empty.
+    /// - `pre_res_dim_list` and `pre_res_sys_dim_list` go back to the dimension lists after the first abort test
+    ///   ([`Self::move_pre_res_lists_back`]).
     /// - [`Self::count_constraints`] (0x64ce10) runs after `set_depths` without a drag. It writes the balance of the
     ///   partition (+2428, +2448, +2452, and +2456), which the resolve does not read (notes section 119.6).
     /// - `process_help_parameters`: no `equal_para` node. The partial resolve is not permitted.
@@ -325,6 +326,8 @@ impl<F: Application> System<F> {
         }
         self.pre_process_constraints(p);
         self.pre_resolve(p);
+        // 0x64ebd3: `replace_2d_patterns`.
+        self.replace_2d_patterns(p);
         if jiggle {
             self.jiggle_dragged_geometries(p, false, false);
         }

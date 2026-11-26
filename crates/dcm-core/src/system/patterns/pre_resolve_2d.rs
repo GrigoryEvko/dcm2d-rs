@@ -713,6 +713,59 @@ impl<F: Application> System<F> {
         }
     }
 
+    /// `DCM2_idimension_system::replace_2d_patterns()` (0x7aaf70). O(n·b).
+    ///
+    /// 1. Each 2D pattern node of `resolved_list` (+72) from the head goes on a stack. The function takes them from
+    ///    the stack, the last one first.
+    /// 2. Each bond of the full list +168 of the node: a d node with the status 11 or two passive bonds goes to the
+    ///    next bond. The partner of a d node of a different type than 6 gets slot 144 (`patt2d_star`). A null result
+    ///    puts the other bond of the d node on the stack of the passify, and the d node gets the status 11.
+    /// 3. With no star of step 2, the r nodes of the active radius bonds passify their ap nodes (+128). The r nodes of
+    ///    the port have no ap node.
+    /// 4. At the end, the stack of the passify, the last bond first (decompiled line 2401).
+    ///
+    /// Measured with `gdb` in `p4_pattern_2d`: the two internal links (63) get the status 11, the newest first, and
+    /// their bonds on the references become passive, the oldest first.
+    ///
+    /// # Panics
+    ///
+    /// For a d node of the type 6 on a 2D pattern node (decompiled line 482), and for a partner that is a 2D pattern
+    /// star (the replace of lines 594 thru 2380): task B.4.
+    pub fn replace_2d_patterns(&mut self, p: Id<Partition>) {
+        let resolved = self.partitions[p].resolved;
+        let patterns: Vec<Id<GNode>> = nodes_of(&self.g_nodes, &self.g_lists, resolved)
+            .into_iter()
+            .filter(|&g| self.geometry(g).kind == crate::model::kinds::GeometryKind::PATTERN_2D)
+            .collect();
+        let mut passify = Vec::new();
+        for g in patterns.into_iter().rev() {
+            for h in nodes_of(&self.bonds, &self.bond_lists, self.g_nodes[g].bonds) {
+                let d = self.bonds[h].d_node;
+                if self.d_status(d) == PRE_RESOLVED || self.d_both_passive(d) {
+                    continue;
+                }
+                assert!(
+                    self.d_nodes[d].kind != ConstraintKind::COINCIDENT,
+                    "a COINCIDENT on a 2D pattern node in replace_2d_patterns (0x7aaf70, decompiled line 482) comes \
+                     with task B.4"
+                );
+                let pair = self.bonds[h].pair.expect("a d node has two bonds");
+                let partner = self.bonds[pair].g_node;
+                let star = self.g_nodes[partner].star.as_ref().map(|data| data.kind);
+                assert!(
+                    star != Some(crate::system::star::StarKind::Pattern2d),
+                    "the replace of a 2D pattern with its star in replace_2d_patterns (0x7aaf70, decompiled lines 594 \
+                     thru 2380) comes with task B.4"
+                );
+                passify.push(pair);
+                self.set_d_status(d, PRE_RESOLVED);
+            }
+        }
+        for h in passify.into_iter().rev() {
+            self.passify_bond(h);
+        }
+    }
+
     /// The moves of `prepare_for_resolve` (0x64eaf0, decompiled lines 161 and 162) and of `clean_up_nodes`
     /// (0x640850, lines 51 and 52): each d node of `pre_res_dim_list` (+120) goes to the head of the dimension list
     /// (+104), and each d node of `pre_res_sys_dim_list` (+128) to the head of the system dimension list (+144),
@@ -779,6 +832,18 @@ mod tests {
                 .iter()
                 .all(|&x| s.d_nodes[x].kind == ConstraintKind::PATT2D_EQ_LINK)
         );
+        // `replace_2d_patterns` (0x7aaf70): the links get the status 11, and their bonds on the references pass.
+        let _ = s.app.take_log();
+        s.replace_2d_patterns(main);
+        assert!(links.iter().all(|&x| s.d_nodes[x].s_status[k] == 11));
+        let passive: Vec<_> = links
+            .iter()
+            .map(|&x| s.d_nodes[x].bonds.map(|h| s.bonds[h].passive))
+            .collect();
+        assert_eq!(passive, [[false, true], [false, true]]);
+        let ends: Vec<_> = links.iter().map(|&x| s.bonds[s.d_nodes[x].bonds[1]].g_node).collect();
+        assert_eq!(ends, [g[1], g[0]], "the second bonds are on the references");
+        assert!(s.app.take_log().is_empty());
         s.move_pre_res_lists_back(main);
         let back = nodes_of(&s.d_nodes, &s.d_lists, system);
         assert_eq!(back[..3], [d2, d1, d3], "the moves turn the sequence");
