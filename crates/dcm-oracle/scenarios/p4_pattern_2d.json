@@ -1,0 +1,45 @@
+{
+  "name": "p4_pattern_2d",
+  "description": "B.4 with the options of COMSOL: a 2D pattern of points with the directions of two fixed lines (CGPatternGeom with two references), a 2D patterned constraint with the multipliers 1 and 2 (CGPattern2D), and the two steps of the pattern. The solve moves the second point.",
+  "callbacks": ["abort_dcm", "relative_transform_transform", "copy_transform", "pattern_multiplier", "pattern_2d_multipliers", "pattern_value_update", "pattern_2d_value_update", "update_copy_transform"],
+  "geometry": [
+    { "id": 1, "line": { "point": [0.0, 0.0], "direction": [1.0, 0.0] } },
+    { "id": 2, "line": { "point": [0.0, 0.0], "direction": [0.0, 1.0] } },
+    { "id": 3, "point": [0.0, 0.0] },
+    { "id": 4, "point": [2.25, 1.75] }
+  ],
+  "patterns": [ { "id": 10, "type": "pattern_2d", "geometry": [1, 2] } ],
+  "dimensions": [
+    { "id": 20, "type": "DCM_PATTERNED_2D", "geometry": [3, 4, 10], "multipliers": [1, 2] },
+    { "id": 21, "type": "DCM_PATTERN_2D_VALUE_1", "value": 2.0, "geometry": [10] },
+    { "id": 22, "type": "DCM_PATTERN_2D_VALUE_2", "value": 1.0, "geometry": [10] }
+  ],
+  "steps": [
+    { "op": "set_option", "option": "DCM_OP_USE_WORST_PARTIAL_STATUS_ON" },
+    { "op": "set_option", "option": "DCM_OP_CHAIN_SOLVING_ON" },
+    { "op": "set_option", "option": "DCM_OP_ABORT_ON" },
+    { "op": "set_option2", "key": 17703, "value": 0 },
+    { "op": "set_option2", "key": 10440, "value": 0 },
+    { "op": "add", "id": 1 },
+    { "op": "add", "id": 2 },
+    { "op": "add", "id": 3 },
+    { "op": "add", "id": 4 },
+    { "op": "fix", "id": 1 },
+    { "op": "fix", "id": 2 },
+    { "op": "fix", "id": 3 },
+    { "op": "add", "id": 10 },
+    { "op": "add", "id": 20 },
+    { "op": "add", "id": 21 },
+    { "op": "add", "id": 22 },
+    { "op": "reset", "n": 0 },
+    { "op": "re_evaluate" },
+    { "op": "status", "id": 10 },
+    { "op": "status", "id": 20 },
+    { "op": "status", "id": 21 },
+    { "op": "status", "id": 22 },
+    { "op": "status", "id": 4 },
+    { "op": "snapshot" },
+    { "op": "erase", "id": 10 },
+    { "op": "constraint_balance" }
+  ]
+}
