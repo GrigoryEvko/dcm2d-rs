@@ -116,11 +116,10 @@ impl<F: Application> System<F> {
     /// A circle of the slice has its cache.
     #[must_use]
     pub fn circle_radius(&self, node: Id<GNode>, transformed: bool) -> f64 {
-        let geometry = self.geometry(node);
-        let Some(GeometryValue::Circle { radius, .. }) = geometry.cached else {
+        let Some(GeometryValue::Circle { radius, .. }) = self.cached_value(node) else {
             panic!(
                 "the radius of a type {} geometry with no circle cache comes with the task of the fixed-radius circle",
-                geometry.kind.0
+                self.geometry(node).kind.0
             );
         };
         if transformed {

@@ -110,8 +110,7 @@ impl<F: Application> System<F> {
     ///
     /// If the geometry has no cached value: the cache refresh reads each geometry before `partition()`.
     fn value(&self, g: Id<GNode>) -> GeometryValue {
-        self.geometry(g)
-            .cached
+        self.cached_value(g)
             .expect("a fixed geometry of partition() has a cached value")
     }
 

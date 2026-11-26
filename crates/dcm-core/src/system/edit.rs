@@ -160,8 +160,16 @@ impl<F: Application> System<F> {
     ///   manager globals byte +26 is 0.
     /// - A circle (0x5b88f0): `circle_center`, then `circle_radius`. With `all`, the bits 1 to 3 of +372 clear
     ///   first, also for an internal circle.
+    ///
+    /// # Panics
+    ///
+    /// For a `DCM2_copy_geometry`: its slot 175 is not read (task G.7).
     pub(crate) fn read_geometry(&mut self, node: Id<GNode>, all: bool) {
         let geometry = self.geometry_mut(node);
+        assert!(
+            geometry.original.is_none(),
+            "update_cached_value (slot 175) of a DCM2_copy_geometry comes with task G.7"
+        );
         if all && matches!(geometry.cached, Some(GeometryValue::Circle { .. })) {
             geometry.flags_372 &= 0xFFFF_FFF1;
         }

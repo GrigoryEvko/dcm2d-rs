@@ -147,7 +147,7 @@ impl<F: Application> System<F> {
     ///
     /// For a geometry that is not a point, a line, or a circle (tasks B.3, B.4, and B.5).
     fn underdefined_reads(&self, g: Id<GNode>) -> Reads {
-        match self.geometry(g).cached {
+        match self.cached_value(g) {
             Some(GeometryValue::Point { position }) => Reads::Point(self.transformed_position(g, position)),
             Some(GeometryValue::Line { point, direction }) => {
                 let u = self.line_direction(g, direction);
@@ -260,7 +260,7 @@ impl<F: Application> System<F> {
     /// internal add their geometry. O(n).
     fn box_list(&self, list: Id<NodeList<GNode>>, b: &mut Box2) {
         for g in nodes_of(&self.g_nodes, &self.g_lists, list) {
-            if !self.geometry(g).internal {
+            if !self.system_node(g) {
                 self.box_node(g, b);
             }
         }
@@ -437,7 +437,13 @@ impl<F: Application> System<F> {
     /// A fixed node gives `G_FIXED` and a frozen node `G_FROZEN`, else `s`. Then
     /// [`Self::keep_worse_g_node_status`]. The split parent data (+112) gives no split child, and the slice has no
     /// lock, thus `fixing_by_lock(1)` is false.
+    ///
+    /// A split child calls slot 68 of its parent with `s` (`DCM2_radius_g_node::set_output_status`, 0x35c8b0).
     pub fn set_output_status(&mut self, g: Id<GNode>, s: i32) {
+        if let Some(parent) = self.g_nodes[g].original {
+            self.set_output_status(parent, s);
+            return;
+        }
         let status = match self.g_nodes[g].fixed.0 {
             0 => G_FIXED,
             1 => G_FROZEN,
@@ -451,7 +457,7 @@ impl<F: Application> System<F> {
     /// member list. O(n).
     fn set_list_output_statuses_g(&mut self, list: Id<NodeList<GNode>>, system: bool) {
         for g in nodes_of(&self.g_nodes, &self.g_lists, list) {
-            if self.geometry(g).internal == system {
+            if self.system_node(g) == system {
                 let s = self.dcm_status(g);
                 self.set_output_status(g, s);
             }

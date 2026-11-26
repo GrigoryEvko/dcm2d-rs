@@ -2,9 +2,9 @@
 //! 23, 93.5, and 103).
 //!
 //! The original keeps each geometry in its own object, and the g node points to it (+208). The port keeps each
-//! geometry in the arena `System::geometries`, and the g node holds its id. Thus two g nodes can share one geometry,
-//! as a `DCM2_radius_g_node` shares the geometry of its parent (0x35f530). Each field gives its offset in the
-//! original.
+//! geometry in the arena `System::geometries`, and the g node holds its id. Each g node owns its geometry. A
+//! `DCM2_radius_g_node` (0x35f530) owns a `DCM2_copy_geometry` with a link to the geometry of its parent
+//! ([`Geometry::original`]). Each field gives its offset in the original.
 
 use dcm_types::AppPtr;
 
@@ -70,6 +70,11 @@ pub struct Geometry {
     /// excited solver, and `DCM2_gm_make_radii_equal`. The port has none of them, thus the word stays 0. The other
     /// writers (`set_stored_inverted`, `restore_transform`, and the resets) only copy or clear the bits.
     pub inversion_376: u32,
+    /// The original of a `DCM2_copy_geometry` (+392, `set_original` 0x5bc2f0), or `None` for a geometry that is not a
+    /// copy. A copy has no cached value of its own. It reads the value of its original with no transform, and then
+    /// applies its own slots (`circle_centre` 0x5b7480, `circle_radius` 0x5b8a20, `value` 0x5b7520). Use
+    /// `System::cached_value` for each read of the value.
+    pub original: Option<Id<Geometry>>,
 }
 
 impl Geometry {
@@ -104,6 +109,35 @@ impl Geometry {
             cached,
             flags_372: 1,
             inversion_376: 0,
+            original: None,
+        }
+    }
+
+    /// Make a `DCM2_copy_geometry` (0x1B0 bytes, constructor 0x5bc4e0) around the geometry `parent` with the id `id`.
+    ///
+    /// `DCM2_geometry::base_copy` (0x5b1800) copies the type, the type bit, the application pointer (+40), the five
+    /// transform slots, the flag word +372, and the inversion word +376. It clears the rigid concatenation (+336,
+    /// +344). Then the constructor writes +32 = 0, thus the copy has no frustum: [`Self::internal`] is `true`. Slot 6
+    /// (`internal`, 0x5b06f0) of the copy gives the result of the original, refer to `System::geometry_internal`.
+    /// The identity loop of the constructor runs only for a nested copy (+400), which a circle does not have. The
+    /// creation number is 0 until `set_creation_number` writes it.
+    #[must_use]
+    pub fn copy_of(parent: &Self, id: Id<Self>) -> Self {
+        Self {
+            kind: parent.kind,
+            type_bit: parent.kind.type_bit(),
+            creation_number: 0,
+            app: parent.app,
+            internal: true,
+            slots: TransformSlots {
+                slots: parent.slots.slots,
+                rigid: None,
+                rigid_copy: None,
+            },
+            cached: None,
+            flags_372: parent.flags_372,
+            inversion_376: parent.inversion_376,
+            original: Some(id),
         }
     }
 
@@ -141,8 +175,8 @@ pub struct GNode {
     /// function holds `&mut` of the node and of its geometry at the same time, copy this id first. Then use
     /// `&mut self.g_nodes[g]` and `&mut self.geometries[id]`, which are two different fields of the system.
     ///
-    /// No g node owns its geometry. The erase of an application g node frees the geometry, as
-    /// `DCM2_g_node::erase` (0x5fb5b0) does. A g node that shares the geometry of a different node does not free it.
+    /// Each g node owns its geometry, and `DCM2_g_node::erase` (0x5fb5b0) frees it. The geometry of a split child is
+    /// a copy with a link to the geometry of the parent, thus the erase of the child frees only the copy.
     pub geometry: Id<Geometry>,
     /// The freedoms (+136): `DCM2_gm_degrees_of_freedom` in `set_degrees_of_freedom` and `initialise`
     pub freedoms: u32,
@@ -212,8 +246,8 @@ pub struct GNode {
     pub s_index_case: SIndexCase,
     /// The root number of the node: `DCM2_g_node::root_number` (0x5e4430), that is `DCM2_roots::current` of the
     /// roots at +128. `DCM2_roots::calculate` (0x948440) writes it in the node resolve, and the compute reads it.
-    /// The slice has no inequality, thus one combination of supports and one root. −1 means that the node has no
-    /// root, and the compute does nothing.
+    /// The slice has no inequality, thus one combination of supports and one root. `DCM2_roots::reset` (0x948130)
+    /// in `initialise` writes 0.
     pub root_number: i32,
     /// The change mark (+316): 0 "changed until `re_evaluate`", 1 "changed until `evaluate`", or 2 "no change". The
     /// constructor writes 2 (the qword at +312), and `initialise` does not write it. Only `changed()` (task K.4)
@@ -232,6 +266,9 @@ pub struct GNode {
     /// `toggle_status` (0x5de5a0) exchanges +84 with the status of the state, and `toggle_to_inter_status`
     /// (0x5de640) exchanges +88 with it.
     pub stored_status: [i32; 2],
+    /// The parent of a split child (`DCM2_radius_g_node` +528, `radius_only_partner` 0x35c870), or `None` for a node
+    /// that is not a split child. Only the child holds the link: the parent has no list of its children.
+    pub original: Option<Id<GNode>>,
 }
 
 impl GNode {
@@ -278,6 +315,7 @@ impl GNode {
             identity_class: 0,
             classes: [0; 4],
             stored_status: [16; 2],
+            original: None,
         }
     }
 }

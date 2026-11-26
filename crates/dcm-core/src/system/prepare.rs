@@ -226,7 +226,7 @@ impl<F: Application> System<F> {
         if geometry.is_not_geometry() {
             return;
         }
-        match geometry.cached {
+        match self.cached_value(g) {
             Some(GeometryValue::Point { position }) => b.add(self.transformed_position(g, position)),
             Some(GeometryValue::Line { point, .. }) => b.add(self.transformed_position(g, point)),
             Some(GeometryValue::Circle { centre, radius }) => {
@@ -250,7 +250,7 @@ impl<F: Application> System<F> {
     fn box_geometry(&self, p: Id<super::Partition>, b: &mut Box2) {
         let unknown = self.partitions[p].unknown;
         for g in nodes_of(&self.g_nodes, &self.g_lists, unknown) {
-            if !self.geometry(g).internal {
+            if !self.system_node(g) {
                 self.box_node(g, b);
             }
         }

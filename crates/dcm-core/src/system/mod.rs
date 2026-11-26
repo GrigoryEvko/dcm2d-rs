@@ -43,6 +43,7 @@ use dcm_frustum::app::Application;
 
 use crate::manager::Resolutions;
 use crate::model::arena::{Arena, Id};
+use crate::model::geometry::GeometryValue;
 use crate::model::list::NodeList;
 use crate::model::view::ApplyState;
 use crate::options::Options;
@@ -429,6 +430,36 @@ impl<F> System<F> {
         &mut self.geometries[self.g_nodes[g].geometry]
     }
 
+    /// Return the cached value that the geometry of a g node reads: [`cached_value_of`] on its geometry. O(k) in the
+    /// copies between the geometry and its original.
+    ///
+    /// # Panics
+    ///
+    /// If the id of the g node is stale.
+    #[must_use]
+    pub fn cached_value(&self, g: Id<GNode>) -> Option<GeometryValue> {
+        cached_value_of(&self.geometries, self.g_nodes[g].geometry)
+    }
+
+    /// Return the result of slot 6 of the geometry of a g node (`internal`). A `DCM2_copy_geometry` gives the
+    /// result of its original (0x5b06f0). A different geometry gives [`Geometry::internal`]. O(k) in the copies.
+    #[must_use]
+    pub fn geometry_internal(&self, g: Id<GNode>) -> bool {
+        let mut id = self.g_nodes[g].geometry;
+        while let Some(original) = self.geometries[id].original {
+            id = original;
+        }
+        self.geometries[id].internal
+    }
+
+    /// Return the result of `system(false)` (g node slot 55): `true` for a split child, because
+    /// `DCM2_radius_g_node::system` (0x35c7b0) gives 1. `DCM2_g_node::system` (0x5e4610) gives slot 6 of the
+    /// geometry ([`Self::geometry_internal`]), because the split parent data (+112) of the slice gives no split child.
+    #[must_use]
+    pub fn system_node(&self, g: Id<GNode>) -> bool {
+        self.g_nodes[g].original.is_some() || self.geometry_internal(g)
+    }
+
     /// Put a new geometry into the arena, and make a g node that holds it: the full g node constructor (0x5e4ee0)
     /// with a new `DCM2_geometry`. Return the id of the node. The node is in no list. O(1) amortized.
     ///
@@ -439,6 +470,21 @@ impl<F> System<F> {
         let id = self.geometries.insert(geometry);
         self.g_nodes.insert(GNode::new(id, kind, bonds))
     }
+}
+
+/// Return the cached value that the geometry `id` reads. A `DCM2_copy_geometry` has no cache: its value readers
+/// read the original with no transform (0x5b7480, 0x5b8a20, 0x5b7520), thus the result is the cached value of the
+/// first geometry in the chain that is not a copy. O(k) in the copies.
+///
+/// # Panics
+///
+/// If an id in the chain is stale.
+#[must_use]
+pub fn cached_value_of(geometries: &Arena<Geometry>, mut id: Id<Geometry>) -> Option<GeometryValue> {
+    while let Some(original) = geometries[id].original {
+        id = original;
+    }
+    geometries[id].cached
 }
 
 #[cfg(test)]
@@ -454,5 +500,39 @@ mod tests {
         assert!(system.d_lists[main.dimensions].is_empty());
         assert_eq!(system.globals.requested, None);
         assert!(system.app.take_log().is_empty());
+    }
+
+    #[test]
+    fn a_copy_reads_the_value_and_the_internal_flag_of_its_original() {
+        use crate::model::kinds::GeometryKind;
+        use d3u::geom::Vec2;
+        let mut s = System::new(TestApp::default(), 1.0e-8, 1000.0);
+        let bonds = s.bond_lists.insert(NodeList::new());
+        let parent = s.insert_g_node(
+            Geometry::new(GeometryKind::CIRCLE, dcm_types::AppPtr::from_addr(7), true),
+            bonds,
+        );
+        s.geometry_mut(parent).slots.slots[2].offset_1 = 0.5;
+        let id = s.g_nodes[parent].geometry;
+        let copy = Geometry::copy_of(s.geometry(parent), id);
+        // `base_copy` copies the slots and the application pointer. The copy has no frustum and no cache.
+        assert_eq!(
+            (copy.slots.slots[2].offset_1, copy.app, copy.internal),
+            (0.5, s.geometry(parent).app, true)
+        );
+        assert_eq!((copy.cached, copy.original), (None, Some(id)));
+        let bonds = s.bond_lists.insert(NodeList::new());
+        let child = s.insert_g_node(copy, bonds);
+        s.g_nodes[child].original = Some(parent);
+        // A refresh of the parent after the split: the child reads the new value.
+        let value = GeometryValue::Circle {
+            centre: Vec2::new(1.0, 2.0),
+            radius: 3.0,
+        };
+        s.geometry_mut(parent).cached = Some(value);
+        assert_eq!(s.cached_value(child), Some(value));
+        // Slot 6 of the copy gives the result of the original. Slot 55 of the child is always true.
+        assert!(!s.geometry_internal(child));
+        assert!(s.system_node(child) && !s.system_node(parent));
     }
 }

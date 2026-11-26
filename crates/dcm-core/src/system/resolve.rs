@@ -278,11 +278,12 @@ impl<F: Application> System<F> {
     }
 
     /// `DCM2_g_node::a_variable_circle()` (0x5e67d0, notes section 115.3): a circle with 3 freedoms, no radius
-    /// constraint, and no `EQUAL_RADIUS` (12) or type 75 bond. Slot 115 is false for the slice. O(n).
+    /// constraint, and no `EQUAL_RADIUS` (12) or type 75 bond. Slot 115 is false for an application node, and true
+    /// for a split child (0x35c7c0 gives 1), which thus is not a variable circle. O(n).
     #[must_use]
     pub fn a_variable_circle(&self, g: Id<GNode>) -> bool {
         let node = &self.g_nodes[g];
-        if !is_circle(self.geometries[node.geometry].kind) || node.freedoms != 3 {
+        if !is_circle(self.geometries[node.geometry].kind) || node.freedoms != 3 || node.original.is_some() {
             return false;
         }
         let mut c = self.n_internal_constraints(g);
@@ -928,7 +929,7 @@ impl<F: Application> System<F> {
     ///
     /// If the geometry is not a line with a cache.
     fn cached_line_direction(&self, g: Id<GNode>) -> d3u::geom::Vec2 {
-        match self.geometry(g).cached {
+        match self.cached_value(g) {
             Some(crate::model::geometry::GeometryValue::Line { direction, .. }) => direction.normalised(),
             _ => panic!("the cross test of resolve_level needs two lines with a cache"),
         }
