@@ -156,6 +156,10 @@ impl<F: Application> System<F> {
             // Slot 175 of the vtable is `DCM2_midpoint_d_node::midpoint`, which reads +320 (measured with `gdb`). The
             // original also asks slot 95, but it does not use the value.
             let g3 = node.extra[0].expect("a MIDPOINT d node keeps its midpoint at +320 (slot 175)");
+            assert!(
+                !self.geometry(g3).frustum_reads,
+                "the reads of the midpoint g3 with no cache in satisfied (0x40f150) are not measured: task K.3"
+            );
             return geometries_midpoint(&g1, &g2, &self.quiet_geometry(g3), linear, &view);
         }
         let t = self.solved_value(d);

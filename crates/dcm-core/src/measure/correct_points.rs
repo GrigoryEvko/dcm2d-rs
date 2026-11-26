@@ -32,7 +32,11 @@ const DATA_HELP_POINTS: u32 = 0x40_0000;
 pub struct PointTolerances {
     /// L, the linear resolution of the manager globals of g1 (`[g1 + 16] + 88`)
     pub linear: f64,
-    /// The linear accuracy of the g2 globals of g1 (`[g1 + 8] + 88`). `DCM2_dm_equal_roots` reads it.
+    /// The linear accuracy of the g2 globals of g1 (`[g1 + 8] + 88`). `DCM2_dm_equal_roots` reads it as the second
+    /// tolerance of `hp_ref_vector`. The original keeps one value for each partition. Measured with `gdb` in the probe
+    /// of `k2c_under_defined` (node 13): 7.2164496600635175e-14 (5·E·6.5), but the one value of the port
+    /// (`Globals::linear_accuracy`) is 4.44e-13 there. The tolerance changes a result only for help points nearer
+    /// than this value (TODO(task S.3): the accuracy of the partition of g1).
     pub accuracy: f64,
 }
 

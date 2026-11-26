@@ -173,6 +173,53 @@ fn the_tangent_of_a_circle_and_a_line() {
     assert_eq!(dm_distance(&a, &b, &d, 1, true, 0.0, &view(), TOL), (true, 0.0));
 }
 
+/// The cases 4, 5, and 7 of two circles, and the undo of the case 4. The expected values come from the reading of the
+/// code (0x38a0b0), not from a measure of the original.
+#[test]
+fn the_cases_of_two_circles_mirror_and_undo() {
+    let (a, b) = (circle(0.0, 0.0, 1.0), circle(5.0, 0.0, 1.0));
+    let (mut h1, mut h2) = (help(1.0, 0.0), help(4.0, 0.0));
+    // The root 0x58 has the signs (−1, −1, −1) and the bits 0x18. The case 4 mirrors h1 and h2, the test gives 2,
+    // and the case mirrors them again.
+    assert_eq!(find_help_points(&a, &b, 0x58, &mut h1, &mut h2, 4, &view(), TOL), 1);
+    assert_eq!((h1.base, h2.base), (Vec2::new(1.0, 0.0), Vec2::new(4.0, 0.0)));
+    // The case 5 mirrors h1 and keeps the mirror.
+    assert_eq!(find_help_points(&a, &b, 0x58, &mut h1, &mut h2, 5, &view(), TOL), 2);
+    assert_eq!(h1.base, Vec2::new(-1.0, 0.0));
+    // The case 7 mirrors h1 again.
+    assert_eq!(find_help_points(&a, &b, 0x58, &mut h1, &mut h2, 7, &view(), TOL), 1);
+    assert_eq!((h1.base, h2.base), (Vec2::new(1.0, 0.0), Vec2::new(4.0, 0.0)));
+}
+
+/// A point in a fixed-radius circle, which has no two sides: the result 2 starts the two loops of the search. The
+/// first loop finds no 3, and the case 6 keeps h2 on the far side. The case 1 of the second loop gives 2. The
+/// expected values come from the reading of the code (0x38ed50), not from a measure of the original.
+#[test]
+fn the_improved_points_search_the_cases_for_a_fixed_radius_circle() {
+    let p = point(0.5, 0.0);
+    let c = BondGeometry::new(
+        GeometryKind::FIXED_RADIUS_CIRCLE,
+        GeometryValue::Circle {
+            centre: Vec2::ZERO,
+            radius: 1.0,
+        },
+    );
+    let d = data(
+        ConstraintKind::DISTANCE,
+        1.5,
+        GeometryKind::POINT,
+        GeometryKind::FIXED_RADIUS_CIRCLE,
+    );
+    let (mut h1, mut h2) = (HelpVector::default(), HelpVector::default());
+    let r = get_improved_dimension_points(&p, &c, &d, 1, &mut h1, &mut h2, &view(), TOL);
+    assert_eq!((r, h1.base, h2.base), (2, Vec2::new(0.5, 0.0), Vec2::new(-1.0, 0.0)));
+    // A circle has two sides: the result 2 stays, with the near points.
+    let c = circle(0.0, 0.0, 1.0);
+    let (mut h1, mut h2) = (HelpVector::default(), HelpVector::default());
+    let r = get_improved_dimension_points(&p, &c, &d, 1, &mut h1, &mut h2, &view(), TOL);
+    assert_eq!((r, h2.base), (2, Vec2::new(1.0, 0.0)));
+}
+
 #[test]
 #[should_panic(expected = "DCM2_m_1d of DCM2_dm_distance (0x395570) for the root 0 or two lines")]
 fn the_root_0_needs_the_m_1d_measure() {
