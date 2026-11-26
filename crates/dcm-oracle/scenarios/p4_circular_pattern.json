@@ -1,0 +1,40 @@
+{
+  "name": "p4_circular_pattern",
+  "description": "B.4 with the options of COMSOL: a circular pattern of points around a fixed centre point (CGPatternGeom), a patterned constraint with the multiplier 2 (CGPattern1D), and the angle step pi/4 (CGPatternValue1D). The solve moves the second point.",
+  "callbacks": ["abort_dcm", "relative_transform_transform", "copy_transform", "pattern_multiplier", "pattern_2d_multipliers", "pattern_value_update", "pattern_2d_value_update", "update_copy_transform"],
+  "geometry": [
+    { "id": 1, "point": [0.0, 0.0] },
+    { "id": 2, "point": [2.0, 0.0] },
+    { "id": 3, "point": [0.25, 1.75] }
+  ],
+  "patterns": [ { "id": 10, "type": "pattern", "geometry": [1] } ],
+  "dimensions": [
+    { "id": 20, "type": "DCM_PATTERNED", "geometry": [2, 3, 10], "multipliers": [2] },
+    { "id": 21, "type": "DCM_PATTERN_VALUE", "value": 0.7853981633974483, "geometry": [10] }
+  ],
+  "steps": [
+    { "op": "set_option", "option": "DCM_OP_USE_WORST_PARTIAL_STATUS_ON" },
+    { "op": "set_option", "option": "DCM_OP_CHAIN_SOLVING_ON" },
+    { "op": "set_option", "option": "DCM_OP_ABORT_ON" },
+    { "op": "set_option2", "key": 17703, "value": 0 },
+    { "op": "set_option2", "key": 10440, "value": 0 },
+    { "op": "add", "id": 1 },
+    { "op": "add", "id": 2 },
+    { "op": "add", "id": 3 },
+    { "op": "fix", "id": 1 },
+    { "op": "fix", "id": 2 },
+    { "op": "add", "id": 10 },
+    { "op": "add", "id": 20 },
+    { "op": "add", "id": 21 },
+    { "op": "reset", "n": 0 },
+    { "op": "re_evaluate" },
+    { "op": "status", "id": 10 },
+    { "op": "status", "id": 3 },
+    { "op": "snapshot" },
+    { "op": "erase", "id": 21 },
+    { "op": "reset", "n": 0 },
+    { "op": "re_evaluate" },
+    { "op": "status", "id": 10 },
+    { "op": "snapshot" }
+  ]
+}

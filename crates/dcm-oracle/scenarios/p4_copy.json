@@ -1,0 +1,34 @@
+{
+  "name": "p4_copy",
+  "description": "B.4 with the options of COMSOL: DCM_add_copy_g of a point and of a circle. The original copies only a parametric curve, a spline, a conic, or an offset curve (CGCopyCurve), thus the two calls give null. A distance then moves the second point.",
+  "callbacks": ["abort_dcm", "relative_transform_transform", "copy_transform", "pattern_multiplier", "pattern_2d_multipliers", "pattern_value_update", "pattern_2d_value_update", "update_copy_transform"],
+  "geometry": [
+    { "id": 1, "point": [0.0, 0.0] },
+    { "id": 2, "point": [3.25, 0.5] },
+    { "id": 3, "circle": { "center": [5.0, 5.0], "radius": 1.0 } }
+  ],
+  "patterns": [
+    { "id": 10, "type": "copy", "geometry": [1], "matrix": [[1, 0, 2], [0, 1, 0], [0, 0, 1]] },
+    { "id": 11, "type": "copy", "geometry": [3] }
+  ],
+  "dimensions": [ { "id": 20, "type": "DCM_DISTANCE", "value": 2.0, "geometry": [1, 2] } ],
+  "steps": [
+    { "op": "set_option", "option": "DCM_OP_USE_WORST_PARTIAL_STATUS_ON" },
+    { "op": "set_option", "option": "DCM_OP_CHAIN_SOLVING_ON" },
+    { "op": "set_option", "option": "DCM_OP_ABORT_ON" },
+    { "op": "set_option2", "key": 17703, "value": 0 },
+    { "op": "set_option2", "key": 10440, "value": 0 },
+    { "op": "add", "id": 1 },
+    { "op": "add", "id": 2 },
+    { "op": "add", "id": 3 },
+    { "op": "fix", "id": 1 },
+    { "op": "add", "id": 10 },
+    { "op": "add", "id": 11 },
+    { "op": "add", "id": 20 },
+    { "op": "reset", "n": 0 },
+    { "op": "re_evaluate" },
+    { "op": "status", "id": 2 },
+    { "op": "snapshot" },
+    { "op": "constraint_balance" }
+  ]
+}

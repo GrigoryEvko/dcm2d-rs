@@ -1,4 +1,4 @@
-//! A stub for each of the 9 methods of the 50 COMSOL imports that the core does not support. A stub writes the name of
+//! A stub for each of the 5 methods of the 50 COMSOL imports that the core does not support. A stub writes the name of
 //! its method to the standard error stream and stops the process. Thus no stub can give an incorrect result.
 //!
 //! The C wrapper of each of these methods is a stub of `dcm-capi` too. A test of this module makes sure of that fact.
@@ -41,26 +41,10 @@ macro_rules! stubs {
 }
 
 stubs! {
-    /// `dimension_system::add_copy_g(void *, g_node *)` (0x39cdd0).
-    add_copy_g = "_ZN16dimension_system10add_copy_gEPvP6g_node",
-        "dimension_system::add_copy_g(void *, g_node *)", "DCM_add_copy_g":
-        fn(app_ptr: *mut c_void, gn: *mut ffi::g_node) -> *mut ffi::g_node;
-    /// `dimension_system::add_pattern(void *, g_node *)` (0x3a1230).
-    add_pattern = "_ZN16dimension_system11add_patternEPvP6g_node",
-        "dimension_system::add_pattern(void *, g_node *)", "DCM_add_pattern":
-        fn(app_ptr: *mut c_void, gn: *mut ffi::g_node) -> *mut ffi::g_node;
-    /// `dimension_system::add_pattern_2d(void *, g_node *, g_node *)` (0x3a13f0).
-    add_pattern_2d = "_ZN16dimension_system14add_pattern_2dEPvP6g_nodeS2_",
-        "dimension_system::add_pattern_2d(void *, g_node *, g_node *)", "DCM_add_pattern_2d":
-        fn(app_ptr: *mut c_void, gn1: *mut ffi::g_node, gn2: *mut ffi::g_node) -> *mut ffi::g_node;
     /// `dimension_system::add_spline_g(void *, DCM_bs_data *, DCM_bs_status *)` (0x39cf90).
     add_spline_g = "_ZN16dimension_system12add_spline_gEPvP11DCM_bs_dataP13DCM_bs_status",
         "dimension_system::add_spline_g(void *, DCM_bs_data *, DCM_bs_status *)", "DCM_add_spline_g":
         fn(app_ptr: *mut c_void, bs_data: *mut ffi::DCM_bs_data, bs_status: *mut ffi::DCM_bs_status) -> *mut ffi::g_node;
-    /// `dimension_system::add_relative_transform(void *)` (0x39d210).
-    add_relative_transform = "_ZN16dimension_system22add_relative_transformEPv",
-        "dimension_system::add_relative_transform(void *)", "DCM_add_relative_transform":
-        fn(app_ptr: *mut c_void) -> *mut ffi::g_node;
     /// `dimension_system::help_parameter(g_node *, d_node *)` (0x3a5320).
     help_parameter = "_ZN16dimension_system14help_parameterEP6g_nodeP6d_node",
         "dimension_system::help_parameter(g_node *, d_node *)", "DCM_help_parameter":
@@ -109,10 +93,10 @@ mod tests {
 
     /// Each stub has its own symbol, and the count agrees with the module documentation.
     #[test]
-    fn nine_different_symbols() {
+    fn five_different_symbols() {
         let mut symbols: Vec<&str> = STUBS.iter().map(|stub| stub.symbol).collect();
         symbols.sort_unstable();
         symbols.dedup();
-        assert_eq!(symbols.len(), 9);
+        assert_eq!(symbols.len(), 5);
     }
 }

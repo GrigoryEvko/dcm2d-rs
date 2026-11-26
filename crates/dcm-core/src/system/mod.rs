@@ -40,6 +40,7 @@ pub mod nodes;
 pub mod order;
 pub mod output;
 pub mod partition;
+pub mod patterns;
 pub mod plan;
 pub mod pre_process;
 pub mod prepare;
