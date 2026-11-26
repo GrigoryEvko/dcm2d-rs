@@ -376,6 +376,17 @@ mod tests {
         assert_eq!(s.ert_star_of_d(d), None);
     }
 
+    /// The clean-up before a second solve erases the star in the original (slot 37 of the d node and slot 21 of the
+    /// star). The port stops there with a name.
+    #[test]
+    #[should_panic(expected = "0x94bb70")]
+    fn the_clean_up_of_a_d_node_with_a_star_stops_with_a_name() {
+        let (mut s, _, _, d) = system();
+        s.activate(d);
+        let p = s.partition_of_d(d);
+        s.clean_up_nodes(p);
+    }
+
     #[test]
     fn the_loop_needs_a_star_and_the_permission_of_collect_constraint_loops() {
         let (mut s, _, _, d) = system();

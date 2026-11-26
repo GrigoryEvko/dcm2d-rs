@@ -18,9 +18,10 @@
 //!
 //! # The path of the solve (measured with `gdb` in `p4_relative_transform`)
 //!
-//! The port does the step 1 (slot 89 is in [`super::ert_star`]) and stops in step 2 at the body of
-//! `DCM2_pre_resolve_general`. The trace had breakpoints on the functions of the three classes, of the star, and of the
-//! relative transform passes. Each step gives the function and its caller.
+//! The port does the step 1 (slot 89 is in [`super::ert_star`]) and stops in step 2 at the loop of the flag B (0x861e49)
+//! of `DCM2_pre_resolve_general` (refer to [`super::pre_resolve_general`]). The trace had breakpoints on the functions
+//! of the three classes, of the star, and of the relative transform passes. Each step gives the function and its
+//! caller.
 //!
 //! 1. `prune_identity` (0x632cd0, from `partition` 0x6ac7b6), slot 194 of the node (0x94b980, from the list
 //!    initialise 0x7258f6), then for each d node slot 52 (0x94bde0) and slot 89 (0x94c230), from
@@ -29,7 +30,8 @@
 //!    two `DCM2_do_pre_resolve(g)` (0x8615e0, from 0x862fbe and 0x861756), and three `DCM2_do_pre_resolve(d)`
 //!    (0x861690, from 0x86175e thru 0x86176e, in `DCM2_star_d_node::pre_resolve_and_passify` 0x861720).
 //! 3. `prune_overconstrained` (0x644410): `DCM2_imply_constraints_from_fixed_rt_nodes` (0x94f4b0),
-//!    `prune_identity`, `prune_equivalent`, `DCM2_rt_diamond_searcher::find_diamonds` (0x951510, first solve only),
+//!    `prune_identity`, `prune_equivalent`, `DCM2_rt_diamond_searcher::find_diamonds` (0x951510, in the prune of each
+//!    `DCM_re_evaluate`, not in the prunes after the solve or of the balance),
 //!    `DCM2_mark_unresolvable_relative_transforms` (0x6b3180), `DCM2_rt_spider` (0xa1c360), and
 //!    `DCM2_prune_constraints_from_fixed_rt_nodes` (0x9503f0).
 //! 4. Slot 178 of the node (`mark_resolved`, 0x94ba00, from `resolve_level` 0x637bdb) makes a
@@ -46,6 +48,30 @@
 //!
 //! No call of `construct_and_store` (0x53f0c0), of `relative_transform_equation` (0x3fcbb0), of the constructors of
 //! `DCM2_equal_relative_transform_star` (0x94d110, 0x94d180), or of slot 165 (`resolvable`, 0x94b990) occurred.
+//!
+//! # The abort tests (measured with `gdb` in `p4_relative_transform`)
+//!
+//! The count of the calls of `DCM2_user_abort` (0x55b210) at the entry of each function. Each call gives one
+//! `abort_dcm` entry of the record.
+//!
+//! | Function | First solve | Second solve |
+//! |---|---|---|
+//! | slot 89 of each d node | 4 | 350 |
+//! | `DCM2_pre_resolve_general` | 14 | 357 |
+//! | `prune_overconstrained` and 0x94f4b0 | 14 | 357 |
+//! | `find_diamonds` (0x951510) | 69 | 411 |
+//! | `DCM2_mark_unresolvable_relative_transforms` (0x6b3180) | 126 | 468 |
+//! | `DCM2_rt_spider` (0xa1c360) | 148 | 490 |
+//! | `DCM2_prune_constraints_from_fixed_rt_nodes` (0x9503f0) | 156 | 498 |
+//! | slot 178 (`mark_resolved`) | 224 | 565 |
+//! | slot 174 (`resolve`), two calls | 225 | 566 |
+//! | slot 185 (`compute`), two calls | 234 and 251 | 587 and 608 |
+//! | the pre-resolve and the prune after the solve | 265 | 618 |
+//!
+//! The prune after the first solve calls only 0x94f4b0 of the five passes. The later prunes start at the counts 618,
+//! 796, 974, 1064, 1232, 1399, 1566, and 1733. Those at 974 and 1733 call only 0x94f4b0. The others call 0x94f4b0,
+//! 0x6b3180, 0xa1c360, and 0x9503f0, but not `find_diamonds`. `prune_overconstrained` has no direct call of
+//! `find_diamonds`: its caller is not known.
 
 use dcm_frustum::app::Application;
 use dcm_types::AppPtr;
