@@ -10,5 +10,8 @@ publish.workspace = true
 dcm-types.workspace = true
 d3u.workspace = true
 
+[dev-dependencies]
+proptest = "1"
+
 [lints]
 workspace = true
