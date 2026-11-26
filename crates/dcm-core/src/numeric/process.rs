@@ -198,17 +198,19 @@ impl<F: Application> System<F> {
         let mut angle_scales = vec![-1.0_f64; 6 * s.g.len()];
         let mut next_fixed = -1_i32;
         s.non_rigid = 0;
-        for r in &mut s.fixed {
-            let k = self.geometry(r.node).kind.freedoms();
+        for j in 0..s.fixed.len() {
+            let k = self.geometry(s.fixed[j].node).kind.freedoms();
             for c in 0..usize::try_from(k).unwrap_or(0) {
+                let r = &mut s.fixed[j];
                 if r.index == 0 {
                     r.fixed[c] = NO_INDEX;
                     continue;
                 }
-                assert!(
-                    r.owned[c],
-                    "find_dof (process_for_resolve, 0xac7e40) is not in the slice"
-                );
+                // A component with a different owner (`remove_fixed_equivalence_with`) gets the column of the owner.
+                if !r.owned[c] {
+                    self.find_dof_of(s, Record::Fixed(j), c);
+                    continue;
+                }
                 r.columns[c] = next_fixed;
                 next_fixed -= 1;
                 // `non_rigid_component` (0x74d830) is false for a point and a line.
@@ -972,7 +974,7 @@ impl<F: Application> System<F> {
     /// `DCM2_d_node::system(false)` (slot 129, 0x3fe2b0): `true` if the list of the d node (+8) is not the dimension
     /// list (+104) and not the dormant dimension list (+112) of its partition. The port has no dormant dimension
     /// list. Thus a d node of the system dimension list (+144) is a system d node. O(1).
-    fn d_system(&self, d: Id<DNode>) -> bool {
+    pub(super) fn d_system(&self, d: Id<DNode>) -> bool {
         let p = self.partition_of_d(d);
         self.d_nodes[d].links.list_field() != Some(self.partitions[p].dimensions)
     }
