@@ -33,6 +33,7 @@ macro_rules! for_each_scenario {
             c8_radius_drag,
             c8_rectangle,
             comsol_drag,
+            comsol_drag_failed,
             comsol_drag_long_move,
             comsol_drag_minimum_move,
             e2_comsol,
