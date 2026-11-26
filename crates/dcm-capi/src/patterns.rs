@@ -1,9 +1,9 @@
 //! The C functions that add a pattern, a 2D pattern, a relative transform, or a copy of a geometry.
 //!
-//! The core has the linear, the circular, and the 2D patterns, and the copy of a point, a line, a circle, or an
-//! ellipse, which is null. The relative transforms are not ported (task B.4): their core entry panics. [`with_system`]
-//! catches the panic, the system becomes failed, and the function gives null. Thus a scenario of the oracle with such
-//! a node stops in the same step on the port and on this library.
+//! The core has the linear, the circular, and the 2D patterns, the relative transforms, and the copy of a point, a
+//! line, a circle, or an ellipse, which is null. A core function that stops with a panic (task B.4) goes to
+//! [`with_system`]: it catches the panic, the system becomes failed, and the function gives null. Thus a scenario of
+//! the oracle stops in the same step on the port and on this library.
 
 use core::ffi::c_void;
 use core::ptr::null_mut;
@@ -87,7 +87,11 @@ pub unsafe extern "C" fn DCM_add_relative_transform(
     app_ptr: *mut c_void,
 ) -> *mut ffi::g_node {
     const NAME: &str = "DCM_add_relative_transform";
-    let work = |system: &mut System<CApp>| system.add_relative_transform(AppPtr::from_raw(app_ptr));
+    let work = |system: &mut System<CApp>| {
+        system
+            .add_relative_transform(AppPtr::from_raw(app_ptr))
+            .map_or(null_mut(), |node| system.app.pointer(NodeId::G(node)).cast())
+    };
     // SAFETY: the caller guarantees that `ds` is a live system of this library.
     unsafe { with_system(ds, NAME, null_mut(), work) }
 }

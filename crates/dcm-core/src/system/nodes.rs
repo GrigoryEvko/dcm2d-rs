@@ -93,6 +93,9 @@ pub struct Geometry {
     /// The data of a `DCM2_patt2d` (type 25), +392 thru +431. `None` for each other geometry. Refer to
     /// [`super::patterns::pattern_2d`].
     pub pattern_2d: Option<super::patterns::Pattern2dGeometry>,
+    /// The data of a `DCM2_relative_transform` (type 26), +392 thru +451. `None` for each other geometry. Refer to
+    /// [`super::relative_transform`].
+    pub relative_transform: Option<super::relative_transform::RelativeTransformGeometry>,
 }
 
 impl Geometry {
@@ -134,6 +137,7 @@ impl Geometry {
             answers: None,
             pattern: None,
             pattern_2d: None,
+            relative_transform: None,
         }
     }
 
@@ -167,6 +171,7 @@ impl Geometry {
             answers: None,
             pattern: None,
             pattern_2d: None,
+            relative_transform: None,
         }
     }
 
@@ -199,6 +204,7 @@ impl Geometry {
             answers: None,
             pattern: None,
             pattern_2d: None,
+            relative_transform: None,
         }
     }
 
@@ -390,6 +396,10 @@ pub struct GNode {
     /// The data of a 2D pattern node (`DCM2_patt2d_g_node`, +528 thru +559), or `None` for each other node. Refer to
     /// [`super::patterns::pattern_2d`].
     pub pattern_2d: Option<Box<super::patterns::Pattern2dData>>,
+    /// The data of a relative transform node (`DCM2_relative_transform_node`, +528 thru +555), or `None` for each other
+    /// node: `relative_transform_node` (slot 152, 0x94d3c0) gives the node only for this class. Refer to
+    /// [`super::relative_transform`].
+    pub relative_transform: Option<Box<super::relative_transform::RelativeTransformData>>,
 }
 
 impl GNode {
@@ -455,6 +465,7 @@ impl GNode {
             app_g_nodes: Vec::new(),
             concentric_circle: None,
             pattern_2d: None,
+            relative_transform: None,
         }
     }
 }

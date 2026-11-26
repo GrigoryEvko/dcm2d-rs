@@ -138,10 +138,11 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For the replay commands 8 and 9 (task K.4), and for the types 30 and 31 (tasks B.3, B.4, and B.5). The type 16
-    /// (PATTERNED) gets the data of `System::init_patterned_d_node` after its hx node. The type 26 (PATTERNED_2D) gives
-    /// `None` after the reset if `DCM2_patt2d_g_node::allows_d_node` (0x7a9b50) is false, and else it gets the data of
-    /// `System::init_patterned_2d_d_node` after its hx node.
+    /// For the replay commands 8 and 9 (task K.4), and for the type 31 (tasks B.3 and B.5). The type 16 (PATTERNED)
+    /// gets the data of `System::init_patterned_d_node` after its hx node. The type 26 (PATTERNED_2D) gives `None`
+    /// after the reset if `DCM2_patt2d_g_node::allows_d_node` (0x7a9b50) is false, and else it gets the data of
+    /// `System::init_patterned_2d_d_node` after its hx node. The type 30 (EQUAL_RELATIVE_TRANSFORM) gets the data of
+    /// `System::init_equal_relative_transform_d_node` after its hx node.
     fn add_d3_to_partition(
         &mut self,
         p: Id<Partition>,
@@ -167,7 +168,7 @@ impl<F: Application> System<F> {
         );
         self.reset(p, true);
         assert!(
-            matches!(kind.0, 9 | 14 | 16 | 26),
+            matches!(kind.0, 9 | 14 | 16 | 26 | 30),
             "the d node of type {} on three geometries (0x642db0) comes with tasks B.3, B.4, and B.5",
             kind.0
         );
@@ -181,6 +182,9 @@ impl<F: Application> System<F> {
         }
         if kind == ConstraintKind::PATTERNED_2D {
             self.init_patterned_2d_d_node(d, g3);
+        }
+        if kind == ConstraintKind::EQUAL_RELATIVE_TRANSFORM {
+            self.init_equal_relative_transform_d_node(d, g3);
         }
         self.just_constructed(d);
         self.update_d_cache(d, true);
