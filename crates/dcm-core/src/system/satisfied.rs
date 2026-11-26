@@ -23,6 +23,7 @@ use crate::branch::jbe;
 use crate::construct::geometry::BondGeometry;
 use crate::measure::correct_points::{PointTolerances, dm_distance};
 use crate::measure::dimension_points::dm_measured_distance;
+use crate::measure::geometries::geometries_midpoint;
 use crate::measure::residual::dm_measured_value;
 use crate::measure::roots::CircleRoot;
 use crate::model::arena::Id;
@@ -91,10 +92,9 @@ impl<F: Application> System<F> {
     /// Tell if the port measures slot 107 of a d node. O(1).
     ///
     /// The port measures DISTANCE (0), ANGLE (1), CONCENTRIC (2), PARALLEL (4), PERPENDICULAR (5), COINCIDENT (6),
-    /// TANGENT (7), SYMMETRIC (9), EQUAL_RADIUS (12), and EQUAL_DISTANCE (13).
+    /// TANGENT (7), SYMMETRIC (9), EQUAL_RADIUS (12), EQUAL_DISTANCE (13), and MIDPOINT (14).
     ///
-    /// The port does not measure a MIDPOINT (14) and a PATTERNED (16): they need `DCM2_geometries_midpoint` and
-    /// `DCM2_geometries_patterned` (task S.3).
+    /// The port does not measure a PATTERNED (16): it needs `DCM2_geometries_patterned` (task S.3).
     ///
     /// # Panics
     ///
@@ -103,8 +103,8 @@ impl<F: Application> System<F> {
     pub fn d_satisfied_measure(&self, d: Id<DNode>) -> SatisfiedMeasure {
         let kind = self.d_nodes[d].kind.0;
         match kind {
-            0 | 1 | 2 | 4 | 5 | 6 | 7 | 9 | 12 | 13 => SatisfiedMeasure::Measured,
-            14 | 16 => SatisfiedMeasure::NotMeasured,
+            0 | 1 | 2 | 4 | 5 | 6 | 7 | 9 | 12 | 13 | 14 => SatisfiedMeasure::Measured,
+            16 => SatisfiedMeasure::NotMeasured,
             _ => panic!("satisfied (slot 107, 0x40f150) of the d node type {kind} comes with task S.3"),
         }
     }
@@ -122,7 +122,8 @@ impl<F: Application> System<F> {
     /// | PARALLEL | \|d1 × d2\| | A > m, then slot 183 |
     /// | PERPENDICULAR | \|d1 · d2\| | A > m, then slot 183 |
     /// | EQUAL_RADIUS | \|r1 − r2\| | L > m |
-    /// | DISTANCE, COINCIDENT | refer to [`Self::distance_satisfied`] | L > \|\|m\| − \|t\|\| |
+    /// | DISTANCE, COINCIDENT, TANGENT | refer to [`Self::distance_satisfied`] | L > \|\|m\| − \|t\|\| |
+    /// | MIDPOINT | [`geometries_midpoint`] of g1, g2, and g3 (+320) | the result |
     ///
     /// t is the value of slot 95 ([`Self::solved_value`]). Each compare is `comisd` with `seta`: a NaN gives
     /// `false`. A class that [`Self::d_satisfied_measure`] does not measure gives `true`.
@@ -150,6 +151,12 @@ impl<F: Application> System<F> {
         let view = self.bond_globals().view;
         let (linear, angular) = (self.globals.resolutions.linear, self.globals.resolutions.angular);
         let [g1, g2] = self.satisfied_ends(d).map(|g| self.quiet_geometry(g));
+        if node.kind == ConstraintKind::MIDPOINT {
+            // Slot 175 of the vtable is `DCM2_midpoint_d_node::midpoint`, which reads +320 (measured with `gdb`). The
+            // original also asks slot 95, but it does not use the value.
+            let g3 = node.extra[0].expect("a MIDPOINT d node keeps its midpoint at +320 (slot 175)");
+            return geometries_midpoint(&g1, &g2, &self.quiet_geometry(g3), linear, &view);
+        }
         let t = self.solved_value(d);
         match node.kind.0 {
             1 => {

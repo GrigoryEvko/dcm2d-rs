@@ -239,6 +239,7 @@ fn the_test_of_the_roots_agrees_with_the_original() {
 /// - `k2c_under_defined`: node 13, a point and a circle that the original finds not satisfied (the help points).
 /// - `o4_circle_circle_distance`: node 10, two circles that the original finds not satisfied after the last step.
 /// - `k3b_point_at_fixed_centre`: a DISTANCE with the circle first.
+/// - `b4_midpoint_lines` and `b4_midpoint_points`: a MIDPOINT of two lines and of two points.
 #[test]
 fn the_probe_compares_the_measured_classes() {
     if acquire().expect("open the original library").is_none() {
@@ -250,4 +251,6 @@ fn the_probe_compares_the_measured_classes() {
     assert_eq!(compare("k2c_under_defined"), 4);
     assert_eq!(compare("o4_circle_circle_distance"), 3);
     assert_eq!(compare("k3b_point_at_fixed_centre"), 2);
+    assert_eq!(compare("b4_midpoint_lines"), 2);
+    assert_eq!(compare("b4_midpoint_points"), 2);
 }

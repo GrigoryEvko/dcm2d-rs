@@ -177,3 +177,21 @@ fn a_radius_compares_the_value_with_the_radius() {
         assert_eq!(s.r_node_satisfied(r), expected);
     }
 }
+
+#[test]
+fn a_midpoint_compares_the_distances_to_the_third_point() {
+    for (third, expected) in [([2.0, 0.5], true), ([2.5, 0.5], false)] {
+        let mut s = System::new(TestApp::default(), 1.0e-8, 1000.0);
+        s.app.shapes.insert(1, Shape::Point([0.0, 0.0]));
+        s.app.shapes.insert(2, Shape::Point([4.0, 1.0]));
+        s.app.shapes.insert(3, Shape::Point(third));
+        s.app.dimensions.insert(10, (DType::Midpoint, 0.0));
+        let g: Vec<_> = (1..=3)
+            .map(|a| s.add_g(AppPtr::from_addr(a)).expect("a point"))
+            .collect();
+        let d = s.add_d3(AppPtr::from_addr(10), g[0], g[1], g[2]).expect("a midpoint");
+        s.globals.apply_state = ApplyState(4);
+        assert_eq!(s.d_satisfied_measure(d), SatisfiedMeasure::Measured);
+        assert_eq!(s.d_node_satisfied(d), expected);
+    }
+}

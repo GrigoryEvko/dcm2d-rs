@@ -8,11 +8,14 @@
 //! - [`roots`]: the circle roots, the line roots, and their half spaces
 //! - [`residual`]: the targets, the measures, and the residuals of the constraint rows
 //! - [`derivative`]: the analytic derivatives of the constraint rows
-//! - [`dimension_points`]: the help vectors, the near points, and the measures of a circle with a point.
+//! - [`dimension_points`]: the help vectors, the near points, and the dimension points of each pair of ends
+//! - [`correct_points`]: the correction of the dimension points and `DCM2_dm_distance`
+//! - [`geometries`]: the distance of a point to a geometry and the midpoint test.
 
 pub mod allowed;
 pub mod correct_points;
 pub mod derivative;
 pub mod dimension_points;
+pub mod geometries;
 pub mod residual;
 pub mod roots;
