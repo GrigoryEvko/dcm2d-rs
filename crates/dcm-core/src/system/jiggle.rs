@@ -421,10 +421,18 @@ impl<F: Application> System<F> {
         }
         let k = super::edit::status_slot(self.globals.apply_state.0);
         let dimensions = self.partitions[p].dimensions;
+        // Slot 116 of each resolved d node with the size √((L·Lg)/ε₁₀)·size (decompiled lines 158 to 165).
+        let r = &self.globals.resolutions;
+        let help_size = maths::sqrt((r.linear * self.globals.linear_accuracy) / r.relative) * size;
         for d in nodes_of(&self.d_nodes, &self.d_lists, dimensions) {
+            let help = self.d_nodes[d].data.parameters != [None, None];
+            if self.d_nodes[d].s_status[k] == RESOLVED && help {
+                self.jiggle_help_points(d, &mut jiggler, help_size);
+                self.store_jiggler(p, jiggler);
+            }
             let node = &self.d_nodes[d];
             assert!(
-                node.s_status[k] != RESOLVED || node.data.help_points == [false, false],
+                node.s_status[k] != RESOLVED || help || node.data.help_points == [false, false],
                 "the jiggle of the help points comes with task G.7"
             );
         }

@@ -190,6 +190,7 @@ impl<F: Application> System<F> {
                 renorm: false,
             },
             correct_s_indices: self.globals.correct_s_indices_required,
+            minimize_help_parameter_change: self.globals.options.flag(10120),
         }
     }
 

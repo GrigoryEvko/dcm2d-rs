@@ -814,6 +814,12 @@ impl MeasureLab {
     }
 
     /// Make a bond of the original: `DCM2_bond_data(g, f, d, order, v, null)` (0x2bbcb0).
+    ///
+    /// This constructor writes 0 into the dimension end (+24). The library makes a bond with dimension data through
+    /// the constructors of a dimension end (0x2bb550 and 0x2bba30), which keep the end e at +24 and set the order to
+    /// `first_dim_end(e)`. Thus, for a bond with data, the lab writes the end of the order into +24: the first end
+    /// (data +32) if `order` is set, else the second end (data +40). `DCM2_bond_data::dimension_point` (0x2bdc60)
+    /// reads that end, and a null end stops the original.
     #[must_use]
     pub fn bond(
         &mut self,
@@ -826,7 +832,8 @@ impl MeasureLab {
         let mut memory = Memory::boxed();
         let data = data.map_or(std::ptr::null_mut(), |d| d.memory.as_mut_ptr());
         // SAFETY: the constructor writes 328 bytes and keeps the pointers to the objects, which stay active while the
-        // test uses the bond.
+        // test uses the bond. A data pointer that is not null points to a `DCM2_dimension_data` of `Self::data`, whose
+        // constructor wrote the two end pointers at +32 and +40. The bond memory has more than 32 bytes.
         unsafe {
             (self.functions.bond_new)(
                 memory.as_mut_ptr(),
@@ -836,7 +843,15 @@ impl MeasureLab {
                 order,
                 value,
                 std::ptr::null_mut(),
-            )
+            );
+            if !data.is_null() {
+                let end = data.add(if order { 32 } else { 40 }).cast::<*mut u8>().read();
+                assert!(
+                    !end.is_null(),
+                    "the dimension data of the original has no dimension end"
+                );
+                memory.as_mut_ptr().add(24).cast::<*mut u8>().write(end);
+            }
         };
         Bond {
             memory,
