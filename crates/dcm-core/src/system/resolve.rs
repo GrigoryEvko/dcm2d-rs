@@ -375,6 +375,7 @@ impl<F: Application> System<F> {
             match (kind.0, t) {
                 (_, 46) => not_in_slice("the type 46 of count_active", 0x92_3070, "B.3"),
                 (_, 71) => not_in_slice("the type 71 of count_active", 0x92_3070, "K.5"),
+                (15, _) => not_in_slice("count_active of a star g node", 0x92_3070, "B.4"),
                 (0 | 2 | 12, 12 | 75) => u.er += 1,
                 (0 | 2 | 12, 15 | 24 | 55) | (1, 15 | 24) => u.dep += 1,
                 (0 | 1 | 2 | 12, 80) => u.c80 += 1,

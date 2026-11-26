@@ -406,8 +406,22 @@ impl<F: Application> System<F> {
     ///    into the two roots: `set_root(root(1), g2 +138, 0)`.
     ///
     /// Slot 60 of SYMMETRIC is `DCM2_symmetric_d_node::set_root_number` (0x401a30): the port calls it with the
-    /// reference 0.
+    /// reference 0. Slot 60 of a star d node of a midpoint (`DCM2_midstar_d_node::set_root_number`, 0x6f0650) does
+    /// nothing.
+    ///
+    /// # Panics
+    ///
+    /// For a star d node of a different class (task B.4).
     pub fn set_root_number(&mut self, d: Id<DNode>) {
+        if let Some(star) = self.star_of_d(d) {
+            let kind = self.g_nodes[star].star.as_ref().map(|s| s.kind);
+            assert_eq!(
+                kind,
+                Some(super::star::StarKind::Midpoint),
+                "slot 60 of a star d node that is not a midstar d node comes with task B.4"
+            );
+            return;
+        }
         if self.d_nodes[d].kind == ConstraintKind::SYMMETRIC {
             self.set_symmetric_root_number(d, 0);
             return;

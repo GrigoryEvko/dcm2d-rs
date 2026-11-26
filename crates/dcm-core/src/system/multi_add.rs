@@ -329,15 +329,17 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "DCM2_midpoint_d_node::prepare_for_resolve (0x6e4560, slot 89 of the type 14)")]
-    fn the_pre_process_stops_at_the_prepare_for_resolve_of_an_active_midpoint() {
+    fn the_pre_process_makes_the_star_of_an_active_midpoint() {
         let mut s = system();
         s.app.shapes.insert(3, Shape::Point([1.0, 1.0]));
         let g: Vec<_> = (1..=3).map(|a| s.add_g(AppPtr::from_addr(a)).unwrap()).collect();
         s.app.dimensions.insert(10, (DType::Midpoint, 0.0));
-        let _ = s.add_d3(AppPtr::from_addr(10), g[0], g[1], g[2]);
+        let d = s.add_d3(AppPtr::from_addr(10), g[0], g[1], g[2]).expect("a midpoint");
         let main = s.main;
         s.pre_process_constraints(main);
+        assert!(s.d_nodes[d].star.is_some(), "slot 89 made the star");
+        assert!(s.bonds[s.d_nodes[d].bonds[0]].passive, "the midpoint is passive");
+        assert_eq!(s.partitions[main].global_data.midstar_centres, 1);
     }
 
     #[test]

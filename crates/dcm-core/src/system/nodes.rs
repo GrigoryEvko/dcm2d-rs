@@ -347,6 +347,9 @@ pub struct GNode {
     /// The part children of a parent (`DCM2_part_child_data` at +352): `add` (0x797130) appends a child, and `remove`
     /// (0x797220) takes the first child. Empty for a node with no part child.
     pub part_children: Vec<Id<GNode>>,
+    /// The data of a star g node (`DCM2_star_node`, type 15, +528 thru +559), or `None` for each other node. Refer to
+    /// [`super::star`].
+    pub star: Option<Box<super::star::StarData>>,
 }
 
 impl GNode {
@@ -403,6 +406,7 @@ impl GNode {
             variable: None,
             part_parent: None,
             part_children: Vec::new(),
+            star: None,
         }
     }
 }
@@ -478,6 +482,10 @@ pub struct DNode {
     /// `DCM2_equal_dimension_d_node` (0x462720) makes it with `new_dd_from_hps` (0x405580). Other d nodes have
     /// `None`
     pub internal: Option<Box<DimensionData>>,
+    /// The star g node of a MIDPOINT (14) d node (`DCM2_midpoint_d_node` +312, slot 285 `midpt_star`) or of a
+    /// SYMMETRIC (9) d node (+320, slot 288 `symmetry_star`). Slot 89 (`prepare_for_resolve`) makes the star. Each
+    /// other d node has `None`. A star d node finds its star through the g node of its second bond.
+    pub star: Option<Id<GNode>>,
 }
 
 impl Linked for DNode {

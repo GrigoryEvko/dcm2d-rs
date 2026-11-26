@@ -48,6 +48,7 @@ pub mod resolve;
 pub mod sets;
 pub mod split;
 pub mod split_line_set;
+pub mod star;
 pub mod statuses;
 pub mod symmetric;
 #[cfg(test)]

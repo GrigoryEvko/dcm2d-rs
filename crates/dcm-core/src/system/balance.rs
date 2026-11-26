@@ -401,7 +401,8 @@ impl<F: Application> System<F> {
     ///    (slot 79 is 0), and with an active bond adds 1 to the count and its rows (slot 64) to the rows. The PGM d
     ///    list (+2392) and the auto dimension list (+2912) are empty.
     /// 2. The system dimension list (+144): each d node with no bit 2 in +296 counts if its first bond is active or
-    ///    its internal status is 11. `star_node` (slot 279) is 0, thus it also adds its rows.
+    ///    its internal status is 11. It adds its rows if `star_node` (slot 279) is 0, or if its first end is the third
+    ///    node of its star (slot 281). Thus a midpoint star counts 3 d nodes and 1 row.
     /// 3. The radius list (+160): only a lock r node (type 32) counts here. The e lists (+184, +200) are empty.
     /// 4. +2448 = 0, then `sum_constraints` (0x62f320) on the resolved list, the unresolved list, and the unknown list.
     /// 5. +2452 = `underdefined_system_nodes` + rows + internal constraints − `n_fixed_end_tangents`. The global data
@@ -433,7 +434,15 @@ impl<F: Application> System<F> {
             );
             if !self.bonds[node.bonds[0]].passive || self.d_status(d) == STATUS_11 {
                 count += 1;
-                rows = rows.wrapping_add(node.rows);
+                // Decompiled line 213: a star d node adds its rows only if its first end is the third node of its star
+                // (slot 281, `star_third_node`).
+                let third = self.star_of_d(d).map(|star| {
+                    let d3 = self.g_nodes[star].star.as_ref().expect("the star has its data").d_nodes[2];
+                    self.bonds[self.d_nodes[d3.expect("the star has three d nodes")].bonds[0]].g_node
+                });
+                if third.is_none_or(|g3| self.bonds[node.bonds[0]].g_node == g3) {
+                    rows = rows.wrapping_add(node.rows);
+                }
             }
         }
         if let Some(radii) = self.partitions[p].radii {
@@ -524,19 +533,29 @@ impl<F: Application> System<F> {
             }
             sums.last = Some(g);
             let geometry = self.geometry(g);
+            let star = self.g_nodes[g].star.is_some();
             assert!(
-                geometry.type_bit & NOT_GEOMETRY == 0,
+                geometry.type_bit & NOT_GEOMETRY == 0 || star,
                 "a node that is not a geometry in sum_constraints (0x62f320) comes with task K.2 c"
             );
-            sums.no_geometry = false;
+            if !star {
+                sums.no_geometry = false;
+            }
             if geometry.kind.0 >= 2 {
                 points_and_lines = false;
             }
             sums.g_nodes += 1;
             // `fixed_freedoms(&f, false)` and `fixed_freedoms(null, true)`: the lock fix (`fixing_by_lock`) needs a
-            // lock r node, which the slice does not have.
+            // lock r node, which the slice does not have. A node that is not a geometry gets the rigid freedoms 0 and
+            // `fixed_freedoms(&f, true)`: a star g node is free with 0 freedoms.
             let node = &self.g_nodes[g];
-            let (freedoms, rigid) = if node.fixed == FixedState::FIXED || node.fixed == FixedState::FROZEN {
+            let (freedoms, rigid) = if star {
+                assert!(
+                    node.fixed == FixedState::FREE && node.freedoms == 0,
+                    "a star g node with freedoms in sum_constraints (0x62f320) comes with task B.4"
+                );
+                (0, 0)
+            } else if node.fixed == FixedState::FIXED || node.fixed == FixedState::FROZEN {
                 (0, rigid_body_freedoms(geometry.kind.0))
             } else {
                 (i32::try_from(node.freedoms).unwrap_or(i32::MAX), 0)

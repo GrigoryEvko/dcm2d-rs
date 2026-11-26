@@ -153,9 +153,17 @@ impl<F: Application> System<F> {
     ///
     /// No state in the port: `DCM2_dimension_data::replace_ref` (0x384a40) writes the geometry of the initial node
     /// into the help point object of the dimension data, which the port does not keep. The d node of the slice has no
-    /// p node (h +88) and no object at h +80. The types 9, 13, and 14 have their own slot 37 (task B.4).
+    /// p node (h +88) and no object at h +80. The types 9 and 13 have their own slot 37 (task B.4).
+    ///
+    /// Slot 37 of MIDPOINT (`DCM2_midpoint_d_node::clean_up`, 0x6e3640) writes null into the star (+312) and into the
+    /// 16 bytes at +328, and then runs this function. The erase of the star d nodes (step 2 of `clean_up_nodes`) and of
+    /// the star g node (step 5) comes before or after it.
     pub(crate) fn clean_up_d_node(&mut self, d: Id<DNode>) {
-        self.stop_at_override(d, 37);
+        if self.d_nodes[d].kind == crate::model::kinds::ConstraintKind::MIDPOINT {
+            self.d_nodes[d].star = None;
+        } else {
+            self.stop_at_override(d, 37);
+        }
         for h in self.d_nodes[d].bonds {
             let initial = self.initial_g_node(h);
             if initial != self.bonds[h].g_node {
