@@ -8,6 +8,7 @@
 //! it. The core keeps ids, and not references into an arena, across each callback. The C layer handles a call
 //! of the application into the system during a callback.
 
+pub mod balance;
 pub mod chain;
 pub mod changes;
 pub mod circle_root;
@@ -235,6 +236,11 @@ pub struct Partition {
     /// The incremental compute status (+2816): `set_incremental_status` (0x659c60) writes it, and
     /// `reset_incremental_things` (0x65a470) writes 0
     pub incremental_status: i32,
+    /// The freedoms (+2448) and the constraints (+2452) of the last `count_constraints` (0x64ce10). They are valid
+    /// while [`Self::balance_valid`] is set.
+    pub balance_counts: [i32; 2],
+    /// The `DCM2_constraint_balance_info` of the last `count_constraints` (+2456)
+    pub balance_info: balance::BalanceInfo,
 }
 
 /// The counters of the specified alignments in the global data of a partition (`DCM2_global_data`, partition +2400).
@@ -297,6 +303,8 @@ impl Partition {
             drag_arrays: drag_plan::DragArrays::default(),
             drag_a8: false,
             incremental_status: 0,
+            balance_counts: [0; 2],
+            balance_info: balance::BalanceInfo::default(),
         }
     }
 }

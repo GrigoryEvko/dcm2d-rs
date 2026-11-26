@@ -1,0 +1,745 @@
+//! The constraint balance (task K.2 c, notes section 27.7): the freedoms, the constraints, and the rigid freedoms of a
+//! system.
+//!
+//! `dimension_system::constraint_balance(&n1, &n2, &n3)` (0x3aafc0) calls `DCM2_idim_sys_manager::constraint_balance`
+//! (0x69b830). The manager runs one `Constraint_balance_calculator` (0x64dad0) for each partition, always serially.
+//! Each calculator calls `DCM2_idimension_system::constraint_balance` (0x64d670). A partition with a valid balance
+//! (the byte +2428) gives the counts of its last `count_constraints` (0x64ce10) again. `prepare_for_resolve` calls
+//! `count_constraints` in each solve that is not a drag, thus after a solve the balance makes no callback except the
+//! abort tests. A different partition prepares its nodes as a solve does, and then counts them.
+//!
+//! COMSOL (`CGHandler::computeStatus`, 0x10677d in `libcscghandlerimpl.so`) calls the function after a solve if an
+//! entity has the status 0. It shows `n1 − n2` more constraints if the difference is more than 0, `n2 − n1` constraints
+//! too many if the difference is less than 0, and `n3` rigid freedoms if `n3` is more than 0. It reads the counts only
+//! if the result is `DCM_CONSBAL_SUCCEEDED`.
+
+use dcm_frustum::app::Application;
+use dcm_types::enums::ConstraintBalanceResult;
+
+use super::nodes::{DNode, FixedState, GNode};
+use super::{Partition, System};
+use crate::model::arena::Id;
+use crate::model::list::{NodeList, nodes_of};
+use crate::model::view::ApplyState;
+
+/// The type bits of a node that is not a geometry (0xA703800): `sum_constraints` counts no freedom for it.
+const NOT_GEOMETRY: u32 = 0x0A70_3800;
+/// The type bits of a set geometry (0x4000380).
+const SET_BITS: u32 = 0x0400_0380;
+/// The type bits that `underdefined_system_nodes` (0x636420) reads (0xF047F).
+const UNDERDEFINED_BITS: u32 = 0x000F_047F;
+/// The constraint type of a lock r node (`DCM2_lock_r_node`, +236 = 32).
+const LOCK: i32 = 32;
+/// The internal status 11 of an s node, which a passive system d node needs to count.
+const STATUS_11: i32 = 11;
+
+/// `DCM2_rigid_body_freedoms` of each geometry type: `CSWTCH_1489` at 0xb996a0, which `DCM2_gm_rigid_body_freedoms`
+/// (0x5bf2d0, 0x5bf2f0) reads. A type that is more than 27 gives 0.
+const RIGID_BODY_FREEDOMS: [i32; 28] = [
+    2, 2, 2, 3, 3, 3, 3, 3, 3, 3, 3, 1, 2, 1, 2, 0, 1, 2, 0, 0, 0, 0, 0, 0, 0, 2, 1, 1,
+];
+
+/// The rigid freedoms of a geometry type: `DCM2_gm_rigid_body_freedoms(type)` (0x5bf2f0). O(1).
+#[must_use]
+pub fn rigid_body_freedoms(kind: i32) -> i32 {
+    usize::try_from(kind)
+        .ok()
+        .and_then(|k| RIGID_BODY_FREEDOMS.get(k))
+        .copied()
+        .unwrap_or(0)
+}
+
+/// The counts of one balance: `DCM2_constraint_balance_info` (52 bytes, 0x3008c0). Each field gives its offset.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct BalanceInfo {
+    /// The count of the counted constraints (+0)
+    pub constraints: i32,
+    /// The internal constraints of the g nodes: `n_internal_constraints` (slot 200) (+4)
+    pub internal: i32,
+    /// The rows of the counted constraints (+8)
+    pub rows: i32,
+    /// The rigid freedoms of the fixed and frozen g nodes (+12)
+    pub fixed_rigid: i32,
+    /// The rigid freedoms of the fixed and frozen system g nodes (+16)
+    pub system_fixed_rigid: i32,
+    /// The class count of `prune_overconstrained`: the partition +2512 (+20)
+    pub classes: i32,
+    /// The count of the g nodes (+24)
+    pub g_nodes: i32,
+    /// The rigid freedoms of the last g node, if it is a geometry (+28)
+    pub last_rigid: i32,
+    /// No g node is a geometry (+32)
+    pub no_geometry: bool,
+    /// Each g node is a point or a line: the type is less than 2 (+33)
+    pub points_and_lines: bool,
+    /// The count of the parts that are not their own part parent (+36)
+    pub parts: i32,
+    /// The count of the system points with rigid freedoms (+40)
+    pub system_points: i32,
+    /// The cached result of [`Self::rigid`] (+44), with its byte +48
+    pub cached_rigid: Option<i32>,
+}
+
+impl Default for BalanceInfo {
+    /// The constructor C1 (0x300890): all counts 0, the two bytes +32 and +33 set, and no cached result.
+    fn default() -> Self {
+        Self {
+            constraints: 0,
+            internal: 0,
+            rows: 0,
+            fixed_rigid: 0,
+            system_fixed_rigid: 0,
+            classes: 0,
+            g_nodes: 0,
+            last_rigid: 0,
+            no_geometry: true,
+            points_and_lines: true,
+            parts: 0,
+            system_points: 0,
+            cached_rigid: None,
+        }
+    }
+}
+
+impl BalanceInfo {
+    /// `operator+=` (0x300b20): add each count, and keep a byte only if the two bytes are set. The cached result
+    /// goes. The original adds with 32-bit wrap. O(1).
+    pub fn add(&mut self, other: &Self) {
+        self.constraints = self.constraints.wrapping_add(other.constraints);
+        self.internal = self.internal.wrapping_add(other.internal);
+        self.rows = self.rows.wrapping_add(other.rows);
+        self.fixed_rigid = self.fixed_rigid.wrapping_add(other.fixed_rigid);
+        self.system_fixed_rigid = self.system_fixed_rigid.wrapping_add(other.system_fixed_rigid);
+        self.classes = self.classes.wrapping_add(other.classes);
+        self.g_nodes = self.g_nodes.wrapping_add(other.g_nodes);
+        self.last_rigid = self.last_rigid.wrapping_add(other.last_rigid);
+        self.no_geometry = self.no_geometry && other.no_geometry;
+        self.points_and_lines = self.points_and_lines && other.points_and_lines;
+        self.parts = self.parts.wrapping_add(other.parts);
+        self.system_points = self.system_points.wrapping_add(other.system_points);
+        self.cached_rigid = None;
+    }
+
+    /// `calculate_rigid()` (0x300a70): the rigid freedoms of the counted nodes. O(1).
+    ///
+    /// With no geometry, the result is 0. With one g node, the result is the rigid freedoms of that node if nothing is
+    /// fixed. If only system nodes are fixed with 1 to 4 rigid freedoms and no system point has rigid freedoms, the
+    /// result is 1 for one class, else 2. Else, with 2 or less fixed rigid freedoms and two g nodes or more, the result
+    /// is `3 − f + c`, with c = −1 for a model of points and lines with `rows = 2 · constraints > 0`, else c = −1 if
+    /// the classes minus the parts are 1, else c = 0.
+    #[must_use]
+    pub fn calculate_rigid(&self) -> i32 {
+        if self.no_geometry {
+            return 0;
+        }
+        let (n, f) = (self.g_nodes, self.fixed_rigid);
+        // The unsigned test `f − 1 <= 3`.
+        let only_system = self.system_fixed_rigid == f && (1..=4).contains(&f);
+        if n == 1 {
+            if f == 0 {
+                return self.last_rigid;
+            }
+            if !only_system || self.system_points != 0 {
+                return 0;
+            }
+            return if self.classes == 1 { 1 } else { 2 };
+        }
+        if only_system && self.system_points == 0 {
+            return if self.classes == 1 { 1 } else { 2 };
+        }
+        if f > 2 || n <= 1 {
+            return 0;
+        }
+        let pairs = self.points_and_lines && self.rows > 0 && self.rows == self.constraints.wrapping_mul(2);
+        let c = if pairs {
+            -1
+        } else {
+            -i32::from(self.classes.wrapping_sub(self.parts) == 1)
+        };
+        c - f + 3
+    }
+
+    /// `rigid()` (0x300be0): [`Self::calculate_rigid`] with the cache of the fields +44 and +48. O(1).
+    pub fn rigid(&mut self) -> i32 {
+        if let Some(rigid) = self.cached_rigid {
+            return rigid;
+        }
+        let rigid = self.calculate_rigid();
+        self.cached_rigid = Some(rigid);
+        rigid
+    }
+}
+
+/// The counts that one partition gives to its calculator: the freedoms (+16), the constraints (+20), and the info
+/// (+24) of `Constraint_balance_calculator`. A calculator whose partition aborts keeps the counts 0 and the info of
+/// the constructor.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub struct PartitionBalance {
+    /// The freedoms: the partition +2448
+    pub freedoms: i32,
+    /// The constraints: the partition +2452
+    pub constraints: i32,
+    /// The info: the partition +2456
+    pub info: BalanceInfo,
+}
+
+/// The running sums of `sum_constraints` (0x62f320): the out arguments a2 thru a12.
+#[derive(Clone, Copy, Debug)]
+struct Sums {
+    /// The last g node (a2)
+    last: Option<Id<GNode>>,
+    /// The rigid freedoms of the fixed and frozen g nodes (a3, v54)
+    fixed_rigid: i32,
+    /// The rigid freedoms of the fixed and frozen system g nodes (a4, v55)
+    system_fixed_rigid: i32,
+    /// The g node count (a5, v56)
+    g_nodes: i32,
+    /// The internal constraints (a6, v57)
+    internal: i32,
+    /// The rows (a7, v53)
+    rows: i32,
+    /// The freedoms (a8, the partition +2448)
+    freedoms: i32,
+    /// The freedoms of the system g nodes (a9, v58)
+    system_freedoms: i32,
+    /// No g node is a geometry (a10, v52)
+    no_geometry: bool,
+    /// The parts that are not their own part parent (a11, v59)
+    parts: i32,
+    /// The system points with rigid freedoms (a12, v60)
+    system_points: i32,
+}
+
+impl<F: Application> System<F> {
+    /// `dimension_system::constraint_balance(&n1, &n2, &n3)` (0x3aafc0): the result and the three counts. O(n) in the
+    /// nodes after a solve, else O(n log n) as a solve without the resolve.
+    ///
+    /// The object at manager globals +344 is null in the port (no PGM), thus the function always calls
+    /// [`Self::manager_constraint_balance`] and gives [`ConstraintBalanceResult::Succeeded`]. The original writes the
+    /// counts with no null test. The journal and the timer of the function make no callback.
+    pub fn constraint_balance(&mut self) -> (ConstraintBalanceResult, [i32; 3]) {
+        (ConstraintBalanceResult::Succeeded, self.manager_constraint_balance())
+    }
+
+    /// `DCM2_idim_sys_manager::constraint_balance(&n1, &n2, &n3)` (0x69b830, notes section 27.7). The result is the
+    /// freedoms, the constraints, and the rigid freedoms. O(p) partitions plus the partition steps.
+    ///
+    /// 1. The re-evaluate checker and the dynamic evaluate checker go, and the three counts become 0.
+    /// 2. The user abort test with a reset of the sticky flag. An abort gives the counts 0.
+    /// 3. The slot `configured` of the manager is the base function, thus the reset branch does not run.
+    /// 4. Unless each partition of the list has a valid balance (byte +2428), `partition()` and the abort test
+    ///    without a reset. An abort gives the counts 0.
+    /// 5. One calculator for each partition, from the head of the list. The predicate of option 10400 is the base
+    ///    predicate (0x796da0), which always gives the serial run.
+    /// 6. The sums of the freedoms and of the constraints, and `rigid()` of the sum of the infos.
+    pub fn manager_constraint_balance(&mut self) -> [i32; 3] {
+        self.re_evaluate_checker = None;
+        self.dynamic_checker = None;
+        if self.user_abort(true) {
+            return [0; 3];
+        }
+        let valid = self.partition_list.iter().all(|&p| self.partitions[p].balance_valid);
+        if !valid {
+            self.partition();
+            if self.user_abort(false) {
+                return [0; 3];
+            }
+        }
+        let list = self.partition_list.clone();
+        let results: Vec<PartitionBalance> = list.iter().map(|&p| self.partition_constraint_balance(p)).collect();
+        let mut info = BalanceInfo::default();
+        let (mut freedoms, mut constraints) = (0_i32, 0_i32);
+        for result in &results {
+            freedoms = freedoms.wrapping_add(result.freedoms);
+            constraints = constraints.wrapping_add(result.constraints);
+            info.add(&result.info);
+        }
+        [freedoms, constraints, info.rigid()]
+    }
+
+    /// `DCM2_idimension_system::constraint_balance(&n1, &n2, &info)` (0x64d670) for one partition. O(n) in the nodes
+    /// with a valid balance, else as [`Self::prepare_balance`].
+    ///
+    /// The abort test without a reset comes first: an abort gives the counts of the constructor of the calculator.
+    /// Without a valid balance (byte +2428), [`Self::prepare_balance`] counts the nodes. Then the function copies
+    /// the counts +2448 and +2452 and the info +2456, and does the abort test again. The second test changes no
+    /// count.
+    pub fn partition_constraint_balance(&mut self, p: Id<Partition>) -> PartitionBalance {
+        if self.user_abort(false) {
+            return PartitionBalance::default();
+        }
+        if !self.partitions[p].balance_valid && !self.prepare_balance(p) {
+            return PartitionBalance::default();
+        }
+        let q = &self.partitions[p];
+        let result = PartitionBalance {
+            freedoms: q.balance_counts[0],
+            constraints: q.balance_counts[1],
+            info: q.balance_info,
+        };
+        self.user_abort(false);
+        result
+    }
+
+    /// The branch of `DCM2_idimension_system::constraint_balance` (0x64d670, decompiled lines 59 thru 168) for a
+    /// partition with no valid balance: the preparation of a solve without the resolve, then `count_constraints`.
+    /// The result is `false` after a user abort. O(n log n) in the nodes, as `prune_overconstrained`.
+    ///
+    /// 1. The byte +64 of the `DCM2_deduce` object (+2712) has no state in the port. `reset(P, true)`, and
+    ///    `DCM2_global_data::zero`.
+    /// 2. `Cache_updater::update_cache(null)` (0x63aae0) with the full refresh, the update options 3, the type 0, and
+    ///    the mask 15. The active types table becomes 0.
+    /// 3. `activate` on the dimension list, the radius list (`activate_and_do_lock_constraints`), and the unknown list.
+    ///    The e list and the PGM list are empty.
+    /// 4. The resolving biases of the unknown list, as in `initialise_nodes`: the propagation flag (+2532) and
+    ///    `count_resolving_bias_data`. `initialise_after_constraints` and `initialise_before_preprocess` do nothing
+    ///    for the slice, and slot 228 (`set_gnode`, 0x2834d0) of a g node is null.
+    /// 5. `process_simple_dependence_constraints` does nothing for the slice. The apply-transforms state 2,
+    ///    `reset_geometry_for_compute` on the unknown list. `reset_positioned` and the d node `reset_transform` have
+    ///    no state in the port.
+    /// 6. `pre_process_constraints`, `pre_resolve`, and `prune_overconstrained(false)`. `replace_2d_patterns` and the
+    ///    moves of the pre-resolve lists (+120, +128) do nothing for the slice.
+    /// 7. The abort test without a reset. An abort gives `clean_up_abort` and the result `false`.
+    /// 8. `count_constraints`, `clean_up_nodes`, `e_status` 0, the twelve `DCM2_dof_cache` objects (no state in the
+    ///    port), the byte +2428 = 1, and the apply-transforms state 0.
+    ///
+    /// # Panics
+    ///
+    /// For a lock r node (task K.2 c, 0x942540), and for the stops of the steps that it calls.
+    pub fn prepare_balance(&mut self, p: Id<Partition>) -> bool {
+        self.use_g2(p);
+        self.reset(p, true);
+        self.partitions[p].global_data.zero();
+        self.refresh_partition_with(p, true, 3, 15);
+        self.partitions[p].global_data.types_table = 0;
+        for d in nodes_of(&self.d_nodes, &self.d_lists, self.partitions[p].dimensions) {
+            self.activate(d);
+        }
+        if let Some(radii) = self.partitions[p].radii {
+            for r in nodes_of(&self.r_nodes, &self.r_lists, radii) {
+                let kind = self.r_nodes[r].kind.0;
+                assert!(
+                    kind != LOCK,
+                    "the lock r nodes of activate_and_do_lock_constraints (0x942540) come with task K.2 c"
+                );
+                // `DCM2_r_node::activate` (0x943b30): the radius bond of the port has no passive state.
+                self.partitions[p].global_data.count_dimension(kind);
+            }
+        }
+        let unknown = self.partitions[p].unknown;
+        let nodes = nodes_of(&self.g_nodes, &self.g_lists, unknown);
+        for &g in &nodes {
+            self.activate_g_node(p, g);
+        }
+        for &g in &nodes {
+            self.initialise_resolving_bias(g);
+        }
+        let partition = &mut self.partitions[p];
+        if !matches!(partition.last_command, 8 | 9) || !partition.bias_propagated {
+            partition.bias_propagated = true;
+        }
+        let biased = nodes.iter().filter(|&&g| self.resolving_bias_kind(g) != 1).count();
+        let data = &mut self.partitions[p].global_data;
+        data.biased = data
+            .biased
+            .wrapping_add(i32::try_from(biased).expect("a partition holds less than 2^31 nodes"));
+        self.globals.apply_state = ApplyState(2);
+        for &g in &nodes {
+            self.reset_geometry_for_compute(g);
+        }
+        self.pre_process_constraints(p);
+        self.pre_resolve(p);
+        // After an abort in `prune_overconstrained`, the sticky flag gives `true` with no callback.
+        self.prune_overconstrained(p);
+        if self.user_abort(false) {
+            self.clean_up_abort(p);
+            return false;
+        }
+        self.count_constraints(p);
+        self.clean_up_nodes(p);
+        let partition = &mut self.partitions[p];
+        partition.e_status = 0;
+        partition.balance_valid = true;
+        self.globals.apply_state = ApplyState(0);
+        true
+    }
+
+    /// `DCM2_g_node::activate()` (slot 195, 0x5e8280) of a node of the unknown list: `count_geometry` of its type, the
+    /// count of the fixed (+0) or frozen (+4) nodes, and bit 15 of +488 cleared. A node of the slice has no member
+    /// list (slot 26), thus `DCM2_g_node_list::activate` (0x725e00) does not go deeper. O(1).
+    fn activate_g_node(&mut self, p: Id<Partition>, g: Id<GNode>) {
+        let (kind, fixed) = (self.geometry(g).kind, self.g_nodes[g].fixed);
+        let data = &mut self.partitions[p].global_data;
+        data.count_geometry(kind);
+        match fixed {
+            FixedState::FIXED => data.fixed += 1,
+            FixedState::FROZEN => data.frozen += 1,
+            _ => {}
+        }
+        self.g_nodes[g].flags &= !0x8000;
+    }
+
+    /// `DCM2_d_node::within_set()` (slot 263, 0x400a40): `true` if the two ends are one set geometry. The object at
+    /// d node +288 is null for the slice. O(1).
+    fn within_set(&self, d: Id<DNode>) -> bool {
+        let [h1, h2] = self.d_nodes[d].bonds;
+        let (g1, g2) = (self.bonds[h1].g_node, self.bonds[h2].g_node);
+        self.geometry(g1).type_bit & SET_BITS != 0 && g1 == g2
+    }
+
+    /// `DCM2_idimension_system::count_constraints()` (0x64ce10, notes section 119.6): the balance of the partition.
+    /// O(n + b) in the nodes and the bonds.
+    ///
+    /// 1. The dimension list (+104): each d node with no bit 2 in +296, not `within_set`, not a PGM loop spoke
+    ///    (slot 79 is 0), and with an active bond adds 1 to the count and its rows (slot 64) to the rows. The PGM d
+    ///    list (+2392) and the auto dimension list (+2912) are empty.
+    /// 2. The system dimension list (+144): each d node with no bit 2 in +296 counts if its first bond is active or
+    ///    its internal status is 11. `star_node` (slot 279) is 0, thus it also adds its rows.
+    /// 3. The radius list (+160): only a lock r node (type 32) counts here. The e lists (+184, +200) are empty.
+    /// 4. +2448 = 0, then `sum_constraints` (0x62f320) on the resolved list, the unresolved list, and the unknown list.
+    /// 5. +2452 = `underdefined_system_nodes` + rows + internal constraints − `n_fixed_end_tangents`. The global data
+    ///    counts +20 and +28 are 0 in the slice, thus the tangents are 0.
+    /// 6. The info +2456, the byte +2428 = 1, and the freedoms of the system nodes leave +2448 and +2452.
+    ///
+    /// # Panics
+    ///
+    /// For a set geometry (task B.4) and a lock r node (task K.2 c).
+    pub fn count_constraints(&mut self, p: Id<Partition>) {
+        let (mut count, mut rows) = (0_i32, 0_i32);
+        for d in nodes_of(&self.d_nodes, &self.d_lists, self.partitions[p].dimensions) {
+            let node = &self.d_nodes[d];
+            let [h1, h2] = node.bonds;
+            if node.flags & 2 != 0 || self.within_set(d) || (self.bonds[h1].passive && self.bonds[h2].passive) {
+                continue;
+            }
+            count += 1;
+            rows = rows.wrapping_add(node.rows);
+        }
+        for d in nodes_of(&self.d_nodes, &self.d_lists, self.partitions[p].system_dimensions) {
+            let node = &self.d_nodes[d];
+            if node.flags & 2 != 0 {
+                continue;
+            }
+            assert!(
+                !self.within_set(d),
+                "the equal distance branch of count_constraints (0x64ce10) comes with task B.4"
+            );
+            if !self.bonds[node.bonds[0]].passive || self.d_status(d) == STATUS_11 {
+                count += 1;
+                rows = rows.wrapping_add(node.rows);
+            }
+        }
+        if let Some(radii) = self.partitions[p].radii {
+            let lock = nodes_of(&self.r_nodes, &self.r_lists, radii)
+                .into_iter()
+                .any(|r| self.r_nodes[r].kind.0 == LOCK);
+            assert!(
+                !lock,
+                "the lock r nodes of count_constraints (0x64ce10) come with task K.2 c"
+            );
+        }
+        let mut sums = Sums {
+            last: None,
+            fixed_rigid: 0,
+            system_fixed_rigid: 0,
+            g_nodes: 0,
+            internal: 0,
+            rows,
+            freedoms: 0,
+            system_freedoms: 0,
+            no_geometry: true,
+            parts: 0,
+            system_points: 0,
+        };
+        let q = &self.partitions[p];
+        let (resolved, unresolved, unknown) = (q.resolved, q.unresolved, q.unknown);
+        let mut points_and_lines = true;
+        for list in [resolved, unresolved, unknown] {
+            points_and_lines &= self.sum_constraints(list, &mut sums);
+        }
+        let underdefined = self.underdefined_system_nodes(p);
+        let last_rigid = sums
+            .last
+            .filter(|&g| self.geometry(g).type_bit & NOT_GEOMETRY == 0)
+            .map_or(0, |g| {
+                // Slot 89 (`DCM2_g_node::rigid_body_freedoms`, 0x5e6230) ignores its two arguments.
+                rigid_body_freedoms(self.geometry(g).kind.0)
+            });
+        let classes = self.partitions[p].plan.class_counts.0;
+        let constraints = underdefined.wrapping_add(sums.rows).wrapping_add(sums.internal);
+        let partition = &mut self.partitions[p];
+        partition.balance_info = BalanceInfo {
+            constraints: count,
+            internal: sums.internal,
+            rows: sums.rows,
+            fixed_rigid: sums.fixed_rigid,
+            system_fixed_rigid: sums.system_fixed_rigid,
+            classes,
+            g_nodes: sums.g_nodes,
+            last_rigid,
+            no_geometry: sums.no_geometry,
+            points_and_lines,
+            parts: sums.parts,
+            system_points: sums.system_points,
+            cached_rigid: None,
+        };
+        partition.balance_valid = true;
+        partition.balance_counts = [
+            sums.freedoms.wrapping_sub(sums.system_freedoms),
+            constraints.wrapping_sub(sums.system_freedoms),
+        ];
+    }
+
+    /// `sum_constraints(list, ...)` (0x62f320) on one g list, from the head. The result is `false` if a node has a
+    /// type of 2 or more. O(n) in the list.
+    ///
+    /// For each node that is its own part parent (slot 316): the type bits, the count, and `fixed_freedoms` (slot 88,
+    /// 0x5e61b0). A free node gives its freedoms (+136) and no rigid freedoms. A fixed or frozen node gives no
+    /// freedoms and the rigid freedoms of its type. A system node (slot 55) adds its freedoms to the system freedoms
+    /// unless it is a set. Then `n_internal_constraints` (slot 200). `a_regenerated_parametric` is false for the
+    /// slice.
+    ///
+    /// # Panics
+    ///
+    /// For a split child, whose part parent is not the node (task K.2 c), and for a node that is not a geometry.
+    fn sum_constraints(&self, list: Id<NodeList<GNode>>, sums: &mut Sums) -> bool {
+        let mut points_and_lines = true;
+        for g in nodes_of(&self.g_nodes, &self.g_lists, list) {
+            assert!(
+                self.g_nodes[g].original.is_none(),
+                "the part parent of a split child in sum_constraints (0x62f320) comes with task K.2 c"
+            );
+            sums.last = Some(g);
+            let geometry = self.geometry(g);
+            assert!(
+                geometry.type_bit & NOT_GEOMETRY == 0,
+                "a node that is not a geometry in sum_constraints (0x62f320) comes with task K.2 c"
+            );
+            sums.no_geometry = false;
+            if geometry.kind.0 >= 2 {
+                points_and_lines = false;
+            }
+            sums.g_nodes += 1;
+            // `fixed_freedoms(&f, false)` and `fixed_freedoms(null, true)`: the lock fix (`fixing_by_lock`) needs a
+            // lock r node, which the slice does not have.
+            let node = &self.g_nodes[g];
+            let (freedoms, rigid) = if node.fixed == FixedState::FIXED || node.fixed == FixedState::FROZEN {
+                (0, rigid_body_freedoms(geometry.kind.0))
+            } else {
+                (i32::try_from(node.freedoms).unwrap_or(i32::MAX), 0)
+            };
+            sums.fixed_rigid = sums.fixed_rigid.wrapping_add(rigid);
+            if self.system_node(g) && geometry.type_bit & SET_BITS == 0 {
+                sums.system_freedoms = sums.system_freedoms.wrapping_add(freedoms);
+                sums.system_fixed_rigid = sums.system_fixed_rigid.wrapping_add(rigid);
+                if rigid > 0 && geometry.kind.0 == 0 {
+                    sums.system_points += 1;
+                }
+            }
+            sums.freedoms = sums.freedoms.wrapping_add(freedoms);
+            sums.internal = sums.internal.wrapping_add(self.n_internal_constraints(g));
+        }
+        points_and_lines
+    }
+
+    /// `DCM2_idimension_system::underdefined_system_nodes()` (0x636420): the freedoms of the system nodes of the
+    /// unknown list that their bonds do not fix. O(n + b) in the nodes and the bonds.
+    ///
+    /// The first loop acts only on the splines (type 5), which the slice does not have, thus no node gets the flag.
+    /// The second loop takes each system node (slot 55) that is not fixed (+140 is not 0) and has a type bit of
+    /// 0xF047F. The rows of the d nodes of its first active bonds (the count +16 of the bond list) go from its
+    /// freedoms (+136). A positive rest adds to the result.
+    ///
+    /// # Panics
+    ///
+    /// For a bond to a spline or a conic (type 5 or 6), which comes with task B.3.
+    fn underdefined_system_nodes(&self, p: Id<Partition>) -> i32 {
+        let mut result = 0_i32;
+        for g in nodes_of(&self.g_nodes, &self.g_lists, self.partitions[p].unknown) {
+            let node = &self.g_nodes[g];
+            if !self.system_node(g)
+                || node.fixed == FixedState::FIXED
+                || self.geometry(g).type_bit & UNDERDEFINED_BITS == 0
+            {
+                continue;
+            }
+            let active = usize::try_from(node.bond_counts.0[0]).unwrap_or(0);
+            let mut fixed_rows = 0_i32;
+            for h in nodes_of(&self.bonds, &self.bond_lists, node.bonds)
+                .into_iter()
+                .take(active)
+            {
+                let d = self.bonds[h].d_node;
+                let pair = self.bonds[h].pair.expect("a bond of a d node has a pair bond (+64)");
+                let other = self.bonds[pair].g_node;
+                assert!(
+                    !matches!(self.geometry(other).kind.0, 5 | 6),
+                    "the spline and conic ends of underdefined_system_nodes (0x636420) come with task B.3"
+                );
+                fixed_rows = fixed_rows.wrapping_add(self.d_nodes[d].rows);
+            }
+            let rest = i32::try_from(node.freedoms)
+                .unwrap_or(i32::MAX)
+                .wrapping_sub(fixed_rows);
+            if rest > 0 {
+                result = result.wrapping_add(rest);
+            }
+        }
+        result
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::system::test_app::{Shape, TestApp};
+    use dcm_types::AppPtr;
+    use dcm_types::enums::DType;
+
+    #[test]
+    fn the_rigid_freedoms_of_a_point_a_line_and_a_circle_are_2() {
+        assert_eq!(
+            [0, 1, 2, 3, 13, 27, 28, -1].map(rigid_body_freedoms),
+            [2, 2, 2, 3, 1, 1, 0, 0]
+        );
+    }
+
+    #[test]
+    fn the_sum_keeps_a_byte_only_if_the_two_bytes_are_set() {
+        let mut a = BalanceInfo {
+            constraints: 2,
+            g_nodes: 3,
+            cached_rigid: Some(5),
+            ..BalanceInfo::default()
+        };
+        let b = BalanceInfo {
+            constraints: 1,
+            g_nodes: 1,
+            no_geometry: false,
+            ..BalanceInfo::default()
+        };
+        a.add(&b);
+        assert_eq!((a.constraints, a.g_nodes, a.cached_rigid), (3, 4, None));
+        assert!(!a.no_geometry && a.points_and_lines);
+    }
+
+    #[test]
+    fn the_rigid_freedoms_follow_the_rules_of_calculate_rigid() {
+        let base = BalanceInfo {
+            no_geometry: false,
+            points_and_lines: false,
+            ..BalanceInfo::default()
+        };
+        // No geometry gives 0.
+        assert_eq!(BalanceInfo::default().calculate_rigid(), 0);
+        // One free node gives its own rigid freedoms.
+        let one = BalanceInfo {
+            g_nodes: 1,
+            last_rigid: 2,
+            ..base
+        };
+        assert_eq!(one.calculate_rigid(), 2);
+        // A fixed point and free nodes: 3 − 2 + 0.
+        let mut under = BalanceInfo {
+            g_nodes: 4,
+            fixed_rigid: 2,
+            ..base
+        };
+        assert_eq!(under.rigid(), 1);
+        assert_eq!(under.cached_rigid, Some(1));
+        // One class and no part gives c = −1.
+        let class = BalanceInfo { classes: 1, ..under };
+        assert_eq!(class.calculate_rigid(), 0);
+        // Points and lines with rows = 2 · constraints give c = −1.
+        let pairs = BalanceInfo {
+            fixed_rigid: 0,
+            points_and_lines: true,
+            constraints: 2,
+            rows: 4,
+            ..under
+        };
+        assert_eq!(pairs.calculate_rigid(), 2);
+        // Two fixed points give more than 2 rigid freedoms: 0.
+        let well = BalanceInfo {
+            fixed_rigid: 4,
+            ..under
+        };
+        assert_eq!(well.calculate_rigid(), 0);
+        // Only system nodes are fixed: 2, or 1 with one class.
+        let system = BalanceInfo {
+            system_fixed_rigid: 2,
+            ..under
+        };
+        assert_eq!(system.calculate_rigid(), 2);
+        assert_eq!(BalanceInfo { classes: 1, ..system }.calculate_rigid(), 1);
+        under.add(&BalanceInfo::default());
+        assert_eq!(under.cached_rigid, None);
+    }
+
+    /// The fixed point 1, the free point 2 at a distance from 1, and the free circle 3 with a radius.
+    fn system() -> System<TestApp> {
+        let mut app = TestApp::default();
+        app.shapes.insert(1, Shape::Point([0.0, 0.0]));
+        app.shapes.insert(2, Shape::Point([3.0, 0.0]));
+        app.shapes.insert(3, Shape::Circle([5.0, 1.0], 1.5));
+        app.dimensions.insert(10, (DType::Distance, 2.0));
+        app.dimensions.insert(11, (DType::Radius, 1.0));
+        let mut s = System::new(app, 1.0e-8, 1000.0);
+        s.ds_app = AppPtr::from_addr(77);
+        let g1 = s.add_g(AppPtr::from_addr(1)).expect("a point");
+        let g2 = s.add_g(AppPtr::from_addr(2)).expect("a point");
+        let g3 = s.add_g(AppPtr::from_addr(3)).expect("a circle");
+        s.add_d(AppPtr::from_addr(10), g1, g2).expect("a distance");
+        s.add_r(AppPtr::from_addr(11), g3).expect("a radius");
+        s.fix(g1);
+        s.app.take_log();
+        s
+    }
+
+    #[test]
+    fn count_constraints_counts_the_free_freedoms_and_the_rows() {
+        let mut s = system();
+        let main = s.main;
+        s.count_constraints(main);
+        let q = &s.partitions[main];
+        assert!(q.balance_valid);
+        // The free point (2) and the free circle (3). The distance (1) and the radius (1).
+        assert_eq!(q.balance_counts, [5, 2]);
+        let info = q.balance_info;
+        assert_eq!(
+            (
+                info.constraints,
+                info.rows,
+                info.internal,
+                info.fixed_rigid,
+                info.g_nodes
+            ),
+            (1, 1, 1, 2, 3)
+        );
+        assert!(!info.no_geometry && !info.points_and_lines);
+        assert!(s.app.take_log().is_empty());
+    }
+
+    #[test]
+    fn the_balance_of_a_new_system_prepares_each_partition_and_reads_the_cache() {
+        let mut s = system();
+        let (result, counts) = s.constraint_balance();
+        assert_eq!(result, ConstraintBalanceResult::Succeeded);
+        assert_eq!(counts, [5, 2, 1]);
+        let log = s.app.take_log();
+        assert!(log.iter().any(|entry| entry.starts_with("point_point")), "{log:?}");
+        assert!(s.partition_list.iter().all(|&p| s.partitions[p].balance_valid));
+        // The second balance reads the counts of each partition again, with no callback.
+        assert_eq!(s.constraint_balance().1, counts);
+        assert!(s.app.take_log().is_empty());
+    }
+
+    #[test]
+    fn an_abort_gives_the_counts_0() {
+        let mut s = system();
+        s.globals.options.set_key(10040, 1, || false);
+        s.app.abort_answer = true;
+        assert_eq!(s.constraint_balance().1, [0; 3]);
+        assert_eq!(s.app.take_log(), vec!["abort_dcm(77)".to_owned()]);
+    }
+}

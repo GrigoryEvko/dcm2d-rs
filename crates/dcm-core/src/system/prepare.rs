@@ -408,7 +408,7 @@ impl<F: Application> System<F> {
     /// The copy occurs if the kinds differ or `|w8 − w16| > E` (`comisd` with `jbe`, thus a NaN does not copy). A
     /// fixed node gets {1, 0.0}. No cached record deletes the working record. The PGM step that follows needs a
     /// PGM frustum pointer at geometry +48, which is null in the slice.
-    fn initialise_resolving_bias(&mut self, g: Id<GNode>) {
+    pub(super) fn initialise_resolving_bias(&mut self, g: Id<GNode>) {
         let e = self.globals.resolutions.relative;
         let node = &mut self.g_nodes[g];
         let Some((kind, weight)) = node.bias else {
@@ -575,7 +575,7 @@ impl<F: Application> System<F> {
     ///
     /// If an internal g node that is not a split child is in a list: `DCM2_g_node::erase` of an application node
     /// sends `erasing` to the partition (task G.7).
-    fn clean_up_nodes(&mut self, p: Id<Partition>) {
+    pub(super) fn clean_up_nodes(&mut self, p: Id<Partition>) {
         self.partitions[p].global_data.types_table = 0;
         self.erase_system_dimensions(p);
         for d in nodes_of(&self.d_nodes, &self.d_lists, self.partitions[p].dimensions) {
