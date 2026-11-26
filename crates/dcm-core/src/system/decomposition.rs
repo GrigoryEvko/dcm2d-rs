@@ -784,25 +784,25 @@ impl<F: Application> System<F> {
     /// measures with `DCM2_m_1d`. The port does not have `DCM2_m_1d`: it uses [`dm_measured_value`] of the two ends in
     /// the present view. For two points this is the length of the difference, and for a point and a line it is the
     /// absolute distance. The search reads only `L > |v|`. A renormalised d node of the type 43 between two points
-    /// measures as a DISTANCE ([`Self::measured_kind`]).
+    /// measures as a DISTANCE ([`Self::measured_kind`]). A DISTANCE between two lines goes to `DCM2_m_1d` with each
+    /// help point and each circle root ([`Self::two_lines`]).
     ///
     /// # Panics
     ///
     /// For a value with |v| in [L/2, 2L]: the last bits of `DCM2_m_1d` can change the test there (task N.3). For an
-    /// offset tree (+296 bit 2), the types other than DISTANCE, a help point, a circle root that is not 0, and the
-    /// ends that are not points or lines (task N.3).
+    /// offset tree (+296 bit 2), the types other than DISTANCE, a help point or a circle root that is not 0 for ends
+    /// that are not two lines, and the ends that are not points or lines (task N.3).
     fn d_hit_measured_value(&self, d: Id<DNode>) -> Option<f64> {
         let node = &self.d_nodes[d];
         let kind = self.measured_kind(d);
+        let [h1, h2] = node.bonds;
         assert!(
             node.flags & 4 == 0
                 && kind == ConstraintKind::DISTANCE
-                && node.data.help_points == [false, false]
-                && node.circle_roots[1] == 0,
+                && (self.two_lines(d) || (node.data.help_points == [false, false] && node.circle_roots[1] == 0)),
             "the measured value (0x409f90) of the d node type {} in DCM2_scalable_search::d_hit comes with task N.3",
             node.kind.0
         );
-        let [h1, h2] = node.bonds;
         let ends = [self.bonds[h1].g_node, self.bonds[h2].g_node].map(|g| self.view_value(g));
         let v = dm_measured_value(kind, &ends[0], &ends[1], self.globals.resolutions.angular)?;
         let linear = self.globals.resolutions.linear;
@@ -812,6 +812,16 @@ impl<F: Application> System<F> {
              (0x26c070) comes with task N.3"
         );
         Some(v)
+    }
+
+    /// The test of `DCM2_dm_distance` (0x395570, decompiled line 30) for the path of `DCM2_m_1d`: the two geometries
+    /// of `d` are lines (the type +24 is 1). Then the help points and the circle root +244 do not change the path.
+    /// O(1).
+    ///
+    /// Measured in `c8_polygon` (step 87): a DISTANCE between two lines with the circle root 1 gives the value 2.
+    fn two_lines(&self, d: Id<DNode>) -> bool {
+        let line = |h: Id<super::nodes::Bond>| self.geometry(self.bonds[h].g_node).kind == GeometryKind::LINE;
+        self.d_nodes[d].bonds.into_iter().all(line)
     }
 
     /// The value of a point or a line in the present view: slot 169, and for a line slot 51 and slot 52 with `(true,
@@ -1056,6 +1066,14 @@ mod tests {
         assert!(affine.affine_candidate());
         affine.valid = false;
         assert!(!affine.affine_candidate());
+    }
+
+    #[test]
+    fn only_the_angle_of_the_two_lines_is_between_two_lines() {
+        let (s, _) = angle_lines(&[2, 1, 3, 4]);
+        let ids = d_ids(&s, &[10, 11, 12, 14]);
+        let lines: Vec<bool> = ids.iter().map(|&d| s.two_lines(d)).collect();
+        assert_eq!(lines, [true, false, false, false]);
     }
 
     #[test]
