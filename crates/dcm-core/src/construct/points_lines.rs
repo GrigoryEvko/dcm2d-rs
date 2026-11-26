@@ -9,9 +9,13 @@
 //!
 //! The vector operators of the original (`D3U_vec2`, 0xb5f0a0 thru 0xb5f240) work on each component with one
 //! exact operation. The cross product `a × b` is `a.x·b.y − a.y·b.x`, and the dot product is `a.x·b.x + a.y·b.y`.
+//!
+//! The functions of one bond are in this module. The functions of two bonds are in [`two_bonds`].
 
 // The code keeps the operand order of the original, for example `theta + TAU`.
 #![allow(clippy::assign_op_pattern)]
+
+pub mod two_bonds;
 
 use core::f64::consts::TAU;
 
@@ -218,13 +222,7 @@ pub fn t_p_p(b: &BondData, t: &mut Transform2d) -> TStatus {
 ///
 /// The result is [`TStatus::Exact`].
 pub fn t_p_l(b: &BondData, t: &mut Transform2d) -> TStatus {
-    let mut v = b.value;
-    if b.alignment_specified() {
-        let magnitude = v.abs();
-        v = if b.alignment { -magnitude } else { magnitude };
-    } else if b.kept_root() != 1 {
-        v = -v;
-    }
+    let v = b.side_value();
     let d = b.gm_direction_f();
     let n = Vec2::new(d.y, -d.x);
     let c = (b.gm_value_f() - b.gm_value()).cross(d);

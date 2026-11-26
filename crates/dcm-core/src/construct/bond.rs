@@ -55,6 +55,8 @@ pub struct BondGlobals {
     pub epsilon: f64,
     /// Lg, the linear accuracy (g2 globals +88)
     pub accuracy: f64,
+    /// The byte "use best code" at manager globals +19. The localised modes 4 and 5 set it (notes section 20).
+    pub best_code: bool,
     /// The byte at g2 globals +138: the `apply` argument of `DCM2_dimension_data::set_root`
     pub root_writes: bool,
     /// The state of the reads and writes of the geometry
@@ -433,6 +435,92 @@ impl BondData {
             .is_some_and(|d| d.flags & flags::ALIGNMENT_SPECIFIED != 0)
     }
 
+    /// Return `true` if the alignment is locked: the test `*(char *)(d + 120) < 0` of the original, that is the
+    /// flag 0x80 of the dimension data.
+    ///
+    /// # Panics
+    ///
+    /// If the bond has no dimension data. The original reads a null pointer there.
+    #[must_use]
+    pub fn alignment_locked(&self) -> bool {
+        self.dimension
+            .expect("the bond has no dimension data (+16 is null)")
+            .flags
+            & flags::ALIGNMENT_LOCKED
+            != 0
+    }
+
+    /// The signed target of a distance to a side: the first step of `DCM2_t_p_l` (0xb21b20), `t_ll_pp`
+    /// (0xb22580), and `t_ll_pp_translate` (0xb1e370).
+    ///
+    /// With a specified alignment, `−|v|` when the alignment byte (+240) is set, and `|v|` when it is clear. Else
+    /// v for the kept root 1, and −v for the other roots.
+    #[must_use]
+    pub fn side_value(&self) -> f64 {
+        if self.alignment_specified() {
+            let magnitude = self.value.abs();
+            if self.alignment { -magnitude } else { magnitude }
+        } else if self.kept_root() != 1 {
+            -self.value
+        } else {
+            self.value
+        }
+    }
+
+    /// Return the bond with the two geometries exchanged: `DCM2_bond_data::swapped()` (0x2bd7f0).
+    ///
+    /// The partner becomes the geometry that moves, and the globals come from it. The two stored values and
+    /// the two half spaces exchange, and the order byte (+40) inverts. The bond keeps the type, the dimension
+    /// data, the value, the roots, and the bytes +88, +120 thru +122, +128, +130, +136, +240, and +241. The
+    /// count (+124) is 1, the byte +129 is 1, the third end is null, and +72 is 0.0.
+    #[must_use]
+    pub fn swapped(&self) -> Self {
+        let mut s = Self::base(self.fixed, self.moving, self.value, self.globals);
+        s.stored_value = if self.fixed.is_none() {
+            self.stored_value_f
+        } else {
+            Vec2::ZERO
+        };
+        s.stored_direction = if self.fixed.is_none() {
+            self.stored_direction_f
+        } else {
+            Vec2::ZERO
+        };
+        s.stored_value_f = if self.moving.is_none() {
+            self.stored_value
+        } else {
+            Vec2::ZERO
+        };
+        s.stored_direction_f = if self.moving.is_none() {
+            self.stored_direction
+        } else {
+            Vec2::ZERO
+        };
+        if self.fixed.is_none() {
+            s.moving_kind = self.fixed_kind;
+            s.moving_alias = self.fixed_alias;
+        }
+        s.kind = self.kind;
+        s.dimension = self.dimension;
+        s.order = !self.order;
+        s.half_spaces = [self.half_spaces[1], self.half_spaces[0]];
+        s.root_argument = self.root_argument;
+        s.local_root = self.local_root;
+        s.solved_value = self.solved_value;
+        s.directed = self.directed;
+        s.distance_part = self.distance_part;
+        s.angle_part = self.angle_part;
+        s.alignment = self.alignment;
+        s.offset_offset = self.offset_offset;
+        s.use_local_root = self.use_local_root;
+        s.value_valid = self.value_valid;
+        s.positive = self.positive;
+        s.minimum = self.minimum;
+        s.circle_root = self.circle_root;
+        s.kind_before_midpoint = self.kind_before_midpoint;
+        s
+    }
+
     /// Return `true` if the geometry that moves has a radius: the test `*(g + 28) & 0x404` of the original.
     ///
     /// # Panics
@@ -632,6 +720,7 @@ pub(crate) mod tests {
             angular: 1.0e-11,
             epsilon: 10.0 * f64::EPSILON,
             accuracy: 4.440_892_098_500_626_7e-13,
+            best_code: false,
             root_writes: true,
             view: ViewContext {
                 state: ApplyState(4),
