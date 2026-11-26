@@ -1187,3 +1187,46 @@ fn the_original_pre_solve_steps() {
         });
     }
 }
+
+/// Return the value (+48 of the dimension data) of each v record of a subdiagram of the port, as bits. O(m).
+fn port_dimension_values(system: &System<PortApp>, s: &Subdiagram) -> Vec<Option<u64>> {
+    s.v.iter()
+        .map(|r| Some(system.d_nodes[r.node].data.value.to_bits()))
+        .collect()
+}
+
+/// After the jiggle of the trial path and the pre-solve constructor, `jiggle_dimension_values` of the port gives the
+/// values of the original ([`JIGGLED_DIMENSION_VALUES`]) bit for bit. The pre-solve cases 1 to 5 give 0, as on the
+/// original, and change nothing.
+#[test]
+fn jiggle_dimension_values_agrees() {
+    for file in SCENARIOS {
+        let (values, cases) = port_probe(file, |system, s| {
+            assert!(port_steps_to_process(system, s));
+            assert!(system.jiggle_and_restart(s, 1.0, false));
+            let pre = system.pre_solve(s, PARAMETERS[4] != 0);
+            assert_eq!(pre.mode, 0, "{file}: the mode of the pre-solve");
+            system.jiggle_dimension_values(s);
+            let values = port_dimension_values(system, s);
+            let cases = [
+                system.pre_solve_case_1(s),
+                system.pre_solve_case_2(s),
+                system.pre_solve_case_3(s),
+                system.pre_solve_case_4(s),
+                system.pre_solve_case_5(s),
+            ];
+            assert_eq!(
+                port_dimension_values(system, s),
+                values,
+                "{file}: the cases change the values"
+            );
+            (values, cases)
+        });
+        assert_eq!(
+            values,
+            JIGGLED_DIMENSION_VALUES.map(Some),
+            "{file}: jiggle_dimension_values"
+        );
+        assert_eq!(cases, [false; 5], "{file}: the pre-solve cases");
+    }
+}
