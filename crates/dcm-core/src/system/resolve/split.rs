@@ -153,8 +153,7 @@ impl<F: Application> System<F> {
     ///
     /// No state in the port: `DCM2_dimension_data::replace_ref` (0x384a40) writes the geometry of the initial node
     /// into the help point object of the dimension data, which the port does not keep. The d node of the slice has no
-    /// p node (h +88) and no object at h +80. The type 13 has its own slot 37 (task B.4). The type 9 is in the code
-    /// below.
+    /// p node (h +88) and no object at h +80. The types 9 and 13 have their own slot 37: refer to the code below.
     ///
     /// Slot 37 of MIDPOINT (`DCM2_midpoint_d_node::clean_up`, 0x6e3640) writes null into the star (+312) and into the
     /// 16 bytes at +328, and then runs this function. The erase of the star d nodes (step 2 of `clean_up_nodes`) and of
@@ -164,6 +163,9 @@ impl<F: Application> System<F> {
         // (the internal equal radius constraints, which the port does not make), then calls the base function.
         if matches!(self.d_nodes[d].kind.0, 9 | 14) {
             self.d_nodes[d].star = None;
+        } else if self.d_nodes[d].kind == crate::model::kinds::ConstraintKind::EQUAL_DISTANCE {
+            // `DCM2_equal_dimension_d_node::clean_up` (0x465510): null into +336, +344, and +352.
+            self.d_nodes[d].equal = None;
         } else {
             self.stop_at_override(d, 37);
         }

@@ -1112,6 +1112,10 @@ impl<F: Application> System<F> {
         if self.g_nodes[g].variable.is_some() {
             return self.variable_compute(g);
         }
+        // Slot 185 of an equal size is `DCM2_equal_scalar::compute` (0x4826d0).
+        if self.g_nodes[g].equal_size.is_some() {
+            return self.equal_scalar_compute(g, args);
+        }
         // Slot 185 of a `DCM2_resolved_set` is its own compute (0x913370).
         if self.g_nodes[g].set.is_some() {
             return self.resolved_set_compute(g, args);
@@ -1408,9 +1412,13 @@ impl<F: Application> System<F> {
         for g in nodes_of(&self.g_nodes, &self.g_lists, resolved) {
             self.set_g_status(g, RESOLVED);
         }
-        // Slot 189 of EQUAL_DISTANCE (0x4658e0) is not the base `reset_for_compute` (task B.4).
+        // Slot 189 of EQUAL_DISTANCE (0x4658e0) is not the base `reset_for_compute`.
         for d in nodes_of(&self.d_nodes, &self.d_lists, self.partitions[p].dimensions) {
-            self.stop_at_override(d, 189);
+            if self.d_nodes[d].kind.0 == 13 {
+                self.equal_distance_reset_for_compute(d);
+            } else {
+                self.stop_at_override(d, 189);
+            }
         }
         self.reset_d_statuses(p);
         for list in [resolved, unresolved] {
