@@ -938,10 +938,15 @@ impl<F: Application> System<F> {
     /// The constructors write the g nodes of the two bonds into +256 and +264, and only `replace_ref` (0x403150)
     /// changes them. A trace of the original under `gdb` measures the g node of the first bond at +256 in
     /// `k2c_over_defined` and `o4_tangent_circles`.
+    ///
+    /// # Panics
+    ///
+    /// For a bond on a split child: refer to `assert_bonds_on_references`.
     pub fn verify_d_support(&mut self, d: Id<super::nodes::DNode>) -> bool {
         if self.d_nodes[d].status != D_OVER_DEFINED {
             return true;
         }
+        self.assert_bonds_on_references(d, "DCM2_d_node::verify_support_statuses", 0x41_2cd0);
         let [g1, g2] = self.d_nodes[d].bonds.map(|h| self.bonds[h].g_node);
         let (old1, old2) = (self.g_nodes[g1].status, self.g_nodes[g2].status);
         self.keep_worse_g_node_status(g1, G_OVER_DEFINED);

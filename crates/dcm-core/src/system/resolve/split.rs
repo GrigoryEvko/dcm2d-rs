@@ -170,6 +170,26 @@ impl<F: Application> System<F> {
         parent
     }
 
+    /// The guard of a reader of the references d +256 and +264 that uses the g nodes of the two bonds of `d`. O(1).
+    ///
+    /// The port does not keep the references. A bond on a split child has its reference on the parent
+    /// ([`Self::initial_g_node`]), because `split_radius` and the one-point split move the bond with no `replace_ref`
+    /// (0x403150).
+    ///
+    /// # Panics
+    ///
+    /// If a bond of `d` is not on its initial node: the reader `function` at `address` reads the parent there (task
+    /// B.5).
+    pub(crate) fn assert_bonds_on_references(&self, d: Id<DNode>, function: &str, address: u32) {
+        for h in self.d_nodes[d].bonds {
+            assert!(
+                self.initial_g_node(h) == self.bonds[h].g_node,
+                "{function} ({address:#x}) reads the reference d +256 or +264 of the d node {d:?}, which stays on the \
+                 parent of a split child: task B.5"
+            );
+        }
+    }
+
     /// The bond part of `DCM2_d_node::clean_up` (slot 37, 0x414c90): each bond, the first bond first, goes back to its
     /// initial g node with [`Self::move_bond_to_g_node`] if it is on a different node. O(1).
     ///

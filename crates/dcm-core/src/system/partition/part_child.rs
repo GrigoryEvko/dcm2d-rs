@@ -77,7 +77,8 @@ impl<F: Application> System<F> {
     /// # Panics
     ///
     /// If a moved d node has a type with no `replace_ref`: its reference (d +256 or +264) stays on `g`, which the port
-    /// does not keep (refer to `clean_up_d_node`).
+    /// does not keep (refer to `clean_up_d_node`). Also for a moved bond of a d node that is not in the origins of `g`
+    /// (refer to `assert_application_bonds`).
     pub(super) fn split_shared_node(&mut self, g: Id<GNode>, k: i32) -> Option<Id<GNode>> {
         if !self.shares_split_node(g, k) {
             return None;
@@ -87,6 +88,7 @@ impl<F: Application> System<F> {
             .into_iter()
             .filter(|&h| self.d_nodes[self.bonds[h].d_node].walk)
             .collect();
+        self.assert_application_bonds(g, &bonds);
         for &h in bonds.iter().rev() {
             self.move_bond_to_g_node(h, child);
         }
@@ -201,11 +203,38 @@ impl<F: Application> System<F> {
         }
     }
 
+    /// The guard of a move of the bonds `bonds` of `g` to a different node, before the `replace_ref` (0x403150) of the
+    /// application d nodes of `g`. O(b · v) in the bonds and the origins of `g`.
+    ///
+    /// Only an application d node in the origins of `g` gets `replace_ref`. The reference (d +256 or +264) of a
+    /// different d node stays on `g`, but the port uses the g node of the bond in its place.
+    ///
+    /// # Panics
+    ///
+    /// For a bond of a d node that is not in the origins of `g` (task K.3).
+    fn assert_application_bonds(&self, g: Id<GNode>, bonds: &[Id<crate::system::nodes::Bond>]) {
+        for &h in bonds {
+            let d = self.bonds[h].d_node;
+            assert!(
+                self.g_nodes[g].app_d_nodes.contains(&d),
+                "the bond of the d node {d:?} moves from the g node {g:?} with no DCM2_d_node::replace_ref (0x403150): \
+                 its reference d +256 or +264 stays on {g:?}, task K.3"
+            );
+        }
+    }
+
     /// `DCM2_g_node::move_refs(T)` (0x5f5be0) of the node `c`: each bond of `c`, from the head, moves to `t`. Then each
     /// application v node of `c`, from the first, leaves the origins of `c`, goes into the origins of `t`, and gets
     /// `replace_ref(c, t)` (slot 306, which the port keeps in the g node of the bond). The g origins are empty in the
     /// slice. O(b) in the bonds and the v nodes of `c`.
+    ///
+    /// # Panics
+    ///
+    /// For a bond of a d node that is not in the origins of `c` (refer to `assert_application_bonds`), and for an r
+    /// node.
     pub(crate) fn move_refs(&mut self, c: Id<GNode>, t: Id<GNode>) {
+        let bonds = nodes_of(&self.bonds, &self.bond_lists, self.g_nodes[c].bonds);
+        self.assert_application_bonds(c, &bonds);
         while let Some(h) = self.bond_lists[self.g_nodes[c].bonds].head() {
             self.move_bond_to_g_node(h, t);
         }
@@ -225,7 +254,47 @@ impl<F: Application> System<F> {
 
 #[cfg(test)]
 mod tests {
+    use dcm_types::AppPtr;
+
     use super::replaces_ref;
+    use crate::model::kinds::ConstraintKind;
+    use crate::system::System;
+    use crate::system::test_app::{Shape, TestApp};
+
+    /// A system with the circle 1 and the point 2, and an internal CONCENTRIC between them.
+    fn circle_and_point() -> (
+        System<TestApp>,
+        [crate::model::arena::Id<crate::system::nodes::GNode>; 2],
+    ) {
+        let mut s = System::new(TestApp::default(), 1.0e-8, 1000.0);
+        s.app.shapes.insert(1, Shape::Circle([0.0, 0.0], 1.0));
+        s.app.shapes.insert(2, Shape::Point([0.0, 0.0]));
+        let g = [1, 2].map(|x| s.add_g(AppPtr::from_addr(x)).expect("a geometry"));
+        let list = s.partitions[s.main].system_dimensions;
+        let d = s.make_unpruned_constraint(g[0], g[1], ConstraintKind::CONCENTRIC, list);
+        s.activate(d);
+        (s, g)
+    }
+
+    #[test]
+    #[should_panic(expected = "with no DCM2_d_node::replace_ref (0x403150)")]
+    fn the_bond_of_an_internal_d_node_does_not_move_to_a_different_node() {
+        let (mut s, g) = circle_and_point();
+        s.move_refs(g[0], g[1]);
+    }
+
+    #[test]
+    #[should_panic(expected = "reads the reference d +256 or +264")]
+    fn a_reader_of_the_references_stops_at_a_bond_on_a_split_child() {
+        let (mut s, g) = circle_and_point();
+        let d = s.d_lists[s.partitions[s.main].system_dimensions]
+            .head()
+            .expect("the CONCENTRIC");
+        s.assert_bonds_on_references(d, "a reader", 1);
+        let (main, unknown) = (s.main, s.partitions[s.main].unknown);
+        s.split_radius(main, g[0], unknown);
+        s.assert_bonds_on_references(d, "a reader", 1);
+    }
 
     #[test]
     fn the_types_of_replace_ref_agree_with_the_mask_of_partition_nodes() {
