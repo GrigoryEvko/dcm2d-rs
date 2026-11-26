@@ -17,7 +17,7 @@ use d3u::maths;
 
 use dcm_frustum::app::Application;
 
-use super::failure::SeekFixed;
+use super::failure::{FlaggedNodes, SeekFixed};
 use super::nodes::GNode;
 use super::prepare::maxsd;
 use super::{Globals, Partition, System};
@@ -552,22 +552,23 @@ impl<F: Application> System<F> {
     ///    [`Self::seek_fixed`] gives the flag of the data to each node that an active bond connects to the node. If
     ///    the count of the unmovable nodes (+32) is then 1, the original calls `DCM2_gm_rigid_body_freedoms` on the
     ///    geometry of the last unmovable node (+40) and does not use the result (0x648e63 thru 0x648e85).
-    /// 2. A `DCM2_perturbation_generator` with `size`. For each node with no flag of the data, no flag of the jiggle,
-    ///    and no type bit of 0xA703800: [`PerturbationGenerator::make_transform3`] with the factor of the active
-    ///    jiggler, a walk with a `DCM2_transform_unresolved_data`, and `inc_jiggle_factor`.
-    /// 3. The flags of the visited nodes go back to 0. The port keeps the flags in a local set.
+    /// 2. A `DCM2_perturbation_generator(mg, g2, size)` (0xb2a030). For each node from the head with no flag of the
+    ///    data, no jiggle flag, and no type bit of 0xA703800: [`PerturbationGenerator::make_transform3`] with the
+    ///    factor of the active jiggler (the member jiggler +3232, or the second jiggler with the byte +2812), the
+    ///    walk [`Self::transform_unresolved`] with the jiggle flag, and `inc_jiggle_factor`.
+    /// 3. The flags of the visited nodes go back to 0. The port keeps the flags in local sets.
     ///
     /// Thus a node of the unresolved list moves only if no fixed node connects to it. A trace of the original under
     /// `gdb` measures the first loop in `k2c_over_defined` (the list 5, 2, 1, 4: one walk from the fixed line 5 flags
     /// all four nodes with the count 3), in `o4_tangent_circles` (the list 1, 2, 4: one walk from the fixed line 1 with
     /// the count 2), and in `k2_over_defined_point` (the list 2, 3, 1, 4: one walk from the fixed point 2 with the count
-    /// 3). It measures no call of `make_transform3` (0xb2ab30).
+    /// 3). It measures no call of `make_transform3` (0xb2ab30) there. `c8_over_defined_rectangle` has a group with no
+    /// fixed node.
     ///
     /// # Panics
     ///
-    /// For a node of step 2: no scenario has a group with no fixed node in the unresolved list (task K.2,
-    /// `DCM2_transform_unresolved_data`, constructor 0x26f460 and `g_hit` 0x26b630). For the panics of
-    /// [`Self::seek_fixed`].
+    /// For the panics of [`Self::seek_fixed`], [`Self::transform_unresolved`], and
+    /// [`PerturbationGenerator::make_transform3`].
     pub fn jiggle_unresolved_list(&mut self, p: Id<Partition>, size: f64) {
         let unresolved = self.partitions[p].unresolved;
         let nodes = nodes_of(&self.g_nodes, &self.g_lists, unresolved);
@@ -580,12 +581,28 @@ impl<F: Application> System<F> {
                 self.seek_fixed(g, &mut seek);
             }
         }
+        let generator = PerturbationGenerator::with_size(&self.globals, size);
+        let mut jiggled = FlaggedNodes::new();
         for &g in &nodes {
-            assert!(
-                seek.marked.contains(&g) || self.geometry(g).type_bit & NOT_GEOMETRY != 0,
-                "the jiggle of a group with no fixed node in jiggle_unresolved_list (0x648b70, make_transform3 with \
-                 the size {size} and DCM2_transform_unresolved_data) comes with task K.2"
-            );
+            if seek.marked.contains(&g) || jiggled.contains(&g) || self.geometry(g).type_bit & NOT_GEOMETRY != 0 {
+                continue;
+            }
+            let mut jiggler = self.unresolved_jiggler(p);
+            let t = generator.make_transform3(jiggler.factor());
+            self.transform_unresolved(g, t, &mut jiggled);
+            jiggler.inc_jiggle_factor();
+            self.store_jiggler(p, jiggler);
+        }
+    }
+
+    /// The active jiggler of `jiggle_unresolved_list` (0x648b70) with no reset: the member jiggler (+3232), or with
+    /// the byte +2812 the second jiggler (+3248), which the function makes with the period 11 at its first use. O(1).
+    fn unresolved_jiggler(&mut self, p: Id<Partition>) -> Jiggler {
+        let partition = &mut self.partitions[p];
+        if partition.second_jiggler_active {
+            *partition.second_jiggler.get_or_insert(Jiggler::new(SECOND_PERIOD))
+        } else {
+            partition.jiggler
         }
     }
 
@@ -666,6 +683,9 @@ mod tests {
     use crate::model::view::ApplyState;
     use crate::system::test_app::{Shape, TestApp};
     use dcm_types::AppPtr;
+
+    /// The internal status 10 (`NOT_CHANGED`): `g_hit` of `DCM2_transform_unresolved_data` (0x26b630) accepts it.
+    const NOT_CHANGED_STATUS: i32 = 10;
 
     fn system(shapes: &[(usize, Shape)]) -> (System<TestApp>, Vec<Id<GNode>>) {
         let mut app = TestApp::default();
@@ -854,11 +874,98 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "a group with no fixed node in jiggle_unresolved_list (0x648b70")]
-    fn a_group_with_no_fixed_node_stops_the_jiggle_of_the_unresolved_list() {
-        let (mut s, _) = unresolved();
+    fn a_group_with_no_fixed_node_gets_the_transform_of_the_jiggler() {
+        let (mut s, ids) = unresolved();
         let main = s.main;
+        for &g in &ids {
+            s.set_g_status(g, NOT_CHANGED_STATUS);
+        }
+        s.partitions[main].jiggler.numerator = 4;
+        let factor = s.partitions[main].jiggler.factor();
         s.jiggle_unresolved_list(main, 1.0);
+        // Only the free point 3 moves: the walk from the fixed point 1 flags the points 1 and 2.
+        let generator = PerturbationGenerator::with_size(&s.globals, 1.0);
+        assert_eq!(s.geometry(ids[2]).slots.slots[2], generator.make_transform3(factor));
+        assert!(
+            ids[..2]
+                .iter()
+                .all(|&g| s.geometry(g).slots.slots[2] == Transform2d::IDENTITY)
+        );
+        assert_eq!(
+            s.partitions[main].jiggler.numerator, 5,
+            "one walk increments the jiggler"
+        );
+        // The second jiggler starts with the period 11 and gets no reset.
+        s.partitions[main].second_jiggler_active = true;
+        s.jiggle_unresolved_list(main, 1.0);
+        assert_eq!(s.partitions[main].second_jiggler.map(|j| j.numerator), Some(2));
+        assert_eq!(s.partitions[main].jiggler.numerator, 5);
+    }
+
+    /// The jiggle of the unresolved list in the step 62 of `c8_over_defined_rectangle`, measured with `gdb`: the
+    /// factor 0.4 at the call of `make_transform3` (0x648cec), and the transform at `transform_geometry` (0x591660)
+    /// for the nodes 2, 6, 5, 1, and 3 (the port gives the same nodes in the same sequence). The inputs are the
+    /// resolutions L, A, and E and the linear accuracy of the port at that call.
+    #[test]
+    fn the_jiggle_transform_of_c8_over_defined_rectangle() {
+        let generator = PerturbationGenerator {
+            linear: f64::from_bits(0x3e45_798e_e230_8c3a),
+            angular: f64::from_bits(0x3da5_fd7f_e179_6496),
+            epsilon: f64::from_bits(0x3ce4_0000_0000_0000),
+            linear_accuracy: f64::from_bits(0x3d29_a000_0000_0001),
+            translate: true,
+            rotate: true,
+            box_rule: false,
+            model_box_rule: false,
+            mode: 0,
+            scale_mode: 0,
+            size: 1.0,
+        };
+        let jiggler = Jiggler {
+            numerator: 4,
+            ..Jiggler::new(10)
+        };
+        assert_eq!(jiggler.factor().to_bits(), 0x3fd9_9999_9999_999a);
+        let t = generator.make_transform3(jiggler.factor());
+        assert_eq!(
+            [t.c, t.s, t.tx, t.ty].map(f64::to_bits),
+            [
+                0x3fef_ffff_fe72_8f65,
+                0x3f13_ef96_be0d_b8d2,
+                0x3f49_a49f_b20b_a7a6,
+                0x3f56_45d8_4072_8b3a
+            ]
+        );
+    }
+
+    #[test]
+    fn the_transform_walk_flags_its_group_and_moves_the_free_nodes() {
+        let (mut s, ids) = unresolved();
+        let t = PerturbationGenerator::with_size(&s.globals, 1.0).make_transform3(0.5);
+        // The status 16 of the fixture is more than 3 and is not 10: no node moves.
+        let mut flag = FlaggedNodes::new();
+        s.transform_unresolved(ids[1], t, &mut flag);
+        assert_eq!(s.geometry(ids[1]).slots.slots[2], Transform2d::IDENTITY);
+        for &g in &ids {
+            s.set_g_status(g, NOT_CHANGED_STATUS);
+        }
+        let mut flag = FlaggedNodes::new();
+        let visits = s.transform_unresolved(ids[1], t, &mut flag);
+        assert_eq!(
+            visits,
+            [ids[1], ids[0]],
+            "the walk goes through the distance to the fixed point 1"
+        );
+        assert_eq!(flag, ids[..2].iter().copied().collect::<FlaggedNodes>());
+        assert_eq!(s.geometry(ids[1]).slots.slots[2], t, "the free point 2 moves");
+        assert_eq!(
+            s.geometry(ids[0]).slots.slots[2],
+            Transform2d::IDENTITY,
+            "the fixed point 1 does not move"
+        );
+        // A second walk from a flagged node does nothing.
+        assert!(s.transform_unresolved(ids[0], t, &mut flag).len() == 1);
+        assert_eq!(s.geometry(ids[1]).slots.slots[2], t);
     }
 
     #[test]
