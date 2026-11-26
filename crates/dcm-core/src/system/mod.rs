@@ -557,11 +557,12 @@ impl<F> System<F> {
     }
 
     /// Return the result of `system(false)` (g node slot 55): `true` for a split child, because
-    /// `DCM2_radius_g_node::system` (0x35c7b0) gives 1. `DCM2_g_node::system` (0x5e4610) gives slot 6 of the
-    /// geometry ([`Self::geometry_internal`]), because the split parent data (+112) of the slice gives no split child.
+    /// `DCM2_radius_g_node::system` (0x35c7b0) gives 1, and `DCM2_g_node::system` (0x5e4610) gives 1 for a node with a
+    /// split child data (+112) (the children of `split_off`). Else slot 6 of the geometry
+    /// ([`Self::geometry_internal`]).
     #[must_use]
     pub fn system_node(&self, g: Id<GNode>) -> bool {
-        self.g_nodes[g].original.is_some() || self.geometry_internal(g)
+        self.g_nodes[g].original.is_some() || self.split_nodes.parent.contains_key(&g) || self.geometry_internal(g)
     }
 
     /// Put a new geometry into the arena, and make a g node that holds it: the full g node constructor (0x5e4ee0)

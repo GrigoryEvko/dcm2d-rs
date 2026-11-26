@@ -140,6 +140,9 @@ struct Search {
     affine_records: [Option<Id<DNode>>; 3],
     /// The qwords +112 and +120 of the affine search: the first two angle d nodes
     affine_angles: [Option<Id<DNode>>; 2],
+    /// The nodes of the g hitter (+80) of `DCM2_scale_or_affine` (0x95a4d0, the flag g hitter of its flagged nodes):
+    /// a hit of one of them makes the search not valid. `DCM2_scalable` gives the null g hitter, thus no node.
+    invalid: BTreeSet<Id<GNode>>,
 }
 
 impl Search {
@@ -155,6 +158,7 @@ impl Search {
             last_d: None,
             affine_records: [None; 3],
             affine_angles: [None; 2],
+            invalid: BTreeSet::new(),
         }
     }
 
@@ -376,21 +380,26 @@ impl<F: Application> System<F> {
         false
     }
 
-    /// The searches of `DCM2_scale_or_affine(a1, a2, a3, a4, null, null)` (0x95a4d0), which `verify` of a split
-    /// marker calls (`system/split_off.rs`). The result is `true` if a search finds a scalable or affine subdiagram.
-    /// O(n²) in the nodes and the bonds.
+    /// The searches of `DCM2_scale_or_affine(a1, a2, a3, a4, a5, a6)` (0x95a4d0), which `verify` of a split marker
+    /// calls (`system/split_off.rs`). `sets` holds a5 and a6, or nothing. The result is `true` if a search finds a
+    /// scalable or affine subdiagram. O(n²) in the nodes and the bonds.
     ///
     /// 1. A scalable search (with the byte +40 clear) walks from each start node that no scalable search of this call
-    ///    found. `progress` decides.
-    /// 2. The flags go. Then an affine search walks from each start node that no affine search of this call found.
-    ///    The counts of [`Search::affine_candidate`] decide.
+    ///    found. A node of a5 makes a search not valid (the flag g hitter). `progress` decides.
+    /// 2. The flags go. With a5, each node of the four walks that is not a system node (slot 5 `a_g_node`, slot 55
+    ///    `system(false)`) goes into a5.
+    /// 3. The same with an affine search and a6. The counts of [`Search::affine_candidate`] decide.
     ///
     /// # Panics
     ///
     /// In the localised modes 4 and 5 (option 1038300, task K.5), for a success (`possible`, task N.3), and where the
     /// hits panic.
-    pub(crate) fn scale_or_affine_searches(&self, starts: &[Id<GNode>]) -> bool {
-        for kind in [SearchKind::Scalable, SearchKind::Affine] {
+    pub(crate) fn scale_or_affine_searches(
+        &self,
+        starts: &[Id<GNode>],
+        mut sets: Option<[&mut Vec<Id<GNode>>; 2]>,
+    ) -> bool {
+        for (k, kind) in [SearchKind::Scalable, SearchKind::Affine].into_iter().enumerate() {
             if kind == SearchKind::Affine {
                 assert!(
                     !starts
@@ -399,12 +408,17 @@ impl<F: Application> System<F> {
                     "DCM2_scale_or_affine (0x95a4d0) in a localised mode comes with task K.5"
                 );
             }
+            let invalid: BTreeSet<Id<GNode>> = sets
+                .as_ref()
+                .map(|s| s[k].iter().copied().collect())
+                .unwrap_or_default();
             let mut marked = BTreeSet::new();
             for &g in starts {
                 if marked.contains(&g) {
                     continue;
                 }
                 let mut search = Search::new(kind, false);
+                search.invalid.clone_from(&invalid);
                 self.search_walk(g, &mut search, &mut marked);
                 let found = match kind {
                     SearchKind::Scalable => search.progress(),
@@ -412,6 +426,13 @@ impl<F: Application> System<F> {
                 };
                 if found {
                     not_in_slice("a success of DCM2_scale_or_affine", 0x95_a4d0, "N.3");
+                }
+            }
+            if let Some(sets) = sets.as_mut() {
+                for g in marked {
+                    if !self.system_node(g) && !sets[k].contains(&g) {
+                        sets[k].push(g);
+                    }
                 }
             }
         }
@@ -483,6 +504,10 @@ impl<F: Application> System<F> {
     ///
     /// For a valid node of a valid search with the byte +40 (the localised modes, task K.5).
     fn search_g_hit(&self, g: Id<GNode>, search: &mut Search) {
+        // `hit_invalid_piece_of_graph` (slot 2) of the g hitter.
+        if search.invalid.contains(&g) {
+            search.valid = false;
+        }
         let valid = match search.kind {
             SearchKind::Scalable => self.valid_scalable_subdiagram(g),
             SearchKind::Affine => self.valid_affine_subdiagram(g),

@@ -321,26 +321,18 @@ impl<F: Application> System<F> {
     /// `DCM2_g_node::splittable_geometry(translation)` (0x9b2ed0). O(1).
     ///
     /// The types 0, 2, and 12 give `true`. The types 1, 3, and 10 (`LABEL_8`) give `false` with `translation`, and
-    /// `true` without it: the port has no offset tree (slot 26) and no unresolved offsets. The types 4, 18, 20, and
-    /// 21 give the same result after a test of `a_regenerated_parametric`. Each other type gives `false`.
+    /// `true` without it: the port has no offset tree (slot 26), thus `unresolved_offsets` of a dragged node gives
+    /// `false`. Each other type that is not 4 to 6 or 18 to 21 gives `false`.
     ///
     /// # Panics
     ///
-    /// For the types 5 and 6, for a dragged node of the types 1, 3, and 10, and for a regenerated parametric (task
-    /// B.5).
+    /// For the types 4 to 6 and 18 to 21 (`a_regenerated_parametric` and the spline tests, task B.5).
     #[must_use]
     pub fn split_splittable_geometry(&self, g: Id<GNode>, translation: bool) -> bool {
         match self.geometry(g).kind.0 {
             0 | 2 | 12 => true,
-            1 | 3 | 10 | 4 | 18 | 20 | 21 => {
-                if translation {
-                    return false;
-                }
-                if self.drag_status(g) != 0 {
-                    not_ported("being_dragged_directly in splittable_geometry", 0x9b_2ed0);
-                }
-                true
-            }
+            1 | 3 | 10 => !translation,
+            4 | 18 | 20 | 21 => not_ported("splittable_geometry of the types 4, 18, 20, and 21", 0x9b_2ed0),
             5 | 6 => not_ported("splittable_geometry of the types 5 and 6", 0x9b_2ed0),
             _ => false,
         }
@@ -449,10 +441,83 @@ impl<F: Application> System<F> {
             return false;
         }
         let point = |g: Id<GNode>| self.geometry(g).kind == GeometryKind::POINT;
-        if translation && point(a) && point(b) {
-            not_ported("the fixed sets of two points in two_point_splittable", 0x9b_f4f0);
+        if translation && point(a) && point(b) && !self.split_fixed_sets_permit(s, c, a, b) {
+            return false;
         }
         self.split_virtual_bond_type(s, translation, c, other, a, b) != NOT_SPLITTABLE_BOND
+    }
+
+    /// `DCM2_g_node::original()` (slot 62): the original of the parent of a split child
+    /// (`DCM2_split_child_data::original`, 0x9aee10), else the node. O(d) in the depth of the children.
+    #[must_use]
+    pub fn split_original(&self, g: Id<GNode>) -> Id<GNode> {
+        self.split_nodes
+            .parent
+            .get(&g)
+            .map_or(g, |&parent| self.split_original(parent))
+    }
+
+    /// `fixed_node_in_set(g, from)` (0x9b7250): the first node with the fixed state 0 (+140) at the other end of an
+    /// active splitting equivalence of `g`, other than the bond `from`, else the same search from that node with
+    /// the other bond as `from`. The walk reads the active bonds from the head. O(n + b) in the class of `g`.
+    #[must_use]
+    pub fn fixed_node_in_set(&self, g: Id<GNode>, from: Option<Id<Bond>>) -> Option<Id<GNode>> {
+        for h in self.split_active_bonds(g) {
+            if Some(h) == from || !self.splitting_equivalence(self.bonds[h].d_node) {
+                continue;
+            }
+            let pair = self.bonds[h]
+                .pair
+                .expect("a bond of a d node has the other bond of the d node (+64)");
+            let partner = self.bonds[pair].g_node;
+            if self.g_nodes[partner].fixed == FixedState::FIXED {
+                return Some(partner);
+            }
+            if let Some(found) = self.fixed_node_in_set(partner, Some(pair)) {
+                return Some(found);
+            }
+        }
+        None
+    }
+
+    /// `DCM2_g_node::parallel(b)` (0x48d0b0) of `a`: the parallel class (+148) of `a` is not 0 and is the class of
+    /// `b`. O(1).
+    #[must_use]
+    pub fn g_parallel(&self, a: Id<GNode>, b: Id<GNode>) -> bool {
+        let c = self.g_nodes[a].classes[0];
+        c != 0 && self.g_nodes[b].classes[0] == c
+    }
+
+    /// The test of `two_point_splittable` (0x9bf4f0, decompiled lines 115 to 168) for two points with
+    /// `translation`: `false` if the two points have fixed sets (`fixed_set`, slot 62 first) at a distance that is
+    /// not less than the linear resolution, and a line at the end +72 of an edge of `c` has a fixed node of an angle
+    /// (`angle_to_fixed`) that is not parallel and not perpendicular to it. O(e + n).
+    fn split_fixed_sets_permit(&self, s: &Split, c: ComponentId, a: Id<GNode>, b: Id<GNode>) -> bool {
+        let (Some(fa), Some(fb)) = (
+            self.fixed_set_node(self.split_original(a), None),
+            self.fixed_set_node(self.split_original(b), None),
+        ) else {
+            return true;
+        };
+        let view = self.bond_globals().view;
+        let (va, vb) = (self.bond_geometry(fa).value(&view), self.bond_geometry(fb).value(&view));
+        let length = (va - vb).length();
+        if !crate::branch::jbe(self.globals.resolutions.linear, length) {
+            return true;
+        }
+        for &e in s.components[c].edges.iter().rev() {
+            let g = s.vertices[s.edges[e].from].g;
+            if self.geometry(g).kind != GeometryKind::LINE {
+                continue;
+            }
+            if let Some(f) = self.angle_to_fixed(g)
+                && !self.g_parallel(f, g)
+                && !self.perpendicular(f, g)
+            {
+                return false;
+            }
+        }
+        true
     }
 }
 
@@ -512,22 +577,20 @@ impl<F: Application> System<F> {
     /// 2. `DCM2_split_child_data(child, g, false)` (0x9ae470): the child goes to the index 0 of the children of `g`.
     ///    For a parent that is not in a set: slot 194 (`initialise`), then the identity class and the four
     ///    equivalence classes (+144 to +163), the bit 2 of +492, and the depth (+272) of the parent. With the manager
-    ///    globals byte +19 the heap key (+264), else the s index data (+256). The type classes and the direction
-    ///    alignment nodes have no state in the port.
+    ///    globals byte +19 the heap key (+264), else the s index data (+256). A parent with a drag status that is not
+    ///    0 gives the child drag data with its drag status (4 becomes 3) and its drag type. The type classes and the
+    ///    direction alignment nodes have no state in the port.
     ///
     /// # Panics
     ///
-    /// For a type that is not 0 or 1 (circles, rigid copies, sets, splines, and conics), for a parent in a set, and
-    /// for a dragged parent (`ensure_drag_data`): task B.5.
+    /// For a type that is not 0 or 1 (circles, rigid copies, sets, splines, and conics), and for a parent in a set:
+    /// task B.5.
     fn make_split_child(&mut self, p: Id<Partition>, g: Id<GNode>, g_new: Id<NodeList<GNode>>) -> Id<GNode> {
         if !matches!(self.geometry(g).kind.0, 0 | 1) {
             not_ported("make_split_child of a type that is not a point or a line", 0x9c_06d0);
         }
         if self.g_nodes[g].set.is_some() {
             not_ported("DCM2_split_child_data of a parent in a set", 0x9a_e470);
-        }
-        if self.drag_status(g) != 0 {
-            not_ported("the drag data of DCM2_split_child_data", 0x9a_e470);
         }
         let id = self.g_nodes[g].geometry;
         let copy = Geometry::copy_of(&self.geometries[id], id);
@@ -557,6 +620,13 @@ impl<F: Application> System<F> {
         } else {
             node.s_index = s_index;
             node.s_index_case = case;
+        }
+        // `being_dragged_directly(false)` of the parent: `ensure_drag_data`, the drag status of the parent (4 becomes
+        // 3), and the drag type (+0 of the drag data).
+        if let Some(drag) = self.g_nodes[g].drag.filter(|d| d.status != 0) {
+            let data = self.g_nodes[child].drag.get_or_insert(super::drag_plan::DragData::NEW);
+            data.status = if drag.status == 4 { 3 } else { drag.status };
+            data.kind = drag.kind;
         }
         child
     }
@@ -601,7 +671,7 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For a renormalised d node, and for the types 15 and 24 (the dependent of a spline): task B.5.
+    /// For the types 15 and 24 (the dependent of a spline): task B.5.
     fn replace_edge(&mut self, s: &Split, e: EdgeId, a: Option<VertexId>, b: Option<VertexId>) {
         let Some(h) = s.edges[e].bond else {
             return;
@@ -614,10 +684,9 @@ impl<F: Application> System<F> {
             if end != a && end != b {
                 continue;
             }
+            // A renormalised d node that is not an angle gets `split_marker` (0x40e530) and slot 377 of its marker
+            // (`split_d_node() const`). The original ignores the result, thus the two calls have no effect.
             let d = self.bonds[bond].d_node;
-            if self.split_nodes.renormalised.contains_key(&d) {
-                not_ported("replace_edge of a renormalised d node (split_marker)", 0x9c_00c0);
-            }
             if matches!(self.d_nodes[d].kind.0, 15 | 24) {
                 not_ported("replace_edge of the types 15 and 24", 0x9c_00c0);
             }
@@ -716,11 +785,13 @@ impl<F: Application> System<F> {
         let g_new = s.g_new.expect("the split object has its list g_new (+88)");
         let split = |this: &mut Self, g: Id<GNode>, flags: &mut SplitFlags| {
             this.split_all_equivalent(p, g, g_new, flags);
-            if this.g_nodes[g].fixed != FixedState::FIXED {
-                not_ported("fixed_node_in_set in split_off_two_point", 0x9b_7250);
-            }
-            let child = this.split_child(g).expect("the split node has its child");
-            (g, child)
+            let parent = if this.g_nodes[g].fixed == FixedState::FIXED {
+                g
+            } else {
+                this.fixed_node_in_set(g, None).unwrap_or(g)
+            };
+            let child = this.split_child(parent).expect("the split node has its child");
+            (parent, child)
         };
         let ((parent_a, child_a), va) = if split_a {
             (split(self, a, flags), Some(va))
@@ -936,15 +1007,8 @@ impl<F: Application> System<F> {
     /// `DCM2_scale_or_affine(c1, p1, c2, p2, sets)` (0x95a4d0): a scalable search from each of the four nodes that no
     /// search found, then an affine search from each of the four nodes. Refer to
     /// [`Self::scale_or_affine_searches`]. O(n²).
-    ///
-    /// # Panics
-    ///
-    /// For the two sets of the second object (the pushes of the decompiled lines 265 to 286, task B.5).
     fn scale_or_affine(&self, starts: [Id<GNode>; 4], sets: VerifySets<'_>) -> bool {
-        if sets.is_some() {
-            not_ported("DCM2_scale_or_affine with the sets of the second object", 0x95_a4d0);
-        }
-        self.scale_or_affine_searches(&starts)
+        self.scale_or_affine_searches(&starts, sets.map(|(a5, a6)| [a5, a6]))
     }
 
     /// `DCM2_two_point_marker::unsplit_and_erase()` (slot 371, 0x9b0cc0): `DCM2_renormalise_d_node::unsplit`
@@ -1160,7 +1224,11 @@ mod tests {
     #[test]
     fn the_searches_from_the_fixed_corners_find_no_subdiagram() {
         let (s, p) = square();
-        assert!(!s.scale_or_affine_searches(&[p[0], p[3]]));
+        assert!(!s.scale_or_affine_searches(&[p[0], p[3]], None));
+        // With the sets, the nodes of the failed walks that are not system nodes go into each set.
+        let (mut a5, mut a6) = (Vec::new(), Vec::new());
+        assert!(!s.scale_or_affine_searches(&[p[0], p[3]], Some([&mut a5, &mut a6])));
+        assert_eq!((a5.len(), a6.len()), (4, 4));
     }
 
     #[test]
