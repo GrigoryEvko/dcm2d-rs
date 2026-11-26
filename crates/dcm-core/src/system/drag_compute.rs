@@ -10,7 +10,7 @@
 use dcm_frustum::app::Application;
 use dcm_types::enums::DraggingResult;
 
-use super::drag_plan::{DRAG_GENERAL, DRAG_RESET, DRAG_TRANSFORMED};
+use super::drag_plan::{DRAG_RESET, DRAG_TRANSFORMED};
 use super::jiggle::PerturbationGenerator;
 use super::nodes::{DNode, GNode};
 use super::{Partition, System};
@@ -97,7 +97,7 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For a drag type that is not 0 (task K.5).
+    /// For a drag type that does not take the path of the type 0 (`System::general_drag`, task K.5).
     pub fn jiggle_dragged_geometries(&mut self, p: Id<Partition>, a1: bool, a2: bool) -> bool {
         let arrays = &self.partitions[p].drag_arrays;
         if arrays.nodes.is_empty() {
@@ -110,7 +110,7 @@ impl<F: Application> System<F> {
                 continue;
             };
             assert!(
-                kind == DRAG_GENERAL,
+                self.general_drag(g, kind),
                 "jiggle_dragged_geometries (0x436eb0) of the drag type {kind} comes with task K.5"
             );
             if a1 {
@@ -214,7 +214,8 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For a drag type that is not 0, a set, and a point with a PATTERNED constraint (task K.5). For a node that a
+    /// For a drag type that does not take the path of the type 0 (`System::general_drag`), a set, and a point with a
+    /// PATTERNED constraint (task K.5). For a node that a
     /// chain computes (task K.6c).
     pub fn set_drag_transform(&mut self, g: Id<GNode>, kind: i32, t: &Transform2d, value: Option<f64>, a4: bool) {
         let _ = value;
@@ -222,7 +223,7 @@ impl<F: Application> System<F> {
             return;
         }
         assert!(
-            kind == DRAG_GENERAL && self.geometry(g).type_bit & SET_TYPE_BITS == 0,
+            self.general_drag(g, kind) && self.geometry(g).type_bit & SET_TYPE_BITS == 0,
             "set_drag_transform (0x430690) of the drag type {kind} or of a set comes with task K.5"
         );
         if self.drag_partner(g).is_some() {
