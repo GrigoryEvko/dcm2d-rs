@@ -495,6 +495,9 @@ impl<F: Application> System<F> {
                 for e in equations {
                     self.fill_equation(e, group, stack);
                 }
+            } else if let Some(e) = self.geometry_term_equation(x) {
+                // The cf list (+344) of a geometry holds its g node terms.
+                self.fill_equation(e, group, stack);
             }
             for i in 0..self.g_nodes[x].app_r_nodes.len() {
                 let r = self.g_nodes[x].app_r_nodes[i];

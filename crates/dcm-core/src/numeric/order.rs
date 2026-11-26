@@ -155,10 +155,16 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For a member of the types 2, 3, and 12: the value comes with task N.3.
+    /// For a member of the types 2, 3, and 12 with a bond: the value comes with task N.3. A circle with no bond gives
+    /// no value and keeps the index (the local subdiagram of `e2_equation_g_node`).
     fn re_order_circles(&self, s: &Subdiagram) {
         for r in &s.g {
             let kind = self.geometry(r.node).kind.0;
+            let no_bond =
+                crate::model::list::nodes_of(&self.bonds, &self.bond_lists, self.g_nodes[r.node].bonds).is_empty();
+            if kind != 3 && no_bond {
+                continue;
+            }
             assert!(
                 !CIRCLE_LOOP_TYPES.contains(&kind),
                 "the circle loop of re_order_nodes (0xaa94b0) with a member of the type {kind} comes with task N.3"

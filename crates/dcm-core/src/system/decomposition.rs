@@ -146,6 +146,9 @@ struct Search {
     affine_angles: [Option<Id<DNode>>; 2],
     /// The qword +104 of the scalable search: the last r node with rows that the search counted
     last_r: Option<Id<RNode>>,
+    /// The nodes of the g hitter (+80) of `DCM2_scale_or_affine` (0x95a4d0, the flag g hitter of its flagged nodes):
+    /// a hit of one of them makes the search not valid. `DCM2_scalable` gives the null g hitter, thus no node.
+    invalid: BTreeSet<Id<GNode>>,
 }
 
 impl Search {
@@ -162,6 +165,7 @@ impl Search {
             affine_records: [None; 3],
             affine_angles: [None; 2],
             last_r: None,
+            invalid: BTreeSet::new(),
         }
     }
 
@@ -383,6 +387,65 @@ impl<F: Application> System<F> {
         false
     }
 
+    /// The searches of `DCM2_scale_or_affine(a1, a2, a3, a4, a5, a6)` (0x95a4d0), which `verify` of a split marker
+    /// calls (`system/split_off.rs`). `sets` holds a5 and a6, or nothing. The result is `true` if a search finds a
+    /// scalable or affine subdiagram. O(n²) in the nodes and the bonds.
+    ///
+    /// 1. A scalable search (with the byte +40 clear) walks from each start node that no scalable search of this call
+    ///    found. A node of a5 makes a search not valid (the flag g hitter). `progress` decides.
+    /// 2. The flags go. With a5, each node of the four walks that is not a system node (slot 5 `a_g_node`, slot 55
+    ///    `system(false)`) goes into a5.
+    /// 3. The same with an affine search and a6. The counts of [`Search::affine_candidate`] decide.
+    ///
+    /// # Panics
+    ///
+    /// In the localised modes 4 and 5 (option 1038300, task K.5), for a success (`possible`, task N.3), and where the
+    /// hits panic.
+    pub(crate) fn scale_or_affine_searches(
+        &self,
+        starts: &[Id<GNode>],
+        mut sets: Option<[&mut Vec<Id<GNode>>; 2]>,
+    ) -> bool {
+        for (k, kind) in [SearchKind::Scalable, SearchKind::Affine].into_iter().enumerate() {
+            if kind == SearchKind::Affine {
+                assert!(
+                    !starts
+                        .iter()
+                        .any(|&g| matches!(self.partitions[self.partition_of(g)].mode, 4 | 5)),
+                    "DCM2_scale_or_affine (0x95a4d0) in a localised mode comes with task K.5"
+                );
+            }
+            let invalid: BTreeSet<Id<GNode>> = sets
+                .as_ref()
+                .map(|s| s[k].iter().copied().collect())
+                .unwrap_or_default();
+            let mut marked = BTreeSet::new();
+            for &g in starts {
+                if marked.contains(&g) {
+                    continue;
+                }
+                let mut search = Search::new(kind, false);
+                search.invalid.clone_from(&invalid);
+                self.search_walk(g, &mut search, &mut marked);
+                let found = match kind {
+                    SearchKind::Scalable => search.progress(),
+                    SearchKind::Affine => search.affine_candidate(),
+                };
+                if found {
+                    not_in_slice("a success of DCM2_scale_or_affine", 0x95_a4d0, "N.3");
+                }
+            }
+            if let Some(sets) = sets.as_mut() {
+                for g in marked {
+                    if !self.system_node(g) && !sets[k].contains(&g) {
+                        sets[k].push(g);
+                    }
+                }
+            }
+        }
+        false
+    }
+
     /// The walk of `large_all_connected(start, search, stack, false, null)` (0x60cde0) with a search of
     /// `DCM2_scalable`. The g nodes of the walk go into `marked`. O((n + b) log n) in the nodes and the bonds.
     ///
@@ -449,6 +512,10 @@ impl<F: Application> System<F> {
     ///
     /// For a valid node of a valid search with the byte +40 (the localised modes, task K.5).
     fn search_g_hit(&self, g: Id<GNode>, search: &mut Search) {
+        // `hit_invalid_piece_of_graph` (slot 2) of the g hitter.
+        if search.invalid.contains(&g) {
+            search.valid = false;
+        }
         let valid = match search.kind {
             SearchKind::Scalable => self.valid_scalable_subdiagram(g),
             SearchKind::Affine => self.valid_affine_subdiagram(g),
@@ -1167,12 +1234,13 @@ mod tests {
         let (mut s, _) = angle_lines(&[1, 4]);
         let main = s.main;
         assert!(!s.split_reducible(main, true));
-        // The movable point 3 starts the split. The separation pair of the angle lines comes with task B.5.
+        // The movable point 3 starts the split. The pair of the angle lines has a bond component (the split-off type
+        // 0), thus `direct_type` of `virtual_bond_type` stops the port (task B.5).
         let (mut s, _) = angle_lines(&[1, 3, 4]);
         let text = panic_text(|| {
             s.split_reducible(main, true);
         });
-        assert!(text.contains("of DCM2_split comes with task B.5"), "{text}");
+        assert!(text.contains("direct_type in virtual_bond_type (0x9b9ca0)"), "{text}");
     }
 
     #[test]

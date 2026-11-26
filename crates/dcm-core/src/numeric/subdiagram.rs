@@ -275,6 +275,19 @@ pub struct Subdiagram {
     /// The row dependence (+200): `resolvable` (0xaca400) writes it after the outer solve, and `store_part_od_set`
     /// (0xaca180) marks its dependent rows. The constructor gives A = 0.0, which the port does not read.
     pub dependence: super::RowDependence,
+    /// The v records of the e nodes. The original keeps them in the v array (+72) with the d and r records. The port
+    /// keeps them here, and only a local subdiagram (`DCM2_local_subdiagram`, `crate::system::local_subdiagram`)
+    /// has them.
+    pub equations: Vec<Id<crate::system::e_node::ENode>>,
+    /// The row number of the `DCM2_nl_equation_row` of each e record of [`Self::equations`]
+    pub nl_rows: Vec<i32>,
+    /// The derivative entries of the rows of [`Self::nl_rows`] for the next `matrix_rank`: (row, column, factor, d).
+    /// The finite difference changes the geometry, thus the port does it before the `matrix_rank` that reads it.
+    pub nl_derivatives: Option<Vec<(usize, usize, f64, f64)>>,
+    /// `true` for a `DCM2_local_subdiagram`: its slot 104 is `local_subdiagram()` (0x683300), which gives 1 (measured
+    /// with `gdb`), and not `contains_pp_symmetry` (0xaa34b0). Thus `fix_translational_freedom` (0xac6b40) returns at
+    /// once.
+    pub local: bool,
 }
 
 impl Subdiagram {
@@ -325,6 +338,10 @@ impl Subdiagram {
             flag_450: false,
             well_defined_state: 2,
             dependence: super::RowDependence::empty(0.0),
+            equations: Vec::new(),
+            nl_rows: Vec::new(),
+            nl_derivatives: None,
+            local: false,
         }
     }
 
