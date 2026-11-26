@@ -41,6 +41,9 @@ const D_FLAG_2: u32 = 2;
 const D_IDENTITY: u32 = 1;
 /// The bit of +296 of a d node for a rigid bond.
 const D_RIGID: u32 = 0x100;
+/// The bit of a root that `DCM2_roots::calculate` (0x948440) with the allowed roots 2 and
+/// `DCM2_g_node::update_ambiguous_roots` (0x5f62b0) test.
+const AMBIGUOUS_ROOT: i32 = 0x200;
 
 /// Panic for a path of the original that the slice does not reach.
 fn not_in_slice(function: &str, address: u32, task: &str) -> ! {
@@ -1057,8 +1060,10 @@ impl<F: Application> System<F> {
             not_in_slice("DCM2_g_node::dangling_resolve", 0x90_f230, "K.5");
         }
         match self.g_nodes[g].resolvable_type {
-            1 => not_in_slice("split_angular and split_position", 0x90_f230, "G.7"),
-            2 => not_in_slice("DCM2_g_node::split_radius", 0x90_f230, "G.7"),
+            1 => not_in_slice("split_angular (0x902220) and split_position", 0x90_29b0, "G.7"),
+            // The radius node of `split_radius` has its own `DCM2_copy_geometry` (0x5e4750 with a4 = 1, measured at
+            // 0x35f578 and 0x5e4f89). The copy reads the value of the parent geometry and applies its own slots.
+            2 => not_in_slice("DCM2_g_node::split_radius and its DCM2_copy_geometry", 0x90_2ac0, "G.7"),
             3 => not_in_slice("DCM2_g_node::split_ellipse", 0x90_f230, "B.3"),
             5..=15 | 22 | 23 | 25 | 26 | 30 | 31 => {
                 not_in_slice("the special resolves of DCM2_g_node::resolve", 0x90_f230, "B.4")
@@ -1072,7 +1077,7 @@ impl<F: Application> System<F> {
     fn plain_resolve(&mut self, p: Id<Partition>, g: Id<GNode>, unknown: Id<NodeList<GNode>>) -> bool {
         let saved = self.globals.apply_state;
         self.globals.apply_state = ApplyState(0);
-        let ok = self.calculate_roots(g);
+        let ok = self.calculate_roots(g, 0);
         self.globals.apply_state = saved;
         if !ok {
             return false;
@@ -1182,8 +1187,8 @@ impl<F: Application> System<F> {
         move_to_list(&mut self.g_nodes, &mut self.g_lists, node, Some(unknown), None);
     }
 
-    /// `DCM2_roots::calculate(+128, &keep, view mode 0, allowed roots 0)` (0x948440) with `support_h_nodes` (slot
-    /// 38, 0x9081f0) and `find_root_number` (slot 39, 0x907f40). The result is `false` for a negative root. O(n).
+    /// `DCM2_roots::calculate(+128, &keep, view mode 0, allowed)` (0x948440) with `support_h_nodes` (slot 38,
+    /// 0x9081f0) and `find_root_number` (slot 39, 0x907f40). O(n).
     ///
     /// No bond of the slice has an associated inequality, thus the path of the combinations does not run. The
     /// support bonds are the active bonds, if `n_constraints(true)` is not 0. `find_root_number` drops the types 12,
@@ -1193,10 +1198,17 @@ impl<F: Application> System<F> {
     /// - More than 2 bonds with the code 31, or more than 4 bonds: −1.
     /// - 1 to 4 bonds: `DCM2_g_g_root`, `DCM2_g_g_g_root`, `DCM2_g_g_g_g_root`, or `DCM2_5g_root`.
     ///
+    /// `allowed` is the `DCM2_allowed_roots` value (0x9484b8 thru 0x948515):
+    ///
+    /// - 0: a negative root gives `false`, and the node keeps its root. Else the root goes to the node.
+    /// - 2: a root with the bit 0x200 gives `true`, and the node keeps its root. A negative root has that bit. Else
+    ///   the root goes to the node, and the result is `true`.
+    ///
     /// # Panics
     ///
-    /// For 3 or 4 support bonds: `DCM2_g_g_g_g_root` and `DCM2_5g_root` come with tasks G.6 and G.7.
-    pub fn calculate_roots(&mut self, g: Id<GNode>) -> bool {
+    /// For 3 or 4 support bonds: `DCM2_g_g_g_g_root` and `DCM2_5g_root` come with tasks G.6 and G.7. For an
+    /// `allowed` value other than 0 and 2: no caller of the slice gives it.
+    pub fn calculate_roots(&mut self, g: Id<GNode>, allowed: i32) -> bool {
         let supports = if self.n_constraints(g, true) == 0 {
             Vec::new()
         } else {
@@ -1223,8 +1235,19 @@ impl<F: Application> System<F> {
                 kept.len()
             ),
         };
-        self.g_nodes[g].root_number = root;
-        root >= 0
+        let keep_old = match allowed {
+            0 => root < 0,
+            2 => root & AMBIGUOUS_ROOT != 0,
+            other => not_in_slice(
+                &format!("DCM2_roots::calculate with the allowed roots {other}"),
+                0x94_8440,
+                "G.7",
+            ),
+        };
+        if !keep_old {
+            self.g_nodes[g].root_number = root;
+        }
+        allowed == 2 || root >= 0
     }
 
     /// `DCM2_g_node::set_s_index(case)` (0x901f10): `set_case_and_value` on the s index data, then the mask

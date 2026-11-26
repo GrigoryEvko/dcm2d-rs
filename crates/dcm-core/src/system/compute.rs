@@ -421,22 +421,51 @@ impl<F: Application> System<F> {
         root
     }
 
-    /// The root of a node with two support bonds: `DCM2_g_g_g_root(h1, h2, b, ok)` (0x613dc0) for a point or a
-    /// line. The rigid path calls [`Self::rigid_set_g_g_root`] with `tr` = false.
+    /// The root of a node with two support bonds: `DCM2_g_g_g_root(h1, h2, b, ok)` (0x613dc0). O(n) in the bonds
+    /// of the node, with the root function.
+    ///
+    /// `find_root_number` (0x907f40) gives b = !`a_variable_circle(n)`, with n the node of `h1`. Thus:
+    ///
+    /// 1. An ellipse: `DCM2_ellipse_set_g_g_root`.
+    /// 2. A variable circle, and the rows (d node slot 64) of the two d nodes add to the freedoms of n (+136): −1 if
+    ///    the partner of `h1` or of `h2` is not a geometry (a type bit of 0xA703800). Else the root 0. An ellipse
+    ///    partner also clears the flag `ok`.
+    /// 3. A variable circle: [`Self::variable_circle_set_g_g_root`].
+    /// 4. Else [`Self::rigid_set_g_g_root`] with `tr` = false.
     ///
     /// # Panics
     ///
-    /// For an ellipse (task B.3) and for a variable circle (task G.7).
+    /// For an ellipse and for an ellipse partner in step 2 (task B.3).
     pub fn g_g_g_root(&mut self, h1: Id<Bond>, h2: Id<Bond>) -> i32 {
         let n = self.bonds[h1].g_node;
-        let kind = self.geometry(n).kind;
-        if kind == GeometryKind::ELLIPSE {
+        if self.geometry(n).kind == GeometryKind::ELLIPSE {
             not_ported("DCM2_ellipse_set_g_g_root", 0x61_3dc0, "B.3");
         }
-        if kind == GeometryKind::CIRCLE {
-            not_ported("the variable circle paths of DCM2_g_g_g_root", 0x61_3dc0, "G.7");
+        if !self.a_variable_circle(n) {
+            return self.rigid_set_g_g_root(h1, h2, false);
         }
-        self.rigid_set_g_g_root(h1, h2, false)
+        let rows = |h: Id<Bond>| self.d_nodes[self.bonds[h].d_node].rows;
+        if u32::try_from(rows(h1) + rows(h2)).ok() != Some(self.g_nodes[n].freedoms) {
+            return self.variable_circle_set_g_g_root(n, h1, h2);
+        }
+        let (p1, p2) = (self.partner(h1), self.partner(h2));
+        if self.geometry(p1).type_bit & NOT_GEOMETRY_BITS != 0 || self.geometry(p2).type_bit & NOT_GEOMETRY_BITS != 0 {
+            return -1;
+        }
+        if self.geometry(p1).kind == GeometryKind::ELLIPSE || self.geometry(p2).kind == GeometryKind::ELLIPSE {
+            not_ported("the ellipse partner of DCM2_g_g_g_root", 0x61_3dc0, "B.3");
+        }
+        0
+    }
+
+    /// The root of two bonds of a variable circle: `DCM2_variable_circle_set_g_g_root(g, h1, h2, null, ok)`
+    /// (0x9470c0).
+    ///
+    /// # Panics
+    ///
+    /// Always: the loader with the node g and `variable_circle_root_from_two_non_rigid` come with task G.7.
+    pub fn variable_circle_set_g_g_root(&mut self, _g: Id<GNode>, _h1: Id<Bond>, _h2: Id<Bond>) -> i32 {
+        not_ported("DCM2_variable_circle_set_g_g_root", 0x94_70c0, "G.7")
     }
 
     /// The root of two bonds as a rigid body: `DCM2_rigid_set_g_g_root(h1, h2, tr, null, ok)` (0x946e30).
@@ -859,21 +888,36 @@ impl<F: Application> System<F> {
         r
     }
 
-    /// The compute of two bonds: `DCM2_g_g_g_compute(h1, h2, prop, b)` (0x5619a0).
+    /// The compute of two bonds: `DCM2_g_g_g_compute(h1, h2, prop, b)` (0x5619a0). O(n) in the bonds of the node,
+    /// with the construction.
     ///
-    /// For a point or a line: `DCM2_rigid_set_g_g_compute(h1, h2, root_number, prop, false, T, null, false)`, then
-    /// `DCM2_gm_transform(T, geometry)` on a success.
+    /// `compute_root` gives b = !`a_variable_circle(n)`, with n the node of `h1`:
+    ///
+    /// 1. An ellipse: `DCM2_ellipse_set_g_g_compute`.
+    /// 2. A variable circle, and the rows of the two d nodes add to the freedoms of n (+136): the average
+    ///    propagation transform (with `prop`), then `var_circ_compute` of the CONCENTRIC bond.
+    /// 3. With b, or for a node that is not a variable circle:
+    ///    `DCM2_rigid_set_g_g_compute(h1, h2, root_number, prop, false, T, null, false)`.
+    /// 4. Else `DCM2_variable_circle_set_g_g_compute(n, h1, h2, root_number, prop, T, null)`, and a failure with a
+    ///    curve partner goes to the subdiagram.
+    ///
+    /// After a success of the steps 3 and 4, `DCM2_gm_transform(T, geometry)`.
     ///
     /// # Panics
     ///
-    /// For an ellipse (task B.3) and a circle (task G.7).
+    /// For an ellipse (task B.3), and for the steps 2 and 4 (task G.7).
     pub fn g_g_g_compute(&mut self, h1: Id<Bond>, h2: Id<Bond>, prop: bool, b: bool) -> TStatus {
-        let _ = b;
         let n = self.bonds[h1].g_node;
-        match self.geometry(n).kind {
-            GeometryKind::ELLIPSE => not_ported("DCM2_ellipse_set_g_g_compute", 0x2f_b4f0, "B.3"),
-            GeometryKind::CIRCLE => not_ported("the circle cases of DCM2_g_g_g_compute", 0x56_19a0, "G.7"),
-            _ => {}
+        if self.geometry(n).kind == GeometryKind::ELLIPSE {
+            not_ported("DCM2_ellipse_set_g_g_compute", 0x2f_b4f0, "B.3");
+        }
+        let variable = self.a_variable_circle(n);
+        let rows = |h: Id<Bond>| self.d_nodes[self.bonds[h].d_node].rows;
+        if variable && u32::try_from(rows(h1) + rows(h2)).ok() == Some(self.g_nodes[n].freedoms) {
+            not_ported("var_circ_compute of DCM2_g_g_g_compute", 0x56_19a0, "G.7");
+        }
+        if !b && variable {
+            not_ported("DCM2_variable_circle_set_g_g_compute", 0x2f_c8a0, "G.7");
         }
         let mut t = Transform2d::IDENTITY;
         let root = self.g_nodes[n].root_number;
@@ -899,7 +943,7 @@ impl<F: Application> System<F> {
     /// For the radius types 12, 44, 45, and 75 (tasks G.7 and B.3), the type 71 (task B.3), and for three or four
     /// positioning bonds (tasks G.7 and B.3).
     pub fn compute_root(&mut self, g: Id<GNode>, supports: &[Id<Bond>], prop: bool) -> TStatus {
-        let not_variable_circle = self.geometry(g).kind != GeometryKind::CIRCLE;
+        let not_variable_circle = !self.a_variable_circle(g);
         let mut partners = TStatus::Exact;
         let mut positioning: Vec<Id<Bond>> = Vec::with_capacity(4);
         for &h in supports {

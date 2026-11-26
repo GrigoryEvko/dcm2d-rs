@@ -170,8 +170,8 @@ impl<F: Application> System<F> {
     /// 1. [`Self::process_chirality_changes`].
     /// 2. Slot 81 (`update_solve_sigs`, 0x5f6230) on each node of the resolved list: it only adds 1 to a counter of
     ///    the solve statuses, which the port does not keep.
-    /// 3. If the resolved list is not empty and the global data +12 (the count of the circles) or +208 is not 0,
-    ///    `DCM2_g_node::update_ambiguous_roots` (0x5f62b0) on each node of the resolved list.
+    /// 3. [`Self::update_ambiguous_roots_of_partition`]: if the global data +12 (the count of the circles) or +208 is
+    ///    not 0, `DCM2_g_node::update_ambiguous_roots` (0x5f62b0) on each node of the resolved list.
     /// 4. One of four branches. `state` is the state after `prepare`:
     ///    - The post mode (the flag, option 17703 = 1): `state`, `reset_for_compute(false)`, the step handlers,
     ///      `compute_resolved(false, false, false)`, [`Self::compute_jiggled_from_solved`] (`true`, thus the state
@@ -191,9 +191,8 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For a circle in the partition: `update_ambiguous_roots` needs `DCM2_g_node::calculate_roots` (task G.7). For
-    /// the changed status 1 without the flag: only `changed()` gives that status, and `incremental_compute_resolved`
-    /// is not in the slice.
+    /// For the changed status 1 without the flag: only `changed()` gives that status, and
+    /// `incremental_compute_resolved` is not in the slice.
     pub fn re_evaluate_path_b(
         &mut self,
         p: Id<Partition>,
@@ -205,13 +204,7 @@ impl<F: Application> System<F> {
         if !self.process_chirality_changes(p) {
             return false;
         }
-        let resolved = self.partitions[p].resolved;
-        // The global data +208 has no known writer: `DCM2_global_data::zero` (0x5a6160) clears it, and
-        // `count_geometry` (0x5a6230) does not count into it. Thus the port reads only the circle count.
-        assert!(
-            self.g_lists[resolved].is_empty() || self.partitions[p].global_data.circles == 0,
-            "update_ambiguous_roots (0x5f62b0) of path B needs calculate_roots (task G.7)"
-        );
+        self.update_ambiguous_roots_of_partition(p);
         let post = flag && self.globals.options.get(keys::STATUSES_MODE) == 1;
         if post {
             self.globals.apply_state = state;

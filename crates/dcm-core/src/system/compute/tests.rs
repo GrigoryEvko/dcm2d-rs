@@ -454,3 +454,65 @@ fn the_supports_are_the_counted_bonds_with_rows() {
     s.d_nodes[d].rows = 0;
     assert!(s.support_h_nodes(b).is_empty());
 }
+
+/// A free circle with a CONCENTRIC bond to a fixed point and a DISTANCE bond to a second fixed point. The circle has
+/// no radius, thus it is a variable circle. The result is the circle and its two bonds.
+fn variable_circle(concentric_rows: i32) -> (System<TestApp>, Id<GNode>, Id<Bond>, Id<Bond>) {
+    let mut s = system();
+    let a = add(&mut s, 1, Shape::Point([0.0, 0.0]));
+    let b = add(&mut s, 2, Shape::Point([5.0, 0.0]));
+    let c = add(&mut s, 3, Shape::Circle([1.0, 1.0], 2.0));
+    fix(&mut s, a);
+    fix(&mut s, b);
+    let d1 = constrain(&mut s, 10, c, a, DType::Concentric, 0.0);
+    s.d_nodes[d1].rows = concentric_rows;
+    constrain(&mut s, 11, c, b, DType::Distance, 1.0);
+    s.g_nodes[c].bond_counts.0[0] = 2;
+    let bonds = s.active_bonds(c);
+    (s, c, bonds[0], bonds[1])
+}
+
+#[test]
+fn a_variable_circle_with_all_its_freedoms_in_two_bonds_has_the_root_0() {
+    let (mut s, c, h1, h2) = variable_circle(2);
+    assert!(s.a_variable_circle(c));
+    assert_eq!(s.g_g_g_root(h1, h2), 0);
+}
+
+#[test]
+#[should_panic(expected = "DCM2_variable_circle_set_g_g_root (0x9470c0)")]
+fn a_variable_circle_with_two_rows_needs_the_variable_circle_root() {
+    let (mut s, _, h1, h2) = variable_circle(1);
+    s.g_g_g_root(h1, h2);
+}
+
+#[test]
+#[should_panic(expected = "var_circ_compute of DCM2_g_g_g_compute (0x5619a0)")]
+fn the_compute_of_a_variable_circle_with_all_its_freedoms_needs_var_circ_compute() {
+    let (mut s, c, h1, h2) = variable_circle(2);
+    let b = !s.a_variable_circle(c);
+    s.g_g_g_compute(h1, h2, false, b);
+}
+
+#[test]
+#[should_panic(expected = "DCM2_variable_circle_set_g_g_compute (0x2fc8a0)")]
+fn the_compute_of_a_variable_circle_needs_the_variable_circle_compute() {
+    let (mut s, c, h1, h2) = variable_circle(1);
+    let b = !s.a_variable_circle(c);
+    s.g_g_g_compute(h1, h2, false, b);
+}
+
+#[test]
+fn a_circle_with_a_radius_bond_is_not_a_variable_circle() {
+    // An EQUAL_RADIUS (12) bond in the active bonds makes the circle not variable. With 2 freedoms, the circle is
+    // also not variable. Then the root takes the rigid path with no stop.
+    let (mut s, c, h1, h2) = variable_circle(1);
+    let d = s.bonds[h1].d_node;
+    s.d_nodes[d].kind = ConstraintKind(12);
+    assert!(!s.a_variable_circle(c));
+    s.d_nodes[d].kind = ConstraintKind::DISTANCE;
+    s.g_nodes[c].freedoms = 2;
+    assert!(!s.a_variable_circle(c));
+    let rigid = s.rigid_set_g_g_root(h1, h2, false);
+    assert_eq!(s.g_g_g_root(h1, h2), rigid);
+}
