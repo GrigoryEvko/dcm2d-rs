@@ -323,6 +323,9 @@ impl<F: Application> System<F> {
         if self.pattern_star_of_d(d).is_some() {
             return self.load_pattern_star_into_bond(h, with_value);
         }
+        if self.pattern_2d_star_of_d(d).is_some() {
+            return self.load_pattern_2d_star_into_bond(h, with_value);
+        }
         self.stop_at_override(d, 326);
         let dn = &self.d_nodes[d];
         let globals = self.bond_globals();

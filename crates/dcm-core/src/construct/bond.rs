@@ -136,6 +136,10 @@ pub struct BondData {
     /// `pattern_multiplier(partner, geometry that moves)` (0x3801e0). The loader of a pattern d node writes it, and
     /// the other loaders write 0.
     pub pattern_multiplier: i32,
+    /// The two multipliers of a bond of a 2D pattern star: slot 26 of the `DCM2_patt2d_dimension_data` (+16 of the
+    /// bond), `patt2d_multipliers(partner, geometry that moves, &m1, &m2)` (0x380950). The loader of a 2D pattern
+    /// star d node writes them, and the other loaders write 0.
+    pub pattern_2d_multipliers: [i32; 2],
 }
 
 impl BondData {
@@ -181,6 +185,7 @@ impl BondData {
             partner_before_midpoint: None,
             midstar_dimension: None,
             pattern_multiplier: 0,
+            pattern_2d_multipliers: [0, 0],
         }
     }
 

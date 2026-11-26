@@ -181,7 +181,8 @@ pub const PATTERN_2D_STAR_SLOTS: &[Pattern2dSlot] = &[
 /// class differs from `DCM2_rigid_star_d_node` (0xe1b6d8) only in the slots 132, 151, 156, 215, 298, and 332.
 ///
 /// The port functions of the ported rows: `initialise_pattern_2d_d_node` (51), the field `GNode::rigid_star` (280,
-/// 303, and 304), and the star functions of the port for each star d node (277 thru 279, 281 thru 283, 324, and 325).
+/// 303, and 304), the star functions of the port for each star d node (277 thru 279, 281 thru 283, 324, and 325), and
+/// `load_pattern_2d_star_into_bond` (326). The loader has its own copies of the slots 156 and 298.
 pub const PATTERN_2D_STAR_D_SLOTS: &[Pattern2dSlot] = &[
     row(51, "DCM2_rigid_star_d_node::initialise", 0x9c_cbf0, true),
     row(58, "DCM2_star_d_node::prune", 0x9c_af90, false),
@@ -239,7 +240,7 @@ pub const PATTERN_2D_STAR_D_SLOTS: &[Pattern2dSlot] = &[
     row(304, "DCM2_rigid_star_d_node::active_centre_component", 0x9c_b590, true),
     row(324, "DCM2_star_d_node::star_d_node", 0x9c_ad00, true),
     row(325, "DCM2_star_d_node::star_d_node", 0x9c_ad00, true),
-    row(326, "DCM2_star_d_node::load_into_bond", 0x68_2c30, false),
+    row(326, "DCM2_star_d_node::load_into_bond", 0x68_2c30, true),
     row(328, "DCM2_rigid_star_d_node::n_angular_constraints", 0x9c_c8f0, false),
     row(
         329,
