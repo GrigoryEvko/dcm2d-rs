@@ -130,10 +130,10 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For an internal source (data +136, task B.2), a geometry with `requires_parameter` that is not a spline (task
+    /// For an internal source (data +136, task B.2), a geometry with `requires_parameter` (a spline or a curve, task
     /// B.3), the PGM frustum (data +120 bit 0x20), and the answer `DCM_ELLIPSE_PARAMETER_VECTOR`, which computes the
-    /// parameter from `dimension_point` (task B.3). A spline gets `dimension_parameter`: refer to
-    /// `System::curve_dimension_parameter`.
+    /// parameter from `dimension_point` (task B.3).
+    /// A geometry with `requires_parameter` goes to `System::update_curve_hp_cache` before these stops.
     pub(crate) fn update_hp_cache(&mut self, v: VNode, i: usize, a2: bool) {
         let data = self.data(v);
         let Some(end) = data.parameters[i] else {
@@ -147,7 +147,20 @@ impl<F: Application> System<F> {
             "update_hp_cache (0x386960) with an internal source (+136) comes with task B.2"
         );
         let g = self.end_g_node(v, i);
+        if in_mask(self.geometry(g).kind, PARAMETER_TYPES) {
+            self.update_curve_hp_cache(v, i, g, a2);
+            return;
+        }
         let geometry = self.geometry(g);
+        assert!(
+            !in_mask(geometry.kind, PARAMETER_TYPES),
+            "dimension_parameter of a spline or a curve in update_hp_cache (0x386960) comes with task B.3"
+        );
+        assert!(
+            is_ellipse_type(geometry.kind),
+            "update_hp_cache (0x386960) of a help parameter on the type {} comes with task B.3",
+            geometry.kind.0
+        );
         assert!(
             data.flags & crate::model::dimension::flags::VALUE_ARGUMENT == 0,
             "the PGM frustum of ellipse_dimension_parameter (0x55fe50) comes with task B.3"
@@ -156,21 +169,12 @@ impl<F: Application> System<F> {
             VNode::D(d) => self.d_nodes[d].app,
             VNode::R(r) => self.r_nodes[r].app,
         };
-        let (t, limits) = if in_mask(geometry.kind, PARAMETER_TYPES) {
-            self.curve_dimension_parameter(ad, g)
-        } else {
-            assert!(
-                is_ellipse_type(geometry.kind),
-                "update_hp_cache (0x386960) of a help parameter on the type {} comes with task B.3",
-                geometry.kind.0
-            );
-            let (answer, t) = self.app.ellipse_dimension_parameter(ad, geometry.app);
-            assert!(
-                answer.0 != 1,
-                "the VECTOR answer of ellipse_dimension_parameter in update_hp_cache (0x386960) comes with task B.3"
-            );
-            (t, ParametricLimits::ELLIPSE)
-        };
+        let (answer, t) = self.app.ellipse_dimension_parameter(ad, geometry.app);
+        assert!(
+            answer.0 != 1,
+            "the VECTOR answer of ellipse_dimension_parameter in update_hp_cache (0x386960) comes with task B.3"
+        );
+        let limits = ParametricLimits::ELLIPSE;
         let tol = self.globals.resolutions.relative;
         let state = self.globals.apply_state;
         let Some(end) = self.data_mut(v).parameters[i].as_mut() else {

@@ -14,7 +14,7 @@ use dcm_frustum::app::Application;
 use dcm_types::AppPtr;
 use dcm_types::enums::BsStatus;
 
-use super::nodes::{GNode, Geometry};
+use super::nodes::{GNode, Geometry, VNode};
 use super::{Partition, System};
 use crate::model::arena::Id;
 use crate::model::geometry::GeometryValue;
@@ -607,13 +607,45 @@ impl<F: Application> System<F> {
         (self.app.dimension_parameter(ad, geometry.app), limits)
     }
 
+    /// `DCM2_dimension_data::update_hp_cache(end, a2)` (0x386960) for the help parameter end `i` of `v` on the
+    /// parametric curve `g` (slot 84 is true): `System::update_hp_cache` calls it after its first tests. The parameter
+    /// comes from [`Self::curve_dimension_parameter`]. Then `a2` = `true` writes `set_value(map_to_parametric_limits(t))`
+    /// (slots 15 and 30), and `a2` = `false` writes `new_parameter(t)` (slot 8). O(1).
+    ///
+    /// # Panics
+    ///
+    /// For the PGM frustum (data +120 bit 0x20, task B.3), and for the stops of [`Self::curve_dimension_parameter`].
+    pub(crate) fn update_curve_hp_cache(&mut self, v: VNode, i: usize, g: Id<GNode>, a2: bool) {
+        assert!(
+            self.data(v).flags & crate::model::dimension::flags::VALUE_ARGUMENT == 0,
+            "the PGM frustum of dimension_parameter in update_hp_cache (0x386960) comes with task B.3"
+        );
+        let ad = match v {
+            VNode::D(d) => self.d_nodes[d].app,
+            VNode::R(r) => self.r_nodes[r].app,
+        };
+        let (t, limits) = self.curve_dimension_parameter(ad, g);
+        let tol = self.globals.resolutions.relative;
+        let state = self.globals.apply_state;
+        let Some(end) = self.data_mut(v).parameters[i].as_mut() else {
+            unreachable!("update_hp_cache gives an end with a help parameter")
+        };
+        if a2 {
+            let t = end.help.map_to_parametric_limits(t, limits, tol);
+            end.help.set_value(state, t);
+        } else {
+            end.help.new_parameter(t, limits, tol);
+        }
+    }
+
     /// Stop the partition (`DCM2_idim_sys_manager::partition`, 0x6ac5a0) of a system with a spline that has control g
     /// nodes. O(n) in the geometries.
     ///
-    /// The links of slot 154 (+1232) connect the spline and its control points, and the partition keeps them in one
-    /// partition. Then the refresh of the spline refreshes its control points first. Measured in `b3_comsol_spline`
-    /// (the g nodes of `DCM2_g_node::update_cache`, 0x5e41e0): 4, 1, then the spline, which refreshes 1, 2, 3, and 4
-    /// in the sequence of its array, then 3 and 2. The port has no links and gives each part its own partition.
+    /// Measured in `b3_comsol_spline` (the g nodes of `DCM2_g_node::update_cache`, 0x5e41e0, in the first refresh of
+    /// `re_evaluate`): 4, 1, the spline, 1, 2, 3, 4, 3, and 2. The callbacks are `point_point` of 4 and 1, then
+    /// `point_point` and `g_transform_bias` of 2 and of 3, then `g_transform_bias` of the spline. The port refreshes the spline, 3, 2, 4, and 1. Interpretation, not measured:
+    /// the links of slot 154 (+1232) keep the spline and its control points in one partition, and the refresh of the
+    /// spline refreshes its control points in the sequence of its array.
     ///
     /// # Panics
     ///
@@ -629,6 +661,40 @@ impl<F: Application> System<F> {
             !linked,
             "the partition (0x6ac5a0) and the refresh of a spline with control g nodes (the links of slot 154) come \
              with task B.3"
+        );
+    }
+
+    /// Stop at a step of the original that acts on the splines of the system: the step returns at once only if the
+    /// spline count of the global data (+28) is 0. O(n) in the geometries.
+    ///
+    /// # Panics
+    ///
+    /// If the system has a spline: `step` comes with task B.3.
+    pub(crate) fn stop_at_splines(&self, step: &str) {
+        let splines = self.geometries.iter().any(|(_, geometry)| geometry.spline.is_some());
+        assert!(!splines, "{step} of a spline comes with task B.3");
+    }
+
+    /// Stop the erase of a spline or of a control g node of a spline. O(n) in the geometries.
+    ///
+    /// # Panics
+    ///
+    /// For a spline (`DCM2_spline_g_node_data::on_erase`, 0x98cd00) and for a control g node
+    /// (`DCM2_spline_g_node_data::on_erase_g_node`, 0x98ceb0): the erase of the links comes with task B.3.
+    pub(crate) fn stop_at_spline_erase(&self, g: Id<GNode>) {
+        assert!(
+            self.geometry(g).spline.is_none(),
+            "DCM2_spline_g_node_data::on_erase (0x98cd00) of a spline comes with task B.3"
+        );
+        let control = self.geometries.iter().any(|(_, geometry)| {
+            geometry
+                .spline
+                .as_ref()
+                .is_some_and(|spline| spline.control_nodes.contains(&Some(g)))
+        });
+        assert!(
+            !control,
+            "DCM2_spline_g_node_data::on_erase_g_node (0x98ceb0) of a control point comes with task B.3"
         );
     }
 
@@ -832,6 +898,141 @@ mod tests {
             ..vectors()
         };
         assert_eq!(check(&mut s, data), (CP_G_NODES | CP_VECTORS, true));
+    }
+
+    #[test]
+    fn a_spline_end_gives_its_help_parameter_with_the_limits_of_the_spline() {
+        use crate::model::kinds::ConstraintKind;
+        let mut s = system();
+        let p = s.add_g(AppPtr::from_addr(2)).expect("a point");
+        let g = s.add_spline_g(AppPtr::from_addr(9), &vectors()).node.expect("a spline");
+        s.app.take_log();
+        // The encode gives the bit of the spline end with no callback.
+        let code = s.encode_help_points(AppPtr::from_addr(10), ConstraintKind::COINCIDENT, p, g);
+        assert_eq!(code, 2);
+        assert!(s.app.take_log().is_empty());
+        // The refresh asks dimension_parameter, and the limits of the spline map 1.5 to 1.0.
+        s.app.help_parameters.borrow_mut().insert((10, 9), 1.5);
+        let d = s.new_d_node(s.main, AppPtr::from_addr(10), p, g, ConstraintKind::COINCIDENT);
+        assert_eq!(s.d_nodes[d].data.help_points, [false, true]);
+        s.app.take_log();
+        s.initialise_dimension_ends(VNode::D(d), false);
+        assert_eq!(s.app.take_log(), ["dimension_parameter(10, 9)"]);
+        let end = s.d_nodes[d].data.parameters[1].expect("a help parameter");
+        assert_eq!(end.help.base, 1.0);
+    }
+
+    #[test]
+    fn the_statuses_and_the_parameterisation_give_their_bits() {
+        let mut s = system();
+        let mut check = |data: SplineInput<'_>| s.add_spline_g(AppPtr::from_addr(9), &data).bad_mask;
+        // A null interp_statuses with no d statuses stops at once, and a missing scale direction adds its bit.
+        let data = SplineInput {
+            mask: 0x5c7 | INTERP_STATUSES | SCALE_DIRECTION,
+            ..vectors()
+        };
+        assert_eq!(check(data), INTERP_STATUSES | SCALE_DIRECTION);
+        // With d statuses, a null interp_statuses only clears the result, and the null d statuses stop.
+        let data = SplineInput {
+            mask: 0x5c7 | INTERP_STATUSES | INTERP_D_STATUSES,
+            ..vectors()
+        };
+        assert_eq!(check(data), INTERP_STATUSES | INTERP_D_STATUSES);
+        let data = SplineInput {
+            mask: 0x5c7 | INTERP_STATUSES | INTERP_D_STATUSES,
+            given: KNOT_VECTOR | CP_VECTORS | INTERP_D_STATUSES,
+            ..vectors()
+        };
+        assert_eq!(check(data), INTERP_STATUSES);
+        // The chord length parameterisation with no interpolation conditions: the original writes 0x14020.
+        let data = SplineInput {
+            mask: 0x5c7 | PARAMETERISATION,
+            parameterisation: 2,
+            ..vectors()
+        };
+        assert_eq!(check(data), 0x1_4020);
+        let data = SplineInput {
+            mask: 0x5c7 | PARAMETERISATION,
+            parameterisation: 5,
+            ..vectors()
+        };
+        assert_eq!(check(data), PARAMETERISATION);
+    }
+
+    #[test]
+    fn a_weight_that_is_not_one_makes_the_curve_rational() {
+        let mut s = system();
+        let weights = [1.0, 2.0, 1.0, 1.0];
+        let data = SplineInput {
+            mask: 0x5c7 | CP_WEIGHTS,
+            given: KNOT_VECTOR | CP_VECTORS | CP_WEIGHTS,
+            rationality: 1,
+            cp_weights: &weights,
+            ..vectors()
+        };
+        let g = s.add_spline_g(AppPtr::from_addr(9), &data).node.expect("a spline");
+        let curve = &s.spline(g).curve;
+        assert!(curve.rational);
+        assert_eq!(curve.points[1], [2.0, 4.0, 2.0]);
+        assert!(!BsCurve::new(1, vec![0.0; 4], vec![[0.0, 0.0, 1.0]; 2]).rational);
+    }
+
+    #[test]
+    #[should_panic(expected = "DCM2_bs2_curve::evaluate of a rational curve (0x2c7e30)")]
+    fn the_rational_evaluation_stops() {
+        let mut s = system();
+        let weights = [1.0, 2.0, 1.0, 1.0];
+        let data = SplineInput {
+            mask: 0x5c7 | CP_WEIGHTS,
+            given: KNOT_VECTOR | CP_VECTORS | CP_WEIGHTS,
+            rationality: 1,
+            cp_weights: &weights,
+            ..vectors()
+        };
+        let g = s.add_spline_g(AppPtr::from_addr(9), &data).node.expect("a spline");
+        let _ = s.spline_evaluator(g, 0.5, 0, 0);
+    }
+
+    /// A system with the four points and a spline with the control g nodes 1 thru 4.
+    fn linked() -> (System<TestApp>, Id<GNode>, Id<GNode>) {
+        let mut s = system();
+        let cp: Vec<_> = (1..=4)
+            .map(|i| Some(s.add_g(AppPtr::from_addr(i)).expect("a point")))
+            .collect();
+        let data = SplineInput {
+            mask: 0x3c7,
+            given: KNOT_VECTOR | CP_G_NODES,
+            rigidity: 3,
+            degree: 2,
+            cp_n: 4,
+            knots: &KNOTS,
+            cp_g_nodes: &cp,
+            ..SplineInput::default()
+        };
+        let g = s.add_spline_g(AppPtr::from_addr(9), &data).node.expect("a spline");
+        let first = cp[0].expect("a point");
+        (s, g, first)
+    }
+
+    #[test]
+    #[should_panic(expected = "the partition (0x6ac5a0) and the refresh of a spline with control g nodes")]
+    fn the_partition_of_a_linked_spline_stops() {
+        linked().0.stop_at_spline_links();
+    }
+
+    #[test]
+    #[should_panic(expected = "on_erase_g_node (0x98ceb0) of a control point")]
+    fn the_erase_of_a_control_point_stops() {
+        let (mut s, _, first) = linked();
+        s.erase_g(first);
+    }
+
+    #[test]
+    #[should_panic(expected = "process_spline_g_nodes (0x9a3d80, step 16 of pre_process_constraints) of a spline")]
+    fn the_pre_process_of_a_spline_stops() {
+        let mut s = system();
+        let _ = s.add_spline_g(AppPtr::from_addr(9), &vectors());
+        s.stop_at_splines("process_spline_g_nodes (0x9a3d80, step 16 of pre_process_constraints)");
     }
 
     #[test]

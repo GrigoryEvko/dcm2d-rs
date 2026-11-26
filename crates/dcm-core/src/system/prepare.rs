@@ -808,6 +808,7 @@ impl<F: Application> System<F> {
     ///
     /// O(n log n) criteria through `order_dcm`, and O(n) for the other steps.
     pub fn prepare_with_last(&mut self, p: Id<Partition>, command: i32, a3: bool) -> Option<bool> {
+        self.stop_at_splines("splines_and_conics_undo_control_points (step 3 of prepare, 0x6413f0)");
         self.partitions[p].solved_statuses_set = false;
         if self.user_abort(false) {
             return None;
