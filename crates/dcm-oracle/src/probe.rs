@@ -182,7 +182,7 @@ impl Probes {
         data[256 / 8] = g2.as_ptr().addr();
         let mut node = [0_u64; BUFFER_WORDS];
         node[56 / 8] = data.as_ptr().addr() as u64;
-        // SAFETY: the function reads two pointers in the buffers, which point to live buffers, and it writes one
+        // SAFETY: the function reads two pointers in the buffers, which point to active buffers, and it writes one
         // dword in +216 to +236 of the node buffer, which has 512 bytes.
         unsafe { (self.set_t_status)(node.as_mut_ptr().cast(), MARK) };
         (0..6).position(|k| {
@@ -198,17 +198,17 @@ impl Probes {
         })
     }
 
-    /// Return the raw value (the dword at +16 of the option object) of the key `key` in a live system.
+    /// Return the raw value (the dword at +16 of the option object) of the key `key` in an activesystem.
     ///
     /// The path is: the system (8 bytes) → the manager → the globals (+48) → the option object (+120) → the
     /// table (+8), then `D3U_option_table::look`. The result is `None` for a key that the table does not have.
     ///
     /// # Safety
     ///
-    /// The same as [`Probes::transform_slot`], and `ds` must be a live system of the original.
+    /// The same as [`Probes::transform_slot`], and `ds` must be an activesystem of the original.
     #[must_use]
     pub unsafe fn option_raw(&self, ds: *mut ffi::dimension_system, key: i32) -> Option<i32> {
-        // SAFETY: each pointer is a member of a live object of the original (the offsets of the notes, sections 19,
+        // SAFETY: each pointer is a member of an activeobject of the original (the offsets of the notes, sections 19,
         // 20, and 84, and of `set_option2` at 0x966f30).
         unsafe {
             let manager = ds.cast::<*const u8>().read();

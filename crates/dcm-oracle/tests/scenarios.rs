@@ -33,7 +33,7 @@ fn record_path(maths: MathsBinding, name: &str) -> PathBuf {
 
 /// Compare the records of the two maths libraries, and write each difference to the standard error stream.
 ///
-/// The test fails only if a record is missing. A difference is a fact about the original, not an error of this
+/// The test gives an error only if a record is missing. A difference is a fact about the original, not an error of this
 /// project. The report of round 2 lists the differences.
 #[test]
 fn the_maths_libraries_give_these_differences() {

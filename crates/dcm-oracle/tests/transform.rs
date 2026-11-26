@@ -5,7 +5,7 @@
 //! comparison uses the bits of each field. All NaN values are equal, unless `DCM_ORACLE_STRICT_NAN` is set.
 //! The scale objects of the original come from its factory, thus their vtables are correct.
 //!
-//! An ignored test shows a disagreement between the original and the port. Its reason tells the cause. Run
+//! An ignored test shows a difference between the original and the port. Its reason tells the cause. Run
 //! these tests with `cargo test -p dcm-oracle --test transform -- --ignored`.
 
 use core::f64::consts::PI;
@@ -22,10 +22,10 @@ use proptest::test_runner::{Config, RngAlgorithm, TestRng, TestRunner};
 const CASES: u32 = 10_000;
 
 /// The stack size of the thread of a property. The deep strategies of this file overflow the 2 MiB stack of a
-/// test thread during the shrink of a failing input.
+/// test thread during the shrink of an input with an error.
 const STACK: usize = 64 << 20;
 
-/// Run a property with a constant seed and [`CASES`] cases, and panic with the minimal failing input.
+/// Run a property with a constant seed and [`CASES`] cases, and panic with the smallest input that gives an error.
 fn check<S: Strategy>(strategy: &S, test: impl Fn(S::Value) -> Result<(), TestCaseError>)
 where
     S::Value: std::fmt::Debug,
@@ -300,7 +300,7 @@ fn the_factory_makes_the_correct_scale_objects() {
             0xd9_a298,
         ),
     ] {
-        // SAFETY: the addresses are validated, and the scale object is live in the loop body.
+        // SAFETY: the addresses are validated, and the scale object is active in the loop body.
         unsafe {
             let scale = transforms.scale(&value);
             assert_eq!(scale.value().expect("read the scale"), value);
@@ -610,6 +610,49 @@ fn orth_scale_slots_property(nan: bool) {
     );
 }
 
+/// The rotation of `then_rotate(P, u, v, tol, t2, t3)` (0xb199c0) as the machine code makes it: `c = v/n`,
+/// `s = u/n`, and the translation `((1 − c)·Px − s·Py, (1 − c)·Py + s·Px)`, with `n = √(v² + u²)`. The code keeps the
+/// identity only if `n² < tol²`, thus a NaN comparison gives the rotation.
+fn direct_rotation(p: [f64; 2], u: f64, v: f64, tol: f64) -> Transform2d {
+    let n2 = (v * v) + (u * u);
+    if n2 < tol * tol {
+        return Transform2d::IDENTITY;
+    }
+    let n = maths::sqrt(n2);
+    let (c, s) = (v / n, u / n);
+    Transform2d {
+        c,
+        s,
+        tx: ((1.0 - c) * p[0]) - (s * p[1]),
+        ty: ((1.0 - c) * p[1]) + (s * p[0]),
+        ..Transform2d::IDENTITY
+    }
+}
+
+/// `then_rotate(P, u, v, tol, t2, t3)` (0xb199c0) agrees with [`direct_rotation`] composed with `compose_onto` of the
+/// port. This test shows that the direct rotation is the only cause of the ignored rotation tests with finite inputs.
+fn then_rotate_with_direct_rotation_property(nan: bool) {
+    let Some((_oracle, transforms)) = transforms() else {
+        return;
+    };
+    check(
+        &(
+            transform(ALL, nan),
+            [number(nan), number(nan)],
+            direction(nan),
+            [tolerance(nan), tolerance(nan), tolerance(nan)],
+        ),
+        |(value, p, uv, [tol, t2, t3])| {
+            let mut original = make(&transforms, &value);
+            // SAFETY: the addresses are validated.
+            unsafe { transforms.then_rotate_with_tolerances(&mut original, p, uv[0], uv[1], [tol, t2, t3]) };
+            let mut port = to_core(&value);
+            direct_rotation(p, uv[0], uv[1], tol).compose_onto(&mut port, t2, t3, false);
+            assert_same(&read(&original), &port)
+        },
+    );
+}
+
 /// Make two tests for one property: one with finite inputs, and one with NaN and infinite inputs.
 macro_rules! tests {
     ($property:ident, $test:ident, $nan_test:ident $(, $reason:expr)?) => {
@@ -631,7 +674,7 @@ macro_rules! tests {
 /// The reason of the tests that compare a NaN comparison.
 macro_rules! nan_comparison {
     () => {
-        "disagreement: for a NaN, the original takes the branch of `comisd` with `jbe` or `ja` that the port does not take"
+        "difference: for a NaN, the original takes the branch of `comisd` with `jbe` or `ja` that the port does not take"
     };
 }
 
@@ -653,7 +696,7 @@ tests!(then_rotate_property, then_rotate_agrees, then_rotate_agrees_with_nan);
 
 /// `then_rotate_with_tolerances_property` with finite inputs.
 #[test]
-#[ignore = "disagreement: the original makes the rotation (cb, sa, k) directly, and the port turns the identity, \
+#[ignore = "difference: the original makes the rotation (cb, sa, k) directly, and the port turns the identity, \
             which changes the sign of a zero"]
 fn then_rotate_with_tolerances_agrees() {
     on_large_stack(|| then_rotate_with_tolerances_property(false));
@@ -668,7 +711,7 @@ fn then_rotate_with_tolerances_agrees_with_nan() {
 
 /// `then_rotate_angle_property` with finite inputs.
 #[test]
-#[ignore = "disagreement: the original makes the rotation (cb, sa, k) directly, and the port turns the identity, \
+#[ignore = "difference: the original makes the rotation (cb, sa, k) directly, and the port turns the identity, \
             which changes the sign of a zero"]
 fn then_rotate_angle_agrees() {
     on_large_stack(|| then_rotate_angle_property(false));
@@ -681,6 +724,11 @@ fn then_rotate_angle_agrees_with_nan() {
     on_large_stack(|| then_rotate_angle_property(true));
 }
 
+tests!(
+    then_rotate_with_direct_rotation_property,
+    then_rotate_with_direct_rotation_agrees,
+    then_rotate_with_direct_rotation_agrees_with_nan
+);
 tests!(output_property, output_agrees, output_agrees_with_nan);
 tests!(
     set_transform_property,

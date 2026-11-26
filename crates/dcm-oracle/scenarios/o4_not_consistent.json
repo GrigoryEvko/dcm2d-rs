@@ -1,6 +1,6 @@
 {
   "name": "o4_not_consistent",
-  "description": "O.4: two fixed points at a distance of 5, and a point at a distance of 2 from each, which is not possible (3 geometries). A free point with a distance from the first point makes the solve move geometry.",
+  "description": "O.4: two fixed points at a distance of 5, and a point at a distance of 2 from each, which is not possible, and a free point at a distance from the first point (4 geometries). The first solve gives not-consistent statuses (6). The change of one distance to 4.0 makes the model consistent.",
   "geometry": [
     { "id": 1, "point": [0.0, 0.0] },
     { "id": 2, "point": [3.0, 4.0] },

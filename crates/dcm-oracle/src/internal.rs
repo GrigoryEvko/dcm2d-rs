@@ -377,7 +377,7 @@ impl Internals {
     /// `DCM2_dm_line_line_roots(int, int*, int*)` (0x38cac0): the two bits of a line-line root number.
     ///
     /// `DCM2_dm_line_line_root(DCM2_geometry*, DCM2_geometry*)` (0x38ca10) is different: it makes virtual
-    /// calls on two live geometry objects, thus this module does not wrap it.
+    /// calls on two active geometry objects, thus this module does not wrap it.
     ///
     /// # Safety
     ///

@@ -10,7 +10,7 @@
 //! [`Transforms::make`] makes each scale object with the factory of the original
 //! (`DCM2_scaling_factory::make_scaling`, 0xb16370), thus the vtables are correct. The drop of an
 //! [`OriginalTransform`] calls the deleting destructor of a kind-1 or kind-2 object (vtable slot 1, measured in the
-//! relocations of the vtables at 0xd9a188 and 0xd9a288). It does not delete the shared kind-0 object.
+//! relocations of the vtables at 0xd9a188 and 0xd9a288). It does not delete the kind-0 object, which all transforms use.
 
 use std::ffi::c_void;
 use std::mem::MaybeUninit;
@@ -103,9 +103,9 @@ impl ScaleValue {
     ///
     /// # Safety
     ///
-    /// `scale` must point to a live scale object of the original.
+    /// `scale` must point to an activescale object of the original.
     unsafe fn read(scale: *const RawScale) -> Result<Self, Error> {
-        // SAFETY: the caller guarantees a live object. Each kind has at least the bytes that the match reads.
+        // SAFETY: the caller guarantees an activeobject. Each kind has at least the bytes that the match reads.
         let (kind, values) = unsafe { ((*scale).kind, (*scale).values) };
         match kind {
             0 => Ok(Self::Identity),
@@ -272,7 +272,7 @@ pub struct Transforms {
     orth_rotate: Rotate,
 }
 
-/// A transform object of the original. The drop deletes its scale object, unless it is the shared kind-0 object.
+/// A transform object of the original. The drop deletes its scale object, unless it is the one kind-0 object.
 #[derive(Debug)]
 pub struct OriginalTransform {
     /// The memory of the transform
@@ -286,7 +286,7 @@ impl OriginalTransform {
     ///
     /// If the scale object has an unknown kind.
     pub fn value(&self) -> Result<TransformValue, Error> {
-        // SAFETY: the scale pointer of an `OriginalTransform` always points to a live object of the original.
+        // SAFETY: the scale pointer of an `OriginalTransform` always points to an activeobject of the original.
         let scale = unsafe { ScaleValue::read(self.raw.scale)? };
         let r = &self.raw;
         Ok(TransformValue {
@@ -305,9 +305,9 @@ impl OriginalTransform {
 ///
 /// # Safety
 ///
-/// `scale` must point to a live scale object that no other value uses.
+/// `scale` must point to an activescale object that no other value uses.
 unsafe fn delete_scale(scale: *mut RawScale) {
-    // SAFETY: the caller guarantees a live object. A kind-1 or kind-2 object comes from `operator new`, and its
+    // SAFETY: the caller guarantees an activeobject. A kind-1 or kind-2 object comes from `operator new`, and its
     // vtable slot 1 is the deleting destructor (the relocations at 0xd9a1a0 and 0xd9a2a0).
     unsafe {
         if !scale.is_null() && (*scale).kind != 0 {
@@ -338,7 +338,7 @@ impl OriginalScale {
     ///
     /// If the object has an unknown kind.
     pub fn value(&self) -> Result<ScaleValue, Error> {
-        // SAFETY: the pointer of an `OriginalScale` always points to a live object of the original.
+        // SAFETY: the pointer of an `OriginalScale` always points to an activeobject of the original.
         unsafe { ScaleValue::read(self.raw) }
     }
 }
@@ -421,7 +421,7 @@ impl Transforms {
         }
     }
 
-    /// Make a scale object of the original: the shared kind-0 object, or a new object from `make_scaling`.
+    /// Make a scale object of the original: the one kind-0 object, or a new object from `make_scaling`.
     ///
     /// # Safety
     ///
@@ -429,7 +429,7 @@ impl Transforms {
     #[must_use]
     pub unsafe fn scale(&self, value: &ScaleValue) -> OriginalScale {
         let raw = if value.kind() == 0 {
-            // SAFETY: `get_id` makes the shared object at its first call and returns it.
+            // SAFETY: `get_id` makes the one kind-0 object at its first call and returns it.
             unsafe { (self.get_id)() }
         } else {
             let prototype = value.prototype();
@@ -716,9 +716,9 @@ impl Transforms {
 ///
 /// # Safety
 ///
-/// `scale` must be a live scale object.
+/// `scale` must be an activescale object.
 #[must_use]
 pub unsafe fn vtable_of(scale: &OriginalScale) -> *const c_void {
-    // SAFETY: the caller guarantees a live object.
+    // SAFETY: the caller guarantees an activeobject.
     unsafe { (*scale.raw).vptr.cast() }
 }

@@ -43,7 +43,7 @@ pub(crate) struct Session {
     pub(crate) model: Model,
     /// The log, in sequence
     pub(crate) entries: Vec<Entry>,
-    /// The number of each live pointer that is not an application pointer, by address
+    /// The number of each active pointer that is not an application pointer, by address
     pointers: HashMap<usize, u32>,
     /// The number of the next new pointer
     next_pointer: u32,

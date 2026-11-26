@@ -80,7 +80,7 @@ const fn v(a: [f64; 2]) -> Vec2 {
     Vec2::new(a[0], a[1])
 }
 
-/// Run a property, and panic with the minimal failing input.
+/// Run a property, and panic with the smallest input that gives an error.
 fn check<S: Strategy>(strategy: &S, test: impl Fn(S::Value) -> Result<(), TestCaseError>)
 where
     S::Value: std::fmt::Debug,

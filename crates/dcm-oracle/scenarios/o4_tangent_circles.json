@@ -1,6 +1,6 @@
 {
   "name": "o4_tangent_circles",
-  "description": "O.4: a fixed line, a circle tangent to it with a fixed center point, and a second circle tangent to the line and to the first circle, with two radii (4 geometries).",
+  "description": "O.4: a fixed line, a circle tangent to it with a fixed center point and a radius, and a second circle tangent to the line and to the first circle with a radius (4 geometries). The first circle is over defined: the tangent, the radius, and the concentric constraint get D_OVER_DEFINED.",
   "geometry": [
     { "id": 1, "line": { "point": [0.0, 0.0], "direction": [1.0, 0.0] } },
     { "id": 2, "circle": { "center": [0.0, 1.2], "radius": 1.0 } },

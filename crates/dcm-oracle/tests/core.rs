@@ -1,7 +1,7 @@
 //! Compare small tables and functions of `dcm-core` with the original: the transform slots of the states, the
 //! options, the root numbers, the geometry type tables, and the s index.
 //!
-//! Each test collects all disagreements and fails with the first ones, with the input and the two results.
+//! Each test collects all differences, and it panics with the first ones, with the input and the two results.
 
 use d3u::random::Ran;
 use dcm_core::measure::roots::{CircleRoot, LineRoot};
@@ -25,11 +25,11 @@ fn probes() -> Option<(Oracle, Probes)> {
     Some((oracle, probes))
 }
 
-/// Fail with the first disagreements, if there are any.
+/// Panic with the first differences, if there are differences.
 fn assert_none(what: &str, disagreements: &[String]) {
     assert!(
         disagreements.is_empty(),
-        "{} disagreements in {what}. The first ones:\n{}",
+        "{} differences in {what}. The first ones:\n{}",
         disagreements.len(),
         disagreements.iter().take(10).cloned().collect::<Vec<_>>().join("\n")
     );
@@ -83,7 +83,7 @@ impl<'a> System<'a> {
     fn raw_values(&self, probes: &Probes) -> Vec<Option<i32>> {
         REGISTRATIONS
             .iter()
-            // SAFETY: the system is live.
+            // SAFETY: the system is active.
             .map(|spec| unsafe { probes.option_raw(self.ds, spec.key) })
             .collect()
     }
@@ -91,7 +91,7 @@ impl<'a> System<'a> {
 
 impl Drop for System<'_> {
     fn drop(&mut self) {
-        // SAFETY: the system is live, and no value uses it after the drop.
+        // SAFETY: the system is active, and no value uses it after the drop.
         unsafe { (self.oracle.api().delete_dimension_system)(self.ds) };
     }
 }
@@ -123,7 +123,7 @@ fn public_options_agree() {
     }
     for n in 0..71 {
         let system = System::new(&oracle);
-        // SAFETY: the system is live.
+        // SAFETY: the system is active.
         unsafe { (oracle.api().set_option)(system.ds, ffi::DCM_option(n)) };
         let mut options = Options::new();
         match DcmOption::try_from(ffi::DCM_option(n)) {
@@ -154,7 +154,7 @@ fn option_keys_agree() {
     for key in keys {
         for value in [-1, 0, 1, 2, 3, 400, 410, 420, 1000, 382_014] {
             let system = System::new(&oracle);
-            // SAFETY: the system is live.
+            // SAFETY: the system is active.
             let code = unsafe { (oracle.api().set_option2)(system.ds, key, value) }.0;
             let mut options = Options::new();
             let outcome = options.set_key(key, value, || false);
@@ -285,14 +285,30 @@ fn s_bits(s: &SIndex) -> (u64, i32) {
     (s.value.to_bits(), s.case.0)
 }
 
-/// The s index functions agree with `SIndex`.
+/// The s index functions agree with `SIndex` for finite and infinite values.
 #[test]
 fn s_index_agrees() {
+    s_index_property(false);
+}
+
+/// The s index functions agree with `SIndex` also for NaN.
+#[test]
+#[ignore = "difference: for a NaN, the original takes the branch of `comisd` with `ja` or `jbe` that the port does \
+            not take"]
+fn s_index_agrees_with_nan() {
+    s_index_property(true);
+}
+
+/// Compare the s index functions with `SIndex`. The values include the two infinities, and with `nan` also NaN.
+fn s_index_property(nan: bool) {
     let Some((_oracle, probes)) = probes() else {
         return;
     };
     let mut ran = Ran::new(2);
     let special = [
+        if nan { f64::NAN } else { 0.5 },
+        f64::INFINITY,
+        f64::NEG_INFINITY,
         0.0,
         -0.0,
         -0.5,
