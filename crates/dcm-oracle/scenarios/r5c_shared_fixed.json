@@ -1,0 +1,19 @@
+{
+  "name": "r5c_shared_fixed",
+  "description": "R5.C: a fixed point 1 that two components share: a distance from 1 to 2 and a distance from 1 to 3. The points 2 and 3 have no other constraint.",
+  "geometry": [
+    { "id": 1, "point": [0.0, 0.0] },
+    { "id": 2, "point": [3.0, 0.0] },
+    { "id": 3, "point": [0.0, 4.0] }
+  ],
+  "dimensions": [
+    { "id": 101, "type": "DCM_DISTANCE", "value": 5.0, "geometry": [1, 2] },
+    { "id": 102, "type": "DCM_DISTANCE", "value": 2.0, "geometry": [1, 3] }
+  ],
+  "steps": [
+    { "op": "add_all" },
+    { "op": "fix", "id": 1 },
+    { "op": "evaluate" },
+    { "op": "re_evaluate" }
+  ]
+}

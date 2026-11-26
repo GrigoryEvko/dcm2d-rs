@@ -1,0 +1,21 @@
+{
+  "name": "r5c_components_and_free",
+  "description": "R5.C: two free components of two points with a distance, and two free points with no constraint, added in the sequence 1 (A), 2 (free), 3 (A), 4 (B), 5 (free), 6 (B).",
+  "geometry": [
+    { "id": 1, "point": [0.0, 0.0] },
+    { "id": 2, "point": [10.0, 0.0] },
+    { "id": 3, "point": [1.0, 0.0] },
+    { "id": 4, "point": [0.0, 5.0] },
+    { "id": 5, "point": [20.0, 0.0] },
+    { "id": 6, "point": [1.0, 5.0] }
+  ],
+  "dimensions": [
+    { "id": 101, "type": "DCM_DISTANCE", "value": 2.0, "geometry": [1, 3] },
+    { "id": 102, "type": "DCM_DISTANCE", "value": 3.0, "geometry": [4, 6] }
+  ],
+  "steps": [
+    { "op": "add_all" },
+    { "op": "evaluate" },
+    { "op": "re_evaluate" }
+  ]
+}

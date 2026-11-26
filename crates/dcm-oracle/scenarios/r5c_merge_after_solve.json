@@ -1,0 +1,27 @@
+{
+  "name": "r5c_merge_after_solve",
+  "description": "R5.C: two solved components (1, 2) and (3, 4). Then a distance between 2 and 3 joins the two partitions, and two re_evaluate calls follow.",
+  "geometry": [
+    { "id": 1, "point": [0.0, 0.0] },
+    { "id": 2, "point": [2.0, 0.0] },
+    { "id": 3, "point": [5.0, 0.0] },
+    { "id": 4, "point": [7.0, 0.0] }
+  ],
+  "dimensions": [
+    { "id": 101, "type": "DCM_DISTANCE", "value": 3.0, "geometry": [1, 2] },
+    { "id": 102, "type": "DCM_DISTANCE", "value": 3.0, "geometry": [3, 4] },
+    { "id": 103, "type": "DCM_DISTANCE", "value": 4.0, "geometry": [2, 3] }
+  ],
+  "steps": [
+    { "op": "add", "id": 1 },
+    { "op": "add", "id": 2 },
+    { "op": "add", "id": 3 },
+    { "op": "add", "id": 4 },
+    { "op": "add", "id": 101 },
+    { "op": "add", "id": 102 },
+    { "op": "evaluate" },
+    { "op": "add", "id": 103 },
+    { "op": "re_evaluate" },
+    { "op": "re_evaluate" }
+  ]
+}

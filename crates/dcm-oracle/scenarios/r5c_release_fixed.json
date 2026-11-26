@@ -1,0 +1,22 @@
+{
+  "name": "r5c_release_fixed",
+  "description": "R5.C: a fixed point 1 with a distance to 2, and a free component (3, 4). After the solve, a second fix releases 1, and two re_evaluate calls follow.",
+  "geometry": [
+    { "id": 1, "point": [0.0, 0.0] },
+    { "id": 2, "point": [3.0, 0.0] },
+    { "id": 3, "point": [0.0, 7.0] },
+    { "id": 4, "point": [1.0, 7.0] }
+  ],
+  "dimensions": [
+    { "id": 101, "type": "DCM_DISTANCE", "value": 5.0, "geometry": [1, 2] },
+    { "id": 102, "type": "DCM_DISTANCE", "value": 2.0, "geometry": [3, 4] }
+  ],
+  "steps": [
+    { "op": "add_all" },
+    { "op": "fix", "id": 1 },
+    { "op": "evaluate" },
+    { "op": "fix", "id": 1 },
+    { "op": "re_evaluate" },
+    { "op": "re_evaluate" }
+  ]
+}
