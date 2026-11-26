@@ -80,6 +80,10 @@ pub struct GlobalData {
     pub ellipses: i32,
     /// The count of the relative transform geometries (+164): `count_geometry` for the type 26
     pub relative_transforms: i32,
+    /// The sum of the two t node counts (+148 and +152). Only `DCM2_t_node::activate` (0xafefb0),
+    /// `DCM2_t_node::initialise` (0xb02580), and `DCM2_t_node::erase` (0xb02470) change them. The port makes no t
+    /// node, thus the sum stays 0.
+    pub t_nodes: i32,
 }
 
 impl GlobalData {

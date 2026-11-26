@@ -7,7 +7,8 @@
 //! The original keeps pointers to the geometries and to the dimension data. This port keeps values: each
 //! geometry is a [`BondGeometry`], and the bond holds a copy of the [`DimensionData`]. The root functions write
 //! the roots and the flag 0x10 of that copy. The caller writes the copy back to its d node after the root
-//! function. A construction does not write the dimension data.
+//! function. A construction writes only the help parameter of an end (`DCM2_t_p_pa`), and the caller writes the help
+//! parameters back with `System::store_bond_help_parameters`.
 //!
 //! The bond does not keep these fields of the original, because the slice does not read them: +24 (the
 //! dimension end), +132 (3), +224, +232 and +264 (the line and the data of a MIDSTAR_CEN conversion), +248
