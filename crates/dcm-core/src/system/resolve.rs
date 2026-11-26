@@ -1034,18 +1034,15 @@ impl<F: Application> System<F> {
             not_in_slice("DCM2_equal_para_pruner::run(0)", 0x90_f230, "K.5");
         }
         let old = self.g_nodes[g].resolvable_type;
-        let (code, _stack) = self.resolvable(g, true, true);
+        let (code, stack) = self.resolvable(g, true, true);
         self.g_nodes[g].resolvable_type = code;
         if code == 0 {
             return false;
         }
-        if code != old {
-            let stack = self.resolvable(g, true, true).1;
+        if code != old && self.determine_resolve_level(p, g, &stack, true) == 0 {
+            self.g_nodes[g].resolvable_type = old;
             if self.determine_resolve_level(p, g, &stack, true) == 0 {
-                self.g_nodes[g].resolvable_type = old;
-                if self.determine_resolve_level(p, g, &stack, true) == 0 {
-                    return false;
-                }
+                return false;
             }
         }
         if self.g_nodes[g].flags & DANGLING != 0 {
