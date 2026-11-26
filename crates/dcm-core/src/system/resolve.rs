@@ -688,7 +688,7 @@ impl<F: Application> System<F> {
         if r != 0 {
             return r;
         }
-        let pair = self.star_set_resolvable(g);
+        let pair = self.star_set_resolvable(g, u.alt.as_mut());
         if pair != 0 {
             return pair;
         }

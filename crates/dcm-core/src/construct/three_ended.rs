@@ -2,8 +2,9 @@
 //!
 //! A bond has a third end (+48) when a d node with three geometries loads it: the axis of SYMMETRIC, or the third
 //! point of a midpoint star. The type of the bond (+92) selects the root family. This module has the midpoint root,
-//! the symmetry roots of the type 40, and the root of the type 41 for two points or circles. The root of the type 41
-//! for two lines, the patterns (42), and the relative transforms (64, 65) give a named panic with their task.
+//! the symmetry roots of the type 40, the roots of the type 41 for two points, circles, or lines, and the
+//! constructions of two symmetric lines and of the axis of two points. The patterns (42) and the relative transforms
+//! (64, 65) give a named panic with their task.
 
 use d3u::geom::Vec2;
 
@@ -336,7 +337,7 @@ pub fn r_l_pp_symmetry(b: &mut BondData) -> i32 {
 ///
 /// - `s > A` (`comisd` with `ja`) gives the root 1.
 /// - Else `−A > s` (`ja`) gives the root 2.
-/// - Else the root is 3 if `c ≤ A` (`ucomisd` with `setbe`, thus 3 for a NaN), and 4 if not.
+/// - Else the root is 4 if `c ≤ A` (`ucomisd` with `setbe`, thus 4 for a NaN), and 3 if not.
 ///
 /// The function writes the root directly into the dword +108 of the dimension data, not through `set_root`.
 ///
