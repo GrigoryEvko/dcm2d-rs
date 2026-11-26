@@ -34,7 +34,7 @@ use crate::model::list::nodes_of;
 use crate::model::transform::Transform2d;
 use crate::system::System;
 use crate::system::compute::ln_projected_point;
-use crate::system::failure::rig::geometries_parallel;
+use crate::system::failure::rig::{geometries_parallel, geometries_perpendicular};
 use crate::system::nodes::{Bond, DNode, GNode};
 
 /// The type bits of the geometries with a position (0xF847F, `value(true)`, slot 169).
@@ -347,26 +347,19 @@ impl<F: Application> System<F> {
         self.gm_transform(a, &t);
     }
 
-    /// `DCM2_subdiagram::make_angle_constraint_row(d, true)` (0xab38b0) for a PARALLEL of two points or lines: `true`
-    /// if the d node needs a row. Then `d_node_diag_row` goes to LABEL_4. O(1).
+    /// `DCM2_subdiagram::make_angle_constraint_row(d, true)` (0xab38b0) for two points or lines: `true` if the d node
+    /// needs a row. Then `d_node_diag_row` goes to LABEL_4. O(1).
     ///
-    /// A record with no angle component gives `true`. Two angle components with different columns give `true` if
-    /// one has the fixed type 0 or the geometries are not parallel. Else (LABEL_6) the result is `true` only if the
-    /// geometries are not parallel (`DCM2_geometries_parallel`, 0x5c00e0). The g2 globals byte +104
+    /// The geometries are aligned if they are parallel (`DCM2_geometries_parallel`, 0x5c00e0) for a PARALLEL (type
+    /// 4), or perpendicular (`DCM2_geometries_perpendicular`, 0x5c0160) for a PERPENDICULAR (type 5). The other types
+    /// are not aligned. A record with no angle component gives `true`. Two angle components with different columns
+    /// give `true` if one has the fixed type 0 or the geometries are not aligned. Else (LABEL_6) the result is `true`
+    /// only if the geometries are not aligned. Thus the other types always give `true`. The g2 globals byte +104
     /// (`solving_for_foa`) is clear, and a point or a line is not an anisotropically scalable set (slot 936). The
     /// geometries are the ends of the first bond (+120) and of its pair.
-    ///
-    /// # Panics
-    ///
-    /// For a type other than PARALLEL: `DCM2_geometries_perpendicular` is not in the slice.
     #[must_use]
     pub fn make_angle_constraint_row(&self, s: &Subdiagram, d: Id<DNode>) -> bool {
-        let node = &self.d_nodes[d];
-        assert!(
-            node.kind == ConstraintKind::PARALLEL,
-            "make_angle_constraint_row (0xab38b0) of the type {} is not in the slice",
-            node.kind.0
-        );
+        let kind = self.d_nodes[d].kind;
         let [first, second] = self.d_ends(d);
         let (x, y) = (
             s.record(self.use_numericg(s, first)),
@@ -381,11 +374,18 @@ impl<F: Application> System<F> {
         };
         let view = self.bond_globals().view;
         let angular = self.globals.resolutions.angular;
-        let parallel = || geometries_parallel(&self.bond_geometry(first), &self.bond_geometry(second), angular, &view);
-        if x.columns[a] != y.columns[b] && (x.fixed[a] == 0 || y.fixed[b] == 0 || !parallel()) {
+        let aligned = || {
+            let (g1, g2) = (self.bond_geometry(first), self.bond_geometry(second));
+            match kind {
+                ConstraintKind::PARALLEL => geometries_parallel(&g1, &g2, angular, &view),
+                ConstraintKind::PERPENDICULAR => geometries_perpendicular(&g1, &g2, angular, &view),
+                _ => false,
+            }
+        };
+        if x.columns[a] != y.columns[b] && (x.fixed[a] == 0 || y.fixed[b] == 0 || !aligned()) {
             return true;
         }
-        !parallel()
+        !aligned()
     }
 
     /// The step of `process_for_resolve` (0xac7e40, decompiled lines 324 to 339) with `anti_coi` for the component
@@ -546,5 +546,13 @@ mod tests {
         assert!(s.make_angle_constraint_row(&sub, parallel));
         s.gm_make_identical(l2, l1);
         assert!(!s.make_angle_constraint_row(&sub, parallel));
+        // A PERPENDICULAR of two parallel lines needs a row. After `make_geometries_perpendicular`, it needs none.
+        s.d_nodes[parallel].kind = ConstraintKind::PERPENDICULAR;
+        assert!(s.make_angle_constraint_row(&sub, parallel));
+        s.make_geometries_perpendicular(&mut sub, l2, l1);
+        assert!(!s.make_angle_constraint_row(&sub, parallel));
+        // A different angle type is never aligned.
+        s.d_nodes[parallel].kind = ConstraintKind::ANGLE;
+        assert!(s.make_angle_constraint_row(&sub, parallel));
     }
 }
