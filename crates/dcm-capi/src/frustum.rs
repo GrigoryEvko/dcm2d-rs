@@ -23,8 +23,8 @@ use core::cell::{RefCell, RefMut};
 use core::ffi::{CStr, c_void};
 
 use dcm_frustum::app::{
-    AppPtr, Control, DimensionRead, DirectedDistance, Equations, GeometryOutput, GeometryProperty, GeometryRead,
-    IDENTITY, Resolution, StatusOutput, TaskSet, ValueOutput,
+    AppPtr, Control, DimensionRead, DirectedDistance, Ellipses, Equations, GeometryOutput, GeometryProperty,
+    GeometryRead, HelpParameters, IDENTITY, Resolution, StatusOutput, TaskSet, ValueOutput,
 };
 use dcm_types::enums::{DNodeStatus, DType, DebugMessageType, FOutcome, GNodeStatus, GType, NodeType, SatisfiedStatus};
 use dcm_types::ffi::{self, DCM_frustum_functions};
@@ -432,6 +432,61 @@ impl GeometryOutput for CApp {
             // SAFETY: the application registered `f` with the C signature of the field.
             unsafe { f(g.as_raw()) };
         }
+    }
+}
+
+impl Ellipses for CApp {
+    fn ellipse_center(&self, g: AppPtr) -> [f64; 2] {
+        self.vector(self.table.ellipse_center, c"DCM_ellipse_center", g)
+    }
+
+    fn ellipse_direction(&self, g: AppPtr) -> [f64; 2] {
+        self.vector(self.table.ellipse_direction, c"DCM_ellipse_direction", g)
+    }
+
+    fn ellipse_major_radius(&self, g: AppPtr) -> f64 {
+        let f = self.required(self.table.ellipse_major_radius, c"DCM_ellipse_major_radius");
+        // SAFETY: the application registered `f` with the C signature of the field.
+        unsafe { f(g.as_raw()) }
+    }
+
+    fn ellipse_minor_radius(&self, g: AppPtr) -> f64 {
+        let f = self.required(self.table.ellipse_minor_radius, c"DCM_ellipse_minor_radius");
+        // SAFETY: the application registered `f` with the C signature of the field.
+        unsafe { f(g.as_raw()) }
+    }
+
+    fn set_major_radius(&self, g: AppPtr, radius: f64) {
+        let f = self.required(self.table.set_major_radius, c"DCM_set_major_radius");
+        // SAFETY: the application registered `f` with the C signature of the field.
+        unsafe { f(radius, g.as_raw()) };
+    }
+
+    fn set_minor_radius(&self, g: AppPtr, radius: f64) {
+        let f = self.required(self.table.set_minor_radius, c"DCM_set_minor_radius");
+        // SAFETY: the application registered `f` with the C signature of the field.
+        unsafe { f(radius, g.as_raw()) };
+    }
+}
+
+impl HelpParameters for CApp {
+    fn dimension_parameter(&self, d: AppPtr, g: AppPtr) -> f64 {
+        let f = self.required(self.table.dimension_parameter, c"DCM_dimension_parameter");
+        // SAFETY: the application registered `f` with the C signature of the field.
+        unsafe { f(d.as_raw(), g.as_raw()) }
+    }
+
+    fn dimension_point_update(&self, d: AppPtr, g: AppPtr, point: [f64; 2]) {
+        let f = self.required(self.table.dimension_point_update, c"DCM_dimension_point_update");
+        let mut values = point;
+        // SAFETY: the application registered `f` with the C signature of the field. `values` holds two values.
+        unsafe { f(values.as_mut_ptr(), d.as_raw(), g.as_raw()) };
+    }
+
+    fn dimension_parameter_update(&self, value: f64, d: AppPtr, g: AppPtr) {
+        let f = self.required(self.table.dimension_parameter_update, c"DCM_dimension_parameter_update");
+        // SAFETY: the application registered `f` with the C signature of the field.
+        unsafe { f(value, d.as_raw(), g.as_raw()) };
     }
 }
 

@@ -37,8 +37,8 @@ use dcm_core::system::delete::{d_handle, e_handle, g_handle, r_handle, v_handle}
 use dcm_core::system::e_node::ENode;
 use dcm_core::system::nodes::{DNode, GNode, RNode};
 use dcm_frustum::app::{
-    AppPtr, Control, DimensionRead, DirectedDistance, Equations, GeometryOutput, GeometryProperty, GeometryRead,
-    IDENTITY, Resolution, StatusOutput, TaskSet, ValueOutput,
+    AppPtr, Control, DimensionRead, DirectedDistance, Ellipses, Equations, GeometryOutput, GeometryProperty,
+    GeometryRead, HelpParameters, IDENTITY, Resolution, StatusOutput, TaskSet, ValueOutput,
 };
 use dcm_types::enums::{
     DNodeStatus, DType, DebugMessageType, FOutcome, GNodeStatus, GType, NodeType, Option as DcmOption, SatisfiedStatus,
@@ -739,6 +739,71 @@ impl GeometryOutput for PortApp {
 
     fn spline_changed(&self, g: AppPtr) {
         self.pointer_only("spline_changed", g);
+    }
+}
+
+impl PortApp {
+    /// The body of `ellipse_major_radius` and `ellipse_minor_radius`: the scenario format has no ellipse, thus the C
+    /// callback records an error and gives 0.
+    fn ellipse_radius(&self, name: &'static str, g: AppPtr) -> f64 {
+        self.callback(
+            name,
+            || 0.0,
+            0.0,
+            |state| {
+                let id = app(g)?;
+                let shape = state.model.shape(id)?;
+                Err(format!("app#{id} is a {shape:?}, and {name} does not apply"))
+            },
+        )
+    }
+}
+
+impl Ellipses for PortApp {
+    fn ellipse_center(&self, g: AppPtr) -> [f64; 2] {
+        self.vector("ellipse_center", g, |_| None)
+    }
+
+    fn ellipse_direction(&self, g: AppPtr) -> [f64; 2] {
+        self.vector("ellipse_direction", g, |_| None)
+    }
+
+    fn ellipse_major_radius(&self, g: AppPtr) -> f64 {
+        self.ellipse_radius("ellipse_major_radius", g)
+    }
+
+    fn ellipse_minor_radius(&self, g: AppPtr) -> f64 {
+        self.ellipse_radius("ellipse_minor_radius", g)
+    }
+
+    fn set_major_radius(&self, g: AppPtr, radius: f64) {
+        self.update("set_major_radius", Value::F64(radius.into()), &[g]);
+    }
+
+    fn set_minor_radius(&self, g: AppPtr, radius: f64) {
+        self.update("set_minor_radius", Value::F64(radius.into()), &[g]);
+    }
+}
+
+impl HelpParameters for PortApp {
+    fn dimension_parameter(&self, d: AppPtr, g: AppPtr) -> f64 {
+        self.callback(
+            "dimension_parameter",
+            || 0.0,
+            0.0,
+            |state| {
+                let args = vec![state.pointer(d), state.pointer(g)];
+                Ok(((args, Vec::new(), Some(Value::F64(0.0.into()))), 0.0))
+            },
+        )
+    }
+
+    fn dimension_point_update(&self, d: AppPtr, g: AppPtr, point: [f64; 2]) {
+        self.update("dimension_point_update", Value::doubles(&point), &[d, g]);
+    }
+
+    fn dimension_parameter_update(&self, value: f64, d: AppPtr, g: AppPtr) {
+        self.update("dimension_parameter_update", Value::F64(value.into()), &[d, g]);
     }
 }
 
@@ -1855,6 +1920,15 @@ mod tests {
             table.equal_distance_dimension_point_update.unwrap()(point.as_ptr().cast_mut(), p(2), p(1), p(3));
             table.dimension_parameters_update.unwrap()(p(2), point.as_ptr().cast_mut());
             table.equal_distance_dimension_parameter_update.unwrap()(0.5, p(2), p(1), p(3));
+            table.ellipse_center.unwrap()(pair.as_mut_ptr(), p(1));
+            table.ellipse_direction.unwrap()(pair.as_mut_ptr(), p(1));
+            table.ellipse_major_radius.unwrap()(p(1));
+            table.ellipse_minor_radius.unwrap()(p(1));
+            table.set_major_radius.unwrap()(2.0, p(1));
+            table.set_minor_radius.unwrap()(1.0, p(1));
+            table.dimension_parameter.unwrap()(p(2), p(1));
+            table.dimension_point_update.unwrap()(point.as_ptr().cast_mut(), p(2), p(1));
+            table.dimension_parameter_update.unwrap()(0.25, p(2), p(1));
             answers
         };
         let c_entries = active.finish().expect("finish the session").entries;
@@ -1877,10 +1951,19 @@ mod tests {
         port.equal_distance_dimension_point_update(a(2), a(1), a(3), point);
         port.dimension_parameters_update(a(2), point);
         port.equal_distance_dimension_parameter_update(0.5, a(2), a(1), a(3));
+        port.ellipse_center(a(1));
+        port.ellipse_direction(a(1));
+        port.ellipse_major_radius(a(1));
+        port.ellipse_minor_radius(a(1));
+        port.set_major_radius(a(1), 2.0);
+        port.set_minor_radius(a(1), 1.0);
+        port.dimension_parameter(a(2), a(1));
+        port.dimension_point_update(a(2), a(1), point);
+        port.dimension_parameter_update(0.25, a(2), a(1));
         assert_eq!(port_answers, c_answers);
         assert_eq!(c_answers.0, 1, "COMSOL gives DCM_ALLOW_ZERO_RADIUS_OFF");
         assert_eq!(port.state.borrow().entries, c_entries);
-        assert_eq!(c_entries.len(), 15);
+        assert_eq!(c_entries.len(), 24);
     }
 
     #[test]

@@ -298,6 +298,51 @@ pub trait GeometryOutput {
     }
 }
 
+/// The library reads or changes an ellipse: the ellipse members of the groups
+/// [`crate::groups::Group::GeometryRead`] and [`crate::groups::Group::GeometryOutput`].
+///
+/// The original has no default for these fields. An adapter sends "unregistered frustum function" for a null field,
+/// as [`GeometryRead`] does. The core has no ellipse yet. Thus [`Application`] does not include this trait, and the
+/// task that ports the ellipse adds it.
+pub trait Ellipses {
+    /// Return the center of an ellipse. Field `ellipse_center` (6).
+    fn ellipse_center(&self, g: AppPtr) -> [f64; 2];
+
+    /// Return the major direction of an ellipse. Field `ellipse_direction` (7).
+    fn ellipse_direction(&self, g: AppPtr) -> [f64; 2];
+
+    /// Return the major radius of an ellipse. Field `ellipse_major_radius` (8).
+    fn ellipse_major_radius(&self, g: AppPtr) -> f64;
+
+    /// Return the minor radius of an ellipse. Field `ellipse_minor_radius` (9).
+    fn ellipse_minor_radius(&self, g: AppPtr) -> f64;
+
+    /// Give an ellipse its new major radius. Field `set_major_radius` (48).
+    fn set_major_radius(&self, g: AppPtr, radius: f64);
+
+    /// Give an ellipse its new minor radius. Field `set_minor_radius` (49).
+    fn set_minor_radius(&self, g: AppPtr, radius: f64);
+}
+
+/// The library reads or changes the help point or the help parameter of a dimension: the members of the groups
+/// [`crate::groups::Group::DimensionRead`] and [`crate::groups::Group::ValueOutput`] with no default.
+///
+/// An adapter sends "unregistered frustum function" for a null field. The core calls no method of this trait yet.
+/// Thus [`Application`] does not include it, and the task that ports the first caller adds it.
+pub trait HelpParameters {
+    /// Return the parameter of the help point of a dimension on a parametric geometry. Field `dimension_parameter`
+    /// (74).
+    fn dimension_parameter(&self, d: AppPtr, g: AppPtr) -> f64;
+
+    /// Give the new help point of a dimension on a geometry. Field `dimension_point_update` (25). A read of the C
+    /// result by the library is not measured, and `BasicCGHandler::DCM_dimension_point_update` of COMSOL (BCH
+    /// 0x46740) gives no value.
+    fn dimension_point_update(&self, d: AppPtr, g: AppPtr, point: [f64; 2]);
+
+    /// Give the new parameter of the help point of a dimension. Field `dimension_parameter_update` (77).
+    fn dimension_parameter_update(&self, value: f64, d: AppPtr, g: AppPtr);
+}
+
 /// The library tells the application a new help point or a new parameter of a dimension: the members of group
 /// [`crate::groups::Group::ValueOutput`] with a default function of no effect.
 ///
