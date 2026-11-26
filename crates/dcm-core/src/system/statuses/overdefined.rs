@@ -169,15 +169,15 @@ impl<F: Application> System<F> {
     /// 2. A d node with the property bit 3 (byte +284) gets [`Self::find_one_point_components`] of the g node of its
     ///    first bond with the bond type 3.
     /// 3. For each component of each list, in the order of the lists: each d node, from the top of the stack of the
-    ///    component, gets the flag. A d node with the public status 3 (`D_OVER_DEFINED`, +216) and no bit 1 in the
-    ///    flag word +296 marks the component.
-    /// 4. Each d node of a marked component, from the top, gets slot 43 (`set_output_status(3, null)`,
+    ///    component, gets the flag. The component is over-defined if one of its d nodes has the public status 3
+    ///    (`D_OVER_DEFINED`, +216) and no bit 1 in the flag word +296.
+    /// 4. Each d node of an over-defined component, from the top, gets slot 43 (`set_output_status(3, null)`,
     ///    [`Self::set_d_output_status`]). Then the g nodes of its first and its second bond get slot 68
     ///    (`set_output_status(3)`, [`Self::set_output_status`]).
     /// 5. The two d lists (+104, +144) lose the flag (slot 4).
     ///
-    /// Measured with `gdb` in step 62 of `c8_over_defined_rectangle`: one find from line 5 (the PARALLEL 20). The
-    /// component of the PERPENDICULAR 22 (the status 3) is marked. Slot 43 is `DCM2_v_node::set_output_status`
+    /// Measured with `gdb` in step 62 of `c8_over_defined_rectangle`: one find from line 5 (the PARALLEL 20). Only the
+    /// component of the PERPENDICULAR 22 (the status 3) is over-defined. Slot 43 is `DCM2_v_node::set_output_status`
     /// (0xb854d0), and slot 68 is `DCM2_g_node::set_output_status` (0x2771c0). The four statuses are 3 before the calls.
     ///
     /// # Panics
@@ -193,15 +193,15 @@ impl<F: Application> System<F> {
             let first = self.bonds[self.d_nodes[d].bonds[0]].g_node;
             for list in self.find_one_point_components(first, ANGLE_BOND_TYPE) {
                 for component in list.components {
-                    let mut marked = false;
+                    let mut over_defined = false;
                     for &x in component.d_nodes.iter().rev() {
                         let node = &self.d_nodes[x];
                         if node.status == D_OVER_DEFINED && node.flags & D_BETWEEN_FIXED == 0 {
-                            marked = true;
+                            over_defined = true;
                         }
                         flagged.insert(x);
                     }
-                    if !marked {
+                    if !over_defined {
                         continue;
                     }
                     for &x in component.d_nodes.iter().rev() {

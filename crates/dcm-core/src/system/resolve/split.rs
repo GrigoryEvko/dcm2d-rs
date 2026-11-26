@@ -13,6 +13,9 @@
 //!    (`DCM2_radius_g_node::system`, 0x35c7b0) gives 1 ([`System::erase_split_child`]).
 //!
 //! The order is important: `erase` erases each d node that is still on the bond list of the child.
+//!
+//! Step 2 also moves the bonds of a one-point child of `split_off_one_point` back to its parent. Then
+//! [`System::clean_up_split_node`] erases that child and its marker.
 
 use dcm_frustum::app::Application;
 

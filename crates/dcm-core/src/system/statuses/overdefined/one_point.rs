@@ -24,7 +24,7 @@ use crate::system::nodes::{Bond, DNode, GNode};
 pub struct Component {
     /// The level of the g node at the start of the tree edge (+52)
     pub depth: i32,
-    /// The lowest level that a bond of the component reaches (+56). The constructor writes the depth.
+    /// The lowest level at the other end of a bond of the component (+56). The constructor writes the depth.
     pub low: i32,
     /// The stack of the d nodes (+64 thru +1087, the top at +1096, the count at +1104). The last entry is the top,
     /// thus the index 0 of the original is the last entry. The constructor pushes the d node of the tree edge.

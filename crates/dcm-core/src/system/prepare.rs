@@ -668,8 +668,8 @@ impl<F: Application> System<F> {
     ///    +128) go back to +104 and +144 ([`Self::move_pre_res_lists_back`]).
     /// 3. `DCM2_d_node_list::clean_up` on the dimension list, from the head: slot 37 of a d node
     ///    (`DCM2_d_node::clean_up`, 0x414c90) moves a bond back to its initial g node ([`Self::clean_up_d_node`]).
-    ///    Only `split_radius` moves a bond in the slice. The other d lists are empty. The r nodes have no state for
-    ///    `DCM2_r_node_list::clean_up`.
+    ///    The bonds on a radius child of `split_radius` or on a one-point child of `split_off_one_point` go back to
+    ///    the parent. The other d lists are empty. The r nodes have no state for `DCM2_r_node_list::clean_up`.
     /// 4. The unresolved list (+80), the resolved list (+72), and the unresolvable list (+88) move into the unknown
     ///    list, each node to the head. Thus the unknown list becomes reverse(unresolvable) ++ reverse(resolved) ++
     ///    reverse(unresolved) ++ the old unknown list.
