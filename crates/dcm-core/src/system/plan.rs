@@ -940,10 +940,8 @@ mod tests {
         let main = m.s.main;
         assert_eq!(m.s.partition_resolve_level(main, m.ids[&3]), 1);
         assert!(m.plan());
-        assert_eq!(m.resolve_order()[0], 3);
-        // The ANGLE does not join L0 and L: the two lines have different parallel classes.
-        let classes: Vec<[i32; 4]> = [1, 2, 3].iter().map(|a| m.s.g_nodes[m.ids[a]].classes).collect();
-        assert_eq!(classes, [[2, 0, 0, 1], [0, 1, 0, 0], [3, 0, 0, 2]]);
+        // Measured in the original: L, then F, then L0.
+        assert_eq!(m.resolve_order(), [3, 2, 1]);
     }
 
     /// The classes of the circles of `r5_circle_radius_tangent` that the original gives (measured): C0 [0, 1, 1, 0]
@@ -977,12 +975,10 @@ mod tests {
 
     /// The classes of `r5_line_angle_distance` that the original gives (measured at +148 to +163 after the solve):
     /// L0 1, F 2, L 3. The criterion of the original puts F before L0 (measured), thus `order_dcm` gives F, L0, L.
-    /// A step between `order_dcm` and `prune_equivalent` puts the fixed line before the fixed point. It is not a
+    /// `DCM2_between_fixed::add_equivalents` (0x25d930) puts the fixed line before the fixed point. It is not a
     /// reversal of the fixed nodes: the two fixed points of `r5_point_two_distances` keep the order of the sort
-    /// (measured). The port gives F 1, L0 2. The order of F and L0 shows in the refresh of a second
-    /// `re_evaluate`, which walks `resolved_list`.
+    /// (measured).
     #[test]
-    #[ignore = "the step that puts a fixed line before a fixed point before prune_equivalent is not found"]
     fn the_line_model_has_the_classes_of_the_original() {
         let geometry = [
             (1, Shape::Line([0.0, 0.0], [1.0, 0.0])),

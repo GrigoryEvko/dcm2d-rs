@@ -68,6 +68,7 @@ impl<F: Application> System<F> {
     /// nothing. With the option on, the original calls `abort_dcm` more times than the port, and an abort stops the
     /// rules (`LABEL_299`).
     pub fn prune_overconstrained(&mut self, p: Id<Partition>) -> bool {
+        self.between_fixed_order(p);
         let counts = self.prune_equivalent(p, false);
         let plan = &mut self.partitions[p].plan;
         plan.class_counts = (counts.classes + counts.sum, counts.radius_classes);
@@ -75,6 +76,65 @@ impl<F: Application> System<F> {
             self.class_buckets(p, counts.classes);
         }
         true
+    }
+
+    /// The order of `unknown_list` after `DCM2_between_fixed::add_equivalents(d_fixed_eq, a1)` (0x25d930), which
+    /// `prune_overconstrained` calls at decompiled line 631, before `prune_equivalent`. O(n).
+    ///
+    /// The fixed nodes (+140 = 0) go to `g_fixed` and the free nodes to `g_temp`, each to the head. `g_temp` goes
+    /// back to `unknown_list` (0x730b20 reverses it again). Then `add_concentrics` (0x25d4a0) and
+    /// `add_angular_constraints` (0x259ec0) change the order of `g_fixed`, and `g_fixed` goes back to the head of
+    /// `unknown_list`. Each helper does nothing for less than two nodes. For fixed points and one fixed line, the
+    /// net order is the fixed line, then the fixed points in their order, then the free nodes in their order.
+    /// `order_dcm` puts the fixed nodes first, thus the port moves only a fixed line before the fixed points.
+    ///
+    /// `add_identicals` (0x259530) and `add_simple_constraints` (0x263370) also move the nodes, but they keep the
+    /// order for the slice. The measured classes of `r5_line_angle_distance` and `o4_angle_lines` agree.
+    ///
+    /// # Panics
+    ///
+    /// With two fixed nodes or more, for a fixed node that is not a point or a line (the concentric bonds and the
+    /// equal radii of `add_concentrics` and `add_set_equal_radii`), for two fixed lines or more (the PARALLEL and
+    /// PERPENDICULAR bonds of `add_angular_constraints`), and for a node of a set: task L.3. Identical fixed points
+    /// (the groups of 0x259230) are not tested: open item.
+    ///
+    /// Open item: `partition/between_fixed.rs` ports the full `add_equivalents` for `partition()`, on the list of
+    /// main and with the target list +144. Here the original calls it on the partition, with the temporary d list
+    /// `d_fixed_eq`. A port that gives that function a partition and a target list can replace this function.
+    fn between_fixed_order(&mut self, p: Id<Partition>) {
+        let unknown = self.partitions[p].unknown;
+        let nodes = nodes_of(&self.g_nodes, &self.g_lists, unknown);
+        assert!(
+            nodes
+                .iter()
+                .all(|&g| self.g_nodes[g].geometry.type_bit & 0x400_0380 == 0),
+            "the sets of DCM2_between_fixed::add_equivalents (0x25d930) come with task L.3"
+        );
+        let fixed: Vec<Id<GNode>> = nodes
+            .iter()
+            .copied()
+            .filter(|&g| self.g_nodes[g].fixed.0 == 0 && !self.g_nodes[g].geometry.is_not_geometry())
+            .collect();
+        if fixed.len() < 2 {
+            return;
+        }
+        let kinds: Vec<i32> = fixed.iter().map(|&g| self.g_nodes[g].geometry.kind.0).collect();
+        assert!(
+            kinds.iter().all(|&k| k == 0 || k == 1) && kinds.iter().filter(|&&k| k == 1).count() <= 1,
+            "add_concentrics and add_angular_constraints of DCM2_between_fixed (0x25d4a0, 0x259ec0) with these \
+             fixed nodes come with task L.3"
+        );
+        let Some(line) = fixed.iter().copied().find(|&g| self.g_nodes[g].geometry.kind.0 == 1) else {
+            return;
+        };
+        if nodes[0] == line {
+            return;
+        }
+        // Move the line to the head: the other nodes keep their order.
+        let temp = self.g_lists.insert(NodeList::new());
+        move_to_list(&mut self.g_nodes, &mut self.g_lists, line, Some(temp), None);
+        move_to_list(&mut self.g_nodes, &mut self.g_lists, line, Some(unknown), None);
+        self.g_lists.remove(temp);
     }
 
     /// `DCM2_idimension_system::prune_equivalent(list, &a2, &a3, a4)` (0x632f70 and its part 0x62eb20) on
