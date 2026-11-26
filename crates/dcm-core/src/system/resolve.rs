@@ -1248,7 +1248,8 @@ impl<F: Application> System<F> {
             2 => {
                 self.split_radius(p, g, unknown);
             }
-            3 => not_in_slice("DCM2_g_node::split_ellipse", 0x90_f230, "B.3"),
+            // The resolve is 0x90f230. Its split of an ellipse is `split_ellipse` (0x902b90).
+            3 => not_in_slice("DCM2_g_node::split_ellipse", 0x90_2b90, "B.3"),
             // `resolve_set(R, U, &stack)` makes a `DCM2_resolved_set` at the head of R, and its result is the result.
             6 => return self.resolve_set(p, g, &stack, unknown),
             8 => return self.symmetric_pair_resolve(p, g, unknown),
