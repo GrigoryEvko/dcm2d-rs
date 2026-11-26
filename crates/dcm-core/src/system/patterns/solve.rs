@@ -12,6 +12,8 @@ use crate::system::nodes::GNode;
 /// The constant at 0xB99A18 (21959.04834, the bits 0x40D571C31800A7C6): `DCM2_gm_jiggle` (0x5c25c0) divides the
 /// linear resolution by this constant times the linear resolution for a circular pattern.
 const CIRCULAR_JIGGLE: f64 = f64::from_bits(0x40D5_71C3_1800_A7C6);
+/// `DCM_ALIGNMENT_ALIGN`: the alignment of the internal PARALLEL of a linear pattern node.
+const ALIGN: i32 = 2;
 
 impl<F: Application> System<F> {
     /// `DCM2_pattern::pattern_value(transformed)` (slot 86, 0x5b8bb0): the value (+392). With `transformed` and an
@@ -120,15 +122,17 @@ impl<F: Application> System<F> {
     /// 2. If the application does not supply the value: `initialise_pattern_value(0.0)` (slot 211, 0x5b1430) writes
     ///    the value 0.0. The numeric geometry +384 of the geometry is null in the port.
     /// 3. `pattern_set_closed_value(0)` (slot 92, 0x5a5290): +404 = 0.
-    /// 4. The axis from the reference: `set_fdirection` (slot 214, 0x5b0870) with slot 172 (`direction(true, true)`)
-    ///    of a reference line, or `initialise_circular_pattern_centre` (slot 215) with slot 169 (`value(true)`).
-    /// 5. `DCM2_g_node::make_constraint`: a PARALLEL (4, `DCM_ALIGNMENT_ALIGN`) or a CONCENTRIC (2) between the node
-    ///    and its reference in the system dimension list, with the bit 0x200 of +228.
-    ///
-    /// # Panics
-    ///
-    /// At step 4 for a circular node (`init_sense` and the fields +540 thru +575), and at step 5 for each node: the
-    /// internal constraint of a pattern node comes with task B.4.
+    /// 4. A circular node: +540 = 0.
+    /// 5. The axis from the reference: `set_fdirection` (slot 214, 0x5b0870) with slot 172 (`direction(true, true)`)
+    ///    of a reference line, or `initialise_circular_pattern_centre` (slot 215, 0x5b08b0) with slot 169
+    ///    (`value(true)`).
+    /// 6. A circular node: the geometry +432 = 0, `init_sense(1, false)` (0x5be600) writes +424 = 1, +428 = 1, and
+    ///    +429 = 0, then the word +428 = 0. The node bytes +545 and the qword +552 become 0.
+    /// 7. The internal constraint between the node and its reference in the system dimension list (+144 of the
+    ///    partition): refer to [`Self::make_pattern_parallel`] and [`Self::make_pattern_concentric`]. The original
+    ///    sets the bit 0x200 of the flag word +228 of the new d node. Only the constraint loops read that bit, and the
+    ///    port keeps no constraint loop.
+    /// 8. A circular node: +568 = the CONCENTRIC, the byte +544 = 0, and +560 = 0.
     pub(crate) fn initialise_pattern_node(
         &mut self,
         p: crate::model::arena::Id<crate::system::Partition>,
@@ -141,39 +145,225 @@ impl<F: Application> System<F> {
             data.reference
         };
         let linear = self.geometry(g).kind == GeometryKind::LINEAR_PATTERN;
-        assert!(
-            linear,
-            "the circular steps of DCM2_circular_pattern_node::initialise (0x79f910) come with task B.4"
-        );
-        let view = self.bond_globals().view;
-        let direction = self.bond_geometry(reference).direction(&view);
         let data = self.geometry_mut(g).pattern.as_mut().expect("a pattern geometry");
         if !data.app_supplies {
             data.value = 0.0;
         }
         data.int_404 = 0;
-        data.axis = direction;
-        panic!(
-            "the internal PARALLEL of DCM2_linear_pattern_node::initialise (0x79f7b0, DCM2_g_node::make_constraint) comes \
-             with task B.4"
-        );
+        let list = self.partitions[p].system_dimensions;
+        let view = self.bond_globals().view;
+        if linear {
+            let direction = self.bond_geometry(reference).direction(&view);
+            self.geometry_mut(g).pattern.as_mut().expect("a pattern geometry").axis = direction;
+            self.make_pattern_parallel(g, reference, list);
+            return;
+        }
+        self.g_nodes[g].pattern.as_mut().expect("a pattern node").int_540 = 0;
+        let centre = self.bond_geometry(reference).value(&view);
+        let data = self.geometry_mut(g).pattern.as_mut().expect("a pattern geometry");
+        data.axis = centre;
+        data.qword_432 = 0;
+        data.int_424 = 1;
+        data.word_428 = 0;
+        let node = self.g_nodes[g].pattern.as_mut().expect("a pattern node");
+        node.word_544 &= !0xFF00;
+        node.qword_552 = 0;
+        let concentric = self.make_constraint(g, reference, crate::model::kinds::ConstraintKind::CONCENTRIC, list);
+        let node = self.g_nodes[g].pattern.as_mut().expect("a pattern node");
+        node.concentric = Some(concentric);
+        node.word_544 &= !0xFF;
+        node.bytes_560[0] = 0;
+    }
+
+    /// `DCM2_g_node::make_constraint(reference, PARALLEL, list, DCM_ALIGNMENT_ALIGN, true)` (0x6003f0) on the
+    /// linear pattern node `g`. The result is the new d node. O(1).
+    ///
+    /// 1. The d node constructor (0x405980) with no dimension: [`Self::new_star_d_node`] makes the same node with the
+    ///    bonds on `g` and `reference` at the head of `list`. The dimension data of the constructor
+    ///    (`make_dimension_data`, 0x405700) gets the types of the two geometries.
+    /// 2. The pp alignment of the dimension data (+72) becomes `ALIGN` (2).
+    /// 3. Slot 39 (`just_constructed`, 0x412f50).
+    /// 4. Slot 51 (`DCM2_d_node::initialise(false, true, false)`, 0x414740): refer to `initialise_d_node`. Its
+    ///    activate counts the PARALLEL, and its `set_alignment` reads the alignment `ALIGN`.
+    ///
+    /// The overload 0x6003f0 does not call `DCM2_pp_alignment_handler::add_constraint`.
+    pub(crate) fn make_pattern_parallel(
+        &mut self,
+        g: Id<GNode>,
+        reference: Id<GNode>,
+        list: Id<crate::model::list::NodeList<crate::system::nodes::DNode>>,
+    ) -> Id<crate::system::nodes::DNode> {
+        use crate::model::kinds::ConstraintKind;
+        let kinds = (self.geometry(g).kind, self.geometry(reference).kind);
+        let d = self.new_star_d_node(list, ConstraintKind::PARALLEL, g, reference);
+        let mut data =
+            crate::model::dimension::DimensionData::new(ConstraintKind::PARALLEL, false, 0.0, 0, None, Some(kinds));
+        data.alignments[0] = ALIGN;
+        self.d_nodes[d].data = data;
+        self.just_constructed(d);
+        self.initialise_d_node(d);
+        d
     }
 
     /// `DCM2_patterned_d_node::activate(a1)` (slot 52, 0x7bda10): `count_dimension(16)` on the global data of the
     /// partition, then slot 89 (`prepare_for_resolve(a1, null, null)`, 0x7bda80) if the d node has no pattern star
-    /// (+320). The function does not call the base activate: the bonds and the rows do not change. O(1).
-    ///
-    /// # Panics
-    ///
-    /// At slot 89: the pattern star (`DCM2_pattern_star`, 0x238 bytes) and its three `DCM2_pattern_d_node` star d
-    /// nodes (the type 42) come with task B.4.
+    /// (+320). The function does not call the base activate: the bonds and the rows do not change. The port calls it
+    /// as `activate(true)`: refer to [`Self::prepare_patterned_for_resolve`]. O(1).
     pub(crate) fn activate_patterned_d_node(&mut self, d: crate::model::arena::Id<crate::system::nodes::DNode>) {
         let p = self.partition_of_d(d);
         self.partitions[p].global_data.count_dimension(16);
-        panic!(
-            "DCM2_patterned_d_node::prepare_for_resolve (0x7bda80): the pattern star and its three pattern d nodes come \
-             with task B.4"
-        );
+        if self.d_nodes[d].star.is_none() {
+            self.prepare_patterned_for_resolve(d, true);
+        }
+    }
+
+    /// `DCM2_pattern_node::compute(args)` (slot 185, 0x79def0). The result is `true` for a success. O(b) in the
+    /// supports.
+    ///
+    /// 1. Slot 187 (`restore_subgraphs`): no d node of the slice has a helper object.
+    /// 2. A node that is not `RESOLVED`, a fixed or frozen node (+140 ≤ 1), or the root −1 gives `true`.
+    /// 3. Slot 188 (`apply_internal`, 0x79f6e0): refer to [`Self::apply_pattern_internal`]. The result 0 gives
+    ///    `false`.
+    /// 4. `the_internal_compute_method(args byte 1, null)`: [`TStatus::Failed`] gives `false`.
+    /// 5. Slot 186 (`restore_graph`), then the transform of the geometry (`DCM2_geometry::transform`, 0x5b4480).
+    ///    With the incremental byte (2) and a transform that is not an offset identity, `mark_incremental`.
+    ///
+    /// The function writes no t status, and the byte 3 (`status_only`) has no effect.
+    ///
+    /// # Panics
+    ///
+    /// For `mark_incremental` (task K.5).
+    pub(crate) fn pattern_node_compute(&mut self, g: Id<GNode>, args: &crate::compute::ComputeArgs) -> bool {
+        use crate::model::status::TStatus;
+        let node = &self.g_nodes[g];
+        if self.s_status(g) != crate::system::resolve::RESOLVED || node.fixed.0 as u32 <= 1 || node.root_number == -1 {
+            return true;
+        }
+        if self.apply_pattern_internal(g) == TStatus::Failed {
+            return false;
+        }
+        if self.the_internal_compute_method(g, args.transform_propagation) == TStatus::Failed {
+            return false;
+        }
+        self.restore_graph(g);
+        if args.incremental {
+            let r = self.globals.resolutions;
+            let t = self
+                .geometry(g)
+                .slots
+                .read(self.globals.apply_state, r.angular, r.relative);
+            assert!(
+                t.am_i_offset_identity(r.relative, r.angular),
+                "mark_incremental of a pattern node (0x79def0) comes with task K.5"
+            );
+        }
+        true
+    }
+
+    /// `DCM2_pattern_node::apply_internal()` (slot 188, 0x79f6e0). O(1).
+    ///
+    /// A node with no radius bond list (+176), or with an active count that is not 1, gives the status 2. A step r
+    /// node that is not `RESOLVED` also gives 2. Else slot 158 of the r node (`DCM2_r_node::effective_value`,
+    /// 0x93e070) gives the value v, and `then_offset_1(v − pattern_value(true), false)` moves the value of the pattern.
+    /// The result is slot 96 of the r node (`DCM2_v_node::value_t_status`, 0xb856d0): 2 for an r node with no
+    /// variable (+128).
+    ///
+    /// Pitfall: the original sets the value first in `initialise_value` (slot 373, from slot 197), which the port does
+    /// not have. `gdb` measures the value 1.625 after it in the first solve of `p4_linear_pattern`, thus the original
+    /// computes `1.625 + (1.5 − 1.625)` and the port `0 + (1.5 − 0)`. The two sums are exact in that scenario.
+    pub(crate) fn apply_pattern_internal(&mut self, g: Id<GNode>) -> crate::model::status::TStatus {
+        use crate::model::status::TStatus;
+        let node = &self.g_nodes[g];
+        let Some(list) = node.radius_bonds else {
+            return TStatus::Exact;
+        };
+        if node.radius_bond_counts.0[0] != 1 {
+            return TStatus::Exact;
+        }
+        let head = self.radius_bond_lists[list]
+            .head()
+            .expect("a radius bond list with an active count has a head");
+        let r = self.radius_bonds[head].r_node;
+        let k = crate::system::edit::status_slot(self.globals.apply_state.0);
+        if self.r_nodes[r].s_status[k] != crate::system::resolve::RESOLVED {
+            return TStatus::Exact;
+        }
+        let value = self.r_nodes[r].data.value();
+        let delta = value - self.pattern_value(g, true);
+        self.then_offset_1(g, delta);
+        TStatus::Exact
+    }
+
+    /// `DCM2_pattern_node::update_internal_geometry()` (slot 204, 0x79d9a0). `output_all_transforms` (0x634db0)
+    /// calls it before the state becomes 0. O(1).
+    ///
+    /// 1. With bit 0 of +492 and an application value (slot 105): `pattern_set_app_supplies_value(false)` (slot 106).
+    /// 2. Slot 42 of the geometry (`update_system_geometry`): if the application does not supply the value, the value
+    ///    (+392) becomes `pattern_value(true)`. Then the axis (+408) becomes the direction of the present view
+    ///    (`DCM2_linear_pattern`, 0x5ba1f0, normalised if the g2 globals byte +26 is 0, which the port takes as 0)
+    ///    or `pattern_centre(true)` (`DCM2_circular_pattern`, 0x5b8fb0).
+    pub(crate) fn update_pattern_internal_geometry(&mut self, g: Id<GNode>) {
+        if self.g_nodes[g].flags_492 & 1 != 0 {
+            self.geometry_mut(g)
+                .pattern
+                .as_mut()
+                .expect("a pattern geometry")
+                .app_supplies = false;
+        }
+        let view = self.bond_globals().view;
+        let geometry = self.bond_geometry(g);
+        let value = self.pattern_value(g, true);
+        let axis = if geometry.kind == GeometryKind::LINEAR_PATTERN {
+            geometry.pattern_direction(&view, true, true)
+        } else {
+            geometry.value(&view)
+        };
+        let data = self.geometry_mut(g).pattern.as_mut().expect("a pattern geometry");
+        if !data.app_supplies {
+            data.value = value;
+        }
+        data.axis = axis;
+    }
+
+    /// `DCM2_g_node_list::output_pattern_values()` (0x729db0) on the unknown (+56), the resolved (+72), and the
+    /// unresolved (+80) list of `p`, each from its head: the callback `pattern_value_update` (frustum slot 440).
+    /// O(n).
+    ///
+    /// A node that is not a geometry, a system node (slot 55), and a node with no application pointer give nothing.
+    /// For a pattern node (the types 16 and 17): if the application does not supply the value, the callback gets
+    /// `sense · pattern_value(false)`, with the sense of slot 96 (1 for a linear pattern, +424 for a circular
+    /// pattern). With a value of the application, the callback comes only if the offset 1 of the transform of the
+    /// last state is not zero to the tolerance.
+    ///
+    /// # Panics
+    ///
+    /// For a value of the application, and for a 2D pattern (type 25): task B.4. No node of the port has a member
+    /// list (slot 26).
+    pub(crate) fn output_all_pattern_values(&mut self, p: crate::model::arena::Id<crate::system::Partition>) {
+        let partition = &self.partitions[p];
+        let lists = [partition.unknown, partition.resolved, partition.unresolved];
+        for list in lists {
+            for g in crate::model::list::nodes_of(&self.g_nodes, &self.g_lists, list) {
+                let geometry = self.geometry(g);
+                let Some(data) = geometry.pattern else {
+                    continue;
+                };
+                if geometry.is_not_geometry() || self.geometry_internal(g) || geometry.app.is_null() {
+                    continue;
+                }
+                assert!(
+                    !data.app_supplies,
+                    "output_pattern_values (0x729db0) with a value of the application comes with task B.4"
+                );
+                let sense = if geometry.kind == GeometryKind::CIRCULAR_PATTERN {
+                    data.int_424
+                } else {
+                    1
+                };
+                let app = geometry.app;
+                self.app.pattern_value_update(app, f64::from(sense) * data.value);
+            }
+        }
     }
 
     /// `DCM2_pattern_node::jiggle(jiggler, size, rotate)` (slot 244, 0x79f570): the value before the jiggle, then
@@ -206,6 +396,8 @@ mod tests {
 
     use super::CIRCULAR_JIGGLE;
     use crate::model::arena::Id;
+    use crate::model::kinds::ConstraintKind;
+    use crate::model::list::nodes_of;
     use crate::model::view::ApplyState;
     use crate::system::System;
     use crate::system::jiggle::Jiggler;
@@ -286,16 +478,64 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "the internal PARALLEL of DCM2_linear_pattern_node::initialise")]
-    fn the_initialise_of_a_linear_pattern_stops_at_its_internal_parallel() {
+    fn the_initialise_of_a_linear_pattern_makes_its_internal_aligned_parallel() {
         let (mut s, node) = pattern(true);
         let main = s.main;
+        let reference = s.g_nodes[node].pattern.as_ref().expect("a pattern node").reference;
         s.initialise_g_node(main, node);
+        let system = nodes_of(&s.d_nodes, &s.d_lists, s.partitions[main].system_dimensions);
+        let [d] = system[..] else {
+            panic!("one internal constraint: {system:?}");
+        };
+        assert_eq!(s.d_nodes[d].kind, ConstraintKind::PARALLEL);
+        let ends = s.d_nodes[d].bonds.map(|h| s.bonds[h].g_node);
+        assert_eq!(ends, [node, reference]);
+        assert_eq!(s.d_nodes[d].data.pp_alignment(), 2);
+        let data = s.geometry(node).pattern.expect("the pattern data");
+        assert_eq!((data.value, data.axis), (0.0, Vec2::new(1.0, 0.0)));
+        assert_eq!(s.partitions[main].global_data.parallels, 1);
+        assert_eq!(
+            s.partitions[main].global_data.alignments.pp, 1,
+            "the free pattern node and ALIGN"
+        );
     }
 
     #[test]
-    #[should_panic(expected = "DCM2_patterned_d_node::prepare_for_resolve (0x7bda80)")]
-    fn the_activate_of_a_patterned_dimension_stops_at_the_pattern_star() {
+    fn the_initialise_of_a_circular_pattern_makes_its_internal_concentric() {
+        let (mut s, node) = pattern(false);
+        let main = s.main;
+        s.geometry_mut(node)
+            .pattern
+            .as_mut()
+            .expect("the pattern data")
+            .word_428 = 0x101;
+        s.initialise_g_node(main, node);
+        let data = *s.g_nodes[node].pattern.as_deref().expect("a pattern node");
+        let d = data.concentric.expect("the CONCENTRIC at +568");
+        assert_eq!(s.d_nodes[d].kind, ConstraintKind::CONCENTRIC);
+        assert_eq!(s.d_nodes[d].bonds.map(|h| s.bonds[h].g_node), [node, data.reference]);
+        let geometry = s.geometry(node).pattern.expect("the pattern data");
+        assert_eq!(
+            (geometry.int_424, geometry.word_428, geometry.axis),
+            (1, 0, Vec2::new(1.0, 2.0))
+        );
+    }
+
+    #[test]
+    fn the_output_writes_the_value_of_the_state_and_sends_it_to_the_application() {
+        let (mut s, node) = pattern(true);
+        s.globals.apply_state = JIGGLED;
+        s.then_offset_1(node, 0.5);
+        s.update_pattern_internal_geometry(node);
+        assert_eq!(s.geometry(node).pattern.map(|data| data.value), Some(2.0));
+        let main = s.main;
+        let _ = s.app.take_log();
+        s.output_all_pattern_values(main);
+        assert_eq!(s.app.take_log(), ["pattern_value_update(10, 2)"]);
+    }
+
+    #[test]
+    fn the_activate_of_a_patterned_dimension_makes_the_pattern_star() {
         let (mut s, node) = pattern(true);
         s.app.shapes.insert(2, Shape::Point([0.0, 0.0]));
         s.app.shapes.insert(3, Shape::Point([3.0, 0.5]));
@@ -307,6 +547,10 @@ mod tests {
             .add_d3(AppPtr::from_addr(20), g2, g3, node)
             .expect("a patterned dimension");
         s.activate(d);
+        let star = s.d_nodes[d].star.expect("the pattern star");
+        s.activate(d);
+        assert_eq!(s.d_nodes[d].star, Some(star), "a second activate keeps the star");
+        assert_eq!(s.partitions[s.main].global_data.patterned, 2);
     }
 
     #[test]

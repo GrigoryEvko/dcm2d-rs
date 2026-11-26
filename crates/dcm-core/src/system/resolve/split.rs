@@ -161,7 +161,8 @@ impl<F: Application> System<F> {
     pub(crate) fn clean_up_d_node(&mut self, d: Id<DNode>) {
         // `DCM2_symmetric_d_node::clean_up` (0x414e50) also writes null into +320 (the star) and into +328 and +336
         // (the internal equal radius constraints, which the port does not make), then calls the base function.
-        if matches!(self.d_nodes[d].kind.0, 9 | 14) {
+        // `DCM2_patterned_d_node::clean_up` (0x7bd940) writes null into +320 (the pattern star), +328, and +336.
+        if matches!(self.d_nodes[d].kind.0, 9 | 14 | 16) {
             self.d_nodes[d].star = None;
         } else if self.d_nodes[d].kind == crate::model::kinds::ConstraintKind::EQUAL_DISTANCE {
             // `DCM2_equal_dimension_d_node::clean_up` (0x465510): null into +336, +344, and +352.

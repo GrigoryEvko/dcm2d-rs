@@ -294,12 +294,20 @@ pub unsafe extern "C" fn DCM_status_p(ds: *mut ffi::dimension_system, pn: *mut f
 /// `DCM_value(ds, vn)` (0x39aae0): the value of a variable. Refer to `System::variable_value` of the core. The result
 /// of a failed system is 0.0.
 ///
+/// A residual callback of the same system can call this function during the solve, as COMSOL does. Then the reader of
+/// the callback gives the value: refer to [`crate::solve_values`].
+///
 /// # Safety
 ///
 /// `ds` must be a live system of this library, and `vn` a live variable of it.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn DCM_value(ds: *mut ffi::dimension_system, vn: *mut ffi::v_node) -> f64 {
     const NAME: &str = "DCM_value";
+    // SAFETY: the caller guarantees that `ds` is a live system of this library.
+    let app = unsafe { crate::system::app_address(ds) };
+    if let Some(value) = crate::solve_values::value_in_callback(app, vn.cast()) {
+        return value;
+    }
     let work = |system: &mut System<CApp>| {
         let v = v_node(system, NAME, vn);
         system.variable_value(v)

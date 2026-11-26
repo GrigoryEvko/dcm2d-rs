@@ -8,9 +8,10 @@
 //! The changed status of a partition (+2776) is 0 (no change), 1 (only marks "until `evaluate`"), 2 (only marks
 //! "until `re_evaluate`"), 3 (the two kinds), or 4 (not known: calculate it again). The reset writes 4.
 //!
-//! The slice has no e node, no system dimension list (+144), no list at +136, and no system radius list (+152).
-//! Thus the functions of this module skip these lists: they are empty. An e node is also a `DCM2_v_node`: the e list
-//! functions (`worst_changed_status` 0x72f4b0, `reset_changed` 0x72f470) read and write the same mark at +144.
+//! The slice has no system dimension list (+144), no list at +136, and no system radius list (+152). Thus the
+//! functions of this module skip these lists: they are empty. An e node is also a `DCM2_v_node`: the e list functions
+//! (`worst_changed_status` 0x72f4b0, `reset_changed` 0x72f470) read and write the same mark at +144. An add of a term
+//! writes the mark 0, and the reset after a solve writes 2 again (measured with `gdb` in `e2_comsol`).
 
 use dcm_frustum::app::Application;
 
@@ -90,6 +91,7 @@ impl<F: Application> System<F> {
         let (unknown, resolved, unresolved) = (q.unknown, q.resolved, q.unresolved);
         let mut status = self.d_list_worst_changed(dimensions, 0);
         status = self.r_list_worst_changed(radii, status);
+        status = self.e_list_worst_changed(p, status);
         for list in [unknown, resolved, unresolved] {
             status = self.g_list_worst_changed(list, status);
         }
@@ -115,6 +117,7 @@ impl<F: Application> System<F> {
                 node.changed = reset_mark(node.changed, a);
             }
         }
+        self.reset_e_changed(p, a);
         for list in [unknown, resolved, unresolved] {
             for g in nodes_of(&self.g_nodes, &self.g_lists, list) {
                 let node = &mut self.g_nodes[g];

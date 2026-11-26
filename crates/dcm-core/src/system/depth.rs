@@ -218,14 +218,23 @@ impl<F: Application> System<F> {
     }
 
     /// The key of a node: `DCM2_dm_measured_value(0, &m, origin, node)` (0x38aaa0) in the present view. A false result
-    /// (two lines that are not parallel) writes 0.0. O(1).
+    /// (two lines that are not parallel) writes 0.0. A circle measures from its centre (slot 169, `value(true)`), as a
+    /// point does. O(1).
     ///
     /// # Panics
     ///
-    /// For a geometry that is not a point or a line (task K.5).
+    /// For a geometry that is not a point, a line, or a circle (task K.5).
     fn depth_distance(&self, origin: Id<GNode>, g: Id<GNode>) -> f64 {
         let value = |g: Id<GNode>| -> GeometryValue {
             let kind = self.geometry(g).kind;
+            if kind == GeometryKind::CIRCLE {
+                let view = self.bond_globals().view;
+                let circle = self.bond_geometry(g);
+                return GeometryValue::Circle {
+                    centre: circle.value(&view),
+                    radius: circle.radius(&view),
+                };
+            }
             assert!(
                 kind == GeometryKind::POINT || kind == GeometryKind::LINE,
                 "the depth key (set_depth, 0x431690) of the geometry type {} comes with task K.5",
@@ -331,12 +340,8 @@ impl<F: Application> System<F> {
     }
 
     /// `DCM2_rigid_collection::best_depth_index(g, m)` (0x930e60): for a point or a circle (the types 0, 2, and 12),
-    /// the minimum (`minsd`) of `m` and the distance to each line of the collection that `g` is tangent or coincident
-    /// to. O(c) in the lines.
-    ///
-    /// # Panics
-    ///
-    /// For a circle (`tangent_to`, 0x5f2f20, task K.5).
+    /// the minimum (`minsd`) of `m` and the distance to each line of the collection that `g` is tangent
+    /// ([`Self::tangent_to`]) or coincident to. O(c·b) in the lines and the bonds of `g`.
     #[must_use]
     pub fn best_depth_index(&self, rc: &RigidCollection, g: Id<GNode>, m: f64) -> f64 {
         let kind = self.geometry(g).kind.0;
@@ -345,16 +350,26 @@ impl<F: Application> System<F> {
         }
         let mut best = m;
         for &line in &rc.lines {
-            assert!(
-                kind == 0,
-                "tangent_to (0x5f2f20) of a circle in best_depth_index (0x930e60) comes with task K.5"
-            );
-            if self.coincident_to(g, line) {
+            if self.tangent_to(g, line) || self.coincident_to(g, line) {
                 let distance = self.depth_distance(line, g);
                 best = super::prepare::minsd(distance, best);
             }
         }
         best
+    }
+
+    /// `DCM2_g_node::tangent_to(g, null, null)` (0x5f2d20): `true` if an active TANGENT bond of `a`
+    /// (`store_all_active(7)`) goes to a node with an identity class (+144) more than 0 that is the class of `g`. O(b)
+    /// in the bonds of `a` and its identicals.
+    #[must_use]
+    pub fn tangent_to(&self, a: Id<GNode>, g: Id<GNode>) -> bool {
+        let mut bonds = Vec::new();
+        self.store_active_bonds_of_kind(a, ConstraintKind::TANGENT, None, &mut bonds);
+        let class = self.g_nodes[g].identity_class;
+        bonds.into_iter().any(|h| {
+            let other = self.g_nodes[self.partner(h)].identity_class;
+            other > 0 && other == class
+        })
     }
 
     /// `DCM2_idimension_system::set_depth_numbers_from_driving()` (0x639300): the seeds of the constraints that the
@@ -526,5 +541,25 @@ mod tests {
         let (mut s, g) = point_line_distance();
         let p = s.partition_of(g[1]);
         s.set_depth_numbers_from_driving(p);
+    }
+
+    /// The circle 1 at (2, 3) with the radius 1 is tangent to the line 0 through (0, 0) with the direction (1, 0).
+    #[test]
+    fn a_circle_tangent_to_a_line_of_the_collection_gets_the_distance_of_its_centre() {
+        let (mut s, g) = model(
+            &[Shape::Line([0.0, 0.0], [1.0, 0.0]), Shape::Circle([2.0, 3.0], 1.0)],
+            &[(3, DType::Tangent, 0.0, 0, 1)],
+            &[],
+        );
+        let rc = RigidCollection { lines: vec![g[0]] };
+        // With the identity classes 0, `tangent_to` is false and the key does not change.
+        assert!(!s.tangent_to(g[1], g[0]));
+        assert_eq!(s.best_depth_index(&rc, g[1], 5.0), 5.0);
+        s.g_nodes[g[0]].identity_class = 2;
+        assert!(s.tangent_to(g[1], g[0]) && !s.tangent_to(g[0], g[1]));
+        // The key is the distance of the centre from the line (3), and a smaller key stays.
+        assert_eq!(s.best_depth_index(&rc, g[1], 5.0), 3.0);
+        assert_eq!(s.best_depth_index(&rc, g[1], 2.0), 2.0);
+        assert_eq!(s.depth_distance(g[1], g[0]), 3.0);
     }
 }

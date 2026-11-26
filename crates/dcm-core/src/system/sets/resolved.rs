@@ -572,32 +572,37 @@ impl<F: Application> System<F> {
     /// `DCM2_resolved_set::restore_graph()` (slot 186, 0x912040). O(n) in the supports.
     ///
     /// 1. Slot 214 ([`Self::set_activate_transient_bonds`]).
-    /// 2. Slot 187 (`restore_subgraphs`, 0x911640): slot 62 (`restore_subgraph`) of the d node of each support. A d
-    ///    node with no helper object (+288) does nothing.
+    /// 2. Slot 187 (`restore_subgraphs`, 0x911640): slot 62 ([`Self::restore_subgraph`]) of the d node of each
+    ///    support, in the array +528.
     /// 3. A set with the status `RESOLVED` gets the status 13 (`UNDER_DEF`, slot 29).
     pub fn set_restore_graph(&mut self, set: Id<GNode>) {
         self.set_activate_transient_bonds(set);
+        for h in self.set_data(set).supports.clone() {
+            self.restore_subgraph(self.bonds[h].d_node);
+        }
         if self.s_status(set) == RESOLVED {
             self.set_node_status(set, UNDER_DEF);
         }
     }
 
     /// `DCM2_resolved_set::passify_transient_bonds()` (slot 213, 0x911890): each support becomes passive
-    /// (`DCM2_h_node::passify`), then slot 271 of its d node (`DCM2_d_node::passify_transient_bonds`, 0x400d80) runs.
-    /// That slot does nothing without an equal size (d +288). O(n) in the supports.
+    /// (`DCM2_h_node::passify`), then slot 271 of its d node ([`Self::d_passify_transient_bonds`]) runs. O(n) in the
+    /// supports.
     pub fn set_passify_transient_bonds(&mut self, set: Id<GNode>) {
         for h in self.set_data(set).supports.clone() {
             self.passify_bond(h);
+            self.d_passify_transient_bonds(self.bonds[h].d_node);
         }
     }
 
     /// `DCM2_resolved_set::activate_transient_bonds()` (slot 214, 0x911940): each support becomes active
-    /// (`DCM2_h_node::activate`), then slot 272 of its d node (`DCM2_d_node::activate_transient_bonds`, 0x4027a0)
-    /// runs. That slot does nothing without an equal size (d +288). The other bond of the d node stays passive. O(n)
-    /// in the supports.
+    /// (`DCM2_h_node::activate`), then slot 272 of its d node ([`Self::d_activate_transient_bonds`]) runs. That slot
+    /// changes only an internal equal distance, thus the other bond of each other d node stays passive. O(n) in the
+    /// supports.
     pub fn set_activate_transient_bonds(&mut self, set: Id<GNode>) {
         for h in self.set_data(set).supports.clone() {
             self.activate_bond(h);
+            self.d_activate_transient_bonds(self.bonds[h].d_node);
         }
     }
 
@@ -706,17 +711,20 @@ impl<F: Application> System<F> {
         self.bonds[h].g_node
     }
 
-    /// The slot 213 of each node of the resolved list: `DCM2_g_node_list::passify_transient_bonds` (0x72ad10). O(n).
+    /// The slot 213 of each node of the resolved list: `DCM2_g_node_list::passify_transient_bonds` (0x72ad10). O(n · b)
+    /// in the nodes and their bonds.
     ///
-    /// The slot of a plain node (0x5f0f30) acts only on a d node with an equal size (+288), which the port does not
-    /// have. Thus only a resolved set changes its bonds. The nodes of the slice have no sub-list (slot 26).
+    /// A resolved set and a symmetric pair have their own slot. A variable g node has its own slot (0xb7d540), which
+    /// the port does not have. Each other node gets the slot of a plain node ([`Self::g_passify_transient_bonds`]),
+    /// which changes only the bonds of an internal equal distance. The nodes of the slice have no sub-list (slot 26).
     pub fn passify_transient_bonds_of_list(&mut self, list: Id<NodeList<GNode>>) {
         for g in nodes_of(&self.g_nodes, &self.g_lists, list) {
             if self.g_nodes[g].set.is_some() {
                 self.set_passify_transient_bonds(g);
-            }
-            if self.g_nodes[g].symmetric_pair.is_some() {
+            } else if self.g_nodes[g].symmetric_pair.is_some() {
                 self.pair_passify_transient_bonds(g);
+            } else if self.g_nodes[g].variable.is_none() && !self.is_public_variable(g) {
+                self.g_passify_transient_bonds(g);
             }
         }
     }

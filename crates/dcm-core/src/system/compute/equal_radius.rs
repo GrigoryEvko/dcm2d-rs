@@ -4,7 +4,7 @@
 use dcm_frustum::app::Application;
 
 use super::not_ported;
-use crate::branch::jbe;
+use crate::construct::circle_centre::valid_radius;
 use crate::model::arena::Id;
 use crate::model::status::TStatus;
 use crate::model::transform::Transform2d;
@@ -34,28 +34,14 @@ impl<F: Application> System<F> {
         TStatus::Exact.worse_non_failure(self.t_status(partner))
     }
 
-    /// `DCM2_g_misc::valid_radius(geometry, r)` (0x5d5a20): `true` if the linear resolution L is not more than r.
-    /// O(1).
-    ///
-    /// The compare is `comisd` with `jbe` (0x5d5a29): a NaN radius is valid. A radius between −L and L goes to
-    /// geometry slot 59 (`allow_zero_radius`, 0x5b16d0), which calls the frustum.
+    /// `DCM2_g_misc::valid_radius(geometry, r)` (0x5d5a20) with the linear resolution L of the system: refer to
+    /// [`valid_radius`]. O(1).
     ///
     /// # Panics
     ///
     /// For a radius between −L and L (task G.7).
     fn valid_radius(&self, r: f64) -> bool {
-        let linear = self.globals.resolutions.linear;
-        if jbe(linear, r) {
-            return true;
-        }
-        if -linear > r {
-            return false;
-        }
-        not_ported(
-            "the zero radius test of valid_radius (allow_zero_radius)",
-            0x5d_5a20,
-            "G.7",
-        )
+        valid_radius(r, self.globals.resolutions.linear)
     }
 
     /// `DCM2_gm_make_radii_equal(a1, a2)` (0x5c6e10) with `DCM2_t_make_radii_equal` (0xb1f220): the radius of the

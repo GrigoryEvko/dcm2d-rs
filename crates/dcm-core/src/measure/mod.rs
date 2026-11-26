@@ -7,9 +7,11 @@
 //! - [`allowed`]: the permitted geometries of each constraint type, and the number of equations
 //! - [`roots`]: the circle roots, the line roots, and their half spaces
 //! - [`residual`]: the targets, the measures, and the residuals of the constraint rows
-//! - [`derivative`]: the analytic derivatives of the constraint rows.
+//! - [`derivative`]: the analytic derivatives of the constraint rows
+//! - [`dimension_points`]: the help vectors, the near points, and the measures of a circle with a point.
 
 pub mod allowed;
 pub mod derivative;
+pub mod dimension_points;
 pub mod residual;
 pub mod roots;

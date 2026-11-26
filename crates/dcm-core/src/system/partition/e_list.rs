@@ -112,6 +112,32 @@ impl<F: Application> System<F> {
             .equations
             .is_none_or(|list| self.e_lists[list].is_empty())
     }
+
+    /// `DCM2_e_node_list::worst_changed_status(status)` (0x72f4b0) on the e node list (+184) of `p`, from the head: the
+    /// fold of [`crate::system::changes::worst_changed`] over the marks (`DCM2_v_node` +144). The code is the code of
+    /// the d list (0x72e090). O(e).
+    #[must_use]
+    pub fn e_list_worst_changed(&self, p: Id<Partition>, status: i32) -> i32 {
+        self.partitions[p].equations.map_or(status, |list| {
+            nodes_of(&self.e_nodes, &self.e_lists, list)
+                .into_iter()
+                .fold(status, |s, e| {
+                    crate::system::changes::worst_changed(s, self.e_nodes[e].changed)
+                })
+        })
+    }
+
+    /// `DCM2_e_node_list::reset_changed(a)` (0x72f470) on the e node list (+184) of `p`:
+    /// `DCM2_v_node::reset_changed(a)` (0xb863a0) on each e node, from the head. O(e).
+    pub fn reset_e_changed(&mut self, p: Id<Partition>, a: bool) {
+        let Some(list) = self.partitions[p].equations else {
+            return;
+        };
+        for e in nodes_of(&self.e_nodes, &self.e_lists, list) {
+            let node = &mut self.e_nodes[e];
+            node.changed = crate::system::changes::reset_mark(node.changed, a);
+        }
+    }
 }
 
 #[cfg(test)]

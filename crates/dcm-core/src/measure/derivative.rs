@@ -61,6 +61,7 @@ impl NumericGeometry {
                     2
                 }
             }
+            GeometryValue::Pattern { .. } => panic!("a numeric pattern geometry comes with task B.4"),
         }
     }
 }
@@ -545,6 +546,7 @@ mod tests {
                     }
                 }
             }
+            GeometryValue::Pattern { .. } => panic!("a numeric pattern geometry comes with task B.4"),
         };
         out
     }

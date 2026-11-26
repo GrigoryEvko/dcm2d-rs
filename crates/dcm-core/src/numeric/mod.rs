@@ -93,3 +93,5 @@ pub mod subdiagram;
 mod well_defined;
 
 pub use rank::RowDependence;
+
+pub(crate) use freedoms::angular_freedoms;

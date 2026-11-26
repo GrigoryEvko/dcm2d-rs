@@ -376,6 +376,9 @@ pub struct GNode {
     /// the order of the adds (slot 154, `add_application_g_node` 0x5e7270). The original keeps them in one vector with
     /// [`Self::app_d_nodes`] and [`Self::app_r_nodes`].
     pub app_g_nodes: Vec<Id<GNode>>,
+    /// The circle of a concentric point: the object `DCM2_ig_concentric_point` at +336 and its +8, which
+    /// `DCM2_new_internal_point` (0x662d10) writes. `None` for each other node. Refer to [`super::drag_circle`].
+    pub concentric_circle: Option<Id<GNode>>,
 }
 
 impl GNode {
@@ -439,6 +442,7 @@ impl GNode {
             public_variable: None,
             pattern: None,
             app_g_nodes: Vec::new(),
+            concentric_circle: None,
         }
     }
 }

@@ -26,6 +26,8 @@ use crate::resolve::s_index::{SIndex, SIndexCase};
 mod circle_s_index;
 mod circles;
 mod split;
+#[cfg(test)]
+mod tests;
 
 /// The internal status `RESOLVED` (`DCM2_node_status` 11).
 pub const RESOLVED: i32 = 11;
@@ -364,7 +366,9 @@ impl<F: Application> System<F> {
             ic: self.n_internal_constraints(g),
             ..ResolvingUtil::default()
         };
-        if kind.0 > 21 {
+        // A pattern node (the types 16 and 17) is not in the masks 0x3C0070 and 0x1005, and it is not a line:
+        // `count_active` returns after the V counts (decompiled lines 203 to 207).
+        if kind.0 > 21 || matches!(kind.0, 16 | 17) {
             return u;
         }
         // V counts first: the bonds with a variable (d +128) or an internal equal dimension (d +288), and the radius
@@ -736,22 +740,32 @@ impl<F: Application> System<F> {
         if self.g_status(g) == STATUS_2 {
             return 0;
         }
-        let (code, stack) = self.resolvable(g, want, true);
+        let (code, mut stack) = self.resolvable(g, want, true);
         self.g_nodes[g].flags &= !PRUNED;
         self.g_nodes[g].resolvable_type = code;
         if code != 0 {
-            return self.determine_resolve_level(p, g, &stack, want);
+            return self.determine_resolve_level(p, g, &mut stack, want);
         }
         0
     }
 
     /// `DCM2_g_node::determine_resolve_level(alt, stack, want, prune)` (0x908a00, notes section 104.1). O(n).
     ///
+    /// The default case (the codes 4, 6, 16 to 21, 27 to 29, and more than 31, and the code 1 of a node that is not
+    /// an ellipse or a parametric) first removes bonds from the stack ([`Self::process_active_bond_stack`]). The
+    /// stack of the caller keeps that change, as the stack of the original.
+    ///
     /// # Panics
     ///
     /// For the open paths of the circle rule of the code 2 (`circle_resolve_level`), the codes 7 to 14 (the
     /// rearrangements, task B.4), and 22 and 23 (the local subdiagram, task N.3).
-    pub fn determine_resolve_level(&mut self, p: Id<Partition>, g: Id<GNode>, stack: &[Id<Bond>], want: bool) -> i32 {
+    pub fn determine_resolve_level(
+        &mut self,
+        p: Id<Partition>,
+        g: Id<GNode>,
+        stack: &mut Vec<Id<Bond>>,
+        want: bool,
+    ) -> i32 {
         let code = self.g_nodes[g].resolvable_type;
         let kind = self.geometry(g).kind.0;
         match code {
@@ -767,8 +781,28 @@ impl<F: Application> System<F> {
             }
             7..=14 => not_in_slice("the rearrangement levels of determine_resolve_level", 0x90_8a00, "B.4"),
             22 | 23 => not_in_slice("DCM2_local_subdiagram::mark_resolved", 0x90_8a00, "N.3"),
-            _ => self.node_resolve_level(p, g, stack, want),
+            _ => {
+                self.process_active_bond_stack(stack);
+                self.node_resolve_level(p, g, stack, want)
+            }
         }
+    }
+
+    /// `process_active_bond_stack(stack)` (0x8ff1f0), which the default case of `determine_resolve_level` (0x908ab3)
+    /// calls. The function removes each bond of the type 12 (`EQUAL_RADIUS`) from the stack. The other bonds keep
+    /// their sequence. O(b) in the bonds of the stack.
+    ///
+    /// # Panics
+    ///
+    /// For a bond of the type 46 (`PARAMETER_VALUE`): the original keeps that bond only for an internal equal
+    /// parameter value (`an_internal_equal_parameter_value`, 0x40caa0) or a variable parameter d node (slot 78). These
+    /// come with task B.3.
+    pub fn process_active_bond_stack(&self, stack: &mut Vec<Id<Bond>>) {
+        stack.retain(|&h| match self.d_nodes[self.bonds[h].d_node].kind.0 {
+            12 => false,
+            46 => not_in_slice("process_active_bond_stack of the type 46", 0x8f_f1f0, "B.3"),
+            _ => true,
+        });
     }
 
     /// `DCM2_g_node::support_resolvable(this, p)` (0x914070): for a plain partner, R(p) ≠ 0. A midpoint star
@@ -851,6 +885,7 @@ impl<F: Application> System<F> {
             return 1;
         }
         match t1 {
+            42 if self.pattern_star_of_d(e1.d).is_some() => self.level_pattern_star_partner(g, e1.d),
             40..=42 | 64 | 65 => self.level_star_partners(g, e1.d),
             _ => 4,
         }
@@ -1173,14 +1208,14 @@ impl<F: Application> System<F> {
             not_in_slice("DCM2_equal_para_pruner::run(0)", 0x90_f230, "K.5");
         }
         let old = self.g_nodes[g].resolvable_type;
-        let (code, stack) = self.resolvable(g, true, true);
+        let (code, mut stack) = self.resolvable(g, true, true);
         self.g_nodes[g].resolvable_type = code;
         if code == 0 {
             return false;
         }
-        if code != old && self.determine_resolve_level(p, g, &stack, true) == 0 {
+        if code != old && self.determine_resolve_level(p, g, &mut stack, true) == 0 {
             self.g_nodes[g].resolvable_type = old;
-            if self.determine_resolve_level(p, g, &stack, true) == 0 {
+            if self.determine_resolve_level(p, g, &mut stack, true) == 0 {
                 return false;
             }
         }

@@ -181,19 +181,31 @@ impl<F: Application> System<F> {
     ///
     /// If a d node with three or four geometries has the node (its list +432 of hx nodes, or a bond): task B.4.
     fn erase_g_node(&mut self, g: Id<GNode>) {
+        // `DCM2_pattern_node::erase` (slot 21, 0x79db80): the reference loses the pattern node (its slot 155).
+        if let Some(reference) = self.g_nodes[g].pattern.as_ref().map(|data| data.reference) {
+            remove_first(&mut self.g_nodes[reference].app_g_nodes, &g);
+        }
+        // The origins of a reference: slot 44 of each pattern node (`DCM2_pattern_node::on_erase`) erases it.
         assert!(
-            self.g_nodes[g]
-                .app_d_nodes
-                .iter()
-                .all(|&d| self.d_nodes[d].extra[0].is_none()),
-            "the erase of a geometry of a d node with three or four geometries (0x5fb5b0, the hx list +432) comes \
-             with task B.4"
+            self.g_nodes[g].app_g_nodes.is_empty(),
+            "DCM2_pattern_node::on_erase (0x79f630) of a pattern node of an erased reference comes with task B.4"
         );
         let bonds = self.g_nodes[g].bonds;
         while let Some(h) = self.bond_lists[bonds].head() {
             self.erase_d_node(self.bonds[h].d_node);
         }
         self.bond_lists.remove(bonds);
+        // The hx list +432: the d nodes with the node as their third geometry, newest first.
+        let thirds: Vec<_> = self.g_nodes[g]
+            .app_d_nodes
+            .iter()
+            .rev()
+            .copied()
+            .filter(|&d| self.d_nodes[d].extra.contains(&Some(g)))
+            .collect();
+        for d in thirds {
+            self.erase_d_node(d);
+        }
         if let Some(list) = self.g_nodes[g].radius_bonds.take() {
             while let Some(h) = self.radius_bond_lists[list].head() {
                 self.erase_r_node(self.radius_bonds[h].r_node);
@@ -231,9 +243,15 @@ impl<F: Application> System<F> {
     /// For a d node with three or four geometries (the hx nodes, 0x61f070): task B.4.
     fn erase_d_node(&mut self, d: Id<DNode>) {
         assert!(
-            self.d_nodes[d].extra[0].is_none(),
+            self.d_nodes[d].extra[1].is_none()
+                && (self.d_nodes[d].extra[0].is_none() || self.patterned.contains_key(&d)),
             "the erase of a d node with three or four geometries (the hx nodes, 0x61f070) comes with task B.4"
         );
+        // Slot 21 of the hx node +304 of a PATTERNED d node: the pattern node loses the d node (its list +432).
+        if let Some(third) = self.d_nodes[d].extra[0] {
+            remove_first(&mut self.g_nodes[third].app_d_nodes, &d);
+            self.patterned.remove(&d);
+        }
         let [first, second] = self.d_nodes[d].bonds;
         for h in [first, second] {
             let g = self.bonds[h].g_node;

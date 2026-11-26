@@ -147,6 +147,26 @@ pub unsafe fn with_system<R>(
     })
 }
 
+/// Return the address of the application of the system `ds`, or null for a null object or an object with no inner
+/// system. The function makes no reference to the system, thus it is correct also during a call on the system. O(1).
+///
+/// # Safety
+///
+/// `ds` must be null or an object of a constructor of this library that is not deleted.
+pub unsafe fn app_address(ds: *mut ffi::dimension_system) -> *const CApp {
+    if ds.is_null() {
+        return core::ptr::null();
+    }
+    // SAFETY: the caller guarantees that `ds` is an object of this library, thus it has 8 readable bytes.
+    let c_system = unsafe { (*ds.cast::<Object>()).system };
+    if c_system.is_null() {
+        return core::ptr::null();
+    }
+    // SAFETY: the inner pointer is the live `CSystem` of `construct_in`. `UnsafeCell::raw_get` and the place
+    // projection make no reference to the system.
+    unsafe { &raw const (*UnsafeCell::raw_get(&raw const (*c_system).system)).app }
+}
+
 /// Make a system in the object `ds` with the application pointer `app` and the two resolution values: the C++
 /// constructors of `dimension_system` (0x39c5a0 and 0x39c640). The result is `true` if the object has a system.
 ///
