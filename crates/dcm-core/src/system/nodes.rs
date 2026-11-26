@@ -271,6 +271,15 @@ pub struct GNode {
     /// The parent of a split child (`DCM2_radius_g_node` +528, `radius_only_partner` 0x35c870), or `None` for a node
     /// that is not a split child. Only the child holds the link: the parent has no list of its children.
     pub original: Option<Id<GNode>>,
+    /// The data of a `DCM2_chain_g_node` (type 22, +528 thru +575). `None` for each other node.
+    pub chain: Option<Box<super::chain::ChainData>>,
+    /// The chains of a member (+248): `DCM2_g_node::add_to_chains` (0x2d94b0) appends each chain. The original keeps
+    /// a null-terminated array. A search found no function that removes a chain from it: `initialise` (0x5fa9b0) and
+    /// `clean_up` (0x5fb440) do not write +248, and `remove_from_chains` (0x2d9810) has no caller.
+    pub chains: Vec<Id<GNode>>,
+    /// The computing object (+304): `DCM2_g_node::set_computing_object`. A member of a resolved chain holds its
+    /// chain. `None` for a plain node.
+    pub computing_object: Option<Id<GNode>>,
 }
 
 impl GNode {
@@ -319,6 +328,9 @@ impl GNode {
             stored_status: [16; 2],
             drag: None,
             original: None,
+            chain: None,
+            chains: Vec::new(),
+            computing_object: None,
         }
     }
 }

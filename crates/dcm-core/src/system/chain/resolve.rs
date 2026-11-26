@@ -1,0 +1,334 @@
+//! The resolve of a chain g node: the resolvable test (slot 165, 0x2d8ec0), the level (slot 178, 0x2d73c0), the s
+//! index (slot 182, 0x2d71c0), and the resolve (slot 174, 0x2d9940).
+//!
+//! The slice has no set (`DCM2_g_node::my_set` is null, and `graph_node` is the node itself) and no drag of a chain
+//! end. The functions panic with a name for a drag.
+
+use dcm_frustum::app::Application;
+use dcm_types::AppPtr;
+
+use super::ChainData;
+use crate::model::arena::Id;
+use crate::model::dimension::DimensionData;
+use crate::model::kinds::{ConstraintKind, GeometryKind};
+use crate::model::list::{Links, NodeList, move_to_list};
+use crate::resolve::s_index::SIndex;
+use crate::system::nodes::{DNode, GNode};
+use crate::system::{Partition, System};
+
+/// The status 11 (`RESOLVED`) of a node.
+const RESOLVED: i32 = 11;
+/// Bit 3 of the flag word +492: `global_fixed_state` (0x5e6490) gives 2 with it.
+const GLOBALLY_FREE: u32 = 8;
+
+impl<F: Application> System<F> {
+    /// The chain data of a chain g node.
+    ///
+    /// # Panics
+    ///
+    /// If `chain` is not a chain g node.
+    #[must_use]
+    pub fn chain_data(&self, chain: Id<GNode>) -> &ChainData {
+        self.g_nodes[chain]
+            .chain
+            .as_deref()
+            .expect("a chain g node has chain data")
+    }
+
+    /// `DCM2_g_node::global_fixed_state()` (0x5e6490): 2 if bit 3 of +492 is set, else the fixed state (+140). The
+    /// set branch (slots 80 and 56 of the list) does not apply to a node of a partition list. O(1).
+    fn global_fixed_state(&self, g: Id<GNode>) -> i32 {
+        let node = &self.g_nodes[g];
+        if node.flags_492 & GLOBALLY_FREE != 0 {
+            2
+        } else {
+            node.fixed.0
+        }
+    }
+
+    /// `DCM2_g_node::being_dragged_directly(g, 0)` for the chain functions. O(1).
+    ///
+    /// # Panics
+    ///
+    /// If the node has drag data: the drag of a chain end comes with task K.6b.
+    fn chain_end_dragged(&self, g: Id<GNode>) -> bool {
+        assert!(
+            self.g_nodes[g].drag.is_none(),
+            "the drag of a chain end (0x2d8ec0, 0x2d73c0) comes with task K.6b"
+        );
+        false
+    }
+
+    /// The test of an end in `resolvable` and `mark_resolved`: the global fixed state is 2, the end is not dragged,
+    /// and it has exactly one active bond (+168, its +16). O(1).
+    fn free_chain_end(&self, end: Id<GNode>) -> bool {
+        self.global_fixed_state(end) == 2 && !self.chain_end_dragged(end) && self.g_nodes[end].bond_counts.0[0] == 1
+    }
+
+    /// `DCM2_chain_g_node::resolvable(alt, stack, want, stack)` (slot 165, 0x2d8ec0). The result is 4 or 0. O(n·b) in
+    /// the members and their bonds.
+    ///
+    /// 1. Each active bond of each inner member (`store_all_active`) must go to a node with an identity class (+144)
+    ///    more than 0 that is the class of the member before or after. The set test of the identicals gives no set.
+    /// 2. If one end is a free end (free, not dragged, with one active bond), the result is 4.
+    /// 3. Else the result is 0 if a different bond of an end goes to a node that is resolvable (`has_resolvable`),
+    ///    or if an end has a chain of a larger depth that is not resolved (`unresolved_chain`). The drag tests
+    ///    follow, and they need a dragged end.
+    pub fn chain_resolvable(&mut self, chain: Id<GNode>) -> i32 {
+        let members = self.chain_data(chain).members.clone();
+        let n = members.len();
+        if n == 0 {
+            return 4;
+        }
+        for i in 1..n.saturating_sub(1) {
+            let mut bonds = Vec::new();
+            self.store_active_bonds(members[i], None, &mut bonds);
+            let (before, after) = (
+                self.g_nodes[members[i - 1]].identity_class,
+                self.g_nodes[members[i + 1]].identity_class,
+            );
+            for h in bonds.into_iter().rev() {
+                let class = self.g_nodes[self.other_node(h)].identity_class;
+                if class <= 0 || (before != class && class != after) {
+                    return 0;
+                }
+            }
+        }
+        let (first, last) = (members[0], members[n - 1]);
+        if self.free_chain_end(first) || self.free_chain_end(last) {
+            return 4;
+        }
+        if self.chain_has_resolvable(first, members[1]) || self.chain_has_resolvable(last, members[n - 2]) {
+            return 0;
+        }
+        if self.unresolved_chain(first, chain) || self.unresolved_chain(last, chain) {
+            return 0;
+        }
+        // `drag_partner` and `being_dragged_directly` of the two ends: with no drag, the tests give 4.
+        let _ = (self.chain_end_dragged(first), self.chain_end_dragged(last));
+        4
+    }
+
+    /// `has_resolvable(end, neighbour)` (0x2d65e0): `true` if an active bond of `end` (`store_all_active`, from the
+    /// top of the stack) goes to a node other than `neighbour` that is resolvable (slot 165 gives 4). O(b)
+    /// resolvable tests.
+    pub(super) fn chain_has_resolvable(&mut self, end: Id<GNode>, neighbour: Id<GNode>) -> bool {
+        let mut bonds = Vec::new();
+        self.store_active_bonds(end, None, &mut bonds);
+        while let Some(h) = bonds.pop() {
+            let other = self.other_node(h);
+            if other != neighbour && self.resolvable_code(other) == 4 {
+                return true;
+            }
+        }
+        false
+    }
+
+    /// `unresolved_chain(end, chain)` (0x2d6720): `true` if a different chain of `end`, or of a point at the other
+    /// end of an active DISTANCE bond with no variable (d +128), is not resolved and has a depth more than the depth
+    /// of `chain`. O(b·c) in the bonds and the chains.
+    pub(super) fn unresolved_chain(&self, end: Id<GNode>, chain: Id<GNode>) -> bool {
+        let depth = self.g_nodes[chain].depth;
+        // `DCM2_s_node::status` is the internal status of the state, which `set_status(11)` writes.
+        let deeper = |s: &Self, c: Id<GNode>| c != chain && s.g_status(c) != RESOLVED && depth < s.g_nodes[c].depth;
+        if self.g_nodes[end].chains.iter().any(|&c| deeper(self, c)) {
+            return true;
+        }
+        let mut bonds = Vec::new();
+        self.store_active_bonds_of_kind(end, ConstraintKind::DISTANCE, None, &mut bonds);
+        bonds.into_iter().rev().any(|h| {
+            let other = self.other_node(h);
+            self.geometry(other).kind == GeometryKind::POINT
+                && self.g_nodes[other].chains.iter().any(|&c| deeper(self, c))
+        })
+    }
+
+    /// `DCM2_chain_g_node::mark_resolved(alt, want, prune)` (slot 178, 0x2d73c0): the level. With no member, 4.
+    /// Else 4 if the first or the last end is a free end (free, not dragged, with one active bond), else 2. The
+    /// level is 0 if the resolvable test gives 0. O(n·b), as [`Self::chain_resolvable`].
+    pub fn chain_mark_resolved(&mut self, chain: Id<GNode>) -> i32 {
+        let members = &self.chain_data(chain).members;
+        let Some((&first, &last)) = members.first().zip(members.last()) else {
+            return 4;
+        };
+        let level = if self.free_chain_end(first) || self.free_chain_end(last) {
+            4
+        } else {
+            2
+        };
+        if self.chain_resolvable(chain) != 0 { level } else { 0 }
+    }
+
+    /// `DCM2_chain_g_node::calculate_s_index()` (slot 182, 0x2d71c0): `define_from_single_double` of the sum of the
+    /// absolute values of the d nodes of the chain, from the first d node. O(n).
+    #[must_use]
+    pub fn chain_s_index(&self, chain: Id<GNode>) -> SIndex {
+        let mut sum = 0.0;
+        for &d in &self.chain_data(chain).d_nodes {
+            sum += self.d_nodes[d].data.value().abs();
+        }
+        let mut s = SIndex {
+            value: 0.0,
+            case: self.g_nodes[chain].s_index_case,
+        };
+        s.define_from_single_double(sum);
+        s
+    }
+
+    /// `DCM2_chain_g_node::resolve(R, U, D)` (slot 174, 0x2d9940). The result is `true` if the chain resolves. R is
+    /// the resolved list, U is `unknown`, and D is `system_dimension_list` (+144). O(n·b) in the members.
+    ///
+    /// 1. The resolvable test must give 4. The chain gets the root number 0 and `resolve_common` (0x902ef0): the
+    ///    head of R, the next sequence number (+2524), and the status 11.
+    /// 2. [`Self::resolve_chain_members`]: the inner members resolve.
+    /// 3. `should_be_computed(first, last)` (0x2d6ad0), and if it is `false`, `should_be_computed(last, first)`.
+    /// 4. [`Self::make_chain_d_node`]: the internal d node between the ends.
+    /// 5. The `DCM2_variable_g_node` of the internal d node, the ends, and `make_passive` of the internal d node.
+    ///
+    /// # Panics
+    ///
+    /// At step 5: the variable g node comes with task K.6b.
+    pub fn chain_resolve(&mut self, p: Id<Partition>, chain: Id<GNode>, unknown: Id<NodeList<GNode>>) -> bool {
+        if self.chain_resolvable(chain) != 4 {
+            return false;
+        }
+        self.g_nodes[chain].root_number = 0;
+        let resolved = self.partitions[p].resolved;
+        move_to_list(&mut self.g_nodes, &mut self.g_lists, chain, Some(resolved), None);
+        let partition = &mut self.partitions[p];
+        self.g_nodes[chain].sequence = partition.plan_counter;
+        partition.plan_counter += 1;
+        self.set_node_status(chain, RESOLVED);
+        let members = self.chain_data(chain).members.clone();
+        let Some((&first, &last)) = members.first().zip(members.last()) else {
+            return true;
+        };
+        self.resolve_chain_members(p, chain, unknown);
+        let first_computed = self.should_be_computed(first, last);
+        let last_computed = !first_computed && self.should_be_computed(last, first);
+        let d = self.make_chain_d_node(p, chain);
+        panic!(
+            "the DCM2_variable_g_node (0xb7cbf0) of the chain d node {d:?} comes with task K.6b (the ends are computed: \
+             {first_computed}, {last_computed})"
+        );
+    }
+
+    /// The loop of the inner members of `resolve` (0x2d9940, decompiled lines 26 to 51): each identical of each inner
+    /// member resolves (slot 174, the result does not count). Then it gets the root number −1 and the chain as its
+    /// computing object. O(n) resolves.
+    pub fn resolve_chain_members(&mut self, p: Id<Partition>, chain: Id<GNode>, unknown: Id<NodeList<GNode>>) {
+        let members = self.chain_data(chain).members.clone();
+        for &m in members.iter().take(members.len().saturating_sub(1)).skip(1) {
+            for x in self.stack_identicals(m) {
+                self.resolve_node(p, x, unknown);
+                self.g_nodes[x].root_number = -1;
+                self.g_nodes[x].computing_object = Some(chain);
+            }
+        }
+    }
+
+    /// `should_be_computed(a1, a2)` (0x2d6ad0): `true` if the chain must compute the end `a1`. O(b) for the
+    /// resolvable tests.
+    ///
+    /// `a1` must be resolvable (slot 165 gives 4) and free (+140 is 2). With no active bond, the result is `true`.
+    /// If `a2` has no active bond and is resolvable and free, the result is `false`. Else `a1` must have one active
+    /// bond, with the d node d. If `a2` has one active bond or less and is resolvable and free, the result is
+    /// `false` (`is_a_minimum` of a plain d node is the base function, and no node is dragged). Else the result is
+    /// `true` if d has one row (+248).
+    fn should_be_computed(&mut self, a1: Id<GNode>, a2: Id<GNode>) -> bool {
+        let free = |s: &mut Self, g: Id<GNode>| s.resolvable_code(g) == 4 && s.g_nodes[g].fixed.0 == 2;
+        if !free(self, a1) {
+            return false;
+        }
+        if self.g_nodes[a1].bond_counts.0[0] == 0 {
+            return true;
+        }
+        if self.g_nodes[a2].bond_counts.0[0] == 0 && free(self, a2) {
+            return false;
+        }
+        if self.g_nodes[a1].bond_counts.0[0] != 1 {
+            return false;
+        }
+        let head = self.bond_lists[self.g_nodes[a1].bonds]
+            .head()
+            .expect("a node with an active bond has a bond");
+        let d = self.bonds[head].d_node;
+        if self.g_nodes[a2].bond_counts.0[0] <= 1 && free(self, a2) {
+            let partner = self.bond_lists[self.g_nodes[a2].bonds]
+                .head()
+                .map(|h| self.other_node(h));
+            if !partner.is_some_and(|g| self.chain_end_dragged(g)) {
+                return false;
+            }
+        }
+        self.d_nodes[d].rows == 1
+    }
+
+    /// The internal d node of `resolve` (0x2d9940, decompiled lines 65 to 82): a `DCM2_dimension` of the type 0
+    /// (DISTANCE) with the length between the two ends and `DCM_DIMENSION_NON_RIGID`, and its d node between the
+    /// first and the last end in `system_dimension_list` (+144). Then `just_constructed` and slot 51
+    /// (`initialise(false, true, false)`). O(1).
+    ///
+    /// The length is `D3U_vec2::length` of the position of the first end minus the position of the last end (slot
+    /// 169 with `true`, in the present apply-transforms state).
+    pub fn make_chain_d_node(&mut self, p: Id<Partition>, chain: Id<GNode>) -> Id<DNode> {
+        let data = self.chain_data(chain);
+        let (first, last) = (data.members[0], data.members[data.members.len() - 1]);
+        let view = self.bond_globals().view;
+        let a = self.bond_geometry(first).value(&view);
+        let b = self.bond_geometry(last).value(&view);
+        let length = (a - b).length();
+        let list = self.partitions[p].system_dimensions;
+        let d = self.new_chain_d_node(list, first, last, length);
+        self.initialise_d_node(d);
+        self.g_nodes[chain]
+            .chain
+            .as_mut()
+            .expect("a chain g node has chain data")
+            .d_node = Some(d);
+        d
+    }
+
+    /// `DCM2_d_node(dimension, g1, g2, D, DISTANCE, null, 0, null, null)` (0x405980) with a non-rigid
+    /// `DCM2_dimension` of the value `length` and no application pointer, and then `just_constructed`. The d node
+    /// goes to the head of `list`, and its two bonds are active. The creation number is the next number of the
+    /// counter of the d nodes. O(1).
+    fn new_chain_d_node(&mut self, list: Id<NodeList<DNode>>, g1: Id<GNode>, g2: Id<GNode>, length: f64) -> Id<DNode> {
+        let kinds = (self.geometry(g1).kind, self.geometry(g2).kind);
+        let data = DimensionData::new(ConstraintKind::DISTANCE, false, length, 0, None, Some(kinds));
+        self.globals.node_counter = self.globals.node_counter.wrapping_add(1);
+        let creation_number = self.globals.node_counter;
+        let d = self.d_nodes.next_id();
+        let h1 = self.new_bond(d, g1);
+        let h2 = self.new_bond(d, g2);
+        self.bonds[h1].pair = Some(h2);
+        self.bonds[h2].pair = Some(h1);
+        let inserted = self.d_nodes.insert(DNode {
+            links: Links::default(),
+            app: AppPtr::NULL,
+            data,
+            bonds: [h1, h2],
+            kind: ConstraintKind::DISTANCE,
+            rows: 0,
+            creation_number,
+            s_status: [16; 3],
+            help_point_class: 0,
+            properties: -1,
+            flags: 0,
+            rigid: false,
+            status: 0,
+            previous_status: [0, 0],
+            number: 0,
+            walk: false,
+            circle_roots: [0, 0],
+            changed: crate::system::changes::NO_CHANGE,
+            unusable: false,
+            stored_status: [16; 2],
+            no_status: false,
+        });
+        debug_assert_eq!(inserted, d, "the arena gave the announced id");
+        move_to_list(&mut self.d_nodes, &mut self.d_lists, d, Some(list), None);
+        self.just_constructed(d);
+        d
+    }
+}

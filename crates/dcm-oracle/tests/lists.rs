@@ -327,7 +327,11 @@ fn probe(oracle: &Oracle, functions: &PartitionSteps, file: &str, solve: usize, 
 /// with no scenario id (0) at the tail and an empty bond list, and the bonds 2:[1, 2][10, 13]. In
 /// `o4_tangent_circles`: resolved [3] and unresolved [1, 2, 4], with no node with no scenario id. The port stops in
 /// that step (refer to `tests/port.rs` and `the_resolve_of_the_concentric_circle`).
+///
+/// In `k6_chain_four`, the chain finder of `prepare_for_resolve` puts the chain g node (id 0) at the head of the
+/// unknown list.
 const CASES: &[Case] = &[
+    ("k6_chain_four", 9, &PRE_RESOLVE, [None, None]),
     ("r5b_line_angle", 4, &EVALUATE, [None, None]),
     ("r5b_point_on_line", 5, &EVALUATE, [None, None]),
     ("k3b_fixed_order", 10, &EVALUATE, [None, None]),
@@ -964,6 +968,42 @@ fn port_unusable_state(file: &str, steps: usize, id: u32) -> UnusableState {
         })
         .expect("run the scenario on the port");
     state.unwrap_or_else(|| panic!("the port stopped: {:?}", run.stop))
+}
+
+/// The chain finder of the original makes a chain g node (no scenario id) in `k6_chain_four` and divides the square
+/// of `k6_square` into two chains. The probe reads the lists after `prepare_for_resolve` and after
+/// `resolve_geometries`.
+///
+/// - `k6_chain_four`: the chain is at the head of the unknown list. From the tail, the resolved list gives the order
+///   of the resolve: the chain, the inner members 3 and 2, the variable g node, and then the ends 4 and 1.
+/// - `k6_square`: two chains are at the head of the unknown list. Each has an internal d node between 1 and 3.
+#[test]
+fn the_chains_of_the_original() {
+    let Some(oracle) = acquire().expect("open the original library") else {
+        return;
+    };
+    let functions = PartitionSteps::load(&oracle).expect("find the partition steps of the original");
+    let cases: [(&str, &[u32], &[u32]); 2] = [
+        ("k6_chain_four", &[0, 2, 3, 4, 1], &[1, 4, 0, 2, 3, 0]),
+        ("k6_square", &[0, 0, 4, 2, 3, 1], &[1, 3, 0, 2, 0, 0, 4, 0]),
+    ];
+    for (file, unknown, resolved) in cases {
+        let s = cut(&scenario(file), 8);
+        let points = original_steps(&oracle, &functions, &s, &PRE_RESOLVE);
+        for (point, lists) in &points {
+            eprintln!("{file} {point}: {}", lists[0]);
+        }
+        assert_eq!(
+            points[3].1[0].unknown, unknown,
+            "{file}: the unknown list after the chain finder"
+        );
+        let points = original_steps(&oracle, &functions, &s, &RE_EVALUATE);
+        eprintln!("{file} {}: {}", points[3].0, points[3].1[0]);
+        assert_eq!(
+            points[3].1[0].resolved, resolved,
+            "{file}: the resolved list after the resolve"
+        );
+    }
 }
 
 /// The probe of the second solve of each scenario of `LIST_ORDER_AFTER_EVALUATE`, and of the first solve of

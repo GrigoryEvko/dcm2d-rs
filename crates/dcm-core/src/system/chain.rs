@@ -7,8 +7,12 @@
 //! `DCM2_chain_g_node` (type 22, `CHAIN`) for each open chain of four points or more. It sends each closed chain of
 //! five points or more to `split_closed_chain` (0x64db00).
 //!
-//! The port stops at these two cases (task K.6b): the chain g node needs its resolve (0x2d9940), which makes a
-//! DISTANCE d node between the ends and a `DCM2_variable_g_node`, and its compute (0x2d7810).
+//! # The chain g node
+//!
+//! A chain g node (0x240 bytes, constructor 0x2d92b0) holds the members of one chain ([`ChainData`]). It has no
+//! freedom and no bond. Its geometry is internal and has the type 22. The members are the points of the walk in the
+//! walk order: the first member is the start node of the walk. The two ends of the chain are the first and the last
+//! member.
 //!
 //! The original keeps a stack of 128 items on the call stack and moves to the heap when it is full. A stack is a `Vec`
 //! here: the top is the last item. The finder flags (a `DCM2_flag` on the g nodes and a `DCM2_auto_reset_flag` on
@@ -17,22 +21,46 @@
 use std::collections::HashSet;
 
 use dcm_frustum::app::Application;
+use dcm_types::AppPtr;
 
-use super::nodes::{Bond, DNode, FixedState, GNode};
+use super::nodes::{Bond, DNode, FixedState, GNode, Geometry};
 use super::{Partition, System};
 use crate::model::arena::Id;
 use crate::model::kinds::{ConstraintKind, GeometryKind};
+use crate::model::list::{NodeList, move_to_list};
+
+mod resolve;
 
 /// The bit of +296 of a d node for a bond between two identical classes (`set_identity`).
 const D_IDENTITY: u32 = 1;
 /// The mask of +488 that makes a point a node of the chains.
 const CHAIN_NODE_MASK: u32 = 0x20;
+/// The mask of +488 of an end of a chain: `add_members` (0x2d95d0) sets it.
+pub const CHAIN_END: u32 = 0x2000;
+/// The mask of +488 of an inner member of a chain and of its identicals: `add_members` (0x2d95d0) sets it.
+pub const CHAIN_INNER: u32 = 0x4000;
 /// The resolvable code (slot 165) of a node that its active bonds fully define.
 const RESOLVABLE: i32 = 4;
 /// The depth at which `resolvable_tree_rec` stops with `false`.
 const TREE_DEPTH_LIMIT: i32 = 5;
 
-/// A chain that `find` must make or divide. The port stops at the first one (task K.6b).
+/// The data of a `DCM2_chain_g_node` (+528 thru +575).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ChainData {
+    /// The members (+536, their count at +528): the points of the walk in the walk order. The first and the last
+    /// member are the ends.
+    pub members: Vec<Id<GNode>>,
+    /// The d nodes (+544): the d node `i` connects the members `i` and `i + 1`
+    pub d_nodes: Vec<Id<DNode>>,
+    /// The root numbers of the first and the last end (+552, +556). The constructor writes −1 into the two.
+    pub end_roots: [i32; 2],
+    /// The internal DISTANCE d node between the two ends (+560): `resolve` (0x2d9940) makes it
+    pub d_node: Option<Id<DNode>>,
+    /// The `DCM2_variable_g_node` of the internal d node (+568): `resolve` (0x2d9940) makes it
+    pub variable: Option<Id<GNode>>,
+}
+
+/// A walk of `find` with four g nodes or more: an open chain, or a closed chain for `split_closed_chain`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FoundChain {
     /// `true` for a closed chain: the first and the last g node have the same identity class (+144). `find` sends a
@@ -57,20 +85,46 @@ struct FinderFlags {
 
 impl<F: Application> System<F> {
     /// `DCM2_chain_finder::find()` (0x64e680) on `unknown_list` and the chain list (+240) of a partition. The result
-    /// is the first chain that the original makes or divides, or `None` if there is no such chain. O(n·b) in the
-    /// nodes and the bonds, plus the trees of `resolvable_tree` (0x636bb0).
+    /// is the chain g nodes that `find` makes, in the order of their creation. O(n·b) in the nodes and the bonds,
+    /// plus the trees of `resolvable_tree` (0x636bb0).
+    ///
+    /// Each open walk of [`Self::chain_walks`] makes a chain g node ([`Self::make_chain_node`]). A closed walk goes to
+    /// [`Self::split_closed_chain`]. The original puts each new chain g node at the head of the chain list. After
+    /// the walks, it moves the head of the chain list to the head of `unknown_list` until the chain list is empty.
+    /// Thus the chain g nodes are at the head of `unknown_list` in the order of their creation.
+    ///
+    /// The original also adds 1 to the solve statistic 12 (`DCM2_solve_statuses::private_increment`) for each new
+    /// chain. The port does not keep the solve statistics (task K.2).
+    pub fn chain_finder_find(&mut self, p: Id<Partition>) -> Vec<Id<GNode>> {
+        let mut made = Vec::new();
+        self.chain_walks(p, |s, chain| {
+            if chain.closed {
+                s.split_closed_chain(p, &chain);
+            } else {
+                made.push(s.make_chain_node(p, &chain.d_nodes, &chain.g_nodes));
+            }
+        });
+        let unknown = self.partitions[p].unknown;
+        for &c in made.iter().rev() {
+            move_to_list(&mut self.g_nodes, &mut self.g_lists, c, Some(unknown), None);
+        }
+        made
+    }
+
+    /// The walks of `find` (0x64e680, decompiled lines 60 to 176): `on_walk` gets each walk of four g nodes or more,
+    /// except a closed walk of four g nodes. O(n·b), as [`Self::chain_finder_find`].
     ///
     /// For each point of `unknown_list` from the head that has no flag and that is a node: the point gets the flag
     /// with its identicals. Then each bond of the node stack starts a walk (`find_chain`, 0x637440). A walk of three
-    /// g nodes or less makes nothing. A closed walk of four g nodes makes nothing.
-    ///
-    /// The steps after the loop do nothing in the port: the flags go away, and the chain list is empty.
+    /// g nodes or less makes nothing.
     ///
     /// The slice has no set: `DCM2_g_node::my_set(g, 0)` is null, thus the set tests of `is_node` and of
     /// `resolvable_tree_rec` are not ported.
-    pub fn chain_finder_find(&mut self, p: Id<Partition>) -> Option<FoundChain> {
+    pub fn chain_walks(&mut self, p: Id<Partition>, mut on_walk: impl FnMut(&mut Self, FoundChain)) {
         let unknown = self.partitions[p].unknown;
-        let head = self.g_lists[unknown].head()?;
+        let Some(head) = self.g_lists[unknown].head() else {
+            return;
+        };
         let mut flags = FinderFlags::default();
         let mut g = head;
         loop {
@@ -84,16 +138,103 @@ impl<F: Application> System<F> {
                         let mut g_nodes = vec![self.bonds[h].g_node];
                         self.find_chain(h, &mut d_nodes, &mut g_nodes, &mut flags);
                         if let Some(chain) = self.found_chain(d_nodes, g_nodes) {
-                            return Some(chain);
+                            on_walk(self, chain);
                         }
                     }
                 }
             }
             g = self.g_nodes[g].links.next().expect("a node of a list has a next node");
             if g == head {
-                return None;
+                return;
             }
         }
+    }
+
+    /// Make a chain g node for an open walk (`find`, decompiled lines 131 to 151): a new internal `DCM2_geometry` of
+    /// the type 22 (0x5b3e20), the g node (0x2d92b0), `DCM2_g_node::initialise` (0x5fa9b0), and `add_members`
+    /// (0x2d95d0). The node is in no list. O(n) in the members.
+    ///
+    /// The geometry constructor writes 0 into +32 (an internal geometry), +36 (no creation number), and +40 (no
+    /// application pointer).
+    pub fn make_chain_node(&mut self, p: Id<Partition>, d_nodes: &[Id<DNode>], g_nodes: &[Id<GNode>]) -> Id<GNode> {
+        let mut geometry = Geometry::new(GeometryKind::CHAIN, AppPtr::NULL, false);
+        geometry.internal = true;
+        let bonds = self.bond_lists.insert(NodeList::new());
+        let chain = self.insert_g_node(geometry, bonds);
+        self.g_nodes[chain].chain = Some(Box::new(ChainData {
+            members: Vec::new(),
+            d_nodes: Vec::new(),
+            end_roots: [-1, -1],
+            d_node: None,
+            variable: None,
+        }));
+        self.initialise_g_node(p, chain);
+        self.add_chain_members(chain, d_nodes, g_nodes);
+        chain
+    }
+
+    /// `DCM2_chain_g_node::add_members(d_stack, g_stack)` (0x2d95d0). O(n) in the members and their identicals.
+    ///
+    /// A `d3_stl` stack grows down: its data pointer (+1032) is the top, and the item `k` is at `data[k]` from the
+    /// top. `add_members` writes `members[i] = data[n − 1 − i]`, thus the members are the g stack from its bottom:
+    /// the walk order, with the start node first. The d nodes are the d stack from its bottom in the same way.
+    ///
+    /// Each end gets the mask [`CHAIN_END`] and the chain in its chain array (`add_to_chains`, 0x2d94b0). The depth
+    /// of the chain is the minimum depth of the ends that have a depth. Each identical of an inner member
+    /// (`stack_identicals`, 0x606310, from the top of the stack) gets the mask [`CHAIN_INNER`] and the chain in its
+    /// chain array.
+    fn add_chain_members(&mut self, chain: Id<GNode>, d_nodes: &[Id<DNode>], g_nodes: &[Id<GNode>]) {
+        let members = g_nodes.to_vec();
+        let last = members.len() - 1;
+        for (i, &m) in members.iter().enumerate() {
+            if i == 0 || i == last {
+                let node = &mut self.g_nodes[m];
+                node.flags |= CHAIN_END;
+                node.chains.push(chain);
+                let depth = node.depth;
+                let own = &mut self.g_nodes[chain].depth;
+                if depth != -1 && (*own == -1 || *own > depth) {
+                    *own = depth;
+                }
+            } else {
+                for x in self.stack_identicals(m) {
+                    self.g_nodes[x].flags |= CHAIN_INNER;
+                    self.g_nodes[x].chains.push(chain);
+                }
+            }
+        }
+        let data = self.g_nodes[chain]
+            .chain
+            .as_mut()
+            .expect("a chain g node has chain data");
+        data.members = members;
+        data.d_nodes = d_nodes.to_vec();
+    }
+
+    /// `DCM2_g_node::stack_identicals(stack, null, 0)` (0x606310): the node and each node that active identity bonds
+    /// (bit 0 of d +296) connect to it, in the order of the walk. O(n + b) in the identicals.
+    fn stack_identicals(&self, g: Id<GNode>) -> Vec<Id<GNode>> {
+        let mut flagged = HashSet::new();
+        self.flag_active_identicals(g, &mut flagged);
+        assert!(
+            flagged.len() == 1,
+            "stack_identicals (0x606310) of a member with identicals comes with task K.6b"
+        );
+        vec![g]
+    }
+
+    /// `DCM2_chain_finder::split_closed_chain(d_stack, g_stack, g2, globals)` (0x64db00): divide a closed walk of five
+    /// g nodes or more into chains.
+    ///
+    /// # Panics
+    ///
+    /// Always: the port comes with task K.6b.
+    pub fn split_closed_chain(&mut self, p: Id<Partition>, chain: &FoundChain) {
+        let _ = p;
+        panic!(
+            "split_closed_chain (0x64db00) of a closed walk of {} g nodes comes with task K.6b",
+            chain.g_nodes.len()
+        );
     }
 
     /// The test of `find` after a walk (decompiled lines 104 to 157): a walk of four g nodes or more is a chain,
@@ -468,10 +609,13 @@ mod tests {
                 .collect()
         }
 
-        /// Run the chain finder, and give the application ids of the g nodes and the d nodes of its result.
+        /// Run the walks of the chain finder, and give the application ids of the g nodes and the d nodes of the
+        /// first walk.
         fn find(&mut self) -> Option<(bool, Vec<usize>, Vec<usize>)> {
             let p = self.partition();
-            let chain = self.s.chain_finder_find(p)?;
+            let mut walks = Vec::new();
+            self.s.chain_walks(p, |_, chain| walks.push(chain));
+            let chain = walks.into_iter().next()?;
             let g_nodes = chain.g_nodes.iter().map(|&n| self.g_name(n)).collect();
             let d_nodes = chain.d_nodes.iter().map(|&n| self.d_name(n)).collect();
             Some((chain.closed, g_nodes, d_nodes))
@@ -516,6 +660,176 @@ mod tests {
             (g_nodes.clone(), d_nodes.clone()) == forward || (g_nodes.clone(), d_nodes.clone()) == backward,
             "{g_nodes:?} {d_nodes:?}"
         );
+    }
+
+    /// `find` makes one chain g node for the chain F-P1-P2-P3 of `k6_chain_four`, at the head of `unknown_list`. The
+    /// members are the walk in the reverse order, and the d nodes connect them. The two ends get the mask 0x2000,
+    /// and the inner members get 0x4000. Each member holds the chain in its chain array.
+    #[test]
+    fn find_makes_a_chain_g_node_at_the_head_of_the_unknown_list() {
+        let geometry = [
+            point(1, 0.0, 0.0),
+            point(2, 1.5, 0.2),
+            point(3, 3.2, 0.5),
+            point(4, 4.5, 1.5),
+        ];
+        let dims = [distance(10, 1, 2), distance(11, 2, 3), distance(12, 3, 4)];
+        let mut m = Model::new(&geometry, &dims, &[1]);
+        let p = m.partition();
+        let (_, walk_g, walk_d) = m.find().expect("a walk");
+        let made = m.s.chain_finder_find(p);
+        assert_eq!(made.len(), 1);
+        let chain = made[0];
+        let unknown = m.s.partitions[p].unknown;
+        assert_eq!(m.s.g_lists[unknown].head(), Some(chain));
+        assert_eq!(m.s.geometry(chain).kind, GeometryKind::CHAIN);
+        assert!(m.s.geometry(chain).internal);
+        let data = m.s.g_nodes[chain].chain.clone().expect("chain data");
+        let members: Vec<usize> = data.members.iter().map(|&n| m.g_name(n)).collect();
+        let d_nodes: Vec<usize> = data.d_nodes.iter().map(|&n| m.d_name(n)).collect();
+        assert_eq!((&members, &d_nodes), (&walk_g, &walk_d), "the members are the walk");
+        assert_eq!(data.end_roots, [-1, -1]);
+        for (i, &id) in members.iter().enumerate() {
+            let node = &m.s.g_nodes[m.g[&id]];
+            let mask = if i == 0 || i == 3 { CHAIN_END } else { CHAIN_INNER };
+            assert_eq!(node.flags & (CHAIN_END | CHAIN_INNER), mask, "the mask of member {id}");
+            assert_eq!(node.chains, [chain], "the chains of member {id}");
+        }
+    }
+
+    /// The model of `k6_chain_four` with its chain g node.
+    fn chain_four() -> (Model, Id<GNode>) {
+        let geometry = [
+            point(1, 0.0, 0.0),
+            point(2, 1.5, 0.2),
+            point(3, 3.2, 0.5),
+            point(4, 4.5, 1.5),
+        ];
+        let dims = [distance(10, 1, 2), distance(11, 2, 3), distance(12, 3, 4)];
+        let mut m = Model::new(&geometry, &dims, &[1]);
+        let p = m.partition();
+        let chain = m.s.chain_finder_find(p)[0];
+        (m, chain)
+    }
+
+    /// The free end P3 has one active bond, thus the chain is resolvable (4) at the level 4. The s index is the sum
+    /// of the three distances, 6.0, in the case 4.
+    #[test]
+    fn a_chain_with_a_free_end_is_resolvable_at_the_level_4() {
+        let (mut m, chain) = chain_four();
+        assert_eq!(m.s.chain_resolvable(chain), 4);
+        assert_eq!(m.s.resolvable_code(chain), 4);
+        let p = m.partition();
+        assert_eq!(m.s.mark_resolved(p, chain, true, true), 4);
+        let s = m.s.calculate_s_index(chain);
+        assert_eq!((s.value, s.case), (6.0, crate::resolve::s_index::SIndexCase::LARGE));
+    }
+
+    /// The inner members resolve with the root number −1 and the chain as their computing object. The internal d
+    /// node connects the two ends with the length between them, and it is in `system_dimension_list`.
+    #[test]
+    fn the_resolve_of_the_members_and_the_internal_d_node() {
+        let (mut m, chain) = chain_four();
+        let p = m.partition();
+        let unknown = m.s.partitions[p].unknown;
+        m.s.resolve_chain_members(p, chain, unknown);
+        let members = m.s.chain_data(chain).members.clone();
+        for &x in &members[1..3] {
+            assert_eq!(m.s.g_nodes[x].root_number, -1);
+            assert_eq!(m.s.g_nodes[x].computing_object, Some(chain));
+        }
+        assert_eq!(m.s.g_nodes[members[0]].computing_object, None);
+        let d = m.s.make_chain_d_node(p, chain);
+        assert_eq!(m.s.chain_data(chain).d_node, Some(d));
+        let node = &m.s.d_nodes[d];
+        assert_eq!((node.kind, node.rows), (ConstraintKind::DISTANCE, 1));
+        assert_eq!(node.data.value(), d3u::geom::Vec2::new(4.5, 1.5).length());
+        let ends: Vec<Id<GNode>> = node.bonds.iter().map(|&h| m.s.bonds[h].g_node).collect();
+        assert_eq!(ends, [members[0], members[3]]);
+        let list = m.s.partitions[p].system_dimensions;
+        assert_eq!(m.s.d_lists[list].head(), Some(d));
+    }
+
+    /// The chain F1-P1-P2-F2 with two fixed ends, and a free point Q with a distance to F1 if `leaf` is set.
+    fn two_fixed_ends(leaf: bool) -> (Model, Id<GNode>) {
+        let mut geometry = vec![
+            point(1, 0.0, 0.0),
+            point(2, 1.5, 0.2),
+            point(3, 3.2, 0.5),
+            point(4, 4.5, 1.5),
+        ];
+        let mut dims = vec![distance(10, 1, 2), distance(11, 2, 3), distance(12, 3, 4)];
+        if leaf {
+            geometry.push(point(5, -1.0, 1.0));
+            dims.push(distance(13, 1, 5));
+        }
+        let mut m = Model::new(&geometry, &dims, &[1, 4]);
+        let p = m.partition();
+        let made = m.s.chain_finder_find(p);
+        assert_eq!(made.len(), 1);
+        (m, made[0])
+    }
+
+    /// With two fixed ends, no end is a free end: the chain is resolvable at the level 2. A second chain of the same
+    /// members with a larger depth and no status 11 makes the first chain not resolvable (`unresolved_chain`).
+    #[test]
+    fn a_chain_with_two_fixed_ends_is_at_the_level_2() {
+        let (mut m, chain) = two_fixed_ends(false);
+        let p = m.partition();
+        let members = m.s.chain_data(chain).members.clone();
+        assert!(!m.s.chain_has_resolvable(members[0], members[1]));
+        assert!(!m.s.unresolved_chain(members[0], chain));
+        assert_eq!(m.s.chain_resolvable(chain), 4);
+        assert_eq!(m.s.mark_resolved(p, chain, true, true), 2);
+        let data = m.s.chain_data(chain).clone();
+        let other = m.s.make_chain_node(p, &data.d_nodes, &data.members);
+        m.s.g_nodes[other].depth = 5;
+        assert!(m.s.unresolved_chain(members[0], chain));
+        assert_eq!(m.s.chain_resolvable(chain), 0);
+        assert_eq!(m.s.mark_resolved(p, chain, true, true), 0);
+    }
+
+    /// The free point Q with one distance to the end F1 is resolvable, thus the chain is not resolvable
+    /// (`has_resolvable`).
+    #[test]
+    fn a_resolvable_partner_of_an_end_blocks_the_chain() {
+        let (mut m, chain) = two_fixed_ends(true);
+        let members = m.s.chain_data(chain).members.clone();
+        let f1 = m.g[&1];
+        let neighbour = if members[0] == f1 { members[1] } else { members[2] };
+        assert!(m.s.chain_has_resolvable(f1, neighbour));
+        assert_eq!(m.s.chain_resolvable(chain), 0);
+    }
+
+    /// `find` sends the closed walk of the square of `k6_square` to `split_closed_chain`, which comes with task K.6b.
+    #[test]
+    #[should_panic(expected = "split_closed_chain (0x64db00) of a closed walk of 5 g nodes")]
+    fn find_sends_the_square_to_split_closed_chain() {
+        let square = [
+            point(1, 0.0, 0.0),
+            point(2, 2.0, 0.1),
+            point(3, 2.2, 2.1),
+            point(4, 0.1, 1.9),
+        ];
+        let dims = [
+            distance(10, 1, 2),
+            distance(11, 2, 3),
+            distance(12, 3, 4),
+            distance(13, 4, 1),
+        ];
+        let mut m = Model::new(&square, &dims, &[1]);
+        let p = m.partition();
+        m.s.chain_finder_find(p);
+    }
+
+    /// The resolve of the chain stops at the variable g node (task K.6b).
+    #[test]
+    #[should_panic(expected = "DCM2_variable_g_node (0xb7cbf0)")]
+    fn the_resolve_of_the_chain_stops_at_the_variable_g_node() {
+        let (mut m, chain) = chain_four();
+        let p = m.partition();
+        let unknown = m.s.partitions[p].unknown;
+        m.s.resolve_node(p, chain, unknown);
     }
 
     /// The chain F-P1-H-P3-P4 with a leaf A that has a distance only to H. H has three DISTANCE bonds to points, but
