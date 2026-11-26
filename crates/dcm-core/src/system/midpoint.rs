@@ -7,7 +7,7 @@
 use dcm_frustum::app::Application;
 
 use super::System;
-use super::nodes::Bond;
+use super::nodes::{Bond, DNode, GNode};
 use crate::construct::bond::BondData;
 use crate::model::arena::Id;
 use crate::model::kinds::ConstraintKind;
@@ -42,6 +42,79 @@ impl<F: Application> System<F> {
         b.kind = ConstraintKind::MIDPOINT;
         (b, true)
     }
+
+    /// The part of `DCM2_midpoint_d_node::erase` (slot 21, 0x6e48c0) before the base `DCM2_d_node::erase`. O(n) in the
+    /// application d nodes of g3.
+    ///
+    /// 1. `DCM2_g_node::remove_application_d_node(g3, this)` with g3 of slot 175 (`midpoint`, +320): the d node leaves
+    ///    the list of application d nodes of g3.
+    /// 2. If +328 is not null, +344 of that object becomes null. Only `replace_star` (0x6e6610) of the rule
+    ///    `DCM2_replace_midpoints_with_symmetry` (0x6ef160) writes +328. The port has no such rule (task B.4), thus it
+    ///    has no such object.
+    ///
+    /// # Panics
+    ///
+    /// If the d node is not a MIDPOINT d node with its third point.
+    pub(crate) fn erase_midpoint_links(&mut self, d: Id<DNode>) {
+        assert_eq!(
+            self.d_nodes[d].kind,
+            ConstraintKind::MIDPOINT,
+            "the d node is a MIDPOINT d node"
+        );
+        let g3 = self.d_nodes[d].extra[0].expect("a MIDPOINT d node has its third point at +320");
+        self.g_nodes[g3].app_d_nodes.retain(|&x| x != d);
+    }
+
+    /// `DCM2_d_node::correct_pruned_status()` (0x4155b0): the internal status of a pruned d node (the statuses 14 and
+    /// 15) from the statuses of its two ends. `process_statuses` calls it for each d node of the dimension list. A
+    /// passive MIDPOINT d node has the status 15. O(1).
+    ///
+    /// The manager globals byte +29 is 0 in the slice. `equivalence_chain` (0x415230) gives `false` for the types
+    /// other than 2, 4, 5, and 6 with bit 0 of +296. With the status s1 of g1 (the first bond) and s2 of g2 (the
+    /// second bond):
+    ///
+    /// 1. v = 16 if g1 is fixed (+140 is 0) with the status 1, else v = s1.
+    /// 2. If g2 is fixed with the status 1: the result is 16 if v is 16, else v.
+    /// 3. Else: s2 if v is 16, v if s2 is 16, else the larger of v and s2.
+    /// 4. In the steps 2 and 3 (not for the result 16 of step 2), the statuses 12 and 13 become 11.
+    ///
+    /// Then slot 30 (`set_worse_status`, 0x9d65f0) with the result, and slot 33 (`copy_status_to_computing_slots`,
+    /// 0x9d6590).
+    ///
+    /// # Panics
+    ///
+    /// For an equivalence chain (the types 2, 4, 5, and 6 with bit 0 of +296): `stack_d_nodes_on_path` is task K.2.
+    pub(crate) fn correct_pruned_status(&mut self, d: Id<DNode>) {
+        let k = super::edit::status_slot(self.globals.apply_state.0);
+        let node = &self.d_nodes[d];
+        if !matches!(node.s_status[k], 14 | 15) {
+            return;
+        }
+        let chain = matches!(node.kind.0, 2 | 4 | 5) || (node.kind.0 == 6 && node.flags & 1 != 0);
+        assert!(
+            !chain,
+            "the equivalence chain of correct_pruned_status (0x4155b0) comes with task K.2"
+        );
+        let [h1, h2] = node.bonds;
+        let (g1, g2) = (self.bonds[h1].g_node, self.bonds[h2].g_node);
+        let fixed_one = |s: &Self, g: Id<GNode>| s.g_nodes[g].fixed.0 == 0 && s.g_status(g) == 1;
+        let v = if fixed_one(self, g1) { 16 } else { self.g_status(g1) };
+        let status = if fixed_one(self, g2) {
+            v
+        } else {
+            let s2 = self.g_status(g2);
+            match (v, s2) {
+                (16, _) => s2,
+                (_, 16) => v,
+                _ if s2 < v => v,
+                _ => s2,
+            }
+        };
+        let status = if matches!(status, 12 | 13) { 11 } else { status };
+        self.set_worse_d_status(d, status);
+        let node = &mut self.d_nodes[d];
+        node.s_status = [node.s_status[k]; 3];
+    }
 }
 
 #[cfg(test)]
@@ -73,6 +146,38 @@ mod tests {
         assert_eq!(b.kind, ConstraintKind::MIDPOINT);
         assert!(b.third.is_some() && b.moving.is_some() && b.fixed.is_some());
         assert_eq!(b.dimension, Some(s.d_nodes[d].data));
+    }
+
+    #[test]
+    fn the_pruned_midpoint_gets_the_status_of_its_free_end() {
+        let (mut s, d) = system(Shape::Point([0.0, 0.0]), Shape::Point([4.0, 1.0]));
+        let [h1, h2] = s.d_nodes[d].bonds;
+        let (g1, g2) = (s.bonds[h1].g_node, s.bonds[h2].g_node);
+        s.g_nodes[g1].fixed = crate::system::nodes::FixedState::FIXED;
+        s.g_nodes[g1].s_status = [1; 3];
+        s.g_nodes[g2].s_status = [12; 3];
+        s.d_nodes[d].s_status = [15; 3];
+        s.correct_pruned_status(d);
+        assert_eq!(
+            s.d_nodes[d].s_status, [11; 3],
+            "the fixed end gives 16, and 12 becomes 11"
+        );
+        s.d_nodes[d].s_status = [11; 3];
+        s.g_nodes[g2].s_status = [3; 3];
+        s.correct_pruned_status(d);
+        assert_eq!(
+            s.d_nodes[d].s_status, [11; 3],
+            "a status that is not 14 or 15 does not change"
+        );
+    }
+
+    #[test]
+    fn the_erase_of_a_midpoint_removes_it_from_the_third_point() {
+        let (mut s, d) = system(Shape::Point([0.0, 0.0]), Shape::Point([4.0, 1.0]));
+        let g3 = s.d_nodes[d].extra[0].expect("the third point");
+        assert!(s.g_nodes[g3].app_d_nodes.contains(&d));
+        s.erase_midpoint_links(d);
+        assert!(!s.g_nodes[g3].app_d_nodes.contains(&d));
     }
 
     #[test]

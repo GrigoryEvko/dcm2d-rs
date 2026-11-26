@@ -128,7 +128,11 @@ impl<F: Application> System<F> {
         let main = self.main;
         let dimensions = self.partitions[main].dimensions;
         while let Some(d) = self.d_lists[dimensions].head() {
-            self.stop_at_override(d, 21);
+            if self.d_nodes[d].kind == crate::model::kinds::ConstraintKind::MIDPOINT {
+                self.erase_midpoint_links(d);
+            } else {
+                self.stop_at_override(d, 21);
+            }
             move_to_list(&mut self.d_nodes, &mut self.d_lists, d, None, None);
             let node = self.d_nodes.remove(d).expect("a d node of the dimension list");
             self.app.erased_node(NodeType::DNode, d_handle(d), node.app);
