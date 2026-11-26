@@ -1032,6 +1032,10 @@ impl<F: Application> System<F> {
         if self.g_nodes[g].variable.is_some() {
             return self.variable_compute(g);
         }
+        // Slot 185 of a `DCM2_resolved_set` is its own compute (0x913370).
+        if self.g_nodes[g].set.is_some() {
+            return self.resolved_set_compute(g, args);
+        }
         if self.s_status(g) != RESOLVED || self.g_nodes[g].root_number == -1 {
             return true;
         }

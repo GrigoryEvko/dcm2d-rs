@@ -212,6 +212,16 @@ pub fn t_p_p(b: &BondData, t: &mut Transform2d) -> TStatus {
     TStatus::Exact
 }
 
+/// Move a point onto a fixed point with the directed vector: `DCM2_t_p_p_dd(DCM2_bond_data *, DCM2_transform_2d *)`
+/// (0xb21a00). The translation is `(pf + dd) − pm`, with pm the point that moves, pf the fixed point, and dd the
+/// directed vector (+96), in this sequence of operations. The result is [`TStatus::Exact`] (2).
+pub fn t_p_p_dd(b: &BondData, t: &mut Transform2d) -> TStatus {
+    let pm = b.gm_value();
+    let pf = b.gm_value_f();
+    t.then_translate((pf + b.directed) - pm);
+    TStatus::Exact
+}
+
 /// Move a point to a signed distance from a fixed line: `DCM2_t_p_l(DCM2_bond_data *, DCM2_transform_2d *)`
 /// (0xb21b20).
 ///
@@ -372,6 +382,24 @@ mod tests {
         let mut t = Transform2d::IDENTITY;
         t_p_p(&b, &mut t);
         assert_eq!(t.translation(), Vec2::new(1.0, 0.0));
+    }
+
+    /// The circle 2 of `o4_concentric_radius` moves onto the centre of the circle 1: (0.3, 0.2) to (0, 0).
+    #[test]
+    fn t_p_p_dd_moves_the_point_onto_the_fixed_point_and_the_directed_vector() {
+        let mut b = bond(
+            circle(0.3, 0.2, 4.0),
+            circle(0.0, 0.0, 2.5),
+            ConstraintKind::CONCENTRIC,
+            0.0,
+        );
+        let mut t = Transform2d::IDENTITY;
+        assert_eq!(t_p_p_dd(&b, &mut t), TStatus::Exact);
+        assert_eq!(t.translation(), Vec2::new(-0.3, -0.2));
+        b.directed = Vec2::new(1.0, -2.0);
+        let mut t = Transform2d::IDENTITY;
+        t_p_p_dd(&b, &mut t);
+        assert_eq!(t.translation(), Vec2::new((0.0 + 1.0) - 0.3, (0.0 - 2.0) - 0.2));
     }
 
     #[test]

@@ -37,6 +37,7 @@ pub mod radius_edit;
 pub mod re_evaluate;
 pub mod refresh;
 pub mod resolve;
+pub mod sets;
 pub mod statuses;
 #[cfg(test)]
 pub(crate) mod test_app;

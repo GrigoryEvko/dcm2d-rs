@@ -118,6 +118,10 @@ pub struct ResolvingUtil {
     pub ic: i32,
     /// St, the star bonds (+1152)
     pub st: i32,
+    /// The alt argument of `resolvable` (not a field of the original util): `None` if the caller gives no alt.
+    /// `resolvable` writes the node itself, and `resolvable_within_set` (0x9014c0) writes the head of the set for the
+    /// code 6.
+    pub alt: Option<Id<GNode>>,
 }
 
 /// One end of a bond for the level rules of section 114: the bond, its d node, and the partner node.
@@ -196,7 +200,7 @@ impl<F: Application> System<F> {
     }
 
     /// The internal status of a d node: `DCM2_s_node::status` (0x9d6f90).
-    fn d_status(&self, d: Id<DNode>) -> i32 {
+    pub(super) fn d_status(&self, d: Id<DNode>) -> i32 {
         self.d_nodes[d].s_status[status_slot(self.globals.apply_state.0)]
     }
 
@@ -230,17 +234,17 @@ impl<F: Application> System<F> {
     }
 
     /// The rows of a d node: `DCM2_d_node::n_constraints` (slot 64), the dword +248.
-    fn d_rows(&self, d: Id<DNode>) -> i32 {
+    pub(super) fn d_rows(&self, d: Id<DNode>) -> i32 {
         self.d_nodes[d].rows
     }
 
     /// `DCM2_d_node::angle(false)` (slot 204, 0x3fe120): the types 1, 4, 5, and 63.
-    fn d_angle(&self, d: Id<DNode>) -> bool {
+    pub(super) fn d_angle(&self, d: Id<DNode>) -> bool {
         matches!(self.d_nodes[d].kind.0, 1 | 4 | 5 | 63)
     }
 
     /// `DCM2_d_node::effective_type()` (slot 155, 0x3ff0d0): `DCM2_dm_effective_type` of the dimension data.
-    fn d_effective_type(&self, d: Id<DNode>) -> ConstraintKind {
+    pub(super) fn d_effective_type(&self, d: Id<DNode>) -> ConstraintKind {
         crate::measure::residual::effective_type(self.d_nodes[d].kind)
     }
 
@@ -432,9 +436,6 @@ impl<F: Application> System<F> {
 
     /// `DCM2_resolving_util::equivalent_supports(4, 5)` (0x924960, notes section 115.7) for the slice. O(1).
     fn equivalent_supports(&self, g: Id<GNode>, u: &ResolvingUtil) -> bool {
-        let [.., h1, h0] = u.bonds[..] else {
-            return false;
-        };
         if u.bonds.len() != 2 {
             return false;
         }
@@ -442,6 +443,15 @@ impl<F: Application> System<F> {
         if kind.0 > 1 && (!is_circle(kind) || self.a_variable_circle(g)) {
             return false;
         }
+        self.equivalent_support_pair(u)
+    }
+
+    /// The common part of `equivalent_supports` (0x924960, decompiled lines 65 to 150) for a util with two bonds: the
+    /// partners of the two bonds are equivalent. O(1).
+    pub(super) fn equivalent_support_pair(&self, u: &ResolvingUtil) -> bool {
+        let [.., h1, h0] = u.bonds[..] else {
+            return false;
+        };
         let (s0, s1) = (self.other_node(h0), self.other_node(h1));
         let (e0, e1) = (
             self.d_effective_type(self.bonds[h0].d_node).0,
@@ -487,38 +497,6 @@ impl<F: Application> System<F> {
         if w == 2 && k == 2 { 23 } else { 4 }
     }
 
-    /// `DCM2_g_node::resolvable_within_set(alt, stack, u)` (0x9014c0, notes section 115.9): 0 or 6.
-    ///
-    /// For the slice, the result is 0 unless a bond is a set bond: CONCENTRIC, the mask 1 of d +296, the type 43,
-    /// or the effective type 0 between two lines.
-    ///
-    /// With no alt, the original calls `check_set_resolvable` for a set bond type only if
-    /// `resolvable_as_set_member` (0x901050) gives `true` for that type. The port does not have that test. For circle
-    /// 2 of `o4_concentric_radius` and of `o4_tangent_circles`, directly after `prepare_for_resolve`, the oracle
-    /// measured `true` for the type 0. Thus the original also calls `check_set_resolvable` there.
-    ///
-    /// # Panics
-    ///
-    /// For a set bond: `check_set_resolvable` (0x900300) is not ported (task B.5).
-    fn resolvable_within_set(&self, g: Id<GNode>, u: &ResolvingUtil) -> i32 {
-        let kind = self.geometry(g).kind;
-        let set_bond = u.bonds.iter().any(|&h| {
-            let d = self.bonds[h].d_node;
-            let partner = self.geometry(self.other_node(h)).kind;
-            let node = &self.d_nodes[d];
-            node.kind.0 == 2
-                || node.kind.0 == 43
-                || node.flags & D_IDENTITY != 0
-                || (kind == GeometryKind::LINE
-                    && partner == GeometryKind::LINE
-                    && self.d_effective_type(d) == ConstraintKind::DISTANCE)
-        });
-        if set_bond {
-            not_in_slice("DCM2_g_node::check_set_resolvable", 0x90_0300, "B.5");
-        }
-        0
-    }
-
     /// `DCM2_g_node::locally_resolvable(alt, V)` (0x9095e0, notes section 115.9): 0 for the slice with V = 0.
     fn locally_resolvable(u: &ResolvingUtil) -> i32 {
         if u.v != 0 {
@@ -532,11 +510,27 @@ impl<F: Application> System<F> {
     /// util. O(n) in the bonds.
     ///
     /// The gates that the slice passes: no hub, no set, no s node at +248, no spline set, no active cf, no shaping
-    /// or curve-length constraint, no scaling bond, and no offset. `alt` gets the node itself. In a localised mode
-    /// the codes 4 and 5 use `equally_local_pair_resolvable` (task K.5).
+    /// or curve-length constraint, no scaling bond, and no offset. The caller gives no alt. In a localised mode the
+    /// codes 4 and 5 use `equally_local_pair_resolvable` (task K.5).
+    ///
+    /// For the code 6 (a set, `resolvable_within_set`, 0x9014c0), the stack holds the supports of the set
+    /// (`enquire_bonds`).
     pub fn resolvable(&mut self, g: Id<GNode>, want: bool, with_stack: bool) -> (i32, Vec<Id<Bond>>) {
+        let (code, bonds, _) = self.resolvable_with(g, want, with_stack, false);
+        (code, bonds)
+    }
+
+    /// `resolvable` with an alt argument when `alt` is `true`. The third result is the alt after the call: the node
+    /// itself, or the head of the set for the code 6. O(n) in the bonds.
+    pub fn resolvable_with(
+        &mut self,
+        g: Id<GNode>,
+        want: bool,
+        with_stack: bool,
+        alt: bool,
+    ) -> (i32, Vec<Id<Bond>>, Id<GNode>) {
         if self.g_nodes[g].chain.is_some() {
-            return (self.chain_resolvable(g), Vec::new());
+            return (self.chain_resolvable(g), Vec::new(), g);
         }
         assert!(
             self.g_nodes[g].variable.is_none(),
@@ -546,25 +540,31 @@ impl<F: Application> System<F> {
         self.g_nodes[g].set_bond_type = 5;
         // The chains of +248 (decompiled lines 119 to 133): a chain that is not `RESOLVED` gives 0.
         if self.g_nodes[g].chains.iter().any(|&c| self.g_status(c) != RESOLVED) {
-            return (0, Vec::new());
+            return (0, Vec::new(), g);
         }
         if self.g_status(g) == STATUS_2 {
-            return (0, Vec::new());
+            return (0, Vec::new(), g);
         }
         if self.g_nodes[g].fixed.0 <= FixedState::FROZEN.0 {
             // Step 13: `n_constraints(true)` (slot 199) ≤ 0 gives 4, because `curve_length_defining` and the
             // unresolved offsets are false.
             let code = if self.n_constraints(g, true) <= 0 { 4 } else { 0 };
-            return (code, Vec::new());
+            return (code, Vec::new(), g);
         }
         let mut u = self.resolving_util(g);
+        u.alt = alt.then_some(g);
         let bonds = u.bonds.clone();
         let code = self.resolvable_tree(g, &mut u, want, with_stack);
-        (code, bonds)
+        if code == 6 {
+            // `enquire_bonds` (0x922e40) pushes the bonds of the util from its top.
+            let set = u.alt.unwrap_or(g);
+            return (code, u.bonds.iter().rev().copied().collect(), set);
+        }
+        (code, bonds, g)
     }
 
     /// The tree of step 14 of `resolvable` (decompiled lines 225 to 437 of 0x90a110, notes section 108.3).
-    fn resolvable_tree(&self, g: Id<GNode>, u: &mut ResolvingUtil, want: bool, with_stack: bool) -> i32 {
+    fn resolvable_tree(&mut self, g: Id<GNode>, u: &mut ResolvingUtil, want: bool, with_stack: bool) -> i32 {
         let kind = self.geometry(g).kind;
         let t = kind.0;
         if self.util_not_resolvable(u) {
@@ -601,7 +601,7 @@ impl<F: Application> System<F> {
                     1
                 };
             }
-            return self.within(g, u);
+            return self.within(g, u, with_stack);
         }
         // `pos_only_allowed` (0x42dde0) is true: +328 is null in the slice.
         if u.ac > u.ang && u.pos == u.d {
@@ -614,7 +614,7 @@ impl<F: Application> System<F> {
         let s = u.ic + u.ac + u.d;
         if !is_circle(kind) {
             if s > u.dof || u.ang < u.ac || u.int < u.ic {
-                return self.point(g, u);
+                return self.point(g, u, with_stack);
             }
             if !with_stack {
                 return 4;
@@ -623,35 +623,35 @@ impl<F: Application> System<F> {
                 return Self::locally_resolvable(u);
             }
             if self.equivalent_supports(g, u) {
-                return self.point(g, u);
+                return self.point(g, u, with_stack);
             }
             return 4;
         }
         if s > u.dof || u.ang < u.ac || u.int < u.ic || u.pos < u.c {
-            return self.two(g, u, u.d, want);
+            return self.two(g, u.d, u, want, with_stack);
         }
         if Self::coupled_constraints(u) {
             return Self::locally_resolvable(u);
         }
         if self.equivalent_supports(g, u) {
-            return self.two(g, u, u.d, want);
+            return self.two(g, u.d, u, want, with_stack);
         }
         let r = self.circle_resolvable_type(g, u);
         if u.st > 0 && self.a_variable_circle(g) && u.d == 3 {
-            return self.two(g, u, 3, want);
+            return self.two(g, 3, u, want, with_stack);
         }
         if r == 0 {
-            return self.two(g, u, u.d, want);
+            return self.two(g, u.d, u, want, with_stack);
         }
         r
     }
 
     /// The label TWO(x) of the tree (`LABEL_114`): the code 2 for a free circle, else POINT.
-    fn two(&self, g: Id<GNode>, u: &ResolvingUtil, x: i32, want: bool) -> i32 {
+    fn two(&mut self, g: Id<GNode>, x: i32, u: &mut ResolvingUtil, want: bool, with_stack: bool) -> i32 {
         if x - u.c == u.int - u.ic && self.g_nodes[g].freedoms == 3 && want {
             return 2;
         }
-        self.point(g, u)
+        self.point(g, u, with_stack)
     }
 
     /// The label POINT of the tree (`LABEL_116`): the codes 4 and 27 of a point, else WITHIN.
@@ -660,7 +660,7 @@ impl<F: Application> System<F> {
     ///
     /// For the point tests `point_4ed_supports_ok` and `two_equal_d_plus_one_resolvable`, which need four or three
     /// position constraints (task K.5).
-    fn point(&self, g: Id<GNode>, u: &ResolvingUtil) -> i32 {
+    fn point(&mut self, g: Id<GNode>, u: &mut ResolvingUtil, with_stack: bool) -> i32 {
         if self.geometry(g).kind == GeometryKind::POINT && ((u.d == 4 && u.v == 4) || (u.d == 3 && u.v == 2)) {
             not_in_slice(
                 "point_4ed_supports_ok and two_equal_d_plus_one_resolvable",
@@ -668,13 +668,13 @@ impl<F: Application> System<F> {
                 "K.5",
             );
         }
-        self.within(g, u)
+        self.within(g, u, with_stack)
     }
 
     /// The label WITHIN of the tree (`LABEL_120`): `resolvable_within_set`, then `resolvable_dangling` (0 for the
     /// modes other than 4 and 5), then `locally_resolvable`.
-    fn within(&self, g: Id<GNode>, u: &ResolvingUtil) -> i32 {
-        let r = self.resolvable_within_set(g, u);
+    fn within(&mut self, g: Id<GNode>, u: &mut ResolvingUtil, with_stack: bool) -> i32 {
+        let r = self.resolvable_within_set(g, u, with_stack);
         if r != 0 {
             return r;
         }
@@ -1122,9 +1122,8 @@ impl<F: Application> System<F> {
                 self.split_radius(p, g, unknown);
             }
             3 => not_in_slice("DCM2_g_node::split_ellipse", 0x90_f230, "B.3"),
-            // `resolve_set(R, U, &stack)` makes a `DCM2_resolved_set` (geometry type 23, set type 1 for circle 2 of
-            // `o4_concentric_radius`, measured) at the head of R.
-            6 => not_in_slice("DCM2_g_node::resolve_set", 0x90_f160, "B.5"),
+            // `resolve_set(R, U, &stack)` makes a `DCM2_resolved_set` at the head of R, and its result is the result.
+            6 => return self.resolve_set(p, g, &stack, unknown),
             5 | 7..=15 | 22 | 23 | 25 | 26 | 30 | 31 => {
                 not_in_slice("the special resolves of DCM2_g_node::resolve", 0x90_f230, "B.4")
             }
@@ -1228,7 +1227,8 @@ impl<F: Application> System<F> {
         if self.g_status(node) == RESOLVED {
             return None;
         }
-        let code = self.resolvable(node, true, false).0;
+        // The alt is the node itself, or the head of a set for the code 6.
+        let (code, _, alt) = self.resolvable_with(node, true, false, true);
         if code == 0 {
             // Each chain of +248 that is not `RESOLVED` goes to U (slot 202) and loses bit 29 of +488 (decompiled
             // lines 76 to 95). The test of the manager byte +238 and of the global data +60 that follows is false.
@@ -1240,16 +1240,22 @@ impl<F: Application> System<F> {
             }
             return None;
         }
-        self.move_to_unknown_list(p, node, unknown);
-        self.g_nodes[node].flags &= !S_INDEX_SET;
-        Some(node)
+        self.move_to_unknown_list(p, alt, unknown);
+        self.g_nodes[alt].flags &= !S_INDEX_SET;
+        Some(alt)
     }
 
     /// `DCM2_g_node::move_to_unknown_list(U, b)` (slot 202, 0x5fae90): no move for a node of `resolved_list`. Else
-    /// the node goes to the head of U.
+    /// the node goes to the head of U. A chain g node first moves its members in the same way
+    /// (`DCM2_chain_g_node::move_to_unknown_list`, 0x2d6930).
     pub fn move_to_unknown_list(&mut self, p: Id<Partition>, node: Id<GNode>, unknown: Id<NodeList<GNode>>) {
         if self.g_nodes[node].links.list() == Some(self.partitions[p].resolved) {
             return;
+        }
+        if self.g_nodes[node].chain.is_some() {
+            for m in self.chain_data(node).members.clone() {
+                self.move_to_unknown_list(p, m, unknown);
+            }
         }
         move_to_list(&mut self.g_nodes, &mut self.g_lists, node, Some(unknown), None);
     }

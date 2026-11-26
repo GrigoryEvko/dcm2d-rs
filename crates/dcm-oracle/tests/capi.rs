@@ -49,25 +49,12 @@ const BEGIN: &str = "<<dcm-capi-log>>";
 /// The text after the log on the standard output of the child process.
 const END: &str = "<</dcm-capi-log>>";
 
-/// The number of registration entries in a log of the C library: the call `DCM_register_frustum_functions` and its
-/// return. The log of the port does not have them.
-const REGISTRATION_ENTRIES: usize = 2;
+/// The number of registration entries in a log of the C library, and the known differences of the core path with
+/// their index in the log of the C library.
+use dcm_oracle::known::{REGISTRATION_ENTRIES, capi_index, known_difference};
 
 /// The start of the cause of a stop of the port in a step, from `PortRunner`.
 const PANICKED: &str = "the port panicked";
-
-/// The known differences between the C library and the original: the scenario name (with the suffix of the variant),
-/// the index of the first different entry in the log of the C library, and the task that removes the difference. The
-/// test fails if the difference moves or goes away, thus each fix also changes this list. This list has the rows of
-/// the list of `tests/port.rs`. An index of that list is 2 less than the index here.
-const KNOWN_DIFFERENCES: &[(&str, usize, &str)] = &[
-    ("k6_square", 371, "K.6c: one abort test less in resolve_more"),
-    (
-        "k6_square_with_queries",
-        387,
-        "K.6c: one abort test less in resolve_more",
-    ),
-];
 
 /// Read a scenario file, or its variant with the query callbacks if `queries` is set.
 fn scenario(file: &str, queries: bool) -> Scenario {
@@ -210,10 +197,11 @@ fn check(file: &str, queries: bool) {
     );
     expected.entries.truncate(c_log.entries.len());
     let difference = first_difference(&expected, &c_log);
-    let known = KNOWN_DIFFERENCES.iter().find(|(name, ..)| *name == scenario.name);
+    // The C path has the same known differences as the core path, after the registration entries.
+    let known = known_difference(&scenario.name).map(|(index, task)| (capi_index(index), task));
     match (difference, known) {
         (None, None) => {}
-        (Some(difference), Some(&(_, index, task))) if difference.index == index => {
+        (Some(difference), Some((index, task))) if difference.index == index => {
             eprintln!(
                 "{}: the known difference at entry {index} remains ({task})",
                 scenario.name
@@ -223,8 +211,8 @@ fn check(file: &str, queries: bool) {
             "{}: the C library is different from the original. {stop}\n{difference}",
             scenario.name
         ),
-        (None, Some(&(_, index, task))) => panic!(
-            "{}: the known difference at entry {index} ({task}) is gone: remove it from KNOWN_DIFFERENCES",
+        (None, Some((index, task))) => panic!(
+            "{}: the known difference at entry {index} ({task}) is gone: remove it from dcm_oracle::known",
             scenario.name
         ),
     }

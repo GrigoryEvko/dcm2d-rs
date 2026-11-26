@@ -851,6 +851,55 @@ mod tests {
         assert_eq!(m.s.d_nodes[d].data.value(), d3u::geom::Vec2::new(4.5, 1.5).length());
     }
 
+    /// `computed_end_on_line_root` with two ends on one line: 1 if the end is in the direction of the line from the
+    /// other end, else 2. With no COINCIDENT bond, 0.
+    #[test]
+    fn the_root_of_an_end_on_a_line() {
+        for (x, root) in [(4.5, 1), (-4.5, 2)] {
+            let geometry = [
+                point(1, 0.0, 0.0),
+                point(2, x, 0.0),
+                point(3, 1.0, 3.0),
+                (5, Shape::Line([0.0, 0.0], [1.0, 0.0])),
+            ];
+            let dims = [
+                (10, DType::Coincident, 0.0, 1, 5),
+                (11, DType::Coincident, 0.0, 2, 5),
+                distance(12, 1, 3),
+            ];
+            let m = Model::new(&geometry, &dims, &[1]);
+            assert_eq!(m.s.computed_end_on_line_root(m.g[&2], m.g[&1]), root, "x = {x}");
+            assert_eq!(m.s.computed_end_on_line_root(m.g[&3], m.g[&1]), 0);
+        }
+    }
+
+    /// `DCM2_chain_g_node::move_to_unknown_list` (0x2d6930): the members go to the unknown list before the chain. A
+    /// member of the resolved list stays there.
+    #[test]
+    fn the_move_of_a_chain_moves_its_members() {
+        let (mut m, chain) = chain_four();
+        let p = m.partition();
+        let (unknown, unresolved) = (m.s.partitions[p].unknown, m.s.partitions[p].unresolved);
+        let data = m.s.chain_data(chain).clone();
+        for &g in &data.members {
+            move_to_list(&mut m.s.g_nodes, &mut m.s.g_lists, g, Some(unresolved), None);
+        }
+        move_to_list(&mut m.s.g_nodes, &mut m.s.g_lists, chain, Some(unresolved), None);
+        let resolved = m.s.partitions[p].resolved;
+        move_to_list(
+            &mut m.s.g_nodes,
+            &mut m.s.g_lists,
+            data.members[0],
+            Some(resolved),
+            None,
+        );
+        m.s.move_to_unknown_list(p, chain, unknown);
+        let mut expected = vec![chain];
+        expected.extend(data.members[1..].iter().rev());
+        assert_eq!(nodes_of(&m.s.g_nodes, &m.s.g_lists, unknown), expected);
+        assert_eq!(m.s.g_nodes[data.members[0]].links.list(), Some(resolved));
+    }
+
     /// The erase of the variable g node and of the chain g node: the two leave the resolved list and the arena.
     #[test]
     fn the_erase_of_the_chain_and_of_its_variable() {
