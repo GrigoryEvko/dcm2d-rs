@@ -34,8 +34,8 @@ impl FixedState {
 /// The geometry of a geometry node: `DCM2_geometry` (constructor 0x5b3b60) and its point, line, and circle
 /// subclasses.
 ///
-/// Each geometry is an entry of the arena `System::geometries`. The type is not `Clone`: two g nodes share a geometry
-/// through its id, and a copy of the value would not see the changes of the other node.
+/// Each geometry is an entry of the arena `System::geometries`. The type is not `Clone`. Two g nodes share a geometry
+/// through its id, and a copy of the value does not get the changes of the other node.
 #[derive(Debug)]
 pub struct Geometry {
     /// The type (+24)
