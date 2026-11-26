@@ -1,0 +1,202 @@
+//! The C++ methods of `dimension_system` as a [`DcmApi`] table, for the original and for the drop-in `libdcu2d.so` of
+//! `dcm-cpp`.
+//!
+//! The calling convention of a C++ method that is not virtual is the C convention with `this` as the first argument.
+//! The object is the same as the `dimension_system *` of the C functions. Thus each method with the same arguments as
+//! its C wrapper goes directly into the table. Five C functions of the table have different arguments, and an adapter
+//! of this module calls the method for them:
+//!
+//! - `DCM_dimension_system1` and `DCM_dimension_system3`: the adapter allocates the 8 bytes of the object, as COMSOL
+//!   does, and calls the constructor C1. Then the adapter returns the object.
+//! - `DCM_delete_dimension_system`: the adapter calls the destructor D1 and frees the 8 bytes.
+//! - `DCM_evaluate(ds)` and `DCM_re_evaluate(ds, n)`: the adapter calls `evaluate(0, NULL, DCM_STANDARD_SOLVE)` and
+//!   `re_evaluate(0, NULL, n, DCM_STANDARD_SOLVE)`, the fixed arguments of the C wrappers (notes, section 4.4).
+//!
+//! The adapters find the methods in a variable of the process. Thus one process can use the C++ table of one library
+//! only. A test that compares two libraries plays each library in a different process.
+
+use std::ffi::{CStr, c_int, c_void};
+use std::ptr::null_mut;
+use std::sync::OnceLock;
+
+use dcm_types::enums::SolvingMode;
+use dcm_types::ffi;
+
+use crate::api::DcmApi;
+use crate::loader::{Error, Library};
+
+/// The mangled name of the constructor C1 `dimension_system(void *, DCM_MEMORY_FUNCTIONS *)` (0x39c5a0).
+const CONSTRUCTOR: &CStr = c"_ZN16dimension_systemC1EPvP20DCM_MEMORY_FUNCTIONS";
+
+/// The methods that the adapters call, and the address of the constructor, which identifies the library.
+#[derive(Clone, Copy, Debug)]
+struct Adapted {
+    /// The address of [`CONSTRUCTOR`] in the library
+    library: usize,
+    /// The constructor C1 with the default resolutions (0x39c5a0)
+    construct: unsafe extern "C" fn(*mut ffi::dimension_system, *mut c_void, *mut ffi::DCM_MEMORY_FUNCTIONS),
+    /// The constructor C1 with two resolution values (0x39c640)
+    construct_with_resolutions:
+        unsafe extern "C" fn(*mut ffi::dimension_system, f64, f64, *mut c_void, *mut ffi::DCM_MEMORY_FUNCTIONS),
+    /// The destructor D1 (0x39c6f0)
+    destruct: unsafe extern "C" fn(*mut ffi::dimension_system),
+    /// `evaluate(int, g_node **, DCM_solving_mode)` (0x3a9350)
+    evaluate: unsafe extern "C" fn(
+        *mut ffi::dimension_system,
+        c_int,
+        *mut *mut ffi::g_node,
+        ffi::DCM_solving_mode,
+    ) -> ffi::DCM_evaluation_type,
+    /// `re_evaluate(int, g_node **, int, DCM_solving_mode)` (0x3a9dc0)
+    re_evaluate: unsafe extern "C" fn(
+        *mut ffi::dimension_system,
+        c_int,
+        *mut *mut ffi::g_node,
+        c_int,
+        ffi::DCM_solving_mode,
+    ) -> ffi::DCM_evaluation_type,
+}
+
+/// The methods of the adapters in this process.
+static ADAPTED: OnceLock<Adapted> = OnceLock::new();
+
+/// The solving mode that the C wrappers `DCM_evaluate` and `DCM_re_evaluate` give to the method.
+const STANDARD_SOLVE: ffi::DCM_solving_mode = ffi::DCM_solving_mode(SolvingMode::StandardSolve as i32);
+
+/// Return the methods of the adapters. Only a table of [`DcmApi::load_cpp`] contains the adapters, and that function
+/// sets the methods first. A panic cannot go through a C frame, thus a missing value stops the process.
+fn adapted() -> &'static Adapted {
+    ADAPTED.get().unwrap_or_else(|| {
+        eprintln!("dcm-oracle: an adapter of the C++ table ran before DcmApi::load_cpp. The process stops.");
+        std::process::abort()
+    })
+}
+
+/// Allocate the 8 bytes of an object, as COMSOL does with `operator new(8)`. The constructor writes them.
+fn allocate() -> *mut ffi::dimension_system {
+    Box::into_raw(Box::new(0_usize)).cast()
+}
+
+/// The adapter of `DCM_dimension_system1(app_ptr)`: a new object and the constructor C1 with null memory functions.
+unsafe extern "C" fn dimension_system1(app_ptr: *mut c_void) -> *mut ffi::dimension_system {
+    let object = allocate();
+    // SAFETY: `object` has 8 writable bytes, aligned for a pointer, and the object stays until the delete adapter.
+    unsafe { (adapted().construct)(object, app_ptr, null_mut()) };
+    object
+}
+
+/// The adapter of `DCM_dimension_system3(linear, size, app_ptr)`: a new object and the constructor C1 with two
+/// resolution values and null memory functions.
+unsafe extern "C" fn dimension_system3(linear: f64, size: f64, app_ptr: *mut c_void) -> *mut ffi::dimension_system {
+    let object = allocate();
+    // SAFETY: `object` has 8 writable bytes, aligned for a pointer, and the object stays until the delete adapter.
+    unsafe { (adapted().construct_with_resolutions)(object, linear, size, app_ptr, null_mut()) };
+    object
+}
+
+/// The adapter of `DCM_delete_dimension_system(ds)`: the destructor D1, then the free of the 8 bytes. A null object
+/// does nothing, as the C function of the original (0x39a650).
+unsafe extern "C" fn delete_dimension_system(ds: *mut ffi::dimension_system) {
+    if ds.is_null() {
+        return;
+    }
+    // SAFETY: the caller gives an object of an adapter of this module, which the constructor of the library made.
+    unsafe { (adapted().destruct)(ds) };
+    // SAFETY: `allocate` made the 8 bytes with `Box::into_raw`, and the destructor does not free them.
+    drop(unsafe { Box::from_raw(ds.cast::<usize>()) });
+}
+
+/// The adapter of `DCM_evaluate(ds)`: `evaluate(0, NULL, DCM_STANDARD_SOLVE)`.
+unsafe extern "C" fn evaluate(ds: *mut ffi::dimension_system) -> ffi::DCM_evaluation_type {
+    // SAFETY: the caller gives a live object of the library. The count 0 lets the method ignore the null list.
+    unsafe { (adapted().evaluate)(ds, 0, null_mut(), STANDARD_SOLVE) }
+}
+
+/// The adapter of `DCM_re_evaluate(ds, n)`: `re_evaluate(0, NULL, n, DCM_STANDARD_SOLVE)`.
+unsafe extern "C" fn re_evaluate(ds: *mut ffi::dimension_system, n: c_int) -> ffi::DCM_evaluation_type {
+    // SAFETY: the caller gives a live object of the library. The count 0 lets the method ignore the null list.
+    unsafe { (adapted().re_evaluate)(ds, 0, null_mut(), n, STANDARD_SOLVE) }
+}
+
+/// Find a method by its mangled name, as a value of the function pointer type `F`.
+///
+/// # Safety
+///
+/// `F` must be a function pointer type with the signature of the method, with `this` first.
+///
+/// # Errors
+///
+/// If the library does not export the name.
+unsafe fn find<F: Copy>(library: &Library, name: &CStr) -> Result<F, Error> {
+    const { assert!(size_of::<F>() == size_of::<*mut c_void>()) };
+    let address = library.symbol(name)?.as_ptr();
+    // SAFETY: `F` has the size of a pointer, and the caller guarantees that it is the function pointer type of the
+    // method at `address`.
+    Ok(unsafe { std::mem::transmute_copy::<*mut c_void, F>(&address) })
+}
+
+/// Find a method by its mangled name with [`find`], with the type of the place that receives it.
+macro_rules! method {
+    ($library:expr, $name:literal) => {
+        // SAFETY: the library exports the method with this mangled name. The type of the receiving place is the
+        // signature of the method with `this` first (spec/methods.json, and the methods of dcm-cpp).
+        unsafe { find($library, $name)? }
+    };
+}
+
+impl DcmApi {
+    /// Make the table of `library` from its C++ methods of `dimension_system`. Refer to the module documentation.
+    ///
+    /// # Errors
+    ///
+    /// If the library does not export one of the methods, or if a table of a different library is already in this
+    /// process.
+    pub fn load_cpp(library: &Library) -> Result<Self, Error> {
+        let adapters = Adapted {
+            library: library.symbol(CONSTRUCTOR)?.as_ptr().addr(),
+            construct: method!(library, c"_ZN16dimension_systemC1EPvP20DCM_MEMORY_FUNCTIONS"),
+            construct_with_resolutions: method!(library, c"_ZN16dimension_systemC1EddPvP20DCM_MEMORY_FUNCTIONS"),
+            destruct: method!(library, c"_ZN16dimension_systemD1Ev"),
+            evaluate: method!(library, c"_ZN16dimension_system8evaluateEiPP6g_node16DCM_solving_mode"),
+            re_evaluate: method!(
+                library,
+                c"_ZN16dimension_system11re_evaluateEiPP6g_nodei16DCM_solving_mode"
+            ),
+        };
+        if ADAPTED.get_or_init(|| adapters).library != adapters.library {
+            return Err(Error::new(
+                "the C++ table of a different library is already in this process. Use one process for each library",
+            ));
+        }
+        Ok(Self {
+            dimension_system1,
+            dimension_system3,
+            delete_dimension_system,
+            register_frustum_functions: method!(
+                library,
+                c"_ZN16dimension_system26register_frustum_functionsEP21DCM_frustum_functions"
+            ),
+            add_g: method!(library, c"_ZN16dimension_system5add_gEPv"),
+            add_d: method!(library, c"_ZN16dimension_system5add_dEPvP6g_nodeS2_"),
+            add_d3: method!(library, c"_ZN16dimension_system5add_dEPvP6g_nodeS2_S2_"),
+            add_r: method!(library, c"_ZN16dimension_system5add_rEPvP6g_node"),
+            fix: method!(library, c"_ZN16dimension_system3fixEP6g_node"),
+            erase_g: method!(library, c"_ZN16dimension_system5eraseEP6g_node"),
+            erase_d: method!(library, c"_ZN16dimension_system5eraseEP6d_node"),
+            erase_r: method!(library, c"_ZN16dimension_system5eraseEP6r_node"),
+            set_option: method!(library, c"_ZN16dimension_system10set_optionE10DCM_option"),
+            set_option2: method!(library, c"_ZN16dimension_system10set_optionEii"),
+            evaluate,
+            re_evaluate,
+            reset: method!(library, c"_ZN16dimension_system5resetEi"),
+            undo_evaluation: method!(library, c"_ZN16dimension_system15undo_evaluationE13DCM_undo_mode"),
+            dynamic_evaluate: method!(
+                library,
+                c"_ZN16dimension_system16dynamic_evaluateEiPP6g_nodePPA3_dPdP27DCM_dragging_transformationP19DCM_dragging_result19DCM_dragging_option16DCM_solving_mode"
+            ),
+            status_g: method!(library, c"_ZN16dimension_system6statusEP6g_node"),
+            status_d: method!(library, c"_ZN16dimension_system6statusEP6d_node"),
+            status_r: method!(library, c"_ZN16dimension_system6statusEP6r_node"),
+        })
+    }
+}
