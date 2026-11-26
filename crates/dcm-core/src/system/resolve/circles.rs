@@ -5,7 +5,7 @@ use dcm_frustum::app::Application;
 use super::{RESOLVED, is_circle};
 use crate::model::arena::Id;
 use crate::model::kinds::GeometryKind;
-use crate::model::list::NodeList;
+use crate::model::list::{NodeList, nodes_of};
 use crate::system::edit::status_slot;
 use crate::system::nodes::GNode;
 use crate::system::{Partition, System};
@@ -18,8 +18,56 @@ const CONCENTRIC: i32 = 2;
 const D_IDENTITY: u32 = 1;
 /// The internal status 1 of a point that `unresolved_concentric_point` gives.
 const STATUS_1: i32 = 1;
+/// The constraint type `COINCIDENT` (6).
+const COINCIDENT: i32 = 6;
+/// The key of option 10050 (`FALLOW_ZERO_RADIUS`).
+const ALLOW_ZERO_RADIUS: i32 = 10_050;
 
 impl<F: Application> System<F> {
+    /// The circle rule of `determine_resolve_level` for the code 2 (0x908a00, the decompiled lines 47 thru 63 and
+    /// 188 thru 222, notes section 104.1). O(n) in the bonds.
+    ///
+    /// 1. With option 10050 off: 0 if `implied_zero_radius` (0x9171f0) is true. That function gives false for a
+    ///    circle with no concentric point.
+    /// 2. With an active count of 0 or less: 1.
+    /// 3. With the manager globals byte +19 clear: the first active bond with the type `COINCIDENT`, or 1 if none.
+    /// 4. 3 if `resolvable` (slot 165) of the node at the other end of that bond gives a code that is not 0, else 1.
+    ///
+    /// # Panics
+    ///
+    /// For a concentric point (`concentric_point`, then `all_coincident_to`) and for the byte +19 set (the
+    /// `to_circle_centre` loop): open items of task G.7.
+    pub(super) fn circle_resolve_level(&mut self, g: Id<GNode>) -> i32 {
+        if !self.globals.options.flag(ALLOW_ZERO_RADIUS) {
+            let concentric_point = nodes_of(&self.bonds, &self.bond_lists, self.g_nodes[g].bonds)
+                .into_iter()
+                .any(|h| {
+                    self.d_nodes[self.bonds[h].d_node].kind.0 == CONCENTRIC
+                        && self.g_nodes[self.other_node(h)].geometry.kind == GeometryKind::POINT
+                });
+            assert!(
+                !concentric_point,
+                "implied_zero_radius (0x9171f0) of a circle with a concentric point comes with task G.7"
+            );
+        }
+        let bonds = self.active_bonds(g);
+        if bonds.is_empty() {
+            return 1;
+        }
+        assert!(
+            !self.globals.use_best_code,
+            "the to_circle_centre loop of the circle rule (0x908a00) comes with task G.7"
+        );
+        let Some(&h) = bonds
+            .iter()
+            .find(|&&h| self.d_nodes[self.bonds[h].d_node].kind.0 == COINCIDENT)
+        else {
+            return 1;
+        };
+        let partner = self.other_node(h);
+        if self.resolvable_code(partner) != 0 { 3 } else { 1 }
+    }
+
     /// `DCM2_g_node::resolve_internal()` (slot 173, 0x8fed20): `DCM2_r_node::resolve` (slot 157, 0x942ae0) of the r
     /// node of each of the first (active count, read again after each node) radius bonds of +176, from the head.
     /// That function writes the status 11 into the slot of the apply-transforms state (`DCM2_s_node::set_status`).

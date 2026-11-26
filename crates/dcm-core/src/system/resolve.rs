@@ -663,8 +663,8 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For the codes 2 (the circle rule, task G.7), 7 to 14 (the rearrangements, task B.4), and 22 and 23 (the
-    /// local subdiagram, task N.3).
+    /// For the open paths of the circle rule of the code 2 (`circle_resolve_level`), the codes 7 to 14 (the
+    /// rearrangements, task B.4), and 22 and 23 (the local subdiagram, task N.3).
     pub fn determine_resolve_level(&mut self, p: Id<Partition>, g: Id<GNode>, stack: &[Id<Bond>], want: bool) -> i32 {
         let code = self.g_nodes[g].resolvable_type;
         let kind = self.g_nodes[g].geometry.kind.0;
@@ -674,7 +674,7 @@ impl<F: Application> System<F> {
             3 | 15 | 24 | 25 | 26 => 1,
             5 | 30 => 2,
             31 => 5,
-            2 => not_in_slice("the circle rule of determine_resolve_level", 0x90_8a00, "G.7"),
+            2 => self.circle_resolve_level(g),
             7..=14 => not_in_slice("the rearrangement levels of determine_resolve_level", 0x90_8a00, "B.4"),
             22 | 23 => not_in_slice("DCM2_local_subdiagram::mark_resolved", 0x90_8a00, "N.3"),
             _ => self.node_resolve_level(p, g, stack, want),
