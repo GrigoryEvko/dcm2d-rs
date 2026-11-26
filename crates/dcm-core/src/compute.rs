@@ -33,14 +33,17 @@
 
 /// The arguments that `DCM2_idimension_system::compute_node` (0x64adb0) gives to a node.
 ///
-/// The original packs four bytes in `DCM2_compute_args`. This type has the two bytes with a known
-/// meaning. Byte 2 comes from the second argument of `compute_resolved`. Byte 3 starts at zero.
+/// The original packs four bytes in `DCM2_compute_args`.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct ComputeArgs {
     /// Byte 0: true in the normal pass, false in the jiggled pass.
     pub normal_pass: bool,
     /// Byte 1: the result of `DCM2_g_node_util::use_transform_propagation` for the node.
     pub transform_propagation: bool,
+    /// Byte 2: an incremental evaluation. It comes from the second argument of `compute_resolved`.
+    pub incremental: bool,
+    /// Byte 3: the node gives only a status, and writes no status and no transform. `compute_node` writes 0.
+    pub status_only: bool,
 }
 
 /// A node of the plan.
@@ -112,6 +115,8 @@ mod tests {
     const ARGS: ComputeArgs = ComputeArgs {
         normal_pass: true,
         transform_propagation: false,
+        incremental: false,
+        status_only: false,
     };
 
     #[test]

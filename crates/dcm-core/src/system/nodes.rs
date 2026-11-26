@@ -148,6 +148,10 @@ pub struct GNode {
     pub array_index: i32,
     /// The value of the s index data (the 16-byte block at +256, its +0): `set_s_index_by_value`
     pub s_index: f64,
+    /// The root number of the node: `DCM2_g_node::root_number` (0x5e4430), that is `DCM2_roots::current` of the
+    /// roots at +128. The slice has no inequality, thus one combination of supports and one root. −1 means that
+    /// the node has no root, and the compute does nothing.
+    pub root_number: i32,
 }
 
 impl GNode {
@@ -179,6 +183,7 @@ impl GNode {
             resolvable_type: 0,
             array_index: -1,
             s_index: 0.0,
+            root_number: 0,
         }
     }
 }
@@ -223,6 +228,9 @@ pub struct DNode {
     pub status: i32,
     /// The two previous public statuses (+220, +224)
     pub previous_status: [i32; 2],
+    /// The circle roots of chirality 0 and 1 (+240, +244): `circle_root(0)` and `circle_root(1)`. The constructor
+    /// writes 0.
+    pub circle_roots: [i32; 2],
 }
 
 impl Linked for DNode {

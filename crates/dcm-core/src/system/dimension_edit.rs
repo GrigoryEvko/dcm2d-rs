@@ -174,6 +174,7 @@ impl<F: Application> System<F> {
             rigid: false,
             status: 0,
             previous_status: [0, 0],
+            circle_roots: [0, 0],
         });
         debug_assert_eq!(inserted, d, "the arena gave the announced id");
         let list = self.partitions[self.main].dimensions;
