@@ -317,17 +317,6 @@ impl<F: Application> System<F> {
         unimplemented!("reset_for_compute comes with task S.2");
     }
 
-    /// `DCM2_idimension_system::resolve_geometries(n, list, 0, 0, 0)` (0x64f210, notes section 29): the plan.
-    ///
-    /// # Panics
-    ///
-    /// Always at this time: `prepare_for_resolve`, `resolve_more`, and the node resolve come with the tasks L.3 to
-    /// L.6.
-    pub fn resolve_geometries(&mut self, p: Id<Partition>) {
-        let _ = p;
-        unimplemented!("the plan of a partition: the tasks L.3 to L.6");
-    }
-
     /// Make sure that the partitions run in series.
     ///
     /// # Panics

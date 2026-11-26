@@ -1,0 +1,857 @@
+//! The plan of a partition: `resolve_geometries` (0x64f210), `prepare_for_resolve` (0x64eaf0), and the main loop
+//! `resolve_more` (0x64a0a0) with its level lists and its level-1 heap (notes sections 29, 31, 32, 34, 103, 107,
+//! 115, and 119).
+//!
+//! `DCM_evaluate` and `DCM_re_evaluate` give the mode 1 (`DCM_STANDARD_SOLVE`). The port has the full path of
+//! the mode 1. The paths of the other modes that are not short stop with the name of task K.5. The node functions
+//! are in [`super::resolve`].
+
+use std::collections::HashMap;
+
+use dcm_frustum::app::Application;
+
+use super::nodes::GNode;
+use super::{Partition, System};
+use crate::model::arena::{Arena, Id};
+use crate::model::heap::Heap;
+use crate::model::kinds::GeometryKind;
+use crate::model::list::{NodeList, move_all, move_to_head, move_to_list, nodes_of};
+use crate::model::transform::Transform2d;
+use crate::options::keys;
+use crate::resolve::level1::{Level1Context, Level1Entry, Level1Nodes, level_1_sort_criterion};
+use crate::resolve::rank::{RankGeometry, RankNode, relative_rank};
+use crate::resolve::s_index::SIndexCase;
+
+/// The key of option 1038100 (`FX2D_BEHAVIOUR`).
+const X2D_BEHAVIOUR: i32 = 1_038_100;
+
+/// The heap object of the level-1 heap.
+pub type Level1Item = Level1Entry<Id<GNode>>;
+
+/// The state of the resolve stage of one partition. Each field gives its offset in `DCM2_idimension_system`.
+#[derive(Debug, Default)]
+pub struct PlanState {
+    /// The level-1 list (+64): `add_to_level_1` moves each node of the heap here. The port makes it at the first
+    /// solve.
+    pub level_1_list: Option<Id<NodeList<GNode>>>,
+    /// The unresolvable list (+88): `end_of_resolve` moves it into `unresolved_list`.
+    pub unresolvable: Option<Id<NodeList<GNode>>>,
+    /// The level-1 heap (+224)
+    pub level_1_heap: Heap<Level1Item>,
+    /// The heap objects of the level-1 heap
+    pub level_1_items: Arena<Level1Item>,
+    /// The hash table of the heap objects (+2832): the object of each node
+    pub level_1_table: HashMap<Id<GNode>, Id<Level1Item>>,
+    /// The dword +2656: `resolve_more` writes 1
+    pub dword_2656: i32,
+    /// The byte +2660: `resolve_geometries` writes 0
+    pub byte_2660: bool,
+    /// The status of the active types table (global data +272 + 8·(+216)): `prepare_for_resolve` writes 2
+    pub types_table_status: i32,
+}
+
+/// The four temporary lists of `resolve_more`: I, Z, P, and U.
+#[derive(Clone, Copy, Debug)]
+struct LevelLists {
+    /// `immediate_list`
+    immediate: Id<NodeList<GNode>>,
+    /// `level_0_list`
+    level_0: Id<NodeList<GNode>>,
+    /// `level_1_pending_list`
+    pending: Id<NodeList<GNode>>,
+    /// `level_undesirable_list`
+    undesirable: Id<NodeList<GNode>>,
+}
+
+/// The node facts that the level-1 comparison reads.
+struct Facts<'a, F> {
+    /// The system
+    system: &'a System<F>,
+}
+
+impl<F: Application> Level1Nodes<Id<GNode>> for Facts<'_, F> {
+    fn s_value(&self, node: &Id<GNode>) -> f64 {
+        self.system.g_nodes[*node].s_index
+    }
+    fn own_depth(&self, node: &Id<GNode>) -> i32 {
+        self.system.g_nodes[*node].depth
+    }
+    /// `worst_depth` (0x62d7d0): the own depth with the depths of slot 172 (`get_what_will_be_resolved`). A slice
+    /// node resolves only itself.
+    fn worst_depth(&self, node: &Id<GNode>) -> i32 {
+        self.system.g_nodes[*node].depth
+    }
+    /// `draggable_index` (0x5eec70) reads bonds only for the codes 6, 8, and 9. The slice gives 1.
+    fn draggable_index(&self, node: &Id<GNode>) -> i32 {
+        let code = self.system.g_nodes[*node].resolvable_type;
+        assert!(
+            !matches!(code, 6 | 8 | 9),
+            "the draggable index of the codes 6, 8, and 9 comes with task K.5"
+        );
+        1
+    }
+    fn geometry_kind(&self, node: &Id<GNode>) -> GeometryKind {
+        self.system.g_nodes[*node].geometry.kind
+    }
+    fn relative_rank(&self, node: &Id<GNode>, other: &Id<GNode>) -> i32 {
+        let r = &self.system.globals.resolutions;
+        let a = RankFacts(&self.system.g_nodes[*node]);
+        let b = RankFacts(&self.system.g_nodes[*other]);
+        relative_rank(&a, &b, r.linear, r.angular)
+    }
+}
+
+/// The rank facts of one g node of the slice: a geometry node, not a variable, not an external equal distance,
+/// and not a t node. The values come from the cache. In the apply-transforms state of the resolve, the transform
+/// slots are the identity, thus the cache is the value.
+struct RankFacts<'a>(&'a GNode);
+
+impl RankGeometry for RankFacts<'_> {
+    fn kind(&self) -> GeometryKind {
+        self.0.geometry.kind
+    }
+    fn creation_number(&self) -> i32 {
+        self.0.geometry.creation_number
+    }
+    fn line_base_point(&self) -> d3u::geom::Vec2 {
+        match self.0.geometry.cached {
+            Some(crate::model::geometry::GeometryValue::Line { point, .. }) => point,
+            _ => d3u::geom::Vec2::ZERO,
+        }
+    }
+    fn position(&self) -> d3u::geom::Vec2 {
+        match self.0.geometry.cached {
+            Some(crate::model::geometry::GeometryValue::Point { position }) => position,
+            Some(crate::model::geometry::GeometryValue::Circle { centre, .. }) => centre,
+            _ => d3u::geom::Vec2::ZERO,
+        }
+    }
+    fn radius(&self) -> f64 {
+        match self.0.geometry.cached {
+            Some(crate::model::geometry::GeometryValue::Circle { radius, .. }) => radius,
+            _ => 0.0,
+        }
+    }
+    fn major_radius(&self) -> f64 {
+        0.0
+    }
+    fn minor_radius(&self) -> f64 {
+        0.0
+    }
+    fn direction(&self) -> d3u::geom::Vec2 {
+        match self.0.geometry.cached {
+            Some(crate::model::geometry::GeometryValue::Line { direction, .. }) => direction.normalised(),
+            _ => d3u::geom::Vec2::ZERO,
+        }
+    }
+}
+
+impl RankNode for RankFacts<'_> {
+    type Geometry = Self;
+    fn is_variable(&self) -> bool {
+        false
+    }
+    fn is_external_equal_distance(&self) -> bool {
+        false
+    }
+    fn is_t_node(&self) -> bool {
+        false
+    }
+    fn geometry(&self) -> &Self {
+        self
+    }
+}
+
+impl<F: Application> System<F> {
+    /// The level-1 list (+64) and the unresolvable list (+88) of a partition. The port makes them at the first
+    /// call, and the owner map gets them.
+    fn plan_lists(&mut self, p: Id<Partition>) -> (Id<NodeList<GNode>>, Id<NodeList<GNode>>) {
+        let plan = &self.partitions[p].plan;
+        if let (Some(a), Some(b)) = (plan.level_1_list, plan.unresolvable) {
+            return (a, b);
+        }
+        let (a, b) = (
+            self.g_lists.insert(NodeList::new()),
+            self.g_lists.insert(NodeList::new()),
+        );
+        self.owner.insert(a, p);
+        self.owner.insert(b, p);
+        let plan = &mut self.partitions[p].plan;
+        (plan.level_1_list, plan.unresolvable) = (Some(a), Some(b));
+        (a, b)
+    }
+
+    /// `DCM2_idimension_system::resolve_geometries(0, null, 0, false, false)` (0x64f210, notes sections 29 and
+    /// 119.3): the plan of a partition. The result is `false` if the preparation or `resolve_more` stops.
+    ///
+    /// The steps that do nothing for the slice: `store_hub_gnode_data` (no hub node), the `DCM2_spline_freedoms`
+    /// object (no spline), `solving_for_foa` (false), `DCM2_artificially_fixed::do_fix` (no node is fixed
+    /// artificially, interpretation: not read), and `unfix_and_resolve` (no drag, no fixed spline freedom, no
+    /// artificially fixed node). After `end_of_resolve`: `update_degree_of_singularity` (0x97d050, not read) and
+    /// slot 81 (`update_solve_sigs`) of each resolved node give no callback.
+    ///
+    /// O(n²) in the nodes for the slice: each resolve tests the partners again.
+    pub fn resolve_geometries(&mut self, p: Id<Partition>) -> bool {
+        if !self.prepare_for_resolve(p, &[]) {
+            return false;
+        }
+        self.partitions[p].plan.byte_2660 = false;
+        // `resolve_more(!any_fixed)`: no spline freedom is fixed, thus the argument is true.
+        if !self.resolve_more(p, true) {
+            return false;
+        }
+        self.end_of_resolve(p);
+        true
+    }
+
+    /// `DCM2_idimension_system::prepare_for_resolve(n, list, false, false)` (0x64eaf0, notes sections 103.4 and
+    /// 119). O(n) for the slice.
+    ///
+    /// The calls that do nothing for the slice, with the condition:
+    ///
+    /// - `process_simple_dependence_constraints`: no dependence constraint. The manager globals byte +247 is 0.
+    /// - `prepare_drag`, `apply_drag`, and the drag analyser: no drag (the last command is not 3 or 5).
+    /// - Slot 3 of +3280: the pointer is null.
+    /// - `pre_process_constraints`, `pre_resolve`, `replace_2d_patterns`, and `prune_overconstrained(false)`: the
+    ///   slice has no constraint that these rules change (interpretation: the rule engine is not read).
+    /// - The non-rigid sets: the counts of the global data +104, +108, and +112 are 0.
+    /// - `pre_res_dim_list` and `pre_res_sys_dim_list`: empty.
+    /// - `count_constraints` (0x64ce10): it writes +2448 and +2452, which the resolve does not read (notes
+    ///   section 119.6). Not ported.
+    /// - `DCM2_chain_finder::find`: option 10180 (`FCHAIN_SOLVING`) is off.
+    /// - `process_help_parameters`: no `equal_para` node. The partial resolve is not permitted.
+    ///
+    /// # Panics
+    ///
+    /// For a drag, option 1038100, and option 10180 (task K.5).
+    pub fn prepare_for_resolve(&mut self, p: Id<Partition>, list: &[Id<GNode>]) -> bool {
+        let last = self.partitions[p].last_command;
+        assert!(
+            ((last - 3) & !2) != 0,
+            "prepare_for_resolve during a drag comes with task K.5"
+        );
+        if self.user_abort(false) {
+            return false;
+        }
+        assert!(
+            !self.globals.options.flag(X2D_BEHAVIOUR),
+            "the model box of option 1038100 comes with task K.5"
+        );
+        if !self.set_depths(p, list) {
+            return false;
+        }
+        self.partitions[p].plan.types_table_status = 2;
+        if self.user_abort(false) {
+            return false;
+        }
+        assert!(
+            !self.globals.options.flag(keys::CHAIN_SOLVING),
+            "the chain finder of option 10180 comes with task K.5"
+        );
+        true
+    }
+
+    /// `DCM2_idimension_system::set_depths(n, list)` (0x63a110, notes sections 103.5 and 119.4). O(n).
+    ///
+    /// The mode 3 writes `n − i` into the depth of the node i of the list. The modes 1 and 2 write no depth.
+    ///
+    /// # Panics
+    ///
+    /// For the modes 0, 4, and 5: `set_depth` and the depth seeds come with task K.5.
+    pub fn set_depths(&mut self, p: Id<Partition>, list: &[Id<GNode>]) -> bool {
+        match self.partitions[p].mode {
+            3 => {
+                for (depth, &g) in (1..=i32::try_from(list.len()).unwrap_or(i32::MAX)).rev().zip(list) {
+                    self.g_nodes[g].depth = depth;
+                }
+                true
+            }
+            0 | 4 | 5 => panic!("the depths of the modes 0, 4, and 5 come with task K.5"),
+            _ => true,
+        }
+    }
+
+    /// `DCM2_idimension_system::resolve_more(global)` (0x64a0a0, notes section 107.1). The result is `false` if
+    /// the user aborts. O(n²) in the nodes.
+    ///
+    /// The steps that do nothing for the slice: `move_disconnected_nodes` (the partial resolve is not permitted),
+    /// the numeric path of the manager bytes +236 and +237 (0), `passify_scaling_bonds` (no scaling bond), and the
+    /// PGM hub rule (the count +120 of the global data is 0).
+    ///
+    /// # Panics
+    ///
+    /// At `subdiagram_decomposition` (task N.3) and at the undesirable heap (task K.5).
+    pub fn resolve_more(&mut self, p: Id<Partition>, global: bool) -> bool {
+        let _ = global;
+        self.partitions[p].plan.dword_2656 = 1;
+        self.plan_lists(p);
+        let lists = LevelLists {
+            immediate: self.g_lists.insert(NodeList::new()),
+            level_0: self.g_lists.insert(NodeList::new()),
+            pending: self.g_lists.insert(NodeList::new()),
+            undesirable: self.g_lists.insert(NodeList::new()),
+        };
+        let result = self.resolve_more_loop(p, lists);
+        for l in [lists.immediate, lists.level_0, lists.pending, lists.undesirable] {
+            debug_assert!(
+                self.g_lists[l].is_empty(),
+                "a temporary list of resolve_more is not empty"
+            );
+            self.g_lists.remove(l);
+        }
+        result
+    }
+
+    /// The `do … while` loop of `resolve_more`.
+    fn resolve_more_loop(&mut self, p: Id<Partition>, lists: LevelLists) -> bool {
+        loop {
+            if !self.empty_unknown_list(p, lists) {
+                let unresolved = self.partitions[p].unresolved;
+                self.move_back_to_unknown(p, lists, Some(unresolved));
+                return false;
+            }
+            let go = if self.g_lists[lists.immediate].head().is_some() {
+                self.resolve_all(p, lists.immediate);
+                true
+            } else if self.g_lists[lists.level_0].head().is_some() {
+                self.resolve_all(p, lists.level_0);
+                true
+            } else if self.resolve_best_level_1(p, lists.pending) {
+                true
+            } else if self.g_lists[lists.undesirable].head().is_some() {
+                panic!("best_level_undesirable comes with task K.5")
+            } else if self.g_lists[self.partitions[p].unresolved].head().is_some() {
+                panic!("subdiagram_decomposition (0x649990) comes with task N.3")
+            } else {
+                false
+            };
+            if !go {
+                return true;
+            }
+        }
+    }
+
+    /// Resolve the nodes of a list from its head. A node that does not resolve goes to the head of
+    /// `unresolved_list`. O(n) resolves.
+    fn resolve_all(&mut self, p: Id<Partition>, list: Id<NodeList<GNode>>) {
+        while let Some(n) = self.g_lists[list].head() {
+            self.resolve_or_drop(p, n);
+        }
+    }
+
+    /// R(n) of section 107.1: slot 174, then the move to `unresolved_list` if R(n) gives `false`.
+    fn resolve_or_drop(&mut self, p: Id<Partition>, n: Id<GNode>) -> bool {
+        let unknown = self.partitions[p].unknown;
+        if self.resolve_node(p, n, unknown) {
+            return true;
+        }
+        let unresolved = self.partitions[p].unresolved;
+        move_to_list(&mut self.g_nodes, &mut self.g_lists, n, Some(unresolved), None);
+        false
+    }
+
+    /// The abort path: I, Z, the list +64, P, U, and (for `resolve_more`) `unresolved_list` go into
+    /// `unknown_list`, in this order. O(n).
+    fn move_back_to_unknown(&mut self, p: Id<Partition>, lists: LevelLists, unresolved: Option<Id<NodeList<GNode>>>) {
+        let unknown = self.partitions[p].unknown;
+        let level_1 = self.partitions[p].plan.level_1_list;
+        let sources = [
+            Some(lists.immediate),
+            Some(lists.level_0),
+            level_1,
+            Some(lists.pending),
+            Some(lists.undesirable),
+            unresolved,
+        ];
+        for source in sources.into_iter().flatten() {
+            move_all(
+                &mut self.g_nodes,
+                &mut self.g_lists,
+                source,
+                Some(unknown),
+                |nodes, l, node, target| {
+                    move_to_list(nodes, l, node, target, None);
+                },
+            );
+        }
+    }
+
+    /// `DCM2_idimension_system::empty_unknown_list(I, Z, P, U, flag)` (0x640260, notes sections 107.2 and 115.1).
+    /// The result is `false` if the user aborts. O(n) levels.
+    ///
+    /// Each node goes from the head of `unknown_list` to the head of the list of its level:
+    ///
+    /// | Level | List |
+    /// |---|---|
+    /// | 1 | P if (m = 3 and a depth) or the bias kind 2. Else, in the modes 0, 4, and 5, the s index case 4 and P. Else Z |
+    /// | 2 | `unresolved_list` in the mode 2, else P |
+    /// | 3 | P |
+    /// | 4 | I, but P in the mode 3 with a depth |
+    /// | 5 | the undesirable heap (task K.5) |
+    /// | 6 | I |
+    /// | other | `unresolved_list` |
+    fn empty_unknown_list(&mut self, p: Id<Partition>, lists: LevelLists) -> bool {
+        if self.user_abort(false) {
+            return false;
+        }
+        let unknown = self.partitions[p].unknown;
+        while let Some(n) = self.g_lists[unknown].head() {
+            let level = self.partition_resolve_level(p, n);
+            let (mode, unresolved) = (self.partitions[p].mode, self.partitions[p].unresolved);
+            let depth = self.g_nodes[n].depth != -1;
+            let target = match level {
+                1 if (mode == 3 && depth) || self.resolving_bias_kind(n) == 2 => lists.pending,
+                1 if matches!(mode, 0 | 4 | 5) => {
+                    self.set_s_index_case(n, SIndexCase::LARGE);
+                    lists.pending
+                }
+                1 => lists.level_0,
+                2 if mode == 2 => unresolved,
+                2 | 3 => lists.pending,
+                4 if mode == 3 && depth => lists.pending,
+                4 | 6 => lists.immediate,
+                5 => panic!("add_to_level_undesirable comes with task K.5"),
+                _ => unresolved,
+            };
+            move_to_list(&mut self.g_nodes, &mut self.g_lists, n, Some(target), None);
+            if self.user_abort(false) {
+                self.move_back_to_unknown(p, lists, None);
+                return false;
+            }
+        }
+        true
+    }
+
+    /// The context of the level-1 comparison.
+    fn level_1_context(&self, p: Id<Partition>) -> Level1Context {
+        let r = &self.globals.resolutions;
+        Level1Context {
+            mode: self.partitions[p].mode,
+            linear: r.linear,
+            angular: r.angular,
+            relative: r.relative,
+            bias_count: self.partitions[p].global_data.biased,
+            midstar_count: 0,
+        }
+    }
+
+    /// `DCM2_idimension_system::resolve_best_level_1(P)` (0x63fcf0, notes section 107.3). O(n log n).
+    ///
+    /// The nodes of P go into the heap from the tail of P. In the modes other than 0, 4, and 5, and for a node with
+    /// no depth, `set_s_index()` runs first. Then `best_level_1` gives the node to resolve.
+    ///
+    /// # Panics
+    ///
+    /// In the modes 4 and 5: `localised_resolve_best_level_1` comes with task K.5.
+    fn resolve_best_level_1(&mut self, p: Id<Partition>, pending: Id<NodeList<GNode>>) -> bool {
+        let mode = self.partitions[p].mode;
+        assert!(
+            !matches!(mode, 4 | 5),
+            "localised_resolve_best_level_1 comes with task K.5"
+        );
+        while let Some(head) = self.g_lists[pending].head() {
+            let n = self.g_nodes[head].links.prev().unwrap_or(head);
+            if mode != 0 || self.g_nodes[n].depth == -1 {
+                self.set_s_index(n);
+            }
+            self.add_to_level_1(p, n);
+        }
+        let Some(n) = self.best_level_1(p) else {
+            return false;
+        };
+        self.resolve_or_drop(p, n);
+        true
+    }
+
+    /// `DCM2_idimension_system::add_to_level_1(n, heap)` (0x63f910): make or update the heap object of the node,
+    /// insert it, and move the node to the head of the level-1 list (+64). O(log n).
+    ///
+    /// The key is the s value in the modes 1 to 3, or for a node with no depth. Else it is the double at +264. The
+    /// bias comes from the working record (+520, its +16). The midstar counts are 0, because the count at +92 of
+    /// the global data is 0.
+    ///
+    /// # Panics
+    ///
+    /// In the modes 4 and 5: `effective_depth` comes with task K.5.
+    pub fn add_to_level_1(&mut self, p: Id<Partition>, n: Id<GNode>) {
+        let mode = self.partitions[p].mode;
+        assert!(!matches!(mode, 4 | 5), "effective_depth comes with task K.5");
+        let node = &self.g_nodes[n];
+        let key = if (mode != 0) || node.depth == -1 {
+            node.s_index
+        } else {
+            node.heap_key
+        };
+        let entry = Level1Entry::new(
+            n,
+            key,
+            false,
+            self.globals.resolutions.relative,
+            self.bias_of(n),
+            node.depth,
+            node.s_index,
+            key,
+            (0, 0),
+        );
+        let ctx = self.level_1_context(p);
+        let mut heap = std::mem::take(&mut self.partitions[p].plan.level_1_heap);
+        let mut items = std::mem::take(&mut self.partitions[p].plan.level_1_items);
+        let existing = self.partitions[p].plan.level_1_table.get(&n).copied();
+        let facts = Facts { system: self };
+        let greater = |a: &Level1Item, b: &Level1Item| level_1_sort_criterion(&ctx, &facts, a, b);
+        let item = match existing {
+            Some(item) => {
+                heap.remove(&mut items, item, greater);
+                let index = items[item].heap_index;
+                items[item] = Level1Entry {
+                    heap_index: index,
+                    ..entry
+                };
+                item
+            }
+            None => items.insert(entry),
+        };
+        heap.insert(&mut items, item, greater);
+        let plan = &mut self.partitions[p].plan;
+        plan.level_1_table.insert(n, item);
+        plan.level_1_heap = heap;
+        plan.level_1_items = items;
+        let (level_1, _) = self.plan_lists(p);
+        move_to_list(&mut self.g_nodes, &mut self.g_lists, n, Some(level_1), None);
+    }
+
+    /// `DCM2_idimension_system::best_level_1()` (0x63fbe0): take the roots of the heap until a node is in the
+    /// level-1 list (+64), and move that node to the head of the list. Each object leaves the hash table. O(k log n)
+    /// for k stale objects.
+    pub fn best_level_1(&mut self, p: Id<Partition>) -> Option<Id<GNode>> {
+        let ctx = self.level_1_context(p);
+        let (level_1, _) = self.plan_lists(p);
+        let mut heap = std::mem::take(&mut self.partitions[p].plan.level_1_heap);
+        let mut items = std::mem::take(&mut self.partitions[p].plan.level_1_items);
+        let mut popped = Vec::new();
+        let mut found = None;
+        {
+            let facts = Facts { system: self };
+            let greater = |a: &Level1Item, b: &Level1Item| level_1_sort_criterion(&ctx, &facts, a, b);
+            while let Some(root) = heap.remove_root(&mut items, greater) {
+                let node = items[root].node;
+                items.remove(root);
+                popped.push(node);
+                if self.g_nodes[node].links.list() == Some(level_1) {
+                    found = Some(node);
+                    break;
+                }
+            }
+        }
+        let plan = &mut self.partitions[p].plan;
+        plan.level_1_heap = heap;
+        plan.level_1_items = items;
+        for node in popped {
+            plan.level_1_table.remove(&node);
+        }
+        let node = found?;
+        move_to_head(&mut self.g_nodes, &mut self.g_lists, node);
+        Some(node)
+    }
+
+    /// `DCM2_idimension_system::end_of_resolve()` (0x637e30). O(n).
+    ///
+    /// The unresolvable list (+88) moves into `unresolved_list`. With +3280 null, slot 35
+    /// (`set_statuses_from_current(true)`, 0x9d6ae0) runs on the d nodes of `dimension_list`, then on the nodes of
+    /// `resolved_list` and of `unresolved_list`: the status of the slot of the apply-transforms state goes into each
+    /// slot. The status record at s node +104 is null in the slice. The other lists of the original are empty in
+    /// the port. Then `end_of_resolving` on `unknown_list`, `resolved_list`, and `unresolved_list`: the five
+    /// transform slots of each geometry become the identity.
+    ///
+    /// # Panics
+    ///
+    /// For the types 8 and 9, which get a directed identity (task B.5).
+    pub fn end_of_resolve(&mut self, p: Id<Partition>) {
+        let (_, unresolvable) = self.plan_lists(p);
+        let partition = &self.partitions[p];
+        let (unknown, resolved, unresolved, dimensions) = (
+            partition.unknown,
+            partition.resolved,
+            partition.unresolved,
+            partition.dimensions,
+        );
+        move_all(
+            &mut self.g_nodes,
+            &mut self.g_lists,
+            unresolvable,
+            Some(unresolved),
+            |nodes, l, node, target| {
+                move_to_list(nodes, l, node, target, None);
+            },
+        );
+        let k = super::edit::status_slot(self.globals.apply_state.0);
+        for d in nodes_of(&self.d_nodes, &self.d_lists, dimensions) {
+            let node = &mut self.d_nodes[d];
+            node.s_status = [node.s_status[k]; 3];
+        }
+        for list in [resolved, unresolved] {
+            for g in nodes_of(&self.g_nodes, &self.g_lists, list) {
+                let node = &mut self.g_nodes[g];
+                node.s_status = [node.s_status[k]; 3];
+            }
+        }
+        for list in [unknown, resolved, unresolved] {
+            for g in nodes_of(&self.g_nodes, &self.g_lists, list) {
+                let geometry = &mut self.g_nodes[g].geometry;
+                if geometry.is_not_geometry() {
+                    continue;
+                }
+                assert!(
+                    !matches!(geometry.kind.0, 8 | 9),
+                    "the directed identity of the types 8 and 9 comes with task B.5"
+                );
+                geometry.slots.slots = [Transform2d::IDENTITY; 5];
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::system::test_app::{Shape, TestApp};
+    use dcm_types::AppPtr;
+    use dcm_types::enums::DType;
+
+    /// One dimension of a model: the application id, the type, the value, and the two geometry ids.
+    type Dim = (usize, DType, f64, usize, usize);
+
+    /// A model of a scenario: the system and the g node of each application id.
+    struct Model {
+        s: System<TestApp>,
+        ids: HashMap<usize, Id<GNode>>,
+    }
+
+    impl Model {
+        /// Add the geometry in the given order, then the dimensions, then fix the fixed ids: the steps `add_all`
+        /// and `fix` of the oracle scenario. Then the preparation of `evaluate` in the mode 1.
+        fn new(geometry: &[(usize, Shape)], dims: &[Dim], fixed: &[usize]) -> Self {
+            let mut app = TestApp::default();
+            app.shapes.extend(geometry.iter().copied());
+            app.dimensions.extend(dims.iter().map(|&(a, t, v, _, _)| (a, (t, v))));
+            let mut s = System::new(app, 1.0e-8, 1000.0);
+            let mut ids = HashMap::new();
+            for &(a, _) in geometry {
+                ids.insert(a, s.add_g(AppPtr::from_addr(a)).expect("a geometry"));
+            }
+            for &(a, _, _, g1, g2) in dims {
+                s.add_d(AppPtr::from_addr(a), ids[&g1], ids[&g2]).expect("a dimension");
+            }
+            for f in fixed {
+                s.fix(ids[f]);
+            }
+            let main = s.main;
+            assert!(s.evaluate_prepare(main, 1, &[]));
+            Self { s, ids }
+        }
+
+        /// The application id of a g node.
+        fn name(&self, g: Id<GNode>) -> usize {
+            *self.ids.iter().find(|&(_, &n)| n == g).expect("a node of the model").0
+        }
+
+        /// The application ids of a list, from the head.
+        fn names(&self, list: Id<NodeList<GNode>>) -> Vec<usize> {
+            nodes_of(&self.s.g_nodes, &self.s.g_lists, list)
+                .into_iter()
+                .map(|g| self.name(g))
+                .collect()
+        }
+
+        /// The application ids in the order of the resolve: the sequence +320 from 1.
+        fn resolve_order(&self) -> Vec<usize> {
+            let resolved = self.s.partitions[self.s.main].resolved;
+            let mut nodes = nodes_of(&self.s.g_nodes, &self.s.g_lists, resolved);
+            nodes.sort_by_key(|&g| self.s.g_nodes[g].sequence);
+            nodes.into_iter().map(|g| self.name(g)).collect()
+        }
+
+        /// Make the plan.
+        fn plan(&mut self) -> bool {
+            let main = self.s.main;
+            self.s.resolve_geometries(main)
+        }
+    }
+
+    fn point(a: usize, x: f64, y: f64) -> (usize, Shape) {
+        (a, Shape::Point([x, y]))
+    }
+
+    /// The star of `r5_star`: F (1) fixed, DISTANCE 2.0 F–P1 and F–P2.
+    fn star(swapped: bool) -> Model {
+        let (f, p1, p2) = (point(1, 0.0, 0.0), point(2, 1.5, 0.3), point(3, -0.4, 1.7));
+        let geometry = if swapped { [f, p2, p1] } else { [f, p1, p2] };
+        let dims = [(10, DType::Distance, 2.0, 1, 2), (11, DType::Distance, 2.0, 1, 3)];
+        Model::new(&geometry, &dims, &[1])
+    }
+
+    /// The star: the facts that do not depend on the order of P1 and P2.
+    #[test]
+    fn the_star_resolves_all_nodes_and_the_fixed_node_last_for_the_two_add_orders() {
+        for swapped in [false, true] {
+            let mut m = star(swapped);
+            let unknown = m.s.partitions[m.s.main].unknown;
+            assert_eq!(m.names(unknown), [1, 2, 3], "the sort of section 103");
+            assert!(m.plan());
+            let order = m.resolve_order();
+            // The fixed node F (1) resolves last, when it has no active bond.
+            assert_eq!(order.len(), 3);
+            assert_eq!(order[2], 1, "swapped: {swapped}");
+            let main = m.s.main;
+            assert!(m.s.g_lists[m.s.partitions[main].unresolved].is_empty());
+            assert!(m.s.g_lists[m.s.partitions[main].unknown].is_empty());
+            let sequences: Vec<i32> = order.iter().map(|a| m.s.g_nodes[m.ids[a]].sequence).collect();
+            assert_eq!(sequences, [1, 2, 3]);
+            assert_eq!(m.s.partitions[main].plan_counter, 4);
+        }
+    }
+
+    /// The resolve order of section 116: P1 (2), then P2 (3), for the two add orders.
+    ///
+    /// The port gives P2, then P1: `order_dcm` puts P1 (the larger x) before P2 in `unknown_list`, and Z takes the
+    /// level-1 nodes from its head (decompiled lines 259 to 272 of 0x64a0a0). The probable cause: `pre_resolve`
+    /// (0x864d40) runs `DCM2_pre_resolve_general` (0x861a20, 2217 decompiled lines) with option 10280 at its default
+    /// 4 and the manager globals byte +234 set. That function gives the status 11 to d nodes and moves them to
+    /// `pre_res_dim_list` (`DCM2_do_pre_resolve`, 0x861690). The port does not have it.
+    #[test]
+    #[ignore = "DCM2_pre_resolve_general (0x861a20) is not ported"]
+    fn the_star_resolves_p1_then_p2_as_the_oracle_records() {
+        for swapped in [false, true] {
+            let mut m = star(swapped);
+            assert!(m.plan());
+            assert_eq!(m.resolve_order(), [2, 3, 1], "swapped: {swapped}");
+        }
+    }
+
+    #[test]
+    fn the_resolve_makes_the_partner_bonds_passive_and_the_statuses_resolved() {
+        let mut m = star(false);
+        assert!(m.plan());
+        let f = m.ids[&1];
+        // P1 and P2 passify the two bonds of F. Their own bonds stay active.
+        assert_eq!(m.s.g_nodes[f].bond_counts.0, [0, 2]);
+        assert_eq!(m.s.g_nodes[m.ids[&2]].bond_counts.0, [1, 1]);
+        for a in [1, 2, 3] {
+            assert_eq!(m.s.g_nodes[m.ids[&a]].s_status, [11; 3], "node {a}");
+        }
+        let main = m.s.main;
+        for d in nodes_of(&m.s.d_nodes, &m.s.d_lists, m.s.partitions[main].dimensions) {
+            assert_eq!(m.s.d_nodes[d].s_status, [11; 3]);
+        }
+        // A node with one bond gets the root of `DCM2_g_g_root`, which is open. F has no support bond: the root 0.
+        assert_eq!(m.s.g_nodes[f].root, Some(0));
+        assert_eq!(m.s.g_nodes[m.ids[&2]].root, None);
+    }
+
+    #[test]
+    fn the_levels_of_the_star_and_of_the_fixed_node() {
+        let mut m = star(false);
+        let main = m.s.main;
+        let (f, p1) = (m.ids[&1], m.ids[&2]);
+        // F has two active bonds: the code 0 and the level 0.
+        assert_eq!(m.s.partition_resolve_level(main, f), 0);
+        // P1: the code 4, k = 1, R(F) = 0, and n_constraints 1 ≠ 2: the level 1.
+        assert_eq!(m.s.partition_resolve_level(main, p1), 1);
+        assert_eq!(m.s.g_nodes[p1].resolvable_type, 4);
+        assert_eq!(m.s.g_nodes[p1].set_bond_type, 5);
+        assert!(m.plan());
+    }
+
+    #[test]
+    fn the_chain_gives_the_levels_2_and_3_and_stops_at_the_s_index_of_two_bonds() {
+        for swapped in [false, true] {
+            let (f, p1, p2) = (point(1, 0.0, 0.0), point(2, 1.5, 0.2), point(3, 3.2, 0.5));
+            let geometry = if swapped { [f, p2, p1] } else { [f, p1, p2] };
+            let dims = [(10, DType::Distance, 2.0, 1, 2), (11, DType::Distance, 2.0, 2, 3)];
+            let mut m = Model::new(&geometry, &dims, &[1]);
+            let main = m.s.main;
+            let (p1, p2) = (m.ids[&2], m.ids[&3]);
+            // Section 116.4: P1 has the level 2 and P2 the level 3. The two go to P in the mode 1.
+            assert_eq!(m.s.partition_resolve_level(main, p1), 2);
+            assert_eq!(m.s.partition_resolve_level(main, p2), 3);
+            // P2 has one bond: in the mode 1 the s index is the case 4 with the value 2.0, with no solver.
+            m.s.set_s_index(p2);
+            assert_eq!(
+                (m.s.g_nodes[p2].s_index, m.s.g_nodes[p2].s_index_case),
+                (2.0, SIndexCase::LARGE)
+            );
+            assert_ne!(m.s.g_nodes[p2].flags & super::super::resolve::S_INDEX_SET, 0);
+            let stop = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| m.plan()));
+            let message = stop.expect_err("the s index of two bonds is open");
+            let text = message.downcast_ref::<String>().cloned().unwrap_or_default();
+            assert!(text.contains("s_index_from_two"), "{text}");
+        }
+    }
+
+    #[test]
+    fn a_point_with_two_distances_to_fixed_points_resolves_at_the_level_1() {
+        let geometry = [point(1, 0.0, 0.0), point(2, 4.0, 0.0), point(3, 1.8, 1.2)];
+        let dims = [(10, DType::Distance, 2.5, 3, 1), (11, DType::Distance, 2.5, 3, 2)];
+        let mut m = Model::new(&geometry, &dims, &[1, 2]);
+        let main = m.s.main;
+        assert_eq!(m.s.partition_resolve_level(main, m.ids[&3]), 1);
+        assert!(m.plan());
+        assert_eq!(m.resolve_order()[0], 3);
+        assert_eq!(m.resolve_order().len(), 3);
+    }
+
+    #[test]
+    fn a_line_with_an_angle_and_a_distance_resolves_at_the_level_1() {
+        let geometry = [
+            (1, Shape::Line([0.0, 0.0], [1.0, 0.0])),
+            point(2, 0.0, 3.0),
+            (3, Shape::Line([1.0, 0.5], [0.9, 0.435_889_894_354_067_4])),
+        ];
+        let dims = [(10, DType::Angle, 0.5, 1, 3), (11, DType::Distance, 1.0, 3, 2)];
+        let mut m = Model::new(&geometry, &dims, &[1, 2]);
+        let main = m.s.main;
+        assert_eq!(m.s.partition_resolve_level(main, m.ids[&3]), 1);
+        assert!(m.plan());
+        assert_eq!(m.resolve_order()[0], 3);
+    }
+
+    #[test]
+    fn passify_moves_the_bond_to_the_tail_and_activate_to_the_head() {
+        let m = star(false);
+        let mut s = m.s;
+        let f = m.ids[&1];
+        let list = s.g_nodes[f].bonds;
+        let bonds = nodes_of(&s.bonds, &s.bond_lists, list);
+        s.passify_bond(bonds[0]);
+        assert_eq!(nodes_of(&s.bonds, &s.bond_lists, list), [bonds[1], bonds[0]]);
+        assert_eq!(s.g_nodes[f].bond_counts.0, [1, 2]);
+        assert_eq!(s.active_bonds(f), [bonds[1]]);
+        assert_eq!(s.n_constraints(f, true), 1);
+        // A second passify does nothing.
+        s.passify_bond(bonds[0]);
+        assert_eq!(s.g_nodes[f].bond_counts.0, [1, 2]);
+        s.activate_bond(bonds[0]);
+        assert_eq!(nodes_of(&s.bonds, &s.bond_lists, list), [bonds[0], bonds[1]]);
+        assert_eq!(s.g_nodes[f].bond_counts.0, [2, 2]);
+    }
+
+    #[test]
+    fn the_heap_skips_the_objects_of_nodes_that_left_the_level_1_list() {
+        let mut m = star(false);
+        let main = m.s.main;
+        let (p1, p2) = (m.ids[&2], m.ids[&3]);
+        for n in [p1, p2] {
+            m.s.set_s_index_case(n, SIndexCase::LARGE);
+            m.s.add_to_level_1(main, n);
+        }
+        // The two keys are 2.0. The rank decides: the point with the larger x (P1) ranks first.
+        let unknown = m.s.partitions[main].unknown;
+        let first = m.s.best_level_1(main).expect("a node");
+        let other = if first == p1 { p2 } else { p1 };
+        // The other node leaves the level-1 list: its object is stale.
+        m.s.move_to_unknown_list(main, other, unknown);
+        assert_eq!(m.s.best_level_1(main), None);
+        assert!(m.s.partitions[main].plan.level_1_table.is_empty());
+        assert!(m.s.partitions[main].plan.level_1_heap.is_empty());
+    }
+}

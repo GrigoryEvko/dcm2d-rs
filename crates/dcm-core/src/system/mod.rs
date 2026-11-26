@@ -16,9 +16,11 @@ pub mod nodes;
 pub mod order;
 pub mod output;
 pub mod partition;
+pub mod plan;
 pub mod prepare;
 pub mod radius_edit;
 pub mod refresh;
+pub mod resolve;
 pub mod statuses;
 #[cfg(test)]
 pub(crate) mod test_app;
@@ -171,6 +173,9 @@ pub struct Partition {
     pub tidied: bool,
     /// The byte +2804: `check_constraints_satisfied` copies the manager globals byte +232 into it (0 by default)
     pub check_constraints: bool,
+    /// The state of the resolve stage: the level-1 list (+64), the unresolvable list (+88), the level-1 heap
+    /// (+224) and its hash table (+2832), and the counters of the plan
+    pub plan: plan::PlanState,
 }
 
 /// The counters of the specified alignments in the global data of a partition (`DCM2_global_data`, partition +2400).
@@ -224,6 +229,7 @@ impl Partition {
             evaluated: false,
             tidied: false,
             check_constraints: false,
+            plan: plan::PlanState::default(),
         }
     }
 }
