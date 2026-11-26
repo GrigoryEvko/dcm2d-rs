@@ -3,11 +3,13 @@
 //! # Why one crate
 //!
 //! The direct call graph of the original has almost no cycle between functions: its largest strongly
-//! connected component has 9 functions (measured: Tarjan on `dcu2d_functions.json`, 25,877 functions).
-//! But the graph has cycles between classes. If you group the functions by class, one component has
-//! 605 classes. After the removal of the 25 largest classes, a component of 144 classes stays.
-//! A Rust type keeps its methods in its own crate, thus the core is one crate.
+//! connected component has 16 functions. But the graph has cycles between classes. If you group the
+//! functions by class, one component has 617 classes. After the removal of the 25 largest classes,
+//! a component of 161 classes stays. A Rust type keeps its methods in its own crate, thus the core is one crate.
 //! A cycle between these modules is permitted. A cycle between crates is not permitted.
+//!
+//! Measured with Tarjan on `dcu2d_functions.json`: the direct calls, the tail jumps, and the calls
+//! through PLT stubs, 69,655 edges. The virtual calls are not in these numbers.
 //!
 //! # The pipeline
 //!
@@ -20,8 +22,11 @@
 //! 5. [`numeric`] solves the nodes that the plan cannot construct directly.
 //!
 //! [`model`], [`geometry`], [`features`], and [`frustum_adapter`] give the data and the services of these stages.
-//! The direct calls from `resolve_more` (0x64a0a0) reach 1,665 functions, but no `compute` function.
-//! The direct calls from `DCM2_subdiagram::compute` reach 1,383 functions, but no resolve function.
+//! The sequence of the stages is not the sequence of the dependencies. The resolve stage uses a part
+//! of the numeric module: `seek_numerical` (0x648f90) makes a `DCM2_subdiagram` and calls its
+//! `resolvable` and `resolve` functions. But the direct calls from `resolve_more` (0x64a0a0) reach
+//! 2,193 functions, and `DCM2_subdiagram::compute` and `solve_numerically` are not in them.
+//! The direct calls from `DCM2_subdiagram::compute` reach 1,727 functions, and `resolve_more` is not in them.
 //! Virtual calls connect the stages: `DCM2_g_node::compute` is slot 185 of the vtable.
 
 pub mod compute;
@@ -66,17 +71,21 @@ pub mod resolve {}
 ///   selects one of three classes: `DCM2_subdiagram_nr`, `DCM2_subdiagram_nr_simplex` for inequalities,
 ///   and `DCM2_subdiagram_nr_old_inequalities`.
 /// - The linear step solves `J x = -r`. A square system uses LU. A system that is not square uses
-///   `x = J^T (J J^T)^-1 (-r)`, the minimum-norm step. Refer to `dcm_matrix::select_path`.
+///   `x = J^T (J J^T)^-1 (-r)`. If `J` has fewer rows than columns, this is the step with the
+///   minimum norm. Refer to `dcm_matrix::select_path`.
 /// - `take_valid_step` (0xad2d20) scales the step so that no unknown goes past its limit.
 ///   `take_step_that_improves_solution` (0xad24b0) halves the step until the sum of the squared residuals decreases.
 /// - If the linear solve fails, `degenerate_linear_solve` (0xad6d50) uses a truncated singular value
 ///   decomposition, a maximum of 7 times.
-/// - A node with a minimum value uses `DCM2_subdiagram::minimise` (0x6f3730), with a Lagrange system.
+/// - A node with a minimum value uses `DCM2_subdiagram::minimise` (0x6f3730). The names `form_l2_lhs`
+///   and `form_l2_rhs` suggest a Lagrange system (interpretation).
+/// - The solving mode (`DCM_MINIMUM_MOVE_SOLVE` and the other modes) has no known reader in the Newton loop.
+///   `DCM2_idimension_system::set_solving_mode` (0x635b40) changes the resolve stage and `use_best_code`.
 ///
 /// # The equations
 ///
 /// Each row is a `DCM2_matrix_row`. Slot 38 writes the residual and slot 35 writes the analytic derivatives.
-/// The residual is the measured value minus the target. An angle residual is wrapped into `[-PI, PI]`.
+/// The residual is the measured value minus the target. The solver wraps an angle residual into `[-PI, PI]`.
 /// A row is solved if `|r| <= tol` (`DCM2_matrix_row::solved`, 0x6cf380). Finite differences occur only in
 /// the debug check `check_derivatives` (option 1000530).
 ///
@@ -91,7 +100,8 @@ pub mod resolve {}
 ///
 /// # The limits
 ///
-/// - 40 Newton iterations (`DCM2_subdiagram_nr::initialise_internal_data`, 0xad66c0).
+/// - 40 Newton iterations: `DCM2_subdiagram_nr::initialise_internal_data` (0xad66c0) stores the value 40.
+///   The read of that value is not verified.
 /// - 40 halvings of the step, 5 at iteration 5 (0xad24b0).
 /// - The step limit of each unknown is `min(2 S, size)` (0xabd360).
 /// - The linear tolerance comes from [`manager::Resolutions`]. Angle rows use the angular tolerance.

@@ -40,8 +40,10 @@ pub enum JiggleOrder {
     /// before the normal compute. Thus the jiggle changes the start positions of the solve.
     JiggleFirst,
     /// The option 17703 is 1, the default. The evaluation does the normal compute first. Then
-    /// `compute_jiggled_from_solved` (0x64b630) keeps the positions, jiggles and computes again
-    /// (`jiggle_and_recompute`, 0x2db520), and puts the positions back. Thus the jiggle changes only the statuses.
+    /// `compute_jiggled_from_solved` (0x64b630) jiggles and computes again (`jiggle_and_recompute`, 0x2db520).
+    /// For that compute, it sets a different status of the applied transforms. Then it sets back the
+    /// status, and restores the conic and spline positions, the inverted flags, and the variable dimensions.
+    /// Interpretation: in this order, the jiggle changes only the statuses, not the output positions.
     FromSolved,
 }
 
@@ -124,7 +126,7 @@ pub trait PartitionStages {
     fn clean_up_abort(&mut self);
 }
 
-/// Run the stages of one partition in the sequence of `DCM2_idimension_system::evaluate` (0x64f570).
+/// Run the stages of one partition in the same sequence as `DCM2_idimension_system::evaluate` (0x64f570).
 ///
 /// Return `true` if all the stages are satisfactory. Return `false` after the call to
 /// [`PartitionStages::clean_up_abort`].

@@ -5,7 +5,7 @@
 //! - `bs_common`: the basis functions of a B-spline, `DCM2_bs2_basis_funcs`, with rational support.
 //! - `bs_curve`: `DCM2_bs2_curve`, with `evaluate` (0x2c80b0) and `transform` with a `double [3][3]`.
 //!   The library has no knot insertion and no degree elevation. The unit `splinegn` of the core changes knots.
-//! - `bs_surface`: no function outside the unit calls it. The reimplementation can omit it.
+//! - `bs_surface`: no direct call from outside the unit goes to it. The virtual calls are not examined.
 //! - `cc_curve`: `DCM2_cc_curve`, a conic as a rational Bezier curve. `evaluate` (0x2d36d0) gives a point
 //!   and three derivatives.
 //! - `qc_curve`: `DCM2_qc_bezier` and `DCM2_qc_base`. They have no symbol of their unit, thus only the
