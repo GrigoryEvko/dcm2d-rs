@@ -67,7 +67,7 @@ fn value_case(value: f64) -> SIndex {
 /// | 0 | the aliases 2 and more than 6 | (0, 0) |
 /// | other than 0, 1, and 3 | all | (0, 0) |
 ///
-/// The two directions are not normalised again. The division is `D3U_vec2::operator/=` (0xb5f150), which divides
+/// The code does not normalize the two directions again. The division is `D3U_vec2::operator/=` (0xb5f150), which divides
 /// each coordinate. The test of L is `comisd L, len` with `ja`, thus a NaN length gives the division.
 ///
 /// # Panics
@@ -251,8 +251,8 @@ fn line_index(a1: &BondData, a2: &BondData) -> SIndex {
 ///    values.
 /// 2. w becomes w / |w|. For two point partners (the type 0), a DISTANCE bond and a COINCIDENT bond give the case 3
 ///    with 0.0 when the value of the DISTANCE bond is more than |w| − L (`comisd` with `ja`).
-/// 3. A TANGENT bond and a COINCIDENT bond to a point need a support relationship for the case 4 with 2.0. In the
-///    slice the relationship does not exist.
+/// 3. A TANGENT bond and a COINCIDENT bond to a point give the case 4 with 2.0 only with a support relationship. In
+///    the slice the relationship does not exist.
 /// 4. Else the result is the case of `|w · d|`.
 fn line_to_two_points(a1: &BondData, a2: &BondData) -> SIndex {
     let linear = a1.globals.linear;
@@ -370,7 +370,7 @@ impl GeometrySolver {
     ///    gives `s_index_from_one`.
     /// 5. A bond with a third end (+48) uses the star functions. Option 17501 only selects between them.
     /// 6. The start value v is the case 2 with 0.0. If +1688 is set, b0 is a point, and the two bonds are
-    ///    COINCIDENT, a circle partner and a line partner need the test of `DCM2_gm_distance_to_point`.
+    ///    COINCIDENT, a circle partner and a line partner go to the test of `DCM2_gm_distance_to_point`.
     /// 7. Two line partners of a point with an ANGLE support relationship give the case 2 when the angle is near 0.
     ///    Else v becomes [`singular_index`] (`LABEL_64`).
     /// 8. `LABEL_15`: the row `13·class(b0) + class(b1)` gives the result. The rows 0 and 4 give the case 0 for a
@@ -457,7 +457,8 @@ impl GeometrySolver {
     /// | 58, 70, 82, 84, 112 | the stars and the patterns | `DCM2_s_1np_1c`, `DCM2_gm_rigid_body_freedoms`, `DCM2_s_t_2np`, `DCM2_s_o_2np`, `DCM2_s_rt_2ert` |
     /// | other | | v |
     ///
-    /// The test of a point in the row 0 needs a COINCIDENT support relationship, which does not exist in the slice.
+    /// The test of a point in the row 0 is true only with a COINCIDENT support relationship, which does not exist in
+    /// the slice.
     ///
     /// # Panics
     ///
