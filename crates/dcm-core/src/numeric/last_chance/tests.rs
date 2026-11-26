@@ -125,7 +125,7 @@ fn the_direction_of_a_bond_follows_the_passive_states_and_the_fixed_ends() {
 }
 
 #[test]
-fn enter_lc_subdiag_refuses_a_fixed_or_not_consistent_root() {
+fn enter_lc_subdiag_rejects_a_fixed_or_not_consistent_root() {
     let (mut s, [a, _, c], _) = o4();
     let mut lc = LastChance::new(a);
     assert!(!s.enter_lc_subdiag(a, &mut lc));
@@ -141,14 +141,60 @@ fn enter_lc_subdiag_refuses_a_fixed_or_not_consistent_root() {
 
 #[test]
 fn a_free_resolved_support_is_illegal_and_stops_the_collect() {
-    let (mut s, [.., c], _) = o4();
+    let (mut s, [a, _, c], _) = o4();
     let e = add(&mut s, 5, Shape::Point([2.0, 2.0]));
     distance(&mut s, 12, e, c);
     let mut lc = LastChance::new(c);
     assert!(!s.lc_collect(s.main, &mut lc));
     assert!(!lc.members.contains(&e) && !lc.fixed.contains(&e));
     assert!(s.lc_illegal_support(e));
-    assert!(!s.lc_illegal_support(c) || s.s_status(c) == RESOLVED);
+    // A fixed node is a legal support. A free node with the status 6 or 13 is illegal or legal by its status.
+    assert!(!s.lc_illegal_support(a));
+    s.g_nodes[e].s_status = [6; 3];
+    assert!(s.lc_illegal_support(e));
+    s.g_nodes[e].s_status = [13; 3];
+    assert!(!s.lc_illegal_support(e));
+}
+
+#[test]
+fn a_bond_that_points_away_from_the_root_adds_no_support() {
+    // The shape of c8_over_defined: the point e is constructed from c, thus the d node c–e points to e. The
+    // original gives 1 member and 2 fixed supports at `wont_solve` (measured with gdb on c8_over_defined).
+    let (mut s, [a, b, c], _) = o4();
+    let e = add(&mut s, 5, Shape::Point([2.0, 2.0]));
+    let d = distance(&mut s, 12, c, e);
+    assert_eq!(s.d_towards_this(s.d_nodes[d].bonds[0]), -1);
+    let mut lc = LastChance::new(c);
+    assert!(!s.lc_collect(s.main, &mut lc));
+    assert_eq!(lc.members, [c]);
+    assert_eq!(lc.fixed.len(), 2);
+    assert!(lc.fixed.contains(&a) && lc.fixed.contains(&b));
+    assert!(!lc.dimensions.contains(&d));
+}
+
+#[test]
+#[should_panic(expected = "ok_for_last_chance_subdiag of a node class (0x671670) comes with task N.6")]
+fn a_root_of_a_different_class_stops() {
+    let (mut s, [a, _, c], _) = o4();
+    s.g_nodes[c].part_parent = Some(a);
+    let mut lc = LastChance::new(c);
+    let _ = s.enter_lc_subdiag(c, &mut lc);
+}
+
+#[test]
+#[should_panic(expected = "lc_being_dragged of a dragged node (0x6739d0) comes with task N.6")]
+fn a_dragged_root_stops() {
+    let (mut s, [.., c], _) = o4();
+    s.g_nodes[c].drag = Some(crate::system::drag_plan::DragData {
+        kind: 0,
+        status: 1,
+        position: d3u::geom::Vec2::new(0.0, 0.0),
+        partner: None,
+        splittable: 0,
+        pos_only_allowed: false,
+    });
+    let mut lc = LastChance::new(c);
+    let _ = s.enter_lc_subdiag(c, &mut lc);
 }
 
 #[test]

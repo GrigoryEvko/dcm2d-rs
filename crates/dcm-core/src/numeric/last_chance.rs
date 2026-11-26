@@ -32,7 +32,7 @@ const NOT_GEOMETRY_BITS: u32 = 0x0A70_3800;
 const RESOLVED: i32 = 11;
 /// The geometry type 15 (a star): `d_towards_this` points a bond to it
 const STAR: i32 = 15;
-/// The geometry type 23 (`DCM2_resolved_set`): `DCM2_g_node::ok_for_last_chance_subdiag` (0x671670) refuses it
+/// The geometry type 23 (`DCM2_resolved_set`): `DCM2_g_node::ok_for_last_chance_subdiag` (0x671670) rejects it
 const RESOLVED_SET: i32 = 23;
 /// The start value of the cost limit (+26060)
 const COST_LIMIT: i32 = 2_000_000;
@@ -454,12 +454,14 @@ impl<F: Application> System<F> {
         false
     }
 
-    /// `DCM2_lc_util::illegal_lc_support(g)` (0x6742e0): `true` for a free node with the status 11 that is not on a
-    /// pattern loop rim (`a_pgm_loop_rim_node`, 0x5f56f0), and for a free node with the status 1, 2, 3, 10, or 6 thru
-    /// 9. O(1).
+    /// `DCM2_lc_util::illegal_lc_support(g)` (0x6742e0): `true` for a free node with the status 11 that is not a rim
+    /// node of a PGM loop (`a_pgm_loop_rim_node`, 0x5f56f0), and for a free node with the status 1, 2, 3, 10, or 6
+    /// thru 9. O(1).
     ///
-    /// `a_pgm_loop_rim_node` gives `false` when the pattern count (global data +120) is 0. The slice has no pattern,
-    /// thus the free node with the status 11 gives `true`.
+    /// `a_pgm_loop_rim_node` gives `false` at once when the dword +120 of the global data (node +56) is 0. That
+    /// dword is the count of the PGM loop hubs (notes section 32, step 7 of `resolve_more`). The port makes no PGM
+    /// loop hub (`valid_scalable_subdiagram` in `decomposition.rs` uses the same fact), thus a free node with the
+    /// status 11 gives `true`.
     fn lc_illegal_support(&self, g: Id<GNode>) -> bool {
         let fixed = self.unmovable(g) || self.lc_fixed(g);
         let status = self.s_status(g);

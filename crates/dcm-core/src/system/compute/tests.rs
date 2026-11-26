@@ -305,7 +305,8 @@ fn the_gates_of_the_last_chance_give_false() {
 
 #[test]
 fn a_last_chance_that_wont_solve_clears_the_byte_and_gives_false() {
-    // A lone point: `wont_solve` refuses one point, thus `execute` gives the code 3 (measured on o4_not_consistent).
+    // A lone point: `wont_solve` gives `true` for one point, thus `execute` gives the code 3 (measured on
+    // o4_not_consistent).
     let mut s = system();
     let a = add(&mut s, 1, Shape::Point([0.0, 0.0]));
     let p = s.main;
