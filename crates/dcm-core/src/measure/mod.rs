@@ -4,6 +4,8 @@
 //! from the solver (notes sections 37 to 47). Each function takes geometry values, constraint data, and
 //! roots, and gives a decision or a number.
 //!
-//! - [`allowed`]: the permitted geometries of each constraint type, and the number of equations.
+//! - [`allowed`]: the permitted geometries of each constraint type, and the number of equations
+//! - [`roots`]: the circle roots, the line roots, and their half spaces.
 
 pub mod allowed;
+pub mod roots;
