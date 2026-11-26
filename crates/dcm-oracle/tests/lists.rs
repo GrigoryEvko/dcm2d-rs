@@ -389,6 +389,74 @@ fn the_slots_of_the_line_around_the_incremental_re_evaluate() {
     }
 }
 
+/// The transform state of the free point 2 and the dragged point 3 of `k5_drag_point` agrees before the first drag
+/// (6 steps), after it (7 steps), and after the undo to the previous state that follows (9 steps).
+#[test]
+fn the_slots_of_the_points_around_the_drag() {
+    let Some(oracle) = acquire().expect("open the original library") else {
+        return;
+    };
+    for steps in [6, 7, 9] {
+        for id in [2, 3] {
+            let (original, port) = geometry_states(&oracle, "k5_drag_point", steps, id);
+            eprintln!("point {id} after {steps} steps: original\n{original}\n  port\n{port}");
+            assert_eq!(original, port, "the transform state of point {id} after {steps} steps");
+        }
+    }
+}
+
+/// The original computes the drag of `comsol_drag` (an undo of the previous state is possible) in the apply-transforms
+/// state 4: the state of the g2 globals of point 2 (geometry +8, its dword +0) at the first `transform` callback.
+/// The decompiled text of `drag` (0x438850) loses this argument of `set_apply_transforms`.
+#[test]
+fn the_original_computes_the_drag_in_the_state_4() {
+    let Some(oracle) = acquire().expect("open the original library") else {
+        return;
+    };
+    let s = cut(&scenario("comsol_drag"), 11);
+    let dynamic_evaluate = oracle.api().dynamic_evaluate;
+    let (_, states) = Runner::original(&oracle)
+        .run_with(&s, |hook| {
+            let g = hook.node(2).expect("the g node of the original").expose_provenance();
+            let mut nodes = vec![hook.node(3).expect("the dragged node")];
+            let states = std::rc::Rc::new(RefCell::new(Vec::new()));
+            let sink = std::rc::Rc::clone(&states);
+            let guard = observe_callbacks(move |name| {
+                let g = std::ptr::with_exposed_provenance::<u8>(g);
+                // SAFETY: the node, its geometry, and the g2 globals are active during the run.
+                let state = unsafe {
+                    let geometry = g.add(208).cast::<*const u8>().read();
+                    geometry.add(8).cast::<*const u8>().read().cast::<i32>().read()
+                };
+                sink.borrow_mut().push((name.to_owned(), state));
+            });
+            let mut matrix = [[1.0, 0.0, 1.0], [0.0, 1.0, 0.5], [0.0, 0.0, 1.0]];
+            let mut pointers = vec![matrix.as_mut_ptr()];
+            let mut values = vec![0.0];
+            let mut kinds = vec![dcm_types::ffi::DCM_dragging_transformation(0)];
+            let mut outcome = dcm_types::ffi::DCM_dragging_result(-1);
+            // SAFETY: the system is active during the hook, and each array has one element.
+            unsafe {
+                dynamic_evaluate(
+                    hook.ds(),
+                    1,
+                    nodes.as_mut_ptr().cast(),
+                    pointers.as_mut_ptr(),
+                    values.as_mut_ptr(),
+                    kinds.as_mut_ptr(),
+                    &raw mut outcome,
+                    dcm_types::ffi::DCM_dragging_option(0),
+                    dcm_types::ffi::DCM_solving_mode(1),
+                )
+            };
+            drop(guard);
+            states.take()
+        })
+        .expect("run the scenario on the original");
+    let first = states.iter().find(|(name, _)| name == "transform");
+    assert_eq!(first.map(|(_, state)| *state), Some(4));
+}
+
 /// Play the first `steps` steps of `file` on the original, then call `DCM_re_evaluate(ds, 1)`, and return the
 /// transform state of the g node `id` at each callback of that call, with the name of the callback.
 fn original_states_in_re_evaluate(oracle: &Oracle, file: &str, steps: usize, id: u32) -> Vec<(String, GeometryState)> {

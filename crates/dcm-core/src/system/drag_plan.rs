@@ -1,0 +1,594 @@
+//! The plan of a drag (task K.5, second part): `DCM2_idimension_system::prepare_drag` (0x436530), the drag data of a
+//! g node, and the drag steps of `prepare_for_resolve` (0x64eaf0) and `resolve_geometries` (0x64f210) (notes
+//! sections 72 and 103.4).
+//!
+//! A dragged point or line of the slice has no set, no drag partner, and the drag type 0 (`DCM_DT_GENERAL`). Thus
+//! `apply_drag` fixes the geometry (`set_fixed_state(0, 1)`), and the node becomes a root of the plan.
+//! `unfix_drag_freedom` then releases the node after `resolve_more`. The compute puts the geometry at the target
+//! transform (`set_drag_transform`, refer to `drag_compute`).
+//!
+//! The port has no drag partner, no rotating line, and no translation-only line (`make_drag_partner`, 0x432c20). The
+//! paths that make them stop with a panic that gives the address and the task.
+
+use d3u::geom::Vec2;
+use dcm_frustum::app::Application;
+
+use super::drag::Drag;
+use super::nodes::{FixedState, GNode};
+use super::{Partition, System};
+use crate::model::arena::Id;
+use crate::model::list::nodes_of;
+use crate::model::transform::Transform2d;
+use crate::model::view::ApplyState;
+
+/// `FORDER_DRAG`: `DCM2_idim_sys_manager::drag_list_order` (0x68ba00) reads it. The default is on.
+const ORDER_DRAG: i32 = 10160;
+
+/// The drag type 0 (`DCM_DT_GENERAL`): the drag moves the geometry with the full transform.
+pub const DRAG_GENERAL: i32 = 0;
+
+/// The drag status 3: `apply_drag` constrained the node.
+pub const DRAG_APPLIED: i32 = 3;
+/// The drag status 4: `apply_drag` did not constrain the node, because it cannot move.
+pub const DRAG_NOT_APPLIED: i32 = 4;
+/// The drag status 5: `reset_drag_status` and `reset_drag` write it before a compute.
+pub const DRAG_RESET: i32 = 5;
+/// The drag status 6: `set_drag_transform` gave the target transform to the node.
+pub const DRAG_TRANSFORMED: i32 = 6;
+
+/// The bit of the g node flag word +488 that `prepare_drag` sets when the drag transform is the identity.
+pub const G_DRAG_IDENTITY: u32 = 0x100;
+
+/// The type bits of the sets (`DCM2_set_g_node`).
+const SET_TYPE_BITS: u32 = 0x0400_0380;
+
+/// The type bits of the offset curves (types 18 to 21).
+const OFFSET_TYPE_BITS: u32 = 0xF0000;
+
+/// The type bits of the circles (`DCM2_geometry::reset_inversion_flag_cache`, 0x663690).
+const CIRCLE_TYPE_BITS: u32 = 0x404;
+
+/// `DCM2_drag_data` (80 bytes at g node +328, constructor 0x42dcf0) for the slice.
+///
+/// The constructor writes the type 9, the status 0, and zero into the other fields. The drag partner (+8), the
+/// translation-only line (+24), and the rotating line (+40) stay null, because the port has no `make_drag_partner`.
+/// `DCM2_g_node::initialise` (0x5fa9b0) deletes the data.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct DragData {
+    /// The drag type (+0)
+    pub kind: i32,
+    /// The drag status (+4): `set_drag_status` (0x42de60) writes it, and `drag_status` (0x42dda0) reads it
+    pub status: i32,
+    /// The position of a point after `set_drag_transform` (+56): geometry slot 169, `value(true)`
+    pub position: Vec2,
+}
+
+impl DragData {
+    /// The data of the constructor (0x42dcf0).
+    pub const NEW: Self = Self {
+        kind: 9,
+        status: 0,
+        position: Vec2::ZERO,
+    };
+}
+
+/// The drag arrays of a partition (+2552 thru +2584): `prepare_drag` (0x436530) makes them, and
+/// `reset_drag_and_move_arrays` (0x437ef0) deletes them. The count (+2552) is the length of each vector.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct DragArrays {
+    /// The dragged g nodes (+2560)
+    pub nodes: Vec<Id<GNode>>,
+    /// The drag type of each node (+2568)
+    pub types: Vec<i32>,
+    /// The target transform of each node (+2576, 56 bytes each)
+    pub transforms: Vec<Transform2d>,
+    /// The drag value of each node (+2584), for example a radius
+    pub values: Vec<f64>,
+}
+
+impl<F: Application> System<F> {
+    /// `true` if the last command (+2800) is 3 or 5: the test `((s − 3) & ~2) == 0` of the drag steps.
+    #[must_use]
+    pub fn is_dragging(&self, p: Id<Partition>) -> bool {
+        ((self.partitions[p].last_command - 3) & !2) == 0
+    }
+
+    /// `DCM2_g_node::drag_status()` (0x42dda0): the status of the drag data, or 0 with no drag data.
+    #[must_use]
+    pub fn drag_status(&self, g: Id<GNode>) -> i32 {
+        self.g_nodes[g].drag.map_or(0, |d| d.status)
+    }
+
+    /// `DCM2_g_node::set_drag_status(s)` (0x42de60): a node with no drag data does not change.
+    pub fn set_drag_status(&mut self, g: Id<GNode>, status: i32) {
+        if let Some(d) = &mut self.g_nodes[g].drag {
+            d.status = status;
+        }
+    }
+
+    /// `DCM2_g_node::init_drag(type)` (0x42ec50): make the drag data if necessary (`DragData::NEW`), and write the
+    /// drag type.
+    pub fn init_drag(&mut self, g: Id<GNode>, kind: i32) {
+        self.g_nodes[g].drag.get_or_insert(DragData::NEW).kind = kind;
+    }
+
+    /// `DCM2_g_node::set_fixed_state(state, reason)` (0x5e6110). Slot 93 (`update_unmovable_status`) changes
+    /// nothing for a node of a partition list.
+    ///
+    /// The reasons 0 and 5 call `now_fixed` for the state 0, which changes only the deduce tables (task B.6). The
+    /// reasons 2 and 3 set bit 27 of +488 for the state 0 and clear it for the other states. The reasons 1 and 4 write
+    /// only the state.
+    pub fn set_fixed_state(&mut self, g: Id<GNode>, state: FixedState, reason: u32) {
+        let node = &mut self.g_nodes[g];
+        node.fixed = state;
+        if matches!(reason, 2 | 3) {
+            if state == FixedState::FIXED {
+                node.flags |= 0x0800_0000;
+            } else {
+                node.flags &= !0x0800_0000;
+            }
+        }
+    }
+
+    /// `DCM2_idimension_system::prepare_drag(n, nodes, transformations, matrices, values, command, a7, &last)`
+    /// (0x436530) for a reset partition. The result is `None` after a user abort, else the last status (`false`).
+    /// O(n log n) in the nodes, as `order_dcm`.
+    ///
+    /// 1. The byte +2785 = 0 and the last status 0.
+    /// 2. A reset partition (`is_reset`: the last command is 0) takes the reset path: `set_executing(command)`,
+    ///    `reset(false, false, true, false)`, the apply-transforms state 1 (`mov esi, 1` at 0x4369ca), `order_dcm` if
+    ///    option 10160 (`FORDER_DRAG`) is on, `initialise_nodes(false)`, `reset_inversion_caches`, and the abort test
+    ///    with `clean_up_abort`.
+    /// 3. `set_executing(command)` again, then the drag arrays. For each drag: the node, the type, the identity
+    ///    transform, and the value 0. If the node is not fixed by a lock, the transform reads the matrix
+    ///    (`set_transform(m, A, E)`). A transform that is the identity to E and the linear accuracy gives the node the
+    ///    bit 0x100 of +488. With `e_status` 0, `init_drag` makes the drag data.
+    /// 4. `replace_offsets`.
+    ///
+    /// # Panics
+    ///
+    /// For a partition that is not reset (`e_status` 1, 2, or 3 with a drag command: the second drag with no reset),
+    /// for a drag type that is not 0 (the radius, offset, scale, and translation drags), and for a dragged set
+    /// (task K.5).
+    pub fn prepare_drag(&mut self, p: Id<Partition>, drags: &[Drag], command: i32) -> Option<bool> {
+        self.partitions[p].solved_statuses_set = false;
+        let q = &self.partitions[p];
+        assert!(
+            q.last_command == 0,
+            "prepare_drag (0x436530) of a partition that is not reset (the last command {}, e_status {}) comes with \
+             task K.5",
+            q.last_command,
+            q.e_status
+        );
+        self.partitions[p].last_command = command;
+        self.reset_with(p, false, false, true, false);
+        self.globals.apply_state = ApplyState(1);
+        if self.globals.options.flag(ORDER_DRAG) {
+            self.order_dcm(p);
+        }
+        self.initialise_nodes(p, false);
+        self.reset_inversion_caches(p);
+        if self.user_abort(false) {
+            self.clean_up_abort(p);
+            return None;
+        }
+        self.partitions[p].last_command = command;
+        let (angular, epsilon, accuracy) = (
+            self.globals.resolutions.angular,
+            self.globals.resolutions.relative,
+            self.globals.linear_accuracy,
+        );
+        let n = drags.len();
+        let mut arrays = DragArrays {
+            nodes: Vec::with_capacity(n),
+            types: Vec::with_capacity(n),
+            transforms: Vec::with_capacity(n),
+            values: Vec::with_capacity(n),
+        };
+        for drag in drags {
+            let g = drag.node;
+            let kind = drag.transformation;
+            assert!(
+                kind == DRAG_GENERAL,
+                "the drag type {kind} in prepare_drag (0x436530) comes with task K.5"
+            );
+            assert!(
+                self.geometry(g).type_bit & SET_TYPE_BITS == 0,
+                "the drag of a set (n_fixed and fixed_gn in prepare_drag, 0x436530) comes with task B.5"
+            );
+            let mut t = Transform2d::IDENTITY;
+            if !self.fixing_by_lock(g) {
+                t.set_transform(Some(&drag.matrix), angular, epsilon, None, None, None);
+            }
+            if t.am_i_identity(epsilon, accuracy) {
+                self.g_nodes[g].flags |= G_DRAG_IDENTITY;
+            }
+            if self.partitions[p].e_status == 0 {
+                self.init_drag(g, kind);
+            }
+            arrays.nodes.push(g);
+            arrays.types.push(kind);
+            arrays.transforms.push(t);
+            arrays.values.push(0.0);
+        }
+        self.partitions[p].drag_arrays = arrays;
+        self.replace_offsets(p);
+        Some(false)
+    }
+
+    /// `DCM2_idimension_system::reset_inversion_caches()` (0x63c7a0): `DCM2_geometry::reset_inversion_flag_cache`
+    /// (0x663690) on each geometry of the unknown, the resolved, and the unresolved list. A circle (the type bits
+    /// 0x404) loses the bits 0 to 2 of +376. O(n).
+    pub fn reset_inversion_caches(&mut self, p: Id<Partition>) {
+        let q = &self.partitions[p];
+        for list in [q.unknown, q.resolved, q.unresolved] {
+            for g in nodes_of(&self.g_nodes, &self.g_lists, list) {
+                let geometry = self.geometry_mut(g);
+                if geometry.type_bit & CIRCLE_TYPE_BITS != 0 {
+                    geometry.inversion_376 &= !7;
+                }
+            }
+        }
+    }
+
+    /// `DCM2_idimension_system::replace_offsets(n, transformations, null)` (0x435f30). O(n) in the drags.
+    ///
+    /// The function replaces a dragged offset curve (its node data has the slot `offset_node`) by its base node when
+    /// the type is `DCM_DT_OFFSET_DISTANCE` or the base node is free. The flags of the two walks have no effect after
+    /// the call. A drag of the slice has no offset curve, thus no node changes.
+    ///
+    /// # Panics
+    ///
+    /// For a dragged offset curve (the type bits 0xF0000): `ensure_drag_data` of the base node comes with task K.5.
+    pub fn replace_offsets(&self, p: Id<Partition>) {
+        for &g in &self.partitions[p].drag_arrays.nodes {
+            assert!(
+                self.geometry(g).type_bit & OFFSET_TYPE_BITS == 0,
+                "the drag of an offset curve in replace_offsets (0x435f30) comes with task K.5"
+            );
+        }
+    }
+
+    /// `DCM2_g_node::prepare_drag(type, status)` (0x432920) on each dragged node: step 2 of `prepare_for_resolve`
+    /// (0x64eaf0) with the status `2 − byte +2592`. O(n) in the drags.
+    ///
+    /// The node gets the drag status. A translation drag (type 1) of a geometry with angular freedoms whose global
+    /// fixed state is 2 makes a translation-only line (`make_trans_only_line`).
+    ///
+    /// # Panics
+    ///
+    /// For the translation drag of a free line (`make_trans_only_line`, task K.5). `prepare_drag` permits only the
+    /// type 0.
+    pub fn prepare_drag_nodes(&mut self, p: Id<Partition>) {
+        let status = 2 - i32::from(self.partitions[p].drag_a8);
+        let arrays = &self.partitions[p].drag_arrays;
+        let pairs: Vec<(Id<GNode>, i32)> = arrays.nodes.iter().copied().zip(arrays.types.iter().copied()).collect();
+        for (g, kind) in pairs {
+            self.set_drag_status(g, status);
+            assert!(
+                kind != 1,
+                "make_trans_only_line in DCM2_g_node::prepare_drag (0x432920) comes with task K.5"
+            );
+        }
+    }
+
+    /// Step 13 of `prepare_for_resolve` (0x64eaf0): for each drag that `DCM2_dragged_geometry_analyser::add`
+    /// (0x42a850) accepts, `apply_drag`. O(n) in the drags.
+    ///
+    /// The analyser accepts each node with no set. The flag of the `DCM2_auto_reset_flag` that each node gets has no
+    /// effect after the step.
+    pub fn apply_drags(&mut self, p: Id<Partition>) {
+        let arrays = &self.partitions[p].drag_arrays;
+        let pairs: Vec<(Id<GNode>, i32)> = arrays.nodes.iter().copied().zip(arrays.types.iter().copied()).collect();
+        for (g, kind) in pairs {
+            self.apply_drag(g, kind);
+        }
+    }
+
+    /// `DCM2_g_node::apply_drag(type, flag)` (0x433fe0) for a node with no set and the drag type 0.
+    ///
+    /// A node with a type bit of 0xA703800 does not change. A node that cannot move (slot 94, `unmovable`) gets the
+    /// drag status 4. Else the status 3 and, for the type 0, `set_drag_position` (no angular freedom) or
+    /// `set_drag_rotate`. A point and a line with no set and the global byte +245 clear become fixed
+    /// (`set_fixed_state(0, 1)`).
+    ///
+    /// # Panics
+    ///
+    /// For a drag type other than 0, for a geometry type other than a point or a line (the drag partner of a circle,
+    /// `make_drag_partner` at 0x432c20, and the rotating lines), and for a node with a set (task K.5).
+    pub fn apply_drag(&mut self, g: Id<GNode>, kind: i32) {
+        if self.geometry(g).is_not_geometry() {
+            return;
+        }
+        if self.unmovable(g) {
+            self.set_drag_status(g, DRAG_NOT_APPLIED);
+            return;
+        }
+        self.set_drag_status(g, DRAG_APPLIED);
+        assert!(
+            kind == DRAG_GENERAL,
+            "the drag type {kind} in apply_drag (0x433fe0) comes with task K.5"
+        );
+        let geometry_kind = self.geometry(g).kind.0;
+        assert!(
+            matches!(geometry_kind, 0 | 1),
+            "the drag of the geometry type {geometry_kind} (make_drag_partner, 0x432c20) comes with task K.5"
+        );
+        // A point has no angular freedom: `set_drag_position` (0x433db0). A line has one: `set_drag_rotate`
+        // (0x433890). With no set, the two fix the node.
+        self.set_fixed_state(g, FixedState::FIXED, 1);
+    }
+
+    /// `DCM2_g_node::unfix_drag_freedom(type, last, unknown_list)` (0xb41f00) for a point (`unfix_point_position`,
+    /// 0xb40e30) and a line with the type 0 (`unfix_line_rotate`, 0xb41140). The result is 0, 1, or 2.
+    ///
+    /// A node with the drag status 4 gives 0. A fixed node with no scaling bond becomes free (`set_fixed_state(2,
+    /// 0)`). If the node is resolved, the result is 0. Slot 92 (`update_unmovable_status`) changes nothing for a node
+    /// of a partition list.
+    ///
+    /// # Panics
+    ///
+    /// For a node that is not resolved after the release, for a node that is not fixed (the drag partners), for a
+    /// point with scaling bonds, and for the other geometry types (task K.5).
+    pub fn unfix_drag_freedom(&mut self, g: Id<GNode>, kind: i32) -> i32 {
+        if self.drag_status(g) == DRAG_NOT_APPLIED {
+            return 0;
+        }
+        let geometry_kind = self.geometry(g).kind.0;
+        assert!(
+            matches!(geometry_kind, 0 | 1) && kind == DRAG_GENERAL,
+            "unfix_drag_freedom (0xb41f00) of the geometry type {geometry_kind} with the drag type {kind} comes with \
+             task K.5"
+        );
+        assert!(
+            self.g_nodes[g].fixed == FixedState::FIXED,
+            "unfix_drag_freedom (0xb41f00) of a node with a drag partner comes with task K.5"
+        );
+        self.set_fixed_state(g, FixedState::FREE, 0);
+        // `DCM2_s_node::resolved` (0x9d6ff0): the status of the state is 6 thru 15.
+        assert!(
+            (6..=15).contains(&self.s_status(g)),
+            "unfix_drag_freedom (0xb41f00) of a dragged node that is not resolved comes with task K.5"
+        );
+        0
+    }
+
+    /// The drag part of `DCM2_idimension_system::unfix_and_resolve(n, spline_freedoms, false)` (0xb42550) for a mode
+    /// that is not 3, with no spline freedom and no object at +3280. The result is `false` if `resolve_more` stops.
+    /// O(n) in the drags, plus the resolves.
+    ///
+    /// The walk goes from the last drag to the first. Each node with a drag status that is not 4 gets geometry slot
+    /// 27 (`reset_transform(false)`). Then `unfix_drag_freedom`: the result 0 for the first drag gives
+    /// `resolve_more(true)` and the end. The result 1 gives `resolve_more(false)` and the same node again. The
+    /// result 2 gives `resolve_more(i == 0)`.
+    ///
+    /// # Panics
+    ///
+    /// For the mode 0 and the localised modes with the result 2 (the depths of `set_depth`, task K.5).
+    pub fn unfix_and_resolve(&mut self, p: Id<Partition>) -> bool {
+        let arrays = &self.partitions[p].drag_arrays;
+        let pairs: Vec<(Id<GNode>, i32)> = arrays.nodes.iter().copied().zip(arrays.types.iter().copied()).collect();
+        let mode = self.partitions[p].mode;
+        assert!(
+            mode != 3,
+            "unfix_and_resolve (0xb42550) in the mode 3 comes with task K.5"
+        );
+        for (i, &(g, kind)) in pairs.iter().enumerate().rev() {
+            loop {
+                if self.drag_status(g) != DRAG_NOT_APPLIED {
+                    self.reset_transform(g, false);
+                }
+                match self.unfix_drag_freedom(g, kind) {
+                    1 => {
+                        if !self.resolve_more(p, false) {
+                            return false;
+                        }
+                    }
+                    2 => {
+                        assert!(
+                            mode != 0,
+                            "the depths of the mode 0 in unfix_and_resolve (0xb42550) come with task K.5"
+                        );
+                        if !self.resolve_more(p, i == 0) {
+                            return false;
+                        }
+                        break;
+                    }
+                    _ if i == 0 => return self.resolve_more(p, true),
+                    _ => break,
+                }
+            }
+        }
+        true
+    }
+
+    /// `DCM2_geometry::reset_transform(a1)` (geometry slot 27, 0x5b3300). O(1).
+    ///
+    /// v is the slot S(state). In the states 4, 5, 8, and 13 (the bit set 0x2130), with the g2 byte +136 clear: with
+    /// `a1` or with bit 0 of the geometry byte +372 clear, slot v becomes the inverse of slot 1. Else slot v becomes
+    /// the identity, and bit 2 of +376 goes. In each other case, slot v becomes the identity.
+    ///
+    /// # Panics
+    ///
+    /// For the directed identity of the types 8 and 9, and for the inverse of a slot with a scale (task B.5).
+    pub fn reset_transform(&mut self, g: Id<GNode>, a1: bool) {
+        let state = self.globals.apply_state;
+        let epsilon = self.globals.resolutions.relative;
+        let undone = self.globals.prepare_undone;
+        let geometry = self.geometry_mut(g);
+        let v = state.slot();
+        let held = geometry.flags_372 & 1 != 0;
+        if state.composes_with_slot_1() && !undone && (a1 || !held) {
+            let slots = &mut geometry.slots.slots;
+            assert!(
+                slots[1].scale.kind() == 0 && slots[v].scale.kind() == 0,
+                "DCM2_transform_2d::set_inverse (0xb17a40) of a scale comes with task B.5"
+            );
+            slots[v] = slots[1].inverse(epsilon);
+            return;
+        }
+        assert!(
+            !matches!(geometry.kind.0, 8 | 9),
+            "the directed identity in DCM2_geometry::reset_transform (0x5b3300) comes with task B.5"
+        );
+        geometry.slots.slots[v].set_identity();
+        if state.composes_with_slot_1() && !undone {
+            geometry.inversion_376 &= !4;
+        }
+    }
+
+    /// `DCM2_g_node::reset_drag(type)` (0x42ff00) for the drag type 0 and a node with no drag partner: the abort path
+    /// of `drag` (0x438850). O(1).
+    ///
+    /// A node with the status 3 and the fixed state 0 becomes free (`set_fixed_state(2, 0)`). A node with the status 3
+    /// or 4 then gets the status 5. `reset_drag_children` acts only on the split children, which the port does not
+    /// have.
+    ///
+    /// # Panics
+    ///
+    /// For the status 3 of a node that is not fixed: the passive bonds of the drag partner come with task K.5.
+    pub fn reset_drag(&mut self, g: Id<GNode>, kind: i32) {
+        let status = self.drag_status(g);
+        if status == DRAG_APPLIED {
+            assert!(
+                kind == DRAG_GENERAL,
+                "reset_drag (0x42ff00) of the drag type {kind} comes with task K.5"
+            );
+            assert!(
+                self.g_nodes[g].fixed == FixedState::FIXED,
+                "reset_drag (0x42ff00) of a node with a drag partner comes with task K.5"
+            );
+            self.set_fixed_state(g, FixedState::FREE, 0);
+        }
+        if matches!(self.drag_status(g), DRAG_APPLIED | DRAG_NOT_APPLIED) {
+            self.set_drag_status(g, DRAG_RESET);
+        }
+    }
+
+    /// `DCM2_g_node::reset_drag_status(type)` (0x4314c0) for a node with no split child and no radius drag: the
+    /// status 5. `drag_radius` gives null for a point and a line. O(1).
+    ///
+    /// # Panics
+    ///
+    /// For a circle or an ellipse with a radius drag (task K.5).
+    pub fn reset_drag_status(&mut self, g: Id<GNode>, kind: i32) {
+        self.set_drag_status(g, DRAG_RESET);
+        let geometry_kind = self.geometry(g).kind.0;
+        assert!(
+            matches!(geometry_kind, 0 | 1) || !matches!(kind, 3 | 4 | 8),
+            "drag_radius (0x42f820) in reset_drag_status (0x4314c0) comes with task K.5"
+        );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::system::test_app::{Shape, TestApp};
+    use dcm_types::AppPtr;
+
+    fn system() -> (System<TestApp>, [Id<GNode>; 2]) {
+        let mut app = TestApp::default();
+        app.shapes.insert(1, Shape::Point([0.0, 0.0]));
+        app.shapes.insert(2, Shape::Point([1.0, 0.0]));
+        let mut s = System::new(app, 1.0e-8, 1000.0);
+        let g1 = s.add_g(AppPtr::from_addr(1)).expect("a point");
+        let g2 = s.add_g(AppPtr::from_addr(2)).expect("a point");
+        (s, [g1, g2])
+    }
+
+    fn drag(node: Id<GNode>, tx: f64) -> Drag {
+        Drag {
+            node,
+            matrix: [[1.0, 0.0, tx], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
+            value: 0.0,
+            transformation: 0,
+        }
+    }
+
+    #[test]
+    fn prepare_drag_makes_the_arrays_and_the_drag_data() {
+        let (mut s, [g1, g2]) = system();
+        let p = s.partition_of(g1);
+        let last = s.prepare_drag(p, &[drag(g1, 1.0), drag(g2, 0.0)], 5);
+        assert_eq!(last, Some(false));
+        let q = &s.partitions[p];
+        assert_eq!(q.last_command, 5);
+        assert_eq!(q.drag_arrays.nodes, vec![g1, g2]);
+        assert_eq!(q.drag_arrays.transforms[0].tx, 1.0);
+        assert_eq!(s.globals.apply_state, ApplyState(1));
+        // Only the identity transform gives the bit 0x100.
+        assert_eq!(s.g_nodes[g1].flags & G_DRAG_IDENTITY, 0);
+        assert_ne!(s.g_nodes[g2].flags & G_DRAG_IDENTITY, 0);
+        assert_eq!(s.g_nodes[g1].drag.map(|d| (d.kind, d.status)), Some((0, 0)));
+    }
+
+    #[test]
+    fn prepare_drag_with_no_drag_makes_empty_arrays() {
+        let (mut s, [g1, _]) = system();
+        let p = s.partition_of(g1);
+        assert_eq!(s.prepare_drag(p, &[], 5), Some(false));
+        assert!(s.partitions[p].drag_arrays.nodes.is_empty());
+        assert!(s.unfix_and_resolve(p));
+    }
+
+    #[test]
+    #[should_panic(expected = "task K.5")]
+    fn prepare_drag_of_a_partition_that_is_not_reset_stops() {
+        let (mut s, [g1, _]) = system();
+        let p = s.partition_of(g1);
+        s.partitions[p].last_command = 1;
+        s.prepare_drag(p, &[drag(g1, 1.0)], 5);
+    }
+
+    #[test]
+    fn apply_drag_fixes_a_free_point_and_skips_a_fixed_point() {
+        let (mut s, [g1, g2]) = system();
+        s.init_drag(g1, 0);
+        s.init_drag(g2, 0);
+        s.g_nodes[g2].fixed = FixedState::FIXED;
+        s.apply_drag(g1, 0);
+        s.apply_drag(g2, 0);
+        assert_eq!(s.g_nodes[g1].fixed, FixedState::FIXED);
+        assert_eq!((s.drag_status(g1), s.drag_status(g2)), (DRAG_APPLIED, DRAG_NOT_APPLIED));
+        // The abort path releases the node and writes the status 5.
+        s.reset_drag(g1, 0);
+        assert_eq!((s.g_nodes[g1].fixed, s.drag_status(g1)), (FixedState::FREE, DRAG_RESET));
+    }
+
+    #[test]
+    fn set_fixed_state_writes_bit_27_only_for_the_reasons_2_and_3() {
+        let (mut s, [g1, _]) = system();
+        s.set_fixed_state(g1, FixedState::FIXED, 1);
+        assert_eq!(s.g_nodes[g1].flags & 0x0800_0000, 0);
+        s.set_fixed_state(g1, FixedState::FIXED, 2);
+        assert_ne!(s.g_nodes[g1].flags & 0x0800_0000, 0);
+        s.set_fixed_state(g1, FixedState::FREE, 3);
+        assert_eq!(
+            (s.g_nodes[g1].fixed, s.g_nodes[g1].flags & 0x0800_0000),
+            (FixedState::FREE, 0)
+        );
+    }
+
+    #[test]
+    fn reset_transform_writes_the_identity_or_the_inverse_of_slot_1() {
+        let (mut s, [g1, _]) = system();
+        let mut t = Transform2d::IDENTITY;
+        t.tx = 2.0;
+        s.geometry_mut(g1).slots.slots[0] = t;
+        s.geometry_mut(g1).slots.slots[1] = t;
+        s.globals.apply_state = ApplyState(1);
+        s.reset_transform(g1, false);
+        assert_eq!(s.geometry(g1).slots.slots[0], Transform2d::IDENTITY);
+        // The state 4 with bit 0 of +372 clear: the inverse of slot 1. With the bit set and a1 false: the identity.
+        s.globals.apply_state = ApplyState(4);
+        s.geometry_mut(g1).flags_372 = 0;
+        s.reset_transform(g1, false);
+        assert_eq!(s.geometry(g1).slots.slots[0].tx, -2.0);
+        s.geometry_mut(g1).flags_372 = 1;
+        s.reset_transform(g1, false);
+        assert_eq!(s.geometry(g1).slots.slots[0], Transform2d::IDENTITY);
+        s.reset_transform(g1, true);
+        assert_eq!(s.geometry(g1).slots.slots[0].tx, -2.0);
+    }
+}

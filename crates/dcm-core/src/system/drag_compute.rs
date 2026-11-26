@@ -1,0 +1,652 @@
+//! The compute of a drag (task K.5, second part): the jiggle of the dragged geometries (0x436eb0), the target
+//! transform of a dragged node (`set_drag_transform`, 0x430690), the full compute and the incremental compute of
+//! `drag` (0x438850), and the dragging result (0x438550) (notes section 72).
+//!
+//! The full compute runs in the apply-transforms state 2 (slot 2). The dragged nodes there have a jiggled transform,
+//! and each node that the compute moves gets the incremental bit (bit 0 of +488). The incremental compute runs in the
+//! state 1 (slot 0). The dragged nodes there have the target transform, and only the nodes with the incremental bit
+//! are computed again.
+
+use dcm_frustum::app::Application;
+use dcm_types::enums::DraggingResult;
+
+use super::drag_plan::{DRAG_GENERAL, DRAG_RESET, DRAG_TRANSFORMED};
+use super::jiggle::PerturbationGenerator;
+use super::nodes::{DNode, GNode};
+use super::{Partition, System};
+use crate::model::arena::Id;
+use crate::model::kinds::ConstraintKind;
+use crate::model::list::nodes_of;
+use crate::model::transform::Transform2d;
+
+/// The internal status `RESOLVED` (11).
+const RESOLVED: i32 = 11;
+
+/// The type bits of the sets (`DCM2_set_g_node`).
+const SET_TYPE_BITS: u32 = 0x0400_0380;
+
+/// The bit of the g node flag word +488 that `mark_incremental` (0x5f3fa0) sets.
+pub const G_INCREMENTAL: u32 = 0x1;
+
+/// The bit of the g node flag word +488 that makes `compute_incremental_core` compute a node that has no incremental
+/// bit.
+const G_COMPUTE_AGAIN: u32 = 0x40;
+
+/// The factor of offset 1 in `make_transform2` (the double at 0xb9f268).
+const OFFSET_1: f64 = 1.928_374_65;
+
+/// The kinds of the first end that `DCM2_d_node::splitting_equivalence` (0x406060) refuses (the bit set 0xFBFEFF8).
+const SPLIT_REFUSED_FIRST: u64 = 0x0FBF_EFF8;
+
+/// The kinds of the second end that `DCM2_d_node::splitting_equivalence` refuses (the bit set 0x7BFEFF8).
+const SPLIT_REFUSED_SECOND: u64 = 0x07BF_EFF8;
+
+/// The incremental compute statuses of +2816 (`DCM2_incremental_compute_status`) that `drag` writes.
+pub mod incremental {
+    /// 0: no incremental compute
+    pub const NONE: i32 = 0;
+    /// 1: the full compute is complete
+    pub const COMPLETE: i32 = 1;
+    /// 3: the full compute is not complete
+    pub const NOT_COMPLETE: i32 = 3;
+}
+
+impl<F: Application> System<F> {
+    /// `DCM2_idimension_system::set_incremental_status(s)` (0x659c60): the dword +2816.
+    pub fn set_incremental_status(&mut self, p: Id<Partition>, status: i32) {
+        self.partitions[p].incremental_status = status;
+    }
+
+    /// `DCM2_g_node::mark_incremental()` (0x5f3fa0) for a geometry that is not a parametric curve (the types 4 to 6)
+    /// and not a set: bit 0 of +488.
+    ///
+    /// # Panics
+    ///
+    /// For the types 4 to 6 and the sets: the walk of the resolved list comes with task K.5.
+    pub fn mark_incremental(&mut self, g: Id<GNode>) {
+        self.g_nodes[g].flags |= G_INCREMENTAL;
+        let geometry = self.geometry(g);
+        let kind = geometry.kind.0;
+        assert!(
+            !(4..=6).contains(&kind) && (geometry.type_bit & SET_TYPE_BITS == 0 || kind == 10),
+            "mark_incremental (0x5f3fa0) of the geometry type {kind} comes with task K.5"
+        );
+    }
+
+    /// `DCM2_idimension_system::set_incrementals(on)` (0x65a410): with `on`, [`Self::mark_incremental`] on each node
+    /// of the resolved list. Else each node loses bit 0 of +488. O(n).
+    pub fn set_incrementals(&mut self, p: Id<Partition>, on: bool) {
+        let resolved = self.partitions[p].resolved;
+        for g in nodes_of(&self.g_nodes, &self.g_lists, resolved) {
+            if on {
+                self.mark_incremental(g);
+            } else {
+                self.g_nodes[g].flags &= !G_INCREMENTAL;
+            }
+        }
+    }
+
+    /// `DCM2_idimension_system::jiggle_dragged_geometries(a1, a2, null, null, 0)` (0x436eb0). The result is `false`
+    /// with no drag. O(n) in the drags.
+    ///
+    /// The jiggle number v starts at 1 (4 with `a2`). For each drag, `transform_for_jiggled_drag` gives the jiggled
+    /// transform T of the number v. With no set, the rigid freedoms have the kind 0. Then with `a1`,
+    /// [`Self::set_drag_transform`] gives T to the node. Without `a1`, slot 236 (`transform_geometry(T, false)`)
+    /// applies T to the geometry in the present state. If the byte +2592 is clear, v becomes v + 1, and 1 after 10.
+    /// At the end, the manager globals byte +27 becomes 1. The port has no reader of that byte.
+    ///
+    /// # Panics
+    ///
+    /// For a drag type that is not 0 (task K.5).
+    pub fn jiggle_dragged_geometries(&mut self, p: Id<Partition>, a1: bool, a2: bool) -> bool {
+        let arrays = &self.partitions[p].drag_arrays;
+        if arrays.nodes.is_empty() {
+            return false;
+        }
+        let pairs: Vec<(Id<GNode>, i32)> = arrays.nodes.iter().copied().zip(arrays.types.iter().copied()).collect();
+        let mut v = if a2 { 4 } else { 1 };
+        for (g, kind) in pairs {
+            let Some((t, _offset)) = self.transform_for_jiggled_drag(p, g, kind, v) else {
+                continue;
+            };
+            assert!(
+                kind == DRAG_GENERAL,
+                "jiggle_dragged_geometries (0x436eb0) of the drag type {kind} comes with task K.5"
+            );
+            if a1 {
+                self.set_drag_transform(g, kind, &t, None, true);
+            } else {
+                let geometry_kind = self.geometry(g).kind.0;
+                assert!(
+                    !(4..=6).contains(&geometry_kind),
+                    "a_regenerated_parametric (0x7953c0) in jiggle_dragged_geometries comes with task B.3"
+                );
+                self.transform_geometry(g, &t);
+            }
+            if !self.partitions[p].drag_a8 {
+                v += 1;
+                if v >= 11 {
+                    v = 1;
+                }
+            }
+        }
+        true
+    }
+
+    /// `DCM2_idimension_system::transform_for_jiggled_drag(node, type, v, &freedoms, &T, &offset, flagged, 0)`
+    /// (0x436b60) for a node with no set. The result is the jiggled transform and its offset. O(b) in the bonds of the
+    /// node.
+    ///
+    /// The generator (0xb2a090) translates, rotates for the types 0 and 9, and does not scale. Its size (+32) is 1.0.
+    /// `set_scale_and_make_transform` (0x602580) then uses the centre (0, 0) (`gnode_find_centre` with no set) and
+    /// the factor `v·0.1`:
+    ///
+    /// - `make_transform2` (0xb2a610): the offset `((md·s)·size)·1.92837465` with s = factor + 1, and the transform
+    ///   of `make_transform1`.
+    /// - `set_scale_if_trf_too_big` (0x601ac0) changes the scale only for a point with a COINCIDENT bond to a circle.
+    /// - `adjust_translation_direction` (0x602280) acts only on a point with a COINCIDENT bond to a spline and on the
+    ///   type 10.
+    ///
+    /// The port has no direction class (g node +440): the types tables of the slice give no class to a geometry.
+    ///
+    /// # Panics
+    ///
+    /// For the scale drag (type 6), a set, a point with a COINCIDENT bond to a circle or a spline, and the type 10.
+    pub fn transform_for_jiggled_drag(
+        &self,
+        p: Id<Partition>,
+        g: Id<GNode>,
+        kind: i32,
+        v: i32,
+    ) -> Option<(Transform2d, f64)> {
+        let _ = p;
+        assert!(
+            kind != 6,
+            "the scale drag in transform_for_jiggled_drag (0x436b60) comes with task K.5"
+        );
+        let geometry = self.geometry(g);
+        assert!(
+            geometry.type_bit & SET_TYPE_BITS == 0 && geometry.kind.0 != 10,
+            "the jiggle of a set in transform_for_jiggled_drag (0x436b60) comes with task B.5"
+        );
+        if geometry.kind.0 == 0 {
+            for h in nodes_of(&self.bonds, &self.bond_lists, self.g_nodes[g].bonds) {
+                let d = self.bonds[h].d_node;
+                if self.d_nodes[d].kind != ConstraintKind::COINCIDENT {
+                    continue;
+                }
+                let partner = self.bonds[h]
+                    .pair
+                    .map(|pair| self.geometry(self.bonds[pair].g_node).kind.0);
+                assert!(
+                    !matches!(partner, Some(2 | 4 | 12)),
+                    "set_scale_if_trf_too_big (0x601ac0) and adjust_translation_direction (0x602280) of a point on a \
+                     circle or a spline come with task K.5"
+                );
+            }
+        }
+        let rotate = kind == 9 || kind == 0;
+        let generator = PerturbationGenerator::new(&self.globals, 1.0, rotate);
+        let factor = f64::from(v) * 0.1;
+        let s = factor + 1.0;
+        let offset = ((generator.minimum_distance() * s) * generator.size) * OFFSET_1;
+        Some((generator.make_transform1(d3u::geom::Vec2::ZERO, factor), offset))
+    }
+
+    /// `DCM2_g_node::set_drag_transform(type, T, value, a4)` (slot 108, 0x430690) for a node with no set, no drag
+    /// partner, and the type 0. O(n) in the nodes that `collect_splitting_equivalent` gives.
+    ///
+    /// 1. A node with a lock that fixes it does not change. A node with no split data has no parent.
+    /// 2. `collect_splitting_equivalent(flag, 0, stack)` puts the node and its splitting equivalents on a stack. Each
+    ///    node from the top of the stack: an unmovable node with the drag status 5, or a movable node with the status
+    ///    11, no set, and `a4` or a root number that is not −1, gets `set_forward_transform(T)` and
+    ///    [`Self::mark_incremental`].
+    /// 3. The drag status 6. A point with a PATTERNED constraint (global data +80) needs the concentric step. A point
+    ///    then writes its position (geometry slot 169) into the drag data (+56).
+    ///
+    /// `set_forward_transform` (0x430630): `computing_object_type` is 0 for a plain node, thus the slot of the state
+    /// becomes T (`DCM2_geometry::set_transform_for_drag`, 0x5b66c0, with the manager globals byte +33 clear).
+    ///
+    /// # Panics
+    ///
+    /// For a drag type that is not 0, a set, and a point with a PATTERNED constraint (task K.5).
+    pub fn set_drag_transform(&mut self, g: Id<GNode>, kind: i32, t: &Transform2d, value: Option<f64>, a4: bool) {
+        let _ = value;
+        if self.fixing_by_lock(g) {
+            return;
+        }
+        assert!(
+            kind == DRAG_GENERAL && self.geometry(g).type_bit & SET_TYPE_BITS == 0,
+            "set_drag_transform (0x430690) of the drag type {kind} or of a set comes with task K.5"
+        );
+        for x in self.collect_splitting_equivalent(g) {
+            let moves = if self.unmovable(x) {
+                self.drag_status(x) == DRAG_RESET
+            } else {
+                self.s_status(x) == RESOLVED
+                    && self.geometry(x).type_bit & SET_TYPE_BITS == 0
+                    && (a4 || self.g_nodes[x].root_number != -1)
+            };
+            if moves {
+                let k = self.globals.apply_state.slot();
+                self.geometry_mut(x).slots.slots[k] = *t;
+                self.mark_incremental(x);
+            }
+        }
+        self.set_drag_status(g, DRAG_TRANSFORMED);
+        if self.geometry(g).kind.0 == 0 {
+            let p = self.partition_of(g);
+            assert!(
+                self.partitions[p].global_data.patterned == 0,
+                "the concentric step of set_drag_transform (0x430690) with a PATTERNED constraint comes with task K.5"
+            );
+            let position = self.bond_geometry(g).value(&self.bond_globals().view);
+            if let Some(d) = &mut self.g_nodes[g].drag {
+                d.position = position;
+            }
+        }
+    }
+
+    /// `DCM2_g_node::collect_splitting_equivalent(flag, 0, stack)` (0x9b2800): the node and, through each bond that
+    /// is not passive at the two ends, each node of a splitting equivalence. The result is the stack from the top.
+    /// O(n + b) in the nodes and the bonds of the walk.
+    ///
+    /// The test of the sequence (+320) is −1 or not less than 0, thus it is always true.
+    #[must_use]
+    pub fn collect_splitting_equivalent(&self, g: Id<GNode>) -> Vec<Id<GNode>> {
+        let mut stack = Vec::new();
+        self.collect_splitting_equivalent_into(g, &mut stack);
+        stack.reverse();
+        stack
+    }
+
+    /// The recursion of [`Self::collect_splitting_equivalent`]: the push order. The flag of the original is the test
+    /// `stack.contains`. O(n) for each node.
+    fn collect_splitting_equivalent_into(&self, g: Id<GNode>, stack: &mut Vec<Id<GNode>>) {
+        if stack.contains(&g) {
+            return;
+        }
+        stack.push(g);
+        for h in nodes_of(&self.bonds, &self.bond_lists, self.g_nodes[g].bonds) {
+            let bond = &self.bonds[h];
+            let Some(pair) = bond.pair else { continue };
+            if bond.passive && self.bonds[pair].passive {
+                continue;
+            }
+            if self.splitting_equivalence(bond.d_node) {
+                self.collect_splitting_equivalent_into(self.bonds[pair].g_node, stack);
+            }
+        }
+    }
+
+    /// `DCM2_d_node::splitting_equivalence()` (0x406060): `false` if the type of the first end is in the bit set
+    /// 0xFBFEFF8 or the type of the second end is in 0x7BFEFF8. Else `true` for bit 0 of +296 or the d node type 2.
+    #[must_use]
+    pub fn splitting_equivalence(&self, d: Id<DNode>) -> bool {
+        let node = &self.d_nodes[d];
+        let [b1, b2] = node.bonds;
+        let refused = |kind: i32, mask: u64| u32::try_from(kind).is_ok_and(|k| k <= 27 && (mask >> k) & 1 != 0);
+        if refused(self.geometry(self.bonds[b1].g_node).kind.0, SPLIT_REFUSED_FIRST)
+            || refused(self.geometry(self.bonds[b2].g_node).kind.0, SPLIT_REFUSED_SECOND)
+        {
+            return false;
+        }
+        node.flags & 1 != 0 || node.kind.0 == 2
+    }
+
+    /// `DCM2_idimension_system::reset_for_compute_for_drag(a1)` (0x4379d0). The result is `false` after an abort or
+    /// a failure of `process_chirality_changes`. O(n).
+    ///
+    /// 1. `reset_status` on the resolved list: each node gets the status 11. `update_rigid_splines_and_conics` has no
+    ///    spline or conic.
+    /// 2. `reset_geometry_for_compute` and `reset_positioned` on the resolved and the unresolved list.
+    /// 3. `re_initialise(b)` on the resolved, the unresolved, and the unknown list, with b = `e_status` ≠ 0, the last
+    ///    command 1, 5, or 6, and `geometries_in_synch`.
+    /// 4. `DCM2_d_node_list::reset_for_compute(a1)` on the dimension list and the system dimension list: the reset of
+    ///    the d status (refer to [`Self::reset_d_status`]). The r lists and the e lists of the drag scenarios are
+    ///    empty.
+    /// 5. `reset_drag_status` on each drag, then the abort test.
+    /// 6. `process_unresolved` (no change), [`Self::process_chirality_changes`], `passify_transient_bonds` (the port
+    ///    does not keep the activity of a transient bond), `reset_all_splines_and_conics`, and the snap position
+    ///    (manager globals byte +28, 0).
+    /// 7. `reset_inversions_to_inter` acts only on a circle. Then [`Self::dynamic_root_update_lists`].
+    ///
+    /// # Panics
+    ///
+    /// For a partition that is not reset (`geometries_in_synch`), for r nodes, and for circles (task K.5).
+    pub fn reset_for_compute_for_drag(&mut self, p: Id<Partition>, a1: bool) -> bool {
+        let _ = a1;
+        let q = &self.partitions[p];
+        let (resolved, unresolved, unknown) = (q.resolved, q.unresolved, q.unknown);
+        assert!(
+            q.e_status == 0 || !matches!(q.last_command, 1 | 5 | 6),
+            "geometries_in_synch in reset_for_compute_for_drag (0x4379d0) comes with task K.5"
+        );
+        assert!(
+            q.radii.is_none_or(|r| self.r_lists[r].is_empty()) && q.global_data.circles == 0,
+            "the r nodes and the circles of reset_for_compute_for_drag (0x4379d0) come with task K.5"
+        );
+        for g in nodes_of(&self.g_nodes, &self.g_lists, resolved) {
+            self.set_g_status(g, RESOLVED);
+        }
+        for list in [resolved, unresolved] {
+            for g in nodes_of(&self.g_nodes, &self.g_lists, list) {
+                self.reset_geometry_for_compute(g);
+            }
+        }
+        for list in [resolved, unresolved, unknown] {
+            for g in nodes_of(&self.g_nodes, &self.g_lists, list) {
+                self.re_initialise(g);
+            }
+        }
+        let q = &self.partitions[p];
+        for list in [q.dimensions, q.system_dimensions] {
+            for d in nodes_of(&self.d_nodes, &self.d_lists, list) {
+                self.reset_d_status(d);
+            }
+        }
+        let arrays = &self.partitions[p].drag_arrays;
+        let pairs: Vec<(Id<GNode>, i32)> = arrays.nodes.iter().copied().zip(arrays.types.iter().copied()).collect();
+        for (g, kind) in pairs {
+            self.reset_drag_status(g, kind);
+        }
+        if self.user_abort(false) {
+            return false;
+        }
+        if !self.process_chirality_changes(p) {
+            return false;
+        }
+        self.dynamic_root_update_lists(p);
+        true
+    }
+
+    /// `DCM2_idimension_system::prepare_dragged_geometries_for_compute()` (0x435c80). O(n²) in the drags.
+    ///
+    /// `regenerate_if_parametric` on each drag from the last acts only on the parametric curves. Then from the last
+    /// drag to the first: a node with the status 11 or a node that cannot move gets [`Self::set_drag_transform`] with
+    /// its target transform, its value, and `a4` = `true`. If that node then has the drag status 6, each earlier entry
+    /// of the same node gives it the status 5 again. The test does not run for the first drag. The transient bonds
+    /// of the resolved list are active during the call.
+    ///
+    /// # Panics
+    ///
+    /// For a parametric curve (task B.3).
+    pub fn prepare_dragged_geometries_for_compute(&mut self, p: Id<Partition>) {
+        let arrays = self.partitions[p].drag_arrays.clone();
+        for &g in arrays.nodes.iter().rev() {
+            let kind = self.geometry(g).kind.0;
+            assert!(
+                !(4..=6).contains(&kind),
+                "regenerate_if_parametric (0x7966c0) comes with task B.3"
+            );
+        }
+        for i in (0..arrays.nodes.len()).rev() {
+            let g = arrays.nodes[i];
+            if self.s_status(g) != RESOLVED && !self.unmovable(g) {
+                continue;
+            }
+            self.set_drag_transform(g, arrays.types[i], &arrays.transforms[i], Some(arrays.values[i]), true);
+            if i == 0 {
+                break;
+            }
+            if self.drag_status(g) == DRAG_TRANSFORMED {
+                for j in (0..i).rev() {
+                    if arrays.nodes[j] == g {
+                        self.set_drag_status(g, DRAG_RESET);
+                    }
+                }
+            }
+        }
+    }
+
+    /// `DCM2_idimension_system::compute_incremental_core()` (0x65a900). The result is `false` after an abort. O(n) in
+    /// the nodes, plus the compute.
+    ///
+    /// An empty resolved list gives `true`. Else the byte +2813 becomes 1, and the walk goes from the head of the
+    /// resolved list. A node with no incremental bit and no bit 6 of +488 gets slot 78 (`non_incremental_compute`, the
+    /// base function, which the code does not call) and slot 186 ([`Self::restore_graph`]). Else the abort test, then
+    /// `compute_node(node, true, false, false)`. A failure writes +2813 = 0. At the end: the byte +2721 = 1,
+    /// `store_conic_and_spline_positions` (no conic or spline), `DCM2_dynamic_root_update` on each d node of the
+    /// dimension list and the system dimension list, and the abort test (not after an abort).
+    pub fn compute_incremental_core(&mut self, p: Id<Partition>) -> bool {
+        let resolved = self.partitions[p].resolved;
+        let nodes = nodes_of(&self.g_nodes, &self.g_lists, resolved);
+        if nodes.is_empty() {
+            return true;
+        }
+        self.partitions[p].compute_complete = true;
+        let mut aborted = false;
+        for g in nodes {
+            if self.g_nodes[g].flags & (G_INCREMENTAL | G_COMPUTE_AGAIN) == 0 {
+                self.restore_graph(g);
+                continue;
+            }
+            if self.user_abort(false) {
+                aborted = true;
+                break;
+            }
+            if !self.compute_node(p, g, true, false, false) {
+                self.partitions[p].compute_complete = false;
+            }
+        }
+        self.partitions[p].walked = true;
+        let q = &self.partitions[p];
+        for list in [q.dimensions, q.system_dimensions] {
+            for d in nodes_of(&self.d_nodes, &self.d_lists, list) {
+                self.d_dynamic_root_update(d);
+            }
+        }
+        !aborted && !self.user_abort(false)
+    }
+
+    /// `DCM2_idimension_system::compute_incrementally()` (0x65ab30). The result is `false` after a failure, which
+    /// calls [`Self::clean_up_abort`]. O(n), plus the compute.
+    ///
+    /// After [`Self::compute_incremental_core`], `failing_non_incremental_constraints` tests the constraints of the
+    /// nodes that the walk did not compute. With a failure, each resolved node gets the status 11 and the incremental
+    /// bit, and the core runs again.
+    pub fn compute_incrementally(&mut self, p: Id<Partition>) -> bool {
+        if self.compute_incremental_core(p) {
+            if !self.failing_non_incremental_constraints(p) {
+                return true;
+            }
+            let resolved = self.partitions[p].resolved;
+            for g in nodes_of(&self.g_nodes, &self.g_lists, resolved) {
+                self.set_g_status(g, RESOLVED);
+                self.mark_incremental(g);
+            }
+            if self.compute_incremental_core(p) {
+                return true;
+            }
+        }
+        self.clean_up_abort(p);
+        false
+    }
+
+    /// `DCM2_idimension_system::failing_non_incremental_constraints()` (0x437cc0): with the incremental status 1,
+    /// `failing_constraints` (0x4359f0) on the resolved list. Else `false`. O(n + b).
+    ///
+    /// `failing_constraints` asks slot 107 (`satisfied(1, 1, 0)`) of each active bond of each node with no
+    /// incremental bit. The port assumes that a solve with no failure leaves each constraint satisfied, as
+    /// `post_solve_satisfied` does. Thus the result is `false`.
+    ///
+    /// # Panics
+    ///
+    /// For a set, a variable node, or a numerical node with no incremental bit (task K.5).
+    #[must_use]
+    pub fn failing_non_incremental_constraints(&self, p: Id<Partition>) -> bool {
+        if self.partitions[p].incremental_status != incremental::COMPLETE {
+            return false;
+        }
+        let resolved = self.partitions[p].resolved;
+        for g in nodes_of(&self.g_nodes, &self.g_lists, resolved) {
+            if self.g_nodes[g].flags & G_INCREMENTAL != 0 {
+                continue;
+            }
+            let kind = self.geometry(g).kind.0;
+            assert!(
+                matches!(kind, 0..=3),
+                "failing_constraints (0x4359f0) of the geometry type {kind} comes with task K.5"
+            );
+        }
+        false
+    }
+
+    /// `DCM2_idimension_system::dragged_geometry_result(option, null, null, null, false)` (0x438550). O(n) in the
+    /// drags.
+    ///
+    /// The first drag with `drag_failed` gives `DCM_DRAG_FAILED`. `drag_failed` (0x42f8f0) is true for a node with a
+    /// status of 10 or less and no parent. A point or a line has no radius drag.
+    ///
+    /// # Panics
+    ///
+    /// For `DCM_DRAG_SPECIFIC` (`drag_transform_satisfied`) and for the radius drags (task K.5).
+    #[must_use]
+    pub fn dragged_geometry_result(&self, p: Id<Partition>, option: i32) -> DraggingResult {
+        let arrays = &self.partitions[p].drag_arrays;
+        for &g in &arrays.nodes {
+            let kind = self.geometry(g).kind.0;
+            assert!(
+                matches!(kind, 0 | 1),
+                "drag_radius in drag_failed (0x42f8f0) of the geometry type {kind} comes with task K.5"
+            );
+            if self.s_status(g) <= 10 {
+                return DraggingResult::Failed;
+            }
+            assert!(
+                option == 0,
+                "drag_transform_satisfied of DCM_DRAG_SPECIFIC in dragged_geometry_result (0x438550) comes with task \
+                 K.5"
+            );
+        }
+        DraggingResult::Succeeded
+    }
+
+    /// `DCM2_idimension_system::reset_drag_and_move_arrays(a1)` (0x437ef0): the drag arrays go, and the count (+2552)
+    /// becomes 0. The list at +2664 is null in the port.
+    pub fn reset_drag_and_move_arrays(&mut self, p: Id<Partition>) {
+        self.partitions[p].drag_arrays = super::drag_plan::DragArrays::default();
+    }
+
+    /// `DCM2_idimension_system::update_ambiguous_roots()` (0x63c930): if the global data has circles (+12) or a count
+    /// at +208, `DCM2_g_node::update_ambiguous_roots` (0x5f62b0) on each node of the resolved list. The global data
+    /// +208 has no known writer. O(1) for a partition with no circle.
+    ///
+    /// # Panics
+    ///
+    /// For a partition with circles: `calculate_roots` comes with task G.7.
+    pub fn update_ambiguous_roots(&self, p: Id<Partition>) {
+        assert!(
+            self.partitions[p].global_data.circles == 0,
+            "update_ambiguous_roots (0x63c930) of a drag needs calculate_roots (task G.7)"
+        );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::view::ApplyState;
+    use crate::system::drag::Drag;
+    use crate::system::test_app::{Shape, TestApp};
+    use dcm_types::AppPtr;
+
+    fn system() -> (System<TestApp>, [Id<GNode>; 2], Id<Partition>) {
+        let mut app = TestApp::default();
+        app.shapes.insert(1, Shape::Point([0.0, 0.0]));
+        app.shapes.insert(2, Shape::Point([1.0, 0.0]));
+        let mut s = System::new(app, 1.0e-8, 1000.0);
+        let g1 = s.add_g(AppPtr::from_addr(1)).expect("a point");
+        let g2 = s.add_g(AppPtr::from_addr(2)).expect("a point");
+        let p = s.partition_of(g1);
+        (s, [g1, g2], p)
+    }
+
+    fn drag(node: Id<GNode>) -> Drag {
+        Drag {
+            node,
+            matrix: [[1.0, 0.0, 2.0], [0.0, 1.0, 3.0], [0.0, 0.0, 1.0]],
+            value: 0.0,
+            transformation: 0,
+        }
+    }
+
+    #[test]
+    fn the_jiggle_numbers_go_from_1_and_give_different_transforms() {
+        let (mut s, [g1, g2], p) = system();
+        s.prepare_drag(p, &[drag(g1), drag(g2)], 5).expect("no abort");
+        let (t1, o1) = s.transform_for_jiggled_drag(p, g1, 0, 1).expect("a transform");
+        let (t2, _) = s.transform_for_jiggled_drag(p, g1, 0, 2).expect("a transform");
+        assert_ne!(t1, t2);
+        assert!(o1 > 0.0);
+        // Without a1, the jiggle applies the transform of the numbers 1 and 2 to slot 0 (the state 1).
+        assert!(s.jiggle_dragged_geometries(p, false, false));
+        assert_eq!(s.geometry(g1).slots.slots[0], t1);
+        assert_eq!(s.geometry(g2).slots.slots[0], t2);
+        s.reset_drag_and_move_arrays(p);
+        assert!(!s.jiggle_dragged_geometries(p, false, false));
+    }
+
+    #[test]
+    fn set_drag_transform_writes_the_slot_of_the_state_and_the_position() {
+        let (mut s, [g1, _], p) = system();
+        s.prepare_drag(p, &[drag(g1)], 5).expect("no abort");
+        s.globals.apply_state = ApplyState(2);
+        s.set_g_status(g1, RESOLVED);
+        let t = s.partitions[p].drag_arrays.transforms[0];
+        s.set_drag_transform(g1, 0, &t, None, true);
+        assert_eq!(s.geometry(g1).slots.slots[2], t);
+        assert_ne!(s.g_nodes[g1].flags & G_INCREMENTAL, 0);
+        let data = s.g_nodes[g1].drag.expect("the drag data");
+        assert_eq!(
+            (data.status, data.position.x, data.position.y),
+            (DRAG_TRANSFORMED, 2.0, 3.0)
+        );
+        // A node that is not resolved keeps its slot.
+        let (mut s, [g1, _], p) = system();
+        s.prepare_drag(p, &[drag(g1)], 5).expect("no abort");
+        s.globals.apply_state = ApplyState(2);
+        s.set_drag_transform(g1, 0, &t, None, true);
+        assert_eq!(s.geometry(g1).slots.slots[2], Transform2d::IDENTITY);
+    }
+
+    #[test]
+    fn set_incrementals_marks_and_clears_the_resolved_list() {
+        let (mut s, [g1, g2], p) = system();
+        let resolved = s.partitions[p].resolved;
+        for g in [g1, g2] {
+            crate::model::list::move_to_list(&mut s.g_nodes, &mut s.g_lists, g, Some(resolved), None);
+        }
+        s.set_incrementals(p, true);
+        assert!([g1, g2].iter().all(|&g| s.g_nodes[g].flags & G_INCREMENTAL != 0));
+        s.set_incrementals(p, false);
+        assert!([g1, g2].iter().all(|&g| s.g_nodes[g].flags & G_INCREMENTAL == 0));
+    }
+
+    #[test]
+    fn the_dragging_result_fails_for_a_node_that_is_not_resolved() {
+        let (mut s, [g1, _], p) = system();
+        s.prepare_drag(p, &[drag(g1)], 5).expect("no abort");
+        s.set_g_status(g1, 10);
+        assert_eq!(s.dragged_geometry_result(p, 0), DraggingResult::Failed);
+        s.set_g_status(g1, RESOLVED);
+        assert_eq!(s.dragged_geometry_result(p, 0), DraggingResult::Succeeded);
+        assert!(!s.failing_non_incremental_constraints(p));
+        s.set_incremental_status(p, incremental::COMPLETE);
+        assert!(!s.failing_non_incremental_constraints(p));
+    }
+
+    #[test]
+    fn the_incremental_core_of_an_empty_plan_is_true() {
+        let (mut s, _, p) = system();
+        assert!(s.compute_incremental_core(p));
+        assert!(s.compute_incrementally(p));
+    }
+
+    #[test]
+    fn a_point_with_no_bond_has_no_splitting_equivalent() {
+        let (s, [g1, g2], _) = system();
+        assert_eq!(s.collect_splitting_equivalent(g1), vec![g1]);
+        assert_eq!(s.collect_splitting_equivalent(g2), vec![g2]);
+    }
+}

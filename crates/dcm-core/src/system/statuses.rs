@@ -774,14 +774,24 @@ impl<F: Application> System<F> {
     ///    `process_statuses(3)`.
     /// 4. `process_excitation_comps` and `update_help_points` have no effect in the slice. A line of the resolved list
     ///    for which `angle_underconstrained_line` is true gets the bit 0x10000 at +488.
-    /// 5. `e_status` (+2788) becomes 1 and the last `e_status` (+2792) its old value. The cache status becomes 3. The
-    ///    drag arrays, the caches, and the temporary t nodes have no state in the port. The watermark and the byte
-    ///    "eqd resolution issues" become 0, and +2796 becomes 1.
+    /// 5. `e_status` (+2788) becomes 1 and the last `e_status` (+2792) its old value. The cache status becomes 3.
+    ///    `reset_drag_and_move_arrays(true)` deletes the drag arrays. The caches and the temporary t nodes have no
+    ///    state in the port. The watermark and the byte "eqd resolution issues" become 0, and +2796 becomes 1.
     pub fn tidy_up(&mut self, p: Id<Partition>, last: bool) -> bool {
+        self.tidy_up_with_output(p, last);
+        true
+    }
+
+    /// [`Self::tidy_up`] with its first output (v14 in the decompiled text): `true` if the loop of
+    /// `process_statuses(1)` and `process_statuses(2)` ran, or if option 17201 gave `process_statuses(3)`. Its start
+    /// value is the negation of `regenerate_all_splines_and_conics`, which is `true` with no spline or conic. `drag`
+    /// (0x438850) gives `DCM_DRAG_FAILED` for `true`. O(n).
+    pub fn tidy_up_with_output(&mut self, p: Id<Partition>, last: bool) -> bool {
         self.partitions[p].selector = last;
         let mut again = self.process_statuses(p, 0);
         self.globals.last_apply_state = self.globals.apply_state;
         self.fix_inverted_roots(p);
+        let mut failed = false;
         let mut pass = 0;
         loop {
             // The original uses a bitwise OR, thus `post_solve_satisfied` runs also when `again` is true.
@@ -789,6 +799,7 @@ impl<F: Application> System<F> {
             if !(again || unsatisfied) {
                 break;
             }
+            failed = true;
             pass += 1;
             again = self.process_statuses(p, pass);
             if pass == 2 {
@@ -799,6 +810,7 @@ impl<F: Application> System<F> {
             && !self.verify_support_statuses(p)
             && !self.post_solve_satisfied(p)
         {
+            failed = true;
             self.process_statuses(p, 3);
         }
         let resolved = self.partitions[p].resolved;
@@ -813,12 +825,13 @@ impl<F: Application> System<F> {
         if self.globals.cache_status != 3 {
             self.globals.cache_status = 3;
         }
+        self.reset_drag_and_move_arrays(p);
         let partition = &mut self.partitions[p];
         partition.unambiguous_watermark = false;
         partition.eqd_resolution_issues = false;
         partition.tidied = true;
         partition.undo_position = 1;
-        true
+        failed
     }
 
     /// `DCM2_idimension_system::position_soft_references(0, null, true)` (0x980980). The result is `true`. O(1).
@@ -836,8 +849,8 @@ impl<F: Application> System<F> {
     /// Nothing changes if the changed status (+2776) is 0. With `a1`, the status 2 becomes 0 and 3 becomes 1. Else,
     /// with `a2`, it becomes 4. Else each node of the resolved list loses the bit 0 of +488, and the status becomes
     /// 0. Each path except "no change" also calls [`Self::reset_changed`]: `reset_changed(true)` for the statuses 2 and
-    /// 3 with `a1`, else `reset_changed(false)`. With `a1`, the other statuses do not call it. The dword +2816 has no
-    /// field in the port.
+    /// 3 with `a1`, else `reset_changed(false)`. With `a1`, the other statuses do not call it. The last path also
+    /// writes 0 into the incremental compute status (+2816).
     pub fn reset_changed_status(&mut self, p: Id<Partition>, a1: bool, a2: bool) {
         let status = self.partitions[p].changed_status;
         if status == 0 {
@@ -859,6 +872,7 @@ impl<F: Application> System<F> {
             for g in nodes_of(&self.g_nodes, &self.g_lists, resolved) {
                 self.g_nodes[g].flags &= !1;
             }
+            self.partitions[p].incremental_status = 0;
             self.reset_changed(p, false);
             0
         };

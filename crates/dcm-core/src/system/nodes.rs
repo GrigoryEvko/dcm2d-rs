@@ -232,6 +232,8 @@ pub struct GNode {
     /// `toggle_status` (0x5de5a0) exchanges +84 with the status of the state, and `toggle_to_inter_status`
     /// (0x5de640) exchanges +88 with it.
     pub stored_status: [i32; 2],
+    /// The drag data (+328): `init_drag` (0x42ec50) makes it, and `initialise` (0x5fa9b0) deletes it
+    pub drag: Option<super::drag_plan::DragData>,
 }
 
 impl GNode {
@@ -278,6 +280,7 @@ impl GNode {
             identity_class: 0,
             classes: [0; 4],
             stored_status: [16; 2],
+            drag: None,
         }
     }
 }

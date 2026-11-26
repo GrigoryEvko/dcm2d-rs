@@ -933,11 +933,13 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For the open paths of a circle (task G.7), an ellipse (task B.3), and for the incremental marks.
+    /// For the open paths of a circle (task G.7), an ellipse (task B.3), and for the incremental marks of the types 4
+    /// to 6 (task K.5).
     pub fn g_node_compute(&mut self, g: Id<GNode>, args: &ComputeArgs) -> bool {
         if self.s_status(g) != RESOLVED || self.g_nodes[g].root_number == -1 {
             return true;
         }
+        let before = self.geometry_transform(g);
         if self.g_nodes[g].fixed.0 as u32 <= 1 {
             if self.globals.use_best_code {
                 self.restore_graph(g);
@@ -960,22 +962,77 @@ impl<F: Application> System<F> {
             return false;
         }
         self.restore_graph(g);
-        assert!(
-            !args.incremental,
-            "the incremental marks of DCM2_g_node::compute (0x8fdd60): mark_incremental and invalidate_incremental"
-        );
+        if args.incremental {
+            self.compute_incremental_mark(g, &before);
+        }
         true
+    }
+
+    /// The transform of the geometry of a node in the present state: `DCM2_geometry::transform` (0x5b4480).
+    fn geometry_transform(&self, g: Id<GNode>) -> Transform2d {
+        let r = &self.globals.resolutions;
+        self.geometry(g)
+            .slots
+            .read(self.globals.apply_state, r.angular, r.relative)
+    }
+
+    /// The incremental marks of `DCM2_g_node::compute` (0x8fdd60, the decompiled lines 343 thru 448) after a
+    /// successful compute with the incremental argument. O(b) in the bonds of the node.
+    ///
+    /// A point with a COINCIDENT bond to a spline marks the interpolation points of the spline. The node gets
+    /// [`Self::mark_incremental`] unless the transforms before and after the compute are the identity with offsets
+    /// (`am_i_offset_identity` with E and the incremental accuracy, g2 globals +96) and the geometry is not internal
+    /// (slot 55, `system(false)`). In that case, only a bond of the type 15 or 24 to a dependee with the incremental
+    /// bit marks the node.
+    ///
+    /// # Panics
+    ///
+    /// For the types 4 to 6 (`invalidate_incremental`), a point on a spline, and a bond of the type 15 or 24 (task
+    /// K.5).
+    fn compute_incremental_mark(&mut self, g: Id<GNode>, before: &Transform2d) {
+        let kind = self.geometry(g).kind.0;
+        assert!(
+            !(4..=6).contains(&kind),
+            "invalidate_incremental of the geometry type {kind} in DCM2_g_node::compute (0x8fdd60) comes with task K.5"
+        );
+        let bonds = nodes_of(&self.bonds, &self.bond_lists, self.g_nodes[g].bonds);
+        for &h in &bonds {
+            let d = self.bonds[h].d_node;
+            let partner = self.partner(h);
+            assert!(
+                !(kind == 0
+                    && self.d_nodes[d].kind == ConstraintKind::COINCIDENT
+                    && self.geometry(partner).kind.0 == 5),
+                "mark_interpolation_points_incremental in DCM2_g_node::compute (0x8fdd60) comes with task K.5"
+            );
+        }
+        let after = self.geometry_transform(g);
+        let (epsilon, accuracy) = (self.globals.resolutions.relative, self.globals.incremental_accuracy);
+        let still = after.am_i_offset_identity(epsilon, accuracy)
+            && before.am_i_offset_identity(epsilon, accuracy)
+            && !self.geometry(g).internal;
+        if !still {
+            self.mark_incremental(g);
+            return;
+        }
+        for &h in &bonds {
+            let d = self.bonds[h].d_node;
+            assert!(
+                !matches!(self.d_nodes[d].kind.0, 15 | 24),
+                "the dependee bonds of the incremental marks in DCM2_g_node::compute (0x8fdd60) come with task K.5"
+            );
+        }
     }
 
     /// `DCM2_g_node_util::use_transform_propagation(node)` (0x608d30): `propagate_transforms` of the partition, not
     /// dragged, and no bit 5 in +488.
     ///
     /// `propagate_transforms` (0x638720) is true for the modes 1 to 3 when the manager globals byte +241 is 0. The
-    /// slice never sets that byte and has no drag.
+    /// slice never sets that byte. `being_dragged_directly(false)` (0x42ecb0) is true for a drag status that is not 0.
     #[must_use]
     pub fn use_transform_propagation(&self, p: Id<Partition>, g: Id<GNode>) -> bool {
         let propagate = matches!(self.partitions[p].mode, 1..=3);
-        propagate && self.g_nodes[g].flags & 0x20 == 0
+        propagate && self.drag_status(g) == 0 && self.g_nodes[g].flags & 0x20 == 0
     }
 
     /// `DCM2_idimension_system::try_last_chance(node, normal, prop, incremental)` (0x64ab50, notes section 59.1).
@@ -1116,7 +1173,7 @@ impl<F: Application> System<F> {
     /// # Panics
     ///
     /// For the scalable sets of the types 8 and 9 (task B.5).
-    fn reset_geometry_for_compute(&mut self, g: Id<GNode>) {
+    pub(crate) fn reset_geometry_for_compute(&mut self, g: Id<GNode>) {
         let state = self.globals.apply_state;
         let k = state.slot();
         let r = self.globals.resolutions;

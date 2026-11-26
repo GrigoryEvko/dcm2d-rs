@@ -338,7 +338,7 @@ impl<F: Application> System<F> {
     ///    and the changed status 4. The list at +208 is empty in the slice.
     /// 3. Slot 29 (`set_status(16, false)`) on each node of the unknown list, the dimension list, and the radius list,
     ///    in the slot of the state. The e list (+184) is empty. `DCM2_node::check_all_flags` is a debug check.
-    /// 4. `reset_drag_and_move_arrays(true)` (no drag in the slice) and `reset_incremental_things(false)`.
+    /// 4. `reset_drag_and_move_arrays(true)` and `reset_incremental_things(false)`.
     /// 5. `disable_cacheing` on the three g lists acts only on a spline. Then the apply-transforms state 0.
     ///    `switch_off_temp_t_nodes` has no t node in the slice.
     pub fn clean_up_abort(&mut self, p: Id<Partition>) {
@@ -357,6 +357,7 @@ impl<F: Application> System<F> {
                 self.r_nodes[r].s_status[k] = UNKNOWN;
             }
         }
+        self.reset_drag_and_move_arrays(p);
         self.reset_incremental_things(p, false);
         self.globals.apply_state = ApplyState(0);
     }

@@ -345,6 +345,8 @@ impl<F: Application> System<F> {
         (node.s_index, node.s_index_case) = (s.value, s.case);
         node.heap_key = 0.0;
         node.sequence = -1;
+        // The drag data at +328 goes (decompiled lines 65 thru 73).
+        node.drag = None;
         node.flags &= 0x8_0000;
         if last_command != 4 {
             node.flags_492 &= !4;

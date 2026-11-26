@@ -126,13 +126,14 @@ impl<F: Application> System<F> {
     /// `DCM2_idimension_system::reset_incremental_things(a)` (0x65a470). O(n) in the nodes.
     ///
     /// Each node of the resolved list (+72) loses the bit 0 of +488. With `a` and a changed status that is not 0,
-    /// `reset_changed(false)` clears all marks, and the changed status becomes 0. The dword +2816, which the original
-    /// writes 0, has no reader in the slice, thus the port does not keep it.
+    /// `reset_changed(false)` clears all marks, and the changed status becomes 0. The incremental compute status
+    /// (+2816) becomes 0.
     pub fn reset_incremental_things(&mut self, p: Id<Partition>, a: bool) {
         let resolved = self.partitions[p].resolved;
         for g in nodes_of(&self.g_nodes, &self.g_lists, resolved) {
             self.g_nodes[g].flags &= !1;
         }
+        self.partitions[p].incremental_status = 0;
         if a && self.partitions[p].changed_status != 0 {
             self.reset_changed(p, false);
             self.partitions[p].changed_status = 0;
