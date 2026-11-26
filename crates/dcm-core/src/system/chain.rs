@@ -227,6 +227,39 @@ impl<F: Application> System<F> {
         vec![g]
     }
 
+    /// The erase of a chain g node or of its variable g node in `DCM2_g_node::clean_up` (0x5fb440). `system(true)` is
+    /// true for the two, because their geometries are internal. Thus slot 21 erases them. O(1).
+    ///
+    /// - `DCM2_chain_g_node::erase` (0x2d98f0) frees the members (+536) and the d nodes (+544), then calls
+    ///   `DCM2_g_node::erase` (0x5fb5b0).
+    /// - `DCM2_variable_g_node::erase` (0xb7f840) sends no `erasing` notice. Step 2 of `clean_up_nodes` erased the
+    ///   internal d node before (`DCM2_d_node::erase`, 0x414e70). That d node is a system node, thus
+    ///   `erase_from_v_node_erase` (0xb7fa60) erased only the cf node and wrote 0 into +528. The variable has no ic
+    ///   node (+536) and no +544, thus `DCM2_g_node::erase` follows. The d node in [`VariableData`] is stale after
+    ///   step 2, and no code reads it.
+    /// - `DCM2_g_node::erase` of an internal node sends no `erased_node`. The node leaves its list, and the erase
+    ///   frees the bond list, the geometry, and the node.
+    ///
+    /// # Panics
+    ///
+    /// If the node is not a chain g node or a variable g node, or if it has a bond.
+    pub(crate) fn erase_chain_node(&mut self, g: Id<GNode>) {
+        let node = &self.g_nodes[g];
+        assert!(
+            node.chain.is_some() || node.variable.is_some(),
+            "erase_chain_node (0x2d98f0, 0xb7f840) of a node that is not a chain g node or a variable g node"
+        );
+        let list = node.bonds;
+        assert!(
+            self.bond_lists[list].is_empty(),
+            "the erase of a chain g node or a variable g node with a bond (0x5fb5b0)"
+        );
+        move_to_list(&mut self.g_nodes, &mut self.g_lists, g, None, None);
+        let node = self.g_nodes.remove(g).expect("the node is in the arena");
+        self.bond_lists.remove(list);
+        self.geometries.remove(node.geometry);
+    }
+
     /// `DCM2_chain_finder::split_closed_chain(d_stack, g_stack, g2, globals)` (0x64db00): divide a closed walk of five
     /// g nodes or more into chains.
     ///
@@ -780,6 +813,21 @@ mod tests {
         assert_eq!(position(&m.s, m.g[&4]), d3u::geom::Vec2::new(4.5, 1.5));
         let d = data.d_node.expect("the internal d node");
         assert_eq!(m.s.d_nodes[d].data.value(), d3u::geom::Vec2::new(4.5, 1.5).length());
+    }
+
+    /// The erase of the variable g node and of the chain g node: the two leave the resolved list and the arena.
+    #[test]
+    fn the_erase_of_the_chain_and_of_its_variable() {
+        let (mut m, chain) = chain_four();
+        let p = m.partition();
+        let unknown = m.s.partitions[p].unknown;
+        assert!(m.s.resolve_node(p, chain, unknown));
+        let v = m.s.chain_data(chain).variable.expect("the variable g node");
+        m.s.erase_chain_node(v);
+        m.s.erase_chain_node(chain);
+        assert!(!m.s.g_nodes.contains(v) && !m.s.g_nodes.contains(chain));
+        let resolved = nodes_of(&m.s.g_nodes, &m.s.g_lists, m.s.partitions[p].resolved);
+        assert_eq!(resolved, [m.g[&4], m.g[&2], m.g[&3]]);
     }
 
     /// The chain F1-P1-P2-F2 with two fixed ends, and a free point Q with a distance to F1 if `leaf` is set.
