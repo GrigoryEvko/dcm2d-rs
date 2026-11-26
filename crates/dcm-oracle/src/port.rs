@@ -47,8 +47,8 @@ use dcm_types::handles::AnyNode;
 use crate::frustum;
 use crate::loader::Error;
 use crate::log::{Entry, F64, Log, Value};
-use crate::model::{Model, Node, Parameter, app_id, app_pointer};
-use crate::scenario::{Scenario, Shape, Step};
+use crate::model::{Model, Node, Parameter, Pattern, app_id, app_pointer};
+use crate::scenario::{PatternKind, Scenario, Shape, Step};
 
 /// The name of the registration call of the original, which the port does not have.
 pub const REGISTRATION: &str = "DCM_register_frustum_functions";
@@ -1146,6 +1146,7 @@ impl PortPlay {
                 self.finish_return(name, Some(result));
                 self.nodes.insert(id, PortNode::D(added));
             }
+            Some(Node::Pattern(pattern)) => return self.add_pattern(id, &pattern),
             Some(Node::Variable(variable)) => return self.add_v(id, variable.dimension),
             Some(Node::Parameter(parameter)) => return self.add_p(id, &parameter),
             Some(Node::Equation(_)) => {
@@ -1183,6 +1184,41 @@ impl PortPlay {
             }
             Some(_) => self.not_done("add", format!("the library gave a null node for {dimension}")),
             None => self.not_done("add", format!("the node {dimension} is not in the system")),
+        }
+        Ok(())
+    }
+
+    /// Add the pattern, relative transform, or copy node `id` as the C runner records it: `DCM_add_pattern`,
+    /// `DCM_add_pattern_2d`, `DCM_add_relative_transform`, or `DCM_add_copy_g`. The port stops in the core (task B.4).
+    fn add_pattern(&mut self, id: u32, pattern: &Pattern) -> StepOutcome {
+        let ap = app_ptr(id);
+        let mut g = Vec::with_capacity(pattern.geometry.len());
+        for gid in &pattern.geometry {
+            match self.g_node(*gid, "add") {
+                Some(node) => g.push(node),
+                None => return Ok(()),
+            }
+        }
+        let mut args = vec![Value::App(id)];
+        args.extend(g.iter().map(|&node| self.system.app.number(PortPointer::G(node))));
+        match (pattern.kind, g.as_slice()) {
+            (PatternKind::Pattern, &[g1]) => {
+                self.call("DCM_add_pattern", args);
+                self.guarded(|system| system.add_pattern(ap, g1))?;
+            }
+            (PatternKind::Pattern2d, &[g1, g2]) => {
+                self.call("DCM_add_pattern_2d", args);
+                self.guarded(|system| system.add_pattern_2d(ap, g1, g2))?;
+            }
+            (PatternKind::RelativeTransform, &[]) => {
+                self.call("DCM_add_relative_transform", args);
+                self.guarded(|system| system.add_relative_transform(ap))?;
+            }
+            (PatternKind::Copy, &[g1]) => {
+                self.call("DCM_add_copy_g", args);
+                self.guarded(|system| system.add_copy_g(ap, g1))?;
+            }
+            _ => return Err(format!("the node {id} has {} geometries", g.len())),
         }
         Ok(())
     }

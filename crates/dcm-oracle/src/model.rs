@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 use std::ffi::c_void;
 
 use crate::loader::Error;
-use crate::scenario::{EnumValue, Scenario, Shape};
+use crate::scenario::{EnumValue, PatternKind, Scenario, Shape};
 
 /// The application pointer of the id 0.
 const APP_BASE: usize = 0x0dc0_0000;
@@ -40,6 +40,21 @@ pub struct Dimension {
     pub value: f64,
     /// The ids of the geometries
     pub geometry: Vec<u32>,
+    /// The multipliers of a patterned dimension, for the sequence of the first two geometries
+    pub multipliers: Vec<i32>,
+}
+
+/// One pattern node, relative transform node, or copy node of the model.
+#[derive(Clone, PartialEq, Debug)]
+pub struct Pattern {
+    /// The kind of the node
+    pub kind: PatternKind,
+    /// The ids of the geometries of the add function
+    pub geometry: Vec<u32>,
+    /// The answers of `pattern_start_value` or `pattern_2d_start_value`, or none for the default
+    pub start: Vec<f64>,
+    /// The answer of `relative_transform_transform` or `copy_transform`, in row order
+    pub matrix: Option<[f64; 9]>,
 }
 
 /// One variable (v node) of the model.
@@ -89,6 +104,8 @@ pub struct Term {
 pub enum Node {
     /// A geometry
     Geometry(Shape),
+    /// A pattern node, a relative transform node, or a copy node
+    Pattern(Pattern),
     /// A dimension or a constraint
     Dimension(Dimension),
     /// A variable
@@ -110,6 +127,8 @@ pub struct Model {
     answers: BTreeMap<(u32, String), EnumValue>,
     /// The ids of the geometries, in the sequence of the scenario
     geometry_order: Vec<u32>,
+    /// The ids of the pattern, relative transform, and copy nodes, in the sequence of the scenario
+    pattern_order: Vec<u32>,
     /// The ids of the dimensions, in the sequence of the scenario
     dimension_order: Vec<u32>,
     /// The ids of the variables, the p nodes, the equations, and the terms, in this sequence. In each group, the
@@ -133,6 +152,7 @@ impl Model {
                 model.answers.insert((spec.id, name.clone()), answer.clone());
             }
         }
+        model.add_patterns(scenario)?;
         for spec in &scenario.dimensions {
             if spec.geometry.is_empty() || spec.geometry.len() > 4 {
                 return Err(Error::new(format!(
@@ -144,10 +164,10 @@ impl Model {
             if let Some(unknown) = spec
                 .geometry
                 .iter()
-                .find(|g| !matches!(model.nodes.get(g), Some(Node::Geometry(_))))
+                .find(|g| !matches!(model.nodes.get(g), Some(Node::Geometry(_) | Node::Pattern(_))))
             {
                 return Err(Error::new(format!(
-                    "the dimension {} refers to {unknown}, which is not a geometry of the scenario",
+                    "the dimension {} refers to {unknown}, which is not a geometry or a pattern node of the scenario",
                     spec.id
                 )));
             }
@@ -155,7 +175,22 @@ impl Model {
                 d_type: spec.d_type.resolve_int("DCM_d_type")?,
                 value: spec.value,
                 geometry: spec.geometry.clone(),
+                multipliers: spec.multipliers.clone(),
             };
+            let multiplier = match dimension.d_type {
+                16 => Some("pattern_multiplier"),
+                26 => Some("pattern_2d_multipliers"),
+                _ => None,
+            };
+            if let Some(name) = multiplier
+                && !scenario.callbacks.iter().any(|known| known == name)
+            {
+                return Err(Error::new(format!(
+                    "the dimension {} is a pattern constraint, and the library has no default of {name}. Add {name} \
+                     to the callbacks of the scenario",
+                    spec.id
+                )));
+            }
             model.insert(spec.id, Node::Dimension(dimension))?;
             model.dimension_order.push(spec.id);
             for (name, answer) in &spec.answers {
@@ -164,6 +199,60 @@ impl Model {
         }
         model.add_equations(scenario)?;
         Ok(model)
+    }
+
+    /// Add the pattern, relative transform, and copy nodes of a scenario. O(n) in these nodes.
+    fn add_patterns(&mut self, scenario: &Scenario) -> Result<(), Error> {
+        for spec in &scenario.patterns {
+            let count = spec.kind.geometry_count();
+            if spec.geometry.len() != count {
+                return Err(Error::new(format!(
+                    "the node {} of the type {:?} has {} geometries. Give {count}",
+                    spec.id,
+                    spec.kind,
+                    spec.geometry.len()
+                )));
+            }
+            if let Some(unknown) = spec
+                .geometry
+                .iter()
+                .find(|g| !matches!(self.nodes.get(g), Some(Node::Geometry(_))))
+            {
+                return Err(Error::new(format!(
+                    "the node {} refers to {unknown}, which is not a geometry of the scenario",
+                    spec.id
+                )));
+            }
+            let pattern = Pattern {
+                kind: spec.kind,
+                geometry: spec.geometry.clone(),
+                start: spec.start.clone(),
+                matrix: spec.matrix.map(|rows| {
+                    let [r0, r1, r2] = rows;
+                    [r0[0], r0[1], r0[2], r1[0], r1[1], r1[2], r2[0], r2[1], r2[2]]
+                }),
+            };
+            self.insert(spec.id, Node::Pattern(pattern))?;
+            self.pattern_order.push(spec.id);
+            for (name, answer) in &spec.answers {
+                self.answers.insert((spec.id, name.clone()), answer.clone());
+            }
+        }
+        Ok(())
+    }
+
+    /// Return the pattern, relative transform, or copy node `id`.
+    ///
+    /// # Errors
+    ///
+    /// If `id` is not such a node.
+    pub fn pattern(&self, id: u32) -> Result<&Pattern, String> {
+        match self.nodes.get(&id) {
+            Some(Node::Pattern(pattern)) => Ok(pattern),
+            _ => Err(format!(
+                "app#{id} is not a pattern, relative transform, or copy node of the model"
+            )),
+        }
     }
 
     /// Add the variables, the p nodes, the equations, and the terms of a scenario. O(n) in these nodes.
@@ -321,12 +410,13 @@ impl Model {
         }
     }
 
-    /// Return the ids of the step `add_all`: the geometries, the dimensions, the variables, the p nodes, the
-    /// equations, and the terms. O(n) in the nodes.
+    /// Return the ids of the step `add_all`: the geometries, the pattern nodes, the dimensions, the variables, the p
+    /// nodes, the equations, and the terms. O(n) in the nodes.
     #[must_use]
     pub fn add_order(&self) -> Vec<u32> {
         self.geometry_order
             .iter()
+            .chain(&self.pattern_order)
             .chain(&self.dimension_order)
             .chain(&self.equation_order)
             .copied()
@@ -409,10 +499,20 @@ impl Model {
     /// The application does what the convention of the notes (section 11) tells: `x' = m00 x + m01 y + m02`
     /// and `y' = m10 x + m11 y + m12`. A direction gets only the 2×2 part. A radius does not change.
     ///
+    /// A pattern, relative transform, or copy node has no shape. The transform of a relative transform node becomes
+    /// its matrix, as in COMSOL: `CGRelTransform::transform` (0x84c00) calls `CGGeom::copyTransform` into its matrix.
+    /// The transform does not change a pattern node or a copy node.
+    ///
     /// # Errors
     ///
-    /// If `id` is not a geometry.
+    /// If `id` is not a geometry or a node of [`Pattern`].
     pub fn apply_transform(&mut self, id: u32, m: &[f64; 9]) -> Result<(), String> {
+        if let Some(Node::Pattern(pattern)) = self.nodes.get_mut(&id) {
+            if pattern.kind == PatternKind::RelativeTransform {
+                pattern.matrix = Some(*m);
+            }
+            return Ok(());
+        }
         let move_point = |p: [f64; 2]| [m[0] * p[0] + m[1] * p[1] + m[2], m[3] * p[0] + m[4] * p[1] + m[5]];
         let turn = |d: [f64; 2]| [m[0] * d[0] + m[1] * d[1], m[3] * d[0] + m[4] * d[1]];
         match self.shape_mut(id)? {

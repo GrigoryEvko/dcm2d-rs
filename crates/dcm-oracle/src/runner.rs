@@ -13,8 +13,8 @@ use crate::api::DcmApi;
 use crate::frustum::{self, ActiveSession, Session, ValueReader, with_session};
 use crate::loader::{Error, Library, Oracle};
 use crate::log::{Entry, F64, Log, Value};
-use crate::model::{Model, Node, Term, app_pointer};
-use crate::scenario::{Drag, EnumValue, Scenario, Step};
+use crate::model::{Model, Node, Pattern, Term, app_pointer};
+use crate::scenario::{Drag, EnumValue, PatternKind, Scenario, Step};
 
 /// A node of the library, by the kind of its pointer.
 #[derive(Clone, Copy, Debug)]
@@ -237,6 +237,7 @@ pub(crate) fn validate_steps(scenario: &Scenario, model: &Model) -> Result<(), E
         };
         let accepted = match node {
             Node::Geometry(_) => accept != Accept::Variable,
+            Node::Pattern(_) => matches!(accept, Accept::All | Accept::Nodes | Accept::Fixable),
             Node::Dimension(_) | Node::Equation(_) => matches!(accept, Accept::All | Accept::Nodes),
             Node::Variable(_) => matches!(accept, Accept::All | Accept::Nodes | Accept::Variable),
             Node::Parameter(_) => matches!(accept, Accept::All | Accept::Nodes | Accept::Fixable),
@@ -607,6 +608,10 @@ impl Play<'_> {
                     }))
                 }
             }
+            Some(Node::Pattern(pattern)) => match self.add_pattern(id, &pattern) {
+                Some(node) => NodePtr::G(node),
+                None => return,
+            },
             Some(Node::Equation(_)) => NodePtr::E(self.call("DCM_add_e", vec![Value::App(id)], || {
                 // SAFETY: `ds` is active, and the application pointer is opaque to the library.
                 unsafe { (api.add_e)(ds, app) }
@@ -624,6 +629,40 @@ impl Play<'_> {
         {
             with_session(|session| session.values.as_mut().map(|reader| reader.nodes.insert(id, v)));
         }
+    }
+
+    /// Call the add function of a pattern, relative transform, or copy node, and return its g node. Return `None`, and
+    /// record the cause, if a geometry of the node is not in the system.
+    fn add_pattern(&self, id: u32, pattern: &Pattern) -> Option<*mut ffi::g_node> {
+        let api = self.api;
+        let ds = self.ds;
+        let app = app_pointer(id);
+        let mut g = Vec::with_capacity(pattern.geometry.len());
+        for gid in &pattern.geometry {
+            g.push(self.g_node(*gid, "add")?);
+        }
+        let mut args = vec![Value::App(id)];
+        args.extend(g.iter().map(|node| pointer_value(node.cast())));
+        let node = match (pattern.kind, g.as_slice()) {
+            (PatternKind::Pattern, &[g1]) => self.call("DCM_add_pattern", args, || {
+                // SAFETY: `ds` is active, and `g1` is an active g node of it.
+                unsafe { (api.add_pattern)(ds, app, g1) }
+            }),
+            (PatternKind::Pattern2d, &[g1, g2]) => self.call("DCM_add_pattern_2d", args, || {
+                // SAFETY: `ds` is active, and `g1` and `g2` are active g nodes of it.
+                unsafe { (api.add_pattern_2d)(ds, app, g1, g2) }
+            }),
+            (PatternKind::RelativeTransform, &[]) => self.call("DCM_add_relative_transform", args, || {
+                // SAFETY: `ds` is active, and the application pointer is opaque to the library.
+                unsafe { (api.add_relative_transform)(ds, app) }
+            }),
+            (PatternKind::Copy, &[g1]) => self.call("DCM_add_copy_g", args, || {
+                // SAFETY: `ds` is active, and `g1` is an active g node of it.
+                unsafe { (api.add_copy_g)(ds, app, g1) }
+            }),
+            _ => return None,
+        };
+        Some(node)
     }
 
     /// Return the active node of the library for the scenario id `id`, or record why the runner does not do the step.

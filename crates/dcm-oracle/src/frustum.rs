@@ -591,6 +591,180 @@ unsafe extern "C" fn variable_new_value(value: f64, pointer: *mut c_void) {
     });
 }
 
+/// Return the `N` multipliers of the patterned dimension `d` for the geometries `g1` and `g2`: the values of the
+/// scenario for the sequence of the first two geometries, and their negative values for the opposite sequence.
+fn multipliers<const N: usize>(session: &Session, d: u32, g1: u32, g2: u32) -> Result<[i32; N], String> {
+    let dimension = session.model.dimension(d)?;
+    let values: [i32; N] = dimension.multipliers.as_slice().try_into().map_err(|_| {
+        format!(
+            "app#{d} has {} multipliers, and the callback needs {N}. Give them in the field multipliers",
+            dimension.multipliers.len()
+        )
+    })?;
+    match dimension.geometry.as_slice() {
+        [first, second, ..] if (*first, *second) == (g1, g2) => Ok(values),
+        [first, second, ..] if (*first, *second) == (g2, g1) => Ok(values.map(|m| -m)),
+        _ => Err(format!("app#{d} is not a dimension between app#{g1} and app#{g2}")),
+    }
+}
+
+/// `DCM_pattern_multiplier`: give the multiplier of a patterned dimension for two of its geometries.
+unsafe extern "C" fn pattern_multiplier(d: *mut c_void, g1: *mut c_void, g2: *mut c_void) -> c_int {
+    callback("pattern_multiplier", 0, |session| {
+        let (d, g1, g2) = (app(d)?, app(g1)?, app(g2)?);
+        let [m] = multipliers::<1>(session, d, g1, g2)?;
+        let args = vec![Value::App(d), Value::App(g1), Value::App(g2)];
+        Ok((Record::args(args).result(Value::Int(m.into())), m))
+    })
+}
+
+/// `DCM_pattern_2d_multipliers`: write the two multipliers of a 2D patterned dimension for two of its geometries.
+unsafe extern "C" fn pattern_2d_multipliers(
+    d: *mut c_void,
+    g1: *mut c_void,
+    g2: *mut c_void,
+    m1: *mut c_int,
+    m2: *mut c_int,
+) {
+    callback("pattern_2d_multipliers", (), |session| {
+        let (d, g1, g2) = (app(d)?, app(g1)?, app(g2)?);
+        let [first, second] = multipliers::<2>(session, d, g1, g2)?;
+        if m1.is_null() || m2.is_null() {
+            return Err("the library gave a null output pointer".to_owned());
+        }
+        // SAFETY: the two pointers are not null, and the library gives one writable `int` for each.
+        unsafe {
+            m1.write(first);
+            m2.write(second);
+        }
+        let args = vec![Value::App(d), Value::App(g1), Value::App(g2)];
+        let out = vec![Value::Int(first.into()), Value::Int(second.into())];
+        Ok((Record::args(args).out(out), ()))
+    });
+}
+
+/// The body of `pattern_start_value` and `pattern_2d_start_value`: write the `N` start values of the scenario and
+/// give 1 (`DCM_PATTERN_START_VALUE_SPECIFIED`), or write nothing and give 0 (`DCM_PATTERN_START_VALUE_DEFAULT`).
+///
+/// # Safety
+///
+/// Each pointer of `values` must be null or point to one writable `f64`.
+unsafe fn start_values<const N: usize>(name: &'static str, values: [*mut f64; N], pointer: *mut c_void) -> c_int {
+    callback(name, 0, |session| {
+        let id = app(pointer)?;
+        let start = &session.model.pattern(id)?.start;
+        let record = Record::args(vec![Value::App(id)]);
+        if start.is_empty() {
+            return Ok((record.result(Value::Int(0)), 0));
+        }
+        let start: [f64; N] = start
+            .as_slice()
+            .try_into()
+            .map_err(|_| format!("app#{id} has {} start values, and {name} needs {N}", start.len()))?;
+        for (value, target) in start.iter().zip(values) {
+            // SAFETY: the caller guarantees that each pointer is null or points to one writable `f64`.
+            unsafe { write_out(target, [*value])? };
+        }
+        Ok((record.out(vec![Value::doubles(&start)]).result(Value::Int(1)), 1))
+    })
+}
+
+/// `DCM_pattern_start_value`: give the start value of a pattern.
+unsafe extern "C" fn pattern_start_value(value: *mut f64, pointer: *mut c_void) -> ffi::DCM_pattern_start_value_return {
+    // SAFETY: the library gives one writable `double`.
+    ffi::DCM_pattern_start_value_return(unsafe { start_values("pattern_start_value", [value], pointer) })
+}
+
+/// `DCM_pattern_2d_start_value`: give the two start values of a 2D pattern.
+unsafe extern "C" fn pattern_2d_start_value(
+    value1: *mut f64,
+    value2: *mut f64,
+    pointer: *mut c_void,
+) -> ffi::DCM_pattern_start_value_return {
+    // SAFETY: the library gives two writable `double` values.
+    ffi::DCM_pattern_start_value_return(unsafe { start_values("pattern_2d_start_value", [value1, value2], pointer) })
+}
+
+/// `DCM_pattern_value_update`: record the solved value of a pattern.
+unsafe extern "C" fn pattern_value_update(pointer: *mut c_void, value: f64) {
+    callback("pattern_value_update", (), |session| {
+        let node = session.pointer(pointer);
+        Ok((Record::args(vec![node, Value::F64(value.into())]), ()))
+    });
+}
+
+/// `DCM_pattern_2d_value_update`: record the two solved values of a 2D pattern.
+unsafe extern "C" fn pattern_2d_value_update(pointer: *mut c_void, value1: f64, value2: f64) {
+    callback("pattern_2d_value_update", (), |session| {
+        let node = session.pointer(pointer);
+        Ok((
+            Record::args(vec![node, Value::F64(value1.into()), Value::F64(value2.into())]),
+            (),
+        ))
+    });
+}
+
+/// `DCM_circular_pattern_alignment`: give the alignment of a circular pattern.
+unsafe extern "C" fn circular_pattern_alignment(pointer: *mut c_void) -> ffi::DCM_circ_patt_alignment {
+    ffi::DCM_circ_patt_alignment(query(
+        "circular_pattern_alignment",
+        "DCM_circ_patt_alignment",
+        0,
+        pointer,
+    ))
+}
+
+/// The identity 3×3 transform in row order.
+const IDENTITY: [f64; 9] = [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0];
+
+/// `DCM_relative_transform_transform`: write the transform of a relative transform node and give 0
+/// (`DCM_RELATIVE_TRANSFORM_TRANSFORM_SPECIFIED`), or write nothing and give 1 (`..._IDENTITY`).
+unsafe extern "C" fn relative_transform_transform(
+    matrix: *mut [f64; 3],
+    pointer: *mut c_void,
+) -> ffi::DCM_relative_transform_transform_return {
+    let code = callback("relative_transform_transform", 1, |session| {
+        let id = app(pointer)?;
+        let record = Record::args(vec![Value::App(id)]);
+        let Some(m) = session.model.pattern(id)?.matrix else {
+            return Ok((record.result(Value::Int(1)), 1));
+        };
+        // SAFETY: the library gives `double[3][3]`, nine writable values in row order.
+        unsafe { write_out(matrix.cast::<f64>(), m)? };
+        Ok((record.out(vec![Value::doubles(&m)]).result(Value::Int(0)), 0))
+    });
+    ffi::DCM_relative_transform_transform_return(code)
+}
+
+/// `DCM_copy_transform`: write the transform from the original to the copy, and give 0. Without a matrix in the
+/// scenario, the callback writes the identity, as the default of the library does.
+unsafe extern "C" fn copy_transform(copy: *mut c_void, original: *mut c_void, matrix: *mut [f64; 3]) -> c_int {
+    callback("copy_transform", 0, |session| {
+        let id = app(copy)?;
+        let m = session.model.pattern(id)?.matrix.unwrap_or(IDENTITY);
+        // SAFETY: the library gives `double[3][3]`, nine writable values in row order.
+        unsafe { write_out(matrix.cast::<f64>(), m)? };
+        let args = vec![Value::App(id), session.pointer(original)];
+        Ok((
+            Record::args(args).out(vec![Value::doubles(&m)]).result(Value::Int(0)),
+            0,
+        ))
+    })
+}
+
+/// `DCM_update_copy_transform`: record the solved transform from the original to the copy.
+unsafe extern "C" fn update_copy_transform(copy: *mut c_void, original: *mut c_void, matrix: *mut [f64; 3]) {
+    callback("update_copy_transform", (), |session| {
+        if matrix.is_null() {
+            return Err("the library gave a null matrix".to_owned());
+        }
+        // SAFETY: the library gives `double[3][3]`, nine values in row order.
+        let m: [f64; 9] = unsafe { matrix.cast::<[f64; 9]>().read_unaligned() };
+        let args = vec![session.pointer(copy), session.pointer(original), Value::doubles(&m)];
+        Ok((Record::args(args), ()))
+    });
+}
+
 /// `DCM_equation_type`: give the `DCM_e_type` of an equation of the model.
 unsafe extern "C" fn equation_type(pointer: *mut c_void) -> ffi::DCM_e_type {
     let linear = ffi::DCM_e_type::DCM_LINEAR_EQUATION;
@@ -1075,6 +1249,26 @@ pub const CALLBACKS: &[CallbackInfo] = &[
         install: |t| t.circle_allow_inversion = Some(circle_allow_inversion),
     },
     CallbackInfo {
+        name: "relative_transform_transform",
+        optional: true,
+        install: |t| t.relative_transform_transform = Some(relative_transform_transform),
+    },
+    CallbackInfo {
+        name: "copy_transform",
+        optional: true,
+        install: |t| t.copy_transform = Some(copy_transform),
+    },
+    CallbackInfo {
+        name: "pattern_start_value",
+        optional: true,
+        install: |t| t.pattern_start_value = Some(pattern_start_value),
+    },
+    CallbackInfo {
+        name: "pattern_2d_start_value",
+        optional: true,
+        install: |t| t.pattern_2d_start_value = Some(pattern_2d_start_value),
+    },
+    CallbackInfo {
         name: "dimension_type",
         optional: false,
         install: |t| t.dimension_type = Some(dimension_type),
@@ -1100,6 +1294,16 @@ pub const CALLBACKS: &[CallbackInfo] = &[
         install: |t| t.dd_alignment = Some(dd_alignment),
     },
     CallbackInfo {
+        name: "pattern_multiplier",
+        optional: true,
+        install: |t| t.pattern_multiplier = Some(pattern_multiplier),
+    },
+    CallbackInfo {
+        name: "pattern_2d_multipliers",
+        optional: true,
+        install: |t| t.pattern_2d_multipliers = Some(pattern_2d_multipliers),
+    },
+    CallbackInfo {
         name: "tangent_alignment",
         optional: true,
         install: |t| t.tangent_alignment = Some(tangent_alignment),
@@ -1118,6 +1322,11 @@ pub const CALLBACKS: &[CallbackInfo] = &[
         name: "symmetry_alignment",
         optional: true,
         install: |t| t.symmetry_alignment = Some(symmetry_alignment),
+    },
+    CallbackInfo {
+        name: "circular_pattern_alignment",
+        optional: true,
+        install: |t| t.circular_pattern_alignment = Some(circular_pattern_alignment),
     },
     CallbackInfo {
         name: "dimension_rigid",
@@ -1185,9 +1394,24 @@ pub const CALLBACKS: &[CallbackInfo] = &[
         install: |t| t.circle_just_inverted = Some(circle_just_inverted),
     },
     CallbackInfo {
+        name: "pattern_value_update",
+        optional: true,
+        install: |t| t.pattern_value_update = Some(pattern_value_update),
+    },
+    CallbackInfo {
+        name: "pattern_2d_value_update",
+        optional: true,
+        install: |t| t.pattern_2d_value_update = Some(pattern_2d_value_update),
+    },
+    CallbackInfo {
         name: "size_transform",
         optional: false,
         install: |t| t.size_transform = Some(size_transform),
+    },
+    CallbackInfo {
+        name: "update_copy_transform",
+        optional: true,
+        install: |t| t.update_copy_transform = Some(update_copy_transform),
     },
     CallbackInfo {
         name: "d_satisfied_status",
