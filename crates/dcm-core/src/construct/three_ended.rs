@@ -25,7 +25,7 @@ impl GeometrySolver {
     /// |---|---|
     /// | 14 | [`r_p_midpoint`] |
     /// | 40 | the type of the geometry that moves (+140): 0, 2, and 12 give [`r_p_p_symmetry`], 1 gives [`r_l_l_symmetry`], 3 gives `DCM2_r_e_e_symmetry` (task B.3), 4 to 6 and 18 to 21 give [`r_pa_pa_symmetry`] |
-    /// | 41 | the type of the partner: 0, 2, and 12 give [`r_l_pp_symmetry`], 1 gives `DCM2_r_l_ll_symmetry` (task B.4), 3 gives 0 |
+    /// | 41 | the type of the partner: 0, 2, and 12 give [`r_l_pp_symmetry`], 1 gives [`r_l_ll_symmetry`], 3 gives 0 |
     /// | 42, 64, 65 | the patterns and the relative transforms (task B.4) |
     /// | other | −1 |
     ///
@@ -47,7 +47,7 @@ impl GeometrySolver {
             },
             41 => match b.gm_type_f().0 {
                 0 | 2 | 12 => r_l_pp_symmetry(b),
-                1 => not_ported("DCM2_r_l_ll_symmetry", 0xad_a8c0, "B.4"),
+                1 => r_l_ll_symmetry(b),
                 3 => 0,
                 _ => -1,
             },
@@ -65,14 +65,17 @@ impl GeometrySolver {
 /// The construction of one bond with a third end: `DCM2_geometry_solver::compute_from_one_three_ended(T)` (0x58df90).
 /// O(1).
 ///
-/// The type 41 (`AXIS_SYMMETRY`) with a partner of the type 0, 2, or 12 gives [`t_l_pp_symmetry`].
+/// - The type 40 (`SYMMETRY`) selects on the type of the geometry that moves (+140): a line gives
+///   [`t_l_l_symmetry`].
+/// - The type 41 (`AXIS_SYMMETRY`) selects on the type of the partner: 0, 2, and 12 give [`t_l_pp_symmetry`].
 ///
 /// # Panics
 ///
-/// For the other types and partners of the table of the original (the types 40, 42, 64, 65, 16, and 17, the lines,
-/// the ellipses, and the parametric curves): task B.4.
+/// For the other types and partners of the table of the original (the points, the ellipses, and the curves of the
+/// type 40, the line partners of the type 41, the types 42, 64, 65, 16, and 17): task B.4.
 pub fn compute_from_one_three_ended(b: &BondData, t: &mut Transform2d) -> TStatus {
     match (b.kind.0, b.gm_type_f().0) {
+        (40, _) if b.moving_kind.0 == 1 => t_l_l_symmetry(b, t),
         (41, 0 | 2 | 12) => t_l_pp_symmetry(b, t),
         (kind, partner) => not_ported(
             &format!("compute_from_one_three_ended of the type {kind} with the partner type {partner}"),
@@ -115,6 +118,78 @@ pub fn t_l_pp_symmetry(b: &BondData, t: &mut Transform2d) -> TStatus {
     let projected = crate::system::compute::ln_projected_point(m, &copy, &view);
     t.then_translate(m - projected);
     TStatus::Exact
+}
+
+/// `DCM2_t_l_l_symmetry(bond, T)` (0xadc010): move the line (+0) onto the reflection of the partner (+8) in the third
+/// end (+48), the axis. The result is 2. O(1).
+///
+/// The root is root 1 of the dimension data, or the local root (+56) with no data. Then
+/// [`t_make_ll_symmetric`]. The call `globals_seed` of the original has no side effect.
+///
+/// # Panics
+///
+/// If the bond has no partner or no third end.
+pub fn t_l_l_symmetry(b: &BondData, t: &mut Transform2d) -> TStatus {
+    let axis = b.third.expect("DCM2_t_l_l_symmetry (0xadc010) needs the axis (+48)");
+    t_make_ll_symmetric(b.moving(), b.fixed(), &axis, b.kept_root(), t, &b.globals);
+    TStatus::Exact
+}
+
+/// `t_make_ll_symmetric(a, b, axis, root, T)` (0xadbe40): T gets the move of the line `a` onto the reflection of the
+/// line `b` in the axis. O(1).
+///
+/// 1. R = the identity, and [`t_make_angle_symmetric`] of `(a, b, axis, root, R)`.
+/// 2. A copy of `a` (`DCM2_copy_geometry`) moves by R (`DCM2_gm_transform`).
+/// 3. p = `DCM2_gm_reflect(q, axis)` with q the position of `b` (slot 169, `value(true)`). R gets the translation
+///    `p − DCM2_gm_projected_point(p, copy)` (`then_translate`).
+/// 4. T becomes `R ∘ T` (`DCM2_transform_2d::apply` with A and E of the manager globals of `a`, +96 and +104, and
+///    `false`).
+pub fn t_make_ll_symmetric(
+    a: &super::geometry::BondGeometry,
+    b: &super::geometry::BondGeometry,
+    axis: &super::geometry::BondGeometry,
+    root: i32,
+    t: &mut Transform2d,
+    g: &super::bond::BondGlobals,
+) {
+    let view = g.view;
+    let mut r = Transform2d::IDENTITY;
+    t_make_angle_symmetric(a, b, axis, root, &mut r, g);
+    let mut copy = super::geometry::BondGeometry { copy: true, ..*a };
+    copy.slots
+        .apply(view.state, &r, false, view.angular, view.epsilon, view.renorm);
+    let q = b.value(&view);
+    let p = crate::system::rigid_star::gm_reflect(q, axis, &view);
+    let projected = crate::system::compute::ln_projected_point(p, &copy, &view);
+    r.then_translate(p - projected);
+    r.compose_onto(t, g.angular, g.epsilon, false);
+}
+
+/// `DCM2_t_make_angle_symmetric(a, b, axis, root, T)` (0xada370): T gets the turn of the line `a` onto the reflected
+/// direction of the line `b`. O(1).
+///
+/// With r = `DCM2_gm_reflect_dir(w, axis)` of the direction w of `b` (slot 172 with `(1, 1)`), and −r for the root
+/// 2: T turns around the position of `a` (slot 169) with the sine `r * v` and the cosine `r % v`, with v the direction
+/// of `a` (`then_rotate` with L, A, and E of the manager globals of `a`). The reads occur in this sequence: w, the
+/// axis direction, v, and the position of `a`.
+pub fn t_make_angle_symmetric(
+    a: &super::geometry::BondGeometry,
+    b: &super::geometry::BondGeometry,
+    axis: &super::geometry::BondGeometry,
+    root: i32,
+    t: &mut Transform2d,
+    g: &super::bond::BondGlobals,
+) {
+    let view = g.view;
+    let w = b.direction(&view);
+    let mut r = reflect_dir(w, axis.line_direction(&view, true, true));
+    if root == 2 {
+        r = Vec2::new(-r.x, -r.y);
+    }
+    let v = a.direction(&view);
+    let cosine = r.dot(v);
+    let sine = r.cross(v);
+    t.then_rotate_composed(a.value(&view), sine, cosine, g.linear, g.angular, g.epsilon);
 }
 
 /// `t_make_axis_angle_sym_pp(line, p, q, root, T)` (0xad9e90): T gets the turn of the line onto the direction n of
@@ -252,6 +327,42 @@ pub fn r_l_pp_symmetry(b: &mut BondData) -> i32 {
     0
 }
 
+/// `DCM2_r_l_ll_symmetry(bond)` (0xada8c0): the root of the axis of two symmetric lines. The line that moves is the
+/// axis, and the partner (+8) is one of the two lines. The function does not read the third end (+48). The result is
+/// 0. O(1).
+///
+/// With d1 and d2 the directions (slot 172 with `(1, 1)`) of the axis and of the partner, s = `d1 % d2`, c =
+/// `d1 * d2`, and A the angular resolution (manager globals +96 of the axis):
+///
+/// - `s > A` (`comisd` with `ja`) gives the root 1.
+/// - Else `−A > s` (`ja`) gives the root 2.
+/// - Else the root is 3 if `c ≤ A` (`ucomisd` with `setbe`, thus 3 for a NaN), and 4 if not.
+///
+/// The function writes the root directly into the dword +108 of the dimension data, not through `set_root`.
+///
+/// # Panics
+///
+/// If the bond has no partner or no dimension data.
+pub fn r_l_ll_symmetry(b: &mut BondData) -> i32 {
+    let d1 = b.moving().direction(b.view());
+    let d2 = b.fixed().direction(b.view());
+    let s = d1.dot(d2);
+    let c = d1.cross(d2);
+    let a = b.globals.angular;
+    let root = if s > a {
+        1
+    } else if -a > s {
+        2
+    } else {
+        i32::from(crate::branch::jbe(c, a)) + 3
+    };
+    b.dimension
+        .as_mut()
+        .expect("the symmetry root of the axis writes the dimension data (+16)")
+        .dword_108 = root;
+    0
+}
+
 /// `DCM2_r_pa_pa_symmetry(bond)` (0xada750): the root of two symmetric curves. `set_root(1)`, and the result is 0.
 /// O(1).
 pub fn r_pa_pa_symmetry(b: &mut BondData) -> i32 {
@@ -347,6 +458,29 @@ mod tests {
     }
 
     #[test]
+    fn the_root_of_the_axis_of_two_lines_gives_the_quadrant_of_the_partner_in_the_dword_108() {
+        let root = |partner: (f64, f64)| {
+            let mut b = BondData::new(
+                Some(line((0.0, 0.0), (1.0, 0.0))),
+                Some(line((0.0, 1.0), partner)),
+                Some(data(ConstraintKind::SYMMETRIC, 0.0)),
+                true,
+                0.0,
+                Some(line((0.0, -1.0), (1.0, 0.0))),
+                globals(),
+            );
+            b.kind = ConstraintKind(41);
+            let mut solver = GeometrySolver::new(vec![b]);
+            assert_eq!(solver.root_from_one_three_ended(), 0);
+            solver.bonds[0].dimension.expect("the data").dword_108
+        };
+        assert_eq!(root((0.6, 0.8)), 1, "the scalar product 0.6");
+        assert_eq!(root((-0.6, 0.8)), 2, "the scalar product −0.6");
+        assert_eq!(root((0.0, 1.0)), 3, "a perpendicular partner with the cross product 1");
+        assert_eq!(root((0.0, -1.0)), 4, "the cross product −1 is not more than A");
+    }
+
+    #[test]
     fn two_symmetric_curves_get_the_root_one() {
         let mut b = bond(point(0.0, 1.0), point(0.0, -1.0));
         b.moving_kind = crate::model::kinds::GeometryKind(5);
@@ -392,6 +526,37 @@ mod tests {
             &far,
         );
         assert_eq!(r, Transform2d::IDENTITY, "two points nearer than Lg give no turn");
+    }
+
+    #[test]
+    fn a_line_moves_onto_the_reflection_of_its_partner_in_the_axis() {
+        // The partner y = x + 1 reflects in the x axis to y = −x − 1, which goes through (−1, 0) with the direction
+        // (1, −1)/√2.
+        let s = d3u::maths::sqrt(0.5);
+        let b = bond(line((3.0, 2.0), (1.0, 0.0)), line((0.0, 1.0), (s, s)));
+        let mut t = Transform2d::IDENTITY;
+        assert_eq!(compute_from_one_three_ended(&b, &mut t), TStatus::Exact);
+        let base = t.apply_with_tolerance(Vec2::new(3.0, 2.0), 1.0e-12);
+        let dir = t.apply_with_tolerance(Vec2::new(4.0, 2.0), 1.0e-12) - base;
+        assert!(
+            dir.cross(Vec2::new(1.0, -1.0)).abs() < 1.0e-12,
+            "the reflected direction"
+        );
+        assert!(
+            dir.dot(Vec2::new(1.0, -1.0)) > 0.0,
+            "the root 1 keeps the reflected sense"
+        );
+        assert!(
+            (base - Vec2::new(-1.0, 0.0)).cross(dir).abs() < 1.0e-12,
+            "the line goes through (−1, 0)"
+        );
+        let mut inverted = b;
+        inverted.set_root(2);
+        let mut t2 = Transform2d::IDENTITY;
+        assert_eq!(t_l_l_symmetry(&inverted, &mut t2), TStatus::Exact);
+        let dir2 = t2.apply_with_tolerance(Vec2::new(4.0, 2.0), 1.0e-12)
+            - t2.apply_with_tolerance(Vec2::new(3.0, 2.0), 1.0e-12);
+        assert!(dir2.dot(Vec2::new(1.0, -1.0)) < 0.0, "the root 2 inverts the sense");
     }
 
     #[test]

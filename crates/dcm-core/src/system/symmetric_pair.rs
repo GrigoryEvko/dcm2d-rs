@@ -967,14 +967,14 @@ impl<F: Application> System<F> {
     /// the axis. O(1).
     ///
     /// For a point (the types 0 and 12 of `a`): with p = slot 169 (`value(true, root)`) of `b` and q = slot 169 of
-    /// `a`, T gets the translation `DCM2_gm_reflect(p, axis) − q` (`then_translate`).
+    /// `a`, T gets the translation `DCM2_gm_reflect(p, axis) − q` (`then_translate`). A line gives
+    /// [`crate::construct::three_ended::t_make_ll_symmetric`] with the root.
     ///
     /// # Panics
     ///
-    /// For a line (`t_make_ll_symmetric`), a circle (`DCM2_t_make_radii_equal`), and an ellipse
-    /// (`t_make_ee_symmetric`): task B.4. The type 12 reads the position of a circle, which is the same read.
+    /// For a circle (`DCM2_t_make_radii_equal`) and an ellipse (`t_make_ee_symmetric`): task B.4. The type 12 reads
+    /// the position of a circle, which is the same read.
     pub fn t_make_symmetric(&self, a: Id<GNode>, b: Id<GNode>, axis: Id<GNode>, root: i32, t: &mut Transform2d) {
-        let _ = root;
         match self.geometry(a).kind.0 {
             0 | 12 => {
                 let view = self.bond_globals().view;
@@ -983,7 +983,14 @@ impl<F: Application> System<F> {
                 let q = self.bond_geometry(a).value(&view);
                 t.then_translate(reflected - q);
             }
-            1 => not_ported("t_make_ll_symmetric", 0xad_ccd0, "B.4"),
+            1 => crate::construct::three_ended::t_make_ll_symmetric(
+                &self.bond_geometry(a),
+                &self.bond_geometry(b),
+                &self.bond_geometry(axis),
+                root,
+                t,
+                &self.bond_globals(),
+            ),
             2 => not_ported("DCM2_t_make_radii_equal of DCM2_t_make_symmetric", 0xad_ccd0, "B.4"),
             3 => not_ported("t_make_ee_symmetric", 0xad_ccd0, "B.4"),
             _ => {}
