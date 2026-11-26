@@ -510,32 +510,43 @@ impl<F: Application> System<F> {
         1
     }
 
-    /// `DCM2_g_node::set_drag_partner_transform(type, T)` (0x430220) for a point or for a line with a line partner:
-    /// the partner becomes identical to the node in the present view. The result is `true` if the node has a
-    /// partner. O(1).
+    /// `DCM2_g_node::set_drag_partner_transform(type, T)` (0x430220): the partner moves to the node in the present
+    /// view, which has the target transform in the slot of the state. The result is `true` if the node has a partner.
+    /// O(1).
     ///
-    /// - A point (the case 0): `DCM2_gm_make_identical(partner, point)` (0x5c6c10, [`Self::gm_make_identical`]).
-    /// - A line with a line partner (the case 1): `DCM2_gm_make_identical(partner, line, 1, false)` (0x5c75b0).
+    /// The switch reads the geometry type of the node (`this` +208, +24):
+    ///
+    /// - A point (the case 0): `DCM2_gm_make_identical(partner, point)` (0x5c6c10, [`Self::gm_make_identical`]). The
+    ///   partner translates by the position of the point minus its own position. The case does not read the type of
+    ///   the partner or the drag type.
+    /// - A line with a line partner (the case 1): `DCM2_gm_make_identical(partner, line, 1, false)` (0x5c75b0,
+    ///   [`Self::gm_make_identical_aligned`]). The drag type has no effect.
     ///
     /// `my_partial_resolve_node` of the partner is the g node +464, which is null in the port (the partial resolve
     /// is not permitted). The port has no translation-only line and no rotating line (refer to [`DragData`]), thus
-    /// the two steps of `DCM2_gm_make_parallel` after the switch do not run. The drag type has no effect for these
-    /// cases.
+    /// the two steps of `DCM2_gm_make_parallel` after the switch do not run.
+    ///
+    /// Measured in `c8_arc` (the drag of a point on a circle): the first drag calls the function two times, first
+    /// with the jiggle transform and then with the target. The node and the partner are points each time.
     ///
     /// # Panics
     ///
-    /// For the other cases of the switch, which are not in the slice.
+    /// For the other cases of the switch, which no scenario of the slice reaches (task K.5): a line with a point
+    /// partner (the translation of the partner, with the normal component for the drag type 1), a circle
+    /// (`DCM2_gm_make_concentric`, 0x5c6d10), the types 4 to 6 (`DCM2_geometry::set_transform_for_drag`, 0x5b66c0),
+    /// and the other types, which do nothing in the original.
     pub fn set_drag_partner_transform(&mut self, g: Id<GNode>, kind: i32) -> bool {
-        let _ = kind;
         let Some(partner) = self.drag_partner(g) else {
             return false;
         };
-        match (self.geometry(g).kind, self.geometry(partner).kind) {
-            (GeometryKind::POINT, _) => self.gm_make_identical(partner, g),
-            (GeometryKind::LINE, GeometryKind::LINE) => self.gm_make_identical_aligned(partner, g, 1),
-            (a, b) => panic!(
-                "set_drag_partner_transform (0x430220) of the types {} and {} is not in the slice",
-                a.0, b.0
+        let (own, other) = (self.geometry(g).kind, self.geometry(partner).kind);
+        match (own.0, other.0) {
+            (0, _) => self.gm_make_identical(partner, g),
+            (1, 1) => self.gm_make_identical_aligned(partner, g, 1),
+            _ => panic!(
+                "set_drag_partner_transform (0x430220) of the types {} and {} with the drag type {kind} comes with \
+                 task K.5",
+                own.0, other.0
             ),
         }
         true
@@ -805,6 +816,35 @@ mod tests {
         s.geometry_mut(point).cached = Some(crate::model::geometry::GeometryValue::Point { position: target });
         assert!(s.set_drag_partner_transform(point, 0));
         assert_eq!(s.bond_geometry(partner).value(&view), target);
+    }
+
+    /// The case 0 of 0x430220, as in `c8_arc`: the point keeps its slot, and its point partner goes to the target.
+    #[test]
+    fn the_target_transform_of_a_point_moves_its_point_partner_onto_the_target() {
+        let (mut s, [_, _, point]) = drag_line();
+        s.init_drag(point, 1);
+        let partner = s.make_drag_partner(point, GeometryKind::POINT, false);
+        // The incremental compute of a drag that does not undo is in the state 1. The state 0 reads no slot.
+        s.globals.apply_state = crate::model::view::ApplyState(1);
+        let mut t = crate::model::transform::Transform2d::IDENTITY;
+        t.then_translate(d3u::geom::Vec2::new(-0.3, 0.2));
+        let k = s.globals.apply_state.slot();
+        let saved = s.geometry(point).slots.slots[k];
+        s.set_drag_transform(point, 1, &t, None, true);
+        assert_eq!(s.geometry(point).slots.slots[k], saved);
+        let view = s.bond_globals().view;
+        let moved = s.bond_geometry(partner).value(&view);
+        // The translation of the partner is (p + t) − p. For these values, the position of the partner is p + t.
+        let target = d3u::geom::Vec2::new(1.5, 2.5) + d3u::geom::Vec2::new(-0.3, 0.2);
+        assert_eq!((moved.x, moved.y), (target.x, target.y));
+    }
+
+    #[test]
+    #[should_panic(expected = "set_drag_partner_transform (0x430220) of the types 1 and 0 with the drag type 1")]
+    fn the_point_partner_of_a_line_stops() {
+        let (mut s, [point, line, _]) = drag_line();
+        s.set_partner(line, Some(point));
+        s.set_drag_partner_transform(line, 1);
     }
 
     #[test]
