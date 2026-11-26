@@ -265,6 +265,7 @@ impl<F: Application> System<F> {
                 b.add(Vec2::new(c.x + r, c.y + r));
                 b.add(Vec2::new(c.x - r, c.y - r));
             }
+            Some(GeometryValue::Spline) => panic!("DCM2_gm_box (0x5bf330) of a spline comes with task B.3"),
             Some(GeometryValue::Pattern { .. } | GeometryValue::Ellipse { .. } | GeometryValue::Pattern2d { .. })
             | None => panic!(
                 "the box of the geometry type {} comes with tasks B.3, B.4, and B.5",

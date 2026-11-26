@@ -235,7 +235,8 @@ impl<F: Application> System<F> {
                 unreachable!("a cached pattern value (task B.4)")
             }
             Some(GeometryValue::Ellipse { .. }) => self.read_ellipse(ag),
-            None => return,
+            // `DCM2_spline::update_cached_value` (0x5dbde0) calls no callback (refer to `super::spline`).
+            Some(GeometryValue::Spline) | None => return,
         };
         let geometry = self.geometry_mut(node);
         geometry.cached = Some(value);

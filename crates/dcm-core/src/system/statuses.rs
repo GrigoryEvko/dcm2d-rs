@@ -171,6 +171,7 @@ impl<F: Application> System<F> {
                 let c = self.transformed_position(g, centre);
                 Reads::Circle(c, self.transformed_radius(g, radius))
             }
+            Some(GeometryValue::Spline) => panic!("the under-defined bits of a spline come with task B.3"),
             Some(GeometryValue::Pattern { .. } | GeometryValue::Ellipse { .. } | GeometryValue::Pattern2d { .. })
             | None => panic!(
                 "the under-defined bits of the geometry type {} come with tasks B.3, B.4, and B.5",

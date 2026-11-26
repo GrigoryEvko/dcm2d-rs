@@ -93,6 +93,9 @@ pub struct Geometry {
     /// The data of a `DCM2_patt2d` (type 25), +392 thru +431. `None` for each other geometry. Refer to
     /// [`super::patterns::pattern_2d`].
     pub pattern_2d: Option<super::patterns::Pattern2dGeometry>,
+    /// The data of a `DCM2_spline` (type 5) and of its `DCM2_spline_g_node_data`. `None` for each other geometry. Refer
+    /// to [`super::spline`].
+    pub spline: Option<Box<super::spline::SplineGeometry>>,
 }
 
 impl Geometry {
@@ -117,6 +120,8 @@ impl Geometry {
             }),
             // `make_geometry_data` makes a `DCM2_ellipse` (0x43e210) for each value of option 10000.
             GeometryKind::ELLIPSE => Some(super::ellipse::START_VALUE),
+            // A `DCM2_spline` (0x5dd720). Its data is in `Geometry::spline`.
+            GeometryKind::SPLINE => Some(GeometryValue::Spline),
             _ => None,
         };
         Self {
@@ -134,6 +139,7 @@ impl Geometry {
             answers: None,
             pattern: None,
             pattern_2d: None,
+            spline: None,
         }
     }
 
@@ -167,6 +173,7 @@ impl Geometry {
             answers: None,
             pattern: None,
             pattern_2d: None,
+            spline: None,
         }
     }
 
@@ -199,6 +206,7 @@ impl Geometry {
             answers: None,
             pattern: None,
             pattern_2d: None,
+            spline: None,
         }
     }
 

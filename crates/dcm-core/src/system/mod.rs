@@ -65,6 +65,7 @@ pub mod resolve;
 pub mod rigid_star;
 pub mod satisfied;
 pub mod sets;
+pub mod spline;
 pub mod split;
 pub mod split_line_set;
 pub mod split_off;
