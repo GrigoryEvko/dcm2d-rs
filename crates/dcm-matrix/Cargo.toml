@@ -8,6 +8,10 @@ publish.workspace = true
 
 [dependencies]
 dcm-types.workspace = true
+d3u.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true
 
 [lints]
 workspace = true

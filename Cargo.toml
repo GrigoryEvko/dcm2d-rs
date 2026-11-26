@@ -17,6 +17,8 @@ dcm-frustum = { path = "crates/dcm-frustum" }
 dcm-core = { path = "crates/dcm-core" }
 dcm-io = { path = "crates/dcm-io" }
 dcm = { path = "crates/dcm" }
+# The test crates share one feature set: the default features of 1.12 need a newer `borsh`.
+proptest = { version = "1.12.0", default-features = false, features = ["std"] }
 
 [workspace.lints.rust]
 missing_docs = "warn"
