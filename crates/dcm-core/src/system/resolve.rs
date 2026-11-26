@@ -387,6 +387,10 @@ impl<F: Application> System<F> {
                     if self.to_circle_centre(h) {
                         u.c += rows;
                     }
+                    // Slot 324 (`star_d_node`) is not null for a star d node (decompiled line 332).
+                    if self.star_of_d(d).is_some() {
+                        u.st += 1;
+                    }
                 }
                 (1, 75) => u.c75 += 1,
                 (1, 73) => u.ac += 1,
@@ -533,6 +537,9 @@ impl<F: Application> System<F> {
     ) -> (i32, Vec<Id<Bond>>, Id<GNode>) {
         if self.g_nodes[g].chain.is_some() {
             return (self.chain_resolvable(g), Vec::new(), g);
+        }
+        if self.g_nodes[g].star.is_some() {
+            return (self.star_resolvable(g), Vec::new(), g);
         }
         assert!(
             self.g_nodes[g].variable.is_none(),
@@ -696,6 +703,10 @@ impl<F: Application> System<F> {
     /// lines 57 to 131), and the slice has none.
     pub fn mark_resolved(&mut self, p: Id<Partition>, g: Id<GNode>, want: bool, prune: bool) -> i32 {
         let _ = prune;
+        if self.g_nodes[g].star.is_some() {
+            // `DCM2_star_node::mark_resolved` (0x9ccdb0): 4 if slot 165 gives a result that is not 0.
+            return self.star_resolvable(g);
+        }
         if self.g_nodes[g].chain.is_some() {
             return self.chain_mark_resolved(g);
         }
@@ -738,10 +749,10 @@ impl<F: Application> System<F> {
         }
     }
 
-    /// `DCM2_g_node::support_resolvable(this, p)` (0x914070): for a plain partner, R(p) ≠ 0. A star of type 48 and
-    /// a set change p (not in the slice).
-    fn support_resolvable(&mut self, partner: Id<GNode>) -> bool {
-        self.resolvable_code(partner) != 0
+    /// `DCM2_g_node::support_resolvable(this, p)` (0x914070): for a plain partner, R(p) ≠ 0. A midpoint star
+    /// changes p: refer to [`Self::star_support_resolvable`].
+    fn support_resolvable(&mut self, g: Id<GNode>, partner: Id<GNode>) -> bool {
+        self.star_support_resolvable(g, partner)
     }
 
     /// `DCM2_g_node::resolve_level(stack, want)` (0x9141f0, notes sections 112.2 and 114) for the slice. O(n).
@@ -807,7 +818,7 @@ impl<F: Application> System<F> {
         }
         let mode = self.partitions[p].mode;
         let gate = flags1 & D_IDENTITY == 0 || mode != 0 || self.g_nodes[g].flags & 0x20 != 0;
-        if gate && self.support_resolvable(e1.other) {
+        if gate && self.support_resolvable(g, e1.other) {
             return 3;
         }
         if t1 == 64 {
@@ -933,16 +944,36 @@ impl<F: Application> System<F> {
             not_in_slice("get_resolve_level_supports", 0x91_64ab, "K.5");
         }
         // `divide_support` (0x913b10) gives (p, null) for a partner with no star (slot 130 is null).
-        let (a1, a2) = (e1.other, e2.other);
+        let (s1, t1) = self.divide_support(g, e1.other);
+        let (s2, t2) = self.divide_support(g, e2.other);
         // The test of a CONCENTRIC and COINCIDENT pair (0x916c46) returns only for a dragged partner: no drag here.
-        if self.resolvable_code(a1) != 0 || (a2 != a1 && self.resolvable_code(a2) != 0) {
+        let r = |s: &mut Self, n: Option<Id<GNode>>| n.is_some_and(|n| s.resolvable_code(n) != 0);
+        if r(self, Some(s1)) || (s2 != s1 && r(self, Some(s2))) || r(self, t1) || r(self, t2) {
             // X keeps the value of want, which is true here.
             return self.level_l443(g, e1, e2, true);
         }
         if !((et.0 == 0 && et.1 == 48) || (et.1 == 0 && et.0 == 48)) {
             return 1;
         }
-        not_in_slice("the type-48 test of resolve_level", 0x91_64ab, "B.4")
+        self.level_type_48([Some(s1), Some(s2), t1, t2])
+    }
+
+    /// The test of a support of the type 48 in DIV of `resolve_level` (decompiled lines 1346 to 1392). O(1).
+    ///
+    /// The four supports are s1, s2, t1, and t2 of `divide_support`. If each support is unmovable (g node slot 94,
+    /// `unmovable(null)`), the result is 1. Else, for a support that is not unmovable, the count of the other
+    /// unmovable supports that it is constrained to must be more than 1. If it is not, the result is 2. If each
+    /// count is more than 1, the result is 1.
+    ///
+    /// # Panics
+    ///
+    /// If a support is not unmovable: `DCM2_g_node::constrained_to` (0x5f3fd0) is not ported for this path (task
+    /// B.4).
+    fn level_type_48(&self, supports: [Option<Id<GNode>>; 4]) -> i32 {
+        if supports.iter().flatten().all(|&n| self.unmovable(n)) {
+            return 1;
+        }
+        not_in_slice("constrained_to in the type-48 test of resolve_level", 0x91_64ab, "B.4")
     }
 
     /// L443 of `resolve_level` (0x91671b, notes section 114.3).
@@ -1184,6 +1215,10 @@ impl<F: Application> System<F> {
             if let Some(pair) = self.bonds[h].pair {
                 self.passify_bond(pair);
             }
+            // Slot 61 of a star d node (0x9cad50) frees the star.
+            if let Some(star) = self.star_of_d(d) {
+                self.star_free_subgraph(star);
+            }
         }
     }
 
@@ -1209,6 +1244,10 @@ impl<F: Application> System<F> {
             }
             if self.d_nodes[d].kind.0 == 46 {
                 not_in_slice("move_supports of the type 46", 0x90_e690, "B.3");
+            }
+            // Slot 63 of a star d node (0x9cada0) resolves the star and moves its ends.
+            if let Some(star) = self.star_of_d(d) {
+                self.star_move_dependent(p, star, unknown);
             }
             let partner = self.other_node(cur);
             if self.move_now_resolvable_to_unknown_list(p, partner, unknown).is_some() {
@@ -1513,15 +1552,17 @@ impl<F: Application> System<F> {
         }
         let mut bonds = [h1, h2].map(|h| self.load_into_bond_of_node(h, true).0);
         for (b, h) in bonds.iter_mut().zip([h1, h2]) {
-            let kind = self.d_nodes[self.bonds[h].d_node].kind.0;
-            if matches!(kind, 40..=42 | 47 | 48 | 64 | 65) {
+            let d = self.bonds[h].d_node;
+            let kind = self.d_nodes[d].kind.0;
+            if matches!(kind, 40..=42 | 64 | 65) {
                 not_in_slice(
                     "the star d nodes of calculate_s_index (star_node, slot 279)",
                     0x90_fa80,
                     "B.4",
                 );
             }
-            if kind != 73 {
+            // Slot 279 (`star_node`) of a midpoint star d node is not null: its loader keeps its geometries.
+            if kind != 73 && self.star_of_d(d).is_none() {
                 b.load_geom(self.bond_geometry(self.bonds[h].g_node), false);
                 b.load_geom_f(self.bond_geometry(self.other_node(h)));
             }
