@@ -1,5 +1,6 @@
 //! The walks over the connected nodes of the failure statuses: `DCM2_g_node_util::large_all_connected` (0x60cde0)
-//! with the data `DCM2_not_changed_data`, `DCM2_reset_transforms_data`, and `DCM2_not_consistent_data`.
+//! with the data `DCM2_not_changed_data`, `DCM2_reset_transforms_data`, and `DCM2_not_consistent_data`, and the walks
+//! of `jiggle_unresolved_list` (0x648b70) with `DCM2_seek_fixed_data` and `DCM2_transform_unresolved_data`.
 //!
 //! # The walk
 //!
@@ -37,6 +38,7 @@ use dcm_frustum::app::Application;
 use super::FlaggedNodes;
 use crate::model::arena::Id;
 use crate::model::list::nodes_of;
+use crate::model::transform::Transform2d;
 use crate::system::System;
 use crate::system::nodes::{Bond, DNode, FixedState, GNode};
 
@@ -86,6 +88,8 @@ enum Hits<'a> {
         /// The last unmovable node (+40)
         last: Option<Id<GNode>>,
     },
+    /// `DCM2_transform_unresolved_data` (constructor 0x26f460, vtable 0xd8bf40), with the transform at +32
+    TransformUnresolved(Transform2d),
 }
 
 /// The state of a `DCM2_seek_fixed_data` (constructor 0x26e550) through its walks: the flag of the data (+8), the
@@ -370,6 +374,38 @@ impl<F: Application> System<F> {
             .collect()
     }
 
+    /// `DCM2_g_node_util::large_all_connected(g, data, stack, false, null)` (0x60cde0) with a
+    /// `DCM2_transform_unresolved_data(T, flag)` (0x26f460), as `jiggle_unresolved_list` (0x648b70) calls it. The
+    /// result is the visit list of the g nodes. O((n + b) log n) in the nodes and the bonds that the walk goes to.
+    ///
+    /// `marked` is the flag of the data: the jiggle flag of `jiggle_unresolved_list`, which stays on the nodes after
+    /// the walk.
+    ///
+    /// - `g_hit` (0x26b630): a node that slot 94 (`unmovable(null)`) does not give, with the internal status 3 or
+    ///   less or 10, and with no set (`my_set`), gets slot 236 (`transform_geometry(T, false)`). The result is always
+    ///   `true`, thus the walk also goes through a fixed node.
+    /// - `d_hit` (0x269c90): `true` if the bond of the present node is active (+52 is 0).
+    /// - `r_hit` is the base function `DCM2_all_connected_data::r_hit` (0x269af0), which only reads.
+    ///
+    /// # Panics
+    ///
+    /// For a node that is not a geometry, or a d node in a set (task B.5).
+    pub fn transform_unresolved(&mut self, g: Id<GNode>, t: Transform2d, marked: &mut FlaggedNodes) -> Vec<Id<GNode>> {
+        let mut walk = Walk {
+            hits: Hits::TransformUnresolved(t),
+            marked: std::mem::take(marked),
+        };
+        let visits = self.large_all_connected(WalkNode::G(g), &mut walk);
+        *marked = walk.marked;
+        visits
+            .into_iter()
+            .filter_map(|v| match v {
+                WalkNode::G(g) => Some(g),
+                WalkNode::D(_) => None,
+            })
+            .collect()
+    }
+
     /// One step of `not_consistent_propagation` for the d node of a rigid support: slot 30 (`set_worse_status`) with
     /// the status `s`, a walk from the d node, and the removal of the flag of the data from each visit. O((n + b) log
     /// n).
@@ -555,6 +591,14 @@ impl<F: Application> System<F> {
                 }
                 return true;
             }
+            Hits::TransformUnresolved(t) => {
+                let status = self.s_status(g);
+                if !self.unmovable(g) && (status <= 3 || status == NOT_CHANGED) && self.my_set(g).is_none() {
+                    let t = *t;
+                    self.transform_geometry(g, &t);
+                }
+                return true;
+            }
         }
         !matches!(self.g_nodes[g].fixed, FixedState::FIXED | FixedState::FROZEN)
     }
@@ -589,6 +633,7 @@ impl<F: Application> System<F> {
                 true
             }
             Hits::SeekFixed { .. } => self.d_nodes[d].flags & 2 == 0 && !self.bonds[h].passive,
+            Hits::TransformUnresolved(_) => !self.bonds[h].passive,
         }
     }
 
