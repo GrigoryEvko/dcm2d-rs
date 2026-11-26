@@ -21,7 +21,7 @@ use core::f64::consts::{FRAC_PI_8, TAU};
 use d3u::geom::Vec2;
 
 use crate::branch;
-use crate::measure::residual::centre;
+use crate::measure::residual::{centre, position};
 use crate::measure::roots::CircleRoot;
 use crate::model::geometry::GeometryValue;
 use crate::model::kinds::ConstraintKind;
@@ -392,8 +392,9 @@ fn line_line(
 
 /// Return the derivatives of the minimum row: `DCM2_derivatives::dm_minimum_derivatives` (0x3ed200).
 ///
-/// With `d = c1 − c2`, g1 gets `(d.x + d.x, d.y + d.y)` and g2 gets `(d.x · −2, −2 · d.y)`. `linear` and
-/// `angular` are L and A of the manager globals of g1, for [`zero_derivatives`].
+/// With `d = c1 − c2` and the positions of slot 169 (the base point for a line), g1 gets `(d.x + d.x, d.y +
+/// d.y)` and g2 gets `(d.x · −2, −2 · d.y)`. `linear` and `angular` are L and A of the manager globals of g1, for
+/// [`zero_derivatives`].
 #[must_use]
 pub fn dm_minimum_derivatives(
     g1: &NumericGeometry,
@@ -403,7 +404,7 @@ pub fn dm_minimum_derivatives(
 ) -> [GeometryDerivatives; 2] {
     let mut d1 = zero_derivatives(g1, linear, angular);
     let mut d2 = zero_derivatives(g2, linear, angular);
-    let d = centre(&g1.value).unwrap_or_default() - centre(&g2.value).unwrap_or_default();
+    let d = position(&g1.value) - position(&g2.value);
     d1.values[0] = d.x + d.x;
     d2.values[0] = d.x * -2.0;
     d1.values[1] = d.y + d.y;

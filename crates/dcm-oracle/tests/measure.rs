@@ -515,10 +515,9 @@ fn minimum_residual_agrees_with_nan_and_infinite_values() {
     minimum_residual_agrees(&CENTRE_KINDS, true);
 }
 
-/// The minimum residual with a line: the port uses (0, 0) for the line, and the original its base point (slot 169 of
-/// a line is `line_base_point`, 0x5b7960).
+/// The minimum residual with a line: the two use the base point of the line (slot 169 of a line is
+/// `line_base_point`, 0x5b7960).
 #[test]
-#[ignore = "difference: the port documents (0, 0) for a line, and the original uses the base point of the line"]
 fn minimum_residual_with_a_line_agrees() {
     minimum_residual_agrees(&ALL_KINDS, false);
 }
@@ -888,10 +887,9 @@ fn minimum_derivatives_agree_with_nan_and_infinite_values() {
     minimum_derivatives_agree(&CENTRE_KINDS, true);
 }
 
-/// The minimum derivatives with a line: the port uses (0, 0) for the line, and the original its base point (slot 169
-/// of a line is `line_base_point`, 0x5b7960).
+/// The minimum derivatives with a line: the two use the base point of the line (slot 169 of a line is
+/// `line_base_point`, 0x5b7960).
 #[test]
-#[ignore = "difference: the port documents (0, 0) for a line, and the original uses the base point of the line"]
 fn minimum_derivatives_with_a_line_agree() {
     minimum_derivatives_agree(&ALL_KINDS, false);
 }
