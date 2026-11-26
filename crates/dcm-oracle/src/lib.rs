@@ -34,6 +34,7 @@ pub mod model;
 pub mod runner;
 pub mod scenario;
 pub mod spec;
+pub mod transform;
 
 pub use api::DcmApi;
 pub use compare::{Difference, first_difference};

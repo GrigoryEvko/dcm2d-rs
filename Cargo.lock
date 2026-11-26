@@ -114,6 +114,7 @@ name = "dcm-oracle"
 version = "0.1.0"
 dependencies = [
  "d3u",
+ "dcm-core",
  "dcm-types",
  "object",
  "proptest",
