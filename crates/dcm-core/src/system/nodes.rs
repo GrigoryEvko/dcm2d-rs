@@ -135,6 +135,11 @@ pub struct GNode {
     pub app_d_nodes: Vec<Id<DNode>>,
     /// The record of the resolving bias (+520, its +8): {kind, weight}, or `None`
     pub bias: Option<(i32, f64)>,
+    /// The integer of the node (+48). `partition()` writes the partition number of the group here, and
+    /// `move_partitioned` writes 0 again. `add_identicals` uses it as a counter and writes 0 at its end.
+    pub number: i32,
+    /// The walk flag of `partition()` (a bit of +32 that a `DCM2_flag` reserves): the flood fill has found the node
+    pub walk: bool,
 }
 
 impl GNode {
@@ -160,6 +165,8 @@ impl GNode {
             previous_underdefined: [-1, -1],
             app_d_nodes: Vec::new(),
             bias: None,
+            number: 0,
+            walk: false,
         }
     }
 }
@@ -204,6 +211,10 @@ pub struct DNode {
     pub status: i32,
     /// The two previous public statuses (+220, +224)
     pub previous_status: [i32; 2],
+    /// The integer of the node (+48): the partition number that `partition()` writes, as for [`GNode::number`]
+    pub number: i32,
+    /// The walk flag of `partition()` (a bit of +32), as for [`GNode::walk`]
+    pub walk: bool,
 }
 
 impl Linked for DNode {

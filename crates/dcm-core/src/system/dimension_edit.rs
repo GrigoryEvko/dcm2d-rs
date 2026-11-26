@@ -70,19 +70,20 @@ impl<F: Application> System<F> {
     /// Add a dimension or a constraint between two geometries: `DCM2_idim_sys_manager::add_d(ad, g1, g2, false)`
     /// (0x68e830) and the partition `add_d` (0x6506a0).
     ///
-    /// The callbacks: `dimension_type`, then `dimension_point` for each curve end of a type that can have a
-    /// help point, then the full refresh of `update_d_cache`. A null `ad` or a pair that
-    /// `DCM2_dm_allowed` refuses gives `None`.
+    /// First, `merge` (0x6a6ed0) puts the partitions of the two nodes together (notes section 111.3). The merge
+    /// occurs also for a null `ad` and for a refused pair. Then the callbacks: `dimension_type`, then
+    /// `dimension_point` for each curve end of a type that can have a help point, then the full refresh of
+    /// `update_d_cache`. A null `ad` or a pair that `DCM2_dm_allowed` refuses gives `None`.
     ///
     /// # Panics
     ///
     /// For each path that the slice does not reach, with the task that ports it: one geometry (`g1 == g2`), the
-    /// replay commands, the types 18 to 22 and 36, two partitions, and the directed distances with a line.
+    /// replay commands, the types 18 to 22 and 36, and the directed distances with a line.
     pub fn add_d(&mut self, ad: AppPtr, g1: Id<GNode>, g2: Id<GNode>) -> Option<Id<DNode>> {
         assert!(g1 != g2, "add_d with one geometry (0x631200) comes with task B.3");
         let (p1, p2) = (self.partition_of(g1), self.partition_of(g2));
-        assert!(p1 == p2, "the merge of two partitions in add_d comes with task K.3");
-        let d = self.add_d_to_partition(p1, ad, g1, g2);
+        let target = self.merge(p1, p2);
+        let d = self.add_d_to_partition(target, ad, g1, g2);
         // The manager deletes the two checkers after each add, also after a null result.
         self.re_evaluate_checker = None;
         d
@@ -124,7 +125,7 @@ impl<F: Application> System<F> {
             5 => {}
             _ => self.reset_partition(p, true),
         }
-        let d = self.new_d_node(ad, g1, g2, kind);
+        let d = self.new_d_node(p, ad, g1, g2, kind);
         self.just_constructed(d);
         self.activate(d);
         self.update_d_cache(d, true);
@@ -144,9 +145,17 @@ impl<F: Application> System<F> {
 
     /// The d node constructor (0x405980) with its two bonds (0x61dae0) and `make_dimension_data` (0x405700).
     ///
-    /// The d node goes to the head of the dimension list, and each bond to the head of the bond list of its g
-    /// node. The help points of the ends come from `DCM2_encode_help_points` (0x383710), with its callbacks.
-    fn new_d_node(&mut self, ad: AppPtr, g1: Id<GNode>, g2: Id<GNode>, kind: ConstraintKind) -> Id<DNode> {
+    /// The d node goes to the head of the dimension list of the partition `p`, and each bond to the head of the
+    /// bond list of its g node. The help points of the ends come from `DCM2_encode_help_points` (0x383710), with
+    /// its callbacks.
+    fn new_d_node(
+        &mut self,
+        p: Id<Partition>,
+        ad: AppPtr,
+        g1: Id<GNode>,
+        g2: Id<GNode>,
+        kind: ConstraintKind,
+    ) -> Id<DNode> {
         let code = self.encode_help_points(ad, kind, g1, g2);
         let kinds = (self.g_nodes[g1].geometry.kind, self.g_nodes[g2].geometry.kind);
         let mut data = DimensionData::new(kind, true, 0.0, 0, None, Some(kinds));
@@ -174,9 +183,11 @@ impl<F: Application> System<F> {
             rigid: false,
             status: 0,
             previous_status: [0, 0],
+            number: 0,
+            walk: false,
         });
         debug_assert_eq!(inserted, d, "the arena gave the announced id");
-        let list = self.partitions[self.main].dimensions;
+        let list = self.partitions[p].dimensions;
         move_to_list(&mut self.d_nodes, &mut self.d_lists, d, Some(list), None);
         d
     }
