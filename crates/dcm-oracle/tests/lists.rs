@@ -306,6 +306,11 @@ fn probe(oracle: &Oracle, functions: &PartitionSteps, file: &str, solve: usize, 
 /// Case 1 makes the d node passive at once (`prune_with_t_nodes`). Case 2 sets bit 2 of +296, and then
 /// `post_process_bf_bonds` (0x643b50) of `prune_overconstrained` makes it passive. The two give this bond order. The
 /// port has neither step (open item of task L.3).
+///
+/// The two numeric scenarios of task N.3 have the same model. `n3_angle_lines_numerical` has the difference of
+/// `o4_angle_lines`. `n3_angle_lines_numerical_free` has no constraint 13. In the two scenarios the unknown lists agree
+/// after `prepare_for_resolve` ([2, 3, 4, 1]), thus the first seed of `seek_numerical` is the same in the two
+/// libraries.
 const CASES: &[Case] = &[
     ("r5b_line_angle", 4, &EVALUATE, [None, None]),
     ("r5b_point_on_line", 5, &EVALUATE, [None, None]),
@@ -317,6 +322,13 @@ const CASES: &[Case] = &[
     ("k3b_point_at_fixed_centre", 4, &RE_EVALUATE, [None, None]),
     ("k3b_tangent_circles", 4, &PRE_RESOLVE, [None, None]),
     ("o4_angle_lines", 4, &PRE_RESOLVE, [None, Some("PrepareForResolve")]),
+    (
+        "n3_angle_lines_numerical",
+        4,
+        &PRE_RESOLVE,
+        [None, Some("PrepareForResolve")],
+    ),
+    ("n3_angle_lines_numerical_free", 4, &PRE_RESOLVE, [None, None]),
 ];
 
 /// One probe of [`CASES`]: the file, the number of steps, the probe steps, and the first points for the lists and
