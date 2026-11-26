@@ -1,0 +1,570 @@
+//! The drag partner of a dragged line (task K.5, part c): `DCM2_g_node::make_drag_partner` (0x432c20), the walk of
+//! `angle_to_fixed` (0x5e7c80), `drag_partner_bond` (0x42fcd0), and `unfix_line_rotate` (0xb41140) (notes section
+//! 72).
+//!
+//! # The drag partner of a line
+//!
+//! `apply_drag` fixes a dragged line. If the first `resolve_more` of the drag does not resolve the line,
+//! `unfix_line_rotate` releases it and makes its drag partner: an internal fixed line at the present position of the
+//! line, at the head of the unknown list. A COINCIDENT and an implied PARALLEL in the system dimension list (+144)
+//! join the line to the partner. The compute moves the partner to the target transform (`set_drag_partner_transform`,
+//! 0x430220).
+//!
+//! The next calls of `unfix_line_rotate` release the partner in two steps. A COINCIDENT that the resolve did not
+//! resolve goes first: the line then keeps only the angle of the target. Then a PARALLEL that the resolve did not
+//! resolve goes, and the line has no partner. The next `reset` erases the PARALLEL (step 2 of `clean_up_nodes`) and
+//! the partner (step 5).
+//!
+//! # The path of `k5_drag_line` and `k5_drag_line_comsol` (measured with `gdb`)
+//!
+//! Each drag of the two scenarios calls `unfix_line_rotate` three times:
+//!
+//! 1. The line is fixed and not resolved: the line goes to the head of the unknown list, `make_drag_partner(line,
+//!    LINE, true)` makes the partner, and `angle_to_fixed` gives the partner. The result is 1. The unknown list is
+//!    then [partner, line], and the system dimension list is [PARALLEL, COINCIDENT]. The line has the bonds
+//!    [PARALLEL, COINCIDENT, DISTANCE, COINCIDENT (passive)], and the partner has [PARALLEL, COINCIDENT].
+//! 2. After the second decomposition, the COINCIDENT is not resolved. `DCM2_d_node::erase` erases it, the line and the
+//!    partner go to the unknown list, and the partner gets the identity class +2508 + 1. The result is 1.
+//! 3. The resolve resolves the line (status 11). The bond of the partner is passive, thus `drag_partner_bond(4)`
+//!    gives null. The result is 0.
+
+use dcm_frustum::app::Application;
+use dcm_types::AppPtr;
+
+use super::System;
+use super::drag_plan::DragData;
+use super::nodes::{DNode, FixedState, GNode, Geometry};
+use crate::model::arena::Id;
+use crate::model::geometry::GeometryValue;
+use crate::model::kinds::{ConstraintKind, GeometryKind};
+use crate::model::list::{NodeList, move_to_list, nodes_of};
+
+/// Bit 21 of the g node flag word +488: `DCM2_drag_data::set_partner` (0x42dd50) sets it on the partner and clears it
+/// on the last partner.
+pub const G_DRAG_PARTNER: u32 = 0x20_0000;
+
+/// Bit 16 of the d node flag word +296: `DCM2_d_node::set_drag_construction` (0x412c20).
+pub const D_DRAG_CONSTRUCTION: u32 = 0x1_0000;
+
+/// Bit 19 of the d node flag word +296: `make_drag_partner` (0x432c20) sets it on the COINCIDENT before slot 125. The
+/// reader is not known.
+pub const D_PARTNER_BIT_19: u32 = 0x8_0000;
+
+/// Bit 20 of the d node flag word +296: `make_drag_partner` (0x432c20) sets it on the COINCIDENT after slot 125. The
+/// reader is not known.
+pub const D_PARTNER_BIT_20: u32 = 0x10_0000;
+
+/// The splittable state 2 that `make_drag_partner` (0x432c20) gives to the partner of a line.
+const SPLITTABLE_2: i32 = 2;
+
+/// The geometry types of `DCM2_g_node::an_angular_geometry(false)` (0x5913e0): bit t of 0x3D007A for t ≤ 21.
+const ANGULAR_TYPES: u32 = 0x003D_007A;
+
+impl<F: Application> System<F> {
+    /// `DCM2_g_node::drag_partner()` (0x42de00): the partner in the drag data, or `None` with no drag data. O(1).
+    #[must_use]
+    pub fn drag_partner(&self, g: Id<GNode>) -> Option<Id<GNode>> {
+        self.g_nodes[g].drag.and_then(|d| d.partner)
+    }
+
+    /// `DCM2_drag_data::set_partner(partner)` (0x42dd50) on the drag data of `g`. The last partner loses bit 21 of
+    /// +488, and the new partner gets it. O(1).
+    ///
+    /// # Panics
+    ///
+    /// If `g` has no drag data: the original writes through a null pointer.
+    pub fn set_partner(&mut self, g: Id<GNode>, partner: Option<Id<GNode>>) {
+        let data = self.g_nodes[g]
+            .drag
+            .as_mut()
+            .expect("set_partner (0x42dd50) needs the drag data of the node");
+        let last = std::mem::replace(&mut data.partner, partner);
+        if let Some(last) = last {
+            self.g_nodes[last].flags &= !G_DRAG_PARTNER;
+        }
+        if let Some(partner) = partner {
+            self.g_nodes[partner].flags |= G_DRAG_PARTNER;
+        }
+    }
+
+    /// `DCM2_g_node::set_splittable_state(s)` (0x42de70): the dword +16 of the drag data. A node with no drag data does
+    /// not change. O(1).
+    pub fn set_splittable_state(&mut self, g: Id<GNode>, state: i32) {
+        if let Some(d) = &mut self.g_nodes[g].drag {
+            d.splittable = state;
+        }
+    }
+
+    /// `DCM2_g_node::set_pos_only_allowed(b)` (0x42de80): the byte +49 of the drag data. A node with no drag data does
+    /// not change. O(1).
+    pub fn set_pos_only_allowed(&mut self, g: Id<GNode>, allowed: bool) {
+        if let Some(d) = &mut self.g_nodes[g].drag {
+            d.pos_only_allowed = allowed;
+        }
+    }
+
+    /// `DCM2_d_node::set_drag_construction()` (0x412c20): bit 16 of +296. O(1).
+    pub fn set_drag_construction(&mut self, d: Id<DNode>) {
+        self.d_nodes[d].flags |= D_DRAG_CONSTRUCTION;
+    }
+
+    /// `DCM2_g_node::make_drag_partner(type, a2)` (0x432c20) for a line (the type 1) with `a2`. The result is the
+    /// partner. O(b) in the bonds of the line.
+    ///
+    /// 1. The partner line: a new `DCM2_line` (0x5c9c10) with slot 169 (`value(true)`) and slot 172 (`direction(true,
+    ///    true)`) of the line in the present view. Its geometry is internal (+32 is 0) and has no application pointer.
+    ///    The g node constructor (0x5e4ee0, a6 = 1) puts the partner at the head of the unknown list (+56), and
+    ///    `make_geometry_data` takes the geometry with the next creation number.
+    /// 2. Slot 194 (`initialise`), `set_partner`, and slot 86 (`DCM2_g_node::fix`, 0x5f74f0). Slot 55 of the partner
+    ///    gives 1, thus `fix` only writes the fixed state 0, as `set_fixed_state(0, 0)` does.
+    /// 3. The depth (+272) of the line. The drag data of the partner with the drag type of the line.
+    ///    `DCM2_geometry::store_in_cache` (0x8251c0) has no positions cache in the port. The graph depth (+448) of
+    ///    the line is −1 in the port, thus `set_graph_depth` does not run.
+    /// 4. `make_constraint(line, partner, COINCIDENT, +144, null, 0, null, 0, NOT_SPECIFIED, 3, 0)` (0x5f0ff0), then
+    ///    slot 253 of the COINCIDENT ([`Self::add_implied_parallel`]). The PARALLEL gets the drag construction bit and
+    ///    slot 125.
+    /// 5. The splittable state 2, and the identity class (+144) and the parallel class (+148) of the line.
+    /// 6. The COINCIDENT gets the drag construction bit, bit 19, slot 125, and bit 20 of +296.
+    ///
+    /// Slot 125 (`set_satisfied_and_exciting_caches`, 0x414b10) writes only the satisfied cache and the exciting cache
+    /// (the bits 1 to 4 of the v node flag word +228). The port keeps no such cache, and no reader of the port reads
+    /// them.
+    ///
+    /// # Panics
+    ///
+    /// For a geometry type other than a line, for `a2` = `false`, and for a line with no drag data (task K.5).
+    pub fn make_drag_partner(&mut self, g: Id<GNode>, kind: GeometryKind, a2: bool) -> Id<GNode> {
+        assert!(
+            kind == GeometryKind::LINE && self.geometry(g).kind == GeometryKind::LINE,
+            "make_drag_partner (0x432c20) of the geometry type {} comes with task K.5",
+            kind.0
+        );
+        assert!(
+            a2,
+            "make_drag_partner (0x432c20) with no constraints (a2 false) comes with task K.5"
+        );
+        let drag_kind = self.g_nodes[g]
+            .drag
+            .expect("make_drag_partner (0x432c20) needs the drag data of the line")
+            .kind;
+        let p = self.partition_of(g);
+        let (unknown, list) = (self.partitions[p].unknown, self.partitions[p].system_dimensions);
+        let view = self.bond_globals().view;
+        let line = self.bond_geometry(g);
+        let (point, direction) = (line.value(&view), line.direction(&view));
+        let mut geometry = Geometry::new(GeometryKind::LINE, AppPtr::NULL, true);
+        geometry.internal = true;
+        geometry.cached = Some(GeometryValue::Line { point, direction });
+        let bonds = self.bond_lists.insert(NodeList::new());
+        let partner = self.insert_g_node(geometry, bonds);
+        move_to_list(&mut self.g_nodes, &mut self.g_lists, partner, Some(unknown), None);
+        self.set_creation_number(partner);
+        self.initialise_g_node(p, partner);
+        self.set_partner(g, Some(partner));
+        self.set_fixed_state(partner, FixedState::FIXED, 0);
+        self.g_nodes[partner].depth = self.g_nodes[g].depth;
+        self.g_nodes[partner].drag.get_or_insert(DragData::NEW).kind = drag_kind;
+        let coincident = self.make_constraint(g, partner, ConstraintKind::COINCIDENT, list);
+        if let Some(parallel) = self.add_implied_parallel(coincident, list) {
+            self.set_drag_construction(parallel);
+        }
+        self.set_splittable_state(partner, SPLITTABLE_2);
+        let (identity, parallel_class) = (self.g_nodes[g].identity_class, self.g_nodes[g].classes[0]);
+        self.g_nodes[partner].identity_class = identity;
+        self.g_nodes[partner].classes[0] = parallel_class;
+        self.set_drag_construction(coincident);
+        self.d_nodes[coincident].flags |= D_PARTNER_BIT_19 | D_PARTNER_BIT_20;
+        partner
+    }
+
+    /// `DCM2_d_node::add_implied_parallel(D, false, &out, false, NOT_SPECIFIED, false)` (slot 253, 0x408890) on the
+    /// COINCIDENT `d` of two lines. The result is the new PARALLEL, or `None`. O(b) in the bonds of the first line.
+    ///
+    /// 1. An effective type that is not 0 (`DCM2_dm_effective_type`), an end that is not a line, or a PARALLEL between
+    ///    the two lines ([`Self::parallel_as_well`]) gives `None`. The same parallel class (+148) of the two lines
+    ///    ([`Self::same_parallel_class`]) also gives `None`.
+    /// 2. `make_constraint(g1, g2, PARALLEL, D, null, 1, null, 0, NOT_SPECIFIED, 3, 0)` (0x5f0ff0). Bit 0 of +296 of a
+    ///    PARALLEL is clear, thus `prune_identity_class` does not run. The initialise of the d node (0x414740) then
+    ///    calls slot 258 (`set_alignment`). The alignment is `NOT_SPECIFIED`, thus the pp alignment of
+    ///    `pp_alignment_from_half_space` does not apply.
+    /// 3. `set_circle_root` (0x407160).
+    /// 4. `collect_constraint_loops(2)` decides the constraint loop of the two d nodes.
+    ///
+    /// # Panics
+    ///
+    /// If `collect_constraint_loops(2)` gives `true`: the constraint loop (`DCM2_constraint_loop`, type 5) comes with
+    /// task K.5.
+    pub fn add_implied_parallel(&mut self, d: Id<DNode>, list: Id<NodeList<DNode>>) -> Option<Id<DNode>> {
+        if self.d_effective_type(d) != ConstraintKind::DISTANCE {
+            return None;
+        }
+        let [h1, h2] = self.d_nodes[d].bonds;
+        let (g1, g2) = (self.bonds[h1].g_node, self.bonds[h2].g_node);
+        if self.geometry(g1).kind != GeometryKind::LINE
+            || self.geometry(g2).kind != GeometryKind::LINE
+            || self.parallel_as_well(d).is_some()
+            || self.same_parallel_class(g1, g2)
+        {
+            return None;
+        }
+        let parallel = self.make_constraint(g1, g2, ConstraintKind::PARALLEL, list);
+        self.set_alignment(parallel);
+        self.set_circle_root(parallel);
+        let p = self.partition_of_d(d);
+        assert!(
+            !self.collect_constraint_loops(p, 2),
+            "the constraint loop of add_implied_parallel (0x408890) comes with task K.5"
+        );
+        Some(parallel)
+    }
+
+    /// `DCM2_d_node::parallel_as_well(false)` (0x408770): if the two ends of `d` are angular geometries, the first d
+    /// node other than `d` of the active bonds of the first end that is a PARALLEL to the second end. O(b) in the
+    /// bonds of the first end.
+    #[must_use]
+    pub fn parallel_as_well(&self, d: Id<DNode>) -> Option<Id<DNode>> {
+        let [h1, h2] = self.d_nodes[d].bonds;
+        let (g1, g2) = (self.bonds[h1].g_node, self.bonds[h2].g_node);
+        if !self.an_angular_geometry(g1) || !self.an_angular_geometry(g2) {
+            return None;
+        }
+        self.active_bonds(g1).into_iter().find_map(|h| {
+            let other = self.bonds[h].d_node;
+            let pair = self.bonds[h].pair?;
+            (other != d && self.bonds[pair].g_node == g2 && self.d_nodes[other].kind == ConstraintKind::PARALLEL)
+                .then_some(other)
+        })
+    }
+
+    /// `DCM2_g_node::an_angular_geometry(false)` (0x5913e0): bit t of 0x3D007A for the geometry type t ≤ 21. O(1).
+    #[must_use]
+    pub fn an_angular_geometry(&self, g: Id<GNode>) -> bool {
+        u32::try_from(self.geometry(g).kind.0).is_ok_and(|t| t <= 21 && (ANGULAR_TYPES >> t) & 1 != 0)
+    }
+
+    /// `DCM2_g_node::parallel(other)` (0x48d0b0): the parallel class (+148) of `g1` is not 0, and `g2` has the same
+    /// class. O(1).
+    #[must_use]
+    pub fn same_parallel_class(&self, g1: Id<GNode>, g2: Id<GNode>) -> bool {
+        let class = self.g_nodes[g1].classes[0];
+        class != 0 && self.g_nodes[g2].classes[0] == class
+    }
+
+    /// `DCM2_g_node::angle_to_fixed(null, false)` (0x5e7c80) with `angle_to_fixed_fl` (0x5e1bf0). The result is the
+    /// first fixed node that angular constraints join to `g`, or `None`. O(n + b) in the nodes and the bonds of the
+    /// walk.
+    ///
+    /// A fixed node (+140 is 0) is the result. Else the node gets the flag, and the walk reads its bond list from the
+    /// head. A passive bond stops the walk of the node with `None`. A bond of an ANGLE, a PARALLEL, a PERPENDICULAR,
+    /// or a d node with bit 0 of +296 goes to the node at its other end if that node has no flag. The first result
+    /// that is not `None` is the result. The flags go at the end.
+    #[must_use]
+    pub fn angle_to_fixed(&self, g: Id<GNode>) -> Option<Id<GNode>> {
+        let mut flagged = Vec::new();
+        self.angle_to_fixed_fl(g, &mut flagged)
+    }
+
+    /// The recursion of [`Self::angle_to_fixed`] (`angle_to_fixed_fl`, 0x5e1bf0, with a4 null and a5 false). The
+    /// vector holds the nodes with the flag. O(n) for each flag test.
+    fn angle_to_fixed_fl(&self, g: Id<GNode>, flagged: &mut Vec<Id<GNode>>) -> Option<Id<GNode>> {
+        if self.g_nodes[g].fixed == FixedState::FIXED {
+            return Some(g);
+        }
+        flagged.push(g);
+        for h in nodes_of(&self.bonds, &self.bond_lists, self.g_nodes[g].bonds) {
+            if self.bonds[h].passive {
+                return None;
+            }
+            let d = &self.d_nodes[self.bonds[h].d_node];
+            if !matches!(d.kind.0, 1 | 4 | 5) && d.flags & 1 == 0 {
+                continue;
+            }
+            let Some(pair) = self.bonds[h].pair else { continue };
+            let other = self.bonds[pair].g_node;
+            if flagged.contains(&other) {
+                continue;
+            }
+            if let Some(fixed) = self.angle_to_fixed_fl(other, flagged) {
+                return Some(fixed);
+            }
+        }
+        None
+    }
+
+    /// `DCM2_g_node::drag_partner_bond(type, false)` (0x42fcd0): the first d node of the type `kind` on the active
+    /// bonds of the drag partner of `g`, from the head. `None` with no partner, with no bond, or when a passive bond
+    /// comes first. O(b) in the bonds of the partner.
+    #[must_use]
+    pub fn drag_partner_bond(&self, g: Id<GNode>, kind: ConstraintKind) -> Option<Id<DNode>> {
+        let partner = self.drag_partner(g)?;
+        for h in nodes_of(&self.bonds, &self.bond_lists, self.g_nodes[partner].bonds) {
+            if self.bonds[h].passive {
+                return None;
+            }
+            let d = self.bonds[h].d_node;
+            if self.d_nodes[d].kind == kind {
+                return Some(d);
+            }
+        }
+        None
+    }
+
+    /// `DCM2_g_node::erase` (slot 21, 0x5fb5b0) of a drag partner, which `DCM2_g_node::clean_up` (0x5fb440) calls in
+    /// step 5 of `clean_up_nodes`. O(n) in the g nodes.
+    ///
+    /// Slot 55 of the partner gives 1 (an internal geometry), thus no `erasing` notice goes to the partition and no
+    /// callback occurs. Each d node that is still on the bond list of the partner is erased first (step 2 of
+    /// `clean_up_nodes` erased the PARALLEL and the COINCIDENT of the system dimension list already). Then the
+    /// partner leaves its list, and the erase frees the bond list, the geometry, and the node.
+    ///
+    /// The original keeps the pointer to the erased partner in the drag data of the line until `initialise` deletes
+    /// the data. The port removes that link, because an arena can give the id to a new node.
+    ///
+    /// # Panics
+    ///
+    /// If an application d node is on the bond list of the partner.
+    pub(crate) fn erase_drag_partner(&mut self, g: Id<GNode>) {
+        let list = self.g_nodes[g].bonds;
+        while let Some(h) = self.bond_lists[list].head() {
+            let d = self.bonds[h].d_node;
+            assert!(
+                self.d_nodes[d].app.is_null(),
+                "an application d node on a drag partner (0x5fb5b0) is not possible"
+            );
+            self.erase_between_fixed(d);
+        }
+        move_to_list(&mut self.g_nodes, &mut self.g_lists, g, None, None);
+        let node = self.g_nodes.remove(g).expect("the drag partner is in the arena");
+        self.bond_lists.remove(list);
+        self.geometries.remove(node.geometry);
+        let linked: Vec<Id<GNode>> = self
+            .g_nodes
+            .iter()
+            .filter(|(_, other)| other.drag.is_some_and(|d| d.partner == Some(g)))
+            .map(|(x, _)| x)
+            .collect();
+        for x in linked {
+            if let Some(data) = &mut self.g_nodes[x].drag {
+                data.partner = None;
+            }
+        }
+    }
+
+    /// `DCM2_s_node::resolved()` (0x9d6ff0) of a d node: the status of the state is 6 thru 15. O(1).
+    fn d_resolved(&self, d: Id<DNode>) -> bool {
+        (6..=15).contains(&self.d_status(d))
+    }
+
+    /// `DCM2_g_node::unfix_line_rotate(last, U)` (0xb41140). The result is 0, 1, or 2. O(b) in the bonds of the line
+    /// and of its partner.
+    ///
+    /// A line that is not fixed (+140 is not 0) has a drag partner:
+    ///
+    /// 1. A COINCIDENT of the partner that is not resolved ([`Self::drag_partner_bond`]): the d node goes (slot 21,
+    ///    `DCM2_d_node::erase` 0x414e70). The g node of its first bond (the line) goes to the head of `unknown`. The
+    ///    partner gets the identity class (+144) +2508 + 1, and goes to the head of `unknown`. The result is 1.
+    /// 2. Else a PARALLEL of the partner that is not resolved: the result is 2 (not in the scenarios of the slice).
+    /// 3. Else 0.
+    ///
+    /// A fixed line becomes free (`set_fixed_state(2, 0)`). A resolved line gives 0. Else the line goes to the head of
+    /// `unknown`, [`Self::make_drag_partner`] makes the partner, and [`Self::angle_to_fixed`] runs. A result that is
+    /// not `None` gives `set_pos_only_allowed(false)`. The result is 1.
+    ///
+    /// The graph node (`DCM2_g_node::graph_node`, 0x5e52e0) of a node of a partition list is the node itself.
+    ///
+    /// # Panics
+    ///
+    /// For the result 2: the erase of the PARALLEL and `set_partner(null)` come with task K.5.
+    pub fn unfix_line_rotate(&mut self, g: Id<GNode>, unknown: Id<NodeList<GNode>>) -> i32 {
+        if self.g_nodes[g].fixed != FixedState::FIXED {
+            if let Some(d) = self.drag_partner_bond(g, ConstraintKind::COINCIDENT)
+                && !self.d_resolved(d)
+            {
+                let first = self.bonds[self.d_nodes[d].bonds[0]].g_node;
+                self.erase_between_fixed(d);
+                move_to_list(&mut self.g_nodes, &mut self.g_lists, first, Some(unknown), None);
+                let partner = self
+                    .drag_partner(g)
+                    .expect("the drag partner of a line with a partner bond");
+                let p = self.partition_of(g);
+                self.partitions[p].plan.identity_count += 1;
+                self.g_nodes[partner].identity_class = self.partitions[p].plan.identity_count;
+                move_to_list(&mut self.g_nodes, &mut self.g_lists, partner, Some(unknown), None);
+                return 1;
+            }
+            let parallel = self.drag_partner_bond(g, ConstraintKind::PARALLEL);
+            assert!(
+                parallel.is_none_or(|d| self.d_resolved(d)),
+                "the release of the PARALLEL of the drag partner in unfix_line_rotate (0xb41140) comes with task K.5"
+            );
+            return 0;
+        }
+        self.set_fixed_state(g, FixedState::FREE, 0);
+        if (6..=15).contains(&self.s_status(g)) {
+            return 0;
+        }
+        move_to_list(&mut self.g_nodes, &mut self.g_lists, g, Some(unknown), None);
+        self.make_drag_partner(g, GeometryKind::LINE, true);
+        if self.angle_to_fixed(g).is_some() {
+            self.set_pos_only_allowed(g, false);
+        }
+        1
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::system::test_app::{Shape, TestApp};
+    use dcm_types::enums::DType;
+
+    /// The model of `k5_drag_line`: the fixed point 1 at (0, 0), the line 2 through (0, 2.5) with the direction (1, 0),
+    /// and the point 3 at (1.5, 2.5). The DISTANCE 4 (2.5) joins 1 and 2, the COINCIDENT 5 joins 3 and 2, and the
+    /// DISTANCE 6 (3.0) joins 1 and 3. The line has drag data with the type 0.
+    fn drag_line() -> (System<TestApp>, [Id<GNode>; 3]) {
+        let mut app = TestApp::default();
+        app.shapes.extend([
+            (1, Shape::Point([0.0, 0.0])),
+            (2, Shape::Line([0.0, 2.5], [1.0, 0.0])),
+            (3, Shape::Point([1.5, 2.5])),
+        ]);
+        let dims = [
+            (4, DType::Distance, 2.5, 1, 2),
+            (5, DType::Coincident, 0.0, 3, 2),
+            (6, DType::Distance, 3.0, 1, 3),
+        ];
+        app.dimensions.extend(dims.iter().map(|&(a, t, v, _, _)| (a, (t, v))));
+        let mut s = System::new(app, 1.0e-8, 1000.0);
+        let g: Vec<Id<GNode>> = (1..=3)
+            .map(|a| s.add_g(AppPtr::from_addr(a)).expect("a geometry"))
+            .collect();
+        for &(a, _, _, g1, g2) in &dims {
+            s.add_d(AppPtr::from_addr(a), g[g1 - 1], g[g2 - 1])
+                .expect("a dimension");
+        }
+        s.fix(g[0]);
+        s.init_drag(g[1], 0);
+        (s, [g[0], g[1], g[2]])
+    }
+
+    /// The kinds of the d nodes on the bond list of `g`, from the head.
+    fn bond_kinds(s: &System<TestApp>, g: Id<GNode>) -> Vec<i32> {
+        nodes_of(&s.bonds, &s.bond_lists, s.g_nodes[g].bonds)
+            .into_iter()
+            .map(|h| s.d_nodes[s.bonds[h].d_node].kind.0)
+            .collect()
+    }
+
+    #[test]
+    fn make_drag_partner_makes_a_fixed_internal_line_with_two_constraints() {
+        let (mut s, [_, line, _]) = drag_line();
+        s.g_nodes[line].identity_class = 3;
+        s.g_nodes[line].classes[0] = 3;
+        let main = s.main;
+        let counter = s.globals.geometry_counter;
+        let partner = s.make_drag_partner(line, GeometryKind::LINE, true);
+        // The values that `gdb` reads from the original at the return of 0x432c20 in `k5_drag_line`.
+        let node = &s.g_nodes[partner];
+        assert_eq!(
+            (node.fixed, node.identity_class, node.classes[0]),
+            (FixedState::FIXED, 3, 3)
+        );
+        assert_eq!(node.flags, G_DRAG_PARTNER);
+        let data = node.drag.expect("the drag data of the partner");
+        assert_eq!((data.kind, data.status, data.splittable, data.partner), (0, 0, 2, None));
+        let geometry = s.geometry(partner);
+        assert!(geometry.internal && geometry.app.is_null());
+        assert_eq!(geometry.creation_number, counter + 1);
+        assert_eq!(geometry.cached, s.geometry(line).cached);
+        assert_eq!(s.drag_partner(line), Some(partner));
+        assert_eq!(s.g_lists[s.partitions[main].unknown].head(), Some(partner));
+        assert_eq!(bond_kinds(&s, line), [4, 6, 6, 0]);
+        assert_eq!(bond_kinds(&s, partner), [4, 6]);
+        let dims = nodes_of(&s.d_nodes, &s.d_lists, s.partitions[main].system_dimensions);
+        let flags: Vec<(i32, u32, i32, i32)> = dims
+            .iter()
+            .map(|&d| {
+                let n = &s.d_nodes[d];
+                (n.kind.0, n.flags, n.rows, n.properties)
+            })
+            .collect();
+        assert_eq!(flags, [(4, 0x1_0000, 1, 8), (6, 0x19_0101, 1, 5)]);
+        // The creation numbers (v node +148) after the three application d nodes: 4 for the COINCIDENT, 5 for the
+        // PARALLEL, as `gdb` reads them.
+        let numbers: Vec<i32> = dims.iter().map(|&d| s.d_nodes[d].creation_number).collect();
+        assert_eq!(numbers, [5, 4]);
+    }
+
+    #[test]
+    #[should_panic(expected = "0x430220")]
+    fn the_target_transform_of_a_line_with_a_partner_stops() {
+        let (mut s, [_, line, _]) = drag_line();
+        s.make_drag_partner(line, GeometryKind::LINE, true);
+        let t = crate::model::transform::Transform2d::IDENTITY;
+        s.set_drag_transform(line, 0, &t, None, true);
+    }
+
+    #[test]
+    fn the_reset_after_the_drag_erases_the_partner_and_its_constraints() {
+        let (mut s, [_, line, _]) = drag_line();
+        let main = s.main;
+        let bonds_before = bond_kinds(&s, line);
+        let partner = s.make_drag_partner(line, GeometryKind::LINE, true);
+        // `clean_up_nodes` runs for a reset with a2.
+        s.reset_with(main, false, true, true, false);
+        assert!(!s.g_nodes.contains(partner));
+        assert_eq!(s.drag_partner(line), None);
+        assert_eq!(bond_kinds(&s, line), bonds_before);
+        assert!(s.d_lists[s.partitions[main].system_dimensions].is_empty());
+        assert!(!nodes_of(&s.g_nodes, &s.g_lists, s.partitions[main].unknown).contains(&partner));
+    }
+
+    #[test]
+    fn angle_to_fixed_goes_through_the_parallel_to_the_partner() {
+        let (mut s, [_, line, point]) = drag_line();
+        // With no angular bond, the walk finds no fixed node.
+        assert_eq!(s.angle_to_fixed(line), None);
+        let partner = s.make_drag_partner(line, GeometryKind::LINE, true);
+        assert_eq!(s.angle_to_fixed(line), Some(partner));
+        assert_eq!(s.angle_to_fixed(partner), Some(partner));
+        assert_eq!(s.angle_to_fixed(point), None);
+    }
+
+    #[test]
+    fn unfix_line_rotate_makes_the_partner_then_erases_the_coincident() {
+        let (mut s, [_, line, _]) = drag_line();
+        let main = s.main;
+        let unknown = s.partitions[main].unknown;
+        s.g_nodes[line].fixed = FixedState::FIXED;
+        assert_eq!(s.unfix_line_rotate(line, unknown), 1);
+        let partner = s.drag_partner(line).expect("a partner");
+        assert_eq!(s.g_nodes[line].fixed, FixedState::FREE);
+        assert_eq!(s.g_nodes[line].drag.map(|d| d.pos_only_allowed), Some(false));
+        let coincident = s.drag_partner_bond(line, ConstraintKind::COINCIDENT);
+        assert!(coincident.is_some());
+        // The second call erases the COINCIDENT, which is not resolved.
+        let identity = s.partitions[main].plan.identity_count;
+        assert_eq!(s.unfix_line_rotate(line, unknown), 1);
+        assert_eq!(s.drag_partner_bond(line, ConstraintKind::COINCIDENT), None);
+        assert_eq!(s.g_nodes[partner].identity_class, identity + 1);
+        assert_eq!(s.g_lists[unknown].head(), Some(partner));
+        assert_eq!(bond_kinds(&s, partner), [4]);
+        // A passive PARALLEL bond of the partner gives the result 0.
+        let h = s.bond_lists[s.g_nodes[partner].bonds].head().expect("a bond");
+        s.bonds[h].passive = true;
+        assert_eq!(s.drag_partner_bond(line, ConstraintKind::PARALLEL), None);
+        assert_eq!(s.unfix_line_rotate(line, unknown), 0);
+    }
+
+    #[test]
+    fn set_partner_moves_the_partner_bit() {
+        let (mut s, [p1, line, p3]) = drag_line();
+        s.set_partner(line, Some(p1));
+        assert_ne!(s.g_nodes[p1].flags & G_DRAG_PARTNER, 0);
+        s.set_partner(line, Some(p3));
+        assert_eq!(s.g_nodes[p1].flags & G_DRAG_PARTNER, 0);
+        assert_ne!(s.g_nodes[p3].flags & G_DRAG_PARTNER, 0);
+        s.set_partner(line, None);
+        assert_eq!(s.g_nodes[p3].flags & G_DRAG_PARTNER, 0);
+    }
+}

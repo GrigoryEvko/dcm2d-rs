@@ -7,8 +7,9 @@
 //! `unfix_drag_freedom` then releases the node after `resolve_more`. The compute puts the geometry at the target
 //! transform (`set_drag_transform`, refer to `drag_compute`).
 //!
-//! The port has no drag partner, no rotating line, and no translation-only line (`make_drag_partner`, 0x432c20). The
-//! paths that make them stop with a panic that gives the address and the task.
+//! A dragged line that the first `resolve_more` does not resolve gets a drag partner (refer to `drag_partner`). The
+//! port has no rotating line and no translation-only line. The paths that make them stop with a panic that gives the
+//! address and the task.
 
 use d3u::geom::Vec2;
 use dcm_frustum::app::Application;
@@ -17,7 +18,7 @@ use super::drag::Drag;
 use super::nodes::{FixedState, GNode};
 use super::{Partition, System};
 use crate::model::arena::Id;
-use crate::model::list::{NodeList, move_to_list, nodes_of};
+use crate::model::list::{NodeList, nodes_of};
 use crate::model::transform::Transform2d;
 use crate::model::view::ApplyState;
 
@@ -50,9 +51,9 @@ const CIRCLE_TYPE_BITS: u32 = 0x404;
 
 /// `DCM2_drag_data` (80 bytes at g node +328, constructor 0x42dcf0) for the slice.
 ///
-/// The constructor writes the type 9, the status 0, and zero into the other fields. The drag partner (+8), the
-/// translation-only line (+24), and the rotating line (+40) stay null, because the port has no `make_drag_partner`.
-/// `DCM2_g_node::initialise` (0x5fa9b0) deletes the data.
+/// The constructor writes the type 9, the status 0, and zero into the other fields. Only `make_drag_partner`
+/// (0x432c20) of a line writes the drag partner (refer to `drag_partner`). The translation-only line (+24) and the
+/// rotating line (+40) stay null. `DCM2_g_node::initialise` (0x5fa9b0) deletes the data.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct DragData {
     /// The drag type (+0)
@@ -61,6 +62,13 @@ pub struct DragData {
     pub status: i32,
     /// The position of a point after `set_drag_transform` (+56): geometry slot 169, `value(true)`
     pub position: Vec2,
+    /// The drag partner (+8): `DCM2_drag_data::set_partner` (0x42dd50) writes it, and `DCM2_g_node::drag_partner`
+    /// (0x42de00) reads it
+    pub partner: Option<Id<GNode>>,
+    /// The splittable state (+16): `DCM2_g_node::set_splittable_state` (0x42de70) writes it. The reader is not known.
+    pub splittable: i32,
+    /// The byte +49: `DCM2_g_node::set_pos_only_allowed` (0x42de80) writes it. The reader is not known.
+    pub pos_only_allowed: bool,
 }
 
 impl DragData {
@@ -69,6 +77,9 @@ impl DragData {
         kind: 9,
         status: 0,
         position: Vec2::ZERO,
+        partner: None,
+        splittable: 0,
+        pos_only_allowed: false,
     };
 }
 
@@ -320,17 +331,16 @@ impl<F: Application> System<F> {
     }
 
     /// `DCM2_g_node::unfix_drag_freedom(type, last, unknown_list)` (0xb41f00) for a point (`unfix_point_position`,
-    /// 0xb40e30) and a line with the type 0 (`unfix_line_rotate`, 0xb41140). The result is 0, 1, or 2.
+    /// 0xb40e30) and a line with the type 0 (`unfix_line_rotate`, 0xb41140, refer to `drag_partner`). The result is 0,
+    /// 1, or 2.
     ///
-    /// A node with the drag status 4 gives 0. A fixed node with no scaling bond becomes free (`set_fixed_state(2,
-    /// 0)`). If the node is resolved, the result is 0. Slot 92 (`update_unmovable_status`) changes nothing for a node
-    /// of a partition list. A line that is not resolved goes to the head of `unknown`.
+    /// A node with the drag status 4 gives 0. Slot 92 (`update_unmovable_status`) at the end changes nothing for a
+    /// node of a partition list.
     ///
     /// # Panics
     ///
-    /// After that move: `make_drag_partner` (0x432c20) and `angle_to_fixed` (task K.5). For a point that is not
-    /// resolved, for a node that is not fixed (the drag partners), for a point with scaling bonds, and for the other
-    /// geometry types (task K.5).
+    /// For the geometry types other than a point and a line, for the drag types other than 0 (task K.5), and where
+    /// `unfix_point_position` and `unfix_line_rotate` panic.
     pub fn unfix_drag_freedom(&mut self, g: Id<GNode>, kind: i32, unknown: Id<NodeList<GNode>>) -> i32 {
         if self.drag_status(g) == DRAG_NOT_APPLIED {
             return 0;
@@ -341,23 +351,31 @@ impl<F: Application> System<F> {
             "unfix_drag_freedom (0xb41f00) of the geometry type {geometry_kind} with the drag type {kind} comes with \
              task K.5"
         );
+        if geometry_kind == 1 {
+            self.unfix_line_rotate(g, unknown)
+        } else {
+            self.unfix_point_position(g)
+        }
+    }
+
+    /// `DCM2_g_node::unfix_point_position(last, U)` (0xb40e30) for a fixed point with no scaling bond: the point
+    /// becomes free (`set_fixed_state(2, 0)`). A resolved point gives 0. O(1).
+    ///
+    /// # Panics
+    ///
+    /// For a point that is not fixed (the drag partners), and for a point that is not resolved (task K.5).
+    fn unfix_point_position(&mut self, g: Id<GNode>) -> i32 {
         assert!(
             self.g_nodes[g].fixed == FixedState::FIXED,
-            "unfix_drag_freedom (0xb41f00) of a node with a drag partner comes with task K.5"
+            "unfix_point_position (0xb40e30) of a point with a drag partner comes with task K.5"
         );
         self.set_fixed_state(g, FixedState::FREE, 0);
         // `DCM2_s_node::resolved` (0x9d6ff0): the status of the state is 6 thru 15.
-        if (6..=15).contains(&self.s_status(g)) {
-            return 0;
-        }
         assert!(
-            geometry_kind == 1,
+            (6..=15).contains(&self.s_status(g)),
             "unfix_point_position (0xb40e30) of a dragged point that is not resolved comes with task K.5"
         );
-        // `unfix_line_rotate` (0xb41140, decompiled lines 56 thru 58): the node (its own graph node) goes to the head
-        // of the unknown list, then `make_drag_partner(line, true)` makes the partner of the rotation.
-        move_to_list(&mut self.g_nodes, &mut self.g_lists, g, Some(unknown), None);
-        panic!("make_drag_partner (0x432c20) of a line in unfix_line_rotate (0xb41140) comes with task K.5")
+        0
     }
 
     /// The drag part of `DCM2_idimension_system::unfix_and_resolve(n, spline_freedoms, false)` (0xb42550) for a mode

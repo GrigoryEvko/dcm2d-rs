@@ -18,6 +18,7 @@ pub mod delete;
 pub mod dimension_edit;
 pub mod drag;
 pub mod drag_compute;
+pub mod drag_partner;
 pub mod drag_plan;
 pub mod dynamic_root;
 pub mod edit;
