@@ -8,9 +8,10 @@
 //! 6.7). Thus the next drags of the move find `e_status` 1, and `drag` uses the plan of the last drag again.
 //!
 //! The port has the manager frame, the checkers, the partition entry, and the two paths of `drag` for points and
-//! lines with the drag type 0, and for points with the drag type 1. The plan steps are in `drag_plan`, and the compute
-//! steps in `drag_compute`. The third call with one configuration, the drag after an undo with no reset (`e_status`
-//! 2), and the other drag types stop with the name of task K.5.
+//! lines with the drag type 0, and for points and circles with the drag type 1. From the third call with one
+//! configuration, only the partitions of the dragged nodes solve. The plan steps are in `drag_plan`, the compute steps
+//! in `drag_compute`, and the release of a dragged circle in `drag_circle`. The drag after an undo with no reset
+//! (`e_status` 2) and the other drag types stop with the name of task K.5.
 
 use dcm_frustum::app::Application;
 use dcm_types::enums::{DraggingResult, EvaluationType, SolvingMode};
@@ -121,7 +122,8 @@ impl<F: Application> System<F> {
     ///    the counter goes to `reset_changed_status` at the end. That object is not read, and the port does not
     ///    keep it.
     /// 5. `DCM2_partition_dragged` divides the drags by partition. The stack is all partitions (the walk is the
-    ///    opposite of the list order) for the first two calls with one configuration.
+    ///    opposite of the list order) for the first two calls with one configuration. From the third call, the stack
+    ///    is [`Self::dragged_partitions`] (decompiled lines 142 thru 195).
     /// 6. For each partition of the stack: if `next_dynamic_evaluate_is_full`, the last command becomes 0.
     /// 7. The refresh with the call 4 and the mask 15. The slot `configured` of the manager is the base function.
     /// 8. For each partition: [`Self::dynamic_evaluate_partition`], then the abort test without a reset. An abort
@@ -132,8 +134,7 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// From the third call with one configuration: the stack of the listed partitions of `DCM2_partition_dragged`
-    /// (0x6ab000) is not in the port. COMSOL calls `reset(0)`, which deletes the checker, before each drag.
+    /// Where [`Self::dragged_partitions`] panics.
     pub fn dynamic_evaluate_internal(
         &mut self,
         drags: &[Drag],
@@ -156,12 +157,11 @@ impl<F: Application> System<F> {
         };
         let count = checker.count + 1;
         self.dynamic_checker = Some(DynamicEvaluateChecker { count, ..checker });
-        assert!(
-            count <= 2,
-            "the third drag with one configuration (the listed partitions of DCM2_partition_dragged, 0x6ab000) comes \
-             with task K.5"
-        );
-        let stack = self.stack_partitions();
+        let stack = if count <= 2 {
+            self.stack_partitions()
+        } else {
+            self.dragged_partitions(drags)
+        };
         let split: Vec<Vec<Drag>> = stack
             .iter()
             .map(|&p| {
@@ -207,6 +207,36 @@ impl<F: Application> System<F> {
             _ => EvaluationType::PartiallyIncrementalEval,
         };
         (self.last_result, outcome)
+    }
+
+    /// The stack of the third call and each later call with one configuration: the partitions of
+    /// `DCM2_partition_dragged` (0x6ab000) in the read order of the solve. O(n·k) in the drags and the partitions.
+    ///
+    /// `DCM2_partition::partition(a8)` (0x6a9920) walks the dragged nodes in their order. The partition (slot 224) of
+    /// each node and of each of its part children gets a flag and goes onto the stack of the object when it has no
+    /// flag. `dynamic_evaluate_internal` (0x69d330) then pushes the entries from the top of that stack onto its own
+    /// stack, and the solve reads that stack from the top. Thus the order is the order of the first dragged node of
+    /// each partition, and a partition with no dragged node (for example the empty main partition) is not in the
+    /// stack. With the manager qword +2240 (0 in the port), `partition_changed` also runs.
+    ///
+    /// # Panics
+    ///
+    /// For a dragged node with part children: the drags of the part children (the per-partition arrays of
+    /// `DCM2_partition::partition`) come with task K.5.
+    #[must_use]
+    pub fn dragged_partitions(&self, drags: &[Drag]) -> Vec<Id<Partition>> {
+        let mut stack = Vec::new();
+        for drag in drags {
+            assert!(
+                self.g_nodes[drag.node].part_children.is_empty(),
+                "the part children of a dragged node in DCM2_partition_dragged (0x6ab000) come with task K.5"
+            );
+            let p = self.partition_of(drag.node);
+            if !stack.contains(&p) {
+                stack.push(p);
+            }
+        }
+        stack
     }
 
     /// The configuration of a drag as a new [`DynamicEvaluateChecker`] with the count 0 (0x6a2480). O(n) in the drags.
@@ -590,13 +620,21 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "task K.5")]
-    fn the_third_drag_with_one_configuration_stops() {
-        let (mut s, [g1, _]) = system();
+    fn the_third_drag_with_one_configuration_solves_only_the_dragged_partitions() {
+        let (mut s, [g1, g2]) = system();
+        // The first call makes the partitions: each free point has its own partition.
+        s.dynamic_evaluate(&[translation(g1)], 0, SolvingMode::StandardSolve);
+        let (p1, p2) = (s.partition_of(g1), s.partition_of(g2));
+        assert!(p1 != p2 && p1 != s.main && p2 != s.main);
+        // The order of the first dragged node of each partition, with no main partition and no repeat.
+        let drags = [translation(g2), translation(g1), translation(g2)];
+        assert_eq!(s.dragged_partitions(&drags), vec![p2, p1]);
         let mut checker = s.drag_configuration(&[translation(g1)], 0, 1);
         checker.count = 2;
         s.dynamic_checker = Some(checker);
-        s.dynamic_evaluate(&[translation(g1)], 0, SolvingMode::StandardSolve);
+        let (_, outcome) = s.dynamic_evaluate(&[translation(g1)], 0, SolvingMode::StandardSolve);
+        assert_eq!(outcome, DraggingResult::Succeeded);
+        assert_eq!(s.dynamic_checker.as_ref().map(|c| c.count), Some(3));
     }
 
     #[test]
