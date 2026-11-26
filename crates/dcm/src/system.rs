@@ -15,24 +15,13 @@
 //! 4. It writes the arguments and the result to the journal.
 //!
 //! The wrappers have no `catch` handler (`dcu2d_tryblks.json` gives only cleanup handlers for
-//! `dim_sys.cpp`). Thus the original reports a failure only with a null node or a status.
+//! `dim_sys.cpp`). The library throws only standard C++ exceptions: `std::bad_alloc` from
+//! `operator new`, and the array length, range, and logic errors of the standard library. These
+//! exceptions go out of the wrapper to the application. Thus the original shows a usual
+//! failure only as a null node or a status.
 
-use dcm_types::enums::{
-    self, BehaviourVersionResult, DNodeStatus, EvaluationType, GNodeStatus, SetOptionReturn, SolvingMode, UndoMode,
-};
-use dcm_types::ffi::DCM_version_info;
+use dcm_types::enums::{self, DNodeStatus, EvaluationType, GNodeStatus, SetOptionReturn, SolvingMode, UndoMode};
 use dcm_types::handles::{DNode, GNode};
-
-/// The only behaviour version that version 78.3.0 accepts.
-///
-/// The static constructor of `globals.cpp` at 0x257430 writes `DCM2_version(78, 3, 0)` into
-/// `DCM2_SUPPORTED_VERSIONS` at 0xe32c90. `DCM2_manager_globals::DCM2_manager_globals` at
-/// 0x5a6ba0 makes a version set with one item from it.
-pub const SUPPORTED_BEHAVIOUR_VERSION: DCM_version_info = DCM_version_info {
-    major: 78,
-    minor: 3,
-    patch: 0,
-};
 
 /// The operations of one dimension system that the first solves and COMSOL 6.4 need.
 ///
@@ -43,10 +32,16 @@ pub const SUPPORTED_BEHAVIOUR_VERSION: DCM_version_info = DCM_version_info {
 /// COMSOL 6.4 imports 32 method names (50 symbols). This trait has the subset for the first
 /// solves. These COMSOL methods are not in the trait yet: `add_copy_g`, `add_d` with a p node
 /// pair (`DCM_add_dp`), `add_e`, `add_g_to_e`, `add_p_to_e`, `add_v_to_e`, `add_pattern`,
-/// `add_pattern_2d`, `add_relative_transform`, `add_r`, `add_spline_g`, `add_v` with a d node or
-/// an r node, `constraint_balance`, `dynamic_evaluate`, the `erase`, `status`, and `fix`
-/// overloads for the other node kinds, `help_parameter`, `help_parameters`, `parameter_node`,
-/// `replace_spline`, `spline_evaluator`, and the two frustum methods.
+/// `add_pattern_2d`, `add_relative_transform`, `add_r`, `add_spline_g`, the three `add_v`
+/// overloads, `value`, `constraint_balance`, `dynamic_evaluate`, the `erase`, `status`, and
+/// `fix` overloads for the other node kinds, `help_parameter`, `help_parameters`,
+/// `parameter_node`, `replace_spline`, `spline_evaluator`, and the two frustum methods.
+///
+/// The methods take `&mut self`. But the original calls the application during a method, and the
+/// application can call the system again. For example, `add_d` calls `DCM_directed_distance`
+/// before it returns, and an `erase` call from `DCM_erased_node` is permitted (refer to
+/// [`dcm_types::handles`]). The C interface must thus accept a call into a system that is in a
+/// call now. The design for this case is open.
 pub trait DimensionSystem {
     /// The application value of a node. The C interface uses `*mut c_void`.
     ///
@@ -57,16 +52,17 @@ pub trait DimensionSystem {
     ///
     /// The wrapper calls `DCM2_idim_sys_manager::add_g(app, false, false)` at 0x68c4b0. The new
     /// node gets its type and position later, from `DCM_g_identify` and the other frustum
-    /// callbacks. The manager returns null only if the virtual `allowed_to_add_g` refuses. No
-    /// class overrides it: `DCM2_idim_sys_manager` has no subclass in the RTTI data.
+    /// callbacks. The manager returns null if the virtual `allowed_to_add_g` gives false. No class
+    /// overrides it: `DCM2_idim_sys_manager` has no subclass in the RTTI data. The result of
+    /// `DCM2_idimension_system::add_g` can possibly be null too. That case is not measured.
     fn add_g(&mut self, app: Self::App) -> Option<GNode>;
 
     /// Add a dimension or a constraint between two geometry nodes.
     /// `DCM_add_d`: `dimension_system::add_d(void *, g_node *, g_node *)` at 0x39f400.
     ///
-    /// The manager method at 0x68e830 merges the partitions of the two nodes. Then it asks the
-    /// application for a directed distance (`DCM2_d_node::directed_distance` at 0x401660). If the
-    /// answer is perpendicular or parallel to a line, it also merges the partition of that line.
+    /// The manager method at 0x68e830 merges the partitions of the two nodes. Then it gets a
+    /// directed distance from the application (`DCM2_d_node::directed_distance` at 0x401660). If
+    /// the result is perpendicular or parallel to a line, it also merges the partition of that line.
     /// The manager returns null if one node is null.
     fn add_d(&mut self, app: Self::App, g1: GNode, g2: GNode) -> Option<DNode>;
 
@@ -100,9 +96,11 @@ pub trait DimensionSystem {
     /// Return the status of a geometry node. `DCM_status_g`: `dimension_system::status(g_node *)`
     /// at 0x3a3b20.
     ///
-    /// The manager method at 0x692620 reads the option 10060 (`FVERSION_NUMBER`, initial value
-    /// 420). If that option is 400, the statuses 6, 7, and 8 become `G_NOT_CONSISTENT`
-    /// (`DCM2_not_consistent_conversion` at 0x561120).
+    /// The manager method at 0x692620 reads the option 10060 (`FVERSION_NUMBER`). The option
+    /// table gets this option with the value 420 (`DCM2_options::initialise_options` at 0x331230,
+    /// and `D3U_option_base` at 0x32fa70 keeps argument 3 as the value). If the option is 400,
+    /// the statuses 6, 7, and 8 become `G_NOT_CONSISTENT` (`DCM2_not_consistent_conversion` at
+    /// 0x561120).
     fn status_g(&self, g: GNode) -> GNodeStatus;
 
     /// Return the status of a dimension or a constraint. `DCM_status_d`:
@@ -159,17 +157,9 @@ pub trait DimensionSystem {
     /// Set an option by its key. `DCM_set_option2`: `dimension_system::set_option(int, int)` at
     /// 0x3b1160.
     ///
-    /// `DCM2_idim_sys_manager::set_option2` at 0x966f30 finds the key in the option table. An
-    /// unknown key gives `DCM_SET_OPT_INVALID_KEY`. `DCM2_options::initialise_options` at
+    /// `DCM2_idim_sys_manager::set_option2` at 0x966f30 finds the key in the option table. For an
+    /// unknown key, it gives the value 2 (`DCM_SET_OPT_INVALID_KEY`) to the return conversion
+    /// function of the table. `DCM2_options::initialise_options` at
     /// 0x331230 adds the keys, for example 10000 (`FCACHEING`) and 10060 (`FVERSION_NUMBER`).
     fn set_option2(&mut self, key: i32, value: i32) -> SetOptionReturn;
-
-    /// Select a behaviour version. `DCM_set_behaviour_version`:
-    /// `dimension_system::set_behaviour_version(DCM_version_info)` at 0x3b29e0.
-    ///
-    /// The wrapper searches the version set of the manager globals. Version 78.3.0 has one item
-    /// in this set: [`SUPPORTED_BEHAVIOUR_VERSION`]. A match gives
-    /// `DCM_BEHAVIOUR_VERSION_SET` and makes the item current. All other values give
-    /// `DCM_BEHAVIOUR_VERSION_NOT_SUPPORTED`.
-    fn set_behaviour_version(&mut self, version: DCM_version_info) -> BehaviourVersionResult;
 }

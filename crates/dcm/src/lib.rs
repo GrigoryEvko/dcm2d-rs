@@ -16,4 +16,4 @@ pub use dcm_types::UnknownValue;
 pub use dcm_types::enums;
 pub use dcm_types::handles::{self, AnyNode, DNode, ENode, GNode, PNode, RNode, VNode};
 pub use resolution::Resolution;
-pub use system::{DimensionSystem, SUPPORTED_BEHAVIOUR_VERSION};
+pub use system::DimensionSystem;

@@ -39,6 +39,10 @@ impl Resolution {
     ///    of the ratio.
     ///
     /// The comparisons are false for a NaN value, thus a NaN value gives a NaN result.
+    ///
+    /// The original imports `atan` and `sin` without a symbol version. Its `NEEDED` list has
+    /// `libimf.so` before `libm.so.6`, and the `libimf.so` of COMSOL exports these names. Interpretation: in COMSOL, step 3 uses the Intel math library. Thus the last bit
+    /// of step 3 can be different from this function.
     #[must_use]
     pub fn stored(self) -> (f64, f64) {
         let Self { linear, size } = self;
