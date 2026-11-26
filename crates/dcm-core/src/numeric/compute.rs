@@ -293,7 +293,11 @@ impl<F: Application> System<F> {
     #[must_use]
     pub fn attempt_fixed_hp_pass(&self, s: &Subdiagram) -> bool {
         assert!(
-            s.v.iter().all(|v| self.d_nodes[v.node].data.help_points == [false; 2]),
+            s.v.iter()
+                .all(|v| self.d_nodes[v.d_node("attempt_fixed_hp_pass (0xacb220)")]
+                    .data
+                    .help_points
+                    == [false; 2]),
             "attempt_fixed_hp_pass (0xacb220) of a help point is not in the slice"
         );
         false

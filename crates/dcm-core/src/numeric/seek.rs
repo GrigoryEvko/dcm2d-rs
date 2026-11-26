@@ -77,15 +77,25 @@ impl<F: Application> System<F> {
     /// The steps that do nothing for the slice: `use_t_nodes` (0xaf7ca0) is false, because the slice has no t node and
     /// the manager globals byte +16 is 0. The seed has no variable node (slot 309).
     ///
-    /// After `resolvable` and its abort test, the state 1 makes a numeric node if option 10030
-    /// (`FSOLVE_NON_ALGEBRAIC`) is on, or `always_solve` is true, or the mode is 2. The node goes into the plan
-    /// ([`Self::new_numerical_g_node`] and [`Self::subdiagram_resolve`]), and the loop stops with the result `true`.
+    /// After `resolvable` and its abort test:
+    ///
+    /// - The state 0 gives the nodes of the subdiagram back to `unresolved_list`
+    ///   ([`Self::subdiagram_move_to_list`]). If a node moved, the loop continues with the next seed. Else the loop
+    ///   stops with the result `false`.
+    /// - The state 1 makes a numeric node if option 10030 (`FSOLVE_NON_ALGEBRAIC`) is on, or `always_solve` is true,
+    ///   or the mode is 2. The node goes into the plan ([`Self::new_numerical_g_node`] and
+    ///   [`Self::subdiagram_resolve`]), and the loop stops with the result `true`.
     ///
     /// With `a5` and no plan node, the nodes of `unresolved_list` get their order of the start again (O(n)).
     ///
+    /// The measured path of `o4_tangent_circles` (with `gdb`): one `subdiagram_decomposition` calls `seek_numerical`
+    /// three times, and each call starts with `unresolved_list` (1, 2, 4). The seed is the circle 2 each time, and the
+    /// subdiagram has the member 2, the v records 10, 15, and 11 (the radius), and the fixed neighbours 1 and 4. Each
+    /// `resolvable` gives 0, and `DCM2_subdiagram::move_to_list` (0x649777) gives 1.
+    ///
     /// # Panics
     ///
-    /// - For a state of `resolvable` that is not 1, and for a state 1 with no numeric solve (task N.7).
+    /// - For the states 2 and 3 of `resolvable`, and for a state 1 with no numeric solve (task N.7).
     pub fn seek_numerical(
         &mut self,
         p: Id<Partition>,
@@ -144,6 +154,15 @@ impl<F: Application> System<F> {
                 }
                 result = false;
                 break;
+            }
+            if state == 0 {
+                // 0x649777: the subdiagram moves its nodes back to `unresolved_list`, and slot 11 deletes it. If no
+                // node moved, the loop stops with the result 0 (LABEL_61). Else the next seed follows (LABEL_59).
+                let moved = self.subdiagram_move_to_list(&subdiagram, unresolved);
+                if !moved {
+                    break;
+                }
+                continue;
             }
             assert!(
                 state == 1,
@@ -260,6 +279,26 @@ mod tests {
         let params = super::SubResolvabilityParameters::global(true, true, true);
         assert!(!s.seek_numerical(main, params, false, false, true, true));
         assert_eq!(nodes_of(&s.g_nodes, &s.g_lists, unresolved), [l1, p4]);
+    }
+
+    /// A member with the status 2 makes `not_resolvable` true, thus `resolvable` gives 0. The state-0 branch gives the
+    /// members back to `unresolved_list`, and the loop goes on with the remaining seeds. No plan node occurs.
+    #[test]
+    fn the_state_0_gives_the_members_back_and_the_loop_continues() {
+        let (mut s, [l1, l2, p3, p4]) = angle_lines();
+        let main = s.main;
+        let k = crate::system::edit::status_slot(s.globals.apply_state.0);
+        s.g_nodes[p3].s_status[k] = 2;
+        let unresolved = s.partitions[main].unresolved;
+        for g in [p4, l2, l1] {
+            super::move_to_list(&mut s.g_nodes, &mut s.g_lists, g, Some(unresolved), None);
+        }
+        let params = super::SubResolvabilityParameters::global(true, false, false);
+        assert!(!s.seek_numerical(main, params, false, true, false, false));
+        let after = nodes_of(&s.g_nodes, &s.g_lists, unresolved);
+        assert_eq!(after.len(), 4);
+        assert!([l1, l2, p3, p4].iter().all(|g| after.contains(g)));
+        assert!(s.g_nodes[l2].subdiagram.is_none() && s.g_nodes[p3].subdiagram.is_none());
     }
 
     #[test]

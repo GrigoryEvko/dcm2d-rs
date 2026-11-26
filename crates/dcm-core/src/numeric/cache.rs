@@ -87,14 +87,16 @@ impl<F: Application> System<F> {
         }
         let geometries = stack.into_iter().rev().map(|g| (g, self.geometry(g).slots)).collect();
         assert!(
-            s.v.iter().all(|r| self.d_nodes[r.node].data.help_points == [false; 2]),
+            s.v.iter()
+                .all(|r| self.d_nodes[r.d_node("save_help_points (0xaa05a0)")].data.help_points == [false; 2]),
             "save_help_points (0xaa05a0) of a help point is not in the slice"
         );
         let dimension_values =
             s.v.iter()
                 .map(|r| {
-                    let d = &self.d_nodes[r.node];
-                    a_dimension(d.kind).then_some((r.node, d.data.value))
+                    let id = r.d_node("save_dimension_values (0xaa07c0)");
+                    let d = &self.d_nodes[id];
+                    a_dimension(d.kind).then_some((id, d.data.value))
                 })
                 .collect();
         StateCache {

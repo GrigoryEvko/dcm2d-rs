@@ -28,6 +28,7 @@ use std::path::Path;
 
 use dcm_core::numeric::subdiagram::Subdiagram;
 use dcm_core::system::System;
+use dcm_core::system::nodes::VNode;
 use dcm_oracle::internal::Locator;
 use dcm_oracle::lists::{
     GeometryState, PartitionSteps, original_geometry_state, original_lists, original_partitions, port_geometry_state,
@@ -193,10 +194,16 @@ fn port_probe<R>(file: &str, steps: impl FnOnce(&mut System<PortApp>, &mut Subdi
 /// Return the members of a subdiagram of the port as scenario ids. O(n).
 fn port_members(system: &System<PortApp>, s: &Subdiagram) -> Members {
     let g_id = |g| app_id(std::ptr::without_provenance(system.geometry(g).app.addr())).unwrap_or(0);
-    let d_id = |d| app_id(std::ptr::without_provenance(system.d_nodes[d].app.addr())).unwrap_or(0);
+    let v_id = |v| {
+        let app = match v {
+            VNode::D(d) => system.d_nodes[d].app,
+            VNode::R(r) => system.r_nodes[r].app,
+        };
+        app_id(std::ptr::without_provenance(app.addr())).unwrap_or(0)
+    };
     Members {
         g: s.g.iter().map(|r| g_id(r.node)).collect(),
-        v: s.v.iter().map(|r| d_id(r.node)).collect(),
+        v: s.v.iter().map(|r| v_id(r.node)).collect(),
         fixed: s.fixed.iter().map(|r| g_id(r.node)).collect(),
         renormalised: s.renormalised.len(),
     }
@@ -207,9 +214,13 @@ fn port_members(system: &System<PortApp>, s: &Subdiagram) -> Members {
 /// The scenario `o4_angle_lines` has the model of `n3_angle_lines_numerical` without the backdoor. Thus the walk stops
 /// at each fixed node. In the two libraries, `pre_process_constraints` makes the coincident 13 between the fixed line
 /// 1 and the fixed point 4 passive, thus `d_hit` (0x26c900) does not push it.
+///
+/// In `o4_tangent_circles` the seed is the circle 2. `g_hit` (0x26dd50) of each circle pushes the r node of its radius
+/// before the bonds. The two libraries give the members 3 and 2, the v records 12, 14, 13, 10, 15, and 11, and the
+/// fixed neighbours 1 and 4.
 #[test]
 fn collect_members_agrees() {
-    for file in SCENARIOS.into_iter().chain(["o4_angle_lines"]) {
+    for file in SCENARIOS.into_iter().chain(["o4_angle_lines", "o4_tangent_circles"]) {
         let Some(original) = original_probe(file, |locator, s, ids| {
             // SAFETY: the subdiagram is constructed, and the signature comes from the decompiled text.
             unsafe {
@@ -1298,7 +1309,7 @@ fn the_original_pre_solve_steps() {
 /// Return the value (+48 of the dimension data) of each v record of a subdiagram of the port, as bits. O(m).
 fn port_dimension_values(system: &System<PortApp>, s: &Subdiagram) -> Vec<Option<u64>> {
     s.v.iter()
-        .map(|r| Some(system.d_nodes[r.node].data.value.to_bits()))
+        .map(|r| Some(system.d_nodes[r.d_node("the test")].data.value.to_bits()))
         .collect()
 }
 
