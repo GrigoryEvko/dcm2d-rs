@@ -53,7 +53,7 @@ pub struct GlobalData {
     /// The alignment counters (+172 to +184): `set_alignment` (0x3ff6b0) adds to them, and `zero` clears them
     pub alignments: super::AlignmentCounts,
     /// The count of the SYMMETRIC constraints (+52): `count_dimension` (0x5a62e0) for the type 9. The slice has
-    /// none, thus the port has no writer.
+    /// none.
     pub symmetric: i32,
     /// The count of the PATTERNED constraints (+80): `count_dimension` for the type 16. The slice has none.
     pub patterned: i32,
@@ -62,6 +62,13 @@ pub struct GlobalData {
     pub patterns: i32,
     /// The count of the constraints of the type 30 (+168): `count_dimension` for the type 30. The slice has none.
     pub type_30: i32,
+    /// The count of the DISTANCE constraints (+40): `count_dimension` for the type 0
+    pub distances: i32,
+    /// The count of the TANGENT constraints (+44): `count_dimension` for the type 7. `prune_parallel_profiles`
+    /// (0xa30f00) reads it.
+    pub tangents: i32,
+    /// The count of the PARALLEL and PERPENDICULAR constraints (+48): `count_dimension` for the types 4 and 5
+    pub parallels: i32,
 }
 
 impl GlobalData {
@@ -82,6 +89,22 @@ impl GlobalData {
             other @ (3..=11 | 16..=21 | 24..=26) => {
                 panic!("the geometry count of the type {other} comes with tasks B.3, B.4, and B.5")
             }
+            _ => {}
+        }
+    }
+
+    /// `DCM2_global_data::count_dimension(type)` (0x5a62e0) for the types of the slice and the types that the
+    /// pre-resolve gate reads: 0 adds 1 to +40, 4 and 5 to +48, 7 to +44, 9 to +52, 16 to +80, and 30 to +168. The
+    /// types 1, 2, and 6 have no counter. The port keeps no counter for the other types, which the slice does not
+    /// have (`add_d` stops for them).
+    pub fn count_dimension(&mut self, kind: i32) {
+        match kind {
+            0 => self.distances += 1,
+            4 | 5 => self.parallels += 1,
+            7 => self.tangents += 1,
+            9 => self.symmetric += 1,
+            16 => self.patterned += 1,
+            30 => self.type_30 += 1,
             _ => {}
         }
     }

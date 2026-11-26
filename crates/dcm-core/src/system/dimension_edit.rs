@@ -373,8 +373,8 @@ impl<F: Application> System<F> {
     ///
     /// `add_d` calls it for a new d node, and `DCM2_d_node::initialise` (0x414740) calls it in each full solve.
     /// `DCM2_h_node::activate` (0x61dbf0) runs on the bond +120 and then on its pair bond (+64), thus a bond that
-    /// the last plan made passive goes to the head of its list again. `count_dimension` (0x5a62e0) writes counters
-    /// of the global data that the port does not keep for the types of the slice.
+    /// the last plan made passive goes to the head of its list again. Then `count_dimension` (0x5a62e0) on the global
+    /// data of the partition of the node (d node +56).
     pub(crate) fn activate(&mut self, d: Id<DNode>) {
         self.set_n_constraints(d);
         let [h1, h2] = self.d_nodes[d].bonds;
@@ -385,6 +385,10 @@ impl<F: Application> System<F> {
         node.s_status[k] = UNRESOLVED;
         let status = node.s_status[k];
         node.s_status = [status; 3];
+        let kind = node.kind.0;
+        let p = self.partition_of_d(d);
+        self.partitions[p].global_data.count_dimension(kind);
+        let node = &mut self.d_nodes[d];
         node.data.flags &= !flags::ROOT_LOCK;
         node.data.flags &= !0xE000;
         node.flags &= !2;

@@ -638,8 +638,9 @@ impl<F: Application> System<F> {
     /// `DCM2_g_node::mark_resolved(alt, want, prune)` (slot 178, 0x908ee0, notes section 104.2). The result is the
     /// level, and the stack of the bonds. O(n).
     ///
-    /// The equal parameter pruner (`DCM2_equal_para_pruner::run`) has no equal parameter constraint to prune in
-    /// the slice, thus it gives `false`.
+    /// The equal parameter pruner (`DCM2_equal_para_pruner::run(1)`, 0x46a700) gives `false` with no change in the
+    /// slice: it works only on the active PARAMETER_VALUE bonds of an internal equal parameter value (decompiled
+    /// lines 57 to 131), and the slice has none.
     pub fn mark_resolved(&mut self, p: Id<Partition>, g: Id<GNode>, want: bool, prune: bool) -> i32 {
         let _ = prune;
         self.g_nodes[g].flags &= !S_INDEX_SET;

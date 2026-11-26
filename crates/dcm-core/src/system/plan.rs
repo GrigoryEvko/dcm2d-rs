@@ -48,6 +48,9 @@ pub struct PlanState {
     pub byte_2660: bool,
     /// The status of the active types table (global data +272 + 8·(+216)): `prepare_for_resolve` writes 2
     pub types_table_status: i32,
+    /// The dwords +2512 and +2516: `prune_overconstrained` writes the class count plus the sum of
+    /// `prune_equivalent`, and the count of the distance and equal radius classes. No reader is known.
+    pub class_counts: (i32, i32),
 }
 
 /// The four temporary lists of `resolve_more`: I, Z, P, and U.
@@ -184,11 +187,19 @@ impl<F: Application> System<F> {
     /// `DCM2_idimension_system::resolve_geometries(0, null, 0, false, false)` (0x64f210, notes sections 29 and
     /// 119.3): the plan of a partition. The result is `false` if the preparation or `resolve_more` stops.
     ///
-    /// The steps that do nothing for the slice: `store_hub_gnode_data` (no hub node), the `DCM2_spline_freedoms`
-    /// object (no spline), `solving_for_foa` (false), `DCM2_artificially_fixed::do_fix` (no node is fixed
-    /// artificially, interpretation: not read), and `unfix_and_resolve` (no drag, no fixed spline freedom, no
-    /// artificially fixed node). After `end_of_resolve`: `update_degree_of_singularity` (0x97d050, not read) and
-    /// slot 81 (`update_solve_sigs`) of each resolved node give no callback.
+    /// The steps that do nothing for the slice, with the condition:
+    ///
+    /// - `store_hub_gnode_data`: no hub node. The `DCM2_spline_freedoms` object: no spline. `solving_for_foa`:
+    ///   false.
+    /// - `DCM2_artificially_fixed::do_fix` (0xb43ef0): `fix_g_nodes` (0xb42a30) returns 0 at once if
+    ///   `resolved_list` is empty (decompiled lines 184 to 190), and the preparation moves each node into
+    ///   `unknown_list`. `fix_p_nodes` (0xb41320) acts only on the TANGENT d nodes of +144 with a normal d node (slot
+    ///   212), which the slice does not have.
+    /// - `unfix_and_resolve`: no drag, no fixed spline freedom, no artificially fixed node.
+    /// - After `end_of_resolve`, `update_degree_of_singularity` (0x97d050) writes +3088 = 0 and adds the singular
+    ///   counts of the numerical nodes (slot 124) of `resolved_list`. The plan of the slice has no numerical node,
+    ///   thus +3088 stays 0, which the port does not keep. Slot 81 (`update_solve_sigs`) of each resolved node gives
+    ///   no callback.
     ///
     /// O(n²) in the nodes for the slice: each resolve tests the partners again.
     pub fn resolve_geometries(&mut self, p: Id<Partition>) -> bool {
@@ -212,9 +223,11 @@ impl<F: Application> System<F> {
     /// - `process_simple_dependence_constraints`: no dependence constraint. The manager globals byte +247 is 0.
     /// - `prepare_drag`, `apply_drag`, and the drag analyser: no drag (the last command is not 3 or 5).
     /// - Slot 3 of +3280: the pointer is null.
-    /// - `pre_process_constraints`, `replace_2d_patterns`, and `prune_overconstrained(false)`: the slice has no
-    ///   constraint that these rules change (interpretation: the rule engine is not read).
+    /// - `pre_process_constraints` (0x644050): its first loops count into global data +128 and +132 with the d node
+    ///   slots 69 and 144, which the port does not keep. Its 25 other calls are not read (interpretation: the slice
+    ///   has no constraint that they change). `replace_2d_patterns`: not read.
     /// - [`Self::pre_resolve`]: it does nothing for the slice.
+    /// - [`Self::prune_overconstrained`] has the two steps of the slice: the equivalence classes and their buckets.
     /// - The non-rigid sets: the counts of the global data +104, +108, and +112 are 0.
     /// - `pre_res_dim_list` and `pre_res_sys_dim_list`: empty.
     /// - `count_constraints` (0x64ce10): it writes +2448 and +2452, which the resolve does not read (notes
@@ -232,6 +245,9 @@ impl<F: Application> System<F> {
             "prepare_for_resolve during a drag comes with task K.5"
         );
         self.pre_resolve(p);
+        if !self.prune_overconstrained(p) {
+            return false;
+        }
         if self.user_abort(false) {
             return false;
         }
@@ -782,16 +798,16 @@ mod tests {
     /// `the_plan_of_the_star_and_of_the_chain_in_the_original` of `dcm-oracle` measures it (+320 of each node).
     ///
     /// `order_dcm` puts P1 (the larger x) before P2 in `unknown_list`, and Z takes the level-1 nodes from its head
-    /// (decompiled lines 259 to 272 of 0x64a0a0). `DCM2_pre_resolve_general` is not the cause: it returns at its
-    /// entry for the slice. The cause is the move of `unknown_list` into the buckets of the equivalence classes and
-    /// back in `prune_overconstrained` (0x644410, decompiled lines 1728 to 1785).
+    /// (decompiled lines 259 to 272 of 0x64a0a0). `prune_overconstrained` gives the classes 1, 2, and 3 to F, P1,
+    /// and P2, and the class buckets reverse them: P2, P1, F. Thus Z holds P1, then P2.
     #[test]
-    #[ignore = "the class buckets of prune_overconstrained (0x644410) are not ported"]
     fn the_star_resolves_p1_then_p2_as_the_oracle_records() {
         for swapped in [false, true] {
             let mut m = star(swapped);
             assert!(m.plan());
             assert_eq!(m.resolve_order(), [2, 3, 1], "swapped: {swapped}");
+            let classes: Vec<[i32; 4]> = [1, 2, 3].iter().map(|a| m.s.g_nodes[m.ids[a]].classes).collect();
+            assert_eq!(classes, [[0, 1, 0, 0], [0, 2, 0, 0], [0, 3, 0, 0]]);
         }
     }
 
@@ -922,6 +938,27 @@ mod tests {
         assert_eq!(m.s.partition_resolve_level(main, m.ids[&3]), 1);
         assert!(m.plan());
         assert_eq!(m.resolve_order()[0], 3);
+        // The ANGLE does not join L0 and L: the two lines have different parallel classes.
+        let classes: Vec<[i32; 4]> = [1, 2, 3].iter().map(|a| m.s.g_nodes[m.ids[a]].classes).collect();
+        assert_eq!(classes, [[2, 0, 0, 1], [0, 1, 0, 0], [3, 0, 0, 2]]);
+    }
+
+    /// The classes of `r5_line_angle_distance` that the original gives (measured at +148 to +163 after the solve):
+    /// L0 1, F 2, L 3. The criterion of the original puts F before L0 (measured), thus `order_dcm` gives F, L0, L.
+    /// A step between `order_dcm` and `prune_equivalent` reverses the fixed nodes. The port gives F 1, L0 2.
+    #[test]
+    #[ignore = "the reversal of the fixed nodes before prune_equivalent is not found"]
+    fn the_line_model_has_the_classes_of_the_original() {
+        let geometry = [
+            (1, Shape::Line([0.0, 0.0], [1.0, 0.0])),
+            point(2, 0.0, 3.0),
+            (3, Shape::Line([1.0, 0.5], [0.9, 0.435_889_894_354_067_4])),
+        ];
+        let dims = [(10, DType::Angle, 0.5, 1, 3), (11, DType::Distance, 1.0, 3, 2)];
+        let mut m = Model::new(&geometry, &dims, &[1, 2]);
+        assert!(m.plan());
+        let classes: Vec<[i32; 4]> = [1, 2, 3].iter().map(|a| m.s.g_nodes[m.ids[a]].classes).collect();
+        assert_eq!(classes, [[1, 0, 0, 1], [0, 2, 0, 0], [3, 0, 0, 2]]);
     }
 
     #[test]

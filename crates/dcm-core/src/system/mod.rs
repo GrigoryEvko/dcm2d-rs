@@ -18,6 +18,7 @@ pub mod output;
 pub mod partition;
 pub mod plan;
 pub mod prepare;
+pub mod prune;
 pub mod radius_edit;
 pub mod refresh;
 pub mod resolve;

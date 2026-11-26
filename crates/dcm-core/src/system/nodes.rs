@@ -179,6 +179,10 @@ pub struct GNode {
     /// `DCM2_roots::calculate` (0x948440) writes it. `None` until the port computes the root (refer to
     /// `System::calculate_roots`).
     pub root: Option<i32>,
+    /// The equivalence classes (+148 to +163): the parallel class (+148), the concentric class (+152), the equal
+    /// radius class (+156), and the distance class (+160). `reset_equivalence_classes` (0x5e82e0) writes 0 into
+    /// the four, and `partition_geometry` (0x493ac0) writes them.
+    pub classes: [i32; 4],
 }
 
 impl GNode {
@@ -218,6 +222,7 @@ impl GNode {
             set_bond_type: 0,
             s_index_case: SIndexCase::ZERO,
             root: None,
+            classes: [0; 4],
         }
     }
 }
