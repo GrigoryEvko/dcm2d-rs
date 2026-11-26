@@ -15,6 +15,7 @@ pub mod nodes;
 pub mod order;
 pub mod output;
 pub mod prepare;
+pub mod radius_edit;
 pub mod refresh;
 #[cfg(test)]
 pub(crate) mod test_app;
@@ -26,7 +27,7 @@ use crate::model::arena::{Arena, Id};
 use crate::model::list::NodeList;
 use crate::model::view::ApplyState;
 use crate::options::Options;
-use nodes::{Bond, DNode, GNode};
+use nodes::{Bond, DNode, GNode, RNode, RadiusBond};
 
 /// The values of the manager globals (`DCM2_manager_globals`, 0x5a6ba0) and of the g2 globals that the slice
 /// reads. Each field gives its offset.
@@ -141,6 +142,24 @@ pub struct Partition {
     pub eqd_resolution_issues: bool,
     /// The byte +2786: the jiggle mode, `value != 1` of option 17703
     pub jiggle_mode: bool,
+    /// `radius_list` (+160). The original makes the list in the constructor. The port makes it at the first
+    /// `add_r` of the partition, thus `None` is an empty list.
+    pub radii: Option<Id<NodeList<RNode>>>,
+}
+
+/// The counters of the specified alignments in the global data of a partition (`DCM2_global_data`, partition +2400).
+/// `set_alignment` (0x3ff6b0) and the alignable pairs add to them. `DCM2_global_data::zero` (0x5a6160) clears them
+/// in `initialise_nodes` (0x640540).
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub struct AlignmentCounts {
+    /// The pp alignments that the solver must keep (+172)
+    pub pp: i32,
+    /// The tangent alignments that the solver must keep (+176)
+    pub tangent: i32,
+    /// The symmetry alignments (+180)
+    pub symmetry: i32,
+    /// The alignments of the circular patterns (+184)
+    pub circular_pattern: i32,
 }
 
 impl Partition {
@@ -169,6 +188,7 @@ impl Partition {
             unambiguous_watermark: false,
             eqd_resolution_issues: false,
             jiggle_mode: false,
+            radii: None,
         }
     }
 }
@@ -217,6 +237,14 @@ pub struct System<F> {
     /// The PGM solve iteration (manager +2224, `set_pgm_solve_iteration` 0x6937b0). The constructor writes 0, and
     /// `evaluate_partitions` and `re_evaluate_partitions` write 1 before each solve.
     pub solve_iteration: i32,
+    /// The radius nodes
+    pub r_nodes: Arena<RNode>,
+    /// The lists of radius nodes: the radius list of each partition
+    pub r_lists: Arena<NodeList<RNode>>,
+    /// The radius bonds
+    pub radius_bonds: Arena<RadiusBond>,
+    /// The lists of radius bonds, one for each geometry node with an r node
+    pub radius_bond_lists: Arena<NodeList<RadiusBond>>,
 }
 
 impl<F: Application> System<F> {
@@ -255,6 +283,10 @@ impl<F: Application> System<F> {
             cache_optimiser: None,
             app,
             solve_iteration: 0,
+            r_nodes: Arena::new(),
+            r_lists: Arena::new(),
+            radius_bonds: Arena::new(),
+            radius_bond_lists: Arena::new(),
         }
     }
 }

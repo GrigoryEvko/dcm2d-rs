@@ -49,6 +49,8 @@ pub struct GlobalData {
     pub biased: i32,
     /// The index of the active types table (+216)
     pub types_table: i32,
+    /// The alignment counters (+172 to +184): `set_alignment` (0x3ff6b0) adds to them, and `zero` clears them
+    pub alignments: super::AlignmentCounts,
 }
 
 impl GlobalData {

@@ -16,7 +16,7 @@ use super::{Partition, System};
 use crate::model::arena::Id;
 use crate::model::geometry::GeometryValue;
 use crate::model::kinds::GeometryKind;
-use crate::model::list::{NodeList, move_to_list};
+use crate::model::list::{NodeList, move_to_list, nodes_of};
 use crate::model::status::{convert_not_consistent, g_node_status_of};
 use crate::options::keys;
 
@@ -156,9 +156,13 @@ impl<F: Application> System<F> {
     /// - A point (0x5b8040): `point_point`.
     /// - A line (0x5bd690): `line_point`, then `line_direction`, normalised with [`Vec2::normalised`] because
     ///   manager globals byte +26 is 0.
-    /// - A circle (0x5b88f0): `circle_center`, then `circle_radius`. With `all`, the bits 1 to 3 of +372 clear.
+    /// - A circle (0x5b88f0): `circle_center`, then `circle_radius`. With `all`, the bits 1 to 3 of +372 clear
+    ///   first, also for an internal circle.
     pub(crate) fn read_geometry(&mut self, node: Id<GNode>, all: bool) {
-        let geometry = &self.g_nodes[node].geometry;
+        let geometry = &mut self.g_nodes[node].geometry;
+        if all && matches!(geometry.cached, Some(GeometryValue::Circle { .. })) {
+            geometry.flags_372 &= 0xFFFF_FFF1;
+        }
         if geometry.internal {
             return;
         }
@@ -173,8 +177,6 @@ impl<F: Application> System<F> {
                 GeometryValue::Line { point, direction }
             }
             Some(GeometryValue::Circle { .. }) => {
-                // The +372 flags of a circle come with the circle constraints (task B.1); `all` clears them.
-                let _ = all;
                 let centre = vec(self.app.circle_center(ag));
                 let radius = self.app.circle_radius(ag);
                 GeometryValue::Circle { centre, radius }
@@ -215,17 +217,32 @@ impl<F: Application> System<F> {
 
     /// `DCM2_g_node::dcm_status` (slot 97, 0x5ede10): the public status of a g node.
     ///
-    /// Frozen gives 2 (`G_FROZEN`), free gives the map of the internal status, and fixed gives 1 (`G_FIXED`). A
-    /// fixed node with a radius node or a lock chain comes with task B.1.
+    /// Frozen gives 2 (`G_FROZEN`), and free gives the map of the internal status. Fixed gives the same map if an r
+    /// node of the radius bonds fixes the node (slot 155), else 1 (`G_FIXED`). The lock chain of the owner list (slot
+    /// 10) is null for a partition list.
     #[must_use]
     pub fn dcm_status(&self, node: Id<GNode>) -> i32 {
         let g = &self.g_nodes[node];
+        let mapped = || g_node_status_of(g.s_status[status_slot(self.globals.apply_state.0)]);
         match g.fixed {
             FixedState::FROZEN => 2,
-            FixedState::FREE => g_node_status_of(g.s_status[status_slot(self.globals.apply_state.0)]),
+            FixedState::FREE => mapped(),
+            FixedState::FIXED if self.fixing_by_lock(node) => mapped(),
             FixedState::FIXED => 1,
             _ => 0,
         }
+    }
+
+    /// `DCM2_g_node::fixing_by_lock(true)` (0x5e5670): `true` if an r node of the radius bonds (g node +176) fixes
+    /// the node (slot 155, `fixing`). The owner list of a partition has no chain node (slot 10), thus the search
+    /// stops there. O(n) radius bonds.
+    #[must_use]
+    pub fn fixing_by_lock(&self, node: Id<GNode>) -> bool {
+        self.g_nodes[node].radius_bonds.is_some_and(|list| {
+            nodes_of(&self.radius_bonds, &self.radius_bond_lists, list)
+                .into_iter()
+                .any(|h| self.r_nodes[self.radius_bonds[h].r_node].fixing())
+        })
     }
 
     /// `DCM2_g_node::set_status(st, false)` (slot 29, 0x930f20): write the internal status into the slot of the
@@ -404,6 +421,28 @@ mod tests {
             [ids[2], ids[1], ids[0]]
         );
         assert_eq!(s.globals.cache_status, 2);
+    }
+
+    #[test]
+    fn the_full_circle_refresh_clears_the_cached_inversion_answer() {
+        let mut s = system(&[(3, Shape::Circle([5.0, 5.0], 1.5))]);
+        let c = s.add_g(AppPtr::from_addr(3)).expect("a circle");
+        s.g_nodes[c].geometry.flags_372 = 0x1F;
+        s.update_g_cache(c, false, 0);
+        assert_eq!(s.g_nodes[c].geometry.flags_372, 0x1F);
+        s.update_g_cache(c, true, 0);
+        assert_eq!(s.g_nodes[c].geometry.flags_372, 0x11);
+    }
+
+    #[test]
+    fn a_fixed_node_with_a_plain_radius_node_stays_fixed() {
+        let mut s = system(&[(3, Shape::Circle([5.0, 5.0], 1.5))]);
+        s.app.dimensions.insert(10, (DType::Radius, 2.0));
+        let c = s.add_g(AppPtr::from_addr(3)).expect("a circle");
+        s.add_r(AppPtr::from_addr(10), c).expect("a radius");
+        s.fix(c);
+        assert!(!s.fixing_by_lock(c));
+        assert_eq!(s.dcm_status(c), 1);
     }
 
     #[test]
