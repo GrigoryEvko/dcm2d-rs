@@ -494,8 +494,8 @@ impl<F: Application> System<F> {
     ///
     /// With no alt, the original calls `check_set_resolvable` for a set bond type only if
     /// `resolvable_as_set_member` (0x901050) gives `true` for that type. The port does not have that test. For circle
-    /// 2 of `o4_concentric_radius` and of `o4_tangent_circles`, the oracle measured `true` for the type 0. Thus the
-    /// original also calls `check_set_resolvable` there.
+    /// 2 of `o4_concentric_radius` and of `o4_tangent_circles`, directly after `prepare_for_resolve`, the oracle
+    /// measured `true` for the type 0. Thus the original also calls `check_set_resolvable` there.
     ///
     /// # Panics
     ///
@@ -1098,7 +1098,10 @@ impl<F: Application> System<F> {
                 self.split_radius(p, g, unknown);
             }
             3 => not_in_slice("DCM2_g_node::split_ellipse", 0x90_f230, "B.3"),
-            5..=15 | 22 | 23 | 25 | 26 | 30 | 31 => {
+            // `resolve_set(R, U, &stack)` makes a `DCM2_resolved_set` (geometry type 23, set type 1 for circle 2 of
+            // `o4_concentric_radius`, measured) at the head of R.
+            6 => not_in_slice("DCM2_g_node::resolve_set", 0x90_f160, "B.5"),
+            5 | 7..=15 | 22 | 23 | 25 | 26 | 30 | 31 => {
                 not_in_slice("the special resolves of DCM2_g_node::resolve", 0x90_f230, "B.4")
             }
             _ => {}

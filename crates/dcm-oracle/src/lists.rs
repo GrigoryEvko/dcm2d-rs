@@ -1038,7 +1038,7 @@ impl UtilCalls {
     /// no bond argument. The result is the counts of the util. O(n) in the active bonds.
     ///
     /// The util holds pointers to its own stack buffer (+8), thus it stays in one heap buffer that does not move. The
-    /// stack holds a maximum of 128 bonds without an allocation, thus the buffer needs no destructor.
+    /// stack holds a maximum of 128 bonds without an allocation, thus a destructor is not necessary.
     ///
     /// # Safety
     ///
