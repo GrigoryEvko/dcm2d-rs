@@ -39,22 +39,22 @@ impl<F: Application> System<F> {
         }
     }
 
-    /// Stop at the solve of `DCM_re_evaluate` (0x39ac10) for the paths of the equations that have no port: a
-    /// non-linear equation (`DCM2_e_node::nl_required_value`, 0x45b7d0, and the 1-D Newton solve) and a linear
-    /// equation with a g node term. A linear equation with variable terms only continues. O(e) in the e nodes.
+    /// Stop at the solve of `DCM_re_evaluate` (0x39ac10) for the paths of the equations that have no port: an
+    /// inequality, and an equation with a g node term. A linear equation and a non-linear equation with variable terms
+    /// continue: the non-linear paths stop at their first use (for example the derivative of `calculate_s_index`,
+    /// 0x2d4eb0, or `DCM2_e_node::nl_required_value`, 0x45b7d0). O(e) in the e nodes.
     ///
     /// # Panics
     ///
-    /// If an e node is not linear, or if a term of an e node is not a public variable.
+    /// If an e node is an inequality, or if a term of an e node is not a public variable.
     #[track_caller]
     pub(crate) fn stop_at_equation_solve(&self) {
         for (_, e) in self.e_nodes.iter() {
-            if e.equation.kind != super::e_node::EType::LINEAR {
-                not_ported(
-                    "DCM2_e_node::nl_required_value",
-                    0x45_b7d0,
-                    "B.2 (non-linear equations)",
-                );
+            if !matches!(
+                e.equation.kind,
+                super::e_node::EType::LINEAR | super::e_node::EType::NON_LINEAR
+            ) {
+                not_ported("the solve of an inequality", 0x45_b7d0, "B.2 (inequalities)");
             }
             if e.terms.iter().any(|t| !self.is_public_variable(t.variable)) {
                 not_ported("a g node term in the solve", 0x60_e680, "B.2 (non-linear equations)");

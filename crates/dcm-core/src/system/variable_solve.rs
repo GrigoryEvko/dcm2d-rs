@@ -614,12 +614,21 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "DCM2_e_node::nl_required_value (0x45b7d0)")]
-    fn the_solve_stops_at_a_non_linear_equation() {
+    #[should_panic(expected = "the solve of an inequality (0x45b7d0)")]
+    fn the_solve_stops_at_an_inequality_and_continues_with_a_non_linear_equation() {
         let (mut s, _, [e4, _]) = linear_two_variables();
-        s.stop_at_equation_solve();
         s.e_nodes[e4].equation.kind = EType::NON_LINEAR;
         s.stop_at_equation_solve();
+        s.e_nodes[e4].equation.kind = EType::INEQUALITY;
+        s.stop_at_equation_solve();
+    }
+
+    #[test]
+    #[should_panic(expected = "the derivative of a non-linear term (0x2d4eb0)")]
+    fn the_s_index_of_a_non_linear_term_stops() {
+        let (mut s, [v2, _], [e4, _]) = linear_two_variables();
+        s.e_nodes[e4].equation.kind = EType::NON_LINEAR;
+        let _ = s.public_variable_s_index(v2);
     }
 
     #[test]
