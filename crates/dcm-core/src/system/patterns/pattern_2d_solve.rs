@@ -409,6 +409,10 @@ mod tests {
             f64::from_bits(0x3fbf_da2c_8a03_03e8),
         );
         assert_eq!(offsets(&s), (j1 + d1, j2 + d2));
+        // The under-defined test (0xb60e7c) reads the values 2 and 1 with no rounding error in the state 5.
+        let view = s.bond_globals().view;
+        let values = s.bond_geometry(g[4]).patt2d_values(&view, true).map(f64::to_bits);
+        assert_eq!(values, [0x4000_0000_0000_0000, 0x3ff0_0000_0000_0000]);
     }
 
     /// A change of the first value in the state `at` gives the bit 512, and a change of the second value adds 1024.
