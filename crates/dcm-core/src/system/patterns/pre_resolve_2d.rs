@@ -170,14 +170,15 @@ impl<F: Application> System<F> {
         }
     }
 
-    /// The gact node of a star: the g node of the first bond of its first star d node (+528, `gact_node`,
-    /// 0x9cbd10 family). O(1).
+    /// The gact node of a star: the g node of the first bond of its first star d node (+528,
+    /// `DCM2_star_node::gact_node`, 0x9cd050). O(1).
     fn star_gact(&self, star: Id<GNode>) -> Id<GNode> {
         let [d1, _, _] = self.star_d_nodes(star);
         self.bonds[self.d_nodes[d1].bonds[0]].g_node
     }
 
-    /// The goth node of a star: the g node of the first bond of its second star d node (+536, `goth_node`). O(1).
+    /// The goth node of a star: the g node of the first bond of its second star d node (+536,
+    /// `DCM2_star_node::goth_node`, 0x9cd070). O(1).
     fn star_goth(&self, star: Id<GNode>) -> Id<GNode> {
         let [_, d2, _] = self.star_d_nodes(star);
         self.bonds[self.d_nodes[d2].bonds[0]].g_node
@@ -281,7 +282,7 @@ impl<F: Application> System<F> {
     }
 
     /// The active bonds of `g` (the first active count of +168) whose d node has the type `kind`: the count of
-    /// `DCM2_g_node::store_all_active(kind, stack, skip)` (0x5eaf30 family) without the bond of `skip`. O(b).
+    /// `DCM2_g_node::store_all_active(kind, stack, skip)` (0x5ea880) without the bond of `skip`. O(b).
     ///
     /// # Panics
     ///
@@ -297,7 +298,7 @@ impl<F: Application> System<F> {
             let pair_active = self.bonds[h].pair.is_some_and(|pair| !self.bonds[pair].passive);
             assert!(
                 self.d_nodes[d].flags & D_IDENTITY == 0 || !pair_active,
-                "store_all_active (0x5eaf30) through an identity in the pre-resolve of the 2D patterns comes with \
+                "store_all_active (0x5ea880) through an identity in the pre-resolve of the 2D patterns comes with \
                  task B.4"
             );
             if self.d_nodes[d].kind == kind && (class <= 0 || self.g_nodes[self.partner(h)].identity_class != class) {
@@ -392,7 +393,7 @@ impl<F: Application> System<F> {
     /// `patt2d_preproc_spider_symmetries(sys_dims)` (0x867930). O(d·b).
     ///
     /// For the first star d node of each 2D pattern star (status not 14), a goth node with a type bit of 0x407 and one
-    /// bond of `DCM2_hn_is_patt2d` gets `store_all_bonds(40)`. A bond of the type 40 starts the work of the pass
+    /// bond of `DCM2_hn_is_patt2d` gets `store_all_bonds(40)` (0x5ecc80). A bond of the type 40 starts the work of the pass
     /// (decompiled line 86).
     ///
     /// # Panics
@@ -449,7 +450,8 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For an active COINCIDENT on such a goth node: task B.4.
+    /// For an active COINCIDENT on such a goth node, and for a goth node that is not a point (the port did not read
+    /// that branch): task B.4.
     fn patt2d_coincident_test(&self, p: Id<Partition>, name: &str) {
         let mut flagged: Vec<Id<GNode>> = Vec::new();
         for d in nodes_of(&self.d_nodes, &self.d_lists, self.partitions[p].system_dimensions) {
@@ -461,9 +463,10 @@ impl<F: Application> System<F> {
             }
             flagged.push(star);
             let goth = self.star_goth(star);
-            if self.geometry(goth).kind != crate::model::kinds::GeometryKind::POINT {
-                continue;
-            }
+            assert!(
+                self.geometry(goth).kind == crate::model::kinds::GeometryKind::POINT,
+                "a goth node that is not a point in {name} comes with task B.4"
+            );
             assert!(
                 self.active_bonds_of_kind(goth, ConstraintKind::COINCIDENT, None)
                     .is_empty(),
@@ -472,7 +475,7 @@ impl<F: Application> System<F> {
         }
     }
 
-    /// `DCM2_patt2d_g_node::values_dimensioned(null, null)` (0x7a6a00 family): `true` if one of the first (active
+    /// `DCM2_patt2d_g_node::values_dimensioned(null, null)` (0x7a9cc0): `true` if one of the first (active
     /// count) radius bonds of `g` has an r node of the type 28 or 29. O(r).
     #[must_use]
     pub fn pattern_2d_values_dimensioned(&self, g: Id<GNode>) -> bool {
@@ -533,7 +536,7 @@ impl<F: Application> System<F> {
     /// `can_pre_resolve_hangoffs` gives `true`, and the stacks get, in the sequence of the calls: the bond 1 of +528,
     /// the bond 2 of d, the bond 1 of +544, then d, +528, +544, then the node and its star.
     ///
-    /// `resolve_singular_subsystems` (0x8c5a60) is `true`: the manager globals byte +251 is 0, the model box is null,
+    /// `resolve_singular_subsystems` (0x637b50) is `true`: the manager globals byte +251 is 0, the model box is null,
     /// and the mode is not 4 or 5. Thus the test of the parallel references does not run.
     ///
     /// A node with a second active bond of a 2D star d node goes to the next node (decompiled line 1224).
@@ -561,7 +564,7 @@ impl<F: Application> System<F> {
             };
             assert!(
                 !matches!(self.partitions[p].mode, 4 | 5),
-                "resolve_singular_subsystems (0x8c5a60) in a localised mode comes with task B.4"
+                "resolve_singular_subsystems (0x637b50) in a localised mode comes with task B.4"
             );
             if stars.len() > 1 {
                 continue;
@@ -769,7 +772,7 @@ impl<F: Application> System<F> {
     /// The moves of `prepare_for_resolve` (0x64eaf0, decompiled lines 161 and 162) and of `clean_up_nodes`
     /// (0x640850, lines 51 and 52): each d node of `pre_res_dim_list` (+120) goes to the head of the dimension list
     /// (+104), and each d node of `pre_res_sys_dim_list` (+128) to the head of the system dimension list (+144),
-    /// the head first (`DCM2_node_list::move_to_list`, 0x7300a0). Thus the sequence turns. O(d).
+    /// the head first (`DCM2_node_list::move_to_list`, 0x730b20). Thus the sequence turns. O(d).
     pub fn move_pre_res_lists_back(&mut self, p: Id<Partition>) {
         let partition = &self.partitions[p];
         let moves = [
@@ -790,6 +793,20 @@ mod tests {
     use crate::model::list::nodes_of;
     use crate::system::edit::status_slot;
     use crate::system::patterns::pattern_2d::tests::patterned;
+
+    #[test]
+    fn the_other_active_bonds_go_before_the_bonds_of_the_2d_stars() {
+        let (mut s, g, d) = patterned();
+        s.activate(d);
+        let star = s.patterned_2d_d(d).and_then(|data| data.star).expect("the star");
+        let d1 = s.star_d_nodes(star)[0];
+        let (own, star_bond) = (s.d_nodes[d].bonds[0], s.d_nodes[d1].bonds[0]);
+        s.activate_bond(own);
+        crate::model::list::move_to_head(&mut s.bonds, &mut s.bond_lists, star_bond);
+        assert_eq!(s.active_bonds(g[2]), [star_bond, own]);
+        s.move_patt2ds_to_tail_of_active(g[2]);
+        assert_eq!(s.active_bonds(g[2]), [own, star_bond]);
+    }
 
     /// The state of `p4_pattern_2d` after `DCM2_pre_resolve_2d_patterns`, measured with `gdb` at 0x64ebd3.
     #[test]

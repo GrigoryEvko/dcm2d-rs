@@ -297,8 +297,8 @@ impl<F: Application> System<F> {
     /// 5. `process_simple_dependence_constraints` does nothing for the slice. The apply-transforms state 2,
     ///    `reset_geometry_for_compute` on the unknown list. `reset_positioned` and the d node `reset_transform` have
     ///    no state in the port.
-    /// 6. `pre_process_constraints`, `pre_resolve`, `replace_2d_patterns`, and `prune_overconstrained(false)`. The
-    ///    moves of the pre-resolve lists (+120, +128) come in `clean_up_nodes`.
+    /// 6. `pre_process_constraints`, `pre_resolve`, `replace_2d_patterns`, `prune_overconstrained(false)`, and the
+    ///    moves of the pre-resolve lists (+120, +128) back to the dimension lists (0x64d8f4 and 0x64d907).
     /// 7. The abort test without a reset. An abort gives `clean_up_abort` and the result `false`.
     /// 8. `count_constraints`, `clean_up_nodes`, `e_status` 0, the twelve `DCM2_dof_cache` objects (no state in the
     ///    port), the byte +2428 = 1, and the apply-transforms state 0.
@@ -352,6 +352,8 @@ impl<F: Application> System<F> {
         self.replace_2d_patterns(p);
         // After an abort in `prune_overconstrained`, the sticky flag gives `true` with no callback.
         self.prune_overconstrained(p);
+        // 0x64d8f4 and 0x64d907: the pre-resolve lists go back to the dimension lists.
+        self.move_pre_res_lists_back(p);
         if self.user_abort(false) {
             self.clean_up_abort(p);
             return false;

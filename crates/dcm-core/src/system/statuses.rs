@@ -473,6 +473,8 @@ impl<F: Application> System<F> {
             self.linear_pattern_set_output_status(g, s);
             return;
         }
+        // Slot 68 of a 2D pattern node is `DCM2_patt2d_g_node::set_output_status` (0x7a6110).
+        self.stop_at_pattern_2d_slot(g, 68);
         self.node_data_set_output_status(g, s);
     }
 

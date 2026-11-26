@@ -375,8 +375,18 @@ impl<F: Application> System<F> {
     /// - Else: `DCM2_pre_resolve_general` if the last command (+2800) is not 8 or 9, and if the converted option
     ///   10280 is not 2 or 3 or the mode m is not 0. Then `DCM2_pre_resolve_2d_patterns`.
     ///
-    /// The two branches do nothing for the slice, thus the port does not read the manager globals byte +234.
+    /// The port has no field for the manager globals byte +234. With the options of the oracle the second branch
+    /// runs: `gdb` shows `DCM2_pre_resolve_2d_patterns` in `p4_pattern_2d`. `solving_for_foa` is false.
+    ///
+    /// # Panics
+    ///
+    /// For a localised mode (4 or 5) with a 2D pattern node: `just_pre_resolve_patt2d_nodes` (0x85f920) comes with
+    /// task B.4.
     pub fn pre_resolve(&mut self, p: Id<Partition>) {
+        assert!(
+            !matches!(self.partitions[p].mode, 4 | 5) || self.partitions[p].global_data.patterns == 0,
+            "just_pre_resolve_patt2d_nodes (0x85f920) of a localised mode comes with task B.4"
+        );
         let partition = &self.partitions[p];
         if !matches!(partition.last_command, 8 | 9) {
             // `conv_pre_resolving_level` (0x336230): the option values 1 to 4 give 0 to 3. The default 4 gives 3.
