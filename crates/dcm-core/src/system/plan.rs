@@ -759,6 +759,45 @@ mod tests {
             let main = self.s.main;
             self.s.resolve_geometries(main)
         }
+
+        /// The plan facts of the application ids 1, 2, and 3, as `plan_facts` of `dcm-oracle` reads them.
+        fn facts(&self) -> [Fact; 3] {
+            [1, 2, 3].map(|a| {
+                let node = &self.s.g_nodes[self.ids[&a]];
+                Fact {
+                    sequence: node.sequence,
+                    resolvable_type: node.resolvable_type,
+                    s_index_bits: node.s_index.to_bits(),
+                    s_index_case: node.s_index_case,
+                }
+            })
+        }
+    }
+
+    /// The plan facts of one node: the sequence (+320), the resolvable type (+288), and the s index (the bits of
+    /// the value and the case).
+    #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+    struct Fact {
+        /// The sequence of the resolve (+320)
+        sequence: i32,
+        /// The resolvable type (+288)
+        resolvable_type: i32,
+        /// The bits of the value of the s index
+        s_index_bits: u64,
+        /// The case of the s index
+        s_index_case: SIndexCase,
+    }
+
+    impl From<(i32, i32, f64, SIndexCase)> for Fact {
+        /// Make the facts from the sequence, the resolvable type, the value, and the case.
+        fn from((sequence, resolvable_type, value, s_index_case): (i32, i32, f64, SIndexCase)) -> Self {
+            Self {
+                sequence,
+                resolvable_type,
+                s_index_bits: value.to_bits(),
+                s_index_case,
+            }
+        }
     }
 
     fn point(a: usize, x: f64, y: f64) -> (usize, Shape) {
@@ -920,8 +959,62 @@ mod tests {
             );
             assert!(m.plan());
             assert_eq!(m.resolve_order(), [3, 2, 1], "swapped: {swapped}");
-            let sequences: Vec<i32> = [3, 2, 1].iter().map(|a| m.s.g_nodes[m.ids[a]].sequence).collect();
-            assert_eq!(sequences, [1, 2, 3]);
+            // The facts of the oracle after the solve: F keeps the s index of `construct`.
+            let expected = [
+                (3, 4, 0.0, SIndexCase::ZERO),
+                (2, 4, 0.042_108_213_082_245_69, SIndexCase::VALUE),
+                (1, 4, 2.0, SIndexCase::LARGE),
+            ];
+            assert_eq!(m.facts(), expected.map(Fact::from), "swapped: {swapped}");
+        }
+    }
+
+    /// The facts of the oracle for a point and a line with two bonds (`the_s_index_of_line_partners_in_the_original`
+    /// of `dcm-oracle`): the models a (a fixed line, a point with a distance to the line, a point on the line), b (a
+    /// point with a distance to a fixed point and to a free line), and c (a line with a distance to a fixed point and
+    /// to a free point). The first id is the fixed geometry.
+    #[test]
+    fn the_s_index_of_a_point_and_a_line_with_line_partners_agrees_with_the_original() {
+        /// One model: the geometry, the dimensions, and the facts of the original.
+        type Case<'a> = (&'a [(usize, Shape)], &'a [Dim], [Fact; 3]);
+        let line = |a: usize, p: [f64; 2], d: [f64; 2]| (a, Shape::Line(p, d));
+        let models: [Case<'_>; 3] = [
+            (
+                &[line(1, [0.0, 0.0], [1.0, 0.0]), point(2, 2.0, 3.0), point(3, 5.0, 0.5)],
+                &[
+                    (10, DType::Distance, 4.0, 2, 1),
+                    (11, DType::Coincident, 0.0, 3, 1),
+                    (12, DType::Distance, 6.0, 2, 3),
+                ],
+                [
+                    Fact::from((3, 4, 0.0, SIndexCase::ZERO)),
+                    Fact::from((2, 4, 0.768_221_279_597_375_7, SIndexCase::VALUE)),
+                    Fact::from((1, 4, 0.768_221_279_597_375_7, SIndexCase::VALUE)),
+                ],
+            ),
+            (
+                &[point(1, 0.0, 0.0), point(2, 1.5, 0.2), line(3, [3.0, 1.0], [0.6, 0.8])],
+                &[(10, DType::Distance, 2.0, 1, 2), (11, DType::Distance, 1.0, 2, 3)],
+                [
+                    Fact::from((3, 4, 0.0, SIndexCase::ZERO)),
+                    Fact::from((2, 4, 0.700_467_716_482_395_1, SIndexCase::VALUE)),
+                    Fact::from((1, 4, 2.0, SIndexCase::LARGE)),
+                ],
+            ),
+            (
+                &[point(1, 0.0, 0.0), line(2, [1.0, 0.3], [0.8, 0.6]), point(3, 3.2, 2.5)],
+                &[(10, DType::Distance, 2.0, 1, 2), (11, DType::Distance, 1.0, 2, 3)],
+                [
+                    Fact::from((3, 4, 0.0, SIndexCase::ZERO)),
+                    Fact::from((2, 4, 0.999_805_924_163_039_9, SIndexCase::VALUE)),
+                    Fact::from((1, 4, 2.0, SIndexCase::LARGE)),
+                ],
+            ),
+        ];
+        for (i, (geometry, dims, expected)) in models.into_iter().enumerate() {
+            let mut m = Model::new(geometry, dims, &[1]);
+            assert!(m.plan(), "model {i}");
+            assert_eq!(m.facts(), expected, "model {i}");
         }
     }
 

@@ -875,6 +875,97 @@ fn the_classes_of_the_slice_models_in_the_original() {
     }
 }
 
+/// The plan facts of three models with line partners in the original, after `add_all`, `fix` of the id 1, and
+/// `re_evaluate`: the sequence (+320), the resolvable type (+288), and the value, the bits, and the case of the s
+/// index, for the ids 1, 2, and 3. Each node with two bonds gets its s index from `s_index_from_two` (0x58b650).
+///
+/// - a: a fixed line, a point with a distance to the line and to a point on the line (COINCIDENT)
+/// - b: a fixed point, a point with a distance to the fixed point and to a free line
+/// - c: a fixed point, a line with a distance to the fixed point and to a free point (two point partners)
+#[test]
+fn the_s_index_of_line_partners_in_the_original() {
+    let Some((oracle, _)) = functions() else {
+        return;
+    };
+    type Facts = [(i32, i32, f64, u64, i32); 3];
+    let line = |id, p: [f64; 2], d: [f64; 2]| geometry(id, Shape::Line { point: p, direction: d });
+    let point = |id, p: [f64; 2]| geometry(id, Shape::Point(p));
+    let (distance, coincident) = (0, 6);
+    let fixed = (3, 4, 0.0, 0, 2);
+    let models: [(&str, Vec<GeometrySpec>, Vec<DimensionSpec>, Facts); 3] = [
+        (
+            "a",
+            vec![
+                line(1, [0.0, 0.0], [1.0, 0.0]),
+                point(2, [2.0, 3.0]),
+                point(3, [5.0, 0.5]),
+            ],
+            vec![
+                dimension(10, distance, 4.0, vec![2, 1]),
+                dimension(11, coincident, 0.0, vec![3, 1]),
+                dimension(12, distance, 6.0, vec![2, 3]),
+            ],
+            [
+                fixed,
+                (2, 4, 0.768_221_279_597_375_7, 0x3FE8_9544_CAFE_C8B6, 3),
+                (1, 4, 0.768_221_279_597_375_7, 0x3FE8_9544_CAFE_C8B6, 3),
+            ],
+        ),
+        (
+            "b",
+            vec![
+                point(1, [0.0, 0.0]),
+                point(2, [1.5, 0.2]),
+                line(3, [3.0, 1.0], [0.6, 0.8]),
+            ],
+            vec![
+                dimension(10, distance, 2.0, vec![1, 2]),
+                dimension(11, distance, 1.0, vec![2, 3]),
+            ],
+            [
+                fixed,
+                (2, 4, 0.700_467_716_482_395_1, 0x3FE6_6A3B_45C6_4312, 3),
+                (1, 4, 2.0, 0x4000_0000_0000_0000, 4),
+            ],
+        ),
+        (
+            "c",
+            vec![
+                point(1, [0.0, 0.0]),
+                line(2, [1.0, 0.3], [0.8, 0.6]),
+                point(3, [3.2, 2.5]),
+            ],
+            vec![
+                dimension(10, distance, 2.0, vec![1, 2]),
+                dimension(11, distance, 1.0, vec![2, 3]),
+            ],
+            [
+                fixed,
+                (2, 4, 0.999_805_924_163_039_9, 0x3FEF_FE68_FE54_12F2, 3),
+                (1, 4, 2.0, 0x4000_0000_0000_0000, 4),
+            ],
+        ),
+    ];
+    for (name, g, d, expected) in models {
+        let s = scenario(
+            g,
+            d,
+            vec![Step::AddAll, Step::Fix { id: 1 }, Step::ReEvaluate { flag: 1 }],
+        );
+        let (_, facts) = Runner::original(&oracle)
+            .run_with(&s, |hook| {
+                [1, 2, 3].map(|id| {
+                    let g = hook.node(id).expect("a node of the scenario");
+                    // SAFETY: the node is an active g node of the run.
+                    let f = unsafe { plan_facts(g) };
+                    (f.sequence, f.resolvable_type, f.s_value, f.s_value.to_bits(), f.s_case)
+                })
+            })
+            .expect("run the scenario");
+        assert_eq!(facts, expected, "model {name}");
+    }
+}
+
 /// The identity classes (the dword +144) of each geometry of the slice models in the original, in the order of the
 /// scenario ids. `DCM2_idimension_system::prune_identity` (0x632cd0) gives each point, line, and circle a class
 /// more than 0. Thus the byte +1688 of the solver of `DCM2_g_node::calculate_s_index` (0x90fa80), which tests
