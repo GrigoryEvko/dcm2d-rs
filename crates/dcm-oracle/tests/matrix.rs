@@ -7,7 +7,7 @@
 //! The tests do not give the original an input that makes it read or write outside an array:
 //!
 //! - A square solve or `plu_factorise` with no unknowns reads the value before the row scales.
-//! - `form_nr_svd` with `anorm = 0` continues its QR phase with `l = -1`, and writes before its arrays.
+//! - `form_nr_svd` with `anorm = 0` reads `w[-1]`, and then writes `rv1[-1]` (refer to [`anorm_is_positive`]).
 //!   [`svd_is_safe`] selects the inputs that are safe.
 //! - The degenerate solve with a truncation index after the last singular value reads after its array.
 //!
@@ -415,7 +415,8 @@ fn scale_of(segment: impl Iterator<Item = f64>) -> f64 {
 ///
 /// The function is not correct for a NaN: a step that does not occur because its scale is NaN writes
 /// `w_i = NaN · 0`. Then `maxsd` ignores the sum `|rv1_i| + |w_i|`, and `anorm` can stay 0 after a step that
-/// occurs. With `anorm = 0`, the QR phase of the original continues with `l = -1`, and it writes before its arrays.
+/// occurs. With `anorm = 0`, the convergence test of the original (decompiled 0x6b6990) reads `w[-1]` at `l = 0`. Then
+/// the cancellation loop starts at `l = -1` and writes `rv1[-1]`, before its heap array.
 fn anorm_is_positive(a: &Matrix) -> bool {
     let (m, n) = (a.rows(), a.cols());
     if n == 0 {
@@ -1136,6 +1137,62 @@ fn degenerate_agrees_with_nan_and_infinite_values() {
     );
 }
 
+/// The input that stopped the process with "double free or corruption" when the test gave it to the original goes
+/// only to the port. Its first column has a NaN, thus `w_0 = NaN · 0`, and the row step 0 writes NaN and infinite
+/// values into the other rows. The port decomposition then does not succeed, because `anorm` stays 0.
+#[test]
+fn the_input_that_corrupted_the_heap_goes_only_to_the_port() {
+    let (nan, inf) = (f64::NAN, f64::INFINITY);
+    let j = Matrix::from_column_major(
+        5,
+        4,
+        vec![
+            7.407_092_036_347_236,
+            -6.150_247_755_779_932,
+            0.0,
+            nan,
+            625.414_765_636_387_4,
+            -1.0,
+            -inf,
+            8.737_731_515_546_145,
+            0.0,
+            0.0,
+            888.010_634_209_178_2,
+            -850.907_605_658_520_5,
+            -3.690_672_730_359_694_7,
+            -500.245_676_231_331_35,
+            -5.804_596_726_996_972,
+            358.937_056_097_252_5,
+            6.105_143_897_308_095,
+            -4.932_867_510_299_530_5,
+            nan,
+            0.0,
+        ],
+    );
+    let mut w = vec![0.0; 4];
+    assert!(!form_nr_svd(&j, &mut w, None, None, None, None).solved);
+    assert!(!anorm_is_positive(&j));
+    let input = Degenerate {
+        j,
+        b: vec![
+            9.089_943_903_181_003e-10,
+            7.392_172_808_397_17,
+            0.0,
+            0.0,
+            -4.922_920_518_393_250_5,
+        ],
+        x: vec![
+            5.848_842_446_890_799,
+            0.575_553_255_995_034_8,
+            8.131_830_306_992_534,
+            -6.230_751_180_074_657e-10,
+        ],
+        angular_resolution: 10.0,
+        zero_tolerance: 1e-3,
+    };
+    assert_eq!(degenerate_hazard(&input), Some(Unsafe::Anorm));
+}
+
 // The LAPACK dispatch.
 
 /// The calls of the three LAPACK routines of the maths frustum: `dgels`, `dgesdd`, and `dgesv`.
@@ -1256,10 +1313,107 @@ fn frustum(missing: Option<usize>) -> [usize; 3] {
     table
 }
 
+/// One case of the LAPACK dispatch: the matrix size, the cutoff, and the missing routine.
+#[derive(Clone, Copy, Debug)]
+struct Dispatch {
+    /// The number of rows
+    rows: usize,
+    /// The number of columns
+    cols: usize,
+    /// The cutoff. A negative cutoff is 100
+    cutoff: i32,
+    /// The index of the null routine, or `None` for the full table
+    missing: Option<usize>,
+}
+
+/// Record the routine calls of one solve of the original. Add a difference if the original calls a routine with no
+/// LAPACK flag.
+fn record_calls(
+    what: &str,
+    case: Dispatch,
+    used_lapack: bool,
+    differences: &mut Vec<String>,
+    facts: &mut std::collections::BTreeSet<String>,
+) {
+    let made = calls();
+    if used_lapack {
+        facts.insert(format!("{what} {}: routine calls {made:?}", kind(case.rows, case.cols)));
+    } else if made != [0, 0, 0] {
+        differences.push(format!(
+            "{what} {case:?}: the original called {made:?} with no LAPACK flag"
+        ));
+    }
+}
+
+/// Compare the LAPACK flags and the results of the three solvers for one case.
+fn compare_dispatch(
+    matrices: &Matrices,
+    case: Dispatch,
+    differences: &mut Vec<String>,
+    facts: &mut std::collections::BTreeSet<String>,
+) {
+    let Dispatch {
+        rows,
+        cols,
+        cutoff,
+        missing,
+    } = case;
+    let table = frustum(missing);
+    let maths = table.as_ptr().cast::<c_void>();
+    let a = Matrix::from_row_major(rows, cols, &values(rows * cols, 0.61, 0.4));
+    let theirs_matrix = original(matrices, &a);
+    let (b, x) = (vec![1.0; rows], vec![3.0; cols]);
+    let port_cutoff = usize::try_from(cutoff).ok();
+    let recorder = Recorder::default();
+    let lapack: Option<&dyn Lapack> = missing.is_none().then_some(&recorder as &dyn Lapack);
+
+    clear_calls();
+    // SAFETY: the table has three routines with the signatures of the original, or a null routine.
+    let theirs = unsafe { matrices.solve_general_linear(&theirs_matrix, &b, &x, maths, cutoff) };
+    record_calls("solve_general_linear", case, theirs.used_lapack, differences, facts);
+    let mut ours = x.clone();
+    let outcome = solve_general_linear(&a, &b, &mut ours, lapack, port_cutoff);
+    if theirs.used_lapack != outcome.used_lapack || theirs.solved != outcome.solved || bits(&theirs.x) != bits(&ours) {
+        differences.push(format!(
+            "solve_general_linear {case:?}: original {theirs:?}, port {outcome:?} {ours:?}"
+        ));
+    }
+
+    clear_calls();
+    // SAFETY: as above.
+    let theirs = unsafe { matrices.solve_sparse(&theirs_matrix, &b, &x, maths, cutoff) };
+    record_calls(
+        "solve_sparse_linear_system",
+        case,
+        theirs.used_lapack,
+        differences,
+        facts,
+    );
+    let mut ours = x.clone();
+    let outcome = solve_sparse_linear_system(&a, &b, &mut ours, port_cutoff, lapack);
+    if theirs.used_lapack != outcome.used_lapack || theirs.solved != outcome.solved || bits(&theirs.x) != bits(&ours) {
+        differences.push(format!(
+            "solve_sparse_linear_system {case:?}: original {theirs:?}, port {outcome:?} {ours:?}"
+        ));
+    }
+
+    clear_calls();
+    // SAFETY: as above. The matrix has values that are not zero, thus `anorm` is more than 0.
+    let theirs = unsafe { matrices.form_nr_svd(&theirs_matrix, cols, true, true, maths, cutoff) };
+    record_calls("form_nr_svd", case, theirs.used_lapack, differences, facts);
+    let mut w = vec![f64::NAN; cols];
+    let (mut u, mut v) = (Matrix::default(), Matrix::default());
+    let outcome = form_nr_svd(&a, &mut w, Some(&mut u), Some(&mut v), lapack, port_cutoff);
+    if theirs.used_lapack != outcome.used_lapack || (theirs.used_lapack && theirs.solved != outcome.solved) {
+        differences.push(format!("form_nr_svd {case:?}: original {theirs:?}, port {outcome:?}"));
+    }
+}
+
 /// The original uses the maths frustum only if `min(rows, cols)` is more than the cutoff and the three
-/// routines are present. A negative cutoff is 100. The three solvers set their LAPACK flag in the same cases
-/// as the port. The original calls `dgesv` for a square matrix, `dgels` for a wide matrix, and no routine for a
-/// tall matrix in `solve_general_linear`. With `info = 1`, no solve succeeds.
+/// routines are present. A negative cutoff is 100: the cases 100 and 101 with the cutoff -1 show the limit. The
+/// three solvers set their LAPACK flag in the same cases as the port, and the original calls no routine without the
+/// flag. The original calls `dgesv` for a square matrix, `dgels` for a wide matrix, and no routine for a tall matrix
+/// in `solve_general_linear`. With `info = 1`, no solve succeeds.
 #[test]
 fn the_lapack_dispatch_agrees() {
     let Some((_oracle, matrices)) = matrices() else {
@@ -1267,79 +1421,31 @@ fn the_lapack_dispatch_agrees() {
     };
     let mut differences = Vec::new();
     let mut facts = std::collections::BTreeSet::new();
+    let mut cases = Vec::new();
     for missing in [None, Some(0), Some(1), Some(2)] {
-        let table = frustum(missing);
-        let maths = table.as_ptr().cast::<c_void>();
         for cutoff in [-1, 0, 1, 2, 3, 4, 100] {
             for rows in 1..=5_usize {
                 for cols in 1..=5_usize {
-                    let a = Matrix::from_row_major(rows, cols, &values(rows * cols, 0.61, 0.4));
-                    let theirs_matrix = original(&matrices, &a);
-                    let (b, x) = (vec![1.0; rows], vec![3.0; cols]);
-                    let port_cutoff = usize::try_from(cutoff).ok();
-                    let recorder = Recorder::default();
-                    let lapack: Option<&dyn Lapack> = missing.is_none().then_some(&recorder as &dyn Lapack);
-                    let label = format!("{rows} x {cols}, cutoff {cutoff}, missing routine {missing:?}");
-
-                    clear_calls();
-                    // SAFETY: the table has three routines with the signatures of the original, or a null routine.
-                    let theirs = unsafe { matrices.solve_general_linear(&theirs_matrix, &b, &x, maths, cutoff) };
-                    let mut ours = x.clone();
-                    let outcome = solve_general_linear(&a, &b, &mut ours, lapack, port_cutoff);
-                    if theirs.used_lapack != outcome.used_lapack
-                        || theirs.solved != outcome.solved
-                        || bits(&theirs.x) != bits(&ours)
-                    {
-                        differences.push(format!(
-                            "solve_general_linear {label}: original {theirs:?}, port {outcome:?} {ours:?}"
-                        ));
-                    }
-                    if theirs.used_lapack {
-                        facts.insert(format!(
-                            "solve_general_linear {}: routine calls {:?}",
-                            kind(rows, cols),
-                            calls()
-                        ));
-                    }
-
-                    clear_calls();
-                    // SAFETY: as above.
-                    let theirs = unsafe { matrices.solve_sparse(&theirs_matrix, &b, &x, maths, cutoff) };
-                    let mut ours = x.clone();
-                    let outcome = solve_sparse_linear_system(&a, &b, &mut ours, port_cutoff, lapack);
-                    if theirs.used_lapack != outcome.used_lapack
-                        || theirs.solved != outcome.solved
-                        || bits(&theirs.x) != bits(&ours)
-                    {
-                        differences.push(format!(
-                            "solve_sparse_linear_system {label}: original {theirs:?}, port {outcome:?} {ours:?}"
-                        ));
-                    }
-                    if theirs.used_lapack {
-                        facts.insert(format!(
-                            "solve_sparse_linear_system {}: routine calls {:?}",
-                            kind(rows, cols),
-                            calls()
-                        ));
-                    }
-
-                    clear_calls();
-                    // SAFETY: as above. The matrix has values that are not zero, thus `anorm` is more than 0.
-                    let theirs = unsafe { matrices.form_nr_svd(&theirs_matrix, cols, true, true, maths, cutoff) };
-                    let mut w = vec![f64::NAN; cols];
-                    let (mut u, mut v) = (Matrix::default(), Matrix::default());
-                    let outcome = form_nr_svd(&a, &mut w, Some(&mut u), Some(&mut v), lapack, port_cutoff);
-                    if theirs.used_lapack != outcome.used_lapack
-                        || (theirs.used_lapack && theirs.solved != outcome.solved)
-                    {
-                        differences.push(format!("form_nr_svd {label}: original {theirs:?}, port {outcome:?}"));
-                    }
-                    if theirs.used_lapack {
-                        facts.insert(format!("form_nr_svd {}: routine calls {:?}", kind(rows, cols), calls()));
-                    }
+                    cases.push(Dispatch {
+                        rows,
+                        cols,
+                        cutoff,
+                        missing,
+                    });
                 }
             }
         }
+    }
+    for (rows, cols) in [(100, 100), (101, 101), (100, 102), (101, 102), (102, 100), (102, 101)] {
+        cases.push(Dispatch {
+            rows,
+            cols,
+            cutoff: -1,
+            missing: None,
+        });
+    }
+    for case in cases {
+        compare_dispatch(&matrices, case, &mut differences, &mut facts);
     }
     eprintln!("The routine calls (dgels, dgesdd, dgesv) of the original with info = 1:");
     for fact in &facts {
