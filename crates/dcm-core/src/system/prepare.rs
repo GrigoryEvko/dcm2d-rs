@@ -19,6 +19,7 @@ use crate::model::list::{move_all, move_to_list, nodes_of};
 use crate::model::status::TStatus;
 use crate::model::transform::Transform2d;
 use crate::model::view::ApplyState;
+use crate::resolve::s_index::SIndex;
 
 /// The factor 0.2 of the linear accuracy of the partition constructor (the double at 0xb89f20).
 const ACCURACY_FACTOR: f64 = 0.2;
@@ -51,6 +52,23 @@ pub struct GlobalData {
     pub types_table: i32,
     /// The alignment counters (+172 to +184): `set_alignment` (0x3ff6b0) adds to them, and `zero` clears them
     pub alignments: super::AlignmentCounts,
+    /// The count of the SYMMETRIC constraints (+52): `count_dimension` (0x5a62e0) for the type 9. The slice has
+    /// none.
+    pub symmetric: i32,
+    /// The count of the PATTERNED constraints (+80): `count_dimension` for the type 16. The slice has none.
+    pub patterned: i32,
+    /// The count of the 2D pattern geometries (+84): `count_geometry` (0x5a6230) for the type 25. The slice has
+    /// none.
+    pub patterns: i32,
+    /// The count of the constraints of the type 30 (+168): `count_dimension` for the type 30. The slice has none.
+    pub type_30: i32,
+    /// The count of the DISTANCE constraints (+40): `count_dimension` for the type 0
+    pub distances: i32,
+    /// The count of the TANGENT constraints (+44): `count_dimension` for the type 7. `prune_parallel_profiles`
+    /// (0xa30f00) reads it.
+    pub tangents: i32,
+    /// The count of the PARALLEL and PERPENDICULAR constraints (+48): `count_dimension` for the types 4 and 5
+    pub parallels: i32,
 }
 
 impl GlobalData {
@@ -71,6 +89,22 @@ impl GlobalData {
             other @ (3..=11 | 16..=21 | 24..=26) => {
                 panic!("the geometry count of the type {other} comes with tasks B.3, B.4, and B.5")
             }
+            _ => {}
+        }
+    }
+
+    /// `DCM2_global_data::count_dimension(type)` (0x5a62e0) for the types of the slice and the types that the
+    /// pre-resolve gate reads: 0 adds 1 to +40, 4 and 5 to +48, 7 to +44, 9 to +52, 16 to +80, and 30 to +168. The
+    /// types 1, 2, and 6 have no counter. The port keeps no counter for the other types, which the slice does not
+    /// have (`add_d` stops for them).
+    pub fn count_dimension(&mut self, kind: i32) {
+        match kind {
+            0 => self.distances += 1,
+            4 | 5 => self.parallels += 1,
+            7 => self.tangents += 1,
+            9 => self.symmetric += 1,
+            16 => self.patterned += 1,
+            30 => self.type_30 += 1,
             _ => {}
         }
     }
@@ -262,9 +296,13 @@ impl<F: Application> System<F> {
     /// `DCM2_g_node::initialise()` (slot 194, 0x5fa9b0) for a geometry node of the slice (notes sections 93.5,
     /// 110.2, and 113.2).
     ///
+    /// `DCM2_roots::reset` (0x948130, decompiled line 74) makes the roots vector [0], writes +40 = 0 and the byte
+    /// +48 = 1. Thus `DCM2_roots::current` and the root number become 0.
+    /// `set_s_index_by_value(0.0)` (0x901ee0, line 84) writes the value 0.0 and the case of `set_case_from_value`,
+    /// which is 2 for 0.0.
+    ///
     /// The fields that the port does not keep: geometry +372 bit 4 (`set_being_moved(false)`), +276, +296 to
-    /// +311, +328, +336, +360, +368, +376, +448 (−1), +456 (−1.0), +464, the roots (`DCM2_roots::reset`), and the
-    /// case of the s index data. The node data (slot 45, 0x5de470) writes its +16 = 0 and its +24 = `my_set`,
+    /// +311, +328, +336, +360, +368, +376, +448 (−1), +456 (−1.0), and +464. The node data (slot 45, 0x5de470) writes its +16 = 0 and its +24 = `my_set`,
     /// which is null for a partition list. A node of the slice has no p nodes. `modify_type_classes` (0xb32240)
     /// is true only if the types table has the status 1. Interpretation, not read: no writer of 1 runs before
     /// `initialise_nodes`, thus `create_new_type_classes` does not run.
@@ -293,11 +331,17 @@ impl<F: Application> System<F> {
         // Slot 29 (`set_status(1, false)`, 0x930f20), then slot 33 (`copy_status_to_computing_slots`, 0x9d6590).
         node.s_status[k] = UNRESOLVED;
         node.s_status = [node.s_status[k]; 3];
+        node.root_number = 0;
         node.resolvable_type = 0;
         node.depth = -1;
         node.array_index = -1;
         // `set_s_index_by_value(0.0)` (0x901ee0) also sets bit 29 of +488. The mask of +488 that follows clears it.
-        node.s_index = 0.0;
+        let mut s = SIndex {
+            value: 0.0,
+            case: node.s_index_case,
+        };
+        s.set_case_from_value();
+        (node.s_index, node.s_index_case) = (s.value, s.case);
         node.heap_key = 0.0;
         node.sequence = -1;
         node.flags &= 0x8_0000;
@@ -321,13 +365,13 @@ impl<F: Application> System<F> {
     /// previous statuses get the current status. The flag word starts at 0 (no offset tree in the slice), and the
     /// rules of `set_identity` (0x400e90) and of the types 0, 2, and 43 set bit 0 and bit 8 again.
     ///
-    /// Slot 52 (`DCM2_d_node::activate(true)`, 0x414b30) activates the two bonds ([`Self::activate_bond`]): the
-    /// h node at d node +120, then its pair.
+    /// Then slot 52 (`activate(true)`, 0x414b30), which activates the two bonds again, and slot 258
+    /// (`set_alignment(null)`, decompiled lines 68 and 69). The resolve of a solve with a fixed end makes a bond
+    /// passive, and only slot 52 makes it active again.
     ///
-    /// Open (not ported): `DCM2_dimension_data::initialise(g2 byte +138, a1)`, the flag word +228, slot 38
-    /// (`set_rigidity`), the other steps of slot 52 (the status, `count_dimension`, the bit 0x800000 of the flag
-    /// word F, `set_circle_root`, and `reset_chirality`), and slot 258 (`set_alignment(null)`). Slot 210
-    /// (`update_type_classes`, 0x2802a0) returns at once, because `modify_type_classes` is false.
+    /// Open (not ported): `DCM2_dimension_data::initialise(g2 byte +138, a1)`, the flag word +228, and slot 38
+    /// (`set_rigidity`). Slot 210 (`update_type_classes`, 0x2802a0) returns at once, because `modify_type_classes`
+    /// is false.
     fn initialise_d_node(&mut self, d: Id<DNode>) {
         let k = super::edit::status_slot(self.globals.apply_state.0);
         let iteration = self.solve_iteration;
@@ -350,10 +394,8 @@ impl<F: Application> System<F> {
             0 if k1 == GeometryKind::LINE && k2 == GeometryKind::LINE => node.flags |= 0x100,
             _ => {}
         }
-        // Slot 52 (`DCM2_d_node::activate(true)`, 0x414b30) activates the h node at d node +120 and its pair (+64).
-        // The resolve of a solve with a fixed end passifies a bond, and only this step activates it again.
-        self.activate_bond(h1);
-        self.activate_bond(h2);
+        self.activate(d);
+        self.set_alignment(d);
     }
 
     /// `DCM2_g_node::initialise_resolving_bias()` (0x5f5f80) and `DCM2_resolving_bias::initialise()` (0x8fc530): the
@@ -449,10 +491,11 @@ impl<F: Application> System<F> {
     /// - `mark_inequality_dependents` (0x72f430): the e list is empty.
     /// - `impose_pre_snap_position`: the manager globals byte +28 is 0.
     ///
-    /// The objects that the port does not keep: the level-1 heap (+224) and the undesirable heap (+232) with
-    /// their hash tables (+2832, +2848), the types tables, the direction alignment table, the internal freedom
-    /// list, the bytes +2534 and +2661, the dword +2824, and the manager globals byte +27. The resolve stage
-    /// makes its own heaps.
+    /// The new level-1 heap (+224) and the empty hash table of its objects (+2832): decompiled lines 44 to 70. The
+    /// port has no undesirable heap (+232) and no hash table +2848 (task K.5).
+    ///
+    /// The objects that the port does not keep: the types tables, the direction alignment table, the internal
+    /// freedom list, the bytes +2534 and +2661, the dword +2824, and the manager globals byte +27.
     pub fn initialise_nodes(&mut self, p: Id<Partition>, a1: bool) {
         let _ = a1;
         self.partitions[p].global_data.zero();
@@ -483,6 +526,10 @@ impl<F: Application> System<F> {
         data.biased = data
             .biased
             .wrapping_add(i32::try_from(biased).expect("a partition holds less than 2^31 nodes"));
+        let plan = &mut self.partitions[p].plan;
+        plan.level_1_heap = crate::model::heap::Heap::new();
+        plan.level_1_items = crate::model::arena::Arena::new();
+        plan.level_1_table.clear();
         self.partitions[p].plan_counter = 1;
         self.initialise_accuracies(p);
         self.partitions[p].global_data.types_table = 0;
@@ -495,8 +542,8 @@ impl<F: Application> System<F> {
     ///    constraint loops, and the internal freedom table have no state in the port.
     /// 2. The erase of the list at +2648, of the system dimension list (+144), of the system radius list (+152), of
     ///    the system equation list (+200), and of the soft references (+216). The port has only the system
-    ///    dimension list, and step 17 of `partition()` erases it before the reset. The pre-resolve lists (+120,
-    ///    +128) are empty.
+    ///    dimension list: slot 21 on its head until it is empty ([`Self::erase_system_dimensions`]). It holds the
+    ///    between-fixed d nodes of `prune_overconstrained`. The pre-resolve lists (+120, +128) are empty.
     /// 3. `DCM2_d_node_list::clean_up` on the dimension list: slot 37 of a d node (`DCM2_d_node::clean_up`,
     ///    0x414c90) moves a bond back to its initial g node. Only an identity or a split moves a bond, and the slice
     ///    has none. The other d and r lists are empty.
@@ -513,16 +560,11 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// If an internal g node is in a list: `DCM2_g_node::clean_up` erases it (slot 21). Also if the system
-    /// dimension list holds a node: the erase of a between-fixed d node of a partition that is not main is not in
-    /// the slice.
+    /// If an internal g node is in a list: `DCM2_g_node::clean_up` erases it (slot 21).
     fn clean_up_nodes(&mut self, p: Id<Partition>) {
         self.partitions[p].global_data.types_table = 0;
+        self.erase_system_dimensions(p);
         let partition = &self.partitions[p];
-        assert!(
-            self.d_lists[partition.system_dimensions].is_empty(),
-            "the erase of the system dimension list in clean_up_nodes is not in the slice: partition() erases it"
-        );
         let (unknown, resolved, unresolved) = (partition.unknown, partition.resolved, partition.unresolved);
         let sources = [Some(unresolved), Some(resolved), partition.plan.unresolvable];
         for source in sources.into_iter().flatten() {

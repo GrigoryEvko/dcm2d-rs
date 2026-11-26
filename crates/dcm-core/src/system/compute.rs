@@ -79,7 +79,7 @@ fn half_space(raw: i32) -> HalfSpace {
 ///
 /// With b the base point (slot 51 with `true`) and d the direction (slot 52 with `(true, true)`) of the line, and
 /// n = (d.y, −d.x), the result is `p − ((p − b)·n)·n`. The products and the sums are in the order of the original.
-fn ln_projected_point(p: Vec2, line: &BondGeometry, ctx: &ViewContext) -> Vec2 {
+pub(crate) fn ln_projected_point(p: Vec2, line: &BondGeometry, ctx: &ViewContext) -> Vec2 {
     let b = line.line_base_point(ctx);
     let d = line.line_direction(ctx, true, true);
     let n = Vec2::new(d.y, -d.x);
@@ -168,7 +168,8 @@ impl<F: Application> System<F> {
     /// The globals of a bond: the manager globals and the g2 globals of the geometry (`globals_seed`, 0x2beb30).
     ///
     /// The byte g2 +9 (`renorm`) is 0 after the constructor of the g2 globals (0x5a63d0). The byte g2 +138 permits
-    /// the root writes. The slice keeps it in [`super::Globals::root_writes`].
+    /// the root writes. The slice keeps it in [`super::Globals::root_writes`]. The byte g2 +8 is
+    /// [`super::Globals::correct_s_indices_required`].
     #[must_use]
     pub fn bond_globals(&self) -> BondGlobals {
         let r = &self.globals.resolutions;
@@ -185,6 +186,7 @@ impl<F: Application> System<F> {
                 epsilon: r.relative,
                 renorm: false,
             },
+            correct_s_indices: self.globals.correct_s_indices_required,
         }
     }
 
@@ -193,7 +195,7 @@ impl<F: Application> System<F> {
     /// # Panics
     ///
     /// If the geometry has no cached value.
-    fn bond_geometry(&self, g: Id<GNode>) -> BondGeometry {
+    pub(super) fn bond_geometry(&self, g: Id<GNode>) -> BondGeometry {
         let geometry = &self.g_nodes[g].geometry;
         BondGeometry {
             kind: geometry.kind,
@@ -201,6 +203,7 @@ impl<F: Application> System<F> {
                 .cached
                 .expect("a geometry of the compute has a cached value (option 10000)"),
             slots: geometry.slots,
+            copy: false,
         }
     }
 
@@ -284,17 +287,11 @@ impl<F: Application> System<F> {
         let (mut ok, mut v) = (true, 0.0);
         if with_value {
             // Slot 156 takes the two geometries in the order of the ends of the d node.
-            let value = |n: Id<GNode>| {
-                self.g_nodes[n]
-                    .geometry
-                    .cached
-                    .expect("a geometry of the compute has a cached value (option 10000)")
-            };
             let ev = d_node_effective_value(
                 &dn.data,
                 CircleRoot(dn.circle_roots[1]),
-                &value(e1),
-                &value(e2),
+                &self.value_in_view(e1),
+                &self.value_in_view(e2),
                 globals.linear,
             );
             (ok, v) = (ev.valid, ev.value);
@@ -658,13 +655,14 @@ impl<F: Application> System<F> {
 
     /// The copy of the geometry that moves in a rigid compute: `DCM2_copy_geometry::reset_original` (0x5bc390)
     /// sets identity slots, and `copy_transforms_from` copies the slots of the geometry when the manager globals
-    /// byte +19 ("use best code") is 0.
+    /// byte +19 ("use best code") is 0. The result is a copy ([`BondGeometry::copy`]).
     fn rigid_copy(&self, g: BondGeometry) -> BondGeometry {
-        if self.globals.use_best_code {
+        let g = if self.globals.use_best_code {
             BondGeometry::new(g.kind, g.value)
         } else {
             g
-        }
+        };
+        BondGeometry { copy: true, ..g }
     }
 
     /// Move a node with one bond as a rigid body: `DCM2_rigid_set_g_compute(h, root, prop, b4, T, null)`
@@ -768,8 +766,8 @@ impl<F: Application> System<F> {
             "the copies of DCM2_rigid_set_g_g_compute (0x2fad50) with use best code are not ported"
         );
         for b in [&mut b1, &mut b2] {
-            let copy = b.moving.expect("a loaded bond has the geometry of its node");
-            b.load_geom(copy, false);
+            let g = b.moving.expect("a loaded bond has the geometry of its node");
+            b.load_geom(BondGeometry { copy: true, ..g }, false);
         }
         let (p1, p2) = (self.partner(h1), self.partner(h2));
         let pk = |n: Id<GNode>| self.g_nodes[n].geometry.kind;

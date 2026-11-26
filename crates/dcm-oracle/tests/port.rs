@@ -45,118 +45,7 @@ const CREATION: usize = 2;
 /// The known differences between the port and the original: the scenario name (with the suffix of the variant), the
 /// index of the first different entry, and the task that removes the difference. The test fails if the difference
 /// moves or goes away, thus each fix also changes this list.
-const KNOWN_DIFFERENCES: &[(&str, usize, &str)] = &[
-    (
-        "k2_not_consistent",
-        49,
-        "the resolve order of the points 3 and 4 (resolve_geometries, refer to tests/lists.rs)",
-    ),
-    (
-        "k2_not_consistent_with_queries",
-        61,
-        "the resolve order of the points 3 and 4 (resolve_geometries, refer to tests/lists.rs)",
-    ),
-    (
-        "r5c_shared_fixed",
-        32,
-        "the resolve order of a star (DCM2_pre_resolve_general, task L.3 part b)",
-    ),
-    (
-        "r5c_shared_fixed_with_queries",
-        40,
-        "the resolve order of a star (DCM2_pre_resolve_general, task L.3 part b)",
-    ),
-    (
-        "r5_star",
-        32,
-        "the resolve order of a star (DCM2_pre_resolve_general, task L.3 part b)",
-    ),
-    (
-        "r5_star_with_queries",
-        40,
-        "the resolve order of a star (DCM2_pre_resolve_general, task L.3 part b)",
-    ),
-    (
-        "r5_star_swapped",
-        32,
-        "the resolve order of a star (DCM2_pre_resolve_general, task L.3 part b)",
-    ),
-    (
-        "r5_star_swapped_with_queries",
-        40,
-        "the resolve order of a star (DCM2_pre_resolve_general, task L.3 part b)",
-    ),
-    (
-        "r5b_status_repeat",
-        34,
-        "the node that resolves last moves: the original moves the line (probably DCM2_pre_resolve_general, task L.3 part b)",
-    ),
-    (
-        "r5b_status_repeat_with_queries",
-        42,
-        "the node that resolves last moves: the original moves the line (probably DCM2_pre_resolve_general, task L.3 part b)",
-    ),
-    (
-        "k3b_point_on_fixed_circle",
-        44,
-        "the resolve order of two level-1 points, as in a star (probably DCM2_pre_resolve_general, task L.3 part b), and the distance to a circle with the circle root 0 (set_circle_root, 0x407160, task G.7)",
-    ),
-    (
-        "k3b_point_on_fixed_circle_with_queries",
-        52,
-        "the resolve order of two level-1 points, as in a star (probably DCM2_pre_resolve_general, task L.3 part b), and the distance to a circle with the circle root 0 (set_circle_root, 0x407160, task G.7)",
-    ),
-    (
-        "k3b_point_at_fixed_centre",
-        44,
-        "the resolve order of two level-1 points, as in a star (probably DCM2_pre_resolve_general, task L.3 part b), and the distance to a circle with the circle root 0 (set_circle_root, 0x407160, task G.7)",
-    ),
-    (
-        "k3b_point_at_fixed_centre_with_queries",
-        52,
-        "the resolve order of two level-1 points, as in a star (probably DCM2_pre_resolve_general, task L.3 part b), and the distance to a circle with the circle root 0 (set_circle_root, 0x407160, task G.7)",
-    ),
-    (
-        "k3b_tangent_circles",
-        47,
-        "the resolve order of two level-1 points, as in a star (probably DCM2_pre_resolve_general, task L.3 part b), and the distance to a circle with the circle root 0 (set_circle_root, 0x407160, task G.7)",
-    ),
-    (
-        "k3b_tangent_circles_with_queries",
-        55,
-        "the resolve order of two level-1 points, as in a star (probably DCM2_pre_resolve_general, task L.3 part b), and the distance to a circle with the circle root 0 (set_circle_root, 0x407160, task G.7)",
-    ),
-    (
-        "r5_circle_radius_tangent",
-        31,
-        "the circle root of a TANGENT is 0: DCM2_d_node::set_circle_root (0x407160) of activate is not ported (task G.7)",
-    ),
-    (
-        "r5_circle_radius_tangent_with_queries",
-        35,
-        "the circle root of a TANGENT is 0: DCM2_d_node::set_circle_root (0x407160) of activate is not ported (task G.7)",
-    ),
-    (
-        "lines_and_circle",
-        67,
-        "the circle moves first in the original (probably the circle root of the TANGENT, set_circle_root, task G.7)",
-    ),
-    (
-        "lines_and_circle_with_queries",
-        81,
-        "the circle moves first in the original (probably the circle root of the TANGENT, set_circle_root, task G.7)",
-    ),
-    (
-        "r5_line_angle_distance",
-        58,
-        "the translation of the transform after the incremental re_evaluate (path B) is 32 ULP different (to find, task K.4)",
-    ),
-    (
-        "r5_line_angle_distance_with_queries",
-        64,
-        "the translation of the transform after the incremental re_evaluate (path B) is 32 ULP different (to find, task K.4)",
-    ),
-];
+const KNOWN_DIFFERENCES: &[(&str, usize, &str)] = &[];
 
 /// Play a scenario on the port, compare the log with the record, and panic with the first difference.
 ///
@@ -244,7 +133,19 @@ port_tests!(
     k3b_radius_partitions,
     k3b_shared_fixed_line,
     k3b_tangent_circles,
+    k6_chain_four,
+    k6_components_and_free,
+    k6_point_line_distance,
+    k6_point_line_distance_chain_only,
+    k6_point_on_line,
+    k6_r5_chain,
+    k6_r5_star,
+    k6_square,
+    k6_triangle,
+    k6_two_points,
     lines_and_circle,
+    n3_angle_lines_numerical,
+    n3_angle_lines_numerical_free,
     o4_angle_lines,
     o4_circle_circle_distance,
     o4_concentric_radius,

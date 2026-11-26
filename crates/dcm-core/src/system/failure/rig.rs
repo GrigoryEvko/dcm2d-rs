@@ -366,6 +366,7 @@ impl<F: Application> System<F> {
                 .cached
                 .expect("a support of the rigid set test has a cached value (option 10000)"),
             slots: geometry.slots,
+            copy: false,
         }
     }
 

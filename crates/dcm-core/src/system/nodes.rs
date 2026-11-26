@@ -50,7 +50,12 @@ pub struct Geometry {
     /// +424 and direction +440, circle centre +424 and radius +440). `None` for a geometry with no cache
     /// (`DCM2_geometry_base`, or a plain `DCM2_geometry` when option 10000 is off).
     pub cached: Option<GeometryValue>,
-    /// The flag word +372. The constructor writes 0. The bits 1 to 3 hold the cached answer of
+    /// The flag word +372. The constructors of `DCM2_geometry` with a type (0x5b3b60, 0x5b3cc0, and 0x5b3e20) write
+    /// the 16 bytes at 0xB99A00 into +368, thus +372 gets 1. The default constructor (0x5b3a30) writes 0. The
+    /// constructor of `DCM2_geometry_base` (0x5b3850) does not write +368 thru +383. The port writes 1 also for the
+    /// types of that class, which the slice does not have.
+    /// Bit 0 makes `reset_for_compute` (0x5b4eb0) write the identity into the slot of the state 4, 5, or 8, and
+    /// makes `transform_for_propagation_onto` (0x5bca70) copy the slot. The bits 1 to 3 hold the cached answer of
     /// `circle_allow_inversion` (`cache_allow_circle_inversion`, 0x5bb9e0), and the circle refresh with `all`
     /// clears them (0x5b88f0).
     pub flags_372: u32,
@@ -86,7 +91,7 @@ impl Geometry {
             internal: false,
             slots: TransformSlots::default(),
             cached,
-            flags_372: 0,
+            flags_372: 1,
         }
     }
 
@@ -187,6 +192,10 @@ pub struct GNode {
     /// The identity class (+144): `prune_identity` (0x632cd0) gives each point, line, and circle of main a class
     /// number from 1. The nodes that identity bonds connect have the same class. The constructor writes 0.
     pub identity_class: i32,
+    /// The equivalence classes (+148 to +163): the parallel class (+148), the concentric class (+152), the equal
+    /// radius class (+156), and the distance class (+160). `reset_equivalence_classes` (0x5e82e0) writes 0 into
+    /// the four, and `partition_geometry` (0x493ac0) writes them.
+    pub classes: [i32; 4],
 }
 
 impl GNode {
@@ -228,6 +237,7 @@ impl GNode {
             root_number: 0,
             changed: super::changes::NO_CHANGE,
             identity_class: 0,
+            classes: [0; 4],
         }
     }
 }

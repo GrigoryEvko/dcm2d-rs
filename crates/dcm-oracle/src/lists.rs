@@ -14,6 +14,7 @@
 use std::ffi::c_void;
 
 use dcm_core::model::arena::Id;
+use dcm_core::model::geometry::GeometryValue;
 use dcm_core::model::list::{NodeList, nodes_of};
 use dcm_core::system::nodes::{DNode, GNode};
 use dcm_core::system::{Partition, System};
@@ -22,6 +23,7 @@ use crate::internal::Locator;
 use crate::loader::{Error, Oracle};
 use crate::model::app_id;
 use crate::port::PortApp;
+use crate::transform::{TransformValue, Transforms};
 
 /// The id that a list gives for a node with no scenario id, for example an internal node of the solver.
 pub const NO_ID: u32 = 0;
@@ -283,6 +285,332 @@ pub fn port_system_lists(system: &System<PortApp>) -> Vec<PartitionLists> {
     system.partition_list.iter().map(|&p| port_lists(system, p)).collect()
 }
 
+/// The byte offset of the geometry in a g node of the original.
+const G_GEOMETRY: usize = 208;
+/// The byte offset of the first transform slot in a geometry. Slot k is at +56 + 56·k.
+const GEOMETRY_SLOTS: usize = 56;
+/// The byte offset of the pointer to the rigid concatenation in a geometry. A null pointer means no concatenation.
+const GEOMETRY_RIGID: usize = 336;
+
+/// The transform state of the geometry of one g node (notes sections 94.4 and 105.2).
+#[derive(Clone, PartialEq, Debug)]
+pub struct GeometryState {
+    /// The five transform slots (+56 + 56·k)
+    pub slots: [TransformValue; 5],
+    /// The rigid concatenation (+336), if the geometry has one
+    pub rigid: Option<TransformValue>,
+    /// The cached values: the position of a point (+392), the base point and the direction of a line (+424, +440),
+    /// or the centre and the radius of a circle (+424, +440). Other types give no value.
+    pub cached: Vec<f64>,
+    /// The flag word +372. Bit 0 makes `reset_for_compute` (0x5b4eb0) write the identity into the slot of the state.
+    pub flags_372: u32,
+}
+
+impl std::fmt::Display for GeometryState {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let bits = |values: &[f64]| {
+            values
+                .iter()
+                .map(|v| format!("{v:?} [{:016x}]", v.to_bits()))
+                .collect::<Vec<_>>()
+                .join(", ")
+        };
+        let transform = |t: &TransformValue| {
+            format!(
+                "{} scale {:?} offsets ({:?}, {:?})",
+                bits(&[t.c, t.s, t.tx, t.ty]),
+                t.scale,
+                t.offset_1,
+                t.offset_2
+            )
+        };
+        writeln!(f, "    cached {} flags +372 {:#x}", bits(&self.cached), self.flags_372)?;
+        for (k, t) in self.slots.iter().enumerate() {
+            writeln!(f, "    slot {k}: {}", transform(t))?;
+        }
+        match &self.rigid {
+            Some(t) => write!(f, "    rigid: {}", transform(t)),
+            None => write!(f, "    rigid: none"),
+        }
+    }
+}
+
+/// Return the transform state of the geometry of a g node of the original.
+///
+/// # Safety
+///
+/// `g` must be an active g node of the original with a geometry.
+///
+/// # Errors
+///
+/// If a scale object has an unknown kind.
+pub unsafe fn original_geometry_state(g: *const c_void) -> Result<GeometryState, Error> {
+    // SAFETY: the caller guarantees an active g node. Its geometry holds five transforms at +56 + 56·k, a pointer
+    // to the rigid concatenation or null at +336, and its type at +24.
+    unsafe {
+        let geometry = field(g.cast(), G_GEOMETRY);
+        let mut slots = [TransformValue::IDENTITY; 5];
+        for (k, slot) in slots.iter_mut().enumerate() {
+            *slot = TransformValue::read(geometry.add(GEOMETRY_SLOTS * (k + 1)).cast())?;
+        }
+        let rigid = field(geometry, GEOMETRY_RIGID);
+        let rigid = if rigid.is_null() {
+            None
+        } else {
+            Some(TransformValue::read(rigid.cast())?)
+        };
+        let values = |offset: usize, n: usize| -> Vec<f64> {
+            (0..n)
+                .map(|i| geometry.add(offset + 8 * i).cast::<f64>().read())
+                .collect()
+        };
+        let cached = match geometry.add(24).cast::<i32>().read() {
+            0 => values(392, 2),
+            1 => values(424, 4),
+            2 => values(424, 3),
+            _ => Vec::new(),
+        };
+        let flags_372 = geometry.add(372).cast::<u32>().read();
+        Ok(GeometryState {
+            slots,
+            rigid,
+            cached,
+            flags_372,
+        })
+    }
+}
+
+/// Return the g node of the port that has the scenario id `id`. O(n) in the g nodes.
+#[must_use]
+pub fn port_g_node(system: &System<PortApp>, id: u32) -> Option<Id<GNode>> {
+    system
+        .g_nodes
+        .iter()
+        .map(|(g, _)| g)
+        .find(|&g| port_g_id(system, g) == id)
+}
+
+/// Return the transform state of the geometry of a g node of the port.
+#[must_use]
+pub fn port_geometry_state(system: &System<PortApp>, g: Id<GNode>) -> GeometryState {
+    let geometry = &system.g_nodes[g].geometry;
+    let cached = match geometry.cached {
+        Some(GeometryValue::Point { position }) => vec![position.x, position.y],
+        Some(GeometryValue::Line { point, direction }) => vec![point.x, point.y, direction.x, direction.y],
+        Some(GeometryValue::Circle { centre, radius }) => vec![centre.x, centre.y, radius],
+        None => Vec::new(),
+    };
+    GeometryState {
+        slots: geometry.slots.slots.each_ref().map(TransformValue::from_core),
+        rigid: geometry.slots.rigid.as_ref().map(TransformValue::from_core),
+        cached,
+        flags_372: geometry.flags_372,
+    }
+}
+
+/// The byte offset of the pointer to the g2 globals in a geometry. The dword at +0 of the g2 globals is the
+/// apply-transforms state.
+const GEOMETRY_G2: usize = 8;
+/// The byte offset of the bond list (h nodes) in a g node.
+const G_BONDS: usize = 168;
+/// The vtable slot of `value(bool)` of a geometry (`DCM2_geometry::value`, 0x5b0f50).
+const SLOT_VALUE: usize = 169;
+/// The vtable slot of `direction(bool, bool)` of a geometry (`DCM2_geometry::direction`, 0x5b0bd0).
+const SLOT_DIRECTION: usize = 172;
+
+/// The mangled names of the functions of [`GeometryCalls`].
+mod geometry_names {
+    /// `DCM2_geometry::transform(DCM2_transform_2d*) const`
+    pub const TRANSFORM: &str = "_ZNK13DCM2_geometry9transformEP17DCM2_transform_2d";
+    /// `DCM2_g_node::root_number() const`
+    pub const ROOT_NUMBER: &str = "_ZNK11DCM2_g_node11root_numberEv";
+    /// `DCM2_rigid_set_g_g_compute(DCM2_h_node*, DCM2_h_node*, int, bool, bool, DCM2_transform_2d*,
+    /// DCM2_star_set_base*, bool)`
+    pub const RIGID_SET_G_G_COMPUTE: &str =
+        "_Z26DCM2_rigid_set_g_g_computeP11DCM2_h_nodeS0_ibbP17DCM2_transform_2dP18DCM2_star_set_baseb";
+}
+
+/// The signature of `value(bool)` (slot 169): the result memory first.
+type ValueFn = unsafe extern "C" fn(*mut [f64; 2], *const c_void, bool) -> *mut [f64; 2];
+/// The signature of `direction(bool, bool)` (slot 172): the result memory first.
+type DirectionFn = unsafe extern "C" fn(*mut [f64; 2], *const c_void, bool, bool) -> *mut [f64; 2];
+
+/// Typed pointers to the geometry functions of the original that the transform probe calls. Call them only while a
+/// run of the original is active.
+#[derive(Clone, Copy, Debug)]
+pub struct GeometryCalls {
+    /// [`geometry_names::TRANSFORM`]
+    transform: unsafe extern "C" fn(*const c_void, *mut c_void),
+    /// [`geometry_names::ROOT_NUMBER`]
+    root_number: unsafe extern "C" fn(*const c_void) -> i32,
+    /// [`geometry_names::RIGID_SET_G_G_COMPUTE`]
+    rigid_set_g_g_compute:
+        unsafe extern "C" fn(*mut c_void, *mut c_void, i32, bool, bool, *mut c_void, *mut c_void, bool) -> i32,
+}
+
+impl GeometryCalls {
+    /// Find the functions in the `.symtab` of the original.
+    ///
+    /// # Errors
+    ///
+    /// If the `.symtab` cannot be read, or if a symbol is missing.
+    pub fn load(oracle: &Oracle) -> Result<Self, Error> {
+        let l = Locator::get(oracle)?;
+        // SAFETY (each field): the signature comes from the decompiled text of the function.
+        unsafe {
+            Ok(Self {
+                transform: l.function(geometry_names::TRANSFORM)?,
+                root_number: l.function(geometry_names::ROOT_NUMBER)?,
+                rigid_set_g_g_compute: l.function(geometry_names::RIGID_SET_G_G_COMPUTE)?,
+            })
+        }
+    }
+
+    /// Set the apply-transforms state of the g2 globals of the geometry of `g`, and return the old state.
+    ///
+    /// # Safety
+    ///
+    /// `g` must be an active g node of the original with a geometry.
+    pub unsafe fn set_apply_state(g: *const c_void, state: i32) -> i32 {
+        // SAFETY: the caller guarantees the node. The geometry holds a pointer to the active g2 globals at +8.
+        unsafe {
+            let g2 = field(field(g.cast(), G_GEOMETRY), GEOMETRY_G2).cast_mut().cast::<i32>();
+            std::mem::replace(&mut *g2, state)
+        }
+    }
+
+    /// Write the values of a transform slot of the geometry of `g`. The scale object does not change, thus `value`
+    /// must have the scale kind of the slot.
+    ///
+    /// # Safety
+    ///
+    /// As [`Self::set_apply_state`].
+    ///
+    /// # Panics
+    ///
+    /// If `k` is not a slot (0 to 4), or if the scale kinds are different.
+    ///
+    /// # Errors
+    ///
+    /// If the scale object of the slot has an unknown kind.
+    pub unsafe fn write_slot(g: *const c_void, k: usize, value: &TransformValue) -> Result<(), Error> {
+        assert!(k < 5, "a geometry has the transform slots 0 to 4");
+        // SAFETY: the caller guarantees the node. Slot k is a `DCM2_transform_2d` at +56 + 56·k: offset 1 (+0),
+        // offset 2 (+8), the scale (+16), c (+24), s (+32), tx (+40), and ty (+48).
+        unsafe {
+            let slot = field(g.cast(), G_GEOMETRY).add(GEOMETRY_SLOTS * (k + 1)).cast_mut();
+            let old = TransformValue::read(slot.cast())?;
+            assert_eq!(
+                old.scale.kind(),
+                value.scale.kind(),
+                "write_slot keeps the scale object of the slot"
+            );
+            for (offset, v) in [
+                (0, value.offset_1),
+                (8, value.offset_2),
+                (24, value.c),
+                (32, value.s),
+                (40, value.tx),
+                (48, value.ty),
+            ] {
+                slot.add(offset).cast::<f64>().write(v);
+            }
+        }
+        Ok(())
+    }
+
+    /// `DCM2_geometry::transform(T)` (0x5b4480) on the geometry of `g`: the transform of the present state.
+    ///
+    /// # Safety
+    ///
+    /// As [`Self::set_apply_state`], in an active run.
+    ///
+    /// # Errors
+    ///
+    /// If the result has a scale of an unknown kind.
+    pub unsafe fn transform(&self, transforms: &Transforms, g: *const c_void) -> Result<TransformValue, Error> {
+        // SAFETY: the caller guarantees the node and the run. The function assigns a transform to `t`.
+        unsafe {
+            let mut t = transforms.make(&TransformValue::IDENTITY);
+            (self.transform)(field(g.cast(), G_GEOMETRY).cast(), t.as_mut_ptr());
+            t.value()
+        }
+    }
+
+    /// The virtual `value(true)` (slot 169) and `direction(true, true)` (slot 172) of the geometry of `g`: the
+    /// position and the direction in the present state.
+    ///
+    /// # Safety
+    ///
+    /// As [`Self::transform`].
+    #[must_use]
+    pub unsafe fn value_and_direction(g: *const c_void) -> ([f64; 2], [f64; 2]) {
+        // SAFETY: the caller guarantees the node and the run. The vtable of the geometry has the two slots.
+        unsafe {
+            let geometry = field(g.cast(), G_GEOMETRY);
+            let vtable = field(geometry, 0).cast::<*const c_void>();
+            let value: ValueFn = std::mem::transmute(vtable.add(SLOT_VALUE).read());
+            let direction: DirectionFn = std::mem::transmute(vtable.add(SLOT_DIRECTION).read());
+            let (mut p, mut d) = ([0.0; 2], [0.0; 2]);
+            value(&raw mut p, geometry.cast(), true);
+            direction(&raw mut d, geometry.cast(), true, true);
+            (p, d)
+        }
+    }
+
+    /// Return the h nodes of the bond list (+168) of `g`, from the head.
+    ///
+    /// # Safety
+    ///
+    /// As [`Self::set_apply_state`].
+    #[must_use]
+    pub unsafe fn bonds(g: *const c_void) -> Vec<*mut c_void> {
+        // SAFETY: the caller guarantees the node. Its bond list is null or an active list.
+        unsafe { walk(field(g.cast(), G_BONDS)) }
+            .into_iter()
+            .map(|h| h.cast_mut().cast())
+            .collect()
+    }
+
+    /// `DCM2_g_node::root_number()` on `g`.
+    ///
+    /// # Safety
+    ///
+    /// As [`Self::transform`].
+    #[must_use]
+    pub unsafe fn root_number(&self, g: *const c_void) -> i32 {
+        // SAFETY: as the caller guarantees.
+        unsafe { (self.root_number)(g) }
+    }
+
+    /// `DCM2_rigid_set_g_g_compute(h1, h2, root, prop, false, &T, null, false)` (0x2fad50), as `DCM2_g_g_g_compute`
+    /// calls it. The result is the status and T. The function does not move the node.
+    ///
+    /// # Safety
+    ///
+    /// `h1` and `h2` must be two bonds of one active g node, in an active run.
+    ///
+    /// # Errors
+    ///
+    /// If T has a scale of an unknown kind.
+    pub unsafe fn rigid_set_g_g_compute(
+        &self,
+        transforms: &Transforms,
+        h1: *mut c_void,
+        h2: *mut c_void,
+        root: i32,
+        prop: bool,
+    ) -> Result<(i32, TransformValue), Error> {
+        // SAFETY: as the caller guarantees. T is an identity transform of the original.
+        unsafe {
+            let mut t = transforms.make(&TransformValue::IDENTITY);
+            let status =
+                (self.rigid_set_g_g_compute)(h1, h2, root, prop, false, t.as_mut_ptr(), std::ptr::null_mut(), false);
+            Ok((status, t.value()?))
+        }
+    }
+}
+
 /// The mangled names of the steps.
 mod names {
     /// `DCM2_idim_sys_manager::partition()`
@@ -299,6 +627,12 @@ mod names {
     pub const PREPARE_FOR_RESOLVE: &str = "_ZN22DCM2_idimension_system19prepare_for_resolveEiPKP11DCM2_g_nodebb";
     /// `DCM2_idimension_system::resolve_more(bool)`
     pub const RESOLVE_MORE: &str = "_ZN22DCM2_idimension_system12resolve_moreEb";
+    /// `DCM2_idimension_system::reset_for_compute(bool)`
+    pub const RESET_FOR_COMPUTE: &str = "_ZN22DCM2_idimension_system17reset_for_computeEb";
+    /// `DCM2_idimension_system::initialise_step_handlers(bool)`
+    pub const INITIALISE_STEP_HANDLERS: &str = "_ZN22DCM2_idimension_system24initialise_step_handlersEb";
+    /// `DCM2_idimension_system::compute_resolved(bool, bool, bool)`
+    pub const COMPUTE_RESOLVED: &str = "_ZN22DCM2_idimension_system16compute_resolvedEbbb";
 }
 
 /// Typed pointers to the steps of a partition solve of the original. Each step acts on an activepartition and can
@@ -320,6 +654,12 @@ pub struct PartitionSteps {
     prepare_for_resolve: unsafe extern "C" fn(*mut c_void, i32, *const *mut c_void, bool, bool) -> u8,
     /// [`names::RESOLVE_MORE`]
     resolve_more: unsafe extern "C" fn(*mut c_void, bool) -> u8,
+    /// [`names::RESET_FOR_COMPUTE`]
+    reset_for_compute: unsafe extern "C" fn(*mut c_void, bool) -> u8,
+    /// [`names::INITIALISE_STEP_HANDLERS`]
+    initialise_step_handlers: unsafe extern "C" fn(*mut c_void, bool) -> u8,
+    /// [`names::COMPUTE_RESOLVED`]
+    compute_resolved: unsafe extern "C" fn(*mut c_void, bool, bool, bool) -> u8,
 }
 
 impl PartitionSteps {
@@ -340,6 +680,9 @@ impl PartitionSteps {
                 resolve_geometries: l.function(names::RESOLVE_GEOMETRIES)?,
                 prepare_for_resolve: l.function(names::PREPARE_FOR_RESOLVE)?,
                 resolve_more: l.function(names::RESOLVE_MORE)?,
+                reset_for_compute: l.function(names::RESET_FOR_COMPUTE)?,
+                initialise_step_handlers: l.function(names::INITIALISE_STEP_HANDLERS)?,
+                compute_resolved: l.function(names::COMPUTE_RESOLVED)?,
             })
         }
     }
@@ -416,5 +759,23 @@ impl PartitionSteps {
     pub unsafe fn resolve_more(&self, p: *mut c_void, global: bool) -> bool {
         // SAFETY: the caller guarantees the partition and the run.
         unsafe { (self.resolve_more)(p, global) != 0 }
+    }
+
+    /// `DCM2_idimension_system::reset_for_compute(a1)` (0x638420), then `initialise_step_handlers(true)`
+    /// (0x635df0), then `compute_resolved(false, false, false)` (0x64c890), as the post mode of path B calls them
+    /// (notes section 26.1). The result is the result of each function. The caller sets the apply-transforms state.
+    ///
+    /// # Safety
+    ///
+    /// As [`Self::reset`].
+    pub unsafe fn compute_steps(&self, p: *mut c_void, a1: bool) -> [bool; 3] {
+        // SAFETY: the caller guarantees the partition and the run.
+        unsafe {
+            [
+                (self.reset_for_compute)(p, a1) != 0,
+                (self.initialise_step_handlers)(p, true) != 0,
+                (self.compute_resolved)(p, false, false, false) != 0,
+            ]
+        }
     }
 }

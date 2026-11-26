@@ -359,6 +359,9 @@ fn the_propagation_transform_of_a_partner_that_moved() {
     let b = add(&mut s, 2, Shape::Point([3.0, 4.0]));
     constrain(&mut s, 3, a, b, DType::Distance, 5.0);
     let h = first_bond(&s, b);
+    // The constructor sets bit 0 of +372, and with that bit the transform is a copy of the slot of the partner.
+    // The composition of the state 4 needs the bit clear.
+    s.g_nodes[b].geometry.flags_372 = 0;
     let mut p = Transform2d::IDENTITY;
     assert!(
         !s.support_propagation_transform(h, &mut p, 1),

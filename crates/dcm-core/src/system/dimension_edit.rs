@@ -258,7 +258,7 @@ impl<F: Application> System<F> {
 
     /// `DCM2_d_node::just_constructed()` (slot 39, 0x412f50): CONCENTRIC between two points becomes COINCIDENT,
     /// the flag bits, the identity bit, the property bits, and the rows. No callback.
-    fn just_constructed(&mut self, d: Id<DNode>) {
+    pub(crate) fn just_constructed(&mut self, d: Id<DNode>) {
         let (k1, k2) = self.end_kinds(d);
         if self.d_nodes[d].kind == ConstraintKind::CONCENTRIC && k1 == GeometryKind::POINT && k2 == GeometryKind::POINT
         {
@@ -369,18 +369,28 @@ impl<F: Application> System<F> {
         }
     }
 
-    /// `DCM2_d_node::activate(true)` (slot 52, 0x414b30) for a new d node: the rows, the status `UNRESOLVED`, and
-    /// the help point class. No callback. The root steps (`set_root_number`, `set_circle_root`, and
-    /// `DCM2_dynamic_root_update`) come with tasks G.5 and G.7.
-    fn activate(&mut self, d: Id<DNode>) {
+    /// `DCM2_d_node::activate(true)` (slot 52, 0x414b30): the rows, the two bonds, the status `UNRESOLVED`, the root
+    /// steps of [`Self::activate_roots`], and the help point class. No callback.
+    ///
+    /// `add_d` calls it for a new d node, and `DCM2_d_node::initialise` (0x414740) calls it in each full solve.
+    /// `DCM2_h_node::activate` (0x61dbf0) runs on the bond +120 and then on its pair bond (+64), thus a bond that
+    /// the last plan made passive goes to the head of its list again. Then `count_dimension` (0x5a62e0) on the global
+    /// data of the partition of the node (d node +56).
+    pub(crate) fn activate(&mut self, d: Id<DNode>) {
         self.set_n_constraints(d);
+        let [h1, h2] = self.d_nodes[d].bonds;
+        self.activate_bond(h1);
+        self.activate_bond(h2);
         let k = super::edit::status_slot(self.globals.apply_state.0);
         let node = &mut self.d_nodes[d];
         node.s_status[k] = UNRESOLVED;
         let status = node.s_status[k];
         node.s_status = [status; 3];
-        node.data.flags &= !flags::ROOT_LOCK;
-        node.data.flags &= !0xE000;
+        let kind = node.kind.0;
+        let p = self.partition_of_d(d);
+        self.partitions[p].global_data.count_dimension(kind);
+        self.activate_roots(d);
+        let node = &mut self.d_nodes[d];
         node.flags &= !2;
         // `classify_help_point_type` (0x40b020): 0 with no help point.
         node.help_point_class = match node.data.help_points {

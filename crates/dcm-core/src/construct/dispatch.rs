@@ -54,6 +54,9 @@ pub struct GeometrySolver {
     pub geometry: SolverGeometry,
     /// The preferred centre of rotation (+1680)
     pub preferred_centre: Option<Vec2>,
+    /// The byte +1688: the nodes of the two bonds are in the same identity class (g node +144). The constructors
+    /// write 0. `DCM2_g_node::calculate_s_index` (0x90fa80) writes it, and `s_index_from_two` reads it.
+    pub same_identity_class: bool,
 }
 
 /// Panic for a construction or a root function that this port does not have yet.
@@ -105,6 +108,22 @@ impl GeometrySolver {
             translate_only: true,
             geometry: SolverGeometry::None,
             preferred_centre: None,
+            same_identity_class: false,
+        }
+    }
+
+    /// Make a solver for two bonds: the constructor `DCM2_geometry_solver(const DCM2_bond_data &, const
+    /// DCM2_bond_data &, bool *)` (0x58a640) with a null flag.
+    ///
+    /// The word 257 goes to +1656, thus +1656 is 1. Then +1657 is 0 only if the two bonds are angles. The
+    /// geometry (+1672) and the preferred centre (+1680) are null, and +1688 is 0.
+    #[must_use]
+    pub fn from_two(a: BondData, b: BondData) -> Self {
+        let translate_only = !(a.angle() && b.angle());
+        Self {
+            apply: true,
+            translate_only,
+            ..Self::new(vec![a, b])
         }
     }
 

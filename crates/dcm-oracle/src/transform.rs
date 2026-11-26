@@ -150,6 +150,57 @@ impl TransformValue {
         tx: 0.0,
         ty: 0.0,
     };
+
+    /// Read the value of a `DCM2_transform_2d` of the original, for example a transform slot of a geometry.
+    ///
+    /// # Safety
+    ///
+    /// `t` must point to an active `DCM2_transform_2d` of the original.
+    ///
+    /// # Errors
+    ///
+    /// If the scale object has an unknown kind.
+    pub unsafe fn read(t: *const c_void) -> Result<Self, Error> {
+        // SAFETY: the caller guarantees an active transform, thus its scale pointer points to an active object.
+        let (r, scale) = unsafe {
+            let r = t.cast::<RawTransform>().read();
+            let scale = ScaleValue::read(r.scale)?;
+            (r, scale)
+        };
+        Ok(Self {
+            offset_1: r.offset_1,
+            offset_2: r.offset_2,
+            scale,
+            c: r.c,
+            s: r.s,
+            tx: r.tx,
+            ty: r.ty,
+        })
+    }
+
+    /// Return the value of a transform of the port.
+    #[must_use]
+    pub const fn from_core(t: &dcm_core::model::transform::Transform2d) -> Self {
+        use dcm_core::model::transform::Scale;
+        let scale = match t.scale {
+            Scale::Identity => ScaleValue::Identity,
+            Scale::Iso(lambda) => ScaleValue::Iso(lambda),
+            Scale::Orth { lambda1, lambda2, e } => ScaleValue::Orth {
+                lambda1,
+                lambda2,
+                e: [e.x, e.y],
+            },
+        };
+        Self {
+            offset_1: t.offset_1,
+            offset_2: t.offset_2,
+            scale,
+            c: t.c,
+            s: t.s,
+            tx: t.tx,
+            ty: t.ty,
+        }
+    }
 }
 
 /// The output of `DCM2_transform_2d::output` (0xb16d80).
@@ -293,17 +344,7 @@ impl OriginalTransform {
     /// If the scale object has an unknown kind.
     pub fn value(&self) -> Result<TransformValue, Error> {
         // SAFETY: the scale pointer of an `OriginalTransform` always points to an active object of the original.
-        let scale = unsafe { ScaleValue::read(self.raw.scale)? };
-        let r = &self.raw;
-        Ok(TransformValue {
-            offset_1: r.offset_1,
-            offset_2: r.offset_2,
-            scale,
-            c: r.c,
-            s: r.s,
-            tx: r.tx,
-            ty: r.ty,
-        })
+        unsafe { TransformValue::read((&raw const self.raw).cast()) }
     }
 }
 

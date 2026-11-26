@@ -10,9 +10,11 @@
 //! - [`points_lines`]: the root functions and the constructions of points and lines
 //! - [`dispatch`]: the geometry solver for one and two bonds, and its tables
 //! - [`driver`]: the drivers `compute()`, `compute(T)`, and `root()` of the geometry solver.
+//! - [`s_index`]: the s index of the geometry solver and its singular vectors
 
 pub mod bond;
 pub mod dispatch;
 pub mod driver;
 pub mod geometry;
 pub mod points_lines;
+pub mod s_index;

@@ -1,0 +1,227 @@
+//! `DCM2_idimension_system::seek_numerical` (0x648f90, notes section 36.3) and the path of the backdoor
+//! `DCM2_set_all_numerical` in `resolve_more` (0x64a0a0).
+
+use dcm_frustum::app::Application;
+
+use super::params::{ANALYSE_OVERDEFINED, ANALYSE_UNSOLVED, SubResolvabilityParameters};
+use super::subdiagram::Subdiagram;
+use crate::model::arena::Id;
+use crate::model::kinds::GeometryKind;
+use crate::model::list::{NodeList, move_all, move_to_list};
+use crate::system::nodes::{FixedState, GNode};
+use crate::system::{Partition, System};
+
+/// The type bits of a set geometry (0x4000380).
+const SET_TYPE_BITS: u32 = 0x0400_0380;
+
+/// The geometry type 15: `seek_numerical` gives a node of this type back to `unresolved_list`.
+const TYPE_15: GeometryKind = GeometryKind(15);
+
+impl<F: Application> System<F> {
+    /// The path of `resolve_more(global)` (0x64a0a0, from 0x64a5b0) when the manager globals byte +236 or +237 is
+    /// set: while `unknown_list` has a node, move `unknown_list` into `unresolved_list` and call
+    /// `seek_numerical(build_for_global_subdiagram(global, 0, 0), false, global, false, false)`. The result is
+    /// `true`. O(n) calls of `seek_numerical`.
+    ///
+    /// # Panics
+    ///
+    /// Where `seek_numerical` panics.
+    pub fn resolve_all_numerically(&mut self, p: Id<Partition>, global: bool) -> bool {
+        let (unknown, unresolved) = (self.partitions[p].unknown, self.partitions[p].unresolved);
+        while self.g_lists[unknown].head().is_some() {
+            move_list(self, unknown, unresolved);
+            let params = SubResolvabilityParameters::global(global, false, false);
+            self.seek_numerical(p, params, false, global, false, false);
+        }
+        true
+    }
+
+    /// `DCM2_idimension_system::unmovable` of a g node: `DCM2_g_node::unmovable(null)` (slot 94, 0x5e6530).
+    ///
+    /// For a node that is not in a set, the node is unmovable if its fixed state (+140) is not 2 (free), or if
+    /// `contains_fixed` (slot 87, 0x5e5a30) is true. The slice has no set, thus `contains_fixed` is false.
+    #[must_use]
+    pub fn unmovable(&self, g: Id<GNode>) -> bool {
+        self.g_nodes[g].fixed != FixedState::FREE
+    }
+
+    /// `true` if `seek_numerical` (0x648f90, lines 212 to 220 of the decompiled text) gives the seed back to
+    /// `unresolved_list`: the node is unmovable, or its status is 0 or 11, or it is not a set and it has the type 15
+    /// or no active bond, no active radius bond, and no active constraint frame (`n_active_cf`, 0 in the slice).
+    #[must_use]
+    pub fn not_a_numeric_seed(&self, g: Id<GNode>) -> bool {
+        let node = &self.g_nodes[g];
+        let status = self.s_status(g);
+        let free = node.bond_counts.0[0] == 0 && node.radius_bond_counts.0[0] == 0;
+        self.unmovable(g)
+            || status == 0
+            || status == 11
+            || (node.geometry.type_bit & SET_TYPE_BITS == 0 && (node.geometry.kind == TYPE_15 || free))
+    }
+
+    /// `DCM2_idimension_system::seek_numerical(params, single, a3, a4, a5)` (0x648f90, notes section 36.3). The
+    /// result is `true` if a subdiagram becomes a plan node.
+    ///
+    /// The steps that do nothing for the slice: `use_t_nodes` (0xaf7ca0) is false, because the slice has no t node and
+    /// the manager globals byte +16 is 0. The seed has no variable node (slot 309).
+    ///
+    /// # Panics
+    ///
+    /// - If `a5` is set: the restore of the order of `unresolved_list` comes with task N.3.
+    /// - At the first seed that can be numeric: the subdiagram goes to `DCM2_subdiagram::resolvable` (0xaca400), which
+    ///   stops at `not_resolvable` (task N.3).
+    pub fn seek_numerical(
+        &mut self,
+        p: Id<Partition>,
+        mut params: SubResolvabilityParameters,
+        single: bool,
+        a3: bool,
+        a4: bool,
+        a5: bool,
+    ) -> bool {
+        let mode = self.partitions[p].mode;
+        // `resolve_singular_subsystems` (0x637b50): the manager globals byte +251 is 0 and +3280 is null. Thus
+        // it is "not `solving_for_foa`" (true) except in the modes 4 and 5.
+        let resolve_singular = !matches!(mode, 4 | 5);
+        params.apply_user_options(
+            self.globals.options.flag(ANALYSE_UNSOLVED),
+            self.globals.options.flag(ANALYSE_OVERDEFINED),
+            resolve_singular,
+        );
+        let unresolved = self.partitions[p].unresolved;
+        if self.g_lists[unresolved].head().is_none() {
+            return false;
+        }
+        assert!(
+            !a5,
+            "the restore of the order of unresolved_list (seek_numerical, 0x648f90) comes with task N.3"
+        );
+        let temp = self.g_lists.insert(NodeList::new());
+        move_list(self, unresolved, temp);
+        // `inserted` of the decompiled text: a numeric solve of a result 3. Byte +251 is 0, +3280 is null, and
+        // `solving_for_foa` is false.
+        let _solve_singular = a4 || (a3 && !single) || !matches!(mode, 4 | 5);
+        let mut result = false;
+        while let Some(seed) = self.g_lists[temp].head() {
+            if self.not_a_numeric_seed(seed) {
+                move_to_list(&mut self.g_nodes, &mut self.g_lists, seed, Some(unresolved), None);
+                continue;
+            }
+            if self.user_abort(false) {
+                let (unresolvable, unknown) = (self.partitions[p].plan.unresolvable, self.partitions[p].unknown);
+                if let Some(unresolvable) = unresolvable {
+                    move_list(self, unresolvable, unknown);
+                }
+                result = false;
+                break;
+            }
+            let mut subdiagram = Subdiagram::new(seed, single);
+            let state = self.subdiagram_resolvable(&mut subdiagram, &params, true);
+            panic!("the result {state} of DCM2_subdiagram::resolvable (0xaca400) in seek_numerical comes with task N.3")
+        }
+        // LABEL_61, LABEL_46, and LABEL_94: the remaining seeds go to `unknown_list` if byte +236 or +237 is set,
+        // else to `unresolved_list`.
+        let target = if self.globals.all_numerical {
+            self.partitions[p].unknown
+        } else {
+            unresolved
+        };
+        move_list(self, temp, target);
+        self.g_lists.remove(temp);
+        result
+    }
+}
+
+/// `DCM2_node_list::move_to_list(source, target)` (0x730b20): move the head of `source` to the head of `target`
+/// until `source` is empty. Thus the order reverses. O(n).
+fn move_list<F: Application>(s: &mut System<F>, source: Id<NodeList<GNode>>, target: Id<NodeList<GNode>>) {
+    move_all(
+        &mut s.g_nodes,
+        &mut s.g_lists,
+        source,
+        Some(target),
+        |nodes, lists, node, target| {
+            move_to_list(nodes, lists, node, target, None);
+        },
+    );
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::model::list::nodes_of;
+    use crate::system::test_app::{Shape, TestApp};
+    use crate::system::{System, nodes::GNode};
+    use dcm_types::AppPtr;
+    use dcm_types::enums::DType;
+
+    use crate::model::arena::Id;
+
+    /// The model of `o4_angle_lines` after the preparation of `evaluate`, with the lines 1 and 2, and the points 3
+    /// and 4. The lines 1 and the point 4 are fixed.
+    fn angle_lines() -> (System<TestApp>, [Id<GNode>; 4]) {
+        let mut app = TestApp::default();
+        app.shapes.extend([
+            (1, Shape::Line([0.0, 0.0], [1.0, 0.0])),
+            (2, Shape::Line([1.0, 1.0], [0.8, 0.6])),
+            (3, Shape::Point([1.0, 1.0])),
+            (4, Shape::Point([0.0, 0.0])),
+        ]);
+        let dims = [
+            (10, DType::Angle, 0.5, 1, 2),
+            (11, DType::Coincident, 0.0, 3, 2),
+            (12, DType::Distance, 2.0, 3, 1),
+            (13, DType::Coincident, 0.0, 4, 1),
+            (14, DType::Distance, 3.0, 4, 3),
+        ];
+        app.dimensions.extend(dims.iter().map(|&(a, t, v, _, _)| (a, (t, v))));
+        let mut s = System::new(app, 1.0e-8, 1000.0);
+        let g: Vec<Id<GNode>> = (1..=4)
+            .map(|a| s.add_g(AppPtr::from_addr(a)).expect("a geometry"))
+            .collect();
+        for &(a, _, _, g1, g2) in &dims {
+            s.add_d(AppPtr::from_addr(a), g[g1 - 1], g[g2 - 1])
+                .expect("a dimension");
+        }
+        s.fix(g[0]);
+        s.fix(g[3]);
+        let main = s.main;
+        assert!(s.evaluate_prepare(main, 1, &[]));
+        (s, [g[0], g[1], g[2], g[3]])
+    }
+
+    #[test]
+    fn the_fixed_nodes_are_unmovable_and_are_no_seeds() {
+        let (s, [l1, l2, p3, p4]) = angle_lines();
+        assert!(s.unmovable(l1) && s.unmovable(p4));
+        assert!(!s.unmovable(l2) && !s.unmovable(p3));
+        assert!(s.not_a_numeric_seed(l1) && s.not_a_numeric_seed(p4));
+        assert!(!s.not_a_numeric_seed(l2) && !s.not_a_numeric_seed(p3));
+    }
+
+    #[test]
+    fn seek_numerical_gives_the_fixed_nodes_back_and_stops_at_the_first_seed() {
+        let (mut s, [l1, _, _, p4]) = angle_lines();
+        let main = s.main;
+        s.globals.all_numerical = true;
+        let unresolved = s.partitions[main].unresolved;
+        // Only the fixed nodes: the two go back to `unresolved_list`, and no subdiagram occurs.
+        for g in [l1, p4] {
+            super::move_to_list(&mut s.g_nodes, &mut s.g_lists, g, Some(unresolved), None);
+        }
+        let params = super::SubResolvabilityParameters::global(true, false, false);
+        let before = nodes_of(&s.g_nodes, &s.g_lists, unresolved);
+        assert!(!s.seek_numerical(main, params, false, true, false, false));
+        let after = nodes_of(&s.g_nodes, &s.g_lists, unresolved);
+        assert_eq!(after.len(), 2);
+        // Two reversals: the list keeps its order.
+        assert_eq!(after, before);
+        // The free nodes reach `resolvable`, which stops at `not_resolvable`.
+        let stop = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| s.resolve_all_numerically(main, true)));
+        let text = stop
+            .expect_err("not_resolvable is open")
+            .downcast_ref::<&str>()
+            .map(ToString::to_string)
+            .unwrap_or_default();
+        assert!(text.contains("0xab9bb0"), "{text}");
+    }
+}

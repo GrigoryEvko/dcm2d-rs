@@ -461,7 +461,7 @@ impl<F: Application> System<F> {
                 }
             }
             Hits::ResetTransforms(flag) => {
-                if flag.contains(&g) && !self.unmovable(g) {
+                if flag.contains(&g) && !self.unmovable_in_list(g) {
                     self.reset_geometry_transform(g);
                 }
             }
@@ -516,7 +516,7 @@ impl<F: Application> System<F> {
     /// 3. `DCM2_v_node::set_not_changed` (0xb86470: slot 30 with 10) on the r node of each of the first n radius
     ///    bonds (+176), with n the active count (+16).
     fn set_not_changed(&mut self, g: Id<GNode>, reset: bool) {
-        if reset && !self.unmovable(g) {
+        if reset && !self.unmovable_in_list(g) {
             self.reset_geometry_transform(g);
         }
         self.set_worse_g_status(g, NOT_CHANGED);
@@ -539,7 +539,10 @@ impl<F: Application> System<F> {
     /// The slots 7 (`owning_set`) and 10 of a partition list give a null value, thus the set steps do not occur. With
     /// bit 3 of +492, the result is slot 87 (`contains_fixed`, 0x5e5a30): the node is fixed. Without that bit, the
     /// result is `true` for a node that is not free (+140 is not 2).
-    fn unmovable(&self, g: Id<GNode>) -> bool {
+    ///
+    /// TODO(task K.2): `numeric::seek` has `System::unmovable` for the same slot, with no test of bit 3 of +492.
+    /// Compare the two readings in the disassembly of 0x5e6530, and keep one function.
+    fn unmovable_in_list(&self, g: Id<GNode>) -> bool {
         let node = &self.g_nodes[g];
         if node.flags_492 & UNMOVABLE_IF_FIXED != 0 {
             node.fixed == FixedState::FIXED
@@ -794,7 +797,7 @@ impl<F: Application> System<F> {
         }
         match self.constrained_to(a, b) {
             Some(d) => (!self.a_variable_circle(a) && !self.a_variable_circle(b), Some(d)),
-            None => (self.unmovable(a) && self.unmovable(b), None),
+            None => (self.unmovable_in_list(a) && self.unmovable_in_list(b), None),
         }
     }
 }
@@ -989,14 +992,14 @@ mod tests {
     #[test]
     fn unmovable_reads_the_fixed_state_and_bit_3_of_the_flag_word_492() {
         let (mut s, [p1, _, p3, _], _) = model();
-        assert!(s.unmovable(p1));
-        assert!(!s.unmovable(p3));
+        assert!(s.unmovable_in_list(p1));
+        assert!(!s.unmovable_in_list(p3));
         s.g_nodes[p3].fixed = FixedState::FROZEN;
-        assert!(s.unmovable(p3));
+        assert!(s.unmovable_in_list(p3));
         s.g_nodes[p3].flags_492 |= UNMOVABLE_IF_FIXED;
-        assert!(!s.unmovable(p3));
+        assert!(!s.unmovable_in_list(p3));
         s.g_nodes[p1].flags_492 |= UNMOVABLE_IF_FIXED;
-        assert!(s.unmovable(p1));
+        assert!(s.unmovable_in_list(p1));
     }
 
     #[test]

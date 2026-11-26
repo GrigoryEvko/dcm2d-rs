@@ -277,6 +277,10 @@ pub struct Scenario {
     pub dimensions: Vec<DimensionSpec>,
     /// The steps, in sequence
     pub steps: Vec<Step>,
+    /// If `true`, the runner calls the backdoor `DCM2_set_all_numerical(ds, 1)` (0x2aeeb0) after the registration of
+    /// the callbacks. Then `resolve_more` gives each unknown node to the numeric solver (`seek_numerical`)
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub all_numerical: bool,
 }
 
 impl Scenario {
