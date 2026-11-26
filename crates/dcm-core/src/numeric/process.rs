@@ -284,9 +284,9 @@ impl<F: Application> System<F> {
     ///
     /// 1. `init_numerics` (slot 0), and n and m become 0. `remove_children` and the equivalence steps change nothing
     ///    (refer to [`Self::process_children`]).
-    /// 2. `fix_translational_freedom(translations)` (0xac6b40) returns at once: `translations` is clear, and the
-    ///    subdiagram has fixed neighbours. `fix_rotational_freedom` (0xab6640) returns 1 for the same cause.
-    ///    [`Self::fix_scaling_freedom`] gives the flag of the scale row.
+    /// 2. [`Self::fix_translational_freedom`] and [`Self::fix_rotational_freedom`] change nothing if the subdiagram
+    ///    has fixed neighbours. Else they fix the rigid motions with the fixed type 2. [`Self::fix_scaling_freedom`]
+    ///    gives the flag of the scale row.
     /// 3. Each component of a fixed neighbour (`fixed_freedoms`, 0xab7e50) gets the next negative column.
     /// 4. Each member component gets a column, as in [`Self::process_for_resolve`]. The angle array starts with 1.0
     ///    in each of its 6 × (number of members) entries.
@@ -301,9 +301,9 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For `limited` (`limit_dofs`), `fixed_hp` (`prune_subdiagram_for_fixed_hp_pass`), `translations`, a subdiagram
-    /// with no fixed neighbour, a component of a different record (`find_dof`), the last commands 4 and 7, a
-    /// dimension with the bit 4 of +296, a scale row, and the panics of the steps.
+    /// For `limited` (`limit_dofs`), `fixed_hp` (`prune_subdiagram_for_fixed_hp_pass`), `translations`, a component of
+    /// a different record (`find_dof`), the last commands 4 and 7, a dimension with the bit 4 of +296, a scale row, and
+    /// the panics of the steps.
     pub fn process_for_compute(
         &self,
         p: Id<Partition>,
@@ -320,10 +320,8 @@ impl<F: Application> System<F> {
             "prune_subdiagram_for_fixed_hp_pass (process_for_compute, 0xac8e20) is not in the slice"
         );
         self.process_children(s);
-        assert!(
-            !translations && !s.fixed.is_empty(),
-            "fix_translational_freedom (process_for_compute, 0xac8e20) without fixed neighbours is not in the slice"
-        );
+        self.fix_translational_freedom(s, translations);
+        let _ = self.fix_rotational_freedom(s);
         let scaling_fixed = self.fix_scaling_freedom(s);
         assert!(
             !limited,

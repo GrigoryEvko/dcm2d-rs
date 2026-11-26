@@ -71,6 +71,7 @@ pub mod cache;
 pub mod children;
 pub mod compute;
 pub mod equivalence;
+mod freedoms;
 pub mod identity;
 pub mod jiggle;
 pub mod newton;
