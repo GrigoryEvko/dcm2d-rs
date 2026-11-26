@@ -20,6 +20,7 @@ use crate::model::geometry::GeometryValue;
 use crate::model::kinds::GeometryKind;
 use crate::model::view::ApplyState;
 use crate::system::System;
+use crate::system::compute::ln_projected_point;
 use crate::system::nodes::GNode;
 use crate::system::prepare::maxsd;
 
@@ -223,19 +224,6 @@ fn form_nonsymmetric_body(a: &RigidBody, b: &RigidBody) -> RigidBody {
         (BodyKind::Nonsymmetric, _) => {}
     }
     out
-}
-
-/// Project a point onto a line in a view: `DCM2_ln_projected_point(p, line)` (0x5c2d40). O(1).
-///
-/// With b the base point (slot 51 with `true`) and d the direction (slot 52 with `(true, true)`) of the line, and
-/// n = (d.y, −d.x), the result is `p − ((p − b)·n)·n`. This function is a copy of the private function of
-/// `system::compute`, because this task can change only this file.
-fn ln_projected_point(p: Vec2, line: &BondGeometry, ctx: &ViewContext) -> Vec2 {
-    let b = line.line_base_point(ctx);
-    let d = line.line_direction(ctx, true, true);
-    let n = Vec2::new(d.y, -d.x);
-    let k = (p - b).dot(n);
-    p - n * k
 }
 
 impl<F: Application> System<F> {
