@@ -200,10 +200,9 @@ impl<F: Application> System<F> {
             !self.user_abort(false),
             "tidy_up_for_abort (resolvable, 0xaca400) is not in the slice"
         );
-        assert!(
-            rank.rank + rank.count == s.m,
-            "solve_constraints with the rank (resolvable, 0xaca400) comes with task N.4"
-        );
+        if rank.rank + rank.count != s.m {
+            return self.resolvable_after_solve(s, params, rank);
+        }
         assert!(
             !(s.fixed_components == 0 && s.flag_192 && rank.rank + rank.count + 2 >= s.n),
             "globally_overconstrained (resolvable, 0xaca400) is not in the slice"
@@ -220,6 +219,70 @@ impl<F: Application> System<F> {
         );
         self.check_derivatives(s);
         // LABEL_122, then LABEL_56 with a member.
+        self.resolvable_end(s)
+    }
+
+    /// The trial path of `resolvable` (0xaca400) after a rank r and a count c of `matrix_rank` with `r + c ≠ m`.
+    /// The result is the state (+196). O(m) and the cost of the solve.
+    ///
+    /// 1. With m = 1 the solve result v is 0. Else, with c ≠ 0 or "allow numerical occurrences" (manager globals
+    ///    +233), v is [`Self::solve_constraints_with_rank`] with the parameter byte 0. Else v is 0.
+    /// 2. The abort test of the application (option 10040). The mode 5 (+132) writes the sticky abort flag, and that
+    ///    mode sets "use best code", which `resolvable` stops at.
+    /// 3. For v = 0: `re_init` of the row dependence (+200), `matrix_rank(+200, null, null, false, 0)`, and
+    ///    `n_independent`. If m is more than the count k of independent rows, k > 0, and the bytes +375 and +374 are
+    ///    set, `store_part_od_set` decides the state 2.
+    /// 4. LABEL_118: the state is 0, thus LABEL_119. Without the parameter byte 3, LABEL_120 and LABEL_121:
+    ///    [`Self::check_derivatives`], then LABEL_122 and [`Self::resolvable_end`].
+    ///
+    /// The calls 2 and 3 of `o4_tangent_circles` take this path with v = 0. The count k is 0 in the call 2 and 1
+    /// in the call 3 ([`Self::subdiagram_n_independent`], measured with `gdb`). In the call 3, `store_part_od_set`
+    /// runs and gives 0.
+    ///
+    /// The measured steps of `store_part_od_set` (0xaca180) in the call 3: `jiggle_and_restart(0.1)`, `matrix_rank`
+    /// with a second dependence, `set_status(10)`, slot 408 (`set_overdefined`) of the radius row and of the two
+    /// dimension rows (the status 3 for the ends and the v nodes), `propagate_overdef(1)` and `(3)`,
+    /// `mark_dependent` of the rows 0 to 3, and `set_status(1)`. Before and after the call, the internal statuses of
+    /// the circle 2, d 10, d 15, and r 11 are 1, 1, 1, and their public statuses are 2, 0, 0, and 0. A walk of
+    /// `set_overdef_on_path` in `propagate_overdef` can change nodes out of the subdiagram.
+    ///
+    /// # Panics
+    ///
+    /// For the results 2 and 3 of the solve, for the abort, for `store_part_od_set`, and for the parameter byte 3
+    /// (`start_point_singularity_analysis`).
+    pub fn resolvable_after_solve(
+        &mut self,
+        s: &mut Subdiagram,
+        params: &SubResolvabilityParameters,
+        rank: dcm_matrix::MatrixRank,
+    ) -> i32 {
+        let solved = if s.m == 1 {
+            0
+        } else if rank.count != 0 || self.globals.allow_num_occ {
+            self.solve_constraints_with_rank(s, params.0[0], rank.rank, rank.count)
+        } else {
+            0
+        };
+        assert!(
+            !self.user_abort(false),
+            "tidy_up_for_abort after the solve (resolvable, 0xaca400) is not in the slice"
+        );
+        assert!(
+            solved == 0,
+            "the result {solved} of solve_constraints (resolvable, 0xaca400) is not in the slice"
+        );
+        let independent = self.subdiagram_n_independent(s);
+        assert!(
+            !(s.m > independent && independent > 0 && s.params_375 && s.params_374),
+            "store_part_od_set (0xaca180) of resolvable (0xaca400) comes with task N.3"
+        );
+        // LABEL_118: the state is 0, thus LABEL_119.
+        assert!(
+            !params.0[3],
+            "start_point_singularity_analysis (resolvable, 0xaca400) is not in the slice"
+        );
+        // LABEL_120: the state is not 2, thus LABEL_121.
+        self.check_derivatives(s);
         self.resolvable_end(s)
     }
 
@@ -726,6 +789,134 @@ mod tests {
         assert_eq!(s.subdiagram_resolvable(&mut sub, &mut params, false, None), 0);
         assert_eq!(s.trial_rows, 0);
         assert!(!s.renormalised_angle_loop(&sub));
+    }
+
+    /// The trial path of the calls 2 and 3 of `o4_tangent_circles` until the restore of the pre-solve, against the
+    /// bits that `gdb` measures on the original: the slot 0 of the circle (offset 1, tx, ty) and the value of the
+    /// radius 11 after `execute` (0xacaad1), the rank, the count, and the estimate of `matrix_rank` (0xacab1a), and
+    /// the state after `restore_from_cache` (0xacad04). The solve of all the rows fails, and
+    /// `presolve_without_dimensions` solves the rows without the radius.
+    #[test]
+    fn the_trial_path_of_the_circle_agrees_with_the_original() {
+        let cases = [
+            (
+                true,
+                [0, 0, 0xbfc9_9999_9999_9998],
+                (1, 0, 0x3ff0_0000_0000_0000_u64),
+                0x3f70_624d_d2f1_aa00,
+            ),
+            (
+                false,
+                [0, 0, 0xbfc9_9999_9999_9997],
+                (3, 0, 0x3fe2_79a7_4590_331d),
+                0x3f82_15b4_69a0_fb00,
+            ),
+        ];
+        for (anti_coi, executed, (rank, count, estimate), jiggled) in cases {
+            let (mut s, mut sub, _) = crate::numeric::subdiagram::tests::circle_2_alone();
+            sub.params_374 = !anti_coi;
+            assert!(s.process_for_resolve(&mut sub, anti_coi));
+            let r11 = sub.v[2].node;
+            let main = s.state_cache(&sub, false);
+            assert!(s.jiggle_and_restart(&mut sub, 1.0, false));
+            let mut pre = s.pre_solve(&sub, true);
+            assert!(s.execute_pre_solve(&mut pre, &mut sub, &main), "{anti_coi}");
+            let k = s.globals.apply_state.slot();
+            let t = s.geometry(sub.g[0].node).slots.slots[k];
+            assert_eq!([t.offset_1, t.tx, t.ty].map(f64::to_bits), executed, "{anti_coi}");
+            assert_eq!(s.data(r11).value.to_bits(), 0x3ff0_0839_9305_23fc);
+            s.relax_dimensions(&sub);
+            let r = s.subdiagram_matrix_rank(&sub, sub.numerically_singular, 1);
+            assert_eq!(
+                (r.rank, r.count, r.estimate.to_bits()),
+                (rank, count, estimate),
+                "{anti_coi}"
+            );
+            s.restore_pre_solve(&mut pre, &sub);
+            let t = s.geometry(sub.g[0].node).slots.slots[k];
+            assert_eq!(t.offset_1.to_bits(), jiggled, "{anti_coi}");
+            assert_eq!(s.data(r11).value.to_bits(), 1.0_f64.to_bits());
+        }
+    }
+
+    /// The first solve of `full_pre_solve` (0x871273) with all the rows gives 0 in the calls 2 and 3, and does not
+    /// move the circle: the slot 0 keeps the bits of the jiggle (measured with `gdb`).
+    #[test]
+    fn the_first_pre_solve_of_the_circle_fails_with_no_move() {
+        let cases = [
+            (true, [0x3f70_624d_d2f1_aa00_u64, 0, 0xbfc9_9999_9999_9998]),
+            (
+                false,
+                [0x3f82_15b4_69a0_fb00, 0x3f70_624d_d2f1_a9fc, 0xbfc8_a10f_f11f_f97f],
+            ),
+        ];
+        for (anti_coi, jiggled) in cases {
+            let (mut s, mut sub, _) = crate::numeric::subdiagram::tests::circle_2_alone();
+            sub.params_374 = !anti_coi;
+            assert!(s.process_for_resolve(&mut sub, anti_coi));
+            assert!(s.jiggle_and_restart(&mut sub, 1.0, false));
+            s.jiggle_dimension_values(&sub);
+            sub.flag_373 = true;
+            assert!(!s.solve_constraints(&mut sub, 0, true), "{anti_coi}");
+            let k = s.globals.apply_state.slot();
+            let t = s.geometry(sub.g[0].node).slots.slots[k];
+            assert_eq!([t.offset_1, t.tx, t.ty].map(f64::to_bits), jiggled, "{anti_coi}");
+        }
+    }
+
+    /// The outer solve of the calls 2 and 3 (`solve_constraints(check, 1, 0)` and `(check, 3, 0)`, 0xacabe6) gives
+    /// 0, as on the original. `remove_dimensions` removes the radius row, the solve converges, and the rank of all
+    /// the rows is less than m. The rows get back their numbers.
+    #[test]
+    fn the_outer_solve_of_the_circle_gives_0() {
+        for (anti_coi, n, m, rank) in [(true, 1, 2, 1), (false, 3, 4, 3)] {
+            let (mut s, mut sub, _) = crate::numeric::subdiagram::tests::circle_2_alone();
+            sub.params_374 = !anti_coi;
+            assert!(s.process_for_resolve(&mut sub, anti_coi));
+            assert_eq!((sub.n, sub.m), (n, m));
+            assert!(s.jiggle_and_restart(&mut sub, 1.0, false));
+            let numbers: Vec<Vec<i32>> = sub.rows.iter().map(|r| r.numbers.clone()).collect();
+            assert_eq!(s.remove_dimensions(&mut sub, 0), (false, 1));
+            assert_eq!(sub.m, m - 1);
+            sub.restore_rows();
+            assert_eq!(sub.rows.iter().map(|r| r.numbers.clone()).collect::<Vec<_>>(), numbers);
+            assert_eq!(s.solve_constraints_with_rank(&mut sub, !anti_coi, rank, 0), 0);
+            assert_eq!((sub.m, sub.side), (m, m.max(n)));
+            assert!(!sub.flag_450);
+            // `n_independent` after the second `matrix_rank` (0xacad35): 0 in the call 2 (the tangent and the
+            // radius are dependent), 1 in the call 3 (only the x row of the concentric is independent).
+            assert_eq!(s.subdiagram_n_independent(&sub), if anti_coi { 0 } else { 1 });
+            if !anti_coi {
+                // The values of the dependence (+200, +24) before `store_part_od_set` (0xacad6b).
+                let d = s.subdiagram_row_dependence(&sub);
+                let expected = [
+                    0x3fe2_79a7_4590_331c_u64,
+                    0,
+                    0x3fe2_79a7_4590_331d,
+                    0x3fe2_79a7_4590_331c,
+                ];
+                assert_eq!(d.iter().map(|x| x.to_bits()).collect::<Vec<_>>(), expected);
+            }
+        }
+    }
+
+    /// The call 2 of `o4_tangent_circles` (the parameters 00 01 00 00 01 01 01) through the full trial path: the
+    /// state stays 0, m goes to the counter, and the end resets the transform of the circle.
+    #[test]
+    fn the_call_2_of_the_tangent_circles_gives_0() {
+        let (mut s, mut sub, _) = crate::numeric::subdiagram::tests::circle_2_alone();
+        let mut params = SubResolvabilityParameters([false, true, false, false, true, true, true]);
+        let mut estimate = f64::NAN;
+        assert_eq!(
+            s.subdiagram_resolvable(&mut sub, &mut params, false, Some(&mut estimate)),
+            0
+        );
+        assert!(estimate.is_nan());
+        assert_eq!((sub.n, sub.m, sub.state, s.trial_rows), (1, 2, 0, 2));
+        let k = s.globals.apply_state.slot();
+        let mut identity = s.geometry(sub.g[0].node).slots.slots[k];
+        identity.set_identity();
+        assert_eq!(s.geometry(sub.g[0].node).slots.slots[k], identity);
     }
 
     /// A subdiagram with no member gives 0 and clears the diagnostic mode.
