@@ -17,6 +17,7 @@ pub mod order;
 pub mod output;
 pub mod prepare;
 pub mod refresh;
+pub mod statuses;
 #[cfg(test)]
 pub(crate) mod test_app;
 
@@ -150,6 +151,8 @@ pub struct Partition {
     pub second_jiggler_active: bool,
     /// The byte +2813: "compute complete". `compute_resolved` writes it, and `check_constraints_satisfied` reads it.
     pub compute_complete: bool,
+    /// The byte +2785: `set_solved_statuses` (0xb4ca80) writes 1 at its end
+    pub solved_statuses_set: bool,
 }
 
 impl Partition {
@@ -182,6 +185,7 @@ impl Partition {
             second_jiggler: None,
             second_jiggler_active: false,
             compute_complete: false,
+            solved_statuses_set: false,
         }
     }
 }

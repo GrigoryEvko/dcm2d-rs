@@ -185,7 +185,7 @@ impl<F: Application> System<F> {
     /// # Panics
     ///
     /// For a geometry that is not a point, a line, or a circle (tasks B.3, B.4, and B.5).
-    fn box_node(&self, g: Id<GNode>, b: &mut Box2) {
+    pub(crate) fn box_node(&self, g: Id<GNode>, b: &mut Box2) {
         let geometry = &self.g_nodes[g].geometry;
         if geometry.is_not_geometry() {
             return;
