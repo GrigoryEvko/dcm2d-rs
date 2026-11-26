@@ -50,10 +50,16 @@ impl<F: Application> System<F> {
     ///    (0x5b0440) clears the bit 0 of the flag word +372.
     /// 5. `seek_numerical` writes the plan counter of the partition (+2524) into +320 of the node, and adds 1 to the
     ///    counter.
+    ///
+    /// Slot 55 (`system`) and slot 57 (`non_application_node`) of the node are `DCM2_part_od_sub_g_node` functions
+    /// (0x35c7b0, 0x35c7c0) that give 1. The port gives the geometry of the node the flag `internal`, thus
+    /// [`System::system_node`] gives `true`, the output sends no status of the node, and `clean_up_nodes` erases it.
     pub fn new_numerical_g_node(&mut self, p: Id<Partition>, subdiagram: Subdiagram) -> Id<GNode> {
         let caching = self.globals.options.flag(CACHEING);
         let bonds = self.bond_lists.insert(NodeList::<Bond>::new());
-        let node = self.insert_g_node(Geometry::new(GeometryKind::NOT_GEOMETRY, AppPtr::NULL, caching), bonds);
+        let mut geometry = Geometry::new(GeometryKind::NOT_GEOMETRY, AppPtr::NULL, caching);
+        geometry.internal = true;
+        let node = self.insert_g_node(geometry, bonds);
         let resolved = self.partitions[p].resolved;
         move_to_list(&mut self.g_nodes, &mut self.g_lists, node, Some(resolved), None);
         self.set_creation_number(node);
@@ -293,6 +299,38 @@ impl<F: Application> System<F> {
         self.set_g_status(g, UNDER_DEF);
     }
 
+    /// `DCM2_numerical_g_node::erase()` (slot 21, 0x35d040) in `DCM2_g_node::clean_up` (0x5fb440): `system(true)` of
+    /// the node is true, thus `clean_up_nodes` erases it. O(1).
+    ///
+    /// Slot 11 of the subdiagram (the deleting destructor, 0xabdfd0) erases the rows and the other internal lists of
+    /// the subdiagram, which the port drops with the box. Then `DCM2_g_node::erase` (0x5fb5b0): the node has no bond
+    /// and is internal, thus it sends no `erased_node` and no `erasing`. The node leaves its list, and the erase frees
+    /// the bond list, the geometry, and the node. The members keep the node at +304 until their own `clean_up`
+    /// writes null.
+    ///
+    /// Measured: the original erases the node in `clean_up_nodes` of the reset of `merge_all` at the delete of the
+    /// system, after one `re_initialise` in the second solve of `n3_angle_lines_numerical`.
+    ///
+    /// # Panics
+    ///
+    /// If the node has no subdiagram, or if it has a bond.
+    pub(crate) fn erase_numerical_g_node(&mut self, g: Id<GNode>) {
+        let node = &self.g_nodes[g];
+        assert!(
+            node.subdiagram.is_some(),
+            "DCM2_numerical_g_node::erase (0x35d040) of a node with no subdiagram"
+        );
+        let list = node.bonds;
+        assert!(
+            self.bond_lists[list].is_empty(),
+            "the erase of a numeric g node with a bond (0x5fb5b0)"
+        );
+        move_to_list(&mut self.g_nodes, &mut self.g_lists, g, None, None);
+        let node = self.g_nodes.remove(g).expect("the node is in the arena");
+        self.bond_lists.remove(list);
+        self.geometries.remove(node.geometry);
+    }
+
     /// `DCM2_subdiagram::n_constraints_correction()` (0xac3720): the sum of the constraint corrections (+56) of the
     /// v records. O(m) in the v records.
     ///
@@ -404,5 +442,30 @@ mod tests {
         }
         s.re_initialise(node);
         assert!(!s.g_nodes[node].subdiagram.as_ref().is_some_and(|sub| sub.flag_370));
+    }
+
+    #[test]
+    fn clean_up_erases_the_numeric_node_with_no_callback() {
+        let (mut s, [_, l2, p3, _], _) = free_angle_lines();
+        let main = s.main;
+        let mut sub = Subdiagram::new(l2, false);
+        let mut params = SubResolvabilityParameters::global(true, false, false);
+        assert_eq!(s.subdiagram_resolvable(&mut sub, &mut params, true, None), 1);
+        let node = s.new_numerical_g_node(main, sub);
+        let (resolved, unknown) = (s.partitions[main].resolved, s.partitions[main].unknown);
+        s.subdiagram_resolve(main, node, resolved, unknown);
+        // Slot 55 (`DCM2_part_od_sub_g_node::system`, 0x35c7b0) gives 1.
+        assert!(s.system_node(node));
+        let geometries = s.geometries.len();
+        s.app.take_log();
+        s.partitions[main].e_status = 1;
+        s.reset(main, false);
+        assert!(!s.g_nodes.contains(node));
+        assert_eq!(s.geometries.len(), geometries - 1);
+        assert!(s.app.take_log().is_empty());
+        for g in [l2, p3] {
+            assert_eq!(s.g_nodes[g].computing_object, None);
+        }
+        assert_eq!(nodes_of(&s.g_nodes, &s.g_lists, unknown).len(), 4);
     }
 }

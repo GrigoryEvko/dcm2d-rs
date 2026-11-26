@@ -560,8 +560,9 @@ impl<F: Application> System<F> {
     ///    tail, and each node gets slot 37 (`DCM2_g_node::clean_up`, 0x5fb440) after its move. Slot 255, slot 315
     ///    (`null_system_pointers`), `restore_cf_list`, and `restore_offset_tree` have no effect on a plain g node.
     ///    Slot 37 deletes the rigid transforms of the geometry (slot 25, 0x5b0ae0). Then, if `system(true)` (slot 55)
-    ///    is true, it erases the node (slot 21): a split child ([`Self::erase_split_child`]), or a chain g node and
-    ///    its variable g node ([`Self::erase_chain_node`]). Else `remove_chains` (0x2d98a0) empties the chain array
+    ///    is true, it erases the node (slot 21): a split child ([`Self::erase_split_child`]), a chain g node and
+    ///    its variable g node ([`Self::erase_chain_node`]), or a numeric g node ([`Self::erase_numerical_g_node`]).
+    ///    Else `remove_chains` (0x2d98a0) empties the chain array
     ///    (+248), and the computing object (+304) becomes null. The other objects of that function have no state in
     ///    the port.
     /// 6. `set_undo_for_dynamic`, the two heaps with their hash tables, the artificially fixed object, the g2
@@ -612,6 +613,8 @@ impl<F: Application> System<F> {
                 self.erase_split_child(g);
             } else if node.chain.is_some() || node.variable.is_some() {
                 self.erase_chain_node(g);
+            } else if node.subdiagram.is_some() {
+                self.erase_numerical_g_node(g);
             } else {
                 assert!(
                     !system,

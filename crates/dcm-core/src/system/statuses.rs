@@ -19,6 +19,10 @@ use crate::model::status::TStatus;
 use crate::model::view::ApplyState;
 use crate::options::keys;
 
+mod overdefined;
+
+pub use overdefined::LoopAlgorithm;
+
 /// The type bits of the nodes that are not geometry (0xA703800).
 const NOT_GEOMETRY: u32 = 0x0A70_3800;
 /// The bit set of the states 4, 5, 8, and 13 (0x2130).
@@ -295,13 +299,15 @@ impl<F: Application> System<F> {
     /// the flag of [`Self::solved_box_flag`] and the state of [`jiggled_state`]. The byte +2785 becomes 1.
     ///
     /// The steps that have no effect in the slice: `set_p_node_solved_status` (no p nodes), `a_regenerated_parametric`
-    /// (no parametric), `set_dependent_statuses` (no non-rigid set), the well-defined object at +304 (null for a
-    /// plain g node), `group_status_correction_1` (it needs the object at +304), slot 104 (a debug label),
-    /// `check_solved_status` of the p nodes, and `DCM2_uds_check_under_defined_status` (option 10250 is 0).
+    /// (no parametric), `set_dependent_statuses` (no non-rigid set), slot 104 (a debug label), `check_solved_status`
+    /// of the p nodes, and `DCM2_uds_check_under_defined_status` (option 10250 is 0). The well-defined object at
+    /// +304 and `group_status_correction_1` act only through a numeric computing object.
     ///
     /// # Panics
     ///
-    /// For option 10250 (`FIDENTIFY_UDS`) on (task K.2).
+    /// For option 10250 (`FIDENTIFY_UDS`) on (task K.2). For a free member of a numeric node with the status 13
+    /// (`DCM2_subdiagram::well_defined`, 0xaae150), and for a free circle member with the status 12
+    /// (`group_status_correction_1`, 0x5f9b80): task N.7.
     pub fn set_solved_statuses(&mut self, p: Id<Partition>) -> bool {
         let resolved = self.partitions[p].resolved;
         let nodes = nodes_of(&self.g_nodes, &self.g_lists, resolved);
@@ -310,10 +316,13 @@ impl<F: Application> System<F> {
             let post = self.globals.options.get(keys::STATUSES_MODE) == 1;
             let at = jiggled_state(self.globals.apply_state, post);
             let k = super::edit::status_slot(self.globals.apply_state.0);
-            for g in nodes {
+            for &g in &nodes {
                 if matches!(self.g_nodes[g].s_status[k], 11..=13) {
                     self.set_solved_status(g, f, at);
                 }
+            }
+            for &g in &nodes {
+                self.assert_no_numeric_status_correction(g);
             }
             assert!(
                 !self.globals.options.flag(10250),
@@ -322,6 +331,40 @@ impl<F: Application> System<F> {
         }
         self.partitions[p].solved_statuses_set = true;
         true
+    }
+
+    /// The two steps of `set_solved_statuses` (0xb4ca80, the decompiled lines 153 thru 190) that read the computing
+    /// object (+304) of a node of the resolved list. Only a numeric computing object has an effect. O(1).
+    ///
+    /// 1. A free geometry node (+140 more than 1) with the internal status 13 asks slot 110 of its computing object.
+    ///    Only `DCM2_numerical_g_node` overrides that slot (0x35d660, measured in the vtables of the chain g node,
+    ///    the resolved set, and the numeric node): `DCM2_subdiagram::well_defined` (0xaae150). A `true` result gives
+    ///    the status 12 and +508 = 0.
+    /// 2. `DCM2_g_node::group_status_correction_1` (0x5f9b80) acts only on a circle (types 2 and 12) with the status
+    ///    12, a computing object for which slot 124 (`numerical_g_node`) is not null, and +140 not 0.
+    ///
+    /// # Panics
+    ///
+    /// If one of the two steps reaches a numeric computing object: `well_defined` reads the dword +352 of the
+    /// subdiagram, which the port does not keep, and the correction of a circle needs `make_under_defined` (task N.7).
+    fn assert_no_numeric_status_correction(&self, g: Id<GNode>) {
+        let node = &self.g_nodes[g];
+        let numeric = node
+            .computing_object
+            .is_some_and(|c| self.g_nodes.contains(c) && self.g_nodes[c].subdiagram.is_some());
+        if !numeric {
+            return;
+        }
+        let geometry = self.geometry(g);
+        let status = self.s_status(g);
+        assert!(
+            geometry.type_bit & NOT_GEOMETRY != 0 || matches!(node.fixed.0, 0 | 1) || status != UNDER_DEF,
+            "DCM2_subdiagram::well_defined (0xaae150) in set_solved_statuses (0xb4ca80) comes with task N.7"
+        );
+        assert!(
+            !matches!(geometry.kind.0, 2 | 12) || status != WELL_DEF || node.fixed.0 == 0,
+            "group_status_correction_1 (0x5f9b80) of a numeric member comes with task N.7"
+        );
     }
 }
 
@@ -491,11 +534,10 @@ impl<F: Application> System<F> {
         node.status = worse_d_node_status(node.status, s);
     }
 
-    /// `set_list_output_statuses(DCM2_d_node_list *, DCM2_global_data *)` (0x648030): each d node from the head gets
-    /// `set_output_status(dcm_status())`. O(n).
-    fn set_list_output_statuses_d(&mut self, p: Id<Partition>) {
-        let dimensions = self.partitions[p].dimensions;
-        for d in nodes_of(&self.d_nodes, &self.d_lists, dimensions) {
+    /// `set_list_output_statuses(DCM2_d_node_list *, DCM2_global_data *)` (0x648030): each d node of `list` from the
+    /// head gets `set_output_status(dcm_status())`. O(n).
+    fn set_list_output_statuses_d(&mut self, list: Id<NodeList<super::nodes::DNode>>) {
+        for d in nodes_of(&self.d_nodes, &self.d_lists, list) {
             let s = self.d_dcm_status(d);
             self.set_d_output_status(d, s);
         }
@@ -607,53 +649,61 @@ impl<F: Application> System<F> {
         e_status == 1 || (e_status == 3 && command == 2)
     }
 
-    /// `DCM2_idimension_system::any_overdefined()` (0x535800): a d node is over-defined (`OVER_DEF`), or the
-    /// unresolved list is not empty. O(n).
-    #[must_use]
-    pub fn any_overdefined(&self, p: Id<Partition>) -> bool {
-        let partition = &self.partitions[p];
-        let k = super::edit::status_slot(self.globals.apply_state.0);
-        !self.g_lists[partition.unresolved].is_empty()
-            || nodes_of(&self.d_nodes, &self.d_lists, partition.dimensions)
-                .into_iter()
-                .any(|d| self.d_nodes[d].s_status[k] == 3)
-    }
-
-    /// `DCM2_idimension_system::process_statuses(a1, a2, 1, 1)` (0x6480f0) for a solve of the slice with no failure
-    /// (notes section 118.2). The result is the OR of the results of `correct_pruned_output_status`, which is `false`
-    /// in the slice. O(n).
+    /// `DCM2_idimension_system::process_statuses(a1, a1 == 0, 1, 1)` (0x6480f0), as `tidy_up` calls it (notes
+    /// sections 74.3 and 118.2). The result is the OR of the results of `correct_pruned_output_status`, which is
+    /// `false` in the slice. O(n).
     ///
-    /// 1. Only for a1 = 0: `any_overdefined`, then `correct_pruned_status` on each d node, which acts only on the
-    ///    statuses 14 and 15. The argument a2 has an effect only for an over-defined partition.
-    /// 2. `set_list_output_statuses` on the dimension list, the system dimension list (empty), and the dimension list
-    ///    again. The e lists (+184, +200) are empty.
-    /// 3. [`Self::process_g_node_statuses`]. `set_ic_node_statuses` on the unresolved and the resolved list: the slice
-    ///    has no ic node.
-    /// 4. The r lists (+160, +152): `set_list_output_statuses_r`.
-    /// 5. `correct_pruned_output_status` on each d node: `compute_pruned_output_status` needs two passive bonds.
+    /// 1. Only for a1 = 0: [`Self::any_overdefined`]. For an over-defined partition, the selection of the constraint
+    ///    loops: [`Self::use_constraint_loops_for_od_statuses`] and [`Self::collect_constraint_loops`] with 0, 1, and
+    ///    2, and the angle loops of step 3 become possible (the argument a2). Then `correct_pruned_status` on each d
+    ///    node, which acts only on the internal statuses 14 and 15. Then [`Self::set_loop_statuses`] if the loops of
+    ///    the kind 0 or 1 are permitted.
+    /// 2. `set_list_output_statuses` on the dimension list (+104), the system dimension list (+144), and the dimension
+    ///    list again. The e lists (+184, +200) are empty. Then [`Self::process_g_node_statuses`].
+    ///    `set_ic_node_statuses` on the unresolved and the resolved list: the slice has no ic node.
+    /// 3. For the angle loops: [`Self::process_overdefined_angle_loops`] if a node of the list +104 or +144 has the
+    ///    public status 3 after step 2.
+    /// 4. The r lists (+160, +152): `set_list_output_statuses_r`. Then `correct_pruned_output_status` on each d
+    ///    node: `compute_pruned_output_status` needs two passive bonds.
     ///
     /// # Panics
     ///
-    /// For an over-defined partition (the constraint loops, task K.2) and for a pruned or redundant d node
-    /// (`equivalence_chain`, task K.2).
+    /// For the path with the loops of the three kinds (option 1038700, the decompiled lines 281 thru 362) and for a
+    /// pruned or redundant d node (`equivalence_chain`): task K.2.
     pub fn process_statuses(&mut self, p: Id<Partition>, a1: i32) -> bool {
-        let k = super::edit::status_slot(self.globals.apply_state.0);
         let dimensions = self.partitions[p].dimensions;
+        let mut angle_loops = false;
         if a1 == 0 {
-            assert!(
-                !self.any_overdefined(p),
-                "the statuses of an over-defined partition come with task K.2"
-            );
+            let mut loops = false;
+            if self.any_overdefined(p) {
+                angle_loops = true;
+                let kinds = [0, 1, 2]
+                    .map(|kind| self.use_constraint_loops_for_od_statuses() && self.collect_constraint_loops(p, kind));
+                assert!(
+                    !kinds[2],
+                    "the status path of process_statuses with the loops of the three kinds (0x6484c0) comes with task K.2"
+                );
+                loops = kinds[0] || kinds[1];
+            }
+            let k = super::edit::status_slot(self.globals.apply_state.0);
+            for d in nodes_of(&self.d_nodes, &self.d_lists, dimensions) {
+                assert!(
+                    !matches!(self.d_nodes[d].s_status[k], 14 | 15),
+                    "the statuses of a pruned d node come with task K.2"
+                );
+            }
+            if loops {
+                self.set_loop_statuses(p);
+            }
         }
-        for d in nodes_of(&self.d_nodes, &self.d_lists, dimensions) {
-            assert!(
-                !matches!(self.d_nodes[d].s_status[k], 14 | 15),
-                "the statuses of a pruned d node come with task K.2"
-            );
+        let system_dimensions = self.partitions[p].system_dimensions;
+        for list in [dimensions, system_dimensions, dimensions] {
+            self.set_list_output_statuses_d(list);
         }
-        self.set_list_output_statuses_d(p);
-        self.set_list_output_statuses_d(p);
         self.process_g_node_statuses(p);
+        if angle_loops && (self.any_overdefined_d(dimensions) || self.any_overdefined_d(system_dimensions)) {
+            self.process_overdefined_angle_loops(p);
+        }
         self.set_list_output_statuses_r(p);
         false
     }
@@ -780,7 +830,8 @@ impl<F: Application> System<F> {
     ///    nodes that fail stay.
     /// 2. `process_statuses(0, 1, 1, 1)`, then `set_last_apply_transforms(state)`. The slice has no spline, conic, or
     ///    parametric curve to regenerate or store. `fix_inverted_roots` on the dimension list and the system
-    ///    dimension list (empty). Slot 124 of each resolved node gives no numerical node.
+    ///    dimension list. Then each node of the resolved list for which slot 124 (`numerical_g_node`) is not null
+    ///    gives its subdiagram to [`crate::numeric::subdiagram::Subdiagram::restore_num_occ_statuses`].
     /// 3. `process_statuses(1)` and `process_statuses(2)` while the result is `true` or `post_solve_satisfied` is
     ///    `false`. Option 17201 with `verify_support_statuses` and `post_solve_satisfied` false gives
     ///    `process_statuses(3)`.
@@ -803,6 +854,12 @@ impl<F: Application> System<F> {
         let mut again = self.process_statuses(p, 0);
         self.globals.last_apply_state = self.globals.apply_state;
         self.fix_inverted_roots(p);
+        let resolved = self.partitions[p].resolved;
+        for g in nodes_of(&self.g_nodes, &self.g_lists, resolved) {
+            if let Some(s) = self.g_nodes[g].subdiagram.as_mut() {
+                s.restore_num_occ_statuses();
+            }
+        }
         let mut failed = false;
         let mut pass = 0;
         loop {
