@@ -108,7 +108,7 @@ fn geometries_concentric(g1: &BondGeometry, g2: &BondGeometry, linear: f64, ctx:
 
 /// `DCM2_geometries_parallel(g1, g2, L, A)` (0x5c00e0): A > |d1 × d2|, with d the direction of each geometry in the
 /// view (slot 172 with `(true, true)`). The original does not read L. A NaN gives `false`. O(1).
-fn geometries_parallel(g1: &BondGeometry, g2: &BondGeometry, angular: f64, ctx: &ViewContext) -> bool {
+pub(crate) fn geometries_parallel(g1: &BondGeometry, g2: &BondGeometry, angular: f64, ctx: &ViewContext) -> bool {
     let (d2, d1) = (g2.direction(ctx), g1.direction(ctx));
     !branch::jbe(angular, d1.cross(d2).abs())
 }

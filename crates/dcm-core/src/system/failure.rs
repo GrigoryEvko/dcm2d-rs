@@ -25,7 +25,7 @@ use crate::model::arena::Id;
 use crate::model::list::nodes_of;
 
 mod connected;
-mod rig;
+pub(crate) mod rig;
 
 /// The internal status `UNRESOLVED` (1).
 const UNRESOLVED: i32 = 1;

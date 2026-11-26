@@ -116,7 +116,7 @@ impl<F: Application> System<F> {
 
     /// `DCM2_g_node::perpendicular(other)` (0x48d0d0): the parallel class (+148) of `a` is not 0, and the sum of the
     /// two classes is 0. O(1).
-    fn perpendicular_classes(&self, a: Id<GNode>, b: Id<GNode>) -> bool {
+    pub(super) fn perpendicular_classes(&self, a: Id<GNode>, b: Id<GNode>) -> bool {
         let class = self.g_nodes[a].classes[0];
         class != 0 && self.g_nodes[b].classes[0].wrapping_add(class) == 0
     }
@@ -239,22 +239,25 @@ impl<F: Application> System<F> {
     /// the fixed type (+40) of the same component of the owner. O(1).
     ///
     /// The original takes the angle, scale, and offset components of the owner for those components of the record.
-    /// For a position component (0 and 1 of a point or a circle) the component of the owner has the same number.
+    /// For a position component (0 and 1 of a point or a circle) the component of the owner has the same number. For
+    /// a line with a line owner (the identity branch), the two components of the two lines agree: the angle
+    /// component 1 of the owner is the angle component of the line, thus the byte +52 does not change.
     ///
     /// # Panics
     ///
-    /// For a component that is not a position of a point or a circle.
+    /// For a component that is not a position of a point or a circle, or a component of a line with an owner of a
+    /// different type.
     pub fn find_dof(&self, s: &mut Subdiagram, i: usize, c: usize) {
         let r = &s.g[i];
         if r.owned[c] {
             return;
         }
-        assert!(
-            c < 2 && matches!(self.geometry(r.node).kind.0, 0 | 2 | 12),
-            "find_dof (0xaa3b90) of the component {c} of the type {} is not in the slice",
-            self.geometry(r.node).kind.0
-        );
         let owner = Record::of_index(r.owners[c]).expect("an owner is a record");
+        let (kind, other) = (self.geometry(r.node).kind.0, self.geometry(s.record(owner).node).kind.0);
+        assert!(
+            c < 2 && (matches!(kind, 0 | 2 | 12) || (kind == 1 && other == 1)),
+            "find_dof (0xaa3b90) of the component {c} of the type {kind} is not in the slice"
+        );
         let (column, fixed) = (s.record(owner).columns[c], s.record(owner).fixed[c]);
         s.g[i].columns[c] = column;
         s.g[i].fixed[c] = fixed;
@@ -322,9 +325,12 @@ impl<F: Application> System<F> {
     ///
     /// For each member `i` that is a geometry and has an owned component:
     ///
-    /// 1. Without `measure`, the same identity class (+144) asks `can_make_identical` (0xaadd20).
+    /// 1. Without `measure`, the identity branch ([`Self::identity_test`] and [`Self::identity_branch`]) makes the
+    ///    member identical to `a`.
     /// 2. Two angular geometries with the angle component of the member owned ask the parallel and the
-    ///    perpendicular classes (`sufficient_path`, then the a3 value or `make_geometries_parallel`).
+    ///    perpendicular classes ([`Self::angle_equivalence`]). With `measure`, a4 becomes `true`, and a3 gets the
+    ///    value with the largest absolute value. Without `measure`, `make_geometries_parallel` or
+    ///    `make_geometries_perpendicular` runs.
     /// 3. With `measure`, nothing more. Else (LABEL_73): a concentric geometry with the component 0 owned and the
     ///    same concentric class (+152) asks `equivalence_path_between(a, member, 1)`. With one member, a path makes
     ///    the member concentric ([`Self::make_concentric`]), sets +178, and gives the components 0 and 1 the owners
@@ -338,7 +344,7 @@ impl<F: Application> System<F> {
     /// # Panics
     ///
     /// For each step that asks a function that the port does not have: `remove_no_geometry_equivalence_with`,
-    /// `remove_set_equivalence_with`, `can_make_identical`, the parallel and the perpendicular steps,
+    /// `remove_set_equivalence_with`, the parallel and the perpendicular steps without `measure`,
     /// `concentric_set_solved`, `path_enforcing_equivalence`, the ellipses, the sets, and "use best code".
     pub fn remove_equivalence_with(
         &mut self,
@@ -364,26 +370,24 @@ impl<F: Application> System<F> {
             s.g.iter().chain(&s.fixed).all(|r| r.children == 0),
             "the record +60 (remove_equivalence_with, 0xac0da0) is not in the slice"
         );
+        let mut query = (false, 0.0);
         for i in start..s.g.len() {
             let member = s.g[i].node;
             if self.geometry(member).type_bit & NOT_GEOMETRY_BITS != 0 || !s.g[i].owned.iter().any(|&o| o) {
                 continue;
             }
-            let class = self.g_nodes[a_node].identity_class;
-            assert!(
-                measure || !(class > 0 && self.g_nodes[member].identity_class == class),
-                "can_make_identical (remove_equivalence_with, 0xac0da0) is not in the slice"
-            );
-            let c = angle_component(self.geometry(member).kind);
-            let angle_owned = usize::try_from(c)
-                .ok()
-                .is_some_and(|c| s.g[i].owned.get(c).copied().unwrap_or(false));
-            if self.an_angular_geometry(member) && self.an_angular_geometry(a_node) && angle_owned {
-                // Slot 104 of the two g node data gives the two different g nodes.
+            if !measure && self.identity_test(s, a, i) {
+                self.identity_branch(s, a, i);
+                continue;
+            }
+            if let Some(v) = self.angle_equivalence(s, a, i) {
                 assert!(
-                    !(self.same_parallel_class(member, a_node) || self.perpendicular_classes(member, a_node)),
-                    "the parallel and the perpendicular steps of remove_equivalence_with (0xac0da0) are not in the slice"
+                    measure,
+                    "make_geometries_parallel and make_geometries_perpendicular of remove_equivalence_with (0xac0da0) \
+                     are not in the slice"
                 );
+                Self::add_to_query(&mut query, v);
+                continue;
             }
             if measure {
                 continue;
@@ -391,7 +395,7 @@ impl<F: Application> System<F> {
             self.concentric_step(s, a, i);
             self.equal_radius_step(s, a, i);
         }
-        (false, 0.0)
+        query
     }
 
     /// LABEL_73 of `remove_equivalence_with` (0xac0da0): the member `i` gets the centre of the record `a`. O(b) in

@@ -410,6 +410,59 @@ impl<F: Application> System<F> {
         }
         1
     }
+
+    /// `DCM2_g_node::set_drag_partner_transform(type, T)` (0x430220) for a line with a line partner: the partner
+    /// becomes identical to the line in the present view (`DCM2_gm_make_identical(partner, line, 1, false)`,
+    /// 0x5c75b0). The result is `true` if the node has a partner. O(1).
+    ///
+    /// `my_partial_resolve_node` of the partner is the g node +464, which is null in the port (the partial resolve
+    /// is not permitted). The port has no translation-only line and no rotating line (refer to [`DragData`]), thus
+    /// the two steps of `DCM2_gm_make_parallel` after the switch do not run. The drag type has no effect for two
+    /// lines.
+    ///
+    /// # Panics
+    ///
+    /// For a node or a partner that is not a line: the other cases of the switch are not in the slice.
+    pub fn set_drag_partner_transform(&mut self, g: Id<GNode>, kind: i32) -> bool {
+        let _ = kind;
+        let Some(partner) = self.drag_partner(g) else {
+            return false;
+        };
+        assert!(
+            self.geometry(g).kind == GeometryKind::LINE && self.geometry(partner).kind == GeometryKind::LINE,
+            "set_drag_partner_transform (0x430220) of the types {} and {} is not in the slice",
+            self.geometry(g).kind.0,
+            self.geometry(partner).kind.0
+        );
+        self.gm_make_identical_aligned(partner, g, 1);
+        true
+    }
+
+    /// `DCM2_gm_make_identical(a, b, root, false)` (0x5c75b0) for a line `a` (the case 1): `DCM2_gm_make_parallel(a,
+    /// b, root)` (0x5c6800) moves `a`. Then `a` reads its base point two times (slot 51), and
+    /// `DCM2_geometry::then_translate(q − p, false)` (0x5ba830) moves the slot of the state, with q the projection of
+    /// the base point onto `b` (`DCM2_gm_projected_point`). O(1).
+    ///
+    /// # Panics
+    ///
+    /// For a geometry `a` that is not a line.
+    pub fn gm_make_identical_aligned(&mut self, a: Id<GNode>, b: Id<GNode>, root: i32) {
+        assert!(
+            self.geometry(a).kind == GeometryKind::LINE,
+            "DCM2_gm_make_identical (0x5c75b0) of the type {} is not in the slice",
+            self.geometry(a).kind.0
+        );
+        let mut t = crate::model::transform::Transform2d::IDENTITY;
+        self.t_make_parallel(a, b, crate::numeric::identity::ParallelMode::Root(root), &mut t);
+        self.gm_transform(a, &t);
+        let view = self.bond_globals().view;
+        let (ga, gb) = (self.bond_geometry(a), self.bond_geometry(b));
+        let p = ga.line_base_point(&view);
+        let base = ga.line_base_point(&view);
+        let q = super::compute::ln_projected_point(base, &gb, &view);
+        let k = self.globals.apply_state.slot();
+        self.geometry_mut(a).slots.slots[k].then_translate(q - p);
+    }
 }
 
 #[cfg(test)]
@@ -495,13 +548,63 @@ mod tests {
         assert_eq!(numbers, [5, 4]);
     }
 
+    /// The subdiagram of the dragged line of `k5_drag_line` (measured with `gdb`): the member line, and the fixed
+    /// point 1 and the partner. The query of the partner gives the flag, and `remove_equivalences` gives the two
+    /// components of the line to the partner, +80 the partner, and +178 the value 1.
     #[test]
-    #[should_panic(expected = "0x430220")]
-    fn the_target_transform_of_a_line_with_a_partner_stops() {
-        let (mut s, [_, line, _]) = drag_line();
-        s.make_drag_partner(line, GeometryKind::LINE, true);
-        let t = crate::model::transform::Transform2d::IDENTITY;
+    fn the_dragged_line_becomes_identical_to_its_partner() {
+        let (mut s, [point, line, _]) = drag_line();
+        s.g_nodes[line].identity_class = 3;
+        s.g_nodes[line].classes[0] = 3;
+        let partner = s.make_drag_partner(line, GeometryKind::LINE, true);
+        let mut sub = crate::numeric::subdiagram::Subdiagram::new(line, false);
+        s.collect_members(&mut sub);
+        sub.g.retain(|r| r.node == line);
+        let ends = |s: &System<TestApp>, v: &crate::numeric::subdiagram::NumericV| match v.node {
+            super::super::nodes::VNode::D(d) => s.d_nodes[d].bonds.iter().any(|&h| s.bonds[h].g_node == line),
+            super::super::nodes::VNode::R(_) => false,
+        };
+        let v: Vec<_> = sub.v.iter().filter(|r| ends(&s, r)).cloned().collect();
+        sub.v = v;
+        sub.fixed.retain(|r| r.node == point || r.node == partner);
+        assert_eq!(sub.fixed.len(), 2);
+        s.estimate_size(&mut sub);
+        s.init_numerics(&mut sub);
+        let crate::numeric::children::Record::Fixed(j) = s.use_numericg(&sub, partner) else {
+            panic!("the partner is a fixed neighbour")
+        };
+        let index = sub.fixed[j].index;
+        let (flag, value) = s.remove_equivalence_with(&mut sub, crate::numeric::children::Record::Fixed(j), 0, true);
+        assert!(flag);
+        assert_eq!(value.abs(), 0.0);
+        s.remove_equivalences(&mut sub);
+        assert_eq!(sub.g[0].owners, [index, index]);
+        assert_eq!(sub.g[0].owned, [false, false]);
+        assert_eq!(sub.g[0].identical, index);
+        assert!(sub.modified);
+    }
+
+    #[test]
+    fn the_target_transform_of_a_line_moves_its_partner_onto_the_target() {
+        let (mut s, [point, line, _]) = drag_line();
+        assert!(!s.set_drag_partner_transform(point, 0));
+        let partner = s.make_drag_partner(line, GeometryKind::LINE, true);
+        let mut t = crate::model::transform::Transform2d::IDENTITY;
+        t.then_rotate(d3u::geom::Vec2::ZERO, 0.6, 0.8);
+        t.then_translate(d3u::geom::Vec2::new(0.2, 0.3));
+        let k = s.globals.apply_state.slot();
+        let saved = s.geometry(line).slots.slots[k];
         s.set_drag_transform(line, 0, &t, None, true);
+        // The line keeps its slot, and the partner goes onto the line moved by T.
+        assert_eq!(s.geometry(line).slots.slots[k], saved);
+        s.geometry_mut(line).slots.slots[k] = t;
+        let view = s.bond_globals().view;
+        let (target, moved) = (s.bond_geometry(line), s.bond_geometry(partner));
+        let d = target.direction(&view);
+        assert!(d.cross(moved.direction(&view)).abs() < 1.0e-12);
+        assert!(d.dot(moved.direction(&view)) > 0.0);
+        let gap = moved.line_base_point(&view) - target.line_base_point(&view);
+        assert!(gap.cross(d).abs() < 1.0e-12);
     }
 
     #[test]

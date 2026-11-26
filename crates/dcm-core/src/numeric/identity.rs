@@ -1,0 +1,569 @@
+//! The identity branch and the angle query of `DCM2_subdiagram::remove_equivalence_with` (0xac0da0), with
+//! `DCM2_gm_make_identical` (0x5c6c10) and `make_geometries_parallel` (0xac03b0) (task K.5, part d, with task N.3).
+//!
+//! # The measurement of `k5_drag_line` (with `gdb`)
+//!
+//! The subdiagram of the dragged line has the member line and the fixed neighbours point 1 (record 0) and drag
+//! partner (record 1). `process_for_resolve` gets `anti_coi` = 1, +374 = 0, and +184 = null in each of its four calls
+//! (two calls in each drag).
+//!
+//! 1. The queries (`remove_equivalence_with(fixed, 0, &a3, &a4)`): the point gives a4 = 0 and a3 = 0.0. The partner
+//!    gives a4 = 1 and a3 = 0.0, the cross product of two parallel directions. Thus the sorter does not sort, and
+//!    `ordered_index` gives 0, then 1.
+//! 2. `remove_fixed_equivalence_with` runs for the records 0 and 1 and changes nothing.
+//! 3. `remove_equivalence_with(partner, 0, null, null)`: `can_make_identical` gives 1, and `equivalence_path_between`
+//!    with the bond type 2 gives 1. In `make_geometries_parallel`, `relative_alignment` gives 0,
+//!    `alignment_path_between` gives 1, the alignment root is 1 (`DCM2_t_make_parallel`, 0xb1ed50), and
+//!    `am_i_identity` of the rotation gives 1. The two components of the line go to the record of the partner, +80
+//!    of the line gets that record, and +178 becomes 1.
+//! 4. `set_anti_coi` of the line reads the owner of the component 0, which has +64 = −2. Thus the body does not run.
+//!    `find_dof` of the components 0 and 1 gives the line the columns −3 and −4 and the fixed type 1 of the partner.
+//! 5. `d_node_diag_row` gives a row to the DISTANCE only: `allocate_equivalence_bond` gives null for the COINCIDENT
+//!    (bit 0 of +296), and `make_angle_constraint_row` gives `false` for the PARALLEL. Thus n = 0 and m = 1.
+
+use d3u::geom::Vec2;
+use dcm_frustum::app::Application;
+
+use super::children::Record;
+use super::process::angle_component;
+use super::subdiagram::Subdiagram;
+use crate::branch::jbe;
+use crate::model::arena::Id;
+use crate::model::kinds::{ConstraintKind, GeometryKind};
+use crate::model::list::nodes_of;
+use crate::model::transform::Transform2d;
+use crate::system::System;
+use crate::system::compute::ln_projected_point;
+use crate::system::failure::rig::geometries_parallel;
+use crate::system::nodes::{Bond, DNode, GNode};
+
+/// The type bits of the geometries with a position (0xF847F, `value(true)`, slot 169).
+const POSITION_TYPE_BITS: u32 = 0x000F_847F;
+
+/// `alignment_root_for_quarter_turn_count` (0xb9a0d0), the table of `DCM2_g_node_util::alignment_root` (0x6094b0).
+const ALIGNMENT_ROOT_FOR_QUARTER_TURN_COUNT: [i32; 4] = [1, 1, 2, 3];
+
+/// The bond type 2 of `equivalence_path_between`: an identity.
+const IDENTITY_BOND: i32 = 2;
+
+/// The bond type 3 of `equivalence_path_between`: a direction.
+const DIRECTION_BOND: i32 = 3;
+
+/// The variant of `DCM2_t_make_parallel` that turns the first geometry.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum ParallelMode {
+    /// `DCM2_t_make_parallel(a, b, T)` (0xb1ead0): the direction of `b` changes its sign if its dot product with the
+    /// direction of `a` is negative
+    Nearest,
+    /// `DCM2_t_make_parallel(a, b, root, T)` (0xb1ed50): the direction of `b` changes its sign if bit 0 of the root
+    /// is clear
+    Root(i32),
+}
+
+impl<F: Application> System<F> {
+    /// `DCM2_subdiagram::can_make_identical(a, b)` (0xaadd20) without "use best code": `false` only for a circle and
+    /// a fixed-radius circle (the types 2 and 12). O(1).
+    ///
+    /// # Panics
+    ///
+    /// With "use best code", which compares the owners of the components.
+    #[must_use]
+    pub fn can_make_identical(&self, a: Id<GNode>, b: Id<GNode>) -> bool {
+        assert!(
+            !self.globals.use_best_code,
+            "can_make_identical (0xaadd20) with \"use best code\" is not in the slice"
+        );
+        match self.geometry(a).kind.0 {
+            2 => self.geometry(b).kind.0 != 12,
+            12 => self.geometry(b).kind.0 != 2,
+            _ => true,
+        }
+    }
+
+    /// The test of the identity branch of `remove_equivalence_with` (0xac0da0, decompiled lines 175 to 204) for the
+    /// record `a` and the member `i`. O(b) in the bonds of `a`.
+    ///
+    /// The identity class (+144) of `a` is more than 0, and the member has it. `can_make_identical(member, a)` and
+    /// `equivalence_path_between(a, member, 2)` give `true`. The flag of the path is new, thus `a` does not have it.
+    /// With one member, the alias test does not run.
+    ///
+    /// # Panics
+    ///
+    /// With two members or more: `a_alias_point` and `concentric_set_solved` are not in the slice.
+    #[must_use]
+    pub fn identity_test(&self, s: &Subdiagram, a: Record, i: usize) -> bool {
+        let (a_node, member) = (s.record(a).node, s.g[i].node);
+        let class = self.g_nodes[a_node].identity_class;
+        if class <= 0 || self.g_nodes[member].identity_class != class || !self.can_make_identical(member, a_node) {
+            return false;
+        }
+        if !self.equivalence_path_between(s, a_node, member, IDENTITY_BOND) {
+            return false;
+        }
+        assert!(
+            s.g.len() == 1,
+            "a_alias_point and concentric_set_solved (remove_equivalence_with, 0xac0da0) are not in the slice"
+        );
+        true
+    }
+
+    /// The identity branch of `remove_equivalence_with` (0xac0da0, decompiled lines 205 to 247): the member `i`
+    /// becomes identical to the record `a`. O(k + b) in the components and the bonds of `a`.
+    ///
+    /// 1. An angular member gets `make_geometries_parallel(member, a)`.
+    /// 2. `update_coincident_points(member, a)`, then `DCM2_gm_make_identical` of the two geometries.
+    /// 3. +178 becomes 1. Each component `c` below the smaller of the two counts (+48) gets the owner of the component
+    ///    `c` of `a`. For a line, the component 1 moves only if `equivalence_path_between(a, member, 3)` gives
+    ///    `true`.
+    /// 4. +80 of the member gets `a` (its index +64).
+    pub fn identity_branch(&mut self, s: &mut Subdiagram, a: Record, i: usize) {
+        let (a_node, member) = (s.record(a).node, s.g[i].node);
+        if self.an_angular_geometry(member) {
+            self.make_geometries_parallel(s, member, a_node);
+        }
+        self.update_coincident_points(member, a_node);
+        self.gm_make_identical(member, a_node);
+        s.modified = true;
+        let n = s.g[i].owned.len().min(s.record(a).owned.len());
+        for c in 0..n {
+            if self.geometry(member).kind == GeometryKind::LINE
+                && c == 1
+                && !self.equivalence_path_between(s, a_node, member, DIRECTION_BOND)
+            {
+                continue;
+            }
+            let owner = s.record(a).owners[c];
+            s.set_owner(Record::Member(i), c, owner);
+        }
+        s.g[i].identical = s.record(a).index;
+    }
+
+    /// The angle step of `remove_equivalence_with` (0xac0da0, decompiled lines 262 to 352) for the record `a` and the
+    /// member `i`: the cross product (parallel) or the dot product (perpendicular) of the directions, or `None`. O(1).
+    ///
+    /// The two geometries are angular, the member owns its angle component, and the two nodes are different (slot
+    /// 104 of the base g node data gives the node itself). The member is parallel or perpendicular to `a` (the
+    /// classes +148), and `sufficient_path` gives `true`. The directions are slot 172 of `a` (a2), then of the member
+    /// (a1). The value is `a1 × a2` or `a1 · a2`.
+    #[must_use]
+    pub fn angle_equivalence(&self, s: &Subdiagram, a: Record, i: usize) -> Option<f64> {
+        let (a_node, member) = (s.record(a).node, s.g[i].node);
+        let c = angle_component(self.geometry(member).kind);
+        let owned = usize::try_from(c).is_ok_and(|c| s.g[i].owned.get(c).copied().unwrap_or(false));
+        if !(self.an_angular_geometry(member) && self.an_angular_geometry(a_node) && owned) || a_node == member {
+            return None;
+        }
+        let parallel = self.same_parallel_class(member, a_node);
+        if !parallel && !self.perpendicular_classes(member, a_node) {
+            return None;
+        }
+        if !self.sufficient_path(s, a) {
+            return None;
+        }
+        let view = self.bond_globals().view;
+        let a2 = self.bond_geometry(a_node).direction(&view);
+        let a1 = self.bond_geometry(member).direction(&view);
+        Some(if parallel { a1.cross(a2) } else { a1.dot(a2) })
+    }
+
+    /// `DCM2_subdiagram::sufficient_path(a, member, 3, record, c)` (0xac0020) without "use best code", with `c` the
+    /// angle component of `record`: `true` if the owner of that component has an index (+64) less than 0. O(1).
+    ///
+    /// # Panics
+    ///
+    /// With "use best code", for a record with no angle component, or for an owner with an index of 0 or more:
+    /// `path_enforcing_equivalence` (0xabfe50) is not in the slice.
+    fn sufficient_path(&self, s: &Subdiagram, record: Record) -> bool {
+        let c = angle_component(self.geometry(s.record(record).node).kind);
+        let c = usize::try_from(c).expect("sufficient_path (0xac0020) of a record with an angle component");
+        assert!(
+            !self.globals.use_best_code && s.record(record).owners[c] < 0,
+            "path_enforcing_equivalence (sufficient_path, 0xac0020) is not in the slice"
+        );
+        true
+    }
+
+    /// The update of the query of `remove_equivalence_with` (LABEL_70): the flag becomes `true`, and the value
+    /// becomes `v` if |v| > |value| (`comisd` with `jbe`). O(1).
+    pub fn add_to_query(query: &mut (bool, f64), v: f64) {
+        query.0 = true;
+        if !jbe(v.abs(), query.1.abs()) {
+            query.1 = v;
+        }
+    }
+
+    /// `DCM2_subdiagram::make_geometries_parallel(a1, a2)` (0xac03b0): `transform_for_make_parallel` gives T, and
+    /// slot 38 (`apply_transform(T, false)`) moves the geometry of `a1`. O(b) in the bonds of the walk.
+    fn make_geometries_parallel(&mut self, s: &mut Subdiagram, a1: Id<GNode>, a2: Id<GNode>) {
+        let t = self.transform_for_make_parallel(s, a1, a2);
+        self.gm_transform(a1, &t);
+    }
+
+    /// `DCM2_subdiagram::transform_for_make_parallel(a1, a2, T)` (0xac01e0) with T the identity: the rotation that
+    /// makes `a1` parallel to `a2`. O(b) in the bonds of the walk.
+    ///
+    /// `relative_alignment` (0x3b9700) gives 0, because the port has no t nodes (`type_nodes` is null). Thus
+    /// `alignment_root` decides the variant of `DCM2_t_make_parallel`. If +178 is clear, it becomes 1 if the
+    /// rotation is not the identity (`am_i_identity(10ε, Lg)`). The result is the rotation composed onto T.
+    fn transform_for_make_parallel(&self, s: &mut Subdiagram, a1: Id<GNode>, a2: Id<GNode>) -> Transform2d {
+        let mut rotation = Transform2d::IDENTITY;
+        let mode = self
+            .alignment_root(a1, a2)
+            .map_or(ParallelMode::Nearest, ParallelMode::Root);
+        self.t_make_parallel(a1, a2, mode, &mut rotation);
+        let r = self.globals.resolutions;
+        if !s.modified {
+            s.modified = !rotation.am_i_identity(r.relative, self.globals.linear_accuracy);
+        }
+        let mut t = Transform2d::IDENTITY;
+        rotation.compose_onto(&mut t, r.angular, r.relative, false);
+        t
+    }
+
+    /// `DCM2_subdiagram::alignment_root(a1, a2, &root)` (0xac0090): the root of the alignment walk from `a2` to
+    /// `a1`, or `None` if no walk exists. The offset base (slot 104) of each node is the node itself. O(b) in the
+    /// bonds of the walk.
+    fn alignment_root(&self, a1: Id<GNode>, a2: Id<GNode>) -> Option<i32> {
+        if a1 == a2 {
+            return Some(1);
+        }
+        let mut flagged = Vec::new();
+        let mut stack = Vec::new();
+        self.alignment_path_between(a2, a1, &mut flagged, &mut stack)
+            .then(|| self.alignment_root_of(&stack))
+    }
+
+    /// `DCM2_subdiagram::alignment_path_between(from, to, flag, stack)` (0xaa48d0): a walk along the d nodes with
+    /// bit 3 of the property bits (+284). Each bond of the walk goes onto the stack, the last bond first. The port
+    /// has no children of a g node and no slot 384 node. O(b) in the bonds of the walk.
+    fn alignment_path_between(
+        &self,
+        from: Id<GNode>,
+        to: Id<GNode>,
+        flagged: &mut Vec<Id<GNode>>,
+        stack: &mut Vec<Id<Bond>>,
+    ) -> bool {
+        flagged.push(from);
+        for h in nodes_of(&self.bonds, &self.bond_lists, self.g_nodes[from].bonds) {
+            if (self.d_nodes[self.bonds[h].d_node].properties >> 3) & 1 == 0 {
+                continue;
+            }
+            let pair = self.bonds[h].pair.expect("a bond of a d node has a pair");
+            let other = self.bonds[pair].g_node;
+            if other == to || (!flagged.contains(&other) && self.alignment_path_between(other, to, flagged, stack)) {
+                stack.push(h);
+                return true;
+            }
+        }
+        false
+    }
+
+    /// `DCM2_g_node_util::alignment_root(stack)` (0x6094b0): the root of the quarter turns of the bonds, from the
+    /// top of the stack. O(k) in the bonds.
+    ///
+    /// A parallel bond (the same parallel class, or a PARALLEL) adds 2 if bit 0 of `circle_root(1) − 1` is set.
+    /// Each other bond adds or subtracts 1 by bit 1 of `circle_root(1) − 1` and by the first bond (+120) of its d
+    /// node.
+    fn alignment_root_of(&self, stack: &[Id<Bond>]) -> i32 {
+        let mut turns = 0_i32;
+        for &h in stack.iter().rev() {
+            let node = &self.d_nodes[self.bonds[h].d_node];
+            let pair = self.bonds[h].pair.expect("a bond of a d node has a pair");
+            let (v6, v7) = (self.bonds[h].g_node, self.bonds[pair].g_node);
+            let v9 = node.circle_roots[1].wrapping_sub(1);
+            if self.same_parallel_class(v6, v7) || node.kind == ConstraintKind::PARALLEL {
+                if v9 & 1 != 0 {
+                    turns += 2;
+                }
+            } else {
+                let first = i32::from(h == node.bonds[0]);
+                if v9 & 2 != 0 {
+                    turns += 2 * first - 1;
+                } else {
+                    turns -= 2 * first - 1;
+                }
+            }
+        }
+        ALIGNMENT_ROOT_FOR_QUARTER_TURN_COUNT[usize::try_from(turns.rem_euclid(4)).unwrap_or(0)]
+    }
+
+    /// `DCM2_t_make_parallel` (0xb1ead0 and 0xb1ed50): turn T after it so that the direction of `a` becomes parallel
+    /// to the direction of `b`. O(1).
+    ///
+    /// d2 is the direction of `b` and d1 the direction of `a` (slot 172 with `(true, true)`, in this order). The
+    /// mode can change the sign of d2. The centre is the position of `a` (slot 169) for the type bits 0xF847F, else
+    /// the origin. Then `then_rotate(centre, d2 × d1, d2 · d1, L, A, E)` (0xb199c0) with the resolutions of the
+    /// manager (the geometry +16).
+    pub fn t_make_parallel(&self, a: Id<GNode>, b: Id<GNode>, mode: ParallelMode, t: &mut Transform2d) {
+        let view = self.bond_globals().view;
+        let (ga, gb) = (self.bond_geometry(a), self.bond_geometry(b));
+        let mut d2 = gb.direction(&view);
+        let d1 = ga.direction(&view);
+        let reverse = match mode {
+            // `comisd 0.0, dot` with `ja`: a NaN does not change the sign.
+            ParallelMode::Nearest => d2.dot(d1) < 0.0,
+            ParallelMode::Root(root) => root & 1 == 0,
+        };
+        if reverse {
+            d2 = -d2;
+        }
+        let centre = if self.geometry(a).type_bit & POSITION_TYPE_BITS != 0 {
+            ga.value(&view)
+        } else {
+            Vec2::ZERO
+        };
+        let v = d2.dot(d1);
+        let u = d2.cross(d1);
+        let r = self.globals.resolutions;
+        t.then_rotate_composed(centre, u, v, r.linear, r.angular, r.relative);
+    }
+
+    /// `DCM2_subdiagram::update_coincident_points(a1, a2)` (0xab49b0): only a circle or a fixed-radius circle `a1`
+    /// (the types 2 and 12) moves the points on it. O(1) for the other types.
+    ///
+    /// # Panics
+    ///
+    /// For a circle: the move of the coincident points is not in the slice.
+    fn update_coincident_points(&self, a1: Id<GNode>, _a2: Id<GNode>) {
+        assert!(
+            !matches!(self.geometry(a1).kind.0, 2 | 12),
+            "update_coincident_points (0xab49b0) of a circle is not in the slice"
+        );
+    }
+
+    /// `DCM2_gm_make_identical(a, b)` (0x5c6c10): `DCM2_t_make_identical(a, b, T, false)` (0xb20bb0) from the
+    /// identity, then slot 38 (`apply_transform(T, false)`) of `a`. O(1).
+    ///
+    /// - A point (the cases 0 and 12): T translates by `value(b) − value(a)` (slot 169).
+    /// - A line (the case 1): `DCM2_t_make_parallel(a, b, T)` (0xb1ead0). Then T translates by `q − p`, with p the
+    ///   base point of `a` (slot 51, read two times) and q the projection of p onto `b` (`DCM2_gm_projected_point`,
+    ///   which calls `DCM2_ln_projected_point`, 0x5c2d40).
+    ///
+    /// The reads are in the present view, before T moves `a`.
+    ///
+    /// # Panics
+    ///
+    /// For the other types.
+    pub fn gm_make_identical(&mut self, a: Id<GNode>, b: Id<GNode>) {
+        let view = self.bond_globals().view;
+        let mut t = Transform2d::IDENTITY;
+        match self.geometry(a).kind.0 {
+            0 | 12 => {
+                let p = self.bond_geometry(a).value(&view);
+                let q = self.bond_geometry(b).value(&view);
+                t.then_translate(q - p);
+            }
+            1 => {
+                self.t_make_parallel(a, b, ParallelMode::Nearest, &mut t);
+                let (ga, gb) = (self.bond_geometry(a), self.bond_geometry(b));
+                let p = ga.line_base_point(&view);
+                let base = ga.line_base_point(&view);
+                let q = ln_projected_point(base, &gb, &view);
+                t.then_translate(q - p);
+            }
+            kind => panic!("DCM2_t_make_identical (0xb20bb0) of the type {kind} is not in the slice"),
+        }
+        self.gm_transform(a, &t);
+    }
+
+    /// `DCM2_subdiagram::make_angle_constraint_row(d, true)` (0xab38b0) for a PARALLEL of two points or lines: `true`
+    /// if the d node needs a row. Then `d_node_diag_row` goes to LABEL_4. O(1).
+    ///
+    /// A record with no angle component gives `true`. Two angle components with different columns give `true` if
+    /// one has the fixed type 0 or the geometries are not parallel. Else (LABEL_6) the result is `true` only if the
+    /// geometries are not parallel (`DCM2_geometries_parallel`, 0x5c00e0). The g2 globals byte +104
+    /// (`solving_for_foa`) is clear, and a point or a line is not an anisotropically scalable set (slot 936). The
+    /// geometries are the ends of the first bond (+120) and of its pair.
+    ///
+    /// # Panics
+    ///
+    /// For a type other than PARALLEL: `DCM2_geometries_perpendicular` is not in the slice.
+    #[must_use]
+    pub fn make_angle_constraint_row(&self, s: &Subdiagram, d: Id<DNode>) -> bool {
+        let node = &self.d_nodes[d];
+        assert!(
+            node.kind == ConstraintKind::PARALLEL,
+            "make_angle_constraint_row (0xab38b0) of the type {} is not in the slice",
+            node.kind.0
+        );
+        let [first, second] = self.d_ends(d);
+        let (x, y) = (
+            s.record(self.use_numericg(s, first)),
+            s.record(self.use_numericg(s, second)),
+        );
+        let (a, b) = (
+            angle_component(self.geometry(x.node).kind),
+            angle_component(self.geometry(y.node).kind),
+        );
+        let (Ok(a), Ok(b)) = (usize::try_from(a), usize::try_from(b)) else {
+            return true;
+        };
+        let view = self.bond_globals().view;
+        let angular = self.globals.resolutions.angular;
+        let parallel = || geometries_parallel(&self.bond_geometry(first), &self.bond_geometry(second), angular, &view);
+        if x.columns[a] != y.columns[b] && (x.fixed[a] == 0 || y.fixed[b] == 0 || !parallel()) {
+            return true;
+        }
+        !parallel()
+    }
+
+    /// The step of `process_for_resolve` (0xac7e40, decompiled lines 324 to 339) with `anti_coi` for the component
+    /// `c` of the member `i` with a different owner: `find_dof`, then the angle scale. O(1).
+    ///
+    /// If `c` is the angle component and its fixed type after `find_dof` is 0, the angle array at the column of `c`
+    /// gets the angle scale of the member if that scale is larger (`comisd` with `jbe`).
+    pub fn find_dof_with_angle_scale(&self, s: &mut Subdiagram, i: usize, c: usize, angle_scales: &mut [f64]) {
+        self.find_dof(s, i, c);
+        let r = &s.g[i];
+        if usize::try_from(angle_component(self.geometry(r.node).kind)) == Ok(c) && r.fixed[c] == 0 {
+            let column = usize::try_from(r.columns[c]).expect("a component with the fixed type 0 has an unknown");
+            if !jbe(r.angle_scale, angle_scales[column]) {
+                angle_scales[column] = r.angle_scale;
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::numeric::subdiagram::tests::{free_angle_lines, tangent_circles};
+    use crate::system::test_app::TestApp;
+
+    /// The system, the subdiagram of the line 2 after `init_numerics`, and the nodes l1, l2, p3, and p4.
+    type Model = (System<TestApp>, Subdiagram, [Id<GNode>; 4], Vec<Id<DNode>>);
+
+    /// The subdiagram of the line 2 of `free_angle_lines`: the members l2 and p3, and the fixed neighbours l1 and p4.
+    fn model() -> Model {
+        let (s, g, d) = free_angle_lines();
+        let mut sub = Subdiagram::new(g[1], false);
+        s.collect_members(&mut sub);
+        s.estimate_size(&mut sub);
+        s.init_numerics(&mut sub);
+        (s, sub, g, d)
+    }
+
+    /// The direction (slot 172) and the base point (slot 51) of a line in the present view.
+    fn line(s: &System<TestApp>, g: Id<GNode>) -> (Vec2, Vec2) {
+        let view = s.bond_globals().view;
+        let geometry = s.bond_geometry(g);
+        (geometry.direction(&view), geometry.line_base_point(&view))
+    }
+
+    #[test]
+    fn only_a_circle_and_a_fixed_radius_circle_cannot_become_identical() {
+        let (mut s, [l1, c2, c3, p4], ..) = tangent_circles();
+        assert!(s.can_make_identical(l1, p4) && s.can_make_identical(c2, c3));
+        s.geometry_mut(c3).kind = GeometryKind(12);
+        assert!(!s.can_make_identical(c2, c3) && !s.can_make_identical(c3, c2));
+    }
+
+    #[test]
+    fn the_quarter_turns_of_an_empty_walk_give_the_root_1() {
+        let (s, ..) = model();
+        assert_eq!(s.alignment_root_of(&[]), 1);
+        assert_eq!(ALIGNMENT_ROOT_FOR_QUARTER_TURN_COUNT, [1, 1, 2, 3]);
+    }
+
+    #[test]
+    fn the_query_keeps_the_value_with_the_largest_absolute_value() {
+        let mut query = (false, 0.0);
+        System::<TestApp>::add_to_query(&mut query, 0.5);
+        assert_eq!(query, (true, 0.5));
+        System::<TestApp>::add_to_query(&mut query, -0.25);
+        assert_eq!(query, (true, 0.5));
+        System::<TestApp>::add_to_query(&mut query, -1.0);
+        assert_eq!(query, (true, -1.0));
+    }
+
+    #[test]
+    fn t_make_parallel_and_gm_make_identical_move_the_line_onto_the_other_line() {
+        let (mut s, _, [l1, l2, ..], _) = model();
+        let mut t = Transform2d::IDENTITY;
+        s.t_make_parallel(l2, l1, ParallelMode::Nearest, &mut t);
+        assert!(!t.am_i_identity(1.0e-15, 1.0e-8));
+        s.gm_make_identical(l2, l1);
+        let ((d1, b1), (d2, b2)) = (line(&s, l1), line(&s, l2));
+        assert!(d1.cross(d2).abs() < 1.0e-12);
+        assert!((b2 - b1).cross(d1).abs() < 1.0e-12);
+    }
+
+    #[test]
+    fn the_angle_step_needs_the_parallel_class_and_gives_the_cross_product() {
+        let (mut s, sub, [l1, l2, ..], _) = model();
+        let (Some(Record::Fixed(j)), Some(Record::Member(i))) = (sub.record_of(l1), sub.record_of(l2)) else {
+            panic!("l1 is a fixed neighbour and l2 is a member")
+        };
+        assert_eq!(s.angle_equivalence(&sub, Record::Fixed(j), i), None);
+        s.g_nodes[l1].classes[0] = 5;
+        s.g_nodes[l2].classes[0] = 5;
+        let ((d1, _), (d2, _)) = (line(&s, l1), line(&s, l2));
+        let value = s.angle_equivalence(&sub, Record::Fixed(j), i);
+        assert_eq!(value.map(f64::to_bits), Some(d2.cross(d1).to_bits()));
+        let mut sub = sub;
+        let (flag, measured) = s.remove_equivalence_with(&mut sub, Record::Fixed(j), 0, true);
+        assert!(flag);
+        assert_eq!(measured.to_bits(), d2.cross(d1).to_bits());
+    }
+
+    #[test]
+    fn the_identity_branch_gives_the_point_the_owners_of_the_fixed_point() {
+        let (mut s, mut sub, [_, _, p3, p4], _) = model();
+        let (Some(Record::Fixed(j)), Some(Record::Member(i))) = (sub.record_of(p4), sub.record_of(p3)) else {
+            panic!("p4 is a fixed neighbour and p3 is a member")
+        };
+        assert!(!s.identity_test(&sub, Record::Fixed(j), i));
+        s.identity_branch(&mut sub, Record::Fixed(j), i);
+        let index = sub.fixed[j].index;
+        assert_eq!(sub.g[i].owners, [index, index]);
+        assert_eq!(sub.g[i].owned, [false, false]);
+        assert_eq!(sub.g[i].identical, index);
+        assert!(sub.modified);
+        let view = s.bond_globals().view;
+        assert_eq!(s.bond_geometry(p3).value(&view), s.bond_geometry(p4).value(&view));
+    }
+
+    #[test]
+    fn find_dof_gives_the_line_the_angle_column_and_the_larger_angle_scale() {
+        let (s, mut sub, [l1, l2, ..], _) = model();
+        let (Some(Record::Fixed(j)), Some(Record::Member(i))) = (sub.record_of(l1), sub.record_of(l2)) else {
+            panic!("l1 is a fixed neighbour and l2 is a member")
+        };
+        let owner = sub.fixed[j].index;
+        sub.set_owner(Record::Member(i), 1, owner);
+        sub.fixed[j].columns[1] = 4;
+        sub.fixed[j].fixed[1] = 0;
+        sub.g[i].angle_scale = 2.0;
+        let mut angle_scales = vec![1.0; 6];
+        s.find_dof_with_angle_scale(&mut sub, i, 1, &mut angle_scales);
+        assert_eq!((sub.g[i].columns[1], sub.g[i].fixed[1]), (4, 0));
+        assert_eq!(angle_scales[4], 2.0);
+        sub.g[i].angle_scale = 0.5;
+        s.find_dof_with_angle_scale(&mut sub, i, 1, &mut angle_scales);
+        assert_eq!(angle_scales[4], 2.0);
+    }
+
+    #[test]
+    fn a_parallel_of_two_records_with_one_angle_column_has_no_row_if_the_lines_are_parallel() {
+        let (mut s, mut sub, [l1, l2, ..], d) = model();
+        let parallel = d
+            .iter()
+            .copied()
+            .find(|&x| {
+                let [a, b] = s.d_ends(x);
+                [a, b] == [l1, l2] || [a, b] == [l2, l1]
+            })
+            .expect("a d node between the two lines");
+        s.d_nodes[parallel].kind = ConstraintKind::PARALLEL;
+        // Two different columns with the fixed type 0 of the member: a row.
+        assert!(s.make_angle_constraint_row(&sub, parallel));
+        // One column: a row only if the lines are not parallel.
+        let (Some(Record::Fixed(j)), Some(Record::Member(i))) = (sub.record_of(l1), sub.record_of(l2)) else {
+            panic!("l1 is a fixed neighbour and l2 is a member")
+        };
+        sub.g[i].columns[1] = sub.fixed[j].columns[1];
+        assert!(s.make_angle_constraint_row(&sub, parallel));
+        s.gm_make_identical(l2, l1);
+        assert!(!s.make_angle_constraint_row(&sub, parallel));
+    }
+}

@@ -135,28 +135,6 @@ impl<F: Application> System<F> {
         self.find_overdefined_angle_loops(s);
     }
 
-    /// The test of `DCM2_subdiagram::remove_equivalence_with(fixed, i, null, null)` (0xac0da0, decompiled lines 173 to
-    /// 178) that starts the identity branch: a member with the identity class (+144) of a fixed neighbour, if the
-    /// class is more than 0. O(n·k) in the members and the fixed neighbours.
-    ///
-    /// The identity branch calls `can_make_identical`, `equivalence_path_between`, `make_geometries_parallel`,
-    /// `update_coincident_points`, and `DCM2_gm_make_identical`, and gives the components of the member to the fixed
-    /// neighbour. In `k5_drag_line`, the original makes the dragged line identical to its drag partner here
-    /// (measured).
-    ///
-    /// # Panics
-    ///
-    /// For a member with the identity class of a fixed neighbour: the identity branch is not in the port.
-    pub fn remove_equivalence_identity_test(&self, s: &Subdiagram) {
-        for f in &s.fixed {
-            let class = self.g_nodes[f.node].identity_class;
-            assert!(
-                class <= 0 || s.g.iter().all(|m| self.g_nodes[m.node].identity_class != class),
-                "the identity branch of remove_equivalence_with (0xac0da0) is not in the slice"
-            );
-        }
-    }
-
     /// `DCM2_subdiagram::find_overdefined_angle_loops()` (0xac7170) for the slice. O(n + m) in the records.
     ///
     /// For each fixed neighbour that is a line and is not frozen (+140 is not 1), `path_to_fixed` (0xaa5540) walks the
@@ -249,17 +227,6 @@ mod tests {
         s.bonds[second].g_node = l2;
         s.d_nodes[d[0]].kind = ConstraintKind::PARALLEL;
         s.remove_children(&sub);
-    }
-
-    #[test]
-    #[should_panic(expected = "the identity branch of remove_equivalence_with")]
-    fn a_member_with_the_identity_class_of_a_fixed_neighbour_stops() {
-        let (mut s, sub, [l1, l2, ..], _) = subdiagram();
-        s.remove_equivalence_identity_test(&sub);
-        s.g_nodes[l1].identity_class = 7;
-        s.remove_equivalence_identity_test(&sub);
-        s.g_nodes[l2].identity_class = 7;
-        s.remove_equivalence_identity_test(&sub);
     }
 
     #[test]
