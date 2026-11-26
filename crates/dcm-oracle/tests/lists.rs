@@ -1027,6 +1027,28 @@ fn the_lists_inside_the_last_solve() {
     }
 }
 
+/// The first solve of `o4_concentric_radius` on the two libraries: after the public call, the lists and the bonds
+/// agree. After `resolve_geometries`, the support 13 of the set is passive on the circle 2 (the counts [1, 2] and the
+/// bonds [10, 13]). The compute of the set ends with `restore_graph` (0x912040), which makes the support active again
+/// and puts it at the head: the counts [2, 2] and the bonds [13, 10]. The probe of `the_lists_inside_the_last_solve`
+/// stops before the compute, thus that test does not have this case.
+#[test]
+fn the_compute_of_the_set_activates_its_support_again() {
+    let Some(oracle) = acquire().expect("open the original library") else {
+        return;
+    };
+    let full = cut(&scenario("o4_concentric_radius"), 3);
+    let original = original_end(&oracle, &full);
+    let port = port_end(&full);
+    assert_eq!(original, port, "the lists after the first solve are different");
+    let circle_2 = original[0]
+        .bonds
+        .iter()
+        .find(|b| b.g == 2)
+        .expect("the bonds of the circle 2");
+    assert_eq!((circle_2.counts, circle_2.d_nodes.clone()), ([2, 2], vec![13, 10]));
+}
+
 /// The original side of a node probe: the result, the facts, and the lists.
 type OriginalProbe = (bool, SplitFacts, Vec<PartitionLists>);
 
