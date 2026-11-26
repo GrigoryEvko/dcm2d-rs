@@ -35,6 +35,7 @@ pub mod erase;
 pub mod failure;
 pub mod g2;
 pub mod interface;
+pub mod internal_geometry;
 pub mod jiggle;
 pub mod local_subdiagram;
 pub mod manager;
