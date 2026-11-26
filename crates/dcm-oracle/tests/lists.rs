@@ -288,12 +288,18 @@ fn probe(oracle: &Oracle, functions: &PartitionSteps, file: &str, solve: usize, 
 ///
 /// After `resolve_geometries`, the resolved lists agree ([2, 1, 3]), and only the extra bond stays. The pre-resolve
 /// stage of the port does not make that d node (the `add_equivalents` of `prune_overconstrained`, task L.3 part b).
+///
+/// The two numeric scenarios `n3_angle_lines_numerical` and `n3_angle_lines_numerical_free` (task N.3) have the same
+/// difference: the fixed line 1 and the fixed point 4 get one more passive bond. But the unknown lists agree after
+/// `prepare_for_resolve` ([2, 3, 4, 1]), thus the first seed of `seek_numerical` is the same in the two libraries.
 const CASES: &[Case] = &[
     ("r5b_line_angle", 4, &EVALUATE, [None, None]),
     ("r5b_point_on_line", 5, &EVALUATE, [None, None]),
     ("k3b_fixed_order", 10, &EVALUATE, [None, None]),
     ("r5b_point_defined", 4, &RE_EVALUATE, [None, Some("ResolveGeometries")]),
     ("r5b_point_defined", 4, &PRE_RESOLVE, [None, Some("PrepareForResolve")]),
+    ("n3_angle_lines_numerical", 4, &PRE_RESOLVE, [None, Some("PrepareForResolve")]),
+    ("n3_angle_lines_numerical_free", 4, &PRE_RESOLVE, [None, Some("PrepareForResolve")]),
 ];
 
 /// One probe of [`CASES`]: the file, the number of steps, the probe steps, and the first points for the lists and
