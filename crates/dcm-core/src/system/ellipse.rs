@@ -20,6 +20,11 @@ use crate::model::list::nodes_of;
 const X2D_BEHAVIOUR: i32 = 1_038_100;
 /// The key of option 10510 (`FEQUIVALENCE_PROCESSING`, 1 by default).
 const EQUIVALENCE_PROCESSING: i32 = 10_510;
+/// The types of `DCM2_dimension_data::help_point_available(g)` (0x386220): the mask 0x3C107C.
+const HELP_POINT_TYPES: u32 = 0x003C_107C;
+/// The flag 0x40 of the byte +122 of the dimension data (bit 0x400000 of the flag word +120): the help points of the
+/// data.
+const DATA_HELP_POINTS: u32 = 0x0040_0000;
 
 /// The value that the constructor `DCM2_ellipse` (0x43e210) writes before the first read: the centre (0, 0), the
 /// direction (1, 0), and the radii 2.0 and 1.0 (the 16 bytes at 0xB90D10 at +568).
@@ -108,26 +113,132 @@ impl<F: Application> System<F> {
     }
 
     /// `DCM2_d_node_list::update_help_points()` (0x72de00) of `tidy_up` (0x6486b0, decompiled lines 119 and 120) on
-    /// `dimension_list` (+104), then on `system_dimension_list` (+144) of the partition `p`. O(d).
-    ///
-    /// Each d node gets slot 194. The base `DCM2_d_node::update_help_points` (0x404b30) does nothing if
-    /// `DCM2_dimension_data::n_help_points` is 0, which is the case of each d node with no help object.
+    /// `dimension_list` (+104), then on `system_dimension_list` (+144) of the partition `p`: slot 194
+    /// ([`Self::update_d_node_help_points`]) of each d node from the head. O(d).
     ///
     /// # Panics
     ///
-    /// For a d node with a help object: `update_help_data` (0x3fece0) and `DCM2_dm_update_help_points` (0x395280)
-    /// write the help points of the data again after the solve (task B.3).
-    pub(crate) fn update_help_points(&self, p: Id<Partition>) {
+    /// For the stops of [`Self::update_d_node_help_points`].
+    pub(crate) fn update_help_points(&mut self, p: Id<Partition>) {
         let q = &self.partitions[p];
         for list in [q.dimensions, q.system_dimensions] {
             for d in nodes_of(&self.d_nodes, &self.d_lists, list) {
-                let data = &self.d_nodes[d].data;
-                if data.parameters.iter().any(Option::is_some) || data.help_points.contains(&true) {
-                    panic!(
-                        "DCM2_d_node::update_help_points (0x404b30) of a d node with help points comes with task B.3"
-                    );
-                }
+                self.update_d_node_help_points(d);
             }
+        }
+    }
+
+    /// `DCM2_d_node::update_help_points()` (slot 194, 0x404b30) of the d node `d`. O(1).
+    ///
+    /// The port has no equal derivative handler (+288, slot 6 of the handler). A d node with no help object
+    /// (`DCM2_dimension_data::n_help_points` is 0) does not change. Else, with g1 and g2 the g nodes of the bond +120
+    /// and of its pair:
+    ///
+    /// 1. If the public status (+496) of g1 or g2 is 3 (`G_OVER_DEFINED`), or the d status (`dcm_status`) is not 11:
+    ///    a1 = `false` and the value 0.0. Else a1 = `true` and slot 95 (`solved_value`, 0x400f60, the result in
+    ///    xmm0), or `value_for_help_points` of an equal distance handler.
+    /// 2. If `directed_distance` (the clone 0x4024a0) is 0: slot 195, [`Self::update_help_data`] with a1 and the
+    ///    value. Measured with `gdb` in `b3_point_ellipse_distance`: a1 = `true` and the values 1.0 and 0.5.
+    ///
+    /// # Panics
+    ///
+    /// For an internal equal distance (`value_for_help_points`, task B.4), for a directed distance or a type 38 with
+    /// a directed record (task S.3), and for the stops of [`Self::update_help_data`].
+    pub(crate) fn update_d_node_help_points(&mut self, d: Id<DNode>) {
+        if !self.d_nodes[d].data.help_points.contains(&true) {
+            return;
+        }
+        let [h1, h2] = self.d_nodes[d].bonds;
+        let (g1, g2) = (self.bonds[h1].g_node, self.bonds[h2].g_node);
+        let over_defined = |s: &Self, g: Id<GNode>| s.g_nodes[g].status == 3;
+        let solved = !over_defined(self, g1) && !over_defined(self, g2) && self.d_dcm_status(d) == 11;
+        let (a1, value) = if solved {
+            assert!(
+                !self.an_internal_equal_distance(d),
+                "DCM2_equal_distance_handler::value_for_help_points in DCM2_d_node::update_help_points (0x404b30) \
+                 comes with task B.4"
+            );
+            (true, self.solved_value(d))
+        } else {
+            (false, 0.0)
+        };
+        let node = &self.d_nodes[d];
+        if matches!(node.kind.0, 0 | 38) {
+            assert!(
+                node.data.directed.is_none(),
+                "DCM2_d_node::directed_distance (0x4024a0) with a directed record in update_help_points comes with \
+                 task S.3"
+            );
+        }
+        self.update_help_data(d, a1, value);
+    }
+
+    /// `DCM2_d_node::update_help_data(a1, a2)` (slot 195, 0x3fece0) of the d node `d`:
+    /// `DCM2_dm_update_help_points(g1, g2, data, +244, a1, a2)` (0x395280). O(1).
+    ///
+    /// Then the original follows the d node chain at +272 to its last d node. A d node of the port has no such chain
+    /// (the pointer is null), thus the last d node is `d`, and the copy of the help points to it does not run.
+    ///
+    /// `DCM2_dm_update_help_points`, with the ends that have a help object of a type of the mask 0x3C107C
+    /// (`help_point_available`):
+    ///
+    /// 1. No such end: no change.
+    /// 2. With `a1`: `DCM2_correct_dimension_points` with the target a2 gives the help points h1 and h2
+    ///    ([`crate::construct::ellipse::point_ellipse_correct_dimension_points`]). A result other than 0 goes to step 3.
+    /// 3. For each such end: `unlock_for_compute` (+32 of the help object = 0), then `set_help_point`. Unless +28 is 1,
+    ///    slot 28 of the help parameter (`set_value(DCM2_help_point *)`, 0x61aac0) writes `set_value(t)` with t =
+    ///    `parameter(true)` of h, with no map into the limits.
+    ///
+    /// # Panics
+    ///
+    /// For the help points of the data (the flag 0x40 of +122, `DCM2_get_dimension_points`, task G.7), for `a1` =
+    /// `false` (`failed_dimension_points`, task B.3), for an end that is not the help parameter of an ellipse at end 1
+    /// of a point and an ellipse (task B.3), and for the panics of
+    /// [`crate::construct::ellipse::point_ellipse_correct_dimension_points`].
+    pub(crate) fn update_help_data(&mut self, d: Id<DNode>, a1: bool, a2: f64) {
+        let [h1, h2] = self.d_nodes[d].bonds;
+        let (g1, g2) = (self.bonds[h1].g_node, self.bonds[h2].g_node);
+        let data = self.d_nodes[d].data;
+        let available = [g1, g2]
+            .map(|g| self.geometry(g).kind)
+            .map(|k| u32::try_from(k.0).is_ok_and(|t| t <= 21 && HELP_POINT_TYPES & (1 << t) != 0));
+        let available = [0, 1].map(|i| available[i] && data.help_points[i]);
+        if !available.contains(&true) {
+            return;
+        }
+        assert!(
+            data.flags & DATA_HELP_POINTS == 0,
+            "DCM2_get_dimension_points in DCM2_dm_update_help_points (0x395280) comes with task G.7"
+        );
+        assert!(
+            a1,
+            "failed_dimension_points in DCM2_dm_update_help_points (0x395280) comes with task B.3"
+        );
+        let (bg1, bg2) = (self.bond_geometry(g1), self.bond_geometry(g2));
+        let point_ellipse = bg1.kind == crate::model::kinds::GeometryKind::POINT
+            && bg2.kind == crate::model::kinds::GeometryKind::ELLIPSE
+            && available == [false, true]
+            && data.parameters[1].is_some();
+        assert!(
+            point_ellipse,
+            "DCM2_dm_update_help_points (0x395280) of the types {} and {} comes with task B.3",
+            bg1.kind.0, bg2.kind.0
+        );
+        let view = self.bond_globals().view;
+        let linear = self.globals.resolutions.linear;
+        let (result, help) =
+            crate::construct::ellipse::point_ellipse_correct_dimension_points(&bg1, &bg2, &data, a2, &view, linear);
+        assert!(
+            result != 0,
+            "DCM2_get_improved_dimension_points in DCM2_dm_update_help_points (0x395280) comes with task B.3"
+        );
+        let state = self.globals.apply_state;
+        let Some(end) = self.d_nodes[d].data.parameters[1].as_mut() else {
+            unreachable!("end 1 has a help parameter")
+        };
+        end.help.dword_32 = 0;
+        if end.help.dword_28 != 1 {
+            end.help.set_value(state, help.parameter(state, true));
         }
     }
 
@@ -459,11 +570,51 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "DCM2_d_node::update_help_points (0x404b30)")]
-    fn the_update_of_the_help_points_stops_for_an_ellipse_end() {
-        let (s, d) = system_with_distance();
+    #[should_panic(expected = "failed_dimension_points in DCM2_dm_update_help_points (0x395280)")]
+    fn the_update_of_the_help_points_of_a_d_node_that_is_not_solved_stops() {
+        let (mut s, d) = system_with_distance();
         let p = s.partition_of(s.bonds[s.d_nodes[d].bonds[0]].g_node);
         s.update_help_points(p);
+    }
+
+    #[test]
+    fn the_update_of_the_help_data_gives_the_bits_of_the_original() {
+        use crate::model::view::ApplyState;
+        // Measured with gdb at 0x395280 in b3_point_ellipse_distance (call 1): the state 4 and this help object. The
+        // help object does not change, and the set_value of 0x61aac0 gets the base 0x3FF28EADA516302B of h2.
+        let (mut s, d) = system_with_distance();
+        s.globals.apply_state = ApplyState(4);
+        let end = s.d_nodes[d].data.parameters[1].as_mut().expect("an end");
+        end.help.base = f64::from_bits(0x3FF3_3333_3333_3333);
+        end.help.slots = [
+            f64::from_bits(0xBFA4_90B1_C3A0_6100),
+            -0.0,
+            f64::from_bits(0xBFA4_DDEB_ACF9_8560),
+            0.0,
+            0.0,
+        ];
+        (end.help.reset_state, end.status, end.mask) = (2, 2, 1);
+        end.help.undo_for_dynamic = false;
+        end.help.dword_32 = 1;
+        let before = *end;
+        let [h1, h2] = s.d_nodes[d].bonds;
+        let (g1, g2) = (s.bond_geometry(s.bonds[h1].g_node), s.bond_geometry(s.bonds[h2].g_node));
+        let view = s.bond_globals().view;
+        let data = s.d_nodes[d].data;
+        assert_eq!(
+            crate::construct::ellipse::point_ellipse_help_parameter(&data, &view)
+                .base
+                .to_bits(),
+            0x3FF2_8EAD_A516_302B
+        );
+        let (_, w1, w2) = crate::construct::ellipse::point_ellipse_dimension_points(&g1, &g2, &data, &view);
+        s.app.take_log();
+        s.update_help_data(d, true, (w1 - w2).length());
+        let after = s.d_nodes[d].data.parameters[1].expect("an end");
+        assert_eq!(after.help.slots.map(f64::to_bits), before.help.slots.map(f64::to_bits));
+        assert_eq!(after.help.base.to_bits(), before.help.base.to_bits());
+        assert_eq!((after.help.reset_state, after.help.dword_32), (2, 0));
+        assert!(s.app.take_log().is_empty());
     }
 
     #[test]

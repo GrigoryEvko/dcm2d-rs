@@ -695,6 +695,18 @@ pub fn point_ellipse_dimension_points(
         g1.kind.0,
         g2.kind.0
     );
+    let help = point_ellipse_help_parameter(data, ctx);
+    (3, g1.value(ctx), help_parameter_point(g2, &help, ctx))
+}
+
+/// The help point h2 of [`point_ellipse_dimension_points`]: a new help parameter (`DCM2_new_help_point`, 0x61c610,
+/// +72 = 3) with `new_parameter(parameter(true))` of the help object of end 1. O(1).
+///
+/// # Panics
+///
+/// If end 1 has no help parameter (task G.7).
+#[must_use]
+pub fn point_ellipse_help_parameter(data: &DimensionData, ctx: &ViewContext) -> HelpParameter {
     let end = data.parameters[1]
         .expect("DCM2_get_dimension_points (0x38dea0) of an ellipse end with no help parameter comes with task G.7");
     let mut help = HelpParameter::new(false);
@@ -703,7 +715,45 @@ pub fn point_ellipse_dimension_points(
         ParametricLimits::ELLIPSE,
         ctx.epsilon,
     );
-    (3, g1.value(ctx), help_parameter_point(g2, &help, ctx))
+    help
+}
+
+/// `DCM2_correct_dimension_points(g1, g2, data, root, target, h1, h2)` (0x38f3c0) for a point g1 and an ellipse g2
+/// with a help parameter at end 1. The result is the result of the original and the help parameter of h2. O(1).
+///
+/// [`point_ellipse_dimension_points`] gives the result 3, thus s = 1 and e = |w1 − w2|. If L > |e − target|, the
+/// result is 1. The two ends have no radius, thus if L > |−e − target|, the result is −1. In the two cases, h2 gets the
+/// help parameter of the ellipse end ([`point_ellipse_help_parameter`]). Each compare is `comisd` with `ja`: a NaN
+/// does not agree.
+///
+/// # Panics
+///
+/// With no agreement: the near points and `check_ends` of the original (task B.3). Also for the panics of
+/// [`point_ellipse_dimension_points`].
+#[must_use]
+pub fn point_ellipse_correct_dimension_points(
+    g1: &BondGeometry,
+    g2: &BondGeometry,
+    data: &DimensionData,
+    target: f64,
+    ctx: &ViewContext,
+    linear: f64,
+) -> (i32, HelpParameter) {
+    let (_, w1, w2) = point_ellipse_dimension_points(g1, g2, data, ctx);
+    let agrees = |e: f64| !crate::branch::jbe(linear, (e - target).abs());
+    let e = (w1 - w2).length();
+    let result = if agrees(e) {
+        1
+    } else if agrees(-e) {
+        -1
+    } else {
+        not_ported(
+            "the near points and check_ends of DCM2_correct_dimension_points of an ellipse",
+            0x38_f3c0,
+            "B.3",
+        )
+    };
+    (result, point_ellipse_help_parameter(data, ctx))
 }
 
 /// `DCM2_dm_distance(&m, g1, g2, data, root, correct, target, h1, h2, null, false)` (0x395570) for a point g1 and an
