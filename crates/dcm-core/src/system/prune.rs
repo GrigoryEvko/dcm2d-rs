@@ -418,7 +418,8 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For the types 3 to 10 and 16 (the ellipses, the other directed types, and the sets): tasks B.3 to B.5.
+    /// For the types 3 to 10 (the ellipses, the other directed types, and the sets): tasks B.3 to B.5. The type 16
+    /// (a linear pattern) goes to `partition_parallels`, which stops for a node that is not a line.
     fn partition_geometry(&mut self, g: Id<GNode>, a1: i32, a2: &mut i32, a3: &mut i32, a4: bool, a5: bool) -> i32 {
         let _ = a5;
         *a3 = 0;

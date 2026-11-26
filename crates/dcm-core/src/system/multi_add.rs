@@ -138,7 +138,8 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For the replay commands 8 and 9 (task K.4), and for the types 16, 26, 30, and 31 (tasks B.5 and B.3).
+    /// For the replay commands 8 and 9 (task K.4), and for the types 26, 30, and 31 (tasks B.3, B.4, and B.5). The type
+    /// 16 (PATTERNED) gets the data of `System::init_patterned_d_node` after its hx node.
     fn add_d3_to_partition(
         &mut self,
         p: Id<Partition>,

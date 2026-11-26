@@ -23,6 +23,32 @@ use crate::model::arena::Id;
 use crate::model::kinds::GeometryKind;
 use crate::model::list::{NodeList, move_to_list};
 
+/// The slots of the primary vtable of `DCM2_patterned_d_node` (0xe03f78) that differ from the base vtable
+/// `DCM2_d_node` (0xdb7590), measured in the relocations of `.data.rel.ro`. Each row gives the slot, the function, and
+/// its address. The slots 21 (`DCM2_d_node::erase`) and 258 (`DCM2_d_node::set_alignment`) have the base functions.
+/// `System::stop_at_patterned_override` reads the table.
+pub const PATTERNED_D_OVERRIDES: &[(u16, &str, u32)] = &[
+    (37, "DCM2_patterned_d_node::clean_up", 0x7b_d940),
+    (42, "DCM2_patterned_d_node::compute_output_status", 0x7b_df70),
+    (43, "DCM2_patterned_d_node::set_output_status", 0x7b_d960),
+    (52, "DCM2_patterned_d_node::activate", 0x7b_da10),
+    (89, "DCM2_patterned_d_node::prepare_for_resolve", 0x7b_da80),
+    (133, "DCM2_patterned_d_node::construct_and_store", 0x53_ee90),
+    (146, "DCM2_patterned_d_node::application_between_rigid", 0x6f_a1a0),
+    (174, "DCM2_patterned_d_node::third_gnode", 0x7b_d840),
+    (184, "DCM2_patterned_d_node::is_positive_pp_aligned", 0x85_bf90),
+    (219, "DCM2_patterned_d_node::patterned_d_node", 0x7b_ee60),
+    (280, "DCM2_patterned_d_node::rigid_star_node", 0x7b_d820),
+    (284, "DCM2_patterned_d_node::null_star_pointer", 0x7b_ee50),
+    (285, "DCM2_patterned_d_node::construction_star_node", 0x7b_d830),
+    (290, "DCM2_patterned_d_node::pattern_node", 0x6f_e570),
+    (291, "DCM2_patterned_d_node::pattern_star", 0x3b_ea90),
+    (292, "DCM2_patterned_d_node::pattern_multiplier", 0x7b_d850),
+    (293, "DCM2_patterned_d_node::pattern_multiplier", 0x7b_e040),
+    (294, "DCM2_patterned_d_node::pin_multiplier", 0x7b_eea0),
+    (307, "DCM2_patterned_d_node::get_g", 0x28_9cc0),
+];
+
 /// Stop at an entry of the pattern subsystem that has no port.
 #[cold]
 #[track_caller]
@@ -250,6 +276,21 @@ impl<F: Application> System<F> {
         list
     }
 
+    /// The stop of a ported function of the base class `DCM2_d_node` (slot `slot`) for a patterned d node, with the
+    /// table [`PATTERNED_D_OVERRIDES`]. `stop_at_override` calls it. O(k) in the rows of the table.
+    ///
+    /// # Panics
+    ///
+    /// If `d` is a patterned d node and its class overrides `slot`. The message gives the function and its address.
+    pub(crate) fn stop_at_patterned_override(&self, d: Id<DNode>, slot: u16) {
+        if !self.patterned.contains_key(&d) {
+            return;
+        }
+        if let Some(&(_, name, address)) = PATTERNED_D_OVERRIDES.iter().find(|row| row.0 == slot) {
+            panic!("{name} ({address:#x}, slot {slot} of a patterned d node) comes with task B.4");
+        }
+    }
+
     /// Return the pattern data of a patterned d node, or `None` for each other d node. O(1).
     #[must_use]
     pub fn patterned_d(&self, d: Id<DNode>) -> Option<&PatternedD> {
@@ -449,5 +490,28 @@ mod tests {
         assert_eq!(s.pattern_associated(node), vec![point]);
         assert!(s.partition());
         assert_eq!(s.partition_of(point), s.partition_of(node));
+    }
+
+    #[test]
+    fn the_table_of_the_patterned_d_node_goes_by_slot_with_no_base_slot() {
+        let table = super::PATTERNED_D_OVERRIDES;
+        assert!(
+            table.windows(2).all(|w| w[0].0 < w[1].0),
+            "one row for each slot, by slot"
+        );
+        assert!(!table.iter().any(|row| matches!(row.0, 21 | 258)), "the base slots");
+    }
+
+    #[test]
+    #[should_panic(expected = "DCM2_patterned_d_node::compute_output_status (0x7bdf70, slot 42")]
+    fn a_base_function_stops_at_an_override_of_the_patterned_d_node() {
+        let mut s = system();
+        let g: Vec<_> = (1..=3).map(|a| s.add_g(AppPtr::from_addr(a)).unwrap()).collect();
+        let node = s.add_pattern(AppPtr::from_addr(10), g[0]).expect("a linear pattern");
+        let d = s
+            .add_d3(AppPtr::from_addr(20), g[1], g[2], node)
+            .expect("a patterned dimension");
+        s.stop_at_override(d, 21);
+        s.stop_at_override(d, 42);
     }
 }

@@ -309,7 +309,8 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For the types 3, 16 thru 21, and 25, which have their own offsets (tasks B.3 and B.4).
+    /// For the types 3, 18 thru 21, and 25, which have their own offsets (tasks B.3 and B.4). The pattern types 16 and
+    /// 17 get their offset from `System::jiggle_pattern_offset`.
     pub fn gm_jiggle(&mut self, g: Id<GNode>, factor: f64, size: f64, rotate: bool, zero_offsets: bool) {
         let generator = PerturbationGenerator::new(&self.globals, size, rotate);
         let (t, mut offset_1, _) = generator.make_transform4(factor);

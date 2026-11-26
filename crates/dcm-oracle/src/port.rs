@@ -13,8 +13,9 @@
 //!
 //! The port adds the variables, the equations, and their terms with `DCM_add_v`, `DCM_add_vd`, `DCM_add_vr`,
 //! `DCM_add_e`, `DCM_add_v_to_e`, and `DCM_add_g_to_e`, as the C runner does. The port has no p nodes (task B.2): the
-//! add of a p node records the call of the C runner and calls the stop function of the core. The port also has no
-//! patterns, relative transforms, or copies (task B.4), and the add of each of them stops in the same way.
+//! add of a p node records the call of the C runner and calls the stop function of the core. The port adds a linear or
+//! a circular pattern with `DCM_add_pattern`. The port has no 2D patterns, relative transforms, or copies (task B.4),
+//! and the add of each of them stops in the same way as the add of a p node.
 //!
 //! [`PortApp`] changes its model with each `transform` and `set_radius` callback, as the C callbacks do. Thus a
 //! `snapshot` gives the geometry of the application after the solves of the port.
@@ -1476,7 +1477,8 @@ impl PortPlay {
     }
 
     /// Add the pattern, relative transform, or copy node `id` as the C runner records it: `DCM_add_pattern`,
-    /// `DCM_add_pattern_2d`, `DCM_add_relative_transform`, or `DCM_add_copy_g`. The port stops in the core (task B.4).
+    /// `DCM_add_pattern_2d`, `DCM_add_relative_transform`, or `DCM_add_copy_g`. A pattern gets its return and its
+    /// node. The other three stop in the core (task B.4).
     fn add_pattern(&mut self, id: u32, pattern: &Pattern) -> StepOutcome {
         let ap = app_ptr(id);
         let mut g = Vec::with_capacity(pattern.geometry.len());
@@ -1768,5 +1770,50 @@ mod tests {
         let app = PortApp::new(Model::default(), &["dimension_rigid".to_owned()]);
         assert_eq!(app.dimension_rigid(app_ptr(4)), ffi::DCM_d_rigidity(0));
         assert_eq!(app.state.borrow_mut().take_entries().len(), 1);
+    }
+
+    /// The model of a linear pattern 10 of the line 1 with the start value 0.5, and a patterned dimension 20 of the
+    /// points 2 and 3 with the multiplier 2.
+    fn pattern_model() -> Model {
+        let scenario = Scenario::from_json(
+            r#"{ "name": "t", "callbacks": [ "pattern_multiplier" ],
+                 "geometry": [ { "id": 1, "line": { "point": [0.0, 0.0], "direction": [1.0, 0.0] } },
+                               { "id": 2, "point": [0.0, 0.0] }, { "id": 3, "point": [1.0, 0.0] } ],
+                 "patterns": [ { "id": 10, "type": "pattern", "geometry": [1], "start": [0.5] } ],
+                 "dimensions": [ { "id": 20, "type": "DCM_PATTERNED", "geometry": [2, 3, 10], "multipliers": [2] } ],
+                 "steps": [] }"#,
+        )
+        .expect("read the scenario");
+        Model::from_scenario(&scenario).expect("make the model")
+    }
+
+    #[test]
+    fn the_multiplier_changes_its_sign_for_the_opposite_sequence() {
+        let model = pattern_model();
+        assert_eq!(multipliers::<1>(&model, 20, 2, 3), Ok([2]));
+        assert_eq!(multipliers::<1>(&model, 20, 3, 2), Ok([-2]));
+        assert!(multipliers::<1>(&model, 20, 1, 2).is_err());
+        assert!(
+            multipliers::<2>(&model, 20, 2, 3).is_err(),
+            "the dimension has one multiplier"
+        );
+        let app = PortApp::new(model, &["pattern_multiplier".to_owned()]);
+        assert_eq!(app.pattern_multiplier(app_ptr(20), app_ptr(3), app_ptr(2)), -2);
+        assert_eq!(app.state.borrow_mut().take_entries().len(), 1);
+    }
+
+    #[test]
+    fn the_start_value_of_the_scenario_gives_the_code_1() {
+        let model = pattern_model();
+        let (record, code, [value]) = start_values::<1>(&model, "pattern_start_value", app_ptr(10)).expect("a start");
+        assert_eq!((code, value), (1, 0.5));
+        assert_eq!(record.2, Some(Value::Int(1)));
+        assert!(start_values::<2>(&model, "pattern_2d_start_value", app_ptr(10)).is_err());
+        let unregistered = PortApp::new(pattern_model(), &[]);
+        assert_eq!(
+            unregistered.pattern_start_value(app_ptr(10)),
+            (ffi::DCM_pattern_start_value_return(0), 0.0)
+        );
+        assert!(unregistered.state.borrow_mut().take_entries().is_empty());
     }
 }
