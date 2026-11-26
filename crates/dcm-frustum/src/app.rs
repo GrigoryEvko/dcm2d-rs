@@ -171,6 +171,20 @@ pub trait Resolution {
     }
 }
 
+/// The library asks for a property of a geometry: group [`crate::groups::Group::GeometryProperty`].
+pub trait GeometryProperty {
+    /// The bias of the transform of a geometry, and its weight. Field `g_transform_bias` (12), default 0x541040
+    /// (it writes the weight 0.0 and returns 0).
+    ///
+    /// Each full cache refresh calls it for each free application geometry, after the geometry read
+    /// (`DCM2_resolving_bias::update_cache`, 0x8fc1f0). The answer 1 gives the bias kind 0, the answer 2 the
+    /// kind 2, and other answers the kind 1 (notes section 110.4).
+    fn g_transform_bias(&self, g: AppPtr) -> (ffi::DCM_transform_bias, f64) {
+        let _ = g;
+        (ffi::DCM_transform_bias(0), 0.0)
+    }
+}
+
 /// The library moves a geometry: group [`crate::groups::Group::GeometryOutput`].
 ///
 /// `DCM2_gm_apply_transform` (0x5c1e40) calls the two methods after an evaluation. The option
@@ -354,12 +368,15 @@ pub trait Control {
     }
 }
 
-/// All callback groups that the solver core calls. Each type that implements the six traits implements this
+/// All callback groups that the solver core calls. Each type that implements the seven traits implements this
 /// trait.
-pub trait Application: GeometryRead + DimensionRead + Resolution + GeometryOutput + StatusOutput + Control {}
+pub trait Application:
+    GeometryRead + GeometryProperty + DimensionRead + Resolution + GeometryOutput + StatusOutput + Control
+{
+}
 
-impl<T: GeometryRead + DimensionRead + Resolution + GeometryOutput + StatusOutput + Control + ?Sized> Application
-    for T
+impl<T> Application for T where
+    T: GeometryRead + GeometryProperty + DimensionRead + Resolution + GeometryOutput + StatusOutput + Control + ?Sized
 {
 }
 

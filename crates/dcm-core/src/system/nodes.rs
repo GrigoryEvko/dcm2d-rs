@@ -41,11 +41,54 @@ pub struct Geometry {
     pub creation_number: i32,
     /// The application pointer (+40)
     pub app: AppPtr,
+    /// `true` for an internal geometry (+32 is `!internal`). The frustum gate reads +32 bit 0.
+    pub internal: bool,
     /// The five transform slots (+56 to +280) and the rigid concatenation (+336)
     pub slots: TransformSlots,
     /// The cached value that the last cache refresh read from the application (point +392, line base point
-    /// and direction +440, circle centre +424 and radius +440)
-    pub cached: GeometryValue,
+    /// +424 and direction +440, circle centre +424 and radius +440). `None` for a geometry with no cache
+    /// (`DCM2_geometry_base`, or a plain `DCM2_geometry` when option 10000 is off).
+    pub cached: Option<GeometryValue>,
+}
+
+impl Geometry {
+    /// Make the geometry of `make_geometry_data` (0x5e4750) for an application node of `add_g`.
+    ///
+    /// The point, the line, and the circle get their classes when `caching` (option 10000) is on: the cached
+    /// point (0, 0), the line (0, 0) with the direction (1, 0), and the circle (0, 0) with the radius 1.0. The
+    /// types 23, 24, and 15 and the other cases get no cache. The creation number is 0 until
+    /// `set_creation_number` writes it.
+    #[must_use]
+    pub fn new(kind: GeometryKind, app: AppPtr, caching: bool) -> Self {
+        use d3u::geom::Vec2;
+        let cached = match kind {
+            GeometryKind::POINT if caching => Some(GeometryValue::Point { position: Vec2::ZERO }),
+            GeometryKind::LINE if caching => Some(GeometryValue::Line {
+                point: Vec2::ZERO,
+                direction: Vec2::new(1.0, 0.0),
+            }),
+            GeometryKind::CIRCLE if caching => Some(GeometryValue::Circle {
+                centre: Vec2::ZERO,
+                radius: 1.0,
+            }),
+            _ => None,
+        };
+        Self {
+            kind,
+            type_bit: kind.type_bit(),
+            creation_number: 0,
+            app,
+            internal: false,
+            slots: TransformSlots::default(),
+            cached,
+        }
+    }
+
+    /// Return `true` if the type bit has a bit of 0xA703800 (not a geometry).
+    #[must_use]
+    pub const fn is_not_geometry(&self) -> bool {
+        self.type_bit & 0x0A70_3800 != 0
+    }
 }
 
 /// The two counters of a bond list (+16 and +20). The h node constructor adds 1 to each (the qword at
@@ -60,8 +103,8 @@ pub struct GNode {
     pub links: Links<GNode>,
     /// The geometry (+208)
     pub geometry: Geometry,
-    /// The freedoms (+136): `DCM2_gm_degrees_of_freedom` in `initialise`
-    pub freedoms: i32,
+    /// The freedoms (+136): `DCM2_gm_degrees_of_freedom` in `set_degrees_of_freedom` and `initialise`
+    pub freedoms: u32,
     /// The fixed state (+140)
     pub fixed: FixedState,
     /// The bond list (+168) and its counters
@@ -74,12 +117,44 @@ pub struct GNode {
     pub heap_key: f64,
     /// The depth (+272). −1 means none.
     pub depth: i32,
-    /// The plan sequence number (+320). −1 means none.
+    /// The plan sequence number (+320). The constructor writes 0, and `initialise` −1.
     pub sequence: i32,
+    /// The internal statuses of the s node (+72, +76, +80): `DCM2_node_status` values. The constructor writes
+    /// 16 (`UNKNOWN`). The apply-transforms state selects one of them.
+    pub s_status: [i32; 3],
     /// The current public status (+496), a `g_node_status`
     pub status: i32,
-    /// The under-defined bit set (+508)
+    /// The two previous public statuses (+500, +504)
+    pub previous_status: [i32; 2],
+    /// The under-defined bit set (+508). The constructor writes −1.
     pub underdefined: i32,
+    /// The two previous under-defined bit sets (+512, +516). The constructor writes −1.
+    pub previous_underdefined: [i32; 2],
+}
+
+impl GNode {
+    /// Make an application node: the full constructor 0x5e4ee0 with the arguments of `add_g`. The caller puts
+    /// the node at the head of its list and writes the creation number.
+    #[must_use]
+    pub fn new(geometry: Geometry, bonds: Id<NodeList<Bond>>) -> Self {
+        Self {
+            links: Links::default(),
+            freedoms: geometry.kind.freedoms(),
+            geometry,
+            fixed: FixedState::FREE,
+            bonds,
+            bond_counts: BondCounts::default(),
+            t_status: [TStatus::Exact; 6],
+            heap_key: 0.0,
+            depth: -1,
+            sequence: 0,
+            s_status: [16; 3],
+            status: 0,
+            previous_status: [0, 0],
+            underdefined: -1,
+            previous_underdefined: [-1, -1],
+        }
+    }
 }
 
 impl Linked for GNode {

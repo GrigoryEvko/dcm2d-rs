@@ -8,6 +8,7 @@
 //! it. The core keeps ids, and not references into an arena, across each callback. The C layer handles a call
 //! of the application into the system during a callback.
 
+pub mod edit;
 pub mod nodes;
 #[cfg(test)]
 pub(crate) mod test_app;
@@ -68,10 +69,33 @@ pub struct Partition {
     pub unresolved: Id<NodeList<GNode>>,
     /// `dimension_list` (+104)
     pub dimensions: Id<NodeList<DNode>>,
-    /// The last command (+2800)
+    /// The last command (+2800). 0 means a reset partition (`is_reset`, 0x2b26b0).
     pub last_command: i32,
     /// `e_status` (+2788)
     pub e_status: i32,
+    /// The byte +2428: the constraint balance is valid
+    pub balance_valid: bool,
+    /// The changed status (+2776): the reset writes 4
+    pub changed_status: i32,
+    /// The reset lock (byte +3275)
+    pub reset_locked: bool,
+}
+
+impl Partition {
+    /// Make an empty partition: the constructor 0x63ed40, with the four g lists and the d list.
+    fn new(g_lists: &mut Arena<NodeList<GNode>>, d_lists: &mut Arena<NodeList<DNode>>) -> Self {
+        Self {
+            unknown: g_lists.insert(NodeList::new()),
+            resolved: g_lists.insert(NodeList::new()),
+            unresolved: g_lists.insert(NodeList::new()),
+            dimensions: d_lists.insert(NodeList::new()),
+            last_command: 0,
+            e_status: 0,
+            balance_valid: false,
+            changed_status: 0,
+            reset_locked: false,
+        }
+    }
 }
 
 /// One dimension system with the application `F`.
@@ -95,6 +119,11 @@ pub struct System<F> {
     pub partitions: Arena<Partition>,
     /// The main partition (manager +16)
     pub main: Id<Partition>,
+    /// The repartition stack (manager +2152): the partitions that `partition()` must divide again. The original
+    /// pushes at the top and searches from the top. Never the main partition.
+    pub repartition: Vec<Id<Partition>>,
+    /// The partition of each g node list: the list +16 of the original (`idim_sys`, slot 28)
+    pub owner: std::collections::HashMap<Id<NodeList<GNode>>, Id<Partition>>,
     /// The application
     pub app: F,
 }
@@ -106,14 +135,12 @@ impl<F: Application> System<F> {
         let mut g_lists = Arena::new();
         let mut d_lists = Arena::new();
         let mut partitions = Arena::new();
-        let main = partitions.insert(Partition {
-            unknown: g_lists.insert(NodeList::new()),
-            resolved: g_lists.insert(NodeList::new()),
-            unresolved: g_lists.insert(NodeList::new()),
-            dimensions: d_lists.insert(NodeList::new()),
-            last_command: 0,
-            e_status: 0,
-        });
+        let main = partitions.insert(Partition::new(&mut g_lists, &mut d_lists));
+        let main_lists = (
+            partitions[main].unknown,
+            partitions[main].resolved,
+            partitions[main].unresolved,
+        );
         Self {
             globals: Globals::new(linear, size),
             g_nodes: Arena::new(),
@@ -122,8 +149,13 @@ impl<F: Application> System<F> {
             g_lists,
             d_lists,
             bond_lists: Arena::new(),
+            owner: [main_lists.0, main_lists.1, main_lists.2]
+                .into_iter()
+                .map(|l| (l, main))
+                .collect(),
             partitions,
             main,
+            repartition: Vec::new(),
             app,
         }
     }

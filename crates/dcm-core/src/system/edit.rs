@@ -1,0 +1,408 @@
+//! The edits of the application: `add_g`, `fix`, and the partition reset, with the geometry reads (notes
+//! sections 96, 97, and 110).
+//!
+//! Each function names its original. The callbacks occur in the order of the original. The core keeps ids
+//! across each callback, and reads the arena again after it.
+
+use d3u::geom::Vec2;
+use dcm_types::AppPtr;
+use dcm_types::enums::GNodeStatus;
+use dcm_types::ffi;
+
+use dcm_frustum::app::Application;
+
+use super::nodes::{FixedState, GNode, Geometry};
+use super::{Partition, System};
+use crate::model::arena::Id;
+use crate::model::geometry::GeometryValue;
+use crate::model::kinds::GeometryKind;
+use crate::model::list::{NodeList, move_to_list};
+use crate::model::status::{convert_not_consistent, g_node_status_of};
+use crate::options::keys;
+
+/// The key of option 10000 (`FCACHEING`).
+const CACHEING: i32 = 10000;
+
+/// The internal status `UNKNOWN`.
+const UNKNOWN: i32 = 16;
+
+/// `convert_to_ext_status(v)` (0x5b08f0): the public form of an under-defined bit set. The disassembly gives
+/// `v > 0 ? v & 0x7FFFFF : 0` with a signed test (the decompiled text is wrong).
+#[must_use]
+pub fn convert_to_ext_status(v: i32) -> i32 {
+    if v > 0 { v & 0x7F_FFFF } else { 0 }
+}
+
+/// The index of the s-node status slot for an apply-transforms state: `DCM2_s_node::status` (0x9d6f90) and
+/// `set_status` (0x9d6660). 2 for the states 7, 8, and 9. 1 for 2, 5, 6, 12, and 13. 0 for all other values.
+#[must_use]
+pub fn status_slot(state: i32) -> usize {
+    match state {
+        7..=9 => 2,
+        2 | 5 | 6 | 12 | 13 => 1,
+        _ => 0,
+    }
+}
+
+impl<F: Application> System<F> {
+    /// Return the partition of a g node: slot 28 (`idim_sys`, 0x5e0010), the owner of the list of the node.
+    ///
+    /// # Panics
+    ///
+    /// If the node is in no list of a partition. Each application node is in one.
+    #[must_use]
+    pub fn partition_of(&self, g: Id<GNode>) -> Id<Partition> {
+        let list = self.g_nodes[g]
+            .links
+            .list_field()
+            .expect("an application g node is in a list");
+        *self.owner.get(&list).expect("each g node list belongs to a partition")
+    }
+
+    /// Add a geometry: `DCM2_idim_sys_manager::add_g(ag, false, false)` (0x68c4b0) and the partition
+    /// `add_g(ag, false)` (0x650250).
+    ///
+    /// The callbacks: `g_identify`, then the geometry read of [`Self::read_geometry`]. A null `ag` gives the type
+    /// 23 with no callback. A spline (5) or a conic (6) gives `None`: they need their own add functions.
+    ///
+    /// # Panics
+    ///
+    /// For the set types 7 to 11, which come with task B.5, and for an `add_g` into a solved partition
+    /// (`e_status` 1 or 2), which resolves the node at once and comes with task L.6.
+    pub fn add_g(&mut self, ag: AppPtr) -> Option<Id<GNode>> {
+        let kind = if ag.is_null() {
+            GeometryKind::NOT_GEOMETRY
+        } else {
+            GeometryKind(self.app.g_identify(ag) as i32)
+        };
+        if matches!(kind.0, 5 | 6) {
+            return None;
+        }
+        assert!(
+            !matches!(kind.0, 7..=11),
+            "the set and size geometries of add_g come with task B.5"
+        );
+        let p = self.main;
+        let caching = self.globals.options.flag(CACHEING);
+        let bonds = self.bond_lists.insert(NodeList::new());
+        let node = self.g_nodes.insert(GNode::new(Geometry::new(kind, ag, caching), bonds));
+        let unknown = self.partitions[p].unknown;
+        move_to_list(&mut self.g_nodes, &mut self.g_lists, node, Some(unknown), None);
+        self.set_creation_number(node);
+        self.update_g_cache(node, true, 0);
+        let partition = &mut self.partitions[p];
+        assert!(
+            !matches!(partition.e_status, 1 | 2),
+            "add_g into a solved partition resolves the node at once: task L.6"
+        );
+        partition.balance_valid = false;
+        Some(node)
+    }
+
+    /// `DCM2_g_node::set_creation_number` (0x5e46c0): a geometry node gets the next number of manager +36. A
+    /// node that is not a geometry gets no number (a variable node comes with task B.2).
+    fn set_creation_number(&mut self, node: Id<GNode>) {
+        if self.g_nodes[node].geometry.is_not_geometry() {
+            return;
+        }
+        self.globals.geometry_counter = self.globals.geometry_counter.wrapping_add(1);
+        self.g_nodes[node].geometry.creation_number = self.globals.geometry_counter;
+    }
+
+    /// The refresh of one g node: `DCM2_g_node::update_cache(true, true, all, opts)` (0x5e41e0) for an
+    /// application node with no split, offset, or copy.
+    ///
+    /// The cache status becomes 2, then the geometry read runs. With `all` and the bit 2 of `opts`, the resolving
+    /// bias of a free geometry asks the application (`g_transform_bias`). The node data refresh (slot 39) and
+    /// slot 320 have no effect.
+    pub(crate) fn update_g_cache(&mut self, node: Id<GNode>, all: bool, opts: u32) {
+        if self.g_nodes[node].geometry.is_not_geometry() {
+            return;
+        }
+        self.update_cache_status(2);
+        self.read_geometry(node, all);
+        if all && opts & 2 == 2 {
+            self.update_resolving_bias(node);
+        }
+    }
+
+    /// `DCM2_idimension_system::update_cache_status(P, s)` (0x63a870): the cache status (g2 globals +108) becomes
+    /// `s`, unless it is `s` or the change is from 1 to 2.
+    pub(crate) fn update_cache_status(&mut self, s: i32) {
+        let old = self.globals.cache_status;
+        if s == old || (s == 2 && old == 1) {
+            return;
+        }
+        self.globals.cache_status = s;
+    }
+
+    /// The geometry read: slot 175 of the geometry (`update_cached_value`). Only an application geometry with a
+    /// cache reads (the frustum gate of 110.5: +32 bit 0 is set for a geometry that is not internal).
+    ///
+    /// - A point (0x5b8040): `point_point`.
+    /// - A line (0x5bd690): `line_point`, then `line_direction`, normalised with [`Vec2::normalised`] because
+    ///   manager globals byte +26 is 0.
+    /// - A circle (0x5b88f0): `circle_center`, then `circle_radius`. With `all`, the bits 1 to 3 of +372 clear.
+    pub(crate) fn read_geometry(&mut self, node: Id<GNode>, all: bool) {
+        let geometry = &self.g_nodes[node].geometry;
+        if geometry.internal {
+            return;
+        }
+        let ag = geometry.app;
+        let value = match geometry.cached {
+            Some(GeometryValue::Point { .. }) => GeometryValue::Point {
+                position: vec(self.app.point_point(ag)),
+            },
+            Some(GeometryValue::Line { .. }) => {
+                let point = vec(self.app.line_point(ag));
+                let direction = vec(self.app.line_direction(ag)).normalised();
+                GeometryValue::Line { point, direction }
+            }
+            Some(GeometryValue::Circle { .. }) => {
+                // The +372 flags of a circle come with the circle constraints (task B.1); `all` clears them.
+                let _ = all;
+                let centre = vec(self.app.circle_center(ag));
+                let radius = self.app.circle_radius(ag);
+                GeometryValue::Circle { centre, radius }
+            }
+            None => return,
+        };
+        self.g_nodes[node].geometry.cached = Some(value);
+    }
+
+    /// `DCM2_resolving_bias::update_cache` (0x8fc1f0) for a free application geometry: the callback
+    /// `g_transform_bias`. A fixed node makes no callback.
+    ///
+    /// # Panics
+    ///
+    /// Always for a free node: the bias record and its use in the resolve come with task L.2 (the bias of the
+    /// level-1 order), and no free node reaches this path before the solve of task S.4.
+    fn update_resolving_bias(&mut self, node: Id<GNode>) {
+        if self.g_nodes[node].fixed == FixedState::FIXED {
+            return;
+        }
+        let ag = self.g_nodes[node].geometry.app;
+        let (_kind, _weight): (ffi::DCM_transform_bias, f64) = self.app.g_transform_bias(ag);
+        unimplemented!("the resolving bias record of a g node comes with task S.4");
+    }
+
+    /// `DCM2_g_node::dcm_status` (slot 97, 0x5ede10): the public status of a g node.
+    ///
+    /// Frozen gives 2 (`G_FROZEN`), free gives the map of the internal status, and fixed gives 1 (`G_FIXED`). A
+    /// fixed node with a radius node or a lock chain comes with task B.1.
+    #[must_use]
+    pub fn dcm_status(&self, node: Id<GNode>) -> i32 {
+        let g = &self.g_nodes[node];
+        match g.fixed {
+            FixedState::FROZEN => 2,
+            FixedState::FREE => g_node_status_of(g.s_status[status_slot(self.globals.apply_state.0)]),
+            FixedState::FIXED => 1,
+            _ => 0,
+        }
+    }
+
+    /// `DCM2_g_node::set_status(st, false)` (slot 29, 0x930f20): write the internal status into the slot of the
+    /// apply-transforms state.
+    pub(crate) fn set_g_status(&mut self, node: Id<GNode>, status: i32) {
+        let k = status_slot(self.globals.apply_state.0);
+        self.g_nodes[node].s_status[k] = status;
+    }
+
+    /// `DCM2_gm_change_status(old, new, freedom)` (0x5c2160): the callback `g_status` on a change of the public
+    /// status, for a geometry with an application pointer. The wrapper 0x55ffc0 converts the two values for the
+    /// status version.
+    pub(crate) fn change_status(&self, old: i32, new: i32, ag: AppPtr) {
+        if old == new || ag.is_null() {
+            return;
+        }
+        let version = self.globals.options.get(keys::VERSION_NUMBER);
+        let status = |v: i32| {
+            let v = convert_not_consistent(version, v);
+            GNodeStatus::try_from(ffi::g_node_status(v)).expect("the status maps give the values 0 to 11 only")
+        };
+        self.app.g_status(status(old), status(new), ag);
+    }
+
+    /// `DCM2_gm_change_underdef_status(old, new, freedom)` (0x5c21c0): the test compares the raw values, and the
+    /// callback `new_underdefined_status` gets the values of [`convert_to_ext_status`].
+    pub(crate) fn change_underdefined_status(&self, old: i32, new: i32, ag: AppPtr) {
+        if old == new || ag.is_null() {
+            return;
+        }
+        self.app
+            .new_underdefined_status(convert_to_ext_status(old), convert_to_ext_status(new), ag);
+    }
+
+    /// Fix or release a geometry: `DCM2_idim_sys_manager::fix(g)` (0x692e70), the partition `fix` (0x641350),
+    /// and `DCM2_g_node::fix` (0x5f74f0).
+    ///
+    /// A fixed node becomes free and a free node becomes fixed. The release of a fixed node puts its partition
+    /// on the repartition stack. The partition always resets first. Then the node sends `g_status` and
+    /// `new_underdefined_status` on a change.
+    pub fn fix(&mut self, node: Id<GNode>) {
+        let kind = self.g_nodes[node].geometry.kind.0;
+        if matches!(kind, 16 | 17 | 25) {
+            return;
+        }
+        let p = self.partition_of(node);
+        if self.g_nodes[node].fixed == FixedState::FIXED {
+            self.set_requires_partitioning(p);
+        }
+        self.reset_partition(p, true);
+        self.fix_node(node);
+    }
+
+    /// `set_requires_partitioning(P)`: push P on the repartition stack, unless P is the main partition or is on
+    /// the stack.
+    fn set_requires_partitioning(&mut self, p: Id<Partition>) {
+        if p != self.main && !self.repartition.contains(&p) {
+            self.repartition.push(p);
+        }
+    }
+
+    /// `DCM2_g_node::fix()` (0x5f74f0) for an application node (the long path).
+    fn fix_node(&mut self, node: Id<GNode>) {
+        let before = self.dcm_status(node);
+        let g = &mut self.g_nodes[node];
+        g.previous_status[1] = before;
+        g.previous_underdefined[1] = g.underdefined;
+        let release = g.fixed == FixedState::FIXED;
+        // Slot 93 (`update_unmovable_status`) changes nothing for a partition list, and `now_fixed` changes only
+        // the deduce tables (task B.6).
+        g.fixed = if release { FixedState::FREE } else { FixedState::FIXED };
+        if release {
+            self.set_g_status(node, UNKNOWN);
+        }
+        let after = self.dcm_status(node);
+        let g = &mut self.g_nodes[node];
+        g.underdefined = 0;
+        g.status = after;
+        let (old_status, new_status) = (g.previous_status[1], g.status);
+        let (old_under, new_under) = (g.previous_underdefined[1], g.underdefined);
+        let ag = g.geometry.app;
+        self.change_status(old_status, new_status, ag);
+        self.change_underdefined_status(old_under, new_under, ag);
+        let g = &mut self.g_nodes[node];
+        g.previous_status[1] = g.status;
+        g.previous_underdefined[1] = g.underdefined;
+    }
+
+    /// The partition reset of `add_d` and `fix`: the clone 0x640e30, that is `reset(false, false, a3, false)`.
+    ///
+    /// # Panics
+    ///
+    /// For a solved partition (`e_status` not 0): `clean_up_nodes` comes with task S.4.
+    pub(crate) fn reset_partition(&mut self, p: Id<Partition>, a3: bool) {
+        let partition = &mut self.partitions[p];
+        if partition.reset_locked {
+            return;
+        }
+        assert!(
+            partition.e_status == 0,
+            "the reset of a solved partition (clean_up_nodes) comes with task S.4"
+        );
+        if a3 {
+            // `reset_incremental_things(false)` clears bit 0 of +488 of each resolved node; no node is resolved
+            // before the first solve.
+            partition.last_command = 0;
+        }
+        partition.balance_valid = false;
+        partition.changed_status = 4;
+    }
+}
+
+/// Make a vector of a callback answer.
+fn vec(v: [f64; 2]) -> Vec2 {
+    Vec2::new(v[0], v[1])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::system::test_app::{Shape, TestApp};
+    use dcm_types::enums::DType;
+
+    fn system(shapes: &[(usize, Shape)]) -> System<TestApp> {
+        let mut app = TestApp::default();
+        app.shapes.extend(shapes.iter().copied());
+        app.dimensions.insert(99, (DType::Distance, 1.0));
+        System::new(app, 1.0e-8, 1000.0)
+    }
+
+    #[test]
+    fn convert_to_ext_status_gives_the_test_vectors_of_the_notes() {
+        for (v, ext) in [(-1, 0), (0, 0), (16, 16), (0x80_0001, 1), (0x7FFF_FFFF, 0x7F_FFFF)] {
+            assert_eq!(convert_to_ext_status(v), ext, "{v:#x}");
+        }
+    }
+
+    #[test]
+    fn add_g_reads_each_class_in_the_order_of_the_original() {
+        let mut s = system(&[
+            (1, Shape::Point([3.0, 4.0])),
+            (2, Shape::Line([1.0, 1.0], [0.0, 2.0])),
+            (3, Shape::Circle([5.0, 5.0], 1.5)),
+        ]);
+        let ids: Vec<_> = (1..=3)
+            .map(|a| s.add_g(AppPtr::from_addr(a)).expect("a geometry"))
+            .collect();
+        assert_eq!(
+            s.app.take_log(),
+            [
+                "g_identify(1)",
+                "point_point(1)",
+                "g_identify(2)",
+                "line_point(2)",
+                "line_direction(2)",
+                "g_identify(3)",
+                "circle_center(3)",
+                "circle_radius(3)"
+            ]
+        );
+        assert_eq!(
+            s.g_nodes[ids[1]].geometry.cached,
+            Some(GeometryValue::Line {
+                point: Vec2::new(1.0, 1.0),
+                direction: Vec2::new(0.0, 1.0)
+            })
+        );
+        // The creation numbers start at 1, and the list holds the last node first.
+        let numbers: Vec<i32> = ids.iter().map(|&g| s.g_nodes[g].geometry.creation_number).collect();
+        assert_eq!(numbers, [1, 2, 3]);
+        let unknown = s.partitions[s.main].unknown;
+        assert_eq!(
+            crate::model::list::nodes_of(&s.g_nodes, &s.g_lists, unknown),
+            [ids[2], ids[1], ids[0]]
+        );
+        assert_eq!(s.globals.cache_status, 2);
+    }
+
+    #[test]
+    fn a_null_application_pointer_gives_a_node_with_no_callback() {
+        let mut s = system(&[]);
+        let g = s.add_g(AppPtr::NULL).expect("type 23 makes a node");
+        assert_eq!(s.g_nodes[g].geometry.kind, GeometryKind::NOT_GEOMETRY);
+        assert_eq!(s.g_nodes[g].geometry.creation_number, 0);
+        assert!(s.app.take_log().is_empty());
+    }
+
+    #[test]
+    fn fix_sends_the_measured_arguments() {
+        let mut s = system(&[(1, Shape::Point([0.0, 0.0]))]);
+        let g = s.add_g(AppPtr::from_addr(1)).expect("a point");
+        s.app.take_log();
+        s.fix(g);
+        // Measured (notes 110.6): G_UNKNOWN to G_FIXED, and the raw −1 to 0 gives the converted (0, 0).
+        assert_eq!(
+            s.app.take_log(),
+            ["g_status(0, 1, 1)", "new_underdefined_status(0, 0, 1)"]
+        );
+        // A second fix releases the node: G_FIXED to G_UNKNOWN, and the raw values 0 and 0 send nothing more.
+        s.fix(g);
+        assert_eq!(s.app.take_log(), ["g_status(1, 0, 1)"]);
+        assert_eq!(s.g_nodes[g].fixed, FixedState::FREE);
+        // The release of a fixed node in the main partition does not push the main partition.
+        assert!(s.repartition.is_empty());
+        assert_eq!(s.partitions[s.main].changed_status, 4);
+    }
+}

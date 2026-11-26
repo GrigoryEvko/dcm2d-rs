@@ -7,7 +7,9 @@
 use std::cell::RefCell;
 use std::collections::HashMap;
 
-use dcm_frustum::app::{AppPtr, Control, DimensionRead, GeometryOutput, GeometryRead, Resolution, StatusOutput};
+use dcm_frustum::app::{
+    AppPtr, Control, DimensionRead, GeometryOutput, GeometryProperty, GeometryRead, Resolution, StatusOutput,
+};
 use dcm_types::enums::{DNodeStatus, DType, GNodeStatus, GType};
 
 /// One geometry of the model.
@@ -130,6 +132,8 @@ impl DimensionRead for TestApp {
 }
 
 impl Resolution for TestApp {}
+
+impl GeometryProperty for TestApp {}
 
 impl GeometryOutput for TestApp {
     fn transform(&self, g: AppPtr, matrix: &[[f64; 3]; 3]) {
