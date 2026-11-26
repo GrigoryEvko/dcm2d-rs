@@ -1,0 +1,86 @@
+//! The circle paths of the node resolve (task G.7): the concentric point of `move_supports` (notes section 115.8).
+
+use dcm_frustum::app::Application;
+
+use super::{RESOLVED, is_circle};
+use crate::model::arena::Id;
+use crate::model::kinds::GeometryKind;
+use crate::model::list::NodeList;
+use crate::system::nodes::GNode;
+use crate::system::{Partition, System};
+
+/// The constraint type `TANGENT` (7) of the first bond of the circle in `move_supports`.
+const TANGENT: i32 = 7;
+/// The constraint type `CONCENTRIC` (2).
+const CONCENTRIC: i32 = 2;
+/// The bit of +296 of a d node for a bond between two identical classes (`set_identity`).
+const D_IDENTITY: u32 = 1;
+/// The internal status 1 of a point that `unresolved_concentric_point` gives.
+const STATUS_1: i32 = 1;
+
+impl<F: Application> System<F> {
+    /// The circle branch of `DCM2_g_node_data::move_supports` (0x90e85e thru 0x90e8d0, notes section 115.8). The
+    /// caller moved the partner `c` to U. O(n) in the nodes that `unresolved_concentric_point` walks.
+    ///
+    /// If `c` is a circle (the types 2 and 12) with two active bonds, and the first bond is `TANGENT` and the second
+    /// bond is `CONCENTRIC`, then `unresolved_concentric_point` finds a point. That point also goes to U, if it is
+    /// resolvable now.
+    pub(super) fn move_concentric_point(&mut self, p: Id<Partition>, c: Id<GNode>, unknown: Id<NodeList<GNode>>) {
+        if !is_circle(self.g_nodes[c].geometry.kind) || self.g_nodes[c].bond_counts.0[0] != 2 {
+            return;
+        }
+        let bonds = self.active_bonds(c);
+        let kind = |i: usize| self.d_nodes[self.bonds[bonds[i]].d_node].kind.0;
+        if kind(0) != TANGENT || kind(1) != CONCENTRIC {
+            return;
+        }
+        // `DCM2_auto_reset_flag` (0x90e8a0): the flag clears on each node at the end of the call.
+        let mut flagged = Vec::new();
+        if let Some(q) = self.unresolved_concentric_point(c, &mut flagged) {
+            self.move_now_resolvable_to_unknown_list(p, q, unknown);
+        }
+    }
+
+    /// `unresolved_concentric_point(g, F)` (0x90e530). The result is a point that is not resolved, in a chain of
+    /// `CONCENTRIC` bonds (or bonds with the bit 1 of d +296) from `g`. O(n) in the nodes of the chain.
+    ///
+    /// A point (the type 0) with the internal status 1 is the result. Else the node gets the flag F, and each active
+    /// bond of the node to an active pair bond of a point or a circle without F gives a recursive call. The first
+    /// result that is not resolved is the result. The slice has no sets, thus `my_set` gives null.
+    fn unresolved_concentric_point(&self, g: Id<GNode>, flagged: &mut Vec<Id<GNode>>) -> Option<Id<GNode>> {
+        if self.g_nodes[g].geometry.kind == GeometryKind::POINT && self.g_status(g) == STATUS_1 {
+            return Some(g);
+        }
+        flagged.push(g);
+        let list = self.g_nodes[g].bonds;
+        let mut h = self.bond_lists[list].head();
+        let mut i = 0;
+        let mut n = self.g_nodes[g].bond_counts.0[0];
+        while i < n {
+            let Some(cur) = h else { break };
+            h = self.bonds[cur].links.next();
+            i += 1;
+            let Some(pair) = self.bonds[cur].pair else { continue };
+            if self.bonds[pair].passive {
+                continue;
+            }
+            let other = self.bonds[pair].g_node;
+            let kind = self.g_nodes[other].geometry.kind;
+            if flagged.contains(&other) || !(is_circle(kind) || kind == GeometryKind::POINT) {
+                continue;
+            }
+            let d = &self.d_nodes[self.bonds[cur].d_node];
+            if d.kind.0 != CONCENTRIC && d.flags & D_IDENTITY == 0 {
+                continue;
+            }
+            let found = self.unresolved_concentric_point(other, flagged);
+            if let Some(q) = found
+                && self.g_status(q) != RESOLVED
+            {
+                return Some(q);
+            }
+            n = self.g_nodes[g].bond_counts.0[0];
+        }
+        None
+    }
+}

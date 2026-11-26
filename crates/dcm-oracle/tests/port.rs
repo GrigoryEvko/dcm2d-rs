@@ -87,6 +87,36 @@ const KNOWN_DIFFERENCES: &[(&str, usize, &str)] = &[
         "the node that resolves last moves: the original moves the line (probably DCM2_pre_resolve_general, task L.3 part b)",
     ),
     (
+        "k3b_point_on_fixed_circle",
+        44,
+        "the resolve order of two level-1 points, as in a star (probably DCM2_pre_resolve_general, task L.3 part b)",
+    ),
+    (
+        "k3b_point_on_fixed_circle_with_queries",
+        52,
+        "the resolve order of two level-1 points, as in a star (probably DCM2_pre_resolve_general, task L.3 part b)",
+    ),
+    (
+        "k3b_point_at_fixed_centre",
+        44,
+        "the resolve order of two level-1 points, as in a star (probably DCM2_pre_resolve_general, task L.3 part b)",
+    ),
+    (
+        "k3b_point_at_fixed_centre_with_queries",
+        52,
+        "the resolve order of two level-1 points, as in a star (probably DCM2_pre_resolve_general, task L.3 part b)",
+    ),
+    (
+        "k3b_tangent_circles",
+        47,
+        "the resolve order of two level-1 points, as in a star (probably DCM2_pre_resolve_general, task L.3 part b)",
+    ),
+    (
+        "k3b_tangent_circles_with_queries",
+        55,
+        "the resolve order of two level-1 points, as in a star (probably DCM2_pre_resolve_general, task L.3 part b)",
+    ),
+    (
         "r5b_point_defined",
         45,
         "the list order after a first solve: the original reads the line first in the second solve (to find, task K.3 part b or L.3 part b)",

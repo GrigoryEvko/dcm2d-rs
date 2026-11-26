@@ -22,6 +22,8 @@ use crate::model::list::{NodeList, move_to_head, move_to_list, nodes_of};
 use crate::model::view::ApplyState;
 use crate::resolve::s_index::{SIndex, SIndexCase};
 
+mod circles;
+
 /// The internal status `RESOLVED` (`DCM2_node_status` 11).
 pub const RESOLVED: i32 = 11;
 /// The internal status 2 that `resolvable` and `not_resolvable` reject.
@@ -1117,9 +1119,10 @@ impl<F: Application> System<F> {
     /// `DCM2_g_node_data::move_supports(U)` (slot 6 of the node data, 0x90e690, notes section 115.8). O(n) in the
     /// bonds, with a `resolvable` call for each.
     ///
-    /// The radius nodes (part A) are not in the port. For each active bond of the node (the count is read again
-    /// after each bond): a bond with the bit 2 at d +296 counts but does nothing. `move_dependent` does nothing
-    /// without a variable. Then the partner moves to U if it is resolvable now.
+    /// Part A: `DCM2_r_node::move_dependent` of each radius node does nothing without a variable (r +128). For each
+    /// active bond of the node (the count is read again after each bond): a bond with the bit 2 at d +296 counts but
+    /// does nothing. `move_dependent` does nothing without a variable. Then the partner moves to U if it is
+    /// resolvable now, and a concentric point of a circle partner can follow it (`move_concentric_point`).
     fn move_supports(&mut self, p: Id<Partition>, g: Id<GNode>, unknown: Id<NodeList<GNode>>) {
         let list = self.g_nodes[g].bonds;
         let mut h = self.bond_lists[list].head();
@@ -1137,9 +1140,8 @@ impl<F: Application> System<F> {
                 not_in_slice("move_supports of the type 46", 0x90_e690, "B.3");
             }
             let partner = self.other_node(cur);
-            let moved = self.move_now_resolvable_to_unknown_list(p, partner, unknown);
-            if moved.is_some() && is_circle(self.g_nodes[partner].geometry.kind) {
-                not_in_slice("unresolved_concentric_point of move_supports", 0x90_e690, "G.7");
+            if self.move_now_resolvable_to_unknown_list(p, partner, unknown).is_some() {
+                self.move_concentric_point(p, partner, unknown);
             }
             n = self.g_nodes[g].bond_counts.0[0];
             i += 1;
