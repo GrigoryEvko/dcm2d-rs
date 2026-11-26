@@ -20,10 +20,13 @@
 //! | 0 (the call 3) | 3, 4, 4, 4 | 0 1 2, 0 0 0, no no yes | radius (3), concentric 15 (1 2), tangent 10 (0) |
 //!
 //! The line 1 has the columns −1 −2 and the angle scale 0.15915494309189535 (S/(2π) with S = 1). The point 4 has
-//! the columns −3 −4. The angle scale of the circle and of the point is 1.0. Interpretation: with `anti_coi`, the
-//! centre of the circle shares the columns of the point 4 through the concentric 15, which then has no row. The
-//! measurement gives only the columns and the rows, not the cause. TODO(N.3): find the step that gives the centre
-//! components of the circle a different owner (+24) also when `anti_coi` is clear.
+//! the columns −3 −4. The angle scale of the circle and of the point is 1.0.
+//!
+//! The cause (measured with `gdb`, refer to `numeric/equivalence.rs`): in each call, `remove_equivalence_with(point
+//! 4)` gives the centre components of the circle the owner (+24) of the point 4 and moves the circle onto the point.
+//! With `anti_coi`, `find_dof` copies the columns and the fixed types of the point 4, and `allocate_equivalence_bond`
+//! of `d_node_diag_row` gives the concentric 15 no row, because the two centres have one column. With `anti_coi`
+//! clear, the member loop does not read the owner, and `d_node_overdef_row` makes two rows for the concentric.
 
 use d3u::geom::Vec2;
 use dcm_frustum::app::Application;
@@ -161,18 +164,21 @@ impl<F: Application> System<F> {
     /// consistent (`verify_row_numbers`). O(n + m) in the records and the rows.
     ///
     /// 1. `init_numerics` (slot 0) initialises the records. n and m become 0.
-    /// 2. `remove_children`, the equivalences, the symmetries, the rigid distances, `align_children`, and
-    ///    `initialise_rigid_centres` change nothing in the slice (refer to [`Self::process_children`]).
+    /// 2. `remove_children`, the symmetries, the rigid distances, `align_children`, and `initialise_rigid_centres`
+    ///    change nothing in the slice (refer to [`Self::process_children`]). After `fix_scaling_freedom`,
+    ///    [`Self::sort_equivalences`] and [`Self::remove_equivalences`] give the owners of the components.
     /// 3. Each component of a fixed neighbour gets the next negative column.
-    /// 4. Each member component that a constraint constrains gets the next unknown, else a negative column.
-    /// 5. Each required v record gets a matrix row (`d_node_overdef_row` with +374 set).
+    /// 4. Each member component that a constraint constrains gets the next unknown, else a negative column. With
+    ///    `anti_coi`, `set_anti_coi` runs for each member, and a component of a different owner gets the column and
+    ///    the fixed type of the owner ([`Self::find_dof`]).
+    /// 5. Each required v record gets a matrix row (`d_node_overdef_row` with +374 set, else `d_node_diag_row`).
     /// 6. The angle scale of each member with an angle unknown comes from the angle array of step 4.
     /// 7. +156 gets m, +164 gets max(m, n), and +168 gets the number of negative columns.
     ///
     /// # Panics
     ///
-    /// For each path that the slice does not have: +374 clear (`fix_translational_freedom`), `anti_coi`
-    /// (`set_anti_coi`), the children of a record, the scale row, and the panics of the steps.
+    /// For each path that the slice does not have: +374 clear with no fixed neighbour (`fix_translational_freedom`),
+    /// `find_dof` of an angle component, the children of a record, the scale row, and the panics of the steps.
     pub fn process_for_resolve(&mut self, s: &mut Subdiagram, anti_coi: bool) -> bool {
         self.init_numerics(s);
         s.n = 0;
