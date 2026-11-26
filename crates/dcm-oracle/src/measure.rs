@@ -114,6 +114,51 @@ mod names {
     pub const R_RESIDUAL: &str = "_ZN11DCM2_r_node8residualEP15DCM2_subdiagram";
     /// `DCM2_g_node::dcm_order_criterion_calc(DCM2_node*)`
     pub const G_CRITERION: &str = "_ZN11DCM2_g_node24dcm_order_criterion_calcEP9DCM2_node";
+    /// `DCM2_bond_data::DCM2_bond_data(DCM2_geometry*, DCM2_geometry*, DCM2_dimension_data*, bool, double, DCM2_geometry*)`
+    pub const BOND_NEW: &str = "_ZN14DCM2_bond_dataC1EP13DCM2_geometryS1_P19DCM2_dimension_databdS1_";
+    /// `DCM2_bond_data::~DCM2_bond_data()`
+    pub const BOND_DROP: &str = "_ZN14DCM2_bond_dataD1Ev";
+    /// The root functions of one bond with one argument, in the order of [`super::RootFunction`]
+    pub const ROOTS: [&str; 4] = [
+        "_Z10DCM2_r_p_pP14DCM2_bond_data",
+        "_Z10DCM2_r_l_pP14DCM2_bond_data",
+        "_Z12DCM2_r_l_l_aP14DCM2_bond_data",
+        "_Z12DCM2_r_l_l_dP14DCM2_bond_data",
+    ];
+    /// `DCM2_r_p_l(DCM2_bond_data*, bool*)`
+    pub const R_P_L: &str = "_Z10DCM2_r_p_lP14DCM2_bond_dataPb";
+    /// The constructions of one bond with two arguments, in the order of [`super::Construction`]
+    pub const CONSTRUCTIONS: [&str; 3] = [
+        "_Z10DCM2_t_p_pP14DCM2_bond_dataP17DCM2_transform_2d",
+        "_Z10DCM2_t_p_lP14DCM2_bond_dataP17DCM2_transform_2d",
+        "_Z10DCM2_t_l_pP14DCM2_bond_dataP17DCM2_transform_2d",
+    ];
+    /// `DCM2_t_l_l_a(DCM2_bond_data*, DCM2_transform_2d*, DCM2_vec_2d*)`
+    pub const T_L_L_A: &str = "_Z12DCM2_t_l_l_aP14DCM2_bond_dataP17DCM2_transform_2dP11DCM2_vec_2d";
+}
+
+/// A root function of one bond with one argument.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum RootFunction {
+    /// `DCM2_r_p_p`
+    PointPoint,
+    /// `DCM2_r_l_p`
+    LinePoint,
+    /// `DCM2_r_l_l_a`
+    LineLineAngle,
+    /// `DCM2_r_l_l_d`
+    LineLineDistance,
+}
+
+/// A construction of one bond with two arguments.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Construction {
+    /// `DCM2_t_p_p`
+    PointPoint,
+    /// `DCM2_t_p_l`
+    PointLine,
+    /// `DCM2_t_l_p`
+    LinePoint,
 }
 
 /// The kind of a geometry of the lab, with its values.
@@ -215,6 +260,18 @@ pub struct MeasureFunctions {
     r_residual: unsafe extern "C" fn(*mut c_void, *mut u8) -> f64,
     /// [`names::G_CRITERION`]
     g_criterion: unsafe extern "C" fn(*mut c_void, *mut c_void) -> c_int,
+    /// [`names::BOND_NEW`]
+    bond_new: unsafe extern "C" fn(*mut u8, *mut u8, *mut u8, *mut u8, bool, f64, *mut u8),
+    /// [`names::BOND_DROP`]
+    bond_drop: unsafe extern "C" fn(*mut u8),
+    /// [`names::ROOTS`]
+    roots: [unsafe extern "C" fn(*mut u8) -> c_int; 4],
+    /// [`names::R_P_L`]
+    r_p_l: unsafe extern "C" fn(*mut u8, *mut bool) -> c_int,
+    /// [`names::CONSTRUCTIONS`]
+    constructions: [unsafe extern "C" fn(*mut u8, *mut c_void) -> c_int; 3],
+    /// [`names::T_L_L_A`]
+    t_l_l_a: unsafe extern "C" fn(*mut u8, *mut c_void, *mut Vec2Raw) -> c_int,
 }
 
 impl MeasureFunctions {
@@ -253,6 +310,21 @@ impl MeasureFunctions {
                 measured_radius: l.function(names::MEASURED_RADIUS)?,
                 r_residual: l.function(names::R_RESIDUAL)?,
                 g_criterion: l.function(names::G_CRITERION)?,
+                bond_new: l.function(names::BOND_NEW)?,
+                bond_drop: l.function(names::BOND_DROP)?,
+                roots: [
+                    l.function(names::ROOTS[0])?,
+                    l.function(names::ROOTS[1])?,
+                    l.function(names::ROOTS[2])?,
+                    l.function(names::ROOTS[3])?,
+                ],
+                r_p_l: l.function(names::R_P_L)?,
+                constructions: [
+                    l.function(names::CONSTRUCTIONS[0])?,
+                    l.function(names::CONSTRUCTIONS[1])?,
+                    l.function(names::CONSTRUCTIONS[2])?,
+                ],
+                t_l_l_a: l.function(names::T_L_L_A)?,
             })
         }
     }
@@ -503,6 +575,78 @@ pub unsafe fn r_node_parts<'a>(r: *mut c_void) -> RNodeParts<'a> {
     }
 }
 
+/// A bond of the original: `DCM2_bond_data` (328 bytes). The drop calls its destructor.
+pub struct Bond {
+    /// The object
+    memory: Box<Memory>,
+    /// The destructor
+    drop: unsafe extern "C" fn(*mut u8),
+}
+
+impl std::fmt::Debug for Bond {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Bond")
+            .field("address", &self.memory.as_ptr())
+            .finish_non_exhaustive()
+    }
+}
+
+impl Bond {
+    /// Return the local root (+56).
+    #[must_use]
+    pub fn local_root(&self) -> i32 {
+        // SAFETY: the constructor wrote the 328 bytes of the bond.
+        unsafe { self.memory.as_ptr().add(56).cast::<c_int>().read() }
+    }
+
+    /// Return the alignment byte (+240).
+    #[must_use]
+    pub fn alignment(&self) -> bool {
+        self.memory.0[240] != 0
+    }
+
+    /// Return the sign byte (+120).
+    #[must_use]
+    pub fn positive(&self) -> bool {
+        self.memory.0[120] != 0
+    }
+
+    /// Return the type (+92).
+    #[must_use]
+    pub fn kind(&self) -> i32 {
+        // SAFETY: the constructor wrote the 328 bytes of the bond.
+        unsafe { self.memory.as_ptr().add(92).cast::<c_int>().read() }
+    }
+}
+
+impl Drop for Bond {
+    fn drop(&mut self) {
+        // SAFETY: the constructor made the object, and no other value uses it.
+        unsafe { (self.drop)(self.memory.as_mut_ptr()) };
+    }
+}
+
+impl Data {
+    /// Return the fields that the measure and the construction functions read and write.
+    #[must_use]
+    pub fn fields(&self) -> DataFields {
+        let base = self.memory.as_ptr();
+        // SAFETY: the constructor wrote the members at these offsets.
+        unsafe {
+            DataFields {
+                kind: base.add(8).cast::<c_int>().read(),
+                value: base.add(48).cast::<f64>().read(),
+                roots: [
+                    base.add(100).cast::<c_int>().read(),
+                    base.add(104).cast::<c_int>().read(),
+                ],
+                offset: base.add(112).cast::<f64>().read(),
+                flags: base.add(120).cast::<u32>().read(),
+            }
+        }
+    }
+}
+
 impl Drop for Geometry {
     fn drop(&mut self) {
         // SAFETY: the constructor of the class made the object, and no other value uses it.
@@ -649,6 +793,100 @@ impl MeasureLab {
     /// Write the byte +104 of the g2 globals, which `dm_derivatives` reads.
     pub fn set_g2_byte_104(&mut self, value: bool) {
         self.g2.0[104] = u8::from(value);
+    }
+
+    /// Write a `double` of the g2 globals, for example the linear accuracy at +88.
+    ///
+    /// # Panics
+    ///
+    /// If the 8 bytes at `offset` are outside the buffer.
+    pub fn set_g2_f64(&mut self, offset: usize, value: f64) {
+        self.g2.0[offset..offset + 8].copy_from_slice(&value.to_ne_bytes());
+    }
+
+    /// Write a byte of the g2 globals, for example the root writes at +138.
+    ///
+    /// # Panics
+    ///
+    /// If `offset` is outside the buffer.
+    pub fn set_g2_byte(&mut self, offset: usize, value: bool) {
+        self.g2.0[offset] = u8::from(value);
+    }
+
+    /// Make a bond of the original: `DCM2_bond_data(g, f, d, order, v, null)` (0x2bbcb0).
+    #[must_use]
+    pub fn bond(
+        &mut self,
+        g: &mut Geometry,
+        f: &mut Geometry,
+        data: Option<&mut Data>,
+        order: bool,
+        value: f64,
+    ) -> Bond {
+        let mut memory = Memory::boxed();
+        let data = data.map_or(std::ptr::null_mut(), |d| d.memory.as_mut_ptr());
+        // SAFETY: the constructor writes 328 bytes and keeps the pointers to the objects, which stay active while the
+        // test uses the bond.
+        unsafe {
+            (self.functions.bond_new)(
+                memory.as_mut_ptr(),
+                g.as_mut_ptr(),
+                f.as_mut_ptr(),
+                data,
+                order,
+                value,
+                std::ptr::null_mut(),
+            )
+        };
+        Bond {
+            memory,
+            drop: self.functions.bond_drop,
+        }
+    }
+
+    /// Call a root function with one argument.
+    #[must_use]
+    pub fn root(&self, function: RootFunction, bond: &mut Bond) -> i32 {
+        // SAFETY: the function reads the bond and its objects, and writes the bond and the dimension data.
+        unsafe { (self.functions.roots[function as usize])(bond.memory.as_mut_ptr()) }
+    }
+
+    /// Call `DCM2_r_p_l(bond, flag)`. The flag starts as `true` when the caller gives it.
+    #[must_use]
+    pub fn root_point_line(&self, bond: &mut Bond, with_flag: bool) -> (i32, Option<bool>) {
+        let mut flag = true;
+        let pointer: *mut bool = if with_flag { &raw mut flag } else { std::ptr::null_mut() };
+        // SAFETY: as in `root`, and the function writes the flag only through a pointer that is not null.
+        let root = unsafe { (self.functions.r_p_l)(bond.memory.as_mut_ptr(), pointer) };
+        (root, with_flag.then_some(flag))
+    }
+
+    /// Call a construction with two arguments on the transform `t`. The result is the `TStatus`.
+    ///
+    /// # Safety
+    ///
+    /// `t` must point to an active `DCM2_transform_2d` of the original.
+    #[must_use]
+    pub unsafe fn construct(&self, function: Construction, bond: &mut Bond, t: *mut c_void) -> i32 {
+        // SAFETY: as the caller makes sure. The function reads the bond and writes the transform.
+        unsafe { (self.functions.constructions[function as usize])(bond.memory.as_mut_ptr(), t) }
+    }
+
+    /// Call `DCM2_t_l_l_a(bond, t, centre)`, with a null centre for `None`.
+    ///
+    /// # Safety
+    ///
+    /// As [`MeasureLab::construct`].
+    #[must_use]
+    pub unsafe fn construct_line_line_angle(&self, bond: &mut Bond, t: *mut c_void, centre: Option<[f64; 2]>) -> i32 {
+        let mut centre_value = centre.unwrap_or_default();
+        let pointer: *mut Vec2Raw = if centre.is_some() {
+            &raw mut centre_value
+        } else {
+            std::ptr::null_mut()
+        };
+        // SAFETY: as the caller makes sure. The function reads the centre only through a pointer that is not null.
+        unsafe { (self.functions.t_l_l_a)(bond.memory.as_mut_ptr(), t, pointer) }
     }
 
     /// Write the angle scale of the derivative scales (+8).

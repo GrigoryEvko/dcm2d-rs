@@ -280,6 +280,12 @@ pub struct OriginalTransform {
 }
 
 impl OriginalTransform {
+    /// Return the address of the transform object, for a function of the original that writes it.
+    #[must_use]
+    pub fn as_mut_ptr(&mut self) -> *mut c_void {
+        (&raw mut self.raw).cast()
+    }
+
     /// Return the value of the transform.
     ///
     /// # Errors
