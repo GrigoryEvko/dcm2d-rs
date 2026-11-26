@@ -93,7 +93,8 @@ impl<F: Application> System<F> {
     /// Tell if the port measures slot 107 of a d node. O(1).
     ///
     /// The port measures DISTANCE (0), ANGLE (1), CONCENTRIC (2), PARALLEL (4), PERPENDICULAR (5), COINCIDENT (6),
-    /// TANGENT (7), SYMMETRIC (9), EQUAL_RADIUS (12), EQUAL_DISTANCE (13), MIDPOINT (14), and PATT2D_EQ_LINK (63).
+    /// TANGENT (7), SYMMETRIC (9), EQUAL_RADIUS (12), EQUAL_DISTANCE (13), MIDPOINT (14), PATTERNED_2D (26) of two points,
+    /// and PATT2D_EQ_LINK (63).
     ///
     /// The port does not measure a PATTERNED (16): it needs `DCM2_geometries_patterned` (task S.3).
     ///
