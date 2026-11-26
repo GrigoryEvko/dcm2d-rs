@@ -277,6 +277,8 @@ impl<F: Application> System<F> {
         }
         self.reset_partition(p, true);
         self.fix_node(node);
+        // The manager fix (0x692e70) deletes the two checkers after the fix.
+        self.re_evaluate_checker = None;
     }
 
     /// `set_requires_partitioning(P)`: push P on the repartition stack, unless P is the main partition or is on
