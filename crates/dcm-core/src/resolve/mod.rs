@@ -17,10 +17,13 @@
 //! The modules:
 //!
 //! - [`s_index`]: the s index of a construction
-//! - [`bias`]: the resolve bias of a geometry.
+//! - [`bias`]: the resolve bias of a geometry
+//! - [`level1`]: the heap object and the order of the level-1 nodes.
 
 pub mod bias;
+pub mod level1;
 pub mod s_index;
 
 pub use bias::{BiasKind, ResolveBias};
+pub use level1::{Level1Context, Level1Entry, Level1Nodes, level_1_sort_criterion};
 pub use s_index::{SIndex, SIndexCase};
