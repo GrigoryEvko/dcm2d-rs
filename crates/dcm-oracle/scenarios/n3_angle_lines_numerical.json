@@ -1,0 +1,28 @@
+{
+  "name": "n3_angle_lines_numerical",
+  "description": "N.3: the model of o4_angle_lines with the backdoor DCM2_set_all_numerical. resolve_more gives each unknown node to seek_numerical, thus the line 2 and the point 3 go into one subdiagram and the numeric solver moves them.",
+  "all_numerical": true,
+  "geometry": [
+    { "id": 1, "line": { "point": [0.0, 0.0], "direction": [1.0, 0.0] } },
+    { "id": 2, "line": { "point": [1.0, 1.0], "direction": [0.8, 0.6] } },
+    { "id": 3, "point": [1.0, 1.0] },
+    { "id": 4, "point": [0.0, 0.0] }
+  ],
+  "dimensions": [
+    { "id": 10, "type": "DCM_ANGLE", "value": 0.5, "geometry": [1, 2] },
+    { "id": 11, "type": "DCM_COINCIDENT", "geometry": [3, 2] },
+    { "id": 12, "type": "DCM_DISTANCE", "value": 2.0, "geometry": [3, 1] },
+    { "id": 13, "type": "DCM_COINCIDENT", "geometry": [4, 1] },
+    { "id": 14, "type": "DCM_DISTANCE", "value": 3.0, "geometry": [4, 3] }
+  ],
+  "steps": [
+    { "op": "add_all" },
+    { "op": "fix", "id": 1 },
+    { "op": "fix", "id": 4 },
+    { "op": "re_evaluate" },
+    { "op": "snapshot" },
+    { "op": "set_value", "id": 10, "value": 1.0 },
+    { "op": "re_evaluate" },
+    { "op": "snapshot" }
+  ]
+}

@@ -89,6 +89,9 @@ pub struct Globals {
     /// evaluated partition to the undone state (`e_status` 2). `Re_evaluator::execute` (0x6501f0) writes 0 before and
     /// after `re_evaluate_compute`, and the reuse of a plan (task K.4) reads it.
     pub prepare_undone: bool,
+    /// The byte +237 of the manager globals: the backdoor `DCM2_set_all_numerical` (0x2aeeb0) writes it. When it is
+    /// set, `resolve_more` (0x64a0a0) skips all constructions and gives each unknown node to `seek_numerical`.
+    pub all_numerical: bool,
 }
 
 impl Globals {
@@ -117,6 +120,7 @@ impl Globals {
             max_partition_size: 50,
             root_writes: true,
             prepare_undone: false,
+            all_numerical: false,
         }
     }
 }

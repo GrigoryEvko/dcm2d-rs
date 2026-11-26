@@ -34,22 +34,39 @@ pub struct Runner<'a> {
     api: &'a DcmApi,
     /// The text for the header of each log
     label: String,
+    /// The backdoor `DCM2_set_all_numerical(ds, on)` (0x2aeeb0), if the library exports it
+    all_numerical: Option<SetAllNumerical>,
 }
 
+/// The type of the backdoor `DCM2_set_all_numerical(void *ds, int on)`.
+pub type SetAllNumerical = unsafe extern "C" fn(*mut c_void, c_int);
+
+/// The name of [`SetAllNumerical`] in the log, and the mangled name in the library.
+pub const SET_ALL_NUMERICAL: (&str, &std::ffi::CStr) = ("DCM2_set_all_numerical", c"_Z22DCM2_set_all_numericalPvi");
+
 impl<'a> Runner<'a> {
-    /// Make a runner for the C functions `api`. The label goes into the header of each log.
+    /// Make a runner for the C functions `api`. The label goes into the header of each log. The runner has no
+    /// backdoor: a scenario with `all_numerical` gives an error.
     #[must_use]
     pub fn new(api: &'a DcmApi, label: impl Into<String>) -> Self {
         Self {
             api,
             label: label.into(),
+            all_numerical: None,
         }
     }
 
-    /// Make a runner for the original library.
+    /// Make a runner for the original library, with its backdoor `DCM2_set_all_numerical`.
     #[must_use]
     pub fn original(oracle: &'a Oracle) -> Self {
-        Self::new(oracle.api(), oracle.label())
+        let all_numerical = oracle.library().symbol(SET_ALL_NUMERICAL.1).ok().map(|address| {
+            // SAFETY: the original exports the function with this mangled name and this signature (0x2aeeb0).
+            unsafe { std::mem::transmute::<*mut c_void, SetAllNumerical>(address.as_ptr()) }
+        });
+        Self {
+            all_numerical,
+            ..Self::new(oracle.api(), oracle.label())
+        }
     }
 
     /// Play `scenario` on a new dimension system, then delete the system.
@@ -90,6 +107,19 @@ impl<'a> Runner<'a> {
             unsafe { register(ds, &raw mut table) }
         });
         play.finish_return(Some(int(result)), Vec::new());
+        if scenario.all_numerical {
+            let set = self.all_numerical.ok_or_else(|| {
+                Error::new(format!(
+                    "the scenario {} needs {}, but the library does not export it. Use the original library",
+                    scenario.name, SET_ALL_NUMERICAL.0
+                ))
+            })?;
+            play.call(SET_ALL_NUMERICAL.0, vec![int(1)], || {
+                // SAFETY: `ds` is an active system. The function writes one byte of its manager globals.
+                unsafe { set(ds.cast(), 1) };
+            });
+            play.finish_return(None, Vec::new());
+        }
         for step in &scenario.steps {
             play.step(step)?;
         }
