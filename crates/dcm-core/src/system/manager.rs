@@ -87,10 +87,14 @@ impl<F: Application> System<F> {
     /// If option 10400 (`FMULTITHREAD_PARTS_MODE`) is not 0: the parallel path comes with task B.8.
     pub fn update_cache(&mut self, stack: &[Id<Partition>], call: ManagerCall, mask: u32) {
         self.assert_serial();
+        // `execute_in_serial` (0x796ea0) makes one `DCM2_flagged_nodes` for all the partitions, because the global
+        // data of the first updater (0x796eb8) is not null. Its destructor clears the flags.
+        self.flagged_parents = Some(Vec::new());
         for &p in stack {
             self.use_g2(p);
             self.refresh_partition(p, call, mask);
         }
+        self.flagged_parents = None;
     }
 
     /// `output_data(stack, false)` (0x69ad10): the output of each partition, in stack order (notes section 75), with

@@ -360,25 +360,6 @@ fn a_fixed_line_comes_before_a_fixed_point_on_it() {
 }
 
 #[test]
-#[should_panic(expected = "needs a part child")]
-fn a_fixed_line_that_two_groups_share_stops() {
-    let mut app = TestApp::default();
-    app.shapes.insert(1, Shape::Line([0.0, 0.0], [1.0, 0.0]));
-    app.shapes.insert(2, Shape::Point([0.0, 1.0]));
-    app.shapes.insert(3, Shape::Point([5.0, 1.0]));
-    app.dimensions.insert(8, (DType::Distance, 1.0));
-    app.dimensions.insert(9, (DType::Distance, 1.0));
-    let mut s = System::new(app, 1.0e-8, 1000.0);
-    let g: Vec<_> = (1..=3)
-        .map(|a| s.add_g(AppPtr::from_addr(a)).expect("a geometry"))
-        .collect();
-    s.add_d(AppPtr::from_addr(8), g[1], g[0]).expect("a distance");
-    s.add_d(AppPtr::from_addr(9), g[2], g[0]).expect("a distance");
-    s.fix(g[0]);
-    s.partition();
-}
-
-#[test]
 fn two_unrelated_fixed_geometries_get_two_partitions() {
     // The rule of r5b_point_on_line (measured): each fixed node that no seed found gets its own number.
     let (mut s, ids) = points(2, &[]);
@@ -671,12 +652,11 @@ fn the_between_fixed_d_nodes_have_the_order_of_the_calls() {
 }
 
 #[test]
-#[should_panic(expected = "needs a part child")]
-fn a_fixed_line_with_a_between_fixed_bond_to_a_later_group_stops() {
+fn a_fixed_line_with_a_between_fixed_bond_to_a_later_group_gets_no_part_child() {
     // The fixed point 2 is on the fixed line 1, and the fixed circle 3 is far away. The free points 7 and 6 make
     // the groups 1 and 2. The free point 5 reaches the line in group 3, and the free point 4 reaches the point 2 in
-    // group 4. `add_equivalents_to_sets` leaves the counter 3 in the point 2, thus a test of the number would not
-    // stop.
+    // group 4. `add_equivalents_to_sets` leaves the counter 3 in the point 2, and the test of `partition_nodes`
+    // (0x6ab700) compares the numbers. Thus the line gets no part child. Not measured.
     let mut app = TestApp::default();
     app.shapes.insert(1, Shape::Line([0.0, 0.0], [1.0, 0.0]));
     app.shapes.insert(2, Shape::Point([3.0, 0.0]));
@@ -696,6 +676,8 @@ fn a_fixed_line_with_a_between_fixed_bond_to_a_later_group_stops() {
         s.fix(f);
     }
     s.partition();
+    assert!(s.g_nodes[g[0]].part_children.is_empty());
+    assert_eq!(layout(&s), [vec![7], vec![6], vec![1, 5], vec![2, 4], vec![3]]);
 }
 
 #[test]
@@ -711,4 +693,139 @@ fn two_identical_fixed_points_stop() {
     s.fix(g[0]);
     s.fix(g[1]);
     s.partition();
+}
+
+/// The model of the scenario `k3b_shared_fixed_line`: the fixed line 1, the points 2 and 3, and the distances 10 (1, 2)
+/// and 11 (1, 3).
+fn shared_line() -> (System<TestApp>, Vec<Id<GNode>>) {
+    let mut app = TestApp::default();
+    app.shapes.insert(1, Shape::Line([0.0, 0.0], [1.0, 0.0]));
+    app.shapes.insert(2, Shape::Point([2.0, 3.0]));
+    app.shapes.insert(3, Shape::Point([8.0, -4.0]));
+    app.dimensions.insert(10, (DType::Distance, 1.0));
+    app.dimensions.insert(11, (DType::Distance, 2.0));
+    let mut s = System::new(app, 1.0e-8, 1000.0);
+    let g: Vec<_> = (1..=3)
+        .map(|a| s.add_g(AppPtr::from_addr(a)).expect("a geometry"))
+        .collect();
+    s.add_d(AppPtr::from_addr(10), g[0], g[1]).expect("a distance");
+    s.add_d(AppPtr::from_addr(11), g[0], g[2]).expect("a distance");
+    s.fix(g[0]);
+    s.app.take_log();
+    (s, g)
+}
+
+/// The application pointers of the d nodes of the bond list of a g node, from the head.
+fn bonds(s: &System<TestApp>, g: Id<GNode>) -> Vec<usize> {
+    nodes_of(&s.bonds, &s.bond_lists, s.g_nodes[g].bonds)
+        .into_iter()
+        .map(|h| s.d_nodes[s.bonds[h].d_node].app.addr())
+        .collect()
+}
+
+#[test]
+fn a_fixed_line_that_two_groups_share_gets_a_part_child_for_the_first_group() {
+    let (mut s, g) = shared_line();
+    let line = g[0];
+    let counter = s.globals.geometry_counter;
+    s.partition();
+    // The seed 3 reaches the line first: its group gets the child, and the seed 2 gets the line.
+    assert_eq!(layout(&s), [vec![1, 3], vec![1, 2]]);
+    let (p1, p2) = (s.partition_list[0], s.partition_list[1]);
+    assert_eq!((dimensions(&s, p1), dimensions(&s, p2)), (vec![11], vec![10]));
+    let child = s.g_lists[s.partitions[p1].unknown].head().expect("the part child");
+    assert_eq!(s.g_nodes[child].part_parent, Some(line));
+    assert_eq!(s.g_nodes[line].part_children, [child]);
+    assert_eq!((s.part_parent(child), s.part_parent(line)), (line, line));
+    assert_eq!((s.partition_of(child), s.partition_of(line)), (p1, p2));
+    // The child is fixed, and it has the creation number and the value of the line. The counter advanced by one.
+    assert_eq!(s.g_nodes[child].fixed, FixedState::FIXED);
+    assert_eq!(s.globals.geometry_counter, counter + 1);
+    assert_eq!(s.geometry(child).creation_number, s.geometry(line).creation_number);
+    assert!(s.geometry(child).frustum_reads && !s.geometry(line).frustum_reads);
+    assert_eq!(s.cached_value(child), s.cached_value(line));
+    // The bond and the origins of the distance 11 are on the child.
+    assert_eq!((bonds(&s, child), bonds(&s, line)), (vec![11], vec![10]));
+    let origins = |g: Id<GNode>| -> Vec<usize> {
+        s.g_nodes[g]
+            .app_d_nodes
+            .iter()
+            .map(|&d| s.d_nodes[d].app.addr())
+            .collect()
+    };
+    assert_eq!((origins(child), origins(line)), (vec![11], vec![10]));
+    assert!(!s.system_node(child));
+}
+
+#[test]
+fn the_refresh_of_a_call_reads_the_parent_one_time() {
+    let (mut s, _) = shared_line();
+    s.partition();
+    let stack = vec![s.partition_list[0], s.partition_list[1], s.main];
+    s.update_cache(&stack, ManagerCall::RE_EVALUATE, 15);
+    let reads: Vec<String> = s
+        .app
+        .take_log()
+        .into_iter()
+        .filter(|line| line.starts_with("line_") || line.starts_with("point_"))
+        .collect();
+    // P1 reads the line through the child. P2 holds the line, but the flag of the call stops a second read.
+    assert_eq!(
+        reads,
+        ["line_point(1)", "line_direction(1)", "point_point(3)", "point_point(2)"]
+    );
+    assert_eq!(s.flagged_parents, None);
+}
+
+#[test]
+fn undo_splits_gives_the_bonds_back_and_erases_the_child_with_no_callback() {
+    let (mut s, g) = shared_line();
+    let line = g[0];
+    s.partition();
+    let (p1, p2) = (s.partition_list[0], s.partition_list[1]);
+    let child = s.g_nodes[line].part_children[0];
+    let geometries = s.geometries.len();
+    s.app.take_log();
+    // The merge of the two partitions calls `undo_splits` on the result.
+    let t = s.merge(p1, p2);
+    assert!(!s.g_nodes.contains(child));
+    assert_eq!(s.geometries.len(), geometries - 1);
+    assert!(s.g_nodes[line].part_children.is_empty());
+    // The active bond of the child goes to the head of the bond list of the line.
+    assert_eq!(bonds(&s, line), [11, 10]);
+    assert_eq!(s.g_nodes[line].app_d_nodes.len(), 2);
+    assert_eq!(unknown(&s, t).iter().filter(|&&a| a == 1).count(), 1);
+    assert!(s.app.take_log().iter().all(|l| !l.starts_with("erased_node")));
+}
+
+#[test]
+fn the_erase_of_a_shared_line_erases_its_part_child_first() {
+    let (mut s, g) = shared_line();
+    let line = g[0];
+    s.partition();
+    let (p1, p2) = (s.partition_list[0], s.partition_list[1]);
+    let child = s.g_nodes[line].part_children[0];
+    s.app.take_log();
+    s.erase_g(line);
+    assert!(!s.g_nodes.contains(child) && !s.g_nodes.contains(line));
+    let erased: Vec<String> = s
+        .app
+        .take_log()
+        .into_iter()
+        .filter(|l| l.starts_with("erased_node"))
+        .collect();
+    // The distance 11 of the child, then the distance 10 and the line. The child sends no callback.
+    assert_eq!(erased.len(), 3);
+    assert!(erased[0].contains(", 11)") && erased[2].contains(", 1)"));
+    assert_eq!(s.repartition, [p1, p2]);
+}
+
+#[test]
+fn the_delete_after_a_part_child_sends_no_callback_for_the_child() {
+    let (mut s, _) = shared_line();
+    s.partition();
+    s.app.take_log();
+    let log = s.delete().take_log();
+    let erased = log.iter().filter(|l| l.starts_with("erased_node")).count();
+    assert_eq!(erased, 5);
 }
