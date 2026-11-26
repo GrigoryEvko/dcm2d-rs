@@ -469,7 +469,7 @@ impl<F: Application> System<F> {
 
     /// `DCM2_circular_pattern::pattern_centre(true)` (slot 95, 0x5b77e0): the centre (+408) with the transform of the
     /// present state (`apply_transform_to`). O(1).
-    fn pattern_centre(&self, p: Id<GNode>) -> d3u::geom::Vec2 {
+    pub(crate) fn pattern_centre(&self, p: Id<GNode>) -> d3u::geom::Vec2 {
         let axis = self
             .geometry(p)
             .pattern
