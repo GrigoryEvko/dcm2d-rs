@@ -11,7 +11,7 @@ use dcm_types::ffi;
 
 use crate::api::DcmApi;
 use crate::frustum::{self, ActiveSession, Session, with_session};
-use crate::loader::{Error, Oracle};
+use crate::loader::{Error, Library, Oracle};
 use crate::log::{Entry, F64, Log, Value};
 use crate::model::{Model, Node, app_pointer};
 use crate::scenario::{Drag, EnumValue, Scenario, Step};
@@ -66,6 +66,21 @@ impl<'a> Runner<'a> {
         Self {
             all_numerical,
             ..Self::new(oracle.api(), oracle.label())
+        }
+    }
+
+    /// Make a runner for the C functions `api` of `library`, with the backdoor `DCM2_set_all_numerical` if the
+    /// library exports it. The label goes into the header of each log. `libdcm_capi.so` exports the backdoor.
+    #[must_use]
+    pub fn with_library(api: &'a DcmApi, label: impl Into<String>, library: &Library) -> Self {
+        let all_numerical = library.symbol(SET_ALL_NUMERICAL.1).ok().map(|address| {
+            // SAFETY: a library that exports this mangled name gives the function with the signature of the
+            // original (0x2aeeb0).
+            unsafe { std::mem::transmute::<*mut c_void, SetAllNumerical>(address.as_ptr()) }
+        });
+        Self {
+            all_numerical,
+            ..Self::new(api, label)
         }
     }
 
