@@ -43,7 +43,7 @@ pub(crate) struct Session {
     pub(crate) model: Model,
     /// The log, in sequence
     pub(crate) entries: Vec<Entry>,
-    /// The number of each live pointer that is not an application pointer, by address
+    /// The number of each active pointer that is not an application pointer, by address
     pointers: HashMap<usize, u32>,
     /// The number of the next new pointer
     next_pointer: u32,
@@ -672,6 +672,73 @@ unsafe extern "C" fn dimension_rigid(pointer: *mut c_void) -> ffi::DCM_d_rigidit
     ffi::DCM_d_rigidity(query("dimension_rigid", "DCM_d_rigidity", 0, pointer))
 }
 
+/// `DCM_normal_alignment`: give the alignment of a normal constraint. The default of the library is `FREE`.
+unsafe extern "C" fn normal_alignment(
+    pointer1: *mut c_void,
+    pointer2: *mut c_void,
+    pointer3: *mut c_void,
+) -> ffi::DCM_norm_alignment {
+    let free = ffi::DCM_norm_alignment::DCM_NORM_ALIGNMENT_FREE;
+    callback("normal_alignment", free, |session| {
+        let args = vec![
+            session.pointer(pointer1),
+            session.pointer(pointer2),
+            session.pointer(pointer3),
+        ];
+        let answer = match app_id(pointer1).and_then(|id| session.model.answer(id, "normal_alignment")) {
+            Some(answer) => ffi::DCM_norm_alignment(
+                answer
+                    .resolve_int("DCM_norm_alignment")
+                    .map_err(|error| error.to_string())?,
+            ),
+            None => free,
+        };
+        Ok((Record::args(args).result(Value::Int(answer.0.into())), answer))
+    })
+}
+
+/// `DCM_dimension_half_space`: give the half spaces of a dimension.
+///
+/// As the default of the library (`default_half_space`), the callback does not change the two outputs. The log
+/// records the values that the outputs hold.
+unsafe extern "C" fn dimension_half_space(
+    pointer1: *mut c_void,
+    pointer2: *mut c_void,
+    pointer3: *mut c_void,
+    half_space1: *mut ffi::DCM_half_space,
+    half_space2: *mut ffi::DCM_half_space,
+) {
+    callback("dimension_half_space", (), |session| {
+        let args = vec![
+            session.pointer(pointer1),
+            session.pointer(pointer2),
+            session.pointer(pointer3),
+        ];
+        let read = |h: *mut ffi::DCM_half_space| {
+            if h.is_null() {
+                Value::Null
+            } else {
+                // SAFETY: the library gives a pointer to one of its `DCM_half_space` variables, or null.
+                Value::Int(unsafe { h.read() }.0.into())
+            }
+        };
+        let out = vec![read(half_space1), read(half_space2)];
+        Ok((Record::args(args).out(out), ()))
+    });
+}
+
+/// The query callbacks of the second variant of each scenario: the read callbacks with a default of the library
+/// that `add_d` and the cache refresh call (notes, sections 96.5 and 97.4).
+pub const QUERY_CALLBACKS: [&str; 7] = [
+    "directed_distance",
+    "dd_alignment",
+    "dimension_alignment",
+    "tangent_alignment",
+    "dimension_rigid",
+    "dimension_half_space",
+    "normal_alignment",
+];
+
 /// `DCM_directed_distance`: tell if a distance has a direction. The answer is always `DCM_NOT_DIRECTED`.
 unsafe extern "C" fn directed_distance(
     pointer: *mut c_void,
@@ -815,6 +882,11 @@ pub const CALLBACKS: &[CallbackInfo] = &[
         install: |t| t.tangent_alignment = Some(tangent_alignment),
     },
     CallbackInfo {
+        name: "normal_alignment",
+        optional: true,
+        install: |t| t.normal_alignment = Some(normal_alignment),
+    },
+    CallbackInfo {
         name: "dimension_alignment",
         optional: true,
         install: |t| t.dimension_alignment = Some(dimension_alignment),
@@ -828,6 +900,11 @@ pub const CALLBACKS: &[CallbackInfo] = &[
         name: "dimension_rigid",
         optional: true,
         install: |t| t.dimension_rigid = Some(dimension_rigid),
+    },
+    CallbackInfo {
+        name: "dimension_half_space",
+        optional: true,
+        install: |t| t.dimension_half_space = Some(dimension_half_space),
     },
     CallbackInfo {
         name: "transform",

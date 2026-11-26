@@ -31,9 +31,11 @@ pub mod internal;
 pub mod loader;
 pub mod log;
 pub mod model;
+pub mod probe;
 pub mod runner;
 pub mod scenario;
 pub mod spec;
+pub mod transform;
 
 pub use api::DcmApi;
 pub use compare::{Difference, first_difference};

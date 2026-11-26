@@ -1,11 +1,16 @@
 //! Play the scenario files on the original library, and compare the logs (task O.2).
 //!
-//! The directory `records` holds the log of each scenario on the original, with the maths functions of
-//! `libm.so.6`. A comparison with these records shows that the original gives the same log in each
-//! process, also with different addresses. To write the records again, set `DCM_ORACLE_BLESS=1`.
+//! Each scenario has a variant that also registers the query callbacks of `QUERY_CALLBACKS` with the default
+//! answers of the library. Its name has the suffix `_with_queries`.
+//!
+//! The directory `records` holds the log of each scenario and variant on the original, with the maths functions
+//! of `libm.so.6`. The directory `records/libimf` holds the logs with `libimf.so`. A comparison with these records
+//! shows that the original gives the same log in each process, also with different addresses. To write the records
+//! of the selected maths library again, set `DCM_ORACLE_BLESS=1`.
 
 use std::path::{Path, PathBuf};
 
+use dcm_oracle::frustum::QUERY_CALLBACKS;
 use dcm_oracle::{Entry, F64, Log, MathsBinding, Oracle, Runner, Scenario, Value, acquire, first_difference};
 
 /// The environment variable that tells the test to write the records.
@@ -16,11 +21,35 @@ fn scenario_directory() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("scenarios")
 }
 
-/// The record file of a scenario.
-fn record_path(name: &str) -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("records")
-        .join(format!("{name}.json"))
+/// The record file of a scenario for a maths library: `records` for `libm.so.6`, `records/libimf` for `libimf.so`.
+fn record_path(maths: MathsBinding, name: &str) -> PathBuf {
+    let directory = Path::new(env!("CARGO_MANIFEST_DIR")).join("records");
+    let directory = match maths {
+        MathsBinding::Libm => directory,
+        MathsBinding::Libimf => directory.join("libimf"),
+    };
+    directory.join(format!("{name}.json"))
+}
+
+/// Compare the records of the two maths libraries, and write each difference to the standard error stream.
+///
+/// The test gives an error only if a record is missing. A difference is a fact about the original, not an error of this
+/// project. The report of round 2 lists the differences.
+#[test]
+fn the_maths_libraries_give_these_differences() {
+    for scenario in scenarios_and_variants() {
+        let read = |maths| {
+            let path = record_path(maths, &scenario.name);
+            let text = std::fs::read_to_string(&path)
+                .unwrap_or_else(|error| panic!("cannot read {}: {error}", path.display()));
+            Log::from_json(&text).expect("read the record")
+        };
+        let (libm, libimf) = (read(MathsBinding::Libm), read(MathsBinding::Libimf));
+        match first_difference(&libm, &libimf) {
+            Some(difference) => eprintln!("{}: libm and libimf: {difference}", scenario.name),
+            None => eprintln!("{}: libm and libimf give the same log", scenario.name),
+        }
+    }
 }
 
 /// Read all scenario files, sorted by file name.
@@ -35,6 +64,29 @@ fn scenarios() -> Vec<Scenario> {
         .iter()
         .map(|path| Scenario::read(path).expect("read a scenario"))
         .collect()
+}
+
+/// The suffix of the name of the variant that registers the query callbacks.
+const QUERIES_SUFFIX: &str = "_with_queries";
+
+/// Return each scenario file and its variant with the query callbacks of [`QUERY_CALLBACKS`].
+fn scenarios_and_variants() -> Vec<Scenario> {
+    scenarios()
+        .into_iter()
+        .flat_map(|scenario| {
+            let variant = scenario.with_callbacks(QUERIES_SUFFIX, &QUERY_CALLBACKS);
+            [scenario, variant]
+        })
+        .collect()
+}
+
+/// Return the log without the callbacks of [`QUERY_CALLBACKS`] and with an empty list of registered callbacks.
+fn without_queries(log: &Log) -> Log {
+    let mut log = log.clone();
+    log.entries
+        .retain(|entry| !matches!(entry, Entry::Callback { name, .. } if QUERY_CALLBACKS.contains(&name.as_str())));
+    log.callbacks.clear();
+    log
 }
 
 /// Play a scenario on the original, and make sure that the log has no error.
@@ -55,13 +107,38 @@ fn there_are_three_scenarios_or_more() {
     assert!(scenarios().len() >= 3);
 }
 
-/// Each scenario gives the same log on two new systems in one process, and its JSON form gives the same log.
+/// The query callbacks with the default answers of the library do not change the log: the variant without its query
+/// callbacks is equal to the scenario.
+#[test]
+fn query_callbacks_do_not_change_the_log() {
+    let Some(oracle) = acquire().expect("open the original library") else {
+        return;
+    };
+    for scenario in scenarios() {
+        let base = without_queries(&play(&oracle, &scenario));
+        let variant = scenario.with_callbacks(QUERIES_SUFFIX, &QUERY_CALLBACKS);
+        let with_queries = play(&oracle, &variant);
+        assert!(
+            QUERY_CALLBACKS
+                .iter()
+                .any(|name| with_queries.callbacks_named(name).count() > 0),
+            "the variant of {} calls no query callback",
+            scenario.name
+        );
+        if let Some(difference) = first_difference(&base, &without_queries(&with_queries)) {
+            panic!("the query callbacks change the log of {}: {difference}", scenario.name);
+        }
+    }
+}
+
+/// Each scenario and each variant give the same log on two new systems in one process, and the JSON form of the log
+/// gives the same log.
 #[test]
 fn each_scenario_gives_the_same_log_two_times() {
     let Some(oracle) = acquire().expect("open the original library") else {
         return;
     };
-    for scenario in scenarios() {
+    for scenario in scenarios_and_variants() {
         let first = play(&oracle, &scenario);
         assert!(
             first.callbacks_named("transform").count() > 0,
@@ -110,20 +187,18 @@ fn the_comparison_reports_the_changed_entry() {
     assert_eq!(difference.index, index, "{difference}");
 }
 
-/// The log of each scenario agrees with its record, which a different process wrote.
+/// The log of each scenario and each variant agrees with its record of the selected maths library, which a
+/// different process wrote.
 #[test]
 fn the_logs_agree_with_the_records() {
     let Some(oracle) = acquire().expect("open the original library") else {
         return;
     };
     let bless = std::env::var_os(BLESS_VARIABLE).is_some();
-    if oracle.paths().maths != MathsBinding::Libm {
-        eprintln!("the records use the maths functions of libm.so.6, thus the test does not compare them");
-        return;
-    }
-    for scenario in scenarios() {
+    let maths = oracle.paths().maths;
+    for scenario in scenarios_and_variants() {
         let log = play(&oracle, &scenario);
-        let path = record_path(&scenario.name);
+        let path = record_path(maths, &scenario.name);
         if bless {
             std::fs::create_dir_all(path.parent().expect("the record path has a directory"))
                 .expect("make the directory");

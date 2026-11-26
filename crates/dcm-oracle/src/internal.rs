@@ -116,13 +116,97 @@ pub struct Internals {
     dcm2_rand: unsafe extern "C" fn(c_int, *mut c_void) -> c_int,
 }
 
+/// The addresses of the local symbols of the loaded original: the `.symtab` values plus the load address.
+#[derive(Debug)]
+pub struct Locator {
+    /// The `.symtab` of the original file
+    symbols: Symbols,
+    /// The load address of the original
+    base: usize,
+}
+
+impl Locator {
+    /// Return the locator of the process. The first call reads the `.symtab` and validates the addresses.
+    ///
+    /// # Errors
+    ///
+    /// If the function cannot read the file, if a validation symbol is missing, or if the `.symtab` does not
+    /// agree with the loaded code.
+    pub fn get(oracle: &Oracle) -> Result<&'static Self, Error> {
+        static LOCATOR: std::sync::OnceLock<Result<Locator, Error>> = std::sync::OnceLock::new();
+        LOCATOR
+            .get_or_init(|| Self::load(oracle))
+            .as_ref()
+            .map_err(Clone::clone)
+    }
+
+    /// Read the `.symtab`, and compare two exported symbols with `dlsym`.
+    fn load(oracle: &Oracle) -> Result<Self, Error> {
+        let locator = Self {
+            symbols: Symbols::read(&oracle.paths().library)?,
+            base: oracle.base(),
+        };
+        for (exported, c_name) in [
+            ("DCM_add_g", c"DCM_add_g"),
+            (
+                names::RANDOM_INT64,
+                c"_ZN6DCubed4dcm26common2v116random_generator12random_int64Ev",
+            ),
+        ] {
+            let found = oracle.library().symbol(c_name)?.as_ptr().addr();
+            let computed = locator.address(exported)?;
+            if found != computed {
+                return Err(Error::new(format!(
+                    "the .symtab gives {computed:#x} for {exported}, but dlsym gives {found:#x}. The file at {} \
+                     is not the loaded library. Restart the test program",
+                    oracle.paths().library.display()
+                )));
+            }
+        }
+        Ok(locator)
+    }
+
+    /// Return the address of the symbol `name` in the loaded original.
+    ///
+    /// # Errors
+    ///
+    /// If the `.symtab` has no symbol `name`, or two symbols `name` with different values.
+    pub fn address(&self, name: &str) -> Result<usize, Error> {
+        let value = usize::try_from(self.symbols.value(name)?)
+            .map_err(|_| Error::new(format!("the value of {name} is not an address")))?;
+        Ok(self.base + value)
+    }
+
+    /// Return the address of the file offset `offset`: the load address plus the offset.
+    #[must_use]
+    pub const fn at(&self, offset: usize) -> usize {
+        self.base + offset
+    }
+
+    /// Return the function `name` as a pointer of the type `F`.
+    ///
+    /// # Safety
+    ///
+    /// `F` must be a function pointer type with the signature of the function `name` in the original.
+    ///
+    /// # Errors
+    ///
+    /// If the `.symtab` has no symbol `name`, or two symbols `name` with different values.
+    pub unsafe fn function<F: Copy>(&self, name: &str) -> Result<F, Error> {
+        let address = self.address(name)?;
+        // SAFETY: the address is the entry of `name` in the loaded original, which stays loaded until the process
+        // stops. The caller guarantees the signature.
+        Ok(unsafe { function(address) })
+    }
+}
+
 /// Convert an address to a function pointer of the type `F`.
 ///
 /// # Safety
 ///
 /// `address` must be the entry of a function with the signature `F`, and the code must stay loaded.
-unsafe fn function<F: Copy>(address: usize) -> F {
-    debug_assert_eq!(size_of::<F>(), size_of::<usize>());
+pub(crate) unsafe fn function<F: Copy>(address: usize) -> F {
+    assert_eq!(size_of::<F>(), size_of::<usize>(), "F must be a function pointer type");
     // SAFETY: `F` is a function pointer type of the size of an address, and the caller guarantees the entry.
     unsafe { std::mem::transmute_copy::<usize, F>(&address) }
 }
@@ -135,53 +219,29 @@ impl Internals {
     /// If the function cannot read the file, if a symbol is missing or occurs two times with different values,
     /// or if the `.symtab` does not agree with the loaded code.
     pub fn load(oracle: &Oracle) -> Result<Self, Error> {
-        let symbols = Symbols::read(&oracle.paths().library)?;
-        let base = oracle.base();
-        let address = |name: &str| -> Result<usize, Error> {
-            let value = usize::try_from(symbols.value(name)?)
-                .map_err(|_| Error::new(format!("the value of {name} is not an address")))?;
-            Ok(base + value)
-        };
-        for (exported, c_name) in [
-            ("DCM_add_g", c"DCM_add_g"),
-            (
-                names::RANDOM_INT64,
-                c"_ZN6DCubed4dcm26common2v116random_generator12random_int64Ev",
-            ),
-        ] {
-            let found = oracle.library().symbol(c_name)?.as_ptr().addr();
-            let computed = address(exported)?;
-            if found != computed {
-                return Err(Error::new(format!(
-                    "the .symtab gives {computed:#x} for {exported}, but dlsym gives {found:#x}. The file at {} \
-                     is not the loaded library. Restart the test program",
-                    oracle.paths().library.display()
-                )));
-            }
-        }
-        // SAFETY (each field): the address is the entry of the function with this mangled name in the
-        // loaded original, the signature comes from the disassembly (refer to the module notes), and the
-        // original stays loaded until the process stops.
+        let l = Locator::get(oracle)?;
+        // SAFETY (each field): the signature of each field comes from the disassembly (refer to the module
+        // notes), and the mangled name agrees with it.
         unsafe {
             Ok(Self {
-                dot: function(address(names::DOT)?),
-                cross: function(address(names::CROSS)?),
-                length: function(address(names::LENGTH)?),
-                length_squared: function(address(names::LENGTH_SQUARED)?),
-                length_sqrd: function(address(names::LENGTH_SQRD)?),
-                argument: function(address(names::ARGUMENT)?),
-                zero_length: function(address(names::ZERO_LENGTH)?),
-                is_parallel: function(address(names::IS_PARALLEL)?),
-                is_normal: function(address(names::IS_NORMAL)?),
-                circle_signs: function(address(names::CIRCLE_SIGNS)?),
-                build_circle_root: function(address(names::BUILD_CIRCLE_ROOT)?),
-                line_line_roots: function(address(names::LINE_LINE_ROOTS)?),
-                generator_new: function(address(names::GENERATOR_NEW)?),
-                set_seed: function(address(names::SET_SEED)?),
-                random_int64: function(address(names::RANDOM_INT64)?),
-                random_int32: function(address(names::RANDOM_INT32)?),
-                random_double: function(address(names::RANDOM_DOUBLE)?),
-                dcm2_rand: function(address(names::DCM2_RAND)?),
+                dot: l.function(names::DOT)?,
+                cross: l.function(names::CROSS)?,
+                length: l.function(names::LENGTH)?,
+                length_squared: l.function(names::LENGTH_SQUARED)?,
+                length_sqrd: l.function(names::LENGTH_SQRD)?,
+                argument: l.function(names::ARGUMENT)?,
+                zero_length: l.function(names::ZERO_LENGTH)?,
+                is_parallel: l.function(names::IS_PARALLEL)?,
+                is_normal: l.function(names::IS_NORMAL)?,
+                circle_signs: l.function(names::CIRCLE_SIGNS)?,
+                build_circle_root: l.function(names::BUILD_CIRCLE_ROOT)?,
+                line_line_roots: l.function(names::LINE_LINE_ROOTS)?,
+                generator_new: l.function(names::GENERATOR_NEW)?,
+                set_seed: l.function(names::SET_SEED)?,
+                random_int64: l.function(names::RANDOM_INT64)?,
+                random_int32: l.function(names::RANDOM_INT32)?,
+                random_double: l.function(names::RANDOM_DOUBLE)?,
+                dcm2_rand: l.function(names::DCM2_RAND)?,
             })
         }
     }
@@ -317,7 +377,7 @@ impl Internals {
     /// `DCM2_dm_line_line_roots(int, int*, int*)` (0x38cac0): the two bits of a line-line root number.
     ///
     /// `DCM2_dm_line_line_root(DCM2_geometry*, DCM2_geometry*)` (0x38ca10) is different: it makes virtual
-    /// calls on two live geometry objects, thus this module does not wrap it.
+    /// calls on two active geometry objects, thus this module does not wrap it.
     ///
     /// # Safety
     ///
