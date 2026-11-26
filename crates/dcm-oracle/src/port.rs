@@ -258,7 +258,8 @@ impl PortApp {
         )
     }
 
-    /// The body of the optional queries that return an enum value: the answer of the scenario, or the default.
+    /// The body of the optional queries that return an enum value: the answer of the scenario, or the answer of the
+    /// profile, or the default, as the function `query` of [`frustum`] gives.
     fn query(&self, name: &'static str, enum_name: &str, default: i32, d: AppPtr) -> i32 {
         self.callback(
             name,
@@ -268,7 +269,7 @@ impl PortApp {
                 let node = state.pointer(d);
                 let answer = match app_id(d.as_raw()).and_then(|id| state.model.answer(id, name)) {
                     Some(answer) => answer.resolve_int(enum_name).map_err(|error| error.to_string())?,
-                    None => default,
+                    None => state.model.profile().answer(name).unwrap_or(default),
                 };
                 Ok(((vec![node], Vec::new(), Some(Value::Int(answer.into()))), answer))
             },
@@ -895,7 +896,7 @@ impl PortRunner {
     ) -> Result<(PortRun, Option<R>), Error> {
         let model = Model::from_scenario(scenario)?;
         crate::runner::validate_steps(scenario, &model)?;
-        let (_, registered) = frustum::table(&scenario.callbacks)?;
+        let (_, registered) = frustum::table(scenario.profile, &scenario.callbacks)?;
         let app = PortApp::new(model, &registered);
         let state = Rc::clone(&app.state);
         let (name, args, linear, size) = match scenario.resolutions {

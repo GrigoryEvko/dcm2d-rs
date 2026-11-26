@@ -50,6 +50,7 @@ fn scenario(geometry: Vec<GeometrySpec>, dimensions: Vec<DimensionSpec>, steps: 
         name: "nodes".to_owned(),
         description: String::new(),
         resolutions: None,
+        profile: Default::default(),
         callbacks: Vec::new(),
         geometry,
         patterns: Vec::new(),

@@ -127,7 +127,7 @@ impl<'a> Runner<'a> {
     pub fn run_with<R>(&self, scenario: &Scenario, hook: impl FnOnce(&Hook) -> R) -> Result<(Log, R), Error> {
         let model = Model::from_scenario(scenario)?;
         validate_steps(scenario, &model)?;
-        let (mut table, registered) = frustum::table(&scenario.callbacks)?;
+        let (mut table, registered) = frustum::table(scenario.profile, &scenario.callbacks)?;
         let active = ActiveSession::start(Session::new(model))?;
         let mut play = Play {
             api: self.api,

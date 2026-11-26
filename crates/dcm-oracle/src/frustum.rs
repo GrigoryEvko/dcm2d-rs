@@ -12,6 +12,10 @@
 //! behaviour of the library, because the library can ask if a field is registered (notes, section 12.3).
 //! Thus the base set holds the inputs of points, lines, circles, and dimensions, and all outputs. A
 //! query with a default of the library is optional, and a scenario must list it.
+//!
+//! A scenario with the profile [`Profile::Comsol`] has a different base set: the 57 fields of COMSOL in
+//! [`COMSOL_CALLBACKS`]. Then some callbacks give the answers of COMSOL in place of the defaults of the library:
+//! `circle_allow_zero_radius`, `relative_transform_transform`, and `dimension_half_space`.
 
 use std::any::Any;
 use std::cell::RefCell;
@@ -26,7 +30,7 @@ use dcm_types::ffi;
 use crate::loader::Error;
 use crate::log::{Entry, Value};
 use crate::model::{Model, app_id};
-use crate::scenario::Shape;
+use crate::scenario::{Profile, Shape};
 
 unsafe extern "C" {
     /// The C function `_exit`: stop the process at once, with no exit handler and no core dump.
@@ -719,6 +723,9 @@ const IDENTITY: [f64; 9] = [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0];
 
 /// `DCM_relative_transform_transform`: write the transform of a relative transform node and give 0
 /// (`DCM_RELATIVE_TRANSFORM_TRANSFORM_SPECIFIED`), or write nothing and give 1 (`..._IDENTITY`).
+///
+/// With [`Profile::Comsol`], the callback always writes a transform (the identity if the scenario gives none) and
+/// gives 0, as `BasicCGHandler::DCM_relative_transform_transform` (BCH 0x46960) does.
 unsafe extern "C" fn relative_transform_transform(
     matrix: *mut [f64; 3],
     pointer: *mut c_void,
@@ -726,7 +733,9 @@ unsafe extern "C" fn relative_transform_transform(
     let code = callback("relative_transform_transform", 1, |session| {
         let id = app(pointer)?;
         let record = Record::args(vec![Value::App(id)]);
-        let Some(m) = session.model.pattern(id)?.matrix else {
+        let comsol = session.model.profile() == Profile::Comsol;
+        let given = session.model.pattern(id)?.matrix;
+        let Some(m) = given.or_else(|| comsol.then_some(IDENTITY)) else {
             return Ok((record.result(Value::Int(1)), 1));
         };
         // SAFETY: the library gives `double[3][3]`, nine writable values in row order.
@@ -1008,14 +1017,15 @@ unsafe extern "C" fn debug_message(
     });
 }
 
-/// The body of the optional queries that return an enum value: the answer of the scenario, or the default.
+/// The body of the optional queries that return an enum value: the answer of the scenario, or the answer of the
+/// profile (refer to [`Profile::answer`]), or the default of the library.
 fn query(name: &'static str, enum_name: &str, default: i64, pointer: *mut c_void) -> c_int {
     let fallback = c_int::try_from(default).unwrap_or_default();
     callback(name, fallback, |session| {
         let node = session.pointer(pointer);
         let answer = match app_id(pointer).and_then(|id| session.model.answer(id, name)) {
             Some(answer) => answer.resolve_int(enum_name).map_err(|error| error.to_string())?,
-            None => fallback,
+            None => session.model.profile().answer(name).unwrap_or(fallback),
         };
         Ok((Record::args(vec![node]).result(Value::Int(answer.into())), answer))
     })
@@ -1098,6 +1108,9 @@ unsafe extern "C" fn normal_alignment(
 ///
 /// As the default of the library (`default_half_space`), the callback does not change the two outputs. The log
 /// records the values that the outputs hold.
+///
+/// With [`Profile::Comsol`], the callback writes 0 (`DCM_HALF_SPACE_NOT_SPECIFIED`) into each output that is not
+/// null, as `CGDimension::half_space` (BCH 0x6a460) and the 5-argument `CGDistance` (BCH 0x6f900) do.
 unsafe extern "C" fn dimension_half_space(
     pointer1: *mut c_void,
     pointer2: *mut c_void,
@@ -1111,6 +1124,14 @@ unsafe extern "C" fn dimension_half_space(
             session.pointer(pointer2),
             session.pointer(pointer3),
         ];
+        if session.model.profile() == Profile::Comsol {
+            for h in [half_space1, half_space2] {
+                if !h.is_null() {
+                    // SAFETY: the library gives a pointer to one of its `DCM_half_space` variables, or null.
+                    unsafe { h.write(ffi::DCM_half_space(0)) };
+                }
+            }
+        }
         let read = |h: *mut ffi::DCM_half_space| {
             if h.is_null() {
                 Value::Null
@@ -1838,25 +1859,105 @@ pub const CALLBACKS: &[CallbackInfo] = &[
     },
 ];
 
-/// Make the callback table: the base set and the optional callbacks in `optional`.
+/// The 57 fields that COMSOL 6.4 registers, by group (notes, section 6.6).
 ///
-/// The result also gives the names of the registered fields, in the sequence of [`CALLBACKS`].
+/// `BasicCGHandler::registerFrustum` (BCH 0x3e9b0) writes the first 55 fields into the table of
+/// `enquire_frustum_functions` and registers it. `ClientCGHandler::ClientCGHandler` (CDE 0x2a8dd and 0x2a912) adds
+/// `g_transform_bias` and `v_transform_bias` and registers the table again. Each `c8_` scenario drags, thus it
+/// simulates a `ClientCGHandler`. COMSOL writes no status field and no other field.
+pub const COMSOL_CALLBACKS: [&str; 57] = [
+    // The geometry inputs (14)
+    "g_identify",
+    "point_point",
+    "line_point",
+    "line_direction",
+    "circle_center",
+    "circle_radius",
+    "ellipse_center",
+    "ellipse_direction",
+    "ellipse_major_radius",
+    "ellipse_minor_radius",
+    "circle_allow_zero_radius",
+    "circle_allow_inversion",
+    "relative_transform_transform",
+    "copy_transform",
+    // The dimension inputs (17)
+    "dimension_type",
+    "dimension_value",
+    "dimension_point",
+    "equal_distance_dimension_point",
+    "directed_distance",
+    "dd_alignment",
+    "pattern_multiplier",
+    "pattern_2d_multipliers",
+    "tangent_alignment",
+    "dimension_alignment",
+    "dimension_rigid",
+    "dimension_half_space",
+    "winding_angle_start_value",
+    "dimension_parameter",
+    "dimension_parameters",
+    "equal_distance_dimension_parameter",
+    "ellipse_dimension_parameter",
+    // The outputs (13)
+    "transform",
+    "set_radius",
+    "set_major_radius",
+    "set_minor_radius",
+    "pattern_value_update",
+    "pattern_2d_value_update",
+    "update_copy_transform",
+    "dimension_point_update",
+    "equal_distance_dimension_point_update",
+    "dimension_parameter_update",
+    "dimension_parameters_update",
+    "equal_distance_dimension_parameter_update",
+    "spline_changed",
+    // The variables and the equations (8)
+    "variable_start_value",
+    "variable_new_value",
+    "equation_type",
+    "equation_constant_value",
+    "equation_coefficient_value",
+    "equation_residual",
+    "equation_derivative_value",
+    "equation_p_node_derivative_value",
+    // The other fields (3)
+    "erased_node",
+    "abort_dcm",
+    "integration_debug_message",
+    // The two fields of `ClientCGHandler` (`ClientCGHandler::DCM_transform_bias`, CDE 0x2aa70)
+    "g_transform_bias",
+    "v_transform_bias",
+];
+
+/// Return `true` if the profile registers the callback `name` with no request of the scenario. O(n) in the callbacks.
+#[must_use]
+pub fn in_base_set(profile: Profile, name: &str) -> bool {
+    match profile {
+        Profile::Oracle => CALLBACKS.iter().any(|info| !info.optional && info.name == name),
+        Profile::Comsol => COMSOL_CALLBACKS.contains(&name),
+    }
+}
+
+/// Make the callback table: the base set of `profile` and the callbacks in `optional`.
+///
+/// The result also gives the names of the registered fields, in the sequence of [`CALLBACKS`]. O(n·m) in the
+/// callbacks and the names.
 ///
 /// # Errors
 ///
-/// If a name in `optional` is not an optional callback of [`CALLBACKS`].
-pub fn table(optional: &[String]) -> Result<(ffi::DCM_frustum_functions, Vec<String>), Error> {
-    if let Some(unknown) = optional
-        .iter()
-        .find(|name| !CALLBACKS.iter().any(|info| info.optional && info.name == name.as_str()))
-    {
+/// If a name in `optional` is not a callback of [`CALLBACKS`], or if the base set of `profile` has it.
+pub fn table(profile: Profile, optional: &[String]) -> Result<(ffi::DCM_frustum_functions, Vec<String>), Error> {
+    let available = |name: &str| CALLBACKS.iter().any(|info| info.name == name) && !in_base_set(profile, name);
+    if let Some(unknown) = optional.iter().find(|name| !available(name)) {
         let names: Vec<&str> = CALLBACKS
             .iter()
-            .filter(|info| info.optional)
             .map(|info| info.name)
+            .filter(|name| available(name))
             .collect();
         return Err(Error::new(format!(
-            "{unknown} is not an optional callback of the application. Use one of: {}",
+            "{unknown} is not a callback that the profile {profile:?} can add. Use one of: {}",
             names.join(", ")
         )));
     }
@@ -1864,7 +1965,7 @@ pub fn table(optional: &[String]) -> Result<(ffi::DCM_frustum_functions, Vec<Str
     let mut names = Vec::new();
     for info in CALLBACKS
         .iter()
-        .filter(|info| !info.optional || optional.iter().any(|name| name == info.name))
+        .filter(|info| in_base_set(profile, info.name) || optional.iter().any(|name| name == info.name))
     {
         (info.install)(&mut table);
         names.push(info.name.to_owned());
@@ -1898,14 +1999,55 @@ mod tests {
 
     #[test]
     fn table_rejects_unknown_and_base_names() {
-        assert!(table(&["g_identify".to_owned()]).is_err());
-        assert!(table(&["no_such_callback".to_owned()]).is_err());
-        let (table, names) = table(&["abort_dcm".to_owned()]).unwrap();
+        assert!(table(Profile::Oracle, &["g_identify".to_owned()]).is_err());
+        assert!(table(Profile::Oracle, &["no_such_callback".to_owned()]).is_err());
+        assert!(table(Profile::Comsol, &["dd_alignment".to_owned()]).is_err());
+        let (table, names) = table(Profile::Oracle, &["abort_dcm".to_owned()]).unwrap();
         assert!(table.abort_dcm.is_some());
         assert!(table.dd_alignment.is_none());
         assert!(table.debug_message.is_none());
         assert!(names.contains(&"abort_dcm".to_owned()));
         assert!(!names.contains(&"dd_alignment".to_owned()));
+    }
+
+    #[test]
+    fn the_comsol_profile_registers_the_57_fields_of_comsol_and_no_status() {
+        let mut unique = COMSOL_CALLBACKS.to_vec();
+        unique.sort_unstable();
+        unique.dedup();
+        assert_eq!(unique.len(), 57);
+        let (table, names) = table(Profile::Comsol, &[]).unwrap();
+        let mut sorted = names.clone();
+        sorted.sort_unstable();
+        assert_eq!(sorted, unique);
+        assert!(table.g_status.is_none() && table.symmetry_alignment.is_none());
+        // The base set of the oracle has 14 fields that COMSOL leaves null: the statuses and the scale outputs.
+        let oracle_only: Vec<&str> = CALLBACKS
+            .iter()
+            .filter(|info| !info.optional && !COMSOL_CALLBACKS.contains(&info.name))
+            .map(|info| info.name)
+            .collect();
+        assert_eq!(
+            oracle_only,
+            [
+                "scale_transform",
+                "bi_scale_transform",
+                "g_status",
+                "new_underdefined_status",
+                "d_status",
+                "circle_inverted",
+                "circle_just_inverted",
+                "size_transform",
+                "d_satisfied_status",
+                "r_satisfied_status",
+                "e_satisfied_status",
+                "p_status",
+                "v_status",
+                "e_status"
+            ]
+        );
+        let (_, with_normal) = super::table(Profile::Comsol, &["normal_alignment".to_owned()]).unwrap();
+        assert_eq!(with_normal.len(), 58);
     }
 
     #[test]

@@ -395,6 +395,41 @@ pub enum Step {
     ConstraintBalance,
 }
 
+/// The application that the runner simulates: the base set of registered callbacks, and the answers of the callbacks
+/// that depend on the application.
+#[derive(Clone, Copy, PartialEq, Eq, Default, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Profile {
+    /// The test application: the base set of [`crate::frustum::CALLBACKS`] (the inputs of points, lines, circles, and
+    /// dimensions, and all outputs and statuses). Each optional query gives the default of the library
+    #[default]
+    Oracle,
+    /// COMSOL 6.4: the 57 fields of `ClientCGHandler` in [`crate::frustum::COMSOL_CALLBACKS`] and no status field, with
+    /// the answers of COMSOL (notes, section 6.6)
+    Comsol,
+}
+
+impl Profile {
+    /// Return `true` for the default profile [`Profile::Oracle`].
+    #[must_use]
+    pub const fn is_oracle(&self) -> bool {
+        matches!(self, Self::Oracle)
+    }
+
+    /// Return the answer of the query callback `name` for a node with no answer in the scenario, if the profile does
+    /// not use the default of the library.
+    ///
+    /// `BasicCGHandler::DCM_circle_allow_zero_radius` of COMSOL (BCH 0x46570) always gives 1
+    /// (`DCM_ALLOW_ZERO_RADIUS_OFF`). The default of the library (0x540e70) gives 2.
+    #[must_use]
+    pub fn answer(self, name: &str) -> Option<i32> {
+        match (self, name) {
+            (Self::Comsol, "circle_allow_zero_radius") => Some(1),
+            _ => None,
+        }
+    }
+}
+
 /// A scenario: the model, the callbacks, and the steps.
 #[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -408,7 +443,11 @@ pub struct Scenario {
     /// runner calls `DCM_dimension_system1`, which uses the default resolutions
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub resolutions: Option<[f64; 2]>,
-    /// The optional callbacks to register, by field name. Refer to [`crate::frustum::CALLBACKS`]
+    /// The application that the runner simulates. The default is [`Profile::Oracle`]
+    #[serde(default, skip_serializing_if = "Profile::is_oracle")]
+    pub profile: Profile,
+    /// The callbacks to register in addition to the base set of the profile, by field name. Refer to
+    /// [`crate::frustum::CALLBACKS`]
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub callbacks: Vec<String>,
     /// The geometries
@@ -448,17 +487,25 @@ impl Scenario {
     }
 
     /// Return a variant of the scenario that also registers the optional callbacks `names`. The variant gets the
-    /// name of the scenario and `suffix`.
+    /// name of the scenario and `suffix`. A name that the scenario registers already does not go into the list.
+    /// O(n·m) in the names and the callbacks.
     #[must_use]
     pub fn with_callbacks(&self, suffix: &str, names: &[&str]) -> Self {
         let mut variant = self.clone();
         variant.name = format!("{}{suffix}", self.name);
         for name in names {
-            if !variant.callbacks.iter().any(|known| known == name) {
+            if !variant.registers(name) {
                 variant.callbacks.push((*name).to_owned());
             }
         }
         variant
+    }
+
+    /// Return `true` if the runner registers the callback `name` for this scenario: a callback of the base set of the
+    /// profile, or a callback of the list `callbacks`. O(n) in the callbacks.
+    #[must_use]
+    pub fn registers(&self, name: &str) -> bool {
+        crate::frustum::in_base_set(self.profile, name) || self.callbacks.iter().any(|known| known == name)
     }
 
     /// Read a scenario from a JSON file.
@@ -516,6 +563,22 @@ mod tests {
         assert_eq!(mode.resolve("DCM_solving_mode").unwrap(), 1);
         let back = Scenario::from_json(&serde_json::to_string(&scenario).unwrap()).unwrap();
         assert_eq!(back, scenario);
+    }
+
+    #[test]
+    fn the_comsol_profile_registers_its_base_set_and_the_listed_callbacks() {
+        let text = r#"{ "name": "c", "profile": "comsol", "geometry": [], "steps": [] }"#;
+        let scenario = Scenario::from_json(text).unwrap();
+        assert_eq!(scenario.profile, Profile::Comsol);
+        assert!(scenario.registers("g_transform_bias") && !scenario.registers("g_status"));
+        let variant = scenario.with_callbacks("_q", &["dd_alignment", "normal_alignment"]);
+        assert_eq!(variant.callbacks, ["normal_alignment"]);
+        assert_eq!(Profile::Comsol.answer("circle_allow_zero_radius"), Some(1));
+        assert_eq!(Profile::Oracle.answer("circle_allow_zero_radius"), None);
+        let back = Scenario::from_json(&serde_json::to_string(&scenario).unwrap()).unwrap();
+        assert_eq!(back, scenario);
+        let plain = Scenario::from_json(r#"{ "name": "o", "geometry": [], "steps": [] }"#).unwrap();
+        assert!(!serde_json::to_string(&plain).unwrap().contains("profile"));
     }
 
     #[test]
