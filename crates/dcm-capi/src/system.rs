@@ -73,22 +73,26 @@ pub unsafe fn with_system<R>(
     name: &str,
     work: impl FnOnce(&mut System<CApp>) -> R,
 ) -> R {
-    // SAFETY: the caller guarantees that a non-null `ds` is a live `CSystem` of this library.
-    let Some(c_system) = (unsafe { ds.cast::<CSystem>().as_ref() }) else {
+    let c_system = ds.cast::<CSystem>();
+    if c_system.is_null() {
         fatal(
             name,
             "the dimension system is null, and the original reads it with no check",
-        )
-    };
-    if c_system.busy.swap(true, Ordering::Acquire) {
+        );
+    }
+    // SAFETY: the caller guarantees that `ds` is a live `CSystem` of this library. The busy flag stays valid also
+    // during `DCM_delete_dimension_system`, which moves the system out first. Thus the call reads only the flag
+    // before the test.
+    let busy = unsafe { &(*c_system).busy };
+    if busy.swap(true, Ordering::Acquire) {
         fatal(
             name,
             "the system is in a different call. The port has no call into a system during a callback of the same system",
         );
     }
-    let _busy = BusyGuard(&c_system.busy);
+    let _busy = BusyGuard(busy);
     // SAFETY: the busy flag gives this call the only access to the system until the guard drops.
-    let system = unsafe { &mut *c_system.system.get() };
+    let system = unsafe { &mut *(*c_system).system.get() };
     let _scope = ApplicationPointerScope::enter(system.ds_app.as_raw());
     guarded(name, || work(system))
 }
@@ -178,8 +182,8 @@ pub unsafe extern "C" fn DCM_delete_dimension_system(ds: *mut ffi::dimension_sys
         return;
     }
     // SAFETY: the caller guarantees that `ds` is a live `CSystem` of this library.
-    let c_system = unsafe { &*ds.cast::<CSystem>() };
-    if c_system.busy.swap(true, Ordering::Acquire) {
+    let busy = unsafe { &(*ds.cast::<CSystem>()).busy };
+    if busy.swap(true, Ordering::Acquire) {
         fatal(
             NAME,
             "the system is in a different call. The port has no delete of a system during its own callback",
@@ -187,6 +191,8 @@ pub unsafe extern "C" fn DCM_delete_dimension_system(ds: *mut ffi::dimension_sys
     }
     // SAFETY: `ds` came from `Box::into_raw` in `construct`, and the busy flag shows that no call uses it.
     let c_system = unsafe { Box::from_raw(ds.cast::<CSystem>()) };
+    // The partial move keeps the allocation with the busy flag until the end of this function. Thus a call of the
+    // application into `ds` during the delete finds the flag set and stops the process.
     let system = c_system.system.into_inner();
     let _scope = ApplicationPointerScope::enter(system.ds_app.as_raw());
     let app = guarded(NAME, move || system.delete());
