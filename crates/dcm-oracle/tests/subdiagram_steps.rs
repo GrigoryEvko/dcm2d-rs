@@ -922,6 +922,111 @@ fn the_trial_path_agrees() {
     }
 }
 
+/// `DCM2_subdiagram::derivatives(matrix &, vector<double, 16> &)`
+const DERIVATIVES: &str =
+    "_ZN15DCM2_subdiagram11derivativesERN6DCubed4dcm26matrix2v16matrixERNS1_7utility2v16vectorIdLi16EEE";
+
+/// `DCubed::dcm2::matrix::v1::matrix::matrix(int, int)`
+const MATRIX: &str = "_ZN6DCubed4dcm26matrix2v16matrixC1Eii";
+
+/// The size of a `DCubed::dcm2::matrix::v1::matrix` (the `operator new(0xE0)` of `DCM2_matrix_rank`).
+const MATRIX_SIZE: usize = 0xE0;
+
+/// The size of a `vector<double, 16>`: 16 values in place, the data pointer at +128, the count at +136, and the
+/// capacity at +140.
+const VECTOR_SIZE: usize = 144;
+
+/// The Jacobian, the step limits, and the double +256 of a subdiagram, as bits. J is in column order.
+type Jacobian = (Vec<u64>, Vec<u64>, u64);
+
+/// Call `derivatives` (0xabd360) on the subdiagram `s` of the original with a zero matrix of s × s (+164) and a
+/// vector of n (+148) zeros, and return the facts. O(s²).
+///
+/// # Safety
+///
+/// `s` must be a subdiagram of the original after `process_for_resolve`.
+unsafe fn original_jacobian(locator: &Locator, s: *mut u8) -> Jacobian {
+    // SAFETY: the subdiagram is constructed, and the signatures come from the decompiled text. The matrix and the
+    // vector are zeroed buffers of their sizes. They stay allocated until the process stops.
+    unsafe {
+        let side = read::<i32>(s, 164);
+        let n = read::<i32>(s, 148);
+        let matrix = alloc_zeroed(Layout::from_size_align(MATRIX_SIZE, 16).expect("a layout"));
+        let constructor: unsafe extern "C" fn(*mut u8, i32, i32) = locator.function(MATRIX).expect("the matrix");
+        constructor(matrix, side, side);
+        let vector = alloc_zeroed(Layout::from_size_align(VECTOR_SIZE, 16).expect("a layout"));
+        vector.add(128).cast::<*mut u8>().write_unaligned(vector);
+        vector.add(136).cast::<i32>().write_unaligned(n);
+        vector.add(140).cast::<i32>().write_unaligned(16);
+        let derivatives: unsafe extern "C" fn(*mut u8, *mut u8, *mut u8) =
+            locator.function(DERIVATIVES).expect("derivatives");
+        derivatives(s, matrix, vector);
+        let values: *const u8 = read(matrix, 16);
+        let cells = usize::try_from(read::<i32>(matrix, 8) * read::<i32>(matrix, 12)).unwrap_or(0);
+        let j = (0..cells).map(|i| read::<u64>(values, 8 * i)).collect();
+        let limits = (0..usize::try_from(n).unwrap_or(0))
+            .map(|i| read::<u64>(vector, 8 * i))
+            .collect();
+        (j, limits, read(s, 256))
+    }
+}
+
+/// Call [`System::subdiagram_derivatives`] on the port, as [`original_jacobian`] does on the original.
+fn port_jacobian(system: &System<PortApp>, s: &Subdiagram) -> Jacobian {
+    let side = usize::try_from(s.side).expect("the side");
+    let mut j = dcm_matrix::Matrix::zeros(side, side);
+    let mut limits = vec![0.0; usize::try_from(s.n).expect("n")];
+    system.subdiagram_derivatives(s, &mut j, &mut limits);
+    (
+        j.as_column_major().iter().map(|v| v.to_bits()).collect(),
+        limits.iter().map(|v| v.to_bits()).collect(),
+        s.size_256.to_bits(),
+    )
+}
+
+/// At the state after the jiggle of the trial path, the port gives the Jacobian and the step limits of the original
+/// bit for bit, and `relax_dimensions` and `matrix_rank(null, &e, &c, +144, 1)` give the second target
+/// ([`JIGGLED_RANK`]).
+#[test]
+fn the_jacobian_and_the_rank_after_the_jiggle_agree() {
+    for file in SCENARIOS {
+        let Some(original) = original_probe(file, |locator, s, _| {
+            // SAFETY: the subdiagram is constructed.
+            unsafe {
+                assert_eq!(original_steps_to_process(locator, s), 1);
+                let jiggle_and_restart: unsafe extern "C" fn(*mut u8, f64, bool) -> u8 =
+                    locator.function(JIGGLE_AND_RESTART).expect("jiggle_and_restart");
+                assert_eq!(jiggle_and_restart(s, 1.0, false), 1);
+                original_jacobian(locator, s)
+            }
+        }) else {
+            return;
+        };
+        let (port, rank) = port_probe(file, |system, s| {
+            assert!(port_steps_to_process(system, s));
+            assert!(system.jiggle_and_restart(s, 1.0, false));
+            let jacobian = port_jacobian(system, s);
+            system.relax_dimensions(s);
+            let rank = system.subdiagram_matrix_rank(s, s.numerically_singular, 1);
+            (jacobian, rank)
+        });
+        let show = |bits: &[u64]| -> Vec<f64> { bits.iter().map(|&b| f64::from_bits(b)).collect() };
+        eprintln!(
+            "{file}: original J {:?}, limits {:?}, +256 {}",
+            show(&original.0),
+            show(&original.1),
+            f64::from_bits(original.2)
+        );
+        assert_eq!(port.0, original.0, "{file}: the Jacobian, port {:?}", show(&port.0));
+        assert_eq!(port.1, original.1, "{file}: the step limits, port {:?}", show(&port.1));
+        assert_eq!(
+            (rank.rank, rank.count, rank.estimate.to_bits()),
+            JIGGLED_RANK,
+            "{file}: the second target, port {rank:?}"
+        );
+    }
+}
+
 /// The steps of `full_pre_solve` (0x871240) as mangled names, in their order.
 const PRE_SOLVE_STEPS: [&str; 7] = [
     "_ZN25DCM2_subdiagram_pre_solve26solve_external_equal_distsEv",

@@ -1,0 +1,352 @@
+//! The Jacobian of a subdiagram and its rank: `DCM2_subdiagram::derivatives` (0xabd360) with
+//! `DCM2_dimension_row::write_derivative` (0x709c50), `DCM2_subdiagram::matrix_rank` (0x765090), and
+//! `relax_dimensions` (0x75f6a0).
+//!
+//! The Jacobian J has one row for each active row number and one column for each unknown. A matrix of the original
+//! holds its values in column order, with the rows at +8 and the columns at +12. The step limits are a vector of n
+//! values, one for each unknown.
+
+use dcm_frustum::app::Application;
+use dcm_matrix::{Matrix, MatrixRank, matrix_rank};
+
+use super::process::{MatrixRow, angle_component};
+use super::subdiagram::{NumericG, Subdiagram};
+use crate::construct::geometry::BondGeometry;
+use crate::measure::derivative::{
+    DerivativeContext, DerivativeRow, GeometryDerivatives, NumericGeometry, dm_derivatives,
+};
+use crate::measure::roots::CircleRoot;
+use crate::model::arena::Id;
+use crate::model::geometry::GeometryValue;
+use crate::model::kinds::{ConstraintKind, GeometryKind};
+use crate::system::System;
+use crate::system::nodes::GNode;
+
+/// The geometry types of a circle: `write_derivative` clears dr of a circle end that goes to the centre.
+const CIRCLE_TYPES: [i32; 2] = [2, 12];
+
+/// The minimum of two values as the instruction `minsd a, b` gives it: `a` if `a < b`, else `b`.
+fn minsd(a: f64, b: f64) -> f64 {
+    if a < b { a } else { b }
+}
+
+/// The maximum of two values as the instruction `maxsd a, b` gives it: `a` if `a > b`, else `b`.
+fn maxsd(a: f64, b: f64) -> f64 {
+    if a > b { a } else { b }
+}
+
+impl<F: Application> System<F> {
+    /// `DCM2_subdiagram::relax_dimensions()` (0x75f6a0). O(m).
+    ///
+    /// For each row of the list +304 with a d node (slot 656, `my_dnode`) for which `solve_constraints_row` (slot
+    /// 632, 0x6d3330) is false, the function calls slot 360. For a `DCM2_dimension_row`, slot 360 is 0x6cf2e0
+    /// (`mov eax, 1` and `ret`), and the two tests read the d node only. Thus the function changes nothing.
+    pub fn relax_dimensions(&self, s: &Subdiagram) {
+        let _ = s;
+    }
+
+    /// The step limit of `DCM2_subdiagram::derivatives` (0xabd360): `minsd(2·S′, L/A)`. O(n) in the fixed
+    /// neighbours.
+    ///
+    /// S′ starts as `maxsd(S_o, +256)`. The fixed neighbours go to `box_geometry_except_lines`. If one of them has
+    /// none of the type bits 0xA703800, the box holds two geometries or more, and the box is set, the origin goes
+    /// into the box, and S′ becomes `maxsd(max_side, S′)`. L/A is the model size of the manager globals.
+    ///
+    /// # Panics
+    ///
+    /// Before `estimate_size`, for the box step (not in the slice), and for the panics of the box.
+    #[must_use]
+    pub fn derivative_step_limit(&self, s: &Subdiagram) -> f64 {
+        let r = &self.globals.resolutions;
+        let model_size = r.linear / r.angular;
+        let size = s.size.expect("estimate_size runs before derivatives");
+        let side = maxsd(size.size_origin, s.size_256);
+        let mut bbox = crate::system::prepare::Box2::UNSET;
+        let mut boxed = 0;
+        let mut geometry = false;
+        for f in &s.fixed {
+            self.box_except_lines(f.node, &mut bbox, &mut boxed);
+            if self.geometry(f.node).type_bit & 0x0A70_3800 == 0 {
+                geometry = true;
+            }
+        }
+        assert!(
+            !(geometry && boxed > 1),
+            "the box of the fixed neighbours (derivatives, 0xabd360) is not in the slice"
+        );
+        minsd(side + side, model_size)
+    }
+
+    /// `DCM2_subdiagram::update_limits(limits, value)` (0xaacd70): each limit becomes `value`. O(n).
+    ///
+    /// Then each member with slot 936 (`any_kind_of_anisotropically_scalable_set`) other than the base function
+    /// gets the limits of its scale components. A point and a line have the base function.
+    ///
+    /// # Panics
+    ///
+    /// For a member that is a set (the types 7 to 10), which can have the slot.
+    pub fn update_limits(&self, s: &Subdiagram, limits: &mut [f64], value: f64) {
+        limits.fill(value);
+        assert!(
+            s.g.iter().all(|r| !(7..=10).contains(&self.geometry(r.node).kind.0)),
+            "update_limits (0xaacd70) of a scalable set is not in the slice"
+        );
+    }
+
+    /// `DCM2_subdiagram::derivatives(J, limits)` (0xabd360): write the Jacobian and the step limits. O(m) rows, and
+    /// O(n) for the limits.
+    ///
+    /// 1. J becomes zero (`matrix::zero`).
+    /// 2. [`Self::update_limits`] with [`Self::derivative_step_limit`].
+    /// 3. Each row from the head of the list +304 (the reverse of [`Subdiagram::rows`]) with an active row number
+    ///    calls slot 280, [`Self::write_derivative`].
+    /// 4. The inequality rows (+328) and the dependence rows (+344) are empty in the slice.
+    ///
+    /// The first loop of the original pushes the d node of each v record onto a flagged list, and the list has no
+    /// other reader.
+    ///
+    /// # Panics
+    ///
+    /// For linear inequalities, and for the panics of the steps.
+    pub fn subdiagram_derivatives(&self, s: &Subdiagram, j: &mut Matrix, limits: &mut [f64]) {
+        j.as_column_major_mut().fill(0.0);
+        let limit = self.derivative_step_limit(s);
+        self.update_limits(s, limits, limit);
+        for row in s.rows.iter().rev() {
+            if row.n_active_rows() > 0 {
+                self.write_derivative(s, row, j, limits);
+            }
+        }
+        assert!(
+            !s.linear_inequalities,
+            "the inequality rows of derivatives (0xabd360) are not in the slice"
+        );
+    }
+
+    /// The record of a g node in a subdiagram: `numeric_geom` (0xab3640) and `use_numericg` (0xab0670) read the
+    /// record at +296 of the g node. A record with children (+60) is not in the slice. O(n).
+    fn numeric_record(s: &Subdiagram, g: Id<GNode>) -> Option<&NumericG> {
+        s.g.iter().chain(&s.fixed).find(|r| r.node == g)
+    }
+
+    /// The numeric geometry of a record (+136): the values of the geometry in the present view, and the fields of
+    /// the record. O(1).
+    ///
+    /// The values are the values that `dm_derivatives` reads: `value(true)` (slot 169) for a point and a centre,
+    /// `line_base_point(true)` (slot 51), `line_direction(true, true)` (slot 52), and `circle_radius(true)` (slot 54).
+    ///
+    /// # Panics
+    ///
+    /// If the geometry has no cached value, and for a type other than a point, a line, or a circle.
+    pub fn numeric_geometry(&self, r: &NumericG) -> NumericGeometry {
+        let geometry = self.geometry(r.node);
+        let bond = BondGeometry {
+            kind: geometry.kind,
+            value: geometry.cached.expect("a geometry of a subdiagram has a cached value"),
+            slots: geometry.slots,
+            copy: false,
+        };
+        let view = self.bond_globals().view;
+        let value = match bond.kind {
+            GeometryKind::POINT => GeometryValue::Point {
+                position: bond.value(&view),
+            },
+            GeometryKind::LINE => GeometryValue::Line {
+                point: bond.line_base_point(&view),
+                direction: bond.line_direction(&view, true, true),
+            },
+            GeometryKind::CIRCLE | GeometryKind::FIXED_RADIUS_CIRCLE => GeometryValue::Circle {
+                centre: bond.value(&view),
+                radius: bond.radius(&view),
+            },
+            kind => panic!("the numeric geometry of the type {kind} is not in the slice"),
+        };
+        NumericGeometry {
+            value,
+            fixed_radius: bond.kind == GeometryKind::FIXED_RADIUS_CIRCLE,
+            reference: r.reference,
+            angle_scale: r.angle_scale,
+            reversed: r.reversed,
+        }
+    }
+
+    /// `DCM2_dimension_row::write_derivative(J, limits)` (slot 280, 0x709c50) for the slice. O(k) in the components.
+    ///
+    /// For each component k with a row number of 0 or more:
+    ///
+    /// 1. `dm_derivatives(ng1, ng2, data, circle_root(1), k, shared, concentric, equal)` gives the derivatives of
+    ///    the two ends. The byte +379 of the subdiagram (`snap_special_case`) is clear. The row is not the minimum
+    ///    row. `use_hp_for_deriv_and_residual` (0x709b90) is false, because slot 104 of the subdiagram is
+    ///    `contains_pp_symmetry` (0xaa34b0), which gives 0.
+    /// 2. A circle end that goes to its centre gets dr = 0.
+    /// 3. `write_derivative_terms` (0x708cb0) for g1 and for g2. Each end is not in a numerical set.
+    /// 4. `write_variable_derivative` (0x7098d0) and `write_equal_dist_and_angle_derivative` (0x7099b0) do nothing
+    ///    for a d node with no variable and no internal equal dimension.
+    ///
+    /// # Panics
+    ///
+    /// For the type 7 with the bit 0x40 of the data (`fa_derivative`), for a circle end, and for two lines with a
+    /// distance or a coincident (`shared_line_angle_freedoms`).
+    pub fn write_derivative(&self, s: &Subdiagram, row: &MatrixRow, j: &mut Matrix, limits: &mut [f64]) {
+        let d = &self.d_nodes[row.d];
+        let [g1, g2] = self.d_ends(row.d);
+        let r1 = Self::numeric_record(s, g1).expect("each end of a row has a record");
+        let r2 = Self::numeric_record(s, g2).expect("each end of a row has a record");
+        let ng1 = self.numeric_geometry(r1);
+        let ng2 = self.numeric_geometry(r2);
+        assert!(
+            !(d.kind.0 == 7 && d.data.flags & 0x40 != 0),
+            "fa_derivative (write_derivative, 0x709c50) is not in the slice"
+        );
+        assert!(
+            [&ng1, &ng2].iter().all(|g| !CIRCLE_TYPES.contains(&g.kind())),
+            "the circle ends of write_derivative (0x709c50) are not in the slice"
+        );
+        let two_lines = ng1.kind() == 1 && ng2.kind() == 1;
+        assert!(
+            !(two_lines && matches!(d.data.kind, ConstraintKind::DISTANCE | ConstraintKind::COINCIDENT)),
+            "shared_line_angle_freedoms (write_derivative, 0x709c50) is not in the slice"
+        );
+        let r = &self.globals.resolutions;
+        let ctx = DerivativeContext {
+            linear: r.linear,
+            angular: r.angular,
+            zero: r.relative,
+            angle_scale: s.scales.scales[0],
+            g2_byte_104: false,
+        };
+        for (k, &number) in row.numbers.iter().enumerate() {
+            let Ok(number) = usize::try_from(number) else {
+                continue;
+            };
+            // The d node has no internal equal distance (+288 is null), thus `concentric` and
+            // `shared_line_angle_freedoms` have no effect on the derivatives of the slice.
+            let derivative_row = DerivativeRow {
+                kind: d.data.kind,
+                data_root: d.data.roots[1],
+                circle_root: CircleRoot(d.circle_roots[1]),
+                component: i32::try_from(k).unwrap_or(i32::MAX),
+                shared_line_angle_freedoms: false,
+                concentric: false,
+                internal_equal_distance: false,
+            };
+            let [d1, d2] = dm_derivatives(&ng1, &ng2, &derivative_row, &ctx, None);
+            self.write_derivative_terms(r1, number, &d1, j, limits);
+            self.write_derivative_terms(r2, number, &d2, j, limits);
+        }
+    }
+
+    /// `DCM2_matrix_row::write_derivative_terms(J, limits, row, g, ng)` (0x708cb0): add the derivatives of one end to
+    /// the row of J. O(k) in the freedoms.
+    ///
+    /// For each free component c (fixed type 0) with the column j: the derivative changes its sign for the angle
+    /// component of a record with the byte +52. A value that is not 0.0 adds to `J[row][j]`. If the absolute value
+    /// of the derivative is more than the angular resolution and the limit j is more than the step limit of c, the
+    /// limit j becomes the step limit of c. The node has no offset base (slot 96), thus the derivative of c is at
+    /// the index c.
+    fn write_derivative_terms(
+        &self,
+        r: &NumericG,
+        row: usize,
+        derivatives: &GeometryDerivatives,
+        j: &mut Matrix,
+        limits: &mut [f64],
+    ) {
+        let angle = angle_component(self.geometry(r.node).kind);
+        for c in 0..self.n_freedoms(r.node) {
+            if r.fixed.get(c).copied() != Some(0) {
+                continue;
+            }
+            let column = usize::try_from(r.columns[c]).expect("a free component has a column");
+            let mut value = derivatives.values[c];
+            if r.angle_reversed && usize::try_from(angle).ok() == Some(c) {
+                value = -value;
+            }
+            if value != 0.0 {
+                // The original adds `value + J`. An addition of two values gives the same bits in the two orders.
+                *j.get_mut(row, column).expect("the row and the column are in J") += value;
+            }
+            // `comisd` with `jbe` on the absolute value, then on the two limits.
+            let limit = derivatives.step_limits[c];
+            if derivatives.values[c].abs() > self.globals.resolutions.angular && limits[column] > limit {
+                limits[column] = limit;
+            }
+        }
+    }
+
+    /// `DCM2_subdiagram::matrix_rank(null, &estimate, &count, singular, strategy)` (0x765090). O(m·k) for the
+    /// rows, and the cost of [`matrix_rank`].
+    ///
+    /// The function makes a zero matrix of s × s (+164) and a zero vector of n values, calls
+    /// [`Self::subdiagram_derivatives`], and then `DCM2_matrix_rank(globals, g2, J, null, &estimate, &count,
+    /// singular, false, strategy, null, null)` (0x6812f0). The maths frustum of the port has no LAPACK.
+    ///
+    /// # Panics
+    ///
+    /// With linear inequalities (+372), which call slot 416 of the first inequality row, and for the panics of the
+    /// derivatives.
+    #[must_use]
+    pub fn subdiagram_matrix_rank(&self, s: &Subdiagram, singular: bool, strategy: i32) -> MatrixRank {
+        assert!(
+            !s.linear_inequalities,
+            "the linear inequalities of matrix_rank (0x765090) are not in the slice"
+        );
+        let side = usize::try_from(s.side).expect("the side is not negative");
+        let n = usize::try_from(s.n).expect("n is not negative");
+        let mut j = Matrix::zeros(side, side);
+        let mut limits = vec![0.0; n];
+        self.subdiagram_derivatives(s, &mut j, &mut limits);
+        let r = &self.globals.resolutions;
+        matrix_rank(&j, singular, strategy, r.angular, r.relative, None, None)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::numeric::subdiagram::tests::free_angle_lines;
+
+    /// The subdiagram of the line 2 after `process_for_resolve` and the jiggle of the trial path.
+    fn jiggled() -> (System<crate::system::test_app::TestApp>, Subdiagram) {
+        let (mut s, [_, l2, ..], _) = free_angle_lines();
+        let mut sub = Subdiagram::new(l2, false);
+        sub.diagnostic = true;
+        sub.params_374 = true;
+        s.collect_members(&mut sub);
+        s.estimate_size(&mut sub);
+        assert!(s.process_for_resolve(&mut sub, false));
+        assert!(s.jiggle_and_restart(&mut sub, 1.0, false));
+        (s, sub)
+    }
+
+    /// Each row of the free angle lines has a derivative. The angle row has only the rotation of the line 2, and the
+    /// distance between the two points has only the two point columns.
+    #[test]
+    fn the_jacobian_of_the_free_angle_lines() {
+        let (s, sub) = jiggled();
+        let mut j = Matrix::zeros(4, 4);
+        let mut limits = vec![0.0; 4];
+        s.subdiagram_derivatives(&sub, &mut j, &mut limits);
+        let nonzero = |row: usize| -> Vec<usize> { (0..4).filter(|&c| j.get(row, c) != Some(0.0)).collect() };
+        let pattern: Vec<Vec<usize>> = (0..4).map(nonzero).collect();
+        assert!(pattern.contains(&vec![3]), "{pattern:?}");
+        assert!(pattern.contains(&vec![0, 1]), "{pattern:?}");
+        assert!(limits.iter().all(|&l| l > 0.0 && l <= 2.0), "{limits:?}");
+        s.relax_dimensions(&sub);
+        let rank = s.subdiagram_matrix_rank(&sub, false, 1);
+        assert_eq!((rank.rank, rank.count), (4, 0));
+        assert!(rank.estimate > 0.0 && rank.estimate < 1.0);
+    }
+
+    /// The step limit is `2·S_o` for a small model, and the model size L/A for a large box.
+    #[test]
+    fn the_step_limit_is_twice_the_size_or_the_model_size() {
+        let (s, mut sub) = jiggled();
+        assert_eq!(s.derivative_step_limit(&sub), 2.0);
+        sub.size_256 = 3.0;
+        assert_eq!(s.derivative_step_limit(&sub), 6.0);
+        sub.size_256 = 1.0e9;
+        let r = &s.globals.resolutions;
+        assert_eq!(s.derivative_step_limit(&sub), r.linear / r.angular);
+    }
+}
