@@ -1,0 +1,12 @@
+//! The constructions of the compute stage (notes sections 53 to 56, 102, and 105).
+//!
+//! A construction moves one geometry so that its bonds hold. The original keeps the data of each bond in a
+//! `DCM2_bond_data`, and `DCM2_geometry_solver` selects the root function and the construction from the types and
+//! the aliases of the bonds. A root function measures the configuration before the solve and stores a root. A
+//! construction writes a transform and gives a [`TStatus`](crate::model::status::TStatus).
+//!
+//! - [`geometry`]: the geometry of a bond and its transformed reads
+//! - [`bond`]: the bond data and its helpers.
+
+pub mod bond;
+pub mod geometry;

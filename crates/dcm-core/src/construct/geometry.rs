@@ -1,0 +1,309 @@
+//! The geometry of a bond and its transformed reads (notes sections 94.4 and 110.5).
+//!
+//! A construction reads the geometry in the present view: the cached value of the application, with the
+//! transform that the apply-transforms state selects. Then it writes a transform. Some constructions apply a
+//! transform to a copy of a geometry and read the copy again. Thus a bond keeps each geometry as its cached
+//! value and its five transform slots, and evaluates each read on demand.
+//!
+//! The original reads through the frustum each time when manager globals byte +146 is set and the geometry
+//! has a frustum (byte +32 AND 7). This module does not port that path.
+
+use d3u::geom::Vec2;
+
+use crate::model::geometry::GeometryValue;
+use crate::model::kinds::GeometryKind;
+use crate::model::transform::{Scale, Transform2d};
+use crate::model::view::{ApplyState, TransformSlots};
+
+/// The values of the globals that a read or a write of a geometry uses.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct ViewContext {
+    /// The apply-transforms state (g2 globals +0). The state 0 reads the cached value with no transform.
+    pub state: ApplyState,
+    /// A, the angular resolution (manager globals +96): the tolerance of the composition of two transforms
+    pub angular: f64,
+    /// E, 10 epsilon (manager globals +104): the tolerance of the composition and of the scale
+    pub epsilon: f64,
+    /// The byte at g2 globals +9: the `renorm` argument of a write of a transform slot
+    pub renorm: bool,
+}
+
+/// One geometry of a bond: the type, the cached value, and the five transform slots.
+///
+/// The original keeps the cached value of a point at +392, of a line at +424 (the base point) and +440 (the
+/// direction), and of a circle at +424 (the centre) and +440 (the radius). The transform slots are at +56
+/// thru +335.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct BondGeometry {
+    /// The type (+24)
+    pub kind: GeometryKind,
+    /// The cached value of the application
+    pub value: GeometryValue,
+    /// The five transform slots
+    pub slots: TransformSlots,
+}
+
+impl BondGeometry {
+    /// Make a geometry with identity transforms.
+    #[must_use]
+    pub fn new(kind: GeometryKind, value: GeometryValue) -> Self {
+        Self {
+            kind,
+            value,
+            slots: TransformSlots::default(),
+        }
+    }
+
+    /// The type bit (+28): `DCM2_type_to_type_bp` (0x5b3830) of the type.
+    #[must_use]
+    pub fn type_bit(&self) -> u32 {
+        self.kind.type_bit()
+    }
+
+    /// The alias: geometry slot 3.
+    #[must_use]
+    pub const fn alias(&self) -> GeometryKind {
+        self.kind.class_alias()
+    }
+
+    /// The transform of the present state: `DCM2_geometry::transform` (0x5b4480).
+    #[must_use]
+    pub fn transform(&self, ctx: &ViewContext) -> Transform2d {
+        self.slots.read(ctx.state, ctx.angular, ctx.epsilon)
+    }
+
+    /// Apply the transform of the present state to a point: `DCM2_geometry::apply_transform_to` (0x5b6f50).
+    ///
+    /// The code skips the transform only if it is exactly the identity: c = 1.0, s = 0.0, the two offsets and
+    /// the translation 0.0 (each compare is `!=`, thus a NaN applies the transform), and a scale of kind 0, or
+    /// a scale that is exactly 1.0 (scale slot 15, 0xb1b9c0 and 0xb1ba70). Else it calls
+    /// `apply(p, E)` (0xb18cd0).
+    #[must_use]
+    pub fn apply_transform_to(&self, p: Vec2, ctx: &ViewContext) -> Vec2 {
+        let t = self.transform(ctx);
+        let moves = t.c != 1.0 || t.s != 0.0 || t.offset_1 != 0.0 || t.offset_2 != 0.0 || t.tx != 0.0 || t.ty != 0.0;
+        let scales = match t.scale {
+            Scale::Identity => false,
+            Scale::Iso(lambda) => lambda != 1.0,
+            Scale::Orth { lambda1, lambda2, .. } => !(lambda1 == 1.0 && lambda2 == 1.0),
+        };
+        if moves || scales {
+            t.apply_with_tolerance(p, ctx.epsilon)
+        } else {
+            p
+        }
+    }
+
+    /// Apply the rotation of the present state to a direction: `DCM2_geometry::apply_tr_rotation_to` (0x5b98a0).
+    ///
+    /// The code turns the direction only if c ≠ 1.0 or s ≠ 0.0. The packed instructions give
+    /// `x' = (c·x) + (y·s)` and `y' = ((−s)·x) + (y·c)`. The scale and the translation have no effect.
+    #[must_use]
+    pub fn apply_rotation_to(&self, d: Vec2, ctx: &ViewContext) -> Vec2 {
+        let t = self.transform(ctx);
+        if t.c != 1.0 || t.s != 0.0 {
+            Vec2::new((t.c * d.x) + (d.y * t.s), ((-t.s) * d.x) + (d.y * t.c))
+        } else {
+            d
+        }
+    }
+
+    /// Apply offset 1 of the present state to a radius: `DCM2_geometry::apply_tr_offset_1_to` (0x5b86d0).
+    ///
+    /// The result is `o1 + r` if o1 ≠ 0.0 (thus also for a NaN o1), and `r` if not.
+    #[must_use]
+    pub fn apply_offset_1_to(&self, r: f64, ctx: &ViewContext) -> f64 {
+        let o1 = self.transform(ctx).offset_1;
+        if o1 != 0.0 { o1 + r } else { r }
+    }
+
+    /// The position in the present view: slot 169, `value(true)` (`DCM2_geometry::value`, 0x5b0f50).
+    ///
+    /// A point gives `point_value(true)` (0x5b7a20), a line gives `line_base_point(true)` (slot 51), and a circle
+    /// gives `circle_centre(true)`. The state 0 gives the cached value with no transform.
+    ///
+    /// # Panics
+    ///
+    /// For a type other than a point, a line, or a circle (the curves come with task B.3), or if the cached
+    /// value does not agree with the type.
+    #[must_use]
+    pub fn value(&self, ctx: &ViewContext) -> Vec2 {
+        let raw = match (self.kind, self.value) {
+            (GeometryKind::POINT, GeometryValue::Point { position }) => position,
+            (GeometryKind::LINE, GeometryValue::Line { point, .. }) => point,
+            (GeometryKind::CIRCLE | GeometryKind::FIXED_RADIUS_CIRCLE, GeometryValue::Circle { centre, .. }) => centre,
+            (kind, value) => {
+                panic!("the value of a geometry of type {kind} with the value {value:?} comes with task B.3")
+            }
+        };
+        self.transformed_point(raw, ctx)
+    }
+
+    /// The base point of a line in the present view: slot 51, `line_base_point(true)` (0x5b71c0).
+    ///
+    /// # Panics
+    ///
+    /// If the geometry is not a line.
+    #[must_use]
+    pub fn line_base_point(&self, ctx: &ViewContext) -> Vec2 {
+        match self.value {
+            GeometryValue::Line { point, .. } => self.transformed_point(point, ctx),
+            other => panic!("line_base_point (slot 51) of a geometry that is not a line: {other:?}"),
+        }
+    }
+
+    /// The direction of a line: slot 52, `DCM2_line::line_direction(transformed, normalise)` (0x5b9fc0).
+    ///
+    /// With `transformed` and a state other than 0, the rotation of the present state turns the cached direction.
+    /// With `normalise`, `D3U_normalise` (0xb5f8e0) runs on the result.
+    ///
+    /// # Panics
+    ///
+    /// If the geometry is not a line.
+    #[must_use]
+    pub fn line_direction(&self, ctx: &ViewContext, transformed: bool, normalise: bool) -> Vec2 {
+        let GeometryValue::Line { direction, .. } = self.value else {
+            panic!(
+                "line_direction (slot 52) of a geometry that is not a line: {:?}",
+                self.value
+            );
+        };
+        let mut d = direction;
+        if transformed && ctx.state.0 != 0 {
+            d = self.apply_rotation_to(d, ctx);
+        }
+        if normalise { d.normalised() } else { d }
+    }
+
+    /// The direction in the present view: slot 172, `direction(true, true)` (`DCM2_geometry::direction`, 0x5b0bd0).
+    ///
+    /// A line gives slot 52 with `(true, true)`. A point and a circle give (0.0, 0.0).
+    ///
+    /// # Panics
+    ///
+    /// For a type other than a point, a line, or a circle (the curves come with task B.3).
+    #[must_use]
+    pub fn direction(&self, ctx: &ViewContext) -> Vec2 {
+        match self.kind {
+            GeometryKind::LINE => self.line_direction(ctx, true, true),
+            GeometryKind::POINT | GeometryKind::CIRCLE | GeometryKind::FIXED_RADIUS_CIRCLE => Vec2::ZERO,
+            kind => panic!("the direction (slot 172) of a geometry of type {kind} comes with task B.3"),
+        }
+    }
+
+    /// The radius in the present view: slot 54, `DCM2_circle::circle_radius(true)` (0x5b8b40).
+    ///
+    /// The cached radius (+440), with offset 1 of the present state for a state other than 0.
+    ///
+    /// # Panics
+    ///
+    /// If the geometry is not a circle. The constructions read the radius only for the type bits 0x404.
+    #[must_use]
+    pub fn radius(&self, ctx: &ViewContext) -> f64 {
+        let GeometryValue::Circle { radius, .. } = self.value else {
+            panic!(
+                "circle_radius (slot 54) of a geometry that is not a circle: {:?}",
+                self.value
+            );
+        };
+        if ctx.state.0 != 0 {
+            self.apply_offset_1_to(radius, ctx)
+        } else {
+            radius
+        }
+    }
+
+    /// Apply a transform to the geometry: geometry slot 38, `apply_transform(T, false)` (0x5b1990), as
+    /// `DCM2_gm_transform` (0x5bf310) calls it.
+    ///
+    /// The slot of the present state becomes `T ∘ slot`.
+    pub fn apply_transform(&mut self, t: &Transform2d, ctx: &ViewContext) {
+        self.slots
+            .apply(ctx.state, t, false, ctx.angular, ctx.epsilon, ctx.renorm);
+    }
+
+    /// Apply the transform of the present state to a cached point, for a state other than 0.
+    fn transformed_point(&self, p: Vec2, ctx: &ViewContext) -> Vec2 {
+        if ctx.state.0 != 0 {
+            self.apply_transform_to(p, ctx)
+        } else {
+            p
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn ctx(state: i32) -> ViewContext {
+        ViewContext {
+            state: ApplyState(state),
+            angular: 1.0e-11,
+            epsilon: 10.0 * f64::EPSILON,
+            renorm: false,
+        }
+    }
+
+    fn line() -> BondGeometry {
+        BondGeometry::new(
+            GeometryKind::LINE,
+            GeometryValue::Line {
+                point: Vec2::new(1.0, 2.0),
+                direction: Vec2::new(3.0, 4.0),
+            },
+        )
+    }
+
+    #[test]
+    fn the_state_0_reads_the_cached_values() {
+        let mut g = line();
+        g.slots.slots[0].set_translation(Vec2::new(5.0, 0.0));
+        let c = ctx(0);
+        assert_eq!(g.value(&c), Vec2::new(1.0, 2.0));
+        assert_eq!(g.line_direction(&c, true, false), Vec2::new(3.0, 4.0));
+        assert_eq!(g.direction(&c), Vec2::new(0.6, 0.8));
+    }
+
+    #[test]
+    fn the_state_4_reads_slot_0_after_slot_1() {
+        let mut g = line();
+        g.slots.slots[0].set_translation(Vec2::new(5.0, 0.0));
+        g.slots.slots[1].set_rotation(core::f64::consts::FRAC_PI_2);
+        let c = ctx(4);
+        let t = g.transform(&c);
+        assert_eq!(g.value(&c), t.apply_with_tolerance(Vec2::new(1.0, 2.0), c.epsilon));
+        // The rotation of the read: x' = c·x + y·s and y' = (−s)·x + y·c.
+        let d = g.line_direction(&c, true, false);
+        assert_eq!(d, Vec2::new((t.c * 3.0) + (4.0 * t.s), ((-t.s) * 3.0) + (4.0 * t.c)));
+        // An exact identity does not change the point, also with a scale of exactly 1.0.
+        let mut iso = line();
+        iso.slots.slots[0].scale = Scale::Iso(1.0);
+        assert_eq!(iso.value(&c), Vec2::new(1.0, 2.0));
+    }
+
+    #[test]
+    fn the_radius_adds_offset_1_only_after_the_state_0() {
+        let mut g = BondGeometry::new(
+            GeometryKind::CIRCLE,
+            GeometryValue::Circle {
+                centre: Vec2::ZERO,
+                radius: 2.0,
+            },
+        );
+        g.slots.slots[0].offset_1 = 0.5;
+        assert_eq!(g.radius(&ctx(0)), 2.0);
+        assert_eq!(g.radius(&ctx(1)), 2.5);
+    }
+
+    #[test]
+    fn a_write_goes_to_the_slot_of_the_state() {
+        let mut g = BondGeometry::new(GeometryKind::POINT, GeometryValue::Point { position: Vec2::ZERO });
+        let mut shift = Transform2d::IDENTITY;
+        shift.set_translation(Vec2::new(1.0, 2.0));
+        let c = ctx(5);
+        g.apply_transform(&shift, &c);
+        assert_eq!(g.slots.slots[2].translation(), Vec2::new(1.0, 2.0));
+        assert_eq!(g.value(&c), Vec2::new(1.0, 2.0));
+    }
+}
