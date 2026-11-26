@@ -867,28 +867,16 @@ impl<F: Application> System<F> {
         self.check_singular_tangent_row(s, d);
     }
 
-    /// `DCM2_subdiagram::check_singular_tangent_row(h, first, flag, flag)` (0x97a920) for a tangent: the search of
-    /// `singular_tangent_row` (0x97ab40) gives no row. O(n) in the records.
+    /// `DCM2_subdiagram::check_singular_tangent_row(h, first, flag, flag)` (0x97a920) for a tangent with its first
+    /// bond (+120): [`Self::singular_tangent_check`]. O(b²) in the bonds of the ends.
     ///
-    /// The port has no search. In `o4_tangent_circles` the original gives null for the tangent 10 between the member
-    /// circle 2 and the fixed line 1 in the three calls, and `make_singular_tangent_row` (0x976c60) does not run
-    /// (measured with `gdb`). The port accepts only that shape.
+    /// In `o4_tangent_circles` and `c8_fillet` the original gives null for each tangent (measured with `gdb`).
     ///
     /// # Panics
     ///
-    /// For a tangent that is not between a member circle and a fixed line.
+    /// For the panics of [`Self::singular_tangent_check`].
     fn check_singular_tangent_row(&self, s: &Subdiagram, d: Id<DNode>) {
-        let ends = self.d_ends(d);
-        let member_circle = ends.iter().any(|&g| {
-            matches!(self.geometry(g).kind.0, 2 | 12) && matches!(self.use_numericg(s, g), Record::Member(_))
-        });
-        let fixed_line = ends
-            .iter()
-            .any(|&g| self.geometry(g).kind.0 == 1 && matches!(self.use_numericg(s, g), Record::Fixed(_)));
-        assert!(
-            member_circle && fixed_line,
-            "singular_tangent_row (check_singular_tangent_row, 0x97a920) is not in the slice"
-        );
+        self.singular_tangent_check(s, self.d_nodes[d].bonds[0]);
     }
 
     /// `DCM2_subdiagram::d_node_row(d, first, flag, flag)` (0xab1720) for the slice: the number of rows of a
@@ -965,7 +953,7 @@ impl<F: Application> System<F> {
     ///
     /// A distance without the bit 4 of +296 goes to [`Self::check_zero_pp_dist_row`], then to `d_node_row` (the
     /// diagonal row of `d_node_diag_row`, 0xac4b50, has the same steps for a distance). So does an angle and a
-    /// concentric (LABEL_17). A coincident with a point end goes to [`Self::coincident_singular_tangent_row`] with the
+    /// concentric (LABEL_17). A coincident with a point end goes to [`Self::singular_tangent_check`] with the
     /// bond of the point (the first bond if the first end is a point). `d_node_diag_row` (0xac4b50, decompiled lines
     /// 63 to 98) has the same steps. A tangent with no set end goes to LABEL_28: [`Self::tangent_row_tests`], then
     /// `d_node_row`. No end is an alias parametric.
@@ -1010,7 +998,7 @@ impl<F: Application> System<F> {
                 None
             };
             if let Some(h) = h {
-                self.coincident_singular_tangent_row(h);
+                self.singular_tangent_check(s, h);
             }
         }
         assert!(
