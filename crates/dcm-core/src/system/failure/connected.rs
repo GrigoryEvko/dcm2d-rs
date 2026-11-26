@@ -159,6 +159,7 @@ impl<F: Application> System<F> {
         a3: bool,
         flag: Option<&mut FlaggedNodes>,
     ) {
+        self.stop_at_pair_slot(g, 72);
         let g = if self.g_nodes[g].set.is_some() {
             self.set_first_member(g)
         } else {
@@ -203,6 +204,7 @@ impl<F: Application> System<F> {
     /// Slot 73 of a resolved set (0x9116c0) calls this function on the member of its first support
     /// ([`Self::set_first_member`]).
     pub fn reset_not_changed_transforms(&mut self, g: Id<GNode>, flag: &FlaggedNodes) {
+        self.stop_at_pair_slot(g, 73);
         let g = if self.g_nodes[g].set.is_some() {
             self.set_first_member(g)
         } else {
@@ -231,6 +233,7 @@ impl<F: Application> System<F> {
     ///
     /// Slot 74 of a resolved set is [`Self::set_not_consistent_supports`] (0x911c40).
     pub fn not_consistent(&mut self, g: Id<GNode>, s: i32) {
+        self.stop_at_pair_slot(g, 74);
         if self.g_nodes[g].set.is_some() {
             self.set_not_consistent_supports(g, s);
             return;

@@ -253,6 +253,10 @@ impl<F: Application> System<F> {
             self.set_restore_graph(g);
             return;
         }
+        if self.g_nodes[g].symmetric_pair.is_some() {
+            self.pair_restore_graph(g);
+            return;
+        }
         if self.s_status(g) == RESOLVED {
             self.set_g_status(g, UNDER_DEF);
         }
@@ -640,6 +644,11 @@ impl<F: Application> System<F> {
             assert!(
                 self.g_nodes[o].set.is_none(),
                 "the computing object type 5 of a set in support_propagation_transform (0x2f94e8) comes with task B.5"
+            );
+            assert!(
+                self.g_nodes[o].symmetric_pair.is_none(),
+                "the computing object type 6 of a symmetric pair in support_propagation_transform (0x2f94e8) comes \
+                 with task B.4"
             );
         }
         let state = self.globals.apply_state;
@@ -1123,6 +1132,10 @@ impl<F: Application> System<F> {
         // Slot 185 of a star g node is `DCM2_star_node::compute` (0x9ccd40).
         if self.g_nodes[g].star.is_some() {
             return self.star_compute(g);
+        }
+        // Slot 185 of a `DCM2_symmetric_pair` is its own compute (0xae4080).
+        if self.g_nodes[g].symmetric_pair.is_some() {
+            return self.symmetric_pair_compute(g, args);
         }
         if self.s_status(g) != RESOLVED || self.g_nodes[g].root_number == -1 {
             return true;

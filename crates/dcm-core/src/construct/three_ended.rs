@@ -5,9 +5,13 @@
 //! the symmetry roots of the type 40, and the root of the type 41 for two points or circles. The root of the type 41
 //! for two lines, the patterns (42), and the relative transforms (64, 65) give a named panic with their task.
 
+use d3u::geom::Vec2;
+
 use super::bond::BondData;
 use super::dispatch::GeometrySolver;
 use super::points_lines::r_l_p;
+use crate::model::status::TStatus;
+use crate::model::transform::Transform2d;
 
 /// Panic for a root function that this port does not have yet.
 fn not_ported(function: &str, address: u32, task: &str) -> ! {
@@ -56,6 +60,99 @@ impl GeometrySolver {
             _ => -1,
         }
     }
+}
+
+/// The construction of one bond with a third end: `DCM2_geometry_solver::compute_from_one_three_ended(T)` (0x58df90).
+/// O(1).
+///
+/// The type 41 (`AXIS_SYMMETRY`) with a partner of the type 0, 2, or 12 gives [`t_l_pp_symmetry`].
+///
+/// # Panics
+///
+/// For the other types and partners of the table of the original (the types 40, 42, 64, 65, 16, and 17, the lines,
+/// the ellipses, and the parametric curves): task B.4.
+pub fn compute_from_one_three_ended(b: &BondData, t: &mut Transform2d) -> TStatus {
+    match (b.kind.0, b.gm_type_f().0) {
+        (41, 0 | 2 | 12) => t_l_pp_symmetry(b, t),
+        (kind, partner) => not_ported(
+            &format!("compute_from_one_three_ended of the type {kind} with the partner type {partner}"),
+            0x58_df90,
+            "B.4",
+        ),
+    }
+}
+
+/// `DCM2_t_l_pp_symmetry(bond, T)` (0xadc060): move the axis line (+0) so that the partner (+8) and the third end
+/// (+48) are symmetric about it. The result is 2. O(1).
+///
+/// 1. R = the identity, and `t_make_axis_angle_sym_pp(line, partner, third, root, R)` with the root at +108 of the
+///    dimension data (0 with no data): [`axis_angle_sym_pp`].
+/// 2. A copy of the line (`DCM2_copy_geometry`) moves by R (`DCM2_gm_transform`), and T becomes `R ∘ T`
+///    (`DCM2_transform_2d::apply` with A and E, manager globals +96 and +104).
+/// 3. `t_make_axis_centre_sym_pp(copy, partner, third, T)`: T gets the translation `m − proj(m)`, with m =
+///    `(p + q)·0.5` and proj the projection onto the copy (`DCM2_gm_projected_point`).
+///
+/// # Panics
+///
+/// If the bond has no third end or no partner.
+pub fn t_l_pp_symmetry(b: &BondData, t: &mut Transform2d) -> TStatus {
+    let g = b.globals;
+    let view = g.view;
+    let line = b.moving();
+    let p = b.fixed().value(&view);
+    let q = b
+        .third
+        .expect("DCM2_t_l_pp_symmetry (0xadc060) needs a third end")
+        .value(&view);
+    let root = b.dimension.map_or(0, |d| d.dword_108);
+    let mut r = Transform2d::IDENTITY;
+    axis_angle_sym_pp(line, p, q, root, &mut r, &g);
+    let mut copy = *line;
+    copy.slots
+        .apply(view.state, &r, false, view.angular, view.epsilon, view.renorm);
+    r.compose_onto(t, g.angular, g.epsilon, false);
+    let m = (p + q) * 0.5;
+    let projected = crate::system::compute::ln_projected_point(m, &copy, &view);
+    t.then_translate(m - projected);
+    TStatus::Exact
+}
+
+/// `t_make_axis_angle_sym_pp(line, p, q, root, T)` (0xad9e90): T gets the turn of the line onto the direction n of
+/// the perpendicular bisector of the points p and q. O(1).
+///
+/// With d the direction of the line (slot 172 with `(1, 1)`) and n = `!(p − q)` = `((p − q).y, −(p − q).x)`: if
+/// `Lg ≤ |n|` (`comisd` with `jbe`, thus a NaN length continues), n becomes `n / |n|` (`operator/=`). Else T does
+/// not change. The root 0 inverts n if not `0 ≤ d % n` (`comisd` with `jbe`), and the root 2 always inverts n. Then
+/// T turns around the point of the line (slot 169) with the sine `n × d` and the cosine `n % d`
+/// (`then_rotate` with L, A, and E).
+pub fn axis_angle_sym_pp(
+    line: &super::geometry::BondGeometry,
+    p: Vec2,
+    q: Vec2,
+    root: i32,
+    t: &mut Transform2d,
+    g: &super::bond::BondGlobals,
+) {
+    let view = g.view;
+    let d = line.line_direction(&view, true, true);
+    let w = p - q;
+    let n = Vec2::new(w.y, -w.x);
+    let len = n.length();
+    if !crate::branch::jbe(g.accuracy, len) {
+        return;
+    }
+    let mut n = Vec2::new(n.x / len, n.y / len);
+    let invert = match root {
+        0 => !crate::branch::jbe(0.0, d.dot(n)),
+        2 => true,
+        _ => false,
+    };
+    if invert {
+        n = Vec2::new(-n.x, -n.y);
+    }
+    let cosine = n.dot(d);
+    let sine = n.cross(d);
+    t.then_rotate_composed(line.value(&view), sine, cosine, g.linear, g.angular, g.epsilon);
 }
 
 /// `DCM2_r_p_midpoint(bond)` (0x721d20): the root of a midpoint of g1 and g2, with the third point g3 at +48. The
@@ -257,6 +354,52 @@ mod tests {
         assert_eq!(solver.root_from_one_three_ended(), 0);
         assert_eq!(solver.bonds[0].kept_root(), 1);
         assert_eq!(r_pa_pa_symmetry(&mut solver.bonds[0]), 0);
+    }
+
+    #[test]
+    fn the_axis_moves_onto_the_perpendicular_bisector_of_two_points() {
+        let mut b = BondData::new(
+            Some(line((0.0, 0.0), (1.0, 0.0))),
+            Some(point(0.0, 1.0)),
+            Some(data(ConstraintKind::SYMMETRIC, 0.0)),
+            true,
+            0.0,
+            Some(point(3.0, -1.0)),
+            globals(),
+        );
+        b.kind = ConstraintKind(41);
+        let mut t = Transform2d::IDENTITY;
+        assert_eq!(compute_from_one_three_ended(&b, &mut t), TStatus::Exact);
+        let base = t.apply_with_tolerance(Vec2::ZERO, 1.0e-12);
+        let dir = t.apply_with_tolerance(Vec2::new(1.0, 0.0), 1.0e-12) - base;
+        assert!(
+            dir.cross(Vec2::new(2.0, 3.0)).abs() < 1.0e-12,
+            "the direction of !(p − q)"
+        );
+        assert!(
+            (Vec2::new(1.5, 0.0) - base).cross(dir).abs() < 1.0e-12,
+            "the line goes through the midpoint"
+        );
+        let mut r = Transform2d::IDENTITY;
+        let mut far = globals();
+        far.accuracy = 10.0;
+        axis_angle_sym_pp(
+            &line((0.0, 0.0), (1.0, 0.0)),
+            Vec2::ZERO,
+            Vec2::new(1.0, 0.0),
+            0,
+            &mut r,
+            &far,
+        );
+        assert_eq!(r, Transform2d::IDENTITY, "two points nearer than Lg give no turn");
+    }
+
+    #[test]
+    #[should_panic(expected = "compute_from_one_three_ended of the type 40 with the partner type 0 (0x58df90)")]
+    fn the_symmetry_ends_stop_at_their_construction() {
+        let b = bond(point(0.0, 1.0), point(0.0, -1.0));
+        let mut t = Transform2d::IDENTITY;
+        let _ = compute_from_one_three_ended(&b, &mut t);
     }
 
     #[test]

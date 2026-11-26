@@ -509,11 +509,16 @@ impl<F: Application> System<F> {
     /// +328, and only the rule `DCM2_replace_midpoints_with_symmetry` (0x6ef160) calls it. The port has no such rule
     /// (task B.4), thus it uses the base function. Measured in `b4_midpoint_points`: +328 is null.
     pub fn set_d_output_status(&mut self, d: Id<super::nodes::DNode>, s: i32) {
-        if self.d_nodes[d].kind == crate::model::kinds::ConstraintKind::EQUAL_DISTANCE {
+        let kind = self.d_nodes[d].kind;
+        if kind == crate::model::kinds::ConstraintKind::EQUAL_DISTANCE {
             self.set_equal_distance_output_status(d, s);
             return;
         }
-        if self.d_nodes[d].kind != crate::model::kinds::ConstraintKind::MIDPOINT {
+        if kind == crate::model::kinds::ConstraintKind::SYMMETRIC {
+            self.d_nodes[d].status = self.symmetric_compute_output_status(d, s);
+            return;
+        }
+        if kind != crate::model::kinds::ConstraintKind::MIDPOINT {
             self.stop_at_override(d, 42);
         }
         let node = &mut self.d_nodes[d];
@@ -724,6 +729,9 @@ impl<F: Application> System<F> {
             if self.g_nodes[g].set.is_some() {
                 self.set_activate_transient_bonds(g);
             }
+            if self.g_nodes[g].symmetric_pair.is_some() {
+                self.pair_activate_transient_bonds(g);
+            }
             if self.s_status(g) == super::failure::NOT_CONSISTENT_PENDING {
                 self.set_uncomputed_statuses(g, true);
             }
@@ -759,9 +767,10 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For a d node with a frozen end and a status that is not 11: the original tests it (task K.2). For a d node of
-    /// SYMMETRIC with its own slot 107 (task B.4), and for an EQUAL_DISTANCE d node that
-    /// [`Self::equal_distance_satisfied`] does not find satisfied (task K.2).
+    /// For a d node with a frozen end and a status that is not 11: the original tests it (task K.2). For a SYMMETRIC d
+    /// node with the status 11 that did not solve (the internal status is not 11), or that `symmetric_satisfied` does
+    /// not find satisfied, and for an EQUAL_DISTANCE d node that [`Self::equal_distance_satisfied`] does not find
+    /// satisfied (task K.2).
     pub fn post_solve_satisfied(&mut self, p: Id<Partition>) -> bool {
         let dimensions = self.partitions[p].dimensions;
         for d in nodes_of(&self.d_nodes, &self.d_lists, dimensions) {
@@ -778,13 +787,24 @@ impl<F: Application> System<F> {
                 );
                 continue;
             }
-            if self.d_nodes[d].kind == crate::model::kinds::ConstraintKind::EQUAL_DISTANCE {
-                assert!(
+            match self.d_nodes[d].kind {
+                crate::model::kinds::ConstraintKind::EQUAL_DISTANCE => assert!(
                     self.equal_distance_satisfied(d),
                     "an EQUAL_DISTANCE d node that is not satisfied in post_solve_satisfied comes with task K.2"
-                );
-            } else {
-                self.stop_at_override(d, 107);
+                ),
+                crate::model::kinds::ConstraintKind::SYMMETRIC => {
+                    // The original asks slot 107 only for the status 11 or the solvability state 2.
+                    assert!(
+                        self.d_status(d) == super::resolve::RESOLVED,
+                        "the solvability gate of post_solve_satisfied (0x63b640) for a SYMMETRIC that did not solve \
+                         comes with task K.2"
+                    );
+                    assert!(
+                        self.symmetric_satisfied(d),
+                        "the failure statuses of post_solve_satisfied for an unsatisfied SYMMETRIC come with task K.2"
+                    );
+                }
+                _ => self.stop_at_override(d, 107),
             }
         }
         self.satisfied_reads(p);

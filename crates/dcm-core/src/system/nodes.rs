@@ -356,6 +356,9 @@ pub struct GNode {
     /// The data of a rigid star g node (`DCM2_rigid_star_node`, +552), or `None` for each other node. Refer to
     /// [`super::rigid_star`].
     pub rigid_star: Option<super::rigid_star::RigidStarData>,
+    /// The data of a symmetric pair g node (`DCM2_symmetric_pair`, +528 thru +561), or `None` for each other node.
+    /// Refer to [`super::symmetric_pair`].
+    pub symmetric_pair: Option<Box<super::symmetric_pair::SymmetricPairData>>,
 }
 
 impl GNode {
@@ -415,6 +418,7 @@ impl GNode {
             star: None,
             equal_size: None,
             rigid_star: None,
+            symmetric_pair: None,
         }
     }
 }
