@@ -28,6 +28,7 @@ pub mod drag_radius;
 pub mod dynamic_root;
 pub mod e_node;
 pub mod edit;
+pub mod ellipse;
 pub mod equal_distance;
 pub mod equal_size;
 pub mod equations;

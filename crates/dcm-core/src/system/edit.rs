@@ -87,9 +87,6 @@ impl<F: Application> System<F> {
         if matches!(kind.0, 5 | 6) {
             return None;
         }
-        if kind == GeometryKind::ELLIPSE {
-            self.add_ellipse_g(ag);
-        }
         assert!(
             !matches!(kind.0, 7..=11),
             "the set and size geometries of add_g come with task B.5"
@@ -183,6 +180,7 @@ impl<F: Application> System<F> {
     ///   manager globals byte +26 is 0.
     /// - A circle (0x5b88f0): `circle_center`, then `circle_radius`. With `all`, the bits 1 to 3 of +372 clear
     ///   first, also for an internal circle.
+    /// - An ellipse (0x43f120): refer to [`Self::read_ellipse`].
     ///
     /// The answers of the callbacks before `D3U_normalise` go into [`Geometry::answers`].
     ///
@@ -229,9 +227,7 @@ impl<F: Application> System<F> {
             }
             // The cache of a geometry never holds a pattern: the pattern data is in `Geometry::pattern`.
             Some(GeometryValue::Pattern { .. }) => unreachable!("a cached pattern value (task B.4)"),
-            Some(GeometryValue::Ellipse { .. }) => {
-                panic!("update_cached_value (slot 175) of an ellipse comes with task B.3")
-            }
+            Some(GeometryValue::Ellipse { .. }) => self.read_ellipse(ag),
             None => return,
         };
         let geometry = self.geometry_mut(node);

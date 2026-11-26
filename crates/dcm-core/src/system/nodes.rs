@@ -112,6 +112,8 @@ impl Geometry {
                 centre: Vec2::ZERO,
                 radius: 1.0,
             }),
+            // `make_geometry_data` makes a `DCM2_ellipse` (0x43e210) for each value of option 10000.
+            GeometryKind::ELLIPSE => Some(super::ellipse::START_VALUE),
             _ => None,
         };
         Self {
