@@ -22,8 +22,9 @@
 /// and the transform of the point is a pure translation.
 ///
 /// Task K.3 part d removed the 10 rows of `k3b_shared_fixed_line`, `r5b_comsol_statuses_mode`, and the three scenarios
-/// `k3c_*`, and the 8 rows of the four scenarios `k2c_shared_fixed_line*` and `k2c_between_fixed*`. The geometry of a part child is a plain `DCM2_geometry` with no cache, thus each value read in the solve of
-/// its partition calls `line_point` or `line_direction` (`line_base_point` 0x5b71c0, `line_direction` 0x5b99e0).
+/// `k3c_*`, and the 8 rows of the four scenarios `k2c_shared_fixed_line*` and `k2c_between_fixed*`. The geometry of a
+/// part child is a plain `DCM2_geometry` with no cache, thus each value read in the solve of its partition calls
+/// `line_point` or `line_direction` (`line_base_point` 0x5b71c0, `line_direction` 0x5b99e0).
 /// `dcm_core::system::no_cache` sends these callbacks, and `tests/part_reads.rs` gives the call sites.
 pub const KNOWN_DIFFERENCES: &[(&str, usize, &str)] = &[];
 
