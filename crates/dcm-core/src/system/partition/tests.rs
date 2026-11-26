@@ -530,6 +530,27 @@ fn prune_overconstrained_keeps_a_concentric_active_and_the_reset_erases_it() {
 }
 
 #[test]
+fn prune_overconstrained_tests_for_an_abort_166_times_and_an_abort_erases_the_between_fixed_d_nodes() {
+    let mut s = point_and_fixed_circle([1.0, 1.0], [1.0, 1.0]);
+    s.globals.options.set_key(crate::options::keys::CALL_ABORT, 1, || false);
+    s.partition();
+    let p = s.partition_list[0];
+    s.app.take_log();
+    // The partition has classes, thus the rules make all 164 tests of the slice (measured in the original).
+    // `strip_zero_triangles` adds one test for each of the two distances of `dimension_list`. The partition has no
+    // line, thus `find_all_diamonds` makes no test.
+    assert!(s.prune_overconstrained(p));
+    assert_eq!(s.app.take_log().len(), 164 + 2);
+    s.reset_with(p, false, true, false, false);
+    // The first test aborts: the destructor of "d_fixed_eq" erases the CONCENTRIC that `add_identicals` made.
+    s.app.abort_answer = true;
+    assert!(!s.prune_overconstrained(p));
+    assert_eq!(s.app.take_log(), ["abort_dcm(0)"]);
+    assert!(system_dimensions(&s, p).is_empty());
+    assert_eq!(bond_counts(&s), [1, 1, 1, 1]);
+}
+
+#[test]
 fn prune_overconstrained_makes_a_coincident_passive_and_counts_the_bonds() {
     let mut s = point_and_fixed_circle([2.0, 0.0], [0.0, 0.0]);
     s.partition();

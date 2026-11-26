@@ -16,6 +16,7 @@ use super::nodes::{DNode, GNode};
 use super::partition::BetweenFixed;
 use super::{Partition, System};
 use crate::model::arena::Id;
+use crate::model::kinds::GeometryKind;
 use crate::model::list::{NodeList, move_to_list, nodes_of};
 
 /// The bit of d node +296 for an identity: a COINCIDENT between two geometries of the same type.
@@ -25,6 +26,8 @@ const D_IDENTITY: u32 = 1;
 const D_BETWEEN_FIXED: u32 = 2;
 /// The constraint type CONCENTRIC.
 const CONCENTRIC: i32 = 2;
+/// The constraint type COINCIDENT.
+const COINCIDENT: i32 = 6;
 /// The constraint type PARALLEL.
 const PARALLEL: i32 = 4;
 /// The constraint type PERPENDICULAR.
@@ -60,16 +63,10 @@ impl<F: Application> System<F> {
     /// 1. The temporary d node lists "d_fixed_eq" and "d_fixed_ne" (decompiled lines 393 and 394), and a
     ///    `DCM2_between_fixed` object of the partition with the byte +32 equal to 0 (line 423).
     /// 2. `add_identicals(d_fixed_eq)` (line 424).
-    /// 3. In the loop of the rules: `add_simple_constraints(d_fixed_ne)` and `mark_defined_t_nodes` (lines 598 and
-    ///    599), then `add_equivalents(d_fixed_eq, a1)` and `add_equivalents_to_sets(d_fixed_eq)` (lines 631 and
-    ///    632). The d nodes of the two lists stay active during the rules.
-    /// 4. `prune_equivalent(unknown_list, &c1, &c2, a1)` (line 648). The partition +2512 gets the class count plus
-    ///    c1, and +2516 gets c2 (lines 665 and 1581).
-    /// 5. If the class count is not 0 (line 1585): the class buckets of `class_buckets` (lines 1728 to 1785).
-    /// 6. [`Self::post_process_bf_bonds`] (line 2246).
-    /// 7. "d_fixed_eq" goes to `system_dimension_list` (+144) with its bonds active. The d nodes of "d_fixed_ne"
-    ///    become passive and go to +144 after them (lines 2248 to 2251). `clean_up_nodes` erases them at the next
-    ///    reset of the partition.
+    /// 3. The rules of `prune_rules`, with the abort tests between them (decompiled lines 493 to 2271).
+    /// 4. The end (`LABEL_299`, lines 2409 to 2421): the destructors of "d_fixed_ne" and then "d_fixed_eq" erase the
+    ///    d nodes that stay in the lists (slot 21, `DCM2_temp_d_node_list` 0x724d60). The lists stay full only after
+    ///    an abort or with no class.
     ///
     /// The steps that do nothing for the slice: `mark_defined_t_nodes` (0x25cab0) and `process_bf_ted_constraints`
     /// (0xb148c0) act only with t nodes (manager globals byte +16). "d_fixed_ert" stays empty, because
@@ -79,10 +76,8 @@ impl<F: Application> System<F> {
     /// The other rules are not read. The measured classes of the star, the chain, the point with two distances, and
     /// the fixed line with the fixed point agree.
     ///
-    /// Open item: the abort tests of the rules (option 10040, `DCM2_user_abort` between the rules, for example
-    /// decompiled lines 528 to 533) are not ported. With the option off, each test gives `false` and calls
-    /// nothing. With the option on, the original calls `abort_dcm` more times than the port, and an abort stops the
-    /// rules (`LABEL_299`).
+    /// The original returns no value. After an abort, the next abort test of `prepare_for_resolve` gives `true` with
+    /// no callback (the sticky flag), thus the result `false` of the port gives the same callbacks.
     ///
     /// # Panics
     ///
@@ -99,23 +94,188 @@ impl<F: Application> System<F> {
             ..fixed_eq
         };
         self.add_identicals(fixed_eq);
+        let done = self.prune_rules(p, fixed_eq, fixed_ne);
+        self.erase_d_list(fixed_ne.list);
+        self.erase_d_list(fixed_eq.list);
+        self.drop_d_list(fixed_eq.list);
+        self.drop_d_list(fixed_ne.list);
+        done
+    }
+
+    /// The loop of the rules of `prune_overconstrained` (0x644410, decompiled lines 493 to 2271) for the slice: each
+    /// rule gives `false`, thus each loop runs one time. The result is `false` after a user abort (`LABEL_299`). O(n +
+    /// b) for n nodes and b bonds, plus the partition functions.
+    ///
+    /// The original tests for an abort (option 10040) between the rules: 167 calls of `DCM2_user_abort`. With each
+    /// rule `false`, the tests come in this sequence, with the ported steps between them:
+    ///
+    /// 1. 8 tests (lines 532 to 594), then `add_simple_constraints(d_fixed_ne)` and `mark_defined_t_nodes` (lines
+    ///    598 and 599). 1 test (line 621).
+    /// 2. `add_equivalents(d_fixed_eq, a1)` and `add_equivalents_to_sets(d_fixed_eq)` (lines 631 and 632).
+    ///    `prune_equivalent(unknown_list, &c1, &c2, a1)` (line 648). The partition +2512 gets the class count plus c1,
+    ///    and +2516 gets c2 (lines 665 and 1581).
+    /// 3. 18 tests (lines 679 to 939), [`Self::strip_zero_triangles`] (line 969), and 15 tests (lines 976 to 1106).
+    /// 4. Only with the manager globals byte +19 (`use_best_code`, lines 1142 to 1187): `DCM2_strip_zero_diamonds(..,
+    ///    1)` ([`Self::strip_zero_diamonds`]), 1 test, `DCM2_strip_rigid_distance_diamonds` and
+    ///    `DCM2_symmetry_diamonds`, 1 test, `DCM2_add_implied_symmetries`, and 1 test.
+    /// 5. `DCM2_strip_zero_diamonds(.., 0)` (line 1189) and 34 tests (lines 1193 to 1583).
+    /// 6. If the class count is 0, the function goes to its end (line 1585, `jz` at 0x646215).
+    /// 7. 23 tests (lines 1588 to 1723), then the class buckets of [`Self::class_buckets`] (lines 1728 to 1785).
+    /// 8. 34 tests (lines 1787 to 2056), 1 test only without the byte +19 (line 2058, after
+    ///    `DCM2_prune_rigid_dimensions`), and 29 tests (lines 2064 to 2191).
+    /// 9. [`Self::post_process_bf_bonds`] (line 2246). "d_fixed_eq" goes to `system_dimension_list` (+144) with its
+    ///    bonds active. The d nodes of "d_fixed_ne" become passive and go to +144 after them (lines 2248 to 2251).
+    ///    `clean_up_nodes` erases them at the next reset of the partition.
+    /// 10. 1 test (line 2271). The rules after it are not read.
+    ///
+    /// Measured with `abort_dcm` (`tests/abort.rs` of `dcm-oracle`): 76 tests in a partition with no class, and 164
+    /// tests in a different partition, in the eight COMSOL models and in `k7_lines_and_circle_abort`. The tests of
+    /// the byte +19 are not measured, because the COMSOL options do not set it.
+    ///
+    /// Not ported:
+    ///
+    /// - The forced abort of `DCM2_manager_globals::set_force_abort` (0x5a6840). If the manager globals dword +132
+    ///   is 6, line 1563 sets the sticky flag. Only that function writes the dword, and nothing in the port calls it.
+    /// - The abort tests inside `DCM2_symmetry_diamonds` (0xa79340, one before each active SYMMETRIC d node of
+    ///   `system_dimension_list`, if the global data +52 is not 0) and inside `self_symmetry_triangles` (0xa7c860)
+    ///   of `DCM2_constraints_implied_by_symmetry`. The slice has no SYMMETRIC constraint (task B.4).
+    /// - A rule that gives `true` starts the loop again, with its abort tests (task B.4 and the other rule tasks).
+    fn prune_rules(&mut self, p: Id<Partition>, fixed_eq: BetweenFixed, fixed_ne: BetweenFixed) -> bool {
+        let best = self.globals.use_best_code;
+        if self.abort_tests(8) {
+            return false;
+        }
         self.add_simple_constraints(fixed_ne);
+        if self.abort_tests(1) {
+            return false;
+        }
         self.add_equivalents(fixed_eq);
         self.add_equivalents_to_sets(fixed_eq);
         let counts = self.prune_equivalent(p, false);
         let plan = &mut self.partitions[p].plan;
         plan.class_counts = (counts.classes + counts.sum, counts.radius_classes);
-        if counts.classes != 0 {
-            self.class_buckets(p, counts.classes);
+        if self.abort_tests(18) {
+            return false;
+        }
+        self.strip_zero_triangles(p, fixed_ne.list);
+        if self.abort_tests(15) {
+            return false;
+        }
+        if best {
+            self.strip_zero_diamonds(p);
+            if self.abort_tests(1) {
+                return false;
+            }
+            if self.abort_tests(2) {
+                return false;
+            }
+        }
+        self.strip_zero_diamonds(p);
+        if self.abort_tests(34) {
+            return false;
+        }
+        if counts.classes == 0 {
+            return true;
+        }
+        if self.abort_tests(23) {
+            return false;
+        }
+        self.class_buckets(p, counts.classes);
+        if self.abort_tests(34 + usize::from(!best) + 29) {
+            return false;
         }
         self.post_process_bf_bonds(p);
         let system = self.partitions[p].system_dimensions;
         self.bulk_d(fixed_eq.list, system);
         self.make_passive_d_list(fixed_ne.list);
         self.bulk_d(fixed_ne.list, system);
-        self.drop_d_list(fixed_eq.list);
-        self.drop_d_list(fixed_ne.list);
-        true
+        !self.user_abort(false)
+    }
+
+    /// Do `n` abort tests ([`Self::user_abort`]) one after the other, as the chain of the rules of
+    /// `prune_overconstrained` does when each rule gives `false`. The result is `true` at the first abort, and the
+    /// tests after it do not occur. O(n).
+    fn abort_tests(&mut self, n: usize) -> bool {
+        (0..n).any(|_| self.user_abort(false))
+    }
+
+    /// The abort tests of `DCM2_strip_zero_triangles(dimension_list, system_dimension_list, d_fixed_ne)` (0xa3dc60,
+    /// decompiled line 969 of `prune_overconstrained`). O(d).
+    ///
+    /// The function calls the static `strip_zero_triangles(list, system_dimension_list)` (0xa288e0) on "d_fixed_ne",
+    /// on `dimension_list`, and on `system_dimension_list`, in this order. That function tests for an abort before
+    /// each d node of the list, also before a passive one, and an abort stops the list. Then
+    /// `strip_zero_circle_line_point_triangle` runs with no abort test.
+    ///
+    /// Not ported: the rules of the d nodes (`zero_triangle`, `zero_tangent_triangle`,
+    /// `DCM2_imply_symmetry_identicals`, `DCM2_symmetry_triangle`, and `DCM2_pattern_identical`). The port uses the
+    /// result `false`, as for the other rules.
+    fn strip_zero_triangles(&mut self, p: Id<Partition>, fixed_ne: Id<NodeList<DNode>>) {
+        let q = &self.partitions[p];
+        for list in [fixed_ne, q.dimensions, q.system_dimensions] {
+            for _ in nodes_of(&self.d_nodes, &self.d_lists, list) {
+                if self.user_abort(false) {
+                    break;
+                }
+            }
+        }
+    }
+
+    /// The abort test of `DCM2_strip_zero_diamonds(unknown_list, system_dimension_list, a3)` (0x37d230) for the
+    /// slice. O(n + d).
+    ///
+    /// If `unknown_list` is not empty, the function calls `DCM2_zero_diamonds::find_all_diamonds` (0x37cfa0,
+    /// decompiled lines 31 to 113). That function counts the lines (type 1), the points (type 0), and the circles
+    /// (type 2) of `unknown_list`. It returns with no abort test if the list has no line, or no point and no circle.
+    /// If the list has points and no circle, it also returns if
+    /// `DCM2_any_po_li_coincidents_between_unfixed::any_found` (0x419490) is false. Else it orders the zero diamonds
+    /// (`order_stacks`, 0x377810) and does one abort test at its end.
+    ///
+    /// Interpretation: `any_found` is true if a COINCIDENT d node of `dimension_list` or `system_dimension_list`
+    /// connects a point and a line. Its search `do_search` (0x419030) uses the type classes, which the port does not
+    /// have. Measured with `abort_dcm`: the models with points, lines, no circle, and such a d node
+    /// (`k6_point_line_distance` and `k6_point_on_line`) get the test. A model with a fixed line and two points with
+    /// three distances, and no COINCIDENT, does not get it. A model with a line, a fixed circle, a point, and no
+    /// COINCIDENT gets it (the circle branch). The last two models were temporary probes, not scenario files.
+    ///
+    /// Not ported: the abort tests of `order_stacks` (decompiled line 415). They occur only with stacks of zero
+    /// diamonds, which the measured models do not have. A node with a sub-list (slot 26, a set) adds its middles
+    /// and ends (`count_middles_and_ends`). The port counts it by its type, because the slice has no set. The rules
+    /// that the function does after the search are not ported, and their result is `false`.
+    fn strip_zero_diamonds(&mut self, p: Id<Partition>) {
+        let q = &self.partitions[p];
+        let nodes = nodes_of(&self.g_nodes, &self.g_lists, q.unknown);
+        if nodes.is_empty() {
+            return;
+        }
+        let count = |kind: GeometryKind| nodes.iter().filter(|&&g| self.geometry(g).kind == kind).count();
+        let (lines, points, circles) = (
+            count(GeometryKind::LINE),
+            count(GeometryKind::POINT),
+            count(GeometryKind::CIRCLE),
+        );
+        if lines == 0 || points + circles == 0 {
+            return;
+        }
+        if circles == 0 && !self.point_line_coincident(p) {
+            return;
+        }
+        self.user_abort(false);
+    }
+
+    /// The interpretation of `DCM2_any_po_li_coincidents_between_unfixed::any_found` (0x419490) in
+    /// [`Self::strip_zero_diamonds`]: a COINCIDENT d node of `dimension_list` or `system_dimension_list` connects a
+    /// point and a line. O(d).
+    fn point_line_coincident(&self, p: Id<Partition>) -> bool {
+        let q = &self.partitions[p];
+        [q.dimensions, q.system_dimensions].into_iter().any(|list| {
+            nodes_of(&self.d_nodes, &self.d_lists, list).into_iter().any(|d| {
+                let node = &self.d_nodes[d];
+                let mut kinds = node.bonds.map(|h| self.geometry(self.bonds[h].g_node).kind);
+                kinds.sort_by_key(|kind| kind.0);
+                node.kind.0 == COINCIDENT && kinds == [GeometryKind::POINT, GeometryKind::LINE]
+            })
+        })
     }
 
     /// `DCM2_idimension_system::prune_equivalent(list, &a2, &a3, a4)` (0x632f70 and its part 0x62eb20) on

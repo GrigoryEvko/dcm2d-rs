@@ -233,7 +233,9 @@ impl<F: Application> System<F> {
     ///   section 119.6). Not ported.
     /// - `process_help_parameters`: no `equal_para` node. The partial resolve is not permitted.
     ///
-    /// With option 10180 (`FCHAIN_SOLVING`) on, [`Self::chain_finder_find`] runs after the second abort test.
+    /// With option 10180 (`FCHAIN_SOLVING`) on, [`Self::chain_finder_find`] runs after the second abort test. The
+    /// function does three abort tests (0x64ec23, 0x64efdc, and 0x64f123): after `prune_overconstrained`, after the
+    /// drag steps, and at the end (step 18).
     ///
     /// # Panics
     ///
@@ -276,7 +278,8 @@ impl<F: Application> System<F> {
                 );
             }
         }
-        true
+        // Step 18: the third abort test (0x64f123). The result is `true` if no abort occurs.
+        !self.user_abort(false)
     }
 
     /// `DCM2_idimension_system::pre_resolve()` (0x864d40, notes section 31.2, step 5). O(1) for the slice.

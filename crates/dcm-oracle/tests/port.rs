@@ -46,34 +46,22 @@ const CREATION: usize = 2;
 /// index of the first different entry, and the task that removes the difference. The test fails if the difference
 /// moves or goes away, thus each fix also changes this list.
 ///
-/// The COMSOL scenarios: before the first `transform`, the original makes more abort tests (`abort_dcm`) than the port.
-/// In `k6_two_points`, the original has 269 abort tests between `dimension_value` and `transform`. The variants
-/// `g7_two_points_*` and `g7_triangle_no_abort` (the four other COMSOL options) have no `DCM_OP_ABORT_ON`, and they
-/// agree with the original to the end, with the transforms. Thus the difference is only in the abort tests. A play of
-/// the original with only `DCM_OP_ABORT_ON` gives the same 272 abort tests in the model of `k6_two_points`, thus the
-/// pre-jiggle mode does not make them. The function that makes them is not found yet.
+/// Task K.7 removed the 16 rows of the abort tests of `DCM_OP_ABORT_ON`: the rules of `prune_overconstrained`
+/// (0x644410), `strip_zero_triangles` (0xa288e0), `find_all_diamonds` (0x37cfa0), and the last test of
+/// `prepare_for_resolve` (0x64eaf0). The test `tests/abort.rs` compares the abort tests of each step of the first
+/// solve.
+///
+/// `k7_lines_and_circle_abort`: the abort tests of the first solve agree. Then the `transform` of line 2 has a
+/// different rotation. The same difference occurs in a play of the model without `DCM_OP_ABORT_ON`. The lists of the
+/// plan agree through `resolve_geometries` (`tests/lists.rs`), thus the cause is in the compute of the first solve.
 const KNOWN_DIFFERENCES: &[(&str, usize, &str)] = &[
-    ("comsol_drag", 81, ABORT_TESTS),
-    ("comsol_drag_with_queries", 89, ABORT_TESTS),
-    ("k6_components_and_free", 131, ABORT_TESTS),
-    ("k6_components_and_free_with_queries", 139, ABORT_TESTS),
-    ("k6_point_line_distance", 87, ABORT_TESTS),
-    ("k6_point_line_distance_with_queries", 95, ABORT_TESTS),
-    ("k6_point_on_line", 103, ABORT_TESTS),
-    ("k6_point_on_line_with_queries", 107, ABORT_TESTS),
-    ("k6_r5_chain", 81, ABORT_TESTS),
-    ("k6_r5_chain_with_queries", 89, ABORT_TESTS),
-    ("k6_r5_star", 79, ABORT_TESTS),
-    ("k6_r5_star_with_queries", 87, ABORT_TESTS),
-    ("k6_triangle", 87, ABORT_TESTS),
-    ("k6_triangle_with_queries", 99, ABORT_TESTS),
-    ("k6_two_points", 63, ABORT_TESTS),
-    ("k6_two_points_with_queries", 67, ABORT_TESTS),
+    ("k7_lines_and_circle_abort", 366, LINE_ROTATION),
+    ("k7_lines_and_circle_abort_with_queries", 376, LINE_ROTATION),
 ];
 
-/// The task of the abort tests of the COMSOL options.
-const ABORT_TESTS: &str =
-    "the abort tests of DCM_OP_ABORT_ON before the first transform: an open item after task G.7, part d";
+/// The cause of the difference of `k7_lines_and_circle_abort`.
+const LINE_ROTATION: &str = "the compute of the first solve gives a different rotation to the free line 2, after \
+    the point 4 with a distance to the fixed circle 3: an open item after task K.7";
 
 /// Play a scenario on the port, compare the log with the record, and panic with the first difference.
 ///
@@ -183,6 +171,7 @@ port_tests!(
     k6_square,
     k6_triangle,
     k6_two_points,
+    k7_lines_and_circle_abort,
     lines_and_circle,
     n3_angle_lines_numerical,
     n3_angle_lines_numerical_free,
