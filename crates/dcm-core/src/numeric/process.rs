@@ -77,6 +77,10 @@ pub struct MatrixRow {
     /// The fields of a `DCM2_singular_tangent_row` (vtable 0xdea860), or `None` for the other rows. The row has no
     /// d node of its own (slot 656 gives null). `d` and `v` give the v record that the row attaches to.
     pub singular: Option<SingularTangentRow>,
+    /// The pattern star (+72) of a `DCM2_pattern_row` (vtable 0xdea2e0), or `None` for the other rows. The row has no
+    /// d node of its own (slot 656 gives null). `d` and `v` give the first star d node (+528 of the star) and its v
+    /// record.
+    pub pattern: Option<Id<GNode>>,
 }
 
 impl MatrixRow {
@@ -103,6 +107,7 @@ impl MatrixRow {
             numbers,
             pp_on_l: None,
             singular: None,
+            pattern: None,
         }
     }
 
@@ -110,13 +115,17 @@ impl MatrixRow {
     ///
     /// # Panics
     ///
-    /// For a radius row and for a singular tangent row. `reader` names the function of the original that reads the
-    /// row, with its address.
+    /// For a radius row, a singular tangent row, and a pattern row. `reader` names the function of the original that
+    /// reads the row, with its address.
     #[must_use]
     pub fn d_node(&self, reader: &str) -> Id<DNode> {
         assert!(
             self.singular.is_none(),
             "{reader} of a singular tangent row (vtable 0xdea860) comes with task N.3 (part s)"
+        );
+        assert!(
+            self.pattern.is_none(),
+            "{reader} of a pattern row (vtable 0xdea2e0) comes with task B.4 (part u)"
         );
         match self.d {
             VNode::D(d) => d,
@@ -516,10 +525,10 @@ impl<F: Application> System<F> {
         r.fixed = vec![fixed; k];
         let kind = self.geometry(r.node).kind.0;
         assert!(
-            matches!(kind, 0 | 1 | 2 | 12),
+            matches!(kind, 0 | 1 | 2 | 12 | 15 | 16),
             "init_numeric_g (0xab7f00) of a geometry of the type {kind} is not in the slice"
         );
-        if kind == 1 {
+        if matches!(kind, 1 | 16) {
             r.reference = centre;
             r.angle_scale = angle_scale;
         } else {
@@ -665,7 +674,16 @@ impl<F: Application> System<F> {
         }
         let mut all_angles = true;
         for r in &s.v {
-            let d = r.d_node("old_fix_scaling_freedom (0xaaea60)");
+            let d = match r.node {
+                VNode::D(d) => d,
+                VNode::R(n) => match self.r_node_scaling_record(n, all_angles) {
+                    Some(angle) => {
+                        all_angles = angle;
+                        continue;
+                    }
+                    None => return true,
+                },
+            };
             if self.d_nodes[d].rows == 0 {
                 continue;
             }
@@ -737,12 +755,14 @@ impl<F: Application> System<F> {
 
     /// `DCM2_subdiagram::component_constrained(record, c, flag)` (0xab5fc0) for a point and a line. O(b) in the bonds.
     ///
-    /// The angle component gives `true`. For the other components, a bond of the node with a d node of the effective
-    /// type 0, 2, or 15 (the mask 0x8005) gives `true`. The node has no active constraint frame.
+    /// The angle component gives `true`. A pattern node goes to path B for the component `offset_1_component`
+    /// ([`Self::pattern_component_constrained`]). For the other components, a bond of the node with a d node of the
+    /// effective type 0, 2, or 15 (the mask 0x8005) gives `true`, and the effective types from 40 go to
+    /// [`Self::star_bond_component_constrained`]. The node has no active constraint frame.
     ///
     /// # Panics
     ///
-    /// For the effective types 16 or more, which have their own tests, and for a set.
+    /// For the effective types 16 to 39, which have their own tests, and for a set.
     fn record_component_constrained(&self, g: Id<GNode>, c: i32) -> bool {
         let geometry = self.geometry(g);
         assert!(
@@ -752,9 +772,18 @@ impl<F: Application> System<F> {
         if c == angle_component(geometry.kind) {
             return true;
         }
+        if let Some(constrained) = self.pattern_component_constrained(g, c) {
+            return constrained;
+        }
         for h in nodes_of(&self.bonds, &self.bond_lists, self.g_nodes[g].bonds) {
             let kind = effective_type(self.d_nodes[self.bonds[h].d_node].kind).0;
             let kind = u32::try_from(kind).unwrap_or(u32::MAX);
+            if kind >= 40 {
+                if self.star_bond_component_constrained(g, self.bonds[h].d_node, c) {
+                    return true;
+                }
+                continue;
+            }
             assert!(
                 kind <= 15,
                 "component_constrained (0xab5fc0) of the effective type {kind} is not in the slice"
@@ -794,11 +823,17 @@ impl<F: Application> System<F> {
         s.rows.clear();
         let mut state = SingularRowState::default();
         for j in 0..s.v.len() {
-            if !required(&s.v[j]) {
+            if self.pattern_row_flagged(s, j) || !required(&s.v[j]) {
                 continue;
             }
             if let VNode::D(d) = s.v[j].node {
                 self.minimum_row_list(s, d);
+                if self.pattern_star_of_d(d).is_some() {
+                    let row = self.make_pattern_row(s, d);
+                    s.m += row.n_active_rows();
+                    s.rows.push(row);
+                    continue;
+                }
             }
             let k = match s.v[j].node {
                 VNode::R(r) => {
@@ -1230,12 +1265,12 @@ mod tests {
         let duplicate = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| s.process_children(&sub)));
         assert!(duplicate.is_err());
         s.r_nodes[r14].g_node = c3;
-        // The point 4 on the line 1 goes to the v records, and the tangents are not in the slice.
+        // The point 4 on the line 1 goes to the v records. The record of the radius r node 11 is not scale invariant
+        // (`r_node_scaling_record`), thus the scaling freedom is fixed.
         s.geometry_mut(p4).cached = Some(GeometryValue::Point {
             position: Vec2 { x: 2.0, y: 0.0 },
         });
-        let coincident = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| s.old_fix_scaling_freedom(&sub)));
-        assert!(coincident.is_err());
+        assert!(s.old_fix_scaling_freedom(&sub));
     }
 
     /// A plain g node gets the curvature scale 1.0, also after a different value.

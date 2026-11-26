@@ -202,6 +202,10 @@ impl<F: Application> System<F> {
                 self.write_singular_derivative(s, row, j, limits);
                 continue;
             }
+            if row.pattern.is_some() {
+                self.write_pattern_derivative(s, row, j, limits);
+                continue;
+            }
             match (row.d, &row.pp_on_l) {
                 (VNode::D(_), Some(pp)) => self.pp_on_l_write_derivative(s, row, pp, j, limits),
                 (VNode::D(_), None) => self.write_derivative(s, row, j, limits),
@@ -219,26 +223,21 @@ impl<F: Application> System<F> {
     ///
     /// The g node of the r node (its bond +120, then +8 and +24) gives the record (`use_numericg`, 0xab0670). For a
     /// node that is not in a numerical set (`in_numerical_set`: a record of the types 7 to 10), the component c is
-    /// `internal_freedom_component` (0x940680): 2 for the types 3 and 28. If the record has more than c components
-    /// and c is free (fixed type 0), `J[row][column]` increases by 1.0. The r node has no variable g node, thus
-    /// `write_variable_derivative` (0x7098d0) does nothing. The row writes no step limit.
+    /// [`Self::internal_freedom_component`]. If the record has more than c components and c is free (fixed type 0),
+    /// `J[row][column]` increases by 1.0. The r node has no variable g node, thus `write_variable_derivative`
+    /// (0x7098d0) does nothing. The row writes no step limit.
     ///
     /// # Panics
     ///
-    /// For an r node of a type other than 3 or 28, and for a record of the types 7 to 10 (a numerical set).
+    /// For an r node of a type other than 3, 27, or 28, and for a record of the types 7 to 10 (a numerical set).
     pub fn write_radius_derivative(&self, s: &Subdiagram, row: &MatrixRow, n: Id<RNode>, j: &mut Matrix) {
         let node = &self.r_nodes[n];
-        assert!(
-            matches!(node.kind.0, 3 | 28),
-            "internal_freedom_component (0x940680) of the type {} is not in the slice",
-            node.kind.0
-        );
+        let c = self.internal_freedom_component(n);
         let record = Self::numeric_record(s, node.g_node).expect("the geometry of a radius row has a record");
         assert!(
             !(7..=10).contains(&self.geometry(record.node).kind.0),
             "the numerical set of DCM2_radius_row::write_derivative (0x70a290) is not in the slice"
         );
-        let c = 2;
         if record.columns.len() > c && record.fixed[c] == 0 {
             let column = usize::try_from(record.columns[c]).expect("a free component has a column");
             let number = usize::try_from(row.numbers[0]).expect("the radius row has an active row number");
@@ -314,6 +313,9 @@ impl<F: Application> System<F> {
     /// coincident (`shared_line_angle_freedoms`), and for an internal equal distance (+288, task B.4).
     pub fn write_derivative(&self, s: &Subdiagram, row: &MatrixRow, j: &mut Matrix, limits: &mut [f64]) {
         let d_id = row.d_node("DCM2_dimension_row::write_derivative (0x709c50)");
+        if self.write_pattern_parallel_derivative(s, row, d_id, j, limits) {
+            return;
+        }
         let d = &self.d_nodes[d_id];
         let [g1, g2] = self.d_ends(d_id);
         let r1 = Self::numeric_record(s, g1).expect("each end of a row has a record");
