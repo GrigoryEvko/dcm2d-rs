@@ -212,6 +212,7 @@ impl<F: Application> System<F> {
             extra: [None, None],
             internal: None,
             star: None,
+            equal: None,
         });
         debug_assert_eq!(inserted, d, "the arena gave the announced id");
         move_to_list(&mut self.d_nodes, &mut self.d_lists, d, Some(list), None);

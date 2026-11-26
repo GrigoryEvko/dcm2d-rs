@@ -56,7 +56,8 @@ impl<F: Application> System<F> {
     ///    38 with a directed record calls slot 89 (`prepare_for_resolve`). The port stops on this path.
     /// 5. `process_equal_parameter_constraints` (0x46bc60): it returns if the global data count +68 is 0. The slice
     ///    has no EQUAL_PARAMETER.
-    /// 6. `process_equal_distance_constraints` (0x4626d0): it acts only on the active type 13 (EQUAL_DISTANCE).
+    /// 6. `process_equal_distance_constraints` (0x4626d0): it acts only on the active type 13 (EQUAL_DISTANCE). Refer
+    ///    to [`Self::process_equal_distance_constraints`].
     /// 7. `DCM2_pre_pre_processing::process_unusable_in_set` (0x85eb10): `process_unusable_distances` (0x85e7b0)
     ///    and `process_unusable_radii` (0x85e980) act only on a node with `inside_set`. The slice has no set.
     /// 8. `DCM2_d_node_list::reset_discon_sides` (0x72dec0) on `dimension_list` and `system_dimension_list`: it
@@ -78,7 +79,7 @@ impl<F: Application> System<F> {
     ///     null.
     /// 18. `process_non_rigid_sets`: only if the global data counts +104, +108, and +112 (the sets) are not all 0.
     /// 19. `process_curve_length_dimensions` (0x2f4bc0): it acts only on the active type 25.
-    /// 20. `mark_unresolvable_equal_distances` (0x4653e0): slot 266 (`equal_size`, 0x2774f0) of a g node is null.
+    /// 20. `mark_unresolvable_equal_distances` (0x4653e0): refer to [`Self::mark_unresolvable_equal_distances`].
     /// 21. `mark_unresolvable_arc_length_dimensions` (0x284d10): slot 218 (`arc_length_d_node`, 0x2876c0) of a plain
     ///     d node is null.
     /// 22. `process_offset_dependees` (0x632840): it acts only on the type 15 (OFFSET).
@@ -101,10 +102,11 @@ impl<F: Application> System<F> {
         );
         self.pre_process_bf_bonds(p);
         self.process_directed_distances(p);
-        self.stop_at_active_kind(p, ConstraintKind::EQUAL_DISTANCE);
+        self.process_equal_distance_constraints(p);
         self.process_midpoint_constraints(p);
         self.mark_unresolvable_identities(p);
         self.partitions[p].plan.identity_count = self.prune_identity(p);
+        self.mark_unresolvable_equal_distances(p);
         self.preprocess_pp_aligned(p);
     }
 
@@ -118,22 +120,6 @@ impl<F: Application> System<F> {
             let node = &self.d_nodes[d];
             if node.kind == ConstraintKind::MIDPOINT && !self.bonds[node.bonds[0]].passive {
                 self.prepare_midpoint_for_resolve(d, true);
-            }
-        }
-    }
-
-    /// The stop of `process_equal_distance_constraints(list, false)` (0x4624a0) for the type 13: each d node of the
-    /// type in the dimension list with an active first bond (+52 is not 1) gets slot 89 (`prepare_for_resolve(true, 0,
-    /// 0)`). The list +2912 of the equal distances is empty in the slice. O(d) in the d nodes.
-    ///
-    /// # Panics
-    ///
-    /// At slot 89 of such a d node (0x4664b0): the star comes with task B.4.
-    fn stop_at_active_kind(&self, p: Id<Partition>, kind: ConstraintKind) {
-        for d in nodes_of(&self.d_nodes, &self.d_lists, self.partitions[p].dimensions) {
-            let node = &self.d_nodes[d];
-            if node.kind == kind && !self.bonds[node.bonds[0]].passive {
-                self.stop_at_override(d, 89);
             }
         }
     }
@@ -190,7 +176,13 @@ impl<F: Application> System<F> {
             if self.user_abort(false) {
                 return false;
             }
-            let status = match self.constraint_solvability_state(d, graph) {
+            let state = self.constraint_solvability_state(d, graph);
+            assert!(
+                state == 4 || !self.an_internal_equal_distance(d),
+                "the solvability state {state} of an internal equal distance (0x3ffe90 with the handler +288) comes \
+                 with task B.4"
+            );
+            let status = match state {
                 0 => not_in_slice("the result 0 (a set) of passify_unusable_dimensions", 0x63_05b0, "B.4"),
                 1 => self.between_fixed_status(p, d),
                 2 => self.frozen_end_status(d, system),
@@ -199,6 +191,7 @@ impl<F: Application> System<F> {
                 // Slot 254 (`an_interp_d_node`, 0x2878c0) gives 0, thus slot 107 (`satisfied(1, 0, 0)`, 0x40f150)
                 // comes next (decompiled line 266). A star d node that is not satisfied does not change.
                 4 if self.star_of_d(d).is_some() && !self.midstar_satisfied(d) => continue,
+                4 if self.an_internal_equal_distance(d) && !self.internal_distance_satisfied(d) => continue,
                 4 if self.star_of_d(d).is_some() => not_in_slice(
                     "the satisfied star d node in the case 4 of passify_unusable_dimensions",
                     0x63_05b0,

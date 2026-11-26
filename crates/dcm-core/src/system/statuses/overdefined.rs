@@ -112,6 +112,10 @@ impl<F: Application> System<F> {
             algorithm == LoopAlgorithm::Old,
             "{algorithm:?} of DCM2_constraint_loop_list::set_statuses (0x31bf10) comes with task K.2"
         );
+        assert!(
+            self.partitions[p].plan.equal_distance_loops.is_empty(),
+            "old_algorithm (0x319750) on the loops of an equal distance comes with task B.4"
+        );
         algorithm
     }
 
