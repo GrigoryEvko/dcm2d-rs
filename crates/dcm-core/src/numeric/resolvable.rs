@@ -152,13 +152,11 @@ impl<F: Application> System<F> {
             );
             return self.resolvable_end(s);
         }
-        assert!(
-            !always,
-            "the always_solve path of resolvable (0xaca400) comes with task N.3"
-        );
         if !s.params_374 {
+            // Without `always_solve`, the test of `globally_overconstrained` comes before LABEL_73. With it, the code
+            // goes to LABEL_73 at once (decompiled line 517).
             assert!(
-                s.fixed_components != 0 || !s.flag_192 || s.m + 2 < s.n || !self.globally_overconstrained(s),
+                always || s.fixed_components != 0 || !s.flag_192 || s.m + 2 < s.n || !self.globally_overconstrained(s),
                 "LABEL_96 of resolvable (0xaca400) after globally_overconstrained is not in the slice"
             );
             // LABEL_73: with +176, `renormalised_angle_loop` (0xab88b0) looks for a d record that is `directed`.
@@ -387,11 +385,13 @@ impl<F: Application> System<F> {
     /// `quick_resolvable_case_2` (0x768480). O(n).
     ///
     /// The first test looks for a member of the type 4 (a parametric curve) and gives 0 without one. The second test
-    /// gives 0 without a minimum (+356).
+    /// gives 0 without a minimum (+356), and with a minimum it gives 0 unless the subdiagram has 5 members (+48) and
+    /// 9 v records (+64).
     ///
     /// # Panics
     ///
-    /// For a member of the type 4, and for a minimum.
+    /// For a member of the type 4, and for a minimum with 5 members and 9 v records (the search of the 5 nodes of
+    /// `quick_resolvable_case_2`).
     #[must_use]
     pub fn quick_resolvable(&self, s: &Subdiagram) -> bool {
         assert!(
@@ -399,8 +399,8 @@ impl<F: Application> System<F> {
             "quick_resolvable_parametric_offset_tree (0x764070) of a parametric member is not in the slice"
         );
         assert!(
-            !s.minimum,
-            "quick_resolvable_case_2 (0x768480) with a minimum is not in the slice"
+            !(s.minimum && s.g.len() == 5 && s.v.len() == 9),
+            "quick_resolvable_case_2 (0x768480) with 5 members and 9 v records is not in the slice"
         );
         false
     }
@@ -475,7 +475,8 @@ impl<F: Application> System<F> {
     /// makes it `true`. So does an end of the d node that is an alias parametric, or a dragged first end with the
     /// second end as its drag partner. Last, a row with the status 0 makes the result `true`.
     ///
-    /// The slice has no e node, no drag, and slot 976 is the base `is_a_minimum`.
+    /// The slice has no e node. A minimum d node (slot 976, `is_a_minimum`, 0xab8525) has the type 0. The drag test
+    /// is [`Self::being_dragged_directly`] of the first end with `false`, and the second end is its drag partner.
     ///
     /// # Panics
     ///
@@ -490,10 +491,14 @@ impl<F: Application> System<F> {
                     "always_solve (0xab83a0) of an internal equal distance comes with task B.4"
                 );
                 let kind = self.d_nodes[d].kind.0;
-                if kind == 48 || (40..=42).contains(&kind) {
+                if kind == 48 || (40..=42).contains(&kind) || (kind == 0 && self.is_a_minimum(d)) {
                     return true;
                 }
-                if self.d_ends(d).iter().any(|&g| self.an_alias_parametric(g)) {
+                let [first, second] = self.d_ends(d);
+                if self.an_alias_parametric(first) || self.an_alias_parametric(second) {
+                    return true;
+                }
+                if self.being_dragged_directly(first, false) && self.drag_partner(first) == Some(second) {
                     return true;
                 }
             }
@@ -510,14 +515,17 @@ impl<F: Application> System<F> {
     /// 1. A subdiagram with no member is not resolvable.
     /// 2. For each v record: a d node with the status 2 makes the result `true`. The dependences (the types 15 and
     ///    24), the rigid copies (66), a coincident (6) with an end of the type 12, and an internal equal curvature (51)
-    ///    have their own tests. Slot 976 of each d node of the slice is the base `is_a_minimum` (0x287540), thus +356
-    ///    stays clear. The loop skips an r node record: its vtable offset 24 is the base `DCM2_node::a_d_node`
-    ///    (0x277030), which is false. The later loop of the e nodes (vtable offset 32, `an_e_node`, 0xb85870) is false
-    ///    for an r node too, because its vtable offset 560 is the base `actual_d_node` (0xb85430).
+    ///    have their own tests. A minimum d node (slot 976, `is_a_minimum`, 0xab9edd) sets +356. The loop skips an r
+    ///    node record: its vtable offset 24 is the base `DCM2_node::a_d_node` (0x277030), which is false. The later
+    ///    loop of the e nodes (vtable offset 32, `an_e_node`, 0xb85870) is false for an r node too, because its vtable
+    ///    offset 560 is the base `actual_d_node` (0xb85430).
     /// 3. One member that is a set, with no v record, is not resolvable.
-    /// 4. For each fixed neighbour: a node that the application drags directly starts the test of the minimum
-    ///    nodes. Else `resolvable_in_subdiagram` (slot 1440) must be true. For a plain g node it is 1 (0x8fed10).
-    /// 5. With no linear inequality (+372) and a minimum (+356), a minimum d node with an original is not resolvable.
+    /// 4. For each fixed neighbour: a node that the application drags directly (`being_dragged_directly(true)`) stops
+    ///    the loop and starts the test of the step 5. Else `resolvable_in_subdiagram` (slot 1440) must be true. For a
+    ///    plain g node it is 1 (0x8fed10), thus the stop of the loop changes no result.
+    /// 5. With no linear inequality (+372), and with a minimum (+356) or a dragged neighbour, each v record that is an
+    ///    e node (slot 32) asks slot 1280 of its e node (LABEL_49). Slot 32 of a d node of the slice is false, thus
+    ///    the test changes nothing.
     /// 6. For each member: `resolvable_in_subdiagram` must be true, and the status must not be 2. An alias parametric
     ///    member has its own test.
     /// 7. For each member: `linear_pattern_not_resolvable` (0xaa8900) and `regenerated_parametric_not_resolvable`
@@ -526,12 +534,10 @@ impl<F: Application> System<F> {
     /// 8. For each fixed neighbour, `t_node()` (slot 2232, 0x2775c0) of a plain g node is null.
     /// 9. The test of the application-fixed neighbours runs only with t nodes (+376, `use_t_nodes` in the constructor).
     ///
-    /// The slice has no drag, thus `being_dragged_directly` (0x42ecb0) is false: `drag_status` is 0.
-    ///
     /// # Panics
     ///
     /// For each path of the original that the slice does not have: the types 15, 24, 51, and 66, a coincident with
-    /// an end of the type 12, an alias parametric member, a regenerated parametric member, and a minimum.
+    /// an end of the type 12, an alias parametric member, and a regenerated parametric member.
     pub fn not_resolvable(&self, s: &mut Subdiagram) -> bool {
         if s.g.is_empty() {
             return true;
@@ -564,14 +570,13 @@ impl<F: Application> System<F> {
                     "has_non_rigid_rnode (0xab3f80) of not_resolvable (0xab9bb0) is not in the slice"
                 );
             }
+            if self.is_a_minimum(d) {
+                s.minimum = true;
+            }
         }
         if s.g.len() == 1 && self.geometry(s.g[0].node).type_bit & SET_TYPE_BITS != 0 && s.v.is_empty() {
             return true;
         }
-        assert!(
-            !s.minimum,
-            "the minimum test of not_resolvable (0xab9bb0) is not in the slice"
-        );
         for r in &s.g {
             if self.s_status(r.node) == STATUS_2 {
                 return true;
@@ -640,6 +645,53 @@ mod tests {
             .position(|r| r.node == VNode::R(r11))
             .expect("the r record");
         sub.v[i].statuses = vec![0];
+        assert!(s.always_solve(&sub));
+    }
+
+    /// A minimum d node record sets +356 in `not_resolvable` and in `init_numerics`, and makes `always_solve` true.
+    /// `quick_resolvable` gives 0 with a minimum and fewer than 5 members.
+    #[test]
+    fn a_minimum_d_node_sets_the_minimum_and_always_solves() {
+        let (mut s, [_, l2, ..], d) = free_angle_lines();
+        let mut sub = Subdiagram::new(l2, false);
+        s.collect_members(&mut sub);
+        assert!(!s.not_resolvable(&mut sub) && !sub.minimum && !s.always_solve(&sub));
+        let distance = d
+            .iter()
+            .copied()
+            .find(|&x| s.d_nodes[x].kind == ConstraintKind::DISTANCE)
+            .expect("a distance");
+        s.minimum_d_nodes.insert(distance);
+        assert!(!s.not_resolvable(&mut sub) && sub.minimum && s.always_solve(&sub));
+        assert!(!s.quick_resolvable(&sub));
+        let mut other = Subdiagram::new(l2, false);
+        s.collect_members(&mut other);
+        s.estimate_size(&mut other);
+        s.init_numerics(&mut other);
+        assert!(other.minimum);
+    }
+
+    /// A d node from a dragged first end to its drag partner makes `always_solve` true.
+    #[test]
+    fn a_d_node_to_the_drag_partner_always_solves() {
+        let (mut s, [_, l2, ..], _) = free_angle_lines();
+        let mut sub = Subdiagram::new(l2, false);
+        s.collect_members(&mut sub);
+        assert!(!s.always_solve(&sub));
+        let VNode::D(d) = sub
+            .v
+            .iter()
+            .find(|r| matches!(r.node, VNode::D(_)))
+            .expect("a d record")
+            .node
+        else {
+            unreachable!("the record is a d record")
+        };
+        let [first, second] = s.d_ends(d);
+        s.init_drag(first, 1);
+        s.set_drag_status(first, 3);
+        assert!(!s.always_solve(&sub));
+        s.set_partner(first, Some(second));
         assert!(s.always_solve(&sub));
     }
 

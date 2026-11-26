@@ -85,13 +85,14 @@ impl<F: Application> System<F> {
     ///
     /// The identity class (+144) of `a` is more than 0, and the member has it. `can_make_identical(member, a)` and
     /// `equivalence_path_between(a, member, 2)` give `true`. The flag of the path is new, thus `a` does not have it.
-    /// With one member, the alias test does not run.
+    /// Last, the subdiagram has one member, or `a` is not an alias point ([`Self::a_alias_point`]), or
+    /// [`Self::concentric_set_solved`] of `a` is true.
     ///
     /// # Panics
     ///
-    /// With two members or more: `a_alias_point` and `concentric_set_solved` are not in the slice.
+    /// For the panics of [`Self::concentric_set_solved`].
     #[must_use]
-    pub fn identity_test(&self, s: &Subdiagram, a: Record, i: usize) -> bool {
+    pub fn identity_test(&self, s: &mut Subdiagram, a: Record, i: usize) -> bool {
         let (a_node, member) = (s.record(a).node, s.g[i].node);
         let class = self.g_nodes[a_node].identity_class;
         if class <= 0 || self.g_nodes[member].identity_class != class || !self.can_make_identical(member, a_node) {
@@ -100,11 +101,7 @@ impl<F: Application> System<F> {
         if !self.equivalence_path_between(s, a_node, member, IDENTITY_BOND) {
             return false;
         }
-        assert!(
-            s.g.len() == 1,
-            "a_alias_point and concentric_set_solved (remove_equivalence_with, 0xac0da0) are not in the slice"
-        );
-        true
+        s.g.len() == 1 || !self.a_alias_point(a_node) || self.concentric_set_solved(s, a)
     }
 
     /// The identity branch of `remove_equivalence_with` (0xac0da0, decompiled lines 205 to 247): the member `i`
@@ -512,7 +509,7 @@ mod tests {
         let (Some(Record::Fixed(j)), Some(Record::Member(i))) = (sub.record_of(p4), sub.record_of(p3)) else {
             panic!("p4 is a fixed neighbour and p3 is a member")
         };
-        assert!(!s.identity_test(&sub, Record::Fixed(j), i));
+        assert!(!s.identity_test(&mut sub, Record::Fixed(j), i));
         s.identity_branch(&mut sub, Record::Fixed(j), i);
         let index = sub.fixed[j].index;
         assert_eq!(sub.g[i].owners, [index, index]);

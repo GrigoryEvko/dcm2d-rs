@@ -14,6 +14,7 @@ use crate::branch;
 use crate::model::arena::Id;
 use crate::model::geometry::GeometryValue;
 use crate::model::kinds::GeometryKind;
+use crate::options::keys::ALLOW_ZERO_RADIUS;
 use crate::system::System;
 use crate::system::nodes::{GNode, VNode};
 
@@ -77,9 +78,9 @@ impl<F: Application> System<F> {
     /// O(1).
     ///
     /// Only the radius (the component 2) of a circle (type 2) has a minimum: the value is `circle_radius(true)`
-    /// (slot 432) and the minimum is the linear resolution L (manager globals +88). The function also calls slot 472
-    /// (`allow_zero_radius`, 0x5b16d0) and ignores its result. That slot can ask the frustum function
-    /// `circle_allow_zero_radius`, but the measured logs of the original show no such callback.
+    /// (slot 432) and the minimum is the linear resolution L (manager globals +88). Then the function calls slot 472
+    /// ([`Self::allow_zero_radius`]) and ignores its result. That slot can ask the frustum function
+    /// `circle_allow_zero_radius`.
     ///
     /// # Panics
     ///
@@ -88,8 +89,33 @@ impl<F: Application> System<F> {
     pub fn variable_has_minimum(&self, g: Id<GNode>, c: usize) -> Option<(f64, f64)> {
         match self.geometry(g).kind.0 {
             0 | 1 => None,
-            2 => (c == 2).then(|| (self.circle_radius(g, true), self.globals.resolutions.linear)),
+            2 if c == 2 => {
+                let value = self.circle_radius(g, true);
+                let _ = self.allow_zero_radius(g);
+                Some((value, self.globals.resolutions.linear))
+            }
+            2 => None,
             other => panic!("variable_has_minimum (0x75cf20) of the type {other} is not in the slice"),
+        }
+    }
+
+    /// `DCM2_geometry::allow_zero_radius()` (slot 472, 0x5b16d0): `true` if the circle can have the radius zero.
+    /// O(1).
+    ///
+    /// An internal geometry (slot 6, `internal`) gives option 10050 (`ALLOW_ZERO_RADIUS`). Else
+    /// `DCM2_frustum_wrapper::circle_allow_zero_radius` (0x55d2a0) asks the frustum function (frustum slot 136) with
+    /// the application pointer (+40), because the geometry has no PGM pointer (+48). The answer 2
+    /// (`DCM_ALLOW_ZERO_RADIUS_DEFAULT`) gives option 10050, and else the result is `true` for the answer 0
+    /// (`DCM_ALLOW_ZERO_RADIUS_ON`).
+    #[must_use]
+    pub fn allow_zero_radius(&self, g: Id<GNode>) -> bool {
+        let geometry = self.geometry(g);
+        if geometry.internal {
+            return self.globals.options.flag(ALLOW_ZERO_RADIUS);
+        }
+        match self.app.circle_allow_zero_radius(geometry.app).0 {
+            2 => self.globals.options.flag(ALLOW_ZERO_RADIUS),
+            answer => answer == 0,
         }
     }
 
@@ -287,6 +313,22 @@ impl<F: Application> System<F> {
 mod tests {
     use super::*;
     use crate::numeric::subdiagram::tests::{circle_2_alone, free_angle_lines};
+
+    /// The test application gives the answer 2 (`DCM_ALLOW_ZERO_RADIUS_DEFAULT`), thus option 10050 decides. An
+    /// internal circle also reads the option.
+    #[test]
+    fn allow_zero_radius_reads_option_10050_for_the_default_answer() {
+        let (mut s, sub, _) = circle_2_alone();
+        let c2 = sub.g[0].node;
+        for value in [1, 0] {
+            let _ = s.globals.options.set_key(ALLOW_ZERO_RADIUS, value, || false);
+            assert_eq!(s.allow_zero_radius(c2), value == 1);
+        }
+        s.geometry_mut(c2).internal = true;
+        assert!(!s.allow_zero_radius(c2));
+        let _ = s.globals.options.set_key(ALLOW_ZERO_RADIUS, 1, || false);
+        assert!(s.allow_zero_radius(c2));
+    }
 
     /// A jiggle that makes the value less than the minimum changes its sign. A negative jiggle changes its sign,
     /// unless the opposite jiggle also makes the value less than the minimum.

@@ -198,17 +198,19 @@ impl<F: Application> System<F> {
         let mut angle_scales = vec![-1.0_f64; 6 * s.g.len()];
         let mut next_fixed = -1_i32;
         s.non_rigid = 0;
-        for r in &mut s.fixed {
-            let k = self.geometry(r.node).kind.freedoms();
+        for j in 0..s.fixed.len() {
+            let k = self.geometry(s.fixed[j].node).kind.freedoms();
             for c in 0..usize::try_from(k).unwrap_or(0) {
+                let r = &mut s.fixed[j];
                 if r.index == 0 {
                     r.fixed[c] = NO_INDEX;
                     continue;
                 }
-                assert!(
-                    r.owned[c],
-                    "find_dof (process_for_resolve, 0xac7e40) is not in the slice"
-                );
+                // A component with a different owner (`remove_fixed_equivalence_with`) gets the column of the owner.
+                if !r.owned[c] {
+                    self.find_dof_of(s, Record::Fixed(j), c);
+                    continue;
+                }
                 r.columns[c] = next_fixed;
                 next_fixed -= 1;
                 // `non_rigid_component` (0x74d830) is false for a point and a line.
@@ -428,7 +430,8 @@ impl<F: Application> System<F> {
     ///
     /// Each member `i` gets `init_numeric_g(record, i)`, and each fixed neighbour `j` gets `init_numeric_g(record,
     /// !j)`. +192 becomes `true` if a member is a geometry. The g node +296 of a fixed neighbour holds no record of a
-    /// different subdiagram in the slice. Each d node record is a d node that is not a loop spoke of a pattern.
+    /// different subdiagram in the slice. Each d node record is a d node that is not a loop spoke of a pattern. A
+    /// minimum d node record (slot 976, `is_a_minimum`, 0xacca7d) sets +356.
     ///
     /// An r node record (vtable offset 56, `an_r_node`, is true) changes nothing. The first loop of the v records
     /// writes the status 0 into all its rows only if vtable offset 512 (`n_constraints`, 0x93dd30) or vtable offset
@@ -453,6 +456,12 @@ impl<F: Application> System<F> {
                 ends.iter().all(|&g| self.geometry(g).type_bit & SET_TYPE_BITS == 0),
                 "the set ends of a v node (init_numerics, 0xacc330) are not in the slice"
             );
+        }
+        if s.v
+            .iter()
+            .any(|r| matches!(r.node, VNode::D(d) if self.is_a_minimum(d)))
+        {
+            s.minimum = true;
         }
         s.flag_192 = false;
         let centre = s.size.expect("estimate_size runs before init_numerics").centre;
@@ -491,6 +500,7 @@ impl<F: Application> System<F> {
         };
         r.index = index;
         r.children = 0;
+        r.concentric_set = 0;
         r.columns = vec![index; k];
         r.owned = vec![true; k];
         r.owners = vec![index; k];
@@ -595,15 +605,15 @@ impl<F: Application> System<F> {
     /// `DCM2_subdiagram::old_fix_scaling_freedom()` (0xaaea60) for the slice. O(m) in the v records.
     ///
     /// With two fixed neighbours of the types (0, 0), (0, 1), or (1, 0), the original asks
-    /// `DCM2_geometries_coincident`. If they are not coincident, the result is 1. If they are, the v records decide
-    /// (LABEL_6): a d node with constraints (+248) that is not `scale_invariant` (0x401b60) gives 1. The port does
-    /// the v records first. If they give 1, the two paths agree, and the port does not need the coincidence. A point
-    /// and then a type above 1 give 1. Three fixed neighbours or more (+80) give 1 at once. With no fixed neighbour,
-    /// the original goes to LABEL_6 at once (measured in `k2_over_defined_point`: the distance 13 gives 1).
+    /// `DCM2_geometries_coincident` (0x5c4ab0, decompiled lines 79 to 101) with L and A (manager globals +88 and +96)
+    /// before it reads the v records. If they are not coincident, the result is 1: a point first returns at once, and
+    /// a line first goes to LABEL_47 with a type that is not 1. If they are coincident, the v records decide
+    /// (LABEL_6): a d node with constraints (+248) that is not `scale_invariant` (0x401b60) gives 1. A point and
+    /// then a type above 1 give 1. Three fixed neighbours or more (+80) give 1 at once. With no fixed neighbour, the
+    /// original goes to LABEL_6 at once (measured in `k2_over_defined_point`: the distance 13 gives 1).
     ///
-    /// For a point and a line, the port asks the coincidence first ([`point_on_curve`], the `DCM2_geometries_coincident`
-    /// of 0x5c4ab0 with L at manager globals +88). If they are not coincident, the original goes to LABEL_47 with a
-    /// type that is not 1, and the result is 1.
+    /// The coincidence of two points is `DCM2_geometry::identical(p0, p1, L, A, false)` (0x5c35e0, case 0):
+    /// `L > |p0 − p1|`. The coincidence of a point and a line is [`point_on_curve`].
     ///
     /// # Panics
     ///
@@ -617,19 +627,8 @@ impl<F: Application> System<F> {
             matches!(kinds[..], [] | [0, 0] | [0, 1] | [1, 0]),
             "old_fix_scaling_freedom (0xaaea60) with the fixed types {kinds:?} is not in the slice"
         );
-        if let [0, 1] | [1, 0] = kinds[..] {
-            let (point, line) = if kinds[0] == 0 {
-                (&s.fixed[0], &s.fixed[1])
-            } else {
-                (&s.fixed[1], &s.fixed[0])
-            };
-            let GeometryValue::Point { position } = self.numeric_geometry(point).value else {
-                unreachable!("a geometry of the type 0 is a point");
-            };
-            let line = self.numeric_geometry(line).value;
-            if !point_on_curve(position, line, self.globals.resolutions.linear) {
-                return true;
-            }
+        if kinds.len() == 2 && !self.fixed_pair_coincident(&s.fixed[0], &s.fixed[1]) {
+            return true;
         }
         // LABEL_6: a subdiagram with no v record (+64) gives 1.
         if s.v.is_empty() {
@@ -641,9 +640,34 @@ impl<F: Application> System<F> {
         });
         assert!(
             fixed_by_rows,
-            "DCM2_geometries_coincident (old_fix_scaling_freedom, 0xaaea60) is not in the slice"
+            "the v records with no fixed scale and the member loop of old_fix_scaling_freedom (0xaaea60) are not in \
+             the slice"
         );
         true
+    }
+
+    /// `DCM2_geometries_coincident(g0, g1, L, A)` (0x5c4ab0) of two fixed neighbours of `old_fix_scaling_freedom`:
+    /// two points, or a point and a line. The positions are slot 169 (`value(true)`) of each geometry. O(1).
+    ///
+    /// - Two points (the same type): `DCM2_geometry::identical(g0, g1, L, A, false)` (0x5c35e0, case 0) is
+    ///   `L > |p0 − p1|`, with the difference `p0 − p1`.
+    /// - A point and a line: the point goes first, and the result is [`point_on_curve`].
+    ///
+    /// # Panics
+    ///
+    /// For two records that are not two points, or a point and a line.
+    fn fixed_pair_coincident(&self, r0: &NumericG, r1: &NumericG) -> bool {
+        let linear = self.globals.resolutions.linear;
+        match (self.numeric_geometry(r0).value, self.numeric_geometry(r1).value) {
+            (GeometryValue::Point { position: p0 }, GeometryValue::Point { position: p1 }) => {
+                linear > (p0 - p1).length()
+            }
+            (GeometryValue::Point { position }, line @ GeometryValue::Line { .. })
+            | (line @ GeometryValue::Line { .. }, GeometryValue::Point { position }) => {
+                point_on_curve(position, line, linear)
+            }
+            (a, b) => panic!("DCM2_geometries_coincident (0x5c4ab0) of {a:?} and {b:?} is not in the slice"),
+        }
     }
 
     /// `DCM2_d_node::scale_invariant()` (0x401b60): refer to [`System::d_scale_invariant`]. O(n) in the g nodes.
@@ -719,6 +743,9 @@ impl<F: Application> System<F> {
         for j in 0..s.v.len() {
             if !required(&s.v[j]) {
                 continue;
+            }
+            if let VNode::D(d) = s.v[j].node {
+                self.minimum_row_list(s, d);
             }
             let k = match s.v[j].node {
                 VNode::R(r) => {
@@ -895,15 +922,16 @@ impl<F: Application> System<F> {
     /// `DCM2_subdiagram::d_node_overdef_row(d, first, flag, flag)` (0xac5090) for the slice: the number of rows of
     /// the row of `d` (`d_node_row`), or `None` for no row. O(1).
     ///
-    /// A distance without the bit 4 of +296 and with a value that is not 0 goes to `d_node_row`. So does an angle
-    /// and a concentric (LABEL_17). A coincident between a point and a line goes to `check_singular_tangent_row`,
-    /// which gives no row for a point. A tangent with no set end goes to LABEL_28: [`Self::tangent_row_tests`], then
+    /// A distance without the bit 4 of +296 goes to [`Self::check_zero_pp_dist_row`], then to `d_node_row` (the
+    /// diagonal row of `d_node_diag_row`, 0xac4b50, has the same steps for a distance). So does an angle and a
+    /// concentric (LABEL_17). A coincident between a point and a line goes to `check_singular_tangent_row`, which
+    /// gives no row for a point. A tangent with no set end goes to LABEL_28: [`Self::tangent_row_tests`], then
     /// `d_node_row`. No end is an alias parametric.
     ///
     /// # Panics
     ///
-    /// For the other types, for the bits 1 and 4 of +296, for a zero distance (`check_zero_pp_dist_row`), and for a
-    /// d node with one record at its two ends.
+    /// For the other types, for the bits 1 and 4 of +296, for the panics of [`Self::check_zero_pp_dist_row`], and for
+    /// a d node with one record at its two ends.
     fn d_node_overdef_row(&self, s: &Subdiagram, d: Id<DNode>) -> Option<usize> {
         let node = &self.d_nodes[d];
         let [g1, g2] = self.d_ends(d);
@@ -925,11 +953,10 @@ impl<F: Application> System<F> {
             node.flags & 5 == 0,
             "the bits 1 and 4 of +296 (d_node_overdef_row, 0xac5090) are not in the slice"
         );
-        if kind == ConstraintKind::DISTANCE {
-            assert!(
-                node.data.value != 0.0,
-                "check_zero_pp_dist_row (d_node_overdef_row, 0xac5090) is not in the slice"
-            );
+        if kind == ConstraintKind::DISTANCE
+            && let Some(k) = self.check_zero_pp_dist_row(s, d)
+        {
+            return Some(k);
         }
         if kind == ConstraintKind::COINCIDENT {
             assert!(
@@ -942,6 +969,84 @@ impl<F: Application> System<F> {
             "the parametric rows (d_node_overdef_row, 0xac5090) are not in the slice"
         );
         Some(self.d_node_row(d))
+    }
+
+    /// `DCM2_d_node::system(false)` (slot 129, 0x3fe2b0): `true` if the list of the d node (+8) is not the dimension
+    /// list (+104) and not the dormant dimension list (+112) of its partition. The port has no dormant dimension
+    /// list. Thus a d node of the system dimension list (+144) is a system d node. O(1).
+    pub(super) fn d_system(&self, d: Id<DNode>) -> bool {
+        let p = self.partition_of_d(d);
+        self.d_nodes[d].links.list_field() != Some(self.partitions[p].dimensions)
+    }
+
+    /// `DCM2_subdiagram::check_zero_pp_dist_row(first, d, list)` (0xac48f0): a `DCM2_zero_pp_dist_row` for a zero
+    /// distance between two points that two coincidents join to two circles of one identity class. `None` for no
+    /// row. O(b1 · b2) in the bonds of the two ends.
+    ///
+    /// 1. A system d node ([`Self::d_system`]), an end that is not a point, or a value with `|v|` more than the
+    ///    linear accuracy (g2 globals +88, `ja`) gives no row.
+    /// 2. The v records of the subdiagram get a new flag.
+    /// 3. For each bond of the first end, from the head: the other end is a circle (the types 2 and 12), and the d
+    ///    node is a COINCIDENT with the flag. Then, for each bond of the second end: the other end has the identity
+    ///    class (+144) of that circle (more than 0), and the d node is a COINCIDENT with the flag. The first such pair
+    ///    makes the row.
+    ///
+    /// # Panics
+    ///
+    /// If the pair occurs: the `DCM2_zero_pp_dist_row` (0xac4ab8) is not in the slice.
+    fn check_zero_pp_dist_row(&self, s: &Subdiagram, d: Id<DNode>) -> Option<usize> {
+        if self.d_system(d) {
+            return None;
+        }
+        let [g1, g2] = self.d_ends(d);
+        if self.geometry(g1).kind != GeometryKind::POINT || self.geometry(g2).kind != GeometryKind::POINT {
+            return None;
+        }
+        if self.d_nodes[d].data.value().abs() > self.globals.linear_accuracy {
+            return None;
+        }
+        let flagged = |x: Id<DNode>| s.v.iter().any(|r| r.node == VNode::D(x));
+        let coincident = |h: Id<crate::system::nodes::Bond>| {
+            let x = self.bonds[h].d_node;
+            self.d_nodes[x].kind == ConstraintKind::COINCIDENT && flagged(x)
+        };
+        let other = |h| self.bonds[self.bonds[h].pair.expect("a bond of a d node has a pair")].g_node;
+        for h1 in nodes_of(&self.bonds, &self.bond_lists, self.g_nodes[g1].bonds) {
+            let circle = other(h1);
+            if !matches!(self.geometry(circle).kind.0, 2 | 12) || !coincident(h1) {
+                continue;
+            }
+            let class = self.g_nodes[circle].identity_class;
+            let pair = nodes_of(&self.bonds, &self.bond_lists, self.g_nodes[g2].bonds)
+                .into_iter()
+                .any(|h2| class > 0 && self.g_nodes[other(h2)].identity_class == class && coincident(h2));
+            assert!(
+                !pair,
+                "DCM2_zero_pp_dist_row (check_zero_pp_dist_row, 0xac48f0) is not in the slice"
+            );
+        }
+        None
+    }
+
+    /// The list of the row of a minimum d node: `DCM2_subdiagram::list(v)` (0xaaa6c0) asks `is_a_minimum` (slot
+    /// 976, 0xaaa867) after `variable_g` (the v node +128, null in the port) and `an_e_node` (slot 32, false). O(1).
+    ///
+    /// In the diagnostic mode (+177, `diagnostic_mode`, 0x2d9f70), a minimum d node with a `required` record gets
+    /// the row list +304, and with a record that is not required no list. `d_node_row` (0xab1720, 0xab182d) then
+    /// makes a `DCM2_dimension_row` with `n_constraints` rows in the list +304, as for a d node that is not a
+    /// minimum. Thus the port makes the row in [`Subdiagram::rows`]. The rows of `make_rows` come only from required
+    /// records.
+    ///
+    /// # Panics
+    ///
+    /// Outside the diagnostic mode: the list +336 of the minimum rows (`min_row`, 0x6f2ef0) and `minimise`
+    /// (0x6f3730) are not in the slice.
+    fn minimum_row_list(&self, s: &Subdiagram, d: Id<DNode>) {
+        assert!(
+            !self.is_a_minimum(d) || s.diagnostic,
+            "the list +336 of a minimum d node (DCM2_subdiagram::list, 0xaaa6c0) and minimise (0x6f3730) come with \
+             task N.3 part l"
+        );
     }
 }
 
@@ -1078,10 +1183,54 @@ mod tests {
         assert!(sub.flag_192);
     }
 
-    /// A distance fixes the scaling freedom. Without a distance with constraints, the coincidence of the fixed point
-    /// and the fixed line decides, and that path is not in the slice.
+    /// The distance 12 between the point 3 and the line 1 is an application d node, and not a system d node. With
+    /// the value 0 it gets no zero distance row, because one end is a line.
     #[test]
-    #[should_panic(expected = "DCM2_geometries_coincident")]
+    fn check_zero_pp_dist_row_gives_no_row_for_a_line_end() {
+        let (mut s, sub, _, d) = prepared();
+        assert!(!s.d_system(d[2]));
+        s.d_nodes[d[2]].data.value = 0.0;
+        assert_eq!(s.check_zero_pp_dist_row(&sub, d[2]), None);
+    }
+
+    /// A minimum d node gets the row list +304 only in the diagnostic mode.
+    #[test]
+    fn a_minimum_row_needs_the_diagnostic_mode() {
+        let (mut s, mut sub, _, d) = prepared();
+        s.minimum_row_list(&sub, d[2]);
+        s.minimum_d_nodes.insert(d[2]);
+        s.minimum_row_list(&sub, d[2]);
+        sub.diagnostic = false;
+        s.minimum_row_list(&sub, d[3]);
+        let stop = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| s.minimum_row_list(&sub, d[2])));
+        assert!(stop.is_err());
+    }
+
+    /// Two fixed points are coincident if their distance is less than L. A point and a line are coincident if the
+    /// point is on the line. The order of the two records does not change the result.
+    #[test]
+    fn the_coincidence_of_two_fixed_neighbours() {
+        let (mut s, _, [l1, l2, p3, p4], _) = prepared();
+        let record = NumericG::new;
+        assert!(!s.fixed_pair_coincident(&record(p3), &record(p4)));
+        assert!(s.fixed_pair_coincident(&record(p4), &record(l1)));
+        assert!(s.fixed_pair_coincident(&record(l1), &record(p4)));
+        assert!(!s.fixed_pair_coincident(&record(p4), &record(l2)));
+        let linear = s.globals.resolutions.linear;
+        s.geometry_mut(p3).cached = Some(GeometryValue::Point {
+            position: Vec2::new(0.5 * linear, 0.0),
+        });
+        assert!(s.fixed_pair_coincident(&record(p3), &record(p4)));
+        s.geometry_mut(p3).cached = Some(GeometryValue::Point {
+            position: Vec2::new(linear, 0.0),
+        });
+        assert!(!s.fixed_pair_coincident(&record(p3), &record(p4)));
+    }
+
+    /// A distance fixes the scaling freedom. The fixed point is on the fixed line, thus the v records decide. Without
+    /// a distance with constraints, the member loop decides, and that path is not in the slice.
+    #[test]
+    #[should_panic(expected = "the member loop of old_fix_scaling_freedom")]
     fn the_distances_fix_the_scaling_freedom() {
         let (mut s, mut sub, _, d) = prepared();
         s.init_numerics(&mut sub);
@@ -1123,14 +1272,14 @@ mod tests {
         s.process_children(&sub);
     }
 
-    /// A distance with the value 0 goes to `check_zero_pp_dist_row`.
+    /// A distance with the value 0 goes to `check_zero_pp_dist_row`. The distance 12 has a line end, thus it gets no
+    /// zero distance row, and `d_node_row` gives its one row.
     #[test]
-    #[should_panic(expected = "check_zero_pp_dist_row")]
-    fn a_zero_distance_is_not_in_the_slice() {
+    fn a_zero_distance_to_a_line_gets_the_dimension_row() {
         let (mut s, sub, _, d) = prepared();
         assert_eq!(s.d_node_overdef_row(&sub, d[2]), Some(1));
         s.d_nodes[d[2]].data.value = 0.0;
-        let _ = s.d_node_overdef_row(&sub, d[2]);
+        assert_eq!(s.d_node_overdef_row(&sub, d[2]), Some(1));
     }
 
     use crate::numeric::subdiagram::tests::circle_2_alone;
