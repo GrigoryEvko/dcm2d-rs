@@ -46,97 +46,25 @@ const CREATION: usize = 2;
 /// index of the first different entry, and the task that removes the difference. The test fails if the difference
 /// moves or goes away, thus each fix also changes this list.
 const KNOWN_DIFFERENCES: &[(&str, usize, &str)] = &[
-    (
-        "r5c_shared_fixed",
-        32,
-        "the resolve order of a star (DCM2_pre_resolve_general, task L.3 part b)",
-    ),
-    (
-        "r5c_shared_fixed_with_queries",
-        40,
-        "the resolve order of a star (DCM2_pre_resolve_general, task L.3 part b)",
-    ),
-    (
-        "r5_star",
-        32,
-        "the resolve order of a star (DCM2_pre_resolve_general, task L.3 part b)",
-    ),
-    (
-        "r5_star_with_queries",
-        40,
-        "the resolve order of a star (DCM2_pre_resolve_general, task L.3 part b)",
-    ),
-    (
-        "r5_star_swapped",
-        32,
-        "the resolve order of a star (DCM2_pre_resolve_general, task L.3 part b)",
-    ),
-    (
-        "r5_star_swapped_with_queries",
-        40,
-        "the resolve order of a star (DCM2_pre_resolve_general, task L.3 part b)",
-    ),
-    (
-        "r5b_status_repeat",
-        34,
-        "the node that resolves last moves: the original moves the line (probably DCM2_pre_resolve_general, task L.3 part b)",
-    ),
-    (
-        "r5b_status_repeat_with_queries",
-        42,
-        "the node that resolves last moves: the original moves the line (probably DCM2_pre_resolve_general, task L.3 part b)",
-    ),
-    (
-        "k3b_point_on_fixed_circle",
-        44,
-        "the resolve order of two level-1 points, as in a star (probably DCM2_pre_resolve_general, task L.3 part b): the port moves the other point first",
-    ),
-    (
-        "k3b_point_on_fixed_circle_with_queries",
-        52,
-        "the resolve order of two level-1 points, as in a star (probably DCM2_pre_resolve_general, task L.3 part b): the port moves the other point first",
-    ),
-    (
-        "k3b_point_at_fixed_centre",
-        44,
-        "the resolve order of two level-1 points, as in a star (probably DCM2_pre_resolve_general, task L.3 part b): the port moves the other point first",
-    ),
-    (
-        "k3b_point_at_fixed_centre_with_queries",
-        52,
-        "the resolve order of two level-1 points, as in a star (probably DCM2_pre_resolve_general, task L.3 part b): the port moves the other point first",
-    ),
-    (
-        "k3b_tangent_circles",
-        47,
-        "the resolve order of two level-1 points, as in a star (probably DCM2_pre_resolve_general, task L.3 part b): the port moves the other point first",
-    ),
-    (
-        "k3b_tangent_circles_with_queries",
-        55,
-        "the resolve order of two level-1 points, as in a star (probably DCM2_pre_resolve_general, task L.3 part b): the port moves the other point first",
-    ),
-    (
-        "k3b_centre_order",
-        60,
-        "the pre-resolve stage of the original makes a between-fixed d node of the fixed point 1 at the centre of the fixed circle 3 (task L.3 part b). Thus the resolved list of the original is [2, 1, 4, 3], and the refresh of evaluate asks the point 4 before the circle 3",
-    ),
-    (
-        "k3b_centre_order_with_queries",
-        68,
-        "the pre-resolve stage of the original makes a between-fixed d node of the fixed point 1 at the centre of the fixed circle 3 (task L.3 part b). Thus the resolved list of the original is [2, 1, 4, 3], and the refresh of evaluate asks the point 4 before the circle 3",
-    ),
-    (
-        "lines_and_circle",
-        67,
-        "after the line, the original moves the circle 3 with the translation of the line, and the port moves the point 4 first: the order of the plan. The port sets the circle root of the TANGENT, thus the cause is not the circle root 0",
-    ),
-    (
-        "lines_and_circle_with_queries",
-        81,
-        "after the line, the original moves the circle 3 with the translation of the line, and the port moves the point 4 first: the order of the plan. The port sets the circle root of the TANGENT, thus the cause is not the circle root 0",
-    ),
+    ("r5_star", 51, TRANSLATION_ULP),
+    ("r5_star_with_queries", 59, TRANSLATION_ULP),
+    ("r5_star_swapped", 51, TRANSLATION_ULP),
+    ("r5_star_swapped_with_queries", 59, TRANSLATION_ULP),
+    ("r5_chain", 51, TRANSLATION_ULP),
+    ("r5_chain_with_queries", 59, TRANSLATION_ULP),
+    ("r5_chain_swapped", 51, TRANSLATION_ULP),
+    ("r5_chain_swapped_with_queries", 59, TRANSLATION_ULP),
+    ("r5b_status_repeat", 59, TRANSLATION_ULP),
+    ("r5b_status_repeat_with_queries", 67, TRANSLATION_ULP),
+    ("r5_line_angle_distance", 58, TRANSLATION_ULP),
+    ("r5_line_angle_distance_with_queries", 64, TRANSLATION_ULP),
 ];
+
+/// The cause of the small differences in one translation of a `transform` callback after the second solve: 4 ULP
+/// (the chain), 8 ULP (the star and `r5b_status_repeat`), and 32 ULP (`r5_line_angle_distance`). The rotation
+/// agrees. To find, probably in the incremental `re_evaluate` (path B, task K.4).
+const TRANSLATION_ULP: &str =
+    "a translation of a transform after the second solve is 4 to 32 ULP different (to find, task K.4)";
 
 /// Play a scenario on the port, compare the log with the record, and panic with the first difference.
 ///

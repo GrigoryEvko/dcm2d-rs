@@ -48,6 +48,9 @@ pub struct PlanState {
     pub byte_2660: bool,
     /// The status of the active types table (global data +272 + 8·(+216)): `prepare_for_resolve` writes 2
     pub types_table_status: i32,
+    /// The dwords +2512 and +2516: `prune_overconstrained` writes the class count plus the sum of
+    /// `prune_equivalent`, and the count of the distance and equal radius classes. No reader is known.
+    pub class_counts: (i32, i32),
 }
 
 /// The four temporary lists of `resolve_more`: I, Z, P, and U.
@@ -184,11 +187,19 @@ impl<F: Application> System<F> {
     /// `DCM2_idimension_system::resolve_geometries(0, null, 0, false, false)` (0x64f210, notes sections 29 and
     /// 119.3): the plan of a partition. The result is `false` if the preparation or `resolve_more` stops.
     ///
-    /// The steps that do nothing for the slice: `store_hub_gnode_data` (no hub node), the `DCM2_spline_freedoms`
-    /// object (no spline), `solving_for_foa` (false), `DCM2_artificially_fixed::do_fix` (no node is fixed
-    /// artificially, interpretation: not read), and `unfix_and_resolve` (no drag, no fixed spline freedom, no
-    /// artificially fixed node). After `end_of_resolve`: `update_degree_of_singularity` (0x97d050, not read) and
-    /// slot 81 (`update_solve_sigs`) of each resolved node give no callback.
+    /// The steps that do nothing for the slice, with the condition:
+    ///
+    /// - `store_hub_gnode_data`: no hub node. The `DCM2_spline_freedoms` object: no spline. `solving_for_foa`:
+    ///   false.
+    /// - `DCM2_artificially_fixed::do_fix` (0xb43ef0): `fix_g_nodes` (0xb42a30) returns 0 at once if
+    ///   `resolved_list` is empty (decompiled lines 184 to 190), and the preparation moves each node into
+    ///   `unknown_list`. `fix_p_nodes` (0xb41320) acts only on the TANGENT d nodes of +144 with a normal d node (slot
+    ///   212), which the slice does not have.
+    /// - `unfix_and_resolve`: no drag, no fixed spline freedom, no artificially fixed node.
+    /// - After `end_of_resolve`, `update_degree_of_singularity` (0x97d050) writes +3088 = 0 and adds the singular
+    ///   counts of the numerical nodes (slot 124) of `resolved_list`. The plan of the slice has no numerical node,
+    ///   thus +3088 stays 0, which the port does not keep. Slot 81 (`update_solve_sigs`) of each resolved node gives
+    ///   no callback.
     ///
     /// O(n²) in the nodes for the slice: each resolve tests the partners again.
     pub fn resolve_geometries(&mut self, p: Id<Partition>) -> bool {
@@ -212,8 +223,11 @@ impl<F: Application> System<F> {
     /// - `process_simple_dependence_constraints`: no dependence constraint. The manager globals byte +247 is 0.
     /// - `prepare_drag`, `apply_drag`, and the drag analyser: no drag (the last command is not 3 or 5).
     /// - Slot 3 of +3280: the pointer is null.
-    /// - `pre_process_constraints`, `pre_resolve`, `replace_2d_patterns`, and `prune_overconstrained(false)`: the
-    ///   slice has no constraint that these rules change (interpretation: the rule engine is not read).
+    /// - `pre_process_constraints` (0x644050): its first loops count into global data +128 and +132 with the d node
+    ///   slots 69 and 144, which the port does not keep. Its 25 other calls are not read (interpretation: the slice
+    ///   has no constraint that they change). `replace_2d_patterns`: not read.
+    /// - [`Self::pre_resolve`]: it does nothing for the slice.
+    /// - [`Self::prune_overconstrained`] has the two steps of the slice: the equivalence classes and their buckets.
     /// - The non-rigid sets: the counts of the global data +104, +108, and +112 are 0.
     /// - `pre_res_dim_list` and `pre_res_sys_dim_list`: empty.
     /// - `count_constraints` (0x64ce10): it writes +2448 and +2452, which the resolve does not read (notes
@@ -230,6 +244,10 @@ impl<F: Application> System<F> {
             ((last - 3) & !2) != 0,
             "prepare_for_resolve during a drag comes with task K.5"
         );
+        self.pre_resolve(p);
+        if !self.prune_overconstrained(p) {
+            return false;
+        }
         if self.user_abort(false) {
             return false;
         }
@@ -249,6 +267,71 @@ impl<F: Application> System<F> {
             "the chain finder of option 10180 comes with task K.5"
         );
         true
+    }
+
+    /// `DCM2_idimension_system::pre_resolve()` (0x864d40, notes section 31.2, step 5). O(1) for the slice.
+    ///
+    /// The byte +2723 is 1 during the call and 0 at the end. The slice has no reader of it, thus the port has no
+    /// field. The original has two branches:
+    ///
+    /// - With a localised mode, with the manager globals byte +234 clear, or with `solving_for_foa`:
+    ///   `just_pre_resolve_patt2d_nodes` (0x85f920) on `unknown_list`. It acts only on the nodes of the type 25 (2D
+    ///   pattern), and the slice has none.
+    /// - Else: `DCM2_pre_resolve_general` if the last command (+2800) is not 8 or 9, and if the converted option
+    ///   10280 is not 2 or 3 or the mode m is not 0. Then `DCM2_pre_resolve_2d_patterns`.
+    ///
+    /// The two branches do nothing for the slice, thus the port does not read the manager globals byte +234.
+    pub fn pre_resolve(&mut self, p: Id<Partition>) {
+        let partition = &self.partitions[p];
+        if !matches!(partition.last_command, 8 | 9) {
+            // `conv_pre_resolving_level` (0x336230): the option values 1 to 4 give 0 to 3. The default 4 gives 3.
+            let level = self.globals.options.get(keys::PRE_RESOLVE_LEVEL);
+            // The unsigned test `level − 2 > 1` of the original.
+            if !(2..=3).contains(&level) || partition.mode != 0 {
+                self.pre_resolve_general(p, level);
+            }
+        }
+        self.pre_resolve_2d_patterns(p);
+    }
+
+    /// The entry test of `DCM2_pre_resolve_general` (0x861a20, 0x861a7d thru 0x861a9f and 0x861d90 thru
+    /// 0x861da8). O(1).
+    ///
+    /// For a converted level that is not 1 to 3, the function returns if the global data count +168 (the type 30)
+    /// is 0. For the levels 1 to 3, it returns if the sum of the counts +52 (SYMMETRIC), +80 (PATTERNED), and +168 is
+    /// 2 or less. The slice has none of these constraints, thus the function always returns here.
+    ///
+    /// # Panics
+    ///
+    /// If the function does not return at its entry: the pre-resolve of the symmetric, patterned, and type 30
+    /// constraints comes with task B.4.
+    fn pre_resolve_general(&self, p: Id<Partition>, level: i32) {
+        let data = &self.partitions[p].global_data;
+        // The unsigned test `level − 1 > 2` (`ja` at 0x861a83).
+        let returns = if !(1..=3).contains(&level) {
+            data.type_30 == 0
+        } else {
+            data.symmetric + data.patterned + data.type_30 <= 2
+        };
+        assert!(
+            returns,
+            "the body of DCM2_pre_resolve_general (0x861a20) comes with task B.4"
+        );
+    }
+
+    /// The entry test of `DCM2_pre_resolve_2d_patterns` (0x86a6e0, decompiled lines 402 to 408): the function
+    /// returns if the global data count +84 (the type 25) is 0 or `unknown_list` is empty. O(1).
+    ///
+    /// # Panics
+    ///
+    /// If the function does not return at its entry: the 2D patterns come with task B.4.
+    fn pre_resolve_2d_patterns(&self, p: Id<Partition>) {
+        let partition = &self.partitions[p];
+        let returns = partition.global_data.patterns == 0 || self.g_lists[partition.unknown].is_empty();
+        assert!(
+            returns,
+            "the body of DCM2_pre_resolve_2d_patterns (0x86a6e0) comes with task B.4"
+        );
     }
 
     /// `DCM2_idimension_system::set_depths(n, list)` (0x63a110, notes sections 103.5 and 119.4). O(n).
@@ -683,6 +766,45 @@ mod tests {
             let main = self.s.main;
             self.s.resolve_geometries(main)
         }
+
+        /// The plan facts of the application ids 1, 2, and 3, as `plan_facts` of `dcm-oracle` reads them.
+        fn facts(&self) -> [Fact; 3] {
+            [1, 2, 3].map(|a| {
+                let node = &self.s.g_nodes[self.ids[&a]];
+                Fact {
+                    sequence: node.sequence,
+                    resolvable_type: node.resolvable_type,
+                    s_index_bits: node.s_index.to_bits(),
+                    s_index_case: node.s_index_case,
+                }
+            })
+        }
+    }
+
+    /// The plan facts of one node: the sequence (+320), the resolvable type (+288), and the s index (the bits of
+    /// the value and the case).
+    #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+    struct Fact {
+        /// The sequence of the resolve (+320)
+        sequence: i32,
+        /// The resolvable type (+288)
+        resolvable_type: i32,
+        /// The bits of the value of the s index
+        s_index_bits: u64,
+        /// The case of the s index
+        s_index_case: SIndexCase,
+    }
+
+    impl From<(i32, i32, f64, SIndexCase)> for Fact {
+        /// Make the facts from the sequence, the resolvable type, the value, and the case.
+        fn from((sequence, resolvable_type, value, s_index_case): (i32, i32, f64, SIndexCase)) -> Self {
+            Self {
+                sequence,
+                resolvable_type,
+                s_index_bits: value.to_bits(),
+                s_index_case,
+            }
+        }
     }
 
     fn point(a: usize, x: f64, y: f64) -> (usize, Shape) {
@@ -718,20 +840,20 @@ mod tests {
         }
     }
 
-    /// The resolve order of section 116: P1 (2), then P2 (3), for the two add orders.
+    /// The resolve order of section 116: P1 (2), then P2 (3), for the two add orders. The test
+    /// `the_plan_of_the_star_and_of_the_chain_in_the_original` of `dcm-oracle` measures it (+320 of each node).
     ///
-    /// The port gives P2, then P1: `order_dcm` puts P1 (the larger x) before P2 in `unknown_list`, and Z takes the
-    /// level-1 nodes from its head (decompiled lines 259 to 272 of 0x64a0a0). The probable cause: `pre_resolve`
-    /// (0x864d40) runs `DCM2_pre_resolve_general` (0x861a20, 2217 decompiled lines) with option 10280 at its default
-    /// 4 and the manager globals byte +234 set. That function gives the status 11 to d nodes and moves them to
-    /// `pre_res_dim_list` (`DCM2_do_pre_resolve`, 0x861690). The port does not have it.
+    /// `order_dcm` puts P1 (the larger x) before P2 in `unknown_list`, and Z takes the level-1 nodes from its head
+    /// (decompiled lines 259 to 272 of 0x64a0a0). `prune_overconstrained` gives the classes 1, 2, and 3 to F, P1,
+    /// and P2, and the class buckets reverse them: P2, P1, F. Thus Z holds P1, then P2.
     #[test]
-    #[ignore = "DCM2_pre_resolve_general (0x861a20) is not ported"]
     fn the_star_resolves_p1_then_p2_as_the_oracle_records() {
         for swapped in [false, true] {
             let mut m = star(swapped);
             assert!(m.plan());
             assert_eq!(m.resolve_order(), [2, 3, 1], "swapped: {swapped}");
+            let classes: Vec<[i32; 4]> = [1, 2, 3].iter().map(|a| m.s.g_nodes[m.ids[a]].classes).collect();
+            assert_eq!(classes, [[0, 1, 0, 0], [0, 2, 0, 0], [0, 3, 0, 0]]);
         }
     }
 
@@ -756,6 +878,48 @@ mod tests {
         assert_eq!(m.s.g_nodes[m.ids[&2]].root_number, 0);
     }
 
+    /// Two solves of the star. `tidy_up` (task S.3) writes `e_status` 1 after the compute (task S.2), and the test
+    /// writes it after the plan. The second `prepare` then moves the nodes back into `unknown_list`, and
+    /// `initialise_nodes` activates the passive bonds and resets the plan facts of each node.
+    #[test]
+    fn a_second_solve_activates_the_bonds_and_resets_the_plan_facts() {
+        let mut m = star(false);
+        assert!(m.plan());
+        let first = m.resolve_order();
+        let main = m.s.main;
+        let (f, p1) = (m.ids[&1], m.ids[&2]);
+        assert_eq!(m.s.g_nodes[f].bond_counts.0, [0, 2]);
+        // A heap object of P1, an s index of the case 4, and a root number that is not 0.
+        m.s.g_nodes[p1].root_number = 1;
+        m.s.set_s_index_case(p1, SIndexCase::LARGE);
+        m.s.add_to_level_1(main, p1);
+        let resolved = m.s.partitions[main].resolved;
+        move_to_list(&mut m.s.g_nodes, &mut m.s.g_lists, p1, Some(resolved), None);
+        m.s.partitions[main].e_status = 1;
+        assert!(m.s.evaluate_prepare(main, 1, &[]));
+        let unknown = m.s.partitions[main].unknown;
+        assert_eq!(m.names(unknown), [1, 2, 3]);
+        for a in [1, 2, 3] {
+            let node = &m.s.g_nodes[m.ids[&a]];
+            let [active, total] = node.bond_counts.0;
+            assert_eq!(active, total, "the bonds of node {a} are active again");
+            let facts = (
+                node.root_number,
+                node.s_index,
+                node.s_index_case,
+                node.sequence,
+                node.resolvable_type,
+            );
+            assert_eq!(facts, (0, 0.0, SIndexCase(2), -1, 0), "node {a}");
+        }
+        let plan = &m.s.partitions[main].plan;
+        assert!(plan.level_1_table.is_empty());
+        assert!(plan.level_1_heap.is_empty());
+        assert!(m.plan());
+        assert_eq!(m.resolve_order(), first);
+        assert_eq!(m.s.g_nodes[f].bond_counts.0, [0, 2]);
+    }
+
     #[test]
     fn the_levels_of_the_star_and_of_the_fixed_node() {
         let mut m = star(false);
@@ -770,8 +934,11 @@ mod tests {
         assert!(m.plan());
     }
 
+    /// The chain of `r5_chain`: F (1) fixed, DISTANCE 2.0 F–P1 and P1–P2. The test
+    /// `the_plan_of_the_star_and_of_the_chain_in_the_original` of `dcm-oracle` measures the s index of P1 (the
+    /// case 3 with 0.04210821308224569) and of P2 (the case 4 with 2.0), and the resolve order P2, P1, F.
     #[test]
-    fn the_chain_gives_the_levels_2_and_3_and_stops_at_the_s_index_of_two_bonds() {
+    fn the_chain_gives_the_s_index_of_two_bonds_and_the_resolve_order_of_the_original() {
         for swapped in [false, true] {
             let (f, p1, p2) = (point(1, 0.0, 0.0), point(2, 1.5, 0.2), point(3, 3.2, 0.5));
             let geometry = if swapped { [f, p2, p1] } else { [f, p1, p2] };
@@ -789,10 +956,72 @@ mod tests {
                 (2.0, SIndexCase::LARGE)
             );
             assert_ne!(m.s.g_nodes[p2].flags & super::super::resolve::S_INDEX_SET, 0);
-            let stop = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| m.plan()));
-            let message = stop.expect_err("the s index of two bonds is open");
-            let text = message.downcast_ref::<String>().cloned().unwrap_or_default();
-            assert!(text.contains("s_index_from_two"), "{text}");
+            // P1 has two bonds: the solver of two bonds gives the bits of the original.
+            m.s.set_s_index(p1);
+            let s = (m.s.g_nodes[p1].s_index.to_bits(), m.s.g_nodes[p1].s_index_case);
+            assert_eq!(
+                s,
+                (0.042_108_213_082_245_69_f64.to_bits(), SIndexCase::VALUE),
+                "swapped: {swapped}"
+            );
+            assert!(m.plan());
+            assert_eq!(m.resolve_order(), [3, 2, 1], "swapped: {swapped}");
+            // The facts of the oracle after the solve: F keeps the s index of `construct`.
+            let expected = [
+                (3, 4, 0.0, SIndexCase::ZERO),
+                (2, 4, 0.042_108_213_082_245_69, SIndexCase::VALUE),
+                (1, 4, 2.0, SIndexCase::LARGE),
+            ];
+            assert_eq!(m.facts(), expected.map(Fact::from), "swapped: {swapped}");
+        }
+    }
+
+    /// The facts of the oracle for a point and a line with two bonds (`the_s_index_of_line_partners_in_the_original`
+    /// of `dcm-oracle`): the models a (a fixed line, a point with a distance to the line, a point on the line), b (a
+    /// point with a distance to a fixed point and to a free line), and c (a line with a distance to a fixed point and
+    /// to a free point). The first id is the fixed geometry.
+    #[test]
+    fn the_s_index_of_a_point_and_a_line_with_line_partners_agrees_with_the_original() {
+        /// One model: the geometry, the dimensions, and the facts of the original.
+        type Case<'a> = (&'a [(usize, Shape)], &'a [Dim], [Fact; 3]);
+        let line = |a: usize, p: [f64; 2], d: [f64; 2]| (a, Shape::Line(p, d));
+        let models: [Case<'_>; 3] = [
+            (
+                &[line(1, [0.0, 0.0], [1.0, 0.0]), point(2, 2.0, 3.0), point(3, 5.0, 0.5)],
+                &[
+                    (10, DType::Distance, 4.0, 2, 1),
+                    (11, DType::Coincident, 0.0, 3, 1),
+                    (12, DType::Distance, 6.0, 2, 3),
+                ],
+                [
+                    Fact::from((3, 4, 0.0, SIndexCase::ZERO)),
+                    Fact::from((2, 4, 0.768_221_279_597_375_7, SIndexCase::VALUE)),
+                    Fact::from((1, 4, 0.768_221_279_597_375_7, SIndexCase::VALUE)),
+                ],
+            ),
+            (
+                &[point(1, 0.0, 0.0), point(2, 1.5, 0.2), line(3, [3.0, 1.0], [0.6, 0.8])],
+                &[(10, DType::Distance, 2.0, 1, 2), (11, DType::Distance, 1.0, 2, 3)],
+                [
+                    Fact::from((3, 4, 0.0, SIndexCase::ZERO)),
+                    Fact::from((2, 4, 0.700_467_716_482_395_1, SIndexCase::VALUE)),
+                    Fact::from((1, 4, 2.0, SIndexCase::LARGE)),
+                ],
+            ),
+            (
+                &[point(1, 0.0, 0.0), line(2, [1.0, 0.3], [0.8, 0.6]), point(3, 3.2, 2.5)],
+                &[(10, DType::Distance, 2.0, 1, 2), (11, DType::Distance, 1.0, 2, 3)],
+                [
+                    Fact::from((3, 4, 0.0, SIndexCase::ZERO)),
+                    Fact::from((2, 4, 0.999_805_924_163_039_9, SIndexCase::VALUE)),
+                    Fact::from((1, 4, 2.0, SIndexCase::LARGE)),
+                ],
+            ),
+        ];
+        for (i, (geometry, dims, expected)) in models.into_iter().enumerate() {
+            let mut m = Model::new(geometry, dims, &[1]);
+            assert!(m.plan(), "model {i}");
+            assert_eq!(m.facts(), expected, "model {i}");
         }
     }
 
@@ -804,8 +1033,10 @@ mod tests {
         let main = m.s.main;
         assert_eq!(m.s.partition_resolve_level(main, m.ids[&3]), 1);
         assert!(m.plan());
-        assert_eq!(m.resolve_order()[0], 3);
-        assert_eq!(m.resolve_order().len(), 3);
+        // Measured in the original: the classes F2 1, F1 2, P 3, and the resolve order P, F2, F1.
+        let classes: Vec<i32> = [1, 2, 3].iter().map(|a| m.s.g_nodes[m.ids[a]].classes[1]).collect();
+        assert_eq!(classes, [2, 1, 3]);
+        assert_eq!(m.resolve_order(), [3, 2, 1]);
     }
 
     #[test]
@@ -820,7 +1051,56 @@ mod tests {
         let main = m.s.main;
         assert_eq!(m.s.partition_resolve_level(main, m.ids[&3]), 1);
         assert!(m.plan());
-        assert_eq!(m.resolve_order()[0], 3);
+        // Measured in the original: L, then F, then L0.
+        assert_eq!(m.resolve_order(), [3, 2, 1]);
+    }
+
+    /// The classes of the circles of `r5_circle_radius_tangent` that the original gives (measured): C0 [0, 1, 1, 0]
+    /// and C [0, 2, 2, 0]. The model of the test has no RADIUS, which does not change the classes.
+    #[test]
+    fn two_tangent_circles_have_the_classes_of_the_original() {
+        let geometry = [(1, Shape::Circle([0.0, 0.0], 2.0)), (2, Shape::Circle([3.5, 0.4], 1.2))];
+        let dims = [(10, DType::Tangent, 0.0, 2, 1)];
+        let mut m = Model::new(&geometry, &dims, &[1]);
+        let main = m.s.main;
+        assert!(m.s.prune_overconstrained(main));
+        let classes: Vec<[i32; 4]> = [1, 2].iter().map(|a| m.s.g_nodes[m.ids[a]].classes).collect();
+        assert_eq!(classes, [[0, 1, 1, 0], [0, 2, 2, 0]]);
+    }
+
+    /// A COINCIDENT between two points is an identity: the fixed point F and the point P share the class 1 of F,
+    /// and Q gets the class 2.
+    #[test]
+    fn a_coincident_point_shares_the_class_of_its_partner() {
+        let geometry = [point(1, 0.0, 0.0), point(2, 0.1, 0.2), point(3, 2.0, 1.0)];
+        let dims = [(10, DType::Coincident, 0.0, 1, 2), (11, DType::Distance, 2.0, 1, 3)];
+        let mut m = Model::new(&geometry, &dims, &[1]);
+        let main = m.s.main;
+        let unknown = m.s.partitions[main].unknown;
+        assert_eq!(m.names(unknown)[0], 1);
+        let counts = m.s.prune_equivalent(main, false);
+        let classes: Vec<i32> = [1, 2, 3].iter().map(|a| m.s.g_nodes[m.ids[a]].classes[1]).collect();
+        assert_eq!(classes, [1, 1, 2]);
+        assert_eq!(counts.classes, 2);
+    }
+
+    /// The classes of `r5_line_angle_distance` that the original gives (measured at +148 to +163 after the solve):
+    /// L0 1, F 2, L 3. The criterion of the original puts F before L0 (measured), thus `order_dcm` gives F, L0, L.
+    /// `DCM2_between_fixed::add_equivalents` (0x25d930) puts the fixed line before the fixed point. It is not a
+    /// reversal of the fixed nodes: the two fixed points of `r5_point_two_distances` keep the order of the sort
+    /// (measured).
+    #[test]
+    fn the_line_model_has_the_classes_of_the_original() {
+        let geometry = [
+            (1, Shape::Line([0.0, 0.0], [1.0, 0.0])),
+            point(2, 0.0, 3.0),
+            (3, Shape::Line([1.0, 0.5], [0.9, 0.435_889_894_354_067_4])),
+        ];
+        let dims = [(10, DType::Angle, 0.5, 1, 3), (11, DType::Distance, 1.0, 3, 2)];
+        let mut m = Model::new(&geometry, &dims, &[1, 2]);
+        assert!(m.plan());
+        let classes: Vec<[i32; 4]> = [1, 2, 3].iter().map(|a| m.s.g_nodes[m.ids[a]].classes).collect();
+        assert_eq!(classes, [[1, 0, 0, 1], [0, 2, 0, 0], [3, 0, 0, 2]]);
     }
 
     #[test]

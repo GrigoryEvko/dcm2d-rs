@@ -187,6 +187,10 @@ pub struct GNode {
     /// The identity class (+144): `prune_identity` (0x632cd0) gives each point, line, and circle of main a class
     /// number from 1. The nodes that identity bonds connect have the same class. The constructor writes 0.
     pub identity_class: i32,
+    /// The equivalence classes (+148 to +163): the parallel class (+148), the concentric class (+152), the equal
+    /// radius class (+156), and the distance class (+160). `reset_equivalence_classes` (0x5e82e0) writes 0 into
+    /// the four, and `partition_geometry` (0x493ac0) writes them.
+    pub classes: [i32; 4],
 }
 
 impl GNode {
@@ -228,6 +232,7 @@ impl GNode {
             root_number: 0,
             changed: super::changes::NO_CHANGE,
             identity_class: 0,
+            classes: [0; 4],
         }
     }
 }

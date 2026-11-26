@@ -333,22 +333,10 @@ impl<F: Application> System<F> {
         g.previous_underdefined[1] = g.underdefined;
     }
 
-    /// The tail of the partition reset [`System::reset`] (the clone 0x640e30) for a partition that is not solved:
-    /// [`System::reset_tail`] with `a3` and a4 = false. O(n) in the nodes.
-    ///
-    /// # Panics
-    ///
-    /// For a solved partition (`e_status` not 0): `System::reset` runs `clean_up_nodes` and writes 0 first.
+    /// The partition reset `DCM2_idimension_system::reset(P, a3)`: the clone 0x640e30, thus [`System::reset`]. A
+    /// solved partition (`e_status` not 0) gets `clean_up_nodes` first. O(n) in the nodes.
     pub(crate) fn reset_partition(&mut self, p: Id<Partition>, a3: bool) {
-        let partition = &self.partitions[p];
-        if partition.reset_locked {
-            return;
-        }
-        assert!(
-            partition.e_status == 0,
-            "the tail of the reset needs a partition that System::reset cleaned up"
-        );
-        self.reset_tail(p, a3, false);
+        self.reset(p, a3);
     }
 }
 

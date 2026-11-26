@@ -19,6 +19,7 @@ use crate::model::list::{move_all, move_to_list, nodes_of};
 use crate::model::status::TStatus;
 use crate::model::transform::Transform2d;
 use crate::model::view::ApplyState;
+use crate::resolve::s_index::SIndex;
 
 /// The factor 0.2 of the linear accuracy of the partition constructor (the double at 0xb89f20).
 const ACCURACY_FACTOR: f64 = 0.2;
@@ -51,6 +52,23 @@ pub struct GlobalData {
     pub types_table: i32,
     /// The alignment counters (+172 to +184): `set_alignment` (0x3ff6b0) adds to them, and `zero` clears them
     pub alignments: super::AlignmentCounts,
+    /// The count of the SYMMETRIC constraints (+52): `count_dimension` (0x5a62e0) for the type 9. The slice has
+    /// none.
+    pub symmetric: i32,
+    /// The count of the PATTERNED constraints (+80): `count_dimension` for the type 16. The slice has none.
+    pub patterned: i32,
+    /// The count of the 2D pattern geometries (+84): `count_geometry` (0x5a6230) for the type 25. The slice has
+    /// none.
+    pub patterns: i32,
+    /// The count of the constraints of the type 30 (+168): `count_dimension` for the type 30. The slice has none.
+    pub type_30: i32,
+    /// The count of the DISTANCE constraints (+40): `count_dimension` for the type 0
+    pub distances: i32,
+    /// The count of the TANGENT constraints (+44): `count_dimension` for the type 7. `prune_parallel_profiles`
+    /// (0xa30f00) reads it.
+    pub tangents: i32,
+    /// The count of the PARALLEL and PERPENDICULAR constraints (+48): `count_dimension` for the types 4 and 5
+    pub parallels: i32,
 }
 
 impl GlobalData {
@@ -71,6 +89,22 @@ impl GlobalData {
             other @ (3..=11 | 16..=21 | 24..=26) => {
                 panic!("the geometry count of the type {other} comes with tasks B.3, B.4, and B.5")
             }
+            _ => {}
+        }
+    }
+
+    /// `DCM2_global_data::count_dimension(type)` (0x5a62e0) for the types of the slice and the types that the
+    /// pre-resolve gate reads: 0 adds 1 to +40, 4 and 5 to +48, 7 to +44, 9 to +52, 16 to +80, and 30 to +168. The
+    /// types 1, 2, and 6 have no counter. The port keeps no counter for the other types, which the slice does not
+    /// have (`add_d` stops for them).
+    pub fn count_dimension(&mut self, kind: i32) {
+        match kind {
+            0 => self.distances += 1,
+            4 | 5 => self.parallels += 1,
+            7 => self.tangents += 1,
+            9 => self.symmetric += 1,
+            16 => self.patterned += 1,
+            30 => self.type_30 += 1,
             _ => {}
         }
     }
@@ -262,9 +296,13 @@ impl<F: Application> System<F> {
     /// `DCM2_g_node::initialise()` (slot 194, 0x5fa9b0) for a geometry node of the slice (notes sections 93.5,
     /// 110.2, and 113.2).
     ///
+    /// `DCM2_roots::reset` (0x948130, decompiled line 74) makes the roots vector [0], writes +40 = 0 and the byte
+    /// +48 = 1. Thus `DCM2_roots::current` and the root number become 0.
+    /// `set_s_index_by_value(0.0)` (0x901ee0, line 84) writes the value 0.0 and the case of `set_case_from_value`,
+    /// which is 2 for 0.0.
+    ///
     /// The fields that the port does not keep: geometry +372 bit 4 (`set_being_moved(false)`), +276, +296 to
-    /// +311, +328, +336, +360, +368, +376, +448 (−1), +456 (−1.0), +464, the roots (`DCM2_roots::reset`), and the
-    /// case of the s index data. The node data (slot 45, 0x5de470) writes its +16 = 0 and its +24 = `my_set`,
+    /// +311, +328, +336, +360, +368, +376, +448 (−1), +456 (−1.0), and +464. The node data (slot 45, 0x5de470) writes its +16 = 0 and its +24 = `my_set`,
     /// which is null for a partition list. A node of the slice has no p nodes. `modify_type_classes` (0xb32240)
     /// is true only if the types table has the status 1. Interpretation, not read: no writer of 1 runs before
     /// `initialise_nodes`, thus `create_new_type_classes` does not run.
@@ -293,11 +331,17 @@ impl<F: Application> System<F> {
         // Slot 29 (`set_status(1, false)`, 0x930f20), then slot 33 (`copy_status_to_computing_slots`, 0x9d6590).
         node.s_status[k] = UNRESOLVED;
         node.s_status = [node.s_status[k]; 3];
+        node.root_number = 0;
         node.resolvable_type = 0;
         node.depth = -1;
         node.array_index = -1;
         // `set_s_index_by_value(0.0)` (0x901ee0) also sets bit 29 of +488. The mask of +488 that follows clears it.
-        node.s_index = 0.0;
+        let mut s = SIndex {
+            value: 0.0,
+            case: node.s_index_case,
+        };
+        s.set_case_from_value();
+        (node.s_index, node.s_index_case) = (s.value, s.case);
         node.heap_key = 0.0;
         node.sequence = -1;
         node.flags &= 0x8_0000;
@@ -321,9 +365,13 @@ impl<F: Application> System<F> {
     /// previous statuses get the current status. The flag word starts at 0 (no offset tree in the slice), and the
     /// rules of `set_identity` (0x400e90) and of the types 0, 2, and 43 set bit 0 and bit 8 again.
     ///
-    /// Open (not ported): `DCM2_dimension_data::initialise(g2 byte +138, a1)`, the flag word +228, slot 38
-    /// (`set_rigidity`), slot 52 (`activate(true)`), and slot 258 (`set_alignment(null)`). Slot 210
-    /// (`update_type_classes`, 0x2802a0) returns at once, because `modify_type_classes` is false.
+    /// Then slot 52 (`activate(true)`, 0x414b30), which activates the two bonds again, and slot 258
+    /// (`set_alignment(null)`, decompiled lines 68 and 69). The resolve of a solve with a fixed end makes a bond
+    /// passive, and only slot 52 makes it active again.
+    ///
+    /// Open (not ported): `DCM2_dimension_data::initialise(g2 byte +138, a1)`, the flag word +228, and slot 38
+    /// (`set_rigidity`). Slot 210 (`update_type_classes`, 0x2802a0) returns at once, because `modify_type_classes`
+    /// is false.
     fn initialise_d_node(&mut self, d: Id<DNode>) {
         let k = super::edit::status_slot(self.globals.apply_state.0);
         let iteration = self.solve_iteration;
@@ -346,8 +394,8 @@ impl<F: Application> System<F> {
             0 if k1 == GeometryKind::LINE && k2 == GeometryKind::LINE => node.flags |= 0x100,
             _ => {}
         }
-        // Slot 52, `activate(true)` (0x4147f6): the root steps.
-        self.activate_roots(d);
+        self.activate(d);
+        self.set_alignment(d);
     }
 
     /// `DCM2_g_node::initialise_resolving_bias()` (0x5f5f80) and `DCM2_resolving_bias::initialise()` (0x8fc530): the
@@ -443,10 +491,11 @@ impl<F: Application> System<F> {
     /// - `mark_inequality_dependents` (0x72f430): the e list is empty.
     /// - `impose_pre_snap_position`: the manager globals byte +28 is 0.
     ///
-    /// The objects that the port does not keep: the level-1 heap (+224) and the undesirable heap (+232) with
-    /// their hash tables (+2832, +2848), the types tables, the direction alignment table, the internal freedom
-    /// list, the bytes +2534 and +2661, the dword +2824, and the manager globals byte +27. The resolve stage
-    /// makes its own heaps.
+    /// The new level-1 heap (+224) and the empty hash table of its objects (+2832): decompiled lines 44 to 70. The
+    /// port has no undesirable heap (+232) and no hash table +2848 (task K.5).
+    ///
+    /// The objects that the port does not keep: the types tables, the direction alignment table, the internal
+    /// freedom list, the bytes +2534 and +2661, the dword +2824, and the manager globals byte +27.
     pub fn initialise_nodes(&mut self, p: Id<Partition>, a1: bool) {
         let _ = a1;
         self.partitions[p].global_data.zero();
@@ -477,29 +526,53 @@ impl<F: Application> System<F> {
         data.biased = data
             .biased
             .wrapping_add(i32::try_from(biased).expect("a partition holds less than 2^31 nodes"));
+        let plan = &mut self.partitions[p].plan;
+        plan.level_1_heap = crate::model::heap::Heap::new();
+        plan.level_1_items = crate::model::arena::Arena::new();
+        plan.level_1_table.clear();
         self.partitions[p].plan_counter = 1;
         self.initialise_accuracies(p);
         self.partitions[p].global_data.types_table = 0;
     }
 
-    /// `DCM2_idimension_system::clean_up_nodes()` (0x640850) for the slice: the lists of a solved partition go back
-    /// into the unknown list. O(n).
+    /// `DCM2_idimension_system::clean_up_nodes()` (0x640850, notes section 110.7) for the slice: the lists of a
+    /// solved partition go back into the unknown list. O(n).
     ///
-    /// The unresolved list, then the resolved list, move into the unknown list, each node to the head. Thus the
-    /// unknown list becomes reverse(resolved) ++ reverse(unresolved) ++ the old unknown list. The temporary lists
-    /// "gtemp" and "gtemp2" keep this order. Slot 255 of a g node is empty.
-    ///
-    /// Open (not ported): the erase of the system dimension, radius, and equation lists and of the soft references,
-    /// `DCM2_d_node_list::clean_up`, slot 315 (`null_system_pointers`), `restore_cf_list`, `restore_offset_tree`,
-    /// slot 37 (`DCM2_g_node::clean_up`, 0x5fb440), `set_undo_for_dynamic`, and `initialise_step_handlers(false)`.
+    /// 1. The index of the active types table (global data +216) becomes 0. The depth manager, the types tables, the
+    ///    constraint loops, and the internal freedom table have no state in the port.
+    /// 2. The erase of the list at +2648, of the system dimension list (+144), of the system radius list (+152), of
+    ///    the system equation list (+200), and of the soft references (+216). The port has only the system
+    ///    dimension list, and step 17 of `partition()` erases it before the reset. The pre-resolve lists (+120,
+    ///    +128) are empty.
+    /// 3. `DCM2_d_node_list::clean_up` on the dimension list: slot 37 of a d node (`DCM2_d_node::clean_up`,
+    ///    0x414c90) moves a bond back to its initial g node. Only an identity or a split moves a bond, and the slice
+    ///    has none. The other d and r lists are empty.
+    /// 4. The unresolved list (+80), the resolved list (+72), and the unresolvable list (+88) move into the unknown
+    ///    list, each node to the head. Thus the unknown list becomes reverse(unresolvable) ++ reverse(resolved) ++
+    ///    reverse(unresolved) ++ the old unknown list.
+    /// 5. The temporary lists "gtemp" and "gtemp2" keep this order. Slot 255, slot 315 (`null_system_pointers`),
+    ///    `restore_cf_list`, and `restore_offset_tree` have no effect on a plain g node. Slot 37
+    ///    (`DCM2_g_node::clean_up`, 0x5fb440) deletes the rigid transforms of the geometry (slot 25, 0x5b0ae0). The
+    ///    other objects of that function have no state in the port.
+    /// 6. `set_undo_for_dynamic`, the two heaps with their hash tables, the artificially fixed object, the g2
+    ///    object at +72, `initialise_step_handlers(false)`, the byte +2537, and the dword +2528 have no state in
+    ///    the port. The resolve stage makes its own heaps.
     ///
     /// # Panics
     ///
-    /// If an internal g node is in a list: `DCM2_g_node::clean_up` erases it (slot 21).
+    /// If an internal g node is in a list: `DCM2_g_node::clean_up` erases it (slot 21). Also if the system
+    /// dimension list holds a node: the erase of a between-fixed d node of a partition that is not main is not in
+    /// the slice.
     fn clean_up_nodes(&mut self, p: Id<Partition>) {
+        self.partitions[p].global_data.types_table = 0;
         let partition = &self.partitions[p];
+        assert!(
+            self.d_lists[partition.system_dimensions].is_empty(),
+            "the erase of the system dimension list in clean_up_nodes is not in the slice: partition() erases it"
+        );
         let (unknown, resolved, unresolved) = (partition.unknown, partition.resolved, partition.unresolved);
-        for source in [unresolved, resolved] {
+        let sources = [Some(unresolved), Some(resolved), partition.plan.unresolvable];
+        for source in sources.into_iter().flatten() {
             move_all(
                 &mut self.g_nodes,
                 &mut self.g_lists,
@@ -508,13 +581,17 @@ impl<F: Application> System<F> {
                 |nodes, lists, node, target| move_to_list(nodes, lists, node, target, None),
             );
         }
-        assert!(
-            nodes_of(&self.g_nodes, &self.g_lists, unknown)
-                .into_iter()
-                .all(|g| !self.g_nodes[g].geometry.internal),
-            "the erase of an internal g node in clean_up comes with the resolve stage"
-        );
-        self.partitions[p].global_data.types_table = 0;
+        for g in nodes_of(&self.g_nodes, &self.g_lists, unknown) {
+            let node = &mut self.g_nodes[g];
+            assert!(
+                !node.geometry.internal,
+                "the erase of an internal g node in clean_up comes with the resolve stage"
+            );
+            if !node.geometry.is_not_geometry() {
+                node.geometry.slots.rigid = None;
+                node.geometry.slots.rigid_copy = None;
+            }
+        }
     }
 
     /// `DCM2_idimension_system::reset(P, b)`: the clone 0x640e30 of [`Self::reset_with`] with a1 = false, a2 =
@@ -568,34 +645,48 @@ impl<F: Application> System<F> {
         partition.solved_statuses_set = false;
     }
 
-    /// `DCM2_idimension_system::prepare(command, last, a3)` (0x6413f0): the full path (notes section 26.1, step 4).
-    ///
-    /// `reset(P, false)`, the last command 1, the apply-transforms state 1, `reset_inversion_flag_cache` (0x663690)
-    /// on the unknown, the resolved, and the unresolved list, `order_dcm` if the manager globals byte +244 is set,
-    /// and `initialise_nodes(a3)`. The result is `true`. The inversion flag cache is the bits 0 to 2 of geometry
-    /// +376 of a circle (the type bits 0x404), which the port does not keep.
+    /// `DCM2_idimension_system::prepare(command, &last, a3)` (0x6413f0) with no out-parameter: the result of
+    /// [`Self::prepare_with_last`] is not `None`. O(n log n), as [`Self::prepare_with_last`].
+    pub fn prepare(&mut self, p: Id<Partition>, command: i32, a3: bool) -> bool {
+        self.prepare_with_last(p, command, a3).is_some()
+    }
+
+    /// `DCM2_idimension_system::prepare(command, &last, a3)` (0x6413f0, notes sections 26.1 step 4 and 118.3). The
+    /// result is `None` after a user abort, else the out-parameter `DCM2_last_status` (`true` for 1).
     ///
     /// Before the two paths, the byte +2785 becomes 0, and the user abort test without a reset runs
-    /// ([`Self::user_abort`]). An abort gives the result `false` and no other change.
+    /// ([`Self::user_abort`]). An abort gives `None` and no other change. Else the last status starts at 0.
     ///
-    /// # Panics
+    /// The incremental path occurs if the last command is 1, 2, or 6, and the command is 2 or 6. It keeps the plan of
+    /// the last solve (the decompiled lines 41 thru 106, notes section 118.3):
     ///
-    /// For the incremental path (the last command 1, 2, or 6, and the command 2 or 6): the reuse of a plan in
-    /// `re_evaluate_compute` comes with task K.4.
+    /// 1. If `e_status` is 1 or 3 and the command is 2, the partition becomes undone: the apply-transforms state 1
+    ///    first, and at step 4 the g2 globals byte +136 = 1 and `e_status` 2.
+    /// 2. [`Self::incremental_statuses`]: `toggle_status` if `e_status` is 2, `inter_eq_current` on the node lists,
+    ///    and `re_initialise(command != 2)` on the g lists in the state 0. The result is the last status: `true` if
+    ///    `e_status` is 1, or if it is 3 and the command is 2.
+    /// 3. `splines_and_conics_undo_control_points` and `splines_and_conics_inter_eq_current` need the conic and
+    ///    spline counts of the global data (+28, +32), which are 0 in the slice. `update_inversion_flag_inter_cache`
+    ///    (0x6636b0) on the unknown, the resolved, and the unresolved list changes bit 1 of geometry +376 of a
+    ///    circle, which the port does not keep.
+    /// 4. The write of step 1, then the last command becomes the command, and `e_status` becomes 2 for the command
+    ///    2, else 1.
     ///
-    /// The out-parameter `DCM2_last_status` of the original is not ported: the full path writes 0 into it. O(n log
-    /// n) criteria through `order_dcm`, and O(n) for the other steps.
-    pub fn prepare(&mut self, p: Id<Partition>, command: i32, a3: bool) -> bool {
+    /// The full path: `reset(P, false)`, the last command 1, the apply-transforms state 1,
+    /// `reset_inversion_flag_cache` (0x663690) on the unknown, the resolved, and the unresolved list, `order_dcm` if
+    /// the manager globals byte +244 is set, and `initialise_nodes(a3)`. The last status stays 0. The inversion flag
+    /// cache is the bits 0 to 2 of geometry +376 of a circle (the type bits 0x404), which the port does not keep.
+    ///
+    /// O(n log n) criteria through `order_dcm`, and O(n) for the other steps.
+    pub fn prepare_with_last(&mut self, p: Id<Partition>, command: i32, a3: bool) -> Option<bool> {
         self.partitions[p].solved_statuses_set = false;
         if self.user_abort(false) {
-            return false;
+            return None;
         }
         let last = self.partitions[p].last_command;
-        let incremental = matches!(last, 1 | 2 | 6) && (command & !4) == 2;
-        assert!(
-            !incremental,
-            "the incremental path of prepare (the reuse of a plan in re_evaluate_compute) comes with task K.4"
-        );
+        if matches!(last, 1 | 2 | 6) && (command & !4) == 2 {
+            return Some(self.prepare_incremental(p, command));
+        }
         self.reset(p, false);
         self.partitions[p].last_command = 1;
         self.globals.apply_state = ApplyState(1);
@@ -603,7 +694,25 @@ impl<F: Application> System<F> {
             self.order_dcm(p);
         }
         self.initialise_nodes(p, a3);
-        true
+        Some(false)
+    }
+
+    /// The incremental path of `prepare` (0x6413f0, the decompiled lines 41 thru 106): the steps in the description
+    /// of [`Self::prepare_with_last`]. The result is the last status. O(n) in the nodes.
+    fn prepare_incremental(&mut self, p: Id<Partition>, command: i32) -> bool {
+        let e_status = self.partitions[p].e_status;
+        let undone = (e_status & !2) == 1 && command == 2;
+        if undone {
+            self.globals.apply_state = ApplyState(1);
+        }
+        let last = self.incremental_statuses(p, command);
+        if undone {
+            self.globals.prepare_undone = true;
+        }
+        let partition = &mut self.partitions[p];
+        partition.last_command = command;
+        partition.e_status = if command == 2 { 2 } else { 1 };
+        last
     }
 }
 
@@ -1021,25 +1130,33 @@ mod tests {
             (3, Shape::Point([2.0, 0.0])),
             (4, Shape::Point([3.0, 0.0])),
             (5, Shape::Point([4.0, 0.0])),
+            (6, Shape::Point([5.0, 0.0])),
         ]);
         let main = s.main;
         let ids = unknown(&s);
         let (resolved, unresolved) = (s.partitions[main].resolved, s.partitions[main].unresolved);
-        // resolved = [n0, n1] and unresolved = [n2, n3] from the head. n4 stays in the unknown list.
+        let unresolvable = s.g_lists.insert(crate::model::list::NodeList::new());
+        s.partitions[main].plan.unresolvable = Some(unresolvable);
+        // resolved = [n0, n1], unresolved = [n2, n3], and unresolvable = [n5] from the head. n4 stays in the
+        // unknown list.
         for (g, list) in [
             (ids[1], resolved),
             (ids[0], resolved),
             (ids[3], unresolved),
             (ids[2], unresolved),
+            (ids[5], unresolvable),
         ] {
             move_to_list(&mut s.g_nodes, &mut s.g_lists, g, Some(list), None);
         }
+        s.g_nodes[ids[0]].geometry.slots.rigid = Some(Transform2d::IDENTITY);
         s.partitions[main].e_status = 1;
         s.partitions[main].last_command = 1;
         s.partitions[main].state_check = Some((3, ids.clone()));
         s.reset(main, false);
-        // unknown = reverse(resolved) ++ reverse(unresolved) ++ the old unknown list.
-        assert_eq!(unknown(&s), [ids[1], ids[0], ids[3], ids[2], ids[4]]);
+        // unknown = reverse(unresolvable) ++ reverse(resolved) ++ reverse(unresolved) ++ the old unknown list.
+        assert_eq!(unknown(&s), [ids[5], ids[1], ids[0], ids[3], ids[2], ids[4]]);
+        // Slot 37 (`DCM2_g_node::clean_up`) deletes the rigid transforms.
+        assert_eq!(s.g_nodes[ids[0]].geometry.slots.rigid, None);
         let p = &s.partitions[main];
         assert_eq!((p.e_status, p.last_command, p.changed_status), (0, 1, 4));
         assert_eq!(p.state_check, Some((3, ids.clone())));
@@ -1136,6 +1253,37 @@ mod tests {
         assert_eq!(previous, [[11, 11], [11, 11], [0, 0]]);
         let p = &s.partitions[main];
         assert_eq!((p.e_status, p.last_command, p.plan_counter), (0, 1, 1));
+        assert!(s.app.take_log().is_empty());
+    }
+
+    #[test]
+    fn the_incremental_path_keeps_the_lists_and_gives_the_last_status() {
+        let mut s = system(&[(1, Shape::Point([0.0, 0.0])), (2, Shape::Point([1.0, 0.0]))]);
+        let main = s.main;
+        let [a, b] = unknown(&s)[..] else { panic!("two nodes") };
+        assert_eq!(s.prepare_with_last(main, 1, false), Some(false));
+        // A solved partition: e_status 1, with the status 11 of the last output in +496.
+        s.partitions[main].e_status = 1;
+        s.g_nodes[a].status = 11;
+        s.globals.apply_state = ApplyState(4);
+        assert_eq!(s.prepare_with_last(main, 6, false), Some(true));
+        let q = &s.partitions[main];
+        assert_eq!((q.last_command, q.e_status, q.plan_counter), (6, 1, 1));
+        // `inter_eq_current` copies +496 into +500, and `re_initialise` writes the start values in the state 0.
+        let node = &s.g_nodes[a];
+        assert_eq!((node.previous_status[0], node.status, node.underdefined), (11, 0, -1));
+        assert_eq!(unknown(&s), [a, b]);
+        assert_eq!(s.globals.apply_state, ApplyState(4));
+        assert!(!s.globals.prepare_undone);
+        // The command 2 with e_status 1 makes the partition undone: the state 1 and the g2 byte +136.
+        assert_eq!(s.prepare_with_last(main, 2, false), Some(true));
+        let q = &s.partitions[main];
+        assert_eq!((q.last_command, q.e_status), (2, 2));
+        assert!(s.globals.prepare_undone);
+        assert_eq!(s.globals.apply_state, ApplyState(1));
+        // e_status 3 with the command 6 gives the last status 0.
+        s.partitions[main].e_status = 3;
+        assert_eq!(s.prepare_with_last(main, 6, false), Some(false));
         assert!(s.app.take_log().is_empty());
     }
 

@@ -14,6 +14,7 @@ pub mod compute;
 pub mod delete;
 pub mod dimension_edit;
 pub mod edit;
+pub mod g2;
 pub mod jiggle;
 pub mod manager;
 pub mod nodes;
@@ -22,6 +23,7 @@ pub mod output;
 pub mod partition;
 pub mod plan;
 pub mod prepare;
+pub mod prune;
 pub mod query;
 pub mod radius_edit;
 pub mod re_evaluate;
@@ -200,6 +202,9 @@ pub struct Partition {
     /// 120.2, step 8). `clean_up_nodes` erases them in step 17 (0x640850, 0x61e200), thus the list is empty between
     /// two calls, except after the abort of step 11.
     pub system_dimensions: Id<NodeList<DNode>>,
+    /// The g2 globals of the partition (global data +256) while a different partition is active. `None` for the
+    /// active partition (refer to [`System::use_g2`]) and for a new partition, which gets the constructor values.
+    pub g2: Option<g2::G2Globals>,
 }
 
 /// The counters of the specified alignments in the global data of a partition (`DCM2_global_data`, partition +2400).
@@ -256,6 +261,7 @@ impl Partition {
             plan: plan::PlanState::default(),
             walked: false,
             system_dimensions: d_lists.insert(NodeList::new()),
+            g2: None,
         }
     }
 }
@@ -322,6 +328,9 @@ pub struct System<F> {
     /// only when it merges all partitions (`configured()`, manager globals byte +242 is 0, or an active PGM),
     /// which the port does not reach.
     pub partitioned: bool,
+    /// The partition whose g2 globals are the g2 values of [`Self::globals`] (refer to [`Self::use_g2`]). The
+    /// constructor gives the main partition.
+    pub g2_owner: Id<Partition>,
 }
 
 impl<F: Application> System<F> {
@@ -367,6 +376,7 @@ impl<F: Application> System<F> {
             radius_bond_lists: Arena::new(),
             d_owner: main_dimensions.into_iter().map(|l| (l, main)).collect(),
             partitioned: true,
+            g2_owner: main,
         }
     }
 }
