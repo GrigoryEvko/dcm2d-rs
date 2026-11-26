@@ -625,7 +625,8 @@ impl<F: Application> System<F> {
     /// 2. The erase of the list at +2648, of the system dimension list (+144), of the system radius list (+152), of
     ///    the system equation list (+200), and of the soft references (+216). The port has only the system
     ///    dimension list: slot 21 on its head until it is empty ([`Self::erase_system_dimensions`]). It holds the
-    ///    between-fixed d nodes of `prune_overconstrained`. The pre-resolve lists (+120, +128) are empty.
+    ///    between-fixed d nodes of `prune_overconstrained`. Before the erase, the nodes of the pre-resolve lists (+120,
+    ///    +128) go back to +104 and +144 ([`Self::move_pre_res_lists_back`]).
     /// 3. `DCM2_d_node_list::clean_up` on the dimension list, from the head: slot 37 of a d node
     ///    (`DCM2_d_node::clean_up`, 0x414c90) moves a bond back to its initial g node ([`Self::clean_up_d_node`]).
     ///    Only `split_radius` moves a bond in the slice. The other d lists are empty. The r nodes have no state for
@@ -655,6 +656,7 @@ impl<F: Application> System<F> {
     /// sends `erasing` to the partition (task G.7).
     pub(super) fn clean_up_nodes(&mut self, p: Id<Partition>) {
         self.partitions[p].global_data.types_table = 0;
+        self.move_pre_res_lists_back(p);
         self.erase_system_dimensions(p);
         self.erase_system_radii(p);
         for d in nodes_of(&self.d_nodes, &self.d_lists, self.partitions[p].dimensions) {

@@ -211,6 +211,13 @@ impl<F: Application> System<F> {
                     self.passify_pattern_internal(d);
                     continue;
                 }
+                // `gdb` in `p4_pattern_2d`: slot 254 gives 0, slot 107 gives 1, and slot 276 gives 4 for (2, 1, 0) and
+                // (0, 2, 0). Thus the original makes no change.
+                4 if self.d_nodes[d].kind == crate::model::kinds::ConstraintKind::PATT2D_EQ_LINK => not_in_slice(
+                    "satisfied (slot 107, 0x40f150) of a PATT2D_EQ_LINK (63) in passify_unusable_dimensions",
+                    0x63_05b0,
+                    "B.4",
+                ),
                 4 => not_in_slice(
                     "the result 4 of passify_unusable_dimensions in post_process_bf_bonds",
                     0x63_05b0,

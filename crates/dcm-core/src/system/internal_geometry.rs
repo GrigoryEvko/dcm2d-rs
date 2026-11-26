@@ -46,6 +46,10 @@ impl<F: Application> System<F> {
             self.update_pattern_internal_geometry(g);
             return;
         }
+        if self.g_nodes[g].pattern_2d.is_some() {
+            self.update_pattern_2d_internal_geometry(g);
+            return;
+        }
         assert!(
             self.g_nodes[g].original.is_none(),
             "update_internal_geometry (0x5edfd0) of a split child (update_transforms, 0x5bc0b0) comes with task K.5"
