@@ -73,7 +73,8 @@ impl<F: Application> System<F> {
     ///
     /// The steps that do nothing for the slice: `mark_defined_t_nodes` (0x25cab0) and `process_bf_ted_constraints`
     /// (0xb148c0) act only with t nodes (manager globals byte +16). "d_fixed_ert" stays empty, because
-    /// `DCM2_imply_constraints_from_fixed_rt_nodes` acts only on relative transform nodes. The loop of the rules
+    /// `DCM2_imply_constraints_from_fixed_rt_nodes` (0x94f4b0, decompiled line 445) acts only if the global data count
+    /// +164 (the relative transforms) is not 0. The loop of the rules
     /// calls the between-fixed steps one time each, because the rules between them give `false` for the slice.
     ///
     /// The other rules are not read. The measured classes of the star, the chain, the point with two distances, and
@@ -84,7 +85,8 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For the stops of the between-fixed steps, for example a read of a fixed geometry with no cache (task K.3).
+    /// For the stops of the between-fixed steps, for example a read of a fixed geometry with no cache (task K.3). For a
+    /// partition with a relative transform: the relative transform passes come with task B.4.
     pub fn prune_overconstrained(&mut self, p: Id<Partition>) -> bool {
         self.type_class_reads(p);
         self.equal_sizes_at_prune_start(p);
@@ -98,6 +100,11 @@ impl<F: Application> System<F> {
             ..fixed_eq
         };
         self.add_identicals(fixed_eq);
+        assert!(
+            self.partitions[p].global_data.relative_transforms == 0,
+            "DCM2_imply_constraints_from_fixed_rt_nodes (0x94f4b0) and the other relative transform passes of \
+             prune_overconstrained (0x644410) come with task B.4"
+        );
         let done = self.prune_rules(p, fixed_eq, fixed_ne);
         self.erase_d_list(fixed_ne.list);
         self.erase_d_list(fixed_eq.list);
