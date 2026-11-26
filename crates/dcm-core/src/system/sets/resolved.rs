@@ -238,8 +238,14 @@ impl<F: Application> System<F> {
 
     /// `DCM2_resolved_set::compute(args)` (slot 185, 0x913370): the compute of a resolved set.
     ///
-    /// The measured output of `o4_concentric_radius` shows the effect: the walk computes the set after its members,
-    /// and the set moves each member by one rigid transform (the circles 1 and 2 by (1, 0)).
+    /// The record of `o4_concentric_radius` (entries 45 to 50) agrees with this interpretation, which no test measured:
+    /// the walk computes the set after its members, and the set moves each member by one rigid transform. The circle 1
+    /// moves by (1, 0). The circle 2 moves by (0.7, −0.2): first onto the centre of the circle 1, then by (1, 0).
+    ///
+    /// The call chain from reading only: `the_internal_compute_method` with slot 40 (`compute_root` 0x912a70,
+    /// `do_resolved_set_compute_root` 0x912970, `DCM2_set_g_compute` 0x2facf0), then a `DCM2_resolved_set_data`
+    /// (0x26f340) with the transform and `DCM2_g_node_util::all_connected` from the member of the first support, then
+    /// slot 186 (`restore_graph`, 0x912040).
     ///
     /// # Panics
     ///

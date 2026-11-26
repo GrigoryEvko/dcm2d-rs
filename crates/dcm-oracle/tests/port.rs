@@ -51,10 +51,11 @@ const CREATION: usize = 2;
 /// `prepare_for_resolve` (0x64eaf0). The test `tests/abort.rs` compares the abort tests of each step of the first
 /// solve.
 ///
-/// `o4_rectangle`: the plan of the first solve agrees (`the_lists_inside_the_last_solve` of `tests/lists.rs`). The
-/// first output transform of the point 5 (COINCIDENT to the lines 1 and 3) has the same translation, but the port
-/// also gives it the rotation of the line 3 (`rigid_set_g_g_compute`, 0x2fd1f0, with the propagation transform). The
-/// original gives a pure translation.
+/// `o4_rectangle`: the lists and the bonds after the plan of the first solve agree (`the_lists_inside_the_last_solve`
+/// of `tests/lists.rs`). The first output transform of the point 5 (COINCIDENT to the lines 1 and 3) has the same
+/// translation, but the port also gives it a rotation. The original gives a pure translation. The cause is not
+/// measured: the codes (+288, +292), the roots, and the propagation argument of the compute were not compared. A
+/// possible cause is the propagation transform of `rigid_set_g_g_compute` (0x2fd1f0), thus the task G.7.
 const KNOWN_DIFFERENCES: &[(&str, usize, &str)] =
     &[("o4_rectangle", 101, "G.7"), ("o4_rectangle_with_queries", 119, "G.7")];
 

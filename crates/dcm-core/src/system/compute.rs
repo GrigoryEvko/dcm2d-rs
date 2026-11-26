@@ -1015,6 +1015,10 @@ impl<F: Application> System<F> {
     /// For the open paths of a circle (task G.7), an ellipse (task B.3), and for the incremental marks of the types 4
     /// to 6 (task K.5).
     pub fn g_node_compute(&mut self, g: Id<GNode>, args: &ComputeArgs) -> bool {
+        // Slot 185 of a `DCM2_resolved_set` is its own compute (0x913370).
+        if self.g_nodes[g].set.is_some() {
+            return self.resolved_set_compute(g, args);
+        }
         if self.s_status(g) != RESOLVED || self.g_nodes[g].root_number == -1 {
             return true;
         }
@@ -1184,11 +1188,7 @@ impl<F: Application> System<F> {
             status_only: false,
         };
         let before = self.s_status(g);
-        let ok = if self.g_nodes[g].set.is_some() {
-            self.resolved_set_compute(g, &args)
-        } else {
-            self.g_node_compute(g, &args)
-        };
+        let ok = self.g_node_compute(g, &args);
         let state = self.globals.apply_state;
         let mut flags = self.g_nodes[g].flags;
         if before != FIXED && (state.slot() == 2 || matches!(state.0, 7..=9)) {
