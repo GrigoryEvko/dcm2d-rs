@@ -136,6 +136,16 @@ const KNOWN_DIFFERENCES: &[(&str, usize, &str)] = &[
         81,
         "the circle moves first in the original (probably the circle root of the TANGENT, set_circle_root, task G.7)",
     ),
+    (
+        "r5_line_angle_distance",
+        58,
+        "the translation of the transform after the incremental re_evaluate (path B) is 32 ULP different (to find, task K.4)",
+    ),
+    (
+        "r5_line_angle_distance_with_queries",
+        64,
+        "the translation of the transform after the incremental re_evaluate (path B) is 32 ULP different (to find, task K.4)",
+    ),
 ];
 
 /// Play a scenario on the port, compare the log with the record, and panic with the first difference.

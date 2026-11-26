@@ -550,8 +550,9 @@ impl<F: Application> System<F> {
     }
 
     /// The status part of the incremental path of `prepare` (0x6413f0, the decompiled lines 41 thru 106; notes
-    /// section 118.3): `inter_eq_current` on the unresolved, the resolved, and the unknown list and on the dimension
-    /// list, then `re_initialise` on the resolved, the unknown, and the unresolved list in the state 0. The result is
+    /// section 118.3): `inter_eq_current` on the unresolved, the resolved, and the unknown list, on the dimension
+    /// list, and on the radius list, then `re_initialise` on the resolved, the unknown, and the unresolved list in the
+    /// state 0. The e lists and the high-level PGM list are empty in the slice. The result is
     /// the selector (+2820) that `tidy_up` writes: `true` if `e_status` is 1, or if it is 3 and the command is 2.
     /// O(n).
     ///
@@ -572,7 +573,7 @@ impl<F: Application> System<F> {
         for d in nodes_of(&self.d_nodes, &self.d_lists, dimensions) {
             self.d_inter_eq_current(d);
         }
-        // `DCM2_r_node_list::inter_eq_current` on the radius list (+160, the decompiled line 70): +220 = +216.
+        // `DCM2_r_node_list::inter_eq_current` (0x72ee20) on the radius list (+160): +220 = +216, as for a d node.
         if let Some(radii) = self.partitions[p].radii {
             for r in nodes_of(&self.r_nodes, &self.r_lists, radii) {
                 let node = &mut self.r_nodes[r];

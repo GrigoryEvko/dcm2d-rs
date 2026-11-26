@@ -321,8 +321,12 @@ impl<F: Application> System<F> {
     /// previous statuses get the current status. The flag word starts at 0 (no offset tree in the slice), and the
     /// rules of `set_identity` (0x400e90) and of the types 0, 2, and 43 set bit 0 and bit 8 again.
     ///
+    /// Slot 52 (`DCM2_d_node::activate(true)`, 0x414b30) activates the two bonds ([`Self::activate_bond`]): the
+    /// h node at d node +120, then its pair.
+    ///
     /// Open (not ported): `DCM2_dimension_data::initialise(g2 byte +138, a1)`, the flag word +228, slot 38
-    /// (`set_rigidity`), slot 52 (`activate(true)`), and slot 258 (`set_alignment(null)`). Slot 210
+    /// (`set_rigidity`), the other steps of slot 52 (the status, `count_dimension`, the bit 0x800000 of the flag
+    /// word F, `set_circle_root`, and `reset_chirality`), and slot 258 (`set_alignment(null)`). Slot 210
     /// (`update_type_classes`, 0x2802a0) returns at once, because `modify_type_classes` is false.
     fn initialise_d_node(&mut self, d: Id<DNode>) {
         let k = super::edit::status_slot(self.globals.apply_state.0);
@@ -346,6 +350,10 @@ impl<F: Application> System<F> {
             0 if k1 == GeometryKind::LINE && k2 == GeometryKind::LINE => node.flags |= 0x100,
             _ => {}
         }
+        // Slot 52 (`DCM2_d_node::activate(true)`, 0x414b30) activates the h node at d node +120 and its pair (+64).
+        // The resolve of a solve with a fixed end passifies a bond, and only this step activates it again.
+        self.activate_bond(h1);
+        self.activate_bond(h2);
     }
 
     /// `DCM2_g_node::initialise_resolving_bias()` (0x5f5f80) and `DCM2_resolving_bias::initialise()` (0x8fc530): the
@@ -480,24 +488,44 @@ impl<F: Application> System<F> {
         self.partitions[p].global_data.types_table = 0;
     }
 
-    /// `DCM2_idimension_system::clean_up_nodes()` (0x640850) for the slice: the lists of a solved partition go back
-    /// into the unknown list. O(n).
+    /// `DCM2_idimension_system::clean_up_nodes()` (0x640850, notes section 110.7) for the slice: the lists of a
+    /// solved partition go back into the unknown list. O(n).
     ///
-    /// The unresolved list, then the resolved list, move into the unknown list, each node to the head. Thus the
-    /// unknown list becomes reverse(resolved) ++ reverse(unresolved) ++ the old unknown list. The temporary lists
-    /// "gtemp" and "gtemp2" keep this order. Slot 255 of a g node is empty.
-    ///
-    /// Open (not ported): the erase of the system dimension, radius, and equation lists and of the soft references,
-    /// `DCM2_d_node_list::clean_up`, slot 315 (`null_system_pointers`), `restore_cf_list`, `restore_offset_tree`,
-    /// slot 37 (`DCM2_g_node::clean_up`, 0x5fb440), `set_undo_for_dynamic`, and `initialise_step_handlers(false)`.
+    /// 1. The index of the active types table (global data +216) becomes 0. The depth manager, the types tables, the
+    ///    constraint loops, and the internal freedom table have no state in the port.
+    /// 2. The erase of the list at +2648, of the system dimension list (+144), of the system radius list (+152), of
+    ///    the system equation list (+200), and of the soft references (+216). The port has only the system
+    ///    dimension list, and step 17 of `partition()` erases it before the reset. The pre-resolve lists (+120,
+    ///    +128) are empty.
+    /// 3. `DCM2_d_node_list::clean_up` on the dimension list: slot 37 of a d node (`DCM2_d_node::clean_up`,
+    ///    0x414c90) moves a bond back to its initial g node. Only an identity or a split moves a bond, and the slice
+    ///    has none. The other d and r lists are empty.
+    /// 4. The unresolved list (+80), the resolved list (+72), and the unresolvable list (+88) move into the unknown
+    ///    list, each node to the head. Thus the unknown list becomes reverse(unresolvable) ++ reverse(resolved) ++
+    ///    reverse(unresolved) ++ the old unknown list.
+    /// 5. The temporary lists "gtemp" and "gtemp2" keep this order. Slot 255, slot 315 (`null_system_pointers`),
+    ///    `restore_cf_list`, and `restore_offset_tree` have no effect on a plain g node. Slot 37
+    ///    (`DCM2_g_node::clean_up`, 0x5fb440) deletes the rigid transforms of the geometry (slot 25, 0x5b0ae0). The
+    ///    other objects of that function have no state in the port.
+    /// 6. `set_undo_for_dynamic`, the two heaps with their hash tables, the artificially fixed object, the g2
+    ///    object at +72, `initialise_step_handlers(false)`, the byte +2537, and the dword +2528 have no state in
+    ///    the port. The resolve stage makes its own heaps.
     ///
     /// # Panics
     ///
-    /// If an internal g node is in a list: `DCM2_g_node::clean_up` erases it (slot 21).
+    /// If an internal g node is in a list: `DCM2_g_node::clean_up` erases it (slot 21). Also if the system
+    /// dimension list holds a node: the erase of a between-fixed d node of a partition that is not main is not in
+    /// the slice.
     fn clean_up_nodes(&mut self, p: Id<Partition>) {
+        self.partitions[p].global_data.types_table = 0;
         let partition = &self.partitions[p];
+        assert!(
+            self.d_lists[partition.system_dimensions].is_empty(),
+            "the erase of the system dimension list in clean_up_nodes is not in the slice: partition() erases it"
+        );
         let (unknown, resolved, unresolved) = (partition.unknown, partition.resolved, partition.unresolved);
-        for source in [unresolved, resolved] {
+        let sources = [Some(unresolved), Some(resolved), partition.plan.unresolvable];
+        for source in sources.into_iter().flatten() {
             move_all(
                 &mut self.g_nodes,
                 &mut self.g_lists,
@@ -506,13 +534,17 @@ impl<F: Application> System<F> {
                 |nodes, lists, node, target| move_to_list(nodes, lists, node, target, None),
             );
         }
-        assert!(
-            nodes_of(&self.g_nodes, &self.g_lists, unknown)
-                .into_iter()
-                .all(|g| !self.g_nodes[g].geometry.internal),
-            "the erase of an internal g node in clean_up comes with the resolve stage"
-        );
-        self.partitions[p].global_data.types_table = 0;
+        for g in nodes_of(&self.g_nodes, &self.g_lists, unknown) {
+            let node = &mut self.g_nodes[g];
+            assert!(
+                !node.geometry.internal,
+                "the erase of an internal g node in clean_up comes with the resolve stage"
+            );
+            if !node.geometry.is_not_geometry() {
+                node.geometry.slots.rigid = None;
+                node.geometry.slots.rigid_copy = None;
+            }
+        }
     }
 
     /// `DCM2_idimension_system::reset(P, b)`: the clone 0x640e30 of [`Self::reset_with`] with a1 = false, a2 =
@@ -566,34 +598,48 @@ impl<F: Application> System<F> {
         partition.solved_statuses_set = false;
     }
 
-    /// `DCM2_idimension_system::prepare(command, last, a3)` (0x6413f0): the full path (notes section 26.1, step 4).
-    ///
-    /// `reset(P, false)`, the last command 1, the apply-transforms state 1, `reset_inversion_flag_cache` (0x663690)
-    /// on the unknown, the resolved, and the unresolved list, `order_dcm` if the manager globals byte +244 is set,
-    /// and `initialise_nodes(a3)`. The result is `true`. The inversion flag cache is the bits 0 to 2 of geometry
-    /// +376 of a circle (the type bits 0x404), which the port does not keep.
+    /// `DCM2_idimension_system::prepare(command, &last, a3)` (0x6413f0) with no out-parameter: the result of
+    /// [`Self::prepare_with_last`] is not `None`. O(n log n), as [`Self::prepare_with_last`].
+    pub fn prepare(&mut self, p: Id<Partition>, command: i32, a3: bool) -> bool {
+        self.prepare_with_last(p, command, a3).is_some()
+    }
+
+    /// `DCM2_idimension_system::prepare(command, &last, a3)` (0x6413f0, notes sections 26.1 step 4 and 118.3). The
+    /// result is `None` after a user abort, else the out-parameter `DCM2_last_status` (`true` for 1).
     ///
     /// Before the two paths, the byte +2785 becomes 0, and the user abort test without a reset runs
-    /// ([`Self::user_abort`]). An abort gives the result `false` and no other change.
+    /// ([`Self::user_abort`]). An abort gives `None` and no other change. Else the last status starts at 0.
     ///
-    /// # Panics
+    /// The incremental path occurs if the last command is 1, 2, or 6, and the command is 2 or 6. It keeps the plan of
+    /// the last solve (the decompiled lines 41 thru 106, notes section 118.3):
     ///
-    /// For the incremental path (the last command 1, 2, or 6, and the command 2 or 6): the reuse of a plan in
-    /// `re_evaluate_compute` comes with task K.4.
+    /// 1. If `e_status` is 1 or 3 and the command is 2, the partition becomes undone: the apply-transforms state 1
+    ///    first, and at step 4 the g2 globals byte +136 = 1 and `e_status` 2.
+    /// 2. [`Self::incremental_statuses`]: `toggle_status` if `e_status` is 2, `inter_eq_current` on the node lists,
+    ///    and `re_initialise(command != 2)` on the g lists in the state 0. The result is the last status: `true` if
+    ///    `e_status` is 1, or if it is 3 and the command is 2.
+    /// 3. `splines_and_conics_undo_control_points` and `splines_and_conics_inter_eq_current` need the conic and
+    ///    spline counts of the global data (+28, +32), which are 0 in the slice. `update_inversion_flag_inter_cache`
+    ///    (0x6636b0) on the unknown, the resolved, and the unresolved list changes bit 1 of geometry +376 of a
+    ///    circle, which the port does not keep.
+    /// 4. The write of step 1, then the last command becomes the command, and `e_status` becomes 2 for the command
+    ///    2, else 1.
     ///
-    /// The out-parameter `DCM2_last_status` of the original is not ported: the full path writes 0 into it. O(n log
-    /// n) criteria through `order_dcm`, and O(n) for the other steps.
-    pub fn prepare(&mut self, p: Id<Partition>, command: i32, a3: bool) -> bool {
+    /// The full path: `reset(P, false)`, the last command 1, the apply-transforms state 1,
+    /// `reset_inversion_flag_cache` (0x663690) on the unknown, the resolved, and the unresolved list, `order_dcm` if
+    /// the manager globals byte +244 is set, and `initialise_nodes(a3)`. The last status stays 0. The inversion flag
+    /// cache is the bits 0 to 2 of geometry +376 of a circle (the type bits 0x404), which the port does not keep.
+    ///
+    /// O(n log n) criteria through `order_dcm`, and O(n) for the other steps.
+    pub fn prepare_with_last(&mut self, p: Id<Partition>, command: i32, a3: bool) -> Option<bool> {
         self.partitions[p].solved_statuses_set = false;
         if self.user_abort(false) {
-            return false;
+            return None;
         }
         let last = self.partitions[p].last_command;
-        let incremental = matches!(last, 1 | 2 | 6) && (command & !4) == 2;
-        assert!(
-            !incremental,
-            "the incremental path of prepare (the reuse of a plan in re_evaluate_compute) comes with task K.4"
-        );
+        if matches!(last, 1 | 2 | 6) && (command & !4) == 2 {
+            return Some(self.prepare_incremental(p, command));
+        }
         self.reset(p, false);
         self.partitions[p].last_command = 1;
         self.globals.apply_state = ApplyState(1);
@@ -601,7 +647,25 @@ impl<F: Application> System<F> {
             self.order_dcm(p);
         }
         self.initialise_nodes(p, a3);
-        true
+        Some(false)
+    }
+
+    /// The incremental path of `prepare` (0x6413f0, the decompiled lines 41 thru 106): the steps in the description
+    /// of [`Self::prepare_with_last`]. The result is the last status. O(n) in the nodes.
+    fn prepare_incremental(&mut self, p: Id<Partition>, command: i32) -> bool {
+        let e_status = self.partitions[p].e_status;
+        let undone = (e_status & !2) == 1 && command == 2;
+        if undone {
+            self.globals.apply_state = ApplyState(1);
+        }
+        let last = self.incremental_statuses(p, command);
+        if undone {
+            self.globals.prepare_undone = true;
+        }
+        let partition = &mut self.partitions[p];
+        partition.last_command = command;
+        partition.e_status = if command == 2 { 2 } else { 1 };
+        last
     }
 }
 
@@ -1019,25 +1083,33 @@ mod tests {
             (3, Shape::Point([2.0, 0.0])),
             (4, Shape::Point([3.0, 0.0])),
             (5, Shape::Point([4.0, 0.0])),
+            (6, Shape::Point([5.0, 0.0])),
         ]);
         let main = s.main;
         let ids = unknown(&s);
         let (resolved, unresolved) = (s.partitions[main].resolved, s.partitions[main].unresolved);
-        // resolved = [n0, n1] and unresolved = [n2, n3] from the head. n4 stays in the unknown list.
+        let unresolvable = s.g_lists.insert(crate::model::list::NodeList::new());
+        s.partitions[main].plan.unresolvable = Some(unresolvable);
+        // resolved = [n0, n1], unresolved = [n2, n3], and unresolvable = [n5] from the head. n4 stays in the
+        // unknown list.
         for (g, list) in [
             (ids[1], resolved),
             (ids[0], resolved),
             (ids[3], unresolved),
             (ids[2], unresolved),
+            (ids[5], unresolvable),
         ] {
             move_to_list(&mut s.g_nodes, &mut s.g_lists, g, Some(list), None);
         }
+        s.g_nodes[ids[0]].geometry.slots.rigid = Some(Transform2d::IDENTITY);
         s.partitions[main].e_status = 1;
         s.partitions[main].last_command = 1;
         s.partitions[main].state_check = Some((3, ids.clone()));
         s.reset(main, false);
-        // unknown = reverse(resolved) ++ reverse(unresolved) ++ the old unknown list.
-        assert_eq!(unknown(&s), [ids[1], ids[0], ids[3], ids[2], ids[4]]);
+        // unknown = reverse(unresolvable) ++ reverse(resolved) ++ reverse(unresolved) ++ the old unknown list.
+        assert_eq!(unknown(&s), [ids[5], ids[1], ids[0], ids[3], ids[2], ids[4]]);
+        // Slot 37 (`DCM2_g_node::clean_up`) deletes the rigid transforms.
+        assert_eq!(s.g_nodes[ids[0]].geometry.slots.rigid, None);
         let p = &s.partitions[main];
         assert_eq!((p.e_status, p.last_command, p.changed_status), (0, 1, 4));
         assert_eq!(p.state_check, Some((3, ids.clone())));
@@ -1134,6 +1206,37 @@ mod tests {
         assert_eq!(previous, [[11, 11], [11, 11], [0, 0]]);
         let p = &s.partitions[main];
         assert_eq!((p.e_status, p.last_command, p.plan_counter), (0, 1, 1));
+        assert!(s.app.take_log().is_empty());
+    }
+
+    #[test]
+    fn the_incremental_path_keeps_the_lists_and_gives_the_last_status() {
+        let mut s = system(&[(1, Shape::Point([0.0, 0.0])), (2, Shape::Point([1.0, 0.0]))]);
+        let main = s.main;
+        let [a, b] = unknown(&s)[..] else { panic!("two nodes") };
+        assert_eq!(s.prepare_with_last(main, 1, false), Some(false));
+        // A solved partition: e_status 1, with the status 11 of the last output in +496.
+        s.partitions[main].e_status = 1;
+        s.g_nodes[a].status = 11;
+        s.globals.apply_state = ApplyState(4);
+        assert_eq!(s.prepare_with_last(main, 6, false), Some(true));
+        let q = &s.partitions[main];
+        assert_eq!((q.last_command, q.e_status, q.plan_counter), (6, 1, 1));
+        // `inter_eq_current` copies +496 into +500, and `re_initialise` writes the start values in the state 0.
+        let node = &s.g_nodes[a];
+        assert_eq!((node.previous_status[0], node.status, node.underdefined), (11, 0, -1));
+        assert_eq!(unknown(&s), [a, b]);
+        assert_eq!(s.globals.apply_state, ApplyState(4));
+        assert!(!s.globals.prepare_undone);
+        // The command 2 with e_status 1 makes the partition undone: the state 1 and the g2 byte +136.
+        assert_eq!(s.prepare_with_last(main, 2, false), Some(true));
+        let q = &s.partitions[main];
+        assert_eq!((q.last_command, q.e_status), (2, 2));
+        assert!(s.globals.prepare_undone);
+        assert_eq!(s.globals.apply_state, ApplyState(1));
+        // e_status 3 with the command 6 gives the last status 0.
+        s.partitions[main].e_status = 3;
+        assert_eq!(s.prepare_with_last(main, 6, false), Some(false));
         assert!(s.app.take_log().is_empty());
     }
 

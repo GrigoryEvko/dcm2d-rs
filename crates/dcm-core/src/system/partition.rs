@@ -101,8 +101,8 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For the cases that the port does not have, with the task that ports them: a reset of a solved partition
-    /// (task S.4), a set (task B.5), a symmetric constraint with a fixed line (task B.4), and the open items of
+    /// For the cases that the port does not have, with the task that ports them: a set (task B.5), a symmetric
+    /// constraint with a fixed line (task B.4), and the open items of
     /// task K.3: two fixed geometries that can be identical, a cycle of identity d nodes, a fixed line that two
     /// groups share (a part child), a bounded fixed line, and `add_between_all_fixed` of the localised modes.
     pub fn partition(&mut self) -> bool {
@@ -631,29 +631,11 @@ impl<F: Application> System<F> {
         t
     }
 
-    /// `DCM2_idimension_system::reset(false, true, true, false)` (0x641bd0): the reset of T in `merge`. With the
-    /// second argument, `clean_up_nodes` (0x640850) always runs.
-    ///
-    /// Before a solve, the resolved and the unresolved lists are empty. Then `clean_up_nodes` does not change the
-    /// order of the unknown list, and the port has none of the system lists that it erases.
-    ///
-    /// # Panics
-    ///
-    /// For a solved partition (`e_status` not 0): `clean_up_nodes` comes with task S.4.
+    /// `DCM2_idimension_system::reset(false, true, true, false)` (0x641bd0): the reset of T in `merge` (0x6a6ed0,
+    /// the decompiled line 99) and of main in step 17 of `partition()` (0x6ac5a0, the decompiled line 1999). With
+    /// the second argument, `clean_up_nodes` (0x640850) always runs. O(n) in the nodes.
     pub(crate) fn reset_with_clean_up(&mut self, p: Id<Partition>) {
-        let q = &self.partitions[p];
-        if q.reset_locked {
-            return;
-        }
-        assert!(
-            q.e_status == 0 && self.g_lists[q.resolved].is_empty() && self.g_lists[q.unresolved].is_empty(),
-            "the reset of a solved partition (clean_up_nodes) comes with task S.4"
-        );
-        let q = &mut self.partitions[p];
-        q.e_status = 0;
-        q.last_command = 0;
-        q.balance_valid = false;
-        q.changed_status = 4;
+        self.reset_with(p, false, true, true, false);
     }
 
     /// Return the partition of a d node: slot 28 through the owner of its list (`d_owner`).
