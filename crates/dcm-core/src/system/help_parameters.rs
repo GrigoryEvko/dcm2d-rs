@@ -72,27 +72,64 @@ impl<F: Application> System<F> {
     /// For an end with a help vector (task G.7).
     pub(crate) fn initialise_dimension_ends(&mut self, v: VNode, a2: bool) {
         for i in 0..2 {
-            let Some(mut end) = self.data(v).parameters[i] else {
-                assert!(
-                    !self.data(v).help_points[i],
-                    "reset_help_points (0x3899b0) of a help vector comes with task G.7"
-                );
-                continue;
-            };
-            end.help.dword_32 = 0;
-            if end.help.dword_28 == 1 {
-                self.data_mut(v).parameters[i] = Some(end);
-                continue;
-            }
-            end.help.reset_for_compute(self.globals.apply_state);
-            end.mask &= !1;
-            self.data_mut(v).parameters[i] = Some(end);
-            if !end.help.locked() && !a2 && end.mask & 8 == 0 {
-                self.update_hp_cache(v, i, false);
-            }
+            self.reset_end_help_points(v, i, true, a2);
         }
         for end in self.data_mut(v).parameters.iter_mut().flatten() {
             end.initialise();
+        }
+    }
+
+    /// `DCM2_dim_end::reset_help_points(a1, a2)` (0x3899b0) of the end `i` of `v`. O(1).
+    ///
+    /// 1. +32 of the help object becomes 0. A help object with +28 = 1 has no other change.
+    /// 2. Slot 23 ([`crate::model::help_parameter::HelpParameter::reset_for_compute`]) in the apply-transforms state,
+    ///    and bit 0 of the end +36 clears.
+    /// 3. If `a2` is `false`, and `a1` is `true` or the state is not 4, 5, 8, or 13 (the mask 8496, an unsigned
+    ///    compare): slot 1 of the dimension data, `update_hp_cache(end, !a1)` ([`Self::update_hp_cache`]), unless bit
+    ///    3 of +36 is set. After step 1, +28 and +32 are not 1, thus the locked tests of the original pass.
+    ///
+    /// # Panics
+    ///
+    /// For an end with a help vector (task G.7), and for the stops of [`Self::update_hp_cache`].
+    pub(crate) fn reset_end_help_points(&mut self, v: VNode, i: usize, a1: bool, a2: bool) {
+        let Some(mut end) = self.data(v).parameters[i] else {
+            assert!(
+                !self.data(v).help_points[i],
+                "reset_help_points (0x3899b0) of a help vector comes with task G.7"
+            );
+            return;
+        };
+        end.help.dword_32 = 0;
+        if end.help.dword_28 == 1 {
+            self.data_mut(v).parameters[i] = Some(end);
+            return;
+        }
+        end.help.reset_for_compute(self.globals.apply_state);
+        end.mask &= !1;
+        self.data_mut(v).parameters[i] = Some(end);
+        let state = self.globals.apply_state.0;
+        let composed = u32::try_from(state).is_ok_and(|s| s <= 13 && (8496_u64 >> s) & 1 == 1);
+        if !a2 && (a1 || !composed) && end.mask & 8 == 0 {
+            self.update_hp_cache(v, i, !a1);
+        }
+    }
+
+    /// `DCM2_dimension_data::reset_all_locked_help()` (slot 20, 0x37ffc0): `DCM2_dim_end::reset_locked_help`
+    /// (0x389b40) on end 0, then end 1. O(1).
+    ///
+    /// An end whose help object has +28 or +32 equal to 1 calls `update_hp_cache(end, byte +371 of the geometry)` and
+    /// sets bit 0 of +36. The other ends do not change.
+    ///
+    /// # Panics
+    ///
+    /// For a locked help parameter: the port does not keep the geometry byte +371 (task B.3).
+    pub(crate) fn reset_all_locked_help(&self, v: VNode) {
+        for end in self.data(v).parameters.iter().flatten() {
+            assert!(
+                !end.help.locked(),
+                "DCM2_dim_end::reset_locked_help (0x389b40) of a locked help parameter reads the geometry byte +371: \
+                 task B.3"
+            );
         }
     }
 

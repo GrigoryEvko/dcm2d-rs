@@ -1511,10 +1511,9 @@ impl<F: Application> System<F> {
     /// 1. `DCM2_g_node_list::reset_status` on `resolved_list`: each node gets the status `RESOLVED`.
     ///    `set_member_statuses` (slot 96, 0x283430) of a plain node has no body.
     /// 2. [`Self::reset_d_statuses`] on the dimension list. `DCM2_d_node::reset_for_compute(a1)` (0x3fe9c0) then
-    ///    writes the same d status again, and calls `initialise(false, a1)` and `reset_all_locked_help` of the
-    ///    dimension data. These two have no effect with no help point and with the roots kept. A d node with a help
-    ///    object goes to `reset_dimension_help_points` (`system/ellipse.rs`), which stops where the reset changes
-    ///    something.
+    ///    writes the same d status again, and calls slot 17 (`reset_help_points(false, a1)`) and slot 20
+    ///    (`reset_all_locked_help`) of the dimension data. These two have no effect with no help point. A d node with
+    ///    a help object goes to `reset_dimension_help_points` (`system/ellipse.rs`).
     /// 3. `reset_geometry_for_compute` and `reset_positioned` on `resolved_list`, then on `unresolved_list`. The
     ///    PGM path needs the manager globals byte +33, which is 0 in the slice. `reset_positioned` changes data
     ///    that the port does not keep.
@@ -1537,7 +1536,7 @@ impl<F: Application> System<F> {
                 self.equal_distance_reset_for_compute(d);
             } else {
                 self.stop_at_override(d, 189);
-                self.reset_dimension_help_points(d, a1);
+                self.reset_dimension_help_points(p, d, a1);
             }
         }
         self.reset_d_statuses(p);

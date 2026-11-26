@@ -9,7 +9,7 @@ use d3u::geom::Vec2;
 use dcm_frustum::app::Application;
 use dcm_types::AppPtr;
 
-use super::nodes::{Bond, DNode, GNode};
+use super::nodes::{Bond, DNode, GNode, VNode};
 use super::{Partition, System};
 use crate::construct::bond::BondData;
 use crate::model::arena::Id;
@@ -81,41 +81,30 @@ impl<F: Application> System<F> {
         }
     }
 
-    /// The help parameter part of `DCM2_d_node::reset_for_compute(a1)` (0x3fe9c0) of the d node `d`: `initialise(false,
-    /// a1)` of the dimension data, which calls `DCM2_dim_end::reset_help_points(false, a1)` (0x3899b0) on the two ends,
-    /// and `reset_all_locked_help`. O(1).
+    /// The help point part of `DCM2_d_node::reset_for_compute(a1)` (0x3fe9c0) of the d node `d` in the partition `p`.
+    /// O(1).
     ///
-    /// For each end with a help object that is not locked by +28, the original writes +32 = 0, calls
-    /// `DCM2_help_parameter::reset_for_compute` (0x61bcf0, slot 23), and clears the bit 0 of the mask (+36). Then, if the
-    /// help object is not locked and `a1` is `false`, it calls `update_hp_cache(end, true)` unless the apply-transforms
-    /// state is 4, 5, 8, or 13 (the mask 8496). The reset of a help parameter with +72 = 3 returns at once.
+    /// 1. Slot 17 of the dimension data (+136, `reset_help_points(false, a1)`, 0x37fe20, read from the relocations of
+    ///    the vtable 0xDB6468): [`Self::reset_end_help_points`] on end 0, then end 1.
+    /// 2. If `a1` is `false` and [`Self::use_t_nodes`] is `false`: slot 20 (+160, `reset_all_locked_help`, 0x37ffc0),
+    ///    [`Self::reset_all_locked_help`].
     ///
-    /// The port does this step only where it changes nothing: each help parameter has +72 = 3, +32 = 0, no lock, and
-    /// the bit 0 of the mask clear, and `a1` is `true` or the state is in the mask 8496. A d node with no help object
-    /// does not change.
+    /// Then the original calls `re_initialise_value` on the t node (+80) of each of the two bonds. The bonds of the
+    /// port have no t node (task B.2). The equal derivative handler (+288) is null for a d node of `dimension_list`
+    /// other than EQUAL_DISTANCE, which has its own slot 189 in the port. Measured with `gdb` in
+    /// `b3_point_ellipse_distance`: the states 5 and 4 of the two compute passes do not call `update_hp_cache`.
     ///
     /// # Panics
     ///
-    /// In the other conditions, for example the second compute pass after `DCM2_t_p_pa` (task B.3). Measured with `gdb`
-    /// in `b3_point_ellipse_distance`: the second reset writes −0.0 into slot 1 of the help parameter.
-    pub(crate) fn reset_dimension_help_points(&self, d: Id<DNode>, a1: bool) {
-        let data = &self.d_nodes[d].data;
-        if data.parameters.iter().all(Option::is_none) && !data.help_points.contains(&true) {
-            return;
+    /// For the stops of [`Self::reset_end_help_points`] and [`Self::reset_all_locked_help`].
+    pub(crate) fn reset_dimension_help_points(&mut self, p: Id<Partition>, d: Id<DNode>, a1: bool) {
+        let v = VNode::D(d);
+        for i in 0..2 {
+            self.reset_end_help_points(v, i, false, a1);
         }
-        let state = self.globals.apply_state.0;
-        let no_update = a1 || u32::try_from(state).is_ok_and(|s| s <= 13 && (8496_u64 >> s) & 1 == 1);
-        let help_vector = (0..2).any(|i| data.help_points[i] && data.parameters[i].is_none());
-        let unchanged = !help_vector
-            && data.parameters.iter().flatten().all(|end| {
-                end.help.reset_state == 3 && end.help.dword_32 == 0 && !end.help.locked() && end.mask & 1 == 0
-            });
-        assert!(
-            unchanged && no_update,
-            "DCM2_d_node::reset_for_compute (0x3fe9c0) of a d node with a solved help point: \
-             DCM2_dim_end::reset_help_points (0x3899b0) and DCM2_help_parameter::reset_for_compute (0x61bcf0) come \
-             with task B.3"
-        );
+        if !a1 && !self.use_t_nodes(p) {
+            self.reset_all_locked_help(v);
+        }
     }
 
     /// `DCM2_d_node_list::update_help_points()` (0x72de00) of `tidy_up` (0x6486b0, decompiled lines 119 and 120) on
@@ -396,18 +385,56 @@ mod tests {
     }
 
     #[test]
-    fn a_new_help_parameter_passes_the_reset_and_a_solved_one_stops() {
+    fn the_reset_of_the_d_node_resets_a_solved_help_parameter_and_reads_no_callback_in_the_state_4() {
+        use crate::model::view::ApplyState;
         let (mut s, d) = system_with_distance();
-        assert!(s.d_nodes[d].data.parameters[1].is_some());
-        // The state 5 is in the mask 8496, thus `update_hp_cache` does not run.
-        s.globals.apply_state = crate::model::view::ApplyState(5);
-        s.reset_dimension_help_points(d, false);
-        s.reset_dimension_help_points(d, true);
-        // A solved parameter (+72 = 2) stops.
-        let end = s.d_nodes[d].data.parameters[1].as_mut().expect("an end");
-        end.help.set_value(crate::model::view::ApplyState(5), 1.25);
-        let stopped = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| s.reset_dimension_help_points(d, true)));
-        assert!(stopped.is_err());
+        let p = s.main;
+        s.app.take_log();
+        let end = |s: &System<TestApp>| s.d_nodes[d].data.parameters[1].expect("an end");
+        // A new help parameter (+72 = 3) does not change. The state 5 is in the mask 8496: no callback.
+        s.globals.apply_state = ApplyState(5);
+        let before = end(&s);
+        s.reset_dimension_help_points(p, d, false);
+        assert_eq!(end(&s), before);
+        // A solved help parameter in the state 4: slot 1 becomes −slot 0, +72 becomes 0, and bit 0 of +36 clears.
+        let e = s.d_nodes[d].data.parameters[1].as_mut().expect("an end");
+        e.help.set_value(ApplyState(4), 1.25);
+        e.help.undo_for_dynamic = false;
+        e.mask |= 1;
+        e.help.dword_32 = 1;
+        let slot_0 = e.help.slots[0];
+        s.globals.apply_state = ApplyState(4);
+        s.reset_dimension_help_points(p, d, false);
+        let after = end(&s);
+        assert_eq!(after.help.slots[1].to_bits(), (-slot_0).to_bits());
+        assert_eq!((after.help.reset_state, after.mask & 1, after.help.dword_32), (0, 0, 0));
+        assert!(s.app.take_log().is_empty());
+    }
+
+    #[test]
+    fn the_reset_in_the_state_2_reads_the_parameter_of_the_application() {
+        use crate::model::view::ApplyState;
+        let (mut s, d) = system_with_distance();
+        let p = s.main;
+        s.app.take_log();
+        s.globals.apply_state = ApplyState(2);
+        s.reset_dimension_help_points(p, d, false);
+        assert_eq!(s.app.take_log(), ["ellipse_dimension_parameter(10, 1)"]);
+        // update_hp_cache(end, true): set_value of the mapped parameter 1.2 into slot 2.
+        let end = s.d_nodes[d].data.parameters[1].expect("an end");
+        assert_eq!((end.help.reset_state, end.help.slots[2]), (2, 1.2 - end.help.base));
+        // With a1 = true, the update does not run.
+        s.reset_dimension_help_points(p, d, true);
+        assert!(s.app.take_log().is_empty());
+    }
+
+    #[test]
+    #[should_panic(expected = "DCM2_dim_end::reset_locked_help (0x389b40)")]
+    fn the_reset_of_a_locked_help_parameter_stops() {
+        let (mut s, d) = system_with_distance();
+        let p = s.main;
+        s.d_nodes[d].data.parameters[1].as_mut().expect("an end").help.dword_28 = 1;
+        s.reset_dimension_help_points(p, d, false);
     }
 
     #[test]
@@ -429,14 +456,6 @@ mod tests {
         b.dimension = None;
         s.store_bond_help_parameters(h, &b);
         assert_eq!(s.d_nodes[d].data.parameters, expected);
-    }
-
-    #[test]
-    #[should_panic(expected = "DCM2_d_node::reset_for_compute (0x3fe9c0)")]
-    fn the_reset_with_an_update_of_the_cache_stops() {
-        let (mut s, d) = system_with_distance();
-        s.globals.apply_state = crate::model::view::ApplyState(2);
-        s.reset_dimension_help_points(d, false);
     }
 
     #[test]
