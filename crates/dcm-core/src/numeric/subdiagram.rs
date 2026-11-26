@@ -10,6 +10,7 @@ use std::collections::HashSet;
 
 use dcm_frustum::app::Application;
 
+use super::params::SubResolvabilityParameters;
 use super::scales::{DerivativeScales, SubdiagramSize, subdiagram_size};
 use crate::model::arena::Id;
 use crate::model::kinds::GeometryKind;
@@ -83,6 +84,14 @@ pub struct Subdiagram {
     pub size: Option<SubdiagramSize>,
     /// The derivative scales (+392)
     pub scales: DerivativeScales,
+    /// The byte +357: `process_members` sets it, and `resolvable` clears it after `process_members`
+    pub flag_357: bool,
+    /// The byte +372: a v record is a linear inequality
+    pub linear_inequalities: bool,
+    /// The byte +374: the byte 2 of the parameters of `resolvable`
+    pub params_374: bool,
+    /// The byte +375: the byte 0 of the parameters of `resolvable`
+    pub params_375: bool,
 }
 
 impl Subdiagram {
@@ -104,7 +113,29 @@ impl Subdiagram {
                 set: false,
                 scales: [0.0; 5],
             },
+            flag_357: false,
+            linear_inequalities: false,
+            params_374: false,
+            params_375: false,
         }
+    }
+
+    /// `DCM2_subdiagram::re_order_nodes()` (0xaa94b0): move one member to the front of the g records. O(n).
+    ///
+    /// With two or more fixed neighbours, the function changes nothing, except a call of `re_order_for_foa` if the g2
+    /// globals byte +104 (first-order analysis) is set. The slice has no first-order analysis. With one fixed
+    /// neighbour, the circle with the smallest size goes to the record 2. With no fixed neighbour, the concentric
+    /// geometry nearest to the centre of the box goes to the record 0, and the angular geometry with the smallest
+    /// angle goes to the record 1.
+    ///
+    /// # Panics
+    ///
+    /// With fewer than two fixed neighbours: these orders come with task N.3.
+    pub fn re_order_nodes(&mut self) {
+        assert!(
+            self.fixed.len() > 1,
+            "re_order_nodes (0xaa94b0) with fewer than two fixed neighbours comes with task N.3"
+        );
     }
 }
 
@@ -312,6 +343,63 @@ impl<F: Application> System<F> {
         s.size = Some(size);
     }
 
+    /// The first steps of `DCM2_subdiagram::resolvable(&estimate, params, collect)` (0xaca400) through
+    /// `not_resolvable`.
+    ///
+    /// 1. Set the diagnostic mode (+177), and copy the parameter bytes 2 and 0 to +374 and +375.
+    /// 2. If `collect` is set: `collect_members` (slot 96) and `process_members`.
+    /// 3. Clear +357. Set +372 if a v record is a linear inequality (`contains_linear_inequalities_in_v_array`). The
+    ///    slice has no inequality.
+    ///
+    /// The measured path of the two numeric scenarios continues: `not_resolvable` is false, then `estimate_size`,
+    /// `re_order_nodes`, `process_for_resolve`, and with n = m = 4 and +374 set, `quick_resolvable` is false. Then the
+    /// trial path (a state cache, `jiggle_and_restart(1.0)`, the pre-solve, and `matrix_rank`) adds m to the counter at
+    /// +2368 of the object at +2696 of the system (`tests/subdiagram.rs` of `dcm-oracle`).
+    ///
+    /// # Panics
+    ///
+    /// At `DCM2_subdiagram::not_resolvable` (0xab9bb0), which comes with task N.3, and for the panics of
+    /// `collect_members` and `process_members`.
+    pub fn subdiagram_resolvable(&self, s: &mut Subdiagram, params: &SubResolvabilityParameters, collect: bool) -> i32 {
+        s.diagnostic = true;
+        s.params_374 = params.0[2];
+        s.params_375 = params.0[0];
+        if collect {
+            self.collect_members(s);
+            s.flag_357 = self.process_members(s);
+        }
+        s.flag_357 = false;
+        s.linear_inequalities = false;
+        panic!("DCM2_subdiagram::not_resolvable (0xab9bb0) comes with task N.3")
+    }
+
+    /// `DCM2_subdiagram::process_members(null)` (0xaa7a30) for the slice. The result is the byte +357.
+    ///
+    /// The function sets +357. With the constructor flag (+176), a v node with slot 7 and a renormalised node (slot
+    /// 82) clears it. A member of type 24 (a loop hub of a pattern) can set +365. An equal-size member (slot 267) that
+    /// is not fully in the subdiagram leaves the g records and clears +357. The renormalised d nodes get a second walk.
+    /// The slice has none of these nodes, thus the function only sets +357. O(n).
+    ///
+    /// # Panics
+    ///
+    /// For the constructor flag, for a member of type 24, and for renormalised d nodes (task N.3).
+    #[must_use]
+    pub fn process_members(&self, s: &Subdiagram) -> bool {
+        assert!(
+            !s.single,
+            "process_members (0xaa7a30) of a single subdiagram comes with task N.3"
+        );
+        assert!(
+            s.g.iter().all(|r| self.g_nodes[r.node].geometry.kind.0 != 24),
+            "process_members (0xaa7a30) with a loop hub of a pattern comes with task N.3"
+        );
+        assert!(
+            s.renormalised.is_empty(),
+            "process_members (0xaa7a30) with renormalised d nodes comes with task N.3"
+        );
+        true
+    }
+
     /// `DCM2_subdiagram::box_geometry_except_lines(g, flagged, box, count, null)` (0xabcff0): a geometry of the types
     /// of [`BOXED_TYPES`] adds `DCM2_gm_box(geometry, box, true)` and increments the count. A line adds nothing.
     ///
@@ -418,6 +506,36 @@ mod tests {
         assert_eq!((size.size, size.size_origin, size.box_side), (1.0, 1.0, 1.0));
         assert_eq!((size.centre.x, size.centre.y), (0.5, 0.5));
         assert_eq!(sub.scales, DerivativeScales::of_size(1.0));
+    }
+
+    #[test]
+    fn two_fixed_neighbours_keep_the_order_and_process_members_sets_357() {
+        let (s, [_, l2, ..], _) = free_angle_lines();
+        let mut sub = Subdiagram::new(l2, false);
+        s.collect_members(&mut sub);
+        let before = sub.clone();
+        sub.re_order_nodes();
+        assert_eq!(sub, before);
+        assert!(s.process_members(&sub));
+    }
+
+    #[test]
+    fn resolvable_collects_the_members_and_stops_at_not_resolvable() {
+        let (s, [_, l2, ..], _) = free_angle_lines();
+        let mut sub = Subdiagram::new(l2, false);
+        let params = SubResolvabilityParameters::global(true, false, false);
+        let stop = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            s.subdiagram_resolvable(&mut sub, &params, true)
+        }));
+        let text = stop
+            .expect_err("not_resolvable is open")
+            .downcast_ref::<&str>()
+            .map(ToString::to_string)
+            .unwrap_or_default();
+        assert!(text.contains("0xab9bb0"), "{text}");
+        assert!(sub.diagnostic && !sub.flag_357);
+        assert_eq!((sub.params_374, sub.params_375), (params.0[2], params.0[0]));
+        assert_eq!((sub.g.len(), sub.v.len(), sub.fixed.len()), (2, 4, 2));
     }
 
     #[test]
