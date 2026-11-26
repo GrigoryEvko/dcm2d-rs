@@ -1,9 +1,13 @@
-//! The C functions that change the model: `DCM_add_g`, `DCM_add_d`, `DCM_add_r`, and `DCM_fix`.
+//! The C functions that change the model: `DCM_add_g`, `DCM_add_d`, `DCM_add_r`, `DCM_fix`, `DCM_erase_g`,
+//! `DCM_erase_d`, and `DCM_erase_r`.
 //!
 //! Each function is a thunk of the original to a method of `dimension_system`, and that method calls the manager
-//! (notes section 7.1). The manager checks a null g node only in `add_d`, `add_r`, and `fix`. The C functions with
-//! three and four g nodes (`DCM_add_d3`, `DCM_add_d4`) stay stubs, because the core has no constraint on three or four
-//! g nodes.
+//! (notes section 7.1). The manager checks a null g node only in `add_d`, `add_r`, and `fix`, and a null node in each
+//! erase. The C functions with three and four g nodes (`DCM_add_d3`, `DCM_add_d4`) stay stubs, because the core has no
+//! constraint on three or four g nodes.
+//!
+//! An erase sends `DCM_erased_node` for each node that it erases. The callback gets the C pointer of the node, and the
+//! allocation of that pointer stays until the callback returns (refer to `CApp::erased_node`).
 
 use core::ffi::c_void;
 use core::ptr::null_mut;
@@ -17,6 +21,7 @@ use dcm_types::ffi;
 use crate::fatal;
 use crate::frustum::CApp;
 use crate::handles::NodeId;
+use crate::query::node;
 use crate::system::with_system;
 
 /// Return the core node of a C pointer that is not null, or stop the process if the pointer is not a live g node of
@@ -122,6 +127,73 @@ pub unsafe extern "C" fn DCM_fix(ds: *mut ffi::dimension_system, gn: *mut ffi::g
         if !gn.is_null() {
             let g = g_node(system, NAME, gn);
             system.fix(g);
+        }
+    };
+    // SAFETY: the caller guarantees that `ds` is a live system of this library.
+    unsafe { with_system(ds, NAME, (), work) }
+}
+
+/// `DCM_erase_g(ds, gn)` (0x39a910): `dimension_system::erase(g_node *)` (0x3a1fb0) calls
+/// `DCM2_idim_sys_manager::erase(DCM2_g_node *)` (0x691ca0). Refer to `System::erase_g` of the core. The manager
+/// returns with no other step if the g node is null.
+///
+/// # Safety
+///
+/// `ds` must be a live system of this library. `gn` must be null or a live g node of the system. The application must
+/// not use the pointer of an erased node after its `DCM_erased_node` callback.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn DCM_erase_g(ds: *mut ffi::dimension_system, gn: *mut ffi::g_node) {
+    const NAME: &str = "DCM_erase_g";
+    let work = |system: &mut System<CApp>| {
+        if !gn.is_null() {
+            let g = g_node(system, NAME, gn);
+            system.erase_g(g);
+        }
+    };
+    // SAFETY: the caller guarantees that `ds` is a live system of this library.
+    unsafe { with_system(ds, NAME, (), work) }
+}
+
+/// `DCM_erase_d(ds, dn)` (0x39a920): `dimension_system::erase(d_node *)` (0x3a2130) calls
+/// `DCM2_idim_sys_manager::erase(DCM2_d_node *)` (0x691e10). Refer to `System::erase_d` of the core. The manager
+/// returns with no other step if the d node is null.
+///
+/// # Safety
+///
+/// `ds` must be a live system of this library. `dn` must be null or a live d node of the system. The application must
+/// not use the pointer of the erased node after its `DCM_erased_node` callback.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn DCM_erase_d(ds: *mut ffi::dimension_system, dn: *mut ffi::d_node) {
+    const NAME: &str = "DCM_erase_d";
+    let work = |system: &mut System<CApp>| {
+        if !dn.is_null() {
+            match node(system, NAME, dn.cast()) {
+                NodeId::D(d) => system.erase_d(d),
+                _ => fatal(NAME, "the node is not a d node"),
+            }
+        }
+    };
+    // SAFETY: the caller guarantees that `ds` is a live system of this library.
+    unsafe { with_system(ds, NAME, (), work) }
+}
+
+/// `DCM_erase_r(ds, rn)` (0x39a930): `dimension_system::erase(r_node *)` (0x3a22b0) calls
+/// `DCM2_idim_sys_manager::erase(DCM2_r_node *)` (0x691fb0). Refer to `System::erase_r` of the core. The manager
+/// returns with no other step if the r node is null.
+///
+/// # Safety
+///
+/// `ds` must be a live system of this library. `rn` must be null or a live r node of the system. The application must
+/// not use the pointer of the erased node after its `DCM_erased_node` callback.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn DCM_erase_r(ds: *mut ffi::dimension_system, rn: *mut ffi::r_node) {
+    const NAME: &str = "DCM_erase_r";
+    let work = |system: &mut System<CApp>| {
+        if !rn.is_null() {
+            match node(system, NAME, rn.cast()) {
+                NodeId::R(r) => system.erase_r(r),
+                _ => fatal(NAME, "the node is not an r node"),
+            }
         }
     };
     // SAFETY: the caller guarantees that `ds` is a live system of this library.

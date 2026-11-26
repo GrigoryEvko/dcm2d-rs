@@ -1,0 +1,31 @@
+{
+  "name": "s5_erase_line_with_dimensions",
+  "description": "S.5: a fixed point, a line at a distance, a point on the line, a perpendicular line, and a circle with a radius that touches the line. The application erases the line between two solves. The erase also erases the four constraints of the line, and the circle keeps its radius.",
+  "geometry": [
+    { "id": 1, "point": [0.0, 0.0] },
+    { "id": 2, "line": { "point": [0.0, 2.0], "direction": [1.0, 0.0] } },
+    { "id": 3, "point": [4.0, 2.5] },
+    { "id": 4, "line": { "point": [1.0, 0.0], "direction": [0.1, 0.9949874371066199] } },
+    { "id": 5, "circle": { "center": [3.0, 4.0], "radius": 1.5 } }
+  ],
+  "dimensions": [
+    { "id": 10, "type": "DCM_DISTANCE", "value": 3.0, "geometry": [1, 2] },
+    { "id": 11, "type": "DCM_COINCIDENT", "geometry": [3, 2] },
+    { "id": 12, "type": "DCM_PERPENDICULAR", "geometry": [2, 4] },
+    { "id": 13, "type": "DCM_RADIUS", "value": 2.0, "geometry": [5] },
+    { "id": 14, "type": "DCM_TANGENT", "geometry": [5, 2] }
+  ],
+  "steps": [
+    { "op": "add_all" },
+    { "op": "fix", "id": 1 },
+    { "op": "re_evaluate" },
+    { "op": "snapshot" },
+    { "op": "erase", "id": 2 },
+    { "op": "re_evaluate" },
+    { "op": "snapshot" },
+    { "op": "status", "id": 3 },
+    { "op": "status", "id": 4 },
+    { "op": "status", "id": 5 },
+    { "op": "status", "id": 13 }
+  ]
+}

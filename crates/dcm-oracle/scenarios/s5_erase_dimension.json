@@ -1,0 +1,31 @@
+{
+  "name": "s5_erase_dimension",
+  "description": "S.5: two groups, each with a fixed point. The second group has a chain of two distances. The application erases the last distance of the chain between two solves, thus its partition goes on the repartition stack. Then the application changes the other distance of the group and solves again.",
+  "geometry": [
+    { "id": 1, "point": [0.0, 0.0] },
+    { "id": 2, "point": [3.0, 4.0] },
+    { "id": 3, "point": [10.0, 0.0] },
+    { "id": 4, "point": [13.0, 4.0] },
+    { "id": 5, "point": [16.0, 0.0] }
+  ],
+  "dimensions": [
+    { "id": 10, "type": "DCM_DISTANCE", "value": 5.5, "geometry": [1, 2] },
+    { "id": 11, "type": "DCM_DISTANCE", "value": 5.0, "geometry": [3, 4] },
+    { "id": 12, "type": "DCM_DISTANCE", "value": 4.5, "geometry": [4, 5] }
+  ],
+  "steps": [
+    { "op": "add_all" },
+    { "op": "fix", "id": 1 },
+    { "op": "fix", "id": 3 },
+    { "op": "re_evaluate" },
+    { "op": "snapshot" },
+    { "op": "erase", "id": 12 },
+    { "op": "re_evaluate" },
+    { "op": "snapshot" },
+    { "op": "status", "id": 5 },
+    { "op": "status", "id": 4 },
+    { "op": "set_value", "id": 11, "value": 6.0 },
+    { "op": "re_evaluate" },
+    { "op": "snapshot" }
+  ]
+}

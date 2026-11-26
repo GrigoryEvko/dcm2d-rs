@@ -193,6 +193,13 @@ port_tests!(
     r5c_release_fixed,
     r5c_shared_fixed,
     r5c_size_limit,
+    s5_add_d3_stub,
+    s5_erase_comsol,
+    s5_erase_dimension,
+    s5_erase_fixed_point,
+    s5_erase_free_point,
+    s5_erase_line_with_dimensions,
+    s5_erase_radius,
     two_points,
 );
 

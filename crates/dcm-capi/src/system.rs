@@ -6,7 +6,7 @@
 //!
 //! 1. A null system stops the process. The wrappers of the original read the system with no check.
 //! 2. A call during a different call of the same system stops the process. The original permits an `erase` from a
-//!    callback, but the core takes the system as `&mut` during a call, and the port has no erase.
+//!    callback (the erase stack of the manager, 0x68a700), but the core takes the system as `&mut` during a call.
 //! 3. A failed system does no work, and the function gives its failure value.
 //! 4. A scope sets `DCM_application_pointer` to the application pointer of the system, as `DCM2_app_ptr_handler`
 //!    (0x697fe0 and 0x698000) does in each wrapper of `dim_sys.cpp`.

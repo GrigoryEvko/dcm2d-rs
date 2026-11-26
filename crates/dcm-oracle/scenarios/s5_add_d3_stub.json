@@ -1,0 +1,21 @@
+{
+  "name": "s5_add_d3_stub",
+  "description": "S.5: two points with a distance, and a line with a symmetric constraint on the three geometries. The add of the symmetric constraint calls DCM_add_d3, which is a stub of the C library. The test a_stub_stops_only_the_child_process of tests/capi.rs uses this scenario.",
+  "geometry": [
+    { "id": 1, "point": [0.0, 1.0] },
+    { "id": 2, "point": [3.0, -1.0] },
+    { "id": 3, "line": { "point": [0.0, 0.0], "direction": [1.0, 0.0] } }
+  ],
+  "dimensions": [
+    { "id": 10, "type": "DCM_SYMMETRIC", "geometry": [1, 2, 3] },
+    { "id": 11, "type": "DCM_DISTANCE", "value": 4.0, "geometry": [1, 2] }
+  ],
+  "steps": [
+    { "op": "add", "id": 1 },
+    { "op": "add", "id": 2 },
+    { "op": "add", "id": 3 },
+    { "op": "add", "id": 11 },
+    { "op": "add", "id": 10 },
+    { "op": "re_evaluate" }
+  ]
+}

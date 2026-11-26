@@ -7,8 +7,8 @@
 //!
 //! [`PortRunner`] plays the steps of the C runner on [`dcm_core::system::System`]: `add`, `add_all`, `fix`,
 //! `set_option`, `set_option2`, `evaluate`, `re_evaluate`, `reset`, `undo_evaluation`, `dynamic_evaluate`, `status`,
-//! `set_value`, `set_shape`, and `snapshot`. The step `erase` stops the run with the name of the task that ports it. At the first step that the port cannot do, the runner stops and gives the step and the cause. A
-//! panic of the port with the text "comes with task" is such a cause.
+//! `set_value`, `set_shape`, `snapshot`, and `erase`. At the first step that the port cannot do, the runner stops and
+//! gives the step and the cause. A panic of the port with the text "comes with task" is such a cause.
 //!
 //! [`PortApp`] changes its model with each `transform` and `set_radius` callback, as the C callbacks do. Thus a
 //! `snapshot` gives the geometry of the application after the solves of the port.
@@ -993,7 +993,7 @@ impl PortPlay {
                 self.snapshot();
                 Ok(())
             }
-            Step::Erase { .. } => Err("DCM_erase_g, DCM_erase_d, and DCM_erase_r come with task S.5".to_owned()),
+            Step::Erase { id } => self.erase(*id),
             Step::UndoEvaluation { mode } => self.undo_evaluation(mode.resolve_int("DCM_undo_mode")?),
             Step::DynamicEvaluate { drags, option, mode } => self.dynamic_evaluate(drags, option, mode)?,
         })
@@ -1053,6 +1053,50 @@ impl PortPlay {
             other => unreachable!("the status step gives a node, not {other:?}"),
         })?;
         self.finish_return(name, Some(Value::Int(status.into())));
+        Ok(())
+    }
+
+    /// The step `erase` on the node `id`: `DCM_erase_g`, `DCM_erase_d`, or `DCM_erase_r`, as the C runner records them.
+    /// Then the runner forgets the node and each node of an `erased_node` callback of the step. O(n) in the entries
+    /// of the step.
+    ///
+    /// The null node of a rejected add goes to the erase function as a null pointer, and the manager returns at once.
+    fn erase(&mut self, id: u32) -> StepOutcome {
+        let Some(node) = self.nodes.get(&id).copied() else {
+            self.not_done("erase", format!("the node {id} is not in the system"));
+            return Ok(());
+        };
+        let (name, object) = match node {
+            PortNode::G(g) => ("DCM_erase_g", g.map(PortPointer::G)),
+            PortNode::D(d) => ("DCM_erase_d", d.map(PortPointer::D)),
+            PortNode::R(r) => ("DCM_erase_r", r.map(PortPointer::R)),
+        };
+        let argument = object.map_or(Value::Null, |object| self.system.app.number(object));
+        self.call(name, vec![argument]);
+        let start = self.system.app.state.borrow().entries.len();
+        if let Some(object) = object {
+            self.guarded(|system| match object {
+                PortPointer::G(g) => system.erase_g(g),
+                PortPointer::D(d) => system.erase_d(d),
+                PortPointer::R(r) => system.erase_r(r),
+                other => unreachable!("the erase step gives a node, not {other:?}"),
+            })?;
+        }
+        self.finish_return(name, None);
+        let erased: Vec<u32> = self.system.app.state.borrow().entries[start..]
+            .iter()
+            .filter_map(|entry| match entry {
+                Entry::Callback { name, args, .. } if name == "erased_node" => match args.get(2) {
+                    Some(Value::App(erased)) => Some(*erased),
+                    _ => None,
+                },
+                _ => None,
+            })
+            .collect();
+        self.nodes.remove(&id);
+        for erased in erased {
+            self.nodes.remove(&erased);
+        }
         Ok(())
     }
 
