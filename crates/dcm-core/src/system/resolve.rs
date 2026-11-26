@@ -544,6 +544,10 @@ impl<F: Application> System<F> {
         );
         self.g_nodes[g].flags &= !DANGLING;
         self.g_nodes[g].set_bond_type = 5;
+        // The chains of +248 (decompiled lines 119 to 133): a chain that is not `RESOLVED` gives 0.
+        if self.g_nodes[g].chains.iter().any(|&c| self.g_status(c) != RESOLVED) {
+            return (0, Vec::new());
+        }
         if self.g_status(g) == STATUS_2 {
             return (0, Vec::new());
         }
@@ -1226,7 +1230,14 @@ impl<F: Application> System<F> {
         }
         let code = self.resolvable(node, true, false).0;
         if code == 0 {
-            // The s nodes of +248: none in the slice.
+            // Each chain of +248 that is not `RESOLVED` goes to U (slot 202) and loses bit 29 of +488 (decompiled
+            // lines 76 to 95). The test of the manager byte +238 and of the global data +60 that follows is false.
+            for c in self.g_nodes[node].chains.clone() {
+                if self.g_status(c) != RESOLVED {
+                    self.move_to_unknown_list(p, c, unknown);
+                    self.g_nodes[c].flags &= !S_INDEX_SET;
+                }
+            }
             return None;
         }
         self.move_to_unknown_list(p, node, unknown);

@@ -50,7 +50,19 @@ const CREATION: usize = 2;
 /// (0x644410), `strip_zero_triangles` (0xa288e0), `find_all_diamonds` (0x37cfa0), and the last test of
 /// `prepare_for_resolve` (0x64eaf0). The test `tests/abort.rs` compares the abort tests of each step of the first
 /// solve.
-const KNOWN_DIFFERENCES: &[(&str, usize, &str)] = &[];
+///
+/// In `k6_square`, `resolve_more` (0x64a0a0) of the original does 16 abort tests, and the port does 15 (`tests/abort.rs`
+/// measures the counts of each step). Each abort test of `resolve_more` is in `empty_unknown_list` (0x640260): one at
+/// the start and one for each node. Thus the original moves one node more through the unknown list. The resolved
+/// list of the port agrees with the measured list. Task K.6c finds the node.
+const KNOWN_DIFFERENCES: &[(&str, usize, &str)] = &[
+    ("k6_square", 369, "K.6c: one abort test less in resolve_more"),
+    (
+        "k6_square_with_queries",
+        385,
+        "K.6c: one abort test less in resolve_more",
+    ),
+];
 
 /// Play a scenario on the port, compare the log with the record, and panic with the first difference.
 ///

@@ -58,9 +58,16 @@ const PANICKED: &str = "the port panicked";
 
 /// The known differences between the C library and the original: the scenario name (with the suffix of the variant),
 /// the index of the first different entry in the log of the C library, and the task that removes the difference. The
-/// test fails if the difference moves or goes away, thus each fix also changes this list. The list of
-/// `tests/port.rs` is empty, and this list is empty too. An index of that list is 2 less than the index here.
-const KNOWN_DIFFERENCES: &[(&str, usize, &str)] = &[];
+/// test fails if the difference moves or goes away, thus each fix also changes this list. This list has the rows of
+/// the list of `tests/port.rs`. An index of that list is 2 less than the index here.
+const KNOWN_DIFFERENCES: &[(&str, usize, &str)] = &[
+    ("k6_square", 371, "K.6c: one abort test less in resolve_more"),
+    (
+        "k6_square_with_queries",
+        387,
+        "K.6c: one abort test less in resolve_more",
+    ),
+];
 
 /// Read a scenario file, or its variant with the query callbacks if `queries` is set.
 fn scenario(file: &str, queries: bool) -> Scenario {

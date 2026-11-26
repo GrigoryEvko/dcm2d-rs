@@ -103,7 +103,7 @@ impl<F: Application> System<F> {
         let mut made = Vec::new();
         self.chain_walks(p, |s, chain| {
             if chain.closed {
-                s.split_closed_chain(p, &chain);
+                made.extend(s.split_closed_chain(p, &chain));
             } else {
                 made.push(s.make_chain_node(p, &chain.d_nodes, &chain.g_nodes));
             }
@@ -261,17 +261,53 @@ impl<F: Application> System<F> {
     }
 
     /// `DCM2_chain_finder::split_closed_chain(d_stack, g_stack, g2, globals)` (0x64db00): divide a closed walk of five
-    /// g nodes or more into chains.
+    /// g nodes or more into two chains. Return the two chain g nodes in the order of their creation. O(n) in the
+    /// members.
     ///
-    /// # Panics
+    /// The item k of a stack is the item k from its top: t_k is the g node n − 1 − k of the walk, and s_k is the d
+    /// node n − 2 − k. S is Σ v(s_k) (`value + S`), with the signed values of the dimension data.
     ///
-    /// Always: the port comes with task K.6b.
-    pub fn split_closed_chain(&mut self, p: Id<Partition>, chain: &FoundChain) {
-        let _ = p;
-        panic!(
-            "split_closed_chain (0x64db00) of a closed walk of {} g nodes comes with task K.6b",
-            chain.g_nodes.len()
-        );
+    /// 1. From the top: c_k = c_{k−1} + v(s_k). The best k has the least |S·0.5 − c_k|, with B = S at the start
+    ///    and the change only if B > |S·0.5 − c_k| (`comisd` with `jbe`). Then the split index x is k + 1.
+    /// 2. From the bottom (k = n − 2 down to 0), with the sums from the bottom: a better k makes x = k.
+    /// 3. The first chain gets t_0 to t_x and s_0 to s_{x−1}. The second chain gets t_x to t_{n−1} and s_x to
+    ///    s_{n−2}. Each new stack has the first pushed item at its bottom, thus the members are in that order.
+    /// 4. Each chain: a `DCM2_geometry` of the type 22, the chain g node, `initialise`, and `add_members`
+    ///    ([`Self::make_chain_node`]). The solve statistic 12 (task K.2) is not kept.
+    pub fn split_closed_chain(&mut self, p: Id<Partition>, chain: &FoundChain) -> [Id<GNode>; 2] {
+        let n = chain.g_nodes.len();
+        let tops: Vec<Id<GNode>> = chain.g_nodes.iter().rev().copied().collect();
+        let d_tops: Vec<Id<DNode>> = chain.d_nodes.iter().rev().copied().collect();
+        let x = self.closed_chain_split_index(&d_tops);
+        let first = self.make_chain_node(p, &d_tops[..x], &tops[..=x]);
+        let second = self.make_chain_node(p, &d_tops[x..n - 1], &tops[x..]);
+        [first, second]
+    }
+
+    /// The split index of [`Self::split_closed_chain`] (0x64db00, decompiled lines 140 to 217) for the d nodes from
+    /// the top of the d stack. O(n).
+    fn closed_chain_split_index(&self, d_tops: &[Id<DNode>]) -> usize {
+        let values: Vec<f64> = d_tops.iter().map(|&d| self.d_nodes[d].data.value()).collect();
+        let total = values.iter().fold(0.0, |s, v| v + s);
+        let half = total * 0.5;
+        let (mut best, mut index, mut forward) = (total, 0, false);
+        let mut cumulative = 0.0;
+        for (k, v) in values.iter().enumerate() {
+            cumulative += v;
+            let gap = (half - cumulative).abs();
+            if best > gap {
+                (best, index, forward) = (gap, k, true);
+            }
+        }
+        cumulative = 0.0;
+        for (k, v) in values.iter().enumerate().rev() {
+            cumulative += v;
+            let gap = (half - cumulative).abs();
+            if best > gap {
+                (best, index, forward) = (gap, k, false);
+            }
+        }
+        index + usize::from(forward)
     }
 
     /// The test of `find` after a walk (decompiled lines 104 to 157): a walk of four g nodes or more is a chain,
@@ -881,10 +917,51 @@ mod tests {
         assert_eq!(m.s.chain_resolvable(chain), 0);
     }
 
-    /// `find` sends the closed walk of the square of `k6_square` to `split_closed_chain`, which comes with task K.6b.
+    /// `find` sends the closed walk 1-2-3-4-1 of the square of `k6_square` to `split_closed_chain`. The four distances
+    /// are equal, thus the split is at the item 2 from the top: the chains 1-4-3 and 3-2-1, at the head of the unknown
+    /// list in the order of their creation. The two ends 1 and 3 are in the two chains.
     #[test]
-    #[should_panic(expected = "split_closed_chain (0x64db00) of a closed walk of 5 g nodes")]
-    fn find_sends_the_square_to_split_closed_chain() {
+    fn find_divides_the_square_into_two_chains() {
+        let square = [
+            point(1, 0.0, 0.0),
+            point(2, 2.0, 0.1),
+            point(3, 2.2, 2.1),
+            point(4, 0.1, 1.9),
+        ];
+        let dims = [
+            distance(10, 1, 2),
+            distance(11, 2, 3),
+            distance(12, 3, 4),
+            distance(13, 4, 1),
+        ];
+        let mut m = Model::new(&square, &dims, &[1]);
+        let p = m.partition();
+        let made = m.s.chain_finder_find(p);
+        assert_eq!(made.len(), 2);
+        let unknown = m.s.partitions[p].unknown;
+        assert_eq!(nodes_of(&m.s.g_nodes, &m.s.g_lists, unknown)[..2], made[..]);
+        let names = |chain: Id<GNode>| -> (Vec<usize>, Vec<usize>) {
+            let data = m.s.chain_data(chain);
+            (
+                data.members.iter().map(|&g| m.g_name(g)).collect(),
+                data.d_nodes.iter().map(|&d| m.d_name(d)).collect(),
+            )
+        };
+        let (a, b) = (names(made[0]), names(made[1]));
+        let forward = (vec![1, 2, 3], vec![10, 11], vec![3, 4, 1], vec![12, 13]);
+        let backward = (vec![1, 4, 3], vec![13, 12], vec![3, 2, 1], vec![11, 10]);
+        let found = (a.0, a.1, b.0, b.1);
+        assert!(found == forward || found == backward, "{found:?}");
+        assert_eq!(m.s.g_nodes[m.g[&1]].chains, made);
+        assert_eq!(m.s.g_nodes[m.g[&3]].chains, made);
+    }
+
+    /// The resolve stage of the square of `k6_square`. A member of a chain that is not `RESOLVED` is not resolvable
+    /// (the gate of +248 in `DCM2_g_node_data::resolvable`), thus the two chains resolve first. The resolved list is
+    /// [1, 3, v, 2, v, chain, 4, chain] from the head, as the original measures (`the_chains_of_the_original` of
+    /// `dcm-oracle`).
+    #[test]
+    fn the_chains_of_the_square_resolve_first() {
         let square = [
             point(1, 0.0, 0.0),
             point(2, 2.0, 0.1),
@@ -900,6 +977,14 @@ mod tests {
         let mut m = Model::new(&square, &dims, &[1]);
         let p = m.partition();
         m.s.chain_finder_find(p);
+        for id in [2, 3, 4] {
+            assert_eq!(m.s.resolvable_code(m.g[&id]), 0, "the member {id}");
+        }
+        assert!(m.s.resolve_more(p, false));
+        let name = |m: &Model, g: Id<GNode>| m.g.iter().find(|&(_, &n)| n == g).map_or(0, |(&a, _)| a);
+        let resolved = nodes_of(&m.s.g_nodes, &m.s.g_lists, m.s.partitions[p].resolved);
+        let names: Vec<usize> = resolved.iter().map(|&g| name(&m, g)).collect();
+        assert_eq!(names, [1, 3, 0, 2, 0, 0, 4, 0]);
     }
 
     /// The resolve of the chain of `k6_chain_four`. The original measures the resolved list [1, 4, v, 2, 3, chain]
