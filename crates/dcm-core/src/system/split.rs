@@ -2448,6 +2448,76 @@ mod tests {
         s.merge_components(|_| None);
     }
 
+    /// The walk of the free nodes of the second object in the second `split_reducible` of step 62 of
+    /// `c8_over_defined_rectangle` (measured with `gdb`). The type-1 pair at the tree arc from 4 to 5 finds the frond
+    /// from 4 to 1 on the top of ESTACK: a bond. The vertex 3 of degree 2 gives a polygon, and the frond from 4 to 2
+    /// then gives a bond of three edges.
+    #[test]
+    fn the_second_free_walk_of_the_rectangle_makes_two_bonds() {
+        let mut s = measured_graph(&[
+            (1, 1, 5, 3, 2, 1, 4, &[(2, true)]),
+            (1, 2, 4, 3, 3, 3, 4, &[(3, false)]),
+            (1, 2, 3, 2, 4, 4, 0, &[(4, false)]),
+            (1, 2, 2, 4, 1, 5, 0, &[(1, false), (5, true), (2, true)]),
+            (1, 5, 1, 2, 1, 5, 0, &[(1, false)]),
+        ]);
+        s.split_the_tree(0);
+        assert_eq!(
+            measured_components(&s),
+            [
+                (2, 1, vec![(1, 2, false), (4, 1, true), (2, 4, true)]),
+                (1, 0, vec![(4, 2, true), (2, 4, true), (4, 2, false)]),
+                (1, 1, vec![(4, 2, true), (3, 4, false), (2, 3, false)]),
+                (1, 0, vec![(4, 1, true), (4, 1, true), (4, 1, false)]),
+                (1, 1, vec![(4, 1, true), (5, 1, false), (4, 5, false)]),
+            ]
+        );
+        assert!(s.edge_stack.is_empty());
+        s.merge_components(|_| None);
+    }
+
+    /// Two fronds from 3 to 1, and 1 is not the father 2 of 3: the multiple bond gets the two fronds and a virtual
+    /// edge, and the partner goes onto ESTACK.
+    #[test]
+    fn a_multiple_bond_to_a_vertex_that_is_not_the_father_gets_a_virtual_edge() {
+        let mut s = split_of(&[1, 2, 3]);
+        let arc = s.new_edge(1, 2, None);
+        s.vertices[2].father = Some(arc);
+        let fronds = [s.new_edge(2, 0, None), s.new_edge(2, 0, None)];
+        let other = s.new_edge(1, 0, None);
+        s.edge_stack = vec![other, fronds[0], fronds[1]];
+        s.vertices[0].degree = 3;
+        s.vertices[2].degree = 3;
+        s.make_multiple_bond(2, 0);
+        let bond = s.component_list[0];
+        let (e1, e2) = (s.extra_edges[1], s.extra_edges[0]);
+        assert_eq!(s.components[bond].edges, [fronds[1], fronds[0], e1]);
+        assert_eq!((s.components[bond].kind, s.components[bond].split_off), (1, 0));
+        assert_eq!(s.edge_stack, [other, e2]);
+        assert_eq!((s.edges[e2].from, s.edges[e2].to), (2, 0));
+        assert_eq!((s.vertices[0].degree, s.vertices[2].degree), (2, 2));
+        assert_eq!(s.edges[arc].partner, None);
+    }
+
+    /// The father edge of a component of the type 0 moves along the copies (+104). A component of the type 2 keeps
+    /// its father edge.
+    #[test]
+    fn the_father_edge_of_a_one_point_component_goes_to_the_last_copy() {
+        let mut s = split_of(&[1, 2, 3]);
+        let arc = s.new_edge(0, 1, None);
+        let first = s.new_extra_edge(0, 1);
+        let last = s.new_extra_edge(0, 1);
+        s.edges[arc].copy = Some(first);
+        s.edges[first].copy = Some(last);
+        let one = s.new_component(0);
+        let two = s.new_component(2);
+        s.components[one].father = Some(arc);
+        s.components[two].father = Some(arc);
+        s.follow_copies();
+        assert_eq!(s.components[one].father, Some(last));
+        assert_eq!(s.components[two].father, Some(arc));
+    }
+
     #[test]
     fn a_bond_with_one_real_and_one_virtual_edge_merges() {
         let stop_text =
