@@ -2,15 +2,17 @@
 //! g node, and the drag steps of `prepare_for_resolve` (0x64eaf0) and `resolve_geometries` (0x64f210) (notes
 //! sections 72 and 103.4).
 //!
-//! A dragged point or line of the slice has no set, no drag partner, and the drag type 0 (`DCM_DT_GENERAL`). The type 1
+//! A dragged point or line of the slice has no set and the drag type 0 (`DCM_DT_GENERAL`). The type 1
 //! (`DCM_DT_TRANSLATION`) of a point takes the same path (refer to `System::general_drag`). Thus
 //! `apply_drag` fixes the geometry (`set_fixed_state(0, 1)`), and the node becomes a root of the plan.
-//! `unfix_drag_freedom` then releases the node after `resolve_more`. The compute puts the geometry at the target
+//! `unfix_drag_freedom` then releases the node after `resolve_more`. A point that the first `resolve_more` does not
+//! resolve gets a point partner and a minimum DISTANCE in the last unfix. The compute puts the geometry at the target
 //! transform (`set_drag_transform`, refer to `drag_compute`).
 //!
-//! A dragged line that the first `resolve_more` does not resolve gets a drag partner (refer to `drag_partner`). The
-//! port has no rotating line and no translation-only line. The paths that make them stop with a panic that gives the
-//! address and the task.
+//! A dragged line that the first `resolve_more` does not resolve gets a drag partner (refer to `drag_partner`). A
+//! dragged circle gets a point partner (refer to `drag_circle`). The radius drag (type 2) of a circle gets an r node
+//! (refer to `drag_radius`). The port has no rotating line and no translation-only line. The paths that make them
+//! stop with a panic that gives the address and the task.
 
 use d3u::geom::Vec2;
 use dcm_frustum::app::Application;

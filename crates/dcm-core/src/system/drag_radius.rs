@@ -78,8 +78,9 @@ impl<F: Application> System<F> {
     ///    `DCM2_v_node::initialise` (`initialise_r_node`), the dword +248 = 0, and `DCM2_r_node::activate(true)`
     ///    (0x943b30). The radius
     ///    bond of the port is active from its constructor, thus `DCM2_ap_node::activate` (0x61dab0) changes nothing,
-    ///    and `count_dimension` of a RADIUS counts nothing. `update_type_classes(true)` writes only the types tables,
-    ///    which the port does not keep.
+    ///    and `count_dimension` of a RADIUS counts nothing. `update_type_classes(true)` (0x940350) acts only if the g
+    ///    node has a type class and `modify_type_classes` is true (the internal freedoms), as slot 210 of a d node.
+    ///    The port keeps no types tables.
     /// 4. The r node gets the drag construction bit (bit 1 of +248), and the g node gets the bit 0x400000 of +488.
     ///
     /// # Panics
@@ -185,8 +186,9 @@ impl<F: Application> System<F> {
     /// none in the port) or with no internal source (an application r node). O(1).
     ///
     /// The value goes into the `DCM2_dimension` (its +16). Then slot 12 of the dimension data (`update_cache(true)`,
-    /// 0x385740): the parts of the application read nothing with a null application pointer, and the cached value
-    /// gets the value of the source.
+    /// 0x385740). Its alignment and rigidity reads call the frustum only with an application pointer (+24). The port
+    /// does only the refresh of the cached value, which gets the value of the source. The rest of `update_cache`
+    /// after the rigidity read is not read.
     pub fn set_r_value(&mut self, r: Id<RNode>, v: f64) -> bool {
         let option_10430 = self.globals.options.flag(10430);
         let data = &mut self.r_nodes[r].data;

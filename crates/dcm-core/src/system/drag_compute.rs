@@ -152,7 +152,9 @@ impl<F: Application> System<F> {
     ///
     /// The value is `r + o` (`addsd` of the offset to the radius r of geometry slot 54, `radius(true)`). With `a1`,
     /// [`Self::set_drag_transform`] gets T, the value, and `a4` = `true`. Else geometry slot 54 is read again as r2,
-    /// and the slot of the state gets `then_offset_1(value − r2)` (`DCM2_geometry::then_offset_1`, 0x5bad50).
+    /// and the slot of the state gets `then_offset_1(value − r2)` (`DCM2_geometry::then_offset_1`, 0x5bad50). The
+    /// port then changes the jiggle number as for the other types. With one drag, `c8_radius_drag` cannot show the
+    /// jiggle number after the `break` of the decompiled case 2 (not read in the disassembly).
     pub fn jiggle_radius(&mut self, g: Id<GNode>, kind: i32, t: &Transform2d, offset: f64, a1: bool) {
         let view = self.bond_globals().view;
         let value = self.bond_geometry(g).radius(&view) + offset;
