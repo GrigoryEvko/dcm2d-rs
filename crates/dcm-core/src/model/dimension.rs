@@ -20,6 +20,8 @@ pub mod flags {
     /// calls the application frustum (manager globals +208, slot 27). `true` calls the object at manager
     /// globals +344 (slot 69), and its result 0 sets the output `bool`.
     pub const VALUE_ARGUMENT: u32 = 0x20;
+    /// Bit 0 of byte 122: negate the value of a distance between two points (`DCM2_dm_effective_value`).
+    pub const NEGATE_POINT_DISTANCE: u32 = 0x0001_0000;
     /// A geometry is a PGM loop parametric.
     pub const PGM_LOOP: u32 = 0x0020_0000;
     /// The root lock: `set_root` and `initialise` do not change the roots.

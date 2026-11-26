@@ -33,9 +33,7 @@ use crate::model::kinds::ConstraintKind;
 /// EQUAL_RADIUS (12), the types 19 to 22, 36, and DIRECTED_DISTANCE (43).
 const NO_VALUE_TYPES: u64 = 0x810_0078_1004;
 
-/// Bit 0 of byte 122 of the flag word at +120 of the dimension data: negate the value of a distance between two
-/// points. The model module gives this bit no name.
-pub const NEGATE_POINT_DISTANCE: u32 = 0x0001_0000;
+pub use crate::model::dimension::flags::NEGATE_POINT_DISTANCE;
 
 /// The start value of the measure of an r node (`DCM2_r_node::residual`, 0x93ff90).
 const R_NODE_START: f64 = -1_000_000.0;
