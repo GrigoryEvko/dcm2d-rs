@@ -202,13 +202,13 @@ impl<F: Application> System<F> {
     /// 3. In the mode 2, or with the manager globals byte +239 clear: slot 257 on each set node, then the numeric step.
     /// 4. Else, in a mode that is not 0, 4, or 5: [`Self::scalable`]. Then slot 257 and slot 258 (`split_out_fixed`)
     ///    on each set node. Then, if no system dimension of the type 43 is unresolved, [`Self::split_reducible`].
-    /// 5. In the modes 0, 4, and 5: `DCM2_scalable` after the split. Then the numeric step
+    /// 5. In the modes 0, 4, and 5: `DCM2_scalable` after the split (0x649f43). Then the numeric step
     ///    ([`Self::decomposition_numeric_step`]).
     ///
     /// # Panics
     ///
-    /// For a set node (task B.5), for the modes 0, 4, and 5 (task K.5), and where [`Self::scalable`] and
-    /// [`Self::split_reducible`] panic.
+    /// For a set node (task B.5), for a success of `DCM2_scalable` (`remove_depth`, tasks N.3 and K.5), and where
+    /// [`Self::scalable`] and [`Self::split_reducible`] panic.
     pub fn subdiagram_decomposition(&mut self, p: Id<Partition>, a1: bool) -> (bool, bool) {
         let plan = &mut self.partitions[p].plan;
         let removed = plan.level_1_heap.clear(&mut plan.level_1_items);
@@ -226,11 +226,10 @@ impl<F: Application> System<F> {
             self.prepare_set_nodes(p);
             return self.decomposition_numeric_step(p, a1);
         }
-        assert!(
-            !matches!(mode, 0 | 4 | 5),
-            "subdiagram_decomposition (0x649990) in the modes 0, 4, and 5 comes with task K.5"
-        );
-        if self.scalable(p) {
+        // The decompiled lines 158 thru 176: the modes 0, 4, and 5 give slot 257 a null flag and do `DCM2_scalable`
+        // after the split (line 263), with the byte +239 as the result of a success.
+        let late_scalable = matches!(mode, 0 | 4 | 5);
+        if !late_scalable && self.scalable(p) {
             not_in_slice(
                 "remove_depth after DCM2_scalable in subdiagram_decomposition",
                 0x64_9f53,
@@ -252,6 +251,13 @@ impl<F: Application> System<F> {
                     "N.3",
                 );
             }
+        }
+        if late_scalable && self.scalable(p) {
+            not_in_slice(
+                "remove_depth after the late DCM2_scalable in subdiagram_decomposition",
+                0x64_9f43,
+                "K.5",
+            );
         }
         self.decomposition_numeric_step(p, a1)
     }
@@ -644,9 +650,6 @@ impl<F: Application> System<F> {
     /// type 73, an angle (slot 204), and a d node with an equal handler (+288) are scale invariant. Else a d node with
     /// no rows is scale invariant. The port keeps no equal handler, and only the variable g node of a chain gives a d
     /// node a variable. O(n) in the g nodes: the port finds the variable g node of the d node.
-    ///
-    /// TODO(N.3): `numeric/process.rs` has a second `scale_invariant` for the types 0, 1, and 6 only. Use this function
-    /// there and remove the second one.
     #[must_use]
     pub fn d_scale_invariant(&self, d: Id<DNode>) -> bool {
         let kind = self.d_nodes[d].kind;
@@ -728,7 +731,6 @@ impl<F: Application> System<F> {
         let kind = self.d_nodes[d].kind.0;
         matches!(kind, 1 | 4 | 5 | 63) || ((34..=81).contains(&kind) && (SCALE_BLOCKING_TYPES >> (kind - 34)) & 1 != 0)
     }
-
     /// `DCM2_scalable_search::r_hit` (0x26be10) for a radius bond. The affine search has the base `r_hit`
     /// (0x269af0), which only reads. An r node gives no next node. O(1).
     ///

@@ -644,24 +644,9 @@ impl<F: Application> System<F> {
         true
     }
 
-    /// `DCM2_d_node::scale_invariant()` (0x401b60) for the slice: a constraint that is not a dimension, or an angle,
-    /// is invariant. A distance is invariant only if it has no constraints (+248). The d node has no variable (+128)
-    /// and is not an equal dimension (+288). O(1).
-    ///
-    /// # Panics
-    ///
-    /// For a type other than a distance, an angle, and a coincident.
+    /// `DCM2_d_node::scale_invariant()` (0x401b60): refer to [`System::d_scale_invariant`]. O(n) in the g nodes.
     fn scale_invariant(&self, d: Id<DNode>) -> bool {
-        let d = &self.d_nodes[d];
-        assert!(
-            matches!(d.kind.0, 0 | 1 | 6),
-            "scale_invariant (0x401b60) of the type {} is not in the slice",
-            d.kind.0
-        );
-        if d.kind != ConstraintKind::DISTANCE {
-            return true;
-        }
-        d.rows == 0
+        self.d_scale_invariant(d)
     }
 
     /// `DCM2_subdiagram::component_constrained(g, c)` (0xab5db0): `true` if a constraint of a member with the same
