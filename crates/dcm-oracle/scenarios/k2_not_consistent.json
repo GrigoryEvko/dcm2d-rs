@@ -1,0 +1,32 @@
+{
+  "name": "k2_not_consistent",
+  "description": "K.2: the model of o4_not_consistent with option 10030 (FSOLVE_NON_ALGEBRAIC) off, thus no last chance runs. Two fixed points at a distance of 5, a point at a distance of 2 from each (not possible), and a free point at a distance from the first point. The first solve gives the not-consistent statuses (6). The change of one distance to 4.0 makes the model consistent.",
+  "geometry": [
+    { "id": 1, "point": [0.0, 0.0] },
+    { "id": 2, "point": [3.0, 4.0] },
+    { "id": 3, "point": [1.0, 1.0] },
+    { "id": 4, "point": [-1.0, 2.0] }
+  ],
+  "dimensions": [
+    { "id": 10, "type": "DCM_DISTANCE", "value": 2.0, "geometry": [1, 3] },
+    { "id": 11, "type": "DCM_DISTANCE", "value": 2.0, "geometry": [2, 3] },
+    { "id": 12, "type": "DCM_DISTANCE", "value": 1.5, "geometry": [1, 4] }
+  ],
+  "steps": [
+    { "op": "set_option", "option": "DCM_OP_SOLVE_NON_ALGEBRAIC_OFF" },
+    { "op": "add_all" },
+    { "op": "fix", "id": 1 },
+    { "op": "fix", "id": 2 },
+    { "op": "re_evaluate" },
+    { "op": "snapshot" },
+    { "op": "status", "id": 3 },
+    { "op": "status", "id": 4 },
+    { "op": "status", "id": 10 },
+    { "op": "status", "id": 11 },
+    { "op": "status", "id": 12 },
+    { "op": "set_value", "id": 11, "value": 4.0 },
+    { "op": "re_evaluate" },
+    { "op": "snapshot" },
+    { "op": "status", "id": 3 }
+  ]
+}
