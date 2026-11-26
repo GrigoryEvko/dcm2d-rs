@@ -409,9 +409,7 @@ impl GeometrySolver {
         if !self.apply {
             match self.geometry_kind() {
                 None => panic!("s_index_from_two with +1656 clear reads the type of a null geometry"),
-                Some(GeometryKind::CIRCLE) => {
-                    not_ported("DCM2_geometry_solver::s_index_from_two_non_rigid", 0x58_b4b0, "G.7")
-                }
+                Some(GeometryKind::CIRCLE) => return self.s_index_from_two_non_rigid(),
                 Some(_) => {}
             }
         }
