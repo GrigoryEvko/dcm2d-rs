@@ -1193,6 +1193,50 @@ mod tests {
         assert!(reader.is_err());
     }
 
+    /// The slots of the row of the fillet corner: the residual, the solved test, the checks before and after an
+    /// iteration, and the iq of the diagnostic mode.
+    #[test]
+    fn the_row_of_the_fillet_corner_writes_its_residual_and_its_tests() {
+        use crate::numeric::singular_tangent_row::singular_tangent_residual;
+        use d3u::geom::Vec2;
+        let (s, mut sub, _, d) = fillet_call_1();
+        let mut state = SingularRowState::default();
+        assert!(s.singular_tangent_check(&sub, s.d_nodes[d[3]].bonds[0], &mut state));
+        let row = s.singular_matrix_row(&sub, state.made.take().expect("a row"), 0);
+        let st = row.singular.as_ref().expect("a singular tangent row");
+        sub.scales.scales[0] = 0.25;
+        let mut r = vec![0.0];
+        s.write_singular_residual(&sub, &row, &mut r);
+        let relative = s.globals.resolutions.relative;
+        let (p, c, dir) = (Vec2::new(3.5, 0.05), Vec2::new(3.4, 0.6), Vec2::new(1.0, 0.0));
+        let (expected, error) = singular_tangent_residual(p, c, dir, relative, 0.25);
+        assert_eq!((r[0], st.error()), (expected, error));
+        // The error and tol2 decide, not tol1.
+        assert!(s.singular_row_solved(&sub, &row, &r, 0.0, 1.0));
+        assert!(!s.singular_row_solved(&sub, &row, &r, 1.0, 0.0));
+        // With the safe equation, tol1 decides.
+        sub.flag_373 = true;
+        st.safe.set(true);
+        assert!(s.use_safe_equation(&sub, st));
+        assert!(s.singular_row_solved(&sub, &row, &r, 1.0, 0.0));
+        st.safe.set(false);
+        // The point is near the line and far from the far side of the circle: no change to the safe equation.
+        let root = crate::measure::roots::CircleRoot(s.d_nodes[d[3]].circle_roots[1]).is_minimum_distance();
+        assert_eq!(s.safe_equations_possible(st), i32::from(root));
+        assert!(!s.singular_pre_iteration_check(&sub, &row));
+        sub.flag_373 = false;
+        assert!(!s.singular_pre_iteration_check(&sub, &row));
+        assert!(!s.singular_post_iteration_check(&row));
+        st.in_configuration.set(false);
+        assert!(s.singular_post_iteration_check(&row) && st.in_configuration.get());
+        // The diagnostic mode gives the iq to the v record of the COINCIDENT 13.
+        s.store_singular_iq(&mut sub, st);
+        assert!(sub.v.iter().all(|v| v.singular_iq.is_none()));
+        sub.diagnostic = true;
+        s.store_singular_iq(&mut sub, st);
+        assert_eq!(sub.v[2].singular_iq, Some([d[3], d[2], d[0]]));
+    }
+
     #[test]
     fn check_line_circle_finds_the_fixed_point_and_circle_and_an_angular_neighbour() {
         let (mut s, mut sub, [l1, _, c3, p4, _], _) = fillet_call_1();

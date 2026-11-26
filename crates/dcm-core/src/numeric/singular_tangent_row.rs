@@ -554,6 +554,35 @@ mod tests {
         assert_eq!((n, zero), (Vec2::new(1.0, 0.0), 1.0));
     }
 
+    /// The derivatives of the first iteration of the call 3, measured with `gdb` at 0x70b707 (the vectors +96 of
+    /// the three numeric geometries). The line is the line 1, which is second, with the angle scale S/(2π).
+    #[test]
+    fn the_derivatives_of_the_call_3_agree_with_the_record() {
+        let (p, c, d) = call_3();
+        let scale = f64::from_bits(0x3fd0_4c26_be3b_06cf);
+        let geometry = |value| NumericGeometry {
+            value,
+            fixed_radius: false,
+            reference: Vec2::new(0.0, 0.0),
+            angle_scale: scale,
+            reversed: false,
+        };
+        let point = geometry(GeometryValue::Point { position: p });
+        let line = geometry(GeometryValue::Line {
+            point: Vec2::new(0.0, 0.0),
+            direction: d,
+        });
+        let circle = geometry(GeometryValue::Circle { centre: c, radius: 0.8 });
+        let relative = 10.0 * f64::EPSILON;
+        let [dp, dl, dc] =
+            singular_tangent_derivatives(p, c, d, [&point, &line, &circle], 1.0e-8, 1.0e-11, relative, scale);
+        let bits = |g: &GeometryDerivatives| [0, 1, 2].map(|i| g.values[i].to_bits());
+        assert_eq!(bits(&dp), [0x3fd4_a1a2_3e6a_ac9d, 0x3f71_2961_4a24_be4a, 0]);
+        assert_eq!(bits(&dl), [0, 0xbfef_ff4e_e38b_1b00, 0]);
+        assert_eq!(bits(&dc), [0xbfd4_a1a2_3e6a_ac9d, 0xbf71_2961_4a24_be4a, 0]);
+        assert_eq!(dl.step_limits[1].to_bits(), 0x3fb9_9999_9999_9999);
+    }
+
     #[test]
     fn norm_diff_derivatives_gives_the_derivatives_of_the_unit_vector() {
         let [a, b, c, d] = norm_diff_derivatives(Vec2::new(3.0, 4.0), Vec2::new(0.0, 0.0), 1.0e-15);
