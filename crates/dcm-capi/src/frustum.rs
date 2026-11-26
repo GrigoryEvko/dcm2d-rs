@@ -23,8 +23,8 @@ use core::cell::{RefCell, RefMut};
 use core::ffi::{CStr, c_void};
 
 use dcm_frustum::app::{
-    AppPtr, Control, DimensionRead, DirectedDistance, Equations, GeometryOutput, GeometryProperty, GeometryRead,
-    Patterns, Resolution, StatusOutput, TaskSet,
+    AppPtr, Control, DimensionRead, DirectedDistance, Ellipses, Equations, GeometryOutput, GeometryProperty,
+    GeometryRead, HelpParameters, IDENTITY, Patterns, Resolution, StatusOutput, TaskSet, ValueOutput,
 };
 use dcm_types::enums::{DNodeStatus, DType, DebugMessageType, FOutcome, GNodeStatus, GType, NodeType, SatisfiedStatus};
 use dcm_types::ffi::{self, DCM_frustum_functions};
@@ -195,6 +195,51 @@ impl GeometryProperty for CApp {
         let kind = unsafe { f(g.as_raw(), &raw mut weight) };
         (kind, weight)
     }
+
+    fn circle_allow_zero_radius(&self, g: AppPtr) -> ffi::DCM_allow_zero_radius {
+        // SAFETY: the application registered the function with the C signature of the field.
+        self.table
+            .circle_allow_zero_radius
+            .map_or(ffi::DCM_allow_zero_radius(2), |f| unsafe { f(g.as_raw()) })
+    }
+
+    fn circle_allow_inversion(&self, g: AppPtr) -> ffi::DCM_allow_circle_inversion {
+        // SAFETY: the application registered the function with the C signature of the field.
+        self.table
+            .circle_allow_inversion
+            .map_or(ffi::DCM_allow_circle_inversion(3), |f| unsafe { f(g.as_raw()) })
+    }
+
+    fn v_transform_bias(&self, v: AppPtr) -> (ffi::DCM_transform_bias, f64) {
+        let Some(f) = self.table.v_transform_bias else {
+            return (ffi::DCM_transform_bias(0), 0.0);
+        };
+        let mut weight = 0.0;
+        // SAFETY: the application registered `f` with the C signature of the field. `weight` is one writable value.
+        let kind = unsafe { f(v.as_raw(), &raw mut weight) };
+        (kind, weight)
+    }
+
+    fn relative_transform_transform(&self, r: AppPtr) -> (ffi::DCM_relative_transform_transform_return, [[f64; 3]; 3]) {
+        let Some(f) = self.table.relative_transform_transform else {
+            return (ffi::DCM_relative_transform_transform_return(1), IDENTITY);
+        };
+        // The content of the buffer of the library before the call is not measured. The adapter gives the identity.
+        let mut matrix = IDENTITY;
+        // SAFETY: the application registered `f` with the C signature of the field. `matrix` holds nine writable values.
+        let code = unsafe { f(matrix.as_mut_ptr(), r.as_raw()) };
+        (code, matrix)
+    }
+
+    fn copy_transform(&self, copy: AppPtr, original: AppPtr) -> [[f64; 3]; 3] {
+        let mut matrix = IDENTITY;
+        if let Some(f) = self.table.copy_transform {
+            // SAFETY: the application registered `f` with the C signature of the field. `matrix` holds nine writable
+            // values.
+            unsafe { f(copy.as_raw(), original.as_raw(), matrix.as_mut_ptr()) };
+        }
+        matrix
+    }
 }
 
 impl DimensionRead for CApp {
@@ -235,6 +280,60 @@ impl DimensionRead for CApp {
             line: AppPtr::from_raw(line),
         }
     }
+
+    fn equal_distance_dimension_point(&self, d: AppPtr, g1: AppPtr, g2: AppPtr) -> Option<[f64; 2]> {
+        let f = self.table.equal_distance_dimension_point?;
+        let mut values = [0.0; 2];
+        // SAFETY: the application registered `f` with the C signature of the field. `values` has room for two values.
+        let found = unsafe { f(values.as_mut_ptr(), d.as_raw(), g1.as_raw(), g2.as_raw()) };
+        // As for `dimension_point`, the library reads a 32-bit `DCM_logical`, thus the truncation.
+        (found as i32 != 0).then_some(values)
+    }
+
+    fn winding_angle_start_value(&self, d: AppPtr) -> (i32, f64) {
+        let Some(f) = self.table.winding_angle_start_value else {
+            return (0, 0.0);
+        };
+        let mut value = 0.0;
+        // SAFETY: the application registered `f` with the C signature of the field. `value` is one writable value.
+        let code = unsafe { f(&raw mut value, d.as_raw()) };
+        (code, value)
+    }
+
+    fn dimension_parameters(&self, d: AppPtr) -> [f64; 2] {
+        let mut values = [0.0; 2];
+        if let Some(f) = self.table.dimension_parameters {
+            // SAFETY: the application registered `f` with the C signature of the field. `values` has room for two
+            // values.
+            unsafe { f(d.as_raw(), values.as_mut_ptr()) };
+        }
+        values
+    }
+
+    fn equal_distance_dimension_parameter(
+        &self,
+        d: AppPtr,
+        g1: AppPtr,
+        g2: AppPtr,
+    ) -> (ffi::DCM_equal_distance_parameter, f64) {
+        let Some(f) = self.table.equal_distance_dimension_parameter else {
+            return (ffi::DCM_equal_distance_parameter(1), 0.0);
+        };
+        let mut value = 0.0;
+        // SAFETY: the application registered `f` with the C signature of the field. `value` is one writable value.
+        let code = unsafe { f(d.as_raw(), g1.as_raw(), g2.as_raw(), &raw mut value) };
+        (code, value)
+    }
+
+    fn ellipse_dimension_parameter(&self, d: AppPtr, g: AppPtr) -> (ffi::DCM_ellipse_parameter, f64) {
+        let Some(f) = self.table.ellipse_dimension_parameter else {
+            return (ffi::DCM_ellipse_parameter(1), 0.0);
+        };
+        let mut value = 0.0;
+        // SAFETY: the application registered `f` with the C signature of the field. `value` is one writable value.
+        let code = unsafe { f(d.as_raw(), g.as_raw(), &raw mut value) };
+        (code, value)
+    }
 }
 
 impl Resolution for CApp {
@@ -250,6 +349,13 @@ impl Resolution for CApp {
         self.table
             .dimension_alignment
             .map_or(ffi::DCM_alignment(0), |f| unsafe { f(d.as_raw()) })
+    }
+
+    fn symmetry_alignment(&self, d: AppPtr) -> ffi::DCM_sym_alignment {
+        // SAFETY: the application registered the function with the C signature of the field.
+        self.table
+            .symmetry_alignment
+            .map_or(ffi::DCM_sym_alignment(0), |f| unsafe { f(d.as_raw()) })
     }
 
     fn tangent_alignment(&self, d: AppPtr) -> ffi::DCM_tan_alignment {
@@ -310,6 +416,102 @@ impl GeometryOutput for CApp {
         let f = self.required(self.table.set_radius, c"DCM_set_radius");
         // SAFETY: the application registered `f` with the C signature of the field.
         unsafe { f(radius, g.as_raw()) };
+    }
+
+    fn update_copy_transform(&self, copy: AppPtr, original: AppPtr, matrix: &[[f64; 3]; 3]) {
+        if let Some(f) = self.table.update_copy_transform {
+            let mut values = *matrix;
+            // SAFETY: the application registered `f` with the C signature of the field. `values` holds the nine values
+            // of the matrix in row order.
+            unsafe { f(copy.as_raw(), original.as_raw(), values.as_mut_ptr()) };
+        }
+    }
+
+    fn spline_changed(&self, g: AppPtr) {
+        if let Some(f) = self.table.spline_changed {
+            // SAFETY: the application registered `f` with the C signature of the field.
+            unsafe { f(g.as_raw()) };
+        }
+    }
+}
+
+impl Ellipses for CApp {
+    fn ellipse_center(&self, g: AppPtr) -> [f64; 2] {
+        self.vector(self.table.ellipse_center, c"DCM_ellipse_center", g)
+    }
+
+    fn ellipse_direction(&self, g: AppPtr) -> [f64; 2] {
+        self.vector(self.table.ellipse_direction, c"DCM_ellipse_direction", g)
+    }
+
+    fn ellipse_major_radius(&self, g: AppPtr) -> f64 {
+        let f = self.required(self.table.ellipse_major_radius, c"DCM_ellipse_major_radius");
+        // SAFETY: the application registered `f` with the C signature of the field.
+        unsafe { f(g.as_raw()) }
+    }
+
+    fn ellipse_minor_radius(&self, g: AppPtr) -> f64 {
+        let f = self.required(self.table.ellipse_minor_radius, c"DCM_ellipse_minor_radius");
+        // SAFETY: the application registered `f` with the C signature of the field.
+        unsafe { f(g.as_raw()) }
+    }
+
+    fn set_major_radius(&self, g: AppPtr, radius: f64) {
+        let f = self.required(self.table.set_major_radius, c"DCM_set_major_radius");
+        // SAFETY: the application registered `f` with the C signature of the field.
+        unsafe { f(radius, g.as_raw()) };
+    }
+
+    fn set_minor_radius(&self, g: AppPtr, radius: f64) {
+        let f = self.required(self.table.set_minor_radius, c"DCM_set_minor_radius");
+        // SAFETY: the application registered `f` with the C signature of the field.
+        unsafe { f(radius, g.as_raw()) };
+    }
+}
+
+impl HelpParameters for CApp {
+    fn dimension_parameter(&self, d: AppPtr, g: AppPtr) -> f64 {
+        let f = self.required(self.table.dimension_parameter, c"DCM_dimension_parameter");
+        // SAFETY: the application registered `f` with the C signature of the field.
+        unsafe { f(d.as_raw(), g.as_raw()) }
+    }
+
+    fn dimension_point_update(&self, d: AppPtr, g: AppPtr, point: [f64; 2]) {
+        let f = self.required(self.table.dimension_point_update, c"DCM_dimension_point_update");
+        let mut values = point;
+        // SAFETY: the application registered `f` with the C signature of the field. `values` holds two values.
+        unsafe { f(values.as_mut_ptr(), d.as_raw(), g.as_raw()) };
+    }
+
+    fn dimension_parameter_update(&self, value: f64, d: AppPtr, g: AppPtr) {
+        let f = self.required(self.table.dimension_parameter_update, c"DCM_dimension_parameter_update");
+        // SAFETY: the application registered `f` with the C signature of the field.
+        unsafe { f(value, d.as_raw(), g.as_raw()) };
+    }
+}
+
+impl ValueOutput for CApp {
+    fn equal_distance_dimension_point_update(&self, d: AppPtr, g1: AppPtr, g2: AppPtr, point: [f64; 2]) {
+        if let Some(f) = self.table.equal_distance_dimension_point_update {
+            let mut values = point;
+            // SAFETY: the application registered `f` with the C signature of the field. `values` holds two values.
+            unsafe { f(values.as_mut_ptr(), d.as_raw(), g1.as_raw(), g2.as_raw()) };
+        }
+    }
+
+    fn dimension_parameters_update(&self, d: AppPtr, values: [f64; 2]) {
+        if let Some(f) = self.table.dimension_parameters_update {
+            let mut values = values;
+            // SAFETY: the application registered `f` with the C signature of the field. `values` holds two values.
+            unsafe { f(d.as_raw(), values.as_mut_ptr()) };
+        }
+    }
+
+    fn equal_distance_dimension_parameter_update(&self, value: f64, d: AppPtr, g1: AppPtr, g2: AppPtr) {
+        if let Some(f) = self.table.equal_distance_dimension_parameter_update {
+            // SAFETY: the application registered `f` with the C signature of the field.
+            unsafe { f(value, d.as_raw(), g1.as_raw(), g2.as_raw()) };
+        }
     }
 }
 
@@ -551,5 +753,26 @@ impl Control for CApp {
             // SAFETY: the application registered `f` with the C signature of the field. The texts are zero-terminated.
             unsafe { f(kind.into(), text1.as_ptr(), text2.as_ptr()) };
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A `symmetry_alignment` callback that gives 2 for each dimension.
+    unsafe extern "C" fn symmetry_two(_: *mut c_void) -> ffi::DCM_sym_alignment {
+        ffi::DCM_sym_alignment(2)
+    }
+
+    #[test]
+    fn a_registered_symmetry_alignment_gets_the_call() {
+        let mut app = CApp::default();
+        assert_eq!(app.symmetry_alignment(AppPtr::NULL), ffi::DCM_sym_alignment(0));
+        app.register(DCM_frustum_functions {
+            symmetry_alignment: Some(symmetry_two),
+            ..DCM_frustum_functions::default()
+        });
+        assert_eq!(app.symmetry_alignment(AppPtr::NULL), ffi::DCM_sym_alignment(2));
     }
 }

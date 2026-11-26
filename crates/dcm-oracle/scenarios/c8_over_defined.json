@@ -1,7 +1,7 @@
 {
   "name": "c8_over_defined",
   "description": "K.8: a model that one constraint makes over-defined, in the calls of COMSOL (notes, 6.5 to 6.7). The fixed point 1, the triangle points 2 and 3 with the distances 10 to 12, and the fixed point 4 with the distance 13 to the point 3. The steps: the add, CGHandler::solve, the add of the distance 14 that makes the model over-defined, CGHandler::solve, the erase of the distance 14, CGHandler::solve, a new distance 13 with basicSolve, a drag of the point 3, and undoToInitialState.",
-  "callbacks": ["abort_dcm", "circle_allow_zero_radius", "circle_allow_inversion", "directed_distance", "dd_alignment", "tangent_alignment", "dimension_alignment", "dimension_rigid", "dimension_half_space", "variable_start_value", "variable_new_value", "equation_type", "equation_constant_value", "equation_coefficient_value", "equation_residual", "equation_derivative_value", "equation_p_node_derivative_value"],
+  "profile": "comsol",
   "geometry": [
     { "id": 1, "point": [0.0, 0.0] },
     { "id": 2, "point": [3.0, 0.2] },
