@@ -9,7 +9,9 @@
 //! Run these tests with `cargo test -p dcm-oracle --test port -- --ignored --nocapture`.
 //!
 //! The number of compared entries must not be less than the floor of the scenario variant in `dcm_oracle::floors`.
+//! To write that table again, set `DCM_ORACLE_FLOORS=1` (refer to the test `write_the_floors`).
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use dcm_oracle::floors;
@@ -234,4 +236,56 @@ fn each_scenario_file_has_a_test() {
     let mut tested = TESTED.to_vec();
     tested.sort_unstable();
     assert_eq!(files, tested, "add each new scenario file to dcm_oracle::scenario_list");
+}
+
+/// The environment variable that tells the test `write_the_floors` to write the table of `dcm_oracle::floors` again.
+const FLOORS_VARIABLE: &str = "DCM_ORACLE_FLOORS";
+
+/// With `DCM_ORACLE_FLOORS=1`, write the table of `dcm_oracle::floors` again from the counts of this run. Without the
+/// variable, the test does nothing.
+///
+/// The test compares each scenario variant again, with no floor. A variant with a difference from its record gives no
+/// count, thus its row does not change. Each other row gets the maximum of its previous floor and its count. The test
+/// prints each row that it increased, the number of rows, and the sum of the floors. Run it with
+/// `DCM_ORACLE_FLOORS=1 cargo test -p dcm-oracle --test port write_the_floors -- --nocapture`. O(v log v) for v
+/// scenario variants, plus the comparisons.
+#[test]
+fn write_the_floors() {
+    if std::env::var_os(FLOORS_VARIABLE).is_none() {
+        return;
+    }
+    let mut counts = BTreeMap::new();
+    for &file in TESTED {
+        for queries in [false, true] {
+            match std::panic::catch_unwind(|| compare(file, queries)) {
+                Ok(compared) => {
+                    counts.insert(compared.name, compared.count);
+                }
+                Err(_) => eprintln!(
+                    "{file}{}: the comparison failed, thus its row does not change",
+                    if queries { QUERIES_SUFFIX } else { "" }
+                ),
+            }
+        }
+    }
+    let (rows, changes) = floors::merge(floors::FLOORS, &counts);
+    for change in &changes {
+        eprintln!(
+            "{}: the floor increased from {} to {}",
+            change.scenario, change.previous, change.new
+        );
+    }
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("src").join("floors.rs");
+    let source =
+        std::fs::read_to_string(&path).unwrap_or_else(|error| panic!("cannot read {}: {error}", path.display()));
+    let text = floors::replace_table(&source, &rows)
+        .unwrap_or_else(|error| panic!("cannot write the table in {}: {error}", path.display()));
+    std::fs::write(&path, text).unwrap_or_else(|error| panic!("cannot write {}: {error}", path.display()));
+    eprintln!(
+        "{}: {} rows, {} rows increased, the sum of the floors is {}",
+        path.display(),
+        rows.len(),
+        changes.len(),
+        rows.values().sum::<usize>()
+    );
 }
