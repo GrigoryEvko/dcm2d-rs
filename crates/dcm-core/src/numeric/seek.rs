@@ -318,9 +318,9 @@ mod tests {
         assert_eq!(after.len(), 2);
         // Two reversals: the list keeps its order.
         assert_eq!(after, before);
-        // The free nodes reach `resolvable`. In this model, `full_pre_solve` (0x871240) and the pre-solve without the
-        // dimensions (0x870d70) give 0. Then the outer solve `solve_constraints` (0x766e70) stops after a failed
-        // solve. The cause is open (task N.7): the model of the oracle scenario gives the state 1 with no such step.
+        // The free nodes reach `resolvable`. In this model, the trial path goes through `full_pre_solve` (0x871240)
+        // to the outer solve `solve_constraints` (0x766e70), which stops after a failed solve. The cause is open
+        // (task N.7): the model of the oracle scenario gives the state 1 with no such step.
         let stop = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| s.resolve_all_numerically(main, true)));
         let text = stop
             .expect_err("the outer solve after a failed solve is not ported")

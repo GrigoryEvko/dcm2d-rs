@@ -118,6 +118,15 @@ unsafe fn original_members(s: *const u8, ids: &HashMap<usize, u32>) -> Members {
 /// Make the subdiagram of the original after the pre-resolve stage of `file`, call `steps` with it, and return the
 /// result. `None` if the original is not available.
 fn original_probe<R>(file: &str, steps: impl FnOnce(&Locator, *mut u8, &HashMap<usize, u32>) -> R) -> Option<R> {
+    original_probe_at(file, SEED, steps)
+}
+
+/// [`original_probe`] with the seed of the scenario id `seed`.
+fn original_probe_at<R>(
+    file: &str,
+    seed: u32,
+    steps: impl FnOnce(&Locator, *mut u8, &HashMap<usize, u32>) -> R,
+) -> Option<R> {
     let oracle = acquire().expect("open the original library")?;
     let functions = PartitionSteps::load(&oracle).expect("find the partition steps of the original");
     let locator = Locator::get(&oracle).expect("read the symbols of the original");
@@ -132,7 +141,7 @@ fn original_probe<R>(file: &str, steps: impl FnOnce(&Locator, *mut u8, &HashMap<
                 .filter_map(|id| hook.node(id).map(|node| (node.addr(), id)))
                 .collect();
             let ds = hook.ds().cast::<c_void>();
-            let seed = hook.node(SEED).expect("the seed node");
+            let seed_node = hook.node(seed).expect("the seed node");
             // SAFETY: the system and its run are active during the hook. The signatures come from the decompiled
             // text. The subdiagram has the size and the alignment of the `operator new` of `seek_numerical`.
             unsafe {
@@ -147,12 +156,12 @@ fn original_probe<R>(file: &str, steps: impl FnOnce(&Locator, *mut u8, &HashMap<
                 let p = partitions
                     .iter()
                     .copied()
-                    .find(|&p| original_lists(p, id_of).unknown.contains(&SEED))
+                    .find(|&p| original_lists(p, id_of).unknown.contains(&seed))
                     .expect("a partition holds the seed");
                 let s = alloc_zeroed(Layout::from_size_align(SUBDIAGRAM_SIZE, 16).expect("a layout"));
                 let constructor: unsafe extern "C" fn(*mut u8, *mut c_void, *mut c_void, bool) =
                     locator.function(CONSTRUCTOR).expect("the constructor");
-                constructor(s, p, seed, false);
+                constructor(s, p, seed_node, false);
                 let out = steps(locator, s, &ids);
                 // `clean_up_nodes` erases the internal d nodes before the delete (refer to the module text).
                 functions.prepare_for_delete(ds);
@@ -165,6 +174,11 @@ fn original_probe<R>(file: &str, steps: impl FnOnce(&Locator, *mut u8, &HashMap<
 
 /// Make the subdiagram of the port after the pre-resolve stage of `file`, and call `steps` with it.
 fn port_probe<R>(file: &str, steps: impl FnOnce(&mut System<PortApp>, &mut Subdiagram) -> R) -> R {
+    port_probe_at(file, SEED, steps)
+}
+
+/// [`port_probe`] with the seed of the scenario id `seed`.
+fn port_probe_at<R>(file: &str, seed: u32, steps: impl FnOnce(&mut System<PortApp>, &mut Subdiagram) -> R) -> R {
     let scenario = scenario(file);
     let (run, out) = PortRunner
         .run_with(&scenario, |system| {
@@ -174,15 +188,15 @@ fn port_probe<R>(file: &str, steps: impl FnOnce(&mut System<PortApp>, &mut Subdi
                 assert!(system.prepare(p, 6, false));
                 assert!(system.prepare_for_resolve(p, &[]));
             }
-            let seed = system
+            let seed_node = system
                 .g_nodes
                 .iter()
                 .find(|(_, g)| {
-                    app_id(std::ptr::without_provenance(system.geometries[g.geometry].app.addr())) == Some(SEED)
+                    app_id(std::ptr::without_provenance(system.geometries[g.geometry].app.addr())) == Some(seed)
                 })
                 .map(|(id, _)| id)
                 .expect("the seed node");
-            let mut s = Subdiagram::new(seed, false);
+            let mut s = Subdiagram::new(seed_node, false);
             steps(system, &mut s)
         })
         .expect("run the scenario on the port");
@@ -1036,6 +1050,49 @@ fn the_trial_path_agrees() {
         show("restored", &facts.restored);
         assert_eq!(facts.rank.2, ESTIMATE, "{file}: the estimate is different");
     }
+}
+
+/// The rank, the count, and the estimate bits of the trial `matrix_rank` of the point 4 in `k2c_over_defined`, from the
+/// calls 2 and 3 of `resolvable` (measured with `gdb`).
+const OVER_DEFINED_RANK: (i32, i32, u64) = (2, 0, 0x3fe1_8eca_ee8c_49c4);
+
+/// The trial path of the point 4 of `k2c_over_defined` (the distances 12 and 13 and the coincident 14 to the fixed
+/// nodes 1, 2, and 5) agrees with the original bit for bit. `solve_constraints(0, true)` of `full_pre_solve` fails,
+/// thus `presolve_without_dimensions` (0x870d70) removes the rows of 12 and 13 and solves the coincident. Its result
+/// is 1, and the point moves onto the line 5.
+#[test]
+fn the_trial_path_of_the_over_defined_point_agrees() {
+    const FILE: &str = "k2c_over_defined";
+    const POINT: u32 = 4;
+    let Some(facts) = original_probe_at(FILE, POINT, |locator, s, _| {
+        // SAFETY: the subdiagram is constructed.
+        unsafe {
+            assert_eq!(original_steps_to_process(locator, s), 1);
+            original_trial_path(locator, s)
+        }
+    }) else {
+        return;
+    };
+    let port = port_probe_at(FILE, POINT, |system, s| {
+        assert!(port_steps_to_process(system, s));
+        assert_eq!((s.n, s.m), (2, 3));
+        port_trial_path(system, s)
+    });
+    eprintln!("{FILE}: execute {}, rank {:?}", facts.execute, facts.rank);
+    assert_eq!(port.counter, facts.counter, "the counter");
+    assert_eq!(port.cached, facts.cached, "the states after the state cache");
+    assert_eq!(port.jiggle, facts.jiggle != 0, "the result of the jiggle");
+    assert_eq!(port.jiggled, facts.jiggled, "the states after the jiggle");
+    assert_eq!(
+        port.pre_solve, facts.pre_solve,
+        "the mode and the cache of the pre-solve"
+    );
+    assert_eq!((port.execute, facts.execute), (true, 1), "the result of execute");
+    assert_eq!(port.solved, facts.solved, "the states after execute");
+    assert_eq!(port.rank, facts.rank, "the rank, the count, and the estimate");
+    assert_eq!(port.restored, facts.restored, "the states after the restore");
+    assert_eq!(port.values, facts.values, "the dimension values after the restore");
+    assert_eq!(facts.rank, OVER_DEFINED_RANK, "the facts of resolvable");
 }
 
 /// `DCM2_subdiagram::derivatives(matrix &, vector<double, 16> &)`
