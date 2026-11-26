@@ -12,8 +12,9 @@
 //!
 //! The port keeps the subdiagram as a [`LastChance`] value. The original flags (the auto-reset flag +17416) and
 //! stacks are fields of the value, thus the drop of the value is the flag reset of the destructor. The destructor
-//! also pops the stacks of the internal bonds (+8936), of the activated and passified bonds (+15272, +17384), and of
-//! the flagged nodes (+11048). On the path of the port they are empty (measured on `o4_not_consistent`).
+//! also pops seven stacks: the flagged nodes (+11048), the internal bonds (+8936), the stacks +13160 and +14216, the
+//! bonds to activate (+15272) and to passify (+17384), and the ap nodes to activate (+16328). On the path of the port
+//! the seven stacks are empty (measured with `gdb` on `o4_not_consistent` and `c8_over_defined`).
 //!
 //! The steps of `execute` after a collect that gives `true` (the numeric solve of the subdiagram, the dependants,
 //! and `lc_compute_flagged`) come with task N.6, part b.
