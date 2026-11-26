@@ -781,15 +781,97 @@ impl Split {
         }
     }
 
-    /// `DCM2_split::merge_components()` (0x9bf850): the walk from the tail of the component list does not get to the
-    /// head. Thus a list of one component does not change. O(1).
+    /// `DCM2_split::merge_components()` (0x9bf850): the merge of the components that the split must not split off.
+    /// O(c·e) in the components and their edges.
+    ///
+    /// The two walks go from the tail of the component list (+4352, its +24) and stop before the head. Thus a list of
+    /// one component does not change.
+    ///
+    /// 1. The first walk acts only on the components of the type 1 (two points), with the split-off types and the
+    ///    virtual partner (+88) of the top edge.
+    /// 2. The second walk: a component of the type 2 or 0 with a father edge (+1128) in a component (+96). For the
+    ///    type 0 (`LABEL_39`), the merge occurs if [`Self::invalid_component`] of the component or of the father
+    ///    component is `true`, or if `dragged_parametric_point` of one of the two is `true`. Then (`LABEL_19`), with
+    ///    `use_t_nodes` false, the component stays.
+    ///
+    /// `point_drag(g)` gives `None` if `g` is not a point, else `true` if the drag status of the point is not 0.
+    ///
+    /// `use_t_nodes` (0xaf7ca0) is 0 in all calls of `c8_over_defined_rectangle` (measured). The port has no t node,
+    /// thus the port uses `false`. Measured in step 62 of `c8_over_defined_rectangle`: the head of the type 2 and the
+    /// tail of the type 0 with its father edge in the head. `invalid_component` of the tail is 0, and no merge occurs.
     ///
     /// # Panics
     ///
-    /// For two components or more: `DCM2_split_component::merge` (0x9b9770) comes with task B.5.
-    pub fn merge_components(&self) {
-        if self.component_list.len() > 1 {
-            not_ported("merge_components of two components", 0x9b_f850);
+    /// For a component of the type 1 (the virtual edges, `make_virtual_pair`), for a merge
+    /// (`DCM2_split_component::merge`, 0x9b9770), and for a dragged point (`a_regenerated_parametric`): task B.5.
+    pub fn merge_components(&self, point_drag: impl Fn(Id<GNode>) -> Option<bool>) {
+        for &c in self.component_list.iter().skip(1).rev() {
+            let component = &self.components[c];
+            if component.kind == 1 {
+                not_ported("merge_components of a component of the type 1", 0x9b_f850);
+            }
+            let Some(father) = component.father.and_then(|e| self.edges[e].component) else {
+                continue;
+            };
+            if component.kind != 0 {
+                continue;
+            }
+            let merge = self.invalid_component(c)
+                || self.invalid_component(father)
+                || self.dragged_parametric_point(c, &point_drag)
+                || self.dragged_parametric_point(father, &point_drag);
+            if merge {
+                not_ported("DCM2_split_component::merge in merge_components", 0x9b_9770);
+            }
+        }
+    }
+
+    /// `DCM2_split_component::invalid_component()` (0x9be950): `true` for a component with no edge, or with no edge
+    /// of the type 0 (+112) without a virtual partner (+88). O(e) in the edges of the component.
+    ///
+    /// The test of the top edge with a bond reads slot 12 and slot 13 of the node data (+120) of the partner. Slot 12
+    /// of the plain node data (`offset_node`, 0x2813e0) gives null, thus that test does not act. The port has no
+    /// virtual edge, thus each edge has no virtual partner.
+    #[must_use]
+    pub fn invalid_component(&self, c: ComponentId) -> bool {
+        !self.components[c].edges.iter().any(|&e| self.edges[e].kind == 0)
+    }
+
+    /// `DCM2_split_component::dragged_parametric_point()` (0x9bea30) of the component `c`, with `point_drag` of
+    /// [`Self::merge_components`]: `false` if the component has no edge, or if the first end of the top edge that is
+    /// a point (the end +72, else the end +80) is not dragged. O(1).
+    ///
+    /// # Panics
+    ///
+    /// For a dragged point: `DCM2_g_node::a_regenerated_parametric` (task B.5).
+    fn dragged_parametric_point(&self, c: ComponentId, point_drag: impl Fn(Id<GNode>) -> Option<bool>) -> bool {
+        let Some(&top) = self.components[c].edges.last() else {
+            return false;
+        };
+        let Edge { from, to, .. } = self.edges[top];
+        let (g2, g3) = (self.vertices[from].g, self.vertices[to].g);
+        let dragged = point_drag(g2).unwrap_or_else(|| point_drag(g3) == Some(true));
+        if dragged {
+            not_ported("a_regenerated_parametric in dragged_parametric_point", 0x9b_ea30);
+        }
+        false
+    }
+
+    /// The walk of `split_connected_component` (0x9c2310, decompiled lines 130 thru 160) after `merge_components`:
+    /// from the tail of the component list, and not the head, a component of the type 0 gets `split_off_one_point`
+    /// and a component of the type 1 gets `split_off_two_point`. O(c).
+    ///
+    /// # Panics
+    ///
+    /// For a component of the type 0 or 1 that is not the head: `split_off_one_point` (0x9c16c0) and
+    /// `split_off_two_point` (0x9c1cf0) make the split nodes (task B.5).
+    pub fn split_off_components(&self) {
+        for &c in self.component_list.iter().skip(1).rev() {
+            match self.components[c].kind {
+                0 => not_ported("split_off_one_point", 0x9c_16c0),
+                1 => not_ported("split_off_two_point", 0x9c_1cf0),
+                _ => {}
+            }
         }
     }
 }
@@ -1104,7 +1186,8 @@ impl<F: Application> System<F> {
             s.edge_stack.clear();
             s.split_the_tree(tree);
             s.edge_stack.clear();
-            s.merge_components();
+            s.merge_components(|g| (self.geometry(g).kind.0 == 0).then(|| self.drag_status(g) != 0));
+            s.split_off_components();
         }
         s.reset();
     }
@@ -1486,7 +1569,8 @@ mod tests {
         assert!(s.edges.iter().all(|e| e.component == Some(0)));
         assert!(s.vertices.iter().all(|v| v.degree == 0));
         assert!(s.tstack.is_empty() && s.edge_stack.is_empty());
-        s.merge_components();
+        s.merge_components(|_| None);
+        s.split_off_components();
         // The full split of the component gives the same result and removes the graph.
         let mut s = Split::new(SplitKind::WithoutAngles);
         let mut flags = SplitFlags::default();
@@ -1648,14 +1732,37 @@ mod tests {
     }
 
     #[test]
-    fn two_components_stop_the_merge() {
-        let mut s = split_of(&[1, 2]);
-        s.new_component(0);
-        s.merge_components();
-        s.new_component(2);
-        let stop = std::panic::catch_unwind(|| s.merge_components()).expect_err("a panic");
-        let text = stop.downcast_ref::<String>().cloned().unwrap_or_default();
-        assert!(text.contains("0x9bf850"), "{text}");
+    fn the_two_components_of_the_over_defined_rectangle_do_not_merge() {
+        // Step 62 of `c8_over_defined_rectangle`: the tail of the type 0, then the head of the type 2. The father
+        // edge of the tail is in the head.
+        let stop_text =
+            |stop: Box<dyn std::any::Any + Send>| stop.downcast_ref::<String>().cloned().unwrap_or_default();
+        let no_drag = |_| None;
+        let mut s = split_of(&[1, 2, 3]);
+        let tail = s.new_component(0);
+        s.merge_components(no_drag);
+        s.split_off_components();
+        let head = s.new_component(2);
+        let (inner, father) = (s.new_edge(1, 2, None), s.new_edge(0, 1, None));
+        s.add_edge_to_component(tail, inner);
+        s.add_edge_to_component(head, father);
+        s.components[tail].father = Some(father);
+        assert!(!s.invalid_component(tail) && !s.invalid_component(head));
+        s.merge_components(no_drag);
+        // A point at the end +72 of the top edge with no drag status does not merge.
+        s.merge_components(|_| Some(false));
+        let stop = std::panic::catch_unwind(|| s.split_off_components()).expect_err("a panic");
+        assert!(stop_text(stop).contains("split_off_one_point (0x9c16c0)"));
+        let stop = std::panic::catch_unwind(|| s.merge_components(|_| Some(true))).expect_err("a panic");
+        assert!(stop_text(stop).contains("0x9bea30"));
+        // An edge of a type that is not 0 makes the component invalid: the merge follows.
+        s.edges[inner].kind = 1;
+        assert!(s.invalid_component(tail));
+        let stop = std::panic::catch_unwind(|| s.merge_components(no_drag)).expect_err("a panic");
+        assert!(stop_text(stop).contains("0x9b9770"));
+        s.components[tail].kind = 1;
+        let stop = std::panic::catch_unwind(|| s.merge_components(no_drag)).expect_err("a panic");
+        assert!(stop_text(stop).contains("of the type 1"));
     }
 
     #[test]

@@ -84,8 +84,7 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For the stops of the between-fixed steps, for example a between-fixed PARALLEL or PERPENDICULAR (two fixed
-    /// lines, task L.3).
+    /// For the stops of the between-fixed steps, for example a read of a fixed geometry with no cache (task K.3).
     pub fn prune_overconstrained(&mut self, p: Id<Partition>) -> bool {
         self.type_class_reads(p);
         self.equal_sizes_at_prune_start(p);
