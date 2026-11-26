@@ -185,10 +185,14 @@ impl<F: Application> System<F> {
         if let Some(reference) = self.g_nodes[g].pattern.as_ref().map(|data| data.reference) {
             remove_first(&mut self.g_nodes[reference].app_g_nodes, &g);
         }
-        // The origins of a reference: slot 44 of each pattern node (`DCM2_pattern_node::on_erase`) erases it.
+        // `DCM2_patt2d_g_node::erase` (slot 21, 0x7a60a0): the four g nodes +528 thru +552 lose the 2D pattern node.
+        self.erase_pattern_2d_links(g);
+        // The origins of a reference: slot 44 of each pattern node (`DCM2_pattern_node::on_erase`, 0x79f630, or
+        // `DCM2_patt2d_g_node::on_erase`, 0x7a6720) erases it.
         assert!(
             self.g_nodes[g].app_g_nodes.is_empty(),
-            "DCM2_pattern_node::on_erase (0x79f630) of a pattern node of an erased reference comes with task B.4"
+            "DCM2_pattern_node::on_erase (0x79f630) or DCM2_patt2d_g_node::on_erase (0x7a6720) of a pattern node of an \
+             erased reference comes with task B.4"
         );
         let bonds = self.g_nodes[g].bonds;
         while let Some(h) = self.bond_lists[bonds].head() {
@@ -244,11 +248,15 @@ impl<F: Application> System<F> {
     fn erase_d_node(&mut self, d: Id<DNode>) {
         assert!(
             self.d_nodes[d].extra[1].is_none()
-                && (self.d_nodes[d].extra[0].is_none() || self.patterned.contains_key(&d)),
+                && (self.d_nodes[d].extra[0].is_none()
+                    || self.patterned.contains_key(&d)
+                    || self.patterned_2d_d(d).is_some()),
             "the erase of a d node with three or four geometries (the hx nodes, 0x61f070) comes with task B.4"
         );
-        // Slot 21 of the hx node +304 of a PATTERNED d node: the pattern node loses the d node (its list +432).
-        if let Some(third) = self.d_nodes[d].extra[0] {
+        // `DCM2_patt2d_ext_d_node::erase` (slot 21, 0x7a5d00): the 2D pattern node loses the d node first.
+        let patterned_2d = self.erase_patterned_2d_d(d);
+        if let Some(third) = self.d_nodes[d].extra[0].filter(|_| !patterned_2d) {
+            // Slot 21 of the hx node +304 of a PATTERNED d node: the pattern node loses the d node (its list +432).
             remove_first(&mut self.g_nodes[third].app_d_nodes, &d);
             self.patterned.remove(&d);
         }

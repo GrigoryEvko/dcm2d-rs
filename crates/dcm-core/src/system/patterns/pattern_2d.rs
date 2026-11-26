@@ -119,11 +119,12 @@ const fn row(slot: u16, name: &'static str, address: u32, ported: bool) -> Patte
 
 /// The slots of `DCM2_patt2d_g_node` (0xe01290) that differ from `DCM2_g_node` (0xe0cb18), slots 2 to 366.
 ///
-/// The port functions of the ported rows: `update_pattern_2d_cache` (45), the field `GNode::pattern_2d` (136),
+/// The port functions of the ported rows: `erase_pattern_2d_links` (21), `update_pattern_2d_cache` (45), the field
+/// `GNode::pattern_2d` (136),
 /// `pattern_associated` (163), `initialise_pattern_2d_node` (194), and `pattern_2d_initialise_after_constraints`
 /// (197).
 pub const PATTERN_2D_G_SLOTS: &[Pattern2dSlot] = &[
-    row(21, "DCM2_patt2d_g_node::erase", 0x7a_60a0, false),
+    row(21, "DCM2_patt2d_g_node::erase", 0x7a_60a0, true),
     row(44, "DCM2_patt2d_g_node::on_erase", 0x7a_6720, false),
     row(45, "DCM2_patt2d_g_node::update_cache", 0x7a_6060, true),
     row(68, "DCM2_patt2d_g_node::set_output_status", 0x7a_6110, false),
@@ -144,11 +145,12 @@ pub const PATTERN_2D_G_SLOTS: &[Pattern2dSlot] = &[
 
 /// The slots of `DCM2_patt2d_ext_d_node` (0xe00820) that differ from `DCM2_d_node` (0xdb7590), slots 2 to 333.
 ///
-/// The port functions of the ported rows: `activate_patterned_2d_d_node` (52), `prepare_patterned_2d_for_resolve`
-/// (89), the base flood fill, which adds the third geometry (118), and the field `System::patterned_2d` (217 and 285).
+/// The port functions of the ported rows: `erase_patterned_2d_d` (21), `clean_up_patterned_2d` (37),
+/// `activate_patterned_2d_d_node` (52), `prepare_patterned_2d_for_resolve` (89), the base flood fill, which adds the
+/// third geometry (118), the field `System::patterned_2d` (217 and 285), and `null_patterned_2d_star_pointer` (284).
 pub const PATTERNED_2D_D_SLOTS: &[Pattern2dSlot] = &[
-    row(21, "DCM2_patt2d_ext_d_node::erase", 0x7a_5d00, false),
-    row(37, "DCM2_patt2d_ext_d_node::clean_up", 0x7a_5c70, false),
+    row(21, "DCM2_patt2d_ext_d_node::erase", 0x7a_5d00, true),
+    row(37, "DCM2_patt2d_ext_d_node::clean_up", 0x7a_5c70, true),
     row(52, "DCM2_patt2d_ext_d_node::activate", 0x7a_67f0, true),
     row(89, "DCM2_patt2d_ext_d_node::prepare_for_resolve", 0x7a_6a90, true),
     row(118, "DCM2_patt2d_ext_d_node::associated", 0x7a_5cd0, true),
@@ -157,7 +159,7 @@ pub const PATTERNED_2D_D_SLOTS: &[Pattern2dSlot] = &[
     row(174, "DCM2_patt2d_ext_d_node::third_gnode", 0x7a_e690, false),
     row(214, "DCM2_patt2d_ext_d_node::patt2d_ext_d_node", 0x7a_e680, false),
     row(217, "DCM2_patt2d_ext_d_node::patt2d_g_node", 0x34_bf60, true),
-    row(284, "DCM2_patt2d_ext_d_node::null_star_pointer", 0x7a_e670, false),
+    row(284, "DCM2_patt2d_ext_d_node::null_star_pointer", 0x7a_e670, true),
     row(285, "DCM2_patt2d_ext_d_node::construction_star_node", 0x7a_5ac0, true),
     row(307, "DCM2_patt2d_ext_d_node::get_g", 0x7a_5e50, false),
 ];
@@ -410,13 +412,125 @@ impl<F: Application> System<F> {
     /// The value of a 2D pattern geometry for a bond geometry: the two values (+392, +400) with no transform, and the
     /// directions of the two references in the present view (slot 172 of the geometries +416 and +424,
     /// `direction(true, true)`). O(1).
+    ///
+    /// The port reads the two directions when it makes the bond geometry. The original reads them only in slot 91
+    /// (`patt2d_directions`, 0x5b07e0). A reference with a cache gives the same value with no callback, thus the two
+    /// reads agree.
+    ///
+    /// # Panics
+    ///
+    /// If a reference has no cache: its reads go into the read log of the frustum, and the port has no reader of
+    /// slot 91 that logs them at the time of the original (task K.3).
     #[must_use]
     pub(crate) fn pattern_2d_value(&self, data: &Pattern2dGeometry) -> crate::model::geometry::GeometryValue {
         let view = self.bond_globals().view;
+        for r in data.references {
+            assert!(
+                !self.geometry(r).frustum_reads,
+                "a reference with no cache of a 2D pattern: the reads of patt2d_directions (slot 91, 0x5b07e0) come \
+                 with task K.3"
+            );
+        }
         crate::model::geometry::GeometryValue::Pattern2d {
             values: data.values,
             directions: data.references.map(|r| self.bond_geometry(r).direction(&view)),
         }
+    }
+
+    /// The base `DCM2_g_node::update_internal_geometry()` (slot 204, 0x5edfd0) of a 2D pattern node. The class does
+    /// not override the slot. `output_all_transforms` (0x634db0) calls it before the state becomes 0. O(1).
+    ///
+    /// 1. Slot 113 (`angle_only`, 0x5f59d0) is `false`, because a 2D pattern node has no split data (+112).
+    /// 2. The type bit of the type 25 (0x800000) is not in 0xA703800 and the geometry is an application geometry, thus
+    ///    the function calls slot 42 of the geometry: `DCM2_patt2d::update_system_geometry` (0x5b97d0). If the
+    ///    application does not supply the values (+408), the values (+392, +400) become `patt2d_values(true)`: with a
+    ///    state other than 0, the offsets 1 and 2 of the present transform go into the two values.
+    ///
+    /// # Panics
+    ///
+    /// If `g` is not a 2D pattern node.
+    pub(crate) fn update_pattern_2d_internal_geometry(&mut self, g: Id<GNode>) {
+        let data = self
+            .geometry(g)
+            .pattern_2d
+            .unwrap_or_else(|| panic!("update_system_geometry (0x5b97d0) of the g node {g:?}, not a 2D pattern"));
+        if data.app_supplies {
+            return;
+        }
+        let view = self.bond_globals().view;
+        let values = self.bond_geometry(g).patt2d_values(&view, true);
+        self.patt2d_initialise_values(g, values);
+    }
+
+    /// The type 25 branch of `DCM2_g_node_list::output_pattern_values()` (0x729db0, decompiled lines 139 thru 181)
+    /// for the 2D pattern node `g`. The caller does the tests of the type bit, of slot 55, and of the application
+    /// pointer. O(1).
+    ///
+    /// The transform of the last state goes into a copy (`DCM2_geometry::transform`). If the application does not
+    /// supply the values (+408), the callback `pattern_2d_value_update(ag, v1, v2)` (frustum slot 118) gets
+    /// `patt2d_values(false)`: the values with no transform. Each other node returns.
+    ///
+    /// # Panics
+    ///
+    /// For values of the application: the test of the offsets 1 and 2 of the transform comes with task B.4.
+    pub(crate) fn output_pattern_2d_value(&mut self, g: Id<GNode>) {
+        let geometry = self.geometry(g);
+        let Some(data) = geometry.pattern_2d else {
+            return;
+        };
+        assert!(
+            !data.app_supplies,
+            "output_pattern_values (0x729db0) of a 2D pattern with the values of the application comes with task B.4"
+        );
+        let app = geometry.app;
+        self.app.pattern_2d_value_update(app, data.values[0], data.values[1]);
+    }
+
+    /// `DCM2_patt2d_g_node::erase()` (slot 21, 0x7a60a0) before the base erase: each g node of +528, +536, +544, and
+    /// +552 that is not null gets slot 155 (`DCM2_g_node::remove_application_g_node`, 0x5e7300) with `g`. Thus it
+    /// loses `g` from its list of application g nodes. Each other node returns. O(k) in the lists of the four nodes.
+    pub(crate) fn erase_pattern_2d_links(&mut self, g: Id<GNode>) {
+        let Some(data) = self.g_nodes[g].pattern_2d.as_deref().copied() else {
+            return;
+        };
+        let [r1, r2] = data.references;
+        let [i1, i2] = data.intermediates;
+        for node in [Some(r1), Some(r2), i1, i2].into_iter().flatten() {
+            let list = &mut self.g_nodes[node].app_g_nodes;
+            if let Some(i) = list.iter().position(|&x| x == g) {
+                list.remove(i);
+            }
+        }
+    }
+
+    /// `DCM2_patt2d_ext_d_node::erase()` (slot 21, 0x7a5d00) before the base erase: the 2D pattern node (+312) loses
+    /// the d node (`remove_application_d_node`, 0x5e71a0), and the port removes the data of the d node. The result is
+    /// `false` for each other d node. O(k) in the list of the 2D pattern node.
+    pub(crate) fn erase_patterned_2d_d(&mut self, d: Id<DNode>) -> bool {
+        let Some(data) = self.patterned_2d.remove(&d) else {
+            return false;
+        };
+        let list = &mut self.g_nodes[data.pattern].app_d_nodes;
+        if let Some(i) = list.iter().position(|&x| x == d) {
+            list.remove(i);
+        }
+        true
+    }
+
+    /// `DCM2_patt2d_ext_d_node::clean_up()` (slot 37, 0x7a5c70) before the base clean-up: the star (+320) becomes
+    /// null. The result is `false` for each other d node. O(1).
+    pub(crate) fn clean_up_patterned_2d(&mut self, d: Id<DNode>) -> bool {
+        self.null_patterned_2d_star_pointer(d)
+    }
+
+    /// `DCM2_patt2d_ext_d_node::null_star_pointer()` (slot 284, 0x7ae670): the star (+320) becomes null. The result is
+    /// `false` for each other d node. O(1).
+    pub fn null_patterned_2d_star_pointer(&mut self, d: Id<DNode>) -> bool {
+        let Some(data) = self.patterned_2d.get_mut(&d) else {
+            return false;
+        };
+        data.star = None;
+        true
     }
 
     /// Return the data of a PATTERNED_2D d node, or `None` for each other d node. O(1).
@@ -641,6 +755,77 @@ pub(crate) mod tests {
         s.stop_at_pattern_2d_star_slot(g[4], 185);
         s.stop_at_pattern_2d_star_slot(star, 144);
         s.stop_at_pattern_2d_star_slot(star, 185);
+    }
+
+    #[test]
+    fn the_internal_geometry_takes_the_offset_of_the_state_and_the_output_sends_the_two_values() {
+        let (mut s, g, _) = patterned();
+        s.patt2d_initialise_values(g[4], [2.0, 1.0]);
+        s.globals.apply_state = crate::model::view::ApplyState(5);
+        s.then_offset_1(g[4], 0.5);
+        s.update_pattern_2d_internal_geometry(g[4]);
+        assert_eq!(s.geometry(g[4]).pattern_2d.map(|data| data.values), Some([2.5, 1.0]));
+        let main = s.main;
+        let _ = s.app.take_log();
+        s.output_all_pattern_values(main);
+        assert_eq!(s.app.take_log(), ["pattern_2d_value_update(10, 2.5, 1)"]);
+        s.geometry_mut(g[4])
+            .pattern_2d
+            .as_mut()
+            .expect("the 2D pattern")
+            .app_supplies = true;
+        s.patt2d_initialise_values(g[4], [3.0, 1.0]);
+        s.update_pattern_2d_internal_geometry(g[4]);
+        assert_eq!(
+            s.geometry(g[4]).pattern_2d.map(|data| data.values),
+            Some([3.0, 1.0]),
+            "the values of the application stay"
+        );
+    }
+
+    #[test]
+    fn the_erase_of_the_2d_pattern_erases_its_dimension_and_its_steps_and_frees_the_references() {
+        let (mut s, g, d) = patterned();
+        let _ = s.app.take_log();
+        s.erase_g(g[4]);
+        assert_eq!(
+            s.app.take_log(),
+            [
+                "erased_node(1, 20)",
+                "erased_node(2, 22)",
+                "erased_node(2, 21)",
+                "erased_node(0, 10)"
+            ],
+            "the sequence of the original"
+        );
+        assert!(s.patterned_2d_d(d).is_none());
+        assert!(s.g_nodes[g[0]].app_g_nodes.is_empty() && s.g_nodes[g[1]].app_g_nodes.is_empty());
+        assert!(s.g_nodes[g[2]].app_d_nodes.is_empty() && s.g_nodes[g[3]].app_d_nodes.is_empty());
+    }
+
+    #[test]
+    fn the_clean_up_and_slot_284_clear_the_star_of_a_patterned_2d_dimension_only() {
+        let (mut s, g, d) = patterned();
+        s.activate(d);
+        assert!(s.patterned_2d_d(d).and_then(|data| data.star).is_some());
+        assert!(s.clean_up_patterned_2d(d));
+        assert_eq!(s.patterned_2d_d(d).and_then(|data| data.star), None);
+        s.activate(d);
+        assert!(s.null_patterned_2d_star_pointer(d));
+        assert_eq!(s.patterned_2d_d(d).and_then(|data| data.star), None);
+        let link = s.g_nodes[g[0]].app_d_nodes.first().copied();
+        assert!(
+            link.is_none_or(|x| !s.clean_up_patterned_2d(x)),
+            "another d node returns false"
+        );
+    }
+
+    #[test]
+    #[should_panic(expected = "the reads of patt2d_directions (slot 91, 0x5b07e0) come with task K.3")]
+    fn the_bond_geometry_of_a_2d_pattern_stops_at_a_reference_with_no_cache() {
+        let (mut s, g, _) = patterned();
+        s.geometry_mut(g[1]).frustum_reads = true;
+        let _ = s.bond_geometry(g[4]);
     }
 
     #[test]

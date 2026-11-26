@@ -67,12 +67,14 @@ impl<F: Application> System<F> {
             }
         }
         // `update_internal_freedoms` (option 1038200 off gives `true`), then `DCM2_g_node_list::update_internal_geometry`
-        // on the three lists. Only slot 204 of a pattern node has an effect in the port.
+        // on the three lists. Only slot 204 of a pattern node and of a 2D pattern node has an effect in the port.
         if !self.globals.options.flag(VTK_FRUSTUM_MODE) {
             for list in lists {
                 for node in nodes_of(&self.g_nodes, &self.g_lists, list) {
                     if self.g_nodes[node].pattern.is_some() {
                         self.update_pattern_internal_geometry(node);
+                    } else if self.g_nodes[node].pattern_2d.is_some() {
+                        self.update_pattern_2d_internal_geometry(node);
                     }
                 }
             }
