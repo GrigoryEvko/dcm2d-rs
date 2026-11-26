@@ -33,7 +33,8 @@ const SCENARIOS: [&str; 6] = [
 
 /// The name of the scenario of this file: a distance for each order of each pair of a point, a line, and a circle,
 /// two tangents of a circle and a line, and a circle in a circle. No recorded scenario has a distance with a circle
-/// and a line, and only `compute_half_space` of a distance reads the arms of these pairs.
+/// and a line, or a distance of two lines (`flip_line_roots`). Only `compute_half_space` of a distance reads the
+/// arms of these pairs.
 const PAIRS: &str = "pairs_with_circles";
 
 /// The geometry and the constraints of [`PAIRS`]. The scenario has only the step `add_all`.
@@ -62,7 +63,9 @@ const PAIRS_JSON: &str = r#"{
     {"id": 29, "type": "DCM_DISTANCE", "value": 1.0, "geometry": [1, 2]},
     {"id": 30, "type": "DCM_DISTANCE", "value": 1.0, "geometry": [2, 6]},
     {"id": 31, "type": "DCM_TANGENT", "geometry": [4, 5]},
-    {"id": 32, "type": "DCM_TANGENT", "geometry": [5, 4]}
+    {"id": 32, "type": "DCM_TANGENT", "geometry": [5, 4]},
+    {"id": 33, "type": "DCM_DISTANCE", "value": 1.0, "geometry": [2, 8]},
+    {"id": 34, "type": "DCM_DISTANCE", "value": 1.0, "geometry": [8, 2]}
   ],
   "steps": [{"op": "add_all"}]
 }"#;
@@ -71,11 +74,11 @@ const PAIRS_JSON: &str = r#"{
 const CIRCLE_ROOTS: [i32; 11] = [1, 2, 3, 5, 7, 0x40, 0x41, 0x43, 0x44, 0x47, 0x60];
 /// The dimension roots of the matrix.
 const ROOTS: [[i32; 2]; 4] = [[1, 1], [2, 2], [2, 1], [0, 0]];
-/// The flags of the matrix: each subset of 0x1000, 0x2000, 0x4000, and 0x8000.
-const FLAG_BITS: [u32; 4] = [0x1000, 0x2000, 0x4000, 0x8000];
-/// The flags that the matrix clears in the flag word of the start: the four flags, the flips 0x70000, and the flag
+/// The flags of the matrix: each subset of 0x1000, 0x2000, 0x4000, 0x8000, and the root lock 0x800000.
+const FLAG_BITS: [u32; 5] = [0x1000, 0x2000, 0x4000, 0x8000, 0x80_0000];
+/// The flags that the matrix clears in the flag word of the start: the five flags, the flips 0x70000, and the flag
 /// 0x200000 (a PGM loop parametric).
-const CLEARED: u32 = 0xF000 | 0x7_0000 | 0x20_0000;
+const CLEARED: u32 = 0xF000 | 0x7_0000 | 0x20_0000 | 0x80_0000;
 
 /// One measured case: the scenario, the constraint id, the input, and the output.
 type Case = (String, u32, RootFields, RootFields);
@@ -105,8 +108,8 @@ fn inputs(start: u32, with_half_spaces: bool) -> Vec<RootFields> {
     let mut out = Vec::new();
     for &root in &CIRCLE_ROOTS {
         for &roots in &ROOTS {
-            for mask in 0..16u32 {
-                let bits = (0..4)
+            for mask in 0..32u32 {
+                let bits = (0..5)
                     .filter(|i| mask >> i & 1 != 0)
                     .fold(0, |acc, i| acc | FLAG_BITS[i]);
                 for &h in &half_spaces {
