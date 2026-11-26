@@ -1121,6 +1121,24 @@ mod tests {
     }
 
     #[test]
+    fn a_scale_invariant_radius_counts_nothing() {
+        let (mut s, _, _, r) = arc();
+        s.r_nodes[r].kind = crate::model::kinds::ConstraintKind(73);
+        assert!(s.r_an_angle(r) && s.r_scale_invariant(r));
+        let mut search = Search::new(SearchKind::Scalable, false);
+        assert!(s.search_r_hit(r, false, &mut search));
+        assert_eq!((search.valid, search.r_count, search.last_r), (true, 0, None));
+    }
+
+    #[test]
+    #[should_panic(expected = "DCM2_lock_r_node::n_constraints (0x93eb00) of the type 32")]
+    fn the_rows_of_a_lock_r_node_stop() {
+        let (mut s, _, _, r) = arc();
+        s.r_nodes[r].kind = crate::model::kinds::ConstraintKind::LOCK_WHOLE;
+        let _ = s.r_n_constraints(r);
+    }
+
+    #[test]
     #[should_panic(expected = "DCM2_scalable_search::r_hit (0x26be10) in a localised mode come with task K.5")]
     fn the_rows_of_a_radius_in_a_localised_mode_stop() {
         let (s, _, _, r) = arc();
