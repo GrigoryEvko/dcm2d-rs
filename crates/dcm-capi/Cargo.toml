@@ -11,6 +11,8 @@ crate-type = ["cdylib", "rlib"]
 
 [dependencies]
 dcm-types.workspace = true
+dcm-core.workspace = true
+dcm-frustum.workspace = true
 dcm.workspace = true
 
 [lints]

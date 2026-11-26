@@ -14,17 +14,55 @@
 //!
 //! Two functions of the original library are not in this interface: `DCM2_license` and
 //! `DCM2_file_construct_full`. Refer to `spec/capi.json` for the reasons.
+//!
+//! # The implemented functions
+//!
+//! The functions of the first solves and of COMSOL 6.4 call the core (`dcm-core`) with no logic of the solver here:
+//!
+//! - [`system`]: the constructors, `DCM_delete_dimension_system`, `DCM_register_frustum_functions`, and the backdoor
+//!   `DCM2_set_all_numerical`
+//! - [`edit`]: `DCM_add_g`, `DCM_add_d`, `DCM_add_r`, and `DCM_fix`
+//! - [`solve`]: `DCM_evaluate`, `DCM_re_evaluate`, `DCM_reset`, `DCM_undo_evaluation`, and `DCM_dynamic_evaluateg`
+//! - [`query`]: `DCM_status_g`, `DCM_status_d`, `DCM_status_r`, `DCM_set_option`, and `DCM_set_option2`.
+//!
+//! [`frustum`] calls the callbacks of the application, and [`handles`] gives the C pointers of the nodes.
+//!
+//! # Stops
+//!
+//! The library stops the process with a message on the standard error stream in these conditions:
+//!
+//! - A stub runs.
+//! - The core panics: the port does not have the path.
+//! - The application gives a value that the port cannot use: a null system, a pointer that is not a live node of the
+//!   system, or a C enum value with no path in the port. The original reads such a value with no check.
+//! - The application calls a system during a call of the same system, for example from a callback.
+//! - The library must call a callback that has no function and no default.
 
 pub mod app_pointer;
+pub mod edit;
+pub mod frustum;
 #[path = "generated/globals.rs"]
 pub mod globals;
+pub mod handles;
+pub mod query;
+pub mod solve;
 #[path = "generated/stubs.rs"]
 pub mod stubs;
+pub mod system;
 
 /// Write the name of a function with no implementation, and stop the process.
 #[cold]
 #[inline(never)]
 pub(crate) fn not_implemented(name: &str) -> ! {
     eprintln!("dcm-capi: the function {name} has no implementation yet. The process stops.");
+    std::process::abort()
+}
+
+/// Write the name of a function and the cause of a stop, and stop the process. Refer to the stops in the crate
+/// documentation.
+#[cold]
+#[inline(never)]
+pub(crate) fn fatal(name: &str, cause: &str) -> ! {
+    eprintln!("dcm-capi: {name}: {cause}. The process stops.");
     std::process::abort()
 }
