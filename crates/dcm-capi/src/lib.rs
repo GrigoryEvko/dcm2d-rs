@@ -27,12 +27,14 @@
 //!
 //! [`frustum`] calls the callbacks of the application, and [`handles`] gives the C pointers of the nodes.
 //!
-//! # Stops
+//! # Failures and stops
+//!
+//! A panic of the core does not go through a C frame. The system becomes failed: the function gives the value of
+//! the error path of the original, and the system does no more work (refer to [`system`]).
 //!
 //! The library stops the process with a message on the standard error stream in these conditions:
 //!
 //! - A stub runs.
-//! - The core panics: the port does not have the path.
 //! - The application gives a value that the port cannot use: a null system, a pointer that is not a live node of the
 //!   system, or a C enum value with no path in the port. The original reads such a value with no check.
 //! - The application calls a system during a call of the same system, for example from a callback.

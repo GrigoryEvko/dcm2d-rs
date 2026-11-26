@@ -4,6 +4,7 @@
 use core::ffi::c_int;
 
 use dcm_core::system::System;
+use dcm_types::enums::SetOptionReturn;
 use dcm_types::ffi;
 
 use crate::fatal;
@@ -44,7 +45,7 @@ pub unsafe extern "C" fn DCM_status_g(ds: *mut ffi::dimension_system, gn: *mut f
         _ => fatal(NAME, "the node is not a g node"),
     };
     // SAFETY: the caller guarantees that `ds` is a live system of this library.
-    unsafe { with_system(ds, NAME, work) }
+    unsafe { with_system(ds, NAME, ffi::g_node_status(0), work) }
 }
 
 /// `DCM_status_d(ds, dn)` (0x39aa30): `dimension_system::status(d_node *)` (0x3a3cc0) calls
@@ -61,7 +62,7 @@ pub unsafe extern "C" fn DCM_status_d(ds: *mut ffi::dimension_system, dn: *mut f
         _ => fatal(NAME, "the node is not a d node"),
     };
     // SAFETY: the caller guarantees that `ds` is a live system of this library.
-    unsafe { with_system(ds, NAME, work) }
+    unsafe { with_system(ds, NAME, ffi::d_node_status(0), work) }
 }
 
 /// `DCM_status_r(ds, rn)` (0x39aa40): `dimension_system::status(r_node *)` calls the manager. Refer to
@@ -78,7 +79,7 @@ pub unsafe extern "C" fn DCM_status_r(ds: *mut ffi::dimension_system, rn: *mut f
         _ => fatal(NAME, "the node is not an r node"),
     };
     // SAFETY: the caller guarantees that `ds` is a live system of this library.
-    unsafe { with_system(ds, NAME, work) }
+    unsafe { with_system(ds, NAME, ffi::d_node_status(0), work) }
 }
 
 /// `DCM_set_option(ds, option)` (0x39af00): `dimension_system::set_option(DCM_option)` (0x3b0fe0). Refer to
@@ -91,7 +92,7 @@ pub unsafe extern "C" fn DCM_status_r(ds: *mut ffi::dimension_system, rn: *mut f
 pub unsafe extern "C" fn DCM_set_option(ds: *mut ffi::dimension_system, option: ffi::DCM_option) {
     let work = |system: &mut System<CApp>| system.set_option(option);
     // SAFETY: the caller guarantees that `ds` is a live system of this library.
-    unsafe { with_system(ds, "DCM_set_option", work) }
+    unsafe { with_system(ds, "DCM_set_option", (), work) }
 }
 
 /// `DCM_set_option2(ds, key, value)` (0x39af10): `dimension_system::set_option(int, int)` (0x3b1160). Refer to
@@ -108,5 +109,5 @@ pub unsafe extern "C" fn DCM_set_option2(
 ) -> ffi::DCM_set_option_return {
     let work = |system: &mut System<CApp>| system.set_option2(n1, n2).into();
     // SAFETY: the caller guarantees that `ds` is a live system of this library.
-    unsafe { with_system(ds, "DCM_set_option2", work) }
+    unsafe { with_system(ds, "DCM_set_option2", SetOptionReturn::Error.into(), work) }
 }

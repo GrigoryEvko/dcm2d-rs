@@ -1,17 +1,24 @@
 //! The dimension system of the C interface: its constructors, its delete, the registration of the callbacks, and the
 //! guard of each C function.
 //!
-//! A `dimension_system *` of this library is the address of a [`CSystem`]: the system of the core and a busy flag.
-//! The application cannot read it. Each C function of a system runs its work through [`with_system`]:
+//! A `dimension_system *` of this library is the address of a [`CSystem`]: the system of the core, a busy flag, and a
+//! failed flag. The application cannot read it. Each C function of a system runs its work through [`with_system`]:
 //!
 //! 1. A null system stops the process. The wrappers of the original read the system with no check.
 //! 2. A call during a different call of the same system stops the process. The original permits an `erase` from a
 //!    callback, but the core takes the system as `&mut` during a call, and the port has no erase.
-//! 3. A scope sets `DCM_application_pointer` to the application pointer of the system, as `DCM2_app_ptr_handler`
+//! 3. A failed system does no work, and the function gives its failure value.
+//! 4. A scope sets `DCM_application_pointer` to the application pointer of the system, as `DCM2_app_ptr_handler`
 //!    (0x697fe0 and 0x698000) does in each wrapper of `dim_sys.cpp`.
-//! 4. A panic of the core stops the process with its text. The wrappers of the original have no `catch` handler, thus
-//!    an exception of the original goes to the application, and a C application stops. A panic of the port is a
-//!    path that the port does not have, and a return value after it can be incorrect.
+//! 5. A panic of the core does not go through the C frame. The function writes the text of the panic to the standard
+//!    error stream, the system becomes failed, and the function gives its failure value.
+//!
+//! A panic of the core shows a path that the port does not have. After the panic, the state of the system is not
+//! known. Thus a failed system makes no more callbacks and gives no more results, and its delete makes no
+//! `erased_node` callback. The failure values come from the error paths of the original: a null node for an add,
+//! `DCM_EVAL_ABORTED` and `DCM_DRAG_FAILED` for a solve (the first values that `dynamic_evaluate_internal`, 0x69d330,
+//! writes), `DCM_SET_OPT_ERROR` for `DCM_set_option2`, and 0 for the registration (the failed licence test of
+//! 0x3b16a0). The status functions of the original have no error path, and they give 0 (unknown).
 
 use core::cell::UnsafeCell;
 use core::ffi::{CStr, c_char, c_int, c_void};
@@ -37,6 +44,8 @@ pub struct CSystem {
     system: UnsafeCell<System<CApp>>,
     /// `true` during a call of a C function on this system
     busy: AtomicBool,
+    /// `true` after a panic of the core in a call on this system
+    failed: AtomicBool,
 }
 
 /// Clear the busy flag of a system at the end of a call, also when the call stops with a panic.
@@ -57,13 +66,20 @@ fn panic_text(payload: &(dyn Any + Send)) -> String {
         .unwrap_or_else(|| "a panic with no text".to_owned())
 }
 
-/// Run `work` and stop the process if it panics, because no panic can go through a C frame.
-pub fn guarded<R>(name: &str, work: impl FnOnce() -> R) -> R {
+/// Run `work`, and return `None` if it panics. The text of the panic goes to the standard error stream.
+fn caught<R>(name: &str, work: impl FnOnce() -> R) -> Option<R> {
     catch_unwind(AssertUnwindSafe(work))
-        .unwrap_or_else(|payload| fatal(name, &format!("the port panicked: {}", panic_text(payload.as_ref()))))
+        .map_err(|payload| {
+            eprintln!(
+                "dcm-capi: {name}: the port panicked: {}. The system is failed and does no more work.",
+                panic_text(payload.as_ref())
+            );
+        })
+        .ok()
 }
 
-/// Run the work of the C function `name` on the system `ds`. Refer to the module documentation for the four steps.
+/// Run the work of the C function `name` on the system `ds`, or give `failure` if the system is failed or becomes
+/// failed. Refer to the module documentation for the five steps.
 ///
 /// # Safety
 ///
@@ -71,6 +87,7 @@ pub fn guarded<R>(name: &str, work: impl FnOnce() -> R) -> R {
 pub unsafe fn with_system<R>(
     ds: *mut ffi::dimension_system,
     name: &str,
+    failure: R,
     work: impl FnOnce(&mut System<CApp>) -> R,
 ) -> R {
     let c_system = ds.cast::<CSystem>();
@@ -91,10 +108,18 @@ pub unsafe fn with_system<R>(
         );
     }
     let _busy = BusyGuard(busy);
+    // SAFETY: the busy flag was clear, thus no delete moved the system out, and the full object is valid.
+    let c_system = unsafe { &*c_system };
+    if c_system.failed.load(Ordering::Relaxed) {
+        return failure;
+    }
     // SAFETY: the busy flag gives this call the only access to the system until the guard drops.
-    let system = unsafe { &mut *(*c_system).system.get() };
+    let system = unsafe { &mut *c_system.system.get() };
     let _scope = ApplicationPointerScope::enter(system.ds_app.as_raw());
-    guarded(name, || work(system))
+    caught(name, || work(system)).unwrap_or_else(|| {
+        c_system.failed.store(true, Ordering::Relaxed);
+        failure
+    })
 }
 
 /// Make a system with the application pointer `app` and the two resolution values: the constructors of
@@ -103,11 +128,14 @@ pub unsafe fn with_system<R>(
 /// The constructor writes the application pointer of the new system into `DCM_application_pointer`, or the address of
 /// the system if `app` is null. It does not write the previous value again. The manager keeps the same value as the
 /// application pointer of the system (manager globals +80): the argument of `abort_dcm` and of the messages.
+///
+/// If the core panics, the result is null. In the original, a failed `operator new` throws `std::bad_alloc`.
 fn construct(name: &str, app: *mut c_void, linear: f64, size: f64) -> *mut ffi::dimension_system {
-    guarded(name, || {
+    let made = caught(name, || {
         let c_system = Box::new(CSystem {
             system: UnsafeCell::new(System::new(CApp::default(), linear, size)),
             busy: AtomicBool::new(false),
+            failed: AtomicBool::new(false),
         });
         let ds = Box::into_raw(c_system);
         let value = construction_value(app, ds.cast());
@@ -118,7 +146,8 @@ fn construct(name: &str, app: *mut c_void, linear: f64, size: f64) -> *mut ffi::
         system.ds_app = ds_app;
         system.app.set_ds_app(ds_app);
         ds.cast()
-    })
+    });
+    made.unwrap_or(core::ptr::null_mut())
 }
 
 /// `DCM_dimension_system()` (0x39a4d0): a new system with no application pointer and the resolutions 1e-8 and 1000.
@@ -169,7 +198,8 @@ pub extern "C" fn DCM_dimension_system4(
 }
 
 /// `DCM_delete_dimension_system(ds)` (0x39a650): the destructor of `dimension_system` (0x39c6f0) erases each node with
-/// its `erased_node` callback (refer to [`System::delete`]), and frees the system. A null system does nothing.
+/// its `erased_node` callback (refer to [`System::delete`]), and frees the system. A null system does nothing. The
+/// delete of a failed system makes no callback, and a panic during the delete stops the callbacks of the delete.
 ///
 /// # Safety
 ///
@@ -194,9 +224,11 @@ pub unsafe extern "C" fn DCM_delete_dimension_system(ds: *mut ffi::dimension_sys
     // The partial move keeps the allocation with the busy flag until the end of this function. Thus a call of the
     // application into `ds` during the delete finds the flag set and stops the process.
     let system = c_system.system.into_inner();
+    if c_system.failed.load(Ordering::Relaxed) {
+        return;
+    }
     let _scope = ApplicationPointerScope::enter(system.ds_app.as_raw());
-    let app = guarded(NAME, move || system.delete());
-    drop(app);
+    drop(caught(NAME, move || system.delete()));
 }
 
 /// The text of the message "invalid resolutions": `DCM2_manager_globals::resolutions_overridden_by_default`
@@ -256,7 +288,7 @@ pub unsafe extern "C" fn DCM_register_frustum_functions(
         1
     };
     // SAFETY: the caller guarantees that `ds` is a live system of this library.
-    unsafe { with_system(ds, NAME, work) }
+    unsafe { with_system(ds, NAME, 0, work) }
 }
 
 /// `DCM2_set_all_numerical(ds, on)` (0x2aeeb0): the backdoor that writes the byte +237 of the manager globals. Then
@@ -274,5 +306,5 @@ pub unsafe extern "C" fn dcm2_set_all_numerical(ds: *mut c_void, on: c_int) {
     }
     let work = |system: &mut System<CApp>| system.globals.all_numerical = on != 0;
     // SAFETY: the caller guarantees that `ds` is a live system of this library.
-    unsafe { with_system(ds.cast(), "DCM2_set_all_numerical", work) }
+    unsafe { with_system(ds.cast(), "DCM2_set_all_numerical", (), work) }
 }

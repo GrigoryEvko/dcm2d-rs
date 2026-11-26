@@ -47,7 +47,7 @@ pub unsafe extern "C" fn DCM_add_g(ds: *mut ffi::dimension_system, app_ptr: *mut
             .map_or(null_mut(), |g| system.app.pointer(NodeId::G(g)).cast())
     };
     // SAFETY: the caller guarantees that `ds` is a live system of this library.
-    unsafe { with_system(ds, "DCM_add_g", work) }
+    unsafe { with_system(ds, "DCM_add_g", null_mut(), work) }
 }
 
 /// `DCM_add_d(ds, app_ptr, gn1, gn2)` (0x39a7a0): `dimension_system::add_d(void *, g_node *, g_node *)` (0x39f400)
@@ -77,7 +77,7 @@ pub unsafe extern "C" fn DCM_add_d(
             .map_or(null_mut(), |d| system.app.pointer(NodeId::D(d)).cast())
     };
     // SAFETY: the caller guarantees that `ds` is a live system of this library.
-    unsafe { with_system(ds, NAME, work) }
+    unsafe { with_system(ds, NAME, null_mut(), work) }
 }
 
 /// `DCM_add_r(ds, app_ptr, gn)` (0x39a7f0): `dimension_system::add_r` calls `DCM2_idim_sys_manager::add_r` (0x68f5c0).
@@ -106,7 +106,7 @@ pub unsafe extern "C" fn DCM_add_r(
             .map_or(null_mut(), |r| system.app.pointer(NodeId::R(r)).cast())
     };
     // SAFETY: the caller guarantees that `ds` is a live system of this library.
-    unsafe { with_system(ds, NAME, work) }
+    unsafe { with_system(ds, NAME, null_mut(), work) }
 }
 
 /// `DCM_fix(ds, gn)` (0x39ab60): `dimension_system::fix(g_node *)` (0x3a5fc0) calls `DCM2_idim_sys_manager::fix`
@@ -125,5 +125,5 @@ pub unsafe extern "C" fn DCM_fix(ds: *mut ffi::dimension_system, gn: *mut ffi::g
         }
     };
     // SAFETY: the caller guarantees that `ds` is a live system of this library.
-    unsafe { with_system(ds, NAME, work) }
+    unsafe { with_system(ds, NAME, (), work) }
 }

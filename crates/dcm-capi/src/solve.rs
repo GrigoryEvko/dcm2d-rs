@@ -5,13 +5,17 @@ use core::ffi::c_int;
 
 use dcm_core::system::System;
 use dcm_core::system::drag::Drag;
-use dcm_types::enums::{SolvingMode, UndoMode};
+use dcm_types::enums::{DraggingResult, EvaluationType, SolvingMode, UndoMode};
 use dcm_types::ffi;
 
 use crate::edit::g_node;
 use crate::fatal;
 use crate::frustum::CApp;
 use crate::system::with_system;
+
+/// The result of a solve on a failed system: `DCM_EVAL_ABORTED`, the first result that
+/// `dynamic_evaluate_internal` (0x69d330) writes.
+const ABORTED: ffi::DCM_evaluation_type = ffi::DCM_evaluation_type(EvaluationType::EvalAborted as i32);
 
 /// `DCM_evaluate(ds)` (0x39ab90): `dimension_system::evaluate(0, null, DCM_STANDARD_SOLVE)` (0x3a9350) calls
 /// `DCM2_idim_sys_manager::evaluate` (0x69eb90). Refer to `System::evaluate` of the core.
@@ -23,7 +27,7 @@ use crate::system::with_system;
 pub unsafe extern "C" fn DCM_evaluate(ds: *mut ffi::dimension_system) -> ffi::DCM_evaluation_type {
     let work = |system: &mut System<CApp>| system.evaluate(SolvingMode::StandardSolve).into();
     // SAFETY: the caller guarantees that `ds` is a live system of this library.
-    unsafe { with_system(ds, "DCM_evaluate", work) }
+    unsafe { with_system(ds, "DCM_evaluate", ABORTED, work) }
 }
 
 /// `DCM_re_evaluate(ds, n)` (0x39ac10): `dimension_system::re_evaluate(0, null, n, DCM_STANDARD_SOLVE)` (0x3a9dc0)
@@ -36,7 +40,7 @@ pub unsafe extern "C" fn DCM_evaluate(ds: *mut ffi::dimension_system) -> ffi::DC
 pub unsafe extern "C" fn DCM_re_evaluate(ds: *mut ffi::dimension_system, n: c_int) -> ffi::DCM_evaluation_type {
     let work = |system: &mut System<CApp>| system.re_evaluate(n != 0, SolvingMode::StandardSolve).into();
     // SAFETY: the caller guarantees that `ds` is a live system of this library.
-    unsafe { with_system(ds, "DCM_re_evaluate", work) }
+    unsafe { with_system(ds, "DCM_re_evaluate", ABORTED, work) }
 }
 
 /// `DCM_reset(ds, n)` (0x39aca0): `dimension_system::reset(int)` (0x3a88a0) calls the virtual
@@ -49,7 +53,7 @@ pub unsafe extern "C" fn DCM_re_evaluate(ds: *mut ffi::dimension_system, n: c_in
 pub unsafe extern "C" fn DCM_reset(ds: *mut ffi::dimension_system, n: c_int) {
     let work = |system: &mut System<CApp>| system.reset_manager(n != 0, true);
     // SAFETY: the caller guarantees that `ds` is a live system of this library.
-    unsafe { with_system(ds, "DCM_reset", work) }
+    unsafe { with_system(ds, "DCM_reset", (), work) }
 }
 
 /// `DCM_undo_evaluation(ds, undo_mode)` (0x39adc0): `dimension_system::undo_evaluation(DCM_undo_mode)` (0x3aabc0)
@@ -72,7 +76,7 @@ pub unsafe extern "C" fn DCM_undo_evaluation(ds: *mut ffi::dimension_system, und
         system.undo_evaluation(mode);
     };
     // SAFETY: the caller guarantees that `ds` is a live system of this library.
-    unsafe { with_system(ds, NAME, work) }
+    unsafe { with_system(ds, NAME, (), work) }
 }
 
 /// Return the elements of a C array of `n` elements as a slice. A count of 0 or less gives an empty slice.
@@ -159,6 +163,11 @@ pub unsafe extern "C" fn DCM_dynamic_evaluateg(
         }
         result.into()
     };
+    // `dynamic_evaluate_internal` (0x69d330) writes `DCM_DRAG_FAILED` first. Thus a failed system gives that result.
+    // SAFETY: the caller guarantees that a pointer that is not null is writable.
+    if let Some(out) = unsafe { dragging_result.as_mut() } {
+        *out = DraggingResult::Failed.into();
+    }
     // SAFETY: the caller guarantees that `ds` is a live system of this library.
-    unsafe { with_system(ds, NAME, work) }
+    unsafe { with_system(ds, NAME, ABORTED, work) }
 }

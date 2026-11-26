@@ -1,22 +1,27 @@
 //! Play each recorded scenario through the C functions of `libdcm_capi.so`, and compare the log with the record of
 //! the original and with the log of the port.
 //!
-//! The C library stops the process at a stub and at a panic of the core (refer to the crate documentation of
-//! `dcm-capi`). Thus each run of the C library is a child process: this test program with the ignored test
-//! `child_process` and the variable `DCM_CAPI_CHILD`. The child writes the log as JSON to the standard output.
+//! The C library stops the process at a stub (refer to the crate documentation of `dcm-capi`). Thus each run of the
+//! C library is a child process: this test program with the ignored test `child_process` and the variable
+//! `DCM_CAPI_CHILD`. The child writes the log as JSON to the standard output.
 //!
-//! The stop rule: the parent plays the scenario on the port first (`PortRunner`, as `tests/port.rs` does). If the
-//! port stops at step k, the child plays only the steps before step k. Then the comparison ends at the call
-//! `DCM_delete_dimension_system` that the runner adds after the last step. Thus the entries of the step at which the
-//! port stops are not compared through the C library. If the port does all steps, the child plays all steps and the
-//! delete.
+//! The stop rule: the parent plays the scenario on the port first (`PortRunner`, as `tests/port.rs` does).
+//!
+//! - If the port does all steps, the child plays all steps and the delete.
+//! - If the port panics in step k, the child plays the steps up to step k. The C library catches the panic, and the
+//!   system of the child becomes failed. Thus the C log has the entries of step k before the panic, as the log of the
+//!   port has.
+//! - If the port stops before step k, the child plays only the steps before step k, because step k can call a stub.
+//!
+//! When the port stops, the comparison uses only the entries of the port log, plus the two registration entries. The
+//! entries after them are the return of the failed step and the delete, which the port does not have.
 //!
 //! Each test makes two comparisons:
 //!
 //! - The log of the C library with the record of the original, with the registration entries. The known differences
-//!   use the index of this comparison.
+//!   use the index of this comparison, which is 2 more than the index of `tests/port.rs`.
 //! - The log of the C library without the registration entries with the log of the port, entry by entry. The two
-//!   logs must be equal.
+//!   logs must be equal and have the same length.
 //!
 //! These tests do not load the original. The variable `DCM_CAPI_LIBRARY` gives a different path of the C library.
 //! Run them with `cargo test -p dcm-oracle --test capi -- --nocapture`.
@@ -26,7 +31,7 @@ use std::process::Command;
 
 use dcm_oracle::frustum::QUERY_CALLBACKS;
 use dcm_oracle::port::{PortRunner, without_registration};
-use dcm_oracle::{DcmApi, Entry, Library, Log, Runner, Scenario, first_difference};
+use dcm_oracle::{DcmApi, Library, Log, Runner, Scenario, first_difference};
 
 /// The suffix of the name of the variant that registers the query callbacks.
 const QUERIES_SUFFIX: &str = "_with_queries";
@@ -44,16 +49,17 @@ const BEGIN: &str = "<<dcm-capi-log>>";
 /// The text after the log on the standard output of the child process.
 const END: &str = "<</dcm-capi-log>>";
 
-/// The call that the runner adds after the last step.
-const DELETE: &str = "DCM_delete_dimension_system";
+/// The number of registration entries in a log of the C library: the call `DCM_register_frustum_functions` and its
+/// return. The log of the port does not have them.
+const REGISTRATION_ENTRIES: usize = 2;
 
-/// The name of the step of a stop in the delete of the system.
-const DELETE_STEP: &str = "delete_dimension_system";
+/// The start of the cause of a stop of the port in a step, from `PortRunner`.
+const PANICKED: &str = "the port panicked";
 
 /// The known differences between the C library and the original: the scenario name (with the suffix of the variant),
 /// the index of the first different entry in the log of the C library, and the task that removes the difference. The
 /// test fails if the difference moves or goes away, thus each fix also changes this list. The list of
-/// `tests/port.rs` is empty, and this list is empty too.
+/// `tests/port.rs` is empty, and this list is empty too. An index of that list is 2 less than the index here.
 const KNOWN_DIFFERENCES: &[(&str, usize, &str)] = &[];
 
 /// Read a scenario file, or its variant with the query callbacks if `queries` is set.
@@ -165,32 +171,18 @@ fn check(file: &str, queries: bool) {
         || "the port did all steps".to_owned(),
         |stop| format!("the port stopped at step {} ({}): {}", stop.index, stop.op, stop.cause),
     );
-    let steps = port
-        .stop
-        .as_ref()
-        .map_or(scenario.steps.len(), |stop| stop.index.min(scenario.steps.len()));
-    let mut c_log = match run_child(file, queries, steps) {
-        Ok(log) => log,
-        Err(cause) if port.stop.as_ref().is_some_and(|stop| stop.op == DELETE_STEP) => {
-            eprintln!(
-                "{}: no comparison through the C library, because the port and the C library stop in the delete. \
-                 {stop}. {cause}",
-                scenario.name
-            );
-            return;
-        }
-        Err(cause) => panic!(
-            "{}: the C library stopped before the stop of the port. {stop}.\n{cause}",
-            scenario.name
-        ),
-    };
+    let steps = port.stop.as_ref().map_or(scenario.steps.len(), |stop| {
+        let end = if stop.cause.starts_with(PANICKED) {
+            stop.index + 1
+        } else {
+            stop.index
+        };
+        end.min(scenario.steps.len())
+    });
+    let mut c_log = run_child(file, queries, steps)
+        .unwrap_or_else(|cause| panic!("{}: the C library stopped the process. {stop}.\n{cause}", scenario.name));
     if port.stop.is_some() {
-        let delete = c_log
-            .entries
-            .iter()
-            .rposition(|entry| matches!(entry, Entry::Call { name, .. } if name == DELETE))
-            .expect("the runner deletes the system after the last step");
-        c_log.entries.truncate(delete);
+        c_log.entries.truncate(port.log.entries.len() + REGISTRATION_ENTRIES);
     }
 
     let mut expected = record(&scenario.name);
@@ -220,26 +212,15 @@ fn check(file: &str, queries: bool) {
         ),
     }
 
-    let c_plain = without_registration(&c_log);
-    let mut port_log = port.log.clone();
-    if port.stop.is_none() {
-        assert_eq!(
-            port_log.entries.len(),
-            c_plain.entries.len(),
-            "{}: the port and the C library did all steps, but their logs have different lengths",
-            scenario.name
-        );
-    }
-    let gap = port_log.entries.len().saturating_sub(c_plain.entries.len());
-    port_log.entries.truncate(c_plain.entries.len());
-    if let Some(difference) = first_difference(&port_log, &c_plain) {
+    // The comparison covers the length too: a log of the C library that is shorter or longer is a difference.
+    if let Some(difference) = first_difference(&port.log, &without_registration(&c_log)) {
         panic!(
             "{}: the C library is different from the port. {stop}\n{difference}",
             scenario.name
         );
     }
     eprintln!(
-        "{}: {} entries compared through the C library, {gap} entries of the port not compared. {stop}",
+        "{}: {} entries compared through the C library. {stop}",
         scenario.name,
         c_log.entries.len()
     );
