@@ -915,6 +915,14 @@ impl Split {
     /// its partner is the new edge. O(1).
     pub fn tree_arc_bond(&mut self, v: VertexId, e: EdgeId) {
         let bond = self.new_pair_component(0);
+        self.virtual_tree_arc(bond, v, Some(e));
+    }
+
+    /// The tree arc t of `v` becomes virtual in the bond `bond` (`split_articulation_pairs` 0x9bc4c0 and
+    /// `make_multiple_bond` 0x9be080): the bond gets a copy of t, then `middle` if it is set, then a new edge from
+    /// `v` to the father, which becomes the partner of t. The copy takes the bond, the flag +64, the ends, the type,
+    /// and the partner of t. Without a partner, t keeps the copy at +104. O(1).
+    pub fn virtual_tree_arc(&mut self, bond: ComponentId, v: VertexId, middle: Option<EdgeId>) {
         let arc = self.vertices[v]
             .father
             .expect("the vertex of the tree arc bond has a father");
@@ -939,11 +947,41 @@ impl Split {
         self.edges[copy].bond = h;
         self.edges[copy].kind = kind;
         self.add_edge(bond, copy);
-        self.add_edge(bond, e);
+        if let Some(e) = middle {
+            self.add_edge(bond, e);
+        }
         let reverse = self.new_extra_edge(to, from);
         self.edges[arc].partner = Some(reverse);
         self.edges[reverse].partner = Some(arc);
         self.add_edge(bond, reverse);
+    }
+
+    /// `DCM2_split::make_multiple_bond(v, w)` (0x9be080): a new bond (type 1, split-off 0) gets the edges on the top
+    /// of ESTACK from `v` to a vertex that is the same splitting node as `w` (slot 12). Each of them takes 1 from the
+    /// degrees of `v` and `w`. Then, if `w` is the same splitting node as the father of `v`, the tree arc of `v`
+    /// becomes virtual in the bond ([`Self::virtual_tree_arc`]). Else the bond gets a virtual edge from `v` to `w`,
+    /// its partner goes onto ESTACK, and the degrees of `v` and `w` increase by 1. O(e) in the removed edges.
+    pub fn make_multiple_bond(&mut self, v: VertexId, w: VertexId) {
+        let bond = self.new_pair_component(0);
+        while let Some(&top) = self.edge_stack.last() {
+            let Edge { from, to, .. } = self.edges[top];
+            if from != v || !self.same_splitting_node(to, w) {
+                break;
+            }
+            self.edge_stack.pop();
+            self.add_edge(bond, top);
+            self.vertices[v].degree -= 1;
+            self.vertices[w].degree -= 1;
+        }
+        if self.same_splitting_node(w, self.father_vertex(v)) {
+            self.virtual_tree_arc(bond, v, None);
+            return;
+        }
+        let (e1, e2) = self.make_virtual_pair(v, w, false);
+        self.add_edge(bond, e1);
+        self.edge_stack.push(e2);
+        self.vertices[v].degree += 1;
+        self.vertices[w].degree += 1;
     }
 
     /// `DCM2_split::split_at_articulation(v, w)` (0x9bdd40): the cut vertex `v` with its child `w`. A new component
@@ -996,12 +1034,12 @@ impl Split {
     ///
     /// Each tree arc to a child that does not block goes down with slot 9, then into the child, then onto ESTACK.
     /// Then `split_at_articulation` or slot 14, then slot 10. Each frond goes down with slot 11 and onto ESTACK. A
-    /// sequence of edges to one vertex, and a frond to the father, can make a multiple bond necessary.
+    /// sequence of edges to one vertex, and a frond to the father, can make a multiple bond necessary
+    /// ([`Self::make_multiple_bond`]).
     ///
     /// # Panics
     ///
-    /// For a multiple bond (`make_multiple_bond`, 0x9be080) and a frond reference (`make_frond_reference`, 0x9bdb30):
-    /// these come with task B.5.
+    /// For a frond reference (`make_frond_reference`, 0x9bdb30): this comes with task B.5.
     pub fn split_the_tree(&mut self, v: VertexId) {
         let count = self.vertices[v].adjacency_count;
         let mut frond_reference = false;
@@ -1016,7 +1054,8 @@ impl Split {
                 if frond_reference {
                     self.vertices[v].last_child = v;
                 } else {
-                    not_ported("make_multiple_bond in split_the_tree", 0x9b_e080);
+                    let p = previous.expect("a multiple bond follows an edge");
+                    self.make_multiple_bond(v, p);
                 }
                 multiple = false;
             }
@@ -1056,7 +1095,8 @@ impl Split {
             not_ported("make_frond_reference in split_the_tree", 0x9b_db30);
         }
         if count > 0 && multiple {
-            not_ported("make_multiple_bond at the end of split_the_tree", 0x9b_e080);
+            let w = previous.expect("a multiple bond follows an edge");
+            self.make_multiple_bond(v, w);
         }
     }
 
@@ -2356,6 +2396,55 @@ mod tests {
         assert_eq!(s.edges[copy].component, Some(s.component_list[2]));
         assert!(s.edge_stack.is_empty());
         assert!(s.vertices.iter().all(|v| v.degree >= 0));
+        s.merge_components(|_| None);
+    }
+
+    /// The first walk of the first object in `c8_polygon` (measured with `gdb`): the frond from 7 to its father 6
+    /// makes a multiple bond, and the tree arc from 6 to 7 becomes virtual. Then the triple (9, 3, 9) of TSTACK makes
+    /// a polygon of 11 edges with the virtual edge from 9 to 3.
+    #[test]
+    fn the_frond_to_the_father_in_the_polygon_makes_a_multiple_bond() {
+        let mut s = measured_graph(&[
+            (1, 1, 9, 3, 2, 1, 9, &[(2, true)]),
+            (1, 2, 8, 3, 3, 3, 9, &[(3, false)]),
+            (1, 2, 7, 4, 4, 4, 6, &[(4, false), (1, true)]),
+            (1, 2, 6, 3, 5, 5, 6, &[(5, false)]),
+            (1, 2, 5, 3, 6, 6, 8, &[(6, false)]),
+            (1, 2, 4, 5, 7, 7, 7, &[(7, false), (3, true), (4, true)]),
+            (1, 2, 3, 4, 8, 8, 9, &[(8, false), (6, true)]),
+            (1, 2, 2, 3, 9, 9, 0, &[(9, false), (5, true)]),
+            (1, 2, 1, 4, 1, 9, 0, &[(1, false), (2, true), (7, true)]),
+        ]);
+        s.split_the_tree(0);
+        let head = vec![
+            (1, 2, false),
+            (9, 1, false),
+            (9, 2, false),
+            (3, 9, true),
+            (3, 1, false),
+            (2, 3, false),
+        ];
+        let polygon = vec![
+            (9, 3, true),
+            (9, 7, false),
+            (8, 9, false),
+            (8, 5, false),
+            (7, 8, false),
+            (6, 7, true),
+            (6, 3, false),
+            (6, 4, false),
+            (5, 6, false),
+            (4, 5, false),
+            (3, 4, false),
+        ];
+        let bond = vec![(7, 6, true), (6, 7, false), (7, 6, false)];
+        assert_eq!(measured_components(&s), [(2, 2, head), (1, 2, polygon), (1, 0, bond)]);
+        let arc = s.vertices[6].father.expect("the tree arc from 6 to 7");
+        assert_eq!(
+            s.edges[arc].copy.map(|e| s.edges[e].component),
+            Some(Some(s.component_list[2]))
+        );
+        s.follow_copies();
         s.merge_components(|_| None);
     }
 
