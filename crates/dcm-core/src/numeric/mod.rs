@@ -12,6 +12,7 @@
 //! - [`scales`]: the size S of a subdiagram (the end of `estimate_size`, 0xac2a30) and the derivative scales.
 //! - `seek`: `seek_numerical` and the path of the backdoor `DCM2_set_all_numerical` in `resolve_more`.
 //! - [`subdiagram`]: `DCM2_subdiagram` and the collection of its members (`collect_members`, 0xabdff0).
+//! - `resolvable`: `DCM2_subdiagram::resolvable` (0xaca400) and its steps.
 //!
 //! The oracle scenario `n3_angle_lines_numerical` sets the backdoor. Then the original gives each unknown node to
 //! `seek_numerical`, and the test `tests/subdiagram.rs` of `dcm-oracle` reads the subdiagram of the original.
@@ -62,6 +63,7 @@
 //!   gives status 2 in place of 3 (notes section 62).
 
 pub mod params;
+mod resolvable;
 pub mod scales;
 mod seek;
 pub mod subdiagram;
