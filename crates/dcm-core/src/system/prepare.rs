@@ -257,7 +257,7 @@ impl<F: Application> System<F> {
                 b.add(Vec2::new(c.x + r, c.y + r));
                 b.add(Vec2::new(c.x - r, c.y - r));
             }
-            None => panic!(
+            Some(GeometryValue::Pattern { .. }) | None => panic!(
                 "the box of the geometry type {} comes with tasks B.3, B.4, and B.5",
                 geometry.kind.0
             ),

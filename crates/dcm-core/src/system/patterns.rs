@@ -119,8 +119,11 @@ pub struct PatternData {
     pub word_544: u64,
     /// The qword +552 of a circular node
     pub qword_552: u64,
-    /// The 16 bytes +560 of a circular node
+    /// The 16 bytes +560 of a circular node. The port keeps the d node at +568 in [`Self::concentric`], thus only the
+    /// first qword is in use.
     pub bytes_560: [u64; 2],
+    /// The internal CONCENTRIC of a circular node (+568): the initialise (0x79f910) writes it.
+    pub concentric: Option<Id<DNode>>,
 }
 
 /// The data of a `DCM2_patterned_d_node` (PATTERNED, 16, 0x160 bytes, constructor 0x7be650, vtable 0xe03f78) and of
@@ -219,6 +222,7 @@ impl<F: Application> System<F> {
             word_544: 0,
             qword_552: 0,
             bytes_560: [0, 0],
+            concentric: None,
         }));
         node
     }

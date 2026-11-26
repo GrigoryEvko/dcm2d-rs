@@ -129,6 +129,10 @@ pub struct BondData {
     pub partner_before_midpoint: Option<BondGeometry>,
     /// The dimension data of the MIDPOINT d node of a star bond (+264): `midstar_dimension_data` (slot 298)
     pub midstar_dimension: Option<DimensionData>,
+    /// The multiplier of a bond of a pattern star: slot 22 of the `DCM2_patterned_dimension_data` (+16 of the bond),
+    /// `pattern_multiplier(partner, geometry that moves)` (0x3801e0). The loader of a pattern d node writes it, and
+    /// the other loaders write 0.
+    pub pattern_multiplier: i32,
 }
 
 impl BondData {
@@ -173,6 +177,7 @@ impl BondData {
             globals,
             partner_before_midpoint: None,
             midstar_dimension: None,
+            pattern_multiplier: 0,
         }
     }
 

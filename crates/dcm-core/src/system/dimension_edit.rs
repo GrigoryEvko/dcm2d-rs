@@ -677,7 +677,9 @@ impl<F: Application> System<F> {
             self.d_nodes[d].data.set_pp_alignment_logicals(a);
             return;
         }
-        if matches!(t, 4 | 5) {
+        if matches!(t, 4 | 5) || self.patterned_d(d).is_some_and(|data| data.circular) {
+            // `directly_pp_aligned` (0x417400) of the type 16 gives slot 5 of the dimension data. The port takes it as
+            // `DCM2_patterned_dimension_data::is_circular_pattern` (0x388f20): an interpretation, the vtable is not read.
             self.set_logicals_from_cached_pp_alignment(d);
             return;
         }
@@ -718,8 +720,11 @@ impl<F: Application> System<F> {
         if (state as u32) > 1 && state != 3 && a != 0 && self.d_nodes[d].flags & 4 == 0 {
             let p = self.partition_of_d(d);
             self.partitions[p].global_data.alignments.pp += 1;
-            // The type 9 (+180) and the circular pattern of the type 16 (+184) do not get here: see
-            // `set_alignment`.
+            // The type 9 (+180) does not get here: see `set_alignment`.
+            assert!(
+                self.d_nodes[d].kind.0 != 16,
+                "the counter +184 of a circular pattern with an alignment (0x85bc20) comes with task B.4"
+            );
         }
     }
 

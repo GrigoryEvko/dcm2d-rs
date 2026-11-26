@@ -27,7 +27,8 @@ impl GeometrySolver {
     /// | 14 | [`r_p_midpoint`] |
     /// | 40 | the type of the geometry that moves (+140): 0, 2, and 12 give [`r_p_p_symmetry`], 1 gives [`r_l_l_symmetry`], 3 gives `DCM2_r_e_e_symmetry` (task B.3), 4 to 6 and 18 to 21 give [`r_pa_pa_symmetry`] |
     /// | 41 | the type of the partner: 0, 2, and 12 give [`r_l_pp_symmetry`], 1 gives [`r_l_ll_symmetry`], 3 gives 0 |
-    /// | 42, 64, 65 | the patterns and the relative transforms (task B.4) |
+    /// | 42 | [`root_of_pattern_star`] |
+    /// | 64, 65 | the relative transforms (task B.4) |
     /// | other | −1 |
     ///
     /// The types and the partner types that the table does not give also return −1.
@@ -52,7 +53,7 @@ impl GeometrySolver {
                 3 => 0,
                 _ => -1,
             },
-            42 => not_ported("the pattern roots of root_from_one_three_ended", 0x58_bf00, "B.4"),
+            42 => root_of_pattern_star(b),
             64 | 65 => not_ported(
                 "the relative transform roots of root_from_one_three_ended",
                 0x58_bf00,
@@ -79,12 +80,114 @@ pub fn compute_from_one_three_ended(b: &BondData, t: &mut Transform2d) -> TStatu
         (40, _) if matches!(b.moving_kind.0, 0 | 2 | 12) => t_p_p_symmetry(b, t),
         (40, _) if b.moving_kind.0 == 1 => t_l_l_symmetry(b, t),
         (41, 0 | 2 | 12) => t_l_pp_symmetry(b, t),
+        (42, _) => compute_pattern_star(b, t),
         (kind, partner) => not_ported(
             &format!("compute_from_one_three_ended of the type {kind} with the partner type {partner}"),
             0x58_df90,
             "B.4",
         ),
     }
+}
+
+/// The case 42 (a bond of a pattern star) of `compute_from_one_three_ended` (0x58df90). O(1).
+///
+/// - The geometry that moves (+140) is a linear pattern (16): `DCM2_t_t_pp` or `DCM2_t_t_ll` (not ported).
+/// - A circular pattern (17): the `DCM2_t_oc_*` and `DCM2_t_o_*` families (not ported).
+/// - Else (an end of the star) the type of the third end (+48) selects the family: a linear pattern gives
+///   [`t_p_p_lpattern`] for the types 0, 2, and 12 that move, and a circular pattern gives `DCM2_t_p_p_cpattern`
+///   (0x7bbb90, not ported). The other types are not ported.
+///
+/// # Panics
+///
+/// For the functions that are not ported (task B.4), and if the bond has no third end.
+pub fn compute_pattern_star(b: &BondData, t: &mut Transform2d) -> TStatus {
+    let third = b
+        .third
+        .expect("compute_from_one_three_ended (0x58df90) of the type 42 needs a third end")
+        .kind
+        .0;
+    match (b.moving_kind.0, third) {
+        (16, _) => not_ported("DCM2_t_t_pp of a pattern star", 0x58_df90, "B.4"),
+        (17, _) => not_ported("DCM2_t_o_pp of a pattern star", 0x58_df90, "B.4"),
+        (0 | 2 | 12, 16) => t_p_p_lpattern(b, t),
+        (0 | 2 | 12, 17) => t_p_p_cpattern(b, t),
+        (moving, _) => not_ported(
+            &format!("the pattern transform of the type {moving} that moves"),
+            0x58_df90,
+            "B.4",
+        ),
+    }
+}
+
+/// `DCM2_t_p_p_lpattern(bond, T)` (0x7b5d60) and `t_p_p_lpattern` (0x7b4a60): move a point (+0) to the partner (+8)
+/// plus m steps of the linear pattern (+48). O(1).
+///
+/// 1. u = slot 172 of the pattern (`direction(true, true)`), and m = slot 22 of the dimension data
+///    ([`BondData::pattern_multiplier`]). The result is [`TStatus::Failed`] if m is 0.
+/// 2. v = `pattern_value(true)`. The step is `(u·v)·m` (`D3U_vec2::operator*` two times).
+/// 3. T gets the translation `(partner + step) − point` (`then_translate`), with `gm_value_f` and `gm_value`. The
+///    result is [`TStatus::Exact`].
+///
+/// # Panics
+///
+/// If the bond has no third end.
+pub fn t_p_p_lpattern(b: &BondData, t: &mut Transform2d) -> TStatus {
+    let view = b.globals.view;
+    let pattern = b.third.expect("DCM2_t_p_p_lpattern (0x7b5d60) needs a third end");
+    let u = pattern.direction(&view);
+    let m = b.pattern_multiplier;
+    if m == 0 {
+        return TStatus::Failed;
+    }
+    let v = pattern.pattern_value(&view);
+    let step = (u * v) * f64::from(m);
+    let target = b.gm_value_f() + step;
+    t.then_translate(target - b.gm_value());
+    TStatus::Exact
+}
+
+/// `DCM2_t_p_p_cpattern(bond, T)` (0x7bbb90) and `DCM2_t_make_centre_cpatterned(A, P, C, data, T)` (0x7bb8d0): move
+/// the geometry A (+0) to the partner P (+8) turned m steps around the centre of the circular pattern C (+48). O(1).
+///
+/// 1. m = slot 22 of the dimension data ([`BondData::pattern_multiplier`]). The result is [`TStatus::Failed`] if m
+///    is 0.
+/// 2. c = `pattern_centre(true)` of C, and x = `(m · pattern_value(true)) · sense` (slot 96).
+/// 3. R = `set_rotation(c, sin(−x), cos(x), L)` ([`Transform2d::set_rotation_about`]), with the library `cos` first.
+/// 4. A copy of P (`DCM2_copy_geometry` with the transforms of P) gets R (`apply_transform`), and q is its value
+///    (`value(true)`). The value of A is its position (slot 169), or its projection of q for a line (not ported).
+/// 5. T gets the translation `q − A` (`then_translate`). The result is 1, thus [`TStatus::Exact`] (2·1).
+///
+/// # Panics
+///
+/// If the bond has no third end, and for a line A (`DCM2_gm_projected_point`, task B.4).
+pub fn t_p_p_cpattern(b: &BondData, t: &mut Transform2d) -> TStatus {
+    let g = b.globals;
+    let view = g.view;
+    let m = b.pattern_multiplier;
+    if m == 0 {
+        return TStatus::Failed;
+    }
+    let pattern = b.third.expect("DCM2_t_p_p_cpattern (0x7bbb90) needs a third end");
+    let centre = pattern.value(&view);
+    let crate::model::geometry::GeometryValue::Pattern { sense, .. } = pattern.value else {
+        panic!("the third end of DCM2_t_p_p_cpattern (0x7bbb90) is a pattern");
+    };
+    let x = (f64::from(m) * pattern.pattern_value(&view)) * f64::from(sense);
+    let cos = d3u::maths::cos(x);
+    let sin = d3u::maths::sin(-x);
+    let mut r = Transform2d::IDENTITY;
+    r.set_rotation_about(centre, sin, cos, g.linear);
+    let mut copy = *b.fixed();
+    copy.copy = true;
+    copy.apply_transform(&r, &view);
+    let q = copy.value(&view);
+    let a = b.moving();
+    assert!(
+        a.kind != crate::model::kinds::GeometryKind::LINE,
+        "DCM2_gm_projected_point of a line in DCM2_t_make_centre_cpatterned (0x7bb8d0) comes with task B.4"
+    );
+    t.then_translate(q - a.value(&view));
+    TStatus::Exact
 }
 
 /// `DCM2_t_l_pp_symmetry(bond, T)` (0xadc060): move the axis line (+0) so that the partner (+8) and the third end
@@ -287,6 +390,38 @@ pub fn r_p_midpoint(b: &mut BondData) -> i32 {
     b.dimension = second.dimension;
     b.set_root(i32::from(v1 != v2) + 1);
     0
+}
+
+/// The case 42 (a bond of a pattern star) of `root_from_one_three_ended` (0x58bf00). O(1).
+///
+/// - The geometry that moves (+140) is a linear pattern (16): the type of the partner selects `DCM2_r_t_pp`
+///   (0x7b5eb0, the types 0, 2, and 12), `DCM2_r_t_ll` (1), or `DCM2_r_t_ee` (3). `DCM2_r_t_pp` writes the root 1 and
+///   gives 0. Other partners give −1.
+/// - A circular pattern (17): with bit 0 of +132 (the constructor writes 3), `DCM2_r_o_pp` (0x7b6c40) gives 0 for
+///   the types 0, 2, and 12. The other functions of the two families (`DCM2_r_o_ll`, `DCM2_r_o_ee`, `DCM2_r_o_papa`,
+///   and the `DCM2_r_oc_*` family without the bit) are not ported.
+/// - Each other geometry that moves (an end of the star) gives 0 and writes no root.
+///
+/// # Panics
+///
+/// For the functions that are not ported (task B.4).
+pub fn root_of_pattern_star(b: &mut BondData) -> i32 {
+    match (b.moving_kind.0, b.gm_type_f().0) {
+        (16, 0 | 2 | 12) => {
+            b.set_root(1);
+            0
+        }
+        (16, 1) => not_ported("DCM2_r_t_ll", 0x7b_60f0, "B.4"),
+        (16, 3) => not_ported("DCM2_r_t_ee", 0x7b_6110, "B.4"),
+        (16, _) => -1,
+        (17, 0 | 2 | 12) => 0,
+        (17, _) => not_ported(
+            "the circular pattern roots of root_from_one_three_ended",
+            0x58_bf00,
+            "B.4",
+        ),
+        _ => 0,
+    }
 }
 
 /// `DCM2_r_p_p_symmetry(bond)` (0xada650): the root of two symmetric points or circles. The function gives 0 and

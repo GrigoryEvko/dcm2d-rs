@@ -476,6 +476,7 @@ impl<F: Application> System<F> {
             GeometryValue::Point { position } => position,
             GeometryValue::Circle { centre, .. } => centre,
             GeometryValue::Line { .. } => unreachable!("add_concentrics keeps the lines in g_done"),
+            GeometryValue::Pattern { .. } => unreachable!("a cached pattern value (task B.4)"),
         };
         while let Some(g) = self.g_lists[a1].head() {
             self.ph(g, a3);
@@ -657,9 +658,26 @@ impl<F: Application> System<F> {
     ///
     /// The flag word +296 gets the bits of `initialise` (0x414740). `shares_offset_tree` (0x76a180) is false,
     /// because slot 12 of the plain node data (`offset_node`, 0x2813e0) gives null for the two nodes, thus bit 2 (the
-    /// value 4) stays clear. With a5 set and bit 0 set, the original calls `prune_identity_class`: only the types 6
-    /// with the same class set bit 0, and the callers of the slice give no such pair with a5 set.
+    /// value 4) stays clear. a5 is set, thus [`Self::prune_new_identity`] follows.
+    ///
+    /// # Panics
+    ///
+    /// As [`Self::prune_new_identity`] (task K.3).
     pub(crate) fn make_constraint(
+        &mut self,
+        g1: Id<GNode>,
+        g2: Id<GNode>,
+        kind: ConstraintKind,
+        list: Id<NodeList<DNode>>,
+    ) -> Id<DNode> {
+        let d = self.make_unpruned_constraint(g1, g2, kind, list);
+        self.prune_new_identity(g1, g2, d);
+        d
+    }
+
+    /// `DCM2_g_node::make_constraint` (0x5f0ff0) with a5 false, as `make_drag_partner` (0x432c20) calls it: the steps
+    /// of [`Self::make_constraint`] without `prune_identity_class`. O(1).
+    pub(crate) fn make_unpruned_constraint(
         &mut self,
         g1: Id<GNode>,
         g2: Id<GNode>,
@@ -670,6 +688,29 @@ impl<F: Application> System<F> {
         self.just_constructed(d);
         self.initialise_new_d_node(d);
         d
+    }
+
+    /// The step of `make_constraint` (0x5f0ff0) after slot 51 with a5 set: `prune_identity_class(g1, class of g2,
+    /// false, d)` (0x48d470) if bit 0 of d +296 is set. O(1).
+    ///
+    /// Only a COINCIDENT between two geometries of one class sets bit 0 (`set_identity`). A CONCENTRIC between two
+    /// points is such a d node, because `just_constructed` changes it to a COINCIDENT. With a d node (a3), the
+    /// function returns at its start if the class of g2 (+144) is the class of g1.
+    ///
+    /// # Panics
+    ///
+    /// For two classes that are not the same: the walk of `prune_identity_class` with a3, `my_set`, `make_passive`,
+    /// and `identity_unbreakable_class` (0x48ca40) is not ported (task K.3).
+    fn prune_new_identity(&self, g1: Id<GNode>, g2: Id<GNode>, d: Id<DNode>) {
+        if self.d_nodes[d].flags & IDENTITY == 0 {
+            return;
+        }
+        let (class, own) = (self.g_nodes[g2].identity_class, self.g_nodes[g1].identity_class);
+        assert!(
+            class == own,
+            "prune_identity_class (0x48d470) of make_constraint (0x5f0ff0) for the classes {own} and {class} comes \
+             with task K.3"
+        );
     }
 
     /// `DCM2_g_node::make_constraint(g2, kind, D, alignment, a5)` (0x6003f0) on `g1` with a5 true: the d node of the
@@ -993,5 +1034,45 @@ mod tests {
         assert_ne!(s.d_nodes[e].data.flags & MEASURED_SIDE, 0);
         s.erase_d_list(b.list);
         s.drop_d_list(b.list);
+    }
+
+    /// Two points with the identity classes `a` and `b`, and the system dimension list of the main partition.
+    fn two_points(a: i32, b: i32) -> (System<TestApp>, [Id<GNode>; 2], Id<NodeList<DNode>>) {
+        let mut app = TestApp::default();
+        app.shapes.insert(1, Shape::Point([0.0, 0.0]));
+        app.shapes.insert(2, Shape::Point([0.0, 0.0]));
+        let mut s = System::new(app, 1.0e-8, 1000.0);
+        let g = [1, 2].map(|a| s.add_g(AppPtr::from_addr(a)).expect("a point"));
+        s.g_nodes[g[0]].identity_class = a;
+        s.g_nodes[g[1]].identity_class = b;
+        let list = s.partitions[s.main].system_dimensions;
+        (s, g, list)
+    }
+
+    #[test]
+    fn a_concentric_of_two_points_in_one_class_needs_no_prune() {
+        let (mut s, g, list) = two_points(3, 3);
+        let d = s.make_constraint(g[0], g[1], ConstraintKind::CONCENTRIC, list);
+        assert_eq!(s.d_nodes[d].kind, ConstraintKind::COINCIDENT);
+        assert_eq!(s.d_nodes[d].flags, 0x101);
+        assert_eq!(s.g_nodes[g[0]].identity_class, 3);
+    }
+
+    #[test]
+    #[should_panic(expected = "prune_identity_class (0x48d470) of make_constraint (0x5f0ff0) for the classes 1 and 2")]
+    fn a_coincident_of_two_classes_needs_the_prune() {
+        let (mut s, g, list) = two_points(1, 2);
+        let _ = s.make_constraint(g[0], g[1], ConstraintKind::COINCIDENT, list);
+    }
+
+    #[test]
+    fn the_constraint_without_the_prune_keeps_the_two_classes() {
+        let (mut s, g, list) = two_points(1, 2);
+        let d = s.make_unpruned_constraint(g[0], g[1], ConstraintKind::COINCIDENT, list);
+        assert_eq!(s.d_nodes[d].flags, 0x101);
+        assert_eq!(s.g_nodes[g[0]].identity_class, 1);
+        // A DISTANCE does not set bit 0, thus the prune step does not run.
+        let e = s.make_constraint(g[0], g[1], ConstraintKind::DISTANCE, list);
+        assert_eq!(s.d_nodes[e].flags & IDENTITY, 0);
     }
 }

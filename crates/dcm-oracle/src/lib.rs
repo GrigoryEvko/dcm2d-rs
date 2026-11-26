@@ -28,6 +28,7 @@ pub mod api;
 pub mod compare;
 pub mod cpp;
 pub mod elf;
+pub mod floors;
 pub mod frustum;
 pub mod internal;
 pub mod known;

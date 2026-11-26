@@ -1,0 +1,523 @@
+//! The floors of the scenario tests: for each scenario variant, the minimum number of entries that the test of the
+//! core compares (task O.6).
+//!
+//! The tests `tests/port.rs`, `tests/capi.rs`, and `tests/cpp.rs` compare the log of the port with the record of the
+//! original. The comparison stops where the port stops. Thus, without a floor, a change that makes the port stop at a
+//! previous step also passes. With a floor, the test fails if the number of compared entries is less than the floor.
+//!
+//! [`FLOORS`] gives the floors of the core (`tests/port.rs`). The log of `libdcm_capi.so` (`tests/capi.rs`) and the log
+//! of the drop-in `libdcu2d.so` (`tests/cpp.rs`) have the registration entries before the entries of the core. Thus
+//! their floor is the floor of the table plus [`REGISTRATION_ENTRIES`] (refer to [`library_floor`]). A scenario
+//! variant with no row has the floor 0. A count that is more than the floor passes, because the floor is a minimum.
+//!
+//! Only the coordinator changes [`FLOORS`], after each merge into main, with the generator of `tests/port.rs`:
+//!
+//! ```text
+//! DCM_ORACLE_FLOORS=1 cargo test -p dcm-oracle --test port write_the_floors -- --nocapture
+//! ```
+//!
+//! The generator compares each scenario variant on the core again, and gives each row the maximum of the previous
+//! floor and the new count. Thus it does not decrease a floor. A variant with a difference from its record gives no
+//! count, thus its row does not change. The generator writes the rows sorted by name, and it prints each row that it
+//! increased. It does not remove a row. To decrease a floor or to remove the row of a removed scenario, change the
+//! table by hand.
+
+use std::collections::BTreeMap;
+
+use crate::known::REGISTRATION_ENTRIES;
+
+/// The floors of the core: the name of a scenario variant (with the suffix of the variant) and the minimum number of
+/// entries that `tests/port.rs` compares.
+///
+/// The generator of `tests/port.rs` writes the rows, sorted by name, with each name one time. Refer to the module
+/// documentation.
+pub const FLOORS: &[(&str, usize)] = &[
+    ("b4_comsol", 1281),
+    ("b4_comsol_with_queries", 1290),
+    ("b4_equal_distance", 74),
+    ("b4_equal_distance_with_queries", 78),
+    ("b4_equal_radius", 87),
+    ("b4_equal_radius_with_queries", 93),
+    ("b4_midpoint_lines", 67),
+    ("b4_midpoint_lines_with_queries", 69),
+    ("b4_midpoint_points", 61),
+    ("b4_midpoint_points_with_queries", 65),
+    ("b4_symmetric_points", 64),
+    ("b4_symmetric_points_with_queries", 68),
+    ("b4e_comsol_equal_lengths", 88),
+    ("b4e_comsol_equal_lengths_with_queries", 94),
+    ("b4e_comsol_shared_end", 1173),
+    ("b4e_comsol_shared_end_with_queries", 1182),
+    ("b4s_symmetric_lines", 84),
+    ("b4s_symmetric_lines_with_queries", 87),
+    ("c8_angle_lines", 1058),
+    ("c8_angle_lines_with_queries", 1058),
+    ("c8_arc", 858),
+    ("c8_arc_with_queries", 858),
+    ("c8_circle_tangent_lines", 527),
+    ("c8_circle_tangent_lines_with_queries", 527),
+    ("c8_fillet", 629),
+    ("c8_fillet_with_queries", 629),
+    ("c8_over_defined", 619),
+    ("c8_over_defined_rectangle", 801),
+    ("c8_over_defined_rectangle_with_queries", 801),
+    ("c8_over_defined_with_queries", 619),
+    ("c8_point_line_distance", 1208),
+    ("c8_point_line_distance_with_queries", 1208),
+    ("c8_polygon", 1375),
+    ("c8_polygon_with_queries", 1375),
+    ("c8_radius_drag", 265),
+    ("c8_radius_drag_with_queries", 265),
+    ("c8_rectangle", 1049),
+    ("c8_rectangle_with_queries", 1049),
+    ("comsol_drag", 969),
+    ("comsol_drag_minimum_move", 995),
+    ("comsol_drag_minimum_move_with_queries", 1011),
+    ("comsol_drag_with_queries", 985),
+    ("e2_comsol", 245),
+    ("e2_comsol_with_queries", 248),
+    ("e2_equation_g_node", 32),
+    ("e2_equation_g_node_with_queries", 34),
+    ("e2_linear_two_variables", 92),
+    ("e2_linear_two_variables_with_queries", 95),
+    ("e2_variable_distance", 59),
+    ("e2_variable_distance_with_queries", 62),
+    ("g7_triangle_no_abort", 68),
+    ("g7_triangle_no_abort_with_queries", 80),
+    ("g7_two_points_directed_mode", 38),
+    ("g7_two_points_directed_mode_with_queries", 42),
+    ("g7_two_points_statuses_mode", 38),
+    ("g7_two_points_statuses_mode_with_queries", 42),
+    ("g7_two_points_worst_partial", 38),
+    ("g7_two_points_worst_partial_with_queries", 42),
+    ("g7g_circle_level_1_tangents", 104),
+    ("g7g_circle_level_1_tangents_with_queries", 112),
+    ("k2_not_consistent", 100),
+    ("k2_not_consistent_pre_jiggle", 102),
+    ("k2_not_consistent_pre_jiggle_with_queries", 114),
+    ("k2_not_consistent_single", 90),
+    ("k2_not_consistent_single_with_queries", 102),
+    ("k2_not_consistent_with_queries", 112),
+    ("k2_over_defined_point", 122),
+    ("k2_over_defined_point_with_queries", 138),
+    ("k2c_between_fixed", 136),
+    ("k2c_between_fixed_before", 172),
+    ("k2c_between_fixed_before_with_queries", 184),
+    ("k2c_between_fixed_with_queries", 144),
+    ("k2c_comsol", 1444),
+    ("k2c_comsol_before", 1366),
+    ("k2c_comsol_before_with_queries", 1387),
+    ("k2c_comsol_with_queries", 1465),
+    ("k2c_over_defined", 109),
+    ("k2c_over_defined_before", 123),
+    ("k2c_over_defined_before_with_queries", 153),
+    ("k2c_over_defined_with_queries", 129),
+    ("k2c_shared_fixed_line", 131),
+    ("k2c_shared_fixed_line_before", 167),
+    ("k2c_shared_fixed_line_before_with_queries", 176),
+    ("k2c_shared_fixed_line_with_queries", 137),
+    ("k2c_under_defined", 81),
+    ("k2c_under_defined_before", 92),
+    ("k2c_under_defined_before_with_queries", 107),
+    ("k2c_under_defined_with_queries", 91),
+    ("k2c_well_defined", 56),
+    ("k2c_well_defined_before", 61),
+    ("k2c_well_defined_before_with_queries", 73),
+    ("k2c_well_defined_with_queries", 64),
+    ("k3b_centre_order", 74),
+    ("k3b_centre_order_with_queries", 86),
+    ("k3b_fixed_order", 115),
+    ("k3b_fixed_order_with_queries", 121),
+    ("k3b_point_at_fixed_centre", 70),
+    ("k3b_point_at_fixed_centre_with_queries", 82),
+    ("k3b_point_on_fixed_circle", 70),
+    ("k3b_point_on_fixed_circle_with_queries", 82),
+    ("k3b_radius_partitions", 89),
+    ("k3b_radius_partitions_with_queries", 107),
+    ("k3b_shared_fixed_line", 136),
+    ("k3b_shared_fixed_line_with_queries", 148),
+    ("k3b_tangent_circles", 74),
+    ("k3b_tangent_circles_with_queries", 86),
+    ("k3c_between_fixed_line", 179),
+    ("k3c_between_fixed_line_with_queries", 191),
+    ("k3c_erase_shared_group", 153),
+    ("k3c_erase_shared_group_with_queries", 163),
+    ("k3c_join_shared_line", 114),
+    ("k3c_join_shared_line_with_queries", 136),
+    ("k3d_shared_slanted_line", 136),
+    ("k3d_shared_slanted_line_with_queries", 148),
+    ("k3d_shared_vertical_line", 138),
+    ("k3d_shared_vertical_line_with_queries", 150),
+    ("k5_comsol_drag_no_abort", 116),
+    ("k5_comsol_drag_no_abort_with_queries", 132),
+    ("k5_drag_line", 120),
+    ("k5_drag_line_comsol", 128),
+    ("k5_drag_line_comsol_with_queries", 144),
+    ("k5_drag_line_with_queries", 136),
+    ("k5_drag_point", 113),
+    ("k5_drag_point_comsol", 121),
+    ("k5_drag_point_comsol_with_queries", 137),
+    ("k5_drag_point_with_queries", 129),
+    ("k5_undo_initial", 97),
+    ("k5_undo_initial_with_queries", 105),
+    ("k5_undo_previous", 109),
+    ("k5_undo_previous_with_queries", 117),
+    ("k5_undo_then_solve", 114),
+    ("k5_undo_then_solve_with_queries", 122),
+    ("k6_chain_four", 685),
+    ("k6_chain_four_with_queries", 703),
+    ("k6_components_and_free", 903),
+    ("k6_components_and_free_with_queries", 911),
+    ("k6_point_line_distance", 354),
+    ("k6_point_line_distance_chain_only", 85),
+    ("k6_point_line_distance_chain_only_with_queries", 97),
+    ("k6_point_line_distance_with_queries", 362),
+    ("k6_point_on_line", 534),
+    ("k6_point_on_line_with_queries", 538),
+    ("k6_r5_chain", 344),
+    ("k6_r5_chain_with_queries", 352),
+    ("k6_r5_star", 342),
+    ("k6_r5_star_with_queries", 350),
+    ("k6_square", 397),
+    ("k6_square_with_queries", 413),
+    ("k6_triangle", 353),
+    ("k6_triangle_with_queries", 365),
+    ("k6_two_points", 318),
+    ("k6_two_points_with_queries", 322),
+    ("k7_lines_and_circle_abort", 450),
+    ("k7_lines_and_circle_abort_with_queries", 460),
+    ("lines_and_circle", 251),
+    ("lines_and_circle_with_queries", 298),
+    ("n3_angle_lines_numerical", 102),
+    ("n3_angle_lines_numerical_free", 97),
+    ("n3_angle_lines_numerical_free_with_queries", 107),
+    ("n3_angle_lines_numerical_with_queries", 112),
+    ("o4_angle_lines", 100),
+    ("o4_angle_lines_with_queries", 110),
+    ("o4_circle_circle_distance", 84),
+    ("o4_circle_circle_distance_with_queries", 94),
+    ("o4_concentric_radius", 83),
+    ("o4_concentric_radius_with_queries", 95),
+    ("o4_not_consistent", 94),
+    ("o4_not_consistent_with_queries", 106),
+    ("o4_point_line_distance", 83),
+    ("o4_point_line_distance_with_queries", 95),
+    ("o4_rectangle", 218),
+    ("o4_rectangle_with_queries", 245),
+    ("o4_tangent_circles", 108),
+    ("o4_tangent_circles_with_queries", 118),
+    ("o4_twelve_geometries", 304),
+    ("o4_twelve_geometries_with_queries", 334),
+    ("p4_circular_pattern", 720),
+    ("p4_circular_pattern_with_queries", 722),
+    ("p4_copy", 30),
+    ("p4_copy_with_queries", 30),
+    ("p4_linear_pattern", 1147),
+    ("p4_linear_pattern_with_queries", 1150),
+    ("p4_pattern_2d", 43),
+    ("p4_pattern_2d_with_queries", 43),
+    ("p4_relative_transform", 65),
+    ("p4_relative_transform_with_queries", 67),
+    ("r5_chain", 63),
+    ("r5_chain_swapped", 63),
+    ("r5_chain_swapped_with_queries", 71),
+    ("r5_chain_with_queries", 71),
+    ("r5_circle_radius_tangent", 58),
+    ("r5_circle_radius_tangent_with_queries", 62),
+    ("r5_line_angle_distance", 70),
+    ("r5_line_angle_distance_with_queries", 76),
+    ("r5_point_two_distances", 64),
+    ("r5_point_two_distances_with_queries", 72),
+    ("r5_star", 63),
+    ("r5_star_swapped", 63),
+    ("r5_star_swapped_with_queries", 71),
+    ("r5_star_with_queries", 71),
+    ("r5b_circle_radius", 58),
+    ("r5b_circle_radius_with_queries", 67),
+    ("r5b_comsol_statuses_mode", 173),
+    ("r5b_comsol_statuses_mode_with_queries", 182),
+    ("r5b_concentric_free_radius", 69),
+    ("r5b_concentric_free_radius_with_queries", 75),
+    ("r5b_free_circle", 49),
+    ("r5b_free_circle_with_queries", 55),
+    ("r5b_free_partners", 55),
+    ("r5b_free_partners_with_queries", 67),
+    ("r5b_line_angle", 43),
+    ("r5b_line_angle_with_queries", 46),
+    ("r5b_point_defined", 59),
+    ("r5b_point_defined_with_queries", 71),
+    ("r5b_point_on_line", 66),
+    ("r5b_point_on_line_with_queries", 72),
+    ("r5b_status_repeat", 88),
+    ("r5b_status_repeat_with_queries", 100),
+    ("r5c_components_and_free", 80),
+    ("r5c_components_and_free_with_queries", 88),
+    ("r5c_merge_after_solve", 80),
+    ("r5c_merge_after_solve_with_queries", 96),
+    ("r5c_release_fixed", 77),
+    ("r5c_release_fixed_with_queries", 87),
+    ("r5c_shared_fixed", 55),
+    ("r5c_shared_fixed_with_queries", 63),
+    ("r5c_size_limit", 773),
+    ("r5c_size_limit_with_queries", 873),
+    ("s5_add_d3_stub", 46),
+    ("s5_add_d3_stub_with_queries", 50),
+    ("s5_erase_comsol", 175),
+    ("s5_erase_comsol_with_queries", 203),
+    ("s5_erase_dimension", 114),
+    ("s5_erase_dimension_with_queries", 128),
+    ("s5_erase_fixed_point", 72),
+    ("s5_erase_fixed_point_with_queries", 86),
+    ("s5_erase_free_point", 67),
+    ("s5_erase_free_point_with_queries", 71),
+    ("s5_erase_line_with_dimensions", 118),
+    ("s5_erase_line_with_dimensions_with_queries", 129),
+    ("s5_erase_radius", 82),
+    ("s5_erase_radius_with_queries", 93),
+    ("two_points", 56),
+    ("two_points_with_queries", 62),
+];
+
+/// The start of the line that starts the declaration of [`FLOORS`].
+const DECLARATION: &str = "pub const FLOORS: &[(&str, usize)] = &[";
+
+/// The line that ends the declaration of [`FLOORS`] if the table has rows.
+const DECLARATION_END: &str = "];";
+
+/// The possible causes of a count that is less than its floor, in the message of [`check`].
+const CAUSES: &str = "a change made the port stop earlier, or the floor is too high: refer to dcm_oracle::floors";
+
+/// Return the floor of a scenario variant in a table, or `None` if the table has no row for it. O(log n) in the rows,
+/// because the rows are sorted by name.
+fn row(table: &[(&str, usize)], scenario: &str) -> Option<usize> {
+    table
+        .binary_search_by(|&(name, _)| name.cmp(scenario))
+        .ok()
+        .map(|index| table[index].1)
+}
+
+/// Return the floor of a scenario variant on the core (`tests/port.rs`), or 0 if [`FLOORS`] has no row for it. O(log n)
+/// in the rows.
+#[must_use]
+pub fn floor(scenario: &str) -> usize {
+    row(FLOORS, scenario).unwrap_or(0)
+}
+
+/// Return the floor of a scenario variant through `libdcm_capi.so` or the drop-in `libdcu2d.so`. This floor is the floor
+/// of the core plus [`REGISTRATION_ENTRIES`], or 0 if [`FLOORS`] has no row for it. O(log n) in the rows.
+#[must_use]
+pub fn library_floor(scenario: &str) -> usize {
+    row(FLOORS, scenario).map_or(0, |floor| floor + REGISTRATION_ENTRIES)
+}
+
+/// Compare the number of compared entries of a scenario variant with its floor. `stop` tells where the port stopped, in
+/// the words of the test.
+///
+/// # Errors
+///
+/// If `count` is less than `floor`, the error gives the scenario, the floor, the count, the stop, and the possible
+/// causes.
+pub fn check(scenario: &str, floor: usize, count: usize, stop: &str) -> Result<(), String> {
+    if count >= floor {
+        return Ok(());
+    }
+    Err(format!(
+        "{scenario}: the test compared {count} entries, but the floor is {floor}. {stop}. Possible causes: {CAUSES}"
+    ))
+}
+
+/// A row that the generator changed.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Change {
+    /// The name of the scenario variant
+    pub scenario: String,
+    /// The floor in the previous table, or 0 if the previous table has no row for the variant
+    pub previous: usize,
+    /// The floor in the new table: the count of the present run
+    pub new: usize,
+}
+
+/// Return the rows of a new table, and the rows that changed, sorted by name.
+///
+/// Each row of `previous` stays in the new table. For each count of `counts`, the new floor is the maximum of the
+/// previous floor and the count. Thus the merge does not decrease a floor. O((n + m) log(n + m)) for n rows and m
+/// counts.
+#[must_use]
+pub fn merge(previous: &[(&str, usize)], counts: &BTreeMap<String, usize>) -> (BTreeMap<String, usize>, Vec<Change>) {
+    let mut rows: BTreeMap<String, usize> = BTreeMap::new();
+    for &(name, floor) in previous {
+        let kept = rows.entry(name.to_owned()).or_insert(floor);
+        *kept = (*kept).max(floor);
+    }
+    let mut changes = Vec::new();
+    for (name, &count) in counts {
+        let floor = rows.get(name).copied().unwrap_or(0);
+        if count > floor {
+            changes.push(Change {
+                scenario: name.clone(),
+                previous: floor,
+                new: count,
+            });
+            rows.insert(name.clone(), count);
+        }
+    }
+    (rows, changes)
+}
+
+/// Return `source` with a new declaration of [`FLOORS`] that has `rows`, sorted by name, with one row on each line.
+/// The new declaration agrees with `cargo fmt`. O(n) in the length of `source` and of the rows.
+///
+/// # Errors
+///
+/// If no line of `source` starts with the declaration of [`FLOORS`], or if the declaration has no line `];`.
+pub fn replace_table(source: &str, rows: &BTreeMap<String, usize>) -> Result<String, String> {
+    let lines: Vec<&str> = source.split_inclusive('\n').collect();
+    let start = lines
+        .iter()
+        .position(|line| line.starts_with(DECLARATION))
+        .ok_or_else(|| format!("no line starts with `{DECLARATION}`: write the declaration of FLOORS again"))?;
+    let end = if lines[start].trim_end() == format!("{DECLARATION}{DECLARATION_END}") {
+        start
+    } else {
+        lines[start + 1..]
+            .iter()
+            .position(|line| line.trim_end() == DECLARATION_END)
+            .map(|offset| start + 1 + offset)
+            .ok_or_else(|| {
+                format!("the declaration of FLOORS has no line `{DECLARATION_END}`: add it after the rows")
+            })?
+    };
+    let declaration = if rows.is_empty() {
+        format!("{DECLARATION}{DECLARATION_END}\n")
+    } else {
+        let body: String = rows
+            .iter()
+            .map(|(name, floor)| format!("    ({name:?}, {floor}),\n"))
+            .collect();
+        format!("{DECLARATION}\n{body}{DECLARATION_END}\n")
+    };
+    Ok([lines[..start].concat(), declaration, lines[end + 1..].concat()].concat())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeMap;
+
+    use super::{
+        CAUSES, Change, DECLARATION, DECLARATION_END, FLOORS, REGISTRATION_ENTRIES, check, floor, library_floor, merge,
+        replace_table, row,
+    };
+
+    /// A small table for the tests. It does not change when the generator writes [`FLOORS`] again.
+    const TABLE: &[(&str, usize)] = &[("a_scenario", 40), ("a_scenario_with_queries", 42), ("b_scenario", 7)];
+
+    /// Return a map of rows from a list.
+    fn rows(list: &[(&str, usize)]) -> BTreeMap<String, usize> {
+        list.iter().map(|&(name, floor)| (name.to_owned(), floor)).collect()
+    }
+
+    #[test]
+    fn a_count_less_than_the_floor_fails_and_a_count_at_the_floor_or_more_passes() {
+        let stop = "the port stopped at step 9 (add): the port panicked: no implementation";
+        let message = check("a_scenario", 40, 39, stop).expect_err("39 is less than the floor 40");
+        for part in ["a_scenario:", "39 entries", "the floor is 40", stop, CAUSES] {
+            assert!(message.contains(part), "the message has no `{part}`: {message}");
+        }
+        assert!(CAUSES.starts_with("a change made the port stop earlier, or the floor is too high"));
+        assert_eq!(check("a_scenario", 40, 40, stop), Ok(()));
+        assert_eq!(check("a_scenario", 40, 41, "the port did all steps"), Ok(()));
+    }
+
+    #[test]
+    fn a_scenario_with_no_row_has_the_floor_0() {
+        assert_eq!(row(TABLE, "a_scenario"), Some(40));
+        assert_eq!(row(TABLE, "a_scenario_with_queries"), Some(42));
+        assert_eq!(row(TABLE, "b_scenario"), Some(7));
+        assert_eq!(row(TABLE, "a"), None);
+        assert_eq!(row(TABLE, "c_scenario"), None);
+        assert_eq!(row(&[], "a_scenario"), None);
+        assert_eq!(floor("no_such_scenario"), 0);
+        assert_eq!(library_floor("no_such_scenario"), 0);
+        assert_eq!(
+            check(
+                "no_such_scenario",
+                floor("no_such_scenario"),
+                0,
+                "the port did all steps"
+            ),
+            Ok(())
+        );
+    }
+
+    #[test]
+    fn the_library_floor_is_the_core_floor_plus_the_registration_entries() {
+        for &(name, floor_of_row) in FLOORS {
+            assert_eq!(floor(name), floor_of_row, "{name}");
+            assert_eq!(library_floor(name), floor_of_row + REGISTRATION_ENTRIES, "{name}");
+        }
+    }
+
+    #[test]
+    fn the_rows_are_sorted_by_name_and_each_name_occurs_one_time() {
+        for pair in FLOORS.windows(2) {
+            assert!(pair[0].0 < pair[1].0, "{} must be before {}", pair[1].0, pair[0].0);
+        }
+    }
+
+    #[test]
+    fn the_merge_keeps_the_maximum_and_never_decreases_a_floor() {
+        let counts = rows(&[("a_scenario", 39), ("a_scenario_with_queries", 50), ("c_scenario", 12)]);
+        let (new, changes) = merge(TABLE, &counts);
+        assert_eq!(
+            new,
+            rows(&[
+                ("a_scenario", 40),
+                ("a_scenario_with_queries", 50),
+                ("b_scenario", 7),
+                ("c_scenario", 12),
+            ])
+        );
+        assert_eq!(
+            changes,
+            [
+                Change {
+                    scenario: "a_scenario_with_queries".to_owned(),
+                    previous: 42,
+                    new: 50,
+                },
+                Change {
+                    scenario: "c_scenario".to_owned(),
+                    previous: 0,
+                    new: 12,
+                },
+            ]
+        );
+        assert_eq!(merge(TABLE, &BTreeMap::new()), (rows(TABLE), Vec::new()));
+    }
+
+    #[test]
+    fn the_replacement_writes_one_row_on_each_line() {
+        let empty = format!("//! Head\n\n/// The table\n{DECLARATION}{DECLARATION_END}\n\nfn tail() {{}}\n");
+        let full = replace_table(&empty, &rows(&[("b_scenario", 7), ("a_scenario", 40)])).expect("replace the table");
+        assert_eq!(
+            full,
+            format!(
+                "//! Head\n\n/// The table\n{DECLARATION}\n    (\"a_scenario\", 40),\n    (\"b_scenario\", 7),\n\
+                 {DECLARATION_END}\n\nfn tail() {{}}\n"
+            )
+        );
+        assert_eq!(
+            replace_table(&full, &rows(&[("b_scenario", 7), ("a_scenario", 40)])),
+            Ok(full.clone())
+        );
+        assert_eq!(replace_table(&full, &BTreeMap::new()), Ok(empty));
+        assert!(replace_table("fn tail() {}\n", &rows(TABLE)).is_err());
+        assert!(replace_table(&format!("{DECLARATION}\n    (\"a\", 1),\n"), &rows(TABLE)).is_err());
+    }
+
+    #[test]
+    fn this_file_holds_the_table_in_the_form_of_the_generator() {
+        let source = include_str!("floors.rs");
+        assert_eq!(replace_table(source, &rows(FLOORS)).as_deref(), Ok(source));
+    }
+}

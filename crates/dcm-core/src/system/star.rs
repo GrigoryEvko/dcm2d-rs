@@ -32,6 +32,8 @@ pub enum StarKind {
     Midpoint,
     /// `DCM2_symmetry_star` (vtable 0xe1e4e8): the star of a SYMMETRIC d node. Refer to [`super::rigid_star`].
     Symmetry,
+    /// `DCM2_pattern_star` (vtable 0xdffba0): the star of a PATTERNED d node. Refer to [`super::pattern_star`].
+    Pattern,
 }
 
 /// The data of a star g node: `DCM2_star_node` (0x230 bytes, constructor 0x9cce20) +528 thru +559.
