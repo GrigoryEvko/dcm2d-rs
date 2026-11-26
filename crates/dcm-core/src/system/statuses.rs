@@ -334,7 +334,8 @@ pub struct ComputeBranches {
     /// Call `initialise_step_handlers(true)` after each `reset_for_compute`: `re_evaluate_compute` does, and
     /// `evaluate` does not
     pub step_handlers: bool,
-    /// The state of the jiggled compute in the pre-jiggle mode: 5 in `evaluate`
+    /// The state of the jiggled compute in the pre-jiggle mode: 5 in `evaluate` and in path A of
+    /// `re_evaluate_compute`
     pub pre_jiggle_state: ApplyState,
     /// The last status of `prepare`: the selector that `tidy_up` writes into +2820
     pub last: bool,
@@ -362,9 +363,11 @@ impl<F: Application> System<F> {
     /// the three g lists, and `initialise_step_handlers(true)`, and write +2786 from option 17703 (`evaluate`:
     /// `value != 1`). The apply-transforms state can be any value: the steps write 4 or `pre_jiggle_state`.
     ///
-    /// Open: for `re_evaluate_compute` without the flag, section 26.1 gives "the real compute only". This function
-    /// then also runs `check_constraints_satisfied(2)` (no effect for the slice), `position_soft_references`, and
-    /// `tidy_up`. The decompiled text of 0x64f940 decides.
+    /// Path A of `re_evaluate_compute` (0x64f940, the decompiled lines 89 thru 175) has the same steps. Without the
+    /// flag, it also runs `check_constraints_satisfied(2)`, `position_soft_references`, and `tidy_up` (LABEL_48). It
+    /// writes the state after `prepare` between the pre-jiggle state 5 and the state 4, thus that write has no effect.
+    /// One difference: path A stops when one of the two calls of `check_constraints_satisfied` gives `false`, and
+    /// `evaluate` ignores the result. This function ignores it, because the function always gives `true` in the slice.
     pub fn compute_and_statuses(&mut self, p: Id<Partition>, branches: ComputeBranches) -> bool {
         let jiggle_mode = self.partitions[p].jiggle_mode;
         if branches.flag && jiggle_mode {

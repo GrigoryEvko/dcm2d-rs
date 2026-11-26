@@ -145,7 +145,7 @@ pub struct Partition {
     pub compute_statuses: bool,
     /// The state check (`DCM2_state_check` at +2440): the mode and the nodes of the last call. The constructor
     /// (0x9cd400) writes the mode 1 and no node. The reset (0x9cd650) removes the nodes and keeps the mode. Thus the
-    /// value is never `None`.
+    /// value is always `Some`.
     pub state_check: Option<(i32, Vec<Id<GNode>>)>,
     /// The plan sequence counter (+2524): `initialise_nodes` writes 1
     pub plan_counter: i32,

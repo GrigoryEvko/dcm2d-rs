@@ -240,7 +240,8 @@ impl<F: Application> System<F> {
     /// partition used its plan again.
     ///
     /// The undo mode is `DCM_UNDO_TO_PREVIOUS` (1) if `e_status` is not 2, else `DCM_UNDO_TO_INITIAL` (0). The g2
-    /// globals byte +136 becomes 0 before and after [`Self::re_evaluate_compute`], which gets no node list.
+    /// globals byte +136 becomes 0 before and after [`Self::re_evaluate_compute`], which gets no node list. O(n log n)
+    /// in the nodes, as `re_evaluate_compute`.
     ///
     /// # Panics
     ///

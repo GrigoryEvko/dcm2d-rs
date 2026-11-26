@@ -9,7 +9,8 @@
 //! "until `re_evaluate`"), 3 (the two kinds), or 4 (not known: calculate it again). The reset writes 4.
 //!
 //! The slice has no e node, no system dimension list (+144), no list at +136, and no system radius list (+152).
-//! Thus the functions of this module skip these lists: they are empty.
+//! Thus the functions of this module skip these lists: they are empty. An e node is also a `DCM2_v_node`: the e list
+//! functions (`worst_changed_status` 0x72f4b0, `reset_changed` 0x72f470) read and write the same mark at +144.
 
 use dcm_frustum::app::Application;
 
