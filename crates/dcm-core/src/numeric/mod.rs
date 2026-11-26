@@ -14,6 +14,7 @@
 //! - [`subdiagram`]: `DCM2_subdiagram` and the collection of its members (`collect_members`, 0xabdff0).
 //! - `resolvable`: `DCM2_subdiagram::resolvable` (0xaca400) and its steps.
 //! - [`process`]: `DCM2_subdiagram::process_for_resolve` (0xac7e40), the unknowns and the matrix rows.
+//! - `solve`: the start of `DCM2_subdiagram::solve_constraints` (0x765850), the tolerances a_lin and a_ang.
 //!
 //! The oracle scenario `n3_angle_lines_numerical` sets the backdoor. Then the original gives each unknown node to
 //! `seek_numerical`, and the test `tests/subdiagram.rs` of `dcm-oracle` reads the subdiagram of the original.
@@ -68,4 +69,5 @@ pub mod process;
 mod resolvable;
 pub mod scales;
 mod seek;
+mod solve;
 pub mod subdiagram;
