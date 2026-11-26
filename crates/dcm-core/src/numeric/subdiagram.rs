@@ -131,6 +131,9 @@ pub struct NumericV {
     /// `tests/subdiagram_steps.rs` measure 0 after `resolve_more` in the numeric scenarios, and no step of the port
     /// writes it.
     pub constraint_correction: i32,
+    /// The `DCM2_singular_tangent_iq` (+64): the d nodes of the two COINCIDENTs and of the TANGENT of a singular
+    /// tangent row, which `store_iq` (0x977510) writes in the diagnostic mode
+    pub singular_iq: Option<[Id<DNode>; 3]>,
 }
 
 impl NumericV {
@@ -145,6 +148,7 @@ impl NumericV {
             node,
             statuses: vec![Self::NEW_ROW],
             constraint_correction: 0,
+            singular_iq: None,
         }
     }
 

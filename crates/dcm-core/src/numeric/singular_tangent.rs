@@ -11,10 +11,11 @@
 //! 0xac4da9) → `find_singular_tangent_row` → `collect_nodes`, which gives 0. `tangent_corresponds` (0x978040),
 //! `active_line_point_coi` (0x97bd20), and `find_nodes_in_subdiagram` (0x976200) do not run. The byte "use best
 //! code" (manager globals +19) is 0. In `c8_fillet` (step 56) `collect_nodes` continues into `tangent_corresponds`,
-//! and `make_singular_tangent_row` (0x976c60) makes a row: the port stops there with a named panic (task N.3, part o).
+//! and `make_singular_tangent_row` (0x976c60) makes a row (refer to [`super::singular_tangent_row`]).
 
 use dcm_frustum::app::Application;
 
+use super::singular_tangent_row::SingularRowState;
 use super::subdiagram::Subdiagram;
 use crate::branch;
 use crate::measure::geometries::gm_distance_to_point;
@@ -158,16 +159,20 @@ impl<F: Application> System<F> {
     }
 
     /// `check_singular_tangent_row` (0x97a920) of `d_node_diag_row` and `d_node_overdef_row` for the bond `h`:
-    /// [`Self::singular_tangent_row`] with no flagged d node. O(b²) in the bonds of the ends.
+    /// [`Self::singular_tangent_row`] with the d nodes of the second flag of `state`. For a row,
+    /// [`Self::make_singular_tangent_row`] (0x976c60) sets the second flag, the row goes into `state`, and the
+    /// result is `true`. O(b²) in the bonds of the ends.
     ///
     /// # Panics
     ///
-    /// For a row: `make_singular_tangent_row` (0x976c60) comes with task N.3 (part p). Also for the panics of
-    /// [`Self::singular_tangent_row`].
-    pub fn singular_tangent_check(&self, s: &Subdiagram, h: Id<Bond>) {
-        if self.singular_tangent_row(s, h, &[]).is_some() {
-            not_ported("make_singular_tangent_row", 0x97_6c60, "N.3 (part p)");
-        }
+    /// For the panics of [`Self::singular_tangent_row`] and [`Self::make_singular_tangent_row`].
+    pub fn singular_tangent_check(&self, s: &Subdiagram, h: Id<Bond>, state: &mut SingularRowState) -> bool {
+        let Some(data) = self.singular_tangent_row(s, h, &state.flagged) else {
+            return false;
+        };
+        let row = self.make_singular_tangent_row(s, &data, state);
+        state.made = Some(row);
+        true
     }
 
     /// `DCM2_subdiagram::check_singular_tangent_row(h, first, flag, flag)` (0x97a920) with `singular_tangent_row`
@@ -1092,7 +1097,8 @@ mod tests {
     #[should_panic(expected = "active_line_point_coi of collect_nodes (0x97bd20)")]
     fn an_active_tangent_to_a_line_stops_at_active_line_point_coi() {
         let (s, [p, ..], d) = point_on_circle(true, false);
-        s.singular_tangent_check(&Subdiagram::new(p, false), s.d_nodes[d[0]].bonds[0]);
+        let mut state = SingularRowState::default();
+        s.singular_tangent_check(&Subdiagram::new(p, false), s.d_nodes[d[0]].bonds[0], &mut state);
     }
 
     #[test]
@@ -1169,10 +1175,22 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "make_singular_tangent_row (0x976c60)")]
     fn the_fillet_corner_of_the_calls_1_and_2_makes_a_row() {
-        let (s, sub, _, d) = fillet_call_1();
-        s.singular_tangent_check(&sub, s.d_nodes[d[3]].bonds[0]);
+        let (s, sub, [_, _, c3, p4, _], d) = fillet_call_1();
+        let mut state = SingularRowState::default();
+        assert!(s.singular_tangent_check(&sub, s.d_nodes[d[3]].bonds[0], &mut state));
+        // The second flag goes onto the two COINCIDENTs, thus the COINCIDENT 12 gives no search.
+        assert_eq!(state.flagged, [d[3], d[2]]);
+        let made = state.made.take().expect("a row");
+        assert_eq!(made.g[..2], [p4, c3]);
+        assert!(made.in_configuration.get() && !made.safe.get());
+        assert!(!s.singular_tangent_check(&sub, s.d_nodes[d[2]].bonds[0], &mut state));
+        assert!(state.made.is_none());
+        // The row attaches to the v record of the COINCIDENT 13 (+48), with one row number.
+        let row = s.singular_matrix_row(&sub, made, 2);
+        assert_eq!((row.v, row.d, row.numbers.clone()), (2, VNode::D(d[3]), vec![2]));
+        let reader = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| row.d_node("the test")));
+        assert!(reader.is_err());
     }
 
     #[test]

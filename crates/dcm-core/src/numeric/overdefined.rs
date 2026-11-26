@@ -124,6 +124,10 @@ impl<F: Application> System<F> {
     ///
     /// For an internal equal dimension (task B.4).
     pub fn row_set_overdefined(&mut self, row: &MatrixRow) {
+        assert!(
+            row.singular.is_none(),
+            "DCM2_singular_tangent_row::set_overdefined (0x6d20a0) comes with task N.3 (part s)"
+        );
         let VNode::D(d) = row.d else {
             self.set_v_node_status(row.d, OVER_DEFINED);
             return;

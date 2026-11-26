@@ -288,6 +288,12 @@ impl<F: Application> System<F> {
         let mut r = vec![0.0; side];
         let mut delta = vec![0.0; n];
         let mut limits = vec![0.0; n];
+        // Slot 528 of each row, from the head: `reset_equations` (0x6e3270) of a singular tangent row.
+        for row in s.rows.iter().rev() {
+            if let Some(st) = &row.singular {
+                st.safe.set(false);
+            }
+        }
         let mut sum = self.residuals(s, &mut r);
         let mut small_scales = 0;
         let mut iterations = 0;
@@ -296,6 +302,17 @@ impl<F: Application> System<F> {
                 && (self.numerical_occs_solved(s) || self.check_convergence(s, &r, false))
             {
                 break true;
+            }
+            // Slot 320 of each row, from the head (decompiled lines 552 to 564): a singular tangent row that changes
+            // its equation asks for new residuals.
+            let mut again = false;
+            for row in s.rows.iter().rev() {
+                if row.singular.is_some() && self.singular_pre_iteration_check(s, row) {
+                    again = true;
+                }
+            }
+            if again {
+                sum = self.residuals(s, &mut r);
             }
             self.subdiagram_derivatives(s, &mut j, &mut limits);
             let mut jmn = Matrix::zeros(m, n);
@@ -383,6 +400,10 @@ impl<F: Application> System<F> {
     ///
     /// For a help-point root, the type 43 (`directed_vector`), and the type 7 with the bit 0x40 (`fa_residual`).
     pub fn write_residual(&self, s: &Subdiagram, row: &MatrixRow, r: &mut [f64]) {
+        if row.singular.is_some() {
+            self.write_singular_residual(s, row, r);
+            return;
+        }
         if let VNode::R(n) = row.d {
             self.write_radius_residual(s, row, n, r);
             return;
@@ -477,19 +498,27 @@ impl<F: Application> System<F> {
             if row.n_active_rows() == 0 {
                 continue;
             }
-            if !self.row_solved(row, r, tol1, tol2) {
+            let solved = if row.singular.is_some() {
+                self.singular_row_solved(s, row, r, tol1, tol2)
+            } else {
+                self.row_solved(row, r, tol1, tol2)
+            };
+            if !solved {
                 return false;
             }
         }
         if !strict {
             return true;
         }
-        // The rows with a d node (slot 656, `my_dnode`: null for a radius row) of the type 7 with a pegged circle
-        // end must also be solved with (a_lin, a_ang).
+        // The rows with a d node (slot 656, `my_dnode`: null for a radius row and a singular tangent row) of the type
+        // 7 with a pegged circle end must also be solved with (a_lin, a_ang).
         for row in s.rows.iter().rev() {
             let VNode::D(d) = row.d else {
                 continue;
             };
+            if row.singular.is_some() {
+                continue;
+            }
             if self.d_nodes[d].kind.0 != 7 {
                 continue;
             }
@@ -513,6 +542,10 @@ impl<F: Application> System<F> {
     /// For a radius row of the type 46.
     #[must_use]
     pub fn row_solved(&self, row: &MatrixRow, r: &[f64], tol1: f64, tol2: f64) -> bool {
+        assert!(
+            row.singular.is_none(),
+            "row_solved of a singular tangent row: use singular_row_solved (0x6cf540)"
+        );
         match row.d {
             VNode::D(d) => dimension_row_solved(r, &row.numbers, tol1, tol2, d_node_angle(self.d_nodes[d].kind, false)),
             VNode::R(n) => {
@@ -646,7 +679,14 @@ impl<F: Application> System<F> {
             skip || s.g.iter().all(|r| matches!(self.geometry(r.node).kind.0, 0 | 1)),
             "the variable bounds of post_iteration_check (0x75d8a0) are not in the slice"
         );
-        false
+        // Slot 328 of each row, from the head (LABEL_26): a singular tangent row can ask for new residuals.
+        let mut again = false;
+        for row in s.rows.iter().rev() {
+            if row.singular.is_some() && self.singular_post_iteration_check(row) {
+                again = true;
+            }
+        }
+        again
     }
 
     /// `DCM2_subdiagram::numerical_occs_solved(null, null, false)` (0x760670): `true` if each overconstrained
