@@ -32,7 +32,7 @@ fn points(count: usize, distances: &[(usize, usize, usize)]) -> (System<TestApp>
 fn unknown(s: &System<TestApp>, p: Id<Partition>) -> Vec<usize> {
     nodes_of(&s.g_nodes, &s.g_lists, s.partitions[p].unknown)
         .into_iter()
-        .map(|g| s.g_nodes[g].geometry.app.addr())
+        .map(|g| s.geometry(g).app.addr())
         .collect()
 }
 
@@ -623,7 +623,7 @@ fn the_between_fixed_d_nodes_have_the_order_of_the_calls() {
         .into_iter()
         .map(|d| {
             let n = &s.d_nodes[d];
-            let [a, b] = n.bonds.map(|h| s.g_nodes[s.bonds[h].g_node].geometry.app.addr());
+            let [a, b] = n.bonds.map(|h| s.geometry(s.bonds[h].g_node).app.addr());
             (n.kind, a, b, n.creation_number)
         })
         .collect();

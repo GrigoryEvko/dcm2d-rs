@@ -196,7 +196,7 @@ impl<F: Application> System<F> {
     ///
     /// If the geometry has no cached value.
     pub(super) fn bond_geometry(&self, g: Id<GNode>) -> BondGeometry {
-        let geometry = &self.g_nodes[g].geometry;
+        let geometry = self.geometry(g);
         BondGeometry {
             kind: geometry.kind,
             value: geometry
@@ -249,7 +249,7 @@ impl<F: Application> System<F> {
     /// Apply a transform to the geometry of a node: `DCM2_g_node::transform_geometry(T, false)` (slot 236,
     /// 0x591660). The code calls geometry slot 38 only if the type bit has no bit of 0xA703800.
     pub fn transform_geometry(&mut self, g: Id<GNode>, t: &Transform2d) {
-        if self.g_nodes[g].geometry.type_bit & NOT_GEOMETRY_BITS == 0 {
+        if self.geometry(g).type_bit & NOT_GEOMETRY_BITS == 0 {
             self.gm_transform(g, t);
         }
     }
@@ -258,8 +258,7 @@ impl<F: Application> System<F> {
     /// is geometry slot 38 `apply_transform(T, false)`. Slot S(state) becomes `T ∘ slot`.
     pub fn gm_transform(&mut self, g: Id<GNode>, t: &Transform2d) {
         let view = self.bond_globals().view;
-        self.g_nodes[g]
-            .geometry
+        self.geometry_mut(g)
             .slots
             .apply(view.state, t, false, view.angular, view.epsilon, view.renorm);
     }
@@ -298,8 +297,7 @@ impl<F: Application> System<F> {
         }
         let (gg, fg) = (self.bond_geometry(g), self.bond_geometry(f));
         let first_end = h == dn.bonds[0];
-        let lines = self.g_nodes[e1].geometry.kind == GeometryKind::LINE
-            && self.g_nodes[e2].geometry.kind == GeometryKind::LINE;
+        let lines = self.geometry(e1).kind == GeometryKind::LINE && self.geometry(e2).kind == GeometryKind::LINE;
         let mut b = if lines && effective_type(dn.data.kind) == ConstraintKind::DISTANCE {
             let view = globals.view;
             let d1 = gg.line_direction(&view, true, true);
@@ -399,7 +397,7 @@ impl<F: Application> System<F> {
     /// For an ellipse (task B.3) and for a variable circle (task G.7).
     pub fn g_g_g_root(&mut self, h1: Id<Bond>, h2: Id<Bond>) -> i32 {
         let n = self.bonds[h1].g_node;
-        let kind = self.g_nodes[n].geometry.kind;
+        let kind = self.geometry(n).kind;
         if kind == GeometryKind::ELLIPSE {
             not_ported("DCM2_ellipse_set_g_g_root", 0x61_3dc0, "B.3");
         }
@@ -422,7 +420,7 @@ impl<F: Application> System<F> {
         let (b1, _) = self.load_into_bond(h1, false);
         let (b2, _) = self.load_into_bond(h2, false);
         let circle = |s: &Self, h: Id<Bond>| {
-            let k = s.g_nodes[s.partner(h)].geometry.kind;
+            let k = s.geometry(s.partner(h)).kind;
             k == GeometryKind::CIRCLE || k == GeometryKind::FIXED_RADIUS_CIRCLE
         };
         if b1.effective_type() == ConstraintKind::DISTANCE
@@ -494,26 +492,24 @@ impl<F: Application> System<F> {
         }
         let partner = self.partner(h);
         let me = self.bonds[h].g_node;
-        if self.g_nodes[partner].geometry.type_bit & NOT_GEOMETRY_BITS != 0 {
+        if self.geometry(partner).type_bit & NOT_GEOMETRY_BITS != 0 {
             not_ported(
                 "a_midstar_node and midpoint_propagation_transform (0x2f8ad0) in support_propagation_transform",
                 0x2f_8f10,
                 "B.4",
             );
         }
-        if self.g_nodes[partner].geometry.type_bit & PROPAGATION_TYPE_BITS == 0 {
+        if self.geometry(partner).type_bit & PROPAGATION_TYPE_BITS == 0 {
             return true;
         }
         self.transform_for_propagation_onto(partner, me, p);
         if p.am_i_identity(self.globals.resolutions.relative, self.globals.linear_accuracy) {
             return false;
         }
-        if self.g_nodes[partner].geometry.kind == GeometryKind::ELLIPSE && k == 2 {
+        if self.geometry(partner).kind == GeometryKind::ELLIPSE && k == 2 {
             not_ported("the ellipse case of support_propagation_transform", 0x2f_8f10, "B.3");
         }
-        if self.g_nodes[me].geometry.kind == GeometryKind::POINT
-            && self.g_nodes[partner].geometry.kind == GeometryKind::LINE
-        {
+        if self.geometry(me).kind == GeometryKind::POINT && self.geometry(partner).kind == GeometryKind::LINE {
             self.point_on_line_correction(h, p);
         }
         let node = &self.g_nodes[me];
@@ -584,8 +580,8 @@ impl<F: Application> System<F> {
     /// type 8 or 9 (task B.5).
     fn transform_for_propagation_onto(&self, partner: Id<GNode>, me: Id<GNode>, p: &mut Transform2d) {
         let state = self.globals.apply_state;
-        let pg = &self.g_nodes[partner].geometry;
-        let mg = &self.g_nodes[me].geometry;
+        let pg = self.geometry(partner);
+        let mg = self.geometry(me);
         let slot = pg.slots.slots[state.slot()];
         if !state.composes_with_slot_1() || mg.flags_372 & 1 != 0 {
             p.copy_from(&slot);
@@ -638,8 +634,7 @@ impl<F: Application> System<F> {
         let r2 = self.support_propagation_transform(h2, &mut t2, 2);
         let (q1, q2) = (self.partner(h1), self.partner(h2));
         let r = self.globals.resolutions;
-        let lines = self.g_nodes[q1].geometry.kind == GeometryKind::LINE
-            && self.g_nodes[q2].geometry.kind == GeometryKind::LINE;
+        let lines = self.geometry(q1).kind == GeometryKind::LINE && self.geometry(q2).kind == GeometryKind::LINE;
         if lines && self.perpendicular(q1, q2) {
             t1.compose_onto(&mut t2, r.angular, r.relative, false);
             p.copy_from(&t1);
@@ -697,13 +692,13 @@ impl<F: Application> System<F> {
         let partner = self.partner(h);
         if let Some(g) = b.moving {
             // A partner of type 15 keeps the geometry. A plain partner is not a midstar node (slot 112).
-            if self.g_nodes[partner].geometry.kind.0 != 15 {
+            if self.geometry(partner).kind.0 != 15 {
                 let copy = self.rigid_copy(g);
                 b.load_geom(copy, false);
             }
         }
         if self.d_nodes[d].rows <= 1 && prop && !b4 {
-            if self.g_nodes[partner].geometry.type_bit & NOT_GEOMETRY_BITS != 0 {
+            if self.geometry(partner).type_bit & NOT_GEOMETRY_BITS != 0 {
                 not_ported(
                     "a_midstar_node and midpoint_propagation_transform (0x2f8ad0) in DCM2_rigid_set_g_compute",
                     0x2f_a020,
@@ -770,7 +765,7 @@ impl<F: Application> System<F> {
             b.load_geom(BondGeometry { copy: true, ..g }, false);
         }
         let (p1, p2) = (self.partner(h1), self.partner(h2));
-        let pk = |n: Id<GNode>| self.g_nodes[n].geometry.kind;
+        let pk = |n: Id<GNode>| self.geometry(n).kind;
         let midstar = self.d_nodes[d1].kind.0 == 47 || self.d_nodes[d2].kind.0 == 47;
         if ((pk(p1).0 != 15 && pk(p2).0 != 15) || midstar) && !tr && prop {
             let mut p = Transform2d::IDENTITY;
@@ -822,7 +817,7 @@ impl<F: Application> System<F> {
             solver.geometry = SolverGeometry::Moving;
             let r = solver.compute_geometry();
             if let Some(g) = solver.bonds[0].moving {
-                self.g_nodes[n].geometry.slots = g.slots;
+                self.geometry_mut(n).slots = g.slots;
             }
             return r;
         }
@@ -848,7 +843,7 @@ impl<F: Application> System<F> {
     pub fn g_g_g_compute(&mut self, h1: Id<Bond>, h2: Id<Bond>, prop: bool, b: bool) -> TStatus {
         let _ = b;
         let n = self.bonds[h1].g_node;
-        match self.g_nodes[n].geometry.kind {
+        match self.geometry(n).kind {
             GeometryKind::ELLIPSE => not_ported("DCM2_ellipse_set_g_g_compute", 0x2f_b4f0, "B.3"),
             GeometryKind::CIRCLE => not_ported("the circle cases of DCM2_g_g_g_compute", 0x56_19a0, "G.7"),
             _ => {}
@@ -877,7 +872,7 @@ impl<F: Application> System<F> {
     /// For the radius types 12, 44, 45, and 75 (tasks G.7 and B.3), the type 71 (task B.3), and for three or four
     /// positioning bonds (tasks G.7 and B.3).
     pub fn compute_root(&mut self, g: Id<GNode>, supports: &[Id<Bond>], prop: bool) -> TStatus {
-        let not_variable_circle = self.g_nodes[g].geometry.kind != GeometryKind::CIRCLE;
+        let not_variable_circle = self.geometry(g).kind != GeometryKind::CIRCLE;
         let mut partners = TStatus::Exact;
         let mut positioning: Vec<Id<Bond>> = Vec::with_capacity(4);
         for &h in supports {
@@ -956,7 +951,7 @@ impl<F: Application> System<F> {
             }
             return true;
         }
-        let s0 = match self.g_nodes[g].geometry.kind {
+        let s0 = match self.geometry(g).kind {
             GeometryKind::CIRCLE => self.apply_circle_internal(g),
             GeometryKind::ELLIPSE => not_ported("DCM2_g_node::apply_ellipse_internals", 0x8f_d530, "B.3"),
             _ => TStatus::Exact,

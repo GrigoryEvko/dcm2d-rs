@@ -172,7 +172,7 @@ fn port_probe<R>(file: &str, steps: impl FnOnce(&mut System<PortApp>, &mut Subdi
 
 /// Return the members of a subdiagram of the port as scenario ids. O(n).
 fn port_members(system: &System<PortApp>, s: &Subdiagram) -> Members {
-    let g_id = |g| app_id(std::ptr::without_provenance(system.g_nodes[g].geometry.app.addr())).unwrap_or(0);
+    let g_id = |g| app_id(std::ptr::without_provenance(system.geometry(g).app.addr())).unwrap_or(0);
     let d_id = |d| app_id(std::ptr::without_provenance(system.d_nodes[d].app.addr())).unwrap_or(0);
     Members {
         g: s.g.iter().map(|r| g_id(r.node)).collect(),

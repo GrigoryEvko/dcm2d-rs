@@ -133,7 +133,7 @@ impl<F: Application> System<F> {
         let mut u = direction;
         if state.0 != 0 {
             let r = &self.globals.resolutions;
-            let t = self.g_nodes[g].geometry.slots.read(state, r.angular, r.relative);
+            let t = self.geometry(g).slots.read(state, r.angular, r.relative);
             if t.c != 1.0 || t.s != 0.0 {
                 u = Vec2::new((t.c * u.x) + (u.y * t.s), ((-t.s) * u.x) + (u.y * t.c));
             }
@@ -147,7 +147,7 @@ impl<F: Application> System<F> {
     ///
     /// For a geometry that is not a point, a line, or a circle (tasks B.3, B.4, and B.5).
     fn underdefined_reads(&self, g: Id<GNode>) -> Reads {
-        match self.g_nodes[g].geometry.cached {
+        match self.geometry(g).cached {
             Some(GeometryValue::Point { position }) => Reads::Point(self.transformed_position(g, position)),
             Some(GeometryValue::Line { point, direction }) => {
                 let u = self.line_direction(g, direction);
@@ -159,7 +159,7 @@ impl<F: Application> System<F> {
             }
             None => panic!(
                 "the under-defined bits of the geometry type {} come with tasks B.3, B.4, and B.5",
-                self.g_nodes[g].geometry.kind.0
+                self.geometry(g).kind.0
             ),
         }
     }
@@ -248,7 +248,7 @@ impl<F: Application> System<F> {
     /// `DCM2_g_node::set_solved_status(f, at)` (slot 102, 0xb4b960): the internal status 13 if the under-defined
     /// bits c are more than 0 (signed), else 12, and +508 = c. O(1).
     pub fn set_solved_status(&mut self, g: Id<GNode>, f: bool, at: ApplyState) {
-        if self.g_nodes[g].geometry.type_bit & NOT_GEOMETRY != 0 {
+        if self.geometry(g).type_bit & NOT_GEOMETRY != 0 {
             return;
         }
         let c = self.calculate_underdefined_statuses(g, f, at, false, false);
@@ -260,7 +260,7 @@ impl<F: Application> System<F> {
     /// internal add their geometry. O(n).
     fn box_list(&self, list: Id<NodeList<GNode>>, b: &mut Box2) {
         for g in nodes_of(&self.g_nodes, &self.g_lists, list) {
-            if !self.g_nodes[g].geometry.internal {
+            if !self.geometry(g).internal {
                 self.box_node(g, b);
             }
         }
@@ -451,7 +451,7 @@ impl<F: Application> System<F> {
     /// member list. O(n).
     fn set_list_output_statuses_g(&mut self, list: Id<NodeList<GNode>>, system: bool) {
         for g in nodes_of(&self.g_nodes, &self.g_lists, list) {
-            if self.g_nodes[g].geometry.internal == system {
+            if self.geometry(g).internal == system {
                 let s = self.dcm_status(g);
                 self.set_output_status(g, s);
             }
@@ -751,7 +751,7 @@ impl<F: Application> System<F> {
         let h = &self.bonds[first];
         let partner_is_point = h
             .pair
-            .is_some_and(|pair| self.g_nodes[self.bonds[pair].g_node].geometry.kind.0 == 0);
+            .is_some_and(|pair| self.geometry(self.bonds[pair].g_node).kind.0 == 0);
         self.d_nodes[h.d_node].kind == crate::model::kinds::ConstraintKind::COINCIDENT
             && partner_is_point
             && bonds.len() == 1
@@ -799,7 +799,7 @@ impl<F: Application> System<F> {
         }
         let resolved = self.partitions[p].resolved;
         for g in nodes_of(&self.g_nodes, &self.g_lists, resolved) {
-            if self.g_nodes[g].geometry.kind.0 == 1 && self.angle_underconstrained_line(g) {
+            if self.geometry(g).kind.0 == 1 && self.angle_underconstrained_line(g) {
                 self.g_nodes[g].flags |= 0x1_0000;
             }
         }
@@ -940,15 +940,15 @@ mod tests {
             panic!("seven nodes")
         };
         // The normal compute (slot 0) and the jiggled compute (slot 2).
-        s.g_nodes[point].geometry.slots.slots[0] = shift(1.0, 0.0);
-        s.g_nodes[point].geometry.slots.slots[2] = shift(1.0, 1.0e-6);
-        s.g_nodes[line].geometry.slots.slots[2].set_rotation(1.0e-6);
+        s.geometry_mut(point).slots.slots[0] = shift(1.0, 0.0);
+        s.geometry_mut(point).slots.slots[2] = shift(1.0, 1.0e-6);
+        s.geometry_mut(line).slots.slots[2].set_rotation(1.0e-6);
         let mut moved = shift(1.0e-6, 0.0);
         moved.offset_1 = 1.0e-6;
-        s.g_nodes[circle].geometry.slots.slots[2] = moved;
-        s.g_nodes[ring].geometry.slots.slots[2].offset_1 = 1.0e-6;
-        s.g_nodes[slid].geometry.slots.slots[2] = shift(3.0, 0.0);
-        s.g_nodes[turned].geometry.slots.slots[2] = shift(1.0e-6, 0.0);
+        s.geometry_mut(circle).slots.slots[2] = moved;
+        s.geometry_mut(ring).slots.slots[2].offset_1 = 1.0e-6;
+        s.geometry_mut(slid).slots.slots[2] = shift(3.0, 0.0);
+        s.geometry_mut(turned).slots.slots[2] = shift(1.0e-6, 0.0);
         let main = s.main;
         assert!(s.set_solved_statuses(main));
         let expected = [
@@ -1008,8 +1008,8 @@ mod tests {
     fn the_pre_jiggle_mode_reads_the_same_slot_with_the_state_5() {
         let (mut s, ids) = solved(&[(1, Shape::Point([1.0, 2.0])), (2, Shape::Line([0.0, 0.0], [1.0, 0.0]))]);
         s.globals.options.set_key(keys::STATUSES_MODE, 0, || false);
-        s.g_nodes[ids[0]].geometry.slots.slots[2] = shift(0.0, 1.0e-6);
-        s.g_nodes[ids[1]].geometry.slots.slots[2] = shift(5.0, 0.0);
+        s.geometry_mut(ids[0]).slots.slots[2] = shift(0.0, 1.0e-6);
+        s.geometry_mut(ids[1]).slots.slots[2] = shift(5.0, 0.0);
         let main = s.main;
         assert!(s.set_solved_statuses(main));
         assert_eq!(
@@ -1190,13 +1190,13 @@ mod tests {
         let (mut s, ids) = solved(&[(1, Shape::Point([1.0, 0.0])), (2, Shape::Point([0.0, 1.0]))]);
         let main = s.main;
         assert!(!s.solved_box_flag(main));
-        s.g_nodes[ids[0]].geometry.slots.slots[0] = shift(10.0, 0.0);
+        s.geometry_mut(ids[0]).slots.slots[0] = shift(10.0, 0.0);
         assert!(s.solved_box_flag(main));
         // A move of 1e-9 is more than d but less than L: the flag keeps the bits 0.
-        s.g_nodes[ids[1]].geometry.slots.slots[2] = shift(1.0e-9, 0.0);
+        s.geometry_mut(ids[1]).slots.slots[2] = shift(1.0e-9, 0.0);
         s.set_solved_statuses(main);
         assert_eq!(s.g_nodes[ids[1]].underdefined, 0);
-        s.g_nodes[ids[0]].geometry.slots.slots[0] = Transform2d::IDENTITY;
+        s.geometry_mut(ids[0]).slots.slots[0] = Transform2d::IDENTITY;
         s.set_solved_statuses(main);
         assert_eq!(s.g_nodes[ids[1]].underdefined, POSITION_BIT);
     }

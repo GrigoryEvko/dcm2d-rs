@@ -203,7 +203,7 @@ impl<F: Application> System<F> {
     /// For a set node: the sort of its member list (slot 26) comes with task B.5.
     fn sort_lists_in_order_dcm(&mut self, g: Id<GNode>, r: Resolutions, cn_only: bool) {
         assert!(
-            self.g_nodes[g].geometry.type_bit & 0x0400_0380 == 0,
+            self.geometry(g).type_bit & 0x0400_0380 == 0,
             "the member list of a set comes with task B.5"
         );
         self.activate_all(g);
@@ -281,7 +281,7 @@ mod tests {
         let unknown = s.partitions[main].unknown;
         let xs: Vec<f64> = nodes_of(&s.g_nodes, &s.g_lists, unknown)
             .into_iter()
-            .map(|g| match s.g_nodes[g].geometry.cached {
+            .map(|g| match s.geometry(g).cached {
                 Some(GeometryValue::Point { position }) => position.x,
                 _ => f64::NAN,
             })
@@ -347,7 +347,7 @@ mod tests {
 
     /// Return the application pointers of the geometry nodes of a list, from the head.
     fn pointers(s: &System<TestApp>, nodes: &[Id<GNode>]) -> Vec<usize> {
-        nodes.iter().map(|&g| s.g_nodes[g].geometry.app.addr()).collect()
+        nodes.iter().map(|&g| s.geometry(g).app.addr()).collect()
     }
 
     #[test]

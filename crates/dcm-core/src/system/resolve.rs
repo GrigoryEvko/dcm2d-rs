@@ -259,16 +259,16 @@ impl<F: Application> System<F> {
     /// point, or `DCM2_d_node::to_circle_centre` (slot 209, 0x400d40) of the d node gives `true`. That function
     /// gives `true` for a CONCENTRIC bond to a circle. The types 40 to 64 use a table (task B.4).
     fn would_be_to_circle_centre(&self, h: Id<Bond>, a1: Id<GNode>) -> bool {
-        if !is_circle(self.g_nodes[a1].geometry.kind) {
+        if !is_circle(self.geometry(a1).kind) {
             return false;
         }
         let own = self.bonds[h].g_node;
-        if self.g_nodes[own].geometry.kind.class_alias() == GeometryKind::POINT {
+        if self.geometry(own).kind.class_alias() == GeometryKind::POINT {
             return true;
         }
         let d = self.bonds[h].d_node;
         match self.d_nodes[d].kind.0 {
-            2 => is_circle(self.g_nodes[own].geometry.kind),
+            2 => is_circle(self.geometry(own).kind),
             40..=64 => not_in_slice("DCM2_d_node::to_circle_centre of a star type", 0x40_0d40, "B.4"),
             _ => false,
         }
@@ -300,7 +300,7 @@ impl<F: Application> System<F> {
     /// other types are never equivalent, also to themselves.
     #[must_use]
     pub fn equivalent(&self, a: Id<GNode>, b: Id<GNode>) -> bool {
-        let (ka, kb) = (self.g_nodes[a].geometry.kind, self.g_nodes[b].geometry.kind);
+        let (ka, kb) = (self.geometry(a).kind, self.geometry(b).kind);
         if ka.class_alias() != kb.class_alias() || ka.0 > 17 {
             return false;
         }
@@ -386,7 +386,7 @@ impl<F: Application> System<F> {
     /// `DCM2_g_node::internally_resolvable(u)` (slot 164, 0x8fee40, notes section 108.2). The port has no radius
     /// nodes, thus the circle tests read only Ic and Er.
     fn internally_resolvable(&self, g: Id<GNode>, u: &ResolvingUtil) -> bool {
-        match self.g_nodes[g].geometry.kind.0 {
+        match self.geometry(g).kind.0 {
             12 => u.ic + u.er == 0,
             2 => u.ic + u.er <= 1,
             3 => not_in_slice("DCM2_g_node::internally_resolvable of an ellipse", 0x8f_ee40, "B.3"),
@@ -408,7 +408,7 @@ impl<F: Application> System<F> {
         if u.bonds.len() != 2 {
             return false;
         }
-        let kind = self.g_nodes[g].geometry.kind;
+        let kind = self.geometry(g).kind;
         if kind.0 > 1 && (!is_circle(kind) || self.a_variable_circle(g)) {
             return false;
         }
@@ -445,7 +445,7 @@ impl<F: Application> System<F> {
                 71 => w += 1,
                 t => {
                     let partner = self.other_node(h);
-                    if self.g_nodes[partner].geometry.kind == GeometryKind::POINT && (t == 6 || t == 0) {
+                    if self.geometry(partner).kind == GeometryKind::POINT && (t == 6 || t == 0) {
                         q += 1;
                     }
                 }
@@ -466,10 +466,10 @@ impl<F: Application> System<F> {
     ///
     /// For a set bond: `check_set_resolvable` (0x900300) is not ported (task B.5).
     fn resolvable_within_set(&self, g: Id<GNode>, u: &ResolvingUtil) -> i32 {
-        let kind = self.g_nodes[g].geometry.kind;
+        let kind = self.geometry(g).kind;
         let set_bond = u.bonds.iter().any(|&h| {
             let d = self.bonds[h].d_node;
-            let partner = self.g_nodes[self.other_node(h)].geometry.kind;
+            let partner = self.geometry(self.other_node(h)).kind;
             let node = &self.d_nodes[d];
             node.kind.0 == 2
                 || node.kind.0 == 43
@@ -519,7 +519,7 @@ impl<F: Application> System<F> {
 
     /// The tree of step 14 of `resolvable` (decompiled lines 225 to 437 of 0x90a110, notes section 108.3).
     fn resolvable_tree(&self, g: Id<GNode>, u: &mut ResolvingUtil, want: bool, with_stack: bool) -> i32 {
-        let kind = self.g_nodes[g].geometry.kind;
+        let kind = self.geometry(g).kind;
         let t = kind.0;
         if self.util_not_resolvable(u) {
             return 0;
@@ -615,7 +615,7 @@ impl<F: Application> System<F> {
     /// For the point tests `point_4ed_supports_ok` and `two_equal_d_plus_one_resolvable`, which need four or three
     /// position constraints (task K.5).
     fn point(&self, g: Id<GNode>, u: &ResolvingUtil) -> i32 {
-        if self.g_nodes[g].geometry.kind == GeometryKind::POINT && ((u.d == 4 && u.v == 4) || (u.d == 3 && u.v == 2)) {
+        if self.geometry(g).kind == GeometryKind::POINT && ((u.d == 4 && u.v == 4) || (u.d == 3 && u.v == 2)) {
             not_in_slice(
                 "point_4ed_supports_ok and two_equal_d_plus_one_resolvable",
                 0x90_a110,
@@ -669,7 +669,7 @@ impl<F: Application> System<F> {
     /// rearrangements, task B.4), and 22 and 23 (the local subdiagram, task N.3).
     pub fn determine_resolve_level(&mut self, p: Id<Partition>, g: Id<GNode>, stack: &[Id<Bond>], want: bool) -> i32 {
         let code = self.g_nodes[g].resolvable_type;
-        let kind = self.g_nodes[g].geometry.kind.0;
+        let kind = self.geometry(g).kind.0;
         match code {
             0 => 0,
             1 if (4..=6).contains(&kind) => 1,
@@ -707,7 +707,7 @@ impl<F: Application> System<F> {
             })
             .filter(|e| !matches!(self.d_nodes[e.d].kind.0, 66 | 71))
             .collect();
-        let t = self.g_nodes[g].geometry.kind;
+        let t = self.geometry(g).kind;
         match ends[..] {
             [] => 1,
             [e1] => self.level_one_bond(p, g, e1, want),
@@ -739,8 +739,7 @@ impl<F: Application> System<F> {
             return 1;
         }
         let line = GeometryKind::LINE;
-        if self.g_nodes[g].geometry.kind == line && self.g_nodes[e1.other].geometry.kind == line && !self.d_angle(e1.d)
-        {
+        if self.geometry(g).kind == line && self.geometry(e1.other).kind == line && !self.d_angle(e1.d) {
             return 0;
         }
         if !want {
@@ -807,7 +806,7 @@ impl<F: Application> System<F> {
 
     /// The path k = 2 of `resolve_level` (0x914d2c and later, notes section 114.3).
     fn level_two_bonds(&mut self, p: Id<Partition>, g: Id<GNode>, e1: End, e2: End, want: bool) -> i32 {
-        let t = self.g_nodes[g].geometry.kind;
+        let t = self.geometry(g).kind;
         let (g1, g2) = (e1.other, e2.other);
         if t == GeometryKind::LINE {
             if self.g_nodes[g].resolvable_type == 1 {
@@ -864,9 +863,7 @@ impl<F: Application> System<F> {
         });
         let r_ok = r && !self.a_variable_circle(g1) && !self.a_variable_circle(g2);
         if (fixed(self, g1) && fixed(self, g2)) || f_ok || r_ok {
-            let ellipses = t == GeometryKind::POINT
-                && self.g_nodes[g1].geometry.kind.0 == 3
-                && self.g_nodes[g2].geometry.kind.0 == 3;
+            let ellipses = t == GeometryKind::POINT && self.geometry(g1).kind.0 == 3 && self.geometry(g2).kind.0 == 3;
             if ellipses || self.resolvable_code(e1.other) != 0 || self.resolvable_code(e2.other) != 0 {
                 return 2;
             }
@@ -896,9 +893,9 @@ impl<F: Application> System<F> {
     /// L443 of `resolve_level` (0x91671b, notes section 114.3).
     fn level_l443(&self, g: Id<GNode>, e1: End, e2: End, x: bool) -> i32 {
         let line = GeometryKind::LINE;
-        let t = self.g_nodes[g].geometry.kind;
+        let t = self.geometry(g).kind;
         let (g1, g2) = (e1.other, e2.other);
-        if self.g_nodes[g1].geometry.kind == line && self.g_nodes[g2].geometry.kind == line {
+        if self.geometry(g1).kind == line && self.geometry(g2).kind == line {
             if t != GeometryKind::POINT || x {
                 return 3;
             }
@@ -928,7 +925,7 @@ impl<F: Application> System<F> {
     ///
     /// If the geometry is not a line with a cache.
     fn cached_line_direction(&self, g: Id<GNode>) -> d3u::geom::Vec2 {
-        match self.g_nodes[g].geometry.cached {
+        match self.geometry(g).cached {
             Some(crate::model::geometry::GeometryValue::Line { direction, .. }) => direction.normalised(),
             _ => panic!("the cross test of resolve_level needs two lines with a cache"),
         }
@@ -944,7 +941,7 @@ impl<F: Application> System<F> {
         if self.g_nodes[g].fixed == FixedState::FIXED {
             return;
         }
-        let ellipse = self.g_nodes[g].geometry.kind.0 == 3;
+        let ellipse = self.geometry(g).kind.0 == 3;
         for h in self.active_bonds(g) {
             let f = self.d_nodes[self.bonds[h].d_node].flags;
             let rigid = if ellipse {
@@ -1303,7 +1300,7 @@ impl<F: Application> System<F> {
         let mut stack: Vec<Id<Bond>> = Vec::with_capacity(active.len());
         for &h in active.iter().rev() {
             let kind = self.d_nodes[self.bonds[h].d_node].kind.0;
-            let own = self.g_nodes[self.bonds[h].g_node].geometry.kind;
+            let own = self.geometry(self.bonds[h].g_node).kind;
             match kind {
                 12 => radial = true,
                 75 if is_circle(own) => radial = true,
@@ -1437,8 +1434,8 @@ impl<F: Application> System<F> {
         let coincident = |h: Id<Bond>| self.d_nodes[self.bonds[h].d_node].kind == ConstraintKind::COINCIDENT;
         if node.geometry.kind == GeometryKind::POINT && coincident(h1) && coincident(h2) {
             let (k1, k2) = (
-                self.g_nodes[self.other_node(h1)].geometry.kind,
-                self.g_nodes[self.other_node(h2)].geometry.kind,
+                self.geometry(self.other_node(h1)).kind,
+                self.geometry(self.other_node(h2)).kind,
             );
             let line = GeometryKind::LINE;
             if (is_circle(k1) && k2 == line) || (is_circle(k2) && k1 == line) {

@@ -278,8 +278,7 @@ impl<F: Application> System<F> {
     pub(crate) fn apply_transform(&mut self, g: Id<GNode>, t: &Transform2d) {
         let state = self.globals.apply_state;
         let r = self.globals.resolutions;
-        self.g_nodes[g]
-            .geometry
+        self.geometry_mut(g)
             .slots
             .apply(state, t, false, r.angular, r.relative, false);
     }
@@ -292,7 +291,7 @@ impl<F: Application> System<F> {
     /// For a slot with a scale object that is not kind 0 (slot 19 of the scale object, task B.5).
     pub(crate) fn then_offset_1(&mut self, g: Id<GNode>, delta: f64) {
         let k = self.globals.apply_state.slot();
-        let slot = &mut self.g_nodes[g].geometry.slots.slots[k];
+        let slot = &mut self.geometry_mut(g).slots.slots[k];
         assert!(
             slot.scale.kind() == 0,
             "the offset of a scaled transform comes with task B.5"
@@ -316,7 +315,7 @@ impl<F: Application> System<F> {
         if zero_offsets {
             offset_1 = 0.0;
         }
-        let geometry = &self.g_nodes[g].geometry;
+        let geometry = self.geometry(g);
         let kind = geometry.kind;
         if !self.globals.use_best_code || geometry.type_bit & BEST_CODE_TYPES == 0 {
             self.apply_transform(g, &t);
@@ -465,7 +464,7 @@ impl<F: Application> System<F> {
             }
         }
         for &g in &nodes {
-            if self.g_nodes[g].geometry.kind == GeometryKind::POINT {
+            if self.geometry(g).kind == GeometryKind::POINT {
                 self.jiggle_point_with_one_bond(g, jiggler, size);
             }
         }
@@ -476,7 +475,7 @@ impl<F: Application> System<F> {
         let Some((d, partner)) = self.single_bond(g) else {
             return;
         };
-        let partner_is_line = self.g_nodes[partner].geometry.kind == GeometryKind::LINE;
+        let partner_is_line = self.geometry(partner).kind == GeometryKind::LINE;
         if self.d_nodes[d].kind == ConstraintKind::COINCIDENT {
             if !partner_is_line {
                 return;
@@ -740,14 +739,14 @@ mod tests {
         assert_eq!(j.numerator, 3);
         let generator = PerturbationGenerator::new(&s.globals, 1.0, true);
         let (t1, ..) = generator.make_transform4(0.1);
-        assert_eq!(s.g_nodes[ids[0]].geometry.slots.slots[2], t1);
-        assert_eq!(s.g_nodes[ids[0]].geometry.slots.slots[0], Transform2d::IDENTITY);
+        assert_eq!(s.geometry(ids[0]).slots.slots[2], t1);
+        assert_eq!(s.geometry(ids[0]).slots.slots[0], Transform2d::IDENTITY);
         // The circle gets the transform of the factor 0.2 and the offset (r + o1) − r.
         let (t2, o1, _) = generator.make_transform4(0.2);
-        let circle = s.g_nodes[ids[1]].geometry.slots.slots[2];
+        let circle = s.geometry(ids[1]).slots.slots[2];
         assert_eq!((circle.c, circle.s, circle.tx, circle.ty), (t2.c, t2.s, t2.tx, t2.ty));
         assert_eq!(circle.offset_1, (3.0 + o1) - 3.0);
-        assert_eq!(s.g_nodes[ids[2]].geometry.slots.slots[2], Transform2d::IDENTITY);
+        assert_eq!(s.geometry(ids[2]).slots.slots[2], Transform2d::IDENTITY);
         assert!(s.app.take_log().is_empty());
     }
 
@@ -767,7 +766,7 @@ mod tests {
         // The head of the list (the last move) gets the factor 0.1.
         let generator = PerturbationGenerator::new(&s.globals, 1.0, true);
         let head = nodes_of(&s.g_nodes, &s.g_lists, resolved)[0];
-        assert_eq!(s.g_nodes[head].geometry.slots.slots[2], generator.make_transform3(0.1));
+        assert_eq!(s.geometry(head).slots.slots[2], generator.make_transform3(0.1));
         // The second jiggler gets no reset.
         s.partitions[main].second_jiggler_active = true;
         s.jiggle_resolved_list(main, 1.0);
@@ -789,7 +788,7 @@ mod tests {
         let r = s.globals.resolutions;
         let w = maxsd(s.globals.linear_accuracy, r.linear + r.linear);
         let order = nodes_of(&s.g_nodes, &s.g_lists, unknown);
-        assert_eq!(s.g_nodes[order[0]].geometry.slots.slots[2].offset_1, 0.0);
-        assert_eq!(s.g_nodes[order[1]].geometry.slots.slots[2].offset_1, w);
+        assert_eq!(s.geometry(order[0]).slots.slots[2].offset_1, 0.0);
+        assert_eq!(s.geometry(order[1]).slots.slots[2].offset_1, w);
     }
 }

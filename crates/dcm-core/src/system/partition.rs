@@ -304,7 +304,7 @@ impl<F: Application> System<F> {
         let r = &self.globals.resolutions;
         for (i, &a) in fixed.iter().enumerate() {
             for &b in &fixed[i + 1..] {
-                let (ga, gb) = (&self.g_nodes[a].geometry, &self.g_nodes[b].geometry);
+                let (ga, gb) = (self.geometry(a), self.geometry(b));
                 let (Some(x), Some(y)) = (ga.cached, gb.cached) else {
                     panic!("a fixed geometry with no cached value in partition() is not ported: task K.3");
                 };

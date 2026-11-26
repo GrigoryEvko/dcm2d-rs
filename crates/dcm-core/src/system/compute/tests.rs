@@ -29,7 +29,7 @@ fn system() -> System<TestApp> {
 fn add(s: &mut System<TestApp>, app: usize, shape: Shape) -> Id<GNode> {
     s.app.shapes.insert(app, shape);
     let g = s.add_g(AppPtr::from_addr(app)).expect("add_g gives a node");
-    s.g_nodes[g].geometry.cached = Some(match shape {
+    s.geometry_mut(g).cached = Some(match shape {
         Shape::Point(p) => GeometryValue::Point {
             position: Vec2::new(p[0], p[1]),
         },
@@ -88,7 +88,7 @@ fn plan(s: &mut System<TestApp>, resolve_order: &[Id<GNode>]) -> Id<Partition> {
 /// The bits of the matrix of the `transform` callback of slot 0.
 fn matrix_bits(s: &System<TestApp>, g: Id<GNode>) -> [u64; 9] {
     let r = &s.globals.resolutions;
-    let (m, ..) = s.g_nodes[g].geometry.slots.slots[0].output(r.angular, r.linear);
+    let (m, ..) = s.geometry(g).slots.slots[0].output(r.angular, r.linear);
     let mut bits = [0; 9];
     for (i, v) in m.iter().flatten().enumerate() {
         bits[i] = v.to_bits();
@@ -120,7 +120,7 @@ fn two_points_move_the_free_point_to_6_8() {
     assert_eq!(s.s_status(b), UNDER_DEF);
     // The fixed node does not move. `reset_for_compute` gives it `RESOLVED`, and the compute of a fixed node does
     // not call `restore_graph`. The status pass writes its last status.
-    assert_eq!(s.g_nodes[a].geometry.slots.slots[0], Transform2d::IDENTITY);
+    assert_eq!(s.geometry(a).slots.slots[0], Transform2d::IDENTITY);
     assert_eq!(s.s_status(a), RESOLVED);
     assert!(s.partitions[p].compute_complete);
     assert!(s.partitions[p].walked);
@@ -162,7 +162,7 @@ fn a_line_with_an_angle_to_a_fixed_line() {
     assert_eq!(m[0], 0x3fef_abcc_27f9_4c6f);
     assert_eq!(m[1], 0x3fc2_4e1f_5530_566b);
     // The centre of the rotation is the intersection (−0.3333…, 0) of the two lines, thus that point stays.
-    let t = s.g_nodes[l2].geometry.slots.slots[0];
+    let t = s.geometry(l2).slots.slots[0];
     let centre = t.apply(Vec2::new(-1.0 / 3.0, 0.0));
     assert!((centre.x + 1.0 / 3.0).abs() < 1.0e-12 && centre.y.abs() < 1.0e-12);
     assert_eq!(s.t_status(l2), TStatus::Exact);
@@ -361,7 +361,7 @@ fn the_propagation_transform_of_a_partner_that_moved() {
     let h = first_bond(&s, b);
     // The constructor sets bit 0 of +372, and with that bit the transform is a copy of the slot of the partner.
     // The composition of the state 4 needs the bit clear.
-    s.g_nodes[b].geometry.flags_372 = 0;
+    s.geometry_mut(b).flags_372 = 0;
     let mut p = Transform2d::IDENTITY;
     assert!(
         !s.support_propagation_transform(h, &mut p, 1),
@@ -370,12 +370,12 @@ fn the_propagation_transform_of_a_partner_that_moved() {
     // In the state 4 the transform is slot 0 ∘ (slot 1 ∘ identity) of the partner. The offsets become 0.
     let mut moved = shift(1.0, 2.0);
     moved.offset_1 = 0.5;
-    s.g_nodes[a].geometry.slots.slots[0] = moved;
+    s.geometry_mut(a).slots.slots[0] = moved;
     let mut p = Transform2d::IDENTITY;
     assert!(s.support_propagation_transform(h, &mut p, 1));
     assert_eq!(p, shift(1.0, 2.0));
     // The copy of the rigid concatenation (+344) of the node is the start of the composition.
-    s.g_nodes[b].geometry.slots.rigid_copy = Some(shift(0.0, 1.0));
+    s.geometry_mut(b).slots.rigid_copy = Some(shift(0.0, 1.0));
     let mut p = Transform2d::IDENTITY;
     assert!(s.support_propagation_transform(h, &mut p, 1));
     assert_eq!(p, shift(1.0, 3.0));
@@ -405,10 +405,10 @@ fn two_partners_that_moved_give_the_average() {
     s.set_propagation_transform(&mut p, h1, h2);
     assert_eq!(p, Transform2d::IDENTITY, "no partner moved");
     let (q1, q2) = (s.partner(h1), s.partner(h2));
-    s.g_nodes[q1].geometry.slots.slots[0] = shift(2.0, 0.0);
+    s.geometry_mut(q1).slots.slots[0] = shift(2.0, 0.0);
     s.set_propagation_transform(&mut p, h1, h2);
     assert_eq!(p, shift(2.0, 0.0), "one partner moved");
-    s.g_nodes[q2].geometry.slots.slots[0] = shift(0.0, 2.0);
+    s.geometry_mut(q2).slots.slots[0] = shift(0.0, 2.0);
     let mut p = Transform2d::IDENTITY;
     s.set_propagation_transform(&mut p, h1, h2);
     assert_eq!(p, shift(1.0, 1.0), "the average of (2, 0) and (0, 2)");
@@ -426,7 +426,7 @@ fn a_line_that_turns_around_the_projection_moves_a_coincident_point_along_it() {
     s.globals.apply_state = ApplyState(5);
     let mut turn = Transform2d::IDENTITY;
     turn.then_rotate(Vec2::new(3.0, 0.0), 1.0, 0.0);
-    s.g_nodes[l].geometry.slots.slots[2] = turn;
+    s.geometry_mut(l).slots.slots[2] = turn;
     let h = first_bond(&s, q);
     let mut p = Transform2d::IDENTITY;
     assert!(s.support_propagation_transform(h, &mut p, 1));
@@ -436,7 +436,7 @@ fn a_line_that_turns_around_the_projection_moves_a_coincident_point_along_it() {
     assert_eq!(p.ty.to_bits(), ((-step) + turn.ty).to_bits());
     // In the state 4 the correction does not run.
     s.globals.apply_state = ApplyState(4);
-    s.g_nodes[l].geometry.slots.slots[0] = turn;
+    s.geometry_mut(l).slots.slots[0] = turn;
     let mut p = Transform2d::IDENTITY;
     assert!(s.support_propagation_transform(h, &mut p, 1));
     assert_eq!(p, turn);

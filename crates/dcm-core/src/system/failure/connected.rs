@@ -348,7 +348,7 @@ impl<F: Application> System<F> {
             return;
         }
         assert!(
-            !self.g_nodes[g].geometry.is_not_geometry(),
+            !self.geometry(g).is_not_geometry(),
             "DCM2_g_node_data::all_connected (0x5df9b0) of a node that is not a geometry comes with task B.5"
         );
         walk.marked.insert(g);
@@ -402,7 +402,7 @@ impl<F: Application> System<F> {
     fn internal_to_set(&self, d: Id<DNode>) -> bool {
         let [h1, h2] = self.d_nodes[d].bonds;
         let g = self.bonds[h1].g_node;
-        self.g_nodes[g].geometry.type_bit & SET_TYPE_BITS != 0 && g == self.bonds[h2].g_node
+        self.geometry(g).type_bit & SET_TYPE_BITS != 0 && g == self.bonds[h2].g_node
     }
 
     /// `DCM2_g_node_data::all_con_hr(search)` (0x5df600): the radius bonds of `g`. O(r).
@@ -569,7 +569,7 @@ impl<F: Application> System<F> {
         let state = self.globals.apply_state;
         let epsilon = self.globals.resolutions.relative;
         let undone = self.globals.prepare_undone;
-        let geometry = &mut self.g_nodes[g].geometry;
+        let geometry = self.geometry_mut(g);
         if geometry.is_not_geometry() {
             return;
         }
@@ -978,15 +978,15 @@ mod tests {
         s.app.dimensions.insert(20, (DType::Radius, 1.0));
         let r = s.add_r(AppPtr::from_addr(20), c).expect("a radius");
         unknown_statuses(&mut s);
-        s.g_nodes[c].geometry.slots.slots[0] = translation(1.0, 1.0);
+        s.geometry_mut(c).slots.slots[0] = translation(1.0, 1.0);
         s.set_not_changed(c, true);
         assert_eq!((s.s_status(c), s.r_nodes[r].s_status[0]), (10, 10));
         // The state 4 with an identity slot 1: slot 0 becomes the inverse of the identity.
-        assert_eq!(s.g_nodes[c].geometry.slots.slots[0], Transform2d::IDENTITY);
+        assert_eq!(s.geometry(c).slots.slots[0], Transform2d::IDENTITY);
         // Without `reset`, the transform does not change.
-        s.g_nodes[p3].geometry.slots.slots[0] = translation(1.0, 1.0);
+        s.geometry_mut(p3).slots.slots[0] = translation(1.0, 1.0);
         s.set_not_changed(p3, false);
-        assert_eq!(s.g_nodes[p3].geometry.slots.slots[0], translation(1.0, 1.0));
+        assert_eq!(s.geometry_mut(p3).slots.slots[0], translation(1.0, 1.0));
     }
 
     #[test]
@@ -1009,18 +1009,18 @@ mod tests {
         let (a, b) = (translation(1.0, 2.0), translation(7.0, 7.0));
         for (state, slot) in [(4, 0), (5, 2), (8, 3), (13, 2)] {
             s.globals.apply_state = ApplyState(state);
-            s.g_nodes[p3].geometry.slots.slots = [b, a, b, b, b];
+            s.geometry_mut(p3).slots.slots = [b, a, b, b, b];
             s.reset_geometry_transform(p3);
-            let slots = s.g_nodes[p3].geometry.slots.slots;
+            let slots = s.geometry_mut(p3).slots.slots;
             assert_eq!(slots[slot], a.inverse(e), "state {state}");
             assert_eq!(slots[slot].translation(), Vec2::new(-1.0, -2.0), "state {state}");
         }
         for (state, slot) in [(0, 0), (1, 0), (2, 2), (3, 1), (7, 3), (10, 3), (11, 4), (14, 0)] {
             s.globals.apply_state = ApplyState(state);
-            s.g_nodes[p3].geometry.slots.slots = [b, a, b, b, b];
+            s.geometry_mut(p3).slots.slots = [b, a, b, b, b];
             s.reset_geometry_transform(p3);
             assert_eq!(
-                s.g_nodes[p3].geometry.slots.slots[slot],
+                s.geometry_mut(p3).slots.slots[slot],
                 Transform2d::IDENTITY,
                 "state {state}"
             );
@@ -1028,9 +1028,9 @@ mod tests {
         // The g2 byte +136 gives the identity also in the state 4.
         s.globals.apply_state = ApplyState(4);
         s.globals.prepare_undone = true;
-        s.g_nodes[p3].geometry.slots.slots = [b, a, b, b, b];
+        s.geometry_mut(p3).slots.slots = [b, a, b, b, b];
         s.reset_geometry_transform(p3);
-        assert_eq!(s.g_nodes[p3].geometry.slots.slots[0], Transform2d::IDENTITY);
+        assert_eq!(s.geometry_mut(p3).slots.slots[0], Transform2d::IDENTITY);
     }
 
     #[test]
@@ -1039,21 +1039,21 @@ mod tests {
         s.g_nodes[p2].fixed = FixedState::FREE;
         let (a, b) = (translation(1.0, 2.0), translation(7.0, 7.0));
         for g in [p1, p2, p3, p4] {
-            s.g_nodes[g].geometry.slots.slots = [b, a, b, b, b];
+            s.geometry_mut(g).slots.slots = [b, a, b, b, b];
         }
         s.g_nodes[p4].fixed = FixedState::FREE;
         let flag = FlaggedNodes::from([p1, p3, p4]);
         s.reset_not_changed_transforms(p3, &flag);
         let e = s.globals.resolutions.relative;
-        let slot_0 = |s: &System<TestApp>, g: Id<GNode>| s.g_nodes[g].geometry.slots.slots[0];
+        let slot_0 = |s: &System<TestApp>, g: Id<GNode>| s.geometry(g).slots.slots[0];
         // Point 3: in the flag and movable.
         assert_eq!(slot_0(&s, p3), a.inverse(e));
         // Point 1: in the flag, but fixed. Point 2: in the walk, but not in the flag. Point 4: in the flag, but the
         // fixed point 1 stops the walk before it.
         assert_eq!([p1, p2, p4].map(|g| slot_0(&s, g)), [b, b, b]);
         // The read of the state 4 (slot 0 ∘ slot 1) of point 3 is the identity.
-        let read = s.g_nodes[p3]
-            .geometry
+        let read = s
+            .geometry(p3)
             .slots
             .read(ApplyState(4), s.globals.resolutions.angular, e);
         assert_eq!(read.translation(), Vec2::new(0.0, 0.0));

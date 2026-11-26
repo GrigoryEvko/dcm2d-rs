@@ -184,7 +184,7 @@ impl<F: Application> System<F> {
     fn partition_geometry(&mut self, g: Id<GNode>, a1: i32, a2: &mut i32, a3: &mut i32, a4: bool, a5: bool) -> i32 {
         let _ = a5;
         *a3 = 0;
-        match self.g_nodes[g].geometry.kind.0 {
+        match self.geometry(g).kind.0 {
             0 | 17 => a1 + i32::from(self.partition_concentrics(g, a1, a4, None)),
             1 => {
                 let class = a1 + i32::from(self.partition_parallels(g, a1, a3, a4, None));
@@ -369,7 +369,7 @@ impl<F: Application> System<F> {
                 return false;
             }
         } else {
-            if self.g_nodes[g].geometry.kind.0 != 1 {
+            if self.geometry(g).kind.0 != 1 {
                 not_in_slice("partition_parallels of a node that is not a line", 0x49_0130, "L.3");
             }
             self.parallel_unbreakable_class(g, mark, &mut HashSet::new());
@@ -424,7 +424,7 @@ impl<F: Application> System<F> {
     fn parallel_unbreakable_class(&mut self, g: Id<GNode>, c: i32, flagged: &mut HashSet<Id<GNode>>) {
         flagged.insert(g);
         self.g_nodes[g].classes[0] = c;
-        let line = self.g_nodes[g].geometry.kind.0 == 1;
+        let line = self.geometry(g).kind.0 == 1;
         for h in self.active_bonds(g) {
             let d = self.bonds[h].d_node;
             let other = self.other_node(h);
@@ -457,7 +457,7 @@ impl<F: Application> System<F> {
     fn fixed_parallels(&mut self, g: Id<GNode>, cls: i32, perpendicular: &mut i32) {
         let mark = if cls > 0 { cls + 1 } else { cls - 1 };
         let list = self.g_nodes[g].bonds;
-        let line = self.g_nodes[g].geometry.kind.0 == 1;
+        let line = self.geometry(g).kind.0 == 1;
         let Some(mut h) = self.bond_lists[list].head() else {
             return;
         };
@@ -505,7 +505,7 @@ impl<F: Application> System<F> {
         for h in self.active_bonds(g) {
             let d = self.bonds[h].d_node;
             let other = self.other_node(h);
-            if Some(d) == from || self.g_nodes[other].geometry.kind.0 != 1 {
+            if Some(d) == from || self.geometry(other).kind.0 != 1 {
                 continue;
             }
             let node = &self.d_nodes[d];
@@ -634,7 +634,7 @@ impl<F: Application> System<F> {
         let mut v = self.g_nodes[g].links.next().expect("a node of a list has a next node");
         while v != g {
             assert!(
-                self.g_nodes[v].geometry.type_bit & 0x400_0380 == 0,
+                self.geometry(v).type_bit & 0x400_0380 == 0,
                 "the sets of the equal radius classes come with task B.4"
             );
             nodes.push(v);
@@ -695,7 +695,7 @@ impl<F: Application> System<F> {
                     return false;
                 };
                 // The unsigned test type <= 12, then the bit of the type in 4101.
-                let kind = self.g_nodes[head].geometry.kind.0;
+                let kind = self.geometry(head).kind.0;
                 self.g_nodes[head].links.next() != Some(head)
                     && (0..=12).contains(&kind)
                     && PROFILE_TYPES & (1 << kind) != 0

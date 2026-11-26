@@ -43,7 +43,7 @@ impl<F: Application> System<F> {
                 .into_iter()
                 .any(|h| {
                     self.d_nodes[self.bonds[h].d_node].kind.0 == CONCENTRIC
-                        && self.g_nodes[self.other_node(h)].geometry.kind == GeometryKind::POINT
+                        && self.geometry(self.other_node(h)).kind == GeometryKind::POINT
                 });
             assert!(
                 !concentric_point,
@@ -132,7 +132,7 @@ impl<F: Application> System<F> {
         }
         if !self.globals.use_best_code {
             let coincident = |e: super::End| self.d_nodes[e.d].kind.0 == 6;
-            if self.g_nodes[g].geometry.kind == GeometryKind::POINT && coincident(e1) && coincident(e2) {
+            if self.geometry(g).kind == GeometryKind::POINT && coincident(e1) && coincident(e2) {
                 panic!("constrained_directly_to of the tangent tests of resolve_level (0x916dd2) comes with task G.7");
             }
             return;
@@ -149,7 +149,7 @@ impl<F: Application> System<F> {
     /// bond is `CONCENTRIC`, then `unresolved_concentric_point` finds a point. That point also goes to U, if it is
     /// resolvable now.
     pub(super) fn move_concentric_point(&mut self, p: Id<Partition>, c: Id<GNode>, unknown: Id<NodeList<GNode>>) {
-        if !is_circle(self.g_nodes[c].geometry.kind) || self.g_nodes[c].bond_counts.0[0] != 2 {
+        if !is_circle(self.geometry(c).kind) || self.g_nodes[c].bond_counts.0[0] != 2 {
             return;
         }
         let bonds = self.active_bonds(c);
@@ -171,7 +171,7 @@ impl<F: Application> System<F> {
     /// bond of the node to an active pair bond of a point or a circle without F gives a recursive call. The first
     /// result that is not resolved is the result. The slice has no sets, thus `my_set` gives null.
     fn unresolved_concentric_point(&self, g: Id<GNode>, flagged: &mut Vec<Id<GNode>>) -> Option<Id<GNode>> {
-        if self.g_nodes[g].geometry.kind == GeometryKind::POINT && self.g_status(g) == STATUS_1 {
+        if self.geometry(g).kind == GeometryKind::POINT && self.g_status(g) == STATUS_1 {
             return Some(g);
         }
         flagged.push(g);
@@ -188,7 +188,7 @@ impl<F: Application> System<F> {
                 continue;
             }
             let other = self.bonds[pair].g_node;
-            let kind = self.g_nodes[other].geometry.kind;
+            let kind = self.geometry(other).kind;
             if flagged.contains(&other) || !(is_circle(kind) || kind == GeometryKind::POINT) {
                 continue;
             }

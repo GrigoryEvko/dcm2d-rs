@@ -216,7 +216,7 @@ impl<F: Application> System<F> {
         let node = &self.d_nodes[d];
         let lines = node
             .bonds
-            .map(|h| self.g_nodes[self.bonds[h].g_node].geometry.kind == GeometryKind::LINE);
+            .map(|h| self.geometry(self.bonds[h].g_node).kind == GeometryKind::LINE);
         if system.is_some() && lines == [true, true] && matches!(node.kind.0, 0 | 6 | 7) {
             not_in_slice("the line-line distance with a frozen end", 0x63_05b0, "L.3");
         }
@@ -393,7 +393,7 @@ impl<F: Application> System<F> {
                 let node = &self.d_nodes[d];
                 let lines = node
                     .bonds
-                    .map(|h| self.g_nodes[self.bonds[h].g_node].geometry.kind == GeometryKind::LINE);
+                    .map(|h| self.geometry(self.bonds[h].g_node).kind == GeometryKind::LINE);
                 let [a, b] = node.data.half_spaces;
                 if node.kind.0 == 0 && lines == [true, true] && a != 0 && b != 0 {
                     not_in_slice("imply_from_half_space", 0x85_b5d0, "L.3");

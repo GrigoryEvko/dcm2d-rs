@@ -225,7 +225,7 @@ pub unsafe fn original_system_lists(
 
 /// Return the scenario id of a g node of the port, or [`NO_ID`].
 fn port_g_id(system: &System<PortApp>, g: Id<GNode>) -> u32 {
-    let app = system.g_nodes[g].geometry.app;
+    let app = system.geometry(g).app;
     app_id(std::ptr::without_provenance(app.addr())).unwrap_or(NO_ID)
 }
 
@@ -393,7 +393,7 @@ pub fn port_g_node(system: &System<PortApp>, id: u32) -> Option<Id<GNode>> {
 /// Return the transform state of the geometry of a g node of the port.
 #[must_use]
 pub fn port_geometry_state(system: &System<PortApp>, g: Id<GNode>) -> GeometryState {
-    let geometry = &system.g_nodes[g].geometry;
+    let geometry = system.geometry(g);
     let cached = match geometry.cached {
         Some(GeometryValue::Point { position }) => vec![position.x, position.y],
         Some(GeometryValue::Line { point, direction }) => vec![point.x, point.y, direction.x, direction.y],

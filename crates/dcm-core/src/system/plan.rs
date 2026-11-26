@@ -94,7 +94,7 @@ impl<F: Application> Level1Nodes<Id<GNode>> for Facts<'_, F> {
         1
     }
     fn geometry_kind(&self, node: &Id<GNode>) -> GeometryKind {
-        self.system.g_nodes[*node].geometry.kind
+        self.system.geometry(*node).kind
     }
     fn relative_rank(&self, node: &Id<GNode>, other: &Id<GNode>) -> i32 {
         let r = &self.system.globals.resolutions;
@@ -701,7 +701,7 @@ impl<F: Application> System<F> {
         }
         for list in [unknown, resolved, unresolved] {
             for g in nodes_of(&self.g_nodes, &self.g_lists, list) {
-                let geometry = &mut self.g_nodes[g].geometry;
+                let geometry = self.geometry_mut(g);
                 if geometry.is_not_geometry() {
                     continue;
                 }

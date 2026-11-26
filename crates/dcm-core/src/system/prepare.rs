@@ -188,7 +188,7 @@ impl<F: Application> System<F> {
             return p;
         }
         let r = &self.globals.resolutions;
-        let t = self.g_nodes[g].geometry.slots.read(state, r.angular, r.relative);
+        let t = self.geometry(g).slots.read(state, r.angular, r.relative);
         let exact = t.c == 1.0 && t.s == 0.0 && t.offset_1 == 0.0 && t.offset_2 == 0.0 && t.tx == 0.0 && t.ty == 0.0;
         if exact {
             assert!(
@@ -208,7 +208,7 @@ impl<F: Application> System<F> {
             return radius;
         }
         let r = &self.globals.resolutions;
-        let t = self.g_nodes[g].geometry.slots.read(state, r.angular, r.relative);
+        let t = self.geometry(g).slots.read(state, r.angular, r.relative);
         if t.offset_1 != 0.0 { t.offset_1 + radius } else { radius }
     }
 
@@ -222,7 +222,7 @@ impl<F: Application> System<F> {
     ///
     /// For a geometry that is not a point, a line, or a circle (tasks B.3, B.4, and B.5).
     pub(crate) fn box_node(&self, g: Id<GNode>, b: &mut Box2) {
-        let geometry = &self.g_nodes[g].geometry;
+        let geometry = self.geometry(g);
         if geometry.is_not_geometry() {
             return;
         }
@@ -250,7 +250,7 @@ impl<F: Application> System<F> {
     fn box_geometry(&self, p: Id<super::Partition>, b: &mut Box2) {
         let unknown = self.partitions[p].unknown;
         for g in nodes_of(&self.g_nodes, &self.g_lists, unknown) {
-            if !self.g_nodes[g].geometry.internal {
+            if !self.geometry(g).internal {
                 self.box_node(g, b);
             }
         }
@@ -377,8 +377,8 @@ impl<F: Application> System<F> {
         let iteration = self.solve_iteration;
         let [h1, h2] = self.d_nodes[d].bonds;
         let (k1, k2) = (
-            self.g_nodes[self.bonds[h1].g_node].geometry.kind,
-            self.g_nodes[self.bonds[h2].g_node].geometry.kind,
+            self.geometry(self.bonds[h1].g_node).kind,
+            self.geometry(self.bonds[h2].g_node).kind,
         );
         let node = &mut self.d_nodes[d];
         node.s_status[k] = UNRESOLVED;
@@ -442,7 +442,7 @@ impl<F: Application> System<F> {
     pub fn initialise_for_resolve(&mut self, list: Id<crate::model::list::NodeList<GNode>>, a1: bool) {
         let _ = a1;
         for g in nodes_of(&self.g_nodes, &self.g_lists, list) {
-            let geometry = &mut self.g_nodes[g].geometry;
+            let geometry = self.geometry_mut(g);
             if geometry.is_not_geometry() {
                 continue;
             }
@@ -751,7 +751,7 @@ impl<F: Application> System<F> {
     pub fn enable_cacheing(&self, list: Id<crate::model::list::NodeList<GNode>>) {
         for g in nodes_of(&self.g_nodes, &self.g_lists, list) {
             assert!(
-                self.g_nodes[g].geometry.kind.0 != 4,
+                self.geometry(g).kind.0 != 4,
                 "the cache of a spline comes with task B.3"
             );
         }
@@ -949,7 +949,7 @@ mod tests {
         assert_eq!((s.globals.linear_accuracy, s.globals.incremental_accuracy), (3.0, 4.0));
         // A NaN side also keeps them: the point (0, NaN) gives a NaN y side, and maxsd gives that NaN.
         let g = nodes_of(&s.g_nodes, &s.g_lists, s.partitions[main].unknown)[0];
-        s.g_nodes[g].geometry.cached = Some(GeometryValue::Point {
+        s.geometry_mut(g).cached = Some(GeometryValue::Point {
             position: Vec2::new(0.0, f64::NAN),
         });
         s.initialise_accuracies(main);
@@ -963,8 +963,8 @@ mod tests {
         let main = s.main;
         let ids = nodes_of(&s.g_nodes, &s.g_lists, s.partitions[main].unknown);
         s.globals.apply_state = ApplyState(1);
-        s.g_nodes[ids[1]].geometry.slots.slots[0].set_translation(Vec2::new(0.0, 20.0));
-        s.g_nodes[ids[0]].geometry.internal = true;
+        s.geometry_mut(ids[1]).slots.slots[0].set_translation(Vec2::new(0.0, 20.0));
+        s.geometry_mut(ids[0]).internal = true;
         s.initialise_accuracies(main);
         let b = s.globals.model_box;
         assert_eq!((b.xmin, b.xmax, b.ymin, b.ymax), (0.0, 10.0, 0.0, 20.0));
@@ -1056,14 +1056,14 @@ mod tests {
     fn initialise_for_resolve_writes_the_identity_into_the_five_slots() {
         let mut s = system(&[(1, Shape::Point([0.0, 0.0]))]);
         let g = unknown(&s)[0];
-        for t in &mut s.g_nodes[g].geometry.slots.slots {
+        for t in &mut s.geometry_mut(g).slots.slots {
             t.set_translation(Vec2::new(1.0, 2.0));
         }
-        s.g_nodes[g].geometry.slots.rigid = Some(Transform2d::IDENTITY);
-        s.g_nodes[g].geometry.slots.rigid_copy = Some(Transform2d::IDENTITY);
+        s.geometry_mut(g).slots.rigid = Some(Transform2d::IDENTITY);
+        s.geometry_mut(g).slots.rigid_copy = Some(Transform2d::IDENTITY);
         let main = s.main;
         s.initialise_nodes(main, false);
-        let slots = s.g_nodes[g].geometry.slots;
+        let slots = s.geometry(g).slots;
         assert_eq!(
             (slots.slots, slots.rigid, slots.rigid_copy),
             ([Transform2d::IDENTITY; 5], None, None)
@@ -1109,7 +1109,7 @@ mod tests {
         // `order_dcm` puts the larger x first.
         let xs: Vec<f64> = unknown(&s)
             .into_iter()
-            .map(|g| match s.g_nodes[g].geometry.cached {
+            .map(|g| match s.geometry(g).cached {
                 Some(GeometryValue::Point { position }) => position.x,
                 _ => f64::NAN,
             })
@@ -1143,7 +1143,7 @@ mod tests {
         ] {
             move_to_list(&mut s.g_nodes, &mut s.g_lists, g, Some(list), None);
         }
-        s.g_nodes[ids[0]].geometry.slots.rigid = Some(Transform2d::IDENTITY);
+        s.geometry_mut(ids[0]).slots.rigid = Some(Transform2d::IDENTITY);
         s.partitions[main].e_status = 1;
         s.partitions[main].last_command = 1;
         s.partitions[main].state_check = Some((3, ids.clone()));
@@ -1151,7 +1151,7 @@ mod tests {
         // unknown = reverse(unresolvable) ++ reverse(resolved) ++ reverse(unresolved) ++ the old unknown list.
         assert_eq!(unknown(&s), [ids[5], ids[1], ids[0], ids[3], ids[2], ids[4]]);
         // Slot 37 (`DCM2_g_node::clean_up`) deletes the rigid transforms.
-        assert_eq!(s.g_nodes[ids[0]].geometry.slots.rigid, None);
+        assert_eq!(s.geometry_mut(ids[0]).slots.rigid, None);
         let p = &s.partitions[main];
         assert_eq!((p.e_status, p.last_command, p.changed_status), (0, 1, 4));
         assert_eq!(p.state_check, Some((3, ids.clone())));
@@ -1193,10 +1193,10 @@ mod tests {
         );
         let g = unknown(&s)[0];
         s.g_nodes[g].array_index = 3;
-        s.g_nodes[g].geometry.slots.slots[0].set_translation(Vec2::new(1.0, 0.0));
+        s.geometry_mut(g).slots.slots[0].set_translation(Vec2::new(1.0, 0.0));
         assert!(s.evaluate_initialise(main, &[]));
         assert_eq!(s.g_nodes[g].array_index, -1);
-        assert_eq!(s.g_nodes[g].geometry.slots.slots[0], Transform2d::IDENTITY);
+        assert_eq!(s.geometry(g).slots.slots[0], Transform2d::IDENTITY);
         assert!(!s.partitions[main].jiggle_mode);
         s.globals.options.set_key(STATUSES_MODE, 0, || false);
         assert!(s.evaluate_initialise(main, &[]));
@@ -1209,7 +1209,7 @@ mod tests {
         let mut s = system(&[(1, Shape::Circle([10.0, 0.0], 1.0))]);
         let main = s.main;
         let g = unknown(&s)[0];
-        s.g_nodes[g].geometry.slots.slots[0].offset_1 = 2.0;
+        s.geometry_mut(g).slots.slots[0].offset_1 = 2.0;
         s.globals.apply_state = ApplyState(1);
         s.initialise_accuracies(main);
         let b = s.globals.model_box;
@@ -1238,7 +1238,7 @@ mod tests {
         let nodes = unknown(&s);
         let xs: Vec<f64> = nodes
             .iter()
-            .map(|&g| match s.g_nodes[g].geometry.cached {
+            .map(|&g| match s.geometry(g).cached {
                 Some(GeometryValue::Point { position }) => position.x,
                 _ => f64::NAN,
             })
