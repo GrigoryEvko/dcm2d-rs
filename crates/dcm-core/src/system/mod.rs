@@ -10,6 +10,7 @@
 
 pub mod changes;
 pub mod compute;
+pub mod delete;
 pub mod dimension_edit;
 pub mod edit;
 pub mod jiggle;

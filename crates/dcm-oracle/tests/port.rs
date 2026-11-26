@@ -98,13 +98,15 @@ const KNOWN_DIFFERENCES: &[(&str, usize, &str)] = &[
     ),
     (
         "r5b_line_angle",
-        39,
-        "the erased_node callbacks of DCM_delete_dimension_system (task S.5)",
+        40,
+        "the g node order of the delete: after the second solve (evaluate), the original keeps the resolved list [1, 2] \
+         of the first solve, and the port gives [2, 1] (to find, task K.3 part b or L.3 part b)",
     ),
     (
         "r5b_line_angle_with_queries",
-        42,
-        "the erased_node callbacks of DCM_delete_dimension_system (task S.5)",
+        43,
+        "the g node order of the delete: after the second solve (evaluate), the original keeps the resolved list [1, 2] \
+         of the first solve, and the port gives [2, 1] (to find, task K.3 part b or L.3 part b)",
     ),
 ];
 

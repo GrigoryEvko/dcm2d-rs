@@ -11,8 +11,9 @@ use dcm_frustum::app::{
     AppPtr, Control, DimensionRead, DirectedDistance, GeometryOutput, GeometryProperty, GeometryRead, Resolution,
     StatusOutput,
 };
-use dcm_types::enums::{DNodeStatus, DType, GNodeStatus, GType};
+use dcm_types::enums::{DNodeStatus, DType, GNodeStatus, GType, NodeType};
 use dcm_types::ffi;
+use dcm_types::handles::AnyNode;
 
 /// One geometry of the model.
 #[derive(Clone, Copy, Debug)]
@@ -209,6 +210,10 @@ impl Control for TestApp {
     fn abort_dcm(&self, ds: AppPtr) -> bool {
         self.record(format!("abort_dcm({})", ds.addr()));
         self.abort_answer
+    }
+
+    fn erased_node(&self, kind: NodeType, _node: AnyNode, app: AppPtr) {
+        self.record(format!("erased_node({}, {})", kind as i32, app.addr()));
     }
 }
 
