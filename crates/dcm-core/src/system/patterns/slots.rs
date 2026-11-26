@@ -57,11 +57,9 @@ const fn row(slot: u16, name: &'static str, linear: u32, circular: u32, ported: 
 /// [`System::linear_pattern_set_output_status`] (68), the field `GNode::pattern` (135, 137, 138, and 369),
 /// `pattern_associated` (163), [`System::pattern_resolvable`] (165 and 370),
 /// [`System::pattern_mark_resolved`] (178), `pattern_node_compute` (185), `apply_pattern_internal` (188),
-/// `initialise_pattern_node` (194), `update_pattern_internal_geometry` (204), and `jiggle_pattern_node` (244).
-///
-/// The rows 197, 371, and 373 are ported only for the linear class: `initialise_after_constraints` runs them for a
-/// linear pattern node, and it does not run them for a circular pattern node (the known difference of
-/// `p4_circular_pattern`).
+/// `initialise_pattern_node` (194), `initialise_after_constraints` (197), `update_pattern_internal_geometry` (204),
+/// `jiggle_pattern_node` (244), `circular_check_for_bad_user_value` (371), and `linear_pattern_initialise_value` or
+/// `circular_pattern_initialise_value` (373).
 ///
 /// The rows that are not ported: the base `activate_g_node` stops at slot 195, and `erase_g` stops at slot 44. The
 /// port has no base function for the other rows (the export slots 357 thru 363, `get_g`, `pin_hub`, `replace_ref`,
@@ -95,7 +93,7 @@ pub const PATTERN_NODE_G_SLOTS: &[PatternNodeSlot] = &[
         "DCM2_pattern_node::initialise_after_constraints",
         0x79_d970,
         0x79_d970,
-        false,
+        true,
     ),
     row(
         204,
@@ -135,9 +133,9 @@ pub const PATTERN_NODE_G_SLOTS: &[PatternNodeSlot] = &[
     row(368, "relative_multiplier", 0x7a_5530, 0x79_db20, false),
     row(369, "DCM2_pattern_node::pattern_reference", 0x34_bf30, 0x34_bf30, true),
     row(370, "DCM2_pattern_node::value_dimensioned", 0x79_da70, 0x79_da70, true),
-    row(371, "check_for_bad_user_value", 0x7a_5520, 0x79_e5e0, false),
+    row(371, "check_for_bad_user_value", 0x7a_5520, 0x79_e5e0, true),
     row(372, "equal_values", 0x79_da30, 0x79_e0b0, false),
-    row(373, "initialise_value", 0x7a_32b0, 0x7a_3fe0, false),
+    row(373, "initialise_value", 0x7a_32b0, 0x7a_3fe0, true),
     row(374, "replace_by", 0x7a_5330, 0x7a_53f0, false),
 ];
 

@@ -34,9 +34,11 @@ use std::rc::Rc;
 use dcm_core::manager::Resolutions;
 use dcm_core::model::arena::Id;
 use dcm_core::system::System;
+use dcm_core::system::curves::HelpDimension;
 use dcm_core::system::delete::{d_handle, e_handle, g_handle, r_handle, v_handle};
 use dcm_core::system::e_node::ENode;
 use dcm_core::system::nodes::{DNode, GNode, RNode};
+use dcm_core::system::p_node::PNode;
 use dcm_frustum::app::{
     AppPtr, Control, DimensionRead, DirectedDistance, Ellipses, Equations, GeometryOutput, GeometryProperty,
     GeometryRead, HelpParameters, IDENTITY, Patterns, Resolution, StatusOutput, TaskSet, ValueOutput, VariableValues,
@@ -48,11 +50,12 @@ use dcm_types::enums::{
 use dcm_types::ffi;
 use dcm_types::handles::AnyNode;
 
-use crate::frustum;
+use crate::curves::add_spline_args;
+use crate::frustum::{self, ellipse_radius_of};
 use crate::loader::Error;
 use crate::log::{Entry, F64, Log, Value};
 use crate::model::{Model, Node, Parameter, Pattern, app_id, app_pointer};
-use crate::scenario::{PatternKind, Profile, Scenario, Shape, Step};
+use crate::scenario::{PatternKind, Profile, Scenario, Shape, SplineSpec, Step};
 
 /// The name of the registration call of the original, which the port does not have.
 pub const REGISTRATION: &str = "DCM_register_frustum_functions";
@@ -79,6 +82,8 @@ enum PortPointer {
     Handle(AnyNode),
     /// An application pointer that is not a pointer of the model
     Other(usize),
+    /// A p node
+    P(Id<PNode>),
 }
 
 /// The changed state of the application: the model, the entries of the log, and the pointer numbers.
@@ -346,6 +351,8 @@ impl GeometryRead for PortApp {
                     Shape::Point(_) => GType::Point,
                     Shape::Line { .. } => GType::Line,
                     Shape::Circle { .. } => GType::Circle,
+                    Shape::Ellipse { .. } => GType::Ellipse,
+                    Shape::Spline(_) => GType::Spline,
                 };
                 Ok((
                     (vec![Value::App(id)], Vec::new(), Some(Value::Int((kind as i32).into()))),
@@ -590,8 +597,9 @@ impl DimensionRead for PortApp {
             || [0.0; 2],
             [0.0; 2],
             |state| {
+                let pair = app(d).map_or([0.0; 2], |id| state.model.parameters(id));
                 let node = state.pointer(d);
-                Ok(((vec![node], vec![Value::doubles(&[0.0, 0.0])], None), [0.0; 2]))
+                Ok(((vec![node], vec![Value::doubles(&pair)], None), pair))
             },
         )
     }
@@ -615,8 +623,23 @@ impl DimensionRead for PortApp {
     }
 
     fn ellipse_dimension_parameter(&self, d: AppPtr, g: AppPtr) -> (ffi::DCM_ellipse_parameter, f64) {
-        self.constant("ellipse_dimension_parameter", &[d, g], Some(1));
-        (ffi::DCM_ellipse_parameter(1), 0.0)
+        let vector = (ffi::DCM_ellipse_parameter(1), 0.0);
+        self.callback(
+            "ellipse_dimension_parameter",
+            || vector,
+            vector,
+            |state| {
+                let value = model_help_parameter(&state.model, d, g);
+                let args = vec![state.pointer(d), state.pointer(g)];
+                Ok(match value {
+                    Some(value) => (
+                        (args, vec![Value::doubles(&[value])], Some(Value::Int(0))),
+                        (ffi::DCM_ellipse_parameter(0), value),
+                    ),
+                    None => ((args, Vec::new(), Some(Value::Int(1))), vector),
+                })
+            },
+        )
     }
 }
 
@@ -749,9 +772,9 @@ impl GeometryOutput for PortApp {
 }
 
 impl PortApp {
-    /// The body of `ellipse_major_radius` and `ellipse_minor_radius`: the scenario format has no ellipse, thus the C
-    /// callback records an error and gives 0.
-    fn ellipse_radius(&self, name: &'static str, g: AppPtr) -> f64 {
+    /// The body of `ellipse_major_radius` and `ellipse_minor_radius`, as the C callback: the radius of the ellipse, or
+    /// an error and 0 for a geometry that is not an ellipse.
+    fn ellipse_radius(&self, name: &'static str, major: bool, g: AppPtr) -> f64 {
         self.callback(
             name,
             || 0.0,
@@ -759,36 +782,67 @@ impl PortApp {
             |state| {
                 let id = app(g)?;
                 let shape = state.model.shape(id)?;
-                Err(format!("app#{id} is a {shape:?}, and {name} does not apply"))
+                let radius = ellipse_radius_of(shape, major)
+                    .ok_or_else(|| format!("app#{id} is a {shape:?}, and {name} does not apply"))?;
+                Ok((
+                    (vec![Value::App(id)], Vec::new(), Some(Value::F64(radius.into()))),
+                    radius,
+                ))
             },
         )
+    }
+
+    /// The body of `set_major_radius` and `set_minor_radius`, as the C callback: record the radius and write it into
+    /// the ellipse of the model.
+    fn set_ellipse_radius(&self, name: &'static str, major: bool, g: AppPtr, radius: f64) {
+        self.callback(
+            name,
+            || (),
+            (),
+            |state| {
+                let id = app(g)?;
+                state.model.set_ellipse_radius(id, major, radius)?;
+                Ok(((vec![Value::F64(radius.into()), Value::App(id)], Vec::new(), None), ()))
+            },
+        );
     }
 }
 
 impl Ellipses for PortApp {
     fn ellipse_center(&self, g: AppPtr) -> [f64; 2] {
-        self.vector("ellipse_center", g, |_| None)
+        self.vector("ellipse_center", g, |shape| match shape {
+            Shape::Ellipse { center, .. } => Some(*center),
+            _ => None,
+        })
     }
 
     fn ellipse_direction(&self, g: AppPtr) -> [f64; 2] {
-        self.vector("ellipse_direction", g, |_| None)
+        self.vector("ellipse_direction", g, |shape| match shape {
+            Shape::Ellipse { direction, .. } => Some(*direction),
+            _ => None,
+        })
     }
 
     fn ellipse_major_radius(&self, g: AppPtr) -> f64 {
-        self.ellipse_radius("ellipse_major_radius", g)
+        self.ellipse_radius("ellipse_major_radius", true, g)
     }
 
     fn ellipse_minor_radius(&self, g: AppPtr) -> f64 {
-        self.ellipse_radius("ellipse_minor_radius", g)
+        self.ellipse_radius("ellipse_minor_radius", false, g)
     }
 
     fn set_major_radius(&self, g: AppPtr, radius: f64) {
-        self.update("set_major_radius", Value::F64(radius.into()), &[g]);
+        self.set_ellipse_radius("set_major_radius", true, g, radius);
     }
 
     fn set_minor_radius(&self, g: AppPtr, radius: f64) {
-        self.update("set_minor_radius", Value::F64(radius.into()), &[g]);
+        self.set_ellipse_radius("set_minor_radius", false, g, radius);
     }
+}
+
+/// Return the help parameter of the model for the application pointers `d` and `g`, or `None`.
+fn model_help_parameter(model: &Model, d: AppPtr, g: AppPtr) -> Option<f64> {
+    model.help_parameter(app(d).ok()?, app(g).ok()?)
 }
 
 impl HelpParameters for PortApp {
@@ -798,8 +852,9 @@ impl HelpParameters for PortApp {
             || 0.0,
             0.0,
             |state| {
+                let value = model_help_parameter(&state.model, d, g).unwrap_or(0.0);
                 let args = vec![state.pointer(d), state.pointer(g)];
-                Ok(((args, Vec::new(), Some(Value::F64(0.0.into()))), 0.0))
+                Ok(((args, Vec::new(), Some(Value::F64(value.into()))), value))
             },
         )
     }
@@ -809,7 +864,18 @@ impl HelpParameters for PortApp {
     }
 
     fn dimension_parameter_update(&self, value: f64, d: AppPtr, g: AppPtr) {
-        self.update("dimension_parameter_update", Value::F64(value.into()), &[d, g]);
+        self.callback(
+            "dimension_parameter_update",
+            || (),
+            (),
+            |state| {
+                if let (Ok(d), Ok(g)) = (app(d), app(g)) {
+                    state.model.set_help_parameter(d, g, value)?;
+                }
+                let args = vec![Value::F64(value.into()), state.pointer(d), state.pointer(g)];
+                Ok(((args, Vec::new(), None), ()))
+            },
+        );
     }
 }
 
@@ -828,6 +894,9 @@ impl ValueOutput for PortApp {
             || (),
             (),
             |state| {
+                if let Ok(id) = app(d) {
+                    state.model.set_parameters(id, values)?;
+                }
                 let args = vec![state.pointer(d), Value::doubles(&values)];
                 Ok(((args, Vec::new(), None), ()))
             },
@@ -1283,6 +1352,9 @@ pub const fn op_name(step: &Step) -> &'static str {
         Step::SetShape { .. } => "set_shape",
         Step::Snapshot => "snapshot",
         Step::ConstraintBalance => "constraint_balance",
+        Step::HelpParameter { .. } => "help_parameter",
+        Step::HelpParameters { .. } => "help_parameters",
+        Step::SplineEvaluator { .. } => "spline_evaluator",
     }
 }
 
@@ -1435,6 +1507,8 @@ enum PortNode {
     E(Option<Id<ENode>>),
     /// A variable from `add_v`, `add_vd`, or `add_vr`
     V(Id<GNode>),
+    /// A p node from `parameter_node` or `parameter_node_at_end`
+    P(Option<Id<PNode>>),
 }
 
 /// The state of one run on the port.
@@ -1553,6 +1627,19 @@ impl PortPlay {
             Step::UndoEvaluation { mode } => self.undo_evaluation(mode.resolve_int("DCM_undo_mode")?),
             Step::DynamicEvaluate { drags, option, mode } => self.dynamic_evaluate(drags, option, mode)?,
             Step::ConstraintBalance => self.constraint_balance(),
+            Step::HelpParameter { geometry, dimension } => self.help_parameter(*geometry, *dimension),
+            Step::HelpParameters { dimension } => self.help_parameters(*dimension),
+            Step::SplineEvaluator {
+                geometry,
+                parameter,
+                derivatives,
+                side,
+            } => self.spline_evaluator(
+                *geometry,
+                *parameter,
+                *derivatives,
+                side.resolve_int("DCM_discontinuity_side")?,
+            ),
         })
     }
 
@@ -1593,6 +1680,11 @@ impl PortPlay {
             Some(PortNode::R(Some(r))) => ("DCM_status_r", PortPointer::R(r)),
             Some(PortNode::V(v)) => ("DCM_status_v", PortPointer::V(v)),
             Some(PortNode::E(Some(e))) => ("DCM_status_e", PortPointer::E(e)),
+            Some(PortNode::P(Some(p))) => ("DCM_status_p", PortPointer::P(p)),
+            Some(PortNode::P(None)) => {
+                self.not_done("status", format!("the library gave a null node for {id}"));
+                return Ok(());
+            }
             Some(_) => {
                 return Err(format!(
                     "the C runner gives the null node of {id} to the status function, and the port has no null node"
@@ -1611,6 +1703,7 @@ impl PortPlay {
             PortPointer::R(r) => system.status_r(r),
             PortPointer::V(v) => system.status_v(v),
             PortPointer::E(e) => system.status_e(e),
+            PortPointer::P(p) => system.status_p(p),
             other => unreachable!("the status step gives a node, not {other:?}"),
         })?;
         self.finish_return(name, Some(Value::Int(status.into())));
@@ -1646,6 +1739,7 @@ impl PortPlay {
             PortNode::R(r) => ("DCM_erase_r", r.map(PortPointer::R)),
             PortNode::E(e) => ("DCM_erase_e", e.map(PortPointer::E)),
             PortNode::V(v) => ("DCM_erase_v", Some(PortPointer::V(v))),
+            PortNode::P(p) => ("DCM_erase_p", p.map(PortPointer::P)),
         };
         let argument = object.map_or(Value::Null, |object| self.system.app.number(object));
         self.call(name, vec![argument]);
@@ -1657,6 +1751,7 @@ impl PortPlay {
                 PortPointer::R(r) => system.erase_r(r),
                 PortPointer::E(e) => system.erase_e(e),
                 PortPointer::V(v) => system.erase_v(v),
+                PortPointer::P(p) => system.erase_p(p),
                 other => unreachable!("the erase step gives a node, not {other:?}"),
             })?;
         }
@@ -1684,8 +1779,13 @@ impl PortPlay {
     /// Add the node `id`: `add_g` for a geometry, `add_r` for a dimension on one geometry, or `add_d`, `add_d3`, or
     /// `add_d4` for a dimension on two, three, or four geometries.
     fn add(&mut self, id: u32) -> StepOutcome {
+        let pair = self.system.app.state.borrow().model.parameter_pair(id);
+        if let Some(pair) = pair {
+            return self.add_dp(id, pair);
+        }
         let node = self.system.app.state.borrow().model.node(id).cloned();
         match node {
+            Some(Node::Geometry(Shape::Spline(spline))) => return self.add_spline(id, &spline),
             Some(Node::Geometry(_)) => {
                 self.call("DCM_add_g", vec![Value::App(id)]);
                 let added = self.guarded(|system| system.add_g(app_ptr(id)))?;
@@ -1740,8 +1840,8 @@ impl PortPlay {
         Ok(())
     }
 
-    /// Add the term `id` to the equation `equation`: `DCM_add_v_to_e` for a variable, or `DCM_add_g_to_e` for a
-    /// geometry, as the C runner records them. A p node is not in the port.
+    /// Add the term `id` to the equation `equation`: `DCM_add_v_to_e` for a variable, `DCM_add_g_to_e` for a geometry,
+    /// or `DCM_add_p_to_e` for a p node, as the C runner records them. A null p node gets the record of the C runner.
     fn add_term(&mut self, id: u32, equation: u32, node: u32) -> StepOutcome {
         let Some(PortNode::E(Some(e))) = self.nodes.get(&equation).copied() else {
             self.not_done("add", format!("the node {equation} is not in the system"));
@@ -1750,6 +1850,11 @@ impl PortPlay {
         let (name, object) = match self.nodes.get(&node).copied() {
             Some(PortNode::V(v)) => ("DCM_add_v_to_e", PortPointer::V(v)),
             Some(PortNode::G(Some(g))) => ("DCM_add_g_to_e", PortPointer::G(g)),
+            Some(PortNode::P(Some(p))) => ("DCM_add_p_to_e", PortPointer::P(p)),
+            Some(PortNode::P(None)) => {
+                self.not_done("add", format!("the library gave a null node for {node}"));
+                return Ok(());
+            }
             _ => {
                 self.not_done("add", format!("the node {node} is not in the system"));
                 return Ok(());
@@ -1765,7 +1870,8 @@ impl PortPlay {
         let result = self.guarded(|system| match object {
             PortPointer::V(v) => system.add_v_to_e(ac, e, v),
             PortPointer::G(g) => system.add_g_to_e(ac, e, g),
-            other => unreachable!("a term is a variable or a geometry, not {other:?}"),
+            PortPointer::P(p) => system.add_p_to_e(ac, e, p),
+            other => unreachable!("a term is a variable, a geometry, or a p node, not {other:?}"),
         })?;
         self.finish_return(name, Some(Value::Int(result.into())));
         Ok(())
@@ -1845,6 +1951,82 @@ impl PortPlay {
         Ok(())
     }
 
+    /// Add the spline `id`: `DCM_add_spline_g`, as the C runner records it. The port stops in the core (task B.3).
+    /// O(n) in the control points.
+    fn add_spline(&mut self, id: u32, spline: &SplineSpec) -> StepOutcome {
+        let mut values = Vec::with_capacity(spline.control_nodes.len());
+        for g in &spline.control_nodes {
+            match self.g_node(*g, "add") {
+                Some(node) => values.push(self.system.app.number(PortPointer::G(node))),
+                None => return Ok(()),
+            }
+        }
+        match add_spline_args(id, spline, values) {
+            Ok(args) => self.call("DCM_add_spline_g", args),
+            Err(error) => {
+                self.not_done("add", error.to_string());
+                return Ok(());
+            }
+        }
+        self.guarded(|system| system.add_spline_g(app_ptr(id)))?
+    }
+
+    /// Return the node of the dimension `id` for the help parameter steps, or record why the runner does not do the
+    /// step, as the C runner does.
+    fn help_dimension(&self, id: u32) -> Option<HelpDimension> {
+        match self.nodes.get(&id) {
+            Some(PortNode::D(Some(d))) => Some(HelpDimension::D(*d)),
+            Some(PortNode::R(Some(r))) => Some(HelpDimension::R(*r)),
+            _ => {
+                self.not_done("help_parameter", format!("the dimension {id} has no live node"));
+                None
+            }
+        }
+    }
+
+    /// `DCM_help_parameter(ds, g, d)`, as the C runner records it. The port stops in the core (task B.3).
+    fn help_parameter(&mut self, geometry: u32, dimension: u32) -> StepOutcome {
+        let (Some(g), Some(d)) = (self.g_node(geometry, "help_parameter"), self.help_dimension(dimension)) else {
+            return Ok(());
+        };
+        let args = vec![self.system.app.number(PortPointer::G(g)), self.dimension_number(d)];
+        self.call("DCM_help_parameter", args);
+        self.guarded(|system| system.help_parameter(g, d))?
+    }
+
+    /// `DCM_help_parameters(ds, d, values)`, as the C runner records it. The port stops in the core (task B.3).
+    fn help_parameters(&mut self, dimension: u32) -> StepOutcome {
+        let Some(d) = self.help_dimension(dimension) else {
+            return Ok(());
+        };
+        self.call("DCM_help_parameters", vec![self.dimension_number(d)]);
+        self.guarded(|system| system.help_parameters(d))?
+    }
+
+    /// `DCM_spline_evaluator(ds, g, t, n, side, values)`, as the C runner records it. The port stops in the core (task
+    /// B.3).
+    fn spline_evaluator(&mut self, geometry: u32, t: f64, n: i32, side: i32) -> StepOutcome {
+        let Some(g) = self.g_node(geometry, "spline_evaluator") else {
+            return Ok(());
+        };
+        let args = vec![
+            self.system.app.number(PortPointer::G(g)),
+            Value::F64(t.into()),
+            Value::Int(n.into()),
+            Value::Int(side.into()),
+        ];
+        self.call("DCM_spline_evaluator", args);
+        self.guarded(|system| system.spline_evaluator(g, t, n, side))?
+    }
+
+    /// Return the log value of a dimension node of the help parameter steps.
+    fn dimension_number(&self, d: HelpDimension) -> Value {
+        match d {
+            HelpDimension::D(d) => self.system.app.number(PortPointer::D(d)),
+            HelpDimension::R(r) => self.system.app.number(PortPointer::R(r)),
+        }
+    }
+
     /// Add the p node `id`: `DCM_parameter_node` or `DCM_parameter_node_at_end`, as the C runner records them. The
     /// port stops in the core (task B.2).
     fn add_p(&mut self, id: u32, parameter: &Parameter) -> StepOutcome {
@@ -1874,7 +2056,8 @@ impl PortPlay {
                 self.system.app.number(PortPointer::D(d)),
             ];
             self.call("DCM_parameter_node", args);
-            self.guarded(|system| system.parameter_node(ap, g, d))?;
+            let added = self.guarded(|system| system.parameter_node(ap, g, d))?;
+            self.finish_p(id, "DCM_parameter_node", added);
         } else {
             let end = parameter.end;
             let args = vec![
@@ -1883,8 +2066,40 @@ impl PortPlay {
                 Value::Int(end.into()),
             ];
             self.call("DCM_parameter_node_at_end", args);
-            self.guarded(|system| system.parameter_node_at_end(ap, d, end))?;
+            let added = self.guarded(|system| system.parameter_node_at_end(ap, d, end))?;
+            self.finish_p(id, "DCM_parameter_node_at_end", added);
         }
+        Ok(())
+    }
+
+    /// Record the return of the add function `name` of the p node `id`, and keep the p node.
+    fn finish_p(&mut self, id: u32, name: &str, added: Option<Id<PNode>>) {
+        let result = added.map_or(Value::Null, |p| self.system.app.number(PortPointer::P(p)));
+        self.finish_return(name, Some(result));
+        self.nodes.insert(id, PortNode::P(added));
+    }
+
+    /// `DCM_add_dp(ds, ad, p1, p2)` for the dimension `id` between the p nodes `pair`, as the C runner records it. A
+    /// null p node goes to the core as `None`.
+    fn add_dp(&mut self, id: u32, pair: [u32; 2]) -> StepOutcome {
+        let mut p = [None; 2];
+        for (slot, pid) in p.iter_mut().zip(pair) {
+            let Some(PortNode::P(node)) = self.nodes.get(&pid).copied() else {
+                self.not_done("add", format!("the node {pid} is not in the system"));
+                return Ok(());
+            };
+            *slot = node;
+        }
+        let [p1, p2] = p;
+        let mut args = vec![Value::App(id)];
+        for node in p {
+            args.push(node.map_or(Value::Null, |p| self.system.app.number(PortPointer::P(p))));
+        }
+        self.call("DCM_add_dp", args);
+        let added = self.guarded(|system| system.add_dp(app_ptr(id), p1, p2))?;
+        let result = added.map_or(Value::Null, |d| self.system.app.number(PortPointer::D(d)));
+        self.finish_return("DCM_add_dp", Some(result));
+        self.nodes.insert(id, PortNode::D(added));
         Ok(())
     }
 
@@ -1986,8 +2201,15 @@ impl PortPlay {
         Ok(())
     }
 
-    /// `fix` on the geometry `id`.
+    /// `fix` on the geometry `id`, or `DCM_fix_p` on the p node `id`. A null p node gets the record of the C runner.
     fn fix(&mut self, id: u32) -> StepOutcome {
+        if let Some(PortNode::P(Some(p))) = self.nodes.get(&id).copied() {
+            let args = vec![self.system.app.number(PortPointer::P(p))];
+            self.call("DCM_fix_p", args);
+            self.guarded(|system| system.fix_p(p))?;
+            self.finish_return("DCM_fix_p", None);
+            return Ok(());
+        }
         let Some(node) = self.g_node(id, "fix") else {
             return Ok(());
         };

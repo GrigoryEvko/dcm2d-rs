@@ -68,15 +68,21 @@ impl<F: Application> System<F> {
     /// `DCM2_pattern_node::initialise_after_constraints` (0x79d970): slot 373 (`initialise_value`), then slot 371
     /// (`check_for_bad_user_value`). The two slots of the linear pattern node are
     /// [`Self::linear_pattern_initialise_value`] and the empty `DCM2_pattern_node::check_for_bad_user_value`
-    /// (0x7a5520).
-    ///
-    /// The port does not run slot 197 of a circular pattern node (0x7a3fe0 and 0x79e5e0): refer to the known
-    /// difference of `p4_circular_pattern` (task B.4).
+    /// (0x7a5520). The two slots of the circular pattern node are `circular_pattern_initialise_value` (0x7a3fe0) and
+    /// `circular_check_for_bad_user_value` (0x79e5e0).
     pub(crate) fn initialise_after_constraints(&mut self, p: Id<Partition>) {
         let unknown = self.partitions[p].unknown;
         for g in nodes_of(&self.g_nodes, &self.g_lists, unknown) {
-            if self.g_nodes[g].pattern.is_some() && self.geometry(g).kind == GeometryKind::LINEAR_PATTERN {
-                self.linear_pattern_initialise_value(g);
+            if self.g_nodes[g].pattern.is_none() {
+                continue;
+            }
+            match self.geometry(g).kind {
+                GeometryKind::LINEAR_PATTERN => self.linear_pattern_initialise_value(g),
+                GeometryKind::CIRCULAR_PATTERN => {
+                    self.circular_pattern_initialise_value(g);
+                    self.circular_check_for_bad_user_value(g);
+                }
+                _ => {}
             }
         }
     }
@@ -135,23 +141,16 @@ impl<F: Application> System<F> {
     ///
     /// Slot 323 (`from_directed`) of a pattern d node is the base `DCM2_d_node::from_directed`, thus the function
     /// loads a bond: slot 326 (`load_into_bond(b, h, null, false)`) of the first star d node of the star (+528) with
-    /// its first bond (+120). Then [`lpattern_value`] for a linear pattern node.
+    /// its first bond (+120). Then [`lpattern_value`] for a linear pattern node, or `DCM2_cpattern_value` (0x7b6890)
+    /// for a circular pattern node: refer to `determine_value_from_bond`, which also gives the value that the
+    /// original writes with the result 0.
     ///
     /// # Panics
     ///
-    /// If `d` is not a star d node of a pattern star, and for a circular pattern node: `DCM2_cpattern_value`
-    /// (0x7b6890) is not ported (task B.4).
+    /// If `d` is not a star d node of a pattern star.
     pub(crate) fn pattern_value_from_bond(&self, d: Id<DNode>, g: Id<GNode>) -> Option<f64> {
-        let star = self
-            .pattern_star_of_d(d)
-            .unwrap_or_else(|| panic!("determine_value_from_bond (0x79e260) of the d node {d:?} with no pattern star"));
-        let first = self.star_d_nodes(star)[0];
-        let (b, _) = self.load_into_bond(self.d_nodes[first].bonds[0], false);
-        assert!(
-            self.geometry(g).kind == GeometryKind::LINEAR_PATTERN,
-            "DCM2_cpattern_value (0x7b6890) of determine_value_from_bond comes with task B.4"
-        );
-        lpattern_value(&b)
+        let mut value = 0.0;
+        self.determine_value_from_bond(d, g, &mut value).then_some(value)
     }
 }
 

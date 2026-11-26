@@ -507,10 +507,19 @@ impl<F: Application> System<F> {
         if w == 2 && k == 2 { 23 } else { 4 }
     }
 
-    /// `DCM2_g_node::locally_resolvable(alt, V)` (0x9095e0, notes section 115.9): 0 for the slice with V = 0.
-    fn locally_resolvable(u: &ResolvingUtil) -> i32 {
+    /// `DCM2_g_node::locally_resolvable(alt, V)` (0x9095e0, notes section 115.9): 0 for the slice with V = 0. The
+    /// last test is the tail call of `min_dist_ineq_resolvable` (0x90966b, [`Self::min_dist_ineq_resolvable`]).
+    ///
+    /// # Panics
+    ///
+    /// For V ≠ 0, and if `min_dist_ineq_resolvable` gives 31 (`min_dist_ineq_resolvable_s_index` and
+    /// `min_dist_ineq_resolvable_resolve` are not in the slice).
+    fn locally_resolvable(&self, g: Id<GNode>, u: &ResolvingUtil) -> i32 {
         if u.v != 0 {
             not_in_slice("DCM2_g_node::locally_numerical_resolvable", 0x90_91a0, "N.3");
+        }
+        if self.min_dist_ineq_resolvable(g) != 0 {
+            not_in_slice("the code 31 of min_dist_ineq_resolvable", 0x6f_0f40, "N.3 part l");
         }
         0
     }
@@ -620,7 +629,7 @@ impl<F: Application> System<F> {
         if !ir {
             if t == 2 && u.ic > 0 && u.d > 0 && u.d <= u.pos {
                 return if Self::coupled_constraints(u) {
-                    Self::locally_resolvable(u)
+                    self.locally_resolvable(g, u)
                 } else {
                     1
                 };
@@ -630,7 +639,7 @@ impl<F: Application> System<F> {
         // `pos_only_allowed` (0x42dde0) is true: +328 is null in the slice.
         if u.ac > u.ang && u.pos == u.d {
             return if Self::coupled_constraints(u) {
-                Self::locally_resolvable(u)
+                self.locally_resolvable(g, u)
             } else {
                 1
             };
@@ -644,7 +653,7 @@ impl<F: Application> System<F> {
                 return 4;
             }
             if Self::coupled_constraints(u) {
-                return Self::locally_resolvable(u);
+                return self.locally_resolvable(g, u);
             }
             if self.equivalent_supports(g, u) {
                 return self.point(g, u, with_stack);
@@ -655,7 +664,7 @@ impl<F: Application> System<F> {
             return self.two(g, u.d, u, want, with_stack);
         }
         if Self::coupled_constraints(u) {
-            return Self::locally_resolvable(u);
+            return self.locally_resolvable(g, u);
         }
         if self.equivalent_supports(g, u) {
             return self.two(g, u.d, u, want, with_stack);
@@ -711,7 +720,7 @@ impl<F: Application> System<F> {
         if partial != 0 {
             return partial;
         }
-        Self::locally_resolvable(u)
+        self.locally_resolvable(g, u)
     }
 
     /// R(x) of the notes: slot 165, `resolvable(null, null, true, null)`. O(n).

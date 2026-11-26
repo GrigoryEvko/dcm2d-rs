@@ -1,0 +1,33 @@
+{
+  "name": "b3_point_ellipse_distance",
+  "description": "B.3: a distance from a point to an ellipse (notes, section 123). The fixed ellipse 1 with the center (1, 0.5), the direction (0.6, 0.8), and the radii 3 and 1.5. The free point 2 is at the distance 1 from the ellipse, with the help parameter 1.2 on the ellipse. The steps: the add, CGHandler::solve, the help parameter, a new distance with basicSolve, and the help parameter again.",
+  "profile": "comsol",
+  "geometry": [
+    { "id": 1, "ellipse": { "center": [1.0, 0.5], "direction": [0.6, 0.8], "major_radius": 3.0, "minor_radius": 1.5 } },
+    { "id": 2, "point": [0.0, 3.0] }
+  ],
+  "dimensions": [
+    { "id": 10, "type": "DCM_DISTANCE", "value": 1.0, "geometry": [2, 1], "help_parameters": { "1": 1.2 } }
+  ],
+  "steps": [
+    { "op": "set_option", "option": "DCM_OP_USE_WORST_PARTIAL_STATUS_ON" },
+    { "op": "set_option", "option": "DCM_OP_CHAIN_SOLVING_ON" },
+    { "op": "set_option", "option": "DCM_OP_ABORT_ON" },
+    { "op": "set_option2", "key": 17703, "value": 0 },
+    { "op": "set_option2", "key": 10440, "value": 0 },
+    { "op": "add", "id": 1 }, { "op": "status", "id": 1 }, { "op": "fix", "id": 1 },
+    { "op": "add", "id": 2 }, { "op": "status", "id": 2 },
+    { "op": "add", "id": 10 },
+    { "op": "reset", "n": 0 },
+    { "op": "re_evaluate" },
+    { "op": "status", "id": 1 }, { "op": "status", "id": 2 }, { "op": "status", "id": 10 },
+    { "op": "constraint_balance" },
+    { "op": "snapshot" },
+    { "op": "help_parameter", "geometry": 1, "dimension": 10 },
+    { "op": "set_value", "id": 10, "value": 0.5 },
+    { "op": "re_evaluate" },
+    { "op": "status", "id": 2 }, { "op": "status", "id": 10 },
+    { "op": "snapshot" },
+    { "op": "help_parameter", "geometry": 1, "dimension": 10 }
+  ]
+}

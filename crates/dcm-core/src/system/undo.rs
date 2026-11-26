@@ -139,8 +139,7 @@ impl<F: Application> System<F> {
 
     /// `DCM2_idimension_system::undo()` (0x641830): the undo to the initial state. O(n) in the nodes.
     ///
-    /// 1. The apply-transforms state 1. `undo_inversion_flag_to_previous` on the three g lists changes the bits 0 to 2
-    ///    of geometry +376 of a circle, which the port does not keep.
+    /// 1. The apply-transforms state 1, then [`Self::undo_inversions_to_previous`].
     /// 2. If `e_status` is not 1, 2, or 3: `reset(P, true)` ([`Self::reset`]), [`Self::invert_transforms`] on the
     ///    unknown list only, and [`Self::toggle_status`]. `e_status` does not change.
     /// 3. Else: [`Self::invert_transforms`] on the unknown, the resolved, and the unresolved list, and
@@ -152,6 +151,7 @@ impl<F: Application> System<F> {
     /// d nodes of the slice do not have.
     pub fn undo_to_initial(&mut self, p: Id<Partition>) {
         self.globals.apply_state = ApplyState(1);
+        self.undo_inversions_to_previous(p);
         let e_status = self.partitions[p].e_status;
         if !(1..=3).contains(&e_status) {
             self.reset(p, true);
@@ -181,8 +181,8 @@ impl<F: Application> System<F> {
     ///
     /// The apply-transforms state 4 (`mov esi, 4` at 0x437c12), [`Self::invert_transforms_last_step`] on the unknown,
     /// the resolved, and the unresolved list, and [`Self::toggle_to_inter_status`]. `undo_help_points_last_step` acts
-    /// only on help points, and `undo_inversions_to_inter` only on geometry +376 of a circle. Then `set_e_status`: 1 if
-    /// `e_status` is 3, with the bytes +2805 and +2806 = 1 and the manager byte +1120 = 0. Else 3.
+    /// only on help points. Then [`Self::undo_inversions_to_inter`] and `set_e_status`: 1 if `e_status` is 3, with the
+    /// bytes +2805 and +2806 = 1 and the manager byte +1120 = 0. Else 3.
     pub fn undo_to_last_step(&mut self, p: Id<Partition>) {
         self.globals.apply_state = ApplyState(4);
         let q = &self.partitions[p];
@@ -190,6 +190,7 @@ impl<F: Application> System<F> {
             self.invert_transforms_last_step(list);
         }
         self.toggle_to_inter_status(p);
+        self.undo_inversions_to_inter(p);
         let q = &mut self.partitions[p];
         if q.e_status == 3 {
             q.e_status = 1;
@@ -249,12 +250,13 @@ impl<F: Application> System<F> {
 
     /// `DCM2_idimension_system::toggle_status()` (0x638160): `toggle_status` on the unresolved, the resolved, and the
     /// unknown list (0x72a7d0), on the dimension list and the system dimension list (0x72df90), and on the radius list
-    /// (0x72eda0). The system radius list, the e lists, and the high-level PGM list are empty in the port. O(n).
+    /// and the system radius list (+152) of a radius drag (0x72eda0). The e lists and the high-level PGM list are
+    /// empty in the port. O(n).
     pub fn toggle_status(&mut self, p: Id<Partition>) {
         let q = &self.partitions[p];
         let (unknown, resolved, unresolved, dimensions, system) =
             (q.unknown, q.resolved, q.unresolved, q.dimensions, q.system_dimensions);
-        let radii = q.radii;
+        let (radii, system_radii) = (q.radii, q.system_radii);
         for list in [unresolved, resolved, unknown] {
             for g in nodes_of(&self.g_nodes, &self.g_lists, list) {
                 self.g_toggle_status(g, 0);
@@ -265,12 +267,44 @@ impl<F: Application> System<F> {
                 self.d_toggle_status(d, 0);
             }
         }
-        if let Some(radii) = radii {
+        for radii in [radii, system_radii].into_iter().flatten() {
             let k = status_slot(self.globals.apply_state.0);
             for r in nodes_of(&self.r_nodes, &self.r_lists, radii) {
                 let node = &mut self.r_nodes[r];
                 std::mem::swap(&mut node.s_status[k], &mut node.stored_status[0]);
                 std::mem::swap(&mut node.status, &mut node.previous_status[1]);
+            }
+        }
+    }
+
+    /// `DCM2_idimension_system::undo_inversions_to_previous()` (0x63c860): `DCM2_geometry::undo_inversion_flag_to_previous`
+    /// (0x663780) on each geometry of the unknown, the resolved, and the unresolved list. For a circle (the type bits
+    /// 0x404), bit 0 and bit 2 of +376 change places. O(n).
+    pub fn undo_inversions_to_previous(&mut self, p: Id<Partition>) {
+        self.swap_inversion_bits(p, 1);
+    }
+
+    /// `DCM2_idimension_system::undo_inversions_to_inter()` (0x63c820): `DCM2_geometry::undo_inversion_flag_to_inter`
+    /// (0x663740) on each geometry of the unknown, the resolved, and the unresolved list. For a circle (the type bits
+    /// 0x404), bit 1 and bit 2 of +376 change places. O(n).
+    pub fn undo_inversions_to_inter(&mut self, p: Id<Partition>) {
+        self.swap_inversion_bits(p, 2);
+    }
+
+    /// The exchange of the bit `bit` and bit 2 (the mask 4) of +376 of each circle of the three g lists, for
+    /// [`Self::undo_inversions_to_previous`] and [`Self::undo_inversions_to_inter`]. O(n).
+    fn swap_inversion_bits(&mut self, p: Id<Partition>, bit: u32) {
+        let q = &self.partitions[p];
+        for list in [q.unknown, q.resolved, q.unresolved] {
+            for g in nodes_of(&self.g_nodes, &self.g_lists, list) {
+                let geometry = self.geometry_mut(g);
+                if geometry.type_bit & 0x404 == 0 {
+                    continue;
+                }
+                let flags = geometry.inversion_376;
+                let mut new = if flags & bit == 0 { flags & !4 } else { flags | 4 };
+                new = if flags & 4 == 0 { new & !bit } else { new | bit };
+                geometry.inversion_376 = new;
             }
         }
     }
@@ -472,5 +506,50 @@ mod tests {
             (s.g_nodes[g2].underdefined, s.g_nodes[g2].previous_underdefined),
             (0, [-1, 16])
         );
+    }
+
+    /// The point 1 and the circle 3 in a new system.
+    fn point_and_circle() -> (System<TestApp>, Id<GNode>, Id<GNode>) {
+        let mut app = TestApp::default();
+        app.shapes.insert(1, Shape::Point([0.0, 0.0]));
+        app.shapes.insert(3, Shape::Circle([0.0, 0.0], 1.0));
+        let mut s = System::new(app, 1.0e-8, 1000.0);
+        let g1 = s.add_g(AppPtr::from_addr(1)).expect("a point");
+        let c = s.add_g(AppPtr::from_addr(3)).expect("a circle");
+        (s, g1, c)
+    }
+
+    #[test]
+    fn the_inversion_undos_exchange_the_bits_of_a_circle_only() {
+        let (mut s, g1, c) = point_and_circle();
+        let p = s.partition_of(c);
+        assert_eq!(p, s.partition_of(g1));
+        let bits = |s: &mut System<TestApp>, g: Id<GNode>, value: u32| s.geometry_mut(g).inversion_376 = value;
+        bits(&mut s, c, 0b001);
+        bits(&mut s, g1, 0b001);
+        s.undo_inversions_to_previous(p);
+        assert_eq!(s.geometry(c).inversion_376, 0b100);
+        s.undo_inversions_to_previous(p);
+        assert_eq!(s.geometry(c).inversion_376, 0b001);
+        bits(&mut s, c, 0b110);
+        s.undo_inversions_to_inter(p);
+        assert_eq!(s.geometry(c).inversion_376, 0b110);
+        bits(&mut s, c, 0b1010);
+        s.undo_inversions_to_inter(p);
+        assert_eq!(s.geometry(c).inversion_376, 0b1100);
+        // A point keeps its bits.
+        assert_eq!(s.geometry(g1).inversion_376, 0b001);
+    }
+
+    #[test]
+    fn toggle_status_also_exchanges_the_statuses_of_the_system_radius_list() {
+        let (mut s, _, c) = point_and_circle();
+        let r = s.set_drag_radius(c, 2).expect("an r node");
+        let p = s.partition_of(c);
+        s.globals.apply_state = ApplyState(1);
+        s.r_nodes[r].s_status = [11; 3];
+        s.r_nodes[r].stored_status = [1, 4];
+        s.toggle_status(p);
+        assert_eq!((s.r_nodes[r].s_status[0], s.r_nodes[r].stored_status), (1, [11, 4]));
     }
 }

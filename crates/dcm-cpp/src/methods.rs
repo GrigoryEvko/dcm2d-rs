@@ -1,4 +1,4 @@
-//! The C++ methods of `dimension_system` that call the core: the 45 of the 50 COMSOL imports that the core supports,
+//! The C++ methods of `dimension_system` that call the core: the 49 of the 50 COMSOL imports that the core supports,
 //! and 5 more symbols of the original for the test oracle (the second names of the constructors and the destructor,
 //! the constructors with two resolution values, and `evaluate`).
 //!
@@ -8,7 +8,7 @@
 use core::ffi::{c_int, c_void};
 
 use dcm_capi::frustum::CApp;
-use dcm_capi::{balance, edit, equations, patterns, query, solve, system};
+use dcm_capi::{balance, curves, edit, equations, patterns, query, solve, system};
 use dcm_core::manager::Resolutions;
 use dcm_core::system::System;
 use dcm_types::enums::{EvaluationType, SolvingMode};
@@ -291,6 +291,30 @@ forward! {
     /// `dimension_system::add_copy_g(void *, g_node *)` (0x39cdd0). Refer to `DCM_add_copy_g` (0x39a6b0).
     add_copy_g = "_ZN16dimension_system10add_copy_gEPvP6g_node"
         => patterns::DCM_add_copy_g: fn(app_ptr: *mut c_void, gn: *mut ffi::g_node) -> *mut ffi::g_node;
+    /// `dimension_system::add_spline_g(void *, DCM_bs_data *, DCM_bs_status *)` (0x39cf90). Refer to
+    /// `DCM_add_spline_g` (0x39a6c0).
+    add_spline_g = "_ZN16dimension_system12add_spline_gEPvP11DCM_bs_dataP13DCM_bs_status"
+        => curves::DCM_add_spline_g: fn(
+            app_ptr: *mut c_void,
+            bs_data: *mut ffi::DCM_bs_data,
+            bs_status: *mut ffi::DCM_bs_status
+        ) -> *mut ffi::g_node;
+    /// `dimension_system::help_parameter(g_node *, d_node *)` (0x3a5320). Refer to `DCM_help_parameter` (0x39ab00).
+    help_parameter = "_ZN16dimension_system14help_parameterEP6g_nodeP6d_node"
+        => curves::DCM_help_parameter: fn(gn: *mut ffi::g_node, dn: *mut ffi::d_node) -> f64;
+    /// `dimension_system::help_parameters(d_node *, double *)` (0x3a5500). Refer to `DCM_help_parameters` (0x39ab10).
+    help_parameters = "_ZN16dimension_system15help_parametersEP6d_nodePd"
+        => curves::DCM_help_parameters: fn(dn: *mut ffi::d_node, values: *mut f64) -> c_int;
+    /// `dimension_system::spline_evaluator(g_node *, double, int, DCM_discontinuity_side, double *)` (0x39e530).
+    /// Refer to `DCM_spline_evaluator` (0x39a730).
+    spline_evaluator = "_ZN16dimension_system16spline_evaluatorEP6g_nodedi22DCM_discontinuity_sidePd"
+        => curves::DCM_spline_evaluator: fn(
+            gn: *mut ffi::g_node,
+            value: f64,
+            n: c_int,
+            discontinuity_side: ffi::DCM_discontinuity_side,
+            values: *mut f64
+        ) -> ffi::DCM_bs_status;
     /// `dimension_system::fix(g_node *)` (0x3a5fc0). Refer to `DCM_fix` (0x39ab60).
     fix = "_ZN16dimension_system3fixEP6g_node" => edit::DCM_fix: fn(gn: *mut ffi::g_node);
     /// `dimension_system::erase(g_node *)` (0x3a1fb0). Refer to `DCM_erase_g` (0x39a910).

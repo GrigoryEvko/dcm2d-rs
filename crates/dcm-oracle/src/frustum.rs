@@ -374,6 +374,8 @@ unsafe extern "C" fn g_identify(pointer: *mut c_void) -> ffi::DCM_g_type {
             Shape::Point(_) => ffi::DCM_g_type::DCM_POINT,
             Shape::Line { .. } => ffi::DCM_g_type::DCM_LINE,
             Shape::Circle { .. } => ffi::DCM_g_type::DCM_CIRCLE,
+            Shape::Ellipse { .. } => ffi::DCM_g_type::DCM_ELLIPSE,
+            Shape::Spline(_) => ffi::DCM_g_type::DCM_SPLINE,
         };
         Ok((
             Record::args(vec![Value::App(id)]).result(Value::Int(kind.0.into())),
@@ -504,14 +506,24 @@ unsafe extern "C" fn scale_transform(value: f64, pointer: *mut c_void) {
     value_output("scale_transform", value, pointer);
 }
 
-/// `DCM_set_major_radius`: record the major radius of an ellipse.
-unsafe extern "C" fn set_major_radius(value: f64, pointer: *mut c_void) {
-    value_output("set_major_radius", value, pointer);
+/// The body of `set_major_radius` and `set_minor_radius`: record the radius and write it into the ellipse of the
+/// model, as COMSOL does (BCH 0x46620, 0x46650).
+fn ellipse_radius_output(name: &'static str, major: bool, value: f64, pointer: *mut c_void) {
+    callback(name, (), |session| {
+        let id = app(pointer)?;
+        session.model.set_ellipse_radius(id, major, value)?;
+        Ok((Record::args(vec![Value::F64(value.into()), Value::App(id)]), ()))
+    });
 }
 
-/// `DCM_set_minor_radius`: record the minor radius of an ellipse.
+/// `DCM_set_major_radius`: record the major radius of an ellipse and write it into the model.
+unsafe extern "C" fn set_major_radius(value: f64, pointer: *mut c_void) {
+    ellipse_radius_output("set_major_radius", true, value, pointer);
+}
+
+/// `DCM_set_minor_radius`: record the minor radius of an ellipse and write it into the model.
 unsafe extern "C" fn set_minor_radius(value: f64, pointer: *mut c_void) {
-    value_output("set_minor_radius", value, pointer);
+    ellipse_radius_output("set_minor_radius", false, value, pointer);
 }
 
 /// `DCM_bi_scale_transform`: record the two scales of a set with two scales.
@@ -1199,38 +1211,66 @@ unsafe extern "C" fn abort() -> c_int {
     callback("abort", 0, |_| Ok((Record::args(Vec::new()).result(Value::Int(0)), 0)))
 }
 
-/// `DCM_ellipse_center`: write the center of an ellipse. The scenario format has no ellipse, thus each call records
-/// an error.
+/// `DCM_ellipse_center`: write the center of an ellipse. For a geometry that is not an ellipse, the call records an
+/// error.
 unsafe extern "C" fn ellipse_center(values: *mut f64, pointer: *mut c_void) {
     // SAFETY: the library gives a buffer of two values.
-    unsafe { vector("ellipse_center", values, pointer, |_| None) };
+    unsafe {
+        vector("ellipse_center", values, pointer, |shape| match shape {
+            Shape::Ellipse { center, .. } => Some(*center),
+            _ => None,
+        });
+    }
 }
 
-/// `DCM_ellipse_direction`: write the major direction of an ellipse. The scenario format has no ellipse, thus each
-/// call records an error.
+/// `DCM_ellipse_direction`: write the major direction of an ellipse. For a geometry that is not an ellipse, the call
+/// records an error.
 unsafe extern "C" fn ellipse_direction(values: *mut f64, pointer: *mut c_void) {
     // SAFETY: the library gives a buffer of two values.
-    unsafe { vector("ellipse_direction", values, pointer, |_| None) };
+    unsafe {
+        vector("ellipse_direction", values, pointer, |shape| match shape {
+            Shape::Ellipse { direction, .. } => Some(*direction),
+            _ => None,
+        });
+    }
 }
 
-/// The body of `ellipse_major_radius` and `ellipse_minor_radius`. The scenario format has no ellipse, thus each call
+/// Return the major radius (`major` true) or the minor radius of an ellipse shape, or `None` for a different shape.
+#[must_use]
+pub fn ellipse_radius_of(shape: &Shape, major: bool) -> Option<f64> {
+    match shape {
+        Shape::Ellipse {
+            major_radius,
+            minor_radius,
+            ..
+        } => Some(if major { *major_radius } else { *minor_radius }),
+        _ => None,
+    }
+}
+
+/// The body of `ellipse_major_radius` and `ellipse_minor_radius`. For a geometry that is not an ellipse, the call
 /// records an error and gives 0.
-fn ellipse_radius(name: &'static str, pointer: *mut c_void) -> f64 {
+fn ellipse_radius(name: &'static str, major: bool, pointer: *mut c_void) -> f64 {
     callback(name, 0.0, |session| {
         let id = app(pointer)?;
         let shape = session.model.shape(id)?;
-        Err(format!("app#{id} is a {shape:?}, and {name} does not apply"))
+        let radius = ellipse_radius_of(shape, major)
+            .ok_or_else(|| format!("app#{id} is a {shape:?}, and {name} does not apply"))?;
+        Ok((
+            Record::args(vec![Value::App(id)]).result(Value::F64(radius.into())),
+            radius,
+        ))
     })
 }
 
 /// `DCM_ellipse_major_radius`: give the major radius of an ellipse.
 unsafe extern "C" fn ellipse_major_radius(pointer: *mut c_void) -> f64 {
-    ellipse_radius("ellipse_major_radius", pointer)
+    ellipse_radius("ellipse_major_radius", true, pointer)
 }
 
 /// `DCM_ellipse_minor_radius`: give the minor radius of an ellipse.
 unsafe extern "C" fn ellipse_minor_radius(pointer: *mut c_void) -> f64 {
-    ellipse_radius("ellipse_minor_radius", pointer)
+    ellipse_radius("ellipse_minor_radius", false, pointer)
 }
 
 /// The body of `g_transform_bias` and `v_transform_bias`: write the weight 0 and give 0 (`DCM_TRANSFORM_BIAS_NONE`).
@@ -1344,23 +1384,31 @@ unsafe extern "C" fn winding_angle_start_value(_values: *mut f64, pointer: *mut 
     })
 }
 
+/// Return the help parameter of the model for the application pointers `d` and `g`, or `None`.
+fn model_help_parameter(session: &Session, d: *mut c_void, g: *mut c_void) -> Option<f64> {
+    session.model.help_parameter(app_id(d)?, app_id(g)?)
+}
+
 /// `DCM_dimension_parameter`: give the parameter of the help point of a dimension on a parametric geometry. The
-/// original has no default. The scenario format has no parametric geometry, thus the answer is always 0.
+/// original has no default. The answer is the help parameter of the scenario, or 0 with no value. COMSOL throws with
+/// no value (notes, section 123.5).
 unsafe extern "C" fn dimension_parameter(d: *mut c_void, g: *mut c_void) -> f64 {
     callback("dimension_parameter", 0.0, |session| {
+        let value = model_help_parameter(session, d, g).unwrap_or(0.0);
         let args = pointers(session, [d, g]);
-        Ok((Record::args(args).result(Value::F64(0.0.into())), 0.0))
+        Ok((Record::args(args).result(Value::F64(value.into())), value))
     })
 }
 
-/// `DCM_dimension_parameters`: write the two parameters of a dimension. The callback writes two zero values, as the
-/// default of the library (0x540f70) does.
+/// `DCM_dimension_parameters`: write the two parameters of a dimension. With no value in the scenario, the callback
+/// writes two zero values, as the default of the library (0x540f70) does.
 unsafe extern "C" fn dimension_parameters(d: *mut c_void, values: *mut f64) {
     callback("dimension_parameters", (), |session| {
+        let pair = app_id(d).map_or([0.0; 2], |id| session.model.parameters(id));
         let node = session.pointer(d);
         // SAFETY: the library gives room for two values (the default writes 16 bytes).
-        unsafe { write_out(values, [0.0, 0.0])? };
-        Ok((Record::args(vec![node]).out(vec![Value::doubles(&[0.0, 0.0])]), ()))
+        unsafe { write_out(values, pair)? };
+        Ok((Record::args(vec![node]).out(vec![Value::doubles(&pair)]), ()))
     });
 }
 
@@ -1386,32 +1434,56 @@ unsafe extern "C" fn equal_distance_dimension_parameter(
     })
 }
 
-/// `DCM_ellipse_dimension_parameter`: give 1 with no value, as the default of the library (0x540fb0) does.
+/// `DCM_ellipse_dimension_parameter`: with a help parameter in the scenario, write it and give 0
+/// (`DCM_ELLIPSE_PARAMETER_PARAMETER`), as COMSOL does (BCH 0x6a480). Else give 1 with no value, as the default of
+/// the library (0x540fb0) does.
 unsafe extern "C" fn ellipse_dimension_parameter(
     d: *mut c_void,
     g: *mut c_void,
-    _values: *mut f64,
+    values: *mut f64,
 ) -> ffi::DCM_ellipse_parameter {
-    let answer = ffi::DCM_ellipse_parameter(1);
-    callback("ellipse_dimension_parameter", answer, |session| {
+    let vector = ffi::DCM_ellipse_parameter(1);
+    callback("ellipse_dimension_parameter", vector, |session| {
+        let value = model_help_parameter(session, d, g);
         let args = pointers(session, [d, g]);
-        Ok((Record::args(args).result(Value::Int(1)), answer))
+        let Some(value) = value else {
+            return Ok((Record::args(args).result(Value::Int(1)), vector));
+        };
+        // SAFETY: the library gives one writable `double` (0x546270 writes 0 into it before the call).
+        unsafe { write_out(values, [value])? };
+        Ok((
+            Record::args(args)
+                .out(vec![Value::doubles(&[value])])
+                .result(Value::Int(0)),
+            ffi::DCM_ellipse_parameter(0),
+        ))
     })
 }
 
-/// `DCM_dimension_parameter_update`: record the new parameter of the help point of a dimension.
+/// `DCM_dimension_parameter_update`: record the new parameter of the help point of a dimension, and write it into
+/// the model.
 unsafe extern "C" fn dimension_parameter_update(value: f64, d: *mut c_void, g: *mut c_void) {
     callback("dimension_parameter_update", (), |session| {
+        if let (Some(d), Some(g)) = (app_id(d), app_id(g)) {
+            session.model.set_help_parameter(d, g, value)?;
+        }
         let mut args = vec![Value::F64(value.into())];
         args.extend(pointers(session, [d, g]));
         Ok((Record::args(args), ()))
     });
 }
 
-/// `DCM_dimension_parameters_update`: record the two new parameters of a dimension.
+/// `DCM_dimension_parameters_update`: record the two new parameters of a dimension, and write them into the model.
 unsafe extern "C" fn dimension_parameters_update(d: *mut c_void, values: *mut f64) {
     callback("dimension_parameters_update", (), |session| {
         let node = session.pointer(d);
+        if let Some(id) = app_id(d)
+            && !values.is_null()
+        {
+            // SAFETY: the pointer is not null, and the library gives the two values that `dimension_parameters` gets.
+            let pair = unsafe { values.cast::<[f64; 2]>().read_unaligned() };
+            session.model.set_parameters(id, pair)?;
+        }
         // SAFETY: the library gives the two values that `dimension_parameters` gets.
         let data = unsafe { read_in::<2>(values) };
         Ok((Record::args(vec![node, data]), ()))

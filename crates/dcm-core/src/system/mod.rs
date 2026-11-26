@@ -13,6 +13,7 @@ pub mod chain;
 pub mod changes;
 pub mod circle_root;
 pub mod compute;
+pub mod curves;
 pub mod decomposition;
 pub mod delete;
 pub mod depth;
@@ -23,6 +24,7 @@ pub mod drag_circle;
 pub mod drag_compute;
 pub mod drag_partner;
 pub mod drag_plan;
+pub mod drag_radius;
 pub mod dynamic_root;
 pub mod e_node;
 pub mod edit;
@@ -44,6 +46,7 @@ pub mod no_cache;
 pub mod nodes;
 pub mod order;
 pub mod output;
+pub mod p_node;
 pub mod partition;
 pub mod pattern_star;
 pub mod patterns;
@@ -62,6 +65,7 @@ pub mod sets;
 pub mod split;
 pub mod split_line_set;
 pub mod split_off;
+pub mod split_one_point;
 pub mod star;
 pub mod statuses;
 pub mod symmetric;
@@ -287,6 +291,10 @@ pub struct Partition {
     /// `e_node_list` (+184). The original makes the list in the constructor. The port makes it at the first `add_e`
     /// of the partition, thus `None` is an empty list.
     pub equations: Option<Id<NodeList<e_node::ENode>>>,
+    /// The system radius list (+152): the r nodes that `set_drag_radius` (0x4329a0) makes for a radius drag.
+    /// `clean_up_nodes` (0x640850) erases them. The original makes the list in the constructor. The port makes it at
+    /// the first radius drag of the partition, thus `None` is an empty list.
+    pub system_radii: Option<Id<NodeList<RNode>>>,
 }
 
 /// The counters of the specified alignments in the global data of a partition (`DCM2_global_data`, partition +2400).
@@ -352,6 +360,7 @@ impl Partition {
             balance_counts: [0; 2],
             balance_info: balance::BalanceInfo::default(),
             equations: None,
+            system_radii: None,
         }
     }
 }

@@ -2,25 +2,28 @@
 //! g node, and the drag steps of `prepare_for_resolve` (0x64eaf0) and `resolve_geometries` (0x64f210) (notes
 //! sections 72 and 103.4).
 //!
-//! A dragged point or line of the slice has no set, no drag partner, and the drag type 0 (`DCM_DT_GENERAL`). The type 1
+//! A dragged point or line of the slice has no set and the drag type 0 (`DCM_DT_GENERAL`). The type 1
 //! (`DCM_DT_TRANSLATION`) of a point takes the same path (refer to `System::general_drag`). Thus
 //! `apply_drag` fixes the geometry (`set_fixed_state(0, 1)`), and the node becomes a root of the plan.
-//! `unfix_drag_freedom` then releases the node after `resolve_more`. The compute puts the geometry at the target
+//! `unfix_drag_freedom` then releases the node after `resolve_more`. A point that the first `resolve_more` does not
+//! resolve gets a point partner and a minimum DISTANCE in the last unfix. The compute puts the geometry at the target
 //! transform (`set_drag_transform`, refer to `drag_compute`).
 //!
-//! A dragged line that the first `resolve_more` does not resolve gets a drag partner (refer to `drag_partner`). The
-//! port has no rotating line and no translation-only line. The paths that make them stop with a panic that gives the
-//! address and the task.
+//! A dragged line that the first `resolve_more` does not resolve gets a drag partner (refer to `drag_partner`). A
+//! dragged circle gets a point partner (refer to `drag_circle`). The radius drag (type 2) of a circle gets an r node
+//! (refer to `drag_radius`). The port has no rotating line and no translation-only line. The paths that make them
+//! stop with a panic that gives the address and the task.
 
 use d3u::geom::Vec2;
 use dcm_frustum::app::Application;
 
 use super::drag::Drag;
+use super::drag_radius::{DRAG_RADIUS, G_DRAG_VALUE, drag_radius_type, dragging_radius};
 use super::nodes::{FixedState, GNode};
 use super::{Partition, System};
 use crate::model::arena::Id;
-use crate::model::kinds::GeometryKind;
-use crate::model::list::{NodeList, nodes_of};
+use crate::model::kinds::{ConstraintKind, GeometryKind};
+use crate::model::list::{NodeList, move_to_list, nodes_of};
 use crate::model::transform::Transform2d;
 use crate::model::view::ApplyState;
 use crate::numeric::angular_freedoms;
@@ -172,15 +175,17 @@ impl<F: Application> System<F> {
     ///    `e_status` 3 becomes 1. `splines_and_conics_inter_eq_current` acts only on splines and conics.
     /// 4. `set_executing(command)` again, then the drag arrays. For each drag: the node, the type, the identity
     ///    transform, and the value 0. If the node is not fixed by a lock, the transform reads the matrix
-    ///    (`set_transform(m, A, E)`). A transform that is the identity to E and the linear accuracy gives the node the
-    ///    bit 0x100 of +488. With `e_status` 0, `init_drag` makes the drag data. The original keeps the arrays if the
-    ///    count of the drags does not change, and writes each entry again.
+    ///    (`set_transform(m, A, E)`), and a radius drag ([`dragging_radius`]) reads the value. A transform that is the
+    ///    identity to E and the linear accuracy gives the node the bit 0x100 of +488. With `e_status` 0, `init_drag`
+    ///    makes the drag data. The original keeps the arrays if the count of the drags does not change, and writes
+    ///    each entry again.
     /// 5. `replace_offsets`.
     ///
     /// # Panics
     ///
     /// For a partition that is not reset with `e_status` 2 (the drag after an undo with no reset), for a drag type
-    /// other than 0 and 1 (the radius, offset, and scale drags read the value), and for a dragged set (task K.5).
+    /// other than 0, 1, and 2 (the ellipse radius, offset, scale, and position drags, task K.5), and for a dragged
+    /// set (task B.5).
     pub fn prepare_drag(&mut self, p: Id<Partition>, drags: &[Drag], command: i32) -> Option<bool> {
         self.partitions[p].solved_statuses_set = false;
         let mut last = false;
@@ -228,7 +233,7 @@ impl<F: Application> System<F> {
             let g = drag.node;
             let kind = drag.transformation;
             assert!(
-                matches!(kind, DRAG_GENERAL | DRAG_TRANSLATION),
+                matches!(kind, DRAG_GENERAL | DRAG_TRANSLATION | DRAG_RADIUS),
                 "the drag type {kind} in prepare_drag (0x436530) comes with task K.5"
             );
             assert!(
@@ -236,8 +241,12 @@ impl<F: Application> System<F> {
                 "the drag of a set (n_fixed and fixed_gn in prepare_drag, 0x436530) comes with task B.5"
             );
             let mut t = Transform2d::IDENTITY;
+            let mut value = 0.0;
             if !self.fixing_by_lock(g) {
                 t.set_transform(Some(&drag.matrix), angular, epsilon, None, None, None);
+                if dragging_radius(kind) {
+                    value = drag.value;
+                }
             }
             if t.am_i_identity(epsilon, accuracy) {
                 self.g_nodes[g].flags |= G_DRAG_IDENTITY;
@@ -248,7 +257,7 @@ impl<F: Application> System<F> {
             arrays.nodes.push(g);
             arrays.types.push(kind);
             arrays.transforms.push(t);
-            arrays.values.push(0.0);
+            arrays.values.push(value);
         }
         self.partitions[p].drag_arrays = arrays;
         self.replace_offsets(p);
@@ -308,12 +317,12 @@ impl<F: Application> System<F> {
     /// (0x64eaf0) with the status `2 − byte +2592`. O(n) in the drags.
     ///
     /// The node gets the drag status. A translation drag (type 1) of a geometry with angular freedoms whose global
-    /// fixed state is 2 makes a translation-only line (`make_trans_only_line`).
+    /// fixed state is 2 makes a translation-only line (`make_trans_only_line`). The other types change nothing more.
     ///
     /// # Panics
     ///
-    /// For the translation drag of a line (`make_trans_only_line`, task K.5). `prepare_drag` permits only the types 0
-    /// and 1, and [`Self::general_drag`] gives `false` only for the type 1 of a geometry with angular freedoms.
+    /// For the translation drag of a line (`make_trans_only_line`, task K.5): [`Self::general_drag`] gives `false`
+    /// for the type 1 of a geometry with angular freedoms.
     pub fn prepare_drag_nodes(&mut self, p: Id<Partition>) {
         let status = 2 - i32::from(self.partitions[p].drag_a8);
         let arrays = &self.partitions[p].drag_arrays;
@@ -321,7 +330,7 @@ impl<F: Application> System<F> {
         for (g, kind) in pairs {
             self.set_drag_status(g, status);
             assert!(
-                self.general_drag(g, kind),
+                kind != DRAG_TRANSLATION || self.general_drag(g, kind),
                 "make_trans_only_line in DCM2_g_node::prepare_drag (0x432920) comes with task K.5"
             );
         }
@@ -344,14 +353,15 @@ impl<F: Application> System<F> {
     ///
     /// A node with a type bit of 0xA703800 does not change. A node that cannot move (slot 94, `unmovable`) gets the
     /// drag status 4. Else the status 3 and the switch on the drag type: for the types 0 and 1 with no angular freedom
-    /// (slot 83), [`Self::set_drag_position`]. For the type 0 with angular freedoms, [`Self::set_drag_rotate`]. The
-    /// temporary view mode 0 of the original changes the view only with the manager globals byte +19, which the mode 0
-    /// does not set.
+    /// (slot 83), [`Self::set_drag_position`]. For the type 0 with angular freedoms, [`Self::set_drag_rotate`]. For
+    /// the type 2, [`Self::set_drag_radius`] and the bit 0x800000 of +488. The temporary view mode 0 of the original
+    /// changes the view only with the manager globals byte +19, which the mode 0 does not set.
     ///
     /// # Panics
     ///
-    /// For a drag type other than 0 and 1, and for the type 1 with angular freedoms (`set_drag_translate`, 0x433e70,
-    /// task K.5). Also where [`Self::set_drag_position`] and [`Self::set_drag_rotate`] panic.
+    /// For a drag type other than 0, 1, and 2, and for the type 1 with angular freedoms (`set_drag_translate`,
+    /// 0x433e70, task K.5). Also where [`Self::set_drag_position`], [`Self::set_drag_rotate`], and
+    /// [`Self::set_drag_radius`] panic.
     pub fn apply_drag(&mut self, g: Id<GNode>, kind: i32) {
         if self.geometry(g).is_not_geometry() {
             return;
@@ -366,6 +376,10 @@ impl<F: Application> System<F> {
             DRAG_GENERAL | DRAG_TRANSLATION if !angular => self.set_drag_position(g, kind),
             DRAG_GENERAL => self.set_drag_rotate(g),
             DRAG_TRANSLATION => panic!("set_drag_translate (0x433e70) in apply_drag (0x433fe0) comes with task K.5"),
+            DRAG_RADIUS => {
+                self.set_drag_radius(g, kind);
+                self.g_nodes[g].flags |= G_DRAG_VALUE;
+            }
             _ => panic!("the drag type {kind} in apply_drag (0x433fe0) comes with task K.5"),
         }
     }
@@ -429,8 +443,9 @@ impl<F: Application> System<F> {
     ///
     /// A node with the drag status 4 gives 0. Else the switch on the geometry type: a point gets
     /// `unfix_point_position`. A line with a drag type other than 1 and 9 gets `unfix_line_rotate`. A circle (the
-    /// types 2 and 12) with a drag type other than 2 and 8 gets [`Self::unfix_circle_position`] with `last`. Slot 92
-    /// (`update_unmovable_status`) at the end changes nothing for a node of a partition list.
+    /// types 2 and 12) with the drag type 2 gets [`Self::unfix_radius_freedom`], and with a drag type other than 2 and
+    /// 8 [`Self::unfix_circle_position`] with `last`. Slot 92 (`update_unmovable_status`) at the end changes nothing
+    /// for a node of a partition list.
     ///
     /// # Panics
     ///
@@ -440,9 +455,10 @@ impl<F: Application> System<F> {
             return 0;
         }
         match (self.geometry(g).kind.0, kind) {
-            (0, _) => self.unfix_point_position(g),
+            (0, _) => self.unfix_point_position(g, last, unknown),
             (1, k) if k != DRAG_TRANSLATION && k != 9 => self.unfix_line_rotate(g, unknown),
-            (2 | 12, k) if k != 2 && k != 8 => self.unfix_circle_position(g, last, unknown),
+            (2 | 12, DRAG_RADIUS) => self.unfix_radius_freedom(g, kind, last, unknown),
+            (2 | 12, k) if k != 8 => self.unfix_circle_position(g, last, unknown),
             (geometry_kind, _) => panic!(
                 "unfix_drag_freedom (0xb41f00) of the geometry type {geometry_kind} with the drag type {kind} comes \
                  with task K.5"
@@ -450,24 +466,79 @@ impl<F: Application> System<F> {
         }
     }
 
-    /// `DCM2_g_node::unfix_point_position(last, U)` (0xb40e30) for a fixed point with no scaling bond: the point
-    /// becomes free (`set_fixed_state(2, 0)`). A resolved point gives 0. O(1).
+    /// `DCM2_g_node::unfix_point_position(last, U)` (0xb40e30). The result is 0, 1, or 2. O(b) in the bonds, plus
+    /// [`Self::add_minimum_constraint`].
+    ///
+    /// Slot 183 (`get_scaling_bonds`, 0x911a40) gives `false` at once, because the counts of the non-rigid sets
+    /// (global data +104, +108, and +112) are 0 in the port. Then (measured in `c8_over_defined`):
+    ///
+    /// - A fixed point (+140 is 0): the point becomes free (`set_fixed_state(2, 0)`). A resolved point gives 0. Else
+    ///   the point goes to the head of `U` (slot 20), and each chain of +248 gets slot 202. With `last`,
+    ///   [`Self::add_minimum_constraint`] gives the point a point partner and a minimum DISTANCE, and the result is 1.
+    ///   Else 2.
+    /// - A point that is not fixed: [`Self::unfix_point_partner`].
     ///
     /// # Panics
     ///
-    /// For a point that is not fixed (the drag partners), and for a point that is not resolved (task K.5).
-    fn unfix_point_position(&mut self, g: Id<GNode>) -> i32 {
-        assert!(
-            self.g_nodes[g].fixed == FixedState::FIXED,
-            "unfix_point_position (0xb40e30) of a point with a drag partner comes with task K.5"
-        );
+    /// For a point with chains (slot 202, task K.6), and where [`Self::unfix_point_partner`] panics.
+    fn unfix_point_position(&mut self, g: Id<GNode>, last: bool, unknown: Id<NodeList<GNode>>) -> i32 {
+        if self.g_nodes[g].fixed != FixedState::FIXED {
+            return self.unfix_point_partner(g, unknown);
+        }
         self.set_fixed_state(g, FixedState::FREE, 0);
         // `DCM2_s_node::resolved` (0x9d6ff0): the status of the state is 6 thru 15.
+        if (6..=15).contains(&self.s_status(g)) {
+            return 0;
+        }
+        move_to_list(&mut self.g_nodes, &mut self.g_lists, g, Some(unknown), None);
         assert!(
-            (6..=15).contains(&self.s_status(g)),
-            "unfix_point_position (0xb40e30) of a dragged point that is not resolved comes with task K.5"
+            self.g_nodes[g].chains.is_empty(),
+            "slot 202 of the chains of a dragged point in unfix_point_position (0xb40e30) comes with task K.6"
         );
-        0
+        if last {
+            self.add_minimum_constraint(g, g);
+            return 1;
+        }
+        2
+    }
+
+    /// The path of `unfix_point_position` (0xb40e30) for a point that is not fixed: the release of its drag partner.
+    /// The result is 0 or 2. O(b) in the bonds of the partner.
+    ///
+    /// 1. A COINCIDENT of the partner ([`Self::drag_partner_bond`]) that is not resolved: the original erases it.
+    /// 2. Else the DISTANCE of the partner (the minimum d node of [`Self::add_minimum_constraint`]) that is not
+    ///    renormalised (slot 82, `false` in the port) and not resolved goes (slot 21). Then slot 177
+    ///    ([`Self::move_now_resolvable_to_unknown_list`]) of the g node of its first bond, slot 20 of the partner (the
+    ///    head of `U`), `set_partner(null)`, and the result 2. Measured in `c8_over_defined`: the first bond is on the
+    ///    dragged point, and slot 177 moves the point.
+    /// 3. Else 0.
+    ///
+    /// # Panics
+    ///
+    /// For the step 1 (task K.5), and where [`Self::move_now_resolvable_to_unknown_list`] panics.
+    pub fn unfix_point_partner(&mut self, g: Id<GNode>, unknown: Id<NodeList<GNode>>) -> i32 {
+        if let Some(d) = self.drag_partner_bond(g, ConstraintKind::COINCIDENT) {
+            assert!(
+                self.d_resolved(d),
+                "the COINCIDENT of the partner of a point in unfix_point_position (0xb40e30) comes with task K.5"
+            );
+        }
+        let Some(d) = self.drag_partner_bond(g, ConstraintKind::DISTANCE) else {
+            return 0;
+        };
+        if self.d_resolved(d) {
+            return 0;
+        }
+        let first = self.bonds[self.d_nodes[d].bonds[0]].g_node;
+        self.erase_between_fixed(d);
+        let p = self.partition_of(g);
+        self.move_now_resolvable_to_unknown_list(p, first, unknown);
+        let partner = self
+            .drag_partner(g)
+            .expect("unfix_point_position (0xb40e30) needs the drag partner of the point");
+        move_to_list(&mut self.g_nodes, &mut self.g_lists, partner, Some(unknown), None);
+        self.set_partner(g, None);
+        2
     }
 
     /// The drag part of `DCM2_idimension_system::unfix_and_resolve(n, spline_freedoms, false)` (0xb42550) for a mode
@@ -604,19 +675,22 @@ impl<F: Application> System<F> {
         }
     }
 
-    /// `DCM2_g_node::reset_drag_status(type)` (0x4314c0) for a node with no split child and no radius drag: the
-    /// status 5. `drag_radius` gives null for a point and a line. O(1).
+    /// `DCM2_g_node::reset_drag_status(type)` (0x4314c0) for a node with no split child: the status 5. Then the r node
+    /// of `drag_radius(drag_radius_type(type))`: with no r node, or with an r node whose radius bond is on the node
+    /// itself, the function stops. O(b), as [`Self::drag_radius`].
     ///
     /// # Panics
     ///
-    /// For a circle or an ellipse with a radius drag (task K.5).
+    /// For an r node whose radius bond is on a different node: the loop of the original on that node comes with task
+    /// K.5. Also where [`Self::drag_radius`] panics.
     pub fn reset_drag_status(&mut self, g: Id<GNode>, kind: i32) {
         self.set_drag_status(g, DRAG_RESET);
-        let geometry_kind = self.geometry(g).kind.0;
-        assert!(
-            matches!(geometry_kind, 0 | 1) || !matches!(kind, 3 | 4 | 8),
-            "drag_radius (0x42f820) in reset_drag_status (0x4314c0) comes with task K.5"
-        );
+        if let Some(r) = self.drag_radius(g, drag_radius_type(kind)) {
+            assert!(
+                self.radius_bonds[self.r_nodes[r].bond].g_node == g,
+                "the loop of reset_drag_status (0x4314c0) on a different node comes with task K.5"
+            );
+        }
     }
 }
 
@@ -776,6 +850,47 @@ mod tests {
         let line = s.add_g(AppPtr::from_addr(3)).expect("a line");
         s.init_drag(line, DRAG_TRANSLATION);
         s.apply_drag(line, DRAG_TRANSLATION);
+    }
+
+    #[test]
+    fn the_last_unfix_of_an_unresolved_point_adds_a_partner_and_a_minimum_distance() {
+        let (mut s, [g1, _]) = system();
+        let p = s.partition_of(g1);
+        let unknown = s.partitions[p].unknown;
+        s.init_drag(g1, DRAG_TRANSLATION);
+        s.apply_drag(g1, DRAG_TRANSLATION);
+        assert_eq!(s.g_nodes[g1].fixed, FixedState::FIXED);
+        assert_eq!(s.unfix_drag_freedom(g1, DRAG_TRANSLATION, true, unknown), 1);
+        assert_eq!(s.g_nodes[g1].fixed, FixedState::FREE);
+        let partner = s.drag_partner(g1).expect("a point partner");
+        assert_eq!(s.g_nodes[partner].fixed, FixedState::FIXED);
+        assert_eq!(s.geometry(partner).kind, GeometryKind::POINT);
+        let view = s.bond_globals().view;
+        assert_eq!(s.bond_geometry(partner).value(&view), Vec2::new(0.0, 0.0));
+        let d = s
+            .drag_partner_bond(g1, ConstraintKind::DISTANCE)
+            .expect("the minimum DISTANCE");
+        assert!(s.is_a_minimum(d));
+        assert_eq!(s.bonds[s.d_nodes[d].bonds[0]].g_node, g1);
+        // The second unfix: the point is free, and the DISTANCE is not resolved. A resolved point stays.
+        s.set_g_status(g1, 11);
+        assert_eq!(s.unfix_drag_freedom(g1, DRAG_TRANSLATION, true, unknown), 2);
+        assert_eq!(s.drag_partner(g1), None);
+        assert!(!s.d_nodes.contains(d));
+        assert_eq!(s.g_lists[unknown].head(), Some(partner));
+        // With no partner bond, the result is 0.
+        assert_eq!(s.unfix_point_partner(g1, unknown), 0);
+    }
+
+    #[test]
+    fn the_unfix_of_a_resolved_point_gives_0_and_releases_it() {
+        let (mut s, [g1, _]) = system();
+        let unknown = s.partitions[s.partition_of(g1)].unknown;
+        s.init_drag(g1, DRAG_GENERAL);
+        s.apply_drag(g1, DRAG_GENERAL);
+        s.set_g_status(g1, 11);
+        assert_eq!(s.unfix_drag_freedom(g1, DRAG_GENERAL, false, unknown), 0);
+        assert_eq!((s.g_nodes[g1].fixed, s.drag_partner(g1)), (FixedState::FREE, None));
     }
 
     #[test]

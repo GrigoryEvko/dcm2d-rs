@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 use std::ffi::c_void;
 
 use crate::loader::Error;
-use crate::scenario::{EnumValue, PatternKind, Profile, Scenario, Shape};
+use crate::scenario::{EnumValue, PatternKind, Profile, Scenario, Shape, SplineSpec};
 
 /// The application pointer of the id 0.
 const APP_BASE: usize = 0x0dc0_0000;
@@ -31,6 +31,15 @@ pub fn app_id(pointer: *const c_void) -> Option<u32> {
     u32::try_from(offset / APP_STRIDE).ok()
 }
 
+/// Return `true` if the ids `geometry` of a dimension are two p nodes of the scenario: a dimension of `DCM_add_dp`.
+/// O(n) in the p nodes.
+fn on_two_parameters(scenario: &Scenario, geometry: &[u32]) -> bool {
+    geometry.len() == 2
+        && geometry
+            .iter()
+            .all(|&id| scenario.parameters.iter().any(|spec| spec.id == id))
+}
+
 /// One dimension of the model.
 #[derive(Clone, PartialEq, Debug)]
 pub struct Dimension {
@@ -42,6 +51,11 @@ pub struct Dimension {
     pub geometry: Vec<u32>,
     /// The multipliers of a patterned dimension, for the sequence of the first two geometries
     pub multipliers: Vec<i32>,
+    /// The help parameters, by the id of the geometry: the answers of `dimension_parameter` and
+    /// `ellipse_dimension_parameter`, and the values of `dimension_parameter_update`
+    pub help_parameters: BTreeMap<u32, f64>,
+    /// The two parameters of `dimension_parameters` and `dimension_parameters_update`
+    pub parameters: Option<[f64; 2]>,
 }
 
 /// One pattern node, relative transform node, or copy node of the model.
@@ -131,8 +145,8 @@ pub struct Model {
     pattern_order: Vec<u32>,
     /// The ids of the dimensions, in the sequence of the scenario
     dimension_order: Vec<u32>,
-    /// The ids of the variables, the p nodes, the equations, and the terms, in this sequence. In each group, the
-    /// sequence of the scenario
+    /// The ids of the variables, the p nodes, the dimensions between two p nodes, the equations, and the terms, in this
+    /// sequence. In each group, the sequence of the scenario
     equation_order: Vec<u32>,
     /// The profile of the scenario
     profile: Profile,
@@ -151,6 +165,9 @@ impl Model {
             ..Self::default()
         };
         for spec in &scenario.geometry {
+            if let Shape::Spline(spline) = &spec.shape {
+                model.check_spline(spec.id, spline)?;
+            }
             model.insert(spec.id, Node::Geometry(spec.shape.clone()))?;
             model.geometry_order.push(spec.id);
             for (name, answer) in &spec.answers {
@@ -158,6 +175,7 @@ impl Model {
             }
         }
         model.add_patterns(scenario)?;
+        let mut on_parameters = Vec::new();
         for spec in &scenario.dimensions {
             if spec.geometry.is_empty() || spec.geometry.len() > 4 {
                 return Err(Error::new(format!(
@@ -166,10 +184,14 @@ impl Model {
                     spec.geometry.len()
                 )));
             }
+            let pair = on_two_parameters(scenario, &spec.geometry);
+            if pair {
+                on_parameters.push(spec.id);
+            }
             if let Some(unknown) = spec
                 .geometry
                 .iter()
-                .find(|g| !matches!(model.nodes.get(g), Some(Node::Geometry(_) | Node::Pattern(_))))
+                .find(|g| !pair && !matches!(model.nodes.get(g), Some(Node::Geometry(_) | Node::Pattern(_))))
             {
                 return Err(Error::new(format!(
                     "the dimension {} refers to {unknown}, which is not a geometry or a pattern node of the scenario",
@@ -181,7 +203,15 @@ impl Model {
                 value: spec.value,
                 geometry: spec.geometry.clone(),
                 multipliers: spec.multipliers.clone(),
+                help_parameters: spec.help_parameters.clone(),
+                parameters: spec.parameters,
             };
+            if let Some(g) = spec.help_parameters.keys().find(|g| !spec.geometry.contains(g)) {
+                return Err(Error::new(format!(
+                    "the dimension {} has a help parameter on {g}, which is not one of its geometries",
+                    spec.id
+                )));
+            }
             let multiplier = match dimension.d_type {
                 16 => Some("pattern_multiplier"),
                 26 => Some("pattern_2d_multipliers"),
@@ -197,13 +227,69 @@ impl Model {
                 )));
             }
             model.insert(spec.id, Node::Dimension(dimension))?;
-            model.dimension_order.push(spec.id);
+            if !pair {
+                model.dimension_order.push(spec.id);
+            }
             for (name, answer) in &spec.answers {
                 model.answers.insert((spec.id, name.clone()), answer.clone());
             }
         }
         model.add_equations(scenario)?;
+        let after_parameters = scenario.variables.len() + scenario.parameters.len();
+        model
+            .equation_order
+            .splice(after_parameters..after_parameters, on_parameters);
         Ok(model)
+    }
+
+    /// Return the ids of the two p nodes of the dimension `id`, if it is a dimension between two p nodes
+    /// (`DCM_add_dp`). O(log n) in the nodes.
+    #[must_use]
+    pub fn parameter_pair(&self, id: u32) -> Option<[u32; 2]> {
+        let Some(Node::Dimension(dimension)) = self.nodes.get(&id) else {
+            return None;
+        };
+        let &[p1, p2] = dimension.geometry.as_slice() else {
+            return None;
+        };
+        let parameter = |p| matches!(self.nodes.get(&p), Some(Node::Parameter(_)));
+        (parameter(p1) && parameter(p2)).then_some([p1, p2])
+    }
+
+    /// Do a check of the data of the spline `id`: one kind of control points, the count of the knots, and the count
+    /// of the weights. Each control node must be a point that comes before the spline in the scenario. O(n) in the
+    /// control points.
+    fn check_spline(&self, id: u32, spline: &SplineSpec) -> Result<(), Error> {
+        let n = spline.control_count();
+        if spline.control_points.is_empty() == spline.control_nodes.is_empty() {
+            return Err(Error::new(format!(
+                "the spline {id} must have control points or control nodes, not the two and not none"
+            )));
+        }
+        if let Some(node) = spline
+            .control_nodes
+            .iter()
+            .find(|g| !matches!(self.nodes.get(g), Some(Node::Geometry(Shape::Point(_)))))
+        {
+            return Err(Error::new(format!(
+                "the control node {node} of the spline {id} is not a point that comes before the spline"
+            )));
+        }
+        let degree = usize::try_from(spline.degree).unwrap_or(0);
+        if !spline.periodic && spline.knots.len() != n + degree + 1 {
+            return Err(Error::new(format!(
+                "the spline {id} has {} knots. Give cp_n + degree + 1 = {}",
+                spline.knots.len(),
+                n + degree + 1
+            )));
+        }
+        if !spline.weights.is_empty() && spline.weights.len() != n {
+            return Err(Error::new(format!(
+                "the spline {id} has {} weights. Give one for each of the {n} control points",
+                spline.weights.len()
+            )));
+        }
+        Ok(())
     }
 
     /// Add the pattern, relative transform, and copy nodes of a scenario. O(n) in these nodes.
@@ -528,13 +614,80 @@ impl Model {
         let turn = |d: [f64; 2]| [m[0] * d[0] + m[1] * d[1], m[3] * d[0] + m[4] * d[1]];
         match self.shape_mut(id)? {
             Shape::Point(p) => *p = move_point(*p),
-            Shape::Line { point, direction } => {
+            Shape::Line { point, direction }
+            | Shape::Ellipse {
+                center: point,
+                direction,
+                ..
+            } => {
                 *point = move_point(*point);
                 *direction = turn(*direction);
             }
             Shape::Circle { center, .. } => *center = move_point(*center),
+            Shape::Spline(spline) => {
+                for p in &mut spline.control_points {
+                    *p = move_point(*p);
+                }
+            }
         }
         Ok(())
+    }
+
+    /// Return the help parameter of the dimension `d` on the geometry `g`, or `None` if the model has no value.
+    #[must_use]
+    pub fn help_parameter(&self, d: u32, g: u32) -> Option<f64> {
+        self.dimension(d).ok()?.help_parameters.get(&g).copied()
+    }
+
+    /// Write the help parameter of the dimension `d` on the geometry `g`, as `CGDimension::dimension_parameter_update`
+    /// of COMSOL (BCH 0x6bf90) does.
+    ///
+    /// # Errors
+    ///
+    /// If `d` is not a dimension.
+    pub fn set_help_parameter(&mut self, d: u32, g: u32, value: f64) -> Result<(), String> {
+        self.dimension_mut(d)?.help_parameters.insert(g, value);
+        Ok(())
+    }
+
+    /// Return the two parameters of the dimension `d` for `dimension_parameters`: (0, 0) if the model has no value.
+    #[must_use]
+    pub fn parameters(&self, d: u32) -> [f64; 2] {
+        self.dimension(d)
+            .ok()
+            .and_then(|dimension| dimension.parameters)
+            .unwrap_or([0.0; 2])
+    }
+
+    /// Write the two parameters of the dimension `d`, as `CGDimension::dimension_parameters_update` of COMSOL (BCH
+    /// 0x6c530) does.
+    ///
+    /// # Errors
+    ///
+    /// If `d` is not a dimension.
+    pub fn set_parameters(&mut self, d: u32, values: [f64; 2]) -> Result<(), String> {
+        self.dimension_mut(d)?.parameters = Some(values);
+        Ok(())
+    }
+
+    /// Set the major radius (`major` true) or the minor radius of the ellipse `id`, as `CGEllipse::set_major_radius`
+    /// and `set_minor_radius` of COMSOL (BCH 0x732a0, 0x732b0) do.
+    ///
+    /// # Errors
+    ///
+    /// If `id` is not an ellipse.
+    pub fn set_ellipse_radius(&mut self, id: u32, major: bool, value: f64) -> Result<(), String> {
+        match self.shape_mut(id)? {
+            Shape::Ellipse {
+                major_radius,
+                minor_radius,
+                ..
+            } => {
+                *if major { major_radius } else { minor_radius } = value;
+                Ok(())
+            }
+            other => Err(format!("app#{id} is a {other:?}, not an ellipse")),
+        }
     }
 }
 
@@ -590,6 +743,33 @@ mod tests {
         assert_eq!(model.residual(8, |_| None), Ok(8.0));
         assert_eq!(model.residual(8, |id| (id == 4).then_some(4.0)), Ok(6.0));
         assert!(model.residual(9, |_| None).is_err());
+    }
+
+    #[test]
+    fn a_dimension_between_two_p_nodes_comes_after_the_p_nodes() {
+        let scenario = Scenario::from_json(
+            r#"{ "name": "t",
+                "geometry": [ { "id": 1, "point": [2, 0] }, { "id": 2, "circle": { "center": [0, 0], "radius": 2 } } ],
+                "dimensions": [ { "id": 11, "type": "DCM_EQUAL_PARAMETER", "geometry": [6, 7] },
+                    { "id": 3, "type": "DCM_COINCIDENT", "geometry": [1, 2] } ],
+                "variables": [ { "id": 4, "value": 5 } ],
+                "parameters": [ { "id": 6, "dimension": 3, "geometry": 2 }, { "id": 7, "dimension": 3, "geometry": 1 } ],
+                "equations": [ { "id": 8, "type": "DCM_NON_LINEAR_EQUATION", "terms": [ { "id": 9, "node": 6 } ] } ],
+                "steps": [] }"#,
+        )
+        .unwrap();
+        let model = Model::from_scenario(&scenario).unwrap();
+        assert_eq!(model.add_order(), vec![1, 2, 3, 4, 6, 7, 11, 8, 9]);
+        assert_eq!(model.parameter_pair(11), Some([6, 7]));
+        assert_eq!(model.parameter_pair(3), None);
+        assert_eq!(model.parameter_pair(6), None);
+        assert_eq!(model.dimension(11).unwrap().d_type, 17);
+        // A pair of one p node and one geometry is not correct.
+        let text = r#"{ "name": "t", "geometry": [ { "id": 1, "point": [2, 0] }, { "id": 2, "point": [0, 0] } ],
+            "dimensions": [ { "id": 3, "type": "DCM_DISTANCE", "geometry": [1, 2] },
+                { "id": 11, "type": "DCM_EQUAL_PARAMETER", "geometry": [6, 1] } ],
+            "parameters": [ { "id": 6, "dimension": 3, "geometry": 2 } ], "steps": [] }"#;
+        assert!(Model::from_scenario(&Scenario::from_json(text).unwrap()).is_err());
     }
 
     #[test]

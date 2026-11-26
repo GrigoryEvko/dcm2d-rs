@@ -11,6 +11,7 @@ use dcm_core::model::arena::Id;
 use dcm_core::system::System;
 use dcm_core::system::e_node::ENode;
 use dcm_core::system::nodes::GNode;
+use dcm_core::system::p_node::PNode;
 use dcm_types::AppPtr;
 use dcm_types::ffi;
 
@@ -41,6 +42,26 @@ fn v_node(system: &System<CApp>, name: &str, pointer: *mut ffi::v_node) -> Id<GN
 /// Return the C pointer of a new variable of the core.
 fn v_pointer(system: &System<CApp>, v: Id<GNode>) -> *mut ffi::v_node {
     system.app.pointer(NodeId::V(v)).cast()
+}
+
+/// Return the core node of the C pointer of a p node, or stop the process. The core makes no p node (refer to
+/// `dcm_core::system::p_node`), thus each pointer stops the process: a pointer that is not a live node, and a live
+/// node of a different kind. O(1).
+fn p_node(system: &System<CApp>, name: &str, pointer: *mut ffi::p_node) -> Id<PNode> {
+    let _ = node(system, name, pointer.cast());
+    fatal(name, "the node is not a p node")
+}
+
+/// Return the C pointer of a new p node of the core.
+///
+/// # Panics
+///
+/// Always: the core makes no p node, thus the C library has no handle of a p node (task B.2, the p nodes on curves,
+/// after the ellipses of the core, task B.3).
+fn p_pointer(p: Id<PNode>) -> *mut ffi::p_node {
+    panic!(
+        "the C handle of the p node {p:?} comes with task B.2 (the p nodes on curves, after the ellipses of the core, task B.3)"
+    )
 }
 
 /// `DCM_add_v(ds, app_ptr)` (0x39a800): a free variable. Refer to `System::add_v` of the core.
@@ -170,11 +191,13 @@ pub unsafe extern "C" fn DCM_add_g_to_e(
 }
 
 /// `DCM_add_p_to_e(ds, app_ptr, en, pn)` (0x39a890): add a p node to an equation. Refer to `System::add_p_to_e` of
-/// the core, which has no p node.
+/// the core, which makes no p node. The manager (0x68fec0) gives 0 for a null e node or a null p node, with no other
+/// step.
 ///
 /// # Safety
 ///
-/// `ds` must be a live system of this library. `en` must be a live e node of the system.
+/// `ds` must be a live system of this library. `en` and `pn` must be null or a live e node and a live p node of the
+/// system.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn DCM_add_p_to_e(
     ds: *mut ffi::dimension_system,
@@ -183,10 +206,13 @@ pub unsafe extern "C" fn DCM_add_p_to_e(
     pn: *mut ffi::p_node,
 ) -> c_int {
     const NAME: &str = "DCM_add_p_to_e";
-    let _ = pn;
     let work = |system: &mut System<CApp>| {
+        if en.is_null() || pn.is_null() {
+            return 0;
+        }
         let e = e_node(system, NAME, en);
-        system.add_p_to_e(AppPtr::from_raw(app_ptr), e)
+        let p = p_node(system, NAME, pn);
+        system.add_p_to_e(AppPtr::from_raw(app_ptr), e, p)
     };
     // SAFETY: the caller guarantees that `ds` is a live system of this library.
     unsafe { with_system(ds, NAME, 0, work) }
@@ -230,16 +256,21 @@ pub unsafe extern "C" fn DCM_erase_v(ds: *mut ffi::dimension_system, vn: *mut ff
     unsafe { with_system(ds, NAME, (), work) }
 }
 
-/// `DCM_erase_p(ds, pn)` (0x39a960): erase a p node. Refer to `System::erase_p` of the core, which has no p node.
+/// `DCM_erase_p(ds, pn)` (0x39a960): erase a p node. Refer to `System::erase_p` of the core, which makes no p node.
+/// The manager (0x6921e0) returns with no other step if the p node is null.
 ///
 /// # Safety
 ///
-/// `ds` must be a live system of this library.
+/// `ds` must be a live system of this library. `pn` must be null or a live p node of the system.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn DCM_erase_p(ds: *mut ffi::dimension_system, pn: *mut ffi::p_node) {
     const NAME: &str = "DCM_erase_p";
-    let _ = pn;
-    let work = |system: &mut System<CApp>| system.erase_p();
+    let work = |system: &mut System<CApp>| {
+        if !pn.is_null() {
+            let p = p_node(system, NAME, pn);
+            system.erase_p(p);
+        }
+    };
     // SAFETY: the caller guarantees that `ds` is a live system of this library.
     unsafe { with_system(ds, NAME, (), work) }
 }
@@ -276,17 +307,19 @@ pub unsafe extern "C" fn DCM_status_v(ds: *mut ffi::dimension_system, vn: *mut f
     unsafe { with_system(ds, NAME, ffi::g_node_status(0), work) }
 }
 
-/// `DCM_status_p(ds, pn)` (0x39aa70): the status of a p node. Refer to `System::status_p` of the core, which has no p
-/// node.
+/// `DCM_status_p(ds, pn)` (0x39aa70): the status of a p node. Refer to `System::status_p` of the core, which makes no p
+/// node. The manager (0x692990) reads the p node with no null test.
 ///
 /// # Safety
 ///
-/// `ds` must be a live system of this library.
+/// `ds` must be a live system of this library, and `pn` a live p node of it.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn DCM_status_p(ds: *mut ffi::dimension_system, pn: *mut ffi::p_node) -> ffi::g_node_status {
     const NAME: &str = "DCM_status_p";
-    let _ = pn;
-    let work = |system: &mut System<CApp>| ffi::g_node_status(system.status_p());
+    let work = |system: &mut System<CApp>| {
+        let p = p_node(system, NAME, pn);
+        ffi::g_node_status(system.status_p(p))
+    };
     // SAFETY: the caller guarantees that `ds` is a live system of this library.
     unsafe { with_system(ds, NAME, ffi::g_node_status(0), work) }
 }
@@ -316,26 +349,31 @@ pub unsafe extern "C" fn DCM_value(ds: *mut ffi::dimension_system, vn: *mut ffi:
     unsafe { with_system(ds, NAME, 0.0, work) }
 }
 
-/// `DCM_fix_p(ds, pn)` (0x39ab70): fix a p node. Refer to `System::fix_p` of the core, which has no p node.
+/// `DCM_fix_p(ds, pn)` (0x39ab70): fix a p node. Refer to `System::fix_p` of the core, which makes no p node. The
+/// manager (0x692f80) returns with no other step if the p node is null.
 ///
 /// # Safety
 ///
-/// `ds` must be a live system of this library.
+/// `ds` must be a live system of this library. `pn` must be null or a live p node of the system.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn DCM_fix_p(ds: *mut ffi::dimension_system, pn: *mut ffi::p_node) {
     const NAME: &str = "DCM_fix_p";
-    let _ = pn;
-    let work = |system: &mut System<CApp>| system.fix_p();
+    let work = |system: &mut System<CApp>| {
+        if !pn.is_null() {
+            let p = p_node(system, NAME, pn);
+            system.fix_p(p);
+        }
+    };
     // SAFETY: the caller guarantees that `ds` is a live system of this library.
     unsafe { with_system(ds, NAME, (), work) }
 }
 
-/// `DCM_add_dp(ds, app_ptr, pn1, pn2)` (0x39a7e0): a d node between two p nodes. Refer to `System::add_dp` of the
-/// core, which has no p node.
+/// `DCM_add_dp(ds, app_ptr, pn1, pn2)` (0x39a7e0): the d node `DCM_EQUAL_PARAMETER` between two p nodes. Refer to
+/// `System::add_dp` of the core, which gives null for a null p node.
 ///
 /// # Safety
 ///
-/// `ds` must be a live system of this library.
+/// `ds` must be a live system of this library. `pn1` and `pn2` must be null or live p nodes of the system.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn DCM_add_dp(
     ds: *mut ffi::dimension_system,
@@ -344,10 +382,11 @@ pub unsafe extern "C" fn DCM_add_dp(
     pn2: *mut ffi::p_node,
 ) -> *mut ffi::d_node {
     const NAME: &str = "DCM_add_dp";
-    let _ = (pn1, pn2);
     let work = |system: &mut System<CApp>| {
+        let p1 = (!pn1.is_null()).then(|| p_node(system, NAME, pn1));
+        let p2 = (!pn2.is_null()).then(|| p_node(system, NAME, pn2));
         system
-            .add_dp(AppPtr::from_raw(app_ptr))
+            .add_dp(AppPtr::from_raw(app_ptr), p1, p2)
             .map_or(null_mut(), |d| system.app.pointer(NodeId::D(d)).cast())
     };
     // SAFETY: the caller guarantees that `ds` is a live system of this library.
@@ -371,7 +410,9 @@ pub unsafe extern "C" fn DCM_parameter_node(
     let work = |system: &mut System<CApp>| {
         let g = g_node(system, NAME, gn);
         match node(system, NAME, dn.cast()) {
-            NodeId::D(d) => system.parameter_node(AppPtr::from_raw(app_ptr), g, d),
+            NodeId::D(d) => system
+                .parameter_node(AppPtr::from_raw(app_ptr), g, d)
+                .map_or(null_mut(), p_pointer),
             _ => fatal(NAME, "the node is not a d node"),
         }
     };
@@ -394,9 +435,27 @@ pub unsafe extern "C" fn DCM_parameter_node_at_end(
 ) -> *mut ffi::p_node {
     const NAME: &str = "DCM_parameter_node_at_end";
     let work = |system: &mut System<CApp>| match node(system, NAME, dn.cast()) {
-        NodeId::D(d) => system.parameter_node_at_end(AppPtr::from_raw(app_ptr), d, end.0),
+        NodeId::D(d) => system
+            .parameter_node_at_end(AppPtr::from_raw(app_ptr), d, end.0)
+            .map_or(null_mut(), p_pointer),
         _ => fatal(NAME, "the node is not a d node"),
     };
     // SAFETY: the caller guarantees that `ds` is a live system of this library.
     unsafe { with_system(ds, NAME, null_mut(), work) }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use dcm_core::model::arena::Arena;
+
+    #[test]
+    #[should_panic(expected = "the C handle of the p node")]
+    fn a_p_node_of_the_core_has_no_c_handle() {
+        let mut arena = Arena::new();
+        let p = arena.insert(PNode {
+            app: AppPtr::from_addr(20),
+        });
+        let _ = p_pointer(p);
+    }
 }

@@ -11,10 +11,12 @@
 //! The 2D patterns, the relative transforms, and the copies are not ported (task B.4). Their entries stop with a panic
 //! that names the C function and its address.
 
+mod circular;
 mod slots;
 mod solve;
 mod value;
 
+pub use circular::{CircularValueArgs, cpattern_value_from_p, map_into_range};
 pub use slots::{PATTERN_NODE_G_SLOTS, PatternNodeSlot};
 pub use value::{best_pattern_init, lpattern_value};
 
@@ -243,8 +245,7 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// If `node` is not a pattern node, and for `init_sense` of a circular pattern with a value of the application
-    /// (task B.4).
+    /// If `node` is not a pattern node.
     pub(crate) fn update_pattern_cache(&mut self, node: Id<GNode>, all: bool) {
         let _ = all;
         self.update_cache_status(2);
@@ -263,10 +264,9 @@ impl<F: Application> System<F> {
             }
         }
         let supplies = self.geometry(node).pattern.is_some_and(|data| data.app_supplies);
-        assert!(
-            !(kind == GeometryKind::CIRCULAR_PATTERN && supplies),
-            "DCM2_circular_pattern::init_sense (0x5be600) of a start value of the application comes with task B.4"
-        );
+        if kind == GeometryKind::CIRCULAR_PATTERN && supplies {
+            self.init_sense(node, 1, false);
+        }
     }
 
     /// The g nodes that the flood fill of `partition()` adds for the patterns of `g`. O(k) in the pattern nodes of `g`.

@@ -87,6 +87,9 @@ impl<F: Application> System<F> {
         if matches!(kind.0, 5 | 6) {
             return None;
         }
+        if kind == GeometryKind::ELLIPSE {
+            self.add_ellipse_g(ag);
+        }
         assert!(
             !matches!(kind.0, 7..=11),
             "the set and size geometries of add_g come with task B.5"

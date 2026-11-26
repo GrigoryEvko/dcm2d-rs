@@ -224,6 +224,17 @@ impl DcmApi {
             add_relative_transform: method!(library, c"_ZN16dimension_system22add_relative_transformEPv"),
             add_copy_g: method!(library, c"_ZN16dimension_system10add_copy_gEPvP6g_node"),
             constraint_balance: method!(library, c"_ZN16dimension_system18constraint_balanceEPiS0_S0_"),
+            add_spline_g: method!(
+                library,
+                c"_ZN16dimension_system12add_spline_gEPvP11DCM_bs_dataP13DCM_bs_status"
+            ),
+            help_parameter: method!(library, c"_ZN16dimension_system14help_parameterEP6g_nodeP6d_node"),
+            help_parameters: method!(library, c"_ZN16dimension_system15help_parametersEP6d_nodePd"),
+            spline_evaluator: method!(
+                library,
+                c"_ZN16dimension_system16spline_evaluatorEP6g_nodedi22DCM_discontinuity_sidePd"
+            ),
+            add_dp: method!(library, c"_ZN16dimension_system5add_dEPvP6p_nodeS2_"),
         })
     }
 }
