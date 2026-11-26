@@ -7,7 +7,7 @@
 //!
 //! Each property runs 10,000 cases with a constant seed, and a second run adds NaN and infinite values. The
 //! comparison uses the bits of each value, and all NaN values are equal unless `DCM_ORACLE_STRICT_NAN` is set. Each
-//! property counts the branches that its cases reach. Run a property with `--nocapture` to see the counts.
+//! property counts the cases of each branch. Run a property with `--nocapture` to see the counts.
 //!
 //! An ignored test shows a difference between the original and the port. Its reason tells the cause.
 
@@ -242,7 +242,7 @@ fn number(nan: bool) -> impl Strategy<Value = f64> + Clone {
     ]
 }
 
-/// A radius: usually positive, sometimes 0, negative, or special.
+/// A radius: usually positive, but also 0, negative, or special.
 fn radius(nan: bool) -> impl Strategy<Value = f64> + Clone {
     prop_oneof![
         6 => 0.0..10.0_f64,
@@ -297,7 +297,7 @@ fn near(first: &Shape, second: Shape, relation: u8, delta: f64, sign: f64) -> Sh
     }
 }
 
-/// A pair of shapes with kinds from `kinds`, often near each other.
+/// A pair of shapes with kinds from `kinds`, frequently near each other.
 fn pair(kinds: &'static [u8], nan: bool) -> impl Strategy<Value = (Shape, Shape)> {
     (prop::sample::select(kinds), prop::sample::select(kinds))
         .prop_flat_map(move |(k1, k2)| {
@@ -603,10 +603,11 @@ fn measured_radius_agrees_with_nan_and_infinite_values() {
     measured_radius_agrees(true);
 }
 
-/// The type 3 on a point or a line: the original calls slot 54 and gives `true` with the radius 0.0 of the base
-/// method (0x5b87d0), and the port gives `None`.
+/// The type 3 on an internal point or line: the original calls slot 54 and gives `true` with the radius 0.0 of the
+/// base method (0x5b87d0), and the port gives `None`. For an application geometry, the base method calls the frustum
+/// (refer to `an_application_point_asks_the_frustum_for_its_radius` in `tests/nodes.rs`).
 #[test]
-fn the_radius_of_a_point_or_a_line_is_zero_in_the_original() {
+fn the_radius_of_an_internal_point_or_line_is_zero_in_the_original() {
     with_lab(|lab| {
         let mut lab = lab.borrow_mut();
         for s in [Shape::Point([1.0, 2.0]), Shape::Line([1.0, 2.0], [0.0, 1.0])] {
@@ -796,11 +797,59 @@ fn derivatives_agree_with_nan_and_infinite_values() {
     derivatives_agree(true);
 }
 
-/// `DCM2_derivatives::dm_minimum_derivatives` and `dm_minimum_derivatives` agree for points and circles.
-fn minimum_derivatives_agree(nan: bool) {
+/// The case of a point at (0, ∞) and a circle at the origin goes to the branch of the help points in the port: the
+/// direction `u = (0, ∞) / ∞ = (0, NaN)` has the length 0.0, because the scaled length ignores the NaN. Thus the port
+/// reads the help points, and the derivative test gives this case only to the port.
+#[test]
+fn a_point_at_infinity_reaches_the_help_points() {
+    let u = Vec2::new(0.0, f64::INFINITY);
+    let u = Vec2::new(u.x / u.length(), u.y / u.length());
+    eprintln!("the length of (0, NaN): {:e}", u.length());
+    let value = |g: GeometryValue| NumericGeometry {
+        value: g,
+        fixed_radius: false,
+        reference: Vec2::ZERO,
+        angle_scale: 1.0,
+        reversed: false,
+    };
+    let g1 = value(GeometryValue::Point {
+        position: Vec2::new(0.0, f64::INFINITY),
+    });
+    let g2 = value(GeometryValue::Circle {
+        centre: Vec2::ZERO,
+        radius: 0.0,
+    });
+    let row = DerivativeRow {
+        kind: ConstraintKind(0),
+        data_root: 0,
+        circle_root: CircleRoot(0),
+        component: 0,
+        shared_line_angle_freedoms: false,
+        concentric: false,
+        internal_equal_distance: false,
+    };
+    let [linear, angular, zero] = RESOLUTIONS[0];
+    let ctx = DerivativeContext {
+        linear,
+        angular,
+        zero,
+        angle_scale: 1.0,
+        g2_byte_104: true,
+    };
+    let none = dm_derivatives(&g1, &g2, &row, &ctx, None);
+    let probe = dm_derivatives(&g1, &g2, &row, &ctx, Some(PROBE_HELP_POINTS));
+    assert_ne!(
+        none[0].values[0].to_bits(),
+        probe[0].values[0].to_bits(),
+        "the port reads the help points"
+    );
+}
+
+/// `DCM2_derivatives::dm_minimum_derivatives` and `dm_minimum_derivatives` agree for the geometry kinds `kinds`.
+fn minimum_derivatives_agree(kinds: &'static [u8], nan: bool) {
     with_lab(|lab| {
         let strategy = (
-            pair(&CENTRE_KINDS, nan),
+            pair(kinds, nan),
             [numeric_fields(nan), numeric_fields(nan)],
             resolutions(),
         );
@@ -827,16 +876,24 @@ fn minimum_derivatives_agree(nan: bool) {
     });
 }
 
-/// The minimum derivatives agree with finite values.
+/// The minimum derivatives agree with finite values, for points and circles.
 #[test]
 fn minimum_derivatives_agree_with_finite_values() {
-    minimum_derivatives_agree(false);
+    minimum_derivatives_agree(&CENTRE_KINDS, false);
 }
 
-/// The minimum derivatives agree with NaN and infinite values.
+/// The minimum derivatives agree with NaN and infinite values, for points and circles.
 #[test]
 fn minimum_derivatives_agree_with_nan_and_infinite_values() {
-    minimum_derivatives_agree(true);
+    minimum_derivatives_agree(&CENTRE_KINDS, true);
+}
+
+/// The minimum derivatives with a line: the port uses (0, 0) for the line, and the original its base point (slot 169
+/// of a line is `line_base_point`, 0x5b7960).
+#[test]
+#[ignore = "difference: the port documents (0, 0) for a line, and the original uses the base point of the line"]
+fn minimum_derivatives_with_a_line_agree() {
+    minimum_derivatives_agree(&ALL_KINDS, false);
 }
 
 // The properties of the roots and the half spaces.

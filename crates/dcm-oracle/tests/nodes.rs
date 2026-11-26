@@ -3,7 +3,7 @@
 //!
 //! The runner of the original plays a scenario, and its hook reads the nodes before `DCM_delete_dimension_system`.
 //! The port gets the facts that the original reads from the same nodes. Each property runs 10,000 scenarios with a
-//! constant seed, and counts the branches that its cases reach. Run a property with `--nocapture` to see the counts.
+//! constant seed, and counts the cases of each branch. Run a property with `--nocapture` to see the counts.
 
 use std::collections::BTreeMap;
 use std::ffi::c_void;
@@ -385,6 +385,34 @@ fn r_node_residual_agrees_with_nan_and_infinite_values() {
     r_node_residual_agrees(true);
 }
 
+/// Slot 54 of an application point calls the frustum function `circle_radius` with the application pointer of the
+/// point (the base method 0x5b87d0). The callback of the test application gives an error for a point, and the
+/// original gets the fallback 0.0.
+#[test]
+fn an_application_point_asks_the_frustum_for_its_radius() {
+    let Some((oracle, _)) = functions() else {
+        return;
+    };
+    let s = scenario(
+        vec![geometry(1, Shape::Point([1.0, 2.0]))],
+        Vec::new(),
+        vec![Step::AddAll],
+    );
+    let (log, radius) = Runner::original(&oracle)
+        .run_with(&s, |hook| {
+            let g = hook.node(1).expect("the point is in the system");
+            // SAFETY: the node is an active g node of the run.
+            let facts = unsafe { g_node_facts(g) };
+            facts.geometry.circle_radius()
+        })
+        .expect("run the scenario");
+    assert_eq!(radius, 0.0);
+    assert!(
+        log.errors().any(|entry| entry.to_string().contains("circle_radius")),
+        "the original did not call circle_radius:\n{log}"
+    );
+}
+
 // The order criterion.
 
 /// The facts of the g nodes of a run, by index, for the order criterion of the port.
@@ -464,7 +492,7 @@ static CRITERION_RESOLUTIONS: [[f64; 2]; 4] = [
     [1.0, 0.5],
 ];
 
-/// A model for the order criterion: shapes (often near each other), the fixed geometries, the dimensions between
+/// A model for the order criterion: shapes (frequently near each other), the fixed geometries, the dimensions between
 /// pairs, and the r nodes.
 #[derive(Clone, Debug)]
 struct OrderModel {
@@ -607,7 +635,17 @@ fn g_node_criterion_agrees(nan: bool) {
                                 facts.0[i], facts.0[j]
                             ));
                         }
-                        found.push(ours);
+                        found.push(format!("result {ours}"));
+                        if i != j {
+                            let (p, q) = (&facts.0[i], &facts.0[j]);
+                            let first = |f: &GNodeFacts<'_>| {
+                                (f.fixed_state, f.geometry.kind(), f.bond_count, f.second_bond_count)
+                            };
+                            if first(p) == first(q) {
+                                // The geometry values give the result: the line, the position, or the radius tests.
+                                found.push(format!("two nodes with the same first facts, result {ours}"));
+                            }
+                        }
                     }
                 }
                 let deciding: Vec<String> = facts
@@ -626,7 +664,7 @@ fn g_node_criterion_agrees(nan: bool) {
         match outcome {
             Ok((found, deciding)) => {
                 for value in found {
-                    tally.add(format!("result {value}"));
+                    tally.add(value);
                 }
                 for fact in deciding {
                     tally.add(fact);
@@ -642,7 +680,14 @@ fn g_node_criterion_agrees(nan: bool) {
         } else {
             "the order criterion"
         },
-        &[("result 1", 5_000), ("result -1", 5_000), ("result 0", 5_000)],
+        &[
+            ("result 1", 5_000),
+            ("result -1", 5_000),
+            ("result 0", 5_000),
+            ("two nodes with the same first facts, result 1", 500),
+            ("two nodes with the same first facts, result -1", 500),
+            ("two nodes with the same first facts, result 0", 100),
+        ],
     );
 }
 

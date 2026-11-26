@@ -11,8 +11,8 @@
 //!   [`svd_is_safe`] selects the inputs that are safe.
 //! - The degenerate solve with a truncation index after the last singular value reads after its array.
 //!
-//! Such an input goes only to the port, and the property counts it. Each property also counts the branches that
-//! its cases reach, and panics if a branch has too few cases. Run a property with `--nocapture` to see the counts.
+//! Such an input goes only to the port, and the property counts it. Each property also counts the cases of each
+//! branch, and panics if a branch has too few cases. Run a property with `--nocapture` to see the counts.
 
 use std::collections::BTreeMap;
 use std::ffi::{c_char, c_int, c_void};
@@ -459,7 +459,7 @@ enum Unsafe {
 }
 
 /// Return `true` if the decomposition of the port gives a NaN singular value for this degenerate solve. Then the
-/// order of the sort (0x6809d0) decides the truncation index.
+/// order of the sort (0x6809d0) gives the truncation index.
 fn nan_singular_value(input: &Degenerate) -> bool {
     let mut w = vec![0.0; input.j.cols()];
     form_nr_svd(&padded(&input.j), &mut w, None, None, None, None).solved && w.iter().any(|value| value.is_nan())
@@ -526,8 +526,8 @@ fn verdict(difference: Option<String>) -> Result<(), TestCaseError> {
     difference.map_or(Ok(()), |text| Err(TestCaseError::fail(text)))
 }
 
-/// The counts of the cases of a property, by a name: the branches that the cases reach, and the cases that went
-/// only to the port.
+/// The counts of the cases of a property, by a name: the cases of each branch, and the cases that went only to the
+/// port.
 #[derive(Default)]
 struct Tally(Mutex<BTreeMap<&'static str, usize>>);
 
@@ -559,7 +559,7 @@ mod names {
     pub const ANORM: &str = "only port: anorm";
     /// The cases that went only to the port, because the truncation index is after the array
     pub const INDEX: &str = "only port: index";
-    /// The compared degenerate cases with a NaN singular value: the order of the sort decides the result
+    /// The compared degenerate cases with a NaN singular value: the order of the sort changes the result
     pub const NAN_ORDER: &str = "compared with a NaN singular value";
     /// The compared degenerate cases in which the original reads `b` after its size
     pub const PAST_SIZE: &str = "compared with a read of b after its size";
