@@ -14,6 +14,8 @@
 use d3u::geom::Vec2;
 use dcm_types::enums::HalfSpace;
 
+use crate::branch;
+
 /// The bit of a circle root that is not a minimum-distance root.
 pub const NON_MINIMUM: i32 = 0x40;
 
@@ -159,7 +161,7 @@ impl CircleRoot {
     /// `ucomisd` with `setbe`, thus a NaN radius counts as `true`.
     #[must_use]
     pub fn minimum_distance(d: f64, ra: f64, rb: f64, linear: f64) -> Self {
-        let a_not_more = !matches!(ra.partial_cmp(&rb), Some(core::cmp::Ordering::Greater));
+        let a_not_more = branch::jbe(ra, rb);
         if d > (ra + rb) - linear {
             return Self(1);
         }

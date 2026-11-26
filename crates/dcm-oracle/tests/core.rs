@@ -293,8 +293,6 @@ fn s_index_agrees() {
 
 /// The s index functions agree with `SIndex` also for NaN.
 #[test]
-#[ignore = "difference: for a NaN, the original takes the branch of `comisd` with `ja` or `jbe` that the port does \
-            not take"]
 fn s_index_agrees_with_nan() {
     s_index_property(true);
 }

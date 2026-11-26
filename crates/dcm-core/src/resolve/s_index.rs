@@ -4,6 +4,8 @@
 //! value is the sine of the intersection angle of a construction, and the values of a chain multiply.
 //! All functions of this module copy their originals at 0x96e120 to 0x96e3d0 exactly.
 
+use crate::branch;
+
 /// The case of an s index: `DCM2_s_index_case`. The library has no names, thus the names give the role that
 /// the code shows.
 #[repr(transparent)]
@@ -77,28 +79,29 @@ impl SIndex {
 
     /// Set the value and the case from one `double`: `define_from_single_double` (0x96e190).
     ///
-    /// A negative value (or NaN) gives case 0. A value up to 1.5 gives case 3, and a larger value case 4.
+    /// A negative value gives case 0. A value up to 1.5 gives case 3, and a larger value case 4. The two tests
+    /// are `0 > v` with `ja` and `v > 1.5` with `setnbe`, thus a NaN gives case 3.
     pub fn define_from_single_double(&mut self, value: f64) {
-        self.case = if value >= 0.0 {
-            SIndexCase(if value > 1.5 { 4 } else { 3 })
-        } else {
+        self.case = if 0.0 > value {
             SIndexCase(0)
+        } else {
+            SIndexCase(if value > 1.5 { 4 } else { 3 })
         };
         self.value = value;
     }
 
     /// Set the case from the value: `set_case_from_value` (0x96e3d0).
     ///
-    /// Less than -0.5 (or NaN) gives case 0, less than 1e-8 gives case 2, less than 1.5 gives case 3, and
-    /// other values give case 4. The boundary 1.5 differs from [`Self::define_from_single_double`].
+    /// Less than -0.5 gives case 0, less than 1e-8 gives case 2, less than 1.5 gives case 3, and other values
+    /// give case 4. The boundary 1.5 differs from [`Self::define_from_single_double`]. The first two tests use
+    /// `ja`, and the last one `ucomisd 1.5, v` with `setbe`, thus a NaN gives case 4.
     pub fn set_case_from_value(&mut self) {
         let v = self.value;
-        // The original tests `v >= -0.5` and `v >= 1e-8`, which are false for NaN.
-        self.case = if v.is_nan() || v < -0.5 {
+        self.case = if -0.5 > v {
             SIndexCase(0)
-        } else if v < SINGULAR_FOA {
+        } else if SINGULAR_FOA > v {
             SIndexCase(2)
-        } else if v >= 1.5 {
+        } else if branch::jbe(1.5, v) {
             SIndexCase(4)
         } else {
             SIndexCase(3)
@@ -258,7 +261,8 @@ mod tests {
             s.case.0
         };
         assert_eq!(case_of(-0.6), 0);
-        assert_eq!(case_of(f64::NAN), 0);
+        // The oracle measured case 4 for a NaN.
+        assert_eq!(case_of(f64::NAN), 4);
         assert_eq!(case_of(-0.5), 2);
         assert_eq!(case_of(0.0), 2);
         assert_eq!(case_of(1.0e-8), 3);
@@ -267,14 +271,15 @@ mod tests {
     }
 
     #[test]
-    fn define_from_single_double_rejects_negative_values_and_nan() {
+    fn define_from_single_double_rejects_only_negative_values() {
         let mut s = index(0.0, 0);
         s.define_from_single_double(-0.0);
         assert_eq!(s.case, SIndexCase::VALUE);
         s.define_from_single_double(-1.0e-300);
         assert_eq!(s.case, SIndexCase::NOT_RESOLVABLE);
+        // The oracle measured case 3 for a NaN.
         s.define_from_single_double(f64::NAN);
-        assert_eq!(s.case, SIndexCase::NOT_RESOLVABLE);
+        assert_eq!(s.case, SIndexCase::VALUE);
     }
 
     #[test]

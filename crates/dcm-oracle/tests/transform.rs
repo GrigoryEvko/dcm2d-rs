@@ -507,15 +507,18 @@ fn set_transform_property(nan: bool) {
         [number(nan), number(nan), number(nan)],
         [number(nan), number(nan), number(nan)],
     ];
-    let matrix = prop_oneof![3 => rigid, 1 => any_matrix];
+    let matrix = proptest::option::weighted(0.9, prop_oneof![3 => rigid, 1 => any_matrix]);
+    let value = proptest::option::weighted(0.3, number(nan));
+    let values = [value.clone(), value.clone(), value];
     check(
-        &(transform(ALL, nan), matrix, tolerance(nan), tolerance(nan)),
-        |(value, m, tol_o, tol_n)| {
+        &(transform(ALL, nan), matrix, tolerance(nan), tolerance(nan), values),
+        |(value, m, tol_o, tol_n, values)| {
             let mut original = make(&transforms, &value);
             // SAFETY: the addresses are validated.
-            let original_rigid = unsafe { transforms.set_transform(&mut original, &m, tol_o, tol_n) };
+            let original_rigid = unsafe { transforms.set_transform(&mut original, m.as_ref(), tol_o, tol_n, values) };
             let mut port = to_core(&value);
-            let port_rigid = port.set_transform(&m, tol_o, tol_n);
+            let [o1, o2, scale] = values;
+            let port_rigid = port.set_transform(m.as_ref(), tol_o, tol_n, o1, o2, scale);
             prop_assert_eq!(original_rigid, port_rigid, "the result");
             assert_same(&read(&original), &port)
         },
@@ -610,52 +613,9 @@ fn orth_scale_slots_property(nan: bool) {
     );
 }
 
-/// The rotation of `then_rotate(P, u, v, tol, t2, t3)` (0xb199c0) as the machine code makes it: `c = v/n`,
-/// `s = u/n`, and the translation `((1 − c)·Px − s·Py, (1 − c)·Py + s·Px)`, with `n = √(v² + u²)`. The code keeps the
-/// identity only if `n² < tol²`, thus a NaN comparison gives the rotation.
-fn direct_rotation(p: [f64; 2], u: f64, v: f64, tol: f64) -> Transform2d {
-    let n2 = (v * v) + (u * u);
-    if n2 < tol * tol {
-        return Transform2d::IDENTITY;
-    }
-    let n = maths::sqrt(n2);
-    let (c, s) = (v / n, u / n);
-    Transform2d {
-        c,
-        s,
-        tx: ((1.0 - c) * p[0]) - (s * p[1]),
-        ty: ((1.0 - c) * p[1]) + (s * p[0]),
-        ..Transform2d::IDENTITY
-    }
-}
-
-/// `then_rotate(P, u, v, tol, t2, t3)` (0xb199c0) agrees with [`direct_rotation`] composed with `compose_onto` of the
-/// port. This test shows that the direct rotation is the only cause of the ignored rotation tests with finite inputs.
-fn then_rotate_with_direct_rotation_property(nan: bool) {
-    let Some((_oracle, transforms)) = transforms() else {
-        return;
-    };
-    check(
-        &(
-            transform(ALL, nan),
-            [number(nan), number(nan)],
-            direction(nan),
-            [tolerance(nan), tolerance(nan), tolerance(nan)],
-        ),
-        |(value, p, uv, [tol, t2, t3])| {
-            let mut original = make(&transforms, &value);
-            // SAFETY: the addresses are validated.
-            unsafe { transforms.then_rotate_with_tolerances(&mut original, p, uv[0], uv[1], [tol, t2, t3]) };
-            let mut port = to_core(&value);
-            direct_rotation(p, uv[0], uv[1], tol).compose_onto(&mut port, t2, t3, false);
-            assert_same(&read(&original), &port)
-        },
-    );
-}
-
 /// Make two tests for one property: one with finite inputs, and one with NaN and infinite inputs.
 macro_rules! tests {
-    ($property:ident, $test:ident, $nan_test:ident $(, $reason:expr)?) => {
+    ($property:ident, $test:ident, $nan_test:ident) => {
         #[doc = concat!("`", stringify!($property), "` with finite inputs.")]
         #[test]
         fn $test() {
@@ -664,77 +624,33 @@ macro_rules! tests {
 
         #[doc = concat!("`", stringify!($property), "` with NaN and infinite inputs.")]
         #[test]
-        $(#[ignore = $reason])?
         fn $nan_test() {
             on_large_stack(|| $property(true));
         }
     };
 }
 
-/// The reason of the tests that compare a NaN comparison.
-macro_rules! nan_comparison {
-    () => {
-        "difference: for a NaN, the original takes the branch of `comisd` with `jbe` or `ja` that the port does not take"
-    };
-}
-
 tests!(apply_property, apply_agrees, apply_agrees_with_nan);
-tests!(
-    composition_property,
-    composition_agrees,
-    composition_agrees_with_nan,
-    nan_comparison!()
-);
+tests!(composition_property, composition_agrees, composition_agrees_with_nan);
 tests!(inverse_property, inverse_agrees, inverse_agrees_with_nan);
-tests!(
-    set_average_property,
-    set_average_agrees,
-    set_average_agrees_with_nan,
-    nan_comparison!()
-);
+tests!(set_average_property, set_average_agrees, set_average_agrees_with_nan);
 tests!(then_rotate_property, then_rotate_agrees, then_rotate_agrees_with_nan);
 
-/// `then_rotate_with_tolerances_property` with finite inputs.
-#[test]
-#[ignore = "difference: the original makes the rotation (cb, sa, k) directly, and the port turns the identity, \
-            which changes the sign of a zero"]
-fn then_rotate_with_tolerances_agrees() {
-    on_large_stack(|| then_rotate_with_tolerances_property(false));
-}
-
-/// `then_rotate_with_tolerances_property` with NaN and infinite inputs.
-#[test]
-#[ignore = nan_comparison!()]
-fn then_rotate_with_tolerances_agrees_with_nan() {
-    on_large_stack(|| then_rotate_with_tolerances_property(true));
-}
-
-/// `then_rotate_angle_property` with finite inputs.
-#[test]
-#[ignore = "difference: the original makes the rotation (cb, sa, k) directly, and the port turns the identity, \
-            which changes the sign of a zero"]
-fn then_rotate_angle_agrees() {
-    on_large_stack(|| then_rotate_angle_property(false));
-}
-
-/// `then_rotate_angle_property` with NaN and infinite inputs.
-#[test]
-#[ignore = nan_comparison!()]
-fn then_rotate_angle_agrees_with_nan() {
-    on_large_stack(|| then_rotate_angle_property(true));
-}
-
 tests!(
-    then_rotate_with_direct_rotation_property,
-    then_rotate_with_direct_rotation_agrees,
-    then_rotate_with_direct_rotation_agrees_with_nan
+    then_rotate_with_tolerances_property,
+    then_rotate_with_tolerances_agrees,
+    then_rotate_with_tolerances_agrees_with_nan
+);
+tests!(
+    then_rotate_angle_property,
+    then_rotate_angle_agrees,
+    then_rotate_angle_agrees_with_nan
 );
 tests!(output_property, output_agrees, output_agrees_with_nan);
 tests!(
     set_transform_property,
     set_transform_agrees,
-    set_transform_agrees_with_nan,
-    nan_comparison!()
+    set_transform_agrees_with_nan
 );
 tests!(
     make_equal_to_property,
@@ -745,6 +661,5 @@ tests!(predicates_property, predicates_agree, predicates_agree_with_nan);
 tests!(
     orth_scale_slots_property,
     orth_scale_slots_agree,
-    orth_scale_slots_agree_with_nan,
-    nan_comparison!()
+    orth_scale_slots_agree_with_nan
 );

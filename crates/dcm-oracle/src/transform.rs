@@ -646,16 +646,36 @@ impl Transforms {
         Output { matrix, flags, values }
     }
 
-    /// `set_transform(m, tolO, tolN, null, null, null)` (0xb17670): the offsets and the scale do not change.
+    /// `set_transform(m, tolO, tolN, o1, o2, scale)` (0xb17670). `None` gives a null pointer. `values` holds offset
+    /// 1, offset 2, and the scale.
     ///
     /// # Safety
     ///
     /// The same as [`Transforms::scale`].
-    pub unsafe fn set_transform(&self, t: &mut OriginalTransform, m: &[[f64; 3]; 3], tol_o: f64, tol_n: f64) -> bool {
-        let null = std::ptr::null();
-        // SAFETY: the method reads the matrix and writes the four rigid values. It skips the null pointers.
-        let result =
-            unsafe { (self.set_transform)(&raw mut t.raw, m, &raw const tol_o, &raw const tol_n, null, null, null) };
+    pub unsafe fn set_transform(
+        &self,
+        t: &mut OriginalTransform,
+        m: Option<&[[f64; 3]; 3]>,
+        tol_o: f64,
+        tol_n: f64,
+        values: [Option<f64>; 3],
+    ) -> bool {
+        let pointer = |v: &Option<f64>| v.as_ref().map_or(std::ptr::null(), |v| v as *const f64);
+        let matrix = m.map_or(std::ptr::null(), |m| m as *const [[f64; 3]; 3]);
+        let [o1, o2, scale] = values.each_ref().map(pointer);
+        // SAFETY: the method reads the matrix and the three values, and it skips each null pointer. The pointers
+        // stay valid during the call, because `m` and `values` live until the end of this function.
+        let result = unsafe {
+            (self.set_transform)(
+                &raw mut t.raw,
+                matrix,
+                &raw const tol_o,
+                &raw const tol_n,
+                o1,
+                o2,
+                scale,
+            )
+        };
         result != 0
     }
 

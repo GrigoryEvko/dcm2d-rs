@@ -14,6 +14,8 @@
 use d3u::geom::{Trans2, Vec2};
 use d3u::maths;
 
+use crate::branch;
+
 /// The tolerance of the eigenvector tests of an anisotropic scale: the constant 1e-10 of
 /// `DCM2_orth_scale_transform_2d::then_scale` (0xb15f50).
 const EIGEN_TOLERANCE: f64 = 1.0e-10;
@@ -223,7 +225,8 @@ fn orth_then_scale(lambda1: &mut f64, lambda2: &mut f64, e: &mut Vec2, other: &S
         1.0 * *lambda2
     };
     *lambda2 = new_lambda2;
-    if tol <= (*lambda1 - new_lambda2).abs() || other_kind <= 1 {
+    // `comisd tol, |λ1 − λ2|` with `jbe` (0xb16034): a NaN difference also returns.
+    if branch::jbe(tol, (*lambda1 - new_lambda2).abs()) || other_kind <= 1 {
         return;
     }
     if !other.is_isotropic_to(tol) && !eigenvectors_match(*e) {
@@ -409,13 +412,22 @@ impl Transform2d {
     /// Turn the transform around `p` after it, through the general composition:
     /// `then_rotate(P, u, v, tol, t2, t3)` (0xb199c0).
     ///
-    /// The rotation R gets the formulas of [`Self::then_rotate`] only if `tol·tol <= v·v + u·u`. Otherwise R
-    /// stays the identity. Then `self = R ∘ self` with [`Self::compose_onto`]. This path can give other bits than
-    /// [`Self::then_rotate`] for the same rotation.
+    /// R stays the identity if `tol·tol > v·v + u·u` (`comisd` with `jbe`, thus a NaN builds R). Else the code
+    /// builds R directly (0xb19ab0 to 0xb19b05): c = v/n, s = u/n, and the translation
+    /// `((1 − c)·Px − s·Py, (1 − c)·Py + s·Px)`. Then `self = R ∘ self` with [`Self::compose_onto`]. This path
+    /// can give other bits than [`Self::then_rotate`] for the same rotation.
     pub fn then_rotate_composed(&mut self, p: Vec2, u: f64, v: f64, tol: f64, tol_a: f64, tol_e: f64) {
         let mut r = Self::IDENTITY;
-        if tol * tol <= (v * v) + (u * u) {
-            r.then_rotate(p, u, v);
+        let n2 = (v * v) + (u * u);
+        if branch::jbe(tol * tol, n2) {
+            let n = maths::sqrt(n2);
+            let c = v / n;
+            let s = u / n;
+            let k = 1.0 - c;
+            r.c = c;
+            r.s = s;
+            r.tx = (k * p.x) - (s * p.y);
+            r.ty = (k * p.y) + (s * p.x);
         }
         r.compose_onto(self, tol_a, tol_e, false);
     }
@@ -575,7 +587,8 @@ impl Transform2d {
         let mut c = (t2.c + t1.c) * 0.5;
         let mut s = (t2.s + t1.s) * 0.5;
         let n = maths::sqrt((c * c) + (s * s));
-        if n <= tol_l {
+        // `comisd n, tolL` with `jbe` (0xb18258): a NaN length also takes the quarter turn.
+        if branch::jbe(n, tol_l) {
             c = t1.s;
             s = -t1.c;
         } else {
@@ -658,30 +671,51 @@ impl Transform2d {
 
     /// Read a 3×3 matrix of the C interface: `set_transform(m, tolO, tolN, o1, o2, scale)` (0xb17670).
     ///
-    /// Return `true` if the matrix is rigid to `tol_o`. The values are stored also when the test fails. (c, s) is
-    /// divided by its length if the length is more than `tol_n` and not 1 to `tol_n`. Row 2 is not read.
-    pub fn set_transform(&mut self, m: &[[f64; 3]; 3], tol_o: f64, tol_n: f64) -> bool {
-        let (mut c, mut s) = (m[0][0], m[0][1]);
-        let rigid = (m[1][1] - c).abs() <= tol_o && (m[1][0] + s).abs() <= tol_o;
-        let n = maths::sqrt((c * c) + (s * s));
-        if n > tol_n && (n - 1.0).abs() > tol_n {
-            c /= n;
-            s /= n;
+    /// Return `true` if the matrix is rigid to `tol_o`, or if `m` is `None` (a null pointer). The two rigidity
+    /// tests are `comisd` with `jbe`, thus a NaN difference counts as rigid, and the second test runs only after
+    /// the first one passes. The values are stored also when a test fails. (c, s) is divided by its length if
+    /// the length is more than `tol_n` and not 1 to `tol_n`. Row 2 is not read. Each output that is `Some` is
+    /// written: the two offsets, then the scale with [`Self::set_scale`].
+    pub fn set_transform(
+        &mut self,
+        m: Option<&[[f64; 3]; 3]>,
+        tol_o: f64,
+        tol_n: f64,
+        offset_1: Option<f64>,
+        offset_2: Option<f64>,
+        scale: Option<f64>,
+    ) -> bool {
+        let mut rigid = true;
+        if let Some(m) = m {
+            let (mut c, mut s) = (m[0][0], m[0][1]);
+            rigid = branch::jbe((m[1][1] - c).abs(), tol_o) && branch::jbe((m[1][0] + s).abs(), tol_o);
+            let n = maths::sqrt((c * c) + (s * s));
+            if n > tol_n && (n - 1.0).abs() > tol_n {
+                c /= n;
+                s /= n;
+            }
+            self.c = c;
+            self.s = s;
+            self.tx = m[0][2];
+            self.ty = m[1][2];
         }
-        self.c = c;
-        self.s = s;
-        self.tx = m[0][2];
-        self.ty = m[1][2];
+        if let Some(o1) = offset_1 {
+            self.offset_1 = o1;
+        }
+        if let Some(o2) = offset_2 {
+            self.offset_2 = o2;
+        }
+        if let Some(lambda) = scale {
+            self.set_scale(lambda);
+        }
         rigid
     }
 
-    /// Copy a `D3U_trans2`: `make_equal_to` (0xb1b0f0).
+    /// Set an isotropic scale: `set_scale(const double &)` (0xb175e0).
     ///
-    /// A kind-0 scale becomes kind 1 only if the scale of `t` is not exactly 1.0.
-    pub fn make_equal_to(&mut self, t: &Trans2) {
-        self.offset_1 = t.offset_1;
-        self.offset_2 = t.offset_2;
-        let lambda = t.scale;
+    /// A kind-0 scale becomes a new kind-1 scale only if `lambda != 1.0` (thus also for NaN). Kind 1 takes λ.
+    /// Kind 2 takes λ1 = λ2 = λ only if λ1 == λ2 exactly (slot 16). Else it does not change.
+    pub fn set_scale(&mut self, lambda: f64) {
         match &mut self.scale {
             Scale::Identity => {
                 if lambda != 1.0 {
@@ -695,6 +729,15 @@ impl Transform2d {
             }
             Scale::Orth { .. } => {}
         }
+    }
+
+    /// Copy a `D3U_trans2`: `make_equal_to` (0xb1b0f0).
+    ///
+    /// A kind-0 scale becomes kind 1 only if the scale of `t` is not exactly 1.0.
+    pub fn make_equal_to(&mut self, t: &Trans2) {
+        self.offset_1 = t.offset_1;
+        self.offset_2 = t.offset_2;
+        self.set_scale(t.scale);
         self.c = t.c;
         self.s = t.s;
         self.tx = t.translation.x;
@@ -848,10 +891,19 @@ mod tests {
     #[test]
     fn set_transform_reports_a_rigid_matrix_and_stores_also_a_bad_one() {
         let mut t = Transform2d::IDENTITY;
-        assert!(t.set_transform(&[[0.6, 0.8, 5.0], [-0.8, 0.6, 7.0], [0.0, 0.0, 1.0]], 1.0e-12, 1.0e-12));
+        let rigid = [[0.6, 0.8, 5.0], [-0.8, 0.6, 7.0], [0.0, 0.0, 1.0]];
+        assert!(t.set_transform(Some(&rigid), 1.0e-12, 1.0e-12, None, None, None));
         assert_eq!((t.c, t.s, t.tx, t.ty), (0.6, 0.8, 5.0, 7.0));
-        assert!(!t.set_transform(&[[2.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]], 1.0e-12, 1.0e-12));
+        let scaled = [[2.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+        assert!(!t.set_transform(Some(&scaled), 1.0e-12, 1.0e-12, None, None, None));
         assert_eq!((t.c, t.s), (1.0, 0.0));
+        // A NaN difference counts as rigid.
+        let nan = [[f64::NAN, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+        assert!(t.set_transform(Some(&nan), 1.0e-12, 1.0e-12, None, None, None));
+        // A null matrix gives true, and the outputs are written.
+        let mut u = Transform2d::IDENTITY;
+        assert!(u.set_transform(None, 0.0, 0.0, Some(1.0), Some(2.0), Some(3.0)));
+        assert_eq!((u.offset_1, u.offset_2, u.scale), (1.0, 2.0, Scale::Iso(3.0)));
     }
 
     #[test]
