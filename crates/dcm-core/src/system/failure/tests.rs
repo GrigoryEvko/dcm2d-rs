@@ -90,3 +90,85 @@ fn the_status_is_unknown_without_the_bit_of_the_jiggled_compute() {
     assert_eq!(s3.set_not_consistent(c3, 7), 7);
     assert_eq!(s3.s_status(c3), 7);
 }
+
+#[test]
+fn the_worse_status_of_a_d_node_and_the_success_test() {
+    let (mut s, [a, _, c]) = model();
+    let d = s.bonds[nodes_of(&s.bonds, &s.bond_lists, s.g_nodes[c].bonds)[0]].d_node;
+    s.d_nodes[d].s_status = [11; 3];
+    // A d node takes each status, also 5.
+    assert!(s.set_worse_d_status(d, 5));
+    assert_eq!(s.d_nodes[d].s_status[0], 5);
+    assert!(!s.set_worse_d_status(d, 6));
+    // A fixed node is computed. A free node is computed with the statuses 10, 12, and 13 only.
+    assert!(s.successfully_computed(a));
+    assert!(!s.successfully_computed(c));
+    for (status, computed) in [(10, true), (11, false), (12, true), (13, true), (6, false)] {
+        s.g_nodes[c].s_status = [status; 3];
+        assert_eq!(s.successfully_computed(c), computed);
+    }
+}
+
+/// The model after the jiggled compute of the post mode: bit 2 of +488 on the three nodes, the status `RESOLVED` of the
+/// two d nodes, and the state 4.
+fn jiggled_model() -> (System<TestApp>, [Id<GNode>; 3], [Id<DNode>; 2]) {
+    let (mut s, nodes) = model();
+    for g in nodes {
+        s.g_nodes[g].flags |= 4;
+    }
+    let bonds = nodes_of(&s.bonds, &s.bond_lists, s.g_nodes[nodes[2]].bonds);
+    let ds = [s.bonds[bonds[0]].d_node, s.bonds[bonds[1]].d_node];
+    for d in ds {
+        s.d_nodes[d].s_status = [11; 3];
+        for h in s.d_nodes[d].bonds {
+            s.bonds[h].passive = false;
+        }
+    }
+    (s, nodes, ds)
+}
+
+#[test]
+fn the_normal_pass_of_the_post_mode_gives_the_pending_status() {
+    let (mut s, [a, _, c], ds) = jiggled_model();
+    s.set_uncomputed_statuses(c, false);
+    // `set_not_consistent(8)` writes 8, then the status 9 replaces it.
+    assert_eq!(s.s_status(c), NOT_CONSISTENT_PENDING);
+    // The walk of `not_changed` gives the status 10 (`NOT_CHANGED`) to each d node with an active bond (+52 is 0).
+    // The fixed points keep the lower status 1.
+    for d in ds {
+        assert_eq!(s.d_nodes[d].s_status[0], 10);
+    }
+    assert_eq!(s.s_status(a), 1);
+}
+
+#[test]
+fn the_last_call_gives_the_not_consistent_dimensions() {
+    let (mut s, [_, _, c], ds) = jiggled_model();
+    s.set_uncomputed_statuses(c, false);
+    s.set_uncomputed_statuses(c, true);
+    assert_eq!(s.s_status(c), NOT_CONSISTENT_DIMENSIONS);
+    for d in ds {
+        assert_eq!(s.d_nodes[d].s_status[0], NOT_CONSISTENT_DIMENSIONS);
+    }
+    // Without bit 2 on a support, the test cannot decide.
+    let (mut s, [a, _, c], _) = jiggled_model();
+    s.g_nodes[a].flags &= !4;
+    s.set_uncomputed_statuses(c, true);
+    assert_eq!(s.s_status(c), NOT_CONSISTENT_UNKNOWN);
+}
+
+#[test]
+fn the_post_evaluate_step_finds_the_pending_nodes() {
+    let (mut s, [a, b, c], ds) = jiggled_model();
+    let p = s.main;
+    let resolved = s.partitions[p].resolved;
+    for g in [a, b, c] {
+        crate::model::list::move_to_list(&mut s.g_nodes, &mut s.g_lists, g, Some(resolved), None);
+    }
+    s.g_nodes[c].s_status = [NOT_CONSISTENT_PENDING; 3];
+    assert!(s.set_failing_statuses_post_evaluate(p));
+    assert_eq!(s.s_status(c), NOT_CONSISTENT_DIMENSIONS);
+    assert_eq!(s.d_nodes[ds[0]].s_status[0], NOT_CONSISTENT_DIMENSIONS);
+    // The fixed points keep their status.
+    assert_eq!(s.s_status(a), 1);
+}
