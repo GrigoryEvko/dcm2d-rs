@@ -1,5 +1,5 @@
-//! The help parameters of the dimension ends on an ellipse: their make in `add_d`, their refresh from
-//! `ellipse_dimension_parameter`, and the help point class of a d node (notes sections 57 and 123.4).
+//! The help parameters of the dimension ends on an ellipse: `add_d` makes them, `ellipse_dimension_parameter`
+//! refreshes them, and the output sends them. Also the help point class of a d node (notes sections 57 and 123.4).
 //!
 //! The original reads the parameter of an ellipse end three times in `add_d` (measured):
 //!
@@ -417,7 +417,7 @@ mod tests {
     }
 
     #[test]
-    fn the_output_sends_a_changed_parameter_and_the_enquiry_gives_its_bits() {
+    fn the_output_sends_a_changed_parameter_and_the_query_gives_its_bits() {
         use crate::model::view::ApplyState;
         use crate::system::curves::HelpDimension;
         let (mut s, p, e) = system();
@@ -459,8 +459,16 @@ mod tests {
     }
 
     #[test]
+    #[should_panic(expected = "DCM2_dimension_data::initialise (0x384ae0) of a help parameter in DCM2_v_node")]
+    fn the_initialise_of_a_d_node_with_a_help_parameter_stops() {
+        let (mut s, p, e) = system();
+        let d = s.new_d_node(s.main, AppPtr::from_addr(10), p, e, ConstraintKind::COINCIDENT);
+        s.initialise_d_node(d);
+    }
+
+    #[test]
     #[should_panic(expected = "enquire_help_parameter (0x3fefd0) of an end with no help parameter")]
-    fn the_enquiry_on_the_end_with_no_help_parameter_stops() {
+    fn the_query_on_the_end_with_no_help_parameter_stops() {
         let (mut s, p, e) = system();
         let d = s.new_d_node(s.main, AppPtr::from_addr(10), p, e, ConstraintKind::COINCIDENT);
         let _ = s.help_parameter(p, crate::system::curves::HelpDimension::D(d));

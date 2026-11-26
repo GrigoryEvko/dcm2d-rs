@@ -231,13 +231,14 @@ impl<F: Application> System<F> {
     }
 
     /// `DCM2_encode_help_points(app, dim, t, G1, G2, pgm)` (0x383710): bit 0 for a help point on G1, bit 1 on
-    /// G2. For the types 0, 6, 7, 18, and 38, each curve end asks `dimension_point`, G1 first. If G1 and G2 are not
-    /// curves, the result is 0 for all types, before the switch of the type.
+    /// G2. For the types 0, 6, 7, 18, and 38, each curve end asks `dimension_point`, G1 first. An ellipse end asks
+    /// `ellipse_dimension_parameter` first, and the answer `PARAMETER` gives the bit with no `dimension_point`. If G1
+    /// and G2 are not curves, the result is 0 for all types, before the switch of the type.
     ///
     /// # Panics
     ///
-    /// For an end that needs a parameter (task B.3), and for a curve end of the types 13, 19 to 22, 36, 49 to 59,
-    /// and 25 (tasks B.3 and B.4).
+    /// For an end with `requires_parameter` (a spline or a curve, task B.3), and for a curve end of the types 13, 19
+    /// to 22, 36, 49 to 59, and 25 (tasks B.3 and B.4).
     pub(super) fn encode_help_points(&mut self, ad: AppPtr, kind: ConstraintKind, g1: Id<GNode>, g2: Id<GNode>) -> u8 {
         let (k1, k2) = (self.geometry(g1).kind, self.geometry(g2).kind);
         if !is_curve(k1) && !is_curve(k2) {

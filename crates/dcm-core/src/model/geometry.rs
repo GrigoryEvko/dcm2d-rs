@@ -8,8 +8,8 @@ use d3u::geom::Vec2;
 
 /// The values of one geometry, as the application gives them.
 ///
-/// This type covers the geometry of the first solves. The other geometry types (ellipses, curves, sets)
-/// come with task B.3.
+/// This type covers the points, the lines, the circles, the patterns, and the ellipses. The curves and the sets come
+/// with tasks B.3 and B.5.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum GeometryValue {
     /// A point: `DCM_point_point`.

@@ -416,6 +416,13 @@ impl<F: Application> System<F> {
     /// Slot 51 of EQUAL_DISTANCE (0x4655e0) runs this function, then `DCM2_dimension_data::initialise(g2 byte +138,
     /// false)` of the internal dimension data (+328). That step is open as the same step of the base data.
     pub(super) fn initialise_d_node(&mut self, d: Id<DNode>) {
+        // The original refreshes a help parameter here (`update_hp_cache` from `DCM2_v_node::initialise`, measured),
+        // with the argument a2 from the caller (0xb85ccb).
+        assert!(
+            self.d_nodes[d].data.parameters == [None, None],
+            "DCM2_dimension_data::initialise (0x384ae0) of a help parameter in DCM2_v_node::initialise (0xb85c00) \
+             comes with task B.3"
+        );
         let k = super::edit::status_slot(self.globals.apply_state.0);
         let iteration = self.solve_iteration;
         let [h1, h2] = self.d_nodes[d].bonds;
