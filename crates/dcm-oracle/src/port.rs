@@ -736,6 +736,21 @@ impl PortRunner {
     ///
     /// If the scenario is not correct.
     pub fn run(&self, scenario: &Scenario) -> Result<PortRun, Error> {
+        self.run_with(scenario, |_| ()).map(|(run, _)| run)
+    }
+
+    /// Play `scenario` as [`PortRunner::run`] does, and call `hook` on the system after the last step, before
+    /// `DCM_delete_dimension_system`. The hook does not run if the port stops at a step. A callback that the hook
+    /// causes goes into the log.
+    ///
+    /// # Errors
+    ///
+    /// As [`PortRunner::run`].
+    pub fn run_with<R>(
+        &self,
+        scenario: &Scenario,
+        hook: impl FnOnce(&mut System<PortApp>) -> R,
+    ) -> Result<(PortRun, Option<R>), Error> {
         let model = Model::from_scenario(scenario)?;
         crate::runner::validate_steps(scenario, &model)?;
         let (_, registered) = frustum::table(&scenario.callbacks)?;
@@ -783,11 +798,13 @@ impl PortRunner {
                 break;
             }
         }
+        let mut answer = None;
         if stop.is_none() {
+            answer = Some(hook(&mut play.system));
             stop = delete(play.system, scenario.steps.len()).err();
         }
         let entries = state.borrow_mut().take_entries();
-        Ok(PortRun {
+        let run = PortRun {
             log: Log {
                 scenario: scenario.name.clone(),
                 library: PORT_LABEL.to_owned(),
@@ -795,7 +812,8 @@ impl PortRunner {
                 entries,
             },
             stop,
-        })
+        };
+        Ok((run, answer))
     }
 }
 
