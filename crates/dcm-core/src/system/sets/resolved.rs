@@ -110,11 +110,9 @@ impl<F: Application> System<F> {
     /// `resolvable` call for each partner.
     ///
     /// `resolve_coupled_equal_distances` has no equal distance in the port. The set gets the kind of the set bond
-    /// type of `g` (+292). If the set resolves, it gets the next sequence number of the plan.
-    ///
-    /// # Panics
-    ///
-    /// If the set does not resolve: the erase of the set (slot 21, 0x912d50) is not ported (task B.5, second part).
+    /// type of `g` (+292). If the set resolves, it gets the next sequence number of the plan. Else slot 21 erases the
+    /// set ([`Self::erase_resolved_set`]). With an empty stack, the original does not resolve the set and does not
+    /// erase it: the set stays at the head of the resolved list.
     pub fn resolve_set(
         &mut self,
         p: Id<Partition>,
@@ -128,11 +126,8 @@ impl<F: Application> System<F> {
             return false;
         }
         if !self.resolved_set_resolve(p, set, unknown) {
-            not_in_slice(
-                "DCM2_resolved_set::erase of a set that does not resolve",
-                0x91_2d50,
-                "B.5",
-            );
+            self.erase_resolved_set(set);
+            return false;
         }
         let partition = &mut self.partitions[p];
         self.g_nodes[set].sequence = partition.plan_counter;
@@ -557,6 +552,33 @@ impl<F: Application> System<F> {
             let d = self.bonds[h].d_node;
             self.d_dynamic_root_update(d);
         }
+    }
+
+    /// `DCM2_resolved_set::erase()` (slot 21, 0x912d50): the supports array (+528) goes, then `DCM2_g_node::erase`
+    /// (0x5fb5b0). O(1).
+    ///
+    /// The base erase removes the node from its list and deletes the bond list and the geometry. `system(true)` of a
+    /// set (0x911320) gives 1, thus the partition gets no `erasing` call, and the frustum gets no `erased_node`
+    /// callback. A set has no bond and no radius bond of its own. The computing object (+304) of each member does not
+    /// change: `DCM2_g_node::clean_up` (0x5fb440) of the member writes null into it.
+    ///
+    /// # Panics
+    ///
+    /// If the node is not a resolved set, or if it has a bond.
+    pub fn erase_resolved_set(&mut self, set: Id<GNode>) {
+        assert!(
+            self.g_nodes[set].set.is_some(),
+            "erase_resolved_set of a node that is not a set"
+        );
+        let list = self.g_nodes[set].bonds;
+        assert!(
+            self.bond_lists[list].is_empty(),
+            "the erase of a resolved set with a bond (0x5fb5b0) is not in the slice"
+        );
+        move_to_list(&mut self.g_nodes, &mut self.g_lists, set, None, None);
+        let node = self.g_nodes.remove(set).expect("the set is in the arena");
+        self.bond_lists.remove(list);
+        self.geometries.remove(node.geometry);
     }
 
     /// The slot 213 of each node of the resolved list: `DCM2_g_node_list::passify_transient_bonds` (0x72ad10). O(n).

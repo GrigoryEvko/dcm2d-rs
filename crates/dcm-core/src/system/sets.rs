@@ -865,6 +865,29 @@ mod tests {
         assert_eq!(a.s.d_nodes[d].data.flags & 0x1_0000, 0);
     }
 
+    /// The clean-up of the partition erases the set, and the members lose their computing object. The erase alone
+    /// removes the set from the resolved list and from the arena.
+    #[test]
+    fn the_clean_up_erases_the_set() {
+        let mut m = concentric_radius();
+        let (c2, main) = (m.g[&2], m.s.main);
+        let unknown = m.s.partitions[main].unknown;
+        assert!(m.s.resolve_node(main, c2, unknown));
+        let resolved = m.s.partitions[main].resolved;
+        let set = m.s.g_lists[resolved].head().expect("the set");
+        let count = m.s.g_nodes.iter().count();
+        m.s.reset_with(main, false, true, false, false);
+        assert!(m.s.g_nodes.get(set).is_none());
+        assert_eq!(m.s.g_nodes.iter().count(), count - 1);
+        assert_eq!(m.s.g_nodes[c2].computing_object, None);
+        let mut m = concentric_radius();
+        assert!(m.s.resolve_node(main, c2, unknown));
+        let set = m.s.g_lists[resolved].head().expect("the set");
+        m.s.erase_resolved_set(set);
+        assert!(m.s.g_nodes.get(set).is_none());
+        assert!(!crate::model::list::nodes_of(&m.s.g_nodes, &m.s.g_lists, resolved).contains(&set));
+    }
+
     /// The walk of the set compute stops at a node with the status `RESOLVED` and goes only through a set bond of the
     /// kind. A set with no support gives the status 2, and a set of the type 3 with one support gives 0.
     #[test]
