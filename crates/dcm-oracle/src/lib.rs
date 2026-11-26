@@ -31,6 +31,7 @@ pub mod internal;
 pub mod loader;
 pub mod log;
 pub mod matrix;
+pub mod measure;
 pub mod model;
 pub mod port;
 pub mod probe;
