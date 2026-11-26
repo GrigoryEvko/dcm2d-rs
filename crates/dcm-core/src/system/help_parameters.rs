@@ -293,6 +293,11 @@ impl<F: Application> System<F> {
     /// 2. s = ((factor + 1) × 1.97865342) × (size / v). If s > π/2, s = `map_into_range(s, 0, π/4)`.
     /// 3. s is negated if 0.5 < factor. Then `set_value(map_to_parametric_limits(s + t))`.
     ///
+    /// Slot 116 then calls slot 383 on the p node (+80) of each of the two bonds. The port makes no p node (the add of
+    /// a p node stops at `DCM2_combination_ok_for_p_node`, 0x856090), thus that step is open (task B.3, the p nodes on
+    /// curves). `mapped_parameter` and `unmapped_parameter` are taken as the identity, because the discontinuity map
+    /// of an ellipse has no entry (an interpretation from the first lines of 0x3c1xxx and the measured result).
+    ///
     /// # Panics
     ///
     /// For an end with a help vector (task G.7), and for a help parameter on a geometry that is not an ellipse (task
@@ -575,6 +580,29 @@ mod tests {
         s.d_nodes[d].data.parameters[1].as_mut().expect("an end").help.dword_28 = 1;
         s.jiggle_help_points(d, &mut jiggler, size);
         assert_eq!(jiggler.numerator, 2);
+    }
+
+    #[test]
+    fn the_jiggle_of_b3_point_ellipse_distance_gives_the_bits_of_the_original() {
+        // Measured with gdb at 0x61b850: the factor 0.2, the size 0x3F41F2A13C62D573, the state 5, and the base 1.2.
+        // The next projection starts at 0x3FF33511F144B864.
+        let mut app = TestApp::default();
+        app.shapes.insert(1, Shape::Ellipse([1.0, 0.5], [0.6, 0.8], 3.0, 1.5));
+        app.shapes.insert(2, Shape::Point([0.0, 3.0]));
+        app.dimensions.insert(10, (DType::Distance, 1.0));
+        app.help_parameters.borrow_mut().insert((10, 1), 1.2);
+        let mut s = System::new(app, 1.0e-8, 1000.0);
+        let e = s.add_g(AppPtr::from_addr(1)).expect("an ellipse");
+        let p = s.add_g(AppPtr::from_addr(2)).expect("a point");
+        let d = s.new_d_node(s.main, AppPtr::from_addr(10), p, e, ConstraintKind::DISTANCE);
+        s.initialise_dimension_ends(VNode::D(d), false);
+        let state = crate::model::view::ApplyState(5);
+        s.globals.apply_state = state;
+        let mut jiggler = crate::system::jiggle::Jiggler::new(10);
+        jiggler.numerator = 2;
+        s.jiggle_help_points(d, &mut jiggler, f64::from_bits(0x3F41_F2A1_3C62_D573));
+        let end = s.d_nodes[d].data.parameters[1].expect("an end");
+        assert_eq!(end.help.parameter(state, true).to_bits(), 0x3FF3_3511_F144_B864);
     }
 
     #[test]

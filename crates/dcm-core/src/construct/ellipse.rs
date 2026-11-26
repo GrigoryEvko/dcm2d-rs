@@ -757,6 +757,53 @@ mod tests {
     }
 
     #[test]
+    fn the_near_point_of_b3_point_ellipse_distance_gives_the_bits_of_the_original() {
+        // Measured with gdb: the start parameter of p − centre is 0x3FF467DB286D36C3, and the projection from it gives
+        // 0x3FF28EADA516302C.
+        let (g, globals) = (ellipse(), globals());
+        let p = Vec2::new(0.0, 3.0);
+        let t0 = ellipse_parameter(&g, p - g.ellipse_centre(&globals.view, true), &globals);
+        assert_eq!(t0.to_bits(), 0x3FF4_67DB_286D_36C3);
+        let (t, _) = ellipse_projected_point(p, t0, &g, false, &globals);
+        assert_eq!(t.to_bits(), 0x3FF2_8EAD_A516_302C);
+        let (q, failed) = ellipse_projected_point_of(p, &g, &globals);
+        assert_eq!((q, failed), (ellipse_point(&g, t, &globals.view), false));
+        // The point of the ellipse at t is the point of the evaluator, within the rounding.
+        let e = g.ellipse_evaluator(&globals.view, t, true);
+        assert!((q - e.point).length() < 1.0e-15);
+        // A direction shorter than L gives 0.0.
+        assert_eq!(ellipse_parameter(&g, Vec2::new(1.0e-9, 0.0), &globals), 0.0);
+    }
+
+    #[test]
+    fn the_help_parameter_at_the_near_point_is_like_a_minimum_distance() {
+        let b = bond(ConstraintKind::DISTANCE);
+        let mut data = b.dimension.expect("dimension data");
+        // The point is end 0, the ellipse end 1: the class test of the two b3 scenarios gives `true`.
+        assert!(dm_like_minimum_distance(
+            &point(0.0, 3.0),
+            &ellipse(),
+            &data,
+            &globals()
+        ));
+        // A parameter on the far side relaxes to a different turning point.
+        data.parameters[1].as_mut().expect("an end").help.base = 4.0;
+        assert!(!dm_like_minimum_distance(
+            &point(0.0, 3.0),
+            &ellipse(),
+            &data,
+            &globals()
+        ));
+        // The point of a help parameter is the evaluator at its parameter.
+        let help = data.parameters[1].expect("an end").help;
+        let ctx = globals().view;
+        assert_eq!(
+            help_parameter_point(&ellipse(), &help, &ctx),
+            ellipse().ellipse_evaluator(&ctx, 4.0, true).point
+        );
+    }
+
+    #[test]
     #[should_panic(expected = "dm_get_parameter of a locked help parameter (0x392ea0) comes with task B.3")]
     fn a_locked_help_parameter_stops() {
         let b = bond(ConstraintKind::COINCIDENT);
