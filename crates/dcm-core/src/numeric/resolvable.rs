@@ -54,8 +54,11 @@ impl<F: Application> System<F> {
     /// The measured path of the two numeric scenarios continues: `process_for_resolve`, and with n = m = 4 and +374
     /// set, `quick_resolvable` is false. Then the trial path (a state cache, `jiggle_and_restart(1.0)`, the pre-solve,
     /// and `matrix_rank`) adds m to the counter at +2368 of the object at +2696 of the system (`tests/subdiagram.rs`
-    /// of `dcm-oracle`). The pre-solve (`DCM2_subdiagram_pre_solve::execute`, 0x871360) can call `solve_constraints`,
-    /// and only the Newton classes call `initialise_accuracies` (0x75cae0).
+    /// of `dcm-oracle`). In the two scenarios, `solve_constraints` (0x765850) runs one time, from `full_pre_solve` in
+    /// `DCM2_subdiagram_pre_solve::execute` (0x871360). Its start (0x76587b) is an inline copy of
+    /// `initialise_accuracies` (0x75cae0), which writes a_lin and a_ang. The function `initialise_accuracies` itself
+    /// does not run. The trial branch of `resolvable` does not call `solve_constraints`, because the rank and the
+    /// count of `matrix_rank` add to m. The estimate is the estimate of `matrix_rank`, 4.943646008441448e-3.
     ///
     /// # Panics
     ///
@@ -391,6 +394,27 @@ mod tests {
         // A row with the status 0 makes the subdiagram always solve.
         sub.v[2].statuses.push(0);
         assert!(s.always_solve(&sub));
+    }
+
+    #[test]
+    #[should_panic(expected = "0xab8ec0")]
+    fn a_fixed_regenerated_parametric_is_not_in_the_slice() {
+        let (mut s, [l1, l2, ..], _) = free_angle_lines();
+        let mut sub = Subdiagram::new(l2, false);
+        s.collect_members(&mut sub);
+        s.regenerate_required_parametrics(&sub);
+        s.g_nodes[l1].geometry.kind = GeometryKind(5);
+        s.regenerate_required_parametrics(&sub);
+    }
+
+    #[test]
+    #[should_panic(expected = "0x75bbc0")]
+    fn a_help_point_geometry_of_the_type_4_is_not_in_the_slice() {
+        let (mut s, [_, l2, p3, _], _) = free_angle_lines();
+        let mut sub = Subdiagram::new(l2, false);
+        s.collect_members(&mut sub);
+        s.g_nodes[p3].geometry.kind = GeometryKind(4);
+        let _ = s.move_help_points(&sub, true);
     }
 
     #[test]

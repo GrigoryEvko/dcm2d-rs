@@ -475,6 +475,11 @@ const ESTIMATE: u64 = 0x3f74_3fc9_dede_3c8c;
 /// - The full `resolvable`: the state 1, the estimate 4.943646008441448e-3, a_lin = a_ang = 10ε·S_o, the counts of
 ///   `process_for_resolve`, and no change of the parameters. The estimate comes from `matrix_rank` (LABEL_147).
 ///
+/// A run under `gdb` with breakpoints on `solve_constraints` (0x765850) and `initialise_accuracies` (0x75cae0) gives
+/// one call of `solve_constraints`, from `full_pre_solve` in `DCM2_subdiagram_pre_solve::execute` (0x871360), and no
+/// call of `initialise_accuracies`. The start of `solve_constraints` (0x76587b) is an inline copy of
+/// `initialise_accuracies`. Thus the trial branch of `resolvable` does not call `solve_constraints`.
+///
 /// After each of the two probes, the delete of the system stops the process with SIGSEGV in `DCM2_d_node::erase`
 /// (0x414e70), also after a call of the destructor of the subdiagram. The cause is open. Thus the test is ignored, it
 /// does one probe for each run, and it asserts in the probe before the delete. Select the probe with the variable
