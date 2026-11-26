@@ -799,6 +799,12 @@ impl<F: Application> System<F> {
                 "the failure statuses of post_solve_satisfied come with task K.2"
             );
             if self.d_nodes[d].kind == crate::model::kinds::ConstraintKind::SYMMETRIC {
+                // The original asks slot 107 only for the status 11 or the solvability state 2.
+                assert!(
+                    self.d_status(d) == super::resolve::RESOLVED,
+                    "the solvability gate of post_solve_satisfied (0x63b640) for a SYMMETRIC that did not solve comes \
+                     with task K.2"
+                );
                 assert!(
                     self.symmetric_satisfied(d),
                     "the failure statuses of post_solve_satisfied for an unsatisfied SYMMETRIC come with task K.2"

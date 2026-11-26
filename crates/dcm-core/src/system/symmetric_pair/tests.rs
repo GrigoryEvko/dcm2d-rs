@@ -214,6 +214,16 @@ fn two_supports_stop_at_the_root_of_two_supports() {
 }
 
 #[test]
+#[should_panic(expected = "DCM2_symmetric_pair::not_consistent (0xae3090, slot 74 of a symmetric pair)")]
+fn the_status_walk_of_a_pair_stops_at_its_own_slots() {
+    let (mut s, g, _, symmetric) = pair_system();
+    s.stop_at_pair_slot(g[0], 74);
+    let pair = resolved_pair(&mut s, &g, symmetric);
+    s.stop_at_pair_slot(pair, 80);
+    s.stop_at_pair_slot(pair, 74);
+}
+
+#[test]
 fn the_root_of_one_support_measures_the_side_of_the_axis() {
     let (mut s, g, distance, symmetric) = pair_system();
     let star = s.d_nodes[symmetric].star.expect("the star");

@@ -63,8 +63,6 @@ pub const SYMMETRIC_PAIR_G_SLOTS: &[(u16, &str, u32)] = &[
     (370, "DCM2_symmetric_pair::make_equal_radius", 0xae_2bc0),
 ];
 
-/// `computing_object_type` (slot 58, 0xae4d50) of a symmetric pair.
-pub const PAIR_COMPUTING_OBJECT_TYPE: i32 = 6;
 /// The mask of the geometry type bit (+28) of the star partner that makes `symmetric_pair_resolvable` give 0.
 const PARTNER_TYPE_BITS: u32 = 0x400_0380;
 /// The d node types 15, 24, and 41 (the mask 0x20001008000 of `symmetric_pair_resolvable`).
@@ -116,6 +114,22 @@ impl<F: Application> System<F> {
             .symmetric_pair
             .as_deref()
             .expect("a symmetric pair has its data (+528 thru +561)")
+    }
+
+    /// The stop of a generic g node function at a slot that `DCM2_symmetric_pair` overrides
+    /// ([`SYMMETRIC_PAIR_G_SLOTS`]): the status walks of a compute that fails call the slots 72, 73, and 74 of the
+    /// node. O(k) in the rows of the table.
+    ///
+    /// # Panics
+    ///
+    /// If `g` is a symmetric pair and the class overrides `slot`: task B.4.
+    pub fn stop_at_pair_slot(&self, g: Id<GNode>, slot: u16) {
+        if self.g_nodes[g].symmetric_pair.is_none() {
+            return;
+        }
+        if let Some(&(_, name, address)) = SYMMETRIC_PAIR_G_SLOTS.iter().find(|o| o.0 == slot) {
+            panic!("{name} ({address:#x}, slot {slot} of a symmetric pair) comes with task B.4");
+        }
     }
 
     /// The active bond of `g` whose d node has the type 40 (`SYMMETRY`), and the graph node of its star partner, in
