@@ -262,6 +262,8 @@ pub const FLOORS: &[(&str, usize)] = &[
     ("r5c_shared_fixed_with_queries", 63),
     ("r5c_size_limit", 773),
     ("r5c_size_limit_with_queries", 873),
+    ("s3_not_satisfied", 65),
+    ("s3_not_satisfied_with_queries", 73),
     ("s5_add_d3_stub", 46),
     ("s5_add_d3_stub_with_queries", 50),
     ("s5_erase_comsol", 175),
