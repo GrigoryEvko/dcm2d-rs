@@ -29,9 +29,10 @@
 ///
 /// Task B.2 part a added the two rows of `e2_linear_two_variables`. The refresh of `DCM_re_evaluate` reads the
 /// equations in the sequence of the e node list. In the original, `add_v` and `add_e` put each new node into a new
-/// partition (`next_idim_sys`, 0x6ac520), `add_v_to_e` merges the partitions (0x68fbd0), and `partition()` moves the
-/// e nodes in the sequence of the list (`DCM2_e_node_list::move_partitioned`, 0x72f570, measured with `gdb`). Thus the
-/// first equation is first. The port puts each new node into the main partition, thus the newest equation is first.
+/// partition (`next_idim_sys`, 0x6ac520). Each `add_v_to_e` with the variable of the distance merges the partition of
+/// the equation into main (0x68fbd0), and the merge puts the nodes at the tail of the list of main. Then `partition()`
+/// keeps the sequence (`DCM2_e_node_list::move_partitioned`, 0x72f570, measured with `gdb`). Thus the first equation
+/// is first. The port puts each new e node at the head of the list of main, thus the newest equation is first.
 pub const KNOWN_DIFFERENCES: &[(&str, usize, &str)] = &[
     (
         "e2_linear_two_variables",
