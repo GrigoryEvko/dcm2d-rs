@@ -19,6 +19,7 @@ pub mod drag_compute;
 pub mod drag_plan;
 pub mod dynamic_root;
 pub mod edit;
+pub mod erase;
 pub mod failure;
 pub mod g2;
 pub mod interface;

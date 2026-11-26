@@ -1,0 +1,453 @@
+//! The erase of one node: `DCM_erase_g`, `DCM_erase_d`, and `DCM_erase_r` (task S.5).
+//!
+//! Each C function calls a method of `dimension_system` (0x3a1fb0, 0x3a2130, 0x3a22b0), and that method calls the
+//! erase of the manager with the node. The manager erase has three steps:
+//!
+//! 1. It pushes the partition of the node on the repartition stack (`set_requires_partitioning`, 0x6a6d70). The
+//!    erase of an r node (0x691fb0) does not push.
+//! 2. It calls `erase_node` of the partition: a reset of the partition, then slot 21 (`erase`) of the node, then the
+//!    changed status 4. The erase of an isolated g node (0x642420) does not reset the partition.
+//! 3. It deletes the re-evaluate checker and the dynamic evaluate checker.
+//!
+//! Slot 21 of a g node (`DCM2_g_node::erase`, 0x5fb5b0) first erases the d nodes of its bond list (+168), from the
+//! head, and then the r nodes of its list of radius bonds (+176), from the head. These erases call slot 21 directly:
+//! they do not reset the partition again and do not push. Then the g node sends its own `erased_node` callback. Each
+//! d node and each r node sends its `erased_node` callback before it leaves its list.
+//!
+//! The manager keeps a stack of the nodes in erase (`erasing`, 0x68a700), and `erase_node` does nothing for a node on
+//! this stack (`check_recursion`, 0x68a7f0). The stack has an effect only when the application erases a node from a
+//! callback. The callbacks of the core get `&F` only, and the C library stops the process at a call into a system
+//! during its own callback. Thus the port has no erase stack.
+//!
+//! Each manager erase also tests two conditions: slot 4 or 5 of the manager (`allowed_to_erase`, 0x6a05f0 and
+//! 0x6a0600, which give 1) and the byte +25 of the manager globals. The constructor of the globals writes 0 into that
+//! byte, and the port has no writer of it. The meaning of the byte is not read. Thus each erase of the port continues.
+
+use dcm_frustum::app::Application;
+use dcm_types::enums::NodeType;
+
+use super::delete::{d_handle, g_handle, r_handle};
+use super::nodes::{Bond, DNode, GNode, RNode};
+use super::{Partition, System};
+use crate::model::arena::Id;
+use crate::model::list::move_to_list;
+
+/// The changed status that `erase_node` writes into the partition (+2776): "not known, calculate it again".
+const CHANGED_NOT_KNOWN: i32 = 4;
+
+/// `DCM2_g_node_origins::remove_application_v_node` (0x279550): remove the first entry `node` from `list`, and keep
+/// the order of the other entries. No entry gives no change. O(n) in the entries.
+fn remove_first<T: PartialEq>(list: &mut Vec<T>, node: &T) {
+    if let Some(index) = list.iter().position(|entry| entry == node) {
+        list.remove(index);
+    }
+}
+
+impl<F: Application> System<F> {
+    /// Erase a geometry node and each node that depends on it: `DCM2_idim_sys_manager::erase(DCM2_g_node *)`
+    /// (0x691ca0).
+    ///
+    /// The steps: `set_requires_partitioning` of the partition of `g`, then `erase_node` (0x642420, refer to
+    /// `erase_g_in`), then the delete of the two checkers. Slot 35 of the manager (`erasing`, 0x6a0700) is
+    /// empty. The loop of the part children finds no child, because `partition()` of the port makes no part child
+    /// (it panics first, task K.3). O(n) in the nodes of the partition.
+    ///
+    /// The callbacks: `erased_node` for each d node of the bonds of `g`, then for each r node of `g`, then for `g`.
+    pub fn erase_g(&mut self, g: Id<GNode>) {
+        let p = self.partition_of(g);
+        self.set_requires_partitioning(p);
+        self.erase_g_in(p, g);
+        self.re_evaluate_checker = None;
+        self.dynamic_checker = None;
+    }
+
+    /// Erase a dimension node: `DCM2_idim_sys_manager::erase(DCM2_d_node *)` (0x691e10).
+    ///
+    /// The steps: `set_requires_partitioning` of the partition of `d`, then `erase_node` (0x642710): `reset(1, 0, 1,
+    /// 0)` of the partition, slot 21 of the node (`erase_d_node`), and the changed status 4. Then the delete
+    /// of the two checkers. Slot 36 of the manager (`erasing`, 0x6a0710) is empty. O(n) in the nodes of the partition.
+    ///
+    /// The tests of the original before the erase: the flag 0x20 of the dimension data (slot 40, +120), or slot 5
+    /// (`allowed_to_erase`, which gives 1). Then the same flag, or slot 168 of the node with no object at +312, or the
+    /// globals byte +25 equal to 0. Thus the erase always occurs in the port.
+    pub fn erase_d(&mut self, d: Id<DNode>) {
+        let p = self.partition_of_d(d);
+        self.set_requires_partitioning(p);
+        self.reset_with(p, true, false, true, false);
+        self.erase_d_node(d);
+        self.partitions[p].changed_status = CHANGED_NOT_KNOWN;
+        self.re_evaluate_checker = None;
+        self.dynamic_checker = None;
+    }
+
+    /// Erase a radius node: `DCM2_idim_sys_manager::erase(DCM2_r_node *)` (0x691fb0).
+    ///
+    /// Different from the erase of a g node or a d node, the manager does not push the partition on the repartition
+    /// stack. The steps: `erase_node` (0x641270): `reset(true)` (the clone 0x640e30) of the partition of `r`, slot 21
+    /// of the node (`erase_r_node`), and the changed status 4. Then the delete of the two checkers. O(n) in
+    /// the nodes of the partition.
+    pub fn erase_r(&mut self, r: Id<RNode>) {
+        let p = self.partition_of_r(r);
+        self.reset(p, true);
+        self.erase_r_node(r);
+        self.partitions[p].changed_status = CHANGED_NOT_KNOWN;
+        self.re_evaluate_checker = None;
+        self.dynamic_checker = None;
+    }
+
+    /// Return the partition of an r node: slot 28 through the owner of its list, the radius list (+160) of a
+    /// partition. O(p) in the partitions.
+    ///
+    /// # Panics
+    ///
+    /// If the node is in no radius list of a partition. Each application r node is in one.
+    #[must_use]
+    pub fn partition_of_r(&self, r: Id<RNode>) -> Id<Partition> {
+        let list = self.r_nodes[r]
+            .links
+            .list_field()
+            .expect("an application r node is in a list");
+        self.partition_list
+            .iter()
+            .copied()
+            .find(|&p| self.partitions[p].radii == Some(list))
+            .expect("each r node list is the radius list of a partition")
+    }
+
+    /// `DCM2_idimension_system::erase_node(DCM2_g_node *)` (0x642420) on the partition `p` of `g`. O(n) in the nodes
+    /// of the partition.
+    ///
+    /// Slot 22 of the manager (`configured`) is the base function, thus the test of the reset always runs. An isolated
+    /// node (refer to [`Self::isolated`]) gets no reset: the partition keeps its solve state. The original then calls
+    /// slot 21 of each soft reference (+216) to the node (the port has none), removes the node from the state check
+    /// (`DCM2_state_check::remove`, 0x9cd490), and clears the byte +2428. A node that is not isolated gets `reset(1, 0,
+    /// 1, 0)`. Then slot 21 of the node ([`Self::erase_g_node`]), the deduce byte (+2712, its +64, no state in the port),
+    /// and the changed status 4.
+    fn erase_g_in(&mut self, p: Id<Partition>, g: Id<GNode>) {
+        if self.isolated(g) {
+            let partition = &mut self.partitions[p];
+            if let Some((_, nodes)) = &mut partition.state_check {
+                nodes.retain(|&node| node != g);
+            }
+            partition.balance_valid = false;
+        } else {
+            self.reset_with(p, true, false, true, false);
+        }
+        self.erase_g_node(g);
+        self.partitions[p].changed_status = CHANGED_NOT_KNOWN;
+    }
+
+    /// `DCM2_g_node_util::isolated(g)` (0x603c50): `true` if the node has no relation. O(1).
+    ///
+    /// The original tests slot 156 (`get_g`), slot 157 (`get_d`), slot 158 (`get_r`), slot 159 (`get_e`), slot 162
+    /// (`get_s`), `my_set`, and the count of the bond list (+168). The two lists of the application v nodes
+    /// ([`GNode::app_d_nodes`] and [`GNode::app_r_nodes`]) give `get_d` and `get_r`. The port has no e node and no set,
+    /// and each relation through `get_g` also has a bond.
+    #[must_use]
+    pub fn isolated(&self, g: Id<GNode>) -> bool {
+        let node = &self.g_nodes[g];
+        node.app_d_nodes.is_empty() && node.app_r_nodes.is_empty() && self.bond_lists[node.bonds].is_empty()
+    }
+
+    /// Slot 21 of an application g node: `DCM2_g_node::erase` (0x5fb5b0). O(k) in the bonds and the radius bonds.
+    ///
+    /// The steps that have a state in the port, in the order of the original:
+    ///
+    /// 1. Each d node of the bond list (+168), from the head, gets slot 21 ([`Self::erase_d_node`]). Each erase removes
+    ///    the bond at the head. Then the bond list goes.
+    /// 2. Each r node of the list of the radius bonds (+176), from the head, gets slot 21 ([`Self::erase_r_node`]).
+    ///    Then the list goes.
+    /// 3. If `system(false)` (slot 55) is false and the part parent (slot 316) is the node itself, slot 43
+    ///    (`DCM2_g_node::erased_node`, 0x5e5400) sends `erased_node(0, g, ag)` for a geometry with the application
+    ///    frustum (geometry +32 bit 0, that is not internal). The PGM path of that function needs the PGM frustum bit,
+    ///    which the slice does not set.
+    /// 4. The geometry (+208) goes, then the node leaves its list (`DCM2_node::erase`, 0x72ff80).
+    ///
+    /// The other objects of the original (the node data +120, the split data +112, the freedom +480, the list +400, the
+    /// depth +448, the set of the origins, the type nodes, the lists +192 and +432, the p list, the split children,
+    /// the drag data +328, and the rigidity analyser) are null or empty for an application node of the slice.
+    fn erase_g_node(&mut self, g: Id<GNode>) {
+        let bonds = self.g_nodes[g].bonds;
+        while let Some(h) = self.bond_lists[bonds].head() {
+            self.erase_d_node(self.bonds[h].d_node);
+        }
+        self.bond_lists.remove(bonds);
+        if let Some(list) = self.g_nodes[g].radius_bonds.take() {
+            while let Some(h) = self.radius_bond_lists[list].head() {
+                self.erase_r_node(self.radius_bonds[h].r_node);
+            }
+            self.radius_bond_lists.remove(list);
+        }
+        if !self.system_node(g) && !self.geometry(g).internal {
+            let ag = self.geometry(g).app;
+            self.app.erased_node(NodeType::GNode, g_handle(g), ag);
+        }
+        move_to_list(&mut self.g_nodes, &mut self.g_lists, g, None, None);
+        let node = self.g_nodes.remove(g).expect("a live g node");
+        self.geometries.remove(node.geometry).expect("the geometry of a g node");
+    }
+
+    /// Slot 21 of an application d node: `DCM2_d_node::erase` (0x414e70). O(k) in the application v nodes of the two
+    /// ends.
+    ///
+    /// The steps that have a state in the port, in the order of the original:
+    ///
+    /// 1. `DCM2_g_node::on_erase(g, d)` (0x5e54b0) for the g node of the first bond, then of the second bond: each
+    ///    removes the node from its list of application v nodes.
+    /// 2. Slot 21 of the second bond (+120, its +64), then of the first bond ([`Self::erase_bond`]).
+    /// 3. Slot 55 (`DCM2_d_node::erased_node`, 0x402950) sends `erased_node(1, d, ad)` if the node is in the dimension
+    ///    list of its partition (+104 or +112) and the bit 0x2 of the byte +233 is 0. A between-fixed d node of the
+    ///    system dimension list (+144) sends nothing.
+    /// 4. `DCM2_v_node::erase` (0xb865d0) and `DCM2_node::erase`: the node leaves its list.
+    ///
+    /// The helper +288, the object +304, the cf node +128, and the internal data of the dimension data are null in the
+    /// slice. The third `on_erase` of the types 0 and 38 needs a directed distance with a line (the kinds 2 and 3),
+    /// which `add_d` of the port refuses (task B.4). The p nodes of the type 46 are not in the slice.
+    fn erase_d_node(&mut self, d: Id<DNode>) {
+        let [first, second] = self.d_nodes[d].bonds;
+        for h in [first, second] {
+            let g = self.bonds[h].g_node;
+            remove_first(&mut self.g_nodes[g].app_d_nodes, &d);
+        }
+        self.erase_bond(second);
+        self.erase_bond(first);
+        let list = self.d_nodes[d].links.list_field();
+        let in_dimension_list = list
+            .and_then(|list| self.d_owner.get(&list).map(|&p| self.partitions[p].dimensions == list))
+            .unwrap_or(false);
+        if in_dimension_list {
+            let ad = self.d_nodes[d].app;
+            self.app.erased_node(NodeType::DNode, d_handle(d), ad);
+        }
+        move_to_list(&mut self.d_nodes, &mut self.d_lists, d, None, None);
+        self.d_nodes.remove(d).expect("a live d node");
+    }
+
+    /// Slot 21 of a bond: `DCM2_h_node::erase` (0x61e200). The type class data (+72) and the two objects +80 and +88
+    /// are null in the slice. An active bond (+52 is 0) decreases the active count (+16) of its list, and each bond
+    /// decreases the count +20. Then the bond leaves its list. O(1).
+    fn erase_bond(&mut self, h: Id<Bond>) {
+        let (g, passive) = (self.bonds[h].g_node, self.bonds[h].passive);
+        let counts = &mut self.g_nodes[g].bond_counts.0;
+        if !passive {
+            counts[0] -= 1;
+        }
+        counts[1] -= 1;
+        move_to_list(&mut self.bonds, &mut self.bond_lists, h, None, None);
+        self.bonds.remove(h).expect("a live bond");
+    }
+
+    /// Slot 21 of an application r node: `DCM2_r_node::erase` (0x9437e0). O(k) in the application r nodes of the g
+    /// node.
+    ///
+    /// The steps that have a state in the port, in the order of the original:
+    ///
+    /// 1. `DCM2_g_node::on_radius_erase(g, r)` (0x5e54e0) for the g node of the constraint (+240): it removes the node
+    ///    from the list of application v nodes.
+    /// 2. Slot 21 of the radius bond (+120): `DCM2_ap_node::erase` (0x61e1e0). A radius bond of the port is always
+    ///    active, thus the two counts (+16 and +20) of its list decrease. Then the bond leaves its list.
+    /// 3. `DCM2_high_frustum_wrapper::erased_node` (0x61d940) sends `erased_node(2, r, ar)` if the node is in the radius
+    ///    list of its partition (+160 or +168) and the bit 0x2 of the byte +233 is 0.
+    /// 4. `DCM2_v_node::erase` (0xb865d0) and `DCM2_node::erase`: the node leaves its list.
+    ///
+    /// The cf node +128 and the internal data of the dimension data are null in the slice.
+    fn erase_r_node(&mut self, r: Id<RNode>) {
+        let (g, h) = (self.r_nodes[r].g_node, self.r_nodes[r].bond);
+        remove_first(&mut self.g_nodes[g].app_r_nodes, &r);
+        let counts = &mut self.g_nodes[g].radius_bond_counts.0;
+        counts[0] -= 1;
+        counts[1] -= 1;
+        move_to_list(&mut self.radius_bonds, &mut self.radius_bond_lists, h, None, None);
+        self.radius_bonds.remove(h).expect("a live radius bond");
+        let list = self.r_nodes[r].links.list_field();
+        let in_radius_list = list.is_some_and(|list| {
+            self.partition_list
+                .iter()
+                .any(|&p| self.partitions[p].radii == Some(list))
+        });
+        if in_radius_list {
+            let ar = self.r_nodes[r].app;
+            self.app.erased_node(NodeType::RNode, r_handle(r), ar);
+        }
+        move_to_list(&mut self.r_nodes, &mut self.r_lists, r, None, None);
+        self.r_nodes.remove(r).expect("a live r node");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use dcm_types::AppPtr;
+    use dcm_types::enums::{DType, SolvingMode};
+
+    use super::*;
+    use crate::model::list::nodes_of;
+    use crate::system::test_app::{Shape, TestApp};
+
+    /// Make a system with the fixed point 1, the point 2, the circle 3, the free point 4, the distances 10 (1 to 2)
+    /// and 12 (2 to 3), and the radius 11 on the circle. Return the system and the four g nodes.
+    fn system() -> (System<TestApp>, [Id<GNode>; 4]) {
+        let mut app = TestApp::default();
+        app.shapes.extend([
+            (1, Shape::Point([0.0, 0.0])),
+            (2, Shape::Point([3.0, 4.0])),
+            (3, Shape::Circle([5.0, 9.0], 1.5)),
+            (4, Shape::Point([-7.0, 2.0])),
+        ]);
+        app.dimensions.insert(10, (DType::Distance, 5.0));
+        app.dimensions.insert(11, (DType::Radius, 2.0));
+        app.dimensions.insert(12, (DType::Distance, 6.0));
+        let mut s = System::new(app, 1.0e-8, 1000.0);
+        let g = [1, 2, 3, 4].map(|a| s.add_g(AppPtr::from_addr(a)).expect("a geometry"));
+        s.add_d(AppPtr::from_addr(10), g[0], g[1]).expect("a distance");
+        s.add_r(AppPtr::from_addr(11), g[2]).expect("a radius");
+        s.add_d(AppPtr::from_addr(12), g[1], g[2]).expect("a distance");
+        s.fix(g[0]);
+        s.app.take_log();
+        (s, g)
+    }
+
+    /// Return the application pointers of the nodes of the dimension list of main.
+    fn dimensions(s: &System<TestApp>) -> Vec<usize> {
+        nodes_of(&s.d_nodes, &s.d_lists, s.partitions[s.main].dimensions)
+            .into_iter()
+            .map(|d| s.d_nodes[d].app.addr())
+            .collect()
+    }
+
+    #[test]
+    fn remove_first_keeps_the_order_and_removes_one_entry() {
+        let mut list = vec![1, 2, 3, 2];
+        remove_first(&mut list, &2);
+        assert_eq!(list, [1, 3, 2]);
+        remove_first(&mut list, &9);
+        assert_eq!(list, [1, 3, 2]);
+    }
+
+    #[test]
+    fn only_a_node_with_no_relation_is_isolated() {
+        let (s, g) = system();
+        assert_eq!(g.map(|g| s.isolated(g)), [false, false, false, true]);
+    }
+
+    #[test]
+    fn the_partition_of_an_r_node_is_the_owner_of_its_radius_list() {
+        let (s, g) = system();
+        let r = s.g_nodes[g[2]].app_r_nodes[0];
+        assert_eq!(s.partition_of_r(r), s.main);
+    }
+
+    #[test]
+    fn the_erase_of_a_g_node_erases_its_d_nodes_from_the_head_then_its_r_nodes_then_the_node() {
+        let (mut s, g) = system();
+        let geometries = s.geometries.len();
+        s.erase_g(g[2]);
+        // The bond list of the circle holds the last bond first: the distance 12. Then the radius 11, then the circle.
+        assert_eq!(
+            s.app.take_log(),
+            ["erased_node(1, 12)", "erased_node(2, 11)", "erased_node(0, 3)"]
+        );
+        assert!(!s.g_nodes.contains(g[2]));
+        assert_eq!(s.geometries.len(), geometries - 1);
+        assert!(s.r_nodes.is_empty() && s.radius_bonds.is_empty());
+        assert_eq!(dimensions(&s), [10]);
+        // The point 2 keeps only the bond of the distance 10, and its two counts decrease by 1.
+        assert_eq!(s.g_nodes[g[1]].app_d_nodes.len(), 1);
+        assert_eq!(nodes_of(&s.bonds, &s.bond_lists, s.g_nodes[g[1]].bonds).len(), 1);
+        assert_eq!(s.g_nodes[g[1]].bond_counts.0, [1, 1]);
+        // The partition reset ran, and the main partition does not go on the repartition stack.
+        assert_eq!(s.partitions[s.main].changed_status, 4);
+        assert!(s.repartition.is_empty());
+    }
+
+    #[test]
+    fn the_erase_of_an_isolated_g_node_keeps_the_solve_state() {
+        let (mut s, g) = system();
+        s.re_evaluate(true, SolvingMode::StandardSolve);
+        s.app.take_log();
+        let p = s.partition_of(g[3]);
+        let e_status = s.partitions[p].e_status;
+        assert_ne!(e_status, 0, "the solve leaves the partition solved");
+        s.partitions[p].state_check = Some((1, vec![g[3], g[0], g[3]]));
+        s.erase_g(g[3]);
+        assert_eq!(s.app.take_log(), ["erased_node(0, 4)"]);
+        let partition = &s.partitions[p];
+        assert_eq!(partition.e_status, e_status);
+        assert_eq!(partition.state_check, Some((1, vec![g[0]])));
+        assert_eq!(partition.changed_status, 4);
+        assert!(!partition.balance_valid);
+        assert!(s.re_evaluate_checker.is_none() && s.dynamic_checker.is_none());
+    }
+
+    #[test]
+    fn the_erase_of_a_d_node_removes_its_bonds_and_pushes_its_partition() {
+        let (mut s, g) = system();
+        s.re_evaluate(true, SolvingMode::StandardSolve);
+        s.app.take_log();
+        let d = s.g_nodes[g[0]].app_d_nodes[0];
+        let p = s.partition_of_d(d);
+        s.erase_d(d);
+        assert_eq!(s.app.take_log(), ["erased_node(1, 10)"]);
+        assert!(!s.d_nodes.contains(d));
+        assert!(s.g_nodes[g[0]].app_d_nodes.is_empty() && s.isolated(g[0]));
+        assert_eq!(s.g_nodes[g[0]].bond_counts.0, [0, 0]);
+        // The reset makes the partition unsolved. A partition other than main goes on the repartition stack.
+        assert_eq!(s.partitions[p].e_status, 0);
+        assert_eq!(s.repartition.contains(&p), p != s.main);
+    }
+
+    #[test]
+    fn the_erase_of_a_bond_decreases_the_active_count_only_for_an_active_bond() {
+        let (mut s, g) = system();
+        let [first, second] = s.d_nodes[s.g_nodes[g[1]].app_d_nodes[0]].bonds;
+        s.bonds[first].passive = true;
+        s.g_nodes[g[0]].bond_counts.0 = [0, 1];
+        s.erase_bond(first);
+        assert_eq!(s.g_nodes[g[0]].bond_counts.0, [0, 0]);
+        s.erase_bond(second);
+        assert_eq!(s.g_nodes[g[1]].bond_counts.0, [1, 1]);
+        assert!(!s.bonds.contains(first) && !s.bonds.contains(second));
+    }
+
+    #[test]
+    fn the_erase_of_an_r_node_does_not_push_its_partition() {
+        let (mut s, g) = system();
+        s.re_evaluate(true, SolvingMode::StandardSolve);
+        s.app.take_log();
+        let r = s.g_nodes[g[2]].app_r_nodes[0];
+        let p = s.partition_of_r(r);
+        let before = s.repartition.clone();
+        s.erase_r(r);
+        assert_eq!(s.app.take_log(), ["erased_node(2, 11)"]);
+        assert_eq!(s.repartition, before);
+        assert!(s.g_nodes[g[2]].app_r_nodes.is_empty());
+        assert_eq!(s.g_nodes[g[2]].radius_bond_counts.0, [0, 0]);
+        // The erase of an r node keeps the list of the radius bonds of its g node.
+        assert!(s.g_nodes[g[2]].radius_bonds.is_some());
+        assert_eq!((s.partitions[p].e_status, s.partitions[p].changed_status), (0, 4));
+    }
+
+    #[test]
+    fn a_solve_after_the_erase_of_a_d_node_and_of_a_g_node_runs() {
+        let (mut s, g) = system();
+        s.re_evaluate(true, SolvingMode::StandardSolve);
+        let d = s.g_nodes[g[0]].app_d_nodes[0];
+        s.erase_d(d);
+        s.re_evaluate(true, SolvingMode::StandardSolve);
+        s.erase_g(g[1]);
+        s.re_evaluate(true, SolvingMode::StandardSolve);
+        s.app.take_log();
+        // The delete erases the remaining nodes: the r node first, then the g nodes 1, 3, and 4 in a list order.
+        let mut log = s.delete().take_log();
+        assert_eq!(log.first().map(String::as_str), Some("erased_node(2, 11)"));
+        log.sort();
+        assert_eq!(
+            log,
+            [
+                "erased_node(0, 1)",
+                "erased_node(0, 3)",
+                "erased_node(0, 4)",
+                "erased_node(2, 11)"
+            ]
+        );
+    }
+}
