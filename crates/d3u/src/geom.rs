@@ -69,6 +69,21 @@ impl Vec2 {
         maths::sqrt(ratio * ratio + 1.0) * larger
     }
 
+    /// Return the unit vector of this vector: `D3U_normalise(const D3U_vec2 &)` (0xb5f8e0).
+    ///
+    /// The length is the scaled length of [`Self::length`]. If the length is more than 1e-20 (the double at
+    /// 0xb88cb0), the result is `(x / len, y / len)`. Else, also for a zero vector and for a NaN, the result is
+    /// (1, 0).
+    #[must_use]
+    pub fn normalised(self) -> Self {
+        let len = self.length();
+        if len > 1.0e-20 {
+            Self::new(self.x / len, self.y / len)
+        } else {
+            Self::new(1.0, 0.0)
+        }
+    }
+
     /// Return the angle of the vector from the x axis, in radians, in the range `[-PI, PI]`.
     ///
     /// `D3U_vec2::argument` (0xb5f060) returns `+0.0` for a zero vector, also for negative zeros.
@@ -384,6 +399,15 @@ mod tests {
         assert_eq!((Vec2::new(1.0, 2.0) - Vec2::new(1.0, 2.0)).length(), 0.0);
         assert_eq!(Vec2::new(1.0e300, 1.0e300).length(), maths::sqrt(2.0) * 1.0e300);
         assert_eq!(Vec2::new(2.0, 1.0).length_squared(), 5.0);
+    }
+
+    #[test]
+    fn normalised_divides_by_the_scaled_length_or_gives_the_x_axis() {
+        assert_eq!(Vec2::new(3.0, 4.0).normalised(), Vec2::new(0.6, 0.8));
+        assert_eq!(Vec2::new(0.0, 0.0).normalised(), Vec2::new(1.0, 0.0));
+        assert_eq!(Vec2::new(1.0e-21, 0.0).normalised(), Vec2::new(1.0, 0.0));
+        assert_eq!(Vec2::new(f64::NAN, 1.0).normalised(), Vec2::new(1.0, 0.0));
+        assert_eq!(Vec2::new(0.0, -2.0).normalised(), Vec2::new(0.0, -1.0));
     }
 
     #[test]
