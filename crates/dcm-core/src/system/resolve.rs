@@ -841,6 +841,7 @@ impl<F: Application> System<F> {
             return 1;
         }
         match t1 {
+            42 if self.pattern_star_of_d(e1.d).is_some() => self.level_pattern_star_partner(g, e1.d),
             40..=42 | 64 | 65 => self.level_star_partners(g, e1.d),
             _ => 4,
         }

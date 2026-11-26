@@ -639,7 +639,8 @@ impl<F: Application> System<F> {
                 return false;
             }
         } else {
-            if self.geometry(g).kind.0 != 1 {
+            // `partition_geometry` gives the lines and the linear patterns (the type 16) to this function.
+            if !matches!(self.geometry(g).kind.0, 1 | 16) {
                 not_in_slice("partition_parallels of a node that is not a line", 0x49_0130, "L.3");
             }
             self.parallel_unbreakable_class(g, mark, &mut HashSet::new());
@@ -658,6 +659,13 @@ impl<F: Application> System<F> {
                 PERPENDICULAR => {
                     *perpendicular = 1;
                     -cls
+                }
+                // The identity test (0x4902db): an identity of a node that is not a line recurses with no test of
+                // the class of the partner.
+                _ if self.d_nodes[d].flags & D_IDENTITY != 0 && self.geometry(g).kind.0 != 1 => {
+                    let other = self.other_node(h);
+                    self.partition_parallels(other, cls, perpendicular, first_pass, Some(d));
+                    continue;
                 }
                 _ => continue,
             };

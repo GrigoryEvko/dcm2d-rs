@@ -350,6 +350,204 @@ impl<F: Application> System<F> {
         (b, true)
     }
 
+    /// `DCM2_d_node::satisfied(1, 0, 0)` (slot 107, 0x40f150) of a star d node: the case 42 of
+    /// [`Self::pattern_star_satisfied`] for a pattern star, else [`Self::star_d_node_satisfied`]. O(1).
+    #[must_use]
+    pub fn star_satisfied(&self, d: Id<DNode>) -> bool {
+        if self.pattern_star_of_d(d).is_some() {
+            self.pattern_star_satisfied(d)
+        } else {
+            self.star_d_node_satisfied(d)
+        }
+    }
+
+    /// The case 42 of `DCM2_d_node::satisfied(1, 0, 0)` (slot 107, 0x40f150, decompiled lines 1565 to 1648): a star
+    /// d node of a pattern star. O(1).
+    ///
+    /// The geometries: A of `star_orig_gact` (slot 282), B of `star_orig_goth` (slot 283), and P of the pattern node
+    /// (slot 290). m is slot 292 (`pattern_multiplier()`, 0x7be520), the cached multiplier (+144) of the data of the
+    /// PATTERNED d node, because the manager globals byte +146 is 0. L and A are the linear and the angular
+    /// resolutions (manager globals +88 and +96).
+    ///
+    /// 1. With the centre component (slot 304): `DCM2_geometries_centre_patterned(A, B, P, m, L, A)` (0x5c1bf0), that
+    ///    is 0 for m = 0, else slot 180 of P. Refer to `centre_patterned`.
+    /// 2. If the centre test is true (or the component is off): with the angle component (slot 303),
+    ///    `DCM2_geometries_angle_patterned` (0x5c1bc0, slot 179 of P) must be true, else the result is `false`. Then
+    ///    the result is `true`.
+    /// 3. If the centre test is false: the angle test runs for its side effect, and the result is `false`.
+    ///
+    /// # Panics
+    ///
+    /// For an end of the types 4 to 6 or an offset node (the parametric path, `parametric_pattern_satisfied`), for
+    /// ends that are not points, and for the alignment flag 0x40 of the data of the star d node
+    /// (`DCM2_check_alignment_against_bit_1_of_root`): task B.4.
+    #[must_use]
+    pub fn pattern_star_satisfied(&self, d: Id<DNode>) -> bool {
+        let star = self
+            .pattern_star_of_d(d)
+            .expect("satisfied (0x40f150) of the type 42 needs a pattern star");
+        let origin = self.pattern_star_origin(d).expect("a pattern star has its origin");
+        let (a, b, p) = (self.gact_node(star), self.goth_node(star), self.star_third_node(star));
+        let points = [a, b].map(|g| self.geometry(g).kind == GeometryKind::POINT);
+        assert!(
+            points == [true, true],
+            "satisfied (0x40f150) of a pattern star of two geometries that are not points comes with task B.4"
+        );
+        let m = self.patterned_d(origin).map_or(0, |data| data.multiplier);
+        let rigid = self.g_nodes[star].rigid_star.expect("a pattern star is a rigid star");
+        let angle = |s: &Self| m != 0 && s.angle_patterned(a, b, p, m);
+        if !rigid.active_centre() || (m != 0 && self.centre_patterned(a, b, p, m)) {
+            if rigid.active_angle() && !angle(self) {
+                return false;
+            }
+            assert!(
+                self.d_nodes[d].data.flags & crate::model::dimension::flags::ALIGNMENT_SPECIFIED == 0,
+                "DCM2_check_alignment_against_bit_1_of_root of a pattern d node (0x40f150) comes with task B.4"
+            );
+            return true;
+        }
+        if rigid.active_angle() {
+            let _ = angle(self);
+        }
+        false
+    }
+
+    /// Slot 180 of a pattern geometry for two points `a` and `b` and the multiplier `m`: `centre_patterned(a, b, m,
+    /// L, A)`. O(1).
+    ///
+    /// - A linear pattern (0x5c3080 and `positions_centre_patterned`, 0x5be240): `L > |((b − a) % u) − m·v|`, with v
+    ///   = `pattern_value(true)` and u the normalised direction of the present view.
+    /// - A circular pattern (0x5c4d60): `L > ||a − c| − |b − c||`, with c = `pattern_centre(true)` (0x5b77e0).
+    ///
+    /// The values of the points are slot 169 (`value(true)`). Each compare is `>`, thus a NaN gives `false`.
+    fn centre_patterned(&self, a: Id<GNode>, b: Id<GNode>, p: Id<GNode>, m: i32) -> bool {
+        let view = self.bond_globals().view;
+        let l = self.globals.resolutions.linear;
+        let pattern = self.bond_geometry(p);
+        let (pa, pb) = (self.bond_geometry(a).value(&view), self.bond_geometry(b).value(&view));
+        if pattern.kind == GeometryKind::LINEAR_PATTERN {
+            let v = self.pattern_value(p, true);
+            let u = pattern.pattern_direction(&view, true, true);
+            return l > ((pb - pa).dot(u) - f64::from(m) * v).abs();
+        }
+        let c = self.pattern_centre(p);
+        l > ((pa - c).length() - (pb - c).length()).abs()
+    }
+
+    /// Slot 179 of a pattern geometry for two points `a` and `b` and the multiplier `m`: `angle_patterned(a, b, m, L,
+    /// A, flag)`. The flag gets 1 first, and the caller does not read it for points. O(1).
+    ///
+    /// - A linear pattern (0x5bdf60 and `positions_angle_patterned`, 0x5bde40): `L > |(a − b) % n|`, with n = (u.y,
+    ///   −u.x) and u the normalised direction of the present view.
+    /// - A circular pattern (0x5be9a0 and `positions_angle_patterned`, 0x5be620): refer to
+    ///   [`circular_positions_angle_patterned`].
+    fn angle_patterned(&self, a: Id<GNode>, b: Id<GNode>, p: Id<GNode>, m: i32) -> bool {
+        let view = self.bond_globals().view;
+        let r = self.globals.resolutions;
+        let pattern = self.bond_geometry(p);
+        let (pa, pb) = (self.bond_geometry(a).value(&view), self.bond_geometry(b).value(&view));
+        if pattern.kind == GeometryKind::LINEAR_PATTERN {
+            let u = pattern.pattern_direction(&view, true, true);
+            let n = d3u::geom::Vec2::new(u.y, -u.x);
+            return r.linear > (pa - pb).dot(n).abs();
+        }
+        let sense = self.geometry(p).pattern.map_or(1, |data| data.int_424);
+        let circle = CircularPattern {
+            centre: self.pattern_centre(p),
+            value: self.pattern_value(p, true),
+            sense,
+        };
+        circular_positions_angle_patterned(&circle, pa, pb, m, r.linear, r.angular, r.relative)
+    }
+
+    /// `DCM2_circular_pattern::pattern_centre(true)` (slot 95, 0x5b77e0): the centre (+408) with the transform of the
+    /// present state (`apply_transform_to`). O(1).
+    fn pattern_centre(&self, p: Id<GNode>) -> d3u::geom::Vec2 {
+        let axis = self
+            .geometry(p)
+            .pattern
+            .unwrap_or_else(|| panic!("pattern_centre (slot 95) of the g node {p:?}, which is not a pattern"))
+            .axis;
+        self.transformed_position(p, axis)
+    }
+
+    /// The star partner of `resolve_level` with one bond (0x915f33 thru 0x915fb2, read in the disassembly) for the
+    /// type 42: the level of a node `g` whose one bond has the star d node `d`. O(1).
+    ///
+    /// The types 40 and 42 (`and edx, 0FFFFFFFDh` with `cmp edx, 28h`) take the star partner of the bond
+    /// (`DCM2_h_node::star_partner`, 0x61dd70, then `DCM2_star_node::partner`, 0x9ccee0). If
+    /// `DCM2_g_node_util::resolving_bias_compare(g, partner)` (0x6077c0, with the linear resolution) is negative,
+    /// the level is 3. Else it is 4.
+    ///
+    /// # Panics
+    ///
+    /// If `g` has no star partner: the pattern node of the star. The original then reads the bias of a null node.
+    #[must_use]
+    pub fn level_pattern_star_partner(&self, g: Id<GNode>, d: Id<DNode>) -> i32 {
+        let star = self
+            .pattern_star_of_d(d)
+            .expect("the star partner of resolve_level (0x915f33) needs a pattern star");
+        let partner = self
+            .star_partner_of(star, g)
+            .unwrap_or_else(|| panic!("the null star partner of resolve_level (0x916047) for the g node {g:?}"));
+        let tol = self.globals.resolutions.linear;
+        if self.bias_of(g).compare(&self.bias_of(partner), tol) < 0 {
+            3
+        } else {
+            4
+        }
+    }
+
+    /// `true` if `d` is the internal PARALLEL or CONCENTRIC of a pattern node: the d node of the initialise of the
+    /// pattern node (0x79f7b0 or 0x79f910), with no application pointer, from the pattern node to its reference. O(1).
+    #[must_use]
+    pub fn pattern_internal_constraint(&self, d: Id<DNode>) -> bool {
+        let node = &self.d_nodes[d];
+        let [h1, h2] = node.bonds;
+        let (g1, g2) = (self.bonds[h1].g_node, self.bonds[h2].g_node);
+        node.app.is_null()
+            && matches!(node.kind, ConstraintKind::PARALLEL | ConstraintKind::CONCENTRIC)
+            && self.g_nodes[g1]
+                .pattern
+                .as_ref()
+                .is_some_and(|data| data.reference == g2)
+    }
+
+    /// The case 4 of `passify_unusable_dimensions` with `a3` (0x6305b0, decompiled lines 266 to 305) for the internal
+    /// constraint of a pattern node. The d node does not change. O(1).
+    ///
+    /// Slot 254 (`an_interp_d_node`) gives 0. If slot 107 (`satisfied(1, 0, 0)`, 0x40f150) is true, the two calls of
+    /// slot 276 with the graphs 2 and 0 follow. The measure with `gdb` of the two scenarios of the patterns gives
+    /// `satisfied` true and the states 4 and 4 (a free pattern node), thus no change.
+    ///
+    /// The port reads `satisfied` only for the measured case: the PARALLEL of a linear pattern and its line with the
+    /// same direction, and the CONCENTRIC of a circular pattern and its point at the same centre.
+    ///
+    /// # Panics
+    ///
+    /// For each other case: the type 4 and the type 2 of `satisfied` with a pattern geometry are not read (task B.4),
+    /// and the graph 2 of a node that is not free is task L.3.
+    pub fn passify_pattern_internal(&self, d: Id<DNode>) {
+        let [h1, h2] = self.d_nodes[d].bonds;
+        let (g, reference) = (self.bonds[h1].g_node, self.bonds[h2].g_node);
+        let view = self.bond_globals().view;
+        let same = if self.d_nodes[d].kind == ConstraintKind::PARALLEL {
+            let u = self.bond_geometry(g).pattern_direction(&view, true, true);
+            u == self.bond_geometry(reference).direction(&view)
+        } else {
+            self.pattern_centre(g) == self.bond_geometry(reference).value(&view)
+        };
+        assert!(
+            same,
+            "satisfied (0x40f150) of the internal constraint of a pattern node that is not exact comes with task B.4"
+        );
+        let node = &self.g_nodes[g];
+        assert!(
+            node.flags & 0x800_0000 == 0 && node.flags_492 & 8 == 0 && node.fixed == super::nodes::FixedState::FREE,
+            "the graph 2 (0x5e63a0) of the internal constraint of a pattern node that is not free comes with task L.3"
+        );
+    }
+
     /// The stop of `stop_at_override` for a star d node of a pattern star (the type 42), with the table
     /// [`PATTERN_D_OVERRIDES`]. O(k) in the rows of the table.
     ///
@@ -364,6 +562,62 @@ impl<F: Application> System<F> {
             panic!("{name} ({address:#x}, slot {slot} of a pattern d node) comes with task B.4");
         }
     }
+}
+
+/// The values of a circular pattern that its angle test reads.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct CircularPattern {
+    /// `pattern_centre(true)` (slot 95)
+    pub centre: d3u::geom::Vec2,
+    /// `pattern_value(true)` (slot 86)
+    pub value: f64,
+    /// The sense (+424): −1 negates the angle
+    pub sense: i32,
+}
+
+/// The full turn 2π (the double 6.283185307179586 of 0x5be620).
+const TWO_PI: f64 = std::f64::consts::TAU;
+
+/// `DCM2_circular_pattern::positions_angle_patterned(a, b, m, l, angular)` (0x5be620): `true` if the angle from `a`
+/// to `b` around the centre is m times the value, modulo 2π. O(1).
+///
+/// 1. If `l > |a − c|` and `l > |b − c|`, the result is `true`.
+/// 2. The angle of b − c with `atan2` in [0, 2π), or 0 if E (`relative`, the manager globals +104) is more than the
+///    two coordinates. If E is not more than a coordinate of a − c, the angle of a − c in [0, 2π) is subtracted.
+/// 3. The sense −1 negates the difference. Then `fmod` with 2π gives t in [0, 2π), and `fmod(m·v, 2π)` gives s in [0,
+///    2π).
+/// 4. The result is `angular > |t − s|` or `angular > ||t − s| − 2π|`.
+#[must_use]
+pub fn circular_positions_angle_patterned(
+    circle: &CircularPattern,
+    a: d3u::geom::Vec2,
+    b: d3u::geom::Vec2,
+    m: i32,
+    l: f64,
+    angular: f64,
+    relative: f64,
+) -> bool {
+    use d3u::maths::{atan2, fmod};
+    let (va, vb) = (a - circle.centre, b - circle.centre);
+    if l > va.length() && l > vb.length() {
+        return true;
+    }
+    let positive = |t: f64| if t < 0.0 { t + TWO_PI } else { t };
+    let mut t = if relative > vb.y.abs() && relative > vb.x.abs() {
+        0.0
+    } else {
+        positive(atan2(vb.y, vb.x))
+    };
+    if relative <= va.y.abs() || relative <= va.x.abs() {
+        t -= positive(atan2(va.y, va.x));
+    }
+    if circle.sense == -1 {
+        t = -t;
+    }
+    let t = positive(fmod(t, TWO_PI));
+    let s = positive(fmod(f64::from(m) * circle.value, TWO_PI));
+    let difference = (t - s).abs();
+    angular > difference || angular > (difference - TWO_PI).abs()
 }
 
 #[cfg(test)]
@@ -455,5 +709,96 @@ mod tests {
         let d1 = s.star_d_nodes(s.d_nodes[d].star.expect("the star"))[0];
         s.stop_at_override(d1, 60);
         s.stop_at_override(d1, 253);
+    }
+
+    /// Move the cached point of the g node `g` to `(x, y)`.
+    fn move_point(s: &mut System<TestApp>, g: Id<GNode>, x: f64, y: f64) {
+        s.geometry_mut(g).cached = Some(crate::model::geometry::GeometryValue::Point {
+            position: d3u::geom::Vec2::new(x, y),
+        });
+    }
+
+    #[test]
+    fn the_star_d_nodes_are_satisfied_only_for_a_point_at_the_step_times_the_multiplier() {
+        let (mut s, g, d) = patterned();
+        s.prepare_patterned_for_resolve(d, true);
+        let ds = s.star_d_nodes(s.d_nodes[d].star.expect("the star"));
+        assert!(
+            ds.iter().all(|&x| !s.star_satisfied(x)),
+            "the value 0 and the point at 3.25"
+        );
+        s.geometry_mut(g[3]).pattern.as_mut().expect("the pattern data").value = 1.625;
+        assert!(
+            !s.star_satisfied(ds[0]),
+            "the centre is correct, but not the angle (y = 0.5)"
+        );
+        move_point(&mut s, g[2], 3.25, 0.0);
+        assert!(ds.iter().all(|&x| s.star_satisfied(x)));
+    }
+
+    #[test]
+    fn the_angle_test_of_a_circular_pattern_compares_the_angles_modulo_two_pi() {
+        let circle = CircularPattern {
+            centre: d3u::geom::Vec2::ZERO,
+            value: std::f64::consts::FRAC_PI_4,
+            sense: 1,
+        };
+        let a = d3u::geom::Vec2::new(2.0, 0.0);
+        let b = d3u::geom::Vec2::new(0.0, 2.0);
+        let test = |c: &CircularPattern, m| circular_positions_angle_patterned(c, a, b, m, 1.0e-8, 1.0e-6, 1.0e-12);
+        assert!(test(&circle, 2));
+        assert!(!test(&circle, 1));
+        assert!(test(&circle, 10), "10 · π/4 is π/2 modulo 2π");
+        assert!(!test(&CircularPattern { sense: -1, ..circle }, 2));
+        assert!(circular_positions_angle_patterned(
+            &circle,
+            a * 0.0,
+            b * 0.0,
+            1,
+            1.0e-8,
+            1.0e-6,
+            1.0e-12
+        ));
+    }
+
+    #[test]
+    fn the_internal_parallel_is_known_and_a_free_pattern_node_does_not_change_it() {
+        let (mut s, g, _) = patterned();
+        let main = s.main;
+        s.initialise_g_node(main, g[3]);
+        let system = s.partitions[main].system_dimensions;
+        let d = s.d_lists[system].head().expect("the internal PARALLEL");
+        assert!(s.pattern_internal_constraint(d));
+        s.passify_pattern_internal(d);
+        let d1 = d_of_star(&mut s);
+        assert_eq!(s.level_pattern_star_partner(g[1], d1), 4, "no bias: a tie");
+        s.g_nodes[g[1]].active_bias = Some((2, 0.0));
+        assert_eq!(s.level_pattern_star_partner(g[1], d1), 3, "the partner comes first");
+    }
+
+    /// Make the pattern star of the system of [`patterned`] and return its first star d node.
+    fn d_of_star(s: &mut System<TestApp>) -> Id<DNode> {
+        let d = s
+            .d_nodes
+            .iter()
+            .find(|(_, x)| x.kind == ConstraintKind::PATTERNED)
+            .expect("the d node")
+            .0;
+        s.prepare_patterned_for_resolve(d, true);
+        s.star_d_nodes(s.d_nodes[d].star.expect("the star"))[0]
+    }
+
+    #[test]
+    fn the_root_of_a_bond_of_a_pattern_star_writes_one_only_for_the_linear_pattern_node() {
+        let (mut s, g, d) = patterned();
+        s.prepare_patterned_for_resolve(d, true);
+        let ds = s.star_d_nodes(s.d_nodes[d].star.expect("the star"));
+        let mut end = s.load_into_bond(s.d_nodes[ds[0]].bonds[0], false).0;
+        assert_eq!(crate::construct::three_ended::root_of_pattern_star(&mut end), 0);
+        let mut node = s.load_into_bond(s.d_nodes[ds[2]].bonds[0], false).0;
+        assert_eq!(crate::construct::three_ended::root_of_pattern_star(&mut node), 0);
+        assert_eq!(node.dimension.map(|x| x.root(1)), Some(1));
+        let view = s.bond_globals().view;
+        assert_eq!(s.bond_geometry(g[3]).direction(&view), d3u::geom::Vec2::new(1.0, 0.0));
     }
 }
