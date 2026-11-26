@@ -1,0 +1,718 @@
+//! The singular value decomposition: `form_nr_svd` (0x6b6990), the solve with it, and the truncated
+//! SVD of `DCM2_solve_degenerate_linear` (`lin_sys.cpp`, 0x681e60).
+//!
+//! `form_nr_svd` is `svdcmp` of Numerical Recipes in C (Golub and Reinsch), with zero-based indices and
+//! these changes:
+//!
+//! - The Householder steps use a scale only if it is more than [`TINY`]. Thus a NaN scale skips the
+//!   step. Numerical Recipes uses the test `scale != 0`.
+//! - The QR phase uses the test `|x| / anorm < 10ε`. Numerical Recipes uses `|x| + anorm == anorm`.
+//! - `pythag` is inline. It selects the larger absolute value as `big`, and gives
+//!   `sqrt(r * r + 1) * big` with `r = small / big`, or 0.0 if `big` is 0.
+//! - The function does not calculate `U` or `V` if the caller does not want them.
+//! - After 29 QR sweeps for one singular value, the function fails and changes no output.
+//!
+//! The singular values are not sorted. `A = U diag(w) V^T`.
+
+use d3u::maths::sqrt;
+
+use crate::general::{Lapack, SolveOutcome};
+use crate::ops::maxsd;
+use crate::{Matrix, TINY, ZERO_TOLERANCE, uses_lapack};
+
+/// The number of QR passes for one singular value. The original fails at the 30th test.
+const QR_PASSES: u32 = 30;
+
+/// Calculate `sqrt(a² + b²)` as the inline code of `form_nr_svd` does.
+fn pythag(a: f64, b: f64) -> f64 {
+    let (mut big, mut small) = (a.abs(), b);
+    if b.abs() > big {
+        big = b.abs();
+        small = a;
+    }
+    if big != 0.0 {
+        let ratio = small / big;
+        sqrt(ratio * ratio + 1.0) * big
+    } else {
+        0.0
+    }
+}
+
+/// Return `-|root|` if `f >= 0`, and `|root|` if not: the `-SIGN(sqrt(s), f)` of Numerical Recipes.
+fn householder_sign(root: f64, f: f64) -> f64 {
+    if f >= 0.0 { -root.abs() } else { root.abs() }
+}
+
+/// The body of `form_nr_svd`: `svdcmp` on the column data `a` of an `m x n` matrix.
+///
+/// On success, `a` holds `U` if `want_u` is set, `w` holds the singular values, and `v` holds `V` in
+/// column order. Return `false` after 29 QR sweeps without convergence, or if `anorm` is 0 or NaN.
+/// With such an `anorm`, the original reads before its arrays. O(m n² + n³).
+fn svdcmp(a: &mut [f64], m: usize, n: usize, w: &mut [f64], mut v: Option<&mut [f64]>, want_u: bool) -> bool {
+    let at = |row: usize, col: usize| row + col * m;
+    let vt = |row: usize, col: usize| row + col * n;
+    let mut rv1 = vec![0.0_f64; n];
+    let (mut g, mut scale, mut anorm) = (0.0_f64, 0.0_f64, 0.0_f64);
+
+    // The Householder reduction to the bidiagonal form.
+    for i in 0..n {
+        let l = i + 1;
+        rv1[i] = g * scale;
+        if i >= m {
+            w[i] = 0.0;
+            anorm = maxsd(rv1[i].abs() + w[i].abs(), anorm);
+            (g, scale) = (0.0, 0.0);
+            continue;
+        }
+        scale = 0.0;
+        for k in i..m {
+            scale += a[at(k, i)].abs();
+        }
+        if scale.abs() > TINY {
+            let mut s = 0.0;
+            for k in i..m {
+                let value = a[at(k, i)] / scale;
+                a[at(k, i)] = value;
+                s += value * value;
+            }
+            let f = a[at(i, i)];
+            let g_column = householder_sign(sqrt(s), f);
+            let h = f * g_column - s;
+            a[at(i, i)] = f - g_column;
+            if l != n {
+                for j in l..n {
+                    let mut sum = 0.0;
+                    for k in i..m {
+                        sum += a[at(k, i)] * a[at(k, j)];
+                    }
+                    let factor = sum / h;
+                    for k in i..m {
+                        a[at(k, j)] = a[at(k, i)] * factor + a[at(k, j)];
+                    }
+                }
+            }
+            for k in i..m {
+                a[at(k, i)] = a[at(k, i)] * scale;
+            }
+            w[i] = scale * g_column;
+        } else {
+            w[i] = scale * 0.0;
+        }
+        if l == n {
+            anorm = maxsd(rv1[i].abs() + w[i].abs(), anorm);
+            continue;
+        }
+        scale = 0.0;
+        for k in l..n {
+            scale += a[at(i, k)].abs();
+        }
+        // As in the column step, a NaN scale skips the step.
+        let usable = scale.abs() > TINY;
+        if !usable {
+            anorm = maxsd(rv1[i].abs() + w[i].abs(), anorm);
+            g = 0.0;
+            continue;
+        }
+        let mut s = 0.0;
+        for k in l..n {
+            let value = a[at(i, k)] / scale;
+            a[at(i, k)] = value;
+            s += value * value;
+        }
+        let f = a[at(i, l)];
+        g = householder_sign(sqrt(s), f);
+        let h = f * g - s;
+        a[at(i, l)] = f - g;
+        for k in l..n {
+            rv1[k] = a[at(i, k)] / h;
+        }
+        if l != m {
+            for j in l..m {
+                let mut sum = 0.0;
+                for k in l..n {
+                    sum += a[at(j, k)] * a[at(i, k)];
+                }
+                for k in l..n {
+                    a[at(j, k)] = rv1[k] * sum + a[at(j, k)];
+                }
+            }
+        }
+        for k in l..n {
+            a[at(i, k)] = a[at(i, k)] * scale;
+        }
+        anorm = maxsd(rv1[i].abs() + w[i].abs(), anorm);
+    }
+
+    // The accumulation of the right-hand transformations.
+    if let Some(v) = v.as_deref_mut().filter(|_| n > 0) {
+        v[vt(n - 1, n - 1)] = 1.0;
+        let mut g = rv1[n - 1];
+        for i in (0..n - 1).rev() {
+            let l = i + 1;
+            if g != 0.0 {
+                for j in l..n {
+                    v[vt(j, i)] = a[at(i, j)] / a[at(i, l)] / g;
+                }
+                for j in l..n {
+                    let mut sum = 0.0;
+                    for k in l..n {
+                        sum += a[at(i, k)] * v[vt(k, j)];
+                    }
+                    for k in l..n {
+                        v[vt(k, j)] = v[vt(k, i)] * sum + v[vt(k, j)];
+                    }
+                }
+            }
+            for j in l..n {
+                v[vt(i, j)] = 0.0;
+                v[vt(j, i)] = 0.0;
+            }
+            v[vt(i, i)] = 1.0;
+            g = rv1[i];
+        }
+    }
+
+    // The accumulation of the left-hand transformations.
+    if want_u {
+        for i in (0..m.min(n)).rev() {
+            let l = i + 1;
+            let diagonal = w[i];
+            for j in l..n {
+                a[at(i, j)] = 0.0;
+            }
+            if diagonal == 0.0 {
+                for j in i..m {
+                    a[at(j, i)] = 0.0;
+                }
+            } else {
+                let g = 1.0 / diagonal;
+                for j in l..n {
+                    let mut sum = 0.0;
+                    for k in l..m {
+                        sum += a[at(k, i)] * a[at(k, j)];
+                    }
+                    let factor = sum / a[at(i, i)] * g;
+                    for k in i..m {
+                        a[at(k, j)] = a[at(k, i)] * factor + a[at(k, j)];
+                    }
+                }
+                for j in i..m {
+                    a[at(j, i)] = a[at(j, i)] * g;
+                }
+            }
+            a[at(i, i)] = a[at(i, i)] + 1.0;
+        }
+    }
+
+    // The diagonalisation of the bidiagonal form.
+    for k in (0..n).rev() {
+        let mut passes_left = QR_PASSES;
+        loop {
+            let mut l = k;
+            let cancel = loop {
+                if rv1[l].abs() / anorm < ZERO_TOLERANCE {
+                    break false;
+                }
+                if l == 0 {
+                    return false;
+                }
+                if w[l - 1].abs() / anorm < ZERO_TOLERANCE {
+                    break true;
+                }
+                l -= 1;
+            };
+            if cancel {
+                let nm = l - 1;
+                let (mut c, mut s) = (0.0, 1.0);
+                for i in l..=k {
+                    let f = s * rv1[i];
+                    rv1[i] *= c;
+                    if f.abs() / anorm < ZERO_TOLERANCE {
+                        break;
+                    }
+                    let g = w[i];
+                    let h = pythag(f, g);
+                    w[i] = h;
+                    let inverse = 1.0 / h;
+                    c = g * inverse;
+                    s = -f * inverse;
+                    if want_u {
+                        for j in 0..m {
+                            let (y, z) = (a[at(j, nm)], a[at(j, i)]);
+                            a[at(j, nm)] = s * z + c * y;
+                            a[at(j, i)] = z * c - y * s;
+                        }
+                    }
+                }
+            }
+            let z = w[k];
+            if l == k {
+                if 0.0 > z {
+                    w[k] = -z;
+                    if let Some(v) = v.as_deref_mut() {
+                        for j in 0..n {
+                            v[vt(j, k)] = -v[vt(j, k)];
+                        }
+                    }
+                }
+                break;
+            }
+            passes_left -= 1;
+            if passes_left == 0 {
+                return false;
+            }
+            let mut x = w[l];
+            let nm = k - 1;
+            let (y, g, h) = (w[nm], rv1[nm], rv1[k]);
+            let mut f = ((y - z) * (y + z) + (g + h) * (g - h)) / ((h + h) * y);
+            let root = pythag(f, 1.0);
+            let signed_root = if 0.0 > f { -root.abs() } else { root.abs() };
+            let shift = (x - z) * (z + x);
+            f = ((y / (signed_root + f) - h) * h + shift) / x;
+            let (mut c, mut s) = (1.0, 1.0);
+            for j in l..=nm {
+                let i = j + 1;
+                let (mut g, mut y) = (rv1[i], w[i]);
+                let h = s * g;
+                g *= c;
+                let z = pythag(f, h);
+                rv1[j] = z;
+                c = f / z;
+                s = h / z;
+                f = f / z * x + g * s;
+                g = g * c - x * s;
+                let h = y * s;
+                y *= c;
+                if let Some(v) = v.as_deref_mut() {
+                    for row in 0..n {
+                        let (xv, zv) = (v[vt(row, j)], v[vt(row, i)]);
+                        v[vt(row, j)] = s * zv + c * xv;
+                        v[vt(row, i)] = zv * c - xv * s;
+                    }
+                }
+                let z = pythag(f, h);
+                w[j] = z;
+                if z != 0.0 {
+                    let inverse = 1.0 / z;
+                    c = f * inverse;
+                    s = inverse * h;
+                }
+                f = c * g + s * y;
+                x = y * c - g * s;
+                if want_u {
+                    for row in 0..m {
+                        let (yu, zu) = (a[at(row, j)], a[at(row, i)]);
+                        a[at(row, j)] = s * zu + c * yu;
+                        a[at(row, i)] = zu * c - yu * s;
+                    }
+                }
+            }
+            rv1[l] = 0.0;
+            rv1[k] = f;
+            w[k] = x;
+        }
+    }
+    true
+}
+
+/// Calculate the singular value decomposition `A = U diag(w) V^T`: `form_nr_svd` (0x6b6990).
+///
+/// - If `lapack` is present and `min(rows, cols)` is more than the cutoff, the function calls
+///   [`Lapack::form_svd`] (`dgesdd`) and sets [`SolveOutcome::used_lapack`].
+/// - If not, it applies `svdcmp` (refer to the module documentation). On success, it writes the
+///   `cols` singular values to `w[..cols]`, `U` (`rows x cols`) to `u`, and `V` (`cols x cols`) to `v`.
+///   On failure, it does not change the outputs.
+///
+/// O(rows cols² + cols³).
+///
+/// # Panics
+///
+/// If `w` has fewer than `cols` values.
+#[must_use]
+pub fn form_nr_svd(
+    a: &Matrix,
+    w: &mut [f64],
+    u: Option<&mut Matrix>,
+    v: Option<&mut Matrix>,
+    lapack: Option<&dyn Lapack>,
+    cutoff: Option<usize>,
+) -> SolveOutcome {
+    let (m, n) = (a.rows(), a.cols());
+    if let Some(lapack) = lapack.filter(|_| uses_lapack(m, n, cutoff)) {
+        return SolveOutcome {
+            solved: lapack.form_svd(a, w, u, v),
+            used_lapack: true,
+        };
+    }
+    let mut data = a.as_column_major().to_vec();
+    let mut values = vec![0.0; n];
+    let mut v_data = v.is_some().then(|| vec![0.0; n * n]);
+    if !svdcmp(&mut data, m, n, &mut values, v_data.as_deref_mut(), u.is_some()) {
+        return SolveOutcome::default();
+    }
+    w[..n].copy_from_slice(&values);
+    if let Some(u) = u {
+        *u = Matrix::from_column_major(m, n, data);
+    }
+    if let (Some(v), Some(v_data)) = (v, v_data) {
+        *v = Matrix::from_column_major(n, n, v_data);
+    }
+    SolveOutcome {
+        solved: true,
+        used_lapack: false,
+    }
+}
+
+/// Write `A v` to `out`: `mat_mul_m_v` (0x6bec80).
+///
+/// The function sets all of `out` to 0.0, and then adds `a_ij v_j + out_i` column by column.
+/// O(rows * cols).
+///
+/// # Panics
+///
+/// If `v` has fewer than `cols` values or `out` has fewer than `rows` values.
+pub fn mat_mul_m_v(a: &Matrix, v: &[f64], out: &mut [f64]) {
+    out.fill(0.0);
+    let rows = a.rows();
+    for (j, column) in a.as_column_major().chunks_exact(rows.max(1)).take(a.cols()).enumerate() {
+        let factor = v[j];
+        for (sum, &value) in out[..rows].iter_mut().zip(column) {
+            *sum += value * factor;
+        }
+    }
+}
+
+/// Write `A^T v` to `out[..cols]`: `mat_mul_mt_v` (0x6bedc0).
+///
+/// Each value is a sum from 0.0 in the sequence of the rows. O(rows * cols).
+///
+/// # Panics
+///
+/// If `v` has fewer than `rows` values or `out` has fewer than `cols` values.
+pub fn mat_mul_mt_v(a: &Matrix, v: &[f64], out: &mut [f64]) {
+    let rows = a.rows();
+    let data = a.as_column_major();
+    for (j, slot) in out[..a.cols()].iter_mut().enumerate() {
+        let mut sum = 0.0;
+        for (&value, &factor) in data[j * rows..(j + 1) * rows].iter().zip(&v[..rows]) {
+            sum += value * factor;
+        }
+        *slot = sum;
+    }
+}
+
+/// Solve `A x = -b` with the decomposition `A = U diag(w) V^T`: `solve_general_linear_from_nr_svd` (0x6b9820).
+///
+/// The function calculates `t = U^T b`, then `t_j = -t_j / w_j`, or 0.0 if `w_j` is 0.0, and writes
+/// `x = V t` with [`mat_mul_m_v`]. Thus it sets all of `x` to 0.0 before it writes `x[..cols]`.
+/// O(rows * cols + cols²).
+///
+/// # Panics
+///
+/// If `b` has fewer values than `U` has rows, `w` has fewer than `cols` values, or `x` has fewer than
+/// `cols` values.
+pub fn solve_general_linear_from_nr_svd(u: &Matrix, w: &[f64], v: &Matrix, b: &[f64], x: &mut [f64]) {
+    let n = v.rows();
+    let mut t = vec![0.0; n];
+    mat_mul_mt_v(u, b, &mut t);
+    for (j, value) in t.iter_mut().enumerate() {
+        *value = if w[j] == 0.0 { 0.0 } else { -*value / w[j] };
+    }
+    mat_mul_m_v(v, &t, x);
+}
+
+/// Return the index of the smallest singular value that the truncated SVD keeps.
+///
+/// This is the rank rule of `DCM2_solve_degenerate_linear` (0x681e60). `sorted` holds the singular
+/// values from the largest to the smallest, `rows` is the number of rows of `J`, and `largest` is `max |J_ij|`.
+///
+/// 1. The gap limit is `largest * 500`, then `* 100` if `rows <= 4`.
+/// 2. The index starts at `rows - 1`. The scan goes from the smallest value up. At index `i`, `previous`
+///    is `sorted[i + 1]`, or 0.0 for the last index.
+/// 3. If `previous` is less than the angular resolution, the index becomes `i`. If not, the index
+///    becomes `i` if `sorted[i] / previous` is more than the gap limit and `previous < 1`.
+/// 4. The scan stops after the test at an index with `previous > 1`.
+///
+/// Because `previous` starts at 0.0, the first test always sets the index to `cols - 1` for a positive
+/// angular resolution. Thus the start value `rows - 1` has an effect only if the angular resolution is
+/// 0.0 or less. The function returns `None` if the index is outside `sorted`: the original then reads
+/// outside its array. O(cols).
+#[must_use]
+pub fn truncation_index(sorted: &[f64], rows: usize, largest: f64, angular_resolution: f64) -> Option<usize> {
+    let mut gap_limit = largest * 500.0;
+    if rows <= 4 {
+        gap_limit *= 100.0;
+    }
+    let mut index = rows.checked_sub(1);
+    let mut previous = 0.0;
+    for i in (0..sorted.len()).rev() {
+        if angular_resolution <= previous {
+            if sorted[i] / previous > gap_limit && previous < 1.0 {
+                index = Some(i);
+            }
+        } else {
+            index = Some(i);
+        }
+        if previous > 1.0 {
+            break;
+        }
+        previous = sorted[i];
+    }
+    index.filter(|&i| i < sorted.len())
+}
+
+/// Solve the degenerate system `J x = -b` with a truncated SVD: `DCM2_solve_degenerate_linear` (0x681e60).
+///
+/// - `angular_resolution` is the value at byte 96 of `DCM2_manager_globals`, and `zero_tolerance` is the
+///   value at byte 104 (10ε).
+/// - The function fails if `max |J_ij|` is less than `zero_tolerance`, or if the decomposition fails.
+/// - It makes `J` a `max(rows, cols) x cols` matrix with zero rows, and calls [`form_nr_svd`].
+/// - It sorts a copy of the singular values from the largest to the smallest. It fails if the largest
+///   value is less than the angular resolution.
+/// - It sets each singular value less than `0.99 * sorted[c]` to 0.0, with `c` from [`truncation_index`].
+///   Then it calls [`solve_general_linear_from_nr_svd`].
+///
+/// If `J` has fewer rows than columns, `U` has `cols` rows, and the original reads `b` up to `cols`
+/// values, past the end of a vector of `rows` values. This function reads the values of `b` that are
+/// present, and uses 0.0 for the others. If the function fails, it does not change `x`.
+///
+/// The result tells if the decomposition used LAPACK. The maths adapter of the original then sets the
+/// solve status 18. O(rows cols² + cols³).
+///
+/// # Panics
+///
+/// If `b` has fewer than `rows` values or `x` has fewer than `cols` values.
+#[must_use]
+pub fn solve_degenerate_linear(
+    j: &Matrix,
+    b: &[f64],
+    x: &mut [f64],
+    angular_resolution: f64,
+    zero_tolerance: f64,
+    lapack: Option<&dyn Lapack>,
+    cutoff: Option<usize>,
+) -> SolveOutcome {
+    let (m, n) = (j.rows(), j.cols());
+    assert!(
+        b.len() >= m && x.len() >= n,
+        "the degenerate solve of a {m} x {n} matrix must have {m} values of b and {n} values of x, but has {} and {}",
+        b.len(),
+        x.len()
+    );
+    let rows = m.max(n);
+    let mut padded = Matrix::zeros(rows, n);
+    for col in 0..n {
+        for row in 0..m {
+            padded.data[row + col * rows] = j.data[row + col * m];
+        }
+    }
+    let largest = j.max_absolute_value();
+    // A NaN tolerance fails, as in the original.
+    let large_enough = zero_tolerance <= largest;
+    if !large_enough || n == 0 {
+        return SolveOutcome::default();
+    }
+    let mut w = vec![0.0; n];
+    let mut u = Matrix::zeros(m, n);
+    let mut v = Matrix::zeros(n, n);
+    let svd = form_nr_svd(&padded, &mut w, Some(&mut u), Some(&mut v), lapack, cutoff);
+    let failed = SolveOutcome {
+        solved: false,
+        used_lapack: svd.used_lapack,
+    };
+    if !svd.solved {
+        return failed;
+    }
+    let mut sorted = w.clone();
+    sorted.sort_by(|p, q| q.total_cmp(p));
+    if angular_resolution > sorted[0] {
+        return failed;
+    }
+    let Some(index) = truncation_index(&sorted, m, largest, angular_resolution) else {
+        return failed;
+    };
+    let limit = 0.99 * sorted[index];
+    for value in &mut w {
+        if limit > *value {
+            *value = 0.0;
+        }
+    }
+    let rhs: Vec<f64> = (0..u.rows()).map(|k| b.get(k).copied().unwrap_or(0.0)).collect();
+    solve_general_linear_from_nr_svd(&u, &w, &v, &rhs, x);
+    svd
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Return `U diag(w) V^T`.
+    fn product(u: &Matrix, w: &[f64], v: &Matrix) -> Matrix {
+        let (m, n) = (u.rows(), v.rows());
+        let mut out = Matrix::zeros(m, n);
+        for i in 0..m {
+            for j in 0..n {
+                let mut sum = 0.0;
+                for (k, wk) in w.iter().enumerate() {
+                    sum += u.get(i, k).unwrap() * wk * v.get(j, k).unwrap();
+                }
+                *out.get_mut(i, j).unwrap() = sum;
+            }
+        }
+        out
+    }
+
+    /// Return the decomposition, or fail the test.
+    fn decompose(a: &Matrix) -> (Matrix, Vec<f64>, Matrix) {
+        let (mut u, mut v) = (Matrix::default(), Matrix::default());
+        let mut w = vec![0.0; a.cols()];
+        let outcome = form_nr_svd(a, &mut w, Some(&mut u), Some(&mut v), None, None);
+        assert_eq!(
+            outcome,
+            SolveOutcome {
+                solved: true,
+                used_lapack: false
+            }
+        );
+        (u, w, v)
+    }
+
+    #[test]
+    fn pythag_selects_the_larger_value() {
+        assert_eq!(pythag(3.0, 4.0), 5.0);
+        assert_eq!(pythag(-4.0, 3.0), 5.0);
+        assert_eq!(pythag(0.0, 0.0), 0.0);
+        assert_eq!(pythag(0.0, -2.0), 2.0);
+        assert!(pythag(f64::NAN, 1.0).is_nan());
+    }
+
+    #[test]
+    fn the_decomposition_of_a_diagonal_matrix_gives_its_absolute_values() {
+        let a = Matrix::from_row_major(3, 3, &[2.0, 0.0, 0.0, 0.0, -3.0, 0.0, 0.0, 0.0, 0.5]);
+        let (u, w, v) = decompose(&a);
+        assert_eq!(w, vec![2.0, 3.0, 0.5]);
+        assert_eq!(product(&u, &w, &v), a);
+    }
+
+    #[test]
+    fn the_decomposition_rebuilds_a_tall_and_a_wide_matrix() {
+        let tall = Matrix::from_row_major(4, 3, &[1.0, 2.0, 0.5, -1.0, 0.0, 3.0, 2.0, 1.0, 1.0, 0.0, -2.0, 4.0]);
+        let wide = tall.transpose();
+        for a in [tall, wide] {
+            let (u, w, v) = decompose(&a);
+            assert!(w.iter().all(|&value| value >= 0.0), "{w:?}");
+            let rebuilt = product(&u, &w, &v);
+            for (x, y) in rebuilt.as_column_major().iter().zip(a.as_column_major()) {
+                assert!((x - y).abs() < 1e-13, "{x} {y}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_decomposition_without_u_and_v_gives_the_same_values() {
+        let a = Matrix::from_row_major(3, 2, &[1.0, 2.0, 3.0, 4.0, 5.0, 6.0]);
+        let (_, full, _) = decompose(&a);
+        let mut w = vec![0.0; 2];
+        assert!(form_nr_svd(&a, &mut w, None, None, None, None).solved);
+        assert_eq!(w, full);
+    }
+
+    #[test]
+    fn a_zero_matrix_fails_where_the_original_reads_outside_its_arrays() {
+        let mut w = vec![7.0; 2];
+        let outcome = form_nr_svd(&Matrix::zeros(2, 2), &mut w, None, None, None, None);
+        assert!(!outcome.solved);
+        assert_eq!(w, vec![7.0; 2], "a failure does not change w");
+    }
+
+    #[test]
+    fn the_svd_solve_inverts_a_full_rank_matrix() {
+        let a = Matrix::from_row_major(3, 3, &[2.0, 1.0, 1.0, 4.0, -6.0, 0.0, -2.0, 7.0, 2.0]);
+        let (u, w, v) = decompose(&a);
+        let mut x = vec![5.0; 4];
+        solve_general_linear_from_nr_svd(&u, &w, &v, &[-5.0, 2.0, -9.0], &mut x);
+        for (value, expected) in x.iter().zip([1.0, 1.0, 2.0, 0.0]) {
+            assert!((value - expected).abs() < 1e-13, "{x:?}");
+        }
+        assert_eq!(x[3], 0.0, "the product sets all of x to zero first");
+    }
+
+    #[test]
+    fn the_matrix_vector_products_add_in_sequence() {
+        let a = Matrix::from_row_major(2, 3, &[1.0, 2.0, 3.0, 4.0, 5.0, 6.0]);
+        let mut out = [9.0; 3];
+        mat_mul_m_v(&a, &[1.0, 0.0, -1.0], &mut out);
+        assert_eq!(out, [-2.0, -2.0, 0.0]);
+        mat_mul_mt_v(&a, &[1.0, -1.0], &mut out);
+        assert_eq!(out, [-3.0, -3.0, -3.0]);
+    }
+
+    #[test]
+    fn the_rank_rule_cuts_below_the_angular_resolution() {
+        // previous = 0 sets index 2. 1e-12 is less than the resolution: index 1. Then 5 > 1 stops.
+        assert_eq!(truncation_index(&[10.0, 5.0, 1e-12], 3, 10.0, 1e-8), Some(1));
+        // No value below the resolution and no gap: the index stays at the smallest value.
+        assert_eq!(truncation_index(&[10.0, 5.0, 2.0], 3, 10.0, 1e-8), Some(2));
+    }
+
+    #[test]
+    fn the_rank_rule_cuts_after_a_large_gap_below_one() {
+        // rows <= 4: the gap limit is 1 * 500 * 100 = 50000. 1 / 1e-7 = 1e7 is more than the limit.
+        assert_eq!(truncation_index(&[1.0, 1e-7], 2, 1.0, 1e-10), Some(0));
+        // The ratio 1e4 is more than 500 but less than 50000: a cut with 5 rows, no cut with 4 rows.
+        assert_eq!(truncation_index(&[1.0, 1e-4], 5, 1.0, 1e-10), Some(0));
+        assert_eq!(truncation_index(&[1.0, 1e-4], 4, 1.0, 1e-10), Some(1));
+        // A gap above 1 is not a cut: previous must be less than 1.
+        assert_eq!(truncation_index(&[1e9, 2.0], 5, 1.0, 1e-10), Some(1));
+    }
+
+    #[test]
+    fn the_rank_rule_stops_after_a_value_more_than_one() {
+        // The scan does a test at index 1 with previous = 1e-9 (a cut), then at index 0 with previous = 2, and stops.
+        assert_eq!(truncation_index(&[100.0, 2.0, 1e-9], 5, 100.0, 1e-10), Some(1));
+        // The scan stops at index 1 (previous = 1.2), thus it does no test of the gap 1e12 / 1.5 at index 0.
+        assert_eq!(truncation_index(&[1e12, 1.5, 1.2], 5, 1.0, 1e-10), Some(2));
+    }
+
+    #[test]
+    fn the_rank_rule_keeps_the_start_value_only_without_a_positive_resolution() {
+        // With a resolution of 0, the ratio 0 / 0 is NaN, thus no test sets the index.
+        assert_eq!(truncation_index(&[0.0, 0.0], 1, 1.0, 0.0), Some(0));
+        assert_eq!(truncation_index(&[0.0, 0.0], 3, 1.0, 0.0), None);
+        // The ratio 1 / 0 is infinite: a cut at index 0.
+        assert_eq!(truncation_index(&[1.0, 0.0], 3, 1.0, 0.0), Some(0));
+        assert_eq!(truncation_index(&[], 0, 1.0, 1.0), None);
+    }
+
+    #[test]
+    fn the_degenerate_solve_drops_the_small_singular_value() {
+        let j = Matrix::from_row_major(2, 2, &[1.0, 0.0, 0.0, 1e-14]);
+        let mut x = [0.0; 2];
+        let outcome = solve_degenerate_linear(&j, &[-1.0, -1.0], &mut x, 1e-10, ZERO_TOLERANCE, None, None);
+        assert!(outcome.solved && !outcome.used_lapack);
+        assert_eq!(x, [1.0, 0.0]);
+    }
+
+    #[test]
+    fn the_degenerate_solve_gives_the_minimum_norm_step_of_a_wide_matrix() {
+        let j = Matrix::from_row_major(1, 2, &[1.0, 1.0]);
+        let mut x = [0.0; 2];
+        assert!(solve_degenerate_linear(&j, &[-2.0], &mut x, 1e-10, ZERO_TOLERANCE, None, None).solved);
+        for value in x {
+            assert!((value - 1.0).abs() < 1e-15, "{x:?}");
+        }
+    }
+
+    #[test]
+    fn the_degenerate_solve_fails_for_a_small_matrix_or_a_small_largest_value() {
+        let mut x = [3.0; 2];
+        let tiny = Matrix::from_row_major(1, 2, &[ZERO_TOLERANCE / 2.0, 0.0]);
+        assert!(!solve_degenerate_linear(&tiny, &[1.0], &mut x, 1e-10, ZERO_TOLERANCE, None, None).solved);
+        let at_limit = Matrix::from_row_major(1, 2, &[ZERO_TOLERANCE, 0.0]);
+        assert!(solve_degenerate_linear(&at_limit, &[1.0], &mut x, 1e-20, ZERO_TOLERANCE, None, None).solved);
+        x = [3.0; 2];
+        let small = Matrix::from_row_major(1, 2, &[1e-9, 0.0]);
+        assert!(!solve_degenerate_linear(&small, &[1.0], &mut x, 1e-8, ZERO_TOLERANCE, None, None).solved);
+        assert_eq!(x, [3.0; 2]);
+    }
+}
