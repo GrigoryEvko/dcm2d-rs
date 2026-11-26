@@ -1537,49 +1537,110 @@ mod tests {
         assert!(s.tstack.is_empty());
     }
 
-    /// The values of the original in `k2c_over_defined`: the tree arc 4 → 5 that starts a path puts (5, 1, 4) and
-    /// the end mark on TSTACK.
+    /// The values of the original in `k2c_over_defined` (the vertex i has the number i + 1): the tree arc 4 → 5
+    /// starts a path, and `add_triple_to_tstack(5, 1, 4)` removes the triple (6, 2, 6) of the frond 6 → 2. TSTACK
+    /// then has (6, 1, 6) and the end mark on its top.
     #[test]
     fn a_tree_arc_to_a_child_with_a_lower_point_puts_a_triple_below_the_end_mark() {
         let mut s = split_of(&[1, 2, 3, 4, 5, 6]);
         let end = super::Triple { h: 0, a: None, b: None };
-        s.tstack = vec![end, end];
+        let triple = |h, a, b| super::Triple {
+            h,
+            a: Some(a),
+            b: Some(b),
+        };
+        s.tstack = vec![end, triple(6, 1, 5)];
         s.vertices[4].lowpt1 = 0;
         let e = s.new_edge(3, 4, None);
         s.edges[e].starts_path = true;
         s.pass_down_tree_arc(e, 3, 4);
-        let triple = super::Triple {
-            h: 5,
-            a: Some(0),
-            b: Some(3),
-        };
-        assert_eq!(s.tstack, [end, end, triple, end]);
-        // The triples with an a after the new a go, and the new triple takes the highest h and the last b.
-        s.tstack = vec![
-            end,
-            super::Triple {
-                h: 6,
-                a: Some(2),
-                b: Some(5),
-            },
-            super::Triple {
-                h: 4,
-                a: Some(1),
-                b: Some(2),
-            },
-        ];
-        s.add_triple_to_tstack(3, 0, 3);
-        let merged = super::Triple {
-            h: 6,
-            a: Some(0),
-            b: Some(5),
-        };
-        assert_eq!(s.tstack, [end, merged]);
+        assert_eq!(s.tstack, [end, triple(6, 0, 5), end]);
+        // With no triple to remove, the triple has the arguments.
+        s.tstack = vec![end];
+        s.add_triple_to_tstack(5, 0, 3);
+        assert_eq!(s.tstack, [end, triple(5, 0, 3)]);
         // A child that starts a component puts only the end mark.
         s.tstack.clear();
         s.vertices[4].lowpt1 = 3;
         s.pass_down_tree_arc(e, 3, 4);
         assert_eq!(s.tstack, [end]);
+    }
+
+    /// The graph of the first split object of `k2c_over_defined` at `split_the_tree`, with the values that `gdb`
+    /// measured: A (1), B (2), the fixed root (3), the over-defined point (4), and the fixed vertices 5 and 6. The
+    /// vertex i has the number i + 1.
+    fn over_defined_graph() -> Split {
+        let mut s = split_of(&[1, 2, 3, 4, 5, 6]);
+        // The sorted adjacency lists: the target and the flag of the first edge of a path.
+        let adjacency: [&[(usize, bool)]; 6] = [
+            &[(1, true)],
+            &[(2, false)],
+            &[(3, false), (0, true)],
+            &[(5, false), (4, true)],
+            &[(0, false), (1, true)],
+            &[(0, false), (1, true)],
+        ];
+        for (v, list) in adjacency.iter().enumerate() {
+            for &(w, starts_path) in *list {
+                let e = s.new_edge(v, w, None);
+                s.edges[e].starts_path = starts_path;
+                if v < w {
+                    s.vertices[w].father = Some(e);
+                }
+            }
+            s.vertices[v].adjacency.reverse();
+            s.vertices[v].adjacency_count = i32::try_from(list.len()).expect("a short list");
+        }
+        // lowpt1, lowpt2, descendants, degree, first target, last child, and frond source.
+        let values = [
+            (0, 0, 6, 4, 1, 0, Some(5)),
+            (0, 1, 5, 4, 2, 2, Some(5)),
+            (0, 1, 4, 3, 3, 3, None),
+            (0, 1, 3, 3, 5, 4, None),
+            (0, 1, 1, 3, 0, 4, None),
+            (0, 1, 1, 3, 0, 5, None),
+        ];
+        for (vertex, (low1, low2, descendants, degree, first, last, source)) in s.vertices.iter_mut().zip(values) {
+            vertex.lowpt1 = low1;
+            vertex.lowpt2 = low2;
+            vertex.descendants = descendants;
+            vertex.degree = degree;
+            vertex.first_target = first;
+            vertex.last_child = last;
+            vertex.frond_source = source;
+        }
+        s
+    }
+
+    /// The original finds no separation pair in `k2c_over_defined`: one component of the type 2 gets the ten
+    /// edges in the measured sequence, and the stacks become empty.
+    #[test]
+    fn the_over_defined_graph_gives_one_component_with_the_measured_edges() {
+        let mut s = over_defined_graph();
+        s.split_the_tree(0);
+        let ends = |e: usize| (s.edges[e].from, s.edges[e].to);
+        assert_eq!(s.component_list, [0]);
+        let c = &s.components[0];
+        assert_eq!((c.kind, c.split_off, c.added), (2, 2, 10));
+        assert_eq!(c.father.map(ends), Some((0, 1)));
+        let edges: Vec<_> = c.edges.iter().map(|&e| ends(e)).collect();
+        assert_eq!(
+            edges,
+            [
+                (1, 2),
+                (2, 0),
+                (2, 3),
+                (3, 4),
+                (4, 1),
+                (4, 0),
+                (3, 5),
+                (5, 1),
+                (5, 0),
+                (0, 1)
+            ]
+        );
+        assert!(s.vertices.iter().all(|v| v.degree == 0));
+        assert!(s.tstack.is_empty() && s.edge_stack.is_empty());
     }
 
     #[test]
