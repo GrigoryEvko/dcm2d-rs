@@ -13,6 +13,7 @@ use d3u::maths;
 use dcm_frustum::app::Application;
 
 use super::cache::{RESTORE_DETAIL_1, StateCache, a_dimension};
+use super::process::MatrixRow;
 use super::subdiagram::Subdiagram;
 use crate::measure::residual::{d_node_angle, r_node_an_angle};
 use crate::system::System;
@@ -121,7 +122,6 @@ impl<F: Application> System<F> {
     /// If `solve_constraints` gives 0: `presolve_without_dimensions` (0x86e400) and `try_second_pre_solve` are not
     /// in the slice. Also for the panics of the cases and of `solve_constraints`.
     pub fn full_pre_solve(&mut self, pre: &mut PreSolve, s: &mut Subdiagram) -> bool {
-        let _ = pre;
         self.jiggle_dimension_values(s);
         let case = self.pre_solve_case_1(s)
             || self.pre_solve_case_2(s)
@@ -133,11 +133,116 @@ impl<F: Application> System<F> {
         s.flag_373 = true;
         let solved = self.solve_constraints(s, 0, true);
         s.flag_373 = false;
+        if solved {
+            return true;
+        }
+        let cache = pre
+            .cache
+            .clone()
+            .expect("the mode 0 of the pre-solve has its own cache");
         assert!(
-            solved,
-            "presolve_without_dimensions and try_second_pre_solve of full_pre_solve (0x871240) are not in the slice"
+            self.presolve_without_dimensions(s, &cache),
+            "try_second_pre_solve of full_pre_solve (0x871240) is not in the slice"
         );
         true
+    }
+
+    /// `DCM2_subdiagram_pre_solve::presolve_without_dimensions(cache)` (0x870d70): a solve without the rows of the
+    /// dimensions. The result is `true` if the solve converged and no removed dimension measures less than L.
+    /// O(m) and the cost of the solve.
+    ///
+    /// 1. The result is `false` if S (+240) is not less than `(L / A) · 10`.
+    /// 2. m becomes 0. The walk of the rows starts at the tail of the list +304 and follows +24, thus it has the
+    ///    order of the construction. A row that [`Self::kept_without_dimensions`] keeps gets the next row numbers
+    ///    (`set_row_numbers_from`, 0x6dbff0), and m increases. Each other row gets −1 (`omit_row`, 0x6dbf50), and its
+    ///    node goes onto a stack with a flag.
+    /// 3. s (+164) becomes max(m, n). With no removed node, the result is `false`.
+    /// 4. The restore of `cache` with the detail 1, [`Self::jiggle_dimension_values`], `solve_constraints(0, true)`,
+    ///    and [`Subdiagram::restore_rows`].
+    /// 5. If the solve converged: slot 360 of each row with a flagged d node (`my_dnode`, slot 656). The measured
+    ///    value of each removed node (slot 736 for an r node) must not be less than L in absolute value.
+    ///
+    /// # Panics
+    ///
+    /// For the panics of [`Self::kept_without_dimensions`], of the solve, and for a removed node that is not a
+    /// radius of a circle.
+    pub fn presolve_without_dimensions(&mut self, s: &mut Subdiagram, cache: &StateCache) -> bool {
+        let size = s.size.expect("estimate_size runs before the pre-solve").size;
+        let r = self.globals.resolutions;
+        if size >= r.linear / r.angular * 10.0 {
+            return false;
+        }
+        s.m = 0;
+        let mut removed = Vec::new();
+        for row in &mut s.rows {
+            if self.kept_without_dimensions(row) {
+                row.set_row_numbers_from(s.m);
+                s.m += i32::try_from(row.numbers.len()).unwrap_or(i32::MAX);
+            } else {
+                row.omit_row(-1);
+                removed.push(row.d);
+            }
+        }
+        s.side = s.m.max(s.n);
+        if removed.is_empty() {
+            return false;
+        }
+        self.restore_state_from_cache(cache, s, RESTORE_DETAIL_1);
+        self.jiggle_dimension_values(s);
+        let solved = self.solve_constraints(s, 0, true);
+        s.restore_rows();
+        if !solved {
+            return false;
+        }
+        for v in removed {
+            let VNode::R(n) = v else {
+                panic!(
+                    "slot 360 of a row of a removed d node (presolve_without_dimensions, 0x870d70) is not in the slice"
+                )
+            };
+            let node = &self.r_nodes[n];
+            assert!(
+                node.kind.0 == 3 && self.geometry(node.g_node).kind.0 == 2,
+                "DCM2_r_node::measured_value (0x93e1f0) of the type {} is not in the slice",
+                node.kind.0
+            );
+            if r.linear > self.circle_radius(node.g_node, true).abs() {
+                return false;
+            }
+        }
+        true
+    }
+
+    /// The test of `presolve_without_dimensions` (0x870d70) that keeps a row. O(1).
+    ///
+    /// The node of the row is `my_rnode` (slot 664: the r node of a radius row, null for a `DCM2_dimension_row`),
+    /// else `my_dnode` (slot 656). The row stays if the node is null, if slot 656 of the node is true (0 for a d node
+    /// and for an r node, `defining`), if the node has a variable (+128, null in the port), or if
+    /// `solve_constraints_row` (slot 632) is true:
+    ///
+    /// - A dimension row (0x6d3330): true for a d node that is not a dimension (`a_dimension`). Else the internal
+    ///   equal dimensions, the numerical occurrences, and the rigid bit (+232 bit 0).
+    /// - A radius row (0x6d3200): `rigid_renormalised_radius` (slot 656 of the r node, or 0), then the rigid bit.
+    ///
+    /// # Panics
+    ///
+    /// For a d node that is a dimension and not rigid: its tests and the slot 360 of its row are not in the slice.
+    #[must_use]
+    pub fn kept_without_dimensions(&self, row: &MatrixRow) -> bool {
+        match row.d {
+            VNode::R(n) => self.r_nodes[n].rigid,
+            VNode::D(d) => {
+                let node = &self.d_nodes[d];
+                if !a_dimension(node.kind) {
+                    return true;
+                }
+                assert!(
+                    node.rigid,
+                    "presolve_without_dimensions (0x870d70) of a dimension d node is not in the slice"
+                );
+                true
+            }
+        }
     }
 
     /// `DCM2_subdiagram_pre_solve::jiggle_dimension_values()` (0x86dc80): add a small value to each dimension value

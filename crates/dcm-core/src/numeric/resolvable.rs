@@ -728,6 +728,54 @@ mod tests {
         assert!(!s.renormalised_angle_loop(&sub));
     }
 
+    /// The trial path of the calls 2 and 3 of `o4_tangent_circles` until the restore of the pre-solve, against the
+    /// bits that `gdb` measures on the original: the slot 0 of the circle (offset 1, tx, ty) and the value of the
+    /// radius 11 after `execute` (0xacaad1), the rank, the count, and the estimate of `matrix_rank` (0xacab1a), and
+    /// the state after `restore_from_cache` (0xacad04). The solve of all the rows fails, and
+    /// `presolve_without_dimensions` solves the rows without the radius.
+    #[test]
+    fn the_trial_path_of_the_circle_agrees_with_the_original() {
+        let cases = [
+            (
+                true,
+                [0, 0, 0xbfc9_9999_9999_9998],
+                (1, 0, 0x3ff0_0000_0000_0000_u64),
+                0x3f70_624d_d2f1_aa00,
+            ),
+            (
+                false,
+                [0, 0, 0xbfc9_9999_9999_9997],
+                (3, 0, 0x3fe2_79a7_4590_331d),
+                0x3f82_15b4_69a0_fb00,
+            ),
+        ];
+        for (anti_coi, executed, (rank, count, estimate), jiggled) in cases {
+            let (mut s, mut sub, _) = crate::numeric::subdiagram::tests::circle_2_alone();
+            sub.params_374 = !anti_coi;
+            assert!(s.process_for_resolve(&mut sub, anti_coi));
+            let r11 = sub.v[2].node;
+            let main = s.state_cache(&sub, false);
+            assert!(s.jiggle_and_restart(&mut sub, 1.0, false));
+            let mut pre = s.pre_solve(&sub, true);
+            assert!(s.execute_pre_solve(&mut pre, &mut sub, &main), "{anti_coi}");
+            let k = s.globals.apply_state.slot();
+            let t = s.geometry(sub.g[0].node).slots.slots[k];
+            assert_eq!([t.offset_1, t.tx, t.ty].map(f64::to_bits), executed, "{anti_coi}");
+            assert_eq!(s.data(r11).value.to_bits(), 0x3ff0_0839_9305_23fc);
+            s.relax_dimensions(&sub);
+            let r = s.subdiagram_matrix_rank(&sub, sub.numerically_singular, 1);
+            assert_eq!(
+                (r.rank, r.count, r.estimate.to_bits()),
+                (rank, count, estimate),
+                "{anti_coi}"
+            );
+            s.restore_pre_solve(&mut pre, &sub);
+            let t = s.geometry(sub.g[0].node).slots.slots[k];
+            assert_eq!(t.offset_1.to_bits(), jiggled, "{anti_coi}");
+            assert_eq!(s.data(r11).value.to_bits(), 1.0_f64.to_bits());
+        }
+    }
+
     /// A subdiagram with no member gives 0 and clears the diagnostic mode.
     #[test]
     fn resolvable_of_a_fixed_seed_without_the_backdoor_is_0() {

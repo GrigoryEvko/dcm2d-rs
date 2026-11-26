@@ -318,15 +318,15 @@ mod tests {
         assert_eq!(after.len(), 2);
         // Two reversals: the list keeps its order.
         assert_eq!(after, before);
-        // The free nodes reach `resolvable`. In this model, `full_pre_solve` (0x871240) goes to the steps
-        // `presolve_without_dimensions` and `try_second_pre_solve`, which are not ported. The cause is open (task
-        // N.7): the model of the oracle scenario gives the state 1 with no such step.
+        // The free nodes reach `resolvable`. In this model, `full_pre_solve` (0x871240) goes to the step
+        // `presolve_without_dimensions` (0x870d70), which stops at the row of a distance: its tests are not ported.
+        // The cause is open (task N.7): the model of the oracle scenario gives the state 1 with no such step.
         let stop = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| s.resolve_all_numerically(main, true)));
         let text = stop
-            .expect_err("the second pre-solve is not ported")
+            .expect_err("the pre-solve without the dimensions is not ported for a distance")
             .downcast_ref::<&str>()
             .map(ToString::to_string)
             .unwrap_or_default();
-        assert!(text.contains("0x871240"), "{text}");
+        assert!(text.contains("0x870d70"), "{text}");
     }
 }
