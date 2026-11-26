@@ -57,6 +57,8 @@ pub struct PlanState {
     /// classes). The constructor of a split child adds 1 and writes the result into the identity class (+144) of the
     /// child.
     pub identity_count: i32,
+    /// The depth manager (+2608): `subdiagram_decomposition` (0x649990) resets it before its numeric step.
+    pub depth_manager: super::decomposition::DepthManager,
 }
 
 /// The four temporary lists of `resolve_more`: I, Z, P, and U.
@@ -429,7 +431,7 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// At `subdiagram_decomposition` (task N.3) and at the undesirable heap (task K.5).
+    /// Where [`Self::subdiagram_decomposition`] panics (task N.3), and at the undesirable heap (task K.5).
     pub fn resolve_more(&mut self, p: Id<Partition>, global: bool) -> bool {
         self.partitions[p].plan.dword_2656 = 1;
         self.plan_lists(p);
@@ -447,7 +449,7 @@ impl<F: Application> System<F> {
         let result = if self.globals.all_numerical {
             self.resolve_all_numerically(p, global)
         } else {
-            self.resolve_more_loop(p, lists)
+            self.resolve_more_loop(p, lists, global)
         };
         for l in [lists.immediate, lists.level_0, lists.pending, lists.undesirable] {
             debug_assert!(
@@ -461,7 +463,7 @@ impl<F: Application> System<F> {
     }
 
     /// The `do … while` loop of `resolve_more`.
-    fn resolve_more_loop(&mut self, p: Id<Partition>, lists: LevelLists) -> bool {
+    fn resolve_more_loop(&mut self, p: Id<Partition>, lists: LevelLists, global: bool) -> bool {
         loop {
             if !self.empty_unknown_list(p, lists) {
                 let unresolved = self.partitions[p].unresolved;
@@ -479,7 +481,8 @@ impl<F: Application> System<F> {
             } else if self.g_lists[lists.undesirable].head().is_some() {
                 panic!("best_level_undesirable comes with task K.5")
             } else if self.g_lists[self.partitions[p].unresolved].head().is_some() {
-                panic!("subdiagram_decomposition (0x649990) comes with task N.3")
+                // `resolve_more` does not read the abort output of the decomposition.
+                self.subdiagram_decomposition(p, global).0
             } else {
                 false
             };
