@@ -284,6 +284,122 @@ fn the_half_spaces_of_two_lines_follow_the_table_of_the_notes() {
     assert_eq!(line_distance_half_spaces(-1.0, 1.0e-9, a, l, [0, 0]), [1, 1]);
 }
 
+/// The first bond of the bond list of a node.
+fn first_bond(s: &System<TestApp>, g: Id<GNode>) -> Id<Bond> {
+    nodes_of(&s.bonds, &s.bond_lists, s.g_nodes[g].bonds)[0]
+}
+
+/// A translation transform.
+fn shift(x: f64, y: f64) -> Transform2d {
+    let mut t = Transform2d::IDENTITY;
+    t.set_translation(Vec2::new(x, y));
+    t
+}
+
+#[test]
+fn the_projection_onto_a_line_gives_the_foot_point() {
+    let line = BondGeometry::new(
+        GeometryKind::LINE,
+        GeometryValue::Line {
+            point: Vec2::new(0.0, 2.0),
+            direction: Vec2::new(1.0, 0.0),
+        },
+    );
+    let ctx = system().bond_globals().view;
+    // n = (0, −1), (p − b)·n = −3, and p − (−3)·n = (3, 2).
+    assert_eq!(
+        ln_projected_point(Vec2::new(3.0, 5.0), &line, &ctx),
+        Vec2::new(3.0, 2.0)
+    );
+}
+
+#[test]
+fn the_propagation_transform_of_a_partner_that_moved() {
+    let mut s = system();
+    let a = add(&mut s, 1, Shape::Point([0.0, 0.0]));
+    let b = add(&mut s, 2, Shape::Point([3.0, 4.0]));
+    constrain(&mut s, 3, a, b, DType::Distance, 5.0);
+    let h = first_bond(&s, b);
+    let mut p = Transform2d::IDENTITY;
+    assert!(
+        !s.support_propagation_transform(h, &mut p, 1),
+        "a partner that did not move"
+    );
+    // In the state 4 the transform is slot 0 ∘ (slot 1 ∘ identity) of the partner. The offsets become 0.
+    let mut moved = shift(1.0, 2.0);
+    moved.offset_1 = 0.5;
+    s.g_nodes[a].geometry.slots.slots[0] = moved;
+    let mut p = Transform2d::IDENTITY;
+    assert!(s.support_propagation_transform(h, &mut p, 1));
+    assert_eq!(p, shift(1.0, 2.0));
+    // The copy of the rigid concatenation (+344) of the node is the start of the composition.
+    s.g_nodes[b].geometry.slots.rigid_copy = Some(shift(0.0, 1.0));
+    let mut p = Transform2d::IDENTITY;
+    assert!(s.support_propagation_transform(h, &mut p, 1));
+    assert_eq!(p, shift(1.0, 3.0));
+    // In the state 0 the transform is a copy of slot 0, and an angle gives no transform.
+    s.globals.apply_state = ApplyState(0);
+    let mut p = Transform2d::IDENTITY;
+    assert!(s.support_propagation_transform(h, &mut p, 1));
+    assert_eq!(p, shift(1.0, 2.0));
+    let d = s.bonds[h].d_node;
+    s.d_nodes[d].kind = ConstraintKind(1);
+    let mut p = Transform2d::IDENTITY;
+    assert!(!s.support_propagation_transform(h, &mut p, 1));
+    assert_eq!(p, Transform2d::IDENTITY);
+}
+
+#[test]
+fn two_partners_that_moved_give_the_average() {
+    let mut s = system();
+    let a = add(&mut s, 1, Shape::Point([0.0, 0.0]));
+    let b = add(&mut s, 2, Shape::Point([4.0, 0.0]));
+    let c = add(&mut s, 3, Shape::Point([2.0, 2.0]));
+    constrain(&mut s, 4, c, a, DType::Distance, 3.0);
+    constrain(&mut s, 5, c, b, DType::Distance, 3.0);
+    let bonds = nodes_of(&s.bonds, &s.bond_lists, s.g_nodes[c].bonds);
+    let (h1, h2) = (bonds[0], bonds[1]);
+    let mut p = Transform2d::IDENTITY;
+    s.set_propagation_transform(&mut p, h1, h2);
+    assert_eq!(p, Transform2d::IDENTITY, "no partner moved");
+    let (q1, q2) = (s.partner(h1), s.partner(h2));
+    s.g_nodes[q1].geometry.slots.slots[0] = shift(2.0, 0.0);
+    s.set_propagation_transform(&mut p, h1, h2);
+    assert_eq!(p, shift(2.0, 0.0), "one partner moved");
+    s.g_nodes[q2].geometry.slots.slots[0] = shift(0.0, 2.0);
+    let mut p = Transform2d::IDENTITY;
+    s.set_propagation_transform(&mut p, h1, h2);
+    assert_eq!(p, shift(1.0, 1.0), "the average of (2, 0) and (0, 2)");
+}
+
+#[test]
+fn a_line_that_turns_around_the_projection_moves_a_coincident_point_along_it() {
+    let mut s = system();
+    let l = add(&mut s, 1, Shape::Line([0.0, 0.0], [1.0, 0.0]));
+    let q = add(&mut s, 2, Shape::Point([3.0, 0.0]));
+    constrain(&mut s, 3, q, l, DType::Coincident, 0.0);
+    s.g_nodes[q].bond_counts.0[0] = 1;
+    // The jiggled state 5 reads slot 2 ∘ slot 1. The line turns by π/2 around (3, 0), thus the projection of the
+    // point does not move.
+    s.globals.apply_state = ApplyState(5);
+    let mut turn = Transform2d::IDENTITY;
+    turn.then_rotate(Vec2::new(3.0, 0.0), 1.0, 0.0);
+    s.g_nodes[l].geometry.slots.slots[2] = turn;
+    let h = first_bond(&s, q);
+    let mut p = Transform2d::IDENTITY;
+    assert!(s.support_propagation_transform(h, &mut p, 1));
+    // The line direction is (0, −1): the point moves by (10·L)·(0, −1) along the line.
+    let step = 10.0 * s.globals.resolutions.linear;
+    assert_eq!((p.c, p.s, p.tx), (turn.c, turn.s, (0.0 * step) + turn.tx));
+    assert_eq!(p.ty.to_bits(), ((-step) + turn.ty).to_bits());
+    // In the state 4 the correction does not run.
+    s.globals.apply_state = ApplyState(4);
+    s.g_nodes[l].geometry.slots.slots[0] = turn;
+    let mut p = Transform2d::IDENTITY;
+    assert!(s.support_propagation_transform(h, &mut p, 1));
+    assert_eq!(p, turn);
+}
+
 #[test]
 fn the_supports_are_the_counted_bonds_with_rows() {
     let mut s = system();
