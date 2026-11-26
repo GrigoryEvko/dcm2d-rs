@@ -118,11 +118,11 @@ impl<F: Application> System<F> {
         );
         match self.partitions[p].e_status {
             4 => {
-                self.reset_partition(p, true);
+                self.reset(p, true);
                 self.partitions[p].e_status = 5;
             }
             5 => {}
-            _ => self.reset_partition(p, true),
+            _ => self.reset(p, true),
         }
         let d = self.new_d_node(ad, g1, g2, kind);
         self.just_constructed(d);
