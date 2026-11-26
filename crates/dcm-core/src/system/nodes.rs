@@ -162,8 +162,10 @@ pub struct GNode {
     /// [`Self::app_d_nodes`]. Each add takes the next number of one counter (manager +40) before it adds the node.
     /// Thus the order across the two kinds is the order of the creation numbers.
     pub app_r_nodes: Vec<Id<RNode>>,
-    /// The integer of the node (+48). `partition()` writes the partition number of the group here, and
-    /// `move_partitioned` writes 0 again. `add_identicals` uses it as a counter and writes 0 at its end.
+    /// The integer of the node (`DCM2_node` +48) that `DCM2_global_data::reserve_ints` lends to one user at a time.
+    /// `partition()` writes the partition number of the group here, and `move_partitioned` writes 0 again.
+    /// `add_identicals` uses it as a counter and writes 0 at its end. `jiggle_resolved_list` writes the numerator of
+    /// the jiggler into it, and `DCM2_g_node_list::reset_int` writes 0.
     pub number: i32,
     /// The walk flag of `partition()` (a bit of +32 that a `DCM2_flag` reserves): the flood fill has found the node
     pub walk: bool,

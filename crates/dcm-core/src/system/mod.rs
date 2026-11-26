@@ -10,6 +10,7 @@
 
 pub mod dimension_edit;
 pub mod edit;
+pub mod jiggle;
 pub mod manager;
 pub mod nodes;
 pub mod order;
@@ -18,6 +19,7 @@ pub mod partition;
 pub mod prepare;
 pub mod radius_edit;
 pub mod refresh;
+pub mod statuses;
 #[cfg(test)]
 pub(crate) mod test_app;
 
@@ -150,6 +152,25 @@ pub struct Partition {
     /// `radius_list` (+160). The original makes the list in the constructor. The port makes it at the first
     /// `add_r` of the partition, thus `None` is an empty list.
     pub radii: Option<Id<NodeList<RNode>>>,
+    /// The member jiggler (+3232): the constructor (0x63ed40) gives the period 10
+    pub jiggler: jiggle::Jiggler,
+    /// The second jiggler (+3248): `second_jiggler` (0x634bf0) makes it with the period 11 at its first use
+    pub second_jiggler: Option<jiggle::Jiggler>,
+    /// The byte +2812: the jiggle uses the second jiggler
+    pub second_jiggler_active: bool,
+    /// The byte +2813: "compute complete". `compute_resolved` writes it, and `check_constraints_satisfied` reads it.
+    pub compute_complete: bool,
+    /// The byte +2785: `set_solved_statuses` (0xb4ca80) writes 1 at its end
+    pub solved_statuses_set: bool,
+    /// The byte +2805: the statuses are stale. The check functions then run `jiggle_and_recompute` first. `evaluate`
+    /// writes 0.
+    pub stale: bool,
+    /// The byte +2806: `evaluate` and `re_evaluate_compute` write 1 at the end of a solve. The reader is not known.
+    pub evaluated: bool,
+    /// The dword +2796: `tidy_up` writes 1. The reader is not known.
+    pub tidied: bool,
+    /// The byte +2804: `check_constraints_satisfied` copies the manager globals byte +232 into it (0 by default)
+    pub check_constraints: bool,
 }
 
 /// The counters of the specified alignments in the global data of a partition (`DCM2_global_data`, partition +2400).
@@ -194,6 +215,15 @@ impl Partition {
             eqd_resolution_issues: false,
             jiggle_mode: false,
             radii: None,
+            jiggler: jiggle::Jiggler::new(10),
+            second_jiggler: None,
+            second_jiggler_active: false,
+            compute_complete: false,
+            solved_statuses_set: false,
+            stale: false,
+            evaluated: false,
+            tidied: false,
+            check_constraints: false,
         }
     }
 }

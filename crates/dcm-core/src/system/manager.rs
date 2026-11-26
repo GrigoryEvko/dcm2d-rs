@@ -11,6 +11,7 @@ use super::nodes::GNode;
 use super::refresh::ManagerCall;
 use super::{Partition, System};
 use crate::model::arena::Id;
+use crate::model::view::ApplyState;
 use crate::options::keys;
 
 /// The mask of `update_cache` in `evaluate_internal` and `re_evaluate_internal`: all four parts of the refresh.
@@ -254,10 +255,20 @@ impl<F: Application> System<F> {
     /// the compute branch of option 17703, then `check_constraints_satisfied(2)`, `set_solved_statuses`,
     /// `position_soft_references`, `tidy_up`, and `reset_changed_status`.
     ///
+    /// The compute branches and the status steps (0x64f570, the decompiled lines 68 thru 98) are
+    /// [`Self::compute_and_statuses`] with the flag, no second call of the step handlers, the pre-jiggle state 5,
+    /// and the last status 0 of the full path of `prepare`. Then the bytes +2805 = 0 and +2806 = 1,
+    /// `reset_changed_status(false, false)`, the user abort test without a reset, and the byte +2786 = 1. The
+    /// manager byte +1120 = 0 has no reader in the port.
+    ///
+    /// Differences from section 26.1 of the notes (`re_evaluate_compute`): `evaluate` does not call
+    /// `initialise_step_handlers` again in the branches, its pre-jiggle state is always 5, and it calls
+    /// `reset_changed_status(false, false)`.
+    ///
     /// # Panics
     ///
-    /// At `resolve_geometries`: the plan comes with the tasks L.3 to L.6, the compute with S.2 and K.1, and the
-    /// statuses and `tidy_up` with S.3.
+    /// At `resolve_geometries`: the plan comes with the tasks L.3 to L.6, and the compute with task S.2. A failed
+    /// step calls `clean_up_abort`, which comes with task K.2.
     pub fn evaluate_partition(&mut self, p: Id<Partition>, mode: SolvingMode) {
         if !self.evaluate_prepare(p, mode as i32, &[]) {
             return;
@@ -266,7 +277,44 @@ impl<F: Application> System<F> {
         if !self.evaluate_initialise(p, &[]) {
             return;
         }
-        unimplemented!("the compute of a partition and its statuses: the tasks S.2, K.1, and S.3");
+        let branches = super::statuses::ComputeBranches {
+            flag: true,
+            step_handlers: false,
+            pre_jiggle_state: ApplyState(5),
+            last: false,
+        };
+        assert!(
+            self.compute_and_statuses(p, branches),
+            "clean_up_abort comes with task K.2"
+        );
+        let partition = &mut self.partitions[p];
+        partition.stale = false;
+        partition.evaluated = true;
+        self.reset_changed_status(p, false, false);
+        self.user_abort(false);
+        self.partitions[p].jiggle_mode = true;
+    }
+
+    /// `DCM2_idimension_system::compute_resolved(jiggled, incremental, steps_off)` (0x64c890, notes section 49): the
+    /// compute walk of the plan. The result is `false` after a failure or a user abort.
+    ///
+    /// # Panics
+    ///
+    /// Always at this time: the compute walk comes with task S.2.
+    pub fn compute_resolved(&mut self, p: Id<Partition>, jiggled: bool, incremental: bool, steps_off: bool) -> bool {
+        let _ = (p, jiggled, incremental, steps_off);
+        unimplemented!("compute_resolved comes with task S.2");
+    }
+
+    /// `DCM2_idimension_system::reset_for_compute(a1)` (0x638420): the reset of the statuses, of the geometry of
+    /// the state, and of the roots before a compute. [`Self::reset_d_statuses`] is its d node part.
+    ///
+    /// # Panics
+    ///
+    /// Always at this time: the reset of the compute comes with task S.2.
+    pub fn reset_for_compute(&mut self, p: Id<Partition>, a1: bool) -> bool {
+        let _ = (p, a1);
+        unimplemented!("reset_for_compute comes with task S.2");
     }
 
     /// `DCM2_idimension_system::resolve_geometries(n, list, 0, 0, 0)` (0x64f210, notes section 29): the plan.

@@ -120,13 +120,11 @@ impl<F: Application> System<F> {
                 geometry.kind.0
             );
         };
-        let state = self.globals.apply_state;
-        if !transformed || state.0 == 0 {
-            return radius;
+        if transformed {
+            self.transformed_radius(node, radius)
+        } else {
+            radius
         }
-        let r = &self.globals.resolutions;
-        let offset = geometry.slots.read(state, r.angular, r.relative).offset_1;
-        if offset != 0.0 { offset + radius } else { radius }
     }
 
     /// `output_all_g_statuses()` (0x634f20) and `DCM2_g_node_data::output_status(sel)` (0x5de910): the status
