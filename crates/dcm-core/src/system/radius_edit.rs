@@ -71,7 +71,7 @@ impl<F: Application> System<F> {
         self.reset_partition(p, true);
         assert!(
             !matches!(kind.0, 32..=34),
-            "the lock r nodes (types 32 to 34) are outside the slice of task B.1"
+            "the lock r nodes (types 32 to 34) come with the task of the locks"
         );
         assert!(kind.0 != 37, "the conic circular r node comes with task B.3");
         let r = self.new_r_node(p, ar, g, kind);
@@ -85,9 +85,9 @@ impl<F: Application> System<F> {
     /// The r node constructor `DCM2_r_node(null, g, radius_list, t, ar)` (0x9401d0) with its radius bond
     /// (`DCM2_hr_node`, 0x61e050).
     ///
-    /// The r node goes to the head of the radius list of `p` (the `DCM2_node` constructor), and the bond to the head
-    /// of the list at g node +176, which `verify_hr_list` (0x5e4450) makes on the first use. The dimension data has
-    /// one end, thus no `CURVE_DISTANCE` bit. It gets `READ_RIGIDITY` unless the type cannot be rigid.
+    /// The `DCM2_node` constructor puts the r node at the head of the radius list of `p`. The bond goes to the head of
+    /// the list at g node +176, which `verify_hr_list` (0x5e4450) makes on the first use. The dimension data has one
+    /// end, thus no `CURVE_DISTANCE` bit. It gets `READ_RIGIDITY` unless the type cannot be rigid.
     fn new_r_node(&mut self, p: Id<Partition>, ar: AppPtr, g: Id<GNode>, kind: ConstraintKind) -> Id<RNode> {
         self.globals.node_counter = self.globals.node_counter.wrapping_add(1);
         let creation_number = self.globals.node_counter;
@@ -241,6 +241,7 @@ mod tests {
         assert_eq!(s.add_r(AppPtr::NULL, p), None);
         assert!(s.app.take_log().is_empty());
         // A refused add makes no node, and does not reset the partition.
+        assert_eq!(s.partitions[s.main].changed_status, 0);
         assert_eq!(s.globals.node_counter, 0);
         assert!(s.g_nodes[p].radius_bonds.is_none());
     }

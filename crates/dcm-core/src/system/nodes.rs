@@ -146,8 +146,8 @@ pub struct GNode {
     pub radius_bond_counts: BondCounts,
     /// The r nodes of the application v list (`DCM2_g_node_origins` at +240), in the order of the adds. The original
     /// keeps the d nodes and the r nodes in one vector (0x279380). The port keeps the r nodes here and the d nodes in
-    /// [`Self::app_d_nodes`]. The order across the two kinds is the order of the creation numbers, because each add
-    /// takes the next number of the same counter (manager +40) before it adds the node to the vector.
+    /// [`Self::app_d_nodes`]. Each add takes the next number of one counter (manager +40) before it adds the node.
+    /// Thus the order across the two kinds is the order of the creation numbers.
     pub app_r_nodes: Vec<Id<RNode>>,
 }
 

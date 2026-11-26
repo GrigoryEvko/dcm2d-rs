@@ -591,7 +591,10 @@ impl<F: Application> System<F> {
     ///
     /// For the type 9: the symmetry alignment comes with task B.4. The circular patterns (dd slot 5) need a
     /// patterned dimension data, which the slice does not have.
-    fn set_alignment(&mut self, d: Id<DNode>) {
+    ///
+    /// The full refresh of a d node calls it. `DCM2_d_node::initialise(bool, bool, bool)` (0x414740) also calls it
+    /// (slot 258 at 0x41480b), after `activate(true)`, and counts again after the `zero()` of the global data.
+    pub(crate) fn set_alignment(&mut self, d: Id<DNode>) {
         let t = self.d_nodes[d].kind.0;
         assert!(t != 9, "the symmetry alignment comes with task B.4");
         if matches!(t, 4 | 5) {
@@ -641,8 +644,10 @@ impl<F: Application> System<F> {
     }
 
     /// `DCM2_d_node::constraint_solvability_state(0, 0, false)` (slot 276, 0x3ffe90) for a plain d node between two
-    /// application geometries: 4 if an end is free, else 2 if an end is frozen, else 3 if a lock fixes an end, else
-    /// 1. O(1).
+    /// application geometries. O(1).
+    ///
+    /// The result is 4 if an end is free. Else it is 2 if an end is frozen. Else it is 3 if a lock fixes an end, and 1
+    /// if no lock fixes an end.
     ///
     /// The computer (0x540420) holds g2, then g1, and adds no third node, no variable, no equal size, and no t
     /// node. The geometries are in no set, thus `constraint_solvability_state` (0x540b90) gives `global_state`
