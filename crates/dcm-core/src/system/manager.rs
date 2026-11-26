@@ -95,8 +95,15 @@ impl<F: Application> System<F> {
     ///
     /// The geometry positioning object (globals +400) and the rigidity analyser are not set for the slice. The
     /// output is always serial.
+    ///
+    /// Each partition has its own g2 globals (partition +2400, its +256), thus its own apply-transforms state. The
+    /// output of a partition writes 0 into its state, and the state of the next partition does not change. The port
+    /// keeps one state for all partitions. Thus each partition starts its output with the state from before the first
+    /// output. This agrees with the original if all partitions have the same state after their compute.
     pub fn output_data(&mut self, stack: &[Id<Partition>]) {
+        let state = self.globals.apply_state;
         for &p in stack {
+            self.globals.apply_state = state;
             let selector = self.partitions[p].selector;
             self.output_partition(p, selector);
         }
