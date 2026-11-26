@@ -1,0 +1,179 @@
+//! The tests of the last chance with the model of the oracle scenario `o4_not_consistent`: two fixed points a and
+//! b, and a point c at a distance from each. The resolve makes the bonds of a and b passive, thus each d node points
+//! to c. The expected stacks come from the measurement of the original (gdb on 0x676cf0: 1 member, 2 fixed
+//! supports, 2 d nodes, and `wont_solve` gives 1).
+
+use dcm_types::AppPtr;
+use dcm_types::enums::DType;
+
+use super::*;
+use crate::model::view::ApplyState;
+use crate::system::nodes::FixedState;
+use crate::system::test_app::{Shape, TestApp};
+
+/// The node status `FIXED` (1)
+const FIXED: i32 = 1;
+
+/// A system with the state 4.
+fn system() -> System<TestApp> {
+    let mut s = System::new(TestApp::default(), 1.0e-8, 1000.0);
+    s.globals.apply_state = ApplyState(4);
+    s
+}
+
+/// Add a geometry node with the status `RESOLVED`.
+fn add(s: &mut System<TestApp>, app: usize, shape: Shape) -> Id<GNode> {
+    s.app.shapes.insert(app, shape);
+    let g = s.add_g(AppPtr::from_addr(app)).expect("add_g gives a node");
+    s.g_nodes[g].s_status = [RESOLVED; 3];
+    g
+}
+
+/// Add a distance from `from` to `to`: the bond of `from` is passive, as after the resolve of `to`.
+fn distance(s: &mut System<TestApp>, app: usize, from: Id<GNode>, to: Id<GNode>) -> Id<DNode> {
+    s.app.dimensions.insert(app, (DType::Distance, 2.0));
+    let d = s.add_d(AppPtr::from_addr(app), from, to).expect("add_d gives a node");
+    let h = s.d_nodes[d].bonds[0];
+    s.bonds[h].passive = true;
+    d
+}
+
+/// Fix a node: the fixed state 0 and the status `FIXED`.
+fn fix(s: &mut System<TestApp>, g: Id<GNode>) {
+    s.g_nodes[g].fixed = FixedState::FIXED;
+    s.g_nodes[g].s_status = [FIXED; 3];
+}
+
+/// The model of `o4_not_consistent` with its nodes a, b, c and its d nodes a–c, b–c.
+fn o4() -> (System<TestApp>, [Id<GNode>; 3], [Id<DNode>; 2]) {
+    let mut s = system();
+    let a = add(&mut s, 1, Shape::Point([0.0, 0.0]));
+    let b = add(&mut s, 2, Shape::Point([3.0, 4.0]));
+    let c = add(&mut s, 3, Shape::Point([1.0, 1.0]));
+    fix(&mut s, a);
+    fix(&mut s, b);
+    let d1 = distance(&mut s, 10, a, c);
+    let d2 = distance(&mut s, 11, b, c);
+    s.app.take_log();
+    (s, [a, b, c], [d1, d2])
+}
+
+#[test]
+fn the_first_collect_of_o4_stacks_the_root_and_its_fixed_supports_and_stops() {
+    let (s, [a, b, c], [d1, d2]) = o4();
+    let mut lc = LastChance::new(c);
+    assert!(!s.lc_collect(s.main, &mut lc));
+    assert_eq!(lc.members, [c]);
+    assert_eq!(lc.fixed.len(), 2);
+    assert!(lc.fixed.contains(&a) && lc.fixed.contains(&b));
+    assert_eq!(lc.dimensions.len(), 2);
+    assert!(lc.dimensions.contains(&d1) && lc.dimensions.contains(&d2));
+    assert_eq!((lc.collects, lc.stacked), (1, 1));
+    assert!(lc.added && !lc.artificial_support);
+    assert_eq!(lc.flagged_g.len(), 3);
+    assert_eq!(lc.flagged_d.len(), 2);
+}
+
+#[test]
+fn execute_on_o4_gives_the_code_3_with_no_callback() {
+    let (mut s, [.., c], _) = o4();
+    let mut result = LcReturn {
+        code: 0,
+        ..LcReturn::default()
+    };
+    let p = s.main;
+    s.last_chance_execute(p, c, [true, false, false, true], &mut result);
+    assert_eq!(result.code, 3);
+    assert_eq!((result.count, result.stop), (0, false));
+    assert!(s.app.take_log().is_empty());
+}
+
+#[test]
+fn the_return_starts_with_the_code_3() {
+    assert_eq!(
+        LcReturn::default(),
+        LcReturn {
+            count: 0,
+            code: 3,
+            stop: false
+        }
+    );
+    let (_, [a, ..], _) = o4();
+    let lc = LastChance::new(a);
+    assert_eq!((lc.cost_limit, lc.cost, lc.drag_mode), (2_000_000, 0, 0));
+    assert!(lc.first && !lc.repeat);
+}
+
+#[test]
+fn the_direction_of_a_bond_follows_the_passive_states_and_the_fixed_ends() {
+    let (mut s, [a, ..], [d1, _]) = o4();
+    let [ha, hc] = s.d_nodes[d1].bonds;
+    // One passive bond: the d node points to the active end.
+    assert_eq!(s.d_towards_this(hc), 1);
+    assert_eq!(s.d_towards_this(ha), -1);
+    // Two active bonds: the d node points from the fixed end a to the free end c.
+    s.bonds[ha].passive = false;
+    assert_eq!(s.d_towards_this(hc), 1);
+    assert_eq!(s.d_towards_this(ha), -1);
+    // Two free ends: no direction.
+    s.g_nodes[a].fixed = FixedState::FREE;
+    assert_eq!(s.d_towards_this(hc), 0);
+    // Two passive bonds: no direction.
+    s.bonds[ha].passive = true;
+    s.bonds[hc].passive = true;
+    assert_eq!(s.d_towards_this(ha), 0);
+}
+
+#[test]
+fn enter_lc_subdiag_refuses_a_fixed_or_not_consistent_root() {
+    let (mut s, [a, _, c], _) = o4();
+    let mut lc = LastChance::new(a);
+    assert!(!s.enter_lc_subdiag(a, &mut lc));
+    s.g_nodes[c].s_status = [6; 3];
+    let mut lc = LastChance::new(c);
+    assert!(!s.enter_lc_subdiag(c, &mut lc));
+    assert!(lc.members.is_empty());
+    // A flagged node gives `true` with no push.
+    lc.flagged_g.push(c);
+    assert!(s.enter_lc_subdiag(c, &mut lc));
+    assert!(lc.members.is_empty());
+}
+
+#[test]
+fn a_free_resolved_support_is_illegal_and_stops_the_collect() {
+    let (mut s, [.., c], _) = o4();
+    let e = add(&mut s, 5, Shape::Point([2.0, 2.0]));
+    distance(&mut s, 12, e, c);
+    let mut lc = LastChance::new(c);
+    assert!(!s.lc_collect(s.main, &mut lc));
+    assert!(!lc.members.contains(&e) && !lc.fixed.contains(&e));
+    assert!(s.lc_illegal_support(e));
+    assert!(!s.lc_illegal_support(c) || s.s_status(c) == RESOLVED);
+}
+
+#[test]
+fn wont_solve_gives_true_for_one_point() {
+    let (s, [.., c], _) = o4();
+    let mut lc = LastChance::new(c);
+    lc.members.push(c);
+    assert!(s.lc_wont_solve(&lc));
+}
+
+#[test]
+#[should_panic(expected = "wont_solve of two members or more (0x66f2f0) comes with task N.6")]
+fn wont_solve_of_two_members_stops() {
+    let (s, [a, _, c], _) = o4();
+    let mut lc = LastChance::new(c);
+    lc.members.extend([a, c]);
+    let _ = s.lc_wont_solve(&lc);
+}
+
+#[test]
+fn the_slots_of_the_classes_that_the_port_does_not_make_give_false() {
+    let (s, [a, ..], [d1, _]) = o4();
+    assert!(!s.d_directed(d1));
+    assert!(!s.lc_split_marker(a));
+    assert!(!s.lc_ladder_resolved_set(a));
+    assert!(!s.lc_a_resolved_set(a));
+    assert!(s.lc_fixed(a));
+}

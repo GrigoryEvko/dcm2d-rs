@@ -280,34 +280,50 @@ fn the_gates_of_the_last_chance_give_false() {
     let mut s = system();
     let a = add(&mut s, 1, Shape::Point([0.0, 0.0]));
     let p = s.main;
+    let (normal, jiggled) = ([true, false, false], [false, false, false]);
     // The gate +2721.
     s.partitions[p].walked = false;
-    assert!(!s.try_last_chance(p, a, true));
+    assert!(!s.try_last_chance(p, a, normal));
     s.partitions[p].walked = true;
     // The last commands 8 and 9.
     s.partitions[p].last_command = 8;
-    assert!(!s.try_last_chance(p, a, false));
+    assert!(!s.try_last_chance(p, a, jiggled));
     s.partitions[p].last_command = 1;
     // Option 10070 off stops only the normal pass. Option 10030 off stops the two passes.
     s.globals.options.set_key(10070, 0, || false);
-    assert!(!s.try_last_chance(p, a, true));
+    assert!(!s.try_last_chance(p, a, normal));
     s.globals.options.set_key(keys::SOLVE_NON_ALGEBRAIC, 0, || false);
-    assert!(!s.try_last_chance(p, a, false));
+    assert!(!s.try_last_chance(p, a, jiggled));
     // A drag reads option 10080 and not option 10070.
     s.globals.options.set_key(keys::SOLVE_NON_ALGEBRAIC, 1, || false);
     s.globals.options.set_key(10080, 0, || false);
     s.partitions[p].last_command = 3;
-    assert!(!s.try_last_chance(p, a, false));
+    assert!(!s.try_last_chance(p, a, jiggled));
+    // No gate cleared +2721.
+    assert!(s.partitions[p].walked);
 }
 
 #[test]
-#[should_panic(expected = "task K.1")]
-fn the_last_chance_stops_when_all_gates_pass() {
+fn a_last_chance_that_wont_solve_clears_the_byte_and_gives_false() {
+    // A lone point: `wont_solve` refuses one point, thus `execute` gives the code 3 (measured on o4_not_consistent).
     let mut s = system();
     let a = add(&mut s, 1, Shape::Point([0.0, 0.0]));
     let p = s.main;
     s.partitions[p].last_command = 1;
-    s.try_last_chance(p, a, false);
+    s.app.take_log();
+    assert!(!s.try_last_chance(p, a, [false, false, false]));
+    assert!(!s.partitions[p].walked);
+    assert!(s.app.take_log().is_empty());
+}
+
+#[test]
+#[should_panic(expected = "task N.6")]
+fn a_last_chance_on_a_line_stops_in_wont_solve() {
+    let mut s = system();
+    let a = add(&mut s, 1, Shape::Line([0.0, 0.0], [1.0, 0.0]));
+    let p = s.main;
+    s.partitions[p].last_command = 1;
+    s.try_last_chance(p, a, [false, false, false]);
 }
 
 #[test]
