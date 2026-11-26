@@ -230,8 +230,10 @@ impl<F: Application> System<F> {
     /// `false` if a coincident of p (type 6, also a between-fixed one) has a fixed line o that intersects c more than
     /// L from p. Parallel lines do not intersect. O(bonds).
     ///
-    /// Interpretation: the field g +144 of each application node is 0, thus the test of the original on it is
-    /// always true.
+    /// The original skips a line o in the identity class of c (g +144, which `prune_identity` writes). With no
+    /// identity d node between two lines, only o = c is in that class, and the port skips it because a line does not
+    /// intersect itself. Interpretation from the decompiled text. The same is true for the class test of
+    /// `add_tangents`.
     fn valid_intersection_point(&self, p: Id<GNode>, position: Vec2, c: Id<GNode>) -> bool {
         let GeometryValue::Line { point, direction } = self.value(c) else {
             return true;
