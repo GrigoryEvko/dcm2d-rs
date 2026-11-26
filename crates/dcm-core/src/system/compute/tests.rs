@@ -212,6 +212,33 @@ fn a_point_at_a_distance_from_a_fixed_line_with_one_more_bond() {
 }
 
 #[test]
+fn a_line_with_an_angle_and_a_distance_to_two_fixed_partners() {
+    // The record `r5_line_angle_distance`: line 3 at (1, 0.5) with an angle 0.5 to the fixed line 1 and the
+    // distance 1 to the fixed point 2 at (0, 3).
+    let mut s = system();
+    let l1 = add(&mut s, 1, Shape::Line([0.0, 0.0], [1.0, 0.0]));
+    let q2 = add(&mut s, 2, Shape::Point([0.0, 3.0]));
+    let direction = f64::from_bits(0x3fdb_e59e_ba3a_165b);
+    let l3 = add(&mut s, 3, Shape::Line([1.0, 0.5], [0.9, direction]));
+    constrain(&mut s, 10, l1, l3, DType::Angle, 0.5);
+    constrain(&mut s, 11, l3, q2, DType::Distance, 1.0);
+    fix(&mut s, l1);
+    fix(&mut s, q2);
+    resolve_roots(&mut s, l3);
+    let p = plan(&mut s, &[l1, q2, l3]);
+    assert!(s.reset_for_compute(p, false));
+    assert!(s.compute_resolved(p, false, false, false));
+    let expected = rigid_bits(
+        0x3fef_f62d_a045_3e9b,
+        0xbfa9_1072_bb10_7db0,
+        0xbfe5_2a2b_c68e_b395,
+        0x3ff7_bacb_b17c_e106,
+    );
+    assert_eq!(matrix_bits(&s, l3), expected);
+    assert_eq!(s.t_status(l3), TStatus::Exact);
+}
+
+#[test]
 fn the_abort_tests_of_the_walk() {
     let mut s = system();
     let a = add(&mut s, 1, Shape::Point([0.0, 0.0]));
