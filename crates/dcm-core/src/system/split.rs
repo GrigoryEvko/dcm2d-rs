@@ -1,0 +1,1637 @@
+//! `DCM2_split` (constructor 0x9ba110): the triconnected split of the constraint graph that
+//! `DCM2_split_reducible` (0x9c2ea0) uses (task B.5, part c).
+//!
+//! # What the split computes
+//!
+//! A split object makes a graph from the geometry nodes of one connected component of the constraint graph:
+//!
+//! - A vertex (`DCM2_split_vertex`, 0x98 bytes) for each class of splitting-equivalent geometry nodes
+//!   (`DCM2_d_node::splitting_equivalence`, 0x406060). The geometry nodes of one class have the same vertex (g +280).
+//! - An edge (`DCM2_split_edge`, 0x78 bytes) for each permitted d node (slot 3, `d_allowed`) between two vertices.
+//! - Two virtual vertices for the fixed geometries (`create_fixed_tree`, 0x9bb8d0): a class with a fixed geometry
+//!   gets a frond to the first virtual vertex, and also to the second when the walk gets to it through a bond.
+//!
+//! `create_tree` (0x9ba830) makes the graph with a depth-first walk. It also writes the low points of
+//! Hopcroft–Tarjan. `order_adjacency_vectors` (0x9b58b0) sorts each adjacency list by the value φ of the algorithm.
+//! `explore_the_tree` (0x9b4c20) gives the new numbers and identifies the first edge of each path. `split_the_tree`
+//! (0x9be460) finds the cut vertices and the separation pairs, and puts the edges into components
+//! (`DCM2_split_component`). A component of the type 0 (one point) or 1 (two points) that is splittable becomes a
+//! split node (`split_off_one_point`, `split_off_two_point`). A component of the type 2 stays.
+//!
+//! # The objects of `DCM2_split_reducible`
+//!
+//! The function makes three objects in sequence. Each object is a subclass with a different vtable:
+//!
+//! | Object | Class | vtable | `d_allowed` (slot 3) |
+//! |---|---|---|---|
+//! | 1 | `DCM2_split_with_angles` | 0xd99540 | `DCM2_split::d_allowed` (0x9b5cd0) |
+//! | 2 | `DCM2_split_without_angles` | 0xd993a8 | `DCM2_split_without_angles::d_allowed` (0x9b6bb0) |
+//! | 3 | `DCM2_split_line_set` | 0xd994b8 | `DCM2_split_without_angles::d_allowed` (0x9b6bb0) |
+//!
+//! The slots, measured with `gdb`: 0 `line_set`, 1 `split_connected_component`, 2 `translation_only`, 3
+//! `d_allowed`, 4 `blocking`, 5 `lowpts_on_tree_arc`, 6 `lowpts_on_frond`, 7 `order_adjacency_vectors`, 8
+//! `explore_the_tree`, 9 `pass_down_tree_arc`, 10 `back_over_tree_arc`, 11 `pass_down_frond`, 12
+//! `same_splitting_node`, 13 `start_of_component`, and 14 `split_articulation_pairs`. The objects 1 and 2 use the
+//! functions of `DCM2_split` for the slots 4 to 14. The line set object has its own functions.
+//!
+//! # The representation in the port
+//!
+//! The vertices and the edges are in vectors of the split object, and an index is their identity. Each list of the
+//! original (`DCM2_node_list`) is a vector with the head first. A new node goes before the old head
+//! (`DCM2_node::DCM2_node`, 0x730330), as a move without a position does. The pointer g +280 of the original is the
+//! map [`Split::vertex_of`].
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use dcm_frustum::app::Application;
+
+use super::nodes::{Bond, DNode, FixedState, GNode};
+use super::{Partition, System};
+use crate::model::arena::Id;
+use crate::model::list::nodes_of;
+
+/// The type bits of the set geometries (`DCM2_set_g_node`).
+const SET_TYPE_BITS: u32 = 0x0400_0380;
+/// The type bits of the nodes that are not a geometry: `split_connected_component` (0x9c2310) does not split them.
+const NOT_GEOMETRY_BITS: u32 = 0x0A70_3800;
+/// The geometry type 1: a line.
+const LINE: i32 = 1;
+/// The part of [`RECURSION_BUDGET`] that one level of `get_max_line_set` (0x9b8390) uses.
+const LINE_SET_LEVEL_COST: i32 = 80;
+
+/// The state of one walk of the line set object: the nodes of the path (a `DCM2_flagged_nodes` that the walk pushes
+/// and pops) and the d nodes with the flag of `DCM2_d_node::second_visit` (0x40c360). The first visit of a d node
+/// gives the flag, and the second visit removes it.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct LineSetWalk {
+    /// The nodes of the path, from the start
+    pub path: Vec<Id<GNode>>,
+    /// The d nodes with the flag
+    pub visited: BTreeSet<Id<DNode>>,
+}
+/// The recursion budget of the system (+2672, written 400000 by the partition constructor 0x63f3eb). Each level of
+/// `create_tree` takes 120 from it.
+const RECURSION_BUDGET: i32 = 400_000;
+/// The part of [`RECURSION_BUDGET`] that one level of `create_tree` (0x9ba830) uses.
+const LEVEL_COST: i32 = 120;
+
+/// Panic for a branch of the split that the scenarios of task B.5 do not take.
+fn not_ported(function: &str, address: u32) -> ! {
+    panic!("{function} ({address:#x}) of DCM2_split comes with task B.5")
+}
+
+/// The three subclasses of `DCM2_split` that `DCM2_split_reducible` (0x9c2ea0) makes.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum SplitKind {
+    /// `DCM2_split_with_angles` (vtable 0xd99540): each permitted d node is an edge
+    WithAngles,
+    /// `DCM2_split_without_angles` (vtable 0xd993a8): an angle d node is not an edge
+    WithoutAngles,
+    /// `DCM2_split_line_set` (vtable 0xd994b8): the sets of lines
+    LineSet,
+}
+
+/// The index of a vertex in [`Split::vertices`].
+pub type VertexId = usize;
+/// The index of an edge in [`Split::edges`].
+pub type EdgeId = usize;
+
+/// `DCM2_split_vertex` (0x98 bytes, the constructors are inline in `create_tree` 0x9ba830 and `create_fixed_tree`
+/// 0x9bb8d0).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Vertex {
+    /// The geometry node (+56). A virtual vertex has the fixed geometry of `create_fixed_tree`.
+    pub g: Id<GNode>,
+    /// The number (+64): the creation number, then the number of `explore_the_tree`
+    pub number: i32,
+    /// The first low point (+72)
+    pub lowpt1: VertexId,
+    /// The second low point (+80)
+    pub lowpt2: VertexId,
+    /// The first vertex that `explore_the_tree` finds with a frond to this vertex (+88)
+    pub frond_source: Option<VertexId>,
+    /// The target of the first edge that does not go back to the father (+96). The constructor writes the vertex.
+    pub first_target: VertexId,
+    /// The last child that does not start a component (+104). The constructor writes the vertex.
+    pub last_child: VertexId,
+    /// The tree arc from the father (+112)
+    pub father: Option<EdgeId>,
+    /// The degree (+120): the number of edges at the vertex
+    pub degree: i32,
+    /// The number of descendants with the vertex (+124)
+    pub descendants: i32,
+    /// The number of edges of the adjacency list (+128)
+    pub adjacency_count: i32,
+    /// The adjacency list (+136): the edges from this vertex, the head first
+    pub adjacency: Vec<EdgeId>,
+}
+
+/// `DCM2_split_edge` (0x78 bytes, the constructors are inline in the functions that make an edge).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Edge {
+    /// The bond of the d node (+56). A virtual edge has no bond.
+    pub bond: Option<Id<Bond>>,
+    /// The edge starts a path (+64): `explore_the_tree` writes it
+    pub starts_path: bool,
+    /// The vertex at the start (+72)
+    pub from: VertexId,
+    /// The vertex at the end (+80)
+    pub to: VertexId,
+    /// The type (+112). The constructors write 0.
+    pub kind: i32,
+    /// The component of the edge (+96): `DCM2_split_component::add_edge` writes it
+    pub component: Option<ComponentId>,
+}
+
+/// The index of a component in [`Split::components`].
+pub type ComponentId = usize;
+
+/// `DCM2_split_component` (0x470 bytes, the constructors are inline in `split_at_articulation` 0x9bdd40 and
+/// `split_articulation_pairs` 0x9bc4c0).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Component {
+    /// The edges (the stack at +56 with its top at +1088 and its count at +1096): the last edge is the top
+    pub edges: Vec<EdgeId>,
+    /// The number of edges that `add_edge` added (+1112)
+    pub added: i32,
+    /// The split-off type (+1116): 1 at the start, 2 after the fourth edge, 0 for a single edge
+    pub split_off: i32,
+    /// The type (+1120): 0 one point, 1 two points, 2 not splittable at the root
+    pub kind: i32,
+    /// The father edge (+1128)
+    pub father: Option<EdgeId>,
+}
+
+/// A triple (h, a, b) of the stack TSTACK of Hopcroft–Tarjan (24 bytes at +1224, the top at +4304, the count at
+/// +4312). A triple with no `a` is the end-of-stack mark.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Triple {
+    /// The highest number h (+0)
+    pub h: i32,
+    /// The vertex a (+8)
+    pub a: Option<VertexId>,
+    /// The vertex b (+16)
+    pub b: Option<VertexId>,
+}
+
+/// The flagged nodes of `DCM2_split_reducible` (`DCM2_split_flagged_g_nodes`, the object at the stack +0x1180). The
+/// three split objects use the same object. `DCM2_flagged_nodes_base::push` (0x500660) puts a node with no flag on the stack
+/// and gives it the flag.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SplitFlags {
+    /// The nodes with the flag, in the sequence of the pushes
+    pub stack: Vec<Id<GNode>>,
+}
+
+impl SplitFlags {
+    /// The node has the flag. O(n).
+    #[must_use]
+    pub fn contains(&self, g: Id<GNode>) -> bool {
+        self.stack.contains(&g)
+    }
+
+    /// `DCM2_flagged_nodes_base::push(g)` (0x500660): give the flag to a node with no flag. O(n).
+    pub fn push(&mut self, g: Id<GNode>) {
+        if !self.contains(g) {
+            self.stack.push(g);
+        }
+    }
+}
+
+/// A `DCM2_split` object: the state of one split.
+#[derive(Clone, Debug)]
+pub struct Split {
+    /// The subclass
+    pub kind: SplitKind,
+    /// The byte +24: the recursion budget of `create_tree` stopped the split
+    pub stopped: bool,
+    /// The vertices (the list +4328 holds them, the head first in [`Self::vertex_list`])
+    pub vertices: Vec<Vertex>,
+    /// The order of the vertex list +4328, the head first
+    pub vertex_list: Vec<VertexId>,
+    /// The edges
+    pub edges: Vec<Edge>,
+    /// The byte +4396: the next edge of `explore_the_tree` starts a path
+    pub path_start: bool,
+    /// The dword +4392: the vertex count, then the next number of `explore_the_tree`
+    pub count: i32,
+    /// The two virtual vertices of `create_fixed_tree` (+4400 and +4408)
+    pub fake: [Option<VertexId>; 2],
+    /// The pointer g +280 of the original: the vertex of each geometry node of the split
+    pub vertex_of: BTreeMap<Id<GNode>, VertexId>,
+    /// The components
+    pub components: Vec<Component>,
+    /// The order of the component list +4344, the head first
+    pub component_list: Vec<ComponentId>,
+    /// The edge stack ESTACK (+168, the top at +1200, the count at +1208): the last edge is the top
+    pub edge_stack: Vec<EdgeId>,
+    /// The stack TSTACK of the triples: the last triple is the top
+    pub tstack: Vec<Triple>,
+}
+
+impl Split {
+    /// The constructor `DCM2_split::DCM2_split` (0x9ba110) with the vtable of `kind`, and its call of `reset`. O(1).
+    ///
+    /// The constructor also copies the map of the flag operations (+40), keeps the lists of the caller (+112 to
+    /// +152), and puts its list "g_new" (+88) on the stack of the system (+1304). The port does not keep these
+    /// items: the split nodes of `split_off_one_point` and `split_off_two_point` come with task B.5.
+    #[must_use]
+    pub const fn new(kind: SplitKind) -> Self {
+        Self {
+            kind,
+            stopped: false,
+            vertices: Vec::new(),
+            vertex_list: Vec::new(),
+            edges: Vec::new(),
+            path_start: true,
+            count: 0,
+            fake: [None, None],
+            vertex_of: BTreeMap::new(),
+            components: Vec::new(),
+            component_list: Vec::new(),
+            edge_stack: Vec::new(),
+            tstack: Vec::new(),
+        }
+    }
+
+    /// The inline constructor of a vertex for `g`: the number is the vertex count after its increment, the two low
+    /// points are the vertex, and the vertex goes to the head of the vertex list. O(n) for the list.
+    pub fn new_vertex(&mut self, g: Id<GNode>) -> VertexId {
+        let v = self.vertices.len();
+        self.count += 1;
+        self.vertices.push(Vertex {
+            g,
+            number: self.count,
+            lowpt1: v,
+            lowpt2: v,
+            frond_source: None,
+            first_target: v,
+            last_child: v,
+            father: None,
+            degree: 0,
+            descendants: 1,
+            adjacency_count: 0,
+            adjacency: Vec::new(),
+        });
+        self.vertex_list.insert(0, v);
+        v
+    }
+
+    /// The inline constructor of an edge from `from` to `to`: the edge goes to the head of the adjacency list of
+    /// `from`. The caller changes the counts. O(n) for the list.
+    pub fn new_edge(&mut self, from: VertexId, to: VertexId, bond: Option<Id<Bond>>) -> EdgeId {
+        let e = self.edges.len();
+        self.edges.push(Edge {
+            bond,
+            starts_path: false,
+            from,
+            to,
+            kind: 0,
+            component: None,
+        });
+        self.vertices[from].adjacency.insert(0, e);
+        e
+    }
+
+    /// The number (+64) of the vertex `v`. O(1).
+    #[must_use]
+    pub fn number(&self, v: VertexId) -> i32 {
+        self.vertices[v].number
+    }
+
+    /// `DCM2_split::blocking(v)` (slot 4, 0x9b4b40): `false` for the objects 1 and 2. O(1).
+    ///
+    /// # Panics
+    ///
+    /// For the line set object: `DCM2_split_line_set::blocking` (0x9b4b50) comes with task B.5.
+    #[must_use]
+    pub fn blocking(&self, _v: VertexId) -> bool {
+        if self.kind == SplitKind::LineSet {
+            not_ported("DCM2_split_line_set::blocking", 0x9b_4b50);
+        }
+        false
+    }
+
+    /// `DCM2_split::lowpts_on_frond(v, w)` (slot 6, 0x9b4b80) for a frond from `v` to `w`. O(1).
+    ///
+    /// A vertex `w` with a number less than the first low point of `v` becomes the first low point, and the old first
+    /// low point becomes the second. A number between the two low points makes `w` the second low point.
+    pub fn lowpts_on_frond(&mut self, v: VertexId, w: VertexId) {
+        let n = self.number(w);
+        let low1 = self.vertices[v].lowpt1;
+        if self.number(low1) > n {
+            self.vertices[v].lowpt1 = w;
+            self.vertices[v].lowpt2 = low1;
+        } else if self.number(low1) < n && self.number(self.vertices[v].lowpt2) > n {
+            self.vertices[v].lowpt2 = w;
+        }
+    }
+
+    /// `DCM2_split::lowpts_on_tree_arc(v, c)` (slot 5, 0x9b4bc0) for the tree arc from `v` to its child `c`. O(1).
+    pub fn lowpts_on_tree_arc(&mut self, v: VertexId, c: VertexId) {
+        let [l1, l2] = [self.vertices[v].lowpt1, self.vertices[v].lowpt2];
+        let [c1, c2] = [self.vertices[c].lowpt1, self.vertices[c].lowpt2];
+        let [n1, n2, m1, m2] = [l1, l2, c1, c2].map(|x| self.number(x));
+        if n1 > m1 {
+            self.vertices[v].lowpt1 = c1;
+            self.vertices[v].lowpt2 = if n1 >= m2 { c2 } else { l1 };
+        } else if n1 == m1 {
+            self.vertices[v].lowpt2 = if n2 >= m2 { c2 } else { l2 };
+        } else {
+            self.vertices[v].lowpt2 = if n2 >= m1 { c1 } else { l2 };
+        }
+    }
+
+    /// `DCM2_split::start_of_component(v, c)` (slot 13, 0x9b4d50): the first low point of the child `c` is not less
+    /// than `v`. O(1).
+    #[must_use]
+    pub fn start_of_component(&self, v: VertexId, c: VertexId) -> bool {
+        self.number(self.vertices[c].lowpt1) >= self.number(v)
+    }
+
+    /// `DCM2_split::order_adjacency_vectors()` (slot 7, 0x9b58b0): a bucket sort of the edges by φ. O(n + e).
+    ///
+    /// A tree arc from v to w gets φ = 3·lowpt1(w), plus 2 if lowpt2(w) is not less than v. A frond from v to w gets
+    /// φ = 3·w + 1. The vertices from the head of the vertex list move each edge, from the head of its adjacency
+    /// list, to the head of its bucket. Then the buckets from the highest φ move each edge, from the head, to the head
+    /// of the adjacency list of its start vertex.
+    pub fn order_adjacency_vectors(&mut self) {
+        if self.vertex_list.is_empty() {
+            return;
+        }
+        let size = usize::try_from(3 * self.count + 2).expect("a vertex count that is not negative");
+        let mut buckets: Vec<Vec<EdgeId>> = vec![Vec::new(); size];
+        for &v in &self.vertex_list {
+            for e in std::mem::take(&mut self.vertices[v].adjacency) {
+                let Edge { from, to, .. } = self.edges[e];
+                let phi = if self.number(from) < self.number(to) {
+                    let w = &self.vertices[to];
+                    let base = 3 * self.number(w.lowpt1);
+                    if self.number(from) <= self.number(w.lowpt2) {
+                        base + 2
+                    } else {
+                        base
+                    }
+                } else {
+                    3 * self.number(to) + 1
+                };
+                let index = usize::try_from(phi - 1).expect("a value φ of 1 or more");
+                buckets[index].insert(0, e);
+            }
+        }
+        for bucket in buckets.into_iter().rev() {
+            for e in bucket {
+                let from = self.edges[e].from;
+                self.vertices[from].adjacency.insert(0, e);
+            }
+        }
+    }
+
+    /// `DCM2_split::explore_the_tree(v)` (slot 8, 0x9b4c20): the walk that gives the new numbers in the reverse
+    /// sequence of the finish, and identifies the first edge of each path. O(n + e) for the full walk.
+    ///
+    /// The walk sets +96 to the target of the first edges, until an edge does not go back to the father vertex. A
+    /// tree arc to a child that does not start a component writes the child at +104, then the walk goes into the
+    /// child. A frond writes `v` at +88 of its target, if +88 is empty, and the next edge starts a path.
+    pub fn explore_the_tree(&mut self, v: VertexId) {
+        let mut found = false;
+        let mut i = 0;
+        let mut count = self.vertices[v].adjacency_count;
+        while i < count {
+            let e = self.vertices[v].adjacency[usize::try_from(i).expect("a positive index")];
+            let to = self.edges[e].to;
+            if !found {
+                self.vertices[v].first_target = to;
+                let father = self.vertices[v].father.map_or(v, |f| self.edges[f].from);
+                found = father != to;
+            }
+            if self.path_start {
+                self.path_start = false;
+                self.edges[e].starts_path = true;
+            }
+            i += 1;
+            if self.number(self.edges[e].from) < self.number(to) {
+                if !self.start_of_component(v, to) {
+                    self.vertices[v].last_child = to;
+                }
+                self.explore_the_tree(to);
+                count = self.vertices[v].adjacency_count;
+            } else {
+                if self.vertices[to].frond_source.is_none() {
+                    self.vertices[to].frond_source = Some(v);
+                }
+                self.path_start = true;
+            }
+        }
+        if count == 0 {
+            self.path_start = true;
+        }
+        self.vertices[v].number = self.count;
+        self.count -= 1;
+    }
+
+    /// The end of `DCM2_split::reset()` (0x9b9e70) for the vertices and edges: the split removes its graph. O(n).
+    ///
+    /// The original clears g +280 of each geometry node of each vertex and of its equivalent nodes, and erases the
+    /// vertices, the edges, the extra edges (+4376), and the components (+4344). Then the byte +4396 is 1, the count
+    /// +4392 and the byte +24 are 0, and the two virtual vertices are null.
+    pub fn reset(&mut self) {
+        self.vertex_of.clear();
+        self.vertices.clear();
+        self.vertex_list.clear();
+        self.edges.clear();
+        self.components.clear();
+        self.component_list.clear();
+        self.path_start = true;
+        self.count = 0;
+        self.stopped = false;
+        self.fake = [None, None];
+    }
+
+    /// The father vertex of `v`: the start of the tree arc +112, or `v` for the root. O(1).
+    #[must_use]
+    pub fn father_vertex(&self, v: VertexId) -> VertexId {
+        self.vertices[v].father.map_or(v, |e| self.edges[e].from)
+    }
+
+    /// `DCM2_split::same_splitting_node(v, w)` (slot 12, 0x9b4d80): `v` and `w` are the same vertex. O(1).
+    #[must_use]
+    pub const fn same_splitting_node(v: VertexId, w: VertexId) -> bool {
+        v == w
+    }
+
+    /// The inline constructor of a component (decompiled lines 9 to 18 of `split_at_articulation`, 0x9bdd40): the
+    /// component goes to the head of the component list. O(n) for the list.
+    pub fn new_component(&mut self, kind: i32) -> ComponentId {
+        let c = self.components.len();
+        self.components.push(Component {
+            edges: Vec::new(),
+            added: 0,
+            split_off: 1,
+            kind,
+            father: None,
+        });
+        self.component_list.insert(0, c);
+        c
+    }
+
+    /// `DCM2_split_component::add_edge(e)` (0x9b95f0): put `e` on the top of the edges of `c`. The fourth edge
+    /// changes the split-off type 1 to 2. O(1).
+    pub fn add_edge(&mut self, c: ComponentId, e: EdgeId) {
+        let component = &mut self.components[c];
+        component.added += 1;
+        component.edges.push(e);
+        self.edges[e].component = Some(c);
+        if component.split_off == 1 && component.added > 3 {
+            component.split_off = 2;
+        }
+    }
+
+    /// `add_edge` of a component, then 1 less in the degrees of the two ends of `e`. O(1).
+    fn add_edge_to_component(&mut self, c: ComponentId, e: EdgeId) {
+        self.add_edge(c, e);
+        let Edge { from, to, .. } = self.edges[e];
+        self.vertices[from].degree -= 1;
+        self.vertices[to].degree -= 1;
+    }
+
+    /// `DCM2_split::pass_down_tree_arc(e, v, w)` (slot 9, 0x9bc190): the first edge of a path puts the end mark on
+    /// TSTACK. O(1).
+    ///
+    /// # Panics
+    ///
+    /// For a child that does not start a component: `add_triple_to_tstack` (0x9bbfa0) comes with task B.5.
+    pub fn pass_down_tree_arc(&mut self, e: EdgeId, v: VertexId, w: VertexId) {
+        if !self.edges[e].starts_path {
+            return;
+        }
+        if !self.start_of_component(v, w) {
+            not_ported("add_triple_to_tstack in pass_down_tree_arc", 0x9b_bfa0);
+        }
+        self.tstack.push(Triple { h: 0, a: None, b: None });
+    }
+
+    /// `DCM2_split::pass_down_frond(e, v, w)` (slot 11, 0x9b7550): the first edge of a path removes the triples with
+    /// an `a` after `w`, and puts (y, w, b) on TSTACK. y is the highest h of the removed triples and the number of
+    /// `v`, and b is the last removed b, or `v`. O(t) in the removed triples.
+    pub fn pass_down_frond(&mut self, e: EdgeId, v: VertexId, w: VertexId) {
+        if !self.edges[e].starts_path {
+            return;
+        }
+        let mut y = self.number(v);
+        let mut b = v;
+        while let Some(&Triple {
+            h,
+            a: Some(a),
+            b: Some(top_b),
+        }) = self.tstack.last()
+        {
+            if self.number(a) <= self.number(w) {
+                break;
+            }
+            self.tstack.pop();
+            y = y.max(h);
+            b = top_b;
+        }
+        self.tstack.push(Triple {
+            h: y,
+            a: Some(w),
+            b: Some(b),
+        });
+    }
+
+    /// `DCM2_split::back_over_tree_arc(e, v, w)` (slot 10, 0x9b51c0): the first edge of a path removes the triples
+    /// to the end mark. Then, if `w` does not start a component, the triples (h, a, b) with a < v < b and h less
+    /// than the first frond source of `v` go. O(t).
+    pub fn back_over_tree_arc(&mut self, e: EdgeId, v: VertexId, w: VertexId) {
+        if self.edges[e].starts_path {
+            while let Some(top) = self.tstack.pop() {
+                if top.a.is_none() {
+                    break;
+                }
+            }
+        }
+        if self.start_of_component(v, w) {
+            return;
+        }
+        while let Some(&Triple {
+            h,
+            a: Some(a),
+            b: Some(b),
+        }) = self.tstack.last()
+        {
+            let Some(source) = self.vertices[v].frond_source else {
+                break;
+            };
+            let n = self.number(v);
+            if self.number(a) >= n || n >= self.number(b) || h >= self.number(source) {
+                break;
+            }
+            self.tstack.pop();
+        }
+    }
+
+    /// `DCM2_split::split_articulation_pairs(v, w)` (slot 14, 0x9bc4c0): the tests of the separation pairs of the
+    /// type 2 (TSTACK and a child of degree 2) and of the type 1 (the low points of `w`). O(1) for the tests.
+    ///
+    /// # Panics
+    ///
+    /// When a test finds a separation pair: the components of the pairs and `make_virtual_pair` (0x9bc300) come with
+    /// task B.5.
+    pub fn split_articulation_pairs(&mut self, v: VertexId, w: VertexId) {
+        let child = &self.vertices[w];
+        if child.degree == 2 && self.number(child.first_target) > self.number(w) {
+            not_ported(
+                "the pair of a vertex of degree 2 in split_articulation_pairs",
+                0x9b_c4c0,
+            );
+        }
+        if self.tstack.last().is_some_and(|t| t.a == Some(v)) {
+            not_ported("the pair of TSTACK in split_articulation_pairs", 0x9b_c4c0);
+        }
+        if self.number(self.vertices[w].lowpt2) >= self.number(v) {
+            let low = self.number(self.vertices[v].lowpt1);
+            let father = self.number(self.father_vertex(v));
+            if low < father || self.vertices[v].first_target != self.vertices[v].last_child {
+                not_ported("the pair of the type 1 in split_articulation_pairs", 0x9b_c4c0);
+            }
+        }
+    }
+
+    /// `DCM2_split::split_at_articulation(v, w)` (0x9bdd40): the cut vertex `v` with its child `w`. A new component
+    /// gets the edges of ESTACK in the subtree of `w`, then the tree arc from `v` to `w`. The root 1 with its child 2
+    /// gets the type 2 and all edges. O(e) in the edges of the component.
+    pub fn split_at_articulation(&mut self, v: VertexId, w: VertexId) {
+        let kind = if self.number(v) == 1 && self.number(w) == 2 {
+            2
+        } else {
+            0
+        };
+        let c = self.new_component(kind);
+        let Some(first) = self.edge_stack.pop() else {
+            return;
+        };
+        let mut father = self.vertices[v].father;
+        if father.is_none() && self.vertices[v].adjacency_count > 0 && self.number(v) == 1 {
+            let count = usize::try_from(self.vertices[v].adjacency_count).unwrap_or(0);
+            father = self.vertices[v].adjacency[..count]
+                .iter()
+                .copied()
+                .find(|&e| self.number(self.edges[e].to) == 2);
+        }
+        self.components[c].father = father;
+        if self.edge_stack.is_empty() {
+            self.add_edge_to_component(c, first);
+            self.components[c].split_off = 0;
+            return;
+        }
+        let mut single = None;
+        let (start, size) = (self.number(w), self.vertices[w].descendants);
+        let inside = |n: i32| (start..start + size).contains(&n);
+        while let Some(&e) = self.edge_stack.last() {
+            let Edge { from, to, .. } = self.edges[e];
+            if kind != 2 && !inside(self.number(from)) && !inside(self.number(to)) {
+                break;
+            }
+            self.edge_stack.pop();
+            single.get_or_insert(from == w && to == v);
+            self.add_edge_to_component(c, e);
+        }
+        self.add_edge_to_component(c, first);
+        if single.unwrap_or(true) {
+            self.components[c].split_off = 0;
+        }
+    }
+
+    /// `DCM2_split::split_the_tree(v)` (0x9be460): the walk of Hopcroft–Tarjan that finds the cut vertices and the
+    /// separation pairs. O(n + e) for the full walk.
+    ///
+    /// Each tree arc to a child that does not block goes down with slot 9, then into the child, then onto ESTACK.
+    /// Then `split_at_articulation` or slot 14, then slot 10. Each frond goes down with slot 11 and onto ESTACK. A
+    /// sequence of edges to one vertex, and a frond to the father, can make a multiple bond necessary.
+    ///
+    /// # Panics
+    ///
+    /// For a multiple bond (`make_multiple_bond`, 0x9be080) and a frond reference (`make_frond_reference`, 0x9bdb30):
+    /// these come with task B.5.
+    pub fn split_the_tree(&mut self, v: VertexId) {
+        let count = self.vertices[v].adjacency_count;
+        let mut frond_reference = false;
+        let mut multiple = false;
+        let mut previous = None;
+        let mut i = 0;
+        while i < count.max(0) {
+            let e = self.vertices[v].adjacency[usize::try_from(i).expect("a positive index")];
+            let w = self.edges[e].to;
+            let same = previous.is_some_and(|p| Self::same_splitting_node(w, p));
+            if !same && multiple {
+                if frond_reference {
+                    self.vertices[v].last_child = v;
+                } else {
+                    not_ported("make_multiple_bond in split_the_tree", 0x9b_e080);
+                }
+                multiple = false;
+            }
+            previous = Some(w);
+            let from = self.edges[e].from;
+            if self.number(w) > self.number(from) && !self.blocking(w) {
+                self.pass_down_tree_arc(e, v, w);
+                self.split_the_tree(w);
+                self.edge_stack.push(e);
+                if self.start_of_component(v, w) {
+                    self.split_at_articulation(v, w);
+                } else {
+                    self.split_articulation_pairs(v, w);
+                }
+                self.back_over_tree_arc(e, v, w);
+            } else {
+                if self.number(v) == 1 && self.number(w) == 2 {
+                    frond_reference = true;
+                }
+                self.pass_down_frond(e, v, w);
+                let father = self.father_vertex(v);
+                if !Self::same_splitting_node(w, father) {
+                    multiple |= same;
+                } else if self.number(self.vertices[v].lowpt1) >= self.number(father)
+                    && self.number(self.vertices[v].last_child) <= self.number(v)
+                {
+                } else if self.number(father) == 1 && self.number(v) == 2 {
+                    self.vertices[v].last_child = v;
+                } else {
+                    multiple = true;
+                }
+                self.edge_stack.push(e);
+            }
+            i += 1;
+        }
+        if count > 0 && frond_reference {
+            not_ported("make_frond_reference in split_the_tree", 0x9b_db30);
+        }
+        if count > 0 && multiple {
+            not_ported("make_multiple_bond at the end of split_the_tree", 0x9b_e080);
+        }
+    }
+
+    /// `DCM2_split::merge_components()` (0x9bf850): the walk from the tail of the component list does not get to the
+    /// head. Thus a list of one component does not change. O(1).
+    ///
+    /// # Panics
+    ///
+    /// For two components or more: `DCM2_split_component::merge` (0x9b9770) comes with task B.5.
+    pub fn merge_components(&self) {
+        if self.component_list.len() > 1 {
+            not_ported("merge_components of two components", 0x9b_f850);
+        }
+    }
+}
+
+impl<F: Application> System<F> {
+    /// The test of `DCM2_split_reducible` (0x9c2ea0) and its split functions for a node that the split uses as a
+    /// fixed node: +140 is 1 or slot 94 gives `true`, and the type is not 27, and not 13 with slot 335 at 2 or 3. O(1).
+    ///
+    /// # Panics
+    ///
+    /// For the type 13 (slot 335, task B.4).
+    pub fn split_fixed(&self, g: Id<GNode>) -> bool {
+        if self.g_nodes[g].fixed != FixedState::FROZEN && !self.unmovable(g) {
+            return false;
+        }
+        match self.geometry(g).kind.0 {
+            13 => panic!("slot 335 of the type 13 in DCM2_split (0x9c2ea0) comes with task B.4"),
+            27 => false,
+            _ => true,
+        }
+    }
+
+    /// The active bonds of `g`: the first +16 bonds of the bond list (+168). O(n).
+    fn split_active_bonds(&self, g: Id<GNode>) -> Vec<Id<Bond>> {
+        let active = usize::try_from(self.g_nodes[g].bond_counts.0[0]).unwrap_or(0);
+        let mut bonds = nodes_of(&self.bonds, &self.bond_lists, self.g_nodes[g].bonds);
+        bonds.truncate(active);
+        bonds
+    }
+
+    /// The other bond (+64) of the bond `h` and its geometry node (`DCM2_h_node::graph_node`, the bond list +24 for
+    /// a geometry that is not in a set). O(1).
+    fn split_partner(&self, h: Id<Bond>) -> (Id<Bond>, Id<GNode>) {
+        let pair = self.bonds[h]
+            .pair
+            .expect("a bond of a d node has the other bond of the d node (+64)");
+        (pair, self.bonds[pair].g_node)
+    }
+
+    /// `propagate_down(h, a2)` (0x9b4da0): the bond `h` is a bond that the split walks. O(1).
+    ///
+    /// With no t node and the manager globals byte +19 clear: the d node types 12, 25, and 66 give `false`. A shaping
+    /// constraint (`DCM2_d_node::shaping_constraint`, 0x406250) with its two ends on one geometry gives `false`. Slot
+    /// 251 (`unresolvable_renormalised_bond`) and the bit 2 of +296 without a splitting equivalence give `false`.
+    /// Then the result is `a2`, or with `a2` clear, the other bond is not passive (+52).
+    ///
+    /// # Panics
+    ///
+    /// For the manager globals byte +19 (`correct_non_rigid_bond`, 0x40b500, task B.5), and for a d node with its two
+    /// ends in one set (slot 251, task B.5).
+    pub fn split_propagate_down(&self, h: Id<Bond>, a2: bool) -> bool {
+        let d = self.bonds[h].d_node;
+        let kind = self.d_nodes[d].kind.0;
+        let [b1, b2] = self.d_nodes[d].bonds;
+        let same_geometry = self.bonds[b1].g_node == self.bonds[b2].g_node;
+        assert!(
+            !self.globals.use_best_code,
+            "propagate_down (0x9b4da0) with the manager globals byte +19 comes with task B.5"
+        );
+        if matches!(kind, 12 | 25 | 66) || (Self::shaping_constraint(kind) && same_geometry) {
+            return false;
+        }
+        let set = self.my_set(self.bonds[b1].g_node);
+        assert!(
+            set.is_none() || set != self.my_set(self.bonds[b2].g_node),
+            "unresolvable_renormalised_bond (slot 251) of a d node in one set comes with task B.5"
+        );
+        if self.d_nodes[d].flags & 2 != 0 && !self.splitting_equivalence(d) {
+            return false;
+        }
+        a2 || !self.bonds[self.split_partner(h).0].passive
+    }
+
+    /// `DCM2_d_node::shaping_constraint()` (0x406250): the types 49 to 54 and 56 to 59. O(1).
+    #[must_use]
+    pub const fn shaping_constraint(kind: i32) -> bool {
+        matches!(kind, 49..=54 | 56..=59)
+    }
+
+    /// `DCM2_d_node::non_rigid_bond()` (0x40b3b0) with the manager globals byte +19 clear and no equal derivative
+    /// handler (+288): the types 12, 25, 44, 45, and 75. O(1).
+    fn split_non_rigid_bond(&self, d: Id<DNode>) -> bool {
+        let kind = self.d_nodes[d].kind.0;
+        (12..=75).contains(&kind) && (0x8000_0003_0000_2001_u64 >> (kind - 12)) & 1 != 0
+    }
+
+    /// Slot 3 (`d_allowed`) of the split `kind`: `DCM2_split::d_allowed` (0x9b5cd0) for the object 1, and
+    /// `DCM2_split_without_angles::d_allowed` (0x9b6bb0) for the objects 2 and 3. O(1).
+    ///
+    /// With no t node and the byte +19 clear: a d node that is not a non-rigid bond is permitted. The objects 2 and 3
+    /// do not permit an angle (`DCM2_d_node::angle(false)`, slot 204).
+    ///
+    /// # Panics
+    ///
+    /// For the byte +19 (task B.5), and for a non-rigid bond (`an_internal_equal_derivative`, 0x40b710, task B.5).
+    pub fn split_d_allowed(&self, kind: SplitKind, d: Id<DNode>) -> bool {
+        assert!(
+            !self.globals.use_best_code,
+            "d_allowed of DCM2_split (0x9b5cd0) with the manager globals byte +19 comes with task B.5"
+        );
+        if self.split_non_rigid_bond(d) {
+            not_ported("an_internal_equal_derivative in d_allowed", 0x40_b710);
+        }
+        kind == SplitKind::WithAngles || !self.d_angle(d)
+    }
+
+    /// `DCM2_split::set_all_equivalent(g, v, a3)` (0x9ba490 and 0x9b7760): write the vertex `v` for `g` and for each
+    /// geometry node that a splitting equivalence connects to `g`. The result is `true` if one of the nodes is fixed
+    /// ([`Self::split_fixed`]). O(n) in the class.
+    ///
+    /// # Panics
+    ///
+    /// For `a3` (the flag copy of the line set object, task B.5), and for a set (task B.5).
+    pub fn split_set_all_equivalent(&self, s: &mut Split, g: Id<GNode>, v: VertexId, a3: bool) -> bool {
+        if s.vertex_of.get(&g) == Some(&v) {
+            return false;
+        }
+        s.vertex_of.insert(g, v);
+        let mut fixed = self.split_fixed(g);
+        if self.geometry(g).type_bit & SET_TYPE_BITS != 0 {
+            not_ported("set_all_equivalent of a set", 0x9b_7760);
+        }
+        for h in self.split_active_bonds(g) {
+            if !self.splitting_equivalence(self.bonds[h].d_node) {
+                continue;
+            }
+            let (_, partner) = self.split_partner(h);
+            if a3 {
+                not_ported("the flag copy of set_all_equivalent", 0x9b_7760);
+            }
+            if s.vertex_of.get(&partner) != Some(&v) {
+                fixed |= self.split_set_all_equivalent(s, partner, v, a3);
+            }
+        }
+        fixed
+    }
+
+    /// `DCM2_split::create_fixed_tree(g, flags)` (0x9bb8d0): the two virtual vertices A and B of the fixed geometry
+    /// `g`, then [`Self::split_create_tree`] from `g`. The result is A. The tree arcs are A → B → the vertex of `g`.
+    /// O(n + e).
+    pub fn split_create_fixed_tree(&self, s: &mut Split, g: Id<GNode>, flags: &mut SplitFlags) -> VertexId {
+        let a = s.new_vertex(g);
+        s.fake[0] = Some(a);
+        let b = s.new_vertex(g);
+        s.fake[1] = Some(b);
+        let tree = self.split_create_tree(s, g, flags, None, 0);
+        s.lowpts_on_tree_arc(b, tree);
+        s.vertices[b].descendants += s.vertices[tree].descendants;
+        let e = s.new_edge(b, tree, None);
+        s.vertices[b].adjacency_count += 1;
+        s.vertices[b].degree += 1;
+        s.vertices[tree].father = Some(e);
+        s.vertices[tree].degree += 1;
+        s.lowpts_on_tree_arc(a, b);
+        s.vertices[a].descendants += s.vertices[b].descendants;
+        let e = s.new_edge(a, b, None);
+        s.vertices[a].degree += 1;
+        s.vertices[a].adjacency_count += 1;
+        s.vertices[b].degree += 1;
+        s.vertices[b].father = Some(e);
+        a
+    }
+
+    /// A frond from the new vertex `v` to the virtual vertex `w` in `create_tree` (0x9ba830, decompiled lines 129 to
+    /// 180). O(1).
+    fn split_virtual_frond(s: &mut Split, v: VertexId, w: VertexId) {
+        s.new_edge(v, w, None);
+        s.vertices[w].degree += 1;
+        s.vertices[v].adjacency_count += 1;
+        s.vertices[v].degree += 1;
+        s.lowpts_on_frond(v, w);
+    }
+
+    /// `DCM2_split::create_tree(g, flags, from)` (0x9ba830): the depth-first walk that makes the vertices and the
+    /// edges from `g`. `from` is the bond that the walk comes through. `depth` is the number of levels before this
+    /// call. The result is the vertex of `g`. O(n + e) for the full walk.
+    ///
+    /// 1. `g` gets the flag. A node with no vertex gets a new vertex and [`Self::split_set_all_equivalent`]. A class
+    ///    with a fixed node gets a frond to the virtual vertex A, and also to B if the walk comes through a bond.
+    /// 2. For each active bond of `g` from the head that [`Self::split_propagate_down`] permits: a splitting
+    ///    equivalence goes into its node if that node has no flag. Else a permitted d node (slot 3) to a different
+    ///    vertex adds 1 to the degree. The bond `from` stops there. A partner with no vertex becomes a child with a
+    ///    tree arc. A partner with a number that is not more than the number of `g` gets a frond.
+    /// 3. `connect_offset_tree` (0x9ba580) and `connect_equation_variables` (0x9bb0e0) do nothing in the port: it has
+    ///    no offset geometry (g +120) and no active equation variable (g +344).
+    ///
+    /// # Panics
+    ///
+    /// When the recursion budget of the system (+2672) becomes negative, for a set, and for a bond that goes on the
+    /// stack of the parametric dependees (`connect_parametric_dependees`, 0x9bbe40). These come with task B.5.
+    pub fn split_create_tree(
+        &self,
+        s: &mut Split,
+        g: Id<GNode>,
+        flags: &mut SplitFlags,
+        from: Option<Id<Bond>>,
+        depth: i32,
+    ) -> VertexId {
+        flags.push(g);
+        let v = if let Some(&v) = s.vertex_of.get(&g) {
+            v
+        } else {
+            let v = s.new_vertex(g);
+            let blocking = s.blocking(v);
+            if self.split_set_all_equivalent(s, g, v, blocking && from.is_some())
+                && !s.blocking(v)
+                && let Some(a) = s.fake[0]
+            {
+                Self::split_virtual_frond(s, v, a);
+                if from.is_some() {
+                    let b = s.fake[1].expect("the virtual vertex B (+4408) with A (+4400)");
+                    Self::split_virtual_frond(s, v, b);
+                    if s.blocking(b) {
+                        s.vertices[v].lowpt1 = b;
+                    }
+                }
+            }
+            v
+        };
+        if s.blocking(v) {
+            return v;
+        }
+        assert!(
+            RECURSION_BUDGET - (depth + 1) * LEVEL_COST >= 0,
+            "the stop of DCM2_split::create_tree (0x9ba830) at the recursion budget comes with task B.5"
+        );
+        if self.geometry(g).type_bit & SET_TYPE_BITS != 0 {
+            not_ported("create_tree of a set", 0x9b_a830);
+        }
+        for h in self.split_active_bonds(g) {
+            if !self.split_propagate_down(h, false) {
+                continue;
+            }
+            let d = self.bonds[h].d_node;
+            let (pair, partner) = self.split_partner(h);
+            if self.splitting_equivalence(d) {
+                if !flags.contains(partner) {
+                    self.split_create_tree(s, partner, flags, Some(pair), depth + 1);
+                }
+                continue;
+            }
+            let target = s.vertex_of.get(&partner).copied();
+            if !self.split_d_allowed(s.kind, d) || target == Some(v) {
+                continue;
+            }
+            if self.split_dependee_bond(h, partner) {
+                not_ported("connect_parametric_dependees in create_tree", 0x9b_be40);
+            }
+            s.vertices[v].degree += 1;
+            if Some(h) == from {
+                continue;
+            }
+            match target {
+                None => {
+                    let child = self.split_create_tree(s, partner, flags, Some(pair), depth + 1);
+                    s.vertices[v].descendants += s.vertices[child].descendants;
+                    s.lowpts_on_tree_arc(v, child);
+                    let e = s.new_edge(v, child, Some(h));
+                    s.vertices[v].adjacency_count += 1;
+                    s.vertices[child].father = Some(e);
+                }
+                Some(w) if s.blocking(w) || s.number(w) <= s.number(v) => {
+                    s.lowpts_on_frond(v, w);
+                    s.new_edge(v, w, Some(h));
+                    s.vertices[v].adjacency_count += 1;
+                }
+                Some(_) => {}
+            }
+        }
+        v
+    }
+
+    /// `DCM2_split::split_connected_component(g, flags)` (slot 1, 0x9c2310) of the objects 1 and 2: the split of the
+    /// connected component of `g`. O(n + e).
+    ///
+    /// 1. A node that the split uses as a fixed node ([`Self::split_fixed`]) gets `create_fixed_tree`. A node with a type
+    ///    bit of 0xA703800 gives nothing. Each other node gets `create_tree`.
+    /// 2. If the recursion budget did not stop the split: slot 7, slot 8 from the root, slot 4 on each vertex from
+    ///    the tail of the vertex list (the objects 1 and 2 give `false`), and `split_the_tree` with an empty ESTACK.
+    /// 3. A component of the type 0 with a father edge goes along the chain +104 of the virtual partners to its end. The
+    ///    port has no virtual edge, thus the chain ends at once. Then `merge_components`, and `split_off_one_point`
+    ///    (0x9c16c0) or `split_off_two_point` (0x9c1cf0) on each component from the tail that is not the head.
+    /// 4. `reset`.
+    ///
+    /// # Panics
+    ///
+    /// For the line set object (`DCM2_split_line_set::split_connected_component`, 0x9c25e0, has its own function),
+    /// and where the functions of the split panic.
+    pub fn split_connected_component(&self, s: &mut Split, g: Id<GNode>, flags: &mut SplitFlags) {
+        assert!(
+            s.kind != SplitKind::LineSet,
+            "DCM2_split::split_connected_component (0x9c2310) is not the function of the line set object"
+        );
+        let tree = if self.split_fixed(g) {
+            self.split_create_fixed_tree(s, g, flags)
+        } else if self.geometry(g).type_bit & NOT_GEOMETRY_BITS != 0 {
+            return;
+        } else {
+            self.split_create_tree(s, g, flags, None, 0)
+        };
+        if !s.stopped {
+            s.order_adjacency_vectors();
+            s.explore_the_tree(tree);
+            for &v in s.vertex_list.iter().rev() {
+                // The original calls slot 4 and ignores the result.
+                let _ = s.blocking(v);
+            }
+            s.edge_stack.clear();
+            s.split_the_tree(tree);
+            s.edge_stack.clear();
+            s.merge_components();
+        }
+        s.reset();
+    }
+
+    /// The part of `DCM2_split_reducible` (0x9c2ea0) after its entry test: the three split objects. The result is
+    /// `true` if the split changes the plan. O(n·(n + e)) in the nodes and the bonds.
+    ///
+    /// 1. The objects 1 (`DCM2_split_with_angles`) and 2 (`DCM2_split_without_angles`): `split_connected_component`
+    ///    on each fixed node of `unresolved_list` with no flag, from the head. Then each node with no flag gets the
+    ///    inline split of the decompiled lines 493 to 976. Then `reset_flags` of the unresolved, unknown, and
+    ///    unresolvable lists.
+    /// 2. The test of the manager globals dword +132 writes the abort flag only for a forced abort, which the port
+    ///    does not have. Then the user abort test (option 10040): an abort gives `false`.
+    /// 3. The object 3 (`DCM2_split_line_set`): its `split_connected_component` on each fixed node with no flag,
+    ///    then on each node with no flag. Then `reset_flags` of the three lists, and all flags go.
+    /// 4. Each new split node gets slot 369 with the unknown list. A `true` result of a node makes the result `true`.
+    ///    The port makes no split node, thus the result is `false`.
+    ///
+    /// The original keeps the new split nodes of each object on stacks (v324 to v335) and gives them to the next
+    /// object. The port makes no split node (`split_off_one_point` and `split_off_two_point` come with task B.5), thus
+    /// these stacks stay empty.
+    ///
+    /// # Panics
+    ///
+    /// For a node with no flag after the first loop of the objects 1 and 2 (the inline split, task B.5), and where
+    /// the splits panic.
+    pub fn split_reducible_run(&mut self, p: Id<Partition>) -> bool {
+        let unresolved = self.partitions[p].unresolved;
+        let mut flags = SplitFlags::default();
+        for kind in [SplitKind::WithAngles, SplitKind::WithoutAngles] {
+            let mut s = Split::new(kind);
+            for g in nodes_of(&self.g_nodes, &self.g_lists, unresolved) {
+                if !flags.contains(g) && self.split_fixed(g) {
+                    self.split_connected_component(&mut s, g, &mut flags);
+                }
+            }
+            let free = nodes_of(&self.g_nodes, &self.g_lists, unresolved)
+                .into_iter()
+                .any(|g| !flags.contains(g));
+            if free {
+                not_ported(
+                    "the inline split of a node with no flag in DCM2_split_reducible (decompiled line 493)",
+                    0x9c_2ea0,
+                );
+            }
+            self.split_reset_flags(p, &mut flags);
+        }
+        if self.user_abort(false) {
+            return false;
+        }
+        let s = Split::new(SplitKind::LineSet);
+        for g in nodes_of(&self.g_nodes, &self.g_lists, unresolved) {
+            if !flags.contains(g) && self.split_fixed(g) {
+                self.split_line_set_component(&s, g, &mut flags);
+            }
+        }
+        for g in nodes_of(&self.g_nodes, &self.g_lists, unresolved) {
+            if !flags.contains(g) {
+                self.split_line_set_component(&s, g, &mut flags);
+            }
+        }
+        self.split_reset_flags(p, &mut flags);
+        flags.stack.clear();
+        false
+    }
+
+    /// `DCM2_split_flagged_g_nodes::reset_flags(list)` (0x9b7d20) on the unresolved, unknown, and unresolvable
+    /// lists: the nodes of the list lose the flag. The other nodes keep it, and each call reverses their sequence on
+    /// the stack. O(n·m).
+    pub fn split_reset_flags(&self, p: Id<Partition>, flags: &mut SplitFlags) {
+        let partition = &self.partitions[p];
+        let lists = [
+            Some(partition.unresolved),
+            Some(partition.unknown),
+            partition.plan.unresolvable,
+        ];
+        for list in lists {
+            let nodes = list.map(|l| nodes_of(&self.g_nodes, &self.g_lists, l));
+            let nodes = nodes.unwrap_or_default();
+            flags.stack.retain(|g| !nodes.contains(g));
+            flags.stack.reverse();
+        }
+    }
+
+    /// `DCM2_split_line_set::split_connected_component(g, flags)` (slot 1 of the object 3, 0x9c25e0): the split of
+    /// the sets of parallel lines in the component of `g`. O(n + e).
+    ///
+    /// 1. A node with no active bond gets the flag and nothing more. A line starts at the partner of its first
+    ///    permitted bond, if that partner is not a line. A line with no permitted bond gets the flag.
+    /// 2. `get_max_line_set` gives m, the highest absolute parallel class (+148) of the lines. With m = 0 the
+    ///    function stops.
+    /// 3. `record_line_sets` counts the lines of each class from −m to m, and keeps the nodes that are not lines and
+    ///    the fixed nodes. With no node that is not a line, the function stops.
+    /// 4. Each class with two lines or more gets the split of `DCM2_split::split_connected_component` with the
+    ///    functions of the line set object.
+    ///
+    /// # Panics
+    ///
+    /// For a class with two lines or more (step 4, task B.5), and where the walks panic.
+    pub fn split_line_set_component(&self, s: &Split, g: Id<GNode>, flags: &mut SplitFlags) {
+        let bonds = self.split_active_bonds(g);
+        if bonds.is_empty() {
+            flags.push(g);
+            return;
+        }
+        let mut start = g;
+        if self.geometry(g).kind.0 == LINE {
+            let first = bonds
+                .iter()
+                .copied()
+                .find(|&h| self.split_d_allowed(s.kind, self.bonds[h].d_node));
+            let Some(h) = first else {
+                flags.push(g);
+                return;
+            };
+            let (_, partner) = self.split_partner(h);
+            if self.geometry(partner).kind.0 != LINE {
+                start = partner;
+            }
+        }
+        let mut walk = LineSetWalk::default();
+        let max = self.split_get_max_line_set(s, start, &mut walk, flags, 0);
+        if max == 0 {
+            return;
+        }
+        let mut counts = vec![0; usize::try_from(2 * max + 1).expect("a class that is not negative")];
+        let mut others = Vec::new();
+        let mut fixed = Vec::new();
+        // The two walks use the same `DCM2_flagged_nodes` (v68 of the original), thus the d flags of the first walk
+        // stay for the second walk.
+        self.split_record_line_sets(s, start, max, &mut counts, &mut others, &mut fixed, &mut walk);
+        if others.is_empty() {
+            return;
+        }
+        if counts.iter().any(|&n| n > 1) {
+            not_ported(
+                "the split of a set of parallel lines in DCM2_split_line_set::split_connected_component",
+                0x9c_25e0,
+            );
+        }
+    }
+
+    /// `DCM2_split_line_set::get_max_line_set(g, path, flags)` (0x9b8390): the highest absolute parallel class
+    /// (+148) of the lines that the walk from `g` gets to. Each node of the walk gets the flag of `flags`. O(n + e).
+    ///
+    /// # Panics
+    ///
+    /// When the recursion budget (+2672, 80 for each level) becomes negative (task B.5).
+    pub fn split_get_max_line_set(
+        &self,
+        s: &Split,
+        g: Id<GNode>,
+        walk: &mut LineSetWalk,
+        flags: &mut SplitFlags,
+        depth: i32,
+    ) -> i32 {
+        assert!(
+            RECURSION_BUDGET - (depth + 1) * LINE_SET_LEVEL_COST >= 0,
+            "the stop of get_max_line_set (0x9b8390) at the recursion budget comes with task B.5"
+        );
+        if self.geometry(g).type_bit & SET_TYPE_BITS != 0 {
+            not_ported("get_max_line_set of a set", 0x9b_8390);
+        }
+        walk.path.push(g);
+        flags.push(g);
+        let mut max = if self.geometry(g).kind.0 == LINE {
+            self.g_nodes[g].classes[0].abs()
+        } else {
+            0
+        };
+        // The walk tests each bond at the time of its visit: a deeper level can change the path and the d flags.
+        for h in self.split_active_bonds(g) {
+            if let Some(partner) = self.split_next_partner(s, h, walk) {
+                max = max.max(self.split_get_max_line_set(s, partner, walk, flags, depth + 1));
+            }
+        }
+        walk.path.pop();
+        max
+    }
+
+    /// The test of one bond `h` of the walks of the line set object (see [`Self::split_line_set_bonds`]): the partner
+    /// to visit, or `None`. The test toggles the flag of the d node. O(n) for the path.
+    fn split_next_partner(&self, s: &Split, h: Id<Bond>, walk: &mut LineSetWalk) -> Option<Id<GNode>> {
+        let (_, partner) = self.split_partner(h);
+        let d = self.bonds[h].d_node;
+        if self.s_status(partner) == 11 || !self.split_d_allowed(s.kind, d) {
+            return None;
+        }
+        let second = !walk.visited.insert(d);
+        if second {
+            walk.visited.remove(&d);
+            return None;
+        }
+        (!walk.path.contains(&partner)).then_some(partner)
+    }
+
+    /// `DCM2_split_line_set::record_line_sets(g, counts, m, others, fixed, path)` (0x9b8dd0): the walk from `g` adds
+    /// 1 to the count of the parallel class of each line (the index is the class plus `m`). It puts each fixed node
+    /// on `fixed` and each node that is not a line on `others`, in the sequence of the finish. O(n + e).
+    #[allow(clippy::too_many_arguments)]
+    pub fn split_record_line_sets(
+        &self,
+        s: &Split,
+        g: Id<GNode>,
+        max: i32,
+        counts: &mut [i32],
+        others: &mut Vec<Id<GNode>>,
+        fixed: &mut Vec<Id<GNode>>,
+        walk: &mut LineSetWalk,
+    ) {
+        if self.geometry(g).type_bit & SET_TYPE_BITS != 0 {
+            not_ported("record_line_sets of a set", 0x9b_8dd0);
+        }
+        walk.path.push(g);
+        for h in self.split_active_bonds(g) {
+            if let Some(partner) = self.split_next_partner(s, h, walk) {
+                self.split_record_line_sets(s, partner, max, counts, others, fixed, walk);
+            }
+        }
+        if self.split_fixed(g) {
+            fixed.push(g);
+        }
+        if self.geometry(g).kind.0 == LINE {
+            let index = usize::try_from(self.g_nodes[g].classes[0] + max).expect("a class between −m and m");
+            counts[index] += 1;
+        } else {
+            others.push(g);
+        }
+        walk.path.pop();
+    }
+
+    /// The test of `create_tree` (0x9ba830, decompiled lines 332 to 349) that puts the bond `h` on the stack of the
+    /// parametric dependees. For the types 15 and 24, the node of `h` must be the dependee. Else a shaping constraint,
+    /// or slot 223 (`ted_star_d_node`) with a partner of the types 4 to 6. O(1).
+    ///
+    /// # Panics
+    ///
+    /// For the types 15 and 24, and for slot 223: `dependee` (0x408a60) and the ted stars come with task B.5.
+    fn split_dependee_bond(&self, h: Id<Bond>, _partner: Id<GNode>) -> bool {
+        let kind = self.d_nodes[self.bonds[h].d_node].kind.0;
+        if matches!(kind, 15 | 24) {
+            not_ported("the dependee test of the types 15 and 24 in create_tree", 0x9b_a830);
+        }
+        Self::shaping_constraint(kind)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Edge, Split, SplitFlags, SplitKind};
+    use crate::model::arena::{Arena, Id};
+    use crate::model::list::{move_to_list, nodes_of};
+    use crate::system::System;
+    use crate::system::nodes::GNode;
+    use crate::system::test_app::{Shape, TestApp};
+    use dcm_types::AppPtr;
+    use dcm_types::enums::DType;
+
+    /// The model of `o4_tangent_circles` after `evaluate_prepare`: the fixed line 1, the circles 2 and 3 with radii,
+    /// and the fixed point 4 concentric with the circle 2. The bonds of the circle 3 are passive, as they are
+    /// after the resolve stage, before the split. The result has the nodes 1 to 4.
+    pub(crate) fn tangent_circles() -> (System<TestApp>, [Id<GNode>; 4]) {
+        let mut app = TestApp::default();
+        app.shapes.extend([
+            (1, Shape::Line([0.0, 0.0], [1.0, 0.0])),
+            (2, Shape::Circle([0.0, 1.2], 1.0)),
+            (3, Shape::Circle([3.0, 2.5], 2.0)),
+            (4, Shape::Point([0.0, 1.0])),
+        ]);
+        let dims = [
+            (10, DType::Tangent, 2, 1),
+            (12, DType::Tangent, 3, 1),
+            (13, DType::Tangent, 2, 3),
+            (15, DType::Concentric, 4, 2),
+        ];
+        app.dimensions.extend(dims.iter().map(|&(a, t, _, _)| (a, (t, 0.0))));
+        app.dimensions
+            .extend([(11, (DType::Radius, 1.0)), (14, (DType::Radius, 2.0))]);
+        let mut s = System::new(app, 1.0e-8, 1000.0);
+        let g: Vec<Id<GNode>> = (1..=4)
+            .map(|a| s.add_g(AppPtr::from_addr(a)).expect("a geometry"))
+            .collect();
+        for &(a, _, g1, g2) in &dims {
+            s.add_d(AppPtr::from_addr(a), g[g1 - 1], g[g2 - 1])
+                .expect("a dimension");
+        }
+        s.add_r(AppPtr::from_addr(11), g[1]).expect("a radius");
+        s.add_r(AppPtr::from_addr(14), g[2]).expect("a radius");
+        s.fix(g[0]);
+        s.fix(g[3]);
+        let main = s.main;
+        assert!(s.prepare(main, 6, false));
+        assert!(s.prepare_for_resolve(main, &[]));
+        s.passify_all_active(g[2]);
+        (s, [g[0], g[1], g[2], g[3]])
+    }
+
+    #[test]
+    fn the_tree_of_the_tangent_circles_agrees_with_the_original() {
+        let (sys, [l1, c2, _, _]) = tangent_circles();
+        let mut s = Split::new(SplitKind::WithAngles);
+        let mut flags = SplitFlags::default();
+        let root = sys.split_create_fixed_tree(&mut s, l1, &mut flags);
+        // Measured in the first object at `order_adjacency_vectors`: A (1) and B (2) of the line, the line (3), and the
+        // circle with the point (4).
+        assert_eq!(root, 0);
+        assert_eq!(s.vertex_list, [3, 2, 1, 0]);
+        let g: Vec<_> = s.vertices.iter().map(|v| v.g).collect();
+        assert_eq!(g, [l1, l1, l1, c2]);
+        let counts: Vec<_> = s
+            .vertices
+            .iter()
+            .map(|v| (v.degree, v.descendants, v.adjacency_count))
+            .collect();
+        assert_eq!(counts, [(3, 4, 1), (3, 3, 1), (3, 2, 2), (3, 1, 2)]);
+        let lows: Vec<_> = s.vertices.iter().map(|v| (v.lowpt1, v.lowpt2)).collect();
+        assert_eq!(lows, [(0, 0), (0, 1), (0, 1), (0, 1)]);
+        let ends = |e: usize| (s.edges[e].from, s.edges[e].to);
+        let adjacency: Vec<Vec<_>> = s
+            .vertices
+            .iter()
+            .map(|v| v.adjacency.iter().map(|&e| ends(e)).collect())
+            .collect();
+        assert_eq!(
+            adjacency,
+            [vec![(0, 1)], vec![(1, 2)], vec![(2, 3), (2, 0)], vec![(3, 1), (3, 0)]]
+        );
+        let fathers: Vec<_> = s.vertices.iter().map(|v| v.father.map(ends)).collect();
+        assert_eq!(fathers, [None, Some((0, 1)), Some((1, 2)), Some((2, 3))]);
+        assert!(
+            s.edges
+                .iter()
+                .filter(|e| e.bond.is_some())
+                .map(|e| (e.from, e.to))
+                .eq([(2, 3)])
+        );
+        assert_eq!(flags.stack.len(), 3);
+        // Measured at `split_the_tree`: the sorted lists, the numbers, and the first edges of the paths.
+        s.order_adjacency_vectors();
+        s.explore_the_tree(root);
+        let ends = |e: usize| (s.edges[e].from, s.edges[e].to);
+        let adjacency: Vec<Vec<_>> = s
+            .vertices
+            .iter()
+            .map(|v| v.adjacency.iter().map(|&e| (ends(e), s.edges[e].starts_path)).collect())
+            .collect();
+        assert_eq!(
+            adjacency,
+            [
+                vec![((0, 1), true)],
+                vec![((1, 2), false)],
+                vec![((2, 3), false), ((2, 0), true)],
+                vec![((3, 0), false), ((3, 1), true)],
+            ]
+        );
+        let walk: Vec<_> = s
+            .vertices
+            .iter()
+            .map(|v| (v.number, v.frond_source, v.first_target, v.last_child))
+            .collect();
+        assert_eq!(
+            walk,
+            [(1, Some(3), 1, 0), (2, Some(3), 2, 2), (3, None, 3, 3), (4, None, 0, 3)]
+        );
+        assert_eq!(s.count, 0);
+        // Measured at `merge_components`: one component of the type 2 with the split-off type 2, the father A → B,
+        // and the six edges from the top A → B, V2 → A, V2 → B, ...
+        s.split_the_tree(root);
+        let ends = |e: usize| (s.edges[e].from, s.edges[e].to);
+        assert_eq!(s.component_list, [0]);
+        let c = &s.components[0];
+        assert_eq!((c.kind, c.split_off, c.added), (2, 2, 6));
+        assert_eq!(c.father.map(ends), Some((0, 1)));
+        let edges: Vec<_> = c.edges.iter().rev().map(|&e| ends(e)).collect();
+        assert_eq!(edges, [(0, 1), (3, 0), (3, 1), (2, 3), (2, 0), (1, 2)]);
+        assert!(s.edges.iter().all(|e| e.component == Some(0)));
+        assert!(s.vertices.iter().all(|v| v.degree == 0));
+        assert!(s.tstack.is_empty() && s.edge_stack.is_empty());
+        s.merge_components();
+        // The full split of the component gives the same result and removes the graph.
+        let mut s = Split::new(SplitKind::WithoutAngles);
+        let mut flags = SplitFlags::default();
+        sys.split_connected_component(&mut s, l1, &mut flags);
+        assert!(s.vertices.is_empty() && s.vertex_of.is_empty() && s.component_list.is_empty());
+        assert_eq!(flags.stack.len(), 3);
+    }
+
+    #[test]
+    fn a_frond_merges_the_triples_after_its_target_and_the_tree_arc_removes_them() {
+        let mut s = split_of(&[1, 2, 3, 4, 5]);
+        let end = super::Triple { h: 0, a: None, b: None };
+        s.tstack = vec![
+            end,
+            super::Triple {
+                h: 5,
+                a: Some(1),
+                b: Some(4),
+            },
+        ];
+        let e = s.new_edge(3, 0, None);
+        s.edges[e].starts_path = true;
+        s.pass_down_frond(e, 3, 0);
+        assert_eq!(
+            s.tstack,
+            [
+                end,
+                super::Triple {
+                    h: 5,
+                    a: Some(0),
+                    b: Some(4)
+                }
+            ]
+        );
+        s.back_over_tree_arc(e, 3, 0);
+        assert!(s.tstack.is_empty());
+        // A tree arc that does not start a path removes the triples (h, a, b) with a < v < b and h less than the
+        // first frond source of v.
+        s.tstack = vec![super::Triple {
+            h: 3,
+            a: Some(0),
+            b: Some(4),
+        }];
+        s.vertices[3].lowpt1 = 0;
+        s.vertices[2].frond_source = Some(4);
+        let arc = s.new_edge(2, 3, None);
+        s.back_over_tree_arc(arc, 2, 3);
+        assert!(s.tstack.is_empty());
+    }
+
+    #[test]
+    fn two_components_stop_the_merge() {
+        let mut s = split_of(&[1, 2]);
+        s.new_component(0);
+        s.merge_components();
+        s.new_component(2);
+        let stop = std::panic::catch_unwind(|| s.merge_components()).expect_err("a panic");
+        let text = stop.downcast_ref::<String>().cloned().unwrap_or_default();
+        assert!(text.contains("0x9bf850"), "{text}");
+    }
+
+    #[test]
+    fn the_second_object_refuses_an_angle_and_a_passive_pair_stops_the_walk() {
+        let mut app = TestApp::default();
+        app.shapes.extend([
+            (1, Shape::Line([0.0, 0.0], [1.0, 0.0])),
+            (2, Shape::Line([0.0, 0.0], [1.0, 1.0])),
+        ]);
+        app.dimensions.insert(10, (DType::Angle, 0.5));
+        let mut sys = System::new(app, 1.0e-8, 1000.0);
+        let l1 = sys.add_g(AppPtr::from_addr(1)).expect("a geometry");
+        let l2 = sys.add_g(AppPtr::from_addr(2)).expect("a geometry");
+        let d = sys.add_d(AppPtr::from_addr(10), l1, l2).expect("a dimension");
+        assert!(sys.split_d_allowed(SplitKind::WithAngles, d));
+        assert!(!sys.split_d_allowed(SplitKind::WithoutAngles, d));
+        assert!(!sys.split_d_allowed(SplitKind::LineSet, d));
+        // `passify_all_active` of the circle 3 of `o4_tangent_circles` makes the bonds of its neighbours passive. Thus
+        // the bond of the circle to the line has a passive pair.
+        let (sys, [l1, _, c3, _]) = tangent_circles();
+        let h = nodes_of(&sys.bonds, &sys.bond_lists, sys.g_nodes[c3].bonds)
+            .into_iter()
+            .find(|&h| sys.split_partner(h).1 == l1)
+            .expect("the tangent 12");
+        assert!(sys.bonds[sys.split_partner(h).0].passive);
+        assert!(!sys.split_propagate_down(h, false));
+        assert!(sys.split_propagate_down(h, true));
+    }
+
+    #[test]
+    fn the_reset_of_the_flags_keeps_the_other_nodes_in_the_reverse_sequence() {
+        let (mut sys, [l1, c2, c3, p4]) = tangent_circles();
+        let main = sys.main;
+        let unresolved = sys.partitions[main].unresolved;
+        let resolved = sys.partitions[main].resolved;
+        for (g, list) in [(l1, unresolved), (c2, unresolved), (c3, resolved), (p4, resolved)] {
+            move_to_list(&mut sys.g_nodes, &mut sys.g_lists, g, Some(list), None);
+        }
+        let mut flags = SplitFlags {
+            stack: vec![c3, l1, p4, c2],
+        };
+        sys.split_reset_flags(main, &mut flags);
+        // Three calls: the third call gives the reverse sequence.
+        assert_eq!(flags.stack, [p4, c3]);
+    }
+
+    #[test]
+    fn the_three_objects_of_the_tangent_circles_give_false_and_change_no_list() {
+        let (mut sys, [l1, c2, _, p4]) = tangent_circles();
+        let main = sys.main;
+        let unresolved = sys.partitions[main].unresolved;
+        for g in [p4, c2, l1] {
+            move_to_list(&mut sys.g_nodes, &mut sys.g_lists, g, Some(unresolved), None);
+        }
+        let before = nodes_of(&sys.g_nodes, &sys.g_lists, unresolved);
+        assert_eq!(before, [l1, c2, p4]);
+        // The line set object starts at the circle (the partner of the first bond of the line). The walk gets to the
+        // three nodes. The circle and the point are not lines, thus `record_line_sets` keeps them.
+        let s = Split::new(SplitKind::LineSet);
+        let mut flags = SplitFlags::default();
+        sys.split_line_set_component(&s, l1, &mut flags);
+        assert_eq!(flags.stack.len(), 3);
+        assert_eq!(flags.stack[0], c2);
+        assert!(flags.contains(l1) && flags.contains(p4));
+        // The original calls `record_line_sets` (measured), thus the parallel class of the line is not 0.
+        let mut walk = super::LineSetWalk::default();
+        let max = sys.split_get_max_line_set(&s, c2, &mut walk, &mut super::SplitFlags::default(), 0);
+        assert!(max > 0, "the parallel class of the line is {max}");
+        let mut counts = vec![0; usize::try_from(2 * max + 1).expect("a size")];
+        let (mut others, mut fixed) = (Vec::new(), Vec::new());
+        sys.split_record_line_sets(&s, c2, max, &mut counts, &mut others, &mut fixed, &mut walk);
+        assert_eq!(counts.iter().sum::<i32>(), 1);
+        assert!(counts.iter().all(|&n| n <= 1));
+        assert_eq!(others.len(), 2);
+        assert!(others.contains(&c2) && others.contains(&p4));
+        assert_eq!(fixed.len(), 2);
+        assert!(fixed.contains(&l1) && fixed.contains(&p4));
+        assert!(walk.path.is_empty() && walk.visited.is_empty());
+        assert!(!sys.split_reducible_run(main));
+        assert_eq!(nodes_of(&sys.g_nodes, &sys.g_lists, unresolved), before);
+        // The full function with its entry test: the circle is movable.
+        assert!(!sys.split_reducible(main, true));
+    }
+
+    /// A split with the vertices of the numbers `numbers`, each with itself as its two low points.
+    fn split_of(numbers: &[i32]) -> Split {
+        let mut s = Split::new(SplitKind::WithAngles);
+        let g = Arena::<GNode>::new().next_id();
+        for _ in numbers {
+            s.new_vertex(g);
+        }
+        for (v, &n) in numbers.iter().enumerate() {
+            s.vertices[v].number = n;
+        }
+        s
+    }
+
+    #[test]
+    fn a_new_vertex_goes_to_the_head_and_gets_the_next_number() {
+        let s = split_of(&[1, 2, 3]);
+        assert_eq!(s.vertex_list, [2, 1, 0]);
+        assert_eq!(s.count, 3);
+        assert_eq!(s.vertices[2].descendants, 1);
+        assert_eq!((s.vertices[2].lowpt1, s.vertices[2].lowpt2), (2, 2));
+    }
+
+    #[test]
+    fn a_frond_to_a_lower_vertex_moves_the_first_low_point_to_the_second() {
+        let mut s = split_of(&[1, 2, 3, 4]);
+        s.lowpts_on_frond(3, 0);
+        assert_eq!((s.vertices[3].lowpt1, s.vertices[3].lowpt2), (0, 3));
+        s.lowpts_on_frond(3, 1);
+        assert_eq!((s.vertices[3].lowpt1, s.vertices[3].lowpt2), (0, 1));
+        // A number that is not between the two low points changes nothing.
+        s.lowpts_on_frond(3, 2);
+        assert_eq!((s.vertices[3].lowpt1, s.vertices[3].lowpt2), (0, 1));
+    }
+
+    #[test]
+    fn a_tree_arc_takes_the_low_points_of_the_child() {
+        let mut s = split_of(&[1, 2, 3, 4]);
+        s.vertices[3].lowpt1 = 0;
+        s.vertices[3].lowpt2 = 1;
+        s.vertices[2].lowpt1 = 0;
+        s.lowpts_on_tree_arc(2, 3);
+        // The same first low point: the second is the lower of the two second low points.
+        assert_eq!((s.vertices[2].lowpt1, s.vertices[2].lowpt2), (0, 1));
+        let mut s = split_of(&[1, 2, 3, 4]);
+        s.vertices[3].lowpt1 = 0;
+        s.vertices[3].lowpt2 = 1;
+        s.lowpts_on_tree_arc(2, 3);
+        assert_eq!((s.vertices[2].lowpt1, s.vertices[2].lowpt2), (0, 1));
+    }
+
+    #[test]
+    fn the_buckets_sort_each_adjacency_list_by_phi() {
+        // The tree of the first object of `o4_tangent_circles` before `order_adjacency_vectors` (measured): A (1), B (2),
+        // the line (3), and the circle (4). The circle has the fronds to B and to A, the line has the tree arc to the
+        // circle and the frond to A.
+        let mut s = split_of(&[1, 2, 3, 4]);
+        for &(from, to) in &[(0, 1), (1, 2), (2, 0), (2, 3), (3, 0), (3, 1)] {
+            s.new_edge(from, to, None);
+            s.vertices[from].adjacency_count += 1;
+        }
+        s.vertices[2].lowpt2 = 1;
+        s.vertices[3].lowpt1 = 0;
+        s.vertices[3].lowpt2 = 1;
+        assert_eq!(s.vertices[3].adjacency, [5, 4]);
+        s.order_adjacency_vectors();
+        // The frond to A (φ = 4) is before the frond to B (φ = 7). The tree arc (φ = 3) is before the frond (φ = 4).
+        assert_eq!(s.vertices[3].adjacency, [4, 5]);
+        assert_eq!(s.vertices[2].adjacency, [3, 2]);
+        assert_eq!(
+            s.edges[3],
+            Edge {
+                bond: None,
+                starts_path: false,
+                from: 2,
+                to: 3,
+                kind: 0,
+                component: None,
+            }
+        );
+    }
+}

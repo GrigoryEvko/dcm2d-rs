@@ -17,7 +17,7 @@
 //! 3. `DCM2_split_reducible` (0x9c2ea0). In the first call of each drag, `unresolved_list` has only fixed nodes, and
 //!    the entry test gives `false`. In `o4_tangent_circles` and in the second call of each drag, the free node starts
 //!    the split with three `DCM2_split` objects (`create_tree`, `order_adjacency_vectors`, and `split_the_tree`), and
-//!    the result is `false`. The port stops at that split.
+//!    the result is `false`. `system/split.rs` ports these objects.
 //! 4. The numeric step: `seek_numerical` of the single subdiagram, then the global subdiagram. In `o4_tangent_circles`
 //!    the path goes through `seek_numerical(…, a4, a5)` with `a5` set, and each `resolvable` gives 0. In the first call
 //!    of each drag, `seek_numerical` gives each seed back.
@@ -519,16 +519,17 @@ impl<F: Application> System<F> {
     }
 
     /// `DCM2_split_reducible(D, R, unresolved, unknown, resolved, unresolvable, a1, globals)` (0x9c2ea0, notes section
-    /// 36.2). The result is `true` if the split changes the plan. O(n).
+    /// 36.2). The result is `true` if the split changes the plan. O(n) for the entry test, and O(n·(n + e)) for the
+    /// split.
     ///
     /// The entry test (decompiled lines 387 to 420): the split starts at the first node of `unresolved_list` with no
     /// type bit of 0xA703800 that is movable (+140 is not 1 and slot 94 gives `false`), or that has the type 27, or
-    /// the type 13 with slot 335 at 2 or 3. With no such node, the result is `false`.
+    /// the type 13 with slot 335 at 2 or 3. With no such node, the result is `false`. Else the result is the result
+    /// of [`Self::split_reducible_run`].
     ///
     /// # Panics
     ///
-    /// For a node of the type 13 (task B.4), and when the split starts: `DCM2_split` (the Hopcroft–Tarjan
-    /// decomposition) comes with task N.3.
+    /// For a node of the type 13 (task B.4), and where [`Self::split_reducible_run`] panics.
     pub fn split_reducible(&mut self, p: Id<Partition>, _a1: bool) -> bool {
         let unresolved = self.partitions[p].unresolved;
         for g in nodes_of(&self.g_nodes, &self.g_lists, unresolved) {
@@ -542,7 +543,7 @@ impl<F: Application> System<F> {
                     _ => false,
                 };
             if start {
-                not_in_slice("the split of DCM2_split_reducible (DCM2_split)", 0x9c_2ea0, "N.3");
+                return self.split_reducible_run(p);
             }
         }
         false
@@ -672,11 +673,12 @@ mod tests {
         let (mut s, _) = angle_lines(&[1, 4]);
         let main = s.main;
         assert!(!s.split_reducible(main, true));
+        // The movable point 3 starts the split. The separation pair of the angle lines comes with task B.5.
         let (mut s, _) = angle_lines(&[1, 3, 4]);
         let text = panic_text(|| {
             s.split_reducible(main, true);
         });
-        assert!(text.contains("0x9c2ea0"), "{text}");
+        assert!(text.contains("of DCM2_split comes with task B.5"), "{text}");
     }
 
     #[test]
