@@ -987,6 +987,7 @@ impl<F: Application> System<F> {
             if let Some(g) = solver.bonds[0].moving {
                 self.geometry_mut(n).slots = g.slots;
             }
+            self.store_bond_help_parameters(h, &solver.bonds[0]);
             return r;
         }
         let kind = self.d_nodes[d].kind;
@@ -1476,7 +1477,9 @@ impl<F: Application> System<F> {
     ///    `set_member_statuses` (slot 96, 0x283430) of a plain node has no body.
     /// 2. [`Self::reset_d_statuses`] on the dimension list. `DCM2_d_node::reset_for_compute(a1)` (0x3fe9c0) then
     ///    writes the same d status again, and calls `initialise(false, a1)` and `reset_all_locked_help` of the
-    ///    dimension data. These two have no effect with no help point and with the roots kept.
+    ///    dimension data. These two have no effect with no help point and with the roots kept. A d node with a help
+    ///    object goes to `reset_dimension_help_points` (`system/ellipse.rs`), which stops where the reset changes
+    ///    something.
     /// 3. `reset_geometry_for_compute` and `reset_positioned` on `resolved_list`, then on `unresolved_list`. The
     ///    PGM path needs the manager globals byte +33, which is 0 in the slice. `reset_positioned` changes data
     ///    that the port does not keep.

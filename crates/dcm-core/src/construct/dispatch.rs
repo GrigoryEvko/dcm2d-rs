@@ -248,7 +248,7 @@ impl GeometrySolver {
     /// | 1 (P, L) | `DCM2_t_p_l(T)` |
     /// | 28 (L, P) | `DCM2_t_l_p(T)` |
     /// | 29, 44 (L, L) | `DCM2_t_l_l_a(T, +1680)` |
-    /// | 3, 84 | CONCENTRIC (2): `DCM2_t_p_p(T)`. CONIC_CONSTRAINT (78): task B.3. Other types: task G.7 |
+    /// | 3, 84 | CONCENTRIC (2): `DCM2_t_p_p(T)`. CONIC_CONSTRAINT (78): task B.3. Other types: 3 gives `DCM2_t_p_pa(T)` ([`super::ellipse::t_p_pa`]), and 84 task G.7 |
     /// | 31, 85, 449, 451 | the line and curve constructions (task G.7) |
     /// | 87 | +124 = 2 and CONCENTRIC: `DCM2_t_p_p(T)`. +124 = 3 and COINCIDENT, or +124 = 5: task B.3. Other counts from 1 to 3: task G.7. +124 = 4, more than 5, or less than 1: 0 |
     /// | 464 | `DCM2_t_make_identical` of two linear patterns (task B.4) |

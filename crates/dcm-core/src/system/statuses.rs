@@ -1014,7 +1014,8 @@ impl<F: Application> System<F> {
     /// 3. `process_statuses(1)` and `process_statuses(2)` while the result is `true` or `post_solve_satisfied` is
     ///    `false`. Option 17201 with `verify_support_statuses` and `post_solve_satisfied` false gives
     ///    `process_statuses(3)`. [`Self::post_solve_satisfied`] gives `false` only for a node that is not satisfied.
-    /// 4. `process_excitation_comps` and `update_help_points` have no effect in the slice. A line of the resolved list
+    /// 4. `process_excitation_comps` has no effect in the slice. `update_help_points` does nothing for a d node
+    ///    with no help object, and stops for the other d nodes. A line of the resolved list
     ///    for which `angle_underconstrained_line` is true gets the bit 0x10000 at +488.
     /// 5. `e_status` (+2788) becomes 1 and the last `e_status` (+2792) its old value. The cache status becomes 3.
     ///    `reset_drag_and_move_arrays(true)` deletes the drag arrays. The caches and the temporary t nodes have no

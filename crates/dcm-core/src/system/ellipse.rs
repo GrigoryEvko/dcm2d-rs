@@ -411,6 +411,27 @@ mod tests {
     }
 
     #[test]
+    fn the_store_writes_the_help_parameters_of_the_bond_to_the_d_node() {
+        let (mut s, d) = system_with_distance();
+        let h = s.d_nodes[d].bonds[0];
+        let (mut b, _) = s.load_into_bond(h, false);
+        let data = b.dimension.as_mut().expect("dimension data");
+        let end = data.parameters[1].as_mut().expect("an end");
+        end.help.set_value(crate::model::view::ApplyState(2), 1.5);
+        end.mask |= 1;
+        let expected = data.parameters;
+        let kind = data.kind;
+        s.store_bond_help_parameters(h, &b);
+        assert_eq!(s.d_nodes[d].data.parameters, expected);
+        // Only the help parameters change.
+        assert_eq!(s.d_nodes[d].data.kind, kind);
+        // A bond with no dimension data changes nothing.
+        b.dimension = None;
+        s.store_bond_help_parameters(h, &b);
+        assert_eq!(s.d_nodes[d].data.parameters, expected);
+    }
+
+    #[test]
     #[should_panic(expected = "DCM2_d_node::reset_for_compute (0x3fe9c0)")]
     fn the_reset_with_an_update_of_the_cache_stops() {
         let (mut s, d) = system_with_distance();
