@@ -51,6 +51,7 @@ pub mod frustum;
 #[path = "generated/globals.rs"]
 pub mod globals;
 pub mod handles;
+pub mod patterns;
 pub mod query;
 pub mod solve;
 #[path = "generated/stubs.rs"]

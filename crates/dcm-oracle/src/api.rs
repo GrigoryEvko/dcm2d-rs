@@ -158,6 +158,16 @@ api_table! {
     status_p = c"DCM_status_p": fn(*mut ffi::dimension_system, *mut ffi::p_node) -> ffi::g_node_status;
     /// `DCM_value(ds, v)`: the value of a variable
     value = c"DCM_value": fn(*mut ffi::dimension_system, *mut ffi::v_node) -> f64;
+    /// `DCM_add_pattern(ds, app_ptr, g)`: a linear or a circular pattern of the reference `g`
+    add_pattern = c"DCM_add_pattern": fn(*mut ffi::dimension_system, *mut c_void, *mut ffi::g_node) -> *mut ffi::g_node;
+    /// `DCM_add_pattern_2d(ds, app_ptr, g1, g2)`: a 2D pattern of two references
+    add_pattern_2d = c"DCM_add_pattern_2d":
+        fn(*mut ffi::dimension_system, *mut c_void, *mut ffi::g_node, *mut ffi::g_node) -> *mut ffi::g_node;
+    /// `DCM_add_relative_transform(ds, app_ptr)`: a relative transform node
+    add_relative_transform = c"DCM_add_relative_transform":
+        fn(*mut ffi::dimension_system, *mut c_void) -> *mut ffi::g_node;
+    /// `DCM_add_copy_g(ds, app_ptr, g)`: a copy of the geometry `g`
+    add_copy_g = c"DCM_add_copy_g": fn(*mut ffi::dimension_system, *mut c_void, *mut ffi::g_node) -> *mut ffi::g_node;
     /// `DCM_constraint_balance(ds, &n1, &n2, &n3)`: the freedoms, the constraints, and the rigid freedoms
     constraint_balance = c"DCM_constraint_balance": fn(
         *mut ffi::dimension_system,

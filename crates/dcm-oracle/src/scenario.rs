@@ -127,8 +127,68 @@ pub struct DimensionSpec {
     #[serde(default)]
     pub value: f64,
     /// The ids of the geometries. One geometry gives `DCM_add_r`, two give `DCM_add_d`, three give `DCM_add_d3`, and
-    /// four give `DCM_add_d4`
+    /// four give `DCM_add_d4`. An id can also be a node of [`PatternSpec`]
     pub geometry: Vec<u32>,
+    /// The answers of the optional query callbacks for this node, by callback name
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub answers: BTreeMap<String, EnumValue>,
+    /// The multipliers of a `DCM_PATTERNED` dimension (one) or of a `DCM_PATTERNED_2D` dimension (two).
+    /// `pattern_multiplier` and `pattern_2d_multipliers` give them for the sequence of the first two geometries,
+    /// and their negative values for the opposite sequence
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub multipliers: Vec<i32>,
+}
+
+/// The kind of a node of [`PatternSpec`], and the function that adds it.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PatternKind {
+    /// `DCM_add_pattern(ds, app, g)`: a linear or a circular pattern of one reference geometry
+    Pattern,
+    /// `DCM_add_pattern_2d(ds, app, g1, g2)`: a 2D pattern of two reference geometries
+    #[serde(rename = "pattern_2d")]
+    Pattern2d,
+    /// `DCM_add_relative_transform(ds, app)`: a relative transform, with no geometry
+    RelativeTransform,
+    /// `DCM_add_copy_g(ds, app, g)`: a copy of one geometry
+    Copy,
+}
+
+impl PatternKind {
+    /// Return the number of geometries that the add function of this kind gets.
+    #[must_use]
+    pub const fn geometry_count(self) -> usize {
+        match self {
+            Self::Pattern | Self::Copy => 1,
+            Self::Pattern2d => 2,
+            Self::RelativeTransform => 0,
+        }
+    }
+}
+
+/// One pattern node, relative transform node, or copy node of the model. The library gives a g node for each of
+/// them. Thus a dimension can refer to its id as a geometry.
+#[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PatternSpec {
+    /// The id. The application pointer of the node encodes it
+    pub id: u32,
+    /// The kind of the node
+    #[serde(rename = "type")]
+    pub kind: PatternKind,
+    /// The ids of the geometries: one for a pattern and a copy, two for a 2D pattern, and none for a relative
+    /// transform
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub geometry: Vec<u32>,
+    /// The values that `pattern_start_value` (one) or `pattern_2d_start_value` (two) give, with the return
+    /// `DCM_PATTERN_START_VALUE_SPECIFIED`. Without them, the two callbacks give `DCM_PATTERN_START_VALUE_DEFAULT`
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub start: Vec<f64>,
+    /// The 3×3 transform in row order that `relative_transform_transform` or `copy_transform` give. Without it,
+    /// `relative_transform_transform` gives `DCM_RELATIVE_TRANSFORM_TRANSFORM_IDENTITY`, and `copy_transform` gives
+    /// the identity
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub matrix: Option<[[f64; 3]; 3]>,
     /// The answers of the optional query callbacks for this node, by callback name
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub answers: BTreeMap<String, EnumValue>,
@@ -244,7 +304,8 @@ pub enum Step {
     /// Add one node: `DCM_add_g` for a geometry, or `DCM_add_r`, `DCM_add_d`, `DCM_add_d3`, or `DCM_add_d4` for a
     /// dimension. For a variable: `DCM_add_v`, `DCM_add_vd`, or `DCM_add_vr`. For a p node: `DCM_parameter_node` or
     /// `DCM_parameter_node_at_end`. For an equation: `DCM_add_e`. For a term: `DCM_add_v_to_e`,
-    /// `DCM_add_g_to_e`, or `DCM_add_p_to_e`, with the application pointer of the term.
+    /// `DCM_add_g_to_e`, or `DCM_add_p_to_e`, with the application pointer of the term. For a node of
+    /// [`PatternSpec`]: `DCM_add_pattern`, `DCM_add_pattern_2d`, `DCM_add_relative_transform`, or `DCM_add_copy_g`.
     Add {
         /// The id of the node
         id: u32,
@@ -352,6 +413,10 @@ pub struct Scenario {
     pub callbacks: Vec<String>,
     /// The geometries
     pub geometry: Vec<GeometrySpec>,
+    /// The pattern nodes, the relative transform nodes, and the copy nodes. The step `add_all` adds them after the
+    /// geometries and before the dimensions
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub patterns: Vec<PatternSpec>,
     /// The dimensions and constraints
     #[serde(default)]
     pub dimensions: Vec<DimensionSpec>,

@@ -6,13 +6,17 @@
 
 use dcm_frustum::app::Application;
 
+use d3u::geom::Vec2;
+
 use super::System;
-use super::nodes::DNode;
+use super::nodes::{Bond, DNode, GNode};
 use super::statuses::worse_d_node_status;
 use crate::construct::bond::BondData;
 use crate::construct::dispatch::GeometrySolver;
 use crate::model::arena::Id;
 use crate::model::kinds::ConstraintKind;
+use crate::model::list::nodes_of;
+use crate::model::transform::Transform2d;
 use crate::model::view::{ViewModelMode, view_state};
 
 /// The bond type of a symmetry with its axis as the third end (+92 of the bond data).
@@ -142,6 +146,118 @@ impl<F: Application> System<F> {
         );
         true
     }
+
+    /// The alignment of a SYMMETRIC d node in `DCM2_frustum_wrapper::dimension_alignment` (0x55d590): the type 9
+    /// asks `DCM_symmetry_alignment` (application frustum slot +752, 0x548740) in place of `dimension_alignment`. The
+    /// result is the answer if it is 1, 2, or 3, else 0. O(1).
+    ///
+    /// The base `set_dimension_properties` (0x406850) sets the flag 0x2000000 for a SYMMETRIC with a line or an
+    /// ellipse as its first end. Thus a SYMMETRIC of two lines asks this function in each full cache refresh.
+    ///
+    /// The wrapper asks a different object (the manager globals +344, slot +688) if bit 0x20 of the dimension flags
+    /// (+120) is set. The port does not have that object.
+    ///
+    /// # Panics
+    ///
+    /// For bit 0x20 of the dimension flags: task B.4.
+    pub(crate) fn symmetry_alignment_of(&self, ad: dcm_types::AppPtr, flags: u32) -> i32 {
+        assert!(
+            flags & 0x20 == 0,
+            "the symmetry alignment of the manager globals +344 in dimension_alignment (0x55d590) comes with task B.4"
+        );
+        let a = self.app.symmetry_alignment(ad).0;
+        if (1..=3).contains(&a) { a } else { 0 }
+    }
+
+    /// `DCM2_g_node::store_all_bonds_h_node_query(query, stack, skip)` (0x5ea6c0). The function pushes the bonds onto
+    /// `stack`: the original reads the stack from the top, thus the caller reads `stack` from its end. O(b) in the
+    /// bonds of `g` and of its identical nodes.
+    ///
+    /// For each bond h of `g` from the head, passive bonds also, with a d node that is not `skip`:
+    ///
+    /// 1. If the d node has bit 0 of +296 (an identity) and one of its two bonds is active, the function recurses
+    ///    into the other node of h, with the d node of h as `skip`.
+    /// 2. Else, if `query` gives `true`, h goes onto the stack. But h does not go onto the stack if the identity
+    ///    class of `g` (+144) is more than 0 and the other node of h has the same identity class.
+    ///
+    /// # Panics
+    ///
+    /// For a bond with no other bond (+64).
+    pub fn store_all_bonds_query(
+        &self,
+        g: Id<GNode>,
+        query: &impl Fn(&Self, Id<Bond>) -> bool,
+        skip: Option<Id<DNode>>,
+        stack: &mut Vec<Id<Bond>>,
+    ) {
+        for h in nodes_of(&self.bonds, &self.bond_lists, self.g_nodes[g].bonds) {
+            let d = self.bonds[h].d_node;
+            if skip == Some(d) {
+                continue;
+            }
+            let pair = self.bonds[h].pair.expect("a bond of a d node has the other bond (+64)");
+            let other = self.bonds[pair].g_node;
+            let identity = self.d_nodes[d].flags & 1 != 0;
+            if identity && !(self.bonds[h].passive && self.bonds[pair].passive) {
+                self.store_all_bonds_query(other, query, Some(d), stack);
+            } else if query(self, h) {
+                let class = self.g_nodes[g].identity_class;
+                if class <= 0 || class != self.g_nodes[other].identity_class {
+                    stack.push(h);
+                }
+            }
+        }
+    }
+
+    /// The symmetric axis of `support_propagation_transform` (0x2f90ac thru 0x2f91d8): the propagation transform `p`
+    /// of a bond from `me` to `partner` keeps only the part of its translation along the axis of a symmetry. O(b) in
+    /// the bonds of `me` and of its identical nodes.
+    ///
+    /// 1. The query `DCM2_hn_is_symmetry` (0x2f86e0, the d node type 40) of [`Self::store_all_bonds_query`] on
+    ///    `me`, with no `skip`.
+    /// 2. For each bond b from the top of the stack: A is slot 287 of the d node of b (`DCM2_d_node::symmetry_axis`,
+    ///    0x287d00, gives slot 281, `star_third_node`). P is `DCM2_h_node::star_partner(b)` (0x61dd70): slot 277 of
+    ///    the d node with the node of b.
+    /// 3. The first b with an identity class (+144) of P that is more than 0 and that is the class of `partner`:
+    ///    [`project_translation`] onto the direction of A (slot 52 with `(true, true)`). Then the loop stops.
+    ///
+    /// The caller then writes 0.0 into the two offsets of `p` and gives `true`, also if no bond agrees.
+    ///
+    /// # Panics
+    ///
+    /// For a type 40 d node that is not a star d node of a symmetry star.
+    pub fn symmetric_axis_propagation(&self, me: Id<GNode>, partner: Id<GNode>, p: &mut Transform2d) {
+        let mut stack = Vec::new();
+        let is_symmetry = |s: &Self, h: Id<Bond>| s.d_nodes[s.bonds[h].d_node].kind == ConstraintKind::SYMMETRY;
+        self.store_all_bonds_query(me, &is_symmetry, None, &mut stack);
+        let class = self.g_nodes[partner].identity_class;
+        for &b in stack.iter().rev() {
+            let star = self
+                .symmetry_star_of_d(self.bonds[b].d_node)
+                .expect("a type 40 d node is a star d node of a symmetry star");
+            let axis = self.star_third_node(star);
+            let star_partner = self
+                .star_partner_of(star, self.bonds[b].g_node)
+                .expect("an end of a symmetry star has a partner (DCM2_h_node::star_partner)");
+            let c = self.g_nodes[star_partner].identity_class;
+            if c > 0 && c == class {
+                let view = self.bond_globals().view;
+                let u = self.bond_geometry(axis).line_direction(&view, true, true);
+                project_translation(p, u);
+                return;
+            }
+        }
+    }
+}
+
+/// The projection of the translation of `p` onto the unit direction `u`, from `support_propagation_transform`
+/// (0x2f916c thru 0x2f91c5). O(1).
+///
+/// With t the translation (`DCM2_transform_2d::translation`, 0xb1a720) and `s = t % u` (`D3U_vec2::operator%`),
+/// `p` becomes the pure translation `s·u` (`operator*(double, D3U_vec2)`, then `set_translation`, 0xb17e00).
+pub fn project_translation(p: &mut Transform2d, u: Vec2) {
+    let s = p.translation().dot(u);
+    p.set_translation(Vec2::new(s * u.x, s * u.y));
 }
 
 /// `DCM2_star_node::d_status()` (0x9cd340): the public d status of an internal status of a star g node, with the
@@ -162,6 +278,7 @@ mod tests {
     use dcm_types::enums::DType;
 
     use crate::model::arena::Id;
+    use crate::model::kinds::ConstraintKind;
     use crate::system::System;
     use crate::system::nodes::{DNode, GNode};
     use crate::system::test_app::{Shape, TestApp};
@@ -278,13 +395,116 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "the symmetry alignment comes with task B.4")]
-    fn two_symmetric_lines_stop_at_the_symmetry_alignment() {
+    fn the_projection_onto_the_axis_gives_the_measured_bits() {
+        use crate::model::transform::Transform2d;
+        // Measured with gdb in `s5_add_d3_stub` at 0x2f916c, 0x2f919e, and 0x2f91ca (step 5).
+        let mut p = Transform2d {
+            c: f64::from_bits(0x3fef_ffff_ff0a_a448),
+            s: f64::from_bits(0x3f0f_53ec_e1b4_e80d),
+            tx: f64::from_bits(0x3f41_3c13_fece_254a),
+            ty: f64::from_bits(0x3f56_9fda_f5cf_1500),
+            ..Transform2d::IDENTITY
+        };
+        let u = d3u::geom::Vec2::new(
+            f64::from_bits(0x3fe1_c095_d87e_5d47),
+            f64::from_bits(0x3fea_9fd5_c93c_5ce3),
+        );
+        super::project_translation(&mut p, u);
+        assert_eq!(
+            [p.c, p.s, p.tx, p.ty].map(f64::to_bits),
+            [
+                1.0_f64.to_bits(),
+                0.0_f64.to_bits(),
+                0x3f4a_307e_1e7a_4d18,
+                0x3f53_a399_a754_7094
+            ]
+        );
+    }
+
+    #[test]
+    fn the_symmetric_axis_projects_only_for_an_identical_star_partner() {
+        use crate::model::transform::Transform2d;
+        let (mut s, g, d) = symmetric_points();
+        s.prepare_symmetric_for_resolve(d, true);
+        let start = Transform2d {
+            tx: 0.25,
+            ty: 0.5,
+            ..Transform2d::IDENTITY
+        };
+        let mut p = start;
+        s.symmetric_axis_propagation(g[0], g[1], &mut p);
+        assert_eq!(p, start, "the identity class 0 of the star partner");
+        s.g_nodes[g[0]].identity_class = 1;
+        s.g_nodes[g[1]].identity_class = 2;
+        s.symmetric_axis_propagation(g[0], g[2], &mut p);
+        assert_eq!(p, start, "the partner is not identical to the star partner");
+        s.symmetric_axis_propagation(g[0], g[1], &mut p);
+        assert_eq!((p.tx, p.ty), (0.25, 0.0), "the part along the axis (1, 0)");
+    }
+
+    #[test]
+    fn the_bond_query_follows_an_active_identity_and_skips_an_identical_partner() {
+        use crate::model::list::nodes_of;
+        let (mut s, g, d) = symmetric_points();
+        s.prepare_symmetric_for_resolve(d, true);
+        let all = |_: &System<TestApp>, _| true;
+        let bonds = |s: &System<TestApp>, x: Id<GNode>| nodes_of(&s.bonds, &s.bond_lists, s.g_nodes[x].bonds);
+        let mut stack = Vec::new();
+        s.store_all_bonds_query(g[0], &all, None, &mut stack);
+        assert_eq!(stack, bonds(&s, g[0]), "the passive bonds also");
+        s.g_nodes[g[0]].identity_class = 3;
+        s.g_nodes[g[1]].identity_class = 3;
+        stack.clear();
+        s.store_all_bonds_query(g[0], &all, None, &mut stack);
+        let [h1, h2] = s.d_nodes[d].bonds;
+        assert!(!stack.contains(&h1), "the other node has the same identity class");
+        s.d_nodes[d].flags |= 1;
+        s.bonds[h1].passive = false;
+        stack.clear();
+        s.store_all_bonds_query(g[0], &all, None, &mut stack);
+        let g2: Vec<_> = bonds(&s, g[1]).into_iter().filter(|&h| h != h2).collect();
+        let expected: Vec<_> = bonds(&s, g[0])
+            .into_iter()
+            .flat_map(|h| if h == h1 { g2.clone() } else { vec![h] })
+            .collect();
+        assert_eq!(stack, expected, "the identity goes into the node 2 at its place");
+        let kinds: Vec<_> = stack.iter().map(|&h| s.d_nodes[s.bonds[h].d_node].kind).collect();
+        assert_eq!(
+            kinds,
+            [ConstraintKind::SYMMETRY; 2],
+            "the bonds of the two star d nodes"
+        );
+    }
+
+    /// Add a SYMMETRIC of two lines about the line 3, with `answer` from the alignment callbacks.
+    fn symmetric_lines(answer: i32) -> (System<TestApp>, Id<DNode>) {
         let mut s = system(
             Shape::Line([0.0, 1.0], [0.6, 0.8]),
             Shape::Line([0.0, -1.0], [0.6, -0.8]),
         );
+        s.app.alignment_answer = Some(answer);
         let g: Vec<_> = (1..=3).map(|a| s.add_g(AppPtr::from_addr(a)).unwrap()).collect();
-        let _ = s.add_d3(AppPtr::from_addr(10), g[0], g[1], g[2]);
+        s.app.take_log();
+        let d = s
+            .add_d3(AppPtr::from_addr(10), g[0], g[1], g[2])
+            .expect("two lines and an axis");
+        (s, d)
+    }
+
+    #[test]
+    fn two_symmetric_lines_ask_the_symmetry_alignment_and_keep_only_one_to_three() {
+        for answer in [0, 4, -1] {
+            let (s, d) = symmetric_lines(answer);
+            let log = s.app.take_log();
+            assert!(log.iter().any(|x| x == "symmetry_alignment(10)"), "{log:?}");
+            assert!(!log.iter().any(|x| x.starts_with("dimension_alignment")));
+            assert_eq!(s.d_nodes[d].data.alignments[0], 0, "the answer {answer} gives 0");
+        }
+    }
+
+    #[test]
+    #[should_panic(expected = "the symmetry alignment and the counter +180 (0x85bd40) come with task B.4")]
+    fn a_kept_symmetry_alignment_stops_at_the_counter_of_set_alignment() {
+        let _ = symmetric_lines(2);
     }
 }

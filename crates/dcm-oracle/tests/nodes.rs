@@ -52,6 +52,7 @@ fn scenario(geometry: Vec<GeometrySpec>, dimensions: Vec<DimensionSpec>, steps: 
         resolutions: None,
         callbacks: Vec::new(),
         geometry,
+        patterns: Vec::new(),
         dimensions,
         variables: Vec::new(),
         parameters: Vec::new(),
@@ -78,6 +79,7 @@ fn dimension(id: u32, kind: i32, value: f64, geometry: Vec<u32>) -> DimensionSpe
         value,
         geometry,
         answers: BTreeMap::new(),
+        multipliers: Vec::new(),
     }
 }
 
