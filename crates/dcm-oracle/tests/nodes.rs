@@ -81,6 +81,8 @@ fn dimension(id: u32, kind: i32, value: f64, geometry: Vec<u32>) -> DimensionSpe
         geometry,
         answers: BTreeMap::new(),
         multipliers: Vec::new(),
+        help_parameters: BTreeMap::new(),
+        parameters: None,
     }
 }
 
@@ -90,6 +92,8 @@ fn shape_name(shape: &Shape) -> &'static str {
         Shape::Point(_) => "point",
         Shape::Line { .. } => "line",
         Shape::Circle { .. } => "circle",
+        Shape::Ellipse { .. } => "ellipse",
+        Shape::Spline(_) => "spline",
     }
 }
 
@@ -523,10 +527,15 @@ static NEAR: [f64; 6] = [0.0, 1e-12, -1e-9, 1e-8, -2e-8, 1e-6];
 /// Make the shape `shape` near the shape `other`: the same position or the same direction, with a small change.
 fn near(shape: Shape, other: &Shape, delta: f64) -> Shape {
     let anchor = match other {
-        Shape::Point(p) | Shape::Line { point: p, .. } | Shape::Circle { center: p, .. } => *p,
+        Shape::Point(p)
+        | Shape::Line { point: p, .. }
+        | Shape::Circle { center: p, .. }
+        | Shape::Ellipse { center: p, .. } => *p,
+        Shape::Spline(spline) => spline.control_points.first().copied().unwrap_or_default(),
     };
     let moved = [anchor[0] + delta, anchor[1] - delta];
     match (shape, other) {
+        (shape @ (Shape::Ellipse { .. } | Shape::Spline(_)), _) => shape,
         (Shape::Line { .. }, Shape::Line { direction, .. }) => Shape::Line {
             point: moved,
             direction: [-direction[0], direction[1] + delta],

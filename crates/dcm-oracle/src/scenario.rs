@@ -87,18 +87,107 @@ pub enum Shape {
         /// The radius
         radius: f64,
     },
+    /// An ellipse (`DCM_ELLIPSE`, 3): `ellipse_center`, `ellipse_direction`, `ellipse_major_radius`, and
+    /// `ellipse_minor_radius` give these values
+    Ellipse {
+        /// The center
+        center: [f64; 2],
+        /// The direction of the major axis
+        direction: [f64; 2],
+        /// The major radius
+        major_radius: f64,
+        /// The minor radius
+        minor_radius: f64,
+    },
+    /// A B-spline (`DCM_SPLINE`, 5). `DCM_add_spline_g` adds it with a `DCM_bs_data` of these values
+    Spline(SplineSpec),
 }
 
 impl Shape {
-    /// Return the values in this sequence: a point (x, y), a line (point, direction), or a circle (center, radius).
+    /// Return the values in this sequence: a point (x, y), a line (point, direction), a circle (center, radius), an
+    /// ellipse (center, direction, major radius, minor radius), or the control points of a spline. O(n) in the
+    /// control points.
     #[must_use]
     pub fn values(&self) -> Vec<f64> {
         match self {
             Self::Point(p) => p.to_vec(),
             Self::Line { point, direction } => vec![point[0], point[1], direction[0], direction[1]],
             Self::Circle { center, radius } => vec![center[0], center[1], *radius],
+            Self::Ellipse {
+                center,
+                direction,
+                major_radius,
+                minor_radius,
+            } => vec![
+                center[0],
+                center[1],
+                direction[0],
+                direction[1],
+                *major_radius,
+                *minor_radius,
+            ],
+            Self::Spline(spline) => spline.control_points.as_flattened().to_vec(),
         }
     }
+}
+
+/// The data of a B-spline: the fields of its `DCM_bs_data`.
+///
+/// The runner computes the mask from the fields: RIGIDITY, PERIODICITY, RATIONALITY, DEGREE, KNOT_VECTOR, and CP_N
+/// (0x1c7) always, CP_G_NODES (0x200) with `control_nodes`, CP_VECTORS (0x400) with `control_points`, and CP_WEIGHTS
+/// (0x800) with `weights`. COMSOL gives 0x3c7 or 0xbc7 (notes, section 123.5).
+#[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SplineSpec {
+    /// The `DCM_bs_rigidity` value. The default is `DCM_BS_RIGIDITY_RIGID`
+    #[serde(default = "rigid_spline")]
+    pub rigidity: EnumValue,
+    /// The `DCM_bs_periodicity`: true gives `DCM_BS_PERIODICITY_PER`
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub periodic: bool,
+    /// The degree
+    pub degree: i32,
+    /// The knot vector: `cp_n + degree + 1` values for a spline that is not periodic
+    pub knots: Vec<f64>,
+    /// The control points as vectors (CP_VECTORS). Give this field or `control_nodes`
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub control_points: Vec<[f64; 2]>,
+    /// The control points as the ids of point geometries (CP_G_NODES), as COMSOL gives them. Each point must be in
+    /// the system before the spline
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub control_nodes: Vec<u32>,
+    /// The weights of a rational spline (CP_WEIGHTS and `DCM_BS_RATIONALITY_RAT`), one for each control point
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub weights: Vec<f64>,
+}
+
+impl SplineSpec {
+    /// Return the number of control points.
+    #[must_use]
+    pub fn control_count(&self) -> usize {
+        self.control_points.len().max(self.control_nodes.len())
+    }
+
+    /// Return the `DCM_bs_data_mask` of the data.
+    #[must_use]
+    pub fn mask(&self) -> u32 {
+        let mut mask = 0x1c7;
+        if !self.control_nodes.is_empty() {
+            mask |= 0x200;
+        }
+        if !self.control_points.is_empty() {
+            mask |= 0x400;
+        }
+        if !self.weights.is_empty() {
+            mask |= 0x800;
+        }
+        mask
+    }
+}
+
+/// The default of [`SplineSpec::rigidity`].
+fn rigid_spline() -> EnumValue {
+    EnumValue::Name("DCM_BS_RIGIDITY_RIGID".to_owned())
 }
 
 /// One geometry of the model.
@@ -137,6 +226,16 @@ pub struct DimensionSpec {
     /// and their negative values for the opposite sequence
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub multipliers: Vec<i32>,
+    /// The help parameters of the dimension, by the id of its geometry. `dimension_parameter` gives the value of the
+    /// geometry. `ellipse_dimension_parameter` gives `DCM_ELLIPSE_PARAMETER_PARAMETER` and the value, or
+    /// `DCM_ELLIPSE_PARAMETER_VECTOR` with no value for a geometry that is not in the map, as COMSOL does
+    /// (`CGDimension::ellipse_dimension_parameter`, BCH 0x6a480). `dimension_parameter_update` changes the value
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub help_parameters: BTreeMap<u32, f64>,
+    /// The two parameters of a dimension on one curve, which `dimension_parameters` gives. The default is (0, 0).
+    /// `dimension_parameters_update` changes them
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parameters: Option<[f64; 2]>,
 }
 
 /// The kind of a node of [`PatternSpec`], and the function that adds it.
@@ -393,6 +492,37 @@ pub enum Step {
     Snapshot,
     /// `DCM_constraint_balance(ds, &n1, &n2, &n3)`. The log gives the result and the three counts.
     ConstraintBalance,
+    /// `DCM_help_parameter(ds, g, d)`: the help parameter of the dimension `dimension` on the geometry `geometry`.
+    HelpParameter {
+        /// The id of the geometry
+        geometry: u32,
+        /// The id of the dimension
+        dimension: u32,
+    },
+    /// `DCM_help_parameters(ds, d, values)`: the two help parameters of the dimension `dimension`.
+    HelpParameters {
+        /// The id of the dimension
+        dimension: u32,
+    },
+    /// `DCM_spline_evaluator(ds, g, t, n, side, values)`: the point and the first `n` derivatives of a spline at the
+    /// parameter t. The log gives the result and `2 (n + 1)` values.
+    SplineEvaluator {
+        /// The id of the spline
+        geometry: u32,
+        /// The parameter t
+        parameter: f64,
+        /// The number n of derivatives, 0 thru 2
+        #[serde(default)]
+        derivatives: i32,
+        /// The `DCM_discontinuity_side`. The default is `DCM_DS_LOWER`, the value of COMSOL
+        #[serde(default = "lower_side")]
+        side: EnumValue,
+    },
+}
+
+/// The default of the side of [`Step::SplineEvaluator`].
+fn lower_side() -> EnumValue {
+    EnumValue::Name("DCM_DS_LOWER".to_owned())
 }
 
 /// The application that the runner simulates: the base set of registered callbacks, and the answers of the callbacks
