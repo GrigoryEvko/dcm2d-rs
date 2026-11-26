@@ -154,7 +154,7 @@ impl<F: Application> System<F> {
     /// The d node goes to the head of the dimension list of the partition `p`, and each bond to the head of the
     /// bond list of its g node. The help points of the ends come from `DCM2_encode_help_points` (0x383710), with
     /// its callbacks.
-    fn new_d_node(
+    pub(super) fn new_d_node(
         &mut self,
         p: Id<Partition>,
         ad: AppPtr,
@@ -196,6 +196,7 @@ impl<F: Application> System<F> {
             unusable: false,
             stored_status: [16; 2],
             no_status: false,
+            extra: [None, None],
         });
         debug_assert_eq!(inserted, d, "the arena gave the announced id");
         let list = self.partitions[p].dimensions;
@@ -222,14 +223,18 @@ impl<F: Application> System<F> {
     }
 
     /// `DCM2_encode_help_points(app, dim, t, G1, G2, pgm)` (0x383710): bit 0 for a help point on G1, bit 1 on
-    /// G2. For the types 0, 6, 7, 18, and 38, each curve end asks `dimension_point`, G1 first.
+    /// G2. For the types 0, 6, 7, 18, and 38, each curve end asks `dimension_point`, G1 first. If G1 and G2 are not
+    /// curves, the result is 0 for all types, before the switch of the type.
     ///
     /// # Panics
     ///
-    /// For an end that needs a parameter (task B.3), and for the types 13, 19 to 22, 36, 49 to 59, and 25
-    /// (tasks B.3 and B.4).
+    /// For an end that needs a parameter (task B.3), and for a curve end of the types 13, 19 to 22, 36, 49 to 59,
+    /// and 25 (tasks B.3 and B.4).
     fn encode_help_points(&mut self, ad: AppPtr, kind: ConstraintKind, g1: Id<GNode>, g2: Id<GNode>) -> u8 {
         let (k1, k2) = (self.geometry(g1).kind, self.geometry(g2).kind);
+        if !is_curve(k1) && !is_curve(k2) {
+            return 0;
+        }
         match kind.0 {
             0 | 6 | 7 | 18 | 38 => {}
             13 | 19..=22 | 25 | 36 | 49..=59 => {
@@ -607,21 +612,32 @@ impl<F: Application> System<F> {
     /// `set_alignment(null)` (slot 258, 0x3ff6b0): the alignment logicals of the dimension data and the alignment
     /// counters of the partition.
     ///
-    /// - The types 4 and 5 (`directly_pp_aligned`, 0x417400) use `set_logicals_from_cached_pp_alignment`.
+    /// - The types 4, 5, and 9 (`directly_pp_aligned`, 0x417400) use `set_logicals_from_cached_pp_alignment`. For
+    ///   the type 9, the port has only the alignment 0, which writes the logicals and no counter.
     /// - The type 7 between two geometries that are not two lines, each with a type bit of 0xF047E
     ///   (`ok_for_fixed_al_tan`, 0x603920), and with an application pointer, uses the cached tangent alignment.
     /// - Other types change nothing.
     ///
     /// # Panics
     ///
-    /// For the type 9: the symmetry alignment comes with task B.4. The circular patterns (dd slot 5) need a
+    /// For the type 9 with an alignment that is not 0: task B.4. The circular patterns (dd slot 5) need a
     /// patterned dimension data, which the slice does not have.
     ///
     /// The full refresh of a d node calls it. `DCM2_d_node::initialise(bool, bool, bool)` (0x414740) also calls it
     /// (slot 258 at 0x41480b), after `activate(true)`, and counts again after the `zero()` of the global data.
     pub(crate) fn set_alignment(&mut self, d: Id<DNode>) {
         let t = self.d_nodes[d].kind.0;
-        assert!(t != 9, "the symmetry alignment comes with task B.4");
+        if t == 9 {
+            // `directly_pp_aligned` (0x417400) is true for the type 9. With the alignment 0, the counters do not
+            // change, and slot 276 of the star d node (0x9cb1e0) has no side effect.
+            let a = self.d_nodes[d].data.pp_alignment();
+            assert!(
+                a == 0,
+                "the symmetry alignment and the counter +180 (0x85bd40) come with task B.4"
+            );
+            self.d_nodes[d].data.set_pp_alignment_logicals(a);
+            return;
+        }
         if matches!(t, 4 | 5) {
             self.set_logicals_from_cached_pp_alignment(d);
             return;

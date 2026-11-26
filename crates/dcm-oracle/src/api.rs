@@ -66,6 +66,15 @@ api_table! {
         *mut ffi::g_node,
         *mut ffi::g_node
     ) -> *mut ffi::d_node;
+    /// `DCM_add_d4(ds, app_ptr, g1, g2, g3, g4)`
+    add_d4 = c"DCM_add_d4": fn(
+        *mut ffi::dimension_system,
+        *mut c_void,
+        *mut ffi::g_node,
+        *mut ffi::g_node,
+        *mut ffi::g_node,
+        *mut ffi::g_node
+    ) -> *mut ffi::d_node;
     /// `DCM_add_r(ds, app_ptr, g)`
     add_r = c"DCM_add_r": fn(*mut ffi::dimension_system, *mut c_void, *mut ffi::g_node) -> *mut ffi::r_node;
     /// `DCM_fix(ds, g)`

@@ -81,9 +81,9 @@ impl Model {
             }
         }
         for spec in &scenario.dimensions {
-            if spec.geometry.is_empty() || spec.geometry.len() > 3 {
+            if spec.geometry.is_empty() || spec.geometry.len() > 4 {
                 return Err(Error::new(format!(
-                    "the dimension {} has {} geometries. Give one, two, or three",
+                    "the dimension {} has {} geometries. Give one, two, three, or four",
                     spec.id,
                     spec.geometry.len()
                 )));

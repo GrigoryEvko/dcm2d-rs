@@ -136,8 +136,37 @@ fn play(which: Which, scenario: &Scenario) -> Log {
     }
 }
 
+/// The file name of the request that calls a stub of the drop-in library, not a scenario.
+const STUB_REQUEST: &str = "stub";
+
+/// The mangled name of a method that is a stub of the drop-in library: `dimension_system::add_d(void *, p_node *,
+/// p_node *)` (0x39fc50).
+const STUB_METHOD: &CStr = c"_ZN16dimension_system5add_dEPvP6p_nodeS2_";
+
+/// Call [`STUB_METHOD`] of the drop-in library with null arguments. The stub reads no argument and stops the process.
+fn call_stub() -> ! {
+    let path = drop_in_path();
+    let library = Library::open(&path)
+        .unwrap_or_else(|error| panic!("cannot open the drop-in library {}: {error}", path.display()));
+    let address = library
+        .symbol(STUB_METHOD)
+        .expect("the drop-in library exports the stub");
+    // SAFETY: the symbol is a method with `this`, an application pointer, and two node pointers. The stub reads no
+    // argument.
+    let stub = unsafe {
+        std::mem::transmute::<*mut c_void, unsafe extern "C" fn(*mut c_void, *mut c_void, *mut c_void, *mut c_void)>(
+            address.as_ptr(),
+        )
+    };
+    let null = std::ptr::null_mut();
+    // SAFETY: refer to the transmute. The stub does not return.
+    unsafe { stub(null, null, null, null) };
+    panic!("the stub {} returned", STUB_METHOD.to_string_lossy())
+}
+
 /// The work of the child process: play the first steps of one scenario through the C++ methods of one library, and
 /// write the log as JSON between [`BEGIN`] and [`END`]. Without the variable [`CHILD_VARIABLE`], the test does nothing.
+/// The file name [`STUB_REQUEST`] calls a stub of the drop-in library.
 #[test]
 #[ignore = "a test of the scenarios starts this test in a child process"]
 fn child_process() {
@@ -152,6 +181,9 @@ fn child_process() {
         .into_iter()
         .find(|which| which.name() == library)
         .unwrap_or_else(|| panic!("the library {library} is not \"original\" or \"drop-in\""));
+    if file == STUB_REQUEST {
+        call_stub();
+    }
     let mut scenario = scenario(file, queries == "1");
     let steps: usize = steps
         .parse()
@@ -516,13 +548,11 @@ fn enquire_agrees() {
 /// standard error stream.
 #[test]
 fn a_stub_stops_only_the_child_process() {
-    // `s5_add_d3_stub` adds a constraint on three geometries at step 4. The C++ method `add_d` with three g nodes is a
-    // stub of the drop-in library.
-    let all = scenario("s5_add_d3_stub", false).steps.len();
+    // The child calls the C++ method `add_d` with two p nodes, which is a stub of the drop-in library.
     let cause =
-        run_child(Which::DropIn, "s5_add_d3_stub", false, all).expect_err("the stub of add_d stops the child process");
+        run_child(Which::DropIn, STUB_REQUEST, false, 0).expect_err("the stub of add_d stops the child process");
     assert!(
-        cause.contains("dimension_system::add_d(void *, g_node *, g_node *, g_node *) has no implementation yet"),
+        cause.contains("dimension_system::add_d(void *, p_node *, p_node *) has no implementation yet"),
         "{cause}"
     );
 }

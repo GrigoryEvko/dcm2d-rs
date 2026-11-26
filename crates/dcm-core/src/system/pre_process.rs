@@ -99,6 +99,7 @@ impl<F: Application> System<F> {
             !matches!(self.partitions[p].last_command, 4 | 7),
             "the move transforms of the last commands 4 and 7 in pre_process_constraints come with task K.5"
         );
+        self.stop_at_multi_geometry_d_nodes(p, "pre_process_constraints", 0x64_4050);
         self.pre_process_bf_bonds(p);
         self.process_directed_distances(p);
         self.mark_unresolvable_identities(p);

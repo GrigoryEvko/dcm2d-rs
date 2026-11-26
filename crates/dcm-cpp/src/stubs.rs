@@ -1,4 +1,4 @@
-//! A stub for each of the 29 methods of the 50 COMSOL imports that the core does not support. A stub writes the name of
+//! A stub for each of the 27 methods of the 50 COMSOL imports that the core does not support. A stub writes the name of
 //! its method to the standard error stream and stops the process. Thus no stub can give an incorrect result.
 //!
 //! The C wrapper of each of these methods is a stub of `dcm-capi` too. A test of this module makes sure of that fact.
@@ -45,20 +45,6 @@ stubs! {
     add_copy_g = "_ZN16dimension_system10add_copy_gEPvP6g_node",
         "dimension_system::add_copy_g(void *, g_node *)", "DCM_add_copy_g":
         fn(app_ptr: *mut c_void, gn: *mut ffi::g_node) -> *mut ffi::g_node;
-    /// `dimension_system::add_d(void *, g_node *, g_node *, g_node *)` (0x39f7e0).
-    add_d3 = "_ZN16dimension_system5add_dEPvP6g_nodeS2_S2_",
-        "dimension_system::add_d(void *, g_node *, g_node *, g_node *)", "DCM_add_d3":
-        fn(app_ptr: *mut c_void, gn1: *mut ffi::g_node, gn2: *mut ffi::g_node, gn3: *mut ffi::g_node) -> *mut ffi::d_node;
-    /// `dimension_system::add_d(void *, g_node *, g_node *, g_node *, g_node *)` (0x39f9f0).
-    add_d4 = "_ZN16dimension_system5add_dEPvP6g_nodeS2_S2_S2_",
-        "dimension_system::add_d(void *, g_node *, g_node *, g_node *, g_node *)", "DCM_add_d4":
-        fn(
-            app_ptr: *mut c_void,
-            gn1: *mut ffi::g_node,
-            gn2: *mut ffi::g_node,
-            gn3: *mut ffi::g_node,
-            gn4: *mut ffi::g_node
-        ) -> *mut ffi::d_node;
     /// `dimension_system::add_d(void *, p_node *, p_node *)` (0x39fc50).
     add_dp = "_ZN16dimension_system5add_dEPvP6p_nodeS2_",
         "dimension_system::add_d(void *, p_node *, p_node *)", "DCM_add_dp":
@@ -183,10 +169,10 @@ mod tests {
 
     /// Each stub has its own symbol, and the count agrees with the module documentation.
     #[test]
-    fn twenty_nine_different_symbols() {
+    fn twenty_seven_different_symbols() {
         let mut symbols: Vec<&str> = STUBS.iter().map(|stub| stub.symbol).collect();
         symbols.sort_unstable();
         symbols.dedup();
-        assert_eq!(symbols.len(), 29);
+        assert_eq!(symbols.len(), 27);
     }
 }

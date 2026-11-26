@@ -78,6 +78,10 @@ impl<F: Application> System<F> {
     /// (`allowed_to_erase`, which gives 1). Then the same flag, or slot 168 of the node with no object at +312, or the
     /// globals byte +25 equal to 0. Thus the erase always occurs in the port.
     pub fn erase_d(&mut self, d: Id<DNode>) {
+        assert!(
+            self.d_nodes[d].extra[0].is_none(),
+            "the erase of a d node with three or four geometries (the hx nodes, 0x61f070) comes with task B.4"
+        );
         let p = self.partition_of_d(d);
         self.set_requires_partitioning(p);
         self.reset_with(p, true, false, true, false);

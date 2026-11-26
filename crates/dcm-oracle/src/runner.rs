@@ -470,7 +470,7 @@ impl Play<'_> {
         Ok(())
     }
 
-    /// Add the node `id`: a geometry, or a dimension on one, two, or three geometries.
+    /// Add the node `id`: a geometry, or a dimension on one, two, three, or four geometries.
     fn add(&mut self, id: u32) {
         let api = self.api;
         let ds = self.ds;
@@ -503,6 +503,10 @@ impl Play<'_> {
                     [g1, g2, g3] => NodePtr::D(self.call("DCM_add_d3", args, || {
                         // SAFETY: `ds` is active, and `g1`, `g2`, and `g3` are active g nodes of it.
                         unsafe { (api.add_d3)(ds, app, *g1, *g2, *g3) }
+                    })),
+                    [g1, g2, g3, g4] => NodePtr::D(self.call("DCM_add_d4", args, || {
+                        // SAFETY: `ds` is active, and `g1` thru `g4` are active g nodes of it.
+                        unsafe { (api.add_d4)(ds, app, *g1, *g2, *g3, *g4) }
                     })),
                     _ => return,
                 }

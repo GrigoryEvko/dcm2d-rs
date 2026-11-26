@@ -1,10 +1,9 @@
-//! The C functions that change the model: `DCM_add_g`, `DCM_add_d`, `DCM_add_r`, `DCM_fix`, `DCM_erase_g`,
-//! `DCM_erase_d`, and `DCM_erase_r`.
+//! The C functions that change the model: `DCM_add_g`, `DCM_add_d`, `DCM_add_d3`, `DCM_add_d4`, `DCM_add_r`,
+//! `DCM_fix`, `DCM_erase_g`, `DCM_erase_d`, and `DCM_erase_r`.
 //!
 //! Each function is a thunk of the original to a method of `dimension_system`, and that method calls the manager
-//! (notes section 7.1). The manager checks a null g node only in `add_d`, `add_r`, and `fix`, and a null node in each
-//! erase. The C functions with three and four g nodes (`DCM_add_d3`, `DCM_add_d4`) stay stubs, because the core has no
-//! constraint on three or four g nodes.
+//! (notes section 7.1). The manager checks a null g node only in the `add_d` functions, `add_r`, and `fix`, and a null
+//! node in each erase.
 //!
 //! An erase sends `DCM_erased_node` for each node that it erases. The callback gets the C pointer of the node, and the
 //! allocation of that pointer stays until the callback returns (refer to `CApp::erased_node`).
@@ -79,6 +78,70 @@ pub unsafe extern "C" fn DCM_add_d(
         let (g1, g2) = (g_node(system, NAME, gn1), g_node(system, NAME, gn2));
         system
             .add_d(AppPtr::from_raw(app_ptr), g1, g2)
+            .map_or(null_mut(), |d| system.app.pointer(NodeId::D(d)).cast())
+    };
+    // SAFETY: the caller guarantees that `ds` is a live system of this library.
+    unsafe { with_system(ds, NAME, null_mut(), work) }
+}
+
+/// `DCM_add_d3(ds, app_ptr, gn1, gn2, gn3)` (0x39a7c0): `dimension_system::add_d(void *, g_node *, g_node *, g_node *)`
+/// (0x39f7e0) calls `DCM2_idim_sys_manager::add_d` (0x68ea70). Refer to `System::add_d3` of the core.
+///
+/// The manager returns null with no other step if a g node is null. The result is also null if the core does not add
+/// the node.
+///
+/// # Safety
+///
+/// `ds` must be a live system of this library. Each g node must be null or a live g node of the system.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn DCM_add_d3(
+    ds: *mut ffi::dimension_system,
+    app_ptr: *mut c_void,
+    gn1: *mut ffi::g_node,
+    gn2: *mut ffi::g_node,
+    gn3: *mut ffi::g_node,
+) -> *mut ffi::d_node {
+    const NAME: &str = "DCM_add_d3";
+    let work = |system: &mut System<CApp>| {
+        if gn3.is_null() || gn2.is_null() || gn1.is_null() {
+            return null_mut();
+        }
+        let [g1, g2, g3] = [gn1, gn2, gn3].map(|gn| g_node(system, NAME, gn));
+        system
+            .add_d3(AppPtr::from_raw(app_ptr), g1, g2, g3)
+            .map_or(null_mut(), |d| system.app.pointer(NodeId::D(d)).cast())
+    };
+    // SAFETY: the caller guarantees that `ds` is a live system of this library.
+    unsafe { with_system(ds, NAME, null_mut(), work) }
+}
+
+/// `DCM_add_d4(ds, app_ptr, gn1, gn2, gn3, gn4)` (0x39a7d0): `dimension_system::add_d(void *, g_node *, g_node *,
+/// g_node *, g_node *)` (0x39f9f0) calls `DCM2_idim_sys_manager::add_d` (0x68ece0). Refer to `System::add_d4` of the
+/// core.
+///
+/// The manager returns null with no other step if a g node is null. The result is also null if the core does not add
+/// the node.
+///
+/// # Safety
+///
+/// `ds` must be a live system of this library. Each g node must be null or a live g node of the system.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn DCM_add_d4(
+    ds: *mut ffi::dimension_system,
+    app_ptr: *mut c_void,
+    gn1: *mut ffi::g_node,
+    gn2: *mut ffi::g_node,
+    gn3: *mut ffi::g_node,
+    gn4: *mut ffi::g_node,
+) -> *mut ffi::d_node {
+    const NAME: &str = "DCM_add_d4";
+    let work = |system: &mut System<CApp>| {
+        if gn1.is_null() || gn2.is_null() || gn3.is_null() || gn4.is_null() {
+            return null_mut();
+        }
+        let [g1, g2, g3, g4] = [gn1, gn2, gn3, gn4].map(|gn| g_node(system, NAME, gn));
+        system
+            .add_d4(AppPtr::from_raw(app_ptr), g1, g2, g3, g4)
             .map_or(null_mut(), |d| system.app.pointer(NodeId::D(d)).cast())
     };
     // SAFETY: the caller guarantees that `ds` is a live system of this library.

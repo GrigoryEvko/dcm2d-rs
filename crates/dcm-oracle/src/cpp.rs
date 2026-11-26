@@ -180,6 +180,7 @@ impl DcmApi {
             add_g: method!(library, c"_ZN16dimension_system5add_gEPv"),
             add_d: method!(library, c"_ZN16dimension_system5add_dEPvP6g_nodeS2_"),
             add_d3: method!(library, c"_ZN16dimension_system5add_dEPvP6g_nodeS2_S2_"),
+            add_d4: method!(library, c"_ZN16dimension_system5add_dEPvP6g_nodeS2_S2_S2_"),
             add_r: method!(library, c"_ZN16dimension_system5add_rEPvP6g_node"),
             fix: method!(library, c"_ZN16dimension_system3fixEP6g_node"),
             erase_g: method!(library, c"_ZN16dimension_system5eraseEP6g_node"),
