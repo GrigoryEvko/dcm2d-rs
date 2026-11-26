@@ -829,3 +829,22 @@ fn the_delete_after_a_part_child_sends_no_callback_for_the_child() {
     let erased = log.iter().filter(|l| l.starts_with("erased_node")).count();
     assert_eq!(erased, 5);
 }
+
+#[test]
+fn a_part_child_sends_no_status() {
+    let (mut s, g) = shared_line();
+    s.partition();
+    let p1 = s.partition_list[0];
+    let child = s.g_nodes[g[0]].part_children[0];
+    // A changed status of the child: the output of the parent node would send `g_status`.
+    s.g_nodes[child].status = 1;
+    s.g_nodes[child].underdefined = 0;
+    s.app.take_log();
+    s.output_partition(p1, false);
+    assert!(
+        s.app
+            .take_log()
+            .iter()
+            .all(|l| !l.starts_with("g_status") && !l.starts_with("new_underdefined_status"))
+    );
+}

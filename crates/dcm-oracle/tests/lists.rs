@@ -312,7 +312,8 @@ fn probe(oracle: &Oracle, functions: &PartitionSteps, file: &str, solve: usize, 
 /// the distance 11 on the child, and P2 [1, 2] with the bond of the distance 10 on the line. In `k3c_join_shared_line`,
 /// the distance 12 merges the two partitions, and `undo_splits` of the merge gives the bond of the child back to the
 /// line: the lists agree at the start of the second solve and after each step. A probe of the second solve of
-/// `k3c_erase_shared_group` stops the test process with a segmentation fault in the original. The cause is not known.
+/// `k3c_erase_shared_group` stops the test process with a segmentation fault. The location and the cause of the fault
+/// are not known.
 ///
 /// In `o4_angle_lines`, the lists agree ([2, 3, 4, 1]), and the two libraries make the passive coincident between
 /// the fixed line 1 and the fixed point 4. `passify_unusable_dimensions` (0x6305b0) of `pre_process_bf_bonds`
