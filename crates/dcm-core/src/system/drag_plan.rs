@@ -157,46 +157,58 @@ impl<F: Application> System<F> {
     }
 
     /// `DCM2_idimension_system::prepare_drag(n, nodes, transformations, matrices, values, command, a7, &last)`
-    /// (0x436530) for a reset partition. The result is `None` after a user abort, else the last status (`false`).
-    /// O(n log n) in the nodes, as `order_dcm`.
+    /// (0x436530). The result is `None` after a user abort, else the last status. O(n log n) in the nodes, as
+    /// `order_dcm`.
     ///
     /// 1. The byte +2785 = 0 and the last status 0.
     /// 2. A reset partition (`is_reset`: the last command is 0) takes the reset path: `set_executing(command)`,
     ///    `reset(false, false, true, false)`, the apply-transforms state 1 (`mov esi, 1` at 0x4369ca), `order_dcm` if
     ///    option 10160 (`FORDER_DRAG`) is on, `initialise_nodes(false)`, `reset_inversion_caches`, and the abort test
     ///    with `clean_up_abort`.
-    /// 3. `set_executing(command)` again, then the drag arrays. For each drag: the node, the type, the identity
+    /// 3. A partition that is not reset (the drag after a drag with no reset): with `e_status` 1 or 3,
+    ///    [`Self::inter_eq_current`] and [`Self::update_inversion_inter_caches`], and the last status 1. The
+    ///    `e_status` 3 becomes 1. `splines_and_conics_inter_eq_current` acts only on splines and conics.
+    /// 4. `set_executing(command)` again, then the drag arrays. For each drag: the node, the type, the identity
     ///    transform, and the value 0. If the node is not fixed by a lock, the transform reads the matrix
     ///    (`set_transform(m, A, E)`). A transform that is the identity to E and the linear accuracy gives the node the
-    ///    bit 0x100 of +488. With `e_status` 0, `init_drag` makes the drag data.
-    /// 4. `replace_offsets`.
+    ///    bit 0x100 of +488. With `e_status` 0, `init_drag` makes the drag data. The original keeps the arrays if the
+    ///    count of the drags does not change, and writes each entry again.
+    /// 5. `replace_offsets`.
     ///
     /// # Panics
     ///
-    /// For a partition that is not reset (`e_status` 1, 2, or 3 with a drag command: the second drag with no reset),
-    /// for a drag type that does not take the path of the type 0 (the radius, offset, and scale drags, and the
-    /// translation of a line), and for a dragged set (task K.5).
+    /// For a partition that is not reset with `e_status` 2 (the drag after an undo with no reset), for a drag type
+    /// that does not take the path of the type 0 (the radius, offset, and scale drags, and the translation of a line),
+    /// and for a dragged set (task K.5).
     pub fn prepare_drag(&mut self, p: Id<Partition>, drags: &[Drag], command: i32) -> Option<bool> {
         self.partitions[p].solved_statuses_set = false;
-        let q = &self.partitions[p];
-        assert!(
-            q.last_command == 0,
-            "prepare_drag (0x436530) of a partition that is not reset (the last command {}, e_status {}) comes with \
-             task K.5",
-            q.last_command,
-            q.e_status
-        );
-        self.partitions[p].last_command = command;
-        self.reset_with(p, false, false, true, false);
-        self.globals.apply_state = ApplyState(1);
-        if self.globals.options.flag(ORDER_DRAG) {
-            self.order_dcm(p);
-        }
-        self.initialise_nodes(p, false);
-        self.reset_inversion_caches(p);
-        if self.user_abort(false) {
-            self.clean_up_abort(p);
-            return None;
+        let mut last = false;
+        if self.partitions[p].last_command == 0 {
+            self.partitions[p].last_command = command;
+            self.reset_with(p, false, false, true, false);
+            self.globals.apply_state = ApplyState(1);
+            if self.globals.options.flag(ORDER_DRAG) {
+                self.order_dcm(p);
+            }
+            self.initialise_nodes(p, false);
+            self.reset_inversion_caches(p);
+            if self.user_abort(false) {
+                self.clean_up_abort(p);
+                return None;
+            }
+        } else {
+            let e_status = self.partitions[p].e_status;
+            assert!(
+                e_status != 2,
+                "prepare_drag (0x436530) of an undone partition with no reset (toggle_status and \
+                 undo_inversions_to_previous) comes with task K.5"
+            );
+            if e_status == 1 || e_status == 3 {
+                self.inter_eq_current(p);
+                self.update_inversion_inter_caches(p);
+                self.partitions[p].e_status = 1;
+                last = true;
+            }
         }
         self.partitions[p].last_command = command;
         let (angular, epsilon, accuracy) = (
@@ -239,7 +251,23 @@ impl<F: Application> System<F> {
         }
         self.partitions[p].drag_arrays = arrays;
         self.replace_offsets(p);
-        Some(false)
+        Some(last)
+    }
+
+    /// `DCM2_idimension_system::update_inversion_inter_caches()` (0x63c7e0):
+    /// `DCM2_geometry::update_inversion_flag_inter_cache` (0x6636b0) on each geometry of the unknown, the resolved,
+    /// and the unresolved list. For a circle (the type bits 0x404), bit 1 of +376 becomes bit 2. O(n).
+    pub fn update_inversion_inter_caches(&mut self, p: Id<Partition>) {
+        let q = &self.partitions[p];
+        for list in [q.unknown, q.resolved, q.unresolved] {
+            for g in nodes_of(&self.g_nodes, &self.g_lists, list) {
+                let geometry = self.geometry_mut(g);
+                if geometry.type_bit & CIRCLE_TYPE_BITS != 0 {
+                    let flags = geometry.inversion_376;
+                    geometry.inversion_376 = if flags & 4 == 0 { flags & !2 } else { flags | 2 };
+                }
+            }
+        }
     }
 
     /// `DCM2_idimension_system::reset_inversion_caches()` (0x63c7a0): `DCM2_geometry::reset_inversion_flag_cache`
@@ -594,12 +622,45 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "task K.5")]
-    fn prepare_drag_of_a_partition_that_is_not_reset_stops() {
+    #[should_panic(expected = "prepare_drag (0x436530) of an undone partition with no reset")]
+    fn prepare_drag_of_an_undone_partition_that_is_not_reset_stops() {
         let (mut s, [g1, _]) = system();
         let p = s.partition_of(g1);
-        s.partitions[p].last_command = 1;
+        s.partitions[p].last_command = 5;
+        s.partitions[p].e_status = 2;
         s.prepare_drag(p, &[drag(g1, 1.0)], 5);
+    }
+
+    #[test]
+    fn prepare_drag_after_a_drag_keeps_the_plan_and_gives_the_last_status() {
+        let (mut s, [g1, _]) = system();
+        let p = s.partition_of(g1);
+        s.partitions[p].last_command = 5;
+        s.partitions[p].e_status = 3;
+        s.globals.apply_state = ApplyState(4);
+        s.g_nodes[g1].status = 7;
+        assert_eq!(s.prepare_drag(p, &[drag(g1, 1.0)], 5), Some(true));
+        // No reset: the state stays, and the inter status gets the current status. The e_status 3 becomes 1.
+        assert_eq!(s.globals.apply_state, ApplyState(4));
+        assert_eq!(s.g_nodes[g1].previous_status[0], 7);
+        assert_eq!((s.partitions[p].e_status, s.partitions[p].last_command), (1, 5));
+        assert_eq!(s.partitions[p].drag_arrays.nodes, vec![g1]);
+    }
+
+    #[test]
+    fn the_inversion_inter_cache_of_a_circle_gets_the_inversion_bit() {
+        let (mut s, [g1, _]) = system();
+        s.app.shapes.insert(3, Shape::Circle([0.0, 0.0], 1.0));
+        let circle = s.add_g(AppPtr::from_addr(3)).expect("a circle");
+        let p = s.partition_of(circle);
+        s.geometry_mut(circle).inversion_376 = 4;
+        s.geometry_mut(g1).inversion_376 = 4;
+        s.update_inversion_inter_caches(p);
+        assert_eq!(s.geometry(circle).inversion_376, 6);
+        assert_eq!(s.geometry(g1).inversion_376, 4);
+        s.geometry_mut(circle).inversion_376 = 3;
+        s.update_inversion_inter_caches(p);
+        assert_eq!(s.geometry(circle).inversion_376, 1);
     }
 
     #[test]

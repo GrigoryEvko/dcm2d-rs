@@ -333,7 +333,9 @@ impl<F: Application> System<F> {
     ///    spline or conic.
     /// 2. `reset_geometry_for_compute` and `reset_positioned` on the resolved and the unresolved list.
     /// 3. `re_initialise(b)` on the resolved, the unresolved, and the unknown list, with b = `e_status` ≠ 0, the last
-    ///    command 1, 5, or 6, and `geometries_in_synch`.
+    ///    command 1, 5, or 6, and `geometries_in_synch` (0x63be10: the apply-transforms state 4, 5, 8, or 13). The
+    ///    flag b acts only on the object at g node +336 and in slot 44 of the node data of a spline or a conic
+    ///    (0x5e5700, 0x5dff60). The slice has none of them, thus the port does not compute b.
     /// 4. `DCM2_d_node_list::reset_for_compute(a1)` on the dimension list and the system dimension list: the reset of
     ///    the d status (refer to [`Self::reset_d_status`]). The r lists and the e lists of the drag scenarios are
     ///    empty.
@@ -345,15 +347,11 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For a partition that is not reset (`geometries_in_synch`), for r nodes, and for circles (task K.5).
+    /// For r nodes and for circles (task K.5).
     pub fn reset_for_compute_for_drag(&mut self, p: Id<Partition>, a1: bool) -> bool {
         let _ = a1;
         let q = &self.partitions[p];
         let (resolved, unresolved, unknown) = (q.resolved, q.unresolved, q.unknown);
-        assert!(
-            q.e_status == 0 || !matches!(q.last_command, 1 | 5 | 6),
-            "geometries_in_synch in reset_for_compute_for_drag (0x4379d0) comes with task K.5"
-        );
         assert!(
             q.radii.is_none_or(|r| self.r_lists[r].is_empty()) && q.global_data.circles == 0,
             "the r nodes and the circles of reset_for_compute_for_drag (0x4379d0) come with task K.5"
