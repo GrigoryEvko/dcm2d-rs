@@ -201,7 +201,7 @@ fn ffi(spec: &Spec) -> Result<String, String> {
         }
     }
     for t in &spec.types {
-        if t.status == "opaque" {
+        if t.status == "opaque" || t.status == "partial" {
             line!(
                 out,
                 "/// The C {} `{}`. Only pointers to it go through the interface.",
@@ -210,6 +210,18 @@ fn ffi(spec: &Spec) -> Result<String, String> {
             );
             line!(out, "///");
             line!(out, "/// Layout: {}.", t.basis);
+            if t.status == "partial" {
+                // The types of the fields are not known, thus the Rust type stays opaque.
+                line!(out, "///");
+                line!(
+                    out,
+                    "/// The known byte offsets of the fields (the types are not known):"
+                );
+                line!(out, "///");
+                for f in &t.fields {
+                    line!(out, "/// - {}: `{}`", f.offset, f.name);
+                }
+            }
             line!(out, "#[repr(C)]");
             line!(out, "pub struct {} {OPAQUE_BODY}", t.name);
         } else if !t.fields.is_empty() {
@@ -573,7 +585,11 @@ fn header(spec: &Spec) -> Result<String, String> {
     line!(out, "extern \"C\" {{");
     line!(out, "#endif");
     line!(out, "");
-    for t in spec.types.iter().filter(|t| t.status == "opaque") {
+    for t in spec
+        .types
+        .iter()
+        .filter(|t| t.status == "opaque" || t.status == "partial")
+    {
         line!(out, "typedef struct {0} {0};", t.name);
     }
     for e in spec.public_enums() {
@@ -591,7 +607,7 @@ fn header(spec: &Spec) -> Result<String, String> {
     for t in spec
         .types
         .iter()
-        .filter(|t| t.status != "opaque" && !t.fields.is_empty())
+        .filter(|t| t.status != "opaque" && t.status != "partial" && !t.fields.is_empty())
     {
         line!(out, "");
         line!(out, "/* {} */", c_comment(&t.basis));
