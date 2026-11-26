@@ -209,6 +209,11 @@ pub struct SplineGeometry {
     /// control vector. `update_spline` also links each node and the spline with slot 154 (+1232) of the two g nodes:
     /// the solve of a spline with control g nodes reads this list (task B.3).
     pub control_nodes: Vec<Option<Id<GNode>>>,
+    /// The curve of the `DCM2_spl_2d` "previous" (+2816): `previous_eq_current` (0x5dd2f0) copies the current curve
+    /// into it
+    pub previous: BsCurve,
+    /// The curve of the `DCM2_spl_2d` "inter" (+2104): `inter_eq_current` (0x5dd300) copies the current curve into it
+    pub inter: BsCurve,
 }
 
 impl SplineGeometry {
@@ -231,6 +236,8 @@ impl SplineGeometry {
             parameterisation: 1,
             scalability: 0,
             control_nodes: Vec::new(),
+            previous: BsCurve::new(0, Vec::new(), Vec::new()),
+            inter: BsCurve::new(0, Vec::new(), Vec::new()),
         }
     }
 }
@@ -648,6 +655,116 @@ impl<F: Application> System<F> {
         } else {
             end.help.new_parameter(t, limits, tol);
         }
+    }
+
+    /// `DCM2_spline_g_node_data::initialise()` (slot 45 of the node data, 0x999790) in `DCM2_g_node::initialise` of
+    /// the spline `g`. O(n) in the control points.
+    ///
+    /// 1. If option 17701 (`FV77_CP_VECTORS`) is off, `will_call_application_spline_update(0)` can call the
+    ///    application (`spline_update_int`).
+    /// 2. A spline that is not a split child (slot 62, `original`) copies its current curve into "previous" and
+    ///    "inter" (`previous_eq_current`, `inter_eq_current`). `DCM2_spl_2d::reload` (0x985b40) calls `init(spline,
+    ///    1)` (0x9856d0), which reads the curve through the getters of the spline. The port copies the curve.
+    /// 3. `DCM2_ic_node::initialise` of each interpolation condition: the port has none.
+    /// 4. The base `DCM2_g_node_data::initialise` (0x5de470) writes the node data +16 and +24, which the port does not
+    ///    keep.
+    ///
+    /// # Panics
+    ///
+    /// If option 17701 is off, or if the spline is a split child (task B.3).
+    pub(crate) fn initialise_spline(&mut self, g: Id<GNode>) {
+        assert!(
+            self.globals.options.flag(CP_VECTOR_RULES),
+            "DCM2_spline_g_node_data::initialise (0x999790) with the option FV77_CP_VECTORS off comes with task B.3"
+        );
+        assert!(
+            !self.split_nodes.parent.contains_key(&g),
+            "DCM2_spline_g_node_data::initialise (0x999790) of a split spline comes with task B.3"
+        );
+        let spline = self
+            .geometry_mut(g)
+            .spline
+            .as_deref_mut()
+            .expect("the g node is a spline");
+        spline.previous = spline.curve.clone();
+        spline.inter = spline.curve.clone();
+    }
+
+    /// The case 5 of `DCM2_gm_box(geometry, box, true)` (0x5bf330): add five points of the spline `g` to the box. O(p²)
+    /// in the degree.
+    ///
+    /// The limits come from slot 66 (`parametric_limits`, the first output is hi). The slot 67 of a geometry that is
+    /// not a loop (`loop_gnode_exterior_parametric_limits`, 0x76f230) changes nothing. The step d is (`mapped_parameter`
+    /// of hi − lo) × 0.25. The loop starts at lo and adds d after each point (`addsd`). Each point is
+    /// `unmapped_parameter` of t, then [`Self::spline_point`]. The discontinuity map (+448) of a spline holds no
+    /// discontinuity (its `refresh`, 0x3c07b0, writes the count 0 for the type 5), thus the two maps give their
+    /// parameter. Measured in `b3_comsol_spline`: the parameters 0, 0.25, 0.5, 0.75, and 1 with the points of the curve.
+    ///
+    /// # Panics
+    ///
+    /// For a periodic spline, and for the stops of [`Self::spline_point`].
+    pub(crate) fn box_spline(&self, g: Id<GNode>, b: &mut super::prepare::Box2) {
+        let limits = self.spline(g).limits;
+        assert!(
+            limits.limited,
+            "DCM2_gm_box (0x5bf330) of a periodic spline (map_to_period) comes with task B.3"
+        );
+        let d = (limits.hi - limits.lo) * 0.25;
+        let mut t = limits.lo;
+        for _ in 0..5 {
+            b.add(self.spline_point(g, t));
+            t += d;
+        }
+    }
+
+    /// The point of the spline `g` at `t` in the apply state: `DCM2_spline::parametric_evaluator(t, P, null, null,
+    /// null, true, DCM_PN_DEFAULT, false)` (0x5dc540) and `smooth_evaluator` (slot 62, 0x5dc1f0). O(p²) in the degree.
+    ///
+    /// The extensions (+472, +480) are null for an application spline. The limits clamp t: t > hi gives hi
+    /// (`comisd` with `ja`), else `maxsd(lo, t)`. `DCM_PN_DEFAULT` calls the smooth evaluator with the span −1, thus
+    /// the span comes from `span_index` with [`Side::Lower`]. The curve is the curve of the "app-spl" (+520): the
+    /// pointer +1384 to a different `DCM2_spl_2d` is null in the measured boxes of `b3_comsol_spline`, and the port does
+    /// not keep it. In an apply state that is not 0, the transform of the geometry applies if
+    /// `DCM2_transform_2d::am_i_identity` is false.
+    ///
+    /// # Panics
+    ///
+    /// For a periodic spline, for a transform that is not exactly the identity (the tolerances of `am_i_identity` and
+    /// `apply`, task B.3), and for the stops of [`BsCurve::evaluate`].
+    pub(crate) fn spline_point(&self, g: Id<GNode>, t: f64) -> d3u::geom::Vec2 {
+        let spline = self.spline(g);
+        let limits = spline.limits;
+        assert!(
+            limits.limited,
+            "DCM2_spline::parametric_evaluator (0x5dc540) of a periodic spline (map_to_period) comes with task B.3"
+        );
+        let t = if t > limits.hi {
+            limits.hi
+        } else if limits.lo > t {
+            limits.lo
+        } else {
+            t
+        };
+        let curve = &spline.curve;
+        let s = curve.span_index(t, Side::Lower);
+        let [x, y] = curve.evaluate(s, t, 0)[0];
+        let state = self.globals.apply_state;
+        if state.0 != 0 {
+            let r = &self.globals.resolutions;
+            let tr = self.geometry(g).slots.read(state, r.angular, r.relative);
+            let identity = tr.c == 1.0
+                && tr.s == 0.0
+                && tr.offset_1 == 0.0
+                && tr.offset_2 == 0.0
+                && tr.tx == 0.0
+                && tr.ty == 0.0
+                && tr.scale.kind() == 0;
+            assert!(
+                identity,
+                "the transform of a spline point in DCM2_spline::smooth_evaluator (0x5dc1f0) comes with task B.3"
+            );
+        }
+        d3u::geom::Vec2::new(x, y)
     }
 
     /// `DCM2_g_node::add_application_g_node(b)` (slot 154, 0x5e7270) and `DCM2_g_node_origins::add_application_g_node`
@@ -1199,6 +1316,33 @@ mod tests {
         s.update_spline_cache(g, true, 0);
         assert!(s.app.take_log().is_empty());
         assert_eq!(s.spline(g).curve.points[1], [1.0, 2.0, 1.0]);
+    }
+
+    #[test]
+    fn the_box_of_a_spline_holds_five_points_of_the_curve() {
+        use crate::system::prepare::Box2;
+        let (s, g, _) = comsol();
+        // The limits clamp the parameter.
+        let point = |t: f64| {
+            let p = s.spline_point(g, t);
+            [p.x, p.y]
+        };
+        assert_eq!(point(-1.0), [0.0, 0.0]);
+        assert_eq!(point(0.5), [2.0, 2.0]);
+        assert_eq!(point(2.0), [4.0, 0.0]);
+        // The points at 0.25 and 0.75 have y = 1.75, thus the box is (0, 4) by (0, 2).
+        let mut b = Box2::UNSET;
+        s.box_spline(g, &mut b);
+        assert_eq!([b.xmin, b.xmax, b.ymin, b.ymax], [0.0, 4.0, 0.0, 2.0]);
+    }
+
+    #[test]
+    fn the_initialise_copies_the_curve_into_previous_and_inter() {
+        let (mut s, g, _) = comsol();
+        assert!(s.spline(g).previous.points.is_empty());
+        s.initialise_spline(g);
+        let spline = s.spline(g);
+        assert_eq!((&spline.previous, &spline.inter), (&spline.curve, &spline.curve));
     }
 
     #[test]
