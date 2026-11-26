@@ -226,7 +226,7 @@ impl<F: Application> System<F> {
         if geometry.is_not_geometry() {
             return;
         }
-        match geometry.cached {
+        match self.cached_value(g) {
             Some(GeometryValue::Point { position }) => b.add(self.transformed_position(g, position)),
             Some(GeometryValue::Line { point, .. }) => b.add(self.transformed_position(g, point)),
             Some(GeometryValue::Circle { centre, radius }) => {
@@ -250,7 +250,7 @@ impl<F: Application> System<F> {
     fn box_geometry(&self, p: Id<super::Partition>, b: &mut Box2) {
         let unknown = self.partitions[p].unknown;
         for g in nodes_of(&self.g_nodes, &self.g_lists, unknown) {
-            if !self.geometry(g).internal {
+            if !self.system_node(g) {
                 self.box_node(g, b);
             }
         }
@@ -306,7 +306,7 @@ impl<F: Application> System<F> {
     /// which is null for a partition list. A node of the slice has no p nodes. `modify_type_classes` (0xb32240)
     /// is true only if the types table has the status 1. Interpretation, not read: no writer of 1 runs before
     /// `initialise_nodes`, thus `create_new_type_classes` does not run.
-    pub(super) fn initialise_g_node(&mut self, p: Id<Partition>, g: Id<GNode>) {
+    pub(crate) fn initialise_g_node(&mut self, p: Id<Partition>, g: Id<GNode>) {
         let k = super::edit::status_slot(self.globals.apply_state.0);
         let last_command = self.partitions[p].last_command;
         let iteration = self.solve_iteration;
@@ -549,26 +549,36 @@ impl<F: Application> System<F> {
     ///    the system equation list (+200), and of the soft references (+216). The port has only the system
     ///    dimension list: slot 21 on its head until it is empty ([`Self::erase_system_dimensions`]). It holds the
     ///    between-fixed d nodes of `prune_overconstrained`. The pre-resolve lists (+120, +128) are empty.
-    /// 3. `DCM2_d_node_list::clean_up` on the dimension list: slot 37 of a d node (`DCM2_d_node::clean_up`,
-    ///    0x414c90) moves a bond back to its initial g node. Only an identity or a split moves a bond, and the slice
-    ///    has none. The other d and r lists are empty.
+    /// 3. `DCM2_d_node_list::clean_up` on the dimension list, from the head: slot 37 of a d node
+    ///    (`DCM2_d_node::clean_up`, 0x414c90) moves a bond back to its initial g node ([`Self::clean_up_d_node`]).
+    ///    Only `split_radius` moves a bond in the slice. The other d lists are empty. The r nodes have no state for
+    ///    `DCM2_r_node_list::clean_up`.
     /// 4. The unresolved list (+80), the resolved list (+72), and the unresolvable list (+88) move into the unknown
     ///    list, each node to the head. Thus the unknown list becomes reverse(unresolvable) ++ reverse(resolved) ++
     ///    reverse(unresolved) ++ the old unknown list.
-    /// 5. The temporary lists "gtemp" and "gtemp2" keep this order. Slot 255, slot 315 (`null_system_pointers`),
-    ///    `restore_cf_list`, and `restore_offset_tree` have no effect on a plain g node. Slot 37
-    ///    (`DCM2_g_node::clean_up`, 0x5fb440) deletes the rigid transforms of the geometry (slot 25, 0x5b0ae0). The
-    ///    other objects of that function have no state in the port.
+    /// 5. The temporary lists "gtemp" and "gtemp2" keep this order. The nodes go back into the unknown list from its
+    ///    tail, and each node gets slot 37 (`DCM2_g_node::clean_up`, 0x5fb440) after its move. Slot 255, slot 315
+    ///    (`null_system_pointers`), `restore_cf_list`, and `restore_offset_tree` have no effect on a plain g node.
+    ///    Slot 37 deletes the rigid transforms of the geometry (slot 25, 0x5b0ae0). Then, if `system(true)` (slot 55)
+    ///    is true, it erases the node (slot 21): a split child ([`Self::erase_split_child`]). The other objects of
+    ///    that function have no state in the port.
     /// 6. `set_undo_for_dynamic`, the two heaps with their hash tables, the artificially fixed object, the g2
     ///    object at +72, `initialise_step_handlers(false)`, the byte +2537, and the dword +2528 have no state in
     ///    the port. The resolve stage makes its own heaps.
     ///
+    /// Thus the removal of a split child occurs in the order of the original: the CONCENTRIC of the split goes in
+    /// step 2, the moved bonds go back in step 3, and the child goes in step 5 with an empty bond list.
+    ///
     /// # Panics
     ///
-    /// If an internal g node is in a list: `DCM2_g_node::clean_up` erases it (slot 21).
+    /// If an internal g node that is not a split child is in a list: `DCM2_g_node::erase` of an application node
+    /// sends `erasing` to the partition (task G.7).
     fn clean_up_nodes(&mut self, p: Id<Partition>) {
         self.partitions[p].global_data.types_table = 0;
         self.erase_system_dimensions(p);
+        for d in nodes_of(&self.d_nodes, &self.d_lists, self.partitions[p].dimensions) {
+            self.clean_up_d_node(d);
+        }
         let partition = &self.partitions[p];
         let (unknown, resolved, unresolved) = (partition.unknown, partition.resolved, partition.unresolved);
         let sources = [Some(unresolved), Some(resolved), partition.plan.unresolvable];
@@ -581,15 +591,27 @@ impl<F: Application> System<F> {
                 |nodes, lists, node, target| move_to_list(nodes, lists, node, target, None),
             );
         }
-        for g in nodes_of(&self.g_nodes, &self.g_lists, unknown) {
-            let node = &mut self.g_nodes[g];
-            assert!(
-                !self.geometries[node.geometry].internal,
-                "the erase of an internal g node in clean_up comes with the resolve stage"
-            );
+        for g in nodes_of(&self.g_nodes, &self.g_lists, unknown).into_iter().rev() {
+            let node = &self.g_nodes[g];
             if !self.geometries[node.geometry].is_not_geometry() {
-                self.geometries[node.geometry].slots.rigid = None;
-                self.geometries[node.geometry].slots.rigid_copy = None;
+                let slots = &mut self.geometries[node.geometry].slots;
+                slots.rigid = None;
+                slots.rigid_copy = None;
+            }
+            // `system(true)` (0x5e4610): bit 0 of +492 selects bit 1 of +492, else slot 6 of the geometry.
+            let flags = self.g_nodes[g].flags_492;
+            let system = if flags & 1 != 0 {
+                flags & 2 != 0
+            } else {
+                self.geometry_internal(g)
+            };
+            if self.g_nodes[g].original.is_some() {
+                self.erase_split_child(g);
+            } else {
+                assert!(
+                    !system,
+                    "the erase of an internal application g node in clean_up (0x5fb5b0) comes with task G.7"
+                );
             }
         }
     }

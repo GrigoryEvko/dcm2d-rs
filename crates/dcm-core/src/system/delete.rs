@@ -58,9 +58,12 @@ impl<F: Application> System<F> {
     /// it out of the manager list), and the destructor of the main partition (0x641d90): `reset(1, 0, 1, 0)`
     /// (0x641bd0) and then `erase_all` (0x630fb0). O(n) in the nodes and the partitions.
     ///
+    /// The reset of a solved partition removes each split child with no callback (refer to `clean_up_nodes`). Thus
+    /// `erase_all` finds only application nodes.
+    ///
     /// # Panics
     ///
-    /// If the reset of a solved partition finds an internal g node (refer to `clean_up_nodes`).
+    /// If the reset of a solved partition finds an internal application g node (refer to `clean_up_nodes`).
     pub fn delete(mut self) -> F {
         self.merge_all();
         let main = self.main;

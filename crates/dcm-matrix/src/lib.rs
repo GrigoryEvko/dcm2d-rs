@@ -38,6 +38,7 @@ pub use dcm_types::ffi::DCM_maths_frustum_functions;
 
 pub mod general;
 mod ops;
+pub mod rank;
 pub mod sparse;
 pub mod svd;
 pub mod system;
@@ -46,6 +47,7 @@ pub use general::{
     Lapack, SolveOutcome, calculate_aat, calculate_aat_non_sparse, calculate_aat_sparse,
     maths_frustum_solve_general_linear, solve_general_linear,
 };
+pub use rank::{MatrixRank, matrix_rank};
 pub use sparse::{SparseCol, SparseOutcome, solve_sparse_linear_system};
 pub use svd::{form_nr_svd, solve_degenerate_linear, solve_general_linear_from_nr_svd};
 pub use system::{LuSolver, PluFactors, plu_factorise, solve_1x1, solve_2x2, solve_nxn};

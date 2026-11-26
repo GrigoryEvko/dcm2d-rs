@@ -110,8 +110,7 @@ impl<F: Application> System<F> {
     ///
     /// If the geometry has no cached value: the cache refresh reads each geometry before `partition()`.
     fn value(&self, g: Id<GNode>) -> GeometryValue {
-        self.geometry(g)
-            .cached
+        self.cached_value(g)
             .expect("a fixed geometry of partition() has a cached value")
     }
 
@@ -621,6 +620,26 @@ impl<F: Application> System<F> {
             "the measured alignment (0x6003f0) of a between-fixed PARALLEL or PERPENDICULAR in \
              prune_overconstrained comes with task L.3"
         );
+        let d = self.make_constraint(g1, g2, kind, b.list);
+        self.d_nodes[d].flags |= BETWEEN_FIXED;
+        d
+    }
+
+    /// `DCM2_g_node::make_constraint(g2, kind, D, null, a5, null, true, NOT_SPECIFIED, a9, false)` (0x5f0ff0) on
+    /// `g1` for a plain d node with no application pointer: the d node of the type `kind` between `g1` and `g2`, at
+    /// the head of the list `list`. Refer to [`Self::make_between_fixed`] for the steps. O(1).
+    ///
+    /// The flag word +296 gets the bits of `initialise` (0x414740). `shares_offset_tree` (0x76a180) is false,
+    /// because slot 12 of the plain node data (`offset_node`, 0x2813e0) gives null for the two nodes, thus bit 2 (the
+    /// value 4) stays clear. With a5 set and bit 0 set, the original calls `prune_identity_class`: only the types 6
+    /// with the same class set bit 0, and the callers of the slice give no such pair with a5 set.
+    pub(crate) fn make_constraint(
+        &mut self,
+        g1: Id<GNode>,
+        g2: Id<GNode>,
+        kind: ConstraintKind,
+        list: Id<NodeList<DNode>>,
+    ) -> Id<DNode> {
         let kinds = (self.geometry(g1).kind, self.geometry(g2).kind);
         let data = DimensionData::new(kind, false, 0.0, 0, None, Some(kinds));
         self.globals.node_counter = self.globals.node_counter.wrapping_add(1);
@@ -641,7 +660,7 @@ impl<F: Application> System<F> {
             s_status: [16; 3],
             help_point_class: 0,
             properties: -1,
-            flags: BETWEEN_FIXED,
+            flags: 0,
             rigid: false,
             status: 0,
             previous_status: [0, 0],
@@ -651,9 +670,10 @@ impl<F: Application> System<F> {
             changed: super::super::changes::NO_CHANGE,
             unusable: false,
             stored_status: [16; 2],
+            no_status: false,
         });
         debug_assert_eq!(inserted, d, "the arena gave the announced id");
-        move_to_list(&mut self.d_nodes, &mut self.d_lists, d, Some(b.list), None);
+        move_to_list(&mut self.d_nodes, &mut self.d_lists, d, Some(list), None);
         self.just_constructed(d);
         let class = |kind: GeometryKind| if kind.0 == 12 { 2 } else { kind.0 };
         let lines = kinds.0 == GeometryKind::LINE && kinds.1 == GeometryKind::LINE;
@@ -664,7 +684,6 @@ impl<F: Application> System<F> {
             _ => 0,
         };
         self.activate(d);
-        self.d_nodes[d].flags |= BETWEEN_FIXED;
         d
     }
 

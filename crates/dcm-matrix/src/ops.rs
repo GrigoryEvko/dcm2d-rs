@@ -9,9 +9,21 @@ pub(crate) fn maxsd(a: f64, b: f64) -> f64 {
     if a > b { a } else { b }
 }
 
+/// The branch of `comisd a, b` with `jbe`: `true` if `a <= b` or if one value is a NaN.
+#[must_use]
+pub(crate) fn jbe(a: f64, b: f64) -> bool {
+    !matches!(a.partial_cmp(&b), Some(core::cmp::Ordering::Greater))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn jbe_jumps_for_a_nan() {
+        assert!(jbe(1.0, 1.0) && jbe(0.5, 1.0) && !jbe(2.0, 1.0));
+        assert!(jbe(f64::NAN, 1.0) && jbe(1.0, f64::NAN));
+    }
 
     #[test]
     fn maxsd_gives_the_second_value_for_a_nan_or_a_tie() {

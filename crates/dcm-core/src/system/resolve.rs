@@ -24,6 +24,7 @@ use crate::model::view::ApplyState;
 use crate::resolve::s_index::{SIndex, SIndexCase};
 
 mod circles;
+mod split;
 
 /// The internal status `RESOLVED` (`DCM2_node_status` 11).
 pub const RESOLVED: i32 = 11;
@@ -278,11 +279,12 @@ impl<F: Application> System<F> {
     }
 
     /// `DCM2_g_node::a_variable_circle()` (0x5e67d0, notes section 115.3): a circle with 3 freedoms, no radius
-    /// constraint, and no `EQUAL_RADIUS` (12) or type 75 bond. Slot 115 is false for the slice. O(n).
+    /// constraint, and no `EQUAL_RADIUS` (12) or type 75 bond. Slot 115 is false for an application node, and true
+    /// for a split child (0x35c7c0 gives 1), which thus is not a variable circle. O(n).
     #[must_use]
     pub fn a_variable_circle(&self, g: Id<GNode>) -> bool {
         let node = &self.g_nodes[g];
-        if !is_circle(self.geometries[node.geometry].kind) || node.freedoms != 3 {
+        if !is_circle(self.geometries[node.geometry].kind) || node.freedoms != 3 || node.original.is_some() {
             return false;
         }
         let mut c = self.n_internal_constraints(g);
@@ -934,7 +936,7 @@ impl<F: Application> System<F> {
     ///
     /// If the geometry is not a line with a cache.
     fn cached_line_direction(&self, g: Id<GNode>) -> d3u::geom::Vec2 {
-        match self.geometry(g).cached {
+        match self.cached_value(g) {
             Some(crate::model::geometry::GeometryValue::Line { direction, .. }) => direction.normalised(),
             _ => panic!("the cross test of resolve_level needs two lines with a cache"),
         }
@@ -1043,9 +1045,10 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For the codes other than 4 and the codes of the plain path that the slice does not reach: the splits of a
-    /// circle and of a line (`split_position`, `split_radius`, `split_angular`, task G.7), and the rearrangements
-    /// (task B.4).
+    /// For the codes of the special resolves that the slice does not reach: the split of a circle centre and of a line
+    /// (`split_position`, `split_angular`, task G.7), the split of an ellipse (task B.3), and the rearrangements (task
+    /// B.4). The code 2 calls [`Self::split_radius`] with the system dimension list (+144) of `p` as D, then the
+    /// plain path.
     pub fn resolve_node(&mut self, p: Id<Partition>, g: Id<GNode>, unknown: Id<NodeList<GNode>>) -> bool {
         if self.g_nodes[g].chain.is_some() {
             return self.chain_resolve(p, g, unknown);
@@ -1070,9 +1073,9 @@ impl<F: Application> System<F> {
         }
         match self.g_nodes[g].resolvable_type {
             1 => not_in_slice("split_angular (0x902220) and split_position", 0x90_29b0, "G.7"),
-            // The radius node of `split_radius` has its own `DCM2_copy_geometry` (0x5e4750 with a4 = 1, measured at
-            // 0x35f578 and 0x5e4f89). The copy reads the value of the parent geometry and applies its own slots.
-            2 => not_in_slice("DCM2_g_node::split_radius and its DCM2_copy_geometry", 0x90_2ac0, "G.7"),
+            2 => {
+                self.split_radius(p, g, unknown);
+            }
             3 => not_in_slice("DCM2_g_node::split_ellipse", 0x90_f230, "B.3"),
             5..=15 | 22 | 23 | 25 | 26 | 30 | 31 => {
                 not_in_slice("the special resolves of DCM2_g_node::resolve", 0x90_f230, "B.4")

@@ -195,6 +195,7 @@ impl<F: Application> System<F> {
             changed: super::changes::NO_CHANGE,
             unusable: false,
             stored_status: [16; 2],
+            no_status: false,
         });
         debug_assert_eq!(inserted, d, "the arena gave the announced id");
         let list = self.partitions[p].dimensions;

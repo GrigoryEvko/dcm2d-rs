@@ -33,8 +33,7 @@ impl Facts<'_> {
     ///
     /// If the node has no cache: the criterion reads a value only for a geometry with a position.
     fn cached(&self, n: Id<GNode>) -> GeometryValue {
-        self.geometry(n)
-            .cached
+        super::cached_value_of(self.1, self.0[n].geometry)
             .expect("the order reads a value only for a geometry with a cache")
     }
 }

@@ -341,21 +341,13 @@ impl<F: Application> System<F> {
         !branch::jbe(self.globals.resolutions.linear, difference.abs())
     }
 
-    /// The geometry of a g node as a bond geometry: the type, the cached value, and the five slots. O(1).
+    /// The geometry of a g node as a bond geometry: the bond geometry of the compute. O(k) in the copies.
     ///
     /// # Panics
     ///
     /// If the geometry has no cached value (option 10000 off).
     fn rig_geometry(&self, g: Id<GNode>) -> BondGeometry {
-        let geometry = self.geometry(g);
-        BondGeometry {
-            kind: geometry.kind,
-            value: geometry
-                .cached
-                .expect("a support of the rigid set test has a cached value (option 10000)"),
-            slots: geometry.slots,
-            copy: false,
-        }
+        self.bond_geometry(g)
     }
 
     /// The view of an apply-transforms state, with the resolutions of the manager globals. O(1).

@@ -708,6 +708,66 @@ fn the_original_resolvable() {
     }
 }
 
+/// The facts of a full `resolvable`: the state, the estimate bits, the parameters, the counts, the bits of a_lin and
+/// a_ang, the byte +361, the member states, and the dimension values.
+type ResolvableFacts = (
+    i32,
+    u64,
+    [u8; 7],
+    [i32; 5],
+    [u64; 2],
+    bool,
+    Vec<GeometryState>,
+    Vec<Option<u64>>,
+);
+
+/// The full `resolvable` (0xaca400) of the port gives the facts of the original bit for bit: the state 1, the
+/// estimate, the parameters, the counts, a_lin and a_ang, the byte +361, the member states after the end
+/// (`reset_geometry_transform(false)` of each member), and the dimension values after the restore.
+#[test]
+fn resolvable_agrees() {
+    for file in SCENARIOS {
+        let Some(original) = original_probe(file, |locator, s, _| {
+            // SAFETY: as in `the_original_resolvable`.
+            unsafe {
+                let resolvable: unsafe extern "C" fn(*mut u8, *mut f64, *mut u8, bool) -> i32 =
+                    locator.function(RESOLVABLE).expect("resolvable");
+                let mut estimate = f64::NAN;
+                let mut params = PARAMETERS;
+                let state = resolvable(s, &raw mut estimate, params.as_mut_ptr(), true);
+                (
+                    state,
+                    estimate.to_bits(),
+                    params,
+                    COUNTS.map(|o| read::<i32>(s, o)),
+                    [read::<u64>(s, 272), read::<u64>(s, 280)],
+                    read::<u8>(s, 361) != 0,
+                    original_member_states(s),
+                    original_dimension_values(s),
+                )
+            }
+        }) else {
+            return;
+        };
+        let port: ResolvableFacts = port_probe(file, |system, s| {
+            let mut params = dcm_core::numeric::params::SubResolvabilityParameters(PARAMETERS.map(|b| b != 0));
+            let mut estimate = f64::NAN;
+            let state = system.subdiagram_resolvable(s, &mut params, true, Some(&mut estimate));
+            (
+                state,
+                estimate.to_bits(),
+                params.0.map(u8::from),
+                [s.n, s.m, s.side, s.fixed_components, s.non_rigid],
+                [s.a_lin.to_bits(), s.a_ang.to_bits()],
+                s.well_defined,
+                s.g.iter().map(|r| port_geometry_state(system, r.node)).collect(),
+                port_dimension_values(system, s),
+            )
+        });
+        assert_eq!(port, original, "{file}: the full resolvable");
+    }
+}
+
 /// `DCM2_subdiagram_state_cache::DCM2_subdiagram_state_cache(DCM2_subdiagram *, bool)`
 const STATE_CACHE: &str = "_ZN27DCM2_subdiagram_state_cacheC1EP15DCM2_subdiagramb";
 
@@ -758,6 +818,8 @@ struct TrialFacts {
     rank: (i32, i32, u64),
     /// The member states after `restore_from_cache`
     restored: Vec<GeometryState>,
+    /// The dimension values of the v records after `restore_from_cache`, as bits
+    values: Vec<Option<u64>>,
 }
 
 /// Return the geometry states of the members of a subdiagram of the original. O(n).
@@ -846,40 +908,76 @@ unsafe fn original_trial_path(locator: &Locator, s: *mut u8) -> TrialFacts {
             solved,
             rank: (rank, count, estimate.to_bits()),
             restored: original_member_states(s),
+            values: original_dimension_values(s),
         }
     }
 }
 
-/// The facts of the trial path of the port, as far as the port goes: the counter, the member states after the state
-/// cache, the result of the jiggle, the member states after the jiggle, and the mode and the cache of the pre-solve.
-type PortTrialFacts = ([u64; 2], Vec<GeometryState>, bool, Vec<GeometryState>, (i32, bool));
+/// The facts of the trial path of the port, with the fields of [`TrialFacts`] that the port has.
+struct PortTrialFacts {
+    /// The counter before and after the add of m
+    counter: [u64; 2],
+    /// The member states after the state cache
+    cached: Vec<GeometryState>,
+    /// The result of `jiggle_and_restart(1.0, false)`
+    jiggle: bool,
+    /// The member states after the jiggle
+    jiggled: Vec<GeometryState>,
+    /// The mode and the cache of the pre-solve after its constructor
+    pre_solve: (i32, bool),
+    /// The result of `execute`
+    execute: bool,
+    /// The member states after `execute`
+    solved: Vec<GeometryState>,
+    /// The rank, the count, and the estimate bits of `matrix_rank`
+    rank: (i32, i32, u64),
+    /// The member states after `restore_from_cache`
+    restored: Vec<GeometryState>,
+    /// The dimension values of the v records after `restore_from_cache`, as bits
+    values: Vec<Option<u64>>,
+}
 
-/// Do the trial path of `resolvable` on the port, as far as the port goes. O(n + m).
+/// Do the trial path of `resolvable` on the port, as [`original_trial_path`] does on the original. O(n + m) and the
+/// cost of the solve.
 fn port_trial_path(system: &mut System<PortApp>, s: &mut Subdiagram) -> PortTrialFacts {
     let states = |system: &System<PortApp>, s: &Subdiagram| -> Vec<GeometryState> {
         s.g.iter().map(|r| port_geometry_state(system, r.node)).collect()
     };
-    let _cache = system.state_cache(s, false);
+    let main = system.state_cache(s, false);
     let cached = states(system, s);
     let before = system.trial_rows;
     system.trial_rows = before.wrapping_add_signed(i64::from(s.m));
     let jiggle = system.jiggle_and_restart(s, 1.0, false);
     let jiggled = states(system, s);
-    let pre = system.pre_solve(s, PARAMETERS[4] != 0);
-    (
-        [before, system.trial_rows],
+    let mut pre = system.pre_solve(s, PARAMETERS[4] != 0);
+    let pre_solve = (pre.mode, pre.cache.is_some());
+    let execute = system.execute_pre_solve(&mut pre, s, &main);
+    let solved = states(system, s);
+    system.relax_dimensions(s);
+    let rank = system.subdiagram_matrix_rank(s, s.numerically_singular, i32::from(execute));
+    if execute {
+        system.restore_pre_solve(&mut pre, s);
+    }
+    PortTrialFacts {
+        counter: [before, system.trial_rows],
         cached,
         jiggle,
         jiggled,
-        (pre.mode, pre.cache.is_some()),
-    )
+        pre_solve,
+        execute,
+        solved,
+        rank: (rank.rank, rank.count, rank.estimate.to_bits()),
+        restored: states(system, s),
+        values: port_dimension_values(system, s),
+    }
 }
 
 /// The replay of the trial path on the original gives the estimate of the full `resolvable`. Thus the replay has the
-/// facts of each step of that path. The port agrees with the replay as far as the port goes: the counter, the
-/// member states after the state cache, the jiggle, the member states after the jiggle (bit for bit), and the mode
-/// and the cache of the pre-solve constructor. The records of the two scenarios have no byte +52 and no byte +120 of
-/// the numeric geometry.
+/// facts of each step of that path. The port agrees with the replay bit for bit: the counter, the member states after
+/// the state cache, the jiggle, the member states after the jiggle, the mode and the cache of the pre-solve
+/// constructor, the result of `execute` and the member states after it (the Newton loop of `solve_constraints`), the
+/// rank, the count, and the estimate of `matrix_rank`, and the member states after the restore. The records of the
+/// two scenarios have no byte +52 and no byte +120 of the numeric geometry.
 #[test]
 fn the_trial_path_agrees() {
     for file in SCENARIOS {
@@ -897,13 +995,21 @@ fn the_trial_path_agrees() {
             port_trial_path(system, s)
         });
         assert_eq!(facts.record_bytes, vec![(0, 0); 2], "{file}: the record bytes");
-        assert_eq!(port.0, facts.counter, "{file}: the counter");
-        assert_eq!(port.1, facts.cached, "{file}: the states after the state cache");
-        assert_eq!(port.2, facts.jiggle != 0, "{file}: the result of the jiggle");
-        assert_eq!(port.3, facts.jiggled, "{file}: the states after the jiggle");
+        assert_eq!(port.counter, facts.counter, "{file}: the counter");
+        assert_eq!(port.cached, facts.cached, "{file}: the states after the state cache");
+        assert_eq!(port.jiggle, facts.jiggle != 0, "{file}: the result of the jiggle");
+        assert_eq!(port.jiggled, facts.jiggled, "{file}: the states after the jiggle");
         assert_eq!(
-            port.4, facts.pre_solve,
+            port.pre_solve, facts.pre_solve,
             "{file}: the mode and the cache of the pre-solve"
+        );
+        assert_eq!(port.execute, facts.execute != 0, "{file}: the result of execute");
+        assert_eq!(port.solved, facts.solved, "{file}: the states after execute");
+        assert_eq!(port.rank, facts.rank, "{file}: the rank, the count, and the estimate");
+        assert_eq!(port.restored, facts.restored, "{file}: the states after the restore");
+        assert_eq!(
+            port.values, facts.values,
+            "{file}: the dimension values after the restore"
         );
         let show = |name: &str, states: &[GeometryState]| {
             for (i, state) in states.iter().enumerate() {
@@ -919,6 +1025,111 @@ fn the_trial_path_agrees() {
         show("solved", &facts.solved);
         show("restored", &facts.restored);
         assert_eq!(facts.rank.2, ESTIMATE, "{file}: the estimate is different");
+    }
+}
+
+/// `DCM2_subdiagram::derivatives(matrix &, vector<double, 16> &)`
+const DERIVATIVES: &str =
+    "_ZN15DCM2_subdiagram11derivativesERN6DCubed4dcm26matrix2v16matrixERNS1_7utility2v16vectorIdLi16EEE";
+
+/// `DCubed::dcm2::matrix::v1::matrix::matrix(int, int)`
+const MATRIX: &str = "_ZN6DCubed4dcm26matrix2v16matrixC1Eii";
+
+/// The size of a `DCubed::dcm2::matrix::v1::matrix` (the `operator new(0xE0)` of `DCM2_matrix_rank`).
+const MATRIX_SIZE: usize = 0xE0;
+
+/// The size of a `vector<double, 16>`: 16 values in place, the data pointer at +128, the count at +136, and the
+/// capacity at +140.
+const VECTOR_SIZE: usize = 144;
+
+/// The Jacobian, the step limits, and the double +256 of a subdiagram, as bits. J is in column order.
+type Jacobian = (Vec<u64>, Vec<u64>, u64);
+
+/// Call `derivatives` (0xabd360) on the subdiagram `s` of the original with a zero matrix of s × s (+164) and a
+/// vector of n (+148) zeros, and return the facts. O(s²).
+///
+/// # Safety
+///
+/// `s` must be a subdiagram of the original after `process_for_resolve`.
+unsafe fn original_jacobian(locator: &Locator, s: *mut u8) -> Jacobian {
+    // SAFETY: the subdiagram is constructed, and the signatures come from the decompiled text. The matrix and the
+    // vector are zeroed buffers of their sizes. They stay allocated until the process stops.
+    unsafe {
+        let side = read::<i32>(s, 164);
+        let n = read::<i32>(s, 148);
+        let matrix = alloc_zeroed(Layout::from_size_align(MATRIX_SIZE, 16).expect("a layout"));
+        let constructor: unsafe extern "C" fn(*mut u8, i32, i32) = locator.function(MATRIX).expect("the matrix");
+        constructor(matrix, side, side);
+        let vector = alloc_zeroed(Layout::from_size_align(VECTOR_SIZE, 16).expect("a layout"));
+        vector.add(128).cast::<*mut u8>().write_unaligned(vector);
+        vector.add(136).cast::<i32>().write_unaligned(n);
+        vector.add(140).cast::<i32>().write_unaligned(16);
+        let derivatives: unsafe extern "C" fn(*mut u8, *mut u8, *mut u8) =
+            locator.function(DERIVATIVES).expect("derivatives");
+        derivatives(s, matrix, vector);
+        let values: *const u8 = read(matrix, 16);
+        let cells = usize::try_from(read::<i32>(matrix, 8) * read::<i32>(matrix, 12)).unwrap_or(0);
+        let j = (0..cells).map(|i| read::<u64>(values, 8 * i)).collect();
+        let limits = (0..usize::try_from(n).unwrap_or(0))
+            .map(|i| read::<u64>(vector, 8 * i))
+            .collect();
+        (j, limits, read(s, 256))
+    }
+}
+
+/// Call [`System::subdiagram_derivatives`] on the port, as [`original_jacobian`] does on the original.
+fn port_jacobian(system: &System<PortApp>, s: &Subdiagram) -> Jacobian {
+    let side = usize::try_from(s.side).expect("the side");
+    let mut j = dcm_matrix::Matrix::zeros(side, side);
+    let mut limits = vec![0.0; usize::try_from(s.n).expect("n")];
+    system.subdiagram_derivatives(s, &mut j, &mut limits);
+    (
+        j.as_column_major().iter().map(|v| v.to_bits()).collect(),
+        limits.iter().map(|v| v.to_bits()).collect(),
+        s.size_256.to_bits(),
+    )
+}
+
+/// At the state after the jiggle of the trial path, the port gives the Jacobian and the step limits of the original
+/// bit for bit, and `relax_dimensions` and `matrix_rank(null, &e, &c, +144, 1)` give the second target
+/// ([`JIGGLED_RANK`]).
+#[test]
+fn the_jacobian_and_the_rank_after_the_jiggle_agree() {
+    for file in SCENARIOS {
+        let Some(original) = original_probe(file, |locator, s, _| {
+            // SAFETY: the subdiagram is constructed.
+            unsafe {
+                assert_eq!(original_steps_to_process(locator, s), 1);
+                let jiggle_and_restart: unsafe extern "C" fn(*mut u8, f64, bool) -> u8 =
+                    locator.function(JIGGLE_AND_RESTART).expect("jiggle_and_restart");
+                assert_eq!(jiggle_and_restart(s, 1.0, false), 1);
+                original_jacobian(locator, s)
+            }
+        }) else {
+            return;
+        };
+        let (port, rank) = port_probe(file, |system, s| {
+            assert!(port_steps_to_process(system, s));
+            assert!(system.jiggle_and_restart(s, 1.0, false));
+            let jacobian = port_jacobian(system, s);
+            system.relax_dimensions(s);
+            let rank = system.subdiagram_matrix_rank(s, s.numerically_singular, 1);
+            (jacobian, rank)
+        });
+        let show = |bits: &[u64]| -> Vec<f64> { bits.iter().map(|&b| f64::from_bits(b)).collect() };
+        eprintln!(
+            "{file}: original J {:?}, limits {:?}, +256 {}",
+            show(&original.0),
+            show(&original.1),
+            f64::from_bits(original.2)
+        );
+        assert_eq!(port.0, original.0, "{file}: the Jacobian, port {:?}", show(&port.0));
+        assert_eq!(port.1, original.1, "{file}: the step limits, port {:?}", show(&port.1));
+        assert_eq!(
+            (rank.rank, rank.count, rank.estimate.to_bits()),
+            JIGGLED_RANK,
+            "{file}: the second target, port {rank:?}"
+        );
     }
 }
 
@@ -1080,5 +1291,48 @@ fn the_original_pre_solve_steps() {
                 );
             }
         });
+    }
+}
+
+/// Return the value (+48 of the dimension data) of each v record of a subdiagram of the port, as bits. O(m).
+fn port_dimension_values(system: &System<PortApp>, s: &Subdiagram) -> Vec<Option<u64>> {
+    s.v.iter()
+        .map(|r| Some(system.d_nodes[r.node].data.value.to_bits()))
+        .collect()
+}
+
+/// After the jiggle of the trial path and the pre-solve constructor, `jiggle_dimension_values` of the port gives the
+/// values of the original ([`JIGGLED_DIMENSION_VALUES`]) bit for bit. The pre-solve cases 1 to 5 give 0, as on the
+/// original, and change nothing.
+#[test]
+fn jiggle_dimension_values_agrees() {
+    for file in SCENARIOS {
+        let (values, cases) = port_probe(file, |system, s| {
+            assert!(port_steps_to_process(system, s));
+            assert!(system.jiggle_and_restart(s, 1.0, false));
+            let pre = system.pre_solve(s, PARAMETERS[4] != 0);
+            assert_eq!(pre.mode, 0, "{file}: the mode of the pre-solve");
+            system.jiggle_dimension_values(s);
+            let values = port_dimension_values(system, s);
+            let cases = [
+                system.pre_solve_case_1(s),
+                system.pre_solve_case_2(s),
+                system.pre_solve_case_3(s),
+                system.pre_solve_case_4(s),
+                system.pre_solve_case_5(s),
+            ];
+            assert_eq!(
+                port_dimension_values(system, s),
+                values,
+                "{file}: the cases change the values"
+            );
+            (values, cases)
+        });
+        assert_eq!(
+            values,
+            JIGGLED_DIMENSION_VALUES.map(Some),
+            "{file}: jiggle_dimension_values"
+        );
+        assert_eq!(cases, [false; 5], "{file}: the pre-solve cases");
     }
 }
