@@ -295,7 +295,7 @@ impl<F: Application> System<F> {
     /// If `d` is not a star d node of a pattern star, and for the step 3: the bond of the port does not keep +132
     /// (task B.4).
     #[must_use]
-    pub fn load_pattern_star_into_bond(&self, h: Id<Bond>, with_value: bool) -> (BondData, bool) {
+    pub fn load_pattern_star_into_bond(&self, h: Id<Bond>, with_value: bool) -> (BondData<'_>, bool) {
         let _ = with_value;
         let d = self.bonds[h].d_node;
         let node = &self.d_nodes[d];

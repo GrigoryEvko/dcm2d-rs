@@ -60,7 +60,7 @@ impl<F: Application> System<F> {
 
     /// The bond geometry of a g node with no read log. [`Self::satisfied_reads`] records the reads of a part child
     /// in the sequence of the original, thus the measures do not record them again. O(1).
-    fn quiet_geometry(&self, g: Id<GNode>) -> BondGeometry {
+    fn quiet_geometry(&self, g: Id<GNode>) -> BondGeometry<'_> {
         BondGeometry {
             frustum: None,
             ..self.bond_geometry(g)

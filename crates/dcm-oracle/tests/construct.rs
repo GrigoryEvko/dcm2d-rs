@@ -175,7 +175,7 @@ impl Tally {
 // The conversions to the port.
 
 /// Make the geometry of the port with the constructor values of a lab geometry. The state 0 reads these values.
-fn port_geometry(shape: &Shape) -> BondGeometry {
+fn port_geometry(shape: &Shape) -> BondGeometry<'static> {
     let v = |p: [f64; 2]| Vec2::new(p[0], p[1]);
     match *shape {
         Shape::Point(p) => BondGeometry::new(GeometryKind::POINT, GeometryValue::Point { position: v(p) }),
@@ -416,7 +416,7 @@ fn bond_case(moving: &'static [u8], fixed: &'static [u8], nan: bool) -> impl Str
 }
 
 /// Make the bond of the port for a case.
-fn port_bond(case: &BondCase) -> BondData {
+fn port_bond(case: &BondCase) -> BondData<'static> {
     let [linear, angular, epsilon] = case.resolutions;
     let globals = BondGlobals {
         linear,

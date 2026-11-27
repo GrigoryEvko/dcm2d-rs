@@ -32,6 +32,7 @@ use crate::construct::geometry::{BondGeometry, ViewContext};
 use crate::measure::residual::d_node_effective_value;
 use crate::measure::roots::CircleRoot;
 use crate::model::arena::Id;
+use crate::model::dimension::DimensionData;
 use crate::model::geometry::GeometryValue;
 use crate::model::kinds::{ConstraintKind, GeometryKind};
 use crate::model::list::nodes_of;
@@ -197,12 +198,13 @@ impl<F: Application> System<F> {
     /// The geometry of a g node as a bond geometry: the type, the cached value, and the five slots. The geometry of a
     /// split child is a `DCM2_copy_geometry`: the value of its original and its own slots. The geometry of a part
     /// child has no cache: the value is the last answers of the application ([`Self::read_value`]), and each read
-    /// goes into the read log.
+    /// goes into the read log. The geometry of a spline borrows the curve of the spline data of `g`, thus the system
+    /// cannot change while the bond geometry lives.
     ///
     /// # Panics
     ///
     /// If the geometry has no cached value and no answers of the application.
-    pub(crate) fn bond_geometry(&self, g: Id<GNode>) -> BondGeometry {
+    pub(crate) fn bond_geometry(&self, g: Id<GNode>) -> BondGeometry<'_> {
         let geometry = self.geometry(g);
         // A pattern geometry has no cache: its value and its axis are the fields +392 and +408 of `DCM2_pattern`.
         let pattern = geometry.pattern.map(|data| GeometryValue::Pattern {
@@ -234,7 +236,10 @@ impl<F: Application> System<F> {
             spline: geometry
                 .spline
                 .as_deref()
-                .map(crate::construct::spline_root::register_spline_geometry),
+                .map(|spline| crate::construct::spline_root::SplineRef {
+                    curve: &spline.curve,
+                    limits: spline.limits,
+                }),
         }
     }
 
@@ -324,7 +329,7 @@ impl<F: Application> System<F> {
     /// # Panics
     ///
     /// If the geometry that moves is an ellipse (task B.3), or for a half space that is not a value of the enum.
-    pub fn load_into_bond(&self, h: Id<Bond>, with_value: bool) -> (BondData, bool) {
+    pub fn load_into_bond(&self, h: Id<Bond>, with_value: bool) -> (BondData<'_>, bool) {
         let g = self.bonds[h].g_node;
         let f = self.partner(h);
         let d = self.bonds[h].d_node;
@@ -415,11 +420,13 @@ impl<F: Application> System<F> {
         (b, ok)
     }
 
-    /// Write the dimension data of a bond back to its d node, after a root function wrote the roots and the
-    /// flags of the copy. The data of a star d node of a symmetry star is the data of the SYMMETRIC d node
-    /// ([`Self::original_data_owner`]).
-    pub fn store_bond_roots(&mut self, h: Id<Bond>, b: &BondData) {
-        if let Some(data) = b.dimension {
+    /// Write the dimension data of a bond (its copy [`BondData::dimension`]) back to the d node of `h`, after a root
+    /// function wrote the roots and the flags of the copy. `None` gives no change. The data of a star d node of a
+    /// symmetry star is the data of the SYMMETRIC d node ([`Self::original_data_owner`]).
+    ///
+    /// The argument is the copy and not the bond, because a bond can borrow a spline curve of the system.
+    pub fn store_bond_roots(&mut self, h: Id<Bond>, dimension: Option<DimensionData>) {
+        if let Some(data) = dimension {
             let x = self.bonds[h].d_node;
             // Slot 298 of a pattern d node (0x7be140) gives the data of the PATTERNED d node.
             let d = self
@@ -459,7 +466,7 @@ impl<F: Application> System<F> {
         let mut solver = GeometrySolver::new(vec![b]);
         solver.apply = false;
         let root = root_with_flag(&mut solver, ok);
-        self.store_bond_roots(h, &solver.bonds[0]);
+        self.store_bond_roots(h, solver.bonds[0].dimension);
         root
     }
 
@@ -540,7 +547,7 @@ impl<F: Application> System<F> {
         solver.apply = true;
         solver.translate_only = true;
         let root = root_with_flag(&mut solver, ok);
-        self.store_bond_roots(h, &solver.bonds[0]);
+        self.store_bond_roots(h, solver.bonds[0].dimension);
         root
     }
 
@@ -636,8 +643,9 @@ impl<F: Application> System<F> {
         solver.apply = true;
         solver.translate_only = tr;
         let root = root_with_flag(&mut solver, ok);
-        self.store_bond_roots(h1, &solver.bonds[0]);
-        self.store_bond_roots(h2, &solver.bonds[1]);
+        let (data1, data2) = (solver.bonds[0].dimension, solver.bonds[1].dimension);
+        self.store_bond_roots(h1, data1);
+        self.store_bond_roots(h2, data2);
         root
     }
 
@@ -868,7 +876,7 @@ impl<F: Application> System<F> {
     /// sets identity slots, and `copy_transforms_from` copies the slots of the geometry when the manager globals
     /// byte +19 ("use best code") is 0. The result is a copy ([`BondGeometry::copy`]). The copy of a part child reads
     /// the child, thus it keeps [`BondGeometry::frustum`].
-    fn rigid_copy(&self, g: BondGeometry) -> BondGeometry {
+    fn rigid_copy<'a>(&self, g: BondGeometry<'a>) -> BondGeometry<'a> {
         let g = if self.globals.use_best_code {
             BondGeometry {
                 frustum: g.frustum,
@@ -961,7 +969,7 @@ impl<F: Application> System<F> {
         }
         let mut solver = GeometrySolver::new(vec![b]);
         let r = solver.compute(t);
-        self.store_bond_help_parameters(h, &solver.bonds[0]);
+        self.store_bond_help_parameters(h, solver.bonds[0].dimension);
         self.root_update_after_flag_0x1000(d);
         r.worse(st)
     }
@@ -1054,10 +1062,11 @@ impl<F: Application> System<F> {
             let mut solver = GeometrySolver::new(vec![bond]);
             solver.geometry = SolverGeometry::Moving;
             let r = solver.compute_geometry();
-            if let Some(g) = solver.bonds[0].moving {
-                self.geometry_mut(n).slots = g.slots;
+            let (slots, dimension) = (solver.bonds[0].moving.map(|g| g.slots), solver.bonds[0].dimension);
+            if let Some(slots) = slots {
+                self.geometry_mut(n).slots = slots;
             }
-            self.store_bond_help_parameters(h, &solver.bonds[0]);
+            self.store_bond_help_parameters(h, dimension);
             return r;
         }
         let kind = self.d_nodes[d].kind;

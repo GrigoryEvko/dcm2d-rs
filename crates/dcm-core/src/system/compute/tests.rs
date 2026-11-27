@@ -69,8 +69,9 @@ fn resolve_roots(s: &mut System<TestApp>, g: Id<GNode>) {
     let mut solver = GeometrySolver::new(bonds);
     solver.geometry = SolverGeometry::Moving;
     let root = solver.root();
-    for (&h, b) in supports.iter().zip(&solver.bonds) {
-        s.store_bond_roots(h, b);
+    let dimensions: Vec<_> = solver.bonds.iter().map(|b| b.dimension).collect();
+    for (&h, dimension) in supports.iter().zip(dimensions) {
+        s.store_bond_roots(h, dimension);
     }
     s.g_nodes[g].root_number = root;
 }

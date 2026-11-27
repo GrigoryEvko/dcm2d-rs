@@ -323,11 +323,11 @@ mod tests {
     use crate::construct::bond::tests::{circle, data, globals, line, point};
 
     fn bond(
-        moving: crate::construct::geometry::BondGeometry,
-        fixed: crate::construct::geometry::BondGeometry,
+        moving: crate::construct::geometry::BondGeometry<'static>,
+        fixed: crate::construct::geometry::BondGeometry<'static>,
         kind: ConstraintKind,
         v: f64,
-    ) -> BondData {
+    ) -> BondData<'static> {
         BondData::new(Some(moving), Some(fixed), Some(data(kind, v)), true, v, None, globals())
     }
 

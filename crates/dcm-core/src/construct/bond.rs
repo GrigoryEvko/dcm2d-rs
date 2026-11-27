@@ -56,12 +56,14 @@ pub struct BondGlobals {
 }
 
 /// The data of one bond: `DCM2_bond_data`. Each field gives its offset.
+///
+/// The lifetime `'a` is the lifetime of the spline curves that the geometries borrow (refer to [`BondGeometry`]).
 #[derive(Clone, Copy, PartialEq, Debug)]
-pub struct BondData {
+pub struct BondData<'a> {
     /// The geometry that the solver moves (+0, and +32 for the globals)
-    pub moving: Option<BondGeometry>,
+    pub moving: Option<BondGeometry<'a>>,
     /// The fixed partner (+8)
-    pub fixed: Option<BondGeometry>,
+    pub fixed: Option<BondGeometry<'a>>,
     /// A copy of the dimension data (+16)
     pub dimension: Option<DimensionData>,
     /// The order byte (+40). With 0, `DCM2_r_l_l_d` exchanges the two lines, and `DCM2_t_l_l_a` negates the
@@ -70,7 +72,7 @@ pub struct BondData {
     /// The root argument of the constructor with a root (+44)
     pub root_argument: i32,
     /// The third end, for the functions `*_three_ended` (+48)
-    pub third: Option<BondGeometry>,
+    pub third: Option<BondGeometry<'a>>,
     /// The local root (+56): the root when the bond has no dimension data, or when [`Self::use_local_root`] is set
     pub local_root: i32,
     /// The value of the dimension (+64)
@@ -130,7 +132,7 @@ pub struct BondData {
     /// The globals of the geometry at +32
     pub globals: BondGlobals,
     /// The partner before `convert_from_midpoint` of a `MIDSTAR_END` bond (+248)
-    pub partner_before_midpoint: Option<BondGeometry>,
+    pub partner_before_midpoint: Option<BondGeometry<'a>>,
     /// The dimension data of the MIDPOINT d node of a star bond (+264): `midstar_dimension_data` (slot 298)
     pub midstar_dimension: Option<DimensionData>,
     /// The multiplier of a bond of a pattern star: slot 22 of the `DCM2_patterned_dimension_data` (+16 of the bond),
@@ -143,9 +145,14 @@ pub struct BondData {
     pub pattern_2d_multipliers: [i32; 2],
 }
 
-impl BondData {
+impl<'a> BondData<'a> {
     /// The values that all constructors write before their own values.
-    fn base(moving: Option<BondGeometry>, fixed: Option<BondGeometry>, value: f64, globals: BondGlobals) -> Self {
+    fn base(
+        moving: Option<BondGeometry<'a>>,
+        fixed: Option<BondGeometry<'a>>,
+        value: f64,
+        globals: BondGlobals,
+    ) -> Self {
         let (moving_kind, moving_alias) = moving.map_or((GeometryKind(0), GeometryKind(0)), |g| (g.kind, g.alias()));
         Self {
             moving,
@@ -227,12 +234,12 @@ impl BondData {
     /// `order` goes to +40, and `third` to +48. The other fields get the values of notes section 102.1.
     #[must_use]
     pub fn new(
-        moving: Option<BondGeometry>,
-        fixed: Option<BondGeometry>,
+        moving: Option<BondGeometry<'a>>,
+        fixed: Option<BondGeometry<'a>>,
         dimension: Option<DimensionData>,
         order: bool,
         value: f64,
-        third: Option<BondGeometry>,
+        third: Option<BondGeometry<'a>>,
         globals: BondGlobals,
     ) -> Self {
         let mut bond = Self::base(moving, fixed, value, globals);
@@ -249,8 +256,8 @@ impl BondData {
     /// The root goes to +44. The original also keeps e at +24.
     #[must_use]
     pub fn with_root(
-        moving: Option<BondGeometry>,
-        fixed: Option<BondGeometry>,
+        moving: Option<BondGeometry<'a>>,
+        fixed: Option<BondGeometry<'a>>,
         dimension: Option<DimensionData>,
         first_end: bool,
         root: i32,
@@ -270,8 +277,8 @@ impl BondData {
     /// The arguments are as for [`Self::with_root`]. The two half spaces go to +112 and +116.
     #[must_use]
     pub fn with_half_spaces(
-        moving: Option<BondGeometry>,
-        fixed: Option<BondGeometry>,
+        moving: Option<BondGeometry<'a>>,
+        fixed: Option<BondGeometry<'a>>,
         dimension: Option<DimensionData>,
         first_end: bool,
         half_spaces: [HalfSpace; 2],
@@ -297,7 +304,7 @@ impl BondData {
     ///
     /// If the bond has no geometry that moves. The original reads a null pointer there.
     #[must_use]
-    pub fn moving(&self) -> &BondGeometry {
+    pub fn moving(&self) -> &BondGeometry<'a> {
         self.moving
             .as_ref()
             .expect("the bond has no geometry that moves (+0 is null)")
@@ -309,7 +316,7 @@ impl BondData {
     ///
     /// If the bond has no partner. The original reads a null pointer there.
     #[must_use]
-    pub fn fixed(&self) -> &BondGeometry {
+    pub fn fixed(&self) -> &BondGeometry<'a> {
         self.fixed.as_ref().expect("the bond has no partner (+8 is null)")
     }
 
@@ -708,7 +715,7 @@ impl BondData {
     ///
     /// The geometry goes to +0 and +32. Without `keep`, +140 and +144 get the type and the alias of `g`, and a
     /// geometry with no position (no bit of 0xF847F) sets the stored value (+160) to (0, 0).
-    pub fn load_geom(&mut self, g: BondGeometry, keep: bool) {
+    pub fn load_geom(&mut self, g: BondGeometry<'a>, keep: bool) {
         self.moving = Some(g);
         if !keep {
             self.moving_kind = g.kind;
@@ -723,7 +730,7 @@ impl BondData {
     ///
     /// The geometry goes to +8. A geometry with no position (no bit of 0xF847F) sets the stored value of the
     /// partner (+192) to (0, 0).
-    pub fn load_geom_f(&mut self, f: BondGeometry) {
+    pub fn load_geom_f(&mut self, f: BondGeometry<'a>) {
         self.fixed = Some(f);
         if f.type_bit() & POSITION_TYPE_BITS == 0 {
             self.stored_value_f = Vec2::ZERO;
@@ -741,6 +748,59 @@ impl BondData {
     pub fn support_relationship(&self, other: &Self, kind: ConstraintKind) -> bool {
         let _ = (other, kind);
         false
+    }
+
+    /// The bond with no borrow of a spline curve: [`BondGeometry::detached`] of each geometry. O(1).
+    ///
+    /// A caller that changes its system while it keeps the bond uses this form. The other fields do not change.
+    ///
+    /// # Panics
+    ///
+    /// If a geometry of the bond is a spline: `function` (at `address`) of a spline comes with task `task`.
+    #[must_use]
+    pub fn detached(self, function: &str, address: u32, task: &str) -> BondData<'static> {
+        let detach = |g: Option<BondGeometry<'a>>| g.map(|g| g.detached(function, address, task));
+        BondData {
+            moving: detach(self.moving),
+            fixed: detach(self.fixed),
+            dimension: self.dimension,
+            order: self.order,
+            root_argument: self.root_argument,
+            third: detach(self.third),
+            local_root: self.local_root,
+            value: self.value,
+            effective_value: self.effective_value,
+            solved_value: self.solved_value,
+            value_valid: self.value_valid,
+            kind: self.kind,
+            directed: self.directed,
+            half_spaces: self.half_spaces,
+            positive: self.positive,
+            distance_part: self.distance_part,
+            angle_part: self.angle_part,
+            n_constraints: self.n_constraints,
+            minimum: self.minimum,
+            to_centre: self.to_centre,
+            use_local_root: self.use_local_root,
+            circle_root: self.circle_root,
+            moving_kind: self.moving_kind,
+            moving_alias: self.moving_alias,
+            fixed_kind: self.fixed_kind,
+            fixed_alias: self.fixed_alias,
+            stored_value: self.stored_value,
+            stored_direction: self.stored_direction,
+            stored_value_f: self.stored_value_f,
+            stored_direction_f: self.stored_direction_f,
+            alignment: self.alignment,
+            offset_offset: self.offset_offset,
+            byte_242: self.byte_242,
+            kind_before_midpoint: self.kind_before_midpoint,
+            globals: self.globals,
+            partner_before_midpoint: detach(self.partner_before_midpoint),
+            midstar_dimension: self.midstar_dimension,
+            pattern_multiplier: self.pattern_multiplier,
+            pattern_2d_multipliers: self.pattern_2d_multipliers,
+        }
     }
 }
 
@@ -771,7 +831,7 @@ pub(crate) mod tests {
     }
 
     /// A point with identity transforms.
-    pub(crate) fn point(x: f64, y: f64) -> BondGeometry {
+    pub(crate) fn point(x: f64, y: f64) -> BondGeometry<'static> {
         BondGeometry::new(
             GeometryKind::POINT,
             GeometryValue::Point {
@@ -781,7 +841,7 @@ pub(crate) mod tests {
     }
 
     /// A line with identity transforms.
-    pub(crate) fn line(p: (f64, f64), d: (f64, f64)) -> BondGeometry {
+    pub(crate) fn line(p: (f64, f64), d: (f64, f64)) -> BondGeometry<'static> {
         BondGeometry::new(
             GeometryKind::LINE,
             GeometryValue::Line {
@@ -792,7 +852,7 @@ pub(crate) mod tests {
     }
 
     /// A circle with identity transforms.
-    pub(crate) fn circle(x: f64, y: f64, r: f64) -> BondGeometry {
+    pub(crate) fn circle(x: f64, y: f64, r: f64) -> BondGeometry<'static> {
         BondGeometry::new(
             GeometryKind::CIRCLE,
             GeometryValue::Circle {
@@ -1131,6 +1191,23 @@ pub(crate) mod tests {
         assert_eq!(b.gm_direction_f(), Vec2::new(1.0, 0.0));
         assert_eq!(b.dimension_point(), Vec2::new(1.0, 2.0));
         assert!(!b.f_a_circle());
+    }
+
+    #[test]
+    fn a_detached_bond_keeps_each_field() {
+        let mut b = BondData::new(
+            Some(point(1.0, 2.0)),
+            Some(line((0.0, 0.0), (1.0, 0.0))),
+            Some(data(ConstraintKind::DISTANCE, 2.5)),
+            true,
+            2.5,
+            Some(circle(0.0, 0.0, 1.0)),
+            globals(),
+        );
+        b.partner_before_midpoint = Some(point(3.0, 4.0));
+        b.pattern_2d_multipliers = [2, 3];
+        b.stored_direction_f = Vec2::new(0.6, 0.8);
+        assert_eq!(b.detached("the bond", 0x2b_bcb0, "B.3"), b);
     }
 
     #[test]

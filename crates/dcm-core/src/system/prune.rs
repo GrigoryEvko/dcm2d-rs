@@ -572,8 +572,7 @@ impl<F: Application> System<F> {
     /// # Panics
     ///
     /// For the types 4 and 6 thru 10 (the other directed types and the sets): tasks B.3 to B.5.
-    /// The types 5 (a spline) and 16 (a linear pattern) go to `partition_parallels`, which stops for a node that is not
-    /// a line.
+    /// The types 5 (a spline) and 16 (a linear pattern) go to `partition_parallels`.
     fn partition_geometry(&mut self, g: Id<GNode>, a1: i32, a2: &mut i32, a3: &mut i32, a4: bool, a5: bool) -> i32 {
         let _ = a5;
         *a3 = 0;
@@ -749,9 +748,9 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For a node that is not a line, for a redundant bond (`do_constraint_loop` and `DCM2_d_node::prune(PRUNED)`,
-    /// 0x4904a0), and for a conflict of two classes (`set_status(NOT_RESOLVABLE)` and `set_conflicting_par_nos`):
-    /// task L.3.
+    /// For a node that is not a line, an ellipse, a spline, or a linear pattern, for a redundant bond
+    /// (`do_constraint_loop` and `DCM2_d_node::prune(PRUNED)`, 0x4904a0), and for a conflict of two classes
+    /// (`set_status(NOT_RESOLVABLE)` and `set_conflicting_par_nos`): task L.3.
     fn partition_parallels(
         &mut self,
         g: Id<GNode>,
@@ -771,8 +770,10 @@ impl<F: Application> System<F> {
                 return false;
             }
         } else {
-            // `partition_geometry` gives the lines, the ellipses (3), and the linear patterns (16) to this function.
-            if !matches!(self.geometry(g).kind.0, 1 | 3 | 16) {
+            // `partition_geometry` gives the lines, the ellipses (3), the splines (5), and the linear patterns (16) to
+            // this function. The 27 type tests of the original are tests for a line (1). Slot 12 of the node data of
+            // a spline (vtable 0xE17478) is the base `DCM2_g_node_data::offset_node` (0x2813e0), which gives null.
+            if !matches!(self.geometry(g).kind.0, 1 | 3 | 5 | 16) {
                 not_in_slice("partition_parallels of a node that is not a line", 0x49_0130, "L.3");
             }
             self.parallel_unbreakable_class(g, mark, &mut HashSet::new());
@@ -1293,6 +1294,33 @@ mod tests {
         s.bonds[first].passive = true;
         assert!(!s.symmetry_diamond_tests(main));
         assert!(s.app.take_log().is_empty(), "a passive first bond gives no test");
+    }
+
+    #[test]
+    fn a_spline_gets_a_parallel_class_in_the_second_pass() {
+        use crate::system::spline::SplineInput;
+        use crate::system::spline::bits::{CP_VECTORS, KNOT_VECTOR};
+        // The quadratic spline of `b3_spline_point` in the vector form: no control g node and no bond.
+        let knots = [0.0, 0.0, 0.0, 0.5, 1.0, 1.0, 1.0];
+        let vectors = [[0.0, 0.0], [1.0, 2.0], [3.0, 2.0], [4.0, 0.0]];
+        let data = SplineInput {
+            mask: 0x5c7,
+            given: KNOT_VECTOR | CP_VECTORS,
+            degree: 2,
+            cp_n: 4,
+            knots: &knots,
+            cp_vectors: &vectors,
+            ..SplineInput::default()
+        };
+        let mut s = System::new(TestApp::default(), 1.0e-8, 1000.0);
+        let g = s.add_spline_g(AppPtr::from_addr(9), &data).node.expect("a spline");
+        // The second pass gives the class 1 and one new class. A spline has no distance class.
+        let (mut radius, mut parallel) = (1, 0);
+        let class = s.partition_geometry(g, 1, &mut radius, &mut parallel, false, false);
+        assert_eq!((class, radius, parallel, s.g_nodes[g].classes[0]), (2, 1, 0, 1));
+        // The class 1 is not the mark 3 of the class 2, thus a second call gives no new class.
+        assert_eq!(s.partition_geometry(g, 2, &mut radius, &mut parallel, false, false), 2);
+        assert_eq!(s.g_nodes[g].classes[0], 1);
     }
 
     #[test]

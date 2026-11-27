@@ -94,7 +94,7 @@ impl<F: Application> System<F> {
     /// Then, with `with_value`: +88 = 1, and +64 = +72 = the distance from the centre (slot 169 `value(true)`) to the
     /// partner (+8) ([`gm_distance_to_point`]). +16 = slot 40, the data of the star d node. Without `with_value`:
     /// +16 = slot 40, and `set_root` with root 1 of dd. Last, +129 = 1 and +264 = dd.
-    pub(crate) fn load_midstar_into_bond(&self, h: Id<Bond>, with_value: bool) -> (BondData, bool) {
+    pub(crate) fn load_midstar_into_bond(&self, h: Id<Bond>, with_value: bool) -> (BondData<'_>, bool) {
         let d = self.bonds[h].d_node;
         let kind = self.d_nodes[d].kind;
         let value = if with_value {
