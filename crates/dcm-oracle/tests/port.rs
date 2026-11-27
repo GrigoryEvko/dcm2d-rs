@@ -295,9 +295,10 @@ fn without_aborts(log: &Log) -> Log {
     log
 }
 
-/// `x2_comsol_measure` differs from the original only in 4 `abort_dcm` callbacks of the solve (refer to
-/// `dcm_oracle::known`). With no `abort_dcm` callback in the two logs, the full logs agree: the reads of the solve, the
-/// statuses, the bits of `DCM_value`, the four `DCM_erase_g` with the `erased_node` of the variable, and the delete.
+/// With no `abort_dcm` callback in the two logs, the full logs of `x2_comsol_measure` agree: the reads of the solve,
+/// the statuses, the bits of `DCM_value`, the four `DCM_erase_g` with the `erased_node` of the variable, and the delete.
+/// Task N.3 part x gave the port the 4 `abort_dcm` callbacks of the two local subdiagrams of the solve (refer to
+/// `dcm_oracle::known`), thus the full logs with the callbacks also agree.
 #[test]
 fn the_measure_differs_only_in_the_abort_callbacks() {
     for queries in [false, true] {

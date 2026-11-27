@@ -451,6 +451,29 @@ mod tests {
         );
     }
 
+    /// The codes 22, 23, 28, and 29 give `define_from_single_double` of the value of the s index data of the node, which
+    /// the local subdiagram of `determine_resolve_level` writes. The bonds do not count.
+    #[test]
+    fn the_code_23_gives_the_s_index_of_the_node() {
+        let (mut s, c, _) = circle();
+        s.g_nodes[c].resolvable_type = 23;
+        s.g_nodes[c].s_index = bits(0x3fd8_7221_91a0_2d5f);
+        let index = s.calculate_s_index(c);
+        assert_eq!(
+            (index.case, index.value.to_bits()),
+            (SIndexCase::VALUE, 0x3fd8_7221_91a0_2d5f)
+        );
+        s.g_nodes[c].resolvable_type = 22;
+        s.g_nodes[c].s_index = -0.5;
+        assert_eq!(s.calculate_s_index(c).case, SIndexCase::NOT_RESOLVABLE);
+        s.g_nodes[c].s_index = 1.75;
+        let large = SIndex {
+            value: 1.75,
+            case: SIndexCase::LARGE,
+        };
+        assert_eq!(s.calculate_s_index(c), large);
+    }
+
     #[test]
     fn a_node_that_is_not_a_circle_gives_the_bond_of_the_null_node() {
         let (s, _, [concentric, _]) = circle();
