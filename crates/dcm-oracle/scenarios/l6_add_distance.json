@@ -1,13 +1,13 @@
 {
   "name": "l6_add_distance",
   "description": "L.6: a new distance between two solved points, in the calls of COMSOL. Two free segments (1, 2, 3) and (4, 5, 6) with a coincidence at each end, and a solve. Then the distance 14 between the end point 3 and the start point 4, and two solves.",
-  "profile": "comsol",
+  "profile": "comsol_batch",
   "geometry": [
     { "id": 1, "point": [0.0, 0.0] },
-    { "id": 2, "line": { "point": [0.0, 0.0], "direction": [1.0, 0.0] } },
+    { "id": 2, "line": { "point": [0.0, 0.0], "direction": [4.0, 0.2] } },
     { "id": 3, "point": [4.0, 0.2] },
     { "id": 4, "point": [1.0, 3.0] },
-    { "id": 5, "line": { "point": [1.0, 3.0], "direction": [0.6, 0.8] } },
+    { "id": 5, "line": { "point": [1.0, 3.0], "direction": [2.9, 3.8] } },
     { "id": 6, "point": [3.9, 6.8] }
   ],
   "dimensions": [

@@ -1,16 +1,16 @@
 {
   "name": "l6_add_circle_line",
   "description": "L.6: the add of a circle and a line after a solve, in the calls of COMSOL. Two free segments (1, 2, 3) and (4, 5, 6) with a coincidence at each end and the length 9 of the second segment, and a solve. Then the new circle 7 with its status and a constraint balance, the new line 8 with its status and a constraint balance, the radius 16 of the circle, the concentric 17 between the point 3 and the circle 7, the coincidence 18 between the point 4 and the line 8, and two solves.",
-  "profile": "comsol",
+  "profile": "comsol_batch",
   "geometry": [
     { "id": 1, "point": [0.0, 0.0] },
-    { "id": 2, "line": { "point": [0.0, 0.0], "direction": [1.0, 0.0] } },
+    { "id": 2, "line": { "point": [0.0, 0.0], "direction": [4.0, 0.2] } },
     { "id": 3, "point": [4.0, 0.2] },
     { "id": 4, "point": [1.0, 3.0] },
-    { "id": 5, "line": { "point": [1.0, 3.0], "direction": [0.6, 0.8] } },
+    { "id": 5, "line": { "point": [1.0, 3.0], "direction": [2.9, 3.8] } },
     { "id": 6, "point": [3.9, 6.8] },
     { "id": 7, "circle": { "center": [6.0, 0.5], "radius": 1.5 } },
-    { "id": 8, "line": { "point": [0.8, 2.9], "direction": [0.0, 1.0] } }
+    { "id": 8, "line": { "point": [0.8, 2.9], "direction": [0.0, 2.5] } }
   ],
   "dimensions": [
     { "id": 10, "type": "DCM_COINCIDENT", "geometry": [1, 2] },

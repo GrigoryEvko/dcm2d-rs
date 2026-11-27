@@ -1,13 +1,13 @@
 {
   "name": "l6_two_adds",
   "description": "L.6: two adds before one solve, in the calls of COMSOL. Two free segments (1, 2, 3) and (4, 5, 6) with a coincidence at each end and the length 9 of the second segment, and a solve. Then the new fixed point 7 and the new free point 8, a coincidence 14 between 1 and 7, a coincidence 15 between 6 and 8, and two solves.",
-  "profile": "comsol",
+  "profile": "comsol_batch",
   "geometry": [
     { "id": 1, "point": [0.0, 0.0] },
-    { "id": 2, "line": { "point": [0.0, 0.0], "direction": [1.0, 0.0] } },
+    { "id": 2, "line": { "point": [0.0, 0.0], "direction": [4.0, 0.2] } },
     { "id": 3, "point": [4.0, 0.2] },
     { "id": 4, "point": [1.0, 3.0] },
-    { "id": 5, "line": { "point": [1.0, 3.0], "direction": [0.6, 0.8] } },
+    { "id": 5, "line": { "point": [1.0, 3.0], "direction": [2.9, 3.8] } },
     { "id": 6, "point": [3.9, 6.8] },
     { "id": 7, "point": [0.3, -0.2] },
     { "id": 8, "point": [4.1, 7.1] }
