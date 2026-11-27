@@ -13,21 +13,11 @@
 
 use dcm_frustum::app::Application;
 
+use super::{D_IDENTITY, PATTERN_STAR_BOND as PATTERN_STAR, STAR_KINDS};
 use crate::model::arena::Id;
 use crate::model::kinds::ConstraintKind;
 use crate::system::System;
 use crate::system::nodes::{Bond, DNode, GNode};
-
-/// The star types of `store_all_active(42, 40, 64)` in `common_pre_res_support_g_node`
-const STAR_KINDS: [ConstraintKind; 3] = [
-    ConstraintKind(42),
-    ConstraintKind::SYMMETRY,
-    ConstraintKind::EQUAL_RELATIVE_TRANSFORM_END,
-];
-/// The type of the star d nodes of a pattern (42)
-const PATTERN_STAR: ConstraintKind = ConstraintKind(42);
-/// Bit 0 of the d node flags (+296): an identity
-const D_IDENTITY: u32 = 1;
 
 /// The d node of the pre-resolve and the second d node (`constraint`) of a candidate with two kept bonds
 pub type KeptPair = (Id<DNode>, Option<Id<DNode>>);

@@ -22,6 +22,7 @@ use std::collections::HashSet;
 
 use dcm_frustum::app::Application;
 
+use super::{D_IDENTITY, PATTERN_STAR_BOND as PATTERN_STAR, STAR_KINDS};
 use crate::model::arena::Id;
 use crate::model::kinds::ConstraintKind;
 use crate::model::status::NodeStatus;
@@ -29,16 +30,6 @@ use crate::numeric::equivalence::a_concentric_type;
 use crate::system::System;
 use crate::system::nodes::{Bond, DNode, FixedState, GNode};
 
-/// The star types of `store_all_active(42, 40, 64)` in the search of a mirror
-const STAR_KINDS: [ConstraintKind; 3] = [
-    ConstraintKind(42),
-    ConstraintKind::SYMMETRY,
-    ConstraintKind::EQUAL_RELATIVE_TRANSFORM_END,
-];
-/// The type of the star d nodes of a pattern (42): slot 220 (`pattern_d_node`, 0x7bee80) is not null only for them
-const PATTERN_STAR: ConstraintKind = ConstraintKind(42);
-/// Bit 0 of the d node flags (+296): an identity
-const D_IDENTITY: u32 = 1;
 /// Bit 1 of the d node flags (+296): a d node between fixed geometries
 const D_BETWEEN_FIXED: u32 = 2;
 

@@ -61,6 +61,13 @@ use crate::model::list::{NodeList, nodes_of};
 
 /// The type of a bond of a pattern star that `prune_pre_pre_resolve_case_1` (0x861220) looks for.
 const PATTERN_STAR_BOND: ConstraintKind = ConstraintKind(42);
+/// The star types of `store_all_active(42, 40, 64)` in the pre-resolve: a pattern star, a symmetry star, and an equal
+/// relative transform star
+const STAR_KINDS: [ConstraintKind; 3] = [
+    PATTERN_STAR_BOND,
+    ConstraintKind::SYMMETRY,
+    ConstraintKind::EQUAL_RELATIVE_TRANSFORM_END,
+];
 /// The bit 0x8000 of the g node flags (+488): the node is pre-resolved
 const PRE_RESOLVED_FLAG: u32 = 0x8000;
 /// Bit 0 of the d node flags (+296): an identity
@@ -257,12 +264,7 @@ impl<F: Application> System<F> {
             return None;
         }
         let mut stars = Vec::new();
-        let kinds = [
-            ConstraintKind(42),
-            ConstraintKind(40),
-            ConstraintKind::EQUAL_RELATIVE_TRANSFORM_END,
-        ];
-        self.store_all_active_of_kinds(g, kinds, None, &mut stars);
+        self.store_all_active_of_kinds(g, STAR_KINDS, None, &mut stars);
         assert!(
             !stars.is_empty() || level == 3,
             "stack_concentric (0x60b630) in DCM2_pre_resolve_general (0x861a20) comes with task B.4"
@@ -699,6 +701,48 @@ mod tests {
         let passive = [d1, d2, d3].map(|x| s.d_nodes[x].bonds.map(|h| s.bonds[h].passive));
         assert_eq!(passive, [[true, false], [false, true], [true, false]]);
         assert!(s.g_nodes[node].flags & super::PRE_RESOLVED_FLAG == 0);
+    }
+
+    /// The point A of the mirror model keeps its star bond and prunes its COINCIDENT to the line L, which has the
+    /// mirror COINCIDENT of A' and L'.
+    #[test]
+    fn a_point_on_a_line_of_a_mirror_keeps_its_star_and_prunes_its_coincident() {
+        let m = super::pruned::tests::mirror();
+        let a = m.g[0];
+        let star = super::pruned::tests::star_d_node(&m.s, a);
+        assert_eq!(
+            m.s.prg_candidate_data(a, 3),
+            Some(super::PrgCandidate {
+                kept: star,
+                constraint: None,
+                pruned: vec![m.coincident[0]],
+            })
+        );
+        assert_eq!(m.s.prg_candidate(a, 3), Some(star));
+    }
+
+    /// The circle 4 of the mirror circles has one symmetry, to the circle 1. Its star d node and the internal
+    /// EQUAL_RADIUS give the circle 1 two times, and the bond of the EQUAL_RADIUS on the circle 1 becomes passive.
+    #[test]
+    fn a_circle_of_a_mirror_is_pre_resolved_with_its_star_and_its_equal_radius() {
+        let (mut s, g, _) = mirror_circles();
+        let main = s.main;
+        s.initialise_nodes(main, false);
+        let radius = s
+            .symmetric_equal_radii
+            .values()
+            .flatten()
+            .flatten()
+            .copied()
+            .find(|&d| s.d_nodes[d].bonds.iter().any(|&h| s.bonds[h].g_node == g[2]))
+            .expect("the EQUAL_RADIUS of the circles 1 and 4");
+        let candidate = s.prg_candidate_data(g[2], 3).expect("a candidate");
+        assert_eq!(candidate.constraint, Some(radius));
+        assert!(candidate.pruned.is_empty());
+        assert_eq!(s.prg_pre_resolve_nodes(g[2], 3), Some((g[0], Some(g[0]))));
+        let bond = super::pruned::tests::bond_of(&s, radius, g[0]);
+        assert!(s.bonds[bond].passive);
+        assert_eq!(s.d_status(radius), 11);
     }
 
     #[test]

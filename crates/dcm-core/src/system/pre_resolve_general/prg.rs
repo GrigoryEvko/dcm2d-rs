@@ -3,6 +3,7 @@
 
 use dcm_frustum::app::Application;
 
+use super::{D_IDENTITY, PATTERN_STAR_BOND};
 use crate::construct::dispatch::GeometrySolver;
 use crate::model::arena::Id;
 use crate::model::kinds::ConstraintKind;
@@ -22,8 +23,6 @@ const NO_PRE_RESOLVE: u32 = 0x20;
 const NOT_SUITABLE_TYPES: u64 = 0xFFFF_CDFF_FFFF_EF0B;
 /// The types of `prg_prune_type` (0x860420): the bits 2, 4, 5, and 7 of 0xB4
 const PRUNE_TYPES: u32 = 0xB4;
-/// Bit 0 of the d node flags (+296): an identity
-const D_IDENTITY: u32 = 1;
 /// The integer +48 that `prg_propagate_keep` (0x860590) writes into each node that it finds
 pub(super) const KEEP_MARK: i32 = 1845;
 /// The recursion budget of the system (+2672) at the start of the pre-resolve. The partition constructor writes
@@ -31,8 +30,6 @@ pub(super) const KEEP_MARK: i32 = 1845;
 pub(super) const RECURSION_BUDGET: i32 = 400_000;
 /// The part of the recursion budget that one level of `prg_propagate_keep` uses
 const KEEP_LEVEL: i32 = 120;
-/// The type of a star d node of a pattern (42) that `prg_order_fn` (0x85fe20) counts
-const PATTERN_STAR: i32 = 42;
 /// The largest array of candidates (0x118 bytes) that gets the insertion sort of `DCM2_pre_resolve_general`
 const INSERTION_SORT_LIMIT: usize = 35;
 
@@ -378,7 +375,7 @@ impl<F: Application> System<F> {
         let stars = |bonds: &[Id<Bond>]| -> i32 {
             let n = bonds
                 .iter()
-                .filter(|&&h| self.d_nodes[self.bonds[h].d_node].kind.0 == PATTERN_STAR)
+                .filter(|&&h| self.d_nodes[self.bonds[h].d_node].kind == PATTERN_STAR_BOND)
                 .count();
             i32::try_from(n).expect("a bond list holds less than 2^31 bonds")
         };
