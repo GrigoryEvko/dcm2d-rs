@@ -134,7 +134,9 @@ impl<F: Application> System<F> {
     ///    conditions. `create_cp_dependence_bonds`
     ///    (0x99ff70) returns for the dependence `CP`. Then [`Self::create_parametric_dependence_bonds`] and
     ///    `create_fast_spline_solver` (0x98f360): `spline_attributes_ok` (0x9abd00) is false for the dependence `CP`
-    ///    (slot 52, `an_interp_dependent_spline`), thus +384 stays null (measured in `b3_comsol_spline`).
+    ///    (slot 52, `an_interp_dependent_spline`), thus +384 stays null (measured in `b3_comsol_spline`). For the
+    ///    dependence `INTERP`, +384 is not null: `gdb` measured a fast solver on the `InterpolationCurve` of
+    ///    `x2_comsol_spline` in `apply_shape_change` (0x99b250).
     ///
     /// # Panics
     ///

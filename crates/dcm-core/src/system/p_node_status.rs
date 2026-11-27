@@ -238,13 +238,10 @@ impl<F: Application> System<F> {
     ///    in the present state.
     /// 7. The result is |v0 − v1| > τ (`comisd` with `setnbe`, thus a NaN gives `false`).
     ///
-    /// The bits of τ agree with `gdb` for three of the four p nodes of the first solves of `b3_comsol_spline` and
-    /// `x2_comsol_spline`. At the end t = 1.0 of the spline of b3, the port gives P′ = (3.0, −6.0) and τ =
-    /// 0x3d32a24742139ed9, but the original gives P′ = (1.5, −6.0) and τ = 0x3d343617e4be7f57. The cause is in the
-    /// compute: the case of no positioning bond in `compute_root` (0x8fe870) of a regenerated parametric calls
-    /// `regenerate_during_compute` (0x8fd980) and `DCM2_spline_g_node_data::apply_shape_change` (0x99b250). That call
-    /// writes the control point 2 = (3.5, 2.0) into the curve in the state 4, and the port does not have it. The
-    /// difference of the two parameters is 0.0, thus the status is the same.
+    /// The bits of τ agree with `gdb` for the four p nodes of the first solves of `b3_comsol_spline` and
+    /// `x2_comsol_spline`. At the end t = 1.0 of the spline of b3, P′ = (1.5, −6.0) and τ = 0x3d343617e4be7f57, after
+    /// `regenerate_during_compute` (0x8fd980) writes the control point 2 = (3.5, 2.0) into the curve in the state 4
+    /// (refer to [`super::spline_shape`]). At t = 0.0, P′ = (3.0, 6.0) and τ = 0x3d32a24742139ed9.
     ///
     /// # Panics
     ///

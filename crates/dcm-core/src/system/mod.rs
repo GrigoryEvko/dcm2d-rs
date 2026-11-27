@@ -86,6 +86,7 @@ pub mod spline_interp;
 pub mod spline_process;
 pub mod spline_replace;
 pub mod spline_resolve;
+pub mod spline_shape;
 pub mod spline_solver;
 pub mod split;
 pub mod split_line_set;
