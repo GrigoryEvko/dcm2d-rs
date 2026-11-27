@@ -31,7 +31,6 @@
 //!
 //! | Line | Rule | Entry test |
 //! |---|---|---|
-//! | 616, 1577 | `DCM2_prune_identical` (0xa405e0) | a node with two active bonds of the type 6 or 7, 40, 64, or a rigid DISTANCE (`gn_prune_identical`, 0xa3f4e0) |
 //! | 623 | `DCM2_replace_midpoint_with_identities` (0x6ee770) | the MIDSTAR_CEN count (+92) is more than 0 |
 //! | 691 | `DCM2_align_imply::imply_parallels_from_symmetries` (0x2674b0) | the SYMMETRIC count (+52) is more than 0 |
 //! | 694 | `DCM2_process_rigid_inequalities` (0xa3dd00) | the global data +8 is not 0 (the writer of +8 is not found) |
@@ -58,7 +57,8 @@
 //!
 //! `DCM2_imply_identical_ellipses` (0xa36ab0, line 828) has a guard: refer to `guard_imply_identical_ellipses`.
 //! `DCM2_prune_identical_parameter_equations` (0xb0bb50, line 614) has a port up to its prune of an e node, which
-//! needs a rigid linear equation: refer to `prune_identical_parameter_equations`.
+//! needs a rigid linear equation: refer to `prune_identical_parameter_equations`. `DCM2_prune_identical` (0xa405e0,
+//! lines 616 and 1577) has a port of its measured paths: refer to the module `graph_rules::prune_identical`.
 //!
 //! ## The measured weight of the rules (task B.5, part w)
 //!

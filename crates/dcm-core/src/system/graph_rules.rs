@@ -16,10 +16,13 @@
 //!   `solve_geometry` (0x9eabd0) and `DCM2_fixed_finder` (0x4c2290).
 //! - `implied_parallels`: the loop of slot 253 (`DCM2_d_node::add_implied_parallel`, 0x408890, decompiled lines 709
 //!   to 785).
+//! - `prune_identical`: `DCM2_prune_identical` (0xa405e0, decompiled lines 616 and 1577) with `gn_prune_identical`
+//!   (0xa3f4e0) and `DCM2_id_pruner::do_prune` (0xa3e740).
 
 mod circle_on_curve;
 mod implied_coincidences;
 mod implied_parallels;
 mod implied_perpendiculars;
 mod parameter_bonds;
+mod prune_identical;
 mod spline_controls;

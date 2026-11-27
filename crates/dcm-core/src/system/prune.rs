@@ -259,6 +259,8 @@ impl<F: Application> System<F> {
             return false;
         }
         self.erase_empty_type_classes(p);
+        // `DCM2_prune_identical(unknown_list, true)` (line 1577).
+        self.prune_identical(p, true);
         self.guard_occ_circle_radius_distances(p);
         if self.abort_tests(1) {
             return false;
@@ -389,8 +391,7 @@ impl<F: Application> System<F> {
             self.guard_tan_tan_par_alignments(p);
         }
         self.prune_identical_parameter_equations(p);
-        // `DCM2_prune_identical` (line 616) with an IDENTICAL of `add_identicals`.
-        self.guard_prune_identical(p);
+        self.prune_identical(p, false);
         self.aborts(1)?;
         if !flags.equivalents {
             self.add_equivalents(fixed_eq);
