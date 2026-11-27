@@ -1030,9 +1030,20 @@ impl<F: Application> System<F> {
         if !want {
             return 1;
         }
+        // 0x914de8 thru 0x914e11: the mode 0 with the set bond type 1 goes to 0x916981. Interpretation from the
+        // disassembly, not measured: that path goes back to 0x914e17 also for the code 6, and it does not read the
+        // result of its `a_variable_circle` call. Else the code 6 goes to 0x9168d1, and a node that is not a variable
+        // circle goes back to 0x914e17 (measured: the point 6 of `l6_two_adds`).
         let mode = self.partitions[p].mode;
-        if self.g_nodes[g].resolvable_type == 6 || (mode == 0 && self.g_nodes[g].set_bond_type == 1) {
-            not_in_slice("the set path of resolve_level", 0x91_4d58, "B.5");
+        if mode == 0 && self.g_nodes[g].set_bond_type == 1 {
+            not_in_slice(
+                "the set bond type 1 path of resolve_level in the mode 0",
+                0x91_6981,
+                "B.5",
+            );
+        }
+        if self.g_nodes[g].resolvable_type == 6 && self.a_variable_circle(g) {
+            not_in_slice("the variable circle set path of resolve_level", 0x91_68fd, "B.5");
         }
         if is_circle(t) && self.centre_test_reached(g, e1, e2) {
             not_in_slice("the centre test of resolve_level with a help point", 0x91_618b, "G.7");
@@ -1653,8 +1664,9 @@ impl<F: Application> System<F> {
         }
     }
 
-    /// `DCM2_g_node::get_active_bonds(stack)` (0x905980) for the codes other than 6, 8, and 9. The result is the
-    /// stack: the first item is the bottom, and the last item is the top. O(n) in the active bonds.
+    /// `DCM2_g_node::get_active_bonds(stack)` (0x905980) for the codes other than 8 and 9. The result is the stack: the
+    /// first item is the bottom, and the last item is the top. O(n) in the active bonds. The code 6 gives
+    /// [`Self::find_external_bonds`] with the set bond type (+292).
     ///
     /// The code goes over the first (active count, +16) bonds of the list +168 from the head. It drops a bond whose
     /// d node has the bit 2 at +296, the types 71 and 46, the second and the next bonds of the type 12, and the bonds
@@ -1664,18 +1676,19 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For the codes 6 (`find_external_bonds`, task B.5), 8, and 9 (`get_symmetric_pair_bonds`, task B.4), and for
-    /// the mask 1 of +491 (task K.5).
+    /// For the codes 8 and 9 (`get_symmetric_pair_bonds`, task B.4), and for the mask 1 of +491 (task K.5).
     #[must_use]
     pub fn get_active_bonds(&self, g: Id<GNode>) -> Vec<Id<Bond>> {
         let node = &self.g_nodes[g];
-        match node.resolvable_type {
-            6 => not_in_slice("find_external_bonds of get_active_bonds", 0x90_5980, "B.5"),
-            8 | 9 => not_in_slice("get_symmetric_pair_bonds of get_active_bonds", 0x90_5980, "B.4"),
-            _ => {}
+        if matches!(node.resolvable_type, 8 | 9) {
+            not_in_slice("get_symmetric_pair_bonds of get_active_bonds", 0x90_5980, "B.4");
         }
         if node.flags & DANGLING != 0 {
             not_in_slice("DCM2_g_node::remove_dangling", 0x90_5980, "K.5");
+        }
+        if node.resolvable_type == 6 {
+            // `find_external_bonds(this, stack, +292)` (0x905980, decompiled line 39).
+            return self.find_external_bonds(g, node.set_bond_type);
         }
         let mut equal_radius = 0;
         let mut stack = Vec::new();

@@ -158,9 +158,19 @@ impl<F: Application> System<F> {
             return true;
         }
         assert!(
-            node.equal.is_none() && node.flags & 1 == 0,
+            node.equal.is_none() && (node.flags & 1 == 0 || node.kind == ConstraintKind::COINCIDENT),
             "satisfied (0x40f150) of a d node with a handler at +288 or the bit 0 of +296 comes with task S.3"
         );
+        if node.flags & 1 != 0 {
+            // Case 6 (0x40f150, decompiled line 1302): the bit 0 with a first end of the type 4, 5, or 6, or a second
+            // end of the type 4, goes to `parametric_coincident_satisfied`. Else the default case (line 1288) makes no
+            // help points, and a COINCIDENT does not use them: the measure of `distance_satisfied` applies.
+            let [k1, k2] = self.satisfied_ends(d).map(|g| self.geometry(g).kind.0);
+            assert!(
+                !(matches!(k1, 4..=6) || k2 == 4),
+                "DCM2_d_node::parametric_coincident_satisfied (0x40aa70) comes with task S.3"
+            );
+        }
         if node.kind == ConstraintKind::PATTERNED_2D {
             return self.patterned_2d_satisfied(d);
         }

@@ -596,6 +596,32 @@ impl<F: Application> System<F> {
     pub(super) fn util_a_minimum(&self, u: &ResolvingUtil) -> bool {
         u.bonds.iter().any(|&h| self.is_a_minimum(self.bonds[h].d_node))
     }
+
+    /// `find_external_bonds(g, stack, kind)` (0x8ffb40): the bonds of the set of `g` to the nodes out of the set, for
+    /// `get_active_bonds` (0x905980) of the code 6. The result is a stack: the item 0 is the bottom. O(n·b) in the
+    /// members and their bonds.
+    ///
+    /// 1. `get_possibly_resolvable_set(g, S, F, kind, false, &required, 0, null, null)` (0x8ff560) makes the member
+    ///    stack S. The result of the walk is not read.
+    /// 2. Each member, from the top of S (the last member of the walk): each active bond of the bond list (+168) from
+    ///    the head, whose d node is not of the type 12 (EQUAL_RADIUS) and whose partner has no flag F of the walk, goes
+    ///    on the result.
+    /// 3. Slot 19 (`reset_flag`) on each member removes F.
+    #[must_use]
+    pub fn find_external_bonds(&self, g: Id<GNode>, kind: i32) -> Vec<Id<Bond>> {
+        let mut walk = SetWalk::default();
+        let _ = self.get_possibly_resolvable_set(g, &mut walk, kind, false, 0, None);
+        let mut stack = Vec::new();
+        for &m in walk.members.iter().rev() {
+            for h in self.active_bonds(m) {
+                let d = self.bonds[h].d_node;
+                if self.d_nodes[d].kind.0 != 12 && !walk.flagged.contains(&self.other_node(h)) {
+                    stack.push(h);
+                }
+            }
+        }
+        stack
+    }
 }
 
 #[cfg(test)]
@@ -693,6 +719,33 @@ mod tests {
             &[(11, 1.0, 2), (14, 2.0, 3)],
             &[1, 4],
         )
+    }
+
+    /// `find_external_bonds` (0x8ffb40) reads the members from the top of the walk stack. The coincident points 1 and 2
+    /// make an identity set (the kind 1). The distance 11 goes from 1 to the fixed point 3, and the distance 12 from 2
+    /// to the point 4. The walk from 1 gives the members [1, 2], thus the bond of 2 comes first.
+    #[test]
+    fn the_external_bonds_of_a_set_come_from_the_top_of_the_walk() {
+        let m = model(
+            &[
+                (1, Shape::Point([0.0, 0.0])),
+                (2, Shape::Point([0.0, 0.1])),
+                (3, Shape::Point([3.0, 0.0])),
+                (4, Shape::Point([0.0, 4.0])),
+            ],
+            &[
+                (10, DType::Coincident, 0.0, 1, 2),
+                (11, DType::Distance, 3.0, 1, 3),
+                (12, DType::Distance, 4.0, 2, 4),
+            ],
+            &[],
+            &[3],
+        );
+        let s = &m.s;
+        let coincident = s.bonds[m.h[&(10, 1)]].d_node;
+        assert!(s.resolvable_set_bond(coincident, 1, false));
+        assert_eq!(s.find_external_bonds(m.g[&1], 1), [m.h[&(12, 2)], m.h[&(11, 1)]]);
+        assert_eq!(s.find_external_bonds(m.g[&2], 1), [m.h[&(11, 1)], m.h[&(12, 2)]]);
     }
 
     /// The set bond tests of a CONCENTRIC and of a DISTANCE.
