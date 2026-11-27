@@ -802,6 +802,44 @@ mod tests {
         (s, stars)
     }
 
+    /// The two internal distances of the EQUAL_DISTANCE `d` after slot 89.
+    fn internal_of(s: &System<TestApp>, d: Id<DNode>) -> [Id<DNode>; 2] {
+        let Some(crate::system::equal_distance::EqualLink::Owner { internal, .. }) = s.d_nodes[d].equal else {
+            panic!("slot 89 gave the d node its equal size");
+        };
+        internal
+    }
+
+    /// Measured with `gdb` in the step 448 of `x2_comsol_polygon`: each internal distance of four free segment ends
+    /// gives the states 4 and 4, thus no change and no stop.
+    #[test]
+    fn a_satisfied_internal_distance_of_free_ends_does_not_change() {
+        let (mut s, _, d) = crate::system::equal_distance::tests::polygon_model();
+        let main = s.main;
+        s.process_equal_distance_constraints(main);
+        for x in internal_of(&s, d) {
+            assert_eq!(
+                (
+                    s.constraint_solvability_state(x, 1),
+                    s.constraint_solvability_state(x, 2)
+                ),
+                (4, 4)
+            );
+            s.satisfied_internal_distance_states(x);
+        }
+    }
+
+    /// A pair of two fixed points does not give the state 4.
+    #[test]
+    #[should_panic(expected = "of a satisfied internal equal distance in passify_unusable_dimensions (0x6305b0)")]
+    fn a_satisfied_internal_distance_of_two_fixed_points_stops() {
+        use crate::system::equal_distance::tests::{B4, model};
+        let (mut s, _, _, d) = model(B4, &[0, 1]);
+        let main = s.main;
+        s.process_equal_distance_constraints(main);
+        s.satisfied_internal_distance_states(internal_of(&s, d)[0]);
+    }
+
     #[test]
     fn a_satisfied_star_d_node_with_a_free_node_gives_the_states_4_and_4() {
         let (s, stars) = midpoint_stars();

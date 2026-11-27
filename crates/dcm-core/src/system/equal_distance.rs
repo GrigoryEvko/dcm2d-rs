@@ -1269,7 +1269,7 @@ pub(crate) mod tests {
     /// The equal distance 30 of `x2_comsol_polygon` before the step 362: the free points 1 thru 4 at the positions of
     /// the points 4, 8, 2, and 16 of the polygon, the line 5 through 1 and 2, the line 6 through 3 and 4, a COINCIDENT
     /// of each point and its line, and the equal distance 30 of the pairs (1, 2) and (3, 4).
-    fn polygon_model() -> (System<TestApp>, Vec<Id<GNode>>, Id<DNode>) {
+    pub(crate) fn polygon_model() -> (System<TestApp>, Vec<Id<GNode>>, Id<DNode>) {
         let points = [
             [2.022_374_841_615_668_4, 0.0],
             [2.330_345_869_224_035_7, 1.129_227_101_230_681],
