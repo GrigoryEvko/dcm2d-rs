@@ -306,8 +306,18 @@ pub const FLOORS: &[(&str, usize)] = &[
     ("x1_accessors_incremental", 132),
     ("x1_accessors_incremental_with_queries", 146),
     ("x1_accessors_with_queries", 187),
+    ("x1_labels_resets", 342),
+    ("x1_labels_resets_with_queries", 382),
+    ("x1_lists", 263),
+    ("x1_lists_with_queries", 289),
     ("x1_versions", 96),
     ("x1_versions_with_queries", 100),
+    ("x1_walks", 288),
+    ("x1_walks_equations", 228),
+    ("x1_walks_equations_with_queries", 231),
+    ("x1_walks_midpoint", 92),
+    ("x1_walks_midpoint_with_queries", 96),
+    ("x1_walks_with_queries", 314),
 ];
 
 /// The start of the line that starts the declaration of [`FLOORS`].

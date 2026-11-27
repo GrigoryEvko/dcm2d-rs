@@ -207,8 +207,8 @@ impl<F: Application> System<F> {
 
     /// The tests of lines 451 thru 622 of 0x86a6e0. O(n) in `unknown_list`.
     ///
-    /// The spline part runs only for a count of splines (global data +28) that is not 0, and the port has no spline
-    /// (`count_geometry` stops for the types 4 and 5). Then, for each star of `unknown_list` whose d node +528 is a
+    /// The spline part runs only for a count of splines (global data +28) that is not 0. The function stops for a
+    /// spline and for a parametric curve (the types 5 and 4). Then, for each star of `unknown_list` whose d node +528 is a
     /// star d node of a 2D pattern star that is not passive, a gact node of the types 2, 3, or 12 calls
     /// `concentric_point`, which can make one more star d node.
     ///
