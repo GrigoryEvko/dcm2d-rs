@@ -45,6 +45,7 @@ pub mod compute;
 pub mod construct;
 pub mod frustum_adapter;
 pub mod journal;
+pub mod journal_xmit;
 pub mod manager;
 pub mod measure;
 pub mod model;

@@ -1417,6 +1417,7 @@ pub const fn op_name(step: &Step) -> &'static str {
         Step::Freeze { .. } => "freeze",
         Step::EraseAll => "erase_all",
         Step::Journal { .. } => "journal",
+        Step::DebugXmit { .. } => "debug_xmit",
     }
 }
 
@@ -1510,7 +1511,11 @@ impl PortRunner {
         };
         let mut stop = None;
         for (index, step) in scenario.steps.iter().enumerate() {
-            if let Err(cause) = play.step(step)? {
+            // A step can panic outside `guarded`, for example in the journal guard of `PortPlay::call`: that is also a
+            // stop.
+            let outcome = catch_unwind(AssertUnwindSafe(|| play.step(step)))
+                .unwrap_or_else(|payload| Ok(Err(format!("the port panicked: {}", panic_text(payload.as_ref())))));
+            if let Err(cause) = outcome? {
                 stop = Some(Stop {
                     index,
                     op: op_name(step),
@@ -1622,7 +1627,8 @@ impl PortPlay {
     ///
     /// # Panics
     ///
-    /// If the journal lines of the call have no port and the journal is open (refer to `journal::api_guard`).
+    /// If the journal lines of the call have no port and the journal is open (refer to `journal::api_guard`). The
+    /// step loop of [`PortRunner::run_with`] gives the panic as a [`Stop`].
     fn call(&self, name: &str, args: Vec<Value>) {
         journal::api_guard(&self.system, name);
         self.system.app.push(Entry::Call {
@@ -1801,6 +1807,15 @@ impl PortPlay {
                     .map_err(|_| Error::new(format!("the journal path {} has a zero byte", path.display())))?;
                 let opened = self.guarded(|system| journal::journal_by_name(system, Some(&name), *options, *n));
                 opened.map(|on| self.finish_return(NAME, Some(Value::Int(i32::from(on).into()))))
+            }
+            Step::DebugXmit { n, flush } => {
+                const NAME: &str = "DCM_debug_xmit_opts2";
+                self.call(NAME, vec![Value::Int((*n).into()), Value::Int((*flush).into())]);
+                let path = self.journals.next_with("xmt")?;
+                let name = std::ffi::CString::new(path.to_string_lossy().into_owned())
+                    .map_err(|_| Error::new(format!("the transmit path {} has a zero byte", path.display())))?;
+                let written = self.guarded(|system| journal::debug_xmit(system, &name, *n, *flush));
+                written.map(|on| self.finish_return(NAME, Some(Value::Int(i32::from(on).into()))))
             }
         })
     }

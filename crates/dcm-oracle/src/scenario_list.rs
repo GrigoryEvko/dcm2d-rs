@@ -58,6 +58,8 @@ macro_rules! for_each_scenario {
             j2_c8_options_journal,
             j3_c8_drag_journal,
             j4_two_points_close,
+            j5_xmit_points,
+            j6_xmit_lines_circles,
             k2_not_consistent,
             k2_not_consistent_pre_jiggle,
             k2_not_consistent_single,

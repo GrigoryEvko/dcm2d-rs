@@ -200,33 +200,11 @@ impl Entry {
 /// Return the lines of a journal with each wrapped line joined to its next line, with the number of the first line.
 ///
 /// The line wrapper of the library ends a line that is too long with `\` (notes, section 125.3). The function removes
-/// the `\` only, and for a comment line it also removes the `# ` at the start of the next line. O(n) in the text.
+/// the `\` only, and for a comment line it also removes the `# ` at the start of the next line. The journal writer
+/// uses the same joiner: `dcm_io::journal::join_wrapped_numbered`. O(n) in the text.
 #[must_use]
 pub fn join_lines(text: &str) -> Vec<(usize, String)> {
-    let mut lines = Vec::new();
-    let mut pending: Option<(usize, String)> = None;
-    for (index, raw) in text.lines().enumerate() {
-        let (start, mut joined) = match pending.take() {
-            Some((start, mut before)) => {
-                let comment = before.trim_start().starts_with('#');
-                before.push_str(if comment {
-                    raw.strip_prefix("# ").unwrap_or(raw)
-                } else {
-                    raw
-                });
-                (start, before)
-            }
-            None => (index + 1, raw.to_owned()),
-        };
-        if joined.ends_with('\\') {
-            joined.pop();
-            pending = Some((start, joined));
-        } else {
-            lines.push((start, joined));
-        }
-    }
-    lines.extend(pending);
-    lines
+    dcm_io::journal::join_wrapped_numbered(text)
 }
 
 /// Split one line of a journal into tokens. A text in quotes is one token, with its escapes. O(n) in the line.
@@ -299,12 +277,9 @@ fn items(tokens: &[String], pos: &mut usize, close: Option<&str>) -> Result<Vec<
     }
 }
 
-/// Return `true` for the time token `(0.000012)` at the end of a second line.
+/// Return `true` for the time token `(0.000012)` at the end of a second line: `dcm_io::journal::is_time_token`.
 fn is_time(token: &str) -> bool {
-    token
-        .strip_prefix('(')
-        .and_then(|rest| rest.strip_suffix(')'))
-        .is_some_and(|inner| !inner.is_empty() && inner.parse::<f64>().is_ok())
+    dcm_io::journal::is_time_token(token)
 }
 
 /// One parsed line of an entry.

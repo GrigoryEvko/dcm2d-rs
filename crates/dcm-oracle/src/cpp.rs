@@ -446,6 +446,7 @@ impl DcmApi {
             freeze: method!(library, c"_ZN16dimension_system6freezeEP6g_node"),
             erase_all: method!(library, c"_ZN16dimension_system9erase_allEv"),
             journal_by_name: method!(library, c"_ZN16dimension_system15journal_by_nameEPKcji"),
+            debug_xmit_opts2: method!(library, c"_ZN16dimension_system10debug_xmitEPKcii"),
         })
     }
 }

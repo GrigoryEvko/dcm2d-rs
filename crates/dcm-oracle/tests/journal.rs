@@ -108,21 +108,24 @@ fn run_child(path: &str, file: &str, queries: bool) -> Vec<String> {
 }
 
 /// The normal form of each journal of the C functions and of the C++ methods of the port agrees with the record of
-/// the original.
+/// the original. The test of the core path gives the stops of the scenarios of [`OPEN`], thus this test does not play
+/// them.
 #[test]
 fn the_journals_of_the_two_libraries_agree_with_the_records() {
     for (file, queries, scenario) in journal_scenarios() {
         let name = scenario.name.as_str();
+        if open_row(&scenario).is_some() {
+            continue;
+        }
         for path in ["capi", "cpp"] {
             let journals = run_child(path, &file, queries);
-            let expected = scenario
-                .steps
-                .iter()
-                .filter(|step| matches!(step, Step::Journal { .. }))
-                .count();
-            assert_eq!(journals.len(), expected, "the journals of {name} on {path}");
+            assert_eq!(
+                journals.len(),
+                extensions(&scenario).len(),
+                "the journals of {name} on {path}"
+            );
             for (k, journal) in journals.iter().enumerate() {
-                if let Some(difference) = difference(&read_record(name, k), journal) {
+                if let Some(difference) = difference(&read_record(&scenario, k), journal) {
                     panic!("the journal {k} of {name} on {path} differs at {difference}");
                 }
             }
@@ -165,7 +168,7 @@ fn journal_scenarios() -> Vec<(String, bool, Scenario)> {
     paths
         .iter()
         .map(|path| Scenario::read(path).expect("read a scenario"))
-        .filter(|scenario| scenario.steps.iter().any(|step| matches!(step, Step::Journal { .. })))
+        .filter(|scenario| !extensions(scenario).is_empty())
         .flat_map(|scenario| {
             let file = scenario.name.clone();
             [false, true].map(|queries| (file.clone(), queries, read_scenario(&file, queries)))
@@ -173,14 +176,31 @@ fn journal_scenarios() -> Vec<(String, bool, Scenario)> {
         .collect()
 }
 
-/// Return the record file of the journal step `k` of a scenario, for a maths library.
-fn record_path(maths: MathsBinding, name: &str, k: usize) -> PathBuf {
+/// Return the extension of the file of each step that makes a file, in the sequence of the steps: `jou` for a
+/// `journal` step and `xmt` for a `debug_xmit` step. O(n) in the steps.
+fn extensions(scenario: &Scenario) -> Vec<&'static str> {
+    scenario
+        .steps
+        .iter()
+        .filter_map(|step| match step {
+            Step::Journal { .. } => Some("jou"),
+            Step::DebugXmit { .. } => Some("xmt"),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Return the record file of the file `k` of a scenario, for a maths library.
+fn record_path(maths: MathsBinding, scenario: &Scenario, k: usize) -> PathBuf {
     let directory = Path::new(env!("CARGO_MANIFEST_DIR")).join("records");
     let directory = match maths {
         MathsBinding::Libm => directory,
         MathsBinding::Libimf => directory.join("libimf"),
     };
-    directory.join("journals").join(format!("{name}.{k}.jou"))
+    let extension = extensions(scenario)[k];
+    directory
+        .join("journals")
+        .join(format!("{}.{k}.{extension}", scenario.name))
 }
 
 /// Compare the normal form of a journal with its record, and give the first difference.
@@ -213,26 +233,52 @@ fn difference(record: &str, normal: &str) -> Option<String> {
     })
 }
 
-/// Read the record of the journal step `k` of a scenario with the maths of `libm.so.6`.
-fn read_record(name: &str, k: usize) -> String {
-    let path = record_path(MathsBinding::Libm, name, k);
+/// Read the record of the file `k` of a scenario with the maths of `libm.so.6`.
+fn read_record(scenario: &Scenario, k: usize) -> String {
+    let path = record_path(MathsBinding::Libm, scenario, k);
     std::fs::read_to_string(&path).unwrap_or_else(|error| panic!("cannot read {}: {error}", path.display()))
 }
 
+/// The scenarios whose transmit files have no full port: the start of the scenario name, and a part of the named panic
+/// of the stop of the port. The port must stop with this cause, and each file before the stop must agree with its
+/// record. When the port does all steps of a scenario, remove its row.
+const OPEN: [(&str, &str); 2] = [
+    ("j5_xmit_points", "debug_xmit_ostream (0x694160): the partition count"),
+    (
+        "j6_xmit_lines_circles",
+        "debug_xmit_ostream (0x694160): the partition count",
+    ),
+];
+
+/// Return the row of [`OPEN`] of a scenario, if it has one.
+fn open_row(scenario: &Scenario) -> Option<&'static (&'static str, &'static str)> {
+    OPEN.iter().find(|(name, _)| scenario.name.starts_with(name))
+}
+
 /// The port (the core path, `PortRunner`) does all steps of each journal scenario, and the normal form of each of its
-/// journals agrees with the record of the original.
+/// journals agrees with the record of the original. A scenario of [`OPEN`] stops with its named panic, and its files
+/// before the stop agree with the records.
 #[test]
 fn the_journals_of_the_port_agree_with_the_records() {
     for (_, _, scenario) in journal_scenarios() {
         let run = PortRunner.run(&scenario).expect("run the scenario on the port");
-        if let Some(stop) = &run.stop {
-            panic!(
+        let files = match (&run.stop, open_row(&scenario)) {
+            (None, None) => run.journals.len(),
+            (Some(stop), Some((_, cause))) if stop.cause.contains(cause) => {
+                let before = Scenario {
+                    steps: scenario.steps[..stop.index].to_vec(),
+                    ..scenario.clone()
+                };
+                extensions(&before).len()
+            }
+            (None, Some((name, _))) => panic!("the port does all steps of {name}: remove its row of OPEN"),
+            (Some(stop), _) => panic!(
                 "{}: the port stopped at step {} ({}): {}",
                 scenario.name, stop.index, stop.op, stop.cause
-            );
-        }
-        for (k, journal) in run.journals.iter().enumerate() {
-            if let Some(difference) = difference(&read_record(&scenario.name, k), &normal_form(journal)) {
+            ),
+        };
+        for (k, journal) in run.journals.iter().take(files).enumerate() {
+            if let Some(difference) = difference(&read_record(&scenario, k), &normal_form(journal)) {
                 let raw: Vec<String> = dcm_oracle::journal::join_wrapped(journal);
                 let line: usize = difference
                     .split([' ', ':'])
@@ -248,6 +294,84 @@ fn the_journals_of_the_port_agree_with_the_records() {
             }
         }
     }
+}
+
+/// An API call with no port of its journal lines, in an open journal, gives a stop at its step: the panic of the
+/// journal guard does not end the test thread.
+#[test]
+fn a_call_with_no_port_of_its_lines_in_an_open_journal_is_a_stop() {
+    let scenario = Scenario::from_json(
+        r#"{
+            "name": "a_guard_in_an_open_journal",
+            "description": "A journal step, then a call with no port of its journal lines.",
+            "geometry": [{ "id": 1, "point": [0.0, 0.0] }],
+            "steps": [{ "op": "journal", "options": 1 }, { "op": "add_all" }, { "op": "get_version" }]
+        }"#,
+    )
+    .expect("read the scenario");
+    let run = PortRunner.run(&scenario).expect("run the scenario on the port");
+    let stop = run.stop.expect("the port stops at the call");
+    assert_eq!((stop.index, stop.op), (2, "get_version"));
+    assert!(
+        stop.cause.contains("DCM_get_version") && stop.cause.contains("have no port"),
+        "the cause gives the named panic of the guard: {}",
+        stop.cause
+    );
+}
+
+/// Return the number of callbacks in the log of a run.
+fn callbacks(run: &dcm_oracle::port::PortRun) -> usize {
+    run.log
+        .entries
+        .iter()
+        .filter(|entry| matches!(entry, dcm_oracle::Entry::Callback { .. }))
+        .count()
+}
+
+/// Measure the time of the COMSOL scenario with the most callbacks on the core path (`PortRunner`), with no journal:
+/// thus the cost of the journal work of each callback. The port can stop at a step of the scenario, but each run stops
+/// at the same step. Run it in release mode with
+/// `cargo test --release -p dcm-oracle --test journal -- --ignored --nocapture the_time`. O(n) in the scenarios.
+#[test]
+#[ignore = "a measurement of the time, not a test of a result"]
+fn the_time_of_a_long_scenario_with_no_journal() {
+    const RUNS: u32 = 30;
+    let directory = Path::new(env!("CARGO_MANIFEST_DIR")).join("scenarios");
+    let mut files: Vec<String> = std::fs::read_dir(directory)
+        .expect("read the scenario directory")
+        .filter_map(|entry| {
+            let name = entry.expect("read a directory entry").file_name();
+            let name = name.to_str()?.strip_suffix(".json")?.to_owned();
+            name.starts_with("x2_comsol_").then_some(name)
+        })
+        .collect();
+    files.sort();
+    // A stop of the port is a panic: the text of the hook goes away, thus it does not add to the time.
+    let hook = std::panic::take_hook();
+    std::panic::set_hook(Box::new(|_| {}));
+    let (count, scenario) = files
+        .iter()
+        .map(|file| read_scenario(file, false))
+        .map(|scenario| {
+            let run = PortRunner.run(&scenario).expect("run the scenario on the port");
+            (callbacks(&run), scenario)
+        })
+        .max_by_key(|(count, _)| *count)
+        .expect("the directory has COMSOL scenarios");
+    let mut best = f64::INFINITY;
+    for _ in 0..RUNS {
+        let start = std::time::Instant::now();
+        let run = PortRunner.run(&scenario).expect("run the scenario on the port");
+        best = best.min(start.elapsed().as_secs_f64());
+        assert_eq!(callbacks(&run), count, "each run has the same callbacks");
+    }
+    std::panic::set_hook(hook);
+    println!(
+        "{} on the core path: the best of {RUNS} runs is {:.3} ms, with {count} callbacks ({:.1} ns for each callback)",
+        scenario.name,
+        best * 1e3,
+        best * 1e9 / f64::from(u32::try_from(count).expect("a small count"))
+    );
 }
 
 /// The normal form of each journal of the original agrees with its record, which a different process wrote.
@@ -277,7 +401,7 @@ fn the_journals_of_the_original_agree_with_the_records() {
         );
         for (k, journal) in journals.iter().enumerate() {
             let normal = normal_form(journal);
-            let path = record_path(maths, &scenario.name, k);
+            let path = record_path(maths, &scenario, k);
             if bless {
                 std::fs::create_dir_all(path.parent().expect("the record path has a directory"))
                     .expect("make the directory");
