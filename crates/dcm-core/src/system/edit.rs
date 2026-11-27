@@ -615,6 +615,11 @@ mod tests {
         assert_eq!(s.g_nodes[g3].s_status, [11, 1, 1]);
         assert_eq!(s.g_nodes[g3].sequence, counter);
         assert_eq!((s.status_g(g3), s.dcm_status(g3)), (0, 10));
+        // Measured with `gdb` after the resolve (0x65054a): the s index 0.0 with the case 2, the heap key 0.0, the root
+        // 0, the flag words +488 and +492 = 0, and the depth −1.
+        let n = &s.g_nodes[g3];
+        assert_eq!((n.s_index.to_bits(), n.s_index_case.0, n.heap_key.to_bits()), (0, 2, 0));
+        assert_eq!((n.root_number, n.flags, n.flags_492, n.depth), (0, 0, 0, -1));
         // Measured: the balance of the main partition stays valid, and its freedoms get the 2 of the point.
         assert!(s.partitions[main].balance_valid);
         assert_eq!(s.partitions[main].balance_counts[0], before + 2);
