@@ -343,6 +343,16 @@ impl<F: Application> System<F> {
     /// At `DCM2_spline_solver::solve` (0x2cf930) in `solve_interp_conditions` (0x990e80), and for the branches that
     /// the measured add does not reach (task B.3): a periodic or rational spline, `CP_FREEDOMS`, `CP_WEIGHTS`, no
     /// parameters, the parameterisation `CENTRIPETAL`, and a dependence that is not `INTERP`.
+    ///
+    /// The targets of the solver, measured with `gdb` in `x2_comsol_spline`. The solve makes four
+    /// `DCM2_spline_coi_row` objects (0x2cd080, the row indices 0, 2, 4, and 6), one `DCM2_matrix_non_cyclic_banded(7,
+    /// 7, 8)` (0x2b4960), and calls `write_derivative` (0x2cc7f0) four times and the banded `solve` (0x2b3df0) two
+    /// times. The result is 0. Then `update_spline_geometry` (0x5dbd20) gets the knots 0, 0, 0, 0, 1, 1, 1, 1, the
+    /// weights 1.0, and the control points that follow. The first and the last control points are the first and the
+    /// last points of the conditions.
+    ///
+    /// - The spline 10: (0x3fdf1ce063d954be, 0x3ffa3aa5a311c8a4) and (0x3ffe1be5856a92ad, 0xbfe30c84951e4f41)
+    /// - The spline 30: (0x3fe1aa0ac689631e, 0x3ff8fb692a1fed45) and (0x3ffd91610321b4d7, 0xbfe1f6d2543fda88).
     pub(crate) fn write_interp_spline_data(&mut self, g: Id<GNode>, data: &SplineInput<'_>) {
         let m = data.mask;
         let mut spline = self.spline(g).clone();
@@ -950,6 +960,35 @@ mod tests {
         // The point gets the spline, then the spline gets the point.
         let point = nodes[0].expect("a point");
         assert_eq!(s.g_nodes[point].app_g_nodes.len(), 1);
+    }
+
+    #[test]
+    fn only_the_g_coi_nodes_merge_their_partitions() {
+        let (mut s, nodes) = system();
+        let params = [0.0, 0.35, 0.65, 1.0];
+        // The points of `add_g` are in one partition. Thus the test reads the target, and not a merge of two lists.
+        let mut target = None;
+        s.merge_interp_partitions(&interpolating(&nodes, &params, &[COI; 4]), &mut target);
+        assert_eq!(target, None);
+        s.merge_interp_partitions(&interpolating(&nodes, &params, &[COI, G_COI, COI, COI]), &mut target);
+        assert_eq!(target, Some(s.partition_of(nodes[1].expect("a point"))));
+    }
+
+    #[test]
+    #[should_panic(expected = "the interpolation v nodes of DCM_add_spline_g (0x68c7b0)")]
+    fn a_v_node_that_is_not_null_stops() {
+        let (mut s, nodes) = system();
+        let params = [0.0, 0.35, 0.65, 1.0];
+        let v_nodes = [false, false, true, false, false, false, false, false];
+        let base = interpolating(&nodes, &params, &[G_COI; 4]);
+        let data = SplineInput {
+            interp: InterpInput {
+                v_nodes: &v_nodes,
+                ..base.interp
+            },
+            ..base
+        };
+        let _ = s.add_spline_g(AppPtr::from_addr(10), &data);
     }
 
     #[test]

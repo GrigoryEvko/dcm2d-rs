@@ -937,11 +937,12 @@ impl<F: Application> System<F> {
         assert!(!splines, "{step} of a spline comes with task B.3");
     }
 
-    /// Stop the erase of a spline or of a control g node of a spline. O(n) in the geometries.
+    /// Stop the erase of a spline, of a control g node of a spline, or of the g node of an interpolation condition.
+    /// O(n) in the geometries.
     ///
     /// # Panics
     ///
-    /// For a spline (`DCM2_spline_g_node_data::on_erase`, 0x98cd00) and for a control g node
+    /// For a spline (`DCM2_spline_g_node_data::on_erase`, 0x98cd00), and for a control g node or a condition g node
     /// (`DCM2_spline_g_node_data::on_erase_g_node`, 0x98ceb0): the erase of the links comes with task B.3.
     pub(crate) fn stop_at_spline_erase(&self, g: Id<GNode>) {
         assert!(
@@ -955,7 +956,8 @@ impl<F: Application> System<F> {
         });
         assert!(
             !control,
-            "DCM2_spline_g_node_data::on_erase_g_node (0x98ceb0) of a control point comes with task B.3"
+            "DCM2_spline_g_node_data::on_erase_g_node (0x98ceb0) of a control point or a condition point comes with \
+             task B.3"
         );
     }
 
