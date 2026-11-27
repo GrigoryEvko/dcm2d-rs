@@ -1133,14 +1133,15 @@ impl<F: Application> System<F> {
     ///    transform after it.
     /// 3. With b, or for a node that is not a variable circle:
     ///    `DCM2_rigid_set_g_g_compute(h1, h2, root_number, prop, false, T, null, false)`.
-    /// 4. Else `DCM2_variable_circle_set_g_g_compute(n, h1, h2, root_number, prop, T, null)`, and a failure with a
-    ///    curve partner goes to the subdiagram.
+    /// 4. Else [`Self::variable_circle_set_g_g_compute`]`(n, h1, h2, root_number, prop, T)`. A failure with a curve
+    ///    partner (the type 3) goes to the subdiagram (0x561bd4), and a failure with no curve partner gives `Failed`.
     ///
     /// After a success of the steps 3 and 4, `DCM2_gm_transform(T, geometry)`.
     ///
     /// # Panics
     ///
-    /// For an ellipse (task B.3), for the step 4 (task G.7), and in the step 2 for the root flips of `var_circ_compute`
+    /// For an ellipse (task B.3), for the subdiagram of the step 4 (task B.3), as
+    /// [`Self::variable_circle_set_g_g_compute`], and in the step 2 for the root flips of `var_circ_compute`
     /// (task G.7) and the branches of `DCM2_t_c_cp_1d` that the port does not have.
     pub fn g_g_g_compute(&mut self, h1: Id<Bond>, h2: Id<Bond>, prop: bool, b: bool) -> TStatus {
         let n = self.bonds[h1].g_node;
@@ -1153,7 +1154,22 @@ impl<F: Application> System<F> {
             return self.variable_circle_g_g_g_compute(n, h1, h2, prop);
         }
         if !b && variable {
-            not_ported("DCM2_variable_circle_set_g_g_compute", 0x2f_c8a0, "G.7");
+            let mut t = Transform2d::IDENTITY;
+            let root = self.g_nodes[n].root_number;
+            let r = self.variable_circle_set_g_g_compute(n, h1, h2, root, prop, &mut t);
+            if r == TStatus::Failed {
+                let curve = |h: Id<Bond>| self.geometry(self.partner(h)).kind == GeometryKind(3);
+                if curve(h1) || curve(h2) {
+                    not_ported(
+                        "the subdiagram of a failed variable circle compute with a curve partner",
+                        0x56_1bd4,
+                        "B.3",
+                    );
+                }
+                return r;
+            }
+            self.gm_transform(n, &t);
+            return r;
         }
         let mut t = Transform2d::IDENTITY;
         let root = self.g_nodes[n].root_number;

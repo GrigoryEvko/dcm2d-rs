@@ -5,14 +5,19 @@
 //! A circle with no radius dimension has three freedoms. A CONCENTRIC bond (two rows) and a bond of one row hold all
 //! of them. Then the compute moves the circle to the CONCENTRIC partner, and the second bond gives the radius
 //! (`DCM2_t_c_cp_1d`, [`t_c_cp_1d`]).
+//!
+//! Two bonds with fewer rows give `DCM2_variable_circle_set_g_g_compute` (0x2fc8a0).
 
 use dcm_frustum::app::Application;
 
 use super::{half_space, not_ported};
-use crate::construct::bond::BondData;
-use crate::construct::circle_centre::{measures_ok, t_c_cp_1d};
+use crate::construct::bond::{BondData, RADIUS_TYPE_BITS, flags};
+use crate::construct::circle_centre::{measures_ok, t_c_cp_1d, valid_radius};
+use crate::construct::dispatch::{GeometrySolver, SolverGeometry};
+use crate::construct::geometry::BondGeometry;
+use crate::measure::dimension_points::dm_measures_ok;
 use crate::model::arena::Id;
-use crate::model::kinds::ConstraintKind;
+use crate::model::kinds::{ConstraintKind, GeometryKind};
 use crate::model::status::TStatus;
 use crate::model::transform::Transform2d;
 use crate::system::System;
@@ -21,7 +26,147 @@ use crate::system::nodes::{Bond, GNode};
 /// The option "strict chirality" (`DCM_OP_CHIRALITY_STRICT`): `DCM2_circle_centre_radius` reads it.
 const CHIRALITY_STRICT: i32 = 10150;
 
+/// The type 15 of a partner, for which the compute applies no propagation transform.
+const NO_PROPAGATION_KIND: GeometryKind = GeometryKind(15);
+
+/// The alias of a curve partner (`gm_alias_f`).
+const CURVE: GeometryKind = GeometryKind(3);
+
 impl<F: Application> System<F> {
+    /// Move a variable circle `g` with two bonds that do not hold all its freedoms:
+    /// `DCM2_variable_circle_set_g_g_compute(g, h1, h2, root, prop, T, null)` (0x2fc8a0). The construction writes T,
+    /// and the caller applies it. O(n) in the bonds of the node, plus the construction.
+    ///
+    /// 1. The solver `(2, geometry of g)` (0x58a920) has +1656 = 0, +1657 = 1, the internal freedoms 3, and the root
+    ///    `root` at +1644. Each bond comes from the loader with the node `g` and the value
+    ///    ([`Self::load_into_bond_with_node`]). The original does not test the result of the loader.
+    /// 2. Two bonds to the centre (+129), or two curve partners, go to `DCM2_rigid_set_g_g_compute`.
+    /// 3. The status of the values is the worse `value_t_status` (d node slot 96) of the two d nodes: `Exact` for a
+    ///    d node with no value node.
+    /// 4. A copy of the circle becomes the geometry that moves of the two bonds. With `prop` and no partner of the
+    ///    type 15: P is the propagation transform ([`Self::set_propagation_transform`]). P goes onto T, and P moves
+    ///    the copy.
+    /// 5. `process_t_value` of each bond reads the t node of its pair (+64, then +80). The port has no t node, thus it
+    ///    does nothing.
+    /// 6. Each bond gets the root `circle_root(1)` of its d node (+244) at +44, then `compute(T)` runs. A failure
+    ///    with no bond to the centre goes to `DCM2_invert_circle` and a second try.
+    /// 7. A d node with the dimension flag 0x1000 loses it, and `DCM2_dynamic_root_update` runs (no measured call).
+    /// 8. After a success, T moves a copy of the circle. A copy with a radius that is not valid gives `Failed`. Each
+    ///    bond with no bond to the centre needs `dm_measures_ok` of the moved copy and the partner, with the root
+    ///    (+44) and the order byte (+40) of the bond. Else the result is `Failed`.
+    /// 9. The result is the worse of the status of the compute and the status of step 3.
+    ///
+    /// Measured with `gdb` in `x2_comsol_circles` (six calls from `DCM2_g_g_g_compute`, the first at the abort 4343):
+    /// the root 1, `prop`, no star set, no bond to the centre, the roots 79 and 70, one row in each bond, the compute
+    /// status 2 through `variable_circle_compute_from_two` and `DCM2_t_c_pl`, and two calls of `dm_measures_ok`.
+    ///
+    /// # Panics
+    ///
+    /// For the steps that no scenario reaches (task G.7): step 2, one bond to the centre, the inversion of step 6, the
+    /// flag 0x1000 of step 7, and "use best code" for the copy. Also as the loader and the construction.
+    pub fn variable_circle_set_g_g_compute(
+        &mut self,
+        g: Id<GNode>,
+        h1: Id<Bond>,
+        h2: Id<Bond>,
+        root: i32,
+        prop: bool,
+        t: &mut Transform2d,
+    ) -> TStatus {
+        let (d1, d2) = (self.bonds[h1].d_node, self.bonds[h2].d_node);
+        let (mut b1, _) = self.load_into_bond_with_node(h1, g, true);
+        let (mut b2, _) = self.load_into_bond_with_node(h2, g, true);
+        if (b1.to_centre && b2.to_centre) || (b1.gm_alias_f() == CURVE && b2.gm_alias_f() == CURVE) {
+            not_ported(
+                "DCM2_rigid_set_g_g_compute of DCM2_variable_circle_set_g_g_compute",
+                0x2f_ce50,
+                "G.7",
+            );
+        }
+        if b1.to_centre || b2.to_centre {
+            not_ported(
+                "one bond to the centre in DCM2_variable_circle_set_g_g_compute",
+                0x2f_c9a2,
+                "G.7",
+            );
+        }
+        let st = TStatus::Exact.worse(TStatus::Exact);
+        assert!(
+            !self.globals.use_best_code,
+            "the copy of DCM2_variable_circle_set_g_g_compute (0x2fc9ff) with use best code is not ported"
+        );
+        let circle = BondGeometry {
+            copy: true,
+            ..b1.moving.expect("a loaded bond has the geometry of its node")
+        };
+        b1.load_geom(circle, false);
+        b2.load_geom(circle, false);
+        let (p1, p2) = (self.partner(h1), self.partner(h2));
+        if prop && self.geometry(p1).kind != NO_PROPAGATION_KIND && self.geometry(p2).kind != NO_PROPAGATION_KIND {
+            let mut p = Transform2d::IDENTITY;
+            self.set_propagation_transform(&mut p, h1, h2);
+            let view = *b1.view();
+            p.compose_onto(t, view.angular, view.epsilon, false);
+            for b in [&mut b1, &mut b2] {
+                if let Some(m) = b.moving.as_mut() {
+                    m.apply_transform(&p, &view);
+                }
+            }
+        }
+        let mut solver = GeometrySolver::new(vec![b1, b2]);
+        solver.translate_only = true;
+        solver.set_geometry(SolverGeometry::Other(Box::new(self.bond_geometry(g))));
+        solver.root = root;
+        solver.bonds[0].root_argument = self.d_nodes[d1].circle_roots[1];
+        solver.bonds[1].root_argument = self.d_nodes[d2].circle_roots[1];
+        let r = solver.compute(t);
+        if r == TStatus::Failed {
+            not_ported(
+                "DCM2_invert_circle after a failed compute in DCM2_variable_circle_set_g_g_compute",
+                0x2f_cc5a,
+                "G.7",
+            );
+        }
+        // `DCM2_dynamic_root_update` changes the dimension data before the measures. No scenario sets the flag here.
+        let flagged = solver.bonds.iter().zip([d1, d2]).any(|(b, d)| {
+            let copy = b.dimension.map_or(0, |data| data.flags);
+            (copy | self.d_nodes[d].data.flags) & flags::RADIUS_INVERTS_ALIGNMENT != 0
+        });
+        if flagged {
+            not_ported(
+                "DCM2_dynamic_root_update for the flag 0x1000 in DCM2_variable_circle_set_g_g_compute",
+                0x2f_ce99,
+                "G.7",
+            );
+        }
+        let view = *solver.bonds[0].view();
+        let mut moved = self.bond_geometry(g);
+        moved.apply_transform(t, &view);
+        let linear = solver.bonds[0].globals.linear;
+        if moved.type_bit() & RADIUS_TYPE_BITS != 0 && !valid_radius(moved.radius(&view), linear) {
+            return TStatus::Failed;
+        }
+        let mut r = r;
+        for b in &solver.bonds {
+            let data = b.dimension.expect("a bond of a d node has dimension data");
+            let resolutions = (b.globals.linear, b.globals.angular);
+            if !dm_measures_ok(
+                &moved,
+                b.fixed(),
+                &data,
+                b.root_argument,
+                b.order,
+                false,
+                false,
+                &view,
+                resolutions,
+            ) {
+                r = TStatus::Failed;
+            }
+        }
+        r.worse(st)
+    }
+
     /// The branch of `DCM2_g_g_g_compute(h1, h2, prop, b)` (0x5619a0, from 0x561d99) for a variable circle `n` whose
     /// two bonds have all its freedoms. O(n) in the bonds of the node.
     ///
