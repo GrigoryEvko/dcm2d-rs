@@ -140,22 +140,76 @@ fn query_callbacks_do_not_change_the_log() {
 /// such a temporary dimension system in `CGDistance::measureDimension` (task X.7).
 const MEASURE_ONLY: &[&str] = &["x2_comsol_measure"];
 
+/// The scenarios that move nothing and change statuses only. In each of them, COMSOL 6.4 gives a start that satisfies
+/// all the dimensions: a Fillet or a Chamfer builds its result in a temporary dimension system, and a sketch can stay
+/// under-defined with a satisfied start (task X.8). Thus the solve gives new statuses, and no geometry moves.
+const STATUS_ONLY: &[&str] = &["x2_comsol_model2_sys1"];
+
+/// The start of the names of the status functions, for example `DCM_status_g`.
+const STATUS_FUNCTION: &str = "DCM_status_";
+
+/// Return `true` if a call of a status function after the first `DCM_re_evaluate` gives a different result from the
+/// last call of the same function with the same arguments before that `DCM_re_evaluate`. O(n·k) for n entries and k
+/// different status calls before the first solve.
+fn the_solve_changes_a_status(log: &Log) -> bool {
+    let mut before: Vec<(&str, &[Value], &Option<Value>)> = Vec::new();
+    let mut solved = false;
+    let mut call: Option<(&str, &[Value])> = None;
+    for entry in &log.entries {
+        match entry {
+            Entry::Call { name, .. } if name == "DCM_re_evaluate" => solved = true,
+            Entry::Call { name, args } if name.starts_with(STATUS_FUNCTION) => call = Some((name, args)),
+            Entry::Return { name, result, .. } => {
+                let Some((called, args)) = call else { continue };
+                if called != name {
+                    continue;
+                }
+                call = None;
+                let same_call =
+                    |&(other, other_args, _): &(&str, &[Value], &Option<Value>)| other == called && other_args == args;
+                if !solved {
+                    before.retain(|item| !same_call(item));
+                    before.push((called, args, result));
+                } else if before.iter().any(|item| same_call(item) && item.2 != result) {
+                    return true;
+                }
+            }
+            _ => {}
+        }
+    }
+    false
+}
+
 /// Make sure that the solve of the scenario or variant `name` has an effect in its log on the original. A scenario of
 /// [`MEASURE_ONLY`] (and its variant) must have no `transform` callback and a `DCM_value` with a finite result that is
-/// not 0.0. Each other scenario must have a `transform` callback. The error is the message of the failure. O(n) in the
-/// entries.
+/// not 0.0. A scenario of [`STATUS_ONLY`] must have no `transform` callback, and its solve must change a status (refer
+/// to [`the_solve_changes_a_status`]). Each other scenario must have a `transform` callback. The error is the message
+/// of the failure. O(n·k) in the entries (refer to [`the_solve_changes_a_status`]).
 fn the_solve_has_an_effect(name: &str, log: &Log) -> Result<(), String> {
     let base = name.strip_suffix(QUERIES_SUFFIX).unwrap_or(name);
     let moves = log.callbacks_named("transform").count() > 0;
-    if !MEASURE_ONLY.contains(&base) {
+    let measure_only = MEASURE_ONLY.contains(&base);
+    let status_only = STATUS_ONLY.contains(&base);
+    if !measure_only && !status_only {
         return if moves {
             Ok(())
         } else {
             Err(format!("{name} moves nothing"))
         };
     }
+    let list = if measure_only { "MEASURE_ONLY" } else { "STATUS_ONLY" };
     if moves {
-        return Err(format!("{name} is in MEASURE_ONLY, but it moves a geometry"));
+        return Err(format!("{name} is in {list}, but it moves a geometry"));
+    }
+    if status_only {
+        return if the_solve_changes_a_status(log) {
+            Ok(())
+        } else {
+            Err(format!(
+                "{name} is in STATUS_ONLY, but no {STATUS_FUNCTION}* call after the first DCM_re_evaluate gives a \
+                 different result from the same call before it"
+            ))
+        };
     }
     let measures = log.entries.iter().any(|entry| {
         matches!(entry, Entry::Return { name, result: Some(Value::F64(F64(bits))), .. }
@@ -198,6 +252,62 @@ fn a_measure_only_scenario_measures_and_moves_nothing() {
     assert!(the_solve_has_an_effect("x2_comsol_measure", &log(vec![value(0.0)])).is_err());
     assert!(the_solve_has_an_effect("x2_comsol_measure", &log(vec![value(f64::NAN)])).is_err());
     assert!(the_solve_has_an_effect("x2_comsol_measure", &log(Vec::new())).is_err());
+}
+
+/// A status changes only if a status call after the first solve gives a different result from the same call before it.
+#[test]
+fn a_status_only_scenario_changes_a_status() {
+    // Each item is a call of DCM_status_g (the node and the result), or `None` for a call of DCM_re_evaluate.
+    let log = |items: &[Option<(u32, i64)>]| Log {
+        scenario: "test".to_owned(),
+        library: "test".to_owned(),
+        callbacks: Vec::new(),
+        entries: items
+            .iter()
+            .flat_map(|item| match *item {
+                None => vec![Entry::Call {
+                    name: "DCM_re_evaluate".to_owned(),
+                    args: Vec::new(),
+                }],
+                Some((node, result)) => vec![
+                    Entry::Call {
+                        name: "DCM_status_g".to_owned(),
+                        args: vec![Value::Ptr(node)],
+                    },
+                    Entry::Return {
+                        name: "DCM_status_g".to_owned(),
+                        out: Vec::new(),
+                        result: Some(Value::Int(result)),
+                    },
+                ],
+            })
+            .collect(),
+    };
+    let changes = |items: &[Option<(u32, i64)>]| the_solve_changes_a_status(&log(items));
+    assert!(changes(&[Some((1, 0)), None, Some((1, 5))]));
+    assert!(changes(&[Some((1, 5)), Some((1, 0)), None, Some((1, 5))]));
+    assert!(!changes(&[Some((1, 0)), None, Some((1, 0))]));
+    assert!(!changes(&[Some((1, 0)), Some((1, 5)), None, Some((1, 5))]));
+    assert!(!changes(&[Some((1, 0)), None, Some((2, 5))]));
+    assert!(!changes(&[Some((1, 0)), Some((1, 5))]));
+    assert!(!changes(&[None, Some((1, 5))]));
+    assert!(!changes(&[]));
+    let changed = log(&[Some((1, 0)), None, Some((1, 5))]);
+    let mut moved = changed.clone();
+    moved.entries.push(Entry::Callback {
+        name: "transform".to_owned(),
+        args: Vec::new(),
+        out: Vec::new(),
+        result: None,
+    });
+    let unchanged = log(&[Some((1, 0)), None, Some((1, 0))]);
+    let name = STATUS_ONLY[0];
+    assert!(the_solve_has_an_effect(name, &changed).is_ok());
+    assert!(the_solve_has_an_effect(&format!("{name}{QUERIES_SUFFIX}"), &changed).is_ok());
+    assert!(the_solve_has_an_effect(name, &moved).is_err());
+    assert!(the_solve_has_an_effect(name, &unchanged).is_err());
+    assert!(the_solve_has_an_effect("two_points", &changed).is_err());
+    assert!(the_solve_has_an_effect("x2_comsol_measure", &changed).is_err());
 }
 
 /// Each scenario and each variant give the same log on two new systems in one process, and the JSON form of the log
