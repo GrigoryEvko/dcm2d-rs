@@ -19,7 +19,8 @@
 //! # The path of the solve (measured with `gdb` in `p4_relative_transform`)
 //!
 //! The port does the steps 1 and 2 (slot 89 is in [`super::ert_star`], the pre-resolve is in
-//! [`super::pre_resolve_general`]). The trace had breakpoints on the functions
+//! [`super::pre_resolve_general`]). In step 3 it stops at `find_diamonds`, which needs the type classes of the stars
+//! (refer to the module `passes`). The trace had breakpoints on the functions
 //! of the three classes, of the star, and of the relative transform passes. Each step gives the function and its
 //! caller.
 //!
