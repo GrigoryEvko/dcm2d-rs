@@ -388,8 +388,12 @@ impl<F: Application> System<F> {
             return u;
         }
         // V counts first (decompiled lines 43 to 75): the bonds with a variable (the cf node at d +128) or an internal
-        // equal dimension (d +288, none in the port), then the radius nodes with a variable (none in the port).
-        // Measured in `x2_comsol_params` (step 130): the point 9 with the DISTANCE 47 of the parameter M.
+        // equal dimension (d +288), then the radius nodes with a variable (none in the port). Measured in
+        // `x2_comsol_params` (step 130): the point 9 with the DISTANCE 47 of the parameter M.
+        // The port does not count an internal equal dimension (task B.4). Measured with `gdb` in the step 362 of
+        // `x2_comsol_polygon`: the original gives V = 1 to the ends of the internal distances, and each such call of
+        // `locally_numerical_resolvable` gives 0, as the port with V = 0. The walk of the local subdiagram with an
+        // equal size member is not ported (0x684c40 and 0xaa7a30).
         let variable_bonds = u
             .bonds
             .iter()

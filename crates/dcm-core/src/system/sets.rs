@@ -327,10 +327,11 @@ impl<F: Application> System<F> {
                 if u32::try_from(t).is_ok_and(|t| t <= 41 && NOT_SET_TYPES >> t & 1 != 0) {
                     return false;
                 }
-                // A d node with a variable (d +128) adds no rows (0x8ff560, the decompiled line 131). d +288 (an
-                // internal equal dimension) is null in the port.
+                // A d node with a variable (d +128) or an internal equal dimension (d +288, the port has it only for a
+                // DISTANCE) adds no rows (0x8ff560, the decompiled lines 131 and 132).
                 if self.applies_to_resolvable_set(d, kind)
                     && self.v_variable_g(super::nodes::VNode::D(d)).is_none()
+                    && !self.an_internal_equal_distance(d)
                     && self.internal_to_resolvable_set(d, kind) == 0
                 {
                     rows += self.d_rows(d);
@@ -362,7 +363,8 @@ impl<F: Application> System<F> {
     ///
     /// If the walk (`get_possibly_resolvable_set`, 0x8ff560) succeeds with a required set bond, the util loses its
     /// bonds and gets the supports of the set (`load_bonds`), also when the member test fails. With `write_v`, V of the
-    /// util gets the count of the bonds with a variable (0 in the port).
+    /// util gets 0 in the port. The original gives v61: the active bonds of the tested members with a variable or an
+    /// internal equal dimension.
     ///
     /// Each member, in the order of the walk: a fixed or frozen member stops the test with no set. Each active bond to
     /// a node that is not a member is a support: its rows count, and it goes on the bond stack. A type 12 bond, and
@@ -374,7 +376,8 @@ impl<F: Application> System<F> {
     /// # Panics
     ///
     /// For the kind 4 (task B.3), for a member with an active cf (`n_active_cf`, task K.5), for a partner that is not a
-    /// geometry, and for the panics of [`Self::variable_radius_set`].
+    /// geometry, for two supports with an internal equal distance and three support rows in a set of the kind 0
+    /// (`two_equal_d_plus_one_set_resolvable`, task B.4), and for the panics of [`Self::variable_radius_set`].
     pub fn check_set_resolvable(
         &self,
         g: Id<GNode>,
@@ -408,10 +411,11 @@ impl<F: Application> System<F> {
         let mut variable: Option<Id<GNode>> = None;
         // The sums of the original: the support rows v78, the angle supports v65, the internal bonds that are not set
         // bonds v58, the concentric COINCIDENT bonds v59, the support rows of a variable circle that do not go to its
-        // centre v67, and the bonds of the types 46 and 71 v63. The sums v64 (the partners that are not geometries),
-        // v66 (the star partners), and v60 (the internal equal distances) stay 0 in the port.
+        // centre v67, the bonds of the types 46 and 71 v63, and the supports with an internal equal distance v60. The
+        // sums v64 (the partners that are not geometries) and v66 (the star partners) stay 0 in the port, and the port
+        // does not keep v61 (V of the util).
         let (mut rows, mut angles, mut internal, mut coincident) = (0, 0, 0, 0);
-        let (mut radial_rows, mut parametric) = (0, 0);
+        let (mut radial_rows, mut parametric, mut equal_supports) = (0, 0, 0);
         for &m in &walk.members {
             if u32::try_from(self.g_nodes[m].fixed.0).is_ok_and(|f| f <= 1) {
                 variable = None;
@@ -451,15 +455,9 @@ impl<F: Application> System<F> {
                         continue;
                     }
                 }
-                // The count v60 of the internal equal distances goes only to `LABEL_77`, where
-                // `two_equal_d_plus_one_set_resolvable` (0x9246e0) runs for v60 = 2, v78 = 3, and v55. In the step 362
-                // of `x2_comsol_polygon` a member has an internal equal distance as a support, but no call of 0x900300
-                // gets to `LABEL_77` (0x900b5b, measured with `gdb`). The internal equal dimensions also go into v89
-                // and V of the util (decompiled line 241, from reading only), which the port writes as 0.
-                assert!(
-                    !self.an_internal_equal_distance(d),
-                    "an internal equal distance (v73) in check_set_resolvable (0x900300) comes with task B.4"
-                );
+                // v73 (decompiled line 301): a support with an internal equal distance. Its rows count as the rows
+                // of each other support. The sum v60 goes only to `LABEL_77`.
+                equal_supports += i32::from(self.an_internal_equal_distance(d));
                 supports.push(h);
                 let r = self.d_rows(d);
                 own_rows += r;
@@ -500,9 +498,15 @@ impl<F: Application> System<F> {
                 None
             };
             let Some(ok) = checked else { continue };
-            // `LABEL_77`: v60 (the internal equal distances) is 0, thus `two_equal_d_plus_one_set_resolvable` does
-            // not run.
-            let _ = equal_distances;
+            // `LABEL_77` (0x900b5b): `two_equal_d_plus_one_set_resolvable` (0x9246e0) runs for v60 = 2, v78 = 3, and
+            // v55. If it is true, the walk goes on to the next member (`LABEL_138`).
+            if equal_supports == 2 && rows == 3 && equal_distances {
+                not_in_slice(
+                    "two_equal_d_plus_one_set_resolvable of check_set_resolvable",
+                    0x92_46e0,
+                    "B.4",
+                );
+            }
             if variable_ok || variable.is_none() {
                 variable = None;
                 head = None;
@@ -527,6 +531,11 @@ impl<F: Application> System<F> {
         } else if head.is_none() && !variable_ok {
             head = variable;
         }
+        // Decompiled lines 495 and 496: with `write_v`, V (+1108) gets v61, which counts each active bond of the tested
+        // members with a variable or an internal equal dimension (decompiled lines 241 and 242). The port writes 0
+        // (task B.4). Measured with `gdb` in the step 362 of `x2_comsol_polygon`: the set of the points 20 and 2 gives
+        // V = 1 (the internal distance of the point 2), and `locally_numerical_resolvable` gives 0, as the port with
+        // V = 0.
         if write_v {
             u.v = 0;
         }
