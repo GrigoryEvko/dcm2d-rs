@@ -33,9 +33,9 @@ const RIGID: i32 = 0;
 const UNI_SCALABLE: i32 = 2;
 
 /// The d node types of `DCM2_d_node::dependent` and `dependee` (0x795270, 0x7952b0): 15, and 24 plus the bits of
-/// 0x40080000001 (24, 43, and 66).
+/// 0x40080000001 (24, 55, and 66).
 const fn dependence_type(kind: ConstraintKind) -> bool {
-    matches!(kind.0, 15 | 24 | 43 | 66)
+    matches!(kind.0, 15 | 24 | 55 | 66)
 }
 
 /// The four stacks of `process_splines_wrt_sets` (0x9a3270): the rigidity of `process_spline_and_set_stack`

@@ -80,6 +80,9 @@ pub(crate) const fn internal_freedoms(kind: GeometryKind) -> i32 {
     }
 }
 
+/// The type bits of the curves of `count_active` (0x923070): the mask 0x3C0070, the types 4 to 6 and 18 to 21.
+const CURVE_TYPES: u32 = 0x3C_0070;
+
 /// Return `true` for a circle: the types 2 (`CIRCLE`) and 12 (`FIXED_RADIUS_CIRCLE`).
 const fn is_circle(kind: GeometryKind) -> bool {
     kind.0 == 2 || kind.0 == 12
@@ -365,7 +368,8 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For the types 4 to 11 and 13 to 21 (tasks B.3 to B.5), and for the bond types 46 and 71 (tasks B.3 and K.5).
+    /// For the types 7 to 11, 13, and 14 (task B.5), for the bond types 46 and 71 (tasks B.3 and K.5), and where the
+    /// loop of a curve (the types 4 to 6 and 18 to 21, `count_active_curve`) panics.
     #[must_use]
     pub fn resolving_util(&self, g: Id<GNode>) -> ResolvingUtil {
         let node = &self.g_nodes[g];
@@ -400,6 +404,10 @@ impl<F: Application> System<F> {
             .filter(|&&h| self.dimension_has_variable(self.bonds[h].d_node));
         u.v = i32::try_from(variable_bonds.count()).expect("the bond count fits in an int");
         if kind.0 > 21 || matches!(kind.0, 16 | 17) {
+            return u;
+        }
+        if u32::try_from(kind.0).is_ok_and(|t| (1_u32 << t) & CURVE_TYPES != 0) {
+            self.count_active_curve(&mut u);
             return u;
         }
         for &h in &u.bonds.clone() {
@@ -438,21 +446,61 @@ impl<F: Application> System<F> {
                         break;
                     }
                 }
-                _ => not_in_slice("count_active of a curve, an ellipse, or a set", 0x92_3070, "B.3"),
+                _ => not_in_slice("count_active of a set, a size, or a vector", 0x92_3070, "B.5"),
             }
         }
         u
     }
 
-    /// `DCM2_resolving_util::not_resolvable()` (0x922f90): `true` if a bond has a d node with the status 2. The
-    /// dependency types 15 and 24 to 66 and the type 71 test more (not in the slice).
+    /// The loop of `count_active` (0x923070, decompiled lines 80 to 201) for a curve: the types of the mask 0x3C0070
+    /// (4 to 6 and 18 to 21). O(n) in the bonds of the util.
+    ///
+    /// For each bond, from the start of the array: slot 204 (`angle(false)`) gives Ac + 1, the types 15, 24, and 55
+    /// give Dep + 1, and the other types give D + `n_constraints` (slot 64). After each bond, the loop stops when D is
+    /// more than dof (+1080, the freedoms +136 of the node), or when D is dof and Ac is more than 0.
+    ///
+    /// # Panics
+    ///
+    /// For the types 73 to 80 (c73, c75, c80, and c7x), 46 (p1, p2, e1, e2, and t46), 66 (c66), and 71 (a t star):
+    /// no scenario gives such a bond to a curve (task B.3).
+    fn count_active_curve(&self, u: &mut ResolvingUtil) {
+        for &h in &u.bonds {
+            let d = self.bonds[h].d_node;
+            let t = self.d_nodes[d].kind.0;
+            match t {
+                73..=80 => not_in_slice("count_active of a curve with a type 73 to 80", 0x92_3070, "B.3"),
+                46 => not_in_slice("count_active of a curve with a PARAMETER_VALUE", 0x92_3070, "B.3"),
+                66 | 71 => not_in_slice("count_active of a curve with the type 66 or 71", 0x92_3070, "B.3"),
+                _ if self.d_angle(d) => u.ac += 1,
+                15 | 24 | 55 => u.dep += 1,
+                _ => u.d += self.d_rows(d),
+            }
+            if u.d > u.dof || (u.d == u.dof && u.ac > 0) {
+                break;
+            }
+        }
+    }
+
+    /// `DCM2_resolving_util::not_resolvable()` (0x922f90): `true` if a bond has a d node with the status 2, or if the
+    /// g node of the bond is the dependee of its d node (`DCM2_d_node::dependee`, the types 15, 24, 55, and 66). The
+    /// test of each bond follows the sequence of the original. O(n) in the bonds of the util.
+    ///
+    /// # Panics
+    ///
+    /// For the type 71: `DCM2_t_node::invalid_discontinuity` of the t star comes with task K.5.
     fn util_not_resolvable(&self, u: &ResolvingUtil) -> bool {
         u.bonds.iter().any(|&h| {
             let d = self.bonds[h].d_node;
-            if matches!(self.d_nodes[d].kind.0, 15 | 24 | 35 | 66 | 71) {
-                not_in_slice("not_resolvable of a dependency or a t bond", 0x92_2f90, "K.5");
+            if self.d_status(d) == STATUS_2 {
+                return true;
             }
-            self.d_status(d) == STATUS_2
+            if self.d_dependee(d) == Some(self.bonds[h].g_node) {
+                return true;
+            }
+            if self.d_nodes[d].kind.0 == 71 {
+                not_in_slice("not_resolvable of a t bond", 0x92_2f90, "K.5");
+            }
+            false
         })
     }
 
@@ -676,7 +724,10 @@ impl<F: Application> System<F> {
         if self.util_not_resolvable(u) {
             return 0;
         }
-        if (t == 1 && u.c75 > 0) || (is_circle(kind) && u.c80 > 0) || (u.c7x > 0 && t != 3) {
+        if (t == 1 && u.c75 > 0)
+            || (is_circle(kind) && u.c80 > 0)
+            || (u.c7x > 0 && t != 3 && !self.a_regenerated_parametric(g, false))
+        {
             return 0;
         }
         // `point_on_t_tangency` (0x9250e0) is false without t nodes. The byte +489 mask 0x40 is clear in the slice.
@@ -702,7 +753,7 @@ impl<F: Application> System<F> {
             return code;
         }
         if (4..=6).contains(&t) {
-            not_in_slice("DCM2_g_node::parametric_resolvable", 0x90_9f40, "B.3");
+            return self.parametric_resolvable(g, u);
         }
         if u.p1 > 0 {
             return 0;
