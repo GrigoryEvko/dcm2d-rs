@@ -339,6 +339,68 @@ impl<F: Application> System<F> {
         self.g_nodes[g].public_variable.is_some()
     }
 
+    /// `DCM2_v_node::variable_g()` of the v node `v`: the variable g node of the cf node at +128 of the node, or
+    /// `None` for a null cf node. The variable is a public variable or the variable g node of a chain. An r node has
+    /// no variable in the port (`DCM_add_vr`, task B.2). O(n) in the g nodes for the variable of a chain.
+    #[must_use]
+    pub fn v_variable_g(&self, v: VNode) -> Option<Id<GNode>> {
+        let VNode::D(d) = v else {
+            return None;
+        };
+        self.dimension_variables.get(&d).copied().or_else(|| {
+            self.g_nodes
+                .iter()
+                .find(|(_, g)| g.variable.as_ref().is_some_and(|data| data.d_node == d))
+                .map(|(id, _)| id)
+        })
+    }
+
+    /// `DCM2_variable_g_node::distance_variable()` (0xb7c3e0) of the variable g node `v`. O(1).
+    ///
+    /// A free variable (no cf node at +528) gives `false`. For the variable of a d node (slot 24), the result is
+    /// `false` for an angle (slot 105, [`Self::d_an_angle`]). Else the type (+236) is an unsigned compare with 46: a
+    /// type of 46 or less gives the bit of the mask 0xFFFFBFFF7DFFFFFF (thus the types 25, 31, and 46 give `false`),
+    /// and a larger type gives `true`.
+    ///
+    /// # Panics
+    ///
+    /// If `v` is not a variable g node.
+    #[must_use]
+    pub fn distance_variable(&self, v: Id<GNode>) -> bool {
+        let node = &self.g_nodes[v];
+        let d = match (&node.public_variable, &node.variable) {
+            (Some(public), _) => match public.dimension {
+                Some(VNode::D(d)) => d,
+                Some(VNode::R(_)) => {
+                    panic!("distance_variable (0xb7c3e0) of the variable of an r node comes with task B.2")
+                }
+                None => return false,
+            },
+            (None, Some(chain)) => chain.d_node,
+            (None, None) => panic!("distance_variable (0xb7c3e0) of a node that is not a variable g node"),
+        };
+        !self.d_an_angle(d)
+            && match u32::try_from(self.d_nodes[d].kind.0) {
+                Ok(t) if t <= 46 => (0xFFFF_BFFF_7DFF_FFFF_u64 >> t) & 1 != 0,
+                _ => true,
+            }
+    }
+
+    /// `DCM2_variable::start_sign()` of the variable g node `v`: the start sign (+140 of the `DCM2_variable`). O(1).
+    ///
+    /// # Panics
+    ///
+    /// If `v` is not a variable g node.
+    #[must_use]
+    pub fn variable_start_sign(&self, v: Id<GNode>) -> i32 {
+        let node = &self.g_nodes[v];
+        match (&node.public_variable, &node.variable) {
+            (Some(public), _) => public.start_sign,
+            (None, Some(chain)) => chain.start_sign,
+            (None, None) => panic!("the start sign of a node that is not a variable g node"),
+        }
+    }
+
     /// `DCM2_variable_g_node::box_geometry(box, a2)` (slot 251, 0xb7f380): `DCM2_gm_box` (0x5bf330) of the scalar
     /// freedom, the type 13 (`NUMBER`). With v the value in the present state (`value(1)`), the box gets (v, v), then
     /// (−v, −v). O(1).
@@ -424,6 +486,28 @@ mod tests {
         assert_eq!(s.geometry(v).creation_number, 3);
         // The bond of the point to the DISTANCE with the variable counts in V of the resolving util.
         assert_eq!(s.resolving_util(g1).v, 1);
+    }
+
+    /// The DISTANCE with a variable is a distance variable. The free variable is not, and the variable of the d node
+    /// is the v node variable of the d node.
+    #[test]
+    fn a_distance_variable_and_the_variable_of_a_d_node() {
+        let mut s = system();
+        let g1 = s.add_g(AppPtr::from_addr(1)).expect("point 1");
+        let g2 = s.add_g(AppPtr::from_addr(2)).expect("point 2");
+        let d = s.add_d(AppPtr::from_addr(3), g1, g2).expect("distance");
+        assert_eq!(s.v_variable_g(VNode::D(d)), None);
+        let v = s.add_dimension_variable(AppPtr::from_addr(5), d);
+        let free = s.add_free_variable(AppPtr::from_addr(4));
+        assert_eq!(s.v_variable_g(VNode::D(d)), Some(v));
+        assert!(s.distance_variable(v));
+        assert!(!s.distance_variable(free));
+        assert_eq!(s.variable_start_sign(v), 0);
+        // The types 25, 31, and 46 are not distance variables, and an angle is not.
+        for (kind, expected) in [(25, false), (31, false), (46, false), (47, true), (1, false), (3, true)] {
+            s.d_nodes[d].kind = crate::model::kinds::ConstraintKind(kind);
+            assert_eq!(s.distance_variable(v), expected, "the type {kind}");
+        }
     }
 
     #[test]

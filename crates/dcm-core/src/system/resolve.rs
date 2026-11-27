@@ -876,7 +876,7 @@ impl<F: Application> System<F> {
                 if want { level } else { i32::from(level != 0) }
             }
             7..=14 => not_in_slice("the rearrangement levels of determine_resolve_level", 0x90_8a00, "B.4"),
-            22 | 23 => self.local_subdiagram_level(g, code),
+            22 | 23 => self.local_subdiagram_level_want(g, code, want),
             _ => {
                 self.process_active_bond_stack(stack);
                 self.node_resolve_level(p, g, stack, want)
@@ -1370,7 +1370,8 @@ impl<F: Application> System<F> {
             // `resolve_set(R, U, &stack)` makes a `DCM2_resolved_set` at the head of R, and its result is the result.
             6 => return self.resolve_set(p, g, &stack, unknown),
             8 => return self.symmetric_pair_resolve(p, g, unknown),
-            5 | 7..=15 | 22 | 23 | 25 | 26 | 30 | 31 => {
+            23 => return self.locally_numerical_resolve(p, g, unknown),
+            5 | 7..=15 | 22 | 25 | 26 | 30 | 31 => {
                 not_in_slice("the special resolves of DCM2_g_node::resolve", 0x90_f230, "B.4")
             }
             _ => {}

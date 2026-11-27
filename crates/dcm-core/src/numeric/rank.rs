@@ -22,7 +22,7 @@ use crate::model::geometry::GeometryValue;
 use crate::model::kinds::{ConstraintKind, GeometryKind};
 use crate::system::System;
 use crate::system::equal_distance::EqualLink;
-use crate::system::nodes::{GNode, RNode, VNode};
+use crate::system::nodes::{DNode, GNode, RNode, VNode};
 
 /// The geometry types of a circle: `write_derivative` clears dr of a circle end that goes to the centre.
 const CIRCLE_TYPES: [i32; 2] = [2, 12];
@@ -301,12 +301,14 @@ impl<F: Application> System<F> {
     /// 1. `dm_derivatives(ng1, ng2, data, circle_root(1), k, shared, concentric, equal)` gives the derivatives of
     ///    the two ends, with `shared` from `shared_line_angle_freedoms` (0xaba6c0). The byte +379 of the subdiagram
     ///    (`snap_special_case`) is clear. The row is not the minimum row. `use_hp_for_deriv_and_residual` (0x709b90)
-    ///    is false, because slot 104 of the subdiagram is `contains_pp_symmetry` (0xaa34b0), which gives 0.
+    ///    is false for each type other than 6 (+236), before it reads slot 104 of the subdiagram
+    ///    (`contains_pp_symmetry` or `local_subdiagram`).
     /// 2. If the effective type of the data is not an angle (slot 1240, `effective_type`), a circle end (the types 2
     ///    and 12) whose bond goes to its centre (`DCM2_h_node::to_circle_centre`, 0x61dce0) gets dr = 0.
     /// 3. `write_derivative_terms` (0x708cb0) for g1 and for g2. Each end is not in a numerical set.
-    /// 4. `write_variable_derivative` (0x7098d0) and `write_equal_dist_and_angle_derivative` (0x7099b0) do nothing
-    ///    for a d node with no variable and no internal equal dimension.
+    /// 4. [`Self::write_variable_derivative`] (0x7098d0) for the variable of the d node. Then
+    ///    `write_equal_dist_and_angle_derivative` (0x7099b0), which does nothing for a d node with no internal equal
+    ///    dimension.
     ///
     /// # Panics
     ///
@@ -326,6 +328,10 @@ impl<F: Application> System<F> {
         assert!(
             !(d.kind.0 == 7 && d.data.flags & 0x40 != 0),
             "fa_derivative (write_derivative, 0x709c50) is not in the slice"
+        );
+        assert!(
+            !self.use_hp_for_deriv_and_residual(s, d_id),
+            "dm_derivatives_special (0x3f4240) of a COINCIDENT with a help point comes with task N.3"
         );
         assert!(
             !matches!(d.equal, Some(EqualLink::Handler { .. })),
@@ -369,7 +375,57 @@ impl<F: Application> System<F> {
             }
             self.write_derivative_terms(r1, number, &d1, j, limits);
             self.write_derivative_terms(r2, number, &d2, j, limits);
+            self.write_variable_derivative(s, self.v_variable_g(row.d), number, j);
         }
+    }
+
+    /// `DCM2_dimension_row::use_hp_for_deriv_and_residual()` (0x709b90): `true` if the row of the d node `d` uses the
+    /// help point for its derivatives (`dm_derivatives_special`) and its residual. O(1).
+    ///
+    /// 1. `DCM2_dm_is_min_dist_root(circle_root(1))` (0x2b5f50) is true if bit 6 of the root is clear. Then the result
+    ///    is `false`.
+    /// 2. The geometry of the first bond (+120) and of its pair (+64) must be a point (type 0) and a circle (type 2 or
+    ///    12), in one of the two orders.
+    /// 3. The type (+236) must be 6 (a COINCIDENT), and the byte +377 of the subdiagram must be clear. The port has no
+    ///    field for +377: only the second `minimise` of `compute` writes 1 (refer to `numeric/compute.rs`). Thus the
+    ///    port can give `true` where the original gives `false`, but not the opposite.
+    /// 4. The result is slot 104 of the subdiagram: `contains_pp_symmetry` (0xaa34b0, 0) for a plain subdiagram, and
+    ///    `local_subdiagram()` (0x683300, 1) for a local subdiagram.
+    ///
+    /// Measured with `gdb` in `x2_comsol_params` (step 130): the COINCIDENT row of the local subdiagram of the point 9
+    /// gives 0.
+    #[must_use]
+    pub fn use_hp_for_deriv_and_residual(&self, s: &Subdiagram, d: Id<DNode>) -> bool {
+        let node = &self.d_nodes[d];
+        if (node.circle_roots[1] >> 6) & 1 == 0 {
+            return false;
+        }
+        let [t1, t2] = self.d_ends(d).map(|g| self.geometry(g).kind.0);
+        let point_and_circle = match t1 {
+            0 => matches!(t2, 2 | 12),
+            2 | 12 => t2 == 0,
+            _ => false,
+        };
+        point_and_circle && node.kind.0 == 6 && s.local
+    }
+
+    /// `DCM2_matrix_row::write_variable_derivative(v, J, row)` (0x7098d0) with v = `DCM2_v_node::variable_g` of the
+    /// node of the row ([`Self::v_variable_g`]). O(n) in the records.
+    ///
+    /// A null v, a v with no record (+296), or a component 0 that is not free (`fixed_type(0)`) gives no change. Else,
+    /// with the column of the component 0, `J[row][column]` becomes J + 1.0 for a distance variable
+    /// ([`Self::distance_variable`]) with the start sign 1, and J − 1.0 for each other variable.
+    pub fn write_variable_derivative(&self, s: &Subdiagram, v: Option<Id<GNode>>, row: usize, j: &mut Matrix) {
+        let Some(r) = v.and_then(|v| Self::numeric_record(s, v)) else {
+            return;
+        };
+        if super::scaling::fixed_type(r, 0) != 0 {
+            return;
+        }
+        let column = usize::try_from(r.columns[0]).expect("a free component has a column");
+        let plus = self.distance_variable(r.node) && self.variable_start_sign(r.node) == 1;
+        let entry = j.get_mut(row, column).expect("the row and the column are in J");
+        *entry = if plus { *entry + 1.0 } else { *entry - 1.0 };
     }
 
     /// `DCM2_matrix_row::write_derivative_terms(J, limits, row, g, ng)` (0x708cb0): add the derivatives of one end to
@@ -487,6 +543,31 @@ pub fn zero_matrix_values(k: usize, count: usize) -> Vec<f64> {
 mod tests {
     use super::*;
     use crate::numeric::subdiagram::tests::free_angle_lines;
+
+    /// The variable column gets −1.0, or +1.0 for a distance variable with the start sign 1. A variable with no record
+    /// or with a fixed component 0 writes nothing.
+    #[test]
+    fn the_variable_derivative_writes_the_column_of_the_variable() {
+        use dcm_types::AppPtr;
+        let (mut s, mut sub, _) = crate::numeric::subdiagram::tests::circle_2_alone();
+        s.app.variables.borrow_mut().insert(99, 2.5);
+        let v = s.add_free_variable(AppPtr::from_addr(99));
+        let mut j = Matrix::zeros(2, 2);
+        s.write_variable_derivative(&sub, Some(v), 1, &mut j);
+        assert_eq!(j.get(1, 1), Some(0.0));
+        let mut r = NumericG::new(v);
+        r.columns = vec![1];
+        r.fixed = vec![0];
+        sub.g.push(r);
+        s.write_variable_derivative(&sub, Some(v), 1, &mut j);
+        assert_eq!(j.get(1, 1), Some(-1.0));
+        sub.g.last_mut().expect("the record").fixed = vec![1];
+        s.write_variable_derivative(&sub, Some(v), 1, &mut j);
+        assert_eq!(j.get(1, 1), Some(-1.0));
+        // A plain subdiagram does not use the help point.
+        let d = sub.v[0].d_node("the test");
+        assert!(!s.use_hp_for_deriv_and_residual(&sub, d));
+    }
 
     #[test]
     fn a_zero_matrix_gives_no_independent_row() {
