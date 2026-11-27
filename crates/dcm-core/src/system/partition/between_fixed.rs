@@ -90,7 +90,7 @@ pub(crate) struct BetweenFixed {
 
 impl<F: Application> System<F> {
     /// Slot 20 or slot 160 with no position: put `g` at the head of `list`. O(1).
-    fn ph(&mut self, g: Id<GNode>, list: Id<NodeList<GNode>>) {
+    pub(super) fn ph(&mut self, g: Id<GNode>, list: Id<NodeList<GNode>>) {
         move_to_list(&mut self.g_nodes, &mut self.g_lists, g, Some(list), None);
     }
 
@@ -106,7 +106,7 @@ impl<F: Application> System<F> {
     }
 
     /// A temporary g node list of the original (a `DCM2_ds_g_node_list` on the stack).
-    fn temporary_list(&mut self) -> Id<NodeList<GNode>> {
+    pub(super) fn temporary_list(&mut self) -> Id<NodeList<GNode>> {
         self.g_lists.insert(NodeList::new())
     }
 
@@ -115,7 +115,7 @@ impl<F: Application> System<F> {
     /// # Panics
     ///
     /// If the list holds a node.
-    fn drop_list(&mut self, list: Id<NodeList<GNode>>) {
+    pub(super) fn drop_list(&mut self, list: Id<NodeList<GNode>>) {
         assert!(
             self.g_lists[list].is_empty(),
             "a temporary list of DCM2_between_fixed is not empty"
@@ -298,10 +298,10 @@ impl<F: Application> System<F> {
     /// `false` if a coincident of p (type 6, also a between-fixed one) has a fixed line o that intersects c more than
     /// L from p. Parallel lines do not intersect. O(bonds).
     ///
-    /// The original skips a line o in the identity class of c (g +144, which `prune_identity` writes). With no
-    /// identity d node between two lines, only o = c is in that class, and the port skips it because a line does not
-    /// intersect itself. Interpretation from the decompiled text. The same is true for the class test of
-    /// `add_tangents`.
+    /// The original skips a line o in the identity class of c (g +144, which `prune_identity` writes). In that class
+    /// are c and the lines of an IDENTICAL of `add_identicals` (`make_fixed_identical`). `identical` requires A > |d1 ×
+    /// d2| of the unit directions, thus `lines_intersect` gives `None` for them, and the port skips them with no class
+    /// test. Interpretation from the decompiled text. The same is true for the class test of `add_tangents`.
     fn valid_intersection_point(&self, p: Id<GNode>, position: Vec2, c: Id<GNode>) -> bool {
         let GeometryValue::Line { point, direction } = self.value(c) else {
             return true;
@@ -476,8 +476,8 @@ impl<F: Application> System<F> {
     /// that is concentric with g (`DCM2_geometries_concentric`, 0x5c0580) gets a concentric (type 2) and goes to A3
     /// just after g. The other nodes of A2 keep their order. O(|A1|·|A2|).
     ///
-    /// Two identical fixed geometries stop before this function (see `add_identicals`), thus the identity finder
-    /// (`stack_identical`) and the test `identical` (0x5c35e0) find nothing.
+    /// Two identical fixed points or circles stop before this function (`make_fixed_identical` permits only two
+    /// lines), thus the identity finder (`stack_identical`) and the test `identical` (0x5c35e0) find nothing.
     fn pair_concentrics(
         &mut self,
         b: BetweenFixed,
@@ -663,7 +663,13 @@ impl<F: Application> System<F> {
     /// `prune_overconstrained`, `modify_type_classes` is true (measured in `c8_fillet`: the PERPENDICULAR of the two
     /// fixed lines gets two bond items and the perpendicular links). The port calls it after the make of the d node:
     /// the steps between them do not change what slot 210 reads.
-    fn make_between_fixed(&mut self, b: BetweenFixed, g1: Id<GNode>, g2: Id<GNode>, kind: ConstraintKind) -> Id<DNode> {
+    pub(super) fn make_between_fixed(
+        &mut self,
+        b: BetweenFixed,
+        g1: Id<GNode>,
+        g2: Id<GNode>,
+        kind: ConstraintKind,
+    ) -> Id<DNode> {
         let d = if matches!(kind, ConstraintKind::PARALLEL | ConstraintKind::PERPENDICULAR) {
             let view = self.bond_globals().view;
             let v9 = self.bond_geometry(g2).direction(&view);
