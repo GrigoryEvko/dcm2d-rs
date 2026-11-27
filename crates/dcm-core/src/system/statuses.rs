@@ -10,7 +10,7 @@ use d3u::geom::Vec2;
 use dcm_frustum::app::Application;
 
 use super::no_cache::LineRead;
-use super::nodes::{FixedState, GNode};
+use super::nodes::{FixedState, GNode, RNode};
 use super::prepare::{Box2, maxsd, minsd};
 use super::{Partition, System};
 use crate::model::arena::Id;
@@ -761,15 +761,24 @@ impl<F: Application> System<F> {
         false
     }
 
-    /// Step 4 of `process_statuses` (task G.7): each r node of the radius list (+160), from the head, gets slot 43
-    /// (`DCM2_v_node::set_output_status`, 0xb854d0) with `dcm_status()` (0xb86180). The system radius list (+152) is
-    /// empty in the slice. O(n).
+    /// Step 4 of `process_statuses` (task G.7, the decompiled lines 215 to 240): each r node of the radius list (+160)
+    /// and then of the system radius list (+152), from the head, gets slot 43 (`DCM2_v_node::set_output_status`,
+    /// 0xb854d0) with `dcm_status()` (0xb86180). The system radius list holds the r node of a radius drag
+    /// ([`Self::set_drag_radius`]), a plain `DCM2_r_node` with the same slot 43. O(n).
     fn set_list_output_statuses_r(&mut self, p: Id<Partition>) {
-        let Some(radii) = self.partitions[p].radii else {
-            return;
-        };
+        for list in [self.partitions[p].radii, self.partitions[p].system_radii]
+            .into_iter()
+            .flatten()
+        {
+            self.set_r_list_output_statuses(list);
+        }
+    }
+
+    /// The walk of one r list in step 4 of `process_statuses` (0x6480f0): slot 43 with `dcm_status()` on each r node
+    /// from the head. A lock r node has its own slot 43 (0x93eb40). O(n) in the length of the list.
+    fn set_r_list_output_statuses(&mut self, list: Id<NodeList<RNode>>) {
         let k = super::edit::status_slot(self.globals.apply_state.0);
-        for r in nodes_of(&self.r_nodes, &self.r_lists, radii) {
+        for r in nodes_of(&self.r_nodes, &self.r_lists, list) {
             let node = &mut self.r_nodes[r];
             let s = crate::model::status::d_node_status_of(node.s_status[k]);
             if node.lock.is_some() {
@@ -1221,6 +1230,21 @@ mod tests {
         // With a5, d starts at Lg and a at E.
         let (d, a) = dist_ang_thresholds(lg, &r, TStatus::Exact, TStatus::Exact, true, false);
         assert_eq!((d, a), (maxsd(r.relative, lg), r.relative));
+    }
+
+    #[test]
+    fn the_r_node_of_a_radius_drag_gets_its_output_status() {
+        let (mut s, ids) = solved(&[(3, Shape::Circle([5.0, 5.0], 2.0))]);
+        let r = s
+            .set_drag_radius(ids[0], super::super::drag_radius::DRAG_RADIUS)
+            .expect("an r node");
+        let k = super::super::edit::status_slot(s.globals.apply_state.0);
+        s.r_nodes[r].s_status[k] = 11;
+        assert_eq!(s.r_nodes[r].status, 0);
+        let main = s.main;
+        s.set_list_output_statuses_r(main);
+        // Measured (task X.6, `c8_radius_drag`): the r node of the system radius list (+152) has the status 11.
+        assert_eq!(s.r_nodes[r].status, 11);
     }
 
     #[test]

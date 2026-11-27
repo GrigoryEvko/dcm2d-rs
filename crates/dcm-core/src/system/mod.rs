@@ -97,6 +97,7 @@ pub(crate) mod test_app;
 pub mod type_classes;
 pub mod undo;
 pub mod undo_dynamic;
+pub mod update_help_points;
 pub mod variable_output;
 pub mod variable_solve;
 pub mod variables;
@@ -289,8 +290,9 @@ pub struct Partition {
     /// set.
     pub walked: bool,
     /// `system_dimension_list` (+144): the between-fixed d nodes that `partition()` makes in main (notes section
-    /// 120.2, step 8). `clean_up_nodes` erases them in step 17 (0x640850, 0x61e200), thus the list is empty between
-    /// two calls, except after the abort of step 11.
+    /// 120.2, step 8), and the other internal d nodes of a resolve (for example the PARALLEL of `split_angular`).
+    /// `clean_up_nodes` (0x640850, 0x61e200) erases them, but only in the `reset` of a later call. Thus the list keeps
+    /// its nodes after the call returns: the state compare of task X.6 reads them after a public step.
     pub system_dimensions: Id<NodeList<DNode>>,
     /// The g2 globals of the partition (global data +256) while a different partition is active. `None` for the
     /// active partition (refer to [`System::use_g2`]) and for a new partition, which gets the constructor values.

@@ -6,13 +6,9 @@
 //! dimension roots, the flags 0x1000, 0x2000, 0x4000, and 0x8000, and the half spaces. Thus the probe measures the
 //! circle arms of the flag 0x2000, the swapped centres, and the half spaces with real geometry.
 //!
-//! The probe also prints the root fields after `add_all` when they are different. Two known differences of the
-//! port show there, and the matrix writes over the two fields:
-//!
-//! - The dimension roots stay [0, 0] in the port. The original writes them in `set_root_number(0)` (0x4013c0),
-//!   which the port does not call (an open item of task G.5).
-//! - The flag `NOT_NEGATIVE` (0x20000000) is clear in the port for a constraint with no value. The constructor of
-//!   the dimension data (0x383d00) sets it.
+//! The probe also prints the root fields after `add_all` when they are different. One known difference of the port
+//! shows there, and the matrix writes over the field: the dimension roots stay [0, 0] in the port. The original
+//! writes them in `set_root_number(0)` (0x4013c0), which the port does not call (an open item of task G.5).
 
 use std::ffi::c_void;
 use std::path::Path;

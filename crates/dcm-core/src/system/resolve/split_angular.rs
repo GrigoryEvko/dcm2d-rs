@@ -494,11 +494,9 @@ mod tests {
         assert_eq!(s.d_nodes[d].kind, ConstraintKind::PARALLEL);
         assert_eq!(s.d_lists[s.partitions[main].system_dimensions].head(), Some(d));
         // Measured in `x2_comsol_model3`: dd +72 = 0, and the flags of the dimension data (+120) are 0x22000000. The
-        // constructor 0x383d00 writes the bit 0x20000000 (`NOT_NEGATIVE`, LABEL_13), which `DimensionData::new` does
-        // not write. No reader of a PARALLEL reads that bit, because a PARALLEL has no value.
-        let flags = s.d_nodes[d].data.flags;
+        // constructor 0x383d00 writes the bit 0x20000000 (`NOT_NEGATIVE`, LABEL_13), as `DimensionData::new` does.
         assert_eq!(s.d_nodes[d].data.alignments[0], 0);
-        assert_eq!(flags & !crate::model::dimension::flags::NOT_NEGATIVE, 0x0200_0000);
+        assert_eq!(s.d_nodes[d].data.flags, 0x2200_0000);
         let coincident = data.bond.expect("the bond +536");
         assert_eq!(s.d_nodes[s.bonds[coincident].d_node].app.addr(), 15);
         // The slots of the child.

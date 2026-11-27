@@ -324,6 +324,7 @@ fn tolerances() -> PointTolerances {
     PointTolerances {
         linear: 1.0e-8,
         accuracy: f64::from_bits(0x3d5f_3fff_ffff_ffff),
+        prepare_undone: false,
     }
 }
 
@@ -448,6 +449,95 @@ fn the_help_point_with_a_translation_stops() {
         &view(),
         tolerances().accuracy,
     );
+}
+
+#[test]
+fn the_help_point_with_the_byte_applies_the_composed_transform_in_the_state_4() {
+    use crate::model::transform::Transform2d;
+    // Measured with gdb at 0x38c995 in `x2_comsol_points` (the first apply): the state 4, the byte +136 clear, and the
+    // composed transform of the circle (the translation of slot 0, and slot 1 with −0.0).
+    let (_, mut c, mut data) = distance_47(0);
+    let (tx, ty) = (
+        f64::from_bits(0xbf99_7505_7e29_ad30),
+        f64::from_bits(0x3fd2_c6e1_dbdb_9724),
+    );
+    c.slots.slots[0] = Transform2d {
+        tx,
+        ty,
+        ..Transform2d::IDENTITY
+    };
+    c.slots.slots[1] = Transform2d {
+        offset_1: -0.0,
+        offset_2: -0.0,
+        s: -0.0,
+        ty: -0.0,
+        ..Transform2d::IDENTITY
+    };
+    let v = Vec2::new(1.5, 1.6);
+    data.vectors[1].as_mut().expect("a help vector").new_vector(v);
+    let composed = c.transform(&view());
+    assert_eq!(
+        [composed.c, composed.s, composed.tx, composed.ty].map(f64::to_bits),
+        [0x3ff0_0000_0000_0000, 0, tx.to_bits(), ty.to_bits()]
+    );
+    let out = composed.apply_with_tolerance(v, view().epsilon);
+    assert_eq!(bits(out), (0x3ff7_9a2b_ea07_594b, 0x3ffe_4b52_1090_7f63));
+    let mut hp = HelpVector::default();
+    assert!(dm_help_point_with_byte(
+        &c,
+        &data,
+        false,
+        &mut hp,
+        &view(),
+        tolerances().accuracy,
+        false
+    ));
+    assert_eq!(bits(hp.base), bits(gm_projected_point(out, &c, &view()).0));
+    // A translation only in slot 1: the byte gives `transform_from_start` (slot 0, the identity), thus no apply.
+    c.slots.slots[0] = Transform2d::IDENTITY;
+    c.slots.slots[1] = Transform2d {
+        tx: 1.0,
+        ..Transform2d::IDENTITY
+    };
+    assert!(dm_help_point_with_byte(
+        &c,
+        &data,
+        false,
+        &mut hp,
+        &view(),
+        tolerances().accuracy,
+        true
+    ));
+    assert_eq!(bits(hp.base), bits(gm_projected_point(v, &c, &view()).0));
+    assert!(dm_help_point_with_byte(
+        &c,
+        &data,
+        false,
+        &mut hp,
+        &view(),
+        tolerances().accuracy,
+        false
+    ));
+    let moved = Vec2::new(2.5, 1.6);
+    assert_eq!(bits(hp.base), bits(gm_projected_point(moved, &c, &view()).0));
+    // The state 2 has no composition: slot 2 applies with or without the byte.
+    let state_2 = ViewContext {
+        state: ApplyState(2),
+        ..view()
+    };
+    c.slots.slots[2] = c.slots.slots[1];
+    for byte in [false, true] {
+        assert!(dm_help_point_with_byte(
+            &c,
+            &data,
+            false,
+            &mut hp,
+            &state_2,
+            tolerances().accuracy,
+            byte
+        ));
+        assert_eq!(bits(hp.base), bits(gm_projected_point(moved, &c, &state_2).0));
+    }
 }
 
 #[test]

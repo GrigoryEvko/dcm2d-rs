@@ -139,13 +139,12 @@ fn a_fixed_direction_makes_five_d_nodes_in_the_measured_sequence() {
     assert_eq!(ends(&s, s1), [l1, p1]);
     assert_eq!(ends(&s, l1l2), [l1, l2]);
     assert_eq!(ends(&s, directed), [l1, l2]);
-    // The measured +296 of the directed d node, and the data +120 of the five nodes. The original gives
-    // 0x2200_0000 to the two PARALLEL nodes: [`DimensionData::new`] of `construct_plain_d_node` does not write bit 29
-    // of the data constructor (0x383d00), and the bit has no effect on a type with no value.
+    // The measured +296 of the directed d node, and the measured data +120 of the five nodes. The two PARALLEL nodes
+    // have bit 29 of the data constructor (0x383d00) too.
     assert_eq!(s.d_nodes[directed].flags, 0x100);
     assert_eq!(
         system.map(|x| s.d_nodes[x].data.flags),
-        [0x0200_0000, 0x2000_0000, 0x2000_0000, 0x0200_0000, 0x3200_0001]
+        [0x2200_0000, 0x2000_0000, 0x2000_0000, 0x2200_0000, 0x3200_0001]
     );
     assert_eq!(s.d_nodes[directed].data.value(), 1.0);
     assert_eq!(
