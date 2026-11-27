@@ -737,16 +737,21 @@ impl<F: Application> System<F> {
     /// The slot 213 of each node of the resolved list: `DCM2_g_node_list::passify_transient_bonds` (0x72ad10). O(n · b)
     /// in the nodes and their bonds.
     ///
-    /// A resolved set and a symmetric pair have their own slot. A variable g node has its own slot (0xb7d540), which
-    /// the port does not have. Each other node gets the slot of a plain node ([`Self::g_passify_transient_bonds`]),
-    /// which changes only the bonds of an internal equal distance. The nodes of the slice have no sub-list (slot 26).
+    /// A resolved set and a symmetric pair have their own slot. A variable g node has its own slot (0xb7d540): refer
+    /// to [`Self::public_variable_passify_transient_bonds`] and [`Self::chain_variable_passify_transient_bonds`]. Each
+    /// other node gets the slot of a plain node ([`Self::g_passify_transient_bonds`]), which changes only the bonds of
+    /// an internal equal distance. The nodes of the slice have no sub-list (slot 26).
     pub fn passify_transient_bonds_of_list(&mut self, list: Id<NodeList<GNode>>) {
         for g in nodes_of(&self.g_nodes, &self.g_lists, list) {
             if self.g_nodes[g].set.is_some() {
                 self.set_passify_transient_bonds(g);
             } else if self.g_nodes[g].symmetric_pair.is_some() {
                 self.pair_passify_transient_bonds(g);
-            } else if self.g_nodes[g].variable.is_none() && !self.is_public_variable(g) {
+            } else if self.is_public_variable(g) {
+                self.public_variable_passify_transient_bonds(g);
+            } else if self.g_nodes[g].variable.is_some() {
+                self.chain_variable_passify_transient_bonds(g);
+            } else {
                 self.g_passify_transient_bonds(g);
             }
         }

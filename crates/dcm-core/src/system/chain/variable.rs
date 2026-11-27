@@ -302,6 +302,42 @@ impl<F: Application> System<F> {
         panic!("DCM2_variable_g_node::compute_without_inequalities (0xb7d2a0) comes with task K.6c")
     }
 
+    /// `DCM2_variable_g_node::passify_transient_bonds()` (slot 213, 0xb7d540) of the variable of a chain. O(1).
+    ///
+    /// The original makes the two bonds of the d node passive (`make_passive`, 0x4077b0) and runs slot 271 of the d
+    /// node, if the cf node of the d node is the only active cf node of the variable. The port does not keep the
+    /// state of the cf node of a chain variable. But the chain resolve made the two bonds passive, and a d node with
+    /// no helper object (+288) has no body in slot 271. Then the two states of the cf node give the same result: no
+    /// change.
+    ///
+    /// # Panics
+    ///
+    /// If a bond of the d node is active, or if the d node has a helper object: the state of the cf node of a chain
+    /// variable comes with task K.6c.
+    pub fn chain_variable_passify_transient_bonds(&mut self, v: Id<GNode>) {
+        let d = self.variable_data(v).d_node;
+        let passive = self.d_nodes[d].bonds.iter().all(|&h| self.bonds[h].passive);
+        assert!(
+            passive && self.d_nodes[d].equal.is_none(),
+            "passify_transient_bonds (0xb7d540) of a chain variable with an active bond or a helper object comes with \
+             task K.6c"
+        );
+    }
+
+    /// `DCM2_variable_g_node::activate_transient_bonds()` (slot 214, 0xb7d5d0) of the variable of a chain. O(1).
+    ///
+    /// The original makes the two bonds of the d node active (slot 53, `make_active`) and runs slot 272 of the d node,
+    /// if the cf node of the d node is the only active cf node of the variable. The port does not keep the state of
+    /// the cf node of a chain variable, thus it cannot know if the bonds change.
+    ///
+    /// # Panics
+    ///
+    /// Always: the state of the cf node of a chain variable comes with task K.6c.
+    pub fn chain_variable_activate_transient_bonds(&mut self, v: Id<GNode>) {
+        let _ = self.variable_data(v);
+        panic!("activate_transient_bonds (0xb7d5d0) of a chain variable comes with task K.6c")
+    }
+
     /// `DCM2_variable_g_node::set_value(value, a2, a3)` (slot 369, 0xb7d820). O(1).
     ///
     /// The scalar freedom gets the value in the present state (`DCM2_scalar_freedom::set_value`, 0x59a410, with
@@ -416,6 +452,29 @@ mod tests {
         assert_eq!(s.variable_data(v).value, start);
         let d = s.variable_data(v).d_node;
         assert_eq!(s.d_nodes[d].data.value(), 4.0);
+    }
+
+    /// After the solve of `k6_chain_four`, the two bonds of the internal d node are passive. Thus slot 213 of the chain
+    /// variable keeps them passive, and an active bond stops the port.
+    #[test]
+    fn passify_transient_bonds_of_the_chain_variable_keeps_the_passive_bonds() {
+        let (mut s, v) = chain_four_solved();
+        let d = s.variable_data(v).d_node;
+        s.chain_variable_passify_transient_bonds(v);
+        assert!(s.d_nodes[d].bonds.iter().all(|&h| s.bonds[h].passive));
+        s.make_active_internal(d);
+        let stop = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            s.chain_variable_passify_transient_bonds(v);
+        }));
+        assert!(stop.is_err(), "an active bond of the d node stops the port");
+    }
+
+    /// Slot 214 of the chain variable stops the port, because the port does not keep the state of its cf node.
+    #[test]
+    #[should_panic(expected = "activate_transient_bonds (0xb7d5d0) of a chain variable comes with task K.6c")]
+    fn activate_transient_bonds_of_the_chain_variable_stops() {
+        let (mut s, v) = chain_four_solved();
+        s.chain_variable_activate_transient_bonds(v);
     }
 
     /// The default of the frustum gives 2: the start sign is 1 only for a negative value.

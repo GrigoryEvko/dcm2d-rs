@@ -244,8 +244,8 @@ impl<F: Application> System<F> {
     ///
     /// - For ||m| − |t|| in [L/2, 2L] with `DCM2_m_1d`: its last bits can change the result there (task N.3).
     ///   Also for two lines that are not parallel, for which [`dm_measured_value`] has no value.
-    /// - For an offset (+296 bit 2), a directed distance, the help points of the dimension data (bit 0x40 of +122) with
-    ///   an end that is not a point, a specified half space, and the alignment flag of a TANGENT (task S.3).
+    /// - For an offset (+296 bit 2), a directed distance, the readout bit of the dimension data (bit 0x40 of +122) with
+    ///   no circle end or with an ellipse end, a specified half space, and the alignment flag of a TANGENT (task S.3).
     /// - For the panics of [`dm_distance`], for example a circle with the root 0 (task N.3).
     #[must_use]
     pub fn distance_satisfied(&self, d: Id<DNode>, t: f64) -> bool {
@@ -264,16 +264,23 @@ impl<F: Application> System<F> {
         let ends = self.satisfied_ends(d);
         let kinds = ends.map(|g| self.geometry(g).kind);
         let two_points = kinds.iter().all(|&k| k == GeometryKind::POINT);
-        // `DCM2_dm_distance` (0x395570) reads the bit only after its `DCM2_m_1d` path, which two points always take.
-        // `DCM2_d_node::make_readout` (0x413620) sets the bit for the d node of a measured variable.
-        assert!(
-            two_points || node.data.flags & DATA_HELP_POINTS == 0,
-            "satisfied (0x40f150) with the help points of the dimension data comes with task S.3"
-        );
         let root = node.circle_roots[1];
         // An ellipse end has a help parameter, thus `DCM2_dm_distance` does not go to `DCM2_m_1d`.
         let ellipse = kinds.contains(&GeometryKind::ELLIPSE);
-        let m = if is_circle(kinds[0]) || is_circle(kinds[1]) || ellipse {
+        let circle = is_circle(kinds[0]) || is_circle(kinds[1]);
+        // `DCM2_dm_distance` (0x395570) reads the bit only after its `DCM2_m_1d` path, which two points always take.
+        // `DCM2_d_node::make_readout` (0x413620) sets the bit for the d node of a measured variable. With a circle end
+        // and no ellipse, [`dm_distance`] takes its readout branch. A DISTANCE with no bit 0 of +296 gives
+        // `measure_dimension` two new help points of g1 and g2 (0x411f2d), and the readout branch writes the dimension
+        // points into them. Only `specified_half_spaces_satisfied` (0x4122d7) reads them, and the half spaces are not
+        // specified (refer to the test at the end). Measured with `gdb` in `x2_comsol_params` (step 130, the abort count
+        // 467): the DISTANCE 47 of the point 9 and the circle 12. The measures of a line end and of an ellipse end do
+        // not read the bit, thus they stop.
+        assert!(
+            two_points || node.data.flags & DATA_HELP_POINTS == 0 || (circle && !ellipse),
+            "satisfied (0x40f150) of a readout d node with no circle end or with an ellipse end comes with task S.3"
+        );
+        let m = if circle || ellipse {
             let [g1, g2] = ends.map(|g| self.quiet_geometry(g));
             let tol = PointTolerances {
                 linear,

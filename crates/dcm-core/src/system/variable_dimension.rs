@@ -1,6 +1,6 @@
 //! The cf node of the d node of a public dimension variable (`DCM_add_vd`): the d node branches of
-//! `DCM2_variable_g_node::resolve` (slot 174, 0xb7cbf0), of `compute_value_without_inequalities` (0xb7d190), and of
-//! `activate_transient_bonds` (slot 214, 0xb7d5d0) (task X.7).
+//! `DCM2_variable_g_node::resolve` (slot 174, 0xb7cbf0), of `compute_value_without_inequalities` (0xb7d190), of
+//! `passify_transient_bonds` (slot 213, 0xb7d540), and of `activate_transient_bonds` (slot 214, 0xb7d5d0) (task X.7).
 //!
 //! A dimension variable with no active equation measures its d node. COMSOL 6.4 makes such a variable in each temporary
 //! dimension system of `CGDistance::measureDimension` (the scenario `x2_comsol_measure`): two fixed points, a
@@ -9,12 +9,14 @@
 //!
 //! The resolve makes the d node a readout: the d node gets the status 11 and two passive bonds, and the ends of the d
 //! node go to the unknown list. The compute gives the variable the measured value of the d node. Then `restore_graph`
-//! makes the two bonds of the d node active again.
+//! makes the two bonds of the d node active again. Each later `reset_for_compute` makes them passive again with
+//! `passify_transient_bonds`, thus a second compute of the same resolve does not use the d node.
 
 use dcm_frustum::app::Application;
 
 use super::nodes::{DNode, GNode, VNode};
 use super::{Partition, System};
+use crate::measure::correct_points::{PointTolerances, readout_dimension_points};
 use crate::model::arena::Id;
 use crate::model::list::NodeList;
 use crate::model::status::NodeStatus;
@@ -191,6 +193,93 @@ impl<F: Application> System<F> {
         self.make_active_internal(d);
         self.d_activate_transient_bonds(d);
     }
+
+    /// `DCM2_variable_g_node::passify_transient_bonds()` (slot 213, 0xb7d540) of a public variable: the opposite of
+    /// [`Self::public_variable_activate_transient_bonds`]. `DCM2_g_node_list::passify_transient_bonds` (0x72ad10)
+    /// calls it from `reset_for_compute` and `do_the_compute`. O(t) in the terms.
+    ///
+    /// A free variable (no v node) does not change. For a d node, slot 65 (`actual_d_node`) gives the d node itself.
+    /// If the variable has one active cf node, and it is the cf node of the d node (+128), `DCM2_d_node::make_passive`
+    /// (0x4077b0) makes the two bonds of the d node passive. Then slot 271 of the d node runs
+    /// ([`Self::d_passify_transient_bonds`], 0x400d80, a tail jump).
+    ///
+    /// Measured with `gdb` in `x2_comsol_params` (step 130): the compute of the variable 48 at the abort count 404
+    /// makes the two bonds of the DISTANCE 47 active. The second `reset_for_compute` of `re_evaluate_compute`
+    /// (0x64fda3) makes them passive again at the abort count 420, before the second compute of the point 9. In the
+    /// four solves of the scenario, the original calls slot 213 and slot 214 of the variable 24 times, at the same
+    /// abort counts as the port. It does not call `set_failing_statuses_post_evaluate` (0x638890) there.
+    ///
+    /// # Panics
+    ///
+    /// For the v node of an r node: slot 65 of an r node comes with task B.2.
+    pub fn public_variable_passify_transient_bonds(&mut self, v: Id<GNode>) {
+        let d = match self.public_variable(v).dimension {
+            None => return,
+            Some(VNode::D(d)) => d,
+            Some(VNode::R(_)) => {
+                panic!("passify_transient_bonds (0xb7d540) of the variable of an r node comes with task B.2")
+            }
+        };
+        if self.active_cfs(v)[..] != [super::variable_solve::Cf::Dimension(d)] {
+            return;
+        }
+        self.make_passive(d);
+        self.d_passify_transient_bonds(d);
+    }
+
+    /// The readout branch of `DCM2_dm_update_help_points(g1, g2, data, +244, a1, a2)` (0x395280, the decompiled lines
+    /// 33 to 57) for the d node `d` with the readout bit of its data. `available` is the result of
+    /// `DCM2_dimension_data::help_point_available` (0x386220) for g1 and g2. O(1).
+    ///
+    /// 1. [`readout_dimension_points`] gives the vectors of the new help points h1 and h2. The arguments a1 and a2 have
+    ///    no effect on this branch.
+    /// 2. The label 6: for end 0, then end 1, if the end is available, `unlock_for_compute` (0x386470) writes 0 into +32
+    ///    of the help object. Then `DCM2_dim_end::set_help_point` (0x389850) acts if +28 of the help object is not 1:
+    ///    slot 28 of the help vector (`set_value(DCM2_help_point *)`, 0x61ab80) writes the vector of h1 or h2.
+    ///
+    /// Measured with `gdb` in `x2_comsol_params` (step 130, the abort count 467): the tidy-up of the partition of the
+    /// point 9 updates the help points of the DISTANCE 47 between the point 9 and the circle 12 with no callback.
+    ///
+    /// # Panics
+    ///
+    /// - For n = 0: `DCM2_get_improved_dimension_points` of the label 14 comes with task G.7.
+    /// - For an available end with no help vector (a help parameter): task B.3.
+    pub(crate) fn update_readout_help_points(&mut self, d: Id<DNode>, available: [bool; 2]) {
+        let [h1, h2] = self.d_nodes[d].bonds;
+        let (g1, g2) = (self.bonds[h1].g_node, self.bonds[h2].g_node);
+        let data = self.d_nodes[d].data;
+        let root = self.d_nodes[d].circle_roots[1];
+        let globals = self.bond_globals();
+        let view = globals.view;
+        let tol = PointTolerances {
+            linear: self.globals.resolutions.linear,
+            accuracy: globals.accuracy,
+            prepare_undone: self.globals.prepare_undone,
+            circle_help_points: globals.circle_help_points,
+        };
+        let (bg1, bg2) = (self.bond_geometry(g1), self.bond_geometry(g2));
+        let Some((_, points)) = readout_dimension_points(&bg1, &bg2, &data, root, &view, tol) else {
+            panic!(
+                "DCM2_get_improved_dimension_points after a readout with no dimension points in \
+                 DCM2_dm_update_help_points (0x395280) comes with task G.7"
+            )
+        };
+        let state = view.state;
+        for (i, point) in points.into_iter().enumerate() {
+            if !available[i] {
+                continue;
+            }
+            let Some(end) = self.d_nodes[d].data.vectors[i].as_mut() else {
+                panic!(
+                    "DCM2_dim_end::set_help_point (0x389850) of a readout end with no help vector comes with task B.3"
+                )
+            };
+            end.dword_32 = 0;
+            if end.dword_28 != 1 {
+                end.set_value(state, point);
+            }
+        }
+    }
 }
 
 #[cfg(test)]
@@ -295,5 +384,139 @@ mod tests {
         s.public_variable_mut(v).dimension_passive = false;
         s.public_variable_activate_transient_bonds(v);
         assert!(!s.bonds[h1].passive && !s.bonds[h2].passive);
+    }
+
+    #[test]
+    fn passify_transient_bonds_passifies_the_bonds_of_the_only_cf_node() {
+        let (mut s, d, v) = measure();
+        let [h1, h2] = s.d_nodes[d].bonds;
+        s.public_variable_mut(v).dimension_passive = true;
+        s.public_variable_passify_transient_bonds(v);
+        assert!(
+            !s.bonds[h1].passive && !s.bonds[h2].passive,
+            "no active cf node: no change"
+        );
+        s.public_variable_mut(v).dimension_passive = false;
+        s.public_variable_passify_transient_bonds(v);
+        assert!(s.bonds[h1].passive && s.bonds[h2].passive);
+        s.public_variable_activate_transient_bonds(v);
+        assert!(!s.bonds[h1].passive && !s.bonds[h2].passive);
+    }
+
+    /// After the solve, `restore_graph` of the variable made the bonds of the d node active. The walk of the resolved
+    /// list (`DCM2_g_node_list::passify_transient_bonds`, 0x72ad10) that a second `reset_for_compute` does makes them
+    /// passive again.
+    #[test]
+    fn the_walk_of_the_resolved_list_passifies_the_bonds_of_the_readout() {
+        let (mut s, d, v) = measure();
+        s.re_evaluate(true, SolvingMode::StandardSolve);
+        let [h1, h2] = s.d_nodes[d].bonds;
+        assert!(!s.bonds[h1].passive && !s.bonds[h2].passive);
+        let p = s.partition_of(v);
+        let resolved = s.partitions[p].resolved;
+        assert!(crate::model::list::nodes_of(&s.g_nodes, &s.g_lists, resolved).contains(&v));
+        s.passify_transient_bonds_of_list(resolved);
+        assert!(s.bonds[h1].passive && s.bonds[h2].passive);
+    }
+
+    /// The point 1 at (2.4, 0.5), the circle 2 with the centre (1.2, 1.8) and the radius 0.25, and the DISTANCE 10 of
+    /// 3.0 between them with the help point (0, 0) on the circle and the circle root 79. The data has the readout bit,
+    /// as for the DISTANCE 47 of `x2_comsol_params`. The system is in the state 4.
+    fn readout_distance() -> (System<TestApp>, Id<DNode>) {
+        let mut app = TestApp::default();
+        app.shapes.insert(1, Shape::Point([2.4, 0.5]));
+        app.shapes.insert(2, Shape::Circle([1.2, 1.8], 0.25));
+        app.dimensions.insert(10, (DType::Distance, 3.0));
+        app.dimension_points.borrow_mut().insert((10, 2), [0.0, 0.0]);
+        let mut s = System::new(app, 1.0e-8, 1000.0);
+        let p = s.add_g(AppPtr::from_addr(1)).expect("a point");
+        let c = s.add_g(AppPtr::from_addr(2)).expect("a circle");
+        let d = s.add_d(AppPtr::from_addr(10), p, c).expect("a distance");
+        s.d_nodes[d].circle_roots[1] = 79;
+        s.d_nodes[d].data.flags |= READOUT;
+        s.globals.apply_state = crate::model::view::ApplyState(4);
+        let _ = s.app.take_log();
+        (s, d)
+    }
+
+    /// The readout branch of `DCM2_dm_update_help_points` (0x395280) writes the plain dimension point of the circle
+    /// into the available end 1, with no correction to the target and with no callback. The argument a1 has no effect.
+    #[test]
+    fn the_update_of_a_readout_writes_the_plain_dimension_point() {
+        let (mut s, d) = readout_distance();
+        assert_eq!(s.d_nodes[d].data.help_points, [false, true]);
+        let [h1, h2] = s.d_nodes[d].bonds;
+        let (bg1, bg2) = (s.bond_geometry(s.bonds[h1].g_node), s.bond_geometry(s.bonds[h2].g_node));
+        let view = s.bond_globals().view;
+        let tol = PointTolerances {
+            linear: s.globals.resolutions.linear,
+            accuracy: s.bond_globals().accuracy,
+            prepare_undone: s.globals.prepare_undone,
+            circle_help_points: s.bond_globals().circle_help_points,
+        };
+        let data = s.d_nodes[d].data;
+        let (_, [_, p2]) = readout_dimension_points(&bg1, &bg2, &data, 79, &view, tol).expect("dimension points");
+        let centre = d3u::geom::Vec2::new(1.2, 1.8);
+        assert!(
+            ((p2 - centre).length() - 0.25).abs() < 1.0e-12,
+            "{p2:?} is on the circle"
+        );
+        s.update_help_data(d, false, 0.0);
+        let state = s.globals.apply_state;
+        let end = s.d_nodes[d].data.vectors[1].expect("a help vector on the circle");
+        assert_eq!((end.help.vector(state, true), end.dword_32), (p2, 0));
+        assert!(s.d_nodes[d].data.vectors[0].is_none());
+        assert!(s.app.take_log().is_empty());
+    }
+
+    /// `DCM2_d_node::satisfied` (0x40f150) of a readout DISTANCE measures the plain dimension points with the readout
+    /// branch of `DCM2_dm_distance`: their distance satisfies the test, and a different value does not.
+    #[test]
+    fn the_satisfied_test_of_a_readout_uses_the_plain_points() {
+        let (s, d) = readout_distance();
+        let [h1, h2] = s.d_nodes[d].bonds;
+        let (bg1, bg2) = (s.bond_geometry(s.bonds[h1].g_node), s.bond_geometry(s.bonds[h2].g_node));
+        let tol = PointTolerances {
+            linear: s.globals.resolutions.linear,
+            accuracy: s.bond_globals().accuracy,
+            prepare_undone: s.globals.prepare_undone,
+            circle_help_points: s.bond_globals().circle_help_points,
+        };
+        let data = s.d_nodes[d].data;
+        let view = s.bond_globals().view;
+        let (_, [p1, p2]) = readout_dimension_points(&bg1, &bg2, &data, 79, &view, tol).expect("dimension points");
+        let m = (p2 - p1).length();
+        assert!(s.distance_satisfied(d, m));
+        assert!(!s.distance_satisfied(d, m + 1.0));
+    }
+
+    /// The measure of a point and a line does not read the readout bit, thus the satisfied test of a readout DISTANCE
+    /// with no circle end stops.
+    #[test]
+    #[should_panic(expected = "satisfied (0x40f150) of a readout d node with no circle end or with an ellipse end")]
+    fn the_satisfied_test_of_a_readout_with_no_circle_end_stops() {
+        let mut app = TestApp::default();
+        app.shapes.insert(1, Shape::Point([2.4, 0.5]));
+        app.shapes.insert(2, Shape::Line([0.0, 0.0], [1.0, 0.0]));
+        app.dimensions.insert(10, (DType::Distance, 0.5));
+        let mut s = System::new(app, 1.0e-8, 1000.0);
+        let p = s.add_g(AppPtr::from_addr(1)).expect("a point");
+        let l = s.add_g(AppPtr::from_addr(2)).expect("a line");
+        let d = s.add_d(AppPtr::from_addr(10), p, l).expect("a distance");
+        s.d_nodes[d].data.flags |= READOUT;
+        let _ = s.distance_satisfied(d, 0.5);
+    }
+
+    /// A help vector with +28 = 1 gets only the unlock of +32.
+    #[test]
+    fn the_update_of_a_readout_keeps_a_locked_vector() {
+        let (mut s, d) = readout_distance();
+        let end = s.d_nodes[d].data.vectors[1].as_mut().expect("a help vector");
+        (end.dword_28, end.dword_32) = (1, 1);
+        let before = *end;
+        s.update_readout_help_points(d, [false, true]);
+        let after = s.d_nodes[d].data.vectors[1].expect("a help vector");
+        assert_eq!(after.help, before.help);
+        assert_eq!((after.dword_28, after.dword_32), (1, 0));
     }
 }
