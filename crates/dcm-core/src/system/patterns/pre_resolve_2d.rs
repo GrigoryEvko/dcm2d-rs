@@ -588,13 +588,15 @@ impl<F: Application> System<F> {
     /// (0x8687c0). O(d·b).
     ///
     /// For the first star d node of each 2D pattern star (slot 144 of the star gets the flag), a goth node that is a
-    /// point gets `store_all_active(COINCIDENT)`. A COINCIDENT to a line starts the work of the pass. The second pass
-    /// also reads the multipliers of the PATTERNED_2D d node (slot 26 of its data), which has no side effect.
+    /// point (the type +24 is 0) gets `store_all_active(COINCIDENT)`. A COINCIDENT to a line starts the work of the
+    /// pass. The second pass also reads the multipliers of the PATTERNED_2D d node (slot 26 of its data), which has no
+    /// side effect. A goth node of a different type goes to the next star (0x868f40 decompiled line 124, 0x8687c0 line
+    /// 122). Measured with `gdb` at the step 801 of `x2_comsol_pattern`: the two passes make no constraint and prune
+    /// nothing.
     ///
     /// # Panics
     ///
-    /// For an active COINCIDENT on such a goth node, and for a goth node that is not a point (the port did not read
-    /// that branch): task B.4.
+    /// For an active COINCIDENT on a goth node that is a point: task B.4.
     fn patt2d_coincident_test(&self, p: Id<Partition>, name: &str) {
         let mut flagged: Vec<Id<GNode>> = Vec::new();
         for d in nodes_of(&self.d_nodes, &self.d_lists, self.partitions[p].system_dimensions) {
@@ -606,10 +608,9 @@ impl<F: Application> System<F> {
             }
             flagged.push(star);
             let goth = self.star_goth(star);
-            assert!(
-                self.geometry(goth).kind == crate::model::kinds::GeometryKind::POINT,
-                "a goth node that is not a point in {name} comes with task B.4"
-            );
+            if self.geometry(goth).kind != crate::model::kinds::GeometryKind::POINT {
+                continue;
+            }
             assert!(
                 self.active_bonds_of_kind(goth, ConstraintKind::COINCIDENT, None)
                     .is_empty(),
@@ -1052,6 +1053,30 @@ mod tests {
         let [_, d2, _] = s.star_d_nodes(first);
         assert!(!s.hn_is_ccppt_act(s.d_nodes[d2].bonds[0]), "a PATT2D_INT");
         assert_eq!(s.bonds_h_node_query(g[3], |h| s.hn_is_ccppt_act(h)), [h]);
+    }
+
+    #[test]
+    fn the_coincident_passes_skip_a_goth_node_that_is_not_a_point() {
+        let (mut s, g, d) = patterned();
+        s.activate(d);
+        let lines = [Shape::Line([0.0, 3.0], [1.0, 0.0]), Shape::Line([2.0, 5.0], [1.0, 0.0])];
+        let ([_, copy], _) = add_copy(&mut s, g[4], 30, lines, (1, 2));
+        s.app.dimensions.insert(50, (DType::Coincident, 0.0));
+        s.app.shapes.insert(80, Shape::Point([2.0, 5.0]));
+        let on_line = s.add_g(AppPtr::from_addr(80)).expect("a point");
+        let coincident = s.add_d(AppPtr::from_addr(50), on_line, copy).expect("a COINCIDENT");
+        s.activate(coincident);
+        let main = s.main;
+        // The goth node of the second star is the line 31 with an active COINCIDENT, which the passes do not read.
+        s.patt2d_coincident_test(main, "patt2d_preproc_reshuffle_lp_cois (0x868f40)");
+    }
+
+    #[test]
+    #[should_panic(expected = "the COINCIDENT of a goth node in patt2d_preproc_reshuffle_lp_cois")]
+    fn the_coincident_passes_stop_at_a_coincident_of_a_goth_point() {
+        let Copies { s, .. } = copies();
+        let main = s.main;
+        s.patt2d_coincident_test(main, "patt2d_preproc_reshuffle_lp_cois (0x868f40)");
     }
 
     #[test]
