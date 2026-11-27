@@ -141,13 +141,7 @@ impl HelpParameter {
     /// `set_value(t)` (slot 30, 0x61a7e0) in the apply-transforms state `state`: the slot of the state gets
     /// `t − base`, minus the parameter of slot 1 for the states 4, 5, 8, and 13. +72 becomes 2. O(1).
     pub fn set_value(&mut self, state: ApplyState, t: f64) {
-        let k = state.slot();
-        let v = t - self.base;
-        self.slots[k] = if state.composes_with_slot_1() {
-            v - self.slots[1]
-        } else {
-            v
-        };
+        set_slot_value(&mut self.slots, self.base, state, t);
         self.reset_state = 2;
     }
 
@@ -181,44 +175,75 @@ impl HelpParameter {
     /// The g2 globals byte +136 is 0 in the port, as for the geometry. With it, the state 1 negates slot 1, and the
     /// states 4, 5, and 8 write 0.0 into slot k.
     pub fn reset_for_compute(&mut self, state: ApplyState) {
-        let s = state.0;
-        let slot_2 = state.slot() == 2;
-        let seven_to_nine = matches!(s, 7..=9);
-        let returns = match self.reset_state {
-            3 => true,
-            4 => seven_to_nine,
-            1 => slot_2,
-            0 => !slot_2 && !seven_to_nine,
-            _ => false,
-        };
-        if returns {
-            return;
-        }
-        let k = state.slot();
-        self.reset_state = if slot_2 {
-            self.slots[2] = self.slots[0];
-            1
-        } else if seven_to_nine {
-            self.slots[3] = self.slots[0];
-            4
-        } else {
-            0
-        };
-        match s {
-            1 => {
-                self.slots[1] = self.slots[k];
-                self.slots[k] = 0.0;
-            }
-            4 | 5 | 8 => {
-                self.slots[1] = -self.slots[k];
-                if self.undo_for_dynamic {
-                    self.slots[k] = 0.0;
-                }
-            }
-            0 | 6 | 9 | 12 | 13 => {}
-            _ => self.slots[k] = 0.0,
-        }
+        reset_slots_for_compute(&mut self.slots, &mut self.reset_state, self.undo_for_dynamic, state);
     }
+}
+
+/// The slot write of `set_value` of a help point, for a help parameter (slot 30, 0x61a7e0) and for a help vector
+/// (slot 29, 0x61a8c0). The slot of the state gets `v − base`, minus slot 1 for the states 4, 5, 8, and 13. The two
+/// originals do the same operations in the same sequence. O(1).
+pub(crate) fn set_slot_value<T>(slots: &mut [T; 5], base: T, state: ApplyState, v: T)
+where
+    T: Copy + core::ops::Sub<Output = T>,
+{
+    let k = state.slot();
+    let v = v - base;
+    slots[k] = if state.composes_with_slot_1() { v - slots[1] } else { v };
+}
+
+/// The slot reset of `reset_for_compute` of a help point, for a help parameter (slot 23, 0x61bcf0) and for a help
+/// vector (slot 23, 0x61bf80). `reset_state` is the reset state (+72 of a help parameter, +160 of a help vector), and
+/// `undo` is the byte +24. Refer to [`HelpParameter::reset_for_compute`] for the table of the states. O(1).
+///
+/// The two originals have the same labels and the same branches. A help vector negates slot 1 with `xorpd`
+/// (`operator-(D3U_vec2 const&)`, 0xb5f220), as a help parameter does.
+pub(crate) fn reset_slots_for_compute<T>(slots: &mut [T; 5], reset_state: &mut i32, undo: bool, state: ApplyState)
+where
+    T: Copy + Default + core::ops::Neg<Output = T>,
+{
+    let s = state.0;
+    let slot_2 = state.slot() == 2;
+    let seven_to_nine = matches!(s, 7..=9);
+    let returns = match *reset_state {
+        3 => true,
+        4 => seven_to_nine,
+        1 => slot_2,
+        0 => !slot_2 && !seven_to_nine,
+        _ => false,
+    };
+    if returns {
+        return;
+    }
+    let k = state.slot();
+    *reset_state = if slot_2 {
+        slots[2] = slots[0];
+        1
+    } else if seven_to_nine {
+        slots[3] = slots[0];
+        4
+    } else {
+        0
+    };
+    match s {
+        1 => {
+            slots[1] = slots[k];
+            slots[k] = T::default();
+        }
+        4 | 5 | 8 => {
+            slots[1] = -slots[k];
+            if undo {
+                slots[k] = T::default();
+            }
+        }
+        0 | 6 | 9 | 12 | 13 => {}
+        _ => slots[k] = T::default(),
+    }
+}
+
+/// The flag word +36 after `DCM2_dim_end::initialise()` (0x3892f0): bit 2 gets bit 0, and bit 1 gets bit 0. O(1).
+#[must_use]
+pub(crate) const fn initialised_end_mask(mask: u32) -> u32 {
+    if mask & 1 != 0 { mask | 6 } else { mask & !6 }
 }
 
 /// A dimension end with a help parameter: `DCM2_dim_end` (constructor 0x3892a0) with a `DCM2_help_parameter` at +24.
@@ -249,9 +274,7 @@ impl ParameterEnd {
     pub fn initialise(&mut self) {
         self.help.initialise();
         self.status = 0;
-        let on = self.mask & 1 != 0;
-        let m = if on { self.mask | 4 } else { self.mask & !4 };
-        self.mask = if on { m | 2 } else { m & !2 };
+        self.mask = initialised_end_mask(self.mask);
     }
 }
 

@@ -14,7 +14,9 @@ use super::System;
 use super::nodes::{DNode, GNode, VNode};
 use crate::model::arena::Id;
 use crate::model::help_parameter::{ParameterEnd, ParametricLimits};
+use crate::model::help_vector::VectorEnd;
 use crate::model::kinds::{ConstraintKind, GeometryKind};
+use crate::model::view::ApplyState;
 
 /// The types of `DCM2_new_help_point` (0x61c610) that get a help parameter: the mask 0x3C0078.
 const HELP_PARAMETER_TYPES: u32 = 0x003C_0078;
@@ -47,6 +49,21 @@ impl<F: Application> System<F> {
         in_mask(self.geometry(g).kind, HELP_PARAMETER_TYPES).then(|| ParameterEnd::new(kind.0 == 25))
     }
 
+    /// Return the end of a help vector for an end of a new dimension on `g`: `DCM2_dim_end(g, data, true)` (0x3892a0)
+    /// with `DCM2_new_help_point` (0x61c610) of a type of the mask 0x2031007 ([`VectorEnd::new`]), or `None` for a
+    /// type that gets a help parameter or no help object. O(1).
+    pub(crate) fn new_vector_end(&self, g: Id<GNode>) -> Option<VectorEnd> {
+        VectorEnd::new(self.geometry(g).kind)
+    }
+
+    /// The application pointer of the dimension of a v node.
+    fn dimension_app(&self, v: VNode) -> dcm_types::AppPtr {
+        match v {
+            VNode::D(d) => self.d_nodes[d].app,
+            VNode::R(r) => self.r_nodes[r].app,
+        }
+    }
+
     /// Return the g node of the end `i` of a v node: the bond +120 (0) or its pair (1) of a d node.
     ///
     /// # Panics
@@ -63,18 +80,24 @@ impl<F: Application> System<F> {
     /// (`reset_help_points(true, a2)`, 0x37fe20) on the two ends, then `DCM2_dim_end::initialise` (0x3892f0) on the
     /// two ends. O(1).
     ///
-    /// `DCM2_dim_end::reset_help_points(true, a2)` (0x3899b0) of a parameter end: +32 of the help object = 0. If +28
-    /// is not 1: `reset_for_compute`, bit 0 of +36 clears, and if the parameter is not locked and `a2` is `false`, the
-    /// refresh `update_hp_cache(end, false)` runs (the argument `a1` = `true` passes the state test).
+    /// `DCM2_dim_end::reset_help_points(true, a2)` (0x3899b0) of an end with a help object: +32 of the help object = 0.
+    /// If +28 is not 1: `reset_for_compute`, bit 0 of +36 clears, and if the help object is not locked and `a2` is
+    /// `false`, the refresh `update_hp_cache(end, false)` runs (the argument `a1` = `true` passes the state test).
+    /// Then `initialise` of the help parameter ([`ParameterEnd::initialise`]) or of the help vector
+    /// ([`VectorEnd::initialise`]).
     ///
     /// # Panics
     ///
-    /// For an end with a help vector (task G.7).
+    /// For the stops of [`Self::reset_end_help_points`].
     pub(crate) fn initialise_dimension_ends(&mut self, v: VNode, a2: bool) {
         for i in 0..2 {
             self.reset_end_help_points(v, i, true, a2);
         }
-        for end in self.data_mut(v).parameters.iter_mut().flatten() {
+        let data = self.data_mut(v);
+        for end in data.parameters.iter_mut().flatten() {
+            end.initialise();
+        }
+        for end in data.vectors.iter_mut().flatten() {
             end.initialise();
         }
     }
@@ -82,34 +105,46 @@ impl<F: Application> System<F> {
     /// `DCM2_dim_end::reset_help_points(a1, a2)` (0x3899b0) of the end `i` of `v`. O(1).
     ///
     /// 1. +32 of the help object becomes 0. A help object with +28 = 1 has no other change.
-    /// 2. Slot 23 ([`crate::model::help_parameter::HelpParameter::reset_for_compute`]) in the apply-transforms state,
-    ///    and bit 0 of the end +36 clears.
+    /// 2. Slot 23 in the apply-transforms state ([`crate::model::help_parameter::HelpParameter::reset_for_compute`] or
+    ///    [`VectorEnd::reset_for_compute`]), and bit 0 of the end +36 clears.
     /// 3. If `a2` is `false`, and `a1` is `true` or the state is not 4, 5, 8, or 13 (the mask 8496, an unsigned
     ///    compare): slot 1 of the dimension data, `update_hp_cache(end, !a1)` ([`Self::update_hp_cache`]), unless bit
     ///    3 of +36 is set. After step 1, +28 and +32 are not 1, thus the locked tests of the original pass.
     ///
+    /// An end with no help object has no change.
+    ///
     /// # Panics
     ///
-    /// For an end with a help vector (task G.7), and for the stops of [`Self::update_hp_cache`].
+    /// For a help point bit with no help object (the dimension data of `new_dd_from_hps`, which keeps no end), and for
+    /// the stops of [`Self::update_hp_cache`].
     pub(crate) fn reset_end_help_points(&mut self, v: VNode, i: usize, a1: bool, a2: bool) {
-        let Some(mut end) = self.data(v).parameters[i] else {
+        let state = self.globals.apply_state;
+        let data = self.data_mut(v);
+        let mask = if let Some(end) = data.parameters[i].as_mut() {
+            end.help.dword_32 = 0;
+            if end.help.dword_28 == 1 {
+                return;
+            }
+            end.help.reset_for_compute(state);
+            end.mask &= !1;
+            end.mask
+        } else if let Some(end) = data.vectors[i].as_mut() {
+            end.dword_32 = 0;
+            if end.dword_28 == 1 {
+                return;
+            }
+            end.reset_for_compute(state);
+            end.mask &= !1;
+            end.mask
+        } else {
             assert!(
-                !self.data(v).help_points[i],
-                "reset_help_points (0x3899b0) of a help vector comes with task G.7"
+                !data.help_points[i],
+                "reset_help_points (0x3899b0) of a help point bit with no help object comes with task G.7"
             );
             return;
         };
-        end.help.dword_32 = 0;
-        if end.help.dword_28 == 1 {
-            self.data_mut(v).parameters[i] = Some(end);
-            return;
-        }
-        end.help.reset_for_compute(self.globals.apply_state);
-        end.mask &= !1;
-        self.data_mut(v).parameters[i] = Some(end);
-        let state = self.globals.apply_state.0;
-        let composed = u32::try_from(state).is_ok_and(|s| s <= 13 && (8496_u64 >> s) & 1 == 1);
-        if !a2 && (a1 || !composed) && end.mask & 8 == 0 {
+        let composed = u32::try_from(state.0).is_ok_and(|s| s <= 13 && (8496_u64 >> s) & 1 == 1);
+        if !a2 && (a1 || !composed) && mask & 8 == 0 {
             self.update_hp_cache(v, i, !a1);
         }
     }
@@ -122,35 +157,43 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For a locked help parameter: the port does not keep the geometry byte +371 (task B.3).
+    /// For a locked help parameter or help vector: the port does not keep the geometry byte +371 (task B.3).
     pub(crate) fn reset_all_locked_help(&self, v: VNode) {
-        for end in self.data(v).parameters.iter().flatten() {
-            assert!(
-                !end.help.locked(),
-                "DCM2_dim_end::reset_locked_help (0x389b40) of a locked help parameter reads the geometry byte +371: \
-                 task B.3"
-            );
-        }
+        let data = self.data(v);
+        let locked = data.parameters.iter().flatten().any(|end| end.help.locked())
+            || data.vectors.iter().flatten().any(VectorEnd::locked);
+        assert!(
+            !locked,
+            "DCM2_dim_end::reset_locked_help (0x389b40) of a locked help object reads the geometry byte +371: task B.3"
+        );
     }
 
     /// `DCM2_dimension_data::update_cached_help_points()` (slot 19, 0x37fe70), which
     /// `DCM2_dimension_data::update_cache` (0x385740) calls first if option 10140 is on:
     /// `DCM2_dim_end::update_my_hp_cache(false)` (0x389af0) on the two ends. O(1).
     ///
+    /// `update_my_hp_cache(false)` refreshes an end with a help object unless bit 3 of +36 is set. An end with no help
+    /// object has no refresh.
+    ///
     /// # Panics
     ///
-    /// For an end with a help vector (`update_hp_cache` of a help point, task G.7).
+    /// For a help point bit with no help object (the dimension data of `new_dd_from_hps`), and for the stops of
+    /// [`Self::update_hp_cache`].
     pub(crate) fn update_cached_help_points(&mut self, v: VNode) {
         if !self.globals.options.flag(INCREMENTAL_HP_UPDATE) {
             return;
         }
         for i in 0..2 {
-            match self.data(v).parameters[i] {
-                Some(end) if end.mask & 8 == 0 => self.update_hp_cache(v, i, false),
+            let data = self.data(v);
+            let mask = data.parameters[i]
+                .map(|end| end.mask)
+                .or_else(|| data.vectors[i].map(|end| end.mask));
+            match mask {
+                Some(mask) if mask & 8 == 0 => self.update_hp_cache(v, i, false),
                 Some(_) => {}
                 None => assert!(
-                    !self.data(v).help_points[i],
-                    "the refresh of a help point (update_hp_cache) comes with task G.7"
+                    !data.help_points[i],
+                    "the refresh of a help point bit with no help object (update_hp_cache) comes with task G.7"
                 ),
             }
         }
@@ -173,8 +216,12 @@ impl<F: Application> System<F> {
     /// A geometry with `requires_parameter` goes to `System::update_curve_hp_cache` before these stops.
     pub(crate) fn update_hp_cache(&mut self, v: VNode, i: usize, a2: bool) {
         let data = self.data(v);
+        if data.vectors[i].is_some() {
+            self.update_vector_hp_cache(v, i, a2);
+            return;
+        }
         let Some(end) = data.parameters[i] else {
-            panic!("update_hp_cache (0x386960) of an end with no help parameter comes with task G.7")
+            panic!("update_hp_cache (0x386960) of an end with no help object comes with task G.7")
         };
         if end.mask & 8 != 0 || (a2 && end.help.locked()) {
             return;
@@ -222,6 +269,60 @@ impl<F: Application> System<F> {
             end.help.set_value(state, t);
         } else {
             end.help.new_parameter(t, limits, tol);
+        }
+    }
+
+    /// The help vector path of `DCM2_dimension_data::update_hp_cache(end, a2)` (0x386960) for the end `i` of `v`.
+    /// O(1).
+    ///
+    /// The end refreshes unless bit 3 of +36 is set, or `a2` is `true` and the vector is locked. A type of the mask
+    /// 0x2031007 has no `requires_parameter` (slot 84) and is not an ellipse, thus the refresh is the last path of the
+    /// original (0x386960, the decompiled lines 76 to 86): in a `DCM2_apply_transforms` of the state 0,
+    /// `frustum_dimension_point(first)` (0x3860c0) asks `dimension_point` for the geometry of the end. Then `a2` =
+    /// `true` writes `set_value(point)` (slot 29) in the state 0, thus into slot 0, and `a2` = `false` writes
+    /// `new_vector(point)` (slot 7). The positions cache is null in the port, thus `store_in_cache` has no effect.
+    ///
+    /// # Panics
+    ///
+    /// For an internal source (data +136, task B.2), for the EQUAL_DISTANCE type 13 (`equal_distance_dimension_point`,
+    /// task B.4), for the PGM frustum (data +120 bit 0x20, task B.3), and for a `dimension_point` that gives no point
+    /// (the debug message of 0x3860c0, task G.7).
+    fn update_vector_hp_cache(&mut self, v: VNode, i: usize, a2: bool) {
+        let data = self.data(v);
+        let Some(end) = data.vectors[i] else {
+            unreachable!("the caller found a help vector")
+        };
+        if end.mask & 8 != 0 || (a2 && end.locked()) {
+            return;
+        }
+        assert!(
+            data.internal_source.is_none(),
+            "update_hp_cache (0x386960) with an internal source (+136) comes with task B.2"
+        );
+        assert!(
+            data.kind != ConstraintKind::EQUAL_DISTANCE,
+            "equal_distance_dimension_point of frustum_dimension_point (0x3860c0) comes with task B.4"
+        );
+        assert!(
+            data.flags & crate::model::dimension::flags::VALUE_ARGUMENT == 0,
+            "the PGM frustum of DCM2_frustum_wrapper::dimension_point (0x55e490) comes with task B.3"
+        );
+        let g_app = self.geometry(self.end_g_node(v, i)).app;
+        let ad = self.dimension_app(v);
+        let Some([x, y]) = self.app.dimension_point(ad, g_app) else {
+            panic!(
+                "the debug message \"dimension_point should return DCM_TRUE and a position\" of \
+                 frustum_dimension_point (0x3860c0) comes with task G.7"
+            )
+        };
+        let point = d3u::geom::Vec2::new(x, y);
+        let Some(end) = self.data_mut(v).vectors[i].as_mut() else {
+            unreachable!("the end has a help vector")
+        };
+        if a2 {
+            end.set_value(ApplyState(0), point);
+        } else {
+            end.new_vector(point);
         }
     }
 
@@ -340,18 +441,26 @@ impl<F: Application> System<F> {
     /// curves). `mapped_parameter` and `unmapped_parameter` are taken as the identity, because the discontinuity map
     /// of an ellipse has no entry (an interpretation from the first lines of 0x3c1xxx and the measured result).
     ///
+    /// A help vector that is not locked does not move (slot 31 is empty), but the jiggler increments its factor.
+    ///
     /// # Panics
     ///
-    /// For an end with a help vector (task G.7), and for a help parameter on a geometry that is not an ellipse (task
+    /// For a help point bit with no help object, and for a help parameter on a geometry that is not an ellipse (task
     /// B.3).
     pub(crate) fn jiggle_help_points(&mut self, d: Id<DNode>, jiggler: &mut super::jiggle::Jiggler, size: f64) {
         let v = VNode::D(d);
         for i in 0..2 {
             let Some(end) = self.data(v).parameters[i] else {
-                assert!(
-                    !self.data(v).help_points[i],
-                    "the jiggle of a help vector (DCM2_help_vector::jiggle) comes with task G.7"
-                );
+                // A help vector that is not locked gets slot 31 (`DCM2_help_vector::jiggle`, 0x619b60), which is
+                // empty, and then the jiggler increments its factor.
+                match self.data(v).vectors[i] {
+                    Some(end) if !end.locked() => jiggler.inc_jiggle_factor(),
+                    Some(_) => {}
+                    None => assert!(
+                        !self.data(v).help_points[i],
+                        "the jiggle of a help point bit with no help object (0x389bf0) comes with task G.7"
+                    ),
+                }
                 continue;
             };
             if end.help.locked() {
@@ -418,10 +527,18 @@ impl<F: Application> System<F> {
     /// 4 − (t1 = t2 = 2). The combination 0 gives the class 0. The combinations 2 and 4 give 3, and 3 gives 2. Then
     /// `DCM2_dm_like_minimum_distance` decides if the class becomes 0.
     ///
+    /// The combination 1 is a point and a geometry of the type 2 or 6, or a line and a geometry of the type 2 or 3. It
+    /// gives the class 0 for a point at the end of the bond +120 and the type 6 at the other end, or the opposite (the
+    /// types are not in their order here). The other pairs give the class 1, and then the test of
+    /// `DCM2_dm_like_minimum_distance`.
+    ///
+    /// The test `DCM2_dm_like_minimum_distance(g1, g2, root, data)` (0x391440) of a pair with a circle goes to
+    /// [`crate::measure::help_root::circle_like_minimum_distance`] with the root +244. The other pairs go to
+    /// [`crate::construct::ellipse::dm_like_minimum_distance`].
+    ///
     /// # Panics
     ///
-    /// For the combination 1 (a line and a circle, task G.7), and for the panics of
-    /// [`crate::construct::ellipse::dm_like_minimum_distance`] (0x391440).
+    /// For the panics of the two functions of the test.
     pub(crate) fn classify_help_point_type(&mut self, d: Id<DNode>) {
         let [h1, h2] = self.d_nodes[d].bonds;
         let (k1, k2) = (
@@ -439,7 +556,8 @@ impl<F: Application> System<F> {
         };
         let class = match combination {
             0 => 0,
-            1 => panic!("classify_help_point_type (0x40b020) of a line and a circle comes with task G.7"),
+            1 if (k1 == 0 && k2 == 6) || (k1 == 6 && k2 == 0) => 0,
+            1 => 1,
             2 | 4 => 3,
             3 => 2,
             _ => self.d_nodes[d].help_point_class,
@@ -451,9 +569,17 @@ impl<F: Application> System<F> {
                 self.bond_geometry(self.bonds[h1].g_node),
                 self.bond_geometry(self.bonds[h2].g_node),
             );
-            let data = self.d_nodes[d].data;
-            let globals = self.bond_globals();
-            if crate::construct::ellipse::dm_like_minimum_distance(&g1, &g2, &data, &globals) {
+            let circle = |g: &crate::construct::geometry::BondGeometry| {
+                matches!(g.kind, GeometryKind::CIRCLE | GeometryKind::FIXED_RADIUS_CIRCLE)
+            };
+            let like = if circle(&g1) || circle(&g2) {
+                let root = crate::measure::roots::CircleRoot(self.d_nodes[d].circle_roots[1]);
+                crate::measure::help_root::circle_like_minimum_distance(&g1, &g2, root)
+            } else {
+                let data = self.d_nodes[d].data;
+                crate::construct::ellipse::dm_like_minimum_distance(&g1, &g2, &data, &self.bond_globals())
+            };
+            if like {
                 self.d_nodes[d].help_point_class = 0;
             }
         }
@@ -570,7 +696,9 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "DCM2_dimension_data::initialise (0x384ae0) of a help parameter in DCM2_v_node")]
+    #[should_panic(
+        expected = "DCM2_dimension_data::initialise (0x384ae0) of a help parameter or a help vector in DCM2_v_node"
+    )]
     fn the_initialise_of_a_d_node_with_a_help_parameter_stops() {
         let (mut s, p, e) = system();
         let d = s.new_d_node(s.main, AppPtr::from_addr(10), p, e, ConstraintKind::COINCIDENT);
@@ -673,6 +801,77 @@ mod tests {
         s.classify_help_point_type(d);
         assert_eq!(s.d_nodes[d].help_point_class, 3);
         assert!(s.app.take_log().is_empty());
+    }
+
+    /// A system with the point 9 (−0.5, 1.1), the circle 2 ((0.3, 1.1), 0.8), and a COINCIDENT 10 with the help point
+    /// (−0.5, 1.1) on the circle: the step 24 of `x2_comsol_circles`.
+    fn circle_system() -> (System<TestApp>, Id<GNode>, Id<GNode>) {
+        let mut app = TestApp::default();
+        app.shapes.insert(9, Shape::Point([-0.5, 1.1]));
+        app.shapes.insert(2, Shape::Circle([0.3, 1.1], 0.8));
+        app.dimensions.insert(10, (DType::Coincident, 0.0));
+        app.dimension_points.borrow_mut().insert((10, 2), [-0.5, 1.1]);
+        let mut s = System::new(app, 1.0e-8, 1000.0);
+        let p = s.add_g(AppPtr::from_addr(9)).expect("a point");
+        let c = s.add_g(AppPtr::from_addr(2)).expect("a circle");
+        s.app.take_log();
+        (s, p, c)
+    }
+
+    #[test]
+    fn add_d_of_a_point_and_a_circle_with_a_help_point_reads_it_three_times() {
+        let (mut s, p, c) = circle_system();
+        let d = s.add_d(AppPtr::from_addr(10), p, c).expect("a d node");
+        let log = s.app.take_log();
+        assert_eq!(log.iter().filter(|e| *e == "dimension_point(10, 2)").count(), 3);
+        assert_eq!(log[0], "dimension_type(10)");
+        let node = &s.d_nodes[d];
+        assert_eq!(node.data.help_points, [false, true]);
+        assert_eq!((node.data.parameters, node.data.vectors[0]), ([None, None], None));
+        let end = node.data.vectors[1].expect("a help vector");
+        assert_eq!(end.help.base, d3u::geom::Vec2::new(-0.5, 1.1));
+        assert_eq!((end.reset_state, end.status, end.mask), (3, 0, 0));
+        // Measured with gdb at 0x2b7346: the root 79. The signs s2 = s3 give the class 0.
+        assert_eq!(node.circle_roots, [79, 79]);
+        assert_eq!(node.help_point_class, 0);
+    }
+
+    #[test]
+    fn the_refresh_with_a2_writes_slot_0_of_the_help_vector() {
+        let (mut s, p, c) = circle_system();
+        let d = s.new_d_node(s.main, AppPtr::from_addr(10), p, c, ConstraintKind::COINCIDENT);
+        let v = VNode::D(d);
+        s.initialise_dimension_ends(v, false);
+        s.app.dimension_points.borrow_mut().insert((10, 2), [-0.5, 1.5]);
+        s.globals.apply_state = ApplyState(5);
+        s.update_hp_cache(v, 1, true);
+        let end = s.d_nodes[d].data.vectors[1].expect("a help vector");
+        assert_eq!(end.help.slots[0], d3u::geom::Vec2::new(0.0, 1.5 - 1.1));
+        assert_eq!((end.help.slots[2], end.reset_state), (d3u::geom::Vec2::ZERO, 2));
+        // A locked vector does not change with a2, and bit 3 of +36 stops each refresh.
+        s.d_nodes[d].data.vectors[1].as_mut().expect("an end").dword_28 = 1;
+        s.app.take_log();
+        s.update_hp_cache(v, 1, true);
+        assert!(s.app.take_log().is_empty());
+        s.d_nodes[d].data.vectors[1].as_mut().expect("an end").mask |= 8;
+        s.update_cached_help_points(v);
+        assert!(s.app.take_log().is_empty());
+        // The jiggle of a locked vector does not increment the factor.
+        let mut jiggler = crate::system::jiggle::Jiggler::new(11);
+        s.jiggle_help_points(d, &mut jiggler, 0.01);
+        assert_eq!(jiggler.numerator, 1);
+        s.d_nodes[d].data.vectors[1].as_mut().expect("an end").dword_28 = 0;
+        s.jiggle_help_points(d, &mut jiggler, 0.01);
+        assert_eq!(jiggler.numerator, 2);
+    }
+
+    #[test]
+    #[should_panic(expected = "\"dimension_point should return DCM_TRUE and a position\" of frustum_dimension_point")]
+    fn a_help_point_with_no_answer_stops() {
+        let (mut s, p, c) = circle_system();
+        let d = s.new_d_node(s.main, AppPtr::from_addr(10), p, c, ConstraintKind::COINCIDENT);
+        s.app.dimension_points.borrow_mut().clear();
+        s.initialise_dimension_ends(VNode::D(d), false);
     }
 
     #[test]

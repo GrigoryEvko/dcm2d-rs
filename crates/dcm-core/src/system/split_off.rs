@@ -459,9 +459,13 @@ impl<F: Application> System<F> {
     }
 
     /// `DCM2_g_node::original()` (slot 62): the original of the parent of a split child
-    /// (`DCM2_split_child_data::original`, 0x9aee10), else the node. O(d) in the depth of the children.
+    /// (`DCM2_split_child_data::original`, 0x9aee10), else the node. Slot 62 of an angular child
+    /// (`DCM2_angular_g_node::original`, 0x35c7d0) is slot 62 of its parent. O(d) in the depth of the children.
     #[must_use]
     pub fn split_original(&self, g: Id<GNode>) -> Id<GNode> {
+        if let (Some(parent), Some(_)) = (self.g_nodes[g].original, &self.g_nodes[g].angular) {
+            return self.split_original(parent);
+        }
         self.split_nodes
             .parent
             .get(&g)

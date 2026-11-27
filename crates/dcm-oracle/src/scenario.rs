@@ -133,9 +133,17 @@ impl Shape {
 
 /// The data of a B-spline: the fields of its `DCM_bs_data`.
 ///
-/// The runner computes the mask from the fields: RIGIDITY, PERIODICITY, RATIONALITY, DEGREE, KNOT_VECTOR, and CP_N
-/// (0x1c7) always, CP_G_NODES (0x200) with `control_nodes`, CP_VECTORS (0x400) with `control_points`, and CP_WEIGHTS
-/// (0x800) with `weights`. COMSOL gives 0x3c7 or 0xbc7 (notes, section 123.5).
+/// The runner computes the mask from the fields:
+///
+/// - A spline of control points gets RIGIDITY, PERIODICITY, RATIONALITY, DEGREE, KNOT_VECTOR, and CP_N (0x1c7).
+/// - An interpolating spline (with `interpolation`) gets RIGIDITY, PERIODICITY, RATIONALITY, and DEGREE (0x47). It
+///   also gets [`INTERPOLATION_MASK`] (0x17e000), as COMSOL gives it for an `InterpolationCurve`. KNOT_VECTOR and
+///   CP_N then come only with knots and control points.
+/// - CP_G_NODES (0x200) comes with `control_nodes`, CP_VECTORS (0x400) with `control_points`, and CP_WEIGHTS
+///   (0x800) with `weights`.
+/// - DEPENDENCE (0x8) and PARAMETERISATION (0x20) come with their fields.
+///
+/// COMSOL gives 0x3c7 or 0xbc7 for a `CubicBezier` (notes, section 123.5).
 #[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SplineSpec {
@@ -145,9 +153,17 @@ pub struct SplineSpec {
     /// The `DCM_bs_periodicity`: true gives `DCM_BS_PERIODICITY_PER`
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub periodic: bool,
+    /// The `DCM_bs_dependence` value (DEPENDENCE), for example `DCM_BS_DEPENDENCE_INTERP`
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dependence: Option<EnumValue>,
+    /// The `DCM_bs_parameterisation` value (PARAMETERISATION), for example `DCM_BS_PARAMETERISATION_CHORD_LENGTH`
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parameterisation: Option<EnumValue>,
     /// The degree
     pub degree: i32,
-    /// The knot vector: `cp_n + degree + 1` values for a spline that is not periodic
+    /// The knot vector: `cp_n + degree + 1` values for a spline of control points that is not periodic. An
+    /// interpolating spline can have no knots
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub knots: Vec<f64>,
     /// The control points as vectors (CP_VECTORS). Give this field or `control_nodes`
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -159,7 +175,14 @@ pub struct SplineSpec {
     /// The weights of a rational spline (CP_WEIGHTS and `DCM_BS_RATIONALITY_RAT`), one for each control point
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub weights: Vec<f64>,
+    /// The interpolation conditions of an interpolating spline, in their sequence. `interp_n` is their number
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub interpolation: Vec<InterpolationSpec>,
 }
+
+/// The mask bits of an interpolating spline that COMSOL gives: INTERP_N, INTERP_G_NODES, INTERP_V_NODES,
+/// INTERP_VECTORS, INTERP_PARAMETERS, INTERP_TYPES, and INTERP_DURATIONS.
+pub const INTERPOLATION_MASK: u32 = 0x17_e000;
 
 impl SplineSpec {
     /// Return the number of control points.
@@ -168,10 +191,29 @@ impl SplineSpec {
         self.control_points.len().max(self.control_nodes.len())
     }
 
-    /// Return the `DCM_bs_data_mask` of the data.
+    /// Return the `DCM_bs_data_mask` of the data. Refer to [`SplineSpec`].
     #[must_use]
     pub fn mask(&self) -> u32 {
-        let mut mask = 0x1c7;
+        let mut mask = 0x47;
+        if self.interpolation.is_empty() {
+            mask |= 0x180;
+        } else {
+            mask |= INTERPOLATION_MASK;
+            if !self.knots.is_empty() {
+                mask |= 0x80;
+            }
+            if self.control_count() > 0 {
+                mask |= 0x100;
+            }
+        }
+        for (field, bit) in [
+            (self.dependence.is_some(), 0x8),
+            (self.parameterisation.is_some(), 0x20),
+        ] {
+            if field {
+                mask |= bit;
+            }
+        }
         if !self.control_nodes.is_empty() {
             mask |= 0x200;
         }
@@ -183,6 +225,30 @@ impl SplineSpec {
         }
         mask
     }
+}
+
+/// One interpolation condition of an interpolating spline: one entry of each interpolation array of the
+/// `DCM_bs_data`.
+///
+/// The runner gives two null v nodes for each condition (INTERP_V_NODES), as COMSOL does. The journal of COMSOL
+/// shows `2 interp_n` v nodes and `2 interp_n` vector values.
+#[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct InterpolationSpec {
+    /// The id of the point geometry of the condition (INTERP_G_NODES), or `None` for a null g node. The point must
+    /// come before the spline in the scenario
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub node: Option<u32>,
+    /// The vector of the condition (INTERP_VECTORS). COMSOL gives (0, 0)
+    #[serde(default)]
+    pub vector: [f64; 2],
+    /// The parameter of the condition on the spline (INTERP_PARAMETERS)
+    pub parameter: f64,
+    /// The `DCM_bs_itype` (INTERP_TYPES), for example `DCM_BS_ITYPE_G_COI`
+    #[serde(rename = "type")]
+    pub kind: EnumValue,
+    /// The `DCM_bs_iduration` (INTERP_DURATIONS), for example `DCM_BS_IDURATION_ALWAYS`
+    pub duration: EnumValue,
 }
 
 /// The default of [`SplineSpec::rigidity`].
@@ -242,6 +308,11 @@ pub struct DimensionSpec {
     /// `CGDimension::dimension_point_update` (BCH 0x6b8c0) does
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub help_points: BTreeMap<u32, [f64; 2]>,
+    /// The direction of a distance with a fixed direction. With it, `directed_distance` writes the direction and gives
+    /// `DCM_FIXED_DIRECTION`, as COMSOL does for the displacement of a `Copy`. Without it, the callback gives
+    /// `DCM_NOT_DIRECTED`
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub direction: Option<[f64; 2]>,
 }
 
 /// The kind of a node of [`PatternSpec`], and the function that adds it.
@@ -741,6 +812,17 @@ pub enum Step {
         /// The new constant
         value: f64,
     },
+    /// Change the help parameter of a dimension on one of its geometries in the model. COMSOL gives the help parameter
+    /// of its feature, which can be different from the value of the last `dimension_parameter_update` in the last
+    /// bits.
+    SetHelpParameter {
+        /// The id of the dimension
+        dimension: u32,
+        /// The id of the geometry
+        geometry: u32,
+        /// The new help parameter
+        value: f64,
+    },
 }
 
 /// The default options of [`Step::Journal`]: `DCM_JOU_OPT_ON`.
@@ -1002,6 +1084,33 @@ mod tests {
         let text = serde_json::to_string(&scenario).unwrap();
         assert!(text.contains("help_points"));
         assert_eq!(Scenario::from_json(&text).unwrap(), scenario);
+    }
+
+    #[test]
+    fn the_mask_of_a_spline_agrees_with_the_masks_of_comsol() {
+        let bezier = r#"{ "id": 9, "spline": { "rigidity": "DCM_BS_RIGIDITY_FLEXIBLE", "degree": 3,
+            "knots": [0, 0, 0, 0, 1, 1, 1, 1], "control_nodes": [1, 2, 3, 4], "weights": [1, 1, 1, 1] } }"#;
+        let Shape::Spline(bezier) = serde_json::from_str::<GeometrySpec>(bezier).unwrap().shape else {
+            panic!("the geometry is not a spline");
+        };
+        assert_eq!(bezier.mask(), 0xbc7);
+        let condition = r#"{ "node": 1, "parameter": 0.5, "type": "DCM_BS_ITYPE_G_COI",
+            "duration": "DCM_BS_IDURATION_ALWAYS" }"#;
+        let interp = format!(
+            r#"{{ "id": 9, "spline": {{ "rigidity": "DCM_BS_RIGIDITY_FLEXIBLE", "degree": 3,
+            "dependence": "DCM_BS_DEPENDENCE_INTERP", "parameterisation": "DCM_BS_PARAMETERISATION_CHORD_LENGTH",
+            "interpolation": [ {condition} ] }} }}"#
+        );
+        let spec: GeometrySpec = serde_json::from_str(&interp).unwrap();
+        let Shape::Spline(spline) = &spec.shape else {
+            panic!("the geometry is not a spline");
+        };
+        assert_eq!(spline.mask(), 0x17_e06f);
+        assert_eq!(spline.interpolation[0].vector, [0.0, 0.0]);
+        assert!(spline.knots.is_empty() && spline.control_count() == 0);
+        let text = serde_json::to_string(&spec).unwrap();
+        assert!(!text.contains("knots") && text.contains("\"type\":\"DCM_BS_ITYPE_G_COI\""));
+        assert_eq!(serde_json::from_str::<GeometrySpec>(&text).unwrap(), spec);
     }
 
     #[test]

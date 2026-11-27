@@ -84,6 +84,7 @@ fn dimension(id: u32, kind: i32, value: f64, geometry: Vec<u32>) -> DimensionSpe
         help_parameters: BTreeMap::new(),
         parameters: None,
         help_points: BTreeMap::new(),
+        direction: None,
     }
 }
 

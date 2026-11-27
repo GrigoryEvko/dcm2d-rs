@@ -1,0 +1,3314 @@
+{
+  "name": "x2_comsol_spline",
+  "description": "A COMSOL sketch of an open InterpolationCurve through four points (an interpolating spline of point nodes, DCM_BS_DEPENDENCE_INTERP), a CubicBezier (a rational spline of four control points), two points, and a line segment. Then a Position of the start of each curve, a point on each curve, a line end at the start of the interpolation curve, a tangent from the line to the interpolation curve, and a distance between the two points. COMSOL erases the interpolation curve and its points, and adds them again, before each build (task X.2, part d, group 7)",
+  "profile": "comsol_batch",
+  "geometry": [
+    {
+      "id": 1,
+      "point": [
+        -0.5,
+        -0.6
+      ]
+    },
+    {
+      "id": 2,
+      "line": {
+        "point": [
+          -0.5,
+          -0.6
+        ],
+        "direction": [
+          0.55,
+          0.5499999999999999
+        ]
+      }
+    },
+    {
+      "id": 4,
+      "point": [
+        0.05,
+        -0.05
+      ]
+    },
+    {
+      "id": 6,
+      "point": [
+        0.1,
+        -0.1
+      ]
+    },
+    {
+      "id": 7,
+      "point": [
+        0.8,
+        0.6
+      ]
+    },
+    {
+      "id": 8,
+      "point": [
+        1.6,
+        0.4
+      ]
+    },
+    {
+      "id": 9,
+      "point": [
+        2.4,
+        1.0
+      ]
+    },
+    {
+      "id": 10,
+      "spline": {
+        "rigidity": "DCM_BS_RIGIDITY_FLEXIBLE",
+        "dependence": "DCM_BS_DEPENDENCE_INTERP",
+        "parameterisation": "DCM_BS_PARAMETERISATION_CHORD_LENGTH",
+        "degree": 3,
+        "interpolation": [
+          {
+            "node": 6,
+            "vector": [
+              0.0,
+              0.0
+            ],
+            "parameter": 0.0,
+            "type": "DCM_BS_ITYPE_G_COI",
+            "duration": "DCM_BS_IDURATION_ALWAYS"
+          },
+          {
+            "node": 7,
+            "vector": [
+              0.0,
+              0.0
+            ],
+            "parameter": 0.35172309660811285,
+            "type": "DCM_BS_ITYPE_G_COI",
+            "duration": "DCM_BS_IDURATION_ALWAYS"
+          },
+          {
+            "node": 8,
+            "vector": [
+              0.0,
+              0.0
+            ],
+            "parameter": 0.6447060189835317,
+            "type": "DCM_BS_ITYPE_G_COI",
+            "duration": "DCM_BS_IDURATION_ALWAYS"
+          },
+          {
+            "node": 9,
+            "vector": [
+              0.0,
+              0.0
+            ],
+            "parameter": 1.0,
+            "type": "DCM_BS_ITYPE_G_COI",
+            "duration": "DCM_BS_IDURATION_ALWAYS"
+          }
+        ]
+      }
+    },
+    {
+      "id": 11,
+      "point": [
+        3.1,
+        0.1
+      ]
+    },
+    {
+      "id": 12,
+      "point": [
+        3.4,
+        0.9
+      ]
+    },
+    {
+      "id": 13,
+      "point": [
+        4.0,
+        0.9
+      ]
+    },
+    {
+      "id": 14,
+      "point": [
+        4.4,
+        0.0
+      ]
+    },
+    {
+      "id": 15,
+      "spline": {
+        "rigidity": "DCM_BS_RIGIDITY_FLEXIBLE",
+        "degree": 3,
+        "knots": [
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          1.0,
+          1.0,
+          1.0,
+          1.0
+        ],
+        "control_nodes": [
+          11,
+          12,
+          13,
+          14
+        ],
+        "weights": [
+          1.0,
+          1.0,
+          1.0,
+          1.0
+        ]
+      }
+    },
+    {
+      "id": 16,
+      "point": [
+        1.0,
+        0.9
+      ]
+    },
+    {
+      "id": 17,
+      "point": [
+        3.7,
+        1.0
+      ]
+    },
+    {
+      "id": 18,
+      "point": [
+        0.1,
+        -0.1
+      ]
+    },
+    {
+      "id": 19,
+      "point": [
+        0.0,
+        0.0
+      ]
+    },
+    {
+      "id": 21,
+      "point": [
+        0.8,
+        0.6
+      ]
+    },
+    {
+      "id": 22,
+      "point": [
+        1.6,
+        0.4
+      ]
+    },
+    {
+      "id": 23,
+      "point": [
+        2.4,
+        1.0
+      ]
+    },
+    {
+      "id": 24,
+      "spline": {
+        "rigidity": "DCM_BS_RIGIDITY_FLEXIBLE",
+        "dependence": "DCM_BS_DEPENDENCE_INTERP",
+        "parameterisation": "DCM_BS_PARAMETERISATION_CHORD_LENGTH",
+        "degree": 3,
+        "interpolation": [
+          {
+            "node": 18,
+            "vector": [
+              0.0,
+              0.0
+            ],
+            "parameter": 0.0,
+            "type": "DCM_BS_ITYPE_G_COI",
+            "duration": "DCM_BS_IDURATION_ALWAYS"
+          },
+          {
+            "node": 21,
+            "vector": [
+              0.0,
+              0.0
+            ],
+            "parameter": 0.35172309660811285,
+            "type": "DCM_BS_ITYPE_G_COI",
+            "duration": "DCM_BS_IDURATION_ALWAYS"
+          },
+          {
+            "node": 22,
+            "vector": [
+              0.0,
+              0.0
+            ],
+            "parameter": 0.6447060189835317,
+            "type": "DCM_BS_ITYPE_G_COI",
+            "duration": "DCM_BS_IDURATION_ALWAYS"
+          },
+          {
+            "node": 23,
+            "vector": [
+              0.0,
+              0.0
+            ],
+            "parameter": 1.0,
+            "type": "DCM_BS_ITYPE_G_COI",
+            "duration": "DCM_BS_IDURATION_ALWAYS"
+          }
+        ]
+      }
+    },
+    {
+      "id": 25,
+      "point": [
+        0.0,
+        0.0
+      ]
+    },
+    {
+      "id": 27,
+      "point": [
+        0.8,
+        0.6
+      ]
+    },
+    {
+      "id": 28,
+      "point": [
+        1.6,
+        0.4
+      ]
+    },
+    {
+      "id": 29,
+      "point": [
+        2.4,
+        1.0
+      ]
+    },
+    {
+      "id": 30,
+      "spline": {
+        "rigidity": "DCM_BS_RIGIDITY_FLEXIBLE",
+        "dependence": "DCM_BS_DEPENDENCE_INTERP",
+        "parameterisation": "DCM_BS_PARAMETERISATION_CHORD_LENGTH",
+        "degree": 3,
+        "interpolation": [
+          {
+            "node": 25,
+            "vector": [
+              0.0,
+              0.0
+            ],
+            "parameter": 0.0,
+            "type": "DCM_BS_ITYPE_G_COI",
+            "duration": "DCM_BS_IDURATION_ALWAYS"
+          },
+          {
+            "node": 27,
+            "vector": [
+              0.0,
+              0.0
+            ],
+            "parameter": 0.35402978158929754,
+            "type": "DCM_BS_ITYPE_G_COI",
+            "duration": "DCM_BS_IDURATION_ALWAYS"
+          },
+          {
+            "node": 28,
+            "vector": [
+              0.0,
+              0.0
+            ],
+            "parameter": 0.6459702184107025,
+            "type": "DCM_BS_ITYPE_G_COI",
+            "duration": "DCM_BS_IDURATION_ALWAYS"
+          },
+          {
+            "node": 29,
+            "vector": [
+              0.0,
+              0.0
+            ],
+            "parameter": 1.0,
+            "type": "DCM_BS_ITYPE_G_COI",
+            "duration": "DCM_BS_IDURATION_ALWAYS"
+          }
+        ]
+      }
+    },
+    {
+      "id": 32,
+      "point": [
+        0.0,
+        0.0
+      ]
+    },
+    {
+      "id": 34,
+      "point": [
+        0.8,
+        0.6
+      ]
+    },
+    {
+      "id": 35,
+      "point": [
+        1.6,
+        0.4
+      ]
+    },
+    {
+      "id": 36,
+      "point": [
+        2.4,
+        1.0
+      ]
+    },
+    {
+      "id": 37,
+      "spline": {
+        "rigidity": "DCM_BS_RIGIDITY_FLEXIBLE",
+        "dependence": "DCM_BS_DEPENDENCE_INTERP",
+        "parameterisation": "DCM_BS_PARAMETERISATION_CHORD_LENGTH",
+        "degree": 3,
+        "interpolation": [
+          {
+            "node": 32,
+            "vector": [
+              0.0,
+              0.0
+            ],
+            "parameter": 0.0,
+            "type": "DCM_BS_ITYPE_G_COI",
+            "duration": "DCM_BS_IDURATION_ALWAYS"
+          },
+          {
+            "node": 34,
+            "vector": [
+              0.0,
+              0.0
+            ],
+            "parameter": 0.35402978158929754,
+            "type": "DCM_BS_ITYPE_G_COI",
+            "duration": "DCM_BS_IDURATION_ALWAYS"
+          },
+          {
+            "node": 35,
+            "vector": [
+              0.0,
+              0.0
+            ],
+            "parameter": 0.6459702184107025,
+            "type": "DCM_BS_ITYPE_G_COI",
+            "duration": "DCM_BS_IDURATION_ALWAYS"
+          },
+          {
+            "node": 36,
+            "vector": [
+              0.0,
+              0.0
+            ],
+            "parameter": 1.0,
+            "type": "DCM_BS_ITYPE_G_COI",
+            "duration": "DCM_BS_IDURATION_ALWAYS"
+          }
+        ]
+      }
+    },
+    {
+      "id": 40,
+      "point": [
+        0.0,
+        0.0
+      ]
+    },
+    {
+      "id": 42,
+      "point": [
+        0.8,
+        0.6
+      ]
+    },
+    {
+      "id": 43,
+      "point": [
+        1.6,
+        0.4
+      ]
+    },
+    {
+      "id": 44,
+      "point": [
+        2.4,
+        1.0
+      ]
+    },
+    {
+      "id": 45,
+      "spline": {
+        "rigidity": "DCM_BS_RIGIDITY_FLEXIBLE",
+        "dependence": "DCM_BS_DEPENDENCE_INTERP",
+        "parameterisation": "DCM_BS_PARAMETERISATION_CHORD_LENGTH",
+        "degree": 3,
+        "interpolation": [
+          {
+            "node": 40,
+            "vector": [
+              0.0,
+              0.0
+            ],
+            "parameter": 0.0,
+            "type": "DCM_BS_ITYPE_G_COI",
+            "duration": "DCM_BS_IDURATION_ALWAYS"
+          },
+          {
+            "node": 42,
+            "vector": [
+              0.0,
+              0.0
+            ],
+            "parameter": 0.35402978158929754,
+            "type": "DCM_BS_ITYPE_G_COI",
+            "duration": "DCM_BS_IDURATION_ALWAYS"
+          },
+          {
+            "node": 43,
+            "vector": [
+              0.0,
+              0.0
+            ],
+            "parameter": 0.6459702184107025,
+            "type": "DCM_BS_ITYPE_G_COI",
+            "duration": "DCM_BS_IDURATION_ALWAYS"
+          },
+          {
+            "node": 44,
+            "vector": [
+              0.0,
+              0.0
+            ],
+            "parameter": 1.0,
+            "type": "DCM_BS_ITYPE_G_COI",
+            "duration": "DCM_BS_IDURATION_ALWAYS"
+          }
+        ]
+      }
+    },
+    {
+      "id": 48,
+      "point": [
+        0.0,
+        0.0
+      ]
+    },
+    {
+      "id": 50,
+      "point": [
+        0.8,
+        0.6
+      ]
+    },
+    {
+      "id": 51,
+      "point": [
+        1.6,
+        0.4
+      ]
+    },
+    {
+      "id": 52,
+      "point": [
+        2.4,
+        1.0
+      ]
+    },
+    {
+      "id": 53,
+      "spline": {
+        "rigidity": "DCM_BS_RIGIDITY_FLEXIBLE",
+        "dependence": "DCM_BS_DEPENDENCE_INTERP",
+        "parameterisation": "DCM_BS_PARAMETERISATION_CHORD_LENGTH",
+        "degree": 3,
+        "interpolation": [
+          {
+            "node": 48,
+            "vector": [
+              0.0,
+              0.0
+            ],
+            "parameter": 0.0,
+            "type": "DCM_BS_ITYPE_G_COI",
+            "duration": "DCM_BS_IDURATION_ALWAYS"
+          },
+          {
+            "node": 50,
+            "vector": [
+              0.0,
+              0.0
+            ],
+            "parameter": 0.35402978158929754,
+            "type": "DCM_BS_ITYPE_G_COI",
+            "duration": "DCM_BS_IDURATION_ALWAYS"
+          },
+          {
+            "node": 51,
+            "vector": [
+              0.0,
+              0.0
+            ],
+            "parameter": 0.6459702184107025,
+            "type": "DCM_BS_ITYPE_G_COI",
+            "duration": "DCM_BS_IDURATION_ALWAYS"
+          },
+          {
+            "node": 52,
+            "vector": [
+              0.0,
+              0.0
+            ],
+            "parameter": 1.0,
+            "type": "DCM_BS_ITYPE_G_COI",
+            "duration": "DCM_BS_IDURATION_ALWAYS"
+          }
+        ]
+      }
+    },
+    {
+      "id": 57,
+      "point": [
+        0.0,
+        0.0
+      ]
+    },
+    {
+      "id": 59,
+      "point": [
+        0.8,
+        0.6
+      ]
+    },
+    {
+      "id": 60,
+      "point": [
+        1.6,
+        0.4
+      ]
+    },
+    {
+      "id": 61,
+      "point": [
+        2.4,
+        1.0
+      ]
+    },
+    {
+      "id": 62,
+      "spline": {
+        "rigidity": "DCM_BS_RIGIDITY_FLEXIBLE",
+        "dependence": "DCM_BS_DEPENDENCE_INTERP",
+        "parameterisation": "DCM_BS_PARAMETERISATION_CHORD_LENGTH",
+        "degree": 3,
+        "interpolation": [
+          {
+            "node": 57,
+            "vector": [
+              0.0,
+              0.0
+            ],
+            "parameter": 0.0,
+            "type": "DCM_BS_ITYPE_G_COI",
+            "duration": "DCM_BS_IDURATION_ALWAYS"
+          },
+          {
+            "node": 59,
+            "vector": [
+              0.0,
+              0.0
+            ],
+            "parameter": 0.35402978158929754,
+            "type": "DCM_BS_ITYPE_G_COI",
+            "duration": "DCM_BS_IDURATION_ALWAYS"
+          },
+          {
+            "node": 60,
+            "vector": [
+              0.0,
+              0.0
+            ],
+            "parameter": 0.6459702184107025,
+            "type": "DCM_BS_ITYPE_G_COI",
+            "duration": "DCM_BS_IDURATION_ALWAYS"
+          },
+          {
+            "node": 61,
+            "vector": [
+              0.0,
+              0.0
+            ],
+            "parameter": 1.0,
+            "type": "DCM_BS_ITYPE_G_COI",
+            "duration": "DCM_BS_IDURATION_ALWAYS"
+          }
+        ]
+      }
+    },
+    {
+      "id": 66,
+      "point": [
+        3.0,
+        0.0
+      ]
+    },
+    {
+      "id": 68,
+      "point": [
+        0.0,
+        0.0
+      ]
+    },
+    {
+      "id": 70,
+      "point": [
+        0.8,
+        0.6
+      ]
+    },
+    {
+      "id": 71,
+      "point": [
+        1.6,
+        0.4
+      ]
+    },
+    {
+      "id": 72,
+      "point": [
+        2.4,
+        1.0
+      ]
+    },
+    {
+      "id": 73,
+      "spline": {
+        "rigidity": "DCM_BS_RIGIDITY_FLEXIBLE",
+        "dependence": "DCM_BS_DEPENDENCE_INTERP",
+        "parameterisation": "DCM_BS_PARAMETERISATION_CHORD_LENGTH",
+        "degree": 3,
+        "interpolation": [
+          {
+            "node": 68,
+            "vector": [
+              0.0,
+              0.0
+            ],
+            "parameter": 0.0,
+            "type": "DCM_BS_ITYPE_G_COI",
+            "duration": "DCM_BS_IDURATION_ALWAYS"
+          },
+          {
+            "node": 70,
+            "vector": [
+              0.0,
+              0.0
+            ],
+            "parameter": 0.35402978158929754,
+            "type": "DCM_BS_ITYPE_G_COI",
+            "duration": "DCM_BS_IDURATION_ALWAYS"
+          },
+          {
+            "node": 71,
+            "vector": [
+              0.0,
+              0.0
+            ],
+            "parameter": 0.6459702184107025,
+            "type": "DCM_BS_ITYPE_G_COI",
+            "duration": "DCM_BS_IDURATION_ALWAYS"
+          },
+          {
+            "node": 72,
+            "vector": [
+              0.0,
+              0.0
+            ],
+            "parameter": 1.0,
+            "type": "DCM_BS_ITYPE_G_COI",
+            "duration": "DCM_BS_IDURATION_ALWAYS"
+          }
+        ]
+      }
+    }
+  ],
+  "dimensions": [
+    {
+      "id": 3,
+      "type": "DCM_COINCIDENT",
+      "value": 0.0,
+      "geometry": [
+        1,
+        2
+      ]
+    },
+    {
+      "id": 5,
+      "type": "DCM_COINCIDENT",
+      "value": 0.0,
+      "geometry": [
+        4,
+        2
+      ]
+    },
+    {
+      "id": 20,
+      "type": "DCM_COINCIDENT",
+      "value": 0.0,
+      "geometry": [
+        18,
+        19
+      ]
+    },
+    {
+      "id": 26,
+      "type": "DCM_COINCIDENT",
+      "value": 0.0,
+      "geometry": [
+        25,
+        19
+      ]
+    },
+    {
+      "id": 31,
+      "type": "DCM_COINCIDENT",
+      "value": 0.0,
+      "geometry": [
+        16,
+        30
+      ],
+      "help_parameters": {
+        "30": 0.0
+      }
+    },
+    {
+      "id": 33,
+      "type": "DCM_COINCIDENT",
+      "value": 0.0,
+      "geometry": [
+        32,
+        19
+      ]
+    },
+    {
+      "id": 38,
+      "type": "DCM_COINCIDENT",
+      "value": 0.0,
+      "geometry": [
+        16,
+        37
+      ],
+      "help_parameters": {
+        "37": 0.40063145171301884
+      }
+    },
+    {
+      "id": 39,
+      "type": "DCM_COINCIDENT",
+      "value": 0.0,
+      "geometry": [
+        17,
+        15
+      ],
+      "help_parameters": {
+        "15": 0.0
+      }
+    },
+    {
+      "id": 41,
+      "type": "DCM_COINCIDENT",
+      "value": 0.0,
+      "geometry": [
+        40,
+        19
+      ]
+    },
+    {
+      "id": 46,
+      "type": "DCM_COINCIDENT",
+      "value": 0.0,
+      "geometry": [
+        16,
+        45
+      ],
+      "help_parameters": {
+        "45": 0.40063145171301884
+      }
+    },
+    {
+      "id": 47,
+      "type": "DCM_COINCIDENT",
+      "value": 0.0,
+      "geometry": [
+        4,
+        40
+      ]
+    },
+    {
+      "id": 49,
+      "type": "DCM_COINCIDENT",
+      "value": 0.0,
+      "geometry": [
+        48,
+        19
+      ]
+    },
+    {
+      "id": 54,
+      "type": "DCM_COINCIDENT",
+      "value": 0.0,
+      "geometry": [
+        16,
+        53
+      ],
+      "help_parameters": {
+        "53": 0.40063145171301884
+      }
+    },
+    {
+      "id": 55,
+      "type": "DCM_COINCIDENT",
+      "value": 0.0,
+      "geometry": [
+        4,
+        48
+      ]
+    },
+    {
+      "id": 56,
+      "type": "DCM_TANGENT",
+      "value": 0.0,
+      "geometry": [
+        2,
+        53
+      ],
+      "answers": {
+        "tangent_alignment": "DCM_TAN_ALIGNMENT_FREE"
+      },
+      "help_parameters": {
+        "53": 0.0
+      }
+    },
+    {
+      "id": 58,
+      "type": "DCM_COINCIDENT",
+      "value": 0.0,
+      "geometry": [
+        57,
+        19
+      ]
+    },
+    {
+      "id": 63,
+      "type": "DCM_COINCIDENT",
+      "value": 0.0,
+      "geometry": [
+        16,
+        62
+      ],
+      "help_parameters": {
+        "62": 0.40063145171301884
+      }
+    },
+    {
+      "id": 64,
+      "type": "DCM_COINCIDENT",
+      "value": 0.0,
+      "geometry": [
+        4,
+        57
+      ]
+    },
+    {
+      "id": 65,
+      "type": "DCM_TANGENT",
+      "value": 0.0,
+      "geometry": [
+        2,
+        62
+      ],
+      "answers": {
+        "tangent_alignment": "DCM_TAN_ALIGNMENT_FREE"
+      },
+      "help_parameters": {
+        "62": 0.0
+      }
+    },
+    {
+      "id": 67,
+      "type": "DCM_COINCIDENT",
+      "value": 0.0,
+      "geometry": [
+        11,
+        66
+      ]
+    },
+    {
+      "id": 69,
+      "type": "DCM_COINCIDENT",
+      "value": 0.0,
+      "geometry": [
+        68,
+        19
+      ]
+    },
+    {
+      "id": 74,
+      "type": "DCM_COINCIDENT",
+      "value": 0.0,
+      "geometry": [
+        16,
+        73
+      ],
+      "help_parameters": {
+        "73": 0.40063145171301884
+      }
+    },
+    {
+      "id": 75,
+      "type": "DCM_COINCIDENT",
+      "value": 0.0,
+      "geometry": [
+        4,
+        68
+      ]
+    },
+    {
+      "id": 76,
+      "type": "DCM_TANGENT",
+      "value": 0.0,
+      "geometry": [
+        2,
+        73
+      ],
+      "answers": {
+        "tangent_alignment": "DCM_TAN_ALIGNMENT_FREE"
+      },
+      "help_parameters": {
+        "73": 0.0
+      }
+    },
+    {
+      "id": 77,
+      "type": "DCM_DISTANCE",
+      "value": 2.5,
+      "geometry": [
+        16,
+        17
+      ],
+      "answers": {
+        "dimension_rigid": "DCM_DIMENSION_NON_RIGID"
+      }
+    }
+  ],
+  "steps": [
+    {
+      "op": "set_option",
+      "option": "DCM_OP_USE_WORST_PARTIAL_STATUS_ON"
+    },
+    {
+      "op": "set_option",
+      "option": "DCM_OP_CHAIN_SOLVING_ON"
+    },
+    {
+      "op": "set_option",
+      "option": "DCM_OP_ABORT_ON"
+    },
+    {
+      "op": "set_option2",
+      "key": 17703,
+      "value": 0
+    },
+    {
+      "op": "set_option2",
+      "key": 10440,
+      "value": 0
+    },
+    {
+      "op": "add",
+      "id": 1
+    },
+    {
+      "op": "status",
+      "id": 1
+    },
+    {
+      "op": "add",
+      "id": 2
+    },
+    {
+      "op": "status",
+      "id": 2
+    },
+    {
+      "op": "add",
+      "id": 3
+    },
+    {
+      "op": "add",
+      "id": 4
+    },
+    {
+      "op": "status",
+      "id": 4
+    },
+    {
+      "op": "status",
+      "id": 2
+    },
+    {
+      "op": "add",
+      "id": 5
+    },
+    {
+      "op": "add",
+      "id": 6
+    },
+    {
+      "op": "status",
+      "id": 6
+    },
+    {
+      "op": "add",
+      "id": 7
+    },
+    {
+      "op": "status",
+      "id": 7
+    },
+    {
+      "op": "add",
+      "id": 8
+    },
+    {
+      "op": "status",
+      "id": 8
+    },
+    {
+      "op": "add",
+      "id": 9
+    },
+    {
+      "op": "status",
+      "id": 9
+    },
+    {
+      "op": "status",
+      "id": 6
+    },
+    {
+      "op": "status",
+      "id": 7
+    },
+    {
+      "op": "status",
+      "id": 8
+    },
+    {
+      "op": "status",
+      "id": 9
+    },
+    {
+      "op": "add",
+      "id": 10
+    },
+    {
+      "op": "status",
+      "id": 10
+    },
+    {
+      "op": "add",
+      "id": 11
+    },
+    {
+      "op": "status",
+      "id": 11
+    },
+    {
+      "op": "add",
+      "id": 12
+    },
+    {
+      "op": "status",
+      "id": 12
+    },
+    {
+      "op": "add",
+      "id": 13
+    },
+    {
+      "op": "status",
+      "id": 13
+    },
+    {
+      "op": "add",
+      "id": 14
+    },
+    {
+      "op": "status",
+      "id": 14
+    },
+    {
+      "op": "add",
+      "id": 15
+    },
+    {
+      "op": "status",
+      "id": 15
+    },
+    {
+      "op": "status",
+      "id": 11
+    },
+    {
+      "op": "status",
+      "id": 12
+    },
+    {
+      "op": "status",
+      "id": 13
+    },
+    {
+      "op": "status",
+      "id": 14
+    },
+    {
+      "op": "add",
+      "id": 16
+    },
+    {
+      "op": "status",
+      "id": 16
+    },
+    {
+      "op": "add",
+      "id": 17
+    },
+    {
+      "op": "status",
+      "id": 17
+    },
+    {
+      "op": "status",
+      "id": 1
+    },
+    {
+      "op": "status",
+      "id": 4
+    },
+    {
+      "op": "status",
+      "id": 2
+    },
+    {
+      "op": "re_evaluate",
+      "flag": 1
+    },
+    {
+      "op": "status",
+      "id": 6
+    },
+    {
+      "op": "status",
+      "id": 7
+    },
+    {
+      "op": "status",
+      "id": 8
+    },
+    {
+      "op": "status",
+      "id": 9
+    },
+    {
+      "op": "status",
+      "id": 10
+    },
+    {
+      "op": "status",
+      "id": 15
+    },
+    {
+      "op": "status",
+      "id": 11
+    },
+    {
+      "op": "status",
+      "id": 12
+    },
+    {
+      "op": "status",
+      "id": 13
+    },
+    {
+      "op": "status",
+      "id": 14
+    },
+    {
+      "op": "status",
+      "id": 16
+    },
+    {
+      "op": "status",
+      "id": 17
+    },
+    {
+      "op": "status",
+      "id": 1
+    },
+    {
+      "op": "status",
+      "id": 4
+    },
+    {
+      "op": "status",
+      "id": 2
+    },
+    {
+      "op": "status",
+      "id": 3
+    },
+    {
+      "op": "status",
+      "id": 5
+    },
+    {
+      "op": "constraint_balance"
+    },
+    {
+      "op": "erase",
+      "id": 10
+    },
+    {
+      "op": "erase",
+      "id": 6
+    },
+    {
+      "op": "erase",
+      "id": 7
+    },
+    {
+      "op": "erase",
+      "id": 8
+    },
+    {
+      "op": "erase",
+      "id": 9
+    },
+    {
+      "op": "status",
+      "id": 1
+    },
+    {
+      "op": "status",
+      "id": 2
+    },
+    {
+      "op": "status",
+      "id": 4
+    },
+    {
+      "op": "status",
+      "id": 2
+    },
+    {
+      "op": "add",
+      "id": 18
+    },
+    {
+      "op": "status",
+      "id": 18
+    },
+    {
+      "op": "add",
+      "id": 19
+    },
+    {
+      "op": "status",
+      "id": 19
+    },
+    {
+      "op": "fix",
+      "id": 19
+    },
+    {
+      "op": "add",
+      "id": 20
+    },
+    {
+      "op": "status",
+      "id": 18
+    },
+    {
+      "op": "add",
+      "id": 21
+    },
+    {
+      "op": "status",
+      "id": 21
+    },
+    {
+      "op": "add",
+      "id": 22
+    },
+    {
+      "op": "status",
+      "id": 22
+    },
+    {
+      "op": "add",
+      "id": 23
+    },
+    {
+      "op": "status",
+      "id": 23
+    },
+    {
+      "op": "status",
+      "id": 18
+    },
+    {
+      "op": "status",
+      "id": 21
+    },
+    {
+      "op": "status",
+      "id": 22
+    },
+    {
+      "op": "status",
+      "id": 23
+    },
+    {
+      "op": "add",
+      "id": 24
+    },
+    {
+      "op": "status",
+      "id": 24
+    },
+    {
+      "op": "status",
+      "id": 15
+    },
+    {
+      "op": "status",
+      "id": 11
+    },
+    {
+      "op": "status",
+      "id": 12
+    },
+    {
+      "op": "status",
+      "id": 13
+    },
+    {
+      "op": "status",
+      "id": 14
+    },
+    {
+      "op": "status",
+      "id": 16
+    },
+    {
+      "op": "status",
+      "id": 17
+    },
+    {
+      "op": "status",
+      "id": 1
+    },
+    {
+      "op": "status",
+      "id": 4
+    },
+    {
+      "op": "status",
+      "id": 2
+    },
+    {
+      "op": "status",
+      "id": 19
+    },
+    {
+      "op": "re_evaluate",
+      "flag": 1
+    },
+    {
+      "op": "status",
+      "id": 18
+    },
+    {
+      "op": "status",
+      "id": 21
+    },
+    {
+      "op": "status",
+      "id": 22
+    },
+    {
+      "op": "status",
+      "id": 23
+    },
+    {
+      "op": "status",
+      "id": 24
+    },
+    {
+      "op": "status",
+      "id": 15
+    },
+    {
+      "op": "status",
+      "id": 11
+    },
+    {
+      "op": "status",
+      "id": 12
+    },
+    {
+      "op": "status",
+      "id": 13
+    },
+    {
+      "op": "status",
+      "id": 14
+    },
+    {
+      "op": "status",
+      "id": 16
+    },
+    {
+      "op": "status",
+      "id": 17
+    },
+    {
+      "op": "status",
+      "id": 1
+    },
+    {
+      "op": "status",
+      "id": 4
+    },
+    {
+      "op": "status",
+      "id": 2
+    },
+    {
+      "op": "status",
+      "id": 19
+    },
+    {
+      "op": "status",
+      "id": 3
+    },
+    {
+      "op": "status",
+      "id": 5
+    },
+    {
+      "op": "status",
+      "id": 20
+    },
+    {
+      "op": "constraint_balance"
+    },
+    {
+      "op": "erase",
+      "id": 24
+    },
+    {
+      "op": "erase",
+      "id": 18
+    },
+    {
+      "op": "erase",
+      "id": 21
+    },
+    {
+      "op": "erase",
+      "id": 22
+    },
+    {
+      "op": "erase",
+      "id": 23
+    },
+    {
+      "op": "status",
+      "id": 1
+    },
+    {
+      "op": "status",
+      "id": 2
+    },
+    {
+      "op": "status",
+      "id": 4
+    },
+    {
+      "op": "status",
+      "id": 2
+    },
+    {
+      "op": "add",
+      "id": 25
+    },
+    {
+      "op": "status",
+      "id": 25
+    },
+    {
+      "op": "status",
+      "id": 19
+    },
+    {
+      "op": "add",
+      "id": 26
+    },
+    {
+      "op": "status",
+      "id": 16
+    },
+    {
+      "op": "status",
+      "id": 25
+    },
+    {
+      "op": "add",
+      "id": 27
+    },
+    {
+      "op": "status",
+      "id": 27
+    },
+    {
+      "op": "add",
+      "id": 28
+    },
+    {
+      "op": "status",
+      "id": 28
+    },
+    {
+      "op": "add",
+      "id": 29
+    },
+    {
+      "op": "status",
+      "id": 29
+    },
+    {
+      "op": "add",
+      "id": 30
+    },
+    {
+      "op": "status",
+      "id": 30
+    },
+    {
+      "op": "add",
+      "id": 31
+    },
+    {
+      "op": "status",
+      "id": 25
+    },
+    {
+      "op": "status",
+      "id": 27
+    },
+    {
+      "op": "status",
+      "id": 28
+    },
+    {
+      "op": "status",
+      "id": 29
+    },
+    {
+      "op": "status",
+      "id": 30
+    },
+    {
+      "op": "status",
+      "id": 15
+    },
+    {
+      "op": "status",
+      "id": 11
+    },
+    {
+      "op": "status",
+      "id": 12
+    },
+    {
+      "op": "status",
+      "id": 13
+    },
+    {
+      "op": "status",
+      "id": 14
+    },
+    {
+      "op": "status",
+      "id": 16
+    },
+    {
+      "op": "status",
+      "id": 17
+    },
+    {
+      "op": "status",
+      "id": 1
+    },
+    {
+      "op": "status",
+      "id": 4
+    },
+    {
+      "op": "status",
+      "id": 2
+    },
+    {
+      "op": "status",
+      "id": 19
+    },
+    {
+      "op": "re_evaluate",
+      "flag": 1
+    },
+    {
+      "op": "status",
+      "id": 25
+    },
+    {
+      "op": "status",
+      "id": 27
+    },
+    {
+      "op": "status",
+      "id": 28
+    },
+    {
+      "op": "status",
+      "id": 29
+    },
+    {
+      "op": "status",
+      "id": 30
+    },
+    {
+      "op": "status",
+      "id": 15
+    },
+    {
+      "op": "status",
+      "id": 11
+    },
+    {
+      "op": "status",
+      "id": 12
+    },
+    {
+      "op": "status",
+      "id": 13
+    },
+    {
+      "op": "status",
+      "id": 14
+    },
+    {
+      "op": "status",
+      "id": 16
+    },
+    {
+      "op": "status",
+      "id": 17
+    },
+    {
+      "op": "status",
+      "id": 1
+    },
+    {
+      "op": "status",
+      "id": 4
+    },
+    {
+      "op": "status",
+      "id": 2
+    },
+    {
+      "op": "status",
+      "id": 19
+    },
+    {
+      "op": "status",
+      "id": 3
+    },
+    {
+      "op": "status",
+      "id": 5
+    },
+    {
+      "op": "status",
+      "id": 26
+    },
+    {
+      "op": "status",
+      "id": 31
+    },
+    {
+      "op": "constraint_balance"
+    },
+    {
+      "op": "erase",
+      "id": 30
+    },
+    {
+      "op": "erase",
+      "id": 25
+    },
+    {
+      "op": "erase",
+      "id": 27
+    },
+    {
+      "op": "erase",
+      "id": 28
+    },
+    {
+      "op": "erase",
+      "id": 29
+    },
+    {
+      "op": "status",
+      "id": 1
+    },
+    {
+      "op": "status",
+      "id": 2
+    },
+    {
+      "op": "status",
+      "id": 4
+    },
+    {
+      "op": "status",
+      "id": 2
+    },
+    {
+      "op": "add",
+      "id": 32
+    },
+    {
+      "op": "status",
+      "id": 32
+    },
+    {
+      "op": "status",
+      "id": 19
+    },
+    {
+      "op": "add",
+      "id": 33
+    },
+    {
+      "op": "status",
+      "id": 16
+    },
+    {
+      "op": "status",
+      "id": 32
+    },
+    {
+      "op": "add",
+      "id": 34
+    },
+    {
+      "op": "status",
+      "id": 34
+    },
+    {
+      "op": "add",
+      "id": 35
+    },
+    {
+      "op": "status",
+      "id": 35
+    },
+    {
+      "op": "add",
+      "id": 36
+    },
+    {
+      "op": "status",
+      "id": 36
+    },
+    {
+      "op": "add",
+      "id": 37
+    },
+    {
+      "op": "status",
+      "id": 37
+    },
+    {
+      "op": "add",
+      "id": 38
+    },
+    {
+      "op": "status",
+      "id": 17
+    },
+    {
+      "op": "status",
+      "id": 15
+    },
+    {
+      "op": "add",
+      "id": 39
+    },
+    {
+      "op": "status",
+      "id": 32
+    },
+    {
+      "op": "status",
+      "id": 34
+    },
+    {
+      "op": "status",
+      "id": 35
+    },
+    {
+      "op": "status",
+      "id": 36
+    },
+    {
+      "op": "status",
+      "id": 37
+    },
+    {
+      "op": "status",
+      "id": 15
+    },
+    {
+      "op": "status",
+      "id": 11
+    },
+    {
+      "op": "status",
+      "id": 12
+    },
+    {
+      "op": "status",
+      "id": 13
+    },
+    {
+      "op": "status",
+      "id": 14
+    },
+    {
+      "op": "status",
+      "id": 16
+    },
+    {
+      "op": "status",
+      "id": 17
+    },
+    {
+      "op": "status",
+      "id": 1
+    },
+    {
+      "op": "status",
+      "id": 4
+    },
+    {
+      "op": "status",
+      "id": 2
+    },
+    {
+      "op": "status",
+      "id": 19
+    },
+    {
+      "op": "re_evaluate",
+      "flag": 1
+    },
+    {
+      "op": "status",
+      "id": 32
+    },
+    {
+      "op": "status",
+      "id": 34
+    },
+    {
+      "op": "status",
+      "id": 35
+    },
+    {
+      "op": "status",
+      "id": 36
+    },
+    {
+      "op": "status",
+      "id": 37
+    },
+    {
+      "op": "status",
+      "id": 15
+    },
+    {
+      "op": "status",
+      "id": 11
+    },
+    {
+      "op": "status",
+      "id": 12
+    },
+    {
+      "op": "status",
+      "id": 13
+    },
+    {
+      "op": "status",
+      "id": 14
+    },
+    {
+      "op": "status",
+      "id": 16
+    },
+    {
+      "op": "status",
+      "id": 17
+    },
+    {
+      "op": "status",
+      "id": 1
+    },
+    {
+      "op": "status",
+      "id": 4
+    },
+    {
+      "op": "status",
+      "id": 2
+    },
+    {
+      "op": "status",
+      "id": 19
+    },
+    {
+      "op": "status",
+      "id": 3
+    },
+    {
+      "op": "status",
+      "id": 5
+    },
+    {
+      "op": "status",
+      "id": 33
+    },
+    {
+      "op": "status",
+      "id": 38
+    },
+    {
+      "op": "status",
+      "id": 39
+    },
+    {
+      "op": "constraint_balance"
+    },
+    {
+      "op": "erase",
+      "id": 37
+    },
+    {
+      "op": "erase",
+      "id": 32
+    },
+    {
+      "op": "erase",
+      "id": 34
+    },
+    {
+      "op": "erase",
+      "id": 35
+    },
+    {
+      "op": "erase",
+      "id": 36
+    },
+    {
+      "op": "status",
+      "id": 1
+    },
+    {
+      "op": "status",
+      "id": 2
+    },
+    {
+      "op": "status",
+      "id": 4
+    },
+    {
+      "op": "status",
+      "id": 2
+    },
+    {
+      "op": "add",
+      "id": 40
+    },
+    {
+      "op": "status",
+      "id": 40
+    },
+    {
+      "op": "status",
+      "id": 19
+    },
+    {
+      "op": "add",
+      "id": 41
+    },
+    {
+      "op": "status",
+      "id": 16
+    },
+    {
+      "op": "status",
+      "id": 40
+    },
+    {
+      "op": "add",
+      "id": 42
+    },
+    {
+      "op": "status",
+      "id": 42
+    },
+    {
+      "op": "add",
+      "id": 43
+    },
+    {
+      "op": "status",
+      "id": 43
+    },
+    {
+      "op": "add",
+      "id": 44
+    },
+    {
+      "op": "status",
+      "id": 44
+    },
+    {
+      "op": "add",
+      "id": 45
+    },
+    {
+      "op": "status",
+      "id": 45
+    },
+    {
+      "op": "add",
+      "id": 46
+    },
+    {
+      "op": "status",
+      "id": 17
+    },
+    {
+      "op": "status",
+      "id": 15
+    },
+    {
+      "op": "status",
+      "id": 4
+    },
+    {
+      "op": "status",
+      "id": 40
+    },
+    {
+      "op": "add",
+      "id": 47
+    },
+    {
+      "op": "status",
+      "id": 40
+    },
+    {
+      "op": "status",
+      "id": 42
+    },
+    {
+      "op": "status",
+      "id": 43
+    },
+    {
+      "op": "status",
+      "id": 44
+    },
+    {
+      "op": "status",
+      "id": 45
+    },
+    {
+      "op": "status",
+      "id": 15
+    },
+    {
+      "op": "status",
+      "id": 11
+    },
+    {
+      "op": "status",
+      "id": 12
+    },
+    {
+      "op": "status",
+      "id": 13
+    },
+    {
+      "op": "status",
+      "id": 14
+    },
+    {
+      "op": "status",
+      "id": 16
+    },
+    {
+      "op": "status",
+      "id": 17
+    },
+    {
+      "op": "status",
+      "id": 1
+    },
+    {
+      "op": "status",
+      "id": 4
+    },
+    {
+      "op": "status",
+      "id": 2
+    },
+    {
+      "op": "status",
+      "id": 19
+    },
+    {
+      "op": "set_help_parameter",
+      "dimension": 39,
+      "geometry": 15,
+      "value": 0.4886061642818496
+    },
+    {
+      "op": "re_evaluate",
+      "flag": 1
+    },
+    {
+      "op": "status",
+      "id": 40
+    },
+    {
+      "op": "status",
+      "id": 42
+    },
+    {
+      "op": "status",
+      "id": 43
+    },
+    {
+      "op": "status",
+      "id": 44
+    },
+    {
+      "op": "status",
+      "id": 45
+    },
+    {
+      "op": "status",
+      "id": 15
+    },
+    {
+      "op": "status",
+      "id": 11
+    },
+    {
+      "op": "status",
+      "id": 12
+    },
+    {
+      "op": "status",
+      "id": 13
+    },
+    {
+      "op": "status",
+      "id": 14
+    },
+    {
+      "op": "status",
+      "id": 16
+    },
+    {
+      "op": "status",
+      "id": 17
+    },
+    {
+      "op": "status",
+      "id": 1
+    },
+    {
+      "op": "status",
+      "id": 4
+    },
+    {
+      "op": "status",
+      "id": 2
+    },
+    {
+      "op": "status",
+      "id": 19
+    },
+    {
+      "op": "status",
+      "id": 3
+    },
+    {
+      "op": "status",
+      "id": 5
+    },
+    {
+      "op": "status",
+      "id": 41
+    },
+    {
+      "op": "status",
+      "id": 46
+    },
+    {
+      "op": "status",
+      "id": 39
+    },
+    {
+      "op": "status",
+      "id": 47
+    },
+    {
+      "op": "constraint_balance"
+    },
+    {
+      "op": "erase",
+      "id": 45
+    },
+    {
+      "op": "erase",
+      "id": 40
+    },
+    {
+      "op": "erase",
+      "id": 42
+    },
+    {
+      "op": "erase",
+      "id": 43
+    },
+    {
+      "op": "erase",
+      "id": 44
+    },
+    {
+      "op": "status",
+      "id": 1
+    },
+    {
+      "op": "status",
+      "id": 2
+    },
+    {
+      "op": "status",
+      "id": 4
+    },
+    {
+      "op": "status",
+      "id": 2
+    },
+    {
+      "op": "add",
+      "id": 48
+    },
+    {
+      "op": "status",
+      "id": 48
+    },
+    {
+      "op": "status",
+      "id": 19
+    },
+    {
+      "op": "add",
+      "id": 49
+    },
+    {
+      "op": "status",
+      "id": 16
+    },
+    {
+      "op": "status",
+      "id": 48
+    },
+    {
+      "op": "add",
+      "id": 50
+    },
+    {
+      "op": "status",
+      "id": 50
+    },
+    {
+      "op": "add",
+      "id": 51
+    },
+    {
+      "op": "status",
+      "id": 51
+    },
+    {
+      "op": "add",
+      "id": 52
+    },
+    {
+      "op": "status",
+      "id": 52
+    },
+    {
+      "op": "add",
+      "id": 53
+    },
+    {
+      "op": "status",
+      "id": 53
+    },
+    {
+      "op": "add",
+      "id": 54
+    },
+    {
+      "op": "status",
+      "id": 17
+    },
+    {
+      "op": "status",
+      "id": 15
+    },
+    {
+      "op": "status",
+      "id": 4
+    },
+    {
+      "op": "status",
+      "id": 48
+    },
+    {
+      "op": "add",
+      "id": 55
+    },
+    {
+      "op": "status",
+      "id": 2
+    },
+    {
+      "op": "status",
+      "id": 53
+    },
+    {
+      "op": "add",
+      "id": 56
+    },
+    {
+      "op": "status",
+      "id": 48
+    },
+    {
+      "op": "status",
+      "id": 50
+    },
+    {
+      "op": "status",
+      "id": 51
+    },
+    {
+      "op": "status",
+      "id": 52
+    },
+    {
+      "op": "status",
+      "id": 53
+    },
+    {
+      "op": "status",
+      "id": 15
+    },
+    {
+      "op": "status",
+      "id": 11
+    },
+    {
+      "op": "status",
+      "id": 12
+    },
+    {
+      "op": "status",
+      "id": 13
+    },
+    {
+      "op": "status",
+      "id": 14
+    },
+    {
+      "op": "status",
+      "id": 16
+    },
+    {
+      "op": "status",
+      "id": 17
+    },
+    {
+      "op": "status",
+      "id": 1
+    },
+    {
+      "op": "status",
+      "id": 4
+    },
+    {
+      "op": "status",
+      "id": 2
+    },
+    {
+      "op": "status",
+      "id": 19
+    },
+    {
+      "op": "set_shape",
+      "id": 1,
+      "shape": {
+        "point": [
+          -0.55,
+          -0.55
+        ]
+      }
+    },
+    {
+      "op": "set_shape",
+      "id": 2,
+      "shape": {
+        "line": {
+          "point": [
+            -0.55,
+            -0.55
+          ],
+          "direction": [
+            0.55,
+            0.55
+          ]
+        }
+      }
+    },
+    {
+      "op": "re_evaluate",
+      "flag": 1
+    },
+    {
+      "op": "status",
+      "id": 48
+    },
+    {
+      "op": "status",
+      "id": 50
+    },
+    {
+      "op": "status",
+      "id": 51
+    },
+    {
+      "op": "status",
+      "id": 52
+    },
+    {
+      "op": "status",
+      "id": 53
+    },
+    {
+      "op": "status",
+      "id": 15
+    },
+    {
+      "op": "status",
+      "id": 11
+    },
+    {
+      "op": "status",
+      "id": 12
+    },
+    {
+      "op": "status",
+      "id": 13
+    },
+    {
+      "op": "status",
+      "id": 14
+    },
+    {
+      "op": "status",
+      "id": 16
+    },
+    {
+      "op": "status",
+      "id": 17
+    },
+    {
+      "op": "status",
+      "id": 1
+    },
+    {
+      "op": "status",
+      "id": 4
+    },
+    {
+      "op": "status",
+      "id": 2
+    },
+    {
+      "op": "status",
+      "id": 19
+    },
+    {
+      "op": "status",
+      "id": 3
+    },
+    {
+      "op": "status",
+      "id": 5
+    },
+    {
+      "op": "status",
+      "id": 49
+    },
+    {
+      "op": "status",
+      "id": 54
+    },
+    {
+      "op": "status",
+      "id": 39
+    },
+    {
+      "op": "status",
+      "id": 55
+    },
+    {
+      "op": "status",
+      "id": 56
+    },
+    {
+      "op": "constraint_balance"
+    },
+    {
+      "op": "erase",
+      "id": 53
+    },
+    {
+      "op": "erase",
+      "id": 48
+    },
+    {
+      "op": "erase",
+      "id": 50
+    },
+    {
+      "op": "erase",
+      "id": 51
+    },
+    {
+      "op": "erase",
+      "id": 52
+    },
+    {
+      "op": "status",
+      "id": 1
+    },
+    {
+      "op": "status",
+      "id": 2
+    },
+    {
+      "op": "status",
+      "id": 4
+    },
+    {
+      "op": "status",
+      "id": 2
+    },
+    {
+      "op": "add",
+      "id": 57
+    },
+    {
+      "op": "status",
+      "id": 57
+    },
+    {
+      "op": "status",
+      "id": 19
+    },
+    {
+      "op": "add",
+      "id": 58
+    },
+    {
+      "op": "status",
+      "id": 16
+    },
+    {
+      "op": "status",
+      "id": 57
+    },
+    {
+      "op": "add",
+      "id": 59
+    },
+    {
+      "op": "status",
+      "id": 59
+    },
+    {
+      "op": "add",
+      "id": 60
+    },
+    {
+      "op": "status",
+      "id": 60
+    },
+    {
+      "op": "add",
+      "id": 61
+    },
+    {
+      "op": "status",
+      "id": 61
+    },
+    {
+      "op": "add",
+      "id": 62
+    },
+    {
+      "op": "status",
+      "id": 62
+    },
+    {
+      "op": "add",
+      "id": 63
+    },
+    {
+      "op": "status",
+      "id": 17
+    },
+    {
+      "op": "status",
+      "id": 15
+    },
+    {
+      "op": "status",
+      "id": 4
+    },
+    {
+      "op": "status",
+      "id": 57
+    },
+    {
+      "op": "add",
+      "id": 64
+    },
+    {
+      "op": "status",
+      "id": 2
+    },
+    {
+      "op": "status",
+      "id": 62
+    },
+    {
+      "op": "add",
+      "id": 65
+    },
+    {
+      "op": "status",
+      "id": 11
+    },
+    {
+      "op": "add",
+      "id": 66
+    },
+    {
+      "op": "status",
+      "id": 66
+    },
+    {
+      "op": "fix",
+      "id": 66
+    },
+    {
+      "op": "add",
+      "id": 67
+    },
+    {
+      "op": "status",
+      "id": 57
+    },
+    {
+      "op": "status",
+      "id": 59
+    },
+    {
+      "op": "status",
+      "id": 60
+    },
+    {
+      "op": "status",
+      "id": 61
+    },
+    {
+      "op": "status",
+      "id": 62
+    },
+    {
+      "op": "status",
+      "id": 15
+    },
+    {
+      "op": "status",
+      "id": 11
+    },
+    {
+      "op": "status",
+      "id": 12
+    },
+    {
+      "op": "status",
+      "id": 13
+    },
+    {
+      "op": "status",
+      "id": 14
+    },
+    {
+      "op": "status",
+      "id": 16
+    },
+    {
+      "op": "status",
+      "id": 17
+    },
+    {
+      "op": "status",
+      "id": 1
+    },
+    {
+      "op": "status",
+      "id": 4
+    },
+    {
+      "op": "status",
+      "id": 2
+    },
+    {
+      "op": "status",
+      "id": 19
+    },
+    {
+      "op": "status",
+      "id": 66
+    },
+    {
+      "op": "set_shape",
+      "id": 2,
+      "shape": {
+        "line": {
+          "point": [
+            -0.23394888639048883,
+            -0.6617360935721143
+          ],
+          "direction": [
+            0.23394888639048883,
+            0.6617360935721143
+          ]
+        }
+      }
+    },
+    {
+      "op": "re_evaluate",
+      "flag": 1
+    },
+    {
+      "op": "status",
+      "id": 57
+    },
+    {
+      "op": "status",
+      "id": 59
+    },
+    {
+      "op": "status",
+      "id": 60
+    },
+    {
+      "op": "status",
+      "id": 61
+    },
+    {
+      "op": "status",
+      "id": 62
+    },
+    {
+      "op": "status",
+      "id": 15
+    },
+    {
+      "op": "status",
+      "id": 11
+    },
+    {
+      "op": "status",
+      "id": 12
+    },
+    {
+      "op": "status",
+      "id": 13
+    },
+    {
+      "op": "status",
+      "id": 14
+    },
+    {
+      "op": "status",
+      "id": 16
+    },
+    {
+      "op": "status",
+      "id": 17
+    },
+    {
+      "op": "status",
+      "id": 1
+    },
+    {
+      "op": "status",
+      "id": 4
+    },
+    {
+      "op": "status",
+      "id": 2
+    },
+    {
+      "op": "status",
+      "id": 19
+    },
+    {
+      "op": "status",
+      "id": 66
+    },
+    {
+      "op": "status",
+      "id": 3
+    },
+    {
+      "op": "status",
+      "id": 5
+    },
+    {
+      "op": "status",
+      "id": 58
+    },
+    {
+      "op": "status",
+      "id": 63
+    },
+    {
+      "op": "status",
+      "id": 39
+    },
+    {
+      "op": "status",
+      "id": 64
+    },
+    {
+      "op": "status",
+      "id": 65
+    },
+    {
+      "op": "status",
+      "id": 67
+    },
+    {
+      "op": "constraint_balance"
+    },
+    {
+      "op": "erase",
+      "id": 62
+    },
+    {
+      "op": "erase",
+      "id": 57
+    },
+    {
+      "op": "erase",
+      "id": 59
+    },
+    {
+      "op": "erase",
+      "id": 60
+    },
+    {
+      "op": "erase",
+      "id": 61
+    },
+    {
+      "op": "status",
+      "id": 1
+    },
+    {
+      "op": "status",
+      "id": 2
+    },
+    {
+      "op": "status",
+      "id": 4
+    },
+    {
+      "op": "status",
+      "id": 2
+    },
+    {
+      "op": "add",
+      "id": 68
+    },
+    {
+      "op": "status",
+      "id": 68
+    },
+    {
+      "op": "status",
+      "id": 19
+    },
+    {
+      "op": "add",
+      "id": 69
+    },
+    {
+      "op": "status",
+      "id": 16
+    },
+    {
+      "op": "status",
+      "id": 68
+    },
+    {
+      "op": "add",
+      "id": 70
+    },
+    {
+      "op": "status",
+      "id": 70
+    },
+    {
+      "op": "add",
+      "id": 71
+    },
+    {
+      "op": "status",
+      "id": 71
+    },
+    {
+      "op": "add",
+      "id": 72
+    },
+    {
+      "op": "status",
+      "id": 72
+    },
+    {
+      "op": "add",
+      "id": 73
+    },
+    {
+      "op": "status",
+      "id": 73
+    },
+    {
+      "op": "add",
+      "id": 74
+    },
+    {
+      "op": "status",
+      "id": 17
+    },
+    {
+      "op": "status",
+      "id": 15
+    },
+    {
+      "op": "status",
+      "id": 4
+    },
+    {
+      "op": "status",
+      "id": 68
+    },
+    {
+      "op": "add",
+      "id": 75
+    },
+    {
+      "op": "status",
+      "id": 2
+    },
+    {
+      "op": "status",
+      "id": 73
+    },
+    {
+      "op": "add",
+      "id": 76
+    },
+    {
+      "op": "status",
+      "id": 11
+    },
+    {
+      "op": "status",
+      "id": 66
+    },
+    {
+      "op": "status",
+      "id": 16
+    },
+    {
+      "op": "status",
+      "id": 17
+    },
+    {
+      "op": "add",
+      "id": 77
+    },
+    {
+      "op": "status",
+      "id": 68
+    },
+    {
+      "op": "status",
+      "id": 70
+    },
+    {
+      "op": "status",
+      "id": 71
+    },
+    {
+      "op": "status",
+      "id": 72
+    },
+    {
+      "op": "status",
+      "id": 73
+    },
+    {
+      "op": "status",
+      "id": 15
+    },
+    {
+      "op": "status",
+      "id": 11
+    },
+    {
+      "op": "status",
+      "id": 12
+    },
+    {
+      "op": "status",
+      "id": 13
+    },
+    {
+      "op": "status",
+      "id": 14
+    },
+    {
+      "op": "status",
+      "id": 16
+    },
+    {
+      "op": "status",
+      "id": 17
+    },
+    {
+      "op": "status",
+      "id": 1
+    },
+    {
+      "op": "status",
+      "id": 4
+    },
+    {
+      "op": "status",
+      "id": 2
+    },
+    {
+      "op": "status",
+      "id": 19
+    },
+    {
+      "op": "status",
+      "id": 66
+    },
+    {
+      "op": "set_help_parameter",
+      "dimension": 39,
+      "geometry": 15,
+      "value": 0.4975978347494869
+    },
+    {
+      "op": "re_evaluate",
+      "flag": 1
+    },
+    {
+      "op": "status",
+      "id": 68
+    },
+    {
+      "op": "status",
+      "id": 70
+    },
+    {
+      "op": "status",
+      "id": 71
+    },
+    {
+      "op": "status",
+      "id": 72
+    },
+    {
+      "op": "status",
+      "id": 73
+    },
+    {
+      "op": "status",
+      "id": 15
+    },
+    {
+      "op": "status",
+      "id": 11
+    },
+    {
+      "op": "status",
+      "id": 12
+    },
+    {
+      "op": "status",
+      "id": 13
+    },
+    {
+      "op": "status",
+      "id": 14
+    },
+    {
+      "op": "status",
+      "id": 16
+    },
+    {
+      "op": "status",
+      "id": 17
+    },
+    {
+      "op": "status",
+      "id": 1
+    },
+    {
+      "op": "status",
+      "id": 4
+    },
+    {
+      "op": "status",
+      "id": 2
+    },
+    {
+      "op": "status",
+      "id": 19
+    },
+    {
+      "op": "status",
+      "id": 66
+    },
+    {
+      "op": "status",
+      "id": 3
+    },
+    {
+      "op": "status",
+      "id": 5
+    },
+    {
+      "op": "status",
+      "id": 69
+    },
+    {
+      "op": "status",
+      "id": 74
+    },
+    {
+      "op": "status",
+      "id": 39
+    },
+    {
+      "op": "status",
+      "id": 75
+    },
+    {
+      "op": "status",
+      "id": 76
+    },
+    {
+      "op": "status",
+      "id": 67
+    },
+    {
+      "op": "status",
+      "id": 77
+    },
+    {
+      "op": "constraint_balance"
+    }
+  ]
+}

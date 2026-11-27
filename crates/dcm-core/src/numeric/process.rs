@@ -1151,7 +1151,7 @@ impl<F: Application> System<F> {
     /// `DCM2_d_node::system(false)` (slot 129, 0x3fe2b0): `true` if the list of the d node (+8) is not the dimension
     /// list (+104) and not the dormant dimension list (+112) of its partition. The port has no dormant dimension
     /// list. Thus a d node of the system dimension list (+144) is a system d node. O(1).
-    pub(super) fn d_system(&self, d: Id<DNode>) -> bool {
+    pub(crate) fn d_system(&self, d: Id<DNode>) -> bool {
         let p = self.partition_of_d(d);
         self.d_nodes[d].links.list_field() != Some(self.partitions[p].dimensions)
     }
