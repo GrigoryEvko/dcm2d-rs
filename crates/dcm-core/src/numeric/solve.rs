@@ -18,13 +18,20 @@ use super::process::MatrixRow;
 use super::subdiagram::Subdiagram;
 use crate::branch;
 use crate::measure::residual::{
-    RowTarget, d_node_angle, d_node_effective_value, dimension_row_solved, dm_residual, measured_radius,
-    r_node_an_angle, r_node_residual, row_residual,
+    RowTarget, d_node_angle, d_node_effective_value, dimension_row_solved, dm_residual,
+    equal_distance_concentric_measure, equal_distance_target, measured_radius, r_node_an_angle, r_node_residual,
+    row_residual,
 };
 use crate::measure::roots::CircleRoot;
 use crate::model::arena::Id;
+use crate::model::dimension::flags::NEGATE_POINT_DISTANCE;
+use crate::model::geometry::GeometryValue;
 use crate::system::System;
-use crate::system::nodes::{FixedState, GNode, RNode, VNode};
+use crate::system::nodes::{DNode, FixedState, GNode, RNode, VNode};
+
+/// The type bits of a circle (+28 of the geometry) that `write_residual` (0x719da0) tests for the radii of the target
+/// of an internal equal distance.
+const CIRCLE_TYPE_BITS: u32 = 0x404;
 
 /// The smaller value of `get_large_system_n_dof_threshold` (0x75f950): 210. `solve_constraints(check, rank,
 /// count)` (0x766e70) has an inline copy. The other value 215 needs option 17803, which `resolvable` stops at.
@@ -452,15 +459,79 @@ impl<F: Application> System<F> {
         let v1 = self.numeric_geometry(record(g1)).value;
         let v2 = self.numeric_geometry(record(g2)).value;
         let res = &self.globals.resolutions;
+        let internal = self.an_internal_equal_distance(d_id);
         for (k, &number) in row.numbers.iter().enumerate() {
             let Ok(number) = usize::try_from(number) else {
                 continue;
             };
-            let target = d_node_effective_value(&d.data, root, &v1, &v2, res.linear);
             let k = i32::try_from(k).unwrap_or(i32::MAX);
             let measure = dm_residual(&v1, &v2, d.data.kind, d.data.roots[1], k, res.relative);
-            r[number] = row_residual(measure, RowTarget::Effective(target), s.scales.scales[0]);
+            let (measure, target) = if internal {
+                self.internal_equal_distance_residual(d_id, [g1, g2], [&v1, &v2], measure)
+            } else {
+                let target = d_node_effective_value(&d.data, root, &v1, &v2, res.linear);
+                (measure, RowTarget::Effective(target))
+            };
+            r[number] = row_residual(measure, target, s.scales.scales[0]);
         }
+    }
+
+    /// The measure and the target of the row of an internal equal distance `d` in `write_residual` (0x719da0), with
+    /// a minimum-distance root. `measure` is the result of `dm_residual`. O(1).
+    ///
+    /// 1. The target is slot 377 of the equal scalar (slot 274 of the d node, [`System::equal_scalar_size`]), not the
+    ///    value of the dimension data. With the bit 0 of the byte +122 of the data, `DCM2_dm_factorisable_chirality`
+    ///    can negate it. With an end that is a circle (the type bits 0x404) and ends that are not concentric, the radii
+    ///    change it (refer to [`equal_distance_target`]).
+    /// 2. If g1 and g2 are concentric (`DCM2_g_node::concentric`, 0x48d0f0), the measure of a circle and a point is
+    ///    the radius with a sign (refer to [`equal_distance_concentric_measure`]).
+    ///
+    /// Measured with `gdb` (the store at 0x719f54): in `b4_equal_distance` (step 3), the target of the internal
+    /// distance with the creation number 3 is 0x40083f07b357f684, the second value of `DCM2_equal_dist::sensible_value`
+    /// (0x483de0), and the two residuals are 0x3fc205da3857a6f0 and 0. In `b4e_comsol_equal_lengths`, the targets are
+    /// 0x4008ce664ccfff80 and 0x4004000000000001, and the residuals 0xbfc68b92e0ddcc30, 0, 0x3fe04d4dd6c6f0a0, and 0.
+    /// The port gives the same bits.
+    ///
+    /// # Panics
+    ///
+    /// For the bit 0 of the byte +122 (`DCM2_dm_factorisable_chirality`), for a circle end that changes the target,
+    /// and for two concentric circles (`DCM2_dm_measured_distance`): task B.4.
+    fn internal_equal_distance_residual(
+        &self,
+        d: Id<DNode>,
+        g: [Id<GNode>; 2],
+        values: [&GeometryValue; 2],
+        measure: f64,
+    ) -> (f64, RowTarget) {
+        let node = &self.d_nodes[d];
+        let root = CircleRoot(node.circle_roots[1]);
+        assert!(
+            node.data.flags & NEGATE_POINT_DISTANCE == 0,
+            "DCM2_dm_factorisable_chirality in write_residual (0x719da0) of an internal equal distance comes with task \
+             B.4"
+        );
+        let size = self.equal_scalar_size(
+            self.equal_size_of_d(d)
+                .expect("an internal distance has its equal size"),
+        );
+        let circle = g.iter().any(|&x| self.geometry(x).type_bit & CIRCLE_TYPE_BITS != 0);
+        let concentric = self.concentric_classes(g[0], g[1]);
+        assert!(
+            !(root.is_minimum_distance() && circle && !concentric),
+            "the radii of the target of an internal equal distance (write_residual, 0x719da0) come with task B.4"
+        );
+        let target = equal_distance_target(size, false, root, None);
+        let measure = if concentric {
+            equal_distance_concentric_measure(root, values[0], values[1], measure, || {
+                panic!(
+                    "DCM2_dm_measured_distance of two concentric circles in write_residual (0x719da0) comes with task \
+                     B.4"
+                )
+            })
+        } else {
+            measure
+        };
+        (measure, RowTarget::EqualDistance(target))
     }
 
     /// `DCM2_radius_row::write_residual(r)` (slot 304 of the vtable 0xde9250, 0x71a620): the first row number of the
@@ -892,5 +963,31 @@ mod tests {
         s.initialise_accuracies_inline(&mut sub);
         let r = &s.globals.resolutions;
         assert_eq!((sub.a_lin, sub.a_ang), (r.linear, r.angular * sub.scales.scales[0]));
+    }
+
+    /// The row of the internal distance of the pair (1, 2) of `b4_equal_distance` measures against the size of the
+    /// equal scalar (+552), not against the value of its dimension data. The row also stays in a solve without the
+    /// dimensions (`solve_constraints_row`).
+    #[test]
+    fn the_row_of_an_internal_distance_measures_against_the_size() {
+        use crate::numeric::subdiagram::{NumericG, NumericV};
+        let (mut s, size, internal, _) = crate::system::equal_size::tests::prepared();
+        let [g1, g2] = s.d_ends(internal[0]);
+        let mut sub = Subdiagram::new(g2, false);
+        sub.g = vec![NumericG::new(g2)];
+        sub.fixed = vec![NumericG::new(g1)];
+        let row = MatrixRow::of_record(0, &NumericV::new(VNode::D(internal[0])), 0);
+        s.d_nodes[internal[0]].data.set_value(100.0);
+        let mut r = vec![0.0; 1];
+        s.write_residual(&sub, &row, &mut r);
+        let [v1, v2] = [g1, g2].map(|g| s.view_value(g));
+        let relative = s.globals.resolutions.relative;
+        let data = &s.d_nodes[internal[0]].data;
+        let measure = dm_residual(&v1, &v2, data.kind, data.roots[1], 0, relative);
+        let target = s.equal_scalar_size(size);
+        assert_ne!(target, 100.0);
+        assert_eq!(r[0].to_bits(), (measure - target).to_bits());
+        assert!(s.solve_constraints_row(&row));
+        assert!(s.an_internal_equal_dimension(internal[0]));
     }
 }

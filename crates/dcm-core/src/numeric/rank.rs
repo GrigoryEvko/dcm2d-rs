@@ -413,13 +413,15 @@ impl<F: Application> System<F> {
     ///    and 12) whose bond goes to its centre (`DCM2_h_node::to_circle_centre`, 0x61dce0) gets dr = 0.
     /// 3. `write_derivative_terms` (0x708cb0) for g1 and for g2. Each end is not in a numerical set.
     /// 4. [`Self::write_variable_derivative`] (0x7098d0) for the variable of the d node. Then
-    ///    `write_equal_dist_and_angle_derivative` (0x7099b0), which does nothing for a d node with no internal equal
-    ///    dimension.
+    ///    [`Self::write_equal_dist_and_angle_derivative`] (0x7099b0).
+    ///
+    /// For an internal equal distance (+288), `dm_derivatives` gets `internal_equal_distance` and the result of
+    /// `DCM2_g_node::concentric(g1, g2)` (0x48d0f0).
     ///
     /// # Panics
     ///
-    /// For the type 7 with the bit 0x40 of the data (`fa_derivative`), and for an internal equal distance (+288, task
-    /// B.4).
+    /// For the type 7 with the bit 0x40 of the data (`fa_derivative`), and for the panics of
+    /// [`Self::write_equal_dist_and_angle_derivative`].
     pub fn write_derivative(&self, s: &Subdiagram, row: &MatrixRow, j: &mut Matrix, limits: &mut [f64]) {
         let d_id = row.d_node("DCM2_dimension_row::write_derivative (0x709c50)");
         if self.write_pattern_parallel_derivative(s, row, d_id, j, limits) {
@@ -437,11 +439,10 @@ impl<F: Application> System<F> {
         );
         // 0x709ebd: the decompiled lines 96 thru 103 call `dm_derivatives_special` for each component.
         let special = self.use_hp_for_deriv_and_residual(s, d_id);
-        assert!(
-            !matches!(d.equal, Some(EqualLink::Handler { .. })),
-            "write_equal_dist_and_angle_derivative (0x7099b0) of an internal equal distance (write_derivative, \
-             0x709c50) comes with task B.4"
-        );
+        // The decompiled lines 107 and 108: `an_internal_equal_distance` of the d node and
+        // `DCM2_g_node::concentric(g1, g2)` (0x48d0f0) go to `dm_derivatives`.
+        let internal = self.an_internal_equal_distance(d_id);
+        let concentric = self.concentric_classes(g1, g2);
         // Slot 1240 (`effective_type`, 0x3ff0d0) of the d node: a row that is not an angle gives dr = 0 to each
         // circle end whose bond goes to the centre (`DCM2_h_node::to_circle_centre`, 0x61dce0).
         let first = d.bonds[0];
@@ -460,16 +461,14 @@ impl<F: Application> System<F> {
             let Ok(number) = usize::try_from(number) else {
                 continue;
             };
-            // The d node has no internal equal distance (+288 is null), thus `concentric` has no effect on the
-            // derivatives of the slice.
             let derivative_row = DerivativeRow {
                 kind: d.data.kind,
                 data_root: d.data.roots[1],
                 circle_root: CircleRoot(d.circle_roots[1]),
                 component: i32::try_from(k).unwrap_or(i32::MAX),
                 shared_line_angle_freedoms: self.shared_line_angle_freedoms(s, d_id),
-                concentric: false,
-                internal_equal_distance: false,
+                concentric,
+                internal_equal_distance: internal,
             };
             let [mut d1, mut d2] = if special {
                 self.dm_derivatives_special([r1, r2], [&ng1, &ng2], &d.data, d.circle_roots[1])
@@ -484,7 +483,36 @@ impl<F: Application> System<F> {
             self.write_derivative_terms(r1, number, &d1, j, limits);
             self.write_derivative_terms(r2, number, &d2, j, limits);
             self.write_variable_derivative(s, self.v_variable_g(row.d), number, j);
+            self.write_equal_dist_and_angle_derivative(s, d_id);
         }
+    }
+
+    /// `DCM2_matrix_row::write_equal_dist_and_angle_derivative(d, J, row)` (0x7099b0): the derivative of the row of an
+    /// internal equal distance or angle for the size of its equal scalar. O(n) in the records of `s`.
+    ///
+    /// For a d node that is not an internal equal distance (+288) or angle, the function does nothing. Else slot 76
+    /// gives the hes node, and the equal scalar of that hes node gives its record (g +296). With no record, or with
+    /// a fixed component 0 (`fixed_type(0)` is not 0), the function does nothing. Else the column of the component 0
+    /// gets −1.0 in the row. With the bit 0 of the byte +122 of the data and no factorisable chirality
+    /// (`DCM2_dm_factorisable_chirality`, the ends +208), it gets +1.0.
+    ///
+    /// Measured with `gdb` in `b4_equal_distance` (step 3) and in the step 9 of `b4e_comsol_equal_lengths`: the local
+    /// subdiagram of a point has the internal distance as a v record, and the equal size is not a member or a fixed
+    /// neighbour. Thus the function does nothing.
+    ///
+    /// # Panics
+    ///
+    /// For an equal size with a record whose component 0 is not fixed: no scenario writes that column (task B.4).
+    pub fn write_equal_dist_and_angle_derivative(&self, s: &Subdiagram, d: Id<DNode>) {
+        let Some(EqualLink::Handler { size, .. }) = self.d_nodes[d].equal else {
+            return;
+        };
+        let free = Self::numeric_record(s, size).is_some_and(|r| r.fixed.first() == Some(&0));
+        assert!(
+            !free,
+            "the size column of write_equal_dist_and_angle_derivative (0x7099b0) for an equal size member comes with \
+             task B.4"
+        );
     }
 
     /// `DCM2_dimension_row::use_hp_for_deriv_and_residual()` (0x709b90): `true` if the row of the d node `d` uses the
@@ -842,5 +870,34 @@ mod tests {
             *t = moved;
         }
         assert_eq!(s.derivative_step_limit(&sub), 20.0);
+    }
+
+    /// The subdiagram of the point 2 of `b4_equal_distance` with the fixed point 1, as `gdb` measures it in the step 3:
+    /// the equal size has no record, thus the size column does not change. A fixed record of the equal size also
+    /// gives no change.
+    #[test]
+    fn the_size_column_needs_an_equal_size_record_that_is_not_fixed() {
+        let (s, size, internal, _) = crate::system::equal_size::tests::prepared();
+        let [g1, g2] = s.d_ends(internal[0]);
+        let mut sub = Subdiagram::new(g2, false);
+        sub.g = vec![NumericG::new(g2)];
+        sub.fixed = vec![NumericG::new(g1)];
+        s.write_equal_dist_and_angle_derivative(&sub, internal[0]);
+        let mut fixed = NumericG::new(size);
+        fixed.fixed = vec![1];
+        sub.fixed.push(fixed);
+        s.write_equal_dist_and_angle_derivative(&sub, internal[0]);
+    }
+
+    /// An equal size member with an unknown component 0 has the size column, which no scenario writes (task B.4).
+    #[test]
+    #[should_panic(expected = "the size column of write_equal_dist_and_angle_derivative (0x7099b0)")]
+    fn the_size_column_of_an_equal_size_member_stops() {
+        let (s, size, internal, _) = crate::system::equal_size::tests::prepared();
+        let mut member = NumericG::new(size);
+        member.fixed = vec![0];
+        let mut sub = Subdiagram::new(size, false);
+        sub.g = vec![member];
+        s.write_equal_dist_and_angle_derivative(&sub, internal[0]);
     }
 }

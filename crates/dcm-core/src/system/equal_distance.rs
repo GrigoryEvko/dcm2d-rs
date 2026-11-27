@@ -170,6 +170,13 @@ impl<F: Application> System<F> {
         }
     }
 
+    /// `DCM2_d_node::an_internal_equal_dimension()` (0x40b6e0): `true` for a d node with an equal handler (+288 is
+    /// not null). The port makes a handler only for an internal distance. O(1).
+    #[must_use]
+    pub fn an_internal_equal_dimension(&self, d: Id<DNode>) -> bool {
+        matches!(self.d_nodes[d].equal, Some(EqualLink::Handler { .. }))
+    }
+
     /// `DCM2_d_node::an_internal_equal_distance()`: `true` for a DISTANCE d node with an equal distance handler
     /// (+288). O(1).
     #[must_use]

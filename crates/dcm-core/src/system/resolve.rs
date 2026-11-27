@@ -394,23 +394,18 @@ impl<F: Application> System<F> {
         // V counts first (decompiled lines 43 to 75): the bonds with a variable (the cf node at d +128) or an internal
         // equal dimension (d +288), then the radius nodes with a variable (none in the port). Measured in
         // `x2_comsol_params` (step 130): the point 9 with the DISTANCE 47 of the parameter M.
-        // The port does not count an internal equal dimension (task B.4, part z, open). Measured with `gdb` in the step
-        // 362 of `x2_comsol_polygon`: the original gives V = 1 to the ends of the internal distances, and each such
-        // call of `locally_numerical_resolvable` gives 0, as the port with V = 0. But in the first `re_evaluate` of
-        // `b4_equal_distance`, the point 2 gets V = 1, `locally_numerical_resolvable` (0x909090) gives 23, and the
-        // local `mark_resolved` (0x683c90) calls `always_solve` (0xab83a0). A test of the port with the full count
-        // gets past the walk and `always_solve` (the star partner, the star rows of `count_v`, and the equal size step
-        // of `local_mark_resolved` have a port), and then stops at `solve_external_equal_dists` (0x86d980) of the
-        // pre-solve in `b4_equal_distance` and `b4e_comsol_equal_lengths`, and at the equal size member of
-        // `locate_subdiagram` in the step 538 of `x2_comsol_polygon`. The NOT_MEASURED state row of
-        // `b4_equal_distance` (4 less one unit in the last place in the original) can come from that local solve.
-        // In the step 538 of `x2_comsol_polygon` (measured with `gdb`), each call with V > 0 up to the split-off (the
-        // abort count 2650, the stop of the port) gives 0, and `coupled_constraints` gives 0 in each call. After the
+        // Measured with `gdb` in the step 362 of `x2_comsol_polygon`: the original gives V = 1 to the ends of the
+        // internal distances, and each such call of `locally_numerical_resolvable` gives 0. In the first `re_evaluate`
+        // of `b4_equal_distance`, the point 2 gets V = 1, `locally_numerical_resolvable` (0x909090) gives 23, and the
+        // local `mark_resolved` (0x683c90) calls `always_solve` (0xab83a0). The local subdiagram has the point 2 as
+        // its member, the fixed point 1, and the v records of the DISTANCE 1 and of the internal distance 3 (the
+        // equal size is not a member). In the step 538 of `x2_comsol_polygon`, each call with V > 0 up to the
+        // split-off (the abort count 2650) gives 0, and `coupled_constraints` gives 0 in each call. After the
         // split-off, the node with the creation number 46 (V = 1, the abort count 2710) gives 23.
-        let variable_bonds = u
-            .bonds
-            .iter()
-            .filter(|&&h| self.dimension_has_variable(self.bonds[h].d_node));
+        let variable_bonds = u.bonds.iter().filter(|&&h| {
+            let d = self.bonds[h].d_node;
+            self.dimension_has_variable(d) || self.an_internal_equal_dimension(d)
+        });
         u.v = i32::try_from(variable_bonds.count()).expect("the bond count fits in an int");
         if kind.0 > 21 || matches!(kind.0, 16 | 17) {
             return u;
@@ -1652,6 +1647,10 @@ impl<F: Application> System<F> {
             }
             // Slot 61 of a d node with a public variable (0x400cc0) makes the cf node of the variable passive.
             self.free_subgraph_variable(d);
+            // Slot 61 of a renormalised d node (0x3fe470) clears its byte +320 and can prune its partner.
+            if self.split_nodes.renormalised.contains_key(&d) {
+                self.renormalised_free_subgraph(d);
+            }
         }
     }
 
@@ -1689,6 +1688,10 @@ impl<F: Application> System<F> {
             }
             // Slot 63 of a d node with a public variable (0x400c20) moves the variable.
             self.move_dependent_variable(p, d, unknown);
+            // Slot 63 of a renormalised d node (0x3fe920) moves the ends of the last active member of its ring.
+            if self.split_nodes.renormalised.contains_key(&d) {
+                self.renormalised_move_dependent(p, d, unknown);
+            }
             let partner = self.other_node(cur);
             if self.move_now_resolvable_to_unknown_list(p, partner, unknown).is_some() {
                 self.move_concentric_point(p, partner, unknown);

@@ -18,7 +18,6 @@ use super::subdiagram::Subdiagram;
 use crate::measure::residual::{d_node_angle, dm_measured_value, r_node_an_angle};
 use crate::model::kinds::ConstraintKind;
 use crate::system::System;
-use crate::system::equal_distance::EqualLink;
 use crate::system::nodes::VNode;
 
 /// The key of option 1038100 (`FX2D_BEHAVIOUR`): with the option on and no object at partition +3280, the mode is 2.
@@ -84,8 +83,8 @@ impl<F: Application> System<F> {
     /// `DCM2_subdiagram_pre_solve::execute()` (0x871360): the result is the strategy of `matrix_rank`. O(n + m) and
     /// the cost of the solve.
     ///
-    /// 1. `solve_external_equal_dists` (0x86d980) runs only if the dword +212 of the types tables of the partition
-    ///    (+2400) is not 0. The numeric scenarios have no equal distance, and the probe measures no change.
+    /// 1. [`System::solve_external_equal_dists`] (0x86d980): it changes only a fixed `DCM2_external_equal_dist`,
+    ///    which the port does not have. The probe measures no change in the numeric scenarios.
     /// 2. The mode 1 calls `solve_constraints(0, true)`, the mode 2 gives 0, and the mode 0 calls `full_pre_solve`.
     /// 3. If the result is 0 (not for the mode 2): the restore of the own cache with the detail 1, the regeneration
     ///    of the members with active dependees (the types 4 to 6), and the delete of the own cache.
@@ -95,14 +94,10 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For a d node with an equal link (+288 or +336): `solve_external_equal_dists` comes with task B.4. Also for
-    /// the panics of [`Self::full_pre_solve`] and of [`Self::solve_constraints`].
+    /// For the panics of [`System::solve_external_equal_dists`], of [`Self::full_pre_solve`], and of
+    /// [`Self::solve_constraints`].
     pub fn execute_pre_solve(&mut self, pre: &mut PreSolve, s: &mut Subdiagram, main: &StateCache) -> bool {
-        assert!(
-            self.d_nodes.iter().all(|(_, d)| d.equal.is_none()),
-            "solve_external_equal_dists (0x86d980) of DCM2_subdiagram_pre_solve::execute (0x871360) comes with task \
-             B.4"
-        );
+        self.solve_external_equal_dists(s);
         let result = match pre.mode {
             MODE_NONE => return false,
             MODE_SOLVE => self.solve_constraints(s, 0, true),
@@ -338,8 +333,7 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For a dimension d node with a variable: `rigid_equation_variable` (task K.6c). For an internal equal
-    /// dimension, which gives true in the original (task B.4).
+    /// For a dimension d node with a variable: `rigid_equation_variable` (task K.6c).
     #[must_use]
     pub fn solve_constraints_row(&self, row: &MatrixRow) -> bool {
         // Slot 632 of a singular tangent row and of a pattern row (0x6cf2e0) gives 1.
@@ -358,10 +352,15 @@ impl<F: Application> System<F> {
                     "rigid_equation_variable of DCM2_dimension_row::solve_constraints_row (0x6d3330) comes with task \
                      K.6c"
                 );
+                if self.an_internal_equal_dimension(d) {
+                    return true;
+                }
+                // `numerical_occ_rigid_renormalised_distance` (0x4060f0) and `_angle` (0x406160) give `false` for a d
+                // node that is not a renormalised d node of a split.
                 assert!(
-                    !matches!(node.equal, Some(EqualLink::Handler { .. })),
-                    "DCM2_dimension_row::solve_constraints_row (0x6d3330) of an internal equal dimension comes with \
-                     task B.4"
+                    !self.split_nodes.renormalised.contains_key(&d),
+                    "numerical_occ_rigid_renormalised_distance (0x4060f0) of a renormalised d node in \
+                     DCM2_dimension_row::solve_constraints_row (0x6d3330) comes with task B.5"
                 );
                 node.rigid
             }

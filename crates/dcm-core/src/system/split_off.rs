@@ -49,6 +49,8 @@ pub struct Renormalised {
     pub partner: Id<DNode>,
     /// The marker (+328)
     pub marker: Option<Id<GNode>>,
+    /// The byte +320: the constructor (0x40e380) writes 1, and `free_subgraph` (slot 61, 0x3fe470) writes 0
+    pub active: bool,
 }
 
 /// The split state of the nodes that the split-off steps make.
@@ -901,6 +903,7 @@ impl<F: Application> System<F> {
             Renormalised {
                 partner: d,
                 marker: None,
+                active: true,
             },
         );
         d
@@ -1674,6 +1677,98 @@ impl<F: Application> System<F> {
         self.bond_lists.remove(list);
         self.geometries.remove(node.geometry);
     }
+
+    /// The members of the ring of the renormalised d node `d` (+312) whose byte +320 is set, from `start` until the
+    /// walk comes back to `d`. O(r) in the ring.
+    fn active_ring_members(&self, d: Id<DNode>, start: Id<DNode>) -> Vec<Id<DNode>> {
+        let ring = &self.split_nodes.renormalised;
+        let mut found = Vec::new();
+        let mut x = start;
+        loop {
+            if ring[&x].active {
+                found.push(x);
+            }
+            x = ring[&x].partner;
+            if x == d {
+                return found;
+            }
+        }
+    }
+
+    /// The member of `passify_transient_bonds` (slot 271, 0x401c40) and of `restore_subgraph` (slot 62, 0x402240) of
+    /// the renormalised d node `d`: `d` if it is `defining` (slot 164, 0x3fe4e0 reads the byte +320), else its
+    /// partner (+312, slot 162) if the partner is `defining`, else `None`. Then the slot 271 makes the two bonds of the
+    /// member passive, and the slot 62 makes them active (slot 53, the base `make_active`). O(1).
+    #[must_use]
+    pub fn renormalised_transient_member(&self, d: Id<DNode>) -> Option<Id<DNode>> {
+        let ring = &self.split_nodes.renormalised;
+        if ring[&d].active {
+            return Some(d);
+        }
+        let partner = ring[&d].partner;
+        ring[&partner].active.then_some(partner)
+    }
+
+    /// `DCM2_renormalise_d_node::free_subgraph()` (slot 61, 0x3fe470) of the renormalised d node `d`: the byte +320
+    /// becomes 0. If exactly one other member of the ring has the byte +320, that member gets slot 58
+    /// (`DCM2_d_node::prune(11)`, 0x4145f0): with no helper object (+288) and no t nodes, the status 11 and two
+    /// passive bonds. O(r) in the ring.
+    ///
+    /// Measured with `gdb` in the step 538 of `x2_comsol_polygon` (the abort counts 2694, 2699, 2703, 2707, and 2712):
+    /// each ring has two members, and the partner gets the prune.
+    ///
+    /// # Panics
+    ///
+    /// For the t nodes of the prune (task K.6c), and for a helper object (+288, task B.4).
+    pub fn renormalised_free_subgraph(&mut self, d: Id<DNode>) {
+        let partner = {
+            let data = self
+                .split_nodes
+                .renormalised
+                .get_mut(&d)
+                .expect("the d node is a renormalised d node");
+            data.active = false;
+            data.partner
+        };
+        if partner == d {
+            return;
+        }
+        let [x] = self.active_ring_members(d, partner)[..] else {
+            return;
+        };
+        let p = self.partition_of_d(x);
+        assert!(
+            !self.use_t_nodes(p),
+            "the t nodes of DCM2_d_node::prune (0x4145f0) from DCM2_renormalise_d_node::free_subgraph (0x3fe470) come \
+             with task K.6c"
+        );
+        assert!(
+            self.d_nodes[x].equal.is_none(),
+            "DCM2_d_node::prune (0x4145f0) of a renormalised d node with a helper object (+288) comes with task B.4"
+        );
+        self.prune_without_t_nodes(x, crate::model::status::NodeStatus::Resolved);
+    }
+
+    /// `DCM2_renormalise_d_node::move_dependent(U)` (slot 63, 0x3fe920) of the renormalised d node `d`: if exactly one
+    /// member of the ring (with `d`) has the byte +320, slot 177 (`move_now_resolvable_to_unknown_list`) of the g
+    /// node of its first bond (+120) and then of its pair bond (+64), each if its status is not 11. O(r + b) in the
+    /// ring and the bonds of the two g nodes.
+    ///
+    /// Measured with `gdb` in the step 538 of `x2_comsol_polygon`: at the abort count 2694, the move of the renormalised
+    /// d node with the creation number 69 puts the points 26 and 29 into the unknown list.
+    pub fn renormalised_move_dependent(&mut self, p: Id<Partition>, d: Id<DNode>, unknown: Id<NodeList<GNode>>) {
+        let [x] = self.active_ring_members(d, d)[..] else {
+            return;
+        };
+        let h1 = self.d_nodes[x].bonds[0];
+        let h2 = self.bonds[h1].pair.expect("a bond of a d node has a pair");
+        for h in [h1, h2] {
+            let end = self.bonds[h].g_node;
+            if self.g_status(end) != super::resolve::RESOLVED {
+                self.move_now_resolvable_to_unknown_list(p, end, unknown);
+            }
+        }
+    }
 }
 
 #[cfg(test)]
@@ -2158,6 +2253,53 @@ mod tests {
         s.geometry_mut(m.a).kind = GeometryKind::LINE;
         let stop = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| s.measured_kind(m.split)));
         assert!(stop.is_err());
+    }
+
+    /// The ring of the split of the square has R1 and R2. `free_subgraph` of R2 clears its byte +320 and prunes R1
+    /// (the status 11 and two passive bonds). Then R1 is the only active member, and `move_dependent` of R2 moves the
+    /// resolvable ends of R1 to the unknown list. With no active member, nothing moves.
+    #[test]
+    fn the_free_subgraph_of_a_renormalised_d_node_prunes_its_partner_and_moves_its_ends() {
+        let (mut s, p) = square();
+        let (_, marker) = split_square(&mut s, p, SplitKind::WithoutAngles);
+        let m = s.split_nodes.markers[&marker];
+        let (r2, main) = (m.split, s.main);
+        let r1 = s.split_nodes.renormalised[&r2].partner;
+        assert!(s.split_nodes.renormalised[&r1].active && s.split_nodes.renormalised[&r2].active);
+        s.renormalised_free_subgraph(r2);
+        assert!(!s.split_nodes.renormalised[&r2].active && s.split_nodes.renormalised[&r1].active);
+        assert_eq!(s.d_status(r1), crate::model::status::NodeStatus::Resolved as i32);
+        assert!(s.d_nodes[r1].bonds.iter().all(|&h| s.bonds[h].passive));
+        let ends = s.d_nodes[r1].bonds.map(|h| s.bonds[h].g_node);
+        let unknown = s.partitions[main].unknown;
+        let parked = s.g_lists.insert(NodeList::new());
+        for g in ends {
+            crate::model::list::move_to_list(&mut s.g_nodes, &mut s.g_lists, g, Some(parked), None);
+        }
+        assert_eq!(s.active_ring_members(r2, r2), vec![r1]);
+        // The slots 62 and 271 of R2 act on R1, the defining member of the ring.
+        assert_eq!(s.renormalised_transient_member(r2), Some(r1));
+        assert_eq!(s.renormalised_transient_member(r1), Some(r1));
+        s.restore_subgraph(r2);
+        assert!(s.d_nodes[r1].bonds.iter().all(|&h| !s.bonds[h].passive));
+        s.d_passify_transient_bonds(r2);
+        assert!(s.d_nodes[r1].bonds.iter().all(|&h| s.bonds[h].passive));
+        // The ends of the split square are not resolvable, thus slot 177 does not move them.
+        let resolvable: Vec<_> = ends.into_iter().filter(|&g| s.resolvable_code(g) != 0).collect();
+        s.renormalised_move_dependent(main, r2, unknown);
+        let moved = nodes_of(&s.g_nodes, &s.g_lists, unknown);
+        assert!(ends.iter().all(|g| moved.contains(g) == resolvable.contains(g)));
+        s.split_nodes.renormalised.get_mut(&r1).expect("R1").active = false;
+        assert!(s.active_ring_members(r2, r2).is_empty());
+        assert_eq!(s.renormalised_transient_member(r2), None);
+        for g in ends {
+            crate::model::list::move_to_list(&mut s.g_nodes, &mut s.g_lists, g, Some(parked), None);
+        }
+        s.renormalised_move_dependent(main, r2, unknown);
+        assert!(
+            ends.iter()
+                .all(|g| !nodes_of(&s.g_nodes, &s.g_lists, unknown).contains(g))
+        );
     }
 
     #[test]
