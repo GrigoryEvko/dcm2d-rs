@@ -289,6 +289,7 @@ impl<F: Application> System<F> {
     /// The calls that do nothing for the slice, with the condition:
     ///
     /// - `process_simple_dependence_constraints`: no dependence constraint. The manager globals byte +247 is 0.
+    ///   [`Self::guard_simple_dependence_constraints`] stops for a SIMPLE_DEPENDENCE.
     /// - `prepare_drag`, `apply_drag`, and the drag analyser: only with a drag command (refer to
     ///   [`Self::prepare_for_resolve_with`]).
     /// - Slot 3 of +3280: the pointer is null.
@@ -320,6 +321,7 @@ impl<F: Application> System<F> {
     /// `jiggle_dragged_geometries(false, false)` runs after `pre_resolve`. A drag skips [`Self::count_constraints`]. O(n),
     /// as [`Self::prepare_for_resolve`].
     pub fn prepare_for_resolve_with(&mut self, p: Id<Partition>, list: &[Id<GNode>], jiggle: bool) -> bool {
+        self.guard_simple_dependence_constraints(p);
         let drag = self.is_dragging(p);
         if drag {
             self.prepare_drag_nodes(p);
