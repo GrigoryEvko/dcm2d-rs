@@ -61,6 +61,65 @@
 //!
 //! `DCM2_imply_identical_ellipses` (0xa36ab0, line 828) has a guard: refer to `guard_imply_identical_ellipses`.
 //!
+//! ## The measured weight of the rules (task B.5, part w)
+//!
+//! Measured with `gdb` on the original, with a breakpoint on the first instruction of each rule body (after the entry
+//! test), on the return address of each call site, and on the functions that change the graph (the three
+//! `make_constraint` functions, `DCM2_d_node::prune`, and `DCM2_star_d_node::prune`). The columns are the scenarios
+//! `lk_vertical`, `vt_rectangle_sides`, and `x2_comsol_` `model1`, `model2`, `model3`, `polygon`, `circles`, `points`,
+//! `mirror`, `fillet`, and `params`. A cell gives the number of runs of the body. The sum of the two call sites is
+//! in the row of a rule with two sites. A rule with no row has no body run in the eleven scenarios. For 0xb0bb50, the
+//! breakpoint 0xb0bbce is also the head of a loop, thus its row gives the hits of that loop head.
+//!
+//! | Rule | lk | vt | m1 | m2 | m3 | pg | ci | pt | mi | fi | pa |
+//! |---|---|---|---|---|---|---|---|---|---|---|---|
+//! | 0xb0bb50 (loop head hits) | 0 | 0 | 0 | 0 | 0 | 28 | 0 | 0 | 20 | 6 | 2 |
+//! | 0xa405e0 | 4 | 4 | 28 | 21 | 2 | 31 | 54 | 42 | 47 | 42 | 3 |
+//! | 0x85cca0 | 4 | 4 | 16 | 12 | 2 | 16 | 24 | 25 | 25 | 23 | 2 |
+//! | 0x2674b0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 26 | 0 | 0 |
+//! | 0xa3dd00 | 0 | 0 | 0 | 0 | 0 | 2 | 0 | 0 | 0 | 3 | 2 |
+//! | 0x9ee180, 0x9f2340, 0x7e1c30, 0xa3ed10 | 4 | 4 | 24 | 17 | 2 | 25 | 44 | 33 | 36 | 33 | 3 |
+//! | 0xa62220, 0xa6bbd0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 18 | 0 | 0 |
+//! | 0xa3bd00 | 0 | 0 | 9 | 0 | 0 | 0 | 33 | 11 | 20 | 8 | 2 |
+//! | 0xa36eb0 | 0 | 0 | 13 | 0 | 0 | 0 | 39 | 18 | 29 | 12 | 3 |
+//! | 0x9e3690 | 0 | 0 | 10 | 0 | 0 | 0 | 26 | 14 | 20 | 8 | 2 |
+//! | 0xa35df0 | 4 | 4 | 18 | 12 | 2 | 16 | 34 | 25 | 27 | 27 | 3 |
+//! | 0xa0fb40, 0xa04620, 0x92a3d0, 0x92a5a0, 0x929370, 0x6ef400, 0x8d03c0, 0xa0d600 | 4 | 4 | 16 | 12 | 2 | 16 | 24 | 25 | 25 | 23 | 2 |
+//! | 0x8f48b0 | 4 | 4 | 16 | 12 | 2 | 16 | 24 | 25 | 27 | 23 | 2 |
+//! | 0x8f3470 | 0 | 0 | 0 | 0 | 0 | 0 | 13 | 4 | 9 | 0 | 1 |
+//! | 0x9f1920 | 4 | 4 | 20 | 12 | 2 | 16 | 37 | 32 | 34 | 27 | 3 |
+//! | 0x8db5f0 | 0 | 0 | 0 | 0 | 0 | 0 | 4 | 0 | 8 | 0 | 0 |
+//! | 0xa12ef0 | 6 | 6 | 26 | 20 | 3 | 27 | 41 | 42 | 39 | 39 | 3 |
+//! | 0x4fc030 (line 2026) | 2 | 2 | 10 | 8 | 1 | 11 | 17 | 17 | 14 | 16 | 1 |
+//!
+//! The bodies of 0x6ee770, 0x7f1ea0, 0x7e5ba0, 0x7f8160, 0x84ffe0, 0x6ed320, 0x6f02f0, 0x2677a0, and 0x454620 do not
+//! run, because the scenarios do not pass their entry tests. 0x7d38c0 gets no call.
+//!
+//! These rules give `true` (a start of the rules again) or hit the breakpoints of the graph functions in the eleven
+//! scenarios. The other rules of the table of the bodies give no `true` result and no hit on these functions. The
+//! breakpoints do not see a direct call of the `DCM2_d_node` constructor (for example, decompiled lines 671 and 747 of
+//! 0x9f2340).
+//!
+//! | Rule | Scenario | `true` results | Breakpoint hits | First hit |
+//! |---|---|---|---|---|
+//! | `zero_triangle` (0xa261c0) of `DCM2_strip_zero_triangles` (line 969) | m1, m2, pg, ci, pt, mi, fi, pa | 6, 5, 9, 13, 8, 9, 10, 1 | 18, 15, 27, 159, 27, 51, 30, 3 | before `split_angular`, in the `re_evaluate` where the port stops |
+//! | 0x9e3690 (line 983) | m1 | 2 | 4 | the tenth `re_evaluate`, after the stop of the port |
+//! | 0xa3ed10 (line 843) | ci | 7 | 14, and 7 in `prune_equivalent` after the start again | the seventh `re_evaluate`, after the stop |
+//! | 0x9f1920 through `DCM2_prune_overconstrained_circle_and_ellipse_cases` | m1 | 0 | 2 | the tenth `re_evaluate`, after the stop |
+//! | the loop of slot 253, `DCM2_constraints_implied_by_symmetry`, `DCM2_prune_implied_by_symmetry` | mi | not measured, 2, 2 | 8, 4, 2 | after the stop (a guard) |
+//!
+//! The `true` results of `DCM2_strip_zero_triangles` come from 6, 5, 9, 53, 9, 17, 10, and 1 calls of `zero_triangle`
+//! that act. Each such call makes an IDENTICAL (`esi` 8 at 0x5f12d0, measured) and prunes a COINCIDENT with the status
+//! 14 (`esi` 14 at 0x4145f0, measured). From reading, the IDENTICAL joins the line of the COINCIDENT and a parallel line
+//! with a COINCIDENT to the same point. 0x5f12d0 calls 0x5f0ff0, thus each call gives three hits. The other functions of
+//! `strip_zero_triangles` give no hit. The port has no such rule and no start of the rules again (task B.5).
+//!
+//! In `model1`, `model2`, `polygon`, and `fillet`, the first `zero_triangle` occurs in the prune of the `re_evaluate`
+//! where the port stops at `split_angular` (task G.7). Thus the port stops before the difference becomes visible.
+//! After task G.7, the difference becomes visible. A named panic in `zero_triangle` stops the port before the abort
+//! tests that follow line 969, thus it decreases the compared entries below the floor. The rule needs a port with the
+//! start of the rules again.
+//!
 //! The port does not read the other rules of the lines 1283 to 2271. The guard of `DCM2_prune_identical_pins`
 //! (0x847510, line 696) reads the pins of the PATTERNED and of the EQUAL_RELATIVE_TRANSFORM constraints.
 
