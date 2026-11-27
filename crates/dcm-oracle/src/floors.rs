@@ -19,8 +19,13 @@
 //! The generator compares each scenario variant on the core again, and gives each row the maximum of the previous
 //! floor and the new count. Thus it does not decrease a floor. A variant with a difference from its record gives no
 //! count, thus its row does not change. The generator writes the rows sorted by name, and it prints each row that it
-//! increased. It does not remove a row. To decrease a floor or to remove the row of a removed scenario, change the
-//! table by hand.
+//! increased. It does not remove a row. To remove the row of a removed scenario, change the table by hand.
+//!
+//! The count of `tests/port.rs` does not include an unfinished run of identical entries at the end of the log of a
+//! port that stopped, because the comparison cannot know if the port gives the same number of them. When the rule
+//! that counts the entries changes, `DCM_ORACLE_FLOORS=exact` writes each count exactly, and a floor can decrease
+//! (refer to [`reset`]). The change to this rule on 2026-11-27 decreased 28 rows: for example `x2_comsol_mirror` from
+//! 818 to 478, because its last 340 entries were in an unfinished run of `abort_dcm` callbacks.
 
 use std::collections::BTreeMap;
 
@@ -34,14 +39,14 @@ use crate::known::REGISTRATION_ENTRIES;
 pub const FLOORS: &[(&str, usize)] = &[
     ("b3_comsol_replace_spline", 400),
     ("b3_comsol_replace_spline_with_queries", 400),
-    ("b3_comsol_spline", 269),
-    ("b3_comsol_spline_with_queries", 269),
+    ("b3_comsol_spline", 70),
+    ("b3_comsol_spline_with_queries", 70),
     ("b3_ellipse_point_radii", 409),
     ("b3_ellipse_point_radii_with_queries", 409),
     ("b3_point_ellipse_distance", 388),
     ("b3_point_ellipse_distance_with_queries", 388),
-    ("b3_spline_point", 62),
-    ("b3_spline_point_with_queries", 62),
+    ("b3_spline_point", 60),
+    ("b3_spline_point_with_queries", 60),
     ("b4_comsol", 1281),
     ("b4_comsol_with_queries", 1290),
     ("b4_equal_distance", 74),
@@ -90,16 +95,16 @@ pub const FLOORS: &[(&str, usize)] = &[
     ("comsol_drag_with_queries", 985),
     ("e2_comsol", 890),
     ("e2_comsol_with_queries", 894),
-    ("e2_equal_parameter", 91),
+    ("e2_equal_parameter", 87),
     ("e2_equal_parameter_no_curve", 1092),
     ("e2_equal_parameter_no_curve_with_queries", 1092),
-    ("e2_equal_parameter_with_queries", 91),
+    ("e2_equal_parameter_with_queries", 87),
     ("e2_equation_g_node", 121),
     ("e2_equation_g_node_with_queries", 124),
     ("e2_linear_two_variables", 92),
     ("e2_linear_two_variables_with_queries", 95),
-    ("e2_p_node_term", 264),
-    ("e2_p_node_term_with_queries", 264),
+    ("e2_p_node_term", 89),
+    ("e2_p_node_term_with_queries", 89),
     ("e2_variable_distance", 59),
     ("e2_variable_distance_with_queries", 62),
     ("g7_comsol_arc", 872),
@@ -274,8 +279,8 @@ pub const FLOORS: &[(&str, usize)] = &[
     ("p4_linear_pattern_with_queries", 1150),
     ("p4_pattern_2d", 828),
     ("p4_pattern_2d_with_queries", 832),
-    ("p4_relative_transform", 294),
-    ("p4_relative_transform_with_queries", 298),
+    ("p4_relative_transform", 91),
+    ("p4_relative_transform_with_queries", 95),
     ("r5_chain", 63),
     ("r5_chain_swapped", 63),
     ("r5_chain_swapped_with_queries", 71),
@@ -366,34 +371,34 @@ pub const FLOORS: &[(&str, usize)] = &[
     ("x1_walks_midpoint", 92),
     ("x1_walks_midpoint_with_queries", 96),
     ("x1_walks_with_queries", 314),
-    ("x2_comsol_circles", 1423),
-    ("x2_comsol_circles_with_queries", 1423),
+    ("x2_comsol_circles", 1083),
+    ("x2_comsol_circles_with_queries", 1083),
     ("x2_comsol_erase", 2561),
     ("x2_comsol_erase_with_queries", 2561),
-    ("x2_comsol_fillet", 6169),
-    ("x2_comsol_fillet_with_queries", 6169),
-    ("x2_comsol_mirror", 818),
-    ("x2_comsol_mirror_with_queries", 818),
-    ("x2_comsol_model1", 5091),
-    ("x2_comsol_model1_with_queries", 5091),
+    ("x2_comsol_fillet", 5783),
+    ("x2_comsol_fillet_with_queries", 5783),
+    ("x2_comsol_mirror", 478),
+    ("x2_comsol_mirror_with_queries", 478),
+    ("x2_comsol_model1", 4757),
+    ("x2_comsol_model1_with_queries", 4757),
     ("x2_comsol_model2", 4841),
     ("x2_comsol_model2_with_queries", 4841),
     ("x2_comsol_model3", 1149),
     ("x2_comsol_model3_with_queries", 1149),
-    ("x2_comsol_params", 736),
-    ("x2_comsol_params_with_queries", 736),
-    ("x2_comsol_pattern", 897),
-    ("x2_comsol_pattern_with_queries", 897),
-    ("x2_comsol_points", 1665),
-    ("x2_comsol_points_with_queries", 1665),
-    ("x2_comsol_polygon", 2457),
-    ("x2_comsol_polygon_with_queries", 2457),
+    ("x2_comsol_params", 430),
+    ("x2_comsol_params_with_queries", 430),
+    ("x2_comsol_pattern", 557),
+    ("x2_comsol_pattern_with_queries", 557),
+    ("x2_comsol_points", 1325),
+    ("x2_comsol_points_with_queries", 1325),
+    ("x2_comsol_polygon", 2439),
+    ("x2_comsol_polygon_with_queries", 2439),
     ("x2_comsol_spline", 72),
     ("x2_comsol_spline_with_queries", 72),
     ("x2_fixed_direction", 38),
     ("x2_fixed_direction_with_queries", 38),
-    ("x2_xy_distances", 213),
-    ("x2_xy_distances_with_queries", 213),
+    ("x2_xy_distances", 190),
+    ("x2_xy_distances_with_queries", 190),
 ];
 
 /// The start of the line that starts the declaration of [`FLOORS`].
@@ -482,6 +487,30 @@ pub fn merge(previous: &[(&str, usize)], counts: &BTreeMap<String, usize>) -> (B
     (rows, changes)
 }
 
+/// Return the rows of a new table in which each counted row gets its count exactly, and the rows that changed, sorted
+/// by name.
+///
+/// Unlike [`merge`], this can decrease a floor. Use it only when the rule that counts the entries changes, for
+/// example when the count stops excluding a kind of entry. A row with no count keeps its previous floor.
+/// O((n + m) log(n + m)) for n rows and m counts.
+#[must_use]
+pub fn reset(previous: &[(&str, usize)], counts: &BTreeMap<String, usize>) -> (BTreeMap<String, usize>, Vec<Change>) {
+    let mut rows: BTreeMap<String, usize> = previous.iter().map(|&(name, floor)| (name.to_owned(), floor)).collect();
+    let mut changes = Vec::new();
+    for (name, &count) in counts {
+        let floor = rows.get(name).copied().unwrap_or(0);
+        if count != floor {
+            changes.push(Change {
+                scenario: name.clone(),
+                previous: floor,
+                new: count,
+            });
+            rows.insert(name.clone(), count);
+        }
+    }
+    (rows, changes)
+}
+
 /// Return `source` with a new declaration of [`FLOORS`] that has `rows`, sorted by name, with one row on each line.
 /// The new declaration agrees with `cargo fmt`. O(n) in the length of `source` and of the rows.
 ///
@@ -523,7 +552,7 @@ mod tests {
 
     use super::{
         CAUSES, Change, DECLARATION, DECLARATION_END, FLOORS, REGISTRATION_ENTRIES, check, floor, library_floor, merge,
-        replace_table, row,
+        replace_table, reset, row,
     };
 
     /// A small table for the tests. It does not change when the generator writes [`FLOORS`] again.
@@ -611,6 +640,36 @@ mod tests {
             ]
         );
         assert_eq!(merge(TABLE, &BTreeMap::new()), (rows(TABLE), Vec::new()));
+    }
+
+    #[test]
+    fn the_reset_writes_each_count_exactly_and_keeps_the_rows_with_no_count() {
+        let counts = rows(&[("a_scenario", 39), ("a_scenario_with_queries", 42), ("c_scenario", 12)]);
+        let (new, changes) = reset(TABLE, &counts);
+        assert_eq!(
+            new,
+            rows(&[
+                ("a_scenario", 39),
+                ("a_scenario_with_queries", 42),
+                ("b_scenario", 7),
+                ("c_scenario", 12),
+            ])
+        );
+        assert_eq!(
+            changes,
+            [
+                Change {
+                    scenario: "a_scenario".to_owned(),
+                    previous: 40,
+                    new: 39,
+                },
+                Change {
+                    scenario: "c_scenario".to_owned(),
+                    previous: 0,
+                    new: 12,
+                },
+            ]
+        );
     }
 
     #[test]
