@@ -19,7 +19,7 @@
 //! | [`PASSIVE_BONDS`] | 24 |
 //! | `VARIABLE_NUMBER` | 14 (removed) |
 //! | [`IMPLIED_COINCIDENCES`] | 13 |
-//! | [`SYSTEM_RADII`] | 2 |
+//! | `SYSTEM_RADII` | 2 (removed) |
 //! | [`NOT_MEASURED`] | 24, then 20, then 22 |
 //!
 //! The merge of the zero triangle rule of `strip_zero_triangles` (0xa288e0, task B.5, part x) removed the 8 rows of
@@ -34,6 +34,10 @@
 //! The sign bit 0x20000000 of the constructor of the dimension data (0x383d00, task X.6, part b) removed the 105 rows
 //! of `NOT_NEGATIVE`. Then the first data flags difference of `p4_linear_pattern` and `p4_linear_pattern_numeric` is
 //! the root lock bit 0x00800000 of a system d node.
+//!
+//! The walk of the system radius list (+152) in step 4 of `process_statuses` (0x6480f0, the decompiled lines 215 to
+//! 240) removed the 2 rows of `SYSTEM_RADII`: the status of the r node of a radius drag in `c8_radius_drag` and
+//! `comsol_drag_failed`.
 
 /// The suffix of the name of the variant with the query callbacks.
 const QUERIES_SUFFIX: &str = "_with_queries";
@@ -66,13 +70,6 @@ pub const PASSIVE_BONDS: &str = "the plain path of resolve (0x90f230) of the por
 /// same address.
 pub const IMPLIED_COINCIDENCES: &str = "the port has no d node of DCM2_add_implied_line_point_coincidences (0x9f2340)";
 
-/// The cause of the status 0 (the original has 8 or 11) of the r node of a radius drag in the system radius list
-/// (+152). `set_list_output_statuses_r` (`crates/dcm-core/src/system/statuses.rs`) walks only the radius list (+160).
-/// Step 4 of `process_statuses` (0x6480f0, decompiled lines 215 to 240) walks +160 and then +152 with slot 43
-/// (`set_output_status`). The port keeps the status 0 of the constructor. From the decompiled text and the measured
-/// values, not with `gdb`.
-pub const SYSTEM_RADII: &str = "process_statuses (0x6480f0) of the port skips the system radius list +152";
-
 /// The cause of a row that the task X.6 did not measure.
 pub const NOT_MEASURED: &str = "the cause is not measured (task X.6)";
 
@@ -103,9 +100,7 @@ pub const KNOWN_STATE: &[(&str, &str, &str)] = &[
     ("c8_over_defined_rectangle", "order after step 62, partition 0, list unresolved, position 2, node 0: original 0, port 1", NOT_MEASURED),
     ("c8_over_defined_rectangle", "s_status after step 138, partition 0, list system_dimensions, position 0, node 0: original [11, 11, 11], port [11, 11, 1]", SYSTEM_STATUSES),
     ("c8_polygon", "s_status after step 87, partition 0, list system_dimensions, position 0, node 0: original [11, 11, 11], port [11, 11, 1]", SYSTEM_STATUSES),
-    ("c8_radius_drag", "status after step 40, partition 0, list system_radii, position 0, node 0: original 11, port 0", SYSTEM_RADII),
     ("c8_rectangle", "s_status after step 85, partition 0, list system_dimensions, position 0, node 0: original [11, 11, 11], port [11, 11, 1]", SYSTEM_STATUSES),
-    ("comsol_drag_failed", "status after step 30, partition 0, list system_radii, position 0, node 0: original 8, port 0", SYSTEM_RADII),
     ("g7g_circle_level_1_tangents", "s_status after step 3, partition 0, list system_dimensions, position 0, node 0: original [11, 11, 11], port [1, 1, 1]", PASSIVE_BONDS),
     ("g7g_circle_level_1_tangents", "status after step 3, partition 0, list system_dimensions, position 0, node 0: original 11, port 3", PASSIVE_BONDS),
     ("j1_b4_journal", "s_status after step 10, partition 0, list resolved, position 2, node 0: original [12, 13, 11], port [13, 13, 11]", NOT_MEASURED),
