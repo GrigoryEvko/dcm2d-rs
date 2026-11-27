@@ -27,6 +27,8 @@
 //! - [`solve`]: `DCM_evaluate`, `DCM_re_evaluate`, `DCM_reset`, `DCM_undo_evaluation`, and `DCM_dynamic_evaluateg`
 //! - [`query`]: `DCM_status_g`, `DCM_status_d`, `DCM_status_r`, `DCM_set_option`, and `DCM_set_option2`.
 //! - [`balance`]: the constraint balance, `DCM_constraint_balance`.
+//! - [`accessors`]: the application pointers of the nodes and the evaluation types, `DCM_application_*_pointer`,
+//!   `DCM_change_*_pointer`, and `DCM_last_evaluation_type*`.
 //!
 //! [`frustum`] calls the callbacks of the application, and [`handles`] gives the C pointers of the nodes.
 //!
@@ -43,6 +45,7 @@
 //! - The application calls a system during a call of the same system, for example from a callback.
 //! - The library must call a callback that has no function and no default.
 
+pub mod accessors;
 pub mod app_pointer;
 pub mod balance;
 pub mod curves;

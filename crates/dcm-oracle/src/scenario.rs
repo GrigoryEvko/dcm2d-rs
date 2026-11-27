@@ -518,6 +518,29 @@ pub enum Step {
         #[serde(default = "lower_side")]
         side: EnumValue,
     },
+    /// `DCM_application_g_pointer`, `DCM_application_d_pointer`, `DCM_application_r_pointer`,
+    /// `DCM_application_v_pointer`, `DCM_application_e_pointer`, or `DCM_application_p_pointer`, by the kind of the
+    /// node. The log gives the pointer that the library returns.
+    ApplicationPointer {
+        /// The id of the node
+        id: u32,
+    },
+    /// `DCM_change_g_pointer` thru `DCM_change_p_pointer`, by the kind of the node, with the application pointer of the
+    /// id `app`. The callbacks of the node then get the new pointer. Thus change the pointer back before a step that
+    /// can send a callback of the node.
+    ChangePointer {
+        /// The id of the node
+        id: u32,
+        /// The id whose application pointer the node gets
+        app: u32,
+    },
+    /// `DCM_last_evaluation_type` without a node, or `DCM_last_evaluation_type_g` thru `DCM_last_evaluation_type_p`
+    /// by the kind of the node.
+    LastEvaluationType {
+        /// The id of the node, or `None` for the system
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        id: Option<u32>,
+    },
 }
 
 /// The default of the side of [`Step::SplineEvaluator`].

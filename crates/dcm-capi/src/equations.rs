@@ -47,7 +47,7 @@ fn v_pointer(system: &System<CApp>, v: Id<GNode>) -> *mut ffi::v_node {
 /// Return the core node of the C pointer of a p node, or stop the process. The core makes no p node (refer to
 /// `dcm_core::system::p_node`), thus each pointer stops the process: a pointer that is not a live node, and a live
 /// node of a different kind. O(1).
-fn p_node(system: &System<CApp>, name: &str, pointer: *mut ffi::p_node) -> Id<PNode> {
+pub(crate) fn p_node(system: &System<CApp>, name: &str, pointer: *mut ffi::p_node) -> Id<PNode> {
     let _ = node(system, name, pointer.cast());
     fatal(name, "the node is not a p node")
 }

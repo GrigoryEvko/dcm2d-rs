@@ -146,6 +146,7 @@ macro_rules! for_each_scenario {
             s5_erase_line_with_dimensions,
             s5_erase_radius,
             two_points,
+            x1_accessors,
         );
     };
 }

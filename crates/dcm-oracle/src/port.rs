@@ -220,6 +220,11 @@ impl PortApp {
         self.state.borrow_mut().number(object)
     }
 
+    /// Return the log value of an application pointer, as the C runner records a pointer that the library returns.
+    fn app_value(&self, pointer: AppPtr) -> Value {
+        self.state.borrow_mut().pointer(pointer)
+    }
+
     /// Run the body of the callback `name` and record it, as the function `callback` of [`frustum`] does.
     ///
     /// If the scenario does not register the callback, the result is `default`, with no entry. If the body gives an
@@ -1357,6 +1362,9 @@ pub const fn op_name(step: &Step) -> &'static str {
         Step::HelpParameter { .. } => "help_parameter",
         Step::HelpParameters { .. } => "help_parameters",
         Step::SplineEvaluator { .. } => "spline_evaluator",
+        Step::ApplicationPointer { .. } => "application_pointer",
+        Step::ChangePointer { .. } => "change_pointer",
+        Step::LastEvaluationType { .. } => "last_evaluation_type",
     }
 }
 
@@ -1642,6 +1650,9 @@ impl PortPlay {
                 *derivatives,
                 side.resolve_int("DCM_discontinuity_side")?,
             ),
+            Step::ApplicationPointer { id } => self.application_pointer(*id),
+            Step::ChangePointer { id, app } => self.change_pointer(*id, *app),
+            Step::LastEvaluationType { id } => self.last_evaluation_type(*id),
         })
     }
 
@@ -2356,6 +2367,113 @@ impl PortPlay {
             self.guarded(|system| system.reset_manager(false, false))?;
         }
         self.finish_return("DCM_set_option2", Some(Value::Int((outcome.code as i32).into())));
+        Ok(())
+    }
+}
+
+/// Return the letter of the kind of a node in the names of the C functions, for example `g` in
+/// `DCM_application_g_pointer`.
+fn kind_letter(object: PortPointer) -> char {
+    match object {
+        PortPointer::G(_) => 'g',
+        PortPointer::D(_) => 'd',
+        PortPointer::R(_) => 'r',
+        PortPointer::V(_) => 'v',
+        PortPointer::E(_) => 'e',
+        PortPointer::P(_) => 'p',
+        other => unreachable!("a step of an accessor gives a node, not {other:?}"),
+    }
+}
+
+/// The steps of the accessors: `application_pointer`, `change_pointer`, and `last_evaluation_type`, as the C runner
+/// records them.
+impl PortPlay {
+    /// Return the object of the live node of an id, or record why the runner does not do the step, with the texts of
+    /// the C runner.
+    fn live_object(&self, id: u32, op: &str) -> Option<PortPointer> {
+        let object = match self.nodes.get(&id).copied() {
+            Some(PortNode::G(Some(g))) => PortPointer::G(g),
+            Some(PortNode::D(Some(d))) => PortPointer::D(d),
+            Some(PortNode::R(Some(r))) => PortPointer::R(r),
+            Some(PortNode::E(Some(e))) => PortPointer::E(e),
+            Some(PortNode::V(v)) => PortPointer::V(v),
+            Some(PortNode::P(Some(p))) => PortPointer::P(p),
+            Some(_) => {
+                self.not_done(op, format!("the library gave a null node for {id}"));
+                return None;
+            }
+            None => {
+                self.not_done(op, format!("the node {id} is not in the system"));
+                return None;
+            }
+        };
+        Some(object)
+    }
+
+    /// The step `application_pointer`: `DCM_application_*_pointer` by the kind of the node.
+    fn application_pointer(&mut self, id: u32) -> StepOutcome {
+        let Some(object) = self.live_object(id, "application_pointer") else {
+            return Ok(());
+        };
+        let name = format!("DCM_application_{}_pointer", kind_letter(object));
+        self.call(&name, vec![self.system.app.number(object)]);
+        let app = self.guarded(|system| match object {
+            PortPointer::G(g) | PortPointer::V(g) => system.application_pointer_g(g),
+            PortPointer::D(d) => system.application_pointer_d(d),
+            PortPointer::R(r) => system.application_pointer_r(r),
+            PortPointer::E(e) => system.application_pointer_e(e),
+            PortPointer::P(p) => system.application_pointer_p(p),
+            other => unreachable!("the step gives a node, not {other:?}"),
+        })?;
+        let value = self.system.app.app_value(app);
+        self.finish_return(&name, Some(value));
+        Ok(())
+    }
+
+    /// The step `change_pointer`: `DCM_change_*_pointer` by the kind of the node, with the application pointer of the
+    /// id `app`.
+    fn change_pointer(&mut self, id: u32, app: u32) -> StepOutcome {
+        let Some(object) = self.live_object(id, "change_pointer") else {
+            return Ok(());
+        };
+        let name = format!("DCM_change_{}_pointer", kind_letter(object));
+        self.call(&name, vec![self.system.app.number(object), Value::App(app)]);
+        let to = app_ptr(app);
+        self.guarded(|system| match object {
+            PortPointer::G(g) | PortPointer::V(g) => system.change_pointer_g(g, to),
+            PortPointer::D(d) => system.change_pointer_d(d, to),
+            PortPointer::R(r) => system.change_pointer_r(r, to),
+            PortPointer::E(e) => system.change_pointer_e(e, to),
+            PortPointer::P(p) => system.change_pointer_p(p, to),
+            other => unreachable!("the step gives a node, not {other:?}"),
+        })?;
+        self.finish_return(&name, None);
+        Ok(())
+    }
+
+    /// The step `last_evaluation_type`: `DCM_last_evaluation_type`, or `DCM_last_evaluation_type_*` by the kind of the
+    /// node.
+    fn last_evaluation_type(&mut self, id: Option<u32>) -> StepOutcome {
+        let Some(id) = id else {
+            self.call("DCM_last_evaluation_type", Vec::new());
+            let result = self.system.last_evaluation_type() as i32;
+            self.finish_return("DCM_last_evaluation_type", Some(Value::Int(result.into())));
+            return Ok(());
+        };
+        let Some(object) = self.live_object(id, "last_evaluation_type") else {
+            return Ok(());
+        };
+        let name = format!("DCM_last_evaluation_type_{}", kind_letter(object));
+        self.call(&name, vec![self.system.app.number(object)]);
+        let result = self.guarded(|system| match object {
+            PortPointer::G(g) | PortPointer::V(g) => system.last_evaluation_type_g(g),
+            PortPointer::D(d) => system.last_evaluation_type_d(d),
+            PortPointer::R(r) => system.last_evaluation_type_r(r),
+            PortPointer::E(e) => system.last_evaluation_type_e(e),
+            PortPointer::P(p) => system.last_evaluation_type_p(p),
+            other => unreachable!("the step gives a node, not {other:?}"),
+        })?;
+        self.finish_return(&name, Some(Value::Int(result.into())));
         Ok(())
     }
 }

@@ -235,6 +235,25 @@ impl DcmApi {
                 c"_ZN16dimension_system16spline_evaluatorEP6g_nodedi22DCM_discontinuity_sidePd"
             ),
             add_dp: method!(library, c"_ZN16dimension_system5add_dEPvP6p_nodeS2_"),
+            application_g_pointer: method!(library, c"_ZN16dimension_system19application_pointerEP6g_node"),
+            application_d_pointer: method!(library, c"_ZN16dimension_system19application_pointerEP6d_node"),
+            application_r_pointer: method!(library, c"_ZN16dimension_system19application_pointerEP6r_node"),
+            application_v_pointer: method!(library, c"_ZN16dimension_system19application_pointerEP6v_node"),
+            application_e_pointer: method!(library, c"_ZN16dimension_system19application_pointerEP6e_node"),
+            application_p_pointer: method!(library, c"_ZN16dimension_system19application_pointerEP6p_node"),
+            change_g_pointer: method!(library, c"_ZN16dimension_system14change_pointerEP6g_nodePv"),
+            change_d_pointer: method!(library, c"_ZN16dimension_system14change_pointerEP6d_nodePv"),
+            change_r_pointer: method!(library, c"_ZN16dimension_system14change_pointerEP6r_nodePv"),
+            change_v_pointer: method!(library, c"_ZN16dimension_system14change_pointerEP6v_nodePv"),
+            change_e_pointer: method!(library, c"_ZN16dimension_system14change_pointerEP6e_nodePv"),
+            change_p_pointer: method!(library, c"_ZN16dimension_system14change_pointerEP6p_nodePv"),
+            last_evaluation_type: method!(library, c"_ZN16dimension_system20last_evaluation_typeEv"),
+            last_evaluation_type_g: method!(library, c"_ZN16dimension_system20last_evaluation_typeEP6g_node"),
+            last_evaluation_type_d: method!(library, c"_ZN16dimension_system20last_evaluation_typeEP6d_node"),
+            last_evaluation_type_r: method!(library, c"_ZN16dimension_system20last_evaluation_typeEP6r_node"),
+            last_evaluation_type_v: method!(library, c"_ZN16dimension_system20last_evaluation_typeEP6v_node"),
+            last_evaluation_type_e: method!(library, c"_ZN16dimension_system20last_evaluation_typeEP6e_node"),
+            last_evaluation_type_p: method!(library, c"_ZN16dimension_system20last_evaluation_typeEP6p_node"),
         })
     }
 }
