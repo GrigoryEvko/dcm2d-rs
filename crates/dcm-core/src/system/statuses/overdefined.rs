@@ -133,6 +133,10 @@ impl<F: Application> System<F> {
             "old_algorithm (0x319750) on the loop of a lock direction comes with the task of the locks (X.5 c)"
         );
         assert!(
+            self.partitions[p].plan.zero_triangle_loops.is_empty(),
+            "old_algorithm (0x319750) on the loop of a zero triangle comes with task B.5"
+        );
+        assert!(
             !self.symmetry_star_loop(p),
             "old_algorithm (0x319750) on the loop of a symmetry star comes with task B.4"
         );

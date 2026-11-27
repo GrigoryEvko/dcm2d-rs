@@ -721,22 +721,18 @@ impl<F: Application> System<F> {
     ///
     /// Only a COINCIDENT between two geometries of one class sets bit 0 (`set_identity`). A CONCENTRIC between two
     /// points is such a d node, because `just_constructed` changes it to a COINCIDENT. With a d node (a3), the
-    /// function returns at its start if the class of g2 (+144) is the class of g1.
+    /// function returns at its start if the class of g2 (+144) is the class of g1. Refer to
+    /// [`Self::prune_identity_class_of_new`] for the other steps.
     ///
     /// # Panics
     ///
-    /// For two classes that are not the same: the walk of `prune_identity_class` with a3, `my_set`, `make_passive`,
-    /// and `identity_unbreakable_class` (0x48ca40) is not ported (task K.3).
-    fn prune_new_identity(&self, g1: Id<GNode>, g2: Id<GNode>, d: Id<DNode>) {
+    /// As [`Self::prune_identity_class_of_new`] (task K.3).
+    fn prune_new_identity(&mut self, g1: Id<GNode>, g2: Id<GNode>, d: Id<DNode>) {
         if self.d_nodes[d].flags & IDENTITY == 0 {
             return;
         }
-        let (class, own) = (self.g_nodes[g2].identity_class, self.g_nodes[g1].identity_class);
-        assert!(
-            class == own,
-            "prune_identity_class (0x48d470) of make_constraint (0x5f0ff0) for the classes {own} and {class} comes \
-             with task K.3"
-        );
+        let class = self.g_nodes[g2].identity_class;
+        self.prune_identity_class_of_new(g1, class, d);
     }
 
     /// `DCM2_g_node::make_constraint(g2, kind, D, alignment, a5)` (0x6003f0) on `g1` with a5 true: the d node of the
@@ -1159,9 +1155,32 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "prune_identity_class (0x48d470) of make_constraint (0x5f0ff0) for the classes 1 and 2")]
-    fn a_coincident_of_two_classes_needs_the_prune() {
+    fn a_coincident_of_two_classes_gives_the_class_of_g2_to_the_identicals_of_g1() {
         let (mut s, g, list) = two_points(1, 2);
+        // A third point 3 of the class 1, identical to the point 1.
+        s.app.shapes.insert(3, Shape::Point([0.0, 0.0]));
+        let third = s.add_g(AppPtr::from_addr(3)).expect("a point");
+        s.g_nodes[third].identity_class = 1;
+        let identity = s.make_unpruned_constraint(g[0], third, ConstraintKind::COINCIDENT, list);
+        assert_eq!(s.d_nodes[identity].flags, 0x101);
+        let d = s.make_constraint(g[0], g[1], ConstraintKind::COINCIDENT, list);
+        assert_eq!(s.d_nodes[d].flags, 0x101);
+        let classes = [g[0], g[1], third].map(|x| s.g_nodes[x].identity_class);
+        assert_eq!(
+            classes,
+            [2, 2, 2],
+            "prune_identity_class (0x48d470) recurses into the identity of the point 3"
+        );
+    }
+
+    #[test]
+    #[should_panic(expected = "the prune of a redundant identity in prune_identity_class (0x48d470)")]
+    fn an_identity_to_a_node_of_the_new_class_needs_the_prune() {
+        let (mut s, g, list) = two_points(1, 2);
+        s.app.shapes.insert(3, Shape::Point([0.0, 0.0]));
+        let third = s.add_g(AppPtr::from_addr(3)).expect("a point");
+        s.g_nodes[third].identity_class = 2;
+        let _ = s.make_unpruned_constraint(g[0], third, ConstraintKind::COINCIDENT, list);
         let _ = s.make_constraint(g[0], g[1], ConstraintKind::COINCIDENT, list);
     }
 

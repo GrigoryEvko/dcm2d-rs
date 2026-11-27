@@ -40,9 +40,6 @@ const EQUAL_MAJOR_RADIUS: i32 = 44;
 const EQUAL_MINOR_RADIUS: i32 = 45;
 /// The internal type 41: the d node of a symmetry star that `DCM2_symmetric_d_node::make_star` makes.
 const SYMMETRY_STAR: i32 = 41;
-/// The geometry types of the concentric buckets of `prune_parallel_profiles`: the bits 0 (point), 2 (circle),
-/// and 12 (fixed-radius circle) of the constant 4101.
-const PROFILE_TYPES: u64 = 4101;
 
 /// Panic for a path of the original that the slice does not reach.
 fn not_in_slice(function: &str, address: u32, task: &str) -> ! {
@@ -277,7 +274,14 @@ impl<F: Application> System<F> {
         // `DCM2_prune_constraints_from_fixed_rt_nodes` (line 1923), and the tests of the lines 1925 and 1929. Then
         // `DCM2_pattern_implies_coincident(unknown_list, null)` (line 1931) after the 17th of the 34 tests, and the tests
         // of the lines 1935 to 2191, with the p node rules after the line 2093 (`p_node_rules_at_prune_end`).
-        if self.abort_tests(7) {
+        // `DCM2_imply_spline_control_constraints(unknown_list, system_dimension_list, true)` (line 1801) comes after
+        // the second test, and the caller does not read its result.
+        if self.abort_tests(2) {
+            return false;
+        }
+        let (unknown, system) = (self.partitions[p].unknown, self.partitions[p].system_dimensions);
+        let _ = self.imply_spline_control_constraints(unknown, system, true);
+        if self.abort_tests(5) {
             return false;
         }
         self.rt_spider(p);
@@ -341,8 +345,12 @@ impl<F: Application> System<F> {
             self.add_simple_constraints(fixed_ne);
         }
         // `DCM2_make_t_node_implications(1)` (line 601) gives `false` with no t node. After a start again,
-        // `DCM2_tan_tan_par_alignments` (line 608) runs: measured, it gives `false` and changes no node.
+        // `DCM2_tan_tan_par_alignments` (line 608) runs: measured, it gives `false` and changes no node. Its guard
+        // stops where it can act.
         flags.simple_constraints = false;
+        if flags.alignments {
+            self.guard_tan_tan_par_alignments(p);
+        }
         self.prune_identical_parameter_equations(p);
         self.aborts(1)?;
         if !flags.equivalents {
@@ -374,7 +382,7 @@ impl<F: Application> System<F> {
         self.aborts(9)?;
         self.pseudo_fixed_line_reads(p);
         self.aborts(1)?;
-        self.strip_zero_triangles(p, fixed_ne.list);
+        again(self.strip_zero_triangles(p, fixed_ne.list))?;
         // The tests of the lines 976 to 1020 with `DCM2_equal_para_imply::imply` (line 1003) after the third,
         // `DCM2_constraints_implied_by_symmetry(.., true)` (line 1026), the test of the line 1033,
         // `DCM2_constraints_implied_by_pin` (line 1038), and the tests of the lines 1047 to 1106.
@@ -389,7 +397,12 @@ impl<F: Application> System<F> {
             !self.constraints_implied_by_pin(p),
             "the start of the rules again after DCM2_constraints_implied_by_pin (0x84ea50) comes with task B.4"
         );
-        self.aborts(9)?;
+        // `DCM2_imply_spline_control_constraints(unknown_list, system_dimension_list, false)` (line 1061) comes after
+        // the third of the nine tests.
+        self.aborts(3)?;
+        let (unknown, system) = (self.partitions[p].unknown, self.partitions[p].system_dimensions);
+        again(self.imply_spline_control_constraints(unknown, system, false))?;
+        self.aborts(6)?;
         if best {
             self.strip_zero_diamonds(p);
             self.aborts(1)?;
@@ -517,20 +530,10 @@ impl<F: Application> System<F> {
     /// each d node of the list, also before a passive one, and an abort stops the list. Then
     /// `strip_zero_circle_line_point_triangle` runs with no abort test.
     ///
-    /// Not ported: the rules of the d nodes (`zero_triangle`, `zero_tangent_triangle`,
-    /// `DCM2_imply_symmetry_identicals`, `DCM2_symmetry_triangle`, and `DCM2_pattern_identical`). The port uses the
-    /// result `false`, as for the other rules. After the abort test of each d node,
-    /// [`Self::guard_pattern_identical`] stops where `DCM2_pattern_identical` (0x7d72b0) can act.
-    fn strip_zero_triangles(&mut self, p: Id<Partition>, fixed_ne: Id<NodeList<DNode>>) {
-        let q = &self.partitions[p];
-        for list in [fixed_ne, q.dimensions, q.system_dimensions] {
-            for d in nodes_of(&self.d_nodes, &self.d_lists, list) {
-                if self.user_abort(false) {
-                    break;
-                }
-                self.guard_pattern_identical(d);
-            }
-        }
+    /// The rules of the d nodes are in the module `zero_triangles` ([`Self::strip_all_zero_triangles`]). The result is
+    /// `true` if a rule acts: the rules start again (`LABEL_335`).
+    fn strip_zero_triangles(&mut self, p: Id<Partition>, fixed_ne: Id<NodeList<DNode>>) -> bool {
+        self.strip_all_zero_triangles(p, fixed_ne)
     }
 
     /// The abort test of `DCM2_strip_zero_diamonds(unknown_list, system_dimension_list, a3)` (0x37d230) for the
@@ -1238,40 +1241,6 @@ impl<F: Application> System<F> {
             }
             self.g_lists.remove(bucket);
         }
-    }
-
-    /// The entry test of `DCM2_prune_parallel_profiles(data, lists, 2c + 1, tangents, L)` (0xa30f00, decompiled
-    /// lines 88 to 128). O(c).
-    ///
-    /// The function does nothing if the global data count of the TANGENT constraints (+44) is 0. Else it counts
-    /// the lists 1 to c with two nodes or more whose head is a point, a circle, or a fixed-radius circle. It does
-    /// nothing if the count is 1 or less.
-    ///
-    /// # Panics
-    ///
-    /// If the count is 2 or more: the parallel profiles (`DCM2_parallel_profile::pp_pair`) come with task L.3.
-    fn prune_parallel_profiles(&self, p: Id<Partition>, buckets: &[Id<NodeList<GNode>>]) {
-        if self.partitions[p].global_data.tangents == 0 {
-            return;
-        }
-        let classes = buckets.len() / 2;
-        let marked = buckets[1..=classes]
-            .iter()
-            .filter(|&&b| {
-                let Some(head) = self.g_lists[b].head() else {
-                    return false;
-                };
-                // The unsigned test type <= 12, then the bit of the type in 4101.
-                let kind = self.geometry(head).kind.0;
-                self.g_nodes[head].links.next() != Some(head)
-                    && (0..=12).contains(&kind)
-                    && PROFILE_TYPES & (1 << kind) != 0
-            })
-            .count();
-        assert!(
-            marked <= 1,
-            "the parallel profiles of DCM2_prune_parallel_profiles (0xa30f00) come with task L.3"
-        );
     }
 }
 

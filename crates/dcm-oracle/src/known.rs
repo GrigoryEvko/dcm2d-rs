@@ -38,66 +38,18 @@
 /// (`DCM2_circular_pattern_node::initialise_value`, slot 373 at 0x7a3fe0, from `initialise_after_constraints`, slot
 /// 197). Thus the point does not move, and the pattern node gets `g_status(10, 11)` and the under-defined bit 512.
 ///
-/// The eight rows of `x2_comsol_model1`, `x2_comsol_model2`, `x2_comsol_polygon`, and `x2_comsol_fillet` are the abort
-/// tests of `prune_overconstrained` (0x644410) in the first solve after the add of the horizontal line. The port gives
-/// fewer `abort_dcm` callbacks than the original before the first `transform` (38 in `x2_comsol_model2`: the entry
-/// 1563 of the record and the entry 1525 of the port). Measured with `gdb` in the four scenarios: in the original, the
-/// static `strip_zero_triangles` (0xa288e0) of "d_fixed_ne" gives `true` (a rule of the COINCIDENT with no
-/// application pointer in that list acts). Then the system dimension list has a second COINCIDENT with no application
-/// pointer, and the rules of the prune run again. Thus the first prune of `x2_comsol_model2` has 222 abort tests, and
-/// the port, which gives `false` for each rule, has 178. This rule is the primary measured cause: the resolve loop of
-/// the solve also gives a different number of abort tests (9 and 8 in the original, 7 and 11 in the port, before and
-/// after the first split), which can come from the second COINCIDENT. In `x2_comsol_model3`, the function gives
-/// `false` before the first split, and the port does all steps with no difference. The split of the line (task G.7,
-/// part c) comes after this prune. Before that task, the port stopped at the split, in the middle of the same
-/// `abort_dcm` entries, thus no compare found the difference. The coordinator must confirm the task names of the rows.
+/// Task B.5 part x removed the eight rows of `x2_comsol_model1`, `x2_comsol_model2`, `x2_comsol_polygon`, and
+/// `x2_comsol_fillet`. In the first solve after the add of the horizontal line, `zero_triangle` (0xa261c0) of
+/// "d_fixed_ne" makes a COINCIDENT of two parallel lines and prunes a COINCIDENT of the application. Then the rules of
+/// `prune_overconstrained` (0x644410) start again (`dcm_core::system::zero_triangles`). The types tables of that solve
+/// are not complete (`DCM2_type_class::between_fixed_consistent`, 0xb32ac0, of one fixed class, task B.5 part u), thus
+/// `zero_triangle` uses the measured results of its reads of the classes. Then `x2_comsol_model2` does all steps.
 ///
 /// Task X.5 part d removed the two rows of `vt_rectangle_sides`. `DCM2_r_node_list::initialise` (0x72e8c0)
 /// initialises the lock r nodes after the walk of the list, in the opposite sequence of the list. Thus the radius list
 /// (lock of 13, lock of 21) makes the internal line of 21 first, and the unknown list before the first resolve is
 /// (internal line, 21, 7, 6, 4, 1, 9, internal line, 13, 2). Measured with `gdb` in `empty_unknown_list` (0x640260).
-pub const KNOWN_DIFFERENCES: &[(&str, usize, &str)] = &[
-    (
-        "x2_comsol_fillet",
-        2074,
-        "K.7 (the zero triangle rules of strip_zero_triangles, 0xa288e0)",
-    ),
-    (
-        "x2_comsol_fillet_with_queries",
-        2074,
-        "K.7 (the zero triangle rules of strip_zero_triangles, 0xa288e0)",
-    ),
-    (
-        "x2_comsol_model1",
-        2169,
-        "K.7 (the zero triangle rules of strip_zero_triangles, 0xa288e0)",
-    ),
-    (
-        "x2_comsol_model1_with_queries",
-        2169,
-        "K.7 (the zero triangle rules of strip_zero_triangles, 0xa288e0)",
-    ),
-    (
-        "x2_comsol_model2",
-        1525,
-        "K.7 (the zero triangle rules of strip_zero_triangles, 0xa288e0)",
-    ),
-    (
-        "x2_comsol_model2_with_queries",
-        1525,
-        "K.7 (the zero triangle rules of strip_zero_triangles, 0xa288e0)",
-    ),
-    (
-        "x2_comsol_polygon",
-        1643,
-        "K.7 (the zero triangle rules of strip_zero_triangles, 0xa288e0)",
-    ),
-    (
-        "x2_comsol_polygon_with_queries",
-        1643,
-        "K.7 (the zero triangle rules of strip_zero_triangles, 0xa288e0)",
-    ),
-];
+pub const KNOWN_DIFFERENCES: &[(&str, usize, &str)] = &[];
 
 /// The number of registration entries in a log of the C library: the call `DCM_register_frustum_functions` and its
 /// return. The log of the core does not have them.

@@ -255,6 +255,7 @@ impl<F: Application> System<F> {
     /// O(n) in the r nodes.
     pub(crate) fn clean_up_lock_r_nodes(&mut self, p: Id<Partition>) {
         self.partitions[p].plan.lock_loops.clear();
+        self.partitions[p].plan.zero_triangle_loops.clear();
         let Some(radii) = self.partitions[p].radii else {
             return;
         };
