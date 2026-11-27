@@ -22,9 +22,11 @@ use crate::system::prepare::maxsd;
 const RADIUS_BITS: u32 = 0x404;
 /// The constant at 0xb89010 of the one value t of `DCM2_r_cp_pl_l` (step 4, A > |u2 · u3|).
 const HALF: f64 = 0.5;
-/// The code of a point, a tangent line, and a line through the centre (0x58d0cc).
+/// The code 21952 + 812 (0x58d0cc): the partners of the bonds 0, 1, and 2 are a line (the bond 0, to the centre), a
+/// line, and a point.
 const CP_PL_L: i32 = 22_764;
-/// The code of a line through the centre, a tangent line, and a point, with the bond 0 to the centre (0x58d0ba).
+/// The code 21952 + 29 (0x58d0ba): the partners of the bonds 0, 1, and 2 are a line (the bond 0, to the centre), a
+/// point, and a line.
 const CP_LP_L: i32 = 21_981;
 
 /// Panic for a root path that this port does not have yet.
@@ -40,9 +42,9 @@ impl GeometrySolver<'_> {
     /// 2. The code is `28·a0 + 784·a1 + a2`, with a the alias of the partner of each bond (`gm_alias_f`). The code
     ///    gets 21952 for the byte +129 ("to the centre") of the bond 0, 43904 for the bond 1, and 87808 for the
     ///    bond 2.
-    /// 3. The code 22764 (the aliases 0, 1, 0 with the bond 0 to the centre): [`r_cp_pl_l`] of the bonds 2, 1, and 0,
+    /// 3. The code 22764 (the aliases 1, 1, 0 with the bond 0 to the centre): [`r_cp_pl_l`] of the bonds 2, 1, and 0,
     ///    in this order (0x58d650).
-    /// 4. The code 21981 (the aliases 0, 0, 1 with the bond 0 to the centre): [`r_cp_pl_l`] of the bonds 1, 2, and 0,
+    /// 4. The code 21981 (the aliases 1, 0, 1 with the bond 0 to the centre): [`r_cp_pl_l`] of the bonds 1, 2, and 0,
     ///    in this order (0x58d5e0, 0x58d33e, and 0x58d263).
     ///
     /// Measured with `gdb` in `x2_comsol_model1` (step 762): in `DCM2_variable_circle_set_g_g_g_root` (0x9474c0) the

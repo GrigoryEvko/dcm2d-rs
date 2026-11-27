@@ -371,11 +371,13 @@ mod tests {
         assert!(s.would_be_to_circle_centre(h[0], n[0]));
         assert!(!s.would_be_to_circle_centre(h[1], n[0]) && !s.would_be_to_circle_centre(h[2], n[0]));
         assert!(!s.cp_pl_l_unresolvable([h[2], h[1], h[0]]));
-        // The root is 4 + 1, plus 1 if the second centre is not farther from (1, 0) than the first. The two centres
-        // (1 ± √0.42, 0) are at the same distance, thus only the rounding selects 5 or 6. (f1 − c) · u3 = −0.5 and
-        // (m2 − f2) × u2 = √½ do not add 8 or 16.
-        let root = s.variable_circle_set_g_g_g_root(n[0], h, true);
-        assert!(matches!(root, 5 | 6), "{root}");
+        assert!(s.variable_circle_set_g_g_g_root(n[0], h, true) >= 0);
+        assert!(!s.unresolvable_circle(n[0], h));
+        // The point (0.5, 0.5) on the tangent line: e = 0, the discriminant is 0.125 − 0.125, thus one double root and
+        // two equal centres. The root is 4 + 1 + 1 (the second centre is not farther than the first). (f1 − c) · u3 =
+        // −0.5 and (m2 − f2) × u2 = √½ do not add 8 or 16.
+        let (mut s, n, h) = crossing([0.5, 0.5]);
+        assert_eq!(s.variable_circle_set_g_g_g_root(n[0], h, true), 6);
         assert!(!s.unresolvable_circle(n[0], h));
         // The point (0.2, 1): |y| > |x|, thus no circle, the root −1, and an unresolvable circle.
         let (mut s, n, h) = crossing([0.2, 1.0]);

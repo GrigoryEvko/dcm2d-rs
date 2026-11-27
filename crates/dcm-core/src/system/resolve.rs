@@ -1649,7 +1649,8 @@ impl<F: Application> System<F> {
     ///   modes 1, 2, and 3.
     /// - k = 2: `two_bond_s_index`, the solver of the two bonds.
     /// - k = 3: `three_bond_s_index`, the solver of the three bonds.
-    /// - k = 4: `point_4ed_case` or `DCM2_s_e_conp_2d_1a`.
+    /// - k = 4: `point_4ed_case` for a point, `DCM2_s_e_conp_2d_1a` for an ellipse, and the case 4 (2.0) for each
+    ///   other type.
     /// - k more than 4: the case 2 with 0.0.
     ///
     /// The cases go through `LABEL_39` (the s index data of the case 4) and `LABEL_40` (decompiled lines 656 to
@@ -1666,8 +1667,8 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For one bond with correct s indices (`s_index_from_one`, task L.6), for four bonds (`point_4ed_case`, task
-    /// L.6), and for the codes with their own s index (1, 5, 7 to 15, 22 to 31, task B.4). For three bonds: the
+    /// For one bond with correct s indices (`s_index_from_one`, task L.6), for a point with four bonds
+    /// (`point_4ed_case`, task L.6), for an ellipse with four bonds (task B.3), and for the codes with their own s index (1, 5, 7 to 15, 22 to 31, task B.4). For three bonds: the
     /// panics of `three_bond_s_index` (for example the local subdiagram of the case 1, task N.3). For two bonds: a star d node that is not of a midpoint (task B.4), the correct s
     /// indices (task K.5), and the panics of [`GeometrySolver::s_index`], for example a variable circle
     /// (`s_index_from_two_non_rigid`, task G.7).
@@ -1714,11 +1715,20 @@ impl<F: Application> System<F> {
             [_] => not_in_slice("DCM2_geometry_solver::s_index_from_one", 0x90_fa80, "L.6"),
             [h2, h1] => self.two_bond_s_index(g, h1, h2, radial),
             [h3, h2, h1] => self.three_bond_s_index(g, [h1, h2, h3]),
-            [_, _, _, _] => not_in_slice(
-                "DCM2_midpoint_index::point_4ed_case and DCM2_s_e_conp_2d_1a (the s index of four bonds)",
-                0x90_fa80,
-                "L.6",
-            ),
+            // Decompiled lines 776 to 868: the type of the geometry of the node (+208, +24) selects the path.
+            [_, _, _, _] => match self.geometries[node.geometry].kind.0 {
+                0 => not_in_slice(
+                    "DCM2_midpoint_index::point_4ed_case (the s index of a point with four bonds)",
+                    0x90_fa80,
+                    "L.6",
+                ),
+                3 => not_in_slice(
+                    "DCM2_s_e_conp_2d_1a (the s index of an ellipse with four bonds)",
+                    0x90_fa80,
+                    "B.3",
+                ),
+                _ => SIndex::new(SIndexCase::LARGE),
+            },
             // The `default` of the switch (decompiled lines 869 to 872).
             _ => SIndex {
                 value: 0.0,
