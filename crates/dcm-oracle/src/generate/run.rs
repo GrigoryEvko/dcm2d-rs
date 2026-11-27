@@ -1,0 +1,945 @@
+//! The differential run of one model on the original and on the port, the class of the result, and the summary of
+//! many runs (task T.2).
+//!
+//! [`run_scenario`] plays a scenario on the original with [`Runner::original`], then on the port with [`PortRunner`],
+//! and gives an [`Outcome`]. The comparison has the rules of `tests/port.rs`: the registration call of the original is
+//! not in the comparison, the record is cut to the length of the log of a port that stopped, and an unfinished run of
+//! identical entries at the end of such a log does not count as agreement (refer to [`unfinished_run`]).
+//!
+//! The original can crash or hang. Thus the driver `examples/fuzz.rs` runs each model in a child process, and this
+//! module has no time limit. A [`Summary`] collects the outcomes, ranks the stops of the port by their normalised
+//! cause, and writes the tables and one example scenario for each cause.
+
+use std::collections::BTreeMap;
+use std::fmt::Write as _;
+use std::path::Path;
+use std::sync::{Mutex, PoisonError};
+use std::time::Instant;
+
+use serde::{Deserialize, Serialize};
+
+use super::{Rng, generate, knobs};
+use crate::log::{Entry, Log, Value};
+use crate::port::{PortRun, PortRunner, without_registration};
+use crate::scenario::EnumValue;
+use crate::{Error, Runner, Scenario, acquire, first_difference};
+
+/// The class of the result of one model.
+#[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
+#[serde(tag = "class", rename_all = "snake_case")]
+pub enum Class {
+    /// All entries agree to the end
+    Agree {
+        /// The number of entries of the log
+        entries: usize,
+    },
+    /// The port stopped at a step, and the entries before the stop agree
+    PortStop {
+        /// The cause of the stop
+        cause: String,
+        /// The normalised cause (refer to [`normalise`]), with the location of the panic
+        key: String,
+        /// The index of the step, or the number of steps for the delete of the system
+        step: usize,
+        /// The name of the step
+        op: String,
+        /// The number of entries that agree before the stop
+        agreed: usize,
+    },
+    /// An entry of the port is different from the entry of the original
+    Difference {
+        /// The index of the entry
+        index: usize,
+        /// The kind and the name of the entry of the original
+        key: String,
+        /// Where the two entries are different
+        detail: String,
+        /// The entry of the original
+        expected: String,
+        /// The entry of the port
+        actual: String,
+    },
+    /// The original crashed, hung, or gave an error
+    OriginalFailed {
+        /// What occurred
+        reason: String,
+    },
+    /// The child process reached the time limit after the run of the original
+    PortHang {
+        /// The time limit in seconds
+        seconds: u64,
+    },
+    /// The child process stopped in the port with no outcome, for example at a stack overflow, or the port runner
+    /// gave an error
+    PortFailed {
+        /// What occurred
+        reason: String,
+    },
+    /// The log of the original has an error entry of a step: the generator made a step that the runner cannot do. An
+    /// error entry of a callback (for example `line_direction` of a circle) is a behaviour of the library, thus it
+    /// stays in the comparison
+    GeneratorError {
+        /// The first error entry
+        reason: String,
+    },
+}
+
+impl Class {
+    /// Return the name of the class, as the JSON gives it.
+    #[must_use]
+    pub const fn name(&self) -> &'static str {
+        match self {
+            Self::Agree { .. } => "agree",
+            Self::PortStop { .. } => "port_stop",
+            Self::Difference { .. } => "difference",
+            Self::OriginalFailed { .. } => "original_failed",
+            Self::PortHang { .. } => "port_hang",
+            Self::PortFailed { .. } => "port_failed",
+            Self::GeneratorError { .. } => "generator_error",
+        }
+    }
+}
+
+/// The outcome of one model.
+#[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
+pub struct Outcome {
+    /// The name of the scenario
+    pub name: String,
+    /// The seed of the generator, or 0 for a scenario file
+    pub seed: u64,
+    /// The size argument of the generator, or 0 for a scenario file
+    pub size: usize,
+    /// The style of the model (`Under`, `Well`, or `Over`), or `file`
+    pub style: String,
+    /// The number of geometries
+    pub geometries: usize,
+    /// The number of dimensions
+    pub dimensions: usize,
+    /// The number of steps
+    pub steps: usize,
+    /// The time of the run of the original and of the port, in milliseconds
+    pub millis: [u64; 2],
+    /// The statuses of the d nodes and the r nodes after the first solve in the log of the original: the number of
+    /// statuses from `D_OVER_DEFINED` (3) to `D_NOT_SOLVED` (9), and the number of all statuses
+    pub statuses: [usize; 2],
+    /// The names of the dimension types of the scenario, each one time, in alphabetical sequence
+    #[serde(default)]
+    pub types: Vec<String>,
+    /// The class of the result
+    #[serde(flatten)]
+    pub class: Class,
+}
+
+/// Return the names of the dimension types of a scenario, each one time, in alphabetical sequence. O(n log n) in the
+/// dimensions.
+fn types(scenario: &Scenario) -> Vec<String> {
+    let mut names: Vec<String> = scenario
+        .dimensions
+        .iter()
+        .map(|d| match &d.d_type {
+            EnumValue::Name(name) => name.clone(),
+            EnumValue::Int(value) => value.to_string(),
+        })
+        .collect();
+    names.sort();
+    names.dedup();
+    names
+}
+
+impl Outcome {
+    /// Return an outcome of a model with no run, for a class that the driver gives.
+    #[must_use]
+    pub fn without_run(seed: u64, size: usize, class: Class) -> Self {
+        let scenario = generate(seed, size);
+        let mut outcome = Self::for_scenario(&scenario, class);
+        outcome.seed = seed;
+        outcome.size = size;
+        outcome.style = style_of(seed, size).to_owned();
+        outcome
+    }
+
+    /// Return an outcome of a scenario with the counts of the scenario, no seed, no times, and no statuses.
+    #[must_use]
+    pub fn for_scenario(scenario: &Scenario, class: Class) -> Self {
+        Self {
+            name: scenario.name.clone(),
+            seed: 0,
+            size: 0,
+            style: "file".to_owned(),
+            geometries: scenario.geometry.len(),
+            dimensions: scenario.dimensions.len(),
+            steps: scenario.steps.len(),
+            millis: [0, 0],
+            statuses: [0, 0],
+            types: types(scenario),
+            class,
+        }
+    }
+}
+
+/// Return the class of a child process of the driver that gave no outcome. `exit` is the exit status of a child that
+/// stopped, or `None` for a child that reached the time limit of `seconds`. `original_done` tells if the child wrote
+/// the mark after the run of the original, and `stderr` is the end of its standard error stream.
+#[must_use]
+pub fn child_class(exit: Option<&str>, original_done: bool, seconds: u64, stderr: &str) -> Class {
+    let tail = stderr.trim().replace('\n', " | ");
+    match (exit, original_done) {
+        (None, true) => Class::PortHang { seconds },
+        (None, false) => Class::OriginalFailed {
+            reason: format!("the original did not stop in {seconds} s"),
+        },
+        (Some(status), true) => Class::PortFailed {
+            reason: format!("the child stopped in the port with {status}: {tail}"),
+        },
+        (Some(status), false) => Class::OriginalFailed {
+            reason: format!("the child stopped before the end of the original with {status}: {tail}"),
+        },
+    }
+}
+
+/// Return the style of the generated model of a seed: `Under`, `Well`, or `Over`.
+#[must_use]
+pub fn style_of(seed: u64, size: usize) -> &'static str {
+    match knobs(&mut Rng::new(seed), size, false).style {
+        super::Style::Under => "Under",
+        super::Style::Well => "Well",
+        super::Style::Over => "Over",
+    }
+}
+
+/// The location of the last panic, which the hook of [`install_panic_hook`] writes.
+static PANIC_AT: Mutex<Option<String>> = Mutex::new(None);
+
+/// Replace the panic hook of the process with a hook that writes no text and keeps the file and line of the last
+/// panic. The cause of a stop of the port is only the panic message, thus [`run_scenario`] adds the location to the
+/// key of a stop. Call this function one time in a child process of the driver, not in a test.
+pub fn install_panic_hook() {
+    std::panic::set_hook(Box::new(|info| {
+        let location = info
+            .location()
+            .map(|location| format!("{}:{}", location.file(), location.line()));
+        *PANIC_AT.lock().unwrap_or_else(PoisonError::into_inner) = location;
+    }));
+}
+
+/// Return and clear the location of the last panic.
+fn take_panic_location() -> Option<String> {
+    PANIC_AT.lock().unwrap_or_else(PoisonError::into_inner).take()
+}
+
+/// Return the number of milliseconds since `start`.
+fn millis(start: Instant) -> u64 {
+    u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX)
+}
+
+/// Play the generated model of a seed on the original and on the port, and give the outcome. `on_original` runs after
+/// the run of the original, before the run of the port. O(n) in the entries of the logs, plus the runs.
+///
+/// # Errors
+///
+/// If the original library is not available.
+pub fn run_seed(seed: u64, size: usize, on_original: impl FnOnce()) -> Result<Outcome, Error> {
+    let scenario = generate(seed, size);
+    let mut outcome = run_scenario(&scenario, on_original)?;
+    outcome.seed = seed;
+    outcome.size = size;
+    outcome.style = style_of(seed, size).to_owned();
+    Ok(outcome)
+}
+
+/// Play a scenario on the original and on the port, and give the outcome. `on_original` runs after the run of the
+/// original, before the run of the port. O(n) in the entries of the logs, plus the runs.
+///
+/// # Errors
+///
+/// If the original library is not available.
+pub fn run_scenario(scenario: &Scenario, on_original: impl FnOnce()) -> Result<Outcome, Error> {
+    let start = Instant::now();
+    let oracle = acquire()?.ok_or_else(|| Error::new("the original library is not available"))?;
+    let original = Runner::original(&oracle).run(scenario);
+    drop(oracle);
+    let original_millis = millis(start);
+    on_original();
+    let original = match original {
+        Ok(log) => log,
+        Err(error) => {
+            return Ok(Outcome::for_scenario(
+                scenario,
+                Class::OriginalFailed {
+                    reason: error.to_string(),
+                },
+            ));
+        }
+    };
+    let statuses = statuses(&original);
+    let start = Instant::now();
+    take_panic_location();
+    let port = PortRunner.run(scenario);
+    let panic_at = take_panic_location();
+    let port_millis = millis(start);
+    let class = match port {
+        Err(error) => Class::PortFailed {
+            reason: format!("the port runner gave an error: {error}"),
+        },
+        Ok(_) if step_error(&original).is_some() => Class::GeneratorError {
+            reason: step_error(&original).unwrap_or_default(),
+        },
+        Ok(port) => classify(&original, &port, panic_at.as_deref()),
+    };
+    let mut outcome = Outcome::for_scenario(scenario, class);
+    outcome.millis = [original_millis, port_millis];
+    outcome.statuses = statuses;
+    Ok(outcome)
+}
+
+/// The end of the text of an error entry of a step that the runner does not do (`not_done` of `runner.rs`).
+const STEP_NOT_DONE: &str = "The runner does not do the step";
+
+/// Return the text of the first error entry of a step in a log, or `None`. O(n) in the entries.
+fn step_error(log: &Log) -> Option<String> {
+    log.errors()
+        .find(|entry| matches!(entry, Entry::Error { text, .. } if text.ends_with(STEP_NOT_DONE)))
+        .map(ToString::to_string)
+}
+
+/// Return the statuses of the d nodes and the r nodes after the first solve in a log: the number of statuses from
+/// `D_OVER_DEFINED` (3) to `D_NOT_SOLVED` (9), and the number of all statuses. O(n) in the entries.
+fn statuses(log: &Log) -> [usize; 2] {
+    let mut solved = false;
+    let mut counts = [0, 0];
+    for entry in &log.entries {
+        let Entry::Return { name, result, .. } = entry else {
+            continue;
+        };
+        match (name.as_str(), result) {
+            ("DCM_re_evaluate", _) => solved = true,
+            ("DCM_status_d" | "DCM_status_r", Some(Value::Int(status))) if solved => {
+                counts[1] += 1;
+                if (3..=9).contains(status) {
+                    counts[0] += 1;
+                }
+            }
+            _ => {}
+        }
+    }
+    counts
+}
+
+/// Return the kind and the name of an entry, the key of a difference.
+fn entry_key(entry: Option<&Entry>) -> String {
+    match entry {
+        None => "(no entry)".to_owned(),
+        Some(Entry::Call { name, .. }) => format!("call {name}"),
+        Some(Entry::Return { name, .. }) => format!("return {name}"),
+        Some(Entry::Callback { name, .. }) => format!("callback {name}"),
+        Some(Entry::Edit { .. }) => "edit".to_owned(),
+        Some(Entry::Geometry { .. }) => "geometry".to_owned(),
+        Some(Entry::Error { context, .. }) => format!("error {context}"),
+    }
+}
+
+/// Return the text of an entry, or `(no entry)`.
+fn show(entry: Option<&Entry>) -> String {
+    entry.map_or_else(|| "(no entry)".to_owned(), ToString::to_string)
+}
+
+/// Class the run of the port against the log of the original. The comparison has the rules of `tests/port.rs`. A
+/// difference before the stop of the port takes precedence over the stop. `panic_at` is the location of the panic of
+/// the stop. O(n) in the entries.
+#[must_use]
+pub fn classify(original: &Log, port: &PortRun, panic_at: Option<&str>) -> Class {
+    let expected = without_registration(original);
+    if expected.callbacks != port.log.callbacks {
+        return Class::Difference {
+            index: 0,
+            key: "the registered callbacks".to_owned(),
+            detail: "the registered callbacks are different".to_owned(),
+            expected: expected.callbacks.join(" "),
+            actual: port.log.callbacks.join(" "),
+        };
+    }
+    let mut cut = expected.clone();
+    if port.stop.is_some() {
+        cut.entries.truncate(port.log.entries.len());
+    }
+    if let Some(difference) = first_difference(&cut, &port.log) {
+        return Class::Difference {
+            index: difference.index,
+            key: entry_key(difference.expected.as_ref().or(difference.actual.as_ref())),
+            detail: difference.detail,
+            expected: show(difference.expected.as_ref()),
+            actual: show(difference.actual.as_ref()),
+        };
+    }
+    let Some(stop) = &port.stop else {
+        return Class::Agree {
+            entries: port.log.entries.len(),
+        };
+    };
+    let tail = unfinished_run(&port.log.entries, &expected.entries, true);
+    let mut key = normalise(&stop.cause);
+    if let Some(at) = panic_at.filter(|_| stop.cause.starts_with("the port panicked")) {
+        let _ = write!(key, " @ {}", at.trim_start_matches("crates/"));
+    }
+    Class::PortStop {
+        cause: stop.cause.clone(),
+        key,
+        step: stop.index,
+        op: stop.op.to_owned(),
+        agreed: port.log.entries.len() - tail,
+    }
+}
+
+/// The number of entries at the end of the log of the port that are an unfinished run of identical entries: the same
+/// rule as `unfinished_run` of `tests/port.rs`. The run is unfinished if the port stopped and the record goes on with
+/// the same entry as the last entry of the port. O(k) for k entries in the run.
+#[must_use]
+pub fn unfinished_run(port: &[Entry], record: &[Entry], stopped: bool) -> usize {
+    let Some(last) = port.last() else {
+        return 0;
+    };
+    if !stopped || record.get(port.len()) != Some(last) {
+        return 0;
+    }
+    port.iter().rev().take_while(|entry| *entry == last).count()
+}
+
+/// The words before a number that the normalised cause keeps: the number identifies a code path, not a node or a
+/// value.
+const KEPT_NUMBERS: [&str; 25] = [
+    "slot", "slots", "type", "types", "task", "rule", "part", "section", "case", "branch", "form", "version", "code",
+    "codes", "bit", "bits", "line", "lines", "state", "states", "kind", "mode", "flag", "flags", "status",
+];
+
+/// Return the normalised cause of a stop: the cause with each node id (`Id(3v0)`) and each number replaced by `#`. The
+/// cause keeps each address (`0x5e6ac0`), each task name (`B.5`), each offset (`+312`), each number after a word of
+/// `KEPT_NUMBERS`, and each number after "and", "or", "thru", or "to" that follows a kept number. O(n) in the
+/// characters.
+#[must_use]
+pub fn normalise(cause: &str) -> String {
+    let chars: Vec<char> = cause.chars().collect();
+    let mut out = String::with_capacity(cause.len());
+    let mut i = 0;
+    // `true` if the cause kept the last number. Then a number after "and", "or", "thru", or "to" is kept too.
+    let mut kept = false;
+    while i < chars.len() {
+        let c = chars[i];
+        let previous = i.checked_sub(1).map(|k| chars[k]);
+        let in_word = previous.is_some_and(|p| p.is_alphanumeric() || p == '_');
+        if !in_word && c == '0' && chars.get(i + 1) == Some(&'x') {
+            let end = (i + 2..chars.len())
+                .find(|&k| !chars[k].is_ascii_hexdigit())
+                .unwrap_or(chars.len());
+            out.extend(&chars[i..end]);
+            i = end;
+        } else if c == 'I' && !in_word && chars[i..].starts_with(&['I', 'd', '(']) {
+            let close = (i..chars.len()).find(|&k| chars[k] == ')').unwrap_or(chars.len() - 1);
+            out.push_str("Id(#)");
+            i = close + 1;
+        } else if c.is_ascii_digit() && !in_word && !task_name(&chars, i) {
+            let mut end = i;
+            while end < chars.len() && chars[end].is_ascii_digit() {
+                end += 1;
+            }
+            if end + 1 < chars.len() && chars[end] == '.' && chars[end + 1].is_ascii_digit() {
+                end += 1;
+                while end < chars.len() && chars[end].is_ascii_digit() {
+                    end += 1;
+                }
+            }
+            if end < chars.len() && matches!(chars[end], 'e' | 'E') {
+                let digits = if matches!(chars.get(end + 1), Some('-' | '+')) {
+                    end + 2
+                } else {
+                    end + 1
+                };
+                if chars.get(digits).is_some_and(char::is_ascii_digit) {
+                    end = digits;
+                    while end < chars.len() && chars[end].is_ascii_digit() {
+                        end += 1;
+                    }
+                }
+            }
+            let word = out
+                .trim_end()
+                .rsplit(|w: char| !w.is_alphanumeric())
+                .next()
+                .unwrap_or("");
+            kept = KEPT_NUMBERS.contains(&word)
+                || out.ends_with('+')
+                || (kept && matches!(word, "and" | "or" | "thru" | "to"));
+            if kept {
+                out.extend(&chars[i..end]);
+            } else {
+                out.push('#');
+            }
+            i = end;
+        } else {
+            out.push(c);
+            i += 1;
+        }
+    }
+    out
+}
+
+/// Return `true` if the digit at `i` is part of a task name, for example `B.5` or `K.3`: an uppercase letter and a
+/// period before it.
+fn task_name(chars: &[char], i: usize) -> bool {
+    i >= 2 && chars[i - 1] == '.' && chars[i - 2].is_ascii_uppercase() && (i < 3 || !chars[i - 3].is_alphanumeric())
+}
+
+/// The smallest model of a group: the model with the fewest geometries, then the fewest steps.
+#[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
+pub struct Example {
+    /// The name of the scenario
+    pub name: String,
+    /// The seed
+    pub seed: u64,
+    /// The size argument
+    pub size: usize,
+    /// The number of geometries
+    pub geometries: usize,
+    /// The number of steps
+    pub steps: usize,
+}
+
+/// The outcomes with the same key.
+#[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
+pub struct Group {
+    /// The key: the normalised cause of a stop, the entry of a difference, or the class and the reason of a failure
+    pub key: String,
+    /// The number of outcomes
+    pub count: usize,
+    /// The first seed with this key
+    pub first_seed: u64,
+    /// The smallest model with this key
+    pub smallest: Example,
+    /// The full cause, detail, or reason of the first outcome
+    pub sample: String,
+    /// The number of outcomes for each step name of a stop, or for each entry of the port of a difference
+    pub ops: BTreeMap<String, usize>,
+}
+
+/// The summary of the outcomes of a run of the driver.
+#[derive(Clone, PartialEq, Debug, Default, Serialize, Deserialize)]
+pub struct Summary {
+    /// The number of outcomes
+    pub models: usize,
+    /// The number of outcomes of each class
+    pub classes: BTreeMap<String, usize>,
+    /// The stops of the port, by normalised cause
+    pub stops: BTreeMap<String, Group>,
+    /// The differences, by the kind and the name of the entry of the original
+    pub differences: BTreeMap<String, Group>,
+    /// The other classes, by class and reason
+    pub failures: BTreeMap<String, Group>,
+    /// For each style: the number of statuses from `D_OVER_DEFINED` to `D_NOT_SOLVED`, and of all statuses, in the
+    /// logs of the original
+    pub statuses: BTreeMap<String, [usize; 2]>,
+    /// The number of models with each dimension type. The counts of the stops depend on this mix, which is the mix of
+    /// the generator and not a measured mix of COMSOL
+    pub types: BTreeMap<String, usize>,
+    /// The sum and the maximum of the times of the original and of the port, in milliseconds
+    pub millis: [[u64; 2]; 2],
+}
+
+/// Add an outcome to the group of `key` in `groups`. O(log n) in the groups.
+fn add_to(groups: &mut BTreeMap<String, Group>, key: &str, op: &str, sample: &str, outcome: &Outcome) {
+    let example = Example {
+        name: outcome.name.clone(),
+        seed: outcome.seed,
+        size: outcome.size,
+        geometries: outcome.geometries,
+        steps: outcome.steps,
+    };
+    let group = groups.entry(key.to_owned()).or_insert_with(|| Group {
+        key: key.to_owned(),
+        count: 0,
+        first_seed: outcome.seed,
+        smallest: example.clone(),
+        sample: sample.to_owned(),
+        ops: BTreeMap::new(),
+    });
+    group.count += 1;
+    group.first_seed = group.first_seed.min(outcome.seed);
+    if (example.geometries, example.steps) < (group.smallest.geometries, group.smallest.steps) {
+        group.smallest = example;
+    }
+    *group.ops.entry(op.to_owned()).or_default() += 1;
+}
+
+/// Return the groups in the sequence of their counts, the largest first. O(n log n) in the groups.
+#[must_use]
+pub fn ranked(groups: &BTreeMap<String, Group>) -> Vec<&Group> {
+    let mut list: Vec<&Group> = groups.values().collect();
+    list.sort_by(|a, b| b.count.cmp(&a.count).then_with(|| a.key.cmp(&b.key)));
+    list
+}
+
+/// Return a text with no tab and no line break, for a cell of a TSV table.
+fn cell(text: &str) -> String {
+    text.replace(['\t', '\n', '\r'], " ")
+}
+
+impl Summary {
+    /// Add an outcome. O(log n) in the groups.
+    pub fn add(&mut self, outcome: &Outcome) {
+        self.models += 1;
+        *self.classes.entry(outcome.class.name().to_owned()).or_default() += 1;
+        let statuses = self.statuses.entry(outcome.style.clone()).or_default();
+        statuses[0] += outcome.statuses[0];
+        statuses[1] += outcome.statuses[1];
+        for name in &outcome.types {
+            *self.types.entry(name.clone()).or_default() += 1;
+        }
+        for side in 0..2 {
+            self.millis[0][side] += outcome.millis[side];
+            self.millis[1][side] = self.millis[1][side].max(outcome.millis[side]);
+        }
+        match &outcome.class {
+            Class::Agree { .. } => {}
+            Class::PortStop { cause, key, op, .. } => add_to(&mut self.stops, key, op, cause, outcome),
+            Class::Difference {
+                key, detail, actual, ..
+            } => {
+                let port = actual.split('(').next().unwrap_or("").trim();
+                add_to(&mut self.differences, key, port, detail, outcome);
+            }
+            Class::OriginalFailed { reason } | Class::PortFailed { reason } | Class::GeneratorError { reason } => {
+                let key = format!("{} {}", outcome.class.name(), normalise(reason));
+                add_to(&mut self.failures, &key, outcome.class.name(), reason, outcome);
+            }
+            Class::PortHang { seconds } => {
+                let reason = format!("the port did not stop in {seconds} s");
+                add_to(&mut self.failures, "port_hang", "port_hang", &reason, outcome);
+            }
+        }
+    }
+
+    /// Return the summary as TSV text in sections: the classes, the stops, the differences, the failures, the statuses
+    /// of the original for each style, the share of the models with each dimension type, and the times. Each section
+    /// starts with a line `# name` and a header line. The column `example` gives the file of the example scenario in
+    /// the directory `examples`. O(n log n) in the groups.
+    #[must_use]
+    pub fn table(&self) -> String {
+        let mut text = String::new();
+        let models = self.models.max(1);
+        let _ = writeln!(text, "# classes\nclass\tcount\tshare");
+        for (class, count) in &self.classes {
+            let _ = writeln!(text, "{class}\t{count}\t{:.3}", *count as f64 / models as f64);
+        }
+        for (title, prefix, groups) in [
+            ("stops", "stop", &self.stops),
+            ("differences", "difference", &self.differences),
+            ("failures", "failure", &self.failures),
+        ] {
+            let _ = writeln!(
+                text,
+                "\n# {title}\nrank\tcount\tkey\tfirst_seed\tseed\tsize\tgeometries\tsteps\tops\texample\tsample"
+            );
+            for (rank, group) in ranked(groups).into_iter().enumerate() {
+                let ops: Vec<String> = group.ops.iter().map(|(op, n)| format!("{op}:{n}")).collect();
+                let example = &group.smallest;
+                let _ = writeln!(
+                    text,
+                    "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{prefix}_{:03}.json\t{}",
+                    rank + 1,
+                    group.count,
+                    cell(&group.key),
+                    group.first_seed,
+                    example.seed,
+                    example.size,
+                    example.geometries,
+                    example.steps,
+                    ops.join(","),
+                    rank + 1,
+                    cell(&group.sample)
+                );
+            }
+        }
+        let _ = writeln!(text, "\n# statuses of the original\nstyle\tbad\tall\tshare");
+        for (style, [bad, all]) in &self.statuses {
+            let _ = writeln!(text, "{style}\t{bad}\t{all}\t{:.3}", *bad as f64 / (*all).max(1) as f64);
+        }
+        let _ = writeln!(text, "\n# dimension types of the models\ntype\tmodels\tshare");
+        for (name, count) in &self.types {
+            let _ = writeln!(text, "{name}\t{count}\t{:.3}", *count as f64 / models as f64);
+        }
+        let _ = writeln!(
+            text,
+            "\n# times in ms\nside\tsum\tmean\tmax\noriginal\t{}\t{:.1}\t{}\nport\t{}\t{:.1}\t{}",
+            self.millis[0][0],
+            self.millis[0][0] as f64 / models as f64,
+            self.millis[1][0],
+            self.millis[0][1],
+            self.millis[0][1] as f64 / models as f64,
+            self.millis[1][1]
+        );
+        text
+    }
+
+    /// Write `summary.tsv` (refer to [`Summary::table`]), `summary.json`, and the example scenario of the smallest
+    /// model of each group into the directory `examples` of `dir`. An example of a scenario file has no seed, thus it
+    /// gets no file. O(n) in the groups, plus the generation of the examples.
+    ///
+    /// # Errors
+    ///
+    /// If a file cannot be written.
+    pub fn write(&self, dir: &Path) -> std::io::Result<()> {
+        let examples = dir.join("examples");
+        std::fs::create_dir_all(&examples)?;
+        std::fs::write(dir.join("summary.tsv"), self.table())?;
+        let json = serde_json::to_string_pretty(self).map_err(std::io::Error::other)?;
+        std::fs::write(dir.join("summary.json"), json)?;
+        for (prefix, groups) in [
+            ("stop", &self.stops),
+            ("difference", &self.differences),
+            ("failure", &self.failures),
+        ] {
+            for (rank, group) in ranked(groups).into_iter().enumerate() {
+                let example = &group.smallest;
+                if example.size == 0 {
+                    continue;
+                }
+                let scenario = generate(example.seed, example.size);
+                let text = serde_json::to_string_pretty(&scenario).map_err(std::io::Error::other)?;
+                std::fs::write(examples.join(format!("{prefix}_{:03}.json", rank + 1)), text)?;
+            }
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::port::Stop;
+
+    /// Return a callback entry with no values.
+    fn callback(name: &str) -> Entry {
+        Entry::Callback {
+            name: name.to_owned(),
+            args: Vec::new(),
+            out: Vec::new(),
+            result: None,
+        }
+    }
+
+    /// Return a log of entries.
+    fn log(entries: Vec<Entry>) -> Log {
+        Log {
+            scenario: "t".to_owned(),
+            library: "t".to_owned(),
+            callbacks: Vec::new(),
+            entries,
+        }
+    }
+
+    /// Return a run of the port with a log and a stop.
+    fn port(entries: Vec<Entry>, stop: Option<&str>) -> PortRun {
+        PortRun {
+            log: log(entries),
+            stop: stop.map(|cause| Stop {
+                index: 3,
+                op: "re_evaluate",
+                cause: cause.to_owned(),
+            }),
+            journals: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn the_normalised_cause_keeps_the_addresses_and_removes_the_nodes_and_the_values() {
+        assert_eq!(
+            normalise("the port panicked: prepare_for_resolve (0x94c230) of the d node Id(12v0), which is not type 30"),
+            "the port panicked: prepare_for_resolve (0x94c230) of the d node Id(#), which is not type 30"
+        );
+        assert_eq!(
+            normalise("zero_triangle (0xa261c0) reads 2 nodes at 1.5e-3 and -0.25: task K.3, part t"),
+            "zero_triangle (0xa261c0) reads # nodes at # and -#: task K.3, part t"
+        );
+        assert_eq!(
+            normalise("slot 169 of g2 and pattern_2d"),
+            "slot 169 of g2 and pattern_2d"
+        );
+    }
+
+    #[test]
+    fn an_unfinished_run_of_identical_entries_does_not_count() {
+        let short = [callback("transform"), callback("abort_dcm"), callback("abort_dcm")];
+        let long = [
+            callback("transform"),
+            callback("abort_dcm"),
+            callback("abort_dcm"),
+            callback("abort_dcm"),
+        ];
+        assert_eq!(unfinished_run(&short, &long, true), 2);
+        assert_eq!(unfinished_run(&short, &long, false), 0);
+        assert_eq!(unfinished_run(&short, &short, true), 0);
+        assert_eq!(unfinished_run(&[], &long, true), 0);
+    }
+
+    #[test]
+    fn the_classes_follow_the_rules_of_the_port_test() {
+        let original = log(vec![
+            callback("a"),
+            callback("abort_dcm"),
+            callback("abort_dcm"),
+            callback("b"),
+        ]);
+        let all = port(original.entries.clone(), None);
+        assert_eq!(classify(&original, &all, None), Class::Agree { entries: 4 });
+        let stopped = port(
+            vec![callback("a"), callback("abort_dcm")],
+            Some("the port panicked: f (0x10) at 3"),
+        );
+        let Class::PortStop { key, agreed, step, .. } = classify(&original, &stopped, Some("crates/x.rs:7")) else {
+            panic!("not a stop");
+        };
+        assert_eq!(
+            (key.as_str(), agreed, step),
+            ("the port panicked: f (0x10) at # @ x.rs:7", 1, 3)
+        );
+        let different = port(vec![callback("a"), callback("c")], Some("cause"));
+        let Class::Difference { index, key, .. } = classify(&original, &different, None) else {
+            panic!("not a difference");
+        };
+        assert_eq!((index, key.as_str()), (1, "callback abort_dcm"));
+        let short = port(vec![callback("a")], None);
+        assert!(matches!(
+            classify(&original, &short, None),
+            Class::Difference { index: 1, .. }
+        ));
+    }
+
+    #[test]
+    fn the_statuses_count_after_the_first_solve() {
+        let ret = |name: &str, status: i64| Entry::Return {
+            name: name.to_owned(),
+            out: Vec::new(),
+            result: Some(Value::Int(status)),
+        };
+        let entries = vec![
+            ret("DCM_status_d", 0),
+            ret("DCM_re_evaluate", 0),
+            ret("DCM_status_d", 11),
+            ret("DCM_status_r", 3),
+            ret("DCM_status_g", 3),
+        ];
+        assert_eq!(statuses(&log(entries)), [1, 2]);
+    }
+
+    #[test]
+    fn only_an_error_of_a_step_is_an_error_of_the_generator() {
+        let error = |context: &str, text: &str| Entry::Error {
+            context: context.to_owned(),
+            text: text.to_owned(),
+        };
+        let callback = log(vec![error(
+            "line_direction",
+            "app#2 is a Circle, and line_direction does not apply",
+        )]);
+        assert_eq!(step_error(&callback), None);
+        let step = log(vec![
+            callback.entries[0].clone(),
+            error(
+                "status",
+                "the node 7 is not in the system. The runner does not do the step",
+            ),
+        ]);
+        assert!(step_error(&step).is_some_and(|text| text.contains("node 7")));
+    }
+
+    #[test]
+    fn the_summary_ranks_the_causes_and_keeps_the_smallest_model() {
+        let mut summary = Summary::default();
+        let stop = |key: &str| Class::PortStop {
+            cause: format!("{key} 1"),
+            key: key.to_owned(),
+            step: 1,
+            op: "re_evaluate".to_owned(),
+            agreed: 9,
+        };
+        for (seed, class) in [
+            (5, stop("a")),
+            (2, stop("b")),
+            (9, stop("b")),
+            (4, Class::Agree { entries: 3 }),
+            (6, Class::PortHang { seconds: 9 }),
+        ] {
+            summary.add(&Outcome::without_run(seed, 12, class));
+        }
+        let ranks = ranked(&summary.stops);
+        assert_eq!(
+            (ranks[0].key.as_str(), ranks[0].count, ranks[0].first_seed),
+            ("b", 2, 2)
+        );
+        let smallest = [generate(2, 12), generate(9, 12)]
+            .into_iter()
+            .map(|s| (s.geometry.len(), s.steps.len()))
+            .min()
+            .unwrap();
+        assert_eq!((ranks[0].smallest.geometries, ranks[0].smallest.steps), smallest);
+        assert_eq!(summary.classes["port_stop"], 3);
+        assert_eq!(summary.failures["port_hang"].count, 1);
+        let with_distance = [5, 2, 9, 4, 6]
+            .into_iter()
+            .filter(|seed| types(&generate(*seed, 12)).iter().any(|t| t == "DCM_DISTANCE"))
+            .count();
+        assert_eq!(summary.types.get("DCM_DISTANCE").copied().unwrap_or(0), with_distance);
+        let table = summary.table();
+        assert!(table.contains("# dimension types of the models"), "{table}");
+        assert!(table.contains("1\t2\tb\t2\t"), "{table}");
+        assert!(table.contains("stop_002.json"), "{table}");
+        assert!(table.contains("port_hang"), "{table}");
+    }
+
+    #[test]
+    fn a_child_with_no_outcome_gets_its_class_from_the_mark_and_the_exit() {
+        assert_eq!(child_class(None, true, 9, ""), Class::PortHang { seconds: 9 });
+        let Class::OriginalFailed { reason } = child_class(None, false, 9, "") else {
+            panic!("not a failure of the original");
+        };
+        assert!(reason.contains("did not stop in 9 s"), "{reason}");
+        let Class::PortFailed { reason } = child_class(Some("signal: 6"), true, 9, "stack\noverflow") else {
+            panic!("not a failure of the port");
+        };
+        assert!(reason.ends_with("signal: 6: stack | overflow"), "{reason}");
+        assert!(matches!(
+            child_class(Some("exit status: 1"), false, 9, ""),
+            Class::OriginalFailed { .. }
+        ));
+    }
+
+    /// The driver core on three seeds: each run gives an outcome, and the summary gives its files.
+    #[test]
+    fn a_small_run_gives_a_summary() {
+        let dir = std::env::temp_dir().join(format!("dcm-oracle-generate-{}", std::process::id()));
+        let mut summary = Summary::default();
+        for seed in 0..3 {
+            let mut marked = false;
+            match run_seed(seed, 6, || marked = true) {
+                Ok(outcome) => {
+                    assert!(marked, "the run of the original gave the mark");
+                    assert_eq!((outcome.seed, outcome.size), (seed, 6));
+                    assert!(!matches!(outcome.class, Class::GeneratorError { .. }), "{outcome:?}");
+                    summary.add(&outcome);
+                }
+                Err(error) => {
+                    eprintln!("the test stops with no error: {error}");
+                    return;
+                }
+            }
+        }
+        let written = summary.write(&dir);
+        let table = std::fs::read_to_string(dir.join("summary.tsv"));
+        let examples = std::fs::read_dir(dir.join("examples")).map(Iterator::count);
+        let _ = std::fs::remove_dir_all(&dir);
+        written.expect("write the summary");
+        assert_eq!(summary.models, 3);
+        assert_eq!(summary.classes.values().sum::<usize>(), 3);
+        assert!(table.expect("read the summary").starts_with("# classes"));
+        let groups = summary.stops.len() + summary.differences.len() + summary.failures.len();
+        assert_eq!(examples.expect("read the examples"), groups);
+    }
+}
