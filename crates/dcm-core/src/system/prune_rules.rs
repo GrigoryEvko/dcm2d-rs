@@ -31,7 +31,6 @@
 //!
 //! | Line | Rule | Entry test |
 //! |---|---|---|
-//! | 614 | `DCM2_prune_identical_parameter_equations` (0xb0bb50) | the type class +152 of the types table is not empty |
 //! | 616, 1577 | `DCM2_prune_identical` (0xa405e0) | a node with two active bonds of the type 6 or 7, 40, 64, or a rigid DISTANCE (`gn_prune_identical`, 0xa3f4e0) |
 //! | 623 | `DCM2_replace_midpoint_with_identities` (0x6ee770) | the MIDSTAR_CEN count (+92) is more than 0 |
 //! | 682 | `DCM2_pp_alignment_handler::alignment_specified_stage` (0x85cca0) | none |
@@ -60,12 +59,76 @@
 //! | 1325, 1664 | `DCM2_imply_fixed_al_tan` (0xa12ef0) | none |
 //!
 //! `DCM2_imply_identical_ellipses` (0xa36ab0, line 828) has a guard: refer to `guard_imply_identical_ellipses`.
+//! `DCM2_prune_identical_parameter_equations` (0xb0bb50, line 614) has a port up to its prune of an e node, which
+//! needs a rigid linear equation: refer to `prune_identical_parameter_equations`.
+//!
+//! ## The measured weight of the rules (task B.5, part w)
+//!
+//! Measured with `gdb` on the original, with a breakpoint on the first instruction of each rule body (after the entry
+//! test), on the return address of each call site, and on the functions that change the graph (the three
+//! `make_constraint` functions, `DCM2_d_node::prune`, and `DCM2_star_d_node::prune`). The columns are the scenarios
+//! `lk_vertical`, `vt_rectangle_sides`, and `x2_comsol_` `model1`, `model2`, `model3`, `polygon`, `circles`, `points`,
+//! `mirror`, `fillet`, and `params`. A cell gives the number of runs of the body. The sum of the two call sites is
+//! in the row of a rule with two sites. A rule with no row has no body run in the eleven scenarios. For 0xb0bb50, the
+//! breakpoint 0xb0bbce is also the head of a loop, thus its row gives the hits of that loop head.
+//!
+//! | Rule | lk | vt | m1 | m2 | m3 | pg | ci | pt | mi | fi | pa |
+//! |---|---|---|---|---|---|---|---|---|---|---|---|
+//! | 0xb0bb50 (loop head hits) | 0 | 0 | 0 | 0 | 0 | 28 | 0 | 0 | 20 | 6 | 2 |
+//! | 0xa405e0 | 4 | 4 | 28 | 21 | 2 | 31 | 54 | 42 | 47 | 42 | 3 |
+//! | 0x85cca0 | 4 | 4 | 16 | 12 | 2 | 16 | 24 | 25 | 25 | 23 | 2 |
+//! | 0x2674b0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 26 | 0 | 0 |
+//! | 0xa3dd00 | 0 | 0 | 0 | 0 | 0 | 2 | 0 | 0 | 0 | 3 | 2 |
+//! | 0x9ee180, 0x9f2340, 0x7e1c30, 0xa3ed10 | 4 | 4 | 24 | 17 | 2 | 25 | 44 | 33 | 36 | 33 | 3 |
+//! | 0xa62220, 0xa6bbd0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 18 | 0 | 0 |
+//! | 0xa3bd00 | 0 | 0 | 9 | 0 | 0 | 0 | 33 | 11 | 20 | 8 | 2 |
+//! | 0xa36eb0 | 0 | 0 | 13 | 0 | 0 | 0 | 39 | 18 | 29 | 12 | 3 |
+//! | 0x9e3690 | 0 | 0 | 10 | 0 | 0 | 0 | 26 | 14 | 20 | 8 | 2 |
+//! | 0xa35df0 | 4 | 4 | 18 | 12 | 2 | 16 | 34 | 25 | 27 | 27 | 3 |
+//! | 0xa0fb40, 0xa04620, 0x92a3d0, 0x92a5a0, 0x929370, 0x6ef400, 0x8d03c0, 0xa0d600 | 4 | 4 | 16 | 12 | 2 | 16 | 24 | 25 | 25 | 23 | 2 |
+//! | 0x8f48b0 | 4 | 4 | 16 | 12 | 2 | 16 | 24 | 25 | 27 | 23 | 2 |
+//! | 0x8f3470 | 0 | 0 | 0 | 0 | 0 | 0 | 13 | 4 | 9 | 0 | 1 |
+//! | 0x9f1920 | 4 | 4 | 20 | 12 | 2 | 16 | 37 | 32 | 34 | 27 | 3 |
+//! | 0x8db5f0 | 0 | 0 | 0 | 0 | 0 | 0 | 4 | 0 | 8 | 0 | 0 |
+//! | 0xa12ef0 | 6 | 6 | 26 | 20 | 3 | 27 | 41 | 42 | 39 | 39 | 3 |
+//! | 0x4fc030 (line 2026) | 2 | 2 | 10 | 8 | 1 | 11 | 17 | 17 | 14 | 16 | 1 |
+//!
+//! The bodies of 0x6ee770, 0x7f1ea0, 0x7e5ba0, 0x7f8160, 0x84ffe0, 0x6ed320, 0x6f02f0, 0x2677a0, and 0x454620 do not
+//! run, because the scenarios do not pass their entry tests. 0x7d38c0 gets no call.
+//!
+//! These rules give `true` (a start of the rules again) or hit the breakpoints of the graph functions in the eleven
+//! scenarios. The other rules of the table of the bodies give no `true` result and no hit on these functions. The
+//! breakpoints do not see a direct call of the `DCM2_d_node` constructor (for example, decompiled lines 671 and 747 of
+//! 0x9f2340).
+//!
+//! | Rule | Scenario | `true` results | Breakpoint hits | First hit |
+//! |---|---|---|---|---|
+//! | `zero_triangle` (0xa261c0) of `DCM2_strip_zero_triangles` (line 969) | m1, m2, pg, ci, pt, mi, fi, pa | 6, 5, 9, 13, 8, 9, 10, 1 | 18, 15, 27, 159, 27, 51, 30, 3 | before `split_angular`, in the `re_evaluate` where the port stops |
+//! | 0x9e3690 (line 983) | m1 | 2 | 4 | the tenth `re_evaluate`, after the stop of the port |
+//! | 0xa3ed10 (line 843) | ci | 7 | 14, and 7 in `prune_equivalent` after the start again | the seventh `re_evaluate`, after the stop |
+//! | 0x9f1920 through `DCM2_prune_overconstrained_circle_and_ellipse_cases` | m1 | 0 | 2 | the tenth `re_evaluate`, after the stop |
+//! | the loop of slot 253, `DCM2_constraints_implied_by_symmetry`, `DCM2_prune_implied_by_symmetry` | mi | not measured, 2, 2 | 8, 4, 2 | after the stop. The first two have a guard, `DCM2_prune_implied_by_symmetry` (site 0x646dde) has no guard |
+//!
+//! The `true` results of `DCM2_strip_zero_triangles` come from 6, 5, 9, 53, 9, 17, 10, and 1 calls of `zero_triangle`
+//! that act. Each such call makes an IDENTICAL (`esi` 8 at 0x5f12d0, measured) and prunes a COINCIDENT with the status
+//! 14 (`esi` 14 at 0x4145f0, measured). From reading, the IDENTICAL joins the line of the COINCIDENT and a parallel line
+//! with a COINCIDENT to the same point. 0x5f12d0 calls 0x5f0ff0, thus each call gives three hits. The other functions of
+//! `strip_zero_triangles` give no hit. The port has no such rule and no start of the rules again (task B.5).
+//!
+//! In `model1`, `model2`, `polygon`, and `fillet`, the first `zero_triangle` occurs in the prune of the `re_evaluate`
+//! where the port stops at `split_angular` (task G.7). Thus the port stops before the difference becomes visible.
+//! After task G.7, the difference becomes visible. A named panic in `zero_triangle` stops the port before the abort
+//! tests that follow line 969, thus it decreases the compared entries below the floor. The rule needs a port with the
+//! start of the rules again.
 //!
 //! The port does not read the other rules of the lines 1283 to 2271. The guard of `DCM2_prune_identical_pins`
 //! (0x847510, line 696) reads the pins of the PATTERNED and of the EQUAL_RELATIVE_TRANSFORM constraints.
 
+use std::collections::HashSet;
+
 use dcm_frustum::app::Application;
 
+use super::e_node::EType;
 use super::nodes::{DNode, GNode};
 use super::{Partition, System};
 use crate::model::arena::Id;
@@ -79,6 +142,8 @@ const EQUIVALENCE_PROCESSING: i32 = 10_510;
 const PATTERN_STAR_D: i32 = 42;
 /// The internal type 40: a star d node of a symmetry star.
 const SYMMETRY_STAR_D: i32 = 40;
+/// The index of the types table of the scalars (the mask 0x40000): the list +152 of `DCM2_types_tables`.
+const SCALAR_TABLE: usize = 17;
 
 impl<F: Application> System<F> {
     /// The d nodes of `dimension_list` and then of `system_dimension_list` of `p`, each list from its head. O(d).
@@ -132,6 +197,49 @@ impl<F: Application> System<F> {
             assert!(
                 count == 0,
                 "{rule}: the rule can act with the count {count} (tasks B.3 and B.5)"
+            );
+        }
+    }
+
+    /// `DCM2_prune_identical_parameter_equations(system)` (0xb0bb50, decompiled line 614 of `prune_overconstrained`).
+    /// O(e·t + c·m) for e e nodes with t terms each and c scalar classes with m members each.
+    ///
+    /// The original walks the classes of the scalar types table (the list +152 of the active types tables). For each
+    /// class with members and with no contradiction, it walks the cf list (+344) of each member. A cf node with a
+    /// coefficient (+72) goes to `DCM2_cf_node::rigid` (0x2d5620, the coefficient +32 is null) and to
+    /// `DCM2_cf_node::unity_coefficient_value` (0x2d54d0). These two read no callback for a rigid coefficient. Then the
+    /// e node of the cf node (slot 69) must be a `DCM_RIGID_LINEAR_EQUATION` (equation +16 is 3) with two terms (+240,
+    /// +1040). Only such an e node can get the prune with the status 14 (slot 58 of the e node, 0x458580): the second
+    /// of two rigid equations between the same two classes with the same value.
+    ///
+    /// The cf node of the d node of a dimension variable has no coefficient (the constructor 0x2d52e0 writes 0 at +72).
+    /// Thus only the terms of e nodes go to the tests. `add_e` of the port stops for a rigid linear equation (task
+    /// B.2), thus the rule cannot act in the port, and it reads the classes only if such an e node exists. Measured
+    /// with `gdb`: `x2_comsol_polygon` and `x2_comsol_fillet` get to `DCM2_cf_node::rigid` 4 and 9 times, and no e node
+    /// gets the prune. `x2_comsol_mirror` and `x2_comsol_params` have scalar classes with members and no cf node with
+    /// a coefficient.
+    ///
+    /// # Panics
+    ///
+    /// For a member of a scalar class with a term of a rigid linear equation: task B.2.
+    pub(crate) fn prune_identical_parameter_equations(&self, p: Id<Partition>) {
+        let rigid: HashSet<Id<GNode>> = (self.e_nodes.iter())
+            .filter(|(_, e)| e.equation.kind == EType::RIGID_LINEAR)
+            .flat_map(|(_, e)| e.terms.iter().map(|t| t.variable))
+            .collect();
+        if rigid.is_empty() {
+            return;
+        }
+        let tt = self.active_tt(p);
+        for c in self.type_classes.classes_of(p, tt, SCALAR_TABLE) {
+            let class = self.type_classes.class(c);
+            if class.members.is_empty() || class.includes_contradiction() {
+                continue;
+            }
+            assert!(
+                class.members.iter().all(|g| !rigid.contains(g)),
+                "DCM2_prune_identical_parameter_equations (0xb0bb50) for a rigid linear equation of a scalar class \
+                 comes with task B.2"
             );
         }
     }
@@ -433,6 +541,58 @@ mod tests {
             .collect();
         let d = s.add_d(AppPtr::from_addr(10), g[0], g[1]).expect("a dimension");
         (s, g, d)
+    }
+
+    /// A system with the free variables 2 and 3 in their scalar classes, and the linear equation 4 with a term of each
+    /// variable. Return the system, the two variables, and the e node.
+    fn two_variables_in_one_equation() -> (System<TestApp>, [Id<GNode>; 2], Id<crate::system::e_node::ENode>) {
+        let mut app = TestApp::default();
+        app.variables.borrow_mut().extend([(2, 1.0), (3, 1.0), (7, 2.0)]);
+        app.equations.extend([(4, (0, 0.0)), (8, (0, 1.0))]);
+        app.coefficients.extend([(5, 1.0), (6, -1.0), (9, 1.0)]);
+        let mut s = System::new(app, 1.0e-8, 1000.0);
+        let v = [2, 3].map(|a| s.add_v(AppPtr::from_addr(a)));
+        let e = s.add_e(AppPtr::from_addr(4)).expect("a linear equation");
+        let main = s.main;
+        for (ac, x) in [(5, v[0]), (6, v[1])] {
+            s.add_v_to_e(AppPtr::from_addr(ac), e, x);
+            let comp = crate::system::type_classes::GComp::of_kind(s.geometry(x).kind);
+            assert_eq!(comp.index(), Some(SCALAR_TABLE), "a variable has a scalar class");
+            s.make_new_type_class(main, x, comp, 0);
+        }
+        (s, v, e)
+    }
+
+    #[test]
+    fn a_linear_equation_of_two_scalar_classes_passes_the_parameter_equation_rule() {
+        let (s, v, _) = two_variables_in_one_equation();
+        let main = s.main;
+        let classes = s.type_classes.classes_of(main, 0, SCALAR_TABLE);
+        assert_eq!(classes.len(), 2);
+        assert!(classes.iter().all(|&c| !s.type_classes.class(c).members.is_empty()));
+        assert!(
+            v.iter()
+                .all(|&x| s.e_nodes.iter().any(|(_, e)| e.terms.iter().any(|t| t.variable == x)))
+        );
+        s.prune_identical_parameter_equations(main);
+    }
+
+    #[test]
+    #[should_panic(expected = "DCM2_prune_identical_parameter_equations (0xb0bb50) for a rigid linear equation")]
+    fn a_rigid_linear_equation_of_a_scalar_class_stops_at_the_parameter_equation_rule() {
+        let (mut s, _, e) = two_variables_in_one_equation();
+        s.e_nodes[e].equation.kind = EType::RIGID_LINEAR;
+        s.prune_identical_parameter_equations(s.main);
+    }
+
+    #[test]
+    fn a_rigid_linear_equation_of_a_variable_with_no_class_passes_the_parameter_equation_rule() {
+        let (mut s, _, _) = two_variables_in_one_equation();
+        let w = s.add_v(AppPtr::from_addr(7));
+        let e = s.add_e(AppPtr::from_addr(8)).expect("a linear equation");
+        s.add_v_to_e(AppPtr::from_addr(9), e, w);
+        s.e_nodes[e].equation.kind = EType::RIGID_LINEAR;
+        s.prune_identical_parameter_equations(s.main);
     }
 
     #[test]
