@@ -284,16 +284,31 @@ impl<F: Application> System<F> {
     ///    ([`Self::same_parallel_class`]) also gives `None`.
     /// 2. `make_constraint(g1, g2, PARALLEL, D, null, 1, null, 0, NOT_SPECIFIED, 3, 0)` (0x5f0ff0). Bit 0 of +296 of a
     ///    PARALLEL is clear, thus `prune_identity_class` does not run. The initialise of the d node (0x414740) then
-    ///    calls slot 258 (`set_alignment`). The alignment is `NOT_SPECIFIED`, thus the pp alignment of
+    ///    calls slot 258 (`set_alignment`). The type of `d` is not 0, thus the pp alignment of
     ///    `pp_alignment_from_half_space` does not apply.
     /// 3. `set_circle_root` (0x407160).
     /// 4. `collect_constraint_loops(2)` decides the constraint loop of the two d nodes.
     ///
     /// # Panics
     ///
-    /// If `collect_constraint_loops(2)` gives `true`: the constraint loop (`DCM2_constraint_loop`, type 5) comes with
-    /// task K.5.
+    /// As [`Self::add_implied_parallel_as`].
     pub fn add_implied_parallel(&mut self, d: Id<DNode>, list: Id<NodeList<DNode>>) -> Option<Id<DNode>> {
+        self.add_implied_parallel_as(d, list, false)
+    }
+
+    /// `DCM2_d_node::add_implied_parallel(D, a2, &out, a4, NOT_SPECIFIED, false)` (slot 253, 0x408890). With `a2`,
+    /// the test of the parallel class does not occur. The argument `a4` goes to `make_constraint`, and the port has
+    /// no state for it. O(b) in the bonds of the first line.
+    ///
+    /// The steps are the steps of [`Self::add_implied_parallel`]. The type 0 of `d` and the alignment
+    /// `NOT_SPECIFIED` call `pp_alignment_from_half_space` (0x417570): it gives 0 if a half space (+92 or +96) of
+    /// `d` is 0, and then `initialise_pp_alignment` does not occur.
+    ///
+    /// # Panics
+    ///
+    /// If `collect_constraint_loops(2)` gives `true`: the constraint loop (`DCM2_constraint_loop`, type 5) comes with
+    /// task K.5. For a DISTANCE with two half spaces: `initialise_pp_alignment` comes with task B.4 (part p).
+    pub fn add_implied_parallel_as(&mut self, d: Id<DNode>, list: Id<NodeList<DNode>>, a2: bool) -> Option<Id<DNode>> {
         if self.d_effective_type(d) != ConstraintKind::DISTANCE {
             return None;
         }
@@ -302,12 +317,17 @@ impl<F: Application> System<F> {
         if self.geometry(g1).kind != GeometryKind::LINE
             || self.geometry(g2).kind != GeometryKind::LINE
             || self.parallel_as_well(d).is_some()
-            || self.same_parallel_class(g1, g2)
+            || (!a2 && self.same_parallel_class(g1, g2))
         {
             return None;
         }
         let parallel = self.make_constraint(g1, g2, ConstraintKind::PARALLEL, list);
         self.set_alignment(parallel);
+        let [a, b] = self.d_nodes[d].data.half_spaces;
+        assert!(
+            self.d_nodes[d].kind != ConstraintKind::DISTANCE || a == 0 || b == 0,
+            "initialise_pp_alignment of add_implied_parallel (0x408890) for two half spaces comes with task B.4 (part p)"
+        );
         self.set_circle_root(parallel);
         let p = self.partition_of_d(d);
         assert!(

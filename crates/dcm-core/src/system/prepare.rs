@@ -821,6 +821,8 @@ impl<F: Application> System<F> {
             self.clean_up_d_node(d);
         }
         self.clean_up_lock_r_nodes(p);
+        // The loop list clean-up also empties the loops of the directed distances.
+        self.partitions[p].plan.directed_loops.clear();
         let partition = &self.partitions[p];
         let (unknown, resolved, unresolved) = (partition.unknown, partition.resolved, partition.unresolved);
         let sources = [Some(unresolved), Some(resolved), partition.plan.unresolvable];

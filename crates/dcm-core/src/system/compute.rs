@@ -1597,9 +1597,15 @@ impl<F: Application> System<F> {
         // `DCM2_d_node_list::reset_for_compute` on the list +2912 (no d node in the port) and on
         // `system_dimension_list` (+144): `DCM2_v_node::reset_status`, then the help points.
         for d in nodes_of(&self.d_nodes, &self.d_lists, self.partitions[p].system_dimensions) {
-            self.stop_at_override(d, 189);
+            // Slot 189 of a directed d node (0x3feaa0) calls the base first, then tests its p nodes.
+            if !self.d_is_directed(d) {
+                self.stop_at_override(d, 189);
+            }
             self.reset_d_status(d);
             self.reset_dimension_help_points(p, d, a1);
+            if self.d_is_directed(d) {
+                self.check_directed_reset_for_compute(d);
+            }
         }
         self.reset_e_statuses(p);
         for list in [resolved, unresolved] {

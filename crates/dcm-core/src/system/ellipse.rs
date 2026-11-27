@@ -151,6 +151,11 @@ impl<F: Application> System<F> {
     /// For an internal equal distance (`value_for_help_points`, task B.4), for a directed distance or a type 38 with
     /// a directed record (task S.3), and for the stops of [`Self::update_help_data`].
     pub(crate) fn update_d_node_help_points(&mut self, d: Id<DNode>) {
+        // Slot 194 of a directed d node (0x3fff40) works on the data of the original DISTANCE.
+        if self.d_is_directed(d) {
+            self.directed_update_help_points(d);
+            return;
+        }
         if !self.d_nodes[d].data.help_points.contains(&true) {
             return;
         }

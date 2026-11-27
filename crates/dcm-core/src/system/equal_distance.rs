@@ -388,6 +388,7 @@ impl<F: Application> System<F> {
             internal: None,
             star: None,
             equal: Some(EqualLink::Handler { size, origin }),
+            directed_class: None,
         });
         debug_assert_eq!(inserted, d, "the arena gave the announced id");
         let list = self.partitions[p].system_dimensions;

@@ -260,9 +260,14 @@ impl<F: Application> System<F> {
         if counts.classes == 0 {
             return true;
         }
-        // The tests of the lines 1588 to 1642, `DCM2_mark_unresolvable_relative_transforms` (line 1644), and the tests
-        // of the lines 1646 to 1723.
-        if self.abort_tests(8) {
+        // The tests of the lines 1588 to 1635, `DCM2_mark_unresolvable_directed_distances` (line 1637), the tests of
+        // the lines 1639 and 1642, `DCM2_mark_unresolvable_relative_transforms` (line 1644), and the tests of the lines
+        // 1646 to 1723.
+        if self.abort_tests(6) {
+            return false;
+        }
+        self.mark_unresolvable_directed_distances(p);
+        if self.abort_tests(2) {
             return false;
         }
         self.mark_unresolvable_relative_transforms(p);

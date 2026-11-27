@@ -229,9 +229,13 @@ impl<F: Application> System<F> {
         false
     }
 
-    /// `DCM2_d_node::directed()` (slot 82): `DCM2_directed_d_node::directed` (0x3fe3a0) gives `true`, and the base
-    /// (0x3fe240) gives `false`. The port makes no `DCM2_directed_d_node` (`process_directed_distances`, 0x3ba4b0,
-    /// stops on a directed distance with task B.4), thus the result is `false`. O(1).
+    /// Slot 82 (+656) of a d node. The base (0x3fe240) gives `false`. The symbol of the base is
+    /// `DCM2_d_node::directed() const`, but the identical functions share one address: slot 166 (+1328) has the same
+    /// address in the vtable 0xdb7590, and only `DCM2_directed_d_node` (vtable 0xdb94e0) replaces slot 166, with
+    /// 0x3fe3a0 (read with `gdb`). Thus slot 82 is not the directed test: it gives `false` also for a directed d node.
+    /// The slot 166 test is `System::d_is_directed` (module `system::directed`). The only class that replaces slot 82
+    /// is not in the port (interpretation: `DCM2_renormalise_d_node::renormalised`, which also has the address
+    /// 0x3fe3a0). O(1).
     #[must_use]
     pub(crate) const fn d_directed(&self, d: Id<DNode>) -> bool {
         let _ = d;
