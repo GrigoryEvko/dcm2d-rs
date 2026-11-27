@@ -284,8 +284,7 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For an internal source (data +136, task B.2), for the EQUAL_DISTANCE type 13 (`equal_distance_dimension_point`,
-    /// task B.4), for the PGM frustum (data +120 bit 0x20, task B.3), and for a `dimension_point` that gives no point
+    /// For the EQUAL_DISTANCE type 13 (`equal_distance_dimension_point`, task B.4), for the PGM frustum (data +120 bit 0x20, task B.3), and for a `dimension_point` that gives no point
     /// (the debug message of 0x3860c0, task G.7).
     fn update_vector_hp_cache(&mut self, v: VNode, i: usize, a2: bool) {
         let data = self.data(v);
@@ -295,10 +294,9 @@ impl<F: Application> System<F> {
         if end.mask & 8 != 0 || (a2 && end.locked()) {
             return;
         }
-        assert!(
-            data.internal_source.is_none(),
-            "update_hp_cache (0x386960) with an internal source (+136) comes with task B.2"
-        );
+        // An internal source (+136) of the port is a `DCM2_dimension` (vtable 0xd8dc98, `make_internal` 0x3848f0). Its
+        // slot 20 (`dimension_point`, 0x37f5d0) gives 0, thus the path of the application follows (measured in
+        // `x2_comsol_params`, step 130).
         assert!(
             data.kind != ConstraintKind::EQUAL_DISTANCE,
             "equal_distance_dimension_point of frustum_dimension_point (0x3860c0) comes with task B.4"
