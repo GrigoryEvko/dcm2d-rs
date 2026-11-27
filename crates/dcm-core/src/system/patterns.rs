@@ -9,8 +9,10 @@
 //! `System::patterned`.
 //!
 //! The 2D patterns are in [`pattern_2d`], the copies are in [`super::copy`], and the relative transforms are in
-//! [`super::relative_transform`].
+//! [`super::relative_transform`]. The artificially fixed nodes of the 2D patterns are in the module
+//! `artificially_fixed`.
 
+mod artificially_fixed;
 mod circular;
 pub mod pattern_2d;
 mod pattern_2d_solve;

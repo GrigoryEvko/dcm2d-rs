@@ -31,6 +31,7 @@ use super::measures::{lines_intersect, point_on_curve, tangent};
 use crate::branch::jbe;
 use crate::model::arena::Id;
 use crate::model::dimension::DimensionData;
+use crate::model::dimension::flags::{ALIGNMENT_LOCKED, ALIGNMENT_SPECIFIED};
 use crate::model::geometry::GeometryValue;
 use crate::model::kinds::{ConstraintKind, GeometryKind};
 use crate::model::list::{Links, NodeList, move_all, move_to_list, move_to_tail, nodes_of};
@@ -1012,6 +1013,66 @@ impl<F: Application> System<F> {
         }
         points.len() >= 2
     }
+
+    /// `DCM2_g_node::rearrange_between_fixed()` (0x904700): `passify_all_active` (0x904990) calls it for a fixed or
+    /// frozen node `g` with more than one active bond. O(b) in the active bonds of `g`.
+    ///
+    /// The first active bond from the head with an identity d node (bit 0 of +296) gives the target: the node at the
+    /// other end of that bond, and the root r (`circle_root(1)`, +244) of that d node. Then each active bond from the
+    /// head (the active count of the start) whose d node has none of the bits 0xE0 of +296 and whose other end is not
+    /// the target does these steps:
+    ///
+    /// 1. The dimension data of the d node (slot 40, +120) loses the bits 0xC0 (`ALIGNMENT_SPECIFIED` and
+    ///    `ALIGNMENT_LOCKED`).
+    /// 2. The bond moves to the target (`DCM2_h_node::move_to_g_node`, [`Self::move_bond_to_g_node`]): an active bond
+    ///    goes to the head of the bond list of the target.
+    /// 3. With r = 2, a PARALLEL, a PERPENDICULAR, or an identity d node gets a new root and dd +72. A d node of a
+    ///    different type gets `set_circle_root()` (0x407160).
+    ///
+    /// Measured with `gdb` in `x2_comsol_pattern` (step 801, the abort 2662, and the same at the aborts 3605, 5237,
+    /// 7301, 10549, and 12639): the fixed line c45 has the active bonds PERPENDICULAR c138 (to c46), PARALLEL c135 (to
+    /// c47), and IDENTICAL c134 (a COINCIDENT with +296 = 0x103 and r = 1, to c47). Only c138 moves, to the head of the
+    /// list of c47, and its data +120 goes from 0x220000d0 to 0x22000010.
+    ///
+    /// # Panics
+    ///
+    /// For the paths that no scenario measured: no identity bond (`rearrange_bf_equivalences`, 0x903e20), a d node with
+    /// a bit of 0xE0, the root 2, and a moved d node of a type that is not PARALLEL or PERPENDICULAR (task K.3).
+    pub(crate) fn rearrange_between_fixed(&mut self, g: Id<GNode>) {
+        let active = self.active_bonds(g);
+        let Some(&identity) = active
+            .iter()
+            .find(|&&h| self.d_nodes[self.bonds[h].d_node].flags & IDENTITY != 0)
+        else {
+            panic!("DCM2_g_node::rearrange_bf_equivalences (0x903e20) comes with task K.3");
+        };
+        let target = self.partner(identity);
+        let root = self.d_nodes[self.bonds[identity].d_node].circle_roots[1];
+        for h in active {
+            let d = self.bonds[h].d_node;
+            assert!(
+                self.d_nodes[d].flags & 0xE0 == 0,
+                "a d node with a bit of 0xE0 at +296 in rearrange_between_fixed (0x904700) comes with task K.3"
+            );
+            if self.partner(h) == target {
+                continue;
+            }
+            self.d_nodes[d].data.flags &= !(ALIGNMENT_SPECIFIED | ALIGNMENT_LOCKED);
+            self.move_bond_to_g_node(h, target);
+            let node = &self.d_nodes[d];
+            let aligned = matches!(node.kind, ConstraintKind::PARALLEL | ConstraintKind::PERPENDICULAR);
+            assert!(
+                aligned || node.flags & IDENTITY != 0,
+                "set_circle_root (0x407160) of a moved d node of the type {} in rearrange_between_fixed (0x904700) \
+                 comes with task K.3",
+                node.kind.0
+            );
+            assert!(
+                root != 2,
+                "the root 2 of the identity bond in rearrange_between_fixed (0x904700) comes with task K.3"
+            );
+        }
+    }
 }
 
 #[cfg(test)]
@@ -1200,5 +1261,65 @@ mod tests {
         // A DISTANCE does not set bit 0, thus the prune step does not run.
         let e = s.make_constraint(g[0], g[1], ConstraintKind::DISTANCE, list);
         assert_eq!(s.d_nodes[e].flags & IDENTITY, 0);
+    }
+
+    /// The model of the abort 2662 of `x2_comsol_pattern`: the fixed line 1 with a PERPENDICULAR to the line 2, and a
+    /// PARALLEL and an identity COINCIDENT (root 1) to the line 3. Return the system, the three lines, and the three d
+    /// nodes (the PERPENDICULAR, the PARALLEL, and the identity).
+    fn fixed_line_with_an_identical() -> (System<TestApp>, [Id<GNode>; 3], [Id<DNode>; 3]) {
+        let mut app = TestApp::default();
+        app.shapes.insert(1, Shape::Line([0.0, 0.0], [1.0, 0.0]));
+        app.shapes.insert(2, Shape::Line([0.0, 0.0], [0.0, 1.0]));
+        app.shapes.insert(3, Shape::Line([0.0, 0.0], [1.0, 0.0]));
+        let mut s = System::new(app, 1.0e-8, 1000.0);
+        let g = [1, 2, 3].map(|a| s.add_g(AppPtr::from_addr(a)).expect("a line"));
+        s.fix(g[0]);
+        let list = s.partitions[s.main].system_dimensions;
+        let identity = s.make_unpruned_constraint(g[0], g[2], ConstraintKind::COINCIDENT, list);
+        s.d_nodes[identity].circle_roots = [1, 1];
+        let parallel = s.make_unpruned_constraint(g[0], g[2], ConstraintKind::PARALLEL, list);
+        let perpendicular = s.make_unpruned_constraint(g[0], g[1], ConstraintKind::PERPENDICULAR, list);
+        s.d_nodes[perpendicular].data.flags |= ALIGNMENT_SPECIFIED | ALIGNMENT_LOCKED | MEASURED_SIDE;
+        (s, g, [perpendicular, parallel, identity])
+    }
+
+    #[test]
+    fn only_the_bond_to_a_node_that_is_not_the_identical_moves_to_the_identical() {
+        let (mut s, [l1, l2, l3], [perpendicular, parallel, identity]) = fixed_line_with_an_identical();
+        assert_eq!(s.g_nodes[l1].bond_counts.0, [3, 3]);
+        assert_eq!(s.g_nodes[l3].bond_counts.0, [2, 2]);
+        s.rearrange_between_fixed(l1);
+        let h = s.d_nodes[perpendicular].bonds[0];
+        assert_eq!(s.bonds[h].g_node, l3);
+        assert_eq!(s.partner(h), l2);
+        assert_eq!(
+            nodes_of(&s.bonds, &s.bond_lists, s.g_nodes[l3].bonds)[0],
+            h,
+            "the head of the list of l3"
+        );
+        assert_eq!(s.g_nodes[l1].bond_counts.0, [2, 2]);
+        assert_eq!(s.g_nodes[l3].bond_counts.0, [3, 3]);
+        let flags = s.d_nodes[perpendicular].data.flags;
+        assert_eq!(flags & (ALIGNMENT_SPECIFIED | ALIGNMENT_LOCKED), 0);
+        assert_eq!(flags & MEASURED_SIDE, MEASURED_SIDE, "the bit 0x10 stays");
+        for d in [parallel, identity] {
+            assert_eq!(s.bonds[s.d_nodes[d].bonds[0]].g_node, l1, "a bond to l3 stays");
+        }
+    }
+
+    #[test]
+    #[should_panic(expected = "DCM2_g_node::rearrange_bf_equivalences (0x903e20) comes with task K.3")]
+    fn a_fixed_line_with_no_identity_bond_stops() {
+        let (mut s, [l1, ..], [.., identity]) = fixed_line_with_an_identical();
+        s.d_nodes[identity].flags &= !IDENTITY;
+        s.rearrange_between_fixed(l1);
+    }
+
+    #[test]
+    #[should_panic(expected = "the root 2 of the identity bond in rearrange_between_fixed (0x904700)")]
+    fn the_root_2_stops() {
+        let (mut s, [l1, ..], [.., identity]) = fixed_line_with_an_identical();
+        s.d_nodes[identity].circle_roots = [2, 2];
+        s.rearrange_between_fixed(l1);
     }
 }

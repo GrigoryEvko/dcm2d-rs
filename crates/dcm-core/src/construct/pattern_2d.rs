@@ -1,7 +1,10 @@
 //! The constructions of a bond of a 2D pattern star (task B.4, part t): the case 62 (`PATT2D_INT`) of
 //! `DCM2_geometry_solver::compute_from_one_three_ended` (0x58df90).
 
+use d3u::geom::Vec2;
+
 use super::bond::BondData;
+use super::points_lines::t_l_l_a;
 use crate::model::status::TStatus;
 use crate::model::transform::Transform2d;
 
@@ -16,17 +19,19 @@ fn not_ported(function: &str, address: u32) -> ! {
 /// | Type | Construction |
 /// |---|---|
 /// | 0 (point) | [`t_p_p_patt2d`] |
-/// | 1 and the negative types | `DCM2_t_l_l_patt2d` (0x7b84c0) |
+/// | 1 and the negative types | [`t_l_l_patt2d`] (the type 1 only, measured in `x2_comsol_pattern`) |
 /// | 2 (circle) | `DCM2_t_c_c_patt2d` (0x7b7fd0) |
 /// | 3 (ellipse) | `DCM2_t_e_e_patt2d` (0x7b8200) |
 /// | more than 3 | the result 0 ([`TStatus::Failed`]) |
 ///
 /// # Panics
 ///
-/// For the types 1, 2, 3, and the negative types (task B.4), and for the panics of [`t_p_p_patt2d`].
+/// For the types 2, 3, and the negative types (task B.4), and for the panics of [`t_p_p_patt2d`] and
+/// [`t_l_l_patt2d`].
 pub fn compute_pattern_2d_star(b: &BondData, t: &mut Transform2d) -> TStatus {
     match b.moving_kind.0 {
         0 => t_p_p_patt2d(b, t),
+        1 => t_l_l_patt2d(b, t),
         2 => not_ported("DCM2_t_c_c_patt2d", 0x7b_7fd0),
         3 => not_ported("DCM2_t_e_e_patt2d", 0x7b_8200),
         k if k > 3 => TStatus::Failed,
@@ -52,16 +57,50 @@ pub fn compute_pattern_2d_star(b: &BondData, t: &mut Transform2d) -> TStatus {
 ///
 /// If the bond has no third end, or if the third end is not a 2D pattern.
 pub fn t_p_p_patt2d(b: &BondData, t: &mut Transform2d) -> TStatus {
+    let step = pattern_2d_step(b, "DCM2_t_p_p_patt2d (0x7b7e00)");
+    let target = b.gm_value_f() + step;
+    t.then_translate(target - b.gm_value());
+    TStatus::Exact
+}
+
+/// The step `(u1·v1)·m1 + (u2·v2)·m2` of the 2D pattern of the third end of `b`, as [`t_p_p_patt2d`] makes it. O(1).
+fn pattern_2d_step(b: &BondData, name: &str) -> Vec2 {
     let view = b.globals.view;
-    let pattern = b.third.expect("DCM2_t_p_p_patt2d (0x7b7e00) needs a third end");
+    let pattern = b.third.unwrap_or_else(|| panic!("{name} needs a third end"));
     let [u1, u2] = pattern.patt2d_directions();
     let [v1, v2] = pattern.patt2d_values(&view, true);
     let [m1, m2] = b.pattern_2d_multipliers;
     let second = (u2 * v2) * f64::from(m2);
     let first = (u1 * v1) * f64::from(m1);
-    let step = first + second;
-    let target = b.gm_value_f() + step;
-    t.then_translate(target - b.gm_value());
+    first + second
+}
+
+/// `DCM2_t_l_l_patt2d(bond, T)` (0x7b84c0): turn a line (+0) parallel to the partner line (+8), then move it onto the
+/// partner plus the steps of the 2D pattern (+48). O(1).
+///
+/// 1. pm is the base point of the line that moves (`gm_value`).
+/// 2. A new bond data of the two geometries (`DCM2_bond_data(g, f)`, 0x2bc600: no dimension, the order byte 1, the
+///    value 0.0) goes to `DCM2_t_l_l_a(new, T, pm)`: the turn around pm.
+/// 3. The step of the 2D pattern as in [`t_p_p_patt2d`], and the base b = `gm_value_f` + step.
+/// 4. With df = `gm_direction_f` and pm again, the foot q = df·((pm − b)·df) + b, and T gets the translation q − pm
+///    (`then_translate`).
+///
+/// The result is 2 ([`TStatus::Exact`]).
+///
+/// # Panics
+///
+/// If the bond has no third end, or if the third end is not a 2D pattern.
+pub fn t_l_l_patt2d(b: &BondData, t: &mut Transform2d) -> TStatus {
+    let pm = b.gm_value();
+    let turn = BondData::new(b.moving, b.fixed, None, true, 0.0, None, b.globals);
+    t_l_l_a(&turn, t, Some(pm));
+    let step = pattern_2d_step(b, "DCM2_t_l_l_patt2d (0x7b84c0)");
+    let base = b.gm_value_f() + step;
+    let df = b.gm_direction_f();
+    let pm = b.gm_value();
+    let along = (pm - base).dot(df);
+    let foot = df * along + base;
+    t.then_translate(foot - pm);
     TStatus::Exact
 }
 
@@ -116,6 +155,25 @@ mod tests {
         assert_eq!(t.apply(Vec2::new(2.25, 1.75)), Vec2::new(-2.0, 0.0));
     }
 
+    /// The line through (0.5, 0.25) along y turns around (0.5, 0.25) parallel to the partner along x, then moves onto
+    /// the partner plus the step (2, 2): the base point goes to the foot (0.5, 2.0).
+    #[test]
+    fn the_line_turns_parallel_to_the_partner_and_moves_onto_the_partner_plus_the_two_steps() {
+        let mut b = bond([1, 2]);
+        b.moving = Some(crate::construct::bond::tests::line((0.5, 0.25), (0.0, 1.0)));
+        b.fixed = Some(crate::construct::bond::tests::line((0.0, 0.0), (1.0, 0.0)));
+        b.moving_kind = GeometryKind::LINE;
+        let mut t = Transform2d::IDENTITY;
+        assert_eq!(compute_pattern_2d_star(&b, &mut t), TStatus::Exact);
+        let foot = t.apply(Vec2::new(0.5, 0.25));
+        assert!((foot - Vec2::new(0.5, 2.0)).length() < 1.0e-12, "the foot {foot:?}");
+        let direction = t.apply(Vec2::new(0.5, 1.25)) - foot;
+        assert!(
+            direction.cross(Vec2::new(1.0, 0.0)).abs() < 1.0e-12,
+            "parallel to x: {direction:?}"
+        );
+    }
+
     #[test]
     fn a_type_that_moves_more_than_3_gives_the_result_0() {
         let mut b = bond([1, 2]);
@@ -127,9 +185,9 @@ mod tests {
 
     #[test]
     #[should_panic(expected = "DCM2_t_l_l_patt2d (0x7b84c0) of a 2D pattern star comes with task B.4")]
-    fn a_line_that_moves_stops() {
+    fn a_negative_type_that_moves_stops() {
         let mut b = bond([1, 2]);
-        b.moving_kind = GeometryKind::LINE;
+        b.moving_kind = GeometryKind(-1);
         let mut t = Transform2d::IDENTITY;
         compute_pattern_2d_star(&b, &mut t);
     }

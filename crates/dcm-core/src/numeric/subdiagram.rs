@@ -529,20 +529,23 @@ impl<F: Application> System<F> {
     /// The loop goes through all the radius bonds of the list (+176), and slot 5 of the data gets each r node. That
     /// slot is the base `r_hit` (0x269af0), which only reads the status of the r node. A plain `DCM2_r_node` has no
     /// variable (+128), and its slot 77 is the base `equal_size` (0x287490). Thus no r node gives a next node. Each r
-    /// node of the port is a plain `DCM2_r_node` (vtable 0xe0fa80).
+    /// node of the port is a plain `DCM2_r_node` (vtable 0xe0fa80) or a lock r node (the types 32 to 34, vtable
+    /// 0xe11670). Measured with `gdb`: the slots 76 and 77 of the two vtables are the same base functions (0x287480 and
+    /// 0x287490), and a lock has no variable. `x2_comsol_pattern` walks a LOCK_DIRECTION of a reference line of a 2D
+    /// pattern here (step 801, the abort count 2643).
     ///
     /// # Panics
     ///
-    /// For a lock r node (the types 32 to 34), which is a different class.
+    /// For an r node with a variable (+128): the next node of `cf_of_variable_v` comes with task N.3.
     fn member_radius_bonds(&self, g: Id<GNode>) {
         let Some(list) = self.g_nodes[g].radius_bonds else {
             return;
         };
         for h in nodes_of(&self.radius_bonds, &self.radius_bond_lists, list) {
-            let kind = self.r_nodes[self.radius_bonds[h].r_node].kind.0;
+            let r = self.radius_bonds[h].r_node;
             assert!(
-                !(32..=34).contains(&kind),
-                "all_con_hr (0x5df600) of a lock r node comes with task N.3"
+                self.v_variable_g(VNode::R(r)).is_none(),
+                "all_con_hr (0x5df600) of an r node with a variable comes with task N.3"
             );
         }
     }
@@ -1172,12 +1175,16 @@ pub(crate) mod tests {
         assert_eq!(sub.v.len(), 5);
     }
 
+    /// A lock r node has the slots 76 and 77 of a plain r node, thus the walk does not change.
     #[test]
-    #[should_panic(expected = "all_con_hr (0x5df600) of a lock r node comes with task N.3")]
-    fn the_walk_stops_at_a_lock_r_node() {
+    fn a_lock_r_node_gives_the_walk_of_a_plain_r_node() {
         let (mut s, [_, c2, ..], _, [r11, _]) = tangent_circles();
+        let mut plain = Subdiagram::new(c2, true);
+        s.collect_members(&mut plain);
         s.r_nodes[r11].kind = crate::model::kinds::ConstraintKind(32);
-        s.collect_members(&mut Subdiagram::new(c2, true));
+        let mut lock = Subdiagram::new(c2, true);
+        s.collect_members(&mut lock);
+        assert_eq!((lock.g, lock.v, lock.fixed), (plain.g, plain.v, plain.fixed));
     }
 
     #[test]

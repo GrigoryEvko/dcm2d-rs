@@ -149,13 +149,18 @@ impl<F: Application> System<F> {
     /// 3. The expected position is `(p1 + (m1·v1)·u1) + (m2·v2)·u2`: the disassembly makes `(m2·v2)·u2` first, and
     ///    `operator*(double, D3U_vec2)` (0xb5f240) multiplies the two components.
     /// 4. A point gives `L > length(expected − p2)` (`comisd` with `seta`), with L the linear resolution.
+    /// 5. A line (0x411e8a) reads d1 and d2, slot 172 (`direction(true, true)`) of g1 and g2. With A the angular
+    ///    resolution, `|d1 × d2| ≥ A` gives `false` (`comisd` with `jbe`, thus also a NaN). Else the result is
+    ///    `L > |(expected − p2) × d2|` (`comisd` with `seta`). Each `×` is `D3U_vec2::operator*(D3U_vec2)`, the cross
+    ///    product. Measured path in `x2_comsol_pattern` (step 801): the lines of the copies of the triangle.
     ///
     /// # Panics
     ///
     /// For g1 of the types 4 to 6 (`parametric_patt2d_satisfied`, 0x7a9580), for an offset node, and for a g1 that is
-    /// not a point (the line, circle, and ellipse cases at 0x411e8a and after): task B.4.
+    /// not a point or a line (the circle and ellipse cases at 0x412091 and 0x410285): task B.4.
     #[must_use]
     pub fn patterned_2d_satisfied(&self, d: crate::model::arena::Id<crate::system::nodes::DNode>) -> bool {
+        use crate::model::kinds::GeometryKind;
         let [g1, g2] = self.d_nodes[d].bonds.map(|h| self.bonds[h].g_node);
         let pattern = self
             .patterned_2d_d(d)
@@ -163,7 +168,7 @@ impl<F: Application> System<F> {
             .pattern;
         let kind = self.geometry(g1).kind;
         assert!(
-            kind == crate::model::kinds::GeometryKind::POINT,
+            kind == GeometryKind::POINT || kind == GeometryKind::LINE,
             "satisfied (0x40f150) of a PATTERNED_2D d node of the geometry type {} comes with task B.4",
             kind.0
         );
@@ -182,7 +187,15 @@ impl<F: Application> System<F> {
         let second = u2 * (f64::from(m2) * v2);
         let first = u1 * (f64::from(m1) * v1);
         let expected = (p1 + first) + second;
-        self.globals.resolutions.linear > (expected - p2).length()
+        let r = self.globals.resolutions;
+        if kind == GeometryKind::POINT {
+            return r.linear > (expected - p2).length();
+        }
+        let (d1, d2) = (quiet(g1).direction(&view), quiet(g2).direction(&view));
+        if crate::branch::jbe(r.angular, d1.cross(d2).abs()) {
+            return false;
+        }
+        r.linear > (expected - p2).cross(d2).abs()
     }
 
     /// The measure m of a step r node of the type 28 or 29 in `DCM2_r_node::satisfied` (slot 107, 0x93fc50, decompiled
@@ -332,6 +345,9 @@ mod tests {
     use crate::model::view::ApplyState;
     use crate::system::edit::status_slot;
     use crate::system::patterns::pattern_2d::tests::patterned;
+    use crate::system::test_app::Shape;
+    use dcm_types::AppPtr;
+    use dcm_types::enums::DType;
 
     /// The loader of the star d node of the moving point 4: the partner is the point 3, the third end is the 2D
     /// pattern, and the multipliers are (1, 2) in the sequence of the PATTERNED_2D d node. The loader of the star d
@@ -464,6 +480,35 @@ mod tests {
             s.g_nodes[g[4]].status, 10,
             "the step with the status 2 is not in the active count"
         );
+    }
+
+    /// A PATTERNED_2D d node of the line 5 (along x through the origin) and the line 6 (along x through (5, 1)) with
+    /// the multipliers (1, 2): the steps (2.0, 0.5) put the copy of the base point at (2, 1), on the line 6. A line 6
+    /// at a different distance, or not parallel, is not satisfied.
+    #[test]
+    fn a_patterned_2d_dimension_of_two_lines_needs_a_parallel_line_through_the_copy() {
+        let (mut s, g) = crate::system::patterns::pattern_2d::tests::system();
+        s.app.shapes.insert(5, Shape::Line([0.0, 0.0], [1.0, 0.0]));
+        s.app.shapes.insert(6, Shape::Line([5.0, 1.0], [1.0, 0.0]));
+        s.app.dimensions.insert(20, (DType::Patterned2d, 0.0));
+        s.app.multipliers_2d.insert(20, (1, 2));
+        let [l5, l6] = [5, 6].map(|a| s.add_g(AppPtr::from_addr(a)).expect("a line"));
+        let node = s
+            .add_pattern_2d(AppPtr::from_addr(10), g[0], g[1])
+            .expect("a 2D pattern");
+        let d = s
+            .add_d3(AppPtr::from_addr(20), l5, l6, node)
+            .expect("a PATTERNED_2D d node");
+        s.patt2d_initialise_values(node, [2.0, 0.5]);
+        assert!(s.patterned_2d_satisfied(d));
+        s.patt2d_initialise_values(node, [2.0, 0.75]);
+        assert!(!s.patterned_2d_satisfied(d), "the copy (2, 1.5) is not on the line 6");
+        s.patt2d_initialise_values(node, [2.0, 0.5]);
+        s.geometry_mut(l6).cached = Some(crate::model::geometry::GeometryValue::Line {
+            point: d3u::geom::Vec2::new(5.0, 1.0),
+            direction: d3u::geom::Vec2::new(0.6, 0.8),
+        });
+        assert!(!s.patterned_2d_satisfied(d), "the line 6 is not parallel");
     }
 
     /// The PATTERNED_2D d node is satisfied if the point 4 is at the point 3 plus the two steps, and the step r nodes
