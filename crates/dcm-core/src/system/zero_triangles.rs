@@ -239,10 +239,13 @@ impl<F: Application> System<F> {
         stack.reverse();
         let p = self.partition_of(point);
         let tt = self.active_tt(p);
-        // Open item (task B.5, part t): with types tables that are not complete (a mark of the make, for example the
-        // internal freedom of a circle, `verify_equal_intf_node` 0xb395d0), the port cannot read the classes, and it
-        // does the other tests only. The original reads the classes. With complete tables (`x2_comsol_model2`), the
-        // port reads each class as the original.
+        // Open item (task B.5, part t): with types tables that are not complete (a mark of the make), the port cannot
+        // read the classes, and it does the other tests only. The original reads the classes. With complete tables (for
+        // example `x2_comsol_model2` and the six COMSOL scenarios with circles), the port reads each class as the
+        // original. Measured with a local panic at this point in the port scenarios: eight scenarios need this test,
+        // with the marks of a drag (`a_trans_only_line_bond`, for example in `c8_fillet` after its step 26), of a fixed
+        // circle (`k7_lines_and_circle_abort`), of a linear pattern (the type 16), and of `DCM2_geo_2d::identical`
+        // (`x2_comsol_points`).
         let complete = self.type_classes.marks(p, tt).is_empty();
         if complete && self.contradicted_class(point, GComp::POSITION, tt) {
             return 0;
@@ -604,7 +607,8 @@ impl<F: Application> System<F> {
     /// The walk needs a COINCIDENT item to a line class in the position class of a circle. The port reads the classes
     /// only if [`Self::centre_point_on_line`] finds such a COINCIDENT in the graph. Else the result is `false`. The
     /// reads of the classes have no side effect. With types tables that are not complete (a mark of the make), the
-    /// result is `false` with no walk.
+    /// result is `false` with no walk. Measured with a local panic at this test in the port scenarios: only
+    /// `x2_comsol_points` (the mark of `DCM2_geo_2d::identical`) needs it.
     ///
     /// # Panics
     ///
