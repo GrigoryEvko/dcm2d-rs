@@ -65,6 +65,7 @@ pub mod partition;
 pub mod pattern_star;
 pub mod patterns;
 pub mod plan;
+pub mod pp_alignment;
 pub mod pre_process;
 pub mod pre_resolve_general;
 pub mod prepare;

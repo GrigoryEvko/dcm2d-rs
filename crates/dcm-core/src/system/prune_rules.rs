@@ -33,7 +33,6 @@
 //! |---|---|---|
 //! | 616, 1577 | `DCM2_prune_identical` (0xa405e0) | a node with two active bonds of the type 6 or 7, 40, 64, or a rigid DISTANCE (`gn_prune_identical`, 0xa3f4e0) |
 //! | 623 | `DCM2_replace_midpoint_with_identities` (0x6ee770) | the MIDSTAR_CEN count (+92) is more than 0 |
-//! | 682 | `DCM2_pp_alignment_handler::alignment_specified_stage` (0x85cca0) | none |
 //! | 691 | `DCM2_align_imply::imply_parallels_from_symmetries` (0x2674b0) | the SYMMETRIC count (+52) is more than 0 |
 //! | 694 | `DCM2_process_rigid_inequalities` (0xa3dd00) | the global data +8 is not 0 (the writer of +8 is not found) |
 //! | 798 | `DCM2_tangency_implies_identical` (0x9ee180) | none |
@@ -167,6 +166,49 @@
 //!   `x2_comsol_spline`, the call of the line 1061 gives `false` with no change, and the call of the line 1801 prunes
 //!   the two implied COINCIDENT d nodes of the clamped ends and their PARAMETER_VALUE d nodes (status 14). The caller
 //!   of the line 1801 does not read the result `true`.
+//!
+//! ## The measured weight of the regions of the lines 682, 1588 to 1635, and 2278 to 2307 (task B.5, part v)
+//!
+//! Measured with `gdb` on the original, with a breakpoint on each call site and on its return address. The graph
+//! functions of the first table, the d node and g node constructors, the node counter 0x663950, `set_status`
+//! (0x9d6660), `set_root` (0x3842b0), and the three `set_circle_root` functions count a change only between a call
+//! site and its return address. `DCM2_hr_node::passify` (0x61e0d0) got no hit in the rules of the lines 1612 to 1633
+//! and 2278 to 2307 of the six scenarios with a body run of the handler. The columns are `lk_vertical`,
+//! `vt_rectangle_sides`, `p4_linear_pattern` (p4l, the same counts in `p4_linear_pattern_numeric`), and the
+//! `x2_comsol_` scenarios `circles`, `mirror`, `params`, `pattern` (pat), and `points`. The other scenarios (`p4_copy`,
+//! `p4_circular_pattern`, `p4_pattern_2d`, `p4_relative_transform`, and `x2_comsol_` `model1`, `model2`,
+//! `model2_sys1`, `model3`, `polygon`, `fillet`, `fillet_sys1`, `fillet_sys5`, `measure`, `erase`, and `spline`)
+//! give the calls and no body run of the handler (the pp counter, global data +172, is 0).
+//!
+//! | Row | lk | vt | p4l | ci | mi | pa | pat | pt |
+//! |---|---|---|---|---|---|---|---|---|
+//! | `alignment_specified_stage` (0x85cca0, line 682): calls | 4 | 4 | 7 | 24 | 25 | 2 | 29 | 25 |
+//! | the same: body runs (pp counter not 0) and `propagate` calls | 0, 0 | 0, 0 | 2, 4 | 13, 136 | 9, 62 | 1, 6 | 10, 75 | 4, 18 |
+//! | the type 41 loop (lines 1590 to 1609): d nodes of the type 41, prunes | 0, 0 | 0, 0 | 0, 0 | 0, 0 | 3, 0 | 0, 0 | 0, 0 | 0, 0 |
+//! | `free_stage` (0x85de10, line 1610): calls, body runs | 2, 0 | 2, 0 | 4, 2 | 17, 13 | 14, 9 | 1, 1 | 20, 10 | 17, 4 |
+//! | the same: `set_end_classes`, `order_fn` | 0, 0 | 0, 0 | 0, 0 | 10, 0 | 21, 5 | 2, 1 | 52, 36 | 1, 0 |
+//! | the same: root writes with the root lock (0x85c9ab), roots that change | 0, 0 | 0, 0 | 2, 0 | 107, 0 | 61, 1 | 6, 1 | 99, 0 | 14, 0 |
+//! | each of the ten rules of the lines 1612 to 1633: calls, changes | 2, 0 | 2, 0 | 4, 0 | 17, 0 | 14, 0 | 1, 0 | 20, 0 | 17, 0 |
+//! | each rule of the lines 2278 to 2307, except the two below: calls, changes | 2, 0 | 2, 0 | 4, 0 | 17, 0 | 14, 0 | 1, 0 | 20, 0 | 17, 0 |
+//! | `DCM2_restore_passive_in_set` (line 2285) and `reset_move_transforms` (line 2307): calls | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 |
+//! | the loop of the line 2298 (+296 bit 1 of a d node of `dimension_list`): d nodes, slot 29 calls | 0, 0 | 0, 0 | 0, 0 | 0, 0 | 0, 0 | 0, 0 | 0, 0 | 0, 0 |
+//!
+//! The ten rules of the lines 1612 to 1633 are `DCM2_process_equal_distance_half_spaces` (0x465020),
+//! `DCM2_prune_patterned_rigid_sets(.., 0, 1)` (0x7ef420), `DCM2_equal_distances_from_rigid_dimensions(.., 1, null,
+//! null)` (0x8b9040), `DCM2_constraints_implied_by_circle_normals` (0xa13c70) and `_tangents` (0xa14450) with a null
+//! list, `DCM2_prune_complex_equal_distance_consistencies` (0x8c96c0), `DCM2_prune_complex_symmetry_cases` (0xa727e0),
+//! `DCM2_prune_complex_pattern_cases` (0x7ece20), `DCM2_prune_identical_patterns` (0x7ec710), and
+//! `DCM2_mark_miscellaneous_unresolvable` (0x6b3b90). The rules of the lines 2278 to 2307 are
+//! `mark_not_resolvable_dimensions` (0x85ee70), `mark_not_resolvable_parallelograms` (0x85f230),
+//! `mark_unresolvable_conic_constraints` (0x30dc70), `DCM2_prune_rigid_r_nodes` (0xa109f0),
+//! `DCM2_restore_rigid_dimensions_from_equal_distances` (0x8a21e0), `tidy_sets_drag_construct` (0x437ce0),
+//! `DCM2_constraint_loop_list::tidy_equal_distances` (0x31a1b0), and `modify_type_classes` (0xb32240), which only
+//! reads the type classes and whose result the caller does not read. These rules have no port: each call gives no
+//! change, and their bodies are not measured one by one. The state test (`tests/state.rs` of `dcm-oracle`) also shows
+//! no difference of the flags, the statuses, or the creation numbers after these steps.
+//!
+//! The handler has a port (the module `pp_alignment`). The type 41 loop has none: it prunes a symmetry star only if
+//! its two star geometries are offset nodes, which the port does not have.
 //!
 //! The port does not read the other rules of the lines 1283 to 2271. The guard of `DCM2_prune_identical_pins`
 //! (0x847510, line 696) reads the pins of the PATTERNED and of the EQUAL_RELATIVE_TRANSFORM constraints.

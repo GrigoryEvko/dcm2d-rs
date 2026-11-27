@@ -23,7 +23,7 @@
 //! | `EQUAL_SCALAR_STATUS` | 15 (removed) |
 //! | `UNIFY_STATUSES` | 3 (removed) |
 //! | `SPLIT_CHILD_STATUS` | 1 (removed) |
-//! | [`PP_ALIGNMENT_FREE_STAGE`] | 6 |
+//! | `PP_ALIGNMENT_FREE_STAGE` | 6 (removed) |
 //! | [`CHAIN_VARIABLE_SOLVED_STATUS`] | 4 |
 //! | [`NOT_MEASURED`] | 24, then 20, then 22, then 24, then 25, then 29, then 14, then 5, then 0 |
 //!
@@ -80,8 +80,16 @@
 //! the s status of the higher rank of its slots 0 and 1 in its three slots. A solve writes the s statuses again, thus
 //! only a constraint balance shows the difference. No new row showed.
 //!
-//! The 6 rows of the root lock bit 0x00800000 have the measured cause [`PP_ALIGNMENT_FREE_STAGE`], and the 4 rows of
-//! the chain variable of `k6_chain_four` and `k6_square` have the measured cause [`CHAIN_VARIABLE_SOLVED_STATUS`].
+//! The 4 rows of the chain variable of `k6_chain_four` and `k6_square` have the measured cause
+//! [`CHAIN_VARIABLE_SOLVED_STATUS`].
+//!
+//! The port of `DCM2_pp_alignment_handler` (task B.5, part v, the module `system::pp_alignment` of `dcm-core`)
+//! removed the 6 rows of `PP_ALIGNMENT_FREE_STAGE`: the root lock bit 0x00800000 in the data flags of a PARALLEL d
+//! node of the system dimension list of `p4_linear_pattern`, `p4_linear_pattern_numeric`, and `x2_comsol_circles`,
+//! `mirror`, `pattern`, and `points` (original 0x228000d0, port 0x220000d0). The writer is `set_roots` (0x85c890,
+//! the `or` at 0x85c9b4), which `free_stage` (0x85de10, decompiled line 1610 of `prune_overconstrained`) calls. The
+//! alignment classes come from `alignment_specified_stage` (0x85cca0, line 682) and from `do_free_bonds` (0x85d6f0).
+//! No new row showed.
 //!
 //! The split child of `make_split_child` (0x9c06d0, task X.6, part d) removed the row of the order of the unresolved
 //! list after step 62 of `c8_over_defined_rectangle`. The node at the position 2 is the split child of the fixed point
@@ -96,28 +104,6 @@ const QUERIES_SUFFIX: &str = "_with_queries";
 
 /// The cause of a row that the task X.6 did not measure.
 pub const NOT_MEASURED: &str = "the cause is not measured (task X.6)";
-
-/// The cause of the root lock bit 0x00800000 in the data flags of a PARALLEL d node of the system dimension list
-/// (task X.6, part d). The port has no `DCM2_pp_alignment_handler`.
-///
-/// Measured with `gdb` (watchpoints on the flag word +120 of the dimension data, and breakpoints in the handler):
-///
-/// - The writer is `DCM2_pp_alignment_handler::set_roots` (0x85c890): the branch of a d node with
-///   `pp_alignment_type` sets the circle root (`set_circle_root(r, 1, 0)` at 0x85c9ab) from the alignment classes
-///   (g node +164) of its two ends, and then the bit 0x800000 (0x85c9b4).
-/// - The caller is `free_stage` (0x85de10), which `prune_overconstrained` (0x644410, decompiled line 1610) calls
-///   after the type 41 loop. It runs only if the pp counter (global data +172) is not 0. It calls `do_free_bonds`
-///   (0x85d6f0) and then `set_roots` on the lists +104, +144, +120, and +128, then `flag_OD_loops` (0x85cea0).
-/// - The alignment classes come from `alignment_specified_stage` (0x85cca0, decompiled line 682, with `propagate`,
-///   0x85c0c0) and from `do_free_bonds`, which sorts the d nodes (a quick sort with the seed 1234) and calls `add_one`
-///   (0x85d390).
-///
-/// In `p4_linear_pattern`, `set_roots` sets the root 1 of the PARALLEL with the creation number 4 in each solve. In
-/// `x2_comsol_mirror`, the first solve gives three hits (one of the type 5 and two of the type 4), and the second
-/// solve also pushes two PARALLEL d nodes in `do_free_bonds`. `flag_OD_loops` gives no d node in the two scenarios.
-/// The port of the handler is approximately 1000 decompiled lines (task X.6, open).
-pub const PP_ALIGNMENT_FREE_STAGE: &str =
-    "DCM2_pp_alignment_handler::free_stage (0x85de10) and set_roots (0x85c890) have no port (task X.6)";
 
 /// The cause of the s status and the status of the chain variable g node (task X.6, part d): the port gives no
 /// `set_solved_status` to the variable of a chain.
@@ -145,12 +131,6 @@ pub const KNOWN_STATE: &[(&str, &str, &str)] = &[
     ("k6_chain_four", "status after step 8, partition 0, list resolved, position 2, node 0: original 11, port 10", CHAIN_VARIABLE_SOLVED_STATUS),
     ("k6_square", "s_status after step 8, partition 0, list resolved, position 2, node 0: original [13, 11, 11], port [11, 11, 11]", CHAIN_VARIABLE_SOLVED_STATUS),
     ("k6_square", "status after step 8, partition 0, list resolved, position 2, node 0: original 11, port 10", CHAIN_VARIABLE_SOLVED_STATUS),
-    ("p4_linear_pattern", "data_flags after step 14, partition 0, list system_dimensions, position 4, node 0: original 0x228000d0, port 0x220000d0", PP_ALIGNMENT_FREE_STAGE),
-    ("p4_linear_pattern_numeric", "data_flags after step 14, partition 0, list system_dimensions, position 4, node 0: original 0x228000d0, port 0x220000d0", PP_ALIGNMENT_FREE_STAGE),
-    ("x2_comsol_circles", "data_flags after step 215, partition 2, list system_dimensions, position 2, node 0: original 0x228000d0, port 0x220000d0", PP_ALIGNMENT_FREE_STAGE),
-    ("x2_comsol_mirror", "data_flags after step 93, partition 1, list system_dimensions, position 2, node 0: original 0x228000d0, port 0x220000d0", PP_ALIGNMENT_FREE_STAGE),
-    ("x2_comsol_pattern", "data_flags after step 114, partition 1, list system_dimensions, position 2, node 0: original 0x228000d0, port 0x220000d0", PP_ALIGNMENT_FREE_STAGE),
-    ("x2_comsol_points", "data_flags after step 120, partition 5, list system_dimensions, position 2, node 0: original 0x228000d0, port 0x220000d0", PP_ALIGNMENT_FREE_STAGE),
 ];
 
 /// Return the text and the cause of each known state difference of a scenario variant: the rows with the name of the

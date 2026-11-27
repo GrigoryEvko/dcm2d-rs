@@ -14,6 +14,7 @@ use dcm_frustum::app::Application;
 
 use super::nodes::{DNode, GNode};
 use super::partition::BetweenFixed;
+use super::pp_alignment::PpAlignmentHandler;
 use super::{Partition, System};
 use crate::model::arena::Id;
 use crate::model::kinds::GeometryKind;
@@ -240,8 +241,10 @@ impl<F: Application> System<F> {
     fn prune_rules(&mut self, p: Id<Partition>, fixed_eq: BetweenFixed, fixed_ne: BetweenFixed) -> bool {
         let best = self.globals.use_best_code;
         let mut flags = RuleFlags::default();
+        // The handler of the constructor at 0x644664, which the prune writes into the partition +2544 (0x644670).
+        let mut handler = PpAlignmentHandler::default();
         let counts = loop {
-            match self.rule_pass(p, fixed_eq, fixed_ne, &mut flags) {
+            match self.rule_pass(p, fixed_eq, fixed_ne, &mut flags, &mut handler) {
                 Ok(counts) => break counts,
                 Err(PassStop::Abort) => return false,
                 Err(PassStop::Again) => flags.start_again(),
@@ -260,10 +263,20 @@ impl<F: Application> System<F> {
         if counts.classes == 0 {
             return true;
         }
-        // The tests of the lines 1588 to 1635, `DCM2_mark_unresolvable_directed_distances` (line 1637), the tests of
-        // the lines 1639 and 1642, `DCM2_mark_unresolvable_relative_transforms` (line 1644), and the tests of the lines
-        // 1646 to 1723.
-        if self.abort_tests(6) {
+        // The test of the line 1588, the loop of the type 41 (lines 1590 to 1609), `free_stage` (line 1610), the rules
+        // and the tests of the lines 1612 to 1635 (refer to the weight table of the module `prune_rules`),
+        // `DCM2_mark_unresolvable_directed_distances` (line 1637), the tests of the lines 1639 and 1642,
+        // `DCM2_mark_unresolvable_relative_transforms` (line 1644), and the tests of the lines 1646 to 1723.
+        //
+        // The loop of the type 41 gives `prune(14)` (slot 58) to a symmetry star d node of `system_dimension_list`
+        // with an active first bond, if slot 12 (`offset_node`) of the node data of its two star geometries (slots 282
+        // and 283) is true. The base `DCM2_g_node_data::offset_node` (0x2813e0) gives null for each node of the port,
+        // thus the loop prunes nothing.
+        if self.abort_tests(1) {
+            return false;
+        }
+        self.free_stage(p, &mut handler);
+        if self.abort_tests(5) {
             return false;
         }
         self.mark_unresolvable_directed_distances(p);
@@ -339,13 +352,15 @@ impl<F: Application> System<F> {
     /// `prune_equivalent` of the pass. O(n + b) for n nodes and b bonds, plus the rules.
     ///
     /// The pass reads and writes `flags` as the original does. A rule that gives `true` stops the pass with
-    /// [`PassStop::Again`], and an abort stops it with [`PassStop::Abort`].
+    /// [`PassStop::Again`], and an abort stops it with [`PassStop::Abort`]. `handler` is the pp alignment handler of
+    /// the prune, which all passes share.
     pub(crate) fn rule_pass(
         &mut self,
         p: Id<Partition>,
         fixed_eq: BetweenFixed,
         fixed_ne: BetweenFixed,
         flags: &mut RuleFlags,
+        handler: &mut PpAlignmentHandler,
     ) -> Pass<EquivalenceCounts> {
         let best = self.globals.use_best_code;
         // The walk of `unknown_list` with slot 375 at the start of the rules (0x6447d0 thru 0x644821), then the test
@@ -380,9 +395,12 @@ impl<F: Application> System<F> {
         let counts = self.prune_equivalent(p, false);
         let plan = &mut self.partitions[p].plan;
         plan.class_counts = (counts.classes + counts.sum, counts.radius_classes);
-        // The 18 tests of the lines 679 to 939, with the rules of the lines 695 and 696, and the reads of the part
+        // The 18 tests of the lines 679 to 939, with the rules of the lines 682 to 696, and the reads of the part
         // children at the lines 787 and 918. The loop of slot 253 and its test occur only without r14.
         self.aborts(1)?;
+        if !flags.alignments {
+            self.alignment_specified_stage(p, handler);
+        }
         self.guard_occ_circle_radius_distances(p);
         self.guard_prune_identical_pins(p);
         self.aborts(1)?;
@@ -1340,9 +1358,16 @@ mod tests {
     fn a_pass_after_a_start_again_has_no_test_of_the_loop_of_slot_253() {
         let (mut s, p, eq, ne) = before_the_rules();
         let mut flags = RuleFlags::default();
-        assert!(s.rule_pass(p, eq, ne, &mut flags).is_ok());
+        let mut handler = PpAlignmentHandler::default();
+        assert!(s.rule_pass(p, eq, ne, &mut flags, &mut handler).is_ok());
         let first = abort_count(&mut s);
         assert_eq!(flags, RuleFlags::default());
+        // The first pass does `alignment_specified_stage`. With no pp alignment, it writes only the stage byte.
+        let staged = PpAlignmentHandler {
+            specified_stage: true,
+            counter: 0,
+        };
+        assert_eq!(handler, staged);
         flags.start_again();
         let all = RuleFlags {
             simple_constraints: true,
@@ -1351,7 +1376,13 @@ mod tests {
             last_result: true,
         };
         assert_eq!(flags, all);
-        assert!(s.rule_pass(p, eq, ne, &mut flags).is_ok());
+        handler = PpAlignmentHandler::default();
+        assert!(s.rule_pass(p, eq, ne, &mut flags, &mut handler).is_ok());
+        assert_eq!(
+            handler,
+            PpAlignmentHandler::default(),
+            "a pass after a start again has no stage"
+        );
         assert_eq!(abort_count(&mut s), first - 1);
         // The pass writes the result of `DCM2_make_t_node_implications`, the argument `a1`, and the result of
         // `DCM2_identities_implied_by_equal_distances`. The byte of the alignments stays.
@@ -1361,7 +1392,7 @@ mod tests {
         };
         assert_eq!(flags, after);
         s.app.abort_answer = true;
-        assert_eq!(s.rule_pass(p, eq, ne, &mut flags), Err(PassStop::Abort));
+        assert_eq!(s.rule_pass(p, eq, ne, &mut flags, &mut handler), Err(PassStop::Abort));
         assert_eq!(abort_count(&mut s), 1, "an abort stops the pass at its first test");
     }
 

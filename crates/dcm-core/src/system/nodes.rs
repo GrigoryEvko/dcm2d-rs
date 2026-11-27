@@ -417,6 +417,10 @@ pub struct GNode {
     /// The object `DCM2_ig_dir_dist_line` at +336 of a line of a directed distance construction, or `None` for each
     /// other node. Refer to [`super::directed`].
     pub dir_dist_line: Option<super::directed::DirDistLine>,
+    /// The pp alignment class (+164) of `DCM2_pp_alignment_handler`: a multiple of 4 for the class, plus the rotation
+    /// in quarter turns. The constructor (0x5e4ee0, the qword +160 at 0x5e505a) writes 0. Refer to
+    /// [`super::pp_alignment`].
+    pub pp_class: i32,
 }
 
 impl GNode {
@@ -485,6 +489,7 @@ impl GNode {
             relative_transform: None,
             angular: None,
             dir_dist_line: None,
+            pp_class: 0,
         }
     }
 }
