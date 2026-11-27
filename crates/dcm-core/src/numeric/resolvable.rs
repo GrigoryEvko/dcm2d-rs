@@ -159,7 +159,7 @@ impl<F: Application> System<F> {
                 always || s.fixed_components != 0 || !s.flag_192 || s.m + 2 < s.n || !self.globally_overconstrained(s),
                 "LABEL_96 of resolvable (0xaca400) after globally_overconstrained is not in the slice"
             );
-            // LABEL_73: with +176, `renormalised_angle_loop` (0xab88b0) looks for a d record that is `directed`.
+            // LABEL_73: with +176, `renormalised_angle_loop` (0xab88b0) looks for a d record that is renormalised (slot 82).
             assert!(
                 !s.single || !self.renormalised_angle_loop(s),
                 "LABEL_96 of resolvable (0xaca400) after renormalised_angle_loop is not in the slice"
@@ -347,8 +347,8 @@ impl<F: Application> System<F> {
     }
 
     /// `DCM2_subdiagram::renormalised_angle_loop()` (0xab88b0): the walk starts only at a d record whose slot 656
-    /// (`directed`) is true. Slot 656 of a plain `DCM2_d_node` returns 0, and the slice has no directed d node
-    /// (`DCM2_directed_d_node`, 0x3fe3a0). Thus the result is `false`. O(m) in the v records.
+    /// (slot 82, `renormalised`) is true. Slot 656 of a `DCM2_d_node` and of a `DCM2_directed_d_node` returns 0
+    /// (0x3fe240), and the port has no `DCM2_renormalise_d_node`. Thus the result is `false`. O(m) in the v records.
     #[must_use]
     pub fn renormalised_angle_loop(&self, s: &Subdiagram) -> bool {
         let _ = s;

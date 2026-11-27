@@ -58,7 +58,7 @@ impl<F: Application> System<F> {
     ///    `DCM2_d_node::erase` 0x414e70). With `last`: [`Self::make_concentric_point`] for the circle of its first
     ///    bond, [`Self::add_minimum_constraint`], the circle goes to the head of `U`, and the result is 1. Without
     ///    `last`: the step 3 with the circle.
-    /// 2. Else the DISTANCE of the partner. No DISTANCE, a directed d node (slot 82), an internal distance of an
+    /// 2. Else the DISTANCE of the partner. No DISTANCE, a renormalised d node (slot 82), an internal distance of an
     ///    EQUAL_DISTANCE, or a resolved DISTANCE gives 0. Else the DISTANCE goes, and the step 3 runs with the g node
     ///    of its first bond (the concentric point).
     /// 3. The node goes to the head of `U` (slot 20), then the partner. The circle has no partner (`set_partner(null)`).
