@@ -17,17 +17,55 @@
 //! | 571 | `process_normal_constraints` (0x73e7f0) | +96 is not 0 | the same |
 //! | 599 | `DCM2_between_fixed::mark_defined_t_nodes` (0x25cab0) | t nodes | the port has no t node |
 //! | 601, 1079 | `DCM2_make_t_node_implications` (0xb0fb60) | `use_t_nodes` | the port has no t node and no backdoor for the manager globals byte +16 |
-//! | 608 | `DCM2_tan_tan_par_alignments` (0x267a60) | a rule before it gave `true` | the guards of those rules |
 //! | 660 | `DCM2_process_offset_angle_constraints` (0xa36b40) | the offset count (+36) is not 0 | `count_geometry` stops for the types 18 to 21 |
-//! | 666 | `DCM2_process_scalable_sets` (0x93d270) | the set count (+104) is not 0 | `count_geometry` stops for the type 7 |
-//! | 684 | `DCM2_prune_identical_equal_distances` (0x8c59b0) | the EQUAL_DISTANCE count (+60) is not 0 | `assert_measured_equal_size` (module `equal_distance`) |
+//! | 666 | `DCM2_process_scalable_sets` (0x93d270) | the sum of the set counts +104, +108, and +112 is not 0 | `count_geometry` stops for the types 7 to 9 |
+//! | 684 | `DCM2_prune_identical_equal_distances` (0x8c59b0) | the EQUAL_DISTANCE count (+60) is not 0 | the shape guard `assert_measured_equal_size` (module `equal_distance`) |
 //! | 789 | `DCM2_identities_implied_by_equal_distances` (0x8c9180) | +60 is not 0 | the same |
-//! | 837 | `DCM2_imply_collapsed_linear_pattern` (0x7e1c30) | the manager globals byte +16 | the port has no backdoor for the byte |
 //! | 909 | `DCM2_imply_in_parallel_with_dependence` (0xa1e2c0) | the count +20 (the type 4) is not 0 | `count_geometry` stops for the type 4 |
-//! | 931 | `create_lines_between_equal_dist_ends` (0x4785a0) | +60 is more than 0 | `assert_measured_equal_size` |
+//! | 931 | `create_lines_between_equal_dist_ends` (0x4785a0) | +60 is more than 0 | the shape guard `assert_measured_equal_size` |
+//! | 1314, 2099 | `DCM2_constraints_implied_by_offsets` (0xa1eb30) | +36 is not 0 | `count_geometry` stops for the types 18 to 21 |
+//! | 1368, 1501 | `DCM2_merge_equal_distance` (0x8b6a80) | +60 is more than 1 | the shape guard `assert_measured_equal_size` |
 //!
-//! The relative transform agent owns the rules with the relative transforms and the EQUAL_RELATIVE_TRANSFORM count
-//! (+168), for example the part of `DCM2_prune_identical_pins` (0x847510) for +168.
+//! `DCM2_tan_tan_par_alignments` (0x267a60, line 608) runs only after a rule of the lines 684 to 879 gives `true`.
+//! Most of those rules have no guard (refer to the second table).
+//!
+//! The port reads the entry test of these rules, but it has no guard for them, because the recorded scenarios pass the
+//! entry test. A deeper guard needs the body of the rule (task X.4, open):
+//!
+//! | Line | Rule | Entry test |
+//! |---|---|---|
+//! | 614 | `DCM2_prune_identical_parameter_equations` (0xb0bb50) | the type class +152 of the types table is not empty |
+//! | 616, 1577 | `DCM2_prune_identical` (0xa405e0) | a node with two active bonds of the type 6 or 7, 40, 64, or a rigid DISTANCE (`gn_prune_identical`, 0xa3f4e0) |
+//! | 623 | `DCM2_replace_midpoint_with_identities` (0x6ee770) | the MIDSTAR_CEN count (+92) is more than 0 |
+//! | 682 | `DCM2_pp_alignment_handler::alignment_specified_stage` (0x85cca0) | none |
+//! | 691 | `DCM2_align_imply::imply_parallels_from_symmetries` (0x2674b0) | the SYMMETRIC count (+52) is more than 0 |
+//! | 694 | `DCM2_process_rigid_inequalities` (0xa3dd00) | the global data +8 is not 0 (the writer of +8 is not found) |
+//! | 798 | `DCM2_tangency_implies_identical` (0x9ee180) | none |
+//! | 804 | `DCM2_add_implied_line_point_coincidences` (0x9f2340) | none |
+//! | 813, 858 | `DCM2_equivalent_and_symmetric` (0xa62220), `DCM2_symmetry_implies_identical` (0xa6bbd0) | +52 is not 0 |
+//! | 819, 849 | `DCM2_prune_implied_identical_circles` (0xa3bd00), `DCM2_prune_implied_concentric_circles` (0xa36eb0) | the circle count (+12) is not 0 |
+//! | 828 | `DCM2_imply_identical_ellipses` (0xa36ab0) | the ellipse count (+16) is not 0 |
+//! | 834, 873, 1049, 1169 | `DCM2_equivalent_and_patterned` (0x7f1ea0), `DCM2_pattern_implies_angle` (0x7e5ba0), `DCM2_imply_pattern_misc` (0x7f8160), `DCM2_imply_patterns_from_patterns` (0x7d38c0) | the PATTERNED count (+80) is not 0 |
+//! | 837 | `DCM2_imply_collapsed_linear_pattern` (0x7e1c30) | `use_type_classes`, which COMSOL sets with option 10510 |
+//! | 843 | `DCM2_imply_identical_concentric_points` (0xa3ed10) | none |
+//! | 867, 1038 | `DCM2_pin_implies_identical` (0x84ffe0), `DCM2_constraints_implied_by_pin` (0x84ea50) | +80 plus +168 is not 0 |
+//! | 879, 1011 | `DCM2_fixed_constraints_implied_by_midstars` (0x6ed320), `DCM2_constraints_implied_by_midstars` (0x6f02f0) | +92 is not 0 |
+//! | 978 | `DCM2_align_imply::imply_parallels_from_tangents` (0x2677a0) | the alignment count +176 is more than 1 |
+//! | 983, 1683 | `DCM2_prune_imply_perpendiculars_from_circles_ellipses` (0x9e3690) | the TANGENT count (+44) or +12 is not 0 |
+//! | 994, 1235 | `DCM2_imply_prune_circle_tan_from_rigid_dist` (0xa35df0), `DCM2_process_circle_ellipse_concentrics` (0xa0fb40) | `use_type_classes` |
+//! | 997, 1660 | `DCM2_process_ellipse_cardinal_points` (0x454620) | +16 is not 0 |
+//! | 1023 | `DCM2_imply_alignments_from_circular_pattern_q_classes` (0x8f48b0) | none |
+//! | 1035 | `DCM2_imply_alignments_from_symmetry_q_classes` (0x8f3470) | the alignment counts +172 and +180 |
+//! | 1055 | `DCM2_add_implied_parallels` (0xa04620) | none |
+//! | 1085, 1102, 1134 | `DCM2_rewrite_singular_cases_p1` (0x92a3d0), `_2` (0x92a5a0), and `_p2` (0x929370) | none |
+//! | 1232, 1249, 1348 | `DCM2_prune_implied_circle_on_curve` (0x9f1920), `DCM2_imply_from_midpoint_polygon` (0x6ef400), `DCM2_constraints_implied_by_zero_radius_circles` (0xa0d600) | none |
+//! | 1283 | `DCM2_constraints_implied_by_equal_distances` (0x8d03c0) | none |
+//! | 1295 | `DCM2_constraints_implied_by_equal_radii` (0x8db5f0) | its third argument |
+//! | 1325, 1664 | `DCM2_imply_fixed_al_tan` (0xa12ef0) | none |
+//!
+//! The port does not read the other rules of the lines 1283 to 2271. The relative transform agent owns the rules with
+//! the relative transforms and the EQUAL_RELATIVE_TRANSFORM count (+168), for example the part of
+//! `DCM2_prune_identical_pins` (0x847510) for +168.
 
 use dcm_frustum::app::Application;
 
@@ -178,8 +216,11 @@ impl<F: Application> System<F> {
     /// active first bond (+120, +52 is 0) of `dimension_list`, of `system_dimension_list`, and of the empty list +2912.
     /// A `true` result starts the rules again. O(d + b).
     ///
-    /// For the d node classes of the port, slot 253 is `DCM2_d_node::add_implied_parallel` (0x408890), and for a pattern
-    /// d node it is 0x7be2d0 ([`Self::guard_pattern_diamonds`] reads it). The function 0x408890 makes a PARALLEL for
+    /// Slot 253 (vtable offset 0x7e8) is `DCM2_d_node::add_implied_parallel` (0x408890) in the vtables of
+    /// `DCM2_d_node`, the symmetric, midpoint, midstar, equal distance, 2D pattern, copy, renormalise, scaling, and
+    /// `ds` d nodes (read in the relocations). For a pattern d node it is 0x7be2d0, which
+    /// [`Self::guard_pattern_diamonds`] reads later in the same pass. The vtables of the star d nodes are not read.
+    /// The function 0x408890 makes a PARALLEL for
     /// a d node with the effective type DISTANCE between two lines, if no PARALLEL joins the two lines
     /// (`parallel_as_well`) and the two lines are not in one parallel class (`DCM2_g_node::parallel`, the class +148
     /// of `prune_equivalent`).
