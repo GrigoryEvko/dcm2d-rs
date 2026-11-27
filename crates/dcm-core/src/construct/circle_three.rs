@@ -1,6 +1,7 @@
-//! The roots of a variable circle with three bonds (task K.5, part n): `DCM2_geometry_solver::
-//! variable_circle_root_from_three` (0x58d010), the root `DCM2_r_cp_pl_l` (0x2e81c0), and
-//! `DCM2_bond_data::current_signed_distance` (0x2beb50, with `DCM2_dm_current_signed_distance`, 0x38bdf0).
+//! The roots and the s index of a variable circle with three bonds (task K.5, parts n and o):
+//! `DCM2_geometry_solver::variable_circle_root_from_three` (0x58d010), the root `DCM2_r_cp_pl_l` (0x2e81c0),
+//! `DCM2_bond_data::current_signed_distance` (0x2beb50, with `DCM2_dm_current_signed_distance`, 0x38bdf0),
+//! `DCM2_geometry_solver::circle_s_index_from_three` (0x58d7a0), and the static `s_cp_pp_l` (0x2e8da0).
 //!
 //! A name `r_cp_pl_l` reads the three bonds in the order of its arguments: a point on the circle ("p"), a line that
 //! is tangent to the circle ("pl"), and a line through the centre ("l"). The solver gives the bonds in this order
@@ -13,6 +14,8 @@ use super::dispatch::GeometrySolver;
 use crate::branch::jbe;
 use crate::measure::dimension_points::gm_projected_point;
 use crate::measure::roots::CircleRoot;
+use crate::model::kinds::{ConstraintKind, GeometryKind};
+use crate::resolve::s_index::{SIndex, SIndexCase};
 use crate::system::prepare::maxsd;
 
 /// The radius bits of a geometry type (0x404): the circle (2) and the fixed-radius circle (12).
@@ -21,6 +24,8 @@ const RADIUS_BITS: u32 = 0x404;
 const HALF: f64 = 0.5;
 /// The code of a point, a tangent line, and a line through the centre (0x58d0cc).
 const CP_PL_L: i32 = 22_764;
+/// The code of a line through the centre, a tangent line, and a point, with the bond 0 to the centre (0x58d0ba).
+const CP_LP_L: i32 = 21_981;
 
 /// Panic for a root path that this port does not have yet.
 fn not_ported_root(function: &str, address: u32, task: &str) -> ! {
@@ -35,10 +40,15 @@ impl GeometrySolver<'_> {
     /// 2. The code is `28·a0 + 784·a1 + a2`, with a the alias of the partner of each bond (`gm_alias_f`). The code
     ///    gets 21952 for the byte +129 ("to the centre") of the bond 0, 43904 for the bond 1, and 87808 for the
     ///    bond 2.
-    /// 3. The code 22764 (two lines and a point, with the bond 0 to the centre): [`r_cp_pl_l`] of the bonds 2, 1,
-    ///    and 0, in this order.
+    /// 3. The code 22764 (the aliases 0, 1, 0 with the bond 0 to the centre): [`r_cp_pl_l`] of the bonds 2, 1, and 0,
+    ///    in this order (0x58d650).
+    /// 4. The code 21981 (the aliases 0, 0, 1 with the bond 0 to the centre): [`r_cp_pl_l`] of the bonds 1, 2, and 0,
+    ///    in this order (0x58d5e0, 0x58d33e, and 0x58d263).
     ///
-    /// Measured with `gdb` in `x2_comsol_model1` (step 762): the code is 22764, and the root is 14.
+    /// Measured with `gdb` in `x2_comsol_model1` (step 762): in `DCM2_variable_circle_set_g_g_g_root` (0x9474c0) the
+    /// code is 22764, and in `DCM2_g_node::calculate_s_index` (0x90fa80) the bonds have a different order and the
+    /// code is 21981. The two calls give the root 14. In `x2_comsol_circles`, `calculate_s_index` gives the code
+    /// 21981 with the root 2 and the code 22764 with the roots 2 and 9.
     ///
     /// # Panics
     ///
@@ -47,6 +57,23 @@ impl GeometrySolver<'_> {
         for b in &mut self.bonds[..3] {
             b.convert_from_midpoint();
         }
+        let code = self.three_bond_code();
+        let [b0, b1, b2] = [&self.bonds[0], &self.bonds[1], &self.bonds[2]];
+        match code {
+            CP_PL_L => r_cp_pl_l(b2, b1, b0),
+            CP_LP_L => r_cp_pl_l(b1, b2, b0),
+            _ => not_ported_root(
+                &format!("the code {code} of DCM2_geometry_solver::variable_circle_root_from_three"),
+                0x58_d010,
+                "K.5",
+            ),
+        }
+    }
+
+    /// The code of the three bonds of `variable_circle_root_from_three` (0x58d041 thru 0x58d094) and of
+    /// `circle_s_index_from_three` (0x58d815 thru 0x58d880): `28·a0 + 784·a1 + a2`, with a the alias of the partner
+    /// of each bond, plus 21952, 43904, and 87808 for the byte +129 of the bonds 0, 1, and 2. O(1).
+    fn three_bond_code(&self) -> i32 {
         let alias = |b: &BondData| b.gm_alias_f().0;
         let [b0, b1, b2] = [&self.bonds[0], &self.bonds[1], &self.bonds[2]];
         let mut code = alias(b2)
@@ -57,15 +84,106 @@ impl GeometrySolver<'_> {
                 code = code.wrapping_add(add);
             }
         }
+        code
+    }
+
+    /// The s index of a variable circle with three bonds: `DCM2_geometry_solver::circle_s_index_from_three()`
+    /// (0x58d7a0). O(1).
+    ///
+    /// 1. The result is the case 0 (−1.0) if +1656 is set or if [`Self::variable_circle_root_from_three`] gives a
+    ///    root less than 0.
+    /// 2. `convert_from_midpoint` of the bonds 0, 1, and 2 again, then the code of the root function. The result
+    ///    becomes the case 1 (−1.0).
+    /// 3. The code selects the function and the order of the bonds:
+    ///
+    /// | Code | Function | Bonds |
+    /// |---|---|---|
+    /// | 21980, 44688, 87809 | `DCM2_s_cp_pp_l` ([`s_cp_pp_l`]) | (1, 2, 0), (2, 0, 1), (0, 1, 2) |
+    /// | 21981, 22764 | `DCM2_s_cp_pl_l` ([`s_cp_pp_l`]) | (1, 2, 0), (2, 1, 0) |
+    /// | 44689, 44716, 87837, 88593 | `DCM2_s_cp_pl_l` ([`s_cp_pp_l`]) | (0, 2, 1), (2, 0, 1), (1, 0, 2), (0, 1, 2) |
+    /// | 0, 1, 28, 784 | `DCM2_s_c_ppp`, `DCM2_s_c_ppl` | |
+    /// | 29, 785, 812, 813 | `DCM2_s_c_pll`, `DCM2_s_c_lll` | |
+    /// | other | the case 1 | |
+    ///
+    /// `DCM2_s_cp_pl_l` (0x2e9300) and `DCM2_s_cp_pp_l` (0x2e92f0) each call the static `s_cp_pp_l`. Measured with
+    /// `gdb`: the codes 21981 and 22764 in `x2_comsol_model1` and `x2_comsol_circles`. The other orders are from the
+    /// decompiled code only.
+    ///
+    /// # Panics
+    ///
+    /// For the codes of `DCM2_s_c_ppp`, `DCM2_s_c_ppl`, `DCM2_s_c_pll`, and `DCM2_s_c_lll` (task K.5), and as
+    /// [`Self::variable_circle_root_from_three`] and [`s_cp_pp_l`].
+    pub fn circle_s_index_from_three(&mut self) -> SIndex {
+        if self.apply || self.variable_circle_root_from_three() < 0 {
+            return SIndex::new(SIndexCase::NOT_RESOLVABLE);
+        }
+        for b in &mut self.bonds[..3] {
+            b.convert_from_midpoint();
+        }
+        let code = self.three_bond_code();
+        let [b0, b1, b2] = [&self.bonds[0], &self.bonds[1], &self.bonds[2]];
         match code {
-            CP_PL_L => r_cp_pl_l(b2, b1, b0),
-            _ => not_ported_root(
-                &format!("the code {code} of DCM2_geometry_solver::variable_circle_root_from_three"),
-                0x58_d010,
+            21_980 | CP_LP_L => s_cp_pp_l(b1, b2, b0),
+            CP_PL_L => s_cp_pp_l(b2, b1, b0),
+            44_688 | 44_716 => s_cp_pp_l(b2, b0, b1),
+            44_689 => s_cp_pp_l(b0, b2, b1),
+            87_809 | 88_593 => s_cp_pp_l(b0, b1, b2),
+            87_837 => s_cp_pp_l(b1, b0, b2),
+            0 | 1 | 28 | 784 => not_ported_root(
+                &format!("DCM2_s_c_ppp and DCM2_s_c_ppl (the code {code}) of circle_s_index_from_three"),
+                0x58_d7a0,
                 "K.5",
             ),
+            29 | 785 | 812 | 813 => not_ported_root(
+                &format!("DCM2_s_c_pll and DCM2_s_c_lll (the code {code}) of circle_s_index_from_three"),
+                0x58_d7a0,
+                "K.5",
+            ),
+            _ => SIndex::new(SIndexCase::NO_VALUE),
         }
     }
+}
+
+/// The s index of a circle through or tangent to `a1` and `a2`, with its centre on the line of `a3`: the static
+/// `s_cp_pp_l(a1, a2, a3)` (0x2e8da0) of `DCM2_s_cp_pl_l` and `DCM2_s_cp_pp_l`. O(1).
+///
+/// L and A are the manager globals +88 and +96 of `a1` (`globals_seed`).
+///
+/// 1. The code reads the partners f1 and f2 of `a1` and `a2`.
+/// 2. If the partner of `a2` is a line (`gm_type_f` 1) and `a2` is a TANGENT (+92 is 7): with u2 and u3 the
+///    directions of the partners of `a2` and `a3`, the result is the case 1 (−1.0) if |u2 · u3| > A (`comisd` with
+///    `ja`, thus a NaN continues). Else f2 becomes the intersection of the two lines (`DCM2_ray_2d::intersects`).
+/// 3. Then the code makes the unit vector w from f2 to f1, its normal n, and the s index |u3 × n|. The signed
+///    distances of `a1` and `a2` (`DCM2_dm_signed_distance`) must agree to L.
+///
+/// `D3U_vec2::operator%` is the dot product. Measured with `gdb` in `x2_comsol_model1` and `x2_comsol_circles`: each
+/// call stops at the test of step 2 (|u2 · u3| is 0x3fef335b289e6871 and 1.0), with the case 1.
+///
+/// # Panics
+///
+/// For the intersection of step 2 (0x2e9077) and for a partner of `a2` that is not a line or a type that is not a
+/// TANGENT (0x2e8e08): no scenario reaches them (task K.5).
+#[must_use]
+pub fn s_cp_pp_l(a1: &BondData, a2: &BondData, a3: &BondData) -> SIndex {
+    let angular = a1.globals.angular;
+    let _ = (a1.gm_value_f(), a2.gm_value_f());
+    if a2.gm_type_f() != GeometryKind::LINE || a2.kind != ConstraintKind::TANGENT {
+        not_ported_root(
+            "the steps of s_cp_pp_l without a TANGENT line (DCM2_dm_signed_distance)",
+            0x2e_8e08,
+            "K.5",
+        );
+    }
+    let u2 = a2.gm_direction_f();
+    let u3 = a3.gm_direction_f();
+    if u2.dot(u3).abs() > angular {
+        return SIndex::new(SIndexCase::NO_VALUE);
+    }
+    not_ported_root(
+        "the intersection of the two lines of s_cp_pp_l (DCM2_ray_2d::intersects, DCM2_dm_signed_distance)",
+        0x2e_9077,
+        "K.5",
+    )
 }
 
 /// The signed distance of the circle of a bond to its partner: `DCM2_bond_data::current_signed_distance()`
@@ -343,6 +461,81 @@ mod tests {
         let mut solver = GeometrySolver::new(vec![b0, b1, b2]);
         solver.set_geometry(SolverGeometry::Other(Box::new(circle(0.0, 0.0, 1.0))));
         assert_eq!(solver.variable_circle_root_from_three(), 14);
+    }
+
+    #[test]
+    fn the_bonds_of_the_s_index_give_the_code_21981_and_the_root_14() {
+        // `calculate_s_index` gives the centre, the point, and the tangent line, in this order (measured with `gdb`
+        // at 0x58d886 and 0x58d7e8 in step 762).
+        let [b0, b1, b2] = model1();
+        let mut solver = GeometrySolver::new(vec![b0, b2, b1]);
+        let alias = |b: &BondData| b.gm_alias_f().0;
+        let code = alias(&solver.bonds[2]) + 784 * alias(&solver.bonds[1]) + 28 * alias(&solver.bonds[0]) + 21_952;
+        assert_eq!(code, CP_LP_L);
+        assert_eq!(solver.variable_circle_root_from_three(), 14);
+    }
+
+    /// The text of the panic of `f`.
+    fn panic_text(f: impl FnOnce()) -> String {
+        let stop = std::panic::catch_unwind(std::panic::AssertUnwindSafe(f));
+        *stop.expect_err("a panic").downcast::<String>().expect("a text")
+    }
+
+    #[test]
+    fn s_cp_pp_l_of_model1_stops_at_the_dot_product_of_the_two_lines() {
+        // Measured with `gdb` at 0x2e9063 in step 762: u2 and u3 (rsp+0x50 and rsp+0x60) and u2 · u3. The port gives
+        // the same bits of u2 and u3 in the scenario. The line of the bond data of `model1` normalises the direction
+        // again, thus its u2 · u3 can have a different last bit.
+        let (ux, uy) = bits(0x3fd8_d5ed_070e_f27b, 0x3fed_7e09_7861_bff4);
+        let (vx, vy) = bits(0x3fc6_3a1a_7e0b_738c, 0x3fef_838b_8c81_1c18);
+        let dot = Vec2::new(ux, uy).dot(Vec2::new(vx, vy));
+        assert_eq!(dot.to_bits(), 0x3fef_335b_289e_6871);
+        let [b0, b1, b2] = model1();
+        let index = s_cp_pp_l(&b2, &b1, &b0);
+        assert_eq!(index, SIndex::new(SIndexCase::NO_VALUE));
+        assert_eq!(index.value.to_bits(), (-1.0_f64).to_bits());
+        // Two perpendicular lines go to the intersection, and a point partner to the signed distances.
+        let mut b = b1;
+        b.fixed = Some(line((2.0, 0.0), (-0.984_807_753_012_208, 0.173_648_177_666_930_3)));
+        let mut c = b0;
+        c.fixed = Some(line((0.0, 0.0), (0.173_648_177_666_930_3, 0.984_807_753_012_208)));
+        let text = panic_text(|| {
+            let _ = s_cp_pp_l(&b2, &b, &c);
+        });
+        assert!(text.contains("0x2e9077"), "{text}");
+        let text = panic_text(|| {
+            let _ = s_cp_pp_l(&b1, &b2, &b0);
+        });
+        assert!(text.contains("0x2e8e08"), "{text}");
+    }
+
+    #[test]
+    fn the_s_index_of_the_three_bonds_of_model1_is_the_case_1() {
+        let [b0, b1, b2] = model1();
+        let mut solver = GeometrySolver::from_three(b0, b2, b1);
+        assert!(!solver.apply && solver.translate_only && solver.internal_freedoms == 0);
+        solver.set_geometry(SolverGeometry::Other(Box::new(circle(0.0, 0.0, 1.0))));
+        assert_eq!(solver.s_index(true), SIndex::new(SIndexCase::NO_VALUE));
+        // With +1656 set, the code does not call the root: the case 0.
+        let mut solver = GeometrySolver::from_three(b0, b2, b1);
+        solver.geometry = SolverGeometry::Other(Box::new(circle(0.0, 0.0, 1.0)));
+        solver.apply = true;
+        assert_eq!(
+            solver.circle_s_index_from_three(),
+            SIndex::new(SIndexCase::NOT_RESOLVABLE)
+        );
+        // A geometry that is not a circle gives the case 1, and a null geometry too.
+        let mut solver = GeometrySolver::from_three(b0, b2, b1);
+        assert_eq!(solver.s_index_from_three(), SIndex::new(SIndexCase::NO_VALUE));
+        solver.set_geometry(SolverGeometry::Moving);
+        assert_eq!(solver.s_index_from_three(), SIndex::new(SIndexCase::NO_VALUE));
+        // Three angles clear +1657, and two angles do not.
+        let angle = |b: BondData<'static>| BondData {
+            kind: ConstraintKind::ANGLE,
+            ..b
+        };
+        assert!(!GeometrySolver::from_three(angle(b0), angle(b1), angle(b2)).translate_only);
+        assert!(GeometrySolver::from_three(angle(b0), angle(b1), b2).translate_only);
     }
 
     #[test]

@@ -4,9 +4,12 @@
 
 use dcm_frustum::app::Application;
 
-use super::is_circle;
+use super::{is_circle, not_in_slice};
 use crate::construct::bond::BondData;
+use crate::construct::dispatch::{GeometrySolver, SolverGeometry};
 use crate::model::arena::Id;
+use crate::model::kinds::GeometryKind;
+use crate::resolve::s_index::{SIndex, SIndexCase};
 use crate::system::System;
 use crate::system::nodes::{Bond, DNode, GNode};
 
@@ -100,6 +103,61 @@ impl<F: Application> System<F> {
         }
         (b, ok)
     }
+
+    /// The case 3 of the bond count in `DCM2_g_node::calculate_s_index` (decompiled lines 665 to 775). `h` gives
+    /// the bonds from the top of the stack (`*src[1]`, `src[1][1]`, and `src[1][2]`). O(1) plus the s index.
+    ///
+    /// 1. A node of the type 3 (an ellipse) gives the case 4 (2.0).
+    /// 2. The three loads `load_into_bond(b, h, g, true)` (d node slot 326, 0x682450) with the node `g`
+    ///    ([`Self::load_into_bond_with_node`]). The code does not load the geometries again (refer to the case 2).
+    /// 3. With the correct s indices: `add_support_relationships` of the three pairs (task K.5).
+    /// 4. The solver of the three bonds ([`GeometrySolver::from_three`]) with the geometry of `g` (+208,
+    ///    [`GeometrySolver::set_geometry`]), and [`GeometrySolver::s_index`] with `true`.
+    /// 5. The case 4 stays the case 4, with the value 2.0 of the constructor. The case 1 goes to the local
+    ///    subdiagram of `g`. Each other case stays: without the correct s indices, `a_localised_solving_mode` is
+    ///    `false`, thus `disconnector_s_index` does not run.
+    ///
+    /// The case 1 of the original: `DCM2_local_subdiagram(system, g, +292, false, false)` (0x6839b0) and
+    /// `mark_resolved(&v, false)` (0x683c90). If the result is 1, v with `set_case_from_value` is the result. Else the
+    /// result is `define_from_single_double(0.0)`.
+    ///
+    /// Measured with `gdb` (0x58d7e3, 0x910044, and 0x910b56): the bonds of `x2_comsol_model1` (step 762) are the
+    /// centre with a COINCIDENT to a line (+129 = 1), the circle with a COINCIDENT to a point, and the circle with a
+    /// TANGENT to a line. The s index of the solver is the case 1. The local subdiagram has 2 members (the centre and
+    /// the circle), 4 v records, 3 fixed neighbours, n = 3, and m = 3. `mark_resolved` gives 1 and
+    /// 0x3fc822161b75eddd. The seven calls of `x2_comsol_circles` also give the case 1.
+    ///
+    /// # Panics
+    ///
+    /// For the correct s indices (task K.5), for the local subdiagram of a node with bonds (task N.3), and as the
+    /// functions of the steps.
+    pub(crate) fn three_bond_s_index(&self, g: Id<GNode>, h: [Id<Bond>; 3]) -> SIndex {
+        if self.geometry(g).kind == GeometryKind::ELLIPSE {
+            return SIndex::new(SIndexCase::LARGE);
+        }
+        let bonds = h.map(|x| self.load_into_bond_with_node(x, g, true).0);
+        if self.globals.correct_s_indices_required {
+            not_in_slice(
+                "add_support_relationships of the s index of three bonds",
+                0x90_ff89,
+                "K.5",
+            );
+        }
+        let [b0, b1, b2] = bonds;
+        let mut solver = GeometrySolver::from_three(b0, b1, b2);
+        solver.set_geometry(SolverGeometry::Other(Box::new(self.bond_geometry(g))));
+        let s = solver.s_index(true);
+        match s.case {
+            SIndexCase::LARGE => SIndex::new(SIndexCase::LARGE),
+            SIndexCase::NO_VALUE => not_in_slice(
+                "DCM2_local_subdiagram::mark_resolved of the s index of a node with bonds \
+                 (DCM2_g_node::collect_local_subdiagram, 0x684c40)",
+                0x91_0b51,
+                "N.3",
+            ),
+            _ => s,
+        }
+    }
 }
 
 #[cfg(test)]
@@ -111,7 +169,8 @@ mod tests {
     use crate::construct::bond::BondData;
     use crate::model::arena::Id;
     use crate::model::geometry::GeometryValue;
-    use crate::resolve::s_index::SIndexCase;
+    use crate::model::kinds::GeometryKind;
+    use crate::resolve::s_index::{SIndex, SIndexCase};
     use crate::system::System;
     use crate::system::nodes::{Bond, GNode};
     use crate::system::test_app::{Shape, TestApp};
@@ -233,6 +292,109 @@ mod tests {
         let index = s.calculate_s_index(c);
         assert_eq!(index.case, SIndexCase::VALUE);
         assert_eq!(index.value.to_bits(), 0.8_f64.to_bits());
+    }
+
+    /// A value from its bits.
+    fn bits(x: u64) -> f64 {
+        f64::from_bits(x)
+    }
+
+    /// The centre of the arc of `x2_comsol_model1`
+    const CENTRE: [u64; 2] = [0x3ffc_f222_ef72_ddfa, 0x3ff0_ddf5_2fda_7577];
+    /// The point on the arc of `x2_comsol_model1`
+    const POINT: [u64; 2] = [0x3ffe_9ce4_ec1a_203e, 0x3ffa_5238_a6cd_fde4];
+    /// The direction of the line through the centre of the arc of `x2_comsol_model1`
+    const CENTRE_LINE: [u64; 2] = [0x3fc6_3a1a_7e0b_738c, 0x3fef_838b_8c81_1c18];
+
+    /// The tangent line of `x2_comsol_model1`: its base point and its direction.
+    fn model1_tangent() -> ([f64; 2], [f64; 2]) {
+        ([2.0, 0.0], [bits(0x3fd8_d5ed_070e_f27b), bits(0x3fed_7e09_7861_bff4)])
+    }
+
+    /// The arc of `x2_comsol_model1` (step 762), with the values of the `gdb` measure of `DCM2_r_cp_pl_l`: the circle
+    /// 1, its centre point 2 in the identity class of the circle, the line 3 through the centre, the tangent line 4
+    /// (its base point and its direction), and the point 5 on the circle. The result is the system, the circle, and
+    /// the bonds in the order of the s index: the centre to the line 3, the circle to the point 5, and the circle to
+    /// the line 4.
+    fn arc(tangent: ([f64; 2], [f64; 2])) -> (System<TestApp>, Id<GNode>, [Id<Bond>; 3]) {
+        let mut s = System::new(TestApp::default(), 1.0e-8, 1000.0);
+        let (c, p, v) = (CENTRE.map(bits), POINT.map(bits), CENTRE_LINE.map(bits));
+        let circle = add(&mut s, 1, Shape::Circle(c, bits(0x3fe3_3333_3333_3333)));
+        let centre = add(&mut s, 2, Shape::Point(c));
+        let line = add(&mut s, 3, Shape::Line(c, v));
+        let tangent = add(&mut s, 4, Shape::Line(tangent.0, tangent.1));
+        let point = add(&mut s, 5, Shape::Point(p));
+        let mut bond = |app: usize, kind: DType, x: Id<GNode>, y: Id<GNode>| {
+            s.app.dimensions.insert(app, (kind, 0.0));
+            let d = s.add_d(AppPtr::from_addr(app), x, y).expect("add_d gives a node");
+            s.d_nodes[d].rows = 1;
+            s.d_nodes[d].bonds[0]
+        };
+        let h = [
+            bond(10, DType::Coincident, centre, line),
+            bond(11, DType::Coincident, circle, point),
+            bond(12, DType::Tangent, circle, tangent),
+        ];
+        s.g_nodes[circle].identity_class = 1;
+        s.g_nodes[centre].identity_class = 1;
+        (s, circle, h)
+    }
+
+    /// The text of the panic of `f`.
+    fn panic_text(f: impl FnOnce()) -> String {
+        let stop = std::panic::catch_unwind(std::panic::AssertUnwindSafe(f));
+        *stop.expect_err("a panic").downcast::<String>().expect("a text")
+    }
+
+    #[test]
+    fn the_three_bonds_of_the_arc_go_to_the_local_subdiagram() {
+        // The tangent line of `x2_comsol_model1`: the root of the code 21981 is not −1, and |u2 · u3| > A gives the
+        // case 1 of `s_cp_pp_l`.
+        let (s, c, h) = arc(model1_tangent());
+        let loaded = h.map(|x| s.load_into_bond_with_node(x, c, true).0);
+        let rows = loaded.map(|b| (b.kind.0, b.to_centre, b.moving_kind.0));
+        // The rows of the `gdb` measure at 0x58d7e3 (+92, +129, and +140).
+        assert_eq!(rows, [(6, true, 0), (6, false, 2), (7, false, 2)]);
+        let text = panic_text(|| {
+            let _ = s.three_bond_s_index(c, h);
+        });
+        assert!(
+            text.contains("DCM2_local_subdiagram::mark_resolved") && text.contains("N.3"),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn a_root_of_minus_one_gives_the_case_0() {
+        // A tangent line through the point, perpendicular to the line of the centre: u2 · u3 = 0 and k = 0, thus
+        // L > |k| gives the root −1 (refer to `two_perpendicular_lines_through_the_point_give_minus_one` of
+        // `construct::circle_three`), and the s index is the case 0. With the geometry of the bond 0 (a point), the
+        // solver gives the case 1 with no root.
+        let v = CENTRE_LINE.map(bits);
+        let (s, c, h) = arc((POINT.map(bits), [v[1], -v[0]]));
+        let index = s.three_bond_s_index(c, h);
+        assert_eq!(index, SIndex::new(SIndexCase::NOT_RESOLVABLE));
+        assert_eq!(index.value.to_bits(), (-1.0_f64).to_bits());
+    }
+
+    #[test]
+    fn an_ellipse_with_three_bonds_gives_the_case_4() {
+        let (mut s, c, h) = arc(model1_tangent());
+        s.geometry_mut(c).kind = GeometryKind::ELLIPSE;
+        assert_eq!(s.three_bond_s_index(c, h), SIndex::new(SIndexCase::LARGE));
+    }
+
+    #[test]
+    fn the_correct_s_indices_of_three_bonds_stop() {
+        let (mut s, c, h) = arc(model1_tangent());
+        s.globals.correct_s_indices_required = true;
+        let text = panic_text(|| {
+            let _ = s.three_bond_s_index(c, h);
+        });
+        assert!(
+            text.contains("add_support_relationships") && text.contains("K.5"),
+            "{text}"
+        );
     }
 
     #[test]
