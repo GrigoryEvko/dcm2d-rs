@@ -805,7 +805,7 @@ impl<F: Application> System<F> {
                 let mut copy = b1;
                 copy.load_geom_f(self.bond_geometry(axis));
                 let root = r_p_l(&mut copy, None);
-                self.store_bond_roots(h, &copy);
+                self.store_bond_roots(h, copy.dimension);
                 root
             }
             1 if self.d_angle(d) => not_ported("DCM2_r_sym_lla", 0xad_ac20, "B.4"),
@@ -956,9 +956,11 @@ impl<F: Application> System<F> {
         if !ev.valid {
             return TStatus::Failed;
         }
+        // `c_sym_pp` moves the two points while it keeps the bond, thus the bond borrows no spline.
+        let plain = |g: Id<GNode>| self.bond_geometry(g).detached("DCM2_c_sym_pp", 0xad_ce80, "B.4");
         let b1 = BondData::with_root(
-            Some(self.bond_geometry(own)),
-            Some(self.bond_geometry(other)),
+            Some(plain(own)),
+            Some(plain(other)),
             Some(dn.data),
             dn.bonds[0] == h,
             0,
@@ -991,9 +993,11 @@ impl<F: Application> System<F> {
         copy.load_geom_f(self.bond_geometry(axis));
         copy.value = 0.5 * b1.value;
         copy.set_root(b1.kept_root());
-        self.store_bond_roots(h, &copy);
+        // The original writes the roots before `DCM2_t_p_l`. `t_p_l` reads only the copy, thus the order of the two
+        // has no effect, and the copy (that borrows the axis) is dead before the write.
         let mut t = Transform2d::IDENTITY;
         let status = t_p_l(&copy, &mut t);
+        self.store_bond_roots(h, copy.dimension);
         if status == TStatus::Failed {
             return status;
         }

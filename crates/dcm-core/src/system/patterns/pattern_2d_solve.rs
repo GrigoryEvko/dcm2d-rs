@@ -245,7 +245,7 @@ impl<F: Application> System<F> {
     ///
     /// If the d node of `h` is not a star d node of a 2D pattern star.
     #[must_use]
-    pub fn load_pattern_2d_star_into_bond(&self, h: Id<Bond>, with_value: bool) -> (BondData, bool) {
+    pub fn load_pattern_2d_star_into_bond(&self, h: Id<Bond>, with_value: bool) -> (BondData<'_>, bool) {
         let _ = with_value;
         let d = self.bonds[h].d_node;
         let node = &self.d_nodes[d];

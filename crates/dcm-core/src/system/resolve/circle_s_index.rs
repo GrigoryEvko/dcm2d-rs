@@ -61,7 +61,7 @@ impl<F: Application> System<F> {
     ///
     /// As [`Self::load_into_bond`], and as [`Self::to_circle_centre`] for a star type of a circle (task B.4).
     #[must_use]
-    pub fn load_into_bond_of_node(&self, h: Id<Bond>, with_value: bool) -> (BondData, bool) {
+    pub fn load_into_bond_of_node(&self, h: Id<Bond>, with_value: bool) -> (BondData<'_>, bool) {
         let (mut b, ok) = self.load_into_bond(h, with_value);
         let c = self.bonds[h].g_node;
         if !is_circle(self.geometry(c).kind) {

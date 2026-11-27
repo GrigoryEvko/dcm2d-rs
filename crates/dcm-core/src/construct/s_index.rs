@@ -324,12 +324,12 @@ fn line_to_two_points(a1: &BondData, a2: &BondData) -> SIndex {
     }
 }
 
-impl GeometrySolver {
+impl<'a> GeometrySolver<'a> {
     /// Give the solver a geometry: `DCM2_geometry_solver::set_geometry(DCM2_geometry *g)` (0x58aa70). O(1).
     ///
     /// The geometry goes to +1672, the internal freedoms (+1660) become 3, and the byte +1656 becomes 0. Thus the
     /// solver does not apply a transform, and `s_index_from_two` and `root()` select the paths of the geometry.
-    pub fn set_geometry(&mut self, geometry: SolverGeometry) {
+    pub fn set_geometry(&mut self, geometry: SolverGeometry<'a>) {
         self.geometry = geometry;
         self.internal_freedoms = 3;
         self.apply = false;
@@ -548,7 +548,12 @@ mod tests {
     use crate::construct::bond::tests::{data, globals, line, point};
     use crate::construct::geometry::BondGeometry;
 
-    fn bond(moving: BondGeometry, fixed: BondGeometry, kind: ConstraintKind, v: f64) -> BondData {
+    fn bond(
+        moving: BondGeometry<'static>,
+        fixed: BondGeometry<'static>,
+        kind: ConstraintKind,
+        v: f64,
+    ) -> BondData<'static> {
         BondData::new(Some(moving), Some(fixed), Some(data(kind, v)), true, v, None, globals())
     }
 

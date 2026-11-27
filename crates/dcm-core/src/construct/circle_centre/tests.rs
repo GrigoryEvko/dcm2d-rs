@@ -10,7 +10,7 @@ use crate::model::transform::Scale;
 /// The ty of the propagation average of the measured compute of `c8_radius_drag` in the state 4.
 const AVERAGE_TY: u64 = 0xBFB9_9999_9999_99A0;
 
-fn point(x: f64, y: f64) -> BondGeometry {
+fn point(x: f64, y: f64) -> BondGeometry<'static> {
     BondGeometry::new(
         GeometryKind::POINT,
         GeometryValue::Point {
@@ -21,7 +21,7 @@ fn point(x: f64, y: f64) -> BondGeometry {
 
 /// The COINCIDENT bond of the measured compute in the state 4: the circle (0.05, 0) with the radius 2.4 after the
 /// propagation average in slot 0, the point (1.5, 2) as the partner, the root argument 1, and no order.
-fn bond() -> BondData {
+fn bond() -> BondData<'static> {
     let mut circle = BondGeometry::new(
         GeometryKind::CIRCLE,
         GeometryValue::Circle {
