@@ -24,6 +24,10 @@ const RESOLVED: i32 = 11;
 const UNDER_DEF: i32 = 13;
 /// The internal status 2 of an s node, which `resolvable` refuses.
 const STATUS_2: i32 = 2;
+/// The constraint types of `DCM2_d_node::dependee` (0x7952b0) after 24: the bits of the type − 24.
+const DEPENDEE_TYPES: u64 = 0x400_8000_0001;
+/// The constraint type 46 of the test of `mark_resolved` (0xb7c840).
+const TYPE_46: i32 = 46;
 
 /// One cf node of the cf list (+344) of a public variable: the term of an e node, or the cf node of the d node of a
 /// dimension variable (+528).
@@ -126,13 +130,13 @@ impl<F: Application> System<F> {
     /// - a linear equation gives 3, a non-linear equation 2, and a linear inequality 2. An e node with the bit 0 of
     ///   +228 gives 0. Only `mark_dependents` of the two inequality e nodes (0x65afb0 and 0x65b030) sets this bit, and
     ///   `DCM2_v_node::initialise` (0xb85c00) clears it. Thus the bit is 0 for the linear and the non-linear equations.
-    /// - a d node gives 3, unless the variable is the dependee of the d node, or a type 46 d node shares the end
-    ///   (not ported).
+    /// - a d node gives 3, unless the variable is the dependee of the d node ([`Self::d_dependee`]), or the d node is
+    ///   a DISTANCE with a type 46 partner ([`Self::distance_has_type_46_partner`]). These two cases give 0 with no s
+    ///   index and no resolvable type. Measured in `x2_comsol_params` (step 130): the DISTANCE 47 gives 3.
     ///
     /// # Panics
     ///
-    /// For a d node at the head of the cf list (the dependee test, task K.6c), and for an inequality e node at the head
-    /// (the bit 0 of +228, task B.2 inequalities).
+    /// For an inequality e node at the head (the bit 0 of +228, task B.2 inequalities).
     pub fn public_variable_mark_resolved(&mut self, v: Id<GNode>) -> i32 {
         if self.public_variable_resolvable(v) == 0 {
             return 0;
@@ -145,8 +149,11 @@ impl<F: Application> System<F> {
                 self.write_s_index(v, s);
                 return 1;
             }
-            Some(Cf::Dimension(_)) => {
-                panic!("the dependee test of DCM2_variable_g_node::mark_resolved (0xb7c840) comes with task K.6c")
+            Some(Cf::Dimension(d)) => {
+                if self.d_dependee(d) == Some(v) || self.distance_has_type_46_partner(d) {
+                    return 0;
+                }
+                3
             }
             Some(Cf::Equation(e)) => {
                 let kind = self.e_nodes[e].equation.kind;
@@ -165,6 +172,35 @@ impl<F: Application> System<F> {
         self.set_s_index(v);
         self.g_nodes[v].resolvable_type = 4;
         level
+    }
+
+    /// `DCM2_d_node::dependee()` (0x7952b0): the g node of the second bond (+120, then +64) for the type 15 and for the
+    /// types 24, 55, and 66 (the bits of 0x40080000001 at the type − 24), else `None` (a null pointer). O(1).
+    #[must_use]
+    pub fn d_dependee(&self, d: Id<DNode>) -> Option<Id<GNode>> {
+        has_dependee(self.d_nodes[d].kind.0).then(|| self.bonds[self.d_nodes[d].bonds[1]].g_node)
+    }
+
+    /// The type 46 test of `DCM2_variable_g_node::mark_resolved` (0xb7c840, the decompiled lines 153 to 171): `true`
+    /// for a DISTANCE (type 0) `d` if a bond of the first end of `d` (the list +168, its count at +16) has a d node of
+    /// the type 46 whose other bond (+64) is on the second end of `d`. O(b) in the bonds of the first end.
+    #[must_use]
+    pub fn distance_has_type_46_partner(&self, d: Id<DNode>) -> bool {
+        let node = &self.d_nodes[d];
+        if node.kind.0 != 0 {
+            return false;
+        }
+        let first = self.bonds[node.bonds[0]].g_node;
+        let second = self.bonds[node.bonds[1]].g_node;
+        let mut next = self.bond_lists[self.g_nodes[first].bonds].head();
+        for _ in 0..self.g_nodes[first].bond_counts.0[0].max(0) {
+            let Some(h) = next else { break };
+            next = self.bonds[h].links.next();
+            if self.d_nodes[self.bonds[h].d_node].kind.0 == TYPE_46 && self.bond_partner_g(h) == second {
+                return true;
+            }
+        }
+        false
     }
 
     /// Write an s index into a node, as `DCM2_g_node::set_s_index(case)` does. O(1).
@@ -564,6 +600,13 @@ impl<F: Application> System<F> {
     }
 }
 
+/// Return `true` if `DCM2_d_node::dependee` (0x7952b0) gives the second end for the constraint type `kind`: the type
+/// 15, and the types 24 thru 66 with a bit of 0x40080000001 at `kind − 24` (an unsigned compare with 0x2A). O(1).
+const fn has_dependee(kind: i32) -> bool {
+    let bit = kind.wrapping_sub(24) as u32;
+    kind == 15 || (bit <= 0x2A && (DEPENDEE_TYPES >> bit) & 1 != 0)
+}
+
 #[cfg(test)]
 mod tests {
     use dcm_types::AppPtr;
@@ -571,6 +614,20 @@ mod tests {
 
     use super::*;
     use crate::system::test_app::{Shape, TestApp};
+
+    #[test]
+    fn the_dependee_types_are_15_24_55_and_66() {
+        let types: Vec<i32> = (-2..80).filter(|&t| has_dependee(t)).collect();
+        assert_eq!(types, vec![15, 24, 55, 66]);
+    }
+
+    #[test]
+    fn a_distance_between_two_points_has_no_dependee_and_no_type_46_partner() {
+        let (s, _, _) = linear_two_variables();
+        let d = s.d_nodes.iter().map(|(d, _)| d).next().expect("the distance");
+        assert_eq!(s.d_dependee(d), None);
+        assert!(!s.distance_has_type_46_partner(d));
+    }
 
     fn system() -> System<TestApp> {
         let mut app = TestApp::default();

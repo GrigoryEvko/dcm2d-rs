@@ -11,7 +11,7 @@ use d3u::geom::Vec2;
 
 use crate::branch::jbe;
 use crate::construct::geometry::{BondGeometry, ViewContext};
-use crate::measure::dimension_points::{HelpVector, get_dimension_points, gm_near_point, help_point_available};
+use crate::measure::dimension_points::{HelpVector, get_dimension_points_with_tolerances, gm_near_point};
 use crate::measure::roots::CircleRoot;
 use crate::model::dimension::DimensionData;
 use crate::model::kinds::{ConstraintKind, GeometryKind};
@@ -207,8 +207,9 @@ pub fn check_ends(g1: &BondGeometry, g2: &BondGeometry, target: f64, linear: f64
 /// (0x38f3c0). The result is 0 if no dimension points agree with the target, else −1 or 1 (the sign of the
 /// distance). O(1): at most seven calls of [`find_help_points`].
 ///
-/// 1. [`get_dimension_points`] gives w1 and w2 and the sign s (−1 for the result 2, else 1). A result 0 goes to
-///    step 4. If L > |s·|w1 − w2| − target|, h1 and h2 get w1 and w2.
+/// 1. [`get_dimension_points_with_tolerances`] gives w1 and w2 and the sign s (−1 for the result 2, else 1). A result
+///    0 goes to step 4. If L > |s·|w1 − w2| − target|, h1 and h2 get w1 and w2. Measured in `x2_comsol_mirror` (step
+///    93): the COINCIDENT of a point and a circle with a help point at the circle and the root 79 gives m = 0.0.
 /// 2. Two ends with no radius: if L > |−s·|w1 − w2| − target|, h1 and h2 get w1 and w2 and the result is −s.
 ///    Circles: [`find_help_points`] with the cases 1 to 7 changes w1 and w2. A result 2 gives s = −1, and 3 gives
 ///    s = 1. If L > |s·|w1 − w2| − target|, h1 and h2 get w1 and w2.
@@ -220,7 +221,7 @@ pub fn check_ends(g1: &BondGeometry, g2: &BondGeometry, target: f64, linear: f64
 ///
 /// # Panics
 ///
-/// For the panics of [`get_dimension_points`], [`gm_near_point`], and [`check_ends`].
+/// For the panics of [`get_dimension_points_with_tolerances`], [`gm_near_point`], and [`check_ends`].
 #[allow(clippy::too_many_arguments)]
 pub fn correct_dimension_points(
     g1: &BondGeometry,
@@ -238,7 +239,7 @@ pub fn correct_dimension_points(
     let length =
         |w1: &HelpVector, w2: &HelpVector| (w1.vector(view.state, true) - w2.vector(view.state, true)).length();
     let (mut w1, mut w2) = (HelpVector::default(), HelpVector::default());
-    let points = get_dimension_points(g1, g2, data, root, &mut w1, &mut w2, view, linear);
+    let points = get_dimension_points_with_tolerances(g1, g2, data, root, &mut w1, &mut w2, view, tol);
     if points == 0 {
         return check_ends(g1, g2, target, linear);
     }
@@ -281,14 +282,14 @@ pub fn correct_dimension_points(
 /// The improved dimension points: `DCM2_get_improved_dimension_points(g1, g2, data, root, h1, h2)` (0x38ed50). O(1):
 /// at most 15 calls of [`find_help_points`].
 ///
-/// Two ends with no radius give [`get_dimension_points`]. Else a result 0 or 3 of [`get_dimension_points`] stays,
+/// Two ends with no radius give [`get_dimension_points_with_tolerances`]. Else a result 0 or 3 of that function stays,
 /// and a result 2 stays unless the two ends have no two sides ([`gm_has_two_sides`]) and the value of the data is
 /// not negative. Then [`find_help_points`] with the cases 1 to 7 gives 3 at the first 3. If not, the cases 0 to 7
 /// give 2 or 3 at the first 2 or 3, and else 1.
 ///
 /// # Panics
 ///
-/// For the panics of [`get_dimension_points`].
+/// For the panics of [`get_dimension_points_with_tolerances`].
 #[allow(clippy::too_many_arguments)]
 pub fn get_improved_dimension_points(
     g1: &BondGeometry,
@@ -300,7 +301,7 @@ pub fn get_improved_dimension_points(
     view: &ViewContext,
     tol: PointTolerances,
 ) -> i32 {
-    let points = get_dimension_points(g1, g2, data, root, h1, h2, view, tol.linear);
+    let points = get_dimension_points_with_tolerances(g1, g2, data, root, h1, h2, view, tol);
     if !(has_radius(g1) || has_radius(g2)) {
         return points;
     }
@@ -324,18 +325,22 @@ pub fn get_improved_dimension_points(
     1
 }
 
-/// The distance of a constraint with a root other than 0 and no help point: `DCM2_dm_distance(&m, g1, g2, data,
-/// root, correct, target, h1, h2, null, false)` (0x395570). The result is the flag of the original and m. O(1).
+/// The distance of a constraint with a root other than 0 or a help point at an end: `DCM2_dm_distance(&m, g1, g2,
+/// data, root, correct, target, h1, h2, null, false)` (0x395570). g1 is the geometry of end 0 and g2 the geometry of
+/// end 1. The result is the flag of the original and m. O(1).
 ///
 /// 1. With `correct`, [`correct_dimension_points`] for the target: a result other than 0 gives m = target.
-/// 2. A COINCIDENT (6) or a TANGENT (7) uses [`get_dimension_points`], each other type
+/// 2. A COINCIDENT (6) or a TANGENT (7) uses [`get_dimension_points_with_tolerances`], each other type
 ///    [`get_improved_dimension_points`]. The result 2 gives m = −|w2 − w1|, 3 gives |w2 − w1|, 1 gives
 ///    −|w1 − w2|, and 0 gives the flag `false`.
 ///
+/// Measured in `x2_comsol_params` (step 129): the DISTANCE between the point 9 and the circle 12 with a help vector at
+/// end 1, the root 77, and no `correct`, gives the result 3 and m = |w2 − w1|.
+///
 /// # Panics
 ///
-/// - For the root 0 with no help point, and for two lines: `DCM2_m_1d` (task N.3).
-/// - For a help point at an end or the help points of the data (task G.7).
+/// - For the root 0 with no help point (`n_help_points` is 0), and for two lines: `DCM2_m_1d` (task N.3).
+/// - For the help points of the data (the flag 0x40 of +122, task G.7).
 /// - For the result 1 of a COINCIDENT (`DCM2_dm_point_solves_to_near_side` and `measured_circle_root`, task S.3).
 /// - For the panics of the other functions.
 #[allow(clippy::too_many_arguments)]
@@ -353,15 +358,14 @@ pub fn dm_distance(
         return crate::construct::ellipse::point_ellipse_dm_distance(g1, g2, data, correct, target, view, tol.linear);
     }
     let lines = g1.kind == GeometryKind::LINE && g2.kind == GeometryKind::LINE;
+    let no_help_points = !data.help_points[0] && !data.help_points[1];
     assert!(
-        root != 0 && !lines,
+        !((root == 0 && no_help_points) || lines),
         "DCM2_m_1d of DCM2_dm_distance (0x395570) for the root 0 or two lines comes with task N.3"
     );
     assert!(
-        data.flags & DATA_HELP_POINTS == 0
-            && !help_point_available(data, g1.kind)
-            && !help_point_available(data, g2.kind),
-        "the help points of DCM2_dm_distance (0x395570) come with task G.7"
+        data.flags & DATA_HELP_POINTS == 0,
+        "the help points of the data (+122 bit 0x40) in DCM2_dm_distance (0x395570) come with task G.7"
     );
     let (mut w1, mut w2) = (HelpVector::default(), HelpVector::default());
     if correct && correct_dimension_points(g1, g2, data, root, target, &mut w1, &mut w2, view, tol) != 0 {
@@ -369,7 +373,7 @@ pub fn dm_distance(
     }
     let plain = matches!(data.kind, ConstraintKind::COINCIDENT | ConstraintKind::TANGENT);
     let points = if plain {
-        get_dimension_points(g1, g2, data, root, &mut w1, &mut w2, view, tol.linear)
+        get_dimension_points_with_tolerances(g1, g2, data, root, &mut w1, &mut w2, view, tol)
     } else {
         get_improved_dimension_points(g1, g2, data, root, &mut w1, &mut w2, view, tol)
     };
