@@ -186,7 +186,7 @@ impl<F: Application> System<F> {
     /// 3. `initialise_value` (0xb7d8d0): the free variable has no cf node at +528, thus
     ///    `DCM2_variable::initialise_value(var, nullptr)` (0xb7b850). The byte +132 is set and the geometry has the
     ///    frustum, thus `set_start_value` gets the answer of `variable_start_value`.
-    /// 4. `set_creation_number`: the type 13 is not a geometry, thus no number.
+    /// 4. `set_creation_number`: the next number of the manager +36 ([`Self::set_variable_creation_number`]).
     /// 5. The manager deletes the two checkers.
     pub fn add_free_variable(&mut self, av: AppPtr) -> Id<GNode> {
         let p = self.next_idim_sys();
@@ -195,7 +195,7 @@ impl<F: Application> System<F> {
         let v = self.new_public_variable(av, unknown, None);
         let start = self.app.variable_start_value(av);
         self.set_start_value(v, start);
-        self.set_creation_number(v);
+        self.set_variable_creation_number(v);
         self.re_evaluate_checker = None;
         self.dynamic_checker = None;
         v
@@ -210,7 +210,7 @@ impl<F: Application> System<F> {
     ///    freedoms 1, `make_internal` of the dimension data, and the cf node from the variable to `d` (d +128 and
     ///    v +528). The kind (+556) is 1 for an angle, 2 for the type 46, else 0.
     /// 4. `initialise_value` (0xb7d8d0) with the cf node: refer to `public_variable_initialise_value`.
-    /// 5. `set_creation_number` (no number) and slot 41 of `d` (`set_dimension_properties`).
+    /// 5. `set_creation_number` ([`Self::set_variable_creation_number`]) and slot 41 of `d` (`set_dimension_properties`).
     /// 6. `reset_cached_rigidity` of the dimension data: the rigidity (+88) becomes 0.
     /// 7. The manager deletes the two checkers.
     ///
@@ -236,7 +236,7 @@ impl<F: Application> System<F> {
         };
         self.public_variable_mut(v).kind = kind;
         self.public_variable_initialise_value(v, d);
-        self.set_creation_number(v);
+        self.set_variable_creation_number(v);
         self.set_dimension_properties(d);
         self.d_nodes[d].data.rigidity = 0;
         self.re_evaluate_checker = None;
@@ -296,6 +296,17 @@ impl<F: Application> System<F> {
         }
         self.set_start_value(v, start);
         self.d_nodes[d].data.set_value(measured);
+    }
+
+    /// `DCM2_g_node::set_creation_number()` (0x5e46c0) of a variable g node. O(1).
+    ///
+    /// The type bit 0x800 of a `DCM2_variable` has a bit of 0xA703800, thus the function asks slot 310. For a variable
+    /// g node, slot 310 is `DCM2_variable_g_node::variable_g` (0x287ba0), which gives the node. Thus the node gets the
+    /// next number of the manager +36, as a geometry does. Measured in `x2_comsol_params` (step 129): the variable of
+    /// the DISTANCE 47 gets the number 18, and the two split lines of the next solve get 19 and 20.
+    pub fn set_variable_creation_number(&mut self, v: Id<GNode>) {
+        self.globals.geometry_counter = self.globals.geometry_counter.wrapping_add(1);
+        self.geometry_mut(v).creation_number = self.globals.geometry_counter;
     }
 
     /// `DCM2_scalar_freedom::set_start_value(value)` (0x59a400): the start value (+56). The transforms do not change.

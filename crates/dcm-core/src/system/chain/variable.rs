@@ -75,7 +75,8 @@ impl<F: Application> System<F> {
     /// 2. The freedoms (+136) become 1. `make_internal` (0x3848f0) of the dimension data of `d`. The cf node.
     /// 3. `an_angle` (slot 105) of a d node of the type 0 is false, and the node has no ic node (+536). Thus +556
     ///    becomes 2·(type == 46), which is 0. The port does not keep +556.
-    /// 4. [`Self::variable_initialise_value`], `set_creation_number`, and slot 41 of `d`
+    /// 4. [`Self::variable_initialise_value`], `set_creation_number` ([`Self::set_variable_creation_number`]), and slot 41
+    ///    of `d`
     ///    (`set_dimension_properties`, 0x406850).
     pub fn new_variable_g_node(&mut self, d: Id<DNode>, list: Id<NodeList<GNode>>) -> Id<GNode> {
         let mut geometry = Geometry::new(GeometryKind::NUMBER, AppPtr::NULL, false);
@@ -91,7 +92,7 @@ impl<F: Application> System<F> {
             start_sign: 0,
         }));
         self.variable_initialise_value(v);
-        self.set_creation_number(v);
+        self.set_variable_creation_number(v);
         self.set_dimension_properties(d);
         v
     }
