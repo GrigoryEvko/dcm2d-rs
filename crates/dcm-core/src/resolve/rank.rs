@@ -141,9 +141,14 @@ pub trait RankNode {
     fn is_t_node(&self) -> bool;
     /// The geometry of the node.
     fn geometry(&self) -> &Self::Geometry;
+    /// The value of a variable node: slot 309, then `DCM2_variable::value(true)` (0xb7baa0) of the `DCM2_variable` at
+    /// +208, in the present apply state. The rank calls it only for a node that [`Self::is_variable`] gives.
+    fn variable_value(&self) -> f64;
 }
 
-/// Compare two nodes: `DCM2_g_node::relative_rank(this, other)` (0x591450).
+/// Compare two nodes: slot 141 of `this` with `other`. For a variable node, slot 141 is
+/// `DCM2_variable_g_node::relative_rank` (0xb7e2e0, the private `variable_relative_rank`). For the other nodes, it is
+/// `DCM2_g_node::relative_rank(this, other)` (0x591450):
 ///
 /// 1. If `other` is a variable node or an external equal distance, the result is the negated rank of
 ///    `other` against `this`.
@@ -153,15 +158,18 @@ pub trait RankNode {
 ///
 /// # Panics
 ///
-/// If the two nodes are both variable nodes or external equal distances. The original calls itself without an
-/// end in that case.
+/// If the two nodes are both external equal distances. The port does not have slot 141 of an external equal
+/// distance, thus this function would call itself without an end in that case.
 #[must_use]
 pub fn relative_rank<N: RankNode + ?Sized>(this: &N, other: &N, linear: f64, angular: f64) -> i32 {
+    if this.is_variable() {
+        return variable_relative_rank(this, other);
+    }
     let delegates = |n: &N| n.is_variable() || n.is_external_equal_distance();
     if delegates(other) {
         assert!(
             !delegates(this),
-            "two variable nodes: the original calls relative_rank without an end here"
+            "relative_rank (slot 141) of two external equal distances comes with task B.4"
         );
         return -relative_rank(other, this, linear, angular);
     }
@@ -176,6 +184,27 @@ pub fn relative_rank<N: RankNode + ?Sized>(this: &N, other: &N, linear: f64, ang
         return 1;
     }
     gm_relative_rank(this.geometry(), other.geometry(), linear, angular)
+}
+
+/// Compare a variable node with an other node: `DCM2_variable_g_node::relative_rank(this, other)` (slot 141,
+/// 0xb7e2e0). O(1).
+///
+/// 1. If `other` is a t node (slot 279), or if `other` is not a variable node (slot 310), the result is 1: the
+///    variable is better.
+/// 2. Else the variable with the smaller value is better: the result is -1 if the value of `this` is more than the
+///    value of `other`, else 1. The test is `comisd` with `ja` (0xb7e34e), thus a NaN gives 1.
+///
+/// Measured with `gdb` in `x2_comsol_params` (step 130, the abort count 343): `level_1_sort_criterion` (0x62db50)
+/// of the line 16 and of the variable 48, with the same keys 2.0, gives true. Thus the variable gets nearer the root.
+fn variable_relative_rank<N: RankNode + ?Sized>(this: &N, other: &N) -> i32 {
+    if other.is_t_node() || !other.is_variable() {
+        return 1;
+    }
+    if this.variable_value() > other.variable_value() {
+        -1
+    } else {
+        1
+    }
 }
 
 #[cfg(test)]
@@ -314,6 +343,7 @@ mod tests {
         geometry: G,
         variable: bool,
         t_node: bool,
+        value: f64,
     }
 
     impl RankNode for N {
@@ -330,6 +360,10 @@ mod tests {
         fn geometry(&self) -> &G {
             &self.geometry
         }
+        fn variable_value(&self) -> f64 {
+            assert!(self.variable, "the value of a node that is not a variable");
+            self.value
+        }
     }
 
     fn node(kind: GeometryKind, creation: i32) -> N {
@@ -337,7 +371,33 @@ mod tests {
             geometry: G::new(kind, creation),
             variable: false,
             t_node: false,
+            value: 0.0,
         }
+    }
+
+    fn variable(creation: i32, value: f64) -> N {
+        N {
+            variable: true,
+            value,
+            ..node(GeometryKind::NUMBER, creation)
+        }
+    }
+
+    #[test]
+    fn a_variable_ranks_before_a_geometry_and_the_smaller_value_ranks_first() {
+        let line = node(GeometryKind::LINE, 1);
+        let (v2, v5) = (variable(3, 2.0), variable(2, 5.0));
+        // The case of `x2_comsol_params`: the variable is better in the two directions.
+        assert_eq!(relative_rank(&v2, &line, L, A), 1);
+        assert_eq!(relative_rank(&line, &v2, L, A), -1);
+        let mut t = node(GeometryKind::T_NODE, 4);
+        t.t_node = true;
+        assert_eq!(relative_rank(&v2, &t, L, A), 1);
+        assert_eq!(relative_rank(&v2, &v5, L, A), 1);
+        assert_eq!(relative_rank(&v5, &v2, L, A), -1);
+        // Equal values and a NaN give 1.
+        assert_eq!(relative_rank(&v2, &variable(4, 2.0), L, A), 1);
+        assert_eq!(relative_rank(&variable(5, f64::NAN), &v2, L, A), 1);
     }
 
     #[test]
