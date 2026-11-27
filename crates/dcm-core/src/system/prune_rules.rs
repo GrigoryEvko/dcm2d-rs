@@ -41,7 +41,6 @@
 //! | 804 | `DCM2_add_implied_line_point_coincidences` (0x9f2340) | none |
 //! | 813, 858 | `DCM2_equivalent_and_symmetric` (0xa62220), `DCM2_symmetry_implies_identical` (0xa6bbd0) | +52 is not 0 |
 //! | 819, 849 | `DCM2_prune_implied_identical_circles` (0xa3bd00), `DCM2_prune_implied_concentric_circles` (0xa36eb0) | the circle count (+12) is not 0 |
-//! | 828 | `DCM2_imply_identical_ellipses` (0xa36ab0) | the ellipse count (+16) is not 0 |
 //! | 834, 873, 1049, 1169 | `DCM2_equivalent_and_patterned` (0x7f1ea0), `DCM2_pattern_implies_angle` (0x7e5ba0), `DCM2_imply_pattern_misc` (0x7f8160), `DCM2_imply_patterns_from_patterns` (0x7d38c0) | the PATTERNED count (+80) is not 0 |
 //! | 837 | `DCM2_imply_collapsed_linear_pattern` (0x7e1c30) | `use_type_classes`, which COMSOL sets with option 10510 |
 //! | 843 | `DCM2_imply_identical_concentric_points` (0xa3ed10) | none |
@@ -59,6 +58,8 @@
 //! | 1283 | `DCM2_constraints_implied_by_equal_distances` (0x8d03c0) | none |
 //! | 1295 | `DCM2_constraints_implied_by_equal_radii` (0x8db5f0) | its third argument |
 //! | 1325, 1664 | `DCM2_imply_fixed_al_tan` (0xa12ef0) | none |
+//!
+//! `DCM2_imply_identical_ellipses` (0xa36ab0, line 828) has a guard: refer to `guard_imply_identical_ellipses`.
 //!
 //! The port does not read the other rules of the lines 1283 to 2271. The guard of `DCM2_prune_identical_pins`
 //! (0x847510, line 696) reads the pins of the PATTERNED and of the EQUAL_RELATIVE_TRANSFORM constraints.
@@ -302,6 +303,61 @@ impl<F: Application> System<F> {
             "DCM2_concentric_pins (0x847d10) and DCM2_tangent_pins (0x848620) of DCM2_constraints_implied_by_pin \
              (0x84ea50) come with task B.4"
         );
+    }
+
+    /// The guard of `DCM2_imply_identical_ellipses(unknown_list, system_dimension_list, global data)` (0xa36ab0,
+    /// decompiled line 828 of `prune_overconstrained`). O(n·k²) for n nodes with k bonds each.
+    ///
+    /// The rule returns at once if the ellipse count (+16) is 0. The static `imply_identical_ellipses_one(e, list)`
+    /// (0xa26a90) on each ellipse e returns at once if +16 is 1 or less. Else it puts the active CONCENTRIC bonds of
+    /// the concentric point of e (`DCM2_g_node::concentric_point(e, 0)`) and of e on a stack. For each bond to an
+    /// ellipse f with no identity class (+144) or a class different from e, the rule reads `allowed_implication`,
+    /// `parallel`, `perpendicular`, and `tangent_to`. Then it can make a COINCIDENT (8) between e and f, or keep the
+    /// bond for the second part, which can also make a COINCIDENT.
+    ///
+    /// The port has no `concentric_point`. Thus the guard reads each point that has a CONCENTRIC to e, and the guard
+    /// can stop also where the original does not act.
+    ///
+    /// # Panics
+    ///
+    /// For an ellipse with a CONCENTRIC to a different ellipse, directly or through a point: task B.4.
+    pub(crate) fn guard_imply_identical_ellipses(&self, p: Id<Partition>) {
+        if self.partitions[p].global_data.ellipses <= 1 {
+            return;
+        }
+        for e in nodes_of(&self.g_nodes, &self.g_lists, self.partitions[p].unknown) {
+            if self.geometry(e).kind != GeometryKind::ELLIPSE {
+                continue;
+            }
+            let class = self.g_nodes[e].identity_class;
+            let mut ends = self.concentric_ends(e);
+            for point in ends.clone() {
+                if self.geometry(point).kind == GeometryKind::POINT {
+                    ends.extend(self.concentric_ends(point).into_iter().filter(|&f| f != e));
+                }
+            }
+            assert!(
+                ends.iter().all(|&f| {
+                    let other = self.g_nodes[f].identity_class;
+                    self.geometry(f).kind != GeometryKind::ELLIPSE || (other > 0 && other == class)
+                }),
+                "DCM2_imply_identical_ellipses (0xa36ab0) for two concentric ellipses comes with task B.4"
+            );
+        }
+    }
+
+    /// The other ends of the active CONCENTRIC bonds of `g`, in the sequence of the bond list. O(k) for k bonds.
+    fn concentric_ends(&self, g: Id<GNode>) -> Vec<Id<GNode>> {
+        nodes_of(&self.bonds, &self.bond_lists, self.g_nodes[g].bonds)
+            .into_iter()
+            .filter(|&h| !self.bonds[h].passive)
+            .map(|h| self.bonds[h].d_node)
+            .filter(|&d| self.d_nodes[d].kind == ConstraintKind::CONCENTRIC)
+            .filter_map(|d| {
+                let [g1, g2] = self.d_nodes[d].bonds.map(|b| self.bonds[b].g_node);
+                (g1 == g).then_some(g2).or((g2 == g).then_some(g1))
+            })
+            .collect()
     }
 
     /// The guard of `DCM2_prune_identical_pins(unknown_list)` (0x847510, decompiled line 696 of
@@ -588,6 +644,46 @@ mod tests {
             .global_data
             .count_geometry(crate::model::kinds::GeometryKind::UNI_SCALABLE_SET);
         s.guard_geometry_count_rules(main);
+    }
+
+    #[test]
+    #[should_panic(expected = "DCM2_imply_identical_ellipses (0xa36ab0) for two concentric ellipses")]
+    fn two_concentric_ellipses_stop_at_the_identical_ellipses_rule() {
+        let ellipses = [
+            Shape::Ellipse([0.0, 0.0], [1.0, 0.0], 3.0, 2.0),
+            Shape::Ellipse([0.0, 0.0], [1.0, 0.0], 3.0, 2.0),
+        ];
+        let (mut s, g, _) = two_with_dimension(&ellipses, DType::Concentric, 0.0);
+        let main = s.main;
+        // One ellipse in the count: the rule returns at once.
+        s.partitions[main].global_data.ellipses = 1;
+        s.guard_imply_identical_ellipses(main);
+        s.partitions[main].global_data.ellipses = 2;
+        // The two ellipses in one identity class give no test.
+        s.g_nodes[g[0]].identity_class = 4;
+        s.g_nodes[g[1]].identity_class = 4;
+        s.guard_imply_identical_ellipses(main);
+        s.g_nodes[g[1]].identity_class = 5;
+        s.guard_imply_identical_ellipses(main);
+    }
+
+    #[test]
+    #[should_panic(expected = "DCM2_imply_identical_ellipses (0xa36ab0) for two concentric ellipses")]
+    fn two_ellipses_concentric_to_one_point_stop_at_the_identical_ellipses_rule() {
+        let mut app = TestApp::default();
+        app.shapes.insert(1, Shape::Ellipse([0.0, 0.0], [1.0, 0.0], 3.0, 2.0));
+        app.shapes.insert(2, Shape::Ellipse([0.0, 0.0], [0.0, 1.0], 3.0, 2.0));
+        app.shapes.insert(3, Shape::Point([0.0, 0.0]));
+        app.dimensions.insert(10, (DType::Concentric, 0.0));
+        app.dimensions.insert(11, (DType::Concentric, 0.0));
+        let mut s = System::new(app, 1.0e-8, 1000.0);
+        let g = [1, 2, 3].map(|a| s.add_g(AppPtr::from_addr(a)).expect("a geometry"));
+        s.add_d(AppPtr::from_addr(10), g[0], g[2]).expect("a concentric");
+        let main = s.main;
+        s.partitions[main].global_data.ellipses = 2;
+        s.guard_imply_identical_ellipses(main);
+        s.add_d(AppPtr::from_addr(11), g[2], g[1]).expect("a concentric");
+        s.guard_imply_identical_ellipses(main);
     }
 
     /// The points A (1), B (2), and C (3), and the two EQUAL_RELATIVE_TRANSFORM d nodes 20 (A, B, transform 10) and
