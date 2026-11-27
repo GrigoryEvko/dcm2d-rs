@@ -100,19 +100,54 @@ fn the_like_minimum_distance_test_of_two_circles_stops() {
 }
 
 #[test]
-#[should_panic(expected = "DCM2_gm_turning_point (0x5cf0e0) with help points of the geometry types 1 and 2")]
-fn the_turning_point_of_a_line_and_a_circle_with_help_points_stops() {
+fn a_tangent_line_and_a_circle_with_a_help_point_on_the_circle_use_the_turning_point() {
     let data = data_with_help(
         ConstraintKind::TANGENT,
         1,
         Vec2::new(0.0, 1.0),
         (GeometryKind::LINE, GeometryKind::CIRCLE),
     );
-    let _ = measured_circle_root_with_help(
-        &line((0.0, 1.0), (1.0, 0.0)),
-        &circle(0.0, 0.0, 1.0),
-        &data,
-        false,
-        &globals(),
+    let (c, g) = (circle(0.0, 0.0, 1.0), globals());
+    // The line y = 1 touches the circle at the help point: t1 = t2 = (0, 1).
+    let touching = line((0.0, 1.0), (1.0, 0.0));
+    assert_eq!(
+        measured_circle_root_with_help(&touching, &c, &data, false, &g),
+        CircleRoot(79)
     );
+    // A line through the centre: the line point is the centre, and the circle point is the normal point (0, 1) that
+    // is nearer to the help point than (0, −1).
+    let through = line((0.0, 0.0), (1.0, 0.0));
+    assert_eq!(
+        measured_circle_root_with_help(&through, &c, &data, false, &g),
+        CircleRoot(105)
+    );
+    let (mut hc, mut hl) = (HelpVector::default(), HelpVector::default());
+    hc.new_vector(Vec2::new(0.0, 1.0));
+    circle_line_turning_point(&c, &mut hc, &through, &mut hl, &g);
+    assert_eq!((hc.base, hl.base), (Vec2::new(0.0, 1.0), Vec2::ZERO));
+    // The TANGENT 46 of x2_comsol_params (step 106): the line 2 and the circle 12 with the help point (0.9, 0.3).
+    // Measured with gdb at 0x2b7346: the root 79.
+    let data = data_with_help(
+        ConstraintKind::TANGENT,
+        1,
+        Vec2::new(0.9, 0.3),
+        (GeometryKind::LINE, GeometryKind::CIRCLE),
+    );
+    let (l, c) = (
+        line((0.1, -0.05), (1.599_999_999_999_999_9, 0.35)),
+        circle(0.9, 0.6, 0.3),
+    );
+    assert_eq!(measured_circle_root_with_help(&l, &c, &data, false, &g), CircleRoot(79));
+}
+
+#[test]
+#[should_panic(expected = "DCM2_gm_turning_point (0x5cf0e0) with help points of the geometry types 2 and 2")]
+fn the_turning_point_of_two_circles_with_help_points_stops() {
+    let data = data_with_help(
+        ConstraintKind::TANGENT,
+        1,
+        Vec2::new(0.0, 1.0),
+        (GeometryKind::CIRCLE, GeometryKind::CIRCLE),
+    );
+    let _ = measured_circle_root_with_help(&circle(0.0, 3.0, 2.0), &circle(0.0, 0.0, 1.0), &data, false, &globals());
 }

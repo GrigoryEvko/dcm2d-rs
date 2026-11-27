@@ -17,6 +17,7 @@ use crate::measure::roots::CircleRoot;
 use crate::model::dimension::DimensionData;
 use crate::model::help_vector::VectorEnd;
 use crate::model::kinds::{ConstraintKind, GeometryKind};
+use crate::system::compute::ln_projected_point;
 
 /// The type bits of the geometries with a radius: the circle (2) and the fixed-radius circle (12).
 const RADIUS_TYPE_BITS: u32 = 0x404;
@@ -118,13 +119,52 @@ fn circle_point_turning_point(
     h_circle.new_vector(if (s - h).length() > (m - h).length() { m } else { s });
 }
 
+/// The turning point of a circle and a line with help points: the case of a line of `circle_turning_point(circle,
+/// hc, line, hl, hc, hl, nr)` (0x5ce3b0, the decompiled lines 87 to 132). The help point `h_circle` is an input and
+/// an output, and `h_line` is an output. O(1).
+///
+/// With c the centre (slot 53), h = `h_circle.vector(true)`, d the direction of the line (slot 52 with `true` and
+/// `true`), b its base point (slot 51), and r the radius (slot 54):
+///
+/// - If |(c − b) × d| > L (`comisd` with `ja`): `h_line` gets the projection of c onto the line
+///   (`DCM2_ln_projected_point`), and s = c + r·`D3U_normalise(h_line.vector(true) − c)`.
+/// - Else (the line goes through c, or a NaN): `h_line` gets c, and s = (d.y, −d.x)·r + c.
+///
+/// Then m = 2c − s, and `h_circle` gets m if |s − h| > |m − h|, else s. The function does not change the `nr_info`.
+/// `DCM2_gm_turning_point(line, …)` (the case 1 of 0x5cf0e0) calls `DCM2_gm_turning_point` again with the circle first,
+/// thus the two orders give this function.
+fn circle_line_turning_point(
+    circle: &BondGeometry,
+    h_circle: &mut HelpVector,
+    line: &BondGeometry,
+    h_line: &mut HelpVector,
+    globals: &BondGlobals,
+) {
+    let view = &globals.view;
+    let c = circle.value(view);
+    let h = h_circle.vector(view.state, true);
+    let d = line.line_direction(view, true, true);
+    let b = line.line_base_point(view);
+    let s = if (c - b).cross(d).abs() > globals.linear {
+        h_line.new_vector(ln_projected_point(c, line, view));
+        let u = (h_line.vector(view.state, true) - c).normalised();
+        c + u * circle.radius(view)
+    } else {
+        h_line.new_vector(c);
+        let r = circle.radius(view);
+        Vec2::new(d.y, -d.x) * r + c
+    };
+    let m = c * 2.0 - s;
+    h_circle.new_vector(if (s - h).length() > (m - h).length() { m } else { s });
+}
+
 /// `DCM2_gm_turning_point(g1, h1, g2, h2, h1, h2, nr)` (0x5cf0e0) of the measured circle root: the help points are
 /// the inputs and the outputs. O(1).
 ///
 /// # Panics
 ///
-/// For each pair that is not a point and a circle: the line (the case 1 of 0x5cf0e0 and of `circle_turning_point`),
-/// two circles (`circle_turning_point` with the option 17401), and the curves (tasks B.3 and B.4).
+/// For each pair that is not a point or a line with a circle: two circles (`circle_turning_point` with the option
+/// 17401), and the curves (tasks B.3 and B.4).
 fn help_turning_point(
     g1: &BondGeometry,
     h1: &mut HelpVector,
@@ -136,6 +176,10 @@ fn help_turning_point(
         circle_point_turning_point(g2, h2, g1, h1, globals);
     } else if is_circle(g1) && g2.kind == GeometryKind::POINT {
         circle_point_turning_point(g1, h1, g2, h2, globals);
+    } else if g1.kind == GeometryKind::LINE && is_circle(g2) {
+        circle_line_turning_point(g2, h2, g1, h1, globals);
+    } else if is_circle(g1) && g2.kind == GeometryKind::LINE {
+        circle_line_turning_point(g1, h1, g2, h2, globals);
     } else {
         panic!(
             "DCM2_gm_turning_point (0x5cf0e0) with help points of the geometry types {} and {} comes with task G.7",
@@ -192,7 +236,7 @@ pub fn non_minimum_distance_root(
 /// # Panics
 ///
 /// For an end with a help parameter (the ellipse path of 0x38c0c0, task B.3), for a turning point of a pair that is
-/// not a point and a circle (task G.7), and for the panics of [`vector_end_help_point`], [`gm_projected_point`], and
+/// not a point or a line with a circle (task G.7), and for the panics of [`vector_end_help_point`], [`gm_projected_point`], and
 /// [`gm_near_point`].
 #[must_use]
 pub fn measured_circle_root_with_help(
