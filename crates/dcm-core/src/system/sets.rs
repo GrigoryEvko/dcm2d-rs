@@ -16,6 +16,7 @@
 //! The kinds: 0 concentric geometries, 1 identical geometries (bit 0 of d +296), 2 the kind 0 and the type 43, 3
 //! parallel lines at a distance, 4 the offsets (bit 2 of d +296), and 5 none.
 
+mod external_bonds;
 pub mod ladder;
 pub mod resolved;
 mod variable_radius;
@@ -364,12 +365,13 @@ impl<F: Application> System<F> {
     /// a node that is not a member is a support: its rows count, and it goes on the bond stack. A type 12 bond, and
     /// a type 75 bond of a circle, are not supports: they only clear the variable circle state. The head is the first
     /// member with a support. A member with more than two support rows in sum, or with more than one angle support,
-    /// needs a variable radius member (task B.5, second part).
+    /// needs a variable radius member ([`Self::variable_radius_set`]). The first such member is v75. A second one
+    /// with no identity class, or with a class different from v75, sets v84.
     ///
     /// # Panics
     ///
     /// For the kind 4 (task B.3), for a member with an active cf (`n_active_cf`, task K.5), for a partner that is not a
-    /// geometry, and for a variable radius member (`variable_radius_set`, task B.5, second part).
+    /// geometry, and for the panics of [`Self::variable_radius_set`].
     pub fn check_set_resolvable(
         &self,
         g: Id<GNode>,
