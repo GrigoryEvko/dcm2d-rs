@@ -325,6 +325,34 @@ mod tests {
         assert_eq!(ends, [line, m]);
         assert_eq!(s.g_nodes[m].classes[0], -9, "the parallel class of M becomes −9");
         assert_eq!(s.d_nodes[new].flags, 0);
+        assert_eq!(
+            s.d_nodes[new].properties, 8,
+            "the measured property bits of the new d node"
+        );
+    }
+
+    #[test]
+    fn the_rule_needs_a_tangent_or_a_circle_count_and_the_system_dimension_list() {
+        let (mut s, _, _) = tangent_figure();
+        let p = s.main;
+        let system = s.partitions[p].system_dimensions;
+        s.partitions[p].global_data.tangents = 0;
+        s.partitions[p].global_data.circles = 0;
+        assert!(!s.prune_imply_perpendiculars(p, true));
+        s.partitions[p].global_data.tangents = 1;
+        s.partitions[p].global_data.circles = 1;
+        assert!(!s.prune_imply_perpendiculars(p, false), "the line 1683 has no list");
+        assert!(nodes_of(&s.d_nodes, &s.d_lists, system).is_empty());
+        assert!(s.prune_imply_perpendiculars(p, true));
+        assert_eq!(nodes_of(&s.d_nodes, &s.d_lists, system).len(), 1);
+    }
+
+    #[test]
+    fn a_tangent_line_through_the_centre_gives_an_implied_zero_radius() {
+        let (mut s, _, [circle, _, point, _, centre]) = tangent_figure();
+        assert!(!s.implied_zero_radius(circle));
+        s.g_nodes[point].identity_class = s.g_nodes[centre].identity_class;
+        assert!(s.implied_zero_radius(circle));
     }
 
     #[test]

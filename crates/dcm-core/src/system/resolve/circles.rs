@@ -155,9 +155,19 @@ impl<F: Application> System<F> {
     /// Always: the function comes with task K.5.
     fn unresolvable_circle(&self, g: Id<GNode>, h: [Id<Bond>; 3]) -> bool {
         let kinds = h.map(|x| self.d_nodes[self.bonds[x].d_node].kind.0);
+        // The classes (+144, +148, +152) of the circle and of its three partners, for a compare with the original.
+        let classes = |x: Id<GNode>| {
+            (
+                self.g_nodes[x].identity_class,
+                self.g_nodes[x].classes[0],
+                self.g_nodes[x].classes[1],
+            )
+        };
+        let partners = h.map(|x| classes(self.other_node(x)));
         panic!(
             "DCM2_unresolvable_circle (0xb65ac0) of the circle {g:?} with the d node types {kinds:?} comes with task \
-             K.5"
+             K.5 (the classes of the circle {:?} and of its partners {partners:?})",
+            classes(g)
         )
     }
 

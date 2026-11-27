@@ -412,4 +412,34 @@ mod tests {
         assert!(!s.prune_implied_circle_on_curve(p, false));
         assert!(s.d_nodes[point_m].bonds.iter().all(|&h| !s.bonds[h].passive));
     }
+
+    #[test]
+    fn a_coincident_of_the_line_m_between_fixed_geometries_moves_the_prune_to_the_centre() {
+        let (mut s, point_m, [_, _, _, m, centre]) = figure();
+        let p = s.main;
+        let m_centre = crate::model::list::nodes_of(&s.d_nodes, &s.d_lists, s.partitions[p].dimensions)
+            .into_iter()
+            .find(|&d| {
+                let ends = s.d_nodes[d].bonds.map(|h| s.bonds[h].g_node);
+                ends.contains(&m) && ends.contains(&centre)
+            })
+            .expect("the COINCIDENT 24");
+        s.d_nodes[point_m].flags |= 2;
+        assert!(!s.prune_implied_circle_on_curve(p, false));
+        assert_eq!(s.d_status(m_centre), NodeStatus::Pruned as i32);
+        assert!(s.d_nodes[point_m].bonds.iter().all(|&h| !s.bonds[h].passive));
+    }
+
+    #[test]
+    fn the_circle_cases_need_a_circle_or_an_ellipse() {
+        let (mut s, point_m, _) = figure();
+        let p = s.main;
+        s.partitions[p].global_data.circles = 0;
+        s.partitions[p].global_data.ellipses = 0;
+        assert!(!s.prune_overconstrained_circle_cases(p));
+        assert!(s.d_nodes[point_m].bonds.iter().all(|&h| !s.bonds[h].passive));
+        s.partitions[p].global_data.circles = 1;
+        assert!(!s.prune_overconstrained_circle_cases(p));
+        assert_eq!(s.d_status(point_m), NodeStatus::Pruned as i32);
+    }
 }
