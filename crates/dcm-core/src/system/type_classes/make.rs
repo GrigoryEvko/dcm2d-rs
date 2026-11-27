@@ -519,6 +519,14 @@ impl<F: Application> System<F> {
     /// 5. The merges: an identity of two lines or ellipses, a DISTANCE of two lines, a PERPENDICULAR
     ///    ([`Self::add_perpendicular`]), and an equivalence of two different classes ([`Self::merge_type_classes`]).
     pub fn update_type_classes_of_plain_d(&mut self, p: Id<Partition>, d: Id<DNode>) {
+        self.update_type_classes_of_plain_d_with(p, d, false);
+    }
+
+    /// [`Self::update_type_classes_of_plain_d`] with the first argument `a1` of 0x2802a0. With `a1`, an equivalence
+    /// of the component 512 or 520 calls `merge_point_dependent_classes` (0x27ff60, decompiled lines 310 and 370),
+    /// and an equal radius calls `merge_internal_freedom_dependent_classes` (line 153). The port marks the tables at
+    /// these points. O(b·(m + b)) for b items and m members.
+    pub fn update_type_classes_of_plain_d_with(&mut self, p: Id<Partition>, d: Id<DNode>, a1: bool) {
         if self.d_nodes[d].flags & D_DRAG_CONSTRUCTION != 0 || self.has_third_gnode(d) || !self.modify_type_classes(p) {
             return;
         }
@@ -598,6 +606,11 @@ impl<F: Application> System<F> {
         }
         self.merge_type_classes(p, g1, c1, g2, tt);
         match c1.0 {
+            512 if a1 => self.mark_type_classes_unported(
+                p,
+                tt,
+                "merge_point_dependent_classes (0x27ff60) of slot 210 with the first argument true (task B.5, part u)",
+            ),
             1 | 512 | 1024 => {}
             1025 => self.merge_type_classes(p, g1, GComp::DIRECTION, g2, tt),
             other => self.mark_type_classes_unported(
@@ -628,9 +641,28 @@ impl<F: Application> System<F> {
         }
     }
 
-    /// Slot 210 of a d node of `DCM2_between_fixed` (0x258c20, `make_bond`) in the prune: with
-    /// [`Self::modify_type_classes`], the original updates the classes with the new d node. The arguments of that call
-    /// are not read, thus the tables of the active tt get the mark. O(1).
+    /// Slot 210 (`update_type_classes(true, true)`) of a new d node in `DCM2_d_node::initialise` (0x414740, the call
+    /// at 0x414859 with `esi` = 1 and `edx` = 1), for the d nodes of `DCM2_between_fixed` (0x258c20, `make_bond`).
+    /// A star d node marks the tables (not measured). The other d nodes get
+    /// [`Self::update_type_classes_of_plain_d_with`] with the first argument `true`. O(b·(m + b)) for b items and m
+    /// members.
+    pub fn update_type_classes_of_new_d(&mut self, p: Id<Partition>, d: Id<DNode>) {
+        if self.star_of_d(d).is_some() {
+            if self.modify_type_classes(p) {
+                let tt = self.active_tt(p);
+                self.mark_type_classes_unported(
+                    p,
+                    tt,
+                    "update_type_classes (slot 210) of a new star d node (task B.5, part u)",
+                );
+            }
+            return;
+        }
+        self.update_type_classes_of_plain_d_with(p, d, true);
+    }
+
+    /// The mark of the first port of slot 210 of a between-fixed d node. The prune calls
+    /// [`Self::update_type_classes_of_new_d`] in its place. O(1).
     pub fn mark_between_fixed_type_classes(&mut self, p: Id<Partition>) {
         if self.modify_type_classes(p) {
             let tt = self.active_tt(p);
@@ -1079,6 +1111,35 @@ pub(crate) mod tests {
         assert_eq!(tables.classes[2].len(), 1, "the line class");
         let dir = s.type_classes.class_unchecked(tables.classes[0][0]);
         assert_eq!(dir.flavour, super::super::ClassFlavour::Dir);
+    }
+
+    #[test]
+    fn slot_210_of_a_new_d_node_marks_the_cases_of_its_first_argument() {
+        let (mut s, g, _, d) = with_classes();
+        let main = s.main;
+        let h = crate::model::list::nodes_of(&s.bonds, &s.bond_lists, s.g_nodes[g[6]].bonds)[0];
+        let distance = s.bonds[h].d_node;
+        let items = s.type_classes.items.iter().count();
+        s.update_type_classes_of_new_d(main, distance);
+        assert_eq!(s.type_classes.items.iter().count(), items, "the DISTANCE has its items");
+        assert_eq!(s.type_classes.marks(main, 0), [] as [String; 0]);
+        s.d_nodes[distance].kind = crate::model::kinds::ConstraintKind(6);
+        s.update_type_classes_of_plain_d(main, distance);
+        let marks = s.type_classes.marks(main, 0).to_vec();
+        assert_eq!(marks.len(), 1, "{marks:?}");
+        assert!(marks[0].contains("0xb3c230"), "two point classes: {marks:?}");
+        s.update_type_classes_of_new_d(main, distance);
+        let marks = s.type_classes.marks(main, 0);
+        assert!(marks[1].contains("0x27ff60"), "the first argument: {marks:?}");
+        let star = s.equal_relative_transforms[&d[0]].star.expect("the star of (1, 2)");
+        let star_d = s.g_nodes[star]
+            .star
+            .as_ref()
+            .and_then(|x| x.d_nodes[0])
+            .expect("a star d node");
+        assert_eq!(s.star_of_d(star_d), Some(star));
+        s.update_type_classes_of_new_d(main, star_d);
+        assert!(s.type_classes.marks(main, 0)[2].contains("new star d node"));
     }
 
     #[test]

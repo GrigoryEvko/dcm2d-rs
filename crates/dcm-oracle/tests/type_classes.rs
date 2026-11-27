@@ -185,23 +185,17 @@ fn the_classes_of_the_fillet_agree_with_the_original() {
         vec![row(1, Free, 0, &[3], 2, &[(7, 2, F), (7, 1, F), (6, 1, T), (6, 2, T)])],
     ];
     assert_eq!(marks, FILLET_MARKS);
-    // The port does not have the PERPENDICULAR of the between-fixed steps (the last mark): the table 0 of the port
-    // has the two classes with no item and no perpendicular link.
-    let without_perpendicular: Vec<Row> = expected[0]
-        .iter()
-        .map(|r| row(r.number, r.state, 0, &r.members, 0, &[]))
-        .collect();
-    assert_eq!(tables[0], without_perpendicular, "the table 0");
-    for (i, (port, original)) in tables.iter().zip(&expected).enumerate().skip(1) {
+    // The table 0: a rule of the prune adds a PERPENDICULAR between the two fixed lines (the between-fixed steps,
+    // slot 210 of the new d node). It gets a bond item in each direction class and links the two classes.
+    for (i, (port, original)) in tables.iter().zip(&expected).enumerate() {
         assert_eq!(port, original, "the table {i}");
     }
 }
 
 /// The cases that the port does not have in the tables of the fillet at the step 26
-const FILLET_MARKS: [&str; 3] = [
+const FILLET_MARKS: [&str; 2] = [
     "verify_equal_intf_node (0xb395d0) of a constrainable internal freedom (task B.5, part t)",
     "merge_point_dependent_classes (0x27ff60) of a circle or an ellipse (task B.5, part t)",
-    "update_type_classes (slot 210, 0x2802a0) of a between-fixed d node (task B.5, part t)",
 ];
 
 /// The cases that the port does not have in the tables of the rectangle at the step 37
