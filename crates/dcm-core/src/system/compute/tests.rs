@@ -687,3 +687,32 @@ fn a_circle_with_a_radius_bond_is_not_a_variable_circle() {
     let rigid = s.rigid_set_g_g_root(h1, h2, false);
     assert_eq!(s.g_g_g_root(h1, h2), rigid);
 }
+
+#[test]
+fn the_directed_vector_of_a_renormalised_d_node_measures_its_active_partner() {
+    // Two d nodes (the type has no effect): d1 between the points (1, 2) and (4, 6), and d2 between (0, 0) and
+    // (0.5, 0.25).
+    let mut s = system();
+    let a = add(&mut s, 1, Shape::Point([1.0, 2.0]));
+    let b = add(&mut s, 2, Shape::Point([4.0, 6.0]));
+    let c = add(&mut s, 3, Shape::Point([0.0, 0.0]));
+    let e = add(&mut s, 4, Shape::Point([0.5, 0.25]));
+    let d1 = constrain(&mut s, 11, a, b, DType::Distance, 0.0);
+    let d2 = constrain(&mut s, 12, c, e, DType::Distance, 0.0);
+    // A d node that is not renormalised gives (0, 0).
+    assert_eq!(s.d_directed_vector(d1, true), Vec2::ZERO);
+    let renormalised = |partner, active| crate::system::split_off::Renormalised {
+        partner,
+        marker: None,
+        active,
+    };
+    s.split_nodes.renormalised.insert(d1, renormalised(d2, true));
+    s.split_nodes.renormalised.insert(d2, renormalised(d1, false));
+    // The active d1 measures its own ends: e1 − e2 with the order byte, else e2 − e1.
+    assert_eq!(s.d_directed_vector(d1, true), Vec2::new(-3.0, -4.0));
+    assert_eq!(s.d_directed_vector(d1, false), Vec2::new(3.0, 4.0));
+    // The d2 with +320 = 0 measures the ends of its partner d1.
+    assert_eq!(s.d_directed_vector(d2, false), Vec2::new(3.0, 4.0));
+    s.split_nodes.renormalised.insert(d2, renormalised(d1, true));
+    assert_eq!(s.d_directed_vector(d2, false), Vec2::new(0.5, 0.25));
+}

@@ -417,10 +417,34 @@ impl<F: Application> System<F> {
         }
         b.circle_root = dn.circle_roots[0];
         if with_value && dn.rows > 1 {
-            b.directed = Vec2::ZERO;
+            b.directed = self.d_directed_vector(d, b.order);
         }
         b.offset_offset = dn.flags & 4 != 0;
         (b, ok)
+    }
+
+    /// `directed_vector(order)` (d node slot 157) of `d`, which `load_into_bond` writes into the bond data +96 with
+    /// the order byte (+40). O(log n) in the renormalised d nodes.
+    ///
+    /// The d nodes of the slice give (0, 0). `DCM2_renormalise_d_node::directed_vector` (0x3ffcc0) reads the d node, or
+    /// its partner (+312) if the byte +320 ([`Renormalised::active`](super::split_off::Renormalised::active)) is 0.
+    /// The ends e1 (the bond +120) and e2 (its pair) give `DCM2_dm_measured_vector` (0x38b020): slot 169
+    /// (`value(true)`) of the second geometry less slot 169 of the first. With `order` the result is e1 − e2, else
+    /// e2 − e1.
+    ///
+    /// Measured with `gdb` in `x2_comsol_polygon` (step 538, abort 2793): the renormalised DIRECTED_DISTANCE cn 89
+    /// between the point cn 9 and cn 29 gives the bond of `DCM2_g_g_compute`.
+    #[must_use]
+    pub fn d_directed_vector(&self, d: Id<DNode>, order: bool) -> Vec2 {
+        let Some(r) = self.split_nodes.renormalised.get(&d) else {
+            return Vec2::ZERO;
+        };
+        let owner = if r.active { d } else { r.partner };
+        let [h1, h2] = self.d_nodes[owner].bonds;
+        let view = self.bond_globals().view;
+        let value = |h: Id<Bond>| self.bond_geometry(self.bonds[h].g_node).value(&view);
+        let (p1, p2) = (value(h1), value(h2));
+        if order { p1 - p2 } else { p2 - p1 }
     }
 
     /// Write the dimension data of a bond (its copy [`BondData::dimension`]) back to the d node of `h`, after a root
