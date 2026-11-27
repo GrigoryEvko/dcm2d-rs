@@ -117,6 +117,10 @@ impl DimensionData {
     ///
     /// `geometry_kinds` are the types of g1 and g2, if the constraint has two geometries. `value` and
     /// `rigidity` come from the `DCM2_dimension` argument (+16 and +24).
+    ///
+    /// This is [`Self::new_with_resolution`] with the linear resolution 0.0. Each caller of the port outside the tests
+    /// gives a value that is not negative (0.0, a length, or an internal source of 0.0), and for such a value the
+    /// resolution does not change the result. A caller with a negative value must use [`Self::new_with_resolution`].
     #[must_use]
     pub fn new(
         kind: ConstraintKind,
@@ -125,6 +129,25 @@ impl DimensionData {
         rigidity: i32,
         internal_source: Option<f64>,
         geometry_kinds: Option<(GeometryKind, GeometryKind)>,
+    ) -> Self {
+        Self::new_with_resolution(kind, has_app, value, rigidity, internal_source, geometry_kinds, 0.0)
+    }
+
+    /// Make the data of a new constraint: the constructor (0x383d00) and `just_constructed` (0x384a60), with the
+    /// linear resolution of the manager globals (+88).
+    ///
+    /// The constructor writes [`flags::NOT_NEGATIVE`] on each path (LABEL_13, LABEL_9, and the PARAMETER_VALUE
+    /// path). With a `DCM2_dimension` argument, it then clears the bit if `−linear_resolution > value` (0x383e5e,
+    /// `comisd` and `jbe`): thus a NaN or a value near zero keeps the bit. O(1).
+    #[must_use]
+    pub fn new_with_resolution(
+        kind: ConstraintKind,
+        has_app: bool,
+        value: f64,
+        rigidity: i32,
+        internal_source: Option<f64>,
+        geometry_kinds: Option<(GeometryKind, GeometryKind)>,
+        linear_resolution: f64,
     ) -> Self {
         let mut data = Self {
             kind,
@@ -138,7 +161,7 @@ impl DimensionData {
             roots: [0, 0],
             dword_108: 0,
             offset: 0.0,
-            flags: 0,
+            flags: flags::NOT_NEGATIVE,
             internal_source,
             help_points: [false, false],
             parameters: [None, None],
@@ -148,6 +171,9 @@ impl DimensionData {
         let curve = |g: GeometryKind| u32::try_from(g.0).is_ok_and(|t| t < 32 && CURVE_DISTANCE_TYPES & (1 << t) != 0);
         if distance_like && geometry_kinds.is_some_and(|(g1, g2)| curve(g1) && curve(g2)) {
             data.flags |= flags::CURVE_DISTANCE;
+        }
+        if !crate::branch::jbe(-linear_resolution, value) {
+            data.flags &= !flags::NOT_NEGATIVE;
         }
         data.just_constructed();
         data
@@ -433,6 +459,28 @@ mod tests {
         assert!(curve(GeometryKind::POINT, GeometryKind::CIRCLE));
         assert!(!curve(GeometryKind::LINE, GeometryKind::CIRCLE));
         assert!(curve(GeometryKind::FIXED_RADIUS_CIRCLE, GeometryKind::OFFSET_SPLINE));
+    }
+
+    #[test]
+    fn the_constructor_writes_the_sign_bit() {
+        let sign = |kind: ConstraintKind, value: f64, linear: f64| {
+            DimensionData::new_with_resolution(kind, true, value, 0, None, None, linear).flags & flags::NOT_NEGATIVE
+                != 0
+        };
+        // Measured by the state compare (task X.6): a new COINCIDENT (no value) has the flag word 0x20000000.
+        assert_eq!(
+            DimensionData::new(ConstraintKind::COINCIDENT, true, 0.0, 0, None, None).flags,
+            0x2000_0000
+        );
+        assert!(sign(ConstraintKind::DISTANCE, 2.0, 1.0e-8));
+        // The bit goes only for a value less than −linear resolution, and a NaN keeps it.
+        assert!(sign(ConstraintKind::DISTANCE, -1.0e-8, 1.0e-8));
+        assert!(!sign(ConstraintKind::DISTANCE, -2.0e-8, 1.0e-8));
+        assert!(sign(ConstraintKind::DISTANCE, f64::NAN, 1.0e-8));
+        assert!(!sign(ConstraintKind::DISTANCE, -1.0e-9, 0.0));
+        // A positive sign gives the signed value V of a magnitude, not −V.
+        let d = distance(3.0);
+        assert_eq!((d.value(), d.signed_value(false)), (3.0, 3.0));
     }
 
     #[test]
