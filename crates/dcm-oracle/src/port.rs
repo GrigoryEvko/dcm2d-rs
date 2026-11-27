@@ -1378,6 +1378,7 @@ pub const fn op_name(step: &Step) -> &'static str {
         Step::ListNodes { .. } => "list_nodes",
         Step::SetLabel { .. } => "set_label",
         Step::ResetNode { .. } => "reset_node",
+        Step::Journal { .. } => "journal",
     }
 }
 
@@ -1723,6 +1724,13 @@ impl PortPlay {
             } => self.list_nodes(*kind, *n, [*nodes, *variables, *apps]),
             Step::SetLabel { id, text } => self.set_label(*id, text.as_deref()),
             Step::ResetNode { id } => self.reset_node(*id),
+            Step::Journal { options, n } => {
+                self.call(
+                    "DCM_journal_by_name",
+                    vec![Value::Int((*options).into()), Value::Int((*n).into())],
+                );
+                Err("the port has no journal step yet (task B.7, part a)".to_owned())
+            }
         })
     }
 

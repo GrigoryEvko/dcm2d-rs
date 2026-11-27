@@ -337,6 +337,8 @@ api_table! {
     reset_e = c"DCM_reset_e": fn(*mut ffi::dimension_system, *mut c_void);
     /// `DCM_reset_p(ds, pn)`
     reset_p = c"DCM_reset_p": fn(*mut ffi::dimension_system, *mut c_void);
+    /// `DCM_journal_by_name(ds, name, options, n)` (0x39b250): open or close the journal file `name`
+    journal_by_name = c"DCM_journal_by_name": fn(*mut ffi::dimension_system, *const c_char, u32, c_int) -> c_int;
 }
 
 /// The type of an array argument of the walks `DCM_get_X_of_Y` in [`DcmApi`]: an array of node pointers or of

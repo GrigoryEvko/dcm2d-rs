@@ -643,3 +643,10 @@ object_second! {
     list_p_nodes = "_ZN16dimension_system12list_p_nodesEiPP6p_nodePPv" => walks::DCM_list_p_nodes:
         fn(n: c_int, pns: *mut *mut ffi::p_node, app_ptrs: *mut *mut c_void) -> c_int;
 }
+
+forward! {
+    /// `dimension_system::journal_by_name(const char *, unsigned int, int)` (0x3b1fb0). Refer to
+    /// `DCM_journal_by_name` (0x39b250).
+    journal_by_name = "_ZN16dimension_system15journal_by_nameEPKcji" => dcm_capi::stubs::DCM_journal_by_name:
+        fn(text: *const core::ffi::c_char, n1: core::ffi::c_uint, n2: c_int) -> c_int;
+}

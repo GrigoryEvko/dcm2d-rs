@@ -380,6 +380,7 @@ impl DcmApi {
             reset_v: method!(library, c"_ZN16dimension_system5resetEP6v_node"),
             reset_e: method!(library, c"_ZN16dimension_system5resetEP6e_node"),
             reset_p: method!(library, c"_ZN16dimension_system5resetEP6p_node"),
+            journal_by_name: method!(library, c"_ZN16dimension_system15journal_by_nameEPKcji"),
         })
     }
 }

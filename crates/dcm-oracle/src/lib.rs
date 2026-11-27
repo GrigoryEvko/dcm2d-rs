@@ -32,6 +32,7 @@ pub mod elf;
 pub mod floors;
 pub mod frustum;
 pub mod internal;
+pub mod journal;
 pub mod known;
 pub mod lists;
 pub mod loader;
