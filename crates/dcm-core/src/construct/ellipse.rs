@@ -346,6 +346,16 @@ const fn end_index(first: bool) -> usize {
     if first { 0 } else { 1 }
 }
 
+/// `DCM2_dimension_data::help_point_available(g)` (0x386220) for a geometry g of the type `kind` at the end `first`.
+/// O(1).
+///
+/// The original asks `enquire_help_point(g)` (slot 16, 0x382d00) for a type of the mask 0x3C107C. That function finds
+/// the end with the frustum pointer of g (`matches_fp`, 0x380470, end 0 first) and gives its help object. Thus the
+/// result is the mask test and the help object of that end, not of the other end.
+fn help_point_available_at(data: &DimensionData, first: bool, kind: GeometryKind) -> bool {
+    crate::measure::dimension_points::help_point_available(data, kind) && data.help_points[end_index(first)]
+}
+
 /// `DCM2_dim_end::dm_help_point(g, hp)` (0x38c340) for the end with a help parameter of an ellipse: `hp` gets
 /// `new_parameter(dimension_parameter(first))`, that is `parameter(true)` of the help object of the end (the manager
 /// globals byte +146 is 0, 0x386340). The result is `true` if the end is locked (+28 or +32 is 1), which sets +28 of
@@ -624,7 +634,8 @@ pub fn current_parameter_f(data: &DimensionData, first: bool, ctx: &ViewContext)
 /// `DCM2_dm_set_help_parameter(g, data, t, null)` (0x38c9b0) for the end `first` of the dimension data, with `kind`
 /// the type of the geometry g of that end. O(1).
 ///
-/// The function acts only if `DCM2_dimension_data::help_point_available(g)` (0x386220) is `true`. Then
+/// The function acts only if `DCM2_dimension_data::help_point_available(g)` (0x386220, `help_point_available_at` of
+/// the end `first`) is `true`. Then
 /// `DCM2_dimension_data::set_help_parameter(g, t, null)` (0x386650) finds the end of g, and
 /// `DCM2_dim_end::set_help_parameter(t, null)` (0x3898a0) acts if the help object is not locked (+28 and +32 are not
 /// 1): slot 30 ([`HelpParameter::set_value`]) in the state `state`, the bit 0 of the mask (+36), and the status (+32) 2.
@@ -640,7 +651,7 @@ pub fn dm_set_help_parameter(
     t: f64,
     state: crate::model::view::ApplyState,
 ) {
-    if !crate::measure::dimension_points::help_point_available(data, kind) {
+    if !help_point_available_at(data, first, kind) {
         return;
     }
     let i = end_index(first);
@@ -685,9 +696,10 @@ pub fn dm_set_help_parameter(
 /// For `t_p_pa_minimum`, for a partner that is not an ellipse (task G.7), for a bond with no dimension data, and for
 /// the panics of [`dm_get_parameter`].
 pub fn t_p_pa(b: &mut BondData, t: &mut Transform2d) -> TStatus {
+    // `DCM2_bond_data::help_point_available` asks for the geometry that moves (+0), at the end `b.order`.
     let help_point_available = b
         .dimension
-        .is_some_and(|d| crate::measure::dimension_points::help_point_available(&d, b.moving().kind));
+        .is_some_and(|d| help_point_available_at(&d, b.order, b.moving().kind));
     if b.moving_kind.0 != 0 && !help_point_available {
         not_ported("t_p_pa_minimum", 0x78_c7e0, "B.3");
     }
@@ -1215,6 +1227,32 @@ mod tests {
         let w = d3u::maths::sqrt(e.first.dot(e.first));
         let u = div(e.first, w);
         assert_eq!(Vec2::new(t.tx, t.ty), q - (e.point + Vec2::new(u.y, -u.x) * -1.0));
+    }
+
+    #[test]
+    fn the_help_point_of_a_geometry_is_the_help_object_of_its_end() {
+        // The help parameter is at end 1 only. A circle at end 0 has no help point, but a circle at end 1 has one.
+        let d = bond(ConstraintKind::DISTANCE).dimension.expect("dimension data");
+        assert!(crate::measure::dimension_points::help_point_available(
+            &d,
+            GeometryKind::CIRCLE
+        ));
+        assert!(!help_point_available_at(&d, true, GeometryKind::CIRCLE));
+        assert!(help_point_available_at(&d, false, GeometryKind::CIRCLE));
+        assert!(help_point_available_at(&d, false, GeometryKind::ELLIPSE));
+        // A point is not in the mask 0x3C107C.
+        assert!(!help_point_available_at(&d, false, GeometryKind::POINT));
+        // Thus the help parameter of end 0 does not change, and the help parameter of end 1 gets t.
+        let mut data = d;
+        let state = globals().view.state;
+        dm_set_help_parameter(&mut data, true, GeometryKind::CIRCLE, 0.25, state);
+        assert_eq!(data, d);
+        dm_set_help_parameter(&mut data, false, GeometryKind::ELLIPSE, 0.25, state);
+        let end = data.parameters[1].expect("an end");
+        assert_eq!(
+            (end.help.parameter(state, true), end.mask & 1, end.status),
+            (0.25, 1, 2)
+        );
     }
 
     #[test]
