@@ -38,6 +38,8 @@ const MAKE_INTERNAL_KEEP: u64 = 0xF3F6;
 const FOUR_ENDS: usize = 4;
 /// The number of different ends of an equal size of two pairs with one shared end, in the guard of the prune.
 const SHARED_ENDS: usize = 3;
+/// The internal type 40: a star d node of a symmetry star, in the guard of the prune.
+const SYMMETRY_STAR_D: i32 = 40;
 
 /// The data of an equal size g node: `DCM2_equal_size` (constructor 0x482a00) and `DCM2_equal_dist` (constructor
 /// 0x483c40), +528 thru +561.
@@ -925,6 +927,28 @@ impl<F: Application> System<F> {
     /// - `imply_ed_case_26` (0x8bffd0), eight calls. It makes a constraint only with `make_constraint`, which gets no
     ///   call from it.
     ///
+    /// The midpoint configuration of `x2_comsol_mirror` (the steps 960 thru 2183, refer to the private function
+    /// `midpoint_equal_size`) has one equal size, the EQUAL_DISTANCE 80 on the pairs (35, 6) and (35, 9). The
+    /// three free points are on the line 7, and the points 6 and 9 have a SYMMETRIC to the points 44 and 46. The step
+    /// 1441 adds the DISTANCE 85 of the points 6 and 9, and the step 2183 adds the DISTANCE 89 of the point 35 and the
+    /// circle 12. The measure with `gdb` puts 2376 breakpoints on the functions whose name has an equal distance word or
+    /// a symmetry word, and on the graph functions of the measure of the step 538. Its windows are the 12 calls of
+    /// 0x644410 from the step 960 (the abort counts 3398 thru 8432). In the first call, 221 breakpoints on names with an
+    /// equal distance word and 49 on names with a symmetry word get a hit (some names have the two words, and the two
+    /// constructors of a class count two times). A second probe
+    /// gives the callers of each hit of the d node constructor, `make_passive`, `set_status` of a d node,
+    /// `DCM2_h_node::passify`, `DCM2_d_node::prune`, the `make_constraint` functions, the constructor of a
+    /// `DCM2_constraint_loop`, the node counter, `merge_type_classes`, and `DCM2_bond_data::set_root`. Each change of
+    /// the graph in the first call comes from a rule that is not an equal distance rule: `add_point_curve_coincidents`,
+    /// `add_angular_constraints` of `add_equivalents`, `DCM2_d_node::add_implied_parallel`,
+    /// `DCM2_add_implied_line_point_coincidences`, two `zero_triangle` calls, and the passive "d_fixed_ne" at the end.
+    /// Each call of `merge_type_classes` comes from `initialise_type_classes` or from the `initialise` of a d node of
+    /// `make_constraint`. The callers of the other root, status, and type class writes are not traced. The other 11
+    /// calls call no function that the first call does not call, except in the steps 1931 and 2183. There the symmetry
+    /// ladder acts (refer to the notes of 0xa810c0 in the module `prune_rules`), and these functions run one time each
+    /// with no change of the graph: `DCM2_prune_equal_distance_case_7` (0x874690), `_case_50` (0x889280), and
+    /// `_case_91` (0x8aca70).
+    ///
     /// # Panics
     ///
     /// For a different configuration, for example one equal size with a shared free end, or a DISTANCE on a free
@@ -936,8 +960,8 @@ impl<F: Application> System<F> {
             "the equal size rules of prune_overconstrained (0x644410) for a configuration that is not measured (one \
              equal size with two pairs of four different points, or of three points with a shared fixed end, with \
              exactly one fixed end in each pair, or with two pairs of four free segment ends, or two equal sizes on \
-             free segment ends, one with four ends and one with a shared end and two ends of the first) come with \
-             task B.4"
+             free segment ends, one with four ends and one with a shared end and two ends of the first, or one equal \
+             size of three free points on one line with a shared end) come with task B.4"
         );
     }
 
@@ -947,7 +971,11 @@ impl<F: Application> System<F> {
     fn measured_equal_size(&self, p: Id<Partition>, g: Id<GNode>) -> bool {
         let sizes = self.equal_sizes_of(p);
         match sizes.as_slice() {
-            [only] if *only == g => self.fixed_equal_size(g) || self.free_equal_size(g, &sizes) == Some(FOUR_ENDS),
+            [only] if *only == g => {
+                self.fixed_equal_size(g)
+                    || self.free_equal_size(g, &sizes) == Some(FOUR_ENDS)
+                    || self.midpoint_equal_size(g)
+            }
             &[a, b] if sizes.contains(&g) => {
                 let (ea, eb) = (self.free_equal_size(a, &sizes), self.free_equal_size(b, &sizes));
                 match (ea, eb) {
@@ -1008,6 +1036,59 @@ impl<F: Application> System<F> {
         let segment_ends = ends.iter().all(|&x| self.free_segment_end_of(x, sizes));
         let shape = ends.len() == FOUR_ENDS || (ends.len() == SHARED_ENDS && self.shared_equal_end(g).is_some());
         (segment_ends && shape).then_some(ends.len())
+    }
+
+    /// The midpoint configuration of [`Self::assert_measured_equal_size`]: two DISTANCE hes nodes of points with a
+    /// shared end, three free ends, and an active COINCIDENT from each end to the same line. O(h·b) in the hes nodes
+    /// and the bonds of their ends.
+    ///
+    /// The other bonds of an end are the internal distances of `g`, a passive EQUAL_DISTANCE, SYMMETRIC, or symmetry
+    /// star d node (40), and an active DISTANCE that is not internal. Such a DISTANCE goes from the shared end to a
+    /// circle, or from one of the two other ends to the other.
+    fn midpoint_equal_size(&self, g: Id<GNode>) -> bool {
+        let (Some(ends), Some(middle)) = (self.point_pair_ends(g), self.shared_equal_end(g)) else {
+            return false;
+        };
+        let lines = |x: Id<GNode>| -> Vec<Id<GNode>> {
+            nodes_of(&self.bonds, &self.bond_lists, self.g_nodes[x].bonds)
+                .into_iter()
+                .filter(|&h| {
+                    !self.bonds[h].passive
+                        && self.d_nodes[self.bonds[h].d_node].kind == ConstraintKind::COINCIDENT
+                        && self.geometry(self.partner(h)).kind == GeometryKind::LINE
+                })
+                .map(|h| self.partner(h))
+                .collect()
+        };
+        let line_of_middle = lines(middle);
+        let common_line = line_of_middle
+            .iter()
+            .any(|l| ends.iter().all(|&x| lines(x).contains(l)));
+        let permitted = |x: Id<GNode>| {
+            nodes_of(&self.bonds, &self.bond_lists, self.g_nodes[x].bonds)
+                .into_iter()
+                .all(|h| {
+                    let d = self.bonds[h].d_node;
+                    let kind = self.d_nodes[d].kind;
+                    let partner = self.partner(h);
+                    let distance_partner = if x == middle {
+                        self.geometry(partner).kind == GeometryKind::CIRCLE
+                    } else {
+                        partner != middle && ends.contains(&partner)
+                    };
+                    if self.bonds[h].passive {
+                        matches!(kind, ConstraintKind::EQUAL_DISTANCE | ConstraintKind::SYMMETRIC)
+                            || kind.0 == SYMMETRY_STAR_D
+                    } else if self.an_internal_equal_distance(d) {
+                        self.equal_size_of_d(d) == Some(g)
+                    } else {
+                        (kind == ConstraintKind::COINCIDENT && self.geometry(partner).kind == GeometryKind::LINE)
+                            || (kind == ConstraintKind::DISTANCE && distance_partner)
+                    }
+                })
+        };
+        let free = ends.iter().all(|&x| !self.unmovable(x));
+        ends.len() == SHARED_ENDS && free && common_line && ends.iter().all(|&x| permitted(x))
     }
 
     /// `true` if the two ends of the equal size `shared` that are not its shared end are ends of the equal size
@@ -1722,5 +1803,66 @@ pub(crate) mod tests {
             .add_d4(AppPtr::from_addr(12), g[0], g[1], g[3], g[2])
             .expect("a second equal distance");
         s.prepare_equal_distance_for_resolve(second, false);
+    }
+
+    /// The midpoint of `x2_comsol_mirror` in the step 960: the free points 1 (the point 6 of the scenario), 2 (the
+    /// point 9), and 3 (the point 35), the line 4 (the line 7), the circle 5 (the circle 12), a COINCIDENT of each
+    /// point and the line, and the EQUAL_DISTANCE 80 of the pairs (3, 1) and (3, 2).
+    fn mirror_midpoint_model() -> (System<TestApp>, Vec<Id<GNode>>, Id<DNode>) {
+        let mut s = System::new(TestApp::default(), 1.0e-8, 1000.0);
+        s.app.shapes.insert(1, Shape::Point([0.4, 0.3]));
+        s.app.shapes.insert(2, Shape::Point([1.6, 1.2]));
+        s.app.shapes.insert(3, Shape::Point([0.9, 0.9]));
+        s.app.shapes.insert(4, Shape::Line([0.4, 0.3], [1.2, 0.9]));
+        s.app.shapes.insert(5, Shape::Circle([1.2, 1.8], 0.3));
+        let g: Vec<_> = (1..=5).map(|a| s.add_g(AppPtr::from_addr(a)).unwrap()).collect();
+        for (ad, point) in [(8, 0), (10, 1), (79, 2)] {
+            s.app.dimensions.insert(ad, (DType::Coincident, 0.0));
+            s.add_d(AppPtr::from_addr(ad), g[point], g[3]).expect("a COINCIDENT");
+        }
+        s.app.dimensions.insert(80, (DType::EqualDistance, 0.0));
+        let d = s
+            .add_d4(AppPtr::from_addr(80), g[2], g[0], g[2], g[1])
+            .expect("the equal distance 80");
+        (s, g, d)
+    }
+
+    #[test]
+    fn the_guard_takes_the_measured_midpoint_configurations() {
+        let (mut s, g, d) = mirror_midpoint_model();
+        let main = s.main;
+        s.process_equal_distance_constraints(main);
+        let size = s.equal_size_of_d(d).unwrap();
+        assert_eq!(s.shared_equal_end(size), Some(g[2]));
+        assert!(s.midpoint_equal_size(size), "the step 960");
+        // The DISTANCE 85 of the two other ends (the steps 1441 thru 2183) and the DISTANCE 89 of the shared end and
+        // the circle (the step 2183).
+        s.app.dimensions.insert(85, (DType::Distance, 1.2));
+        s.add_d(AppPtr::from_addr(85), g[0], g[1]).expect("a distance");
+        s.app.dimensions.insert(89, (DType::Distance, 0.5));
+        s.add_d(AppPtr::from_addr(89), g[2], g[4]).expect("a distance");
+        assert!(s.midpoint_equal_size(size), "the step 2183");
+        s.equal_sizes_at_prune_start(main);
+    }
+
+    #[test]
+    #[should_panic(expected = "a configuration that is not measured")]
+    fn the_guard_stops_at_a_distance_from_the_midpoint_to_a_point() {
+        let (mut s, g, _) = mirror_midpoint_model();
+        s.app.dimensions.insert(85, (DType::Distance, 0.5));
+        s.add_d(AppPtr::from_addr(85), g[2], g[0]).expect("a distance");
+        let main = s.main;
+        s.process_equal_distance_constraints(main);
+        s.equal_sizes_at_prune_start(main);
+    }
+
+    #[test]
+    #[should_panic(expected = "a configuration that is not measured")]
+    fn the_guard_stops_at_a_fixed_end_of_the_midpoint() {
+        let (mut s, g, _) = mirror_midpoint_model();
+        s.fix(g[0]);
+        let main = s.main;
+        s.process_equal_distance_constraints(main);
+        s.equal_sizes_at_prune_start(main);
     }
 }
