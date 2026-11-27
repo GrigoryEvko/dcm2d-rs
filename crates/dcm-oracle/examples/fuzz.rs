@@ -4,13 +4,14 @@
 //! Usage:
 //!
 //! ```text
-//! fuzz [--seeds A..B] [--size N] [--jobs J] [--out DIR] [--timeout SECONDS]
-//! fuzz --files SCENARIO.json... [--jobs J] [--out DIR] [--timeout SECONDS]
+//! fuzz [--seeds A..B] [--size N] [--jobs J] [--out DIR] [--timeout SECONDS] [--results]
+//! fuzz --files SCENARIO.json... [--jobs J] [--out DIR] [--timeout SECONDS] [--results]
 //! fuzz --exact [--seeds A..B] [--size N] [--jobs J] [--timeout SECONDS]
 //! fuzz --print SEED [--size N]
+//! fuzz --print-exact SEED [--size N]
 //! ```
 //!
-//! `--print` writes the generated scenario of one seed as JSON.
+//! `--print` writes the generated scenario of one seed as JSON, and `--print-exact` its exact variant.
 //!
 //! The defaults are the seeds `0..100`, the size 30, 16 jobs, the directory `/tmp/dcmgen`, and 60 seconds. The driver
 //! starts itself for each model as a child process with `--one SEED --size N` (or `--file PATH`), with the time limit.
@@ -18,8 +19,9 @@
 //! writes `outcome JSON` at the end. The original can crash or hang, thus a child that stops with no outcome or reaches
 //! the time limit gives the class `original_failed` before the mark, and `port_failed` or `port_hang` after it.
 //!
-//! The driver writes `results.jsonl` (one outcome on each line), `summary.tsv`, `summary.json`, and the scenario of the
-//! smallest model of each cause into `examples` (refer to `dcm_oracle::generate::run::Summary::write`).
+//! The driver writes `summary.tsv`, `summary.json`, and the scenario of the smallest model of each cause into `examples`
+//! (refer to `dcm_oracle::generate::run::Summary::write`). With `--results`, it also writes `results.jsonl`: one
+//! outcome on each line, approximately 600 bytes for each model.
 //!
 //! `--files` plays scenario files, for example `scenarios/*.json`, to check the driver on known results: a scenario that
 //! the port tests pass must not give the class `difference`.
@@ -74,6 +76,8 @@ struct Arguments {
     files: Vec<PathBuf>,
     /// The exact mode
     exact: bool,
+    /// Write `results.jsonl`
+    results: bool,
 }
 
 /// Return the value after an option, or an error.
@@ -100,6 +104,7 @@ fn parse(arguments: &[String]) -> Result<Arguments, String> {
         timeout: Duration::from_secs(60),
         files: Vec::new(),
         exact: false,
+        results: false,
     };
     let mut index = 0;
     while index < arguments.len() {
@@ -130,6 +135,7 @@ fn parse(arguments: &[String]) -> Result<Arguments, String> {
                 index += 1;
             }
             "--exact" => parsed.exact = true,
+            "--results" => parsed.results = true,
             "--files" => {
                 while let Some(path) = arguments.get(index + 1).filter(|a| !a.starts_with("--")) {
                     parsed.files.push(PathBuf::from(path));
@@ -309,10 +315,15 @@ fn differential(arguments: &Arguments) -> Result<(), String> {
     let total = jobs.len();
     std::fs::create_dir_all(&arguments.out).map_err(|e| format!("cannot make {}: {e}", arguments.out.display()))?;
     let path = arguments.out.join("results.jsonl");
-    let mut results = std::fs::File::create(&path).map_err(|e| format!("cannot make {}: {e}", path.display()))?;
+    let mut results = if arguments.results {
+        Some(std::fs::File::create(&path).map_err(|e| format!("cannot make {}: {e}", path.display()))?)
+    } else {
+        None
+    };
     let mut summary = Summary::default();
     let start = Instant::now();
     let mut problem = None;
+    let every = (total / 20).max(100);
     run_jobs(jobs, arguments, |job, result| {
         let outcome = result.and_then(|text| {
             serde_json::from_str::<Outcome>(&text).map_err(|error| {
@@ -322,17 +333,17 @@ fn differential(arguments: &Arguments) -> Result<(), String> {
         });
         let outcome = outcome.unwrap_or_else(|outcome| *outcome);
         summary.add(&outcome);
-        match serde_json::to_string(&outcome) {
-            Ok(line) => {
-                if let Err(error) = writeln!(results, "{line}") {
-                    problem.get_or_insert(format!("cannot write {}: {error}", path.display()));
-                }
-            }
-            Err(error) => {
-                problem.get_or_insert(format!("cannot write an outcome as JSON: {error}"));
+        if let Some(file) = results.as_mut() {
+            let written = serde_json::to_string(&outcome)
+                .map_err(|error| format!("cannot write an outcome as JSON: {error}"))
+                .and_then(|line| {
+                    writeln!(file, "{line}").map_err(|error| format!("cannot write {}: {error}", path.display()))
+                });
+            if let Err(error) = written {
+                problem.get_or_insert(error);
             }
         }
-        if summary.models % 100 == 0 || summary.models == total {
+        if summary.models % every == 0 || summary.models == total {
             eprintln!(
                 "{} of {total} models in {:.0} s: {:?}",
                 summary.models,
@@ -415,12 +426,12 @@ fn exact_child(seed: u64, size: usize) -> Result<String, String> {
     let [before, after] = frames.as_slice() else {
         return Err(format!("the log has {} snapshots, not 2", frames.len()));
     };
-    let most = before
+    let (most, moved) = before
         .iter()
-        .filter_map(|(id, a)| after.get(id).map(|b| (a, b)))
-        .flat_map(|(a, b)| a.iter().zip(b).map(|(x, y)| (x - y).abs()))
-        .fold(0.0_f64, f64::max);
-    Ok(format!("{most:e} {}", types(&scenario).join(" ")))
+        .filter_map(|(id, a)| after.get(id).map(|b| (id, a, b)))
+        .flat_map(|(id, a, b)| a.iter().zip(b).map(move |(x, y)| ((x - y).abs(), *id)))
+        .fold((0.0_f64, 0), |best, item| if item.0 > best.0 { item } else { best });
+    Ok(format!("{most:e} {moved} {}", types(&scenario).join(" ")))
 }
 
 /// The parent process of the exact mode: run the jobs, and print for each dimension type the number of models and the
@@ -437,6 +448,7 @@ fn exact(arguments: &Arguments) -> Result<(), String> {
         };
         let mut words = text.split(' ');
         let most: f64 = words.next().and_then(|w| w.parse().ok()).unwrap_or(f64::NAN);
+        let geometry = words.next().unwrap_or("").to_owned();
         let moves = most.is_nan() || most > 1e-9;
         for word in words {
             let row = table.entry(word.to_owned()).or_default();
@@ -444,7 +456,7 @@ fn exact(arguments: &Arguments) -> Result<(), String> {
             row[1] += usize::from(moves);
         }
         if moves && let Job::Seed(seed) = job {
-            moved.push((*seed, most));
+            moved.push((*seed, most, geometry));
         }
     })
     .map_err(|error| format!("cannot run a child process: {error}"))?;
@@ -452,10 +464,10 @@ fn exact(arguments: &Arguments) -> Result<(), String> {
     for (name, [models, with_move]) in &table {
         println!("{name}\t{models}\t{with_move}");
     }
-    moved.sort_by_key(|(seed, _)| *seed);
+    moved.sort_by_key(|(seed, ..)| *seed);
     println!("{} models moved, {failed} failed", moved.len());
-    for (seed, most) in moved.iter().take(20) {
-        println!("  seed {seed}: {most:e}");
+    for (seed, most, geometry) in moved.iter().take(20) {
+        println!("  seed {seed}: the geometry {geometry} moves by {most:e}");
     }
     Ok(())
 }
@@ -485,7 +497,7 @@ fn child(seed: Option<u64>, size: usize, file: Option<&Path>) -> Result<(), Stri
 fn main() -> ExitCode {
     let arguments: Vec<String> = std::env::args().skip(1).collect();
     let result = match arguments.first().map(String::as_str) {
-        Some(mode @ ("--one" | "--exact-one" | "--print")) => {
+        Some(mode @ ("--one" | "--exact-one" | "--print" | "--print-exact")) => {
             let seed = arguments.get(1).and_then(|s| s.parse().ok());
             let size = arguments
                 .iter()
@@ -497,6 +509,9 @@ fn main() -> ExitCode {
                 (_, None) => Err(format!("give the seed after {mode}")),
                 ("--one", Some(seed)) => child(Some(seed), size, None),
                 ("--print", Some(seed)) => serde_json::to_string_pretty(&generate(seed, size))
+                    .map(|text| println!("{text}"))
+                    .map_err(|error| error.to_string()),
+                ("--print-exact", Some(seed)) => serde_json::to_string_pretty(&generate_exact(seed, size))
                     .map(|text| println!("{text}"))
                     .map_err(|error| error.to_string()),
                 (_, Some(seed)) => exact_child(seed, size).map(|line| println!("{EXACT}{line}")),
