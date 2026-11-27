@@ -368,6 +368,19 @@ pub(crate) fn validate_steps(scenario: &Scenario, model: &Model) -> Result<(), E
                 need_dimension(*dimension, "help_parameter")?;
             }
             Step::HelpParameters { dimension } => need_dimension(*dimension, "help_parameters")?,
+            Step::SetHelpPoint {
+                dimension, geometry, ..
+            } => {
+                need(*geometry, Accept::Geometry, "set_help_point")?;
+                need_dimension(*dimension, "set_help_point")?;
+            }
+            Step::SetConstant { id, .. } => {
+                if !matches!(model.node(*id), Some(Node::Equation(_))) {
+                    return Err(Error::new(format!(
+                        "the step set_constant is for an equation, but {id} is not an equation"
+                    )));
+                }
+            }
             Step::ApplicationPointer { id } => need(*id, Accept::Nodes, "application_pointer")?,
             Step::ChangePointer { id, .. } => need(*id, Accept::Nodes, "change_pointer")?,
             Step::LastEvaluationType { id: Some(id) } => need(*id, Accept::Nodes, "last_evaluation_type")?,
@@ -657,6 +670,31 @@ impl Play<'_> {
                 .transpose()
                 .map_err(Error::new)?;
             }
+            Step::SetHelpPoint {
+                dimension,
+                geometry,
+                point,
+            } => {
+                with_session(|session| -> Result<(), String> {
+                    session.model.set_help_point(*dimension, *geometry, *point)?;
+                    session.push(crate::log::help_point_edit(*dimension, *geometry, *point));
+                    Ok(())
+                })
+                .transpose()
+                .map_err(Error::new)?;
+            }
+            Step::SetConstant { id, value } => {
+                with_session(|session| -> Result<(), String> {
+                    session.model.equation_mut(*id)?.constant = *value;
+                    session.push(Entry::Edit {
+                        id: *id,
+                        values: vec![F64::new(*value)],
+                    });
+                    Ok(())
+                })
+                .transpose()
+                .map_err(Error::new)?;
+            }
             Step::ConstraintBalance => {
                 let mut counts: [c_int; 3] = [-1; 3];
                 let [n1, n2, n3] = counts.each_mut().map(std::ptr::from_mut);
@@ -924,7 +962,7 @@ impl Play<'_> {
                 unsafe { (api.add_e)(ds, app) }
             })),
             Some(Node::Term(term)) => {
-                self.add_term(id, &term);
+                self.add_term(&term);
                 return;
             }
             None => return,
@@ -1097,16 +1135,16 @@ impl Play<'_> {
         }
     }
 
-    /// Add the term `id` to its equation: `DCM_add_v_to_e`, `DCM_add_g_to_e`, or `DCM_add_p_to_e` with the
-    /// application pointer of the term.
-    fn add_term(&self, id: u32, term: &Term) {
+    /// Add a term to its equation: `DCM_add_v_to_e`, `DCM_add_g_to_e`, or `DCM_add_p_to_e` with the application
+    /// pointer of the term (refer to [`Term::pointer`]).
+    fn add_term(&self, term: &Term) {
         let api = self.api;
         let ds = self.ds;
-        let app = app_pointer(id);
+        let app = app_pointer(term.pointer);
         let Some(NodePtr::E(e)) = self.live(term.equation, "add") else {
             return;
         };
-        let args = |node: *mut c_void| vec![Value::App(id), pointer_value(e.cast()), pointer_value(node)];
+        let args = |node: *mut c_void| vec![Value::App(term.pointer), pointer_value(e.cast()), pointer_value(node)];
         let result = match self.live(term.node, "add") {
             Some(NodePtr::V(v)) => self.call("DCM_add_v_to_e", args(v.cast()), || {
                 // SAFETY: `ds` is active, and `e` and `v` are active nodes of it.

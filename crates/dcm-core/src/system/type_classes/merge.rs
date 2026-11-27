@@ -1,0 +1,998 @@
+//! The merges of the type classes (notes 124.8, task B.5, part u): `DCM2_type_class::include` (slot 35), the
+//! perpendicular links of the direction classes (slots 29 and 31), `detect_contradicted_directions`, and the passive
+//! state of the bond items.
+//!
+//! A `Vec` keeps the order of a circular list from its head. A walk of the original with a count and the next
+//! pointers (`tidy_perpendiculars`, `add_perpendicular`) uses [`next_in`], because an include can put items before
+//! the head of the list that the walk reads.
+
+use dcm_frustum::app::Application;
+
+use super::{ClassFlavour, FcState, GComp, TcItem, TypeClass};
+use crate::model::arena::Id;
+use crate::system::nodes::{Bond, GNode};
+use crate::system::{Partition, System};
+
+/// The constraint type PERPENDICULAR
+const PERPENDICULAR: i32 = 5;
+/// The constraint type ANGLE
+const ANGLE: i32 = 1;
+/// The constraint type COINCIDENT
+const COINCIDENT: i32 = 6;
+/// The type bits of `DCM2_g_node::creation_number` (0x5e5290) that select slot 310 of the g node
+const NOT_PLAIN_CREATION: u32 = 0x0A70_3800;
+/// The maximum count of nodes of the insertion sort of `order_list` (0xb3a420): 0x118 bytes of pointers
+const INSERTION_SORT_LIMIT: usize = 35;
+
+/// The item after `t` in the circular list `items` (the next pointer +16), or `None` if `t` is not in the list.
+/// O(b) for b items.
+fn next_in(items: &[Id<TcItem>], t: Id<TcItem>) -> Option<Id<TcItem>> {
+    let i = items.iter().position(|&x| x == t)?;
+    Some(items[(i + 1) % items.len()])
+}
+
+impl<F: Application> System<F> {
+    /// `DCM2_g_node::merge_type_classes(c, g2, tt)` (0x27d660, then 0x27aa10). O(m + b) for m members and b items.
+    ///
+    /// With [`Self::modify_type_classes`], and two different classes of `g1` and `g2` for `c`: the class with more
+    /// type nodes includes the other with slot 35 (`include_type_class`). For the same count, the class of
+    /// `g2` includes the class of `g1`. The original reads a null type node if one class is missing: the port does
+    /// nothing in that case. A case of the include that the port does not have marks the tables. Before a change of
+    /// the classes (for example two pos classes: `can_be_merged` of 0xb3c230), the classes stay as they are.
+    pub fn merge_type_classes(&mut self, p: Id<Partition>, g1: Id<GNode>, c: GComp, g2: Id<GNode>, tt: u8) {
+        if !self.modify_type_classes(p) {
+            return;
+        }
+        let t1 = self.type_classes.type_class_unchecked(g1, c, tt);
+        let t2 = self.type_classes.type_class_unchecked(g2, c, tt);
+        let (Some(t1), Some(t2)) = (t1, t2) else {
+            return;
+        };
+        if t1 == t2 {
+            return;
+        }
+        let classes = &self.type_classes.classes;
+        let result = if classes[t1].members.len() > classes[t2].members.len() {
+            self.include_type_class(t1, t2)
+        } else {
+            self.include_type_class(t2, t1)
+        };
+        if let Err(reason) = result {
+            self.mark_type_classes_unported(p, tt, reason);
+        }
+    }
+
+    /// Slot 35 (`include`) of `this` with `a1`: `DCM2_dir_type_class::include` (0xb3ae10) is
+    /// [`Self::include_base`], then slot 31 ([`Self::tidy_perpendiculars_of_class`]) if the table has the byte +52.
+    /// `DCM2_pos_type_class::include` (0xb3ae50) is [`Self::include_base`]. O(m + b) for m members and b items.
+    ///
+    /// # Errors
+    ///
+    /// The name of the first case that the port does not have. The classes can then be in the middle of the change:
+    /// the caller writes the name into the tables, and the readers stop at it.
+    pub(crate) fn include_type_class(&mut self, this: Id<TypeClass>, a1: Id<TypeClass>) -> Result<(), String> {
+        if this == a1 {
+            return Ok(());
+        }
+        self.include_base(this, a1)?;
+        if self.type_classes.classes[this].flavour == ClassFlavour::Dir && self.perpendiculars_tidied(this) {
+            self.tidy_perpendiculars_of_class(this)?;
+        }
+        Ok(())
+    }
+
+    /// `DCM2_type_class::include(a1)` (0xb3abe0). O(m + b) for m members and b items.
+    ///
+    /// 1. Slot 36 (`can_be_merged(a1)`, [`Self::can_be_merged`]) runs first. The disassembly sends `a1` in `rsi`
+    ///    (0xb3ac00).
+    /// 2. Each type node of `a1`, from its head, goes to the head of the list of `this` (slot 20,
+    ///    `DCM2_node::move_to_list(list, null)` 0x730010).
+    /// 3. Each bond item of `a1`, from its head, goes to `this` (`DCM2_ap_node::move_to_list`, 0x61e270): an active
+    ///    item goes to the head, and a passive item to the tail.
+    /// 4. `DCM2_constrained_freedom::merge` (0x305220, [`Self::merge_constrained_geometry`]). A change to the state 5
+    ///    sets the byte +12 of the types tables.
+    /// 5. [`Self::order_list`].
+    /// 6. If slot 36 gave `true`: a state that is not 5 and slot 43 (`satisfied(true)`, [`Self::satisfied`]) `false`
+    ///    give `overdefine`. If slot 36 gave `false`: `overdefine` ([`Self::overdefine_class`]).
+    ///
+    /// The class `a1` stays in its table with no type node and no item, until `erase_empty_classes` or a tidy.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::include_type_class`].
+    pub(crate) fn include_base(&mut self, this: Id<TypeClass>, a1: Id<TypeClass>) -> Result<(), String> {
+        if this == a1 {
+            return Ok(());
+        }
+        let mergeable = self.can_be_merged(this, a1)?;
+        self.merge_states(this, a1)?;
+        let (tt, index) = {
+            let c = &self.type_classes.classes[this];
+            (c.tt, c.index)
+        };
+        let members = std::mem::take(&mut self.type_classes.classes[a1].members);
+        for g in members {
+            self.type_classes.classes[this].members.insert(0, g);
+            self.type_classes.type_nodes.insert((g, tt, index), this);
+        }
+        let items = std::mem::take(&mut self.type_classes.classes[a1].items);
+        self.type_classes.classes[a1].active_items = 0;
+        for t in items {
+            self.type_classes.items[t].class = this;
+            let passive = self.type_classes.items[t].passive;
+            let c = &mut self.type_classes.classes[this];
+            if passive {
+                c.items.push(t);
+            } else {
+                c.items.insert(0, t);
+                c.active_items += 1;
+            }
+        }
+        let before = self.type_classes.classes[this].state;
+        self.merge_constrained_geometry(this, a1)?;
+        self.note_contradiction(this, before);
+        self.order_list(this)?;
+        let state = self.type_classes.classes[this].state;
+        if !mergeable || (state != FcState::Contradicted && !self.satisfied(this)?) {
+            self.overdefine_class(this);
+        }
+        Ok(())
+    }
+
+    /// `DCM2_constrained_freedom::overdefine()` (0x3021f0) of the class: the state becomes 5, and a change sets the
+    /// byte +12 of the types tables. O(1).
+    pub(crate) fn overdefine_class(&mut self, class: Id<TypeClass>) {
+        let before = self.type_classes.classes[class].state;
+        self.type_classes.classes[class].state = FcState::Contradicted;
+        self.note_contradiction(class, before);
+    }
+
+    /// The byte +12 of the types tables of `class` becomes 1 if the state of the class changed from `before` to 5
+    /// (the debug text "Contradicted state" of 0xb3abe0). O(1).
+    fn note_contradiction(&mut self, class: Id<TypeClass>, before: FcState) {
+        let c = &self.type_classes.classes[class];
+        if c.state == FcState::Contradicted && before != FcState::Contradicted {
+            let key = (c.partition, c.tt);
+            self.type_classes.tables.entry(key).or_default().contradicted = true;
+        }
+    }
+
+    /// `DCM2_constrained_geometry::merge(a1)` (0x303020) of the freedoms of the two classes. O(1).
+    ///
+    /// The states 2 and 3 with a different state of `a1`, and the state 4, merge the states (`DCM2_merge_fcs`). The
+    /// states 0, 1, and 5 merge the states, and a result of 2 thru 4 copies the freedom of `a1` (its geometry).
+    ///
+    /// # Errors
+    ///
+    /// For the states (2, 2) and (3, 3) ([`Self::merge_states`]).
+    pub(crate) fn merge_constrained_geometry(&mut self, this: Id<TypeClass>, a1: Id<TypeClass>) -> Result<(), String> {
+        self.merge_states(this, a1)?;
+        let (a, b) = (
+            self.type_classes.classes[this].state,
+            self.type_classes.classes[a1].state,
+        );
+        let merged = a.merge(b);
+        let copy = matches!(a, FcState::Free | FcState::PartiallyDefined | FcState::Contradicted)
+            && matches!(merged, FcState::Defined | FcState::Fixed | FcState::Frozen);
+        let geometry = self.type_classes.classes[a1].constrained_geometry;
+        let c = &mut self.type_classes.classes[this];
+        c.state = merged;
+        if copy {
+            c.constrained_geometry = geometry;
+        }
+        Ok(())
+    }
+
+    /// The check of the states of [`Self::merge_constrained_geometry`] before the include changes the classes. O(1).
+    ///
+    /// # Errors
+    ///
+    /// For the states (2, 2) and (3, 3): `DCM2_geo_2d::identical` compares the two geometries, which the port does
+    /// not have.
+    pub(crate) fn merge_states(&self, this: Id<TypeClass>, a1: Id<TypeClass>) -> Result<(), String> {
+        let (a, b) = (
+            self.type_classes.classes[this].state,
+            self.type_classes.classes[a1].state,
+        );
+        if matches!(
+            (a, b),
+            (FcState::Defined, FcState::Defined) | (FcState::Fixed, FcState::Fixed)
+        ) {
+            return Err(format!(
+                "DCM2_geo_2d::identical of DCM2_constrained_geometry::merge (0x303020) of two classes with the state \
+                 {a:?} (task B.5, part u)"
+            ));
+        }
+        Ok(())
+    }
+
+    /// Slot 36 (`can_be_merged(a1)`) of `this`. O(b) for b items.
+    ///
+    /// `DCM2_dir_type_class::can_be_merged` (0xb3bec0):
+    ///
+    /// 1. The same class gives `true`. A kind that is not 1 gives `false`.
+    /// 2. `trust_drag_excitations` (0x27f220) is `true`, because the object at the system +3280 is null in the port.
+    ///    Thus the merge of the freedoms ([`geometries_can_be_merged`]) and `between_fixed_consistent`
+    ///    ([`Self::between_fixed_consistent`]) must be `true`.
+    /// 3. A PERPENDICULAR between the two classes (`constrained(a1, 5, false, false, true)`,
+    ///    [`Self::constrained_by`]) or an ANGLE (`non_rigidly_constrained(a1, 1, true)`,
+    ///    [`Self::non_rigidly_constrained`]) gives `false`.
+    /// 4. `common_set` (0xb3b510) is null: a set marks the tables in the make.
+    /// 5. A fixed class (the state 3) and an active ANGLE of the other class: refer to the errors.
+    ///
+    /// # Errors
+    ///
+    /// For a pos class: `DCM2_pos_type_class::can_be_merged` (0xb3c230) is not ported. For an active ANGLE of the
+    /// other class of a fixed class (slot 145 of the d node). For the errors of the steps.
+    pub(crate) fn can_be_merged(&self, this: Id<TypeClass>, a1: Id<TypeClass>) -> Result<bool, String> {
+        if this == a1 {
+            return Ok(true);
+        }
+        let classes = &self.type_classes.classes;
+        if classes[this].flavour != ClassFlavour::Dir {
+            return Err("DCM2_pos_type_class::can_be_merged (0xb3c230) (task B.5, part u)".to_owned());
+        }
+        if classes[a1].kind() != GComp::DIRECTION || classes[this].kind() != GComp::DIRECTION {
+            return Ok(false);
+        }
+        if !geometries_can_be_merged(classes[this].state, classes[a1].state)?
+            || !self.between_fixed_consistent(this, a1)?
+            || self.constrained_by(this, a1, PERPENDICULAR)?.is_some()
+            || self.non_rigidly_constrained(this, a1, ANGLE)?.is_some()
+        {
+            return Ok(false);
+        }
+        for (fixed, other) in [(this, a1), (a1, this)] {
+            if classes[fixed].state != FcState::Fixed {
+                continue;
+            }
+            for &t in &classes[other].items {
+                if self.type_classes.items[t].passive {
+                    break;
+                }
+                if self.item_d_type(t) == ANGLE {
+                    return Err(
+                        "slot 145 of an ANGLE in DCM2_dir_type_class::can_be_merged (0xb3bec0) (task B.5, part u)"
+                            .to_owned(),
+                    );
+                }
+            }
+        }
+        Ok(true)
+    }
+
+    /// `DCM2_type_class::between_fixed_consistent(a1)` (0xb32ac0): `true` if the two classes are fixed (the state 3)
+    /// or the two are not fixed. O(1).
+    ///
+    /// # Errors
+    ///
+    /// If only one class is fixed: the walk of the bond items with `DCM2_apply_transforms` is not ported.
+    pub(crate) fn between_fixed_consistent(&self, this: Id<TypeClass>, a1: Id<TypeClass>) -> Result<bool, String> {
+        let classes = &self.type_classes.classes;
+        let fixed = |c: Id<TypeClass>| classes[c].state == FcState::Fixed;
+        if fixed(this) != fixed(a1) {
+            return Err(
+                "DCM2_type_class::between_fixed_consistent (0xb32ac0) of one fixed class (task B.5, part u)".to_owned(),
+            );
+        }
+        Ok(true)
+    }
+
+    /// `DCM2_type_class::constrained(a1, kind, false, false, true)` (0xb34370): the bond of the first item of `this`
+    /// from the head whose other end is in `a1` and whose d node has the type `kind`, or `None`. O(b) for b items.
+    ///
+    /// # Errors
+    ///
+    /// For a COINCIDENT item to `a1` in a class that is not a point class: `offset_constrained` (0xb34830) is not
+    /// ported.
+    pub(crate) fn constrained_by(
+        &self,
+        this: Id<TypeClass>,
+        a1: Id<TypeClass>,
+        kind: i32,
+    ) -> Result<Option<Id<Bond>>, String> {
+        let class = &self.type_classes.classes[this];
+        for &t in &class.items {
+            if self.other_end_class(t) != Some(a1) {
+                continue;
+            }
+            let d_type = self.item_d_type(t);
+            if d_type == COINCIDENT && class.kind() != GComp::POSITION {
+                return Err("DCM2_type_class::offset_constrained (0xb34830) (task B.5, part u)".to_owned());
+            }
+            if d_type == kind {
+                return Ok(Some(self.type_classes.items[t].bond));
+            }
+        }
+        Ok(None)
+    }
+
+    /// `DCM2_type_class::non_rigidly_constrained(a1, kind, true)` (0xb34dc0): the walk of the active items of `this`
+    /// from the head (up to the first passive item) for an item to `a1` with a d node of the type `kind`. O(b) for b
+    /// items.
+    ///
+    /// # Errors
+    ///
+    /// For such an item: slot 77 (`equal_size`) and slot 145 of the d node are not ported.
+    pub(crate) fn non_rigidly_constrained(
+        &self,
+        this: Id<TypeClass>,
+        a1: Id<TypeClass>,
+        kind: i32,
+    ) -> Result<Option<Id<Bond>>, String> {
+        for &t in &self.type_classes.classes[this].items {
+            if self.type_classes.items[t].passive {
+                break;
+            }
+            if self.other_end_class(t) == Some(a1) && self.item_d_type(t) == kind {
+                return Err(
+                    "the equal size and slot 145 of DCM2_type_class::non_rigidly_constrained (0xb34dc0) (task B.5, part \
+                     u)"
+                    .to_owned(),
+                );
+            }
+        }
+        Ok(None)
+    }
+
+    /// Slot 43 (`satisfied(true)`) of a class: `DCM2_dir_type_class::satisfied` (0xb30e40). O(m) for m members.
+    ///
+    /// A class with one member or less gives `true`. Then the walk of the members from the head: a member that is
+    /// not unmovable (slot 94, [`Self::unmovable`]) gives `true`.
+    ///
+    /// # Errors
+    ///
+    /// For a pos class (slot 43 of 0xb31960 is not ported), and for an unmovable member: the original reads its
+    /// direction (slot 172) and compares the directions (`DCM2_vec_2d::parallel`).
+    pub(crate) fn satisfied(&self, class: Id<TypeClass>) -> Result<bool, String> {
+        let c = &self.type_classes.classes[class];
+        if c.flavour != ClassFlavour::Dir {
+            return Err("DCM2_pos_type_class::satisfied (0xb31960) (task B.5, part u)".to_owned());
+        }
+        if c.members.len() <= 1 || !self.unmovable(c.members[0]) {
+            return Ok(true);
+        }
+        Err(
+            "the directions of the unmovable members in DCM2_dir_type_class::satisfied (0xb30e40) (task B.5, part u)"
+                .to_owned(),
+        )
+    }
+
+    /// `DCM2_type_class::order_list()` (0xb3a420): the unmovable members (slot 94) go to the head, with the lowest
+    /// creation number (slot 22, [`Self::creation_number`]) first. O(m²) for m members.
+    ///
+    /// The original sorts the unmovable members by their creation numbers from the highest (an insertion sort that
+    /// keeps the sequence of equal numbers), then moves each one to the head in that sequence. The original calls
+    /// slot 94 with a flagged set, and the port uses [`Self::unmovable`] (the null set): for a member that is not a
+    /// set, the two give the same result.
+    ///
+    /// # Errors
+    ///
+    /// For more than 35 unmovable members (the original uses a quick sort with random pivots), and where
+    /// [`Self::creation_number`] gives an error.
+    pub(crate) fn order_list(&mut self, class: Id<TypeClass>) -> Result<(), String> {
+        let fixed: Vec<Id<GNode>> = self.type_classes.classes[class]
+            .members
+            .iter()
+            .copied()
+            .filter(|&g| self.unmovable(g))
+            .collect();
+        if fixed.is_empty() {
+            return Ok(());
+        }
+        if fixed.len() > INSERTION_SORT_LIMIT {
+            return Err("the quick sort of DCM2_type_class::order_list (0xb3a420) (task B.5, part u)".to_owned());
+        }
+        let mut keyed = Vec::with_capacity(fixed.len());
+        for g in fixed {
+            keyed.push((self.creation_number(g)?, g));
+        }
+        for i in 1..keyed.len() {
+            let mut j = i;
+            while j > 0 && keyed[j].0 > keyed[j - 1].0 {
+                keyed.swap(j, j - 1);
+                j -= 1;
+            }
+        }
+        let members = &mut self.type_classes.classes[class].members;
+        for (_, g) in keyed {
+            members.retain(|&x| x != g);
+            members.insert(0, g);
+        }
+        Ok(())
+    }
+
+    /// Slot 22 of a g node: `DCM2_g_node::creation_number()` (0x5e5290), the creation number of the geometry. O(1).
+    ///
+    /// # Panics
+    ///
+    /// For a geometry with a type bit of 0xA703800: slot 310 of the g node is not ported.
+    pub(crate) fn creation_number(&self, g: Id<GNode>) -> Result<i32, String> {
+        let geometry = self.geometry(g);
+        if geometry.type_bit & NOT_PLAIN_CREATION != 0 {
+            return Err("slot 310 of DCM2_g_node::creation_number (0x5e5290) (task B.5, part u)".to_owned());
+        }
+        Ok(geometry.creation_number)
+    }
+
+    /// Slot 29 (`add_perpendicular(a1)`) of `this`. O(b·(m + b)) for b items and m members.
+    ///
+    /// The base function (0x281410) of a pos class does nothing. `DCM2_dir_type_class::add_perpendicular`
+    /// (0xb3b000): the same class gets `overdefine` if its state is not 5. Else, only if the table has the byte +52
+    /// and the state of `this` is not 5: for the first n items of `a1` (n is the active count, which the walk reads
+    /// again), an item of a PERPENDICULAR to a class C that is not `this` and has not the state 5 gives
+    /// `include(C)` if `can_be_merged(C)`, then slot 31 of `this` if the byte is set. Then slot 31 of `a1`. In the
+    /// make of the classes, the byte is 0, thus the function does nothing.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::include_type_class`].
+    pub(crate) fn add_perpendicular(&mut self, this: Id<TypeClass>, a1: Id<TypeClass>) -> Result<(), String> {
+        if self.type_classes.classes[this].flavour != ClassFlavour::Dir {
+            return Ok(());
+        }
+        if this == a1 {
+            if self.type_classes.classes[this].state != FcState::Contradicted {
+                self.overdefine_class(this);
+            }
+            return Ok(());
+        }
+        if !self.perpendiculars_tidied(this) || self.type_classes.classes[this].state == FcState::Contradicted {
+            return Ok(());
+        }
+        let mut current = self.type_classes.classes[a1].items.first().copied();
+        let mut i = 0;
+        while let Some(t) = current {
+            if i >= self.type_classes.classes[a1].active_items {
+                break;
+            }
+            if self.item_d_type(t) == PERPENDICULAR {
+                let other = self
+                    .other_end_class(t)
+                    .expect("the partner of an active item is not erased");
+                assert!(other != a1, "a PERPENDICULAR from a direction class to itself");
+                if other != this
+                    && self.type_classes.classes[other].state != FcState::Contradicted
+                    && self.can_be_merged(this, other)?
+                {
+                    self.include_type_class(this, other)?;
+                }
+            }
+            i += 1;
+            current = next_in(&self.type_classes.classes[a1].items, t);
+        }
+        self.tidy_perpendiculars_of_class(a1)
+    }
+
+    /// Slot 31 (`tidy_perpendiculars`) of a class. O(b·(m + b)) for b items and m members.
+    ///
+    /// The base function (0xb3db50) of a pos class does nothing. `DCM2_dir_type_class::tidy_perpendiculars`
+    /// (0xb3ae70), if the state is not 5: for the first n items of `this` (n is the active count, which the walk
+    /// reads again), an item of a PERPENDICULAR to a class P that has not the state 5 makes `this` and P
+    /// perpendicular (+120 of each one). Then for the first k items of P (k is the active count of P), an item of a
+    /// PERPENDICULAR to a class C that is not `this` gives, if `can_be_merged(C)`, the include of C (the base include,
+    /// then slot 31 of `this` if the table has the byte +52) and the erase of C (slot 21).
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::include_type_class`].
+    pub(crate) fn tidy_perpendiculars_of_class(&mut self, this: Id<TypeClass>) -> Result<(), String> {
+        if self.type_classes.classes[this].flavour != ClassFlavour::Dir
+            || self.type_classes.classes[this].state == FcState::Contradicted
+        {
+            return Ok(());
+        }
+        let mut current = self.type_classes.classes[this].items.first().copied();
+        let mut i = 0;
+        while let Some(t) = current {
+            if i >= self.type_classes.classes[this].active_items {
+                break;
+            }
+            if self.item_d_type(t) == PERPENDICULAR {
+                let p = self
+                    .other_end_class(t)
+                    .expect("the partner of an active item is not erased");
+                if self.type_classes.classes[p].state != FcState::Contradicted {
+                    self.type_classes.classes[this].perpendicular = Some(p);
+                    self.type_classes.classes[p].perpendicular = Some(this);
+                    self.merge_perpendiculars_of(this, p)?;
+                }
+            }
+            i += 1;
+            current = next_in(&self.type_classes.classes[this].items, t);
+        }
+        Ok(())
+    }
+
+    /// The inner walk of [`Self::tidy_perpendiculars_of_class`] on the items of the perpendicular class `p`. O(b·(m +
+    /// b)) for b items and m members.
+    fn merge_perpendiculars_of(&mut self, this: Id<TypeClass>, p: Id<TypeClass>) -> Result<(), String> {
+        let mut current = self.type_classes.classes[p].items.first().copied();
+        let mut k = 0;
+        while let Some(u) = current {
+            if k >= self.type_classes.classes[p].active_items {
+                break;
+            }
+            if self.item_d_type(u) == PERPENDICULAR {
+                let c = self
+                    .other_end_class(u)
+                    .expect("the partner of an active item is not erased");
+                assert!(c != p, "a PERPENDICULAR from a direction class to itself");
+                if c != this && self.can_be_merged(this, c)? {
+                    self.include_base(this, c)?;
+                    if self.perpendiculars_tidied(this) {
+                        self.tidy_perpendiculars_of_class(this)?;
+                    }
+                    self.erase_type_class(c);
+                }
+            }
+            k += 1;
+            current = next_in(&self.type_classes.classes[p].items, u);
+        }
+        Ok(())
+    }
+
+    /// `DCM2_types_table::tidy_perpendiculars()` (0xb35b00) on the table 0 of `p` and `tt`: the erase of each class
+    /// with no type node (slot 21), then slot 31 of each class from the head ([`Self::tidy_perpendiculars_of_class`]),
+    /// then the byte +52 of the table becomes 1. O(k·b·(m + b)) for k classes, b items, and m members.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::include_type_class`]. The walk stops at the error.
+    pub(crate) fn tidy_perpendiculars_of_table(&mut self, p: Id<Partition>, tt: u8) -> Result<(), String> {
+        for class in self.type_classes.classes_of_unchecked(p, tt, 0) {
+            if self.type_classes.classes[class].members.is_empty() {
+                self.erase_type_class(class);
+            }
+        }
+        for class in self.type_classes.classes_of_unchecked(p, tt, 0) {
+            if self.type_classes.classes.contains(class) {
+                self.tidy_perpendiculars_of_class(class)?;
+            }
+        }
+        self.type_classes
+            .tables
+            .entry((p, tt))
+            .or_default()
+            .perpendiculars_tidied = true;
+        Ok(())
+    }
+
+    /// `DCM2_types_table::detect_contradicted_directions()` (0x27f0f0) on the table 0 of `p` and `tt`: each fixed
+    /// class (the state 3) from the head, with a type node and with no contradiction, gets a new flagged set with
+    /// the class and `propagate_angles` ([`Self::propagate_angles`]). O(k·b) for k classes and b items.
+    ///
+    /// # Errors
+    ///
+    /// Where [`Self::propagate_angles`] gives an error. The walk stops at the error.
+    pub(crate) fn detect_contradicted_directions(&mut self, p: Id<Partition>, tt: u8) -> Result<(), String> {
+        for class in self.type_classes.classes_of_unchecked(p, tt, 0) {
+            let c = &self.type_classes.classes[class];
+            if c.state != FcState::Fixed || c.members.is_empty() || c.includes_contradiction() {
+                continue;
+            }
+            let mut flagged = vec![class];
+            let _ = self.propagate_angles(class, &mut flagged, None)?;
+        }
+        Ok(())
+    }
+
+    /// `DCM2_type_class::propagate_angles(F, d)` (0x27af20, the part after the push). O(b) for b items, for each
+    /// class of the walk.
+    ///
+    /// For each item of `this` from the head, up to the first passive item: an item of a d node that is not `d`, of
+    /// the type ANGLE or PERPENDICULAR, to a class C without the flag of `flagged`. A class C that is not fixed gets the
+    /// flag and the recursion (a `false` result goes to the next item). Then slot 145 of the d node (`signed_value`,
+    /// [`Self::signed_value_of`]): `true` gives `force_contradicted` of `this`. The result is then `true`.
+    ///
+    /// # Errors
+    ///
+    /// Where [`Self::signed_value_of`] gives an error.
+    pub(crate) fn propagate_angles(
+        &mut self,
+        this: Id<TypeClass>,
+        flagged: &mut Vec<Id<TypeClass>>,
+        d: Option<Id<crate::system::nodes::DNode>>,
+    ) -> Result<bool, String> {
+        let mut result = false;
+        let items = self.type_classes.classes[this].items.clone();
+        for t in items {
+            if self.type_classes.items[t].passive {
+                return Ok(result);
+            }
+            let item_d = self.bonds[self.type_classes.items[t].bond].d_node;
+            let kind = self.d_nodes[item_d].kind.0;
+            let Some(other) = self.other_end_class(t) else {
+                continue;
+            };
+            if Some(item_d) == d || kind & !4 != 1 || flagged.contains(&other) {
+                continue;
+            }
+            if self.type_classes.classes[other].state != FcState::Fixed {
+                flagged.push(other);
+                if !self.propagate_angles(other, flagged, Some(item_d))? {
+                    continue;
+                }
+            }
+            // `force_contradicted` (0xb32a30) for a signed value. The result is 1 in the two cases (0x27aff6).
+            if self.signed_value_of(item_d)? {
+                self.overdefine_class(this);
+            }
+            result = true;
+        }
+        Ok(result)
+    }
+
+    /// Slot 145 of a d node of the type ANGLE or PERPENDICULAR: `DCM2_d_node::signed_value()` (0x40e7a0). The base
+    /// function gives `false` for the type 5 (from reading: the port assumes that no d node class of a
+    /// PERPENDICULAR has its own slot 145). O(1).
+    ///
+    /// # Errors
+    ///
+    /// For an ANGLE: the port does not know the slot 145 of the ANGLE d nodes.
+    pub(crate) fn signed_value_of(&self, d: Id<crate::system::nodes::DNode>) -> Result<bool, String> {
+        let kind = self.d_nodes[d].kind.0;
+        if kind != PERPENDICULAR {
+            return Err(format!(
+                "slot 145 (signed_value, 0x40e7a0) of a d node of the type {kind} (task B.5, part u)"
+            ));
+        }
+        Ok(false)
+    }
+
+    /// The byte +52 of the table of `class`: `DCM2_types_table::tidy_perpendiculars` (0xb35b00) wrote 1 into the table
+    /// 0. The other tables keep 0. O(1).
+    fn perpendiculars_tidied(&self, class: Id<TypeClass>) -> bool {
+        let c = &self.type_classes.classes[class];
+        c.index == 0
+            && self
+                .type_classes
+                .tables
+                .get(&(c.partition, c.tt))
+                .is_some_and(|t| t.perpendiculars_tidied)
+    }
+
+    /// The class at the other end of the bond item `t` (+80 → +8 → +24), or `None` if the partner is erased. O(1).
+    fn other_end_class(&self, t: Id<TcItem>) -> Option<Id<TypeClass>> {
+        let partner = self.type_classes.items[t].partner?;
+        self.type_classes.items.get(partner).map(|x| x.class)
+    }
+
+    /// The type (+236) of the d node of the bond item `t` (+64 → +56). O(1).
+    fn item_d_type(&self, t: Id<TcItem>) -> i32 {
+        self.d_nodes[self.bonds[self.type_classes.items[t].bond].d_node].kind.0
+    }
+
+    /// The part of `DCM2_h_node::passify()` (0x61db80) for the type classes: the bond item of the active tt of its
+    /// class (`tc_h_node()`, 0x61e920: the g node +56 → +216) becomes passive and goes to the tail, if it is active
+    /// (`DCM2_ap_node::passify`, 0x61da80). The original does this before the passify of the bond, also for a
+    /// passive bond. O(b) for b items of the class.
+    pub(crate) fn passify_tc_item_of_bond(&mut self, h: Id<Bond>) {
+        if let Some(t) = self.active_tc_item(h) {
+            self.passify_tc_item(t);
+        }
+    }
+
+    /// The part of `DCM2_h_node::activate()` (0x61dbf0) for the type classes: a passive bond item of the active tt
+    /// goes to the head of its list and becomes active (`DCM2_ap_node::activate`, 0x61dab0). O(b) for b items.
+    pub(crate) fn activate_tc_item_of_bond(&mut self, h: Id<Bond>) {
+        let Some(t) = self.active_tc_item(h) else {
+            return;
+        };
+        if !self.type_classes.items[t].passive {
+            return;
+        }
+        self.type_classes.items[t].passive = false;
+        let c = &mut self.type_classes.classes[self.type_classes.items[t].class];
+        c.items.retain(|&x| x != t);
+        c.items.insert(0, t);
+        c.active_items += 1;
+    }
+
+    /// The bond item of `h` for the active tt of the partition of its class, or `None`. O(1).
+    fn active_tc_item(&self, h: Id<Bond>) -> Option<Id<TcItem>> {
+        (0..3).find_map(|tt| {
+            let t = *self.type_classes.bond_items.get(&(h, tt))?;
+            let class = self.type_classes.items.get(t)?.class;
+            let p = self.type_classes.classes.get(class)?.partition;
+            (self.active_tt(p) == tt).then_some(t)
+        })
+    }
+}
+
+/// `DCM2_constrained_freedom::can_be_merged` (0x304c00) of two geometry freedoms:
+/// `DCM2_constrained_geometry::can_be_merged` (0x3033e0). The merge of the states must not be 5. O(1).
+///
+/// # Errors
+///
+/// For the states (2, 2) and (3, 3): `DCM2_geo_2d::identical` compares the geometries, which the port does not have.
+pub fn geometries_can_be_merged(a: FcState, b: FcState) -> Result<bool, String> {
+    if matches!(
+        (a, b),
+        (FcState::Defined, FcState::Defined) | (FcState::Fixed, FcState::Fixed)
+    ) {
+        return Err(
+            "DCM2_geo_2d::identical of DCM2_constrained_geometry::can_be_merged (0x3033e0) (task B.5, part u)"
+                .to_owned(),
+        );
+    }
+    Ok(a.merge(b) != FcState::Contradicted)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::{ClassFlavour, FcState, GComp, TypeClass};
+    use super::{geometries_can_be_merged, next_in};
+    use crate::model::arena::Id;
+    use crate::model::kinds::ConstraintKind;
+    use crate::model::list::nodes_of;
+    use crate::system::System;
+    use crate::system::nodes::{DNode, GNode};
+    use crate::system::test_app::TestApp;
+    use crate::system::type_classes::make::tests::with_classes;
+
+    /// The model of [`with_dir_classes`]: the system, the points, the three direction classes, and the DISTANCE
+    type DirModel = (System<TestApp>, Vec<Id<GNode>>, [Id<TypeClass>; 3], Id<DNode>);
+
+    /// The model of `p4_relative_transform` with the classes, and three free direction classes: A of the point 7,
+    /// B of the relative transform node, and C of the point 6. The fourth value is the DISTANCE (1, 7).
+    fn with_dir_classes() -> DirModel {
+        let (mut s, g, node, _) = with_classes();
+        let main = s.main;
+        let mut classes = Vec::new();
+        for x in [g[6], node, g[5]] {
+            s.make_new_type_class(main, x, GComp::DIRECTION, 0);
+            classes.push(
+                s.type_classes
+                    .type_class(x, GComp::DIRECTION, 0)
+                    .expect("a direction class"),
+            );
+        }
+        let h = nodes_of(&s.bonds, &s.bond_lists, s.g_nodes[g[6]].bonds)[0];
+        let distance = s.bonds[h].d_node;
+        (s, g, [classes[0], classes[1], classes[2]], distance)
+    }
+
+    /// Make `d` a PERPENDICULAR, and give it a pair of bond items in the classes `a` and `b`.
+    fn perpendicular(s: &mut System<TestApp>, d: Id<DNode>, a: Id<TypeClass>, b: Id<TypeClass>) {
+        s.d_nodes[d].kind = ConstraintKind(5);
+        let [h1, h2] = s.d_nodes[d].bonds;
+        let x = s.insert_tc_item(a, h1, None);
+        let y = s.insert_tc_item(b, h2, None);
+        s.type_classes.items[x].partner = Some(y);
+        s.type_classes.items[y].partner = Some(x);
+        s.type_classes.bond_items.insert((h1, 0), x);
+        s.type_classes.bond_items.insert((h2, 0), y);
+    }
+
+    #[test]
+    fn an_include_moves_the_members_to_the_head_and_leaves_an_empty_class() {
+        let (mut s, g, [a, b, c], _) = with_dir_classes();
+        assert_eq!(s.type_classes.class(a).flavour, ClassFlavour::Dir);
+        assert_eq!(s.can_be_merged(a, c), Ok(true));
+        assert_eq!(s.include_type_class(a, c), Ok(()));
+        let tc = &s.type_classes;
+        assert_eq!(tc.class(a).members, [g[5], g[6]]);
+        assert_eq!(tc.type_class(g[5], GComp::DIRECTION, 0), Some(a));
+        assert!(tc.class(c).members.is_empty(), "the class stays in its table");
+        assert_eq!(tc.classes_of(s.main, 0, 0), [a, b, c]);
+        assert_eq!(tc.class(a).state, FcState::Free);
+        assert!(!tc.tables_of(s.main, 0).contradicted);
+    }
+
+    #[test]
+    fn a_perpendicular_stops_the_merge_and_the_include_overdefines() {
+        let (mut s, _, [a, b, _], d) = with_dir_classes();
+        perpendicular(&mut s, d, a, b);
+        let [h1, _] = s.d_nodes[d].bonds;
+        assert_eq!(s.constrained_by(a, b, 5), Ok(Some(h1)));
+        assert_eq!(s.constrained_by(a, b, 1), Ok(None));
+        assert_eq!(s.non_rigidly_constrained(a, b, 1), Ok(None));
+        assert_eq!(s.can_be_merged(a, b), Ok(false));
+        assert_eq!(s.include_base(a, b), Ok(()));
+        let tc = &s.type_classes;
+        assert_eq!(tc.class(a).state, FcState::Contradicted);
+        assert!(tc.tables_of(s.main, 0).contradicted);
+        assert_eq!(tc.class(a).items.len(), 2, "the two items of the PERPENDICULAR");
+        assert_eq!(tc.class(a).active_items, 2);
+        assert!(tc.class(b).items.is_empty());
+        assert!(tc.class(a).includes_contradiction());
+    }
+
+    #[test]
+    fn an_angle_between_the_classes_stops_at_the_equal_size() {
+        let (mut s, _, [a, b, _], d) = with_dir_classes();
+        perpendicular(&mut s, d, a, b);
+        s.d_nodes[d].kind = ConstraintKind(1);
+        let error = s.non_rigidly_constrained(a, b, 1).expect_err("an ANGLE");
+        assert!(error.contains("non_rigidly_constrained (0xb34dc0)"), "{error}");
+        assert_eq!(s.can_be_merged(a, b), Err(error));
+        let members = s.type_classes.class(a).members.clone();
+        assert!(s.include_base(a, b).is_err());
+        assert_eq!(s.type_classes.class(a).members, members, "no change before the error");
+    }
+
+    #[test]
+    fn the_tidy_links_the_perpendicular_classes_and_merges_the_parallel_class() {
+        let (mut s, g, [a, b, c], d) = with_dir_classes();
+        perpendicular(&mut s, d, a, b);
+        let other = nodes_of(&s.bonds, &s.bond_lists, s.g_nodes[g[2]].bonds)[0];
+        let d2 = s.bonds[other].d_node;
+        perpendicular(&mut s, d2, b, c);
+        assert_eq!(s.tidy_perpendiculars_of_class(a), Ok(()));
+        let tc = &s.type_classes;
+        assert_eq!(tc.class(a).perpendicular, Some(b));
+        assert_eq!(tc.class(b).perpendicular, Some(a));
+        assert_eq!(
+            tc.class(a).members,
+            [g[5], g[6]],
+            "C is perpendicular to B, thus parallel to A"
+        );
+        assert!(!tc.classes.contains(c), "the include erases C");
+        assert_eq!(tc.class(a).items.len(), 2);
+    }
+
+    #[test]
+    fn the_tidy_of_the_table_erases_the_empty_classes_and_sets_the_byte() {
+        let (mut s, g, [a, b, c], d) = with_dir_classes();
+        perpendicular(&mut s, d, a, b);
+        s.type_classes.classes[c].members.clear();
+        s.type_classes.type_nodes.remove(&(g[5], 0, 0));
+        assert_eq!(s.tidy_perpendiculars_of_table(s.main, 0), Ok(()));
+        let tc = &s.type_classes;
+        assert_eq!(tc.classes_of(s.main, 0, 0), [a, b]);
+        assert!(tc.tables_of(s.main, 0).perpendiculars_tidied);
+        assert_eq!(tc.class(b).perpendicular, Some(a));
+    }
+
+    #[test]
+    fn add_perpendicular_acts_only_after_the_tidy() {
+        let (mut s, g, [a, b, c], d) = with_dir_classes();
+        perpendicular(&mut s, d, b, c);
+        assert!(
+            s.type_classes.tables_of(s.main, 0).perpendiculars_tidied,
+            "the make sets the byte at its end"
+        );
+        s.type_classes
+            .tables
+            .entry((s.main, 0))
+            .or_default()
+            .perpendiculars_tidied = false;
+        assert_eq!(s.add_perpendicular(a, b), Ok(()));
+        assert_eq!(s.type_classes.class(a).members, [g[6]], "the byte +52 is 0 in the make");
+        s.type_classes
+            .tables
+            .entry((s.main, 0))
+            .or_default()
+            .perpendiculars_tidied = true;
+        assert_eq!(s.add_perpendicular(a, b), Ok(()));
+        let tc = &s.type_classes;
+        assert_eq!(tc.class(a).members, [g[5], g[6]], "C is perpendicular to B");
+        assert_eq!(tc.class(b).perpendicular, Some(a), "slot 31 of B");
+        assert_eq!(s.add_perpendicular(a, a), Ok(()));
+        assert_eq!(s.type_classes.class(a).state, FcState::Contradicted);
+    }
+
+    #[test]
+    fn the_order_puts_the_unmovable_members_first_by_their_creation_numbers() {
+        let (mut s, g, [a, ..], _) = with_dir_classes();
+        s.type_classes.classes[a].members = vec![g[6], g[1], g[0]];
+        let (n0, n1) = (s.creation_number(g[0]), s.creation_number(g[1]));
+        assert_eq!(n0, Ok(s.geometry(g[0]).creation_number));
+        assert!(n0 < n1, "the point 1 comes first");
+        assert_eq!(s.order_list(a), Ok(()));
+        assert_eq!(s.type_classes.class(a).members, [g[0], g[1], g[6]]);
+        assert!(s.unmovable(g[0]) && !s.unmovable(g[6]));
+    }
+
+    #[test]
+    fn an_unmovable_first_member_stops_the_satisfied_test() {
+        let (mut s, g, [a, ..], _) = with_dir_classes();
+        assert_eq!(s.satisfied(a), Ok(true), "one member");
+        s.type_classes.classes[a].members = vec![g[6], g[0]];
+        assert_eq!(s.satisfied(a), Ok(true), "a movable first member");
+        s.type_classes.classes[a].members = vec![g[0], g[6]];
+        let error = s.satisfied(a).expect_err("an unmovable first member");
+        assert!(error.contains("DCM2_dir_type_class::satisfied (0xb30e40)"), "{error}");
+    }
+
+    #[test]
+    fn one_fixed_class_stops_the_between_fixed_test() {
+        let (mut s, _, [a, b, _], _) = with_dir_classes();
+        assert_eq!(s.between_fixed_consistent(a, b), Ok(true));
+        s.type_classes.classes[a].state = FcState::Fixed;
+        let error = s.between_fixed_consistent(a, b).expect_err("one fixed class");
+        assert!(error.contains("between_fixed_consistent (0xb32ac0)"), "{error}");
+        s.type_classes.classes[b].state = FcState::Fixed;
+        assert_eq!(s.between_fixed_consistent(a, b), Ok(true));
+    }
+
+    #[test]
+    fn the_merge_of_the_freedoms_copies_a_fixed_geometry() {
+        let (mut s, g, [a, b, _], _) = with_dir_classes();
+        s.type_classes.classes[b].state = FcState::Fixed;
+        s.type_classes.classes[b].constrained_geometry = Some(g[0]);
+        assert_eq!(s.merge_constrained_geometry(a, b), Ok(()));
+        let c = s.type_classes.class(a);
+        assert_eq!((c.state, c.constrained_geometry), (FcState::Fixed, Some(g[0])));
+        assert!(s.merge_states(a, b).is_err(), "two fixed classes");
+        assert_eq!(geometries_can_be_merged(FcState::Free, FcState::Fixed), Ok(true));
+        assert_eq!(geometries_can_be_merged(FcState::Defined, FcState::Fixed), Ok(false));
+        assert_eq!(geometries_can_be_merged(FcState::Frozen, FcState::Frozen), Ok(false));
+        assert!(geometries_can_be_merged(FcState::Fixed, FcState::Fixed).is_err());
+    }
+
+    #[test]
+    fn the_detect_of_two_fixed_perpendicular_classes_keeps_their_states() {
+        let (mut s, g, [a, b, _], d) = with_dir_classes();
+        let main = s.main;
+        s.make_new_type_class(main, g[0], GComp::DIRECTION, 0);
+        let f = s
+            .type_classes
+            .type_class(g[0], GComp::DIRECTION, 0)
+            .expect("the point 1");
+        assert_eq!(s.type_classes.class(f).state, FcState::Fixed);
+        perpendicular(&mut s, d, f, a);
+        let mut flagged = vec![f];
+        assert_eq!(
+            s.propagate_angles(f, &mut flagged, None),
+            Ok(false),
+            "A is free and has no other item"
+        );
+        assert_eq!(flagged, [f, a]);
+        s.type_classes.classes[a].state = FcState::Fixed;
+        let mut flagged = vec![f];
+        assert_eq!(
+            s.propagate_angles(f, &mut flagged, None),
+            Ok(true),
+            "a PERPENDICULAR has no signed value"
+        );
+        assert_eq!(s.detect_contradicted_directions(main, 0), Ok(()));
+        assert_eq!(s.type_classes.class(f).state, FcState::Fixed);
+        assert_eq!(s.signed_value_of(d), Ok(false));
+        s.d_nodes[d].kind = ConstraintKind(1);
+        assert!(s.signed_value_of(d).is_err());
+        assert!(s.detect_contradicted_directions(main, 0).is_err(), "an ANGLE");
+        assert_eq!(s.type_classes.class(b).state, FcState::Free);
+    }
+
+    #[test]
+    fn the_passify_and_the_activate_of_a_bond_move_its_item() {
+        let (mut s, g, ..) = with_classes();
+        let h = nodes_of(&s.bonds, &s.bond_lists, s.g_nodes[g[0]].bonds)
+            .into_iter()
+            .find(|&x| s.type_classes.bond_items.contains_key(&(x, 0)))
+            .expect("the bond of the DISTANCE at the point 1");
+        let t = s.type_classes.bond_items[&(h, 0)];
+        let class = s.type_classes.item(t).expect("an item").class;
+        assert_eq!(
+            s.type_classes.class(class).items,
+            [s.type_classes.class(class).items[0], t]
+        );
+        s.passify_bond(h);
+        let c = s.type_classes.class(class);
+        assert!(s.type_classes.items[t].passive && s.bonds[h].passive);
+        assert_eq!((c.items.last(), c.active_items), (Some(&t), 1));
+        s.activate_bond(h);
+        let c = s.type_classes.class(class);
+        assert_eq!((c.items.first(), c.active_items), (Some(&t), 2));
+        assert!(!s.type_classes.items[t].passive && !s.bonds[h].passive);
+    }
+
+    #[test]
+    fn the_merge_of_two_classes_with_one_member_keeps_the_class_of_the_second_node() {
+        let (mut s, g, [a, _, c], _) = with_dir_classes();
+        s.merge_type_classes(s.main, g[6], GComp::DIRECTION, g[5], 0);
+        assert_eq!(s.type_classes.class(c).members, [g[6], g[5]]);
+        assert!(s.type_classes.class(a).members.is_empty());
+        let point1 = s
+            .type_classes
+            .type_class(g[0], GComp::POSITION, 0)
+            .expect("the point 1");
+        let items = s.type_classes.class(point1).items.clone();
+        assert_eq!(items.len(), 2);
+        assert_eq!(next_in(&items, items[0]), Some(items[1]));
+        assert_eq!(next_in(&items, items[1]), Some(items[0]), "the list is circular");
+        assert_eq!(next_in(&items[..1], items[1]), None);
+    }
+}

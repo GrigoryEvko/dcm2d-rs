@@ -114,6 +114,9 @@ pub struct Term {
     pub node: u32,
     /// The coefficient c
     pub coefficient: f64,
+    /// The id whose application pointer the term gets: the id of the term, or the id of the equation for a term of
+    /// [`crate::scenario::TermSpec::equation_pointer`]
+    pub pointer: u32,
 }
 
 /// One node of the model.
@@ -423,6 +426,7 @@ impl Model {
                 equation,
                 node: spec.node,
                 coefficient: spec.coefficient,
+                pointer: if spec.equation_pointer { equation } else { spec.id },
             };
             self.insert(spec.id, Node::Term(term))?;
             self.equation_order.push(spec.id);
@@ -536,6 +540,18 @@ impl Model {
         }
     }
 
+    /// Return the equation `id`, for a change, for example by the step `set_constant`.
+    ///
+    /// # Errors
+    ///
+    /// If `id` is not an equation.
+    pub fn equation_mut(&mut self, id: u32) -> Result<&mut Equation, String> {
+        match self.nodes.get_mut(&id) {
+            Some(Node::Equation(equation)) => Ok(equation),
+            _ => Err(format!("app#{id} is not an equation of the model")),
+        }
+    }
+
     /// Return the equation `id`.
     ///
     /// # Errors
@@ -644,6 +660,21 @@ impl Model {
             }
             None => false,
         }
+    }
+
+    /// Set the help point of the dimension `d` on the geometry `g`, for the step `set_help_point`. The model then has a
+    /// point for the pair, also if it had no point before.
+    ///
+    /// # Errors
+    ///
+    /// If `d` is not a dimension, or if `g` is not a geometry of `d`.
+    pub fn set_help_point(&mut self, d: u32, g: u32, point: [f64; 2]) -> Result<(), String> {
+        let dimension = self.dimension_mut(d)?;
+        if !dimension.geometry.contains(&g) {
+            return Err(format!("the geometry {g} is not a geometry of the dimension {d}"));
+        }
+        dimension.help_points.insert(g, point);
+        Ok(())
     }
 
     /// Return the help parameter of the dimension `d` on the geometry `g`, or `None` if the model has no value.
@@ -762,6 +793,33 @@ mod tests {
         assert_eq!(model.help_point(3, 1), None);
         let wrong = scenario_text_with_help_point_on(9);
         assert!(Model::from_scenario(&Scenario::from_json(&wrong).unwrap()).is_err());
+    }
+
+    #[test]
+    fn a_set_help_point_writes_a_point_of_a_geometry_of_the_dimension() {
+        let scenario = Scenario::from_json(&scenario_text_with_help_point_on(2)).unwrap();
+        let mut model = Model::from_scenario(&scenario).unwrap();
+        assert_eq!(model.set_help_point(3, 2, [0.5, 0.25]), Ok(()));
+        assert_eq!(model.help_point(3, 2), Some([0.5, 0.25]));
+        assert_eq!(model.set_help_point(3, 1, [1.0, 2.0]), Ok(()));
+        assert_eq!(model.help_point(3, 1), Some([1.0, 2.0]));
+        assert!(model.set_help_point(3, 9, [1.0, 2.0]).is_err());
+        assert!(model.set_help_point(1, 2, [1.0, 2.0]).is_err());
+    }
+
+    #[test]
+    fn equation_mut_changes_only_an_equation() {
+        let scenario = Scenario::from_json(
+            r#"{ "name": "e", "geometry": [], "variables": [ { "id": 1, "value": 2.0 } ],
+              "equations": [ { "id": 2, "constant": -0.2, "terms": [ { "id": 3, "node": 1, "coefficient": 1.0 } ] } ],
+              "steps": [] }"#,
+        )
+        .unwrap();
+        let mut model = Model::from_scenario(&scenario).unwrap();
+        model.equation_mut(2).unwrap().constant = -0.35;
+        assert_eq!(model.equation(2).unwrap().constant.to_bits(), (-0.35_f64).to_bits());
+        assert!(model.equation_mut(1).is_err());
+        assert!(model.equation_mut(3).is_err());
     }
 
     /// Return a scenario whose dimension has a help point on the geometry `g`.

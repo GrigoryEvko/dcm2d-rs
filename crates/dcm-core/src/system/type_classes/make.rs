@@ -71,11 +71,33 @@ impl<F: Application> System<F> {
         self.partitions[p].plan.types_table_status = status.0;
     }
 
-    /// Write the first case that the port does not have into the types tables of `p` and `tt`. O(1).
+    /// Write a case that the port does not have into the types tables of `p` and `tt`: the first case goes into
+    /// [`super::TypesTables::unported`], and each different case goes into [`super::TypesTables::marks`]. O(m) for m
+    /// cases.
     pub(crate) fn mark_type_classes_unported(&mut self, p: Id<Partition>, tt: u8, reason: impl Into<String>) {
+        let reason = reason.into();
         let tables = self.type_classes.tables.entry((p, tt)).or_default();
         if tables.unported.is_none() {
-            tables.unported = Some(reason.into());
+            tables.unported = Some(reason.clone());
+        }
+        if !tables.marks.contains(&reason) {
+            tables.marks.push(reason.clone());
+        }
+        if !self.type_classes.census.contains(&reason) {
+            self.type_classes.census.push(reason);
+        }
+    }
+
+    /// Write a case of the direction alignment table of `p` and `tt` that the port does not have into
+    /// [`super::TypesTables::alignment_marks`]. This mark does not stop a reader of the type classes. O(m) for m
+    /// cases.
+    pub(crate) fn mark_alignment_unported(&mut self, p: Id<Partition>, tt: u8, reason: &str) {
+        let tables = self.type_classes.tables.entry((p, tt)).or_default();
+        if !tables.alignment_marks.iter().any(|m| m == reason) {
+            tables.alignment_marks.push(reason.to_owned());
+        }
+        if !self.type_classes.census.iter().any(|m| m == reason) {
+            self.type_classes.census.push(reason.to_owned());
         }
     }
 
@@ -106,9 +128,11 @@ impl<F: Application> System<F> {
     ///    `update_alignment_classes_for_x2d(a1)` (0x27e330) between the second and the third list does no work,
     ///    because the partition object +3280 is null in the port.
     /// 4. `DCM2_internal_freedom_list::merge` (0x660050) and `merge_dependent_classes` (0x280d00)
-    ///    ([`Self::merge_dependent_classes`]), then `detect_contradicted_directions` (0x27f0f0) and, after the sets
-    ///    (`complete_local_tables`), `tidy_perpendiculars` (0xb35b00) on the table of the index 0. The port has no
-    ///    internal freedom and no direction class: an internal freedom or a class of the table 0 is a mark.
+    ///    ([`Self::merge_dependent_classes`]), then `detect_contradicted_directions` (0x27f0f0,
+    ///    `detect_contradicted_directions` of the port: the object at the system +3280 is null) and, after the sets
+    ///    (`complete_local_tables`, a set marks the tables), `tidy_perpendiculars` (0xb35b00,
+    ///    `tidy_perpendiculars_of_table` of the port) on the table of the index 0. An error of the two marks the
+    ///    tables.
     pub fn update_type_classes_from_constraints(
         &mut self,
         p: Id<Partition>,
@@ -133,13 +157,11 @@ impl<F: Application> System<F> {
             self.update_type_classes_of_d_list(p, list);
         }
         self.merge_dependent_classes(p, tt);
-        if !self.type_classes.classes_of(p, tt, 0).is_empty() {
-            self.mark_type_classes_unported(
-                p,
-                tt,
-                "detect_contradicted_directions (0x27f0f0) and tidy_perpendiculars (0xb35b00) of the direction \
-                 classes (task B.5, part t)",
-            );
+        if let Err(reason) = self.detect_contradicted_directions(p, tt) {
+            self.mark_type_classes_unported(p, tt, reason);
+        }
+        if let Err(reason) = self.tidy_perpendiculars_of_table(p, tt) {
+            self.mark_type_classes_unported(p, tt, reason);
         }
     }
 
@@ -166,7 +188,9 @@ impl<F: Application> System<F> {
     /// class with the node as its only member ([`Self::make_new_type_class`]). A directed node (lines, ellipses,
     /// splines, conics, and parametrics, `DCM2_g_node::directed` 0x591320) then gets a direction alignment class
     /// (0x3b8de0), and each constrainable internal freedom (a circle has one, `CSWTCH.638`) gets
-    /// `verify_equal_intf_node`. The port has neither, thus they mark the tables.
+    /// `verify_equal_intf_node`. The port has neither. The direction alignment class goes into the direction
+    /// alignment table (global data +288 + 8·tt), thus it marks only that table
+    /// ([`super::TypesTables::alignment_marks`]). The internal freedom marks the types tables.
     pub fn create_new_type_classes_of_node(&mut self, p: Id<Partition>, g: Id<GNode>, tt: u8) {
         if !self.type_classes.status(p, tt).classes_exist() {
             return;
@@ -196,10 +220,10 @@ impl<F: Application> System<F> {
         }
         let directed = u32::try_from(kind.0).is_ok_and(|k| k <= 21 && (0x3D_007A_u32 >> k) & 1 != 0);
         if directed {
-            self.mark_type_classes_unported(
+            self.mark_alignment_unported(
                 p,
                 tt,
-                "make_new_direction_alignment_class (0x3b8de0) of a directed geometry (task B.5, part t)",
+                "make_new_direction_alignment_class (0x3b8de0) of a directed geometry (task B.5, part u)",
             );
         }
         if matches!(kind.0, 2 | 3 | 16 | 17 | 25) {
@@ -358,7 +382,7 @@ impl<F: Application> System<F> {
     /// [`Self::create_new_type_classes_of_node`]) and if no class of the table 1 has a circle (the types 2 and 12) or
     /// an ellipse member (`merge_point_dependent_classes`, 0x27ff60). The other case marks the tables.
     pub fn merge_dependent_classes(&mut self, p: Id<Partition>, tt: u8) {
-        let dependent = self.type_classes.classes_of(p, tt, 1).into_iter().any(|c| {
+        let dependent = self.type_classes.classes_of_unchecked(p, tt, 1).into_iter().any(|c| {
             self.type_classes.classes[c]
                 .members
                 .iter()
@@ -468,8 +492,8 @@ impl<F: Application> System<F> {
                 continue;
             }
             let (Some(t1), Some(t2)) = (
-                self.type_classes.type_class(gact, s, tt),
-                self.type_classes.type_class(goth, s, tt),
+                self.type_classes.type_class_unchecked(gact, s, tt),
+                self.type_classes.type_class_unchecked(goth, s, tt),
             ) else {
                 continue;
             };
@@ -488,14 +512,22 @@ impl<F: Application> System<F> {
     /// 2. With the tt 0 or 1, and no set: `verify_h_type_class_data` of the two bonds, and their components
     ///    ([`Self::applies_to`]). The types 12, 44, and 45 (`DCM2_internal_freedom::include`) mark the tables.
     /// 3. The classes of the two ends for their components. If one is null, the function returns.
-    /// 4. `update_direction_alignments` (0x27ceb0) does no work if no end is directed, else it marks the tables. With
+    /// 4. `update_direction_alignments` (0x27ceb0) does no work if no end is directed, else it marks the direction
+    ///    alignment table ([`super::TypesTables::alignment_marks`]). With
     ///    no equivalence ([`Self::equivalence_constraining`]) and no item on the first bond, a pair of
     ///    `DCM2_tc_h_node` items (0xb39b90) goes to the heads of the bond lists of the two classes. An item of a
     ///    passive bond becomes passive (`DCM2_ap_node::passify`, 0x61da80: the tail of the list).
     /// 5. The merges: an identity of two lines or ellipses, a DISTANCE of two lines, a PERPENDICULAR
-    ///    (`add_perpendicular`), and an equivalence of two different classes ([`Self::merge_type_classes`]). The
-    ///    port has no merge: each one marks the tables.
+    ///    (`add_perpendicular`, slot 29), and an equivalence of two different classes ([`Self::merge_type_classes`]).
     pub fn update_type_classes_of_plain_d(&mut self, p: Id<Partition>, d: Id<DNode>) {
+        self.update_type_classes_of_plain_d_with(p, d, false);
+    }
+
+    /// [`Self::update_type_classes_of_plain_d`] with the first argument `a1` of 0x2802a0. With `a1`, an equivalence
+    /// of the component 512 or 520 calls `merge_point_dependent_classes` (0x27ff60, decompiled lines 310 and 370),
+    /// and an equal radius calls `merge_internal_freedom_dependent_classes` (line 153). The port marks the tables at
+    /// these points. O(b·(m + b)) for b items and m members.
+    pub fn update_type_classes_of_plain_d_with(&mut self, p: Id<Partition>, d: Id<DNode>, a1: bool) {
         if self.d_nodes[d].flags & D_DRAG_CONSTRUCTION != 0 || self.has_third_gnode(d) || !self.modify_type_classes(p) {
             return;
         }
@@ -515,18 +547,18 @@ impl<F: Application> System<F> {
             return;
         }
         let (Some(t1), Some(t2)) = (
-            self.type_classes.type_class(g1, c1, tt),
-            self.type_classes.type_class(g2, c2, tt),
+            self.type_classes.type_class_unchecked(g1, c1, tt),
+            self.type_classes.type_class_unchecked(g2, c2, tt),
         ) else {
             return;
         };
         let equivalence = self.equivalence_constraining(d, false);
         if tt != 2 {
             if self.directed(g1) || self.directed(g2) {
-                self.mark_type_classes_unported(
+                self.mark_alignment_unported(
                     p,
                     tt,
-                    "update_direction_alignments (0x27ceb0) of a directed geometry (task B.5, part t)",
+                    "update_direction_alignments (0x27ceb0) of a directed geometry (task B.5, part u)",
                 );
             }
             if equivalence.is_none() && !self.type_classes.bond_items.contains_key(&(h1, tt)) {
@@ -557,12 +589,16 @@ impl<F: Application> System<F> {
         }
         let classes = &self.type_classes.classes;
         if equivalence.is_none() || classes[t1].kind() != classes[t2].kind() {
-            if kind == 5 {
-                self.mark_type_classes_unported(
-                    p,
-                    tt,
-                    "DCM2_dir_type_class::add_perpendicular (0x2802a0) of a PERPENDICULAR (task B.5, part t)",
-                );
+            // The original gets the two classes again with slot 334 (0x28048d, 0x2804a0), because a merge above can
+            // change them.
+            let ends = (
+                self.type_classes.type_class_unchecked(g1, c1, tt),
+                self.type_classes.type_class_unchecked(g2, c2, tt),
+            );
+            if let (5, (Some(a), Some(b))) = (kind, ends)
+                && let Err(reason) = self.add_perpendicular(a, b)
+            {
+                self.mark_type_classes_unported(p, tt, reason);
             }
             return;
         }
@@ -571,6 +607,11 @@ impl<F: Application> System<F> {
         }
         self.merge_type_classes(p, g1, c1, g2, tt);
         match c1.0 {
+            512 if a1 => self.mark_type_classes_unported(
+                p,
+                tt,
+                "merge_point_dependent_classes (0x27ff60) of slot 210 with the first argument true (task B.5, part u)",
+            ),
             1 | 512 | 1024 => {}
             1025 => self.merge_type_classes(p, g1, GComp::DIRECTION, g2, tt),
             other => self.mark_type_classes_unported(
@@ -601,9 +642,28 @@ impl<F: Application> System<F> {
         }
     }
 
-    /// Slot 210 of a d node of `DCM2_between_fixed` (0x258c20, `make_bond`) in the prune: with
-    /// [`Self::modify_type_classes`], the original updates the classes with the new d node. The arguments of that call
-    /// are not read, thus the tables of the active tt get the mark. O(1).
+    /// Slot 210 (`update_type_classes(true, true)`) of a new d node in `DCM2_d_node::initialise` (0x414740, the call
+    /// at 0x414859 with `esi` = 1 and `edx` = 1), for the d nodes of `DCM2_between_fixed` (0x258c20, `make_bond`).
+    /// A star d node marks the tables (not measured). The other d nodes get
+    /// [`Self::update_type_classes_of_plain_d_with`] with the first argument `true`. O(b·(m + b)) for b items and m
+    /// members.
+    pub fn update_type_classes_of_new_d(&mut self, p: Id<Partition>, d: Id<DNode>) {
+        if self.star_of_d(d).is_some() {
+            if self.modify_type_classes(p) {
+                let tt = self.active_tt(p);
+                self.mark_type_classes_unported(
+                    p,
+                    tt,
+                    "update_type_classes (slot 210) of a new star d node (task B.5, part u)",
+                );
+            }
+            return;
+        }
+        self.update_type_classes_of_plain_d_with(p, d, true);
+    }
+
+    /// The mark of the first port of slot 210 of a between-fixed d node. The prune calls
+    /// [`Self::update_type_classes_of_new_d`] in its place. O(1).
     pub fn mark_between_fixed_type_classes(&mut self, p: Id<Partition>) {
         if self.modify_type_classes(p) {
             let tt = self.active_tt(p);
@@ -620,27 +680,6 @@ impl<F: Application> System<F> {
     pub fn drop_type_classes(&mut self, p: Id<Partition>) {
         self.clean_up_type_classes(p);
         self.type_classes.tables.retain(|&(q, _), _| q != p);
-    }
-
-    /// `DCM2_g_node::merge_type_classes(c, g2, tt)` (0x27d660, 0x27aa10): with [`Self::modify_type_classes`] and two
-    /// different classes for `c`, slot 35 (`include`, 0xb3abe0) of the class with more members. The port has no
-    /// include: two different classes mark the tables. O(1).
-    pub fn merge_type_classes(&mut self, p: Id<Partition>, g1: Id<GNode>, c: GComp, g2: Id<GNode>, tt: u8) {
-        if !self.modify_type_classes(p) {
-            return;
-        }
-        let t1 = self.type_classes.type_class(g1, c, tt);
-        let t2 = self.type_classes.type_class(g2, c, tt);
-        if t1.is_some() && t2.is_some() && t1 != t2 {
-            self.mark_type_classes_unported(
-                p,
-                tt,
-                format!(
-                    "DCM2_type_class::include (0xb3abe0) of two classes of the kind {} (task B.5, part t)",
-                    c.0
-                ),
-            );
-        }
     }
 
     /// `true` if the g node is directed: `DCM2_g_node::directed()` (0x591320), the bit of the type in 0x3D007A. O(1).
@@ -755,7 +794,7 @@ impl<F: Application> System<F> {
 
     /// Make a bond item of `class` for the bond `h` at the head of the bond list of the class (the `DCM2_ap_node`
     /// constructor 0x61da20 with the `DCM2_node` constructor 0x730330). O(b) for b items of the class.
-    fn insert_tc_item(&mut self, class: Id<TypeClass>, h: Id<Bond>, hub: Option<Id<GNode>>) -> Id<TcItem> {
+    pub(crate) fn insert_tc_item(&mut self, class: Id<TypeClass>, h: Id<Bond>, hub: Option<Id<GNode>>) -> Id<TcItem> {
         let item = self.type_classes.items.insert(TcItem {
             bond: h,
             class,
@@ -771,7 +810,7 @@ impl<F: Application> System<F> {
 
     /// `DCM2_ap_node::passify()` (0x61da80): an active item goes to the tail of its list, becomes passive (+52 = 1),
     /// and the count of the active items (+16) decreases. O(b) for b items of the class.
-    fn passify_tc_item(&mut self, item: Id<TcItem>) {
+    pub(crate) fn passify_tc_item(&mut self, item: Id<TcItem>) {
         if self.type_classes.items[item].passive {
             return;
         }
@@ -814,7 +853,7 @@ impl<F: Application> System<F> {
             return;
         }
         let tt = self.active_tt(p);
-        let tables = self.type_classes.tables_of(p, tt);
+        let tables = self.type_classes.tables_unchecked(p, tt);
         for class in tables.classes.into_iter().flatten() {
             if self.type_classes.classes[class].members.is_empty() {
                 self.erase_type_class(class);
@@ -1052,7 +1091,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_line_marks_the_tables_and_a_reader_stops_with_the_name() {
+    fn a_line_marks_the_direction_alignment_table_apart_from_the_types_tables() {
         let mut model = scenario();
         let s = &mut model.0;
         let main = s.main;
@@ -1062,16 +1101,92 @@ pub(crate) mod tests {
         s.geometry_mut(g7).kind = GeometryKind::LINE;
         let (a1, a2) = (s.temporary_d_list(main), s.temporary_d_list(main));
         s.initialise_type_classes(main, 0, a1, a2);
-        let tables = s.type_classes.tables_of(main, 0);
-        assert!(tables.unported.as_deref().is_some_and(|r| r.contains("0x3b8de0")));
+        let tables = s.type_classes.tables_unchecked(main, 0);
+        assert_eq!(tables.alignment_marks.len(), 2, "{:?}", tables.alignment_marks);
+        assert!(tables.alignment_marks[0].contains("0x3b8de0"));
+        assert!(tables.alignment_marks[1].contains("0x27ceb0"));
+        assert_eq!(s.type_classes.marks(main, 0), [] as [String; 0]);
+        assert_eq!(s.type_classes.census().len(), 2);
+        assert!(tables.perpendiculars_tidied);
         assert_eq!(tables.classes[0].len(), 1, "the direction class of the line");
         assert_eq!(tables.classes[2].len(), 1, "the line class");
-        assert_eq!(
-            s.type_classes.classes[tables.classes[0][0]].flavour,
-            super::super::ClassFlavour::Dir
+        let dir = s.type_classes.class_unchecked(tables.classes[0][0]);
+        assert_eq!(dir.flavour, super::super::ClassFlavour::Dir);
+    }
+
+    #[test]
+    fn slot_210_of_a_new_d_node_marks_the_cases_of_its_first_argument() {
+        let (mut s, g, _, d) = with_classes();
+        let main = s.main;
+        let h = crate::model::list::nodes_of(&s.bonds, &s.bond_lists, s.g_nodes[g[6]].bonds)[0];
+        let distance = s.bonds[h].d_node;
+        let items = s.type_classes.items.iter().count();
+        s.update_type_classes_of_new_d(main, distance);
+        assert_eq!(s.type_classes.items.iter().count(), items, "the DISTANCE has its items");
+        assert_eq!(s.type_classes.marks(main, 0), [] as [String; 0]);
+        s.d_nodes[distance].kind = crate::model::kinds::ConstraintKind(6);
+        s.update_type_classes_of_plain_d(main, distance);
+        let marks = s.type_classes.marks(main, 0).to_vec();
+        assert_eq!(marks.len(), 1, "{marks:?}");
+        assert!(marks[0].contains("0xb3c230"), "two point classes: {marks:?}");
+        s.update_type_classes_of_new_d(main, distance);
+        let marks = s.type_classes.marks(main, 0);
+        assert!(marks[1].contains("0x27ff60"), "the first argument: {marks:?}");
+        let star = s.equal_relative_transforms[&d[0]].star.expect("the star of (1, 2)");
+        let star_d = s.g_nodes[star]
+            .star
+            .as_ref()
+            .and_then(|x| x.d_nodes[0])
+            .expect("a star d node");
+        assert_eq!(s.star_of_d(star_d), Some(star));
+        s.update_type_classes_of_new_d(main, star_d);
+        assert!(s.type_classes.marks(main, 0)[2].contains("new star d node"));
+    }
+
+    #[test]
+    fn each_reader_stops_with_the_name_of_the_first_unported_case() {
+        let (mut s, g, ..) = with_classes();
+        let main = s.main;
+        let class = s
+            .type_classes
+            .type_class(g[0], GComp::POSITION, 0)
+            .expect("the point 1");
+        let item = s.type_classes.class(class).items[0];
+        s.mark_type_classes_unported(main, 0, "the first case");
+        s.mark_type_classes_unported(main, 0, "the second case");
+        s.mark_type_classes_unported(main, 0, "the first case");
+        assert_eq!(s.type_classes.marks(main, 0), ["the first case", "the second case"]);
+        let tc = &s.type_classes;
+        let texts: Vec<String> = [
+            std::panic::catch_unwind(|| tc.tables_of(main, 0).classes.len()),
+            std::panic::catch_unwind(|| tc.classes_of(main, 0, 1).len()),
+            std::panic::catch_unwind(|| tc.class(class).members.len()),
+            std::panic::catch_unwind(|| tc.item(item).map_or(0, |_| 1)),
+            std::panic::catch_unwind(|| tc.type_class(g[0], GComp::POSITION, 0).map_or(0, |_| 1)),
+            std::panic::catch_unwind(|| tc.type_class(g[5], GComp::POSITION, 0).map_or(0, |_| 1)),
+        ]
+        .into_iter()
+        .map(|r| {
+            let error = r.expect_err("a reader of incomplete tables panics");
+            error.downcast_ref::<String>().cloned().unwrap_or_default()
+        })
+        .collect();
+        for (text, reader) in texts
+            .iter()
+            .zip(["tables_of", "classes_of", "class", "item", "type_class", "type_class"])
+        {
+            assert!(
+                text.starts_with(&format!("TypeClasses::{reader} reads"))
+                    && text.ends_with("stopped at the first case"),
+                "{text}"
+            );
+        }
+        assert_eq!(tc.classes_of_unchecked(main, 0, 1).len(), 6);
+        assert_eq!(tc.status(main, 0), TtStatus::MODIFY, "the status has no check");
+        assert!(
+            std::panic::catch_unwind(|| tc.type_class(g[0], GComp::POSITION, 1)).is_ok(),
+            "the tt 1 has no mark"
         );
-        let result = std::panic::catch_unwind(|| s.type_classes.assert_complete(main, 0, "a reader"));
-        assert!(result.is_err());
     }
 
     #[test]
@@ -1079,10 +1194,10 @@ pub(crate) mod tests {
         let (mut s, ..) = with_classes();
         let main = s.main;
         s.mark_scalar_type_classes(main);
-        let reason = s.type_classes.tables_of(main, 0).unported;
+        let reason = s.type_classes.tables_unchecked(main, 0).unported;
         assert!(reason.is_some_and(|r| r.contains("0x614b40")));
         assert_eq!(
-            s.type_classes.tables_of(main, 1).unported,
+            s.type_classes.tables_unchecked(main, 1).unported,
             None,
             "the tt 1 has the status 0"
         );

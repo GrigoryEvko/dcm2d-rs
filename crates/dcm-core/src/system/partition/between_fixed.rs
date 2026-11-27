@@ -659,11 +659,11 @@ impl<F: Application> System<F> {
     /// true)`) of g2 and then of g1. [`measured_alignment`] of the direction of g1 with the direction of g2 goes into
     /// dd +72 ([`Self::make_aligned_constraint`]). Then slot 258 writes the alignment logicals of dd +72.
     ///
-    /// Not ported: `update_type_classes` (slot 210, 0x2802a0). In `prune_overconstrained`, `modify_type_classes` is
-    /// true (measured in `c8_fillet`: the PERPENDICULAR of the two fixed lines gets two bond items). The arguments of
-    /// the call are not read, thus the types tables get the mark ([`Self::mark_between_fixed_type_classes`]).
+    /// `initialise` calls slot 210 (`update_type_classes(true, true)`, [`Self::update_type_classes_of_new_d`]). In
+    /// `prune_overconstrained`, `modify_type_classes` is true (measured in `c8_fillet`: the PERPENDICULAR of the two
+    /// fixed lines gets two bond items and the perpendicular links). The port calls it after the make of the d node:
+    /// the steps between them do not change what slot 210 reads.
     fn make_between_fixed(&mut self, b: BetweenFixed, g1: Id<GNode>, g2: Id<GNode>, kind: ConstraintKind) -> Id<DNode> {
-        self.mark_between_fixed_type_classes(b.system);
         let d = if matches!(kind, ConstraintKind::PARALLEL | ConstraintKind::PERPENDICULAR) {
             let view = self.bond_globals().view;
             let v9 = self.bond_geometry(g2).direction(&view);
@@ -673,6 +673,7 @@ impl<F: Application> System<F> {
         } else {
             self.make_constraint(g1, g2, kind, b.list)
         };
+        self.update_type_classes_of_new_d(b.system, d);
         self.d_nodes[d].flags |= BETWEEN_FIXED;
         d
     }
