@@ -1,0 +1,239 @@
+//! The resolve tests of a parametric curve: `DCM2_g_node::parametric_resolvable` (0x909f40), its test
+//! `all_fixed_shapes_resolved` (0x796550), and `DCM2_g_node::a_regenerated_parametric` (0x7953c0).
+//!
+//! `gdb` measured the first `re_evaluate` of `x2_comsol_spline` (step 49): the CubicBezier (app 0xdc000f0) and the
+//! `InterpolationCurve` (app 0xdc000a0) each reach `count_active` (0x923070) five times with four active DEPENDENCE
+//! bonds and the counts dof = 3, D = 0, Ac = 0, and Dep = 4. Each call of `parametric_resolvable` gives 24. The fixed
+//! state (+140) of the two splines is 2, the radius list (+176) is null, and slot 24 of the node data (g node +120) is
+//! `DCM2_spline_g_node_data::rigid` (0x2951c0).
+
+use dcm_frustum::app::Application;
+
+use super::System;
+use super::nodes::{FixedState, GNode};
+use super::resolve::{RESOLVED, ResolvingUtil};
+use crate::model::arena::Id;
+use crate::model::list::nodes_of;
+
+/// The status 14 of a d node that `a_regenerated_parametric` (0x7953c0) skips in its walk of the bonds.
+const STATUS_14: i32 = 14;
+
+/// The code 24 of `parametric_resolvable` (0x909f40): a curve that only its dependees define.
+pub const DEPENDENT_CURVE: i32 = 24;
+
+/// The `DCM_bs_rigidity` value `RIGID`: `DCM2_spline_g_node_data::rigid()` (0x2951c0) tests the node data +36 for 0.
+const RIGID: i32 = 0;
+
+impl<F: Application> System<F> {
+    /// `DCM2_g_node::a_regenerated_parametric(a1)` (0x7953c0) of `g`: `true` if the curve gets its shape again from
+    /// its dependees. O(b) in the bonds of `g`.
+    ///
+    /// 1. A type outside 4 to 6 gives `false`.
+    /// 2. A node in a scalable set (`in_scalable_set`, 0x5f3d60) reads its set: the port has no set.
+    /// 3. A spline (the types 5 and 6) that is its own original (slot 63) and has no split child gives `true` if
+    ///    it is not rigid (slot 24 of the node data, `rigid`), not fixed (+140 is not 0), and not in a set
+    ///    (`my_set(false)`). Else a spline in a rigid set (`in_rigid_set`, 0x5f3d20) or a rigid spline gives `false`.
+    /// 4. With `a1` false, the walk of all bonds of `g` (the list +168, from the head): the first bond whose d node
+    ///    has a status that is not 14, has the type 15 or 24, and has `g` at its first bond (the dependent), gives
+    ///    `true`. Else the result is `false`.
+    ///
+    /// The port has no set list, thus `in_scalable_set`, `in_rigid_set`, and `my_set` give `false` (refer to
+    /// [`Self::my_set`]).
+    ///
+    /// # Panics
+    ///
+    /// For a conic (type 6, its node data is not the node data of a spline), and for `a1` true (the flag walk of
+    /// slot 16 of the node data, 0x795528, task B.3).
+    #[must_use]
+    pub fn a_regenerated_parametric(&self, g: Id<GNode>, a1: bool) -> bool {
+        let t = self.geometry(g).kind.0;
+        if !(4..=6).contains(&t) {
+            return false;
+        }
+        assert!(
+            t != 6,
+            "a_regenerated_parametric (0x7953c0) of a conic comes with task B.3"
+        );
+        if t == 5 {
+            let rigid = self.spline(g).rigidity == RIGID;
+            if self.split_original(g) == g && self.split_child(g).is_none() {
+                return !rigid && self.g_nodes[g].fixed != FixedState::FIXED && self.my_set(g).is_none();
+            }
+            if rigid {
+                return false;
+            }
+        }
+        assert!(
+            !a1,
+            "a_regenerated_parametric (0x7953c0) with the argument true comes with task B.3"
+        );
+        nodes_of(&self.bonds, &self.bond_lists, self.g_nodes[g].bonds)
+            .into_iter()
+            .any(|h| {
+                let d = self.bonds[h].d_node;
+                let node = &self.d_nodes[d];
+                self.d_status(d) != STATUS_14 && matches!(node.kind.0, 15 | 24) && self.bonds[node.bonds[0]].g_node == g
+            })
+    }
+
+    /// `DCM2_g_node::all_fixed_shapes_resolved()` (0x796550) of `g`: the original of `g` (slot 62) and each of its
+    /// split children are regenerated parametrics ([`Self::a_regenerated_parametric`]) or resolved (status 11). O(b) in
+    /// the bonds of the original.
+    ///
+    /// # Panics
+    ///
+    /// For an original with a split child: `all_fixed_shape_children_resolved` (0x7963f0) comes with task B.3.
+    #[must_use]
+    pub fn all_fixed_shapes_resolved(&self, g: Id<GNode>) -> bool {
+        let original = self.split_original(g);
+        if !self.a_regenerated_parametric(original, false) && self.g_status(original) != RESOLVED {
+            return false;
+        }
+        assert!(
+            self.split_child(original).is_none(),
+            "all_fixed_shape_children_resolved (0x7963f0) of a split child in all_fixed_shapes_resolved (0x796550) \
+             comes with task B.3"
+        );
+        true
+    }
+
+    /// `DCM2_g_node::parametric_resolvable(alt, u)` (0x909f40) of the curve `g` with the counts `u` of
+    /// `count_active`. O(b) in the bonds of `g`.
+    ///
+    /// 1. A radius list (+176) with an active count of 1 or more gives 0.
+    /// 2. With Dep (+1116) of 1 or more: `false` from [`Self::all_fixed_shapes_resolved`] gives 0. Else the result is
+    ///    24 if c7x + p2 + p1 + D + Ac is 0, and 0 if not.
+    ///
+    /// # Panics
+    ///
+    /// For Dep = 0 (the tests of the position and angle counts, and `locally_resolvable`, task B.3).
+    pub fn parametric_resolvable(&self, g: Id<GNode>, u: &ResolvingUtil) -> i32 {
+        let node = &self.g_nodes[g];
+        if node.radius_bonds.is_some() && node.radius_bond_counts.0[0] > 0 {
+            return 0;
+        }
+        assert!(
+            u.dep > 0,
+            "parametric_resolvable (0x909f40) of a curve with no dependence bond comes with task B.3"
+        );
+        if !self.all_fixed_shapes_resolved(g) {
+            return 0;
+        }
+        if u.c7x + u.p2 + u.p1 + u.d + u.ac != 0 {
+            return 0;
+        }
+        DEPENDENT_CURVE
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use dcm_types::AppPtr;
+
+    use super::*;
+    use crate::model::kinds::{ConstraintKind, GeometryKind};
+    use crate::system::Partition;
+    use crate::system::spline::SplineInput;
+    use crate::system::spline::bits::{CP_G_NODES, KNOT_VECTOR};
+    use crate::system::test_app::{Shape, TestApp};
+
+    /// Uniform cubic knots: no end is clamped, thus the spline gets only the four DEPENDENCE bonds.
+    const UNIFORM: [f64; 8] = [0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0];
+
+    /// A spline of four point g nodes (the COMSOL form 0x3c7) with the rigidity `rigidity`, after
+    /// `process_spline_g_nodes`. The first and the last point are fixed. Return the system, the partition, the
+    /// spline, and the points.
+    fn processed(rigidity: i32) -> (System<TestApp>, Id<Partition>, Id<GNode>, Vec<Id<GNode>>) {
+        let mut app = TestApp::default();
+        for (i, p) in [[0.0, 0.0], [1.0, 2.0], [3.0, 2.0], [4.0, 0.0]].iter().enumerate() {
+            app.shapes.insert(i + 1, Shape::Point(*p));
+        }
+        let mut s = System::new(app, 1.0e-8, 1000.0);
+        let points: Vec<_> = (1..=4)
+            .map(|i| s.add_g(AppPtr::from_addr(i)).expect("a point"))
+            .collect();
+        s.fix(points[0]);
+        s.fix(points[3]);
+        let cp: Vec<_> = points.iter().copied().map(Some).collect();
+        let data = SplineInput {
+            mask: 0x3c7,
+            given: KNOT_VECTOR | CP_G_NODES,
+            rigidity,
+            degree: 3,
+            cp_n: 4,
+            knots: &UNIFORM,
+            cp_g_nodes: &cp,
+            ..SplineInput::default()
+        };
+        let g = s.add_spline_g(AppPtr::from_addr(5), &data).node.expect("a spline");
+        assert!(s.partition());
+        let p = s.partition_of(g);
+        s.partitions[p].global_data.count_geometry(GeometryKind::SPLINE);
+        if rigidity != RIGID {
+            assert!(s.process_spline_g_nodes(p));
+        }
+        (s, p, g, points)
+    }
+
+    #[test]
+    fn a_free_spline_with_four_dependence_bonds_gives_the_measured_counts_and_the_code_24() {
+        let (mut s, _, g, _) = processed(3);
+        let u = s.resolving_util(g);
+        assert_eq!(u.bonds.len(), 4);
+        assert_eq!((u.dof, u.d, u.ac, u.dep, u.c7x, u.p1, u.p2), (3, 0, 0, 4, 0, 0, 0));
+        assert!(s.a_regenerated_parametric(g, false));
+        assert!(s.all_fixed_shapes_resolved(g));
+        assert_eq!(s.parametric_resolvable(g, &u), DEPENDENT_CURVE);
+        assert_eq!(s.resolvable(g, true, false).0, DEPENDENT_CURVE);
+    }
+
+    #[test]
+    fn a_position_constraint_of_the_curve_gives_the_code_0() {
+        let (mut s, _, g, _) = processed(3);
+        let first = s.active_bonds(g)[0];
+        let d = s.bonds[first].d_node;
+        s.d_nodes[d].kind = ConstraintKind(0);
+        let u = s.resolving_util(g);
+        assert_eq!((u.d, u.dep), (1, 3));
+        assert_eq!(s.parametric_resolvable(g, &u), 0);
+    }
+
+    #[test]
+    fn the_loop_of_a_curve_stops_when_d_is_more_than_the_freedoms() {
+        let (mut s, _, g, _) = processed(3);
+        let first = s.active_bonds(g)[0];
+        let d = s.bonds[first].d_node;
+        s.d_nodes[d].kind = ConstraintKind(0);
+        s.g_nodes[g].freedoms = 0;
+        let u = s.resolving_util(g);
+        assert_eq!((u.d, u.dep), (1, 0), "the loop stops after the first bond");
+    }
+
+    #[test]
+    fn a_fixed_spline_is_not_a_regenerated_parametric() {
+        let (mut s, _, g, _) = processed(3);
+        assert!(s.a_regenerated_parametric(g, false));
+        s.fix(g);
+        assert!(!s.a_regenerated_parametric(g, false));
+        // The status 11 of the original also passes the test of the fixed shapes.
+        assert!(!s.all_fixed_shapes_resolved(g));
+        s.set_node_status(g, RESOLVED);
+        assert!(s.all_fixed_shapes_resolved(g));
+    }
+
+    #[test]
+    fn a_rigid_spline_and_a_point_are_not_regenerated_parametrics() {
+        let (s, _, g, points) = processed(RIGID);
+        assert!(!s.a_regenerated_parametric(g, false));
+        assert!(!s.a_regenerated_parametric(points[1], false));
+    }
+
+    #[test]
+    fn a_control_point_is_the_dependee_and_is_not_resolvable() {
+        let (mut s, _, _, points) = processed(3);
+        // A free point with one DEPENDENCE gives 4 without the test of the dependee (Dep = 1 and one active bond).
+        let u = s.resolving_util(points[1]);
+        assert_eq!((u.dep, u.bonds.len()), (1, 1));
+        assert_eq!(s.resolvable(points[1], true, false).0, 0);
+    }
+}

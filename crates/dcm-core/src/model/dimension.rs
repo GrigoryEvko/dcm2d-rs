@@ -110,6 +110,10 @@ pub struct DimensionData {
     /// The end (+32, +40) of each help point that is a help vector (`DCM2_new_help_point` with a type of the mask
     /// 0x2031007), or `None`
     pub vectors: [Option<super::help_vector::VectorEnd>; 2],
+    /// The help points of an internal source that is a `DCM2_help_point_dimension` (+136): the help point 1 (its +8,
+    /// on the geometry 1 at +16) and the help point 2 (its +24, on the geometry 2 at +32), at the index of the end of
+    /// the constraint on the same geometry. `None` for an end with no help point in such a source.
+    pub help_point_source: [Option<super::help_parameter::HelpParameter>; 2],
 }
 
 impl DimensionData {
@@ -166,6 +170,7 @@ impl DimensionData {
             help_points: [false, false],
             parameters: [None, None],
             vectors: [None, None],
+            help_point_source: [None, None],
         };
         let distance_like = kind == ConstraintKind::DISTANCE || kind == ConstraintKind::EQUAL;
         let curve = |g: GeometryKind| u32::try_from(g.0).is_ok_and(|t| t < 32 && CURVE_DISTANCE_TYPES & (1 << t) != 0);
