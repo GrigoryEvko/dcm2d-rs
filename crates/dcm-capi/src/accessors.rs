@@ -32,6 +32,7 @@ fn pointer_of(system: &System<CApp>, id: NodeId) -> *mut c_void {
         NodeId::D(d) => system.application_pointer_d(d),
         NodeId::R(r) => system.application_pointer_r(r),
         NodeId::E(e) => system.application_pointer_e(e),
+        NodeId::P(p) => system.application_pointer_p(p),
     }
     .as_raw()
 }
@@ -44,6 +45,7 @@ fn change_of(system: &mut System<CApp>, id: NodeId, app: *mut c_void) {
         NodeId::D(d) => system.change_pointer_d(d, app),
         NodeId::R(r) => system.change_pointer_r(r, app),
         NodeId::E(e) => system.change_pointer_e(e, app),
+        NodeId::P(p) => system.change_pointer_p(p, app),
     }
 }
 
@@ -54,6 +56,7 @@ fn evaluation_type_of(system: &System<CApp>, id: NodeId) -> ffi::DCM_evaluation_
         NodeId::D(d) => system.last_evaluation_type_d(d),
         NodeId::R(r) => system.last_evaluation_type_r(r),
         NodeId::E(e) => system.last_evaluation_type_e(e),
+        NodeId::P(p) => system.last_evaluation_type_p(p),
     })
 }
 

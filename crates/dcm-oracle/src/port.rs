@@ -35,7 +35,7 @@ use dcm_core::manager::Resolutions;
 use dcm_core::model::arena::Id;
 use dcm_core::system::System;
 use dcm_core::system::curves::HelpDimension;
-use dcm_core::system::delete::{d_handle, e_handle, g_handle, r_handle, v_handle};
+use dcm_core::system::delete::{d_handle, e_handle, g_handle, p_handle, r_handle, v_handle};
 use dcm_core::system::e_node::ENode;
 use dcm_core::system::nodes::{DNode, GNode, RNode};
 use dcm_core::system::p_node::PNode;
@@ -116,6 +116,7 @@ impl PortState {
             PortPointer::R(r) => Some(r_handle(r)),
             PortPointer::E(e) => Some(e_handle(e)),
             PortPointer::V(v) => Some(v_handle(v)),
+            PortPointer::P(p) => Some(p_handle(p)),
             _ => None,
         };
         if let Some(handle) = handle {

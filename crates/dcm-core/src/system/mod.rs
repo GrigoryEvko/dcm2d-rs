@@ -495,6 +495,8 @@ pub struct System<F> {
     /// (+312) and the star (+320). The port keeps the data here, thus the d node has no field for it. Refer to
     /// [`relative_transform`].
     pub equal_relative_transforms: std::collections::HashMap<Id<DNode>, relative_transform::EqualRelativeTransformD>,
+    /// The p nodes, their lists, and their links to the other nodes (task B.2, part p). Refer to [`p_node`].
+    pub p_nodes: p_node::PNodes,
 }
 
 impl<F: Application> System<F> {
@@ -557,6 +559,7 @@ impl<F: Application> System<F> {
             split_nodes: split_off::SplitNodes::default(),
             patterned_2d: std::collections::HashMap::new(),
             equal_relative_transforms: std::collections::HashMap::new(),
+            p_nodes: p_node::PNodes::default(),
         }
     }
 }

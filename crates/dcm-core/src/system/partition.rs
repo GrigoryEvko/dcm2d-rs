@@ -151,6 +151,7 @@ impl<F: Application> System<F> {
         if self.user_abort(false) {
             return true;
         }
+        self.stop_at_p_nodes_in(main, "the walk of partition()", 0x6a_c5a0);
         let numbers = self.number_groups();
         if numbers.count > 0 {
             let mut array = Vec::with_capacity(usize::try_from(numbers.count).unwrap_or(0));
