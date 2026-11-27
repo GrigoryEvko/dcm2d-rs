@@ -89,8 +89,10 @@ fn the_help_point_of_a_vector_end_is_its_projection_onto_the_geometry() {
     let hp = vector_end_help_point(&end, &c, &globals());
     assert_eq!(hp.base, Vec2::new(-1.0, 0.0));
     // The turning point keeps the point of the circle that is nearer to the help point.
+    let g = globals();
     let (mut hc, mut hp) = (hp, HelpVector::default());
-    circle_point_turning_point(&c, &mut hc, &point(3.0, 0.0), &mut hp, &globals());
+    let h = hc.vector(g.view.state, true);
+    circle_point_turning_point(&c, h, &point(3.0, 0.0), &mut hc, &mut hp, &g.view);
     assert_eq!((hc.base, hp.base), (Vec2::new(-1.0, 0.0), Vec2::new(3.0, 0.0)));
 }
 
@@ -140,7 +142,8 @@ fn a_tangent_line_and_a_circle_with_a_help_point_on_the_circle_use_the_turning_p
     );
     let (mut hc, mut hl) = (HelpVector::default(), HelpVector::default());
     hc.new_vector(Vec2::new(0.0, 1.0));
-    circle_line_turning_point(&c, &mut hc, &through, &mut hl, &g);
+    let h = hc.vector(g.view.state, true);
+    circle_line_turning_point(&c, h, &through, &mut hc, &mut hl, &g.view, g.linear);
     assert_eq!((hc.base, hl.base), (Vec2::new(0.0, 1.0), Vec2::ZERO));
     // The TANGENT 46 of x2_comsol_params (step 106): the line 2 and the circle 12 with the help point (0.9, 0.3).
     // Measured with gdb at 0x2b7346: the root 79.
