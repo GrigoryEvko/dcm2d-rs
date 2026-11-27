@@ -97,7 +97,7 @@ impl GeometrySolver<'_> {
     /// | 1 | `compute_from_one(T)` |
     /// | 2, no geometry | `compute_from_two_rigid(T, 0, 1)` |
     /// | 2, an ellipse | `ellipse_compute_from_two` |
-    /// | 2, a circle | `variable_circle_compute_from_two`, unless +1656 is set, or the two bytes +129 are set, or a partner is a curve (alias 3) and the two counts +124 do not add to 3 |
+    /// | 2, a circle | [`Self::variable_circle_compute_from_two`], unless +1656 is set, or the two bytes +129 are set, or a partner is a curve (alias 3) and the two counts +124 do not add to 3 |
     /// | 2, other geometries, and the circle cases that the last row excludes | if the byte +88 of bond 0 is set: bond 0 +64 := +72. Then, if the byte +88 of bond 1 is set: bond 1 +64 := +72 and `compute_from_two_rigid(T, 0, 1)`. Else 0 |
     /// | 3, 4 | as [`Self::compute_geometry`], into T |
     /// | other | 0 |
@@ -119,7 +119,7 @@ impl GeometrySolver<'_> {
                         || ((a.gm_alias_f() == curve || b.gm_alias_f() == curve)
                             && a.n_constraints.wrapping_add(b.n_constraints) != 3);
                     if kind == GeometryKind::CIRCLE && !excluded {
-                        not_ported("variable_circle_compute_from_two", 0x58_fab0, "G.7");
+                        return self.variable_circle_compute_from_two(t);
                     }
                     self.compute_values_then_two_rigid(t)
                 }

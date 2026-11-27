@@ -19,6 +19,8 @@ use super::points_lines::two_bonds::r_2d;
 use super::s_index::singular_index;
 use crate::branch::jbe;
 use crate::model::kinds::{ConstraintKind, GeometryKind};
+use crate::model::status::TStatus;
+use crate::model::transform::Transform2d;
 use crate::resolve::s_index::{SIndex, SIndexCase};
 
 /// Panic for a function of the non-rigid s index that this port does not have yet.
@@ -160,6 +162,19 @@ fn r_c_pl(a1: &mut BondData, a2: &mut BondData) -> i32 {
     }
     let root = q + 1;
     root + 4 * i32::from(linear > t.abs())
+}
+
+/// Move a variable circle through a point (the bond `a1`) and tangent to a line (the bond `a2`):
+/// `DCM2_t_c_pl(a1, a2, root, negative, T)` (0x2e1fd0).
+///
+/// Measured with `gdb` in `x2_comsol_circles`: six calls from the row 4 of
+/// [`GeometrySolver::variable_circle_compute_from_two`] (0x58fe88), each with the status 2.
+///
+/// # Panics
+///
+/// Always: the construction comes with task G.7.
+fn t_c_pl(_a1: &mut BondData, _a2: &mut BondData, _root: i32, _negative: bool, _t: &mut Transform2d) -> TStatus {
+    not_ported("DCM2_t_c_pl", 0x2e_1fd0, "G.7")
 }
 
 /// The s index of two bonds of a variable circle: `DCM2_singular_index_ud(a1, a2)` (0x96dfc0). O(1).
@@ -307,6 +322,49 @@ impl GeometrySolver<'_> {
             _ => not_ported(
                 &format!("the row {row} of variable_circle_root_from_two_non_rigid"),
                 0x58_cc10,
+                "G.7",
+            ),
+        }
+    }
+
+    /// Construct a variable circle with two bonds into the transform T:
+    /// `DCM2_geometry_solver::variable_circle_compute_from_two(T)` (0x58fab0). [`GeometrySolver::compute`] calls it
+    /// for two bonds and a circle geometry. O(1) plus the construction.
+    ///
+    /// 1. The two bonds go through `convert_from_midpoint`. Then v0 and v1 are their values +72.
+    /// 2. The row is `4·alias(b0) + alias(b1)` of the partners, plus 16 if b0 holds the centre (+129), plus 32 if b1
+    ///    holds the centre.
+    /// 3. The row 4 (a line partner, then a point partner) gives `DCM2_t_c_pl(b1, b0, root, 0 > v1, T)`, with the
+    ///    root of the solver (+1644). `comisd 0, v1` with `setnbe` gives `false` for a NaN.
+    /// 4. A status that is not 0, with one bond to the centre, goes to `DCM2_t_c_cp_1d`. The row 4 has no bond to the
+    ///    centre, thus its result is the status of `DCM2_t_c_pl`.
+    ///
+    /// Measured in `x2_comsol_circles` (six calls from `DCM2_variable_circle_set_g_g_compute`): the row 4.
+    ///
+    /// # Panics
+    ///
+    /// For each row other than 4 (task G.7), and in `DCM2_t_c_pl` (0x2e1fd0, task G.7).
+    pub fn variable_circle_compute_from_two(&mut self, t: &mut Transform2d) -> TStatus {
+        self.bonds[0].convert_from_midpoint();
+        self.bonds[1].convert_from_midpoint();
+        let (b0, b1) = (&self.bonds[0], &self.bonds[1]);
+        let v1 = b1.effective_value;
+        let mut row = b0.gm_alias_f().0.wrapping_mul(4).wrapping_add(b1.gm_alias_f().0);
+        if b0.to_centre {
+            row = row.wrapping_add(16);
+        }
+        if b1.to_centre {
+            row = row.wrapping_add(32);
+        }
+        match row {
+            4 => {
+                let root = self.root;
+                let (first, second) = self.bonds.split_at_mut(1);
+                t_c_pl(&mut second[0], &mut first[0], root, 0.0 > v1, t)
+            }
+            _ => not_ported(
+                &format!("the row {row} of variable_circle_compute_from_two"),
+                0x58_fab0,
                 "G.7",
             ),
         }
@@ -499,6 +557,30 @@ mod tests {
         assert!(
             side.contains("DCM2_r_c_pl with the centre not on the negative side of the line (0x2e28d7)"),
             "{side}"
+        );
+    }
+
+    #[test]
+    fn the_row_4_of_the_variable_circle_compute_goes_to_t_c_pl() {
+        let text = |r: std::thread::Result<TStatus>| *r.expect_err("a panic").downcast::<String>().expect("a text");
+        // The line bond first, thus the row 4.
+        let on_line = on_circle(2.4, 0.6, 0.6, line((-0.5, 0.0), (1.0, 0.0)), ConstraintKind::TANGENT);
+        let on_point = on_circle(2.4, 0.6, 0.6, point(0.3, 0.8), ConstraintKind::COINCIDENT);
+        let mut s = solver(on_line, on_point);
+        let mut t = Transform2d::IDENTITY;
+        let row4 = text(std::panic::catch_unwind(move || {
+            s.variable_circle_compute_from_two(&mut t)
+        }));
+        assert!(row4.contains("DCM2_t_c_pl (0x2e1fd0)"), "{row4}");
+        // The point bond first: the row 1.
+        let mut s = solver(on_point, on_line);
+        let mut t = Transform2d::IDENTITY;
+        let row1 = text(std::panic::catch_unwind(move || {
+            s.variable_circle_compute_from_two(&mut t)
+        }));
+        assert!(
+            row1.contains("the row 1 of variable_circle_compute_from_two (0x58fab0)"),
+            "{row1}"
         );
     }
 

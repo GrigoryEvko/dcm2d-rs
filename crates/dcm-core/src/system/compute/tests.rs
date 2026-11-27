@@ -545,7 +545,7 @@ fn a_variable_circle_tangent_to_a_line_and_through_a_point_has_the_root_1() {
 }
 
 #[test]
-#[should_panic(expected = "variable_circle_compute_from_two (0x58fab0)")]
+#[should_panic(expected = "DCM2_t_c_pl (0x2e1fd0)")]
 fn the_compute_of_a_variable_circle_tangent_to_a_line_goes_to_the_solver() {
     let (mut s, c, h1, h2) = tangent_circle();
     let mut t = Transform2d::IDENTITY;
