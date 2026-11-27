@@ -1198,7 +1198,8 @@ impl<F: Application> System<F> {
     /// 4. The test of two parallel lines needs `position_only_partner` (slot 59) of the partner to be this node.
     ///    A node with no split child data (+112) gives null, thus the test does nothing in the slice.
     /// 5. `apply_internal` (slot 188) gives 2 for a point or a line. A circle takes the value of its radius node
-    ///    (`apply_circle_internal`). Then the `DCM2_computer` loop.
+    ///    (`apply_circle_internal`), and an ellipse the values of its radius nodes (`apply_ellipse_internals`). Then
+    ///    the `DCM2_computer` loop.
     /// 6. `unacceptable_geometry_solution` (slot 76) needs conic node data. The result is the worse status.
     /// 7. Status only: the result with no write. A failure: the solve statistic 8 (task K.2) and the scaling bonds
     ///    (the counts of the global data +104 thru +112 are 0 in the slice). Then `set_worst_t_status`.
@@ -1206,8 +1207,8 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For the open paths of a circle (task G.7), an ellipse (task B.3), and for the incremental marks of the types 4
-    /// to 6 (task K.5).
+    /// For the open paths of a circle and an ellipse (task G.7), and for the incremental marks of the types 4 to 6
+    /// (task K.5).
     pub fn g_node_compute(&mut self, g: Id<GNode>, args: &ComputeArgs) -> bool {
         if self.g_nodes[g].chain.is_some() {
             return self.chain_compute(g, args);
@@ -1259,7 +1260,7 @@ impl<F: Application> System<F> {
         }
         let s0 = match self.geometry(g).kind {
             GeometryKind::CIRCLE => self.apply_circle_internal(g),
-            GeometryKind::ELLIPSE => not_ported("DCM2_g_node::apply_ellipse_internals", 0x8f_d530, "B.3"),
+            GeometryKind::ELLIPSE => self.apply_ellipse_internals(g),
             _ => TStatus::Exact,
         };
         let t = self

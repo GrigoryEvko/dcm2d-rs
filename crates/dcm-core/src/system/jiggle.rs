@@ -317,17 +317,19 @@ impl<F: Application> System<F> {
         slot.offset_2 += delta;
     }
 
-    /// `DCM2_gm_jiggle(geometry, factor, size, rotate, zero_offsets)` (0x5c25c0) for a point, a line, or a circle.
+    /// `DCM2_gm_jiggle(geometry, factor, size, rotate, zero_offsets)` (0x5c25c0) for a point, a line, a circle, an
+    /// ellipse, or a pattern.
     ///
     /// The transform of [`PerturbationGenerator::make_transform4`] goes into the slot of the apply-transforms state,
     /// unless "use best code" (manager globals +19) is set and the type bit has a bit of 0xF0000. A circle then gets
-    /// the offset 1 `(r + o1) − r`, with the radius r read two times after the transform. The model box at g2
-    /// globals +72 is null in the slice, thus the byte +19 of the generator stays clear.
+    /// the offset 1 `(r + o1) − r`, with the radius r read two times after the transform. An ellipse gets its two
+    /// offsets from `System::jiggle_ellipse_offsets`. The model box at g2 globals +72 is null in the slice, thus the
+    /// byte +19 of the generator stays clear.
     ///
     /// # Panics
     ///
-    /// For the types 3 and 18 thru 21, which have their own offsets (tasks B.3 and B.4). The pattern types 16 and 17
-    /// get their offset from `System::jiggle_pattern_offset`, and the type 25 gets its two offsets from
+    /// For the types 18 thru 21, which have their own offsets (task B.4). The pattern types 16 and 17 get their
+    /// offset from `System::jiggle_pattern_offset`, and the type 25 gets its two offsets from
     /// `System::jiggle_pattern_2d_offsets`.
     pub fn gm_jiggle(&mut self, g: Id<GNode>, factor: f64, size: f64, rotate: bool, zero_offsets: bool) {
         let generator = PerturbationGenerator::new(&self.globals, size, rotate);
@@ -347,12 +349,10 @@ impl<F: Application> System<F> {
                 let delta = sum - self.circle_radius(g, true);
                 self.then_offset_1(g, delta);
             }
+            3 => self.jiggle_ellipse_offsets(g, offset_1, offset_2),
             16 | 17 => self.jiggle_pattern_offset(g, offset_1),
             25 => self.jiggle_pattern_2d_offsets(g, offset_1, offset_2),
-            3 | 18..=21 => panic!(
-                "the jiggle of the geometry type {} comes with tasks B.3 and B.4",
-                kind.0
-            ),
+            18..=21 => panic!("the jiggle of the geometry type {} comes with task B.4", kind.0),
             _ => {}
         }
     }

@@ -733,6 +733,60 @@ pub fn t_p_pa(b: &mut BondData, t: &mut Transform2d) -> TStatus {
     TStatus::Exact
 }
 
+/// The construction of an ellipse that moves with a point partner: `DCM2_t_pa_p(b, T, a3)` (0x789930) with no
+/// discontinuity. T gets the translation that puts the ellipse at the point, and the help parameter of the end of the
+/// ellipse gets the parameter t. The result is [`TStatus::Exact`]. O(k) in the iterations of the projection.
+///
+/// 1. q is the value of the partner (`gm_value_f`). The side of the end of the partner ([`pn_discon_side_f`]) 2 gives
+///    t of [`dm_get_parameter`] on the end of the ellipse (+24), with the ellipse as the curve. The result of the
+///    function is not read, and the discontinuity of the `nr_info` is null for an ellipse. The other sides give
+///    `current_parameter` (0x2be2d0), that is [`current_parameter_f`] of the end of the ellipse.
+/// 2. s = −1.0 if the root ([`BondData::kept_root`]) is 2, else 1.0. Then sv = s·v, with v = +64.
+/// 3. `DCM2_parametric_derivatives` (0x77cdb0, then 0x77c850): P and P′ at t (slot 61 with `true` and the side), and
+///    u = P′/w with w = √(P′·P′). If w < ε (`cmpltsd` and `blendvpd`, thus a NaN stays), w is 1.0.
+/// 4. The translation is q − (P + sv·(u.y, −u.x)).
+/// 5. [`dm_set_help_parameter`] of the ellipse with t, then `then_translate`, and the result 2.
+///
+/// The argument `a3` has no effect. The path with a discontinuity (`DCM2_discontinuity_checker`) does not occur for an
+/// ellipse.
+///
+/// # Panics
+///
+/// For a geometry that moves that is not an ellipse (task G.7), for a bond with no dimension data (task B.3), and for
+/// the panics of [`dm_get_parameter`] and [`current_parameter_f`].
+pub fn t_pa_p(b: &mut BondData, t: &mut Transform2d) -> TStatus {
+    let globals = b.globals;
+    let ctx = globals.view;
+    let curve = *b.moving();
+    assert!(
+        curve.kind == GeometryKind::ELLIPSE,
+        "DCM2_t_pa_p (0x789930) of the geometry type {} comes with task G.7",
+        curve.kind.0
+    );
+    let q = b.gm_value_f();
+    let data = b
+        .dimension
+        .expect("DCM2_t_pa_p (0x789930) of a bond with no dimension data comes with task B.3");
+    let moving_first = b.order;
+    let parameter = if pn_discon_side_f(b) == 2 {
+        dm_get_parameter(&data, moving_first, &curve, b.fixed(), &globals).1
+    } else {
+        current_parameter_f(&data, moving_first, &ctx)
+    };
+    let sign = if b.kept_root() == 2 { -1.0 } else { 1.0 };
+    let sv = sign * b.value;
+    let e = curve.ellipse_evaluator(&ctx, parameter, true);
+    let w = d3u::maths::sqrt(e.first.dot(e.first));
+    let w = if w < globals.epsilon { 1.0 } else { w };
+    let u = div(e.first, w);
+    let translation = q - (e.point + Vec2::new(u.y, -u.x) * sv);
+    if let Some(d) = b.dimension.as_mut() {
+        dm_set_help_parameter(d, moving_first, curve.kind, parameter, ctx.state);
+    }
+    t.then_translate(translation);
+    TStatus::Exact
+}
+
 /// `DCM2_get_dimension_points(g1, g2, data, root, h1, h2)` (0x38dea0) for a point g1 and an ellipse g2 with a help
 /// parameter at the end of the ellipse (end 1), with stack help points h1 and h2 (`unmapped` 0) and the manager globals
 /// byte +19 clear. The result is 3, the point of h1, and the point of h2. O(1).
@@ -1123,6 +1177,52 @@ mod tests {
         let mut b = BondData::new(Some(free), Some(point(0.5, 0.2)), Some(d), false, 0.0, None, globals());
         assert_eq!(r_pa_p(&mut b), 0);
         assert_eq!(b.kept_root(), 2);
+    }
+
+    #[test]
+    fn t_pa_p_moves_the_ellipse_to_the_point_and_writes_the_help_parameter() {
+        let mut d = data(ConstraintKind::COINCIDENT, 0.0);
+        let mut end = ParameterEnd::new(false);
+        end.help.base = 0.5;
+        d.parameters[1] = Some(end);
+        d.help_points = [false, true];
+        let free = BondGeometry::new(
+            GeometryKind::ELLIPSE,
+            GeometryValue::Ellipse {
+                centre: Vec2::ZERO,
+                direction: Vec2::new(1.0, 0.0),
+                major_radius: 3.0,
+                minor_radius: 2.0,
+            },
+        );
+        let ctx = globals().view;
+        let q = Vec2::new(3.5, 1.0);
+        let mut b = BondData::new(Some(free), Some(point(q.x, q.y)), Some(d), false, 0.0, None, globals());
+        let mut t = Transform2d::IDENTITY;
+        assert_eq!(t_pa_p(&mut b, &mut t), TStatus::Exact);
+        // The parameter of the relax goes into the help parameter of the ellipse, and the translation is q − P.
+        let end = b.dimension.expect("dimension data").parameters[1].expect("an end");
+        assert_eq!((end.mask & 1, end.status), (1, 2));
+        let parameter = end.help.parameter(ctx.state, true);
+        let e = free.ellipse_evaluator(&ctx, parameter, true);
+        assert_eq!(Vec2::new(t.tx, t.ty), q - e.point);
+        // The value 1 with the root 2 gives the sign −1: q − (P − (u.y, −u.x)).
+        let mut b = BondData::new(Some(free), Some(point(q.x, q.y)), Some(d), false, 1.0, None, globals());
+        b.value = 1.0;
+        b.set_root(2);
+        let mut t = Transform2d::IDENTITY;
+        assert_eq!(t_pa_p(&mut b, &mut t), TStatus::Exact);
+        let w = d3u::maths::sqrt(e.first.dot(e.first));
+        let u = div(e.first, w);
+        assert_eq!(Vec2::new(t.tx, t.ty), q - (e.point + Vec2::new(u.y, -u.x) * -1.0));
+    }
+
+    #[test]
+    #[should_panic(expected = "DCM2_t_pa_p (0x789930) of the geometry type 0 comes with task G.7")]
+    fn t_pa_p_of_a_point_that_moves_stops() {
+        let mut b = bond(ConstraintKind::DISTANCE);
+        let mut t = Transform2d::IDENTITY;
+        let _ = t_pa_p(&mut b, &mut t);
     }
 
     /// The bond of a call of `DCM2_t_p_pa` in the second `re_evaluate` of `b3_point_ellipse_distance` (the value 0.5):

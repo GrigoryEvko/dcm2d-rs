@@ -248,7 +248,7 @@ impl GeometrySolver {
     /// | 1 (P, L) | `DCM2_t_p_l(T)` |
     /// | 28 (L, P) | `DCM2_t_l_p(T)` |
     /// | 29, 44 (L, L) | `DCM2_t_l_l_a(T, +1680)` |
-    /// | 3, 84 | CONCENTRIC (2): `DCM2_t_p_p(T)`. CONIC_CONSTRAINT (78): task B.3. Other types: 3 gives `DCM2_t_p_pa(T)` ([`super::ellipse::t_p_pa`]), and 84 task G.7 |
+    /// | 3, 84 | CONCENTRIC (2): `DCM2_t_p_p(T)`. CONIC_CONSTRAINT (78): task B.3. Other types: 3 gives `DCM2_t_p_pa(T)` ([`super::ellipse::t_p_pa`]), and 84 gives `DCM2_t_pa_p(T)` ([`super::ellipse::t_pa_p`]) |
     /// | 31, 85, 449, 451 | the line and curve constructions (task G.7) |
     /// | 87 | +124 = 2 and CONCENTRIC: `DCM2_t_p_p(T)`. +124 = 3 and COINCIDENT, or +124 = 5: task B.3. Other counts from 1 to 3: task G.7. +124 = 4, more than 5, or less than 1: 0 |
     /// | 464 | `DCM2_t_make_identical` of two linear patterns (task B.4) |
@@ -291,7 +291,7 @@ impl GeometrySolver {
             3 | 84 if b.kind == ConstraintKind::CONCENTRIC => t_p_p(b, t),
             3 | 84 if b.kind == ConstraintKind::CONIC_CONSTRAINT => not_ported("DCM2_t_p_cc", 0x78_91b0, "B.3"),
             3 => super::ellipse::t_p_pa(&mut self.bonds[0], t),
-            84 => not_ported("DCM2_t_pa_p", 0x78_9930, "G.7"),
+            84 => super::ellipse::t_pa_p(&mut self.bonds[0], t),
             28 => t_l_p(b, t),
             29 | 44 => t_l_l_a(b, t, self.preferred_centre),
             31 if angle => not_ported("DCM2_t_l_pa_a", 0x78_ab30, "G.7"),
