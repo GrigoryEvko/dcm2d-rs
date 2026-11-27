@@ -21,7 +21,9 @@
 //! | `IMPLIED_COINCIDENCES` | 13, then 21 (removed) |
 //! | `SYSTEM_RADII` | 2 (removed) |
 //! | `EQUAL_SCALAR_STATUS` | 15 (removed) |
-//! | [`NOT_MEASURED`] | 24, then 20, then 22, then 24, then 25, then 29, then 14 |
+//! | `UNIFY_STATUSES` | 3 (removed) |
+//! | [`PP_ALIGNMENT_FREE_STAGE`] | 6 |
+//! | [`NOT_MEASURED`] | 24, then 20, then 22, then 24, then 25, then 29, then 14, then 5 |
 //!
 //! The merge of the zero triangle rule of `strip_zero_triangles` (0xa288e0, task B.5, part x) removed the 8 rows of
 //! the second COINCIDENT in `x2_comsol_model1`, `model2`, `polygon`, and `fillet`: the type 6 (the port had 4) and the
@@ -69,12 +71,42 @@
 //! not a geometry. The equal size compares the value of its scalar freedom in the present state and in the jiggled
 //! state, thus the port keeps the five transforms of that scalar freedom (`dcm_core::model::scalar_freedom`). No new
 //! row showed.
+//!
+//! The port of `unify_statuses_after_preprocessing` (0x6336a0, decompiled line 2290 of `prune_overconstrained`, task
+//! X.6, part d) removed the 3 rows of a g node of the unknown list after the constraint balance (step 25) of
+//! `p4_linear_pattern`, `p4_linear_pattern_numeric`, and `p4_pattern_2d`. The original gives each s node of ten lists
+//! the s status of the higher rank of its slots 0 and 1 in its three slots. A solve writes the s statuses again, thus
+//! only a constraint balance shows the difference. No new row showed.
+//!
+//! The 6 rows of the root lock bit 0x00800000 have the measured cause [`PP_ALIGNMENT_FREE_STAGE`].
 
 /// The suffix of the name of the variant with the query callbacks.
 const QUERIES_SUFFIX: &str = "_with_queries";
 
 /// The cause of a row that the task X.6 did not measure.
 pub const NOT_MEASURED: &str = "the cause is not measured (task X.6)";
+
+/// The cause of the root lock bit 0x00800000 in the data flags of a PARALLEL d node of the system dimension list
+/// (task X.6, part d). The port has no `DCM2_pp_alignment_handler`.
+///
+/// Measured with `gdb` (watchpoints on the flag word +120 of the dimension data, and breakpoints in the handler):
+///
+/// - The writer is `DCM2_pp_alignment_handler::set_roots` (0x85c890): the branch of a d node with
+///   `pp_alignment_type` sets the circle root (`set_circle_root(r, 1, 0)` at 0x85c9ab) from the alignment classes
+///   (g node +164) of its two ends, and then the bit 0x800000 (0x85c9b4).
+/// - The caller is `free_stage` (0x85de10), which `prune_overconstrained` (0x644410, decompiled line 1610) calls
+///   after the type 41 loop. It runs only if the pp counter (global data +172) is not 0. It calls `do_free_bonds`
+///   (0x85d6f0) and then `set_roots` on the lists +104, +144, +120, and +128, then `flag_OD_loops` (0x85cea0).
+/// - The alignment classes come from `alignment_specified_stage` (0x85cca0, decompiled line 682, with `propagate`,
+///   0x85c0c0) and from `do_free_bonds`, which sorts the d nodes (a quick sort with the seed 1234) and calls `add_one`
+///   (0x85d390).
+///
+/// In `p4_linear_pattern`, `set_roots` sets the root 1 of the PARALLEL with the creation number 4 in each solve. In
+/// `x2_comsol_mirror`, the first solve gives three hits (one of the type 5 and two of the type 4), and the second
+/// solve also pushes two PARALLEL d nodes in `do_free_bonds`. `flag_OD_loops` gives no d node in the two scenarios.
+/// The port of the handler is approximately 1000 decompiled lines (task X.6, open).
+pub const PP_ALIGNMENT_FREE_STAGE: &str =
+    "DCM2_pp_alignment_handler::free_stage (0x85de10) and set_roots (0x85c890) have no port (task X.6)";
 
 /// The known state differences: the scenario name (with no suffix for the two variants), the text of the difference,
 /// and the cause.
@@ -85,15 +117,12 @@ pub const KNOWN_STATE: &[(&str, &str, &str)] = &[
     ("k6_chain_four", "status after step 8, partition 0, list resolved, position 2, node 0: original 11, port 10", NOT_MEASURED),
     ("k6_square", "s_status after step 8, partition 0, list resolved, position 2, node 0: original [13, 11, 11], port [11, 11, 11]", NOT_MEASURED),
     ("k6_square", "status after step 8, partition 0, list resolved, position 2, node 0: original 11, port 10", NOT_MEASURED),
-    ("p4_linear_pattern", "data_flags after step 14, partition 0, list system_dimensions, position 4, node 0: original 0x228000d0, port 0x220000d0", NOT_MEASURED),
-    ("p4_linear_pattern", "s_status after step 25, partition 0, list unknown, position 0, node 3: original [13, 13, 13], port [12, 13, 11]", NOT_MEASURED),
-    ("p4_linear_pattern_numeric", "data_flags after step 14, partition 0, list system_dimensions, position 4, node 0: original 0x228000d0, port 0x220000d0", NOT_MEASURED),
-    ("p4_linear_pattern_numeric", "s_status after step 25, partition 0, list unknown, position 0, node 3: original [13, 13, 13], port [12, 13, 11]", NOT_MEASURED),
-    ("p4_pattern_2d", "s_status after step 25, partition 0, list unknown, position 0, node 4: original [13, 13, 13], port [12, 13, 11]", NOT_MEASURED),
-    ("x2_comsol_circles", "data_flags after step 215, partition 2, list system_dimensions, position 2, node 0: original 0x228000d0, port 0x220000d0", NOT_MEASURED),
-    ("x2_comsol_mirror", "data_flags after step 93, partition 1, list system_dimensions, position 2, node 0: original 0x228000d0, port 0x220000d0", NOT_MEASURED),
-    ("x2_comsol_pattern", "data_flags after step 114, partition 1, list system_dimensions, position 2, node 0: original 0x228000d0, port 0x220000d0", NOT_MEASURED),
-    ("x2_comsol_points", "data_flags after step 120, partition 5, list system_dimensions, position 2, node 0: original 0x228000d0, port 0x220000d0", NOT_MEASURED),
+    ("p4_linear_pattern", "data_flags after step 14, partition 0, list system_dimensions, position 4, node 0: original 0x228000d0, port 0x220000d0", PP_ALIGNMENT_FREE_STAGE),
+    ("p4_linear_pattern_numeric", "data_flags after step 14, partition 0, list system_dimensions, position 4, node 0: original 0x228000d0, port 0x220000d0", PP_ALIGNMENT_FREE_STAGE),
+    ("x2_comsol_circles", "data_flags after step 215, partition 2, list system_dimensions, position 2, node 0: original 0x228000d0, port 0x220000d0", PP_ALIGNMENT_FREE_STAGE),
+    ("x2_comsol_mirror", "data_flags after step 93, partition 1, list system_dimensions, position 2, node 0: original 0x228000d0, port 0x220000d0", PP_ALIGNMENT_FREE_STAGE),
+    ("x2_comsol_pattern", "data_flags after step 114, partition 1, list system_dimensions, position 2, node 0: original 0x228000d0, port 0x220000d0", PP_ALIGNMENT_FREE_STAGE),
+    ("x2_comsol_points", "data_flags after step 120, partition 5, list system_dimensions, position 2, node 0: original 0x228000d0, port 0x220000d0", PP_ALIGNMENT_FREE_STAGE),
 ];
 
 /// Return the text and the cause of each known state difference of a scenario variant: the rows with the name of the

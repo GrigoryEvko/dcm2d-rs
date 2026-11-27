@@ -67,6 +67,35 @@ fn rank(table: &[i32; 12], status: i32) -> Option<i32> {
     usize::try_from(status).ok().and_then(|i| table.get(i)).copied()
 }
 
+/// The rank of an s status in `DCM2_s_node::unify_statuses_after_preprocessing` (0x9d6950): the two jump tables of
+/// the statuses 0 thru 16 give 23, 26, 22, 21, 24, 25, and 0 to the statuses 0, 2, 4, 5, 14, 15, and 16. Each other
+/// status (also a value more than 16 or less than 0, with the unsigned compare `ja`) is its own rank.
+const fn unify_rank(status: i32) -> i32 {
+    match status {
+        0 => 23,
+        2 => 26,
+        4 => 22,
+        5 => 21,
+        14 => 24,
+        15 => 25,
+        16 => 0,
+        _ => status,
+    }
+}
+
+/// `DCM2_s_node::unify_statuses_after_preprocessing()` (0x9d6950): the three s statuses (+72, +76, +80) all get the
+/// status of slot 1 if its rank is the same as or more than the rank of slot 0 (`cmovge`, a signed compare), else
+/// the status of slot 0. O(1).
+#[must_use]
+pub const fn unify_s_statuses(s: [i32; 3]) -> [i32; 3] {
+    let unified = if unify_rank(s[1]) >= unify_rank(s[0]) {
+        s[1]
+    } else {
+        s[0]
+    };
+    [unified; 3]
+}
+
 /// `DCM2_worse_d_node_status(a, b)` (0x9d6e00): `a` if the rank of `b` is more than the rank of `a`, else `b`. A
 /// value of `a` more than 11 (unsigned) has the rank 0, and a value of `b` more than 11 gives `b`. O(1).
 #[must_use]
@@ -399,6 +428,52 @@ impl<F: Application> System<F> {
         }
         self.partitions[p].solved_statuses_set = true;
         true
+    }
+
+    /// `DCM2_idimension_system::unify_statuses_after_preprocessing()` (0x6336a0), which `prune_overconstrained`
+    /// (0x644410, decompiled line 2290) calls. O(n) in the nodes of the lists.
+    ///
+    /// Slot 34 of each s node of ten lists, in this sequence: the dimension list (+104), the system dimension list
+    /// (+144), the radius list (+160), the system radius list (+152), the resolved list (+72), the unresolved list
+    /// (+80), the unknown list (+56), the unresolvable list (+88), the equation list (+184), and the system equation
+    /// list (+200). `DCM2_s_node_list::unify_statuses_after_preprocessing` (0x9d6700) inlines slot 34 of
+    /// `DCM2_s_node` (0x9d6950, [`unify_s_statuses`]), and no class has a different slot 34. The port has no system
+    /// equation list.
+    pub fn unify_statuses_after_preprocessing(&mut self, p: Id<Partition>) {
+        let part = &self.partitions[p];
+        let d_lists = [Some(part.dimensions), Some(part.system_dimensions)];
+        let r_lists = [part.radii, part.system_radii];
+        let g_lists = [
+            Some(part.resolved),
+            Some(part.unresolved),
+            Some(part.unknown),
+            part.plan.unresolvable,
+        ];
+        let equations = part.equations;
+        for list in d_lists.into_iter().flatten() {
+            for d in nodes_of(&self.d_nodes, &self.d_lists, list) {
+                let node = &mut self.d_nodes[d];
+                node.s_status = unify_s_statuses(node.s_status);
+            }
+        }
+        for list in r_lists.into_iter().flatten() {
+            for r in nodes_of(&self.r_nodes, &self.r_lists, list) {
+                let node = &mut self.r_nodes[r];
+                node.s_status = unify_s_statuses(node.s_status);
+            }
+        }
+        for list in g_lists.into_iter().flatten() {
+            for g in nodes_of(&self.g_nodes, &self.g_lists, list) {
+                let node = &mut self.g_nodes[g];
+                node.s_status = unify_s_statuses(node.s_status);
+            }
+        }
+        if let Some(list) = equations {
+            for e in nodes_of(&self.e_nodes, &self.e_lists, list) {
+                let node = &mut self.e_nodes[e];
+                node.s_status = unify_s_statuses(node.s_status);
+            }
+        }
     }
 }
 
@@ -1220,6 +1295,43 @@ mod tests {
     use crate::model::transform::Transform2d;
     use crate::system::test_app::{Shape, TestApp};
     use dcm_types::AppPtr;
+
+    /// The unify rule of 0x9d6950, with the measured statuses of the constraint balance (step 25) of
+    /// `p4_linear_pattern`: the point 3 goes from [12, 13, 11] to [13, 13, 13], and the fixed point 2 and line 1 from
+    /// [12, 11, 11] to [12, 12, 12]. The ranks of the jump tables put 16 first and 2 last.
+    #[test]
+    fn the_unify_gives_the_three_slots_the_status_of_the_higher_rank() {
+        assert_eq!(unify_s_statuses([12, 13, 11]), [13; 3]);
+        assert_eq!(unify_s_statuses([12, 11, 11]), [12; 3]);
+        assert_eq!(unify_s_statuses([16, 1, 11]), [1; 3]);
+        assert_eq!(
+            unify_s_statuses([2, 0, 11]),
+            [2; 3],
+            "the rank of 2 (26) is more than the rank of 0 (23)"
+        );
+        assert_eq!(
+            unify_s_statuses([5, 4, 11]),
+            [4; 3],
+            "the rank of 4 (22) is more than the rank of 5 (21)"
+        );
+        assert_eq!(unify_s_statuses([1, 16, 11]), [1; 3]);
+        assert_eq!(
+            unify_s_statuses([-1, 3, 11]),
+            [3; 3],
+            "a negative status is its own rank"
+        );
+    }
+
+    /// The unify of a partition writes the s statuses of each node of the resolved list (0x6336a0).
+    #[test]
+    fn the_unify_of_a_partition_writes_each_node_of_its_lists() {
+        let (mut s, g) = solved(&[(1, Shape::Point([0.0, 0.0])), (2, Shape::Point([1.0, 0.0]))]);
+        s.g_nodes[g[0]].s_status = [12, 13, 11];
+        s.g_nodes[g[1]].s_status = [12, 11, 11];
+        let main = s.main;
+        s.unify_statuses_after_preprocessing(main);
+        assert_eq!((s.g_nodes[g[0]].s_status, s.g_nodes[g[1]].s_status), ([13; 3], [12; 3]));
+    }
 
     /// Make a system with the shapes in the resolved list, the state 4, and the internal status 11.
     fn solved(shapes: &[(usize, Shape)]) -> (System<TestApp>, Vec<Id<GNode>>) {
