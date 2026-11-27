@@ -766,5 +766,8 @@ impl<F: Application> System<F> {
     }
 }
 
+mod solve;
+pub use solve::{DIRECTED_D_OVERRIDES, SUPPORT_D_OVERRIDES};
+
 #[cfg(test)]
 mod tests;

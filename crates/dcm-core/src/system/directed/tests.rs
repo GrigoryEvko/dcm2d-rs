@@ -192,3 +192,112 @@ fn a_dd_alignment_stops_with_a_named_panic() {
     s.d_nodes[d].data.dd_alignment_state = 1;
     s.prepare_distance_for_resolve(d);
 }
+
+/// The system after the construction: the system, the original DISTANCE, the directed d node, the lines
+/// (F, L1, L2), and the two points.
+type Constructed = (System<TestApp>, Id<DNode>, Id<DNode>, [Id<GNode>; 3], [Id<GNode>; 2]);
+
+/// Build the model of [`system`] and run the construction.
+fn constructed() -> Constructed {
+    let (mut s, points, d) = system();
+    let main = s.main;
+    let list = s.partitions[main].dimensions;
+    s.process_directed_distances_of(list);
+    let directed = s.directed_d_node_of(d).expect("a directed d node");
+    let unknown = nodes_of(&s.g_nodes, &s.g_lists, s.partitions[main].unknown);
+    let lines = [unknown[2], unknown[1], unknown[0]];
+    (s, d, directed, lines, points)
+}
+
+#[test]
+fn find_fixed_in_set_finds_the_fixed_line_through_the_parallels() {
+    let (s, _, _, [f, l1, l2], [_, p2]) = constructed();
+    assert_eq!(s.find_fixed_in_set(l1, &mut Vec::new()), Some(f));
+    assert_eq!(s.find_fixed_in_set(l2, &mut Vec::new()), Some(f));
+    assert_eq!(s.find_fixed_in_set(f, &mut Vec::new()), Some(f));
+    // A node of the present path gives no result.
+    assert_eq!(s.find_fixed_in_set(l1, &mut vec![l1]), None);
+    assert_eq!(s.find_fixed_in_set(p2, &mut vec![p2]), None);
+}
+
+#[test]
+fn a_line_with_one_fixed_point_is_not_a_parallel_fixed_line() {
+    let (s, _, _, [f, ..], [p1, p2]) = constructed();
+    assert!(!s.coi_to_parallel_fixed_line(p1, f));
+    assert!(!s.coi_to_parallel_fixed_line(p2, f));
+}
+
+#[test]
+fn mark_unresolvable_does_not_change_the_statuses_of_the_measured_model() {
+    let (mut s, d, directed, ..) = constructed();
+    let k = status_slot(s.globals.apply_state.0);
+    let before = s.d_nodes[d].s_status[k];
+    let main = s.main;
+    s.mark_unresolvable_directed_distances(main);
+    assert_eq!(s.d_nodes[d].s_status[k], before);
+    // The measured internal statuses of the directed d node at the end of the construction: 1, 1, 1.
+    assert_eq!(s.d_nodes[directed].s_status, [1, 1, 1]);
+}
+
+#[test]
+fn the_output_status_goes_to_the_original_and_not_to_the_directed_d_node() {
+    let (mut s, d, directed, ..) = constructed();
+    let k = status_slot(s.globals.apply_state.0);
+    let (_, supports) = s.directed_parts(directed);
+    for x in [directed, supports[0], supports[1]] {
+        s.d_nodes[x].s_status[k] = 11;
+    }
+    s.d_nodes[supports[1]].s_status[k] = 10;
+    let expected = s.d_dcm_status(supports[1]);
+    s.directed_set_output_status(directed);
+    assert_eq!(s.d_nodes[d].status, expected);
+    assert_eq!(s.d_nodes[directed].status, 0);
+}
+
+#[test]
+fn the_support_distance_is_the_projection_of_the_two_points() {
+    let (mut s, d, directed, ..) = constructed();
+    let (measured, m) = s.measure_support_hp_dist(directed, Vec2::new(0.0, 2.0));
+    assert!(measured);
+    assert_eq!(m, 0.8);
+    assert_eq!(s.measure_directed_distance(d), (true, 0.8));
+    // The dd alignment state 2 gives −m, and the state 1 gives m.
+    s.d_nodes[d].data.dd_alignment_state = 2;
+    assert_eq!(s.measure_support_hp_dist(directed, Vec2::new(0.0, -1.0)).1, 0.8);
+    s.d_nodes[d].data.dd_alignment_state = 1;
+    assert_eq!(s.measure_support_hp_dist(directed, Vec2::new(0.0, -1.0)).1, -0.8);
+    s.d_nodes[d].data.dd_alignment_state = 0;
+    assert!(s.directed_distance_satisfied(d, 0.8));
+    assert!(!s.directed_distance_satisfied(d, 1.0));
+    assert!(s.distance_satisfied(d, -0.8));
+}
+
+#[test]
+fn the_points_need_no_reset_and_no_help_point() {
+    let (s, _, directed, ..) = constructed();
+    s.check_directed_reset_for_compute(directed);
+    s.directed_update_help_points(directed);
+}
+
+#[test]
+#[should_panic(expected = "DCM2_directed_d_node::reset_for_compute (slot 189) (0x3feaa0)")]
+fn a_slot_of_the_directed_class_stops_the_base_function() {
+    let (s, _, directed, ..) = constructed();
+    s.stop_at_override(directed, 189);
+}
+
+#[test]
+#[should_panic(expected = "DCM2_directed_support_d_node::support_help_point (slot 260) (0x416210)")]
+fn a_slot_of_the_support_class_stops_the_base_function() {
+    let (s, _, directed, ..) = constructed();
+    let (_, supports) = s.directed_parts(directed);
+    s.stop_at_override(supports[0], 260);
+}
+
+#[test]
+fn the_clean_up_of_the_original_removes_the_chain() {
+    let (mut s, d, ..) = constructed();
+    s.clean_up_d_node(d);
+    assert_eq!(s.directed_d_node_of(d), None);
+    assert_eq!(s.d_nodes[d].directed_class, None);
+}
