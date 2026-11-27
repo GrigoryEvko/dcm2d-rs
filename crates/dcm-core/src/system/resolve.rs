@@ -1647,6 +1647,10 @@ impl<F: Application> System<F> {
             }
             // Slot 61 of a d node with a public variable (0x400cc0) makes the cf node of the variable passive.
             self.free_subgraph_variable(d);
+            // Slot 61 of a renormalised d node (0x3fe470) clears its byte +320 and can prune its partner.
+            if self.split_nodes.renormalised.contains_key(&d) {
+                self.renormalised_free_subgraph(d);
+            }
         }
     }
 
@@ -1684,6 +1688,10 @@ impl<F: Application> System<F> {
             }
             // Slot 63 of a d node with a public variable (0x400c20) moves the variable.
             self.move_dependent_variable(p, d, unknown);
+            // Slot 63 of a renormalised d node (0x3fe920) moves the ends of the last active member of its ring.
+            if self.split_nodes.renormalised.contains_key(&d) {
+                self.renormalised_move_dependent(p, d, unknown);
+            }
             let partner = self.other_node(cur);
             if self.move_now_resolvable_to_unknown_list(p, partner, unknown).is_some() {
                 self.move_concentric_point(p, partner, unknown);

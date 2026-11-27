@@ -164,7 +164,11 @@ impl<F: Application> System<F> {
     ///
     /// 1. Slot 96 (`collect_members`), then `process_members`. No member gives `None`.
     /// 2. Each member adds its freedoms to the counts (the byte +3676 is clear, thus no regeneration). A member that
-    ///    is not a variable (slot 310) and not an equal size node (slot 267) adds 1 to a4.
+    ///    is not a variable (slot 310) and not an equal size node (slot 267) adds 1 to a4. An equal size member has
+    ///    all its active hes nodes in the subdiagram (`process_members` removes the other ones), and it adds the
+    ///    freedoms of the type 13 (one freedom, no angular and no internal freedom, from the tables of the port).
+    ///    Measured with `gdb` in the step 538 of `x2_comsol_polygon`: each `locally_numerical_resolvable` call from
+    ///    the abort count 2630 to 2710 gives the result of the original. Slot 83 of `DCM2_equal_dist` is not measured.
     /// 3. Each v record removes its freedoms: refer to [`Self::locate_d_record`] for a d record. An r record (slot 7,
     ///    `an_r_node`) subtracts 1 from a3. A linear e record subtracts 1 from a1 for an angle equation, else from a2.
     ///    A non-linear e record calls `remove_non_linear_equation` (0x684240), which changes the counts only for a
@@ -172,7 +176,7 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For an equal size member, for an e node that is not linear and not non-linear (the inequality bit 0 of +228
+    /// For an e node that is not linear and not non-linear (the inequality bit 0 of +228
     /// and the rigid linear equations), for an angle equation, for `remove_non_linear_equation` of a dimension
     /// variable member, and for the panics of the collect and of [`Self::locate_d_record`].
     fn locate_subdiagram(&self, s: &mut Subdiagram) -> Option<LocateCounts> {
@@ -186,16 +190,15 @@ impl<F: Application> System<F> {
         let mut counts = LocateCounts::default();
         for r in &s.g {
             let g = r.node;
-            assert!(
-                self.g_nodes[g].equal_size.is_none(),
-                "an equal size member of locate_subdiagram (0x6873a0) comes with task N.3"
-            );
+            // An equal size member (slot 267) that `process_members` keeps has all its active hes nodes in the
+            // subdiagram. It adds its freedoms, but not 1 to a4 (the decompiled lines 101 to 121).
+            let equal_size = self.g_nodes[g].equal_size.is_some();
             if self.is_public_variable(g) {
                 assert!(
                     self.public_variable(g).kind != 1,
                     "DCM2_variable_g_node::angular_freedoms (0xb7c2b0) of an angle variable comes with task N.3"
                 );
-            } else {
+            } else if !equal_size {
                 counts.plain += 1;
             }
             let kind = self.geometry(g).kind;
