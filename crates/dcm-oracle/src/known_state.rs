@@ -17,14 +17,19 @@
 //! | [`NOT_NEGATIVE`] | 105 |
 //! | [`SYSTEM_STATUSES`] | 31 |
 //! | [`PASSIVE_BONDS`] | 24 |
-//! | [`VARIABLE_NUMBER`] | 14 |
+//! | `VARIABLE_NUMBER` | 14 (removed) |
 //! | [`IMPLIED_COINCIDENCES`] | 13 |
 //! | [`SYSTEM_RADII`] | 2 |
-//! | [`NOT_MEASURED`] | 24 |
+//! | [`NOT_MEASURED`] | 24, then 20 |
 //!
 //! The merge of the zero triangle rule of `strip_zero_triangles` (0xa288e0, task B.5, part x) removed the 8 rows of
 //! the second COINCIDENT in `x2_comsol_model1`, `model2`, `polygon`, and `fillet`: the type 6 (the port had 4) and the
 //! order of the system dimension list.
+//!
+//! The merge of the COMSOL parameter dimensions (task K.6, part d) removed the 14 rows of `VARIABLE_NUMBER`: the
+//! port of `set_creation_number` (0x5e46c0) gives a number to a variable g node (`System::set_variable_creation_number`).
+//! It also removed the 4 rows of the creation number and the g counter of `k6_chain_four` and `k6_square`, which had no
+//! measured cause: the chain node of these scenarios is a variable g node too.
 
 /// The suffix of the name of the variant with the query callbacks.
 const QUERIES_SUFFIX: &str = "_with_queries";
@@ -54,12 +59,6 @@ pub const SYSTEM_STATUSES: &str = "end_of_resolve (0x637e30) of the port skips t
 /// rows of `x2_comsol_fillet`, `model1`, `model2`, and `polygon`, the node is a COINCIDENT, and a probe of the port gave
 /// [1, 1, 1] and the status 3 at the position of the row.
 pub const PASSIVE_BONDS: &str = "the plain path of resolve (0x90f230) of the port skips the passive bonds";
-
-/// The cause of the creation number of a public variable and of the creation counter of the g nodes (manager +36).
-/// `System::set_creation_number` (`crates/dcm-core/src/system/edit.rs`, 0x5e46c0) gives no number to a node that is
-/// not a geometry. The original gives a number to a variable g node, because its slot 310 (`variable_g`) is not null.
-/// Measured with the getter of the original (slot 22, 0x5e5290) after the `add` of the variable.
-pub const VARIABLE_NUMBER: &str = "set_creation_number (0x5e46c0) of the port skips a variable g node";
 
 /// The cause of the creation counter of the v nodes (manager +40), and of each creation number after it.
 /// `DCM2_add_implied_line_point_coincidences` (0x9f2340, line 804 of `prune_overconstrained`) makes a d node at
@@ -131,17 +130,9 @@ pub const KNOWN_STATE: &[(&str, &str, &str)] = &[
     ("c8_rectangle", "s_status after step 85, partition 0, list system_dimensions, position 0, node 0: original [11, 11, 11], port [11, 11, 1]", SYSTEM_STATUSES),
     ("comsol_drag_failed", "data_flags after step 15, partition 0, list dimensions, position 0, node 10: original 0x20000000, port 0x0", NOT_NEGATIVE),
     ("comsol_drag_failed", "status after step 30, partition 0, list system_radii, position 0, node 0: original 8, port 0", SYSTEM_RADII),
-    ("e2_comsol", "creation_number after step 9, partition 0, list unknown, position 0, node 4: original 3, port 0", VARIABLE_NUMBER),
-    ("e2_comsol", "geometry_counter after step 9: original 3, port 2", VARIABLE_NUMBER),
     ("e2_equal_parameter", "data_flags after step 11, partition 0, list dimensions, position 0, node 10: original 0x20000000, port 0x0", NOT_NEGATIVE),
     ("e2_equal_parameter_no_curve", "data_flags after step 14, partition 0, list dimensions, position 0, node 10: original 0x20000000, port 0x0", NOT_NEGATIVE),
-    ("e2_equation_g_node", "creation_number after step 5, partition 0, list unknown, position 0, node 2: original 4, port 0", VARIABLE_NUMBER),
-    ("e2_equation_g_node", "geometry_counter after step 5: original 4, port 3", VARIABLE_NUMBER),
-    ("e2_linear_two_variables", "creation_number after step 4, partition 0, list unknown, position 0, node 2: original 3, port 0", VARIABLE_NUMBER),
-    ("e2_linear_two_variables", "geometry_counter after step 4: original 3, port 2", VARIABLE_NUMBER),
     ("e2_p_node_term", "data_flags after step 10, partition 0, list dimensions, position 0, node 10: original 0x20000000, port 0x0", NOT_NEGATIVE),
-    ("e2_variable_distance", "creation_number after step 4, partition 0, list unknown, position 0, node 4: original 3, port 0", VARIABLE_NUMBER),
-    ("e2_variable_distance", "geometry_counter after step 4: original 3, port 2", VARIABLE_NUMBER),
     ("g7_comsol_arc", "data_flags after step 9, partition 0, list dimensions, position 0, node 10: original 0x20000000, port 0x0", NOT_NEGATIVE),
     ("g7g_circle_level_1_tangents", "data_flags after step 0, partition 0, list dimensions, position 1, node 13: original 0x20000000, port 0x0", NOT_NEGATIVE),
     ("g7g_circle_level_1_tangents", "s_status after step 3, partition 0, list system_dimensions, position 0, node 0: original [11, 11, 11], port [1, 1, 1]", PASSIVE_BONDS),
@@ -183,15 +174,11 @@ pub const KNOWN_STATE: &[(&str, &str, &str)] = &[
     ("k5_drag_line", "s_status after step 6, partition 0, list system_dimensions, position 0, node 0: original [11, 11, 11], port [11, 1, 1]", SYSTEM_STATUSES),
     ("k5_drag_line_comsol", "data_flags after step 4, partition 0, list dimensions, position 1, node 5: original 0x20000000, port 0x0", NOT_NEGATIVE),
     ("k5_drag_line_comsol", "s_status after step 10, partition 0, list system_dimensions, position 0, node 0: original [11, 11, 11], port [11, 1, 1]", SYSTEM_STATUSES),
-    ("k6_chain_four", "creation_number after step 8, partition 0, list resolved, position 2, node 0: original 5, port 0", NOT_MEASURED),
-    ("k6_chain_four", "geometry_counter after step 8: original 5, port 4", NOT_MEASURED),
     ("k6_chain_four", "s_status after step 8, partition 0, list resolved, position 2, node 0: original [13, 11, 11], port [11, 11, 11]", NOT_MEASURED),
     ("k6_chain_four", "status after step 8, partition 0, list resolved, position 2, node 0: original 11, port 10", NOT_MEASURED),
     ("k6_point_line_distance", "data_flags after step 5, partition 0, list dimensions, position 1, node 11: original 0x20000000, port 0x0", NOT_NEGATIVE),
     ("k6_point_line_distance_chain_only", "data_flags after step 1, partition 0, list dimensions, position 1, node 11: original 0x20000000, port 0x0", NOT_NEGATIVE),
     ("k6_point_on_line", "data_flags after step 5, partition 0, list dimensions, position 1, node 10: original 0x20000000, port 0x0", NOT_NEGATIVE),
-    ("k6_square", "creation_number after step 8, partition 0, list resolved, position 2, node 0: original 6, port 0", NOT_MEASURED),
-    ("k6_square", "geometry_counter after step 8: original 6, port 4", NOT_MEASURED),
     ("k6_square", "s_status after step 8, partition 0, list resolved, position 2, node 0: original [13, 11, 11], port [11, 11, 11]", NOT_MEASURED),
     ("k6_square", "status after step 8, partition 0, list resolved, position 2, node 0: original 11, port 10", NOT_MEASURED),
     ("k7_lines_and_circle_abort", "data_flags after step 1, partition 0, list dimensions, position 0, node 16: original 0x20000000, port 0x0", NOT_NEGATIVE),
@@ -250,19 +237,13 @@ pub const KNOWN_STATE: &[(&str, &str, &str)] = &[
     ("vt_rectangle_sides", "data_flags after step 9, partition 0, list dimensions, position 0, node 3: original 0x20000000, port 0x0", NOT_NEGATIVE),
     ("vt_rectangle_sides", "s_status after step 40, partition 0, list system_dimensions, position 0, node 0: original [11, 11, 11], port [11, 1, 1]", SYSTEM_STATUSES),
     ("x1_accessors", "data_flags after step 1, partition 0, list dimensions, position 0, node 12: original 0x28000000, port 0x8000000", NOT_NEGATIVE),
-    ("x1_accessors_equations", "creation_number after step 4, partition 0, list unknown, position 0, node 2: original 3, port 0", VARIABLE_NUMBER),
-    ("x1_accessors_equations", "geometry_counter after step 4: original 3, port 2", VARIABLE_NUMBER),
     ("x1_enquiries", "data_flags after step 5, partition 0, list dimensions, position 1, node 14: original 0x28000000, port 0x8000000", NOT_NEGATIVE),
     ("x1_freeze_erase_all", "data_flags after step 0, partition 0, list dimensions, position 1, node 14: original 0x28000000, port 0x8000000", NOT_NEGATIVE),
     ("x1_labels_resets", "data_flags after step 0, partition 0, list dimensions, position 1, node 14: original 0x28000000, port 0x8000000", NOT_NEGATIVE),
     ("x1_lists", "data_flags after step 1, partition 0, list dimensions, position 1, node 14: original 0x28000000, port 0x8000000", NOT_NEGATIVE),
     ("x1_satisfied", "data_flags after step 0, partition 0, list dimensions, position 1, node 14: original 0x28000000, port 0x8000000", NOT_NEGATIVE),
-    ("x1_satisfied_equations", "creation_number after step 5, partition 0, list unknown, position 0, node 2: original 4, port 0", VARIABLE_NUMBER),
-    ("x1_satisfied_equations", "geometry_counter after step 5: original 4, port 3", VARIABLE_NUMBER),
     ("x1_singularity", "data_flags after step 0, partition 0, list dimensions, position 1, node 14: original 0x28000000, port 0x8000000", NOT_NEGATIVE),
     ("x1_walks", "data_flags after step 0, partition 0, list dimensions, position 1, node 14: original 0x28000000, port 0x8000000", NOT_NEGATIVE),
-    ("x1_walks_equations", "creation_number after step 5, partition 0, list unknown, position 0, node 2: original 4, port 0", VARIABLE_NUMBER),
-    ("x1_walks_equations", "geometry_counter after step 5: original 4, port 3", VARIABLE_NUMBER),
     ("x1_walks_midpoint", "data_flags after step 0, partition 0, list dimensions, position 0, node 11: original 0x20000000, port 0x0", NOT_NEGATIVE),
     ("x1_walks_midpoint", "s_status after step 9, partition 0, list system_dimensions, position 0, node 0: original [11, 11, 11], port [11, 1, 1]", SYSTEM_STATUSES),
     ("x2_comsol_circles", "data_flags after step 9, partition 0, list dimensions, position 0, node 3: original 0x20000000, port 0x0", NOT_NEGATIVE),
