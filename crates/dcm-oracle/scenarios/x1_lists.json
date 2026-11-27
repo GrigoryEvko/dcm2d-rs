@@ -38,6 +38,8 @@
     { "op": "list_nodes", "kind": "d" },
     { "op": "list_nodes", "kind": "r" },
     { "op": "list_nodes", "kind": "g", "n": 4, "nodes": false },
+    { "op": "list_nodes", "kind": "d", "n": 2 },
+    { "op": "list_nodes", "kind": "r", "n": 0 },
     { "op": "erase", "id": 13 },
     { "op": "list_nodes", "kind": "g" },
     { "op": "list_nodes", "kind": "d" },

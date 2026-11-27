@@ -237,14 +237,29 @@ impl<F: Application> System<F> {
     /// Slot 159 of a g node (`get_e`): `DCM2_variable_g_node::get_e` (0x28b420) for a public variable, else
     /// `DCM2_g_node::get_e` (0x289060). A variable gives the e node of each cf node of its cf list (+344), the newest
     /// first, with no test of a flag. A g node gives the e nodes of its g node terms. If it has none, the original
-    /// walks the split parent data (+112), which the port does not keep. O(e·t) in the e nodes and their terms.
+    /// walks the split children of the split parent data (+112, its +16) until one of them gives an entry. A node with
+    /// no split child has no such data. O(e·t) in the e nodes and their terms.
+    ///
+    /// # Panics
+    ///
+    /// For a node with split children and no g node term: the port does not have the walk of the children (task X.1,
+    /// part r).
     fn slot_159(&self, g: Id<GNode>) -> Vec<(Walked, AppPtr)> {
         if let Some(variable) = &self.g_nodes[g].public_variable {
             return (variable.equations.iter())
                 .map(|&e| (Walked::E(e), self.e_nodes[e].app()))
                 .collect();
         }
-        self.g_term_equations(g)
+        let entries = self.g_term_equations(g);
+        let split = self
+            .split_nodes
+            .children
+            .get(&g)
+            .is_some_and(|children| !children.is_empty());
+        if entries.is_empty() && split {
+            not_ported("the split children in DCM2_g_node::get_e", 0x28_9060, WALKS);
+        }
+        entries
     }
 
     /// `DCM2_idim_sys_manager::get_e_of_g(g, n, ...)` (0x6979d0): slot 159 of `g`, then slot 159 of each part child.

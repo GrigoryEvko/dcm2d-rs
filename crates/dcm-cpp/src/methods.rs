@@ -586,6 +586,18 @@ forward! {
     reset_e = "_ZN16dimension_system5resetEP6e_node" => labels::DCM_reset_e: fn(en: *mut ffi::e_node);
     /// `dimension_system::reset(p_node *)`. Refer to `DCM_reset_p` (0x39ad00).
     reset_p = "_ZN16dimension_system5resetEP6p_node" => labels::DCM_reset_p: fn(pn: *mut ffi::p_node);
+    /// `dimension_system::changed(g_node *, DCM_changed_longevity)`. Refer to `DCM_changed_g` (0x39ac60).
+    changed_g = "_ZN16dimension_system7changedEP6g_node21DCM_changed_longevity" => labels::DCM_changed_g:
+        fn(gn: *mut ffi::g_node, changed_longevity: ffi::DCM_changed_longevity);
+    /// `dimension_system::changed(d_node *, DCM_changed_longevity)`. Refer to `DCM_changed_d` (0x39ac70).
+    changed_d = "_ZN16dimension_system7changedEP6d_node21DCM_changed_longevity" => labels::DCM_changed_d:
+        fn(dn: *mut ffi::d_node, changed_longevity: ffi::DCM_changed_longevity);
+    /// `dimension_system::changed(r_node *, DCM_changed_longevity)`. Refer to `DCM_changed_r` (0x39ac80).
+    changed_r = "_ZN16dimension_system7changedEP6r_node21DCM_changed_longevity" => labels::DCM_changed_r:
+        fn(rn: *mut ffi::r_node, changed_longevity: ffi::DCM_changed_longevity);
+    /// `dimension_system::changed(e_node *, DCM_changed_longevity)`. Refer to `DCM_changed_e` (0x39ac90).
+    changed_e = "_ZN16dimension_system7changedEP6e_node21DCM_changed_longevity" => labels::DCM_changed_e:
+        fn(en: *mut ffi::e_node, changed_longevity: ffi::DCM_changed_longevity);
 }
 
 /// Define a method whose C function takes the first argument of the method before the object, as
