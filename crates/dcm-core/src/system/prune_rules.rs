@@ -23,8 +23,8 @@
 //! | 931 | `create_lines_between_equal_dist_ends` (0x4785a0) | +60 is more than 0 | the shape guard `assert_measured_equal_size` |
 //! | 1368, 1501 | `DCM2_merge_equal_distance` (0x8b6a80) | +60 is more than 1 | the shape guard `assert_measured_equal_size` |
 //!
-//! `DCM2_tan_tan_par_alignments` (0x267a60, line 608) runs only after a rule of the lines 684 to 879 gives `true`.
-//! Most of those rules have no guard (refer to the second table).
+//! `DCM2_tan_tan_par_alignments` (0x267a60, line 608) runs only in a pass after a start again from a rule of the
+//! lines 684 to 1513. Measured, it gives `false` and changes no node (refer to its row in the weight table).
 //!
 //! The port reads the entry test of these rules, but it has no guard for them, because the recorded scenarios pass the
 //! entry test. A deeper guard needs the body of the rule (task X.4, open):
@@ -92,6 +92,11 @@
 //! | 0x8db5f0 | 0 | 0 | 0 | 0 | 0 | 0 | 4 | 0 | 8 | 0 | 0 |
 //! | 0xa12ef0 | 6 | 6 | 26 | 20 | 3 | 27 | 41 | 42 | 39 | 39 | 3 |
 //! | 0x4fc030 (line 2026) | 2 | 2 | 10 | 8 | 1 | 11 | 17 | 17 | 14 | 16 | 1 |
+//! | 0x267a60 (calls, part y) | 0 | 0 | 8 | 5 | 0 | 9 | 20 | 8 | 19 | 10 | 1 |
+//!
+//! The row of 0x267a60 (`DCM2_tan_tan_par_alignments`) gives its calls (one in each pass after a start again). Its
+//! result at 0x6468d1 is `false` in each call, and the graph functions get no hit in it. `x2_comsol_pattern` gives 26
+//! calls with the same result, and `x2_comsol_erase` and `x2_comsol_spline` give no call.
 //!
 //! The bodies of 0x6ee770, 0x7f1ea0, 0x7e5ba0, 0x7f8160, 0x84ffe0, 0x6ed320, 0x6f02f0, 0x2677a0, and 0x454620 do not
 //! run, because the scenarios do not pass their entry tests. 0x7d38c0 gets no call.
@@ -113,13 +118,44 @@
 //! that act. Each such call makes an IDENTICAL (`esi` 8 at 0x5f12d0, measured) and prunes a COINCIDENT with the status
 //! 14 (`esi` 14 at 0x4145f0, measured). From reading, the IDENTICAL joins the line of the COINCIDENT and a parallel line
 //! with a COINCIDENT to the same point. 0x5f12d0 calls 0x5f0ff0, thus each call gives three hits. The other functions of
-//! `strip_zero_triangles` give no hit. The port has no such rule and no start of the rules again (task B.5).
+//! `strip_zero_triangles` give no hit. The port has no such rule. The start of the rules again is the function
+//! `RuleFlags::start_again` of the module `prune`, after the stop `PassStop::Again` of a pass.
 //!
 //! In `model1`, `model2`, `polygon`, and `fillet`, the first `zero_triangle` occurs in the prune of the `re_evaluate`
 //! where the port stops at `split_angular` (task G.7). Thus the port stops before the difference becomes visible.
 //! After task G.7, the difference becomes visible. A named panic in `zero_triangle` stops the port before the abort
 //! tests that follow line 969, thus it decreases the compared entries below the floor. The rule needs a port with the
 //! start of the rules again.
+//!
+//! The measured act paths of the other rules of the table above (task B.5, part y, with `gdb`). These rules have no
+//! port and no guard. A guard of each rule needs most of its tests, because the body runs also in scenarios that the
+//! port does fully (for example `lk_vertical`). In `x2_comsol_model1`, `x2_comsol_circles`, and `x2_comsol_mirror`,
+//! the port stops before the act (refer to the table of the `true` results).
+//!
+//! - 0xa3ed10 in `x2_comsol_circles`: each `true` result comes from one `make_constraint` of an IDENTICAL (0x5f12d0,
+//!   `esi` 8) between two free points with different identity classes (for example 20 and 21), with the system
+//!   dimension list as D. `collect_constraint_loops(0)` is `true` at 0xa3f205, thus the rule also makes a
+//!   `DCM2_constraint_loop` ("imply_identical_concentric_points"). In the next pass, the redundant CONCENTRIC of
+//!   `partition_concentrics` (0x48de50, the named panic of task L.3 in the module `prune`) gets `prune(14)`. The port
+//!   of the rule needs `prune_identity_class` (0x48d470) in `make_constraint` (the panic of task K.3 in
+//!   `partition::between_fixed`), the redundant CONCENTRIC, `collect_concentric_points` (0xa2b710),
+//!   `allowed_implication` (0x5e6f50), and the loop list of the partition.
+//! - 0x9e3690 at the line 983 in `x2_comsol_model1`: the first loop (the TANGENT d nodes of `dimension_list`) calls
+//!   `add_implied_perpendicular` (0x9d9440), which makes a PERPENDICULAR (0x5f12d0, `esi` 5) between two lines with
+//!   the identity classes 9 and 7. The functions `add_implied_perpendicular4` to `8` give 0. The call at the line 1683
+//!   has a null third argument, thus only these functions run there.
+//! - 0x9f1920 through `DCM2_prune_overconstrained_circle_and_ellipse_cases` (0xa41d80, line 1676) in
+//!   `x2_comsol_model1`: the second argument is null. The static `prune_implied_circle_on_curve` (0x9f1720) puts a
+//!   COINCIDENT on a stack in `implied_circle_on_line_1`. Then the loop at 0x9f1e47 gives it `prune(14)` (slot 58) and
+//!   calls `DCM2_prune_repeated_constraint` and `DCM2_prune_repeated_equal_distance`. The result stays `false`.
+//! - 0xa810c0 at the line 1863 (after the loop, and the caller does not read the result) in `x2_comsol_mirror`: 14
+//!   calls, and two of them prune a COINCIDENT (status 14) through `prune_simple_constraints`,
+//!   `DCM2_prune_symmetry_ladder`, and `DCM2_symmetry_ladder::propagate_ladder`. `b4_comsol` gives 4 calls with the
+//!   result `false` and no hit. Thus a guard on the SYMMETRIC count (+52) stops a scenario where the rule does not act.
+//! - 0x9ab940 (`DCM2_imply_spline_control_constraints`, lines 1061 and 1801), measured by the agent of the p node
+//!   symmetries with a watchpoint: `create_coi` and `DCM2_d_node::prune` make the PARAMETER_VALUE and COINCIDENT bonds
+//!   of a spline passive. The port keeps the bonds active, thus `b3_comsol_spline` stops at
+//!   `DCM2_prune_fixed_pnode_identities` (0xa20fb0).
 //!
 //! The port does not read the other rules of the lines 1283 to 2271. The guard of `DCM2_prune_identical_pins`
 //! (0x847510, line 696) reads the pins of the PATTERNED and of the EQUAL_RELATIVE_TRANSFORM constraints.
