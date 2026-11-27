@@ -560,6 +560,39 @@ mod tests {
     }
 
     #[test]
+    fn a_circle_with_four_bonds_gives_the_case_4_and_with_five_the_case_2() {
+        use crate::resolve::s_index::{SIndex, SIndexCase};
+        // Four bonds of a geometry that is not a point and not an ellipse: `LABEL_39`, the case 4 (2.0).
+        let (s, c) = circle_with_bonds(4);
+        assert_eq!(s.calculate_s_index(c), SIndex::new(SIndexCase::LARGE));
+        // Five bonds: the `default` of the switch, the case 2 with 0.0.
+        let (s, c) = circle_with_bonds(5);
+        let index = s.calculate_s_index(c);
+        assert_eq!(index.case, SIndexCase::ZERO);
+        assert_eq!(index.value.to_bits(), 0.0_f64.to_bits());
+    }
+
+    #[test]
+    fn the_stack_bond_of_an_end_can_be_on_a_different_node() {
+        // The centre point 2 of the circle 1 has a COINCIDENT to the line 3. The bond of the end with the partner 3 is
+        // the bond of the point, not a bond of the circle (measured in `x2_comsol_model1`, step 762).
+        let mut s = System::new(TestApp::default(), 1.0e-8, 1000.0);
+        s.app.shapes.insert(1, Shape::Circle([0.0, 0.0], 1.0));
+        s.app.shapes.insert(2, Shape::Point([0.0, 0.0]));
+        s.app.shapes.insert(3, Shape::Line([0.0, 0.0], [1.0, 0.0]));
+        let [c, p, l] = [1, 2, 3].map(|a| s.add_g(AppPtr::from_addr(a)).expect("add_g gives a node"));
+        s.app.dimensions.insert(10, (DType::Coincident, 0.0));
+        let d = s.add_d(AppPtr::from_addr(10), p, l).expect("add_d gives a node");
+        let h = s.stack_bond(super::super::End { d, other: l });
+        assert_eq!(s.bonds[h].g_node, p);
+        assert_ne!(s.bonds[h].g_node, c);
+        assert_eq!(s.other_node(h), l);
+        // The other end gives the bond of the line.
+        let h = s.stack_bond(super::super::End { d, other: p });
+        assert_eq!(s.bonds[h].g_node, l);
+    }
+
+    #[test]
     fn calculate_roots_with_no_support_writes_the_root_0() {
         let (mut s, c) = circle_with_bonds(0);
         s.g_nodes[c].root_number = 0x201;
