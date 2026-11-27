@@ -96,6 +96,7 @@ mod tests {
     use dcm_types::enums::DType;
 
     use crate::model::arena::Id;
+    use crate::model::list::nodes_of;
     use crate::system::System;
     use crate::system::nodes::GNode;
     use crate::system::test_app::{Shape, TestApp};
@@ -166,5 +167,26 @@ mod tests {
         s.g_nodes[centre].identity_class = 0;
         s.g_nodes[line].identity_class = 0;
         assert!(!s.all_coincident_to(line, centre));
+    }
+
+    #[test]
+    fn an_end_point_on_a_line_through_the_centre_gives_the_case_4() {
+        let (mut s, [_, centre, _, end]) = arc();
+        let bonds = nodes_of(&s.bonds, &s.bond_lists, s.g_nodes[end].bonds);
+        let [h1, h2] = [bonds[0], bonds[1]];
+        // The two orders of the bonds give the same result.
+        assert!(s.point_on_line_through_centre(h1, h2));
+        assert!(s.point_on_line_through_centre(h2, h1));
+        // The centre has a CONCENTRIC and a COINCIDENT, not two COINCIDENT bonds.
+        let at_centre = nodes_of(&s.bonds, &s.bond_lists, s.g_nodes[centre].bonds);
+        assert!(!s.point_on_line_through_centre(at_centre[0], at_centre[1]));
+        // A class of 0 gives `false`.
+        s.g_nodes[end].identity_class = 0;
+        assert!(!s.point_on_line_through_centre(h1, h2));
+        s.g_nodes[end].identity_class = 4;
+        // A circle with no CONCENTRIC (no property bit 1) has no concentric point.
+        let concentric = s.d_nodes.iter().find(|(_, d)| d.kind.0 == 2).expect("the CONCENTRIC").0;
+        s.d_nodes[concentric].properties = 0;
+        assert!(!s.point_on_line_through_centre(h1, h2));
     }
 }
