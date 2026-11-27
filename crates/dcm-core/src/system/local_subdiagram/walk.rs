@@ -28,7 +28,7 @@ const SET_TYPE_BITS: u32 = 0x0400_0380;
 const D_FLAG_2: u32 = 2;
 /// The bit 4 of the flag word (+296) of a d node: the partner of the bond is not a fixed neighbour.
 const D_FLAG_4: u32 = 4;
-/// The geometry type 15 of a star node: the walk also keeps the two other nodes of the star (task B.4).
+/// The geometry type 15 of a star node: the walk also keeps the two other nodes of the star.
 const STAR_TYPE: i32 = 15;
 /// The constraint types of `currently_regenerating` (0x795300): 15 (`DEPENDENCE`) and 24.
 const REGENERATING_TYPES: [i32; 2] = [15, 24];
@@ -162,8 +162,9 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For the paths that the scenarios do not reach: a partner of the star type 15, a variable of a chain, and the
-    /// panics of `count_v`. An internal equal dimension (d +288) adds its equal size: refer to
+    /// For the paths that the scenarios do not reach: a variable of a chain. A partner of the star type 15 also puts
+    /// the other two nodes of the star d node onto the fixed neighbours (refer to [`Self::star_other_two_nodes`]).
+    /// An internal equal dimension (d +288) adds its equal size: refer to
     /// [`Self::local_walk_equal_size`]. The port has no variable r node and no FOA solve
     /// (`solving_for_foa` is false), thus the walk does not test them.
     ///
@@ -240,7 +241,9 @@ impl<F: Application> System<F> {
                     data.push_fixed(partner);
                 }
                 if self.geometry(partner).kind.0 == STAR_TYPE {
-                    not_in_slice("the star partner of collect_local_subdiagram", 0x68_4c40, "B.4");
+                    let (a, b) = self.star_other_two_nodes(d);
+                    data.push_fixed(a);
+                    data.push_fixed(b);
                 }
                 if let Some(v) = variable {
                     if self.currently_regenerating(seed) {
@@ -316,6 +319,32 @@ impl<F: Application> System<F> {
         true
     }
 
+    /// `DCM2_star_d_node::other_two_nodes(&a, &b)` (0x9cbf10) of the star d node `d`, which is slot 324 of `d`
+    /// (`DCM2_rigid_star_d_node::rigid_star_d_node`, 0x9cad00, gives the d node itself for each class of star d node).
+    /// O(1).
+    ///
+    /// The star is slot 279 of `d` (`star_node`). If the end of `d` (the g node of its first bond) is the third node of
+    /// the star (+544), the result is the two ends of the star (`gact_node` and `goth_node`). Else the result is the
+    /// other end of the star (`DCM2_star_node::partner`, 0x9ccee0) and the third node.
+    ///
+    /// # Panics
+    ///
+    /// If `d` is not a star d node, and for the panic of `star_partner_of` (an end that is a split child, task B.4).
+    fn star_other_two_nodes(&self, d: Id<DNode>) -> (Id<GNode>, Id<GNode>) {
+        let star = self
+            .star_of_d(d)
+            .expect("slot 324 of a d node with a star partner is a star d node");
+        let own = self.bonds[self.d_nodes[d].bonds[0]].g_node;
+        let third = self.star_third_node(star);
+        if own == third {
+            return (self.gact_node(star), self.goth_node(star));
+        }
+        let other = self
+            .star_partner_of(star, own)
+            .expect("the end of a star d node that is not the third node is an end of the star");
+        (other, third)
+    }
+
     /// The variable of the d node `d` (`DCM2_v_node::variable_g`, the cf node at d +128), or `None`. O(1) for a
     /// public variable, O(n) in the g nodes for the test of a chain variable.
     ///
@@ -386,13 +415,14 @@ impl<F: Application> System<F> {
     /// The part of `count_v` for a new d node (0x683520): the rows of the d node (`n_constraints`, slot 64) add to the
     /// dword +24. O(1).
     ///
-    /// # Panics
-    ///
-    /// For a star d node (slot 279, `star_node`): the original adds no rows if the first end is not slot 282 of the
-    /// d node (task B.4).
+    /// A star d node (slot 279, `star_node`, is not null) adds its rows only if its first end (the g node of its first
+    /// bond) is slot 282 of the d node (`DCM2_star_d_node::star_orig_gact`, 0x9cadf0, the `gact_node` of the star, for
+    /// each class of star d node). Thus the three star d nodes of a star add the rows of one of them.
     fn count_d_rows(&self, data: &mut LocalData, d: Id<DNode>) {
-        if self.star_of_d(d).is_some() {
-            not_in_slice("count_v of a star d node", 0x68_3520, "B.4");
+        if let Some(star) = self.star_of_d(d)
+            && self.bonds[self.d_nodes[d].bonds[0]].g_node != self.gact_node(star)
+        {
+            return;
         }
         data.rows += self.d_rows(d);
     }
@@ -529,6 +559,62 @@ mod tests {
             m.s.collect_local_data(m.point)
                 .expect("the walk of a fixed seed succeeds");
         assert_eq!((data.members.len(), data.fixed.clone()), (0, vec![m.point]));
+    }
+
+    /// The point model with the points 11 and 12 and a MIDPOINT 13 of the point 1 and the point 11 with the centre 12,
+    /// after slot 89 of the midpoint. The result is the model, the two points, and the three star d nodes.
+    fn midpoint_model() -> (PointModel, [Id<GNode>; 2], [Id<DNode>; 3]) {
+        let mut m = point_model();
+        m.s.app.shapes.insert(11, Shape::Point([4.3, 0.1]));
+        m.s.app.shapes.insert(12, Shape::Point([3.3, 0.6]));
+        m.s.app.dimensions.insert(13, (DType::Midpoint, 0.0));
+        let [p11, p12] = [11, 12].map(|a| m.s.add_g(AppPtr::from_addr(a)).expect("a point"));
+        let d =
+            m.s.add_d3(AppPtr::from_addr(13), m.point, p11, p12)
+                .expect("a midpoint");
+        m.s.prepare_midpoint_for_resolve(d, true);
+        let star = m.s.d_nodes[d].star.expect("the midpoint has its star");
+        let data = m.s.g_nodes[star].star.clone().expect("the star has its data");
+        let ds = data.d_nodes.map(|x| x.expect("three star d nodes"));
+        (m, [p11, p12], ds)
+    }
+
+    /// From reading `other_two_nodes` (0x9cbf10): an end star d node gives the other end and the centre, and the
+    /// centre star d node gives the two ends. From reading `count_v` (0x683520): only the star d node of `gact_node`
+    /// adds its rows.
+    #[test]
+    fn a_star_d_node_gives_the_other_two_nodes_and_one_star_d_node_counts_its_rows() {
+        let (mut m, [p11, p12], [d1, d2, d3]) = midpoint_model();
+        assert_eq!(m.s.star_other_two_nodes(d1), (p11, p12));
+        assert_eq!(m.s.star_other_two_nodes(d2), (m.point, p12));
+        assert_eq!(m.s.star_other_two_nodes(d3), (m.point, p11));
+        for d in [d1, d2, d3] {
+            m.s.d_nodes[d].rows = 2;
+        }
+        let mut data = LocalData::default();
+        for d in [d1, d2, d3] {
+            m.s.count_d_rows(&mut data, d);
+        }
+        assert_eq!(data.rows, 2, "only the star d node of gact adds its rows");
+    }
+
+    /// From reading the walk (0x684c40, decompiled lines 362 thru 368): a partner of the type 15 (the star) puts the
+    /// other two nodes of the star d node onto the fixed neighbours, after the star itself.
+    #[test]
+    fn the_walk_puts_the_other_two_nodes_of_a_star_partner_onto_the_fixed_neighbours() {
+        let (mut m, [p11, p12], [d1, ..]) = midpoint_model();
+        // No rows for the star d node: the two distances of the point use its two freedoms.
+        m.s.d_nodes[d1].rows = 0;
+        let star = m.s.star_of_d(d1).expect("a star d node");
+        let data = m.s.collect_local_data(m.point).expect("the walk succeeds");
+        let at = |g: Id<GNode>| data.fixed.iter().position(|&x| x == g);
+        let (s, a, b) = (at(star), at(p11), at(p12));
+        assert!(
+            s.is_some() && a == s.map(|k| k + 1) && b == s.map(|k| k + 2),
+            "{:?}",
+            data.fixed
+        );
+        assert!(data.v.contains(&LocalV::V(VNode::D(d1))));
     }
 
     /// `count_v` counts a new node one time, and `currently_regenerating` is false with no dependence bond.
