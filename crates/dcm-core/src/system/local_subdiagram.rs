@@ -10,18 +10,20 @@
 //! (`DCM2_nl_equation_row::write_derivative`, 0x70a700). The result is 0, thus the level is 0. After the variable
 //! of the equation resolves, its resolve makes the three cf nodes of the circle passive, one at a time.
 
+mod walk;
+
 use d3u::maths;
 use dcm_frustum::app::Application;
 use dcm_matrix::Matrix;
 
 use super::System;
 use super::e_node::{ENode, EType};
-use super::nodes::GNode;
+use super::nodes::{DNode, GNode, VNode};
 use crate::model::arena::Id;
 use crate::model::geometry::GeometryValue;
-use crate::model::list::nodes_of;
 use crate::numeric::params::SubResolvabilityParameters;
-use crate::numeric::subdiagram::{NumericG, Subdiagram};
+use crate::numeric::subdiagram::{NumericG, NumericV, Subdiagram};
+pub use walk::{LocalData, LocalV};
 
 /// `DCM2_sub_resolvability_parameters::build_for_single_subdiagram()` (0xabbb80): 0x1000100000100, the bytes 1, 4,
 /// and 6 set.
@@ -30,6 +32,8 @@ const SINGLE_SUBDIAGRAM: [bool; 7] = [false, true, false, false, true, false, tr
 const STEP_TEST: f64 = 0.1;
 /// The number of components of the increments of `canonical_modify` (`MAX_COMPONENTS` of `numeric::jiggle`)
 const COMPONENTS: usize = 6;
+/// The bit 0 of the flag word (+296) of a d node: a bond between two identical nodes (`set_identity`)
+const D_IDENTITY: u32 = 1;
 
 /// The counts of `DCM2_local_subdiagram::locate_subdiagram(&a1, &a2, &a3, &a4)` (0x6873a0)
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
@@ -104,62 +108,52 @@ impl<F: Application> System<F> {
             .any(|t| t.variable == g && !t.passive && t.component == Some(c))
     }
 
-    /// The collect of `DCM2_local_subdiagram::collect_members` (slot 96, 0x686440) for the measured shape: the seed
-    /// is the only member, and the e nodes of its active cf nodes are the v records. O(e·t).
+    /// `DCM2_local_subdiagram::collect_members(null)` (slot 96, 0x686440) with `init_members` (0x683f10): the walk of
+    /// [`Self::collect_local_data`], then the arrays of the subdiagram from the tops of the stacks of the local data.
+    /// A walk that fails gives no member. O(n²) in the nodes of the walk.
     ///
-    /// The original walks with `DCM2_g_node::collect_local_subdiagram` (0x684c40). In `e2_equation_g_node` the walk
-    /// gives one member (the circle) and one v record (the e node), and the free variable of the e node is not a
-    /// member (measured with `gdb`).
-    ///
-    /// # Panics
-    ///
-    /// For a seed with a bond, for more than one e node, and for an e node with a term that is not the seed and not a
-    /// public variable: the walk of 0x684c40 comes with task N.3.
+    /// The members, the fixed neighbours, and the v nodes are each in the reverse order of the pushes. The port keeps
+    /// the e nodes of the v array in `Subdiagram::equations`, in the same order. In `e2_equation_g_node` the walk
+    /// gives one member (the circle) and one e node, and the free variable of the e node is not a member (measured
+    /// with `gdb`). In `x2_comsol_params` (step 130) the walk of the point 9 gives the members (the variable 48, the
+    /// point 9), the fixed neighbours (the line 7, the point 6, the circle 12), and the v records (the COINCIDENT 10,
+    /// the DISTANCE 44, the DISTANCE 47).
     fn collect_local_members(&self, s: &mut Subdiagram) {
-        let g = s.seed;
-        assert!(
-            self.g_nodes[g].fixed.0 > super::nodes::FixedState::FROZEN.0,
-            "DCM2_g_node::collect_local_subdiagram (0x684c40) of a fixed or frozen seed comes with task N.3"
-        );
-        assert!(
-            nodes_of(&self.bonds, &self.bond_lists, self.g_nodes[g].bonds).is_empty(),
-            "DCM2_g_node::collect_local_subdiagram (0x684c40) of a seed with a bond comes with task N.3"
-        );
-        let mut equations: Vec<Id<ENode>> = Vec::new();
-        for (e, node) in self.e_nodes.iter() {
-            if node.terms.iter().any(|t| t.variable == g && !t.passive) && !equations.contains(&e) {
-                equations.push(e);
-            }
-        }
-        assert!(
-            equations.len() == 1,
-            "DCM2_g_node::collect_local_subdiagram (0x684c40) with {} e nodes comes with task N.3",
-            equations.len()
-        );
-        let others_are_variables = self.e_nodes[equations[0]]
-            .terms
-            .iter()
-            .all(|t| t.variable == g || self.is_public_variable(t.variable));
-        assert!(
-            others_are_variables,
-            "DCM2_g_node::collect_local_subdiagram (0x684c40) of an e node with two geometries comes with task N.3"
-        );
-        s.g = vec![NumericG::new(g)];
-        s.equations = equations;
+        let Some(data) = self.collect_local_data(s.seed) else {
+            return;
+        };
+        s.g = data.members.iter().rev().map(|&g| NumericG::new(g)).collect();
+        s.fixed = data.fixed.iter().rev().map(|&g| NumericG::new(g)).collect();
+        s.v = (data.v.iter().rev())
+            .filter_map(|v| match *v {
+                LocalV::V(node) => Some(NumericV::new(node)),
+                LocalV::E(_) => None,
+            })
+            .collect();
+        s.equations = (data.v.iter().rev())
+            .filter_map(|v| match *v {
+                LocalV::E(e) => Some(e),
+                LocalV::V(_) => None,
+            })
+            .collect();
     }
 
     /// `DCM2_local_subdiagram::locate_subdiagram(&a1, &a2, &a3, &a4)` (0x6873a0). The result is `None` for the result
-    /// 0 of the original, else the counts. O(e·t).
+    /// 0 of the original, else the counts. O(n²) for the walk, then O(n) in the records.
     ///
     /// 1. Slot 96 (`collect_members`), then `process_members`. No member gives `None`.
-    /// 2. Each member adds its freedoms to the counts (the byte +3676 is clear, thus no regeneration).
-    /// 3. Each v record of a non-linear e node calls `remove_non_linear_equation` (0x684240). It changes the counts
-    ///    only for a member that is a dimension variable (`variable_v`), and the members are not variables.
+    /// 2. Each member adds its freedoms to the counts (the byte +3676 is clear, thus no regeneration). A member that
+    ///    is not a variable (slot 310) and not an equal size node (slot 267) adds 1 to a4.
+    /// 3. Each v record removes its freedoms: refer to [`Self::locate_d_record`] for a d record. An r record (slot 7,
+    ///    `an_r_node`) subtracts 1 from a3. A linear e record subtracts 1 from a1 for an angle equation, else from a2.
+    ///    A non-linear e record calls `remove_non_linear_equation` (0x684240), which changes the counts only for a
+    ///    member that is the variable of a dimension (`variable_v`) and a term of the e node.
     ///
     /// # Panics
     ///
-    /// For a member that is a variable or an equal size node, for an inequality e node (the bit 0 of +228), and for
-    /// the panics of the collect.
+    /// For an equal size member, for an e node that is not linear and not non-linear (the inequality bit 0 of +228
+    /// and the rigid linear equations), for an angle equation, for `remove_non_linear_equation` of a dimension
+    /// variable member, and for the panics of the collect and of [`Self::locate_d_record`].
     fn locate_subdiagram(&self, s: &mut Subdiagram) -> Option<LocateCounts> {
         self.collect_local_members(s);
         if s.g.is_empty() {
@@ -170,10 +164,17 @@ impl<F: Application> System<F> {
         for r in &s.g {
             let g = r.node;
             assert!(
-                !self.is_public_variable(g) && self.g_nodes[g].equal_size.is_none(),
-                "a variable or an equal size member of locate_subdiagram (0x6873a0) comes with task N.3"
+                self.g_nodes[g].equal_size.is_none(),
+                "an equal size member of locate_subdiagram (0x6873a0) comes with task N.3"
             );
-            counts.plain += 1;
+            if self.is_public_variable(g) {
+                assert!(
+                    self.public_variable(g).kind != 1,
+                    "DCM2_variable_g_node::angular_freedoms (0xb7c2b0) of an angle variable comes with task N.3"
+                );
+            } else {
+                counts.plain += 1;
+            }
             let kind = self.geometry(g).kind;
             let angular = super::resolve::angular_freedoms(kind);
             let internal = super::resolve::internal_freedoms(kind);
@@ -182,13 +183,89 @@ impl<F: Application> System<F> {
             counts.other += freedoms - (internal + angular);
             counts.internal += internal;
         }
+        for v in &s.v {
+            match v.node {
+                VNode::D(d) => {
+                    if !self.locate_d_record(d, &mut counts) {
+                        return None;
+                    }
+                }
+                VNode::R(_) => counts.internal -= 1,
+            }
+        }
         for &e in &s.equations {
-            assert!(
-                self.e_nodes[e].equation.kind == EType::NON_LINEAR,
-                "a linear e node or an inequality of locate_subdiagram (0x6873a0) comes with task N.3"
-            );
+            match self.e_nodes[e].equation.kind {
+                EType::LINEAR => {
+                    assert!(
+                        !self.e_nodes[e]
+                            .terms
+                            .iter()
+                            .any(|t| self.is_public_variable(t.variable) && self.public_variable(t.variable).kind == 1),
+                        "DCM2_e_node::angle_equation (0x458c70) of locate_subdiagram (0x6873a0) comes with task N.3"
+                    );
+                    counts.other -= 1;
+                }
+                EType::NON_LINEAR => {
+                    let dimension_member = self.e_nodes[e].terms.iter().any(|t| {
+                        s.g.iter().any(|r| r.node == t.variable)
+                            && self.is_public_variable(t.variable)
+                            && self.public_variable(t.variable).dimension.is_some()
+                    });
+                    assert!(
+                        !dimension_member,
+                        "remove_non_linear_equation (0x684240) of a dimension variable member comes with task N.3"
+                    );
+                }
+                _ => {
+                    panic!("an inequality or a rigid linear e node of locate_subdiagram (0x6873a0) comes with task N.3")
+                }
+            }
         }
         Some(counts)
+    }
+
+    /// One d record of `locate_subdiagram` (0x6873a0, the decompiled lines 154 thru 312). The result is `false` for
+    /// the result 0 of the original. O(1).
+    ///
+    /// - A d node with the bit 0 of +296 (an identity bond): the g node of its first bond (d +120) removes its
+    ///   angular, internal, and other freedoms.
+    /// - An angle d node (slot 204, `angle(false)`) subtracts 1 from a1.
+    /// - The types 15 and 24 give the result 0 (the byte +3676 is clear).
+    /// - Each other d node subtracts its rows (`n_constraints`) from a2. The bytes +3676 and +3677 are clear.
+    ///
+    /// In `x2_comsol_params` (step 130, measured with `gdb`) the COINCIDENT 10, the DISTANCE 44, and the DISTANCE 47
+    /// with its variable each subtract 1 from a2.
+    ///
+    /// # Panics
+    ///
+    /// For the types 8 (the table `CSWTCH_606`), 46 (`PARAMETER_VALUE`), and 66 (the flag of its dependee).
+    fn locate_d_record(&self, d: Id<DNode>, counts: &mut LocateCounts) -> bool {
+        let node = &self.d_nodes[d];
+        if node.flags & D_IDENTITY != 0 {
+            let g = self.bonds[node.bonds[0]].g_node;
+            let kind = self.geometry(g).kind;
+            let angular = super::resolve::angular_freedoms(kind);
+            let internal = super::resolve::internal_freedoms(kind);
+            let freedoms = i32::try_from(self.g_nodes[g].freedoms).unwrap_or(i32::MAX);
+            counts.angular -= angular;
+            counts.internal -= internal;
+            counts.other -= freedoms - (angular + internal);
+            return true;
+        }
+        if self.d_angle(d) {
+            counts.angular -= 1;
+            return true;
+        }
+        match node.kind.0 {
+            15 | 24 => false,
+            t @ (8 | 46 | 66) => {
+                panic!("the d record of the type {t} of locate_subdiagram (0x6873a0) comes with task N.3")
+            }
+            _ => {
+                counts.other -= self.d_rows(d);
+                true
+            }
+        }
     }
 
     /// `DCM2_local_subdiagram::resolvable()` (0x687b10): the code of the local subdiagram of `g`. O(e·t).
@@ -213,6 +290,32 @@ impl<F: Application> System<F> {
         if v < 0 { 0 } else { 23 }
     }
 
+    /// `DCM2_g_node::locally_numerical_resolvable(V)` (0x909090): the code of a local subdiagram of `g`, with V the
+    /// count of the bonds with a variable of the resolving util. O(n²) for the walk.
+    ///
+    /// - V ≠ 0: a local subdiagram with the byte +3675 = (V > 0) and the bytes +3676 and +3677 clear gives the code
+    ///   of [`Self::local_subdiagram_resolvable`]. The walk does not read +3675 (refer to `walk`).
+    /// - V = 0: the types 0, 1, 2, 7 to 21, and 23 to 26 give 0 (0x9091a0).
+    ///
+    /// Measured with `gdb` in `x2_comsol_params` (step 130): the circle 12 (V = 1) gives 0, because its walk fails at
+    /// its fourth bond, and the point 9 (V = 1) gives 23. In `x2_comsol_fillet` (step 1135) each call gives 0: the
+    /// linear e nodes of the variables make a2 less than 0.
+    ///
+    /// # Panics
+    ///
+    /// For V = 0 and the other types: the ellipse (3), the parametrics (4 to 6), and the types 22 and more than 26
+    /// (task N.3). Also for the panics of [`Self::local_subdiagram_resolvable`].
+    #[must_use]
+    pub fn locally_numerical_resolvable(&self, g: Id<GNode>, v: i32) -> i32 {
+        if v != 0 {
+            return self.local_subdiagram_resolvable(g);
+        }
+        match self.geometry(g).kind.0 {
+            0..=2 | 7..=21 | 23..=26 => 0,
+            t => panic!("locally_numerical_resolvable (0x909090) of the type {t} with V = 0 comes with task N.3"),
+        }
+    }
+
     /// The codes 22 and 23 of `DCM2_g_node::determine_resolve_level` (0x908a00, notes section 104.1) with
     /// `DCM2_local_subdiagram::mark_resolved(&s, code == 22)` (0x683c90). The result is the level. O(e·t) and the
     /// cost of the rank test.
@@ -231,8 +334,11 @@ impl<F: Application> System<F> {
             self.geometry(g).kind.0 != 3,
             "the ellipse of the local subdiagram of determine_resolve_level (0x908a00) comes with task N.3"
         );
-        // The byte +3673 (`code == 22`) has no reader in the port.
-        let _ = code;
+        // The byte +3673 (`code == 22`): `init_members` (0x683f10) calls `make_position_only` (0x683d90) for it.
+        assert!(
+            code != 22,
+            "DCM2_local_subdiagram::make_position_only (0x683d90) of the code 22 comes with task N.3"
+        );
         let mut s = new_local_subdiagram(g);
         self.collect_local_members(&mut s);
         let _ = self.process_members(&s);
@@ -569,13 +675,18 @@ mod tests {
         assert_eq!(s.partition_of(c), s.partition_of(v));
     }
 
+    /// A fixed seed is unmovable (slot 94): the walk keeps it as a fixed neighbour, thus the subdiagram has no member
+    /// and the code is 0.
     #[test]
-    #[should_panic(expected = "of a fixed or frozen seed comes with task N.3")]
-    fn the_collect_stops_at_a_fixed_seed() {
+    fn a_fixed_seed_is_a_fixed_neighbour_and_gives_no_member() {
         let (mut s, c, _, _) = circle_term();
         s.fix(c);
+        let data = s.collect_local_data(c).expect("the walk of a fixed seed succeeds");
+        assert_eq!((data.members.len(), data.fixed.clone(), data.v.len()), (0, vec![c], 0));
         let mut sub = new_local_subdiagram(c);
         s.collect_local_members(&mut sub);
+        assert!(sub.g.is_empty() && sub.fixed.len() == 1);
+        assert_eq!(s.local_subdiagram_resolvable(c), 0);
     }
 
     #[test]

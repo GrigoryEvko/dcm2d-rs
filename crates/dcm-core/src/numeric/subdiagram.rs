@@ -37,6 +37,11 @@ const PARAMETRIC_TYPES: u64 = 0x34_0070;
 /// The geometry type of a line.
 const LINE: GeometryKind = GeometryKind(1);
 
+/// Return `true` for a circle: the types 2 and 12.
+const fn is_circle_type(kind: GeometryKind) -> bool {
+    kind.0 == 2 || kind.0 == 12
+}
+
 /// The status of a node that is not in the solve (`DCM2_s_node::status`).
 const STATUS_NONE: i32 = 0;
 
@@ -623,12 +628,12 @@ impl<F: Application> System<F> {
             if geometry.type_bit & BOX_TYPE_BITS == 0 {
                 s.flag_192 = true;
             }
-            assert!(
-                !(s.diagnostic && matches!(geometry.kind.0, 2 | 12)),
-                "box_something_to_do_with_circles (0xac2320) comes with task N.3"
-            );
+            if s.diagnostic && is_circle_type(geometry.kind) {
+                continue;
+            }
             self.box_except_lines(r.node, &mut bbox, &mut boxed);
         }
+        self.box_fixed_circles(s, &mut bbox, &mut boxed);
         assert!(
             s.flag_192,
             "the box of the records with slot 310 (estimate_size, 0xac2a30) comes with task N.3"
@@ -640,6 +645,45 @@ impl<F: Application> System<F> {
         let size = subdiagram_size(r, self.globals.linear_accuracy, bbox);
         s.scales = DerivativeScales::of_size(size.size);
         s.size = Some(size);
+    }
+
+    /// `DCM2_subdiagram::box_something_to_do_with_circles(box, flagged, count)` (0xac2320): in the diagnostic mode, the
+    /// fixed circles (the types 2 and 12) go into the box after the other records, in the sequence of their radii
+    /// (`D3U_sort2`). With S the largest side of the box and r the radius (slot 54, `circle_radius(true)`), a circle
+    /// goes to `box_geometry_except_lines` if S ≤ 0.0 or r ≤ 10.0·S (two `comisd` with `jbe`, 0xac2610 and 0xac2626).
+    /// The test of the type bits (+192) of the fixed records is the same as in the caller. O(n) in the fixed records.
+    ///
+    /// Measured with `gdb` in `x2_comsol_params` (step 130): the local subdiagram of the point 9 has the fixed circle
+    /// 12 with the radius 0.3, and the box of the point 9 and the point 6.
+    ///
+    /// # Panics
+    ///
+    /// For two fixed circles or more (the sort `D3U_sort2` is not read), and for a circle with r > 10.0·S, whose box
+    /// comes from the dimension vectors and the turning points of its bonds (task N.3).
+    fn box_fixed_circles(&self, s: &Subdiagram, bbox: &mut Box2, boxed: &mut i32) {
+        if !s.diagnostic {
+            return;
+        }
+        let circles: Vec<Id<GNode>> = (s.fixed.iter())
+            .filter(|r| is_circle_type(self.geometry(r.node).kind))
+            .map(|r| r.node)
+            .collect();
+        match circles[..] {
+            [] => {}
+            [c] => {
+                let side = bbox.max_side();
+                let radius = self.circle_radius(c, true);
+                let normal = crate::branch::jbe(side, 0.0) || crate::branch::jbe(radius, 10.0 * side);
+                assert!(
+                    normal,
+                    "the box of a large fixed circle (box_something_to_do_with_circles, 0xac2320) comes with task N.3"
+                );
+                self.box_except_lines(c, bbox, boxed);
+            }
+            _ => panic!(
+                "D3U_sort2 of two fixed circles (box_something_to_do_with_circles, 0xac2320) comes with task N.3"
+            ),
+        }
     }
 
     /// Step 3 of [`Self::estimate_size`] (0xac2a30, decompiled lines 84 thru 172) with +192 set and one boxed geometry
@@ -764,6 +808,46 @@ pub(crate) mod tests {
     use crate::system::test_app::{Shape, TestApp};
     use dcm_types::AppPtr;
     use dcm_types::enums::DType;
+
+    /// A subdiagram of the point 1 at (0, 0) and the point 2 at (1, 0), with the fixed circle 3 of the radius `r` at
+    /// (0.5, 0).
+    fn points_and_fixed_circle(r: f64) -> (System<TestApp>, Subdiagram) {
+        let mut app = TestApp::default();
+        app.shapes.insert(1, Shape::Point([0.0, 0.0]));
+        app.shapes.insert(2, Shape::Point([1.0, 0.0]));
+        app.shapes.insert(3, Shape::Circle([0.5, 0.0], r));
+        let mut s = System::new(app, 1.0e-8, 1000.0);
+        let p1 = s.add_g(AppPtr::from_addr(1)).expect("point 1");
+        let p2 = s.add_g(AppPtr::from_addr(2)).expect("point 2");
+        let c = s.add_g(AppPtr::from_addr(3)).expect("circle 3");
+        s.fix(c);
+        let mut sub = Subdiagram::new(p1, true);
+        sub.g = vec![NumericG::new(p1), NumericG::new(p2)];
+        sub.fixed = vec![NumericG::new(c)];
+        (s, sub)
+    }
+
+    /// In the diagnostic mode, a fixed circle with a radius of not more than 10 times the side of the box goes into
+    /// the box after the other records: the size is the same as out of the diagnostic mode.
+    #[test]
+    fn a_small_fixed_circle_of_the_diagnostic_mode_gets_the_normal_box() {
+        let (s, mut sub) = points_and_fixed_circle(0.3);
+        s.estimate_size(&mut sub);
+        let normal = sub.size;
+        sub.diagnostic = true;
+        s.estimate_size(&mut sub);
+        assert_eq!(sub.size, normal);
+        assert!(normal.is_some());
+    }
+
+    /// A fixed circle with a radius of more than 10 times the side of the box stops at a named panic.
+    #[test]
+    #[should_panic(expected = "the box of a large fixed circle (box_something_to_do_with_circles, 0xac2320)")]
+    fn a_large_fixed_circle_of_the_diagnostic_mode_stops() {
+        let (s, mut sub) = points_and_fixed_circle(100.0);
+        sub.diagnostic = true;
+        s.estimate_size(&mut sub);
+    }
 
     /// The model of `n3_angle_lines_numerical_free` after the preparation, with the backdoor `all_numerical`: the fixed
     /// line 1, the line 2, the point 3, and the fixed point 4.

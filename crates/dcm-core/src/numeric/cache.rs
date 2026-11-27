@@ -73,6 +73,10 @@ impl<F: Application> System<F> {
     #[must_use]
     pub fn state_cache(&self, s: &Subdiagram, supports: bool) -> StateCache {
         assert!(!supports, "save_supports (0xaa0a10) is not in the slice");
+        assert!(
+            !s.g.iter().any(|r| self.is_public_variable(r.node)),
+            "save_variable_values (0xaa08b0) of a variable member comes with task N.3"
+        );
         let mut stack = Vec::new();
         for r in &s.g {
             let type_bit = self.geometry(r.node).type_bit;
@@ -160,6 +164,10 @@ impl<F: Application> System<F> {
             !matches!(state.0, 4 | 5),
             "set_transform (0x5b5ce0) in the state {} is not in the slice",
             state.0
+        );
+        assert!(
+            !s.g.iter().any(|r| self.is_public_variable(r.node)),
+            "the restore of the variable values (restore_state_from_cache, 0xaa15c0) comes with task N.3"
         );
         let r = self.globals.resolutions;
         // A pattern (the types 16 and 17) reads no transform of the original before `set_transform`, and the other

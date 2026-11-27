@@ -548,8 +548,15 @@ impl<F: Application> System<F> {
         r.fixed = vec![fixed; k];
         let kind = self.geometry(r.node).kind.0;
         assert!(
-            matches!(kind, 0 | 1 | 2 | 12 | 15 | 16),
+            matches!(kind, 0 | 1 | 2 | 12 | 13 | 15 | 16),
             "init_numeric_g (0xab7f00) of a geometry of the type {kind} is not in the slice"
+        );
+        // The type 13 (a variable, the case 0xD): `find_associated_p_node` (0xaad550) gives null, because slot 78
+        // (`var_para_d_node`) of a plain d node is the base function. An angle variable (slot 83 > 0) gets the angle
+        // scale, and a variable of the type 46 has a parameter scale.
+        assert!(
+            kind != 13 || (self.is_public_variable(r.node) && matches!(self.public_variable(r.node).kind, 0 | 3)),
+            "init_numeric_g (0xab7f00) of an angle variable or a variable of the type 46 comes with task N.3"
         );
         if matches!(kind, 1 | 16) {
             r.reference = centre;
