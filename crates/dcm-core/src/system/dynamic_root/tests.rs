@@ -256,7 +256,12 @@ fn the_flag_0x2000_flips_the_circle_roots_of_each_arm() {
 fn the_changed_root_compares_the_side_of_the_centre() {
     let (mut s, d, [g1, g2]) = constrained(Shape::Circle([0.0, 1.2], 1.0), X_AXIS, DType::Tangent);
     let globals = s.bond_globals();
-    let (circle, line) = (s.bond_geometry(g1), s.bond_geometry(g2));
+    // The test changes the d node while it keeps the two geometries, thus they borrow no spline.
+    let plain = |g| {
+        s.bond_geometry(g)
+            .detached("DCM2_dynamic_root_update", 0x43_9e10, "B.3")
+    };
+    let (circle, line) = (plain(g1), plain(g2));
     // `DCM2_r_p_l`: normalise((0, 1.2)) × (1, 0) = −1, thus the measured root is 2.
     s.d_nodes[d].data.roots = [2, 2];
     assert!(!dimension_root_changed(&circle, &line, &s.d_nodes[d].data, 1, globals));

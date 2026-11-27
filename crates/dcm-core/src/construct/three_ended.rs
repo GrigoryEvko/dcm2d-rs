@@ -19,7 +19,7 @@ fn not_ported(function: &str, address: u32, task: &str) -> ! {
     panic!("{function} ({address:#x}) comes with task {task}")
 }
 
-impl GeometrySolver {
+impl GeometrySolver<'_> {
     /// The root of one bond with a third end: `DCM2_geometry_solver::root_from_one_three_ended()` (0x58bf00). O(1).
     ///
     /// | Type (+92) | Root |
@@ -548,7 +548,7 @@ mod tests {
     use crate::model::kinds::ConstraintKind;
 
     /// A bond of the type 40 between two geometries, with the axis as its third end.
-    fn bond(moving: BondGeometry, fixed: BondGeometry) -> BondData {
+    fn bond(moving: BondGeometry<'static>, fixed: BondGeometry<'static>) -> BondData<'static> {
         let axis = line((0.0, 0.0), (1.0, 0.0));
         let mut b = BondData::new(
             Some(moving),
@@ -740,7 +740,11 @@ mod tests {
     }
 
     /// A MIDPOINT bond of g1 and g2 with the third point `third`.
-    fn midpoint(moving: BondGeometry, fixed: BondGeometry, third: BondGeometry) -> GeometrySolver {
+    fn midpoint(
+        moving: BondGeometry<'static>,
+        fixed: BondGeometry<'static>,
+        third: BondGeometry<'static>,
+    ) -> GeometrySolver<'static> {
         let mut b = bond(moving, fixed);
         b.kind = ConstraintKind::MIDPOINT;
         b.third = Some(third);

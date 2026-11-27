@@ -29,7 +29,7 @@ impl<F: Application> System<F> {
     /// # Panics
     ///
     /// If the d node of `h` has no third point.
-    pub(crate) fn load_midpoint_into_bond(&self, h: Id<Bond>) -> (BondData, bool) {
+    pub(crate) fn load_midpoint_into_bond(&self, h: Id<Bond>) -> (BondData<'_>, bool) {
         let g = self.bonds[h].g_node;
         let f = self.partner(h);
         let d = self.bonds[h].d_node;

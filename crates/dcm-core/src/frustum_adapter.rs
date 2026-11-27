@@ -529,6 +529,13 @@ impl<F: Application> AppFrustum<F> {
         };
         self.same_lines("DCM_spline_changed", write, || self.app.spline_changed(g));
     }
+
+    /// `DCM2_application_frustum::spline_update(g, mask)` (0x545960). The journal lines write the mask with
+    /// `spline_mask`, which has no port.
+    pub(crate) fn spline_update(&self, g: AppPtr, mask: u32) {
+        self.unported("DCM_spline_update");
+        self.app.spline_update(g, mask);
+    }
 }
 
 /// The callbacks of [`Ellipses`].
@@ -850,6 +857,7 @@ forward! {
         fn set_radius(g: AppPtr, radius: f64);
         fn update_copy_transform(copy: AppPtr, original: AppPtr, matrix: &[[f64; 3]; 3]);
         fn spline_changed(g: AppPtr);
+        fn spline_update(g: AppPtr, mask: u32);
     }
     Ellipses {
         fn ellipse_center(g: AppPtr) -> [f64; 2];

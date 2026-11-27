@@ -15,7 +15,7 @@ fn view() -> ViewContext {
 /// L and A of the manager.
 const RESOLUTIONS: (f64, f64) = (1.0e-8, 1.0e-11);
 
-fn point(x: f64, y: f64) -> BondGeometry {
+fn point(x: f64, y: f64) -> BondGeometry<'static> {
     BondGeometry::new(
         GeometryKind::POINT,
         GeometryValue::Point {
@@ -24,7 +24,7 @@ fn point(x: f64, y: f64) -> BondGeometry {
     )
 }
 
-fn circle(x: f64, y: f64, r: f64) -> BondGeometry {
+fn circle(x: f64, y: f64, r: f64) -> BondGeometry<'static> {
     BondGeometry::new(
         GeometryKind::CIRCLE,
         GeometryValue::Circle {
@@ -111,7 +111,7 @@ fn the_near_points_of_a_circle_and_a_point() {
     assert!(!failed);
 }
 
-fn line(x: f64, y: f64, dx: f64, dy: f64) -> BondGeometry {
+fn line(x: f64, y: f64, dx: f64, dy: f64) -> BondGeometry<'static> {
     BondGeometry::new(
         GeometryKind::LINE,
         GeometryValue::Line {

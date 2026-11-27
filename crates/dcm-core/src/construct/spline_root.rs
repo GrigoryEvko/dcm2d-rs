@@ -10,14 +10,9 @@
 //! point and the tangent at the parameter.
 //!
 //! A bond keeps each geometry as a value ([`BondGeometry`], a `Copy` type). A spline curve has no fixed size. Thus
-//! the system puts a copy of the curve into the spline table of this thread when it reads a spline into a bond
-//! (`System::bond_geometry`, [`register_spline_geometry`]), and the bond keeps the key of the table
-//! ([`SplineKey`]). The key is the address of the spline data of the system, thus it is unique while the spline
-//! lives. A unit test can put a curve into the table with [`register_spline`].
-
-use std::cell::RefCell;
-use std::collections::HashMap;
-use std::rc::Rc;
+//! the geometry of a spline borrows the curve and keeps a copy of the limits ([`SplineRef`]). The system owns the
+//! curve in its spline data (`System::bond_geometry`). The borrow checker makes sure that the curve does not change
+//! while a bond reads it, as the pointer of the original does.
 
 use d3u::geom::Vec2;
 
@@ -34,64 +29,24 @@ use crate::system::newton_1d::{Newton1d, Nr1Geometry, Nr1Interface, Nr1Limits};
 /// The value of `DCM_pn_discon_side` that calls the smooth evaluator of a spline: `DCM_PN_DEFAULT`.
 pub const PN_DEFAULT: i32 = 2;
 
-/// The key of a curve in the spline table of this thread.
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
-pub struct SplineKey(pub usize);
-
-/// The copy of a spline that a bond reads: the curve of the "app-spl" (+520) and the parametric limits (+408, +416,
-/// and the byte +424).
-#[derive(Clone, PartialEq, Debug)]
-pub struct SplineCurve {
+/// The spline that a bond reads: the curve of the "app-spl" (+520), borrowed from the spline data of the system, and
+/// a copy of the parametric limits (+408, +416, and the byte +424).
+///
+/// The original reads the two through the pointer of the geometry. Thus two references are equal if they borrow the
+/// same curve and have the same limits (refer to the [`PartialEq`] implementation).
+#[derive(Clone, Copy, Debug)]
+pub struct SplineRef<'a> {
     /// The B-spline curve
-    pub curve: BsCurve,
+    pub curve: &'a BsCurve,
     /// The parametric limits (slot 66)
     pub limits: ParametricLimits,
 }
 
-thread_local! {
-    /// The curves of the splines that the bonds of this thread read, by key
-    static SPLINES: RefCell<HashMap<SplineKey, Rc<SplineCurve>>> = RefCell::new(HashMap::new());
-}
-
-/// Put `curve` into the spline table of this thread at `key`, in place of the last curve at that key. O(1)
-/// amortized.
-///
-/// The table keeps one curve for each key. TODO(task B.3, `DCM2_spline_g_node_data::on_erase`, 0x98cd00): remove the
-/// curve of an erased spline. The erase of a spline stops at this time, thus the table does not get more keys than
-/// the splines of the thread.
-pub fn register_spline(key: SplineKey, curve: SplineCurve) {
-    SPLINES.with(|table| table.borrow_mut().insert(key, Rc::new(curve)));
-}
-
-/// Put a copy of the spline data `spline` of a system into the spline table of this thread, and return its key: the
-/// address of the data. O(n) in the control points.
-#[must_use]
-pub fn register_spline_geometry(spline: &crate::system::spline::SplineGeometry) -> SplineKey {
-    let key = SplineKey(std::ptr::from_ref(spline).addr());
-    register_spline(
-        key,
-        SplineCurve {
-            curve: spline.curve.clone(),
-            limits: spline.limits,
-        },
-    );
-    key
-}
-
-/// The curve at `key` in the spline table of this thread. O(1).
-///
-/// # Panics
-///
-/// If the table has no curve at `key`.
-#[must_use]
-pub fn spline_curve(key: SplineKey) -> Rc<SplineCurve> {
-    SPLINES.with(|table| {
-        table
-            .borrow()
-            .get(&key)
-            .cloned()
-            .unwrap_or_else(|| panic!("the spline table of this thread has no curve at the key {key:?}"))
-    })
+impl PartialEq for SplineRef<'_> {
+    /// Compare the addresses of the two curves, not their contents, and the limits. O(1).
+    fn eq(&self, other: &Self) -> bool {
+        std::ptr::eq(self.curve, other.curve) && self.limits == other.limits
+    }
 }
 
 /// Divide each component by `s`: `D3U_vec2::operator/(double)` (`divpd`).
@@ -110,20 +65,20 @@ pub struct CurveDerivatives {
     pub second: Vec2,
 }
 
-impl BondGeometry {
-    /// The curve of a spline in the spline table of this thread. O(1).
+impl<'a> BondGeometry<'a> {
+    /// The spline that the geometry borrows. O(1).
     ///
     /// # Panics
     ///
-    /// If the geometry has no key of the spline table.
+    /// If the geometry has no spline.
     #[must_use]
-    pub fn spline_curve(&self) -> Rc<SplineCurve> {
-        spline_curve(self.spline.unwrap_or_else(|| {
+    pub fn spline_curve(&self) -> SplineRef<'a> {
+        self.spline.unwrap_or_else(|| {
             panic!(
-                "a read of a spline curve of the geometry type {} with no key",
+                "a read of a spline curve of the geometry type {} with no curve",
                 self.kind.0
             )
-        }))
+        })
     }
 
     /// The parametric limits of a spline: slot 66 (`parametric_limits`). O(1).
@@ -167,7 +122,7 @@ impl BondGeometry {
         } else {
             t
         };
-        let curve = &spline.curve;
+        let curve = spline.curve;
         let s = curve.span_index(t, Side::Lower);
         let mut pairs = curve.evaluate(s, t, curve.degree.min(2));
         pairs.resize(3, [0.0, 0.0]);
@@ -264,16 +219,16 @@ pub fn parametric_derivatives(curve: &BondGeometry, t: f64, side: i32, globals: 
 /// The data of the projection of a point onto a spline: `DCM2_para_point_data` (vtable 0xd97900, a
 /// `DCM2_parasolve_NR1D`), the interface of the 1-D Newton solve of [`parametric_projected_point`].
 #[derive(Clone, Copy, PartialEq, Debug)]
-pub struct ParaPointData {
+pub struct ParaPointData<'a> {
     /// The curve (+8)
-    pub curve: BondGeometry,
+    pub curve: BondGeometry<'a>,
     /// The point p (+24)
     pub point: Vec2,
     /// The globals of the curve: L (manager +88), Lg (g2 +88), and ε₁₀ (manager +104)
     pub globals: BondGlobals,
 }
 
-impl Nr1Interface for ParaPointData {
+impl Nr1Interface for ParaPointData<'_> {
     /// `DCM2_parasolve_NR1D::NR1_data(r, d, x)` (0x76e870) and `DCM2_para_point_data::get_data` (0x76f640) with the
     /// curve data at x and the side `DCM_PN_DEFAULT`: r = (p − P)·T and d = (p − P)·T′ − P′·T, with the derivatives
     /// of [`parametric_derivatives`]. The result is `true`. O(p²) in the degree.
@@ -594,6 +549,8 @@ pub fn dm_get_parameter(
 
 #[cfg(test)]
 mod tests {
+    use std::sync::LazyLock;
+
     use super::*;
     use crate::construct::bond::tests::{globals, point};
     use crate::model::geometry::GeometryValue;
@@ -607,25 +564,35 @@ mod tests {
         hi: 1.0,
     };
 
-    /// A spline geometry with the curve `curve` at the key `key` of the spline table.
-    fn spline(key: usize, degree: usize, knots: &[f64]) -> BondGeometry {
-        let points = vec![[0.0, 0.0, 1.0], [1.0, 2.0, 1.0], [3.0, 2.0, 1.0], [4.0, 0.0, 1.0]];
-        let curve = BsCurve::new(degree, knots.to_vec(), points);
-        register_spline(SplineKey(key), SplineCurve { curve, limits: UNIT });
+    /// The four control points of the two splines of the scenarios.
+    fn control_points() -> Vec<[f64; 3]> {
+        vec![[0.0, 0.0, 1.0], [1.0, 2.0, 1.0], [3.0, 2.0, 1.0], [4.0, 0.0, 1.0]]
+    }
+
+    /// The curve of the fixed quadratic spline of `b3_spline_point`.
+    static QUADRATIC: LazyLock<BsCurve> =
+        LazyLock::new(|| BsCurve::new(2, vec![0.0, 0.0, 0.0, 0.5, 1.0, 1.0, 1.0], control_points()));
+
+    /// The curve of the cubic spline of `b3_comsol_spline` with its two clamped ends.
+    static CUBIC: LazyLock<BsCurve> =
+        LazyLock::new(|| BsCurve::new(3, vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0], control_points()));
+
+    /// A spline geometry that borrows `curve`, with the limits [0, 1].
+    fn spline(curve: &BsCurve) -> BondGeometry<'_> {
         BondGeometry {
-            spline: Some(SplineKey(key)),
+            spline: Some(SplineRef { curve, limits: UNIT }),
             ..BondGeometry::new(GeometryKind::SPLINE, GeometryValue::Spline)
         }
     }
 
     /// The fixed quadratic spline of `b3_spline_point`.
-    fn quadratic() -> BondGeometry {
-        spline(1, 2, &[0.0, 0.0, 0.0, 0.5, 1.0, 1.0, 1.0])
+    fn quadratic() -> BondGeometry<'static> {
+        spline(&QUADRATIC)
     }
 
     /// The cubic spline of `b3_comsol_spline` with its two clamped ends.
-    fn cubic() -> BondGeometry {
-        spline(2, 3, &[0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0])
+    fn cubic() -> BondGeometry<'static> {
+        spline(&CUBIC)
     }
 
     /// A COINCIDENT with the help parameter `t` at the end `spline_end` of the spline.
@@ -758,8 +725,23 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "the spline table of this thread has no curve at the key SplineKey(99)")]
-    fn a_key_with_no_curve_stops() {
-        let _ = spline_curve(SplineKey(99));
+    #[should_panic(expected = "a read of a spline curve of the geometry type 5 with no curve")]
+    fn a_spline_with_no_curve_stops() {
+        let _ = BondGeometry::new(GeometryKind::SPLINE, GeometryValue::Spline).spline_limits();
+    }
+
+    #[test]
+    fn two_references_are_equal_only_for_the_same_curve() {
+        let copy = CUBIC.clone();
+        assert_eq!(cubic(), cubic());
+        assert_ne!(cubic(), spline(&copy));
+        let wide = ParametricLimits { hi: 2.0, ..UNIT };
+        assert_ne!(
+            cubic().spline,
+            Some(SplineRef {
+                curve: &CUBIC,
+                limits: wide
+            })
+        );
     }
 }

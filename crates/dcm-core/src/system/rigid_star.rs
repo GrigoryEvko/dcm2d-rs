@@ -336,7 +336,7 @@ impl<F: Application> System<F> {
         &self,
         h: Id<crate::system::nodes::Bond>,
         with_value: bool,
-    ) -> (BondData, bool) {
+    ) -> (BondData<'_>, bool) {
         let _ = with_value;
         let d = self.bonds[h].d_node;
         let node = &self.d_nodes[d];

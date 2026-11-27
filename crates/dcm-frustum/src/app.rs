@@ -296,6 +296,13 @@ pub trait GeometryOutput {
     fn spline_changed(&self, g: AppPtr) {
         let _ = g;
     }
+
+    /// Ask the application for the new data of a spline. `mask` gives the fields of the `DCM_bs_data` (for example
+    /// 0x400, `CP_VECTORS`). The application can give the data with `DCM_update_spline`. Field `spline_update` (82),
+    /// method 0x545960, default 0x540f60 (no effect).
+    fn spline_update(&self, g: AppPtr, mask: u32) {
+        let _ = (g, mask);
+    }
 }
 
 /// The library reads or changes an ellipse: the ellipse members of the groups

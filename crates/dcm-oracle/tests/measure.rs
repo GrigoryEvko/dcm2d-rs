@@ -990,7 +990,7 @@ fn circle_root_agrees(nan: bool) {
 }
 
 /// Make the geometry of the port with the constructor values of a lab geometry. The state 0 reads these values.
-fn port_geometry(shape: &Shape) -> BondGeometry {
+fn port_geometry(shape: &Shape) -> BondGeometry<'static> {
     let v = |p: [f64; 2]| Vec2::new(p[0], p[1]);
     match *shape {
         Shape::Point(p) => BondGeometry::new(GeometryKind::POINT, GeometryValue::Point { position: v(p) }),

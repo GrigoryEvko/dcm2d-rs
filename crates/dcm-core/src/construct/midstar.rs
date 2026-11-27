@@ -29,7 +29,7 @@ const HALF: f64 = 0.5;
 ///
 /// For a geometry that is not a point or a line.
 #[must_use]
-pub fn make_midstar_axis(a1: &BondGeometry, a2: &BondGeometry, root: i32, ctx: &ViewContext) -> BondGeometry {
+pub fn make_midstar_axis(a1: &BondGeometry, a2: &BondGeometry, root: i32, ctx: &ViewContext) -> BondGeometry<'static> {
     let (direction, point) = if a1.kind == GeometryKind::POINT {
         let (p1, p2) = (a1.value(ctx), a2.value(ctx));
         let n = (p2 - p1).normalised();
@@ -89,7 +89,7 @@ mod tests {
         }
     }
 
-    fn point(x: f64, y: f64) -> BondGeometry {
+    fn point(x: f64, y: f64) -> BondGeometry<'static> {
         BondGeometry::new(
             GeometryKind::POINT,
             GeometryValue::Point {
@@ -98,7 +98,7 @@ mod tests {
         )
     }
 
-    fn line(px: f64, py: f64, dx: f64, dy: f64) -> BondGeometry {
+    fn line(px: f64, py: f64, dx: f64, dy: f64) -> BondGeometry<'static> {
         BondGeometry::new(
             GeometryKind::LINE,
             GeometryValue::Line {

@@ -30,11 +30,17 @@ pub fn distance_to_point(p: Vec2, g: GeometryValue) -> Option<f64> {
     }
 }
 
-/// `DCM2_geometries_coincident(point, curve, L, A)` (0x5c4ab0) for a point and a line or a circle:
+/// `DCM2_geometries_coincident(point, curve, L, A)` (0x5c4ab0) for a point and a line, a circle, or a spline:
 /// `L > distance_to_point` (`comisd` with `setnbe` at 0x5c4b68).
+///
+/// The types 4 thru 11, 13 thru 18, and more than 19 have no distance function: the distance is the constant 999.0
+/// (`dbl_B99A20`, 0x5c4b60). Thus a point and a spline (5) give `L > 999.0`.
 #[must_use]
 pub fn point_on_curve(p: Vec2, curve: GeometryValue, linear: f64) -> bool {
-    distance_to_point(p, curve).is_some_and(|d| linear > d)
+    match curve {
+        GeometryValue::Spline => linear > 999.0,
+        _ => distance_to_point(p, curve).is_some_and(|d| linear > d),
+    }
 }
 
 /// `DCM2_lines_intersect` with `DCM2_ray_2d::intersects` (0x567160): the intersection of the line through `q1` with
@@ -126,6 +132,15 @@ mod tests {
         assert!(point_on_curve(Vec2::new(3.0, 0.0), line(0.0, 0.0, 2.0, 0.0), L));
         assert!(!point_on_curve(Vec2::new(5.0, 5.0), line(0.0, 0.0, 1.0, 0.0), L));
         assert!(!point_on_curve(Vec2::new(f64::NAN, 0.0), line(0.0, 0.0, 1.0, 0.0), L));
+    }
+
+    #[test]
+    fn a_point_and_a_spline_compare_l_with_the_constant_999() {
+        // The point (1, 0) of `b3_spline_point` is not on the spline, and the original does not measure a distance.
+        assert!(!point_on_curve(Vec2::new(1.0, 0.0), GeometryValue::Spline, L));
+        assert!(!point_on_curve(Vec2::ZERO, GeometryValue::Spline, 999.0));
+        assert!(point_on_curve(Vec2::ZERO, GeometryValue::Spline, 1000.0));
+        assert!(!point_on_curve(Vec2::ZERO, GeometryValue::Spline, f64::NAN));
     }
 
     #[test]
