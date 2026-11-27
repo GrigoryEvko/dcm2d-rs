@@ -335,21 +335,26 @@ impl<F: Application> System<F> {
         c == 0
     }
 
-    /// `DCM2_g_node::equivalent(a, b)` (0x48cd40, notes section 115.3).
+    /// `DCM2_g_node::equivalent(a, b)` (0x48cd40, notes section 115.3). O(1).
     ///
-    /// The ids of the groups of coincident positions (+152) and lines (+148) are 0 in the slice: no writer runs.
-    /// Thus two nodes of the types 0, 2, 12, 17, 1, and 16 are equivalent only if they are the same node. The
-    /// other types are never equivalent, also to themselves.
+    /// The two nodes must have the same class alias (slot 3 of the geometry), and the type of `a` must be 17 or less.
+    /// For the types 0, 2, 12, and 17 (the mask 0x21005), the concentric class (+152, written by `prune_equivalent`)
+    /// decides: a class that is not 0 and is the class of `b` gives `true`. For the types 1 and 16 (the mask 0x10002),
+    /// the parallel class (+148) decides in the same way. Else the result is `a == b`. The other types are never
+    /// equivalent, also to themselves.
     #[must_use]
     pub fn equivalent(&self, a: Id<GNode>, b: Id<GNode>) -> bool {
         let (ka, kb) = (self.geometry(a).kind, self.geometry(b).kind);
         if ka.class_alias() != kb.class_alias() || ka.0 > 17 {
             return false;
         }
-        match ka.0 {
-            0 | 1 | 2 | 12 | 16 | 17 => a == b,
-            _ => false,
-        }
+        let slot = match ka.0 {
+            0 | 2 | 12 | 17 => 1,
+            1 | 16 => 0,
+            _ => return false,
+        };
+        let class = self.g_nodes[a].classes[slot];
+        (class != 0 && class == self.g_nodes[b].classes[slot]) || a == b
     }
 
     /// The constructor of `DCM2_resolving_util` (0x9226d0), then `stack_active` (0x922ab0) and `count_active`
@@ -909,12 +914,7 @@ impl<F: Application> System<F> {
     /// For the paths of the star types 40 to 42, 48, 64, and 65 (task B.4), the tangent and circle-centre tests of
     /// a circle (task G.7), and k ≥ 3 for a point or a circle (task K.5).
     ///
-    /// The path k = 3 of a circle starts at 0x9152d0. Measured with `gdb` in `x2_comsol_model1` (step 762, the circle
-    /// of the arc with a COINCIDENT to a line, the TANGENT to a line, and a COINCIDENT to a point): the three
-    /// `would_be_to_circle_centre` give 1, 0, and 0, the three `constrained_to` give null, null, and a d node, the
-    /// first `equivalent` gives `false`, and `DCM2_unresolvable_circle` (0xb65ac0) gives `false` (`test al, al` at
-    /// 0x915494). The first return after the entry gives 2. From reading only: the next step is the TANGENT stack of
-    /// the circle (`store_all_active(7)`), and the circle of the scenario has one TANGENT.
+    /// The path k = 3 of a circle starts at 0x9152d0: refer to [`Self::circle_three_level`].
     fn node_resolve_level(&mut self, p: Id<Partition>, g: Id<GNode>, stack: &[Id<Bond>], want: bool) -> i32 {
         // The filter: the types 66 (with this node as `dependent`) and 71 leave the stack. Slots 78 and 79 are the
         // base functions, and no bond has an internal equal parameter value. Thus e = v = 0.
@@ -940,11 +940,7 @@ impl<F: Application> System<F> {
             [_, _, _] if t == GeometryKind::POINT => {
                 not_in_slice("resolve_level with k = 3 for a point", 0x91_489b, "K.5")
             }
-            [_, _, _] if is_circle(t) => not_in_slice(
-                "resolve_level with k = 3 for a circle (DCM2_unresolvable_circle 0xb65ac0 and the TANGENT stack)",
-                0x91_52d0,
-                "K.5",
-            ),
+            [e1, e2, e3] if is_circle(t) => self.circle_three_level(g, [e1, e2, e3], want),
             [_, _, _] if t.0 == 3 => not_in_slice("resolve_level with k = 3 for an ellipse", 0x91_5d00, "K.5"),
             [_, _, _] => 0,
             [_, _, _, _] => {

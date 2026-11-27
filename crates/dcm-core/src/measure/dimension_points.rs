@@ -439,8 +439,8 @@ pub fn get_dimension_points_with_tolerances(
             .unwrap_or_else(|| not_ported("a null help point of DCM2_get_dimension_points", 0x38_df12, "G.7"))
     };
     let (mut v1, mut v2) = (new(g1), new(g2));
-    let help1 = dm_help_point(g1, data, true, &mut v1, view, tol.accuracy);
-    let help2 = dm_help_point(g2, data, false, &mut v2, view, tol.accuracy);
+    let help1 = dm_help_point_with_byte(g1, data, true, &mut v1, view, tol.accuracy, tol.prepare_undone);
+    let help2 = dm_help_point_with_byte(g2, data, false, &mut v2, view, tol.accuracy, tol.prepare_undone);
     if help2 && !help1 {
         v1.new_vector(gm_projected_point(v2.vector(view.state, true), g1, view).0);
     } else if help1 && !help2 {
@@ -482,8 +482,9 @@ const KEEP_END_1: u32 = 0x10_0000;
 ///
 /// - For an end with a help object on an ellipse class (slot 3 gives 3, the help parameter of `dimension_parameter`,
 ///   task B.3), and for an end with a help parameter on a geometry that is not an ellipse (task G.7).
-/// - For a transform that is not the identity: `DCM2_transform_2d::apply` (0x38c995, task G.7). In the states 4, 5,
-///   8, and 13, also if only one of the two transforms is not the identity.
+/// - For a transform that is not the identity: this form does not know the byte +136, thus it does not know which
+///   transform applies (`DCM2_transform_2d::apply`, 0x38c995). In the states 4, 5, 8, and 13, also if only one of the
+///   two transforms is not the identity. [`dm_help_point_with_byte`] applies the transform.
 /// - For the panics of [`gm_projected_point`].
 pub fn dm_help_point(
     g: &BondGeometry,
@@ -492,6 +493,48 @@ pub fn dm_help_point(
     hp: &mut HelpVector,
     view: &ViewContext,
     accuracy: f64,
+) -> bool {
+    end_help_point(g, data, first, hp, view, accuracy, None)
+}
+
+/// `DCM2_dm_help_point(g, data, first, hp)` (0x38c5c0) with the byte +136 of the g2 globals of `g`
+/// (`prepare_undone`). The steps are the steps of [`dm_help_point`], with step 2 in full. O(1).
+///
+/// In a state that is not 0, T is `DCM2_geometry::transform` (0x5b4480, the composition) in the states 4, 5, 8, and
+/// 13 with the byte clear, else `transform_from_start` (0x5b4a80, the slot of the state). If T is not the identity to
+/// E and Lg (`am_i_identity`), v becomes `DCM2_transform_2d::apply(&v, E)` (0xb18cd0). Measured with `gdb` at 0x38c995
+/// in `x2_comsol_points`: the state 4, the byte 0, the composed transform (the translation `0xBF9975057E29AD30
+/// 0x3FD2C6E1DBDB9724`), and (1.5, 1.6) gives `0x3FF79A2BEA07594B 0x3FFE4B5210907F63`.
+///
+/// # Panics
+///
+/// For the panics of [`dm_help_point`], other than the transform.
+pub fn dm_help_point_with_byte(
+    g: &BondGeometry,
+    data: &DimensionData,
+    first: bool,
+    hp: &mut HelpVector,
+    view: &ViewContext,
+    accuracy: f64,
+    prepare_undone: bool,
+) -> bool {
+    end_help_point(g, data, first, hp, view, accuracy, Some(prepare_undone))
+}
+
+/// The body of [`dm_help_point`] and [`dm_help_point_with_byte`]. `prepare_undone` is the byte +136 of the g2
+/// globals, or `None` if the caller does not know it. O(1).
+///
+/// # Panics
+///
+/// For the panics of [`dm_help_point`]. With `None`, also for a transform that is not the identity.
+fn end_help_point(
+    g: &BondGeometry,
+    data: &DimensionData,
+    first: bool,
+    hp: &mut HelpVector,
+    view: &ViewContext,
+    accuracy: f64,
+    prepare_undone: Option<bool>,
 ) -> bool {
     let end = usize::from(!first);
     if g.alias().0 == 3 && data.help_points[end] {
@@ -507,13 +550,23 @@ pub fn dm_help_point(
     let mut v = vector_end.vector(view.state, false);
     let state = view.state;
     if state.0 != 0 {
-        let identity = |t: Transform2d| t.am_i_identity(view.epsilon, accuracy);
-        let from_start = identity(g.slots.slots[state.slot()]);
-        // The states 4, 5, 8, and 13 use `DCM2_geometry::transform` if the g2 globals byte +136 is clear, else
-        // `transform_from_start`. The port does not give the byte here, thus the two transforms must be the identity.
-        let composed = !state.composes_with_slot_1() || identity(g.transform(view));
-        if !(from_start && composed) {
-            not_ported("DCM2_transform_2d::apply of DCM2_dm_help_point", 0x38_c995, "G.7");
+        let identity = |t: &Transform2d| t.am_i_identity(view.epsilon, accuracy);
+        // `transform_from_start` with the manager globals byte +33 clear: a copy of the slot of the state.
+        let from_start = g.slots.slots[state.slot()];
+        let t = match prepare_undone {
+            Some(byte) if state.composes_with_slot_1() && !byte => g.transform(view),
+            Some(_) => from_start,
+            None => {
+                // Without the byte, the two transforms must be the identity.
+                let composed = !state.composes_with_slot_1() || identity(&g.transform(view));
+                if !(identity(&from_start) && composed) {
+                    not_ported("DCM2_transform_2d::apply of DCM2_dm_help_point", 0x38_c995, "G.7");
+                }
+                from_start
+            }
+        };
+        if !identity(&t) {
+            v = t.apply_with_tolerance(v, view.epsilon);
         }
     }
     let (mirror, keep) = if first {

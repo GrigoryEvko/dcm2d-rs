@@ -9,7 +9,10 @@
 use dcm_frustum::app::Application;
 
 use super::{ClassFlavour, FcState, GComp, TcItem, TypeClass};
+use crate::branch::jbe;
 use crate::model::arena::Id;
+use crate::model::geometry::GeometryValue;
+use crate::system::no_cache::LineRead;
 use crate::system::nodes::{Bond, GNode};
 use crate::system::{Partition, System};
 
@@ -322,21 +325,111 @@ impl<F: Application> System<F> {
         Ok(true)
     }
 
-    /// `DCM2_type_class::between_fixed_consistent(a1)` (0xb32ac0): `true` if the two classes are fixed (the state 3)
-    /// or the two are not fixed. O(1).
+    /// `DCM2_type_class::between_fixed_consistent(a1)` (0xb32ac0). O(b) for b items of the class that is not fixed.
+    ///
+    /// Two fixed classes (the state 3), or two classes that are not fixed, give `true`. Else F is the fixed class and
+    /// C the other class. The original sets the status 1 of the g2 globals for the walk (`DCM2_apply_transforms`), and
+    /// no step of the port reads that status. The walk takes each bond item of C from the head, also the passive
+    /// items:
+    ///
+    /// 1. An item whose other end is in F, or in a class that is not fixed, goes to the next item.
+    /// 2. A d node with a star (slot 279, `star_node`): refer to the errors.
+    /// 3. A d node with a variable (`variable_g`, the v node +128) or an equal size (slot 77) goes to the next item.
+    /// 4. Slot 144 (`exciting(true)`, [`Self::exciting_for_merge`]) `true` gives `false`.
+    /// 5. `DCM2_save_transforms` (0x5f8a10) of the two g nodes of the item. g1 is the g node of the item. If g1 is
+    ///    directed, the root is `relative_alignment_root(g1, G)` ([`Self::relative_alignment_root`]), with G the g
+    ///    node of the constrained freedom of F (slot 5, then +48). Else the root is 0.
+    /// 6. `transform_to_coincide(g1, geometry of F, kind of F, root)` (0x591c80) gives `false` at once for a kind with
+    ///    the direction bit (1) and the root 0: the item goes to the next item, and the destructor of the save restores
+    ///    the transforms, which did not change.
+    ///
+    /// Measured with `gdb` in `x2_comsol_model2` and `x2_comsol_polygon`: a free line class with a COINCIDENT item to a
+    /// fixed point class. The two lines are in different direction alignment classes, thus the root is 0. In two other
+    /// COMSOL scenarios, a free direction class with a PERPENDICULAR item to a fixed direction class takes the same
+    /// path. Each call gives `true`.
     ///
     /// # Errors
     ///
-    /// If only one class is fixed: the walk of the bond items with `DCM2_apply_transforms` is not ported.
+    /// For the star path of step 2 (the type class of the third bond, slots 341 and 342 of its g node, and slot 332 of
+    /// the d node), for an item with no partner, for the errors of [`Self::exciting_for_merge`] and of
+    /// [`Self::relative_alignment_root`], and for a `transform_to_coincide` that does not stop at once
+    /// (`DCM2_geometry::make_equivalent`, the other `transform_to_coincide` calls, and slot 107 of the d node).
     pub(crate) fn between_fixed_consistent(&self, this: Id<TypeClass>, a1: Id<TypeClass>) -> Result<bool, String> {
         let classes = &self.type_classes.classes;
         let fixed = |c: Id<TypeClass>| classes[c].state == FcState::Fixed;
-        if fixed(this) != fixed(a1) {
+        let (free, fixed_class) = match (fixed(this), fixed(a1)) {
+            (true, false) => (a1, this),
+            (false, true) => (this, a1),
+            _ => return Ok(true),
+        };
+        let f = &classes[fixed_class];
+        for &t in &classes[free].items {
+            let other = self.other_end_class(t).ok_or_else(|| {
+                "a bond item with no partner in DCM2_type_class::between_fixed_consistent (0xb32ac0) (task B.5, part u)"
+                    .to_owned()
+            })?;
+            if other == fixed_class || classes[other].state != FcState::Fixed {
+                continue;
+            }
+            let item = &self.type_classes.items[t];
+            let d = self.bonds[item.bond].d_node;
+            if self.star_of_d(d).is_some() {
+                return Err(
+                    "the star path (slot 279) of DCM2_type_class::between_fixed_consistent (0xb32ac0) (task B.5, part u)"
+                        .to_owned(),
+                );
+            }
+            if self.dimension_has_variable(d) || self.equal_size_of_d(d).is_some() {
+                continue;
+            }
+            if self.exciting_for_merge(d)? {
+                return Ok(false);
+            }
+            let g1 = self.bonds[item.bond].g_node;
+            let root = if self.directed(g1) {
+                let geometry = f.constrained_geometry.ok_or_else(|| {
+                    "a fixed class with no constrained geometry in DCM2_type_class::between_fixed_consistent \
+                     (0xb32ac0) (task B.5, part u)"
+                        .to_owned()
+                })?;
+                self.relative_alignment_root(f.partition, f.tt, g1, geometry)?
+            } else {
+                0
+            };
+            if f.kind().0 & GComp::DIRECTION.0 != 0 && root == 0 {
+                continue;
+            }
             return Err(
-                "DCM2_type_class::between_fixed_consistent (0xb32ac0) of one fixed class (task B.5, part u)".to_owned(),
+                "DCM2_geometry::make_equivalent of DCM2_g_node::transform_to_coincide (0x591c80) in \
+                 DCM2_type_class::between_fixed_consistent (0xb32ac0) (task B.5, part u)"
+                    .to_owned(),
             );
         }
         Ok(true)
+    }
+
+    /// Slot 144 (`exciting(true)`) of a plain d node in [`Self::between_fixed_consistent`]: `DCM2_d_node::exciting`
+    /// (0x402650), measured for a COINCIDENT and a PERPENDICULAR. O(n) in the g nodes (the variable test).
+    ///
+    /// A variable (+128) gives `false`. Slot 168 (`a_high_level_pgm_d_node`, 0x2875b0) gives 0. Slot 145 is the base
+    /// `non_rigid_value` (0x400ac0): it is `true` only for a dimension (`a_dimension`) with no helper object (+288),
+    /// no variable, and no rigid bit (+232 bit 0). With `a1` true, each other case gives `false`.
+    ///
+    /// # Errors
+    ///
+    /// For a dimension: the slots 145 and 168 of the d node classes of the dimensions are not measured.
+    pub(crate) fn exciting_for_merge(&self, d: Id<crate::system::nodes::DNode>) -> Result<bool, String> {
+        if self.dimension_has_variable(d) {
+            return Ok(false);
+        }
+        if crate::numeric::cache::a_dimension(self.d_nodes[d].kind) {
+            return Err(format!(
+                "slot 144 (DCM2_d_node::exciting, 0x402650) of a dimension of the type {} in \
+                 DCM2_type_class::between_fixed_consistent (0xb32ac0) (task B.5, part u)",
+                self.d_nodes[d].kind.0
+            ));
+        }
+        Ok(false)
     }
 
     /// `DCM2_type_class::constrained(a1, kind, false, false, true)` (0xb34370): the bond of the first item of `this`
@@ -399,24 +492,94 @@ impl<F: Application> System<F> {
     /// Slot 43 (`satisfied(true)`) of a class: `DCM2_dir_type_class::satisfied` (0xb30e40). O(m) for m members.
     ///
     /// A class with one member or less gives `true`. Then the walk of the members from the head: a member that is
-    /// not unmovable (slot 94, [`Self::unmovable`]) gives `true`.
+    /// not unmovable (slot 94, [`Self::unmovable`]) gives `true`. Each unmovable member reads its direction (slot 172,
+    /// `direction(true, true)`, a callback for a part child with no cache). The first direction is the reference, and
+    /// a next direction that is not parallel to it (`DCM2_vec_2d::parallel`, 0xb7fe90: `A > |a × b|` with `setnbe`)
+    /// gives `false`. Thus `order_list` puts the unmovable members first. A pos class: refer to
+    /// [`Self::pos_satisfied`].
     ///
     /// # Errors
     ///
-    /// For a pos class (slot 43 of 0xb31960 is not ported), and for an unmovable member: the original reads its
-    /// direction (slot 172) and compares the directions (`DCM2_vec_2d::parallel`).
+    /// For an unmovable member with the last command 4 or 7 of its partition (`DCM2_temp_move_transforms::apply_to`,
+    /// 0x6ff650, if the byte +2537 is 0), for an unmovable member that is not a line, and for the errors of
+    /// [`Self::pos_satisfied`].
     pub(crate) fn satisfied(&self, class: Id<TypeClass>) -> Result<bool, String> {
         let c = &self.type_classes.classes[class];
         if c.flavour != ClassFlavour::Dir {
-            return Err("DCM2_pos_type_class::satisfied (0xb31960) (task B.5, part u)".to_owned());
+            return self.pos_satisfied(class);
         }
-        if c.members.len() <= 1 || !self.unmovable(c.members[0]) {
+        if c.members.len() <= 1 {
             return Ok(true);
         }
-        Err(
-            "the directions of the unmovable members in DCM2_dir_type_class::satisfied (0xb30e40) (task B.5, part u)"
-                .to_owned(),
-        )
+        let angular = self.globals.resolutions.angular;
+        let mut reference = None;
+        for &g in &c.members {
+            if !self.unmovable(g) {
+                return Ok(true);
+            }
+            if matches!(self.partitions[c.partition].last_command, 4 | 7) {
+                return Err(
+                    "DCM2_temp_move_transforms::apply_to (0x6ff650) of DCM2_dir_type_class::satisfied (0xb30e40) with \
+                     the last command 4 or 7 (task B.5, part u)"
+                        .to_owned(),
+                );
+            }
+            let Some(GeometryValue::Line { direction, .. }) = self.read_value(g) else {
+                return Err(format!(
+                    "slot 172 of the geometry type {} in DCM2_dir_type_class::satisfied (0xb30e40) (task B.5, part u)",
+                    self.geometry(g).kind.0
+                ));
+            };
+            self.record_line_reads(g, &[LineRead::Direction]);
+            let d = self.line_direction(g, direction);
+            match reference {
+                None => reference = Some(d),
+                Some(r) if !jbe(angular, r.cross(d).abs()) => {}
+                Some(_) => return Ok(false),
+            }
+        }
+        Ok(true)
+    }
+
+    /// `DCM2_pos_type_class::satisfied(true)` (0xb31960), slot 43 of a pos class. O(m) for m members.
+    ///
+    /// A class with one member or less gives `true`. Else the walk of the members from the head reads only the fixed
+    /// members (`global_fixed_state` 0, 0x5e6490), because `a1` is `true`. The first fixed member gives the geometry
+    /// to compare. Each next fixed member compares its geometry with that one (`DCM2_geometry::equivalent`), and a
+    /// difference gives `false`. Thus a class with one fixed member or less gives `true`.
+    ///
+    /// Measured with `gdb` in `x2_comsol_model2`: each call gives 1 with no compare and no `apply_to`.
+    ///
+    /// # Errors
+    ///
+    /// For a fixed member with the last command 4 or 7 of its partition (`DCM2_temp_move_transforms::apply_to`,
+    /// 0x6ff650, if the byte +2537 is 0), and for a second fixed member (`DCM2_geometry::equivalent`).
+    pub(crate) fn pos_satisfied(&self, class: Id<TypeClass>) -> Result<bool, String> {
+        let c = &self.type_classes.classes[class];
+        if c.members.len() <= 1 {
+            return Ok(true);
+        }
+        let mut first = None;
+        for &g in &c.members {
+            if self.global_fixed_state(g) != 0 {
+                continue;
+            }
+            if matches!(self.partitions[c.partition].last_command, 4 | 7) {
+                return Err(
+                    "DCM2_temp_move_transforms::apply_to (0x6ff650) of DCM2_pos_type_class::satisfied (0xb31960) with \
+                     the last command 4 or 7 (task B.5, part u)"
+                        .to_owned(),
+                );
+            }
+            if first.replace(g).is_some() {
+                return Err(
+                    "DCM2_geometry::equivalent of two fixed members in DCM2_pos_type_class::satisfied (0xb31960) \
+                     (task B.5, part u)"
+                        .to_owned(),
+                );
+            }
+        }
+        Ok(true)
     }
 
     /// `DCM2_type_class::order_list()` (0xb3a420): the unmovable members (slot 94) go to the head, with the lowest
@@ -783,9 +946,12 @@ pub fn geometries_can_be_merged(a: FcState, b: FcState) -> Result<bool, String> 
 #[cfg(test)]
 mod tests {
     use super::super::{ClassFlavour, FcState, GComp, TypeClass};
+    use d3u::geom::Vec2;
+
     use super::{geometries_can_be_merged, next_in};
     use crate::model::arena::Id;
-    use crate::model::kinds::ConstraintKind;
+    use crate::model::geometry::GeometryValue;
+    use crate::model::kinds::{ConstraintKind, GeometryKind};
     use crate::model::list::nodes_of;
     use crate::system::System;
     use crate::system::nodes::{DNode, GNode};
@@ -947,25 +1113,119 @@ mod tests {
     }
 
     #[test]
-    fn an_unmovable_first_member_stops_the_satisfied_test() {
+    fn the_satisfied_test_of_a_dir_class_compares_the_unmovable_directions() {
         let (mut s, g, [a, ..], _) = with_dir_classes();
         assert_eq!(s.satisfied(a), Ok(true), "one member");
         s.type_classes.classes[a].members = vec![g[6], g[0]];
         assert_eq!(s.satisfied(a), Ok(true), "a movable first member");
         s.type_classes.classes[a].members = vec![g[0], g[6]];
-        let error = s.satisfied(a).expect_err("an unmovable first member");
+        let error = s.satisfied(a).expect_err("an unmovable point");
         assert!(error.contains("DCM2_dir_type_class::satisfied (0xb30e40)"), "{error}");
+        for (x, direction) in [(g[0], Vec2::new(1.0, 0.0)), (g[1], Vec2::new(-2.0, 0.0))] {
+            let geometry = s.geometry_mut(x);
+            geometry.kind = GeometryKind::LINE;
+            geometry.cached = Some(GeometryValue::Line {
+                point: Vec2::new(0.0, 0.0),
+                direction,
+            });
+        }
+        assert!(s.unmovable(g[0]) && s.unmovable(g[1]));
+        assert_eq!(s.satisfied(a), Ok(true), "an unmovable line, then a movable member");
+        s.type_classes.classes[a].members = vec![g[0], g[1], g[6]];
+        assert_eq!(s.satisfied(a), Ok(true), "two parallel lines");
+        s.geometry_mut(g[1]).cached = Some(GeometryValue::Line {
+            point: Vec2::new(0.0, 0.0),
+            direction: Vec2::new(1.0, 1.0),
+        });
+        assert_eq!(s.satisfied(a), Ok(false), "two lines that are not parallel");
+    }
+
+    /// Make the class `c` fixed, with the constrained geometry `g`.
+    fn fix(s: &mut System<TestApp>, c: Id<TypeClass>, g: Id<GNode>) {
+        s.type_classes.classes[c].state = FcState::Fixed;
+        s.type_classes.classes[c].constrained_geometry = Some(g);
     }
 
     #[test]
-    fn one_fixed_class_stops_the_between_fixed_test() {
-        let (mut s, _, [a, b, _], _) = with_dir_classes();
+    fn one_fixed_class_walks_the_items_of_the_other_class() {
+        let (mut s, g, [a, b, c], d) = with_dir_classes();
+        assert_eq!(s.between_fixed_consistent(a, b), Ok(true), "two free classes");
+        fix(&mut s, a, g[3]);
+        assert_eq!(s.between_fixed_consistent(a, b), Ok(true), "B has no item");
+        perpendicular(&mut s, d, b, c);
+        assert_eq!(s.between_fixed_consistent(a, b), Ok(true), "C is not fixed");
+        fix(&mut s, c, g[5]);
+        // The item of B goes to the fixed class C. Its g node is a point, thus the root is 0, and the kind 1 of A stops
+        // `transform_to_coincide` at once.
         assert_eq!(s.between_fixed_consistent(a, b), Ok(true));
-        s.type_classes.classes[a].state = FcState::Fixed;
-        let error = s.between_fixed_consistent(a, b).expect_err("one fixed class");
-        assert!(error.contains("between_fixed_consistent (0xb32ac0)"), "{error}");
-        s.type_classes.classes[b].state = FcState::Fixed;
-        assert_eq!(s.between_fixed_consistent(a, b), Ok(true));
+        assert_eq!(s.between_fixed_consistent(b, a), Ok(true), "the same walk");
+        s.type_classes.classes[a].index = 1;
+        let error = s.between_fixed_consistent(a, b).expect_err("the kind 512 of A");
+        assert!(error.contains("make_equivalent"), "{error}");
+        s.type_classes.classes[a].index = 0;
+        s.d_nodes[d].kind = ConstraintKind(0);
+        let error = s.between_fixed_consistent(a, b).expect_err("a DISTANCE");
+        assert!(error.contains("0x402650"), "{error}");
+        assert_eq!(
+            s.between_fixed_consistent(c, b),
+            Ok(true),
+            "the item of B goes to the fixed argument C"
+        );
+    }
+
+    #[test]
+    fn the_walk_reads_the_direction_alignment_of_a_line() {
+        let (mut s, g, [a, b, c], d) = with_dir_classes();
+        let main = s.main;
+        perpendicular(&mut s, d, b, c);
+        fix(&mut s, a, g[3]);
+        fix(&mut s, c, g[5]);
+        let line = s.bonds[s.d_nodes[d].bonds[0]].g_node;
+        s.geometry_mut(line).kind = GeometryKind::LINE;
+        s.make_new_direction_alignment_class(main, line, 0);
+        s.make_new_direction_alignment_class(main, g[3], 0);
+        assert_eq!(s.relative_alignment_root(main, 0, line, g[3]), Ok(0));
+        assert_eq!(s.between_fixed_consistent(a, b), Ok(true), "two alignment classes");
+        let numbers = [line, g[3]].map(|x| s.alignment_node(main, 0, x).expect("a node").class);
+        assert!(s.include_alignment_class(main, 0, numbers[0], numbers[1], 0));
+        assert_eq!(s.relative_alignment_root(main, 0, line, g[3]), Ok(1), "ALIGN");
+        assert!(
+            s.between_fixed_consistent(a, b).is_err(),
+            "the root 1 needs make_equivalent"
+        );
+    }
+
+    #[test]
+    fn exciting_gives_false_for_a_constraint_that_is_not_a_dimension() {
+        let (mut s, _, _, d) = with_dir_classes();
+        s.d_nodes[d].kind = ConstraintKind(5);
+        assert_eq!(s.exciting_for_merge(d), Ok(false));
+        s.d_nodes[d].kind = ConstraintKind(6);
+        assert_eq!(s.exciting_for_merge(d), Ok(false));
+        s.d_nodes[d].kind = ConstraintKind(0);
+        assert!(s.exciting_for_merge(d).is_err(), "a DISTANCE is a dimension");
+    }
+
+    #[test]
+    fn the_satisfied_test_of_a_pos_class_compares_only_the_fixed_members() {
+        let (mut s, g, ..) = with_classes();
+        let main = s.main;
+        let point = s
+            .type_classes
+            .type_class(g[0], GComp::POSITION, 0)
+            .expect("the point 1");
+        assert_eq!((s.global_fixed_state(g[0]), s.global_fixed_state(g[1])), (0, 0));
+        assert_ne!(s.global_fixed_state(g[6]), 0);
+        assert_eq!(s.satisfied(point), Ok(true), "one member");
+        s.type_classes.classes[point].members = vec![g[6], g[0]];
+        assert_eq!(s.satisfied(point), Ok(true), "one fixed member");
+        s.type_classes.classes[point].members = vec![g[6], g[0], g[1]];
+        let error = s.satisfied(point).expect_err("two fixed members");
+        assert!(error.contains("DCM2_geometry::equivalent"), "{error}");
+        s.type_classes.classes[point].members = vec![g[6], g[0]];
+        s.partitions[main].last_command = 7;
+        let error = s.satisfied(point).expect_err("the last command 7");
+        assert!(error.contains("apply_to"), "{error}");
     }
 
     #[test]
