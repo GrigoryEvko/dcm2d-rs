@@ -603,7 +603,7 @@ impl<F: Application> System<F> {
     /// `DCM2_g_node::an_alias_parametric()` (0x591380): the geometry is a geometry (none of the bits 0xA703800), and
     /// `alias()` (slot 24, 0x5b03c0) is 3. `alias` gives 0 for the types 2 and 12, 3 for the types 4 to 6 and 18 to
     /// 21, and the type for the other types. O(1).
-    pub(super) fn an_alias_parametric(&self, g: Id<GNode>) -> bool {
+    pub(crate) fn an_alias_parametric(&self, g: Id<GNode>) -> bool {
         let geometry = self.geometry(g);
         let alias = match geometry.kind.0 {
             2 | 12 => 0,

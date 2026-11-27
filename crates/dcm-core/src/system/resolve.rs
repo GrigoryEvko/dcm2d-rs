@@ -653,8 +653,16 @@ impl<F: Application> System<F> {
         if u.p2 > u.e2 && u.e2 > 0 {
             return 0;
         }
-        if t == 3 || (4..=6).contains(&t) {
-            not_in_slice("ellipse_resolvable and parametric_resolvable", 0x90_a110, "B.3");
+        if t == 3 {
+            // A code other than 0 with a stack in a localised mode goes to `equally_local_pair_resolvable`.
+            let code = self.ellipse_resolvable(g);
+            if code != 0 && with_stack && matches!(self.partitions[self.partition_of(g)].mode, 4 | 5) {
+                not_in_slice("DCM2_g_node::equally_local_pair_resolvable", 0x90_a110, "K.5");
+            }
+            return code;
+        }
+        if (4..=6).contains(&t) {
+            not_in_slice("DCM2_g_node::parametric_resolvable", 0x90_9f40, "B.3");
         }
         if u.p1 > 0 {
             return 0;
@@ -1303,21 +1311,33 @@ impl<F: Application> System<F> {
             }
             _ => {}
         }
-        self.resolve_coupled_equal_distances(&stack);
-        self.plain_resolve(p, g, unknown)
+        self.plain_resolve(p, g, unknown, &stack)
     }
 
-    /// The plain path of `resolve` (notes section 108.1). O(n) in the bonds.
-    fn plain_resolve(&mut self, p: Id<Partition>, g: Id<GNode>, unknown: Id<NodeList<GNode>>) -> bool {
+    /// The plain path of `resolve` (notes section 108.1), with the stack of `resolvable`. O(n) in the bonds.
+    ///
+    /// After `DCM2_roots::calculate(&keep)` (0x90f417): a root construction that wrote `keep` false (for example
+    /// `root_from_one` before `DCM2_r_p_pa`, or `DCM2_r_2d`) clears the undo flags of the stack
+    /// ([`Self::clear_undo_for_dynamic`]). Then `resolve_coupled_equal_distances` (0x90f49e) runs on the stack.
+    fn plain_resolve(
+        &mut self,
+        p: Id<Partition>,
+        g: Id<GNode>,
+        unknown: Id<NodeList<GNode>>,
+        stack: &[Id<Bond>],
+    ) -> bool {
         let saved = self.globals.apply_state;
         self.globals.apply_state = ApplyState(0);
-        let ok = self.calculate_roots(g, 0);
+        let mut keep = true;
+        let ok = self.calculate_roots_keep(g, 0, Some(&mut keep));
         self.globals.apply_state = saved;
         if !ok {
             return false;
         }
-        // `keep` stays true: `calculate` writes false only for the combinations of inequalities.
-        // `resolve_coupled_equal_distances` runs in `resolve_node`, which has the stack.
+        if !keep {
+            self.clear_undo_for_dynamic(stack);
+        }
+        self.resolve_coupled_equal_distances(stack);
         let resolved = self.partitions[p].resolved;
         move_to_list(&mut self.g_nodes, &mut self.g_lists, g, Some(resolved), None);
         let partition = &mut self.partitions[p];
@@ -1479,6 +1499,16 @@ impl<F: Application> System<F> {
     /// For 3 or 4 support bonds: `DCM2_g_g_g_g_root` and `DCM2_5g_root` come with tasks G.6 and G.7. For an
     /// `allowed` value other than 0 and 2: no caller of the slice gives it.
     pub fn calculate_roots(&mut self, g: Id<GNode>, allowed: i32) -> bool {
+        self.calculate_roots_keep(g, allowed, None)
+    }
+
+    /// [`Self::calculate_roots`] with the flag `keep` of the caller: `find_root_number` gives it to the root function
+    /// of the bonds ([`Self::g_g_root_keep`], [`Self::g_g_g_root_keep`]), and a root construction can write `false`.
+    ///
+    /// # Panics
+    ///
+    /// For the stops of [`Self::calculate_roots`].
+    pub fn calculate_roots_keep(&mut self, g: Id<GNode>, allowed: i32, keep: Option<&mut bool>) -> bool {
         let supports = if self.n_constraints(g, true) == 0 {
             Vec::new()
         } else {
@@ -1498,8 +1528,8 @@ impl<F: Application> System<F> {
         let root = match *kept.as_slice() {
             [] => 0,
             _ if kept.len() > 4 || (kept.len() > 2 && self.g_nodes[g].resolvable_type == 31) => -1,
-            [h] => self.g_g_root(h),
-            [h1, h2] => self.g_g_g_root(h1, h2),
+            [h] => self.g_g_root_keep(h, keep),
+            [h1, h2] => self.g_g_g_root_keep(h1, h2, keep),
             _ => panic!(
                 "the root of a node with {} support bonds (DCM2_g_g_g_g_root, DCM2_5g_root) comes with tasks G.6 and G.7",
                 kept.len()
