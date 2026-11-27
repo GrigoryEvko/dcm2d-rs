@@ -295,6 +295,40 @@ fn a_slot_of_the_support_class_stops_the_base_function() {
 }
 
 #[test]
+fn find_fixed_line_tests_only_the_fixed_lines() {
+    let (mut s, _, d) = system();
+    s.app.shapes.insert(5, Shape::Line([0.0, 0.5], [1.0, 0.0]));
+    let line = s.add_g(AppPtr::from_addr(5)).expect("a line");
+    let c = s.new_constructor(d, FIXED_DIRECTION, Vec2::new(0.0, 1.0));
+    let (x, y) = (Vec2::new(1.0, 0.0), Vec2::new(0.0, 1.0));
+    use ConstraintKind as K;
+    // A free line is not a result.
+    assert_eq!(s.find_fixed_line(&c, y, K::PERPENDICULAR, false), None);
+    s.fix(line);
+    assert_eq!(s.find_fixed_line(&c, y, K::PERPENDICULAR, false), Some(line));
+    assert_eq!(s.find_fixed_line(&c, x, K::PERPENDICULAR, false), None);
+    assert_eq!(s.find_fixed_line(&c, x, K::PARALLEL, true), Some(line));
+    assert_eq!(
+        s.find_fixed_line(&c, Vec2::new(-2.0, 0.0), K::PARALLEL, false),
+        Some(line)
+    );
+    assert_eq!(s.find_fixed_line(&c, Vec2::new(-2.0, 0.0), K::PARALLEL, true), None);
+    assert_eq!(s.find_fixed_line(&c, y, K::DISTANCE, false), None);
+}
+
+#[test]
+#[should_panic(expected = "constrain_to_existing_line of a fixed line (0x3bb700)")]
+fn a_fixed_line_of_the_unknown_list_stops_at_constrain_to_existing_line() {
+    let (mut s, _, _) = system();
+    s.app.shapes.insert(5, Shape::Line([0.0, 0.5], [1.0, 0.0]));
+    let line = s.add_g(AppPtr::from_addr(5)).expect("a line");
+    s.fix(line);
+    let main = s.main;
+    let list = s.partitions[main].dimensions;
+    s.process_directed_distances_of(list);
+}
+
+#[test]
 fn the_clean_up_of_the_original_removes_the_chain() {
     let (mut s, d, ..) = constructed();
     s.clean_up_d_node(d);

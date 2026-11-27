@@ -379,22 +379,54 @@ impl<F: Application> System<F> {
         c.d_stack.push(directed);
     }
 
-    /// `DCM2_directed_distance_constructor::find_fixed_line(v, kind, aligned)` (0x3bb980): the first fixed line
-    /// (+140 is 0, the geometry type 1) of `unknown_list` that is not dragged directly and that is perpendicular
-    /// (kind 5) or parallel (kind 4) to v. O(n) in the g nodes.
+    /// `DCM2_directed_distance_constructor::find_fixed_line(v, kind, aligned)` (0x3bb980): from the head of
+    /// `unknown_list`, the first fixed line (+140 is 0, the geometry type 1) that is not dragged directly
+    /// (`being_dragged_directly(false)`) and that passes the test of `kind`. O(n) in the g nodes.
+    ///
+    /// - PERPENDICULAR (5): `DCM2_perpendicular(v, G)` (0x5bffe0), A > |v · d|.
+    /// - PARALLEL (4): `DCM2_parallel(v, G)` (0x5c0030), A > |v × d|. With `aligned`, a parallel line must also pass
+    ///   `DCM2_aligned(v, G)` (0x5c0080), û · d > A with û = `normalised(v)`.
+    ///
+    /// A is the angular resolution (manager globals +96), and d is slot 172 (`direction(true, true)`) of the line.
+    /// Each compare is `comisd` with `ja` or `jbe`, thus a NaN fails the test. Another `kind` finds no line.
+    ///
+    /// Measured with `gdb` in `x2_xy_distances`: the YDistance tests the first fixed line of the list, the internal
+    /// line of a lock direction, and it is perpendicular. The XDistance tests three lines, and the third is
+    /// perpendicular.
     ///
     /// # Panics
     ///
-    /// For a fixed line that is not dragged: the tests `DCM2_perpendicular`, `DCM2_parallel`, `DCM2_aligned`, and the
-    /// move transform of the last commands 4 and 7 come with task B.4 (part p).
-    fn find_fixed_line(&self, c: &Constructor, _v: Vec2, _kind: ConstraintKind, _aligned: bool) -> Option<Id<GNode>> {
-        for g in nodes_of(&self.g_nodes, &self.g_lists, c.unknown) {
-            let fixed_line = self.g_nodes[g].fixed == FixedState::FIXED && self.geometry(g).kind == GeometryKind::LINE;
-            if fixed_line && !self.being_dragged_directly(g, false) {
-                not_ported("the line tests of find_fixed_line", 0x3b_b980, "B.4 (part p)");
-            }
+    /// For the last commands 4 and 7 with model changes (the move transform, `set_move_transform` and slot 241):
+    /// task B.4 (part p).
+    fn find_fixed_line(&self, c: &Constructor, v: Vec2, kind: ConstraintKind, aligned: bool) -> Option<Id<GNode>> {
+        if matches!(self.partitions[c.p].last_command, 4 | 7) {
+            not_ported("the move transform of find_fixed_line", 0x3b_b980, "B.4 (part p)");
         }
-        None
+        let view = self.bond_globals().view;
+        let angular = self.globals.resolutions.angular;
+        nodes_of(&self.g_nodes, &self.g_lists, c.unknown)
+            .into_iter()
+            .find(|&g| {
+                if self.g_nodes[g].fixed != FixedState::FIXED || self.geometry(g).kind != GeometryKind::LINE {
+                    return false;
+                }
+                if self.being_dragged_directly(g, false) {
+                    return false;
+                }
+                let d = self.bond_geometry(g).direction(&view);
+                match kind {
+                    ConstraintKind::PERPENDICULAR => !jbe(angular, v.dot(d).abs()),
+                    ConstraintKind::PARALLEL => {
+                        let parallel = !jbe(angular, v.cross(d).abs());
+                        if aligned {
+                            parallel && !jbe(v.normalised().dot(d), angular)
+                        } else {
+                            parallel
+                        }
+                    }
+                    _ => false,
+                }
+            })
     }
 
     /// `DCM2_dimension_data::dm_directed_help_vectors(u, G1, G2, &h1, &h2)` (0x391010) with
