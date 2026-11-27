@@ -59,7 +59,9 @@ use crate::loader::Error;
 use crate::log::{Entry, F64, Log, Value};
 use crate::model::{Model, Node, Parameter, Pattern, app_id, app_pointer};
 use crate::runner::WALKS;
-use crate::scenario::{PatternKind, Profile, Scenario, Shape, SplineSpec, Step, VERSION_BUFFER, WALK_BUFFER};
+use crate::scenario::{
+    OUT_SENTINEL, PatternKind, Profile, Scenario, Shape, SplineSpec, Step, VERSION_BUFFER, WALK_BUFFER,
+};
 
 /// The name of the registration call of the original, which the port does not have.
 pub const REGISTRATION: &str = "DCM_register_frustum_functions";
@@ -1378,6 +1380,10 @@ pub const fn op_name(step: &Step) -> &'static str {
         Step::ListNodes { .. } => "list_nodes",
         Step::SetLabel { .. } => "set_label",
         Step::ResetNode { .. } => "reset_node",
+        Step::ListSingular { .. } => "list_singular",
+        Step::IsEvaluated => "is_evaluated",
+        Step::MeasuredValue { .. } => "measured_value",
+        Step::UnderdefinedStatus { .. } => "underdefined_status",
     }
 }
 
@@ -1723,6 +1729,15 @@ impl PortPlay {
             } => self.list_nodes(*kind, *n, [*nodes, *variables, *apps]),
             Step::SetLabel { id, text } => self.set_label(*id, text.as_deref()),
             Step::ResetNode { id } => self.reset_node(*id),
+            Step::ListSingular { kind, n, nodes, apps } => self.list_singular(*kind, *n, [*nodes, *apps]),
+            Step::IsEvaluated => {
+                self.call("DCM_is_evaluated", Vec::new());
+                let result = self.system.is_evaluated();
+                self.finish_return("DCM_is_evaluated", Some(Value::Int(result.into())));
+                Ok(())
+            }
+            Step::MeasuredValue { id, winding } => self.measured_value(*id, *winding),
+            Step::UnderdefinedStatus { id } => self.underdefined_status(*id),
         })
     }
 
@@ -2814,6 +2829,98 @@ impl PortPlay {
         }
         out.extend(apps);
         self.finish_with(&name, out, Some(Value::Int(walk.count.into())));
+        Ok(())
+    }
+
+    /// The step `list_singular`: the singular list `DCM_list_singular_<kind>_nodes` of the port, as the C runner
+    /// records it. `arrays` gives `false` for a null array: the nodes, then the application pointers.
+    fn list_singular(&mut self, kind: char, n: i32, arrays: [bool; 2]) -> StepOutcome {
+        if !"dre".contains(kind) {
+            self.not_done(
+                "list_singular",
+                format!("the library has no function DCM_list_singular_{kind}_nodes"),
+            );
+            return Ok(());
+        }
+        let name = format!("DCM_list_singular_{kind}_nodes");
+        let args = [n, i32::from(arrays[0]), i32::from(arrays[1])];
+        self.call(&name, args.map(|value| Value::Int(value.into())).to_vec());
+        let list = self.guarded(|system| match kind {
+            'd' => system.list_singular_d_nodes(n),
+            'r' => system.list_singular_r_nodes(n),
+            _ => system.list_singular_e_nodes(n),
+        })?;
+        let mut slots: [[Value; WALK_BUFFER]; 2] = std::array::from_fn(|_| std::array::from_fn(|_| Value::Null));
+        for &(index, node, app) in &list.walk.written {
+            if arrays[0] {
+                slots[0][index] = self.system.app.number(walked_pointer(node));
+            }
+            if arrays[1] {
+                slots[1][index] = self.system.app.app_value(app);
+            }
+        }
+        let mut out = vec![Value::Int(list.walk.count.into())];
+        out.extend(slots.into_iter().flatten());
+        self.finish_with(&name, out, Some(Value::Int(list.status.into())));
+        Ok(())
+    }
+
+    /// The step `measured_value`: `DCM_measured_value`, or `DCM_enquire_winding_angle` if `winding` is true, of the
+    /// port, as the C runner records it.
+    fn measured_value(&mut self, id: Option<u32>, winding: bool) -> StepOutcome {
+        let name = if winding {
+            "DCM_enquire_winding_angle"
+        } else {
+            "DCM_measured_value"
+        };
+        let object = match id {
+            None => None,
+            Some(id) => match self.live_object(id, "measured_value") {
+                Some(PortPointer::D(d)) => Some(d),
+                Some(_) => {
+                    self.not_done("measured_value", format!("the node {id} is not a d node"));
+                    return Ok(());
+                }
+                None => return Ok(()),
+            },
+        };
+        let argument = object.map_or(Value::Null, |d| self.system.app.number(PortPointer::D(d)));
+        self.call(name, vec![argument]);
+        let (result, written) = match object {
+            // A null node: `DCM_MEASURED_STATUS_CANNOT_MEASURE`, or 0 for a winding angle.
+            None => (i32::from(!winding), None),
+            Some(d) if winding => self.guarded(|system| system.enquire_winding_angle(d))?,
+            Some(d) => self.guarded(|system| system.measured_value(d))?,
+        };
+        let value = written.unwrap_or_else(|| f64::from(OUT_SENTINEL));
+        self.finish_with(name, vec![Value::F64(value.into())], Some(Value::Int(result.into())));
+        Ok(())
+    }
+
+    /// The step `underdefined_status`: `DCM_underdefined_status` of the port, as the C runner records it.
+    fn underdefined_status(&mut self, id: Option<u32>) -> StepOutcome {
+        const NAME: &str = "DCM_underdefined_status";
+        let object = match id {
+            None => None,
+            Some(id) => match self.live_object(id, "underdefined_status") {
+                Some(object @ (PortPointer::G(_) | PortPointer::V(_))) => Some(object),
+                Some(_) => {
+                    self.not_done(
+                        "underdefined_status",
+                        format!("the node {id} is not a g node or a variable"),
+                    );
+                    return Ok(());
+                }
+                None => return Ok(()),
+            },
+        };
+        let argument = object.map_or(Value::Null, |object| self.system.app.number(object));
+        self.call(NAME, vec![argument]);
+        let result = match object {
+            Some(PortPointer::G(g) | PortPointer::V(g)) => self.guarded(|system| system.underdefined_status(g))?,
+            _ => 0,
+        };
+        self.finish_return(NAME, Some(Value::Int(result.into())));
         Ok(())
     }
 }

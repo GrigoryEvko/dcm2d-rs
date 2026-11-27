@@ -15,7 +15,9 @@ use crate::frustum::{self, ActiveSession, Session, ValueReader, with_session};
 use crate::loader::{Error, Library, Oracle};
 use crate::log::{Entry, F64, Log, Value};
 use crate::model::{Model, Node, Pattern, Term, app_pointer};
-use crate::scenario::{Drag, EnumValue, PatternKind, Scenario, Shape, SplineSpec, Step, VERSION_BUFFER, WALK_BUFFER};
+use crate::scenario::{
+    Drag, EnumValue, OUT_SENTINEL, PatternKind, Scenario, Shape, SplineSpec, Step, VERSION_BUFFER, WALK_BUFFER,
+};
 
 /// A node of the library, by the kind of its pointer.
 #[derive(Clone, Copy, Debug)]
@@ -327,6 +329,16 @@ pub(crate) fn validate_steps(scenario: &Scenario, model: &Model) -> Result<(), E
                     need(*g, Accept::Geometry, "replace_spline")?;
                 }
             }
+            Step::ListSingular { n, .. } => {
+                if usize::try_from(*n).is_ok_and(|n| n > WALK_BUFFER) {
+                    return Err(Error::new(format!(
+                        "the step list_singular has n = {n}. Give {WALK_BUFFER} or less: each buffer has room for \
+                         {WALK_BUFFER} entries"
+                    )));
+                }
+            }
+            Step::MeasuredValue { id: Some(id), .. } => need_dimension(*id, "measured_value")?,
+            Step::UnderdefinedStatus { id: Some(id) } => need(*id, Accept::Nodes, "underdefined_status")?,
             _ => {}
         }
     }
@@ -640,6 +652,13 @@ impl Play<'_> {
             } => self.list_nodes(*kind, *n, [*nodes, *variables, *apps]),
             Step::SetLabel { id, text } => self.set_label(*id, text.as_deref())?,
             Step::ResetNode { id } => self.reset_node(*id),
+            Step::ListSingular { kind, n, nodes, apps } => self.list_singular(*kind, *n, [*nodes, *apps]),
+            Step::IsEvaluated => {
+                // SAFETY: `ds` is active.
+                self.int_call("DCM_is_evaluated", Vec::new(), || unsafe { (api.is_evaluated)(ds).0 });
+            }
+            Step::MeasuredValue { id, winding } => self.measured_value(*id, *winding),
+            Step::UnderdefinedStatus { id } => self.underdefined_status(*id),
             Step::OptionQuery { key, default } => {
                 let (name, query) = if *default {
                     ("DCM_option_default", api.option_default)
@@ -1540,6 +1559,103 @@ impl Play<'_> {
             .map(|pointer| pointer_value(pointer))
             .collect();
         self.finish_return(Some(int(result)), out);
+    }
+
+    /// The step `list_singular`: `DCM_list_singular_<kind>_nodes` with the count [`OUT_SENTINEL`] and two buffers of
+    /// [`WALK_BUFFER`] null entries. `arrays` gives `false` for a null array: the nodes, then the application
+    /// pointers. The log gives the status, then the count and all the entries of the two buffers.
+    fn list_singular(&self, kind: char, n: c_int, arrays: [bool; 2]) {
+        let api = self.api;
+        let function = match kind {
+            'd' => api.list_singular_d_nodes,
+            'r' => api.list_singular_r_nodes,
+            'e' => api.list_singular_e_nodes,
+            _ => {
+                not_done(
+                    "list_singular",
+                    format!("the library has no function DCM_list_singular_{kind}_nodes"),
+                );
+                return;
+            }
+        };
+        let mut buffers = [[std::ptr::null_mut::<c_void>(); WALK_BUFFER]; 2];
+        let [node_array, app_array] = [0, 1].map(|index| {
+            if arrays[index] {
+                buffers[index].as_mut_ptr()
+            } else {
+                std::ptr::null_mut()
+            }
+        });
+        let mut count: c_int = OUT_SENTINEL;
+        let args = vec![int(n), int(arrays[0].into()), int(arrays[1].into())];
+        let ds = self.ds;
+        let result = self.call(&format!("DCM_list_singular_{kind}_nodes"), args, || {
+            // SAFETY: `ds` is active, `count` is one writable `int`, and each array is null or has room for
+            // WALK_BUFFER entries: n is WALK_BUFFER or less (`validate_steps`).
+            unsafe { function(&raw mut count, n, ds, node_array, app_array) }
+        });
+        let mut out = vec![int(count)];
+        out.extend(buffers.iter().flatten().map(|&pointer| pointer_value(pointer)));
+        self.finish_return(Some(int(result.0)), out);
+    }
+
+    /// The step `measured_value`: `DCM_measured_value`, or `DCM_enquire_winding_angle` if `winding` is true, of the d
+    /// node `id` or of a null node. The value starts at [`OUT_SENTINEL`].
+    fn measured_value(&self, id: Option<u32>, winding: bool) {
+        let node = match id {
+            None => std::ptr::null_mut(),
+            Some(id) => match self.live_node(id, "measured_value") {
+                Some(NodePtr::D(d)) => d,
+                Some(_) => {
+                    not_done("measured_value", format!("the node {id} is not a d node"));
+                    return;
+                }
+                None => return,
+            },
+        };
+        let (api, ds) = (self.api, self.ds);
+        let mut value = f64::from(OUT_SENTINEL);
+        let name = if winding {
+            "DCM_enquire_winding_angle"
+        } else {
+            "DCM_measured_value"
+        };
+        let result = self.call(name, vec![pointer_value(node.cast())], || {
+            if winding {
+                // SAFETY: `ds` is active, the node is null or an active d node of it, and `value` is one writable
+                // double.
+                unsafe { (api.enquire_winding_angle)(ds, node, &raw mut value) }
+            } else {
+                // SAFETY: as above.
+                unsafe { (api.measured_value)(ds, node, &raw mut value).0 }
+            }
+        });
+        self.finish_return(Some(int(result)), vec![Value::F64(value.into())]);
+    }
+
+    /// The step `underdefined_status`: `DCM_underdefined_status` of the g node or the variable `id`, or of a null
+    /// node.
+    fn underdefined_status(&self, id: Option<u32>) {
+        let node: *mut ffi::g_node = match id {
+            None => std::ptr::null_mut(),
+            Some(id) => match self.live_node(id, "underdefined_status") {
+                Some(NodePtr::G(g)) => g,
+                Some(NodePtr::V(v)) => v.cast(),
+                Some(_) => {
+                    not_done(
+                        "underdefined_status",
+                        format!("the node {id} is not a g node or a variable"),
+                    );
+                    return;
+                }
+                None => return,
+            },
+        };
+        let (api, ds) = (self.api, self.ds);
+        // SAFETY: `ds` is active, and the node is null or an active g node or variable of it.
+        self.int_call("DCM_underdefined_status", vec![pointer_value(node.cast())], || unsafe {
+            (api.underdefined_status)(ds, node)
+        });
     }
 }
 

@@ -31,6 +31,7 @@ pub mod dynamic_root;
 pub mod e_node;
 pub mod edit;
 pub mod ellipse;
+pub mod enquiries;
 pub mod equal_distance;
 pub mod equal_size;
 pub mod equations;
@@ -500,6 +501,10 @@ pub struct System<F> {
     /// without the zero at the end. The port keeps the labels here, thus the nodes have no field for them. Refer to
     /// [`queries::text_label`]. An erased node keeps its entry until the system ends, and its id is stale.
     pub labels: std::collections::HashMap<queries::Walked, Vec<u8>>,
+    /// The status of the last degree of singularity (manager +2508): a `DCM_dos_status`. The constructor (0x6a01c0)
+    /// writes 4 (`DCM_DOS_UNKNOWN`), and only `degree_of_singularity` (0x697310) changes it. Refer to
+    /// [`enquiries`].
+    pub dos_status: i32,
 }
 
 impl<F: Application> System<F> {
@@ -563,6 +568,7 @@ impl<F: Application> System<F> {
             patterned_2d: std::collections::HashMap::new(),
             equal_relative_transforms: std::collections::HashMap::new(),
             labels: std::collections::HashMap::new(),
+            dos_status: enquiries::DOS_UNKNOWN,
         }
     }
 }

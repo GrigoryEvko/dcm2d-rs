@@ -633,7 +633,44 @@ pub enum Step {
         /// The id of the node
         id: u32,
     },
+    /// `DCM_list_singular_X_nodes(&count, n, ds, nodes, app_ptrs)`. The count starts at [`OUT_SENTINEL`], and the two
+    /// buffers have [`WALK_BUFFER`] null entries. The log gives the status, the count, and all entries of the buffers.
+    ListSingular {
+        /// The letter X of the kind: `d`, `e`, or `r`
+        kind: char,
+        /// The count n: [`WALK_BUFFER`] or less. The default is [`WALK_BUFFER`]
+        #[serde(default = "walk_buffer")]
+        n: i32,
+        /// `false` gives a null array of nodes
+        #[serde(default = "yes", skip_serializing_if = "Clone::clone")]
+        nodes: bool,
+        /// `false` gives a null array of application pointers
+        #[serde(default = "yes", skip_serializing_if = "Clone::clone")]
+        apps: bool,
+    },
+    /// `DCM_is_evaluated(ds)`. The log gives the `DCM_evaluated_outcome`.
+    IsEvaluated,
+    /// `DCM_measured_value(ds, d, &value)`, or `DCM_enquire_winding_angle(ds, d, &value)` if `winding` is true. The
+    /// value starts at [`OUT_SENTINEL`]. The log gives the result and the value.
+    MeasuredValue {
+        /// The id of the dimension, or `None` for a null node
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        id: Option<u32>,
+        /// `true` for `DCM_enquire_winding_angle`
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        winding: bool,
+    },
+    /// `DCM_underdefined_status(ds, g)`. The log gives the bits of the status.
+    UnderdefinedStatus {
+        /// The id of the geometry or the variable, or `None` for a null node
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        id: Option<u32>,
+    },
 }
+
+/// The start value of each output of [`Step::ListSingular`] and [`Step::MeasuredValue`]: a value that the library
+/// does not write shows in the log as this value.
+pub const OUT_SENTINEL: i32 = -7;
 
 /// The number of entries in each buffer of [`Step::GetNodes`].
 pub const WALK_BUFFER: usize = 8;

@@ -1,0 +1,235 @@
+//! The status queries of the public nodes and of the system (task X.1, part s): the singular lists, the evaluated
+//! state, the measured values, the winding angles, and the under-defined statuses.
+//!
+//! Each query of this module sends no callback, unless its documentation tells differently. A part that the port
+//! does not have stops with a named panic that gives the address of the original and the task.
+
+use dcm_frustum::app::Application;
+
+use super::System;
+use super::nodes::{DNode, GNode};
+use super::queries::Walk;
+use crate::model::arena::Id;
+use crate::model::kinds::ConstraintKind;
+
+/// `DCM_DOS_SUCCEEDED`: the value of the manager +2508 after a degree of singularity of a satisfied model.
+pub const DOS_SUCCEEDED: i32 = 0;
+
+/// `DCM_DOS_UNKNOWN`: the value that the constructor of the manager (0x6a01c0) writes into +2508 (`mov rax,
+/// 400000000h` into the qword +2504 at 0x6a0321).
+pub const DOS_UNKNOWN: i32 = 4;
+
+/// The task of the singular bit of the v nodes (+228 bit 0x10), which `DCM2_subdiagram::set_singular_vs` writes.
+const SINGULAR_BIT: &str = "X.1 (part s: the singular bit of set_singular_vs and autodim_evaluate)";
+
+/// The task of the arc length d nodes and the curve length d nodes.
+const ARC_LENGTH: &str = "B.5 (the arc length and the curve length d nodes)";
+
+/// Stop with the name, the address, and the task of a part that the port does not have.
+fn not_ported(function: &str, address: u32, task: &str) -> ! {
+    panic!("{function} ({address:#x}) comes with task {task}")
+}
+
+/// The result of a singular list `DCM_list_singular_X_nodes`: the status that the C function returns, and the walk
+/// whose count goes into the count argument.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct SingularList {
+    /// The `DCM_dos_status` of the last degree of singularity (manager +2508)
+    pub status: i32,
+    /// The singular nodes: the count and the entries that the original writes. The count is 0 if the status is not
+    /// [`DOS_SUCCEEDED`]
+    pub walk: Walk,
+}
+
+impl<F: Application> System<F> {
+    /// The work of the three singular lists (0x6973d0, 0x697460, and 0x6974f0): the count is 0, and if the status
+    /// of the manager (+2508) is [`DOS_SUCCEEDED`], each partition adds its singular nodes. `function` is the name of
+    /// the C function, and `address` the address of the list of the partition. O(1).
+    ///
+    /// # Panics
+    ///
+    /// If the status is [`DOS_SUCCEEDED`]: the port does not keep the singular bit of the v nodes. Only a degree of
+    /// singularity of a satisfied model writes this status, and it stops first.
+    fn singular_list(&self, function: &str, address: u32) -> SingularList {
+        if self.dos_status == DOS_SUCCEEDED {
+            not_ported(function, address, SINGULAR_BIT);
+        }
+        SingularList {
+            status: self.dos_status,
+            walk: Walk::default(),
+        }
+    }
+
+    /// `DCM2_idim_sys_manager::list_singular_d_nodes(counts, n, ...)` (0x6973d0): the status of the manager (+2508),
+    /// and the d nodes of the dimension list (+104) of each partition with the singular bit (+228 bit 0x10) and with
+    /// bit 0x20 of the dimension data flags (+120) clear (`DCM2_idimension_system::list_singular_d_nodes`, 0x97c460).
+    /// O(1) for each status that the port can have.
+    ///
+    /// # Panics
+    ///
+    /// If the status of the manager is [`DOS_SUCCEEDED`]: the port does not keep the singular bit of the v nodes.
+    #[must_use]
+    pub fn list_singular_d_nodes(&self, n: i32) -> SingularList {
+        let _ = n;
+        self.singular_list("DCM2_idimension_system::list_singular_d_nodes", 0x97_c460)
+    }
+
+    /// `DCM2_idim_sys_manager::list_singular_r_nodes(counts, n, ...)` (0x697460): as
+    /// [`Self::list_singular_d_nodes`], for the radius list (+160) of each partition (0x97c650). O(1) for each status
+    /// that the port can have.
+    ///
+    /// # Panics
+    ///
+    /// If the status of the manager is [`DOS_SUCCEEDED`]: the port does not keep the singular bit of the v nodes.
+    #[must_use]
+    pub fn list_singular_r_nodes(&self, n: i32) -> SingularList {
+        let _ = n;
+        self.singular_list("DCM2_idimension_system::list_singular_r_nodes", 0x97_c650)
+    }
+
+    /// `DCM2_idim_sys_manager::list_singular_e_nodes(counts, n, ...)` (0x6974f0): as
+    /// [`Self::list_singular_d_nodes`], for the e node list (+184) of each partition with the singular bit
+    /// (0x97c840). O(1) for each status that the port can have.
+    ///
+    /// # Panics
+    ///
+    /// If the status of the manager is [`DOS_SUCCEEDED`]: the port does not keep the singular bit of the v nodes.
+    #[must_use]
+    pub fn list_singular_e_nodes(&self, n: i32) -> SingularList {
+        let _ = n;
+        self.singular_list("DCM2_idimension_system::list_singular_e_nodes", 0x97_c840)
+    }
+
+    /// `DCM2_idim_sys_manager::dcm_is_evaluated()` (0x698120): a `DCM_evaluated_outcome`. The result is 2
+    /// (`DCM_EVALUATED_NONE`) if each partition is reset (`is_reset`, 0x2b26b0: the last command +2800 is 0), 0
+    /// (`DCM_EVALUATED_FULLY`) if no partition is reset, else 1 (`DCM_EVALUATED_PARTIALLY`). O(p) in the partitions.
+    #[must_use]
+    pub fn is_evaluated(&self) -> i32 {
+        let all = self.partition_list.len();
+        let evaluated = (self.partition_list.iter())
+            .filter(|&&p| self.partitions[p].last_command != 0)
+            .count();
+        match evaluated {
+            0 => 2,
+            k => i32::from(k != all),
+        }
+    }
+
+    /// `DCM2_idim_sys_manager::measured_value(d, value)` (0x697250): slot 257 of the d node, a
+    /// `DCM_measured_status`. The base `DCM2_d_node::external_measured_value` (0x2878f0) gives 0
+    /// (`DCM_MEASURED_STATUS_UNSUPPORTED_TYPE`) and writes no value. Only the arc length d node (0x284b80) and the
+    /// curve length d node (0x2f4390) measure. The result is the status and the value that the original writes, or
+    /// `None` for no write. O(1).
+    ///
+    /// # Panics
+    ///
+    /// For a CURVE_LENGTH (25) or an ARC_LENGTH (31) d node.
+    #[must_use]
+    pub fn measured_value(&self, d: Id<DNode>) -> (i32, Option<f64>) {
+        match self.d_nodes[d].kind {
+            ConstraintKind::ARC_LENGTH => {
+                not_ported("DCM2_arc_length_d_node::external_measured_value", 0x28_4b80, ARC_LENGTH)
+            }
+            ConstraintKind::CURVE_LENGTH => not_ported(
+                "DCM2_curve_length_d_node::external_measured_value",
+                0x2f_4390,
+                ARC_LENGTH,
+            ),
+            _ => (0, None),
+        }
+    }
+
+    /// `DCM2_idim_sys_manager::enquire_winding_angle(d, angle)` (0x697270): slot 218 (`arc_length_d_node`) of the
+    /// d node. The base (0x2876c0) gives null, thus the result is 0 and the original writes no value. Only the arc
+    /// length d node (0x287c00) gives itself. O(1).
+    ///
+    /// # Panics
+    ///
+    /// For an ARC_LENGTH (31) d node: `DCM2_arc_length_d_node::measured_angle` (0x284980).
+    #[must_use]
+    pub fn enquire_winding_angle(&self, d: Id<DNode>) -> (i32, Option<f64>) {
+        if self.d_nodes[d].kind == ConstraintKind::ARC_LENGTH {
+            not_ported("DCM2_arc_length_d_node::measured_angle", 0x28_4980, ARC_LENGTH);
+        }
+        (0, None)
+    }
+
+    /// `DCM2_idim_sys_manager::underdefined_status(g)` (0x692a10): `DCM2_idimension_system::underdefined_status`
+    /// (0x6314d0) gives the under-defined bit set of the node (+508), and 0 for −1. A variable has the same field.
+    /// O(1).
+    #[must_use]
+    pub fn underdefined_status(&self, g: Id<GNode>) -> i32 {
+        match self.g_nodes[g].underdefined {
+            -1 => 0,
+            bits => bits,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use dcm_types::AppPtr;
+    use dcm_types::enums::DType;
+
+    use super::*;
+    use crate::system::test_app::{Shape, TestApp};
+
+    /// Make a system with two points and a distance between them.
+    fn system() -> (System<TestApp>, [Id<GNode>; 2], Id<DNode>) {
+        let mut app = TestApp::default();
+        app.shapes
+            .extend([(1, Shape::Point([0.0, 0.0])), (2, Shape::Point([3.0, 4.0]))]);
+        app.dimensions.insert(3, (DType::Distance, 5.0));
+        let mut s = System::new(app, 1.0e-8, 1000.0);
+        let g = [1, 2].map(|a| s.add_g(AppPtr::from_addr(a)).expect("a point"));
+        let d = s.add_d(AppPtr::from_addr(3), g[0], g[1]).expect("a distance");
+        s.app.take_log();
+        (s, g, d)
+    }
+
+    #[test]
+    fn the_singular_lists_give_the_status_of_the_constructor_and_no_node() {
+        let (s, _, _) = system();
+        for list in [
+            s.list_singular_d_nodes(8),
+            s.list_singular_r_nodes(8),
+            s.list_singular_e_nodes(8),
+        ] {
+            assert_eq!(list.status, DOS_UNKNOWN);
+            assert_eq!(list.walk, Walk::default());
+        }
+    }
+
+    #[test]
+    #[should_panic(expected = "list_singular_r_nodes (0x97c650) comes with task X.1")]
+    fn a_singular_list_after_a_degree_of_singularity_stops() {
+        let (mut s, _, _) = system();
+        s.dos_status = DOS_SUCCEEDED;
+        let _ = s.list_singular_r_nodes(8);
+    }
+
+    #[test]
+    fn a_reset_system_is_not_evaluated() {
+        let (mut s, _, _) = system();
+        assert_eq!(s.is_evaluated(), 2);
+        let main = s.main;
+        s.partitions[main].last_command = 1;
+        assert_eq!(s.is_evaluated(), 0);
+    }
+
+    #[test]
+    fn a_distance_has_no_measured_value_and_no_winding_angle() {
+        let (s, g, d) = system();
+        assert_eq!(s.measured_value(d), (0, None));
+        assert_eq!(s.enquire_winding_angle(d), (0, None));
+        assert_eq!(s.underdefined_status(g[0]), 0);
+        assert!(s.app.take_log().is_empty());
+    }
+
+    #[test]
+    fn the_underdefined_status_is_the_bit_set_of_the_node() {
+        let (mut s, g, _) = system();
+        s.g_nodes[g[1]].underdefined = 6;
+        assert_eq!(s.underdefined_status(g[1]), 6);
+    }
+}
