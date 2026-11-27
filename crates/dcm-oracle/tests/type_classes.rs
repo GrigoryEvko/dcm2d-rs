@@ -319,7 +319,8 @@ fn census(file: &str) -> Vec<String> {
 /// steps after it, the make merges two geometry freedoms that are both defined or both fixed, as in `x2_comsol_points`.
 ///
 /// The artificially fixed points of a 2D pattern (`fix_g_nodes`, 0xb42a30, task K.3, part f) moved the stop of
-/// `x2_comsol_pattern` from step 801 to step 1219. The steps after step 801 have the same merge case.
+/// `x2_comsol_pattern` from step 801 to step 1219. A step from step 801 to the stop has the same merge case as
+/// `x2_comsol_circles`. The first step with the mark is not measured.
 const COMSOL_CENSUS: [(&str, &[&str]); 6] = [
     ("x2_comsol_model1", &[]),
     ("x2_comsol_fillet", &[]),

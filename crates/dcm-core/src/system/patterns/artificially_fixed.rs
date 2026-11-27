@@ -53,6 +53,7 @@ const JIGGLE_STEP: f64 = 0.1;
 impl<F: Application> System<F> {
     /// `DCM2_artificially_fixed::do_fix()` (0xb43ef0) of the partition `p`: [`Self::fix_g_nodes`], then
     /// `fix_p_nodes` (0xb41320). The result of `fix_p_nodes` comes first if it is `true` (the `cmovnz` at 0xb43f0c).
+    /// O(n + b), as the two functions.
     ///
     /// # Panics
     ///
@@ -408,6 +409,33 @@ mod tests {
         );
         let unknown = nodes_of(&s.g_nodes, &s.g_lists, s.partitions[p].unknown);
         assert_eq!(unknown[0], stack[0]);
+    }
+
+    #[test]
+    fn do_fix_gives_the_result_of_fix_g_nodes_with_no_p_node() {
+        let (mut s, p, references) = resolved_pattern_2d();
+        assert!(s.do_fix(p));
+        assert_eq!(s.partitions[p].plan.artificially_fixed.len(), 2);
+        let (mut s, p, _) = resolved_pattern_2d();
+        for r in references {
+            s.fix(r);
+        }
+        assert!(!s.do_fix(p));
+    }
+
+    #[test]
+    fn each_release_with_a_node_in_unresolved_list_takes_the_node_off_the_stack() {
+        let (mut s, p, _) = resolved_pattern_2d();
+        assert!(s.fix_g_nodes(p));
+        let stack = s.partitions[p].plan.artificially_fixed.clone();
+        let unresolved = s.partitions[p].unresolved;
+        let resolved = s.partitions[p].resolved;
+        let pattern = nodes_of(&s.g_nodes, &s.g_lists, resolved)[0];
+        move_to_list(&mut s.g_nodes, &mut s.g_lists, pattern, Some(unresolved), None);
+        assert!(s.unfix_artificially_fixed(p, true));
+        assert!(s.partitions[p].plan.artificially_fixed.is_empty());
+        assert!(stack.iter().all(|&g| s.g_nodes[g].fixed == FixedState::FREE));
+        assert!(stack.iter().all(|&g| !s.is_this_af(p, g)));
     }
 
     #[test]
