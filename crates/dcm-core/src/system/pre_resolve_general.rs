@@ -74,8 +74,8 @@ impl<F: Application> System<F> {
     /// 4. The flag B: refer to [`Self::prg_flag_b`]. With an empty `unknown_list`, the function stops here.
     /// 5. The candidates: refer to [`Self::prg_candidates`].
     /// 6. `reserve_ints`, then [`Self::prg_propagate_keep`] of each node of the keep stack (the last one first), then
-    ///    the sort of the candidates with `prg_order_fn` (0x85fe20), then `reset_int` of `unknown_list` and
-    ///    `release_ints`.
+    ///    the sort of the candidates with `prg_order_fn` (0x85fe20, [`Self::prg_sort_candidates`]), then `reset_int`
+    ///    of `unknown_list` and `release_ints`.
     /// 7. The loop of the candidates (the last one first, the flag C): refer to [`Self::prg_pre_resolve_node`]. The
     ///    next node of a pre-resolve with the flag B and with no flag C, of a type 2 or less (3 or less at the
     ///    level 3), and suitable, goes on the stack with the flag C.
@@ -83,8 +83,8 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For two or more candidates (the sort of `prg_order_fn`, 0x85fe20), and where the functions of the steps
-    /// panic: task B.4. For a level that is not 1 to 3: the branch at 0x861a83 comes with task B.4.
+    /// Where the functions of the steps panic (for example more than 35 candidates in the sort): task B.4. For a level
+    /// that is not 1 to 3: the branch at 0x861a83 comes with task B.4.
     pub(crate) fn pre_resolve_general_body(&mut self, p: Id<Partition>, level: i32) {
         assert!(
             (1..=3).contains(&level),
@@ -106,11 +106,7 @@ impl<F: Application> System<F> {
         for &g in keep.iter().rev() {
             let _ = self.prg_propagate_keep(g, None, level, &mut budget);
         }
-        assert!(
-            candidates.len() <= 1,
-            "the sort of {} candidates with prg_order_fn (0x85fe20) in DCM2_pre_resolve_general comes with task B.4",
-            candidates.len()
-        );
+        self.prg_sort_candidates(&mut candidates);
         self.reset_int(unknown);
         let mut flag_c: HashSet<Id<GNode>> = candidates.iter().copied().collect();
         while let Some(g) = candidates.pop() {
