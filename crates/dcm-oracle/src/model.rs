@@ -56,6 +56,9 @@ pub struct Dimension {
     pub help_parameters: BTreeMap<u32, f64>,
     /// The two parameters of `dimension_parameters` and `dimension_parameters_update`
     pub parameters: Option<[f64; 2]>,
+    /// The help points, by the id of the geometry: the answers of `dimension_point`, and the values of
+    /// `dimension_point_update`
+    pub help_points: BTreeMap<u32, [f64; 2]>,
 }
 
 /// One pattern node, relative transform node, or copy node of the model.
@@ -205,10 +208,17 @@ impl Model {
                 multipliers: spec.multipliers.clone(),
                 help_parameters: spec.help_parameters.clone(),
                 parameters: spec.parameters,
+                help_points: spec.help_points.clone(),
             };
             if let Some(g) = spec.help_parameters.keys().find(|g| !spec.geometry.contains(g)) {
                 return Err(Error::new(format!(
                     "the dimension {} has a help parameter on {g}, which is not one of its geometries",
+                    spec.id
+                )));
+            }
+            if let Some(g) = spec.help_points.keys().find(|g| !spec.geometry.contains(g)) {
+                return Err(Error::new(format!(
+                    "the dimension {} has a help point on {g}, which is not one of its geometries",
                     spec.id
                 )));
             }
@@ -610,27 +620,30 @@ impl Model {
             }
             return Ok(());
         }
-        let move_point = |p: [f64; 2]| [m[0] * p[0] + m[1] * p[1] + m[2], m[3] * p[0] + m[4] * p[1] + m[5]];
-        let turn = |d: [f64; 2]| [m[0] * d[0] + m[1] * d[1], m[3] * d[0] + m[4] * d[1]];
-        match self.shape_mut(id)? {
-            Shape::Point(p) => *p = move_point(*p),
-            Shape::Line { point, direction }
-            | Shape::Ellipse {
-                center: point,
-                direction,
-                ..
-            } => {
-                *point = move_point(*point);
-                *direction = turn(*direction);
-            }
-            Shape::Circle { center, .. } => *center = move_point(*center),
-            Shape::Spline(spline) => {
-                for p in &mut spline.control_points {
-                    *p = move_point(*p);
-                }
-            }
-        }
+        transform_shape(self.shape_mut(id)?, m);
         Ok(())
+    }
+
+    /// Return the help point of the dimension `d` on the geometry `g`, or `None` if the model has no point.
+    #[must_use]
+    pub fn help_point(&self, d: u32, g: u32) -> Option<[f64; 2]> {
+        self.dimension(d).ok()?.help_points.get(&g).copied()
+    }
+
+    /// Write the help point of the dimension `d` on the geometry `g` if the model has a point for it, as
+    /// `CGDimension::dimension_point_update` of COMSOL (BCH 0x6b8c0) does. Return `true` if the model has the point.
+    /// COMSOL throws an exception for a geometry with no point. The model keeps no point for it.
+    pub fn update_help_point(&mut self, d: u32, g: u32, point: [f64; 2]) -> bool {
+        let Ok(dimension) = self.dimension_mut(d) else {
+            return false;
+        };
+        match dimension.help_points.get_mut(&g) {
+            Some(known) => {
+                *known = point;
+                true
+            }
+            None => false,
+        }
     }
 
     /// Return the help parameter of the dimension `d` on the geometry `g`, or `None` if the model has no value.
@@ -691,9 +704,74 @@ impl Model {
     }
 }
 
+/// Move a shape with the rigid transform `m` (3×3, row order), as the callback `transform` of the oracle does: the
+/// points with all of `m`, and the directions with the 2×2 part only. A circle and an ellipse keep their radii. O(n) in
+/// the control points of a spline.
+pub fn transform_shape(shape: &mut Shape, m: &[f64; 9]) {
+    let move_point = |p: [f64; 2]| [m[0] * p[0] + m[1] * p[1] + m[2], m[3] * p[0] + m[4] * p[1] + m[5]];
+    let turn = |d: [f64; 2]| [m[0] * d[0] + m[1] * d[1], m[3] * d[0] + m[4] * d[1]];
+    match shape {
+        Shape::Point(p) => *p = move_point(*p),
+        Shape::Line { point, direction }
+        | Shape::Ellipse {
+            center: point,
+            direction,
+            ..
+        } => {
+            *point = move_point(*point);
+            *direction = turn(*direction);
+        }
+        Shape::Circle { center, .. } => *center = move_point(*center),
+        Shape::Spline(spline) => {
+            for p in &mut spline.control_points {
+                *p = move_point(*p);
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn transform_shape_moves_a_circle_center_and_keeps_its_radius() {
+        let mut circle = Shape::Circle {
+            center: [1.0, 2.0],
+            radius: 3.0,
+        };
+        transform_shape(&mut circle, &[1.0, 0.0, 0.5, 0.0, 1.0, -0.25, 0.0, 0.0, 1.0]);
+        assert_eq!(circle.values(), vec![1.5, 1.75, 3.0]);
+    }
+
+    #[test]
+    fn a_help_point_changes_only_if_the_model_has_it() {
+        let scenario = Scenario::from_json(
+            r#"{ "name": "h", "geometry": [ { "id": 1, "point": [0.0, 0.0] }, { "id": 2, "point": [1.0, 0.0] } ],
+              "dimensions": [ { "id": 3, "type": "DCM_DISTANCE", "geometry": [1, 2], "help_points": { "2": [0.0, 0.0] } } ],
+              "steps": [] }"#,
+        )
+        .unwrap();
+        let mut model = Model::from_scenario(&scenario).unwrap();
+        assert_eq!(model.help_point(3, 2), Some([0.0, 0.0]));
+        assert_eq!(model.help_point(3, 1), None);
+        assert!(model.update_help_point(3, 2, [2.0, 1.0]));
+        assert!(!model.update_help_point(3, 1, [2.0, 1.0]));
+        assert!(!model.update_help_point(9, 2, [2.0, 1.0]));
+        assert_eq!(model.help_point(3, 2), Some([2.0, 1.0]));
+        assert_eq!(model.help_point(3, 1), None);
+        let wrong = scenario_text_with_help_point_on(9);
+        assert!(Model::from_scenario(&Scenario::from_json(&wrong).unwrap()).is_err());
+    }
+
+    /// Return a scenario whose dimension has a help point on the geometry `g`.
+    fn scenario_text_with_help_point_on(g: u32) -> String {
+        format!(
+            r#"{{ "name": "h", "geometry": [ {{ "id": 1, "point": [0.0, 0.0] }}, {{ "id": 2, "point": [1.0, 0.0] }} ],
+              "dimensions": [ {{ "id": 3, "type": "DCM_DISTANCE", "geometry": [1, 2], "help_points": {{ "{g}": [0.0, 0.0] }} }} ],
+              "steps": [] }}"#
+        )
+    }
 
     #[test]
     fn app_pointers_encode_the_id() {

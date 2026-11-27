@@ -236,6 +236,12 @@ pub struct DimensionSpec {
     /// `dimension_parameters_update` changes them
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parameters: Option<[f64; 2]>,
+    /// The help points of the dimension, by the id of its geometry, as the map at +0x40 of a `CGDimension` of COMSOL
+    /// holds them. `dimension_point` gives `DCM_TRUE` and the point for a geometry in the map, and `DCM_FALSE` for a
+    /// different geometry. `dimension_point_update` changes the point of a geometry in the map only, as
+    /// `CGDimension::dimension_point_update` (BCH 0x6b8c0) does
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub help_points: BTreeMap<u32, [f64; 2]>,
 }
 
 /// The kind of a node of [`PatternSpec`], and the function that adds it.
@@ -668,6 +674,10 @@ pub enum Profile {
     /// COMSOL 6.4: the 57 fields of `ClientCGHandler` in [`crate::frustum::COMSOL_CALLBACKS`] and no status field, with
     /// the answers of COMSOL (notes, section 6.6)
     Comsol,
+    /// COMSOL 6.4 in batch mode: the 55 fields of `BasicCGHandler::registerFrustum` (BCH 0x3e9b0), the first 55 of
+    /// [`crate::frustum::COMSOL_CALLBACKS`]. The batch mode makes no `ClientCGHandler`, thus it registers no transform
+    /// bias field (measured in the journals of `comsol batch`). The answers are those of [`Profile::Comsol`]
+    ComsolBatch,
 }
 
 impl Profile {
@@ -675,6 +685,12 @@ impl Profile {
     #[must_use]
     pub const fn is_oracle(&self) -> bool {
         matches!(self, Self::Oracle)
+    }
+
+    /// Return `true` for the two profiles of COMSOL: [`Profile::Comsol`] and [`Profile::ComsolBatch`].
+    #[must_use]
+    pub const fn is_comsol(&self) -> bool {
+        matches!(self, Self::Comsol | Self::ComsolBatch)
     }
 
     /// Return the answer of the query callback `name` for a node with no answer in the scenario, if the profile does
@@ -685,7 +701,7 @@ impl Profile {
     #[must_use]
     pub fn answer(self, name: &str) -> Option<i32> {
         match (self, name) {
-            (Self::Comsol, "circle_allow_zero_radius") => Some(1),
+            (Self::Comsol | Self::ComsolBatch, "circle_allow_zero_radius") => Some(1),
             _ => None,
         }
     }
@@ -840,6 +856,31 @@ mod tests {
         assert_eq!(back, scenario);
         let plain = Scenario::from_json(r#"{ "name": "o", "geometry": [], "steps": [] }"#).unwrap();
         assert!(!serde_json::to_string(&plain).unwrap().contains("profile"));
+    }
+
+    #[test]
+    fn the_batch_profile_of_comsol_has_no_bias_field_and_the_answers_of_comsol() {
+        let text = r#"{ "name": "b", "profile": "comsol_batch", "geometry": [], "steps": [] }"#;
+        let scenario = Scenario::from_json(text).unwrap();
+        assert_eq!(scenario.profile, Profile::ComsolBatch);
+        assert!(scenario.profile.is_comsol() && Profile::Comsol.is_comsol() && !Profile::Oracle.is_comsol());
+        assert!(scenario.registers("dimension_point") && scenario.registers("integration_debug_message"));
+        assert!(!scenario.registers("g_transform_bias") && !scenario.registers("v_transform_bias"));
+        assert_eq!(Profile::ComsolBatch.answer("circle_allow_zero_radius"), Some(1));
+        let back = Scenario::from_json(&serde_json::to_string(&scenario).unwrap()).unwrap();
+        assert_eq!(back, scenario);
+    }
+
+    #[test]
+    fn a_dimension_keeps_its_help_points_by_geometry() {
+        let text = r#"{ "name": "h", "geometry": [ { "id": 1, "point": [0.0, 0.0] }, { "id": 2, "point": [1.0, 0.0] } ],
+          "dimensions": [ { "id": 3, "type": "DCM_TANGENT", "geometry": [1, 2], "help_points": { "2": [0.5, -1.0] } } ],
+          "steps": [] }"#;
+        let scenario = Scenario::from_json(text).unwrap();
+        assert_eq!(scenario.dimensions[0].help_points[&2], [0.5, -1.0]);
+        let text = serde_json::to_string(&scenario).unwrap();
+        assert!(text.contains("help_points"));
+        assert_eq!(Scenario::from_json(&text).unwrap(), scenario);
     }
 
     #[test]
