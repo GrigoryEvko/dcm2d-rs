@@ -1,0 +1,38 @@
+{
+  "name": "x1_walks_midpoint",
+  "description": "X.1 r: the walks and the lists of the model of b4_midpoint_points: a MIDPOINT d node with three geometries. The steps do the walks to the g nodes of the d nodes and of the three points, and the lists of the d nodes and of the g nodes, after the add and after each re_evaluate (the solve makes a star node for the midpoint).",
+  "geometry": [
+    { "id": 1, "point": [0.0, 0.0] },
+    { "id": 2, "point": [4.0, 1.0] },
+    { "id": 3, "point": [1.0, 2.0] }
+  ],
+  "dimensions": [
+    { "id": 10, "type": "DCM_DISTANCE", "value": 5.0, "geometry": [1, 2] },
+    { "id": 11, "type": "DCM_MIDPOINT", "geometry": [1, 2, 3] }
+  ],
+  "steps": [
+    { "op": "add_all" },
+    { "op": "fix", "id": 1 },
+    { "op": "get_nodes", "id": 11, "to": "g" },
+    { "op": "get_nodes", "id": 11, "to": "g", "n": 2 },
+    { "op": "get_nodes", "id": 3, "to": "d" },
+    { "op": "get_nodes", "id": 3, "to": "g" },
+    { "op": "get_nodes", "id": 1, "to": "g" },
+    { "op": "list_nodes", "kind": "d" },
+    { "op": "list_nodes", "kind": "g" },
+    { "op": "re_evaluate" },
+    { "op": "get_nodes", "id": 11, "to": "g" },
+    { "op": "get_nodes", "id": 3, "to": "d" },
+    { "op": "get_nodes", "id": 3, "to": "g" },
+    { "op": "get_nodes", "id": 2, "to": "g" },
+    { "op": "list_nodes", "kind": "d" },
+    { "op": "list_nodes", "kind": "d", "n": 1 },
+    { "op": "list_nodes", "kind": "g" },
+    { "op": "set_value", "id": 10, "value": 6.0 },
+    { "op": "re_evaluate" },
+    { "op": "get_nodes", "id": 11, "to": "g" },
+    { "op": "list_nodes", "kind": "d" },
+    { "op": "list_nodes", "kind": "g", "n": 2 },
+    { "op": "snapshot" }
+  ]
+}

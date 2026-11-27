@@ -35,10 +35,11 @@ use dcm_core::manager::Resolutions;
 use dcm_core::model::arena::Id;
 use dcm_core::system::System;
 use dcm_core::system::curves::HelpDimension;
-use dcm_core::system::delete::{d_handle, e_handle, g_handle, r_handle, v_handle};
+use dcm_core::system::delete::{d_handle, e_handle, g_handle, p_handle, r_handle, v_handle};
 use dcm_core::system::e_node::ENode;
 use dcm_core::system::nodes::{DNode, GNode, RNode};
 use dcm_core::system::p_node::PNode;
+use dcm_core::system::queries::{Walk, Walked};
 use dcm_core::system::spline::SplineInput;
 use dcm_core::system::spline::bits::{CP_G_NODES, CP_VECTORS, CP_WEIGHTS, KNOT_VECTOR};
 use dcm_frustum::app::{
@@ -57,7 +58,8 @@ use crate::frustum::{self, ellipse_radius_of};
 use crate::loader::Error;
 use crate::log::{Entry, F64, Log, Value};
 use crate::model::{Model, Node, Parameter, Pattern, app_id, app_pointer};
-use crate::scenario::{PatternKind, Profile, Scenario, Shape, SplineSpec, Step, VERSION_BUFFER};
+use crate::runner::WALKS;
+use crate::scenario::{PatternKind, Profile, Scenario, Shape, SplineSpec, Step, VERSION_BUFFER, WALK_BUFFER};
 
 /// The name of the registration call of the original, which the port does not have.
 pub const REGISTRATION: &str = "DCM_register_frustum_functions";
@@ -116,6 +118,7 @@ impl PortState {
             PortPointer::R(r) => Some(r_handle(r)),
             PortPointer::E(e) => Some(e_handle(e)),
             PortPointer::V(v) => Some(v_handle(v)),
+            PortPointer::P(p) => Some(p_handle(p)),
             _ => None,
         };
         if let Some(handle) = handle {
@@ -1372,6 +1375,10 @@ pub const fn op_name(step: &Step) -> &'static str {
         Step::OptionQuery { .. } => "option_query",
         Step::ReplaceSpline { .. } => "replace_spline",
         Step::UpdateSpline { .. } => "update_spline",
+        Step::GetNodes { .. } => "get_nodes",
+        Step::ListNodes { .. } => "list_nodes",
+        Step::SetLabel { .. } => "set_label",
+        Step::ResetNode { .. } => "reset_node",
     }
 }
 
@@ -1707,6 +1714,16 @@ impl PortPlay {
             }
             Step::ReplaceSpline { geometry, spline } => self.replace_spline(*geometry, spline, false),
             Step::UpdateSpline { geometry, spline } => self.replace_spline(*geometry, spline, true),
+            Step::GetNodes { id, to, n, nodes, apps } => self.get_nodes(*id, *to, *n, [*nodes, *apps]),
+            Step::ListNodes {
+                kind,
+                n,
+                nodes,
+                variables,
+                apps,
+            } => self.list_nodes(*kind, *n, [*nodes, *variables, *apps]),
+            Step::SetLabel { id, text } => self.set_label(*id, text.as_deref()),
+            Step::ResetNode { id } => self.reset_node(*id),
         })
     }
 
@@ -2531,6 +2548,62 @@ fn kind_letter(object: PortPointer) -> char {
     }
 }
 
+/// Return the object of a node of a walk.
+const fn walked_pointer(node: Walked) -> PortPointer {
+    match node {
+        Walked::G(g) => PortPointer::G(g),
+        Walked::V(v) => PortPointer::V(v),
+        Walked::D(d) => PortPointer::D(d),
+        Walked::R(r) => PortPointer::R(r),
+        Walked::E(e) => PortPointer::E(e),
+    }
+}
+
+/// Return the walk node of the object of a node, or `None` for a p node. O(1).
+const fn port_walked(object: PortPointer) -> Option<Walked> {
+    match object {
+        PortPointer::G(g) => Some(Walked::G(g)),
+        PortPointer::V(v) => Some(Walked::V(v)),
+        PortPointer::D(d) => Some(Walked::D(d)),
+        PortPointer::R(r) => Some(Walked::R(r)),
+        PortPointer::E(e) => Some(Walked::E(e)),
+        _ => None,
+    }
+}
+
+/// Do the walk `DCM_get_<to>_of_<kind of object>` of the port with the count `n`. `name` is the name of the C
+/// function. A pair of letters with no function in [`WALKS`] does not come here.
+fn walk_of(system: &System<PortApp>, object: PortPointer, to: char, n: i32, name: &str) -> Walk {
+    match (to, object) {
+        ('d', PortPointer::G(g)) => system.get_d_of_g(g, n),
+        ('d', PortPointer::V(v)) => system.get_d_of_v(v, n),
+        ('e', PortPointer::G(g)) => system.get_e_of_g(g, n),
+        ('e', PortPointer::V(v)) => system.get_e_of_v(v, n),
+        ('g', PortPointer::D(d)) => system.get_g_of_d(d, n),
+        ('g', PortPointer::E(e)) => system.get_g_of_e(e, n),
+        ('g', PortPointer::G(g)) => system.get_g_of_g(g, n),
+        ('g', PortPointer::R(r)) => system.get_g_of_r(r),
+        ('p', PortPointer::D(d)) => system.get_p_of_d(d),
+        ('p', PortPointer::E(e)) => system.get_p_of_e(e),
+        ('p', PortPointer::G(g)) => system.get_p_of_g(g),
+        ('r', PortPointer::G(g)) => system.get_r_of_g(g, n),
+        ('r', PortPointer::V(v)) => system.get_r_of_v(v),
+        ('s', PortPointer::G(g)) => system.get_s_of_g(g),
+        ('v', PortPointer::D(d)) => system.get_v_of_d(d),
+        ('v', PortPointer::E(e)) => system.get_v_of_e(e, n),
+        ('v', PortPointer::R(r)) => system.get_v_of_r(r),
+        (_, PortPointer::P(p)) => {
+            let address = match to {
+                'd' => 0x39_b1c0,
+                'e' => 0x39_b1e0,
+                _ => 0x39_b1d0,
+            };
+            system.walk_of_p(p, name, address)
+        }
+        _ => unreachable!("the walk {name} is in the list WALKS"),
+    }
+}
+
 /// The steps of the accessors: `application_pointer`, `change_pointer`, and `last_evaluation_type`, as the C runner
 /// records them.
 impl PortPlay {
@@ -2620,6 +2693,128 @@ impl PortPlay {
             other => unreachable!("the step gives a node, not {other:?}"),
         })?;
         self.finish_return(&name, Some(Value::Int(result.into())));
+        Ok(())
+    }
+
+    /// The step `get_nodes`: the walk `DCM_get_<to>_of_<kind of the node>`, as the C runner records it. `arrays`
+    /// gives `false` for a null array: the nodes first, then the application pointers.
+    fn get_nodes(&mut self, id: u32, to: char, n: i32, arrays: [bool; 2]) -> StepOutcome {
+        let Some(object) = self.live_object(id, "get_nodes") else {
+            return Ok(());
+        };
+        let from = kind_letter(object);
+        let Some(&(_, _, counted)) = WALKS.iter().find(|walk| walk.0 == to && walk.1 == from) else {
+            self.not_done(
+                "get_nodes",
+                format!("the library has no function DCM_get_{to}_of_{from}"),
+            );
+            return Ok(());
+        };
+        let name = format!("DCM_get_{to}_of_{from}");
+        let mut args = vec![self.system.app.number(object)];
+        if counted {
+            args.push(Value::Int(n.into()));
+        }
+        args.extend(arrays.map(|array| Value::Int(i64::from(array))));
+        self.call(&name, args);
+        let walk = self.guarded(|system| walk_of(system, object, to, n, &name))?;
+        let mut slots: [[Value; WALK_BUFFER]; 2] = std::array::from_fn(|_| std::array::from_fn(|_| Value::Null));
+        for &(index, node, app) in &walk.written {
+            if arrays[0] {
+                slots[0][index] = self.system.app.number(walked_pointer(node));
+            }
+            if arrays[1] {
+                slots[1][index] = self.system.app.app_value(app);
+            }
+        }
+        let out = slots.into_iter().flatten().collect();
+        self.finish_with(&name, out, Some(Value::Int(walk.count.into())));
+        Ok(())
+    }
+
+    /// The step `set_label`: `DCM_set_<kind>_label` of the port, as the C runner records it.
+    fn set_label(&mut self, id: u32, text: Option<&str>) -> StepOutcome {
+        let Some(object) = self.live_object(id, "set_label") else {
+            return Ok(());
+        };
+        let text = text
+            .map(std::ffi::CString::new)
+            .transpose()
+            .map_err(|error| format!("the label of the node {id} has a zero byte: {error}"))?;
+        let name = format!("DCM_set_{}_label", kind_letter(object));
+        let argument = text
+            .as_ref()
+            .map_or(Value::Null, |text| Value::Text(text.to_string_lossy().into_owned()));
+        self.call(&name, vec![self.system.app.number(object), argument]);
+        self.guarded(|system| match port_walked(object) {
+            Some(node) => system.set_label(node, text.as_deref()),
+            None => panic!("DCM_set_p_label (0x39a9c0) of a p node comes with task B.2"),
+        })?;
+        self.finish_return(&name, None);
+        Ok(())
+    }
+
+    /// The step `reset_node`: `DCM_reset_<kind>` of the port, as the C runner records it.
+    fn reset_node(&mut self, id: u32) -> StepOutcome {
+        let Some(object) = self.live_object(id, "reset_node") else {
+            return Ok(());
+        };
+        let name = format!("DCM_reset_{}", kind_letter(object));
+        self.call(&name, vec![self.system.app.number(object)]);
+        self.guarded(|system| match port_walked(object) {
+            Some(node) => system.reset_node(node),
+            None => panic!("DCM_reset_p (0x39ad00) of a p node comes with task B.2"),
+        })?;
+        self.finish_return(&name, None);
+        Ok(())
+    }
+
+    /// The step `list_nodes`: the list `DCM_list_<kind>_nodes` of the port, as the C runner records it. `arrays`
+    /// gives `false` for a null array: the nodes, the variables, and the application pointers.
+    fn list_nodes(&mut self, kind: char, n: i32, arrays: [bool; 3]) -> StepOutcome {
+        if !"gevpdr".contains(kind) {
+            self.not_done(
+                "list_nodes",
+                format!("the library has no function DCM_list_{kind}_nodes"),
+            );
+            return Ok(());
+        }
+        let with_variables = matches!(kind, 'd' | 'r');
+        let name = format!("DCM_list_{kind}_nodes");
+        let mut args = vec![Value::Int(n.into()), Value::Int(i64::from(arrays[0]))];
+        if with_variables {
+            args.push(Value::Int(i64::from(arrays[1])));
+        }
+        args.push(Value::Int(i64::from(arrays[2])));
+        self.call(&name, args);
+        let walk = self.guarded(|system| match kind {
+            'g' => system.list_of_g_nodes(n),
+            'e' => system.list_of_e_nodes(n),
+            'v' => system.list_of_v_nodes(n),
+            'd' => system.list_of_d_nodes(n),
+            'r' => system.list_of_r_nodes(n),
+            _ => system.list_of_p_nodes(),
+        })?;
+        let mut slots: [[Value; WALK_BUFFER]; 3] = std::array::from_fn(|_| std::array::from_fn(|_| Value::Null));
+        // The C runner numbers the new pointers of the buffers in their sequence: all nodes, then all variables.
+        for &(index, node, _) in walk.written.iter().filter(|_| arrays[0]) {
+            slots[0][index] = self.system.app.number(walked_pointer(node));
+        }
+        for (k, &(index, _, _)) in walk.written.iter().enumerate().filter(|_| arrays[1]) {
+            if let Some(variable) = walk.variables.get(k).copied().flatten() {
+                slots[1][index] = self.system.app.number(walked_pointer(variable));
+            }
+        }
+        for &(index, _, app) in walk.written.iter().filter(|_| arrays[2]) {
+            slots[2][index] = self.system.app.app_value(app);
+        }
+        let [nodes, variables, apps] = slots;
+        let mut out: Vec<Value> = nodes.into_iter().collect();
+        if with_variables {
+            out.extend(variables);
+        }
+        out.extend(apps);
+        self.finish_with(&name, out, Some(Value::Int(walk.count.into())));
         Ok(())
     }
 }

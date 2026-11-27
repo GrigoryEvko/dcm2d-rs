@@ -1,0 +1,51 @@
+{
+  "name": "x1_lists",
+  "description": "X.1 r: the lists DCM_list_X_nodes of the model of x1_walks: a fixed line that two groups share, a circle with a radius, and a tangent line. The steps do the lists after the add, after an evaluate (more partitions), after an erase, and after a re_evaluate, with a small count, the count 0, and null arrays.",
+  "geometry": [
+    { "id": 1, "line": { "point": [0.0, 0.0], "direction": [1.0, 0.0] } },
+    { "id": 2, "point": [2.0, 3.0] },
+    { "id": 3, "point": [8.0, -4.0] },
+    { "id": 4, "circle": { "center": [3.0, 5.0], "radius": 1.5 } },
+    { "id": 5, "point": [6.0, 6.0] },
+    { "id": 6, "line": { "point": [0.0, 7.0], "direction": [1.0, 0.1] } },
+    { "id": 7, "point": [-5.0, -5.0] }
+  ],
+  "dimensions": [
+    { "id": 10, "type": "DCM_DISTANCE", "value": 1.0, "geometry": [1, 2] },
+    { "id": 11, "type": "DCM_DISTANCE", "value": 2.0, "geometry": [1, 3] },
+    { "id": 12, "type": "DCM_RADIUS", "value": 2.0, "geometry": [4] },
+    { "id": 13, "type": "DCM_DISTANCE", "value": 4.0, "geometry": [4, 5] },
+    { "id": 14, "type": "DCM_TANGENT", "geometry": [4, 6] },
+    { "id": 15, "type": "DCM_DISTANCE", "value": 3.0, "geometry": [2, 4] }
+  ],
+  "steps": [
+    { "op": "list_nodes", "kind": "g" },
+    { "op": "add_all" },
+    { "op": "fix", "id": 1 },
+    { "op": "list_nodes", "kind": "g" },
+    { "op": "list_nodes", "kind": "d" },
+    { "op": "list_nodes", "kind": "r" },
+    { "op": "list_nodes", "kind": "e" },
+    { "op": "list_nodes", "kind": "v" },
+    { "op": "list_nodes", "kind": "p" },
+    { "op": "list_nodes", "kind": "g", "n": 3 },
+    { "op": "list_nodes", "kind": "g", "n": 0 },
+    { "op": "list_nodes", "kind": "d", "n": 2, "variables": false },
+    { "op": "list_nodes", "kind": "d", "nodes": false },
+    { "op": "list_nodes", "kind": "g", "apps": false },
+    { "op": "evaluate" },
+    { "op": "list_nodes", "kind": "g" },
+    { "op": "list_nodes", "kind": "d" },
+    { "op": "list_nodes", "kind": "r" },
+    { "op": "list_nodes", "kind": "g", "n": 4, "nodes": false },
+    { "op": "list_nodes", "kind": "d", "n": 2 },
+    { "op": "list_nodes", "kind": "r", "n": 0 },
+    { "op": "erase", "id": 13 },
+    { "op": "list_nodes", "kind": "g" },
+    { "op": "list_nodes", "kind": "d" },
+    { "op": "re_evaluate" },
+    { "op": "list_nodes", "kind": "g" },
+    { "op": "list_nodes", "kind": "d" },
+    { "op": "list_nodes", "kind": "r" }
+  ]
+}

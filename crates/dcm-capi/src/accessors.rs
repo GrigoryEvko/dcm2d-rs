@@ -32,6 +32,7 @@ fn pointer_of(system: &System<CApp>, id: NodeId) -> *mut c_void {
         NodeId::D(d) => system.application_pointer_d(d),
         NodeId::R(r) => system.application_pointer_r(r),
         NodeId::E(e) => system.application_pointer_e(e),
+        NodeId::P(p) => system.application_pointer_p(p),
     }
     .as_raw()
 }
@@ -44,6 +45,7 @@ fn change_of(system: &mut System<CApp>, id: NodeId, app: *mut c_void) {
         NodeId::D(d) => system.change_pointer_d(d, app),
         NodeId::R(r) => system.change_pointer_r(r, app),
         NodeId::E(e) => system.change_pointer_e(e, app),
+        NodeId::P(p) => system.change_pointer_p(p, app),
     }
 }
 
@@ -54,11 +56,12 @@ fn evaluation_type_of(system: &System<CApp>, id: NodeId) -> ffi::DCM_evaluation_
         NodeId::D(d) => system.last_evaluation_type_d(d),
         NodeId::R(r) => system.last_evaluation_type_r(r),
         NodeId::E(e) => system.last_evaluation_type_e(e),
+        NodeId::P(p) => system.last_evaluation_type_p(p),
     })
 }
 
 /// Return the node of `pointer` if its kind is one of `kinds`, or stop the process. O(1).
-fn node_of(system: &System<CApp>, name: &str, pointer: *mut c_void, kinds: &[fn(NodeId) -> bool]) -> NodeId {
+pub(crate) fn node_of(system: &System<CApp>, name: &str, pointer: *mut c_void, kinds: &[fn(NodeId) -> bool]) -> NodeId {
     let id = node(system, name, pointer);
     if !kinds.iter().any(|accept| accept(id)) {
         fatal(name, "the node is of a different kind");
@@ -67,27 +70,27 @@ fn node_of(system: &System<CApp>, name: &str, pointer: *mut c_void, kinds: &[fn(
 }
 
 /// Accept a g node.
-const fn is_g(id: NodeId) -> bool {
+pub(crate) const fn is_g(id: NodeId) -> bool {
     matches!(id, NodeId::G(_))
 }
 
 /// Accept a d node.
-const fn is_d(id: NodeId) -> bool {
+pub(crate) const fn is_d(id: NodeId) -> bool {
     matches!(id, NodeId::D(_))
 }
 
 /// Accept an r node.
-const fn is_r(id: NodeId) -> bool {
+pub(crate) const fn is_r(id: NodeId) -> bool {
     matches!(id, NodeId::R(_))
 }
 
 /// Accept an e node.
-const fn is_e(id: NodeId) -> bool {
+pub(crate) const fn is_e(id: NodeId) -> bool {
     matches!(id, NodeId::E(_))
 }
 
 /// Accept a variable.
-const fn is_v(id: NodeId) -> bool {
+pub(crate) const fn is_v(id: NodeId) -> bool {
     matches!(id, NodeId::V(_))
 }
 

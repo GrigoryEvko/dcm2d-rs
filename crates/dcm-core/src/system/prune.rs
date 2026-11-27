@@ -92,6 +92,7 @@ impl<F: Application> System<F> {
     /// For the stops of the between-fixed steps, for example a read of a fixed geometry with no cache (task K.3), and
     /// for the stops of the relative transform passes (task B.4).
     pub fn prune_overconstrained(&mut self, p: Id<Partition>) -> bool {
+        self.guard_geometry_count_rules(p);
         let fixed_eq = BetweenFixed {
             system: p,
             list: self.temporary_d_list(p),
@@ -206,7 +207,13 @@ impl<F: Application> System<F> {
             return false;
         }
         self.effectively_fixed_reads(p);
-        if self.abort_tests(14) {
+        // The tests of the lines 795 to 825, `DCM2_imply_identical_ellipses` (line 828), and the tests of the lines
+        // 831 to 914.
+        if self.abort_tests(5) {
+            return false;
+        }
+        self.guard_imply_identical_ellipses(p);
+        if self.abort_tests(9) {
             return false;
         }
         self.pseudo_fixed_line_reads(p);

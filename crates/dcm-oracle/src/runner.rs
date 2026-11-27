@@ -9,13 +9,13 @@ use std::ffi::{c_int, c_void};
 
 use dcm_types::ffi;
 
-use crate::api::DcmApi;
+use crate::api::{DcmApi, Nodes};
 use crate::curves::{SplineArrays, add_spline_args, spline_args, spline_values};
 use crate::frustum::{self, ActiveSession, Session, ValueReader, with_session};
 use crate::loader::{Error, Library, Oracle};
 use crate::log::{Entry, F64, Log, Value};
 use crate::model::{Model, Node, Pattern, Term, app_pointer};
-use crate::scenario::{Drag, EnumValue, PatternKind, Scenario, Shape, SplineSpec, Step, VERSION_BUFFER};
+use crate::scenario::{Drag, EnumValue, PatternKind, Scenario, Shape, SplineSpec, Step, VERSION_BUFFER, WALK_BUFFER};
 
 /// A node of the library, by the kind of its pointer.
 #[derive(Clone, Copy, Debug)]
@@ -289,6 +289,19 @@ pub(crate) fn validate_steps(scenario: &Scenario, model: &Model) -> Result<(), E
             Step::ApplicationPointer { id } => need(*id, Accept::Nodes, "application_pointer")?,
             Step::ChangePointer { id, .. } => need(*id, Accept::Nodes, "change_pointer")?,
             Step::LastEvaluationType { id: Some(id) } => need(*id, Accept::Nodes, "last_evaluation_type")?,
+            Step::SetLabel { id, .. } => need(*id, Accept::Nodes, "set_label")?,
+            Step::ResetNode { id } => need(*id, Accept::Nodes, "reset_node")?,
+            Step::GetNodes { n, .. } | Step::ListNodes { n, .. } => {
+                if let Step::GetNodes { id, .. } = step {
+                    need(*id, Accept::Nodes, "get_nodes")?;
+                }
+                if usize::try_from(*n).is_ok_and(|n| n > WALK_BUFFER) {
+                    return Err(Error::new(format!(
+                        "the step has n = {n}. Give {WALK_BUFFER} or less: each buffer has room for \
+                         {WALK_BUFFER} entries"
+                    )));
+                }
+            }
             Step::AllBehaviourVersions { n } => {
                 if usize::try_from(*n).is_ok_and(|n| n > VERSION_BUFFER) {
                     return Err(Error::new(format!(
@@ -617,6 +630,16 @@ impl Play<'_> {
                 });
             }
             Step::AllBehaviourVersions { n } => self.all_behaviour_versions(*n),
+            Step::GetNodes { id, to, n, nodes, apps } => self.get_nodes(*id, *to, *n, [*nodes, *apps]),
+            Step::ListNodes {
+                kind,
+                n,
+                nodes,
+                variables,
+                apps,
+            } => self.list_nodes(*kind, *n, [*nodes, *variables, *apps]),
+            Step::SetLabel { id, text } => self.set_label(*id, text.as_deref())?,
+            Step::ResetNode { id } => self.reset_node(*id),
             Step::OptionQuery { key, default } => {
                 let (name, query) = if *default {
                     ("DCM_option_default", api.option_default)
@@ -1282,6 +1305,241 @@ impl Play<'_> {
             (api.get_all_behaviour_versions)(ds, n, buffer.as_mut_ptr())
         });
         self.finish_return(Some(int(result)), buffer.iter().flat_map(version_values).collect());
+    }
+}
+
+/// One walk `DCM_get_X_of_Y` of the table: a function with a count n, or a function with no count.
+#[derive(Clone, Copy)]
+enum WalkFn {
+    /// `DCM_get_X_of_Y(ds, node, n, nodes, app_ptrs)`
+    Counted(unsafe extern "C" fn(*mut ffi::dimension_system, *mut c_void, c_int, Nodes, Nodes) -> c_int),
+    /// `DCM_get_X_of_Y(ds, node, nodes, app_ptrs)`
+    Single(unsafe extern "C" fn(*mut ffi::dimension_system, *mut c_void, Nodes, Nodes) -> c_int),
+}
+
+/// The 20 walks of the C interface: the letter X of the result, the letter Y of the node, and `true` for a function
+/// with a count n. The port runner uses the same list.
+pub(crate) const WALKS: [(char, char, bool); 20] = [
+    ('d', 'g', true),
+    ('d', 'p', true),
+    ('d', 'v', true),
+    ('e', 'g', true),
+    ('e', 'p', true),
+    ('e', 'v', true),
+    ('g', 'd', true),
+    ('g', 'e', true),
+    ('g', 'g', true),
+    ('g', 'p', false),
+    ('g', 'r', false),
+    ('p', 'd', true),
+    ('p', 'e', true),
+    ('p', 'g', true),
+    ('r', 'g', true),
+    ('r', 'v', false),
+    ('s', 'g', false),
+    ('v', 'd', false),
+    ('v', 'e', true),
+    ('v', 'r', false),
+];
+
+/// Return the walk of the table for the letters `to` and `from`, or `None` if the library has no such function.
+fn walk_function(api: &DcmApi, to: char, from: char) -> Option<WalkFn> {
+    use WalkFn::{Counted, Single};
+    Some(match (to, from) {
+        ('d', 'g') => Counted(api.get_d_of_g),
+        ('d', 'p') => Counted(api.get_d_of_p),
+        ('d', 'v') => Counted(api.get_d_of_v),
+        ('e', 'g') => Counted(api.get_e_of_g),
+        ('e', 'p') => Counted(api.get_e_of_p),
+        ('e', 'v') => Counted(api.get_e_of_v),
+        ('g', 'd') => Counted(api.get_g_of_d),
+        ('g', 'e') => Counted(api.get_g_of_e),
+        ('g', 'g') => Counted(api.get_g_of_g),
+        ('g', 'p') => Single(api.get_g_of_p),
+        ('g', 'r') => Single(api.get_g_of_r),
+        ('p', 'd') => Counted(api.get_p_of_d),
+        ('p', 'e') => Counted(api.get_p_of_e),
+        ('p', 'g') => Counted(api.get_p_of_g),
+        ('r', 'g') => Counted(api.get_r_of_g),
+        ('r', 'v') => Single(api.get_r_of_v),
+        ('s', 'g') => Single(api.get_s_of_g),
+        ('v', 'd') => Single(api.get_v_of_d),
+        ('v', 'e') => Counted(api.get_v_of_e),
+        ('v', 'r') => Single(api.get_v_of_r),
+        _ => return None,
+    })
+}
+
+/// Return the letter of the kind of a node in the names of the C functions, for example `g` in `DCM_get_d_of_g`.
+const fn node_letter(node: NodePtr) -> char {
+    match node {
+        NodePtr::G(_) => 'g',
+        NodePtr::D(_) => 'd',
+        NodePtr::R(_) => 'r',
+        NodePtr::V(_) => 'v',
+        NodePtr::E(_) => 'e',
+        NodePtr::P(_) => 'p',
+    }
+}
+
+/// The step `get_nodes`.
+impl Play<'_> {
+    /// The step `get_nodes`: `DCM_get_<to>_of_<kind of the node>` with two buffers of [`WALK_BUFFER`] null entries.
+    /// `arrays` gives `false` for a null array: the nodes first, then the application pointers. The log gives the
+    /// call arguments (the node, the count of a counted function, and the two flags), the result, and all the entries
+    /// of the two buffers.
+    fn get_nodes(&self, id: u32, to: char, n: c_int, arrays: [bool; 2]) {
+        let Some(node) = self.live_node(id, "get_nodes") else {
+            return;
+        };
+        let from = node_letter(node);
+        let Some(walk) = walk_function(self.api, to, from) else {
+            not_done(
+                "get_nodes",
+                format!("the library has no function DCM_get_{to}_of_{from}"),
+            );
+            return;
+        };
+        let mut buffers = [[std::ptr::null_mut::<c_void>(); WALK_BUFFER]; 2];
+        let [node_array, app_array] = [0, 1].map(|index| {
+            if arrays[index] {
+                buffers[index].as_mut_ptr()
+            } else {
+                std::ptr::null_mut()
+            }
+        });
+        let mut args = vec![pointer_value(node.raw())];
+        if matches!(walk, WalkFn::Counted(_)) {
+            args.push(int(n));
+        }
+        args.extend(arrays.map(|array| int(array.into())));
+        let ds = self.ds;
+        let result = self.call(&format!("DCM_get_{to}_of_{from}"), args, || match walk {
+            // SAFETY: `ds` is active, the node is an active node of it of the kind of the function, and each array is
+            // null or has room for WALK_BUFFER entries: n is WALK_BUFFER or less (`validate_steps`), and a function
+            // with no count writes one entry.
+            WalkFn::Counted(f) => unsafe { f(ds, node.raw(), n, node_array, app_array) },
+            // SAFETY: as above.
+            WalkFn::Single(f) => unsafe { f(ds, node.raw(), node_array, app_array) },
+        });
+        let out = buffers
+            .iter()
+            .flatten()
+            .map(|pointer| pointer_value(*pointer))
+            .collect();
+        self.finish_return(Some(int(result)), out);
+    }
+
+    /// The step `set_label`: `DCM_set_<kind>_label` with the text, or with a null text. The log gives the node and the
+    /// text (null for a null text).
+    ///
+    /// # Errors
+    ///
+    /// If the text has a zero byte: a C string cannot hold it.
+    fn set_label(&self, id: u32, text: Option<&str>) -> Result<(), Error> {
+        let Some(node) = self.live_node(id, "set_label") else {
+            return Ok(());
+        };
+        let text = text
+            .map(std::ffi::CString::new)
+            .transpose()
+            .map_err(|error| Error::new(format!("the label of the node {id} has a zero byte: {error}")))?;
+        let api = self.api;
+        let function = match node {
+            NodePtr::G(_) => api.set_g_label,
+            NodePtr::D(_) => api.set_d_label,
+            NodePtr::R(_) => api.set_r_label,
+            NodePtr::V(_) => api.set_v_label,
+            NodePtr::E(_) => api.set_e_label,
+            NodePtr::P(_) => api.set_p_label,
+        };
+        let argument = text
+            .as_ref()
+            .map_or(Value::Null, |text| Value::Text(text.to_string_lossy().into_owned()));
+        let pointer = text.as_ref().map_or(std::ptr::null(), |text| text.as_ptr());
+        let name = format!("DCM_set_{}_label", node_letter(node));
+        let ds = self.ds;
+        // SAFETY: `ds` is active, the node is an active node of it of the kind of the function, and the text is null or
+        // a C string that lives until the end of the call.
+        self.void_call(&name, vec![pointer_value(node.raw()), argument], || unsafe {
+            function(ds, node.raw(), pointer);
+        });
+        Ok(())
+    }
+
+    /// The step `reset_node`: `DCM_reset_<kind>` of the node.
+    fn reset_node(&self, id: u32) {
+        let Some(node) = self.live_node(id, "reset_node") else {
+            return;
+        };
+        let api = self.api;
+        let function = match node {
+            NodePtr::G(_) => api.reset_g,
+            NodePtr::D(_) => api.reset_d,
+            NodePtr::R(_) => api.reset_r,
+            NodePtr::V(_) => api.reset_v,
+            NodePtr::E(_) => api.reset_e,
+            NodePtr::P(_) => api.reset_p,
+        };
+        let name = format!("DCM_reset_{}", node_letter(node));
+        let ds = self.ds;
+        // SAFETY: `ds` is active, and the node is an active node of it of the kind of the function.
+        self.void_call(&name, vec![pointer_value(node.raw())], || unsafe {
+            function(ds, node.raw());
+        });
+    }
+
+    /// The step `list_nodes`: `DCM_list_<kind>_nodes` with buffers of [`WALK_BUFFER`] null entries. `arrays` gives
+    /// `false` for a null array: the nodes, the variables, and the application pointers. Only the lists of the d
+    /// nodes and the r nodes have the array of the variables. The log gives the call arguments (the count and the
+    /// flags of the arrays of the function), the result, and all the entries of the buffers of the function.
+    fn list_nodes(&self, kind: char, n: c_int, arrays: [bool; 3]) {
+        let api = self.api;
+        let (plain, with_variables) = match kind {
+            'g' => (Some(api.list_g_nodes), None),
+            'e' => (Some(api.list_e_nodes), None),
+            'v' => (Some(api.list_v_nodes), None),
+            'p' => (Some(api.list_p_nodes), None),
+            'd' => (None, Some(api.list_d_nodes)),
+            'r' => (None, Some(api.list_r_nodes)),
+            _ => {
+                not_done(
+                    "list_nodes",
+                    format!("the library has no function DCM_list_{kind}_nodes"),
+                );
+                return;
+            }
+        };
+        let mut buffers = [[std::ptr::null_mut::<c_void>(); WALK_BUFFER]; 3];
+        let [node_array, variable_array, app_array] = [0, 1, 2].map(|index| {
+            if arrays[index] {
+                buffers[index].as_mut_ptr()
+            } else {
+                std::ptr::null_mut()
+            }
+        });
+        let mut args = vec![int(n), int(arrays[0].into())];
+        if with_variables.is_some() {
+            args.push(int(arrays[1].into()));
+        }
+        args.push(int(arrays[2].into()));
+        let ds = self.ds;
+        let result = self.call(&format!("DCM_list_{kind}_nodes"), args, || {
+            match (plain, with_variables) {
+                // SAFETY: `ds` is active, and each array is null or has room for WALK_BUFFER entries: n is WALK_BUFFER or
+                // less (`validate_steps`).
+                (Some(f), _) => unsafe { f(n, ds, node_array, app_array) },
+                // SAFETY: as above.
+                (None, Some(f)) => unsafe { f(n, ds, node_array, variable_array, app_array) },
+                (None, None) => unreachable!("each kind has one function"),
+            }
+        });
+        let used: &[usize] = if with_variables.is_some() { &[0, 1, 2] } else { &[0, 2] };
+        let out = (used.iter())
+            .flat_map(|&index| buffers[index])
+            .map(|pointer| pointer_value(pointer))
+            .collect();
+        self.finish_return(Some(int(result)), out);
     }
 }
 

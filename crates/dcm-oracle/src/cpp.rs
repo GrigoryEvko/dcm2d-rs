@@ -3,8 +3,8 @@
 //!
 //! The calling convention of a C++ method that is not virtual is the C convention with `this` as the first argument.
 //! The object is the same as the `dimension_system *` of the C functions. Thus each method with the same arguments as
-//! its C wrapper goes directly into the table. Five C functions of the table have different arguments, and an adapter
-//! of this module calls the method for them:
+//! its C wrapper goes directly into the table. Eleven C functions of the table have different arguments, and an
+//! adapter of this module calls the method for them:
 //!
 //! - `DCM_dimension_system1` and `DCM_dimension_system3`: the adapter allocates the 8 bytes of the object, as COMSOL
 //!   does, and calls the constructor C1. Then the adapter returns the object.
@@ -12,6 +12,8 @@
 //! - `DCM_evaluate(ds)` and `DCM_re_evaluate(ds, n)`: the adapter calls `evaluate(0, NULL, DCM_STANDARD_SOLVE)` and
 //!   `re_evaluate(0, NULL, n, DCM_STANDARD_SOLVE)`. The C wrappers set these arguments to constant values (notes,
 //!   section 4.4).
+//! - `DCM_list_g_nodes(n, ds, ...)` and the five other lists: the C function takes the count before the object, and
+//!   the method `list_X_nodes(n, ...)` takes it after the object.
 //!
 //! The adapters find the methods in a variable of the process. Thus one process can use the C++ table of one library
 //! only. A test that compares two libraries plays each library in a different process.
@@ -23,7 +25,7 @@ use std::sync::OnceLock;
 use dcm_types::enums::SolvingMode;
 use dcm_types::ffi;
 
-use crate::api::DcmApi;
+use crate::api::{DcmApi, Nodes};
 use crate::loader::{Error, Library};
 
 /// The mangled name of the constructor C1 `dimension_system(void *, DCM_MEMORY_FUNCTIONS *)` (0x39c5a0).
@@ -56,6 +58,65 @@ struct Adapted {
         c_int,
         ffi::DCM_solving_mode,
     ) -> ffi::DCM_evaluation_type,
+    /// The methods `list_g_nodes`, `list_e_nodes`, `list_v_nodes`, and `list_p_nodes`, in this sequence: the count
+    /// comes after the object
+    lists: [ListMethod; 4],
+    /// The methods `list_d_nodes` and `list_r_nodes`, which also write the variables
+    variable_lists: [VariableListMethod; 2],
+}
+
+/// The type of a method `list_X_nodes(int, X_node **, void **)`.
+type ListMethod = unsafe extern "C" fn(*mut ffi::dimension_system, c_int, Nodes, Nodes) -> c_int;
+
+/// The type of a method `list_X_nodes(int, X_node **, v_node **, void **)`.
+type VariableListMethod = unsafe extern "C" fn(*mut ffi::dimension_system, c_int, Nodes, Nodes, Nodes) -> c_int;
+
+/// The adapter of `DCM_list_g_nodes(n, ds, gns, app_ptrs)`: the method `list_g_nodes(n, gns, app_ptrs)`.
+unsafe extern "C" fn list_g_nodes(n: c_int, ds: *mut ffi::dimension_system, nodes: Nodes, apps: Nodes) -> c_int {
+    // SAFETY: the caller obeys the contract of the C function, which is the contract of the method.
+    unsafe { (adapted().lists[0])(ds, n, nodes, apps) }
+}
+
+/// The adapter of `DCM_list_e_nodes(n, ds, ens, app_ptrs)`: the method `list_e_nodes(n, ens, app_ptrs)`.
+unsafe extern "C" fn list_e_nodes(n: c_int, ds: *mut ffi::dimension_system, nodes: Nodes, apps: Nodes) -> c_int {
+    // SAFETY: as for `list_g_nodes`.
+    unsafe { (adapted().lists[1])(ds, n, nodes, apps) }
+}
+
+/// The adapter of `DCM_list_v_nodes(n, ds, vns, app_ptrs)`: the method `list_v_nodes(n, vns, app_ptrs)`.
+unsafe extern "C" fn list_v_nodes(n: c_int, ds: *mut ffi::dimension_system, nodes: Nodes, apps: Nodes) -> c_int {
+    // SAFETY: as for `list_g_nodes`.
+    unsafe { (adapted().lists[2])(ds, n, nodes, apps) }
+}
+
+/// The adapter of `DCM_list_p_nodes(n, ds, pns, app_ptrs)`: the method `list_p_nodes(n, pns, app_ptrs)`.
+unsafe extern "C" fn list_p_nodes(n: c_int, ds: *mut ffi::dimension_system, nodes: Nodes, apps: Nodes) -> c_int {
+    // SAFETY: as for `list_g_nodes`.
+    unsafe { (adapted().lists[3])(ds, n, nodes, apps) }
+}
+
+/// The adapter of `DCM_list_d_nodes(n, ds, dns, vns, app_ptrs)`: the method `list_d_nodes(n, dns, vns, app_ptrs)`.
+unsafe extern "C" fn list_d_nodes(
+    n: c_int,
+    ds: *mut ffi::dimension_system,
+    nodes: Nodes,
+    variables: Nodes,
+    apps: Nodes,
+) -> c_int {
+    // SAFETY: as for `list_g_nodes`.
+    unsafe { (adapted().variable_lists[0])(ds, n, nodes, variables, apps) }
+}
+
+/// The adapter of `DCM_list_r_nodes(n, ds, rns, vns, app_ptrs)`: the method `list_r_nodes(n, rns, vns, app_ptrs)`.
+unsafe extern "C" fn list_r_nodes(
+    n: c_int,
+    ds: *mut ffi::dimension_system,
+    nodes: Nodes,
+    variables: Nodes,
+    apps: Nodes,
+) -> c_int {
+    // SAFETY: as for `list_g_nodes`.
+    unsafe { (adapted().variable_lists[1])(ds, n, nodes, variables, apps) }
 }
 
 /// The methods of the adapters in this process.
@@ -163,6 +224,16 @@ impl DcmApi {
                 library,
                 c"_ZN16dimension_system11re_evaluateEiPP6g_nodei16DCM_solving_mode"
             ),
+            lists: [
+                method!(library, c"_ZN16dimension_system12list_g_nodesEiPP6g_nodePPv"),
+                method!(library, c"_ZN16dimension_system12list_e_nodesEiPP6e_nodePPv"),
+                method!(library, c"_ZN16dimension_system12list_v_nodesEiPP6v_nodePPv"),
+                method!(library, c"_ZN16dimension_system12list_p_nodesEiPP6p_nodePPv"),
+            ],
+            variable_lists: [
+                method!(library, c"_ZN16dimension_system12list_d_nodesEiPP6d_nodePP6v_nodePPv"),
+                method!(library, c"_ZN16dimension_system12list_r_nodesEiPP6r_nodePP6v_nodePPv"),
+            ],
         };
         if ADAPTED.get_or_init(|| adapters).library != adapters.library {
             return Err(Error::new(
@@ -271,6 +342,44 @@ impl DcmApi {
             option_default: method!(library, c"_ZN16dimension_system14option_defaultEiPi"),
             replace_spline: method!(library, c"_ZN16dimension_system14replace_splineEP6g_nodeP11DCM_bs_data"),
             update_spline: method!(library, c"_ZN16dimension_system13update_splineEP6g_nodeP11DCM_bs_data"),
+            get_d_of_g: method!(library, c"_ZN16dimension_system10get_d_of_gEP6g_nodeiPP6d_nodePPv"),
+            get_d_of_p: method!(library, c"_ZN16dimension_system10get_d_of_pEP6p_nodeiPP6d_nodePPv"),
+            get_d_of_v: method!(library, c"_ZN16dimension_system10get_d_of_vEP6v_nodeiPP6d_nodePPv"),
+            get_e_of_g: method!(library, c"_ZN16dimension_system10get_e_of_gEP6g_nodeiPP6e_nodePPv"),
+            get_e_of_p: method!(library, c"_ZN16dimension_system10get_e_of_pEP6p_nodeiPP6e_nodePPv"),
+            get_e_of_v: method!(library, c"_ZN16dimension_system10get_e_of_vEP6v_nodeiPP6e_nodePPv"),
+            get_g_of_d: method!(library, c"_ZN16dimension_system10get_g_of_dEP6d_nodeiPP6g_nodePPv"),
+            get_g_of_e: method!(library, c"_ZN16dimension_system10get_g_of_eEP6e_nodeiPP6g_nodePPv"),
+            get_g_of_g: method!(library, c"_ZN16dimension_system10get_g_of_gEP6g_nodeiPS1_PPv"),
+            get_g_of_p: method!(library, c"_ZN16dimension_system10get_g_of_pEP6p_nodePP6g_nodePPv"),
+            get_g_of_r: method!(library, c"_ZN16dimension_system10get_g_of_rEP6r_nodePP6g_nodePPv"),
+            get_p_of_d: method!(library, c"_ZN16dimension_system10get_p_of_dEP6d_nodeiPP6p_nodePPv"),
+            get_p_of_e: method!(library, c"_ZN16dimension_system10get_p_of_eEP6e_nodeiPP6p_nodePPv"),
+            get_p_of_g: method!(library, c"_ZN16dimension_system10get_p_of_gEP6g_nodeiPP6p_nodePPv"),
+            get_r_of_g: method!(library, c"_ZN16dimension_system10get_r_of_gEP6g_nodeiPP6r_nodePPv"),
+            get_r_of_v: method!(library, c"_ZN16dimension_system10get_r_of_vEP6v_nodePP6r_nodePPv"),
+            get_s_of_g: method!(library, c"_ZN16dimension_system10get_s_of_gEP6g_nodePS1_PPv"),
+            get_v_of_d: method!(library, c"_ZN16dimension_system10get_v_of_dEP6d_nodePP6v_nodePPv"),
+            get_v_of_e: method!(library, c"_ZN16dimension_system10get_v_of_eEP6e_nodeiPP6v_nodePPv"),
+            get_v_of_r: method!(library, c"_ZN16dimension_system10get_v_of_rEP6r_nodePP6v_nodePPv"),
+            list_g_nodes,
+            list_d_nodes,
+            list_r_nodes,
+            list_e_nodes,
+            list_v_nodes,
+            list_p_nodes,
+            set_g_label: method!(library, c"_ZN16dimension_system9set_labelEP6g_nodePKc"),
+            set_d_label: method!(library, c"_ZN16dimension_system9set_labelEP6d_nodePKc"),
+            set_r_label: method!(library, c"_ZN16dimension_system9set_labelEP6r_nodePKc"),
+            set_v_label: method!(library, c"_ZN16dimension_system9set_labelEP6v_nodePKc"),
+            set_e_label: method!(library, c"_ZN16dimension_system9set_labelEP6e_nodePKc"),
+            set_p_label: method!(library, c"_ZN16dimension_system9set_labelEP6p_nodePKc"),
+            reset_g: method!(library, c"_ZN16dimension_system5resetEP6g_node"),
+            reset_d: method!(library, c"_ZN16dimension_system5resetEP6d_node"),
+            reset_r: method!(library, c"_ZN16dimension_system5resetEP6r_node"),
+            reset_v: method!(library, c"_ZN16dimension_system5resetEP6v_node"),
+            reset_e: method!(library, c"_ZN16dimension_system5resetEP6e_node"),
+            reset_p: method!(library, c"_ZN16dimension_system5resetEP6p_node"),
         })
     }
 }
