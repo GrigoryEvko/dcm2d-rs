@@ -418,14 +418,16 @@ impl<F: Application> System<F> {
     /// `DCM2_d_node::prune_without_t_nodes(status)` (0x4144f0). The result is `true` unless the first bond is
     /// passive already (with a status that is not 11), or the d node is between fixed geometries. O(1).
     ///
-    /// The function writes the status, and then passifies the bond +120 and its pair bond (+64).
-    /// `on_d_node_pruned` (0x8be1a0) acts only with the object +2688, which is null in the slice.
+    /// With the bit 0x20 of +296 (a fixed parameter), the function first calls
+    /// [`Self::prune_fixed_parameter_bonds`]. Then it writes the status, and passifies the bond +120 and its pair bond
+    /// (+64). `on_d_node_pruned` (0x8be1a0) acts only with the object +2688, which is null in the slice.
     /// `DCM2_graph_observers::pruned` (0x610b10) calls the observers, and only the rules of `prune_overconstrained`
-    /// register them.
+    /// register them. `gdb` measured no observer at the prunes of `DCM2_imply_spline_control_constraints` in
+    /// `b3_comsol_spline`.
     ///
     /// # Panics
     ///
-    /// For the bits 0x20 and 0x40 of +296 (the fixed and the equal parameter bonds): task B.5.
+    /// For the bit 0x40 of +296 (the equal parameter bonds, `prune_equal_parameter_bonds`, 0x4078c0): task B.5.
     pub(crate) fn prune_without_t_nodes(&mut self, d: Id<DNode>, status: NodeStatus) -> bool {
         let [h1, _] = self.d_nodes[d].bonds;
         let flags = self.d_nodes[d].flags;
@@ -436,8 +438,11 @@ impl<F: Application> System<F> {
         } else {
             true
         };
-        if flags & (D_FIXED_PARAMETER | D_EQUAL_PARAMETER) != 0 {
-            not_in_slice("the parameter bonds of prune_without_t_nodes", 0x41_44f0, "B.5");
+        if flags & D_FIXED_PARAMETER != 0 {
+            self.prune_fixed_parameter_bonds(d);
+        }
+        if flags & D_EQUAL_PARAMETER != 0 {
+            not_in_slice("the equal parameter bonds of prune_without_t_nodes", 0x41_44f0, "B.5");
         }
         self.set_d_status(d, status as i32);
         let h2 = self.bonds[h1].pair.expect("a bond of a d node has a pair");

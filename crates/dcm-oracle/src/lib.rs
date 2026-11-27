@@ -35,6 +35,7 @@ pub mod internal;
 pub mod journal;
 pub mod journal_import;
 pub mod known;
+pub mod known_state;
 pub mod lists;
 pub mod loader;
 pub mod log;
@@ -47,6 +48,7 @@ pub mod runner;
 pub mod scenario;
 pub mod scenario_list;
 pub mod spec;
+pub mod state;
 pub mod transform;
 
 pub use api::DcmApi;

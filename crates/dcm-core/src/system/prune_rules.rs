@@ -118,14 +118,8 @@
 //! that act. Each such call makes an IDENTICAL (`esi` 8 at 0x5f12d0, measured) and prunes a COINCIDENT with the status
 //! 14 (`esi` 14 at 0x4145f0, measured). From reading, the IDENTICAL joins the line of the COINCIDENT and a parallel line
 //! with a COINCIDENT to the same point. 0x5f12d0 calls 0x5f0ff0, thus each call gives three hits. The other functions of
-//! `strip_zero_triangles` give no hit. The port has no such rule. The start of the rules again is the function
-//! `RuleFlags::start_again` of the module `prune`, after the stop `PassStop::Again` of a pass.
-//!
-//! In `model1`, `model2`, `polygon`, and `fillet`, the first `zero_triangle` occurs in the prune of the `re_evaluate`
-//! where the port stops at `split_angular` (task G.7). Thus the port stops before the difference becomes visible.
-//! After task G.7, the difference becomes visible. A named panic in `zero_triangle` stops the port before the abort
-//! tests that follow line 969, thus it decreases the compared entries below the floor. The rule needs a port with the
-//! start of the rules again.
+//! `strip_zero_triangles` give no hit. The module `zero_triangles` has the rule. The start of the rules again is the
+//! function `RuleFlags::start_again` of the module `prune`, after the stop `PassStop::Again` of a pass.
 //!
 //! The measured act paths of the other rules of the table above (task B.5, part y, with `gdb`). These rules have no
 //! port and no guard. A guard of each rule needs most of its tests, because the body runs also in scenarios that the
@@ -154,8 +148,10 @@
 //!   result `false` and no hit. Thus a guard on the SYMMETRIC count (+52) stops a scenario where the rule does not act.
 //! - 0x9ab940 (`DCM2_imply_spline_control_constraints`, lines 1061 and 1801), measured by the agent of the p node
 //!   symmetries with a watchpoint: `create_coi` and `DCM2_d_node::prune` make the PARAMETER_VALUE and COINCIDENT bonds
-//!   of a spline passive. The port keeps the bonds active, thus `b3_comsol_spline` stops at
-//!   `DCM2_prune_fixed_pnode_identities` (0xa20fb0).
+//!   of a spline passive. The rule has a port (task B.5, part z, the module `graph_rules`). In `b3_comsol_spline` and
+//!   `x2_comsol_spline`, the call of the line 1061 gives `false` with no change, and the call of the line 1801 prunes
+//!   the two implied COINCIDENT d nodes of the clamped ends and their PARAMETER_VALUE d nodes (status 14). The caller
+//!   of the line 1801 does not read the result `true`.
 //!
 //! The port does not read the other rules of the lines 1283 to 2271. The guard of `DCM2_prune_identical_pins`
 //! (0x847510, line 696) reads the pins of the PATTERNED and of the EQUAL_RELATIVE_TRANSFORM constraints.
@@ -193,7 +189,7 @@ impl<F: Application> System<F> {
 
     /// `DCM2_manager_globals::use_type_classes()` (0x62fa30 and its caller): the manager globals byte +16, option
     /// 1038100, or option 10510 more than 0. The port has no backdoor for the byte +16, thus the byte is 0. O(1).
-    fn use_type_classes(&self) -> bool {
+    pub(crate) fn use_type_classes(&self) -> bool {
         let options = &self.globals.options;
         options.flag(X2D_BEHAVIOUR) || options.get(EQUIVALENCE_PROCESSING) > 0
     }

@@ -69,6 +69,10 @@ pub struct PlanState {
     /// The `DCM2_constraint_loop` objects that `lock_direction` (0x942240) puts into the loop list of the partition
     /// (+256): the internal PARALLEL of each loop. `clean_up_nodes` (0x640850) empties the loop list.
     pub lock_loops: Vec<Id<super::nodes::DNode>>,
+    /// The `DCM2_constraint_loop` objects (kind 4, "prune_zero_triangle") that `zero_triangle` (0xa261c0) puts into the
+    /// loop list of the partition (+256): the two COINCIDENT d nodes of the point and the new COINCIDENT of the two
+    /// lines (the implied d node). `clean_up_nodes` (0x640850) empties the loop list.
+    pub zero_triangle_loops: Vec<[Id<super::nodes::DNode>; 3]>,
     /// The `DCM2_constraint_loop` objects that `DCM2_directed_distance_constructor::construct` (0x3bd930) puts into
     /// the loop list of the partition (+256): the original DISTANCE and the d nodes of the d stack of the
     /// constructor. Refer to [`super::directed::DirectedLoop`].

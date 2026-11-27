@@ -17,6 +17,8 @@ use crate::system::{Partition, System};
 const PERPENDICULAR: i32 = 5;
 /// The constraint type ANGLE
 const ANGLE: i32 = 1;
+/// The constraint type DISTANCE.
+const DISTANCE: i32 = 0;
 /// The constraint type COINCIDENT
 const COINCIDENT: i32 = 6;
 /// The type bits of `DCM2_g_node::creation_number` (0x5e5290) that select slot 310 of the g node
@@ -230,7 +232,7 @@ impl<F: Application> System<F> {
         }
         let classes = &self.type_classes.classes;
         if classes[this].flavour != ClassFlavour::Dir {
-            return Err("DCM2_pos_type_class::can_be_merged (0xb3c230) (task B.5, part u)".to_owned());
+            return self.pos_can_be_merged(this, a1);
         }
         if classes[a1].kind() != GComp::DIRECTION || classes[this].kind() != GComp::DIRECTION {
             return Ok(false);
@@ -257,6 +259,65 @@ impl<F: Application> System<F> {
                     );
                 }
             }
+        }
+        Ok(true)
+    }
+
+    /// `DCM2_pos_type_class::can_be_merged(a1)` (0xb3c230), slot 36 of a pos class. O(b) for b items.
+    ///
+    /// 1. The same class gives `true`. Two different kinds (the mask of the table +44) give `false`.
+    /// 2. `trust_drag_excitations` is `true` (refer to [`Self::can_be_merged`]), thus the merge of the freedoms
+    ///    ([`geometries_can_be_merged`]) and [`Self::between_fixed_consistent`] must be `true`.
+    /// 3. If the tt of the table (+24) is not 2: `DCM2_type_class::type_class(1)` (0xb340a0) of the two classes, the
+    ///    direction class of the first member of each class for a mask with the direction bit. With a direction
+    ///    class of `this`, slot 36 of the two direction classes must be `true`.
+    /// 4. For the masks 512 and 1025: `non_rigidly_constrained(a1, DISTANCE, true)` ([`Self::non_rigidly_constrained`])
+    ///    gives `false`.
+    /// 5. `common_set` (0xb3b510) is null: a set marks the tables in the make. The result is `true`.
+    ///
+    /// # Errors
+    ///
+    /// For the errors of the steps, and for a direction class of `this` with no direction class of `a1` (slot 36 of
+    /// the direction class with a null argument).
+    pub(crate) fn pos_can_be_merged(&self, this: Id<TypeClass>, a1: Id<TypeClass>) -> Result<bool, String> {
+        let classes = &self.type_classes.classes;
+        if this == a1 {
+            return Ok(true);
+        }
+        let kind = classes[this].kind();
+        if classes[a1].kind() != kind {
+            return Ok(false);
+        }
+        if !geometries_can_be_merged(classes[this].state, classes[a1].state)?
+            || !self.between_fixed_consistent(this, a1)?
+        {
+            return Ok(false);
+        }
+        if classes[this].tt != 2 {
+            let direction = |c: Id<TypeClass>| {
+                let class = &classes[c];
+                if !kind.has_sub_component(GComp::DIRECTION) {
+                    return None;
+                }
+                let &first = class.members.first()?;
+                self.type_classes
+                    .type_class_unchecked(first, GComp::DIRECTION, class.tt)
+            };
+            if let Some(d1) = direction(this) {
+                let d2 = direction(a1).ok_or_else(|| {
+                    "slot 36 of a direction class with a null argument in DCM2_pos_type_class::can_be_merged (0xb3c230) \
+                     (task B.5, part u)"
+                        .to_owned()
+                })?;
+                if !self.can_be_merged(d1, d2)? {
+                    return Ok(false);
+                }
+            }
+        }
+        if (kind == GComp::POSITION || kind == GComp::LINE)
+            && self.non_rigidly_constrained(this, a1, DISTANCE)?.is_some()
+        {
+            return Ok(false);
         }
         Ok(true)
     }

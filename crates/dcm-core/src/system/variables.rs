@@ -186,7 +186,7 @@ impl<F: Application> System<F> {
     /// 3. `initialise_value` (0xb7d8d0): the free variable has no cf node at +528, thus
     ///    `DCM2_variable::initialise_value(var, nullptr)` (0xb7b850). The byte +132 is set and the geometry has the
     ///    frustum, thus `set_start_value` gets the answer of `variable_start_value`.
-    /// 4. `set_creation_number`: the type 13 is not a geometry, thus no number.
+    /// 4. `set_creation_number`: the next number of the manager +36 ([`Self::set_variable_creation_number`]).
     /// 5. The manager deletes the two checkers.
     pub fn add_free_variable(&mut self, av: AppPtr) -> Id<GNode> {
         let p = self.next_idim_sys();
@@ -195,7 +195,7 @@ impl<F: Application> System<F> {
         let v = self.new_public_variable(av, unknown, None);
         let start = self.app.variable_start_value(av);
         self.set_start_value(v, start);
-        self.set_creation_number(v);
+        self.set_variable_creation_number(v);
         self.re_evaluate_checker = None;
         self.dynamic_checker = None;
         v
@@ -210,13 +210,13 @@ impl<F: Application> System<F> {
     ///    freedoms 1, `make_internal` of the dimension data, and the cf node from the variable to `d` (d +128 and
     ///    v +528). The kind (+556) is 1 for an angle, 2 for the type 46, else 0.
     /// 4. `initialise_value` (0xb7d8d0) with the cf node: refer to `public_variable_initialise_value`.
-    /// 5. `set_creation_number` (no number) and slot 41 of `d` (`set_dimension_properties`).
+    /// 5. `set_creation_number` ([`Self::set_variable_creation_number`]) and slot 41 of `d` (`set_dimension_properties`).
     /// 6. `reset_cached_rigidity` of the dimension data: the rigidity (+88) becomes 0.
     /// 7. The manager deletes the two checkers.
     ///
     /// # Panics
     ///
-    /// If an end of `d` is not a point: the other measures come with task K.6c.
+    /// For the panics of [`Self::d_measured_value`].
     pub fn add_dimension_variable(&mut self, av: AppPtr, d: Id<DNode>) -> Id<GNode> {
         if let Some(&v) = self.dimension_variables.get(&d) {
             self.re_evaluate_checker = None;
@@ -236,7 +236,7 @@ impl<F: Application> System<F> {
         };
         self.public_variable_mut(v).kind = kind;
         self.public_variable_initialise_value(v, d);
-        self.set_creation_number(v);
+        self.set_variable_creation_number(v);
         self.set_dimension_properties(d);
         self.d_nodes[d].data.rigidity = 0;
         self.re_evaluate_checker = None;
@@ -268,7 +268,8 @@ impl<F: Application> System<F> {
     /// `DCM2_variable_g_node::initialise_value()` (0xb7d8d0) for a public variable of the d node `d`. O(1).
     ///
     /// 1. Slot 60 of `d` (`set_root_number(0)`).
-    /// 2. The measured value m of `d` in the view model mode 0 (slot 92).
+    /// 2. The measured value m of `d` in the view model mode 0 (slot 92, [`Self::d_measured_value`]). A failure gives
+    ///    m = 0.0 with no start sign (0xb7d95b).
     /// 3. A distance (`distance_variable`) with no half space and no dd alignment calls `initialise_start_sign`
     ///    (0xb7b960): the answer of `variable_dist_start_sign`, or for 2 (`KEEP`), 1 if the value (+56) is less than
     ///    0.0. With the start sign 1, the start value is −m.
@@ -277,9 +278,11 @@ impl<F: Application> System<F> {
     /// 5. The dimension data gets m (`set_value`).
     pub(crate) fn public_variable_initialise_value(&mut self, v: Id<GNode>, d: Id<DNode>) {
         self.set_root_number(d);
-        let measured = self.variable_measured_value(d);
+        let (ok, m) = self.d_measured_value(d);
+        // A failure writes 0.0 into m, and the start sign does not change (0xb7d95b).
+        let measured = if ok { m } else { 0.0 };
         let mut start = measured;
-        if self.d_nodes[d].kind.0 == 0 && !self.d_nodes[d].data.allowed_to_be_negative() {
+        if ok && self.d_nodes[d].kind.0 == 0 && !self.d_nodes[d].data.allowed_to_be_negative() {
             let answer = self.app.variable_dist_start_sign(self.geometry(v).app).0;
             let variable = self.public_variable_mut(v);
             variable.start_sign = if answer == 2 {
@@ -293,6 +296,17 @@ impl<F: Application> System<F> {
         }
         self.set_start_value(v, start);
         self.d_nodes[d].data.set_value(measured);
+    }
+
+    /// `DCM2_g_node::set_creation_number()` (0x5e46c0) of a variable g node. O(1).
+    ///
+    /// The type bit 0x800 of a `DCM2_variable` has a bit of 0xA703800, thus the function asks slot 310. For a variable
+    /// g node, slot 310 is `DCM2_variable_g_node::variable_g` (0x287ba0), which gives the node. Thus the node gets the
+    /// next number of the manager +36, as a geometry does. Measured in `x2_comsol_params` (step 129): the variable of
+    /// the DISTANCE 47 gets the number 18, and the two split lines of the next solve get 19 and 20.
+    pub fn set_variable_creation_number(&mut self, v: Id<GNode>) {
+        self.globals.geometry_counter = self.globals.geometry_counter.wrapping_add(1);
+        self.geometry_mut(v).creation_number = self.globals.geometry_counter;
     }
 
     /// `DCM2_scalar_freedom::set_start_value(value)` (0x59a400): the start value (+56). The transforms do not change.
@@ -387,6 +401,29 @@ mod tests {
             s.d_nodes[d].data.flags & crate::model::dimension::flags::READ_RIGIDITY,
             0
         );
+    }
+
+    #[test]
+    fn a_dimension_variable_of_a_point_and_a_circle_measures_to_its_help_point() {
+        // The DISTANCE 47 of `x2_comsol_params` (step 129): the point 9, the circle 12, and the help point (0, 0) on
+        // the circle. Measured with gdb at 0xb7d94d: the flag 1 and m = 0x3ffc95f1171c8358, the far side of the circle.
+        let mut app = TestApp::default();
+        app.shapes.insert(1, Shape::Point([2.3, 1.1]));
+        app.shapes.insert(2, Shape::Circle([0.9, 0.6], 0.3));
+        app.dimensions.insert(3, (DType::Distance, 0.0));
+        app.dimension_points.borrow_mut().insert((3, 2), [0.0, 0.0]);
+        let mut s = System::new(app, 1.0e-8, 1000.0);
+        let g1 = s.add_g(AppPtr::from_addr(1)).expect("point 1");
+        let g2 = s.add_g(AppPtr::from_addr(2)).expect("circle 2");
+        let d = s.add_d(AppPtr::from_addr(3), g1, g2).expect("distance");
+        assert_eq!(s.d_nodes[d].circle_roots[1], 77);
+        let v = s.add_dimension_variable(AppPtr::from_addr(5), d);
+        assert_eq!(s.public_variable(v).start.to_bits(), 0x3ffc_95f1_171c_8358);
+        assert!(s.d_measured_value(d).0);
+        // The variable gets the next creation number after the two geometries.
+        assert_eq!(s.geometry(v).creation_number, 3);
+        // The bond of the point to the DISTANCE with the variable counts in V of the resolving util.
+        assert_eq!(s.resolving_util(g1).v, 1);
     }
 
     #[test]

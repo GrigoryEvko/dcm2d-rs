@@ -10,7 +10,7 @@ use d3u::geom::Vec2;
 
 use crate::construct::bond::BondGlobals;
 use crate::construct::ellipse::plain_end_help_point;
-use crate::construct::geometry::BondGeometry;
+use crate::construct::geometry::{BondGeometry, ViewContext};
 use crate::measure::correct_points::hp_ref_vector;
 use crate::measure::dimension_points::{HelpVector, gm_near_point, gm_projected_point};
 use crate::measure::roots::CircleRoot;
@@ -92,25 +92,24 @@ fn end_help_point(data: &DimensionData, i: usize, g: &BondGeometry, globals: &Bo
 }
 
 /// The turning point of a circle and a point with help points: the case of a point of `circle_turning_point(circle,
-/// hc, point, hp, hc, hp, nr)` (0x5ce3b0, the decompiled lines 273 to 301). The help point `h_circle` is an input and
-/// an output, and `h_point` is an output. O(1).
+/// hc, point, hp, out_c, out_p, nr)` (0x5ce3b0, the decompiled lines 273 to 301). h is `hc.vector(true)`, the only
+/// read of the two input help points. `h_circle` and `h_point` are the outputs `out_c` and `out_p`. O(1).
 ///
-/// With c the centre (slot 53) and h = `h_circle.vector(true)`: `h_point` gets the point (slot 50), and p is
-/// `h_point.vector(true)`. With r the radius (slot 54), s = c + r·`D3U_normalise(p − c)` and m = 2c − s. `h_circle`
-/// gets m if |s − h| > |m − h|, else s (a NaN gives s).
+/// With c the centre (slot 53): `h_point` gets the point (slot 50), and p is `h_point.vector(true)`. With r the radius
+/// (slot 54), s = c + r·`D3U_normalise(p − c)` and m = 2c − s. `h_circle` gets m if |s − h| > |m − h|, else s (a NaN
+/// gives s).
 ///
 /// `DCM2_gm_turning_point(point, …)` goes to `point_turning_point` (0x5cf2e0), which calls `DCM2_gm_turning_point`
 /// again with the circle first. Thus the two orders give this function. The function does not change the `nr_info`.
 fn circle_point_turning_point(
     circle: &BondGeometry,
-    h_circle: &mut HelpVector,
+    h: Vec2,
     point: &BondGeometry,
+    h_circle: &mut HelpVector,
     h_point: &mut HelpVector,
-    globals: &BondGlobals,
+    view: &ViewContext,
 ) {
-    let view = &globals.view;
     let c = circle.value(view);
-    let h = h_circle.vector(view.state, true);
     h_point.new_vector(point.value(view));
     let p = h_point.vector(view.state, true);
     let u = (p - c).normalised();
@@ -120,11 +119,11 @@ fn circle_point_turning_point(
 }
 
 /// The turning point of a circle and a line with help points: the case of a line of `circle_turning_point(circle,
-/// hc, line, hl, hc, hl, nr)` (0x5ce3b0, the decompiled lines 87 to 132). The help point `h_circle` is an input and
-/// an output, and `h_line` is an output. O(1).
+/// hc, line, hl, out_c, out_l, nr)` (0x5ce3b0, the decompiled lines 87 to 132). h is `hc.vector(true)`, the only read
+/// of the two input help points. `h_circle` and `h_line` are the outputs `out_c` and `out_l`. O(1).
 ///
-/// With c the centre (slot 53), h = `h_circle.vector(true)`, d the direction of the line (slot 52 with `true` and
-/// `true`), b its base point (slot 51), and r the radius (slot 54):
+/// With c the centre (slot 53), d the direction of the line (slot 52 with `true` and `true`), b its base point (slot
+/// 51), and r the radius (slot 54):
 ///
 /// - If |(c − b) × d| > L (`comisd` with `ja`): `h_line` gets the projection of c onto the line
 ///   (`DCM2_ln_projected_point`), and s = c + r·`D3U_normalise(h_line.vector(true) − c)`.
@@ -135,17 +134,17 @@ fn circle_point_turning_point(
 /// thus the two orders give this function.
 fn circle_line_turning_point(
     circle: &BondGeometry,
-    h_circle: &mut HelpVector,
+    h: Vec2,
     line: &BondGeometry,
+    h_circle: &mut HelpVector,
     h_line: &mut HelpVector,
-    globals: &BondGlobals,
+    view: &ViewContext,
+    linear: f64,
 ) {
-    let view = &globals.view;
     let c = circle.value(view);
-    let h = h_circle.vector(view.state, true);
     let d = line.line_direction(view, true, true);
     let b = line.line_base_point(view);
-    let s = if (c - b).cross(d).abs() > globals.linear {
+    let s = if (c - b).cross(d).abs() > linear {
         h_line.new_vector(ln_projected_point(c, line, view));
         let u = (h_line.vector(view.state, true) - c).normalised();
         c + u * circle.radius(view)
@@ -158,28 +157,35 @@ fn circle_line_turning_point(
     h_circle.new_vector(if (s - h).length() > (m - h).length() { m } else { s });
 }
 
-/// `DCM2_gm_turning_point(g1, h1, g2, h2, h1, h2, nr)` (0x5cf0e0) of the measured circle root: the help points are
-/// the inputs and the outputs. O(1).
+/// `DCM2_gm_turning_point(g1, h1, g2, h2, out1, out2, nr)` (0x5cf0e0): the turning point reads the input help points
+/// `h1` and `h2` and writes the outputs `out1` and `out2` with `new_vector`. The measured circle root gives the same
+/// help points as the inputs and the outputs, and `DCM2_get_dimension_points` (0x38dea0) gives new help points as
+/// the inputs. The result of the original is 1 for each pair that the port has. `linear` is L. O(1).
 ///
 /// # Panics
 ///
 /// For each pair that is not a point or a line with a circle: two circles (`circle_turning_point` with the option
 /// 17401), and the curves (tasks B.3 and B.4).
-fn help_turning_point(
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn help_turning_point(
     g1: &BondGeometry,
-    h1: &mut HelpVector,
+    h1: &HelpVector,
     g2: &BondGeometry,
-    h2: &mut HelpVector,
-    globals: &BondGlobals,
+    h2: &HelpVector,
+    out1: &mut HelpVector,
+    out2: &mut HelpVector,
+    view: &ViewContext,
+    linear: f64,
 ) {
+    let (v1, v2) = (h1.vector(view.state, true), h2.vector(view.state, true));
     if g1.kind == GeometryKind::POINT && is_circle(g2) {
-        circle_point_turning_point(g2, h2, g1, h1, globals);
+        circle_point_turning_point(g2, v2, g1, out2, out1, view);
     } else if is_circle(g1) && g2.kind == GeometryKind::POINT {
-        circle_point_turning_point(g1, h1, g2, h2, globals);
+        circle_point_turning_point(g1, v1, g2, out1, out2, view);
     } else if g1.kind == GeometryKind::LINE && is_circle(g2) {
-        circle_line_turning_point(g2, h2, g1, h1, globals);
+        circle_line_turning_point(g2, v2, g1, out2, out1, view, linear);
     } else if is_circle(g1) && g2.kind == GeometryKind::LINE {
-        circle_line_turning_point(g1, h1, g2, h2, globals);
+        circle_line_turning_point(g1, v1, g2, out1, out2, view, linear);
     } else {
         panic!(
             "DCM2_gm_turning_point (0x5cf0e0) with help points of the geometry types {} and {} comes with task G.7",
@@ -291,7 +297,8 @@ pub fn measured_circle_root_with_help(
         }
         (true, true) => {}
     }
-    help_turning_point(g1, &mut h1, g2, &mut h2, globals);
+    let (in1, in2) = (h1, h2);
+    help_turning_point(g1, &in1, g2, &in2, &mut h1, &mut h2, view, globals.linear);
     let (t1, t2) = (h1.vector(state, true), h2.vector(state, true));
     if !radius1 {
         p1 = t1;

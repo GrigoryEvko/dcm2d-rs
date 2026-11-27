@@ -40,6 +40,7 @@ pub mod erase;
 pub mod ert_star;
 pub mod failure;
 pub mod g2;
+pub mod graph_rules;
 pub mod help_parameters;
 pub mod interface;
 pub mod internal_geometry;
@@ -100,6 +101,7 @@ pub mod variable_output;
 pub mod variable_solve;
 pub mod variables;
 pub mod versions;
+pub mod zero_triangles;
 
 use dcm_frustum::app::Application;
 

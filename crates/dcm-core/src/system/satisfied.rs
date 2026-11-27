@@ -286,9 +286,11 @@ impl<F: Application> System<F> {
             m
         } else {
             let [v1, v2] = ends.map(|g| self.quiet_value(g));
-            let m = dm_measured_value(node.kind, &v1, &v2, angular).unwrap_or_else(|| {
-                panic!("DCM2_m_1d (DCM2_dm_distance, 0x395570) of two lines that are not parallel comes with task N.3")
-            });
+            // `DCM2_m_l_l_d` (0xb23a20) of two lines that are not parallel (`|d1 × d2| > A`) gives 0, thus
+            // `DCM2_dm_distance` gives `false`, as for a circle end above.
+            let Some(m) = dm_measured_value(node.kind, &v1, &v2, angular) else {
+                return false;
+            };
             let e = (m.abs() - t.abs()).abs();
             assert!(
                 !(e >= 0.5 * linear && e <= 2.0 * linear),
