@@ -63,7 +63,9 @@
 //! default resolutions. The importer makes a step for each API entry of these names: `DCM_set_option`,
 //! `DCM_set_option2`, `DCM_add_g`, `DCM_add_spline_g`, `DCM_add_pattern`, `DCM_add_pattern_2d`, `DCM_add_d`,
 //! `DCM_add_d3`, `DCM_add_d4`, `DCM_add_r`, `DCM_fix`, `DCM_reset`, `DCM_re_evaluate`, `DCM_constraint_balance`,
-//! `DCM_undo_evaluation`, the `DCM_erase_*` entries of one node, and the `DCM_status_*` entries. The registered table gives the profile: [`Profile::ComsolBatch`] or
+//! `DCM_undo_evaluation`, `DCM_spline_evaluator`, the `DCM_erase_*` entries of one node, and the `DCM_status_*`
+//! entries. COMSOL 6.4 in batch mode calls no `DCM_spline_evaluator` in the recorded sessions. The form of its entry
+//! comes from a play of `b3_comsol_spline`. The registered table gives the profile: [`Profile::ComsolBatch`] or
 //! [`Profile::Comsol`]. A different entry, a different callback, or a change that the scenario format cannot express,
 //! gives an error with the line number of the journal.
 //!
@@ -915,6 +917,12 @@ impl Importer {
             }
             "DCM_value" => Some(Step::Value {
                 id: self.node(args.first())?,
+            }),
+            "DCM_spline_evaluator" => Some(Step::SplineEvaluator {
+                geometry: self.node(args.first())?,
+                parameter: number(args.get(1))?,
+                derivatives: int(args.get(2))?,
+                side: EnumValue::Name(token(args.get(3), "discontinuity side")?.to_owned()),
             }),
             _ => return Err(format!("the importer has no rule for the API entry {name}")),
         };
@@ -2359,6 +2367,21 @@ mod tests {
                 .ends_with(&[Step::ReEvaluate { flag: 1 }, edit, Step::ReEvaluate { flag: 1 }])
         );
         assert!(Model::from_scenario(&scenario).is_ok());
+    }
+
+    #[test]
+    fn import_reads_a_spline_evaluator_as_its_step() {
+        let evaluator = "80 %0x7f01 -> DCM_spline_evaluator ( %0xb9 0.25 2 DCM_DS_LOWER %0x7ff0 )\n\
+                         80 %0x7f01 -> DCM_spline_evaluator ( %0xb9 0.25 2 DCM_DS_LOWER [ 1 2 3 4 5 6 ] ) : \\\n\
+                         DCM_BS_STATUS_OK (0.000004)\n";
+        let scenario = import(&(journal_with_spline() + evaluator), "t", "d").unwrap().scenario;
+        let step = Step::SplineEvaluator {
+            geometry: 5,
+            parameter: 0.25,
+            derivatives: 2,
+            side: EnumValue::Name("DCM_DS_LOWER".to_owned()),
+        };
+        assert_eq!(scenario.steps.last(), Some(&step));
     }
 
     #[test]
