@@ -127,6 +127,41 @@ impl<F: Application> System<F> {
         }
     }
 
+    /// The result 4 (an end is free) of slot 276 with `a3` in `passify_unusable_dimensions` (0x6305b0, decompiled
+    /// lines 266 thru 301) for a plain d node. O(1).
+    ///
+    /// 1. Slot 254 (`an_interp_d_node`, 0x2878c0) gives 0. Then slot 107 (`satisfied(1, 0, 0)`): a d node that is not
+    ///    satisfied does not change. The port takes the option 1 as the option 0 of [`Self::d_node_satisfied`]
+    ///    (measured in `x2_comsol_model3`: the PARALLEL of a lock direction gets to `pp_alignment_satisfied`).
+    /// 2. Slot 276 with the bond members 2 and the graph 1 (0x6309ac). The bond members 2 add no t nodes, and the
+    ///    port has none, thus the state is [`Self::constraint_solvability_state`] with the graph 1.
+    /// 3. A state that is not 0 or 1: slot 276 with the graph 2 (0x6309d2). A state that is not 1 gives no change.
+    ///
+    /// Measured in `x2_comsol_model3`: the two states are 4 for the PARALLEL of the lock direction, thus no change.
+    ///
+    /// # Panics
+    ///
+    /// For the first state 0 or 1 (`prune_without_t_nodes`, 0x415f00) and for the second state 1 (the statuses 11 and
+    /// the new PARALLEL of `DCM2_geometries_parallel`): task L.3.
+    fn satisfied_free_end_state(&mut self, d: Id<DNode>) {
+        if !self.d_node_satisfied(d) {
+            return;
+        }
+        match self.constraint_solvability_state(d, 1) {
+            0 | 1 => not_in_slice(
+                "prune_without_t_nodes of a satisfied d node with a free end in passify_unusable_dimensions",
+                0x63_05b0,
+                "L.3",
+            ),
+            _ if self.constraint_solvability_state(d, 2) != 1 => {}
+            _ => not_in_slice(
+                "the state 1 of the graph 2 of a satisfied d node with a free end in passify_unusable_dimensions",
+                0x63_05b0,
+                "L.3",
+            ),
+        }
+    }
+
     /// `DCM2_idimension_system::pre_process_bf_bonds()` (0x6327b0). O(d + r) for d d nodes and r r nodes.
     ///
     /// `apply_move_transforms(null)` (0x701400), the constructor of `DCM2_help_point_m_and_e_transforms`
@@ -160,10 +195,9 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For the results 0 (sets), 2 (a frozen end), and 3 (a lock), for a lock in the result 1, for the result 4 with
-    /// `a3` of a satisfied d node that is not a star d node, and for the modes 4 and 5: these paths need `satisfied`
-    /// (slot 107) or `make_constraint` (task L.3). For a satisfied star d node, refer to
-    /// [`Self::satisfied_star_states`].
+    /// For the results 0 (sets), 2 (a frozen end), and 3 (a lock), for a lock in the result 1, and for the modes 4 and
+    /// 5: these paths need `satisfied` (slot 107) or `make_constraint` (task L.3). For the result 4 with `a3`, refer to
+    /// `satisfied_free_end_state`, and for a satisfied star d node to [`Self::satisfied_star_states`].
     pub fn passify_unusable_dimensions(
         &mut self,
         p: Id<Partition>,
@@ -218,11 +252,10 @@ impl<F: Application> System<F> {
                     self.passify_pattern_2d_link(d);
                     continue;
                 }
-                4 => not_in_slice(
-                    "the result 4 of passify_unusable_dimensions in post_process_bf_bonds",
-                    0x63_05b0,
-                    "L.3",
-                ),
+                4 => {
+                    self.satisfied_free_end_state(d);
+                    continue;
+                }
                 _ => NodeStatus::BetweenFixed,
             };
             if self.d_nodes[d].kind.0 == EQUAL_RADIUS && graph != 0 {

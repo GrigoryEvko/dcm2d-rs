@@ -670,7 +670,12 @@ impl<F: Application> System<F> {
             return;
         };
         for r in nodes_of(&self.r_nodes, &self.r_lists, radii) {
-            self.initialise_r_node(r);
+            if self.r_nodes[r].lock.is_some() {
+                // Slot 51 of a lock r node (0x943c40) makes the internal nodes of the lock.
+                self.initialise_lock_r_node(r);
+            } else {
+                self.initialise_r_node(r);
+            }
         }
     }
 
@@ -734,6 +739,9 @@ impl<F: Application> System<F> {
         self.initialise_r_nodes(p);
         self.initialise_equations(p);
         self.p_nodes_before_preprocess(p);
+        // The walks that follow read the list +56 again: the internal line of a lock (`lock_direction`, 0x942240) is
+        // at its head.
+        let nodes = nodes_of(&self.g_nodes, &self.g_lists, unknown);
         for &g in &nodes {
             self.initialise_resolving_bias(g);
         }
@@ -806,6 +814,7 @@ impl<F: Application> System<F> {
         for d in nodes_of(&self.d_nodes, &self.d_lists, self.partitions[p].dimensions) {
             self.clean_up_d_node(d);
         }
+        self.clean_up_lock_r_nodes(p);
         let partition = &self.partitions[p];
         let (unknown, resolved, unresolved) = (partition.unknown, partition.resolved, partition.unresolved);
         let sources = [Some(unresolved), Some(resolved), partition.plan.unresolvable];

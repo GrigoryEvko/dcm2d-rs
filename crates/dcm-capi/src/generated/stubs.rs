@@ -300,55 +300,6 @@ pub unsafe extern "C" fn DCM_conic_evaluator(
 ) -> ffi::DCM_conic_status {
     crate::not_implemented("DCM_conic_evaluator")
 }
-/// `DCM_debug_xmit` calls `dimension_system::debug_xmit(char const*, int, int)`.
-///
-/// Fixed values: argument 1 is the text "dcmdebug.xmt", argument 2 is 10, argument 3 is 1.
-///
-/// - Return type: the wrapped method: the MSVC name of the same method in the DLL
-/// - Argument order: single class: the System V order is the position order
-///
-/// # Safety
-///
-/// Each pointer argument must be valid in the contract of the original library.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn DCM_debug_xmit(ds: *mut ffi::dimension_system) -> core::ffi::c_int {
-    crate::not_implemented("DCM_debug_xmit")
-}
-/// `DCM_debug_xmit_opts` calls `dimension_system::debug_xmit(char const*, int, int)`.
-///
-/// Fixed values: argument 3 is 1.
-///
-/// - Return type: the wrapped method: the MSVC name of the same method in the DLL
-/// - Argument order: single class: the System V order is the position order
-///
-/// # Safety
-///
-/// Each pointer argument must be valid in the contract of the original library.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn DCM_debug_xmit_opts(
-    ds: *mut ffi::dimension_system,
-    text: *const core::ffi::c_char,
-    n: core::ffi::c_int,
-) -> core::ffi::c_int {
-    crate::not_implemented("DCM_debug_xmit_opts")
-}
-/// `DCM_debug_xmit_opts2` calls `dimension_system::debug_xmit(char const*, int, int)`.
-///
-/// - Return type: the wrapped method: the MSVC name of the same method in the DLL
-/// - Argument order: single class: the System V order is the position order
-///
-/// # Safety
-///
-/// Each pointer argument must be valid in the contract of the original library.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn DCM_debug_xmit_opts2(
-    ds: *mut ffi::dimension_system,
-    text: *const core::ffi::c_char,
-    n1: core::ffi::c_int,
-    n2: core::ffi::c_int,
-) -> core::ffi::c_int {
-    crate::not_implemented("DCM_debug_xmit_opts2")
-}
 /// `DCM_deduce_constraints0` calls `dimension_system::deduce_constraints(double, double, DCM_d_type)`.
 ///
 /// - Return type: the wrapped method: the MSVC name of the same method in the DLL
@@ -703,52 +654,6 @@ pub unsafe extern "C" fn DCM_help_point(
     values: *mut f64,
 ) {
     crate::not_implemented("DCM_help_point")
-}
-/// `DCM_journal` calls `dimension_system::journal(char const*)`.
-///
-/// Fixed values: argument 1 is the text "dcm.jou".
-///
-/// - Return type: the wrapped method: the MSVC name of the same method in the DLL
-/// - Argument order: single class: the System V order is the position order
-///
-/// # Safety
-///
-/// Each pointer argument must be valid in the contract of the original library.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn DCM_journal(ds: *mut ffi::dimension_system) -> core::ffi::c_int {
-    crate::not_implemented("DCM_journal")
-}
-/// `DCM_journal2` calls `dimension_system::journal(char const*)`.
-///
-/// - Return type: the wrapped method: the MSVC name of the same method in the DLL
-/// - Argument order: single class: the System V order is the position order
-///
-/// # Safety
-///
-/// Each pointer argument must be valid in the contract of the original library.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn DCM_journal2(
-    ds: *mut ffi::dimension_system,
-    text: *const core::ffi::c_char,
-) -> core::ffi::c_int {
-    crate::not_implemented("DCM_journal2")
-}
-/// `DCM_journal_by_name` calls `dimension_system::journal_by_name(char const*, unsigned int, int)`.
-///
-/// - Return type: the wrapped method: the MSVC name of the same method in the DLL
-/// - Argument order: single class: the System V order is the position order
-///
-/// # Safety
-///
-/// Each pointer argument must be valid in the contract of the original library.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn DCM_journal_by_name(
-    ds: *mut ffi::dimension_system,
-    text: *const core::ffi::c_char,
-    n1: core::ffi::c_uint,
-    n2: core::ffi::c_int,
-) -> core::ffi::c_int {
-    crate::not_implemented("DCM_journal_by_name")
 }
 /// `DCM_journal_by_ptr` calls `dimension_system::journal_by_ptr(DCM2_file *, unsigned int, int)`.
 ///

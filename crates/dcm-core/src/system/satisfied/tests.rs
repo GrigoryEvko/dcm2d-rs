@@ -59,6 +59,31 @@ fn a_coincident_point_on_a_line_is_satisfied() {
 }
 
 #[test]
+fn a_coincident_identity_of_two_points_uses_the_measure_with_no_help_points() {
+    // `initialise_d_node` gives a COINCIDENT of two points the bits 0x101: the identity bit 0 of +296.
+    for (q, expected) in [([2.0, 1.0], true), ([2.0, 1.5], false)] {
+        let (mut s, d) = model(Shape::Point([2.0, 1.0]), Shape::Point(q), DType::Coincident, 0.0);
+        s.d_nodes[d].flags |= 0x101;
+        assert_eq!(s.d_node_satisfied(d), expected, "{q:?}");
+    }
+}
+
+#[test]
+#[should_panic(expected = "parametric_coincident_satisfied (0x40aa70)")]
+fn a_coincident_identity_with_a_parametric_end_stops() {
+    let (mut s, d) = model(
+        Shape::Point([2.0, 1.0]),
+        Shape::Point([2.0, 1.0]),
+        DType::Coincident,
+        0.0,
+    );
+    s.d_nodes[d].flags |= 0x101;
+    let g2 = s.bonds[s.d_nodes[d].bonds[1]].g_node;
+    s.geometry_mut(g2).kind = crate::model::kinds::GeometryKind(4);
+    let _ = s.d_node_satisfied(d);
+}
+
+#[test]
 fn an_angle_wraps_the_difference_by_two_pi() {
     let (a, b) = (Shape::Line([0.0, 0.0], [1.0, 0.0]), Shape::Line([0.0, 0.0], [0.0, 1.0]));
     assert!(satisfied(a, b, DType::Angle, FRAC_PI_2));

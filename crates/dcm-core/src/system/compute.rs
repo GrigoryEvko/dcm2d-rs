@@ -231,6 +231,10 @@ impl<F: Application> System<F> {
             slots: geometry.slots,
             copy: geometry.original.is_some(),
             frustum: geometry.frustum_reads.then_some(geometry.app),
+            spline: geometry
+                .spline
+                .as_deref()
+                .map(crate::construct::spline_root::register_spline_geometry),
         }
     }
 

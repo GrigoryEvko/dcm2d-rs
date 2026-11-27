@@ -586,6 +586,37 @@ fn the_coincident_gate_of_byte_32_needs_a_bond_that_is_not_between_fixed() {
 }
 
 #[test]
+fn an_identical_of_a_fixed_point_gets_no_second_coincident() {
+    let mut app = TestApp::default();
+    app.shapes.insert(1, Shape::Line([0.0, 0.0], [1.0, 0.0]));
+    app.shapes.insert(2, Shape::Point([3.0, 0.0]));
+    app.shapes.insert(3, Shape::Point([3.0, 0.0]));
+    app.dimensions.insert(10, (DType::Coincident, 0.0));
+    let mut s = System::new(app, 1.0e-8, 1000.0);
+    let g: Vec<_> = (1..=3)
+        .map(|a| s.add_g(AppPtr::from_addr(a)).expect("a geometry"))
+        .collect();
+    s.add_d(AppPtr::from_addr(10), g[1], g[2]).expect("a coincidence");
+    for &x in &g {
+        s.fix(x);
+    }
+    let main = s.main;
+    let list = s.temporary_d_list(main);
+    let b = BetweenFixed {
+        system: main,
+        list,
+        in_partition: true,
+    };
+    // The flag of the points of 0x261c70 holds the two points after the first point: the second gets no test.
+    s.add_simple_constraints(b);
+    let made = nodes_of(&s.d_nodes, &s.d_lists, list);
+    assert_eq!(made.len(), 1);
+    assert_eq!(s.d_nodes[made[0]].kind, ConstraintKind::COINCIDENT);
+    s.erase_d_list(list);
+    s.drop_d_list(list);
+}
+
+#[test]
 fn add_symmetries_adds_nothing_without_the_byte_19() {
     let mut app = TestApp::default();
     app.shapes.insert(1, Shape::Line([0.0, 0.0], [1.0, 0.0]));

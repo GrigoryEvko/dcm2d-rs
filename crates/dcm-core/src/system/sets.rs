@@ -16,8 +16,10 @@
 //! The kinds: 0 concentric geometries, 1 identical geometries (bit 0 of d +296), 2 the kind 0 and the type 43, 3
 //! parallel lines at a distance, 4 the offsets (bit 2 of d +296), and 5 none.
 
+mod external_bonds;
 pub mod ladder;
 pub mod resolved;
+mod variable_radius;
 
 use std::collections::HashSet;
 
@@ -363,12 +365,13 @@ impl<F: Application> System<F> {
     /// a node that is not a member is a support: its rows count, and it goes on the bond stack. A type 12 bond, and
     /// a type 75 bond of a circle, are not supports: they only clear the variable circle state. The head is the first
     /// member with a support. A member with more than two support rows in sum, or with more than one angle support,
-    /// needs a variable radius member (task B.5, second part).
+    /// needs a variable radius member ([`Self::variable_radius_set`]). The first such member is v75. A second one
+    /// with no identity class, or with a class different from v75, sets v84.
     ///
     /// # Panics
     ///
     /// For the kind 4 (task B.3), for a member with an active cf (`n_active_cf`, task K.5), for a partner that is not a
-    /// geometry, and for a variable radius member (`variable_radius_set`, task B.5, second part).
+    /// geometry, and for the panics of [`Self::variable_radius_set`].
     pub fn check_set_resolvable(
         &self,
         g: Id<GNode>,
@@ -467,8 +470,18 @@ impl<F: Application> System<F> {
             if head.is_none() && own_rows > 0 {
                 head = Some(m);
             }
-            if own_radial_rows > 0 && circle_variable {
-                not_in_slice("DCM2_g_node::variable_radius_set", 0x90_0170, "B.5");
+            // v75 and v84 (0x900ef9 thru 0x900f2a): the first variable radius member, and a second member that is
+            // not in the identity class of the first.
+            if own_radial_rows > 0 && circle_variable && self.variable_radius_set(m, kind) {
+                match variable {
+                    Some(v) => {
+                        let class = self.g_nodes[m].identity_class;
+                        if class <= 0 || class != self.g_nodes[v].identity_class {
+                            variable_ok = true;
+                        }
+                    }
+                    None => variable = Some(m),
+                }
             }
             // With v64 = v66 = 0, v38 is true before the third test.
             let checked = if rows > 2 || angles > 1 || (offset_kind && rows - angles == 2) {
@@ -693,6 +706,33 @@ mod tests {
             &[(11, 1.0, 2), (14, 2.0, 3)],
             &[1, 4],
         )
+    }
+
+    /// `find_external_bonds` (0x8ffb40) reads the members from the top of the walk stack. The coincident points 1 and 2
+    /// make an identity set (the kind 1). The distance 11 goes from 1 to the fixed point 3, and the distance 12 from 2
+    /// to the point 4. The walk from 1 gives the members [1, 2], thus the bond of 2 comes first.
+    #[test]
+    fn the_external_bonds_of_a_set_come_from_the_top_of_the_walk() {
+        let m = model(
+            &[
+                (1, Shape::Point([0.0, 0.0])),
+                (2, Shape::Point([0.0, 0.1])),
+                (3, Shape::Point([3.0, 0.0])),
+                (4, Shape::Point([0.0, 4.0])),
+            ],
+            &[
+                (10, DType::Coincident, 0.0, 1, 2),
+                (11, DType::Distance, 3.0, 1, 3),
+                (12, DType::Distance, 4.0, 2, 4),
+            ],
+            &[],
+            &[3],
+        );
+        let s = &m.s;
+        let coincident = s.bonds[m.h[&(10, 1)]].d_node;
+        assert!(s.resolvable_set_bond(coincident, 1, false));
+        assert_eq!(s.find_external_bonds(m.g[&1], 1), [m.h[&(12, 2)], m.h[&(11, 1)]]);
+        assert_eq!(s.find_external_bonds(m.g[&2], 1), [m.h[&(11, 1)], m.h[&(12, 2)]]);
     }
 
     /// The set bond tests of a CONCENTRIC and of a DISTANCE.

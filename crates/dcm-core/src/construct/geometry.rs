@@ -84,6 +84,9 @@ pub struct BondGeometry {
     /// [`Self::value`] holds the last answers of the application, and each read of the base point or of the
     /// direction goes into the read log ([`record_frustum_read`]).
     pub frustum: Option<AppPtr>,
+    /// The key of the curve of a spline in the spline table of this thread, or `None`. A curve has no fixed size,
+    /// thus the bond keeps only the key. Refer to [`super::spline_root`].
+    pub spline: Option<super::spline_root::SplineKey>,
 }
 
 impl BondGeometry {
@@ -96,6 +99,7 @@ impl BondGeometry {
             slots: TransformSlots::default(),
             copy: false,
             frustum: None,
+            spline: None,
         }
     }
 

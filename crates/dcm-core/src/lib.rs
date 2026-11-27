@@ -43,6 +43,9 @@
 pub mod branch;
 pub mod compute;
 pub mod construct;
+pub mod frustum_adapter;
+pub mod journal;
+pub mod journal_xmit;
 pub mod manager;
 pub mod measure;
 pub mod model;
@@ -63,6 +66,3 @@ pub mod geometry {}
 /// The features above the solver: `autocon*`, `autodim`, `drag*`, `deduce`, `check`, `underdef`,
 /// `unresolv`, `over_rigid`.
 pub mod features {}
-
-/// The adapter that calls the application frustum: `frus_app`, `frus_manager`, `frus_maths`.
-pub mod frustum_adapter {}

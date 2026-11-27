@@ -372,6 +372,11 @@ api_table! {
     freeze = c"DCM_freeze": fn(*mut ffi::dimension_system, *mut ffi::g_node);
     /// `DCM_erase_all(ds)`
     erase_all = c"DCM_erase_all": fn(*mut ffi::dimension_system);
+    /// `DCM_journal_by_name(ds, name, options, n)` (0x39b250): open or close the journal file `name`
+    journal_by_name = c"DCM_journal_by_name": fn(*mut ffi::dimension_system, *const c_char, u32, c_int) -> c_int;
+    /// `DCM_debug_xmit_opts2(ds, name, n, flush)` (`dimension_system::debug_xmit`, 0x3b0c20): write the debug
+    /// transmit file `name`
+    debug_xmit_opts2 = c"DCM_debug_xmit_opts2": fn(*mut ffi::dimension_system, *const c_char, c_int, c_int) -> c_int;
 }
 
 /// The type of an array argument of the walks `DCM_get_X_of_Y` in [`DcmApi`]: an array of node pointers or of

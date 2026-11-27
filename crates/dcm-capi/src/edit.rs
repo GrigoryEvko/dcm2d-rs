@@ -11,6 +11,7 @@
 use core::ffi::c_void;
 use core::ptr::null_mut;
 
+use dcm_core::journal;
 use dcm_core::model::arena::Id;
 use dcm_core::system::System;
 use dcm_core::system::nodes::GNode;
@@ -50,8 +51,9 @@ pub unsafe extern "C" fn DCM_add_g(ds: *mut ffi::dimension_system, app_ptr: *mut
             .add_g(AppPtr::from_raw(app_ptr))
             .map_or(null_mut(), |g| system.app.pointer(NodeId::G(g)).cast())
     };
+    let journalled = |s: &mut System<CApp>| journal::add_g(s, app_ptr.addr(), work);
     // SAFETY: the caller guarantees that `ds` is a live system of this library.
-    unsafe { with_system(ds, "DCM_add_g", null_mut(), work) }
+    unsafe { with_system(ds, "DCM_add_g", null_mut(), journalled) }
 }
 
 /// `DCM_add_d(ds, app_ptr, gn1, gn2)` (0x39a7a0): `dimension_system::add_d(void *, g_node *, g_node *)` (0x39f400)
@@ -80,8 +82,9 @@ pub unsafe extern "C" fn DCM_add_d(
             .add_d(AppPtr::from_raw(app_ptr), g1, g2)
             .map_or(null_mut(), |d| system.app.pointer(NodeId::D(d)).cast())
     };
+    let journalled = |s: &mut System<CApp>| journal::add_d(s, app_ptr.addr(), &[gn1.addr(), gn2.addr()], work);
     // SAFETY: the caller guarantees that `ds` is a live system of this library.
-    unsafe { with_system(ds, NAME, null_mut(), work) }
+    unsafe { with_system(ds, NAME, null_mut(), journalled) }
 }
 
 /// `DCM_add_d3(ds, app_ptr, gn1, gn2, gn3)` (0x39a7c0): `dimension_system::add_d(void *, g_node *, g_node *, g_node *)`
@@ -111,8 +114,10 @@ pub unsafe extern "C" fn DCM_add_d3(
             .add_d3(AppPtr::from_raw(app_ptr), g1, g2, g3)
             .map_or(null_mut(), |d| system.app.pointer(NodeId::D(d)).cast())
     };
+    let gs = [gn1.addr(), gn2.addr(), gn3.addr()];
+    let journalled = |s: &mut System<CApp>| journal::add_d(s, app_ptr.addr(), &gs, work);
     // SAFETY: the caller guarantees that `ds` is a live system of this library.
-    unsafe { with_system(ds, NAME, null_mut(), work) }
+    unsafe { with_system(ds, NAME, null_mut(), journalled) }
 }
 
 /// `DCM_add_d4(ds, app_ptr, gn1, gn2, gn3, gn4)` (0x39a7d0): `dimension_system::add_d(void *, g_node *, g_node *,
@@ -144,8 +149,10 @@ pub unsafe extern "C" fn DCM_add_d4(
             .add_d4(AppPtr::from_raw(app_ptr), g1, g2, g3, g4)
             .map_or(null_mut(), |d| system.app.pointer(NodeId::D(d)).cast())
     };
+    let gs = [gn1.addr(), gn2.addr(), gn3.addr(), gn4.addr()];
+    let journalled = |s: &mut System<CApp>| journal::add_d(s, app_ptr.addr(), &gs, work);
     // SAFETY: the caller guarantees that `ds` is a live system of this library.
-    unsafe { with_system(ds, NAME, null_mut(), work) }
+    unsafe { with_system(ds, NAME, null_mut(), journalled) }
 }
 
 /// `DCM_add_r(ds, app_ptr, gn)` (0x39a7f0): `dimension_system::add_r` calls `DCM2_idim_sys_manager::add_r` (0x68f5c0).
@@ -173,8 +180,9 @@ pub unsafe extern "C" fn DCM_add_r(
             .add_r(AppPtr::from_raw(app_ptr), g)
             .map_or(null_mut(), |r| system.app.pointer(NodeId::R(r)).cast())
     };
+    let journalled = |s: &mut System<CApp>| journal::add_r(s, app_ptr.addr(), gn.addr(), work);
     // SAFETY: the caller guarantees that `ds` is a live system of this library.
-    unsafe { with_system(ds, NAME, null_mut(), work) }
+    unsafe { with_system(ds, NAME, null_mut(), journalled) }
 }
 
 /// `DCM_fix(ds, gn)` (0x39ab60): `dimension_system::fix(g_node *)` (0x3a5fc0) calls `DCM2_idim_sys_manager::fix`
@@ -192,8 +200,9 @@ pub unsafe extern "C" fn DCM_fix(ds: *mut ffi::dimension_system, gn: *mut ffi::g
             system.fix(g);
         }
     };
+    let journalled = |s: &mut System<CApp>| journal::fix(s, gn.addr(), work);
     // SAFETY: the caller guarantees that `ds` is a live system of this library.
-    unsafe { with_system(ds, NAME, (), work) }
+    unsafe { with_system(ds, NAME, (), journalled) }
 }
 
 /// `DCM_erase_g(ds, gn)` (0x39a910): `dimension_system::erase(g_node *)` (0x3a1fb0) calls

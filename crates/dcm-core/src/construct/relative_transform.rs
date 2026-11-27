@@ -100,6 +100,7 @@ mod tests {
             slots: TransformSlots::default(),
             copy: false,
             frustum: None,
+            spline: None,
         }
     }
 

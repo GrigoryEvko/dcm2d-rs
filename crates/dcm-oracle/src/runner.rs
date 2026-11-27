@@ -5,7 +5,9 @@
 //! between them, in one sequence.
 
 use std::collections::HashMap;
-use std::ffi::{c_int, c_void};
+use std::ffi::{CString, c_int, c_void};
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicU32, Ordering};
 
 use dcm_types::ffi;
 
@@ -128,6 +130,21 @@ impl<'a> Runner<'a> {
     ///
     /// As [`Runner::run`].
     pub fn run_with<R>(&self, scenario: &Scenario, hook: impl FnOnce(&Hook) -> R) -> Result<(Log, R), Error> {
+        self.play(scenario, hook).map(|(log, answer, _)| (log, answer))
+    }
+
+    /// Play `scenario` as [`Runner::run`] does, and give the text of the journal file of each `journal` step, in the
+    /// sequence of the steps. The runner removes the files at the end of the run.
+    ///
+    /// # Errors
+    ///
+    /// As [`Runner::run`].
+    pub fn run_journals(&self, scenario: &Scenario) -> Result<(Log, Vec<String>), Error> {
+        self.play(scenario, |_| ()).map(|(log, (), journals)| (log, journals))
+    }
+
+    /// Play `scenario`, call `hook` before the delete, and read the journal files after the delete.
+    fn play<R>(&self, scenario: &Scenario, hook: impl FnOnce(&Hook) -> R) -> Result<(Log, R, Vec<String>), Error> {
         let model = Model::from_scenario(scenario)?;
         validate_steps(scenario, &model)?;
         let (mut table, registered) = frustum::table(scenario.profile, &scenario.callbacks)?;
@@ -136,6 +153,7 @@ impl<'a> Runner<'a> {
             api: self.api,
             ds: std::ptr::null_mut(),
             nodes: HashMap::new(),
+            journals: JournalFiles::default(),
         };
         play.create(scenario.resolutions)?;
         let ds = play.ds;
@@ -179,6 +197,7 @@ impl<'a> Runner<'a> {
             unsafe { delete(ds) };
         });
         play.finish_return(None, Vec::new());
+        let journals = play.journals.texts();
         let session = active
             .finish()
             .ok_or_else(|| Error::new("the session of the run is missing at the end of the run"))?;
@@ -188,7 +207,68 @@ impl<'a> Runner<'a> {
             callbacks: registered,
             entries: session.entries,
         };
-        Ok((log, answer))
+        Ok((log, answer, journals))
+    }
+}
+
+/// The journal files of one run: a new directory in the temporary directory of the system. The drop removes the
+/// directory with its files.
+#[derive(Debug, Default)]
+pub(crate) struct JournalFiles {
+    /// The directory, after the first journal step
+    directory: Option<PathBuf>,
+    /// The file of each journal step, in sequence
+    files: Vec<PathBuf>,
+}
+
+impl JournalFiles {
+    /// Return a new file for a journal step. The first call makes the directory. The library appends to a file name
+    /// that the process opened before, thus each run gets a new directory.
+    pub(crate) fn next(&mut self) -> Result<PathBuf, Error> {
+        self.next_with("jou")
+    }
+
+    /// Return a new file for a step, as [`Self::next`] does, with the extension `extension`: `jou` for a journal step
+    /// and `xmt` for a transmit step. The files of the two kinds are in one sequence.
+    pub(crate) fn next_with(&mut self, extension: &str) -> Result<PathBuf, Error> {
+        /// The number of the next directory of this process
+        static RUNS: AtomicU32 = AtomicU32::new(0);
+        let directory = match &self.directory {
+            Some(directory) => directory.clone(),
+            None => {
+                let run = RUNS.fetch_add(1, Ordering::Relaxed);
+                let directory = std::env::temp_dir().join(format!("dcm-oracle-{}-{run}", std::process::id()));
+                std::fs::create_dir_all(&directory).map_err(|error| {
+                    Error::new(format!(
+                        "cannot make the journal directory {}: {error}",
+                        directory.display()
+                    ))
+                })?;
+                self.directory = Some(directory.clone());
+                directory
+            }
+        };
+        let path = directory.join(format!("{}.{extension}", self.files.len()));
+        self.files.push(path.clone());
+        Ok(path)
+    }
+
+    /// Return the text of each file. A file that the library did not make gives an empty text. O(n) in the bytes.
+    pub(crate) fn texts(&self) -> Vec<String> {
+        self.files
+            .iter()
+            .map(|path| std::fs::read(path).map(|bytes| String::from_utf8_lossy(&bytes).into_owned()))
+            .map(Result::unwrap_or_default)
+            .collect()
+    }
+}
+
+impl Drop for JournalFiles {
+    fn drop(&mut self) {
+        if let Some(directory) = &self.directory {
+            // A directory that stays is a small leak in the temporary directory, not an error of the run.
+            let _ = std::fs::remove_dir_all(directory);
+        }
     }
 }
 
@@ -355,6 +435,8 @@ struct Play<'a> {
     ds: *mut ffi::dimension_system,
     /// The active nodes of the library, by scenario id
     nodes: HashMap<u32, NodePtr>,
+    /// The journal files of the run
+    journals: JournalFiles,
 }
 
 /// Add an entry to the session of this thread.
@@ -678,6 +760,27 @@ impl Play<'_> {
                     (api.degree_of_singularity)(ds, &raw mut degree)
                 });
                 self.finish_return(Some(int(result.0)), vec![int(degree)]);
+            }
+            Step::Journal { options, n } => {
+                let path = self.journals.next()?;
+                let name = CString::new(path.to_string_lossy().into_owned())
+                    .map_err(|_| Error::new(format!("the journal path {} has a zero byte", path.display())))?;
+                let journal = api.journal_by_name;
+                let args = vec![Value::Int((*options).into()), int(*n)];
+                // SAFETY: `ds` is active, and `name` is a zero-terminated text that lives until the return.
+                self.int_call("DCM_journal_by_name", args, || unsafe {
+                    journal(ds, name.as_ptr(), *options, *n)
+                });
+            }
+            Step::DebugXmit { n, flush } => {
+                let path = self.journals.next_with("xmt")?;
+                let name = CString::new(path.to_string_lossy().into_owned())
+                    .map_err(|_| Error::new(format!("the transmit path {} has a zero byte", path.display())))?;
+                let xmit = api.debug_xmit_opts2;
+                // SAFETY: `ds` is active, and `name` is a zero-terminated text that lives until the return.
+                self.int_call("DCM_debug_xmit_opts2", vec![int(*n), int(*flush)], || unsafe {
+                    xmit(ds, name.as_ptr(), *n, *flush)
+                });
             }
             Step::OptionQuery { key, default } => {
                 let (name, query) = if *default {

@@ -1,0 +1,44 @@
+{
+  "name": "lk_vertical",
+  "description": "X.5 c: the Vertical of COMSOL. The line 2 has a fixed point 1. The helper line 3 has the direction (0, 1), a DCM_LOCK_DIRECTION 4, a COINCIDENT 5 to the line 2, and a PARALLEL 6 to the line 2. Two solves with a reset between them, the statuses, and a constraint balance.",
+  "profile": "comsol_batch",
+  "geometry": [
+    {"id": 1, "point": [0.1, -0.05]},
+    {"id": 2, "line": {"point": [0.1, -0.05], "direction": [0.35, 1.6]}},
+    {"id": 3, "line": {"point": [0.1, -0.05], "direction": [0.0, 1.0]}}
+  ],
+  "dimensions": [
+    {"id": 7, "type": "DCM_COINCIDENT", "value": 0.0, "geometry": [1, 2]},
+    {"id": 4, "type": "DCM_LOCK_DIRECTION", "value": 0.0, "geometry": [3]},
+    {"id": 5, "type": "DCM_COINCIDENT", "value": 0.0, "geometry": [3, 2], "answers": {"dimension_alignment": "DCM_ALIGNMENT_NOT_SPECIFIED"}},
+    {"id": 6, "type": "DCM_PARALLEL", "value": 0.0, "geometry": [2, 3], "answers": {"dimension_alignment": "DCM_ALIGNMENT_NOT_SPECIFIED"}}
+  ],
+  "steps": [
+    {"op": "set_option", "option": "DCM_OP_USE_WORST_PARTIAL_STATUS_ON"},
+    {"op": "set_option", "option": "DCM_OP_CHAIN_SOLVING_ON"},
+    {"op": "set_option", "option": "DCM_OP_ABORT_ON"},
+    {"op": "set_option2", "key": 17703, "value": 0},
+    {"op": "set_option2", "key": 10440, "value": 0},
+    {"op": "add", "id": 1},
+    {"op": "fix", "id": 1},
+    {"op": "add", "id": 2},
+    {"op": "add", "id": 7},
+    {"op": "add", "id": 3},
+    {"op": "add", "id": 4},
+    {"op": "add", "id": 5},
+    {"op": "add", "id": 6},
+    {"op": "re_evaluate", "flag": 1},
+    {"op": "status", "id": 1},
+    {"op": "status", "id": 2},
+    {"op": "status", "id": 3},
+    {"op": "status", "id": 4},
+    {"op": "status", "id": 5},
+    {"op": "status", "id": 6},
+    {"op": "constraint_balance"},
+    {"op": "reset"},
+    {"op": "re_evaluate", "flag": 1},
+    {"op": "status", "id": 2},
+    {"op": "status", "id": 4},
+    {"op": "constraint_balance"}
+  ]
+}

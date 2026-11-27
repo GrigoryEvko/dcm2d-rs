@@ -2,6 +2,7 @@
 
 use core::ffi::c_int;
 
+use dcm_core::journal;
 use dcm_core::system::System;
 use dcm_types::enums::ConstraintBalanceResult;
 use dcm_types::ffi;
@@ -30,6 +31,7 @@ pub unsafe extern "C" fn DCM_constraint_balance(
     n3: *mut c_int,
 ) -> ffi::DCM_constraint_balance_result {
     const NAME: &str = "DCM_constraint_balance";
+    let addresses = [n1.addr(), n2.addr(), n3.addr()];
     // SAFETY: the caller guarantees that each pointer that is not null points to one writable `int`.
     let outputs = unsafe { [n1.as_mut(), n2.as_mut(), n3.as_mut()] };
     let [Some(n1), Some(n2), Some(n3)] = outputs else {
@@ -39,8 +41,13 @@ pub unsafe extern "C" fn DCM_constraint_balance(
     let work = |system: &mut System<CApp>| {
         let (result, [freedoms, constraints, rigid]) = system.constraint_balance();
         (*n1, *n2, *n3) = (freedoms, constraints, rigid);
-        result.into()
+        (
+            ffi::DCM_constraint_balance_result::from(result).0,
+            [freedoms, constraints, rigid],
+        )
     };
+    let journalled =
+        |s: &mut System<CApp>| ffi::DCM_constraint_balance_result(journal::constraint_balance(s, addresses, work).0);
     // SAFETY: the caller guarantees that `ds` is a live system of this library.
-    unsafe { with_system(ds, NAME, ConstraintBalanceResult::Succeeded.into(), work) }
+    unsafe { with_system(ds, NAME, ConstraintBalanceResult::Succeeded.into(), journalled) }
 }
