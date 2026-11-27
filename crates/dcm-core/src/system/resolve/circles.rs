@@ -563,10 +563,10 @@ mod tests {
     fn a_circle_with_four_bonds_gives_the_case_4_and_with_five_the_case_2() {
         use crate::resolve::s_index::{SIndex, SIndexCase};
         // Four bonds of a geometry that is not a point and not an ellipse: `LABEL_39`, the case 4 (2.0).
-        let (s, c) = circle_with_bonds(4);
+        let (mut s, c) = circle_with_bonds(4);
         assert_eq!(s.calculate_s_index(c), SIndex::new(SIndexCase::LARGE));
         // Five bonds: the `default` of the switch, the case 2 with 0.0.
-        let (s, c) = circle_with_bonds(5);
+        let (mut s, c) = circle_with_bonds(5);
         let index = s.calculate_s_index(c);
         assert_eq!(index.case, SIndexCase::ZERO);
         assert_eq!(index.value.to_bits(), 0.0_f64.to_bits());

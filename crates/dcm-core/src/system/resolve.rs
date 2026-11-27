@@ -1674,12 +1674,13 @@ impl<F: Application> System<F> {
     /// # Panics
     ///
     /// For one bond with correct s indices (`s_index_from_one`, task L.6), for a point with four bonds
-    /// (`point_4ed_case`, task L.6), for an ellipse with four bonds (task B.3), and for the codes with their own s index (1, 5, 7 to 15, 22 to 31, task B.4). For three bonds: the
-    /// panics of `three_bond_s_index` (for example the local subdiagram of the case 1, task N.3). For two bonds: a star d node that is not of a midpoint (task B.4), the correct s
-    /// indices (task K.5), and the panics of [`GeometrySolver::s_index`], for example a variable circle
-    /// (`s_index_from_two_non_rigid`, task G.7).
+    /// (`point_4ed_case`, task L.6), for an ellipse with four bonds (task B.3), and for the codes with their own s
+    /// index (1, 5, 7 to 15, 22 to 31, task B.4). For three bonds: the panics of `three_bond_s_index` (for example
+    /// the rank test of the local subdiagram of the case 1). For two bonds: a star d node that is not of a midpoint
+    /// (task B.4), the correct s indices (task K.5), and the panics of [`GeometrySolver::s_index`], for example a
+    /// variable circle (`s_index_from_two_non_rigid`, task G.7).
     #[must_use]
-    pub fn calculate_s_index(&self, g: Id<GNode>) -> SIndex {
+    pub fn calculate_s_index(&mut self, g: Id<GNode>) -> SIndex {
         let node = &self.g_nodes[g];
         if node.chain.is_some() {
             return self.chain_s_index(g);

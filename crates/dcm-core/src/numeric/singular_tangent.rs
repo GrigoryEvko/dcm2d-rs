@@ -411,16 +411,23 @@ impl<F: Application> System<F> {
     ///    thus its parent is not a g node. Then the data gets hc (+16, +56), g1, g2, g3, and ht (+64). If
     ///    [`Self::tangent_corresponds`] gives `true` and (with option 17403 on) [`Self::find_nodes_in_subdiagram`]
     ///    gives `true`, the result is `true`.
-    /// 2. For each active TANGENT bond whose far node is a line: `active_line_point_coi` (0x97bd20) runs.
+    /// 2. For each active TANGENT bond whose far node is a line (decompiled lines 483 to 699): if
+    ///    [`Self::active_line_point_coi`] of g1 and the line finds a bond, the loop stops. Else the active symmetry
+    ///    stars of g1 (the type 40) come next. With no such star, the loop goes to the next TANGENT bond.
     /// 3. For each DISTANCE bond of g2: an internal equal distance continues into more tests (decompiled lines 776
     ///    to 937).
     ///
     /// With no such case, the result is `false`.
     ///
+    /// The cache of the stacks of `DCM2_find_implied_sing_tangent_row` (+48 thru +64, the index of slot 176 of a node)
+    /// keeps the stacks of the bonds between the calls of one `collect_nodes`. The bonds do not change in
+    /// `collect_nodes`, thus the port makes each stack again.
+    ///
     /// # Panics
     ///
     /// With the byte "use best code" (`DCM2_g_node::store_all_bonds_h_node_query` with the query 0xD991C0), for a
-    /// far node of hc that is a set, and for the cases 2 and 3 (task N.3, part o).
+    /// far node of hc that is a set, for an active symmetry star of g1 in the case 2, and for the case 3 (task N.3,
+    /// part o).
     pub fn collect_coincident_nodes(&self, s: &Subdiagram, h: Id<Bond>, data: &mut SingTangData) -> bool {
         if self.globals.use_best_code {
             not_ported(
@@ -465,8 +472,20 @@ impl<F: Application> System<F> {
             }
         }
         for &ht in tangents.iter().rev() {
-            if !self.bonds[ht].passive && self.geometry(self.far_end(ht)).kind == GeometryKind::LINE {
-                not_ported("active_line_point_coi of collect_nodes", 0x97_bd20, "N.3 (part o)");
+            let line = self.far_end(ht);
+            if self.bonds[ht].passive || self.geometry(line).kind != GeometryKind::LINE {
+                continue;
+            }
+            // 0x978acb: a COINCIDENT of g1 to an identical of the line ends the loop of the tangents.
+            if self.active_line_point_coi(g1, line).is_some() {
+                break;
+            }
+            // 0x97901a: the active symmetry stars of g1 (`store_all_active(40)`), with `perpendicular`
+            // (0x978bc7) and `partner_to_identical` (0x978bd6) for each one.
+            let mut stars = Vec::new();
+            self.store_active_bonds_of_kind(g1, SYMMETRY_STAR, None, &mut stars);
+            if !stars.is_empty() {
+                not_ported("the symmetry stars of collect_nodes", 0x97_901a, "N.3 (part o)");
             }
         }
         let mut distances = Vec::new();
@@ -481,6 +500,21 @@ impl<F: Application> System<F> {
             }
         }
         false
+    }
+
+    /// `DCM2_find_implied_sing_tangent_row::active_line_point_coi(a1, a2)` (0x97bd20): the first bond, from the top
+    /// of the stack of the active COINCIDENT bonds of `a1` (`store_all_active(6)`, 0x5ea880), whose far node has an
+    /// identity class (+144) more than 0 that is the class of `a2`. `None` for the null result. O(b) in the bonds of
+    /// `a1` and of its identicals.
+    #[must_use]
+    pub fn active_line_point_coi(&self, a1: Id<GNode>, a2: Id<GNode>) -> Option<Id<Bond>> {
+        let mut stack = Vec::new();
+        self.store_active_bonds_of_kind(a1, ConstraintKind::COINCIDENT, None, &mut stack);
+        let class = self.g_nodes[a2].identity_class;
+        stack.iter().rev().copied().find(|&h| {
+            let far = self.g_nodes[self.far_end(h)].identity_class;
+            far > 0 && far == class
+        })
     }
 
     /// `tangent_corresponds(subdiagram, data)` (0x978040): `true` if the TANGENT of the data can touch the curves at
@@ -1094,12 +1128,32 @@ mod tests {
         assert_eq!(s.singular_tangent_row(&sub, h, &[d[0]]), None);
     }
 
+    /// An active TANGENT of the circle to a line, with no symmetry star at the point, goes to the next TANGENT. Thus
+    /// the COINCIDENT gives no row.
     #[test]
-    #[should_panic(expected = "active_line_point_coi of collect_nodes (0x97bd20)")]
-    fn an_active_tangent_to_a_line_stops_at_active_line_point_coi() {
-        let (s, [p, ..], d) = point_on_circle(true, false);
+    fn an_active_tangent_to_a_line_with_no_star_gives_no_row() {
+        let (s, [p, _, l], d) = point_on_circle(true, false);
+        assert_eq!(s.active_line_point_coi(p, l), None);
         let mut state = SingularRowState::default();
-        s.singular_tangent_check(&Subdiagram::new(p, false), s.d_nodes[d[0]].bonds[0], &mut state);
+        let h = s.d_nodes[d[0]].bonds[0];
+        assert!(!s.singular_tangent_check(&Subdiagram::new(p, false), h, &mut state));
+        assert!(state.made.is_none());
+    }
+
+    /// `active_line_point_coi` finds the COINCIDENT of the point to the line only if the line has an identity class.
+    /// The bond goes from the point. Then the loop of the TANGENTs stops, and the COINCIDENT gives no row.
+    #[test]
+    fn active_line_point_coi_finds_the_coincident_to_a_line_with_a_class() {
+        let (mut s, [p, _, l], d) = point_on_circle(true, true);
+        assert_eq!(s.active_line_point_coi(p, l), None);
+        s.g_nodes[l].identity_class = 7;
+        let h = s
+            .active_line_point_coi(p, l)
+            .expect("the COINCIDENT of the point and the line");
+        assert_eq!((s.bonds[h].d_node, s.bonds[h].g_node), (d[2], p));
+        let mut state = SingularRowState::default();
+        let coincident = s.d_nodes[d[0]].bonds[0];
+        assert!(!s.singular_tangent_check(&Subdiagram::new(p, false), coincident, &mut state));
     }
 
     #[test]
