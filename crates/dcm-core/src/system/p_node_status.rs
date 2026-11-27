@@ -355,11 +355,14 @@ impl<F: Application> System<F> {
     /// | other | no change |
     ///
     /// `gdb` measured the free p node of `x2_comsol_spline` (`re_evaluate` 6 thru 8): the d node status 11 and the
-    /// p node status 12 give 10.
+    /// p node status 12 give 10. Only that row (11 thru 13 with a free p node) has a port: no scenario reaches the
+    /// other rows (task B.2, part p).
     ///
     /// # Panics
     ///
-    /// For the d node statuses 4 and 5: the test of the partition +3280 (slot 28, `idim_sys`) has no port.
+    /// For the d node statuses 4 and 5: the test of the partition +3280 (slot 28, `idim_sys`) has no port. For the
+    /// rows of the table that no scenario reaches: the d node statuses 0 thru 3, 6 thru 10, and 14 thru 16, and the
+    /// statuses 11 thru 13 of a p node that is not free.
     pub fn g_set_p_node_statuses(&mut self, g: Id<GNode>) {
         let Some(&list) = self.p_nodes.by_g.get(&g) else {
             return;
@@ -372,20 +375,19 @@ impl<F: Application> System<F> {
             }
             let d = self.bonds[node.bond].d_node;
             let status = match self.d_nodes[d].s_status[k] {
-                0 => 4,
-                1..=3 => 3,
                 4 | 5 => not_ported(
                     "DCM2_g_node::set_p_node_statuses with the d node status 4 or 5 (the partition +3280)",
                     0x85_62b0,
                 ),
-                6 => 6,
-                7 => 7,
-                8 | 9 => 8,
-                10 => 9,
-                11..=13 if node.fixed == FixedState::FROZEN => 2,
                 11..=13 if node.fixed == FixedState::FREE => g_node_status_of(node.s_status[k]),
-                11..=13 => 0,
-                14..=16 => 0,
+                s @ 0..=16 => not_ported(
+                    &format!(
+                        "DCM2_g_node::set_p_node_statuses with the d node status {s} and the fixed state {} (a row \
+                         that no scenario reaches)",
+                        node.fixed.0
+                    ),
+                    0x85_61d0,
+                ),
                 _ => continue,
             };
             self.p_nodes.nodes[p].status = status;
@@ -416,7 +418,12 @@ impl<F: Application> System<F> {
     /// node: each p node with the application bit (bit 0 of +184), from the head, sends `p_status(old, +256)` if old is
     /// not +256. Old is +260 for `sel` and +252 else (0x854704): the opposite index of the g node. O(n) in the p nodes.
     ///
-    /// The p nodes of the COMSOL scenarios have no application bit, thus they send no callback.
+    /// The p nodes of the COMSOL scenarios have no application bit, thus they send no callback. No record has a
+    /// `p_status` callback (task B.2, part p).
+    ///
+    /// # Panics
+    ///
+    /// For a p node with the application bit and a status change: the callback path has no port.
     pub fn p_node_list_output_status(&self, g: Id<GNode>, sel: bool) {
         let Some(&list) = self.p_nodes.by_g.get(&g) else {
             return;
@@ -426,9 +433,11 @@ impl<F: Application> System<F> {
             if node.flags & APPLICATION == 0 {
                 continue;
             }
-            let old = node.previous_status[usize::from(sel)];
-            if old != node.status {
-                self.p_change_status(old, node.status, node.app);
+            if node.previous_status[usize::from(sel)] != node.status {
+                not_ported(
+                    "the p_status callback of DCM2_p_node_list::output_status (a p node with the application bit)",
+                    0x85_46e0,
+                );
             }
         }
     }
