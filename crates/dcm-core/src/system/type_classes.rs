@@ -23,11 +23,16 @@ use crate::model::kinds::GeometryKind;
 
 pub(crate) mod alignment;
 pub(crate) mod coincident;
+pub(crate) mod internal_freedom;
 pub(crate) mod make;
 pub(crate) mod merge;
 
 pub use alignment::{AlignmentClass, AlignmentNode};
 pub use coincident::MutualCoincident;
+pub use internal_freedom::{
+    EqualIntfNode, FreedomList, InternalFreedom, constrainable_internal_freedom_type, d_type, intf_index,
+    merge_constrained_values, n_constrainable_internal_freedoms,
+};
 pub use make::sub_class;
 pub use merge::geometries_can_be_merged;
 
@@ -336,6 +341,13 @@ pub struct TypeClasses {
     /// Each different case of the make that the port does not have (also the cases of the direction alignment
     /// table), in all partitions and all tt, from the start of the system: the clean-up does not clear this list
     pub(crate) census: Vec<String>,
+    /// The internal freedoms (`DCM2_internal_freedom`, refer to the module `type_classes/internal_freedom.rs`)
+    pub(crate) freedoms: Arena<InternalFreedom>,
+    /// The internal freedom list of each partition and of the tt 0 and 1 (the internal freedom table, partition +248)
+    pub(crate) freedom_lists: HashMap<(Id<Partition>, u8), FreedomList>,
+    /// The internal freedom of the equal intf node of each g node, tt, and index: the record of the g type class data
+    /// (slots 15 and 17, `equal_intf_node` and `set_equal_intf_node`, 0x6147f0 and 0x614830)
+    pub(crate) intf_nodes: HashMap<(Id<GNode>, u8, usize), Id<InternalFreedom>>,
 }
 
 impl TypeClasses {
@@ -483,6 +495,27 @@ impl TypeClasses {
                 (c.clone(), nodes)
             })
             .collect()
+    }
+
+    /// The internal freedoms of the list of `p` and `tt`, from the head. O(f) for f internal freedoms.
+    ///
+    /// # Panics
+    ///
+    /// If the tables of `p` and `tt` are not complete ([`Self::assert_complete`]).
+    #[must_use]
+    pub fn internal_freedoms_of(&self, p: Id<Partition>, tt: u8) -> Vec<&InternalFreedom> {
+        self.assert_complete(p, tt, "TypeClasses::internal_freedoms_of");
+        self.internal_freedoms_unchecked(p, tt)
+    }
+
+    /// [`Self::internal_freedoms_of`] without the check, for the oracle test of the classes. O(f) for f internal
+    /// freedoms.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn internal_freedoms_unchecked(&self, p: Id<Partition>, tt: u8) -> Vec<&InternalFreedom> {
+        self.freedom_lists.get(&(p, tt)).map_or_else(Vec::new, |list| {
+            list.freedoms.iter().map(|&f| &self.freedoms[f]).collect()
+        })
     }
 
     /// [`Self::type_class`] without the check: for the make of the classes, and for a reader that checked the tables
