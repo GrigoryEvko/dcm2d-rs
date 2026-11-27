@@ -41,9 +41,10 @@
 /// Task B.5 part x removed the eight rows of `x2_comsol_model1`, `x2_comsol_model2`, `x2_comsol_polygon`, and
 /// `x2_comsol_fillet`. In the first solve after the add of the horizontal line, `zero_triangle` (0xa261c0) of
 /// "d_fixed_ne" makes a COINCIDENT of two parallel lines and prunes a COINCIDENT of the application. Then the rules of
-/// `prune_overconstrained` (0x644410) start again (`dcm_core::system::zero_triangles`). The types tables of that solve
-/// are not complete (`DCM2_type_class::between_fixed_consistent`, 0xb32ac0, of one fixed class, task B.5 part u), thus
-/// `zero_triangle` uses the measured results of its reads of the classes. Then `x2_comsol_model2` does all steps.
+/// `prune_overconstrained` (0x644410) start again (`dcm_core::system::zero_triangles`). Then `x2_comsol_model2` does
+/// all steps. Task B.5 part u completed the types tables of `x2_comsol_model2` (`between_fixed_consistent`, 0xb32ac0,
+/// of one fixed class), thus `zero_triangle` reads its classes there. The other three scenarios keep a mark of the make
+/// (`verify_equal_intf_node`, 0xb395d0), and `zero_triangle` does not read the classes in their solves.
 ///
 /// Task X.5 part d removed the two rows of `vt_rectangle_sides`. `DCM2_r_node_list::initialise` (0x72e8c0)
 /// initialises the lock r nodes after the walk of the list, in the opposite sequence of the list. Thus the radius list

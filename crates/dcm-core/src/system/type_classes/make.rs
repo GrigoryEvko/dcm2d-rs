@@ -187,10 +187,8 @@ impl<F: Application> System<F> {
     /// With the status 1 or 2 of the active tables, each sub class of the geometry type ([`sub_class`]) gets a new
     /// class with the node as its only member ([`Self::make_new_type_class`]). A directed node (lines, ellipses,
     /// splines, conics, and parametrics, `DCM2_g_node::directed` 0x591320) then gets a direction alignment class
-    /// (0x3b8de0), and each constrainable internal freedom (a circle has one, `CSWTCH.638`) gets
-    /// `verify_equal_intf_node`. The port has neither. The direction alignment class goes into the direction
-    /// alignment table (global data +288 + 8·tt), thus it marks only that table
-    /// ([`super::TypesTables::alignment_marks`]). The internal freedom marks the types tables.
+    /// (`make_new_direction_alignment_class`, 0x3b8de0), and each constrainable internal freedom (a circle has one,
+    /// `CSWTCH.638`) gets `verify_equal_intf_node`, which the port does not have: it marks the types tables.
     pub fn create_new_type_classes_of_node(&mut self, p: Id<Partition>, g: Id<GNode>, tt: u8) {
         if !self.type_classes.status(p, tt).classes_exist() {
             return;
@@ -218,13 +216,8 @@ impl<F: Application> System<F> {
                 }
             }
         }
-        let directed = u32::try_from(kind.0).is_ok_and(|k| k <= 21 && (0x3D_007A_u32 >> k) & 1 != 0);
-        if directed {
-            self.mark_alignment_unported(
-                p,
-                tt,
-                "make_new_direction_alignment_class (0x3b8de0) of a directed geometry (task B.5, part u)",
-            );
+        if self.directed(g) {
+            self.make_new_direction_alignment_class(p, g, tt);
         }
         if matches!(kind.0, 2 | 3 | 16 | 17 | 25) {
             self.mark_type_classes_unported(
@@ -512,9 +505,8 @@ impl<F: Application> System<F> {
     /// 2. With the tt 0 or 1, and no set: `verify_h_type_class_data` of the two bonds, and their components
     ///    ([`Self::applies_to`]). The types 12, 44, and 45 (`DCM2_internal_freedom::include`) mark the tables.
     /// 3. The classes of the two ends for their components. If one is null, the function returns.
-    /// 4. `update_direction_alignments` (0x27ceb0) does no work if no end is directed, else it marks the direction
-    ///    alignment table ([`super::TypesTables::alignment_marks`]). With
-    ///    no equivalence ([`Self::equivalence_constraining`]) and no item on the first bond, a pair of
+    /// 4. `update_direction_alignments` (0x27ceb0) with the alignment of the dimension data (`pp_alignment`). An error
+    ///    marks the direction alignment table ([`super::TypesTables::alignment_marks`]). With no equivalence ([`Self::equivalence_constraining`]) and no item on the first bond, a pair of
     ///    `DCM2_tc_h_node` items (0xb39b90) goes to the heads of the bond lists of the two classes. An item of a
     ///    passive bond becomes passive (`DCM2_ap_node::passify`, 0x61da80: the tail of the list).
     /// 5. The merges: an identity of two lines or ellipses, a DISTANCE of two lines, a PERPENDICULAR
@@ -554,12 +546,9 @@ impl<F: Application> System<F> {
         };
         let equivalence = self.equivalence_constraining(d, false);
         if tt != 2 {
-            if self.directed(g1) || self.directed(g2) {
-                self.mark_alignment_unported(
-                    p,
-                    tt,
-                    "update_direction_alignments (0x27ceb0) of a directed geometry (task B.5, part u)",
-                );
+            let alignment = self.d_nodes[d].data.pp_alignment();
+            if let Err(reason) = self.update_direction_alignments(p, tt, d, alignment) {
+                self.mark_alignment_unported(p, tt, &reason);
             }
             if equivalence.is_none() && !self.type_classes.bond_items.contains_key(&(h1, tt)) {
                 let a = self.insert_tc_item(t1, h1, None);
@@ -683,7 +672,7 @@ impl<F: Application> System<F> {
     }
 
     /// `true` if the g node is directed: `DCM2_g_node::directed()` (0x591320), the bit of the type in 0x3D007A. O(1).
-    fn directed(&self, g: Id<GNode>) -> bool {
+    pub(super) fn directed(&self, g: Id<GNode>) -> bool {
         let kind = self.geometry(g).kind.0;
         u32::try_from(kind).is_ok_and(|k| k <= 21 && (0x3D_007A_u32 >> k) & 1 != 0)
     }
@@ -846,8 +835,8 @@ impl<F: Application> System<F> {
 
     /// `DCM2_types_tables::erase_empty_classes()` (0xb35ed0) on the active types tables of `p`, at the decompiled
     /// line 1570 of `prune_overconstrained` with [`Self::modify_type_classes`]: each class with no type node gets
-    /// [`Self::erase_type_class`]. The erase of the empty direction alignment classes (line 1571) has no state in the
-    /// port. O(k) for k classes.
+    /// [`Self::erase_type_class`]. Then the empty direction alignment classes of the same tt (line 1571,
+    /// `DCM2_direction_alignment_table::erase_empty_classes`, 0x3b8d90). O(k) for k classes.
     pub fn erase_empty_type_classes(&mut self, p: Id<Partition>) {
         if !self.modify_type_classes(p) {
             return;
@@ -859,6 +848,7 @@ impl<F: Application> System<F> {
                 self.erase_type_class(class);
             }
         }
+        self.erase_empty_alignment_classes(p, tt);
     }
 
     /// `DCM2_types_tables::clean_up()` (0xb35cf0) of the three tt of `p`, in `clean_up_nodes` (0x640850): each class
@@ -905,7 +895,9 @@ pub fn sub_class(kind: GeometryKind, i: usize) -> Option<GComp> {
 pub(crate) mod tests {
     use super::super::{FcState, GComp, TtStatus};
     use super::sub_class;
+    use crate::model::arena::Id;
     use crate::model::kinds::GeometryKind;
+    use crate::system::nodes::{DNode, GNode};
     use crate::system::pre_resolve_general::prg::tests::{Model, scenario};
 
     /// The model of `p4_relative_transform` at the first prune: after the pre-resolve, with the classes of
@@ -1091,7 +1083,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_line_marks_the_direction_alignment_table_apart_from_the_types_tables() {
+    fn a_line_gets_a_direction_alignment_class_of_its_own() {
         let mut model = scenario();
         let s = &mut model.0;
         let main = s.main;
@@ -1102,11 +1094,18 @@ pub(crate) mod tests {
         let (a1, a2) = (s.temporary_d_list(main), s.temporary_d_list(main));
         s.initialise_type_classes(main, 0, a1, a2);
         let tables = s.type_classes.tables_unchecked(main, 0);
-        assert_eq!(tables.alignment_marks.len(), 2, "{:?}", tables.alignment_marks);
-        assert!(tables.alignment_marks[0].contains("0x3b8de0"));
-        assert!(tables.alignment_marks[1].contains("0x27ceb0"));
+        assert_eq!(tables.alignment_marks, [] as [String; 0]);
+        assert_eq!(tables.alignment_last_number, 1);
+        assert_eq!(tables.alignment_classes.len(), 1);
+        assert_eq!(tables.alignment_classes[0].members, [g7]);
+        let node = super::super::AlignmentNode { class: 1, offset: 0 };
+        assert_eq!(s.alignment_node(main, 0, g7), Some(node));
         assert_eq!(s.type_classes.marks(main, 0), [] as [String; 0]);
-        assert_eq!(s.type_classes.census().len(), 2);
+        assert_eq!(
+            s.type_classes.census(),
+            [] as [String; 0],
+            "the DISTANCE of the line has no alignment"
+        );
         assert!(tables.perpendiculars_tidied);
         assert_eq!(tables.classes[0].len(), 1, "the direction class of the line");
         assert_eq!(tables.classes[2].len(), 1, "the line class");
@@ -1114,26 +1113,47 @@ pub(crate) mod tests {
         assert_eq!(dir.flavour, super::super::ClassFlavour::Dir);
     }
 
+    /// The model of [`with_classes`] (the system and the d nodes of the relative transforms), with the d node of the
+    /// first bond of the point 7 (a DISTANCE to the fixed point 1), and the two ends of that d node
+    fn with_the_d_node_of_the_point_7() -> (Model, Id<DNode>, [Id<GNode>; 2]) {
+        let model = with_classes();
+        let s = &model.0;
+        let h = crate::model::list::nodes_of(&s.bonds, &s.bond_lists, s.g_nodes[model.1[6]].bonds)[0];
+        let distance = s.bonds[h].d_node;
+        let [h1, h2] = s.d_nodes[distance].bonds;
+        let ends = [s.bonds[h1].g_node, s.bonds[h2].g_node];
+        (model, distance, ends)
+    }
+
+    #[test]
+    fn a_coincident_of_a_fixed_and_a_free_point_merges_their_classes() {
+        let ((mut s, ..), distance, ends) = with_the_d_node_of_the_point_7();
+        let main = s.main;
+        let class = |s: &crate::system::System<_>, g| s.type_classes.type_class_unchecked(g, GComp::POSITION, 0);
+        assert_ne!(class(&s, ends[0]), class(&s, ends[1]));
+        s.d_nodes[distance].kind = crate::model::kinds::ConstraintKind(6);
+        s.update_type_classes_of_plain_d(main, distance);
+        // `between_fixed_consistent` (0xb32ac0) of the two point classes: one class is fixed, and no item of the
+        // free class goes to a different fixed class.
+        assert_eq!(s.type_classes.marks(main, 0), [] as [String; 0]);
+        assert_eq!(class(&s, ends[0]), class(&s, ends[1]));
+        let merged = class(&s, ends[0]).expect("a point class");
+        assert_eq!(s.type_classes.class(merged).state, FcState::Fixed);
+    }
+
     #[test]
     fn slot_210_of_a_new_d_node_marks_the_cases_of_its_first_argument() {
-        let (mut s, g, _, d) = with_classes();
+        let ((mut s, _, _, d), distance, _) = with_the_d_node_of_the_point_7();
         let main = s.main;
-        let h = crate::model::list::nodes_of(&s.bonds, &s.bond_lists, s.g_nodes[g[6]].bonds)[0];
-        let distance = s.bonds[h].d_node;
         let items = s.type_classes.items.iter().count();
         s.update_type_classes_of_new_d(main, distance);
         assert_eq!(s.type_classes.items.iter().count(), items, "the DISTANCE has its items");
         assert_eq!(s.type_classes.marks(main, 0), [] as [String; 0]);
         s.d_nodes[distance].kind = crate::model::kinds::ConstraintKind(6);
-        s.update_type_classes_of_plain_d(main, distance);
+        s.update_type_classes_of_new_d(main, distance);
         let marks = s.type_classes.marks(main, 0).to_vec();
         assert_eq!(marks.len(), 1, "{marks:?}");
-        // `DCM2_pos_type_class::can_be_merged` (0xb3c230) of the two point classes stops at its second step: one
-        // class is fixed.
-        assert!(marks[0].contains("0xb32ac0"), "two point classes: {marks:?}");
-        s.update_type_classes_of_new_d(main, distance);
-        let marks = s.type_classes.marks(main, 0);
-        assert!(marks[1].contains("0x27ff60"), "the first argument: {marks:?}");
+        assert!(marks[0].contains("0x27ff60"), "the first argument: {marks:?}");
         let star = s.equal_relative_transforms[&d[0]].star.expect("the star of (1, 2)");
         let star_d = s.g_nodes[star]
             .star
@@ -1142,7 +1162,7 @@ pub(crate) mod tests {
             .expect("a star d node");
         assert_eq!(s.star_of_d(star_d), Some(star));
         s.update_type_classes_of_new_d(main, star_d);
-        assert!(s.type_classes.marks(main, 0)[2].contains("new star d node"));
+        assert!(s.type_classes.marks(main, 0)[1].contains("new star d node"));
     }
 
     #[test]
