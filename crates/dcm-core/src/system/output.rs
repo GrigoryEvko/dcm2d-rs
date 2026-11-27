@@ -82,15 +82,11 @@ impl<F: Application> System<F> {
         self.globals.apply_state = ApplyState(0);
     }
 
-    /// `DCM2_gm_apply_transform` (0x5c1e40) for a point, a line, or a circle: the callback `transform` unless the
-    /// selected transform moves nothing to the tolerances (10ε for the rotation, the linear accuracy for the
+    /// `DCM2_gm_apply_transform` (0x5c1e40) for a point, a line, a circle, or an ellipse: the callback `transform`
+    /// unless the selected transform moves nothing to the tolerances (10ε for the rotation, the linear accuracy for the
     /// translation). Then the callback `set_radius` with the transformed radius, if offset 1 is not zero to the
-    /// tolerance and the type bit has a bit of 0x404 (a circle or a fixed-radius circle).
-    ///
-    /// # Panics
-    ///
-    /// For an ellipse (type 3) with an offset that is not zero: `set_major_radius` and `set_minor_radius` come with
-    /// task B.3.
+    /// tolerance and the type bit has a bit of 0x404 (a circle or a fixed-radius circle). An ellipse gets its radii
+    /// from `System::output_ellipse_radii`.
     fn apply_transform_output(&self, node: Id<GNode>) {
         let g = &self.g_nodes[node];
         // `DCM2_g_node_data::apply_transform` (0x5deb90, slot 207 of the g node) calls `DCM2_gm_apply_transform` only
@@ -110,20 +106,13 @@ impl<F: Application> System<F> {
             let (matrix, ..) = t.output(r.relative, tol_l);
             self.app.transform(self.geometries[g.geometry].app, &matrix);
         }
-        let ellipse = self.geometries[g.geometry].kind == GeometryKind::ELLIPSE;
-        if !t.am_i_zero_offset_1(tol_l) {
-            if self.geometries[g.geometry].type_bit & CIRCLE_TYPES != 0 {
-                // `DCM2_frustum_wrapper::set_radius` (0x55cf50) reads geometry slot 54 with `true`.
-                self.app
-                    .set_radius(self.geometries[g.geometry].app, self.circle_radius(node, true));
-            } else {
-                assert!(!ellipse, "set_major_radius of an ellipse comes with task B.3");
-            }
+        if self.geometries[g.geometry].kind == GeometryKind::ELLIPSE {
+            self.output_ellipse_radii(node, &t);
+        } else if !t.am_i_zero_offset_1(tol_l) && self.geometries[g.geometry].type_bit & CIRCLE_TYPES != 0 {
+            // `DCM2_frustum_wrapper::set_radius` (0x55cf50) reads geometry slot 54 with `true`.
+            self.app
+                .set_radius(self.geometries[g.geometry].app, self.circle_radius(node, true));
         }
-        assert!(
-            !ellipse || t.am_i_zero_offset_2(tol_l),
-            "set_minor_radius of an ellipse comes with task B.3"
-        );
     }
 
     /// `DCM2_circle::circle_radius(transformed)` (slot 54, 0x5b8b40): the cached radius (+440). With `transformed`

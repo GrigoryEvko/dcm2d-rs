@@ -326,8 +326,9 @@ impl<F: Application> System<F> {
 
     /// Tell if the port measures slot 107 of an r node. O(1).
     ///
-    /// The port measures RADIUS (3), PATTERN_2D_VALUE_1 (28), PATTERN_2D_VALUE_2 (29), and PATTERN_VALUE (27) of a
-    /// linear pattern. It does not measure PATTERN_VALUE of a circular pattern: slot 138 of the circular pattern node
+    /// The port measures RADIUS (3), MAJOR_RADIUS (10), MINOR_RADIUS (11), PATTERN_2D_VALUE_1 (28), PATTERN_2D_VALUE_2
+    /// (29), and PATTERN_VALUE (27) of a linear pattern. It does not measure PATTERN_VALUE of a circular pattern: slot
+    /// 138 of the circular pattern node
     /// (0x79daa0) gives the node, and its slot 372 (`DCM2_circular_pattern_node::equal_values`, 0x79e0b0) needs
     /// `DCM2_g_misc::map_to_period` (task B.4).
     ///
@@ -338,7 +339,7 @@ impl<F: Application> System<F> {
     pub fn r_satisfied_measure(&self, r: Id<RNode>) -> SatisfiedMeasure {
         let node = &self.r_nodes[r];
         match node.kind.0 {
-            3 | 28 | 29 => SatisfiedMeasure::Measured,
+            3 | 10 | 11 | 28 | 29 => SatisfiedMeasure::Measured,
             27 if self.geometry(node.g_node).kind == GeometryKind::LINEAR_PATTERN => SatisfiedMeasure::Measured,
             27 => SatisfiedMeasure::NotMeasured,
             kind => panic!("satisfied (slot 107, 0x93fc50) of the r node type {kind} comes with task S.3"),
@@ -351,7 +352,9 @@ impl<F: Application> System<F> {
     /// gives `true` at once only with a passive radius bond. The port keeps no passive state of a radius bond (task
     /// L.3), thus the original also measures each r node of the port. For RADIUS, t is the value of
     /// the dimension data (slot 95), m is the radius of the circle (slot 92, `measured_value`), and the result is
-    /// L > |t − m| (`comisd` with `seta`). For the types 28 and 29 (decompiled lines 94 to 102), m is the first or the
+    /// L > |t − m| (`comisd` with `seta`). For MAJOR_RADIUS (10) and MINOR_RADIUS (11), slot 92 calls
+    /// `DCM2_dm_measured_radius` (0x38a9a0): m is slot 57 or slot 58 of the ellipse with `true`. For the types 28 and
+    /// 29 (decompiled lines 94 to 102), m is the first or the
     /// second value of slot 87 of the 2D pattern geometry: refer to [`Self::pattern_2d_step_measure`]. For the type 27
     /// of a linear pattern (decompiled lines 81 to 93), m is slot 86 (`pattern_value(true)`), and slot 138 of the
     /// linear pattern node is the base `circular_pattern_node` (0x2773a0, the result null). Slot 105 (`an_angle`) of
@@ -367,13 +370,15 @@ impl<F: Application> System<F> {
             return true;
         }
         let node = &self.r_nodes[r];
-        let m = if matches!(node.kind.0, 28 | 29) {
-            self.pattern_2d_step_measure(r)
-        } else if node.kind.0 == 27 {
-            self.pattern_value(node.g_node, true)
-        } else {
-            let view = self.bond_globals().view;
-            self.quiet_geometry(node.g_node).radius(&view)
+        let m = match node.kind.0 {
+            28 | 29 => self.pattern_2d_step_measure(r),
+            27 => self.pattern_value(node.g_node, true),
+            10 => self.ellipse_major_radius(node.g_node, true),
+            11 => self.ellipse_minor_radius(node.g_node, true),
+            _ => {
+                let view = self.bond_globals().view;
+                self.quiet_geometry(node.g_node).radius(&view)
+            }
         };
         self.globals.resolutions.linear > (node.data.value() - m).abs()
     }
