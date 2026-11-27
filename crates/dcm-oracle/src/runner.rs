@@ -374,6 +374,12 @@ pub(crate) fn validate_steps(scenario: &Scenario, model: &Model) -> Result<(), E
                 need(*geometry, Accept::Geometry, "set_help_point")?;
                 need_dimension(*dimension, "set_help_point")?;
             }
+            Step::SetHelpParameter {
+                dimension, geometry, ..
+            } => {
+                need(*geometry, Accept::Geometry, "set_help_parameter")?;
+                need_dimension(*dimension, "set_help_parameter")?;
+            }
             Step::SetConstant { id, .. } => {
                 if !matches!(model.node(*id), Some(Node::Equation(_))) {
                     return Err(Error::new(format!(
@@ -418,7 +424,11 @@ pub(crate) fn validate_steps(scenario: &Scenario, model: &Model) -> Result<(), E
             }
             Step::ReplaceSpline { geometry, spline } | Step::UpdateSpline { geometry, spline } => {
                 need(*geometry, Accept::Geometry, "replace_spline")?;
-                for g in &spline.control_nodes {
+                let interp_nodes = spline
+                    .interpolation
+                    .iter()
+                    .filter_map(|condition| condition.node.as_ref());
+                for g in spline.control_nodes.iter().chain(interp_nodes) {
                     need(*g, Accept::Geometry, "replace_spline")?;
                 }
             }
@@ -678,6 +688,19 @@ impl Play<'_> {
                 with_session(|session| -> Result<(), String> {
                     session.model.set_help_point(*dimension, *geometry, *point)?;
                     session.push(crate::log::help_point_edit(*dimension, *geometry, *point));
+                    Ok(())
+                })
+                .transpose()
+                .map_err(Error::new)?;
+            }
+            Step::SetHelpParameter {
+                dimension,
+                geometry,
+                value,
+            } => {
+                with_session(|session| -> Result<(), String> {
+                    session.model.set_help_parameter(*dimension, *geometry, *value)?;
+                    session.push(crate::log::help_parameter_edit(*dimension, *geometry, *value));
                     Ok(())
                 })
                 .transpose()
@@ -982,11 +1005,7 @@ impl Play<'_> {
     fn add_spline(&self, id: u32, spline: &SplineSpec) -> Option<*mut ffi::g_node> {
         let api = self.api;
         let ds = self.ds;
-        let mut nodes = Vec::with_capacity(spline.control_nodes.len());
-        for g in &spline.control_nodes {
-            nodes.push(self.g_node(*g, "add")?);
-        }
-        let values = nodes.iter().map(|node| pointer_value(node.cast())).collect();
+        let (arrays, values) = self.spline_arrays(spline, "add")?;
         let args = match add_spline_args(id, spline, values) {
             Ok(args) => args,
             Err(error) => {
@@ -994,7 +1013,7 @@ impl Play<'_> {
                 return None;
             }
         };
-        let mut arrays = SplineArrays::new(spline, nodes);
+        let mut arrays = arrays;
         let mut data = match arrays.data(spline) {
             Ok(data) => data,
             Err(error) => {
@@ -1019,6 +1038,29 @@ impl Play<'_> {
         Some(node)
     }
 
+    /// Return the arrays of the spline data and the log values of its g nodes: the control nodes, then the nodes of
+    /// the conditions (null for a condition with no node). Return `None`, and record the cause for the step `step`, if
+    /// a node is not in the system. O(n) in the control points and the conditions.
+    fn spline_arrays(&self, spline: &SplineSpec, step: &str) -> Option<(SplineArrays, Vec<Value>)> {
+        let mut nodes = Vec::with_capacity(spline.control_nodes.len());
+        for g in &spline.control_nodes {
+            nodes.push(self.g_node(*g, step)?);
+        }
+        let mut interp_nodes = Vec::with_capacity(spline.interpolation.len());
+        for condition in &spline.interpolation {
+            interp_nodes.push(match condition.node {
+                Some(g) => self.g_node(g, step)?,
+                None => std::ptr::null_mut(),
+            });
+        }
+        let values = nodes
+            .iter()
+            .chain(&interp_nodes)
+            .map(|node| pointer_value(node.cast()))
+            .collect();
+        Some((SplineArrays::new(spline, nodes, interp_nodes), values))
+    }
+
     /// Call `DCM_replace_spline`, or `DCM_update_spline` with `update`, on the spline `geometry` with the
     /// `DCM_bs_data` of `spline`, and record the call and its return. The return gives the status as the result and
     /// the mask of the bad fields (offset 4) as an out value. Record the cause, and do nothing, if a node is not in the
@@ -1033,15 +1075,9 @@ impl Play<'_> {
         let Some(g) = self.g_node(geometry, "replace_spline") else {
             return;
         };
-        let mut nodes = Vec::with_capacity(spline.control_nodes.len());
-        for id in &spline.control_nodes {
-            let Some(node) = self.g_node(*id, "replace_spline") else {
-                return;
-            };
-            nodes.push(node);
-        }
-        let values = nodes.iter().map(|node| pointer_value(node.cast())).collect();
-        let mut arrays = SplineArrays::new(spline, nodes);
+        let Some((mut arrays, values)) = self.spline_arrays(spline, "replace_spline") else {
+            return;
+        };
         let (args, mut data) = match (
             spline_args(pointer_value(g.cast()), spline, values),
             arrays.data(spline),

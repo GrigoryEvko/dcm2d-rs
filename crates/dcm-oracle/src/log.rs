@@ -170,13 +170,14 @@ pub enum Entry {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         result: Option<Value>,
     },
-    /// The scenario changes the data of a node in the model: a `set_value`, a `set_shape`, a `set_help_point`, or a
-    /// `set_constant` step.
+    /// The scenario changes the data of a node in the model: a `set_value`, a `set_shape`, a `set_help_point`, a
+    /// `set_constant`, or a `set_help_parameter` step.
     Edit {
         /// The id of the node
         id: u32,
         /// The new values: a dimension value, the values of a shape, the id of the geometry and the help point (refer
-        /// to [`help_point_edit`]), or the constant of an equation
+        /// to [`help_point_edit`]), the constant of an equation, or the id of the geometry and the help parameter
+        /// (refer to [`help_parameter_edit`])
         values: Vec<F64>,
     },
     /// The geometry of the model at a `snapshot` step.
@@ -202,6 +203,16 @@ pub fn help_point_edit(d: u32, g: u32, point: [f64; 2]) -> Entry {
     Entry::Edit {
         id: d,
         values: vec![F64::new(g.into()), F64::new(point[0]), F64::new(point[1])],
+    }
+}
+
+/// Return the log entry of a `set_help_parameter` step: an [`Entry::Edit`] of the dimension `d` with the values
+/// (g, value). Each runner writes this entry, thus the logs of the original and the port agree.
+#[must_use]
+pub fn help_parameter_edit(d: u32, g: u32, value: f64) -> Entry {
+    Entry::Edit {
+        id: d,
+        values: vec![F64::new(g.into()), F64::new(value)],
     }
 }
 
