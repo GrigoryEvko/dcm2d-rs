@@ -280,6 +280,7 @@ pub const KNOWN_STATE: &[(&str, &str, &str)] = &[
     ("x2_comsol_spline", "data_flags after step 9, partition 0, list dimensions, position 0, node 3: original 0x20000000, port 0x0", NOT_NEGATIVE),
     ("x2_fixed_direction", "data_flags after step 5, partition 0, list system_dimensions, position 0, node 0: original 0x22000000, port 0x2000000", NOT_NEGATIVE),
     ("x2_fixed_direction", "s_status after step 5, partition 0, list system_dimensions, position 0, node 0: original [11, 11, 11], port [11, 1, 1]", SYSTEM_STATUSES),
+    ("x2_xy_distances", "data_flags after step 7, partition 0, list dimensions, position 0, node 9: original 0x20000000, port 0x0", NOT_NEGATIVE),
 ];
 
 /// Return the text and the cause of each known state difference of a scenario variant: the rows with the name of the
