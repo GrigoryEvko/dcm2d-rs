@@ -530,4 +530,16 @@ mod tests {
         s.guard_pattern_identical(d3);
         s.guard_pattern_identical(d1);
     }
+
+    /// Slot 174 of a pattern star (0x7a5990) resolves the star also with an active bond. The base resolve of the port
+    /// gives `false` there, thus it stops.
+    #[test]
+    #[should_panic(expected = "DCM2_pattern_star::resolve (0x7a5990)")]
+    fn the_resolve_of_a_pattern_star_with_an_active_bond_stops() {
+        let (mut s, _, d) = points();
+        let star = s.d_nodes[d].star.expect("the PATTERNED d node has its star");
+        assert!(s.g_nodes[star].bond_counts.0[0] > 0, "the star has active bonds");
+        let (main, unknown) = (s.main, s.partitions[s.main].unknown);
+        s.resolve_node(main, star, unknown);
+    }
 }

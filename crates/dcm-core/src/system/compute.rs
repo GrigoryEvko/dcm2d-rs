@@ -478,7 +478,12 @@ impl<F: Application> System<F> {
             self.set_ert_star_root_number(d);
             return;
         }
-        if self.star_of_d(d).is_some() {
+        if let Some(star) = self.star_of_d(d) {
+            let kind = self.g_nodes[star].star.as_ref().map(|data| data.kind);
+            assert!(
+                kind == Some(super::star::StarKind::Midpoint),
+                "set_root_number (slot 60) of a star d node of the star kind {kind:?} has no port: task B.4"
+            );
             return;
         }
         if self.d_nodes[d].kind == ConstraintKind::SYMMETRIC {

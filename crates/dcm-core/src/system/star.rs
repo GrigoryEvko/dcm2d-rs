@@ -272,6 +272,10 @@ impl<F: Application> System<F> {
     /// is empty. The geometry is internal, thus no `erased_node` callback occurs. The node, its bond list, and its
     /// geometry go.
     ///
+    /// Slot 21 of an equal relative transform star is `DCM2_equal_relative_transform_star::erase` (0x94b950): if the
+    /// d node at +560 is not null, its star (+320) becomes null. Then the base erase runs. The other star classes use
+    /// the base erase (the relocations of the vtables 0xdd8db0, 0xe1e4e8, 0xdffba0, and 0xe01e18).
+    ///
     /// # Panics
     ///
     /// If the star g node has a bond.
@@ -281,6 +285,12 @@ impl<F: Application> System<F> {
             self.bond_lists[list].is_empty(),
             "the erase of a star g node with a bond (0x5fb5b0) comes with task B.4"
         );
+        if let Some(data) = self.g_nodes[g].star.as_deref()
+            && data.kind == StarKind::EqualRelativeTransform
+            && let Some(origin) = self.equal_relative_transforms.get_mut(&data.origin)
+        {
+            origin.star = None;
+        }
         move_to_list(&mut self.g_nodes, &mut self.g_lists, g, None, None);
         let node = self.g_nodes.remove(g).expect("the star g node is in the arena");
         self.bond_lists.remove(list);
