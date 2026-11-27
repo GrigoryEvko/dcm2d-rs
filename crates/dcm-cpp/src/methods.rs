@@ -5,10 +5,10 @@
 //! Each method takes `this` as its first argument: the address of the object of 8 bytes (refer to the crate
 //! documentation).
 
-use core::ffi::{c_int, c_void};
+use core::ffi::{c_char, c_int, c_void};
 
 use dcm_capi::frustum::CApp;
-use dcm_capi::{accessors, balance, curves, edit, equations, patterns, query, solve, system, versions};
+use dcm_capi::{accessors, balance, curves, edit, equations, labels, patterns, query, solve, system, versions, walks};
 use dcm_core::manager::Resolutions;
 use dcm_core::system::System;
 use dcm_types::enums::{EvaluationType, SolvingMode};
@@ -496,4 +496,150 @@ forward! {
     /// `dimension_system::option_default(int, int *)` (0x3b14e0). Refer to `DCM_option_default` (0x39af30).
     option_default = "_ZN16dimension_system14option_defaultEiPi"
         => versions::DCM_option_default: fn(n: c_int, counts: *mut c_int) -> ffi::DCM_set_option_return;
+    /// `dimension_system::get_d_of_g(g_node *, int, d_node **, void **)` (0x3ada90). Refer to `DCM_get_d_of_g`.
+    get_d_of_g = "_ZN16dimension_system10get_d_of_gEP6g_nodeiPP6d_nodePPv" => walks::DCM_get_d_of_g:
+        fn(gn: *mut ffi::g_node, n: c_int, dns: *mut *mut ffi::d_node, app_ptrs: *mut *mut c_void) -> c_int;
+    /// `dimension_system::get_d_of_p(p_node *, int, d_node **, void **)` (0x3b0270). Refer to `DCM_get_d_of_p`.
+    get_d_of_p = "_ZN16dimension_system10get_d_of_pEP6p_nodeiPP6d_nodePPv" => walks::DCM_get_d_of_p:
+        fn(pn: *mut ffi::p_node, n: c_int, dns: *mut *mut ffi::d_node, app_ptrs: *mut *mut c_void) -> c_int;
+    /// `dimension_system::get_d_of_v(v_node *, int, d_node **, void **)` (0x3afd50). Refer to `DCM_get_d_of_v`.
+    get_d_of_v = "_ZN16dimension_system10get_d_of_vEP6v_nodeiPP6d_nodePPv" => walks::DCM_get_d_of_v:
+        fn(vn: *mut ffi::v_node, n: c_int, dns: *mut *mut ffi::d_node, app_ptrs: *mut *mut c_void) -> c_int;
+    /// `dimension_system::get_e_of_g(g_node *, int, e_node **, void **)` (0x3adfb0). Refer to `DCM_get_e_of_g`.
+    get_e_of_g = "_ZN16dimension_system10get_e_of_gEP6g_nodeiPP6e_nodePPv" => walks::DCM_get_e_of_g:
+        fn(gn: *mut ffi::g_node, n: c_int, ens: *mut *mut ffi::e_node, app_ptrs: *mut *mut c_void) -> c_int;
+    /// `dimension_system::get_e_of_p(p_node *, int, e_node **, void **)` (0x3b07c0). Refer to `DCM_get_e_of_p`.
+    get_e_of_p = "_ZN16dimension_system10get_e_of_pEP6p_nodeiPP6e_nodePPv" => walks::DCM_get_e_of_p:
+        fn(pn: *mut ffi::p_node, n: c_int, ens: *mut *mut ffi::e_node, app_ptrs: *mut *mut c_void) -> c_int;
+    /// `dimension_system::get_e_of_v(v_node *, int, e_node **, void **)` (0x3affe0). Refer to `DCM_get_e_of_v`.
+    get_e_of_v = "_ZN16dimension_system10get_e_of_vEP6v_nodeiPP6e_nodePPv" => walks::DCM_get_e_of_v:
+        fn(vn: *mut ffi::v_node, n: c_int, ens: *mut *mut ffi::e_node, app_ptrs: *mut *mut c_void) -> c_int;
+    /// `dimension_system::get_g_of_d(d_node *, int, g_node **, void **)` (0x3ae700). Refer to `DCM_get_g_of_d`.
+    get_g_of_d = "_ZN16dimension_system10get_g_of_dEP6d_nodeiPP6g_nodePPv" => walks::DCM_get_g_of_d:
+        fn(dn: *mut ffi::d_node, n: c_int, gns: *mut *mut ffi::g_node, app_ptrs: *mut *mut c_void) -> c_int;
+    /// `dimension_system::get_g_of_e(e_node *, int, g_node **, void **)` (0x3af310). Refer to `DCM_get_g_of_e`.
+    get_g_of_e = "_ZN16dimension_system10get_g_of_eEP6e_nodeiPP6g_nodePPv" => walks::DCM_get_g_of_e:
+        fn(en: *mut ffi::e_node, n: c_int, gns: *mut *mut ffi::g_node, app_ptrs: *mut *mut c_void) -> c_int;
+    /// `dimension_system::get_g_of_g(g_node *, int, g_node **, void **)` (0x3ad800). Refer to `DCM_get_g_of_g`.
+    get_g_of_g = "_ZN16dimension_system10get_g_of_gEP6g_nodeiPS1_PPv" => walks::DCM_get_g_of_g:
+        fn(gn: *mut ffi::g_node, n: c_int, gns: *mut *mut ffi::g_node, app_ptrs: *mut *mut c_void) -> c_int;
+    /// `dimension_system::get_g_of_p(p_node *, g_node **, void **)` (0x3b0530). Refer to `DCM_get_g_of_p`.
+    get_g_of_p = "_ZN16dimension_system10get_g_of_pEP6p_nodePP6g_nodePPv" => walks::DCM_get_g_of_p:
+        fn(pn: *mut ffi::p_node, gns: *mut *mut ffi::g_node, app_ptrs: *mut *mut c_void) -> c_int;
+    /// `dimension_system::get_g_of_r(r_node *, g_node **, void **)` (0x3aeeb0). Refer to `DCM_get_g_of_r`.
+    get_g_of_r = "_ZN16dimension_system10get_g_of_rEP6r_nodePP6g_nodePPv" => walks::DCM_get_g_of_r:
+        fn(rn: *mut ffi::r_node, gns: *mut *mut ffi::g_node, app_ptrs: *mut *mut c_void) -> c_int;
+    /// `dimension_system::get_p_of_d(d_node *, int, p_node **, void **)` (0x3aebf0). Refer to `DCM_get_p_of_d`.
+    get_p_of_d = "_ZN16dimension_system10get_p_of_dEP6d_nodeiPP6p_nodePPv" => walks::DCM_get_p_of_d:
+        fn(dn: *mut ffi::d_node, n: c_int, pns: *mut *mut ffi::p_node, app_ptrs: *mut *mut c_void) -> c_int;
+    /// `dimension_system::get_p_of_e(e_node *, int, p_node **, void **)` (0x3af830). Refer to `DCM_get_p_of_e`.
+    get_p_of_e = "_ZN16dimension_system10get_p_of_eEP6e_nodeiPP6p_nodePPv" => walks::DCM_get_p_of_e:
+        fn(en: *mut ffi::e_node, n: c_int, pns: *mut *mut ffi::p_node, app_ptrs: *mut *mut c_void) -> c_int;
+    /// `dimension_system::get_p_of_g(g_node *, int, p_node **, void **)` (0x3ae240). Refer to `DCM_get_p_of_g`.
+    get_p_of_g = "_ZN16dimension_system10get_p_of_gEP6g_nodeiPP6p_nodePPv" => walks::DCM_get_p_of_g:
+        fn(gn: *mut ffi::g_node, n: c_int, pns: *mut *mut ffi::p_node, app_ptrs: *mut *mut c_void) -> c_int;
+    /// `dimension_system::get_r_of_g(g_node *, int, r_node **, void **)` (0x3add20). Refer to `DCM_get_r_of_g`.
+    get_r_of_g = "_ZN16dimension_system10get_r_of_gEP6g_nodeiPP6r_nodePPv" => walks::DCM_get_r_of_g:
+        fn(gn: *mut ffi::g_node, n: c_int, rns: *mut *mut ffi::r_node, app_ptrs: *mut *mut c_void) -> c_int;
+    /// `dimension_system::get_r_of_v(v_node *, r_node **, void **)` (0x3afaf0). Refer to `DCM_get_r_of_v`.
+    get_r_of_v = "_ZN16dimension_system10get_r_of_vEP6v_nodePP6r_nodePPv" => walks::DCM_get_r_of_v:
+        fn(vn: *mut ffi::v_node, rns: *mut *mut ffi::r_node, app_ptrs: *mut *mut c_void) -> c_int;
+    /// `dimension_system::get_s_of_g(g_node *, g_node **, void **)` (0x3ae500). Refer to `DCM_get_s_of_g`.
+    get_s_of_g = "_ZN16dimension_system10get_s_of_gEP6g_nodePS1_PPv" => walks::DCM_get_s_of_g:
+        fn(gn: *mut ffi::g_node, gns: *mut *mut ffi::g_node, app_ptrs: *mut *mut c_void) -> c_int;
+    /// `dimension_system::get_v_of_d(d_node *, v_node **, void **)` (0x3ae990). Refer to `DCM_get_v_of_d`.
+    get_v_of_d = "_ZN16dimension_system10get_v_of_dEP6d_nodePP6v_nodePPv" => walks::DCM_get_v_of_d:
+        fn(dn: *mut ffi::d_node, vns: *mut *mut ffi::v_node, app_ptrs: *mut *mut c_void) -> c_int;
+    /// `dimension_system::get_v_of_e(e_node *, int, v_node **, void **)` (0x3af5a0). Refer to `DCM_get_v_of_e`.
+    get_v_of_e = "_ZN16dimension_system10get_v_of_eEP6e_nodeiPP6v_nodePPv" => walks::DCM_get_v_of_e:
+        fn(en: *mut ffi::e_node, n: c_int, vns: *mut *mut ffi::v_node, app_ptrs: *mut *mut c_void) -> c_int;
+    /// `dimension_system::get_v_of_r(r_node *, v_node **, void **)` (0x3af0b0). Refer to `DCM_get_v_of_r`.
+    get_v_of_r = "_ZN16dimension_system10get_v_of_rEP6r_nodePP6v_nodePPv" => walks::DCM_get_v_of_r:
+        fn(rn: *mut ffi::r_node, vns: *mut *mut ffi::v_node, app_ptrs: *mut *mut c_void) -> c_int;
+    /// `dimension_system::set_label(g_node *, const char *)`. Refer to `DCM_set_g_label` (0x39a970).
+    set_g_label = "_ZN16dimension_system9set_labelEP6g_nodePKc" => labels::DCM_set_g_label:
+        fn(gn: *mut ffi::g_node, text: *const c_char);
+    /// `dimension_system::set_label(d_node *, const char *)`. Refer to `DCM_set_d_label` (0x39a980).
+    set_d_label = "_ZN16dimension_system9set_labelEP6d_nodePKc" => labels::DCM_set_d_label:
+        fn(dn: *mut ffi::d_node, text: *const c_char);
+    /// `dimension_system::set_label(r_node *, const char *)`. Refer to `DCM_set_r_label` (0x39a990).
+    set_r_label = "_ZN16dimension_system9set_labelEP6r_nodePKc" => labels::DCM_set_r_label:
+        fn(rn: *mut ffi::r_node, text: *const c_char);
+    /// `dimension_system::set_label(v_node *, const char *)` (0x3a3010). Refer to `DCM_set_v_label` (0x39a9a0).
+    set_v_label = "_ZN16dimension_system9set_labelEP6v_nodePKc" => labels::DCM_set_v_label:
+        fn(vn: *mut ffi::v_node, text: *const c_char);
+    /// `dimension_system::set_label(e_node *, const char *)`. Refer to `DCM_set_e_label` (0x39a9b0).
+    set_e_label = "_ZN16dimension_system9set_labelEP6e_nodePKc" => labels::DCM_set_e_label:
+        fn(en: *mut ffi::e_node, text: *const c_char);
+    /// `dimension_system::set_label(p_node *, const char *)`. Refer to `DCM_set_p_label` (0x39a9c0).
+    set_p_label = "_ZN16dimension_system9set_labelEP6p_nodePKc" => labels::DCM_set_p_label:
+        fn(pn: *mut ffi::p_node, text: *const c_char);
+    /// `dimension_system::reset(g_node *)` (0x3a8a30). Refer to `DCM_reset_g` (0x39acb0).
+    reset_g = "_ZN16dimension_system5resetEP6g_node" => labels::DCM_reset_g: fn(gn: *mut ffi::g_node);
+    /// `dimension_system::reset(d_node *)`. Refer to `DCM_reset_d` (0x39acc0).
+    reset_d = "_ZN16dimension_system5resetEP6d_node" => labels::DCM_reset_d: fn(dn: *mut ffi::d_node);
+    /// `dimension_system::reset(r_node *)`. Refer to `DCM_reset_r` (0x39acd0).
+    reset_r = "_ZN16dimension_system5resetEP6r_node" => labels::DCM_reset_r: fn(rn: *mut ffi::r_node);
+    /// `dimension_system::reset(v_node *)` (0x3a9030). Refer to `DCM_reset_v` (0x39ace0).
+    reset_v = "_ZN16dimension_system5resetEP6v_node" => labels::DCM_reset_v: fn(vn: *mut ffi::v_node);
+    /// `dimension_system::reset(e_node *)`. Refer to `DCM_reset_e` (0x39acf0).
+    reset_e = "_ZN16dimension_system5resetEP6e_node" => labels::DCM_reset_e: fn(en: *mut ffi::e_node);
+    /// `dimension_system::reset(p_node *)`. Refer to `DCM_reset_p` (0x39ad00).
+    reset_p = "_ZN16dimension_system5resetEP6p_node" => labels::DCM_reset_p: fn(pn: *mut ffi::p_node);
+    /// `dimension_system::changed(g_node *, DCM_changed_longevity)`. Refer to `DCM_changed_g` (0x39ac60).
+    changed_g = "_ZN16dimension_system7changedEP6g_node21DCM_changed_longevity" => labels::DCM_changed_g:
+        fn(gn: *mut ffi::g_node, changed_longevity: ffi::DCM_changed_longevity);
+    /// `dimension_system::changed(d_node *, DCM_changed_longevity)`. Refer to `DCM_changed_d` (0x39ac70).
+    changed_d = "_ZN16dimension_system7changedEP6d_node21DCM_changed_longevity" => labels::DCM_changed_d:
+        fn(dn: *mut ffi::d_node, changed_longevity: ffi::DCM_changed_longevity);
+    /// `dimension_system::changed(r_node *, DCM_changed_longevity)`. Refer to `DCM_changed_r` (0x39ac80).
+    changed_r = "_ZN16dimension_system7changedEP6r_node21DCM_changed_longevity" => labels::DCM_changed_r:
+        fn(rn: *mut ffi::r_node, changed_longevity: ffi::DCM_changed_longevity);
+    /// `dimension_system::changed(e_node *, DCM_changed_longevity)`. Refer to `DCM_changed_e` (0x39ac90).
+    changed_e = "_ZN16dimension_system7changedEP6e_node21DCM_changed_longevity" => labels::DCM_changed_e:
+        fn(en: *mut ffi::e_node, changed_longevity: ffi::DCM_changed_longevity);
+}
+
+/// Define a method whose C function takes the first argument of the method before the object, as
+/// `DCM_list_g_nodes(n, ds, ...)` does (the C wrapper 0x39aff0 exchanges the two registers).
+macro_rules! object_second {
+    ($(
+        $(#[$doc:meta])*
+        $name:ident = $symbol:literal => $target:path: fn($first:ident: $first_ty:ty, $($arg:ident: $ty:ty),*) -> $ret:ty;
+    )*) => {$(
+        $(#[$doc])*
+        ///
+        /// # Safety
+        ///
+        /// `this` must be a live object of a constructor of this library. The other arguments must obey the contract of
+        /// the C function.
+        #[unsafe(export_name = $symbol)]
+        pub unsafe extern "C" fn $name(this: *mut ffi::dimension_system, $first: $first_ty, $($arg: $ty),*) -> $ret {
+            // SAFETY: the C function takes the first argument, then the object as its system, then the same arguments
+            // in the same sequence. The caller obeys its contract.
+            unsafe { $target($first, this, $($arg),*) }
+        }
+    )*};
+}
+
+object_second! {
+    /// `dimension_system::list_g_nodes(int, g_node **, void **)` (0x3abdd0). Refer to `DCM_list_g_nodes` (0x39aff0).
+    list_g_nodes = "_ZN16dimension_system12list_g_nodesEiPP6g_nodePPv" => walks::DCM_list_g_nodes:
+        fn(n: c_int, gns: *mut *mut ffi::g_node, app_ptrs: *mut *mut c_void) -> c_int;
+    /// `dimension_system::list_d_nodes(int, d_node **, v_node **, void **)` (0x3ac050). Refer to `DCM_list_d_nodes`
+    /// (0x39b000).
+    list_d_nodes = "_ZN16dimension_system12list_d_nodesEiPP6d_nodePP6v_nodePPv" => walks::DCM_list_d_nodes:
+        fn(n: c_int, dns: *mut *mut ffi::d_node, vns: *mut *mut ffi::v_node, app_ptrs: *mut *mut c_void) -> c_int;
+    /// `dimension_system::list_r_nodes(int, r_node **, v_node **, void **)`. Refer to `DCM_list_r_nodes` (0x39b010).
+    list_r_nodes = "_ZN16dimension_system12list_r_nodesEiPP6r_nodePP6v_nodePPv" => walks::DCM_list_r_nodes:
+        fn(n: c_int, rns: *mut *mut ffi::r_node, vns: *mut *mut ffi::v_node, app_ptrs: *mut *mut c_void) -> c_int;
+    /// `dimension_system::list_e_nodes(int, e_node **, void **)`. Refer to `DCM_list_e_nodes` (0x39b020).
+    list_e_nodes = "_ZN16dimension_system12list_e_nodesEiPP6e_nodePPv" => walks::DCM_list_e_nodes:
+        fn(n: c_int, ens: *mut *mut ffi::e_node, app_ptrs: *mut *mut c_void) -> c_int;
+    /// `dimension_system::list_v_nodes(int, v_node **, void **)`. Refer to `DCM_list_v_nodes` (0x39b030).
+    list_v_nodes = "_ZN16dimension_system12list_v_nodesEiPP6v_nodePPv" => walks::DCM_list_v_nodes:
+        fn(n: c_int, vns: *mut *mut ffi::v_node, app_ptrs: *mut *mut c_void) -> c_int;
+    /// `dimension_system::list_p_nodes(int, p_node **, void **)`. Refer to `DCM_list_p_nodes` (0x39b040).
+    list_p_nodes = "_ZN16dimension_system12list_p_nodesEiPP6p_nodePPv" => walks::DCM_list_p_nodes:
+        fn(n: c_int, pns: *mut *mut ffi::p_node, app_ptrs: *mut *mut c_void) -> c_int;
 }

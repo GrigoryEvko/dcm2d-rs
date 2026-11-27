@@ -16,6 +16,10 @@ use dcm_oracle::{Entry, F64, Log, MathsBinding, Oracle, Runner, Scenario, Value,
 /// The environment variable that tells the test to write the records.
 const BLESS_VARIABLE: &str = "DCM_ORACLE_BLESS";
 
+/// The environment variable that selects the scenarios of the test by the start of their names, for example
+/// `x1_walks`. Thus `DCM_ORACLE_BLESS=1` with this variable writes only the records of these scenarios.
+const BLESS_ONLY_VARIABLE: &str = "DCM_ORACLE_ONLY";
+
 /// The directory of the scenario files.
 fn scenario_directory() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("scenarios")
@@ -195,8 +199,15 @@ fn the_logs_agree_with_the_records() {
         return;
     };
     let bless = std::env::var_os(BLESS_VARIABLE).is_some();
+    let only = std::env::var(BLESS_ONLY_VARIABLE).ok();
     let maths = oracle.paths().maths;
     for scenario in scenarios_and_variants() {
+        if only
+            .as_ref()
+            .is_some_and(|prefix| !scenario.name.starts_with(prefix.as_str()))
+        {
+            continue;
+        }
         let log = play(&oracle, &scenario);
         let path = record_path(maths, &scenario.name);
         if bless {
