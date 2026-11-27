@@ -466,6 +466,25 @@ impl TypeClasses {
         found
     }
 
+    /// The direction alignment classes of `p` and `tt` from the head, with the alignment node of each member, for the
+    /// oracle test of the classes. The direction alignment table has its own marks
+    /// ([`TypesTables::alignment_marks`]), thus this reader does not check the types tables. O(m) for m nodes.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn alignment_classes_unchecked(&self, p: Id<Partition>, tt: u8) -> Vec<(AlignmentClass, Vec<AlignmentNode>)> {
+        let Some(tables) = self.tables.get(&(p, tt)) else {
+            return Vec::new();
+        };
+        tables
+            .alignment_classes
+            .iter()
+            .map(|c| {
+                let nodes = c.members.iter().map(|g| tables.alignment_nodes[g]).collect();
+                (c.clone(), nodes)
+            })
+            .collect()
+    }
+
     /// [`Self::type_class`] without the check: for the make of the classes, and for a reader that checked the tables
     /// of its partition first. O(1).
     #[must_use]
