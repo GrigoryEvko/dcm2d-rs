@@ -412,23 +412,31 @@ pub fn measured_circle_root_with_help(
     non_minimum_distance_root(t1, t2, p1, p2, globals.linear, globals.accuracy, None)
 }
 
-/// `DCM2_dm_like_minimum_distance(g1, g2, root, data)` (0x391440) of a pair with a circle (the type 2 or 12) at an
-/// end. The result is `true` if the root measures as a minimum distance. O(1).
+/// The two paths of `DCM2_dm_like_minimum_distance(g1, g2, root, data)` (0x391440) of a pair with a circle.
+enum LikePath {
+    /// The result, without the help points
+    Result(bool),
+    /// Two circles (the types 2 and 2): the help points and the turning point (the decompiled label 27)
+    HelpPoints,
+}
+
+/// The tests of `DCM2_dm_like_minimum_distance(g1, g2, root, data)` (0x391440) before the help points, for a pair with
+/// a circle (the type 2 or 12) at an end. O(1).
 ///
 /// 1. A minimum-distance root (`DCM2_dm_is_min_dist_root`, bit 6 clear) gives `true`.
-/// 2. With t1 and t2 the types of g1 and g2: the larger type, and a type of 1 or less (an unsigned compare) at the
-///    other end with the type 2 at the end of the larger type, select the sign test (the decompiled lines 193 to
-///    220). Then, with the signs (s1, s2, s3) of the root (`DCM2_dm_circle_signs`): a circle g1 gives s1 + s3 = 0 if
-///    t2 is not 2, else `false`. A g1 that is not a circle gives s2 = s3.
+/// 2. With t1 and t2 the types of g1 and g2: the larger type (t1 if they are equal) is 2, and the other type is 1 or
+///    less (an unsigned compare). This selects the sign test (the decompiled lines 193 to 220). Then, with the signs
+///    (s1, s2, s3) of the root (`DCM2_dm_circle_signs`): a circle g1 gives s1 + s3 = 0 if t2 is not 2, else `false`. A
+///    g1 that is not a circle gives s2 = s3.
+/// 3. Else the larger type 2 (thus two circles of the type 2) goes to the help points.
 ///
 /// # Panics
 ///
-/// For an ellipse at an end (slots 108 and 109, task B.3), and for the pairs that go to the help points and the
-/// turning point (the decompiled label 27, for example two circles or a fixed-radius circle, task G.7).
-#[must_use]
-pub fn circle_like_minimum_distance(g1: &BondGeometry, g2: &BondGeometry, root: CircleRoot) -> bool {
+/// For an ellipse at an end (slots 108 and 109, task B.3), and for a larger type that is not 2 (for example a
+/// fixed-radius circle, the decompiled label 10, task G.7).
+fn circle_like_path(g1: &BondGeometry, g2: &BondGeometry, root: CircleRoot) -> LikePath {
     if root.is_minimum_distance() {
-        return true;
+        return LikePath::Result(true);
     }
     let (t1, t2) = (g1.kind.0, g2.kind.0);
     if t1 == 3 || t2 == 3 {
@@ -439,20 +447,119 @@ pub fn circle_like_minimum_distance(g1: &BondGeometry, g2: &BondGeometry, root: 
         );
     }
     let low = |t: i32| u32::try_from(t).is_ok_and(|t| t <= 1);
-    let signs_test = if t2 > t1 {
-        low(t1) && t2 == 2
-    } else {
-        low(t2) && t1 == 2
-    };
-    if !signs_test {
+    let (larger, other_low) = if t2 > t1 { (t2, low(t1)) } else { (t1, low(t2)) };
+    if larger != 2 {
         not_ported(
-            "the help points of DCM2_dm_like_minimum_distance with a circle",
-            0x39_1440,
+            "the larger type that is not 2 (the label 10) of DCM2_dm_like_minimum_distance with a circle",
+            0x39_1510,
             "G.7",
         );
     }
+    if !other_low {
+        return LikePath::HelpPoints;
+    }
     let [s1, s2, s3] = root.signs();
-    if t1 == 2 { t2 != 2 && s1 + s3 == 0 } else { s2 == s3 }
+    LikePath::Result(if t1 == 2 { t2 != 2 && s1 + s3 == 0 } else { s2 == s3 })
+}
+
+/// `DCM2_dm_like_minimum_distance(g1, g2, root, data)` (0x391440) of a pair with a circle (the type 2 or 12) at an
+/// end, without the dimension data: the old form of [`circle_like_minimum_distance_with_help`]. O(1).
+///
+/// # Panics
+///
+/// As [`circle_like_minimum_distance_with_help`], and for two circles, which need the help points of the data.
+#[must_use]
+pub fn circle_like_minimum_distance(g1: &BondGeometry, g2: &BondGeometry, root: CircleRoot) -> bool {
+    match circle_like_path(g1, g2, root) {
+        LikePath::Result(like) => like,
+        LikePath::HelpPoints => not_ported(
+            "the help points of DCM2_dm_like_minimum_distance with a circle",
+            0x39_1440,
+            "G.7",
+        ),
+    }
+}
+
+/// `DCM2_dm_like_minimum_distance(g1, g2, root, data)` (0x391440) of a pair with a circle (the type 2 or 12) at an
+/// end. The result is `true` if the root measures as a minimum distance. O(1).
+///
+/// The tests before the help points (`circle_like_path`) come first:
+///
+/// - A minimum-distance root (`DCM2_dm_is_min_dist_root`, bit 6 clear) gives `true`.
+/// - With t1 and t2 the types of g1 and g2: the larger type (t1 if they are equal) is 2, and the other type is 1 or
+///   less (an unsigned compare). This selects the sign test of the root (the decompiled lines 193 to 220), as
+///   [`circle_like_minimum_distance`] does.
+///
+/// Two circles of the type 2 then go to the decompiled label 27:
+///
+/// 1. h1 and h2 are the help points of the end +32 on g1 and of the end +40 on g2 (`DCM2_dim_end::dm_help_point`,
+///    0x38c0c0).
+/// 2. n1 on g1 and n2 on g2 are the near points (`DCM2_gm_near_point(&n2, g2, g1, &failed)`, 0x5ccef0). A failure gives
+///    `false`.
+/// 3. The turning point of g1 and g2 (`DCM2_gm_turning_point`) reads h1 and h2 and writes them again.
+/// 4. If L ≤ |c1 − c2| (the values of slot 169, `comisd` with `jbe`): the result is `true` if L > |n1 − h1| and
+///    L > |n2 − h2|, thus if the two help points are at the near points. A NaN gives `false`.
+///
+/// Measured with `gdb` in `x2_comsol_circles`: each of the nine calls of two circles (the root 70) takes the step 4,
+/// with |n2 − h2| = 0, and gives `true`.
+///
+/// # Panics
+///
+/// For an ellipse at an end (task B.3), for a larger type that is not 2 (for example a fixed-radius circle, the
+/// decompiled label 10, task G.7), for two concentric circles (L > |c1 − c2|, 0x391846, task G.7), and for the panics
+/// of [`vector_end_help_point`], [`gm_near_point`], and the turning point.
+#[must_use]
+pub fn circle_like_minimum_distance_with_help(
+    g1: &BondGeometry,
+    g2: &BondGeometry,
+    root: CircleRoot,
+    data: &DimensionData,
+    globals: &BondGlobals,
+) -> bool {
+    match circle_like_path(g1, g2, root) {
+        LikePath::Result(like) => like,
+        LikePath::HelpPoints => two_circles_like_minimum_distance(g1, g2, data, globals),
+    }
+}
+
+/// The decompiled label 27 of `DCM2_dm_like_minimum_distance` (0x3916f0 thru 0x391a91) for two circles: refer to
+/// [`circle_like_minimum_distance_with_help`]. O(1).
+fn two_circles_like_minimum_distance(
+    g1: &BondGeometry,
+    g2: &BondGeometry,
+    data: &DimensionData,
+    globals: &BondGlobals,
+) -> bool {
+    let (view, linear) = (&globals.view, globals.linear);
+    let (mut h1, _) = end_help_point(data, 0, g1, globals);
+    let (mut h2, _) = end_help_point(data, 1, g2, globals);
+    let (n1, n2, failed) = gm_near_point(g2, g1, view, linear);
+    if failed {
+        return false;
+    }
+    let (in1, in2) = (h1, h2);
+    help_turning_point(
+        g1,
+        &in1,
+        g2,
+        &in2,
+        &mut h1,
+        &mut h2,
+        view,
+        linear,
+        globals.circle_help_points,
+    );
+    if !jbe(linear, (g1.value(view) - g2.value(view)).length()) {
+        not_ported(
+            "the concentric circles of DCM2_dm_like_minimum_distance",
+            0x39_1846,
+            "G.7",
+        );
+    }
+    if jbe(linear, (n1 - h1.vector(view.state, true)).length()) {
+        return false;
+    }
+    !jbe(linear, (n2 - h2.vector(view.state, true)).length())
 }
 
 #[cfg(test)]

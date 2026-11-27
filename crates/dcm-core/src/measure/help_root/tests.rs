@@ -113,9 +113,55 @@ fn the_like_minimum_distance_test_of_a_circle_reads_the_signs_of_the_root() {
 
 #[test]
 #[should_panic(expected = "the help points of DCM2_dm_like_minimum_distance with a circle (0x391440)")]
-fn the_like_minimum_distance_test_of_two_circles_stops() {
+fn the_like_minimum_distance_test_of_two_circles_without_the_data_stops() {
     let c = circle(0.0, 0.0, 1.0);
     let _ = circle_like_minimum_distance(&c, &c, CircleRoot(79));
+}
+
+/// The data of a TANGENT of two circles with the help vectors `v0` at the end 0 and `v1` at the end 1.
+fn two_circle_data(v0: Vec2, v1: Vec2) -> DimensionData {
+    let kinds = (GeometryKind::CIRCLE, GeometryKind::CIRCLE);
+    let mut data = data_with_help(ConstraintKind::TANGENT, 0, v0, kinds);
+    let mut end = VectorEnd::new(GeometryKind::CIRCLE).expect("a help vector");
+    end.new_vector(v1);
+    data.help_points[1] = true;
+    data.vectors[1] = Some(end);
+    data
+}
+
+#[test]
+fn two_circles_measure_as_a_minimum_distance_if_the_help_points_are_at_the_near_points() {
+    // The near points of the circles at (0, 0) and (3, 0) with the radius 1 are (1, 0) and (2, 0). The root 70 is not
+    // a minimum-distance root, thus the help points decide.
+    let (c1, c2, g) = (circle(0.0, 0.0, 1.0), circle(3.0, 0.0, 1.0), globals());
+    let root = CircleRoot(70);
+    let near = two_circle_data(Vec2::new(1.0, 0.0), Vec2::new(2.0, 0.0));
+    assert!(circle_like_minimum_distance_with_help(&c1, &c2, root, &near, &g));
+    // The help point of the circle 1 on the far side: the turning point keeps (−1, 0), which is not the near point.
+    let far = two_circle_data(Vec2::new(-1.0, 0.0), Vec2::new(2.0, 0.0));
+    assert!(!circle_like_minimum_distance_with_help(&c1, &c2, root, &far, &g));
+    // A minimum-distance root gives true before the help points, and a point with a circle reads the signs of the root.
+    assert!(circle_like_minimum_distance_with_help(
+        &c1,
+        &c2,
+        CircleRoot(1),
+        &far,
+        &g
+    ));
+    let p = point(0.0, 0.0);
+    assert_eq!(
+        circle_like_minimum_distance_with_help(&p, &c1, CircleRoot(79), &far, &g),
+        circle_like_minimum_distance(&p, &c1, CircleRoot(79))
+    );
+}
+
+#[test]
+#[should_panic(expected = "the larger type that is not 2 (the label 10) of DCM2_dm_like_minimum_distance")]
+fn a_fixed_radius_circle_stops_at_the_label_10_of_the_like_minimum_distance_test() {
+    let mut fixed = circle(3.0, 0.0, 1.0);
+    fixed.kind = GeometryKind::FIXED_RADIUS_CIRCLE;
+    let data = two_circle_data(Vec2::new(1.0, 0.0), Vec2::new(2.0, 0.0));
+    let _ = circle_like_minimum_distance_with_help(&circle(0.0, 0.0, 1.0), &fixed, CircleRoot(70), &data, &globals());
 }
 
 #[test]

@@ -84,14 +84,12 @@ fn the_update_of_a_point_and_a_circle_gives_the_bits_of_the_original() {
 }
 
 #[test]
-#[should_panic(expected = "the help points of DCM2_dm_like_minimum_distance with a circle (0x391440)")]
-fn two_tangent_circles_stop_at_the_like_minimum_distance_test_of_two_circles() {
+fn two_tangent_circles_give_the_help_points_of_the_original() {
     // Measured with gdb at 0x395280 and 0x395389 in `x2_comsol_circles` (call 78): the TANGENT 10 of the circles 1 and
     // 2 with the root 70, the help point (1.1, 0.72) at the two ends, and the state 4. Slot 0 of the circle 2 moves it
-    // by (0xBFE6DC0825D91EF0, 0xBCA0000000000000). The two circles of `circle_turning_point` (0x5ce3b0) have a port
-    // (task G.7, part u). The help points of `DCM2_dm_like_minimum_distance` (0x391440) with two circles have no port
-    // (task G.7), and the scenario stops there at step 1334. When they have one, remove the `should_panic`: the
-    // assertions below are the result of the original.
+    // by (0xBFE6DC0825D91EF0, 0xBCA0000000000000). The two circles of `circle_turning_point` (0x5ce3b0) and of the
+    // help points of `DCM2_dm_like_minimum_distance` (0x391440) give the result. The assertions below are the result
+    // of the original.
     let mut app = TestApp::default();
     app.shapes.insert(1, Shape::Circle([0.3, 0.8], 0.8));
     app.shapes.insert(2, Shape::Circle([2.4, 0.6], 0.6));
