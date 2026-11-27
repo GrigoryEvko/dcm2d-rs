@@ -549,3 +549,47 @@ forward! {
     get_v_of_r = "_ZN16dimension_system10get_v_of_rEP6r_nodePP6v_nodePPv" => walks::DCM_get_v_of_r:
         fn(rn: *mut ffi::r_node, vns: *mut *mut ffi::v_node, app_ptrs: *mut *mut c_void) -> c_int;
 }
+
+/// Define a method whose C function takes the first argument of the method before the object, as
+/// `DCM_list_g_nodes(n, ds, ...)` does (the C wrapper 0x39aff0 exchanges the two registers).
+macro_rules! object_second {
+    ($(
+        $(#[$doc:meta])*
+        $name:ident = $symbol:literal => $target:path: fn($first:ident: $first_ty:ty, $($arg:ident: $ty:ty),*) -> $ret:ty;
+    )*) => {$(
+        $(#[$doc])*
+        ///
+        /// # Safety
+        ///
+        /// `this` must be a live object of a constructor of this library. The other arguments must obey the contract of
+        /// the C function.
+        #[unsafe(export_name = $symbol)]
+        pub unsafe extern "C" fn $name(this: *mut ffi::dimension_system, $first: $first_ty, $($arg: $ty),*) -> $ret {
+            // SAFETY: the C function takes the first argument, then the object as its system, then the same arguments
+            // in the same sequence. The caller obeys its contract.
+            unsafe { $target($first, this, $($arg),*) }
+        }
+    )*};
+}
+
+object_second! {
+    /// `dimension_system::list_g_nodes(int, g_node **, void **)` (0x3abdd0). Refer to `DCM_list_g_nodes` (0x39aff0).
+    list_g_nodes = "_ZN16dimension_system12list_g_nodesEiPP6g_nodePPv" => walks::DCM_list_g_nodes:
+        fn(n: c_int, gns: *mut *mut ffi::g_node, app_ptrs: *mut *mut c_void) -> c_int;
+    /// `dimension_system::list_d_nodes(int, d_node **, v_node **, void **)` (0x3ac050). Refer to `DCM_list_d_nodes`
+    /// (0x39b000).
+    list_d_nodes = "_ZN16dimension_system12list_d_nodesEiPP6d_nodePP6v_nodePPv" => walks::DCM_list_d_nodes:
+        fn(n: c_int, dns: *mut *mut ffi::d_node, vns: *mut *mut ffi::v_node, app_ptrs: *mut *mut c_void) -> c_int;
+    /// `dimension_system::list_r_nodes(int, r_node **, v_node **, void **)`. Refer to `DCM_list_r_nodes` (0x39b010).
+    list_r_nodes = "_ZN16dimension_system12list_r_nodesEiPP6r_nodePP6v_nodePPv" => walks::DCM_list_r_nodes:
+        fn(n: c_int, rns: *mut *mut ffi::r_node, vns: *mut *mut ffi::v_node, app_ptrs: *mut *mut c_void) -> c_int;
+    /// `dimension_system::list_e_nodes(int, e_node **, void **)`. Refer to `DCM_list_e_nodes` (0x39b020).
+    list_e_nodes = "_ZN16dimension_system12list_e_nodesEiPP6e_nodePPv" => walks::DCM_list_e_nodes:
+        fn(n: c_int, ens: *mut *mut ffi::e_node, app_ptrs: *mut *mut c_void) -> c_int;
+    /// `dimension_system::list_v_nodes(int, v_node **, void **)`. Refer to `DCM_list_v_nodes` (0x39b030).
+    list_v_nodes = "_ZN16dimension_system12list_v_nodesEiPP6v_nodePPv" => walks::DCM_list_v_nodes:
+        fn(n: c_int, vns: *mut *mut ffi::v_node, app_ptrs: *mut *mut c_void) -> c_int;
+    /// `dimension_system::list_p_nodes(int, p_node **, void **)`. Refer to `DCM_list_p_nodes` (0x39b040).
+    list_p_nodes = "_ZN16dimension_system12list_p_nodesEiPP6p_nodePPv" => walks::DCM_list_p_nodes:
+        fn(n: c_int, pns: *mut *mut ffi::p_node, app_ptrs: *mut *mut c_void) -> c_int;
+}

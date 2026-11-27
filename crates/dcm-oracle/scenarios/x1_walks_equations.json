@@ -1,6 +1,6 @@
 {
   "name": "x1_walks_equations",
-  "description": "X.1 r: the walks DCM_get_X_of_Y of the variables and the equations of the model of e2_equation_g_node, with a free variable 17 and a third equation 18 on the variables 2 and 17. The port has no DCM_add_vr and no DCM_erase_r with equations (task B.2), thus the model has no radius. The steps do the walks after the add, after the erase of the equation 18, and after a re_evaluate, with a small count and null arrays.",
+  "description": "X.1 r: the walks DCM_get_X_of_Y of the variables and the equations of the model of e2_equation_g_node, with a free variable 17 and a third equation 18 on the variables 2 and 17. The port has no DCM_add_vr and no DCM_erase_r with equations (task B.2), thus the model has no radius. The steps do the walks and the lists DCM_list_X_nodes after the add, after the erase of the equation 18, and after a re_evaluate, with a small count and null arrays.",
   "callbacks": [
     "variable_start_value",
     "variable_new_value",
@@ -92,7 +92,15 @@
     { "op": "get_nodes", "id": 15, "to": "v" },
     { "op": "get_nodes", "id": 2, "to": "e", "n": 1 },
     { "op": "get_nodes", "id": 2, "to": "e", "n": 0, "apps": false },
+    { "op": "list_nodes", "kind": "e" },
+    { "op": "list_nodes", "kind": "v" },
+    { "op": "list_nodes", "kind": "d" },
+    { "op": "list_nodes", "kind": "g" },
+    { "op": "list_nodes", "kind": "v", "n": 2, "apps": false },
+    { "op": "list_nodes", "kind": "d", "nodes": false },
     { "op": "erase", "id": 18 },
+    { "op": "list_nodes", "kind": "e" },
+    { "op": "list_nodes", "kind": "v" },
     { "op": "get_nodes", "id": 2, "to": "e" },
     { "op": "get_nodes", "id": 17, "to": "e" },
     { "op": "re_evaluate" },
@@ -101,6 +109,10 @@
     { "op": "get_nodes", "id": 4, "to": "g" },
     { "op": "get_nodes", "id": 4, "to": "v" },
     { "op": "get_nodes", "id": 10, "to": "d" },
-    { "op": "get_nodes", "id": 17, "to": "r" }
+    { "op": "get_nodes", "id": 17, "to": "r" },
+    { "op": "list_nodes", "kind": "e" },
+    { "op": "list_nodes", "kind": "v" },
+    { "op": "list_nodes", "kind": "d" },
+    { "op": "list_nodes", "kind": "g" }
   ]
 }

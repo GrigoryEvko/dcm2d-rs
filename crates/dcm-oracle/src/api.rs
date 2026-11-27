@@ -295,6 +295,18 @@ api_table! {
     get_v_of_e = c"DCM_get_v_of_e": fn(*mut ffi::dimension_system, *mut c_void, c_int, Nodes, Nodes) -> c_int;
     /// `DCM_get_v_of_r(ds, rn, vns, app_ptrs)`
     get_v_of_r = c"DCM_get_v_of_r": fn(*mut ffi::dimension_system, *mut c_void, Nodes, Nodes) -> c_int;
+    /// `DCM_list_g_nodes(n, ds, gns, app_ptrs)`: the count comes before the system
+    list_g_nodes = c"DCM_list_g_nodes": fn(c_int, *mut ffi::dimension_system, Nodes, Nodes) -> c_int;
+    /// `DCM_list_d_nodes(n, ds, dns, vns, app_ptrs)`
+    list_d_nodes = c"DCM_list_d_nodes": fn(c_int, *mut ffi::dimension_system, Nodes, Nodes, Nodes) -> c_int;
+    /// `DCM_list_r_nodes(n, ds, rns, vns, app_ptrs)`
+    list_r_nodes = c"DCM_list_r_nodes": fn(c_int, *mut ffi::dimension_system, Nodes, Nodes, Nodes) -> c_int;
+    /// `DCM_list_e_nodes(n, ds, ens, app_ptrs)`
+    list_e_nodes = c"DCM_list_e_nodes": fn(c_int, *mut ffi::dimension_system, Nodes, Nodes) -> c_int;
+    /// `DCM_list_v_nodes(n, ds, vns, app_ptrs)`
+    list_v_nodes = c"DCM_list_v_nodes": fn(c_int, *mut ffi::dimension_system, Nodes, Nodes) -> c_int;
+    /// `DCM_list_p_nodes(n, ds, pns, app_ptrs)`
+    list_p_nodes = c"DCM_list_p_nodes": fn(c_int, *mut ffi::dimension_system, Nodes, Nodes) -> c_int;
 }
 
 /// The type of an array argument of the walks `DCM_get_X_of_Y` in [`DcmApi`]: an array of node pointers or of

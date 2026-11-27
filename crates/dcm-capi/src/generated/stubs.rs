@@ -932,93 +932,6 @@ pub unsafe extern "C" fn DCM_journal_by_ptr(
 ) -> core::ffi::c_int {
     crate::not_implemented("DCM_journal_by_ptr")
 }
-/// `DCM_list_d_nodes` calls `dimension_system::list_d_nodes(int, d_node **, v_node **, void **)`.
-///
-/// - Return type: the wrapped method: the MSVC name of the same method in the DLL
-/// - Argument order: single class: the System V order is the position order
-///
-/// # Safety
-///
-/// Each pointer argument must be valid in the contract of the original library.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn DCM_list_d_nodes(
-    n: core::ffi::c_int,
-    ds: *mut ffi::dimension_system,
-    dns: *mut *mut ffi::d_node,
-    vns: *mut *mut ffi::v_node,
-    app_ptrs: *mut *mut core::ffi::c_void,
-) -> core::ffi::c_int {
-    crate::not_implemented("DCM_list_d_nodes")
-}
-/// `DCM_list_e_nodes` calls `dimension_system::list_e_nodes(int, e_node **, void **)`.
-///
-/// - Return type: the wrapped method: the MSVC name of the same method in the DLL
-/// - Argument order: single class: the System V order is the position order
-///
-/// # Safety
-///
-/// Each pointer argument must be valid in the contract of the original library.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn DCM_list_e_nodes(
-    n: core::ffi::c_int,
-    ds: *mut ffi::dimension_system,
-    ens: *mut *mut ffi::e_node,
-    app_ptrs: *mut *mut core::ffi::c_void,
-) -> core::ffi::c_int {
-    crate::not_implemented("DCM_list_e_nodes")
-}
-/// `DCM_list_g_nodes` calls `dimension_system::list_g_nodes(int, g_node **, void **)`.
-///
-/// - Return type: the wrapped method: the MSVC name of the same method in the DLL
-/// - Argument order: single class: the System V order is the position order
-///
-/// # Safety
-///
-/// Each pointer argument must be valid in the contract of the original library.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn DCM_list_g_nodes(
-    n: core::ffi::c_int,
-    ds: *mut ffi::dimension_system,
-    gns: *mut *mut ffi::g_node,
-    app_ptrs: *mut *mut core::ffi::c_void,
-) -> core::ffi::c_int {
-    crate::not_implemented("DCM_list_g_nodes")
-}
-/// `DCM_list_p_nodes` calls `dimension_system::list_p_nodes(int, p_node **, void **)`.
-///
-/// - Return type: the wrapped method: the MSVC name of the same method in the DLL
-/// - Argument order: single class: the System V order is the position order
-///
-/// # Safety
-///
-/// Each pointer argument must be valid in the contract of the original library.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn DCM_list_p_nodes(
-    n: core::ffi::c_int,
-    ds: *mut ffi::dimension_system,
-    pns: *mut *mut ffi::p_node,
-    app_ptrs: *mut *mut core::ffi::c_void,
-) -> core::ffi::c_int {
-    crate::not_implemented("DCM_list_p_nodes")
-}
-/// `DCM_list_r_nodes` calls `dimension_system::list_r_nodes(int, r_node **, v_node **, void **)`.
-///
-/// - Return type: the wrapped method: the MSVC name of the same method in the DLL
-/// - Argument order: single class: the System V order is the position order
-///
-/// # Safety
-///
-/// Each pointer argument must be valid in the contract of the original library.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn DCM_list_r_nodes(
-    n: core::ffi::c_int,
-    ds: *mut ffi::dimension_system,
-    rns: *mut *mut ffi::r_node,
-    vns: *mut *mut ffi::v_node,
-    app_ptrs: *mut *mut core::ffi::c_void,
-) -> core::ffi::c_int {
-    crate::not_implemented("DCM_list_r_nodes")
-}
 /// `DCM_list_singular_d_nodes` calls `dimension_system::list_singular_d_nodes(int *, int, d_node **, void **)`.
 ///
 /// - Return type: the wrapped method: the MSVC name of the same method in the DLL
@@ -1072,23 +985,6 @@ pub unsafe extern "C" fn DCM_list_singular_r_nodes(
     app_ptrs: *mut *mut core::ffi::c_void,
 ) -> ffi::DCM_dos_status {
     crate::not_implemented("DCM_list_singular_r_nodes")
-}
-/// `DCM_list_v_nodes` calls `dimension_system::list_v_nodes(int, v_node **, void **)`.
-///
-/// - Return type: the wrapped method: the MSVC name of the same method in the DLL
-/// - Argument order: single class: the System V order is the position order
-///
-/// # Safety
-///
-/// Each pointer argument must be valid in the contract of the original library.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn DCM_list_v_nodes(
-    n: core::ffi::c_int,
-    ds: *mut ffi::dimension_system,
-    vns: *mut *mut ffi::v_node,
-    app_ptrs: *mut *mut core::ffi::c_void,
-) -> core::ffi::c_int {
-    crate::not_implemented("DCM_list_v_nodes")
 }
 /// `DCM_measured_value` calls `dimension_system::measured_value(d_node *, double *)`.
 ///

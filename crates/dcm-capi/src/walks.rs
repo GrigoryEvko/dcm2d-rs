@@ -102,6 +102,154 @@ unsafe fn walk(
     unsafe { with_system(ds, name, 0, work) }
 }
 
+/// The work of each list `DCM_list_*_nodes`: do the list of `run`, write the entries into the arrays that are not
+/// null, and return the count. `arrays` holds the nodes, the variables of the d nodes or r nodes (null for the other
+/// lists), and the application pointers. O(k) in the entries, plus the list.
+///
+/// # Safety
+///
+/// `ds` must be a live system of this library. Each array must be null or have room for n entries.
+unsafe fn list(
+    ds: *mut ffi::dimension_system,
+    name: &str,
+    arrays: [*mut *mut c_void; 3],
+    run: impl FnOnce(&System<CApp>) -> Walk,
+) -> c_int {
+    let [nodes, variables, apps] = arrays;
+    let work = |system: &mut System<CApp>| {
+        let result = run(system);
+        for (k, &(index, listed, app)) in result.written.iter().enumerate() {
+            if !nodes.is_null() {
+                let pointer = system.app.pointer(node_id(listed));
+                // SAFETY: the caller guarantees that the array has room for n entries, and the core writes the
+                // entries 0 thru n − 1 only.
+                unsafe { nodes.add(index).write(pointer) };
+            }
+            if !variables.is_null() {
+                let variable = result.variables.get(k).copied().flatten();
+                let pointer = variable.map_or(core::ptr::null_mut(), |v| system.app.pointer(node_id(v)));
+                // SAFETY: as above, for the array of the variables.
+                unsafe { variables.add(index).write(pointer) };
+            }
+            if !apps.is_null() {
+                // SAFETY: as above, for the array of the application pointers.
+                unsafe { apps.add(index).write(app.as_raw()) };
+            }
+        }
+        result.count
+    };
+    // SAFETY: the caller guarantees that `ds` is a live system of this library.
+    unsafe { with_system(ds, name, 0, work) }
+}
+
+/// `DCM_list_g_nodes(n, ds, gns, app_ptrs)` (0x39aff0): `dimension_system::list_g_nodes` (0x3abdd0) calls the manager
+/// (0x693d40) with the list type 0. Refer to `System::list_of_g_nodes`.
+///
+/// # Safety
+///
+/// `ds` must be a live system of this library. Each array must be null or have room for n entries.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn DCM_list_g_nodes(
+    n: c_int,
+    ds: *mut ffi::dimension_system,
+    gns: *mut *mut ffi::g_node,
+    app_ptrs: *mut *mut c_void,
+) -> c_int {
+    let arrays = [gns.cast(), core::ptr::null_mut(), app_ptrs];
+    // SAFETY: the caller obeys the contract of the helper.
+    unsafe { list(ds, "DCM_list_g_nodes", arrays, |s| s.list_of_g_nodes(n)) }
+}
+
+/// `DCM_list_d_nodes(n, ds, dns, vns, app_ptrs)` (0x39b000): `dimension_system::list_d_nodes` (0x3ac050) calls the
+/// manager (0x693dd0) with the list type 0. Refer to `System::list_of_d_nodes`.
+///
+/// # Safety
+///
+/// `ds` must be a live system of this library. Each array must be null or have room for n entries.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn DCM_list_d_nodes(
+    n: c_int,
+    ds: *mut ffi::dimension_system,
+    dns: *mut *mut ffi::d_node,
+    vns: *mut *mut ffi::v_node,
+    app_ptrs: *mut *mut c_void,
+) -> c_int {
+    let arrays = [dns.cast(), vns.cast(), app_ptrs];
+    // SAFETY: the caller obeys the contract of the helper.
+    unsafe { list(ds, "DCM_list_d_nodes", arrays, |s| s.list_of_d_nodes(n)) }
+}
+
+/// `DCM_list_r_nodes(n, ds, rns, vns, app_ptrs)` (0x39b010): the manager (0x693e80). Refer to
+/// `System::list_of_r_nodes`.
+///
+/// # Safety
+///
+/// `ds` must be a live system of this library. Each array must be null or have room for n entries.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn DCM_list_r_nodes(
+    n: c_int,
+    ds: *mut ffi::dimension_system,
+    rns: *mut *mut ffi::r_node,
+    vns: *mut *mut ffi::v_node,
+    app_ptrs: *mut *mut c_void,
+) -> c_int {
+    let arrays = [rns.cast(), vns.cast(), app_ptrs];
+    // SAFETY: the caller obeys the contract of the helper.
+    unsafe { list(ds, "DCM_list_r_nodes", arrays, |s| s.list_of_r_nodes(n)) }
+}
+
+/// `DCM_list_e_nodes(n, ds, ens, app_ptrs)` (0x39b020): the manager (0x693f20). Refer to `System::list_of_e_nodes`.
+///
+/// # Safety
+///
+/// `ds` must be a live system of this library. Each array must be null or have room for n entries.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn DCM_list_e_nodes(
+    n: c_int,
+    ds: *mut ffi::dimension_system,
+    ens: *mut *mut ffi::e_node,
+    app_ptrs: *mut *mut c_void,
+) -> c_int {
+    let arrays = [ens.cast(), core::ptr::null_mut(), app_ptrs];
+    // SAFETY: the caller obeys the contract of the helper.
+    unsafe { list(ds, "DCM_list_e_nodes", arrays, |s| s.list_of_e_nodes(n)) }
+}
+
+/// `DCM_list_v_nodes(n, ds, vns, app_ptrs)` (0x39b030): the manager (0x693fa0). Refer to `System::list_of_v_nodes`.
+///
+/// # Safety
+///
+/// `ds` must be a live system of this library. Each array must be null or have room for n entries.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn DCM_list_v_nodes(
+    n: c_int,
+    ds: *mut ffi::dimension_system,
+    vns: *mut *mut ffi::v_node,
+    app_ptrs: *mut *mut c_void,
+) -> c_int {
+    let arrays = [vns.cast(), core::ptr::null_mut(), app_ptrs];
+    // SAFETY: the caller obeys the contract of the helper.
+    unsafe { list(ds, "DCM_list_v_nodes", arrays, |s| s.list_of_v_nodes(n)) }
+}
+
+/// `DCM_list_p_nodes(n, ds, pns, app_ptrs)` (0x39b040): the manager (0x694020). Refer to `System::list_of_p_nodes`.
+///
+/// # Safety
+///
+/// `ds` must be a live system of this library. Each array must be null or have room for n entries.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn DCM_list_p_nodes(
+    n: c_int,
+    ds: *mut ffi::dimension_system,
+    pns: *mut *mut ffi::p_node,
+    app_ptrs: *mut *mut c_void,
+) -> c_int {
+    let _ = n;
+    let arrays = [pns.cast(), core::ptr::null_mut(), app_ptrs];
+    // SAFETY: the caller obeys the contract of the helper.
+    unsafe { list(ds, "DCM_list_p_nodes", arrays, |s| s.list_of_p_nodes()) }
+}
+
 /// The work of the walks from a p node: the manager reads the node with no check. The core makes no p node, thus each
 /// pointer stops the process.
 ///

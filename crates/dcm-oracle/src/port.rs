@@ -1373,6 +1373,7 @@ pub const fn op_name(step: &Step) -> &'static str {
         Step::AllBehaviourVersions { .. } => "all_behaviour_versions",
         Step::OptionQuery { .. } => "option_query",
         Step::GetNodes { .. } => "get_nodes",
+        Step::ListNodes { .. } => "list_nodes",
     }
 }
 
@@ -1707,6 +1708,13 @@ impl PortPlay {
                 Ok(())
             }
             Step::GetNodes { id, to, n, nodes, apps } => self.get_nodes(*id, *to, *n, [*nodes, *apps]),
+            Step::ListNodes {
+                kind,
+                n,
+                nodes,
+                variables,
+                apps,
+            } => self.list_nodes(*kind, *n, [*nodes, *variables, *apps]),
         })
     }
 
@@ -2623,6 +2631,55 @@ impl PortPlay {
             }
         }
         let out = slots.into_iter().flatten().collect();
+        self.finish_with(&name, out, Some(Value::Int(walk.count.into())));
+        Ok(())
+    }
+
+    /// The step `list_nodes`: the list `DCM_list_<kind>_nodes` of the port, as the C runner records it. `arrays`
+    /// gives `false` for a null array: the nodes, the variables, and the application pointers.
+    fn list_nodes(&mut self, kind: char, n: i32, arrays: [bool; 3]) -> StepOutcome {
+        if !"gevpdr".contains(kind) {
+            self.not_done(
+                "list_nodes",
+                format!("the library has no function DCM_list_{kind}_nodes"),
+            );
+            return Ok(());
+        }
+        let with_variables = matches!(kind, 'd' | 'r');
+        let name = format!("DCM_list_{kind}_nodes");
+        let mut args = vec![Value::Int(n.into()), Value::Int(i64::from(arrays[0]))];
+        if with_variables {
+            args.push(Value::Int(i64::from(arrays[1])));
+        }
+        args.push(Value::Int(i64::from(arrays[2])));
+        self.call(&name, args);
+        let walk = self.guarded(|system| match kind {
+            'g' => system.list_of_g_nodes(n),
+            'e' => system.list_of_e_nodes(n),
+            'v' => system.list_of_v_nodes(n),
+            'd' => system.list_of_d_nodes(n),
+            'r' => system.list_of_r_nodes(n),
+            _ => system.list_of_p_nodes(),
+        })?;
+        let mut slots: [[Value; WALK_BUFFER]; 3] = std::array::from_fn(|_| std::array::from_fn(|_| Value::Null));
+        // The C runner numbers the new pointers of the buffers in their sequence: all nodes, then all variables.
+        for &(index, node, _) in walk.written.iter().filter(|_| arrays[0]) {
+            slots[0][index] = self.system.app.number(walked_pointer(node));
+        }
+        for (k, &(index, _, _)) in walk.written.iter().enumerate().filter(|_| arrays[1]) {
+            if let Some(variable) = walk.variables.get(k).copied().flatten() {
+                slots[1][index] = self.system.app.number(walked_pointer(variable));
+            }
+        }
+        for &(index, _, app) in walk.written.iter().filter(|_| arrays[2]) {
+            slots[2][index] = self.system.app.app_value(app);
+        }
+        let [nodes, variables, apps] = slots;
+        let mut out: Vec<Value> = nodes.into_iter().collect();
+        if with_variables {
+            out.extend(variables);
+        }
+        out.extend(apps);
         self.finish_with(&name, out, Some(Value::Int(walk.count.into())));
         Ok(())
     }

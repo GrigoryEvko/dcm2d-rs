@@ -289,11 +289,13 @@ pub(crate) fn validate_steps(scenario: &Scenario, model: &Model) -> Result<(), E
             Step::ApplicationPointer { id } => need(*id, Accept::Nodes, "application_pointer")?,
             Step::ChangePointer { id, .. } => need(*id, Accept::Nodes, "change_pointer")?,
             Step::LastEvaluationType { id: Some(id) } => need(*id, Accept::Nodes, "last_evaluation_type")?,
-            Step::GetNodes { id, n, .. } => {
-                need(*id, Accept::Nodes, "get_nodes")?;
+            Step::GetNodes { n, .. } | Step::ListNodes { n, .. } => {
+                if let Step::GetNodes { id, .. } = step {
+                    need(*id, Accept::Nodes, "get_nodes")?;
+                }
                 if usize::try_from(*n).is_ok_and(|n| n > WALK_BUFFER) {
                     return Err(Error::new(format!(
-                        "the step get_nodes has n = {n}. Give {WALK_BUFFER} or less: each buffer has room for \
+                        "the step has n = {n}. Give {WALK_BUFFER} or less: each buffer has room for \
                          {WALK_BUFFER} entries"
                     )));
                 }
@@ -621,6 +623,13 @@ impl Play<'_> {
             }
             Step::AllBehaviourVersions { n } => self.all_behaviour_versions(*n),
             Step::GetNodes { id, to, n, nodes, apps } => self.get_nodes(*id, *to, *n, [*nodes, *apps]),
+            Step::ListNodes {
+                kind,
+                n,
+                nodes,
+                variables,
+                apps,
+            } => self.list_nodes(*kind, *n, [*nodes, *variables, *apps]),
             Step::OptionQuery { key, default } => {
                 let (name, query) = if *default {
                     ("DCM_option_default", api.option_default)
@@ -1361,6 +1370,59 @@ impl Play<'_> {
             .iter()
             .flatten()
             .map(|pointer| pointer_value(*pointer))
+            .collect();
+        self.finish_return(Some(int(result)), out);
+    }
+
+    /// The step `list_nodes`: `DCM_list_<kind>_nodes` with buffers of [`WALK_BUFFER`] null entries. `arrays` gives
+    /// `false` for a null array: the nodes, the variables, and the application pointers. Only the lists of the d
+    /// nodes and the r nodes have the array of the variables. The log gives the call arguments (the count and the
+    /// flags of the arrays of the function), the result, and all the entries of the buffers of the function.
+    fn list_nodes(&self, kind: char, n: c_int, arrays: [bool; 3]) {
+        let api = self.api;
+        let (plain, with_variables) = match kind {
+            'g' => (Some(api.list_g_nodes), None),
+            'e' => (Some(api.list_e_nodes), None),
+            'v' => (Some(api.list_v_nodes), None),
+            'p' => (Some(api.list_p_nodes), None),
+            'd' => (None, Some(api.list_d_nodes)),
+            'r' => (None, Some(api.list_r_nodes)),
+            _ => {
+                not_done(
+                    "list_nodes",
+                    format!("the library has no function DCM_list_{kind}_nodes"),
+                );
+                return;
+            }
+        };
+        let mut buffers = [[std::ptr::null_mut::<c_void>(); WALK_BUFFER]; 3];
+        let [node_array, variable_array, app_array] = [0, 1, 2].map(|index| {
+            if arrays[index] {
+                buffers[index].as_mut_ptr()
+            } else {
+                std::ptr::null_mut()
+            }
+        });
+        let mut args = vec![int(n), int(arrays[0].into())];
+        if with_variables.is_some() {
+            args.push(int(arrays[1].into()));
+        }
+        args.push(int(arrays[2].into()));
+        let ds = self.ds;
+        let result = self.call(&format!("DCM_list_{kind}_nodes"), args, || {
+            match (plain, with_variables) {
+                // SAFETY: `ds` is active, and each array is null or has room for WALK_BUFFER entries: n is WALK_BUFFER or
+                // less (`validate_steps`).
+                (Some(f), _) => unsafe { f(n, ds, node_array, app_array) },
+                // SAFETY: as above.
+                (None, Some(f)) => unsafe { f(n, ds, node_array, variable_array, app_array) },
+                (None, None) => unreachable!("each kind has one function"),
+            }
+        });
+        let used: &[usize] = if with_variables.is_some() { &[0, 1, 2] } else { &[0, 2] };
+        let out = (used.iter())
+            .flat_map(|&index| buffers[index])
+            .map(|pointer| pointer_value(pointer))
             .collect();
         self.finish_return(Some(int(result)), out);
     }

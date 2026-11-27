@@ -583,6 +583,25 @@ pub enum Step {
         #[serde(default = "yes", skip_serializing_if = "Clone::clone")]
         apps: bool,
     },
+    /// `DCM_list_X_nodes(n, ds, nodes, app_ptrs)`, or `DCM_list_X_nodes(n, ds, nodes, variables, app_ptrs)` for the d
+    /// nodes and the r nodes. The buffers have [`WALK_BUFFER`] entries, each null at the start. The log gives the
+    /// result and all entries of the buffers.
+    ListNodes {
+        /// The letter X of the kind: `d`, `e`, `g`, `p`, `r`, or `v`
+        kind: char,
+        /// The count n: [`WALK_BUFFER`] or less. The default is [`WALK_BUFFER`]
+        #[serde(default = "walk_buffer")]
+        n: i32,
+        /// `false` gives a null array of nodes
+        #[serde(default = "yes", skip_serializing_if = "Clone::clone")]
+        nodes: bool,
+        /// `false` gives a null array of variables (the d nodes and the r nodes only)
+        #[serde(default = "yes", skip_serializing_if = "Clone::clone")]
+        variables: bool,
+        /// `false` gives a null array of application pointers
+        #[serde(default = "yes", skip_serializing_if = "Clone::clone")]
+        apps: bool,
+    },
 }
 
 /// The number of entries in each buffer of [`Step::GetNodes`].
