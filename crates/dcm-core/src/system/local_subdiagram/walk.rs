@@ -500,6 +500,25 @@ mod tests {
         assert_eq!(sub.g[0].node, m.variable);
     }
 
+    /// The variable member gets a record with one column, the angle scale 1.0, and no reference point
+    /// (`init_numeric_g`, 0xab7f00), and `remove_equivalence_with` of a variable record changes nothing (0xabfc60).
+    #[test]
+    fn the_variable_record_has_one_column_and_no_equivalence() {
+        let mut m = point_model();
+        let mut sub = super::super::new_local_subdiagram(m.point);
+        m.s.collect_local_members(&mut sub);
+        m.s.estimate_size(&mut sub);
+        m.s.init_numerics(&mut sub);
+        let r = &sub.g[0];
+        assert_eq!(r.node, m.variable);
+        assert_eq!((r.index, r.columns.clone(), r.fixed.clone()), (1, vec![1], vec![0]));
+        assert_eq!((r.angle_scale, r.reference.x, r.reference.y), (1.0, 0.0, 0.0));
+        let before = sub.clone();
+        let record = crate::numeric::children::Record::Member(0);
+        assert_eq!(m.s.remove_equivalence_with(&mut sub, record, 1, false), (false, 0.0));
+        assert_eq!(sub, before);
+    }
+
     /// A linear equation of the variable is an e record of the walk of the variable, and it subtracts 1 from a2. Thus
     /// the code is 0, as for the points of `x2_comsol_fillet` (step 1135).
     #[test]

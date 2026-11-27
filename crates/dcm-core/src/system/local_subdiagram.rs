@@ -167,7 +167,12 @@ impl<F: Application> System<F> {
                 self.g_nodes[g].equal_size.is_none(),
                 "an equal size member of locate_subdiagram (0x6873a0) comes with task N.3"
             );
-            if !self.is_public_variable(g) {
+            if self.is_public_variable(g) {
+                assert!(
+                    self.public_variable(g).kind != 1,
+                    "DCM2_variable_g_node::angular_freedoms (0xb7c2b0) of an angle variable comes with task N.3"
+                );
+            } else {
                 counts.plain += 1;
             }
             let kind = self.geometry(g).kind;
