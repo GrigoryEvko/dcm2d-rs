@@ -86,6 +86,7 @@ pub mod undo;
 pub mod variable_output;
 pub mod variable_solve;
 pub mod variables;
+pub mod versions;
 
 use dcm_frustum::app::Application;
 

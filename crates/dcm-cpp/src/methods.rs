@@ -8,7 +8,7 @@
 use core::ffi::{c_int, c_void};
 
 use dcm_capi::frustum::CApp;
-use dcm_capi::{accessors, balance, curves, edit, equations, patterns, query, solve, system};
+use dcm_capi::{accessors, balance, curves, edit, equations, patterns, query, solve, system, versions};
 use dcm_core::manager::Resolutions;
 use dcm_core::system::System;
 use dcm_types::enums::{EvaluationType, SolvingMode};
@@ -465,4 +465,27 @@ forward! {
     /// `dimension_system::last_evaluation_type(p_node *)` (0x3b7160). Refer to `DCM_last_evaluation_type_p` (0x39ae70).
     last_evaluation_type_p = "_ZN16dimension_system20last_evaluation_typeEP6p_node"
         => accessors::DCM_last_evaluation_type_p: fn(pn: *mut ffi::p_node) -> ffi::DCM_evaluation_type;
+    /// `dimension_system::get_version(DCM_version_info *)` (0x3b7500). Refer to `DCM_get_version` (0x39aa10).
+    get_version = "_ZN16dimension_system11get_versionEP16DCM_version_info"
+        => versions::DCM_get_version: fn(version_info: *mut ffi::DCM_version_info);
+    /// `dimension_system::get_behaviour_version(DCM_version_info *)` (0x3b2bd0). Refer to `DCM_get_behaviour_version`
+    /// (0x39b280).
+    get_behaviour_version = "_ZN16dimension_system21get_behaviour_versionEP16DCM_version_info"
+        => versions::DCM_get_behaviour_version:
+            fn(version_info: *mut ffi::DCM_version_info) -> ffi::DCM_behaviour_version_result;
+    /// `dimension_system::set_behaviour_version(DCM_version_info)` (0x3b29e0). Refer to `DCM_set_behaviour_version`
+    /// (0x39b270).
+    set_behaviour_version = "_ZN16dimension_system21set_behaviour_versionE16DCM_version_info"
+        => versions::DCM_set_behaviour_version:
+            fn(version: ffi::DCM_version_info) -> ffi::DCM_behaviour_version_result;
+    /// `dimension_system::get_all_behaviour_versions(int, DCM_version_info *)` (0x3b2e00). Refer to
+    /// `DCM_get_all_behaviour_versions` (0x39b290).
+    get_all_behaviour_versions = "_ZN16dimension_system26get_all_behaviour_versionsEiP16DCM_version_info"
+        => versions::DCM_get_all_behaviour_versions: fn(n: c_int, version_info: *mut ffi::DCM_version_info) -> c_int;
+    /// `dimension_system::option_state(int, int *)` (0x3b1320). Refer to `DCM_option_state` (0x39af20).
+    option_state = "_ZN16dimension_system12option_stateEiPi"
+        => versions::DCM_option_state: fn(n: c_int, counts: *mut c_int) -> ffi::DCM_set_option_return;
+    /// `dimension_system::option_default(int, int *)` (0x3b14e0). Refer to `DCM_option_default` (0x39af30).
+    option_default = "_ZN16dimension_system14option_defaultEiPi"
+        => versions::DCM_option_default: fn(n: c_int, counts: *mut c_int) -> ffi::DCM_set_option_return;
 }

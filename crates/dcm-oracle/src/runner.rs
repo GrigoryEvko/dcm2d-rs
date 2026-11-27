@@ -15,7 +15,7 @@ use crate::frustum::{self, ActiveSession, Session, ValueReader, with_session};
 use crate::loader::{Error, Library, Oracle};
 use crate::log::{Entry, F64, Log, Value};
 use crate::model::{Model, Node, Pattern, Term, app_pointer};
-use crate::scenario::{Drag, EnumValue, PatternKind, Scenario, Shape, SplineSpec, Step};
+use crate::scenario::{Drag, EnumValue, PatternKind, Scenario, Shape, SplineSpec, Step, VERSION_BUFFER};
 
 /// A node of the library, by the kind of its pointer.
 #[derive(Clone, Copy, Debug)]
@@ -289,6 +289,14 @@ pub(crate) fn validate_steps(scenario: &Scenario, model: &Model) -> Result<(), E
             Step::ApplicationPointer { id } => need(*id, Accept::Nodes, "application_pointer")?,
             Step::ChangePointer { id, .. } => need(*id, Accept::Nodes, "change_pointer")?,
             Step::LastEvaluationType { id: Some(id) } => need(*id, Accept::Nodes, "last_evaluation_type")?,
+            Step::AllBehaviourVersions { n } => {
+                if usize::try_from(*n).is_ok_and(|n| n > VERSION_BUFFER) {
+                    return Err(Error::new(format!(
+                        "the step all_behaviour_versions has n = {n}. Give {VERSION_BUFFER} or less: the buffer has \
+                         room for {VERSION_BUFFER} versions"
+                    )));
+                }
+            }
             Step::SplineEvaluator {
                 geometry, derivatives, ..
             } => {
@@ -592,6 +600,28 @@ impl Play<'_> {
             Step::ApplicationPointer { id } => self.application_pointer(*id),
             Step::ChangePointer { id, app } => self.change_pointer(*id, *app),
             Step::LastEvaluationType { id } => self.last_evaluation_type(*id),
+            Step::GetVersion => self.get_version(),
+            Step::BehaviourVersion => self.behaviour_version(),
+            Step::SetBehaviourVersion { version } => {
+                let info = version_info(*version);
+                let args = version.iter().copied().map(int).collect();
+                // SAFETY: `ds` is active. The struct goes by value.
+                self.int_call("DCM_set_behaviour_version", args, || unsafe {
+                    (api.set_behaviour_version)(ds, info).0
+                });
+            }
+            Step::AllBehaviourVersions { n } => self.all_behaviour_versions(*n),
+            Step::OptionQuery { key, default } => {
+                let (name, query) = if *default {
+                    ("DCM_option_default", api.option_default)
+                } else {
+                    ("DCM_option_state", api.option_state)
+                };
+                let mut value: c_int = -7;
+                // SAFETY: `ds` is active, and `value` is one writable `int`.
+                let result = self.call(name, vec![int(*key)], || unsafe { query(ds, *key, &raw mut value) });
+                self.finish_return(Some(int(result.0)), vec![int(value)]);
+            }
             Step::Snapshot => {
                 with_session(|session| {
                     let entries: Vec<Entry> = session
@@ -1166,4 +1196,53 @@ impl Play<'_> {
         };
         self.int_call(name, vec![pointer_value(node.raw())], run);
     }
+
+    /// The step `get_version`: `DCM_get_version`. The struct holds −1 at the start.
+    fn get_version(&self) {
+        let (api, ds) = (self.api, self.ds);
+        let mut info = version_info([-1; 3]);
+        // SAFETY: `ds` is active, and `info` is one writable struct.
+        self.call("DCM_get_version", Vec::new(), || unsafe {
+            (api.get_version)(ds, &raw mut info)
+        });
+        self.finish_return(None, version_values(&info));
+    }
+
+    /// The step `behaviour_version`: `DCM_get_behaviour_version`. The struct holds −1 at the start.
+    fn behaviour_version(&self) {
+        let (api, ds) = (self.api, self.ds);
+        let mut info = version_info([-1; 3]);
+        // SAFETY: `ds` is active, and `info` is one writable struct.
+        let result = self.call("DCM_get_behaviour_version", Vec::new(), || unsafe {
+            (api.get_behaviour_version)(ds, &raw mut info)
+        });
+        self.finish_return(Some(int(result.0)), version_values(&info));
+    }
+
+    /// The step `all_behaviour_versions`: `DCM_get_all_behaviour_versions` with a buffer of [`VERSION_BUFFER`]
+    /// versions, each −1 at the start.
+    fn all_behaviour_versions(&self, n: c_int) {
+        let (api, ds) = (self.api, self.ds);
+        let mut buffer = [version_info([-1; 3]); VERSION_BUFFER];
+        // SAFETY: `ds` is active, and the buffer has room for the versions that the library copies: `n` is
+        // `VERSION_BUFFER` or less (`validate_steps`), and a negative `n` copies all the versions, one in 78.3.0.
+        let result = self.call("DCM_get_all_behaviour_versions", vec![int(n)], || unsafe {
+            (api.get_all_behaviour_versions)(ds, n, buffer.as_mut_ptr())
+        });
+        self.finish_return(Some(int(result)), buffer.iter().flat_map(version_values).collect());
+    }
+}
+
+/// Return the C struct of a version.
+const fn version_info(version: [c_int; 3]) -> ffi::DCM_version_info {
+    ffi::DCM_version_info {
+        major: version[0],
+        minor: version[1],
+        patch: version[2],
+    }
+}
+
+/// Return the three log values of a version: the major, minor, and patch values.
+pub(crate) fn version_values(info: &ffi::DCM_version_info) -> Vec<Value> {
+    [info.major, info.minor, info.patch].map(int).to_vec()
 }

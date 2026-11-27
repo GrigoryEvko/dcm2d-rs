@@ -239,4 +239,20 @@ api_table! {
     /// `DCM_last_evaluation_type_p(ds, p)`
     last_evaluation_type_p = c"DCM_last_evaluation_type_p":
         fn(*mut ffi::dimension_system, *mut ffi::p_node) -> ffi::DCM_evaluation_type;
+    /// `DCM_get_version(ds, version_info)`
+    get_version = c"DCM_get_version": fn(*mut ffi::dimension_system, *mut ffi::DCM_version_info);
+    /// `DCM_get_behaviour_version(ds, version_info)`
+    get_behaviour_version = c"DCM_get_behaviour_version":
+        fn(*mut ffi::dimension_system, *mut ffi::DCM_version_info) -> ffi::DCM_behaviour_version_result;
+    /// `DCM_set_behaviour_version(ds, version)`: the struct goes by value
+    set_behaviour_version = c"DCM_set_behaviour_version":
+        fn(*mut ffi::dimension_system, ffi::DCM_version_info) -> ffi::DCM_behaviour_version_result;
+    /// `DCM_get_all_behaviour_versions(ds, n, version_info)`
+    get_all_behaviour_versions = c"DCM_get_all_behaviour_versions":
+        fn(*mut ffi::dimension_system, c_int, *mut ffi::DCM_version_info) -> c_int;
+    /// `DCM_option_state(ds, key, value)`
+    option_state = c"DCM_option_state": fn(*mut ffi::dimension_system, c_int, *mut c_int) -> ffi::DCM_set_option_return;
+    /// `DCM_option_default(ds, key, value)`
+    option_default = c"DCM_option_default":
+        fn(*mut ffi::dimension_system, c_int, *mut c_int) -> ffi::DCM_set_option_return;
 }

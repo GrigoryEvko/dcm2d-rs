@@ -23,6 +23,10 @@ use dcm_capi::solve::DCM_re_evaluate;
 use dcm_capi::system::{
     DCM_delete_dimension_system, DCM_dimension_system1, DCM_dimension_system3, DCM_register_frustum_functions,
 };
+use dcm_capi::versions::{
+    DCM_get_all_behaviour_versions, DCM_get_behaviour_version, DCM_get_version, DCM_option_default, DCM_option_state,
+    DCM_set_behaviour_version,
+};
 use dcm_types::enums::{ConstraintBalanceResult, EvaluationType, Option as DcmOption};
 use dcm_types::ffi;
 
@@ -231,6 +235,33 @@ fn the_accessors_give_and_change_the_pointers_of_the_application() {
         DCM_delete_dimension_system(ds);
     }
     assert_eq!(take_log().len(), 3);
+}
+
+#[test]
+fn the_version_queries_give_78_3_0_and_the_option_queries_give_the_values() {
+    let _serial = SERIAL.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let ds = DCM_dimension_system1(app(0));
+    let version = |major, minor, patch| ffi::DCM_version_info { major, minor, patch };
+    // SAFETY: `ds` is live. Each pointer points to writable memory of the size that the function writes.
+    unsafe {
+        let mut info = version(-1, -1, -1);
+        DCM_get_version(ds, &raw mut info);
+        assert_eq!((info.major, info.minor, info.patch), (78, 3, 0));
+        assert_eq!(DCM_get_behaviour_version(ds, core::ptr::null_mut()).0, 2);
+        assert_eq!(DCM_set_behaviour_version(ds, version(78, 3, 999)).0, 0);
+        assert_eq!(DCM_set_behaviour_version(ds, version(78, 3, 1)).0, 1);
+        let mut all = [version(-1, -1, -1); 2];
+        assert_eq!(DCM_get_all_behaviour_versions(ds, 0, all.as_mut_ptr()), 1);
+        assert_eq!(all[0].major, -1);
+        assert_eq!(DCM_get_all_behaviour_versions(ds, -3, all.as_mut_ptr()), 1);
+        assert_eq!((all[0].major, all[1].major), (78, -1));
+        let mut value = 0;
+        assert_eq!(DCM_option_default(ds, 10060, &raw mut value).0, 1);
+        assert_eq!(value, 420);
+        assert_eq!(DCM_option_state(ds, 12345, &raw mut value).0, 2);
+        assert_eq!(value, -1);
+        DCM_delete_dimension_system(ds);
+    }
 }
 
 #[test]

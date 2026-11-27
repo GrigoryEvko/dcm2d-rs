@@ -840,37 +840,6 @@ pub unsafe extern "C" fn DCM_evaluate_sr(
 pub unsafe extern "C" fn DCM_freeze(ds: *mut ffi::dimension_system, gn: *mut ffi::g_node) {
     crate::not_implemented("DCM_freeze")
 }
-/// `DCM_get_all_behaviour_versions` calls `dimension_system::get_all_behaviour_versions(int, DCM_version_info *)`.
-///
-/// - Return type: the wrapped method: the MSVC name of the same method in the DLL
-/// - Argument order: single class: the System V order is the position order
-///
-/// # Safety
-///
-/// Each pointer argument must be valid in the contract of the original library.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn DCM_get_all_behaviour_versions(
-    ds: *mut ffi::dimension_system,
-    n: core::ffi::c_int,
-    version_info: *mut ffi::DCM_version_info,
-) -> core::ffi::c_int {
-    crate::not_implemented("DCM_get_all_behaviour_versions")
-}
-/// `DCM_get_behaviour_version` calls `dimension_system::get_behaviour_version(DCM_version_info *)`.
-///
-/// - Return type: the wrapped method: the MSVC name of the same method in the DLL
-/// - Argument order: single class: the System V order is the position order
-///
-/// # Safety
-///
-/// Each pointer argument must be valid in the contract of the original library.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn DCM_get_behaviour_version(
-    ds: *mut ffi::dimension_system,
-    version_info: *mut ffi::DCM_version_info,
-) -> ffi::DCM_behaviour_version_result {
-    crate::not_implemented("DCM_get_behaviour_version")
-}
 /// `DCM_get_d_of_g` calls `dimension_system::get_d_of_g(g_node *, int, d_node **, void **)`.
 ///
 /// - Return type: the wrapped method: the MSVC name of the same method in the DLL
@@ -1224,18 +1193,6 @@ pub unsafe extern "C" fn DCM_get_v_of_r(
     app_ptrs: *mut *mut core::ffi::c_void,
 ) -> core::ffi::c_int {
     crate::not_implemented("DCM_get_v_of_r")
-}
-/// `DCM_get_version` calls `dimension_system::get_version(DCM_version_info *)`.
-///
-/// - Return type: the wrapper returns no value
-/// - Argument order: single class: the System V order is the position order
-///
-/// # Safety
-///
-/// Each pointer argument must be valid in the contract of the original library.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn DCM_get_version(ds: *mut ffi::dimension_system, version_info: *mut ffi::DCM_version_info) {
-    crate::not_implemented("DCM_get_version")
 }
 /// `DCM_help_point` calls `dimension_system::help_point(g_node *, d_node *, double *)`.
 ///
@@ -1732,38 +1689,6 @@ pub unsafe extern "C" fn DCM_old_transform_and_evaluate_mode(
 ) -> core::ffi::c_int {
     crate::not_implemented("DCM_old_transform_and_evaluate_mode")
 }
-/// `DCM_option_default` calls `dimension_system::option_default(int, int *)`.
-///
-/// - Return type: the wrapped method: the MSVC name of the same method in the DLL
-/// - Argument order: single class: the System V order is the position order
-///
-/// # Safety
-///
-/// Each pointer argument must be valid in the contract of the original library.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn DCM_option_default(
-    ds: *mut ffi::dimension_system,
-    n: core::ffi::c_int,
-    counts: *mut core::ffi::c_int,
-) -> ffi::DCM_set_option_return {
-    crate::not_implemented("DCM_option_default")
-}
-/// `DCM_option_state` calls `dimension_system::option_state(int, int *)`.
-///
-/// - Return type: the wrapped method: the MSVC name of the same method in the DLL
-/// - Argument order: single class: the System V order is the position order
-///
-/// # Safety
-///
-/// Each pointer argument must be valid in the contract of the original library.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn DCM_option_state(
-    ds: *mut ffi::dimension_system,
-    n: core::ffi::c_int,
-    counts: *mut core::ffi::c_int,
-) -> ffi::DCM_set_option_return {
-    crate::not_implemented("DCM_option_state")
-}
 /// `DCM_pattern_2d_value` calls `dimension_system::pattern_2d_value(g_node *, double *, double *)`.
 ///
 /// - Return type: the wrapper returns no value
@@ -2029,21 +1954,6 @@ pub unsafe extern "C" fn DCM_run_single_task(
     n: core::ffi::c_int,
 ) -> ffi::DCM_task_outcome {
     crate::not_implemented("DCM_run_single_task")
-}
-/// `DCM_set_behaviour_version` calls `dimension_system::set_behaviour_version(DCM_version_info)`.
-///
-/// - Return type: the wrapped method: the MSVC name of the same method in the DLL
-/// - Argument order: the method has one argument: a 12-byte structure in two integer registers
-///
-/// # Safety
-///
-/// Each pointer argument must be valid in the contract of the original library.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn DCM_set_behaviour_version(
-    ds: *mut ffi::dimension_system,
-    version: ffi::DCM_version_info,
-) -> ffi::DCM_behaviour_version_result {
-    crate::not_implemented("DCM_set_behaviour_version")
 }
 /// `DCM_set_d_label` calls `dimension_system::set_label(d_node *, char const*)`.
 ///

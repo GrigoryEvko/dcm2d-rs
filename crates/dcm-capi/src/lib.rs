@@ -29,6 +29,8 @@
 //! - [`balance`]: the constraint balance, `DCM_constraint_balance`.
 //! - [`accessors`]: the application pointers of the nodes and the evaluation types, `DCM_application_*_pointer`,
 //!   `DCM_change_*_pointer`, and `DCM_last_evaluation_type*`.
+//! - [`versions`]: the version queries and the option queries, `DCM_get_version`, `DCM_get_behaviour_version`,
+//!   `DCM_set_behaviour_version`, `DCM_get_all_behaviour_versions`, `DCM_option_default`, and `DCM_option_state`.
 //!
 //! [`frustum`] calls the callbacks of the application, and [`handles`] gives the C pointers of the nodes.
 //!
@@ -62,6 +64,7 @@ pub mod solve_values;
 #[path = "generated/stubs.rs"]
 pub mod stubs;
 pub mod system;
+pub mod versions;
 
 /// Write the name of a function with no implementation, and stop the process.
 #[cold]

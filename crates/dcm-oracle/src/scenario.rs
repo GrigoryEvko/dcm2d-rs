@@ -541,7 +541,34 @@ pub enum Step {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         id: Option<u32>,
     },
+    /// `DCM_get_version(ds, &info)`. The log gives the three values.
+    GetVersion,
+    /// `DCM_get_behaviour_version(ds, &info)`. The log gives the result and the three values.
+    BehaviourVersion,
+    /// `DCM_set_behaviour_version(ds, version)`.
+    SetBehaviourVersion {
+        /// The major, minor, and patch values
+        version: [i32; 3],
+    },
+    /// `DCM_get_all_behaviour_versions(ds, n, buffer)` with a buffer of [`VERSION_BUFFER`] versions, each −1 at the
+    /// start. The log gives the result and all values of the buffer.
+    AllBehaviourVersions {
+        /// The count n: [`VERSION_BUFFER`] or less
+        n: i32,
+    },
+    /// `DCM_option_state(ds, key, &value)`, or `DCM_option_default` if `default` is true. The log gives the result and
+    /// the value.
+    OptionQuery {
+        /// The key of the option
+        key: i32,
+        /// `true` for `DCM_option_default`
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        default: bool,
+    },
 }
+
+/// The number of versions in the buffer of [`Step::AllBehaviourVersions`].
+pub const VERSION_BUFFER: usize = 4;
 
 /// The default of the side of [`Step::SplineEvaluator`].
 fn lower_side() -> EnumValue {

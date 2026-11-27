@@ -254,6 +254,21 @@ impl DcmApi {
             last_evaluation_type_v: method!(library, c"_ZN16dimension_system20last_evaluation_typeEP6v_node"),
             last_evaluation_type_e: method!(library, c"_ZN16dimension_system20last_evaluation_typeEP6e_node"),
             last_evaluation_type_p: method!(library, c"_ZN16dimension_system20last_evaluation_typeEP6p_node"),
+            get_version: method!(library, c"_ZN16dimension_system11get_versionEP16DCM_version_info"),
+            get_behaviour_version: method!(
+                library,
+                c"_ZN16dimension_system21get_behaviour_versionEP16DCM_version_info"
+            ),
+            set_behaviour_version: method!(
+                library,
+                c"_ZN16dimension_system21set_behaviour_versionE16DCM_version_info"
+            ),
+            get_all_behaviour_versions: method!(
+                library,
+                c"_ZN16dimension_system26get_all_behaviour_versionsEiP16DCM_version_info"
+            ),
+            option_state: method!(library, c"_ZN16dimension_system12option_stateEiPi"),
+            option_default: method!(library, c"_ZN16dimension_system14option_defaultEiPi"),
         })
     }
 }

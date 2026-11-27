@@ -46,8 +46,8 @@ use dcm_frustum::app::{
     GeometryRead, HelpParameters, IDENTITY, Patterns, Resolution, StatusOutput, TaskSet, ValueOutput, VariableValues,
 };
 use dcm_types::enums::{
-    DNodeStatus, DType, DebugMessageType, FOutcome, GNodeStatus, GType, NodeType, Option as DcmOption, SatisfiedStatus,
-    SolvingMode, UndoMode,
+    BehaviourVersionResult, DNodeStatus, DType, DebugMessageType, FOutcome, GNodeStatus, GType, NodeType,
+    Option as DcmOption, SatisfiedStatus, SolvingMode, UndoMode,
 };
 use dcm_types::ffi;
 use dcm_types::handles::AnyNode;
@@ -57,7 +57,7 @@ use crate::frustum::{self, ellipse_radius_of};
 use crate::loader::Error;
 use crate::log::{Entry, F64, Log, Value};
 use crate::model::{Model, Node, Parameter, Pattern, app_id, app_pointer};
-use crate::scenario::{PatternKind, Profile, Scenario, Shape, SplineSpec, Step};
+use crate::scenario::{PatternKind, Profile, Scenario, Shape, SplineSpec, Step, VERSION_BUFFER};
 
 /// The name of the registration call of the original, which the port does not have.
 pub const REGISTRATION: &str = "DCM_register_frustum_functions";
@@ -1365,6 +1365,11 @@ pub const fn op_name(step: &Step) -> &'static str {
         Step::ApplicationPointer { .. } => "application_pointer",
         Step::ChangePointer { .. } => "change_pointer",
         Step::LastEvaluationType { .. } => "last_evaluation_type",
+        Step::GetVersion => "get_version",
+        Step::BehaviourVersion => "behaviour_version",
+        Step::SetBehaviourVersion { .. } => "set_behaviour_version",
+        Step::AllBehaviourVersions { .. } => "all_behaviour_versions",
+        Step::OptionQuery { .. } => "option_query",
     }
 }
 
@@ -1653,6 +1658,51 @@ impl PortPlay {
             Step::ApplicationPointer { id } => self.application_pointer(*id),
             Step::ChangePointer { id, app } => self.change_pointer(*id, *app),
             Step::LastEvaluationType { id } => self.last_evaluation_type(*id),
+            Step::GetVersion => {
+                self.call("DCM_get_version", Vec::new());
+                let out = ints(&self.system.version());
+                self.finish_with("DCM_get_version", out, None);
+                Ok(())
+            }
+            Step::BehaviourVersion => {
+                self.call("DCM_get_behaviour_version", Vec::new());
+                let out = ints(&self.system.behaviour_version());
+                let result = Some(Value::Int(BehaviourVersionResult::Set as i64));
+                self.finish_with("DCM_get_behaviour_version", out, result);
+                Ok(())
+            }
+            Step::SetBehaviourVersion { version } => {
+                self.call("DCM_set_behaviour_version", ints(version));
+                let result = self.system.set_behaviour_version(*version) as i32;
+                self.finish_return("DCM_set_behaviour_version", Some(Value::Int(result.into())));
+                Ok(())
+            }
+            Step::AllBehaviourVersions { n } => {
+                const NAME: &str = "DCM_get_all_behaviour_versions";
+                self.call(NAME, vec![Value::Int((*n).into())]);
+                let (copied, count) = self.system.all_behaviour_versions(*n);
+                let mut buffer = [[-1; 3]; VERSION_BUFFER];
+                buffer[..copied.len()].copy_from_slice(copied);
+                let result = Some(Value::Int(count.into()));
+                self.finish_with(NAME, ints(buffer.as_flattened()), result);
+                Ok(())
+            }
+            Step::OptionQuery { key, default } => {
+                let name = if *default {
+                    "DCM_option_default"
+                } else {
+                    "DCM_option_state"
+                };
+                self.call(name, vec![Value::Int((*key).into())]);
+                let query = if *default {
+                    self.system.option_default(*key)
+                } else {
+                    self.system.option_state(*key)
+                };
+                let result = Some(Value::Int((query.code as i32).into()));
+                self.finish_with(name, ints(&[query.value]), result);
+                Ok(())
+            }
         })
     }
 
@@ -2368,6 +2418,22 @@ impl PortPlay {
         }
         self.finish_return("DCM_set_option2", Some(Value::Int((outcome.code as i32).into())));
         Ok(())
+    }
+}
+
+/// Return the log values of C `int` values.
+fn ints(values: &[i32]) -> Vec<Value> {
+    values.iter().map(|&value| Value::Int(value.into())).collect()
+}
+
+impl PortPlay {
+    /// Add a return entry with output values.
+    fn finish_with(&self, name: &str, out: Vec<Value>, result: Option<Value>) {
+        self.system.app.push(Entry::Return {
+            name: name.to_owned(),
+            out,
+            result,
+        });
     }
 }
 
