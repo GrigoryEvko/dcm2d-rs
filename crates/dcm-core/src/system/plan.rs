@@ -66,6 +66,9 @@ pub struct PlanState {
     /// The `DCM2_constraint_loop` objects that slot 89 of an EQUAL_DISTANCE d node (0x4664b0) puts into the loop
     /// list of the partition (+256): the two internal distances of each loop
     pub equal_distance_loops: Vec<[Id<super::nodes::DNode>; 2]>,
+    /// The `DCM2_constraint_loop` objects that `lock_direction` (0x942240) puts into the loop list of the partition
+    /// (+256): the internal PARALLEL of each loop. `clean_up_nodes` (0x640850) empties the loop list.
+    pub lock_loops: Vec<Id<super::nodes::DNode>>,
 }
 
 /// The four temporary lists of `resolve_more`: I, Z, P, and U.

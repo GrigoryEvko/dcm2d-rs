@@ -1,0 +1,496 @@
+//! The lock r nodes: `DCM2_lock_r_node` (the types 32 to 34, constructor 0x941e70, vtable 0xe11670).
+//!
+//! `add_r` (0x650d00) makes a lock r node for `DCM_LOCK_WHOLE` (32), `DCM_LOCK_CENTRE` (33), and `DCM_LOCK_DIRECTION`
+//! (34). The lock r node is an r node with four more fields ([`super::nodes::LockData`]). Its vtable replaces these slots of the
+//! vtable of `DCM2_r_node` (0xe0fa80): 37 (`clean_up`), 43 (`set_output_status`), 51 (`initialise`), 52
+//! (`activate`), 64 (`n_constraints`), 89 (`prepare_for_resolve`), 107 (`satisfied`), 124
+//! (`requires_construction`), 132 (`allocate_foa_data`), 136 (`make_dormant`), 143 (`can_jiggle`), 150 and 151
+//! (the export), 153 (`lock_r_node`), 155 (`fixing`), and 172 (`impose_on_classes`).
+//!
+//! In each full solve, the initialise of the lock (slot 51) changes the lock into internal nodes. A lock direction
+//! on a free line makes an internal fixed line and a PARALLEL between the line and the internal line, in the system
+//! dimension list (+144). Then the radius bond of the lock becomes passive and the lock gets the internal status
+//! `REDUNDANT`. The solve sees only the PARALLEL. `clean_up_nodes` erases the internal nodes, and the lock gets null
+//! pointers again.
+//!
+//! Measured in `x2_comsol_model3` with `gdb` (counting breakpoints on the slots above): the constructor, then one
+//! `initialise` from `DCM2_r_node_list::initialise` (0x72ea71) in the first `re_evaluate`, with `lock_direction`,
+//! `DCM2_new_internal_line`, two `collect_constraint_loops`, and `DCM2_hr_node::passify`. Then four times
+//! `set_output_status` and `process_status` (from `process_statuses`, 0x64836c and 0x648269) and `satisfied` (from
+//! 0x63b81e), and one `clean_up` (from `DCM2_r_node_list::clean_up`, 0x72ef84). The other slots got no hit.
+
+use d3u::geom::Vec2;
+use dcm_frustum::app::Application;
+use dcm_types::AppPtr;
+
+use super::nodes::{DNode, FixedState, GNode, Geometry, RNode, RadiusBond};
+use super::statuses::worse_d_node_status;
+use super::{Partition, System};
+use crate::model::arena::Id;
+use crate::model::dimension::flags;
+use crate::model::geometry::GeometryValue;
+use crate::model::kinds::{ConstraintKind, GeometryKind};
+use crate::model::list::{NodeList, move_to_head, move_to_list, move_to_tail, nodes_of};
+
+/// The factor of the base point of the internal line of `lock_direction` (0x942240): the double at 0xba50e8
+/// (0.2342465465, read with `gdb`).
+const LOCK_DIRECTION_FACTOR: f64 = f64::from_bits(0x3fcd_fbca_7435_8f8d);
+
+/// The internal status `REDUNDANT` (15), which `prepare_for_resolve` (0x942f10) writes (`mov esi, 0Fh` at 0x943cea).
+const REDUNDANT: i32 = 15;
+
+/// Bit 21 of the d node flag word +296: `lock_centre` (0x942160) and `lock_direction` (0x942240) set it on their
+/// internal constraint. The reader is not known.
+pub const D_LOCK_CONSTRAINT: u32 = 0x20_0000;
+
+/// The type bits of a set geometry (0x4000380): `lock_direction` and `lock_centre` read them.
+const SET_BITS: u32 = 0x0400_0380;
+
+impl<F: Application> System<F> {
+    /// `DCM2_lock_r_node::initialise(a1, a2, a3)` (slot 51, 0x943c40): `DCM2_v_node::initialise` (the status steps of
+    /// [`Self::initialise_r_node`]), then slot 52 ([`Self::activate_lock_r_node`]). O(1).
+    ///
+    /// Different from `DCM2_r_node::initialise` (0x943780), the lock does not clear the dword +248 and does not call
+    /// `update_type_classes`.
+    ///
+    /// # Panics
+    ///
+    /// As [`Self::prepare_lock_for_resolve`].
+    pub(crate) fn initialise_lock_r_node(&mut self, r: Id<RNode>) {
+        self.initialise_r_node(r);
+        self.activate_lock_r_node(r);
+    }
+
+    /// `DCM2_lock_r_node::activate(a1)` (slot 52, 0x943b60). O(1).
+    ///
+    /// 1. `DCM2_v_node::activate(true)` (0xb85610): the bit 0x40 of +228 and the variable (+128, null) have no state
+    ///    in the port.
+    /// 2. `DCM2_ap_node::activate` (0x61dab0) of the radius bond (+120): [`Self::activate_radius_bond`].
+    /// 3. `count_dimension` (0x5a62e0) of the type on the global data of the partition (+56): the lock counter +196.
+    /// 4. Slot 89 is `DCM2_lock_r_node::prepare_for_resolve`, thus the inline copy runs:
+    ///    [`Self::prepare_lock_for_resolve`].
+    ///
+    /// # Panics
+    ///
+    /// As [`Self::prepare_lock_for_resolve`].
+    pub(crate) fn activate_lock_r_node(&mut self, r: Id<RNode>) {
+        let bond = self.r_nodes[r].bond;
+        self.activate_radius_bond(bond);
+        let p = self.partition_of_r(r);
+        let kind = self.r_nodes[r].kind.0;
+        self.partitions[p].global_data.count_dimension(kind);
+        self.prepare_lock_for_resolve(r);
+    }
+
+    /// `DCM2_lock_r_node::prepare_for_resolve(a1, a2, a3)` (slot 89, 0x942f10). O(1).
+    ///
+    /// A lock with an internal constraint (+256) does not change. Else the type selects `lock_centre` (33),
+    /// [`Self::lock_direction`] (34), or `lock_whole` (32). Then `DCM2_hr_node::passify` (0x61e0d0) of the radius
+    /// bond ([`Self::passify_radius_bond`]) and slot 29 (`DCM2_r_node::set_status`, 0x942a30), which is
+    /// `DCM2_s_node::set_status(REDUNDANT, false)`: the status 15 in the slot of the state.
+    ///
+    /// # Panics
+    ///
+    /// For `lock_centre` (0x942160) and `lock_whole` (0x941fd0): the task of the locks (X.5 c), and for the panics of
+    /// [`Self::lock_direction`].
+    pub(crate) fn prepare_lock_for_resolve(&mut self, r: Id<RNode>) {
+        let lock = self.r_nodes[r]
+            .lock
+            .expect("prepare_for_resolve (0x942f10) needs a lock r node");
+        if lock.constraint.is_some() {
+            return;
+        }
+        match self.r_nodes[r].kind {
+            ConstraintKind::LOCK_CENTRE => {
+                panic!("lock_centre (0x942160) of a DCM_LOCK_CENTRE r node comes with the task of the locks (X.5 c)")
+            }
+            ConstraintKind::LOCK_DIRECTION => self.lock_direction(r),
+            ConstraintKind::LOCK_WHOLE => {
+                panic!("lock_whole (0x941fd0) of a DCM_LOCK_WHOLE r node comes with the task of the locks (X.5 c)")
+            }
+            _ => return,
+        }
+        let bond = self.r_nodes[r].bond;
+        self.passify_radius_bond(bond);
+        let k = super::edit::status_slot(self.globals.apply_state.0);
+        self.r_nodes[r].s_status[k] = REDUNDANT;
+    }
+
+    /// `DCM2_lock_r_node::lock_direction()` (0x942240) for a geometry that is not a set. O(1).
+    ///
+    /// A fixed geometry (+140 is 0) makes nothing. Else, with the line L of the lock:
+    ///
+    /// 1. d = slot 172 (`direction(true, true)`) and v = slot 169 (`value(true)`) of the geometry of L, in the present
+    ///    view. Then v·0.2342465465 (`D3U_vec2::operator*`).
+    /// 2. `DCM2_new_internal_line(d, v·0.2342465465, depth of L, unknown list)` (0x662a70): the internal line F
+    ///    ([`Self::new_internal_line`]). Slot 86 of F (`DCM2_g_node::fix`, 0x5f74f0) writes the fixed state 0. Then
+    ///    the fixed count (global data +0) increases by 1.
+    /// 3. `make_constraint(L, F, PARALLEL, +144, null, 1, null, 1, NOT_SPECIFIED, 3, 0)` (0x5f0ff0) goes to +256. Its
+    ///    slot 51 runs `set_alignment` after the activate ([`Self::make_constraint`] and [`Self::set_alignment`]).
+    /// 4. Slot 51 of the PARALLEL again, `initialise(false, true, false)`: [`Self::initialise_d_node_with`].
+    /// 5. Bit 21 of +296 ([`D_LOCK_CONSTRAINT`]), and the bits 0xD0 of the dimension data +120: `MEASURED_SIDE`,
+    ///    `ALIGNMENT_SPECIFIED`, and `ALIGNMENT_LOCKED`.
+    /// 6. `collect_constraint_loops(0)` (0x316130). If it is true, a `DCM2_constraint_loop(lock, "lock_direction")`
+    ///    with the PARALLEL goes into the loop list of the partition: [`super::plan::PlanState::lock_loops`].
+    ///
+    /// The g node constructor of F gets the object `DCM2_int_geometry_base` (vtable 0xd969c0) at +336. Its slots
+    /// (`update_geometry` 0x661600 is empty, `ig_dir_dist_line` and `ig_normal_line` give null) have no state, thus the
+    /// port keeps no object.
+    ///
+    /// # Panics
+    ///
+    /// For a set geometry (`find_line` and `find_position` of `DCM2_set_g_node`, task B.4).
+    fn lock_direction(&mut self, r: Id<RNode>) {
+        let line = self.r_nodes[r].g_node;
+        if self.g_nodes[line].fixed == FixedState::FIXED {
+            return;
+        }
+        assert!(
+            self.geometry(line).type_bit & SET_BITS == 0,
+            "lock_direction (0x942240) of a set geometry (find_line, 0x960ab0) comes with task B.4"
+        );
+        let p = self.partition_of_r(r);
+        let view = self.bond_globals().view;
+        let source = self.bond_geometry(line);
+        let direction = source.direction(&view);
+        let value = source.value(&view);
+        let point = Vec2::new(value.x * LOCK_DIRECTION_FACTOR, value.y * LOCK_DIRECTION_FACTOR);
+        let (unknown, list) = (self.partitions[p].unknown, self.partitions[p].system_dimensions);
+        let depth = self.g_nodes[line].depth;
+        let fixed = self.new_internal_line(direction, point, depth, unknown);
+        self.set_fixed_state(fixed, FixedState::FIXED, 0);
+        self.partitions[p].global_data.fixed += 1;
+        let d = self.make_constraint(line, fixed, ConstraintKind::PARALLEL, list);
+        self.set_alignment(d);
+        if let Some(lock) = &mut self.r_nodes[r].lock {
+            lock.constraint = Some(d);
+        }
+        self.initialise_d_node_with(d, Some(false));
+        self.d_nodes[d].flags |= D_LOCK_CONSTRAINT;
+        self.d_nodes[d].data.flags |= flags::MEASURED_SIDE | flags::ALIGNMENT_SPECIFIED | flags::ALIGNMENT_LOCKED;
+        if self.collect_constraint_loops(p, 0) {
+            self.partitions[p].plan.lock_loops.push(d);
+        }
+    }
+
+    /// `DCM2_new_internal_line(direction, point, depth, U, global data, globals)` (0x662a70): an internal line with
+    /// no application pointer. O(1).
+    ///
+    /// The `DCM2_line` constructor (0x5c9c10) gets the arguments in the opposite order: `DCM2_line(point, direction)`.
+    /// The g node constructor (0x5e4ee0, a6 = 1) puts the line at the head of `U`, and `make_geometry_data` takes the
+    /// geometry with the next creation number. Then `DCM2_g_node::initialise` (0x5fa9b0), the depth (+272), the object
+    /// `DCM2_int_geometry_base` at +336 (no state in the port), and `store_in_cache` (no positions cache in the port).
+    pub(crate) fn new_internal_line(
+        &mut self,
+        direction: Vec2,
+        point: Vec2,
+        depth: i32,
+        unknown: Id<NodeList<GNode>>,
+    ) -> Id<GNode> {
+        let mut geometry = Geometry::new(GeometryKind::LINE, AppPtr::NULL, true);
+        geometry.internal = true;
+        geometry.cached = Some(GeometryValue::Line { point, direction });
+        let bonds = self.bond_lists.insert(NodeList::new());
+        let line = self.insert_g_node(geometry, bonds);
+        move_to_list(&mut self.g_nodes, &mut self.g_lists, line, Some(unknown), None);
+        self.set_creation_number(line);
+        let p = self.owner[&unknown];
+        self.initialise_g_node(p, line);
+        self.g_nodes[line].depth = depth;
+        line
+    }
+
+    /// `DCM2_hr_node::passify()` (0x61e0d0): an active radius bond goes to the tail of its list, becomes passive (+52
+    /// = 1), and the active count of the list (+16) decreases by 1. A passive bond does not change. O(1).
+    pub(crate) fn passify_radius_bond(&mut self, h: Id<RadiusBond>) {
+        if self.radius_bonds[h].passive {
+            return;
+        }
+        move_to_tail(&mut self.radius_bonds, &mut self.radius_bond_lists, h);
+        self.radius_bonds[h].passive = true;
+        let g = self.radius_bonds[h].g_node;
+        self.g_nodes[g].radius_bond_counts.0[0] -= 1;
+    }
+
+    /// `DCM2_ap_node::activate()` (0x61dab0) of a radius bond: a passive bond (+52 = 1) goes to the head of its list,
+    /// becomes active, and the active count of the list (+16) increases by 1. An active bond does not change. O(1).
+    pub(crate) fn activate_radius_bond(&mut self, h: Id<RadiusBond>) {
+        if !self.radius_bonds[h].passive {
+            return;
+        }
+        move_to_head(&mut self.radius_bonds, &mut self.radius_bond_lists, h);
+        self.radius_bonds[h].passive = false;
+        let g = self.radius_bonds[h].g_node;
+        self.g_nodes[g].radius_bond_counts.0[0] += 1;
+    }
+
+    /// `DCM2_r_node_list::clean_up()` on the radius list (+160) for the lock r nodes: slot 37 of each lock r node from
+    /// the head ([`Self::clean_up_lock_r_node`]). The other r nodes have no state for their slot 37. Also the loop list
+    /// clean-up (`DCM2_constraint_loop_list::clean_up`, decompiled line 45 of 0x640850) for the loops of the locks.
+    /// O(n) in the r nodes.
+    pub(crate) fn clean_up_lock_r_nodes(&mut self, p: Id<Partition>) {
+        self.partitions[p].plan.lock_loops.clear();
+        let Some(radii) = self.partitions[p].radii else {
+            return;
+        };
+        for r in nodes_of(&self.r_nodes, &self.r_lists, radii) {
+            if self.r_nodes[r].lock.is_some() {
+                self.clean_up_lock_r_node(r);
+            }
+        }
+    }
+
+    /// `DCM2_lock_r_node::clean_up()` (slot 37, 0x943aa0). O(1).
+    ///
+    /// 1. With the byte +252 (`fixing`): slot 91 (`a3 = 0`) of the geometry node and the bit 31 of +488 cleared, or
+    ///    slot 86, then +252 = 0.
+    /// 2. The two pointers +256 and +264 become null. The internal nodes are gone: the step 2 of `clean_up_nodes`
+    ///    erased the system lists, and its step 5 erases the internal line.
+    /// 3. `DCM2_v_node::clean_up` has no state in the port. If the radius bond is not on the list of the geometry node
+    ///    (+240), `DCM2_hr_node::move_to_g_node` moves it there.
+    ///
+    /// # Panics
+    ///
+    /// For the byte +252 (the fix of `lock_whole`) and for a radius bond on a different g node: the task of the locks
+    /// (X.5 c).
+    pub(crate) fn clean_up_lock_r_node(&mut self, r: Id<RNode>) {
+        let node = &mut self.r_nodes[r];
+        let lock = node.lock.as_mut().expect("clean_up (0x943aa0) needs a lock r node");
+        assert!(
+            !lock.fixing,
+            "the unfix of clean_up (0x943aa0) after lock_whole comes with the task of the locks (X.5 c)"
+        );
+        lock.constraint = None;
+        lock.internal = None;
+        let (bond, g) = (node.bond, node.g_node);
+        assert!(
+            self.radius_bonds[bond].g_node == g,
+            "DCM2_hr_node::move_to_g_node in clean_up (0x943aa0) comes with the task of the locks (X.5 c)"
+        );
+    }
+
+    /// `DCM2_lock_r_node::set_output_status(s, flagged)` (slot 43, 0x93eb40). The public status +216 becomes the
+    /// worse of +216 and `s` (`DCM2_v_node::set_output_status`, 0xb854d0). Then, with an internal constraint (+256),
+    /// the worse of +216 and the public status of the constraint (its +216). O(1).
+    ///
+    /// # Panics
+    ///
+    /// For an internal r node (+264, `lock_whole`) and for a lock with no internal constraint (the branch with
+    /// `fixing_by_lock`, 0x5f7b80): the task of the locks (X.5 c).
+    pub(crate) fn set_lock_output_status(&mut self, r: Id<RNode>, s: i32) {
+        let lock = self.r_nodes[r]
+            .lock
+            .expect("set_output_status (0x93eb40) needs a lock r node");
+        assert!(
+            lock.internal.is_none(),
+            "set_output_status (0x93eb40) of a lock with an internal r node comes with the task of the locks (X.5 c)"
+        );
+        let node = &mut self.r_nodes[r];
+        node.status = worse_d_node_status(node.status, s);
+        let Some(d) = lock.constraint else {
+            panic!(
+                "set_output_status (0x93eb40) of a lock with no internal constraint (fixing_by_lock, 0x5f7b80) comes \
+                 with the task of the locks (X.5 c)"
+            );
+        };
+        let constraint = self.d_nodes[d].status;
+        let node = &mut self.r_nodes[r];
+        node.status = worse_d_node_status(node.status, constraint);
+    }
+
+    /// The last step of `process_statuses` (0x6480f0, notes section 118.2): if the lock counter of the global data
+    /// (+196) is not 0, `DCM2_lock_r_node::process_status` (0x942b60) of each lock r node of the radius list (+160),
+    /// from the head. O(n) in the r nodes.
+    ///
+    /// A lock with an internal constraint (+256) does not change.
+    ///
+    /// # Panics
+    ///
+    /// For a lock with no internal constraint (`fixing_by_lock`, 0x5f7b80, and slot 44): the task of the locks
+    /// (X.5 c).
+    pub(crate) fn process_lock_statuses(&mut self, p: Id<Partition>) {
+        if self.partitions[p].global_data.locks == 0 {
+            return;
+        }
+        let Some(radii) = self.partitions[p].radii else {
+            return;
+        };
+        for r in nodes_of(&self.r_nodes, &self.r_lists, radii) {
+            let Some(lock) = self.r_nodes[r].lock else {
+                continue;
+            };
+            assert!(
+                lock.constraint.is_some(),
+                "process_status (0x942b60) of a lock with no internal constraint comes with the task of the locks \
+                 (X.5 c)"
+            );
+        }
+    }
+
+    /// `DCM2_lock_r_node::satisfied(option, a2, a3)` (slot 107, 0x93df60): slot 107 of the internal constraint
+    /// (+256) with the same arguments, or `true` with no internal constraint. O(1).
+    #[must_use]
+    pub fn lock_satisfied(&self, r: Id<RNode>) -> bool {
+        let lock = self.r_nodes[r].lock.expect("satisfied (0x93df60) needs a lock r node");
+        lock.constraint.is_none_or(|d: Id<DNode>| self.d_node_satisfied(d))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::system::nodes::LockData;
+    use crate::system::test_app::{Shape, TestApp};
+    use dcm_types::enums::DType;
+
+    /// A system with the free line 1 through (0.1, −0.05) with the direction (1, 0), the free point 2, and the lock
+    /// direction 10 on the line.
+    fn system() -> (System<TestApp>, Id<GNode>, Id<RNode>) {
+        let mut app = TestApp::default();
+        app.shapes.insert(1, Shape::Line([0.1, -0.05], [1.0, 0.0]));
+        app.shapes.insert(2, Shape::Point([0.0, 0.0]));
+        app.dimensions.insert(10, (DType::LockDirection, 0.0));
+        let mut s = System::new(app, 1.0e-8, 1000.0);
+        let line = s.add_g(AppPtr::from_addr(1)).expect("a line");
+        s.add_g(AppPtr::from_addr(2)).expect("a point");
+        s.app.take_log();
+        let r = s.add_r(AppPtr::from_addr(10), line).expect("a lock");
+        (s, line, r)
+    }
+
+    #[test]
+    fn the_factor_is_the_double_of_the_library() {
+        assert_eq!(LOCK_DIRECTION_FACTOR, 0.234_246_546_5);
+    }
+
+    #[test]
+    fn add_r_makes_a_lock_r_node_with_one_callback() {
+        let (s, line, r) = system();
+        assert_eq!(s.app.take_log(), ["dimension_type(10)"]);
+        let node = &s.r_nodes[r];
+        assert_eq!(node.lock, Some(LockData::default()));
+        assert!(!node.fixing());
+        assert_eq!(node.data.flags & flags::READ_RIGIDITY, 0);
+        assert_eq!(s.g_nodes[line].radius_bond_counts.0, [1, 1]);
+        assert_eq!(s.g_nodes[line].app_r_nodes, [r]);
+    }
+
+    #[test]
+    fn the_initialise_makes_a_fixed_internal_line_and_a_parallel() {
+        let (mut s, line, r) = system();
+        let p = s.partition_of_r(r);
+        s.initialise_lock_r_node(r);
+        let d = s.r_nodes[r].lock.and_then(|l| l.constraint).expect("a constraint");
+        assert_eq!(s.d_nodes[d].kind, ConstraintKind::PARALLEL);
+        assert_eq!(s.d_nodes[d].flags & D_LOCK_CONSTRAINT, D_LOCK_CONSTRAINT);
+        assert_eq!(s.d_nodes[d].data.flags & 0xD0, 0xD0);
+        let [h1, h2] = s.d_nodes[d].bonds;
+        assert_eq!(s.bonds[h1].g_node, line);
+        let fixed = s.bonds[h2].g_node;
+        assert_eq!(s.g_nodes[fixed].fixed, FixedState::FIXED);
+        assert!(s.geometry(fixed).internal && s.geometry(fixed).app.is_null());
+        let k = 0.234_246_546_5;
+        assert_eq!(
+            s.geometry(fixed).cached,
+            Some(GeometryValue::Line {
+                point: Vec2::new(0.1 * k, -0.05 * k),
+                direction: Vec2::new(1.0, 0.0),
+            })
+        );
+        // The internal line is at the head of the unknown list.
+        let unknown = s.partitions[p].unknown;
+        assert_eq!(nodes_of(&s.g_nodes, &s.g_lists, unknown)[0], fixed);
+        let list = s.partitions[p].system_dimensions;
+        assert_eq!(nodes_of(&s.d_nodes, &s.d_lists, list), [d]);
+        // The radius bond is passive, the status is REDUNDANT, and the counters change.
+        assert_eq!(s.g_nodes[line].radius_bond_counts.0, [0, 1]);
+        assert!(s.radius_bonds[s.r_nodes[r].bond].passive);
+        assert_eq!(s.r_nodes[r].s_status[0], REDUNDANT);
+        let data = &s.partitions[p].global_data;
+        assert_eq!((data.locks, data.fixed, data.parallels), (1, 1, 2));
+        // The second initialise activates the bond, and the lock does not change again.
+        s.initialise_lock_r_node(r);
+        assert_eq!(s.g_nodes[line].radius_bond_counts.0, [1, 1]);
+        assert_eq!(s.r_nodes[r].lock.and_then(|l| l.constraint), Some(d));
+        assert_eq!(s.r_nodes[r].s_status[0], 1);
+    }
+
+    #[test]
+    fn a_fixed_line_gets_no_internal_line_but_a_passive_bond() {
+        let (mut s, line, r) = system();
+        s.fix(line);
+        s.initialise_lock_r_node(r);
+        assert_eq!(s.r_nodes[r].lock, Some(LockData::default()));
+        assert_eq!(s.g_nodes[line].radius_bond_counts.0, [0, 1]);
+        assert_eq!(s.r_nodes[r].s_status[0], REDUNDANT);
+    }
+
+    #[test]
+    fn the_output_status_is_the_worse_of_the_lock_and_its_parallel() {
+        let (mut s, _, r) = system();
+        s.initialise_lock_r_node(r);
+        let d = s.r_nodes[r].lock.and_then(|l| l.constraint).expect("a constraint");
+        s.d_nodes[d].status = 3;
+        s.set_lock_output_status(r, 11);
+        assert_eq!(s.r_nodes[r].status, worse_d_node_status(worse_d_node_status(0, 11), 3));
+    }
+
+    #[test]
+    fn the_clean_up_removes_the_pointers() {
+        let (mut s, _, r) = system();
+        s.initialise_lock_r_node(r);
+        let p = s.partition_of_r(r);
+        // A lock with its internal constraint passes `process_status`.
+        s.process_lock_statuses(p);
+        s.clean_up_lock_r_nodes(p);
+        assert_eq!(s.r_nodes[r].lock, Some(LockData::default()));
+        assert!(s.partitions[p].plan.lock_loops.is_empty());
+    }
+
+    #[test]
+    #[should_panic(expected = "lock_whole (0x941fd0) of a DCM_LOCK_WHOLE r node comes with the task of the locks")]
+    fn the_lock_whole_stops() {
+        let (mut s, _, r) = system();
+        s.r_nodes[r].kind = ConstraintKind::LOCK_WHOLE;
+        s.initialise_lock_r_node(r);
+    }
+
+    #[test]
+    fn the_parallel_of_the_lock_tests_its_alignment_and_gets_no_change_before_the_resolve() {
+        let (mut s, line, r) = system();
+        s.initialise_lock_r_node(r);
+        let d = s.r_nodes[r].lock.and_then(|l| l.constraint).expect("a constraint");
+        // Measured in `x2_comsol_model3`: the circle roots (+240, +244) of the PARALLEL are 1.
+        assert_eq!(s.d_nodes[d].circle_roots, [1, 1]);
+        assert!(s.pp_alignment_satisfied(d) && s.lock_satisfied(r));
+        assert_eq!(s.constraint_solvability_state(d, 1), 4);
+        assert_eq!(s.constraint_solvability_state(d, 2), 4);
+        // The result 4 with a3 (0x6305b0): the two states are 4, thus the PARALLEL does not change.
+        let p = s.partition_of_r(r);
+        let list = s.partitions[p].system_dimensions;
+        let before = s.d_nodes[d].s_status;
+        assert!(!s.passify_unusable_dimensions(p, list, None, true));
+        assert_eq!(s.d_nodes[d].s_status, before);
+        let [h1, h2] = s.d_nodes[d].bonds;
+        assert!(!s.bonds[h1].passive && !s.bonds[h2].passive);
+        // A line with the opposite direction does not agree with the locked alignment.
+        s.geometry_mut(line).cached = Some(GeometryValue::Line {
+            point: Vec2::new(0.1, -0.05),
+            direction: Vec2::new(-1.0, 0.0),
+        });
+        assert!(!s.pp_alignment_satisfied(d));
+    }
+
+    #[test]
+    fn the_radius_bond_moves_to_the_tail_and_back() {
+        let (mut s, line, r) = system();
+        let h = s.r_nodes[r].bond;
+        s.passify_radius_bond(h);
+        s.passify_radius_bond(h);
+        assert_eq!(s.g_nodes[line].radius_bond_counts.0, [0, 1]);
+        s.activate_radius_bond(h);
+        s.activate_radius_bond(h);
+        assert_eq!(s.g_nodes[line].radius_bond_counts.0, [1, 1]);
+        assert!(!s.radius_bonds[h].passive);
+    }
+}

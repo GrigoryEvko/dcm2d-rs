@@ -321,7 +321,7 @@ impl<F: Application> System<F> {
             for r in nodes_of(&self.r_nodes, &self.r_lists, radii) {
                 let kind = self.r_nodes[r].kind.0;
                 assert!(
-                    kind != LOCK,
+                    self.r_nodes[r].lock.is_none(),
                     "the lock r nodes of activate_and_do_lock_constraints (0x942540) come with task K.2 c"
                 );
                 // `DCM2_r_node::activate` (0x943b30): the radius bond of the port has no passive state.

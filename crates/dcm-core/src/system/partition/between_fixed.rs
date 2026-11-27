@@ -244,49 +244,52 @@ impl<F: Application> System<F> {
     /// in the order of "g_fixed", a coincident (p, c) if p is on c (`DCM2_geometries_coincident`, 0x5c4ab0) and
     /// `valid_intersection_point(p, c)` is true. O(p·c·bonds).
     ///
-    /// The flagged sets of the original skip the identicals of each point and of each curve with a coincident. The
-    /// port stops for an identity d node at a fixed point, thus each set holds only its own node.
+    /// The flagged sets of the original (decompiled lines 107 thru 142 and line 300) skip the identicals of each
+    /// point and of each curve with a coincident:
+    ///
+    /// - The flag of the points: `push(p)` gives `false` for a point that is an identical of an earlier point, and
+    ///   the original skips it. Else `DCM2_g_node::stack_identicals(stack, null, 0)` (0x5fc540, then
+    ///   `DCM2_g_node_util::stack_identicals` 0x606310 with a5 to a8 false) puts p and each node that active identity
+    ///   bonds (bit 0 at d +296) connect to p into the stack, and each node of the stack into the flag.
+    /// - The flag of the curves, new for each point: after a coincident, `push_identicals` (0x5ef0b0) of the curve
+    ///   flags the curve and its identicals through the active bonds. A flagged curve gets no test.
+    ///
+    /// Only the membership of the two flags changes the result, thus the port uses
+    /// [`Self::flag_active_identicals`] for the two walks.
     ///
     /// The gate of decompiled lines 132 to 147 and 261 to 277: with the byte +32 equal to 1, each pair gets the
-    /// test. Else the gate is open if p has a bond that is not between fixed (`no_really_active`), and a closed gate
-    /// skips each curve with only between-fixed bonds. A coincident opens the gate for the next curves of p (line
-    /// 301).
-    ///
-    /// # Panics
-    ///
-    /// For a fixed point with an identity d node (`stack_identicals` 0x606310 and `push_identicals` 0x5ef0b0 are
-    /// not ported).
+    /// test. Else the gate is open if a node of the stack of p has a bond that is not between fixed
+    /// (`no_really_active`), and a closed gate skips each curve with only between-fixed bonds. A coincident opens
+    /// the gate for the next curves of p (line 301).
     fn add_point_curve_coincidents(&mut self, b: BetweenFixed, points: &[Id<GNode>], curves: &[Id<GNode>]) {
         if curves.is_empty() {
             return;
         }
         let linear = self.globals.resolutions.linear;
+        let mut flagged_points = HashSet::new();
         for &p in points {
-            assert!(
-                !self.has_identity_bond(p),
-                "the identicals of a fixed point in add_point_curve_coincidents (0x261c70) are not ported: task K.3"
-            );
+            if flagged_points.contains(&p) {
+                continue;
+            }
+            let mut identicals = HashSet::new();
+            self.flag_active_identicals(p, &mut identicals);
             let GeometryValue::Point { position } = self.value(p) else {
                 unreachable!("the list of the points holds a point")
             };
-            let mut open = b.in_partition || !self.no_really_active(p);
+            let mut open = b.in_partition || identicals.iter().any(|&x| !self.no_really_active(x));
+            flagged_points.extend(identicals);
+            let mut flagged_curves = HashSet::new();
             for &c in curves {
-                if !open && self.no_really_active(c) {
+                if flagged_curves.contains(&c) || (!open && self.no_really_active(c)) {
                     continue;
                 }
                 if point_on_curve(position, self.value(c), linear) && self.valid_intersection_point(p, position, c) {
                     self.make_between_fixed(b, p, c, ConstraintKind::COINCIDENT);
+                    self.flag_active_identicals(c, &mut flagged_curves);
                     open = true;
                 }
             }
         }
-    }
-
-    /// Return `true` if a bond of `g` has an identity d node (bit 0 at d +296). O(bonds).
-    fn has_identity_bond(&self, g: Id<GNode>) -> bool {
-        nodes_of(&self.bonds, &self.bond_lists, self.g_nodes[g].bonds)
-            .into_iter()
-            .any(|h| self.d_nodes[self.bonds[h].d_node].flags & IDENTITY != 0)
     }
 
     /// `DCM2_g_node_util::valid_intersection_point(p, c, null)` (0x604500): `true` if c is not a line. For a line,

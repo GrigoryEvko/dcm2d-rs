@@ -744,6 +744,7 @@ impl<F: Application> System<F> {
             self.process_overdefined_angle_loops(p);
         }
         self.set_list_output_statuses_r(p);
+        self.process_lock_statuses(p);
         false
     }
 
@@ -758,6 +759,11 @@ impl<F: Application> System<F> {
         for r in nodes_of(&self.r_nodes, &self.r_lists, radii) {
             let node = &mut self.r_nodes[r];
             let s = crate::model::status::d_node_status_of(node.s_status[k]);
+            if node.lock.is_some() {
+                // Slot 43 of a lock r node is its own function (0x93eb40).
+                self.set_lock_output_status(r, s);
+                continue;
+            }
             node.status = worse_d_node_status(node.status, s);
         }
     }

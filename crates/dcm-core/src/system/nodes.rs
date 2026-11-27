@@ -632,15 +632,40 @@ pub struct RNode {
     /// the r node of a radius drag, and `DCM2_r_node::initialise` (0x943780) clears the dword. `DCM2_r_node::satisfied`
     /// (0x93fc50) reads it.
     pub drag_construction: bool,
+    /// The fields of a lock r node (`DCM2_lock_r_node`, the types 32 to 34), or `None` for each other r node
+    pub lock: Option<LockData>,
 }
 
 impl RNode {
-    /// `DCM2_r_node::fixing()` (slot 155, 0x287ac0): `false` for a plain r node. Only a lock r node
-    /// (`DCM2_lock_r_node`, the types 32 to 34) can fix its geometry, and the slice has no lock r node.
+    /// `fixing()` (slot 155): `DCM2_r_node::fixing` (0x287ac0) gives `false`. `DCM2_lock_r_node::fixing` (0x92cbb0)
+    /// gives the byte +252, which `lock_whole` (0x941fd0) sets when it fixes or freezes the geometry.
     #[must_use]
     pub const fn fixing(&self) -> bool {
-        false
+        match self.lock {
+            Some(lock) => lock.fixing,
+            None => false,
+        }
     }
+}
+
+/// The fields of a lock r node: `DCM2_lock_r_node` (0x118 bytes, constructor 0x941e70, vtable 0xe11670). The
+/// constructor writes 0 into all of them.
+///
+/// A lock r node is an r node of the type 32 (`DCM_LOCK_WHOLE`), 33 (`DCM_LOCK_CENTRE`), or 34
+/// (`DCM_LOCK_DIRECTION`). Its `prepare_for_resolve` (slot 89, 0x942f10) changes the lock into an internal fixed
+/// geometry and an internal constraint, or it fixes the geometry.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub struct LockData {
+    /// The byte +252: the lock fixed or froze its geometry (`lock_whole`, 0x941fd0)
+    pub fixing: bool,
+    /// The qword +256: the internal constraint of `lock_centre` (0x942160) or `lock_direction` (0x942240), in the
+    /// system dimension list (+144). `clean_up` (0x943aa0) writes null.
+    pub constraint: Option<Id<DNode>>,
+    /// The qword +264: the internal r node of `lock_whole` (0x941fd0), in the system radius list (+152).
+    /// `clean_up` (0x943aa0) writes null.
+    pub internal: Option<Id<RNode>>,
+    /// The byte +272: `lock_whole` freezes the geometry (slot 91) and does not fix it (slot 86)
+    pub freeze: bool,
 }
 
 impl Linked for RNode {
@@ -671,6 +696,9 @@ pub struct RadiusBond {
     pub g_node: Id<GNode>,
     /// The r node (+56): `DCM2_hr_node::radius_node`
     pub r_node: Id<RNode>,
+    /// The dword +52: 1 after `DCM2_hr_node::passify` (0x61e0d0), 0 after `DCM2_ap_node::activate` (0x61dab0). A
+    /// passive bond is at the tail of the list, after the active bonds.
+    pub passive: bool,
 }
 
 impl Linked for RadiusBond {

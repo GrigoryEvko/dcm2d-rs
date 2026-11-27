@@ -201,11 +201,7 @@ impl<F: Application> System<F> {
                 if jbe(angular, m) {
                     return false;
                 }
-                assert!(
-                    node.data.flags & PP_ALIGNMENT == 0,
-                    "the direction test of pp_alignment_satisfied (slot 183, 0x85be50) comes with task S.3"
-                );
-                true
+                self.pp_alignment_satisfied(d)
             }
             12 => linear > (g1.radius(&view) - g2.radius(&view)).abs(),
             _ => self.distance_satisfied(d, t),
@@ -305,6 +301,61 @@ impl<F: Application> System<F> {
         satisfied
     }
 
+    /// `DCM2_d_node::pp_alignment_satisfied()` (slot 183, 0x85be50) of a PARALLEL or a PERPENDICULAR. O(1).
+    ///
+    /// With no `ALIGNMENT_SPECIFIED` bit (0x40 of the dimension data +120), the result is `true`. Else, with d1 and d2
+    /// slot 172 (`direction(true, true)`) of g1 (the bond +120) and g2 (its pair), A the angular resolution, and r the
+    /// dword +244 (the circle root of the chirality 1):
+    ///
+    /// - PARALLEL: m = d1 · d2 (`operator%`). r − 1 < 0 (`js`) gives `false`. With b = (r − 1) & 1, `comisd m, A`
+    ///   with `jbe` and b = 0 gives `false`, and m > A with b = 1 gives `false`.
+    /// - PERPENDICULAR: m = d1 × d2 (`operator*`). With bit 1 of r − 1, `comisd A, m` with `jbe` gives `false`. Else
+    ///   `comisd m, A` with `jbe` gives `false`.
+    ///
+    /// Then a clear `ALIGNMENT_LOCKED` bit (0x80) gives `true`. With `MEASURED_SIDE` (0x10), the result is `comisd A,
+    /// m` with `jbe` (a NaN gives `true`). Else it is the opposite of `comisd m, A` with `ja`, that is `jbe(m, A)`.
+    #[must_use]
+    pub fn pp_alignment_satisfied(&self, d: Id<DNode>) -> bool {
+        use crate::model::dimension::flags::{ALIGNMENT_LOCKED, MEASURED_SIDE};
+        let node = &self.d_nodes[d];
+        let f = node.data.flags;
+        if f & PP_ALIGNMENT == 0 {
+            return true;
+        }
+        let view = self.bond_globals().view;
+        let [h1, h2] = node.bonds;
+        let d1 = self
+            .quiet_geometry(self.bonds[h1].g_node)
+            .line_direction(&view, true, true);
+        let d2 = self
+            .quiet_geometry(self.bonds[h2].g_node)
+            .line_direction(&view, true, true);
+        let a = self.globals.resolutions.angular;
+        let r = node.circle_roots[1].wrapping_sub(1);
+        let m;
+        if node.kind == ConstraintKind::PARALLEL {
+            m = d1.dot(d2);
+            if r < 0 {
+                return false;
+            }
+            let odd = r & 1 != 0;
+            if jbe(m, a) != odd {
+                return false;
+            }
+        } else {
+            m = d1.cross(d2);
+            // With bit 1 (0x85bf60), the tests of the two bits that follow are the same as at 0x85bf01.
+            let wrong_side = if r & 2 != 0 { jbe(a, m) } else { jbe(m, a) };
+            if wrong_side {
+                return false;
+            }
+        }
+        if f & ALIGNMENT_LOCKED == 0 {
+            return true;
+        }
+        if f & MEASURED_SIDE != 0 { jbe(a, m) } else { jbe(m, a) }
+    }
+
     /// `DCM2_d_node::split_satisfied()` (0x40aa10): `true` if each end is identical to its split parent. O(1).
     ///
     /// `DCM2_g_node_util::identical_to_split_parent` (0x608de0) gives `true` for a node with no split parent (slot
@@ -366,6 +417,10 @@ impl<F: Application> System<F> {
     /// For the panics of [`Self::r_satisfied_measure`].
     #[must_use]
     pub fn r_node_satisfied(&self, r: Id<RNode>) -> bool {
+        if self.r_nodes[r].lock.is_some() {
+            // Slot 107 of a lock r node is its own function (0x93df60).
+            return self.lock_satisfied(r);
+        }
         if self.r_satisfied_measure(r) == SatisfiedMeasure::NotMeasured {
             return true;
         }
