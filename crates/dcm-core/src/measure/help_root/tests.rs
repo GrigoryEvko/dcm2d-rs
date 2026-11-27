@@ -52,6 +52,23 @@ fn a_point_on_a_circle_with_a_help_vector_on_the_circle_gives_79() {
 }
 
 #[test]
+fn a_help_point_on_the_far_side_of_the_circle_gives_the_antipode() {
+    // The DISTANCE 47 of x2_comsol_params: the point 9 and the circle 12 with the help point (0, 0), on the far side
+    // of the circle. Measured with gdb at 0x2b7346 and at the returns of 0x40b020: the root 77 and the class 1.
+    let (p, c) = (point(2.3, 1.1), circle(0.9, 0.6, 0.3));
+    let data = data_with_help(
+        ConstraintKind::DISTANCE,
+        1,
+        Vec2::ZERO,
+        (GeometryKind::POINT, GeometryKind::CIRCLE),
+    );
+    let root = measured_circle_root_with_help(&p, &c, &data, false, &globals());
+    assert_eq!(root, CircleRoot(77));
+    // s2 = −1 and s3 = 1: the root does not measure as a minimum distance, thus the class stays 1.
+    assert!(!circle_like_minimum_distance(&p, &c, root));
+}
+
+#[test]
 fn a_tangent_does_not_count_the_help_point_of_an_end_with_no_radius() {
     let (p, c) = (point(2.0, 0.0), circle(0.0, 0.0, 1.0));
     let kinds = (GeometryKind::POINT, GeometryKind::CIRCLE);
