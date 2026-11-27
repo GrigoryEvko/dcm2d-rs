@@ -37,7 +37,7 @@ impl<F: Application> System<F> {
 
     /// `DCM2_g_node::global_fixed_state()` (0x5e6490): 2 if bit 3 of +492 is set, else the fixed state (+140). The
     /// set branch (slots 80 and 56 of the list) does not apply to a node of a partition list. O(1).
-    fn global_fixed_state(&self, g: Id<GNode>) -> i32 {
+    pub(crate) fn global_fixed_state(&self, g: Id<GNode>) -> i32 {
         let node = &self.g_nodes[g];
         if node.flags_492 & GLOBALLY_FREE != 0 {
             2

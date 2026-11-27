@@ -21,10 +21,12 @@ use super::nodes::{Bond, GNode};
 use crate::model::arena::{Arena, Id};
 use crate::model::kinds::GeometryKind;
 
+pub(crate) mod alignment;
 pub(crate) mod coincident;
 pub(crate) mod make;
 pub(crate) mod merge;
 
+pub use alignment::{AlignmentClass, AlignmentNode};
 pub use coincident::MutualCoincident;
 pub use make::sub_class;
 pub use merge::geometries_can_be_merged;
@@ -270,14 +272,21 @@ pub struct TypesTables {
     /// is [`Self::unported`]. O(m) for m cases at each new mark.
     pub marks: Vec<String>,
     /// The cases of the direction alignment table of the same tt (global data +288 + 8·tt) that the port does not
-    /// have: `make_new_direction_alignment_class` (0x3b8de0) and `update_direction_alignments` (0x27ceb0). From
-    /// reading: these functions write only the direction alignment classes and nodes, and the byte +100
-    /// (`set_not_resolvable`), not the 20 tables and not the bond items. Thus these cases do not stop a reader of the
-    /// type classes. A reader of the direction alignment classes must stop at them.
+    /// have (refer to the module `type_classes/alignment.rs`). From reading: the functions of that table write only the direction alignment
+    /// classes and nodes, and the byte +100 (`set_not_resolvable`), not the 20 tables and not the bond items. Thus
+    /// these cases do not stop a reader of the type classes. A reader of the direction alignment classes
+    /// (`relative_alignment`, 0x3b9700) stops at them.
     pub alignment_marks: Vec<String>,
     /// The byte +52 of the table of the index 0: `DCM2_types_table::tidy_perpendiculars` (0xb35b00) writes 1 at the
     /// end of the make. Then an include or a PERPENDICULAR tidies the perpendicular links at once.
     pub perpendiculars_tidied: bool,
+    /// The classes of the direction alignment table of the same tt (the list +8 of the table), from the head
+    pub alignment_classes: Vec<AlignmentClass>,
+    /// The last class number of the direction alignment table (+28)
+    pub alignment_last_number: u32,
+    /// The direction alignment node of each g node with one in this table (slot 4 of the type nodes record of the g
+    /// node)
+    pub alignment_nodes: HashMap<Id<GNode>, AlignmentNode>,
 }
 
 impl Default for TypesTables {
@@ -291,6 +300,9 @@ impl Default for TypesTables {
             marks: Vec::new(),
             alignment_marks: Vec::new(),
             perpendiculars_tidied: false,
+            alignment_classes: Vec::new(),
+            alignment_last_number: 0,
+            alignment_nodes: HashMap::new(),
         }
     }
 }
