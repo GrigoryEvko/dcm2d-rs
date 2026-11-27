@@ -66,6 +66,22 @@
 //! table gives the profile: [`Profile::ComsolBatch`] or [`Profile::Comsol`]. A different entry, a different callback,
 //! or a change that the scenario format cannot express, gives an error with the line number of the journal.
 //!
+//! A measured dimension of COMSOL (for example an `Angle` with `angleconstr` off) adds variables, an equation, and
+//! terms. Thus the importer also accepts `DCM_add_v`, `DCM_add_vd`, `DCM_add_vr`, `DCM_add_e`, `DCM_add_v_to_e`,
+//! `DCM_add_g_to_e`, `DCM_value`, `DCM_erase_v`, and `DCM_erase_e`. The first answer of `variable_start_value`,
+//! `equation_type`, `equation_constant_value`, and `equation_coefficient_value` gives the value of the scenario, and a
+//! different answer after it is an error. COMSOL gives each term the application pointer of its equation: the term
+//! then gets [`TermSpec::equation_pointer`].
+//!
+//! Two answers of COMSOL can change between calls. A help point of `dimension_point` can be different in the last bits
+//! from the last `dimension_point_update`, and a change of the distance of a chamfer changes the answer of
+//! `equation_constant_value`. The importer then adds a `set_help_point` or a `set_constant` step before the call.
+//!
+//! The importer has no rule for `DCM_add_spline_g` (a COMSOL `InterpolationCurve` gives an interpolating spline,
+//! which [`crate::scenario::SplineSpec`] cannot express), for `DCM_add_pattern` and `DCM_add_pattern_2d` (a COMSOL
+//! `Array`, `Copy`, or `Rotate`), and for a `directed_distance` of `DCM_FIXED_DIRECTION` (a COMSOL `XDistance` or
+//! `YDistance`).
+//!
 //! The model of the importer applies each `transform` and `set_radius` of the journal with the arithmetic of the oracle
 //! ([`transform_shape`]). If a geometry or a dimension value of the journal is different from the model at the
 //! start of an API call, the importer adds a `set_shape` or a `set_value` step before the step of the call. A change
@@ -77,7 +93,9 @@ use std::fmt;
 use crate::frustum::{COMSOL_BATCH_CALLBACKS, COMSOL_CALLBACKS, in_base_set};
 use crate::loader::Error;
 use crate::model::transform_shape;
-use crate::scenario::{DimensionSpec, EnumValue, GeometrySpec, Profile, Scenario, Shape, Step};
+use crate::scenario::{
+    DimensionSpec, EnumValue, EquationSpec, GeometrySpec, Profile, Scenario, Shape, Step, TermSpec, VariableSpec,
+};
 
 /// The comment that a frustum wrapper writes when the library uses its default function.
 const DEFAULT_COMMENT: &str = "No function registered - using default.";
@@ -520,6 +538,16 @@ struct Call {
     shapes: Vec<(u32, Shape)>,
     /// The dimensions that need a `set_value` before the step, in sequence
     values: Vec<u32>,
+    /// The (dimension, geometry) pairs that need a `set_help_point` before the step, with the point, in sequence
+    help_points: Vec<(u32, u32, [f64; 2])>,
+    /// The (dimension, geometry) pairs of a `dimension_point_update` of this call
+    updated: HashSet<(u32, u32)>,
+    /// The (dimension, geometry) pairs of a `dimension_point` of this call
+    points_read: HashSet<(u32, u32)>,
+    /// The equations that need a `set_constant` before the step, in sequence
+    constants: Vec<u32>,
+    /// The equations of an `equation_constant_value` of this call
+    constants_read: HashSet<u32>,
 }
 
 /// The state of the import.
@@ -545,6 +573,23 @@ struct Importer {
     help: HashMap<(u32, u32), [f64; 2]>,
     /// The (dimension, geometry) pairs of each `dimension_point`
     asked: HashSet<(u32, u32)>,
+    /// The variables, in the sequence of their adds
+    variables: Vec<VariableSpec>,
+    /// The index of each variable id in `variables`
+    variable_index: HashMap<u32, usize>,
+    /// The value of each variable in the model of the oracle, `None` before the first `variable_start_value` or
+    /// `variable_new_value`
+    variable_values: HashMap<u32, Option<f64>>,
+    /// The equations with their terms, in the sequence of their adds
+    equations: Vec<EquationSpec>,
+    /// The index of each equation id in `equations`
+    equation_index: HashMap<u32, usize>,
+    /// The index of the equation and the index of the term in that equation, for each term id
+    term_index: HashMap<u32, (usize, usize)>,
+    /// The (id, callback) pairs of the equations and the terms that a callback answered one time or more
+    answered: HashSet<(u32, &'static str)>,
+    /// The constant of each equation in the model of the oracle, after the first `equation_constant_value`
+    constants: HashMap<u32, f64>,
     /// The profile of the registered table
     profile: Option<Profile>,
     /// `true` after `DCM_delete_dimension_system`
@@ -753,11 +798,32 @@ impl Importer {
             _ if name.starts_with("DCM_status_") => Some(Step::Status {
                 id: self.node(args.first())?,
             }),
+            "DCM_add_v" | "DCM_add_vd" | "DCM_add_vr" => Some(self.add_variable(entries, children, entry)?),
+            "DCM_add_e" => Some(self.add_equation(entries, children, entry)?),
+            "DCM_add_v_to_e" | "DCM_add_g_to_e" => Some(self.add_term(entries, children, entry)?),
+            "DCM_erase_v" | "DCM_erase_e" => {
+                let id = self.node(args.first())?;
+                self.nodes.retain(|_, known| *known != id);
+                Some(Step::Erase { id })
+            }
+            "DCM_value" => Some(Step::Value {
+                id: self.node(args.first())?,
+            }),
             _ => return Err(format!("the importer has no rule for the API entry {name}")),
         };
         if !matches!(
             name,
-            "DCM_add_g" | "DCM_add_d" | "DCM_add_d3" | "DCM_add_d4" | "DCM_add_r"
+            "DCM_add_g"
+                | "DCM_add_d"
+                | "DCM_add_d3"
+                | "DCM_add_d4"
+                | "DCM_add_r"
+                | "DCM_add_v"
+                | "DCM_add_vd"
+                | "DCM_add_vr"
+                | "DCM_add_e"
+                | "DCM_add_v_to_e"
+                | "DCM_add_g_to_e"
         ) {
             self.callbacks(entries, children, None)?;
         }
@@ -775,6 +841,183 @@ impl Importer {
             self.nodes.insert(pointer.to_owned(), id);
         }
         Ok(())
+    }
+
+    /// Read a `DCM_add_v`, `DCM_add_vd`, or `DCM_add_vr` and its callbacks, and add the variable to the scenario.
+    ///
+    /// The runner calls `DCM_add_vr` for a dimension on one geometry and `DCM_add_vd` for a dimension on two or more
+    /// geometries. Thus a different entry for the dimension is an error.
+    fn add_variable(&mut self, entries: &[Entry], children: &[usize], entry: &Entry) -> Result<Step, String> {
+        let args = &entry.output;
+        let id = self.new_id(token(args.first(), "application pointer")?)?;
+        let dimension = if entry.name == "DCM_add_v" {
+            None
+        } else {
+            let dimension = self.node(args.get(1))?;
+            let count = self.dimension(dimension)?.geometry.len();
+            let expected = if count == 1 { "DCM_add_vr" } else { "DCM_add_vd" };
+            if entry.name != expected {
+                return Err(format!(
+                    "{} on the dimension {dimension} of {count} geometries: the runner calls {expected}",
+                    entry.name
+                ));
+            }
+            Some(dimension)
+        };
+        self.variable_index.insert(id, self.variables.len());
+        self.variables.push(VariableSpec {
+            id,
+            dimension,
+            value: 0.0,
+        });
+        self.variable_values.insert(id, None);
+        self.callbacks(entries, children, None)?;
+        self.register_node(entry, id)?;
+        Ok(Step::Add { id })
+    }
+
+    /// Read a `DCM_add_e` and its callbacks, and add the equation to the scenario.
+    fn add_equation(&mut self, entries: &[Entry], children: &[usize], entry: &Entry) -> Result<Step, String> {
+        let id = self.new_id(token(entry.output.first(), "application pointer")?)?;
+        self.equation_index.insert(id, self.equations.len());
+        self.equations.push(EquationSpec {
+            id,
+            e_type: EnumValue::Name("DCM_LINEAR_EQUATION".to_owned()),
+            constant: 0.0,
+            terms: Vec::new(),
+        });
+        self.callbacks(entries, children, None)?;
+        self.register_node(entry, id)?;
+        Ok(Step::Add { id })
+    }
+
+    /// Read a `DCM_add_v_to_e` or `DCM_add_g_to_e` and its callbacks, and add the term to its equation.
+    ///
+    /// COMSOL gives the term the application pointer of the equation. Then the term gets a new id with no pointer of
+    /// its own, and [`TermSpec::equation_pointer`] tells the runner to use the pointer of the equation.
+    fn add_term(&mut self, entries: &[Entry], children: &[usize], entry: &Entry) -> Result<Step, String> {
+        let args = &entry.output;
+        let pointer = token(args.first(), "application pointer")?;
+        let equation = self.node(args.get(1))?;
+        let node = self.node(args.get(2))?;
+        let &index = self
+            .equation_index
+            .get(&equation)
+            .ok_or_else(|| format!("the node {equation} is not an equation"))?;
+        let equation_pointer = self.apps.get(pointer) == Some(&equation);
+        let id = if equation_pointer {
+            self.last_id += 1;
+            self.last_id
+        } else {
+            self.new_id(pointer)?
+        };
+        let terms = &mut self.equations[index].terms;
+        self.term_index.insert(id, (index, terms.len()));
+        terms.push(TermSpec {
+            id,
+            node,
+            coefficient: 0.0,
+            equation_pointer,
+        });
+        self.callbacks(entries, children, None)?;
+        Ok(Step::Add { id })
+    }
+
+    /// Return the equation `id`.
+    fn equation(&mut self, id: u32) -> Result<&mut EquationSpec, String> {
+        let &index = self
+            .equation_index
+            .get(&id)
+            .ok_or_else(|| format!("the id {id} is not an equation"))?;
+        Ok(&mut self.equations[index])
+    }
+
+    /// Return the term of the pointers of `equation_coefficient_value`, as the function `coefficient` of
+    /// [`crate::frustum`] finds it: the first term among `ids`, or else the first term of an equation among `ids` whose
+    /// node is among `ids`. O(n) in the terms of the equation.
+    fn term_of(&mut self, ids: &[u32]) -> Result<&mut TermSpec, String> {
+        let found = ids.iter().find_map(|id| self.term_index.get(id).copied()).or_else(|| {
+            ids.iter().find_map(|id| {
+                let &index = self.equation_index.get(id)?;
+                let position = self.equations[index]
+                    .terms
+                    .iter()
+                    .position(|term| ids.contains(&term.node))?;
+                Some((index, position))
+            })
+        });
+        let (index, position) = found.ok_or_else(|| format!("the pointers {ids:?} give no term"))?;
+        Ok(&mut self.equations[index].terms[position])
+    }
+
+    /// Keep the first answer of a callback for an equation or a term, or compare a subsequent answer with it. `first`
+    /// is `true` for the first answer of the callback `key.1` for the node `key.0`. `field` is the field of the
+    /// scenario that the answer sets, and `same` compares two answers. A different answer is an error, because the
+    /// scenario format has no step that changes an equation.
+    fn equation_answer<T: fmt::Debug>(
+        first: bool,
+        key: (u32, &str),
+        field: &mut T,
+        answer: T,
+        same: impl Fn(&T, &T) -> bool,
+    ) -> Result<(), String> {
+        if first {
+            *field = answer;
+            return Ok(());
+        }
+        if same(field, &answer) {
+            return Ok(());
+        }
+        Err(format!(
+            "{} of the node {} gives {answer:?}, and the model has {field:?}: the scenario format cannot express it",
+            key.1, key.0
+        ))
+    }
+
+    /// Compare an answer of `equation_constant_value` with the model of the oracle. The first answer gives the constant
+    /// of the scenario. A different answer in a subsequent call gives a `set_constant` before the step, because COMSOL
+    /// keeps the value of a feature (for example the distance of a chamfer) in the constant. A change inside one call
+    /// is an error.
+    fn constant_answer(&mut self, call: &mut Call, id: u32, value: f64) -> Result<(), String> {
+        let read_before = !call.constants_read.insert(id);
+        match self.constants.get(&id).copied() {
+            None => {
+                self.equation(id)?.constant = value;
+                self.constants.insert(id, value);
+                Ok(())
+            }
+            Some(known) if known.to_bits() == value.to_bits() => Ok(()),
+            Some(_) if !read_before => {
+                self.constants.insert(id, value);
+                call.constants.push(id);
+                Ok(())
+            }
+            Some(known) => Err(format!(
+                "the constant of the equation {id} changes from {known} to {value} inside one call: the scenario \
+                 format cannot express it"
+            )),
+        }
+    }
+
+    /// Compare an answer of `variable_start_value` with the model of the oracle. The first answer before an output of
+    /// the variable gives the value of the scenario. A different answer after that is an error.
+    fn variable_answer(&mut self, id: u32, value: f64) -> Result<(), String> {
+        let known = self
+            .variable_values
+            .get_mut(&id)
+            .ok_or_else(|| format!("variable_start_value of {id}, which is not a variable"))?;
+        match *known {
+            None => {
+                *known = Some(value);
+                self.variables[self.variable_index[&id]].value = value;
+                Ok(())
+            }
+            Some(model) if model.to_bits() == value.to_bits() => Ok(()),
+            Some(model) => Err(format!(
+                "variable_start_value of the variable {id} gives {value}, and the model has {model}: the scenario \
+                 format cannot express it"
+            )),
+        }
     }
 
     /// Read the callbacks of one API call. Put the edits that the call needs before its step, and add a new geometry.
@@ -826,6 +1069,19 @@ impl Importer {
                     .iter()
                     .filter_map(|&id| self.values[&id].map(|value| Step::SetValue { id, value })),
             )
+            .chain(
+                call.help_points
+                    .iter()
+                    .map(|&(dimension, geometry, point)| Step::SetHelpPoint {
+                        dimension,
+                        geometry,
+                        point,
+                    }),
+            )
+            .chain(call.constants.iter().map(|&id| Step::SetConstant {
+                id,
+                value: self.constants[&id],
+            }))
             .collect();
         self.counts[1] += edits.len();
         self.steps.extend(edits);
@@ -886,12 +1142,13 @@ impl Importer {
                     }
                 }
             }
-            "dimension_point" => self.help_point(entry)?,
+            "dimension_point" => self.help_point(call, entry)?,
             "dimension_point_update" => {
                 let (d, g) = (self.app(args.get(1))?, self.app(args.get(2))?);
                 let point = numbers(args.first())?;
                 if let Some(known) = self.help.get_mut(&(d, g)) {
                     *known = [point[0], point[1]];
+                    call.updated.insert((d, g));
                 }
             }
             "transform" => {
@@ -912,13 +1169,46 @@ impl Importer {
                 }
                 call.touched.insert(id);
             }
+            "variable_start_value" => {
+                let id = self.app(args.first())?;
+                self.variable_answer(id, number(entry.result.first())?)?;
+            }
+            "variable_new_value" => {
+                let id = self.app(args.get(1))?;
+                let value = number(args.first())?;
+                *self
+                    .variable_values
+                    .get_mut(&id)
+                    .ok_or_else(|| format!("variable_new_value of {id}, which is not a variable"))? = Some(value);
+            }
+            "equation_type" => {
+                let key = (self.app(args.first())?, "equation_type");
+                let kind = EnumValue::Name(result.ok_or("equation_type has no result")?.to_owned());
+                let first = self.answered.insert(key);
+                let field = &mut self.equation(key.0)?.e_type;
+                Self::equation_answer(first, key, field, kind, |a, b| a == b)?;
+            }
+            "equation_constant_value" => {
+                let id = self.app(args.first())?;
+                self.constant_answer(call, id, number(entry.result.first())?)?;
+            }
+            "equation_coefficient_value" => {
+                let ids: Vec<u32> = args.iter().filter_map(|item| self.app(Some(item)).ok()).collect();
+                let value = number(entry.result.first())?;
+                let key = (self.term_of(&ids)?.id, "equation_coefficient_value");
+                let first = self.answered.insert(key);
+                let field = &mut self.term_of(&ids)?.coefficient;
+                Self::equation_answer(first, key, field, value, |a, b| a.to_bits() == b.to_bits())?;
+            }
+            "erased_node" => {}
             "directed_distance" if result == Some("DCM_NOT_DIRECTED") => {}
             "abort_dcm" if result == Some("FALSE") => {}
+            // The library gives a null output for a geometry with no half space, for example a point.
             "dimension_half_space"
                 if args.get(3..).is_some_and(|outputs| {
                     outputs
                         .iter()
-                        .all(|item| item.token() == Some("&DCM_HALF_SPACE_NOT_SPECIFIED"))
+                        .all(|item| matches!(item.token(), Some("&DCM_HALF_SPACE_NOT_SPECIFIED" | "NULL")))
                 }) => {}
             _ if QUERIES.contains(&name) => {
                 let id = self.app(args.first())?;
@@ -948,19 +1238,39 @@ impl Importer {
     }
 
     /// Read one `dimension_point` callback: keep a help point of its first `DCM_TRUE`.
-    fn help_point(&mut self, entry: &Entry) -> Result<(), String> {
+    ///
+    /// COMSOL gives the help point of its feature. That point can be different in the last bits from the point of the
+    /// last `dimension_point_update`. A different point of a subsequent call gives a `set_help_point` before the step.
+    /// A change inside one call after an update of the same pair is an error.
+    fn help_point(&mut self, call: &mut Call, entry: &Entry) -> Result<(), String> {
         let args = &entry.output;
         let (d, g) = (self.app(args.get(1))?, self.app(args.get(2))?);
         let known = self.help.get(&(d, g)).copied();
         let first = self.asked.insert((d, g));
+        let read_before = !call.points_read.insert((d, g));
+        let same = |point: [f64; 2], values: &[f64]| {
+            values.len() == 2 && values.iter().zip(point).all(|(a, b)| a.to_bits() == b.to_bits())
+        };
         match (entry.result_token(), known) {
             (Some("FALSE"), None) => Ok(()),
-            (Some("TRUE"), Some(point)) if numbers(args.first())? == point => Ok(()),
+            (Some("TRUE"), Some(point)) if same(point, &numbers(args.first())?) => Ok(()),
             (Some("TRUE"), None) if first => {
                 let values = numbers(args.first())?;
                 let point = [values[0], values[1]];
                 self.help.insert((d, g), point);
                 self.dimension(d)?.help_points.insert(g, point);
+                Ok(())
+            }
+            (Some("TRUE"), _) if !read_before && !call.updated.contains(&(d, g)) => {
+                let values = numbers(args.first())?;
+                let point: [f64; 2] = values.try_into().map_err(|_| "the help point has not two values")?;
+                if call.help_points.iter().any(|&(d2, g2, _)| (d2, g2) == (d, g)) {
+                    return Err(format!(
+                        "the help point of the dimension {d} on {g} changes two times inside one call"
+                    ));
+                }
+                call.help_points.push((d, g, point));
+                self.help.insert((d, g), point);
                 Ok(())
             }
             (result, _) => Err(format!(
@@ -1073,9 +1383,9 @@ pub fn import(text: &str, name: &str, description: &str) -> Result<Import, Error
             geometry: importer.geometry,
             patterns: Vec::new(),
             dimensions: importer.dimensions,
-            variables: Vec::new(),
+            variables: importer.variables,
             parameters: Vec::new(),
-            equations: Vec::new(),
+            equations: importer.equations,
             steps: importer.steps,
             all_numerical: false,
         },
@@ -1339,6 +1649,174 @@ mod tests {
         );
         let error = import(&inside, "t", "d").unwrap_err().to_string();
         assert!(error.contains("inside one call"), "{error}");
+    }
+
+    /// The journal of [`journal`], then the entries of a measured dimension of COMSOL: a free variable, a variable of
+    /// the coincidence, an equation, two terms (the first with the pointer of the equation), a solve with an output of
+    /// the variable, a value, and the erase of the equation.
+    fn journal_with_variables() -> String {
+        journal()
+            + "24 %0x7f01 -> DCM_add_v ( %0xa4 )\n\
+               \x20   25 DCM_variable_start_value ( %0xa4 )\n\
+               \x20   25 DCM_variable_start_value ( %0xa4 ) : 1.5 (0.000001)\n\
+               24 %0x7f01 -> DCM_add_v ( %0xa4 ) : %0xb4 (0.000010)\n\
+               26 %0x7f01 -> DCM_add_vd ( %0xa5 %0xb3 )\n\
+               26 %0x7f01 -> DCM_add_vd ( %0xa5 %0xb3 ) : %0xb5 (0.000009)\n\
+               27 %0x7f01 -> DCM_add_e ( %0xa6 )\n\
+               \x20   28 DCM_equation_type ( %0xa6 )\n\
+               \x20   28 DCM_equation_type ( %0xa6 ) : DCM_RIGID_LINEAR_EQUATION (0.000002)\n\
+               \x20   29 DCM_equation_constant_value ( %0xa6 )\n\
+               \x20   29 DCM_equation_constant_value ( %0xa6 ) : 0.25 (0.000002)\n\
+               27 %0x7f01 -> DCM_add_e ( %0xa6 ) : %0xb6 (0.000028)\n\
+               30 %0x7f01 -> DCM_add_v_to_e ( %0xa6 %0xb6 %0xb4 )\n\
+               \x20   31 DCM_equation_coefficient_value ( %0xa6 %0xa4 %0xa6 )\n\
+               \x20   31 DCM_equation_coefficient_value ( %0xa6 %0xa4 %0xa6 ) : -2 (0.000003)\n\
+               30 %0x7f01 -> DCM_add_v_to_e ( %0xa6 %0xb6 %0xb4 ) : TRUE (0.000030)\n\
+               32 %0x7f01 -> DCM_add_v_to_e ( %0xa7 %0xb6 %0xb5 )\n\
+               \x20   33 DCM_equation_coefficient_value ( %0xa6 %0xa5 %0xa7 )\n\
+               \x20   33 DCM_equation_coefficient_value ( %0xa6 %0xa5 %0xa7 ) : 1 (0.000003)\n\
+               32 %0x7f01 -> DCM_add_v_to_e ( %0xa7 %0xb6 %0xb5 ) : TRUE (0.000030)\n\
+               34 %0x7f01 -> DCM_re_evaluate ( 0 NULL TRUE DCM_STANDARD_SOLVE )\n\
+               \x20   35 DCM_variable_new_value ( 3 %0xa4 )\n\
+               \x20   35 DCM_variable_new_value ( 3 %0xa4 ) (0.000003)\n\
+               \x20   36 DCM_variable_start_value ( %0xa4 )\n\
+               \x20   36 DCM_variable_start_value ( %0xa4 ) : 3 (0.000001)\n\
+               \x20   37 DCM_equation_coefficient_value ( %0xa6 %0xa4 %0xa6 )\n\
+               \x20   37 DCM_equation_coefficient_value ( %0xa6 %0xa4 %0xa6 ) : -2 (0.000003)\n\
+               34 %0x7f01 -> DCM_re_evaluate ( 0 NULL TRUE DCM_STANDARD_SOLVE ) : DCM_FULL_EVAL (0.001546)\n\
+               38 %0x7f01 -> DCM_value ( %0xb4 )\n\
+               38 %0x7f01 -> DCM_value ( %0xb4 ) : 3 (0.000002)\n\
+               39 %0x7f01 -> DCM_erase_e ( %0xb6 )\n\
+               \x20   40 DCM_erased_node ( DCM_E_NODE %0xb6 %0xa6 )\n\
+               \x20   40 DCM_erased_node ( DCM_E_NODE %0xb6 %0xa6 ) (0.000002)\n\
+               39 %0x7f01 -> DCM_erase_e ( %0xb6 ) (0.000127)\n\
+               41 %0x7f01 -> DCM_status_v ( %0xb4 )\n\
+               41 %0x7f01 -> DCM_status_v ( %0xb4 ) : G_UNDER_DEFINED (0.000001)\n"
+    }
+
+    #[test]
+    fn import_makes_the_variables_the_equations_and_their_terms() {
+        let import = import(&journal_with_variables(), "t", "d").unwrap();
+        let scenario = &import.scenario;
+        assert_eq!(
+            scenario.variables,
+            [
+                VariableSpec {
+                    id: 4,
+                    dimension: None,
+                    value: 1.5,
+                },
+                VariableSpec {
+                    id: 5,
+                    dimension: Some(3),
+                    value: 0.0,
+                },
+            ]
+        );
+        let terms = vec![
+            TermSpec {
+                id: 7,
+                node: 4,
+                coefficient: -2.0,
+                equation_pointer: true,
+            },
+            TermSpec {
+                id: 8,
+                node: 5,
+                coefficient: 1.0,
+                equation_pointer: false,
+            },
+        ];
+        assert_eq!(
+            scenario.equations,
+            [EquationSpec {
+                id: 6,
+                e_type: EnumValue::Name("DCM_RIGID_LINEAR_EQUATION".to_owned()),
+                constant: 0.25,
+                terms,
+            }]
+        );
+        let last = [4, 5, 6, 7, 8].map(|id| Step::Add { id }).into_iter().chain([
+            Step::ReEvaluate { flag: 1 },
+            Step::Value { id: 4 },
+            Step::Erase { id: 6 },
+            Step::Status { id: 4 },
+        ]);
+        assert!(scenario.steps.ends_with(&last.collect::<Vec<_>>()));
+        let model = Model::from_scenario(scenario).unwrap();
+        assert_eq!(model.term(7).unwrap().pointer, 6);
+        assert_eq!(model.term(8).unwrap().pointer, 8);
+    }
+
+    #[test]
+    fn import_rejects_a_changed_answer_and_a_wrong_variable_add() {
+        let changed = journal_with_variables().replace(
+            "37 DCM_equation_coefficient_value ( %0xa6 %0xa4 %0xa6 ) : -2",
+            "37 DCM_equation_coefficient_value ( %0xa6 %0xa4 %0xa6 ) : -3",
+        );
+        let error = import(&changed, "t", "d").unwrap_err().to_string();
+        assert!(
+            error.contains("cannot express") && error.contains("journal line"),
+            "{error}"
+        );
+        let changed = journal_with_variables().replace(
+            "36 DCM_variable_start_value ( %0xa4 ) : 3",
+            "36 DCM_variable_start_value ( %0xa4 ) : 1.5",
+        );
+        let error = import(&changed, "t", "d").unwrap_err().to_string();
+        assert!(error.contains("variable_start_value"), "{error}");
+        let wrong = journal_with_variables().replace("DCM_add_vd", "DCM_add_vr");
+        let error = import(&wrong, "t", "d").unwrap_err().to_string();
+        assert!(error.contains("the runner calls DCM_add_vd"), "{error}");
+    }
+
+    #[test]
+    fn a_different_constant_of_a_subsequent_call_gives_a_set_constant() {
+        let read = "    37 DCM_equation_coefficient_value ( %0xa6 %0xa4 %0xa6 )\n";
+        let constant = "    42 DCM_equation_constant_value ( %0xa6 )\n    \
+                        42 DCM_equation_constant_value ( %0xa6 ) : 0.5 (0.000001)\n";
+        let changed = journal_with_variables().replace(read, &format!("{constant}{read}"));
+        let scenario = import(&changed, "t", "d").unwrap().scenario;
+        assert_eq!(scenario.equations[0].constant.to_bits(), 0.25_f64.to_bits());
+        let edit = Step::SetConstant { id: 6, value: 0.5 };
+        let index = scenario
+            .steps
+            .iter()
+            .position(|step| *step == edit)
+            .expect("the edit is in the steps");
+        assert_eq!(scenario.steps[index + 1], Step::ReEvaluate { flag: 1 });
+        let other = constant.replace("0.5", "0.75");
+        let twice = journal_with_variables().replace(read, &format!("{constant}{other}{read}"));
+        let error = import(&twice, "t", "d").unwrap_err().to_string();
+        assert!(error.contains("inside one call"), "{error}");
+    }
+
+    #[test]
+    fn a_different_help_point_of_a_subsequent_call_gives_a_set_help_point() {
+        let read = "    21 DCM_point_point ( %0x7ffe %0xa1 )";
+        let point = "    24 DCM_dimension_point ( %0x7ffd %0xa3 %0xa1 )\n    \
+                     24 DCM_dimension_point ( &( 0 1e-17 ) %0xa3 %0xa1 ) : TRUE (0.000001)\n";
+        let changed = journal().replace(read, &format!("{point}{read}"));
+        let steps = import(&changed, "t", "d").unwrap().scenario.steps;
+        let edit = Step::SetHelpPoint {
+            dimension: 3,
+            geometry: 1,
+            point: [0.0, 1e-17],
+        };
+        let index = steps
+            .iter()
+            .position(|step| *step == edit)
+            .expect("the edit is in the steps");
+        assert_eq!(steps[index + 1], Step::ReEvaluate { flag: 1 });
+        let update = "    25 DCM_dimension_point_update ( &( 0 2 ) %0xa3 %0xa1 )\n    \
+                      25 DCM_dimension_point_update ( &( 0 2 ) %0xa3 %0xa1 ) (0.000001)\n";
+        let updated = journal().replace(read, &format!("{update}{point}{read}"));
+        let error = import(&updated, "t", "d").unwrap_err().to_string();
+        assert!(error.contains("cannot express"), "{error}");
+        let same = "    26 DCM_dimension_point ( %0x7ffd %0xa3 %0xa1 )\n    \
+                    26 DCM_dimension_point ( &( 0 0 ) %0xa3 %0xa1 ) : TRUE (0.000001)\n";
+        let twice = journal().replace(read, &format!("{same}{point}{read}"));
+        assert!(import(&twice, "t", "d").is_err());
     }
 
     #[test]

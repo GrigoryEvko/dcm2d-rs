@@ -342,6 +342,11 @@ pub struct TermSpec {
     /// `equation_derivative_value` give it
     #[serde(default)]
     pub coefficient: f64,
+    /// `true` gives the term the application pointer of its equation. The journals of COMSOL 6.4 show this: the first
+    /// argument of each `DCM_add_v_to_e` is the application pointer of the equation. The preset value `false` gives
+    /// the term its own pointer
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub equation_pointer: bool,
 }
 
 /// One equation (an e node) of the model, with the residual r = k + Σ c·x.
@@ -717,6 +722,24 @@ pub enum Step {
         /// The third argument: flush the file after each line if it is not 0. The default is 1
         #[serde(default = "xmit_flush")]
         flush: i32,
+    },
+    /// Change the help point of a dimension on one of its geometries in the model. COMSOL gives the help point of its
+    /// feature, which can be different from the point of the last `dimension_point_update` in the last bits.
+    SetHelpPoint {
+        /// The id of the dimension
+        dimension: u32,
+        /// The id of the geometry
+        geometry: u32,
+        /// The new help point
+        point: [f64; 2],
+    },
+    /// Change the constant k of an equation in the model. COMSOL keeps the value of a dimension of a feature (for
+    /// example the distance of a chamfer) in the constant of an equation, and a change of the value changes k.
+    SetConstant {
+        /// The id of the equation
+        id: u32,
+        /// The new constant
+        value: f64,
     },
 }
 
