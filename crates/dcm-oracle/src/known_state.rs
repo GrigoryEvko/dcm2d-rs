@@ -20,7 +20,8 @@
 //! | `VARIABLE_NUMBER` | 14 (removed) |
 //! | `IMPLIED_COINCIDENCES` | 13, then 21 (removed) |
 //! | `SYSTEM_RADII` | 2 (removed) |
-//! | [`NOT_MEASURED`] | 24, then 20, then 22, then 24, then 25 |
+//! | `EQUAL_SCALAR_STATUS` | 15 (removed) |
+//! | [`NOT_MEASURED`] | 24, then 20, then 22, then 24, then 25, then 29, then 14 |
 //!
 //! The merge of the zero triangle rule of `strip_zero_triangles` (0xa288e0, task B.5, part x) removed the 8 rows of
 //! the second COINCIDENT in `x2_comsol_model1`, `model2`, `polygon`, and `fillet`: the type 6 (the port had 4) and the
@@ -60,6 +61,14 @@
 //! `graph_rules::implied_coincidences` of `dcm-core`) removed the 21 rows of `IMPLIED_COINCIDENCES`: the creation
 //! counter of the v nodes (manager +40) and each creation number after it, because the rule makes and erases a d node
 //! in each hit. No new row showed.
+//!
+//! The slot 102 of an equal size (`DCM2_equal_scalar::set_solved_status`, 0xb4be10, task X.6, part d) removed the 15
+//! rows of the equal size g node of `b4_comsol`, `b4_equal_distance`, `b4e_comsol_equal_lengths`,
+//! `b4e_comsol_shared_end`, and `j1_b4_journal`: the s status 12 (the port had 13), the status 10, and the
+//! under-defined bits 0. The port had only the slot 102 of a geometry (0xb4b960), which does not change a node that is
+//! not a geometry. The equal size compares the value of its scalar freedom in the present state and in the jiggled
+//! state, thus the port keeps the five transforms of that scalar freedom (`dcm_core::model::scalar_freedom`). No new
+//! row showed.
 
 /// The suffix of the name of the variant with the query callbacks.
 const QUERIES_SUFFIX: &str = "_with_queries";
@@ -71,22 +80,7 @@ pub const NOT_MEASURED: &str = "the cause is not measured (task X.6)";
 /// and the cause.
 #[rustfmt::skip]
 pub const KNOWN_STATE: &[(&str, &str, &str)] = &[
-    ("b4_comsol", "s_status after step 9, partition 0, list resolved, position 2, node 0: original [12, 13, 11], port [13, 13, 11]", NOT_MEASURED),
-    ("b4_comsol", "status after step 9, partition 0, list resolved, position 2, node 0: original 10, port 11", NOT_MEASURED),
-    ("b4_comsol", "underdefined after step 9, partition 0, list resolved, position 2, node 0: original Some(0), port Some(-1)", NOT_MEASURED),
-    ("b4_equal_distance", "s_status after step 3, partition 0, list resolved, position 3, node 0: original [12, 13, 11], port [13, 13, 11]", NOT_MEASURED),
-    ("b4_equal_distance", "status after step 3, partition 0, list resolved, position 3, node 0: original 10, port 11", NOT_MEASURED),
-    ("b4_equal_distance", "underdefined after step 3, partition 0, list resolved, position 3, node 0: original Some(0), port Some(-1)", NOT_MEASURED),
-    ("b4e_comsol_equal_lengths", "s_status after step 9, partition 0, list resolved, position 3, node 0: original [12, 13, 11], port [13, 13, 11]", NOT_MEASURED),
-    ("b4e_comsol_equal_lengths", "status after step 9, partition 0, list resolved, position 3, node 0: original 10, port 11", NOT_MEASURED),
-    ("b4e_comsol_equal_lengths", "underdefined after step 9, partition 0, list resolved, position 3, node 0: original Some(0), port Some(-1)", NOT_MEASURED),
-    ("b4e_comsol_shared_end", "s_status after step 8, partition 1, list resolved, position 2, node 0: original [12, 13, 11], port [13, 13, 11]", NOT_MEASURED),
-    ("b4e_comsol_shared_end", "status after step 8, partition 1, list resolved, position 2, node 0: original 10, port 11", NOT_MEASURED),
-    ("b4e_comsol_shared_end", "underdefined after step 8, partition 1, list resolved, position 2, node 0: original Some(0), port Some(-1)", NOT_MEASURED),
     ("c8_over_defined_rectangle", "order after step 62, partition 0, list unresolved, position 2, node 0: original 0, port 1", NOT_MEASURED),
-    ("j1_b4_journal", "s_status after step 10, partition 0, list resolved, position 2, node 0: original [12, 13, 11], port [13, 13, 11]", NOT_MEASURED),
-    ("j1_b4_journal", "status after step 10, partition 0, list resolved, position 2, node 0: original 10, port 11", NOT_MEASURED),
-    ("j1_b4_journal", "underdefined after step 10, partition 0, list resolved, position 2, node 0: original Some(0), port Some(-1)", NOT_MEASURED),
     ("k6_chain_four", "s_status after step 8, partition 0, list resolved, position 2, node 0: original [13, 11, 11], port [11, 11, 11]", NOT_MEASURED),
     ("k6_chain_four", "status after step 8, partition 0, list resolved, position 2, node 0: original 11, port 10", NOT_MEASURED),
     ("k6_square", "s_status after step 8, partition 0, list resolved, position 2, node 0: original [13, 11, 11], port [11, 11, 11]", NOT_MEASURED),
@@ -114,7 +108,7 @@ pub fn known_states(variant: &str) -> impl Iterator<Item = (&'static str, &'stat
 
 #[cfg(test)]
 mod tests {
-    use super::{KNOWN_STATE, NOT_MEASURED, known_states};
+    use super::{KNOWN_STATE, known_states};
 
     #[test]
     fn each_row_is_unique_and_has_a_cause() {
@@ -127,13 +121,13 @@ mod tests {
 
     #[test]
     fn a_row_of_a_scenario_file_is_for_its_two_variants() {
-        let plain: Vec<_> = known_states("b4_comsol").collect();
-        let queries: Vec<_> = known_states("b4_comsol_with_queries").collect();
+        let Some(&(name, text, cause)) = KNOWN_STATE.first() else {
+            return;
+        };
+        let plain: Vec<_> = known_states(name).collect();
+        let queries: Vec<_> = known_states(&format!("{name}_with_queries")).collect();
         assert_eq!(plain, queries);
-        assert_eq!(plain.len(), 3);
-        assert!(plain.contains(&(
-            "status after step 9, partition 0, list resolved, position 2, node 0: original 10, port 11",
-            NOT_MEASURED
-        )));
+        assert_eq!(plain.len(), KNOWN_STATE.iter().filter(|row| row.0 == name).count());
+        assert!(plain.contains(&(text, cause)));
     }
 }

@@ -21,6 +21,8 @@ use crate::model::arena::Id;
 use crate::model::dimension::DimensionData;
 use crate::model::kinds::{ConstraintKind, GeometryKind};
 use crate::model::list::{Links, NodeList, move_to_list, nodes_of};
+use crate::model::scalar_freedom;
+use crate::model::view::ApplyState;
 
 /// The status that slot 89 writes into the EQUAL_DISTANCE d node (`set_status(15, 0)`).
 const PASSIVE_STATUS: i32 = 15;
@@ -62,6 +64,27 @@ pub struct EqualSize {
     /// The array +536 that the resolve branch of `move_equal_v_dependent` (0x489450) makes: the active hes nodes
     /// before the passify of the last one. `compute_size` (0x4803e0) measures its first d node.
     pub defining: Option<Vec<Id<DNode>>>,
+    /// The five transforms of the scalar freedom (+64 thru +96): refer to [`crate::model::scalar_freedom`]. The start
+    /// value is `start_value`. `value` is the value of the last `set_value`, and the value of a state is
+    /// [`EqualSize::value_in`].
+    pub transforms: [f64; 5],
+    /// The byte +128 of the scalar freedom: the constructor (0x59a3b0) writes 1
+    pub undo_for_dynamic: bool,
+}
+
+impl EqualSize {
+    /// `DCM2_scalar_freedom::value(true)` (0x59a650) of the scalar freedom in the apply state `state`. O(1).
+    #[must_use]
+    pub fn value_in(&self, state: ApplyState) -> f64 {
+        scalar_freedom::value(self.start_value, &self.transforms, state)
+    }
+
+    /// `DCM2_scalar_freedom::set_value(x, false)` (0x59a410) of the scalar freedom in the apply state `state`. `value`
+    /// also gets x. O(1).
+    pub fn set_value_in(&mut self, state: ApplyState, x: f64) {
+        scalar_freedom::set_value(self.start_value, &mut self.transforms, state, x);
+        self.value = x;
+    }
 }
 
 /// The equal link of a d node: the fields of a `DCM2_equal_distance_d_node` after slot 89, or the equal distance
@@ -233,7 +256,11 @@ impl<F: Application> System<F> {
             active: 0,
             hes_sequence: Vec::new(),
             defining: None,
+            transforms: [0.0; 5],
+            undo_for_dynamic: true,
         }));
+        let state = self.globals.apply_state;
+        self.equal_size_mut(g).set_value_in(state, 0.0);
         self.initialise_g_node(p, g);
         g
     }
@@ -432,9 +459,10 @@ impl<F: Application> System<F> {
     /// and the bonds of their ends.
     pub fn initialise_equal_dist_value_with(&mut self, g: Id<GNode>, type_classes: bool) {
         let v = self.equal_dist_sensible_value_with(g, type_classes);
+        let state = self.globals.apply_state;
         let size = self.equal_size_mut(g);
         size.start_value = v;
-        size.value = v;
+        size.set_value_in(state, v);
         size.size = v;
     }
 

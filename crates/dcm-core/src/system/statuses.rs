@@ -44,6 +44,9 @@ pub const RADIUS_BIT: i32 = 1;
 pub const ANGLE_BIT: i32 = 8;
 /// The under-defined bit of the position.
 pub const POSITION_BIT: i32 = 16;
+/// The under-defined bits (+508) of an under-defined equal size: `DCM2_equal_scalar::set_solved_status` (0xb4bf7a)
+/// writes 0x400000.
+pub const EQUAL_SCALAR_UNDERDEFINED: i32 = 0x40_0000;
 /// `CSWTCH_1710` (0xb99ea0): the rank of each public g status 0 thru 11. A lower rank is a worse status.
 const G_RANK: [i32; 12] = [7, 0, 1, 2, 3, 4, 4, 4, 4, 5, 6, 6];
 /// `CSWTCH_70` (0xba6ba0): the rank of each public d status 0 thru 11. A lower rank is a worse status.
@@ -280,12 +283,45 @@ impl<F: Application> System<F> {
             self.public_variable_set_solved_status(g, f, at);
             return;
         }
+        if self.g_nodes[g].equal_size.is_some() {
+            self.equal_scalar_set_solved_status(g, f, at);
+            return;
+        }
         if self.geometry(g).type_bit & NOT_GEOMETRY != 0 {
             return;
         }
         let c = self.calculate_underdefined_statuses(g, f, at, false, false);
         self.set_g_status(g, if c <= 0 { WELL_DEF } else { UNDER_DEF });
         self.g_nodes[g].underdefined = c;
+    }
+
+    /// `DCM2_equal_scalar::set_solved_status(f, at)` (slot 102, 0xb4be10) of an equal size: the internal status 12 if
+    /// the value of its scalar freedom in the present state and in the state `at` agree to the distance threshold,
+    /// else 13. O(1).
+    ///
+    /// The thresholds come from [`dist_ang_thresholds`] with t0 (+216), tA (2 for `at` = 0, else the t status of the
+    /// slot S(at)), a5 = `false`, and a6 = `f`. The byte +131 of the scalar freedom of a `DCM2_equal_dist` is 0
+    /// (measured with `gdb` in `b4_equal_distance`), thus the threshold is the distance d. The compare is `comisd d,
+    /// |v − v'|` with `jbe` (0xb4bf30): a NaN gives 13. The status 13 writes 0x400000 into +508, and the status 12
+    /// writes 0.
+    pub fn equal_scalar_set_solved_status(&mut self, g: Id<GNode>, f: bool, at: ApplyState) {
+        let size = self.equal_size(g);
+        let (now, then) = (size.value_in(self.globals.apply_state), size.value_in(at));
+        let node = &self.g_nodes[g];
+        let t_at = if at.0 == 0 {
+            TStatus::Exact
+        } else {
+            node.t_status[at.slot()]
+        };
+        let r = &self.globals.resolutions;
+        let (d, _) = dist_ang_thresholds(self.globals.linear_accuracy, r, node.t_status[0], t_at, false, f);
+        let (status, bits) = if crate::branch::jbe(d, (now - then).abs()) {
+            (UNDER_DEF, EQUAL_SCALAR_UNDERDEFINED)
+        } else {
+            (WELL_DEF, 0)
+        };
+        self.set_g_status(g, status);
+        self.g_nodes[g].underdefined = bits;
     }
 
     /// `DCM2_g_node_list::box_geometry(box, true)` (0x72c080) on one list, from the head: the nodes that are not

@@ -260,8 +260,9 @@ impl<F: Application> System<F> {
         let angular = self.globals.resolutions.angular;
         let measured = dm_measured_value(ConstraintKind::DISTANCE, &values[0], &values[1], angular);
         let size = measured.unwrap_or(0.0);
+        let state = self.globals.apply_state;
         let es = self.equal_size_mut_for_resolve(g);
-        es.value = size;
+        es.set_value_in(state, size);
         es.size = size;
         for x in es.hes.clone() {
             if x != d {
@@ -629,10 +630,12 @@ pub(crate) mod tests {
     use crate::compute::ComputeArgs;
     use crate::model::arena::Id;
     use crate::model::list::nodes_of;
+    use crate::model::view::ApplyState;
     use crate::system::System;
     use crate::system::equal_distance::EqualLink;
     use crate::system::equal_distance::tests::{B4, model};
     use crate::system::nodes::{DNode, GNode};
+    use crate::system::statuses::EQUAL_SCALAR_UNDERDEFINED;
     use crate::system::test_app::TestApp;
 
     /// The model of `b4_equal_distance` after slot 89: the system, the equal size, the two internal distances, and
@@ -757,6 +760,46 @@ pub(crate) mod tests {
         };
         assert_eq!(s.equal_distance_handler_size(first), 4.0);
         assert_eq!(s.solved_value(first), 4.0, "solved_value reads the handler");
+    }
+
+    /// The transforms of the scalar freedom and the status of the equal size after the first solve of
+    /// `b4_equal_distance`, measured with `gdb` at `DCM2_equal_scalar::set_solved_status` (0xb4be10): the start value,
+    /// slot 0 of the compute in the state 4, and slot 1 of the reset of the state 4. The value of the state 13 (slot 2,
+    /// the compute in the state 12) is 3.9999999999999996 (0x400fffffffffffff) in the original. The port measures 4.0
+    /// in that state, because it measures the distance with `dm_measured_value` and not with `DCM2_m_1d` (refer to
+    /// `equal_dist_sensible_value_with`). The two differences are less than the threshold, thus the status is 12 and
+    /// +508 is 0.
+    #[test]
+    fn the_solved_status_of_the_equal_size_compares_the_values_of_two_states() {
+        let (mut s, _, _, _) = model(B4, &[0, 2]);
+        s.re_evaluate(true, dcm_types::enums::SolvingMode::StandardSolve);
+        let p = s.partition_list[0];
+        let resolved = nodes_of(&s.g_nodes, &s.g_lists, s.partitions[p].resolved);
+        let size = resolved
+            .into_iter()
+            .find(|&x| s.g_nodes[x].equal_size.is_some())
+            .expect("the equal size is resolved");
+        let es = s.equal_size(size);
+        assert_eq!(es.start_value.to_bits(), 3.030_776_406_404_415_4_f64.to_bits());
+        assert_eq!(es.transforms[0].to_bits(), 0.969_223_593_595_584_6_f64.to_bits());
+        assert_eq!(es.transforms[1].to_bits(), (-0.0_f64).to_bits());
+        let (state_4, state_13) = (ApplyState(4), ApplyState(13));
+        assert_eq!(es.value_in(state_4), 4.0);
+        assert!((es.value_in(state_13) - 4.0).abs() <= 4.5e-16);
+        assert_eq!(s.g_nodes[size].s_status, [12, 13, 11]);
+        assert_eq!(s.g_nodes[size].underdefined, 0);
+        // A difference of the two values more than the threshold, or a NaN, gives 13 and the bits 0x400000.
+        s.globals.apply_state = state_4;
+        for jiggled in [5.0, f64::NAN] {
+            let es = s.equal_size_mut_for_resolve(size);
+            es.set_value_in(state_13, jiggled);
+            s.equal_scalar_set_solved_status(size, false, state_13);
+            assert_eq!(s.s_status(size), 13);
+            assert_eq!(s.g_nodes[size].underdefined, EQUAL_SCALAR_UNDERDEFINED);
+        }
+        s.equal_size_mut_for_resolve(size).set_value_in(state_13, 4.0);
+        s.equal_scalar_set_solved_status(size, false, state_13);
+        assert_eq!((s.s_status(size), s.g_nodes[size].underdefined), (12, 0));
     }
 
     #[test]
