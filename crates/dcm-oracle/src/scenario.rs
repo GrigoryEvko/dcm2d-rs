@@ -518,7 +518,57 @@ pub enum Step {
         #[serde(default = "lower_side")]
         side: EnumValue,
     },
+    /// `DCM_application_g_pointer`, `DCM_application_d_pointer`, `DCM_application_r_pointer`,
+    /// `DCM_application_v_pointer`, `DCM_application_e_pointer`, or `DCM_application_p_pointer`, by the kind of the
+    /// node. The log gives the pointer that the library returns.
+    ApplicationPointer {
+        /// The id of the node
+        id: u32,
+    },
+    /// `DCM_change_g_pointer` thru `DCM_change_p_pointer`, by the kind of the node, with the application pointer of the
+    /// id `app`. The callbacks of the node then get the new pointer. Thus change the pointer back before a step that
+    /// can send a callback of the node.
+    ChangePointer {
+        /// The id of the node
+        id: u32,
+        /// The id whose application pointer the node gets
+        app: u32,
+    },
+    /// `DCM_last_evaluation_type` without a node, or `DCM_last_evaluation_type_g` thru `DCM_last_evaluation_type_p`
+    /// by the kind of the node.
+    LastEvaluationType {
+        /// The id of the node, or `None` for the system
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        id: Option<u32>,
+    },
+    /// `DCM_get_version(ds, &info)`. The log gives the three values.
+    GetVersion,
+    /// `DCM_get_behaviour_version(ds, &info)`. The log gives the result and the three values.
+    BehaviourVersion,
+    /// `DCM_set_behaviour_version(ds, version)`.
+    SetBehaviourVersion {
+        /// The major, minor, and patch values
+        version: [i32; 3],
+    },
+    /// `DCM_get_all_behaviour_versions(ds, n, buffer)` with a buffer of [`VERSION_BUFFER`] versions, each −1 at the
+    /// start. The log gives the result and all values of the buffer.
+    AllBehaviourVersions {
+        /// The count n: [`VERSION_BUFFER`] or less
+        n: i32,
+    },
+    /// `DCM_option_state(ds, key, &value)`, or `DCM_option_default` if `default` is true. The log gives the result and
+    /// the value.
+    OptionQuery {
+        /// The key of the option
+        key: i32,
+        /// `true` for `DCM_option_default`
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        default: bool,
+    },
 }
+
+/// The number of versions in the buffer of [`Step::AllBehaviourVersions`].
+pub const VERSION_BUFFER: usize = 4;
 
 /// The default of the side of [`Step::SplineEvaluator`].
 fn lower_side() -> EnumValue {
