@@ -301,6 +301,10 @@ impl<F: Application> System<F> {
     /// `a2`, the test of the parallel class does not occur. Refer to [`Self::add_implied_parallel_with`]. O(b) in the
     /// bonds of the first line.
     ///
+    /// The directed distance constructor (`add_directed_constraints`, 0x3bc450) calls this function, but the
+    /// original gives the byte +137 of the constructor as `a4` (`movzx r8d, byte ptr [rbp+89h]` at 0x3bc598). The
+    /// value of that byte and its update of the type classes are not measured.
+    ///
     /// # Panics
     ///
     /// As [`Self::add_implied_parallel_with`].
