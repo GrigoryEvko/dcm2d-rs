@@ -188,19 +188,33 @@ impl<F: Application> System<F> {
     /// For the stops of [`Self::update_hp_cache`].
     pub(crate) fn reset_all_locked_help(&mut self, v: VNode) {
         for i in 0..2 {
-            let data = self.data(v);
-            let locked = data.parameters[i].is_some_and(|end| end.help.locked())
-                || data.vectors[i].as_ref().is_some_and(VectorEnd::locked);
-            if !locked {
-                continue;
-            }
-            self.update_hp_cache(v, i, false);
-            let data = self.data_mut(v);
-            if let Some(end) = data.parameters[i].as_mut() {
-                end.mask |= 1;
-            } else if let Some(end) = data.vectors[i].as_mut() {
-                end.mask |= 1;
-            }
+            self.reset_locked_help_end(v, i);
+        }
+    }
+
+    /// `DCM2_dim_end::reset_locked_help()` (0x389b40) of the end `i` of `v`. O(1).
+    ///
+    /// An end whose help object has +28 or +32 equal to 1 calls [`Self::update_hp_cache`] with the byte +371 of the
+    /// manager globals (0 in the port, refer to [`Self::reset_all_locked_help`]), and sets bit 0 of +36. The other
+    /// ends do not change. `DCM2_dimension_data::reset_locked_help(a1)` (slot 21, 0x37ff90) calls this function on
+    /// the end 0 (+32) for `a1` = `true`, else on the end 1 (+40).
+    ///
+    /// # Panics
+    ///
+    /// For the stops of [`Self::update_hp_cache`].
+    pub(crate) fn reset_locked_help_end(&mut self, v: VNode, i: usize) {
+        let data = self.data(v);
+        let locked = data.parameters[i].is_some_and(|end| end.help.locked())
+            || data.vectors[i].as_ref().is_some_and(VectorEnd::locked);
+        if !locked {
+            return;
+        }
+        self.update_hp_cache(v, i, false);
+        let data = self.data_mut(v);
+        if let Some(end) = data.parameters[i].as_mut() {
+            end.mask |= 1;
+        } else if let Some(end) = data.vectors[i].as_mut() {
+            end.mask |= 1;
         }
     }
 

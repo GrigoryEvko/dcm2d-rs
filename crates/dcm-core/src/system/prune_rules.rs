@@ -21,7 +21,7 @@
 //! | 684 | `DCM2_prune_identical_equal_distances` (0x8c59b0) | the EQUAL_DISTANCE count (+60) is not 0 | the shape guard `assert_measured_equal_size` (module `equal_distance`) |
 //! | 789 | `DCM2_identities_implied_by_equal_distances` (0x8c9180) | +60 is not 0 | the same |
 //! | 931 | `create_lines_between_equal_dist_ends` (0x4785a0) | +60 is more than 0 | the shape guard `assert_measured_equal_size` |
-//! | 1368, 1501 | `DCM2_merge_equal_distance` (0x8b6a80) | +60 is more than 1 | the shape guard `assert_measured_equal_size` |
+//! | 1368, 1501 | `DCM2_merge_equal_distance` (0x8b6a80) | +60 is more than 1 | the shape guard `assert_measured_equal_size`. Measured with `gdb` in the step 538 of `x2_comsol_polygon` (one call at each line): `should_merge` (0x488440) gives 0 for the one pair of equal sizes, and the rule makes no change. The later steps are not measured |
 //!
 //! `DCM2_tan_tan_par_alignments` (0x267a60, line 608) runs only in a pass after a start again from a rule of the
 //! lines 684 to 1513. Measured, it gives `false` and changes no node (refer to its row in the weight table).
@@ -160,6 +160,16 @@
 //!   calls, and two of them prune a COINCIDENT (status 14) through `prune_simple_constraints`,
 //!   `DCM2_prune_symmetry_ladder`, and `DCM2_symmetry_ladder::propagate_ladder`. `b4_comsol` gives 4 calls with the
 //!   result `false` and no hit. Thus a guard on the SYMMETRIC count (+52) stops a scenario where the rule does not act.
+//!   The measure of task B.4, part y (with `gdb`, by the abort count n at the entry): the calls 1 to 6 (n = 111 to
+//!   1601) return at the entry test, because the SYMMETRIC count is 0. In the calls 7 to 12 (n = 2160 to 6074) the
+//!   count is 11, and each call gives 0. `DCM2_prune_symmetry_ladder` runs 14, 15, 17, and 17 times in the calls 7 to
+//!   10 (one time in the loop of the first list, the others in `prune_simple_constraints`), each time with
+//!   `propagate_ladder` (the calls 11 and 12 are not counted). `DCM2_d_node::prune` (0x4145f0) gets no hit in the calls
+//!   1 to 12. The calls 13 (n = 7031) and 14 (n = 8002) each prune one COINCIDENT (status 14) in
+//!   `prune_simple_constraints` and give 1. Not measured: the results of each ladder, the node counter (0x663950), and
+//!   the sequence of `system_dimension_list`, which the rule moves to a local list and back. Thus "no change" in the
+//!   calls 7 to 12 is not proved, and a guard needs a measured difference between the ladders of these calls and the
+//!   ladders that prune.
 //! - 0x9ab940 (`DCM2_imply_spline_control_constraints`, lines 1061 and 1801), measured by the agent of the p node
 //!   symmetries with a watchpoint: `create_coi` and `DCM2_d_node::prune` make the PARAMETER_VALUE and COINCIDENT bonds
 //!   of a spline passive. The rule has a port (task B.5, part z, the module `graph_rules`). In `b3_comsol_spline` and

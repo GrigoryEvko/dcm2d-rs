@@ -394,10 +394,19 @@ impl<F: Application> System<F> {
         // V counts first (decompiled lines 43 to 75): the bonds with a variable (the cf node at d +128) or an internal
         // equal dimension (d +288), then the radius nodes with a variable (none in the port). Measured in
         // `x2_comsol_params` (step 130): the point 9 with the DISTANCE 47 of the parameter M.
-        // The port does not count an internal equal dimension (task B.4). Measured with `gdb` in the step 362 of
-        // `x2_comsol_polygon`: the original gives V = 1 to the ends of the internal distances, and each such call of
-        // `locally_numerical_resolvable` gives 0, as the port with V = 0. The walk of the local subdiagram with an
-        // equal size member is not ported (0x684c40 and 0xaa7a30).
+        // The port does not count an internal equal dimension (task B.4, part z, open). Measured with `gdb` in the step
+        // 362 of `x2_comsol_polygon`: the original gives V = 1 to the ends of the internal distances, and each such
+        // call of `locally_numerical_resolvable` gives 0, as the port with V = 0. But in the first `re_evaluate` of
+        // `b4_equal_distance`, the point 2 gets V = 1, `locally_numerical_resolvable` (0x909090) gives 23, and the
+        // local `mark_resolved` (0x683c90) calls `always_solve` (0xab83a0). A test of the port with the full count
+        // gets past the walk and `always_solve` (the star partner, the star rows of `count_v`, and the equal size step
+        // of `local_mark_resolved` have a port), and then stops at `solve_external_equal_dists` (0x86d980) of the
+        // pre-solve in `b4_equal_distance` and `b4e_comsol_equal_lengths`, and at the equal size member of
+        // `locate_subdiagram` in the step 538 of `x2_comsol_polygon`. The NOT_MEASURED state row of
+        // `b4_equal_distance` (4 less one unit in the last place in the original) can come from that local solve.
+        // In the step 538 of `x2_comsol_polygon` (measured with `gdb`), each call with V > 0 up to the split-off (the
+        // abort count 2650, the stop of the port) gives 0, and `coupled_constraints` gives 0 in each call. After the
+        // split-off, the node with the creation number 46 (V = 1, the abort count 2710) gives 23.
         let variable_bonds = u
             .bonds
             .iter()
@@ -547,9 +556,14 @@ impl<F: Application> System<F> {
         }
     }
 
-    /// `DCM2_resolving_util::coupled_constraints()` (0x9237e0): `false` for the port. No bond has an internal equal
-    /// dimension (d +288). The first bond with a variable (d +128) only pushes the e nodes of the cf list of its
-    /// variable, thus one such bond (V ≤ 1) gives `false`.
+    /// `DCM2_resolving_util::coupled_constraints()` (0x9237e0): `false` for the port. The first bond with a variable
+    /// (d +128) only pushes the e nodes of the cf list of its variable, thus one such bond (V ≤ 1) gives `false`.
+    ///
+    /// From reading: a bond with an internal equal dimension (d +288) counts its equal size. The result is `true` if
+    /// two or more bonds have an internal equal dimension, all of the same equal size (the identity class +144 of the
+    /// equal size), and their number is the number of the hes nodes of `DCM2_equal_size_util`. The port does not read
+    /// that branch, because V does not count these bonds (refer to [`Self::resolving_util`]). In the step 538 of
+    /// `x2_comsol_polygon`, the original gives `false` in each call (measured with `gdb`).
     ///
     /// # Panics
     ///
@@ -1090,8 +1104,12 @@ impl<F: Application> System<F> {
             if self.g_nodes[g].resolvable_type == 1 {
                 return 1;
             }
-            if self.equivalent(g1, g2) && self.d_angle(e1.d) == self.d_angle(e2.d) {
-                return 0;
+            if self.equivalent(g1, g2) {
+                if self.d_angle(e1.d) == self.d_angle(e2.d) {
+                    return 0;
+                }
+            } else {
+                self.assert_line_partners_not_in_one_class(g1, g2);
             }
             let (et1, et2) = (self.d_effective_type(e1.d).0, self.d_effective_type(e2.d).0);
             if matches!(et1, 40 | 41) || matches!(et2, 40 | 41) || (et1 == 42 && et2 == 0) || (et2 == 42 && et1 == 0) {
@@ -1186,6 +1204,43 @@ impl<F: Application> System<F> {
             return 1;
         }
         self.level_l443(g, e1, e2, !b.is_empty())
+    }
+
+    /// The identity class test of LINE2 of `resolve_level` for a line with two partners that are not equivalent
+    /// (0x915ae8 thru 0x915b46, notes section 114.3). If the test does not apply, the path goes on to the star tests
+    /// (0x915919). O(1).
+    ///
+    /// If the identity class (+144) of g1 is more than 0 (a signed compare, `jle` at 0x915af5) and g2 has the same
+    /// class, the two partners are at the same position. Then the level is 0 (the exit 0x91460a), unless g1 and g2 are
+    /// each an alias parametric (`an_alias_parametric`, 0x591380, at 0x915b2f and 0x915b3f). A point and a line are not
+    /// alias parametrics.
+    ///
+    /// From the disassembly. No scenario gets to 0x915b0f: the probe of `x2_comsol_polygon` with `gdb` sees no hit in
+    /// the eleven `re_evaluate` calls, and the port tests pass with the two stops below.
+    ///
+    /// # Panics
+    ///
+    /// If the two partners have one identity class: the level 0 (0x915b36 and 0x915b46) and, for two alias parametric
+    /// partners, the effective types and the `DCM2_dm_relax_parameter` test of the two bonds (0x915b4c thru 0x915c75)
+    /// come with task B.4.
+    fn assert_line_partners_not_in_one_class(&self, g1: Id<GNode>, g2: Id<GNode>) {
+        let class = self.g_nodes[g1].identity_class;
+        if class <= 0 || class != self.g_nodes[g2].identity_class {
+            return;
+        }
+        if !self.an_alias_parametric(g1) || !self.an_alias_parametric(g2) {
+            not_in_slice(
+                "the level 0 of two partners of a line in one identity class in resolve_level",
+                0x91_5b36,
+                "B.4",
+            );
+        }
+        not_in_slice(
+            "the relax parameter test of two alias parametric partners of a line in one identity class in \
+             resolve_level",
+            0x91_5b4c,
+            "B.4",
+        )
     }
 
     /// DIV of `resolve_level` (0x9164ab, notes section 114.3): the supports with an effective type that is not 0.

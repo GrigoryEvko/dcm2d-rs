@@ -1,5 +1,5 @@
 //! The tests of the levels of `resolve_level` (0x9141f0) with two bonds: the COINCIDENT test of a line in L443
-//! (0x916adb), and an internal equal dimension in GEN (0x914db7).
+//! (0x916adb), the identity class test of LINE2 (0x915ae8), and an internal equal dimension in GEN (0x914db7).
 
 use dcm_types::AppPtr;
 use dcm_types::enums::DType;
@@ -53,6 +53,45 @@ fn the_class_of_the_partners_does_not_change_the_level_of_the_line() {
     s.g_nodes[e1.other].identity_class = 4;
     s.g_nodes[e2.other].identity_class = 4;
     assert_eq!(s.level_l443(line, e1, e2, false), 2);
+}
+
+/// From the disassembly (0x915ae8 thru 0x915b46): two partners of a line that are not equivalent and have two
+/// different identity classes, or the class 0, let the path go on.
+#[test]
+fn two_partners_of_a_line_in_two_identity_classes_go_on() {
+    let (mut s, _, [e1, e2]) = line_on_two_points();
+    assert!(!s.equivalent(e1.other, e2.other));
+    s.assert_line_partners_not_in_one_class(e1.other, e2.other);
+    s.g_nodes[e1.other].identity_class = 4;
+    s.g_nodes[e2.other].identity_class = 5;
+    s.assert_line_partners_not_in_one_class(e1.other, e2.other);
+}
+
+/// Two points in one identity class (more than 0) as the partners of a line give the level 0 in the original, a
+/// branch that no scenario reaches. The port stops before GEN, also with no `want`.
+#[test]
+#[should_panic(expected = "the level 0 of two partners of a line in one identity class")]
+fn two_partners_of_a_line_in_one_identity_class_stop() {
+    let (mut s, line, [e1, e2]) = line_on_two_points();
+    let main = s.main;
+    s.g_nodes[e1.other].identity_class = 4;
+    s.g_nodes[e2.other].identity_class = 4;
+    let _ = s.level_two_bonds(main, line, e1, e2, false);
+}
+
+/// Two ellipses (alias parametrics) in one identity class as the partners of a line go to the relax parameter test,
+/// which the port does not have.
+#[test]
+#[should_panic(expected = "two alias parametric partners of a line in one identity class")]
+fn two_alias_parametric_partners_of_a_line_in_one_class_stop() {
+    let mut s = System::new(TestApp::default(), 1.0e-8, 1000.0);
+    s.app.shapes.insert(1, Shape::Line([0.0, 2.0], [1.0, 0.0]));
+    s.app.shapes.insert(2, Shape::Ellipse([0.0, 0.0], [1.0, 0.0], 3.0, 2.0));
+    s.app.shapes.insert(3, Shape::Ellipse([9.0, 0.0], [1.0, 0.0], 3.0, 2.0));
+    let [_, a, b] = [1, 2, 3].map(|x| s.add_g(AppPtr::from_addr(x)).expect("a geometry"));
+    s.g_nodes[a].identity_class = 2;
+    s.g_nodes[b].identity_class = 2;
+    s.assert_line_partners_not_in_one_class(a, b);
 }
 
 /// From the disassembly (0x914db7 thru 0x914de2): in GEN, an internal equal dimension (d +288) gives the level 2
