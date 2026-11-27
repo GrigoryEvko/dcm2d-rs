@@ -5,12 +5,13 @@
 //!
 //! Option 10510 (`FEQUIVALENCE_PROCESSING`) is 1 by default, thus the gate of
 //! `update_type_classes_from_constraints` (0x280d90) passes in almost all models. The port makes the classes of the
-//! points, of the relative transform nodes, and the bond items of the plain d nodes and of the rigid stars. At the
-//! first other case (for example a merge of two classes, or a line), the port writes the name of that case into the
-//! types tables ([`super::TypesTables::unported`]) and continues the walk, because the walk also sends the geometry
-//! reads of the part children. Each reader of the classes panics with that name (refer to
-//! [`super::TypeClasses::assert_complete`]). Thus a model whose classes the prune does not read gives the same
-//! callbacks as before.
+//! points, the lines, the circles, and the relative transform nodes, the internal freedoms of the circles (module
+//! `type_classes/internal_freedom.rs`), and the bond items of the plain d nodes and of the rigid stars, with the merges
+//! of module `type_classes/merge.rs`. At the first other case (for example a pattern, a set, or a drag), the port
+//! writes the name of that case into the types tables ([`super::TypesTables::unported`]) and continues the walk,
+//! because the walk also sends the geometry reads of the part children. Each reader of the classes panics with that
+//! name (refer to [`super::TypeClasses::assert_complete`]). Thus a model whose classes the prune does not read gives
+//! the same callbacks as before.
 
 use dcm_frustum::app::Application;
 
