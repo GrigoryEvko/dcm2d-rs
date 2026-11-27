@@ -319,6 +319,24 @@ impl<F: Application> System<F> {
         self.bonds[last].g_node
     }
 
+    /// `DCM2_d_node::pre_resolve_and_passify(g, &next)` (slot 185, 0x8617c0) of a d node `d` that is not a star d
+    /// node. The result is the next node. O(1), plus the move of the bond.
+    ///
+    /// `DCM2_do_pre_resolve(d)` ([`Self::do_pre_resolve_d`]). Then, if `g` is the end of the first bond (+120), the
+    /// second bond (+64 of the first) becomes passive. Else the first bond becomes passive. The next node is the end
+    /// of the passive bond.
+    pub fn d_pre_resolve_and_passify(&mut self, d: Id<DNode>, g: Id<GNode>) -> Id<GNode> {
+        self.do_pre_resolve_d(d);
+        let first = self.d_nodes[d].bonds[0];
+        let h = if self.bonds[first].g_node == g {
+            self.bonds[first].pair.expect("a bond of a d node has a pair")
+        } else {
+            first
+        };
+        self.passify_bond(h);
+        self.bonds[h].g_node
+    }
+
     /// The s index test of a point with one bond in `DCM2_pre_resolve_general` (0x861a20, decompiled lines 1617 thru
     /// 1651): `load_into_bond(b, h, null, false)` (slot 326), a `DCM2_geometry_solver` with the bond, and
     /// `s_index(true)`. The result is [`crate::resolve::s_index::SIndex::resolvable`]. O(1).
@@ -673,5 +691,19 @@ pub(crate) mod tests {
         assert_eq!(passive, [[true, false], [false, true], [true, false]]);
         assert_eq!(s.bonds[s.d_nodes[d3].bonds[0]].g_node, node);
         assert!(s.g_nodes[star].flags & 0x8000 != 0, "the star is pre-resolved");
+    }
+
+    /// The pre-resolve of a COINCIDENT from its second end passifies the first bond, and from its first end the
+    /// second bond. Each gives the end of the passive bond and the status 11.
+    #[test]
+    fn the_pre_resolve_of_a_plain_d_node_passifies_the_bond_of_the_other_end() {
+        let mut m = crate::system::pre_resolve_general::pruned::tests::mirror();
+        let [a, a2, l, l2, ..] = m.g;
+        let [own, mirrored, _] = m.coincident;
+        assert_eq!(m.s.d_pre_resolve_and_passify(own, l), a);
+        assert_eq!(m.s.d_nodes[own].bonds.map(|h| m.s.bonds[h].passive), [true, false]);
+        assert_eq!(m.s.d_status(own), 11);
+        assert_eq!(m.s.d_pre_resolve_and_passify(mirrored, a2), l2);
+        assert_eq!(m.s.d_nodes[mirrored].bonds.map(|h| m.s.bonds[h].passive), [false, true]);
     }
 }
