@@ -300,55 +300,6 @@ pub unsafe extern "C" fn DCM_conic_evaluator(
 ) -> ffi::DCM_conic_status {
     crate::not_implemented("DCM_conic_evaluator")
 }
-/// `DCM_debug_xmit` calls `dimension_system::debug_xmit(char const*, int, int)`.
-///
-/// Fixed values: argument 1 is the text "dcmdebug.xmt", argument 2 is 10, argument 3 is 1.
-///
-/// - Return type: the wrapped method: the MSVC name of the same method in the DLL
-/// - Argument order: single class: the System V order is the position order
-///
-/// # Safety
-///
-/// Each pointer argument must be valid in the contract of the original library.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn DCM_debug_xmit(ds: *mut ffi::dimension_system) -> core::ffi::c_int {
-    crate::not_implemented("DCM_debug_xmit")
-}
-/// `DCM_debug_xmit_opts` calls `dimension_system::debug_xmit(char const*, int, int)`.
-///
-/// Fixed values: argument 3 is 1.
-///
-/// - Return type: the wrapped method: the MSVC name of the same method in the DLL
-/// - Argument order: single class: the System V order is the position order
-///
-/// # Safety
-///
-/// Each pointer argument must be valid in the contract of the original library.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn DCM_debug_xmit_opts(
-    ds: *mut ffi::dimension_system,
-    text: *const core::ffi::c_char,
-    n: core::ffi::c_int,
-) -> core::ffi::c_int {
-    crate::not_implemented("DCM_debug_xmit_opts")
-}
-/// `DCM_debug_xmit_opts2` calls `dimension_system::debug_xmit(char const*, int, int)`.
-///
-/// - Return type: the wrapped method: the MSVC name of the same method in the DLL
-/// - Argument order: single class: the System V order is the position order
-///
-/// # Safety
-///
-/// Each pointer argument must be valid in the contract of the original library.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn DCM_debug_xmit_opts2(
-    ds: *mut ffi::dimension_system,
-    text: *const core::ffi::c_char,
-    n1: core::ffi::c_int,
-    n2: core::ffi::c_int,
-) -> core::ffi::c_int {
-    crate::not_implemented("DCM_debug_xmit_opts2")
-}
 /// `DCM_deduce_constraints0` calls `dimension_system::deduce_constraints(double, double, DCM_d_type)`.
 ///
 /// - Return type: the wrapped method: the MSVC name of the same method in the DLL

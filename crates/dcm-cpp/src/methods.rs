@@ -736,3 +736,10 @@ forward! {
     journal_by_name = "_ZN16dimension_system15journal_by_nameEPKcji" => dcm_capi::journal::DCM_journal_by_name:
         fn(text: *const core::ffi::c_char, n1: core::ffi::c_uint, n2: c_int) -> c_int;
 }
+
+forward! {
+    /// `dimension_system::debug_xmit(const char *, int, int)` (0x3b0c20). Refer to `DCM_debug_xmit_opts2`
+    /// (0x39b220).
+    debug_xmit = "_ZN16dimension_system10debug_xmitEPKcii" => dcm_capi::journal::DCM_debug_xmit_opts2:
+        fn(text: *const core::ffi::c_char, n1: c_int, n2: c_int) -> c_int;
+}

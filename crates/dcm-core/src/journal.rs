@@ -19,8 +19,9 @@ use dcm_types::texts;
 
 use crate::system::System;
 
-/// The API entries with a port of their lines. A C++ method that has its own path in `dcm-cpp` has its symbol text.
-pub const PORTED_API: [&str; 21] = [
+/// The API entries with a port of their lines. A C++ method that has its own path in `dcm-cpp` has its symbol text. The
+/// three transmit functions write the entry `DCM_debug_xmit`.
+pub const PORTED_API: [&str; 24] = [
     "DCM_dynamic_evaluateg",
     "DCM_undo_evaluation",
     "DCM_add_d",
@@ -42,6 +43,9 @@ pub const PORTED_API: [&str; 21] = [
     "DCM_status_d",
     "DCM_status_g",
     "DCM_status_r",
+    "DCM_debug_xmit",
+    "DCM_debug_xmit_opts",
+    "DCM_debug_xmit_opts2",
 ];
 
 /// The C++ methods of `dcm-cpp` with their own path, whose lines have a port.
@@ -477,6 +481,26 @@ pub fn journal_by_name<F: Application>(s: &mut System<F>, name: Option<&CStr>, o
         journaller.close();
     }
     on
+}
+
+/// `dimension_system::debug_xmit(name, n, flush)` (0x3b0c20): write the debug transmit file `name` with the API lines
+/// `DCM_debug_xmit ( "name" n )`, and give `true` if the writer can open the file. The flush argument is not in the
+/// lines. The C functions `DCM_debug_xmit`, `DCM_debug_xmit_opts`, and `DCM_debug_xmit_opts2` call it.
+pub fn debug_xmit<F: Application>(s: &mut System<F>, name: &CStr, n: i32, flush: i32) -> bool {
+    let bytes = name.to_bytes();
+    let write = |l: &mut Line<'_>| {
+        l.quoted(Some(bytes)).int(n);
+    };
+    api(
+        s,
+        "DCM_debug_xmit",
+        write,
+        |s| crate::journal_xmit::debug_xmit(s, name, n, true, flush != 0),
+        |l, &written| {
+            write(l);
+            l.returning().boolean(i32::from(written));
+        },
+    )
 }
 
 /// Write the options and the count of `journal_by_name`.

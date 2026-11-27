@@ -108,21 +108,24 @@ fn run_child(path: &str, file: &str, queries: bool) -> Vec<String> {
 }
 
 /// The normal form of each journal of the C functions and of the C++ methods of the port agrees with the record of
-/// the original.
+/// the original. The test of the core path gives the stops of the scenarios of [`OPEN`], thus this test does not play
+/// them.
 #[test]
 fn the_journals_of_the_two_libraries_agree_with_the_records() {
     for (file, queries, scenario) in journal_scenarios() {
         let name = scenario.name.as_str();
+        if open_row(&scenario).is_some() {
+            continue;
+        }
         for path in ["capi", "cpp"] {
             let journals = run_child(path, &file, queries);
-            let expected = scenario
-                .steps
-                .iter()
-                .filter(|step| matches!(step, Step::Journal { .. }))
-                .count();
-            assert_eq!(journals.len(), expected, "the journals of {name} on {path}");
+            assert_eq!(
+                journals.len(),
+                extensions(&scenario).len(),
+                "the journals of {name} on {path}"
+            );
             for (k, journal) in journals.iter().enumerate() {
-                if let Some(difference) = difference(&read_record(name, k), journal) {
+                if let Some(difference) = difference(&read_record(&scenario, k), journal) {
                     panic!("the journal {k} of {name} on {path} differs at {difference}");
                 }
             }
@@ -165,7 +168,7 @@ fn journal_scenarios() -> Vec<(String, bool, Scenario)> {
     paths
         .iter()
         .map(|path| Scenario::read(path).expect("read a scenario"))
-        .filter(|scenario| scenario.steps.iter().any(|step| matches!(step, Step::Journal { .. })))
+        .filter(|scenario| !extensions(scenario).is_empty())
         .flat_map(|scenario| {
             let file = scenario.name.clone();
             [false, true].map(|queries| (file.clone(), queries, read_scenario(&file, queries)))
@@ -173,14 +176,31 @@ fn journal_scenarios() -> Vec<(String, bool, Scenario)> {
         .collect()
 }
 
-/// Return the record file of the journal step `k` of a scenario, for a maths library.
-fn record_path(maths: MathsBinding, name: &str, k: usize) -> PathBuf {
+/// Return the extension of the file of each step that makes a file, in the sequence of the steps: `jou` for a
+/// `journal` step and `xmt` for a `debug_xmit` step. O(n) in the steps.
+fn extensions(scenario: &Scenario) -> Vec<&'static str> {
+    scenario
+        .steps
+        .iter()
+        .filter_map(|step| match step {
+            Step::Journal { .. } => Some("jou"),
+            Step::DebugXmit { .. } => Some("xmt"),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Return the record file of the file `k` of a scenario, for a maths library.
+fn record_path(maths: MathsBinding, scenario: &Scenario, k: usize) -> PathBuf {
     let directory = Path::new(env!("CARGO_MANIFEST_DIR")).join("records");
     let directory = match maths {
         MathsBinding::Libm => directory,
         MathsBinding::Libimf => directory.join("libimf"),
     };
-    directory.join("journals").join(format!("{name}.{k}.jou"))
+    let extension = extensions(scenario)[k];
+    directory
+        .join("journals")
+        .join(format!("{}.{k}.{extension}", scenario.name))
 }
 
 /// Compare the normal form of a journal with its record, and give the first difference.
@@ -213,26 +233,49 @@ fn difference(record: &str, normal: &str) -> Option<String> {
     })
 }
 
-/// Read the record of the journal step `k` of a scenario with the maths of `libm.so.6`.
-fn read_record(name: &str, k: usize) -> String {
-    let path = record_path(MathsBinding::Libm, name, k);
+/// Read the record of the file `k` of a scenario with the maths of `libm.so.6`.
+fn read_record(scenario: &Scenario, k: usize) -> String {
+    let path = record_path(MathsBinding::Libm, scenario, k);
     std::fs::read_to_string(&path).unwrap_or_else(|error| panic!("cannot read {}: {error}", path.display()))
 }
 
+/// The scenarios whose transmit files have no full port: the start of the scenario name, and a part of the named panic
+/// of the stop of the port. The port must stop with this cause, and each file before the stop must agree with its
+/// record. When the port does all steps of a scenario, remove its row.
+const OPEN: [(&str, &str); 2] = [
+    ("j5_xmit_points", "(0x694160) has no port (task B.7, part b)"),
+    ("j6_xmit_lines_circles", "(0x694160) has no port (task B.7, part b)"),
+];
+
+/// Return the row of [`OPEN`] of a scenario, if it has one.
+fn open_row(scenario: &Scenario) -> Option<&'static (&'static str, &'static str)> {
+    OPEN.iter().find(|(name, _)| scenario.name.starts_with(name))
+}
+
 /// The port (the core path, `PortRunner`) does all steps of each journal scenario, and the normal form of each of its
-/// journals agrees with the record of the original.
+/// journals agrees with the record of the original. A scenario of [`OPEN`] stops with its named panic, and its files
+/// before the stop agree with the records.
 #[test]
 fn the_journals_of_the_port_agree_with_the_records() {
     for (_, _, scenario) in journal_scenarios() {
         let run = PortRunner.run(&scenario).expect("run the scenario on the port");
-        if let Some(stop) = &run.stop {
-            panic!(
+        let files = match (&run.stop, open_row(&scenario)) {
+            (None, None) => run.journals.len(),
+            (Some(stop), Some((_, cause))) if stop.cause.contains(cause) => {
+                let before = Scenario {
+                    steps: scenario.steps[..stop.index].to_vec(),
+                    ..scenario.clone()
+                };
+                extensions(&before).len()
+            }
+            (None, Some((name, _))) => panic!("the port does all steps of {name}: remove its row of OPEN"),
+            (Some(stop), _) => panic!(
                 "{}: the port stopped at step {} ({}): {}",
                 scenario.name, stop.index, stop.op, stop.cause
-            );
-        }
-        for (k, journal) in run.journals.iter().enumerate() {
-            if let Some(difference) = difference(&read_record(&scenario.name, k), &normal_form(journal)) {
+            ),
+        };
+        for (k, journal) in run.journals.iter().take(files).enumerate() {
+            if let Some(difference) = difference(&read_record(&scenario, k), &normal_form(journal)) {
                 let raw: Vec<String> = dcm_oracle::journal::join_wrapped(journal);
                 let line: usize = difference
                     .split([' ', ':'])
@@ -355,7 +398,7 @@ fn the_journals_of_the_original_agree_with_the_records() {
         );
         for (k, journal) in journals.iter().enumerate() {
             let normal = normal_form(journal);
-            let path = record_path(maths, &scenario.name, k);
+            let path = record_path(maths, &scenario, k);
             if bless {
                 std::fs::create_dir_all(path.parent().expect("the record path has a directory"))
                     .expect("make the directory");

@@ -225,6 +225,12 @@ impl JournalFiles {
     /// Return a new file for a journal step. The first call makes the directory. The library appends to a file name
     /// that the process opened before, thus each run gets a new directory.
     pub(crate) fn next(&mut self) -> Result<PathBuf, Error> {
+        self.next_with("jou")
+    }
+
+    /// Return a new file for a step, as [`Self::next`] does, with the extension `extension`: `jou` for a journal step
+    /// and `xmt` for a transmit step. The files of the two kinds are in one sequence.
+    pub(crate) fn next_with(&mut self, extension: &str) -> Result<PathBuf, Error> {
         /// The number of the next directory of this process
         static RUNS: AtomicU32 = AtomicU32::new(0);
         let directory = match &self.directory {
@@ -242,7 +248,7 @@ impl JournalFiles {
                 directory
             }
         };
-        let path = directory.join(format!("{}.jou", self.files.len()));
+        let path = directory.join(format!("{}.{extension}", self.files.len()));
         self.files.push(path.clone());
         Ok(path)
     }
@@ -764,6 +770,16 @@ impl Play<'_> {
                 // SAFETY: `ds` is active, and `name` is a zero-terminated text that lives until the return.
                 self.int_call("DCM_journal_by_name", args, || unsafe {
                     journal(ds, name.as_ptr(), *options, *n)
+                });
+            }
+            Step::DebugXmit { n, flush } => {
+                let path = self.journals.next_with("xmt")?;
+                let name = CString::new(path.to_string_lossy().into_owned())
+                    .map_err(|_| Error::new(format!("the transmit path {} has a zero byte", path.display())))?;
+                let xmit = api.debug_xmit_opts2;
+                // SAFETY: `ds` is active, and `name` is a zero-terminated text that lives until the return.
+                self.int_call("DCM_debug_xmit_opts2", vec![int(*n), int(*flush)], || unsafe {
+                    xmit(ds, name.as_ptr(), *n, *flush)
                 });
             }
             Step::OptionQuery { key, default } => {

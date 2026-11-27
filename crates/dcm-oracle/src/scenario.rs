@@ -706,10 +706,32 @@ pub enum Step {
         #[serde(default)]
         n: i32,
     },
+    /// `DCM_debug_xmit_opts2(ds, name, n, flush)`: write the debug transmit file of the model. The runner gives each
+    /// step a new file in the directory of the journal files. The log gives n, flush, the result, and the callbacks,
+    /// but not the file name.
+    DebugXmit {
+        /// The second argument: the number of sample points of a parametric curve. The default is 10, the value of
+        /// `DCM_debug_xmit`
+        #[serde(default = "xmit_samples")]
+        n: i32,
+        /// The third argument: flush the file after each line if it is not 0. The default is 1
+        #[serde(default = "xmit_flush")]
+        flush: i32,
+    },
 }
 
 /// The default options of [`Step::Journal`]: `DCM_JOU_OPT_ON`.
 const fn journal_on() -> u32 {
+    1
+}
+
+/// The default `n` of [`Step::DebugXmit`]: the value of `DCM_debug_xmit` (0x3b0c20).
+const fn xmit_samples() -> i32 {
+    10
+}
+
+/// The default flush of [`Step::DebugXmit`].
+const fn xmit_flush() -> i32 {
     1
 }
 

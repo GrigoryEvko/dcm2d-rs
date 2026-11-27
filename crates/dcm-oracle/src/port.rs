@@ -1417,6 +1417,7 @@ pub const fn op_name(step: &Step) -> &'static str {
         Step::Freeze { .. } => "freeze",
         Step::EraseAll => "erase_all",
         Step::Journal { .. } => "journal",
+        Step::DebugXmit { .. } => "debug_xmit",
     }
 }
 
@@ -1806,6 +1807,15 @@ impl PortPlay {
                     .map_err(|_| Error::new(format!("the journal path {} has a zero byte", path.display())))?;
                 let opened = self.guarded(|system| journal::journal_by_name(system, Some(&name), *options, *n));
                 opened.map(|on| self.finish_return(NAME, Some(Value::Int(i32::from(on).into()))))
+            }
+            Step::DebugXmit { n, flush } => {
+                const NAME: &str = "DCM_debug_xmit_opts2";
+                self.call(NAME, vec![Value::Int((*n).into()), Value::Int((*flush).into())]);
+                let path = self.journals.next_with("xmt")?;
+                let name = std::ffi::CString::new(path.to_string_lossy().into_owned())
+                    .map_err(|_| Error::new(format!("the transmit path {} has a zero byte", path.display())))?;
+                let written = self.guarded(|system| journal::debug_xmit(system, &name, *n, *flush));
+                written.map(|on| self.finish_return(NAME, Some(Value::Int(i32::from(on).into()))))
             }
         })
     }
