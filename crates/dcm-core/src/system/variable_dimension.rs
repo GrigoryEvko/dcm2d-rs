@@ -16,6 +16,7 @@ use dcm_frustum::app::Application;
 
 use super::nodes::{DNode, GNode, VNode};
 use super::{Partition, System};
+use crate::measure::correct_points::{PointTolerances, readout_dimension_points};
 use crate::model::arena::Id;
 use crate::model::list::NodeList;
 use crate::model::status::NodeStatus;
@@ -223,6 +224,60 @@ impl<F: Application> System<F> {
         self.make_passive(d);
         self.d_passify_transient_bonds(d);
     }
+
+    /// The readout branch of `DCM2_dm_update_help_points(g1, g2, data, +244, a1, a2)` (0x395280, the decompiled lines
+    /// 33 to 57) for the d node `d` with the readout bit of its data. `available` is the result of
+    /// `DCM2_dimension_data::help_point_available` (0x386220) for g1 and g2. O(1).
+    ///
+    /// 1. [`readout_dimension_points`] gives the vectors of the new help points h1 and h2. The arguments a1 and a2 have
+    ///    no effect on this branch.
+    /// 2. The label 6: for end 0, then end 1, if the end is available, `unlock_for_compute` (0x386470) writes 0 into +32
+    ///    of the help object. Then `DCM2_dim_end::set_help_point` (0x389850) acts if +28 of the help object is not 1:
+    ///    slot 28 of the help vector (`set_value(DCM2_help_point *)`, 0x61ab80) writes the vector of h1 or h2.
+    ///
+    /// Measured with `gdb` in `x2_comsol_params` (step 130, the abort count 467): the tidy-up of the partition of the
+    /// point 9 updates the help points of the DISTANCE 47 between the point 9 and the circle 12 with no callback.
+    ///
+    /// # Panics
+    ///
+    /// - For n = 0: `DCM2_get_improved_dimension_points` of the label 14 comes with task G.7.
+    /// - For an available end with no help vector (a help parameter): task B.3.
+    pub(crate) fn update_readout_help_points(&mut self, d: Id<DNode>, available: [bool; 2]) {
+        let [h1, h2] = self.d_nodes[d].bonds;
+        let (g1, g2) = (self.bonds[h1].g_node, self.bonds[h2].g_node);
+        let data = self.d_nodes[d].data;
+        let root = self.d_nodes[d].circle_roots[1];
+        let globals = self.bond_globals();
+        let view = globals.view;
+        let tol = PointTolerances {
+            linear: self.globals.resolutions.linear,
+            accuracy: globals.accuracy,
+            prepare_undone: self.globals.prepare_undone,
+            circle_help_points: globals.circle_help_points,
+        };
+        let (bg1, bg2) = (self.bond_geometry(g1), self.bond_geometry(g2));
+        let Some((_, points)) = readout_dimension_points(&bg1, &bg2, &data, root, &view, tol) else {
+            panic!(
+                "DCM2_get_improved_dimension_points after a readout with no dimension points in \
+                 DCM2_dm_update_help_points (0x395280) comes with task G.7"
+            )
+        };
+        let state = view.state;
+        for (i, point) in points.into_iter().enumerate() {
+            if !available[i] {
+                continue;
+            }
+            let Some(end) = self.d_nodes[d].data.vectors[i].as_mut() else {
+                panic!(
+                    "DCM2_dim_end::set_help_point (0x389850) of a readout end with no help vector comes with task B.3"
+                )
+            };
+            end.dword_32 = 0;
+            if end.dword_28 != 1 {
+                end.set_value(state, point);
+            }
+        }
+    }
 }
 
 #[cfg(test)]
@@ -360,5 +415,89 @@ mod tests {
         assert!(crate::model::list::nodes_of(&s.g_nodes, &s.g_lists, resolved).contains(&v));
         s.passify_transient_bonds_of_list(resolved);
         assert!(s.bonds[h1].passive && s.bonds[h2].passive);
+    }
+
+    /// The point 1 at (2.4, 0.5), the circle 2 with the centre (1.2, 1.8) and the radius 0.25, and the DISTANCE 10 of
+    /// 3.0 between them with the help point (0, 0) on the circle and the circle root 79. The data has the readout bit,
+    /// as for the DISTANCE 47 of `x2_comsol_params`. The system is in the state 4.
+    fn readout_distance() -> (System<TestApp>, Id<DNode>) {
+        let mut app = TestApp::default();
+        app.shapes.insert(1, Shape::Point([2.4, 0.5]));
+        app.shapes.insert(2, Shape::Circle([1.2, 1.8], 0.25));
+        app.dimensions.insert(10, (DType::Distance, 3.0));
+        app.dimension_points.borrow_mut().insert((10, 2), [0.0, 0.0]);
+        let mut s = System::new(app, 1.0e-8, 1000.0);
+        let p = s.add_g(AppPtr::from_addr(1)).expect("a point");
+        let c = s.add_g(AppPtr::from_addr(2)).expect("a circle");
+        let d = s.add_d(AppPtr::from_addr(10), p, c).expect("a distance");
+        s.d_nodes[d].circle_roots[1] = 79;
+        s.d_nodes[d].data.flags |= READOUT;
+        s.globals.apply_state = crate::model::view::ApplyState(4);
+        let _ = s.app.take_log();
+        (s, d)
+    }
+
+    /// The readout branch of `DCM2_dm_update_help_points` (0x395280) writes the plain dimension point of the circle
+    /// into the available end 1, with no correction to the target and with no callback. The argument a1 has no effect.
+    #[test]
+    fn the_update_of_a_readout_writes_the_plain_dimension_point() {
+        let (mut s, d) = readout_distance();
+        assert_eq!(s.d_nodes[d].data.help_points, [false, true]);
+        let [h1, h2] = s.d_nodes[d].bonds;
+        let (bg1, bg2) = (s.bond_geometry(s.bonds[h1].g_node), s.bond_geometry(s.bonds[h2].g_node));
+        let view = s.bond_globals().view;
+        let tol = PointTolerances {
+            linear: s.globals.resolutions.linear,
+            accuracy: s.bond_globals().accuracy,
+            prepare_undone: s.globals.prepare_undone,
+            circle_help_points: s.bond_globals().circle_help_points,
+        };
+        let data = s.d_nodes[d].data;
+        let (_, [_, p2]) = readout_dimension_points(&bg1, &bg2, &data, 79, &view, tol).expect("dimension points");
+        let centre = d3u::geom::Vec2::new(1.2, 1.8);
+        assert!(
+            ((p2 - centre).length() - 0.25).abs() < 1.0e-12,
+            "{p2:?} is on the circle"
+        );
+        s.update_help_data(d, false, 0.0);
+        let state = s.globals.apply_state;
+        let end = s.d_nodes[d].data.vectors[1].expect("a help vector on the circle");
+        assert_eq!((end.help.vector(state, true), end.dword_32), (p2, 0));
+        assert!(s.d_nodes[d].data.vectors[0].is_none());
+        assert!(s.app.take_log().is_empty());
+    }
+
+    /// `DCM2_d_node::satisfied` (0x40f150) of a readout DISTANCE measures the plain dimension points with the readout
+    /// branch of `DCM2_dm_distance`: their distance satisfies the test, and a different value does not.
+    #[test]
+    fn the_satisfied_test_of_a_readout_uses_the_plain_points() {
+        let (s, d) = readout_distance();
+        let [h1, h2] = s.d_nodes[d].bonds;
+        let (bg1, bg2) = (s.bond_geometry(s.bonds[h1].g_node), s.bond_geometry(s.bonds[h2].g_node));
+        let tol = PointTolerances {
+            linear: s.globals.resolutions.linear,
+            accuracy: s.bond_globals().accuracy,
+            prepare_undone: s.globals.prepare_undone,
+            circle_help_points: s.bond_globals().circle_help_points,
+        };
+        let data = s.d_nodes[d].data;
+        let view = s.bond_globals().view;
+        let (_, [p1, p2]) = readout_dimension_points(&bg1, &bg2, &data, 79, &view, tol).expect("dimension points");
+        let m = (p2 - p1).length();
+        assert!(s.distance_satisfied(d, m));
+        assert!(!s.distance_satisfied(d, m + 1.0));
+    }
+
+    /// A help vector with +28 = 1 gets only the unlock of +32.
+    #[test]
+    fn the_update_of_a_readout_keeps_a_locked_vector() {
+        let (mut s, d) = readout_distance();
+        let end = s.d_nodes[d].data.vectors[1].as_mut().expect("a help vector");
+        (end.dword_28, end.dword_32) = (1, 1);
+        let before = *end;
+        s.update_readout_help_points(d, [false, true]);
+        let after = s.d_nodes[d].data.vectors[1].expect("a help vector");
+        assert_eq!(after.help, before.help);
+        assert_eq!((after.dword_28, after.dword_32), (1, 0));
     }
 }
