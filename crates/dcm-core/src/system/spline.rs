@@ -687,7 +687,8 @@ impl<F: Application> System<F> {
     /// 2. A spline that is not a split child (slot 62, `original`) copies its current curve into "previous" and
     ///    "inter" (`previous_eq_current`, `inter_eq_current`). `DCM2_spl_2d::reload` (0x985b40) calls `init(spline,
     ///    1)` (0x9856d0), which reads the curve through the getters of the spline. The port copies the curve.
-    /// 3. `DCM2_ic_node::initialise` of each interpolation condition: the port has none.
+    /// 3. `DCM2_ic_node::initialise` of each interpolation condition, in the sequence of the list
+    ///    ([`super::spline_interp::InterpCondition::initialise`]).
     /// 4. The base `DCM2_g_node_data::initialise` (0x5de470) writes the node data +16 and +24, which the port does not
     ///    keep.
     ///
@@ -703,10 +704,7 @@ impl<F: Application> System<F> {
             !self.split_nodes.parent.contains_key(&g),
             "DCM2_spline_g_node_data::initialise (0x999790) of a split spline comes with task B.3"
         );
-        assert!(
-            self.spline(g).conditions.is_empty(),
-            "DCM2_ic_node::initialise in DCM2_spline_g_node_data::initialise (0x999790) comes with task B.3"
-        );
+        let (iteration, last_command) = (self.solve_iteration, self.partitions[self.partition_of(g)].last_command);
         let spline = self
             .geometry_mut(g)
             .spline
@@ -714,6 +712,9 @@ impl<F: Application> System<F> {
             .expect("the g node is a spline");
         spline.previous = spline.curve.clone();
         spline.inter = spline.curve.clone();
+        for c in &mut spline.conditions {
+            c.initialise(iteration, last_command);
+        }
     }
 
     /// The case 5 of `DCM2_gm_box(geometry, box, true)` (0x5bf330): add five points of the spline `g` to the box. O(p²)

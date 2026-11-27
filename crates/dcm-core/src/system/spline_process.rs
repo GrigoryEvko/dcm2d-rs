@@ -524,6 +524,15 @@ mod tests {
             assert!(s.spline(g).control_bonds[i].is_some());
         }
         assert_eq!(s.control_point_type(g), 2);
+        // The base `satisfied` (0x40f150) gives true for a DEPENDENCE with no measure.
+        for &x in &d {
+            assert_eq!(
+                s.d_satisfied_measure(x),
+                crate::system::satisfied::SatisfiedMeasure::Measured
+            );
+            assert!(s.d_node_satisfied(x));
+        }
+        assert!(s.app.take_log().is_empty());
     }
 
     #[test]

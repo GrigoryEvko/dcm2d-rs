@@ -59,6 +59,14 @@ pub struct InterpCondition {
     /// The bond of the DEPENDENCE of the condition (+152): `depg` (the g node of its other bond) and `compute_vector`
     /// read it. The add writes null, and the port makes no such bond yet (task B.3).
     pub dependence: Option<Id<super::nodes::Bond>>,
+    /// The two dwords +204 and +208: [`Self::initialise`] copies +212 into them in the PGM solve iteration 1. The
+    /// constructor writes 0
+    pub previous_statuses: [i32; 2],
+    /// The dword +212: [`Self::initialise`] writes 0. The constructor writes 0
+    pub solve_status: i32,
+    /// The byte +216: [`Self::initialise`] sets it if the last command of the partition (+2800) is 9. The constructor
+    /// writes 0
+    pub last_command_9: bool,
 }
 
 impl InterpCondition {
@@ -75,6 +83,24 @@ impl InterpCondition {
             duration: ALWAYS,
             status: 0,
             dependence: None,
+            previous_statuses: [0, 0],
+            solve_status: 0,
+            last_command_9: false,
+        }
+    }
+
+    /// `DCM2_ic_node::initialise()` (0x620d60), with the PGM solve iteration (manager +2224) and the last command of
+    /// the partition (+2800). O(1).
+    ///
+    /// With the iteration 1, +204 and +208 get the dword +212 (`pshufd` 0xE0). Then +212 gets 0, and the last command
+    /// 9 sets the byte +216. The original does not clear the byte.
+    pub fn initialise(&mut self, iteration: i32, last_command: i32) {
+        if iteration == 1 {
+            self.previous_statuses = [self.solve_status; 2];
+        }
+        self.solve_status = 0;
+        if last_command == 9 {
+            self.last_command_9 = true;
         }
     }
 }
@@ -1189,6 +1215,25 @@ mod tests {
         // The point gets the spline, then the spline gets the point.
         let point = nodes[0].expect("a point");
         assert_eq!(s.g_nodes[point].app_g_nodes.len(), 1);
+    }
+
+    #[test]
+    fn the_initialise_of_a_condition_keeps_its_status_in_the_first_iteration() {
+        let mut c = InterpCondition::new(0, G_COI);
+        c.solve_status = 3;
+        c.initialise(0, 2);
+        assert_eq!(
+            (c.previous_statuses, c.solve_status, c.last_command_9),
+            ([0, 0], 0, false)
+        );
+        c.solve_status = 3;
+        c.initialise(1, 9);
+        assert_eq!(
+            (c.previous_statuses, c.solve_status, c.last_command_9),
+            ([3, 3], 0, true)
+        );
+        c.initialise(0, 2);
+        assert!(c.last_command_9, "the original does not clear the byte +216");
     }
 
     #[test]
