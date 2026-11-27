@@ -26,7 +26,7 @@
 use dcm_frustum::app::Application;
 use dcm_types::enums::NodeType;
 
-use super::delete::{d_handle, g_handle, r_handle};
+use super::delete::{d_handle, g_handle, r_handle, v_handle};
 use super::nodes::{Bond, DNode, GNode, RNode};
 use super::{Partition, System};
 use crate::model::arena::Id;
@@ -53,9 +53,14 @@ impl<F: Application> System<F> {
     /// (`erasing`, 0x6a0700) is empty. O(n) in the nodes of the partitions.
     ///
     /// The callbacks: for each part child, `erased_node` for each d node of its bonds. Then `erased_node` for each d
-    /// node of the bonds of `g`, then for each r node of `g`, then for `g`. A part child sends no `erased_node`.
+    /// node of the bonds of `g`, then for each r node of `g`, then for `g`. A part child sends no `erased_node`. A d
+    /// node with a variable sends the `erased_node` of the variable first (refer to `erase_variable_of_d_node`).
+    ///
+    /// # Panics
+    ///
+    /// For the paths with equations that have no port (refer to `stop_at_erase_of_a_term`).
     pub fn erase_g(&mut self, g: Id<GNode>) {
-        self.stop_at_equations("DCM_erase_g", 0x39_a910);
+        self.stop_at_erase_of_a_term(g);
         self.stop_at_spline_erase(g);
         while let Some(&c) = self.g_nodes[g].part_children.first() {
             let p = self.partition_of(c);
@@ -234,13 +239,14 @@ impl<F: Application> System<F> {
     /// 1. `DCM2_g_node::on_erase(g, d)` (0x5e54b0) for the g node of the first bond, then of the second bond: each
     ///    removes the node from its list of application v nodes.
     /// 2. Slot 21 of the second bond (+120, its +64), then of the first bond ([`Self::erase_bond`]).
-    /// 3. Slot 55 (`DCM2_d_node::erased_node`, 0x402950) sends `erased_node(1, d, ad)` if the node is in the dimension
+    /// 3. If the cf node +128 is not null, the erase of the variable of the node ([`Self::erase_variable_of_d_node`]).
+    /// 4. Slot 55 (`DCM2_d_node::erased_node`, 0x402950) sends `erased_node(1, d, ad)` if the node is in the dimension
     ///    list of its partition (+104 or +112) and the bit 0x2 of the byte +233 is 0. A between-fixed d node of the
     ///    system dimension list (+144) sends nothing.
-    /// 4. `DCM2_v_node::erase` (0xb865d0) and `DCM2_node::erase`: the node leaves its list.
+    /// 5. `DCM2_v_node::erase` (0xb865d0) and `DCM2_node::erase`: the node leaves its list.
     ///
-    /// The helper +288, the object +304, the cf node +128, and the internal data of the dimension data are null in the
-    /// slice. The third `on_erase` of the types 0 and 38 needs a directed distance with a line (the kinds 2 and 3),
+    /// The helper +288, the object +304, and the internal data of the dimension data are null in the slice. The third
+    /// `on_erase` of the types 0 and 38 needs a directed distance with a line (the kinds 2 and 3),
     /// which `add_d` of the port refuses (task B.4). The p nodes of the type 46 are not in the slice.
     ///
     /// # Panics
@@ -273,12 +279,99 @@ impl<F: Application> System<F> {
         let in_dimension_list = list
             .and_then(|list| self.d_owner.get(&list).map(|&p| self.partitions[p].dimensions == list))
             .unwrap_or(false);
+        self.erase_variable_of_d_node(d, in_dimension_list);
         if in_dimension_list {
             let ad = self.d_nodes[d].app;
             self.app.erased_node(NodeType::DNode, d_handle(d), ad);
         }
         move_to_list(&mut self.d_nodes, &mut self.d_lists, d, None, None);
         self.d_nodes.remove(d).expect("a live d node");
+    }
+
+    /// The cf node +128 in the erase of the d node `d` (0x414f52 thru 0x414f6c):
+    /// `DCM2_variable_g_node::erase_from_v_node_erase(variable_g(d), cf)` (0xb7fa60). Nothing occurs for a d node with no
+    /// public variable. `in_dimension_list` tells if `d` is in the dimension list of its partition. O(t) in the terms of
+    /// the variable.
+    ///
+    /// The function has three paths, and the port has one of them:
+    ///
+    /// 1. The byte +560 of the variable is set: the cf node goes, and the variable stays. Only `add_to_v` (0xb7beb0)
+    ///    sets the byte. The constructor of a public variable (0xb7db30) writes 0, and the port has no `add_to_v`.
+    /// 2. Slot 129 of the d node (`DCM2_d_node::system(false)`) is true, that is the d node is not in a dimension list
+    ///    (+104 or +112) of its partition: the cf node goes, d +128 becomes null, and the variable stays.
+    /// 3. Else `DCM2_g_node::erase` (0x5fb5b0) of the variable, with no `DCM2_variable_g_node::erase` (0xb7f840): a
+    ///    direct jump at 0xb7fab7. Thus the dimension data gets no `make_external`. Refer to
+    ///    [`Self::erase_variable_g_node`].
+    ///
+    /// Measured with `gdb` in the steps `erase` of `x2_comsol_measure`: the erase of the point 2 erases the DISTANCE 7,
+    /// whose variable 8 has the byte +560 at 0. Slot 129 gives 0, and `DCM2_g_node::erase` of the variable erases its cf
+    /// list (`DCM2_cf_node_list::erase`, 0x2d5810, then `DCM2_cf_node::erase`, 0x2d6260). The callbacks are
+    /// `erased_node(4, 8)`, then `erased_node(1, 7)`, then `erased_node(0, 2)`.
+    ///
+    /// # Panics
+    ///
+    /// For path 2, and for a variable with a term of an e node: the e node then keeps its other terms in a subsequent
+    /// solve, which is not measured. The two come with task B.2 (the erase of the variables).
+    pub(crate) fn erase_variable_of_d_node(&mut self, d: Id<DNode>, in_dimension_list: bool) {
+        let Some(&v) = self.dimension_variables.get(&d) else {
+            return;
+        };
+        assert!(
+            in_dimension_list,
+            "erase_from_v_node_erase (0xb7fa60) of the variable of a d node that is not in a dimension list (slot 129 \
+             is true, 0xb7fa8a) comes with task B.2 (the erase of the variables)"
+        );
+        assert!(
+            self.public_variable(v).equations.is_empty(),
+            "the erase of a d node whose variable is a term of an e node (DCM2_cf_node_list::erase, 0x2d5810, then \
+             DCM2_e_node::remove_reference, 0x458e00) comes with task B.2 (the erase of the variables)"
+        );
+        self.dimension_variables.remove(&d);
+        self.erase_variable_g_node(v);
+    }
+
+    /// `DCM2_g_node::erase` (0x5fb5b0) of a public variable `v`: the steps with a state in the port. The caller removes
+    /// the link from the d node of a dimension variable. O(t) in the terms of the e nodes of the variable.
+    ///
+    /// 1. The bond list (+168) and the list of the radius bonds (+176) are empty, because the port adds no d node and
+    ///    no r node to a variable.
+    /// 2. Slot 43 (`DCM2_variable_g_node::erased_node`, 0xb7c600) sends `erased_node(4, v, av)` through
+    ///    `DCM2_high_frustum_wrapper::erased_node` (0x61d610). That wrapper has no test of the internal bit. The test
+    ///    of slot 55 and of the part parent (0x5fb7f5) is true for a public variable.
+    /// 3. The geometry (+208) goes. The cf list (+344) goes: for each cf node, slot 57 of its v node, then the erase
+    ///    of the cf node. For the cf node of an e node, slot 57 is `DCM2_e_node::remove_reference` (0x458e00), which
+    ///    removes the cf node from the stack of the e node and keeps the order of the other cf nodes.
+    /// 4. The node leaves its list (`DCM2_node::erase`, 0x72ff80).
+    ///
+    /// The other objects of the original (the split data, the freedom +480, the origins, the type nodes, the depth, and
+    /// the p list) are null or empty for a public variable.
+    ///
+    /// # Panics
+    ///
+    /// If `v` is not a public variable, or if it has a bond or a radius bond.
+    pub(crate) fn erase_variable_g_node(&mut self, v: Id<GNode>) {
+        let node = &self.g_nodes[v];
+        assert!(
+            node.public_variable.is_some(),
+            "erase_variable_g_node: the node is not a public variable"
+        );
+        assert!(
+            self.bond_lists[node.bonds].is_empty() && node.radius_bonds.is_none() && node.part_children.is_empty(),
+            "DCM2_g_node::erase (0x5fb5b0) of a variable with a bond, a radius bond, or a part child is not in the slice"
+        );
+        let av = self.geometry(v).app;
+        self.app.erased_node(NodeType::VNode, v_handle(v), av);
+        for e in self.public_variable(v).equations.clone() {
+            if let Some(e_node) = self.e_nodes.get_mut(e) {
+                e_node.terms.retain(|term| term.variable != v);
+            }
+        }
+        move_to_list(&mut self.g_nodes, &mut self.g_lists, v, None, None);
+        let node = self.g_nodes.remove(v).expect("a live variable");
+        self.bond_lists.remove(node.bonds);
+        self.geometries
+            .remove(node.geometry)
+            .expect("the geometry of a variable");
     }
 
     /// Slot 21 of a bond: `DCM2_h_node::erase` (0x61e200). The type class data (+72) and the two objects +80 and +88
@@ -493,6 +586,128 @@ mod tests {
         // The erase of an r node keeps the list of the radius bonds of its g node.
         assert!(s.g_nodes[g[2]].radius_bonds.is_some());
         assert_eq!((s.partitions[p].e_status, s.partitions[p].changed_status), (0, 4));
+    }
+
+    /// Return the text of the panic of a call that must stop.
+    ///
+    /// # Panics
+    ///
+    /// If the call did not stop.
+    fn panic_text(result: std::thread::Result<()>) -> String {
+        let payload = result.expect_err("the call stops");
+        payload
+            .downcast_ref::<String>()
+            .cloned()
+            .or_else(|| payload.downcast_ref::<&str>().map(|text| (*text).to_owned()))
+            .unwrap_or_default()
+    }
+
+    /// Make the measure system of `x2_comsol_measure`: the fixed points 1 and 4, their coincident copies 2 and 5 (the
+    /// COINCIDENT 3 and 6), the DISTANCE 7 between the copies, and the variable 8 of the distance. Return the system
+    /// after a solve, and the four g nodes.
+    fn measure() -> (System<TestApp>, [Id<GNode>; 4]) {
+        let mut app = TestApp::default();
+        app.shapes.extend([
+            (1, Shape::Point([1.336_931_687_685_298_4, 0.2])),
+            (2, Shape::Point([1.336_931_687_685_298_4, 0.2])),
+            (4, Shape::Point([2.0, 1.0])),
+            (5, Shape::Point([2.0, 1.0])),
+        ]);
+        app.dimensions.insert(3, (DType::Coincident, 0.0));
+        app.dimensions.insert(6, (DType::Coincident, 0.0));
+        app.dimensions.insert(7, (DType::Distance, 0.0));
+        let mut s = System::new(app, 1.0e-8, 1000.0);
+        let g = [1, 2, 4, 5].map(|a| s.add_g(AppPtr::from_addr(a)).expect("a point"));
+        s.fix(g[0]);
+        s.fix(g[2]);
+        s.add_d(AppPtr::from_addr(3), g[0], g[1]).expect("a coincident");
+        s.add_d(AppPtr::from_addr(6), g[2], g[3]).expect("a coincident");
+        let d = s.add_d(AppPtr::from_addr(7), g[1], g[3]).expect("a distance");
+        s.add_vd(AppPtr::from_addr(8), d);
+        s.re_evaluate(true, SolvingMode::StandardSolve);
+        s.app.take_log();
+        (s, g)
+    }
+
+    #[test]
+    fn the_erase_of_a_g_node_erases_the_variable_of_its_distance_before_the_distance() {
+        let (mut s, g) = measure();
+        let v = s.dimension_variables.values().copied().next().expect("the variable");
+        let logs: Vec<Vec<String>> = g
+            .iter()
+            .map(|&node| {
+                s.erase_g(node);
+                s.app.take_log()
+            })
+            .collect();
+        // The records of `x2_comsol_measure`, the entries 396 thru 411.
+        assert_eq!(
+            logs,
+            [
+                vec!["erased_node(1, 3)", "erased_node(0, 1)"],
+                vec!["erased_node(4, 8)", "erased_node(1, 7)", "erased_node(0, 2)"],
+                vec!["erased_node(1, 6)", "erased_node(0, 4)"],
+                vec!["erased_node(0, 5)"],
+            ]
+        );
+        assert!(!s.g_nodes.contains(v) && s.dimension_variables.is_empty());
+        assert!(s.g_nodes.is_empty() && s.d_nodes.is_empty() && s.geometries.is_empty());
+        assert_eq!(s.bond_lists.len(), 0, "the erase of each g node removes its bond list");
+        assert!(s.delete().take_log().is_empty());
+    }
+
+    #[test]
+    fn the_erase_of_the_variable_of_a_d_node_removes_its_terms_from_the_e_nodes() {
+        let (mut s, g) = measure();
+        let v = s.dimension_variables.values().copied().next().expect("the variable");
+        s.app.equations.insert(9, (0, -1.0));
+        let e = s.add_e(AppPtr::from_addr(9)).expect("a linear equation");
+        assert_eq!(s.add_v_to_e(AppPtr::NULL, e, v), 1);
+        s.app.take_log();
+        let text = panic_text(std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            s.erase_g(g[1]);
+        })));
+        assert!(text.contains("remove_reference"), "{text}");
+        // The helper of the delete removes the term of the variable and sends the callback of the variable.
+        let (mut s, _) = measure();
+        let v = s.dimension_variables.values().copied().next().expect("the variable");
+        s.app.equations.insert(9, (0, -1.0));
+        let e = s.add_e(AppPtr::from_addr(9)).expect("a linear equation");
+        s.add_v_to_e(AppPtr::NULL, e, v);
+        s.app.take_log();
+        s.dimension_variables.clear();
+        s.erase_variable_g_node(v);
+        assert_eq!(s.app.take_log(), ["erased_node(4, 8)"]);
+        assert!(s.e_nodes[e].terms.is_empty() && !s.g_nodes.contains(v));
+    }
+
+    #[test]
+    fn the_erase_of_a_g_node_term_of_an_e_node_stops() {
+        let text = panic_text;
+        let (mut s, _) = measure();
+        let v = s.dimension_variables.values().copied().next().expect("the variable");
+        let stop = text(std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            s.erase_g(v);
+        })));
+        assert!(stop.contains("0xb7f840"), "{stop}");
+        let (mut s, g) = measure();
+        s.app.equations.insert(9, (1, 0.0));
+        let e = s.add_e(AppPtr::from_addr(9)).expect("a non-linear equation");
+        assert_eq!(s.add_g_to_e(AppPtr::NULL, e, g[0]), 1);
+        s.app.take_log();
+        let stop = text(std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            s.erase_g(g[0]);
+        })));
+        assert!(stop.contains("remove_reference"), "{stop}");
+        // A g node with no term continues in the system with the equation.
+        let (mut s, g) = measure();
+        s.app.equations.insert(9, (1, 0.0));
+        let e = s.add_e(AppPtr::from_addr(9)).expect("a non-linear equation");
+        s.add_g_to_e(AppPtr::NULL, e, g[0]);
+        s.app.take_log();
+        s.erase_g(g[2]);
+        assert_eq!(s.app.take_log(), ["erased_node(1, 6)", "erased_node(0, 4)"]);
+        assert!(!s.g_nodes.contains(g[2]));
     }
 
     #[test]
