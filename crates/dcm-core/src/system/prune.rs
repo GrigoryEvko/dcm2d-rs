@@ -234,8 +234,8 @@ impl<F: Application> System<F> {
     ///
     /// - The forced abort of `DCM2_manager_globals::set_force_abort` (0x5a6840). If the manager globals dword +132
     ///   is 6, line 1563 sets the sticky flag. Only that function writes the dword, and nothing in the port calls it.
-    /// - The rules of the symmetry stars (the type 41) in `DCM2_symmetry_diamonds` and in
-    ///   `DCM2_constraints_implied_by_symmetry` (task B.4). The port does only their abort tests.
+    /// - The rules of the symmetry stars (the type 41) in `DCM2_constraints_implied_by_symmetry`, and the TANGENT rule
+    ///   of `DCM2_symmetry_diamonds` (task B.4). The port does their abort tests, and guards stop where a rule can act.
     ///
     /// A rule that gives `true` stops the pass ([`Pass`]), and the rules start again with the flags of
     /// [`RuleFlags::start_again`]. The abort tests of each pass come again. In a pass after a start again, the loop
@@ -551,10 +551,10 @@ impl<F: Application> System<F> {
     /// `unknown_list` is empty. Else it puts each d node of the type 41 with an active first bond (+120, +52 is not 1)
     /// of `system_dimension_list` onto a stack, and does one abort test before each d node of the stack.
     ///
-    /// Not ported: the rules after each test (the zero diamonds of a symmetry star, task B.4). The stack gives the d
-    /// nodes from its top, thus in the opposite sequence of the list. After each test,
-    /// [`Self::guard_symmetry_diamond`] stops where a rule can act. The measure of `b4_comsol` with `gdb` sees 1 test
-    /// and no change in the prune.
+    /// The stack gives the d nodes from its top, thus in the opposite sequence of the list. After each test, the rules
+    /// of the d node follow ([`Self::symmetry_diamond_rules`]): the guard of the TANGENT rule and the port of the
+    /// diamond rule, which make no constraint in the recorded scenarios. The measure of `b4_comsol` with `gdb` sees 1
+    /// test and no change in the prune.
     fn symmetry_diamond_tests(&mut self, p: Id<Partition>) -> bool {
         let q = &self.partitions[p];
         if q.global_data.symmetric == 0 || self.g_lists[q.unknown].is_empty() {
@@ -568,7 +568,8 @@ impl<F: Application> System<F> {
             if self.user_abort(false) {
                 return true;
             }
-            self.guard_symmetry_diamond(d);
+            // The stops of the pairs are for the tests: each pair stops with no constraint.
+            let _stops = self.symmetry_diamond_rules(d);
         }
         false
     }
