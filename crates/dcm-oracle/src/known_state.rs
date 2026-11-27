@@ -28,7 +28,7 @@
 //! | `IDENTITY_COUNT` | 16 (removed) |
 //! | [`VARIABLE_ORDER`] | 2 |
 //! | `DATA_ROOTS_RESET` | 6 (removed) |
-//! | [`EQUAL_SIZE_DEFINING`] | 8 |
+//! | [`EQUAL_DISTANCE_START_VALUE`] | 8 |
 //! | [`NOT_MEASURED`] | 24, then 20, then 22, then 24, then 25, then 29, then 14, then 5, then 0, then 6 |
 //!
 //! The merge of the zero triangle rule of `strip_zero_triangles` (0xa288e0, task B.5, part x) removed the 8 rows of
@@ -127,13 +127,14 @@
 //!   with `DCM2_dimension_data::initialise(g2 byte +138, a1)` (0x384ae0, from `DCM2_v_node::initialise` at 0xb85ccf).
 //!   The port did not do that first step in `System::initialise_d_node_with`. The port does it, and the 6 rows went
 //!   away. No callback changed.
-//! - 8 rows of [`EQUAL_SIZE_DEFINING`] in `b4_comsol`, `b4e_comsol_equal_lengths`, `b4e_comsol_shared_end`, and
-//!   `j1_b4_journal`.
+//! - 8 rows of [`EQUAL_DISTANCE_START_VALUE`] in `b4_comsol`, `b4e_comsol_equal_lengths`, `b4e_comsol_shared_end`,
+//!   and `j1_b4_journal`.
 //! - 2 rows of the value of `b4_equal_distance`: 4 less one unit in the last place in the original, and 4 in the
 //!   port. Not measured. A possible cause is `DCM2_d_node::size` (0x409e20), which reads the scalar freedom of the
 //!   equal size, where the port writes the measured size.
 //! - 4 rows of the flag word +36 of the dim end of a help parameter in `b3_ellipse_point_radii` and
-//!   `b3_point_ellipse_distance` (the original 3, the port 1). Not measured: the port has no writer of the bit 0x2.
+//!   `b3_point_ellipse_distance` (the original 3, the port 1). Not measured. A search of the source code of
+//!   `dcm-core` finds no writer of the bit 0x2 of the flag word of a dim end outside the tests.
 
 /// The suffix of the name of the variant with the query callbacks.
 const QUERIES_SUFFIX: &str = "_with_queries";
@@ -150,26 +151,26 @@ pub const NOT_MEASURED: &str = "the cause is not measured (task X.6)";
 pub const VARIABLE_ORDER: &str = "the two variables have the opposite order in the unknown list at \
     pre_process_constraints (task X.6, part e)";
 
-/// The value (+48) of an internal distance of an EQUAL_DISTANCE: the original has the measured distance, and the port
-/// has 0. Measured with `gdb` in `b4_comsol` with a watchpoint on +48 of the two internal distances of
-/// `make_eqd_and_merge` (0x465f10): the loop of `DCM2_equal_dist::compute_size` (0x480530 thru 0x480589) writes
-/// `DCM2_d_node::size` with `DCM2_dimension_data::set_value` (0x480575) into the d node of each hes node except the
-/// defining d node (r14). It writes 0x40094c583ada5b53 into the creation number 10. The creation number 11 had 4 before.
-/// Thus the defining d node of the original is the creation number 11. The port (`System::equal_dist_compute_size`)
-/// writes the size into each d node except the first of its array +536, and the creation number 10 keeps 0. Thus the
-/// array +536 of the port has the two d nodes in a different order. The writer of the array is not measured.
-pub const EQUAL_SIZE_DEFINING: &str = "the defining d node of the equal size of the port is a different internal \
-    distance, thus compute_size gives no value to the other one (task X.6, part e)";
+/// The value (+48) of the defining internal distance of an EQUAL_DISTANCE: the original has a value, and the port has
+/// 0. Measured with `gdb` in `b4_comsol` at the return of the two calls of `make_eqd_and_merge` (0x465f10): the
+/// creation number 10 has 0x40094c583ada5b53 and the creation number 11 has 0x400465655f122ff7. Thus the original gives
+/// each internal distance a value when it makes it. The port makes the data with the value 0.0
+/// (`System::new_internal_distance`). Then the loop of `DCM2_equal_dist::compute_size` (0x480530 thru 0x480589) writes
+/// `DCM2_d_node::size` (0x480575) into the d node of each hes node except the defining d node, the same as the port.
+/// Thus only the defining d node (the creation number 10) keeps the difference. The writer of the value in
+/// `make_eqd_and_merge` or in the d node constructor is not measured.
+pub const EQUAL_DISTANCE_START_VALUE: &str = "the original gives a value to an internal distance of an EQUAL_DISTANCE \
+    in make_eqd_and_merge, and the port gives 0.0 (task X.6, part e)";
 
 /// The known state differences: the scenario name (with no suffix for the two variants), the text of the difference,
 /// and the cause.
 #[rustfmt::skip]
 pub const KNOWN_STATE: &[(&str, &str, &str)] = &[
     ("e2_comsol", "identity_class after step 17, partition 0, list resolved, position 0, node 5: original Some(4), port Some(3)", VARIABLE_ORDER),
-    ("b4_comsol", "data_value after step 9, partition 0, list system_dimensions, position 4, node 0: original 0x40094c583ada5b53, port 0x0", EQUAL_SIZE_DEFINING),
-    ("b4e_comsol_shared_end", "data_value after step 8, partition 1, list system_dimensions, position 4, node 0: original 0x40094c583ada5b53, port 0x0", EQUAL_SIZE_DEFINING),
-    ("b4e_comsol_equal_lengths", "data_value after step 9, partition 0, list system_dimensions, position 1, node 0: original 0x400752e50db3a3a1, port 0x0", EQUAL_SIZE_DEFINING),
-    ("j1_b4_journal", "data_value after step 10, partition 0, list system_dimensions, position 4, node 0: original 0x40094c583ada5b53, port 0x0", EQUAL_SIZE_DEFINING),
+    ("b4_comsol", "data_value after step 9, partition 0, list system_dimensions, position 4, node 0: original 0x40094c583ada5b53, port 0x0", EQUAL_DISTANCE_START_VALUE),
+    ("b4e_comsol_shared_end", "data_value after step 8, partition 1, list system_dimensions, position 4, node 0: original 0x40094c583ada5b53, port 0x0", EQUAL_DISTANCE_START_VALUE),
+    ("b4e_comsol_equal_lengths", "data_value after step 9, partition 0, list system_dimensions, position 1, node 0: original 0x400752e50db3a3a1, port 0x0", EQUAL_DISTANCE_START_VALUE),
+    ("j1_b4_journal", "data_value after step 10, partition 0, list system_dimensions, position 4, node 0: original 0x40094c583ada5b53, port 0x0", EQUAL_DISTANCE_START_VALUE),
     ("b4_equal_distance", "data_value after step 3, partition 0, list system_dimensions, position 0, node 0: original 0x400fffffffffffff, port 0x4010000000000000", NOT_MEASURED),
     ("b3_ellipse_point_radii", "help_point after step 24, partition 0, list dimensions, position 0, node 10: original end 1: Some((Parameter, [2, 3, 0, 0, 0, 2, 0, 0])), port end 1: Some((Parameter, [2, 1, 0, 0, 0, 2, 0, 0]))", NOT_MEASURED),
     ("b3_point_ellipse_distance", "help_point after step 20, partition 0, list dimensions, position 0, node 10: original end 1: Some((Parameter, [2, 3, 0, 0, 0, 2, 0, 0])), port end 1: Some((Parameter, [2, 1, 0, 0, 0, 2, 0, 0]))", NOT_MEASURED),
