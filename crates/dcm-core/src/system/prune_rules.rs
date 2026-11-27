@@ -170,12 +170,14 @@
 //!   The measure of task B.4, part u (with `gdb`, a breakpoint on the return address of each call site in the rule):
 //!   the first argument is "d_fixed_ne". In the calls 7 to 14, the budget of the system (+2672) is 400000 at the entry
 //!   and at the return, and the sticky byte +2676 is 0. The local list has the opposite sequence of
-//!   `system_dimension_list`, and at the return the list has its sequence of the entry again. Each call site gives 0,
-//!   except `prune_simple_constraints` in the calls 13 and 14. The branch of `use_type_classes` (the rules of the type
-//!   41) runs in the calls with a symmetry star in `system_dimension_list` (for example the call 8). Each
-//!   `propagate_ladder` of the calls 7 to 12 stays at the depth 1 and gives 0: `store_all_active(40)` gives no bond
-//!   on its first end, and for the six ladders of the calls 8 and 9 with a bond on the second end,
-//!   `other_ladder_side_ss` (0xa97cc0) gives 0. The node counter gets no hit. In the calls 13 and 14 the acting
+//!   `system_dimension_list`, and at the return the list has its sequence of the entry again. Each call site of the
+//!   calls 7 to 10 gives 0, and `prune_simple_constraints` gives 0 in the calls 7 to 12 and 1 in the calls 13 and 14.
+//!   The branch of `use_type_classes` (the rules of the type 41) runs in the calls with a symmetry star in
+//!   `system_dimension_list` (for example the call 8). Each `propagate_ladder` of the calls 7 to 12 stays at the depth
+//!   1 and gives 0: `store_all_active(40)` gives no bond on its first end, and for the three ladders of the call 8
+//!   with a bond on the second end, `other_ladder_side_ss` (0xa97cc0) gives 0. The imply of the step 735 (n = 2833)
+//!   also has three such ladders. The node counter (0x663950) gets no hit in the calls 7 to 14. In the calls 13 and 14
+//!   the acting
 //!   ladder has one active bond of the type 40 on its first end, and `DCM2_axis_supported_for_laddering`,
 //!   `DCM2_ladder_base::other_ladder_side`, and `find_rung_bonds` give 1. It gives the new COINCIDENT 409 (and 465)
 //!   the flag 0x40000 (+296) and `prune(14)` (0xa9f63d thru 0xa9f64c), and recurses to the depth 2. That COINCIDENT
