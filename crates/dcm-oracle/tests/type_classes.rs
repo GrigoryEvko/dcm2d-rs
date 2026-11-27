@@ -310,17 +310,13 @@ fn census(file: &str) -> Vec<String> {
 /// The six COMSOL scenarios with circles, and the cases of the make that the port does not have in each one, up to
 /// the step where the port stops.
 ///
-/// The variable g node (type 13) of `x2_comsol_fillet` shows after the merge of the local subdiagram with a variable
-/// (task N.3, part v), which moved the stop of the scenario from step 1135 to step 1481.
+/// The variable g node (type 13) of `x2_comsol_fillet` showed after the merge of the local subdiagram with a variable
+/// (task N.3, part v), which moved the stop of the scenario from step 1135 to step 1481. The scalar class of a
+/// variable g node (`DCM2_scalar_type_class_data::make_new_type_class`, 0x614b40, task B.2, part f) removed that mark,
+/// and the incremental prepare of the equations of the same task lets the scenario do all its steps.
 const COMSOL_CENSUS: [(&str, &[&str]); 6] = [
     ("x2_comsol_model1", &[]),
-    (
-        "x2_comsol_fillet",
-        &[
-            "the type classes of the geometry type 13 (DCM2_g_type_class_data::create_new_type_classes, 0xb392e0, task B.5, \
-           part t)",
-        ],
-    ),
+    ("x2_comsol_fillet", &[]),
     ("x2_comsol_mirror", &[]),
     ("x2_comsol_circles", &[]),
     (
