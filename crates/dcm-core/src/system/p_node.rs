@@ -173,8 +173,8 @@ impl Linked for PNode {
 
 /// The p node counters of the global data of a partition (+136, +140, +144). `DCM2_p_node::initialise` (0x856fd0)
 /// adds each p node, and `DCM2_global_data::zero` (0x5a6160) clears them. `DCM_fix_p` moves a node between the free and
-/// the fixed counter. Measured with `gdb` in `e2_equal_parameter`: (1, 0, 0) after the first add, (2, 2, 0) after the
-/// first solve, and (1, 1, 1) after the fix.
+/// the fixed counter, and it does not change +140. Measured with `gdb` in `e2_equal_parameter`: (1, 0, 0) after the
+/// first add, (2, 2, 0) after the first solve, (1, 2, 1) after the fix, and (1, 1, 1) after the second solve.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub struct PNodeCounts {
     /// +136: the p nodes with a fixed state that is not 0
@@ -686,14 +686,14 @@ impl<F: Application> System<F> {
         let (d, g) = (self.bonds[h].d_node, self.bonds[h].g_node);
         self.unlock_help_point(d, g);
         let bonds = crate::model::list::nodes_of(&self.bonds, &self.bond_lists, self.g_nodes[g].bonds);
+        // The keys of `equal_parameters` are only d nodes of the type 17. The delete of the system removes a d node and
+        // keeps its bonds in the lists, thus the test must not read the d node.
         let multi_way = bonds.into_iter().any(|bond| {
             let other = self.bonds[bond].d_node;
-            self.d_nodes[other].kind == ConstraintKind(17)
-                && self
-                    .p_nodes
-                    .equal_parameters
-                    .get(&other)
-                    .is_some_and(|e| e.p_nodes.contains(&p))
+            self.p_nodes
+                .equal_parameters
+                .get(&other)
+                .is_some_and(|e| e.p_nodes.contains(&p))
         });
         if multi_way {
             not_ported(
@@ -1094,7 +1094,7 @@ mod tests {
 
     #[test]
     fn fix_makes_the_status_one_and_moves_the_counters() {
-        // Measured: DCM_fix_p gives the status 1 and the counters (1, 1, 1) after a solve with (2, 2, 0).
+        // Measured: DCM_fix_p gives the status 1 and changes the counters (2, 2, 0) of a solve to (1, 2, 1).
         let (mut s, g, [d10, _]) = ellipse_system();
         let p = s.parameter_node(AppPtr::from_addr(20), g[0], d10).expect("a p node");
         s.fix_p_node(p);
@@ -1155,6 +1155,55 @@ mod tests {
         s.stop_at_equal_parameter_override(d10, 21);
         s.stop_at_override(d, 51);
         s.stop_at_override(d, 21);
+    }
+
+    #[test]
+    fn the_delete_sends_the_p_node_before_its_d_node() {
+        // The record of e2_equal_parameter: erased_node(5, p) comes immediately before erased_node(1, d) of its d node.
+        // The d node 11 goes first and keeps its bonds in the list of the ellipse.
+        let (mut s, g, [d10, _]) = ellipse_system();
+        let _ = s.parameter_node(AppPtr::from_addr(20), g[0], d10).expect("a p node");
+        let _ = s.app.take_log();
+        let app = s.delete();
+        assert_eq!(
+            app.take_log(),
+            [
+                "erased_node(1, 11)",
+                "erased_node(5, 20)",
+                "erased_node(1, 10)",
+                "erased_node(0, 3)",
+                "erased_node(0, 2)",
+                "erased_node(0, 1)",
+            ]
+            .map(str::to_owned)
+        );
+    }
+
+    #[test]
+    fn fix_of_a_node_with_no_application_bit_changes_only_its_state() {
+        let (mut s, g, [d10, _]) = ellipse_system();
+        let (p, _) = s.make_parameter_node(g[0], d10).expect("a p node");
+        let partition = s.partition_of(g[0]);
+        s.fix_p_node(p);
+        let node = &s.p_nodes.nodes[p];
+        assert_eq!((node.fixed, node.flags, node.status), (FixedState::FIXED, FIXED_BIT, 0));
+        let counts = s.partitions[partition].global_data.p_nodes;
+        assert_eq!((counts.free, counts.fixed), (0, 1));
+        s.fix_p_node(p);
+        let node = &s.p_nodes.nodes[p];
+        assert_eq!((node.fixed, node.flags), (FixedState::FREE, 0));
+        assert!(s.app.take_log().is_empty());
+    }
+
+    #[test]
+    #[should_panic(expected = "DCM2_equal_parameter_d_node::erase (0x46a9b0)")]
+    fn the_erase_of_an_equal_parameter_d_node_stops() {
+        let (mut s, g, [d10, d11]) = ellipse_system();
+        let p20 = s.parameter_node(AppPtr::from_addr(20), g[0], d10);
+        let p21 = s.parameter_node(AppPtr::from_addr(21), g[0], d11);
+        let d = s.add_dp(AppPtr::from_addr(13), p20, p21).expect("a d node");
+        s.stop_at_equal_parameter_erase(d10);
+        s.erase_d(d);
     }
 
     #[test]
