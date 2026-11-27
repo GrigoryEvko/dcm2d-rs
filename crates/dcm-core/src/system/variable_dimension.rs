@@ -1,6 +1,6 @@
 //! The cf node of the d node of a public dimension variable (`DCM_add_vd`): the d node branches of
-//! `DCM2_variable_g_node::resolve` (slot 174, 0xb7cbf0), of `compute_value_without_inequalities` (0xb7d190), and of
-//! `activate_transient_bonds` (slot 214, 0xb7d5d0) (task X.7).
+//! `DCM2_variable_g_node::resolve` (slot 174, 0xb7cbf0), of `compute_value_without_inequalities` (0xb7d190), of
+//! `passify_transient_bonds` (slot 213, 0xb7d540), and of `activate_transient_bonds` (slot 214, 0xb7d5d0) (task X.7).
 //!
 //! A dimension variable with no active equation measures its d node. COMSOL 6.4 makes such a variable in each temporary
 //! dimension system of `CGDistance::measureDimension` (the scenario `x2_comsol_measure`): two fixed points, a
@@ -9,7 +9,8 @@
 //!
 //! The resolve makes the d node a readout: the d node gets the status 11 and two passive bonds, and the ends of the d
 //! node go to the unknown list. The compute gives the variable the measured value of the d node. Then `restore_graph`
-//! makes the two bonds of the d node active again.
+//! makes the two bonds of the d node active again. Each later `reset_for_compute` makes them passive again with
+//! `passify_transient_bonds`, thus a second compute of the same resolve does not use the d node.
 
 use dcm_frustum::app::Application;
 
@@ -191,6 +192,37 @@ impl<F: Application> System<F> {
         self.make_active_internal(d);
         self.d_activate_transient_bonds(d);
     }
+
+    /// `DCM2_variable_g_node::passify_transient_bonds()` (slot 213, 0xb7d540) of a public variable: the opposite of
+    /// [`Self::public_variable_activate_transient_bonds`]. `DCM2_g_node_list::passify_transient_bonds` (0x72ad10)
+    /// calls it from `reset_for_compute` and `do_the_compute`. O(t) in the terms.
+    ///
+    /// A free variable (no v node) does not change. For a d node, slot 65 (`actual_d_node`) gives the d node itself.
+    /// If the variable has one active cf node, and it is the cf node of the d node (+128), `DCM2_d_node::make_passive`
+    /// (0x4077b0) makes the two bonds of the d node passive. Then slot 271 of the d node runs
+    /// ([`Self::d_passify_transient_bonds`], 0x400d80, a tail jump).
+    ///
+    /// Measured with `gdb` in `x2_comsol_params` (step 130): the compute of the variable 48 at the abort count 404
+    /// makes the two bonds of the DISTANCE 47 active. The second `reset_for_compute` of `re_evaluate_compute`
+    /// (0x64fda3) makes them passive again at the abort count 420, before the second compute of the point 9.
+    ///
+    /// # Panics
+    ///
+    /// For the v node of an r node: slot 65 of an r node comes with task B.2.
+    pub fn public_variable_passify_transient_bonds(&mut self, v: Id<GNode>) {
+        let d = match self.public_variable(v).dimension {
+            None => return,
+            Some(VNode::D(d)) => d,
+            Some(VNode::R(_)) => {
+                panic!("passify_transient_bonds (0xb7d540) of the variable of an r node comes with task B.2")
+            }
+        };
+        if self.active_cfs(v)[..] != [super::variable_solve::Cf::Dimension(d)] {
+            return;
+        }
+        self.make_passive(d);
+        self.d_passify_transient_bonds(d);
+    }
 }
 
 #[cfg(test)]
@@ -295,5 +327,38 @@ mod tests {
         s.public_variable_mut(v).dimension_passive = false;
         s.public_variable_activate_transient_bonds(v);
         assert!(!s.bonds[h1].passive && !s.bonds[h2].passive);
+    }
+
+    #[test]
+    fn passify_transient_bonds_passifies_the_bonds_of_the_only_cf_node() {
+        let (mut s, d, v) = measure();
+        let [h1, h2] = s.d_nodes[d].bonds;
+        s.public_variable_mut(v).dimension_passive = true;
+        s.public_variable_passify_transient_bonds(v);
+        assert!(
+            !s.bonds[h1].passive && !s.bonds[h2].passive,
+            "no active cf node: no change"
+        );
+        s.public_variable_mut(v).dimension_passive = false;
+        s.public_variable_passify_transient_bonds(v);
+        assert!(s.bonds[h1].passive && s.bonds[h2].passive);
+        s.public_variable_activate_transient_bonds(v);
+        assert!(!s.bonds[h1].passive && !s.bonds[h2].passive);
+    }
+
+    /// After the solve, `restore_graph` of the variable made the bonds of the d node active. The walk of the resolved
+    /// list (`DCM2_g_node_list::passify_transient_bonds`, 0x72ad10) that a second `reset_for_compute` does makes them
+    /// passive again.
+    #[test]
+    fn the_walk_of_the_resolved_list_passifies_the_bonds_of_the_readout() {
+        let (mut s, d, v) = measure();
+        s.re_evaluate(true, SolvingMode::StandardSolve);
+        let [h1, h2] = s.d_nodes[d].bonds;
+        assert!(!s.bonds[h1].passive && !s.bonds[h2].passive);
+        let p = s.partition_of(v);
+        let resolved = s.partitions[p].resolved;
+        assert!(crate::model::list::nodes_of(&s.g_nodes, &s.g_lists, resolved).contains(&v));
+        s.passify_transient_bonds_of_list(resolved);
+        assert!(s.bonds[h1].passive && s.bonds[h2].passive);
     }
 }
