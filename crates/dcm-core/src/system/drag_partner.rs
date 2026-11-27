@@ -297,19 +297,45 @@ impl<F: Application> System<F> {
         self.add_implied_parallel_as(d, list, false)
     }
 
-    /// `DCM2_d_node::add_implied_parallel(D, a2, &out, a4, NOT_SPECIFIED, false)` (slot 253, 0x408890). With `a2`,
-    /// the test of the parallel class does not occur. The argument `a4` goes to `make_constraint`, and the port has
-    /// no state for it. O(b) in the bonds of the first line.
+    /// `DCM2_d_node::add_implied_parallel(D, a2, &out, false, NOT_SPECIFIED, false)` (slot 253, 0x408890). With
+    /// `a2`, the test of the parallel class does not occur. Refer to [`Self::add_implied_parallel_with`]. O(b) in the
+    /// bonds of the first line.
     ///
-    /// The steps are the steps of [`Self::add_implied_parallel`]. The type 0 of `d` and the alignment
-    /// `NOT_SPECIFIED` call `pp_alignment_from_half_space` (0x417570): it gives 0 if a half space (+92 or +96) of
-    /// `d` is 0, and then `initialise_pp_alignment` does not occur.
+    /// # Panics
+    ///
+    /// As [`Self::add_implied_parallel_with`].
+    pub fn add_implied_parallel_as(&mut self, d: Id<DNode>, list: Id<NodeList<DNode>>, a2: bool) -> Option<Id<DNode>> {
+        self.add_implied_parallel_with(d, list, a2, false)
+    }
+
+    /// `DCM2_d_node::add_implied_parallel(D, a2, &out, a4, NOT_SPECIFIED, false)` (slot 253, 0x408890). With `a2`,
+    /// the test of the parallel class does not occur. O(b) in the bonds of the first line, plus the type classes.
+    ///
+    /// The steps are the steps of [`Self::add_implied_parallel`]. `make_constraint` (0x5f0ff0) gives `a4` to slot 51
+    /// (`initialise(false, a4, false)`, 0x414740, measured: `edx` is 1 for the loop of slot 253 of the prune). In the
+    /// initialise, slot 52 (`activate`), slot 258 (`set_alignment`), `process_new_constraint` (0x85d640) if the
+    /// partition +2544 holds a handler, and with `a4` slot 210 (`update_type_classes(true, true)`,
+    /// [`Self::update_type_classes_of_new_d`]) follow. `process_new_constraint` acts only for a d node that counts as
+    /// alignment specified, which the new PARALLEL is not: its dimension flag 0x40 and bit 1 of +296 are clear. The
+    /// alignment (dimension data +72) is `NOT_SPECIFIED` (0), thus `make_constraint` does not call
+    /// `DCM2_pp_alignment_handler::add_constraint`.
+    ///
+    /// The type 0 of `d` and the alignment `NOT_SPECIFIED` call `pp_alignment_from_half_space` (0x417570): it gives 0
+    /// if a half space (+92 or +96) of `d` is 0, and then `initialise_pp_alignment` does not occur. Another type of
+    /// `d` (for example 6, measured in `x2_comsol_mirror`) does not call it.
     ///
     /// # Panics
     ///
     /// If `collect_constraint_loops(2)` gives `true`: the constraint loop (`DCM2_constraint_loop`, type 5) comes with
-    /// task K.5. For a DISTANCE with two half spaces: `initialise_pp_alignment` comes with task B.4 (part p).
-    pub fn add_implied_parallel_as(&mut self, d: Id<DNode>, list: Id<NodeList<DNode>>, a2: bool) -> Option<Id<DNode>> {
+    /// task K.5. For a DISTANCE with two half spaces: `initialise_pp_alignment` comes with task B.4 (part p). For a
+    /// new PARALLEL that counts as alignment specified: `process_new_constraint` comes with task B.4.
+    pub fn add_implied_parallel_with(
+        &mut self,
+        d: Id<DNode>,
+        list: Id<NodeList<DNode>>,
+        a2: bool,
+        a4: bool,
+    ) -> Option<Id<DNode>> {
         if self.d_effective_type(d) != ConstraintKind::DISTANCE {
             return None;
         }
@@ -324,6 +350,14 @@ impl<F: Application> System<F> {
         }
         let parallel = self.make_constraint(g1, g2, ConstraintKind::PARALLEL, list);
         self.set_alignment(parallel);
+        assert!(
+            !self.count_as_alignment_specified(parallel),
+            "process_new_constraint (0x85d640) of an implied PARALLEL with a specified alignment comes with task B.4"
+        );
+        if a4 {
+            let p = self.partition_of_d(parallel);
+            self.update_type_classes_of_new_d(p, parallel);
+        }
         let [a, b] = self.d_nodes[d].data.half_spaces;
         assert!(
             self.d_nodes[d].kind != ConstraintKind::DISTANCE || a == 0 || b == 0,

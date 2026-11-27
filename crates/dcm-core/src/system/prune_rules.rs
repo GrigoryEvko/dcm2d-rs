@@ -122,7 +122,7 @@
 //! | 0x9e3690 (line 983) | m1 | 2 (one in the tenth and one in the eleventh `re_evaluate`) | 4 | the tenth `re_evaluate`. The rule has a port (the module `graph_rules`) |
 //! | 0xa3ed10 (line 843) | ci | 7 | 14, and 7 in `prune_equivalent` after the start again | the seventh `re_evaluate`, after the stop |
 //! | 0x9f1920 through `DCM2_prune_overconstrained_circle_and_ellipse_cases` | m1 | 0 | 2 (one prune in each of the tenth and the eleventh `re_evaluate`) | the tenth `re_evaluate`. The rule has a port (the module `graph_rules`) |
-//! | the loop of slot 253, `DCM2_constraints_implied_by_symmetry`, `DCM2_prune_implied_by_symmetry` | mi | not measured, 2, 2 | 8, 4, 2 | after the stop. The first two have a guard, `DCM2_prune_implied_by_symmetry` (site 0x646dde) has no guard |
+//! | the loop of slot 253, `DCM2_constraints_implied_by_symmetry`, `DCM2_prune_implied_by_symmetry` | mi | 1 in each prune from step 516, 2, 2 | 8, 4, 2 | after the stop. The loop of slot 253 has a port (the module `graph_rules`), `DCM2_constraints_implied_by_symmetry` has a guard, `DCM2_prune_implied_by_symmetry` (site 0x646dde) has no guard |
 //!
 //! The `true` results of `DCM2_strip_zero_triangles` come from 6, 5, 9, 53, 9, 17, 10, and 1 calls of `zero_triangle`
 //! that act. Each such call makes an IDENTICAL (`esi` 8 at 0x5f12d0, measured) and prunes a COINCIDENT with the status
@@ -444,41 +444,6 @@ impl<F: Application> System<F> {
         }
     }
 
-    /// The guard of the loop of slot 253 at the decompiled lines 709 to 780 of `prune_overconstrained`:
-    /// `add_implied_parallel(system_dimension_list, false, null, true, NOT_SPECIFIED, false)` on each d node with an
-    /// active first bond (+120, +52 is 0) of `dimension_list`, of `system_dimension_list`, and of the empty list +2912.
-    /// A `true` result starts the rules again. O(d + b).
-    ///
-    /// Slot 253 (vtable offset 0x7e8) is `DCM2_d_node::add_implied_parallel` (0x408890) in the vtables of
-    /// `DCM2_d_node`, the symmetric, midpoint, midstar, equal distance, 2D pattern, copy, renormalise, scaling, and
-    /// `ds` d nodes (read in the relocations). For a pattern d node it is 0x7be2d0, which
-    /// [`Self::guard_pattern_diamonds`] reads later in the same pass. The vtables of the star d nodes are not read.
-    /// The function 0x408890 makes a PARALLEL for
-    /// a d node with the effective type DISTANCE between two lines, if no PARALLEL joins the two lines
-    /// (`parallel_as_well`) and the two lines are not in one parallel class (`DCM2_g_node::parallel`, the class +148
-    /// of `prune_equivalent`).
-    ///
-    /// # Panics
-    ///
-    /// Where 0x408890 makes a PARALLEL: task B.4.
-    pub(crate) fn guard_implied_parallels_of_the_prune(&self, p: Id<Partition>) {
-        for d in self.prune_d_nodes(p) {
-            let node = &self.d_nodes[d];
-            if self.bonds[node.bonds[0]].passive || self.d_effective_type(d) != ConstraintKind::DISTANCE {
-                continue;
-            }
-            let [g1, g2] = node.bonds.map(|h| self.bonds[h].g_node);
-            let lines = [g1, g2]
-                .iter()
-                .all(|&g| self.geometry(g).kind == crate::model::kinds::GeometryKind::LINE);
-            assert!(
-                !lines || self.parallel_as_well(d).is_some() || self.same_parallel_class(g1, g2),
-                "DCM2_d_node::add_implied_parallel (0x408890) of the loop of slot 253 of prune_overconstrained \
-                 (0x644410) comes with task B.4"
-            );
-        }
-    }
-
     /// The guard of two parts of `DCM2_constraints_implied_by_pin` (0x84ea50, decompiled line 1038 of
     /// `prune_overconstrained`) that the port does not have. O(1).
     ///
@@ -786,27 +751,6 @@ mod tests {
         s.guard_imply_equal_radii_from_rigid_radii(s.main);
         s.r_nodes[r].rigid = true;
         s.guard_imply_equal_radii_from_rigid_radii(s.main);
-    }
-
-    #[test]
-    #[should_panic(expected = "DCM2_d_node::add_implied_parallel (0x408890) of the loop of slot 253")]
-    fn a_distance_of_two_lines_stops_at_the_implied_parallel() {
-        let lines = [Shape::Line([0.0, 0.0], [1.0, 0.0]), Shape::Line([0.0, 1.0], [1.0, 0.0])];
-        let (s, _, _) = two_with_dimension(&lines, DType::Distance, 1.0);
-        s.guard_implied_parallels_of_the_prune(s.main);
-    }
-
-    #[test]
-    fn a_distance_of_two_lines_in_one_parallel_class_passes_the_implied_parallel_guard() {
-        let lines = [Shape::Line([0.0, 0.0], [1.0, 0.0]), Shape::Line([0.0, 1.0], [1.0, 0.0])];
-        let (mut s, g, _) = two_with_dimension(&lines, DType::Distance, 1.0);
-        s.g_nodes[g[0]].classes[0] = 2;
-        s.g_nodes[g[1]].classes[0] = 2;
-        s.guard_implied_parallels_of_the_prune(s.main);
-        // A distance of two points needs no PARALLEL.
-        let points = [Shape::Point([0.0, 0.0]), Shape::Point([1.0, 0.0])];
-        let (s, _, _) = two_with_dimension(&points, DType::Distance, 1.0);
-        s.guard_implied_parallels_of_the_prune(s.main);
     }
 
     #[test]
