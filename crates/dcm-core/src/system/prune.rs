@@ -391,9 +391,11 @@ impl<F: Application> System<F> {
         self.effectively_fixed_reads(p);
         // `DCM2_identities_implied_by_equal_distances` (line 789) writes its result `false` into r14.
         flags.last_result = false;
-        // The tests of the lines 795 to 825, `DCM2_imply_identical_ellipses` (line 828), and the tests of the lines
-        // 831 to 914.
-        self.aborts(5)?;
+        // The tests of the lines 795 to 825 with `DCM2_add_implied_line_point_coincidences` (line 804) after the
+        // second, `DCM2_imply_identical_ellipses` (line 828), and the tests of the lines 831 to 914.
+        self.aborts(2)?;
+        again(self.add_implied_line_point_coincidences(p))?;
+        self.aborts(3)?;
         self.guard_imply_identical_ellipses(p);
         self.aborts(9)?;
         self.pseudo_fixed_line_reads(p);

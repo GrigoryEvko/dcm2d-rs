@@ -18,7 +18,7 @@
 //! | `SYSTEM_STATUSES` | 31 (removed) |
 //! | `PASSIVE_BONDS` | 24, then 28 (removed) |
 //! | `VARIABLE_NUMBER` | 14 (removed) |
-//! | [`IMPLIED_COINCIDENCES`] | 13 |
+//! | `IMPLIED_COINCIDENCES` | 13, then 21 (removed) |
 //! | `SYSTEM_RADII` | 2 (removed) |
 //! | [`NOT_MEASURED`] | 24, then 20, then 22, then 24, then 25 |
 //!
@@ -33,7 +33,7 @@
 //!
 //! The port of the help vectors of `DCM2_dm_update_help_points` (0x395280, task G.7, part h) added 14 rows of
 //! `x2_comsol_circles`, `mirror`, `pattern`, and `points`, because these scenarios go farther: 8 of
-//! [`IMPLIED_COINCIDENCES`] (measured), and 4 of `SYSTEM_STATUSES` and 2 of `PASSIVE_BONDS`. The merge with the fixes of
+//! `IMPLIED_COINCIDENCES` (measured), and 4 of `SYSTEM_STATUSES` and 2 of `PASSIVE_BONDS`. The merge with the fixes of
 //! task X.6, part b removed the 6 rows of the two fixed causes. Then 4 rows of the root lock bit 0x00800000 on a
 //! system d node show in `x2_comsol_circles`, `mirror`, `pattern`, and `points` (original 0x228000d0, port
 //! 0x220000d0), the same kind as the rows of `p4_linear_pattern`. The cause is not measured.
@@ -55,23 +55,14 @@
 //! The walk of each bond of the list +168 (active or passive) in the plain path of `DCM2_g_node::resolve` (0x90f230,
 //! the loop 0x90f514 to 0x90f55f) removed the 28 rows of `PASSIVE_BONDS`: the s statuses [1, 1, 1] and the status 3 of
 //! a d node between two fixed geometries. Then the same g node of the unknown list shows in `p4_linear_pattern`.
+//!
+//! The port of `DCM2_add_implied_line_point_coincidences` (0x9f2340, task X.6, part c, the module
+//! `graph_rules::implied_coincidences` of `dcm-core`) removed the 21 rows of `IMPLIED_COINCIDENCES`: the creation
+//! counter of the v nodes (manager +40) and each creation number after it, because the rule makes and erases a d node
+//! in each hit. No new row showed.
 
 /// The suffix of the name of the variant with the query callbacks.
 const QUERIES_SUFFIX: &str = "_with_queries";
-
-/// The cause of the creation counter of the v nodes (manager +40), and of each creation number after it.
-/// `DCM2_add_implied_line_point_coincidences` (0x9f2340, line 804 of `prune_overconstrained`) makes a d node at
-/// 0x9f527b, and the original erases it in the same call. The port gives `false` for the rule and makes no node.
-/// Measured with a breakpoint at the return 0x9f5280 in `x2_comsol_model1`, `model2`, `model3`, `polygon`, `fillet`,
-/// `l6_comsol_position`, `l6_oracle_position`, and `l6_two_adds`: the counter at each hit is the value of the original
-/// in the row. In `x2_comsol_model3`, the node gets the number 14, and the PARALLEL of `split_angular` gets 15 at the
-/// same address. Also measured in `x2_comsol_mirror`, `circles`, `pattern`, and `points` (task G.7, part h), with the
-/// counter write of the v node constructor (0xb85fb5): the d nodes of 0x9f5280 get the numbers 32, 72, 31 and 32, and
-/// 31 of these rows. Measured in task X.6, part b: the node is a COINCIDENT of decompiled line 671, and slot 21
-/// (`DCM2_d_node::erase`, 0x414e70) erases it at 0x9f4388 (no second bond) or at 0x9f42c7 (after `solve_geometry`,
-/// 0x9eabd0, gives `false`). The `x2` scenarios take the second path, thus the fix needs the port of that path (refer
-/// to the weight table of the module `prune_rules` of `dcm-core`).
-pub const IMPLIED_COINCIDENCES: &str = "the port has no d node of DCM2_add_implied_line_point_coincidences (0x9f2340)";
 
 /// The cause of a row that the task X.6 did not measure.
 pub const NOT_MEASURED: &str = "the cause is not measured (task X.6)";
@@ -100,36 +91,15 @@ pub const KNOWN_STATE: &[(&str, &str, &str)] = &[
     ("k6_chain_four", "status after step 8, partition 0, list resolved, position 2, node 0: original 11, port 10", NOT_MEASURED),
     ("k6_square", "s_status after step 8, partition 0, list resolved, position 2, node 0: original [13, 11, 11], port [11, 11, 11]", NOT_MEASURED),
     ("k6_square", "status after step 8, partition 0, list resolved, position 2, node 0: original 11, port 10", NOT_MEASURED),
-    ("l6_comsol_position", "node_counter after step 38: original 7, port 6", IMPLIED_COINCIDENCES),
-    ("l6_oracle_position", "node_counter after step 23: original 7, port 6", IMPLIED_COINCIDENCES),
-    ("l6_two_adds", "node_counter after step 37: original 8, port 7", IMPLIED_COINCIDENCES),
     ("p4_linear_pattern", "data_flags after step 14, partition 0, list system_dimensions, position 4, node 0: original 0x228000d0, port 0x220000d0", NOT_MEASURED),
     ("p4_linear_pattern", "s_status after step 25, partition 0, list unknown, position 0, node 3: original [13, 13, 13], port [12, 13, 11]", NOT_MEASURED),
     ("p4_linear_pattern_numeric", "data_flags after step 14, partition 0, list system_dimensions, position 4, node 0: original 0x228000d0, port 0x220000d0", NOT_MEASURED),
     ("p4_linear_pattern_numeric", "s_status after step 25, partition 0, list unknown, position 0, node 3: original [13, 13, 13], port [12, 13, 11]", NOT_MEASURED),
     ("p4_pattern_2d", "s_status after step 25, partition 0, list unknown, position 0, node 4: original [13, 13, 13], port [12, 13, 11]", NOT_MEASURED),
-    ("x2_comsol_circles", "creation_number after step 666, partition 4, list system_dimensions, position 0, node 0: original 73, port 72", IMPLIED_COINCIDENCES),
     ("x2_comsol_circles", "data_flags after step 215, partition 2, list system_dimensions, position 2, node 0: original 0x228000d0, port 0x220000d0", NOT_MEASURED),
-    ("x2_comsol_circles", "node_counter after step 666: original 73, port 72", IMPLIED_COINCIDENCES),
-    ("x2_comsol_fillet", "creation_number after step 245, partition 2, list radii, position 0, node 36: original 20, port 18", IMPLIED_COINCIDENCES),
-    ("x2_comsol_fillet", "node_counter after step 173: original 19, port 17", IMPLIED_COINCIDENCES),
-    ("x2_comsol_mirror", "creation_number after step 301, partition 3, list system_dimensions, position 0, node 0: original 33, port 32", IMPLIED_COINCIDENCES),
     ("x2_comsol_mirror", "data_flags after step 93, partition 1, list system_dimensions, position 2, node 0: original 0x228000d0, port 0x220000d0", NOT_MEASURED),
-    ("x2_comsol_mirror", "node_counter after step 301: original 33, port 32", IMPLIED_COINCIDENCES),
-    ("x2_comsol_model1", "creation_number after step 246, partition 3, list radii, position 0, node 27: original 14, port 13", IMPLIED_COINCIDENCES),
-    ("x2_comsol_model1", "node_counter after step 127: original 13, port 12", IMPLIED_COINCIDENCES),
-    ("x2_comsol_model2", "creation_number after step 120, partition 2, list radii, position 0, node 14: original 7, port 6", IMPLIED_COINCIDENCES),
-    ("x2_comsol_model2", "node_counter after step 61: original 6, port 5", IMPLIED_COINCIDENCES),
-    ("x2_comsol_model3", "creation_number after step 57, partition 0, list system_dimensions, position 0, node 0: original 15, port 14", IMPLIED_COINCIDENCES),
-    ("x2_comsol_model3", "node_counter after step 57: original 15, port 14", IMPLIED_COINCIDENCES),
-    ("x2_comsol_pattern", "creation_number after step 329, partition 3, list radii, position 0, node 47: original 33, port 31", IMPLIED_COINCIDENCES),
     ("x2_comsol_pattern", "data_flags after step 114, partition 1, list system_dimensions, position 2, node 0: original 0x228000d0, port 0x220000d0", NOT_MEASURED),
-    ("x2_comsol_pattern", "node_counter after step 231: original 32, port 30", IMPLIED_COINCIDENCES),
-    ("x2_comsol_points", "creation_number after step 344, partition 7, list radii, position 0, node 50: original 32, port 31", IMPLIED_COINCIDENCES),
     ("x2_comsol_points", "data_flags after step 120, partition 5, list system_dimensions, position 2, node 0: original 0x228000d0, port 0x220000d0", NOT_MEASURED),
-    ("x2_comsol_points", "node_counter after step 243: original 31, port 30", IMPLIED_COINCIDENCES),
-    ("x2_comsol_polygon", "creation_number after step 175, partition 1, list radii, position 0, node 26: original 15, port 13", IMPLIED_COINCIDENCES),
-    ("x2_comsol_polygon", "node_counter after step 123: original 14, port 12", IMPLIED_COINCIDENCES),
 ];
 
 /// Return the text and the cause of each known state difference of a scenario variant: the rows with the name of the
