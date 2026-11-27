@@ -14,7 +14,7 @@
 use dcm_frustum::app::Application;
 use dcm_types::AppPtr;
 
-use super::nodes::{DNode, GNode, Geometry};
+use super::nodes::{Bond, DNode, GNode, Geometry};
 use super::{Partition, System};
 use crate::measure::residual::dm_measured_value;
 use crate::model::arena::Id;
@@ -744,9 +744,15 @@ impl<F: Application> System<F> {
             .collect()
     }
 
-    /// The equal size steps at the start of `prune_overconstrained` (0x644410), after `initialise_type_classes`:
-    /// slot 375 (`initialise_value`, 0x484440, called at 0x644814) of each equal size of `unknown_list` from the head,
-    /// with the type classes ([`Self::equal_dist_sensible_value_with`]). O(n + h·b).
+    /// The equal size steps at the start of each pass of the rules of `prune_overconstrained` (0x644410, the loop head
+    /// 0x6447d0, before the first abort test): slot 375 (`initialise_value`, 0x484440, called at 0x644813) of each
+    /// equal size of `unknown_list` from the head, with the type classes ([`Self::equal_dist_sensible_value_with`]).
+    /// O(n + h·b).
+    ///
+    /// The pass comes after `initialise_type_classes`, `add_identicals`, and
+    /// `DCM2_imply_constraints_from_fixed_rt_nodes`. Thus a start of the rules again calls slot 375 again: the measure
+    /// of `x2_comsol_polygon` sees two calls of `set_start_size` (0x480070) with the same value in each prune of the
+    /// steps 362 and 448, one in each pass.
     ///
     /// The measure of `b4_equal_distance` with `gdb` (a run of 0x644410 with breakpoints on the d node constructor
     /// 0x405980, `make_passive` 0x4077b0, `mark_unresolvable` 0x486c40, `initialise_value` 0x484440, and
@@ -769,12 +775,17 @@ impl<F: Application> System<F> {
     /// The guard of the equal size rules of `prune_overconstrained` that the port does not read. O(h·b) in the hes
     /// nodes and the bonds of their ends.
     ///
-    /// The two measured configurations have two hes nodes, each a DISTANCE of two points, exactly one fixed or frozen
-    /// end in each pair, and no bond of the type COINCIDENT (6) or CONCENTRIC (2) on an end, thus no merged type
-    /// class. The ends are one of these:
+    /// Each measured configuration has two hes nodes, and each hes node is a DISTANCE of two points. The two fixed
+    /// configurations have exactly one fixed or frozen end in each pair, and no bond of the type COINCIDENT (6) or
+    /// CONCENTRIC (2) on an end, thus no merged type class. Their ends are one of these:
     ///
     /// - Four different points (`b4_equal_distance` and `b4e_comsol_equal_lengths`)
     /// - Three different points, with the fixed end in the two pairs (`b4_comsol`, the pairs (1, 2) and (1, 4)).
+    ///
+    /// The free configuration has four different free points, and each point is the end of a segment (refer to
+    /// [`Self::free_segment_end`]): the EQUAL_DISTANCE 30 of `x2_comsol_polygon` on the pairs (4, 8) and (2, 16) of a
+    /// closed polygon of five segments, in the steps 362 and 448. The point 2 also has a COINCIDENT to the point 20
+    /// and to the fixed point 23. The other constraints of the polygon are on its lines.
     ///
     /// The measure of `b4_comsol` with `gdb` puts a breakpoint on the entry of each of the 554 functions whose name
     /// has an equal distance word, and on each constructor of a d node or a g node, `make_passive`, `set_status`, and
@@ -783,10 +794,30 @@ impl<F: Application> System<F> {
     ///
     /// - `DCM2_g_node::any_equal_distances(g)` (0x4649b0) in `create_lines_between_equal_dist_ends` (0x4785a0)
     /// - `imply_ed_case_4` (0x8beb60) in `imply_ed_constraints_case_2` (0x8ce850). Its gate is an active COINCIDENT
-    ///   bond on the node (decompiled line 51), and the guard requires no such bond on an end.
+    ///   bond on the node (decompiled line 51). The fixed configurations have no such bond on an end. The free
+    ///   configuration has such bonds, and in `x2_comsol_polygon` the function runs and makes no change.
     /// - `DCM2_prune_equal_distance_case_6` (0x874570) and `_case_16` (0x877e80), for the line 8
     /// - `imply_equal_distance_symmetries` (0xa6b2d0) and `equal_distance_coincident_points_` (0xa59750), for the
     ///   SYMMETRIC.
+    ///
+    /// The measure of `x2_comsol_polygon` with `gdb` uses the same breakpoints, also the two destructors of a d node
+    /// and of a g node, `DCM2_d_node::prune` (0x4145f0), the three `make_constraint` functions, the constructor of a
+    /// `DCM2_constraint_loop` (0x317620), and the node counter (`DCM2_io_handled`, 0x663950). Its window is the steps
+    /// 362 thru 521. The two calls of 0x644410 (in the steps 362 and 448, each with two passes) call 150 of the
+    /// functions, and all the equal distance rules give `false` at their call sites. Each change of the graph comes
+    /// from a rule that is not an equal distance rule: `add_point_curve_coincidents`,
+    /// `DCM2_add_implied_line_point_coincidences` (0x9f2340), `zero_triangle`, and the d node lists at the end. A
+    /// second probe on the functions that merge or make type classes, identity classes, and equal size classes sees
+    /// no call from an equal distance rule. `zero_value` gives `false`. These functions are new with respect to
+    /// `b4_comsol`:
+    ///
+    /// - `DCM2_prune_equal_distance_case_1` (0x8728f0), `_case_3` (0x8735b0), `_case_15` (0x877790), `_case_20`
+    ///   (0x879840), `_case_25` (0x88e380), and `DCM2_find_equal_distance_case_5_halves` (0x874090) in
+    ///   `DCM2_prune_equal_distance_consistencies`, with `DCM2_g_node::equal_distance_class` (0x464fe0)
+    /// - `get_next_ref_unit` (0x871640) in `_case_13`, and `prune_ed_case_p87` (0x8866d0) in `_case_p87`
+    /// - The copy constructor of `DCM2_equal_size_util` (0x488970) in `imply_ed_constraints_case_1` and `_case_6`
+    /// - `DCM2_prune_repeated_equal_distance` (0x8e62a0) and `DCM2_repeating_constraint::prune_equal_distance`
+    ///   (0x8e5dc0), from `analyse_symmetry_ladders` of `DCM2_prune_constrained_to_fixed`.
     ///
     /// # Panics
     ///
@@ -796,26 +827,55 @@ impl<F: Application> System<F> {
         let mut ends: Vec<Id<GNode>> = hes.iter().flat_map(|&d| self.equal_ends(d)).collect();
         let points = ends.iter().all(|&x| self.geometry(x).kind == GeometryKind::POINT);
         let distances = hes.iter().all(|&d| self.d_nodes[d].kind == ConstraintKind::DISTANCE);
-        let fixed_pair = hes.iter().any(|&d| {
+        let one_fixed_end = hes.iter().all(|&d| {
             let [a, b] = self.equal_ends(d);
-            self.unmovable(a) == self.unmovable(b)
+            self.unmovable(a) != self.unmovable(b)
         });
         let identity = ends.iter().any(|&x| {
             nodes_of(&self.bonds, &self.bond_lists, self.g_nodes[x].bonds)
                 .into_iter()
                 .any(|h| matches!(self.d_nodes[self.bonds[h].d_node].kind.0, 2 | 6))
         });
+        let segment_ends = ends.iter().all(|&x| self.free_segment_end(x, g));
         let shared = self.shared_equal_end(g);
         let count = ends.len();
         ends.sort_unstable();
         ends.dedup();
-        let different = ends.len() == count || (ends.len() + 1 == count && shared.is_some_and(|x| self.unmovable(x)));
+        let four = ends.len() == count;
+        let shared_fixed = ends.len() + 1 == count && shared.is_some_and(|x| self.unmovable(x));
+        let fixed = one_fixed_end && !identity && (four || shared_fixed);
+        let free = four && segment_ends;
         assert!(
-            hes.len() == 2 && points && distances && different && !fixed_pair && !identity,
+            hes.len() == 2 && points && distances && (fixed || free),
             "the equal size rules of prune_overconstrained (0x644410) for a configuration that is not measured (two \
              pairs of four different points, or of three points with a shared fixed end, with exactly one fixed end in \
-             each pair) come with task B.4"
+             each pair, or two pairs of four free segment ends) come with task B.4"
         );
+    }
+
+    /// `true` if the end `x` of a hes node of the equal size `g` is a free segment end, as in the free configuration
+    /// of [`Self::assert_measured_equal_size`]. O(b) in the bonds of `x`.
+    ///
+    /// The end is not unmovable, and it has a COINCIDENT to a line. Its other bonds are COINCIDENT bonds to points or
+    /// lines, internal distances of `g`, and passive EQUAL_DISTANCE bonds.
+    ///
+    /// The COINCIDENT to a line can be passive. In the first pass of the prune of the step 362 of `x2_comsol_polygon`,
+    /// `zero_triangle` prunes the COINCIDENT of the point 2 and the line 1 (the status 14). Thus in the second pass the
+    /// point 2 has only active COINCIDENT bonds to the points 20 and 23.
+    #[must_use]
+    pub fn free_segment_end(&self, x: Id<GNode>, g: Id<GNode>) -> bool {
+        let bonds = nodes_of(&self.bonds, &self.bond_lists, self.g_nodes[x].bonds);
+        let partner = |h: Id<Bond>| self.geometry(self.partner(h)).kind;
+        let coincident = |h: Id<Bond>| self.d_nodes[self.bonds[h].d_node].kind == ConstraintKind::COINCIDENT;
+        let permitted = bonds.iter().all(|&h| {
+            let d = self.bonds[h].d_node;
+            let kind = self.d_nodes[d].kind;
+            (coincident(h) && matches!(partner(h), GeometryKind::POINT | GeometryKind::LINE))
+                || (self.an_internal_equal_distance(d) && self.equal_size_of_d(d) == Some(g))
+                || (kind == ConstraintKind::EQUAL_DISTANCE && self.bonds[h].passive)
+        });
+        let on_line = bonds.iter().any(|&h| coincident(h) && partner(h) == GeometryKind::LINE);
+        !self.unmovable(x) && permitted && on_line
     }
 
     /// The end that the first two hes nodes of the equal size `g` share, if they share exactly one end. O(h).
@@ -842,11 +902,52 @@ impl<F: Application> System<F> {
     ///    distance loop), it erases the other loops of its d nodes if all their loops have the type 7 or 8. The port
     ///    keeps only the equal distance loops, and each internal distance is in one loop, thus nothing changes.
     /// 3. `mark_zero_valued_equal_sizes` (0x483470): refer to [`Self::mark_zero_valued_equal_size`].
+    ///
+    /// Then the guard of the resolve that follows: refer to [`Self::assert_resolvable_equal_size`].
+    ///
+    /// # Panics
+    ///
+    /// For an equal size with no unmovable end (task B.4).
     pub fn equal_sizes_at_prune_end(&mut self, p: Id<Partition>) {
         self.mark_unresolvable_equal_distances(p);
         for g in self.equal_sizes_of(p) {
             self.mark_zero_valued_equal_size(g);
         }
+        for g in self.equal_sizes_of(p) {
+            self.assert_resolvable_equal_size(g);
+        }
+    }
+
+    /// The guard of the resolve of an equal size with no unmovable end: the free configuration of
+    /// [`Self::assert_measured_equal_size`]. O(h) in the hes nodes.
+    ///
+    /// The measure of the step 362 of `x2_comsol_polygon` with `gdb` (the result of `resolve_level`, called at 0x6402fa
+    /// in `empty_unknown_list`, and the geometry creation numbers) sees these differences of the resolve levels:
+    ///
+    /// - In the first call of `empty_unknown_list`, the lines 14 and 10 get the level 3. The port gives 2.
+    /// - After the resolve of the line 10, the point 8 (an end of the pair (4, 8)) gets the level 2, thus the s index
+    ///   heap resolves the point 12 first. The port gives 1 and resolves the point 8 first.
+    ///
+    /// Thus the port does two more abort tests in `empty_unknown_list`: 48, and the original 46. The cause is not
+    /// identified. From reading only: `resolve_level` (0x9141f0) of the port has no count of the internal equal
+    /// dimensions, and `check_set_resolvable` (0x900300) counts them into V of the util, which the port writes as 0.
+    /// The levels of the lines 14 and 10 are not measured in a solve with no EQUAL_DISTANCE. The equal sizes with one
+    /// fixed end in each pair (`b4_equal_distance`, `b4_comsol`) resolve as the original.
+    ///
+    /// # Panics
+    ///
+    /// For an equal size with no unmovable end: its resolve levels come with task B.4.
+    pub fn assert_resolvable_equal_size(&self, g: Id<GNode>) {
+        let free = self
+            .equal_size(g)
+            .hes
+            .iter()
+            .all(|&d| self.equal_ends(d).iter().all(|&x| !self.unmovable(x)));
+        assert!(
+            !free,
+            "the resolve levels (resolve_level, 0x9141f0) with the internal equal dimensions of an equal size with no \
+             unmovable end come with task B.4"
+        );
     }
 
     /// The step of `mark_zero_valued_equal_sizes` (0x483470) for one equal size: the byte +548 gets
@@ -1099,6 +1200,110 @@ pub(crate) mod tests {
     #[should_panic(expected = "a configuration that is not measured")]
     fn the_prune_stops_at_a_pair_of_two_fixed_points() {
         let (mut s, _, _, _) = model(B4, &[0, 1]);
+        let main = s.main;
+        s.process_equal_distance_constraints(main);
+        s.equal_sizes_at_prune_start(main);
+    }
+
+    /// The equal distance 30 of `x2_comsol_polygon` before the step 362: the free points 1 thru 4 at the positions of
+    /// the points 4, 8, 2, and 16 of the polygon, the line 5 through 1 and 2, the line 6 through 3 and 4, a COINCIDENT
+    /// of each point and its line, and the equal distance 30 of the pairs (1, 2) and (3, 4).
+    fn polygon_model() -> (System<TestApp>, Vec<Id<GNode>>, Id<DNode>) {
+        let points = [
+            [2.022_374_841_615_668_4, 0.0],
+            [2.330_345_869_224_035_7, 1.129_227_101_230_681],
+            [0.0, 0.0],
+            [0.3, 1.1],
+        ];
+        let mut s = System::new(TestApp::default(), 1.0e-8, 1000.0);
+        for (k, p) in points.iter().enumerate() {
+            s.app.shapes.insert(k + 1, Shape::Point(*p));
+        }
+        s.app.shapes.insert(
+            5,
+            Shape::Line(points[0], [0.307_971_027_608_367_36, 1.129_227_101_230_681]),
+        );
+        s.app.shapes.insert(6, Shape::Line(points[2], [0.3, 1.1]));
+        let g: Vec<_> = (1..=6).map(|a| s.add_g(AppPtr::from_addr(a)).unwrap()).collect();
+        for (ad, point, line) in [(20, 0, 4), (21, 1, 4), (22, 2, 5), (23, 3, 5)] {
+            s.app.dimensions.insert(ad, (DType::Coincident, 0.0));
+            s.add_d(AppPtr::from_addr(ad), g[point], g[line]).expect("a COINCIDENT");
+        }
+        s.app.dimensions.insert(30, (DType::EqualDistance, 0.0));
+        let d = s
+            .add_d4(AppPtr::from_addr(30), g[0], g[1], g[2], g[3])
+            .expect("an equal distance");
+        (s, g, d)
+    }
+
+    #[test]
+    fn the_free_segment_ends_give_the_measured_start_value() {
+        let (mut s, g, d) = polygon_model();
+        let main = s.main;
+        s.process_equal_distance_constraints(main);
+        let size = s.equal_size_of_d(d).unwrap();
+        assert!(g[..4].iter().all(|&x| s.free_segment_end(x, size)));
+        assert!(!s.free_segment_end(g[4], size), "a line is not a segment end");
+        s.equal_sizes_at_prune_start(main);
+        // The two calls of `set_start_size` (0x480070) in the prune of the step 362 of `x2_comsol_polygon`, measured
+        // with `gdb`: the mean of the two measured lengths.
+        assert_eq!(s.equal_size(size).start_value.to_bits(), 0x3ff2_7c33_a9f8_db84);
+        // `zero_value` (0x4832b0) gives `false` in the steps 362 and 448, measured with `gdb`.
+        s.mark_zero_valued_equal_size(size);
+        assert_eq!(s.equal_size(size).zero, Some(false));
+    }
+
+    #[test]
+    #[should_panic(expected = "of an equal size with no unmovable end come with task B.4")]
+    fn the_prune_end_stops_before_the_resolve_of_four_free_segment_ends() {
+        let (mut s, _, _) = polygon_model();
+        let main = s.main;
+        s.process_equal_distance_constraints(main);
+        s.equal_sizes_at_prune_start(main);
+        s.equal_sizes_at_prune_end(main);
+    }
+
+    #[test]
+    fn a_pruned_coincident_to_a_line_keeps_the_segment_end() {
+        let (mut s, g, d) = polygon_model();
+        let main = s.main;
+        s.process_equal_distance_constraints(main);
+        let size = s.equal_size_of_d(d).unwrap();
+        let line = nodes_of(&s.bonds, &s.bond_lists, s.g_nodes[g[2]].bonds)
+            .into_iter()
+            .map(|h| s.bonds[h].d_node)
+            .find(|&x| s.d_nodes[x].kind == ConstraintKind::COINCIDENT)
+            .expect("the COINCIDENT of the point 3 and the line 6");
+        s.make_passive(line);
+        assert!(s.free_segment_end(g[2], size), "as the second pass of the step 362");
+        s.equal_sizes_at_prune_start(main);
+    }
+
+    #[test]
+    #[should_panic(expected = "a configuration that is not measured")]
+    fn the_prune_stops_at_free_ends_with_no_line() {
+        let (mut s, _, _, _) = model(B4, &[]);
+        let main = s.main;
+        s.process_equal_distance_constraints(main);
+        s.equal_sizes_at_prune_start(main);
+    }
+
+    #[test]
+    #[should_panic(expected = "a configuration that is not measured")]
+    fn the_prune_stops_at_a_fixed_segment_end() {
+        let (mut s, g, _) = polygon_model();
+        s.fix(g[2]);
+        let main = s.main;
+        s.process_equal_distance_constraints(main);
+        s.equal_sizes_at_prune_start(main);
+    }
+
+    #[test]
+    #[should_panic(expected = "a configuration that is not measured")]
+    fn the_prune_stops_at_a_distance_on_a_segment_end() {
+        let (mut s, g, _) = polygon_model();
+        s.app.dimensions.insert(33, (DType::Distance, 2.0));
+        s.add_d(AppPtr::from_addr(33), g[2], g[0]).expect("a distance");
         let main = s.main;
         s.process_equal_distance_constraints(main);
         s.equal_sizes_at_prune_start(main);
