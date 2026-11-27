@@ -1,0 +1,774 @@
+{
+  "name": "x2_comsol_model2_sys1",
+  "description": "X.8: the second sketch of COMSOL 6.4 model 2 (system 1 of the session of Model2.java, the sequence geom2). A CircularArc gives a circle, its center point, its two end points on the circle, and two radial lines through the center and each end point. Then a Radius of 0.5 (DCM_add_r, then DCM_reset). COMSOL puts the new radius in the start, thus no solve moves a geometry. The solves change the statuses only, and the arc stays under-defined (DCM_constraint_balance after each solve).",
+  "profile": "comsol_batch",
+  "geometry": [
+    {
+      "id": 1,
+      "circle": {
+        "center": [
+          1.5,
+          1.2
+        ],
+        "radius": 0.6
+      }
+    },
+    {
+      "id": 2,
+      "point": [
+        2.0908846518073245,
+        1.0958110933998417
+      ]
+    },
+    {
+      "id": 4,
+      "point": [
+        1.6041889066001582,
+        1.7908846518073247
+      ]
+    },
+    {
+      "id": 6,
+      "point": [
+        1.5,
+        1.2
+      ]
+    },
+    {
+      "id": 8,
+      "line": {
+        "point": [
+          1.5,
+          1.2
+        ],
+        "direction": [
+          0.5908846518073245,
+          -0.10418890660015823
+        ]
+      }
+    },
+    {
+      "id": 11,
+      "line": {
+        "point": [
+          1.5,
+          1.2
+        ],
+        "direction": [
+          0.10418890660015823,
+          0.5908846518073247
+        ]
+      }
+    }
+  ],
+  "dimensions": [
+    {
+      "id": 3,
+      "type": "DCM_COINCIDENT",
+      "value": 0.0,
+      "geometry": [
+        1,
+        2
+      ]
+    },
+    {
+      "id": 5,
+      "type": "DCM_COINCIDENT",
+      "value": 0.0,
+      "geometry": [
+        1,
+        4
+      ]
+    },
+    {
+      "id": 7,
+      "type": "DCM_CONCENTRIC",
+      "value": 0.0,
+      "geometry": [
+        1,
+        6
+      ]
+    },
+    {
+      "id": 9,
+      "type": "DCM_COINCIDENT",
+      "value": 0.0,
+      "geometry": [
+        8,
+        6
+      ]
+    },
+    {
+      "id": 10,
+      "type": "DCM_COINCIDENT",
+      "value": 0.0,
+      "geometry": [
+        8,
+        2
+      ]
+    },
+    {
+      "id": 12,
+      "type": "DCM_COINCIDENT",
+      "value": 0.0,
+      "geometry": [
+        11,
+        6
+      ]
+    },
+    {
+      "id": 13,
+      "type": "DCM_COINCIDENT",
+      "value": 0.0,
+      "geometry": [
+        11,
+        4
+      ]
+    },
+    {
+      "id": 14,
+      "type": "DCM_RADIUS",
+      "value": 0.5,
+      "geometry": [
+        1
+      ],
+      "answers": {
+        "dimension_rigid": "DCM_DIMENSION_NON_RIGID"
+      }
+    }
+  ],
+  "steps": [
+    {
+      "op": "set_option",
+      "option": "DCM_OP_USE_WORST_PARTIAL_STATUS_ON"
+    },
+    {
+      "op": "set_option",
+      "option": "DCM_OP_CHAIN_SOLVING_ON"
+    },
+    {
+      "op": "set_option",
+      "option": "DCM_OP_ABORT_ON"
+    },
+    {
+      "op": "set_option2",
+      "key": 17703,
+      "value": 0
+    },
+    {
+      "op": "set_option2",
+      "key": 10440,
+      "value": 0
+    },
+    {
+      "op": "add",
+      "id": 1
+    },
+    {
+      "op": "status",
+      "id": 1
+    },
+    {
+      "op": "add",
+      "id": 2
+    },
+    {
+      "op": "status",
+      "id": 2
+    },
+    {
+      "op": "add",
+      "id": 3
+    },
+    {
+      "op": "status",
+      "id": 1
+    },
+    {
+      "op": "add",
+      "id": 4
+    },
+    {
+      "op": "status",
+      "id": 4
+    },
+    {
+      "op": "add",
+      "id": 5
+    },
+    {
+      "op": "status",
+      "id": 1
+    },
+    {
+      "op": "add",
+      "id": 6
+    },
+    {
+      "op": "status",
+      "id": 6
+    },
+    {
+      "op": "add",
+      "id": 7
+    },
+    {
+      "op": "add",
+      "id": 8
+    },
+    {
+      "op": "status",
+      "id": 8
+    },
+    {
+      "op": "status",
+      "id": 6
+    },
+    {
+      "op": "add",
+      "id": 9
+    },
+    {
+      "op": "status",
+      "id": 8
+    },
+    {
+      "op": "status",
+      "id": 2
+    },
+    {
+      "op": "add",
+      "id": 10
+    },
+    {
+      "op": "add",
+      "id": 11
+    },
+    {
+      "op": "status",
+      "id": 11
+    },
+    {
+      "op": "status",
+      "id": 6
+    },
+    {
+      "op": "add",
+      "id": 12
+    },
+    {
+      "op": "status",
+      "id": 11
+    },
+    {
+      "op": "status",
+      "id": 4
+    },
+    {
+      "op": "add",
+      "id": 13
+    },
+    {
+      "op": "status",
+      "id": 2
+    },
+    {
+      "op": "status",
+      "id": 4
+    },
+    {
+      "op": "status",
+      "id": 1
+    },
+    {
+      "op": "status",
+      "id": 6
+    },
+    {
+      "op": "status",
+      "id": 8
+    },
+    {
+      "op": "status",
+      "id": 11
+    },
+    {
+      "op": "re_evaluate",
+      "flag": 1
+    },
+    {
+      "op": "status",
+      "id": 2
+    },
+    {
+      "op": "status",
+      "id": 4
+    },
+    {
+      "op": "status",
+      "id": 1
+    },
+    {
+      "op": "status",
+      "id": 6
+    },
+    {
+      "op": "status",
+      "id": 8
+    },
+    {
+      "op": "status",
+      "id": 11
+    },
+    {
+      "op": "status",
+      "id": 3
+    },
+    {
+      "op": "status",
+      "id": 5
+    },
+    {
+      "op": "status",
+      "id": 7
+    },
+    {
+      "op": "status",
+      "id": 9
+    },
+    {
+      "op": "status",
+      "id": 10
+    },
+    {
+      "op": "status",
+      "id": 12
+    },
+    {
+      "op": "status",
+      "id": 13
+    },
+    {
+      "op": "constraint_balance"
+    },
+    {
+      "op": "status",
+      "id": 1
+    },
+    {
+      "op": "status",
+      "id": 2
+    },
+    {
+      "op": "status",
+      "id": 1
+    },
+    {
+      "op": "status",
+      "id": 4
+    },
+    {
+      "op": "status",
+      "id": 1
+    },
+    {
+      "op": "status",
+      "id": 6
+    },
+    {
+      "op": "status",
+      "id": 8
+    },
+    {
+      "op": "status",
+      "id": 6
+    },
+    {
+      "op": "status",
+      "id": 8
+    },
+    {
+      "op": "status",
+      "id": 2
+    },
+    {
+      "op": "status",
+      "id": 11
+    },
+    {
+      "op": "status",
+      "id": 6
+    },
+    {
+      "op": "status",
+      "id": 11
+    },
+    {
+      "op": "status",
+      "id": 4
+    },
+    {
+      "op": "status",
+      "id": 1
+    },
+    {
+      "op": "add",
+      "id": 14
+    },
+    {
+      "op": "status",
+      "id": 2
+    },
+    {
+      "op": "status",
+      "id": 4
+    },
+    {
+      "op": "status",
+      "id": 1
+    },
+    {
+      "op": "status",
+      "id": 6
+    },
+    {
+      "op": "status",
+      "id": 8
+    },
+    {
+      "op": "status",
+      "id": 11
+    },
+    {
+      "op": "reset",
+      "n": 0
+    },
+    {
+      "op": "set_shape",
+      "id": 2,
+      "shape": {
+        "point": [
+          1.7424038765061038,
+          0.9131759111665348
+        ]
+      }
+    },
+    {
+      "op": "set_shape",
+      "id": 8,
+      "shape": {
+        "line": {
+          "point": [
+            1.25,
+            1.0
+          ],
+          "direction": [
+            0.4924038765061038,
+            -0.0868240888334652
+          ]
+        }
+      }
+    },
+    {
+      "op": "set_shape",
+      "id": 4,
+      "shape": {
+        "point": [
+          1.3368240888334653,
+          1.492403876506104
+        ]
+      }
+    },
+    {
+      "op": "set_shape",
+      "id": 1,
+      "shape": {
+        "circle": {
+          "center": [
+            1.25,
+            1.0
+          ],
+          "radius": 0.5
+        }
+      }
+    },
+    {
+      "op": "set_shape",
+      "id": 6,
+      "shape": {
+        "point": [
+          1.25,
+          1.0
+        ]
+      }
+    },
+    {
+      "op": "set_shape",
+      "id": 11,
+      "shape": {
+        "line": {
+          "point": [
+            1.25,
+            1.0
+          ],
+          "direction": [
+            0.0868240888334652,
+            0.49240387650610395
+          ]
+        }
+      }
+    },
+    {
+      "op": "re_evaluate",
+      "flag": 1
+    },
+    {
+      "op": "status",
+      "id": 2
+    },
+    {
+      "op": "status",
+      "id": 4
+    },
+    {
+      "op": "status",
+      "id": 1
+    },
+    {
+      "op": "status",
+      "id": 6
+    },
+    {
+      "op": "status",
+      "id": 8
+    },
+    {
+      "op": "status",
+      "id": 11
+    },
+    {
+      "op": "status",
+      "id": 3
+    },
+    {
+      "op": "status",
+      "id": 5
+    },
+    {
+      "op": "status",
+      "id": 7
+    },
+    {
+      "op": "status",
+      "id": 9
+    },
+    {
+      "op": "status",
+      "id": 10
+    },
+    {
+      "op": "status",
+      "id": 12
+    },
+    {
+      "op": "status",
+      "id": 13
+    },
+    {
+      "op": "status",
+      "id": 14
+    },
+    {
+      "op": "constraint_balance"
+    },
+    {
+      "op": "status",
+      "id": 1
+    },
+    {
+      "op": "status",
+      "id": 2
+    },
+    {
+      "op": "status",
+      "id": 1
+    },
+    {
+      "op": "status",
+      "id": 4
+    },
+    {
+      "op": "status",
+      "id": 1
+    },
+    {
+      "op": "status",
+      "id": 6
+    },
+    {
+      "op": "status",
+      "id": 8
+    },
+    {
+      "op": "status",
+      "id": 6
+    },
+    {
+      "op": "status",
+      "id": 8
+    },
+    {
+      "op": "status",
+      "id": 2
+    },
+    {
+      "op": "status",
+      "id": 11
+    },
+    {
+      "op": "status",
+      "id": 6
+    },
+    {
+      "op": "status",
+      "id": 11
+    },
+    {
+      "op": "status",
+      "id": 4
+    },
+    {
+      "op": "status",
+      "id": 1
+    },
+    {
+      "op": "status",
+      "id": 2
+    },
+    {
+      "op": "status",
+      "id": 4
+    },
+    {
+      "op": "status",
+      "id": 1
+    },
+    {
+      "op": "status",
+      "id": 6
+    },
+    {
+      "op": "status",
+      "id": 8
+    },
+    {
+      "op": "status",
+      "id": 11
+    },
+    {
+      "op": "set_shape",
+      "id": 11,
+      "shape": {
+        "line": {
+          "point": [
+            1.25,
+            1.0
+          ],
+          "direction": [
+            0.08682408883346526,
+            0.49240387650610407
+          ]
+        }
+      }
+    },
+    {
+      "op": "set_shape",
+      "id": 8,
+      "shape": {
+        "line": {
+          "point": [
+            1.25,
+            1.0
+          ],
+          "direction": [
+            0.49240387650610407,
+            -0.08682408883346515
+          ]
+        }
+      }
+    },
+    {
+      "op": "set_shape",
+      "id": 2,
+      "shape": {
+        "point": [
+          1.742403876506104,
+          0.9131759111665348
+        ]
+      }
+    },
+    {
+      "op": "re_evaluate",
+      "flag": 1
+    },
+    {
+      "op": "status",
+      "id": 2
+    },
+    {
+      "op": "status",
+      "id": 4
+    },
+    {
+      "op": "status",
+      "id": 1
+    },
+    {
+      "op": "status",
+      "id": 6
+    },
+    {
+      "op": "status",
+      "id": 8
+    },
+    {
+      "op": "status",
+      "id": 11
+    },
+    {
+      "op": "status",
+      "id": 3
+    },
+    {
+      "op": "status",
+      "id": 5
+    },
+    {
+      "op": "status",
+      "id": 7
+    },
+    {
+      "op": "status",
+      "id": 9
+    },
+    {
+      "op": "status",
+      "id": 10
+    },
+    {
+      "op": "status",
+      "id": 12
+    },
+    {
+      "op": "status",
+      "id": 13
+    },
+    {
+      "op": "status",
+      "id": 14
+    },
+    {
+      "op": "constraint_balance"
+    }
+  ]
+}

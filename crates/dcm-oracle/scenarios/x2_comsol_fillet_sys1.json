@@ -1,0 +1,390 @@
+{
+  "name": "x2_comsol_fillet_sys1",
+  "description": "X.8: COMSOL 6.4 builds a Fillet in a temporary dimension system (system 1 of the session of Fillet.java, and the same calls with different values in the systems 2, 3, 4, 8, 10, 11, 14, 16, 17, and 20). Two fixed lines, a circle, two points that are each coincident with one line and with the circle, a tangent of the circle to each line, and a radius. COMSOL gives the solved fillet as the start, thus the solve moves nothing and changes the statuses only. Then COMSOL erases the five geometries.",
+  "profile": "comsol_batch",
+  "geometry": [
+    {
+      "id": 1,
+      "line": {
+        "point": [
+          2.0,
+          0.0
+        ],
+        "direction": [
+          0.0,
+          1.2
+        ]
+      }
+    },
+    {
+      "id": 2,
+      "line": {
+        "point": [
+          2.0,
+          1.2
+        ],
+        "direction": [
+          -2.0,
+          0.0
+        ]
+      }
+    },
+    {
+      "id": 3,
+      "circle": {
+        "center": [
+          1.7,
+          0.8999999999999999
+        ],
+        "radius": 0.3
+      }
+    },
+    {
+      "id": 4,
+      "point": [
+        2.0,
+        0.8999999999999999
+      ]
+    },
+    {
+      "id": 8,
+      "point": [
+        1.7,
+        1.2
+      ]
+    }
+  ],
+  "dimensions": [
+    {
+      "id": 5,
+      "type": "DCM_COINCIDENT",
+      "value": 0.0,
+      "geometry": [
+        4,
+        1
+      ]
+    },
+    {
+      "id": 6,
+      "type": "DCM_COINCIDENT",
+      "value": 0.0,
+      "geometry": [
+        4,
+        3
+      ],
+      "help_points": {
+        "3": [
+          2.0,
+          0.8999999999999999
+        ]
+      }
+    },
+    {
+      "id": 7,
+      "type": "DCM_TANGENT",
+      "value": 0.0,
+      "geometry": [
+        1,
+        3
+      ],
+      "answers": {
+        "tangent_alignment": "DCM_TAN_ALIGNMENT_FREE"
+      },
+      "help_points": {
+        "3": [
+          2.0,
+          0.8999999999999999
+        ]
+      }
+    },
+    {
+      "id": 9,
+      "type": "DCM_COINCIDENT",
+      "value": 0.0,
+      "geometry": [
+        8,
+        2
+      ]
+    },
+    {
+      "id": 10,
+      "type": "DCM_COINCIDENT",
+      "value": 0.0,
+      "geometry": [
+        8,
+        3
+      ],
+      "help_points": {
+        "3": [
+          1.7,
+          1.2
+        ]
+      }
+    },
+    {
+      "id": 11,
+      "type": "DCM_TANGENT",
+      "value": 0.0,
+      "geometry": [
+        2,
+        3
+      ],
+      "answers": {
+        "tangent_alignment": "DCM_TAN_ALIGNMENT_FREE"
+      },
+      "help_points": {
+        "3": [
+          1.7,
+          1.2
+        ]
+      }
+    },
+    {
+      "id": 12,
+      "type": "DCM_RADIUS",
+      "value": 0.3,
+      "geometry": [
+        3
+      ],
+      "answers": {
+        "dimension_rigid": "DCM_DIMENSION_NON_RIGID"
+      }
+    }
+  ],
+  "steps": [
+    {
+      "op": "set_option",
+      "option": "DCM_OP_USE_WORST_PARTIAL_STATUS_ON"
+    },
+    {
+      "op": "set_option",
+      "option": "DCM_OP_CHAIN_SOLVING_ON"
+    },
+    {
+      "op": "set_option",
+      "option": "DCM_OP_ABORT_ON"
+    },
+    {
+      "op": "set_option2",
+      "key": 17703,
+      "value": 0
+    },
+    {
+      "op": "set_option2",
+      "key": 10440,
+      "value": 0
+    },
+    {
+      "op": "add",
+      "id": 1
+    },
+    {
+      "op": "status",
+      "id": 1
+    },
+    {
+      "op": "fix",
+      "id": 1
+    },
+    {
+      "op": "add",
+      "id": 2
+    },
+    {
+      "op": "status",
+      "id": 2
+    },
+    {
+      "op": "fix",
+      "id": 2
+    },
+    {
+      "op": "add",
+      "id": 3
+    },
+    {
+      "op": "status",
+      "id": 3
+    },
+    {
+      "op": "add",
+      "id": 4
+    },
+    {
+      "op": "status",
+      "id": 4
+    },
+    {
+      "op": "status",
+      "id": 1
+    },
+    {
+      "op": "add",
+      "id": 5
+    },
+    {
+      "op": "status",
+      "id": 4
+    },
+    {
+      "op": "status",
+      "id": 3
+    },
+    {
+      "op": "add",
+      "id": 6
+    },
+    {
+      "op": "status",
+      "id": 1
+    },
+    {
+      "op": "status",
+      "id": 3
+    },
+    {
+      "op": "add",
+      "id": 7
+    },
+    {
+      "op": "add",
+      "id": 8
+    },
+    {
+      "op": "status",
+      "id": 8
+    },
+    {
+      "op": "status",
+      "id": 2
+    },
+    {
+      "op": "add",
+      "id": 9
+    },
+    {
+      "op": "status",
+      "id": 8
+    },
+    {
+      "op": "status",
+      "id": 3
+    },
+    {
+      "op": "add",
+      "id": 10
+    },
+    {
+      "op": "status",
+      "id": 2
+    },
+    {
+      "op": "status",
+      "id": 3
+    },
+    {
+      "op": "add",
+      "id": 11
+    },
+    {
+      "op": "status",
+      "id": 3
+    },
+    {
+      "op": "add",
+      "id": 12
+    },
+    {
+      "op": "status",
+      "id": 1
+    },
+    {
+      "op": "status",
+      "id": 2
+    },
+    {
+      "op": "status",
+      "id": 3
+    },
+    {
+      "op": "status",
+      "id": 4
+    },
+    {
+      "op": "status",
+      "id": 8
+    },
+    {
+      "op": "re_evaluate",
+      "flag": 1
+    },
+    {
+      "op": "status",
+      "id": 1
+    },
+    {
+      "op": "status",
+      "id": 2
+    },
+    {
+      "op": "status",
+      "id": 3
+    },
+    {
+      "op": "status",
+      "id": 4
+    },
+    {
+      "op": "status",
+      "id": 8
+    },
+    {
+      "op": "status",
+      "id": 5
+    },
+    {
+      "op": "status",
+      "id": 6
+    },
+    {
+      "op": "status",
+      "id": 7
+    },
+    {
+      "op": "status",
+      "id": 9
+    },
+    {
+      "op": "status",
+      "id": 10
+    },
+    {
+      "op": "status",
+      "id": 11
+    },
+    {
+      "op": "status",
+      "id": 12
+    },
+    {
+      "op": "erase",
+      "id": 1
+    },
+    {
+      "op": "erase",
+      "id": 2
+    },
+    {
+      "op": "erase",
+      "id": 3
+    },
+    {
+      "op": "erase",
+      "id": 4
+    },
+    {
+      "op": "erase",
+      "id": 8
+    }
+  ]
+}
