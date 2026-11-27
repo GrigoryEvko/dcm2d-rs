@@ -400,7 +400,15 @@ pub unsafe extern "C" fn DCM_register_frustum_functions(
         }
         1
     };
-    let journalled = |s: &mut System<CApp>| dcm_core::journal::register_frustum_functions(s, work);
+    // SAFETY: the caller guarantees a table of 976 bytes, or null. The table has 122 fields of 8 bytes in the order of
+    // `dcm_frustum::FIELDS` (the test `fields_agree_with_the_table` of dcm-frustum), and each field is an `Option` of a
+    // function pointer with the null value for `None`.
+    let words = unsafe { frustum_functions.cast::<[usize; 122]>().as_ref() };
+    let function = |field: &str| {
+        let index = dcm_frustum::FIELDS.iter().position(|known| known.name == field);
+        words.zip(index).map_or(0, |(words, index)| words[index])
+    };
+    let journalled = |s: &mut System<CApp>| dcm_core::journal::register_frustum_functions_with_table(s, function, work);
     // SAFETY: the caller guarantees that `ds` is a live system of this library.
     unsafe { with_system(ds, NAME, 0, journalled) }
 }
@@ -430,8 +438,10 @@ pub unsafe extern "C" fn DCM_enquire_frustum_functions(
         // read the previous bytes, which can be not initialized.
         unsafe { frustum_functions.write(*system.app.table()) };
     };
+    let journalled =
+        |s: &mut System<CApp>| dcm_core::journal::enquire_frustum_functions(s, frustum_functions.addr(), work);
     // SAFETY: the caller guarantees that `ds` is a live system of this library.
-    unsafe { with_system(ds, NAME, (), work) }
+    unsafe { with_system(ds, NAME, (), journalled) }
 }
 
 /// `DCM2_set_all_numerical(ds, on)` (0x2aeeb0): the backdoor that writes the byte +237 of the manager globals. Then

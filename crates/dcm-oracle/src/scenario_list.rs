@@ -60,6 +60,7 @@ macro_rules! for_each_scenario {
             j4_two_points_close,
             j5_xmit_points,
             j6_xmit_lines_circles,
+            j7_comsol_variable_journal,
             k2_not_consistent,
             k2_not_consistent_pre_jiggle,
             k2_not_consistent_single,

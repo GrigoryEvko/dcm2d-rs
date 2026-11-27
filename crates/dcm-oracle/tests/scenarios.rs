@@ -138,7 +138,7 @@ fn query_callbacks_do_not_change_the_log() {
 /// The scenarios that measure and move nothing. In each of them, a variable distance (`DCM_add_vd`) measures the
 /// distance between two fixed points. The solve gives the value of the variable, and no geometry moves. COMSOL 6.4 makes
 /// such a temporary dimension system in `CGDistance::measureDimension` (task X.7).
-const MEASURE_ONLY: &[&str] = &["x2_comsol_measure"];
+const MEASURE_ONLY: &[&str] = &["x2_comsol_measure", "j7_comsol_variable_journal"];
 
 /// Make sure that the solve of the scenario or variant `name` has an effect in its log on the original. A scenario of
 /// [`MEASURE_ONLY`] (and its variant) must have no `transform` callback and a `DCM_value` with a finite result that is
