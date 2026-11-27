@@ -21,6 +21,7 @@ use super::e_node::{ENode, EType};
 use super::nodes::{DNode, GNode, VNode};
 use crate::model::arena::Id;
 use crate::model::geometry::GeometryValue;
+use crate::model::kinds::GeometryKind;
 use crate::numeric::params::SubResolvabilityParameters;
 use crate::numeric::subdiagram::{NumericG, NumericV, Subdiagram};
 pub use walk::{LocalData, LocalV};
@@ -587,20 +588,40 @@ impl<F: Application> System<F> {
     }
 
     /// `DCM2_gcf_node::variable_value()` (slot 32, 0x2d4270): the component `c` of the geometry `g` in the present
-    /// view. A point and a circle give x for 0 and y for 1 (slot 169, `value(true)`), and a circle gives its radius
-    /// (slot 54, `circle_radius(true)`) for 2. O(1).
+    /// view. O(1).
+    ///
+    /// The original switches on the geometry type (+24) with the cases 0 to 6 (`cmp 6` and `ja` at 0x2d428c). The
+    /// point (case 0) gives x for 0 and y for 1 (slot 169, `value(true)`). The circle (case 2) gives x, y, and its
+    /// radius for 2 (slot 54, `circle_radius(true)`). Each type more than 6, thus also the fixed-radius circle (12),
+    /// goes to the default case (0x201881), which gives 0.0 for each component.
+    ///
+    /// Measured with `gdb` in all the scenarios: only the type 2 reaches the function, with the components 0, 1, and
+    /// 2 (`e2_equation_g_node`, `x1_walks_equations`, and `x1_satisfied_equations`).
     ///
     /// # Panics
     ///
-    /// For the other geometry types (a line, an ellipse, and a parametric), which come with task N.3.
+    /// For the default case of a fixed-radius circle, which no scenario reaches, and for the other types and
+    /// components (a line, an ellipse, the types 4 to 6, and the components that give 0.0), which come with task N.3.
     #[must_use]
     pub fn gcf_variable_value(&self, g: Id<GNode>, c: usize) -> f64 {
-        let ng = self.numeric_geometry(&NumericG::new(g));
-        match (ng.value, c) {
-            (GeometryValue::Point { position: p } | GeometryValue::Circle { centre: p, .. }, 0) => p.x,
-            (GeometryValue::Point { position: p } | GeometryValue::Circle { centre: p, .. }, 1) => p.y,
-            (GeometryValue::Circle { .. }, 2) => self.circle_radius(g, true),
-            _ => panic!("DCM2_gcf_node::variable_value (0x2d4270) of this geometry comes with task N.3"),
+        let kind = self.geometry(g).kind;
+        assert!(
+            kind != GeometryKind::FIXED_RADIUS_CIRCLE,
+            "DCM2_gcf_node::variable_value (0x2d4270) of a FIXED_RADIUS_CIRCLE goes to the default case (0x201881), \
+             which gives 0.0. No scenario reaches it: task N.3"
+        );
+        let value = self.numeric_geometry(&NumericG::new(g)).value;
+        match (kind, value, c) {
+            (GeometryKind::POINT, GeometryValue::Point { position: p }, 0)
+            | (GeometryKind::CIRCLE, GeometryValue::Circle { centre: p, .. }, 0) => p.x,
+            (GeometryKind::POINT, GeometryValue::Point { position: p }, 1)
+            | (GeometryKind::CIRCLE, GeometryValue::Circle { centre: p, .. }, 1) => p.y,
+            (GeometryKind::CIRCLE, _, 2) => self.circle_radius(g, true),
+            _ => panic!(
+                "DCM2_gcf_node::variable_value (0x2d4270) of the geometry type {} and the component {c} comes with \
+                 task N.3",
+                kind.0
+            ),
         }
     }
 
@@ -841,6 +862,26 @@ mod tests {
         // The radius 1 gives the product 1·s, which maxsd selects for two equal values.
         assert_eq!(s.gcf_step_in_variable(c, 2, relative), maths::sqrt(relative));
         assert_eq!(s.gcf_variable_value(c, 2), 1.0);
+    }
+
+    /// The cases 0 and 2 of the switch of 0x2d4270: a circle gives x, y, and the radius, and a point gives x and y.
+    #[test]
+    fn the_variable_value_of_a_circle_and_of_a_point_are_the_components_of_the_value() {
+        let (mut s, c, _, _) = circle_term();
+        assert_eq!([0, 1, 2].map(|k| s.gcf_variable_value(c, k)), [0.0, 0.0, 1.0]);
+        s.app.shapes.insert(7, Shape::Point([0.25, -0.5]));
+        let p = s.add_g(AppPtr::from_addr(7)).expect("a point");
+        assert_eq!([0, 1].map(|k| s.gcf_variable_value(p, k)), [0.25, -0.5]);
+    }
+
+    /// The type 12 is more than 6, thus the original goes to the default case (0x201881) and gives 0.0. No scenario
+    /// reaches it, thus the port stops with a name.
+    #[test]
+    #[should_panic(expected = "variable_value (0x2d4270) of a FIXED_RADIUS_CIRCLE goes to the default case")]
+    fn the_default_case_of_a_fixed_radius_circle_is_a_named_stop() {
+        let (mut s, c, _, _) = circle_term();
+        s.geometry_mut(c).kind = GeometryKind::FIXED_RADIUS_CIRCLE;
+        let _ = s.gcf_variable_value(c, 0);
     }
 
     #[test]

@@ -13,7 +13,7 @@
 use std::ffi::CStr;
 use std::fs::OpenOptions;
 
-use d3u::journal::{JournalFile, Line};
+use d3u::journal::{JournalFile, Journaller, Line};
 use dcm_frustum::app::Application;
 use dcm_types::texts;
 
@@ -451,8 +451,28 @@ fn fake_state<F: Application>(s: &mut System<F>) {
     }
 }
 
+/// `D3U_journaller::already_opened(caller, name)` (0xb6a040), with the manager globals of this system as the caller.
+/// The result is `true` if the caller is in the caller list (journaller +56, the loop at 0xb6a068) and `name` is in the
+/// list of the names that the journaller opened before (journaller +48, the `strcmp` loop at 0xb6a088 thru 0xb6a0c8).
+/// The open file can have a different name. O(n) in the opened names.
+///
+/// `start_journalling` (0xb6aaf0) adds the caller before the open. `end_journalling` (0xb6af00) removes it only if a
+/// file is open, and then closes the file. `journal_by_name`, `journal` (0x3b2670), and the destructor (0x39c6f0) open
+/// and close only through these two functions (`DCM2_idim_sys_manager::open_journal_file`, 0x698840, and
+/// `close_journal_file`, 0x698910). Thus, with one system for each journaller, the caller is in the list exactly while
+/// a file is open, and [`Journaller::is_open`] stands in for the list. The one exception is a failed `fopen`: then the
+/// caller stays in the list with no file.
+///
+/// Measured with `gdb` in a scratch scenario with the names A, B, and A again: in the third call, with B open, the
+/// result is 1. Thus the original does not open A again, and the lines go on into B.
+fn already_opened(journaller: &Journaller, name: &[u8]) -> bool {
+    journaller.is_open() && journaller.opened_before(&String::from_utf8_lossy(name))
+}
+
 /// `dimension_system::journal_by_name(const char *, unsigned int, int)` (0x3b1fb0): open or close the journal file.
-/// The result is `true` if the option `DCM_JOU_OPT_ON` is set.
+/// The result is `true` if the option `DCM_JOU_OPT_ON` is set. With `DCM_JOU_OPT_ON`, a name that the journaller
+/// opened before makes no open while a file is open (`D3U_journaller::already_opened`, 0xb6a040), thus the open file
+/// stays open.
 ///
 /// # Panics
 ///
@@ -471,7 +491,7 @@ pub fn journal_by_name<F: Application>(s: &mut System<F>, name: Option<&CStr>, o
     let journaller = s.app.journaller().clone();
     journaller.set_options(options, n);
     let bytes = name.map(CStr::to_bytes);
-    if options & ON != 0 && !(journaller.is_open() && journaller.open_name().as_deref().map(str::as_bytes) == bytes) {
+    if options & ON != 0 && !already_opened(&journaller, bytes.unwrap_or_default()) {
         open(s, bytes.unwrap_or_default(), options, options & XMIT_START != 0);
     }
     let on = options & ON != 0;
@@ -1195,6 +1215,39 @@ NULL } { "dd_alignment" %0x7f69804466d0 } { "d_satisfied_status" NULL } { "r_sat
                 format!("4 DCM_dimension_alignment ( %0xdc00040 ) : {value}"),
             ]
         );
+    }
+
+    /// `already_opened` (0xb6a040) reads the list of all the opened names, not the name of the open file: with B open,
+    /// a call with the name A of the first file opens nothing, and its entry goes into B (measured with `gdb`). After
+    /// the close, the open of A appends to A.
+    #[test]
+    fn a_name_that_the_journaller_opened_before_opens_no_file_while_a_journal_is_open() {
+        let directory = TestDirectory::new("dcm-core-journal-already-opened");
+        let [a, b] = ["a.jou", "b.jou"].map(|file| directory.0.join(file));
+        let [name_a, name_b] =
+            [&a, &b].map(|path| std::ffi::CString::new(path.to_string_lossy().into_owned()).expect("no zero byte"));
+        let read = |path: &std::path::Path| std::fs::read_to_string(path).expect("read the journal");
+        let mut s = System::new(TestApp::default(), 1e-8, 1000.0);
+        s.app.set_journal_system(0x10);
+        assert!(journal_by_name(&mut s, Some(&name_a), 1, 0));
+        assert!(journal_by_name(&mut s, Some(&name_b), 1, 0));
+        let first = read(&a);
+        assert!(journal_by_name(&mut s, Some(&name_a), 1, 0));
+        assert_eq!(s.app.journaller().open_name(), Some(b.to_string_lossy().into_owned()));
+        assert_eq!(read(&a), first, "the file A does not change");
+        let entry = format!("DCM_journal_by_name ( \"{}\" [ DCM_JOU_OPT_ON ] 0 )", a.display());
+        let in_b = read(&b).replace("\\\n", "");
+        assert_eq!(in_b.lines().filter(|line| line.contains(&entry)).count(), 2);
+        assert!(!journal_by_name(&mut s, Some(&name_a), 0, 0));
+        assert!(!s.app.journaller().is_open());
+        assert!(journal_by_name(&mut s, Some(&name_a), 1, 0));
+        let again = read(&a);
+        assert!(
+            again.starts_with(&first) && again.len() > first.len(),
+            "the second open appends"
+        );
+        drop(s);
+        drop(directory);
     }
 
     #[test]

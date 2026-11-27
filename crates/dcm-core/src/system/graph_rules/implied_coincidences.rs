@@ -643,19 +643,22 @@ impl<F: Application> System<F> {
 }
 
 /// `D3U_kdtree::find_nearest(base, direction, tolerance, out)` (0xb6f290) on the points `positions`: the index of each
-/// point p with |(p − base) · direction| not more than `tolerance`, in the order of the values. O(m log m) for m points.
+/// point p with |(p − base) × direction| not more than `tolerance`, in the order of the values. O(m log m) for m points.
 ///
-/// The tree only skips the boxes whose four corners are on one side of the slab. The test of a point is
-/// `comisd tolerance, |v|` with `jb` (0xb6f514): a NaN value does not go. The port reads all the points. The original
-/// sorts the result by the values (`sort`, more than one point). The order of equal values is not measured, and the
-/// caller reads each result with no order dependence.
+/// The value of a point is `D3U_vec2::operator*` (0xb5f1a0, the call at 0xb6f4fd) of `w = p − base`
+/// (`operator-`, 0xb5f0d0) and the direction: the cross product `w.x * d.y − w.y * d.x` ([`Vec2::cross`]). For a unit
+/// direction, it is the signed distance of p from the line, thus the query keeps the points near the line. The test of
+/// a point is `andpd` with the abs mask, then `comisd tolerance, |v|` with `jb` (0xb6f514): a NaN value does not go.
+///
+/// The tree only skips the boxes whose four corners (the same cross product) are all more than `tolerance` on one
+/// side of the line. The port reads all the points. The original sorts the result by the values (`sort`, more than
+/// one point). The order of equal values is not measured, and the caller reads each result with no order dependence.
 fn points_near_line(positions: &[Vec2], base: Vec2, direction: Vec2, tolerance: f64) -> Vec<usize> {
     let mut found: Vec<(usize, f64)> = positions
         .iter()
         .enumerate()
         .filter_map(|(i, &p)| {
-            let w = p - base;
-            let value = ((w.x * direction.x) + (w.y * direction.y)).abs();
+            let value = (p - base).cross(direction).abs();
             (!jb(tolerance, value)).then_some((i, value))
         })
         .collect();
@@ -692,12 +695,30 @@ mod tests {
         (s, g)
     }
 
+    /// The query of 0xb6f290 keeps the points near the line, not the points near the perpendicular through the base.
+    /// The values come from `operator*` (0xb5f1a0): (p − base).x · d.y − (p − base).y · d.x.
     #[test]
-    fn the_query_keeps_the_points_in_the_slab_in_the_order_of_their_values() {
-        let positions = [Vec2::new(0.5, 3.0), Vec2::new(2.0, 1.0), Vec2::new(0.1, -4.0)];
-        let found = points_near_line(&positions, Vec2::new(0.0, 0.0), Vec2::new(1.0, 0.0), 0.6);
-        assert_eq!(found, vec![2, 0]);
-        assert!(points_near_line(&[Vec2::new(f64::NAN, 0.0)], Vec2::ZERO, Vec2::new(1.0, 0.0), 1.0).is_empty());
+    fn the_query_keeps_the_points_near_the_line_in_the_order_of_their_values() {
+        // The line through (1, 2) with the direction (1, 0). Each cross product is exact: −(p.y − 2), thus −0.25,
+        // 1, 0.125, and −0.5.
+        let positions = [
+            Vec2::new(3.0, 2.25),
+            Vec2::new(1.0, 1.0),
+            Vec2::new(-4.0, 1.875),
+            Vec2::new(1.0, 2.5),
+        ];
+        let base = Vec2::new(1.0, 2.0);
+        let x = Vec2::new(1.0, 0.0);
+        // A value equal to the tolerance goes (`jb` is not taken), and the abs mask removes the sign.
+        assert_eq!(points_near_line(&positions, base, x, 0.25), vec![2, 0]);
+        assert_eq!(points_near_line(&positions, base, x, 0.5), vec![2, 0, 3]);
+        // The points on the perpendicular through the base, far from the line, do not go.
+        assert!(points_near_line(&[Vec2::new(1.0, 9.0), Vec2::new(1.0, -5.0)], base, x, 0.5).is_empty());
+        // The operand order of 0xb5f1a0: (2, 3) × (0.5, 0.25) is 2 · 0.25 − 3 · 0.5 = −1. The dot product gives 1.75.
+        let d = Vec2::new(0.5, 0.25);
+        assert_eq!(points_near_line(&[Vec2::new(2.0, 3.0)], Vec2::ZERO, d, 1.0), vec![0]);
+        assert!(points_near_line(&[Vec2::new(2.0, 3.0)], Vec2::ZERO, d, 0.5).is_empty());
+        assert!(points_near_line(&[Vec2::new(f64::NAN, 0.0)], Vec2::ZERO, x, 1.0).is_empty());
     }
 
     #[test]
