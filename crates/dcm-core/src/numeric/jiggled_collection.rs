@@ -16,6 +16,7 @@
 
 use dcm_frustum::app::Application;
 
+use super::equivalence::a_concentric_type;
 use super::process::angle_component;
 use super::subdiagram::{NumericG, Subdiagram};
 use crate::model::arena::Id;
@@ -28,9 +29,6 @@ const COUNTER_FACTOR: f64 = 0.1;
 
 /// The counter wraps to 1 when it gets to this value (`cmp eax, 0Bh` at 0x760cf0)
 const COUNTER_LIMIT: i32 = 11;
-
-/// The concentric geometry types of `DCM2_g_node::a_concentric_geometry` (0x5913b0): 0, 2, 3, 12, and 17
-const CONCENTRIC_TYPES: u32 = 0x2_100D;
 
 /// Stop with a named panic for a path of the original that the port does not have.
 fn not_in_slice(function: &str, address: u32) -> ! {
@@ -68,11 +66,6 @@ impl Default for JiggledCollection {
     fn default() -> Self {
         Self::new()
     }
-}
-
-/// `DCM2_g_node::a_concentric_geometry()` (0x5913b0): the types 0, 2, 3, 12, and 17. O(1).
-fn a_concentric_geometry(kind: i32) -> bool {
-    u32::try_from(kind).is_ok_and(|t| t <= 17 && (CONCENTRIC_TYPES >> t) & 1 != 0)
 }
 
 impl<F: Application> System<F> {
@@ -160,7 +153,7 @@ impl<F: Application> System<F> {
                 self.gm_make_identical(h, g);
                 continue;
             }
-            if a_concentric_geometry(kind)
+            if a_concentric_type(kind)
                 && self.concentric(g, h)
                 && own.columns[0] == theirs.columns[0]
                 && own.columns[1] == theirs.columns[1]
@@ -207,12 +200,6 @@ mod tests {
         }
         assert_eq!(seen, [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 1, 2]);
         assert_eq!(JiggledCollection::default(), JiggledCollection::new());
-    }
-
-    #[test]
-    fn the_concentric_geometries_are_0_2_3_12_and_17() {
-        let kinds: Vec<i32> = (-1..30).filter(|&k| a_concentric_geometry(k)).collect();
-        assert_eq!(kinds, [0, 2, 3, 12, 17]);
     }
 
     /// The jiggle moves the fixed point 4 by the transform of the factor 0.1 and increments the counter. The reset
