@@ -58,7 +58,10 @@ const QUERIES_SUFFIX: &str = "_with_queries";
 /// Measured with a breakpoint at the return 0x9f5280 in `x2_comsol_model1`, `model2`, `model3`, `polygon`, `fillet`,
 /// `l6_comsol_position`, `l6_oracle_position`, and `l6_two_adds`: the counter at each hit is the value of the original
 /// in the row. In `x2_comsol_model3`, the node gets the number 14, and the PARALLEL of `split_angular` gets 15 at the
-/// same address.
+/// same address. Measured in task X.6, part b: the node is a COINCIDENT of decompiled line 671, and slot 21
+/// (`DCM2_d_node::erase`, 0x414e70) erases it at 0x9f4388 (no second bond) or at 0x9f42c7 (after `solve_geometry`,
+/// 0x9eabd0, gives `false`). The `x2` scenarios take the second path, thus the fix needs the port of that path (refer
+/// to the weight table of the module `prune_rules` of `dcm-core`).
 pub const IMPLIED_COINCIDENCES: &str = "the port has no d node of DCM2_add_implied_line_point_coincidences (0x9f2340)";
 
 /// The cause of a row that the task X.6 did not measure.
