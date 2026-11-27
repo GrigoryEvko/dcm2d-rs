@@ -901,11 +901,51 @@ impl<F: Application> System<F> {
     ///    distance loop), it erases the other loops of its d nodes if all their loops have the type 7 or 8. The port
     ///    keeps only the equal distance loops, and each internal distance is in one loop, thus nothing changes.
     /// 3. `mark_zero_valued_equal_sizes` (0x483470): refer to [`Self::mark_zero_valued_equal_size`].
+    ///
+    /// Then the guard of the resolve that follows: refer to [`Self::assert_resolvable_equal_size`].
+    ///
+    /// # Panics
+    ///
+    /// For an equal size with no unmovable end (task B.4).
     pub fn equal_sizes_at_prune_end(&mut self, p: Id<Partition>) {
         self.mark_unresolvable_equal_distances(p);
         for g in self.equal_sizes_of(p) {
             self.mark_zero_valued_equal_size(g);
         }
+        for g in self.equal_sizes_of(p) {
+            self.assert_resolvable_equal_size(g);
+        }
+    }
+
+    /// The guard of the resolve of an equal size with no unmovable end: the free configuration of
+    /// [`Self::assert_measured_equal_size`]. O(h) in the hes nodes.
+    ///
+    /// The resolve levels of the port (`DCM2_g_node::resolve_level`, 0x9141f0) have no count of the internal equal
+    /// dimensions (e) and of the variable dimensions (v). The measure of the step 362 of `x2_comsol_polygon` with `gdb`
+    /// (the result of `resolve_level`, called at 0x6402fa in `empty_unknown_list`, and the geometry creation numbers)
+    /// sees these differences:
+    ///
+    /// - In the first call of `empty_unknown_list`, the lines 14 and 10 get the level 3. The port gives 2.
+    /// - After the resolve of the line 10, the point 8 (an end of the pair (4, 8)) gets the level 2, thus the s index
+    ///   heap resolves the point 12 first. The port gives 1 and resolves the point 8 first.
+    ///
+    /// Thus the port does two more abort tests in `empty_unknown_list`: 48, and the original 46. The equal sizes with
+    /// one fixed end in each pair (`b4_equal_distance`, `b4_comsol`) resolve as the original.
+    ///
+    /// # Panics
+    ///
+    /// For an equal size with no unmovable end: its resolve levels come with task B.4.
+    pub fn assert_resolvable_equal_size(&self, g: Id<GNode>) {
+        let free = self
+            .equal_size(g)
+            .hes
+            .iter()
+            .all(|&d| self.equal_ends(d).iter().all(|&x| !self.unmovable(x)));
+        assert!(
+            !free,
+            "the resolve levels (resolve_level, 0x9141f0) with the internal equal dimensions of an equal size with no \
+             unmovable end come with task B.4"
+        );
     }
 
     /// The step of `mark_zero_valued_equal_sizes` (0x483470) for one equal size: the byte +548 gets
@@ -1206,8 +1246,19 @@ pub(crate) mod tests {
         // The two calls of `set_start_size` (0x480070) in the prune of the step 362 of `x2_comsol_polygon`, measured
         // with `gdb`: the mean of the two measured lengths.
         assert_eq!(s.equal_size(size).start_value.to_bits(), 0x3ff2_7c33_a9f8_db84);
-        s.equal_sizes_at_prune_end(main);
+        // `zero_value` (0x4832b0) gives `false` in the steps 362 and 448, measured with `gdb`.
+        s.mark_zero_valued_equal_size(size);
         assert_eq!(s.equal_size(size).zero, Some(false));
+    }
+
+    #[test]
+    #[should_panic(expected = "of an equal size with no unmovable end come with task B.4")]
+    fn the_prune_end_stops_before_the_resolve_of_four_free_segment_ends() {
+        let (mut s, _, _) = polygon_model();
+        let main = s.main;
+        s.process_equal_distance_constraints(main);
+        s.equal_sizes_at_prune_start(main);
+        s.equal_sizes_at_prune_end(main);
     }
 
     #[test]

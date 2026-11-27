@@ -405,10 +405,11 @@ impl<F: Application> System<F> {
         let mut variable: Option<Id<GNode>> = None;
         // The sums of the original: the support rows v78, the angle supports v65, the internal bonds that are not set
         // bonds v58, the concentric COINCIDENT bonds v59, the support rows of a variable circle that do not go to its
-        // centre v67, and the bonds of the types 46 and 71 v63. The sums v64 (the partners that are not geometries),
-        // v66 (the star partners), and v60 (the internal equal distances) stay 0 in the port.
+        // centre v67, the bonds of the types 46 and 71 v63, and the supports that are internal equal distances v60 (the
+        // sum of v73 of each member). The sums v64 (the partners that are not geometries) and v66 (the star partners)
+        // stay 0 in the port.
         let (mut rows, mut angles, mut internal, mut coincident) = (0, 0, 0, 0);
-        let (mut radial_rows, mut parametric) = (0, 0);
+        let (mut radial_rows, mut parametric, mut equal_supports) = (0, 0, 0);
         for &m in &walk.members {
             if u32::try_from(self.g_nodes[m].fixed.0).is_ok_and(|f| f <= 1) {
                 variable = None;
@@ -448,10 +449,7 @@ impl<F: Application> System<F> {
                         continue;
                     }
                 }
-                assert!(
-                    !self.an_internal_equal_distance(d),
-                    "an internal equal distance (v73) in check_set_resolvable (0x900300) comes with task B.4"
-                );
+                equal_supports += i32::from(self.an_internal_equal_distance(d));
                 supports.push(h);
                 let r = self.d_rows(d);
                 own_rows += r;
@@ -492,9 +490,13 @@ impl<F: Application> System<F> {
                 None
             };
             let Some(ok) = checked else { continue };
-            // `LABEL_77`: v60 (the internal equal distances) is 0, thus `two_equal_d_plus_one_set_resolvable` does
-            // not run.
-            let _ = equal_distances;
+            // `LABEL_77` (0x900b5b): `two_equal_d_plus_one_set_resolvable` runs only for v60 = 2, v78 = 3, and v55.
+            // In the step 362 of `x2_comsol_polygon`, a member has an internal equal distance as a support, but no
+            // call of 0x900300 gets to `LABEL_77` (measured with `gdb`).
+            assert!(
+                !(equal_supports == 2 && rows == 3 && equal_distances),
+                "two_equal_d_plus_one_set_resolvable (0x9246e0) in check_set_resolvable (0x900300) comes with task B.4"
+            );
             if variable_ok || variable.is_none() {
                 variable = None;
                 head = None;
