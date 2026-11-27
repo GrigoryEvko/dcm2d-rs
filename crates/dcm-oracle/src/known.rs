@@ -37,7 +37,37 @@
 /// no r node for the pattern node. The original then finds the value of the pattern from the positions of the points
 /// (`DCM2_circular_pattern_node::initialise_value`, slot 373 at 0x7a3fe0, from `initialise_after_constraints`, slot
 /// 197). Thus the point does not move, and the pattern node gets `g_status(10, 11)` and the under-defined bit 512.
-pub const KNOWN_DIFFERENCES: &[(&str, usize, &str)] = &[];
+///
+/// The four rows of `x2_comsol_model1` and `x2_comsol_model2` are the abort tests of `prune_overconstrained` (0x644410)
+/// in the first solve after the add of the horizontal line. The port gives 40 `abort_dcm` callbacks less than the
+/// original before the first `transform`. Measured with `gdb`: in the original, the static `strip_zero_triangles`
+/// (0xa288e0) of "d_fixed_ne" gives `true` (a rule of the COINCIDENT with no application pointer in that list acts).
+/// Then the system dimension list has a second COINCIDENT with no application pointer, and the rules of the prune run
+/// again. Thus the first prune has 222 abort tests, and the port, which gives `false` for each rule, has 178. The
+/// split of the line (task G.7, part c) comes after this prune. Before that task, the port stopped at the split, in
+/// the middle of the same `abort_dcm` entries, thus no compare found the difference.
+pub const KNOWN_DIFFERENCES: &[(&str, usize, &str)] = &[
+    (
+        "x2_comsol_model1",
+        2169,
+        "K.7 (the zero triangle rules of strip_zero_triangles, 0xa288e0)",
+    ),
+    (
+        "x2_comsol_model1_with_queries",
+        2169,
+        "K.7 (the zero triangle rules of strip_zero_triangles, 0xa288e0)",
+    ),
+    (
+        "x2_comsol_model2",
+        1525,
+        "K.7 (the zero triangle rules of strip_zero_triangles, 0xa288e0)",
+    ),
+    (
+        "x2_comsol_model2_with_queries",
+        1525,
+        "K.7 (the zero triangle rules of strip_zero_triangles, 0xa288e0)",
+    ),
+];
 
 /// The number of registration entries in a log of the C library: the call `DCM_register_frustum_functions` and its
 /// return. The log of the core does not have them.

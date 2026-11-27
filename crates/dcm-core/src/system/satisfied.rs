@@ -369,16 +369,19 @@ impl<F: Application> System<F> {
     /// `DCM2_d_node::split_satisfied()` (0x40aa10): `true` if each end is identical to its split parent. O(1).
     ///
     /// `DCM2_g_node_util::identical_to_split_parent` (0x608de0) gives `true` for a node with no split parent (slot
-    /// 48, `parent`).
+    /// 48, `parent`). Slot 48 of an angular child is the base `DCM2_g_node::parent` (0x269a90): slot 3 of the object
+    /// +112 gives null (measured with `gdb` in `x2_comsol_model3`), thus the result is `true`.
     ///
     /// # Panics
     ///
-    /// For an end with a parent ([`super::nodes::GNode::original`]): the compare with the parent comes with task S.3.
+    /// For an end with a parent ([`super::nodes::GNode::original`]) that is not an angular child: the compare with the
+    /// parent comes with task S.3.
     #[must_use]
     pub fn split_satisfied(&self, d: Id<DNode>) -> bool {
         for g in self.satisfied_ends(d) {
+            let node = &self.g_nodes[g];
             assert!(
-                self.g_nodes[g].original.is_none(),
+                node.original.is_none() || node.angular.is_some(),
                 "identical_to_split_parent (0x608de0) of a node with a parent comes with task S.3"
             );
         }
