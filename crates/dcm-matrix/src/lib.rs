@@ -14,7 +14,8 @@
 //! - The singular value decomposition of Golub and Reinsch: `form_nr_svd` (0x6b6990). Refer to [`svd`].
 //! - A sparse Cholesky factorisation of `A A^T` for large systems: `solve_sparse_linear_system` (0x6cb0d0).
 //!   Refer to [`sparse`].
-//! - A banded LU for splines (unit `banded`, 0x2b3940) and a two-phase simplex (unit `matrix_simplex`).
+//! - A banded LU for splines (unit `banded`, 0x2b3940): refer to [`banded`]. A two-phase simplex (unit
+//!   `matrix_simplex`).
 //!
 //! The original has no QR factorisation and no dense Cholesky factorisation.
 //!
@@ -36,6 +37,7 @@
 
 pub use dcm_types::ffi::DCM_maths_frustum_functions;
 
+pub mod banded;
 pub mod general;
 mod ops;
 pub mod rank;
