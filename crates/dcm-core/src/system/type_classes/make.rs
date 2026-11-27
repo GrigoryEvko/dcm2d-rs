@@ -601,6 +601,27 @@ impl<F: Application> System<F> {
         }
     }
 
+    /// Slot 210 of a d node of `DCM2_between_fixed` (0x258c20, `make_bond`) in the prune: with
+    /// [`Self::modify_type_classes`], the original updates the classes with the new d node. The arguments of that call
+    /// are not read, thus the tables of the active tt get the mark. O(1).
+    pub fn mark_between_fixed_type_classes(&mut self, p: Id<Partition>) {
+        if self.modify_type_classes(p) {
+            let tt = self.active_tt(p);
+            self.mark_type_classes_unported(
+                p,
+                tt,
+                "update_type_classes (slot 210, 0x2802a0) of a between-fixed d node (task B.5, part t)",
+            );
+        }
+    }
+
+    /// The delete of the types tables of a partition with its global data (the destructor of `DCM2_global_data`):
+    /// [`Self::clean_up_type_classes`], then the tables leave the store. O(k) for k classes.
+    pub fn drop_type_classes(&mut self, p: Id<Partition>) {
+        self.clean_up_type_classes(p);
+        self.type_classes.tables.retain(|&(q, _), _| q != p);
+    }
+
     /// `DCM2_g_node::merge_type_classes(c, g2, tt)` (0x27d660, 0x27aa10): with [`Self::modify_type_classes`] and two
     /// different classes for `c`, slot 35 (`include`, 0xb3abe0) of the class with more members. The port has no
     /// include: two different classes mark the tables. O(1).
