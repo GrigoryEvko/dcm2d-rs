@@ -38,15 +38,44 @@
 /// (`DCM2_circular_pattern_node::initialise_value`, slot 373 at 0x7a3fe0, from `initialise_after_constraints`, slot
 /// 197). Thus the point does not move, and the pattern node gets `g_status(10, 11)` and the under-defined bit 512.
 ///
-/// The four rows of `x2_comsol_model1` and `x2_comsol_model2` are the abort tests of `prune_overconstrained` (0x644410)
-/// in the first solve after the add of the horizontal line. The port gives 40 `abort_dcm` callbacks less than the
-/// original before the first `transform`. Measured with `gdb`: in the original, the static `strip_zero_triangles`
+/// The eight rows of `x2_comsol_model1`, `x2_comsol_model2`, `x2_comsol_polygon`, and `x2_comsol_fillet` are the abort
+/// tests of `prune_overconstrained` (0x644410) in the first solve after the add of the horizontal line. The port gives
+/// fewer `abort_dcm` callbacks than the original before the first `transform` (40 in `x2_comsol_model2`). Measured
+/// with `gdb` in the four scenarios: in the original, the static `strip_zero_triangles`
 /// (0xa288e0) of "d_fixed_ne" gives `true` (a rule of the COINCIDENT with no application pointer in that list acts).
 /// Then the system dimension list has a second COINCIDENT with no application pointer, and the rules of the prune run
-/// again. Thus the first prune has 222 abort tests, and the port, which gives `false` for each rule, has 178. The
-/// split of the line (task G.7, part c) comes after this prune. Before that task, the port stopped at the split, in
-/// the middle of the same `abort_dcm` entries, thus no compare found the difference.
+/// again. Thus the first prune of `x2_comsol_model2` has 222 abort tests, and the port, which gives `false` for each
+/// rule, has 178. In `x2_comsol_model3`, the function gives `false` before the first split, and the port does all
+/// steps with no difference. The split of the line (task G.7, part c) comes after this prune. Before that task, the
+/// port stopped at the split, in the middle of the same `abort_dcm` entries, thus no compare found the difference.
+///
+/// The two rows of `vt_rectangle_sides` are the sequence of the `transform` callbacks of the first solve. The values
+/// agree in bits, but the original sends the line 21 before the points 1 and 9. Measured with `gdb` in
+/// `empty_unknown_list` (0x640260) before the first resolve: the unknown list of the original is (internal line, 21,
+/// 7, 6, 4, 1, 9, internal line, 13, 2), and the list of the port is (internal line, 13, 2, 6, 4, 1, 9, internal line,
+/// 21, 7). Thus the original resolves and splits the line 13 first, and the port the line 21. No split occurs before
+/// this list. Before task G.7, part c, the port stopped at the first split.
 pub const KNOWN_DIFFERENCES: &[(&str, usize, &str)] = &[
+    (
+        "vt_rectangle_sides",
+        504,
+        "X.5 (the sequence of the unknown list with two lock directions)",
+    ),
+    (
+        "vt_rectangle_sides_with_queries",
+        504,
+        "X.5 (the sequence of the unknown list with two lock directions)",
+    ),
+    (
+        "x2_comsol_fillet",
+        2074,
+        "K.7 (the zero triangle rules of strip_zero_triangles, 0xa288e0)",
+    ),
+    (
+        "x2_comsol_fillet_with_queries",
+        2074,
+        "K.7 (the zero triangle rules of strip_zero_triangles, 0xa288e0)",
+    ),
     (
         "x2_comsol_model1",
         2169,
@@ -65,6 +94,16 @@ pub const KNOWN_DIFFERENCES: &[(&str, usize, &str)] = &[
     (
         "x2_comsol_model2_with_queries",
         1525,
+        "K.7 (the zero triangle rules of strip_zero_triangles, 0xa288e0)",
+    ),
+    (
+        "x2_comsol_polygon",
+        1643,
+        "K.7 (the zero triangle rules of strip_zero_triangles, 0xa288e0)",
+    ),
+    (
+        "x2_comsol_polygon_with_queries",
+        1643,
         "K.7 (the zero triangle rules of strip_zero_triangles, 0xa288e0)",
     ),
 ];

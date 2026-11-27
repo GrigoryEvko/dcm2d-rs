@@ -138,7 +138,10 @@ impl<F: Application> System<F> {
     ///
     /// No state in the port: the `DCM2_direction_alignment_node` (0x72 bytes) of the child in the direction alignment
     /// class of the parent. The port has no direction alignment class: the make of the classes of a line marks the
-    /// types tables (`make_new_direction_alignment_class`), thus each reader of the classes panics.
+    /// types tables (`make_new_direction_alignment_class`), thus each checked reader of the classes panics.
+    ///
+    /// The type nodes are a part of the make of the classes, thus the reads do not check the tables
+    /// (`type_class_unchecked`). A checked reader of the classes then finds the child in the class.
     ///
     /// # Panics
     ///
@@ -146,11 +149,15 @@ impl<F: Application> System<F> {
     /// task G.7.
     fn add_angular_type_nodes(&mut self, p: Id<Partition>, parent: Id<GNode>, child: Id<GNode>) {
         let tt = self.active_tt(p);
-        if self.type_classes.type_class(parent, GComp::DIRECTION, tt).is_none() {
+        if self
+            .type_classes
+            .type_class_unchecked(parent, GComp::DIRECTION, tt)
+            .is_none()
+        {
             return;
         }
         for tt in [0, 1] {
-            let Some(class) = self.type_classes.type_class(parent, GComp::DIRECTION, tt) else {
+            let Some(class) = self.type_classes.type_class_unchecked(parent, GComp::DIRECTION, tt) else {
                 continue;
             };
             let index = self.type_classes.classes[class].index;
