@@ -68,6 +68,16 @@ impl<F: Application> System<F> {
         }
         self.set_g_status(node, RESOLVED);
         for r in &subdiagram.g {
+            // Slot 75 of a variable g node is 0xb7be10: with the same arguments (0, 0, 1) as in
+            // `public_variable_resolve`, it clears the byte +128 of the scalar freedom.
+            assert!(
+                self.g_nodes[r.node].variable.is_none(),
+                "set_undo_for_dynamic (0xb7be10) of the variable g node of a chain in DCM2_numerical_g_node \
+                 (0x360200) comes with task N.3"
+            );
+            if let Some(variable) = self.g_nodes[r.node].public_variable.as_deref_mut() {
+                variable.undo_for_dynamic = false;
+            }
             let geometry = self.geometry_mut(r.node);
             if geometry.type_bit & NOT_GEOMETRY_BITS == 0 {
                 geometry.flags_372 &= !1;
