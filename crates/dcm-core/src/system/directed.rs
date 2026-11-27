@@ -781,7 +781,9 @@ impl<F: Application> System<F> {
     /// The sign bit of the `DCM2_dimension_data` constructor (0x383d00) for two geometries that are not a pgm loop
     /// (geometry slot 33 of a point and of a line is the base `pgm_loop_parametric`): the flag word (+120) gets
     /// bit 29 (`NOT_NEGATIVE`). Then, with an internal dimension, the bit goes again if −r > the value (`ja`), for the
-    /// linear resolution r (manager globals +88). [`DimensionData::new`] does not write the bit. O(1).
+    /// linear resolution r (manager globals +88). [`DimensionData::new`] writes the bit with the resolution 0.0, thus
+    /// this function gives the test with the resolution of the manager (the same as
+    /// [`DimensionData::new_with_resolution`]). O(1).
     fn constructor_sign(&self, data: &mut DimensionData, value: f64) {
         data.flags |= flags::NOT_NEGATIVE;
         if -self.globals.resolutions.linear > value {

@@ -661,9 +661,8 @@ impl<F: Application> System<F> {
     /// between the g nodes 9 and 10 with the creation number 22. Each new d node goes to the head of the list. The
     /// pp counter becomes 1, then 2. The port gives the same numbers in the four scenarios.
     ///
-    /// The dimension data flags of the original change from 0x22000000 to 0x220000d0. The port has no bit 0x20000000
-    /// (`NOT_NEGATIVE`), because `DimensionData::new` does not write it. No reader of a PARALLEL or a PERPENDICULAR
-    /// reads that bit, because these types have no value (refer also to `split_angular`).
+    /// The dimension data flags of the original change from 0x22000000 to 0x220000d0, as in the port. The bit
+    /// 0x20000000 (`NOT_NEGATIVE`) comes from `DimensionData::new` (the constructor 0x383d00).
     ///
     /// # Panics
     ///
@@ -968,9 +967,8 @@ mod tests {
         for d in system {
             let node = &s.d_nodes[d];
             assert!(!s.d_passive(d));
-            // Measured: 0x220000d0. The port does not write the bit 0x20000000 (refer to `replace_rigid_angle`).
-            let flags = node.data.flags & !crate::model::dimension::flags::NOT_NEGATIVE;
-            assert_eq!(flags, 0x0200_00d0);
+            // Measured: 0x220000d0.
+            assert_eq!(node.data.flags, 0x2200_00d0);
             let (kind, alignment, between) = if node.kind == ConstraintKind::PARALLEL {
                 (ConstraintKind::PARALLEL, ALIGN, [g[0], g[1]])
             } else {

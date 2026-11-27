@@ -790,11 +790,14 @@ impl<F: Application> System<F> {
     /// `DCM2_idimension_system::end_of_resolve()` (0x637e30). O(n).
     ///
     /// The unresolvable list (+88) moves into `unresolved_list`. With +3280 null, slot 35
-    /// (`set_statuses_from_current(true)`, 0x9d6ae0) runs on the d nodes of `dimension_list`, on the r nodes of the
-    /// radius list (+160), then on the nodes of `resolved_list` and of `unresolved_list`: the status of the slot of the apply-transforms state goes into each
-    /// slot. The status record at s node +104 is null in the slice. The other lists of the original are empty in
-    /// the port. Then `end_of_resolving` on `unknown_list`, `resolved_list`, and `unresolved_list`: the five
-    /// transform slots of each geometry become the identity.
+    /// (`set_statuses_from_current(true)`, 0x9d6ae0) runs on each node of these lists, in this order (the decompiled
+    /// lines 28 to 35): `dimension_list` (+104), `system_dimension_list` (+144), the radius list (+160), the system
+    /// radius list (+152), `resolved_list` (+72), `unresolved_list` (+80), and `e_node_list` (+184). The status of the
+    /// slot of the apply-transforms state goes into each slot. Slot 35 of a d node and of an e node is the same s node
+    /// function (the vtables 0xdb7590 and 0xdbea40), and slot 26 (`glist`) of the two is null, thus the walk has no
+    /// member list. The status record at s node +104 is null in the slice. The port has no system equation list
+    /// (+200). Then `end_of_resolving` on `unknown_list`, `resolved_list`, and `unresolved_list`: the five transform
+    /// slots of each geometry become the identity.
     ///
     /// # Panics
     ///
@@ -802,11 +805,13 @@ impl<F: Application> System<F> {
     pub fn end_of_resolve(&mut self, p: Id<Partition>) {
         let (_, unresolvable) = self.plan_lists(p);
         let partition = &self.partitions[p];
-        let (unknown, resolved, unresolved, dimensions) = (
+        let (unknown, resolved, unresolved, dimensions, system_dimensions, equations) = (
             partition.unknown,
             partition.resolved,
             partition.unresolved,
             partition.dimensions,
+            partition.system_dimensions,
+            partition.equations,
         );
         move_all(
             &mut self.g_nodes,
@@ -818,13 +823,15 @@ impl<F: Application> System<F> {
             },
         );
         let k = super::edit::status_slot(self.globals.apply_state.0);
-        for d in nodes_of(&self.d_nodes, &self.d_lists, dimensions) {
-            let node = &mut self.d_nodes[d];
-            node.s_status = [node.s_status[k]; 3];
-            node.stored_status = [node.s_status[k]; 2];
+        for list in [dimensions, system_dimensions] {
+            for d in nodes_of(&self.d_nodes, &self.d_lists, list) {
+                let node = &mut self.d_nodes[d];
+                node.s_status = [node.s_status[k]; 3];
+                node.stored_status = [node.s_status[k]; 2];
+            }
         }
-        // The radius list (+160) comes after `dimension_list` (0x637e30, task G.7). Then the system radius list (+152)
-        // of a radius drag (task K.5).
+        // The radius list (+160) comes after `system_dimension_list` (0x637e30, task G.7). Then the system radius list
+        // (+152) of a radius drag (task K.5).
         for radii in [self.partitions[p].radii, self.partitions[p].system_radii]
             .into_iter()
             .flatten()
@@ -838,6 +845,13 @@ impl<F: Application> System<F> {
         for list in [resolved, unresolved] {
             for g in nodes_of(&self.g_nodes, &self.g_lists, list) {
                 let node = &mut self.g_nodes[g];
+                node.s_status = [node.s_status[k]; 3];
+                node.stored_status = [node.s_status[k]; 2];
+            }
+        }
+        if let Some(list) = equations {
+            for e in nodes_of(&self.e_nodes, &self.e_lists, list) {
+                let node = &mut self.e_nodes[e];
                 node.s_status = [node.s_status[k]; 3];
                 node.stored_status = [node.s_status[k]; 2];
             }
@@ -1278,6 +1292,41 @@ mod tests {
         s.activate_bond(bonds[0]);
         assert_eq!(nodes_of(&s.bonds, &s.bond_lists, list), [bonds[0], bonds[1]]);
         assert_eq!(s.g_nodes[f].bond_counts.0, [2, 2]);
+    }
+
+    #[test]
+    fn the_plain_resolve_gives_the_status_11_through_a_passive_bond() {
+        let mut m = star(false);
+        assert!(m.plan());
+        let (main, f) = (m.s.main, m.ids[&1]);
+        // After the plan, the two bonds of F are passive.
+        assert!(m.s.active_bonds(f).is_empty());
+        let d = nodes_of(&m.s.d_nodes, &m.s.d_lists, m.s.partitions[main].dimensions)[0];
+        let k = super::super::edit::status_slot(m.s.globals.apply_state.0);
+        // The bit 2 of d +296, as a d node between two fixed geometries has it.
+        m.s.d_nodes[d].flags |= 2;
+        m.s.d_nodes[d].s_status = [1; 3];
+        let unknown = m.s.partitions[main].unknown;
+        assert!(m.s.resolve_node(main, f, unknown));
+        // Measured (task X.6, `k3b_point_on_fixed_circle`): the loop 0x90f514 gives the status 11 at 0x90f547.
+        assert_eq!(m.s.d_nodes[d].s_status[k], 11);
+    }
+
+    #[test]
+    fn end_of_resolve_sets_the_statuses_of_the_system_dimension_list() {
+        let mut m = star(false);
+        let main = m.s.main;
+        let (dimensions, system) = (m.s.partitions[main].dimensions, m.s.partitions[main].system_dimensions);
+        let d = nodes_of(&m.s.d_nodes, &m.s.d_lists, dimensions)[0];
+        crate::model::list::move_to_list(&mut m.s.d_nodes, &mut m.s.d_lists, d, Some(system), None);
+        let k = super::super::edit::status_slot(m.s.globals.apply_state.0);
+        let mut statuses = [1; 3];
+        statuses[k] = 11;
+        m.s.d_nodes[d].s_status = statuses;
+        m.s.end_of_resolve(main);
+        // Measured (task X.6, `x2_comsol_model3`): the system PARALLEL of `split_angular` gets [11, 11, 11].
+        assert_eq!(m.s.d_nodes[d].s_status, [11; 3]);
+        assert_eq!(m.s.d_nodes[d].stored_status, [11; 2]);
     }
 
     #[test]
