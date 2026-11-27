@@ -106,8 +106,13 @@ pub struct DirDistLine {
 pub struct DirectedLoop {
     /// The original DISTANCE: the v node of the loop constructor
     pub origin: Id<DNode>,
-    /// The d nodes of the d stack of the constructor (+1200), in the sequence of the pushes. The fourth stack
+    /// The d nodes of the d stack of the constructor (+1200), from the last push to the first push. The fourth stack
     /// (+3312) is empty on the ported path.
+    ///
+    /// `DCM2_constraint_loop::add(stack)` (0x318ce0) reads the stack from its top (+1032 of the stack, the last
+    /// push), and `DCM2_flagged_nodes_base::push` keeps each node one time. Measured with `gdb` in
+    /// `x2_fixed_direction`: the count 5 and, from the top, the directed d node, the PARALLEL of F and L1, the
+    /// support of L2, the support of L1, and the PARALLEL of L1 and L2.
     pub members: Vec<Id<DNode>>,
 }
 
@@ -416,7 +421,7 @@ impl<F: Application> System<F> {
         if self.collect_constraint_loops(c.p, 0) {
             self.partitions[c.p].plan.directed_loops.push(DirectedLoop {
                 origin: c.d,
-                members: c.d_stack.clone(),
+                members: c.d_stack.iter().rev().copied().collect(),
             });
         }
     }

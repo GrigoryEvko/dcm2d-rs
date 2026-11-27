@@ -407,6 +407,24 @@ fn directed_line_through_stops_at_a_near_perpendicular_line() {
 }
 
 #[test]
+fn the_loop_of_the_construction_has_the_measured_member_sequence() {
+    let (s, d, directed, ..) = constructed();
+    let main = s.main;
+    let system = nodes_of(&s.d_nodes, &s.d_lists, s.partitions[main].system_dimensions);
+    let [fl1, s2, s1, l1l2, last] = system[..] else {
+        panic!("five d nodes, not {system:?}")
+    };
+    assert_eq!(last, directed);
+    assert_eq!(
+        s.partitions[main].plan.directed_loops,
+        [DirectedLoop {
+            origin: d,
+            members: vec![directed, fl1, s2, s1, l1l2],
+        }]
+    );
+}
+
+#[test]
 fn a_second_walk_keeps_the_construction() {
     let (mut s, d, directed, ..) = constructed();
     let main = s.main;
