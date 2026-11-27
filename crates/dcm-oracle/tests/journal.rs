@@ -262,10 +262,21 @@ fn without_numbers(text: &str) -> String {
         .collect()
 }
 
+/// Return the line number at the start of a line of a normal form: the first token, if it has only digits. O(n) in the
+/// line.
+fn line_number(line: &str) -> Option<i64> {
+    let token = line.trim_start().split(' ').next()?;
+    (!token.is_empty() && token.bytes().all(|byte| byte.is_ascii_digit()))
+        .then(|| token.parse().ok())
+        .flatten()
+}
+
 /// Compare the normal form of the journal `k` of the scenario variant `name` with its record. A variant with a row of
-/// `dcm_oracle::known::KNOWN_JOURNAL_DIFFERENCES` must have its first different line at the line of the row, and its
-/// two normal forms with no line numbers must agree in full. Thus the test fails if a known difference moves or goes
-/// away, or if a different line occurs. O(n) in the lines.
+/// `dcm_oracle::known::KNOWN_JOURNAL_DIFFERENCES` must have its first different line at the line of the row. From that
+/// line, each line number of the record must be the line number of the port plus the offset of the row, except the
+/// second line of an entry whose first line is before the known line, and the two normal forms with no line numbers
+/// must agree in full. Thus the test fails if a known difference moves, changes, or
+/// goes away, or if a different line occurs. O(n) in the lines.
 ///
 /// # Errors
 ///
@@ -274,15 +285,33 @@ fn compare_journal(name: &str, k: usize, record: &str, normal: &str) -> Result<(
     match (difference(record, normal), known_journal_difference(name, k)) {
         (None, None) => Ok(()),
         (Some(text), None) => Err(text),
-        (None, Some((line, task))) => Err(format!(
+        (None, Some((line, _, task))) => Err(format!(
             "the known difference at line {line} ({task}) is gone: remove it from dcm_oracle::known"
         )),
-        (Some(text), Some((line, task))) => {
+        (Some(text), Some((line, offset, task))) => {
             if first_line(record, normal) != Some(line) {
                 return Err(format!("the known difference at line {line} ({task}) moved: {text}"));
             }
             if let Some(text) = difference(&without_numbers(record), &without_numbers(normal)) {
                 return Err(format!("the forms with no line numbers differ: {text}"));
+            }
+            // The second line of an entry that started before the known line keeps its number.
+            let earlier: std::collections::HashSet<i64> =
+                record.lines().take(line - 1).filter_map(line_number).collect();
+            let pairs = record.lines().zip(normal.lines()).enumerate().skip(line - 1);
+            for (index, (a, b)) in pairs {
+                let agrees = match (line_number(a), line_number(b)) {
+                    (Some(x), Some(y)) if earlier.contains(&x) => x == y,
+                    (Some(x), Some(y)) => x - y == i64::from(offset),
+                    (x, y) => x == y,
+                };
+                if !agrees {
+                    return Err(format!(
+                        "line {}: the line numbers do not have the offset {offset} of the known difference ({task})\n  \
+                         record: {a}\n  port:   {b}",
+                        index + 1
+                    ));
+                }
             }
             eprintln!("{name}: the known difference of the journal {k} at line {line} remains ({task})");
             Ok(())
@@ -290,21 +319,29 @@ fn compare_journal(name: &str, k: usize, record: &str, normal: &str) -> Result<(
     }
 }
 
-/// The comparison with a known difference accepts only a difference of the line numbers from the known line.
+/// The comparison with a known difference accepts only line numbers with the offset of the row from the known line.
 #[test]
 fn a_known_journal_difference_accepts_only_other_line_numbers() {
-    let record = "1 %P0 -> DCM_add_g ( %0x10 )\n    2 DCM_g_identify ( %0x10 )\n    4 DCM_erased_node ( %0x10 )\n";
+    let record = "1 %P0 -> DCM_add_g ( %0x10 )\n    2 DCM_g_identify ( %0x10 )\n    5 DCM_erased_node ( %0x10 )\n";
     let numbers = "1 %P0 -> DCM_add_g ( %0x10 )\n    2 DCM_g_identify ( %0x10 )\n    3 DCM_erased_node ( %0x10 )\n";
-    let text = "1 %P0 -> DCM_add_g ( %0x10 )\n    2 DCM_g_identify ( %0x10 )\n    4 DCM_point_point ( %0x10 )\n";
+    let one = "1 %P0 -> DCM_add_g ( %0x10 )\n    2 DCM_g_identify ( %0x10 )\n    4 DCM_erased_node ( %0x10 )\n";
+    let text = "1 %P0 -> DCM_add_g ( %0x10 )\n    2 DCM_g_identify ( %0x10 )\n    3 DCM_point_point ( %0x10 )\n";
     assert_eq!(without_numbers(record), without_numbers(numbers));
     assert_ne!(without_numbers(record), without_numbers(text));
+    assert_eq!(line_number("    52 DCM_point_point ( %OUT )"), Some(52));
+    assert_eq!(line_number("    # No function registered - using default."), None);
     assert_eq!(first_line(record, numbers), Some(3));
     assert_eq!(first_line(record, record), None);
     assert_eq!(first_line(record, &record[..30]), Some(2));
     let known = "j7_comsol_variable_journal";
-    let line = known_journal_difference(known, 0).expect("a row").0;
+    let (line, offset, _) = known_journal_difference(known, 0).expect("a row");
+    assert_eq!(offset, 2, "the texts of this test have the offset 2");
     let shift = |text: &str| format!("{}{text}", "# a line\n".repeat(line - 3));
     assert!(compare_journal(known, 0, &shift(record), &shift(numbers)).is_ok());
+    assert!(
+        compare_journal(known, 0, &shift(record), &shift(one)).is_err(),
+        "the offset is 1, not 2"
+    );
     assert!(compare_journal(known, 0, &shift(record), &shift(text)).is_err());
     assert!(compare_journal(known, 0, record, numbers).is_err(), "the line moved");
     assert!(

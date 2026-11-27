@@ -1167,6 +1167,37 @@ NULL } { "dd_alignment" %0x7f69804466d0 } { "d_satisfied_status" NULL } { "r_sat
     }
 
     #[test]
+    fn the_lines_of_dimension_alignment_have_the_form_of_the_original() {
+        let directory = TestDirectory::new("dcm-core-journal-alignment");
+        let path = directory.0.join("a.jou");
+        let name = std::ffi::CString::new(path.to_string_lossy().into_owned()).expect("no zero byte");
+        let mut s = System::new(TestApp::default(), 1e-8, 1000.0);
+        s.app.set_journal_system(0x10);
+        assert!(journal_by_name(&mut s, Some(&name), 1, 0));
+        let answer = s.app.dimension_alignment(dcm_types::AppPtr::from_addr(0xdc0_0040));
+        drop(s);
+        let text = std::fs::read_to_string(&path).expect("read the journal");
+        drop(directory);
+        let lines: Vec<&str> = text
+            .lines()
+            .skip_while(|line| !line.contains("DCM_dimension_alignment"))
+            .map(|line| line.rsplit_once(" (0.").map_or(line, |(head, _)| head))
+            .filter(|line| !line.trim_start().starts_with('#'))
+            .collect();
+        let value = texts::DCM_alignment(answer.0).expect("a text of the answer");
+        // The form of the journal 0 of the COMSOL session of `Erase.java` (`j_erase_orig.0.jou`, the lines 1298 and
+        // 1299): `DCM_dimension_alignment ( %d )`, then `DCM_dimension_alignment ( %d ) : DCM_ALIGNMENT_NOT_SPECIFIED`.
+        // There the call is in a `DCM_add_d`, thus it has the indent of the depth 1. Here no API call holds it.
+        assert_eq!(
+            lines,
+            [
+                "4 DCM_dimension_alignment ( %0xdc00040 )".to_owned(),
+                format!("4 DCM_dimension_alignment ( %0xdc00040 ) : {value}"),
+            ]
+        );
+    }
+
+    #[test]
     fn a_null_name_and_a_long_name_open_no_journal() {
         let mut s = System::new(TestApp::default(), 1e-8, 1000.0);
         assert!(!journal_by_name(&mut s, None, 1, 0));

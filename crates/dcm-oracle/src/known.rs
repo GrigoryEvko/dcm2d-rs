@@ -72,8 +72,10 @@ pub const KNOWN_DIFFERENCES: &[(&str, usize, &str)] = &[
 ];
 
 /// The known differences of the journals that `tests/journal.rs` compares: the scenario variant, the index of the
-/// journal file, the line of the first different line in the normal form (from 1), and the task that removes the
-/// difference. The normal forms with no line numbers must agree in full (refer to `tests/journal.rs`).
+/// journal file, the line of the first different line in the normal form (from 1), the offset of the line numbers
+/// from that line (the number of the record minus the number of the port), and the task that removes the difference.
+/// Each line from the known line must have this offset, and the normal forms with no line numbers must agree in full
+/// (refer to `tests/journal.rs`).
 ///
 /// The rows of `j7_comsol_variable_journal` (task N.3): the measure system of `x2_comsol_measure` with no
 /// `DCM_OP_ABORT_ON`. In the first resolve, `DCM2_local_subdiagram::mark_resolved` (0x683c90) of the original calls
@@ -81,29 +83,31 @@ pub const KNOWN_DIFFERENCES: &[(&str, usize, &str)] = &[
 /// Each call takes a journal line number (`D3U_journaller::next_line`, 0xb6aff0) and writes no line, because the
 /// journal has no `DCM_JOU_OPT_MATHS_FRU_ON` (measured with `gdb`: the numbers 58 and 59). The port resolves the g nodes
 /// on the usual path, thus each line number after them is 2 less.
-pub const KNOWN_JOURNAL_DIFFERENCES: &[(&str, usize, usize, &str)] = &[
+pub const KNOWN_JOURNAL_DIFFERENCES: &[(&str, usize, usize, i32, &str)] = &[
     (
         "j7_comsol_variable_journal",
         0,
         128,
+        2,
         "the local subdiagram of a g node next to a dimension variable (0x683c90, task N.3)",
     ),
     (
         "j7_comsol_variable_journal_with_queries",
         0,
         128,
+        2,
         "the local subdiagram of a g node next to a dimension variable (0x683c90, task N.3)",
     ),
 ];
 
-/// The known difference of the journal `k` of a scenario variant: the line and the task, or `None`. O(n) in the length
-/// of the list.
+/// The known difference of the journal `k` of a scenario variant: the line, the offset of the line numbers, and the
+/// task, or `None`. O(n) in the length of the list.
 #[must_use]
-pub fn known_journal_difference(scenario: &str, k: usize) -> Option<(usize, &'static str)> {
+pub fn known_journal_difference(scenario: &str, k: usize) -> Option<(usize, i32, &'static str)> {
     KNOWN_JOURNAL_DIFFERENCES
         .iter()
         .find(|(name, index, ..)| *name == scenario && *index == k)
-        .map(|&(_, _, line, task)| (line, task))
+        .map(|&(_, _, line, offset, task)| (line, offset, task))
 }
 
 /// The number of registration entries in a log of the C library: the call `DCM_register_frustum_functions` and its
@@ -140,8 +144,8 @@ mod tests {
     #[test]
     fn a_known_journal_difference_is_for_one_journal_of_a_variant() {
         assert_eq!(
-            known_journal_difference("j7_comsol_variable_journal", 0).map(|(line, _)| line),
-            Some(128)
+            known_journal_difference("j7_comsol_variable_journal", 0).map(|(line, offset, _)| (line, offset)),
+            Some((128, 2))
         );
         assert_eq!(known_journal_difference("j7_comsol_variable_journal", 1), None);
         assert_eq!(known_journal_difference("j1_b4_journal", 0), None);
