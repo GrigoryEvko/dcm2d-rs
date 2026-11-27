@@ -569,21 +569,20 @@ impl<F: Application> System<F> {
         if w == 2 && k == 2 { 23 } else { 4 }
     }
 
-    /// `DCM2_g_node::locally_resolvable(alt, V)` (0x9095e0, notes section 115.9): 0 for the slice with V = 0. The
-    /// last test is the tail call of `min_dist_ineq_resolvable` (0x90966b, [`Self::min_dist_ineq_resolvable`]).
+    /// `DCM2_g_node::locally_resolvable(alt, V)` (0x9095e0, notes section 115.9). The tests before
+    /// `locally_numerical_resolvable` give 0 for the slice. Then [`Self::locally_numerical_resolvable`] (0x909090),
+    /// `arc_height_resolvable` (0 with no arc height, measured with `gdb` in `x2_comsol_params`), and the tail call of
+    /// `min_dist_ineq_resolvable` (0x90966b, [`Self::min_dist_ineq_resolvable`]).
     ///
     /// # Panics
     ///
-    /// For V ≠ 0: `locally_numerical_resolvable(V)` (0x909090) builds a local subdiagram, whose code 23 gives the
-    /// level 2 (measured for the point 9 of `x2_comsol_params`, step 130). Also if `min_dist_ineq_resolvable` gives 31
-    /// (`min_dist_ineq_resolvable_s_index` and `min_dist_ineq_resolvable_resolve` are not in the slice).
+    /// If `min_dist_ineq_resolvable` gives 31 (`min_dist_ineq_resolvable_s_index` and
+    /// `min_dist_ineq_resolvable_resolve` are not in the slice), and for the panics of
+    /// `locally_numerical_resolvable`.
     fn locally_resolvable(&self, g: Id<GNode>, u: &ResolvingUtil) -> i32 {
-        if u.v != 0 {
-            not_in_slice(
-                "DCM2_g_node::locally_numerical_resolvable of a bond with a variable",
-                0x90_9090,
-                "N.3",
-            );
+        let code = self.locally_numerical_resolvable(g, u.v);
+        if code != 0 {
+            return code;
         }
         if self.min_dist_ineq_resolvable(g) != 0 {
             not_in_slice("the code 31 of min_dist_ineq_resolvable", 0x6f_0f40, "N.3 part l");
@@ -1062,9 +1061,15 @@ impl<F: Application> System<F> {
                 }
             }
         }
-        // GEN (0x914d58). No variable dimension, no internal equal dimension, and e = v = 0 in the slice.
+        // GEN (0x914d58). No internal equal dimension, and e = v = 0 in the slice.
         if !want {
             return 1;
+        }
+        // 0x914d63 thru 0x914db1: a d node with a variable (`resolve_as_variable_dimension`, slot 91, whose base
+        // function reads d +128) gives the level 2 (0x914cd0). Measured with `gdb` in `x2_comsol_fillet` (step 1135):
+        // the point 58 with the DISTANCE 62 of the variable 64 asks no R of its partners.
+        if self.dimension_has_variable(e1.d) || self.dimension_has_variable(e2.d) {
+            return 2;
         }
         // 0x914de8 thru 0x914e11: the mode 0 with the set bond type 1 goes to 0x916981. Interpretation from the
         // disassembly, not measured: that path goes back to 0x914e17 also for the code 6, and it does not read the
