@@ -195,7 +195,10 @@ impl<F: Application> System<F> {
             for &g in &g_fixed {
                 let kind = self.geometry(g).kind;
                 assert!(
-                    matches!(kind, GeometryKind::POINT | GeometryKind::LINE | GeometryKind::CIRCLE),
+                    matches!(
+                        kind,
+                        GeometryKind::POINT | GeometryKind::LINE | GeometryKind::CIRCLE | GeometryKind::SPLINE
+                    ),
                     "the between-fixed constraints of a fixed geometry of type {} are not ported: task K.3",
                     kind.0
                 );
@@ -211,24 +214,22 @@ impl<F: Application> System<F> {
     }
 
     /// `DCM2_between_fixed::add_coincidents` (0x262540): a coincident (type 6) for each fixed point on a fixed line,
-    /// then for each fixed point on a fixed circle. `g_fixed` is the list "g_fixed" from its head. O(p·c).
+    /// then on a fixed geometry of the types 2, 3, or 12 (decompiled line 169), then on a fixed geometry of the types 4
+    /// thru 6 (line 211, a spline is 5). The other types go into no group. `g_fixed` is the list "g_fixed" from its
+    /// head. O(p·c).
     ///
     /// # Panics
     ///
     /// For the large model (more than 10000 points and more than 10000 lines, `add_fast_point_line_coincidents`).
     fn add_coincidents(&mut self, b: BetweenFixed, g_fixed: &[Id<GNode>]) {
-        let of = |kind: GeometryKind| -> Vec<Id<GNode>> {
+        let of = |kinds: &[i32]| -> Vec<Id<GNode>> {
             g_fixed
                 .iter()
                 .copied()
-                .filter(|&g| self.geometry(g).kind == kind)
+                .filter(|&g| kinds.contains(&self.geometry(g).kind.0))
                 .collect()
         };
-        let (points, lines, circles) = (
-            of(GeometryKind::POINT),
-            of(GeometryKind::LINE),
-            of(GeometryKind::CIRCLE),
-        );
+        let (points, lines, circles, others) = (of(&[0]), of(&[1]), of(&[2, 3, 12]), of(&[4, 5, 6]));
         if points.is_empty() {
             return;
         }
@@ -238,6 +239,7 @@ impl<F: Application> System<F> {
         );
         self.add_point_curve_coincidents(b, &points, &lines);
         self.add_point_curve_coincidents(b, &points, &circles);
+        self.add_point_curve_coincidents(b, &points, &others);
     }
 
     /// `DCM2_between_fixed::add_point_curve_coincidents(P, X)` (0x261c70): for each point p, then for each curve c,
@@ -341,6 +343,10 @@ impl<F: Application> System<F> {
     ///
     /// The byte +32 (decompiled line 209) acts only on a pair that `DCM2_can_be_simple_tangent` refuses, and the
     /// lines and the circles of the slice are simple tangents.
+    ///
+    /// # Panics
+    ///
+    /// For a pair with a spline (a tangent type, mask 0x3C107E of `DCM2_tangent_geometry_type`, 0x5c15d0): task B.3.
     fn add_tangents(&mut self, b: BetweenFixed, g_fixed: &[Id<GNode>]) {
         let kind = |s: &Self, g: Id<GNode>| s.geometry(g).kind;
         let (mut n, mut lines) = (0, 0);
@@ -378,6 +384,11 @@ impl<F: Application> System<F> {
                 if partners.contains(&j) || !both_curves || (alone.contains(&i) && alone.contains(&j)) {
                     continue;
                 }
+                assert!(
+                    kind(self, i) != GeometryKind::SPLINE && kind(self, j) != GeometryKind::SPLINE,
+                    "DCM2_can_be_tangent and DCM2_geometries_tangent (0x5cd530) of a spline in \
+                     DCM2_between_fixed::add_tangents (0x261000) come with task B.3"
+                );
                 if tangent(self.value(i), self.value(j), linear) {
                     self.make_between_fixed(b, i, j, ConstraintKind::TANGENT);
                     self.flag_identicals(j, &mut partners);
@@ -1075,6 +1086,52 @@ mod tests {
         let e = s.make_between_fixed(b, g[0], g[1], ConstraintKind::PERPENDICULAR);
         assert_eq!(s.d_nodes[e].data.pp_alignment(), 5);
         assert_ne!(s.d_nodes[e].data.flags & MEASURED_SIDE, 0);
+        s.erase_d_list(b.list);
+        s.drop_d_list(b.list);
+    }
+
+    #[test]
+    fn a_fixed_point_gets_a_coincident_with_a_fixed_line_and_not_with_a_fixed_spline() {
+        use crate::system::spline::SplineInput;
+        use crate::system::spline::bits::{CP_VECTORS, KNOT_VECTOR};
+        let mut app = TestApp::default();
+        app.shapes.insert(1, Shape::Point([0.0, 0.0]));
+        app.shapes.insert(2, Shape::Line([0.0, 0.0], [1.0, 0.0]));
+        let mut s = System::new(app, 1.0e-8, 1000.0);
+        let p = s.add_g(AppPtr::from_addr(1)).expect("a point");
+        let l = s.add_g(AppPtr::from_addr(2)).expect("a line");
+        // The spline of `b3_spline_point` starts at the point, but the original compares L with 999.0 for a spline.
+        let knots = [0.0, 0.0, 0.0, 0.5, 1.0, 1.0, 1.0];
+        let vectors = [[0.0, 0.0], [1.0, 2.0], [3.0, 2.0], [4.0, 0.0]];
+        let data = SplineInput {
+            mask: 0x5c7,
+            given: KNOT_VECTOR | CP_VECTORS,
+            degree: 2,
+            cp_n: 4,
+            knots: &knots,
+            cp_vectors: &vectors,
+            ..SplineInput::default()
+        };
+        let c = s.add_spline_g(AppPtr::from_addr(9), &data).node.expect("a spline");
+        for g in [p, l, c] {
+            s.fix(g);
+        }
+        let b = BetweenFixed {
+            system: s.main,
+            list: s.temporary_d_list(s.main),
+            in_partition: true,
+        };
+        s.add_simple_constraints(b);
+        // The line and the spline have only between-fixed bonds after the coincident, thus they get no tangent test.
+        let made = nodes_of(&s.d_nodes, &s.d_lists, b.list);
+        assert_eq!(made.len(), 1);
+        let d = &s.d_nodes[made[0]];
+        let ends = [s.bonds[d.bonds[0]].g_node, s.bonds[d.bonds[1]].g_node];
+        assert_eq!(
+            (d.kind, d.flags & BETWEEN_FIXED),
+            (ConstraintKind::COINCIDENT, BETWEEN_FIXED)
+        );
+        assert!(ends.contains(&p) && ends.contains(&l));
         s.erase_d_list(b.list);
         s.drop_d_list(b.list);
     }

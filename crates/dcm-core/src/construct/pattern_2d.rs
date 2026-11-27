@@ -77,7 +77,7 @@ mod tests {
 
     /// The bond of the moving point of `p4_pattern_2d`: the point (2.25, 1.75), the fixed point at the origin, and
     /// the 2D pattern with the values 2 and 1 along x and y.
-    fn bond(multipliers: [i32; 2]) -> BondData {
+    fn bond(multipliers: [i32; 2]) -> BondData<'static> {
         let pattern = BondGeometry::new(
             GeometryKind::PATTERN_2D,
             GeometryValue::Pattern2d {

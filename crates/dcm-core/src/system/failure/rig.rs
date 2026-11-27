@@ -317,7 +317,7 @@ impl<F: Application> System<F> {
     /// # Panics
     ///
     /// If the geometry has no cached value (option 10000 off).
-    fn rig_geometry(&self, g: Id<GNode>) -> BondGeometry {
+    fn rig_geometry(&self, g: Id<GNode>) -> BondGeometry<'_> {
         self.bond_geometry(g)
     }
 

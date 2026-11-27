@@ -144,7 +144,7 @@ mod tests {
         }
     }
 
-    fn line(p: [f64; 2], d: [f64; 2]) -> BondGeometry {
+    fn line(p: [f64; 2], d: [f64; 2]) -> BondGeometry<'static> {
         BondGeometry::new(
             GeometryKind::LINE,
             GeometryValue::Line {
@@ -154,7 +154,7 @@ mod tests {
         )
     }
 
-    fn point(p: [f64; 2]) -> BondGeometry {
+    fn point(p: [f64; 2]) -> BondGeometry<'static> {
         BondGeometry::new(
             GeometryKind::POINT,
             GeometryValue::Point {
@@ -163,7 +163,7 @@ mod tests {
         )
     }
 
-    fn circle(kind: GeometryKind, c: [f64; 2], radius: f64) -> BondGeometry {
+    fn circle(kind: GeometryKind, c: [f64; 2], radius: f64) -> BondGeometry<'static> {
         BondGeometry::new(
             kind,
             GeometryValue::Circle {

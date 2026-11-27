@@ -91,7 +91,7 @@ mod tests {
     use crate::model::kinds::{ConstraintKind, GeometryKind};
     use crate::model::view::TransformSlots;
 
-    fn point(x: f64, y: f64) -> BondGeometry {
+    fn point(x: f64, y: f64) -> BondGeometry<'static> {
         BondGeometry {
             kind: GeometryKind::POINT,
             value: GeometryValue::Point {
