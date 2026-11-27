@@ -1,0 +1,1386 @@
+//! The import of a journal of the original DCM into a scenario of the oracle (task X.2).
+//!
+//! The original writes a journal of each API call and each callback, with all inputs, all answers of the application,
+//! and all results (notes, sections 78 and 125). [`import`] reads the journal of one dimension system of an
+//! application, and makes a [`Scenario`] that gives the same API calls to the original. The answers of the callbacks
+//! give the shapes, the dimensions, their changes, and the answers of the query callbacks. [`normal_form`] gives a
+//! text of a journal with no pointer values and no times, thus two journals of the same calls agree line by line.
+//!
+//! # How to record a COMSOL session
+//!
+//! The commands use the directory `/tmp/x2` and the COMSOL 6.4 of `/home/grigory/comsol`. Do not change a file of
+//! COMSOL. Use the batch mode only.
+//!
+//! 1. Make the preload shim (its source has the full description):
+//!    `cc -shared -fPIC -O2 -Wall -Wextra -o /tmp/x2/libdcmjournal.so crates/dcm-oracle/tools/comsol_journal_shim.c -ldl`
+//! 2. Write the model as a Java class with a `run` and a `main` method (for example `/tmp/x2/Model1.java`). The
+//!    security preference of COMSOL blocks `getenv` in Java, thus write the values of the model to the standard
+//!    output stream. Compile the class:
+//!    `comsol compile -prefsdir /tmp/x2/prefs -tmpdir /tmp/x2/tmp -recoverydir /tmp/x2/rec /tmp/x2/Model1.java`
+//! 3. Run the class with the original library and the shim. The variable `DCM_JOURNAL` gives the start of the file
+//!    names, and `DCM_JOURNAL_OPTIONS=1` gives `DCM_JOU_OPT_ON` (the importer reads no transmit section):
+//!    `DCM_JOURNAL=/tmp/x2/j_m1 DCM_JOURNAL_OPTIONS=1 LD_PRELOAD=/tmp/x2/libdcmjournal.so comsol batch -np 1
+//!    -prefsdir /tmp/x2/prefs -tmpdir /tmp/x2/tmp -recoverydir /tmp/x2/rec -inputfile /tmp/x2/Model1.class -nosave`
+//!    Each dimension system N of the process writes `/tmp/x2/j_m1.N.jou`. Each geometry sequence of the model has one
+//!    system. The shim writes one line for each system to the standard error stream. Compare the values of the run
+//!    with a run without the shim: the journal must not change the solve.
+//! 4. Make the scenario. The program writes the scenario and the counts of the steps:
+//!    `cargo run -p dcm-oracle --example import_journal -- scenario /tmp/x2/j_m1.0.jou x2_comsol_model1
+//!    crates/dcm-oracle/scenarios/x2_comsol_model1.json "DESCRIPTION"`
+//! 5. Do a check of the scenario. Play it on the original under `gdb` with a journal, and compare the two normal
+//!    forms with `diff`. The `gdb` script (`/tmp/x2/play_journal.gdb`, the script below) stops at
+//!    `DCM_register_frustum_functions`, and starts a journal of the play (notes, section 125.1):
+//!    `gdb -q -batch -x /tmp/x2/play_journal.gdb --args target/debug/examples/play
+//!    crates/dcm-oracle/scenarios/x2_comsol_model1.json`, then
+//!    `cargo run -p dcm-oracle --example import_journal -- normal /tmp/x2/j_m1.0.jou > /tmp/x2/n_comsol.txt`,
+//!    `cargo run -p dcm-oracle --example import_journal -- normal /tmp/x2/play.jou > /tmp/x2/n_play.txt`, and
+//!    `diff /tmp/x2/n_comsol.txt /tmp/x2/n_play.txt`. Do the check again with `DCM_ORACLE_MATHS=libimf`.
+//!
+//!    ```text
+//!    set language c
+//!    set pagination off
+//!    set confirm off
+//!    set breakpoint pending on
+//!    set debuginfod enabled off
+//!    catch load libdcu2d
+//!    run
+//!    delete
+//!    break DCM_register_frustum_functions
+//!    continue
+//!    set $sys = (long)$rdi
+//!    call (int)DCM_journal_by_name((void*)$sys, "/tmp/x2/play.jou", 1, 0)
+//!    delete
+//!    continue
+//!    quit
+//!    ```
+//! 6. Add the name to the list of [`crate::for_each_scenario`], and write the records with
+//!    `DCM_ORACLE_ONLY=x2_ DCM_ORACLE_BLESS=1 cargo test -p dcm-oracle --test scenarios` (and again with
+//!    `DCM_ORACLE_MATHS=libimf`). Then run `cargo test -p dcm-oracle --test port -- --nocapture`, and add the floors.
+//!
+//! # What the importer accepts
+//!
+//! The journal must start with an empty model (the shim opens it after the constructor), and it must have the
+//! default resolutions. The importer makes a step for each API entry of these names: `DCM_set_option`,
+//! `DCM_set_option2`, `DCM_add_g`, `DCM_add_d`, `DCM_add_d3`, `DCM_add_d4`, `DCM_add_r`, `DCM_fix`, `DCM_reset`,
+//! `DCM_re_evaluate`, `DCM_constraint_balance`, `DCM_undo_evaluation`, and the `DCM_status_*` entries. The registered
+//! table gives the profile: [`Profile::ComsolBatch`] or [`Profile::Comsol`]. A different entry, a different callback,
+//! or a change that the scenario format cannot express, gives an error with the line number of the journal.
+//!
+//! The model of the importer applies each `transform` and `set_radius` of the journal with the arithmetic of the oracle
+//! ([`transform_shape`]). If a geometry or a dimension value of the journal is different from the model at the
+//! start of an API call, the importer adds a `set_shape` or a `set_value` step before the step of the call. A change
+//! inside one call after an output callback of the same geometry is an error.
+
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::fmt;
+
+use crate::frustum::{COMSOL_BATCH_CALLBACKS, COMSOL_CALLBACKS, in_base_set};
+use crate::loader::Error;
+use crate::model::transform_shape;
+use crate::scenario::{DimensionSpec, EnumValue, GeometrySpec, Profile, Scenario, Shape, Step};
+
+/// The comment that a frustum wrapper writes when the library uses its default function.
+const DEFAULT_COMMENT: &str = "No function registered - using default.";
+
+/// The comment of `jou_init` for a journal that starts with nodes in the model.
+const NOT_EMPTY_COMMENT: &str = "# The initial state of this DCM is non-empty.";
+
+/// The API entries that set up a system: the simulated entries of the journal open, the journal calls, and the
+/// registration of the callbacks. The oracle registers the callbacks at the creation of a run, thus at a different
+/// position in the sequence.
+const SETUP: [&str; 9] = [
+    "DCM_dimension_system",
+    "DCM_register_frustum_functions0",
+    "DCM_register_maths_frustum_functions",
+    "DCM_journal_by_name",
+    "DCM_journal",
+    "DCM_journal2",
+    "DCM_enquire_frustum_functions",
+    "DCM_register_frustum_functions",
+    "DCM_delete_dimension_system",
+];
+
+/// The query callbacks that give one enum value for the node of their first argument. The answers go into the map
+/// `answers` of the node (refer to [`crate::model::Model::answer`]).
+const QUERIES: [&str; 8] = [
+    "dd_alignment",
+    "dimension_alignment",
+    "symmetry_alignment",
+    "tangent_alignment",
+    "dimension_rigid",
+    "circle_allow_zero_radius",
+    "circle_allow_inversion",
+    "circular_pattern_alignment",
+];
+
+/// One item of a journal entry: a token, or a group in brackets.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub enum Item {
+    /// A token: a number, a name, a pointer `%0x...`, `NULL`, a text in quotes, or an output value such as `&14`
+    Token(String),
+    /// A group: the opening token (`(`, `&(`, `[`, `&[`, `{`, or `&{`) and the items before its closing token
+    Group(String, Vec<Item>),
+}
+
+impl Item {
+    /// Return the text of a token, or `None` for a group.
+    #[must_use]
+    pub fn token(&self) -> Option<&str> {
+        match self {
+            Self::Token(text) => Some(text),
+            Self::Group(..) => None,
+        }
+    }
+
+    /// Return the items of a group, or `None` for a token.
+    #[must_use]
+    pub fn items(&self) -> Option<&[Self]> {
+        match self {
+            Self::Token(_) => None,
+            Self::Group(_, items) => Some(items),
+        }
+    }
+}
+
+impl fmt::Display for Item {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Token(text) => f.write_str(text),
+            Self::Group(open, items) => {
+                write!(f, "{open}")?;
+                for item in items {
+                    write!(f, " {item}")?;
+                }
+                f.write_str(match open.as_str() {
+                    "[" | "&[" => " ]",
+                    "{" | "&{" => " }",
+                    _ => " )",
+                })
+            }
+        }
+    }
+}
+
+/// One entry of a journal: the two lines of one API call or one callback.
+#[derive(Clone, PartialEq, Debug)]
+pub struct Entry {
+    /// The line number that the library gives to the entry
+    pub number: i64,
+    /// The line of the first line of the entry in the file, from 1
+    pub line: usize,
+    /// The system pointer of an API entry, or `None` for a callback
+    pub system: Option<String>,
+    /// The name, for example `DCM_add_g` or `DCM_point_point`
+    pub name: String,
+    /// The arguments of the first line
+    pub input: Vec<Item>,
+    /// The arguments of the second line, with the values of the output pointers
+    pub output: Vec<Item>,
+    /// The items after `:` on the second line, empty for an entry with no result
+    pub result: Vec<Item>,
+    /// `true` if the library used its default function (the comment `No function registered - using default.`)
+    pub default: bool,
+    /// The index of the entry whose call contains this entry, or `None` for an entry at the top level
+    pub parent: Option<usize>,
+    /// `true` if the journal has the second line of the entry
+    pub complete: bool,
+}
+
+impl Entry {
+    /// Return the result token, or `None` for an entry with no result or a result of more than one item.
+    #[must_use]
+    pub fn result_token(&self) -> Option<&str> {
+        match self.result.as_slice() {
+            [item] => item.token(),
+            _ => None,
+        }
+    }
+}
+
+/// Return the lines of a journal with each wrapped line joined to its next line, with the number of the first line.
+///
+/// The line wrapper of the library ends a line that is too long with `\` (notes, section 125.3). The function removes
+/// the `\` only, and for a comment line it also removes the `# ` at the start of the next line. O(n) in the text.
+#[must_use]
+pub fn join_lines(text: &str) -> Vec<(usize, String)> {
+    let mut lines = Vec::new();
+    let mut pending: Option<(usize, String)> = None;
+    for (index, raw) in text.lines().enumerate() {
+        let (start, mut joined) = match pending.take() {
+            Some((start, mut before)) => {
+                let comment = before.trim_start().starts_with('#');
+                before.push_str(if comment {
+                    raw.strip_prefix("# ").unwrap_or(raw)
+                } else {
+                    raw
+                });
+                (start, before)
+            }
+            None => (index + 1, raw.to_owned()),
+        };
+        if joined.ends_with('\\') {
+            joined.pop();
+            pending = Some((start, joined));
+        } else {
+            lines.push((start, joined));
+        }
+    }
+    lines.extend(pending);
+    lines
+}
+
+/// Split one line of a journal into tokens. A text in quotes is one token, with its escapes. O(n) in the line.
+fn tokens(text: &str) -> Result<Vec<String>, String> {
+    let mut result = Vec::new();
+    let mut chars = text.chars().peekable();
+    loop {
+        while chars.next_if_eq(&' ').is_some() {}
+        let Some(&first) = chars.peek() else {
+            return Ok(result);
+        };
+        let mut token = String::new();
+        if first == '"' {
+            token.push(first);
+            chars.next();
+            loop {
+                match chars.next() {
+                    None => return Err(format!("a text in quotes has no end: {token}")),
+                    Some('\\') => {
+                        token.push('\\');
+                        token.push(chars.next().ok_or("a text in quotes ends with a backslash")?);
+                    }
+                    Some('"') => {
+                        token.push('"');
+                        break;
+                    }
+                    Some(other) => token.push(other),
+                }
+            }
+        } else {
+            while let Some(c) = chars.next_if(|&c| c != ' ') {
+                token.push(c);
+            }
+        }
+        result.push(token);
+    }
+}
+
+/// Return the closing token of an opening token, or `None` for a different token.
+fn closer(token: &str) -> Option<&'static str> {
+    match token {
+        "(" | "&(" => Some(")"),
+        "[" | "&[" => Some("]"),
+        "{" | "&{" => Some("}"),
+        _ => None,
+    }
+}
+
+/// Read the items from `tokens[*pos]` up to the token `close` (included), or up to the end if `close` is `None`.
+fn items(tokens: &[String], pos: &mut usize, close: Option<&str>) -> Result<Vec<Item>, String> {
+    let mut result = Vec::new();
+    loop {
+        let Some(token) = tokens.get(*pos) else {
+            return match close {
+                Some(close) => Err(format!("the group has no closing {close}")),
+                None => Ok(result),
+            };
+        };
+        *pos += 1;
+        if Some(token.as_str()) == close {
+            return Ok(result);
+        }
+        if let Some(inner) = closer(token) {
+            result.push(Item::Group(token.clone(), items(tokens, pos, Some(inner))?));
+        } else if matches!(token.as_str(), ")" | "]" | "}") {
+            return Err(format!("the token {token} closes no group"));
+        } else {
+            result.push(Item::Token(token.clone()));
+        }
+    }
+}
+
+/// Return `true` for the time token `(0.000012)` at the end of a second line.
+fn is_time(token: &str) -> bool {
+    token
+        .strip_prefix('(')
+        .and_then(|rest| rest.strip_suffix(')'))
+        .is_some_and(|inner| !inner.is_empty() && inner.parse::<f64>().is_ok())
+}
+
+/// One parsed line of an entry.
+struct Line {
+    /// The line number of the library
+    number: i64,
+    /// The system pointer of an API line
+    system: Option<String>,
+    /// The name
+    name: String,
+    /// The arguments
+    args: Vec<Item>,
+    /// The result items
+    result: Vec<Item>,
+    /// `true` for a second line (with a time)
+    timed: bool,
+}
+
+/// Parse one line of an entry (not a comment).
+fn parse_line(text: &str) -> Result<Line, String> {
+    let mut tokens = tokens(text.trim_start())?;
+    let timed = tokens.last().is_some_and(|last| is_time(last));
+    if timed {
+        tokens.pop();
+    }
+    let number = tokens
+        .first()
+        .and_then(|token| token.parse::<i64>().ok())
+        .ok_or_else(|| format!("the line does not start with a line number: {text}"))?;
+    let api = tokens.len() > 2 && tokens[1].starts_with('%') && tokens[2] == "->";
+    let mut pos = if api { 3 } else { 1 };
+    if tokens.get(pos).is_some_and(|token| token == "[") {
+        // A thread tag `[ task : n ]` (notes, section 125.3): the importer ignores it.
+        pos += 1;
+        items(&tokens, &mut pos, Some("]"))?;
+    }
+    let name = tokens.get(pos).cloned().ok_or("the line has no name")?;
+    pos += 1;
+    if tokens.get(pos).map(String::as_str) != Some("(") {
+        return Err(format!("the name {name} has no ( after it"));
+    }
+    pos += 1;
+    let args = items(&tokens, &mut pos, Some(")"))?;
+    let result = match tokens.get(pos).map(String::as_str) {
+        None => Vec::new(),
+        Some(":") => {
+            pos += 1;
+            items(&tokens, &mut pos, None)?
+        }
+        Some(other) => return Err(format!("the token {other} after the arguments of {name} is not ':'")),
+    };
+    Ok(Line {
+        number,
+        system: api.then(|| tokens[1].clone()),
+        name,
+        args,
+        result,
+        timed,
+    })
+}
+
+/// Read the entries of a journal, in the sequence of their first lines.
+///
+/// The function joins the wrapped lines, and pairs the two lines of each entry by its line number with a stack. An
+/// entry between the two lines of a different entry is a callback of that call ([`Entry::parent`]). A comment line
+/// other than the default comment has no effect. O(n) in the text.
+///
+/// # Errors
+///
+/// If a line is not a correct entry, or if a second line does not agree with the open entry.
+pub fn parse_journal(text: &str) -> Result<Vec<Entry>, Error> {
+    let mut entries: Vec<Entry> = Vec::new();
+    let mut open: Vec<usize> = Vec::new();
+    for (line, text) in join_lines(text) {
+        let body = text.trim_start();
+        if body.is_empty() {
+            continue;
+        }
+        if let Some(comment) = body.strip_prefix('#') {
+            if comment.trim() == DEFAULT_COMMENT
+                && let Some(&top) = open.last()
+            {
+                entries[top].default = true;
+            }
+            continue;
+        }
+        let parsed = parse_line(body).map_err(|cause| Error::new(format!("journal line {line}: {cause}")))?;
+        if parsed.timed {
+            let top = open
+                .pop()
+                .ok_or_else(|| Error::new(format!("journal line {line}: a second line with no first line")))?;
+            let entry = &mut entries[top];
+            if entry.number != parsed.number || entry.name != parsed.name {
+                return Err(Error::new(format!(
+                    "journal line {line}: the second line {} {} does not agree with the open entry {} {} of line {}",
+                    parsed.number, parsed.name, entry.number, entry.name, entry.line
+                )));
+            }
+            entry.output = parsed.args;
+            entry.result = parsed.result;
+            entry.complete = true;
+        } else {
+            open.push(entries.len());
+            entries.push(Entry {
+                number: parsed.number,
+                line,
+                system: parsed.system,
+                name: parsed.name,
+                input: parsed.args,
+                output: Vec::new(),
+                result: Vec::new(),
+                default: false,
+                parent: open.len().checked_sub(2).map(|below| open[below]),
+                complete: false,
+            });
+        }
+    }
+    Ok(entries)
+}
+
+/// The result of [`import`].
+#[derive(Clone, PartialEq, Debug)]
+pub struct Import {
+    /// The scenario
+    pub scenario: Scenario,
+    /// The number of API entries of the journal that became steps
+    pub api_steps: usize,
+    /// The number of `set_shape` and `set_value` steps
+    pub edits: usize,
+    /// The number of callback entries that the importer read
+    pub callbacks: usize,
+    /// The number of callback entries of default functions of the library, which the oracle does not record
+    pub defaults: usize,
+}
+
+/// A part of a geometry that one read callback gives.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Part {
+    /// `point_point`
+    Point,
+    /// `line_point`
+    LinePoint,
+    /// `line_direction`
+    LineDirection,
+    /// `circle_center`
+    Center,
+    /// `circle_radius`
+    Radius,
+}
+
+impl Part {
+    /// Return the part of the read callback `name`, or `None` for a different callback.
+    fn of(name: &str) -> Option<Self> {
+        Some(match name {
+            "point_point" => Self::Point,
+            "line_point" => Self::LinePoint,
+            "line_direction" => Self::LineDirection,
+            "circle_center" => Self::Center,
+            "circle_radius" => Self::Radius,
+            _ => return None,
+        })
+    }
+
+    /// Return the values of the part in `shape`, or `None` if the part does not apply to the shape.
+    fn get(self, shape: &Shape) -> Option<Vec<f64>> {
+        match (self, shape) {
+            (Self::Point, Shape::Point(p)) | (Self::LinePoint, Shape::Line { point: p, .. }) => Some(p.to_vec()),
+            (Self::LineDirection, Shape::Line { direction, .. }) => Some(direction.to_vec()),
+            (Self::Center, Shape::Circle { center, .. }) => Some(center.to_vec()),
+            (Self::Radius, Shape::Circle { radius, .. }) => Some(vec![*radius]),
+            _ => None,
+        }
+    }
+
+    /// Write `values` into the part of `shape`. The caller makes sure that the part applies to the shape.
+    fn set(self, shape: &mut Shape, values: &[f64]) {
+        let pair = |values: &[f64]| [values[0], values[1]];
+        match (self, shape) {
+            (Self::Point, Shape::Point(p)) | (Self::LinePoint, Shape::Line { point: p, .. }) => *p = pair(values),
+            (Self::LineDirection, Shape::Line { direction, .. }) => *direction = pair(values),
+            (Self::Center, Shape::Circle { center, .. }) => *center = pair(values),
+            (Self::Radius, Shape::Circle { radius, .. }) => *radius = values[0],
+            _ => {}
+        }
+    }
+}
+
+/// The parts of a new geometry that the callbacks of its `DCM_add_g` give.
+#[derive(Default)]
+struct Builder {
+    /// The answer of `g_identify`
+    kind: Option<String>,
+    /// The values of each part
+    parts: Vec<(Part, Vec<f64>)>,
+    /// The answers of the query callbacks for the new geometry
+    answers: Vec<(String, EnumValue)>,
+}
+
+impl Builder {
+    /// Return the values of `part`, if a callback gave them.
+    fn part(&self, part: Part) -> Option<[f64; 2]> {
+        self.parts
+            .iter()
+            .find(|(known, _)| *known == part)
+            .map(|(_, values)| [values[0], values.get(1).copied().unwrap_or(0.0)])
+    }
+
+    /// Make the shape from the type and the parts.
+    fn shape(&self) -> Result<Shape, String> {
+        let need = |part: Part| self.part(part).ok_or(format!("the add gives no {part:?}"));
+        match self.kind.as_deref() {
+            Some("DCM_POINT") => Ok(Shape::Point(need(Part::Point)?)),
+            Some("DCM_LINE") => Ok(Shape::Line {
+                point: need(Part::LinePoint)?,
+                direction: need(Part::LineDirection)?,
+            }),
+            Some("DCM_CIRCLE") => Ok(Shape::Circle {
+                center: need(Part::Center)?,
+                radius: need(Part::Radius)?[0],
+            }),
+            Some(other) => Err(format!("the importer has no rule for the geometry type {other}")),
+            None => Err("the add of the geometry gives no g_identify".to_owned()),
+        }
+    }
+}
+
+/// The state of one API call during the import.
+#[derive(Default)]
+struct Call {
+    /// The id of the geometry that the call adds
+    adding: Option<u32>,
+    /// The parts of that geometry
+    builder: Builder,
+    /// The geometries that an output callback of this call changed
+    touched: HashSet<u32>,
+    /// The geometries that need a `set_shape` before the step, in sequence, with the shape that the reads of the call
+    /// give (before the outputs of the call)
+    shapes: Vec<(u32, Shape)>,
+    /// The dimensions that need a `set_value` before the step, in sequence
+    values: Vec<u32>,
+}
+
+/// The state of the import.
+#[derive(Default)]
+struct Importer {
+    /// The id of each application pointer
+    apps: HashMap<String, u32>,
+    /// The id of each node pointer that an add gave
+    nodes: HashMap<String, u32>,
+    /// The last id
+    last_id: u32,
+    /// The geometries, in the sequence of their adds
+    geometry: Vec<GeometrySpec>,
+    /// The dimensions, in the sequence of their adds
+    dimensions: Vec<DimensionSpec>,
+    /// The index of each id in `geometry` (`true`) or in `dimensions` (`false`)
+    index: HashMap<u32, (bool, usize)>,
+    /// The shape of each geometry in the model of the oracle
+    shapes: HashMap<u32, Shape>,
+    /// The value of each dimension in the model of the oracle, `None` before the first `dimension_value`
+    values: HashMap<u32, Option<f64>>,
+    /// The help points of the model of the oracle, by (dimension, geometry)
+    help: HashMap<(u32, u32), [f64; 2]>,
+    /// The (dimension, geometry) pairs of each `dimension_point`
+    asked: HashSet<(u32, u32)>,
+    /// The profile of the registered table
+    profile: Option<Profile>,
+    /// `true` after `DCM_delete_dimension_system`
+    deleted: bool,
+    /// The steps
+    steps: Vec<Step>,
+    /// The counts of [`Import`]
+    counts: [usize; 4],
+}
+
+/// Return the number of a token, or an error.
+fn number(item: Option<&Item>) -> Result<f64, String> {
+    let token = item.and_then(Item::token).ok_or("a number is missing")?;
+    token
+        .parse::<f64>()
+        .map_err(|_| format!("the token {token} is not a number"))
+}
+
+/// Return the numbers of a group (for example `&( 1 2 )`), or of a group of groups (a matrix), in sequence.
+fn numbers(item: Option<&Item>) -> Result<Vec<f64>, String> {
+    let items = item.and_then(Item::items).ok_or("a group of numbers is missing")?;
+    let mut result = Vec::new();
+    for inner in items {
+        match inner {
+            Item::Token(_) => result.push(number(Some(inner))?),
+            Item::Group(..) => result.extend(numbers(Some(inner))?),
+        }
+    }
+    Ok(result)
+}
+
+/// Return the token of an item, or an error.
+fn token<'a>(item: Option<&'a Item>, what: &str) -> Result<&'a str, String> {
+    item.and_then(Item::token)
+        .ok_or_else(|| format!("the {what} is missing"))
+}
+
+/// Return the names of the registered fields of a frustum table `&{ { "name" PTR } ... }`, in sequence.
+fn registered(table: Option<&Item>) -> Result<Vec<String>, String> {
+    let pairs = table.and_then(Item::items).ok_or("the frustum table is missing")?;
+    let mut names = Vec::new();
+    for pair in pairs {
+        let fields = pair.items().ok_or("a field of the frustum table is not a group")?;
+        let name = token(fields.first(), "field name")?.trim_matches('"');
+        if token(fields.get(1), "field pointer")? != "NULL" {
+            names.push(name.to_owned());
+        }
+    }
+    Ok(names)
+}
+
+/// Return the profile whose base set is the registered fields `names`.
+fn profile_of(names: &[String]) -> Result<Profile, String> {
+    let set: BTreeSet<&str> = names.iter().map(String::as_str).collect();
+    for (profile, base) in [
+        (Profile::ComsolBatch, COMSOL_BATCH_CALLBACKS),
+        (Profile::Comsol, COMSOL_CALLBACKS.as_slice()),
+    ] {
+        if set == base.iter().copied().collect::<BTreeSet<&str>>() {
+            return Ok(profile);
+        }
+    }
+    Err(format!(
+        "the registered table ({} fields) is not the table of a profile of COMSOL: {names:?}",
+        names.len()
+    ))
+}
+
+impl Importer {
+    /// Return a new id for the application pointer `app`.
+    fn new_id(&mut self, app: &str) -> Result<u32, String> {
+        if self.apps.contains_key(app) {
+            return Err(format!("the application pointer {app} comes in a second add"));
+        }
+        self.last_id += 1;
+        self.apps.insert(app.to_owned(), self.last_id);
+        Ok(self.last_id)
+    }
+
+    /// Return the id of an application pointer.
+    fn app(&self, item: Option<&Item>) -> Result<u32, String> {
+        let pointer = token(item, "application pointer")?;
+        self.apps
+            .get(pointer)
+            .copied()
+            .ok_or_else(|| format!("the application pointer {pointer} has no add before it"))
+    }
+
+    /// Return the id of a node pointer.
+    fn node(&self, item: Option<&Item>) -> Result<u32, String> {
+        let pointer = token(item, "node pointer")?;
+        self.nodes
+            .get(pointer)
+            .copied()
+            .ok_or_else(|| format!("the node pointer {pointer} is not the result of an add"))
+    }
+
+    /// Return the answer map of the geometry or the dimension `id`.
+    fn answers(&mut self, id: u32) -> Result<&mut BTreeMap<String, EnumValue>, String> {
+        match self.index.get(&id) {
+            Some(&(true, index)) => Ok(&mut self.geometry[index].answers),
+            Some(&(false, index)) => Ok(&mut self.dimensions[index].answers),
+            None => Err(format!("the id {id} is not a geometry or a dimension")),
+        }
+    }
+
+    /// Return the dimension `id`.
+    fn dimension(&mut self, id: u32) -> Result<&mut DimensionSpec, String> {
+        match self.index.get(&id) {
+            Some(&(false, index)) => Ok(&mut self.dimensions[index]),
+            _ => Err(format!("the id {id} is not a dimension")),
+        }
+    }
+
+    /// Read one API entry and its callbacks, and add the steps of the entry.
+    fn api(&mut self, entries: &[Entry], children: &[usize], entry: &Entry) -> Result<(), String> {
+        let name = entry.name.as_str();
+        let args = &entry.output;
+        if self.deleted {
+            return Err("an API entry after DCM_delete_dimension_system".to_owned());
+        }
+        match name {
+            "DCM_dimension_system" => {
+                let default = [Some("1e-08"), Some("999.99999999999989")];
+                if [args.first(), args.get(1)].map(|item| item.and_then(Item::token)) != default {
+                    return Err("the importer accepts only the default resolutions".to_owned());
+                }
+            }
+            "DCM_register_frustum_functions" => {
+                let profile = profile_of(&registered(entry.input.first())?)?;
+                if self.profile.is_some_and(|known| known != profile) {
+                    return Err("a second registration changes the table".to_owned());
+                }
+                self.profile = Some(profile);
+            }
+            // The runner deletes the system after the last step. Its callbacks (`erased_node`) need no step.
+            "DCM_delete_dimension_system" => self.deleted = true,
+            _ => {}
+        }
+        if SETUP.contains(&name) {
+            return Ok(());
+        }
+        let step = match name {
+            "DCM_set_option" => Some(Step::SetOption {
+                option: EnumValue::Name(token(args.first(), "option")?.to_owned()),
+            }),
+            "DCM_set_option2" => Some(Step::SetOption2 {
+                key: int(args.first())?,
+                value: int(args.get(1))?,
+            }),
+            "DCM_add_g" => {
+                let id = self.new_id(token(args.first(), "application pointer")?)?;
+                self.callbacks(entries, children, Some(id))?;
+                self.register_node(entry, id)?;
+                Some(Step::Add { id })
+            }
+            "DCM_add_d" | "DCM_add_d3" | "DCM_add_d4" | "DCM_add_r" => {
+                let id = self.new_id(token(args.first(), "application pointer")?)?;
+                let geometry = args[1..]
+                    .iter()
+                    .map(|item| self.node(Some(item)))
+                    .collect::<Result<Vec<_>, _>>()?;
+                self.index.insert(id, (false, self.dimensions.len()));
+                self.dimensions.push(DimensionSpec {
+                    id,
+                    d_type: EnumValue::Int(-1),
+                    value: 0.0,
+                    geometry,
+                    answers: BTreeMap::new(),
+                    multipliers: Vec::new(),
+                    help_parameters: BTreeMap::new(),
+                    parameters: None,
+                    help_points: BTreeMap::new(),
+                });
+                self.values.insert(id, None);
+                self.callbacks(entries, children, None)?;
+                if self.dimension(id)?.d_type == EnumValue::Int(-1) {
+                    return Err(format!("the add of the dimension {id} gives no dimension_type"));
+                }
+                self.register_node(entry, id)?;
+                Some(Step::Add { id })
+            }
+            "DCM_fix" => Some(Step::Fix {
+                id: self.node(args.first())?,
+            }),
+            "DCM_reset" => Some(Step::Reset {
+                n: match token(args.first(), "argument")? {
+                    "FALSE" => 0,
+                    "TRUE" => 1,
+                    other => return Err(format!("the argument {other} of DCM_reset is not TRUE or FALSE")),
+                },
+            }),
+            "DCM_re_evaluate" => {
+                let pattern: Vec<&str> = args.iter().filter_map(Item::token).collect();
+                let flag = match pattern.as_slice() {
+                    ["0", "NULL", "TRUE", "DCM_STANDARD_SOLVE"] => 1,
+                    ["0", "NULL", "FALSE", "DCM_STANDARD_SOLVE"] => 0,
+                    _ => return Err(format!("the importer has no step for DCM_re_evaluate {pattern:?}")),
+                };
+                Some(Step::ReEvaluate { flag })
+            }
+            "DCM_constraint_balance" => Some(Step::ConstraintBalance),
+            "DCM_undo_evaluation" => Some(Step::UndoEvaluation {
+                mode: EnumValue::Name(token(args.first(), "mode")?.to_owned()),
+            }),
+            _ if name.starts_with("DCM_status_") => Some(Step::Status {
+                id: self.node(args.first())?,
+            }),
+            _ => return Err(format!("the importer has no rule for the API entry {name}")),
+        };
+        if !matches!(
+            name,
+            "DCM_add_g" | "DCM_add_d" | "DCM_add_d3" | "DCM_add_d4" | "DCM_add_r"
+        ) {
+            self.callbacks(entries, children, None)?;
+        }
+        if let Some(step) = step {
+            self.steps.push(step);
+            self.counts[0] += 1;
+        }
+        Ok(())
+    }
+
+    /// Keep the node pointer that an add gives. A null result gives no node.
+    fn register_node(&mut self, entry: &Entry, id: u32) -> Result<(), String> {
+        let pointer = entry.result_token().ok_or("the add has no result")?;
+        if pointer != "NULL" {
+            self.nodes.insert(pointer.to_owned(), id);
+        }
+        Ok(())
+    }
+
+    /// Read the callbacks of one API call. Put the edits that the call needs before its step, and add a new geometry.
+    fn callbacks(&mut self, entries: &[Entry], children: &[usize], adding: Option<u32>) -> Result<(), String> {
+        let mut call = Call {
+            adding,
+            ..Call::default()
+        };
+        for &child in children {
+            let profile = self
+                .profile
+                .ok_or("a callback comes before the registration of the table")?;
+            let entry = &entries[child];
+            let short = entry.name.strip_prefix("DCM_").unwrap_or(&entry.name);
+            if entry.default {
+                if in_base_set(profile, short) {
+                    return Err(format!(
+                        "the library uses its default for {short}, which the profile registers"
+                    ));
+                }
+                self.counts[3] += 1;
+                continue;
+            }
+            if !in_base_set(profile, short) {
+                return Err(format!("the callback {short} is not in the profile {profile:?}"));
+            }
+            self.counts[2] += 1;
+            self.callback(&mut call, short, entry)
+                .map_err(|cause| format!("{cause} (callback at journal line {})", entry.line))?;
+        }
+        if let Some(id) = adding {
+            let shape = call.builder.shape()?;
+            self.index.insert(id, (true, self.geometry.len()));
+            self.geometry.push(GeometrySpec {
+                id,
+                shape: shape.clone(),
+                answers: BTreeMap::new(),
+            });
+            self.shapes.insert(id, shape);
+            for (name, value) in std::mem::take(&mut call.builder.answers) {
+                self.answers(id)?.insert(name, value);
+            }
+        }
+        let edits: Vec<Step> = std::mem::take(&mut call.shapes)
+            .into_iter()
+            .map(|(id, shape)| Step::SetShape { id, shape })
+            .chain(
+                call.values
+                    .iter()
+                    .filter_map(|&id| self.values[&id].map(|value| Step::SetValue { id, value })),
+            )
+            .collect();
+        self.counts[1] += edits.len();
+        self.steps.extend(edits);
+        Ok(())
+    }
+
+    /// Read one callback of a call.
+    fn callback(&mut self, call: &mut Call, name: &str, entry: &Entry) -> Result<(), String> {
+        let args = &entry.output;
+        let result = entry.result_token();
+        if let Some(part) = Part::of(name) {
+            let (values, app) = if part == Part::Radius {
+                (vec![number(entry.result.first())?], args.first())
+            } else {
+                (numbers(args.first())?, args.get(1))
+            };
+            let id = self.app(app)?;
+            return self.read_part(call, id, part, &values);
+        }
+        match name {
+            "g_identify" => {
+                let id = self.app(args.first())?;
+                let kind = result.ok_or("g_identify has no result")?;
+                if call.adding == Some(id) && !self.shapes.contains_key(&id) {
+                    call.builder.kind = Some(kind.to_owned());
+                }
+            }
+            "dimension_type" => {
+                let id = self.app(args.first())?;
+                let kind = EnumValue::Name(result.ok_or("dimension_type has no result")?.to_owned());
+                let dimension = self.dimension(id)?;
+                if dimension.d_type == EnumValue::Int(-1) {
+                    dimension.d_type = kind;
+                } else if dimension.d_type != kind {
+                    return Err(format!("the type of the dimension {id} changes"));
+                }
+            }
+            "dimension_value" => {
+                let id = self.app(args.first())?;
+                let value = number(entry.result.first())?;
+                match self
+                    .values
+                    .get(&id)
+                    .copied()
+                    .ok_or("dimension_value of a node that is not a dimension")?
+                {
+                    None => {
+                        self.values.insert(id, Some(value));
+                        self.dimension(id)?.value = value;
+                    }
+                    Some(known) if known.to_bits() == value.to_bits() => {}
+                    Some(_) if call.values.contains(&id) => {
+                        return Err(format!("the value of the dimension {id} changes inside one call"));
+                    }
+                    Some(_) => {
+                        self.values.insert(id, Some(value));
+                        call.values.push(id);
+                    }
+                }
+            }
+            "dimension_point" => self.help_point(entry)?,
+            "dimension_point_update" => {
+                let (d, g) = (self.app(args.get(1))?, self.app(args.get(2))?);
+                let point = numbers(args.first())?;
+                if let Some(known) = self.help.get_mut(&(d, g)) {
+                    *known = [point[0], point[1]];
+                }
+            }
+            "transform" => {
+                let m: [f64; 9] = numbers(args.first())?
+                    .try_into()
+                    .map_err(|_| "the transform has not nine values")?;
+                let id = self.app(args.get(1))?;
+                let shape = self.shapes.get_mut(&id).ok_or("a transform of a node with no shape")?;
+                transform_shape(shape, &m);
+                call.touched.insert(id);
+            }
+            "set_radius" => {
+                let value = number(args.first())?;
+                let id = self.app(args.get(1))?;
+                match self.shapes.get_mut(&id) {
+                    Some(Shape::Circle { radius, .. }) => *radius = value,
+                    _ => return Err(format!("set_radius of {id}, which is not a circle")),
+                }
+                call.touched.insert(id);
+            }
+            "directed_distance" if result == Some("DCM_NOT_DIRECTED") => {}
+            "abort_dcm" if result == Some("FALSE") => {}
+            "dimension_half_space"
+                if args.get(3..).is_some_and(|outputs| {
+                    outputs
+                        .iter()
+                        .all(|item| item.token() == Some("&DCM_HALF_SPACE_NOT_SPECIFIED"))
+                }) => {}
+            _ if QUERIES.contains(&name) => {
+                let id = self.app(args.first())?;
+                let answer = EnumValue::Name(result.ok_or("the query has no result")?.to_owned());
+                if call.adding == Some(id) && !self.shapes.contains_key(&id) {
+                    call.builder.answers.push((name.to_owned(), answer));
+                    return Ok(());
+                }
+                let answers = self.answers(id)?;
+                match answers.get(name) {
+                    Some(known) if *known != answer => {
+                        return Err(format!("the answer of {name} for the node {id} changes"));
+                    }
+                    Some(_) => {}
+                    None => {
+                        answers.insert(name.to_owned(), answer);
+                    }
+                }
+            }
+            _ => {
+                return Err(format!(
+                    "the importer has no rule for the callback {name} with the result {result:?}"
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    /// Read one `dimension_point` callback: keep a help point of its first `DCM_TRUE`.
+    fn help_point(&mut self, entry: &Entry) -> Result<(), String> {
+        let args = &entry.output;
+        let (d, g) = (self.app(args.get(1))?, self.app(args.get(2))?);
+        let known = self.help.get(&(d, g)).copied();
+        let first = self.asked.insert((d, g));
+        match (entry.result_token(), known) {
+            (Some("FALSE"), None) => Ok(()),
+            (Some("TRUE"), Some(point)) if numbers(args.first())? == point => Ok(()),
+            (Some("TRUE"), None) if first => {
+                let values = numbers(args.first())?;
+                let point = [values[0], values[1]];
+                self.help.insert((d, g), point);
+                self.dimension(d)?.help_points.insert(g, point);
+                Ok(())
+            }
+            (result, _) => Err(format!(
+                "dimension_point of the dimension {d} on {g} gives {result:?}, and the model has {known:?}: the \
+                 scenario format cannot express it"
+            )),
+        }
+    }
+
+    /// Compare one part of a geometry with the model, and keep a change for a `set_shape` before the step.
+    fn read_part(&mut self, call: &mut Call, id: u32, part: Part, values: &[f64]) -> Result<(), String> {
+        if call.adding == Some(id) && !self.shapes.contains_key(&id) {
+            call.builder.parts.push((part, values.to_vec()));
+            return Ok(());
+        }
+        let shape = self
+            .shapes
+            .get_mut(&id)
+            .ok_or_else(|| format!("{part:?} of {id}, which is not a geometry"))?;
+        let known = part
+            .get(shape)
+            .ok_or_else(|| format!("{part:?} does not apply to the geometry {id}"))?;
+        let same = known.len() == values.len() && known.iter().zip(values).all(|(a, b)| a.to_bits() == b.to_bits());
+        if same {
+            return Ok(());
+        }
+        if call.touched.contains(&id) {
+            return Err(format!(
+                "the geometry {id} changes inside one call after an output: the scenario format cannot express it"
+            ));
+        }
+        part.set(shape, values);
+        match call.shapes.iter_mut().find(|(known, _)| *known == id) {
+            Some((_, edited)) => *edited = shape.clone(),
+            None => call.shapes.push((id, shape.clone())),
+        }
+        Ok(())
+    }
+}
+
+/// Return the integer of a token, or an error.
+fn int(item: Option<&Item>) -> Result<i32, String> {
+    let token = token(item, "integer")?;
+    token
+        .parse::<i32>()
+        .map_err(|_| format!("the token {token} is not an integer"))
+}
+
+/// Make a scenario from the journal `text` of one dimension system.
+///
+/// The ids of the scenario are the sequence of the adds, from 1. O(n) in the entries, plus O(m) for each read of a
+/// geometry with m parts.
+///
+/// # Errors
+///
+/// If the journal is not correct, if it starts with a model that is not empty, or if it has an entry or a change
+/// that the scenario format cannot express. The text gives the line of the journal.
+pub fn import(text: &str, name: &str, description: &str) -> Result<Import, Error> {
+    if text.lines().any(|line| line.trim_end() == NOT_EMPTY_COMMENT) {
+        return Err(Error::new(
+            "the journal starts with nodes in the model: open it before the first add",
+        ));
+    }
+    let entries = parse_journal(text)?;
+    let mut children: Vec<Vec<usize>> = vec![Vec::new(); entries.len()];
+    for (index, entry) in entries.iter().enumerate() {
+        match entry.parent {
+            Some(parent) if entries[parent].parent.is_some() => {
+                return Err(Error::new(format!(
+                    "journal line {}: a callback inside a callback",
+                    entry.line
+                )));
+            }
+            Some(parent) => children[parent].push(index),
+            None if entry.system.is_none() => {
+                return Err(Error::new(format!(
+                    "journal line {}: a callback outside an API call",
+                    entry.line
+                )));
+            }
+            None => {}
+        }
+    }
+    let mut importer = Importer::default();
+    for (index, entry) in entries.iter().enumerate() {
+        if entry.parent.is_some() {
+            continue;
+        }
+        if !entry.complete {
+            return Err(Error::new(format!(
+                "journal line {}: the entry {} has no second line",
+                entry.line, entry.name
+            )));
+        }
+        importer
+            .api(&entries, &children[index], entry)
+            .map_err(|cause| Error::new(format!("journal line {} ({}): {cause}", entry.line, entry.name)))?;
+    }
+    let profile = importer
+        .profile
+        .ok_or_else(|| Error::new("the journal has no DCM_register_frustum_functions"))?;
+    let [api_steps, edits, callbacks, defaults] = importer.counts;
+    Ok(Import {
+        scenario: Scenario {
+            name: name.to_owned(),
+            description: description.to_owned(),
+            resolutions: None,
+            profile,
+            callbacks: Vec::new(),
+            geometry: importer.geometry,
+            patterns: Vec::new(),
+            dimensions: importer.dimensions,
+            variables: Vec::new(),
+            parameters: Vec::new(),
+            equations: Vec::new(),
+            steps: importer.steps,
+            all_numerical: false,
+        },
+        api_steps,
+        edits,
+        callbacks,
+        defaults,
+    })
+}
+
+/// Return the normal form of a journal: one line for each entry after the setup entries (the simulated entries of the
+/// open, the journal calls, the registration, and the delete), with no line numbers, no times, and no pointer values.
+///
+/// An application pointer becomes `app#k`, with k the sequence of its add from 1. A node pointer becomes `node#k`, with
+/// k the sequence of the add that gives it. A different pointer (the system and the output buffers) becomes `%OUT`, and
+/// a text in quotes becomes `"TEXT"`. A callback line starts with two spaces, and the line of a default function of the
+/// library ends with `[default]`. Thus the journal of COMSOL and the journal of a play of its scenario agree line by
+/// line. O(n) in the entries.
+#[must_use]
+pub fn normal_form(entries: &[Entry]) -> Vec<String> {
+    let mut apps: HashMap<&str, usize> = HashMap::new();
+    let mut nodes: HashMap<&str, usize> = HashMap::new();
+    let mut lines = Vec::new();
+    let mut skip: HashSet<usize> = HashSet::new();
+    for (index, entry) in entries.iter().enumerate() {
+        if entry.parent.is_some_and(|parent| skip.contains(&parent)) {
+            skip.insert(index);
+            continue;
+        }
+        if entry.parent.is_none() && SETUP.contains(&entry.name.as_str()) {
+            skip.insert(index);
+            continue;
+        }
+        if entry.parent.is_none() && entry.name.starts_with("DCM_add_") {
+            if let Some(app) = entry.input.first().and_then(Item::token) {
+                let next = apps.len() + 1;
+                apps.entry(app).or_insert(next);
+            }
+            if let Some(node) = entry.result_token().filter(|node| node.starts_with('%')) {
+                let next = nodes.len() + 1;
+                nodes.entry(node).or_insert(next);
+            }
+        }
+        let rename = |text: &str| -> String {
+            if let Some(&k) = apps.get(text) {
+                format!("app#{k}")
+            } else if let Some(&k) = nodes.get(text) {
+                format!("node#{k}")
+            } else if text.starts_with('%') {
+                "%OUT".to_owned()
+            } else if text.starts_with('"') {
+                "\"TEXT\"".to_owned()
+            } else {
+                text.to_owned()
+            }
+        };
+        let mut line = String::new();
+        if entry.parent.is_some() {
+            line.push_str("  ");
+        }
+        line.push_str(&entry.name);
+        line.push_str(" (");
+        let write = |items: &[Item], line: &mut String| {
+            for item in items {
+                line.push(' ');
+                line.push_str(&normal_item(item, &rename));
+            }
+        };
+        let args = if entry.complete { &entry.output } else { &entry.input };
+        write(args, &mut line);
+        line.push_str(" )");
+        if !entry.result.is_empty() {
+            line.push_str(" :");
+            write(&entry.result, &mut line);
+        }
+        if entry.default {
+            line.push_str(" [default]");
+        }
+        if !entry.complete {
+            line.push_str(" [no second line]");
+        }
+        lines.push(line);
+    }
+    lines
+}
+
+/// Return the text of an item with each token renamed by `rename`.
+fn normal_item(item: &Item, rename: &dyn Fn(&str) -> String) -> String {
+    match item {
+        Item::Token(text) => rename(text),
+        Item::Group(open, items) => {
+            let inner: Vec<Item> = items
+                .iter()
+                .map(|item| Item::Token(normal_item(item, rename)))
+                .collect();
+            Item::Group(open.clone(), inner).to_string()
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A small journal in the form of COMSOL: the open, the options, the registration of the batch table, a point and a
+    /// line with a coincidence, a solve with a transform, and an edit of the point.
+    fn journal() -> String {
+        let fields: Vec<String> = crate::frustum::CALLBACKS
+            .iter()
+            .map(|info| {
+                let pointer = if COMSOL_BATCH_CALLBACKS.contains(&info.name) {
+                    "%0x7f00aa"
+                } else {
+                    "NULL"
+                };
+                format!("{{ \"{}\" {pointer} }}", info.name)
+            })
+            .collect();
+        let table = fields.join(" ");
+        format!(
+            "# DCM journal file. Copyright 2025 Siemens.\n\
+             0 %0x7f01 -> DCM_dimension_system ( 1e-08 999.99999999999989 %0x7f02 )\n\
+             0 %0x7f01 -> DCM_dimension_system ( 1e-08 999.99999999999989 %0x7f02 ) (0.000002)\n\
+             4 %0x7f01 -> DCM_set_option ( DCM_OP_CHAIN_SOLVING_ON )\n\
+             4 %0x7f01 -> DCM_set_option ( DCM_OP_CHAIN_SOLVING_ON ) (0.000007)\n\
+             5 %0x7f01 -> DCM_set_option2 ( 17703 0 )\n\
+             5 %0x7f01 -> DCM_set_option2 ( 17703 0 ) : DCM_SET_OPT_OK_CHANGE (0.000002)\n\
+             6 %0x7f01 -> DCM_register_frustum_functions ( &{{ {table} }} )\n\
+             6 %0x7f01 -> DCM_register_frustum_functions ( &{{ {table} }} ) : TRUE (0.000016)\n\
+             7 %0x7f01 -> DCM_add_g ( %0xa1 )\n\
+             \x20   8 DCM_g_identify ( %0xa1 )\n\
+             \x20   8 DCM_g_identify ( %0xa1 ) : DCM_POINT (0.000001)\n\
+             \x20   9 DCM_point_point ( %0x7ffe %0xa1 )\n\
+             \x20   9 DCM_point_point ( &( 0.10000000000000001 -0.5 ) %0xa1 ) (0.000002)\n\
+             7 %0x7f01 -> DCM_add_g ( %0xa1 ) : %0xb1 (0.000051)\n\
+             10 %0x7f01 -> DCM_add_g ( %0xa2 )\n\
+             \x20   11 DCM_g_identify ( %0xa2 )\n\
+             \x20   11 DCM_g_identify ( %0xa2 ) : DCM_LINE (0.000001)\n\
+             \x20   12 DCM_line_point ( %0x7ffe %0xa2 )\n\
+             \x20   12 DCM_line_point ( &( 0 0 ) %0xa2 ) (0.000003)\n\
+             \x20   13 DCM_line_direction ( %0x7ffe %0xa2 )\n\
+             \x20   13 DCM_line_direction ( &( 1 0 ) %0xa2 ) (0.000002)\n\
+             10 %0x7f01 -> DCM_add_g ( %0xa2 ) : %0xb2 (0.000021)\n\
+             14 %0x7f01 -> DCM_add_d ( %0xa3 %0xb1 %0xb2 )\n\
+             \x20   15 DCM_dimension_type ( %0xa3 )\n\
+             \x20   15 DCM_dimension_type ( %0xa3 ) : DCM_COINCIDENT (0.000001)\n\
+             \x20   16 DCM_dimension_point ( %0x7ffd %0xa3 %0xa1 )\n\
+             \x20   16 DCM_dimension_point ( &( 0 0 ) %0xa3 %0xa1 ) : TRUE (0.000001)\n\
+             14 %0x7f01 -> DCM_add_d ( %0xa3 %0xb1 %0xb2 ) : %0xb3 (0.000044)\n\
+             17 %0x7f01 -> DCM_re_evaluate ( 0 NULL TRUE DCM_STANDARD_SOLVE )\n\
+             \x20   18 DCM_g_status ( G_UNKNOWN G_FIXED %0xa1 )\n\
+             \x20   # No function registered - using default.\n\
+             \x20   18 DCM_g_status ( G_UNKNOWN G_FIXED %0xa1 ) (0.000001)\n\
+             \x20   19 DCM_transform ( [ [ 1 0 -0.10000000000000001 ] [ 0 1 0.5 ] [ 0 0 1 ] ] %0xa1 )\n\
+             \x20   19 DCM_transform ( [ [ 1 0 -0.10000000000000001 ] [ 0 1 0.5 ] [ 0 0 1 ] ] %0xa1 ) (0.000001)\n\
+             17 %0x7f01 -> DCM_re_evaluate ( 0 NULL TRUE DCM_STANDARD_SOLVE ) : DCM_FULL_EVAL \\\n\
+             (0.001546)\n\
+             20 %0x7f01 -> DCM_re_evaluate ( 0 NULL TRUE DCM_STANDARD_SOLVE )\n\
+             \x20   21 DCM_point_point ( %0x7ffe %0xa1 )\n\
+             \x20   21 DCM_point_point ( &( 2 0 ) %0xa1 ) (0.000002)\n\
+             \x20   23 DCM_transform ( [ [ 1 0 1 ] [ 0 1 0 ] [ 0 0 1 ] ] %0xa1 )\n\
+             \x20   23 DCM_transform ( [ [ 1 0 1 ] [ 0 1 0 ] [ 0 0 1 ] ] %0xa1 ) (0.000001)\n\
+             20 %0x7f01 -> DCM_re_evaluate ( 0 NULL TRUE DCM_STANDARD_SOLVE ) : DCM_FULL_EVAL (0.001546)\n\
+             22 %0x7f01 -> DCM_status_g ( %0xb1 )\n\
+             22 %0x7f01 -> DCM_status_g ( %0xb1 ) : G_WELL_DEFINED (0.000005)\n"
+        )
+    }
+
+    #[test]
+    fn join_lines_removes_the_backslash_and_the_comment_mark() {
+        let lines = join_lines("1 a ( b \\\nc ) (0.1)\n# x \\\n# y\nend");
+        assert_eq!(
+            lines,
+            [
+                (1, "1 a ( b c ) (0.1)".to_owned()),
+                (3, "# x y".to_owned()),
+                (5, "end".to_owned())
+            ]
+        );
+    }
+
+    #[test]
+    fn tokens_keep_a_text_in_quotes() {
+        assert_eq!(
+            tokens(r#"3 %0x1 -> DCM_journal_by_name ( "/tmp/a b\"c" [ DCM_JOU_OPT_ON ] 0 )"#).unwrap()[5],
+            r#""/tmp/a b\"c""#
+        );
+        assert!(tokens(r#"1 x ( "no end )"#).is_err());
+        assert!(is_time("(0.000012)") && !is_time("(") && !is_time("(x)"));
+    }
+
+    #[test]
+    fn parse_journal_pairs_the_lines_and_finds_the_callbacks() {
+        let entries = parse_journal(&journal()).unwrap();
+        let add = entries.iter().position(|entry| entry.name == "DCM_add_g").unwrap();
+        assert_eq!(entries[add].result_token(), Some("%0xb1"));
+        assert_eq!(entries[add + 1].parent, Some(add));
+        assert_eq!(entries[add + 2].output[0].to_string(), "&( 0.10000000000000001 -0.5 )");
+        let status = entries.iter().find(|entry| entry.name == "DCM_g_status").unwrap();
+        assert!(status.default && status.complete);
+        let solve = entries.iter().find(|entry| entry.name == "DCM_re_evaluate").unwrap();
+        assert_eq!(solve.result_token(), Some("DCM_FULL_EVAL"));
+        assert!(parse_journal("1 %0x1 -> DCM_a ( )\n2 %0x1 -> DCM_b ( ) (0.1)\n").is_err());
+        assert!(parse_journal("1 x ( ] )\n").is_err());
+    }
+
+    #[test]
+    fn import_makes_the_steps_the_shapes_and_the_edits() {
+        let import = import(&journal(), "t", "d").unwrap();
+        let scenario = &import.scenario;
+        assert_eq!(scenario.profile, Profile::ComsolBatch);
+        assert_eq!(scenario.geometry[0].shape, Shape::Point([0.1, -0.5]));
+        assert_eq!(scenario.geometry[1].shape.values(), vec![0.0, 0.0, 1.0, 0.0]);
+        assert_eq!(scenario.dimensions[0].geometry, [1, 2]);
+        assert_eq!(
+            scenario.dimensions[0].d_type,
+            EnumValue::Name("DCM_COINCIDENT".to_owned())
+        );
+        assert_eq!(scenario.dimensions[0].help_points[&1], [0.0, 0.0]);
+        let expected = [
+            Step::SetOption {
+                option: EnumValue::Name("DCM_OP_CHAIN_SOLVING_ON".to_owned()),
+            },
+            Step::SetOption2 { key: 17703, value: 0 },
+            Step::Add { id: 1 },
+            Step::Add { id: 2 },
+            Step::Add { id: 3 },
+            Step::ReEvaluate { flag: 1 },
+            // The transform moved the point to (0, 0). The journal then gives (2, 0): an edit before the step. The
+            // edit keeps (2, 0), not the shape after the transform of the same call.
+            Step::SetShape {
+                id: 1,
+                shape: Shape::Point([2.0, 0.0]),
+            },
+            Step::ReEvaluate { flag: 1 },
+            Step::Status { id: 1 },
+        ];
+        assert_eq!(scenario.steps, expected);
+        assert_eq!(
+            (import.api_steps, import.edits, import.callbacks, import.defaults),
+            (8, 1, 10, 1)
+        );
+        assert!(Model::from_scenario(scenario).is_ok());
+    }
+
+    use crate::model::Model;
+
+    #[test]
+    fn import_gives_errors_with_the_journal_line() {
+        let wrong = journal().replace("DCM_status_g ( %0xb1 )", "DCM_status_g ( %0xb9 )");
+        let error = import(&wrong, "t", "d").unwrap_err().to_string();
+        assert!(error.contains("journal line") && error.contains("%0xb9"), "{error}");
+        let wrong = journal().replace("DCM_status_g", "DCM_erase_g");
+        assert!(import(&wrong, "t", "d").unwrap_err().to_string().contains("no rule"));
+        let not_empty = format!("{NOT_EMPTY_COMMENT}\n{}", journal());
+        assert!(import(&not_empty, "t", "d").is_err());
+        let inside = journal().replace(
+            "    21 DCM_point_point ( %0x7ffe %0xa1 )",
+            "    30 DCM_transform ( [ [ 1 0 0 ] [ 0 1 0 ] [ 0 0 1 ] ] %0xa1 )\n    \
+             30 DCM_transform ( [ [ 1 0 0 ] [ 0 1 0 ] [ 0 0 1 ] ] %0xa1 ) (0.1)\n    21 DCM_point_point ( %0x7ffe %0xa1 )",
+        );
+        let error = import(&inside, "t", "d").unwrap_err().to_string();
+        assert!(error.contains("inside one call"), "{error}");
+    }
+
+    #[test]
+    fn normal_form_has_no_pointers_no_times_and_no_setup() {
+        let entries = parse_journal(&journal()).unwrap();
+        let lines = normal_form(&entries);
+        assert_eq!(lines[0], "DCM_set_option ( DCM_OP_CHAIN_SOLVING_ON )");
+        assert!(lines.contains(&"  DCM_point_point ( &( 0.10000000000000001 -0.5 ) app#1 )".to_owned()));
+        assert!(lines.contains(&"DCM_add_d ( app#3 node#1 node#2 ) : node#3".to_owned()));
+        assert!(lines.contains(&"  DCM_g_status ( G_UNKNOWN G_FIXED app#1 ) [default]".to_owned()));
+        assert!(lines.contains(&"  DCM_dimension_point ( &( 0 0 ) app#3 app#1 ) : TRUE".to_owned()));
+        assert!(
+            lines
+                .iter()
+                .all(|line| !line.contains("0x") && !line.contains("register"))
+        );
+        let moved = journal().replace("%0xa1", "%0xc7").replace("%0xb1", "%0xd7");
+        assert_eq!(normal_form(&parse_journal(&moved).unwrap()), lines);
+    }
+}

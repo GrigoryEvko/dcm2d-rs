@@ -328,6 +328,12 @@ pub const FLOORS: &[(&str, usize)] = &[
     ("x1_walks_midpoint", 92),
     ("x1_walks_midpoint_with_queries", 96),
     ("x1_walks_with_queries", 314),
+    ("x2_comsol_model1", 379),
+    ("x2_comsol_model1_with_queries", 379),
+    ("x2_comsol_model2", 617),
+    ("x2_comsol_model2_with_queries", 617),
+    ("x2_comsol_model3", 88),
+    ("x2_comsol_model3_with_queries", 88),
 ];
 
 /// The start of the line that starts the declaration of [`FLOORS`].
