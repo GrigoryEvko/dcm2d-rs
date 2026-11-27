@@ -848,6 +848,22 @@ mod tests {
     }
 
     #[test]
+    fn a_guess_counts_only_before_the_open() {
+        let journaller = Journaller::new(Box::new(FixedClock(0.0)));
+        assert_eq!(journaller.guessed(), None);
+        let (open, _) = open();
+        open.guess("DCM_x");
+        assert_eq!(
+            open.guessed(),
+            None,
+            "a guess with an open file has no effect on the line numbers of the file"
+        );
+        journaller.guess("DCM_y");
+        journaller.guess("DCM_z");
+        assert_eq!(journaller.guessed().as_deref(), Some("DCM_y"));
+    }
+
+    #[test]
     fn a_journal_with_no_file_counts_the_lines_and_writes_nothing() {
         let journaller = Journaller::new(Box::new(FixedClock(0.0)));
         let mut call = journaller.call("DCM_x", 1);

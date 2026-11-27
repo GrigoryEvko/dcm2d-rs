@@ -56,6 +56,7 @@ macro_rules! for_each_scenario {
             j1_b4_journal,
             j2_c8_options_journal,
             j3_c8_drag_journal,
+            j4_two_points_close,
             k2_not_consistent,
             k2_not_consistent_pre_jiggle,
             k2_not_consistent_single,

@@ -791,11 +791,106 @@ mod tests {
     use super::*;
     use crate::system::test_app::TestApp;
 
-    /// Return the text of a file, and remove it.
-    fn take(path: &std::path::Path) -> String {
-        let text = std::fs::read_to_string(path).expect("read the journal");
-        std::fs::remove_file(path).expect("remove the journal");
-        text
+    /// Return the text of the panic of `work`, or `None` if it does not panic.
+    fn panic_text(work: impl FnOnce()) -> Option<String> {
+        let payload = std::panic::catch_unwind(std::panic::AssertUnwindSafe(work)).err()?;
+        payload
+            .downcast_ref::<String>()
+            .cloned()
+            .or_else(|| payload.downcast_ref::<&str>().map(|text| (*text).to_owned()))
+    }
+
+    #[test]
+    fn the_open_stops_at_each_part_with_no_port() {
+        // Each stop comes before the file opens, thus the test makes no file.
+        let name = c"/nonexistent-directory/a.jou";
+        let mut s = System::new(TestApp::default(), 1e-8, 1000.0);
+        let text = panic_text(|| {
+            let _ = journal_by_name(&mut s, Some(name), 3, 0);
+        })
+        .expect("a stop for XMIT");
+        assert!(text.contains("transmit sections"), "{text}");
+        let text = panic_text(|| {
+            let _ = journal_by_name(&mut s, Some(name), 5, 0);
+        })
+        .expect("a stop for XMIT_INC");
+        assert!(text.contains("transmit sections"), "{text}");
+        let text = panic_text(|| {
+            let _ = journal_by_name(&mut s, Some(name), 33, 0);
+        })
+        .expect("a stop for MATHS_FRU_ON");
+        assert!(text.contains("maths frustum"), "{text}");
+
+        let mut s = System::new(TestApp::default(), 1e-8, 1000.0);
+        api_guard(&s, "DCM_evaluate");
+        assert_eq!(s.app.journaller().guessed().as_deref(), Some("DCM_evaluate"));
+        let text = panic_text(|| {
+            let _ = journal_by_name(&mut s, Some(name), 1, 0);
+        })
+        .expect("a stop for a guessed number");
+        assert!(text.contains("DCM_evaluate"), "{text}");
+
+        // The port keeps only the build version as the behaviour version, thus the stop of a different version has no
+        // test.
+        let s = System::new(TestApp::default(), 1e-8, 1000.0);
+        api_guard(&s, "DCM2_set_all_numerical");
+        assert_eq!(s.app.journaller().last_line(), -1, "the backdoor takes no line number");
+        assert_eq!(s.app.journaller().guessed(), None);
+        assert!(!s.app.journaller().is_open());
+    }
+
+    /// A new directory of a test. The drop removes it with its files, also after a failed assertion.
+    struct TestDirectory(std::path::PathBuf);
+
+    impl TestDirectory {
+        /// Make the directory `name` in the temporary directory of the system.
+        fn new(name: &str) -> Self {
+            let path = std::env::temp_dir().join(format!("{name}-{}", std::process::id()));
+            std::fs::create_dir_all(&path).expect("make the directory");
+            Self(path)
+        }
+    }
+
+    impl Drop for TestDirectory {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn a_second_journal_call_writes_its_entry_and_closes_the_file() {
+        let directory = TestDirectory::new("dcm-core-journal2");
+        let path = directory.0.join("b.jou");
+        let name = std::ffi::CString::new(path.to_string_lossy().into_owned()).expect("no zero byte");
+        let mut s = System::new(TestApp::default(), 1e-8, 1000.0);
+        s.app.set_journal_system(0x10);
+        assert!(journal(&mut s, &name));
+        assert!(!journal(&mut s, &name));
+        assert!(!s.app.journaller().is_open());
+        let text = std::fs::read_to_string(&path)
+            .expect("read the journal")
+            .replace("\\\n", "");
+        let lines: Vec<&str> = text.lines().collect();
+        let quoted = format!("\"{}\"", path.display());
+        assert_eq!(lines[lines.len() - 4], format!("3 %0x10 -> DCM_journal2 ( {quoted} )"));
+        assert!(lines[lines.len() - 3].starts_with(&format!("3 %0x10 -> DCM_journal2 ( {quoted} ) : TRUE (")));
+        assert_eq!(lines[lines.len() - 2], format!("4 %0x10 -> DCM_journal2 ( {quoted} )"));
+        assert!(lines[lines.len() - 1].starts_with(&format!("4 %0x10 -> DCM_journal2 ( {quoted} ) : FALSE (")));
+    }
+
+    #[test]
+    fn a_null_name_and_a_long_name_open_no_journal() {
+        let mut s = System::new(TestApp::default(), 1e-8, 1000.0);
+        assert!(!journal_by_name(&mut s, None, 1, 0));
+        assert_eq!(s.app.journaller().options(), (0, 0));
+        let long = std::ffi::CString::new(vec![b'a'; 4096]).expect("no zero byte");
+        assert!(!journal_by_name(&mut s, Some(&long), 1, 0));
+        assert!(!s.app.journaller().is_open());
+        assert_eq!(
+            s.app.journaller().last_line(),
+            0,
+            "only the null name takes a line number"
+        );
     }
 
     #[test]
@@ -809,9 +904,8 @@ mod tests {
 
     #[test]
     fn a_journal_has_the_header_the_simulated_state_and_the_entries() {
-        let directory = std::env::temp_dir().join(format!("dcm-core-journal-{}", std::process::id()));
-        std::fs::create_dir_all(&directory).expect("make the directory");
-        let path = directory.join("a.jou");
+        let directory = TestDirectory::new("dcm-core-journal");
+        let path = directory.0.join("a.jou");
         let name = std::ffi::CString::new(path.to_string_lossy().into_owned()).expect("a path with no zero byte");
         let mut app = TestApp::default();
         app.shapes
@@ -829,8 +923,8 @@ mod tests {
         let text = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| api_guard(&s, "DCM_evaluate")));
         assert!(text.is_err(), "an API call with no port of its lines stops");
         delete(s, |s| drop(s.delete()));
-        let text = take(&path);
-        let _ = std::fs::remove_dir(&directory);
+        let text = std::fs::read_to_string(&path).expect("read the journal");
+        drop(directory);
         assert!(text.lines().all(|line| line.len() <= 119));
         let text = text.replace("\\\n", "");
         let lines: Vec<&str> = text.lines().collect();
