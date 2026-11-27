@@ -424,6 +424,8 @@ impl<F: Application> System<F> {
             "DCM2_local_subdiagram::make_position_only (0x683d90) of the code 22 comes with task N.3"
         );
         self.collect_local_members(s);
+        // The equal size step of `process_members` (0xaa7a30), as in `locate_subdiagram`.
+        let _ = self.remove_partial_equal_size_members(s);
         let _ = self.process_members(s);
         let mut params = SubResolvabilityParameters(SINGLE_SUBDIAGRAM);
         self.subdiagram_resolvable(s, &mut params, false, Some(estimate))

@@ -394,10 +394,16 @@ impl<F: Application> System<F> {
         // V counts first (decompiled lines 43 to 75): the bonds with a variable (the cf node at d +128) or an internal
         // equal dimension (d +288), then the radius nodes with a variable (none in the port). Measured in
         // `x2_comsol_params` (step 130): the point 9 with the DISTANCE 47 of the parameter M.
-        // The port does not count an internal equal dimension (task B.4). Measured with `gdb` in the step 362 of
-        // `x2_comsol_polygon`: the original gives V = 1 to the ends of the internal distances, and each such call of
-        // `locally_numerical_resolvable` gives 0, as the port with V = 0. The walk of the local subdiagram with an
-        // equal size member is not ported (0x684c40 and 0xaa7a30).
+        // The port does not count an internal equal dimension (task B.4, part z, open). Measured with `gdb` in the step
+        // 362 of `x2_comsol_polygon`: the original gives V = 1 to the ends of the internal distances, and each such
+        // call of `locally_numerical_resolvable` gives 0, as the port with V = 0. But in the first `re_evaluate` of
+        // `b4_equal_distance`, the point 2 gets V = 1, `locally_numerical_resolvable` (0x909090) gives 23, and the
+        // local `mark_resolved` (0x683c90) calls `always_solve` (0xab83a0). A test of the port with the full count
+        // gets past the walk and `always_solve` (the star partner, the star rows of `count_v`, and the equal size step
+        // of `local_mark_resolved` have a port), and then stops at `solve_external_equal_dists` (0x86d980) of the
+        // pre-solve in `b4_equal_distance` and `b4e_comsol_equal_lengths`, and at the equal size member of
+        // `locate_subdiagram` in the step 538 of `x2_comsol_polygon`. The NOT_MEASURED state row of
+        // `b4_equal_distance` (4 less one unit in the last place in the original) can come from that local solve.
         let variable_bonds = u
             .bonds
             .iter()

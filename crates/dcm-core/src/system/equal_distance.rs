@@ -1637,6 +1637,9 @@ pub(crate) mod tests {
         assert!(s.all_active_in_subdiagram(size, &full));
         assert!(!s.remove_partial_equal_size_members(&mut full));
         assert_eq!(full.g.len(), 2);
+        // `always_solve` (0xab83a0, from the disassembly at 0xab8437): an internal equal distance record makes the
+        // result `true`. The original calls it in the first `re_evaluate` of `b4_equal_distance` (measured with `gdb`).
+        assert!(s.always_solve(&sub));
     }
 
     /// From the decompiled text of `get_possibly_resolvable_set` (0x8ff560, line 132): an internal distance adds no
