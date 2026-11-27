@@ -362,6 +362,12 @@ pub(crate) fn validate_steps(scenario: &Scenario, model: &Model) -> Result<(), E
                 need_dimension(*dimension, "help_parameter")?;
             }
             Step::HelpParameters { dimension } => need_dimension(*dimension, "help_parameters")?,
+            Step::SetHelpPoint {
+                dimension, geometry, ..
+            } => {
+                need(*geometry, Accept::Geometry, "set_help_point")?;
+                need_dimension(*dimension, "set_help_point")?;
+            }
             Step::ApplicationPointer { id } => need(*id, Accept::Nodes, "application_pointer")?,
             Step::ChangePointer { id, .. } => need(*id, Accept::Nodes, "change_pointer")?,
             Step::LastEvaluationType { id: Some(id) } => need(*id, Accept::Nodes, "last_evaluation_type")?,
@@ -646,6 +652,19 @@ impl Play<'_> {
                         id: *id,
                         values: shape.values().into_iter().map(F64::new).collect(),
                     });
+                    Ok(())
+                })
+                .transpose()
+                .map_err(Error::new)?;
+            }
+            Step::SetHelpPoint {
+                dimension,
+                geometry,
+                point,
+            } => {
+                with_session(|session| -> Result<(), String> {
+                    session.model.set_help_point(*dimension, *geometry, *point)?;
+                    session.push(crate::log::help_point_edit(*dimension, *geometry, *point));
                     Ok(())
                 })
                 .transpose()

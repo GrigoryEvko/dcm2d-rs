@@ -650,6 +650,21 @@ impl Model {
         }
     }
 
+    /// Set the help point of the dimension `d` on the geometry `g`, for the step `set_help_point`. The model then has a
+    /// point for the pair, also if it had no point before.
+    ///
+    /// # Errors
+    ///
+    /// If `d` is not a dimension, or if `g` is not a geometry of `d`.
+    pub fn set_help_point(&mut self, d: u32, g: u32, point: [f64; 2]) -> Result<(), String> {
+        let dimension = self.dimension_mut(d)?;
+        if !dimension.geometry.contains(&g) {
+            return Err(format!("the geometry {g} is not a geometry of the dimension {d}"));
+        }
+        dimension.help_points.insert(g, point);
+        Ok(())
+    }
+
     /// Return the help parameter of the dimension `d` on the geometry `g`, or `None` if the model has no value.
     #[must_use]
     pub fn help_parameter(&self, d: u32, g: u32) -> Option<f64> {
@@ -766,6 +781,18 @@ mod tests {
         assert_eq!(model.help_point(3, 1), None);
         let wrong = scenario_text_with_help_point_on(9);
         assert!(Model::from_scenario(&Scenario::from_json(&wrong).unwrap()).is_err());
+    }
+
+    #[test]
+    fn a_set_help_point_writes_a_point_of_a_geometry_of_the_dimension() {
+        let scenario = Scenario::from_json(&scenario_text_with_help_point_on(2)).unwrap();
+        let mut model = Model::from_scenario(&scenario).unwrap();
+        assert_eq!(model.set_help_point(3, 2, [0.5, 0.25]), Ok(()));
+        assert_eq!(model.help_point(3, 2), Some([0.5, 0.25]));
+        assert_eq!(model.set_help_point(3, 1, [1.0, 2.0]), Ok(()));
+        assert_eq!(model.help_point(3, 1), Some([1.0, 2.0]));
+        assert!(model.set_help_point(3, 9, [1.0, 2.0]).is_err());
+        assert!(model.set_help_point(1, 2, [1.0, 2.0]).is_err());
     }
 
     /// Return a scenario whose dimension has a help point on the geometry `g`.

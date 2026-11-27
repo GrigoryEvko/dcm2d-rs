@@ -1417,6 +1417,7 @@ pub const fn op_name(step: &Step) -> &'static str {
         Step::Freeze { .. } => "freeze",
         Step::EraseAll => "erase_all",
         Step::Journal { .. } => "journal",
+        Step::SetHelpPoint { .. } => "set_help_point",
     }
 }
 
@@ -1696,6 +1697,17 @@ impl PortPlay {
                         id: *id,
                         values: shape.values().into_iter().map(F64::new).collect(),
                     })
+                })?;
+                Ok(())
+            }
+            Step::SetHelpPoint {
+                dimension,
+                geometry,
+                point,
+            } => {
+                self.edit(|model| {
+                    model.set_help_point(*dimension, *geometry, *point)?;
+                    Ok(crate::log::help_point_edit(*dimension, *geometry, *point))
                 })?;
                 Ok(())
             }

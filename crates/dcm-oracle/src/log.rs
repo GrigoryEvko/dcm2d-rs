@@ -170,11 +170,12 @@ pub enum Entry {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         result: Option<Value>,
     },
-    /// The scenario changes the data of a node in the model: a `set_value` or a `set_shape` step.
+    /// The scenario changes the data of a node in the model: a `set_value`, a `set_shape`, or a `set_help_point` step.
     Edit {
         /// The id of the node
         id: u32,
-        /// The new values: a dimension value, or the values of a shape
+        /// The new values: a dimension value, the values of a shape, or the id of the geometry and the help point
+        /// (refer to [`help_point_edit`])
         values: Vec<F64>,
     },
     /// The geometry of the model at a `snapshot` step.
@@ -191,6 +192,16 @@ pub enum Entry {
         /// What the problem is
         text: String,
     },
+}
+
+/// Return the log entry of a `set_help_point` step: an [`Entry::Edit`] of the dimension `d` with the values (g, x, y).
+/// Each runner writes this entry, thus the logs of the original and the port agree.
+#[must_use]
+pub fn help_point_edit(d: u32, g: u32, point: [f64; 2]) -> Entry {
+    Entry::Edit {
+        id: d,
+        values: vec![F64::new(g.into()), F64::new(point[0]), F64::new(point[1])],
+    }
 }
 
 /// Write values with a comma between them.
@@ -319,6 +330,15 @@ impl fmt::Display for Log {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_help_point_edit_gives_the_geometry_and_the_point() {
+        let Entry::Edit { id, values } = help_point_edit(16, 2, [0.3, 1.6]) else {
+            panic!("the entry is not an edit");
+        };
+        assert_eq!(id, 16);
+        assert_eq!(values, [F64::new(2.0), F64::new(0.3), F64::new(1.6)]);
+    }
 
     #[test]
     fn ulp_distance_counts_across_zero() {

@@ -554,6 +554,12 @@ struct Call {
     shapes: Vec<(u32, Shape)>,
     /// The dimensions that need a `set_value` before the step, in sequence
     values: Vec<u32>,
+    /// The (dimension, geometry) pairs that need a `set_help_point` before the step, with the point, in sequence
+    help_points: Vec<(u32, u32, [f64; 2])>,
+    /// The (dimension, geometry) pairs of a `dimension_point_update` of this call
+    updated: HashSet<(u32, u32)>,
+    /// The (dimension, geometry) pairs of a `dimension_point` of this call
+    points_read: HashSet<(u32, u32)>,
 }
 
 /// The state of the import.
@@ -1048,6 +1054,15 @@ impl Importer {
                     .iter()
                     .filter_map(|&id| self.values[&id].map(|value| Step::SetValue { id, value })),
             )
+            .chain(
+                call.help_points
+                    .iter()
+                    .map(|&(dimension, geometry, point)| Step::SetHelpPoint {
+                        dimension,
+                        geometry,
+                        point,
+                    }),
+            )
             .collect();
         self.counts[1] += edits.len();
         self.steps.extend(edits);
@@ -1108,12 +1123,13 @@ impl Importer {
                     }
                 }
             }
-            "dimension_point" => self.help_point(entry)?,
+            "dimension_point" => self.help_point(call, entry)?,
             "dimension_point_update" => {
                 let (d, g) = (self.app(args.get(1))?, self.app(args.get(2))?);
                 let point = numbers(args.first())?;
                 if let Some(known) = self.help.get_mut(&(d, g)) {
                     *known = [point[0], point[1]];
+                    call.updated.insert((d, g));
                 }
             }
             "transform" => {
@@ -1171,11 +1187,12 @@ impl Importer {
             "erased_node" => {}
             "directed_distance" if result == Some("DCM_NOT_DIRECTED") => {}
             "abort_dcm" if result == Some("FALSE") => {}
+            // The library gives a null output for a geometry with no half space, for example a point.
             "dimension_half_space"
                 if args.get(3..).is_some_and(|outputs| {
                     outputs
                         .iter()
-                        .all(|item| item.token() == Some("&DCM_HALF_SPACE_NOT_SPECIFIED"))
+                        .all(|item| matches!(item.token(), Some("&DCM_HALF_SPACE_NOT_SPECIFIED" | "NULL")))
                 }) => {}
             _ if QUERIES.contains(&name) => {
                 let id = self.app(args.first())?;
@@ -1205,19 +1222,39 @@ impl Importer {
     }
 
     /// Read one `dimension_point` callback: keep a help point of its first `DCM_TRUE`.
-    fn help_point(&mut self, entry: &Entry) -> Result<(), String> {
+    ///
+    /// COMSOL gives the help point of its feature. That point can be different in the last bits from the point of the
+    /// last `dimension_point_update`. A different point of a subsequent call gives a `set_help_point` before the step.
+    /// A change inside one call after an update of the same pair is an error.
+    fn help_point(&mut self, call: &mut Call, entry: &Entry) -> Result<(), String> {
         let args = &entry.output;
         let (d, g) = (self.app(args.get(1))?, self.app(args.get(2))?);
         let known = self.help.get(&(d, g)).copied();
         let first = self.asked.insert((d, g));
+        let read_before = !call.points_read.insert((d, g));
+        let same = |point: [f64; 2], values: &[f64]| {
+            values.len() == 2 && values.iter().zip(point).all(|(a, b)| a.to_bits() == b.to_bits())
+        };
         match (entry.result_token(), known) {
             (Some("FALSE"), None) => Ok(()),
-            (Some("TRUE"), Some(point)) if numbers(args.first())? == point => Ok(()),
+            (Some("TRUE"), Some(point)) if same(point, &numbers(args.first())?) => Ok(()),
             (Some("TRUE"), None) if first => {
                 let values = numbers(args.first())?;
                 let point = [values[0], values[1]];
                 self.help.insert((d, g), point);
                 self.dimension(d)?.help_points.insert(g, point);
+                Ok(())
+            }
+            (Some("TRUE"), _) if !read_before && !call.updated.contains(&(d, g)) => {
+                let values = numbers(args.first())?;
+                let point: [f64; 2] = values.try_into().map_err(|_| "the help point has not two values")?;
+                if call.help_points.iter().any(|&(d2, g2, _)| (d2, g2) == (d, g)) {
+                    return Err(format!(
+                        "the help point of the dimension {d} on {g} changes two times inside one call"
+                    ));
+                }
+                call.help_points.push((d, g, point));
+                self.help.insert((d, g), point);
                 Ok(())
             }
             (result, _) => Err(format!(
@@ -1715,6 +1752,34 @@ mod tests {
         let wrong = journal_with_variables().replace("DCM_add_vd", "DCM_add_vr");
         let error = import(&wrong, "t", "d").unwrap_err().to_string();
         assert!(error.contains("the runner calls DCM_add_vd"), "{error}");
+    }
+
+    #[test]
+    fn a_different_help_point_of_a_subsequent_call_gives_a_set_help_point() {
+        let read = "    21 DCM_point_point ( %0x7ffe %0xa1 )";
+        let point = "    24 DCM_dimension_point ( %0x7ffd %0xa3 %0xa1 )\n    \
+                     24 DCM_dimension_point ( &( 0 1e-17 ) %0xa3 %0xa1 ) : TRUE (0.000001)\n";
+        let changed = journal().replace(read, &format!("{point}{read}"));
+        let steps = import(&changed, "t", "d").unwrap().scenario.steps;
+        let edit = Step::SetHelpPoint {
+            dimension: 3,
+            geometry: 1,
+            point: [0.0, 1e-17],
+        };
+        let index = steps
+            .iter()
+            .position(|step| *step == edit)
+            .expect("the edit is in the steps");
+        assert_eq!(steps[index + 1], Step::ReEvaluate { flag: 1 });
+        let update = "    25 DCM_dimension_point_update ( &( 0 2 ) %0xa3 %0xa1 )\n    \
+                      25 DCM_dimension_point_update ( &( 0 2 ) %0xa3 %0xa1 ) (0.000001)\n";
+        let updated = journal().replace(read, &format!("{update}{point}{read}"));
+        let error = import(&updated, "t", "d").unwrap_err().to_string();
+        assert!(error.contains("cannot express"), "{error}");
+        let same = "    26 DCM_dimension_point ( %0x7ffd %0xa3 %0xa1 )\n    \
+                    26 DCM_dimension_point ( &( 0 0 ) %0xa3 %0xa1 ) : TRUE (0.000001)\n";
+        let twice = journal().replace(read, &format!("{same}{point}{read}"));
+        assert!(import(&twice, "t", "d").is_err());
     }
 
     #[test]

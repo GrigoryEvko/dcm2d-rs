@@ -710,6 +710,16 @@ pub enum Step {
         #[serde(default)]
         n: i32,
     },
+    /// Change the help point of a dimension on one of its geometries in the model. COMSOL gives the help point of its
+    /// feature, which can be different from the point of the last `dimension_point_update` in the last bits.
+    SetHelpPoint {
+        /// The id of the dimension
+        dimension: u32,
+        /// The id of the geometry
+        geometry: u32,
+        /// The new help point
+        point: [f64; 2],
+    },
 }
 
 /// The default options of [`Step::Journal`]: `DCM_JOU_OPT_ON`.
