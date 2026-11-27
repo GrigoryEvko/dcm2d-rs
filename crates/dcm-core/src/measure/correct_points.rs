@@ -38,6 +38,10 @@ pub struct PointTolerances {
     /// (`Globals::linear_accuracy`) is 4.44e-13 there. The tolerance changes a result only for help points nearer
     /// than this value (TODO(task S.3): the accuracy of the partition of g1).
     pub accuracy: f64,
+    /// The byte +136 of the g2 globals of g1 ([`crate::system::Globals::prepare_undone`]). With it,
+    /// `DCM2_dm_help_point` (0x38c5c0) reads `transform_from_start` also in the states 4, 5, 8, and 13
+    /// ([`crate::measure::dimension_points::dm_help_point_with_byte`]).
+    pub prepare_undone: bool,
 }
 
 /// Return `true` if the geometry has a radius: a type bit of 0x404.

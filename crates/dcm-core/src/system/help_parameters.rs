@@ -404,11 +404,12 @@ impl<F: Application> System<F> {
     /// The help point step of `App_outputter::execute` (0x634fe0, lines 21 and 22): `DCM2_d_node_list::output_help_points`
     /// on the dimension list (+104) and then on the system dimension list (+144) of `p`, each from the head. Each d node
     /// outputs its end 0, then its end 1 (`DCM2_dimension_data::output`). An end with no help point has no output. O(n)
-    /// in the d nodes.
+    /// in the d nodes. An end with a help vector goes to [`Self::output_vector_end`].
     ///
     /// # Panics
     ///
-    /// For an end with a help vector (task G.7), and for the stops of [`Self::output_parameter_end`].
+    /// For an end with a help point and no help object (task G.7), and for the stops of
+    /// [`Self::output_parameter_end`] and [`Self::output_vector_end`].
     pub(crate) fn output_help_points(&mut self, p: Id<super::Partition>) {
         let lists = [self.partitions[p].dimensions, self.partitions[p].system_dimensions];
         for list in lists {
@@ -417,6 +418,8 @@ impl<F: Application> System<F> {
                     let data = &self.d_nodes[d].data;
                     if data.parameters[i].is_some() {
                         self.output_parameter_end(VNode::D(d), i);
+                    } else if data.vectors[i].is_some() {
+                        self.output_vector_end(d, i);
                     } else {
                         assert!(
                             !data.help_points[i],

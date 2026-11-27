@@ -30,6 +30,11 @@
 //! port of `set_creation_number` (0x5e46c0) gives a number to a variable g node (`System::set_variable_creation_number`).
 //! It also removed the 4 rows of the creation number and the g counter of `k6_chain_four` and `k6_square`, which had no
 //! measured cause: the chain node of these scenarios is a variable g node too.
+//!
+//! The port of the help vectors of `DCM2_dm_update_help_points` (0x395280, task G.7, part h) added 14 rows of
+//! `x2_comsol_circles`, `mirror`, `pattern`, and `points`, because these scenarios go farther: 8 of
+//! [`IMPLIED_COINCIDENCES`] (measured), and 4 of [`SYSTEM_STATUSES`] and 2 of [`PASSIVE_BONDS`] (from the values and the
+//! positions of the rows, not with `gdb`).
 
 /// The suffix of the name of the variant with the query callbacks.
 const QUERIES_SUFFIX: &str = "_with_queries";
@@ -66,7 +71,9 @@ pub const PASSIVE_BONDS: &str = "the plain path of resolve (0x90f230) of the por
 /// Measured with a breakpoint at the return 0x9f5280 in `x2_comsol_model1`, `model2`, `model3`, `polygon`, `fillet`,
 /// `l6_comsol_position`, `l6_oracle_position`, and `l6_two_adds`: the counter at each hit is the value of the original
 /// in the row. In `x2_comsol_model3`, the node gets the number 14, and the PARALLEL of `split_angular` gets 15 at the
-/// same address.
+/// same address. Also measured in `x2_comsol_mirror`, `circles`, `pattern`, and `points` (task G.7, part h), with the
+/// counter write of the v node constructor (0xb85fb5): the d nodes of 0x9f5280 get the numbers 32, 72, 31 and 32, and
+/// 31 of these rows.
 pub const IMPLIED_COINCIDENCES: &str = "the port has no d node of DCM2_add_implied_line_point_coincidences (0x9f2340)";
 
 /// The cause of the status 0 (the original has 8 or 11) of the r node of a radius drag in the system radius list
@@ -246,7 +253,10 @@ pub const KNOWN_STATE: &[(&str, &str, &str)] = &[
     ("x1_walks", "data_flags after step 0, partition 0, list dimensions, position 1, node 14: original 0x28000000, port 0x8000000", NOT_NEGATIVE),
     ("x1_walks_midpoint", "data_flags after step 0, partition 0, list dimensions, position 0, node 11: original 0x20000000, port 0x0", NOT_NEGATIVE),
     ("x1_walks_midpoint", "s_status after step 9, partition 0, list system_dimensions, position 0, node 0: original [11, 11, 11], port [11, 1, 1]", SYSTEM_STATUSES),
+    ("x2_comsol_circles", "creation_number after step 666, partition 4, list system_dimensions, position 0, node 0: original 73, port 72", IMPLIED_COINCIDENCES),
     ("x2_comsol_circles", "data_flags after step 9, partition 0, list dimensions, position 0, node 3: original 0x20000000, port 0x0", NOT_NEGATIVE),
+    ("x2_comsol_circles", "node_counter after step 666: original 73, port 72", IMPLIED_COINCIDENCES),
+    ("x2_comsol_circles", "s_status after step 215, partition 2, list system_dimensions, position 0, node 0: original [11, 11, 11], port [11, 1, 1]", SYSTEM_STATUSES),
     ("x2_comsol_erase", "data_flags after step 9, partition 0, list dimensions, position 0, node 3: original 0x20000000, port 0x0", NOT_NEGATIVE),
     ("x2_comsol_erase", "s_status after step 45, partition 1, list system_dimensions, position 0, node 0: original [11, 11, 11], port [11, 1, 1]", SYSTEM_STATUSES),
     ("x2_comsol_fillet", "creation_number after step 245, partition 2, list radii, position 0, node 36: original 20, port 18", IMPLIED_COINCIDENCES),
@@ -254,7 +264,10 @@ pub const KNOWN_STATE: &[(&str, &str, &str)] = &[
     ("x2_comsol_fillet", "node_counter after step 173: original 19, port 17", IMPLIED_COINCIDENCES),
     ("x2_comsol_fillet", "s_status after step 273, partition 1, list system_dimensions, position 0, node 0: original [11, 11, 11], port [11, 1, 1]", SYSTEM_STATUSES),
     ("x2_comsol_fillet", "status after step 273, partition 1, list system_dimensions, position 1, node 0: original 11, port 3", PASSIVE_BONDS),
+    ("x2_comsol_mirror", "creation_number after step 301, partition 3, list system_dimensions, position 0, node 0: original 33, port 32", IMPLIED_COINCIDENCES),
     ("x2_comsol_mirror", "data_flags after step 9, partition 0, list dimensions, position 0, node 3: original 0x20000000, port 0x0", NOT_NEGATIVE),
+    ("x2_comsol_mirror", "node_counter after step 301: original 33, port 32", IMPLIED_COINCIDENCES),
+    ("x2_comsol_mirror", "s_status after step 93, partition 1, list system_dimensions, position 0, node 0: original [11, 11, 11], port [11, 1, 1]", SYSTEM_STATUSES),
     ("x2_comsol_model1", "creation_number after step 246, partition 3, list radii, position 0, node 27: original 14, port 13", IMPLIED_COINCIDENCES),
     ("x2_comsol_model1", "data_flags after step 9, partition 0, list dimensions, position 0, node 3: original 0x20000000, port 0x0", NOT_NEGATIVE),
     ("x2_comsol_model1", "node_counter after step 127: original 13, port 12", IMPLIED_COINCIDENCES),
@@ -270,8 +283,16 @@ pub const KNOWN_STATE: &[(&str, &str, &str)] = &[
     ("x2_comsol_model3", "node_counter after step 57: original 15, port 14", IMPLIED_COINCIDENCES),
     ("x2_comsol_model3", "s_status after step 57, partition 0, list system_dimensions, position 0, node 0: original [11, 11, 11], port [11, 1, 1]", SYSTEM_STATUSES),
     ("x2_comsol_params", "data_flags after step 9, partition 0, list dimensions, position 0, node 3: original 0x20000000, port 0x0", NOT_NEGATIVE),
+    ("x2_comsol_pattern", "creation_number after step 329, partition 3, list radii, position 0, node 47: original 33, port 31", IMPLIED_COINCIDENCES),
     ("x2_comsol_pattern", "data_flags after step 9, partition 0, list dimensions, position 0, node 3: original 0x20000000, port 0x0", NOT_NEGATIVE),
+    ("x2_comsol_pattern", "node_counter after step 231: original 32, port 30", IMPLIED_COINCIDENCES),
+    ("x2_comsol_pattern", "s_status after step 114, partition 1, list system_dimensions, position 0, node 0: original [11, 11, 11], port [11, 1, 1]", SYSTEM_STATUSES),
+    ("x2_comsol_pattern", "status after step 360, partition 2, list system_dimensions, position 1, node 0: original 11, port 3", PASSIVE_BONDS),
+    ("x2_comsol_points", "creation_number after step 344, partition 7, list radii, position 0, node 50: original 32, port 31", IMPLIED_COINCIDENCES),
     ("x2_comsol_points", "data_flags after step 9, partition 0, list dimensions, position 0, node 3: original 0x20000000, port 0x0", NOT_NEGATIVE),
+    ("x2_comsol_points", "node_counter after step 243: original 31, port 30", IMPLIED_COINCIDENCES),
+    ("x2_comsol_points", "s_status after step 120, partition 5, list system_dimensions, position 0, node 0: original [11, 11, 11], port [11, 1, 1]", SYSTEM_STATUSES),
+    ("x2_comsol_points", "status after step 375, partition 6, list system_dimensions, position 1, node 0: original 11, port 3", PASSIVE_BONDS),
     ("x2_comsol_polygon", "creation_number after step 175, partition 1, list radii, position 0, node 26: original 15, port 13", IMPLIED_COINCIDENCES),
     ("x2_comsol_polygon", "data_flags after step 9, partition 0, list dimensions, position 0, node 3: original 0x20000000, port 0x0", NOT_NEGATIVE),
     ("x2_comsol_polygon", "node_counter after step 123: original 14, port 12", IMPLIED_COINCIDENCES),

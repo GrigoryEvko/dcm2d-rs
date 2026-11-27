@@ -197,6 +197,7 @@ impl<F: Application> System<F> {
                 let tol = PointTolerances {
                     linear: globals.linear,
                     accuracy: globals.accuracy,
+                    prepare_undone: self.globals.prepare_undone,
                 };
                 dm_distance(&a, &b, data, root, false, 0.0, &view, tol)
             }
