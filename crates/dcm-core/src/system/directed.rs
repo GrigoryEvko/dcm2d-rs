@@ -35,6 +35,7 @@
 use d3u::geom::Vec2;
 use dcm_frustum::app::Application;
 
+use super::failure::rig::{geometries_parallel, geometries_perpendicular};
 use super::nodes::{DNode, FixedState, GNode};
 use super::{Partition, System};
 use crate::branch::jbe;
@@ -350,12 +351,17 @@ impl<F: Application> System<F> {
     /// 5. `create_angular_construction` ([`Self::create_angular_construction`]) gives null for two points.
     /// 6. L1 = `new_dir_dist_line(h1, (v.y, −v.x), depth, true, false)` and L2 = `new_dir_dist_line(h2, (v.y, −v.x),
     ///    depth, false, false)` go onto the g stack.
-    /// 7. [`Self::construct_directed_constraints`] with `a4 = true`, and its result goes onto the d stack.
+    /// 7. With a fixed line of step 1, `constrain_to_existing_line(L1, F, g1, h1, &s1, &a4)` and then the same for
+    ///    L2, g2, and h2 ([`Self::constrain_to_existing_line`]). The flag `a4` starts as `true`, and s1 and s2 start
+    ///    as null.
+    /// 8. [`Self::construct_directed_constraints`] with `a4`, s1, and s2, and its result goes onto the d stack.
+    ///
+    /// Measured with `gdb` in `x2_xy_distances`: the two directed distances get a fixed line of step 1, and the four
+    /// calls of step 7 give no line. Thus `a4` stays `true`, and s1 and s2 stay null.
     ///
     /// # Panics
     ///
-    /// For a fixed line of the unknown list (`constrain_to_existing_line`, 0x3bb700): task B.4 (part p). Also as
-    /// the called functions.
+    /// As the called functions.
     fn construct_fixed_direction(&mut self, c: &mut Constructor) {
         let v = c.direction_for_fixed_line();
         let fixed = if c.alignment == 0 {
@@ -381,10 +387,97 @@ impl<F: Application> System<F> {
         let l2 = self.new_dir_dist_line(c, h2, normal, depth, false, false);
         c.g_stack.push(l2);
         if fixed.is_some() {
-            not_ported("constrain_to_existing_line of a fixed line", 0x3b_b700, "B.4 (part p)");
+            self.constrain_to_existing_line(c, line, c.g1, h1);
+            self.constrain_to_existing_line(c, line, c.g2, h2);
         }
         let directed = self.construct_directed_constraints(c, [l1, l2], line, (h1, h2));
         c.d_stack.push(directed);
+    }
+
+    /// `DCM2_directed_distance_constructor::constrain_to_existing_line(L, F, g, h, &s, &a4)` (0x3bb700): an existing
+    /// line through the end g can replace the support of the new line L. O(b) in the bonds of g.
+    ///
+    /// [`Self::directed_line_through`] of g with F, h, and the type +124 gives a line M and its d node s with g. With
+    /// no line, the function does nothing (the scenarios reach only this path). From reading only, with a line M:
+    /// `make_constraint(L, M, COINCIDENT, list, null, false, null, +137, NOT_SPECIFIED, 3, false)` (0x5f0ff0), `a4`
+    /// becomes `false`, slot 253 of the COINCIDENT (`add_implied_parallel(list, true, &p, +137, 0, 0)`), slot 5
+    /// (`stack_non_construction`, 0x3ba3c0, a push onto the d stack +1200) of p if slot 253 is true, and then slot 5
+    /// of the COINCIDENT. The out value s goes to `add_directed_constraints`, which uses it as a support.
+    ///
+    /// Measured with `gdb` in `x2_xy_distances`: the four calls (two for each directed distance) give no line. Slot 5
+    /// of the vtable 0xd8ec70 is 0x3ba3c0.
+    ///
+    /// # Panics
+    ///
+    /// For an existing line: the COINCIDENT of `make_constraint` with the argument +137, the implied PARALLEL, and
+    /// the existing supports of `add_directed_constraints` come with task B.4 (part q). Also as
+    /// [`Self::directed_line_through`].
+    fn constrain_to_existing_line(&self, c: &Constructor, fixed: Id<GNode>, g: Id<GNode>, h: Vec2) {
+        if self.directed_line_through(g, fixed, h, c.parallel_kind).is_some() {
+            not_ported(
+                "constrain_to_existing_line with an existing line",
+                0x3b_b700,
+                "B.4 (part q)",
+            );
+        }
+    }
+
+    /// `DCM2_g_node::directed_line_through(F, h, &s, kind)` (0x5fd880) on the end g: an existing line M through h
+    /// that is parallel (`kind` PARALLEL) or perpendicular (another `kind`) to F, and its d node s with g. O(b) in
+    /// the bonds of g.
+    ///
+    /// The walk reads the active bonds of g from the head. A bond is a candidate if its partner M is a line and its d
+    /// node s is a COINCIDENT (for a point g) or the type 7 (for another g). Then M must have L ≥ |q − h| (`comisd`
+    /// with `ja`, thus a NaN passes) for the base point q of M (geometry slot 51, `line_base_point(true)`) and the
+    /// linear resolution L (manager globals +88). Then `DCM2_geometries_parallel(M, F, L, A)` (0x5c00e0) or
+    /// `DCM2_geometries_perpendicular(M, F, L, A)` (0x5c0160) with the angular resolution A (+96).
+    ///
+    /// Measured with `gdb` in `x2_xy_distances`: each candidate with a near base point fails the parallel test, thus
+    /// the result is `None`.
+    ///
+    /// # Panics
+    ///
+    /// For a candidate that passes the two tests: the walk of `DCM2_collect_bonds_on_set` (0x26f300) with
+    /// `DCM2_g_node_util::all_connected(M, data, null, true, true)` (0x60cc00) and the PARALLEL to F come with task
+    /// B.4 (part q).
+    fn directed_line_through(
+        &self,
+        g: Id<GNode>,
+        fixed: Id<GNode>,
+        h: Vec2,
+        kind: ConstraintKind,
+    ) -> Option<(Id<GNode>, Id<DNode>)> {
+        let wanted = if self.geometry(g).kind == GeometryKind::POINT {
+            ConstraintKind::COINCIDENT
+        } else {
+            ConstraintKind(7)
+        };
+        let view = self.bond_globals().view;
+        let (linear, angular) = (self.globals.resolutions.linear, self.globals.resolutions.angular);
+        for b in self.active_bonds(g) {
+            let line = self.partner(b);
+            if self.geometry(line).kind != GeometryKind::LINE || self.d_nodes[self.bonds[b].d_node].kind != wanted {
+                continue;
+            }
+            let geometry = self.bond_geometry(line);
+            if !jbe((geometry.line_base_point(&view) - h).length(), linear) {
+                continue;
+            }
+            let fixed_geometry = self.bond_geometry(fixed);
+            let passes = if kind == ConstraintKind::PARALLEL {
+                geometries_parallel(&geometry, &fixed_geometry, angular, &view)
+            } else {
+                geometries_perpendicular(&geometry, &fixed_geometry, angular, &view)
+            };
+            if passes {
+                not_ported(
+                    "the walk of DCM2_collect_bonds_on_set in directed_line_through",
+                    0x5f_d880,
+                    "B.4 (part q)",
+                );
+            }
+        }
+        None
     }
 
     /// `DCM2_directed_distance_constructor::find_fixed_line(v, kind, aligned)` (0x3bb980): from the head of
@@ -790,7 +883,8 @@ impl<F: Application> System<F> {
     }
 
     /// `DCM2_d_node::directed() const` (slot 166, +1328): `true` only for a `DCM2_directed_d_node` (0x3fe3a0). The
-    /// base (vtable 0xdb7590) gives `false`. Slot 82 is a different test (`d_directed` of the module `numeric::last_chance`). O(1).
+    /// base (vtable 0xdb7590) gives `false`. Slot 82 is a different test: `renormalised`, which gives `false` also for
+    /// a directed d node (`d_directed` of the module `numeric::last_chance`). O(1).
     #[must_use]
     pub fn d_is_directed(&self, d: Id<DNode>) -> bool {
         matches!(self.d_nodes[d].directed_class, Some(DirectedClass::Directed { .. }))
