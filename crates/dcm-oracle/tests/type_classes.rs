@@ -315,9 +315,8 @@ fn census(file: &str) -> Vec<String> {
 /// variable g node (`DCM2_scalar_type_class_data::make_new_type_class`, 0x614b40, task B.2, part f) removed that mark,
 /// and the incremental prepare of the equations of the same task lets the scenario do all its steps.
 ///
-/// `undesirable_circle_resolve` (0x913d70, task G.7, part u) moved the stop of `x2_comsol_circles` from step 896 to
-/// step 1334. In these steps, the make merges two geometry freedoms that are both defined or both fixed, as in
-/// `x2_comsol_points`.
+/// `undesirable_circle_resolve` (0x913d70, task G.7, part u) moved the stop of `x2_comsol_circles` past step 896. In the
+/// steps after it, the make merges two geometry freedoms that are both defined or both fixed, as in `x2_comsol_points`.
 const COMSOL_CENSUS: [(&str, &[&str]); 6] = [
     ("x2_comsol_model1", &[]),
     ("x2_comsol_fillet", &[]),
