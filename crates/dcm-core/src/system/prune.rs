@@ -122,8 +122,9 @@ impl<F: Application> System<F> {
     /// rule `false`, the tests come in this sequence, with the ported steps between them:
     ///
     /// 1. 8 tests (lines 532 to 594), with [`Self::prune_identity`] after the first test (line 535). Then
-    ///    `add_simple_constraints(d_fixed_ne)` and `mark_defined_t_nodes` (lines 598 and 599). 1 test (line 621). The
-    ///    guards of the rules between the tests are in the module `prune_rules`.
+    ///    `add_simple_constraints(d_fixed_ne)` and `mark_defined_t_nodes` (lines 598 and 599), and
+    ///    [`Self::prune_identical_parameter_equations`] (line 614). 1 test (line 621). The guards of the rules between
+    ///    the tests are in the module `prune_rules`.
     /// 2. `add_equivalents(d_fixed_eq, a1)` and `add_equivalents_to_sets(d_fixed_eq)` (lines 631 and 632).
     ///    `prune_equivalent(unknown_list, &c1, &c2, a1)` (line 648). The partition +2512 gets the class count plus c1,
     ///    and +2516 gets c2 (lines 665 and 1581).
@@ -183,6 +184,7 @@ impl<F: Application> System<F> {
             return false;
         }
         self.add_simple_constraints(fixed_ne);
+        self.prune_identical_parameter_equations(p);
         if self.abort_tests(1) {
             return false;
         }
@@ -314,7 +316,7 @@ impl<F: Application> System<F> {
         // The tests of the lines 1787 to 1845, `DCM2_rt_spider` (line 1851), the tests of the lines 1858 to 1921,
         // `DCM2_prune_constraints_from_fixed_rt_nodes` (line 1923), and the tests of the lines 1925 and 1929. Then
         // `DCM2_pattern_implies_coincident(unknown_list, null)` (line 1931) after the 17th of the 34 tests, and the tests
-        // of the lines 1935 to 2191.
+        // of the lines 1935 to 2191, with the p node rules after the line 2093 (`p_node_rules_at_prune_end`).
         if self.abort_tests(7) {
             return false;
         }
@@ -323,7 +325,7 @@ impl<F: Application> System<F> {
         if self.abort_tests(7) {
             return false;
         }
-        self.stop_at_p_node_symmetries(p);
+        let _ = self.prune_part_symmetries(p);
         if self.abort_tests(1) {
             return false;
         }
@@ -336,7 +338,7 @@ impl<F: Application> System<F> {
             return false;
         }
         self.guard_pattern_implies_coincident(p);
-        if self.abort_tests(17 + usize::from(!best) + 29) {
+        if self.abort_tests(17 + usize::from(!best) + 7) || self.p_node_rules_at_prune_end(p) {
             return false;
         }
         self.post_process_bf_bonds(p);
