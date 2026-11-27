@@ -289,6 +289,26 @@ fn the_reads_do_not_change_the_logs() {
     assert_eq!(plain.entries.len(), log.entries.len());
 }
 
+/// The reader gives no application pointer and the creation number 0 for a star node. Its geometry is a
+/// `DCM2_geometry_base` of 0x20 bytes, and slot 20 of that class gives null. Measured with `gdb` in
+/// `b4_midpoint_points` after the first `DCM_re_evaluate` (the step 2): the `DCM2_midpt_star` has the type 15.
+#[test]
+fn the_reader_gives_no_application_pointer_for_a_star_node() {
+    let Some(states) = original_states(&scenario("b4_midpoint_points", false)) else {
+        return;
+    };
+    let index = LISTS
+        .iter()
+        .position(|l| l.name == "resolved")
+        .expect("the resolved list");
+    let stars: Vec<&NodeState> = states[2].partitions[0][index].iter().filter(|g| g.kind == 15).collect();
+    assert_eq!(stars.len(), 1);
+    assert_eq!(
+        (stars[0].id, stars[0].application, stars[0].creation_number),
+        (NO_ID, false, 0)
+    );
+}
+
 /// In `two_points`, the two libraries have the same state after each step. The last state has the two points and the
 /// distance in one partition.
 #[test]

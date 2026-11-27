@@ -701,6 +701,20 @@ mod tests {
     }
 
     #[test]
+    #[should_panic(expected = "the list +8 (owner) of a partition has no reader of the port (task X.6)")]
+    fn a_list_with_no_reader_of_the_port_is_a_named_panic() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("scenarios")
+            .join("two_points.json");
+        let scenario = crate::Scenario::read(&path).expect("read the scenario");
+        let spec = list("owner", 8, NodeKind::G);
+        let _ = crate::port::PortRunner.run_with(&scenario, |system| {
+            let p = system.partition_list[0];
+            port_list(system, p, &spec)
+        });
+    }
+
+    #[test]
     fn each_list_has_a_unique_offset_and_name() {
         for (i, a) in LISTS.iter().enumerate() {
             for b in &LISTS[i + 1..] {

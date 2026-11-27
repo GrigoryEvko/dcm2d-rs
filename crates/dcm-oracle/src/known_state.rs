@@ -38,9 +38,11 @@ pub const NOT_NEGATIVE: &str = "DimensionData::new does not write the bit 0x2000
 
 /// The cause of the s statuses [11, 1, 1] and [11, 11, 1] of a system d node. `System::end_of_resolve`
 /// (`crates/dcm-core/src/system/plan.rs`, 0x637e30) does not call `set_statuses_from_current(true)` on the system
-/// dimension list (+144), the equation list (+184), and the system equation list (+200), decompiled lines 29, 34, and
-/// 35. Measured with watchpoints in `x2_comsol_model3`: the call from `end_of_resolve` writes 11 into +76 and +80 of
-/// the PARALLEL of `split_angular`. The other rows have the same values.
+/// dimension list (+144), the equation list (+184), and the system equation list (+200): the decompiled lines 29,
+/// 34, and 35. Measured with watchpoints in `x2_comsol_model3`: the call from `end_of_resolve` writes 11 into +76 and
+/// +80 of the PARALLEL of `split_angular`, where the port has [11, 1, 1]. The rows [11, 11, 1] (in a drag state with
+/// the slot 1) and the two equation lists come from the decompiled text, not from a measurement. The comparison does
+/// not walk the equation lists.
 pub const SYSTEM_STATUSES: &str = "end_of_resolve (0x637e30) of the port skips the system dimension list +144";
 
 /// The cause of the s statuses [1, 1, 1] and of the status 3 (the original has 11) of a system d node between two
@@ -48,7 +50,9 @@ pub const SYSTEM_STATUSES: &str = "end_of_resolve (0x637e30) of the port skips t
 /// walks `active_bonds(g)` after `passify_all_active(g)`, thus it gets no bond. The loop 0x90f514 to 0x90f55f walks
 /// each bond of +168, and slot 29 `set_status(11)` acts on each d node with the mask 2 of +296. Measured with a
 /// watchpoint in `k3b_point_on_fixed_circle`: the COINCIDENT of `add_point_curve_coincidents` gets the status 11 at
-/// 0x90f547, and then `set_list_output_statuses` writes +216 = 11. The other rows have the same values.
+/// 0x90f547, and then `set_list_output_statuses` writes +216 = 11. The other rows have the same values. In the four
+/// rows of `x2_comsol_fillet`, `model1`, `model2`, and `polygon`, the node is a COINCIDENT, and a probe of the port gave
+/// [1, 1, 1] and the status 3 at the position of the row.
 pub const PASSIVE_BONDS: &str = "the plain path of resolve (0x90f230) of the port skips the passive bonds";
 
 /// The cause of the creation number of a public variable and of the creation counter of the g nodes (manager +36).
