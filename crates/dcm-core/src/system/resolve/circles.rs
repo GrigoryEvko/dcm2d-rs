@@ -25,6 +25,9 @@ const COINCIDENT: i32 = 6;
 const ALLOW_ZERO_RADIUS: i32 = 10_050;
 /// The star type 40 of the circle path of `resolve_level`.
 const STAR_40: i32 = 40;
+/// The bond type 1 of `fixed_set` in `undesirable_circle_resolve` (0x913e79): the property bit 1 (d +284), a
+/// `CONCENTRIC`.
+const CONCENTRIC_BONDS: u32 = 1;
 /// The type bits of `DCM2_d_node::general_concentric` (0x405f20): a clear bit of 0xBFFFFCBFFFFFFFFE for the type
 /// t − 2 (`sar` with the bit test), thus the types 2, 40, 42, 43, and 64.
 const NOT_GENERAL_CONCENTRIC: u64 = 0xBFFF_FCBF_FFFF_FFFE;
@@ -250,16 +253,26 @@ impl<F: Application> System<F> {
         )
     }
 
-    /// `undesirable_circle_resolve(h1, h2)` (0x913d70) of the ends `e1` and `e2` of a circle. O(1).
+    /// `undesirable_circle_resolve(h1, h2)` (0x913d70) of the ends `e1` and `e2` of a circle. O(n + b) in the nodes
+    /// of the two walks of `fixed_set`.
     ///
-    /// First, if d1 has 2 rows (slot 64) and d2 has 1 row, the two ends change places. Then the result is `false`
-    /// unless the first d node has 1 row and the type 7 (`TANGENT`), the second d node has 2 rows and the type 2
-    /// (`CONCENTRIC`), and the partner of the first end is a line (the type 1).
+    /// 1. If d1 has 2 rows (slot 64) and d2 has 1 row, the two ends change places.
+    /// 2. The result is `false` unless the first d node has 1 row and the type 7 (`TANGENT`), and the second d node
+    ///    has 2 rows and the type 2 (`CONCENTRIC`).
+    /// 3. F1 = `fixed_set(1, false)` ([`Self::fixed_set_along`], 0x5fffe0) of the partner of the first end. The
+    ///    result is `false` unless that partner is a line (the type 1). The original reads the type after the walk,
+    ///    and the walk has no side effect.
+    /// 4. If F1 exists: slot 340 (`geometrically_equivalent`) of the line with F1.
+    /// 5. F2 = `fixed_set(1, false)` of the partner of the second end. The result is `false` without F2.
+    /// 6. Else slot 340 of that partner with F2, `transform_to_coincide`, and the geometry solver of the two bonds.
+    ///
+    /// Measured with `gdb`: in `x2_comsol_model1`, the third of the three calls (step 762) passes the step 2, and
+    /// F1 and F2 are null. In `x2_comsol_circles`, the calls 4, 5, and 6 of 14 pass the step 2, and F1 and F2 are
+    /// null. Each call gives 0.
     ///
     /// # Panics
     ///
-    /// For a TANGENT to a line with a CONCENTRIC: `fixed_set`, `transform_to_coincide`, and the geometry solver of
-    /// the two bonds (task G.7).
+    /// For F1 (0x913ea7), and for F2 (0x913efe): slot 340 of the g node and the geometry solver (task G.7).
     fn undesirable_circle_resolve(&self, e1: super::End, e2: super::End) -> bool {
         let (mut a, mut b) = (e1, e2);
         if self.d_rows(a.d) == 2 && self.d_rows(b.d) == 1 {
@@ -271,10 +284,22 @@ impl<F: Application> System<F> {
         if self.d_nodes[a.d].kind.0 != TANGENT || self.d_nodes[b.d].kind.0 != CONCENTRIC {
             return false;
         }
+        let fixed_line = self.fixed_set_along(a.other, CONCENTRIC_BONDS);
         if self.geometry(a.other).kind != GeometryKind::LINE {
             return false;
         }
-        panic!("the geometry solver of undesirable_circle_resolve (0x913d70) comes with task G.7")
+        assert!(
+            fixed_line.is_none(),
+            "geometrically_equivalent (g node slot 340) of the fixed line of undesirable_circle_resolve (0x913ea7) \
+             comes with task G.7"
+        );
+        if self.fixed_set_along(b.other, CONCENTRIC_BONDS).is_none() {
+            return false;
+        }
+        panic!(
+            "geometrically_equivalent (g node slot 340) and the geometry solver of the fixed concentric partner of \
+             undesirable_circle_resolve (0x913efe) come with task G.7"
+        )
     }
     /// `DCM2_idimension_system::update_ambiguous_roots()` (0x63c930), also inline in path B of
     /// `re_evaluate_compute` (0x64fb4f thru 0x64fb80). O(n) in the nodes of `resolved_list`.
@@ -772,9 +797,9 @@ mod tests {
         );
     }
 
-    #[test]
-    #[should_panic(expected = "the geometry solver of undesirable_circle_resolve (0x913d70)")]
-    fn a_tangent_to_a_line_with_a_concentric_needs_the_geometry_solver() {
+    /// A circle with a CONCENTRIC (2 rows) to a point and a TANGENT (1 row) to a line, as in `x2_comsol_model1`
+    /// (step 762). The result is the system, the point, the line, and the two ends of the circle.
+    fn tangent_and_concentric() -> (System<TestApp>, Id<GNode>, Id<GNode>, [super::super::End; 2]) {
         let mut s = System::new(TestApp::default(), 1.0e-8, 1000.0);
         s.app.shapes.insert(1, Shape::Point([0.0, 0.0]));
         s.app.shapes.insert(2, Shape::Circle([0.05, 0.0], 2.4));
@@ -788,7 +813,32 @@ mod tests {
         s.d_nodes[tangent].rows = 1;
         let end = |d, other| super::super::End { d, other };
         // The CONCENTRIC first: the two ends change places.
-        let _ = s.undesirable_circle_resolve(end(concentric, o), end(tangent, l));
+        (s, o, l, [end(concentric, o), end(tangent, l)])
+    }
+
+    #[test]
+    fn a_tangent_to_a_line_with_a_concentric_and_no_fixed_set_is_not_undesirable() {
+        let (s, o, l, [e1, e2]) = tangent_and_concentric();
+        assert_eq!(s.fixed_set_along(o, super::CONCENTRIC_BONDS), None);
+        assert_eq!(s.fixed_set_along(l, super::CONCENTRIC_BONDS), None);
+        assert!(!s.undesirable_circle_resolve(e1, e2));
+        assert!(!s.undesirable_circle_resolve(e2, e1));
+    }
+
+    #[test]
+    #[should_panic(expected = "the fixed concentric partner of undesirable_circle_resolve (0x913efe)")]
+    fn a_fixed_concentric_partner_needs_the_geometry_solver() {
+        let (mut s, o, _, [e1, e2]) = tangent_and_concentric();
+        s.g_nodes[o].fixed = crate::system::nodes::FixedState::FIXED;
+        let _ = s.undesirable_circle_resolve(e1, e2);
+    }
+
+    #[test]
+    #[should_panic(expected = "the fixed line of undesirable_circle_resolve (0x913ea7)")]
+    fn a_fixed_tangent_line_needs_slot_340() {
+        let (mut s, _, l, [e1, e2]) = tangent_and_concentric();
+        s.g_nodes[l].fixed = crate::system::nodes::FixedState::FIXED;
+        let _ = s.undesirable_circle_resolve(e1, e2);
     }
 
     #[test]

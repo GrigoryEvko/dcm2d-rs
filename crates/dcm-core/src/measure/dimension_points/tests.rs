@@ -325,6 +325,7 @@ fn tolerances() -> PointTolerances {
         linear: 1.0e-8,
         accuracy: f64::from_bits(0x3d5f_3fff_ffff_ffff),
         prepare_undone: false,
+        circle_help_points: true,
     }
 }
 

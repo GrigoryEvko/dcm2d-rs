@@ -27,8 +27,9 @@ use dcm_frustum::app::Application;
 use crate::model::arena::Id;
 use crate::model::kinds::ConstraintKind;
 use crate::model::list::{move_to_head, move_to_list, nodes_of};
+use crate::model::status::NodeStatus;
 use crate::system::edit::status_slot;
-use crate::system::nodes::{Bond, DNode, GNode};
+use crate::system::nodes::{Bond, DNode, FixedState, GNode};
 use crate::system::{Partition, System};
 
 /// The status `RESOLVED` (11) that the pre-resolve writes.
@@ -49,6 +50,8 @@ const PLAIN_GEOMETRY: u32 = 0x40F;
 const SYMMETRY_GEOMETRY: u32 = 0x407;
 /// Bit 0 of the d node flags (+296): an identity, whose bond queries go through to its partner
 const D_IDENTITY: u32 = 1;
+/// The bit 2 of the d node flags (+296): a d node between fixed geometries
+const D_BETWEEN_FIXED: u32 = 2;
 /// The bit 0x8000 of the g node flags (+488, the sign bit of the byte +489): the node is pre-resolved
 const PRE_RESOLVED_FLAG: u32 = 0x8000;
 /// The constraint type 40, which `spider_symmetries` reads
@@ -111,14 +114,14 @@ impl<F: Application> System<F> {
             }
         }
         self.pre_resolve_2d_concentric_test(p);
-        self.patt2d_preproc_spider(p);
+        self.patt2d_preproc_spider(p, false);
         self.pre_resolve_2d_other_star_test(p);
         self.patt2d_preproc_eq_dis2(p);
         assert!(
             self.partitions[p].global_data.midstar_centres == 0,
             "patt2d_preproc_prune_mid1 (0x8651e0) with a MIDSTAR_CEN star d node comes with task B.4"
         );
-        self.patt2d_preproc_spider(p);
+        self.patt2d_preproc_spider(p, true);
         self.patt2d_preproc_spider_symmetries(p);
         self.pre_resolve_2d_distance_test(p);
         self.patt2d_coincident_test(p, "patt2d_preproc_reshuffle_lp_cois (0x868f40)");
@@ -264,6 +267,13 @@ impl<F: Application> System<F> {
     /// two bonds of its d node are passive. A partner with the same identity class (+144) as `g`, if the class is
     /// more than 0, does not count. O(b).
     fn count_bonds_h_node_query(&self, g: Id<GNode>, query: impl Fn(Id<Bond>) -> bool) -> usize {
+        self.bonds_h_node_query(g, query).len()
+    }
+
+    /// The stack of `DCM2_g_node::store_all_bonds_h_node_query(g, query, stack, null)` (0x5ea6c0) in its push
+    /// sequence: the bonds of [`Self::count_bonds_h_node_query`], in the sequence of the list +168. The original reads
+    /// the stack from the top, thus the last bond first. O(b).
+    fn bonds_h_node_query(&self, g: Id<GNode>, query: impl Fn(Id<Bond>) -> bool) -> Vec<Id<Bond>> {
         let class = self.g_nodes[g].identity_class;
         nodes_of(&self.bonds, &self.bond_lists, self.g_nodes[g].bonds)
             .into_iter()
@@ -273,7 +283,7 @@ impl<F: Application> System<F> {
             })
             .filter(|&h| query(h))
             .filter(|&h| class <= 0 || self.g_nodes[self.partner(h)].identity_class != class)
-            .count()
+            .collect()
     }
 
     /// `DCM2_hn_is_patt2d::is_true(h)` (0x7ae910): an active bond of a star d node of a 2D pattern star. O(1).
@@ -281,48 +291,68 @@ impl<F: Application> System<F> {
         !self.bonds[h].passive && self.pattern_2d_star_of_d(self.bonds[h].d_node).is_some()
     }
 
-    /// The active bonds of `g` (the first active count of +168) whose d node has the type `kind`: the count of
-    /// `DCM2_g_node::store_all_active(kind, stack, skip)` (0x5ea880) without the bond of `skip`. O(b).
-    ///
-    /// # Panics
-    ///
-    /// For an active bond of an identity (bit 0 of +296), whose query goes on to its partner: task B.4.
-    fn active_bonds_of_kind(&self, g: Id<GNode>, kind: ConstraintKind, skip: Option<Id<DNode>>) -> Vec<Id<Bond>> {
-        let class = self.g_nodes[g].identity_class;
-        let mut result = Vec::new();
-        for h in self.active_bonds(g) {
-            let d = self.bonds[h].d_node;
-            if Some(d) == skip {
-                continue;
-            }
-            let pair_active = self.bonds[h].pair.is_some_and(|pair| !self.bonds[pair].passive);
-            assert!(
-                self.d_nodes[d].flags & D_IDENTITY == 0 || !pair_active,
-                "store_all_active (0x5ea880) through an identity in the pre-resolve of the 2D patterns comes with \
-                 task B.4"
-            );
-            if self.d_nodes[d].kind == kind && (class <= 0 || self.g_nodes[self.partner(h)].identity_class != class) {
-                result.push(h);
-            }
+    /// `DCM2_hn_is_CCPPT_act::is_true(h)` (0x86d470): an active bond of a d node of the types 2, 4, 5, 6, or 7
+    /// (CONCENTRIC, PARALLEL, PERPENDICULAR, COINCIDENT, TANGENT). O(1).
+    fn hn_is_ccppt_act(&self, h: Id<Bond>) -> bool {
+        !self.bonds[h].passive && matches!(self.d_nodes[self.bonds[h].d_node].kind.0, 2 | 4..=7)
+    }
+
+    /// `DCM2_patt2d_star_d_node::equivalent_to(other)` (0x7aa2b0) of the star d nodes `s` and `other` of two 2D
+    /// pattern stars: `true` if their PATTERNED_2D d nodes (+560 of the star of each second end, slot 144) have the
+    /// same 2D pattern node (+312) and the same multipliers (slot 26 of their data, each for its own ends). O(1).
+    fn patt2d_star_equivalent_to(&self, s: Id<DNode>, other: Id<DNode>) -> bool {
+        let origin = |d: Id<DNode>| {
+            let star = self
+                .pattern_2d_star_of_d(d)
+                .unwrap_or_else(|| panic!("equivalent_to (0x7aa2b0) of the d node {d:?}, not a 2D star d node"));
+            self.g_nodes[star].star.as_ref().expect("the star has its data").origin
+        };
+        let [e1, e2] = [origin(s), origin(other)];
+        let pattern = |e: Id<DNode>| {
+            self.patterned_2d_d(e)
+                .expect("the origin of a 2D star is PATTERNED_2D")
+                .pattern
+        };
+        if pattern(e1) != pattern(e2) {
+            return false;
         }
+        let multipliers = |e: Id<DNode>| {
+            let [a, b] = self.patterned_ends(e);
+            self.signed_pattern_2d_multipliers(e, a, b)
+        };
+        multipliers(e1) == multipliers(e2)
+    }
+
+    /// The stack of `DCM2_g_node::store_all_active(kind, stack, skip)` (0x5ea880) in its push sequence: the active
+    /// bonds of `g` (the first active count of +168) whose d node has the type `kind`, without the bond of `skip`. An
+    /// identity bond (bit 0 of +296) with an active pair continues on its partner
+    /// ([`Self::store_active_bonds_of_kind`]). O(n + b) in the identicals.
+    fn active_bonds_of_kind(&self, g: Id<GNode>, kind: ConstraintKind, skip: Option<Id<DNode>>) -> Vec<Id<Bond>> {
+        let mut result = Vec::new();
+        self.store_active_bonds_of_kind(g, kind, skip, &mut result);
         result
     }
 
-    /// `patt2d_preproc_spider(sys_dims, a2)` (0x8672e0). O(d·b).
+    /// `patt2d_preproc_spider(sys_dims, prune)` (0x8672e0): the CCPPT constraints of the copies of a 2D pattern
+    /// between their originals. O(d·b²).
     ///
-    /// For the first star d node of each 2D pattern star (status not 14), a goth node with a type bit of 0x40F and one
-    /// bond of `DCM2_hn_is_patt2d` gets the count of `DCM2_hn_is_CCPPT_act` (0x86d470): the active bonds of the types
-    /// 2, 4, 5, 6, and 7. A count that is not 0 starts the spider (decompiled line 127). At the end, the function
-    /// calls `prune_identity` of the partition.
+    /// 1. For the first star d node S1 of each 2D pattern star in the system dimension list (status not 14), a goth
+    ///    node with a type bit of 0x40F and one bond of `DCM2_hn_is_patt2d` gives its bonds of
+    ///    [`Self::hn_is_ccppt_act`], from the top of the stack ([`Self::spider_bond`] for each one).
+    /// 2. At the end, `prune_identity` of the partition.
     ///
-    /// # Panics
+    /// The original reads the status of each d node of the list when it gets to it. The port reads the star d nodes
+    /// first ([`Self::first_live_2d_star_d_nodes`]). The two agree, because the loop prunes only CCPPT d nodes, and
+    /// a new d node goes to the head of the list, which the loop has passed.
     ///
-    /// For the spider of a goth node with such a bond: task B.4.
-    fn patt2d_preproc_spider(&mut self, p: Id<Partition>) {
-        if self.d_lists[self.partitions[p].system_dimensions].is_empty() {
+    /// Measured with `gdb` at the step 801 of `x2_comsol_pattern`: the first call (`prune` false) makes two
+    /// COINCIDENT d nodes, and the second call prunes 12 d nodes with the status 14.
+    fn patt2d_preproc_spider(&mut self, p: Id<Partition>, prune: bool) {
+        let system_dimensions = self.partitions[p].system_dimensions;
+        if self.d_lists[system_dimensions].is_empty() {
             return;
         }
-        for (_, star) in self.first_live_2d_star_d_nodes(p) {
+        for (s1, star) in self.first_live_2d_star_d_nodes(p) {
             let goth = self.star_goth(star);
             if self.geometry(goth).type_bit & PLAIN_GEOMETRY == 0 {
                 continue;
@@ -330,27 +360,98 @@ impl<F: Application> System<F> {
             if self.count_bonds_h_node_query(goth, |h| self.hn_is_patt2d(h)) != 1 {
                 continue;
             }
-            let ccppt = self.count_bonds_h_node_query(goth, |h| {
-                !self.bonds[h].passive && matches!(self.d_nodes[self.bonds[h].d_node].kind.0, 2 | 4..=7)
-            });
-            assert!(
-                ccppt == 0,
-                "the spider of patt2d_preproc_spider (0x8672e0, decompiled line 127) comes with task B.4"
-            );
+            let ccppt = self.bonds_h_node_query(goth, |h| self.hn_is_ccppt_act(h));
+            for &h in ccppt.iter().rev() {
+                self.spider_bond(p, h, s1, star, prune);
+            }
         }
         let _ = self.prune_identity(p);
     }
 
+    /// The loop body of [`Self::patt2d_preproc_spider`] (0x867548 thru 0x867915) for the CCPPT bond `h` of the goth
+    /// node of `star`, whose first star d node is `s1`, in the partition `p`. O(b²) in the bonds of the partner and of
+    /// the gact nodes, plus the update of the type classes.
+    ///
+    /// 1. The partner P of `h` must have a type bit of 0x40F, and the d node C of `h` must not be between fixed
+    ///    geometries (bit 2 of +296) and not passive (slot 106).
+    /// 2. The active PATT2D_INT bonds of P (`store_all_active`, from the top of the stack): the d node S2 of a bond
+    ///    must be a star d node of a 2D pattern star, the identity class (+144) of its goth node must be the class of
+    ///    P and more than 0, and S2 must be `equivalent_to` S1 ([`Self::patt2d_star_equivalent_to`]).
+    /// 3. Then the gact node A2 of the star of S2 looks for a bond to the gact node A1 of `star` with the type of C.
+    ///    It reads its active bonds from the head, and stops at the first bond of a 2D star d node.
+    /// 4. With `prune`, such a bond prunes C (slot 58, `DCM2_d_node::prune(14)` with +288 null). Without `prune` and
+    ///    with no such bond, `make_constraint(A2, A1, type of C, system dimension list, null, true, null, true,
+    ///    NOT_SPECIFIED, 3, false)` (0x5f0ff0) makes the d node, and its two bonds go to the heads of their lists.
+    ///
+    /// Measured with `gdb` at the step 801 of `x2_comsol_pattern`: in each of the two calls of `make_constraint`,
+    /// `DCM2_d_node::initialise` (0x414740) calls slot 210 (`update_type_classes(true, true)`) at 0x414859. The port
+    /// calls [`Self::update_type_classes_of_new_d`] after `make_constraint` and before the moves of the bonds.
+    fn spider_bond(&mut self, p: Id<Partition>, h: Id<Bond>, s1: Id<DNode>, star: Id<GNode>, prune: bool) {
+        let list = self.partitions[p].system_dimensions;
+        let partner = self.partner(h);
+        if self.geometry(partner).type_bit & PLAIN_GEOMETRY == 0 {
+            return;
+        }
+        let c = self.bonds[h].d_node;
+        if self.d_nodes[c].flags & D_BETWEEN_FIXED != 0 || self.d_both_passive(c) {
+            return;
+        }
+        let kind = self.d_nodes[c].kind;
+        let class = self.g_nodes[partner].identity_class;
+        let stars = self.active_bonds_of_kind(partner, ConstraintKind::PATT2D_INT, None);
+        for &h2 in stars.iter().rev() {
+            let s2 = self.bonds[h2].d_node;
+            let Some(star2) = self.pattern_2d_star_of_d(s2) else {
+                continue;
+            };
+            let class2 = self.g_nodes[self.star_goth(star2)].identity_class;
+            if class2 <= 0 || class2 != class || !self.patt2d_star_equivalent_to(s2, s1) {
+                continue;
+            }
+            let a1 = self.star_gact(star);
+            let a2 = self.star_gact(star2);
+            let existing = self
+                .active_bonds(a2)
+                .into_iter()
+                .take_while(|&b| self.pattern_2d_star_of_d(self.bonds[b].d_node).is_none())
+                .any(|b| self.partner(b) == a1 && self.d_nodes[self.bonds[b].d_node].kind == kind);
+            if existing {
+                if prune {
+                    self.prune_without_t_nodes(c, NodeStatus::Pruned);
+                }
+            } else if !prune {
+                let d = self.make_constraint(a2, a1, kind, list);
+                self.update_type_classes_of_new_d(p, d);
+                for b in self.d_nodes[d].bonds {
+                    move_to_head(&mut self.bonds, &mut self.bond_lists, b);
+                }
+            }
+        }
+    }
+
     /// The test of the other star d nodes on a goth node (0x86a6e0, decompiled lines 631 thru 700). O(d·b).
     ///
-    /// For each star d node d2 (+536 of its star) of the system dimension list with a status that is not 14, the
-    /// other active PATT2D_INT bonds of its goth node can make a star d node equivalent (`equivalent_to`, then the
-    /// status 14).
+    /// For each star d node S (+536 of its star) of the system dimension list with a status that is not 14, at the
+    /// time of the visit:
+    ///
+    /// 1. The active PATT2D_INT bonds of its goth node G (`store_all_active`), from the top of the stack, give their
+    ///    star d nodes S2 (slot 215) other than S.
+    /// 2. The identity class (+144) of the goth node of S2 must be the class of G and more than 0, and S2 must be
+    ///    `equivalent_to` S ([`Self::patt2d_star_equivalent_to`]).
+    /// 3. Then, if the gact node of S2 has the identity class of the gact node A of S (more than 0), slot 58 of S2
+    ///    with the status 14 prunes the full star of S2 ([`Self::prune_2d_star_d_node`]). Else two fixed gact nodes
+    ///    (+140 is 0) need `DCM2_geometries_coincident` (0x5c4ab0) with the resolutions +88 and +96 of A.
+    ///
+    /// The original takes this path if the field +20 of the object +56 of the first end of the head of the list is
+    /// 0 (decompiled line 629). Else the lines 702 thru 901 follow.
+    ///
+    /// Measured with `gdb` at the step 801 of `x2_comsol_pattern`: two star d nodes are equivalent, their gact nodes
+    /// have the same class, and slot 58 is `DCM2_star_d_node::prune` with slot 367 `DCM2_rigid_star_node::prune_whole`.
     ///
     /// # Panics
     ///
-    /// For an other star d node of a 2D pattern star on the goth node: task B.4.
-    fn pre_resolve_2d_other_star_test(&self, p: Id<Partition>) {
+    /// For two fixed gact nodes of different classes (the coincident test at 0x86c428): task B.4.
+    fn pre_resolve_2d_other_star_test(&mut self, p: Id<Partition>) {
         for d in nodes_of(&self.d_nodes, &self.d_lists, self.partitions[p].system_dimensions) {
             let Some(star) = self.pattern_2d_star_of_d(d) else {
                 continue;
@@ -359,17 +460,65 @@ impl<F: Application> System<F> {
                 continue;
             }
             let goth = self.star_goth(star);
-            let others = self
-                .active_bonds_of_kind(goth, ConstraintKind::PATT2D_INT, None)
-                .into_iter()
-                .map(|h| self.bonds[h].d_node)
-                .filter(|&x| x != d && self.pattern_2d_star_of_d(x).is_some())
-                .count();
+            let gact = self.star_gact(star);
+            let class = self.g_nodes[goth].identity_class;
+            let stack = self.active_bonds_of_kind(goth, ConstraintKind::PATT2D_INT, None);
+            for &h in stack.iter().rev() {
+                let s2 = self.bonds[h].d_node;
+                let star2 = self
+                    .pattern_2d_star_of_d(s2)
+                    .expect("a PATT2D_INT d node is a star d node of a 2D pattern star");
+                if s2 == d {
+                    continue;
+                }
+                let class2 = self.g_nodes[self.star_goth(star2)].identity_class;
+                if class2 <= 0 || class2 != class || !self.patt2d_star_equivalent_to(s2, d) {
+                    continue;
+                }
+                let gact2 = self.star_gact(star2);
+                let gact_class = self.g_nodes[gact2].identity_class;
+                if gact_class > 0 && gact_class == self.g_nodes[gact].identity_class {
+                    self.prune_2d_star_d_node(s2, NodeStatus::Pruned);
+                    continue;
+                }
+                assert!(
+                    self.g_nodes[gact].fixed != FixedState::FIXED || self.g_nodes[gact2].fixed != FixedState::FIXED,
+                    "DCM2_geometries_coincident of two fixed gact nodes in DCM2_pre_resolve_2d_patterns (0x86c428) \
+                     comes with task B.4"
+                );
+            }
+        }
+    }
+
+    /// `DCM2_star_d_node::prune(status)` (slot 58, 0x9caf90) of the star d node `s` of a 2D pattern star: slot 367 of
+    /// the star, `DCM2_rigid_star_node::prune_whole(status)` (0x931c50). The result of slot 58 is always `true`. O(1).
+    ///
+    /// `DCM2_star_node::prune_whole` (0x9cd370) gives each of the three star d nodes (+528, +536, +544), in this
+    /// sequence, `DCM2_d_node::prune(status)` (0x4145f0, with +288 null thus [`Self::prune_without_t_nodes`]). If the
+    /// first prune fails, the function stops. If the three succeed, the component of the rigid star (+552) becomes 0.
+    ///
+    /// # Panics
+    ///
+    /// If the second or the third prune fails (`DCM2_d_node::unprune` of the previous star d nodes): task B.4.
+    fn prune_2d_star_d_node(&mut self, s: Id<DNode>, status: NodeStatus) {
+        let star = self
+            .pattern_2d_star_of_d(s)
+            .unwrap_or_else(|| panic!("DCM2_star_d_node::prune (0x9caf90) of {s:?}, not a 2D star d node"));
+        let [d1, d2, d3] = self.star_d_nodes(star);
+        if !self.prune_without_t_nodes(d1, status) {
+            return;
+        }
+        for d in [d2, d3] {
             assert!(
-                others == 0,
-                "the equivalent star d nodes of a goth node (0x86a6e0, decompiled line 671) come with task B.4"
+                self.prune_without_t_nodes(d, status),
+                "DCM2_d_node::unprune in DCM2_star_node::prune_whole (0x9cd370) comes with task B.4"
             );
         }
+        self.g_nodes[star]
+            .rigid_star
+            .as_mut()
+            .expect("a 2D pattern star is a rigid star")
+            .component = 0;
     }
 
     /// `patt2d_preproc_eq_dis2(sys_dims)` (0x8657a0): it returns if the list is empty or the global data has no
@@ -445,13 +594,15 @@ impl<F: Application> System<F> {
     /// (0x8687c0). O(d·b).
     ///
     /// For the first star d node of each 2D pattern star (slot 144 of the star gets the flag), a goth node that is a
-    /// point gets `store_all_active(COINCIDENT)`. A COINCIDENT to a line starts the work of the pass. The second pass
-    /// also reads the multipliers of the PATTERNED_2D d node (slot 26 of its data), which has no side effect.
+    /// point (the type +24 is 0) gets `store_all_active(COINCIDENT)`. A COINCIDENT to a line starts the work of the
+    /// pass. The second pass also reads the multipliers of the PATTERNED_2D d node (slot 26 of its data), which has no
+    /// side effect. A goth node of a different type goes to the next star (0x868f40 decompiled line 124, 0x8687c0 line
+    /// 122). Measured with `gdb` at the step 801 of `x2_comsol_pattern`: the two passes make no constraint and prune
+    /// nothing.
     ///
     /// # Panics
     ///
-    /// For an active COINCIDENT on such a goth node, and for a goth node that is not a point (the port did not read
-    /// that branch): task B.4.
+    /// For an active COINCIDENT on a goth node that is a point: task B.4.
     fn patt2d_coincident_test(&self, p: Id<Partition>, name: &str) {
         let mut flagged: Vec<Id<GNode>> = Vec::new();
         for d in nodes_of(&self.d_nodes, &self.d_lists, self.partitions[p].system_dimensions) {
@@ -463,10 +614,9 @@ impl<F: Application> System<F> {
             }
             flagged.push(star);
             let goth = self.star_goth(star);
-            assert!(
-                self.geometry(goth).kind == crate::model::kinds::GeometryKind::POINT,
-                "a goth node that is not a point in {name} comes with task B.4"
-            );
+            if self.geometry(goth).kind != crate::model::kinds::GeometryKind::POINT {
+                continue;
+            }
             assert!(
                 self.active_bonds_of_kind(goth, ConstraintKind::COINCIDENT, None)
                     .is_empty(),
@@ -789,10 +939,215 @@ impl<F: Application> System<F> {
 
 #[cfg(test)]
 mod tests {
+    use dcm_types::AppPtr;
+    use dcm_types::enums::DType;
+
+    use super::PRUNED;
+    use crate::model::arena::Id;
     use crate::model::kinds::ConstraintKind;
     use crate::model::list::nodes_of;
+    use crate::system::System;
     use crate::system::edit::status_slot;
+    use crate::system::nodes::{DNode, GNode};
     use crate::system::patterns::pattern_2d::tests::patterned;
+    use crate::system::test_app::{Shape, TestApp};
+
+    /// Add the geometries `a` and `a + 1` with the shapes `shapes`, and the active PATTERNED_2D d node `a + 100` of the
+    /// 2D pattern `node` from the first to the second, with the multipliers `multipliers`. Return the two g nodes and
+    /// the star of the d node.
+    fn add_copy(
+        s: &mut System<TestApp>,
+        node: Id<GNode>,
+        a: usize,
+        shapes: [Shape; 2],
+        multipliers: (i32, i32),
+    ) -> ([Id<GNode>; 2], Id<GNode>) {
+        let [g1, g2] = [0, 1].map(|i| {
+            s.app.shapes.insert(a + i, shapes[i]);
+            s.add_g(AppPtr::from_addr(a + i)).expect("a geometry")
+        });
+        s.app.dimensions.insert(a + 100, (DType::Patterned2d, 0.0));
+        s.app.multipliers_2d.insert(a + 100, multipliers);
+        let d = s
+            .add_d3(AppPtr::from_addr(a + 100), g1, g2, node)
+            .expect("a PATTERNED_2D d node");
+        s.activate(d);
+        let star = s.patterned_2d_d(d).and_then(|data| data.star).expect("the star");
+        ([g1, g2], star)
+    }
+
+    /// The fixture of [`copies`].
+    struct Copies {
+        /// The system
+        s: System<TestApp>,
+        /// The g nodes of `patterned`
+        g: Vec<Id<GNode>>,
+        /// The stars of the three copies
+        stars: [Id<GNode>; 3],
+        /// The line 30 and its copy, the line 31
+        lines: [Id<GNode>; 2],
+        /// The COINCIDENT of the point 4 and the line 31
+        coincident: Id<DNode>,
+    }
+
+    /// The system of `patterned` (the copy of the point 3 to the point 4 with the multipliers (1, 2)) with the copy of
+    /// the line 30 to the line 31 with (1, 2), the copy of the point 40 to the point 41 with (2, 1), and the active
+    /// COINCIDENT 50 of the point 4 and the line 31.
+    fn copies() -> Copies {
+        let (mut s, g, d) = patterned();
+        s.activate(d);
+        let first = s.patterned_2d_d(d).and_then(|data| data.star).expect("the star");
+        let lines = [Shape::Line([0.0, 3.0], [1.0, 0.0]), Shape::Line([2.0, 5.0], [1.0, 0.0])];
+        let (line, line_star) = add_copy(&mut s, g[4], 30, lines, (1, 2));
+        let points = [Shape::Point([5.0, 0.0]), Shape::Point([6.0, 0.0])];
+        let (_, other_star) = add_copy(&mut s, g[4], 40, points, (2, 1));
+        s.app.dimensions.insert(50, (DType::Coincident, 0.0));
+        let coincident = s.add_d(AppPtr::from_addr(50), g[3], line[1]).expect("a COINCIDENT");
+        s.activate(coincident);
+        Copies {
+            s,
+            g,
+            stars: [first, line_star, other_star],
+            lines: line,
+            coincident,
+        }
+    }
+
+    #[test]
+    fn two_2d_star_d_nodes_are_equivalent_with_the_same_pattern_and_the_same_multipliers() {
+        let Copies {
+            s,
+            stars: [first, line_star, other_star],
+            ..
+        } = copies();
+        let [_, a, _] = s.star_d_nodes(first);
+        let [_, b, _] = s.star_d_nodes(line_star);
+        let [_, c, _] = s.star_d_nodes(other_star);
+        assert!(s.patt2d_star_equivalent_to(b, a), "(1, 2) and (1, 2)");
+        assert!(!s.patt2d_star_equivalent_to(c, a), "(2, 1) and (1, 2)");
+    }
+
+    #[test]
+    fn the_prune_of_a_2d_star_d_node_prunes_the_three_star_d_nodes() {
+        let Copies {
+            mut s,
+            stars: [first, line_star, _],
+            ..
+        } = copies();
+        let [_, d2, _] = s.star_d_nodes(line_star);
+        s.prune_2d_star_d_node(d2, crate::model::status::NodeStatus::Pruned);
+        assert!(s.star_d_nodes(line_star).iter().all(|&d| s.d_status(d) == PRUNED));
+        assert_eq!(s.g_nodes[line_star].rigid_star.map(|data| data.component), Some(0));
+        assert!(
+            s.star_d_nodes(first).iter().all(|&d| s.d_status(d) != PRUNED),
+            "the other star does not change"
+        );
+        assert_eq!(s.g_nodes[first].rigid_star.map(|data| data.component), Some(3));
+    }
+
+    #[test]
+    fn a_ccppt_bond_is_an_active_bond_of_the_types_2_and_4_thru_7() {
+        let Copies {
+            s,
+            g,
+            stars: [first, ..],
+            coincident,
+            ..
+        } = copies();
+        let [h, _] = s.d_nodes[coincident].bonds;
+        assert!(s.hn_is_ccppt_act(h), "the COINCIDENT");
+        let [_, d2, _] = s.star_d_nodes(first);
+        assert!(!s.hn_is_ccppt_act(s.d_nodes[d2].bonds[0]), "a PATT2D_INT");
+        assert_eq!(s.bonds_h_node_query(g[3], |h| s.hn_is_ccppt_act(h)), [h]);
+    }
+
+    #[test]
+    fn the_coincident_passes_skip_a_goth_node_that_is_not_a_point() {
+        let (mut s, g, d) = patterned();
+        s.activate(d);
+        let lines = [Shape::Line([0.0, 3.0], [1.0, 0.0]), Shape::Line([2.0, 5.0], [1.0, 0.0])];
+        let ([_, copy], _) = add_copy(&mut s, g[4], 30, lines, (1, 2));
+        s.app.dimensions.insert(50, (DType::Coincident, 0.0));
+        s.app.shapes.insert(80, Shape::Point([2.0, 5.0]));
+        let on_line = s.add_g(AppPtr::from_addr(80)).expect("a point");
+        let coincident = s.add_d(AppPtr::from_addr(50), on_line, copy).expect("a COINCIDENT");
+        s.activate(coincident);
+        let main = s.main;
+        // The goth node of the second star is the line 31 with an active COINCIDENT, which the passes do not read.
+        s.patt2d_coincident_test(main, "patt2d_preproc_reshuffle_lp_cois (0x868f40)");
+    }
+
+    #[test]
+    #[should_panic(expected = "the COINCIDENT of a goth node in patt2d_preproc_reshuffle_lp_cois")]
+    fn the_coincident_passes_stop_at_a_coincident_of_a_goth_point() {
+        let Copies { s, .. } = copies();
+        let main = s.main;
+        s.patt2d_coincident_test(main, "patt2d_preproc_reshuffle_lp_cois (0x868f40)");
+    }
+
+    #[test]
+    fn an_equivalent_star_on_an_identical_copy_with_an_identical_original_is_pruned() {
+        let (mut s, g, d) = patterned();
+        s.activate(d);
+        let first = s.patterned_2d_d(d).and_then(|data| data.star).expect("the star");
+        let points = [Shape::Point([5.0, 0.0]), Shape::Point([7.25, 1.75])];
+        let ([original, copy], second) = add_copy(&mut s, g[4], 60, points, (1, 2));
+        s.app.dimensions.insert(70, (DType::Coincident, 0.0));
+        let identity = s.add_d(AppPtr::from_addr(70), g[3], copy).expect("a COINCIDENT");
+        s.activate(identity);
+        s.d_nodes[identity].flags |= super::D_IDENTITY;
+        for (x, class) in [(g[3], 5), (copy, 5), (g[2], 6), (original, 6)] {
+            s.g_nodes[x].identity_class = class;
+        }
+        let main = s.main;
+        s.pre_resolve_2d_other_star_test(main);
+        assert!(
+            s.star_d_nodes(first).iter().all(|&x| s.d_status(x) == PRUNED),
+            "the newer star visits the older star through the identity of the two copies"
+        );
+        assert!(s.star_d_nodes(second).iter().all(|&x| s.d_status(x) != PRUNED));
+    }
+
+    #[test]
+    fn the_spider_copies_a_constraint_of_two_copies_to_their_originals_and_then_prunes_it() {
+        let Copies {
+            mut s,
+            g,
+            stars: [first, line_star, _],
+            lines: [line, copy],
+            coincident,
+        } = copies();
+        s.g_nodes[copy].identity_class = 5;
+        let [h, _] = s.d_nodes[coincident].bonds;
+        let [s1, _, _] = s.star_d_nodes(first);
+        let main = s.main;
+        let list = s.partitions[main].system_dimensions;
+        let to_point = |s: &System<TestApp>| {
+            s.active_bonds(line)
+                .into_iter()
+                .filter(|&b| s.partner(b) == g[2])
+                .map(|b| s.d_nodes[s.bonds[b].d_node].kind)
+                .collect::<Vec<_>>()
+        };
+        assert!(to_point(&s).is_empty());
+        s.spider_bond(main, h, s1, first, false);
+        assert_eq!(
+            to_point(&s),
+            [ConstraintKind::COINCIDENT],
+            "the line 30 and the point 3"
+        );
+        let made = s.bonds[s.active_bonds(line)[0]].d_node;
+        assert_eq!(
+            nodes_of(&s.d_nodes, &s.d_lists, list).first(),
+            Some(&made),
+            "at the head of the list"
+        );
+        assert_ne!(s.d_status(coincident), PRUNED);
+        assert_eq!(s.star_gact(line_star), line);
+        s.spider_bond(main, h, s1, first, true);
+        assert_eq!(s.d_status(coincident), PRUNED, "the originals have the constraint");
+        assert!(s.d_both_passive(coincident));
+    }
 
     #[test]
     fn the_other_active_bonds_go_before_the_bonds_of_the_2d_stars() {

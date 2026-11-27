@@ -42,6 +42,9 @@ pub struct PointTolerances {
     /// `DCM2_dm_help_point` (0x38c5c0) reads `transform_from_start` also in the states 4, 5, 8, and 13
     /// ([`crate::measure::dimension_points::dm_help_point_with_byte`]).
     pub prepare_undone: bool,
+    /// The option 17401 (`FCIRCLE_HELPPTS_55078`, default 1) of the turning point of two circles
+    /// ([`crate::construct::bond::BondGlobals::circle_help_points`])
+    pub circle_help_points: bool,
 }
 
 /// Return `true` if the geometry has a radius: a type bit of 0x404.
