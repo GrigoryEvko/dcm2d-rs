@@ -84,6 +84,51 @@ fn the_update_of_a_point_and_a_circle_gives_the_bits_of_the_original() {
 }
 
 #[test]
+#[should_panic(expected = "DCM2_gm_turning_point (0x5cf0e0) with help points of the geometry types 2 and 2")]
+fn two_tangent_circles_stop_at_the_turning_point_of_two_circles() {
+    // Measured with gdb at 0x395280 and 0x395389 in `x2_comsol_circles` (call 78): the TANGENT 10 of the circles 1 and
+    // 2 with the root 70, the help point (1.1, 0.72) at the two ends, and the state 4. Slot 0 of the circle 2 moves it
+    // by (0xBFE6DC0825D91EF0, 0xBCA0000000000000). The port does not reach this call: it stops before at step 896.
+    // The two circles of `circle_turning_point` (0x5ce3b0, the decompiled lines 135 to 266, with the option 17401)
+    // have no port (task G.7). When they have one, remove the `should_panic`: the assertions below are the result of
+    // the original.
+    let mut app = TestApp::default();
+    app.shapes.insert(1, Shape::Circle([0.3, 0.8], 0.8));
+    app.shapes.insert(2, Shape::Circle([2.4, 0.6], 0.6));
+    app.dimensions.insert(10, (DType::Tangent, 0.0));
+    for g in [1, 2] {
+        app.dimension_points.borrow_mut().insert((10, g), [1.1, 0.72]);
+    }
+    let mut s = System::new(app, 1.0e-8, 1000.0);
+    let c1 = s.add_g(AppPtr::from_addr(1)).expect("a circle");
+    let c2 = s.add_g(AppPtr::from_addr(2)).expect("a circle");
+    let d = s.add_d(AppPtr::from_addr(10), c1, c2).expect("a tangent");
+    s.d_nodes[d].circle_roots[1] = 70;
+    assert_eq!(s.d_nodes[d].data.help_points, [true, true]);
+    s.globals.apply_state = ApplyState(4);
+    for g in [c1, c2] {
+        s.geometry_mut(g).slots.slots[1] = slot_1();
+    }
+    s.geometry_mut(c2).slots.slots[0] = Transform2d {
+        tx: f64::from_bits(0xBFE6_DC08_25D9_1EF0),
+        ty: f64::from_bits(0xBCA0_0000_0000_0000),
+        ..Transform2d::IDENTITY
+    };
+    s.app.take_log();
+    s.update_help_data(d, true, 0.0);
+    for i in 0..2 {
+        let end = s.d_nodes[d].data.vectors[i].expect("a help vector");
+        assert_eq!(
+            (end.help.slots[0].x.to_bits(), end.help.slots[0].y.to_bits()),
+            (0xBF80_CDF6_C73E_EF80, 0xBFA1_8DE5_AB27_7F50),
+            "end {i}"
+        );
+        assert_eq!((end.help.base, end.reset_state), (Vec2::new(1.1, 0.72), 2), "end {i}");
+    }
+    assert!(s.app.take_log().is_empty());
+}
+
+#[test]
 fn a_locked_vector_gets_only_the_unlock() {
     let (mut s, d) = system_with_distance(0.5);
     measured_state(&mut s, d);
