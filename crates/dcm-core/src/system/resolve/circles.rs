@@ -8,7 +8,7 @@ use crate::model::arena::Id;
 use crate::model::kinds::{ConstraintKind, GeometryKind};
 use crate::model::list::{NodeList, nodes_of};
 use crate::system::edit::status_slot;
-use crate::system::nodes::GNode;
+use crate::system::nodes::{Bond, GNode};
 use crate::system::{Partition, System};
 
 /// The constraint type `TANGENT` (7) of the first bond of the circle in `move_supports`.
@@ -79,6 +79,128 @@ impl<F: Application> System<F> {
             return Some(0);
         }
         self.undesirable_circle_resolve(e1, e2).then_some(5)
+    }
+
+    /// The path k = 3 of `resolve_level` for the circle `g` (0x9152d0 thru 0x915583) with the ends `e` in the read
+    /// order of the stack. O(b) in the bonds of `g`, plus the functions of the steps.
+    ///
+    /// With w1 to w3 the results of `would_be_to_circle_centre` of the bonds h1 to h3 of `g`, o1 to o3 the partners,
+    /// and E(a, b) = `equivalent(a, b)`:
+    ///
+    /// 1. 0 if E(o1, o2) and E(o1, o3).
+    /// 2. 0 if E(o1, o2), no w1, no w2, and `circle_resolvable_to_2_equivalent(h1, h2)` is `false`. The same for
+    ///    (o2, o3) with w2, w3, and (h2, h3).
+    /// 3. If E(o3, o1) with no w1 and no w3: 0 if `circle_resolvable_to_2_equivalent(h3, h1)` is `false`. Else 0 if
+    ///    w1, w2, and w3 are all set.
+    /// 4. 0 if `DCM2_unresolvable_circle(g, h1, h2, h3)` (0xb65ac0) is `true`.
+    /// 5. The TANGENT stack of `g` (`store_all_active(7)`) with more than one bond and a bond to a line: the walk of
+    ///    the pairs of lines at 0x9160c3.
+    /// 6. Then [`Self::circle_three_tail`].
+    ///
+    /// The original also calls `constrained_to` (0x5f3860) for the pairs (o1, o2), (o2, o3), and (o3, o1). These calls
+    /// have no side effect, and only the paths of the port that panic read their results.
+    ///
+    /// Measured with `gdb` in `x2_comsol_model1` (step 762, the circle of the arc with a COINCIDENT to a line, the
+    /// TANGENT to a line, and a COINCIDENT to a point, at the 337th abort test of the solve): w1 = 1 and w3 = 0, the
+    /// three `equivalent` tests give `false`, `DCM2_unresolvable_circle` gives `false`, the circle has 3 active bonds,
+    /// and the result is 2.
+    ///
+    /// # Panics
+    ///
+    /// In [`Self::unresolvable_circle`], and for the walk of the step 5: task K.5.
+    pub(super) fn circle_three_level(&mut self, g: Id<GNode>, e: [super::End; 3], want: bool) -> i32 {
+        let h = e.map(|x| self.bond_at(x.d, g));
+        let w = h.map(|x| self.would_be_to_circle_centre(x, g));
+        let o = e.map(|x| x.other);
+        let eq12 = self.equivalent(o[0], o[1]);
+        if eq12 && self.equivalent(o[0], o[2]) {
+            return 0;
+        }
+        if eq12 && !w[0] && !w[1] && !self.circle_resolvable_to_2_equivalent(e[0].d, e[1].d) {
+            return 0;
+        }
+        if self.equivalent(o[1], o[2]) && !w[1] && !w[2] && !self.circle_resolvable_to_2_equivalent(e[1].d, e[2].d) {
+            return 0;
+        }
+        if self.equivalent(o[2], o[0]) && !w[0] && !w[2] {
+            if !self.circle_resolvable_to_2_equivalent(e[2].d, e[0].d) {
+                return 0;
+            }
+        } else if w.iter().all(|&x| x) {
+            return 0;
+        }
+        if self.unresolvable_circle(g, h) {
+            return 0;
+        }
+        let tangents = self.active_stack(g, ConstraintKind::TANGENT);
+        assert!(
+            tangents.len() <= 1
+                || tangents
+                    .iter()
+                    .all(|&t| self.geometry(self.other_node(t)).kind != GeometryKind::LINE),
+            "the walk of the tangent lines of resolve_level with k = 3 for a circle (0x9160c3) comes with task K.5"
+        );
+        self.circle_three_tail(g, o, want)
+    }
+
+    /// `DCM2_unresolvable_circle(g, h1, h2, h3)` (0xb65ac0) of the circle `g` with three bonds.
+    ///
+    /// The function first tests the types 47, 48, and 75 of the three d nodes. Then it makes a code from the geometry
+    /// types of the three partners (784 · t1 + 28 · t2 + t3) and the results of `would_be_to_circle_centre`, and the
+    /// code selects a solve of the circle (for example `DCM2_variable_circle_set_g_g_g_root`, 0xb65ac0 line 242) or a
+    /// `DCM2_local_subdiagram` (0xb65ac0 line 190). Measured in `x2_comsol_model1`: the result is `false`.
+    ///
+    /// # Panics
+    ///
+    /// Always: the function comes with task K.5.
+    fn unresolvable_circle(&self, g: Id<GNode>, h: [Id<Bond>; 3]) -> bool {
+        let kinds = h.map(|x| self.d_nodes[self.bonds[x].d_node].kind.0);
+        panic!(
+            "DCM2_unresolvable_circle (0xb65ac0) of the circle {g:?} with the d node types {kinds:?} comes with task \
+             K.5"
+        )
+    }
+
+    /// The end of the path k = 3 of `resolve_level` for the circle `g` after the TANGENT stack (0x915524 thru
+    /// 0x915583, and 0x9163ba thru 0x916465) with the partners `o`. O(b) in the bonds of `g`.
+    ///
+    /// 1. With 3 active bonds (+16 of the bond list): the walk of the active bonds from the head. A TANGENT or a
+    ///    DISTANCE to an alias parametric node (`an_alias_parametric`, 0x591380) adds 1 to the count A. Else a
+    ///    COINCIDENT or a DISTANCE to a point adds 1 to the count P. The result is 2 if P is 2 and A is 1.
+    /// 2. Without `want`: 1.
+    /// 3. 2 if `resolvable(null, null, true, null)` (slot 165, [`Self::resolvable_code`]) of o1, then o2, then o3 is
+    ///    not 0.
+    ///
+    /// # Panics
+    ///
+    /// For three partners with the code 0 (0x9155a2): task K.5.
+    fn circle_three_tail(&mut self, g: Id<GNode>, o: [Id<GNode>; 3], want: bool) -> i32 {
+        let bonds = self.active_bonds(g);
+        if bonds.len() == 3 {
+            let (mut points, mut aliases) = (0, 0);
+            for &x in &bonds {
+                let t = self.d_nodes[self.bonds[x].d_node].kind;
+                let other = self.other_node(x);
+                let measure = t == ConstraintKind::DISTANCE;
+                if (t == ConstraintKind::TANGENT || measure) && self.an_alias_parametric(other) {
+                    aliases += 1;
+                } else if (t == ConstraintKind::COINCIDENT || measure)
+                    && self.geometry(other).kind == GeometryKind::POINT
+                {
+                    points += 1;
+                }
+            }
+            if points == 2 && aliases == 1 {
+                return 2;
+            }
+        }
+        if !want {
+            return 1;
+        }
+        if o.into_iter().any(|x| self.resolvable_code(x) != 0) {
+            return 2;
+        }
+        panic!("resolve_level with k = 3 for a circle with three partners of the code 0 (0x9155a2) comes with task K.5")
     }
 
     /// The identity class test of `resolve_level` for a point or a circle that is not variable (`LABEL_289`, 0x915abb
@@ -658,5 +780,58 @@ mod tests {
         s.partitions[p].global_data.circles = 0;
         s.update_ambiguous_roots_of_partition(p);
         assert_eq!(s.g_nodes[c].root_number, 0x201);
+    }
+
+    /// The three ends of the circle of [`circle_with_bonds`] in the order of its active bonds.
+    fn three_ends(s: &System<TestApp>, c: Id<GNode>) -> [super::super::End; 3] {
+        let bonds = s.active_bonds(c);
+        [0, 1, 2].map(|i| super::super::End {
+            d: s.bonds[bonds[i]].d_node,
+            other: s.other_node(bonds[i]),
+        })
+    }
+
+    #[test]
+    fn three_equivalent_partners_give_the_level_0() {
+        let (mut s, c) = circle_with_bonds(3);
+        let e = three_ends(&s, c);
+        for x in e {
+            s.g_nodes[x.other].classes[1] = 4;
+        }
+        assert_eq!(s.circle_three_level(c, e, true), 0);
+    }
+
+    #[test]
+    #[should_panic(expected = "DCM2_unresolvable_circle (0xb65ac0)")]
+    fn three_partners_that_are_not_equivalent_go_to_unresolvable_circle() {
+        let (mut s, c) = circle_with_bonds(3);
+        let e = three_ends(&s, c);
+        let _ = s.circle_three_level(c, e, true);
+    }
+
+    #[test]
+    fn the_tail_counts_the_points_and_the_aliases() {
+        let (mut s, c) = circle_with_bonds(3);
+        let o = three_ends(&s, c).map(|x| x.other);
+        assert_eq!(
+            s.circle_three_tail(c, o, false),
+            1,
+            "three points are not two points and one alias"
+        );
+    }
+
+    #[test]
+    fn equivalent_reads_the_concentric_class_of_a_point_and_the_parallel_class_of_a_line() {
+        let (mut s, c) = circle_with_bonds(2);
+        let [a, b] = [0, 1].map(|i| s.other_node(s.active_bonds(c)[i]));
+        assert!(!s.equivalent(a, b));
+        s.g_nodes[a].classes[1] = 3;
+        s.g_nodes[b].classes[1] = 3;
+        assert!(s.equivalent(a, b));
+        s.g_nodes[b].classes[1] = 0;
+        assert!(!s.equivalent(a, b) && s.equivalent(a, a));
+        s.g_nodes[a].classes[0] = 5;
+        s.g_nodes[b].classes[0] = 5;
+        assert!(!s.equivalent(a, b), "the parallel class does not decide for a point");
     }
 }
