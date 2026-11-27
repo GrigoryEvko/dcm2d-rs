@@ -302,9 +302,10 @@ impl<F: Application> System<F> {
         let lines = k1 == GeometryKind::LINE && k2 == GeometryKind::LINE;
         let circle1 = matches!(k1.0, 2 | 12);
         let ellipse1 = k1 == GeometryKind::ELLIPSE;
-        // Bit 1 with B0 reads `a_concentric_geometry` (0x5913b0) of the first end: a point or a circle gives `true`
-        // (measured in `x2_comsol_circles`: the IDENTICAL of two points has the property bits 7). Bit 3 with B0 needs
-        // `an_alias_parametric` (task B.3), which gives `false` for a point, a line, and a circle.
+        // The bit 1 with B0 needs `a_concentric_geometry` (0x5913b0) of g1: the types 0, 2, 3, 12, and 17 give `true`.
+        // Measured with two points: the IDENTICAL of `x2_comsol_circles` and a COINCIDENT of `x2_comsol_polygon`
+        // (step 538) have the bits 7. The bit 3 with B0 needs `an_alias_parametric` (0x591380, slot 3 of the geometry
+        // is 3): a point, a line, and a circle give `false` for it.
         let concentric1 = crate::numeric::equivalence::a_concentric_type(k1.0);
         let p = [
             b0 || (lines && t == 0),

@@ -628,7 +628,7 @@ mod tests {
 
     #[test]
     fn the_concentric_types_are_the_point_the_circles_the_ellipse_and_17() {
-        let types: Vec<i32> = (0..30).filter(|&t| a_concentric_type(t)).collect();
+        let types: Vec<i32> = (-1..30).filter(|&t| a_concentric_type(t)).collect();
         assert_eq!(types, [0, 2, 3, 12, 17]);
     }
 

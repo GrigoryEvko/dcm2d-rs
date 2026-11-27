@@ -152,6 +152,10 @@ impl<F: Application> System<F> {
              task G.7"
         );
         assert!(
+            self.partitions[p].plan.copy_bond_loops.is_empty(),
+            "old_algorithm (0x319750) on the loop of copy_bond (0x9b52f0) comes with task B.5"
+        );
+        assert!(
             !self.symmetry_star_loop(p),
             "old_algorithm (0x319750) on the loop of a symmetry star comes with task B.4"
         );

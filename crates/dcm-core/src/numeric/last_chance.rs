@@ -701,12 +701,19 @@ impl<F: Application> System<F> {
     ///
     /// With `first`, `af` is `is_this_AF` for a node that is not the root, and an artificially fixed node is fixed.
     /// Each other node is fixed if it is unmovable (slot 94), `lc_fixed`, or `lc_being_dragged`.
-    /// `DCM2_artificially_fixed::is_this_AF` (0xb41a50) looks for the node in the list of the object at system +3216.
-    /// The port fixes no node artificially (`do_fix` gives `false`, refer to `System::plan`), thus `af` is `false`.
+    /// `DCM2_artificially_fixed::is_this_AF` (0xb41a50, `System::is_this_af`) looks for the node in the stack of the
+    /// object at +3216 of the partition of the node. Without `first`, or for the root, the port gives `af` = `false`.
+    ///
+    /// # Panics
+    ///
+    /// With `first`, for an artificially fixed node that is not the root: the result (`true`, `true`) and its reader
+    /// come with task N.6 (no scenario measured them).
     fn fixed_lc_support(&self, g: Id<GNode>, root: Id<GNode>, first: bool) -> (bool, bool) {
-        let _ = (root, first);
-        let af = false;
-        (self.unmovable(g) || self.lc_fixed(g) || self.lc_being_dragged(g), af)
+        assert!(
+            !(first && g != root && self.is_this_af(self.partition_of(g), g)),
+            "an artificially fixed support in fixed_lc_support (0x673b30) comes with task N.6"
+        );
+        (self.unmovable(g) || self.lc_fixed(g) || self.lc_being_dragged(g), false)
     }
 }
 
