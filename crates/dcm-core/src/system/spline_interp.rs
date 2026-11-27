@@ -10,14 +10,15 @@
 //! (0x99fbe0). The mask is 0x17e06f: the types are `G_COI` (1), the durations `ALWAYS` (1), the weights 1.0, and the
 //! v nodes are null.
 //!
-//! The port stops at `DCM2_spline_solver::solve` (0x2cf930), which `solve_interp_conditions` (0x990e80) calls after
-//! the first control points: the spline solver comes with task B.3.
+//! `solve_interp_conditions` (0x990e80) gives the conditions to the spline solver ([`super::spline_solver`]) after
+//! the first control points, and `update_spline_geometry` (0x5dbd20) makes the curve with the solved control points.
 
 use dcm_frustum::app::Application;
 
 use super::nodes::GNode;
 use super::spline::SplineInput;
 use super::spline::bits::*;
+use super::spline_solver::{self, SolveInput, SolverCondition};
 use super::{Partition, System};
 use crate::branch::jbe;
 use crate::model::arena::Id;
@@ -52,6 +53,9 @@ pub struct InterpCondition {
     pub weight: f64,
     /// The `DCM_bs_iduration` (+136)
     pub duration: i32,
+    /// The `DCM_bs_istatus` (+200): the constructor (0x61fe70) writes 0, and `solve_interp_conditions` (0x990e80)
+    /// writes the status of the solve
+    pub status: i32,
 }
 
 impl InterpCondition {
@@ -66,6 +70,7 @@ impl InterpCondition {
             g_node: None,
             weight: 1.0,
             duration: ALWAYS,
+            status: 0,
         }
     }
 }
@@ -337,14 +342,16 @@ impl<F: Application> System<F> {
     ///    node, in the sequence of the indices (`ic_node(j)`, 0x9897b0, reads the array +352).
     /// 7. `save_interp_vectors(true)` (0x98e450): each condition with a g node keeps the cached position (slot 50).
     /// 8. The first control points ([`initial_control_points`]), and the mask of the data goes into the node data.
+    /// 9. [`Self::solve_interp_conditions`] with the weights 1.0, and `update_spline_geometry` (0x5dbd20) with the
+    ///    solved control points and the reload of "previous" and "inter".
     ///
     /// # Panics
     ///
-    /// At `DCM2_spline_solver::solve` (0x2cf930) in `solve_interp_conditions` (0x990e80), and for the branches that
-    /// the measured add does not reach (task B.3): a periodic or rational spline, `CP_FREEDOMS`, `CP_WEIGHTS`, no
+    /// For a result of the solve that is not `SOLVED` (the status of the constructor), and for the branches that the
+    /// measured add does not reach (task B.3): a periodic or rational spline, `CP_FREEDOMS`, `CP_WEIGHTS`, no
     /// parameters, the parameterisation `CENTRIPETAL`, and a dependence that is not `INTERP`.
     ///
-    /// The targets of the solver, measured with `gdb` in `x2_comsol_spline`. The solve makes four
+    /// The results of the solver, measured with `gdb` in `x2_comsol_spline`. The solve makes four
     /// `DCM2_spline_coi_row` objects (0x2cd080, the row indices 0, 2, 4, and 6), one `DCM2_matrix_non_cyclic_banded(7,
     /// 7, 8)` (0x2b4960), and calls `write_derivative` (0x2cc7f0) four times and the banded `solve` (0x2b3df0) two
     /// times. The result is 0. Then `update_spline_geometry` (0x5dbd20) gets the knots 0, 0, 0, 0, 1, 1, 1, 1, the
@@ -446,13 +453,129 @@ impl<F: Application> System<F> {
                 condition.vector = position;
             }
         }
-        let first = initial_control_points(&spline.conditions, &knots, order, n, tol);
+        let mut points = initial_control_points(&spline.conditions, &knots, order, n, tol);
         spline.mask |= m;
-        let _ = first;
-        panic!(
-            "DCM2_spline_solver::solve (0x2cf930) in solve_interp_conditions (0x990e80) of DCM_add_spline_g comes with \
-             task B.3"
+        let weights = vec![1.0; n];
+        let result = self.solve_interp_conditions(g, order, &knots, &weights, &mut points, false, false);
+        assert!(
+            result == spline_solver::SOLVED,
+            "the result {result} of solve_interp_conditions (0x990e80) in update_spline (0x99c9f0) comes with task B.3"
         );
+        self.spline_mut(g)
+            .update_spline_geometry(order - 1, knots, &points, &weights, true);
+    }
+
+    /// `DCM2_spline_g_node_data::solve_interp_conditions(periodic, order, n, m, knots, weights, points, compute,
+    /// linear)` (0x990e80) of a spline that is not periodic. Return the result of the solve. O(s m n²) for s Newton
+    /// steps, m conditions, and n control points.
+    ///
+    /// 1. No condition gives [`spline_solver::SOLVED`].
+    /// 2. The data of the solver for each condition, in the sequence of the indices (`ic_node(j)`, 0x9897b0): the
+    ///    type, the parameter, the weight, and [`Self::interp_vector`] (`compute` = `compute_vector`, 0x620080, which
+    ///    gives the same vector with no interpolation variable).
+    /// 3. `control_point_freedom` (0x990d90) is `FREE` for each control point of a spline with the dependence `INTERP`.
+    ///    The classes come from [`equivalence_classes`], and [`remove_interpolation_conditions`] gives the balance of
+    ///    the freedoms and the status 0 of each condition.
+    /// 4. `an_interp_dependent_spline` is true: no condition is skipped. Then [`spline_solver::solve`], and its scale
+    ///    goes into the manager globals +296.
+    /// 5. With `compute` = `false`, each condition gets the status: 2 for `OVER_DEFINED`, 3 for `NOT_SOLVED`, else the
+    ///    status of the remove (0). The original writes the statuses in the sequence of the list.
+    ///
+    /// # Panics
+    ///
+    /// For the branches that the measured scenarios do not reach (task B.3): a periodic spline, the dependence `CP`, a
+    /// negative balance of the freedoms (the removal of the conditions), and the types `DERIV1_DIR` and `DERIV1_LEN`.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn solve_interp_conditions(
+        &mut self,
+        g: Id<GNode>,
+        order: usize,
+        knots: &[f64],
+        weights: &[f64],
+        points: &mut [[f64; 2]],
+        compute: bool,
+        linear: bool,
+    ) -> u32 {
+        let spline = self.spline(g);
+        let m = spline.conditions.len();
+        if m == 0 {
+            return spline_solver::SOLVED;
+        }
+        assert!(
+            !spline.periodic,
+            "solve_interp_conditions (0x990e80) of a periodic spline comes with task B.3"
+        );
+        assert!(
+            spline.dependence == 1,
+            "solve_interp_conditions (0x990e80) of a spline with the dependence CP comes with task B.3"
+        );
+        let conditions: Vec<SolverCondition> = (0..m)
+            .map(|j| {
+                let c = spline
+                    .conditions
+                    .iter()
+                    .find(|c| usize::try_from(c.index) == Ok(j))
+                    .expect("ic_node(j) gives the condition with the index j");
+                assert!(
+                    !matches!(c.kind, 5 | 6),
+                    "the DERIV1_DIR and DERIV1_LEN conditions of solve_interp_conditions (0x990e80) come with task B.3"
+                );
+                SolverCondition {
+                    kind: c.kind,
+                    parameter: c.parameter,
+                    vector: self.interp_vector(c),
+                    weight: c.weight,
+                    skip: false,
+                }
+            })
+            .collect();
+        let freedoms = vec![0; points.len()];
+        let classes = equivalence_classes(&spline.control_nodes);
+        let balance = remove_interpolation_conditions(&freedoms, &classes, &conditions);
+        assert!(
+            balance >= 0,
+            "the removal of the interpolation conditions (0x2cbf00) with the balance {balance} comes with task B.3"
+        );
+        let input = SolveInput {
+            periodic: false,
+            order,
+            linear,
+            knots,
+            weights,
+            freedoms: &freedoms,
+            classes: &classes,
+            conditions: &conditions,
+            linear_resolution: self.globals.resolutions.linear,
+            relative_resolution: self.globals.resolutions.relative,
+        };
+        let outcome = spline_solver::solve(&input, points);
+        if let Some(scale) = outcome.scale {
+            self.globals.spline_scale = scale;
+        }
+        if !compute {
+            let status = match outcome.result {
+                spline_solver::OVER_DEFINED => 2,
+                spline_solver::NOT_SOLVED => 3,
+                _ => 0,
+            };
+            for c in &mut self.spline_mut(g).conditions {
+                c.status = status;
+            }
+        }
+        outcome.result
+    }
+
+    /// `DCM2_ic_node::vector()` (0x620000): the vector of the condition, or with a g node and an apply-transforms
+    /// state that is not 0, slot 50 (`value(1)`) of the g node: the cached position with the transform. O(1).
+    fn interp_vector(&self, c: &InterpCondition) -> [f64; 2] {
+        match c.g_node {
+            Some(ic) if self.globals.apply_state.0 != 0 => {
+                let [x, y] = self.control_point_position(ic);
+                let p = self.transformed_position(ic, d3u::geom::Vec2::new(x, y));
+                [p.x, p.y]
+            }
+            _ => c.vector,
+        }
     }
 
     /// `calculate_new_parameterisation<DCM2_Chord_length_vec2>(data, out)` (0x9a5a50): the types of the data, the point
@@ -479,6 +602,50 @@ impl<F: Application> System<F> {
         }
         chord_length_parameters(&points, data.interp.parameters, &indices, accuracy)
     }
+}
+
+/// `assign_equivalence_classes(mask, n, order, periodic, infos, points, out, tol)` (0x9883d0) of a spline that is not
+/// periodic: each control point with no g node gets a new class, and the control points of one g node share its
+/// class. The classes are in the sequence of the first occurrence. O(n²) in the control points.
+#[must_use]
+pub fn equivalence_classes(nodes: &[Option<Id<GNode>>]) -> Vec<usize> {
+    let mut classes = Vec::with_capacity(nodes.len());
+    let mut next = 0;
+    for (i, node) in nodes.iter().enumerate() {
+        let earlier = node.and_then(|g| (0..i).find(|&j| nodes[j] == Some(g)));
+        classes.push(earlier.map_or_else(
+            || {
+                next += 1;
+                next - 1
+            },
+            |j| classes[j],
+        ));
+    }
+    classes
+}
+
+/// `DCM2_remove_interpolation_conditions(n, freedoms, classes, m, conditions, statuses, tol)` (0x2cbf00) for a
+/// balance that is not negative: two freedoms for each class with a control point that is not fixed (the first such
+/// control point of the class), less the freedoms of each condition ([`n_dof`]). The original writes the status 0 of
+/// each condition. O(n + m).
+///
+/// # Panics
+///
+/// For a class index that is not less than n: the original reads after its array.
+#[must_use]
+pub fn remove_interpolation_conditions(freedoms: &[i32], classes: &[usize], conditions: &[SolverCondition]) -> i32 {
+    let mut seen = vec![false; freedoms.len()];
+    let mut balance = 0;
+    for (&freedom, &class) in freedoms.iter().zip(classes) {
+        if !seen[class] && freedom != 1 {
+            seen[class] = true;
+            balance += 2;
+        }
+    }
+    for c in conditions {
+        balance -= n_dof(c.kind);
+    }
+    balance
 }
 
 /// The parametric limits that the constructor of `DCM2_parametric` (0x76d1e0) writes into a new `DCM2_spline` (+408
@@ -742,9 +909,8 @@ pub fn initial_control_points(
 
 #[cfg(test)]
 mod tests {
-    use std::panic::{AssertUnwindSafe, catch_unwind};
-
     use dcm_types::AppPtr;
+    use dcm_types::enums::BsStatus;
 
     use super::*;
     use crate::system::spline::InterpInput;
@@ -934,17 +1100,35 @@ mod tests {
     }
 
     #[test]
-    fn the_add_of_an_interpolating_spline_reads_the_points_and_stops_at_the_spline_solver() {
+    fn the_add_of_an_interpolating_spline_reads_the_points_and_solves_the_control_points() {
         let (mut s, nodes) = system();
         let params = [0.0, 0.351_723_096_608_112_85, 0.644_706_018_983_531_7, 1.0];
         let data = interpolating(&nodes, &params, &[G_COI; 4]);
-        let stop = catch_unwind(AssertUnwindSafe(|| s.add_spline_g(AppPtr::from_addr(10), &data)));
-        let payload = stop.expect_err("the add stops");
-        let message = payload.downcast_ref::<&str>().copied().unwrap_or_default();
-        assert!(message.contains("DCM2_spline_solver::solve (0x2cf930)"), "{message}");
+        let added = s.add_spline_g(AppPtr::from_addr(10), &data);
+        assert_eq!((added.status, added.bad_mask), (BsStatus::Ok, 0));
         assert_eq!(
             s.app.take_log(),
             ["point_point(6)", "point_point(7)", "point_point(8)", "point_point(9)"]
+        );
+        // The control points at the entry of `update_spline_geometry` (0x5dbd20) of the spline 10 (`gdb`), and the
+        // scale of the box of the first control points.
+        let curve = &s.spline(added.node.expect("a spline")).curve;
+        let points: Vec<[u64; 3]> = curve.points.iter().map(|p| p.map(f64::to_bits)).collect();
+        let one = 1.0_f64.to_bits();
+        assert_eq!(
+            points,
+            [
+                [POINTS[0][0], POINTS[0][1], one],
+                [0x3fdf_1ce0_63d9_54be, 0x3ffa_3aa5_a311_c8a4, one],
+                [0x3ffe_1be5_856a_92ad, 0xbfe3_0c84_951e_4f41, one],
+                [POINTS[3][0], POINTS[3][1], one],
+            ]
+        );
+        assert_eq!(curve.knots, [0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0]);
+        let size = f64::from_bits(POINTS[3][0]) - f64::from_bits(POINTS[0][0]);
+        assert_eq!(
+            s.globals.spline_scale,
+            [size / std::f64::consts::TAU, (size * size) / 100.0]
         );
         let (g, spline) = s
             .geometries
@@ -960,6 +1144,68 @@ mod tests {
         // The point gets the spline, then the spline gets the point.
         let point = nodes[0].expect("a point");
         assert_eq!(s.g_nodes[point].app_g_nodes.len(), 1);
+    }
+
+    #[test]
+    fn the_classes_and_the_balance_of_the_freedoms() {
+        let (_, nodes) = system();
+        let shared = [None, nodes[0], None, nodes[0], nodes[1]];
+        assert_eq!(equivalence_classes(&shared), [0, 1, 2, 1, 3]);
+        let coi = |kind| SolverCondition {
+            kind,
+            parameter: 0.0,
+            vector: [0.0, 0.0],
+            weight: 1.0,
+            skip: false,
+        };
+        // Three free classes give 6 freedoms. The fixed first point of the class 0 counts with its second point.
+        let conditions = [coi(G_COI), coi(4), coi(COI), coi(9)];
+        assert_eq!(
+            remove_interpolation_conditions(&[1, 0, 0, 0], &[0, 0, 1, 2], &conditions),
+            1
+        );
+        assert_eq!(
+            remove_interpolation_conditions(&[1, 1, 0, 1], &[0, 0, 1, 2], &conditions),
+            -3
+        );
+    }
+
+    #[test]
+    fn the_solve_of_the_add_writes_the_status_of_each_condition() {
+        let (mut s, nodes) = system();
+        let params = [0.0, 0.351_723_096_608_112_85, 0.644_706_018_983_531_7, 1.0];
+        let g = s
+            .add_spline_g(AppPtr::from_addr(10), &interpolating(&nodes, &params, &[G_COI; 4]))
+            .node
+            .expect("a spline");
+        let set = |s: &mut System<TestApp>, status| {
+            for c in &mut s.spline_mut(g).conditions {
+                c.status = status;
+            }
+        };
+        set(&mut s, 7);
+        let knots = s.spline(g).curve.knots.clone();
+        let mut points: Vec<[f64; 2]> = POINTS.iter().map(|p| p.map(f64::from_bits)).collect();
+        let result = s.solve_interp_conditions(g, 4, &knots, &[1.0; 4], &mut points, false, false);
+        assert_eq!(result, spline_solver::SOLVED);
+        assert!(s.spline(g).conditions.iter().all(|c| c.status == 0));
+        // With `compute`, the statuses do not change.
+        set(&mut s, 7);
+        let _ = s.solve_interp_conditions(g, 4, &knots, &[1.0; 4], &mut points, true, false);
+        assert!(s.spline(g).conditions.iter().all(|c| c.status == 7));
+    }
+
+    #[test]
+    #[should_panic(expected = "the removal of the interpolation conditions (0x2cbf00) with the balance -2")]
+    fn fewer_freedoms_than_the_conditions_stop() {
+        let (mut s, nodes) = system();
+        let params = [0.0, 0.351_723_096_608_112_85, 0.644_706_018_983_531_7, 1.0];
+        let g = s
+            .add_spline_g(AppPtr::from_addr(10), &interpolating(&nodes, &params, &[G_COI; 4]))
+            .node
+            .expect("a spline");
+        let knots = s.spline(g).curve.knots.clone();
+        let _ = s.solve_interp_conditions(g, 4, &knots[1..], &[1.0; 3], &mut [[0.0; 2]; 3], false, false);
     }
 
     #[test]

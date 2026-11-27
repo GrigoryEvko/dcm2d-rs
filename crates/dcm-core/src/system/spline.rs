@@ -282,6 +282,38 @@ impl SplineGeometry {
             conditions: Vec::new(),
         }
     }
+
+    /// `DCM2_spline::update_spline_geometry(periodic, rational, order, n, points, weights, knots, scale, reload)`
+    /// (0x5dbd20) of a spline that is not periodic: `DCM2_spl_2d::define_from` (0x984de0) makes the curve with the
+    /// control points (w x, w y, w), and `update_dcm_spline_geometry(reload)` (0x5db6f0) writes the limits (the knots
+    /// p and n − p − 1, `limited` = not periodic). `reload` copies the curve into "previous" and "inter". O(n) in the
+    /// control points.
+    pub(crate) fn update_spline_geometry(
+        &mut self,
+        degree: usize,
+        knots: Vec<f64>,
+        vectors: &[[f64; 2]],
+        weights: &[f64],
+        reload: bool,
+    ) {
+        self.periodic = false;
+        let points = vectors
+            .iter()
+            .zip(weights)
+            .map(|([x, y], &w)| [w * x, w * y, w])
+            .collect();
+        self.curve = BsCurve::new(degree, knots, points);
+        let k = &self.curve.knots;
+        self.limits = ParametricLimits {
+            limited: !self.periodic,
+            hi: k[k.len() - degree - 1],
+            lo: k[degree],
+        };
+        if reload {
+            self.previous = self.curve.clone();
+            self.inter = self.curve.clone();
+        }
+    }
 }
 
 impl<F: Application> System<F> {
