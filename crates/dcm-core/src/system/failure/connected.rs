@@ -517,7 +517,7 @@ impl<F: Application> System<F> {
 
     /// `DCM2_d_node::internal_to_set()` (slot 262, 0x404ad0) without the recursion of the type 46: the two bonds of
     /// `d` are on one node with a type bit of 0x4000380 (a set). O(1).
-    fn internal_to_set(&self, d: Id<DNode>) -> bool {
+    pub(crate) fn internal_to_set(&self, d: Id<DNode>) -> bool {
         let [h1, h2] = self.d_nodes[d].bonds;
         let g = self.bonds[h1].g_node;
         self.geometry(g).type_bit & SET_TYPE_BITS != 0 && g == self.bonds[h2].g_node

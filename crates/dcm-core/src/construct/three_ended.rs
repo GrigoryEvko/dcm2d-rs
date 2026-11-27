@@ -393,8 +393,9 @@ pub fn r_p_midpoint(b: &mut BondData) -> i32 {
 /// The case 42 (a bond of a pattern star) of `root_from_one_three_ended` (0x58bf00). O(1).
 ///
 /// - The geometry that moves (+140) is a linear pattern (16): the type of the partner selects `DCM2_r_t_pp`
-///   (0x7b5eb0, the types 0, 2, and 12), `DCM2_r_t_ll` (1), or `DCM2_r_t_ee` (3). `DCM2_r_t_pp` writes the root 1 and
-///   gives 0. Other partners give −1.
+///   (0x7b5eb0, the types 0, 2, and 12), `DCM2_r_t_ll` (0x7b60f0, the type 1), or `DCM2_r_t_ee` (3). `DCM2_r_t_pp`
+///   and `DCM2_r_t_ll` write the root 1 (`set_root(1)`) and give 0. Other partners give −1. `x2_comsol_pattern` gets
+///   `DCM2_r_t_ll` in step 1219.
 /// - A circular pattern (17): with bit 0 of +132 (the constructor writes 3), `DCM2_r_o_pp` (0x7b6c40) gives 0 for
 ///   the types 0, 2, and 12. The other functions of the two families (`DCM2_r_o_ll`, `DCM2_r_o_ee`, `DCM2_r_o_papa`,
 ///   and the `DCM2_r_oc_*` family without the bit) are not ported.
@@ -405,11 +406,10 @@ pub fn r_p_midpoint(b: &mut BondData) -> i32 {
 /// For the functions that are not ported (task B.4).
 pub fn root_of_pattern_star(b: &mut BondData) -> i32 {
     match (b.moving_kind.0, b.gm_type_f().0) {
-        (16, 0 | 2 | 12) => {
+        (16, 0..=2 | 12) => {
             b.set_root(1);
             0
         }
-        (16, 1) => not_ported("DCM2_r_t_ll", 0x7b_60f0, "B.4"),
         (16, 3) => not_ported("DCM2_r_t_ee", 0x7b_6110, "B.4"),
         (16, _) => -1,
         (17, 0 | 2 | 12) => 0,
@@ -643,6 +643,25 @@ mod tests {
         assert_eq!(solver.root_from_one_three_ended(), 0);
         assert_eq!(solver.bonds[0].kept_root(), 1);
         assert_eq!(r_pa_pa_symmetry(&mut solver.bonds[0]), 0);
+    }
+
+    /// `DCM2_r_t_ll` (0x7b60f0): a linear pattern that moves with a line partner gets the root 1, as with a point.
+    #[test]
+    fn a_linear_pattern_with_a_line_partner_gets_the_root_1() {
+        for partner in [line((0.0, 1.0), (1.0, 0.0)), point(0.0, 1.0)] {
+            let mut b = BondData::new(
+                Some(line((0.0, 0.0), (1.0, 0.0))),
+                Some(partner),
+                Some(data(ConstraintKind::PATTERNED, 0.0)),
+                true,
+                0.0,
+                None,
+                globals(),
+            );
+            b.moving_kind = crate::model::kinds::GeometryKind::LINEAR_PATTERN;
+            assert_eq!(root_of_pattern_star(&mut b), 0);
+            assert_eq!(b.dimension.map(|x| x.root(1)), Some(1));
+        }
     }
 
     #[test]

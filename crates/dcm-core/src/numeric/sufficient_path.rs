@@ -80,7 +80,9 @@ impl<F: Application> System<F> {
     ///    must have a record.
     /// 2. The v record of the d node (slot 824) must be `required` and not `partially_occ`. The diagnostic step of
     ///    slot 656 (slot 82, `renormalised`) is false for a plain d node and for a directed d node, and the byte +368
-    ///    is clear (measured).
+    ///    is clear (measured). A d node with no v record counts only if slot 2096 (`internal_to_set`) is true. Measured
+    ///    with `gdb` in `x2_comsol_pattern` (step 801, the aborts 2644 and 2651): the IDENTICAL c134 and the PARALLEL
+    ///    c135 of the fixed line c45 have no v record, and slot 2096 gives 0.
     /// 3. A set at the other end does not count for the bond types 0 to 2 and 4 to 6.
     /// 4. The other end `to` gives `true`. Else the walk continues from the other end if that node does not have the
     ///    flag.
@@ -91,8 +93,8 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For a d node with no v record (slot 2096), for a record with a parent (+60), and for the radius walk of the
-    /// bond type 4 (the list +176) with the byte +374 clear.
+    /// For a d node with no v record that is internal to a set (slot 2096, task B.5), for a record with a parent (+60),
+    /// and for the radius walk of the bond type 4 (the list +176) with the byte +374 clear.
     fn path_walk(
         &self,
         s: &Subdiagram,
@@ -124,9 +126,16 @@ impl<F: Application> System<F> {
                 } else if other_record.is_none() {
                     continue;
                 }
-                let v = s.v.iter().find(|r| r.node == VNode::D(d)).expect(
-                    "a d node with no v record (slot 2096, equivalence_path_between, 0xab2bc0) is not in the slice",
-                );
+                // Slot 103 gives the v record. With no record, slot 262 (`internal_to_set`, 0x404ad0) of the d node
+                // decides (the call at 0xab2e76).
+                let Some(v) = s.v.iter().find(|r| r.node == VNode::D(d)) else {
+                    assert!(
+                        !self.internal_to_set(d),
+                        "a d node internal to a set with no v record in equivalence_path_between (0xab2bc0) comes with \
+                         task B.5"
+                    );
+                    continue;
+                };
                 if !required(v) || v.partially_occ() {
                     continue;
                 }
@@ -302,6 +311,20 @@ mod tests {
         assert_eq!(flagged, [l2, p3]);
         assert!(s.equivalence_path_between(&sub, l1, l2, DIRECTION_BOND));
         assert!(!s.equivalence_path_between(&sub, l2, p4, DIRECTION_BOND));
+    }
+
+    /// A d node with no v record (slot 2096 is false for two different geometries) does not stop the walk: the walk
+    /// skips it, thus the path through the member p3 does not exist without the record of the d node 11.
+    #[test]
+    fn a_d_node_with_no_v_record_is_skipped() {
+        let (mut s, mut sub, [l1, l2, p3, _], d) = model();
+        s.d_nodes[d[1]].properties |= 1 << DIRECTION_BOND;
+        s.d_nodes[d[2]].properties |= 1 << DIRECTION_BOND;
+        sub.v.retain(|r| r.node != VNode::D(d[1]));
+        let mut flagged = Vec::new();
+        assert!(!s.path_walk(&sub, l2, l1, DIRECTION_BOND, &mut flagged));
+        assert_eq!(flagged, [l2], "the walk does not get to p3");
+        assert!(s.equivalence_path_between(&sub, p3, l1, DIRECTION_BOND));
     }
 
     /// The owner of the angle component of the fixed line 1 has an index less than 0, thus `sufficient_path` gives
