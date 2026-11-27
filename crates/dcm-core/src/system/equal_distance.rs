@@ -933,15 +933,20 @@ impl<F: Application> System<F> {
     /// 1441 adds the DISTANCE 85 of the points 6 and 9, and the step 2183 adds the DISTANCE 89 of the point 35 and the
     /// circle 12. The measure with `gdb` puts 2376 breakpoints on the functions whose name has an equal distance word or
     /// a symmetry word, and on the graph functions of the measure of the step 538. Its windows are the 12 calls of
-    /// 0x644410 from the step 960 (the abort counts 3398 thru 8432). The first call calls 253 of the functions. Each
-    /// change of the graph in it comes from a rule that is not an equal distance rule: `add_point_curve_coincidents`,
+    /// 0x644410 from the step 960 (the abort counts 3398 thru 8432). In the first call, 221 functions with an equal
+    /// distance word and 49 functions with a symmetry word get a hit (some names have the two words). A second probe
+    /// gives the callers of each hit of the d node constructor, `make_passive`, `set_status` of a d node,
+    /// `DCM2_h_node::passify`, `DCM2_d_node::prune`, the `make_constraint` functions, the constructor of a
+    /// `DCM2_constraint_loop`, the node counter, `merge_type_classes`, and `DCM2_bond_data::set_root`. Each change of
+    /// the graph in the first call comes from a rule that is not an equal distance rule: `add_point_curve_coincidents`,
     /// `add_angular_constraints` of `add_equivalents`, `DCM2_d_node::add_implied_parallel`,
     /// `DCM2_add_implied_line_point_coincidences`, two `zero_triangle` calls, and the passive "d_fixed_ne" at the end.
-    /// Each call of a type class function comes from `initialise_type_classes` or from the `initialise` of a d node of
-    /// `make_constraint`. The other 11 calls call no function that the first call does not call, except in the steps
-    /// 1931 and 2183. There the symmetry ladder acts (refer to the module `graph_rules::symmetry_ladder`), and these
-    /// functions run one time each with no change of the graph: `DCM2_prune_equal_distance_case_7` (0x874690),
-    /// `_case_50` (0x889280), and `_case_91` (0x8aca70).
+    /// Each call of `merge_type_classes` comes from `initialise_type_classes` or from the `initialise` of a d node of
+    /// `make_constraint`. The callers of the other root, status, and type class writes are not traced. The other 11
+    /// calls call no function that the first call does not call, except in the steps 1931 and 2183. There the symmetry
+    /// ladder acts (refer to the notes of 0xa810c0 in the module `prune_rules`), and these functions run one time each
+    /// with no change of the graph: `DCM2_prune_equal_distance_case_7` (0x874690), `_case_50` (0x889280), and
+    /// `_case_91` (0x8aca70).
     ///
     /// # Panics
     ///

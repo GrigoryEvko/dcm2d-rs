@@ -165,10 +165,28 @@
 //!   10 (one time in the loop of the first list, the others in `prune_simple_constraints`), each time with
 //!   `propagate_ladder` (the calls 11 and 12 are not counted). `DCM2_d_node::prune` (0x4145f0) gets no hit in the calls
 //!   1 to 12. The calls 13 (n = 7031) and 14 (n = 8002) each prune one COINCIDENT (status 14) in
-//!   `prune_simple_constraints` and give 1. Not measured: the results of each ladder, the node counter (0x663950), and
-//!   the sequence of `system_dimension_list`, which the rule moves to a local list and back. Thus "no change" in the
-//!   calls 7 to 12 is not proved, and a guard needs a measured difference between the ladders of these calls and the
-//!   ladders that prune.
+//!   `prune_simple_constraints` and give 1.
+//!
+//!   The measure of task B.4, part u (with `gdb`, a breakpoint on the return address of each call site in the rule):
+//!   the first argument is "d_fixed_ne". In the calls 7 to 14, the budget of the system (+2672) is 400000 at the entry
+//!   and at the return, and the sticky byte +2676 is 0. The local list has the opposite sequence of
+//!   `system_dimension_list`, and at the return the list has its sequence of the entry again. Each call site gives 0,
+//!   except `prune_simple_constraints` in the calls 13 and 14. The branch of `use_type_classes` (the rules of the type
+//!   41) runs in the calls with a symmetry star in `system_dimension_list` (for example the call 8). Each
+//!   `propagate_ladder` of the calls 7 to 12 stays at the depth 1 and gives 0: `store_all_active(40)` gives no bond
+//!   on its first end, and for the six ladders of the calls 8 and 9 with a bond on the second end,
+//!   `other_ladder_side_ss` (0xa97cc0) gives 0. The node counter gets no hit. In the calls 13 and 14 the acting
+//!   ladder has one active bond of the type 40 on its first end, and `DCM2_axis_supported_for_laddering`,
+//!   `DCM2_ladder_base::other_ladder_side`, and `find_rung_bonds` give 1. It gives the new COINCIDENT 409 (and 465)
+//!   the flag 0x40000 (+296) and `prune(14)` (0xa9f63d thru 0xa9f64c), and recurses to the depth 2. That COINCIDENT
+//!   comes from the imply of `DCM2_constraints_implied_by_symmetry` (line 1026, n = 6814 and 7784), where the ladder
+//!   of the same COINCIDENT (the creation number 3) in the imply mode makes it (`make_constraint` with `esi` 6) and
+//!   gives 1. Thus the prune needs the imply first.
+//!
+//!   A guard on "an active bond of the type 40 on the first end of a candidate d node" is not sufficient: it stops
+//!   `b4_comsol`, `b4_symmetric_points`, `b4s_symmetric_lines`, `j1_b4_journal`, and `s5_add_d3_stub`, where the rule
+//!   does not act. A guard needs the tests of `DCM2_axis_supported_for_laddering` (0xa99870) and
+//!   `DCM2_ladder_base::other_ladder_side` (0xa97ec0).
 //! - 0x9ab940 (`DCM2_imply_spline_control_constraints`, lines 1061 and 1801), measured by the agent of the p node
 //!   symmetries with a watchpoint: `create_coi` and `DCM2_d_node::prune` make the PARAMETER_VALUE and COINCIDENT bonds
 //!   of a spline passive. The rule has a port (task B.5, part z, the module `graph_rules`). In `b3_comsol_spline` and
