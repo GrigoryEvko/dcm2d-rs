@@ -122,7 +122,7 @@ impl<F: Application> System<F> {
     }
 
     /// The geometries of the two ends of the d node `e`: the g nodes of its two bonds (+120). O(1).
-    fn patterned_ends(&self, e: Id<DNode>) -> [Id<GNode>; 2] {
+    pub(super) fn patterned_ends(&self, e: Id<DNode>) -> [Id<GNode>; 2] {
         self.d_nodes[e].bonds.map(|h| self.bonds[h].g_node)
     }
 
