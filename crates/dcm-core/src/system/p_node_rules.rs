@@ -432,6 +432,12 @@ impl<F: Application> System<F> {
     /// `use_t_nodes` to be false. `gdb` measured the count 0 and the results 0 on the ellipse of `e2_p_node_term` and
     /// on the spline of `b3_comsol_spline`.
     ///
+    /// In `b3_comsol_spline`, the two PARAMETER_VALUE bonds of the spline are passive in the original at this step,
+    /// but active in the port. A watchpoint on the bond measured the writer: `DCM2_imply_spline_control_constraints`
+    /// (0x9ab940, decompiled lines 1061 and 1801 of `prune_overconstrained`), with `imply_spline_control_con_int`,
+    /// `create_coi`, and `DCM2_d_node::prune` (`prune_fixed_parameter_bonds`). That spline rule has no port, thus the
+    /// port stops here in `b3_comsol_spline`.
+    ///
     /// # Panics
     ///
     /// For a node with two or more active PARAMETER_VALUE bonds, or for a partition that uses t nodes.
