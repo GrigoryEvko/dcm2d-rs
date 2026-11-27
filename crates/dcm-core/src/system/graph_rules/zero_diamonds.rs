@@ -316,6 +316,8 @@ impl<F: Application> System<F> {
     /// classes, the first bond is the bond that comes later in the stack. A full array (the count is the capacity)
     /// stops the pairs of the first bond.
     ///
+    /// An internal equal distance to a circle gives no triple.
+    ///
     /// # Panics
     ///
     /// For an internal equal distance at a bond to a point (`DCM2_d_node::class_number` and slot 40 of the d node):
@@ -345,10 +347,14 @@ impl<F: Application> System<F> {
                 if !allowed(t2) {
                     continue;
                 }
-                assert!(
-                    !equal_distance(b2),
-                    "an internal equal distance in DCM2_zero_diamonds::allowed_bond (0x369710) comes with task G.7"
-                );
+                // `allowed_bond` (0x369710) gives `false` for an internal equal distance to a node that is not a point.
+                if equal_distance(b2) {
+                    assert!(
+                        t2 != 0,
+                        "an internal equal distance in DCM2_zero_diamonds::allowed_bond (0x369710) comes with task G.7"
+                    );
+                    continue;
+                }
                 let c2 = self.g_nodes[g2].identity_class;
                 if (c1 > 0 && c1 == c2) || t1 != t2 {
                     continue;
@@ -1004,6 +1010,120 @@ mod tests {
         let c2 = bits(0x3FD3_3333_3333_3333, 0x3FF0_0000_0000_0000);
         let h = bits(0x3FF3_E28B_BBCC_4A00, 0x3FE5_5555_5555_5556);
         assert_eq!((c1 - h).dot(c2 - h).to_bits(), 0xBFE0_0000_0000_0001);
+    }
+
+    /// The count of the abort tests in the log of `s`, and an empty log. O(l) in the log.
+    fn abort_count(s: &mut System<TestApp>) -> usize {
+        s.app.take_log().iter().filter(|e| e.starts_with("abort_dcm")).count()
+    }
+
+    #[test]
+    fn order_stacks_does_one_abort_test_for_each_diamond() {
+        let (mut s, g) = circles();
+        s.globals.options.set_key(crate::options::keys::CALL_ABORT, 1, || false);
+        let mut zd = s.find_zero_diamonds(&g);
+        let before = zd.stacks.clone();
+        s.app.take_log();
+        s.order_stacks(&mut zd);
+        assert_eq!(abort_count(&mut s), 1);
+        assert_eq!(zd.stacks, before);
+    }
+
+    #[test]
+    fn a_distanced_end_of_one_diamond_takes_label_17() {
+        // The shape of the abort 9620: the circle E has a DISTANCE to a point.
+        let (mut s, g) = circles();
+        s.app.dimensions.insert(20, (DType::Distance, 1.0));
+        let d = s.add_d(AppPtr::from_addr(20), g[1], g[4]).expect("a DISTANCE");
+        s.activate(d);
+        let mut zd = s.find_zero_diamonds(&g);
+        let before = zd.stacks.clone();
+        s.order_stacks(&mut zd);
+        assert_eq!(zd.stacks, before);
+        assert!(zd.fod.contains(&g[1]) && !zd.fod.contains(&g[0]));
+    }
+
+    #[test]
+    #[should_panic(expected = "implied_pp_min_dist_core (0x377720) in order_stacks (0x377810) of two zero diamonds")]
+    fn a_distanced_end_of_three_diamonds_needs_the_core() {
+        let (mut s, mut g) = circles();
+        s.app.shapes.insert(7, Shape::Line([0.0, 1.5], [0.6, 0.8]));
+        g.push(s.add_g(AppPtr::from_addr(7)).unwrap());
+        for (a, kind, x, y) in [
+            (21, DType::Tangent, g[6], g[0]),
+            (22, DType::Tangent, g[6], g[1]),
+            (23, DType::Distance, g[1], g[4]),
+        ] {
+            s.app.dimensions.insert(a, (kind, 1.0));
+            let d = s.add_d(AppPtr::from_addr(a), x, y).expect("a constraint");
+            s.activate(d);
+        }
+        s.g_nodes[g[6]].identity_class = 30;
+        let mut zd = s.find_zero_diamonds(&g);
+        assert_eq!(zd.stacks[0].len(), 3);
+        s.order_stacks(&mut zd);
+    }
+
+    #[test]
+    fn possibly_fixed_or_distanced_keeps_its_first_result() {
+        let (mut s, g) = circles();
+        let mut zd = super::ZeroDiamonds::default();
+        assert!(!s.possibly_fixed_or_distanced(&mut zd, g[2]));
+        // The flag +1128 of the first call keeps the result, also after a change of the node.
+        s.g_nodes[g[2]].fixed = FixedState::FIXED;
+        assert!(!s.possibly_fixed_or_distanced(&mut zd, g[2]));
+        assert!(zd.visited.contains(&g[2]));
+        let mut fresh = super::ZeroDiamonds::default();
+        assert!(s.possibly_fixed_or_distanced(&mut fresh, g[2]));
+    }
+
+    #[test]
+    fn tangent_bond_gives_the_tangent_of_two_nodes() {
+        let (s, g) = circles();
+        let h = s.tangent_bond(g[0], g[1]).expect("the TANGENT of the two circles");
+        assert_eq!((s.bonds[h].g_node, s.other_node(h)), (g[0], g[1]));
+        assert!(s.tangent_bond(g[3], g[0]).is_some());
+        assert_eq!(s.tangent_bond(g[4], g[0]), None);
+    }
+
+    #[test]
+    fn the_rays_of_the_measured_diamond_give_2() {
+        use crate::construct::bond::BondData;
+        use crate::construct::bond::tests::{circle, data, globals, line};
+        use crate::model::kinds::ConstraintKind;
+
+        let c1 = bits(0x3FFB_6D6B_334C_089A, 0x3FE0_0000_0000_0000);
+        let c2 = bits(0x3FD3_3333_3333_3333, 0x3FF0_0000_0000_0000);
+        let line3 = line((-0.5, 0.0), (1.0, 0.0));
+        let q = bits(0xBFCA_1BF2_59C5_8555, 0x4000_878D_A6B5_7792);
+        let d = bits(0x3FEF_C7E3_C6B2_3870, 0xBFBD_E94E_D920_3521);
+        let line24 = line((q.x, q.y), (d.x, d.y));
+        let bond = |c: Vec2, r: f64, l| {
+            let moving = circle(c.x, c.y, r);
+            BondData::new(
+                Some(moving),
+                Some(l),
+                Some(data(ConstraintKind::TANGENT, 0.0)),
+                true,
+                0.0,
+                None,
+                globals(),
+            )
+        };
+        let (a1, a2, a3) = (bond(c1, 0.5, line3), bond(c1, 0.5, line24), bond(c2, 1.0, line24));
+        assert_eq!(super::tan_c_rays(&a1, &a2, &a3, [c1, c2, c1, c2]), 2);
+        // A line through the segment of the two centres at a1 and not at a2 gives 0.
+        let across = bond(c1, 0.5, line((1.0, 0.0), (0.0, 1.0)));
+        assert_eq!(super::tan_c_rays(&across, &a2, &a3, [c1, c2, c1, c2]), 0);
+    }
+
+    #[test]
+    #[should_panic(expected = "DCM2_gm_near_point in DCM2_dm_best_dimension_points (0x390540)")]
+    fn impose_stops_at_a_tangent_with_no_help_point() {
+        // The TANGENT of the two circles of the test has no help point, thus `best_help_points` stops.
+        let (s, g) = circles();
+        let zd = s.find_zero_diamonds(&g);
+        s.impose_coincidents_from_stacks(s.main, &zd);
     }
 
     #[test]
