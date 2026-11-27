@@ -102,13 +102,21 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For an identical pair in `partition()` (the byte +32 of the object is 1: not measured), and for the panics of
-    /// [`Self::identity_finder`], [`Self::stack_identical`], and [`Self::make_fixed_identical`].
+    /// For a fixed geometry with no cached value (a part child), for an identical pair in `partition()` (the byte +32
+    /// of the object is 1: not measured), and for the panics of [`Self::identity_finder`], [`Self::stack_identical`],
+    /// and [`Self::make_fixed_identical`].
     pub(super) fn add_identicals_of_list(&mut self, b: BetweenFixed, list: Id<NodeList<GNode>>) {
         let nodes = nodes_of(&self.g_nodes, &self.g_lists, list);
         if nodes.len() <= 1 {
             return;
         }
+        // The reads of a part child call the application (0x5b4110): `filter` (0x48a8d0) and `initialise` (0x48ac20)
+        // read each measure, and then each query reads its geometry again. The sequence of those reads is not ported.
+        assert!(
+            nodes.iter().all(|&g| self.cached_value(g).is_some()),
+            "a fixed geometry with no cached value in the identity finder of add_identicals (0x259230) is not \
+             ported: task K.3"
+        );
         let finder = self.identity_finder(&nodes);
         let mut flagged = HashSet::new();
         let mut pushed = Vec::with_capacity(nodes.len());
@@ -505,6 +513,15 @@ mod tests {
         s.add_identicals_of_list(b, list);
         assert_eq!(pointers(&s, list), [1, 2]);
         assert!(d_list(&s, b.list).is_empty());
+    }
+
+    #[test]
+    #[should_panic(expected = "a fixed geometry with no cached value in the identity finder of add_identicals")]
+    fn a_fixed_geometry_with_no_cache_stops_the_finder() {
+        let (mut s, g, list, b) = fixed(&[Shape::Line([0.0, 1.0], [1.0, 0.0]), Shape::Line([0.0, 2.0], [1.0, 0.0])]);
+        let geometry = s.g_nodes[g[1]].geometry;
+        s.geometries[geometry].cached = None;
+        s.add_identicals_of_list(b, list);
     }
 
     #[test]
