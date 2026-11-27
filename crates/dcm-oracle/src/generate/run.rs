@@ -74,7 +74,9 @@ pub enum Class {
         /// What occurred
         reason: String,
     },
-    /// The log of the original has an error entry of the runner: the generator made a step that the runner cannot do
+    /// The log of the original has an error entry of a step: the generator made a step that the runner cannot do. An
+    /// error entry of a callback (for example `line_direction` of a circle) is a behaviour of the library, thus it
+    /// stays in the comparison
     GeneratorError {
         /// The first error entry
         reason: String,
@@ -238,8 +240,8 @@ pub fn run_scenario(scenario: &Scenario, on_original: impl FnOnce()) -> Result<O
         Err(error) => Class::PortFailed {
             reason: format!("the port runner gave an error: {error}"),
         },
-        Ok(_) if original.errors().next().is_some() => Class::GeneratorError {
-            reason: original.errors().next().map(ToString::to_string).unwrap_or_default(),
+        Ok(_) if step_error(&original).is_some() => Class::GeneratorError {
+            reason: step_error(&original).unwrap_or_default(),
         },
         Ok(port) => classify(&original, &port, panic_at.as_deref()),
     };
@@ -247,6 +249,16 @@ pub fn run_scenario(scenario: &Scenario, on_original: impl FnOnce()) -> Result<O
     outcome.millis = [original_millis, port_millis];
     outcome.statuses = statuses;
     Ok(outcome)
+}
+
+/// The end of the text of an error entry of a step that the runner does not do (`not_done` of `runner.rs`).
+const STEP_NOT_DONE: &str = "The runner does not do the step";
+
+/// Return the text of the first error entry of a step in a log, or `None`. O(n) in the entries.
+fn step_error(log: &Log) -> Option<String> {
+    log.errors()
+        .find(|entry| matches!(entry, Entry::Error { text, .. } if text.ends_with(STEP_NOT_DONE)))
+        .map(ToString::to_string)
 }
 
 /// Return the statuses of the d nodes and the r nodes after the first solve in a log: the number of statuses from
@@ -763,6 +775,27 @@ mod tests {
             ret("DCM_status_g", 3),
         ];
         assert_eq!(statuses(&log(entries)), [1, 2]);
+    }
+
+    #[test]
+    fn only_an_error_of_a_step_is_an_error_of_the_generator() {
+        let error = |context: &str, text: &str| Entry::Error {
+            context: context.to_owned(),
+            text: text.to_owned(),
+        };
+        let callback = log(vec![error(
+            "line_direction",
+            "app#2 is a Circle, and line_direction does not apply",
+        )]);
+        assert_eq!(step_error(&callback), None);
+        let step = log(vec![
+            callback.entries[0].clone(),
+            error(
+                "status",
+                "the node 7 is not in the system. The runner does not do the step",
+            ),
+        ]);
+        assert!(step_error(&step).is_some_and(|text| text.contains("node 7")));
     }
 
     #[test]
