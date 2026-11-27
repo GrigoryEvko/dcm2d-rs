@@ -407,6 +407,23 @@ impl<F: Application> System<F> {
         self.geometry_mut(g).spline = Some(Box::new(spline));
     }
 
+    /// `DCM_spline_parameter_limits(ds, g, min, max)` (0x39a720): the C++ method (0x39e350), the manager (0x68de80), and
+    /// the partition (0x98b9e0). Return the status and the limits (lo, hi) of the spline `g`. O(1).
+    ///
+    /// A g node that is not a spline gives `NOT_A_SPLINE` and no limits. The C function gives `BAD_DATA` for a null g
+    /// node. The partition disables the extensions (`DCM2_disable_parametric_extensions`), and then slot 68
+    /// (`DCM2_spline::external_parameter_limits`, 0x5dc0d0) writes the knot p into `min` and the knot n − p − 1 of the
+    /// "app-spl" into `max`, for the degree p and the n knots. The extensions of an application spline are null.
+    #[must_use]
+    pub fn spline_parameter_limits(&self, g: Id<GNode>) -> (BsStatus, Option<(f64, f64)>) {
+        if self.geometry(g).kind != GeometryKind::SPLINE {
+            return (BsStatus::NotASpline, None);
+        }
+        let curve = &self.spline(g).curve;
+        let (k, p) = (&curve.knots, curve.degree);
+        (BsStatus::Ok, Some((k[p], k[k.len() - p - 1])))
+    }
+
     /// `DCM2_g_node::remove_application_g_node(b)` (slot 155, 0x5e7300) and `DCM2_g_node_origins` (0x279320): remove
     /// the first entry `b` from the application g list of `a`, and keep the order of the other entries. O(n) in the
     /// list.
@@ -599,6 +616,17 @@ mod tests {
             ..data(&FOUR, &cp)
         };
         let _ = s.replace_spline(g, Some(&input));
+    }
+
+    #[test]
+    fn the_parameter_limits_are_the_knots_of_the_degree() {
+        let (mut s, g, p) = model();
+        assert_eq!(s.spline_parameter_limits(g), (BsStatus::Ok, Some((0.0, 1.0))));
+        let knots = [0.0, 0.0, 0.0, 0.0, 0.5, 2.0, 2.0, 2.0, 3.0];
+        let cp = [Some(p[0]), Some(p[1]), Some(p[4]), Some(p[2]), Some(p[3])];
+        let _ = s.replace_spline(g, Some(&data(&knots, &cp)));
+        assert_eq!(s.spline_parameter_limits(g), (BsStatus::Ok, Some((0.0, 2.0))));
+        assert_eq!(s.spline_parameter_limits(p[0]), (BsStatus::NotASpline, None));
     }
 
     #[test]

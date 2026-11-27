@@ -2065,23 +2065,6 @@ pub unsafe extern "C" fn DCM_spline_discontinuities(
 ) -> ffi::DCM_bs_status {
     crate::not_implemented("DCM_spline_discontinuities")
 }
-/// `DCM_spline_parameter_limits` calls `dimension_system::spline_parameter_limits(g_node *, double *, double *)`.
-///
-/// - Return type: the wrapped method: the MSVC name of the same method in the DLL
-/// - Argument order: single class: the System V order is the position order
-///
-/// # Safety
-///
-/// Each pointer argument must be valid in the contract of the original library.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn DCM_spline_parameter_limits(
-    ds: *mut ffi::dimension_system,
-    gn: *mut ffi::g_node,
-    values1: *mut f64,
-    values2: *mut f64,
-) -> ffi::DCM_bs_status {
-    crate::not_implemented("DCM_spline_parameter_limits")
-}
 /// `DCM_transform_conic` calls `dimension_system::transform_conic(g_node *, double (*)[3])`.
 ///
 /// - Return type: the wrapped method: the MSVC name of the same method in the DLL

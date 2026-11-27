@@ -303,6 +303,45 @@ pub unsafe extern "C" fn DCM_update_spline(
     unsafe { change_spline(ds, gn, bs_data, "DCM_update_spline", true) }
 }
 
+/// `DCM_spline_parameter_limits(ds, gn, min, max)` (0x39a720): the parameter limits of the spline `gn`. Refer to
+/// `System::spline_parameter_limits` of the core. A null g node gives `BAD_DATA`, and a g node that is not a spline
+/// gives `NOT_A_SPLINE`, with no write. Else the function writes each output that is not null, and gives `OK`. A failed
+/// system gives `BAD_DATA`.
+///
+/// # Safety
+///
+/// `ds` must be a live system of this library. `gn` must be null or a live g node of the system. `min` and `max` must
+/// be null or writable.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn DCM_spline_parameter_limits(
+    ds: *mut ffi::dimension_system,
+    gn: *mut ffi::g_node,
+    min: *mut f64,
+    max: *mut f64,
+) -> ffi::DCM_bs_status {
+    const NAME: &str = "DCM_spline_parameter_limits";
+    let work = |system: &mut System<CApp>| -> ffi::DCM_bs_status {
+        if gn.is_null() {
+            return BsStatus::BadData.into();
+        }
+        let (status, limits) = system.spline_parameter_limits(g_node(system, NAME, gn));
+        if let Some((lo, hi)) = limits {
+            // SAFETY: the caller gives null or writable outputs.
+            unsafe {
+                if let Some(min) = min.as_mut() {
+                    *min = lo;
+                }
+                if let Some(max) = max.as_mut() {
+                    *max = hi;
+                }
+            }
+        }
+        status.into()
+    };
+    // SAFETY: the caller guarantees that `ds` is a live system of this library.
+    unsafe { with_system(ds, NAME, ffi::DCM_bs_status::DCM_BS_STATUS_BAD_DATA, work) }
+}
+
 /// Return the dimension of a `d_node *` that can also be an r node.
 fn help_dimension(system: &System<CApp>, name: &str, dn: *mut ffi::d_node) -> HelpDimension {
     match node(system, name, dn.cast()) {
