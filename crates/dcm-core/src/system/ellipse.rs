@@ -784,6 +784,33 @@ mod tests {
     }
 
     #[test]
+    fn the_root_of_a_point_on_an_ellipse_clears_keep() {
+        // root_from_one clears the flag before DCM2_r_p_pa (measured in b3_point_ellipse_distance: keep becomes 0).
+        let (mut s, d) = system_with_distance();
+        let p = s.bonds[s.d_nodes[d].bonds[0]].g_node;
+        let mut keep = true;
+        assert!(s.calculate_roots_keep(p, 0, Some(&mut keep)));
+        assert!(!keep);
+        // With no flag, the result is the same.
+        assert!(s.calculate_roots(p, 0));
+    }
+
+    #[test]
+    fn the_bond_of_an_ellipse_that_moves_gets_the_values_of_the_ellipse_case() {
+        let (s, d) = system_with_distance();
+        let h = s.d_nodes[d].bonds[1];
+        assert_eq!(s.geometry(s.bonds[h].g_node).kind, GeometryKind::ELLIPSE);
+        let (b, ok) = s.load_into_bond(h, true);
+        assert!(!b.to_centre);
+        assert_eq!(b.value_valid, ok);
+        assert_eq!(b.effective_value.to_bits(), b.value.to_bits());
+        assert_eq!(b.solved_value.to_bits(), s.solved_value(d).to_bits());
+        // Without a value, only the byte to the centre changes.
+        let (b, _) = s.load_into_bond(h, false);
+        assert!(!b.to_centre);
+    }
+
+    #[test]
     fn the_ellipse_of_b3_ellipse_point_radii_is_resolvable_with_the_code_4() {
         // Measured with gdb at 0x90aa18: the result 4 in the two re_evaluate steps.
         use dcm_types::enums::DType;
