@@ -180,6 +180,7 @@ macro_rules! for_each_scenario {
             x1_walks_equations,
             x1_walks_midpoint,
             x2_comsol_circles,
+            x2_comsol_erase,
             x2_comsol_fillet,
             x2_comsol_mirror,
             x2_comsol_model1,
