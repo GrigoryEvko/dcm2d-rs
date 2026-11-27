@@ -9,7 +9,7 @@ use dcm_types::AppPtr;
 use dcm_frustum::app::Application;
 
 use super::dimension_edit::Facts;
-use super::nodes::{GNode, RNode, RadiusBond, VNode};
+use super::nodes::{GNode, LockData, RNode, RadiusBond, VNode};
 use super::{Partition, System};
 use crate::measure::allowed::allowed_one;
 use crate::model::arena::Id;
@@ -20,6 +20,14 @@ use crate::model::list::{Links, NodeList, move_to_list};
 /// The types `t` from 32 to 74 for which a radius node cannot be rigid: bit `t − 32` of 0x6000F6A4027
 /// (`DCM2_r_node::can_be_rigid_dimension`, 0x93f2c0, and the constructor 0x9401d0).
 const NOT_RIGID_TYPES_FROM_32: u64 = 0x0600_0F6A_4027;
+
+/// Return `true` for the types of a lock r node (`DCM2_lock_r_node`): 32 (`DCM_LOCK_WHOLE`), 33
+/// (`DCM_LOCK_CENTRE`), and 34 (`DCM_LOCK_DIRECTION`). `add_r` (0x650d00) makes a lock r node for the types 32 thru
+/// 34 (`v6 - 32 <= 2`).
+#[must_use]
+pub const fn is_lock(t: ConstraintKind) -> bool {
+    matches!(t.0, 32..=34)
+}
 
 /// Return `true` if a radius node of the type `t` can be rigid: `DCM2_r_node::can_be_rigid_dimension` (0x93f2c0)
 /// with the v node +128 null and no equal size (slot 77). The compare is unsigned, thus each type less than 32 can
@@ -39,8 +47,9 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For the replace path (the last command 8, task K.4), for the lock r nodes (the types 32 to 34), and for the
-    /// conic circular r node (the type 37, task B.3).
+    /// For the replace path (the last command 8, task K.4) and for the conic circular r node (the type 37, task B.3).
+    ///
+    /// A lock r node (the types 32 to 34) gets only the callback `dimension_type` (measured in `x2_comsol_model3`).
     pub fn add_r(&mut self, ar: AppPtr, g: Id<GNode>) -> Option<Id<RNode>> {
         // Slot 7 (`allowed_to_add_v`) is the base function, and a null g is not possible in the port.
         let p = self.partition_of(g);
@@ -70,14 +79,17 @@ impl<F: Application> System<F> {
         );
         // `reset(true)` (0x640e30): the same reset as in `add_d`, with no test of `e_status`.
         self.reset_partition(p, true);
-        assert!(
-            !matches!(kind.0, 32..=34),
-            "the lock r nodes (types 32 to 34) come with the task of the locks"
-        );
         assert!(kind.0 != 37, "the conic circular r node comes with task B.3");
         let r = self.new_r_node(p, ar, g, kind);
-        // `DCM2_v_node::make_readout` (0xb853f0) is empty. Then slot 50: `update_cache(true)`.
-        self.update_r_cache(r, true);
+        if is_lock(kind) {
+            // The lock r node constructor (0x941e70) is the r node constructor with the lock fields 0. Its
+            // `set_dimension_properties` (0x93f150) runs with the vtable of the r node, thus the rigidity rule is the
+            // same. `add_r` calls only `make_readout` (0xb853f0, empty), and no slot 50: no callback occurs.
+            self.r_nodes[r].lock = Some(LockData::default());
+        } else {
+            // `DCM2_v_node::make_readout` (0xb853f0) is empty. Then slot 50: `update_cache(true)`.
+            self.update_r_cache(r, true);
+        }
         // The positioner (manager globals +400) is null. `add_application_r_node` (0x5e71c0) pushes a new node.
         self.g_nodes[g].app_r_nodes.push(r);
         Some(r)
@@ -137,6 +149,7 @@ impl<F: Application> System<F> {
             walk: false,
             stored_status: [16; 2],
             drag_construction: false,
+            lock: None,
         });
         debug_assert_eq!(inserted, r, "the arena gave the announced id");
         move_to_list(&mut self.r_nodes, &mut self.r_lists, r, Some(list), None);
@@ -158,6 +171,7 @@ impl<F: Application> System<F> {
             links: Links::default(),
             g_node: g,
             r_node: r,
+            passive: false,
         });
         move_to_list(
             &mut self.radius_bonds,

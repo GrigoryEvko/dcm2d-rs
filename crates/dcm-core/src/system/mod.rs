@@ -44,6 +44,7 @@ pub mod interface;
 pub mod internal_geometry;
 pub mod jiggle;
 pub mod local_subdiagram;
+pub mod locks;
 pub mod manager;
 pub mod midpoint;
 pub mod multi_add;

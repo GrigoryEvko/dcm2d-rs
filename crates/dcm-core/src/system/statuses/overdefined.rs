@@ -129,6 +129,10 @@ impl<F: Application> System<F> {
             "old_algorithm (0x319750) on the loops of an equal distance comes with task B.4"
         );
         assert!(
+            self.partitions[p].plan.lock_loops.is_empty(),
+            "old_algorithm (0x319750) on the loop of a lock direction comes with the task of the locks (X.5 c)"
+        );
+        assert!(
             !self.symmetry_star_loop(p),
             "old_algorithm (0x319750) on the loop of a symmetry star comes with task B.4"
         );
