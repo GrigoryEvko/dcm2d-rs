@@ -6,6 +6,12 @@
 //! each. The circle of the arc has a COINCIDENT of its centre point to the line 18, the TANGENT to the line 7, and a
 //! COINCIDENT to the point 12. The code is 615468, `cp_pl_l_unresolvable` gives `false`, the root is 14, and the
 //! result is `false`.
+//!
+//! Measured with `gdb` in `x2_comsol_circles` (step 1371, task L.3, part d): from the global abort count 4295, the
+//! calls at 4295, 4305, 4998, 5017, and 5836 have the code 615441. The circle has a COINCIDENT of its centre point to
+//! a line, a TANGENT to a circle, and a TANGENT to a line. `cp_pl_l_unresolvable` (0xb662b3) gives `false`, the root
+//! is 2 (9 at 4305 and 5017), and the result is `false`. The calls before 4295 (at 2928, 3581, and 3592) have the
+//! code 615468.
 
 use dcm_frustum::app::Application;
 
@@ -35,6 +41,9 @@ const CURVE: i32 = 3;
 const TO_CENTRE: [i32; 3] = [614_656, 1_229_312, 2_458_624];
 /// The code of a first bond to the centre with a line, then a line, then a point (0xb6612b).
 const CENTRE_LINE_LINE_POINT: i32 = 614_656 + 784 + 28;
+/// The code of a first bond to the centre with a line, then a partner of the alias 0 (a point or a circle), then a
+/// line (0xb6629a).
+const CENTRE_LINE_POINT_LINE: i32 = 614_656 + 784 + 1;
 
 impl<F: Application> System<F> {
     /// `DCM2_unresolvable_circle(g, h1, h2, h3)` (0xb65ac0) of the circle `g` with the three bonds `h` of the stack
@@ -47,7 +56,8 @@ impl<F: Application> System<F> {
     ///    bond with `would_be_to_circle_centre` adds its part of [`TO_CENTRE`].
     /// 4. A d node of the type 12 (`EQUAL_RADIUS`) gives `false`.
     /// 5. The code 615468: `true` if [`Self::cp_pl_l_unresolvable`] of the bonds 3, 2, and 1 is `true`. Else `true`
-    ///    if [`Self::variable_circle_set_g_g_g_root`] with the test flag gives −1.
+    ///    if [`Self::variable_circle_set_g_g_g_root`] with the test flag gives −1. The code 615441 (0xb662a6) is the
+    ///    same with the bonds 2, 3, and 1 for `cp_pl_l_unresolvable`.
     ///
     /// # Panics
     ///
@@ -88,6 +98,9 @@ impl<F: Application> System<F> {
         match code {
             CENTRE_LINE_LINE_POINT => {
                 self.cp_pl_l_unresolvable([h[2], h[1], h[0]]) || self.variable_circle_set_g_g_g_root(g, h, true) == -1
+            }
+            CENTRE_LINE_POINT_LINE => {
+                self.cp_pl_l_unresolvable([h[1], h[2], h[0]]) || self.variable_circle_set_g_g_g_root(g, h, true) == -1
             }
             _ => not_in_slice(
                 &format!("the code {code} of DCM2_unresolvable_circle"),
@@ -388,6 +401,22 @@ mod tests {
         let d = s.bonds[h[2]].d_node;
         s.d_nodes[d].kind = ConstraintKind(12);
         assert!(!s.unresolvable_circle(n[0], h));
+    }
+
+    #[test]
+    fn the_code_615441_reads_the_partner_of_the_alias_0_second() {
+        // The bonds of the centre (the line 3), of the point 5, and of the tangent line 4: 614656 + 784 + 0 + 1.
+        let (mut s, n, h) = crossing([0.2, 1.0]);
+        let order = [h[0], h[2], h[1]];
+        assert!(s.would_be_to_circle_centre(order[0], n[0]));
+        assert!(!s.cp_pl_l_unresolvable([order[1], order[2], order[0]]));
+        assert_eq!(s.variable_circle_set_g_g_g_root(n[0], order, true), -1);
+        assert!(s.unresolvable_circle(n[0], order));
+        // Through the point (0.5, 0.2), a circle exists, thus the root is not −1 and the result is `false`.
+        let (mut s, n, h) = crossing([0.5, 0.2]);
+        let order = [h[0], h[2], h[1]];
+        assert!(s.variable_circle_set_g_g_g_root(n[0], order, true) >= 0);
+        assert!(!s.unresolvable_circle(n[0], order));
     }
 
     #[test]

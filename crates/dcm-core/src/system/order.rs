@@ -9,6 +9,7 @@ use dcm_frustum::app::Application;
 
 use super::System;
 use super::nodes::{DNode, GNode, Geometry};
+use super::variables::variable_g_value_of;
 use crate::manager::Resolutions;
 use crate::model::arena::{Arena, Id};
 use crate::model::geometry::GeometryValue;
@@ -58,8 +59,11 @@ impl OrderNodes<Id<GNode>> for Facts<'_> {
         let g = &self.0[*n];
         g.radius_bonds.map(|_| g.radius_bond_counts.0[1])
     }
-    fn variable_value(&self, _: &Id<GNode>) -> Option<f64> {
-        None
+    fn variable_value(&self, n: &Id<GNode>) -> Option<f64> {
+        // `order_dcm` runs in the apply-transforms state 0, thus the value is the start value (+56). Measured with
+        // `gdb` in the first `order_dcm` of `e2_comsol`: the criterion of the free variable 5 and of the variable 4 of
+        // the distance reads 2.0 and 5.0 (0x5f4bef and 0x5f4c0a).
+        variable_g_value_of(&self.0[*n], ApplyState(0))
     }
     fn set_member_count(&self, _: &Id<GNode>) -> i32 {
         unreachable!("no set reaches the order of the slice: task B.5")
@@ -347,6 +351,31 @@ mod tests {
         assert!(!s.bonds[h1].passive && !s.bonds[h2].passive);
         // The first g nodes of the two distances decide: the point 1 (x = 0) comes before the point 3 (x = −2).
         assert_eq!(d_nodes(&s, p2), [d11, d12]);
+    }
+
+    #[test]
+    fn a_variable_with_the_larger_value_comes_first_and_after_the_geometry() {
+        let mut app = TestApp::default();
+        app.shapes.insert(1, Shape::Point([0.0, 0.0]));
+        app.variables.borrow_mut().extend([(4, 5.0), (5, 2.0)]);
+        let mut s = System::new(app, 1.0e-8, 1000.0);
+        let p = s.add_g(AppPtr::from_addr(1)).expect("a point");
+        let v4 = s.add_free_variable(AppPtr::from_addr(4));
+        let v5 = s.add_free_variable(AppPtr::from_addr(5));
+        let main = s.main;
+        let unknown = s.partitions[main].unknown;
+        // Each free variable goes into a new partition. `partition()` puts the nodes of one component into one list,
+        // and the head insertion gives the newest node first.
+        for v in [v4, v5] {
+            crate::model::list::move_to_list(&mut s.g_nodes, &mut s.g_lists, v, Some(unknown), None);
+        }
+        assert_eq!(nodes_of(&s.g_nodes, &s.g_lists, unknown), [v5, v4, p]);
+        let facts = Facts(&s.g_nodes, &s.geometries);
+        assert_eq!(facts.variable_value(&v5), Some(2.0));
+        assert_eq!(facts.variable_value(&p), None);
+        // The creation numbers alone give the larger number (the variable 5) first.
+        s.order_dcm(main);
+        assert_eq!(nodes_of(&s.g_nodes, &s.g_lists, unknown), [p, v4, v5]);
     }
 
     /// A system with the circles 1, 2, and 3 and the radius dimensions 11 to 14.

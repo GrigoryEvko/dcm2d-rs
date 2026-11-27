@@ -90,6 +90,22 @@ impl PublicVariable {
     }
 }
 
+/// Slots 310 and 309 of a g node, then `DCM2_variable_g_node::value()` (0xb7d720) in the apply state `state`. O(1).
+///
+/// Slot 310 (`variable_g`) of a plain g node is `DCM2_g_node::variable_g` (0x60e5f0), which gives null. Slots 309 and
+/// 310 of a `DCM2_variable_g_node` (0x287b90 and 0x287ba0) give the node. `value()` reads the `DCM2_variable` at +208
+/// with `DCM2_variable::value(true)` (0xb7baa0). The manager globals byte +146 is 0, thus that read is
+/// `DCM2_scalar_freedom::value(true)` in the state `state`. The result is `None` for a node that is not a variable g
+/// node.
+#[must_use]
+pub fn variable_g_value_of(node: &GNode, state: ApplyState) -> Option<f64> {
+    match (&node.public_variable, &node.variable) {
+        (Some(public), _) => Some(public.value_in(state)),
+        (None, Some(chain)) => Some(chain.value_in(state)),
+        (None, None) => None,
+    }
+}
+
 impl<F: Application> System<F> {
     /// Return the data of a public variable.
     ///
@@ -297,12 +313,8 @@ impl<F: Application> System<F> {
     /// If `v` is not a variable g node.
     #[must_use]
     pub fn variable_g_value_in(&self, v: Id<GNode>, state: ApplyState) -> f64 {
-        let node = &self.g_nodes[v];
-        match (&node.public_variable, &node.variable) {
-            (Some(public), _) => public.value_in(state),
-            (None, Some(chain)) => chain.value_in(state),
-            (None, None) => panic!("the value (0xb7d720) of a node that is not a variable g node"),
-        }
+        variable_g_value_of(&self.g_nodes[v], state)
+            .unwrap_or_else(|| panic!("the value (0xb7d720) of a node that is not a variable g node"))
     }
 
     /// The five transforms and the byte +128 of the scalar freedom of a variable g node, for a change. O(1).

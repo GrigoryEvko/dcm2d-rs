@@ -96,8 +96,12 @@ impl<F: Application> System<F> {
     /// 3. If E(o3, o1) with no w1 and no w3: 0 if `circle_resolvable_to_2_equivalent(h3, h1)` is `false`. Else 0 if
     ///    w1, w2, and w3 are all set.
     /// 4. 0 if `DCM2_unresolvable_circle(g, h1, h2, h3)` (0xb65ac0, [`Self::unresolvable_circle`]) is `true`.
-    /// 5. The TANGENT stack of `g` (`store_all_active(7)`) with more than one bond and a bond to a line: the walk of
-    ///    the pairs of lines at 0x9160c3.
+    /// 5. The TANGENT stack of `g` (`store_all_active(7)`) with more than one bond: the walk of the pairs at
+    ///    0x9160c3. Each pair (i, j) with i < j of bonds to two lines L1 and L2 reads the COINCIDENT bonds of L1. A
+    ///    point partner P of such a bond with more than two COINCIDENT bonds, one into the identity class (+144) of
+    ///    `g` and one into the class of L2, gives the result 5. From reading, a stack with one line or no line gives
+    ///    no pair, thus no act. Measured with `gdb` in `x2_comsol_circles` (abort 4295): the circle has a TANGENT to
+    ///    a circle and a TANGENT to a line.
     /// 6. Then [`Self::circle_three_tail`].
     ///
     /// The original also calls `constrained_to` (0x5f3860) for the pairs (o1, o2), (o2, o3), and (o3, o1). These calls
@@ -136,11 +140,12 @@ impl<F: Application> System<F> {
             return 0;
         }
         let tangents = self.active_stack(g, ConstraintKind::TANGENT);
+        let lines = tangents
+            .iter()
+            .filter(|&&t| self.geometry(self.other_node(t)).kind == GeometryKind::LINE)
+            .count();
         assert!(
-            tangents.len() <= 1
-                || tangents
-                    .iter()
-                    .all(|&t| self.geometry(self.other_node(t)).kind != GeometryKind::LINE),
+            tangents.len() <= 1 || lines <= 1,
             "the walk of the tangent lines of resolve_level with k = 3 for a circle (0x9160c3) comes with task K.5"
         );
         self.circle_three_tail(g, o, want)
