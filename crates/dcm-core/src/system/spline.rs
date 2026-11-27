@@ -813,8 +813,9 @@ impl<F: Application> System<F> {
     /// 2. The flag 0x20 of g node +488 (`move_and_evaluate`) asks `will_call_application_spline_update` (0x999410).
     /// 3. With option 17701 (`FV77_CP_VECTORS`, 1 by default), the geometry +32 not 8 (the port writes only 0 and 1),
     ///    and a spline that is not a system node, the function makes the update mask of `spline_update_int`
-    ///    (0x997ff0). `interppolation_conditions_update` (0x9995c0) adds nothing, because the port has no
-    ///    interpolation condition. A rational spline that is not rigid adds 0x800 (slot 139, `spline_rational`).
+    ///    (0x997ff0). A spline that is not rigid (`shape_is_rigid`) adds the bits of
+    ///    [`super::spline_interp::interp_conditions_update`] (0x9995c0), and 0x800 if it is rational (slot 139,
+    ///    `spline_rational`).
     ///    `cp_vectors_update` (0x999950) adds 0x400 if the mask has `CP_VECTORS` and a control point is null or a
     ///    system node. The original does not read the result of [`Self::spline_update_int`].
     /// 4. [`Self::synchronise_control_points`].
@@ -836,15 +837,18 @@ impl<F: Application> System<F> {
             "will_call_application_spline_update (0x999410) in DCM2_spline_g_node_data::update_cache (0x999e80) comes \
              with task B.3"
         );
-        assert!(
-            self.spline(g).conditions.is_empty(),
-            "interppolation_conditions_update (0x9995c0) in DCM2_spline_g_node_data::update_cache (0x999e80) comes with \
-             task B.3"
-        );
         if self.globals.options.flag(CP_VECTOR_RULES) && !self.system_node(g) {
             let mut update = 0;
-            if !self.spline_shape_is_rigid(g) && self.spline(g).curve.rational {
-                update |= 0x800;
+            if !self.spline_shape_is_rigid(g) {
+                assert!(
+                    self.spline(g).conditions.is_empty() || !self.split_nodes.parent.contains_key(&g),
+                    "DCM2_split_child_data::n_interp_conditions in interppolation_conditions_update (0x9995c0) comes \
+                     with task B.3"
+                );
+                update |= super::spline_interp::interp_conditions_update(&self.spline(g).conditions);
+                if self.spline(g).curve.rational {
+                    update |= 0x800;
+                }
             }
             let spline = self.spline(g);
             if spline.mask & CP_VECTORS != 0

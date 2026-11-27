@@ -56,6 +56,9 @@ pub struct InterpCondition {
     /// The `DCM_bs_istatus` (+200): the constructor (0x61fe70) writes 0, and `solve_interp_conditions` (0x990e80)
     /// writes the status of the solve
     pub status: i32,
+    /// The bond of the DEPENDENCE of the condition (+152): `depg` (the g node of its other bond) and `compute_vector`
+    /// read it. The add writes null, and the port makes no such bond yet (task B.3).
+    pub dependence: Option<Id<super::nodes::Bond>>,
 }
 
 impl InterpCondition {
@@ -71,6 +74,7 @@ impl InterpCondition {
             weight: 1.0,
             duration: ALWAYS,
             status: 0,
+            dependence: None,
         }
     }
 }
@@ -565,9 +569,41 @@ impl<F: Application> System<F> {
         outcome.result
     }
 
+    /// The first loop of `DCM2_idimension_system::underdefined_system_nodes()` (0x636420) in the partition `p`: for
+    /// each condition of each spline of the unknown list, `depg` (0x622cc0, the g node of the other bond of the
+    /// DEPENDENCE +152) counts 1 if it is a line with no flag of the loop. A condition with no DEPENDENCE counts
+    /// nothing. O(s m) for s splines with m conditions.
+    ///
+    /// # Panics
+    ///
+    /// For a condition with a DEPENDENCE: the port makes no such bond yet (task B.3).
+    pub(crate) fn underdefined_condition_lines(&self, p: Id<Partition>) -> i32 {
+        for g in crate::model::list::nodes_of(&self.g_nodes, &self.g_lists, self.partitions[p].unknown) {
+            let Some(spline) = self.geometry(g).spline.as_deref() else {
+                continue;
+            };
+            assert!(
+                spline.conditions.iter().all(|c| c.dependence.is_none()),
+                "depg (0x622cc0) of a condition in the first loop of underdefined_system_nodes (0x636420) comes with \
+                 task B.3"
+            );
+        }
+        0
+    }
+
     /// `DCM2_ic_node::vector()` (0x620000): the vector of the condition, or with a g node and an apply-transforms
     /// state that is not 0, slot 50 (`value(1)`) of the g node: the cached position with the transform. O(1).
+    ///
+    /// # Panics
+    ///
+    /// For a condition with a DEPENDENCE (+152) in that case: the original reads the g node of its other bond (task
+    /// B.3).
     fn interp_vector(&self, c: &InterpCondition) -> [f64; 2] {
+        assert!(
+            c.dependence.is_none(),
+            "DCM2_ic_node::vector (0x620000) and compute_vector (0x620080) of a condition with a DEPENDENCE come with \
+             task B.3"
+        );
         match c.g_node {
             Some(ic) if self.globals.apply_state.0 != 0 => {
                 let [x, y] = self.control_point_position(ic);
@@ -601,6 +637,17 @@ impl<F: Application> System<F> {
             }
         }
         chord_length_parameters(&points, data.interp.parameters, &indices, accuracy)
+    }
+}
+
+/// `DCM2_spline_update_rules::interppolation_conditions_update(mask)` (0x9995c0): the bit 0x10000 of the update mask
+/// if a condition of the list is not `G_COI`. O(m) in the conditions.
+#[must_use]
+pub fn interp_conditions_update(conditions: &[InterpCondition]) -> u32 {
+    if conditions.iter().any(|c| c.kind != G_COI) {
+        0x1_0000
+    } else {
+        0
     }
 }
 
@@ -1125,11 +1172,9 @@ mod tests {
             ]
         );
         assert_eq!(curve.knots, [0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0]);
-        let size = f64::from_bits(POINTS[3][0]) - f64::from_bits(POINTS[0][0]);
-        assert_eq!(
-            s.globals.spline_scale,
-            [size / std::f64::consts::TAU, (size * size) / 100.0]
-        );
+        // The manager globals +296 and +304 after the solve (`gdb`).
+        let scale = s.globals.spline_scale.map(f64::to_bits);
+        assert_eq!(scale, [0x3fd7_6d77_b174_d9c9, 0x3fab_15b5_73ea_b366]);
         let (g, spline) = s
             .geometries
             .iter()
@@ -1144,6 +1189,15 @@ mod tests {
         // The point gets the spline, then the spline gets the point.
         let point = nodes[0].expect("a point");
         assert_eq!(s.g_nodes[point].app_g_nodes.len(), 1);
+    }
+
+    #[test]
+    fn a_condition_that_is_not_g_coi_asks_for_an_update() {
+        let mut c = conditions(&points([0.0, 0.0]), &[0.0, 0.35, 0.65, 1.0]);
+        assert_eq!(interp_conditions_update(&c), 0);
+        assert_eq!(interp_conditions_update(&[]), 0);
+        c[2].kind = COI;
+        assert_eq!(interp_conditions_update(&c), 0x1_0000);
     }
 
     #[test]
