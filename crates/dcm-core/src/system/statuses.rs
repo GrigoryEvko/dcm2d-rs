@@ -329,8 +329,9 @@ impl<F: Application> System<F> {
     /// The port stops for a partition with p nodes: `set_p_node_solved_status` (0xb476e0) has no port.
     ///
     /// The steps that have no effect in the slice: `a_regenerated_parametric`
-    /// (no parametric), `set_dependent_statuses` (no non-rigid set), slot 104 (a debug label), `check_solved_status`
-    /// of the p nodes, and `DCM2_uds_check_under_defined_status` (option 10250 is 0). The well-defined object at
+    /// (no parametric), `set_dependent_statuses` (no non-rigid set), `check_solved_status` of the p nodes, and
+    /// `DCM2_uds_check_under_defined_status` (option 10250 is 0). Slot 104 of each node of the resolved list is
+    /// [`Self::check_solved_status`]. The well-defined object at
     /// +304 and `group_status_correction_1` act only through a numeric computing object
     /// ([`Self::numeric_status_corrections`]).
     ///
@@ -352,6 +353,9 @@ impl<F: Application> System<F> {
                 }
             }
             self.numeric_status_corrections(&nodes);
+            for &g in &nodes {
+                self.check_solved_status(g);
+            }
             assert!(
                 !self.globals.options.flag(10250),
                 "the check of the under-defined statuses (option 10250) comes with task K.2"
@@ -475,9 +479,14 @@ impl<F: Application> System<F> {
     /// [`Self::keep_worse_g_node_status`]. The split parent data (+112) gives no split child, and the slice has no
     /// lock, thus `fixing_by_lock(1)` is false.
     ///
-    /// A split child calls slot 68 of its parent with `s` (`DCM2_radius_g_node::set_output_status`, 0x35c8b0). A
-    /// linear pattern node has its own slot 68: refer to `linear_pattern_set_output_status`.
+    /// A split child calls slot 68 of its parent with `s` (`DCM2_radius_g_node::set_output_status`, 0x35c8b0). An
+    /// angular child has its own slot 68: refer to [`Self::angular_set_output_status`]. A linear pattern node has its
+    /// own slot 68: refer to `linear_pattern_set_output_status`.
     pub fn set_output_status(&mut self, g: Id<GNode>, s: i32) {
+        if self.g_nodes[g].angular.is_some() {
+            self.angular_set_output_status(g, s);
+            return;
+        }
         if let Some(parent) = self.g_nodes[g].original {
             self.set_output_status(parent, s);
             return;

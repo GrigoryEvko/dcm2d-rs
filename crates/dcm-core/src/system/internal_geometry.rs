@@ -39,8 +39,9 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For a split child ([`GNode::original`]): `update_transforms` with a fixed parent or `angle_only` comes with
-    /// task K.5. Also where [`Self::update_system_geometry`] panics.
+    /// For a split child ([`GNode::original`]) that is not an angular child: `update_transforms` with a fixed parent or
+    /// `angle_only` comes with task K.5. Also where [`Self::update_system_geometry`] panics. An angular child uses
+    /// [`Self::angular_update_internal_geometry`].
     pub(crate) fn update_internal_geometry(&mut self, g: Id<GNode>) {
         if self.g_nodes[g].pattern.is_some() {
             self.update_pattern_internal_geometry(g);
@@ -48,6 +49,10 @@ impl<F: Application> System<F> {
         }
         if self.g_nodes[g].pattern_2d.is_some() {
             self.update_pattern_2d_internal_geometry(g);
+            return;
+        }
+        if self.g_nodes[g].angular.is_some() {
+            self.angular_update_internal_geometry(g);
             return;
         }
         assert!(
