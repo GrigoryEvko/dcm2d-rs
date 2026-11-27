@@ -19,8 +19,11 @@
 //! | [`PASSIVE_BONDS`] | 24 |
 //! | [`VARIABLE_NUMBER`] | 14 |
 //! | [`IMPLIED_COINCIDENCES`] | 13 |
-//! | [`ZERO_TRIANGLES`] | 8 |
 //! | [`NOT_MEASURED`] | 26 |
+//!
+//! The merge of the zero triangle rule of `strip_zero_triangles` (0xa288e0, task B.5, part x) removed the 8 rows of
+//! the second COINCIDENT in `x2_comsol_model1`, `model2`, `polygon`, and `fillet`: the type 6 (the port had 4) and the
+//! order of the system dimension list.
 
 /// The suffix of the name of the variant with the query callbacks.
 const QUERIES_SUFFIX: &str = "_with_queries";
@@ -61,11 +64,6 @@ pub const VARIABLE_NUMBER: &str = "set_creation_number (0x5e46c0) of the port sk
 /// in the row. In `x2_comsol_model3`, the node gets the number 14, and the PARALLEL of `split_angular` gets 15 at the
 /// same address.
 pub const IMPLIED_COINCIDENCES: &str = "the port has no d node of DCM2_add_implied_line_point_coincidences (0x9f2340)";
-
-/// The cause of the type 6 (the port has 4) and of the order of the system dimension list in four COMSOL scenarios.
-/// `strip_zero_triangles` (0xa288e0) of the original makes a second COINCIDENT, and the port gives `false` for the
-/// rule. Refer to the rows of task K.7 in [`crate::known`].
-pub const ZERO_TRIANGLES: &str = "the port has no second COINCIDENT of strip_zero_triangles (0xa288e0, task K.7)";
 
 /// The cause of a row that the task X.6 did not measure.
 pub const NOT_MEASURED: &str = "the cause is not measured (task X.6)";
@@ -261,25 +259,19 @@ pub const KNOWN_STATE: &[(&str, &str, &str)] = &[
     ("x2_comsol_fillet", "creation_number after step 245, partition 2, list radii, position 0, node 36: original 20, port 18", IMPLIED_COINCIDENCES),
     ("x2_comsol_fillet", "data_flags after step 9, partition 0, list dimensions, position 0, node 3: original 0x20000000, port 0x0", NOT_NEGATIVE),
     ("x2_comsol_fillet", "node_counter after step 173: original 19, port 17", IMPLIED_COINCIDENCES),
-    ("x2_comsol_fillet", "order after step 273, partition 1, list system_dimensions, position 3, node 0: original 0, port none", ZERO_TRIANGLES),
     ("x2_comsol_fillet", "s_status after step 273, partition 1, list system_dimensions, position 0, node 0: original [11, 11, 11], port [11, 1, 1]", SYSTEM_STATUSES),
     ("x2_comsol_fillet", "status after step 273, partition 1, list system_dimensions, position 1, node 0: original 11, port 3", PASSIVE_BONDS),
-    ("x2_comsol_fillet", "type after step 273, partition 1, list system_dimensions, position 2, node 0: original 6, port 4", ZERO_TRIANGLES),
     ("x2_comsol_mirror", "data_flags after step 9, partition 0, list dimensions, position 0, node 3: original 0x20000000, port 0x0", NOT_NEGATIVE),
     ("x2_comsol_model1", "creation_number after step 246, partition 3, list radii, position 0, node 27: original 14, port 13", IMPLIED_COINCIDENCES),
     ("x2_comsol_model1", "data_flags after step 9, partition 0, list dimensions, position 0, node 3: original 0x20000000, port 0x0", NOT_NEGATIVE),
     ("x2_comsol_model1", "node_counter after step 127: original 13, port 12", IMPLIED_COINCIDENCES),
-    ("x2_comsol_model1", "order after step 267, partition 2, list resolved, position 2, node 2: original 2, port 24", ZERO_TRIANGLES),
     ("x2_comsol_model1", "s_status after step 267, partition 2, list system_dimensions, position 0, node 0: original [11, 11, 11], port [11, 1, 1]", SYSTEM_STATUSES),
     ("x2_comsol_model1", "status after step 267, partition 2, list system_dimensions, position 1, node 0: original 11, port 3", PASSIVE_BONDS),
-    ("x2_comsol_model1", "type after step 267, partition 2, list system_dimensions, position 2, node 0: original 6, port 4", ZERO_TRIANGLES),
     ("x2_comsol_model2", "creation_number after step 120, partition 2, list radii, position 0, node 14: original 7, port 6", IMPLIED_COINCIDENCES),
     ("x2_comsol_model2", "data_flags after step 9, partition 0, list dimensions, position 0, node 3: original 0x20000000, port 0x0", NOT_NEGATIVE),
     ("x2_comsol_model2", "node_counter after step 61: original 6, port 5", IMPLIED_COINCIDENCES),
-    ("x2_comsol_model2", "order after step 135, partition 1, list resolved, position 2, node 2: original 2, port 11", ZERO_TRIANGLES),
     ("x2_comsol_model2", "s_status after step 135, partition 1, list system_dimensions, position 0, node 0: original [11, 11, 11], port [11, 1, 1]", SYSTEM_STATUSES),
     ("x2_comsol_model2", "status after step 135, partition 1, list system_dimensions, position 1, node 0: original 11, port 3", PASSIVE_BONDS),
-    ("x2_comsol_model2", "type after step 135, partition 1, list system_dimensions, position 2, node 0: original 6, port 4", ZERO_TRIANGLES),
     ("x2_comsol_model3", "creation_number after step 57, partition 0, list system_dimensions, position 0, node 0: original 15, port 14", IMPLIED_COINCIDENCES),
     ("x2_comsol_model3", "data_flags after step 9, partition 0, list dimensions, position 0, node 3: original 0x20000000, port 0x0", NOT_NEGATIVE),
     ("x2_comsol_model3", "node_counter after step 57: original 15, port 14", IMPLIED_COINCIDENCES),
@@ -290,10 +282,8 @@ pub const KNOWN_STATE: &[(&str, &str, &str)] = &[
     ("x2_comsol_polygon", "creation_number after step 175, partition 1, list radii, position 0, node 26: original 15, port 13", IMPLIED_COINCIDENCES),
     ("x2_comsol_polygon", "data_flags after step 9, partition 0, list dimensions, position 0, node 3: original 0x20000000, port 0x0", NOT_NEGATIVE),
     ("x2_comsol_polygon", "node_counter after step 123: original 14, port 12", IMPLIED_COINCIDENCES),
-    ("x2_comsol_polygon", "order after step 203, partition 0, list system_dimensions, position 3, node 0: original 0, port none", ZERO_TRIANGLES),
     ("x2_comsol_polygon", "s_status after step 203, partition 0, list system_dimensions, position 0, node 0: original [11, 11, 11], port [11, 1, 1]", SYSTEM_STATUSES),
     ("x2_comsol_polygon", "status after step 203, partition 0, list system_dimensions, position 1, node 0: original 11, port 3", PASSIVE_BONDS),
-    ("x2_comsol_polygon", "type after step 203, partition 0, list system_dimensions, position 2, node 0: original 6, port 4", ZERO_TRIANGLES),
     ("x2_comsol_spline", "data_flags after step 9, partition 0, list dimensions, position 0, node 3: original 0x20000000, port 0x0", NOT_NEGATIVE),
 ];
 
