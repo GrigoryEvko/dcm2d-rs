@@ -138,7 +138,7 @@ fn query_callbacks_do_not_change_the_log() {
 /// The scenarios that measure and move nothing. In each of them, a variable distance (`DCM_add_vd`) measures the
 /// distance between two fixed points. The solve gives the value of the variable, and no geometry moves. COMSOL 6.4 makes
 /// such a temporary dimension system in `CGDistance::measureDimension` (task X.7).
-const MEASURE_ONLY: &[&str] = &["x2_comsol_measure"];
+const MEASURE_ONLY: &[&str] = &["x2_comsol_measure", "j7_comsol_variable_journal"];
 
 /// The scenarios that move nothing and change statuses only. In each of them, COMSOL 6.4 gives a start that satisfies
 /// all the dimensions: a Fillet or a Chamfer builds its result in a temporary dimension system, and a sketch can stay

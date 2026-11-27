@@ -7,6 +7,7 @@
 use core::ffi::{c_int, c_void};
 use core::ptr::null_mut;
 
+use dcm_core::journal;
 use dcm_core::model::arena::Id;
 use dcm_core::system::System;
 use dcm_core::system::e_node::ENode;
@@ -92,8 +93,9 @@ pub unsafe extern "C" fn DCM_add_vd(
         }
         _ => fatal(NAME, "the node is not a d node"),
     };
+    let journalled = |s: &mut System<CApp>| journal::add_vd(s, app_ptr.addr(), dn.addr(), work);
     // SAFETY: the caller guarantees that `ds` is a live system of this library.
-    unsafe { with_system(ds, NAME, null_mut(), work) }
+    unsafe { with_system(ds, NAME, null_mut(), journalled) }
 }
 
 /// `DCM_add_vr(ds, app_ptr, rn)` (0x39a820): the variable of an r node. Refer to `System::add_vr` of the core.
@@ -294,10 +296,11 @@ pub unsafe extern "C" fn DCM_status_v(ds: *mut ffi::dimension_system, vn: *mut f
     const NAME: &str = "DCM_status_v";
     let work = |system: &mut System<CApp>| {
         let v = v_node(system, NAME, vn);
-        ffi::g_node_status(system.status_v(v))
+        system.status_v(v)
     };
+    let journalled = |s: &mut System<CApp>| ffi::g_node_status(journal::status(s, NAME, vn.addr(), work));
     // SAFETY: the caller guarantees that `ds` is a live system of this library.
-    unsafe { with_system(ds, NAME, ffi::g_node_status(0), work) }
+    unsafe { with_system(ds, NAME, ffi::g_node_status(0), journalled) }
 }
 
 /// `DCM_status_p(ds, pn)` (0x39aa70): the status of a p node. Refer to `System::status_p` of the core, which makes no p
@@ -338,8 +341,9 @@ pub unsafe extern "C" fn DCM_value(ds: *mut ffi::dimension_system, vn: *mut ffi:
         let v = v_node(system, NAME, vn);
         system.variable_value(v)
     };
+    let journalled = |s: &mut System<CApp>| journal::value(s, vn.addr(), work);
     // SAFETY: the caller guarantees that `ds` is a live system of this library.
-    unsafe { with_system(ds, NAME, 0.0, work) }
+    unsafe { with_system(ds, NAME, 0.0, journalled) }
 }
 
 /// `DCM_fix_p(ds, pn)` (0x39ab70): fix a p node. Refer to `System::fix_p` of the core, which makes no p node. The

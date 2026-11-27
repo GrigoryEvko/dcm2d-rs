@@ -1955,6 +1955,7 @@ impl PortPlay {
                 PortPointer::G(g) => g_handle(g),
                 PortPointer::D(d) => d_handle(d),
                 PortPointer::R(r) => r_handle(r),
+                PortPointer::V(v) => v_handle(v),
                 _ => return run(system),
             };
             let pointer = journal_pointer(system, handle).addr();
@@ -1972,7 +1973,10 @@ impl PortPlay {
         };
         let args = vec![self.system.app.number(PortPointer::V(v))];
         self.call("DCM_value", args);
-        let value = self.guarded(|system| system.variable_value(v))?;
+        let value = self.guarded(|system| {
+            let pointer = journal_pointer(system, v_handle(v)).addr();
+            journal::value(system, pointer, |s| s.variable_value(v))
+        })?;
         self.finish_return("DCM_value", Some(Value::F64(value.into())));
         Ok(())
     }
@@ -2000,14 +2004,23 @@ impl PortPlay {
         let start = self.system.app.state.borrow().entries.len();
         if let Some(object) = object {
             self.guarded(|system| match object {
-                PortPointer::G(g) => system.erase_g(g),
-                PortPointer::D(d) => system.erase_d(d),
+                PortPointer::G(g) => {
+                    let pointer = journal_pointer(system, g_handle(g)).addr();
+                    journal::erase(system, name, pointer, |s| s.erase_g(g));
+                }
+                PortPointer::D(d) => {
+                    let pointer = journal_pointer(system, d_handle(d)).addr();
+                    journal::erase(system, name, pointer, |s| s.erase_d(d));
+                }
                 PortPointer::R(r) => system.erase_r(r),
                 PortPointer::E(e) => system.erase_e(e),
                 PortPointer::V(v) => system.erase_v(v),
                 PortPointer::P(p) => system.erase_p(p),
                 other => unreachable!("the erase step gives a node, not {other:?}"),
             })?;
+        } else if matches!(name, "DCM_erase_g" | "DCM_erase_d") {
+            // The C function writes the journal lines of a null node too: `DCM_erase_g ( NULL )`.
+            self.guarded(|system| journal::erase(system, name, 0, |_| ()))?;
         }
         self.finish_return(name, None);
         let erased: Vec<u32> = self.system.app.state.borrow().entries[start..]
@@ -2162,7 +2175,17 @@ impl PortPlay {
             Some((_, Some(PortNode::D(Some(d))))) => {
                 let args = vec![Value::App(id), self.system.app.number(PortPointer::D(d))];
                 self.call("DCM_add_vd", args);
-                ("DCM_add_vd", self.guarded(|system| system.add_vd(av, d))?)
+                let v = self.guarded(|system| {
+                    let pointer = journal_pointer(system, d_handle(d)).addr();
+                    let mut added = None;
+                    journal::add_vd(system, av.addr(), pointer, |s| {
+                        let v = s.add_vd(av, d);
+                        added = Some(v);
+                        journal_pointer(s, v_handle(v))
+                    });
+                    added.expect("add_vd gives a variable")
+                })?;
+                ("DCM_add_vd", v)
             }
             Some((_, Some(PortNode::R(Some(r))))) => {
                 let args = vec![Value::App(id), self.system.app.number(PortPointer::R(r))];
