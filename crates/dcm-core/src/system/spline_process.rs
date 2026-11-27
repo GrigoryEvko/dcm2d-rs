@@ -1,0 +1,618 @@
+//! The pre-process of the splines: `DCM2_idimension_system::process_spline_g_nodes` (0x9a3d80), step 16 of
+//! `pre_process_constraints` (notes section 123).
+//!
+//! For each spline of the unknown list, `DCM2_spline_g_node_data::process_spline` (0x9a07a0) makes the internal d
+//! nodes of the spline in the system dimension list (+144 of the partition):
+//!
+//! - One `DCM_DEPENDENCE` (15) between the spline and each control g node. The first bond (+120) is on the spline,
+//!   thus the spline is the dependent and the control point is the dependee (`DCM2_d_node::dependent`, 0x795270).
+//!   The control point info (node data +320, 24 bytes each) keeps the first bond at +8. Then `control_point(i)`
+//!   (0x987ec0) gives the g node of the other bond.
+//! - One COINCIDENT with a fixed help parameter at each clamped end (`add_implied_control_point_cois`, 0x9a0450).
+//!
+//! `gdb` measured the system dimension list of `b3_comsol_spline` after the first `process_spline_g_nodes`, from the
+//! head: PARAMETER_VALUE (46, creation 9), COINCIDENT (6, creation 8, flags +296 = 0x30), PARAMETER_VALUE (7),
+//! COINCIDENT (6), then the four DEPENDENCE nodes with the creation numbers 5, 4, 3, and 2 (rows 1, +296 = 0, and the
+//! bit 0x200 of +228). The DEPENDENCE of the creation number 2 goes to the control point 1. The fast spline solver
+//! (+384) stays null.
+
+use dcm_frustum::app::Application;
+
+use super::nodes::{Bond, DNode, FixedState, GNode};
+use super::{Partition, System};
+use crate::model::arena::Id;
+use crate::model::kinds::{ConstraintKind, GeometryKind};
+use crate::model::list::{NodeList, nodes_of};
+
+/// The type bits of a set geometry (0x4000380): `process_splines` walks the members of such a node (slot 26).
+const SET_TYPE_BITS: u32 = 0x400_0380;
+
+/// The `DCM_bs_rigidity` values of a rigid spline and of a uni-scalable spline.
+const RIGID: i32 = 0;
+/// `DCM_BS_RIGIDITY_UNI_SCALABLE`
+const UNI_SCALABLE: i32 = 2;
+
+/// The d node types of `DCM2_d_node::dependent` and `dependee` (0x795270, 0x7952b0): 15, and 24 plus the bits of
+/// 0x40080000001 (24, 43, and 66).
+const fn dependence_type(kind: ConstraintKind) -> bool {
+    matches!(kind.0, 15 | 24 | 43 | 66)
+}
+
+/// The four stacks of `process_splines_wrt_sets` (0x9a3270): the rigidity of `process_spline_and_set_stack`
+/// (0x9a1ad0) for each stack.
+const STACKS: [&str; 4] = ["RIGID", "SCALABLE", "UNI_SCALABLE", "BI_SCALABLE"];
+
+impl<F: Application> System<F> {
+    /// `DCM2_idimension_system::process_spline_g_nodes()` (0x9a3d80) on the partition `p`. O(s n) for s splines with
+    /// n control points, plus the bonds of the control points.
+    ///
+    /// With the spline count of the global data (+28) at 0, the result is `false`. Else `process_splines(unknown,
+    /// unknown, system dimension list)`, `debug_plot` (no effect), and `process_splines_wrt_sets(unknown, system
+    /// dimension list)`, and the result is `true`. The last commands 4 and 7 (+2800) also call
+    /// `apply_spline_shape_changes` (0x9898f0) before and after.
+    ///
+    /// # Panics
+    ///
+    /// For the last commands 4 and 7 (`apply_spline_shape_changes`, task B.3), and for the stops of
+    /// [`Self::process_spline`] and [`Self::process_splines_wrt_sets`].
+    pub(crate) fn process_spline_g_nodes(&mut self, p: Id<Partition>) -> bool {
+        if self.partitions[p].global_data.splines == 0 {
+            return false;
+        }
+        assert!(
+            !matches!(self.partitions[p].last_command, 4 | 7),
+            "apply_spline_shape_changes (0x9898f0) in process_spline_g_nodes (0x9a3d80) comes with task B.3"
+        );
+        let (unknown, system) = (self.partitions[p].unknown, self.partitions[p].system_dimensions);
+        self.process_splines(unknown, unknown, system);
+        self.process_splines_wrt_sets(unknown, system);
+        true
+    }
+
+    /// `process_splines(a1, a2, D)` (0x9a1a30): [`Self::process_spline`] on each spline of the list `a1`, from the
+    /// head, with the list `a2` and the d node list `d`. A node with a set type bit (0x4000380) walks its member list
+    /// (slot 26). O(s n) for s splines with n control points.
+    ///
+    /// # Panics
+    ///
+    /// For a set node: the port has no member list (task B.5).
+    fn process_splines(&mut self, a1: Id<NodeList<GNode>>, a2: Id<NodeList<GNode>>, d: Id<NodeList<DNode>>) {
+        for g in nodes_of(&self.g_nodes, &self.g_lists, a1) {
+            let geometry = self.geometry(g);
+            if geometry.kind == GeometryKind::SPLINE {
+                self.process_spline(g, a2, d);
+            } else {
+                assert!(
+                    geometry.type_bit & SET_TYPE_BITS == 0,
+                    "the members of a set in process_splines (0x9a1a30) come with task B.5"
+                );
+            }
+        }
+    }
+
+    /// `DCM2_spline_g_node_data::control_point(i)` (0x987ec0) of the spline `g`: the g node of the other bond of the
+    /// bond at +8 of the control point info `i`, else the g node at +0. O(1).
+    ///
+    /// # Panics
+    ///
+    /// For a bond that is not in the arena: `clean_up_nodes` erased its DEPENDENCE, and the original first writes null
+    /// into the infos with `null_system_pointers` (0x9899e0, task B.3).
+    #[must_use]
+    pub fn control_point(&self, g: Id<GNode>, i: usize) -> Option<Id<GNode>> {
+        let spline = self.spline(g);
+        match spline.control_bonds.get(i).copied().flatten() {
+            Some(h) => {
+                let bond = self.bonds.get(h).unwrap_or_else(|| {
+                    panic!(
+                        "control_point (0x987ec0) of a spline with an erased DEPENDENCE: null_system_pointers \
+                         (0x9899e0) comes with task B.3"
+                    )
+                });
+                let pair = bond.pair.expect("a bond of a d node has a pair");
+                Some(self.bonds[pair].g_node)
+            }
+            None => spline.control_nodes[i],
+        }
+    }
+
+    /// `DCM2_spline_g_node_data::process_spline(a1, D)` (0x9a07a0) of the spline `g`. O(n²) in the n control points
+    /// (the search for a repeated control point), plus the bonds of the control points.
+    ///
+    /// The steps for a spline with the dependence `CP`, not in a rigid set, and with no t node:
+    ///
+    /// 1. The fast spline solver of the last call (+384) is deleted. The port never makes one.
+    /// 2. With the mask bit `CP_G_NODES`: each control g node that has no DEPENDENCE gets one, in the sequence of the
+    ///    array (refer to [`Self::make_control_point_dependence`]). A repeated control g node gets the bond of its
+    ///    first info. A `DCM2_flag` marks the nodes during the loop.
+    /// 3. The loop over the control points stops at the first null control point for the control point type 0, and for
+    ///    the type 1 after the index 0. Else a null control point gets a new internal point g node (task B.3). A spline
+    ///    with control vectors has only null control points.
+    /// 4. `internal_refresh(true)` (refer to [`Self::internal_refresh_spline`]), then
+    ///    [`Self::add_implied_control_point_cois`].
+    /// 5. `add_internal_interpolation_conditions` (0x99fbe0) and `order_interpolation_conditions` (0x98c950) act only
+    ///    on the interpolation conditions (+344), which the port does not have. `create_cp_dependence_bonds`
+    ///    (0x99ff70) returns for the dependence `CP`. Then [`Self::create_parametric_dependence_bonds`] and
+    ///    `create_fast_spline_solver` (0x98f360): `spline_attributes_ok` (0x9abd00) is false for the dependence `CP`
+    ///    (slot 52, `an_interp_dependent_spline`), thus +384 stays null (measured in `b3_comsol_spline`).
+    ///
+    /// # Panics
+    ///
+    /// For the dependence `INTERP`, for a spline in a rigid set or with t nodes, for a periodic spline, for a null
+    /// control point, and for the stops of the called functions (task B.3).
+    fn process_spline(&mut self, g: Id<GNode>, _a1: Id<NodeList<GNode>>, d: Id<NodeList<DNode>>) {
+        let p = self.partition_of(g);
+        let spline = self.spline(g);
+        let (mask, dependence, limited) = (spline.mask, spline.dependence, spline.limits.limited);
+        let cp_type = self.control_point_type(g);
+        assert!(
+            dependence != 1,
+            "process_spline (0x9a07a0) of a spline with the dependence INTERP comes with task B.3"
+        );
+        assert!(
+            !self.use_t_nodes(p),
+            "process_spline (0x9a07a0) with t nodes comes with task B.3"
+        );
+        assert!(
+            limited,
+            "process_spline (0x9a07a0) of a periodic spline comes with task B.3"
+        );
+        if mask & super::spline::bits::CP_G_NODES != 0 {
+            self.make_dependence_bonds(g, d);
+        }
+        let n = self.spline(g).control_nodes.len();
+        for i in 0..n {
+            if self.control_point(g, i).is_some() {
+                continue;
+            }
+            // The loop stops at the first null control point for the type 0, and for the type 1 after the index 0.
+            if cp_type == 0 || (cp_type == 1 && i > 0) {
+                break;
+            }
+            panic!(
+                "the internal control point {i} of process_spline (0x9a07a0) with the control point type {cp_type} \
+                 comes with task B.3"
+            );
+        }
+        self.internal_refresh_spline(g);
+        self.add_implied_control_point_cois(g, d);
+        self.create_parametric_dependence_bonds(g);
+    }
+
+    /// The loop of the mask bit `CP_G_NODES` in `process_spline` (0x9a07a0): a DEPENDENCE between the spline `g` and
+    /// each control g node, in the list `d`. O(n²) in the n control points.
+    ///
+    /// For a control g node with the flag of the loop (a repeated node), the bond (+8) of the first info with the same
+    /// node goes into the info. Else [`Self::make_control_point_dependence`], its first bond goes into the info, and
+    /// the node gets the flag. At the end, the flags are reset.
+    fn make_dependence_bonds(&mut self, g: Id<GNode>, d: Id<NodeList<DNode>>) {
+        let n = self.spline(g).control_nodes.len();
+        let mut flagged: Vec<Id<GNode>> = Vec::new();
+        for i in 0..n {
+            let Some(cp) = self.control_point(g, i) else {
+                continue;
+            };
+            let bond = if flagged.contains(&cp) {
+                (0..i)
+                    .find(|&j| self.control_point(g, j) == Some(cp))
+                    .and_then(|j| self.spline(g).control_bonds[j])
+            } else {
+                flagged.push(cp);
+                Some(self.make_control_point_dependence(g, cp, d))
+            };
+            self.spline_mut(g).control_bonds[i] = bond;
+        }
+    }
+
+    /// The DEPENDENCE of a control point in `process_spline` (0x9a07a0): the result is its first bond, on the spline
+    /// `g`. O(1).
+    ///
+    /// The steps: the d node constructor (0x405980) with no dimension, the bonds on `g` and `cp` at the head of `d`,
+    /// then `just_constructed` (0x412f50) and slot 51 (`initialise(0, true, false)`). The original then sets the bit
+    /// 0x200 of the flag word +228, which only the constraint loops read. A spline in a set also gets slot 58
+    /// (`set_status(14)`): the port has no set.
+    fn make_control_point_dependence(&mut self, g: Id<GNode>, cp: Id<GNode>, d: Id<NodeList<DNode>>) -> Id<Bond> {
+        let node = self.make_unpruned_constraint(g, cp, ConstraintKind::DEPENDENCE, d);
+        self.d_nodes[node].bonds[0]
+    }
+
+    /// `DCM2_spline_g_node_data::control_point_type()` (0x98c390) of the spline `g`: 2 if the spline has a free
+    /// control point, else 1 if a COINCIDENT bond goes to a spline, else 0. O(n + b) for n control points and b
+    /// bonds.
+    ///
+    /// 1. A spline that is not rigid (`+36` is not 0) and not in a rigid set gives 2 if it is not fixed (+140).
+    /// 2. The interpolation conditions (+344) can give 2: the port has none.
+    /// 3. With the mask bit `CP_G_NODES`, a control point that is not null gives 2.
+    /// 4. Each bond of the spline: a COINCIDENT to a spline that is not rigid and not fixed gives 2, and to each other
+    ///    spline the result 1. The star types 40, 42, 62, 64, 73, 75, 76, 77, and 80 to a spline give 2.
+    ///
+    /// # Panics
+    ///
+    /// For a bond of a star type of step 4 (`star_partner`, task B.3).
+    #[must_use]
+    pub(crate) fn control_point_type(&self, g: Id<GNode>) -> i32 {
+        let spline = self.spline(g);
+        if spline.rigidity != RIGID && self.g_nodes[g].fixed != FixedState::FIXED {
+            return 2;
+        }
+        if spline.mask & super::spline::bits::CP_G_NODES != 0
+            && (0..spline.control_nodes.len()).any(|i| self.control_point(g, i).is_some())
+        {
+            return 2;
+        }
+        let mut result = 0;
+        for h in nodes_of(&self.bonds, &self.bond_lists, self.g_nodes[g].bonds) {
+            let kind = self.d_nodes[self.bonds[h].d_node].kind;
+            if kind == ConstraintKind::COINCIDENT {
+                let other = self.other_node(h);
+                if self.geometry(other).kind == GeometryKind::SPLINE {
+                    if self.spline(other).rigidity != RIGID && self.g_nodes[other].fixed != FixedState::FIXED {
+                        return 2;
+                    }
+                    result = 1;
+                }
+            } else {
+                let star = kind.0.checked_sub(40).is_some_and(|v| {
+                    v <= 0x28 && ((1_u64 << v) & 0x13A_0000_0000 != 0 || (1_u64 << v) & 0x140_0005 != 0)
+                });
+                assert!(
+                    !star,
+                    "star_partner of the type {} in control_point_type (0x98c390) comes with task B.3",
+                    kind.0
+                );
+            }
+        }
+        result
+    }
+
+    /// `DCM2_spline_g_node_data::internal_refresh(true)` (0x98f410) of the spline `g`: each control point that is not
+    /// null writes its value (slot 169, `value(true)`) into the curve with `spline_update_control_point` (slot 145).
+    /// O(n) in the control points.
+    ///
+    /// The dependence `INTERP` takes a different path (`set_from_previous`, then slot 21). A spline in a scalable set
+    /// reads the child of each control point in the set (`find_child_in_given_set`): the port has no set.
+    fn internal_refresh_spline(&mut self, g: Id<GNode>) {
+        let view = self.bond_globals().view;
+        for i in 0..self.spline(g).control_nodes.len() {
+            if let Some(cp) = self.control_point(g, i) {
+                let v = self.bond_geometry(cp).value(&view);
+                self.spline_update_control_point(g, i, [v.x, v.y]);
+            }
+        }
+    }
+
+    /// `DCM2_spline_g_node_data::add_implied_control_point_cois(D)` (0x9a0450) of the spline `g`. O(p) in the order
+    /// p, plus the bonds of the two end control points.
+    ///
+    /// A spline with limits (slot 70) has a clamped end if the first `p` knots (or the last `p` knots) agree. Then
+    /// the first (or the last) control point is on the curve at that knot, and `make_coincident` (0x9a0300) adds the
+    /// COINCIDENT, unless the control point is already coincident to the spline (`coincident_to`). Refer to
+    /// [`Self::implied_first_coincidence`] and [`Self::implied_last_coincidence`].
+    ///
+    /// # Panics
+    ///
+    /// For a clamped end: [`Self::make_implied_coincident`] stops.
+    fn add_implied_control_point_cois(&mut self, g: Id<GNode>, d: Id<NodeList<DNode>>) {
+        if !self.spline(g).limits.limited {
+            return;
+        }
+        if let Some((cp, t)) = self.implied_first_coincidence(g) {
+            self.make_implied_coincident(g, cp, t, d);
+        }
+        if let Some((cp, t)) = self.implied_last_coincidence(g) {
+            self.make_implied_coincident(g, cp, t, d);
+        }
+    }
+
+    /// The tolerance of a knot `k` in `add_implied_control_point_cois` (0x9a0450): `maxsd(tol, |k| tol)` with the
+    /// relative resolution `tol` (manager globals +104). O(1).
+    fn knot_tolerance(&self, k: f64) -> f64 {
+        let tol = self.globals.resolutions.relative;
+        let scaled = k.abs() * tol;
+        if tol > scaled { tol } else { scaled }
+    }
+
+    /// The first end of `add_implied_control_point_cois` (0x9a0450): the control point 0 and the knot 0, if the knots
+    /// 1 thru p − 1 are in the tolerance of the knot 0 (`comisd` with `setbe`, thus a NaN agrees). O(p) in the order p.
+    fn implied_first_coincidence(&self, g: Id<GNode>) -> Option<(Id<GNode>, f64)> {
+        let cp = self.control_point(g, 0)?;
+        if self.coincident_to(cp, g) {
+            return None;
+        }
+        let curve = &self.spline(g).curve;
+        let order = curve.degree + 1;
+        let t = curve.knots[0];
+        let tol = self.knot_tolerance(t);
+        let clamped = (1..order).all(|i| crate::branch::jbe((t - curve.knots[i]).abs(), tol));
+        clamped.then_some((cp, t))
+    }
+
+    /// The last end of `add_implied_control_point_cois` (0x9a0450): the control point n − 1 and the knot n, if the
+    /// knots n thru n + p − 1 are in the tolerance of the knot n (`ucomisd` with `cmova`, thus a NaN agrees). O(p) in
+    /// the order p.
+    fn implied_last_coincidence(&self, g: Id<GNode>) -> Option<(Id<GNode>, f64)> {
+        let n = self.spline(g).curve.points.len();
+        let cp = self.control_point(g, n.checked_sub(1)?)?;
+        if self.coincident_to(cp, g) {
+            return None;
+        }
+        let curve = &self.spline(g).curve;
+        let order = curve.degree + 1;
+        let t = curve.knots[n];
+        let tol = self.knot_tolerance(t);
+        let clamped = (n..n + order).all(|i| crate::branch::jbe((t - curve.knots[i]).abs(), tol));
+        clamped.then_some((cp, t))
+    }
+
+    /// `make_coincident(g, cp, t, D)` (0x9a0300): the COINCIDENT between the spline `g` and the control point `cp`,
+    /// with the help parameter `t` on the spline.
+    ///
+    /// The original makes a `DCM2_help_point_dimension` of the type 6 with a `DCM2_help_point` on the spline
+    /// (`new_parameter(t)`), the d node (0x405980) at the head of `D` with this dimension, `just_constructed`, slot 51
+    /// (`initialise(0, true, false)`), and the bit 0x200 of +228. Then `DCM2_h_node::make_fixed_parameter(0, false,
+    /// false)` (0x85a5a0) on the first bond: with no t node, `make_parameter_node` (0x857540) makes a p node with a
+    /// PARAMETER_VALUE (46) d node, then `DCM2_p_node::fix`, `initialise_before_preprocess`, and
+    /// `set_parametric_end(0)`. `gdb` measured the two calls of `b3_comsol_spline`: (point 1, 0.0) and (point 4,
+    /// 1.0).
+    ///
+    /// # Panics
+    ///
+    /// Always: the help point COINCIDENT and the p node of its fixed parameter come with task B.3 (the p nodes are
+    /// not in the port).
+    fn make_implied_coincident(&mut self, g: Id<GNode>, cp: Id<GNode>, t: f64, d: Id<NodeList<DNode>>) {
+        let _ = (g, cp, d);
+        panic!(
+            "make_coincident (0x9a0300) of a clamped spline end at the parameter {t} (the help point COINCIDENT and \
+             the p node of make_fixed_parameter, 0x85a5a0) comes with task B.3"
+        );
+    }
+
+    /// `DCM2_spline_g_node_data::create_parametric_dependence_bonds(D)` (0x98c6e0) of the spline `g`: each g node that
+    /// depends on the spline (`stack_all_dependents`, 0x6074c0) gets a DEPENDENCE to each dependee of the spline that
+    /// is not yet one of its dependees. O(b) in the bonds of the spline.
+    ///
+    /// # Panics
+    ///
+    /// If a g node depends on the spline: a DEPENDENCE bond (the types 15, 24, 43, and 66) with the spline as the
+    /// dependee (the g node of the second bond). The walk and the new d nodes come with task B.3.
+    fn create_parametric_dependence_bonds(&self, g: Id<GNode>) {
+        let dependent = nodes_of(&self.bonds, &self.bond_lists, self.g_nodes[g].bonds)
+            .into_iter()
+            .any(|h| {
+                let d = &self.d_nodes[self.bonds[h].d_node];
+                dependence_type(d.kind) && self.bonds[d.bonds[0]].g_node != g
+            });
+        assert!(
+            !dependent,
+            "create_parametric_dependence_bonds (0x98c6e0) of a spline with a dependent comes with task B.3"
+        );
+    }
+
+    /// `process_splines_wrt_sets(list, D)` (0x9a3270): put each spline of `list` into one of four stacks, then
+    /// `process_spline_and_set_stack` (0x9a1ad0) on each stack. O(s) in the splines.
+    ///
+    /// A spline in a set goes into the stack of the type of the set. A spline with no set goes into the stack
+    /// `RIGID` if it is rigid, fixed (+140 is 0), or with fixed offsets (the port has no offset list, +192), or with
+    /// the bit 3 of +492. Else a `SCALABLE`, `UNI_SCALABLE`, or `BI_SCALABLE` spline goes into its stack. A `FLEXIBLE`
+    /// spline goes into no stack. An empty stack returns at once.
+    ///
+    /// # Panics
+    ///
+    /// For a stack that is not empty: `process_spline_and_set_stack` comes with task B.3.
+    fn process_splines_wrt_sets(&self, list: Id<NodeList<GNode>>, _d: Id<NodeList<DNode>>) {
+        let mut stacks = [0_usize; 4];
+        for g in nodes_of(&self.g_nodes, &self.g_lists, list) {
+            if self.geometry(g).kind != GeometryKind::SPLINE {
+                continue;
+            }
+            let rigidity = self.spline(g).rigidity;
+            let node = &self.g_nodes[g];
+            let stack = if rigidity == RIGID || node.fixed == FixedState::FIXED || node.flags_492 & 8 != 0 {
+                Some(0)
+            } else {
+                match rigidity {
+                    1 => Some(1),
+                    UNI_SCALABLE => Some(2),
+                    4 => Some(3),
+                    _ => None,
+                }
+            };
+            if let Some(k) = stack {
+                stacks[k] += 1;
+            }
+        }
+        for (count, name) in stacks.iter().zip(STACKS) {
+            assert!(
+                *count == 0,
+                "process_spline_and_set_stack (0x9a1ad0) with the rigidity {name} comes with task B.3"
+            );
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use dcm_types::AppPtr;
+
+    use super::*;
+    use crate::system::spline::SplineInput;
+    use crate::system::spline::bits::{CP_G_NODES, KNOT_VECTOR};
+    use crate::system::test_app::{Shape, TestApp};
+
+    /// The cubic knots of `b3_comsol_spline`: the two ends are clamped.
+    const CLAMPED: [f64; 8] = [0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0];
+    /// Uniform cubic knots: no end is clamped.
+    const UNIFORM: [f64; 8] = [0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0];
+
+    /// The model of `b3_comsol_spline` with the given knots, in its partition with the spline count 1. Return the
+    /// system, the partition, the spline, and the four points.
+    fn comsol(knots: &[f64]) -> (System<TestApp>, Id<Partition>, Id<GNode>, Vec<Id<GNode>>) {
+        let mut app = TestApp::default();
+        for (i, p) in [[0.0, 0.0], [1.0, 2.0], [3.0, 2.0], [4.0, 0.0]].iter().enumerate() {
+            app.shapes.insert(i + 1, Shape::Point(*p));
+        }
+        let mut s = System::new(app, 1.0e-8, 1000.0);
+        let points: Vec<_> = (1..=4)
+            .map(|i| s.add_g(AppPtr::from_addr(i)).expect("a point"))
+            .collect();
+        s.fix(points[0]);
+        s.fix(points[3]);
+        let cp: Vec<_> = points.iter().copied().map(Some).collect();
+        let data = SplineInput {
+            mask: 0x3c7,
+            given: KNOT_VECTOR | CP_G_NODES,
+            rigidity: 3,
+            degree: 3,
+            cp_n: 4,
+            knots,
+            cp_g_nodes: &cp,
+            ..SplineInput::default()
+        };
+        let g = s.add_spline_g(AppPtr::from_addr(5), &data).node.expect("a spline");
+        assert!(s.partition());
+        let p = s.partition_of(g);
+        s.partitions[p].global_data.count_geometry(GeometryKind::SPLINE);
+        s.app.take_log();
+        (s, p, g, points)
+    }
+
+    #[test]
+    fn each_control_point_gets_a_dependence_on_the_spline() {
+        let (mut s, p, g, points) = comsol(&UNIFORM);
+        assert!(s.process_spline_g_nodes(p));
+        assert!(s.app.take_log().is_empty());
+        let list = s.partitions[p].system_dimensions;
+        let d = nodes_of(&s.d_nodes, &s.d_lists, list);
+        assert_eq!(d.len(), 4);
+        // The head of the list is the last new node, and the creation numbers follow the control points.
+        let numbers: Vec<_> = d.iter().map(|&x| s.d_nodes[x].creation_number).collect();
+        let first = numbers[3];
+        assert_eq!(numbers, [first + 3, first + 2, first + 1, first]);
+        for (&x, &point) in d.iter().rev().zip(&points) {
+            let node = &s.d_nodes[x];
+            assert_eq!(node.kind, ConstraintKind::DEPENDENCE);
+            assert_eq!((node.rows, node.flags, node.properties), (1, 0, 0));
+            assert_eq!(s.bonds[node.bonds[0]].g_node, g, "the spline is the dependent");
+            assert_eq!(
+                s.bonds[node.bonds[1]].g_node, point,
+                "the control point is the dependee"
+            );
+        }
+        for (i, &point) in points.iter().enumerate() {
+            assert_eq!(s.control_point(g, i), Some(point));
+            assert!(s.spline(g).control_bonds[i].is_some());
+        }
+        assert_eq!(s.control_point_type(g), 2);
+    }
+
+    #[test]
+    fn a_repeated_control_point_shares_the_bond_of_its_first_info() {
+        let (mut s, p, g, points) = comsol(&UNIFORM);
+        s.spline_mut(g).control_nodes[2] = Some(points[0]);
+        let list = s.partitions[p].system_dimensions;
+        s.make_dependence_bonds(g, list);
+        assert_eq!(nodes_of(&s.d_nodes, &s.d_lists, list).len(), 3);
+        let bonds = &s.spline(g).control_bonds;
+        assert_eq!(bonds[2], bonds[0]);
+        assert_eq!(s.control_point(g, 2), Some(points[0]));
+    }
+
+    #[test]
+    fn the_clamped_ends_give_the_first_and_the_last_knot() {
+        let (s, _, g, points) = comsol(&CLAMPED);
+        assert_eq!(s.implied_first_coincidence(g), Some((points[0], 0.0)));
+        assert_eq!(s.implied_last_coincidence(g), Some((points[3], 1.0)));
+        let (s, _, g, _) = comsol(&UNIFORM);
+        assert_eq!(s.implied_first_coincidence(g), None);
+        assert_eq!(s.implied_last_coincidence(g), None);
+    }
+
+    #[test]
+    fn a_knot_in_the_tolerance_clamps_an_end() {
+        let (s, _, g, points) = comsol(&[0.0, 0.0, 0.0, 1.0e-16, 1.0, 1.0, 1.0, 1.0]);
+        let tol = s.globals.resolutions.relative;
+        assert_eq!(s.knot_tolerance(0.0), tol);
+        assert_eq!(s.knot_tolerance(-1.0e9), 1.0e9 * tol);
+        assert_eq!(s.implied_first_coincidence(g), Some((points[0], 0.0)));
+        let (s, _, g, _) = comsol(&[0.0, 0.0, 0.0, 1.0e-12, 1.0, 1.0, 1.0, 1.0]);
+        assert_eq!(s.implied_first_coincidence(g), None);
+    }
+
+    #[test]
+    fn the_refresh_writes_the_control_points_into_the_curve() {
+        let (mut s, p, g, _) = comsol(&UNIFORM);
+        s.spline_mut(g).curve.points[1] = [9.0, 9.0, 1.0];
+        assert!(s.process_spline_g_nodes(p));
+        assert_eq!(s.spline(g).curve.points[1], [1.0, 2.0, 1.0]);
+    }
+
+    #[test]
+    #[should_panic(expected = "make_coincident (0x9a0300) of a clamped spline end at the parameter 0")]
+    fn the_clamped_spline_of_comsol_stops_at_its_first_end() {
+        let (mut s, p, _, _) = comsol(&CLAMPED);
+        s.process_spline_g_nodes(p);
+    }
+
+    #[test]
+    fn a_partition_with_no_spline_count_does_nothing() {
+        let (mut s, p, _, _) = comsol(&CLAMPED);
+        s.partitions[p].global_data.splines = 0;
+        assert!(!s.process_spline_g_nodes(p));
+        let list = s.partitions[p].system_dimensions;
+        assert!(nodes_of(&s.d_nodes, &s.d_lists, list).is_empty());
+    }
+
+    #[test]
+    #[should_panic(expected = "process_spline_and_set_stack (0x9a1ad0) with the rigidity RIGID")]
+    fn a_fixed_spline_goes_into_the_rigid_stack() {
+        let (mut s, p, g, _) = comsol(&UNIFORM);
+        s.fix(g);
+        s.process_spline_g_nodes(p);
+    }
+
+    /// A spline of the type `rigidity` with four control vectors in its partition with the spline count 1.
+    fn vectors(rigidity: i32) -> (System<TestApp>, Id<Partition>, Id<GNode>) {
+        let vectors = [[0.0, 0.0], [1.0, 2.0], [3.0, 2.0], [4.0, 0.0]];
+        let mut s = System::new(TestApp::default(), 1.0e-8, 1000.0);
+        let data = SplineInput {
+            mask: 0x5c7,
+            given: KNOT_VECTOR | crate::system::spline::bits::CP_VECTORS,
+            rigidity,
+            degree: 3,
+            cp_n: 4,
+            knots: &CLAMPED,
+            cp_vectors: &vectors,
+            ..SplineInput::default()
+        };
+        let g = s.add_spline_g(AppPtr::from_addr(5), &data).node.expect("a spline");
+        assert!(s.partition());
+        let p = s.partition_of(g);
+        s.partitions[p].global_data.count_geometry(GeometryKind::SPLINE);
+        (s, p, g)
+    }
+
+    #[test]
+    #[should_panic(expected = "process_spline_and_set_stack (0x9a1ad0) with the rigidity RIGID")]
+    fn a_fixed_rigid_spline_with_control_vectors_makes_no_node() {
+        let (mut s, p, g) = vectors(0);
+        s.fix(g);
+        assert_eq!(s.control_point_type(g), 0);
+        s.process_spline_g_nodes(p);
+    }
+
+    #[test]
+    #[should_panic(
+        expected = "the internal control point 0 of process_spline (0x9a07a0) with the control point type 2"
+    )]
+    fn a_free_flexible_spline_with_control_vectors_needs_internal_points() {
+        let (mut s, p, _) = vectors(3);
+        s.process_spline_g_nodes(p);
+    }
+
+    #[test]
+    #[should_panic(expected = "apply_spline_shape_changes (0x9898f0)")]
+    fn the_shape_changes_of_a_drag_stop() {
+        let (mut s, p, _, _) = comsol(&UNIFORM);
+        s.partitions[p].last_command = 4;
+        s.process_spline_g_nodes(p);
+    }
+}

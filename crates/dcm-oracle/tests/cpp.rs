@@ -2,7 +2,7 @@
 //! `dcm-cpp` and in the original, and compare the two logs.
 //!
 //! [`DcmApi::load_cpp`] makes the table of the runner from the C++ methods. Its adapters keep the methods in a variable
-//! of the process, and a stub of the drop-in library stops the process. Thus each library plays in a child process:
+//! of the process, and a fatal stop of the drop-in library stops the process. Thus each library plays in a child process:
 //! this test program with the ignored test `child_process` and the variable `DCM_CPP_CHILD`. The child writes the log
 //! as JSON to the standard output.
 //!
@@ -140,36 +140,38 @@ fn play(which: Which, scenario: &Scenario) -> Log {
     }
 }
 
-/// The file name of the request that calls a stub of the drop-in library, not a scenario.
-const STUB_REQUEST: &str = "stub";
+/// The file name of the request that stops the drop-in library with a null object, not a scenario.
+const FATAL_REQUEST: &str = "fatal";
 
-/// The mangled name of a method that is a stub of the drop-in library: `dimension_system::replace_spline(g_node *,
-/// DCM_bs_data *)` (0x39d950).
-const STUB_METHOD: &CStr = c"_ZN16dimension_system14replace_splineEP6g_nodeP11DCM_bs_data";
+/// The mangled name of the method that the request calls: `dimension_system::replace_spline(g_node *, DCM_bs_data *)`
+/// (0x39d950).
+const FATAL_METHOD: &CStr = c"_ZN16dimension_system14replace_splineEP6g_nodeP11DCM_bs_data";
 
-/// Call [`STUB_METHOD`] of the drop-in library with null arguments. The stub reads no argument and stops the process.
-fn call_stub() -> ! {
+/// Call [`FATAL_METHOD`] of the drop-in library with a null object. The method reads no other argument: the C function
+/// that it calls stops the process because the system is null.
+fn call_with_null_object() -> ! {
     let path = drop_in_path();
     let library = Library::open(&path)
         .unwrap_or_else(|error| panic!("cannot open the drop-in library {}: {error}", path.display()));
     let address = library
-        .symbol(STUB_METHOD)
-        .expect("the drop-in library exports the stub");
-    // SAFETY: the symbol is a method with `this`, a g node pointer, and a data pointer. The stub reads no argument.
-    let stub = unsafe {
+        .symbol(FATAL_METHOD)
+        .expect("the drop-in library exports the method");
+    // SAFETY: the symbol is a method with `this`, a g node pointer, and a data pointer. With a null `this`, it reads no
+    // other argument.
+    let method = unsafe {
         std::mem::transmute::<*mut c_void, unsafe extern "C" fn(*mut c_void, *mut c_void, *mut c_void) -> c_int>(
             address.as_ptr(),
         )
     };
     let null = std::ptr::null_mut();
-    // SAFETY: refer to the transmute. The stub does not return.
-    unsafe { stub(null, null, null) };
-    panic!("the stub {} returned", STUB_METHOD.to_string_lossy())
+    // SAFETY: refer to the transmute. The method does not return.
+    unsafe { method(null, null, null) };
+    panic!("the method {} returned", FATAL_METHOD.to_string_lossy())
 }
 
 /// The work of the child process: play the first steps of one scenario through the C++ methods of one library, and
 /// write the log as JSON between [`BEGIN`] and [`END`]. Without the variable [`CHILD_VARIABLE`], the test does nothing.
-/// The file name [`STUB_REQUEST`] calls a stub of the drop-in library.
+/// The file name [`FATAL_REQUEST`] calls a method of the drop-in library with a null object.
 #[test]
 #[ignore = "a test of the scenarios starts this test in a child process"]
 fn child_process() {
@@ -184,8 +186,8 @@ fn child_process() {
         .into_iter()
         .find(|which| which.name() == library)
         .unwrap_or_else(|| panic!("the library {library} is not \"original\" or \"drop-in\""));
-    if file == STUB_REQUEST {
-        call_stub();
+    if file == FATAL_REQUEST {
+        call_with_null_object();
     }
     let mut scenario = scenario(file, queries == "1");
     let steps: usize = steps
@@ -556,15 +558,15 @@ fn enquire_agrees() {
     );
 }
 
-/// A stub of the drop-in library stops the child process, and the parent gets the name of the C++ method from the
-/// standard error stream.
+/// A fatal stop of the drop-in library stops the child process, and the parent gets the name of the C function from the
+/// standard error stream. The drop-in library has no stub.
 #[test]
-fn a_stub_stops_only_the_child_process() {
-    // The child calls the C++ method `replace_spline`, which is a stub of the drop-in library.
-    let cause = run_child(Which::DropIn, STUB_REQUEST, false, 0)
-        .expect_err("the stub of replace_spline stops the child process");
+fn a_fatal_stop_stops_only_the_child_process() {
+    // The child calls the C++ method `replace_spline` with a null object.
+    let cause = run_child(Which::DropIn, FATAL_REQUEST, false, 0)
+        .expect_err("replace_spline with a null object stops the child process");
     assert!(
-        cause.contains("dimension_system::replace_spline(g_node *, DCM_bs_data *) has no implementation yet"),
+        cause.contains("DCM_replace_spline: the dimension system is null"),
         "{cause}"
     );
 }
