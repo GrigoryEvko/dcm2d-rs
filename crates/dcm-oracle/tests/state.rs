@@ -238,6 +238,9 @@ fn the_reader_gives_the_measured_fields_of_x2_comsol_model3() {
         data_flags: Some(data_flags),
         roots: Some([1, 1]),
         classes: None,
+        data_roots: Some([0, 0]),
+        data_values: Some([0; 2]),
+        help: [None, None],
     };
     assert_eq!(
         *list("system_dimensions"),
@@ -263,6 +266,24 @@ fn the_reader_gives_the_measured_classes_of_x2_comsol_mirror() {
         .expect("the resolved list");
     let child = &states[93].partitions[1][resolved][1];
     assert_eq!((child.id, child.classes, child.roots), (NO_ID, Some([11, 1, 0]), None));
+    // Measured with `gdb` at the return of the same call: the d node 8 (the value π/2, no help object) at the position
+    // 1 of the dimension list, and the COINCIDENT 23 at the position 1 of the system dimension list.
+    let list = |name: &str| LISTS.iter().position(|l| l.name == name).expect("a list of LISTS");
+    let angle = &states[93].partitions[1][list("dimensions")][1];
+    assert_eq!(
+        (angle.creation_number, angle.data_values, angle.help),
+        (8, Some([0x3ff9_21fb_5444_2d18, 0]), [None, None])
+    );
+    let coincident = &states[93].partitions[1][list("system_dimensions")][1];
+    assert_eq!(
+        (
+            coincident.creation_number,
+            coincident.kind,
+            coincident.roots,
+            coincident.data_roots
+        ),
+        (23, 6, Some([1, 1]), Some([1, 1]))
+    );
 }
 
 /// The reads after each step change no entry of the logs: on each library, the log with the reads agrees with the log
