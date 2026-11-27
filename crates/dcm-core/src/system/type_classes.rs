@@ -21,7 +21,7 @@ use super::nodes::{Bond, GNode};
 use crate::model::arena::{Arena, Id};
 use crate::model::kinds::GeometryKind;
 
-mod make;
+pub(crate) mod make;
 
 pub use make::sub_class;
 

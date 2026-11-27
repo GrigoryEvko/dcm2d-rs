@@ -584,6 +584,23 @@ impl<F: Application> System<F> {
         }
     }
 
+    /// `DCM2_g_node::create_new_type_classes()` (0xb39630) of a new equal size in
+    /// `DCM2_equal_distance_d_node::prepare_for_resolve` (0x4664b0): for the tt 0 and 1 with the status 1 or 2, the
+    /// original makes a `DCM2_scalar_type_class` (`DCM2_scalar_type_class_data::make_new_type_class`, 0x614b40,
+    /// measured in `split_off_two_point` of `p4_relative_transform`). The port has no scalar class: the tables get
+    /// the mark. In the pre-process, the tables have the status 0 or 3, thus no class occurs. O(1).
+    pub fn mark_scalar_type_classes(&mut self, p: Id<Partition>) {
+        for tt in 0..2 {
+            if self.type_classes.status(p, tt).classes_exist() {
+                self.mark_type_classes_unported(
+                    p,
+                    tt,
+                    "DCM2_scalar_type_class_data::make_new_type_class (0x614b40) of an equal size (task B.5, part t)",
+                );
+            }
+        }
+    }
+
     /// `DCM2_g_node::merge_type_classes(c, g2, tt)` (0x27d660, 0x27aa10): with [`Self::modify_type_classes`] and two
     /// different classes for `c`, slot 35 (`include`, 0xb3abe0) of the class with more members. The port has no
     /// include: two different classes mark the tables. O(1).
@@ -1034,6 +1051,27 @@ pub(crate) mod tests {
         );
         let result = std::panic::catch_unwind(|| s.type_classes.assert_complete(main, 0, "a reader"));
         assert!(result.is_err());
+    }
+
+    #[test]
+    fn an_equal_size_with_the_classes_marks_the_tables() {
+        let (mut s, ..) = with_classes();
+        let main = s.main;
+        s.mark_scalar_type_classes(main);
+        let reason = s.type_classes.tables_of(main, 0).unported;
+        assert!(reason.is_some_and(|r| r.contains("0x614b40")));
+        assert_eq!(
+            s.type_classes.tables_of(main, 1).unported,
+            None,
+            "the tt 1 has the status 0"
+        );
+        s.clean_up_type_classes(main);
+        s.mark_scalar_type_classes(main);
+        assert_eq!(
+            s.type_classes.tables_of(main, 0).unported,
+            None,
+            "no class after the clean-up"
+        );
     }
 
     #[test]
