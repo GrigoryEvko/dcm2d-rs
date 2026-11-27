@@ -3,9 +3,10 @@
 //!
 //! `DCM2_d_node::update_help_data` (slot 195, 0x3fece0) calls the function with g1 and g2 the geometries of the bond
 //! +120 and of its pair, the circle root +244, a5 = `true` for a solved d node, and a6 the solved value. Measured with
-//! `gdb` in the five COMSOL scenarios of the profile `comsol_batch` (`x2_comsol_mirror`, `x2_comsol_circles`,
-//! `x2_comsol_points`, `x2_comsol_pattern`, and `x2_comsol_fillet`): the types (0, 2), (1, 2), and (2, 2), g1 is the
-//! geometry of end 0 (+32) in each call, and `DCM2_correct_dimension_points` gives 1 in each call.
+//! `gdb` in each call of `x2_comsol_mirror`, `x2_comsol_points`, and `x2_comsol_pattern` (the profile `comsol_batch`):
+//! the types 0 and 2, a5 = `true`, the flag 0x40 of +122 clear, g1 the geometry of end 0 (+32), and the result 1 of
+//! `DCM2_correct_dimension_points`. `x2_comsol_circles` and `x2_comsol_fillet` also have the types (1, 2) and (2, 2).
+//! In these two scenarios only the calls before the stops of the port (44 and 8) are compared in bits.
 
 use d3u::geom::Vec2;
 use dcm_frustum::app::Application;
