@@ -413,13 +413,18 @@ impl<F: Application> System<F> {
     /// - The pass that flags the lines parallel or perpendicular to a fixed parent: slot 48 (`parent`) calls the
     ///   split parent data (+112), which gives null (0x9b05f0). Thus no node is flagged, and each node turns.
     /// - `DCM2_jiggle_off_inequality_limits` (0x665780): slot 310 (`variable_g`) gives null for a plain g node.
-    /// - Slot 116 (`jiggle_help_points`) of each d node with the status 11: no d node of the slice has a help point.
-    ///   The system dimension list (+144) is empty.
     /// - Slot 281 (`value_g_node`, 0x2775e0) gives null.
+    ///
+    /// Then slot 116 (`DCM2_d_node::jiggle_help_points`, 0x416d00) of each d node with the status 11 of the dimension
+    /// list (+104), and then of the system dimension list (+144). Measured with `gdb` in `x2_comsol_mirror`: each
+    /// COINCIDENT with a help vector on the circle end adds 1 to the numerator of the jiggler. The d nodes of the system
+    /// dimension list (the new PARALLEL and PERPENDICULAR d nodes of `preprocess_pp_aligned`) get slot 116 with no help
+    /// object.
     ///
     /// # Panics
     ///
-    /// For a resolved d node with a help point (task G.7).
+    /// For a help point bit with no help object, and for a help parameter on a geometry that is not an ellipse (tasks
+    /// G.7 and B.3).
     pub fn jiggle_resolved_list(&mut self, p: Id<Partition>, size: f64) {
         let resolved = self.partitions[p].resolved;
         let nodes = nodes_of(&self.g_nodes, &self.g_lists, resolved);
@@ -440,21 +445,17 @@ impl<F: Application> System<F> {
             }
         }
         let k = super::edit::status_slot(self.globals.apply_state.0);
-        let dimensions = self.partitions[p].dimensions;
-        // Slot 116 of each resolved d node with the size √((L·Lg)/ε₁₀)·size (decompiled lines 158 to 165).
+        let (dimensions, system) = (self.partitions[p].dimensions, self.partitions[p].system_dimensions);
+        // Slot 116 of each resolved d node with the size √((L·Lg)/ε₁₀)·size (decompiled lines 158 to 241).
         let r = &self.globals.resolutions;
         let help_size = maths::sqrt((r.linear * self.globals.linear_accuracy) / r.relative) * size;
-        for d in nodes_of(&self.d_nodes, &self.d_lists, dimensions) {
-            let help = self.d_nodes[d].data.parameters != [None, None];
-            if self.d_nodes[d].s_status[k] == RESOLVED && help {
-                self.jiggle_help_points(d, &mut jiggler, help_size);
-                self.store_jiggler(p, jiggler);
+        for list in [dimensions, system] {
+            for d in nodes_of(&self.d_nodes, &self.d_lists, list) {
+                if self.d_nodes[d].s_status[k] == RESOLVED {
+                    self.jiggle_help_points(d, &mut jiggler, help_size);
+                    self.store_jiggler(p, jiggler);
+                }
             }
-            let node = &self.d_nodes[d];
-            assert!(
-                node.s_status[k] != RESOLVED || help || node.data.help_points == [false, false],
-                "the jiggle of the help points comes with task G.7"
-            );
         }
     }
 
@@ -853,6 +854,34 @@ mod tests {
         assert_eq!(s.partitions[main].second_jiggler.map(|j| j.numerator), Some(3));
         assert_eq!(s.partitions[main].jiggler.numerator, 3);
         s.jiggle_unresolved_list(main, 1.0);
+    }
+
+    #[test]
+    fn each_resolved_help_vector_of_the_two_dimension_lists_increments_the_jiggler() {
+        let (mut s, ids) = system(&[(1, Shape::Point([1.0, 2.0])), (2, Shape::Point([3.0, 0.0]))]);
+        s.app.dimensions.insert(10, (dcm_types::enums::DType::Distance, 3.0));
+        let main = s.main;
+        let resolved = s.partitions[main].resolved;
+        for &g in &ids {
+            crate::model::list::move_to_list(&mut s.g_nodes, &mut s.g_lists, g, Some(resolved), None);
+        }
+        let distance = s.add_d(AppPtr::from_addr(10), ids[0], ids[1]).expect("a distance");
+        let system = s.partitions[main].system_dimensions;
+        let parallel = s.make_constraint(ids[0], ids[1], crate::model::kinds::ConstraintKind::PARALLEL, system);
+        let k = super::super::edit::status_slot(s.globals.apply_state.0);
+        for d in [distance, parallel] {
+            let data = &mut s.d_nodes[d].data;
+            data.help_points[1] = true;
+            data.vectors[1] = crate::model::help_vector::VectorEnd::new(GeometryKind::POINT);
+            s.d_nodes[d].s_status[k] = RESOLVED;
+        }
+        s.jiggle_resolved_list(main, 1.0);
+        // The two points give 3, and each help vector adds 1.
+        assert_eq!(s.partitions[main].jiggler.numerator, 5);
+        // A d node that is not resolved does not change the jiggler.
+        s.d_nodes[parallel].s_status[k] = crate::model::status::NodeStatus::Unresolved as i32;
+        s.jiggle_resolved_list(main, 1.0);
+        assert_eq!(s.partitions[main].jiggler.numerator, 4);
     }
 
     /// The fixed point 1 and the free point 2 with a distance, and the free point 3 with no bond, in the unresolved list
