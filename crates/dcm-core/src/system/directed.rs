@@ -50,6 +50,9 @@ fn not_ported(function: &str, address: u32, task: &str) -> ! {
     panic!("{function} ({address:#x}) comes with task {task}")
 }
 
+/// The key of option 1038100 (`FX2D_BEHAVIOUR`).
+const X2D_BEHAVIOUR: i32 = 1_038_100;
+
 /// `DCM_FIXED_DIRECTION` (1) of `DCM_directed_type`: the record keeps the direction.
 pub const FIXED_DIRECTION: i32 = 1;
 
@@ -328,14 +331,20 @@ impl<F: Application> System<F> {
     /// 1. A directed type 0 does nothing. Else the direction gets `D3U_vec2::normalise` (0xb5f710, the same
     ///    sequence as [`Vec2::normalised`]).
     /// 2. A rigid d node with no variable (+128) reads slot 95 (`solved_value`).
-    /// 3. A dd alignment state (dimension data +56) that is not 0 can select `DCM2_dir_dist_constructor_better`.
+    /// 3. A dd alignment state (dimension data +56) that is not 0 selects `DCM2_dir_dist_constructor_better`
+    ///    (0x3ba790) only with an object at system +3280 (null in the port) or with option 1038100
+    ///    (`FX2D_BEHAVIOUR`, decompiled lines 38 thru 45).
     /// 4. Else the plain constructor (0x3ba590) with the arguments (d, type, u, line, false, true, null), and its
     ///    `construct` (0x3bd930).
     ///
+    /// Measured with `gdb` in `x2_comsol_pattern` at step 1219: the DISTANCE nodes c172 and c171 (the
+    /// `DCM_ALIGNMENT_ALIGN` of the application) get slot 89 after the abort 909 of the solve, as in the port, and
+    /// 0x3ba790 gets no call in the scenario.
+    ///
     /// # Panics
     ///
-    /// For a rigid d node with no variable (slot 95) and for a dd alignment state that is not 0 (the better
-    /// constructor 0x3ba790): task B.4 (part p).
+    /// For a rigid d node with no variable (slot 95), and for a dd alignment state that is not 0 with option 1038100
+    /// (the better constructor 0x3ba790): task B.4 (part p).
     pub fn prepare_distance_for_resolve(&mut self, d: Id<DNode>) {
         let node = &self.d_nodes[d];
         if !matches!(node.kind.0, 0 | 38) || self.d_is_directed(d) {
@@ -353,7 +362,7 @@ impl<F: Application> System<F> {
                 "B.4 (part p)",
             );
         }
-        if self.d_nodes[d].data.dd_alignment_state != 0 {
+        if self.d_nodes[d].data.dd_alignment_state != 0 && self.globals.options.flag(X2D_BEHAVIOUR) {
             not_ported(
                 "DCM2_dir_dist_constructor_better of a dd alignment",
                 0x3b_a790,
@@ -795,7 +804,7 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For a dd alignment that is not 0 (slot 2, `constrain_dd_alignment`), for a variable of the original
+    /// For a dd alignment that is not 0 (refer to [`Self::constrain_dd_alignment`]), for a variable of the original
     /// (`replace_variable_v`), and for no implied PARALLEL: task B.4 (part p). Also as the called functions.
     fn add_directed_constraints(&mut self, c: &mut Constructor, lines: [Id<GNode>; 2], fixed: Id<GNode>) -> Id<DNode> {
         let [h1, h2] = self.d_nodes[c.d].bonds;
@@ -837,11 +846,7 @@ impl<F: Application> System<F> {
         let parallel = self.make_aligned_constraint(fixed, end, c.parallel_kind, c.list, 0);
         c.d_stack.push(parallel);
         if c.alignment != 0 {
-            not_ported(
-                "constrain_dd_alignment (slot 2) of add_directed_constraints",
-                0x3b_e880,
-                "B.4 (part p)",
-            );
+            self.constrain_dd_alignment();
         }
         if self.dimension_has_variable(c.d) {
             not_ported(
@@ -852,6 +857,38 @@ impl<F: Application> System<F> {
         }
         debug_assert_eq!(supports.map(|s| s.is_some()), [true, true]);
         directed
+    }
+
+    /// `DCM2_directed_distance_constructor::constrain_dd_alignment(L1, L2, F, directed, p, s)` (slot 2, 0x3be880): the
+    /// tail jump of [`Self::add_directed_constraints`] (0x3bc704) for a dd alignment that is not 0, after the PARALLEL
+    /// of F and L1. O(1).
+    ///
+    /// 1. If the object +128 of the constructor (null in the port) is not null, or if option 10440
+    ///    (`FDIRECTED_DISTANCE_MODE`) is on: the data of the directed d node gets +92 = 1 and +96 = 2, and the
+    ///    variable of the original gets `replace_variable_v` with the directed d node.
+    /// 2. Else: slot 58 of the directed d node with 14, then `add_pattern_constraints(L1, L2, F, p, s)` (0x3bdbb0).
+    ///
+    /// Measured with `gdb` in `x2_comsol_pattern`: COMSOL sets option 10440 to 0, and +128 is null. Thus each of the
+    /// 18 calls in the solves 6 to 10 goes to step 2, the first two for the directed d nodes c265 and c275 at step
+    /// 1219.
+    ///
+    /// # Panics
+    ///
+    /// Always: step 1 is not measured, and `add_pattern_constraints` (688 decompiled lines) is not ported. Task B.4
+    /// (part p).
+    fn constrain_dd_alignment(&self) -> ! {
+        if self.globals.options.flag(crate::options::keys::DIRECTED_DISTANCE_MODE) {
+            not_ported(
+                "constrain_dd_alignment (slot 2) with option 10440 on",
+                0x3b_e880,
+                "B.4 (part p)",
+            );
+        }
+        not_ported(
+            "add_pattern_constraints of constrain_dd_alignment (slot 2, 0x3be880) with option 10440 off",
+            0x3b_dbb0,
+            "B.4 (part p)",
+        )
     }
 
     /// `DCM2_directed_distance_constructor::update_line(L, h, g)` (0x3baab0): `true` if the bond `h` has a fixed
