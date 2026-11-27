@@ -44,24 +44,17 @@ fn v_pointer(system: &System<CApp>, v: Id<GNode>) -> *mut ffi::v_node {
     system.app.pointer(NodeId::V(v)).cast()
 }
 
-/// Return the core node of the C pointer of a p node, or stop the process. The core makes no p node (refer to
-/// `dcm_core::system::p_node`), thus each pointer stops the process: a pointer that is not a live node, and a live
-/// node of a different kind. O(1).
+/// Return the core node of the C pointer of a p node, or stop the process if the pointer is not a live p node. O(1).
 pub(crate) fn p_node(system: &System<CApp>, name: &str, pointer: *mut ffi::p_node) -> Id<PNode> {
-    let _ = node(system, name, pointer.cast());
-    fatal(name, "the node is not a p node")
+    match node(system, name, pointer.cast()) {
+        NodeId::P(p) => p,
+        _ => fatal(name, "the node is not a p node"),
+    }
 }
 
-/// Return the C pointer of a new p node of the core.
-///
-/// # Panics
-///
-/// Always: the core makes no p node, thus the C library has no handle of a p node (task B.2, the p nodes on curves,
-/// after the ellipses of the core, task B.3).
-fn p_pointer(p: Id<PNode>) -> *mut ffi::p_node {
-    panic!(
-        "the C handle of the p node {p:?} comes with task B.2 (the p nodes on curves, after the ellipses of the core, task B.3)"
-    )
+/// Return the C pointer of a p node of the core. The first call for a node makes its pointer. O(1) amortized.
+fn p_pointer(system: &System<CApp>, p: Id<PNode>) -> *mut ffi::p_node {
+    system.app.pointer(NodeId::P(p)).cast()
 }
 
 /// `DCM_add_v(ds, app_ptr)` (0x39a800): a free variable. Refer to `System::add_v` of the core.
@@ -412,7 +405,7 @@ pub unsafe extern "C" fn DCM_parameter_node(
         match node(system, NAME, dn.cast()) {
             NodeId::D(d) => system
                 .parameter_node(AppPtr::from_raw(app_ptr), g, d)
-                .map_or(null_mut(), p_pointer),
+                .map_or(null_mut(), |p| p_pointer(system, p)),
             _ => fatal(NAME, "the node is not a d node"),
         }
     };
@@ -437,25 +430,9 @@ pub unsafe extern "C" fn DCM_parameter_node_at_end(
     let work = |system: &mut System<CApp>| match node(system, NAME, dn.cast()) {
         NodeId::D(d) => system
             .parameter_node_at_end(AppPtr::from_raw(app_ptr), d, end.0)
-            .map_or(null_mut(), p_pointer),
+            .map_or(null_mut(), |p| p_pointer(system, p)),
         _ => fatal(NAME, "the node is not a d node"),
     };
     // SAFETY: the caller guarantees that `ds` is a live system of this library.
     unsafe { with_system(ds, NAME, null_mut(), work) }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use dcm_core::model::arena::Arena;
-
-    #[test]
-    #[should_panic(expected = "the C handle of the p node")]
-    fn a_p_node_of_the_core_has_no_c_handle() {
-        let mut arena = Arena::new();
-        let p = arena.insert(PNode {
-            app: AppPtr::from_addr(20),
-        });
-        let _ = p_pointer(p);
-    }
 }

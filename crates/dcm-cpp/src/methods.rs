@@ -8,7 +8,9 @@
 use core::ffi::{c_char, c_int, c_void};
 
 use dcm_capi::frustum::CApp;
-use dcm_capi::{accessors, balance, curves, edit, equations, labels, patterns, query, solve, system, versions, walks};
+use dcm_capi::{
+    accessors, balance, curves, edit, enquiries, equations, labels, patterns, query, solve, system, versions, walks,
+};
 use dcm_core::manager::Resolutions;
 use dcm_core::system::System;
 use dcm_types::enums::{EvaluationType, SolvingMode};
@@ -644,6 +646,88 @@ object_second! {
     /// `dimension_system::list_p_nodes(int, p_node **, void **)`. Refer to `DCM_list_p_nodes` (0x39b040).
     list_p_nodes = "_ZN16dimension_system12list_p_nodesEiPP6p_nodePPv" => walks::DCM_list_p_nodes:
         fn(n: c_int, pns: *mut *mut ffi::p_node, app_ptrs: *mut *mut c_void) -> c_int;
+}
+
+/// Define a method whose C function takes the first two arguments of the method before the object, as
+/// `DCM_list_singular_d_nodes(counts, n, ds, ...)` does (the C wrapper 0x39b350 moves the three registers).
+macro_rules! object_third {
+    ($(
+        $(#[$doc:meta])*
+        $name:ident = $symbol:literal => $target:path:
+            fn($first:ident: $first_ty:ty, $second:ident: $second_ty:ty, $($arg:ident: $ty:ty),*) -> $ret:ty;
+    )*) => {$(
+        $(#[$doc])*
+        ///
+        /// # Safety
+        ///
+        /// `this` must be a live object of a constructor of this library. The other arguments must obey the contract of
+        /// the C function.
+        #[unsafe(export_name = $symbol)]
+        pub unsafe extern "C" fn $name(
+            this: *mut ffi::dimension_system,
+            $first: $first_ty,
+            $second: $second_ty,
+            $($arg: $ty),*
+        ) -> $ret {
+            // SAFETY: the C function takes the first two arguments, then the object as its system, then the same
+            // arguments in the same sequence. The caller obeys its contract.
+            unsafe { $target($first, $second, this, $($arg),*) }
+        }
+    )*};
+}
+
+object_third! {
+    /// `dimension_system::list_singular_d_nodes(int *, int, d_node **, void **)` (0x3b81e0). Refer to
+    /// `DCM_list_singular_d_nodes` (0x39b350).
+    list_singular_d_nodes = "_ZN16dimension_system21list_singular_d_nodesEPiiPP6d_nodePPv"
+        => enquiries::DCM_list_singular_d_nodes:
+        fn(counts: *mut c_int, n: c_int, dns: *mut *mut ffi::d_node, app_ptrs: *mut *mut c_void) -> ffi::DCM_dos_status;
+    /// `dimension_system::list_singular_r_nodes(int *, int, r_node **, void **)` (0x3b8480). Refer to
+    /// `DCM_list_singular_r_nodes` (0x39b360).
+    list_singular_r_nodes = "_ZN16dimension_system21list_singular_r_nodesEPiiPP6r_nodePPv"
+        => enquiries::DCM_list_singular_r_nodes:
+        fn(counts: *mut c_int, n: c_int, rns: *mut *mut ffi::r_node, app_ptrs: *mut *mut c_void) -> ffi::DCM_dos_status;
+    /// `dimension_system::list_singular_e_nodes(int *, int, e_node **, void **)` (0x3b8720). Refer to
+    /// `DCM_list_singular_e_nodes` (0x39b370).
+    list_singular_e_nodes = "_ZN16dimension_system21list_singular_e_nodesEPiiPP6e_nodePPv"
+        => enquiries::DCM_list_singular_e_nodes:
+        fn(counts: *mut c_int, n: c_int, ens: *mut *mut ffi::e_node, app_ptrs: *mut *mut c_void) -> ffi::DCM_dos_status;
+}
+
+forward! {
+    /// `dimension_system::is_evaluated()` (0x3b6640). Refer to `DCM_is_evaluated` (0x39ae10).
+    is_evaluated = "_ZN16dimension_system12is_evaluatedEv" => enquiries::DCM_is_evaluated:
+        fn() -> ffi::DCM_evaluated_outcome;
+    /// `dimension_system::measured_value(d_node *, double *)` (0x3b7300). Refer to `DCM_measured_value` (0x39ae80).
+    measured_value = "_ZN16dimension_system14measured_valueEP6d_nodePd" => enquiries::DCM_measured_value:
+        fn(dn: *mut ffi::d_node, values: *mut f64) -> ffi::DCM_measured_status;
+    /// `dimension_system::enquire_winding_angle(d_node *, double *)` (0x3b76c0). Refer to `DCM_enquire_winding_angle`
+    /// (0x39ae90).
+    enquire_winding_angle = "_ZN16dimension_system21enquire_winding_angleEP6d_nodePd"
+        => enquiries::DCM_enquire_winding_angle: fn(dn: *mut ffi::d_node, values: *mut f64) -> c_int;
+    /// `dimension_system::underdefined_status(g_node *)` (0x3a4510). Refer to `DCM_underdefined_status` (0x39aa80).
+    underdefined_status = "_ZN16dimension_system19underdefined_statusEP6g_node"
+        => enquiries::DCM_underdefined_status: fn(gn: *mut ffi::g_node) -> c_int;
+    /// `dimension_system::satisfied(d_node *, double, double)` (0x3b7a70). Refer to `DCM_d_satisfied` (0x39aeb0).
+    d_satisfied = "_ZN16dimension_system9satisfiedEP6d_nodedd" => enquiries::DCM_d_satisfied:
+        fn(dn: *mut ffi::d_node, value1: f64, value2: f64) -> ffi::DCM_satisfied_status;
+    /// `dimension_system::satisfied(r_node *, double, double)` (0x3b7c60). Refer to `DCM_r_satisfied` (0x39aed0).
+    r_satisfied = "_ZN16dimension_system9satisfiedEP6r_nodedd" => enquiries::DCM_r_satisfied:
+        fn(rn: *mut ffi::r_node, value1: f64, value2: f64) -> ffi::DCM_satisfied_status;
+    /// `dimension_system::satisfied(e_node *, double, double)` (0x3b7e50). Refer to `DCM_e_satisfied` (0x39aec0).
+    e_satisfied = "_ZN16dimension_system9satisfiedEP6e_nodedd" => enquiries::DCM_e_satisfied:
+        fn(en: *mut ffi::e_node, value1: f64, value2: f64) -> ffi::DCM_satisfied_status;
+    /// `dimension_system::model_satisfied(int, double, double)` (0x3b7880). Refer to `DCM_model_satisfied`
+    /// (0x39aea0).
+    model_satisfied = "_ZN16dimension_system15model_satisfiedEidd" => enquiries::DCM_model_satisfied:
+        fn(n: c_int, value1: f64, value2: f64) -> ffi::DCM_satisfied_status;
+    /// `dimension_system::degree_of_singularity(int *)` (0x3b8040). Refer to `DCM_degree_of_singularity` (0x39b340).
+    degree_of_singularity = "_ZN16dimension_system21degree_of_singularityEPi" => enquiries::DCM_degree_of_singularity:
+        fn(counts: *mut c_int) -> ffi::DCM_dos_status;
+    /// `dimension_system::freeze(g_node *)` (0x3a62e0). Refer to `DCM_freeze` (0x39ab80).
+    freeze = "_ZN16dimension_system6freezeEP6g_node" => enquiries::DCM_freeze: fn(gn: *mut ffi::g_node);
+    /// `dimension_system::erase_all()` (0x39c890). Refer to `DCM_erase_all` (0x39a680).
+    erase_all = "_ZN16dimension_system9erase_allEv" => enquiries::DCM_erase_all: fn();
 }
 
 forward! {

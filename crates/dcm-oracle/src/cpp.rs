@@ -3,7 +3,7 @@
 //!
 //! The calling convention of a C++ method that is not virtual is the C convention with `this` as the first argument.
 //! The object is the same as the `dimension_system *` of the C functions. Thus each method with the same arguments as
-//! its C wrapper goes directly into the table. Eleven C functions of the table have different arguments, and an
+//! its C wrapper goes directly into the table. Fourteen C functions of the table have different arguments, and an
 //! adapter of this module calls the method for them:
 //!
 //! - `DCM_dimension_system1` and `DCM_dimension_system3`: the adapter allocates the 8 bytes of the object, as COMSOL
@@ -14,6 +14,8 @@
 //!   section 4.4).
 //! - `DCM_list_g_nodes(n, ds, ...)` and the five other lists: the C function takes the count before the object, and
 //!   the method `list_X_nodes(n, ...)` takes it after the object.
+//! - `DCM_list_singular_d_nodes(counts, n, ds, ...)` and the two other singular lists: the C function takes the count
+//!   and n before the object.
 //!
 //! The adapters find the methods in a variable of the process. Thus one process can use the C++ table of one library
 //! only. A test that compares two libraries plays each library in a different process.
@@ -63,6 +65,50 @@ struct Adapted {
     lists: [ListMethod; 4],
     /// The methods `list_d_nodes` and `list_r_nodes`, which also write the variables
     variable_lists: [VariableListMethod; 2],
+    /// The methods `list_singular_d_nodes`, `list_singular_r_nodes`, and `list_singular_e_nodes`, in this sequence:
+    /// the count and n come after the object
+    singular_lists: [SingularListMethod; 3],
+}
+
+/// The type of a method `list_singular_X_nodes(int *, int, X_node **, void **)`.
+type SingularListMethod =
+    unsafe extern "C" fn(*mut ffi::dimension_system, *mut c_int, c_int, Nodes, Nodes) -> ffi::DCM_dos_status;
+
+/// The adapter of `DCM_list_singular_d_nodes(counts, n, ds, dns, app_ptrs)`: the method
+/// `list_singular_d_nodes(counts, n, dns, app_ptrs)`.
+unsafe extern "C" fn list_singular_d_nodes(
+    counts: *mut c_int,
+    n: c_int,
+    ds: *mut ffi::dimension_system,
+    nodes: Nodes,
+    apps: Nodes,
+) -> ffi::DCM_dos_status {
+    // SAFETY: as for `list_g_nodes`.
+    unsafe { (adapted().singular_lists[0])(ds, counts, n, nodes, apps) }
+}
+
+/// The adapter of `DCM_list_singular_r_nodes(counts, n, ds, rns, app_ptrs)`.
+unsafe extern "C" fn list_singular_r_nodes(
+    counts: *mut c_int,
+    n: c_int,
+    ds: *mut ffi::dimension_system,
+    nodes: Nodes,
+    apps: Nodes,
+) -> ffi::DCM_dos_status {
+    // SAFETY: as for `list_g_nodes`.
+    unsafe { (adapted().singular_lists[1])(ds, counts, n, nodes, apps) }
+}
+
+/// The adapter of `DCM_list_singular_e_nodes(counts, n, ds, ens, app_ptrs)`.
+unsafe extern "C" fn list_singular_e_nodes(
+    counts: *mut c_int,
+    n: c_int,
+    ds: *mut ffi::dimension_system,
+    nodes: Nodes,
+    apps: Nodes,
+) -> ffi::DCM_dos_status {
+    // SAFETY: as for `list_g_nodes`.
+    unsafe { (adapted().singular_lists[2])(ds, counts, n, nodes, apps) }
 }
 
 /// The type of a method `list_X_nodes(int, X_node **, void **)`.
@@ -234,6 +280,11 @@ impl DcmApi {
                 method!(library, c"_ZN16dimension_system12list_d_nodesEiPP6d_nodePP6v_nodePPv"),
                 method!(library, c"_ZN16dimension_system12list_r_nodesEiPP6r_nodePP6v_nodePPv"),
             ],
+            singular_lists: [
+                method!(library, c"_ZN16dimension_system21list_singular_d_nodesEPiiPP6d_nodePPv"),
+                method!(library, c"_ZN16dimension_system21list_singular_r_nodesEPiiPP6r_nodePPv"),
+                method!(library, c"_ZN16dimension_system21list_singular_e_nodesEPiiPP6e_nodePPv"),
+            ],
         };
         if ADAPTED.get_or_init(|| adapters).library != adapters.library {
             return Err(Error::new(
@@ -380,6 +431,20 @@ impl DcmApi {
             reset_v: method!(library, c"_ZN16dimension_system5resetEP6v_node"),
             reset_e: method!(library, c"_ZN16dimension_system5resetEP6e_node"),
             reset_p: method!(library, c"_ZN16dimension_system5resetEP6p_node"),
+            list_singular_d_nodes,
+            list_singular_r_nodes,
+            list_singular_e_nodes,
+            is_evaluated: method!(library, c"_ZN16dimension_system12is_evaluatedEv"),
+            measured_value: method!(library, c"_ZN16dimension_system14measured_valueEP6d_nodePd"),
+            enquire_winding_angle: method!(library, c"_ZN16dimension_system21enquire_winding_angleEP6d_nodePd"),
+            underdefined_status: method!(library, c"_ZN16dimension_system19underdefined_statusEP6g_node"),
+            d_satisfied: method!(library, c"_ZN16dimension_system9satisfiedEP6d_nodedd"),
+            r_satisfied: method!(library, c"_ZN16dimension_system9satisfiedEP6r_nodedd"),
+            e_satisfied: method!(library, c"_ZN16dimension_system9satisfiedEP6e_nodedd"),
+            model_satisfied: method!(library, c"_ZN16dimension_system15model_satisfiedEidd"),
+            degree_of_singularity: method!(library, c"_ZN16dimension_system21degree_of_singularityEPi"),
+            freeze: method!(library, c"_ZN16dimension_system6freezeEP6g_node"),
+            erase_all: method!(library, c"_ZN16dimension_system9erase_allEv"),
             journal_by_name: method!(library, c"_ZN16dimension_system15journal_by_nameEPKcji"),
         })
     }

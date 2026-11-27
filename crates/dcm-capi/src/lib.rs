@@ -56,6 +56,7 @@ pub mod app_pointer;
 pub mod balance;
 pub mod curves;
 pub mod edit;
+pub mod enquiries;
 pub mod equations;
 pub mod frustum;
 #[path = "generated/globals.rs"]
