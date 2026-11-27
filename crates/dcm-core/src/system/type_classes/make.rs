@@ -1128,7 +1128,9 @@ pub(crate) mod tests {
         s.update_type_classes_of_plain_d(main, distance);
         let marks = s.type_classes.marks(main, 0).to_vec();
         assert_eq!(marks.len(), 1, "{marks:?}");
-        assert!(marks[0].contains("0xb3c230"), "two point classes: {marks:?}");
+        // `DCM2_pos_type_class::can_be_merged` (0xb3c230) of the two point classes stops at its second step: one
+        // class is fixed.
+        assert!(marks[0].contains("0xb32ac0"), "two point classes: {marks:?}");
         s.update_type_classes_of_new_d(main, distance);
         let marks = s.type_classes.marks(main, 0);
         assert!(marks[1].contains("0x27ff60"), "the first argument: {marks:?}");

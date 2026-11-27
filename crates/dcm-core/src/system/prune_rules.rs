@@ -157,7 +157,7 @@ impl<F: Application> System<F> {
 
     /// `DCM2_manager_globals::use_type_classes()` (0x62fa30 and its caller): the manager globals byte +16, option
     /// 1038100, or option 10510 more than 0. The port has no backdoor for the byte +16, thus the byte is 0. O(1).
-    fn use_type_classes(&self) -> bool {
+    pub(crate) fn use_type_classes(&self) -> bool {
         let options = &self.globals.options;
         options.flag(X2D_BEHAVIOUR) || options.get(EQUIVALENCE_PROCESSING) > 0
     }
