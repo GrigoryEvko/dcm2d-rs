@@ -794,7 +794,8 @@ impl<F: Application> System<F> {
     ///
     /// - `DCM2_g_node::any_equal_distances(g)` (0x4649b0) in `create_lines_between_equal_dist_ends` (0x4785a0)
     /// - `imply_ed_case_4` (0x8beb60) in `imply_ed_constraints_case_2` (0x8ce850). Its gate is an active COINCIDENT
-    ///   bond on the node (decompiled line 51), and the guard requires no such bond on an end.
+    ///   bond on the node (decompiled line 51). The fixed configurations have no such bond on an end. The free
+    ///   configuration has such bonds, and in `x2_comsol_polygon` the function runs and makes no change.
     /// - `DCM2_prune_equal_distance_case_6` (0x874570) and `_case_16` (0x877e80), for the line 8
     /// - `imply_equal_distance_symmetries` (0xa6b2d0) and `equal_distance_coincident_points_` (0xa59750), for the
     ///   SYMMETRIC.
@@ -920,17 +921,18 @@ impl<F: Application> System<F> {
     /// The guard of the resolve of an equal size with no unmovable end: the free configuration of
     /// [`Self::assert_measured_equal_size`]. O(h) in the hes nodes.
     ///
-    /// The resolve levels of the port (`DCM2_g_node::resolve_level`, 0x9141f0) have no count of the internal equal
-    /// dimensions (e) and of the variable dimensions (v). The measure of the step 362 of `x2_comsol_polygon` with `gdb`
-    /// (the result of `resolve_level`, called at 0x6402fa in `empty_unknown_list`, and the geometry creation numbers)
-    /// sees these differences:
+    /// The measure of the step 362 of `x2_comsol_polygon` with `gdb` (the result of `resolve_level`, called at 0x6402fa
+    /// in `empty_unknown_list`, and the geometry creation numbers) sees these differences of the resolve levels:
     ///
     /// - In the first call of `empty_unknown_list`, the lines 14 and 10 get the level 3. The port gives 2.
     /// - After the resolve of the line 10, the point 8 (an end of the pair (4, 8)) gets the level 2, thus the s index
     ///   heap resolves the point 12 first. The port gives 1 and resolves the point 8 first.
     ///
-    /// Thus the port does two more abort tests in `empty_unknown_list`: 48, and the original 46. The equal sizes with
-    /// one fixed end in each pair (`b4_equal_distance`, `b4_comsol`) resolve as the original.
+    /// Thus the port does two more abort tests in `empty_unknown_list`: 48, and the original 46. The cause is not
+    /// identified. From reading only: `resolve_level` (0x9141f0) of the port has no count of the internal equal
+    /// dimensions, and `check_set_resolvable` (0x900300) counts them into V of the util, which the port writes as 0.
+    /// The levels of the lines 14 and 10 are not measured in a solve with no EQUAL_DISTANCE. The equal sizes with one
+    /// fixed end in each pair (`b4_equal_distance`, `b4_comsol`) resolve as the original.
     ///
     /// # Panics
     ///
