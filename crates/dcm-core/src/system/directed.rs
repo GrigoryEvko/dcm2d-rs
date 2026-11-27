@@ -174,12 +174,20 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For an external equal d node (the type 38): task B.4. Also as [`Self::prepare_distance_for_resolve`].
+    /// For an external equal d node (the type 38), and for a passive DISTANCE that keeps its directed d node from a
+    /// solve before: task B.4. Also as [`Self::prepare_distance_for_resolve`].
     pub fn process_directed_distances_of(&mut self, list: Id<NodeList<DNode>>) -> bool {
         let mut acted = false;
         for d in nodes_of(&self.d_nodes, &self.d_lists, list) {
             let node = &self.d_nodes[d];
             if self.bonds[node.bonds[0]].passive {
+                // Measured with `gdb` in `x2_xy_distances`: the incremental second solve keeps the construction of the
+                // first solve (no slot 89, no destructor), and the changed value must reach the directed d node.
+                assert!(
+                    self.directed_d_node_of(d).is_none(),
+                    "a solve that keeps a directed construction (the new value of the directed d node, 0x413c20) \
+                     comes with task B.4 (part p)"
+                );
                 continue;
             }
             if node.kind == ConstraintKind::EQUAL {

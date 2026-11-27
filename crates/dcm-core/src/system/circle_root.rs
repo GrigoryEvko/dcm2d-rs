@@ -120,8 +120,18 @@ impl<F: Application> System<F> {
     /// go, then `DCM2_dynamic_root_update` ([`Self::d_dynamic_root_update`]). O(1).
     ///
     /// A directed distance follows the chain at +272 to its last node and calls slot 80 (`directed_d_node`), which
-    /// gives null for a plain d node (0x2874b0). The port has no chain, thus that step does nothing.
+    /// gives null for a plain d node (0x2874b0). With no chain, that step does nothing.
+    ///
+    /// # Panics
+    ///
+    /// For a d node with a directed d node at +272 (the module `directed`): slot 80 of the directed d node (0x416d90)
+    /// comes with task B.4 (part p).
     pub(crate) fn reset_chirality(&mut self, d: Id<DNode>) {
+        assert!(
+            self.directed_d_node_of(d).is_none(),
+            "reset_chirality (0x405e60) of a d node with a directed d node (slot 80, 0x416d90) comes with task B.4 \
+             (part p)"
+        );
         self.d_nodes[d].data.flags &= !0xE000;
         self.d_dynamic_root_update(d);
     }

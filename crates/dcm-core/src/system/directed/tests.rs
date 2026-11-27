@@ -329,6 +329,29 @@ fn a_fixed_line_of_the_unknown_list_stops_at_constrain_to_existing_line() {
 }
 
 #[test]
+#[should_panic(expected = "a solve that keeps a directed construction")]
+fn a_second_walk_over_a_kept_construction_stops() {
+    let (mut s, ..) = constructed();
+    let main = s.main;
+    let list = s.partitions[main].dimensions;
+    s.process_directed_distances_of(list);
+}
+
+#[test]
+#[should_panic(expected = "reset_chirality (0x405e60) of a d node with a directed d node")]
+fn reset_chirality_of_the_original_stops() {
+    let (mut s, d, ..) = constructed();
+    s.reset_chirality(d);
+}
+
+#[test]
+#[should_panic(expected = "DCM2_ig_dir_dist_line::update_geometry (0x661b40)")]
+fn the_update_of_a_line_of_the_construction_stops() {
+    let (mut s, _, _, [_, l1, _], _) = constructed();
+    s.update_concentric_point(l1);
+}
+
+#[test]
 fn the_clean_up_of_the_original_removes_the_chain() {
     let (mut s, d, ..) = constructed();
     s.clean_up_d_node(d);
