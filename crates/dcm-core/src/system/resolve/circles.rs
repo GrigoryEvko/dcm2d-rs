@@ -55,7 +55,7 @@ impl<F: Application> System<F> {
     /// Measured in `c8_radius_drag`: the circle with a CONCENTRIC (d1, 2 rows) to the fixed centre and a COINCIDENT
     /// (d2, 1 row) to the point gives c1 = 1, c2 = 0, and `undesirable_circle_resolve` 0. Thus GEN follows.
     pub(super) fn circle_level(&self, g: Id<GNode>, e1: super::End, e2: super::End) -> Option<i32> {
-        let (h1, h2) = (self.bond_at(e1.d, g), self.bond_at(e2.d, g));
+        let (h1, h2) = (self.stack_bond(e1), self.stack_bond(e2));
         let c1 = self.would_be_to_circle_centre(h1, g);
         let c2 = self.would_be_to_circle_centre(h2, g);
         let (t1, t2) = (self.d_nodes[e1.d].kind.0, self.d_nodes[e2.d].kind.0);
@@ -109,7 +109,7 @@ impl<F: Application> System<F> {
     ///
     /// In [`Self::unresolvable_circle`], and for the walk of the step 5: task K.5.
     pub(super) fn circle_three_level(&mut self, g: Id<GNode>, e: [super::End; 3], want: bool) -> i32 {
-        let h = e.map(|x| self.bond_at(x.d, g));
+        let h = e.map(|x| self.stack_bond(x));
         let w = h.map(|x| self.would_be_to_circle_centre(x, g));
         let o = e.map(|x| x.other);
         let eq12 = self.equivalent(o[0], o[1]);
@@ -233,10 +233,16 @@ impl<F: Application> System<F> {
         class > 0 && self.g_nodes[g2].identity_class == class
     }
 
-    /// The bond of the d node `d` at the g node `g`: the bond of the stack of `resolve_level`. O(1).
-    fn bond_at(&self, d: Id<crate::system::nodes::DNode>, g: Id<GNode>) -> Id<crate::system::nodes::Bond> {
-        let [h1, h2] = self.d_nodes[d].bonds;
-        if self.bonds[h1].g_node == g { h1 } else { h2 }
+    /// The bond of the stack of `resolve_level` for the end `e`: the bond of the d node whose other bond (+64) is
+    /// on the partner `e.other`. O(1).
+    ///
+    /// The bond is not always on the node of the stack. A bond of a node in the same identity class can be on the
+    /// stack too. Measured with `gdb` in `x2_comsol_model1` (step 762): the first bond of the circle of the arc is
+    /// the bond of its centre point (the type 0) with a COINCIDENT to a line. Thus `would_be_to_circle_centre` reads
+    /// that point, which is an alias point.
+    fn stack_bond(&self, e: super::End) -> Id<Bond> {
+        let [h1, h2] = self.d_nodes[e.d].bonds;
+        if self.bonds[h1].g_node == e.other { h2 } else { h1 }
     }
 
     /// `circle_resolvable_to_2_equivalent(h1, h2)` (0x913a20) of the d nodes `d1` and `d2`: `true` if one d node has
