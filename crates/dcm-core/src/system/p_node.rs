@@ -56,8 +56,9 @@
 //! The solve of a partition with p nodes calls about 40 functions of the p nodes (`gdb` hit counts in the two
 //! scenarios): `set_p_node_statuses`, `set_p_node_compute_statuses`, `mark_effectively_fixed_p_nodes`,
 //! `initialise_before_preprocess`, `find_equal_p_nodes`, `fix_p_nodes`, and others. The walk of `partition()` is in
-//! the module `partition::p_nodes`. The other functions are not all in the port. Thus `initialise_nodes` stops with
-//! `stop_at_p_nodes_in` for a partition with a p node.
+//! the module `partition::p_nodes`, and the initialise and the preprocess are in the module `p_node_solve`. The p node
+//! rules of `prune_overconstrained` and the steps after them have no port. Thus `pre_process_constraints` stops at
+//! its end with `stop_at_p_nodes_in` for a partition with a p node.
 
 use std::collections::HashMap;
 
@@ -122,7 +123,7 @@ pub const EQUAL_PARAMETER_D_OVERRIDES: &[(u16, &str, u32)] = &[
 /// Stop at a path of the p nodes that has no port.
 #[cold]
 #[track_caller]
-fn not_ported(function: &str, address: u32) -> ! {
+pub(crate) fn not_ported(function: &str, address: u32) -> ! {
     panic!("{function} ({address:#x}) of the p nodes comes with task {CURVES}")
 }
 
@@ -163,6 +164,9 @@ pub struct PNode {
     pub equal_parameters: Vec<Id<DNode>>,
     /// The walk flag of `partition()` (the flag word +32 with the flag of `DCM2_all_associated`)
     pub walk: bool,
+    /// The parametric end (+216, `set_parametric_end`, 0x854120). The constructor and `initialise_before_preprocess`
+    /// (0x858500) write 0. `on_the_end` (0x8544a0) tests for 1 and 2.
+    pub parametric_end: i32,
 }
 
 impl Linked for PNode {
@@ -280,7 +284,7 @@ impl<F: Application> System<F> {
     /// 5. A new p node (0x856ec0) in the p node list of `g` (+184). Refer to `new_p_node`.
     /// 6. The inline copy of `DCM2_p_node::initialise` (0x856fd0): `DCM2_s_node::set_status_slots_from_current`
     ///    (0x9d6530, measured: not the p node override 0x857070), the statuses +252 and +260 from +256 if the PGM solve
-    ///    iteration (manager +2224) is 1, and the counters of `count_p_node`.
+    ///    iteration (manager +2224) is 1, and the counters. Refer to [`Self::initialise_p_node`].
     /// 7. The application pointer +192, the bit 0 of +184 (and the bit 6 cleared for a pointer that is not null), and
     ///    the bit 3 of +184.
     ///
@@ -316,12 +320,7 @@ impl<F: Application> System<F> {
             return None;
         }
         let p = self.new_p_node(h);
-        self.p_status_slots_from_current(p);
-        if self.solve_iteration == 1 {
-            let node = &mut self.p_nodes.nodes[p];
-            node.previous_status = [node.status; 2];
-        }
-        self.count_p_node(p);
+        self.initialise_p_node(p);
         self.set_p_node_application(p, ap);
         Some(p)
     }
@@ -365,12 +364,7 @@ impl<F: Application> System<F> {
             return None;
         }
         let p = self.new_p_node(h);
-        self.p_status_slots_from_current(p);
-        if self.solve_iteration == 1 {
-            let node = &mut self.p_nodes.nodes[p];
-            node.previous_status = [node.status; 2];
-        }
-        self.count_p_node(p);
+        self.initialise_p_node(p);
         Some((p, true))
     }
 
@@ -449,40 +443,13 @@ impl<F: Application> System<F> {
             terms: Vec::new(),
             equal_parameters: Vec::new(),
             walk: false,
+            parametric_end: 0,
         });
         move_to_list(&mut self.p_nodes.nodes, &mut self.p_nodes.lists, p, Some(list), None);
         self.p_nodes.by_bond.insert(h, p);
         let d = self.bonds[h].d_node;
         self.d_nodes[d].flags |= D_HAS_P_NODE;
         p
-    }
-
-    /// `DCM2_s_node::set_status_slots_from_current()` (0x9d6530) of the p node `p`: the internal status of the apply
-    /// state goes into the three statuses and the two stored statuses. O(1).
-    fn p_status_slots_from_current(&mut self, p: Id<PNode>) {
-        let k = status_slot(self.globals.apply_state.0);
-        let node = &mut self.p_nodes.nodes[p];
-        let current = node.s_status[k];
-        node.s_status = [current; 3];
-        node.stored_status = [current; 2];
-    }
-
-    /// The counters of `DCM2_p_node::initialise` (0x856fd0, also inline in `parameter_node`): the bit 1 of +184 is
-    /// cleared. A node with a fixed state that is not 0 adds 1 to +136, and also to +140 with the bit 0 of +184. A
-    /// fixed node adds 1 to +144. The counters are the global data of the partition of the node (+56). O(1).
-    fn count_p_node(&mut self, p: Id<PNode>) {
-        let partition = self.partition_of_p(p);
-        let node = &mut self.p_nodes.nodes[p];
-        node.flags &= !INCREMENTAL;
-        let counts = &mut self.partitions[partition].global_data.p_nodes;
-        if node.fixed == FixedState::FIXED {
-            counts.fixed += 1;
-        } else {
-            counts.free += 1;
-            if node.flags & APPLICATION != 0 {
-                counts.application += 1;
-            }
-        }
     }
 
     /// `DCM2_combination_ok_for_p_node(g, d)` (0x856090): `true` if the d node `d` can have a p node on the geometry
@@ -1270,8 +1237,11 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "DCM2_p_node::initialise in initialise_nodes of a partition with p nodes (0x856fd0)")]
-    fn a_solve_with_a_p_node_stops_in_initialise_nodes() {
+    #[should_panic(
+        expected = "the p node rules of prune_overconstrained (DCM2_equal_para_imply) of a partition with \
+                               p nodes (0x469780)"
+    )]
+    fn a_solve_with_a_p_node_stops_at_the_p_node_rules() {
         let (mut s, g, [d10, _]) = ellipse_system();
         let p = s.partition_of(g[0]);
         // No p node: no stop.

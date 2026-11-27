@@ -54,8 +54,8 @@ impl<F: Application> System<F> {
     /// 3. `pre_process_bf_bonds` (0x6327b0): ported, refer to [`Self::pre_process_bf_bonds`].
     /// 4. `process_directed_distances` (0x3ba540) on `dimension_list` and the list +2912: an active DISTANCE or type
     ///    38 with a directed record calls slot 89 (`prepare_for_resolve`). The port stops on this path.
-    /// 5. `process_equal_parameter_constraints` (0x46bc60): it returns if the global data count +68 is 0. The slice
-    ///    has no EQUAL_PARAMETER.
+    /// 5. `process_equal_parameter_constraints` (0x46bc60): it returns if the global data count +68 is 0. The port
+    ///    stops for a count that is not 0 in `process_discon_sides` (module `p_node_solve`), before step 9.
     /// 6. `process_equal_distance_constraints` (0x4626d0): it acts only on the active type 13 (EQUAL_DISTANCE). Refer
     ///    to [`Self::process_equal_distance_constraints`].
     /// 7. `DCM2_pre_pre_processing::process_unusable_in_set` (0x85eb10): `process_unusable_distances` (0x85e7b0)
@@ -64,7 +64,9 @@ impl<F: Application> System<F> {
     ///    clears bit 0x10 of +36 of the two end records (dimension data +32 and +40). Only
     ///    `DCM2_p_node::get_discon_side` of a help point sets the bit, thus the port keeps no field for it.
     /// 9. `DCM2_g_node_list::apply` with the member pointer 2401: slot 300 (`process_discon_sides`, 0x856e10) of
-    ///    each node of `unknown_list`. It walks the p list (+184), which is null with no help point.
+    ///    each node of `unknown_list`. It walks the p list (+184). Refer to `process_discon_sides` (module
+    ///    `p_node_solve`). The p node rules of `prune_overconstrained` have no port, thus the function stops at its
+    ///    end for a partition with p nodes (`stop_at_p_node_rules`).
     /// 10. `process_equal_derivative_constraints` (0x45fcb0): it returns if the global data count +76 is 0.
     /// 11. `process_midpoint_constraints` (0x6e5560): it acts only on the active type 14 (MIDPOINT).
     /// 12. `process_pgm_loop_dimensions` (0x82b960): it walks the PGM loop d nodes of the list +2392. The slice has
@@ -103,12 +105,14 @@ impl<F: Application> System<F> {
         self.pre_process_bf_bonds(p);
         self.process_directed_distances(p);
         self.process_equal_distance_constraints(p);
+        self.process_discon_sides(p);
         self.process_midpoint_constraints(p);
         self.mark_unresolvable_identities(p);
         self.partitions[p].plan.identity_count = self.prune_identity(p);
         self.process_spline_g_nodes(p);
         self.mark_unresolvable_equal_distances(p);
         self.preprocess_pp_aligned(p);
+        self.stop_at_p_node_rules(p);
     }
 
     /// `DCM2_idimension_system::process_midpoint_constraints()` (0x6e5560): each MIDPOINT d node of the dimension list
