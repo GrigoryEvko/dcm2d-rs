@@ -420,6 +420,10 @@ mod tests {
         let v = s.add_dimension_variable(AppPtr::from_addr(5), d);
         assert_eq!(s.public_variable(v).start.to_bits(), 0x3ffc_95f1_171c_8358);
         assert!(s.d_measured_value(d).0);
+        // The variable gets the next creation number after the two geometries.
+        assert_eq!(s.geometry(v).creation_number, 3);
+        // The bond of the point to the DISTANCE with the variable counts in V of the resolving util.
+        assert_eq!(s.resolving_util(g1).v, 1);
     }
 
     #[test]

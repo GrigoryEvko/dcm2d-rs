@@ -8,6 +8,25 @@ use crate::system::System;
 use crate::system::nodes::{Bond, GNode};
 use crate::system::test_app::{Shape, TestApp};
 
+#[test]
+fn one_variable_bond_is_not_coupled() {
+    let u = super::ResolvingUtil {
+        v: 1,
+        ..super::ResolvingUtil::default()
+    };
+    assert!(!System::<TestApp>::coupled_constraints(&u));
+}
+
+#[test]
+#[should_panic(expected = "coupled_constraints of two variable bonds (0x9237e0)")]
+fn two_variable_bonds_stop_the_coupled_test() {
+    let u = super::ResolvingUtil {
+        v: 2,
+        ..super::ResolvingUtil::default()
+    };
+    let _ = System::<TestApp>::coupled_constraints(&u);
+}
+
 /// The circles 1 and 2, an EQUAL_RADIUS 10, and a DISTANCE 11 between them. The result is the system and the two
 /// g nodes.
 fn two_circles() -> (System<TestApp>, [Id<GNode>; 2]) {

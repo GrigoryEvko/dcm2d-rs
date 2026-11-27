@@ -5,9 +5,10 @@
 //! COINCIDENT bond to a point. The functions read the geometry in the present view, as the constructions do. Each
 //! branch that no scenario reaches stops with the name of its original.
 //!
-//! The dimension data of the port keeps no help point and no side of a discontinuity. Thus
-//! `DCM2_dimension_data::pn_discon_side` (0x37fff0) gives 2 for each end, and [`help_point_available`] gives `false`
-//! unless an end has a help point.
+//! The dimension data of the port keeps no side of a discontinuity, thus `DCM2_dimension_data::pn_discon_side`
+//! (0x37fff0) gives 2 for each end. The help vector of each end is in `DimensionData::vectors`.
+//! [`get_dimension_points_with_tolerances`] and [`dm_help_point`] read it (task K.6, part d). The older
+//! [`get_dimension_points`] keeps its stop for a help point, because its callers give no Lg.
 
 use d3u::geom::Vec2;
 

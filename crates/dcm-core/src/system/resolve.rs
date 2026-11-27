@@ -569,11 +569,16 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For V ≠ 0, and if `min_dist_ineq_resolvable` gives 31 (`min_dist_ineq_resolvable_s_index` and
-    /// `min_dist_ineq_resolvable_resolve` are not in the slice).
+    /// For V ≠ 0: `locally_numerical_resolvable(V)` (0x909090) builds a local subdiagram, whose code 23 gives the
+    /// level 2 (measured for the point 9 of `x2_comsol_params`, step 130). Also if `min_dist_ineq_resolvable` gives 31
+    /// (`min_dist_ineq_resolvable_s_index` and `min_dist_ineq_resolvable_resolve` are not in the slice).
     fn locally_resolvable(&self, g: Id<GNode>, u: &ResolvingUtil) -> i32 {
         if u.v != 0 {
-            not_in_slice("DCM2_g_node::locally_numerical_resolvable", 0x90_91a0, "N.3");
+            not_in_slice(
+                "DCM2_g_node::locally_numerical_resolvable of a bond with a variable",
+                0x90_9090,
+                "N.3",
+            );
         }
         if self.min_dist_ineq_resolvable(g) != 0 {
             not_in_slice("the code 31 of min_dist_ineq_resolvable", 0x6f_0f40, "N.3 part l");
