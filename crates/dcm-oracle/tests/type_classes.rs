@@ -125,10 +125,18 @@ fn port_rows(
         .collect()
 }
 
+/// One direction alignment class of the tt 0: the number (+96), the scenario ids of the members from the head with
+/// their offsets (the node +64), and the byte +100 (`set_not_resolvable`)
+type AlignmentRow = (u32, Vec<(u32, i32)>, bool);
+
+/// The classes of the port at the hook: the rows of the tables, the marks, the census, and the direction alignment
+/// classes
+type PortTables = (Vec<Vec<Row>>, Vec<String>, Vec<String>, Vec<AlignmentRow>);
+
 /// Play the first `steps` steps of `file` on the port. Return the rows of the tables `indices` of the partition that
-/// has classes, the marks of its tables (the cases that the port does not have), and the census of the full run
-/// ([`dcm_core::system::type_classes::TypeClasses::census`]).
-fn port_tables(file: &str, steps: usize, indices: &[usize]) -> (Vec<Vec<Row>>, Vec<String>, Vec<String>) {
+/// has classes, the marks of its tables (the cases that the port does not have), the census of the full run
+/// ([`dcm_core::system::type_classes::TypeClasses::census`]), and the direction alignment classes of that partition.
+fn port_tables(file: &str, steps: usize, indices: &[usize]) -> PortTables {
     let s = scenario(file, steps);
     let geometry: Vec<u32> = s.geometry.iter().map(|g| g.id).collect();
     let (run, rows) = PortRunner
@@ -149,10 +157,18 @@ fn port_tables(file: &str, steps: usize, indices: &[usize]) -> (Vec<Vec<Row>>, V
                 "one partition has the classes: {with_classes:?}"
             );
             let Some(&p) = with_classes.first() else {
-                return (Vec::new(), Vec::new(), tc.census().to_vec());
+                return (Vec::new(), Vec::new(), tc.census().to_vec(), Vec::new());
             };
             let rows = indices.iter().map(|&i| port_rows(system, &ids, p, i)).collect();
-            (rows, tc.marks(p, 0).to_vec(), tc.census().to_vec())
+            let alignment = tc
+                .alignment_classes_unchecked(p, 0)
+                .into_iter()
+                .map(|(c, nodes)| {
+                    let members = c.members.iter().zip(&nodes).map(|(g, n)| (ids[g], n.offset)).collect();
+                    (c.number, members, c.not_resolvable)
+                })
+                .collect();
+            (rows, tc.marks(p, 0).to_vec(), tc.census().to_vec(), alignment)
         })
         .expect("run the scenario on the port");
     rows.unwrap_or_else(|| panic!("the port stopped: {:?}", run.stop))
@@ -167,7 +183,7 @@ fn the_classes_of_the_fillet_agree_with_the_original() {
     const T: bool = true;
     const F: bool = false;
     // The first `DCM_re_evaluate` is the step 25. Measured at the hook (refer to the module text).
-    let (tables, marks, _) = port_tables("c8_fillet", 26, &TABLES);
+    let (tables, marks, _, alignment) = port_tables("c8_fillet", 26, &TABLES);
     let expected: Vec<Vec<Row>> = vec![
         vec![
             row(1, Fixed, 2, &[1], 1, &[(5, 2, F)]),
@@ -190,6 +206,10 @@ fn the_classes_of_the_fillet_agree_with_the_original() {
     for (i, (port, original)) in tables.iter().zip(&expected).enumerate() {
         assert_eq!(port, original, "the table {i}");
     }
+    // The direction alignment classes, measured with `gdb` (0x3b8de0, 0x27c5a0, 0x3b8c90, 0x3b8d90): the lines 1 and
+    // 2 get the classes 1 and 2. The between-fixed PERPENDICULAR has the alignment 4 (CLOCKWISE), and its first bond is
+    // at the line 2: `include(class 2, class 1, 1)`. Then `erase_empty_classes` erases the class 1.
+    assert_eq!(alignment, [(2, vec![(2, 0), (1, 1)], false)]);
 }
 
 /// The cases that the port does not have in the tables of the fillet at the step 26
@@ -209,7 +229,7 @@ fn the_classes_of_the_rectangle_agree_with_the_original() {
     // The first `DCM_re_evaluate` is the step 36. Measured at the hook (refer to the module text). The two PARALLEL
     // merge the four direction classes into two (`include`: the class 1 includes 3, and the class 2 includes 4, the
     // two with `can_be_merged` and `satisfied` true).
-    let (tables, marks, _) = port_tables("c8_rectangle", 37, &TABLES);
+    let (tables, marks, _, alignment) = port_tables("c8_rectangle", 37, &TABLES);
     let expected: Vec<Vec<Row>> = vec![
         vec![
             row(1, Free, 2, &[5, 7], 0, &[(5, 2, T)]),
@@ -233,4 +253,10 @@ fn the_classes_of_the_rectangle_agree_with_the_original() {
     for (i, (port, original)) in tables.iter().zip(&expected).enumerate() {
         assert_eq!(port, original, "the table {i}");
     }
+    // Measured with `gdb`: four alignment classes, and the two PARALLEL and the PERPENDICULAR have the alignment 0, thus
+    // `update_direction_alignment` does no include. `DCM2_g_type_class_data::create_new_type_classes` (0xb392e0) makes
+    // the alignment class of a line after its direction class, thus the classes 1 to 4 have the lines of the
+    // direction classes 1 to 4 before the merges: 7, 8, 5, and 6 (an include puts the members of `a1` at the head).
+    let alone = |number: u32, id: u32| (number, vec![(id, 0)], false);
+    assert_eq!(alignment, [alone(1, 7), alone(2, 8), alone(3, 5), alone(4, 6)]);
 }

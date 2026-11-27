@@ -204,12 +204,14 @@ impl<F: Application> System<F> {
     /// The steps, measured with `gdb` in `x2_comsol_model2` where the scenario reaches them:
     ///
     /// 1. `my_set(L)`, then `store_all_active(6)` of P ([`Self::store_active_bonds_of_kind`]), read from the last
-    ///    push. A position class of P (`point_class`) with a contradiction gives 0.
+    ///    push. Then the position class of P (`point_class`, decompiled line 77), one time before the walk: a
+    ///    contradiction gives 0.
     /// 2. Each bond of the stack that is not of the d node of `h`, to the node M: M is parallel to L (the class +148,
     ///    [`Self::g_parallel`]) and is a line. The identity class (+144) of M is 0 or less, or it is not the class of
     ///    L. One of the two lines is not fixed (+140), and [`Self::allowed_implication`] of L and M is `true`.
-    /// 3. The direction class of L and the line classes of L and M have no contradiction. `constraint_not_of_type(M,
-    ///    L, PARALLEL)` is not a PERPENDICULAR with no variable (+128). A set of L (`my_set`) is not the set of M.
+    /// 3. The direction class of L and the line classes of L and M have no contradiction (in this sequence). Then
+    ///    `constraint_not_of_type(M, L, PARALLEL)` is not a PERPENDICULAR with no variable (+128,
+    ///    [`Self::perpendicular_with_no_variable`]). A set of L (`my_set`) is not the set of M.
     /// 4. The fixed infos of `DCM2_effectively_fixed` (0x63ca60): refer to [`Self::zero_triangle_fixed_infos`].
     /// 5. The distance test of a fixed line (`LABEL_33`): refer to [`Self::zero_triangle_distances`].
     /// 6. `causes_tc_contradiction(L, M, IDENTICAL)` ([`Self::causes_identical_contradiction`]) is `false`.
@@ -237,35 +239,32 @@ impl<F: Application> System<F> {
         stack.reverse();
         let p = self.partition_of(point);
         let tt = self.active_tt(p);
+        // Open item (task B.5, part t): with types tables that are not complete (a mark of the make, for example the
+        // internal freedom of a circle, `verify_equal_intf_node` 0xb395d0), the port cannot read the classes, and it
+        // does the other tests only. The original reads the classes. With complete tables (`x2_comsol_model2`), the
+        // port reads each class as the original.
+        let complete = self.type_classes.marks(p, tt).is_empty();
+        if complete && self.contradicted_class(point, GComp::POSITION, tt) {
+            return 0;
+        }
         let mut count = 0;
-        let mut point_contradicted = None;
         for bond in stack {
             let coincident = self.bonds[bond].d_node;
             if coincident == own {
                 continue;
             }
             let other = self.other_node(bond);
-            // The class reads have no side effect, thus the port reads them after the other tests of the bond. The
-            // original reads the position class of P one time before the walk (decompiled line 77), and a
-            // contradiction gives 0 for all bonds. The port reads it at the first bond that passes the other tests,
-            // before a new d node can change the classes.
             if !self.zero_triangle_candidate(line, other) {
                 continue;
-            }
-            // Interpretation: with types tables that are not complete (a mark of the make), the port cannot read the
-            // classes, and it uses the measured results. In the four acting calls of `x2_comsol_model2`, the four
-            // classes have no contradiction, and `causes_tc_contradiction` gives `false`.
-            let complete = self.type_classes.marks(p, tt).is_empty();
-            if complete
-                && *point_contradicted.get_or_insert_with(|| self.contradicted_class(point, GComp::POSITION, tt))
-            {
-                return 0;
             }
             if complete
                 && (self.contradicted_class(line, GComp::DIRECTION, tt)
                     || self.contradicted_class(line, GComp::LINE, tt)
                     || self.contradicted_class(other, GComp::LINE, tt))
             {
+                continue;
+            }
+            if self.perpendicular_with_no_variable(other, line) {
                 continue;
             }
             if !self.zero_triangle_fixed_infos(line, other) || !self.zero_triangle_distances(point, line, other) {
@@ -300,8 +299,8 @@ impl<F: Application> System<F> {
             .is_some_and(|c| self.type_classes.class(c).includes_contradiction())
     }
 
-    /// The steps 2 and 3 of [`Self::zero_triangle`] for the line `line` and the node `other` (decompiled lines 103
-    /// to 128 of 0xa261c0), without the reads of the type classes. O(b) for b bonds of `other`.
+    /// The tests of step 2 of [`Self::zero_triangle`] for the line `line` and the node `other` (decompiled lines 103
+    /// to 110 of 0xa261c0), before the reads of the type classes. O(1).
     fn zero_triangle_candidate(&self, line: Id<GNode>, other: Id<GNode>) -> bool {
         if !self.g_parallel(other, line) || self.geometry(other).kind != GeometryKind::LINE {
             return false;
@@ -314,20 +313,20 @@ impl<F: Application> System<F> {
         if fixed(other) && fixed(line) {
             return false;
         }
-        if !self.allowed_implication(line, other) {
-            return false;
-        }
-        // Interpretation: the d node of `constraint_not_of_type` is a d node of two lines with no variable (+128 is
-        // null). The port does not read +128 here, thus a PERPENDICULAR with a variable is an open item (task B.5).
-        let perpendicular = self
-            .constraint_not_of_type(other, line, ConstraintKind::PARALLEL)
-            .is_some_and(|d| self.d_nodes[d].kind == ConstraintKind::PERPENDICULAR);
-        !perpendicular
+        self.allowed_implication(line, other)
+    }
+
+    /// The test of `constraint_not_of_type(other, line, PARALLEL)` in step 3 of [`Self::zero_triangle`] (decompiled
+    /// lines 123 to 127 of 0xa261c0), after the reads of the type classes: `true` if that d node is a PERPENDICULAR
+    /// with no variable (+128 is null). O(b) for b bonds of `other`, plus O(n) for the variable test.
+    fn perpendicular_with_no_variable(&self, other: Id<GNode>, line: Id<GNode>) -> bool {
+        self.constraint_not_of_type(other, line, ConstraintKind::PARALLEL)
+            .is_some_and(|d| self.d_nodes[d].kind == ConstraintKind::PERPENDICULAR && !self.dimension_has_variable(d))
     }
 
     /// `DCM2_g_node::allowed_implication(a1)` (0x5e6f50) of `g`: `false` if the two nodes are fixed (+140 is 0). Else
     /// `false` if the two nodes are unmovable (slot 94, [`Self::unmovable`]), and `true` in the other cases. O(1).
-    fn allowed_implication(&self, g: Id<GNode>, a1: Id<GNode>) -> bool {
+    pub(crate) fn allowed_implication(&self, g: Id<GNode>, a1: Id<GNode>) -> bool {
         if self.g_nodes[g].fixed.0 == 0 && self.g_nodes[a1].fixed.0 == 0 {
             return false;
         }
@@ -599,15 +598,13 @@ impl<F: Application> System<F> {
     /// The walk needs a COINCIDENT item to a line class in the position class of a circle. The port reads the classes
     /// only if [`Self::centre_point_on_line`] finds such a COINCIDENT in the graph. Else the result is `false`. The
     /// reads of the classes have no side effect. With types tables that are not complete (a mark of the make), the
-    /// result is `false` with no walk: this case is not measured, and it is a known open item (task B.5).
+    /// result is `false` with no walk: refer to the open item of [`Self::zero_triangle`].
     fn strip_zero_circle_line_point_triangle(&self, p: Id<Partition>) -> bool {
         if !self.use_type_classes() || !self.centre_point_on_line(p) {
             return false;
         }
         let tt = self.active_tt(p);
         if !self.type_classes.marks(p, tt).is_empty() {
-            // Interpretation: with types tables that are not complete, the port cannot do the walk, and it gives the
-            // result `false` of the port before this function. Measured in `x2_comsol_model2`: each call gives 0.
             return false;
         }
         let classes = &self.type_classes;
@@ -765,6 +762,23 @@ mod tests {
             !s.strip_zero_triangles_of(fixed_ne, system),
             "the pruned COINCIDENT gives no second result true"
         );
+    }
+
+    #[test]
+    fn a_perpendicular_with_no_variable_stops_the_zero_triangle_of_two_lines() {
+        use crate::model::kinds::ConstraintKind;
+        let (mut s, [a, b]) = circle_and_two_tangent_lines();
+        assert!(!s.perpendicular_with_no_variable(b, a), "no d node of the two lines");
+        let main = s.main;
+        let list = s.temporary_d_list(main);
+        let d = s.make_constraint(a, b, ConstraintKind::PERPENDICULAR, list);
+        assert!(s.perpendicular_with_no_variable(b, a));
+        let variable = s.g_nodes.iter().next().map(|(g, _)| g).expect("a g node");
+        s.dimension_variables.insert(d, variable);
+        assert!(!s.perpendicular_with_no_variable(b, a), "a variable at +128");
+        s.dimension_variables.remove(&d);
+        s.d_nodes[d].kind = ConstraintKind::ANGLE;
+        assert!(!s.perpendicular_with_no_variable(b, a), "an ANGLE");
     }
 
     #[test]

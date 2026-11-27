@@ -141,6 +141,10 @@ impl<F: Application> System<F> {
             "old_algorithm (0x319750) on the loop of a directed distance comes with task B.4 (part p)"
         );
         assert!(
+            self.partitions[p].plan.circle_on_line_loops.is_empty(),
+            "old_algorithm (0x319750) on the loop of implied_circle_on_line_1 (0x9e6900) comes with task B.5"
+        );
+        assert!(
             !self.symmetry_star_loop(p),
             "old_algorithm (0x319750) on the loop of a symmetry star comes with task B.4"
         );
