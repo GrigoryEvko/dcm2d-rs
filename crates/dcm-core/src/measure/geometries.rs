@@ -90,7 +90,7 @@ mod tests {
         }
     }
 
-    fn point(x: f64, y: f64) -> BondGeometry {
+    fn point(x: f64, y: f64) -> BondGeometry<'static> {
         BondGeometry::new(
             GeometryKind::POINT,
             GeometryValue::Point {
@@ -99,7 +99,7 @@ mod tests {
         )
     }
 
-    fn line(x: f64, y: f64, dx: f64, dy: f64) -> BondGeometry {
+    fn line(x: f64, y: f64, dx: f64, dy: f64) -> BondGeometry<'static> {
         BondGeometry::new(
             GeometryKind::LINE,
             GeometryValue::Line {

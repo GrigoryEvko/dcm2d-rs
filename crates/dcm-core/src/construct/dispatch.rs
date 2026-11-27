@@ -29,20 +29,22 @@ const OFFSET_TYPE_BITS: u32 = 0xF0000;
 
 /// The geometry that the solver moves (+1672).
 #[derive(Clone, PartialEq, Debug)]
-pub enum SolverGeometry {
+pub enum SolverGeometry<'a> {
     /// A null pointer
     None,
     /// The geometry that moves in bond 0: the pointer at +1672 is equal to the pointer at bond 0 +0
     Moving,
     /// A different geometry
-    Other(Box<BondGeometry>),
+    Other(Box<BondGeometry<'a>>),
 }
 
 /// The geometry solver: `DCM2_geometry_solver`. Each field gives its offset.
+///
+/// The lifetime `'a` is the lifetime of the spline curves that the bonds borrow (refer to [`BondData`]).
 #[derive(Clone, PartialEq, Debug)]
-pub struct GeometrySolver {
+pub struct GeometrySolver<'a> {
     /// The bonds (+0, +328, +656, +984, +1312). The count of bonds (+1640) is the length.
-    pub bonds: Vec<BondData>,
+    pub bonds: Vec<BondData<'a>>,
     /// The root of the node (+1644)
     pub root: i32,
     /// The flag that the caller can give (+1648, a `bool *`): `None` for a null pointer
@@ -52,7 +54,7 @@ pub struct GeometrySolver {
     /// The byte +1657: the translation-only forms. The constructor `(int, DCM2_geometry *)` writes 1.
     pub translate_only: bool,
     /// The geometry that the solver moves (+1672)
-    pub geometry: SolverGeometry,
+    pub geometry: SolverGeometry<'a>,
     /// The preferred centre of rotation (+1680)
     pub preferred_centre: Option<Vec2>,
     /// The byte +1688: the nodes of the two bonds are in the same identity class (g node +144). The constructors
@@ -76,7 +78,7 @@ fn not_ported(function: &str, address: u32, task: &str) -> ! {
 ///
 /// If `a` and `b` are equal, or if one is not a bond of the solver. The original reads one record twice for
 /// equal indexes. The callers give 0 and 1.
-fn pair(bonds: &mut [BondData], a: usize, b: usize) -> (&mut BondData, &mut BondData) {
+fn pair<'b, 'a>(bonds: &'b mut [BondData<'a>], a: usize, b: usize) -> (&'b mut BondData<'a>, &'b mut BondData<'a>) {
     assert!(
         a != b,
         "the two bonds of a two-bond table must be different records: {a} and {b}"
@@ -100,12 +102,12 @@ fn two_bond_index(a: &BondData, b: &BondData) -> i32 {
     class_b.wrapping_add(class_a.wrapping_mul(13))
 }
 
-impl GeometrySolver {
+impl<'a> GeometrySolver<'a> {
     /// Make a solver for the bonds, with the values of the constructor `DCM2_geometry_solver(int, DCM2_geometry
     /// *)` (0x58a920) with a null geometry: the word 256 at +1656 (thus +1656 = 0 and +1657 = 1), no flag, and
     /// no preferred centre.
     #[must_use]
-    pub const fn new(bonds: Vec<BondData>) -> Self {
+    pub const fn new(bonds: Vec<BondData<'a>>) -> Self {
         Self {
             bonds,
             root: 0,
@@ -125,7 +127,7 @@ impl GeometrySolver {
     /// The word 257 goes to +1656, thus +1656 is 1. Then +1657 is 0 only if the two bonds are angles. The
     /// geometry (+1672) and the preferred centre (+1680) are null, and +1688 and +1660 are 0.
     #[must_use]
-    pub fn from_two(a: BondData, b: BondData) -> Self {
+    pub fn from_two(a: BondData<'a>, b: BondData<'a>) -> Self {
         let translate_only = !(a.angle() && b.angle());
         Self {
             apply: true,
@@ -544,7 +546,12 @@ mod tests {
     use super::*;
     use crate::construct::bond::tests::{data, globals, line, point};
 
-    fn solver(moving: BondGeometry, fixed: BondGeometry, kind: ConstraintKind, v: f64) -> GeometrySolver {
+    fn solver(
+        moving: BondGeometry<'static>,
+        fixed: BondGeometry<'static>,
+        kind: ConstraintKind,
+        v: f64,
+    ) -> GeometrySolver<'static> {
         GeometrySolver::new(vec![BondData::new(
             Some(moving),
             Some(fixed),
@@ -650,13 +657,13 @@ mod tests {
         assert_eq!(s.compute_from_one(&mut t), TStatus::Failed);
     }
 
-    fn two(a: BondData, b: BondData) -> GeometrySolver {
+    fn two(a: BondData<'static>, b: BondData<'static>) -> GeometrySolver<'static> {
         let mut s = GeometrySolver::new(vec![a, b]);
         s.translate_only = false;
         s
     }
 
-    fn distance(moving: BondGeometry, fixed: BondGeometry, v: f64) -> BondData {
+    fn distance(moving: BondGeometry<'static>, fixed: BondGeometry<'static>, v: f64) -> BondData<'static> {
         BondData::new(
             Some(moving),
             Some(fixed),

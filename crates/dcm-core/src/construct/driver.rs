@@ -15,7 +15,7 @@ fn not_ported(function: &str, address: u32, task: &str) -> ! {
     panic!("{function} ({address:#x}) comes with task {task}")
 }
 
-impl GeometrySolver {
+impl GeometrySolver<'_> {
     /// The type of the geometry of the solver (+1672), or `None` for a null pointer.
     ///
     /// [`SolverGeometry::Moving`] reads the type of the geometry that moves in bond 0.
@@ -214,7 +214,7 @@ mod tests {
     use crate::construct::geometry::BondGeometry;
     use crate::model::geometry::GeometryValue;
 
-    fn point(x: f64, y: f64) -> BondGeometry {
+    fn point(x: f64, y: f64) -> BondGeometry<'static> {
         BondGeometry::new(
             GeometryKind::POINT,
             GeometryValue::Point {
@@ -223,7 +223,7 @@ mod tests {
         )
     }
 
-    fn distance(moving: BondGeometry, fixed: BondGeometry, v: f64) -> BondData {
+    fn distance(moving: BondGeometry<'static>, fixed: BondGeometry<'static>, v: f64) -> BondData<'static> {
         BondData::new(Some(moving), Some(fixed), None, true, v, None, globals())
     }
 

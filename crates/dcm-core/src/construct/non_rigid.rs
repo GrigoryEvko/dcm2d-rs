@@ -78,7 +78,7 @@ pub fn singular_index_ud(a1: &BondData, a2: &BondData) -> SIndex {
     s
 }
 
-impl GeometrySolver {
+impl GeometrySolver<'_> {
     /// The s index of two bonds of a variable circle: `DCM2_geometry_solver::s_index_from_two_non_rigid()`
     /// (0x58b4b0). O(1).
     ///
@@ -143,7 +143,7 @@ mod tests {
     use crate::construct::geometry::BondGeometry;
 
     /// A bond of the circle (1, 2) with the radius 1.5, the partner `fixed`, the type `kind`, and `rows` constraints.
-    fn bond(fixed: BondGeometry, kind: ConstraintKind, rows: i32, centre: bool) -> BondData {
+    fn bond(fixed: BondGeometry<'static>, kind: ConstraintKind, rows: i32, centre: bool) -> BondData<'static> {
         let mut b = BondData::new(
             Some(circle(1.0, 2.0, 1.5)),
             Some(fixed),
@@ -159,7 +159,7 @@ mod tests {
     }
 
     /// The solver of `calculate_s_index` for a variable circle: the geometry is the circle of bond 0.
-    fn solver(b0: BondData, b1: BondData) -> GeometrySolver {
+    fn solver(b0: BondData<'static>, b1: BondData<'static>) -> GeometrySolver<'static> {
         let mut s = GeometrySolver::from_two(b0, b1);
         s.set_geometry(SolverGeometry::Moving);
         s

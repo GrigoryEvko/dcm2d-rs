@@ -79,7 +79,11 @@ impl<F: Application> System<F> {
     /// for the panics of [`Self::load_into_bond`] and [`Self::circle_centre_radius`].
     pub(super) fn var_circ_compute(&mut self, h1: Id<Bond>, h2: Id<Bond>) -> TStatus {
         let d = self.bonds[h2].d_node;
-        let (mut b, _) = self.load_into_bond(h2, false);
+        // `circle_centre_radius` moves the circle while it keeps the bond, thus the bond borrows no spline.
+        let mut b = self
+            .load_into_bond(h2, false)
+            .0
+            .detached("var_circ_compute", 0x56_1180, "B.3");
         let hs = self.d_nodes[self.original_data_owner(d)].data.half_spaces;
         b.half_spaces = [half_space(hs[0]), half_space(hs[1])];
         if self.an_internal_equal_distance(d) {
@@ -114,7 +118,12 @@ impl<F: Application> System<F> {
     ///
     /// With the option 10150 for a DISTANCE (0) or a TANGENT (7): `DCM2_dimension_root_changed` and slot 30 of the
     /// dimension data come with task G.7. Also for the panics of [`t_c_cp_1d`] and [`measures_ok`].
-    pub(super) fn circle_centre_radius(&mut self, centre: Id<GNode>, h: Id<Bond>, b: &mut BondData) -> TStatus {
+    pub(super) fn circle_centre_radius(
+        &mut self,
+        centre: Id<GNode>,
+        h: Id<Bond>,
+        b: &mut BondData<'static>,
+    ) -> TStatus {
         let n = self.bonds[h].g_node;
         let mut t = Transform2d::IDENTITY;
         let r = t_c_cp_1d(&self.bond_geometry(centre), centre == self.partner(h), b, &mut t);
@@ -122,7 +131,10 @@ impl<F: Application> System<F> {
             return r;
         }
         self.gm_transform(n, &t);
-        b.moving = Some(self.bond_geometry(n));
+        b.moving = Some(
+            self.bond_geometry(n)
+                .detached("DCM2_circle_centre_radius", 0x2e_43d0, "B.3"),
+        );
         if !measures_ok(b, true) {
             return TStatus::Failed;
         }

@@ -433,6 +433,13 @@ impl GeometryOutput for CApp {
             unsafe { f(g.as_raw()) };
         }
     }
+
+    fn spline_update(&self, g: AppPtr, mask: u32) {
+        if let Some(f) = self.table.spline_update {
+            // SAFETY: the application registered `f` with the C signature of the field.
+            unsafe { f(g.as_raw(), mask) };
+        }
+    }
 }
 
 impl Ellipses for CApp {
