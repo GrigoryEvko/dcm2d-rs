@@ -94,50 +94,56 @@ impl<F: Application> System<F> {
     /// `DCM2_conic_cp_pin`. Then [`Self::ert_diamonds`], and `imply_simple_constraints` on `dimension_list`, on
     /// `system_dimension_list`, and with the byte +19 also on "d_fixed_ne".
     ///
-    /// The port has only [`Self::ert_diamonds`]. The other parts are not ported (silent passes for a partition with
-    /// only PATTERNED d nodes). They give `false` in the measured models, which have no pattern node, circle, spline,
-    /// or conic.
+    /// The port has [`Self::ert_diamonds`], and for a partition with an EQUAL_RELATIVE_TRANSFORM (+168 not 0) the
+    /// loops of `imply_simple_constraints` on `dimension_list` and on `system_dimension_list`
+    /// ([`Self::imply_simple_constraints`], 0x84ec7b thru 0x84ecd0). The other parts are not ported (silent passes for
+    /// a partition with only PATTERNED d nodes). They give `false` in the measured models, which have no pattern node,
+    /// circle, spline, or conic.
     ///
     /// # Panics
     ///
-    /// Where [`Self::ert_diamonds`] panics, and after it for a partition with an EQUAL_RELATIVE_TRANSFORM (+168 not
-    /// 0): `imply_simple_constraints` (0x84c9c0) comes with task B.4.
+    /// Where [`Self::ert_diamonds`] and [`Self::imply_simple_constraints`] panic, and with an EQUAL_RELATIVE_TRANSFORM
+    /// and the manager globals byte +19: `imply_simple_constraints` on "d_fixed_ne" comes with task B.4.
     pub fn constraints_implied_by_pin(&self, p: Id<Partition>) -> bool {
         let data = &self.partitions[p].global_data;
         if data.patterned + data.type_30 == 0 {
             return false;
         }
         let diamonds = self.ert_diamonds(p);
+        if self.partitions[p].global_data.type_30 == 0 {
+            return diamonds;
+        }
+        let partition = &self.partitions[p];
+        let first = self.imply_simple_constraints(partition.dimensions);
+        let second = self.imply_simple_constraints(partition.system_dimensions);
         assert!(
-            self.partitions[p].global_data.type_30 == 0,
-            "imply_simple_constraints of DCM2_constraints_implied_by_pin (0x84ea50) with an equal relative transform \
+            !self.globals.use_best_code,
+            "imply_simple_constraints of DCM2_constraints_implied_by_pin (0x84ea50) on d_fixed_ne with the byte +19 \
              comes with task B.4"
         );
-        diamonds
+        first || diamonds || second
     }
 
     /// `DCM2_ert_diamonds(unknown, sys_dims, count)` (0x951a40). O(n) in `unknown_list`.
     ///
     /// After the gate of [`Self::relative_transform_type_classes`], each relative transform node of `unknown_list`
-    /// (slot 152) gets a `DCM2_rt_diamond_searcher` and `find_diamonds` (0x951510). The result is the OR of the
-    /// results.
+    /// (slot 152) gets a `DCM2_rt_diamond_searcher` and `find_diamonds` (0x951510, [`Self::find_diamonds`]). The
+    /// result is the OR of the results.
     ///
     /// # Panics
     ///
-    /// For a relative transform node after the gate: `find_diamonds` reads the type classes of the stars
-    /// (`DCM2_rigid_star_node::g_comp`, `DCM2_type_class::includes_contradiction`, `find_diamonds_from`), which the
-    /// port does not have (task B.4).
+    /// Where [`Self::find_diamonds`] panics.
     pub fn ert_diamonds(&self, p: Id<Partition>) -> bool {
         if !self.relative_transform_type_classes(p) {
             return false;
         }
+        let mut result = false;
         for g in nodes_of(&self.g_nodes, &self.g_lists, self.partitions[p].unknown) {
-            assert!(
-                self.g_nodes[g].relative_transform.is_none(),
-                "DCM2_rt_diamond_searcher::find_diamonds (0x951510) needs the type classes of the stars (task B.4)"
-            );
+            if self.g_nodes[g].relative_transform.is_some() {
+                result |= self.find_diamonds(p, g);
+            }
         }
-        false
+        result
     }
 
     /// `DCM2_mark_unresolvable_relative_transforms(unknown_list)` (0x6b3180). O(n) in `unknown_list`.
@@ -285,10 +291,25 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "find_diamonds (0x951510)")]
-    fn the_pin_rule_stops_at_the_diamonds_of_the_relative_transform_node() {
-        let (s, ..) = pruned();
-        let _ = s.constraints_implied_by_pin(s.main);
+    fn the_pin_rule_with_the_classes_gives_false() {
+        let (mut s, ..) = pruned();
+        let main = s.main;
+        assert!(!s.constraints_implied_by_pin(main), "no class: no diamond");
+        let (a1, a2) = (s.temporary_d_list(main), s.temporary_d_list(main));
+        s.initialise_type_classes(main, 0, a1, a2);
+        assert!(
+            !s.constraints_implied_by_pin(main),
+            "two turns of find_diamonds and no pin ladder"
+        );
+    }
+
+    #[test]
+    #[should_panic(expected = "find_diamonds (0x951510) reads the type classes")]
+    fn the_pin_rule_stops_at_the_diamonds_if_the_classes_are_not_complete() {
+        let (mut s, ..) = pruned();
+        let main = s.main;
+        s.mark_type_classes_unported(main, 0, "a case of the test");
+        let _ = s.constraints_implied_by_pin(main);
     }
 
     #[test]
@@ -303,10 +324,12 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "imply_simple_constraints of DCM2_constraints_implied_by_pin (0x84ea50)")]
-    fn the_pin_rule_with_closed_options_stops_at_the_simple_constraints() {
+    #[should_panic(expected = "imply_simple_constraints of DCM2_constraints_implied_by_pin (0x84ea50) on d_fixed_ne")]
+    fn the_pin_rule_with_closed_options_stops_at_the_simple_constraints_of_the_byte_19() {
         let (mut s, ..) = pruned();
         let _ = s.globals.options.set_key(super::EQUIVALENCE_PROCESSING, 0, || false);
+        assert!(!s.ert_diamonds(s.main));
+        s.globals.use_best_code = true;
         let _ = s.constraints_implied_by_pin(s.main);
     }
 

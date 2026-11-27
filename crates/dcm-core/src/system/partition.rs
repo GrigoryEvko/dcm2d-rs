@@ -675,6 +675,7 @@ impl<F: Application> System<F> {
         assert!(p != self.main, "safe_delete of the main partition");
         self.repartition.retain(|&q| q != p);
         self.partition_list.retain(|&q| q != p);
+        self.drop_type_classes(p);
         let q = self.partitions.remove(p).expect("a partition of the manager list");
         for list in [q.unknown, q.resolved, q.unresolved] {
             assert!(self.g_lists[list].is_empty(), "safe_delete of a partition with g nodes");

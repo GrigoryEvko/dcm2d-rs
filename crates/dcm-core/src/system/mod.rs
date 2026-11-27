@@ -86,6 +86,7 @@ pub mod symmetric_pair;
 pub mod symmetry_rules;
 #[cfg(test)]
 pub(crate) mod test_app;
+pub mod type_classes;
 pub mod undo;
 pub mod undo_dynamic;
 pub mod variable_output;
@@ -502,6 +503,9 @@ pub struct System<F> {
     pub labels: std::collections::HashMap<queries::Walked, Vec<u8>>,
     /// The p nodes, their lists, and their links to the other nodes (task B.2, part p). Refer to [`p_node`].
     pub p_nodes: p_node::PNodes,
+    /// The type classes of all partitions (`DCM2_types_tables` of each global data, notes section 124). Refer to
+    /// [`type_classes`].
+    pub type_classes: type_classes::TypeClasses,
 }
 
 impl<F: Application> System<F> {
@@ -566,6 +570,7 @@ impl<F: Application> System<F> {
             equal_relative_transforms: std::collections::HashMap::new(),
             labels: std::collections::HashMap::new(),
             p_nodes: p_node::PNodes::default(),
+            type_classes: type_classes::TypeClasses::default(),
         }
     }
 }
