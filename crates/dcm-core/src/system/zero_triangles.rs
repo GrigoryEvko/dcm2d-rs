@@ -537,7 +537,7 @@ impl<F: Application> System<F> {
     /// # Panics
     ///
     /// For `identity_unbreakable_class`, for the recursion of the step 3, and for the prune of the step 4: task K.3.
-    fn prune_identity_class_of_new(&mut self, g: Id<GNode>, a1: i32, d: Id<DNode>) {
+    pub(crate) fn prune_identity_class_of_new(&mut self, g: Id<GNode>, a1: i32, d: Id<DNode>) {
         let own = self.g_nodes[g].identity_class;
         if a1 == own {
             return;
