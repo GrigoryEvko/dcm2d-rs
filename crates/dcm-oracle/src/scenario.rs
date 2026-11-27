@@ -342,8 +342,9 @@ pub struct TermSpec {
     /// `equation_derivative_value` give it
     #[serde(default)]
     pub coefficient: f64,
-    /// `true` gives the term the application pointer of its equation, as COMSOL does (`CGEquation::addVarToEq`
-    /// gives the pointer of the equation to `DCM_add_v_to_e`). The preset value `false` gives the term its own pointer
+    /// `true` gives the term the application pointer of its equation. The journals of COMSOL 6.4 show this: the first
+    /// argument of each `DCM_add_v_to_e` is the application pointer of the equation. The preset value `false` gives
+    /// the term its own pointer
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub equation_pointer: bool,
 }

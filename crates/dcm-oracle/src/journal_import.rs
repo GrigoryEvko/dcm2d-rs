@@ -73,6 +73,15 @@
 //! different answer after it is an error. COMSOL gives each term the application pointer of its equation: the term
 //! then gets [`TermSpec::equation_pointer`].
 //!
+//! Two answers of COMSOL can change between calls. A help point of `dimension_point` can be different in the last bits
+//! from the last `dimension_point_update`, and a change of the distance of a chamfer changes the answer of
+//! `equation_constant_value`. The importer then adds a `set_help_point` or a `set_constant` step before the call.
+//!
+//! The importer has no rule for `DCM_add_spline_g` (a COMSOL `InterpolationCurve` gives an interpolating spline,
+//! which [`crate::scenario::SplineSpec`] cannot express), for `DCM_add_pattern` and `DCM_add_pattern_2d` (a COMSOL
+//! `Array`, `Copy`, or `Rotate`), and for a `directed_distance` of `DCM_FIXED_DIRECTION` (a COMSOL `XDistance` or
+//! `YDistance`).
+//!
 //! The model of the importer applies each `transform` and `set_radius` of the journal with the arithmetic of the oracle
 //! ([`transform_shape`]). If a geometry or a dimension value of the journal is different from the model at the
 //! start of an API call, the importer adds a `set_shape` or a `set_value` step before the step of the call. A change
