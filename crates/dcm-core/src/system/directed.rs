@@ -173,22 +173,19 @@ impl<F: Application> System<F> {
     ///
     /// The new d nodes go into `system_dimension_list`, thus the walk of `list` sees the same nodes.
     ///
+    /// Measured with `gdb` in `x2_xy_distances`: the incremental second solve keeps the construction of the first
+    /// solve (no slot 89, no destructor). The bonds of the original DISTANCE are passive, thus the walk does not
+    /// change it. The new value goes to the directed d node in the refresh of the original before the solve
+    /// ([`Self::update_cache_on_replaced_directed_distances`]).
+    ///
     /// # Panics
     ///
-    /// For an external equal d node (the type 38), and for a passive DISTANCE that keeps its directed d node from a
-    /// solve before: task B.4. Also as [`Self::prepare_distance_for_resolve`].
+    /// For an external equal d node (the type 38): task B.4. Also as [`Self::prepare_distance_for_resolve`].
     pub fn process_directed_distances_of(&mut self, list: Id<NodeList<DNode>>) -> bool {
         let mut acted = false;
         for d in nodes_of(&self.d_nodes, &self.d_lists, list) {
             let node = &self.d_nodes[d];
             if self.bonds[node.bonds[0]].passive {
-                // Measured with `gdb` in `x2_xy_distances`: the incremental second solve keeps the construction of the
-                // first solve (no slot 89, no destructor), and the changed value must reach the directed d node.
-                assert!(
-                    self.directed_d_node_of(d).is_none(),
-                    "a solve that keeps a directed construction (the new value of the directed d node, 0x413c20) \
-                     comes with task B.4 (part p)"
-                );
                 continue;
             }
             if node.kind == ConstraintKind::EQUAL {
@@ -205,6 +202,90 @@ impl<F: Application> System<F> {
             self.prepare_distance_for_resolve(d);
         }
         acted
+    }
+
+    /// `DCM2_d_node::update_cache_on_replaced_directed_distances()` (0x407ec0) of the d node `d`, at the end of the
+    /// refresh of slot 50 (`update_cache`, 0x4080d0). O(1).
+    ///
+    /// For a DISTANCE or a type 38 that is not directed (slot 166), with a directed type that is not 0 in the record
+    /// of the data (`DCM2_dimension_data::directed_distance`, 0x3845d0): if +272 holds a directed d node, its data
+    /// gets `set_value` (0x3849a0) with the value of the data of `d`. Then the flag word (+120) of that data gets bit
+    /// 29 (`NOT_NEGATIVE`) of the data of `d`, and its dd alignment state (+56) gets the state of the data of `d`.
+    /// The types 2 and 3 continue only if the record has a line.
+    ///
+    /// Measured with `gdb` in `x2_xy_distances`: in the second solve, the refresh that is not full
+    /// (`DCM2_d_node_list::update_cache`, `Cache_updater`) gives 1.5 (0x3ff8000000000000) to the directed d node of
+    /// the YDistance and 2.5 (0x4004000000000000) to the directed d node of the XDistance. `set_value` writes the
+    /// internal dimension (+136, its +16) and the value (+48).
+    ///
+    /// # Panics
+    ///
+    /// For the types 2 and 3 with a directed d node: task B.4 (part q).
+    pub fn update_cache_on_replaced_directed_distances(&mut self, d: Id<DNode>) {
+        let node = &self.d_nodes[d];
+        if !matches!(node.kind.0, 0 | 38) || self.d_is_directed(d) {
+            return;
+        }
+        let Some(record) = node.data.directed else {
+            return;
+        };
+        if record.kind == 0 {
+            return;
+        }
+        let Some(directed) = self.directed_d_node_of(d) else {
+            return;
+        };
+        if matches!(record.kind, 2 | 3) {
+            not_ported(
+                "update_cache_on_replaced_directed_distances of a distance with a reference line",
+                0x40_7ec0,
+                "B.4 (part q)",
+            );
+        }
+        let original = &self.d_nodes[d].data;
+        let (value, sign, state) = (
+            original.value(),
+            original.flags & flags::NOT_NEGATIVE,
+            original.dd_alignment_state,
+        );
+        let data = &mut self.d_nodes[directed].data;
+        data.set_value(value);
+        data.flags = (data.flags & !flags::NOT_NEGATIVE) | sign;
+        data.dd_alignment_state = state;
+    }
+
+    /// The reference line of the record of `d` that `DCM2_d_node::assess_cache_changes_for_directed_distances(L)`
+    /// (0x407fe0) compares in the full refresh of slot 50 (0x4080d0): `directed_distance(null, &line)` (0x408630) of
+    /// a DISTANCE or a type 38 that is not directed (slot 166). Only the types 2 and 3 of the record keep a line.
+    /// O(1).
+    #[must_use]
+    pub fn directed_reference_line(&self, d: Id<DNode>) -> Option<dcm_types::AppPtr> {
+        let node = &self.d_nodes[d];
+        if !matches!(node.kind.0, 0 | 38) || self.d_is_directed(d) {
+            return None;
+        }
+        node.data
+            .directed
+            .filter(|record| matches!(record.kind, 2 | 3))
+            .and_then(|record| record.line)
+    }
+
+    /// `DCM2_d_node::assess_cache_changes_for_directed_distances(L)` (0x407fe0) of the full refresh of slot 50
+    /// (0x4080d0), with `before` the reference line before the refresh ([`Self::directed_reference_line`]). With the
+    /// same line, the function does nothing. O(1).
+    ///
+    /// # Panics
+    ///
+    /// For a changed reference line: the slot 21 of the `DCM2_hx_node` (+304), the new `DCM2_hx_node`, and slot 26
+    /// of the x2d constraint (+208) come with task B.4 (part q).
+    pub fn assess_cache_changes_for_directed_distances(&self, d: Id<DNode>, before: Option<dcm_types::AppPtr>) {
+        if self.directed_reference_line(d) != before {
+            not_ported(
+                "assess_cache_changes_for_directed_distances with a changed reference line",
+                0x40_7fe0,
+                "B.4 (part q)",
+            );
+        }
     }
 
     /// `DCM2_d_node::directed_distance(dir, line) const` (0x408630) with its part 0x401660: the directed type and

@@ -407,12 +407,67 @@ fn directed_line_through_stops_at_a_near_perpendicular_line() {
 }
 
 #[test]
-#[should_panic(expected = "a solve that keeps a directed construction")]
-fn a_second_walk_over_a_kept_construction_stops() {
-    let (mut s, ..) = constructed();
+fn a_second_walk_keeps_the_construction() {
+    let (mut s, d, directed, ..) = constructed();
     let main = s.main;
     let list = s.partitions[main].dimensions;
-    s.process_directed_distances_of(list);
+    let system = s.partitions[main].system_dimensions;
+    let before = nodes_of(&s.d_nodes, &s.d_lists, system);
+    assert!(!s.process_directed_distances_of(list));
+    assert_eq!(nodes_of(&s.d_nodes, &s.d_lists, system), before);
+    assert_eq!(s.directed_d_node_of(d), Some(directed));
+}
+
+#[test]
+fn the_refresh_of_the_original_gives_the_new_value_to_the_directed_d_node() {
+    let (mut s, d, directed, ..) = constructed();
+    s.app.dimensions.insert(3, (DType::Distance, 2.5));
+    s.d_nodes[d].data.dd_alignment_state = 3;
+    s.update_d_cache(d, false);
+    // The measured path of the second solve of `x2_xy_distances`: the refresh that is not full.
+    assert_eq!(s.d_nodes[d].data.value().to_bits(), 2.5_f64.to_bits());
+    let data = &s.d_nodes[directed].data;
+    assert_eq!(data.value().to_bits(), 2.5_f64.to_bits());
+    assert_eq!(data.internal_source, Some(2.5));
+    assert_eq!(data.dd_alignment_state, 3);
+    assert_eq!(
+        data.flags & flags::NOT_NEGATIVE,
+        s.d_nodes[d].data.flags & flags::NOT_NEGATIVE
+    );
+}
+
+#[test]
+fn the_refresh_copies_the_sign_bit_of_the_original() {
+    let (mut s, d, directed, ..) = constructed();
+    s.d_nodes[d].data.flags &= !flags::NOT_NEGATIVE;
+    s.d_nodes[directed].data.flags |= flags::NOT_NEGATIVE;
+    s.update_cache_on_replaced_directed_distances(d);
+    assert_eq!(s.d_nodes[directed].data.flags & flags::NOT_NEGATIVE, 0);
+    // A directed type 0 in the record does not change the directed d node.
+    s.d_nodes[d].data.flags |= flags::NOT_NEGATIVE;
+    if let Some(record) = &mut s.d_nodes[d].data.directed {
+        record.kind = 0;
+    }
+    s.update_cache_on_replaced_directed_distances(d);
+    assert_eq!(s.d_nodes[directed].data.flags & flags::NOT_NEGATIVE, 0);
+    // The directed d node itself is not an original.
+    s.update_cache_on_replaced_directed_distances(directed);
+    assert_eq!(s.d_nodes[directed].data.flags & flags::NOT_NEGATIVE, 0);
+}
+
+#[test]
+fn a_record_with_no_reference_line_gives_no_change_to_assess() {
+    let (s, d, directed, ..) = constructed();
+    assert_eq!(s.directed_reference_line(d), None);
+    assert_eq!(s.directed_reference_line(directed), None);
+    s.assess_cache_changes_for_directed_distances(d, None);
+}
+
+#[test]
+#[should_panic(expected = "assess_cache_changes_for_directed_distances with a changed reference line (0x407fe0)")]
+fn a_changed_reference_line_stops_assess() {
+    let (s, d, ..) = constructed();
+    s.assess_cache_changes_for_directed_distances(d, Some(AppPtr::from_addr(9)));
 }
 
 #[test]

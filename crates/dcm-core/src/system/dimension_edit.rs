@@ -449,11 +449,14 @@ impl<F: Application> System<F> {
     /// (notes section 111.8).
     ///
     /// The full refresh sets the properties first, then runs the refresh of the dimension data, then
-    /// `set_rigidity`, `set_alignment`, and the last step of [`Self::refresh_roots_from_half_space`]. The refresh
-    /// that is not full runs only the refresh of the data. Slot 50 of EQUAL_DISTANCE (0x465220) then refreshes the
+    /// `set_rigidity`, [`Self::update_cache_on_replaced_directed_distances`],
+    /// [`Self::assess_cache_changes_for_directed_distances`], `set_alignment`, and the last step of
+    /// [`Self::refresh_roots_from_half_space`]. The refresh that is not full runs only the refresh of the data and
+    /// `update_cache_on_replaced_directed_distances`. Slot 50 of EQUAL_DISTANCE (0x465220) then refreshes the
     /// internal dimension data ([`Self::update_internal_data_cache`]).
     pub(crate) fn update_d_cache(&mut self, d: Id<DNode>, full: bool) {
         self.update_cache_status(2);
+        let line = if full { self.directed_reference_line(d) } else { None };
         if full {
             self.set_dimension_properties(d);
         }
@@ -468,6 +471,10 @@ impl<F: Application> System<F> {
         self.update_data_cache(VNode::D(d), full);
         if full {
             self.set_rigidity(VNode::D(d));
+        }
+        self.update_cache_on_replaced_directed_distances(d);
+        if full {
+            self.assess_cache_changes_for_directed_distances(d, line);
             self.set_alignment(d);
             self.refresh_roots_from_half_space(d);
         }
