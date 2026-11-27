@@ -27,7 +27,7 @@ use dcm_types::{AppPtr, ffi, texts};
 pub const DEFAULT_COMMENT: &str = "No function registered - using default.";
 
 /// The callbacks whose journal lines have a port, by the field name.
-pub const PORTED: [&str; 24] = [
+pub const PORTED: [&str; 28] = [
     "dimension_point",
     "abort_dcm",
     "circle_allow_inversion",
@@ -52,6 +52,10 @@ pub const PORTED: [&str; 24] = [
     "spline_changed",
     "symmetry_alignment",
     "transform",
+    "dimension_alignment",
+    "v_status",
+    "v_transform_bias",
+    "variable_dist_start_sign",
 ];
 
 /// Return `true` if the library has a default function for the field `field`. O(n) in the 122 fields.
@@ -364,9 +368,17 @@ impl<F: Application> AppFrustum<F> {
         self.app.dd_alignment(d)
     }
 
+    /// Measured in a COMSOL journal: `DCM_dimension_alignment ( %d )`, then
+    /// `DCM_dimension_alignment ( %d ) : DCM_ALIGNMENT_NOT_SPECIFIED`.
     pub(crate) fn dimension_alignment(&self, d: AppPtr) -> ffi::DCM_alignment {
-        self.unported("DCM_dimension_alignment");
-        self.app.dimension_alignment(d)
+        self.one_pointer(
+            "DCM_dimension_alignment",
+            d,
+            || self.app.dimension_alignment(d),
+            |l, a| {
+                l.enumeration(texts::DCM_alignment(a.0), a.0);
+            },
+        )
     }
 
     pub(crate) fn symmetry_alignment(&self, d: AppPtr) -> ffi::DCM_sym_alignment {
@@ -483,9 +495,24 @@ impl<F: Application> AppFrustum<F> {
         )
     }
 
+    /// The lines of `g_transform_bias` with the name `DCM_v_transform_bias`. Measured in a COMSOL journal:
+    /// `DCM_v_transform_bias ( %v %out )`, the comment of the default, then
+    /// `DCM_v_transform_bias ( %v &0 ) : DCM_TRANSFORM_BIAS_NONE`.
     pub(crate) fn v_transform_bias(&self, v: AppPtr) -> (ffi::DCM_transform_bias, f64) {
-        self.unported("DCM_v_transform_bias");
-        self.app.v_transform_bias(v)
+        let mut call = self.frustum("DCM_v_transform_bias");
+        let weight = [0.0_f64; 1];
+        call.line(|l| {
+            l.pointer(v.addr()).pointer(weight.as_ptr().addr());
+        });
+        self.default_comment(&call, "v_transform_bias");
+        let answer = self.app.v_transform_bias(v);
+        call.line(|l| {
+            l.pointer(v.addr())
+                .contents_double(answer.1)
+                .returning()
+                .enumeration(texts::DCM_transform_bias(answer.0.0), answer.0.0);
+        });
+        answer
     }
 
     pub(crate) fn relative_transform_transform(
@@ -612,9 +639,16 @@ impl<F: Application> AppFrustum<F> {
         });
     }
 
+    /// The lines of `g_status` with the name `DCM_v_status`. Measured in a COMSOL journal:
+    /// `DCM_v_status ( G_UNKNOWN G_WELL_DEFINED %v )` two times, with the comment of the default between them.
     pub(crate) fn v_status(&self, old: GNodeStatus, new: GNodeStatus, v: AppPtr) {
-        self.unported("DCM_v_status");
-        self.app.v_status(old, new, v);
+        let (a, b) = (ffi::g_node_status::from(old).0, ffi::g_node_status::from(new).0);
+        let write = |l: &mut d3u::journal::Line<'_>| {
+            l.enumeration(texts::g_node_status(a), a)
+                .enumeration(texts::g_node_status(b), b)
+                .pointer(v.addr());
+        };
+        self.same_lines("DCM_v_status", write, || self.app.v_status(old, new, v));
     }
 
     pub(crate) fn p_status(&self, old: GNodeStatus, new: GNodeStatus, p: AppPtr) {
@@ -728,9 +762,17 @@ impl<F: Application> AppFrustum<F> {
         self.app.variable_start_value(v)
     }
 
+    /// Measured in a COMSOL journal: `DCM_variable_dist_start_sign ( %v )`, the comment of the default, then
+    /// `DCM_variable_dist_start_sign ( %v ) : DCM_VDIST_KEEP`.
     pub(crate) fn variable_dist_start_sign(&self, v: AppPtr) -> ffi::DCM_var_dist_sign {
-        self.unported("DCM_variable_dist_start_sign");
-        self.app.variable_dist_start_sign(v)
+        self.one_pointer(
+            "DCM_variable_dist_start_sign",
+            v,
+            || self.app.variable_dist_start_sign(v),
+            |l, sign| {
+                l.enumeration(texts::DCM_var_dist_sign(sign.0), sign.0);
+            },
+        )
     }
 
     pub(crate) fn variable_new_value(&self, value: f64, v: AppPtr) {
